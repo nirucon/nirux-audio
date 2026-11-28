@@ -1,0 +1,24 @@
+# Anything rings the pipes of a ruined organ standing in a cold cistern.
+name = "Pipe Organ Ruins"
+category = "Resonators"
+
+[params]
+darkness = 20
+s1_module = "Metal"
+s1_a = 23.6
+s1_b = 70.4
+s1_c = 0
+s1_d = 55
+s1_mix = 55
+s2_module = "Catacomb"
+s2_a = 85
+s2_b = 81.2
+s2_c = 20
+s2_d = 35
+s2_mix = 40
+s3_module = "Smear"
+s3_a = 40
+s3_b = 45
+s3_c = 50
+s3_d = 20
+s3_mix = 25

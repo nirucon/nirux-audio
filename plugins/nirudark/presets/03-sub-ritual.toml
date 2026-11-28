@@ -1,0 +1,19 @@
+# Ritual drums with a sub octave and a floor-shaking rumble under a slow throb.
+name = "Sub Ritual"
+category = "Drums"
+
+[params]
+output = -3
+darkness = 40
+s1_module = "Tremor"
+s1_a = 43.4
+s1_b = 30
+s1_c = 70
+s1_d = 40
+s1_mix = 100
+s2_module = "Catacomb"
+s2_a = 25
+s2_b = 43.6
+s2_c = 10
+s2_d = 10
+s2_mix = 20

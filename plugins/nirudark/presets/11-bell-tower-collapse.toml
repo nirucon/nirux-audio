@@ -1,0 +1,25 @@
+# Hits ring a giant cracked bell, swell back reversed and fall into an iron water tower.
+name = "Bell Tower Collapse"
+category = "Resonators"
+
+[params]
+output = 3
+darkness = 20
+s1_module = "Metal"
+s1_a = 39.4
+s1_b = 81
+s1_c = 67
+s1_d = 60
+s1_mix = 60
+s2_module = "Reverse Swell"
+s2_a = 84.1
+s2_b = 40
+s2_c = 70
+s2_d = 30
+s2_mix = 40
+s3_module = "Catacomb"
+s3_a = 90
+s3_b = 85.4
+s3_c = 60
+s3_d = 30
+s3_mix = 50

@@ -1,0 +1,19 @@
+# A held prayer: the grain cloud keeps what it heard and turns it into a slow, sustained drone.
+name = "Frozen Prayer"
+category = "Drones"
+
+[params]
+output = 9.5
+darkness = 25
+s1_module = "Grain Cloud"
+s1_a = 88.1
+s1_b = 80
+s1_c = 30
+s1_d = 92
+s1_mix = 85
+s2_module = "Smear"
+s2_a = 50
+s2_b = 55
+s2_c = 45
+s2_d = 30
+s2_mix = 45

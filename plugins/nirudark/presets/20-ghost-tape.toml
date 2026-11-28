@@ -1,0 +1,31 @@
+# An old tape found in a cellar: reversed ghosts, dropouts, low bit depth and dust.
+name = "Ghost Tape"
+category = "Lo-fi"
+
+[params]
+output = 7
+darkness = 30
+s1_module = "Reverse Swell"
+s1_a = 62.6
+s1_b = 55
+s1_c = 40
+s1_d = 80
+s1_mix = 55
+s2_module = "Rust"
+s2_a = 5
+s2_b = 0
+s2_c = 25
+s2_d = 15
+s2_mix = 50
+s3_module = "Smear"
+s3_a = 30
+s3_b = 35
+s3_c = 40
+s3_d = 60
+s3_mix = 30
+s4_module = "Static"
+s4_a = 0
+s4_b = 35
+s4_c = 0
+s4_d = 90
+s4_mix = 100

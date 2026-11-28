@@ -1,0 +1,24 @@
+# A small concrete and steel shelter with a humming lamp and failing electronics.
+name = "Fallout Shelter"
+category = "Industrial"
+
+[params]
+darkness = 30
+s1_module = "Catacomb"
+s1_a = 30
+s1_b = 43.6
+s1_c = 80
+s1_d = 10
+s1_mix = 55
+s2_module = "Rust"
+s2_a = 10
+s2_b = 15
+s2_c = 40
+s2_d = 0
+s2_mix = 40
+s3_module = "Static"
+s3_a = 10
+s3_b = 15
+s3_c = 30
+s3_d = 70
+s3_mix = 60

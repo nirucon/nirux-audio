@@ -1,23 +1,49 @@
-//! NIRUDARK: Obscure dark ambient and death industrial effects for anything: grains, smears, metal, rust, rituals.
-//! (A skeleton, to be replaced.)
-use niruaudio::dsp::db_to_gain;
+//! NIRUDARK, "DARK MATTER": obscure effects for dark ambient, death
+//! industrial and ritual music. Four slots in series, each holding one of
+//! ten modules (grain cloud, smear, abyss pitch, metal resonator,
+//! catacomb, rust, ritual voice, reverse swell, static, tremor), a
+//! Darkness macro over everything, and a Mutate button that rolls new
+//! settings within musical bounds.
+pub mod display;
+pub mod engine;
+pub mod modules;
+pub mod params;
+#[cfg(test)]
+mod tests;
+pub mod util;
+
+use niruaudio::gui::canvas::{Canvas, R};
+use niruaudio::gui::editor::MouseEvent;
+use niruaudio::gui::theme::Palette;
 use niruaudio::gui::{EditorSpec, Widget};
-use niruaudio::param::{ParamInfo, Unit};
+use niruaudio::param::ParamInfo;
 use niruaudio::plugin::{Context, Plugin, PluginInfo};
 use niruaudio::shared::Shared;
+use params::*;
 use std::sync::Arc;
 
-pub static PARAMS: [ParamInfo; 1] = [ParamInfo::float(
-    "output",
-    "Output",
-    "Output",
-    -18.0,
-    18.0,
-    0.0,
-    Unit::Db,
-)];
-
-pub static FACTORY: &[&str] = &[include_str!("../presets/01-init.toml")];
+pub static FACTORY: &[&str] = &[
+    include_str!("../presets/01-init.toml"),
+    include_str!("../presets/02-iron-lung-drums.toml"),
+    include_str!("../presets/03-sub-ritual.toml"),
+    include_str!("../presets/04-war-drums-in-the-fog.toml"),
+    include_str!("../presets/05-funeral-march.toml"),
+    include_str!("../presets/06-catacomb-chant.toml"),
+    include_str!("../presets/07-black-mass-choir.toml"),
+    include_str!("../presets/08-abyssal-voice.toml"),
+    include_str!("../presets/09-shaman-trance.toml"),
+    include_str!("../presets/10-pipe-organ-ruins.toml"),
+    include_str!("../presets/11-bell-tower-collapse.toml"),
+    include_str!("../presets/12-rusted-machinery.toml"),
+    include_str!("../presets/13-fallout-shelter.toml"),
+    include_str!("../presets/14-cold-iron-synth.toml"),
+    include_str!("../presets/15-smoke-and-ash.toml"),
+    include_str!("../presets/16-dust-storm.toml"),
+    include_str!("../presets/17-frozen-prayer.toml"),
+    include_str!("../presets/18-void-drone.toml"),
+    include_str!("../presets/19-radio-from-the-dead.toml"),
+    include_str!("../presets/20-ghost-tape.toml"),
+];
 
 pub const INFO: PluginInfo = PluginInfo {
     name: "NIRUDARK",
@@ -34,7 +60,73 @@ pub const INFO: PluginInfo = PluginInfo {
     lv2_class: "lv2:SpectralPlugin",
 };
 
-pub struct NiruDark;
+/// The editor layout (logical pixels).
+pub fn editor_spec() -> EditorSpec {
+    let knob = |param, x, y, size, label| Widget::Knob {
+        param,
+        x,
+        y,
+        size,
+        label,
+    };
+    let mut w = vec![
+        Widget::Display {
+            rect: display::CHAIN_RECT,
+            id: display::CHAIN,
+        },
+        Widget::Display {
+            rect: display::SPEC_RECT,
+            id: display::SPECTRUM,
+        },
+        // The global controls.
+        Widget::Group {
+            rect: R::new(916.0, 62.0, 188.0, 296.0),
+            label: "",
+        },
+        knob(DARKNESS, 1010.0, 128.0, 84.0, "Darkness"),
+        knob(INPUT, 966.0, 234.0, 40.0, "Input"),
+        knob(OUTPUT, 1054.0, 234.0, 40.0, "Output"),
+        knob(WIDTH, 966.0, 314.0, 40.0, "Width"),
+        knob(MIX, 1054.0, 314.0, 40.0, "Mix"),
+    ];
+    for k in 0..SLOTS {
+        w.push(Widget::Group {
+            rect: R::new(
+                display::slot_x(k),
+                display::SLOT_Y,
+                display::SLOT_W,
+                display::SLOT_H,
+            ),
+            label: "",
+        });
+        w.push(Widget::Display {
+            rect: display::slot_rect(k),
+            id: display::SLOT0 + k as u32,
+        });
+        for j in 0..5 {
+            w.push(knob(
+                slot_param(k, S_A + j),
+                display::knob_x(k, j),
+                display::KNOB_Y,
+                42.0,
+                "",
+            ));
+        }
+    }
+    EditorSpec {
+        width: 1120.0,
+        height: 640.0,
+        tagline: "DARK MATTER",
+        widgets: w,
+        ..Default::default()
+    }
+}
+
+pub struct NiruDark {
+    engine: engine::Engine,
+    shared: Arc<Shared>,
+    sr: f32,
+}
 
 impl Plugin for NiruDark {
     fn info() -> &'static PluginInfo {
@@ -48,32 +140,60 @@ impl Plugin for NiruDark {
         FACTORY
     }
     fn editor() -> EditorSpec {
-        EditorSpec {
-            width: 820.0,
-            height: 480.0,
-            tagline: "DARK MATTER",
-            widgets: vec![Widget::Knob {
-                param: 0,
-                x: 410.0,
-                y: 260.0,
-                size: 80.0,
-                label: "Output",
-            }],
-            ..Default::default()
+        editor_spec()
+    }
+    fn new(sr: f32, _max_block: usize, shared: Arc<Shared>) -> Self {
+        NiruDark {
+            engine: engine::Engine::new(sr),
+            shared,
+            sr,
         }
     }
-    fn new(sr: f32, _max_block: usize, _shared: Arc<Shared>) -> Self {
-        let _ = sr;
-        NiruDark
+    fn reset(&mut self) {
+        self.engine.reset();
     }
-    fn reset(&mut self) {}
-    fn process(&mut self, values: &[f32], ctx: &Context, l: &mut [f32], r: &mut [f32]) {
-        let _ = ctx;
-        let g = db_to_gain(values[0]);
-        for (a, b) in l.iter_mut().zip(r.iter_mut()) {
-            *a *= g;
-            *b *= g;
+    fn process(&mut self, values: &[f32], _ctx: &Context, l: &mut [f32], r: &mut [f32]) {
+        self.engine.process(values, Some(&self.shared), l, r);
+    }
+    fn scope_len() -> usize {
+        engine::SCOPE_LEN
+    }
+    fn draw_display(id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
+        display::draw(id, c, rect, shared, pal);
+    }
+    fn draw_display_background(id: u32, c: &mut Canvas, rect: R, pal: &Palette) {
+        display::draw_background(id, c, rect, pal);
+    }
+    fn display_look(id: u32, shared: &Shared) -> u64 {
+        display::look(id, shared)
+    }
+    fn display_mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
+        display::mouse(id, ev, x, y, rect, shared)
+    }
+    fn tail_samples(&self) -> u32 {
+        let t = self.engine.tail();
+        if !t.is_finite() || t * self.sr >= u32::MAX as f32 {
+            u32::MAX
+        } else {
+            (t * self.sr) as u32
         }
+    }
+    fn self_noise(values: &[f32]) -> bool {
+        if values[MIX] <= 0.0 {
+            return false;
+        }
+        (0..SLOTS).any(|k| {
+            let v = |j| values[slot_param(k, j)];
+            v(S_MODULE).round() as usize == STATIC
+                && v(S_MIX) > 0.0
+                && modules::statics::Static::noisy(&modules::Ctl {
+                    a: v(S_A) * 0.01,
+                    b: v(S_A + 1) * 0.01,
+                    c: v(S_A + 2) * 0.01,
+                    d: v(S_A + 3) * 0.01,
+                    dark: 0.0,
+                })
+        })
     }
 }
 

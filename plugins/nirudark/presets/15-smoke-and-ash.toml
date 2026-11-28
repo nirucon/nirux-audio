@@ -1,0 +1,19 @@
+# Any sound dissolves into smoke: deep dispersion fog with ash crackling in it.
+name = "Smoke and Ash"
+category = "Atmosphere"
+
+[params]
+output = -2
+darkness = 30
+s1_module = "Smear"
+s1_a = 75
+s1_b = 65
+s1_c = 35
+s1_d = 50
+s1_mix = 70
+s2_module = "Static"
+s2_a = 20
+s2_b = 35
+s2_c = 0
+s2_d = 80
+s2_mix = 60

@@ -1,0 +1,18 @@
+# A monster voice: an octave down with the formants dragged along, a second voice below and a growl.
+name = "Abyssal Voice"
+category = "Vocals"
+
+[params]
+darkness = 15
+s1_module = "Abyss Pitch"
+s1_a = 33.3
+s1_b = 0
+s1_c = 50
+s1_d = 35
+s1_mix = 100
+s2_module = "Catacomb"
+s2_a = 10
+s2_b = 26.6
+s2_c = 30
+s2_d = 0
+s2_mix = 18

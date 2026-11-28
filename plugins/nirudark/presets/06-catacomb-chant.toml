@@ -1,0 +1,25 @@
+# Vocals that chant in a stone catacomb: a slow vowel, an octave below and a long cold space.
+name = "Catacomb Chant"
+category = "Vocals"
+
+[params]
+output = 4
+darkness = 25
+s1_module = "Ritual Voice"
+s1_a = 25
+s1_b = 28
+s1_c = 35
+s1_d = 40
+s1_mix = 60
+s2_module = "Abyss Pitch"
+s2_a = 33.3
+s2_b = 80
+s2_c = 0
+s2_d = 10
+s2_mix = 35
+s3_module = "Catacomb"
+s3_a = 45
+s3_b = 70.2
+s3_c = 15
+s3_d = 30
+s3_mix = 45

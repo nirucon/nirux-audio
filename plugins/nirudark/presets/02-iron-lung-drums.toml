@@ -1,0 +1,31 @@
+# Industrial percussion: a rusted, fuzzed kit ringing an iron tank inside a small bunker.
+name = "Iron Lung Drums"
+category = "Drums"
+
+[params]
+darkness = 30
+output = -2
+s1_module = "Rust"
+s1_a = 45
+s1_b = 25
+s1_c = 0
+s1_d = 0
+s1_mix = 100
+s2_module = "Metal"
+s2_a = 18.4
+s2_b = 37
+s2_c = 100
+s2_d = 45
+s2_mix = 35
+s3_module = "Catacomb"
+s3_a = 30
+s3_b = 37.6
+s3_c = 80
+s3_d = 5
+s3_mix = 30
+s4_module = "Tremor"
+s4_a = 0
+s4_b = 0
+s4_c = 35
+s4_d = 15
+s4_mix = 100

@@ -1,0 +1,31 @@
+# Drums or loops into a broken machine: starved fuzz, crushed bits, clanking chains and a throbbing motor.
+name = "Rusted Machinery"
+category = "Industrial"
+
+[params]
+output = 7
+darkness = 20
+s1_module = "Rust"
+s1_a = 60
+s1_b = 45
+s1_c = 30
+s1_d = 20
+s1_mix = 100
+s2_module = "Metal"
+s2_a = 33.3
+s2_b = 41.7
+s2_c = 33
+s2_d = 60
+s2_mix = 40
+s3_module = "Tremor"
+s3_a = 85.5
+s3_b = 50
+s3_c = 0
+s3_d = 20
+s3_mix = 100
+s4_module = "Catacomb"
+s4_a = 35
+s4_b = 51.4
+s4_c = 85
+s4_d = 0
+s4_mix = 30

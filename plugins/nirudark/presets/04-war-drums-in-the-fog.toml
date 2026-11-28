@@ -1,0 +1,30 @@
+# Big drums far off in a foggy valley: a long stone tunnel, smeared, with a sub under it.
+name = "War Drums in the Fog"
+category = "Drums"
+
+[params]
+darkness = 35
+s1_module = "Rust"
+s1_a = 20
+s1_b = 0
+s1_c = 0
+s1_d = 0
+s1_mix = 100
+s2_module = "Catacomb"
+s2_a = 70
+s2_b = 66.6
+s2_c = 10
+s2_d = 45
+s2_mix = 45
+s3_module = "Smear"
+s3_a = 55
+s3_b = 50
+s3_c = 35
+s3_d = 30
+s3_mix = 35
+s4_module = "Tremor"
+s4_a = 0
+s4_b = 0
+s4_c = 40
+s4_d = 30
+s4_mix = 100

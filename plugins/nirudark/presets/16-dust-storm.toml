@@ -1,0 +1,25 @@
+# A sand and dust storm: wind and grit blown through a scattered grain cloud.
+name = "Dust Storm"
+category = "Atmosphere"
+
+[params]
+output = 2.5
+darkness = 20
+s1_module = "Static"
+s1_a = 80
+s1_b = 50
+s1_c = 0
+s1_d = 60
+s1_mix = 70
+s2_module = "Grain Cloud"
+s2_a = 32.3
+s2_b = 90
+s2_c = 70
+s2_d = 0
+s2_mix = 60
+s3_module = "Smear"
+s3_a = 50
+s3_b = 50
+s3_c = 50
+s3_d = 50
+s3_mix = 50

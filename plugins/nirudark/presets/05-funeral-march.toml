@@ -1,0 +1,25 @@
+# A slow procession: each hit swells back reversed, echoes in the catacomb and drags a sub behind it.
+name = "Funeral March"
+category = "Drums"
+
+[params]
+output = 2
+darkness = 60
+s1_module = "Reverse Swell"
+s1_a = 75.2
+s1_b = 30
+s1_c = 50
+s1_d = 20
+s1_mix = 35
+s2_module = "Catacomb"
+s2_a = 50
+s2_b = 76.2
+s2_c = 10
+s2_d = 25
+s2_mix = 45
+s3_module = "Tremor"
+s3_a = 22.9
+s3_b = 20
+s3_c = 50
+s3_d = 20
+s3_mix = 100

@@ -1,0 +1,31 @@
+# One voice becomes a choir of the damned: octaves down, a cloud of voices and a smoky haze.
+name = "Black Mass Choir"
+category = "Vocals"
+
+[params]
+output = 8.5
+darkness = 35
+s1_module = "Abyss Pitch"
+s1_a = 33.3
+s1_b = 85
+s1_c = 45
+s1_d = 15
+s1_mix = 65
+s2_module = "Grain Cloud"
+s2_a = 74.3
+s2_b = 60
+s2_c = 35
+s2_d = 30
+s2_mix = 50
+s3_module = "Ritual Voice"
+s3_a = 50
+s3_b = 28
+s3_c = 30
+s3_d = 30
+s3_mix = 35
+s4_module = "Smear"
+s4_a = 60
+s4_b = 60
+s4_c = 40
+s4_d = 40
+s4_mix = 45

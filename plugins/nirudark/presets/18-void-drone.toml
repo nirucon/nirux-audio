@@ -1,0 +1,31 @@
+# The void: a held, pitched down cloud smeared into an endless dark drone.
+name = "Void Drone"
+category = "Drones"
+
+[params]
+output = 7
+darkness = 70
+s1_module = "Grain Cloud"
+s1_a = 94.6
+s1_b = 100
+s1_c = 50
+s1_d = 95
+s1_mix = 100
+s2_module = "Abyss Pitch"
+s2_a = 33.3
+s2_b = 0
+s2_c = 30
+s2_d = 0
+s2_mix = 50
+s3_module = "Smear"
+s3_a = 100
+s3_b = 90
+s3_c = 25
+s3_d = 40
+s3_mix = 80
+s4_module = "Tremor"
+s4_a = 8.5
+s4_b = 20
+s4_c = 40
+s4_d = 10
+s4_mix = 100
