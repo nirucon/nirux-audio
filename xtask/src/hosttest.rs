@@ -96,14 +96,41 @@ unsafe extern "C" fn host_ext(_: *const clap_host, _: *const c_char) -> *const c
 }
 unsafe extern "C" fn host_noop(_: *const clap_host) {}
 
-struct Events(Vec<clap_event_param_value>);
+struct Events(Vec<clap_event_param_value>, Vec<clap_event_note>);
 
 unsafe extern "C" fn in_size(list: *const clap_input_events) -> u32 {
-    (*((*list).ctx as *const Events)).0.len() as u32
+    let evs = &*((*list).ctx as *const Events);
+    (evs.0.len() + evs.1.len()) as u32
 }
 unsafe extern "C" fn in_get(list: *const clap_input_events, i: u32) -> *const clap_event_header {
     let evs = &*((*list).ctx as *const Events);
-    &evs.0[i as usize].header
+    let i = i as usize;
+    if i < evs.0.len() {
+        &evs.0[i].header
+    } else {
+        &evs.1[i - evs.0.len()].header
+    }
+}
+
+fn note(on: bool, key: i16, time: u32) -> clap_event_note {
+    clap_event_note {
+        header: clap_event_header {
+            size: std::mem::size_of::<clap_event_note>() as u32,
+            time,
+            space_id: CLAP_CORE_EVENT_SPACE_ID,
+            type_: if on {
+                CLAP_EVENT_NOTE_ON
+            } else {
+                CLAP_EVENT_NOTE_OFF
+            },
+            flags: 0,
+        },
+        note_id: -1,
+        port_index: 0,
+        channel: 0,
+        key,
+        velocity: 0.9,
+    }
 }
 unsafe extern "C" fn out_push(_: *const clap_output_events, _: *const clap_event_header) -> bool {
     true
@@ -217,6 +244,27 @@ pub fn clap(path: &str, gui: bool, interact: bool) -> Vec<HostParam> {
         }
         let fp = float_param(&table);
         let target = table[fp as usize].at(0.8);
+        // Instruments take notes; some plugins have extra outputs.
+        let np = ((*p).get_extension.unwrap())(
+            p,
+            clap_sys::ext::note_ports::CLAP_EXT_NOTE_PORTS.as_ptr(),
+        ) as *const clap_sys::ext::note_ports::clap_plugin_note_ports;
+        let instrument = !np.is_null() && ((*np).count.unwrap())(p, true) > 0;
+        let ap = ((*p).get_extension.unwrap())(
+            p,
+            clap_sys::ext::audio_ports::CLAP_EXT_AUDIO_PORTS.as_ptr(),
+        ) as *const clap_sys::ext::audio_ports::clap_plugin_audio_ports;
+        let n_outs = ((*ap).count.unwrap())(p, false) as usize;
+        let n_ins = ((*ap).count.unwrap())(p, true) as usize;
+        if instrument {
+            check(
+                n_ins == 0,
+                "an instrument with a note input and no audio input",
+            );
+        }
+        if n_outs > 1 {
+            println!("       {} extra stereo outputs", n_outs - 1);
+        }
         check(((*p).activate.unwrap())(p, 48000.0, 1, 1024), "activate");
         check(((*p).start_processing.unwrap())(p), "start processing");
         // Process two seconds with a parameter change in the middle.
@@ -234,36 +282,63 @@ pub fn clap(path: &str, gui: bool, interact: bool) -> Vec<HostParam> {
             latency: 0,
             constant_mask: 0,
         };
-        let mut outb = clap_sys::audio_buffer::clap_audio_buffer {
-            data32: op.as_mut_ptr(),
-            data64: std::ptr::null_mut(),
-            channel_count: 2,
-            latency: 0,
-            constant_mask: 0,
-        };
+        let mut aux_store: Vec<Vec<f32>> = (0..(n_outs.saturating_sub(1)) * 2)
+            .map(|_| vec![0.0f32; n])
+            .collect();
+        let mut aux_ptrs: Vec<*mut f32> = aux_store.iter_mut().map(|v| v.as_mut_ptr()).collect();
+        let mut outbs: Vec<clap_sys::audio_buffer::clap_audio_buffer> =
+            vec![clap_sys::audio_buffer::clap_audio_buffer {
+                data32: op.as_mut_ptr(),
+                data64: std::ptr::null_mut(),
+                channel_count: 2,
+                latency: 0,
+                constant_mask: 0,
+            }];
+        for k in 0..n_outs.saturating_sub(1) {
+            outbs.push(clap_sys::audio_buffer::clap_audio_buffer {
+                data32: aux_ptrs.as_mut_ptr().add(k * 2),
+                data64: std::ptr::null_mut(),
+                channel_count: 2,
+                latency: 0,
+                constant_mask: 0,
+            });
+        }
+        let outb = outbs.as_mut_ptr();
         let mut finite = true;
         let mut energy = 0.0f64;
         for block in 0..190 {
-            let evs = Events(if block == 90 {
-                vec![clap_event_param_value {
-                    header: clap_event_header {
-                        size: std::mem::size_of::<clap_event_param_value>() as u32,
-                        time: 100,
-                        space_id: CLAP_CORE_EVENT_SPACE_ID,
-                        type_: CLAP_EVENT_PARAM_VALUE,
-                        flags: 0,
-                    },
-                    param_id: fp,
-                    cookie: std::ptr::null_mut(),
-                    note_id: -1,
-                    port_index: -1,
-                    channel: -1,
-                    key: -1,
-                    value: target,
-                }]
+            let notes = if !instrument {
+                Vec::new()
+            } else if block % 24 == 1 {
+                vec![note(true, 36, 5), note(true, 48, 9), note(true, 60, 11)]
+            } else if block % 24 == 20 {
+                vec![note(false, 36, 3), note(false, 48, 3), note(false, 60, 3)]
             } else {
                 Vec::new()
-            });
+            };
+            let evs = Events(
+                if block == 90 {
+                    vec![clap_event_param_value {
+                        header: clap_event_header {
+                            size: std::mem::size_of::<clap_event_param_value>() as u32,
+                            time: 100,
+                            space_id: CLAP_CORE_EVENT_SPACE_ID,
+                            type_: CLAP_EVENT_PARAM_VALUE,
+                            flags: 0,
+                        },
+                        param_id: fp,
+                        cookie: std::ptr::null_mut(),
+                        note_id: -1,
+                        port_index: -1,
+                        channel: -1,
+                        key: -1,
+                        value: target,
+                    }]
+                } else {
+                    Vec::new()
+                },
+                notes,
+            );
             let input = clap_input_events {
                 ctx: &evs as *const Events as *mut c_void,
                 size: Some(in_size),
@@ -278,13 +353,14 @@ pub fn clap(path: &str, gui: bool, interact: bool) -> Vec<HostParam> {
                 frames_count: n as u32,
                 transport: std::ptr::null(),
                 audio_inputs: &inb,
-                audio_outputs: &mut outb,
-                audio_inputs_count: 1,
-                audio_outputs_count: 1,
+                audio_outputs: outb,
+                audio_inputs_count: n_ins as u32,
+                audio_outputs_count: n_outs as u32,
                 in_events: &input,
                 out_events: &output,
             };
             ((*p).process.unwrap())(p, &pr);
+            finite &= aux_store.iter().flatten().all(|v| v.is_finite());
             finite &= out_l
                 .iter()
                 .chain(&out_r)
@@ -330,7 +406,7 @@ pub fn clap(path: &str, gui: bool, interact: bool) -> Vec<HostParam> {
         if gui {
             // While the editor is open, keep playing in real time so the
             // meters and reels move (HOSTTEST_HOLD measures what it costs).
-            let empty = Events(Vec::new());
+            let empty = Events(Vec::new(), Vec::new());
             let input = clap_input_events {
                 ctx: &empty as *const Events as *mut c_void,
                 size: Some(in_size),
@@ -346,9 +422,9 @@ pub fn clap(path: &str, gui: bool, interact: bool) -> Vec<HostParam> {
                     frames_count: n as u32,
                     transport: std::ptr::null(),
                     audio_inputs: &inb,
-                    audio_outputs: &mut outb,
-                    audio_inputs_count: 1,
-                    audio_outputs_count: 1,
+                    audio_outputs: outb,
+                    audio_inputs_count: n_ins as u32,
+                    audio_outputs_count: n_outs as u32,
                     in_events: &input,
                     out_events: &output,
                 };
@@ -519,6 +595,50 @@ impl IBStreamTrait for Stream {
     }
 }
 
+/// Notes for an instrument: (on, key, sample offset).
+struct NoteList(Vec<(bool, i16, i32)>);
+impl Class for NoteList {
+    type Interfaces = (IEventList,);
+}
+impl IEventListTrait for NoteList {
+    unsafe fn getEventCount(&self) -> int32 {
+        self.0.len() as int32
+    }
+    unsafe fn getEvent(&self, index: int32, e: *mut Event) -> tresult {
+        let Some(&(on, key, offset)) = self.0.get(index as usize) else {
+            return kInvalidArgument;
+        };
+        let ev = &mut *e;
+        *ev = std::mem::zeroed();
+        ev.busIndex = 0;
+        ev.sampleOffset = offset;
+        if on {
+            ev.r#type = Event_::EventTypes_::kNoteOnEvent as u16;
+            ev.__field0.noteOn = NoteOnEvent {
+                channel: 0,
+                pitch: key,
+                tuning: 0.0,
+                velocity: 0.9,
+                length: 0,
+                noteId: -1,
+            };
+        } else {
+            ev.r#type = Event_::EventTypes_::kNoteOffEvent as u16;
+            ev.__field0.noteOff = NoteOffEvent {
+                channel: 0,
+                pitch: key,
+                velocity: 0.0,
+                noteId: -1,
+                tuning: 0.0,
+            };
+        }
+        kResultOk
+    }
+    unsafe fn addEvent(&self, _e: *mut Event) -> tresult {
+        kResultFalse
+    }
+}
+
 struct Changes(Vec<(u32, int32, f64)>);
 impl Class for Changes {
     type Interfaces = (IParameterChanges,);
@@ -628,9 +748,28 @@ pub fn vst3(path: &str, gui: bool, params_table: &[HostParam]) {
         );
         let mut st = SpeakerArr::kStereo;
         let mut st2 = SpeakerArr::kStereo;
+        let instrument = comp.getBusCount(
+            MediaTypes_::kEvent as MediaType,
+            BusDirections_::kInput as BusDirection,
+        ) > 0;
+        let n_ins = comp.getBusCount(
+            MediaTypes_::kAudio as MediaType,
+            BusDirections_::kInput as BusDirection,
+        );
+        let n_outs = comp.getBusCount(
+            MediaTypes_::kAudio as MediaType,
+            BusDirections_::kOutput as BusDirection,
+        );
+        let _ = (&mut st, &mut st2);
+        let mut ins_arr = vec![SpeakerArr::kStereo; n_ins as usize];
+        let mut outs_arr = vec![SpeakerArr::kStereo; n_outs as usize];
         check(
-            proc_.setBusArrangements(&mut st, 1, &mut st2, 1) == kResultTrue,
-            "stereo in and out",
+            proc_.setBusArrangements(ins_arr.as_mut_ptr(), n_ins, outs_arr.as_mut_ptr(), n_outs)
+                == kResultTrue,
+            &format!(
+                "{n_ins} stereo input and {n_outs} stereo output buses{}",
+                if instrument { ", a note input" } else { "" }
+            ),
         );
         check(comp.setActive(1) == kResultOk, "setActive");
         proc_.setProcessing(1);
@@ -644,9 +783,18 @@ pub fn vst3(path: &str, gui: bool, params_table: &[HostParam]) {
         let mut inb: AudioBusBuffers = std::mem::zeroed();
         inb.numChannels = 2;
         inb.__field0.channelBuffers32 = ip.as_mut_ptr();
-        let mut outb: AudioBusBuffers = std::mem::zeroed();
-        outb.numChannels = 2;
-        outb.__field0.channelBuffers32 = op.as_mut_ptr();
+        let mut aux_store: Vec<Vec<f32>> = (0..(n_outs.max(1) as usize - 1) * 2)
+            .map(|_| vec![0.0f32; n])
+            .collect();
+        let mut aux_ptrs: Vec<*mut f32> = aux_store.iter_mut().map(|v| v.as_mut_ptr()).collect();
+        let mut outbs: Vec<AudioBusBuffers> =
+            (0..n_outs.max(1)).map(|_| std::mem::zeroed()).collect();
+        outbs[0].numChannels = 2;
+        outbs[0].__field0.channelBuffers32 = op.as_mut_ptr();
+        for k in 1..outbs.len() {
+            outbs[k].numChannels = 2;
+            outbs[k].__field0.channelBuffers32 = aux_ptrs.as_mut_ptr().add((k - 1) * 2);
+        }
         let mut finite = true;
         let mut energy = 0.0f64;
         let drive_norm = 0.8; // 80 % of 0..100
@@ -657,17 +805,27 @@ pub fn vst3(path: &str, gui: bool, params_table: &[HostParam]) {
                 Vec::new()
             }));
             let cp = changes.as_com_ref::<IParameterChanges>().unwrap().as_ptr();
+            let note_list = ComWrapper::new(NoteList(if !instrument {
+                Vec::new()
+            } else if block % 24 == 1 {
+                vec![(true, 36, 5), (true, 48, 9), (true, 60, 11)]
+            } else if block % 24 == 20 {
+                vec![(false, 36, 3), (false, 48, 3), (false, 60, 3)]
+            } else {
+                Vec::new()
+            }));
+            let ep = note_list.as_com_ref::<IEventList>().unwrap().as_ptr();
             let mut data = ProcessData {
                 processMode: ProcessModes_::kRealtime as int32,
                 symbolicSampleSize: SymbolicSampleSizes_::kSample32 as int32,
                 numSamples: n as int32,
-                numInputs: 1,
-                numOutputs: 1,
+                numInputs: n_ins,
+                numOutputs: n_outs,
                 inputs: &mut inb,
-                outputs: &mut outb,
+                outputs: outbs.as_mut_ptr(),
                 inputParameterChanges: cp,
                 outputParameterChanges: std::ptr::null_mut(),
-                inputEvents: std::ptr::null_mut(),
+                inputEvents: if instrument { ep } else { std::ptr::null_mut() },
                 outputEvents: std::ptr::null_mut(),
                 processContext: std::ptr::null_mut(),
             };

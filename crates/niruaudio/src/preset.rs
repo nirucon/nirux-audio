@@ -23,6 +23,8 @@ pub struct Preset {
     pub values: Vec<f32>,
     pub factory: bool,
     pub path: Option<PathBuf>,
+    /// Saved data words as hex (`Plugin::data_len`), e.g. drum patterns.
+    pub data: Option<String>,
 }
 
 /// Header fields that are not parameters.
@@ -147,6 +149,7 @@ pub fn parse_preset(params: &[ParamInfo], text: &str, factory: bool) -> Preset {
         values,
         factory,
         path: None,
+        data: h.get("data").map(str::to_string),
     }
 }
 
@@ -210,9 +213,24 @@ pub fn save_user(
     name: &str,
     values: &[f32],
 ) -> std::io::Result<PathBuf> {
+    save_user_with_data(params, dir, name, values, None)
+}
+
+/// Save a user preset that also carries data words (hex).
+pub fn save_user_with_data(
+    params: &[ParamInfo],
+    dir: &Path,
+    name: &str,
+    values: &[f32],
+    data: Option<&str>,
+) -> std::io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     let path = dir.join(format!("{}.toml", file_stem(name)));
-    let text = write(params, &[("name", name), ("category", "User")], values);
+    let mut header = vec![("name", name), ("category", "User")];
+    if let Some(d) = data {
+        header.push(("data", d));
+    }
+    let text = write(params, &header, values);
     let tmp = dir.join(format!(".{}.tmp", file_stem(name)));
     fs::write(&tmp, text)?;
     fs::rename(&tmp, &path)?;

@@ -49,12 +49,91 @@ impl Transport {
     }
 }
 
+/// A note or controller event for instruments, `offset` samples into
+/// the block `process` gets.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Note {
+    pub offset: u32,
+    pub kind: NoteKind,
+    /// MIDI channel 0..15.
+    pub channel: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NoteKind {
+    /// Key 0..127, velocity 0..1.
+    On {
+        key: u8,
+        velocity: f32,
+    },
+    Off {
+        key: u8,
+        velocity: f32,
+    },
+    /// Stop a voice at once (CLAP choke).
+    Choke {
+        key: u8,
+    },
+    /// Pitch bend, -1..1.
+    Bend(f32),
+    /// Controller number and value 0..1 (1 = mod wheel, 64 = sustain).
+    Cc(u8, f32),
+    /// All notes off / all sound off.
+    AllOff,
+}
+
+impl Note {
+    /// Decode a 3-byte MIDI message.
+    pub fn from_midi(offset: u32, data: [u8; 3]) -> Option<Note> {
+        let status = data[0] & 0xf0;
+        let channel = data[0] & 0x0f;
+        let kind = match status {
+            0x90 if data[2] > 0 => NoteKind::On {
+                key: data[1] & 0x7f,
+                velocity: data[2] as f32 / 127.0,
+            },
+            0x80 | 0x90 => NoteKind::Off {
+                key: data[1] & 0x7f,
+                velocity: data[2] as f32 / 127.0,
+            },
+            0xe0 => {
+                let v = ((data[2] as i32) << 7 | data[1] as i32) - 8192;
+                NoteKind::Bend(v as f32 / 8192.0)
+            }
+            0xb0 if data[1] == 120 || data[1] == 123 => NoteKind::AllOff,
+            0xb0 => NoteKind::Cc(data[1] & 0x7f, data[2] as f32 / 127.0),
+            _ => return None,
+        };
+        Some(Note {
+            offset,
+            kind,
+            channel,
+        })
+    }
+}
+
+/// Effect or instrument.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PluginKind {
+    /// Audio in, audio out.
+    Effect,
+    /// Notes in, audio out (no audio input).
+    Instrument,
+}
+
 /// Everything a plugin's `process` can read besides the parameter values.
 pub struct Context<'a> {
     pub transport: Transport,
     pub shared: &'a Shared,
     pub sample_rate: f32,
+    /// Notes in this block, sorted by offset (instruments).
+    pub notes: &'a [Note],
+    /// Sample position of this block within the host block.
+    pub block_offset: usize,
 }
+
+/// One extra stereo output (`Plugin::aux_outputs`).
+pub type AuxBus<'a> = (&'a mut [f32], &'a mut [f32]);
 
 pub trait Plugin: Send + 'static {
     fn info() -> &'static PluginInfo;
@@ -70,7 +149,46 @@ pub trait Plugin: Send + 'static {
     fn new(sample_rate: f32, max_block: usize, shared: Arc<Shared>) -> Self;
     fn reset(&mut self);
     /// Process a stereo block in place with the current plain values.
+    /// Instruments get silence in `l` and `r` and write their sound there.
     fn process(&mut self, values: &[f32], ctx: &Context, l: &mut [f32], r: &mut [f32]);
+    /// Effect (default) or instrument.
+    fn kind() -> PluginKind {
+        PluginKind::Effect
+    }
+    /// Names of extra stereo outputs besides the main one (a drum
+    /// machine's separate outputs). The host enables them on request.
+    fn aux_outputs() -> &'static [&'static str] {
+        &[]
+    }
+    /// Like `process`, with the extra outputs (zeroed before the call).
+    /// Plugins with `aux_outputs` implement this instead of `process`.
+    fn process_aux(
+        &mut self,
+        values: &[f32],
+        ctx: &Context,
+        l: &mut [f32],
+        r: &mut [f32],
+        _aux: &mut [AuxBus],
+    ) {
+        self.process(values, ctx, l, r);
+    }
+    /// 32-bit words saved with the project besides the parameters (a drum
+    /// machine's patterns). Read and written lock-free via `Shared::data`.
+    fn data_len() -> usize {
+        0
+    }
+    /// The mouse in display `id` (`Widget::Display`): `x`, `y` are logical
+    /// pixels inside `rect`. Return true when handled (the editor redraws).
+    fn display_mouse(
+        _id: u32,
+        _ev: crate::gui::editor::MouseEvent,
+        _x: f32,
+        _y: f32,
+        _rect: crate::gui::canvas::R,
+        _shared: &Shared,
+    ) -> bool {
+        false
+    }
     /// Text slots saved with the project besides the parameters (a model
     /// file, an impulse response). Their keys, in order.
     fn strings() -> &'static [&'static str] {
@@ -108,7 +226,8 @@ pub trait Plugin: Send + 'static {
     /// Whether this plugin is also built as LV2 (plugins that load files
     /// are CLAP and VST3 only: LV2 keeps the editor and the sound apart).
     fn lv2() -> bool {
-        true
+        // Instruments and plugins with extra outputs are CLAP and VST3.
+        Self::kind() == PluginKind::Effect && Self::aux_outputs().is_empty()
     }
     /// How long the plugin sounds after its input stops, in samples
     /// (u32::MAX: forever, e.g. a frozen reverb).
@@ -142,16 +261,15 @@ pub fn editor_spec<P: Plugin>() -> crate::gui::EditorSpec {
     spec.draw = Some(P::draw_display);
     spec.look = Some(P::display_look);
     spec.draw_background = Some(P::draw_display_background);
+    spec.mouse = Some(P::display_mouse);
     spec
 }
 
 /// The shared state for a new instance of `P`.
 pub fn new_shared<P: Plugin>() -> Arc<Shared> {
-    Arc::new(Shared::with_extras(
-        P::params(),
-        P::strings().len(),
-        P::scope_len(),
-    ))
+    let mut s = Shared::with_extras(P::params(), P::strings().len(), P::scope_len());
+    s.init_data(P::data_len());
+    Arc::new(s)
 }
 
 /// The format-independent half of a plugin instance, owned by a wrapper.
@@ -162,6 +280,10 @@ pub struct Instance<P: Plugin> {
     pub sample_rate: f32,
     pub max_block: usize,
     scratch: [Vec<f32>; 2],
+    /// Extra outputs, two buffers per bus.
+    aux: Vec<Vec<f32>>,
+    /// Notes of the current slice, offsets moved into it.
+    slice_notes: Vec<Note>,
     /// Samples of silence seen in a row (input and output).
     silent_for: usize,
     vu: [[f32; 2]; 2],
@@ -185,6 +307,8 @@ impl<P: Plugin> Instance<P> {
             sample_rate: 48000.0,
             max_block: 4096,
             scratch: [Vec::new(), Vec::new()],
+            aux: Vec::new(),
+            slice_notes: Vec::with_capacity(1024),
             silent_for: 0,
             vu: [[0.0; 2]; 2],
         }
@@ -196,6 +320,9 @@ impl<P: Plugin> Instance<P> {
         self.shared.sample_rate.set(sample_rate);
         self.plugin = Some(P::new(sample_rate, self.max_block, self.shared.clone()));
         self.scratch = [vec![0.0; self.max_block], vec![0.0; self.max_block]];
+        self.aux = (0..P::aux_outputs().len() * 2)
+            .map(|_| vec![0.0; self.max_block])
+            .collect();
         self.silent_for = 0;
     }
 
@@ -220,6 +347,25 @@ impl<P: Plugin> Instance<P> {
         &mut self,
         inputs: &[*const f32],
         outputs: &[*mut f32],
+        n: usize,
+        transport: Transport,
+        events: &mut dyn Iterator<Item = (usize, usize, f32)>,
+    ) -> Status {
+        self.process_full(inputs, outputs, &[], &[], n, transport, events)
+    }
+
+    /// `process` with notes (sorted by offset) and extra outputs (pairs of
+    /// channel pointers; null when the host did not connect a bus).
+    ///
+    /// # Safety
+    /// The pointers must be valid for `n` samples.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn process_full(
+        &mut self,
+        inputs: &[*const f32],
+        outputs: &[*mut f32],
+        notes: &[Note],
+        aux_out: &[[*mut f32; 2]],
         n: usize,
         transport: Transport,
         events: &mut dyn Iterator<Item = (usize, usize, f32)>,
@@ -263,6 +409,18 @@ impl<P: Plugin> Instance<P> {
                 end = (start + 1).min(n);
             }
             let len = end - start;
+            self.slice_notes.clear();
+            for nt in notes {
+                let at = (nt.offset as usize).min(n - 1);
+                if at >= start && at < end && self.slice_notes.len() < self.slice_notes.capacity() {
+                    let mut c = *nt;
+                    c.offset = (at - start) as u32;
+                    self.slice_notes.push(c);
+                }
+            }
+            for b in self.aux.iter_mut() {
+                b[..len].fill(0.0);
+            }
             let [sl, sr] = &mut self.scratch;
             let (l, r) = (&mut sl[..len], &mut sr[..len]);
             let in_l = inputs.first().copied().filter(|p| !p.is_null());
@@ -281,12 +439,39 @@ impl<P: Plugin> Instance<P> {
                     in_sq[c] += s * s;
                 }
             }
+            if P::kind() == PluginKind::Instrument {
+                l.fill(0.0);
+                r.fill(0.0);
+            }
             let ctx = Context {
                 transport,
                 shared: &shared,
                 sample_rate: self.sample_rate,
+                notes: &self.slice_notes,
+                block_offset: start,
             };
-            plugin.process(&self.values, &ctx, l, r);
+            if self.aux.is_empty() {
+                plugin.process(&self.values, &ctx, l, r);
+            } else {
+                // A fixed array: no allocation on the audio thread.
+                let count = (self.aux.len() / 2).min(16);
+                let mut buses: [AuxBus; 16] = Default::default();
+                let mut it = self.aux.iter_mut();
+                for bus in buses.iter_mut().take(count) {
+                    if let (Some(a), Some(b)) = (it.next(), it.next()) {
+                        *bus = (&mut a[..len], &mut b[..len]);
+                    }
+                }
+                plugin.process_aux(&self.values, &ctx, l, r, &mut buses[..count]);
+                for (k, ptrs) in aux_out.iter().enumerate().take(count) {
+                    for (c, p) in ptrs.iter().enumerate() {
+                        if !p.is_null() {
+                            std::slice::from_raw_parts_mut(p.add(start), len)
+                                .copy_from_slice(&self.aux[k * 2 + c][..len]);
+                        }
+                    }
+                }
+            }
             for (c, buf) in [&*l, &*r].into_iter().enumerate() {
                 for &s in buf.iter() {
                     out_peak[c] = out_peak[c].max(s.abs());
@@ -331,7 +516,7 @@ impl<P: Plugin> Instance<P> {
             shared.restart.store(true, Ordering::Release);
         }
         let loud = in_peak[0].max(in_peak[1]).max(out_peak[0]).max(out_peak[1]);
-        if loud > 1e-6 {
+        if loud > 1e-6 || !notes.is_empty() {
             m.activity.fetch_add(1, Ordering::Relaxed);
             self.silent_for = 0;
         } else {
@@ -361,6 +546,9 @@ pub fn save_state<P: Plugin>(shared: &Shared) -> String {
     for (k, v) in P::strings().iter().zip(strings.iter()) {
         header.push((format!("string.{k}"), v.clone()));
     }
+    if P::data_len() > 0 {
+        header.push(("data".into(), shared.data_hex()));
+    }
     let refs: Vec<(&str, &str)> = header
         .iter()
         .map(|(a, b)| (a.as_str(), b.as_str()))
@@ -378,6 +566,9 @@ pub fn load_state<P: Plugin>(shared: &Shared, text: &str) -> bool {
     shared.apply(&values, &name, false);
     for (i, k) in P::strings().iter().enumerate() {
         shared.set_string(i, h.get(&format!("string.{k}")).unwrap_or(""));
+    }
+    if let Some(d) = h.get("data") {
+        shared.set_data_hex(d);
     }
     if h.get("modified") == Some("1") {
         // Keep "modified" visible: the preset's own values are unknown here,

@@ -1,0 +1,17 @@
+[package]
+name = "nirubeat"
+description = "NIRUBEAT: A drum machine with ritual, industrial and gothic kits, its own sequencer and separate outputs (CLAP, VST3) for the NIRUX desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+niruaudio.workspace = true
+
+[dev-dependencies]
+niruaudio = { workspace = true, features = ["snap"] }

@@ -20,6 +20,17 @@ different.
 6. Add the slug to `PLUGINS` in `xtask/src/main.rs` and to `PLUGINS` in
    `uninstall.sh`, and copy `examples/snap.rs` from another plugin.
 
+Instruments: `kind()` returns `PluginKind::Instrument` (no audio input, a
+note input in CLAP and VST3); notes arrive in `Context::notes` with sample
+offsets (`NoteKind::On/Off/Choke/Bend/Cc/AllOff`), already split with the
+block. `aux_outputs()` names extra stereo outputs that the host can enable
+(a drum machine's separate outputs); implement `process_aux` to fill them.
+`data_len()` gives lock-free 32-bit words in `Shared::data`, saved with the
+project and in presets (`data = "hex"` in a preset file), for patterns and
+similar; `display_mouse` makes a `Widget::Display` interactive (clicks,
+drags, wheel). Instruments and plugins with extra outputs are CLAP and VST3
+only.
+
 Other hooks: `latency` and `needs_restart` (the host restarts the plugin when
 its latency must change), `tail_samples`, `self_noise`, `lv2()` (false for
 plugins that load files), `Context::transport` (tempo, song position,

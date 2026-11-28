@@ -81,6 +81,28 @@ pub enum Widget {
 pub type DrawFn = fn(u32, &mut Canvas, R, &Shared, &Palette);
 pub type LookFn = fn(u32, &Shared) -> u64;
 pub type BackgroundFn = fn(u32, &mut Canvas, R, &Palette);
+pub type MouseFn = fn(u32, MouseEvent, f32, f32, R, &Shared) -> bool;
+
+/// The mouse in a plugin display (`Plugin::display_mouse`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MouseEvent {
+    /// Button 1 left, 2 middle, 3 right; `shift` held.
+    Down {
+        button: u8,
+        shift: bool,
+        double: bool,
+    },
+    /// Moved with a button held after a handled Down.
+    Drag,
+    Up,
+    /// Scrolled: > 0 is up.
+    Wheel {
+        dy: f32,
+        shift: bool,
+    },
+    /// Moved without a button (hover).
+    Move,
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct EditorSpec {
@@ -94,11 +116,14 @@ pub struct EditorSpec {
     pub look: Option<LookFn>,
     /// Draws the still parts of `Widget::Display` into the faceplate.
     pub draw_background: Option<BackgroundFn>,
+    /// Mouse handling for `Widget::Display`.
+    pub mouse: Option<MouseFn>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Hit {
     Widget(usize),
+    Display(usize),
     Segment(usize, usize),
     Prev,
     Next,
@@ -195,6 +220,8 @@ pub struct Editor {
     mouse: (f32, f32),
     hover: Option<Hit>,
     drag: Option<Drag>,
+    /// A plugin display that took a mouse press (gets Drag and Up).
+    display_drag: Option<usize>,
     last_click: Option<(Hit, Instant)>,
     menu: Option<Menu>,
     entry: Option<Entry>,
@@ -263,6 +290,7 @@ impl Editor {
             mouse: (-1.0, -1.0),
             hover: None,
             drag: None,
+            display_drag: None,
             last_click: None,
             menu: None,
             entry: None,
@@ -420,6 +448,11 @@ impl Editor {
                 Widget::File { rect, .. } if rect.contains(x, y) => {
                     return Some(Hit::Widget(i));
                 }
+                Widget::Display { rect, .. }
+                    if rect.contains(x, y) && self.spec.mouse.is_some() =>
+                {
+                    return Some(Hit::Display(i));
+                }
                 Widget::Toggle { rect, .. } if rect.contains(x, y) => {
                     return Some(Hit::Widget(i));
                 }
@@ -429,9 +462,30 @@ impl Editor {
         None
     }
 
+    /// Send a mouse event to plugin display widget `i`.
+    fn display_event(&mut self, i: usize, ev: MouseEvent, x: f32, y: f32) -> bool {
+        let (Some(f), Some(Widget::Display { rect, id })) =
+            (self.spec.mouse, self.spec.widgets.get(i))
+        else {
+            return false;
+        };
+        let handled = f(*id, ev, x - rect.x, y - rect.y, *rect, &self.shared);
+        if handled {
+            self.looks[i] = Look::None;
+        }
+        handled
+    }
+
     pub fn mouse_move(&mut self, x: f32, y: f32) {
         let (x, y) = self.to_logical(x, y);
         self.mouse = (x, y);
+        if let Some(i) = self.display_drag {
+            self.display_event(i, MouseEvent::Drag, x, y);
+            return;
+        }
+        if let Some(Hit::Display(i)) = self.hit(x, y) {
+            self.display_event(i, MouseEvent::Move, x, y);
+        }
         if let Some(d) = &self.drag {
             let p = &self.params[d.param];
             let range = if d.fine { 900.0 } else { 220.0 };
@@ -565,11 +619,25 @@ impl Editor {
                 self.want_focus = true;
             }
             Hit::Gear => self.open_settings_menu(),
+            Hit::Display(i) => {
+                let ev = MouseEvent::Down {
+                    button,
+                    shift,
+                    double,
+                };
+                if self.display_event(i, ev, x, y) {
+                    self.display_drag = Some(i);
+                }
+            }
             Hit::Menu(_) => {}
         }
     }
 
     pub fn mouse_up(&mut self, button: u8) {
+        if let Some(i) = self.display_drag.take() {
+            let (x, y) = self.mouse;
+            self.display_event(i, MouseEvent::Up, x, y);
+        }
         if button == 1 {
             if let Some(d) = self.drag.take() {
                 self.shared
@@ -592,6 +660,10 @@ impl Editor {
             return;
         }
         match self.hover {
+            Some(Hit::Display(i)) => {
+                let (x, y) = self.mouse;
+                self.display_event(i, MouseEvent::Wheel { dy, shift }, x, y);
+            }
             Some(Hit::Widget(i)) => {
                 if let Widget::Knob { param, .. } = self.spec.widgets[i] {
                     let p = &self.params[param];
@@ -670,6 +742,9 @@ impl Editor {
 
     fn load_preset(&mut self, p: &Preset) {
         self.shared.apply(&p.values, &p.name, true);
+        if let Some(d) = &p.data {
+            self.shared.set_data_hex(d);
+        }
         self.message = None;
     }
 
@@ -706,7 +781,15 @@ impl Editor {
             self.flash("NO HOME FOLDER");
             return;
         };
-        match preset::save_user(self.params, &dir, name, &self.shared.snapshot()) {
+        match preset::save_user_with_data(
+            self.params,
+            &dir,
+            name,
+            &self.shared.snapshot(),
+            (!self.shared.data.is_empty())
+                .then(|| self.shared.data_hex())
+                .as_deref(),
+        ) {
             Ok(_) => {
                 self.reload_user();
                 let mut mark = self.shared.preset.lock().unwrap_or_else(|e| e.into_inner());

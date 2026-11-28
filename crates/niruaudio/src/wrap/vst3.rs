@@ -4,7 +4,9 @@
 //! host on its UI thread.
 use crate::gui::window::{preferred_size, EditorWindow};
 use crate::param::Kind;
-use crate::plugin::{load_state, save_state, Instance, Plugin, Status, Transport};
+use crate::plugin::{
+    load_state, save_state, Instance, Note, NoteKind, Plugin, PluginKind, Status, Transport,
+};
 use crate::shared::{Edit, Shared};
 use std::cell::{Cell, UnsafeCell};
 use std::ffi::{c_char, c_void, CStr};
@@ -142,6 +144,7 @@ pub fn factory<P: Plugin>() -> *mut c_void {
 struct Audio<P: Plugin> {
     instance: Instance<P>,
     events: Vec<(usize, usize, f32)>,
+    notes: Vec<Note>,
 }
 
 pub struct Vst3Plugin<P: Plugin> {
@@ -172,6 +175,7 @@ impl<P: Plugin> Vst3Plugin<P> {
             audio: UnsafeCell::new(Audio {
                 instance: Instance::new(shared.clone()),
                 events: Vec::with_capacity(1024),
+                notes: Vec::with_capacity(1024),
             }),
             shared,
             offline: AtomicBool::new(false),
@@ -253,8 +257,16 @@ impl<P: Plugin> IComponentTrait for Vst3Plugin<P> {
         kResultOk
     }
 
-    unsafe fn getBusCount(&self, media_type: MediaType, _dir: BusDirection) -> int32 {
+    unsafe fn getBusCount(&self, media_type: MediaType, dir: BusDirection) -> int32 {
+        let input = dir == BusDirections_::kInput as BusDirection;
+        let instrument = P::kind() == PluginKind::Instrument;
         if media_type == MediaTypes_::kAudio as MediaType {
+            match (input, instrument) {
+                (true, true) => 0,
+                (true, false) => 1,
+                (false, _) => 1 + P::aux_outputs().len() as int32,
+            }
+        } else if media_type == MediaTypes_::kEvent as MediaType && input && instrument {
             1
         } else {
             0
@@ -268,23 +280,36 @@ impl<P: Plugin> IComponentTrait for Vst3Plugin<P> {
         index: int32,
         bus: *mut BusInfo,
     ) -> tresult {
-        if media_type != MediaTypes_::kAudio as MediaType || index != 0 {
+        if index < 0 || index >= self.getBusCount(media_type, dir) {
             return kInvalidArgument;
         }
         let b = &mut *bus;
-        b.mediaType = MediaTypes_::kAudio as MediaType;
+        b.mediaType = media_type;
         b.direction = dir;
+        if media_type == MediaTypes_::kEvent as MediaType {
+            b.channelCount = 16;
+            copy_wstring("Notes", &mut b.name);
+            b.busType = BusTypes_::kMain as BusType;
+            b.flags = BusInfo_::BusFlags_::kDefaultActive as uint32;
+            return kResultOk;
+        }
         b.channelCount = 2;
-        copy_wstring(
-            if dir == BusDirections_::kInput as BusDirection {
-                "Input"
-            } else {
-                "Output"
-            },
-            &mut b.name,
-        );
-        b.busType = BusTypes_::kMain as BusType;
-        b.flags = BusInfo_::BusFlags_::kDefaultActive as uint32;
+        if index == 0 {
+            copy_wstring(
+                if dir == BusDirections_::kInput as BusDirection {
+                    "Input"
+                } else {
+                    "Output"
+                },
+                &mut b.name,
+            );
+            b.busType = BusTypes_::kMain as BusType;
+            b.flags = BusInfo_::BusFlags_::kDefaultActive as uint32;
+        } else {
+            copy_wstring(P::aux_outputs()[index as usize - 1], &mut b.name);
+            b.busType = BusTypes_::kAux as BusType;
+            b.flags = 0;
+        }
         kResultOk
     }
 
@@ -342,11 +367,23 @@ impl<P: Plugin> IAudioProcessorTrait for Vst3Plugin<P> {
         outputs: *mut SpeakerArrangement,
         num_outs: int32,
     ) -> tresult {
-        if num_ins != 1 || num_outs != 1 {
+        let want_in = if P::kind() == PluginKind::Instrument {
+            0
+        } else {
+            1
+        };
+        let want_out = 1 + P::aux_outputs().len() as int32;
+        if num_ins != want_in || num_outs != want_out {
             return kResultFalse;
         }
         let ok = |a: SpeakerArrangement| a == SpeakerArr::kStereo || a == SpeakerArr::kMono;
-        if ok(*inputs) && ok(*outputs) {
+        let ins = std::slice::from_raw_parts(inputs, num_ins.max(0) as usize);
+        let outs = std::slice::from_raw_parts(outputs, num_outs.max(0) as usize);
+        // Extra outputs are stereo; the main ones may be mono.
+        if ins.iter().all(|a| ok(*a))
+            && ok(outs[0])
+            && outs[1..].iter().all(|a| *a == SpeakerArr::kStereo)
+        {
             kResultTrue
         } else {
             kResultFalse
@@ -359,7 +396,7 @@ impl<P: Plugin> IAudioProcessorTrait for Vst3Plugin<P> {
         index: int32,
         arr: *mut SpeakerArrangement,
     ) -> tresult {
-        if index != 0 {
+        if index < 0 || index >= self.getBusCount(MediaTypes_::kAudio as MediaType, _dir) {
             return kInvalidArgument;
         }
         *arr = SpeakerArr::kStereo;
@@ -476,11 +513,75 @@ impl<P: Plugin> IAudioProcessorTrait for Vst3Plugin<P> {
                 transport.beats = Some(c.projectTimeMusic);
             }
         }
+        // Notes from the event bus.
+        audio.notes.clear();
+        if let Some(list) = ComRef::from_raw(d.inputEvents) {
+            for i in 0..list.getEventCount() {
+                let mut e: Event = std::mem::zeroed();
+                if list.getEvent(i, &mut e) != kResultOk
+                    || audio.notes.len() >= audio.notes.capacity()
+                {
+                    continue;
+                }
+                let offset = e.sampleOffset.max(0) as u32;
+                let kind = match e.r#type as u32 {
+                    t if t == Event_::EventTypes_::kNoteOnEvent as u32 => {
+                        let n = e.__field0.noteOn;
+                        if n.velocity <= 0.0 {
+                            NoteKind::Off {
+                                key: n.pitch.clamp(0, 127) as u8,
+                                velocity: 0.0,
+                            }
+                        } else {
+                            NoteKind::On {
+                                key: n.pitch.clamp(0, 127) as u8,
+                                velocity: n.velocity,
+                            }
+                        }
+                    }
+                    t if t == Event_::EventTypes_::kNoteOffEvent as u32 => {
+                        let n = e.__field0.noteOff;
+                        NoteKind::Off {
+                            key: n.pitch.clamp(0, 127) as u8,
+                            velocity: n.velocity,
+                        }
+                    }
+                    _ => continue,
+                };
+                let channel = match kind {
+                    NoteKind::On { .. } => e.__field0.noteOn.channel,
+                    _ => e.__field0.noteOff.channel,
+                };
+                audio.notes.push(Note {
+                    offset,
+                    kind,
+                    channel: channel.clamp(0, 15) as u8,
+                });
+            }
+            audio.notes.sort_by_key(|n| n.offset);
+        }
+        // Extra outputs: the output buses after the main one.
+        let mut aux: [[*mut f32; 2]; 16] = [[std::ptr::null_mut(); 2]; 16];
+        let n_aux = P::aux_outputs().len().min(16);
+        for (k, slot) in aux.iter_mut().enumerate().take(n_aux) {
+            if ((k + 1) as int32) < d.numOutputs && !d.outputs.is_null() {
+                let b = &*d.outputs.add(k + 1);
+                let ch = b.__field0.channelBuffers32;
+                if !ch.is_null() && b.numChannels >= 2 {
+                    *slot = [*ch, *ch.add(1)];
+                }
+            }
+        }
         let mut evs = audio.events.iter().copied();
-        let status =
-            audio
-                .instance
-                .process(&inputs[..n_in], &outputs[..n_out], n, transport, &mut evs);
+        let status = audio.instance.process_full(
+            &inputs[..n_in],
+            &outputs[..n_out],
+            &audio.notes,
+            &aux[..n_aux],
+            n,
+            transport,
+            &mut evs,
+        );
         if !d.outputs.is_null() {
             (*d.outputs).silenceFlags = if status == Status::Silent {
                 (1 << n_out) - 1

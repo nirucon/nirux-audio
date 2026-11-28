@@ -95,6 +95,10 @@ pub struct Shared {
     pub strings_gen: AtomicU64,
     /// Data the plugin shows in its displays (`Plugin::scope_len` slots).
     pub scope: Box<[AtomicF32]>,
+    /// Words saved with the project (`Plugin::data_len`), lock-free.
+    pub data: Box<[AtomicU32]>,
+    /// Bumped when `data` changes from the editor or a loaded state.
+    pub data_gen: AtomicU64,
     /// A short status line from the plugin (e.g. "model loaded"), and its generation.
     pub status: Mutex<String>,
     pub status_gen: AtomicU64,
@@ -122,6 +126,8 @@ impl Shared {
             scope: (0..scope).map(|_| AtomicF32::new(0.0)).collect(),
             status: Mutex::new(String::new()),
             status_gen: AtomicU64::new(0),
+            data: Box::new([]),
+            data_gen: AtomicU64::new(0),
             params,
             values: params.iter().map(|p| AtomicF32::new(p.default)).collect(),
             generation: AtomicU64::new(1),
@@ -276,6 +282,48 @@ impl Shared {
                 *slot = v.to_string();
                 self.strings_gen.fetch_add(1, Ordering::Release);
                 self.generation.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Give the instance `n` saved data words (at creation).
+    pub fn init_data(&mut self, n: usize) {
+        self.data = (0..n).map(|_| AtomicU32::new(0)).collect();
+    }
+
+    #[inline]
+    pub fn data_get(&self, i: usize) -> u32 {
+        self.data
+            .get(i)
+            .map(|d| d.load(Ordering::Relaxed))
+            .unwrap_or(0)
+    }
+
+    /// Set a data word (editor or loader); marks the project changed.
+    pub fn data_set(&self, i: usize, v: u32) {
+        if let Some(d) = self.data.get(i) {
+            if d.swap(v, Ordering::Relaxed) != v {
+                self.data_gen.fetch_add(1, Ordering::Release);
+                self.generation.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// The data as hex (8 digits per word), for the saved state.
+    pub fn data_hex(&self) -> String {
+        self.data
+            .iter()
+            .map(|d| format!("{:08x}", d.load(Ordering::Relaxed)))
+            .collect()
+    }
+
+    pub fn set_data_hex(&self, text: &str) {
+        for (i, chunk) in text.trim().as_bytes().chunks(8).enumerate() {
+            if let Some(v) = std::str::from_utf8(chunk)
+                .ok()
+                .and_then(|c| u32::from_str_radix(c, 16).ok())
+            {
+                self.data_set(i, v);
             }
         }
     }

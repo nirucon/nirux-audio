@@ -173,6 +173,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "nirubeat"
+version = "0.2.0"
+dependencies = [
+ "niruaudio",
+]
+
+[[package]]
+name = "nirudark"
+version = "0.2.0"
+dependencies = [
+ "niruaudio",
+]
+
+[[package]]
 name = "nirudelay"
 version = "0.2.0"
 dependencies = [
@@ -194,7 +208,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "nirumaster"
+version = "0.2.0"
+dependencies = [
+ "niruaudio",
+]
+
+[[package]]
 name = "nirunam"
+version = "0.2.0"
+dependencies = [
+ "niruaudio",
+]
+
+[[package]]
+name = "nirusynth"
 version = "0.2.0"
 dependencies = [
  "niruaudio",

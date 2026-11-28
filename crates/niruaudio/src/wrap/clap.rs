@@ -5,7 +5,9 @@
 //! are built once per process.
 use crate::gui::window::{preferred_size, EditorWindow};
 use crate::param::Kind;
-use crate::plugin::{load_state, save_state, Instance, Plugin, Status, Transport};
+use crate::plugin::{
+    load_state, save_state, Instance, Note, NoteKind, Plugin, PluginKind, Status, Transport,
+};
 use crate::shared::{Edit, Shared};
 use clap_sys::entry::clap_plugin_entry;
 use clap_sys::events::*;
@@ -17,7 +19,7 @@ use clap_sys::ext::render::*;
 use clap_sys::ext::state::*;
 use clap_sys::factory::plugin_factory::*;
 use clap_sys::host::clap_host;
-use clap_sys::id::clap_id;
+use clap_sys::id::{clap_id, CLAP_INVALID_ID};
 use clap_sys::plugin::*;
 use clap_sys::process::*;
 use clap_sys::stream::{clap_istream, clap_ostream};
@@ -154,6 +156,7 @@ unsafe extern "C" fn factory_create<P: Plugin>(
         audio: UnsafeCell::new(Audio {
             instance: Instance::new(shared.clone()),
             events: Vec::with_capacity(512),
+            notes: Vec::with_capacity(1024),
             edits: Vec::with_capacity(256),
         }),
         shared,
@@ -169,6 +172,7 @@ unsafe extern "C" fn factory_create<P: Plugin>(
 struct Audio<P: Plugin> {
     instance: Instance<P>,
     events: Vec<(usize, usize, f32)>,
+    notes: Vec<Note>,
     edits: Vec<Edit>,
 }
 
@@ -298,6 +302,53 @@ unsafe fn read_events<P: Plugin>(
     out.sort_by_key(|e| e.0);
 }
 
+/// Read note and MIDI events into `out`, sorted by time.
+unsafe fn read_notes(list: *const clap_input_events, out: &mut Vec<Note>) {
+    out.clear();
+    if list.is_null() {
+        return;
+    }
+    let (Some(size), Some(get)) = ((*list).size, (*list).get) else {
+        return;
+    };
+    for i in 0..size(list) {
+        let h = get(list, i);
+        if h.is_null() || (*h).space_id != CLAP_CORE_EVENT_SPACE_ID || out.len() >= out.capacity() {
+            continue;
+        }
+        let time = (*h).time;
+        let note = match (*h).type_ {
+            CLAP_EVENT_NOTE_ON | CLAP_EVENT_NOTE_OFF | CLAP_EVENT_NOTE_CHOKE => {
+                let e = &*(h as *const clap_event_note);
+                if e.key < 0 || e.key > 127 {
+                    continue;
+                }
+                let key = e.key as u8;
+                let velocity = e.velocity as f32;
+                let kind = match (*h).type_ {
+                    CLAP_EVENT_NOTE_ON => NoteKind::On { key, velocity },
+                    CLAP_EVENT_NOTE_OFF => NoteKind::Off { key, velocity },
+                    _ => NoteKind::Choke { key },
+                };
+                Some(Note {
+                    offset: time,
+                    kind,
+                    channel: e.channel.clamp(0, 15) as u8,
+                })
+            }
+            CLAP_EVENT_MIDI => {
+                let e = &*(h as *const clap_event_midi);
+                Note::from_midi(time, e.data)
+            }
+            _ => None,
+        };
+        if let Some(n) = note {
+            out.push(n);
+        }
+    }
+    out.sort_by_key(|n| n.offset);
+}
+
 /// Tell the host about editor changes.
 unsafe fn write_edits(
     shared: &Shared,
@@ -404,10 +455,28 @@ unsafe extern "C" fn plugin_process<P: Plugin>(
                 Some(t.song_pos_beats as f64 / clap_sys::fixedpoint::CLAP_BEATTIME_FACTOR as f64);
         }
     }
+    read_notes(pr.in_events, &mut audio.notes);
+    // Extra outputs: the host's buses after the main one.
+    let mut aux: [[*mut f32; 2]; 16] = [[std::ptr::null_mut(); 2]; 16];
+    let n_aux = P::aux_outputs().len().min(16);
+    for (k, slot) in aux.iter_mut().enumerate().take(n_aux) {
+        if (k + 1) < pr.audio_outputs_count as usize && !pr.audio_outputs.is_null() {
+            let b = &*pr.audio_outputs.add(k + 1);
+            if !b.data32.is_null() && b.channel_count >= 2 {
+                *slot = [*b.data32, *b.data32.add(1)];
+            }
+        }
+    }
     let mut evs = audio.events.iter().copied();
-    let status = audio
-        .instance
-        .process(&inputs[..n_in], &outputs[..n_out], n, transport, &mut evs);
+    let status = audio.instance.process_full(
+        &inputs[..n_in],
+        &outputs[..n_out],
+        &audio.notes,
+        &aux[..n_aux],
+        n,
+        transport,
+        &mut evs,
+    );
     if n_out > 0 && !pr.audio_outputs.is_null() {
         (*pr.audio_outputs).constant_mask = 0;
     }
@@ -443,6 +512,8 @@ unsafe extern "C" fn plugin_extension<P: Plugin>(
         &GuiExt::<P>::EXT as *const _ as *const c_void
     } else if id == CLAP_EXT_LATENCY {
         &LatencyExt::<P>::EXT as *const _ as *const c_void
+    } else if id == clap_sys::ext::note_ports::CLAP_EXT_NOTE_PORTS {
+        &NotePortsExt::<P>::EXT as *const _ as *const c_void
     } else if id == clap_sys::ext::tail::CLAP_EXT_TAIL {
         &TailExt::<P>::EXT as *const _ as *const c_void
     } else if id == CLAP_EXT_RENDER {
@@ -469,25 +540,72 @@ impl<P: Plugin> AudioPortsExt<P> {
         count: Some(Self::count),
         get: Some(Self::get),
     };
-    unsafe extern "C" fn count(_: *const clap_plugin, _is_input: bool) -> u32 {
-        1
+    unsafe extern "C" fn count(_: *const clap_plugin, is_input: bool) -> u32 {
+        if is_input {
+            if P::kind() == PluginKind::Instrument {
+                0
+            } else {
+                1
+            }
+        } else {
+            1 + P::aux_outputs().len() as u32
+        }
     }
     unsafe extern "C" fn get(
-        _: *const clap_plugin,
+        p: *const clap_plugin,
         index: u32,
         is_input: bool,
         info: *mut clap_audio_port_info,
     ) -> bool {
-        if index != 0 || info.is_null() {
+        if index >= Self::count(p, is_input) || info.is_null() {
+            return false;
+        }
+        let i = &mut *info;
+        i.id = index;
+        if index == 0 {
+            copy_str(&mut i.name, if is_input { "Input" } else { "Output" });
+            i.flags = CLAP_AUDIO_PORT_IS_MAIN;
+            i.in_place_pair = if P::kind() == PluginKind::Instrument {
+                CLAP_INVALID_ID
+            } else {
+                0
+            };
+        } else {
+            copy_str(&mut i.name, P::aux_outputs()[index as usize - 1]);
+            i.flags = 0;
+            i.in_place_pair = CLAP_INVALID_ID;
+        }
+        i.channel_count = 2;
+        i.port_type = CLAP_PORT_STEREO.as_ptr();
+        true
+    }
+}
+
+struct NotePortsExt<P>(PhantomData<P>);
+impl<P: Plugin> NotePortsExt<P> {
+    const EXT: clap_sys::ext::note_ports::clap_plugin_note_ports =
+        clap_sys::ext::note_ports::clap_plugin_note_ports {
+            count: Some(Self::count),
+            get: Some(Self::get),
+        };
+    unsafe extern "C" fn count(_: *const clap_plugin, is_input: bool) -> u32 {
+        (is_input && P::kind() == PluginKind::Instrument) as u32
+    }
+    unsafe extern "C" fn get(
+        p: *const clap_plugin,
+        index: u32,
+        is_input: bool,
+        info: *mut clap_sys::ext::note_ports::clap_note_port_info,
+    ) -> bool {
+        use clap_sys::ext::note_ports::*;
+        if index >= Self::count(p, is_input) || info.is_null() {
             return false;
         }
         let i = &mut *info;
         i.id = 0;
-        copy_str(&mut i.name, if is_input { "Input" } else { "Output" });
-        i.flags = CLAP_AUDIO_PORT_IS_MAIN;
-        i.channel_count = 2;
-        i.port_type = CLAP_PORT_STEREO.as_ptr();
-        i.in_place_pair = 0;
+        i.supported_dialects = CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI;
+        i.preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
+        copy_str(&mut i.name, "Notes");
         true
     }
 }
