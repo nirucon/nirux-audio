@@ -35,7 +35,9 @@ jobs:
           HOME="$T" XDG_CONFIG_HOME="$T/.config" XDG_DATA_HOME="$T/.local/share" DISPLAY=:99 \
             target/release/xtask hosttest "$RUNNER_TEMP/dist"
       - name: LV2 metadata
-        run: LV2_PATH="$RUNNER_TEMP/dist/NIRUTAPE.lv2" lv2info https://github.com/nirucon/nirux-audio/nirutape
+        run: |
+          mkdir -p "$RUNNER_TEMP/lv2" && cp -r "$RUNNER_TEMP/dist/NIRUTAPE.lv2" "$RUNNER_TEMP/lv2/"
+          LV2_PATH="$RUNNER_TEMP/lv2" lv2info https://github.com/nirucon/nirux-audio/nirutape | grep -q "Name: *NIRUTAPE"
       - name: Install into a temporary home
         run: |
           T=$(mktemp -d)
