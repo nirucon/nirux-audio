@@ -10,4 +10,5 @@ speaker = "Walkie"
 drive = 50
 dropout = 15
 noise = -3
+noise_mode = "Always"
 output = -6.3

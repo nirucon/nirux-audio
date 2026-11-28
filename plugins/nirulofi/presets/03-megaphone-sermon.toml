@@ -8,4 +8,5 @@ speaker = "Megaphone"
 drive = 70
 rattle = 30
 noise = -40
+noise_mode = "Follow"
 output = -1.4

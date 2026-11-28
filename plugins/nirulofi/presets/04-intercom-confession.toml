@@ -9,3 +9,4 @@ drive = 45
 size = 20
 dropout = 10
 noise = -40
+noise_mode = "Follow"

@@ -10,4 +10,5 @@ speaker = "Cabinet"
 drive = 15
 amount = 80
 noise = -6
+noise_mode = "Always"
 output = -1.9

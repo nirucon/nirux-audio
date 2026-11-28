@@ -239,6 +239,7 @@ fn the_noise_bed_plays_from_silence_and_says_so() {
     for m in 1..MEDIA.len() {
         let mut v = medium(m, 50.0, 30.0);
         v[NOISE] = 0.0;
+        v[NOISE_MODE] = NM_ALWAYS as f32;
         assert!(NiruLofi::self_noise(&v));
         let y = run(&v, &x);
         let level = db(rms(&y[24000..]));
@@ -255,12 +256,209 @@ fn the_noise_bed_plays_from_silence_and_says_so() {
     }
 }
 
+// ------------------------------------------------------------ noise mode
+
+/// The largest step from one sample to the next.
+fn max_step(x: &[f32]) -> f32 {
+    x.windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0, f32::max)
+}
+
+#[test]
+fn noise_mode_defaults_to_follow() {
+    assert_eq!(PARAMS[NOISE_MODE].default as usize, NM_FOLLOW);
+    assert_eq!(defaults()[NOISE_MODE] as usize, NM_FOLLOW);
+    assert_eq!(NOISE_MODES[NM_FOLLOW], "Follow");
+    assert_eq!(NOISE_MODES[NM_ALWAYS], "Always");
+    // Saved states and presets without the key get Follow.
+    let old =
+        "# Old\nname = \"Old\"\ncategory = \"Start\"\n\n[params]\nmedium = \"Vinyl\"\nnoise = 0\n";
+    let p = parse_preset(&PARAMS, old, true);
+    assert_eq!(p.values[NOISE_MODE] as usize, NM_FOLLOW);
+    assert_eq!(preset(0)[NOISE_MODE] as usize, NM_FOLLOW);
+    let mut v = medium(M_VINYL, 50.0, 30.0);
+    v[NOISE] = 0.0;
+    assert!(!NiruLofi::self_noise(&v));
+    v[NOISE_MODE] = NM_ALWAYS as f32;
+    assert!(NiruLofi::self_noise(&v));
+}
+
+#[test]
+fn follow_fades_the_bed_out_after_the_input_stops() {
+    // A second of program, then silence: the bed holds 1 s, fades over
+    // 2 s and the output is silent by 3.5 s after the input stopped.
+    let mut x = program(48000);
+    x.extend(vec![0.0; 48000 * 5]);
+    let quiet_at = 48000;
+    let mut cases: Vec<(String, Vec<f32>)> = (1..MEDIA.len())
+        .map(|m| {
+            let mut v = medium(m, 50.0, 30.0);
+            v[NOISE] = 0.0;
+            (MEDIA[m].to_string(), v)
+        })
+        .collect();
+    for t in FACTORY {
+        let p = parse_preset(&PARAMS, t, true);
+        let mut v = p.values;
+        v[NOISE_MODE] = NM_FOLLOW as f32;
+        cases.push((p.name, v));
+    }
+    for (name, v) in &cases {
+        assert!(!NiruLofi::self_noise(v), "{name}");
+        let (l, r) = run_sr(SR, v, &x, &x, playing(0.0));
+        let late = quiet_at + (3.5 * SR) as usize;
+        let peak = l[late..]
+            .iter()
+            .chain(&r[late..])
+            .fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(peak < 1e-6, "{name}: {peak} after 3.5 s");
+        // (The codec's bed is sparse clicks, too few to measure here; the
+        // walkie keeps its own carrier hiss while the bed holds its
+        // squelch open, then closes with its tail.)
+        let kind = v[MEDIUM] as usize;
+        let walkie = v[SPEAKER] as usize == S_WALKIE;
+        if kind != M_OFF && kind != M_CODEC && !walkie && v[NOISE] > PARAMS[NOISE].min + 0.01 {
+            // Still there in the hold (no pumping between phrases) ...
+            let hold = &l[quiet_at + 24000..quiet_at + 44000];
+            assert!(db(rms(hold)) > -100.0, "{name}: no bed in the hold");
+            // ... and fading smoothly, not cut: half way through the fade
+            // it is still audible, a quarter of the way from the end less.
+            let mid = db(rms(&l[quiet_at + 96000 - 2400..quiet_at + 96000 + 2400]));
+            let end = db(rms(&l[quiet_at + 132000 - 2400..quiet_at + 132000 + 2400]));
+            assert!(mid > end + 6.0, "{name}: {mid} {end}");
+        }
+    }
+}
+
+#[test]
+fn follow_brings_the_bed_back_quickly_without_a_click() {
+    let n0 = 48000 * 5;
+    for m in [M_VINYL, M_SHELLAC, M_AM, M_SHORTWAVE, M_FILM, M_VHS] {
+        let mut v = medium(m, 50.0, 0.0);
+        v[NOISE] = 0.0;
+        // A quiet tone (-54 dBFS) after five seconds of silence: above the
+        // follower's threshold, too small to step by itself.
+        let mut x = vec![0.0f32; n0];
+        x.extend(sine(100.0, 0.002, 48000));
+        let mut e = Engine::new(SR);
+        let (y, _) = run_engine(&mut e, SR, &v, &x, &x, playing(0.0));
+        assert!(e.follow_gain() > 0.999);
+        // Silent before, the bed back within 100 ms.
+        assert!(db(rms(&y[n0 - 4800..n0])) < -120.0, "{}", MEDIA[m]);
+        v[NOISE_MODE] = NM_ALWAYS as f32;
+        let (full, _) = run_sr(SR, &v, &x, &x, playing(0.0));
+        let back = db(rms(&y[n0 + 4800..n0 + 24000]));
+        let steady = db(rms(&full[n0 + 4800..n0 + 24000]));
+        // (The machines' clatter and hum pick up at another phase.)
+        assert!((back - steady).abs() < 2.5, "{}: {back} {steady}", MEDIA[m]);
+        // A fade, not a switch: the first 2 ms are well under the bed and
+        // no step is larger than the bed's own steps in a steady second.
+        let first = db(rms(&y[n0..n0 + 96]));
+        assert!(first < steady - 12.0, "{}: {first} {steady}", MEDIA[m]);
+        // Around the onset the steps are a fraction of the bed's own (a
+        // switch would jump at once); later the bed's own hits and pops.
+        let own = max_step(&full[n0 + 4800..n0 + 48000]);
+        let onset = max_step(&y[n0 - 480..n0 + 480]);
+        assert!(onset < own * 0.25, "{}: {onset} {own}", MEDIA[m]);
+        let jump = max_step(&y[n0 - 480..n0 + 4800]);
+        assert!(jump < own * 1.3, "{}: {jump} {own}", MEDIA[m]);
+    }
+}
+
+#[test]
+fn always_keeps_the_bed_in_silence() {
+    let x = vec![0.0f32; 48000 * 6];
+    for m in 1..MEDIA.len() {
+        let mut v = medium(m, 50.0, 30.0);
+        v[NOISE] = 0.0;
+        v[NOISE_MODE] = NM_ALWAYS as f32;
+        let y = run(&v, &x);
+        let early = db(rms(&y[24000..72000]));
+        let late = db(rms(&y[48000 * 5..]));
+        assert!(early > -80.0 && late > -100.0, "{}: {early}", MEDIA[m]);
+        // The codec's bed is sparse bit-error clicks, the rest is steady.
+        if m != M_CODEC {
+            assert!((early - late).abs() < 3.0, "{}: {early} {late}", MEDIA[m]);
+        }
+    }
+}
+
+#[test]
+fn the_kit_lets_a_following_bed_sleep_and_wakes_it() {
+    use niruaudio::plugin::{Instance, Status};
+    let mut v = medium(M_VINYL, 60.0, 30.0);
+    v[NOISE] = 0.0;
+    for mode in [NM_FOLLOW, NM_ALWAYS] {
+        v[NOISE_MODE] = mode as f32;
+        let shared = niruaudio::plugin::new_shared::<NiruLofi>();
+        for (i, x) in v.iter().enumerate() {
+            shared.set(i, *x);
+        }
+        let mut inst = Instance::<NiruLofi>::new(shared);
+        inst.activate(SR, 512);
+        let mut block = |x: &[f32]| -> (Status, Vec<f32>) {
+            let mut il = x.to_vec();
+            let mut ir = x.to_vec();
+            il.resize(512, 0.0);
+            ir.resize(512, 0.0);
+            let (mut ol, mut or) = (vec![0.0f32; 512], vec![0.0f32; 512]);
+            let st = unsafe {
+                inst.process(
+                    &[il.as_ptr(), ir.as_ptr()],
+                    &[ol.as_mut_ptr(), or.as_mut_ptr()],
+                    512,
+                    Transport::default(),
+                    &mut std::iter::empty(),
+                )
+            };
+            (st, ol)
+        };
+        let prog = program(48000);
+        for c in prog.chunks(512) {
+            block(c);
+        }
+        // Silence: the bed's hold and fade, then two silent seconds.
+        let silence = [0.0f32; 512];
+        let mut slept_at = None;
+        let mut last_sound = 0.0f32;
+        for k in 0..(48000 * 8 / 512) {
+            let (st, y) = block(&silence);
+            if st == Status::Silent && slept_at.is_none() {
+                slept_at = Some(k * 512);
+            }
+            if y.iter().any(|s| s.abs() > 1e-6) {
+                last_sound = (k * 512) as f32 / SR;
+                assert!(slept_at.is_none(), "sound after sleeping");
+            }
+        }
+        if mode == NM_ALWAYS {
+            assert!(slept_at.is_none(), "Always must stay awake");
+            continue;
+        }
+        let slept = slept_at.expect("Follow sleeps") as f32 / SR;
+        assert!(last_sound > 1.5 && last_sound < 3.5, "{last_sound}");
+        assert!(slept > last_sound + 1.9 && slept < 6.0, "{slept}");
+        // Waking: the input comes back, and so does the bed, from a fade.
+        let tone = sine(100.0, 0.002, 48000 / 2);
+        let mut out = Vec::new();
+        for c in tone.chunks(512) {
+            let (st, y) = block(c);
+            assert_eq!(st, Status::Sound);
+            out.extend(y);
+        }
+        assert!(db(rms(&out[4800..24000])) > -75.0);
+        assert!(max_step(&out[..4800]) < 0.05);
+    }
+}
+
 #[test]
 fn the_noise_never_repeats() {
     // 1 s windows of a 12 s noise bed: no two are alike at zero lag.
     for m in [M_VINYL, M_SHELLAC, M_AM, M_SHORTWAVE, M_FILM, M_VHS] {
         let mut v = medium(m, 60.0, 30.0);
         v[NOISE] = 0.0;
+        v[NOISE_MODE] = NM_ALWAYS as f32;
         let y = run(&v, &vec![0.0; 12 * 48000]);
         let w: Vec<&[f32]> = y.chunks_exact(48000).skip(1).collect();
         for i in 0..w.len() {
@@ -485,12 +683,14 @@ fn film_and_vhs_have_their_machines_in_the_noise() {
     let x = vec![0.0f32; 96000];
     let mut v = medium(M_VHS, 50.0, 0.0);
     v[NOISE] = 0.0;
+    v[NOISE_MODE] = NM_ALWAYS as f32;
     let y = run(&v, &x);
     let whine = tone_amp(&y[24000..], 15625.0, SR);
     let buzz = tone_amp(&y[24000..], 150.0, SR);
     assert!(whine > 3e-4 && buzz > 1e-4, "{whine} {buzz}");
     let mut v = medium(M_FILM, 50.0, 0.0);
     v[NOISE] = 0.0;
+    v[NOISE_MODE] = NM_ALWAYS as f32;
     let y = run(&v, &x);
     assert!(tone_amp(&y[24000..], 15625.0, SR) < whine * 0.1);
     assert!(tone_amp(&y[24000..], 50.0, SR) > 1e-3, "projector hum");
@@ -769,6 +969,42 @@ fn factory_presets_are_complete_and_unique() {
         if i > 0 && cats[i - 1] != *c {
             assert!(!cats[..i].contains(c), "category {c} is split");
         }
+    }
+}
+
+#[test]
+fn presets_keep_the_bed_under_the_music() {
+    // Where the noise is the point the bed plays always; everywhere else
+    // it follows the input and sits at least 20 dB under the program.
+    let always = [
+        "Last Transmission",
+        "Haunted Radio Pad",
+        "Dead Channel",
+        "Numbers Station",
+        "Late Night AM",
+        "Signal from the Crypt",
+    ];
+    let x = program(48000 * 3);
+    let z = vec![0.0f32; 48000 * 3];
+    for t in FACTORY {
+        let p = parse_preset(&PARAMS, t, true);
+        let mode = p.values[NOISE_MODE] as usize;
+        let want = if always.contains(&p.name.as_str()) {
+            NM_ALWAYS
+        } else {
+            NM_FOLLOW
+        };
+        assert_eq!(mode, want, "{}", p.name);
+        if mode == NM_ALWAYS {
+            continue;
+        }
+        let mut v = p.values.clone();
+        v[NOISE_MODE] = NM_ALWAYS as f32;
+        let (y, _) = run_sr(SR, &v, &x, &x, playing(0.0));
+        let (b, _) = run_sr(SR, &v, &z, &z, playing(0.0));
+        let gap = kdb(&y[48000..]) - kdb(&b[48000..]);
+        eprintln!("{:>26}: the bed {gap:.1} dB under the program", p.name);
+        assert!(gap >= 20.0, "{}: {gap:.1} dB", p.name);
     }
 }
 

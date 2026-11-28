@@ -11,4 +11,5 @@ drive = 60
 rattle = 50
 size = 10
 noise = -8
+noise_mode = "Follow"
 output = -3.9

@@ -10,3 +10,4 @@ band = -20
 speaker = "Phone"
 drive = 35
 noise = -6
+noise_mode = "Follow"

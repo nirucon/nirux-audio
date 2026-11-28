@@ -10,4 +10,5 @@ band = -40
 speaker = "Pocket"
 drive = 30
 noise = 3
+noise_mode = "Always"
 output = -7.1

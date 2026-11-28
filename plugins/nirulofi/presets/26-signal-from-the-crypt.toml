@@ -13,4 +13,5 @@ stutter = 25
 grid = "1/8"
 seed = "13"
 noise = 5
+noise_mode = "Always"
 output = -3.9

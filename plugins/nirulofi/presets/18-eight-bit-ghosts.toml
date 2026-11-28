@@ -11,3 +11,4 @@ stutter = 15
 grid = "1/16"
 seed = "11"
 noise = -40
+noise_mode = "Follow"

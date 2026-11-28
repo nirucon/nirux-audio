@@ -11,4 +11,5 @@ speaker = "Cabinet"
 drive = 30
 size = -40
 noise = -6
+noise_mode = "Follow"
 output = -1.1

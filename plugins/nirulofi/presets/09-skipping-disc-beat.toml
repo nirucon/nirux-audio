@@ -10,4 +10,5 @@ stretch = 20
 grid = "1/8"
 seed = "7"
 noise = -40
+noise_mode = "Follow"
 output = 0.9

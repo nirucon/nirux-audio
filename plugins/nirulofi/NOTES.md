@@ -48,6 +48,7 @@ allocation, locking or I/O in `process`.
 | Seed | 1 to 32 | Which glitch pattern (repeatable) |
 | Amount | 0 to 100 % | Everything from clean (0) to the full setting (100) |
 | Noise | -40 dB (Off) to +20 dB | The medium's own noise, separate from the processing |
+| Noise Mode | Always, Follow (default) | Follow: the noise bed stops with the input (the Follow lamp in Master) |
 | Mix | 0 to 100 % | Dry and lo-fi blend |
 | Output | -24 to +24 dB | Output level |
 
@@ -59,6 +60,40 @@ chances scale with it. So turning it down never combs against the dry
 signal the way Mix can. The Noise level is not touched by Amount. At
 Amount 0 the output is within 0.5 dB of the input and every half-octave
 band within 1.5 dB (tested).
+
+## Noise Mode
+
+The medium's noise bed (crackle, frying, static, hum, grain, hiss) is
+generated, so it would play from silence. Noise Mode decides when:
+
+- Follow (the default, and what a saved state without the key gets): a
+  follower on the dry input, before anything else in the chain, keeps
+  the bed at full level while the input is above -60 dBFS (quiet reverb
+  tails still count), holds it 1 s after the input goes quiet (no pumping
+  between notes or phrases), then fades it out over 2 s along a smooth S
+  curve, like a record or a tape running down. When the input returns
+  the bed comes back over 50 ms, without a click. The gain is worked out
+  per sample and reaches the medium as a straight line per 32-sample
+  sub-block. With the bed faded out its generators are not run at all.
+  The plugin then reports no noise of its own (`self_noise` is false), so
+  once the output has been silent for two seconds the kit lets the host
+  put it to sleep; the reported tail is 3.2 s (hold, fade and a margin)
+  so a host does not cut the fade short. Waking needs nothing: the bed
+  is at zero and fades in with the new input.
+- Always: the bed plays all the time, as before, and the plugin keeps
+  the host from putting it to sleep.
+
+The walkie's squelch noises are left as they are: the squelch already
+gates itself on the signal it hears. With a loud bed in Follow the
+squelch stays open (with its faint carrier hiss) until the bed has faded
+under it, then closes with its usual burst, like a radio letting go.
+
+Tested: in Follow the output is silent (under -120 dBFS) 3.5 s after the
+input stops, for every medium and every preset, and the kit reports the
+plugin silent two seconds after that; the bed is back within 100 ms of
+a -54 dBFS input with no step larger than a quarter of the bed's own
+around the onset; Always keeps the bed level in silence; a state
+without the key loads as Follow.
 
 ## The sampler
 
@@ -197,6 +232,14 @@ in how much the level moves).
 - Mix bus: Noir Vinyl Bus, Late Night AM, Old Cinema, Jukebox in the Next
   Room
 - Broken: Dying Stream, Bit Rot, Warped and Worn, Signal from the Crypt
+
+Noise Mode: the presets where the noise is the point play their bed
+always: Last Transmission, Haunted Radio Pad, Dead Channel, Numbers
+Station, Late Night AM and Signal from the Crypt. Every other preset
+follows the input, and its bed sits at least 20 dB under the program
+(K-weighted, tested). To get there 1930s Gramophone went from +2 to
+-7 dB, Warped and Worn from +4 to -2 dB and VHS Nightmare from +2 to
+0 dB.
 
 ## Cost
 

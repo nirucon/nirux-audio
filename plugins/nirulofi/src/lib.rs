@@ -97,6 +97,11 @@ pub fn editor_spec() -> EditorSpec {
         rect: R::new(x, y, w, h),
         label,
     };
+    let toggle = |param, x, y, w, label| Widget::Toggle {
+        param,
+        rect: R::new(x, y, w, 18.0),
+        label,
+    };
     let switch = |param, x, y, w, label| Widget::Switch {
         param,
         rect: R::new(x, y, w, 22.0),
@@ -125,6 +130,8 @@ pub fn editor_spec() -> EditorSpec {
         group(786.0, r1, 178.0, 208.0, "Master"),
         knob(AMOUNT, 836.0, k1 + 12.0, 60.0, "Amount"),
         knob(NOISE, 920.0, k1 + 12.0, SMALL, "Noise"),
+        // Lit: the noise follows the input (Noise Mode Follow).
+        toggle(NOISE_MODE, 890.0, r1 + 16.0, 64.0, "Follow"),
         knob(MIX, 836.0, k2, SMALL, "Mix"),
         knob(OUTPUT, 920.0, k2, SMALL, "Output"),
         // The sampler.
@@ -241,7 +248,10 @@ impl Plugin for NiruLofi {
     }
 
     fn self_noise(values: &[f32]) -> bool {
-        values[MEDIUM] as usize != M_OFF
+        // Follow: the bed fades out with the input, and the output then
+        // goes silent, so the host may let the plugin sleep.
+        values[NOISE_MODE] as usize == NM_ALWAYS
+            && values[MEDIUM] as usize != M_OFF
             && values[NOISE] > PARAMS[NOISE].min + 0.01
             && values[MIX] > 0.0
     }

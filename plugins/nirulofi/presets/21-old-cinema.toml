@@ -8,3 +8,4 @@ age = 30
 drift = 20
 amount = 75
 noise = -6
+noise_mode = "Follow"

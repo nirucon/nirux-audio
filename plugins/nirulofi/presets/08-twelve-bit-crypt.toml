@@ -10,3 +10,4 @@ bits = "12"
 rate = 15000
 aa = "Vintage"
 noise = -10
+noise_mode = "Follow"

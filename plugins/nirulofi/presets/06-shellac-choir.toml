@@ -9,3 +9,4 @@ drift = 30
 speaker = "Cabinet"
 drive = 20
 noise = -4
+noise_mode = "Follow"

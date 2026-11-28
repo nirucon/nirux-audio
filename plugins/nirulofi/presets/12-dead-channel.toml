@@ -9,4 +9,5 @@ drift = 80
 speaker = "TV"
 drive = 30
 noise = 8
+noise_mode = "Always"
 output = -2.0

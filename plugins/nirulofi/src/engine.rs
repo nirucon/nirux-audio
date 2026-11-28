@@ -4,6 +4,14 @@
 //! Controls are smoothed and filters designed once per sub-block of 32
 //! samples; Mix and Output ramp per sample. A change of medium or speaker
 //! crossfades (30 ms) from the old one to the new one, which starts clean.
+//!
+//! Noise Mode Follow: a follower on the dry input (before anything else)
+//! opens the noise bed while the input is above -60 dBFS, holds it 1 s
+//! after the input goes quiet, then fades it out over 2 s like a record
+//! or a tape running down, and fades it back in over 50 ms when the input
+//! returns. The gain is worked out per sample and reaches the medium as a
+//! straight line per sub-block. The walkie's squelch noise is left as it
+//! is: it already gates itself on the signal it hears.
 use crate::breaks::{BreakCtl, Breaks};
 use crate::dsp::{soft_limit, toward, SUB};
 use crate::medium::{MedCtl, Medium};
@@ -80,6 +88,29 @@ pub struct Engine {
     spark: f32,
     /// Samples processed, a song position when the host gives none.
     free_samples: u64,
+    // The noise follower (Noise Mode).
+    follow_mode: bool,
+    fol_hold: u32,
+    fol_phase: f32,
+    fol_hold_len: u32,
+    fol_up: f32,
+    fol_down: f32,
+}
+
+/// The follower's threshold on the dry input (-60 dBFS): quiet reverb
+/// tails still count as signal.
+pub const FOLLOW_THRESHOLD: f32 = 0.001;
+/// How long the bed stays open after the input goes quiet.
+pub const FOLLOW_HOLD_S: f32 = 1.0;
+/// The fade out after the hold and the fade in when the input returns.
+pub const FOLLOW_FADE_OUT_S: f32 = 2.0;
+pub const FOLLOW_FADE_IN_S: f32 = 0.05;
+
+/// The follower's gain from its linear phase: a smooth S curve with no
+/// corner at either end.
+#[inline]
+fn follow_gain(p: f32) -> f32 {
+    p * p * (3.0 - 2.0 * p)
 }
 
 impl Engine {
@@ -123,6 +154,12 @@ impl Engine {
             wave_ring: [0.0; scope::WAVE_LEN],
             spark: 0.0,
             free_samples: 0,
+            follow_mode: PARAMS[NOISE_MODE].default as usize == NM_FOLLOW,
+            fol_hold: 0,
+            fol_phase: 0.0,
+            fol_hold_len: (FOLLOW_HOLD_S * sr) as u32,
+            fol_up: 1.0 / (FOLLOW_FADE_IN_S * sr),
+            fol_down: 1.0 / (FOLLOW_FADE_OUT_S * sr),
         };
         e.reset();
         e
@@ -141,6 +178,8 @@ impl Engine {
         self.spk_fade = 0.0;
         self.first = true;
         self.free_samples = 0;
+        self.fol_hold = 0;
+        self.fol_phase = 0.0;
     }
 
     /// The medium that is playing (for tests and the display).
@@ -154,6 +193,11 @@ impl Engine {
 
     pub fn breaks(&self) -> &Breaks {
         &self.breaks
+    }
+
+    /// The noise follower's gain now, 0..1 (1 in the Always mode).
+    pub fn follow_gain(&self) -> f32 {
+        follow_gain(self.fol_phase)
     }
 
     fn targets(&self, v: &[f32]) -> [f32; 10] {
@@ -207,8 +251,40 @@ impl Engine {
     }
 
     pub fn tail_seconds(&self) -> f32 {
-        // The glitch history and the walkie's squelch tail.
-        1.0
+        // The glitch history and the walkie's squelch tail; in the Follow
+        // mode the noise bed's hold and fade out, with a little margin.
+        if self.follow_mode {
+            FOLLOW_HOLD_S + FOLLOW_FADE_OUT_S + 0.2
+        } else {
+            1.0
+        }
+    }
+
+    /// Run the noise follower over the dry input of a sub-block.
+    fn follow(&mut self, v: &[f32], dry: &[[f32; SUB]; 2], n: usize) {
+        self.follow_mode = (v[NOISE_MODE] as usize).min(NOISE_MODES.len() - 1) == NM_FOLLOW;
+        if !self.follow_mode {
+            // Always: open, and a full hold for a switch to Follow.
+            self.fol_hold = self.fol_hold_len;
+            self.fol_phase = if self.first {
+                1.0
+            } else {
+                (self.fol_phase + self.fol_up * n as f32).min(1.0)
+            };
+            return;
+        }
+        for i in 0..n {
+            if dry[0][i].abs() > FOLLOW_THRESHOLD || dry[1][i].abs() > FOLLOW_THRESHOLD {
+                self.fol_hold = self.fol_hold_len;
+            } else {
+                self.fol_hold = self.fol_hold.saturating_sub(1);
+            }
+            if self.fol_hold > 0 {
+                self.fol_phase = (self.fol_phase + self.fol_up).min(1.0);
+            } else {
+                self.fol_phase = (self.fol_phase - self.fol_down).max(0.0);
+            }
+        }
     }
 
     pub fn process(
@@ -246,6 +322,8 @@ impl Engine {
         let mut dry = [[0.0f32; SUB]; 2];
         dry[0][..n].copy_from_slice(l);
         dry[1][..n].copy_from_slice(r);
+        self.follow(v, &dry, n);
+        let fg = follow_gain(self.fol_phase);
 
         // 1. Sampler.
         self.sampler.set(
@@ -273,6 +351,7 @@ impl Engine {
             drift: self.drift,
             band: self.band,
             noise: self.noise,
+            follow: fg,
         };
         let want = (v[MEDIUM] as usize).min(MEDIA.len() - 1);
         if self.first && want != self.media[self.med_on].kind {
@@ -311,6 +390,7 @@ impl Engine {
             drive: self.drive,
             rattle: self.rattle,
             size: self.size,
+            // The walkie gates its own noise on its squelch: unchanged.
             noise: self.noise,
         };
         let want = (v[SPEAKER] as usize).min(SPEAKERS.len() - 1);

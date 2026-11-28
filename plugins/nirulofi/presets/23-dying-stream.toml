@@ -9,3 +9,4 @@ drift = 0
 dropout = 30
 stutter = 20
 noise = -4
+noise_mode = "Follow"

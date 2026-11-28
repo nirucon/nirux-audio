@@ -9,4 +9,5 @@ drift = 50
 speaker = "Cabinet"
 drive = 25
 noise = 0
+noise_mode = "Follow"
 output = -1.3

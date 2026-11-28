@@ -9,5 +9,6 @@ drift = 70
 speaker = "TV"
 drive = 25
 stretch = 25
-noise = 2
+noise = 0
+noise_mode = "Follow"
 output = -0.8

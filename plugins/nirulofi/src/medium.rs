@@ -41,6 +41,9 @@ pub struct MedCtl {
     pub drift: f32,
     pub band: f32,
     pub noise: f32,
+    /// The noise follower's gain 0..1 at the end of the sub-block (1 in
+    /// the Always mode); the bed ramps to it per sample.
+    pub follow: f32,
 }
 
 /// Level corrections per medium (measured, see the tests).
@@ -265,6 +268,9 @@ pub struct Medium {
     tick_phase: f32,
     whine_phase: f32,
     noise_gain: f32,
+    /// The follower's gain at the end of the last sub-block (< 0: none
+    /// yet, start at the new one).
+    follow: f32,
     age: f32,
     designed: [f32; 4],
     /// The mechanism's position 0..1 (for the display).
@@ -348,6 +354,7 @@ impl Medium {
             tick_phase: 0.0,
             whine_phase: 0.0,
             noise_gain: 0.0,
+            follow: -1.0,
             age: 0.0,
             designed: [-1.0; 4],
             phase: 0.0,
@@ -401,6 +408,7 @@ impl Medium {
         self.tick_phase = 0.0;
         self.whine_phase = 0.0;
         self.phase = 0.0;
+        self.follow = -1.0;
         for c in 0..2 {
             self.hp[c].reset();
             self.lp[c].reset();
@@ -748,6 +756,15 @@ impl Medium {
         let mono = is_mono(self.kind);
         let nch = if mono { 1 } else { 2 };
         let ng = self.noise_gain;
+        // The follower's gain in a straight line over the sub-block.
+        let mut fg = if self.follow < 0.0 {
+            c.follow
+        } else {
+            self.follow
+        };
+        let fg_step = (c.follow - fg) / n as f32;
+        self.follow = c.follow;
+        let bed = ng > 0.0 && (fg > 0.0 || c.follow > 0.0);
         let kind = self.kind;
         let hz = mechanism_hz(kind);
         // Movement: the delay at the end of the sub-block, reached in a
@@ -831,13 +848,11 @@ impl Medium {
                 }
             }
             let g = self.makeup * self.fade_now;
+            fg += fg_step;
+            let ngi = ng * fg;
             if mono {
                 let y = x[0] * g;
-                let nz = if ng > 0.0 {
-                    self.noise_bed(0) * ng
-                } else {
-                    0.0
-                };
+                let nz = if bed { self.noise_bed(0) * ngi } else { 0.0 };
                 l[i] = y + nz;
                 r[i] = y + nz;
             } else {
@@ -848,9 +863,9 @@ impl Medium {
                     a = m + s;
                     b = m - s;
                 }
-                if ng > 0.0 {
-                    a += self.noise_bed(0) * ng;
-                    b += self.noise_bed(1) * ng;
+                if bed {
+                    a += self.noise_bed(0) * ngi;
+                    b += self.noise_bed(1) * ngi;
                 }
                 l[i] = a;
                 r[i] = b;

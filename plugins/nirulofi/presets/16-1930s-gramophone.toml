@@ -6,4 +6,5 @@ category = "Samples"
 medium = "Shellac"
 age = 60
 drift = 40
-noise = 2
+noise = -7
+noise_mode = "Follow"

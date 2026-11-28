@@ -21,8 +21,15 @@ pub const AMOUNT: usize = 16;
 pub const NOISE: usize = 17;
 pub const MIX: usize = 18;
 pub const OUTPUT: usize = 19;
+pub const NOISE_MODE: usize = 20;
 
-pub const COUNT: usize = 20;
+pub const COUNT: usize = 21;
+
+/// Noise modes: the bed plays all the time, or follows the input (it
+/// fades out after the input goes quiet and comes back with it).
+pub const NM_ALWAYS: usize = 0;
+pub const NM_FOLLOW: usize = 1;
+pub const NOISE_MODES: &[&str] = &["Always", "Follow"];
 
 /// Media (what carries the sound).
 pub const M_OFF: usize = 0;
@@ -159,6 +166,14 @@ pub static PARAMS: [ParamInfo; COUNT] = [
     ParamInfo::float("mix", "Mix", "Mix", 0.0, 100.0, 100.0, Unit::Percent)
         .help("Dry and lo-fi blend"),
     ParamInfo::float("output", "Output", "Output", -24.0, 24.0, 0.0, Unit::Db).help("Output level"),
+    ParamInfo::choice(
+        "noise_mode",
+        "Noise Mode",
+        "NoiseMod",
+        NOISE_MODES,
+        NM_FOLLOW,
+    )
+    .help("Follow: the noise stops with the input"),
 ];
 
 pub fn defaults() -> Vec<f32> {

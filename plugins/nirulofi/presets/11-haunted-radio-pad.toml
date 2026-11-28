@@ -9,5 +9,6 @@ drift = 70
 speaker = "Cabinet"
 drive = 15
 noise = 0
+noise_mode = "Always"
 mix = 85
 output = 3.9
