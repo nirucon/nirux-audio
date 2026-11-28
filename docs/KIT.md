@@ -17,8 +17,14 @@ different.
 4. Presets as text files in the preset format (see `preset.rs`), included
    with `include_str!`.
 5. `niruaudio::export_plugin!(Type);` at the end of `lib.rs`.
-6. Add the plugin to `PLUGINS`, `ttl_for`, `name_for`, `hosttest` and `snap` in
-   `xtask/src/main.rs`, and to `PLUGINS` in `uninstall.sh`.
+6. Add the slug to `PLUGINS` in `xtask/src/main.rs` and to `PLUGINS` in
+   `uninstall.sh`, and copy `examples/snap.rs` from another plugin.
+
+Other hooks: `latency` and `needs_restart` (the host restarts the plugin when
+its latency must change), `tail_samples`, `self_noise`, `lv2()` (false for
+plugins that load files), `Context::transport` (tempo, song position,
+offline rendering). Parameters have units (dB, %, Hz, ms), skew, and can show
+"Off" at one end.
 
 ## What the kit gives a plugin
 
@@ -35,7 +41,12 @@ different.
 ## Editor widgets
 
 `Group`, `Knob`, `Switch` (one button per choice), `Toggle`, `Vu` (input or
-output), `Reduction` (gain reduction lamps) and `Reels`. The header (logo,
+output), `Reduction` (gain reduction lamps), `Reels`, `Display` (drawn by the
+plugin: `Plugin::draw_display` for what moves, `draw_display_background`
+once for the screen and grid, `display_look` to say when to redraw; data from
+the audio thread goes through `Shared::scope`) and `File` (a library under
+`~/.local/share/nirux-audio/<library>/` with import of files and zip archives,
+stored in a `Plugin::strings` slot). The header (logo,
 LCD, A/B, SAVE, the gear menu) is always there. Coordinates are logical
 pixels; the editor scales them.
 

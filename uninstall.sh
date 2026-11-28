@@ -3,7 +3,7 @@
 #
 #   ./uninstall.sh           keep your own presets and the editor settings
 #   ./uninstall.sh --purge   also remove ~/.local/share/nirux-audio (your
-#                            presets) and ~/.config/nirux-audio
+#                            presets and NAM/IR libraries) and ~/.config/nirux-audio
 #
 # Projects that use the plugins keep their settings; they load again when
 # the plugins are installed again.
@@ -23,7 +23,7 @@ rm -f "$HOME/.local/bin/nirux-audio"
 
 if [[ ${1:-} == --purge ]]; then
   rm -rf "$DATA/nirux-audio" "$CONFIG/nirux-audio"
-  printf "Removed NIRUX AUDIO, your presets and the editor settings.\n"
+  printf "Removed NIRUX AUDIO, your presets, model and IR libraries and the editor settings.\n"
 else
-  printf "Removed NIRUX AUDIO. Your presets and the editor settings were kept (--purge removes them).\n"
+  printf "Removed NIRUX AUDIO. Your presets, model and IR libraries and the editor settings were kept (--purge removes them).\n"
 fi
