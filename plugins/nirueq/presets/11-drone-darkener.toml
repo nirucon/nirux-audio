@@ -1,0 +1,20 @@
+name = "Drone Darkener"
+category = "Ambient"
+# Drones and pads: a deeper floor, the upper mids pulled back, a soft 6 dB roll-off.
+
+[params]
+low_freq = "30 Hz"
+low_boost = 4
+lm_freq = 220
+lm_gain = 2
+lm_q = 0.6
+hm_freq = 3000
+hm_gain = -6
+hm_q = 0.5
+high_freq = "8 kHz"
+high_shape = "Shelf"
+high_gain = -6
+highcut_slope = "6 dB/oct"
+highcut_freq = 5000
+character = "Tape"
+drive = 20

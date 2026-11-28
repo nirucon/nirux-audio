@@ -1,0 +1,15 @@
+name = "Master Air"
+category = "Mastering"
+# Final polish: clean air shelf at 16 kHz, a slight dip at harsh 4 kHz, sub rumble out.
+
+[params]
+lowcut_slope = "18 dB/oct"
+lowcut_freq = 18
+low_freq = "20 Hz"
+low_boost = 1
+hm_freq = 4000
+hm_gain = -1
+hm_q = 1
+high_freq = "16 kHz"
+high_shape = "Shelf"
+high_gain = 4

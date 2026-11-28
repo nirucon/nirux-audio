@@ -1,0 +1,21 @@
+name = "Ritual Drums"
+category = "Drums"
+# Toms, frame drums and floor percussion: deep and dark, rounded on tape.
+
+[params]
+low_freq = "100 Hz"
+low_boost = 5
+low_atten = 2
+lm_freq = 500
+lm_gain = -4
+lm_q = 0.9
+hm_freq = 2200
+hm_gain = 2
+hm_q = 0.6
+high_freq = "5 kHz"
+high_shape = "Shelf"
+high_gain = -4
+highcut_slope = "12 dB/oct"
+highcut_freq = 9000
+character = "Tape"
+drive = 40

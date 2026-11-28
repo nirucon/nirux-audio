@@ -1,0 +1,20 @@
+name = "Death Growl Body"
+category = "Vocals"
+# Growled and screamed vocals: chest weight, less boxiness, more bite, tamed fizz.
+
+[params]
+lowcut_slope = "24 dB/oct"
+lowcut_freq = 70
+low_freq = "150 Hz"
+low_boost = 3
+lm_freq = 550
+lm_gain = -3.5
+lm_q = 1.5
+hm_freq = 1800
+hm_gain = 4
+hm_q = 1.2
+high_freq = "8 kHz"
+high_shape = "Shelf"
+high_gain = -2.5
+character = "Tube"
+drive = 35

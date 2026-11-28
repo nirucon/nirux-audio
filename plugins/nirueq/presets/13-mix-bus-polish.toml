@@ -1,0 +1,22 @@
+name = "Mix Bus Polish"
+category = "Mix"
+# Gentle broad moves for the mix bus on the console: weight, less boxiness, open top. Auto gain on.
+
+[params]
+lowcut_slope = "12 dB/oct"
+lowcut_freq = 20
+low_freq = "30 Hz"
+low_boost = 2
+low_atten = 1
+lm_freq = 300
+lm_gain = -1.5
+lm_q = 0.7
+hm_freq = 3000
+hm_gain = 1
+hm_q = 0.6
+high_freq = "16 kHz"
+high_shape = "Shelf"
+high_gain = 2
+character = "Console"
+drive = 15
+auto_gain = "On"

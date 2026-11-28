@@ -1,0 +1,18 @@
+name = "Vocal Presence"
+category = "Vocals"
+# Lead vocal forward in the mix: rumble out, less mud, presence and a touch of air.
+
+[params]
+lowcut_slope = "18 dB/oct"
+lowcut_freq = 90
+lm_freq = 300
+lm_gain = -2.5
+lm_q = 1.2
+hm_freq = 3200
+hm_gain = 3.5
+hm_q = 0.9
+high_freq = "12 kHz"
+high_shape = "Shelf"
+high_gain = 2.5
+character = "Console"
+drive = 20

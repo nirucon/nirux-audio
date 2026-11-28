@@ -80,6 +80,7 @@ pub enum Widget {
 
 pub type DrawFn = fn(u32, &mut Canvas, R, &Shared, &Palette);
 pub type LookFn = fn(u32, &Shared) -> u64;
+pub type BackgroundFn = fn(u32, &mut Canvas, R, &Palette);
 
 #[derive(Clone, Debug, Default)]
 pub struct EditorSpec {
@@ -91,6 +92,8 @@ pub struct EditorSpec {
     /// Draws `Widget::Display` (filled in from the plugin by the wrappers).
     pub draw: Option<DrawFn>,
     pub look: Option<LookFn>,
+    /// Draws the still parts of `Widget::Display` into the faceplate.
+    pub draw_background: Option<BackgroundFn>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -336,6 +339,9 @@ impl Editor {
             draw_faceplate(&mut c, &spec, &pal, info);
             for wdg in &spec.widgets {
                 draw_static(&mut c, wdg, &pal, params);
+                if let (Widget::Display { rect, id }, Some(bg)) = (wdg, spec.draw_background) {
+                    bg(*id, &mut c, *rect, &pal);
+                }
             }
         }
         self.sprites = spec

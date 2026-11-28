@@ -1,0 +1,20 @@
+name = "Bass Weight"
+category = "Bass"
+# Bass guitar and synth bass: weight at 60 Hz, mud out, growl at 900 Hz.
+
+[params]
+lowcut_slope = "36 dB/oct"
+lowcut_freq = 30
+low_freq = "60 Hz"
+low_boost = 6
+low_atten = 3
+lm_freq = 250
+lm_gain = -3
+lm_q = 1
+hm_freq = 900
+hm_gain = 3
+hm_q = 1.2
+highcut_slope = "12 dB/oct"
+highcut_freq = 6000
+character = "Tape"
+drive = 30

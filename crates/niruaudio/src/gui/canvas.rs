@@ -361,6 +361,22 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// A connected line through `pts` (one stroke: far cheaper than many
+    /// `line` calls for curves).
+    pub fn polyline(&mut self, pts: &[(f32, f32)], c: Rgb, a: f32, width: f32) {
+        if pts.len() < 2 {
+            return;
+        }
+        let mut pb = PathBuilder::new();
+        pb.move_to(pts[0].0, pts[0].1);
+        for (x, y) in &pts[1..] {
+            pb.line_to(*x, *y);
+        }
+        if let Some(p) = pb.finish() {
+            self.stroke(&p, &paint(c, a), width);
+        }
+    }
+
     /// An arc from angle `a0` to `a1` (radians, 0 = up, clockwise).
     pub fn arc(&mut self, cx: f32, cy: f32, r: f32, a0: f32, a1: f32, c: Rgb, a: f32, width: f32) {
         if (a1 - a0).abs() < 1e-3 {

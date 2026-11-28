@@ -1,0 +1,21 @@
+name = "Kick Thump"
+category = "Drums"
+# Kick drum: the passive low trick at 60 Hz, cardboard out, beater click up.
+
+[params]
+lowcut_slope = "24 dB/oct"
+lowcut_freq = 25
+low_freq = "60 Hz"
+low_boost = 6
+low_atten = 4
+lm_freq = 350
+lm_gain = -5
+lm_q = 1.4
+hm_freq = 3500
+hm_gain = 4
+hm_q = 1.5
+high_freq = "10 kHz"
+high_shape = "Shelf"
+high_gain = -3
+character = "Console"
+drive = 25

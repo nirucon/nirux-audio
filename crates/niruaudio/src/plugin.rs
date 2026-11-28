@@ -91,6 +91,16 @@ pub trait Plugin: Send + 'static {
         _pal: &crate::gui::theme::Palette,
     ) {
     }
+    /// The parts of display `id` that never move (screen, grid, labels).
+    /// Drawn once into the faceplate when the theme or size changes;
+    /// `draw_display` then draws only what moves, on top of it.
+    fn draw_display_background(
+        _id: u32,
+        _c: &mut crate::gui::canvas::Canvas,
+        _rect: crate::gui::canvas::R,
+        _pal: &crate::gui::theme::Palette,
+    ) {
+    }
     /// A value that changes whenever display `id` must be drawn again.
     fn display_look(_id: u32, _shared: &Shared) -> u64 {
         0
@@ -125,6 +135,7 @@ pub fn editor_spec<P: Plugin>() -> crate::gui::EditorSpec {
     let mut spec = P::editor();
     spec.draw = Some(P::draw_display);
     spec.look = Some(P::display_look);
+    spec.draw_background = Some(P::draw_display_background);
     spec
 }
 

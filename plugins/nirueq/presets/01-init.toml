@@ -1,4 +1,5 @@
 name = "Init"
 category = "Start"
+# Flat and clean: every band at zero, a transparent start.
 
 [params]

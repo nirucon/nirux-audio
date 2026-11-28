@@ -1,0 +1,20 @@
+name = "Industrial Grind"
+category = "Effects"
+# Death industrial: a hard-driven tube, honking mids and a nasal peak, bandwidth cut.
+
+[params]
+lowcut_slope = "24 dB/oct"
+lowcut_freq = 120
+lm_freq = 1000
+lm_gain = 6
+lm_q = 0.9
+hm_freq = 3500
+hm_gain = 5
+hm_q = 2
+high_freq = "8 kHz"
+high_shape = "Shelf"
+high_gain = -4
+highcut_slope = "24 dB/oct"
+highcut_freq = 10000
+character = "Tube"
+drive = 85

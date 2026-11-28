@@ -1,0 +1,17 @@
+name = "Whisper Clarity"
+category = "Vocals"
+# Whispers and spoken word: steep low cut, less proximity boom, clear consonants. Auto gain on.
+
+[params]
+lowcut_slope = "24 dB/oct"
+lowcut_freq = 150
+lm_freq = 200
+lm_gain = -4
+lm_q = 0.8
+hm_freq = 2500
+hm_gain = 4
+hm_q = 0.8
+high_freq = "10 kHz"
+high_shape = "Bell"
+high_gain = 3
+auto_gain = "On"

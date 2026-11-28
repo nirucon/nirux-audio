@@ -1,0 +1,18 @@
+name = "Doom Clean Vocal Air"
+category = "Vocals"
+# Sung clean vocals over heavy guitars: thin the low mids and open the top with air.
+
+[params]
+lowcut_slope = "12 dB/oct"
+lowcut_freq = 110
+lm_freq = 250
+lm_gain = -2
+lm_q = 0.8
+hm_freq = 5000
+hm_gain = 2
+hm_q = 0.7
+high_freq = "16 kHz"
+high_shape = "Shelf"
+high_gain = 5
+character = "Tape"
+drive = 10

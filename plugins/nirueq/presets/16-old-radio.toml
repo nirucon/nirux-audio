@@ -1,0 +1,18 @@
+name = "Telephone Old Radio"
+category = "Effects"
+# A telephone line or an old valve radio: 400 Hz to 3 kHz, a nasal peak, driven tube.
+
+[params]
+lowcut_slope = "48 dB/oct"
+lowcut_freq = 400
+lm_freq = 1200
+lm_gain = 6
+lm_q = 0.8
+hm_freq = 2500
+hm_gain = 3
+hm_q = 2
+highcut_slope = "24 dB/oct"
+highcut_freq = 3000
+character = "Tube"
+drive = 60
+output = 2

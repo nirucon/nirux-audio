@@ -1,0 +1,20 @@
+name = "Dark Ambient Haze"
+category = "Ambient"
+# Pads, field recordings and textures: pushed into tape, the top rolled off into a haze.
+
+[params]
+low_freq = "60 Hz"
+low_boost = 3
+lm_freq = 900
+lm_gain = -3
+lm_q = 0.5
+hm_freq = 4000
+hm_gain = -4
+hm_q = 0.6
+high_freq = "10 kHz"
+high_shape = "Shelf"
+high_gain = -8
+highcut_slope = "12 dB/oct"
+highcut_freq = 7000
+character = "Tape"
+drive = 45

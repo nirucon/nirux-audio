@@ -1,0 +1,18 @@
+name = "Snare Crack"
+category = "Drums"
+# Snare: body at 200 Hz, crack at 4.5 kHz, a little sizzle on top.
+
+[params]
+lowcut_slope = "18 dB/oct"
+lowcut_freq = 90
+lm_freq = 200
+lm_gain = 3
+lm_q = 1.2
+hm_freq = 4500
+hm_gain = 5
+hm_q = 1
+high_freq = "12 kHz"
+high_shape = "Bell"
+high_gain = 2
+character = "Tube"
+drive = 30
