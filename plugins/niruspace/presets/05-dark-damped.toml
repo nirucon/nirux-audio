@@ -1,0 +1,10 @@
+# A bunker with the highs damped hard: a heavy, dark room for death metal and bass.
+name = "Dark Damped"
+category = "Rooms"
+
+[params]
+space = "Bunker"
+decay = 80
+high_cut = 2400
+low_cut = 45
+mix = 30

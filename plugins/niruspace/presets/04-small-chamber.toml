@@ -1,0 +1,9 @@
+# A small stone chamber: dense and short, glues a dry track into a space.
+name = "Small Chamber"
+category = "Rooms"
+
+[params]
+space = "Chamber"
+predelay = 4
+low_cut = 120
+mix = 25

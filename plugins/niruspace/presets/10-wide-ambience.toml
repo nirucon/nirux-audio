@@ -1,0 +1,11 @@
+# Only the early part of the hall, wide and bright: air and size without a long tail.
+name = "Wide Ambience"
+category = "Ambience"
+
+[params]
+space = "Stone Hall"
+trim = 8
+length = 30
+width = 180
+low_cut = 180
+mix = 28

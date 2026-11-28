@@ -1,0 +1,11 @@
+# A big stone hall for vocals, guitars and drums that need a real room around them.
+name = "Stone Hall"
+category = "Halls"
+
+[params]
+space = "Stone Hall"
+predelay = 18
+decay = 120
+low_cut = 60
+high_cut = 12000
+mix = 32

@@ -1,0 +1,13 @@
+# The cathedral with its decay stretched to a vast, slow tail for choirs and dark ambient.
+name = "Cathedral Tail"
+category = "Halls"
+
+[params]
+space = "Cathedral"
+predelay = 60
+decay = 180
+low_cut = 70
+high_cut = 6000
+mix = 40
+width = 130
+ducking = 20

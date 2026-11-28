@@ -1,0 +1,11 @@
+# A long dark tunnel with flutter between the walls, for doom guitars and ritual drums.
+name = "Long Tunnel"
+category = "Industrial"
+
+[params]
+space = "Tunnel"
+predelay = 35
+low_cut = 50
+high_cut = 7000
+mix = 36
+ducking = 25

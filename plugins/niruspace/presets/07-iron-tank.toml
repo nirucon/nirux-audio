@@ -1,0 +1,10 @@
+# An empty iron water tank: metallic ringing modes for industrial percussion and drones.
+name = "Iron Tank"
+category = "Industrial"
+
+[params]
+space = "Iron Tank"
+predelay = 6
+low_cut = 90
+mix = 38
+width = 120

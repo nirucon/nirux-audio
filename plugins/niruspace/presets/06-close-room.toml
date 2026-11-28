@@ -1,0 +1,11 @@
+# A close, short room: the chamber shortened, for drums and dialogue that should stay upfront.
+name = "Close Room"
+category = "Rooms"
+
+[params]
+space = "Chamber"
+decay = 50
+length = 60
+low_cut = 150
+high_cut = 9000
+mix = 20

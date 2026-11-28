@@ -1,0 +1,10 @@
+# The stone hall played backwards: each hit swells up out of nothing.
+name = "Reverse Swell"
+category = "Effects"
+
+[params]
+space = "Stone Hall"
+length = 55
+reverse = "On"
+low_cut = 100
+mix = 45
