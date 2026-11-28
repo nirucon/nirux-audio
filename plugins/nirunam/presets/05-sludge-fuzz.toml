@@ -1,0 +1,17 @@
+# Sludge: pushed into the amp, deep scoop, dark top for a thick, fuzzy smear.
+name = "Sludge Fuzz"
+category = "Heavy"
+
+[params]
+input = 9
+gate = -66
+tight = 20
+bass = 5
+mid = -5
+treble = -2
+presence = 0
+cab = "On"
+high_cut = 7000
+normalize = "On"
+mix = 100
+mode = "Mono"

@@ -1,0 +1,17 @@
+# A live drum room: strong early walls, short body, no wash.
+name = "Drum Room"
+category = "Drums & Percussion"
+
+[params]
+space = "Room"
+decay = "1.0 s"
+size = 65
+predelay = 6
+low_decay = 90
+high_decay = 55
+early = 85
+modulation = 15
+drive = 10
+mix = 25
+low_cut = 120
+high_cut = 9000

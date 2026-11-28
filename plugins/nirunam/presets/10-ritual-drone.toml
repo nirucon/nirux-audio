@@ -1,0 +1,17 @@
+# Drones and death industrial: no gate, everything above 5 kHz gone, wide.
+name = "Ritual Drone"
+category = "Texture"
+
+[params]
+input = 3
+gate = -96
+tight = 20
+bass = 3
+mid = -4
+treble = -4
+presence = -2
+cab = "On"
+high_cut = 5000
+normalize = "On"
+mix = 85
+mode = "Stereo"

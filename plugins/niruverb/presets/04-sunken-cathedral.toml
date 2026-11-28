@@ -1,0 +1,16 @@
+# A drowned cathedral: huge, dark and muffled, as if heard through water.
+name = "Sunken Cathedral"
+category = "Halls & Cathedrals"
+
+[params]
+space = "Cathedral"
+decay = "14 s"
+size = 85
+predelay = 70
+low_decay = 160
+high_decay = 25
+early = 30
+modulation = 60
+mix = 40
+low_cut = 40
+high_cut = 3500

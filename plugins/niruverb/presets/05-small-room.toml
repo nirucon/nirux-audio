@@ -1,0 +1,15 @@
+# A tight, natural room that puts a dry track in a real space.
+name = "Small Room"
+category = "Vocals & Mixing"
+
+[params]
+space = "Room"
+decay = "0.6 s"
+size = 35
+predelay = 4
+low_decay = 100
+high_decay = 70
+early = 70
+modulation = 25
+mix = 20
+low_cut = 100

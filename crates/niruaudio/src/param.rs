@@ -44,6 +44,16 @@ pub struct ParamInfo {
     pub unit: Unit,
     /// Hidden from the host's automation list (GUI-only settings).
     pub automatable: bool,
+    /// Show "Off" at this end of the range (a gate at its minimum, a high
+    /// cut at its maximum).
+    pub off: Off,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Off {
+    Never,
+    AtMin,
+    AtMax,
 }
 
 impl ParamInfo {
@@ -66,7 +76,20 @@ impl ParamInfo {
             kind: Kind::Float { skew: 1.0 },
             unit,
             automatable: true,
+            off: Off::Never,
         }
+    }
+
+    /// Show "Off" at the minimum.
+    pub const fn off_at_min(mut self) -> Self {
+        self.off = Off::AtMin;
+        self
+    }
+
+    /// Show "Off" at the maximum.
+    pub const fn off_at_max(mut self) -> Self {
+        self.off = Off::AtMax;
+        self
     }
 
     pub const fn skewed(mut self, skew: f32) -> Self {
@@ -91,6 +114,7 @@ impl ParamInfo {
             kind: Kind::Choice(options),
             unit: Unit::None,
             automatable: true,
+            off: Off::Never,
         }
     }
 
@@ -110,6 +134,7 @@ impl ParamInfo {
             kind: Kind::Toggle,
             unit: Unit::None,
             automatable: true,
+            off: Off::Never,
         }
     }
 
@@ -166,6 +191,12 @@ impl ParamInfo {
     /// The value as a person reads it, with its unit.
     pub fn format(&self, plain: f32) -> String {
         let v = self.sanitize(plain);
+        let span = (self.max - self.min).abs() * 1e-4;
+        match self.off {
+            Off::AtMin if v <= self.min + span => return "Off".into(),
+            Off::AtMax if v >= self.max - span => return "Off".into(),
+            _ => {}
+        }
         match self.kind {
             Kind::Choice(o) => o[v as usize].to_string(),
             Kind::Toggle => if v >= 0.5 { "On" } else { "Off" }.to_string(),
@@ -225,6 +256,13 @@ impl ParamInfo {
             },
             Kind::Float { .. } => {
                 let lower = t.to_ascii_lowercase();
+                if lower == "off" {
+                    match self.off {
+                        Off::AtMin => return Some(self.min),
+                        Off::AtMax => return Some(self.max),
+                        Off::Never => {}
+                    }
+                }
                 let mut s = lower.as_str();
                 let mut scale = 1.0;
                 for suffix in ["db", "%", "hz", "ms"] {
@@ -291,6 +329,10 @@ mod tests {
         assert_eq!(SPEED.format(0.0), "7.5");
         let t = ParamInfo::float("t", "Time", "Time", 1.0, 2000.0, 350.0, Unit::Ms);
         assert_eq!(t.format(350.0), "350 ms");
+        let g = ParamInfo::float("g", "Gate", "Gate", -96.0, 0.0, -96.0, Unit::Db).off_at_min();
+        assert_eq!(g.format(-96.0), "Off");
+        assert_eq!(g.format(-40.0), "-40.0 dB");
+        assert_eq!(g.parse("off"), Some(-96.0));
         let rate = ParamInfo::float("r", "Rate", "Rate", 0.01, 20.0, 0.35, Unit::Hz);
         assert_eq!(rate.format(0.35), "0.35 Hz");
         assert_eq!(rate.format(12.0), "12.0 Hz");

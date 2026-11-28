@@ -1,0 +1,17 @@
+# Fast death metal picking: tightened lows before the amp, a hard gate and bite.
+name = "Death Tight"
+category = "Heavy"
+
+[params]
+input = 6
+gate = -50
+tight = 140
+bass = 2
+mid = 2
+treble = 1
+presence = 3
+cab = "On"
+high_cut = 11000
+normalize = "On"
+mix = 100
+mode = "Mono"

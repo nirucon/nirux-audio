@@ -1,0 +1,17 @@
+# Distorted bass: a growling middle over a clean low end blended back in.
+name = "Bass Grind"
+category = "Bass"
+
+[params]
+input = 2
+gate = -70
+tight = 30
+bass = 3
+mid = 4
+treble = -2
+presence = 2
+cab = "On"
+high_cut = 8000
+normalize = "On"
+mix = 70
+mode = "Mono"

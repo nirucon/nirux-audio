@@ -1,0 +1,15 @@
+# A bottomless dark space for drones, guitars and dark ambient beds.
+name = "The Abyss"
+category = "Dark Ambient"
+
+[params]
+space = "Abyss"
+decay = "25 s"
+size = 75
+predelay = 150
+low_decay = 150
+high_decay = 30
+early = 40
+modulation = 60
+mix = 45
+high_cut = 5000

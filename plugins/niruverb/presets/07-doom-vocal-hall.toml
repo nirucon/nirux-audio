@@ -1,0 +1,17 @@
+# A long hall that ducks under the voice and blooms in the gaps.
+name = "Doom Vocal Hall"
+category = "Vocals & Mixing"
+
+[params]
+space = "Hall"
+decay = "5.5 s"
+size = 80
+predelay = 90
+low_decay = 110
+high_decay = 40
+early = 35
+modulation = 50
+ducking = 45
+mix = 30
+low_cut = 150
+high_cut = 7000

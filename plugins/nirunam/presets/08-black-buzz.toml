@@ -1,0 +1,17 @@
+# Black metal tremolo picking: thin lows, buzzing highs, a gate for the stops.
+name = "Black Buzz"
+category = "Heavy"
+
+[params]
+input = 4
+gate = -58
+tight = 90
+bass = -3
+mid = -2
+treble = 3
+presence = 4
+cab = "On"
+high_cut = 12000
+normalize = "On"
+mix = 100
+mode = "Mono"

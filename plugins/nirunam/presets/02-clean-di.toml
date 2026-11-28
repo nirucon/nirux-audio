@@ -1,0 +1,17 @@
+# A clean amp capture played straight from a DI: flat, open and quiet.
+name = "Clean DI"
+category = "Clean"
+
+[params]
+input = 0
+gate = -80
+tight = 20
+bass = 0
+mid = 0
+treble = 1
+presence = 1
+cab = "On"
+high_cut = 16000
+normalize = "On"
+mix = 100
+mode = "Mono"

@@ -1,0 +1,15 @@
+# Stone, dust and slow dark air: a big cathedral for doom guitars and choirs.
+name = "Cathedral of Ash"
+category = "Halls & Cathedrals"
+
+[params]
+space = "Cathedral"
+decay = "9 s"
+size = 70
+predelay = 45
+low_decay = 130
+high_decay = 45
+early = 45
+modulation = 40
+mix = 35
+high_cut = 7000

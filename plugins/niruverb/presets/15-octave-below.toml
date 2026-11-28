@@ -1,0 +1,18 @@
+# A tail that sinks an octave each time around: sub-heavy doom.
+name = "Octave Below"
+category = "Pitch & Freeze"
+
+[params]
+space = "Cathedral"
+decay = "10 s"
+size = 75
+predelay = 40
+low_decay = 110
+high_decay = 40
+early = 30
+modulation = 45
+pitch = "-1 Oct"
+pitch_amount = 45
+mix = 40
+low_cut = 35
+high_cut = 6000

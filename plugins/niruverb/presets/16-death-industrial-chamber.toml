@@ -1,0 +1,17 @@
+# A driven concrete chamber: dense, saturated and grinding.
+name = "Death Industrial Chamber"
+category = "Industrial"
+
+[params]
+space = "Chamber"
+decay = "4 s"
+size = 70
+predelay = 15
+low_decay = 150
+high_decay = 50
+early = 60
+modulation = 30
+drive = 65
+mix = 40
+low_cut = 50
+high_cut = 8000

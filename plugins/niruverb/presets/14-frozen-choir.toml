@@ -1,0 +1,18 @@
+# A shimmering octave choir; press Freeze to hold a chord forever.
+name = "Frozen Choir"
+category = "Pitch & Freeze"
+
+[params]
+space = "Cathedral"
+decay = "30 s"
+size = 90
+predelay = 60
+low_decay = 90
+high_decay = 60
+early = 20
+modulation = 60
+pitch = "+1 Oct"
+pitch_amount = 35
+mix = 55
+low_cut = 150
+high_cut = 9000

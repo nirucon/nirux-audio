@@ -1,3 +1,4 @@
+# The neutral start: no gate, flat tone, cab and loudness normalisation on.
 name = "Init"
 category = "Start"
 

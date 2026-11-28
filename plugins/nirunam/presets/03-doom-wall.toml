@@ -1,0 +1,17 @@
+# Slow, low-tuned doom riffs: a wall of lows with a scooped middle and soft top.
+name = "Doom Wall"
+category = "Heavy"
+
+[params]
+input = 3
+gate = -62
+tight = 20
+bass = 4
+mid = -3
+treble = -1
+presence = 2
+cab = "On"
+high_cut = 9000
+normalize = "On"
+mix = 100
+mode = "Mono"

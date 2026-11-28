@@ -1,0 +1,14 @@
+# A large hall with a heavy, warm low end and soft highs.
+name = "Dark Hall"
+category = "Halls & Cathedrals"
+
+[params]
+space = "Hall"
+decay = "3.8 s"
+size = 65
+predelay = 25
+low_decay = 140
+high_decay = 35
+modulation = 45
+mix = 30
+high_cut = 6000

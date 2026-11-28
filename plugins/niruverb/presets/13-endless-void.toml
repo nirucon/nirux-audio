@@ -1,0 +1,17 @@
+# A minute-long void, wide and black: everything turns into a slow drone.
+name = "Endless Void"
+category = "Dark Ambient"
+
+[params]
+space = "Abyss"
+decay = "60 s"
+size = 100
+predelay = 300
+low_decay = 200
+high_decay = 25
+early = 25
+modulation = 80
+width = 140
+mix = 50
+low_cut = 30
+high_cut = 4500

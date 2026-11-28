@@ -1,0 +1,15 @@
+# A rough rock cave with uneven, close walls for percussion and voice.
+name = "Bone Cave"
+category = "Drums & Percussion"
+
+[params]
+space = "Cave"
+decay = "3.5 s"
+size = 55
+predelay = 10
+low_decay = 120
+high_decay = 30
+early = 90
+modulation = 20
+mix = 35
+high_cut = 5500

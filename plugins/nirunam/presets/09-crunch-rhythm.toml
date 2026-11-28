@@ -1,0 +1,17 @@
+# Classic crunch for chords and riffs: a little tightening and a forward middle.
+name = "Crunch Rhythm"
+category = "Rhythm"
+
+[params]
+input = 0
+gate = -64
+tight = 70
+bass = 1
+mid = 3
+treble = 1
+presence = 1
+cab = "On"
+high_cut = 13000
+normalize = "On"
+mix = 100
+mode = "Mono"

@@ -1,0 +1,17 @@
+# Dark ambient and clean textures: soft input, airy top, both channels kept apart.
+name = "Ambient Clean"
+category = "Clean"
+
+[params]
+input = -6
+gate = -96
+tight = 20
+bass = -2
+mid = -1
+treble = 2
+presence = 3
+cab = "On"
+high_cut = 14000
+normalize = "On"
+mix = 100
+mode = "Stereo"

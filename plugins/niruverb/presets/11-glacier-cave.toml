@@ -1,0 +1,16 @@
+# Hard, icy walls: a long, bright cave with glassy highs.
+name = "Glacier Cave"
+category = "Dark Ambient"
+
+[params]
+space = "Cave"
+decay = "8 s"
+size = 80
+predelay = 30
+low_decay = 80
+high_decay = 110
+early = 70
+modulation = 55
+mix = 35
+low_cut = 120
+high_cut = 16000

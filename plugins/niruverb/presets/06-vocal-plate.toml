@@ -1,0 +1,16 @@
+# A smooth bright plate with pre-delay so the words stay in front.
+name = "Vocal Plate"
+category = "Vocals & Mixing"
+
+[params]
+space = "Plate"
+decay = "2.2 s"
+size = 50
+predelay = 35
+low_decay = 70
+high_decay = 80
+early = 30
+modulation = 50
+mix = 25
+low_cut = 180
+high_cut = 14000

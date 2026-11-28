@@ -1,0 +1,17 @@
+# A big stone space that ducks while the drums play, so the hits stay punchy.
+name = "Ritual Drums"
+category = "Drums & Percussion"
+
+[params]
+space = "Cathedral"
+decay = "6 s"
+size = 70
+predelay = 50
+low_decay = 100
+high_decay = 40
+early = 70
+modulation = 30
+ducking = 60
+mix = 35
+low_cut = 90
+high_cut = 8000
