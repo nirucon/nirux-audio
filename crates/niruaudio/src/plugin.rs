@@ -201,6 +201,11 @@ pub trait Plugin: Send + 'static {
     ) -> bool {
         false
     }
+    /// False when choosing a preset must not replace the data words (a drum
+    /// machine whose kits are sounds and whose patterns load separately).
+    fn presets_load_data() -> bool {
+        true
+    }
     /// Hover help for the spot `x`, `y` in display `id` (a control the
     /// plugin draws itself): one short line, or None.
     fn display_help(
@@ -286,6 +291,7 @@ pub fn editor_spec<P: Plugin>() -> crate::gui::EditorSpec {
     spec.draw_background = Some(P::draw_display_background);
     spec.mouse = Some(P::display_mouse);
     spec.help = Some(P::display_help);
+    spec.presets_keep_data = !P::presets_load_data();
     spec
 }
 

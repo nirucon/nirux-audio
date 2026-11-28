@@ -122,6 +122,9 @@ pub struct EditorSpec {
     pub mouse: Option<MouseFn>,
     /// Hover help for a spot in `Widget::Display`.
     pub help: Option<HelpFn>,
+    /// Choosing a preset leaves the data words (a drum machine's patterns)
+    /// as they are; the plugin offers its own way to load them.
+    pub presets_keep_data: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -771,7 +774,7 @@ impl Editor {
 
     fn load_preset(&mut self, p: &Preset) {
         self.shared.apply(&p.values, &p.name, true);
-        if let Some(d) = &p.data {
+        if let Some(d) = p.data.as_ref().filter(|_| !self.spec.presets_keep_data) {
             self.shared.set_data_hex(d);
         }
         self.message = None;

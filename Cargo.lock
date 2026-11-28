@@ -180,6 +180,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nirucomp"
+version = "0.6.0"
+dependencies = [
+ "niruaudio",
+]
+
+[[package]]
 name = "nirudark"
 version = "0.6.0"
 dependencies = [
@@ -258,6 +265,13 @@ dependencies = [
 
 [[package]]
 name = "nirusample"
+version = "0.6.0"
+dependencies = [
+ "niruaudio",
+]
+
+[[package]]
+name = "nirusoundscapes"
 version = "0.6.0"
 dependencies = [
  "niruaudio",

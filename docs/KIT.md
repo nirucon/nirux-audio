@@ -121,3 +121,7 @@ the spot under the mouse (under 40 characters, plain English).
 A parameter that is a setting about the project rather than the sound (a
 genre, a song key) is marked `.keep()`: choosing a preset in the editor
 leaves it as it is. Loading a project still restores it.
+
+A plugin whose presets carry data words it does not want replaced when a
+preset is chosen (NIRUBEAT: a kit is sounds, patterns load from their own
+menu) returns false from `Plugin::presets_load_data()`.
