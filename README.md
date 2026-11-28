@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.6.0, twenty plugins** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.7.0, twenty-two plugins** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 
@@ -32,6 +32,8 @@ tracks and mixes.
 | [NIRUDRONE](#nirudrone) | Generative drone instrument: living drones from one key or a chord | CLAP, VST3 (instrument) |
 | [NIRUDIST](#nirudist) | Eleven oversampled distortion, fuzz and overdrive circuits | CLAP, VST3, LV2 |
 | [NIRULOFI](#nirulofi) | Lo-fi media and devices: radio, phone, vinyl, sampler, broken media | CLAP, VST3, LV2 |
+| [NIRUCOMP](#nirucomp) | Compressor with Clean, FET, Opto, Tube and Smash characters, sidechain and parallel mix | CLAP, VST3 |
+| [NIRUSOUNDSCAPES](#nirusoundscapes) | Synthesized dark choirs, strings, brass and textures | CLAP, VST3 (instrument) |
 
 Every plugin has presets grouped by use, A/B compare, your own presets, and
 no latency unless it says so (NIRUVOC's resonance suppressor, NIRUMASTER's
@@ -181,7 +183,7 @@ bowed lyre, hurdy-gurdy, birch horn and lur, tape choir, glass, shortwave
 radio, a full cathedral organ, cello and early PCM) and tape Age and Wow.
 65 presets such as Cathedral Drone, Ash Choir, Throat Singer, Bronze Lur,
 Cold Wave Bass, Smoky Tines and Funeral Bells, and an arpeggiator with a
-16-step sequencer locked to the song (84 presets in all). [Notes](plugins/nirusynth/NOTES.md)
+16-step sequencer locked to the song (149 presets in all, from dark ambient, 80s goth and death industrial to pagan, doom, dungeon synth and cinematic; the menu opens by category). [Notes](plugins/nirusynth/NOTES.md)
 
 ## NIRUBEAT
 
@@ -196,7 +198,7 @@ and ratchets, swing and humanize; it follows REAPER's position exactly, or
 runs free, or stays off so only MIDI plays (General MIDI drum map). Every
 voice can go to the main mix or to one of seven extra stereo outputs (Kick,
 Snare, Toms, Hats, Metal, Perc, Low) for separate tracks. A room, drive,
-glue and tape on the master. 25 kits with their own patterns, from Ritual, Foundry,
+glue and tape on the master. 29 kits, from Ritual, Foundry,
 Gothic 1983 and Funeral Doom to the add-on kits Bone Orchard, Monolith,
 Northern Fires, Stone Circle, Iron Forge Rite, Cold Cathedral 1984, Neon
 Funeral, Ambient Temple 1993, Smoke Room Noir and Tape Ghosts, with new
@@ -206,6 +208,18 @@ a tam-tam roll. Each voice shows its MIDI note, and a REAPER note-name
 file is installed for a drum view in the MIDI editor. A mixer view has
 every voice's fader, meter, pan, room, mute and solo; patterns export as
 MIDI files to drag into REAPER; a song chain plays patterns in order.
+
+A kit is sounds only: choosing one never touches your patterns, and a new
+NIRUBEAT starts with an empty grid, so it plays your REAPER MIDI and nothing
+else. The PATTERNS view loads grooves when you want them: every kit's own
+patterns, nine genre packs (Doom Half-Time, Funeral Doom, EBM, Martial
+Industrial, Goth 4/4, 80s Drum Machine, Ritual and Tribal, Death Industrial,
+Odd Meters) and your own saved patterns, one pattern at a time or all eight.
+The fat kits Slaughter Hall, Black Basilica, Velvet Doom and Gated Cathedral
+1985 bring layered doom kicks and snares, a gated cannon snare, timpani, a
+taiko ensemble, an orchestral bass drum, floor toms and swelling cymbals.
+
+![NIRUBEAT patterns](docs/screenshots/nirubeat-patterns.png)
 
 ![NIRUBEAT mixer](docs/screenshots/nirubeat-mixer.png) [Notes](plugins/nirubeat/NOTES.md)
 
@@ -331,6 +345,35 @@ phone, intercom, megaphone, walkie-talkie, TV, cabinet). Amount takes it all
 from clean to worn. 26 presets such as Numbers Station, Payphone Ghost,
 Shellac Choir, Megaphone Sermon and Haunted Radio Pad.
 [Notes](plugins/nirulofi/NOTES.md)
+
+## NIRUCOMP
+
+![NIRUCOMP](docs/screenshots/nirucomp.png)
+
+A compressor with five characters: Clean (precise VCA glue), FET (fast and
+aggressive, with All-in for the all-buttons smash), Opto (smooth, program
+dependent, for vocals and bass), Tube (vari-mu warmth for masters and pads)
+and Smash (crushes rooms and lets them breathe back). Punch lets the start
+of each hit through, Thick keeps the lows uncompressed, a sidechain key with
+high-pass and listen, link, look-ahead, auto release, honest auto makeup and
+a Mix for parallel compression. 37 presets such as Fat Kick, Fat Snare, Room
+Smash, Parallel Drum Crush, NIRUBEAT Machine Bus, Kick Pump, Death Growl
+Wall, Goth Bass Pick and Funeral Swell. [Notes](plugins/nirucomp/NOTES.md)
+
+## NIRUSOUNDSCAPES
+
+![NIRUSOUNDSCAPES](docs/screenshots/nirusoundscapes.png)
+
+Dark choirs and strings, synthesized: a choir (male, female, SATB, monks or
+ghosts) singing vowels that morph from OO to EE, with breath, throat
+undertones and overtone singing; strings (sustain, marcato, tremolo,
+spiccato, divisi, ponticello); low brass swells; and a texture (wind,
+rumble, cavern, embers). Every singer and player has its own vibrato,
+entry and drift, the mod wheel plays the dynamics, and a hall of its own.
+53 presets in Choirs, Strings, Orchestral Industrial, Dark Ambient, Pagan,
+Goth and Horror, such as Monastery, Black Mass, Dread Cellos, Slaughter
+Hymn, Throat Spirit and Tape Choir 1983.
+[Notes](plugins/nirusoundscapes/NOTES.md)
 
 ## The editor
 

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.7.0 (2026-11-28)
+
+- **NIRUCOMP**: compressor with Clean, FET, Opto, Tube and Smash
+  characters, sidechain, parallel mix and 37 presets for drums, beats,
+  vocals, bass, guitars and synths.
+- **NIRUSOUNDSCAPES**: synthesized dark choirs, strings, brass and textures
+  with 53 presets.
+- NIRUBEAT: a kit is sounds only (choosing one keeps your patterns), a new
+  instance starts empty, and a PATTERNS view loads the kits' grooves, nine
+  genre packs and your own saved patterns. Four fat kits (Slaughter Hall,
+  Black Basilica, Velvet Doom, Gated Cathedral 1985) and ten fat voice
+  types.
+- NIRUSYNTH: 65 new presets (149), with Dungeon Synth and Cinematic.
+- The kit: large preset libraries open by category; long plugin names get
+  a smaller logo; presets can leave a plugin's data alone.
+
 ## 0.6.0 (2026-11-28)
 
 - **NIRUDRONE**: generative drone instrument with four evolving layers,
