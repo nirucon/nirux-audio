@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.0 (2026-11-28)
+
+- **NIRUSAMPLE**: sampler and granular instrument (classic, granular,
+  slice) with a waveform editor.
+- **NIRUSPACE**: zero-latency convolution reverb with built-in spaces and
+  impulse-response capture.
+- **NIRUGATE**: gate, transient shaper and ducker with sidechain and pump.
+- **NIRUTUNER**: strobe tuner with 21 guitar and bass tunings.
+- NIRUBEAT: MIDI notes shown per voice and named for REAPER (CLAP note
+  names and a note-name file), a mixer view with solo and meters, help for
+  separate outputs, MIDI export, a song chain.
+- NIRUSYNTH: arpeggiator and 16-step sequencer, 10 presets.
+- Every plugin: a help line for every control, shown in the LCD.
+- NIRUMIX: type the name and the AI goal straight into the LCD.
+- The kit: sidechain inputs, typing into the LCD, menus that open upward
+  (NIRUBEAT's sample menu could not be seen), 75 and 90 % sizes, LV2 displays
+  with instance access, top-level files first in library menus.
+
 ## 0.4.0 (2026-11-28)
 
 - **NIRUTUNE**: natural pitch correction with Live and Edit modes, formant

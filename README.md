@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.4.0, thirteen plugins** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.5.0, seventeen plugins** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 
@@ -25,6 +25,10 @@ tracks and mixes.
 | [NIRUBEAT](#nirubeat) | Ritual drum machine with its own sequencer and separate outputs | CLAP, VST3 (instrument) |
 | [NIRUTUNE](#nirutune) | Natural pitch correction, live or edited note by note | CLAP, VST3 |
 | [NIRUMIX](#nirumix) | Mix assistant: every track's balance, frequencies and masking, with fixes and optional AI advice | CLAP, VST3 |
+| [NIRUSAMPLE](#nirusample) | Sampler and granular instrument for field recordings, objects, metal and voices | CLAP, VST3 (instrument) |
+| [NIRUSPACE](#niruspace) | Convolution reverb with your own impulse responses, and a tool to record them | CLAP, VST3 |
+| [NIRUGATE](#nirugate) | Gate, transient shaper and ducker with a sidechain input and a tempo pump | CLAP, VST3 |
+| [NIRUTUNER](#nirutuner) | Strobe tuner for guitar and bass with 21 tunings | CLAP, VST3, LV2 |
 
 Every plugin has presets grouped by use, A/B compare, your own presets, and
 no latency unless it says so (NIRUVOC's resonance suppressor, NIRUMASTER's
@@ -172,7 +176,8 @@ reverb built in. Ten more wavetables for pagan, goth and lofi sounds (throat sin
 bowed lyre, hurdy-gurdy, birch horn and lur, tape choir, glass, shortwave
 radio, a full cathedral organ, cello and early PCM) and tape Age and Wow.
 65 presets such as Cathedral Drone, Ash Choir, Throat Singer, Bronze Lur,
-Cold Wave Bass, Smoky Tines and Funeral Bells. [Notes](plugins/nirusynth/NOTES.md)
+Cold Wave Bass, Smoky Tines and Funeral Bells, and an arpeggiator with a
+16-step sequencer locked to the song (75 presets in all). [Notes](plugins/nirusynth/NOTES.md)
 
 ## NIRUBEAT
 
@@ -193,7 +198,12 @@ Northern Fires, Stone Circle, Iron Forge Rite, Cold Cathedral 1984, Neon
 Funeral, Ambient Temple 1993, Smoke Room Noir and Tape Ghosts, with new
 sounds such as a tape kick, odaiko, distant thunder, an 80s gated plate
 snare, a bending bodhran, slate, metal scrapes, antler rattles, brushes and
-a tam-tam roll. [Notes](plugins/nirubeat/NOTES.md)
+a tam-tam roll. Each voice shows its MIDI note, and a REAPER note-name
+file is installed for a drum view in the MIDI editor. A mixer view has
+every voice's fader, meter, pan, room, mute and solo; patterns export as
+MIDI files to drag into REAPER; a song chain plays patterns in order.
+
+![NIRUBEAT mixer](docs/screenshots/nirubeat-mixer.png) [Notes](plugins/nirubeat/NOTES.md)
 
 ## NIRUTUNE
 
@@ -230,6 +240,54 @@ Claude, ChatGPT, DeepSeek or a local OpenAI-compatible server, with your own
 key in `~/.config/nirux-audio/ai.toml`; its suggestions can be applied the
 same way. Everything else works without AI. [Notes](plugins/nirumix/NOTES.md)
 
+## NIRUSAMPLE
+
+![NIRUSAMPLE](docs/screenshots/nirusample.png)
+
+Load a recording (or import a zip) and play it: Classic (pitched across the
+keyboard, one-shot or looped, reverse), Granular (position, spray, grain
+size, density, pitch scatter, freeze, and stretch up to 64 times without
+changing the pitch) or Slice (equal parts or cut at the hits, mapped from
+C1 upward). Drag start, end, loop and position on the waveform. Voices with
+glide, envelope, ladder and state-variable filters, an LFO, drive, tape age
+and a dark reverb. Until you load a sample it plays a built-in sound.
+14 presets such as Field Drone, Stretched Voice, Scrap Metal Keys and Rust
+Rhythm. [Notes](plugins/nirusample/NOTES.md)
+
+## NIRUSPACE
+
+![NIRUSPACE](docs/screenshots/niruspace.png)
+
+Convolution reverb for your own spaces: load an impulse response (WAV, mono,
+stereo or true stereo, up to 20 s) or use the six built-in spaces (Stone
+Hall, Iron Tank, Tunnel, Chamber, Cathedral, Bunker). Trim, length, decay
+reshaping, reverse, pre-delay, filters, width and ducking; zero latency.
+CAPTURE records a space yourself: the plugin plays a sweep through your
+speaker while your microphone records on the same track, then turns the
+recording into an impulse response and loads it. A sweep recorded elsewhere
+can be turned into one too. [Notes](plugins/niruspace/NOTES.md)
+
+## NIRUGATE
+
+![NIRUGATE](docs/screenshots/nirugate.png)
+
+A gate and expander (look-ahead, hysteresis, key filter, internal or
+sidechain key), a level-independent transient shaper (attack and sustain),
+and a ducker keyed from the sidechain, from itself, or a Pump synced to the
+tempo. 14 presets from Tight Industrial Kick and Gated Reverb Tail to
+Sidechain Duck and Pad Pump. [Notes](plugins/nirugate/NOTES.md)
+
+## NIRUTUNER
+
+![NIRUTUNER](docs/screenshots/nirutuner.png)
+
+A strobe tuner for guitar and bass, accurate to a fraction of a cent from
+low A on a five-string bass upward: the note in big retro letters, cents,
+a three-band strobe and the target string of 21 tunings (Standard, Drop D,
+D and C Standard, Drop C, B Standard, Drop A, open tunings, 7 and 8 strings,
+baritone, bass 4 and 5 strings). Reference 415 to 466 Hz, and a mute.
+[Notes](plugins/nirutuner/NOTES.md)
+
 ## The editor
 
 Every plugin shares the same editor: the logo, a retro LCD with the preset
@@ -241,8 +299,9 @@ your desktop theme.
 - **Colours** follow the NIRUX theme inside NIRUX, the current Omarchy theme
   on Omarchy, and Niru Noir elsewhere. The gear menu can also pick a fixed
   NIRUX theme.
-- **Size**: 100, 125, 150 or 200 % from the gear menu; the first size follows
-  the screen's DPI.
+- **Size**: 75 to 200 % from the gear menu; the first size follows the
+  screen's DPI.
+- **Help**: rest the mouse on a control and the LCD says what it does.
 - **Knobs**: drag up and down (hold Shift for fine steps), scroll, double click
   for the default, right click to type a value into the LCD.
 - **Presets**: click the LCD for the list, or the arrows for the previous and
@@ -278,9 +337,14 @@ nirux-audio --version
 
 The plugins need X11 (or XWayland) for the editor and nothing else.
 NIRUSYNTH and NIRUBEAT are instruments: put them on a track and send it MIDI.
-To use NIRUBEAT's separate outputs in REAPER, give the track more channels
-and route its outputs (Routing > Audio hardware/track outputs, or
-Track > Build multichannel routing for output of selected tracks).
+To use NIRUBEAT's separate outputs in REAPER: set a voice's OUT to an extra
+output, give the track 16 channels (the track's Route button), then
+right-click the track > Build multichannel routing for output of selected
+tracks. For NIRUBEAT's note names, open the MIDI editor and choose File >
+Note names > Load note names from file > NIRUBEAT (the installer puts the
+file in REAPER's MIDINoteNames folder), then View > Mode: Named notes.
+NIRUGATE's sidechain is its inputs 3 and 4: give the track 4 channels and
+send the key track to channels 3/4.
 
 ## Development
 
