@@ -157,6 +157,8 @@ enum Act {
     /// Import a file or zip for widget `w`.
     Import(usize, std::path::PathBuf),
     Open(String),
+    /// Show the presets of one category ("" for the list of categories).
+    Category(String),
     None,
 }
 
@@ -894,16 +896,75 @@ impl Editor {
     }
 
     fn open_preset_menu(&mut self) {
+        self.open_preset_category(None);
+    }
+
+    /// The preset menu. A large library (more presets than fit in a tall
+    /// menu) first lists its categories; `only` shows one category.
+    fn open_preset_category(&mut self, only: Option<String>) {
         self.reload_user();
         let name = self.shared.preset_name();
-        let mut items = Vec::new();
-        let mut cat = String::new();
-        for (i, p) in self.presets().enumerate() {
-            let c = if p.factory {
+        let cat_of = |p: &Preset| -> String {
+            if p.factory {
                 p.category.clone()
             } else {
                 "User".into()
-            };
+            }
+        };
+        let all: Vec<(usize, String, String)> = self
+            .presets()
+            .enumerate()
+            .map(|(i, p)| (i, cat_of(p), p.name.clone()))
+            .collect();
+        let mut cats: Vec<(String, usize)> = Vec::new();
+        for (_, c, _) in &all {
+            match cats.iter_mut().find(|e| &e.0 == c) {
+                Some(e) => e.1 += 1,
+                None => cats.push((c.clone(), 1)),
+            }
+        }
+        let large = all.len() > 48 && cats.len() > 3;
+        if large && only.is_none() {
+            let current = all.iter().find(|e| e.2 == name).map(|e| e.1.clone());
+            let mut items = vec![Item {
+                label: format!("{} PRESETS", all.len()),
+                header: true,
+                checked: false,
+                act: Act::None,
+            }];
+            for (c, n) in &cats {
+                items.push(Item {
+                    label: format!("{c}  ({n})  >"),
+                    header: false,
+                    checked: current.as_deref() == Some(c.as_str()),
+                    act: Act::Category(c.clone()),
+                });
+            }
+            items.push(Item {
+                label: "Open the preset folder".into(),
+                header: false,
+                checked: false,
+                act: Act::OpenFolder,
+            });
+            let anchor = lcd_rect(self.spec.width);
+            self.open_menu(items, anchor);
+            return;
+        }
+        let mut items = Vec::new();
+        if only.is_some() {
+            items.push(Item {
+                label: "<  All categories".into(),
+                header: false,
+                checked: false,
+                act: Act::Category(String::new()),
+            });
+        }
+        let mut cat = String::new();
+        for (i, p) in self.presets().enumerate() {
+            let c = cat_of(p);
+            if only.as_ref().is_some_and(|o| *o != c) {
+                continue;
+            }
             if c != cat {
                 items.push(Item {
                     label: c.to_uppercase(),
@@ -1022,6 +1083,9 @@ impl Editor {
                 if let Some(p) = self.preset_at(p) {
                     self.load_preset(&p);
                 }
+            }
+            Act::Category(c) => {
+                self.open_preset_category((!c.is_empty()).then_some(c));
             }
             Act::Delete(p) => {
                 if let Some(path) = self.preset_at(p).and_then(|p| p.path) {
