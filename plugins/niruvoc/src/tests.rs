@@ -557,6 +557,7 @@ fn the_plugin_reports_latency_and_fills_the_scope() {
         sample_rate: 48000.0,
         notes: &[],
         block_offset: 0,
+        sidechain: None,
     };
     let v = preset(1);
     let mut l = sine(48000.0, 220.0, 0.3, 512);

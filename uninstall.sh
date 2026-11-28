@@ -19,6 +19,13 @@ for p in "${PLUGINS[@]}"; do
   rm -rf "$HOME/.clap/$name.clap" "$HOME/.vst3/$name.vst3" "$HOME/.lv2/$name.lv2"
 done
 rm -f "$HOME/.local/bin/nirux-audio"
+for p in "${PLUGINS[@]}"; do
+  name=${p%%:*}
+  for r in "$CONFIG/REAPER" "$HOME/.local/opt/reaper"; do
+    rm -f "$r/MIDINoteNames/$name.txt"
+  done
+done
+rm -rf "$DATA/nirux-audio/midi-note-names"
 : "$ROOT"
 
 if [[ ${1:-} == --purge ]]; then

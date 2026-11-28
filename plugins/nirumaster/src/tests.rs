@@ -337,6 +337,7 @@ fn reported_latency_is_the_measured_delay() {
                 sample_rate: sr,
                 notes: &[],
                 block_offset: 0,
+                sidechain: None,
             };
             for (a, b) in l.chunks_mut(300).zip(r.chunks_mut(300)) {
                 p.process(&v, &ctx, a, b);

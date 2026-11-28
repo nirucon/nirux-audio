@@ -77,6 +77,7 @@ fn main() {
         sample_rate: 48000.0,
         notes: &[],
         block_offset: 0,
+        sidechain: None,
     };
     let values = shared.snapshot();
     let mut noise = niruaudio::dsp::Noise::new(3);

@@ -491,12 +491,26 @@ unsafe extern "C" fn plugin_process<P: Plugin>(
             }
         }
     }
+    // The sidechain: the host's second input port.
+    let mut sc: [*const f32; 2] = [std::ptr::null(); 2];
+    if P::sidechain() && pr.audio_inputs_count > 1 && !pr.audio_inputs.is_null() {
+        let b = &*pr.audio_inputs.add(1);
+        if !b.data32.is_null() && b.channel_count >= 1 {
+            sc[0] = *b.data32;
+            sc[1] = if b.channel_count >= 2 {
+                *b.data32.add(1)
+            } else {
+                sc[0]
+            };
+        }
+    }
     let mut evs = audio.events.iter().copied();
     let status = audio.instance.process_full(
         &inputs[..n_in],
         &outputs[..n_out],
         &audio.notes,
         &aux[..n_aux],
+        &sc,
         n,
         transport,
         &mut evs,
@@ -540,6 +554,8 @@ unsafe extern "C" fn plugin_extension<P: Plugin>(
         || id == clap_sys::ext::track_info::CLAP_EXT_TRACK_INFO_COMPAT
     {
         &TrackInfoExt::<P>::EXT as *const _ as *const c_void
+    } else if id == clap_sys::ext::note_name::CLAP_EXT_NOTE_NAME && !P::note_names().is_empty() {
+        &NoteNameExt::<P>::EXT as *const _ as *const c_void
     } else if id == clap_sys::ext::note_ports::CLAP_EXT_NOTE_PORTS {
         &NotePortsExt::<P>::EXT as *const _ as *const c_void
     } else if id == clap_sys::ext::tail::CLAP_EXT_TAIL {
@@ -573,7 +589,7 @@ impl<P: Plugin> AudioPortsExt<P> {
             if P::kind() == PluginKind::Instrument {
                 0
             } else {
-                1
+                1 + P::sidechain() as u32
             }
         } else {
             1 + P::aux_outputs().len() as u32
@@ -598,6 +614,10 @@ impl<P: Plugin> AudioPortsExt<P> {
             } else {
                 0
             };
+        } else if is_input {
+            copy_str(&mut i.name, "Sidechain");
+            i.flags = 0;
+            i.in_place_pair = CLAP_INVALID_ID;
         } else {
             copy_str(&mut i.name, P::aux_outputs()[index as usize - 1]);
             i.flags = 0;
@@ -617,6 +637,36 @@ impl<P: Plugin> TrackInfoExt<P> {
         };
     unsafe extern "C" fn changed(p: *const clap_plugin) {
         read_track_name(wrapper::<P>(p));
+    }
+}
+
+struct NoteNameExt<P>(PhantomData<P>);
+impl<P: Plugin> NoteNameExt<P> {
+    const EXT: clap_sys::ext::note_name::clap_plugin_note_name =
+        clap_sys::ext::note_name::clap_plugin_note_name {
+            count: Some(Self::count),
+            get: Some(Self::get),
+        };
+    unsafe extern "C" fn count(_: *const clap_plugin) -> u32 {
+        P::note_names().len() as u32
+    }
+    unsafe extern "C" fn get(
+        _: *const clap_plugin,
+        index: u32,
+        out: *mut clap_sys::ext::note_name::clap_note_name,
+    ) -> bool {
+        let Some((key, name)) = P::note_names().get(index as usize) else {
+            return false;
+        };
+        if out.is_null() {
+            return false;
+        }
+        let o = &mut *out;
+        copy_str(&mut o.name, name);
+        o.port = -1;
+        o.key = *key as i16;
+        o.channel = -1;
+        true
     }
 }
 

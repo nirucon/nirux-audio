@@ -264,7 +264,7 @@ impl<P: Plugin> IComponentTrait for Vst3Plugin<P> {
         if media_type == MediaTypes_::kAudio as MediaType {
             match (input, instrument) {
                 (true, true) => 0,
-                (true, false) => 1,
+                (true, false) => 1 + P::sidechain() as int32,
                 (false, _) => 1 + P::aux_outputs().len() as int32,
             }
         } else if media_type == MediaTypes_::kEvent as MediaType && input && instrument {
@@ -306,6 +306,10 @@ impl<P: Plugin> IComponentTrait for Vst3Plugin<P> {
             );
             b.busType = BusTypes_::kMain as BusType;
             b.flags = BusInfo_::BusFlags_::kDefaultActive as uint32;
+        } else if dir == BusDirections_::kInput as BusDirection {
+            copy_wstring("Sidechain", &mut b.name);
+            b.busType = BusTypes_::kAux as BusType;
+            b.flags = 0;
         } else {
             copy_wstring(P::aux_outputs()[index as usize - 1], &mut b.name);
             b.busType = BusTypes_::kAux as BusType;
@@ -371,7 +375,7 @@ impl<P: Plugin> IAudioProcessorTrait for Vst3Plugin<P> {
         let want_in = if P::kind() == PluginKind::Instrument {
             0
         } else {
-            1
+            1 + P::sidechain() as int32
         };
         let want_out = 1 + P::aux_outputs().len() as int32;
         if num_ins != want_in || num_outs != want_out {
@@ -573,12 +577,27 @@ impl<P: Plugin> IAudioProcessorTrait for Vst3Plugin<P> {
                 }
             }
         }
+        // The sidechain: the second input bus.
+        let mut sc: [*const f32; 2] = [std::ptr::null(); 2];
+        if P::sidechain() && d.numInputs > 1 && !d.inputs.is_null() {
+            let b = &*d.inputs.add(1);
+            let ch = b.__field0.channelBuffers32;
+            if !ch.is_null() && b.numChannels >= 1 {
+                sc[0] = *ch;
+                sc[1] = if b.numChannels >= 2 {
+                    *ch.add(1)
+                } else {
+                    sc[0]
+                };
+            }
+        }
         let mut evs = audio.events.iter().copied();
         let status = audio.instance.process_full(
             &inputs[..n_in],
             &outputs[..n_out],
             &audio.notes,
             &aux[..n_aux],
+            &sc,
             n,
             transport,
             &mut evs,

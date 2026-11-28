@@ -275,13 +275,20 @@ pub fn clap(path: &str, gui: bool, interact: bool) -> Vec<HostParam> {
         let mut out_r = vec![0.0f32; n];
         let mut ip = [in_l.as_mut_ptr(), in_r.as_mut_ptr()];
         let mut op = [out_l.as_mut_ptr(), out_r.as_mut_ptr()];
-        let inb = clap_sys::audio_buffer::clap_audio_buffer {
-            data32: ip.as_mut_ptr(),
-            data64: std::ptr::null_mut(),
-            channel_count: 2,
-            latency: 0,
-            constant_mask: 0,
-        };
+        // Every input port (main and sidechain) gets the same test signal.
+        let inbs: Vec<clap_sys::audio_buffer::clap_audio_buffer> = (0..n_ins.max(1))
+            .map(|_| clap_sys::audio_buffer::clap_audio_buffer {
+                data32: ip.as_mut_ptr(),
+                data64: std::ptr::null_mut(),
+                channel_count: 2,
+                latency: 0,
+                constant_mask: 0,
+            })
+            .collect();
+        let inb = inbs.as_ptr();
+        if n_ins > 1 {
+            println!("       a sidechain input");
+        }
         let mut aux_store: Vec<Vec<f32>> = (0..(n_outs.saturating_sub(1)) * 2)
             .map(|_| vec![0.0f32; n])
             .collect();
@@ -352,7 +359,7 @@ pub fn clap(path: &str, gui: bool, interact: bool) -> Vec<HostParam> {
                 steady_time: (block * n) as i64,
                 frames_count: n as u32,
                 transport: std::ptr::null(),
-                audio_inputs: &inb,
+                audio_inputs: inb,
                 audio_outputs: outb,
                 audio_inputs_count: n_ins as u32,
                 audio_outputs_count: n_outs as u32,
@@ -421,7 +428,7 @@ pub fn clap(path: &str, gui: bool, interact: bool) -> Vec<HostParam> {
                     steady_time: -1,
                     frames_count: n as u32,
                     transport: std::ptr::null(),
-                    audio_inputs: &inb,
+                    audio_inputs: inb,
                     audio_outputs: outb,
                     audio_inputs_count: n_ins as u32,
                     audio_outputs_count: n_outs as u32,
@@ -780,9 +787,12 @@ pub fn vst3(path: &str, gui: bool, params_table: &[HostParam]) {
         let mut out_r = vec![0.0f32; n];
         let mut ip = [in_l.as_mut_ptr(), in_r.as_mut_ptr()];
         let mut op = [out_l.as_mut_ptr(), out_r.as_mut_ptr()];
-        let mut inb: AudioBusBuffers = std::mem::zeroed();
-        inb.numChannels = 2;
-        inb.__field0.channelBuffers32 = ip.as_mut_ptr();
+        let mut inbs: Vec<AudioBusBuffers> =
+            (0..n_ins.max(1)).map(|_| std::mem::zeroed()).collect();
+        for b in inbs.iter_mut() {
+            b.numChannels = 2;
+            b.__field0.channelBuffers32 = ip.as_mut_ptr();
+        }
         let mut aux_store: Vec<Vec<f32>> = (0..(n_outs.max(1) as usize - 1) * 2)
             .map(|_| vec![0.0f32; n])
             .collect();
@@ -821,7 +831,7 @@ pub fn vst3(path: &str, gui: bool, params_table: &[HostParam]) {
                 numSamples: n as int32,
                 numInputs: n_ins,
                 numOutputs: n_outs,
-                inputs: &mut inb,
+                inputs: inbs.as_mut_ptr(),
                 outputs: outbs.as_mut_ptr(),
                 inputParameterChanges: cp,
                 outputParameterChanges: std::ptr::null_mut(),

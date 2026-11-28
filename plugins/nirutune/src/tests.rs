@@ -179,6 +179,7 @@ impl Rig {
             sample_rate: self.sr,
             notes: &[],
             block_offset: 0,
+            sidechain: None,
         };
         self.p.process(&values, &ctx, l, r);
     }

@@ -20,6 +20,7 @@ fn ctx(shared: &Shared) -> Context<'_> {
         sample_rate: 48000.0,
         notes: &[],
         block_offset: 0,
+        sidechain: None,
     }
 }
 

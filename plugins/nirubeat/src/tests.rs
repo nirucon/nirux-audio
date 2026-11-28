@@ -64,6 +64,7 @@ impl Rig {
             sample_rate: self.sr,
             notes,
             block_offset: offset,
+            sidechain: None,
         };
         let values = self.shared.snapshot();
         let mut it = self.aux.iter_mut();

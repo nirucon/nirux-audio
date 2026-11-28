@@ -120,6 +120,21 @@ while read -r slug name lv2; do
   plugins+=("$name:$slug:$lv2")
 done < "$STAGE/plugins.txt"
 
+# MIDI note names (drum machines): for REAPER's MIDI editor, File > Note
+# names > Load note names from file (or the MIDINoteNames folder below).
+if [[ -d "$STAGE/midi-note-names" ]]; then
+  NN="${XDG_DATA_HOME:-$HOME/.local/share}/nirux-audio/midi-note-names"
+  mkdir -p "$NN"
+  cp "$STAGE"/midi-note-names/*.txt "$NN"/
+  for r in "${XDG_CONFIG_HOME:-$HOME/.config}/REAPER" "$HOME/.local/opt/reaper"; do
+    if [[ -f "$r/reaper.ini" ]]; then
+      mkdir -p "$r/MIDINoteNames"
+      cp "$STAGE"/midi-note-names/*.txt "$r/MIDINoteNames/"
+    fi
+  done
+  printf "%s✓%s MIDI note names in %s\n" "$G" "$N" "$NN"
+fi
+
 mkdir -p "$BIN"
 sed -e "s|@VERSION@|$VERSION|" -e "s|@PLUGINS@|${plugins[*]}|" bin/nirux-audio > "$BIN/.nirux-audio.new.$$"
 chmod 0755 "$BIN/.nirux-audio.new.$$"

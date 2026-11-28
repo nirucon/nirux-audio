@@ -104,6 +104,19 @@ fn bundle(out: &Path) {
                 assert!(f(dir.as_ptr()), "writing the LV2 files of {name} failed");
             }
         }
+        // A REAPER MIDI note-name file for plugins that name their keys.
+        unsafe {
+            let f = libc::dlsym(b.lib, c"niruaudio_note_names".as_ptr());
+            if !f.is_null() {
+                let f: extern "C" fn() -> *const c_char = std::mem::transmute(f);
+                let text = CStr::from_ptr(f()).to_string_lossy().into_owned();
+                if !text.is_empty() {
+                    let dir = out.join("midi-note-names");
+                    std::fs::create_dir_all(&dir).unwrap();
+                    std::fs::write(dir.join(format!("{name}.txt")), text).unwrap();
+                }
+            }
+        }
         println!("{slug} {name} {}", if b.lv2 { 1 } else { 0 });
     }
 }

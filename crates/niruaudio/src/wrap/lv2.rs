@@ -78,6 +78,7 @@ struct ResizeFeature {
 const UI_PARENT: &CStr = c"http://lv2plug.in/ns/extensions/ui#parent";
 const UI_RESIZE: &CStr = c"http://lv2plug.in/ns/extensions/ui#resize";
 const UI_IDLE: &CStr = c"http://lv2plug.in/ns/extensions/ui#idleInterface";
+const INSTANCE_ACCESS: &CStr = c"http://lv2plug.in/ns/ext/instance-access";
 
 struct Strings {
     uri: CString,
@@ -298,7 +299,12 @@ unsafe extern "C" fn ui_instantiate<P: Plugin>(
         eprintln!("{}: the LV2 host gave no parent window", P::info().name);
         return std::ptr::null_mut();
     };
-    let shared = crate::plugin::new_shared::<P>();
+    // With instance access (the UI and the plugin in one process) the
+    // editor shares the plugin's state: live meters, analysers, displays.
+    let shared = match feature(features, INSTANCE_ACCESS) {
+        Some(h) if !h.is_null() => (*(h as *const Lv2Plugin<P>)).shared.clone(),
+        _ => crate::plugin::new_shared::<P>(),
+    };
     let editor = match EditorWindow::open(
         parent as usize as u32,
         crate::plugin::editor_spec::<P>(),
@@ -570,7 +576,7 @@ pub fn lv2_ttl<P: Plugin>(binary: &str) -> Vec<(String, String)> {
         "@prefix rdf:   <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n@prefix doap:",
     );
     t.push_str(&format!(
-        "<{uri}#ui>\n    a ui:X11UI ;\n    lv2:requiredFeature ui:idleInterface ;\n    lv2:optionalFeature ui:parent, ui:resize ;\n    lv2:extensionData ui:idleInterface"
+        "<{uri}#ui>\n    a ui:X11UI ;\n    lv2:requiredFeature ui:idleInterface ;\n    lv2:optionalFeature ui:parent, ui:resize, <http://lv2plug.in/ns/ext/instance-access> ;\n    lv2:extensionData ui:idleInterface"
     ));
     for (k, (sym, _)) in METERS.iter().enumerate() {
         let _ = k;

@@ -23,6 +23,26 @@ pub fn describe<P: Plugin>() -> *const c_char {
     .as_ptr()
 }
 
+/// The note names as a REAPER note-name file.
+pub fn note_names<P: Plugin>() -> *const c_char {
+    static D: OnceLock<CString> = OnceLock::new();
+    D.get_or_init(|| {
+        let names = P::note_names();
+        let mut t = String::new();
+        if !names.is_empty() {
+            t.push_str(&format!(
+                "# MIDI note/CC name map\n# {} by NIRUX AUDIO\n",
+                P::info().name
+            ));
+            for (k, n) in names {
+                t.push_str(&format!("{k} {n}\n"));
+            }
+        }
+        CString::new(t).unwrap_or_default()
+    })
+    .as_ptr()
+}
+
 /// # Safety
 /// `dir` must be a valid C string.
 pub unsafe fn write_lv2<P: Plugin>(dir: *const c_char) -> bool {
@@ -72,6 +92,12 @@ macro_rules! export_plugin {
             #[no_mangle]
             pub extern "C" fn niruaudio_describe() -> *const ::std::ffi::c_char {
                 $crate::wrap::describe::<$t>()
+            }
+
+            /// For the build tools: a REAPER MIDI note-name file ("" if none).
+            #[no_mangle]
+            pub extern "C" fn niruaudio_note_names() -> *const ::std::ffi::c_char {
+                $crate::wrap::note_names::<$t>()
             }
 
             /// For the build tools: write the LV2 Turtle files into `dir`.

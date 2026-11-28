@@ -47,6 +47,9 @@ pub struct ParamInfo {
     /// Show "Off" at this end of the range (a gate at its minimum, a high
     /// cut at its maximum).
     pub off: Off,
+    /// One short line (at most about 40 characters) shown in the LCD when
+    /// the mouse rests on the control.
+    pub help: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,7 +80,14 @@ impl ParamInfo {
             unit,
             automatable: true,
             off: Off::Never,
+            help: "",
         }
+    }
+
+    /// A short help line for the LCD (keep it under about 40 characters).
+    pub const fn help(mut self, text: &'static str) -> Self {
+        self.help = text;
+        self
     }
 
     /// Show "Off" at the minimum.
@@ -115,6 +125,7 @@ impl ParamInfo {
             unit: Unit::None,
             automatable: true,
             off: Off::Never,
+            help: "",
         }
     }
 
@@ -135,6 +146,7 @@ impl ParamInfo {
             unit: Unit::None,
             automatable: true,
             off: Off::Never,
+            help: "",
         }
     }
 

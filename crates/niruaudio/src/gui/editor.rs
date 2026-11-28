@@ -174,8 +174,19 @@ const ROW: f32 = 19.0;
 
 #[derive(Clone, Debug)]
 enum Entry {
-    Value { param: usize, text: String },
-    SaveAs { text: String },
+    Value {
+        param: usize,
+        text: String,
+    },
+    SaveAs {
+        text: String,
+    },
+    /// Text for a plugin's text slot (`Shared::request_text`).
+    Text {
+        prompt: String,
+        slot: usize,
+        text: String,
+    },
 }
 
 struct Drag {
@@ -240,6 +251,9 @@ pub struct Editor {
     sprites: Vec<Pixmap>,
     reel_clock: f32,
     status_seen: u64,
+    /// When the mouse came to rest on the hovered control (for help).
+    hover_since: Instant,
+    help_shown: bool,
     pub resize_to: Option<(u32, u32)>,
     pub want_focus: bool,
     pub want_open: Option<std::path::PathBuf>,
@@ -308,6 +322,8 @@ impl Editor {
             sprites: Vec::new(),
             reel_clock: 0.0,
             status_seen: 0,
+            hover_since: Instant::now(),
+            help_shown: false,
             resize_to: None,
             want_focus: false,
             want_open: None,
@@ -499,6 +515,8 @@ impl Editor {
         let h = self.hit(x, y);
         if h != self.hover {
             self.hover = h;
+            self.hover_since = Instant::now();
+            self.help_shown = false;
             if let (Some(m), Some(Hit::Menu(i))) = (self.menu.as_mut(), h) {
                 m.hover = Some(i);
                 self.full = true;
@@ -699,7 +717,7 @@ impl Editor {
             return false;
         };
         let text = match entry {
-            Entry::Value { text, .. } | Entry::SaveAs { text } => text,
+            Entry::Value { text, .. } | Entry::SaveAs { text } | Entry::Text { text, .. } => text,
         };
         if escape {
             self.entry = None;
@@ -717,6 +735,7 @@ impl Editor {
                     }
                 }
                 Some(Entry::SaveAs { text }) => self.save_preset(text.trim()),
+                Some(Entry::Text { slot, text, .. }) => self.shared.set_string(slot, text.trim()),
                 None => {}
             }
         } else if let Some(c) = ch {
@@ -827,12 +846,23 @@ impl Editor {
             .map(|i| i.label.chars().count() as f32 * 6.6 + 40.0)
             .fold(180.0f32, f32::max)
             .min(self.spec.width - 16.0);
-        let max_rows = ((self.spec.height - anchor.bottom() - 12.0 - 8.0) / ROW)
-            .floor()
-            .max(4.0) as usize;
+        // Below the anchor when it fits, otherwise wherever there is more
+        // room (a field at the bottom of the window opens upward).
+        let below = self.spec.height - anchor.bottom() - 12.0 - 8.0;
+        let above = anchor.y - HEADER - 8.0 - 8.0;
+        let fits_below = below >= (items.len() as f32 * ROW).min(8.0 * ROW);
+        let up = !fits_below && above > below;
+        let space = if up { above } else { below };
+        let max_rows = (space / ROW).floor().max(3.0) as usize;
         let rows = items.len().min(max_rows);
         let x = (anchor.cx() - w * 0.5).clamp(8.0, self.spec.width - w - 8.0);
-        let rect = R::new(x, anchor.bottom() + 4.0, w, rows as f32 * ROW + 8.0);
+        let h = rows as f32 * ROW + 8.0;
+        let y = if up {
+            (anchor.y - 4.0 - h).max(HEADER + 4.0)
+        } else {
+            (anchor.bottom() + 4.0).min(self.spec.height - h - 4.0)
+        };
+        let rect = R::new(x, y, w, h);
         let name = self.shared.preset_name();
         let scroll = items
             .iter()
@@ -1288,6 +1318,35 @@ impl Editor {
             self.activity = act;
             self.active_until = now + Duration::from_millis(600);
         }
+        // Help: the mouse rests on a control for a moment.
+        if !self.help_shown
+            && self.drag.is_none()
+            && self.entry.is_none()
+            && self.menu.is_none()
+            && now.duration_since(self.hover_since) > Duration::from_millis(700)
+        {
+            let param = match self.hover {
+                Some(Hit::Widget(i)) | Some(Hit::Segment(i, _)) => match self.spec.widgets.get(i) {
+                    Some(Widget::Knob { param, .. })
+                    | Some(Widget::Switch { param, .. })
+                    | Some(Widget::Toggle { param, .. }) => Some(*param),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(p) = param.and_then(|p| self.params.get(p)) {
+                self.help_shown = true;
+                if !p.help.is_empty() {
+                    self.message = Some((p.help.to_uppercase(), now + Duration::from_millis(2600)));
+                }
+            }
+        }
+        // A plugin asked for text (a name, a goal for an AI): open the LCD.
+        if let Some((prompt, slot)) = self.shared.take_text_request() {
+            let text = self.shared.string(slot);
+            self.entry = Some(Entry::Text { prompt, slot, text });
+            self.want_focus = true;
+        }
         let sg = self
             .shared
             .status_gen
@@ -1383,6 +1442,7 @@ impl Editor {
                     format!("{}: {text}{c}", self.params[*param].short.to_uppercase())
                 }
                 Entry::SaveAs { text } => format!("SAVE AS: {text}{c}"),
+                Entry::Text { prompt, text, .. } => format!("{}: {text}{c}", prompt.to_uppercase()),
             };
         }
         if let Some((m, _)) = &self.message {

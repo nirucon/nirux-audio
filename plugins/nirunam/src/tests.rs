@@ -38,6 +38,7 @@ impl Rig {
             sample_rate: self.sr,
             notes: &[],
             block_offset: 0,
+            sidechain: None,
         };
         let values = self.shared.snapshot();
         for (a, b) in l.chunks_mut(256).zip(r.chunks_mut(256)) {

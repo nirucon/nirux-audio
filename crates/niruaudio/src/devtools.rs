@@ -67,6 +67,7 @@ pub fn snap<P: Plugin>(theme: &str, out: &Path, scale: f32, menu: Option<&str>) 
             sample_rate: 48000.0,
             notes: &notes,
             block_offset: 0,
+            sidechain: None,
         };
         let mut l: Vec<f32> = (0..512)
             .map(|i| {

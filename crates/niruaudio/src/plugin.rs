@@ -130,6 +130,8 @@ pub struct Context<'a> {
     pub notes: &'a [Note],
     /// Sample position of this block within the host block.
     pub block_offset: usize,
+    /// The sidechain input (`Plugin::sidechain`), when the host feeds it.
+    pub sidechain: Option<(&'a [f32], &'a [f32])>,
 }
 
 /// One extra stereo output (`Plugin::aux_outputs`).
@@ -171,6 +173,16 @@ pub trait Plugin: Send + 'static {
         _aux: &mut [AuxBus],
     ) {
         self.process(values, ctx, l, r);
+    }
+    /// Names for MIDI keys (a drum machine's voices): shown in the host's
+    /// MIDI editor (CLAP note names) and written as a REAPER note-name file.
+    fn note_names() -> &'static [(u8, &'static str)] {
+        &[]
+    }
+    /// Whether the plugin has a stereo sidechain input (ducking, gating
+    /// or keying from another track). CLAP and VST3 only.
+    fn sidechain() -> bool {
+        false
     }
     /// 32-bit words saved with the project besides the parameters (a drum
     /// machine's patterns). Read and written lock-free via `Shared::data`.
@@ -227,7 +239,7 @@ pub trait Plugin: Send + 'static {
     /// are CLAP and VST3 only: LV2 keeps the editor and the sound apart).
     fn lv2() -> bool {
         // Instruments and plugins with extra outputs are CLAP and VST3.
-        Self::kind() == PluginKind::Effect && Self::aux_outputs().is_empty()
+        Self::kind() == PluginKind::Effect && Self::aux_outputs().is_empty() && !Self::sidechain()
     }
     /// How long the plugin sounds after its input stops, in samples
     /// (u32::MAX: forever, e.g. a frozen reverb).
@@ -282,6 +294,8 @@ pub struct Instance<P: Plugin> {
     scratch: [Vec<f32>; 2],
     /// Extra outputs, two buffers per bus.
     aux: Vec<Vec<f32>>,
+    /// The sidechain slice.
+    sc: [Vec<f32>; 2],
     /// Notes of the current slice, offsets moved into it.
     slice_notes: Vec<Note>,
     /// Samples of silence seen in a row (input and output).
@@ -308,6 +322,7 @@ impl<P: Plugin> Instance<P> {
             max_block: 4096,
             scratch: [Vec::new(), Vec::new()],
             aux: Vec::new(),
+            sc: [Vec::new(), Vec::new()],
             slice_notes: Vec::with_capacity(1024),
             silent_for: 0,
             vu: [[0.0; 2]; 2],
@@ -323,6 +338,9 @@ impl<P: Plugin> Instance<P> {
         self.aux = (0..P::aux_outputs().len() * 2)
             .map(|_| vec![0.0; self.max_block])
             .collect();
+        if P::sidechain() {
+            self.sc = [vec![0.0; self.max_block], vec![0.0; self.max_block]];
+        }
         self.silent_for = 0;
     }
 
@@ -351,7 +369,7 @@ impl<P: Plugin> Instance<P> {
         transport: Transport,
         events: &mut dyn Iterator<Item = (usize, usize, f32)>,
     ) -> Status {
-        self.process_full(inputs, outputs, &[], &[], n, transport, events)
+        self.process_full(inputs, outputs, &[], &[], &[], n, transport, events)
     }
 
     /// `process` with notes (sorted by offset) and extra outputs (pairs of
@@ -366,6 +384,7 @@ impl<P: Plugin> Instance<P> {
         outputs: &[*mut f32],
         notes: &[Note],
         aux_out: &[[*mut f32; 2]],
+        sidechain: &[*const f32],
         n: usize,
         transport: Transport,
         events: &mut dyn Iterator<Item = (usize, usize, f32)>,
@@ -443,12 +462,25 @@ impl<P: Plugin> Instance<P> {
                 l.fill(0.0);
                 r.fill(0.0);
             }
+            let sc_l = sidechain.first().copied().filter(|p| !p.is_null());
+            let sc_r = sidechain.get(1).copied().filter(|p| !p.is_null()).or(sc_l);
+            let has_sc = sc_l.is_some() && !self.sc[0].is_empty();
+            if let (true, Some(pl), Some(pr)) = (has_sc, sc_l, sc_r) {
+                let [a, b] = &mut self.sc;
+                a[..len].copy_from_slice(std::slice::from_raw_parts(pl.add(start), len));
+                b[..len].copy_from_slice(std::slice::from_raw_parts(pr.add(start), len));
+            }
             let ctx = Context {
                 transport,
                 shared: &shared,
                 sample_rate: self.sample_rate,
                 notes: &self.slice_notes,
                 block_offset: start,
+                sidechain: if has_sc {
+                    Some((&self.sc[0][..len], &self.sc[1][..len]))
+                } else {
+                    None
+                },
             };
             if self.aux.is_empty() {
                 plugin.process(&self.values, &ctx, l, r);

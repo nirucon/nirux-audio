@@ -95,6 +95,8 @@ pub struct Shared {
     pub strings_gen: AtomicU64,
     /// Data the plugin shows in its displays (`Plugin::scope_len` slots).
     pub scope: Box<[AtomicF32]>,
+    /// A plugin's request to type text into a slot: (prompt, slot).
+    text_request: Mutex<Option<(String, usize)>>,
     /// The host's name for the track this instance is on ("" if unknown).
     pub track_name: Mutex<String>,
     /// Words saved with the project (`Plugin::data_len`), lock-free.
@@ -130,6 +132,7 @@ impl Shared {
             status_gen: AtomicU64::new(0),
             data: Box::new([]),
             track_name: Mutex::new(String::new()),
+            text_request: Mutex::new(None),
             data_gen: AtomicU64::new(0),
             params,
             values: params.iter().map(|p| AtomicF32::new(p.default)).collect(),
@@ -329,6 +332,20 @@ impl Shared {
                 self.data_set(i, v);
             }
         }
+    }
+
+    /// Ask the editor to let the user type into text slot `slot` (Enter
+    /// stores it, Escape cancels). Call from `display_mouse`.
+    pub fn request_text(&self, prompt: &str, slot: usize) {
+        *self.text_request.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((prompt.to_string(), slot));
+    }
+
+    pub fn take_text_request(&self) -> Option<(String, usize)> {
+        self.text_request
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
     }
 
     pub fn set_status(&self, text: &str) {

@@ -31,6 +31,17 @@ similar; `display_mouse` makes a `Widget::Display` interactive (clicks,
 drags, wheel). Instruments and plugins with extra outputs are CLAP and VST3
 only.
 
+More in 0.5: `sidechain()` gives an effect a stereo sidechain input
+(`Context::sidechain`, CLAP and VST3); `note_names()` names MIDI keys for
+the host's MIDI editor (CLAP note names) and as a REAPER note-name file that
+the installer puts in REAPER's MIDINoteNames folder; `Shared::request_text`
+opens the LCD for typing into a text slot (Enter stores, Escape cancels);
+`ParamInfo::help("...")` is a short line shown in the LCD when the mouse
+rests on a control (keep it under about 40 characters); menus open upward
+when there is no room below; the LV2 UI shares the plugin's state when the
+host offers instance access, so displays work there too;
+`Shared::track_name` is the host's name for the track.
+
 Other hooks: `latency` and `needs_restart` (the host restarts the plugin when
 its latency must change), `tail_samples`, `self_noise`, `lv2()` (false for
 plugins that load files), `Context::transport` (tempo, song position,
