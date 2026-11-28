@@ -1,0 +1,31 @@
+# Close whispers for dark ambient: S and T tamed hard, every word brought up and even.
+name = "Dark Ambient Whisper"
+category = "Dark and Ritual"
+
+[params]
+gate_threshold = -55
+gate_range = 10
+gate_hold = 150
+res_depth = 40
+res_sharpness = 55
+res_selectivity = 40
+res_speed = 50
+res_low = 200
+res_high = 14000
+deess_freq = 5500
+deess_threshold = -38
+deess_range = 10
+consonant = 70
+level_target = -20
+level_range = 12
+level_speed = 50
+comp_threshold = -26
+comp_ratio = 4
+comp_attack = 8
+comp_release = 150
+low_cut = 120
+body = 1
+presence = 0
+air = 3
+warmth = 15
+output = 2

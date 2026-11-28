@@ -1,0 +1,28 @@
+# Spoken word and narration over dark music: clear, close and steady.
+name = "Spoken Word"
+category = "Speech"
+
+[params]
+gate_threshold = -50
+gate_range = 12
+gate_hold = 120
+res_depth = 40
+res_sharpness = 50
+res_selectivity = 35
+res_speed = 50
+deess_freq = 6000
+deess_threshold = -30
+deess_range = 6
+consonant = 30
+level_target = -18
+level_range = 9
+level_speed = 45
+comp_threshold = -20
+comp_ratio = 3
+comp_attack = 8
+comp_release = 130
+low_cut = 90
+body = 1
+presence = 1.5
+air = 1
+warmth = 10

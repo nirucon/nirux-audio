@@ -1,0 +1,24 @@
+# Takes that jump in level: a strong leveler rides them even before gentle compression.
+name = "Even Takes"
+category = "Fix"
+
+[params]
+gate_threshold = -60
+gate_range = 6
+gate_hold = 150
+res_depth = 35
+res_sharpness = 50
+res_selectivity = 40
+res_speed = 50
+deess_freq = 6500
+deess_threshold = -30
+deess_range = 6
+consonant = 20
+level_target = -18
+level_range = 12
+level_speed = 70
+comp_threshold = -16
+comp_ratio = 3
+comp_attack = 10
+comp_release = 150
+low_cut = 70

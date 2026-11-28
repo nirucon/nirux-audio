@@ -86,6 +86,8 @@ pub struct Shared {
     pub preset: Mutex<PresetMark>,
     /// The host is rendering offline (CLAP render, VST3 kOffline).
     pub offline: AtomicBool,
+    /// The plugin asked the host to restart it (its latency changes).
+    pub restart: AtomicBool,
     pub sample_rate: AtomicF32,
     /// Text slots (`Plugin::strings`), e.g. the path of a loaded model.
     strings: Mutex<Vec<String>>,
@@ -131,6 +133,7 @@ impl Shared {
                 values: params.iter().map(|p| p.default).collect(),
             }),
             offline: AtomicBool::new(false),
+            restart: AtomicBool::new(false),
             sample_rate: AtomicF32::new(48000.0),
             on_edit: Mutex::new(None),
         }

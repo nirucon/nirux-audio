@@ -693,6 +693,21 @@ impl<P: Plugin> Class for Timer<P> {
 impl<P: Plugin> ITimerHandlerTrait for Timer<P> {
     unsafe fn onTimer(&self) {
         Vst3Plugin::<P>::flush_edits(&self.shared, &self.handler);
+        // A latency change: the host re-reads it and restarts processing.
+        if self
+            .shared
+            .restart
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            if let Some(h) = self
+                .handler
+                .lock()
+                .ok()
+                .and_then(|h| h.as_ref().map(|h| h.0.clone()))
+            {
+                h.restartComponent(RestartFlags_::kLatencyChanged as int32);
+            }
+        }
         let size = self.resize.lock().ok().and_then(|mut r| r.take());
         if let Some((w, h)) = size {
             let mut rect = ViewRect {

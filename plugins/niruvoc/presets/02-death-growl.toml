@@ -1,0 +1,30 @@
+# Death metal growls: tight gate between phrases, boxiness and fizz pulled back, dense and even.
+name = "Death Growl"
+category = "Extreme"
+
+[params]
+gate_threshold = -45
+gate_range = 18
+gate_hold = 60
+res_depth = 65
+res_sharpness = 45
+res_selectivity = 25
+res_speed = 65
+res_low = 200
+res_high = 8000
+deess_freq = 6500
+deess_threshold = -32
+deess_range = 6
+consonant = 30
+level_target = -16
+level_range = 8
+level_speed = 55
+comp_threshold = -22
+comp_ratio = 5
+comp_attack = 4
+comp_release = 90
+low_cut = 90
+body = 2
+presence = 2
+air = -1
+warmth = 35

@@ -1,0 +1,30 @@
+# High black metal shrieks: the piercing 1-8 kHz edge is suppressed hard, S kept in check.
+name = "Black Metal Shriek"
+category = "Extreme"
+
+[params]
+gate_threshold = -45
+gate_range = 15
+gate_hold = 60
+res_depth = 75
+res_sharpness = 40
+res_selectivity = 20
+res_speed = 75
+res_low = 800
+res_high = 12000
+deess_freq = 7500
+deess_threshold = -34
+deess_range = 9
+consonant = 35
+level_target = -17
+level_range = 6
+level_speed = 50
+comp_threshold = -22
+comp_ratio = 4
+comp_attack = 3
+comp_release = 80
+low_cut = 140
+body = -1
+presence = -2
+air = 0
+warmth = 20

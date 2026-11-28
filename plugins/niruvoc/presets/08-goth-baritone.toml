@@ -1,0 +1,30 @@
+# Deep goth baritone: chest and velvet, soft top, smooth compression.
+name = "Goth Baritone"
+category = "Doom and Goth"
+
+[params]
+gate_threshold = -60
+gate_range = 8
+gate_hold = 150
+res_depth = 45
+res_sharpness = 50
+res_selectivity = 35
+res_speed = 45
+res_low = 150
+res_high = 12000
+deess_freq = 6000
+deess_threshold = -30
+deess_range = 6
+consonant = 20
+level_target = -18
+level_range = 6
+level_speed = 35
+comp_threshold = -20
+comp_ratio = 3
+comp_attack = 15
+comp_release = 160
+low_cut = 70
+body = 3
+presence = -1
+air = 2
+warmth = 30

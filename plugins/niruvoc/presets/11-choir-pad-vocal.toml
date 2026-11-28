@@ -1,0 +1,28 @@
+# Vocals as a pad or choir layer: smooth, dark and soft edged, no S poking out.
+name = "Choir Pad Vocal"
+category = "Dark and Ritual"
+
+[params]
+gate_range = 0
+res_depth = 60
+res_sharpness = 45
+res_selectivity = 25
+res_speed = 30
+res_low = 200
+res_high = 14000
+deess_freq = 6000
+deess_threshold = -34
+deess_range = 9
+consonant = 40
+level_target = -20
+level_range = 8
+level_speed = 20
+comp_threshold = -22
+comp_ratio = 2.5
+comp_attack = 30
+comp_release = 400
+low_cut = 100
+body = 1
+presence = -3
+air = 1
+warmth = 20

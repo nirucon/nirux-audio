@@ -1,0 +1,30 @@
+# Very low gutturals and pig squeal lows: keeps the weight, darkens the top, heavy glue.
+name = "Guttural Low"
+category = "Extreme"
+
+[params]
+gate_threshold = -45
+gate_range = 15
+gate_hold = 80
+res_depth = 60
+res_sharpness = 35
+res_selectivity = 30
+res_speed = 55
+res_low = 150
+res_high = 5000
+deess_freq = 6000
+deess_threshold = -34
+deess_range = 5
+consonant = 25
+level_target = -16
+level_range = 8
+level_speed = 50
+comp_threshold = -24
+comp_ratio = 6
+comp_attack = 6
+comp_release = 110
+low_cut = 55
+body = 3
+presence = 1.5
+air = -2
+warmth = 45

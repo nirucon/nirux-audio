@@ -128,6 +128,12 @@ pub trait Plugin: Send + 'static {
     fn latency(&self) -> u32 {
         0
     }
+    /// True when the current values need another latency than the
+    /// running one: the host is asked to restart the plugin, which then
+    /// reports the new latency (e.g. a "low latency" switch).
+    fn needs_restart(&self, _values: &[f32]) -> bool {
+        false
+    }
 }
 
 /// The editor layout of `P` with its display callbacks filled in.
@@ -321,6 +327,9 @@ impl<P: Plugin> Instance<P> {
             m.out_rms[c].set(self.vu[1][c].sqrt());
         }
         m.reduction.set(plugin.reduction_db());
+        if plugin.needs_restart(&self.values) {
+            shared.restart.store(true, Ordering::Release);
+        }
         let loud = in_peak[0].max(in_peak[1]).max(out_peak[0]).max(out_peak[1]);
         if loud > 1e-6 {
             m.activity.fetch_add(1, Ordering::Relaxed);

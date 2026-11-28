@@ -1,0 +1,30 @@
+# Hardcore and crust shouts: punchy and in your face, fast compression and grit.
+name = "Hardcore Shout"
+category = "Extreme"
+
+[params]
+gate_threshold = -40
+gate_range = 20
+gate_hold = 50
+res_depth = 55
+res_sharpness = 50
+res_selectivity = 30
+res_speed = 70
+res_low = 300
+res_high = 10000
+deess_freq = 6500
+deess_threshold = -30
+deess_range = 8
+consonant = 40
+level_target = -15
+level_range = 6
+level_speed = 60
+comp_threshold = -24
+comp_ratio = 6
+comp_attack = 2
+comp_release = 70
+low_cut = 110
+body = 0
+presence = 3
+air = 0.5
+warmth = 40

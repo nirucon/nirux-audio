@@ -1,0 +1,28 @@
+# Slow monotone chanting: tames ringing drone resonances, slow and wide dynamics.
+name = "Doom Chant"
+category = "Doom and Goth"
+
+[params]
+gate_range = 0
+res_depth = 55
+res_sharpness = 70
+res_selectivity = 30
+res_speed = 30
+res_low = 120
+res_high = 10000
+deess_freq = 6000
+deess_threshold = -30
+deess_range = 5
+consonant = 10
+level_target = -18
+level_range = 6
+level_speed = 20
+comp_threshold = -20
+comp_ratio = 2.5
+comp_attack = 25
+comp_release = 300
+low_cut = 60
+body = 2
+presence = 0
+air = -2
+warmth = 30

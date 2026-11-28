@@ -1,0 +1,29 @@
+# Backing and double tracks: thinner, soft edged and with almost no S, so they tuck behind the lead.
+name = "Backing Vocals"
+category = "Mix"
+
+[params]
+gate_threshold = -50
+gate_range = 12
+gate_hold = 80
+res_depth = 55
+res_sharpness = 50
+res_selectivity = 30
+res_speed = 50
+deess_freq = 6000
+deess_threshold = -38
+deess_range = 12
+consonant = 50
+level_target = -20
+level_range = 8
+level_speed = 45
+comp_threshold = -24
+comp_ratio = 4
+comp_attack = 10
+comp_release = 150
+low_cut = 150
+body = -2
+presence = -2
+air = 2
+warmth = 10
+output = 1.5

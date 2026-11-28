@@ -1,0 +1,30 @@
+# Clean sung doom: warm, smooth and controlled, with natural S and room to breathe.
+name = "Doom Clean"
+category = "Doom and Goth"
+
+[params]
+gate_threshold = -60
+gate_range = 8
+gate_hold = 150
+res_depth = 45
+res_sharpness = 50
+res_selectivity = 35
+res_speed = 40
+res_low = 150
+res_high = 12000
+deess_freq = 6500
+deess_threshold = -28
+deess_range = 7
+consonant = 20
+level_target = -18
+level_range = 6
+level_speed = 30
+comp_threshold = -20
+comp_ratio = 3
+comp_attack = 12
+comp_release = 180
+low_cut = 80
+body = 1.5
+presence = 1
+air = 2
+warmth = 25

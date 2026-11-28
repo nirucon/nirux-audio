@@ -1,0 +1,30 @@
+# For a voice with sharp S and T: strong split-band de-essing and the consonant tamer.
+name = "Harsh S and T Control"
+category = "Fix"
+
+[params]
+gate_threshold = -60
+gate_range = 6
+gate_hold = 120
+res_depth = 55
+res_sharpness = 50
+res_selectivity = 30
+res_speed = 60
+res_low = 1500
+res_high = 14000
+deess_freq = 5500
+deess_threshold = -40
+deess_range = 12
+consonant = 85
+level_target = -18
+level_range = 6
+level_speed = 40
+comp_threshold = -20
+comp_ratio = 3
+comp_attack = 10
+comp_release = 140
+low_cut = 80
+body = 0
+presence = -1
+air = 0
+warmth = 10

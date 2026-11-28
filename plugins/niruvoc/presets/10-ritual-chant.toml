@@ -1,0 +1,28 @@
+# Ritual and throat chanting: thick and dark, ringing overtones softened, slow glue.
+name = "Ritual Chant"
+category = "Dark and Ritual"
+
+[params]
+gate_range = 0
+res_depth = 55
+res_sharpness = 70
+res_selectivity = 30
+res_speed = 35
+res_low = 150
+res_high = 9000
+deess_freq = 6000
+deess_threshold = -30
+deess_range = 5
+consonant = 15
+level_target = -18
+level_range = 6
+level_speed = 25
+comp_threshold = -22
+comp_ratio = 3
+comp_attack = 20
+comp_release = 250
+low_cut = 50
+body = 4
+presence = -2.5
+air = -4
+warmth = 60

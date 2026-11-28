@@ -1,0 +1,28 @@
+# A modern, forward lead vocal: bright and present, tightly compressed, S under control.
+name = "Radio Lead"
+category = "Mix"
+
+[params]
+gate_threshold = -55
+gate_range = 8
+gate_hold = 100
+res_depth = 50
+res_sharpness = 50
+res_selectivity = 35
+res_speed = 60
+deess_freq = 6500
+deess_threshold = -34
+deess_range = 9
+consonant = 35
+level_target = -17
+level_range = 8
+level_speed = 50
+comp_threshold = -24
+comp_ratio = 5
+comp_attack = 5
+comp_release = 100
+low_cut = 100
+body = 1
+presence = 3
+air = 3
+warmth = 30

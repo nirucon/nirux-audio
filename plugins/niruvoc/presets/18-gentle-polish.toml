@@ -1,0 +1,20 @@
+# A light touch for any voice: a little resonance and S control, a little levelling.
+name = "Gentle Polish"
+category = "Mix"
+
+[params]
+res_depth = 30
+res_sharpness = 50
+res_selectivity = 45
+res_speed = 45
+deess_threshold = -28
+deess_range = 4
+consonant = 15
+level_range = 4
+level_speed = 30
+comp_threshold = -18
+comp_ratio = 1.6
+comp_attack = 15
+comp_release = 200
+low_cut = 70
+air = 1

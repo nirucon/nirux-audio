@@ -411,6 +411,12 @@ unsafe extern "C" fn plugin_process<P: Plugin>(
     if n_out > 0 && !pr.audio_outputs.is_null() {
         (*pr.audio_outputs).constant_mask = 0;
     }
+    // A latency change: the host restarts the plugin (thread-safe call).
+    if w.shared.restart.swap(false, Ordering::AcqRel) {
+        if let Some(f) = (*w.host).request_restart {
+            f(w.host);
+        }
+    }
     match status {
         Status::Sound => CLAP_PROCESS_CONTINUE,
         Status::Silent => CLAP_PROCESS_SLEEP,

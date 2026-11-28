@@ -1,0 +1,29 @@
+# A broadcast style talking voice: very even, upfront, quiet between sentences.
+name = "Podcast Voice"
+category = "Speech"
+
+[params]
+gate_threshold = -48
+gate_range = 15
+gate_hold = 150
+res_depth = 45
+res_sharpness = 50
+res_selectivity = 35
+res_speed = 55
+deess_freq = 6500
+deess_threshold = -32
+deess_range = 8
+consonant = 35
+level_target = -16
+level_range = 12
+level_speed = 55
+comp_threshold = -20
+comp_ratio = 4
+comp_attack = 6
+comp_release = 120
+low_cut = 100
+body = 1.5
+presence = 2.5
+air = 1.5
+warmth = 15
+output = -1
