@@ -1,0 +1,12 @@
+# On overheads: Opto rounds off the cymbal splash, the key ignores the kick.
+name = "Overheads Tame"
+category = "Drums"
+
+[params]
+character = "Opto"
+threshold = -22
+ratio = 3
+attack = 5
+release = 200
+knee = 6
+key_hpf = 250

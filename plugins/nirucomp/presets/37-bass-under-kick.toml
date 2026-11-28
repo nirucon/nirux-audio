@@ -1,0 +1,13 @@
+# On bass, kick on the sidechain (channels 3-4): the bass steps aside for each kick.
+name = "Bass Under Kick"
+category = "Bass"
+
+[params]
+character = "Clean"
+key_source = "Sidechain"
+threshold = -28
+ratio = 8
+attack = 0.5
+release = 120
+knee = 2
+thick = 0

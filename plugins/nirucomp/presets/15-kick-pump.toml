@@ -1,0 +1,12 @@
+# On a pad or bass, kick on the sidechain (channels 3-4): pumps with every kick.
+name = "Kick Pump"
+category = "Beats and buses"
+
+[params]
+character = "Clean"
+key_source = "Sidechain"
+threshold = -30
+ratio = 10
+attack = 1
+release = 180
+knee = 4

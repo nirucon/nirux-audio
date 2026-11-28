@@ -1,0 +1,11 @@
+# On guitars or pads: very slow Opto, hits are pressed down and swell back.
+name = "Funeral Swell"
+category = "Dark"
+
+[params]
+character = "Opto"
+threshold = -40
+ratio = 20
+attack = 100
+release = 2500
+knee = 6

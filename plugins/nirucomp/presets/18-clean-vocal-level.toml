@@ -1,0 +1,12 @@
+# On a clean vocal: Opto evens the phrases out, smooth and natural.
+name = "Clean Vocal Level"
+category = "Vocals"
+
+[params]
+character = "Opto"
+threshold = -22
+ratio = 3
+attack = 10
+release = 120
+knee = 6
+key_hpf = 100

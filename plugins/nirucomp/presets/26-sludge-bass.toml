@@ -1,0 +1,13 @@
+# On sludge and doom bass: Tube with heavy drive, a thick wall of low end.
+name = "Sludge Bass"
+category = "Bass"
+
+[params]
+character = "Tube"
+threshold = -26
+ratio = 6
+attack = 25
+release = 400
+knee = 6
+drive = 60
+thick = 30

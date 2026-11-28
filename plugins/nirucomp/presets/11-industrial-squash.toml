@@ -1,0 +1,14 @@
+# On industrial percussion: Smash at 12:1 with heavy drive, metal hits turn to walls.
+name = "Industrial Squash"
+category = "Drums"
+
+[params]
+character = "Smash"
+threshold = -34
+ratio = 12
+attack = 0.05
+release = 40
+knee = 0
+drive = 75
+key_hpf = 80
+mix = 85

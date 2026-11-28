@@ -1,0 +1,13 @@
+# On a snare: fast FET grab and colour that brings the body and the rattle up.
+name = "Fat Snare"
+category = "Drums"
+
+[params]
+character = "FET"
+threshold = -26
+ratio = 8
+attack = 0.5
+release = 120
+knee = 4
+drive = 35
+mix = 80

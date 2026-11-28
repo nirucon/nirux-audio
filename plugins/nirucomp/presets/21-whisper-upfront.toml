@@ -1,0 +1,13 @@
+# On whispers and spoken parts: fast FET brings every breath to the front.
+name = "Whisper Upfront"
+category = "Vocals"
+
+[params]
+character = "FET"
+threshold = -32
+ratio = 8
+attack = 0.3
+release = 50
+knee = 6
+drive = 10
+key_hpf = 200

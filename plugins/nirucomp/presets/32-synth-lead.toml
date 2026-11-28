@@ -1,0 +1,12 @@
+# On a synth lead: FET 4:1 keeps it upfront with a little edge.
+name = "Synth Lead"
+category = "Synths and pads"
+
+[params]
+character = "FET"
+threshold = -20
+ratio = 4
+attack = 5
+release = 100
+knee = 4
+drive = 15

@@ -1,0 +1,13 @@
+# On a deep old-school goth voice: Opto with warmth and Thick chest.
+name = "Goth Baritone"
+category = "Vocals"
+
+[params]
+character = "Opto"
+threshold = -20
+ratio = 2.5
+attack = 15
+release = 250
+knee = 6
+drive = 25
+thick = 30

@@ -1,0 +1,13 @@
+# On doom or ritual chant: warm slow Tube that holds the long notes steady.
+name = "Doom Chant"
+category = "Vocals"
+
+[params]
+character = "Tube"
+threshold = -26
+ratio = 3
+attack = 20
+release = 500
+auto_release = 1
+knee = 6
+drive = 30

@@ -1,0 +1,14 @@
+# On death growls: FET 12:1 with bite, the growl becomes one solid wall.
+name = "Death Growl Wall"
+category = "Vocals"
+
+[params]
+character = "FET"
+threshold = -28
+ratio = 12
+attack = 1
+release = 60
+knee = 2
+drive = 45
+key_hpf = 150
+mix = 90

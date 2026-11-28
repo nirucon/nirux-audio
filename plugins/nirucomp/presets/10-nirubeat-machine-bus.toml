@@ -1,0 +1,15 @@
+# On NIRUBEAT's main out: Clean glue with some colour and Thick lows for machine drums.
+name = "NIRUBEAT Machine Bus"
+category = "Drums"
+
+[params]
+character = "Clean"
+threshold = -14
+ratio = 3
+attack = 20
+release = 80
+auto_release = 1
+knee = 6
+drive = 15
+thick = 30
+key_hpf = 40

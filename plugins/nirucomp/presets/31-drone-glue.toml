@@ -1,0 +1,12 @@
+# On drones and soundscapes: very slow soft Tube, the layers melt together.
+name = "Drone Glue"
+category = "Synths and pads"
+
+[params]
+character = "Tube"
+threshold = -24
+ratio = 2
+attack = 80
+release = 1500
+knee = 12
+drive = 20

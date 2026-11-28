@@ -1,0 +1,13 @@
+# On anything: Tube driven into the red at 10:1, blended at 70 %.
+name = "Black Tape Crush"
+category = "Dark"
+
+[params]
+character = "Tube"
+threshold = -36
+ratio = 10
+attack = 3
+release = 200
+knee = 6
+drive = 90
+mix = 70

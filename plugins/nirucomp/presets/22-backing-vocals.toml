@@ -1,0 +1,12 @@
+# On backing vocals: deep Opto keeps them flat and tucked behind the lead.
+name = "Backing Vocals"
+category = "Vocals"
+
+[params]
+character = "Opto"
+threshold = -30
+ratio = 6
+attack = 5
+release = 300
+knee = 8
+key_hpf = 150

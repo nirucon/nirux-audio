@@ -1,0 +1,13 @@
+# On room mics: Smash flattens everything, the room explodes after each hit.
+name = "Room Smash"
+category = "Drums"
+
+[params]
+character = "Smash"
+threshold = -30
+ratio = 20
+attack = 0.1
+release = 90
+knee = 0
+drive = 50
+key_hpf = 100

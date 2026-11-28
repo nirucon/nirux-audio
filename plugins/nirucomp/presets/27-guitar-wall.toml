@@ -1,0 +1,12 @@
+# On distorted rhythm guitars: Clean 3:1 with a wide knee, tightens the wall.
+name = "Guitar Wall"
+category = "Guitars"
+
+[params]
+character = "Clean"
+threshold = -20
+ratio = 3
+attack = 25
+release = 150
+knee = 10
+key_hpf = 120

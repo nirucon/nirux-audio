@@ -1,0 +1,13 @@
+# On toms: slow warm Tube that lets the hit through and stretches the boom.
+name = "Tom Thunder"
+category = "Drums"
+
+[params]
+character = "Tube"
+threshold = -22
+ratio = 4
+attack = 12
+release = 250
+knee = 4
+drive = 30
+thick = 40

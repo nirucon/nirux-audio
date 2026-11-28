@@ -1,0 +1,13 @@
+# On the master: soft Tube 1.5:1 with 1 ms look-ahead, warm and nearly invisible.
+name = "Master Gentle"
+category = "Beats and buses"
+
+[params]
+character = "Tube"
+threshold = -14
+ratio = 1.5
+attack = 40
+release = 400
+knee = 6
+drive = 10
+lookahead = "1 ms"

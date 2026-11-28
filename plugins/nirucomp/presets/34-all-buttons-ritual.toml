@@ -1,0 +1,13 @@
+# On ritual percussion or vocals: FET with all buttons in, savage and spitting.
+name = "All Buttons Ritual"
+category = "Dark"
+
+[params]
+character = "FET"
+all_in = 1
+threshold = -24
+ratio = 20
+attack = 0.05
+release = 120
+knee = 0
+drive = 50

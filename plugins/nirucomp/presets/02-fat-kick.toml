@@ -1,0 +1,14 @@
+# On a kick: FET grabs after the click, Thick keeps the sub boom uncompressed.
+name = "Fat Kick"
+category = "Drums"
+
+[params]
+character = "FET"
+threshold = -20
+ratio = 4
+attack = 8
+release = 80
+knee = 3
+drive = 30
+punch = 20
+thick = 50

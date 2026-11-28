@@ -1,0 +1,12 @@
+# On a kick: Clean with a late attack and Punch, so every beater hit jumps out.
+name = "Kick Punch"
+category = "Drums"
+
+[params]
+character = "Clean"
+threshold = -16
+ratio = 6
+attack = 15
+release = 60
+knee = 2
+punch = 70

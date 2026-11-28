@@ -1,0 +1,13 @@
+# On the mix bus: Clean 2:1, slow attack, auto release, a dB or two of glue.
+name = "Mix Bus Glue"
+category = "Beats and buses"
+
+[params]
+character = "Clean"
+threshold = -12
+ratio = 2
+attack = 30
+release = 300
+auto_release = 1
+knee = 10
+key_hpf = 90

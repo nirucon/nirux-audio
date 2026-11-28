@@ -1,0 +1,13 @@
+# On picked post-punk bass: FET keeps the pick attack and adds grit.
+name = "Goth Bass Pick"
+category = "Bass"
+
+[params]
+character = "FET"
+threshold = -22
+ratio = 5
+attack = 2
+release = 90
+knee = 3
+drive = 20
+punch = 30

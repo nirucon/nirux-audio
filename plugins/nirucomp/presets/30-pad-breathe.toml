@@ -1,0 +1,11 @@
+# On pads: slow Opto that lets the pad swell and breathe back.
+name = "Pad Breathe"
+category = "Synths and pads"
+
+[params]
+character = "Opto"
+threshold = -26
+ratio = 3
+attack = 60
+release = 1200
+knee = 8

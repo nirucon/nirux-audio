@@ -1,0 +1,14 @@
+# On a snare: FET with a 3 ms attack lets the crack through and tightens the ring.
+name = "Snare Crack"
+category = "Drums"
+
+[params]
+character = "FET"
+threshold = -22
+ratio = 6
+attack = 3
+release = 70
+knee = 2
+drive = 25
+punch = 40
+key_hpf = 150

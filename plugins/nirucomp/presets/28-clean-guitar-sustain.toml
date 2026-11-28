@@ -1,0 +1,12 @@
+# On clean guitar: Opto 6:1 with auto release, long even sustain.
+name = "Clean Guitar Sustain"
+category = "Guitars"
+
+[params]
+character = "Opto"
+threshold = -30
+ratio = 6
+attack = 3
+release = 500
+auto_release = 1
+knee = 6

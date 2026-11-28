@@ -1,0 +1,13 @@
+# On acoustic guitar: Clean with Punch, steady strums that keep their attack.
+name = "Acoustic Strum"
+category = "Guitars"
+
+[params]
+character = "Clean"
+threshold = -22
+ratio = 3
+attack = 8
+release = 120
+knee = 6
+key_hpf = 100
+punch = 25

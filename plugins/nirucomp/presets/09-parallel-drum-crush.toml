@@ -1,0 +1,14 @@
+# On the drum bus: FET all-in crushed hard and mixed in at 40 %, New York style.
+name = "Parallel Drum Crush"
+category = "Drums"
+
+[params]
+character = "FET"
+all_in = 1
+threshold = -30
+ratio = 20
+attack = 0.2
+release = 60
+knee = 0
+drive = 40
+mix = 40

@@ -1,0 +1,11 @@
+# On bass: Opto 4:1 keeps every note at the same level.
+name = "Bass Even"
+category = "Bass"
+
+[params]
+character = "Opto"
+threshold = -24
+ratio = 4
+attack = 15
+release = 200
+knee = 6

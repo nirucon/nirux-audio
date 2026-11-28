@@ -1,0 +1,14 @@
+# On slow doom drums: Tube with long release, Thick and Punch, every hit lands heavy.
+name = "Doom Drum Weight"
+category = "Drums"
+
+[params]
+character = "Tube"
+threshold = -24
+ratio = 3
+attack = 30
+release = 600
+knee = 6
+drive = 25
+thick = 70
+punch = 30

@@ -1,0 +1,12 @@
+# On drums or a loop: Smash with a long straight release, the whole thing breathes.
+name = "Crypt Pump"
+category = "Dark"
+
+[params]
+character = "Smash"
+threshold = -36
+ratio = 20
+attack = 2
+release = 350
+knee = 0
+drive = 30
