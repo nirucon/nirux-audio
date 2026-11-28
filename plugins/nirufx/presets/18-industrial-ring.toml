@@ -1,0 +1,16 @@
+# A driven square carrier at 110 Hz with a slow sweep: harsh metal for death industrial.
+name = "Industrial Ring"
+category = "Ring"
+
+[params]
+mode = "Ring"
+order = "II"
+rate = 1.1
+depth = 100
+feedback = 35
+drive = 60
+character = "Vintage"
+tone = -20
+low_keep = 80
+mix = 100
+output = -4.0

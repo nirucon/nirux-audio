@@ -1,0 +1,16 @@
+# Bright, quick, slightly regenerated bucket-brigade chorus for clean arpeggios.
+name = "80s Shimmer"
+category = "Chorus"
+
+[params]
+mode = "Chorus"
+order = "II"
+rate = 0.9
+depth = 45
+feedback = 15
+spread = 100
+center = 25
+tone = 20
+character = "Vintage"
+mix = 45
+output = 3.0

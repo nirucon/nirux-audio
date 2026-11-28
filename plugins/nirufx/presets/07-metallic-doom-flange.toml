@@ -1,0 +1,17 @@
+# Twin combs, negative feedback and grit: a slow metallic drone for doom riffs and death industrial.
+name = "Metallic Doom Flange"
+category = "Flanger"
+
+[params]
+mode = "Flanger"
+order = "III"
+rate = 0.05
+depth = 70
+feedback = -85
+center = 30
+character = "Vintage"
+drive = 35
+tone = -20
+low_keep = 150
+mix = 55
+output = 1.0

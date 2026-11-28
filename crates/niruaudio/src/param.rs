@@ -186,8 +186,12 @@ impl ParamInfo {
                 Unit::Hz => {
                     if v >= 1000.0 {
                         format!("{:.2} kHz", v / 1000.0)
-                    } else {
+                    } else if v >= 100.0 {
                         format!("{v:.0} Hz")
+                    } else if v >= 10.0 {
+                        format!("{v:.1} Hz")
+                    } else {
+                        format!("{v:.2} Hz")
                     }
                 }
                 Unit::Ms => {
@@ -287,6 +291,9 @@ mod tests {
         assert_eq!(SPEED.format(0.0), "7.5");
         let t = ParamInfo::float("t", "Time", "Time", 1.0, 2000.0, 350.0, Unit::Ms);
         assert_eq!(t.format(350.0), "350 ms");
+        let rate = ParamInfo::float("r", "Rate", "Rate", 0.01, 20.0, 0.35, Unit::Hz);
+        assert_eq!(rate.format(0.35), "0.35 Hz");
+        assert_eq!(rate.format(12.0), "12.0 Hz");
         assert_eq!(t.format(1250.0), "1.25 s");
         assert_eq!(t.format(12.34), "12.3 ms");
         assert_eq!(t.parse("1.5 s"), Some(1500.0));

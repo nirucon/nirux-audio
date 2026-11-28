@@ -1,0 +1,15 @@
+# Wide three-voice chorus for clean guitars, pads and keys; the bass stays dry and tight.
+name = "Lush Chorus"
+category = "Chorus"
+
+[params]
+mode = "Chorus"
+order = "III"
+rate = 0.35
+depth = 55
+spread = 75
+center = 45
+tone = -10
+low_keep = 120
+mix = 50
+output = 2.0

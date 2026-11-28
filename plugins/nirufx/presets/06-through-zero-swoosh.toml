@@ -1,0 +1,15 @@
+# Tape-style through-zero flanging with inverted polarity: the sweep cancels to a hollow swoosh.
+name = "Through-Zero Swoosh"
+category = "Flanger"
+
+[params]
+mode = "Flanger"
+order = "II"
+rate = 0.08
+depth = 90
+feedback = -30
+center = 50
+shape = "Triangle"
+spread = 0
+mix = 50
+output = 3.5

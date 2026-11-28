@@ -1,0 +1,16 @@
+# Four staggered stages on a lamp-shaped LFO: the warm, liquid throb of old photocell units.
+name = "Psychedelic Throb"
+category = "Phaser"
+
+[params]
+mode = "Phaser"
+order = "I"
+rate = 4.5
+depth = 60
+feedback = 20
+center = 55
+shape = "Throb"
+character = "Vintage"
+spread = 0
+mix = 55
+output = 3.0

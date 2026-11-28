@@ -1,0 +1,15 @@
+# Harmonic tremolo locked to the quarter note with a throbbing lamp shape: hypnotic ritual pulses.
+name = "Ritual Tremolo"
+category = "Tremolo"
+
+[params]
+mode = "Tremolo"
+order = "II"
+sync = "1/4"
+depth = 80
+shape = "Throb"
+character = "Vintage"
+drive = 15
+spread = 25
+mix = 100
+output = 1.0

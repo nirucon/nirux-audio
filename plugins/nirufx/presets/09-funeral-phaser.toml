@@ -1,0 +1,16 @@
+# Eight dark, resonant stages locked to two bars: a slow tide under heavy guitars.
+name = "Funeral Phaser"
+category = "Phaser"
+
+[params]
+mode = "Phaser"
+order = "II"
+sync = "2 bars"
+depth = 90
+feedback = -60
+center = 30
+character = "Vintage"
+tone = -35
+drive = 20
+mix = 55
+output = 1.0

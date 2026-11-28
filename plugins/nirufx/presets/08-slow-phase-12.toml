@@ -1,0 +1,14 @@
+# Twelve stages sweeping very slowly: deep, smooth movement for pads and ambient beds.
+name = "Slow Phase 12"
+category = "Phaser"
+
+[params]
+mode = "Phaser"
+order = "III"
+rate = 0.06
+depth = 80
+feedback = 40
+center = 45
+spread = 50
+mix = 50
+output = 2.5

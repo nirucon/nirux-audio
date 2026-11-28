@@ -1,0 +1,16 @@
+# Tri-phase string ensemble, darkened: turns a thin synth or organ into a funeral string section.
+name = "Dark Ensemble Strings"
+category = "Ensemble"
+
+[params]
+mode = "Ensemble"
+order = "II"
+rate = 0.6
+depth = 70
+spread = 66
+center = 50
+tone = -45
+character = "Vintage"
+drive = 10
+mix = 60
+output = 2.0

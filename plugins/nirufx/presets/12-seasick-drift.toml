@@ -1,0 +1,14 @@
+# Slow, deep, random tape pitch drift, independent left and right: dark ambient and ritual drones.
+name = "Seasick Drift"
+category = "Drift"
+
+[params]
+mode = "Drift"
+order = "III"
+rate = 0.18
+depth = 80
+shape = "Random"
+character = "Vintage"
+tone = -30
+mix = 100
+output = 1.0

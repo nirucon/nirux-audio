@@ -1,0 +1,14 @@
+# A pure pitch wobble, dark and a little worn: haunted vocals and lead lines.
+name = "Vibrato Ghost"
+category = "Vibrato"
+
+[params]
+mode = "Vibrato"
+order = "II"
+rate = 5.2
+depth = 40
+character = "Vintage"
+tone = -25
+spread = 10
+mix = 100
+output = 0.5

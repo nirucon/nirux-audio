@@ -1,0 +1,15 @@
+# The classic slow jet sweep with strong positive feedback, for guitars, drums and pads.
+name = "Jet Flanger"
+category = "Flanger"
+
+[params]
+mode = "Flanger"
+order = "I"
+rate = 0.12
+depth = 85
+feedback = 75
+center = 40
+shape = "Triangle"
+spread = 25
+mix = 50
+output = 1.0

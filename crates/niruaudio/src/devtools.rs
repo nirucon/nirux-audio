@@ -9,7 +9,12 @@ use std::path::Path;
 pub fn snap<P: Plugin>(theme: &str, out: &Path, scale: f32, menu: Option<&str>) {
     let shared = crate::plugin::new_shared::<P>();
     // Load the second factory preset so the picture shows a real setting.
-    if let Some(text) = P::factory_presets().get(1) {
+    // NIRUAUDIO_SNAP_PRESET=N picks another factory preset (0 is Init).
+    let which = std::env::var("NIRUAUDIO_SNAP_PRESET")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(1);
+    if let Some(text) = P::factory_presets().get(which) {
         let p = crate::preset::parse_preset(P::params(), text, true);
         shared.apply(&p.values, &p.name, false);
     }

@@ -1,0 +1,13 @@
+# A hard, fast square tremolo, in step on both sides, for guitars and synths.
+name = "Pulse Tremolo"
+category = "Tremolo"
+
+[params]
+mode = "Tremolo"
+order = "I"
+rate = 6.0
+depth = 85
+shape = "Square"
+spread = 0
+mix = 100
+output = 3.0

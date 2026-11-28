@@ -1,0 +1,13 @@
+# The rotating speaker at full speed (switch Order to I to hear it slow down).
+name = "Rotary Fast"
+category = "Rotary"
+
+[params]
+mode = "Rotary"
+order = "II"
+depth = 80
+spread = 50
+drive = 25
+character = "Vintage"
+mix = 100
+output = -4.0

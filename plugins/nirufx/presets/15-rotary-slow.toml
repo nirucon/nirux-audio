@@ -1,0 +1,13 @@
+# A rotating speaker at the slow speed, with a little tube grit, for organs and clean guitars.
+name = "Rotary Slow"
+category = "Rotary"
+
+[params]
+mode = "Rotary"
+order = "I"
+depth = 80
+spread = 50
+drive = 15
+character = "Vintage"
+mix = 100
+output = -1.5

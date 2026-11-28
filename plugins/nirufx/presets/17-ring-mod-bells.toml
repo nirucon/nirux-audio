@@ -1,0 +1,13 @@
+# Two inharmonic carriers turn notes into bells and gongs; blend with the dry signal.
+name = "Ring Mod Bells"
+category = "Ring"
+
+[params]
+mode = "Ring"
+order = "III"
+rate = 6.4
+depth = 75
+spread = 10
+tone = 10
+mix = 70
+output = 5.0
