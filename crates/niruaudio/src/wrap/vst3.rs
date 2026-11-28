@@ -525,7 +525,7 @@ impl<P: Plugin> IAudioProcessorTrait for Vst3Plugin<P> {
                 }
                 let offset = e.sampleOffset.max(0) as u32;
                 let kind = match e.r#type as u32 {
-                    t if t == Event_::EventTypes_::kNoteOnEvent as u32 => {
+                    t if t == Event_::EventTypes_::kNoteOnEvent => {
                         let n = e.__field0.noteOn;
                         if n.velocity <= 0.0 {
                             NoteKind::Off {
@@ -539,7 +539,7 @@ impl<P: Plugin> IAudioProcessorTrait for Vst3Plugin<P> {
                             }
                         }
                     }
-                    t if t == Event_::EventTypes_::kNoteOffEvent as u32 => {
+                    t if t == Event_::EventTypes_::kNoteOffEvent => {
                         let n = e.__field0.noteOff;
                         NoteKind::Off {
                             key: n.pitch.clamp(0, 127) as u8,
