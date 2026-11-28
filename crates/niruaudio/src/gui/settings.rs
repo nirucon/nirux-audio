@@ -2,7 +2,7 @@
 //! `$XDG_CONFIG_HOME/nirux-audio/config.toml`.
 //!
 //! ```toml
-//! scale = 1.25        # 1, 1.25, 1.5 or 2; absent: from the screen's DPI
+//! scale = 1.25        # 0.75, 0.9, 1, 1.25, 1.5 or 2; absent: from the DPI
 //! theme = "auto"      # or a NIRUX theme name such as "niru-nord"
 //! animate = true      # turn the tape reels
 //! ```

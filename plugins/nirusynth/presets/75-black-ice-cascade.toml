@@ -1,0 +1,46 @@
+# Slow dotted-eighth notes falling down four octaves of a held chord, long gates sinking into a frozen reverb.
+name = "Black Ice Cascade"
+category = "Arpeggios and Sequences"
+data = "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+
+[params]
+o1_wave = "Drone"
+o1_shape = 20
+o1_level = 60
+o2_wave = "Glass"
+o2_shape = 70
+o2_level = 35
+o2_fine = 5
+f1_type = "Ladder"
+f1_cutoff = 1500
+f1_reso = 20
+f1_key = 50
+amp_attack = 40
+amp_decay = "1.5 s"
+amp_sustain = 60
+amp_release = "1.8 s"
+lfo1_shape = "Smooth"
+lfo1_rate = 0.15
+lfo1_mode = "Global"
+m1_src = "LFO 1"
+m1_dst = "Cutoff"
+m1_amount = 15
+drift = 30
+spread = 85
+velocity = 20
+chorus_mode = "Ensemble"
+chorus_rate = 0.3
+chorus_depth = 50
+chorus_mix = 35
+delay_time = "1/2 D"
+delay_feedback = 55
+delay_mix = 30
+reverb_size = 100
+reverb_decay = "20 s"
+reverb_tone = 30
+reverb_mix = 50
+arp_mode = "Down"
+arp_rate = "1/8 D"
+arp_octaves = "4"
+arp_gate = 85
+output = 9.2

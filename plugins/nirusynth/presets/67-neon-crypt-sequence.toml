@@ -1,0 +1,47 @@
+# A sixteen-step retro sequence with accents, rests and octave jumps; accents open the resonant filter.
+name = "Neon Crypt Sequence"
+category = "Arpeggios and Sequences"
+data = "000000020000000000000c0000000000000000010000000200000700000000000000fe020000000000000c000000000100000002000000040000030000000500"
+
+[params]
+o1_wave = "Saw"
+o1_level = 65
+o1_unison = "3"
+o1_detune = 15
+o2_wave = "PCM"
+o2_shape = 40
+o2_oct = "+1"
+o2_level = 25
+f1_type = "Ladder"
+f1_cutoff = 450
+f1_reso = 55
+f1_drive = 35
+f1_key = 40
+f1_env = 40
+fenv_attack = 1
+fenv_decay = 220
+fenv_sustain = 5
+fenv_release = 120
+amp_attack = 1
+amp_decay = 300
+amp_sustain = 60
+amp_release = 120
+m1_src = "Velocity"
+m1_dst = "Cutoff"
+m1_amount = 35
+drift = 10
+spread = 50
+velocity = 60
+delay_time = "1/8"
+delay_feedback = 35
+delay_mix = 20
+reverb_size = 50
+reverb_decay = "2 s"
+reverb_tone = 45
+reverb_mix = 15
+tape_drive = 20
+arp_mode = "As played"
+arp_rate = "1/16"
+arp_gate = 60
+arp_seq = "On"
+output = 8.8

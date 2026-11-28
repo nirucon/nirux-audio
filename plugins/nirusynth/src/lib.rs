@@ -5,6 +5,7 @@
 //! two filters (ladder, state variable, formant, comb), three envelopes,
 //! three LFOs, an eight-slot modulation matrix, poly, mono, legato and drone
 //! hold, and tape, chorus, delay and reverb at the end. CLAP and VST3.
+pub mod arp;
 pub mod display;
 pub mod dsp;
 pub mod fx;
@@ -90,6 +91,16 @@ pub static FACTORY: &[&str] = &[
     include_str!("../presets/63-iron-lung-engine.toml"),
     include_str!("../presets/64-gallows-bow.toml"),
     include_str!("../presets/65-interference-grid.toml"),
+    include_str!("../presets/66-cold-wave-arp.toml"),
+    include_str!("../presets/67-neon-crypt-sequence.toml"),
+    include_str!("../presets/68-ritual-pulse-arp.toml"),
+    include_str!("../presets/69-glass-rain-arp.toml"),
+    include_str!("../presets/70-funeral-march-sequence.toml"),
+    include_str!("../presets/71-hearse-lights-arp.toml"),
+    include_str!("../presets/72-catacomb-bells-sequence.toml"),
+    include_str!("../presets/73-blood-moon-choir-arp.toml"),
+    include_str!("../presets/74-iron-dance-sequence.toml"),
+    include_str!("../presets/75-black-ice-cascade.toml"),
 ];
 
 pub const INFO: PluginInfo = PluginInfo {
@@ -111,7 +122,7 @@ pub const INFO: PluginInfo = PluginInfo {
 };
 
 pub const WIDTH: f32 = 1120.0;
-pub const HEIGHT: f32 = 640.0;
+pub const HEIGHT: f32 = 748.0;
 const KNOB: f32 = 28.0;
 
 /// A group of knob rows: where each cell's centre is.
@@ -421,6 +432,47 @@ pub fn editor_spec() -> EditorSpec {
     w.push(Widget::Reduction {
         rect: R::new(cx - 30.0, y3 + 160.0, 64.0, 9.0),
     });
+
+    // ---- band 4: arpeggiator and step sequencer
+    let (y4, h4) = (624.0, 104.0);
+    let aw = Grid::width(0.0, p2, 6) + 62.0;
+    let ax = 10.0;
+    group(&mut w, ax, y4, aw, h4, "ARPEGGIATOR");
+    let g = Grid {
+        x: ax,
+        y: y4,
+        caption: 0.0,
+        pitch: p2,
+    };
+    for (c, (p, l)) in [
+        (ARP_MODE, "Mode"),
+        (ARP_RATE, "Rate"),
+        (ARP_OCT, "Octaves"),
+        (ARP_GATE, "Gate"),
+        (ARP_SWING, "Swing"),
+        (ARP_STEPS, "Steps"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        knob(&mut w, p, g.cx(c), g.cy(0) + 4.0, l);
+    }
+    let tx = g.cx(5) + p2 * 0.5 + 6.0;
+    w.push(Widget::Toggle {
+        param: ARP_LATCH,
+        rect: R::new(tx, y4 + 30.0, 48.0, 22.0),
+        label: "Latch",
+    });
+    w.push(Widget::Toggle {
+        param: ARP_SEQ,
+        rect: R::new(tx, y4 + 64.0, 48.0, 22.0),
+        label: "Seq",
+    });
+    let sx = ax + aw + 8.0;
+    w.push(Widget::Display {
+        rect: R::new(sx, y4, WIDTH - 10.0 - sx, h4),
+        id: display::SEQ,
+    });
     w.extend(captions);
     EditorSpec {
         width: WIDTH,
@@ -469,9 +521,25 @@ impl Plugin for NiruSynth {
         self.synth.reset();
     }
     fn process(&mut self, values: &[f32], ctx: &Context, l: &mut [f32], r: &mut [f32]) {
+        for (i, w) in self.synth.pattern.iter_mut().enumerate() {
+            *w = self.shared.data_get(i);
+        }
         self.synth
             .process(values, &ctx.transport, ctx.block_offset, ctx.notes, l, r);
         display::publish(&self.synth, &self.shared);
+    }
+    fn data_len() -> usize {
+        arp::STEPS
+    }
+    fn display_mouse(
+        id: u32,
+        ev: niruaudio::gui::editor::MouseEvent,
+        x: f32,
+        y: f32,
+        rect: R,
+        shared: &Shared,
+    ) -> bool {
+        display::mouse(id, ev, x, y, rect, shared)
     }
     fn scope_len() -> usize {
         display::SLOTS

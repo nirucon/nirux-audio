@@ -1,0 +1,45 @@
+# A driven mono bass sequence for industrial dance: octave jumps, accents and ties, thick with tape.
+name = "Iron Dance Sequence"
+category = "Arpeggios and Sequences"
+data = "000000020000000000000c000000000000000002000000040000f40000000000000000020000000000000c00000000010000000200000c000000000400000000"
+
+[params]
+o1_wave = "Saw"
+o1_level = 75
+o2_wave = "Square"
+o2_shape = 20
+o2_fine = -10
+o2_level = 50
+sub_level = 35
+f1_type = "Ladder"
+f1_cutoff = 380
+f1_reso = 45
+f1_drive = 60
+f1_key = 40
+f1_env = 50
+fenv_attack = 1
+fenv_decay = 160
+fenv_sustain = 5
+fenv_release = 100
+amp_attack = 1
+amp_decay = 300
+amp_sustain = 70
+amp_release = 80
+m1_src = "Velocity"
+m1_dst = "Cutoff"
+m1_amount = 30
+voice_mode = "Mono"
+glide = 15
+drift = 10
+velocity = 60
+tape_drive = 55
+tape_mix = 100
+reverb_size = 30
+reverb_decay = "1 s"
+reverb_tone = 30
+reverb_mix = 10
+arp_mode = "Up"
+arp_rate = "1/16"
+arp_gate = 70
+arp_seq = "On"
+output = 3.1

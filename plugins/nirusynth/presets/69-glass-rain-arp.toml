@@ -1,0 +1,34 @@
+# Glass notes falling at random over three octaves in thirty-seconds, short and sparkling, into a long reverb.
+name = "Glass Rain Arp"
+category = "Arpeggios and Sequences"
+data = "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+
+[params]
+o1_wave = "Glass"
+o1_shape = 45
+o1_oct = "+1"
+o1_level = 75
+o2_wave = "Sine"
+o2_oct = "+2"
+o2_level = 15
+f1_type = "Off"
+amp_attack = 1
+amp_decay = 500
+amp_sustain = 0
+amp_release = 500
+amp_curve = 70
+drift = 10
+spread = 90
+velocity = 70
+delay_time = "1/4 D"
+delay_feedback = 45
+delay_mix = 25
+reverb_size = 95
+reverb_decay = "10 s"
+reverb_tone = 65
+reverb_mix = 45
+arp_mode = "Random"
+arp_rate = "1/32"
+arp_octaves = "3"
+arp_gate = 30
+output = 7.6

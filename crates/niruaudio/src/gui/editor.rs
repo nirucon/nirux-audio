@@ -932,7 +932,7 @@ impl Editor {
             checked: false,
             act: Act::None,
         }];
-        for s in [1.0, 1.25, 1.5, 2.0] {
+        for s in [0.75, 0.9, 1.0, 1.25, 1.5, 2.0] {
             items.push(Item {
                 label: format!("{:.0} %", s * 100.0),
                 header: false,

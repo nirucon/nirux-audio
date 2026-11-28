@@ -2,19 +2,21 @@
 
 NIRUSYNTH, "DARK SYNTHESIZER": a polyphonic synthesizer for dark ambient,
 death industrial, pagan ambient and dark noir. CLAP and VST3 instrument
-(no LV2), built on the niruaudio kit. Editor 1120 x 640 logical pixels.
+(no LV2), built on the niruaudio kit. Editor 1120 x 748 logical pixels
+(640 before the arpeggiator band was added).
 
 ## Architecture
 
 | File | Contents |
 | --- | --- |
-| `src/params.rs` | The parameter table (127 rows, append only) and the choice lists (append only) |
+| `src/params.rs` | The parameter table (135 rows, append only, each with a hover help line) and the choice lists (append only) |
 | `src/tables.rs` | Band-limited single-cycle tables, built once per process with an inverse FFT |
 | `src/dsp.rs` | Curves, the ADSR, LFOs, drift, the filters and their response for the display |
 | `src/voice.rs` | One voice: oscillators, sub, noise, filters, envelopes, per-voice LFOs, the matrix |
-| `src/synth.rs` | The engine: note handling, voice allocation and stealing, global LFOs, the frame of per-block settings, click-free structural changes |
+| `src/arp.rs` | The arpeggiator and step sequencer: held keys in, notes out on their sample |
+| `src/synth.rs` | The engine: note handling, the arpeggiator's notes, voice allocation and stealing, global LFOs, the frame of per-block settings, click-free structural changes |
 | `src/fx.rs` | Tape, chorus/ensemble, delay, reverb, output level and soft limiter |
-| `src/display.rs` | The main display, the keyboard and the row captions |
+| `src/display.rs` | The main display, the keyboard, the step sequencer (drawn and edited with the mouse) and the row captions |
 | `src/lib.rs` | Plugin info, presets, the editor layout, the `Plugin` implementation |
 | `src/tests.rs` | Engine tests (see below) |
 | `testdata/presets-0.3.0.txt` | The sound of the 32 released presets, for the golden test |
@@ -54,6 +56,64 @@ f64.
 * Pitch bend with a range of 1 to 24 semitones (smoothed over 4 ms). The mod
   wheel (CC 1) is a matrix source.
 * Velocity sensitivity: amplitude gain is `1 - s + s * velocity^2`.
+
+## Arpeggiator and step sequencer
+
+Added after 0.3.0, off by default (Mode Off leaves the note path exactly
+as before; a test renders the same samples with and without its other
+settings). It sits between the notes in and the voice engine, so voice
+mode, glide, stealing and everything after work on its notes as on played
+ones.
+
+* Mode: Off, Up, Down, Up-Down (the ends are not repeated), Random (never
+  the same place twice in a row), As played (the order the keys came
+  in), Chord (all held keys on every step). Octaves 1 to 4: the run goes
+  through the keys, then the same an octave up, and so on; in Chord mode
+  each step moves the chord an octave up, round the octaves.
+* Rate: 1/4 D, 1/4, 1/8 D, 1/4 T, 1/8, 1/16 D, 1/8 T, 1/16, 1/32 D,
+  1/16 T, 1/32, 1/32 T (slowest first), at the host tempo (120 BPM when
+  the host gives none; clamped to 10 to 999).
+* Timing is sample accurate: the engine splits its slices at every step
+  and every gate end. A step plays on the first sample at or after its
+  time. While the host plays with a song position, step k sits at k steps
+  from the song start (the grid follows loops and jumps; a step is never
+  played twice at a block border); a run that starts mid-step waits for
+  the next step, unless the key came at most 30 ms (and a quarter step)
+  after a step, which then plays at once. Otherwise it runs free at the
+  host tempo and the first step plays on the key.
+* Gate 5 to 100 % of each step (100 % is legato: the old note ends on the
+  sample the next one starts). Swing 0 to 100 % delays every second step
+  by up to half a step (66 % is triplet swing); the gate follows the
+  shorter and longer steps.
+* Latch: released keys keep playing; the first key after all were let go
+  starts a new chord. Drone Hold and the sustain pedal latch the same way
+  while the arpeggiator runs (the voices themselves are then not held).
+* The keys of a chord seldom arrive on one sample: a key that joins
+  within 30 ms of the first step joins it (Chord adds it, Up, Down and
+  Up-Down replay the first step on the right note).
+* Sequencer (Seq on): 16 steps in `Shared::data` (one word each, saved
+  with the project and in presets as `data = "..."`), Steps 1 to 16 long.
+  Each step: on or rest, accent, tie and transpose (-12..+12). Bit 0 is
+  rest, bit 1 accent, bit 2 tie, bits 8 to 15 the transpose (signed), so
+  a word of zero is a plain step. The pattern advances with the step
+  count (song aligned while locked) and the arpeggio moves on only on
+  steps that play. Plain steps play at 75 % of the key's velocity,
+  accents at full velocity (route Velocity in the matrix to make accents
+  brighter). A tied step plays no new note: the note before it goes on
+  through it (its transpose is not used), ending at the tied step's gate.
+* No stuck notes: a mode change ends the arpeggio's notes (turning it on
+  takes over the keys that are down, turning it off ends its notes), the
+  transport stopping ends them and forgets the keys, all notes off resets
+  it, the last key up ends a tied note at once and a gated one at its
+  gate, and latch off drops the keys no longer down. The tests release
+  keys at every point of a step at three gates.
+* The display (bottom right) shows the mode, rate and octaves, the 16
+  steps (beyond Steps dimmed) and the step that plays. Click a step, its
+  accent or its tie to switch it (drag to paint across steps); in the
+  NOTE row the height sets the transpose (drag to draw), the wheel moves
+  it a semitone, a right click or double click sets it to zero.
+* Loading a preset without `data` keeps the current pattern (the kit
+  only sets data a preset carries); every arpeggiator preset carries one.
 
 ## Oscillators
 
@@ -249,7 +309,7 @@ Age for the hiss gate).
 
 ## Parameters
 
-127 parameters in these groups (keys in brackets): OSC 1-3 (`o1_*` to
+135 parameters in these groups (keys in brackets): OSC 1-3 (`o1_*` to
 `o3_*`: wave, shape, oct, semi, fine, level, unison, detune), FM
 (`fm_amount`, `fm_source`), sub (`sub_level`, `sub_mode`), noise
 (`noise_level`, `noise_color`), filters (`f1_*`, `f2_*`: type, cutoff,
@@ -261,9 +321,12 @@ reso, drive, key, env; `filter_route`, `vowel`), envelopes (`amp_*`,
 (`tape_drive`, `tape_mix`, `tape_age`, `tape_wow`, `chorus_mode`, `chorus_rate`, `chorus_depth`,
 `chorus_mix`, `delay_time`, `delay_feedback`, `delay_mix`, `delay_mode`,
 `reverb_size`, `reverb_decay`, `reverb_tone`, `reverb_mix`) and output
-(`output`, `limiter`). This is above the 80 to 110 first expected: the
+(`output`, `limiter`), arpeggiator (`arp_mode`, `arp_rate`, `arp_octaves`,
+`arp_gate`, `arp_swing`, `arp_latch`, `arp_seq`, `arp_steps`). This is above the 80 to 110 first expected: the
 three full LFOs and the eight matrix slots account for the difference.
-`tape_age` and `tape_wow` were appended after 0.3.0 (rows 125 and 126).
+`tape_age` and `tape_wow` were appended after 0.3.0 (rows 125 and 126),
+the arpeggiator after them (rows 127 to 134). Every parameter has a short
+hover help line (`ParamInfo::help`, under 40 characters) shown in the LCD.
 
 Choice lists are append only too. Presets and saved projects store choices
 by name, so appending is safe for them; a VST3 host that stored normalised
@@ -276,7 +339,9 @@ Three bands: OSC 1 / FM, OSC 2 / SUB, OSC 3 / NOISE, TAPE, CHORUS, DELAY and
 REVERB on top (the effects are four small groups of 2 x 2 knobs, TAPE with
 Drive, Age, Mix and Wow; the effect knobs sit 42 px apart); FILTERS, ENVELOPES, LFO
 and VOICE in the middle (rows named by small captions drawn as displays);
-MOD MATRIX, the display and OUTPUT at the bottom. Choices with many options
+MOD MATRIX, the display and OUTPUT below them; ARPEGGIATOR (Mode, Rate,
+Octaves, Gate, Swing, Steps, the Latch and Seq toggles) and the step
+sequencer display in a fourth band at the bottom. Choices with many options
 are knobs that show the option's name; Routing is a switch, Hold and Limiter
 are toggles.
 
@@ -286,9 +351,10 @@ model, which the tests compare with the running filter) and the three
 envelope shapes on a log time axis. Below it a keyboard (A0 to C8) lights
 the sounding voices by level and shows the voice count, the mode and Hold.
 The main display redraws only on a parameter change; the keyboard when a
-voice's level moves by a twelfth. A moving frame takes 0.3 to 0.5 ms.
+voice's level moves by a twelfth; the sequencer when the pattern, its
+settings or the playing step change. A moving frame takes 0.3 to 0.5 ms.
 
-## Presets (65)
+## Presets (75)
 
 Levels are measured on a three-note chord and set to about -13 dBFS RMS.
 The 32 released with 0.3.0 come first and sound exactly as they did (the
@@ -337,6 +403,19 @@ Added after 0.3.0, each built on something the first 32 did not have:
   worn tape), Plenum of Ashes (full organ, Hold on).
 * Death Industrial: Sirens of Rust, Iron Lung Engine (Hold on, tempo
   synced breath and piston chatter), Gallows Bow, Interference Grid.
+* Arpeggios and Sequences (the arpeggiator; each carries a pattern):
+  Cold Wave Arp (Up, two octaves, sixteenths, chorus and a dotted echo),
+  Neon Crypt Sequence (16 steps with accents into the filter, rests and
+  octave jumps), Ritual Pulse Arp (bowed lyre chords in swung eighths,
+  accents and rests like a drum circle), Glass Rain Arp (Random over three
+  octaves in thirty-seconds), Funeral March Sequence (organ chords, ties
+  make the long-short march rhythm), Hearse Lights Arp (mono square
+  gliding Up-Down three octaves, swung), Catacomb Bells Sequence (bells,
+  12 steps Down with a minor figure), Blood Moon Choir Arp (tape choir in
+  triplets, As played, latched), Iron Dance Sequence (driven mono bass,
+  octave jumps, accents and ties), Black Ice Cascade (Down four octaves in
+  dotted eighths into a frozen reverb). They are level matched like the
+  others (measured free running at 120 BPM with the fingerprint chord).
 
 ## Tests
 
@@ -360,7 +439,16 @@ peaks at or below 0.98; presets parse with known keys, are level matched
 and differ in spectrum, swell, tail, width and movement; every new preset
 is within 1.5 dB of -13 dBFS, sits in a new category after the released
 ones, and differs from every other preset both in that print and in its
-half-octave band profile (more than 1.5 dB on average); each new wavetable
+half-octave band profile (more than 1.5 dB on average); the arpeggiator
+plays each mode in its order (a chord arriving a sample apart), steps and
+gates fall on their samples at 90 and 140 BPM with and without swing,
+locked to the song and free running, latch holds until a new chord and
+stops when let go, the sequencer rests, accents, ties and transposes,
+nothing is left on after a transport stop, a mode change, arpeggiator off,
+all notes off or a key release anywhere in a step, Off changes nothing,
+every arpeggiator preset plays and ends, and the display edits the
+pattern (click, drag, wheel, double click) which is saved with the
+state; each new wavetable
 has its intended spectrum (the throat's sung harmonic per frame, the rosin
 grain and drone strings, the growing hurdy buzz, the hollow birch horn and
 brightening lur, the tape loss, glass partials off the harmonic grid, the
@@ -386,7 +474,10 @@ synthesizer with unison costs more, roughly 1 % per rich voice.
 
 ## Unfinished and limits
 
-* No arpeggiator.
+* The arpeggiator follows the tempo only at block (and slice) starts; a
+  host tempo ramp within a block is heard at the next block.
+* A tied step keeps the previous pitch; there is no slide (use Mono with
+  Glide for 303-like slides on every step).
 * The FM modulator is the oscillator's unison average; a non-sine modulator
   still adds sidebands the Carson limit does not count, so very bright FM
   can alias a little at high notes.

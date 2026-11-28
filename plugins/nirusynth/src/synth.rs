@@ -3,6 +3,7 @@
 //! fade, click-free structural changes and the effects.
 // Parallel per-slot arrays read best with an index.
 #![allow(clippy::needless_range_loop)]
+use crate::arp::{self, Arp, Out, Outs};
 use crate::dsp::{lfo_hz, EnvCoefs, Lfo};
 use crate::fx::{Effects, FxParams};
 use crate::params::*;
@@ -70,6 +71,16 @@ pub struct Synth {
     pub tail_s: f32,
     /// The limiter's deepest reduction in the last block (dB).
     pub last_reduction: f32,
+    /// The arpeggiator and step sequencer, its mode in the last block and
+    /// the pattern (the plugin copies `Shared::data` here every block).
+    pub arp: Arp,
+    arp_mode: usize,
+    pub pattern: [u32; arp::STEPS],
+    /// Samples rendered before this block.
+    clock: u64,
+    /// Tests: every note the arpeggiator played, with its sample.
+    #[cfg(test)]
+    pub arp_log: Vec<(u64, Out)>,
 }
 
 impl Synth {
@@ -106,6 +117,12 @@ impl Synth {
             fxp: FxParams::default(),
             tail_s: 0.0,
             last_reduction: 0.0,
+            arp: Arp::new(),
+            arp_mode: arp::OFF,
+            pattern: [0; arp::STEPS],
+            clock: 0,
+            #[cfg(test)]
+            arp_log: Vec::new(),
         }
     }
 
@@ -121,6 +138,11 @@ impl Synth {
         self.dip = 1.0;
         self.dip_dir = 0.0;
         self.fx.reset();
+        self.arp.reset();
+    }
+
+    pub fn sample_rate(&self) -> f32 {
+        self.sr
     }
 
     pub fn active_voices(&self) -> usize {
@@ -469,6 +491,101 @@ impl Synth {
         }
     }
 
+    /// Play the arpeggiator's notes through the voices.
+    fn play(&mut self, outs: &Outs, _pos: usize) {
+        for o in outs.as_slice() {
+            #[cfg(test)]
+            self.arp_log.push((self.clock + _pos as u64, *o));
+            match *o {
+                Out::On { key, vel } => self.note_on(key, vel),
+                Out::Off { key } => self.note_off(key),
+            }
+        }
+    }
+
+    /// A note while the arpeggiator runs: keys and the pedal go to it,
+    /// everything else to the voices.
+    fn arp_input(&mut self, n: &Note, pos: usize) {
+        let mut outs = Outs::default();
+        match n.kind {
+            NoteKind::On { key, velocity } => {
+                self.arp
+                    .key_on(key, velocity.clamp(0.0, 1.0), pos, &mut outs)
+            }
+            NoteKind::Off { key, .. } => self.arp.key_off(key, &mut outs),
+            NoteKind::Choke { key } => {
+                self.arp.key_off(key, &mut outs);
+                self.play(&outs, pos);
+                outs = Outs::default();
+                self.handle(n);
+            }
+            NoteKind::Cc(64, x) => self.arp.set_pedal(x >= 0.5, &mut outs),
+            NoteKind::AllOff => {
+                self.arp.silence(&mut outs);
+                self.play(&outs, pos);
+                outs = Outs::default();
+                self.arp.reset();
+                self.handle(n);
+            }
+            _ => self.handle(n),
+        }
+        self.play(&outs, pos);
+    }
+
+    /// Start a block of the arpeggiator. A change of mode leaves no note
+    /// on: turning it on takes over the keys that are down, turning it off
+    /// ends its notes.
+    fn arp_block(&mut self, st: arp::Settings, t: &Transport, block_offset: usize) {
+        let mode = st.mode;
+        let pattern = self.pattern;
+        let mut outs = Outs::default();
+        if mode == self.arp_mode {
+            self.arp
+                .begin_block(st, &pattern, t, block_offset, self.sr, &mut outs);
+            self.play(&outs, 0);
+            return;
+        }
+        self.arp.silence(&mut outs);
+        self.play(&outs, 0);
+        let from_off = self.arp_mode == arp::OFF;
+        if from_off {
+            self.arp.reset();
+        }
+        if mode != arp::OFF {
+            let mut outs = Outs::default();
+            self.arp
+                .begin_block(st, &pattern, t, block_offset, self.sr, &mut outs);
+            self.play(&outs, 0);
+        }
+        if from_off {
+            for k in 0..128u8 {
+                if self.held[k as usize] {
+                    let mut o = Outs::default();
+                    self.arp.key_on(k, 0.8, 0, &mut o);
+                    self.play(&o, 0);
+                }
+            }
+            if self.pedal {
+                let mut o = Outs::default();
+                self.arp.set_pedal(true, &mut o);
+            }
+        }
+        if from_off || mode == arp::OFF {
+            for v in self.voices.iter_mut() {
+                if v.active && !v.dying && v.gate {
+                    v.release();
+                }
+            }
+            self.held = [false; 128];
+            self.stack_len = 0;
+            self.pedal = false;
+        }
+        if mode == arp::OFF {
+            self.arp.reset();
+        }
+        self.arp_mode = mode;
+    }
+
     /// Render a block; `notes` are sorted by offset within it.
     pub fn process(
         &mut self,
@@ -515,7 +632,10 @@ impl Synth {
                 None => break,
             }
         }
-        let hold = v[HOLD] >= 0.5;
+        // With the arpeggiator on, Hold latches the arpeggio instead.
+        let arp_settings = arp::Settings::from_values(v);
+        let arp_on = arp_settings.mode != arp::OFF || self.arp_mode != arp::OFF;
+        let hold = v[HOLD] >= 0.5 && arp_settings.mode == arp::OFF;
         if self.hold && !hold {
             self.hold = false;
             if self.mode == MODE_POLY {
@@ -529,20 +649,34 @@ impl Synth {
         self.hold = hold;
         self.update(v, t);
         let bend_range = BEND_SEMIS[(v[BEND_RANGE] as usize).min(BEND_SEMIS.len() - 1)];
+        if arp_on {
+            self.arp_block(arp_settings, t, block_offset);
+        }
+        let arp_on = self.arp_mode != arp::OFF;
 
         let mut pos = 0;
         let mut ni = 0;
         while pos < n {
             while ni < notes.len() && (notes[ni].offset as usize) <= pos {
                 let note = notes[ni];
-                self.handle(&note);
+                if arp_on {
+                    self.arp_input(&note, pos);
+                } else {
+                    self.handle(&note);
+                }
                 ni += 1;
             }
-            let next = if ni < notes.len() {
+            let mut next = if ni < notes.len() {
                 (notes[ni].offset as usize).clamp(pos + 1, n)
             } else {
                 n
             };
+            if arp_on {
+                let mut outs = Outs::default();
+                self.arp.fire(pos, &mut outs);
+                self.play(&outs, pos);
+                next = next.min(self.arp.next_event(pos, n));
+            }
             let end = (pos + CTRL).min(next).min(n);
             let len = end - pos;
             self.control(len, t, block_offset + pos, bend_range);
@@ -587,9 +721,17 @@ impl Synth {
         // Anything not taken (offsets past the block) still counts.
         while ni < notes.len() {
             let note = notes[ni];
-            self.handle(&note);
+            if arp_on {
+                self.arp_input(&note, n.saturating_sub(1));
+            } else {
+                self.handle(&note);
+            }
             ni += 1;
         }
+        if arp_on {
+            self.arp.end_block(n);
+        }
+        self.clock += n as u64;
     }
 
     /// Per control tick: bend, wheel and the global LFOs.

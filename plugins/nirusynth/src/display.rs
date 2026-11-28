@@ -2,17 +2,22 @@
 //! envelope shapes (drawn from the parameter values), a keyboard that lights
 //! the sounding voices (from `Shared::scope`), and small engraved row
 //! captions for the groups.
+use crate::arp;
 use crate::dsp::{design, magnitude, F_OFF};
 use crate::params::*;
 use crate::synth::{Synth, POOL};
 use crate::tables::{mip_size, Tables};
 use crate::voice::plan_cycle;
 use niruaudio::gui::canvas::{Align, Canvas, Face, R};
+use niruaudio::gui::editor::MouseEvent;
 use niruaudio::gui::theme::{Palette, Rgb};
 use niruaudio::shared::Shared;
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
 pub const MAIN: u32 = 0;
 pub const KEYS: u32 = 1;
+/// The step sequencer pattern (interactive).
+pub const SEQ: u32 = 2;
 /// Caption displays (row names beside knob rows).
 pub const CAPTION: u32 = 10;
 
@@ -21,7 +26,9 @@ pub const CAPTION: u32 = 10;
 pub const SLOT_KEY: usize = 0;
 pub const SLOT_LEVEL: usize = POOL;
 pub const SLOT_LIMIT: usize = 2 * POOL;
-pub const SLOTS: usize = 2 * POOL + 1;
+/// The sequencer step that plays (or -1).
+pub const SLOT_STEP: usize = 2 * POOL + 1;
+pub const SLOTS: usize = 2 * POOL + 2;
 
 /// The captions of each caption display, top to bottom.
 pub const CAPTIONS: [&[&str]; 5] = [
@@ -43,6 +50,7 @@ pub fn publish(s: &Synth, shared: &Shared) {
         sc[SLOT_KEY + i].set(if on { v.key as f32 } else { -1.0 });
         sc[SLOT_LEVEL + i].set(if on { v.level() } else { 0.0 });
     }
+    sc[SLOT_STEP].set(s.arp.display_step() as f32);
 }
 
 fn slot(shared: &Shared, i: usize) -> f32 {
@@ -62,6 +70,16 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
                 h = (h ^ (k << 8 | l)).wrapping_mul(0x100_0000_01B3);
             }
             h
+        }
+        SEQ => {
+            let mut h = shared.data_gen.load(std::sync::atomic::Ordering::Acquire);
+            for p in [ARP_MODE, ARP_RATE, ARP_SEQ, ARP_STEPS, ARP_OCT] {
+                h = (h ^ shared.get(p).to_bits() as u64).wrapping_mul(0x100_0000_01B3);
+            }
+            for i in 0..arp::STEPS {
+                h = (h ^ shared.data_get(i) as u64).wrapping_mul(0x100_0000_01B3);
+            }
+            (h ^ (slot(shared, SLOT_STEP) as i64 as u64)).wrapping_mul(0x100_0000_01B3)
         }
         _ => 0,
     }
@@ -116,6 +134,29 @@ pub fn draw_background(id: u32, c: &mut Canvas, rect: R, pal: &Palette) {
     }
     c.rrect(rect, 5.0, pal.lcd_bg, 1.0);
     c.rrect_stroke(rect, 5.0, pal.edge, 0.8, 1.0);
+    if id == SEQ {
+        let l = seq_layout(rect);
+        for (k, t) in ["STEP", "ACCENT", "TIE", "NOTE"].into_iter().enumerate() {
+            let r = l.rows[k];
+            label(c, rect.x + 9.0, r.cy() - 5.0, Align::Left, pal, 0.6, t);
+        }
+        let n = l.rows[3];
+        c.line(
+            l.x0 - 2.0,
+            n.cy(),
+            l.x0 + l.cw * arp::STEPS as f32,
+            n.cy(),
+            pal.lcd_dim,
+            0.8,
+            1.0,
+        );
+        for i in 0..=arp::STEPS {
+            if i % 4 == 0 {
+                let x = l.x0 + l.cw * i as f32 - 1.0;
+                c.line(x, l.rows[0].y, x, n.bottom(), pal.lcd_dim, 0.9, 1.0);
+            }
+        }
+    }
     if id == MAIN {
         let (osc, filt, env) = layout(rect);
         for b in osc.iter().chain([&filt, &env]) {
@@ -162,6 +203,7 @@ fn label(c: &mut Canvas, x: f32, y: f32, align: Align, pal: &Palette, a: f32, t:
 pub fn draw(id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     match id {
         MAIN => draw_main(c, rect, shared, pal),
+        SEQ => draw_seq(c, rect, shared, pal),
         KEYS => draw_keys(c, rect, shared, pal),
         _ => {}
     }
@@ -411,5 +453,232 @@ fn draw_keys(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             };
             c.rect(R::new(x, kb.y, ww * 0.64, kb.h * 0.6), col, 1.0);
         }
+    }
+}
+
+/// The sequencer display: the left edge of the steps, a step's width and
+/// the four rows (step on, accent, tie, transpose).
+struct SeqLayout {
+    x0: f32,
+    cw: f32,
+    rows: [R; 4],
+}
+
+fn seq_layout(rect: R) -> SeqLayout {
+    let x0 = rect.x + 58.0;
+    let cw = (rect.right() - 8.0 - x0) / arp::STEPS as f32;
+    let y = rect.y + 17.0;
+    let w = cw * arp::STEPS as f32;
+    let rows = [
+        R::new(x0, y, w, 17.0),
+        R::new(x0, y + 21.0, w, 8.0),
+        R::new(x0, y + 33.0, w, 8.0),
+        R::new(x0, y + 45.0, w, rect.bottom() - 4.0 - (y + 45.0)),
+    ];
+    SeqLayout { x0, cw, rows }
+}
+
+fn draw_seq(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
+    let l = seq_layout(rect);
+    let mode = (shared.get(ARP_MODE) as usize).min(ARP_MODES.len() - 1);
+    let rate = (shared.get(ARP_RATE) as usize).min(ARP_RATES.len() - 1);
+    let seq = shared.get(ARP_SEQ) >= 0.5;
+    let steps = (shared.get(ARP_STEPS) as usize).min(arp::STEPS - 1) + 1;
+    let head = if mode == arp::OFF {
+        "ARPEGGIATOR OFF".to_string()
+    } else {
+        format!(
+            "ARP {}  {}  {} OCT",
+            ARP_MODES[mode].to_uppercase(),
+            ARP_RATES[rate],
+            (shared.get(ARP_OCT) as usize).min(3) + 1
+        )
+    };
+    label(c, rect.x + 9.0, rect.y + 4.0, Align::Left, pal, 0.85, &head);
+    let state = if seq {
+        format!("SEQUENCER  {steps} STEPS")
+    } else {
+        "SEQUENCER OFF".to_string()
+    };
+    label(
+        c,
+        rect.right() - 9.0,
+        rect.y + 4.0,
+        Align::Right,
+        pal,
+        if seq { 0.9 } else { 0.5 },
+        &state,
+    );
+    let now = slot(shared, SLOT_STEP);
+    let dim = if seq && mode != arp::OFF { 1.0 } else { 0.55 };
+    for i in 0..arp::STEPS {
+        let w = shared.data_get(i);
+        let x = l.x0 + l.cw * i as f32;
+        let a = if i < steps { dim } else { 0.25 };
+        let playing = now >= 0.0 && now as usize == i;
+        if playing {
+            c.rrect(
+                R::new(
+                    x + 1.0,
+                    l.rows[0].y - 2.0,
+                    l.cw - 2.0,
+                    l.rows[3].bottom() - l.rows[0].y + 4.0,
+                ),
+                2.0,
+                pal.lcd_on,
+                0.16,
+            );
+        }
+        let box_of = |r: R| R::new(x + 3.0, r.y, l.cw - 6.0, r.h);
+        let on = arp::step_on(w);
+        let b = box_of(l.rows[0]);
+        if on {
+            c.rrect(b, 2.0, pal.lcd_on, a * if playing { 1.0 } else { 0.75 });
+        } else {
+            c.rrect_stroke(b, 2.0, pal.lcd_on, a * 0.5, 1.0);
+        }
+        let num = format!("{}", i + 1);
+        let tc = if on { pal.lcd_bg } else { pal.lcd_on };
+        c.text(
+            Face::Mono,
+            8.0,
+            b.cx(),
+            b.y + 4.0,
+            Align::Center,
+            tc,
+            a * 0.9,
+            &num,
+        );
+        let b = box_of(l.rows[1]);
+        if arp::accent(w) {
+            c.rrect(b, 2.0, pal.lcd_on, a * 0.85);
+        } else {
+            c.rrect_stroke(b, 2.0, pal.lcd_on, a * 0.3, 1.0);
+        }
+        let b = box_of(l.rows[2]);
+        if arp::tie(w) {
+            // A tie joins this step to the one before.
+            c.rrect(b, 2.0, pal.lcd_on, a * 0.85);
+            c.line(x - 3.0, b.cy(), x + 3.0, b.cy(), pal.lcd_on, a * 0.85, 2.0);
+        } else {
+            c.rrect_stroke(b, 2.0, pal.lcd_on, a * 0.3, 1.0);
+        }
+        let r = l.rows[3];
+        let t = arp::transpose(w);
+        if t != 0 {
+            let half = r.h * 0.5 - 1.0;
+            let h = half * t.abs() as f32 / 12.0;
+            let y = if t > 0 { r.cy() - h } else { r.cy() };
+            c.rect(R::new(x + 4.0, y, 5.0, h.max(1.0)), pal.lcd_on, a * 0.9);
+            let ty = if t > 0 { r.cy() + 2.0 } else { r.cy() - 11.0 };
+            c.text(
+                Face::Mono,
+                8.0,
+                x + 11.0,
+                ty,
+                Align::Left,
+                pal.lcd_on,
+                a * 0.85,
+                &format!("{t:+}"),
+            );
+        }
+    }
+}
+
+/// What a drag in the sequencer changes: the row (-1 none) and the value
+/// the first click set (painted across the steps).
+static DRAG_ROW: AtomicI32 = AtomicI32::new(-1);
+static DRAG_SET: AtomicU32 = AtomicU32::new(0);
+/// The step the drag was last over (a fast drag skips steps).
+static DRAG_COL: AtomicI32 = AtomicI32::new(-1);
+
+/// Clicks, drags and the wheel in the sequencer display. Step, accent and
+/// tie rows toggle (drag to paint); the note row sets the transpose from
+/// the height (drag to draw a line), the wheel moves it a semitone, a
+/// right click or double click sets it back to zero.
+pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
+    if id != SEQ {
+        return false;
+    }
+    let local = R::new(0.0, 0.0, rect.w, rect.h);
+    let l = seq_layout(local);
+    let col = ((x - l.x0) / l.cw).floor();
+    let step = if (0.0..arp::STEPS as f32).contains(&col) {
+        Some(col as usize)
+    } else {
+        None
+    };
+    let row_at = |y: f32| {
+        l.rows
+            .iter()
+            .position(|r| y >= r.y - 2.0 && y < r.bottom() + 2.0)
+            .map(|r| r as i32)
+    };
+    let note_of = |y: f32| {
+        let r = l.rows[3];
+        (((r.cy() - y) / (r.h * 0.5 - 1.0)) * 12.0)
+            .round()
+            .clamp(-12.0, 12.0) as i32
+    };
+    let set = |i: usize, row: i32, value: u32| {
+        let w = shared.data_get(i);
+        let nw = match row {
+            0 => (w & !arp::REST) | if value == 1 { 0 } else { arp::REST },
+            1 => (w & !arp::ACCENT) | if value == 1 { arp::ACCENT } else { 0 },
+            2 => (w & !arp::TIE) | if value == 1 { arp::TIE } else { 0 },
+            _ => arp::with_transpose(w, value as i32),
+        };
+        shared.data_set(i, nw);
+    };
+    match ev {
+        MouseEvent::Down { button, double, .. } => {
+            let (Some(i), Some(row)) = (step, row_at(y)) else {
+                return false;
+            };
+            let w = shared.data_get(i);
+            let value = match row {
+                3 if button == 3 || double => 0,
+                3 => note_of(y) as u32,
+                0 => !arp::step_on(w) as u32,
+                1 => !arp::accent(w) as u32,
+                _ => !arp::tie(w) as u32,
+            };
+            if button != 1 && row != 3 {
+                return false;
+            }
+            set(i, row, value);
+            DRAG_COL.store(i as i32, Ordering::Relaxed);
+            DRAG_ROW.store(row, Ordering::Relaxed);
+            DRAG_SET.store(value, Ordering::Relaxed);
+            true
+        }
+        MouseEvent::Drag => {
+            let row = DRAG_ROW.load(Ordering::Relaxed);
+            let Some(i) = step else { return row >= 0 };
+            let last = DRAG_COL.swap(i as i32, Ordering::Relaxed);
+            let from = if last < 0 { i } else { last as usize };
+            match row {
+                3 => set(i, 3, note_of(y) as u32),
+                0..=2 => {
+                    for j in from.min(i)..=from.max(i) {
+                        set(j, row, DRAG_SET.load(Ordering::Relaxed));
+                    }
+                }
+                _ => return false,
+            }
+            true
+        }
+        MouseEvent::Up => {
+            DRAG_ROW.store(-1, Ordering::Relaxed);
+            DRAG_COL.store(-1, Ordering::Relaxed);
+            false
+        }
+        MouseEvent::Wheel { dy, .. } => {
+            let Some(i) = step else { return false };
+            let t = arp::transpose(shared.data_get(i)) + if dy > 0.0 { 1 } else { -1 };
+            set(i, 3, t.clamp(-12, 12) as u32);
+            true
+        }
+        MouseEvent::Move => false,
     }
 }

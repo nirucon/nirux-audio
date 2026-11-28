@@ -1,0 +1,42 @@
+# A dark organ marching in chords: long and short steps tied into a slow funeral rhythm.
+name = "Funeral March Sequence"
+category = "Arpeggios and Sequences"
+data = "00000002000000040000000400000000000000020000000400000004000000040000030200000004000000040000020000000200000000040000000000000004"
+
+[params]
+o1_wave = "Organ"
+o1_shape = 55
+o1_level = 70
+o2_wave = "Organ"
+o2_shape = 20
+o2_oct = "-1"
+o2_level = 40
+f1_type = "Low"
+f1_cutoff = 2600
+f1_reso = 10
+f1_key = 20
+amp_attack = 15
+amp_decay = 800
+amp_sustain = 85
+amp_release = 400
+lfo1_shape = "Sine"
+lfo1_rate = 5.5
+lfo1_fade = 400
+m1_src = "LFO 1"
+m1_dst = "Amp"
+m1_amount = 8
+drift = 10
+velocity = 30
+chorus_mode = "Ensemble"
+chorus_rate = 0.4
+chorus_depth = 40
+chorus_mix = 25
+reverb_size = 95
+reverb_decay = "9 s"
+reverb_tone = 30
+reverb_mix = 40
+arp_mode = "Chord"
+arp_rate = "1/16"
+arp_gate = 90
+arp_seq = "On"
+output = -4.2

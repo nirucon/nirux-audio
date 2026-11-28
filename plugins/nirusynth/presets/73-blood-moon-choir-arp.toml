@@ -1,0 +1,44 @@
+# Tape choir voices in triplets, in the order they were played, latched so the chant goes on after the keys.
+name = "Blood Moon Choir Arp"
+category = "Arpeggios and Sequences"
+data = "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+
+[params]
+o1_wave = "Tape Vox"
+o1_shape = 35
+o1_level = 75
+o1_unison = "3"
+o1_detune = 12
+o2_wave = "Choir"
+o2_shape = 60
+o2_level = 30
+f1_type = "Formant"
+f1_cutoff = 900
+f1_reso = 30
+vowel = 30
+filter_route = "Parallel"
+amp_attack = 25
+amp_decay = 700
+amp_sustain = 70
+amp_release = 600
+lfo1_shape = "Smooth"
+lfo1_rate = 0.3
+lfo1_mode = "Global"
+m1_src = "LFO 1"
+m1_dst = "Vowel"
+m1_amount = 40
+drift = 25
+spread = 70
+velocity = 30
+tape_wow = 35
+tape_age = 25
+reverb_size = 85
+reverb_decay = "7 s"
+reverb_tone = 40
+reverb_mix = 40
+arp_mode = "As played"
+arp_rate = "1/8 T"
+arp_octaves = "2"
+arp_gate = 85
+arp_latch = "On"
+output = 3.3

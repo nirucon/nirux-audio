@@ -87,7 +87,7 @@ fn render_with(
 }
 
 fn s_rate(s: &Synth) -> f32 {
-    s.frame.sr
+    s.sample_rate()
 }
 
 fn render(
@@ -736,9 +736,10 @@ fn band_profile(x: &[f32], sr: f32) -> Vec<f32> {
         .collect()
 }
 
-fn fingerprint(values: &[f32]) -> Print {
+fn fingerprint_with(values: &[f32], pattern: [u32; crate::arp::STEPS]) -> Print {
     let sr = 48000.0;
     let mut s = Synth::new(sr);
+    s.pattern = pattern;
     let ev = [
         on(0, 48),
         on(0, 55),
@@ -773,7 +774,7 @@ fn presets_sound_different_and_balanced() {
     let mut prints: Vec<(String, Print)> = Vec::new();
     for text in FACTORY.iter() {
         let p = parse_preset(&PARAMS, text, true);
-        let f = fingerprint(&p.values);
+        let f = fingerprint_with(&p.values, pattern_of(text));
         eprintln!(
             "{:22} level {:6.1} dB  centre {:6.0} Hz  swell {:+6.1}  tail {:+6.1}  width {:+6.1}  motion {:.2}",
             p.name,
@@ -814,7 +815,7 @@ fn presets_sound_different_and_balanced() {
 #[test]
 fn the_editor_fits_and_uses_every_parameter() {
     let spec = editor_spec();
-    assert!(spec.width <= 1120.0 && spec.height <= 640.0);
+    assert!(spec.width <= 1120.0 && spec.height <= 748.0);
     let mut used = vec![false; PARAMS.len()];
     let mut boxes: Vec<(f32, f32, f32, f32, usize)> = Vec::new();
     for w in &spec.widgets {
@@ -1024,7 +1025,7 @@ fn new_presets_add_new_sounds() {
         .iter()
         .map(|text| {
             let p = parse_preset(&PARAMS, text, true);
-            let f = fingerprint(&p.values);
+            let f = fingerprint_with(&p.values, pattern_of(text));
             (p.name, p.category, f)
         })
         .collect();
@@ -1117,4 +1118,492 @@ fn tape_age_and_wow_do_what_they_say() {
     let moving = wobble("100");
     assert!(still < 1.0, "no wow: {still:.2} cents");
     assert!(moving > 6.0 && moving < 40.0, "wow: {moving:.2} cents");
+}
+
+// ---------------------------------------------------------------- arpeggiator
+
+use crate::arp::{self, Out};
+
+/// A plain patch with the arpeggiator on.
+fn arp_patch(mode: &str, rate: &str, octaves: &str) -> Vec<f32> {
+    let mut v = plain("Sine");
+    set(&mut v, "arp_mode", mode);
+    set(&mut v, "arp_rate", rate);
+    set(&mut v, "arp_octaves", octaves);
+    set(&mut v, "voices", "16");
+    v
+}
+
+fn held(at: usize, keys: &[u8]) -> Vec<(usize, NoteKind)> {
+    keys.iter()
+        .enumerate()
+        .map(|(i, &k)| {
+            (
+                at + i,
+                NoteKind::On {
+                    key: k,
+                    velocity: 0.8,
+                },
+            )
+        })
+        .collect()
+}
+
+/// The notes started by the arpeggiator: (sample, key, velocity).
+fn ons(s: &Synth) -> Vec<(u64, u8, f32)> {
+    s.arp_log
+        .iter()
+        .filter_map(|&(t, o)| match o {
+            Out::On { key, vel } => Some((t, key, vel)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn offs(s: &Synth) -> Vec<(u64, u8)> {
+    s.arp_log
+        .iter()
+        .filter_map(|&(t, o)| match o {
+            Out::Off { key } => Some((t, key)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every note the arpeggiator started has ended, and no voice is gated.
+fn assert_all_ended(s: &Synth, what: &str) {
+    let mut on = [0i32; 128];
+    for &(_, o) in &s.arp_log {
+        match o {
+            Out::On { key, .. } => on[key as usize] += 1,
+            Out::Off { key } => on[key as usize] -= 1,
+        }
+    }
+    for (k, n) in on.iter().enumerate() {
+        assert!(*n <= 0, "{what}: key {k} left on");
+    }
+    assert!(
+        s.voices.iter().all(|v| !v.active || v.dying || !v.gate),
+        "{what}: a voice is still held"
+    );
+}
+
+#[test]
+fn arp_plays_each_mode_in_order() {
+    let _s = serial();
+    let sr = 48000.0;
+    // 1/16 at 120 BPM free running: 6000 samples a step.
+    let keys = [64u8, 60, 67];
+    let order = |mode: &str, octaves: &str, steps: usize| -> Vec<Vec<u8>> {
+        let v = arp_patch(mode, "1/16", octaves);
+        let mut s = Synth::new(sr);
+        // The keys of a chord arrive a sample apart.
+        render(&mut s, &v, &held(100, &keys), 6000 * (steps - 1) + 200);
+        let mut by_step: Vec<Vec<u8>> = vec![Vec::new(); steps];
+        for (t, k, _) in ons(&s) {
+            let step = (t - 100) as usize / 6000;
+            if step > 0 {
+                assert_eq!((t - 100) % 6000, 0, "{mode}: step {step} at {t}");
+            }
+            by_step[step].push(k);
+        }
+        by_step
+    };
+    let single = |mode: &str, octaves: &str, steps: usize| -> Vec<u8> {
+        let o = order(mode, octaves, steps);
+        assert!(
+            o[1..].iter().all(|c| c.len() == 1),
+            "{mode}: one note a step"
+        );
+        // The first step may start on the first key and move to the right
+        // note when the rest of the chord arrives.
+        o.into_iter().map(|c| *c.last().unwrap()).collect()
+    };
+    assert_eq!(single("Up", "2", 8), [60, 64, 67, 72, 76, 79, 60, 64]);
+    assert_eq!(single("Down", "2", 7), [79, 76, 72, 67, 64, 60, 79]);
+    assert_eq!(
+        single("Up-Down", "2", 12),
+        [60, 64, 67, 72, 76, 79, 76, 72, 67, 64, 60, 64]
+    );
+    assert_eq!(single("As played", "1", 5), [64, 60, 67, 64, 60]);
+    assert_eq!(single("As played", "2", 6), [64, 60, 67, 76, 72, 79]);
+    let r = single("Random", "2", 60);
+    let pool = [60u8, 64, 67, 72, 76, 79];
+    assert!(r.iter().all(|k| pool.contains(k)), "{r:?}");
+    assert!(r.windows(2).all(|w| w[0] != w[1]), "no repeats: {r:?}");
+    assert!(pool.iter().all(|k| r.contains(k)), "{r:?}");
+    let c = order("Chord", "2", 3);
+    let mut c0 = c[0].clone();
+    c0.sort();
+    let mut c1 = c[1].clone();
+    c1.sort();
+    assert_eq!(c0, [60, 64, 67]);
+    assert_eq!(c1, [72, 76, 79]);
+    assert_eq!(c.len(), 3);
+}
+
+#[test]
+fn arp_timing_follows_the_tempo_and_swing() {
+    let _s = serial();
+    let sr = 48000.0;
+    for (bpm, rate, beats) in [(90.0, "1/16", 0.25), (140.0, "1/8 T", 1.0 / 3.0)] {
+        for swing in [0.0f64, 50.0] {
+            let mut v = arp_patch("Up", rate, "1");
+            set(&mut v, "arp_swing", &format!("{swing}"));
+            set(&mut v, "arp_gate", "50");
+            let mut s = Synth::new(sr);
+            let t = Transport {
+                playing: true,
+                tempo: bpm,
+                beats: Some(0.0),
+                ..Default::default()
+            };
+            // Odd blocks so steps land inside blocks and slices.
+            let (_, _) = render_with(&mut s, &v, &held(0, &[50, 57]), 96000, 389, t);
+            let step = beats * 60.0 / bpm * sr as f64;
+            let on = ons(&s);
+            assert!(on.len() > 10, "{bpm}: {}", on.len());
+            for (k, &(at, _, _)) in on.iter().enumerate() {
+                let late = if k % 2 == 1 { swing * 0.01 * 0.5 } else { 0.0 };
+                let want = ((k as f64 + late) * step - 1e-6).ceil() as u64;
+                assert!(
+                    at.abs_diff(want) <= 1,
+                    "{bpm} BPM swing {swing}: step {k} at {at}, want {want}"
+                );
+            }
+            // The gate: half of each step's length.
+            let off = offs(&s);
+            for (k, &(at, _)) in off.iter().enumerate().take(on.len() - 1) {
+                let a = if k % 2 == 1 { swing * 0.01 * 0.5 } else { 0.0 };
+                let b = if k % 2 == 0 { swing * 0.01 * 0.5 } else { 0.0 };
+                let dur = (1.0 + b - a) * step;
+                let want = on[k].0 as f64 + (0.5 * dur).round();
+                assert!(
+                    (at as f64 - want).abs() <= 1.0,
+                    "{bpm} BPM: gate {k} ends at {at}, want {want}"
+                );
+            }
+        }
+    }
+    // Locked to the song: a key in the middle of a step waits for the next.
+    let v = arp_patch("Up", "1/4", "1");
+    let mut s = Synth::new(sr);
+    let t = Transport {
+        playing: true,
+        tempo: 120.0,
+        beats: Some(0.0),
+        ..Default::default()
+    };
+    render_with(&mut s, &v, &[on(10000, 60)], 72000, 256, t);
+    let at: Vec<u64> = ons(&s).iter().map(|o| o.0).collect();
+    assert_eq!(at, [24000, 48000]);
+    // Free running (stopped transport): the first note on the key.
+    let mut s = Synth::new(sr);
+    let t = Transport {
+        playing: false,
+        tempo: 100.0,
+        beats: Some(3.3),
+        ..Default::default()
+    };
+    render_with(&mut s, &v, &[on(1234, 60)], 72000, 256, t);
+    let at: Vec<u64> = ons(&s).iter().map(|o| o.0).collect();
+    assert_eq!(at, [1234, 1234 + 28800, 1234 + 57600]);
+}
+
+#[test]
+fn arp_latch_keeps_playing_until_a_new_chord() {
+    let _s = serial();
+    let sr = 48000.0;
+    let mut v = arp_patch("Up", "1/16", "1");
+    set(&mut v, "arp_latch", "On");
+    let mut s = Synth::new(sr);
+    let mut ev = held(0, &[60, 63]);
+    ev.extend([off(3000, 60), off(3000, 63)]);
+    // A new chord after the release replaces the latched one.
+    ev.extend(held(30000, &[55]));
+    ev.push(off(31000, 55));
+    render(&mut s, &v, &ev, 60000);
+    let keys: Vec<u8> = ons(&s).iter().map(|o| o.1).collect();
+    assert_eq!(&keys[..5], [60, 63, 60, 63, 60]);
+    assert!(keys[5..].iter().all(|&k| k == 55), "{keys:?}");
+    // Latch off: the arpeggio stops at the end of its gate.
+    set(&mut v, "arp_latch", "Off");
+    render(&mut s, &v, &[], 12000);
+    let n = ons(&s).len();
+    render(&mut s, &v, &[], 24000);
+    assert_eq!(ons(&s).len(), n, "nothing plays after the latch is off");
+    assert_all_ended(&s, "latch off");
+    // Drone Hold latches the arpeggio as well; the voices themselves are not held.
+    let mut v = arp_patch("Up", "1/16", "1");
+    set(&mut v, "hold", "On");
+    let mut s = Synth::new(sr);
+    render(&mut s, &v, &[on(0, 48), off(100, 48)], 30000);
+    assert_eq!(ons(&s).len(), 5);
+    assert!(offs(&s).len() >= 4);
+}
+
+#[test]
+fn sequencer_steps_ties_and_transposes() {
+    let _s = serial();
+    let sr = 48000.0;
+    let mut v = arp_patch("Up", "1/16", "1");
+    set(&mut v, "arp_seq", "On");
+    set(&mut v, "arp_steps", "6");
+    set(&mut v, "arp_gate", "50");
+    let mut s = Synth::new(sr);
+    s.pattern = [0; arp::STEPS];
+    s.pattern[1] = arp::word(false, false, false, 0); // rest
+    s.pattern[2] = arp::word(true, true, false, 12); // accent, up an octave
+    s.pattern[3] = arp::word(true, false, false, -5);
+    s.pattern[4] = arp::word(true, false, true, 7); // tied to step 3
+    s.pattern[5] = arp::word(true, false, false, 3);
+    // Beyond the six steps: never played.
+    s.pattern[6] = arp::word(true, true, false, 12);
+    let n = 6000 * 12;
+    render(&mut s, &v, &[on(0, 60)], n - 100);
+    let on = ons(&s);
+    let keys: Vec<(u64, u8)> = on.iter().map(|o| (o.0 / 6000, o.1)).collect();
+    // Steps 0, 2, 3, 5, then again 6, 8, 9, 11; step 4 ties, 1 rests.
+    assert_eq!(
+        keys,
+        [
+            (0, 60),
+            (2, 72),
+            (3, 55),
+            (5, 63),
+            (6, 60),
+            (8, 72),
+            (9, 55),
+            (11, 63)
+        ]
+    );
+    // Plain steps play at 75 % of the key's velocity, accents at full.
+    assert!((on[0].2 - 0.8 * arp::PLAIN_VELOCITY).abs() < 1e-6);
+    assert!((on[1].2 - 1.0).abs() < 1e-6);
+    // The tied note holds through step 4 and ends at that step's gate.
+    let off = offs(&s);
+    let tied = off.iter().find(|o| o.1 == 55).unwrap();
+    assert_eq!(tied.0, 4 * 6000 + 3000);
+    let first = off.iter().find(|o| o.1 == 60).unwrap();
+    assert_eq!(first.0, 3000);
+}
+
+#[test]
+fn arp_leaves_no_stuck_notes() {
+    let _s = serial();
+    let sr = 48000.0;
+    let playing = Transport {
+        playing: true,
+        tempo: 128.0,
+        beats: Some(0.0),
+        ..Default::default()
+    };
+    let stopped = Transport {
+        playing: false,
+        tempo: 128.0,
+        beats: Some(8.0),
+        ..Default::default()
+    };
+    // Gate 100 %, ties and a chord: the hardest case for note offs.
+    let mut v = arp_patch("Chord", "1/16", "2");
+    set(&mut v, "arp_gate", "100");
+    set(&mut v, "arp_seq", "On");
+    let pattern = {
+        let mut p = [0u32; arp::STEPS];
+        for (i, w) in p.iter_mut().enumerate() {
+            *w = arp::word(true, i % 3 == 0, i % 2 == 1, (i as i32 % 5) - 2);
+        }
+        p
+    };
+    // 1. The transport stops while keys are held.
+    let mut s = Synth::new(sr);
+    s.pattern = pattern;
+    render_with(&mut s, &v, &held(0, &[48, 55, 63]), 30000, 512, playing);
+    render_with(&mut s, &v, &[], 30000, 512, stopped);
+    assert_all_ended(&s, "transport stop");
+    // 2. The mode changes, then the arpeggiator is turned off.
+    for mode in ["Up", "Random", "Off"] {
+        let mut s = Synth::new(sr);
+        s.pattern = pattern;
+        render(&mut s, &v, &held(0, &[48, 55, 63]), 20000);
+        let mut w = v.clone();
+        set(&mut w, "arp_mode", mode);
+        render(&mut s, &w, &[], 100);
+        if mode == "Off" {
+            assert_all_ended(&s, "arp off");
+        }
+        render(&mut s, &w, &[off(0, 48), off(0, 55), off(0, 63)], 30000);
+        assert_all_ended(&s, mode);
+    }
+    // 3. The keys are released at every point within a step.
+    for gate in ["5", "60", "100"] {
+        for at in [0usize, 1, 2999, 3000, 5999, 6000, 6001] {
+            let mut w = arp_patch("Up-Down", "1/16", "3");
+            set(&mut w, "arp_gate", gate);
+            let mut s = Synth::new(sr);
+            let mut ev = held(0, &[50, 53]);
+            ev.extend([off(12000 + at, 50), off(12000 + at, 53)]);
+            render_with(&mut s, &w, &ev, 30000, 97, Transport::default());
+            assert_all_ended(&s, &format!("release at {at}, gate {gate}"));
+        }
+    }
+    // 4. All notes off, and the sound dies away.
+    let mut s = Synth::new(sr);
+    s.pattern = pattern;
+    render(&mut s, &v, &held(0, &[48, 55]), 20000);
+    render(&mut s, &v, &[(0, NoteKind::AllOff)], 100);
+    assert_all_ended(&s, "all notes off");
+    let (l, _) = render(&mut s, &v, &[], 24000);
+    assert!(l[12000..].iter().all(|x| x.abs() < 1e-6));
+}
+
+#[test]
+fn arp_off_changes_nothing() {
+    let _s = serial();
+    // Off, the arpeggiator is out of the way entirely: the same notes as
+    // without it, whatever its other settings.
+    let v = plain("Saw");
+    let mut w = v.clone();
+    set(&mut w, "arp_rate", "1/32");
+    set(&mut w, "arp_seq", "On");
+    set(&mut w, "arp_latch", "On");
+    let ev = [on(0, 48), on(17, 55), off(20000, 48), off(30000, 55)];
+    let mut a = Synth::new(48000.0);
+    let mut b = Synth::new(48000.0);
+    b.pattern = [arp::word(false, true, true, 5); arp::STEPS];
+    let (la, _) = render(&mut a, &v, &ev, 48000);
+    let (lb, _) = render(&mut b, &w, &ev, 48000);
+    assert_eq!(la, lb);
+    assert!(b.arp_log.is_empty());
+}
+
+/// The pattern a preset carries.
+fn pattern_of(text: &str) -> [u32; arp::STEPS] {
+    let mut p = [0u32; arp::STEPS];
+    if let Some(d) = parse_preset(&PARAMS, text, true).data {
+        for (i, c) in d.trim().as_bytes().chunks(8).enumerate().take(arp::STEPS) {
+            p[i] = u32::from_str_radix(std::str::from_utf8(c).unwrap(), 16).unwrap();
+        }
+    }
+    p
+}
+
+#[test]
+fn arp_presets_play_their_patterns() {
+    let _s = serial();
+    let mut count = 0;
+    for text in FACTORY.iter() {
+        let p = parse_preset(&PARAMS, text, true);
+        if p.values[ARP_MODE] < 0.5 {
+            assert!(
+                p.data.is_none(),
+                "{}: a pattern without the arpeggiator",
+                p.name
+            );
+            continue;
+        }
+        count += 1;
+        let mut s = Synth::new(48000.0);
+        s.pattern = pattern_of(text);
+        let ev = [
+            on(0, 48),
+            on(0, 55),
+            on(0, 60),
+            off(96000, 48),
+            off(96000, 55),
+            off(96000, 60),
+        ];
+        render(&mut s, &p.values, &ev, 96000 * 2);
+        assert!(ons(&s).len() >= 4, "{}: {} notes", p.name, ons(&s).len());
+        // A latched arpeggio stops when the latch is let go.
+        let mut v = p.values.clone();
+        v[ARP_LATCH] = 0.0;
+        render(&mut s, &v, &[], 96000);
+        assert_all_ended(&s, &p.name);
+        if p.values[ARP_SEQ] >= 0.5 {
+            assert!(p.data.is_some(), "{}: no pattern", p.name);
+        }
+    }
+    assert!(count >= 8, "{count} arpeggiator presets");
+}
+
+/// For tuning presets: `cargo test -p nirusynth --release preset_levels -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn preset_levels() {
+    for text in FACTORY.iter().skip(RELEASED) {
+        let p = parse_preset(&PARAMS, text, true);
+        let f = fingerprint_with(&p.values, pattern_of(text));
+        println!(
+            "LEVEL {} = {:.2} out {:.1} motion {:.2} centre {:.0}",
+            p.name,
+            f.level,
+            p.values[OUTPUT],
+            f.motion,
+            f.centre.exp2()
+        );
+    }
+}
+
+#[test]
+fn the_pattern_is_edited_in_the_display() {
+    use niruaudio::gui::editor::MouseEvent;
+    let shared = niruaudio::plugin::new_shared::<crate::NiruSynth>();
+    assert_eq!(shared.data.len(), arp::STEPS);
+    let spec = editor_spec();
+    let rect = spec
+        .widgets
+        .iter()
+        .find_map(|w| match w {
+            Widget::Display { rect, id } if *id == crate::display::SEQ => Some(*rect),
+            _ => None,
+        })
+        .expect("the sequencer display");
+    let cw = (rect.w - 8.0 - 58.0) / 16.0;
+    let col = |i: usize| 58.0 + cw * (i as f32 + 0.5);
+    let down = MouseEvent::Down {
+        button: 1,
+        shift: false,
+        double: false,
+    };
+    let m = |ev, x, y| crate::display::mouse(crate::display::SEQ, ev, x, y, rect, &shared);
+    // Click step 3 off, then drag across to paint 4 and 5 off too.
+    assert!(m(down, col(2), 25.0));
+    assert!(m(MouseEvent::Drag, col(4), 25.0));
+    m(MouseEvent::Up, col(4), 25.0);
+    let on: Vec<bool> = (0..6).map(|i| arp::step_on(shared.data_get(i))).collect();
+    assert_eq!(on, [true, true, false, false, false, true]);
+    // Accent and tie rows.
+    assert!(m(down, col(0), 41.0));
+    m(MouseEvent::Up, col(0), 41.0);
+    assert!(arp::accent(shared.data_get(0)));
+    assert!(m(down, col(1), 53.0));
+    m(MouseEvent::Up, col(1), 53.0);
+    assert!(arp::tie(shared.data_get(1)));
+    // The wheel moves the transpose a semitone; a double click resets it.
+    for _ in 0..3 {
+        m(
+            MouseEvent::Wheel {
+                dy: 1.0,
+                shift: false,
+            },
+            col(7),
+            80.0,
+        );
+    }
+    assert_eq!(arp::transpose(shared.data_get(7)), 3);
+    // High in the note row is up, low is down.
+    m(down, col(8), 63.0);
+    m(MouseEvent::Up, col(8), 63.0);
+    assert!(arp::transpose(shared.data_get(8)) >= 9);
+    let dbl = MouseEvent::Down {
+        button: 1,
+        shift: false,
+        double: true,
+    };
+    m(dbl, col(7), 80.0);
+    assert_eq!(arp::transpose(shared.data_get(7)), 0);
+    // It is saved with the project.
+    let state = niruaudio::plugin::save_state::<crate::NiruSynth>(&shared);
+    assert!(state.contains("data"));
 }
