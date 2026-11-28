@@ -1,0 +1,28 @@
+# Bells in the keep: minor-third bell partials over a pure tone, worn on tape, ringing for seconds.
+name = "Dungeon Bell Keys"
+category = "Dungeon Synth"
+
+[params]
+o1_wave = "Metal"
+o1_shape = 0
+o1_level = 55
+o2_wave = "Sine"
+o2_level = 50
+f1_type = "Low"
+f1_cutoff = 4500
+f1_reso = 10
+f1_key = 0
+f1_env = 0
+amp_attack = 1
+amp_decay = 3500
+amp_sustain = 0
+amp_release = 3000
+amp_curve = 75
+drift = 10
+velocity = 50
+tape_age = 50
+reverb_size = 85
+reverb_decay = 6000
+reverb_tone = 35
+reverb_mix = 35
+output = -0.1

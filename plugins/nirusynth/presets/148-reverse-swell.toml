@@ -1,0 +1,34 @@
+# A sound played backwards: a choir and saw swell up for a second and stop dead into the hall.
+name = "Reverse Swell"
+category = "Cinematic"
+
+[params]
+o1_wave = "Choir"
+o1_shape = 50
+o1_level = 60
+o1_unison = "3"
+o1_detune = 20
+o2_wave = "Saw"
+o2_level = 40
+f1_type = "Low"
+f1_cutoff = 1200
+f1_reso = 15
+f1_key = 30
+f1_env = 45
+fenv_attack = 1000
+fenv_decay = 20
+fenv_sustain = 0
+fenv_curve = 60
+amp_attack = 1000
+amp_decay = 20
+amp_sustain = 0
+amp_release = 20
+amp_curve = 45
+drift = 10
+spread = 70
+velocity = 20
+reverb_size = 85
+reverb_decay = 4000
+reverb_tone = 35
+reverb_mix = 30
+output = 8.8

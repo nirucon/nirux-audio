@@ -1,0 +1,37 @@
+# A rattle of bones and seeds: bright noise shaken eighteen times a second, then still.
+name = "Bone Rattle"
+category = "Ritual Percussion"
+
+[params]
+o1_wave = "Metal"
+o1_shape = 50
+o1_oct = "+1"
+o1_level = 65
+noise_level = 100
+noise_color = 85
+f1_type = "Band"
+f1_cutoff = 4000
+f1_reso = 5
+f1_key = 30
+f1_env = 0
+amp_attack = 3
+amp_decay = 1600
+amp_sustain = 0
+amp_release = 600
+amp_curve = 40
+lfo1_shape = "Triangle"
+lfo1_rate = 18
+m1_src = "LFO 1"
+m1_dst = "Amp"
+m1_amount = -25
+m2_src = "Random"
+m2_dst = "Cutoff 1"
+m2_amount = 20
+voices = "8"
+velocity = 35
+spread = 70
+reverb_size = 45
+reverb_decay = 1000
+reverb_tone = 50
+reverb_mix = 28
+output = 9.5

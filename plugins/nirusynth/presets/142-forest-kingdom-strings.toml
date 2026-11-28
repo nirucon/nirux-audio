@@ -1,0 +1,35 @@
+# Slow strings for an old kingdom: bowed drones sul tasto, a soft ensemble and a long hall.
+name = "Forest Kingdom Strings"
+category = "Dungeon Synth"
+
+[params]
+o1_wave = "Drone"
+o1_shape = 8
+o1_level = 70
+o1_unison = "3"
+o1_detune = 18
+o2_wave = "Drone"
+o2_shape = 35
+o2_oct = "-1"
+o2_level = 30
+f1_type = "Low"
+f1_cutoff = 1700
+f1_reso = 10
+f1_key = 40
+f1_env = 0
+amp_attack = 900
+amp_sustain = 100
+amp_release = 2200
+drift = 20
+spread = 70
+velocity = 20
+tape_age = 25
+chorus_mode = "Ensemble"
+chorus_rate = 0.35
+chorus_depth = 45
+chorus_mix = 45
+reverb_size = 85
+reverb_decay = 6000
+reverb_tone = 30
+reverb_mix = 35
+output = 3.4

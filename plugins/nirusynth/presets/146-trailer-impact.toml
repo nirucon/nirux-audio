@@ -1,0 +1,46 @@
+# The hit: a sub boom that drops, metal and noise burst on top, a long dark hall after it.
+name = "Trailer Impact"
+category = "Cinematic"
+
+[params]
+o1_wave = "Sine"
+o1_oct = "-2"
+o1_level = 95
+o2_wave = "Metal"
+o2_shape = 55
+o2_oct = "-1"
+o2_level = 40
+noise_level = 60
+noise_color = 50
+f1_type = "Low"
+f1_cutoff = 1600
+f1_reso = 10
+f1_drive = 60
+f1_key = 0
+f1_env = 40
+fenv_attack = 0.5
+fenv_decay = 250
+fenv_sustain = 0
+amp_attack = 0.5
+amp_decay = 3000
+amp_sustain = 0
+amp_release = 2500
+amp_curve = 80
+env3_attack = 0.5
+env3_decay = 300
+env3_sustain = 0
+env3_release = 300
+m1_src = "Env 3"
+m1_dst = "Pitch"
+m1_amount = 45
+m2_src = "Env 3"
+m2_dst = "Noise"
+m2_amount = 30
+voices = "8"
+velocity = 50
+tape_drive = 50
+reverb_size = 95
+reverb_decay = 7000
+reverb_tone = 20
+reverb_mix = 35
+output = 1.7

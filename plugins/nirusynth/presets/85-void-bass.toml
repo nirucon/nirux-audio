@@ -1,0 +1,38 @@
+# A bottomless bass drone: sine and bowed drone under a dark ladder that breathes very slowly.
+name = "Void Bass"
+category = "Dark Ambient"
+
+[params]
+o1_wave = "Sine"
+o1_oct = "-2"
+o1_level = 80
+o2_wave = "Drone"
+o2_shape = 15
+o2_oct = "-1"
+o2_level = 45
+o2_unison = "2"
+o2_detune = 12
+sub_level = 35
+sub_mode = "-1 Sine"
+f1_type = "Ladder"
+f1_cutoff = 220
+f1_reso = 30
+f1_drive = 35
+f1_key = 30
+f1_env = 0
+amp_attack = 1500
+amp_sustain = 100
+amp_release = 4000
+lfo1_shape = "Smooth"
+lfo1_rate = 0.06
+m1_src = "LFO 1"
+m1_dst = "Cutoff 1"
+m1_amount = 25
+drift = 25
+spread = 30
+velocity = 20
+reverb_size = 70
+reverb_decay = 6000
+reverb_tone = 15
+reverb_mix = 20
+output = -8.5

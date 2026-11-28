@@ -1,0 +1,39 @@
+# A martial horn ostinato: chords in dotted rhythm, ties holding the long notes, drums of tape.
+name = "Banner March"
+category = "Arpeggios and Sequences"
+data = "00000002000000040000000400000000000000020000000400000004000000000000000200000004000000000000000000000002000000040000000200000000"
+
+[params]
+o1_wave = "Horn"
+o1_shape = 65
+o1_level = 70
+o2_wave = "Saw"
+o2_oct = "-1"
+o2_level = 30
+f1_type = "Low"
+f1_cutoff = 1800
+f1_reso = 15
+f1_key = 40
+f1_env = 30
+fenv_attack = 20
+fenv_decay = 300
+fenv_sustain = 40
+amp_attack = 12
+amp_decay = 600
+amp_sustain = 80
+amp_release = 200
+m1_src = "Velocity"
+m1_dst = "Shape 1"
+m1_amount = 25
+drift = 15
+velocity = 50
+tape_drive = 40
+reverb_size = 85
+reverb_decay = 4500
+reverb_tone = 30
+reverb_mix = 30
+arp_mode = "Chord"
+arp_rate = "1/16"
+arp_gate = 85
+arp_seq = "On"
+output = 1.9

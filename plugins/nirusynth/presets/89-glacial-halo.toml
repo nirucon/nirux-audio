@@ -1,0 +1,45 @@
+# A halo of glass and breath that scans the glass frames up and down while it shimmers far away.
+name = "Glacial Halo"
+category = "Dark Ambient"
+
+[params]
+o1_wave = "Glass"
+o1_shape = 30
+o1_oct = "+1"
+o1_level = 60
+o1_unison = "4"
+o1_detune = 18
+o2_wave = "Choir"
+o2_shape = 10
+o2_level = 35
+f1_type = "Low"
+f1_cutoff = 6000
+f1_reso = 10
+f1_key = 0
+f1_env = 0
+amp_attack = 2500
+amp_sustain = 100
+amp_release = 8000
+lfo1_shape = "Triangle"
+lfo1_rate = 0.07
+lfo1_mode = "Global"
+m1_src = "LFO 1"
+m1_dst = "Shape 1"
+m1_amount = 70
+lfo2_shape = "Sine"
+lfo2_rate = 0.13
+m2_src = "LFO 2"
+m2_dst = "Pan"
+m2_amount = 50
+drift = 15
+spread = 100
+velocity = 15
+chorus_mode = "Ensemble"
+chorus_rate = 0.3
+chorus_depth = 60
+chorus_mix = 40
+reverb_size = 100
+reverb_decay = 30000
+reverb_tone = 70
+reverb_mix = 60
+output = 0.8

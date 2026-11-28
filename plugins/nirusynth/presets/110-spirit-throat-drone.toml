@@ -1,0 +1,45 @@
+# A shaman's throat drone: two octaves down, the sung overtone climbs and falls each ten seconds (Hold on).
+name = "Spirit Throat Drone"
+category = "Pagan Ambient"
+
+[params]
+o1_wave = "Throat"
+o1_shape = 20
+o1_oct = "-2"
+o1_level = 85
+o2_wave = "Drone"
+o2_shape = 70
+o2_oct = "-2"
+o2_level = 25
+sub_level = 20
+f1_type = "Low"
+f1_cutoff = 4500
+f1_reso = 10
+f1_key = 0
+f1_env = 0
+f2_type = "Formant"
+f2_cutoff = 700
+f2_reso = 30
+vowel = 75
+filter_route = "Parallel"
+amp_attack = 700
+amp_sustain = 100
+amp_release = 4000
+lfo1_shape = "Triangle"
+lfo1_rate = 0.1
+m1_src = "LFO 1"
+m1_dst = "Shape 1"
+m1_amount = 70
+lfo2_shape = "Smooth"
+lfo2_rate = 0.2
+m2_src = "LFO 2"
+m2_dst = "Vowel"
+m2_amount = 25
+hold = "On"
+drift = 15
+velocity = 10
+reverb_size = 80
+reverb_decay = 7000
+reverb_tone = 30
+reverb_mix = 30
+output = -2.7

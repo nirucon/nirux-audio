@@ -1,0 +1,43 @@
+# Low strings marching in triplets for war scenes: cellos and basses detached, accents on the beat.
+name = "Legion Ostinato"
+category = "Arpeggios and Sequences"
+data = "000000020000000000000000000000020000000000000000000000020000000000000000000000020000f4000000f40000000000000000000000000000000000"
+
+[params]
+o1_wave = "Cello"
+o1_shape = 70
+o1_level = 75
+o1_unison = "3"
+o1_detune = 15
+o2_wave = "Cello"
+o2_shape = 20
+o2_oct = "-1"
+o2_level = 45
+f1_type = "Low"
+f1_cutoff = 2400
+f1_reso = 10
+f1_key = 40
+f1_env = 25
+fenv_attack = 1
+fenv_decay = 180
+fenv_sustain = 30
+amp_attack = 6
+amp_decay = 250
+amp_sustain = 50
+amp_release = 150
+m1_src = "Velocity"
+m1_dst = "Cutoff"
+m1_amount = 30
+drift = 15
+spread = 60
+velocity = 60
+reverb_size = 80
+reverb_decay = 3000
+reverb_tone = 35
+reverb_mix = 22
+arp_mode = "Up"
+arp_rate = "1/8 T"
+arp_gate = 55
+arp_seq = "On"
+arp_steps = "12"
+output = 7.6

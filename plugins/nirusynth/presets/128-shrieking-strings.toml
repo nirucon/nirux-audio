@@ -1,0 +1,39 @@
+# Horror strings sul ponticello: seven bows out of tune, a nervous tremolo, a high scream.
+name = "Shrieking Strings"
+category = "Dread"
+
+[params]
+o1_wave = "Cello"
+o1_shape = 45
+o1_oct = "+1"
+o1_level = 75
+o1_unison = "7"
+o1_detune = 80
+f1_type = "High"
+f1_cutoff = 500
+f1_reso = 20
+f1_key = 0
+f1_env = 0
+f2_type = "Low"
+f2_cutoff = 7000
+amp_attack = 120
+amp_sustain = 100
+amp_release = 800
+lfo1_shape = "Square"
+lfo1_rate = 13
+m1_src = "LFO 1"
+m1_dst = "Amp"
+m1_amount = -40
+lfo2_shape = "Smooth"
+lfo2_rate = 0.5
+m2_src = "LFO 2"
+m2_dst = "Pitch"
+m2_amount = 12
+drift = 40
+spread = 90
+velocity = 30
+reverb_size = 70
+reverb_decay = 3500
+reverb_tone = 50
+reverb_mix = 30
+output = 1.7

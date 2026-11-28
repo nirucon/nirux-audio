@@ -1,0 +1,36 @@
+# A music box left in an empty nursery: out of tune, warped on old tape, ringing into the dark.
+name = "Haunted Nursery"
+category = "Dread"
+
+[params]
+o1_wave = "Glass"
+o1_shape = 40
+o1_oct = "+1"
+o1_level = 70
+o1_unison = "3"
+o1_detune = 45
+o2_wave = "Sine"
+o2_oct = "+2"
+o2_level = 25
+f1_type = "Low"
+f1_cutoff = 5500
+f1_reso = 10
+f1_key = 0
+f1_env = 0
+amp_attack = 1
+amp_decay = 2500
+amp_sustain = 0
+amp_release = 2500
+amp_curve = 70
+m1_src = "Random"
+m1_dst = "Pitch"
+m1_amount = 6
+drift = 60
+velocity = 50
+tape_age = 75
+tape_wow = 85
+reverb_size = 85
+reverb_decay = 8000
+reverb_tone = 40
+reverb_mix = 45
+output = 2.9

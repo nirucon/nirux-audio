@@ -1,0 +1,38 @@
+# Low brass for a dark horizon: blaring lur and saws swelling forte, the filter opening with them.
+name = "Dark Horizon Brass"
+category = "Cinematic"
+
+[params]
+o1_wave = "Horn"
+o1_shape = 85
+o1_oct = "-1"
+o1_level = 70
+o2_wave = "Saw"
+o2_oct = "-1"
+o2_level = 40
+o2_unison = "3"
+o2_detune = 15
+f1_type = "Ladder"
+f1_cutoff = 350
+f1_reso = 15
+f1_drive = 40
+f1_key = 40
+f1_env = 55
+fenv_attack = 2500
+fenv_decay = 2000
+fenv_sustain = 80
+amp_attack = 1800
+amp_sustain = 100
+amp_release = 1500
+m1_src = "Amp Env"
+m1_dst = "Shape 1"
+m1_amount = 15
+drift = 20
+spread = 60
+velocity = 40
+tape_drive = 30
+reverb_size = 90
+reverb_decay = 5000
+reverb_tone = 30
+reverb_mix = 30
+output = -0.1

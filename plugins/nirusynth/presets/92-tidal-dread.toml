@@ -1,0 +1,36 @@
+# A wall of detuned saws that rises and ebbs like a black tide, all voices on one slow global wave.
+name = "Tidal Dread"
+category = "Dark Ambient"
+
+[params]
+o1_wave = "Saw"
+o1_level = 75
+o1_unison = "7"
+o1_detune = 55
+o1_oct = "-1"
+f1_type = "Ladder"
+f1_cutoff = 320
+f1_reso = 45
+f1_drive = 30
+f1_key = 30
+f1_env = 0
+amp_attack = 1500
+amp_sustain = 100
+amp_release = 3500
+lfo1_shape = "Sine"
+lfo1_rate = 0.18
+lfo1_mode = "Global"
+m1_src = "LFO 1"
+m1_dst = "Cutoff 1"
+m1_amount = 40
+m2_src = "LFO 1"
+m2_dst = "Amp"
+m2_amount = 25
+drift = 20
+spread = 40
+velocity = 20
+reverb_size = 80
+reverb_decay = 6000
+reverb_tone = 25
+reverb_mix = 30
+output = 3.5

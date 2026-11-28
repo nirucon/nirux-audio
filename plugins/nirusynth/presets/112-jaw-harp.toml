@@ -1,0 +1,37 @@
+# A mouth harp: a narrow pulse twanged through the formant filter, the vowel bouncing on the wire.
+name = "Jaw Harp"
+category = "Pagan Ambient"
+
+[params]
+o1_wave = "Square"
+o1_shape = 80
+o1_level = 75
+f1_type = "Formant"
+f1_cutoff = 950
+f1_reso = 80
+f1_key = 0
+f1_env = 0
+vowel = 30
+amp_attack = 1
+amp_decay = 1400
+amp_sustain = 35
+amp_release = 400
+env3_attack = 0.5
+env3_decay = 300
+env3_sustain = 0
+env3_release = 200
+lfo1_shape = "Triangle"
+lfo1_rate = 3.2
+m1_src = "LFO 1"
+m1_dst = "Vowel"
+m1_amount = 45
+m2_src = "Env 3"
+m2_dst = "Vowel"
+m2_amount = 50
+drift = 5
+velocity = 50
+reverb_size = 40
+reverb_decay = 1200
+reverb_tone = 40
+reverb_mix = 15
+output = 4.2

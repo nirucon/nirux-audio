@@ -1,0 +1,39 @@
+# An icy FM bell pluck: the inharmonic strike fades into a pure tone, chorused and wide.
+name = "Cold Bell Pluck"
+category = "Old School Goth"
+
+[params]
+o1_wave = "Sine"
+o1_level = 80
+o2_wave = "Sine"
+o2_oct = "+1"
+o2_semi = 10
+o2_level = 0
+fm_source = "Osc 2"
+fm_amount = 35
+f1_type = "Off"
+amp_attack = 1
+amp_decay = 1600
+amp_sustain = 0
+amp_release = 1400
+amp_curve = 75
+m1_src = "Amp Env"
+m1_dst = "FM"
+m1_amount = 40
+m2_src = "Velocity"
+m2_dst = "FM"
+m2_amount = 20
+velocity = 60
+drift = 5
+chorus_mode = "Chorus"
+chorus_rate = 0.8
+chorus_depth = 55
+chorus_mix = 55
+delay_time = "1/8 D"
+delay_feedback = 30
+delay_mix = 18
+reverb_size = 55
+reverb_decay = 2500
+reverb_tone = 55
+reverb_mix = 20
+output = 9.1

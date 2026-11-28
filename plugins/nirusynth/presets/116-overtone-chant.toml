@@ -1,0 +1,46 @@
+# A chant of many throats: a choir an octave down with throat singers, the vowel closing to U.
+name = "Overtone Chant"
+category = "Pagan Ambient"
+
+[params]
+o1_wave = "Choir"
+o1_shape = 10
+o1_oct = "-1"
+o1_level = 60
+o1_unison = "5"
+o1_detune = 20
+o2_wave = "Throat"
+o2_shape = 55
+o2_oct = "-1"
+o2_level = 40
+f1_type = "Formant"
+f1_cutoff = 780
+f1_reso = 35
+f1_key = 0
+f1_env = 0
+vowel = 70
+amp_attack = 1100
+amp_sustain = 100
+amp_release = 3000
+lfo1_shape = "Sine"
+lfo1_rate = 0.12
+m1_src = "LFO 1"
+m1_dst = "Vowel"
+m1_amount = 25
+lfo2_shape = "Smooth"
+lfo2_rate = 0.25
+m2_src = "LFO 2"
+m2_dst = "Shape 2"
+m2_amount = 40
+drift = 25
+spread = 60
+velocity = 15
+chorus_mode = "Ensemble"
+chorus_rate = 0.3
+chorus_depth = 40
+chorus_mix = 30
+reverb_size = 90
+reverb_decay = 8000
+reverb_tone = 30
+reverb_mix = 40
+output = 7.9

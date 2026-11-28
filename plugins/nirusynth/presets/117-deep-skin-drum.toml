@@ -1,0 +1,40 @@
+# A great skin drum in a hall: a long low boom, the pitch sinking slowly, a soft hand on the skin.
+name = "Deep Skin Drum"
+category = "Ritual Percussion"
+
+[params]
+o1_wave = "Sine"
+o1_oct = "-2"
+o1_level = 100
+o2_wave = "Triangle"
+o2_oct = "-1"
+o2_level = 20
+noise_level = 20
+noise_color = 25
+f1_type = "Low"
+f1_cutoff = 500
+f1_reso = 20
+f1_key = 0
+f1_env = 30
+fenv_attack = 0.5
+fenv_decay = 80
+fenv_sustain = 0
+amp_attack = 0.5
+amp_decay = 2500
+amp_sustain = 0
+amp_release = 2000
+amp_curve = 65
+env3_attack = 0.5
+env3_decay = 700
+env3_sustain = 0
+env3_release = 500
+m1_src = "Env 3"
+m1_dst = "Pitch"
+m1_amount = 30
+voices = "8"
+velocity = 80
+reverb_size = 85
+reverb_decay = 4500
+reverb_tone = 20
+reverb_mix = 30
+output = -2.1

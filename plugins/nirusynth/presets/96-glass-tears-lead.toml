@@ -1,0 +1,47 @@
+# A glassy cold wave lead: a bell-edged sine with a fading-in vibrato, chorus and a dotted echo.
+name = "Glass Tears Lead"
+category = "Old School Goth"
+
+[params]
+o1_wave = "Sine"
+o1_level = 70
+o2_wave = "Glass"
+o2_shape = 55
+o2_oct = "+1"
+o2_level = 30
+fm_source = "Osc 2"
+fm_amount = 20
+f1_type = "Low"
+f1_cutoff = 7000
+f1_reso = 10
+f1_key = 0
+f1_env = 0
+amp_attack = 8
+amp_decay = 900
+amp_sustain = 70
+amp_release = 500
+lfo1_shape = "Sine"
+lfo1_rate = 5.6
+lfo1_fade = 700
+m1_src = "LFO 1"
+m1_dst = "Pitch"
+m1_amount = 7
+m2_src = "Velocity"
+m2_dst = "FM"
+m2_amount = 25
+voice_mode = "Legato"
+glide = 70
+drift = 10
+velocity = 40
+chorus_mode = "Chorus"
+chorus_rate = 0.7
+chorus_depth = 60
+chorus_mix = 50
+delay_time = "1/4 D"
+delay_feedback = 35
+delay_mix = 28
+reverb_size = 60
+reverb_decay = 3500
+reverb_tone = 55
+reverb_mix = 25
+output = 5.1

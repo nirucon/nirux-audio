@@ -1,0 +1,33 @@
+# A hollowed log struck with a mallet: a woody FM knock that rings briefly in its cavity.
+name = "Slit Log Drum"
+category = "Ritual Percussion"
+
+[params]
+o1_wave = "Sine"
+o1_level = 95
+o2_wave = "Sine"
+o2_oct = "+1"
+o2_semi = 5
+o2_level = 0
+fm_source = "Osc 2"
+fm_amount = 35
+f1_type = "Low"
+f1_cutoff = 2500
+f1_reso = 20
+f1_key = 60
+f1_env = 0
+amp_attack = 0.5
+amp_decay = 1300
+amp_sustain = 0
+amp_release = 700
+amp_curve = 60
+m1_src = "Amp Env"
+m1_dst = "FM"
+m1_amount = 40
+voices = "8"
+velocity = 70
+reverb_size = 40
+reverb_decay = 900
+reverb_tone = 45
+reverb_mix = 20
+output = 0.4

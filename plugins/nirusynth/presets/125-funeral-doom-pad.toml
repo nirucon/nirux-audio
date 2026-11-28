@@ -1,0 +1,35 @@
+# A funeral doom wall: cellos played forte in unison with a choir, driven and opening slowly.
+name = "Funeral Doom Pad"
+category = "Doom"
+
+[params]
+o1_wave = "Cello"
+o1_shape = 30
+o1_level = 65
+o1_unison = "5"
+o1_detune = 20
+o2_wave = "Choir"
+o2_shape = 20
+o2_oct = "-1"
+o2_level = 40
+f1_type = "Ladder"
+f1_cutoff = 500
+f1_reso = 20
+f1_drive = 55
+f1_key = 30
+f1_env = 40
+fenv_attack = 3500
+fenv_decay = 3000
+fenv_sustain = 70
+amp_attack = 1200
+amp_sustain = 100
+amp_release = 3000
+drift = 25
+spread = 75
+velocity = 20
+tape_drive = 35
+reverb_size = 90
+reverb_decay = 9000
+reverb_tone = 25
+reverb_mix = 35
+output = 1.1

@@ -1,0 +1,43 @@
+# A ritual arpeggio of plucked lyre and hurdy in swung triplets, accents falling like drum strokes.
+name = "Shaman Circle Arp"
+category = "Pagan Ambient"
+data = "00000002000000000000000000000002000000000000000100000002000000000000000000000002000000010000000000000000000000000000000000000000"
+
+[params]
+o1_wave = "Rosin"
+o1_shape = 55
+o1_level = 65
+o2_wave = "Hurdy"
+o2_shape = 20
+o2_oct = "-1"
+o2_level = 30
+f1_type = "Low"
+f1_cutoff = 2200
+f1_reso = 20
+f1_key = 40
+f1_env = 25
+fenv_attack = 1
+fenv_decay = 250
+fenv_sustain = 20
+amp_attack = 2
+amp_decay = 450
+amp_sustain = 20
+amp_release = 350
+m1_src = "Velocity"
+m1_dst = "Cutoff"
+m1_amount = 30
+drift = 20
+spread = 50
+velocity = 60
+reverb_size = 80
+reverb_decay = 5000
+reverb_tone = 35
+reverb_mix = 30
+arp_mode = "Up-Down"
+arp_rate = "1/8 T"
+arp_octaves = "2"
+arp_gate = 65
+arp_swing = 30
+arp_seq = "On"
+arp_steps = "12"
+output = 8.8

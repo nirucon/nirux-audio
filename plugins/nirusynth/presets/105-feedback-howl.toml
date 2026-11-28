@@ -1,0 +1,43 @@
+# Power-electronics feedback, tamed: a screaming band-pass that wanders on its own, never too sharp.
+name = "Feedback Howl"
+category = "Death Industrial"
+
+[params]
+o1_wave = "Saw"
+o1_level = 40
+noise_level = 35
+noise_color = 60
+f1_type = "Band"
+f1_cutoff = 1400
+f1_reso = 88
+f1_drive = 40
+f1_key = 0
+f1_env = 0
+f2_type = "Low"
+f2_cutoff = 3800
+f2_reso = 10
+amp_attack = 1500
+amp_sustain = 100
+amp_release = 2500
+lfo1_shape = "Smooth"
+lfo1_rate = 0.22
+m1_src = "LFO 1"
+m1_dst = "Cutoff 1"
+m1_amount = 35
+lfo2_shape = "Sine"
+lfo2_rate = 6.5
+lfo2_fade = 2500
+m2_src = "LFO 2"
+m2_dst = "Cutoff 1"
+m2_amount = 6
+m3_src = "Random"
+m3_dst = "Cutoff 1"
+m3_amount = 30
+drift = 30
+velocity = 10
+tape_drive = 50
+reverb_size = 60
+reverb_decay = 3000
+reverb_tone = 30
+reverb_mix = 25
+output = 11.9

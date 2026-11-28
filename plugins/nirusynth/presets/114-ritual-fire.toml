@@ -1,0 +1,39 @@
+# A fire in the stone circle: crackling embers and a roaring low bow that flickers in the heat.
+name = "Ritual Fire"
+category = "Pagan Ambient"
+
+[params]
+o1_wave = "Rosin"
+o1_shape = 30
+o1_oct = "-2"
+o1_level = 50
+noise_level = 65
+noise_color = 25
+f1_type = "Low"
+f1_cutoff = 700
+f1_reso = 25
+f1_drive = 40
+f1_key = 0
+f1_env = 0
+amp_attack = 1200
+amp_sustain = 100
+amp_release = 3000
+lfo1_shape = "S&H"
+lfo1_rate = 14
+m1_src = "LFO 1"
+m1_dst = "Noise"
+m1_amount = 35
+lfo2_shape = "Smooth"
+lfo2_rate = 0.7
+m2_src = "LFO 2"
+m2_dst = "Cutoff 1"
+m2_amount = 30
+drift = 30
+velocity = 10
+tape_drive = 30
+tape_age = 100
+reverb_size = 60
+reverb_decay = 3500
+reverb_tone = 35
+reverb_mix = 25
+output = 1.5

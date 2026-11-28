@@ -1,0 +1,42 @@
+# A buried choir on old tape: wide sung vowels that slowly turn from O to A inside a stone crypt.
+name = "Sepulchre Choir"
+category = "Dark Ambient"
+
+[params]
+o1_wave = "Tape Vox"
+o1_shape = 25
+o1_level = 70
+o1_unison = "3"
+o1_detune = 20
+o2_wave = "Choir"
+o2_shape = 0
+o2_oct = "-1"
+o2_level = 40
+f1_type = "Low"
+f1_cutoff = 3000
+f1_reso = 10
+f1_key = 0
+f1_env = 0
+f2_type = "Formant"
+f2_cutoff = 850
+f2_reso = 40
+vowel = 60
+amp_attack = 2000
+amp_sustain = 100
+amp_release = 4500
+lfo1_shape = "Sine"
+lfo1_rate = 0.05
+lfo1_mode = "Global"
+m1_src = "LFO 1"
+m1_dst = "Vowel"
+m1_amount = 40
+drift = 25
+spread = 70
+velocity = 20
+tape_wow = 35
+tape_age = 30
+reverb_size = 95
+reverb_decay = 12000
+reverb_tone = 25
+reverb_mix = 45
+output = 2.2

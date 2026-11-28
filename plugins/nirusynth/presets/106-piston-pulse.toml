@@ -1,0 +1,44 @@
+# A machine hall: a buzzing drive shaft cut into eighths, stepped chatter in sixteenths (Hold on).
+name = "Piston Pulse"
+category = "Death Industrial"
+
+[params]
+o1_wave = "Hurdy"
+o1_shape = 85
+o1_level = 60
+o2_wave = "Square"
+o2_shape = 70
+o2_oct = "-2"
+o2_level = 40
+noise_level = 30
+noise_color = 40
+f1_type = "Ladder"
+f1_cutoff = 1800
+f1_reso = 50
+f1_drive = 60
+f1_key = 0
+f1_env = 0
+amp_attack = 20
+amp_sustain = 100
+amp_release = 600
+lfo1_shape = "Square"
+lfo1_sync = "1/8"
+lfo1_mode = "Global"
+lfo2_shape = "S&H"
+lfo2_sync = "1/16"
+lfo2_mode = "Global"
+m1_src = "LFO 1"
+m1_dst = "Amp"
+m1_amount = -85
+m2_src = "LFO 2"
+m2_dst = "Cutoff 1"
+m2_amount = 35
+hold = "On"
+drift = 10
+velocity = 10
+tape_drive = 60
+reverb_size = 35
+reverb_decay = 1200
+reverb_tone = 30
+reverb_mix = 12
+output = 3.6

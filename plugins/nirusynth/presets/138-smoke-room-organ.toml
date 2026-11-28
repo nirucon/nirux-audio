@@ -1,0 +1,42 @@
+# A drawbar organ in a smoky club: flute stops through a slow rotary wobble, worn on tape.
+name = "Smoke Room Organ"
+category = "Lofi Noir"
+
+[params]
+o1_wave = "Organ"
+o1_shape = 20
+o1_level = 75
+o2_wave = "Organ"
+o2_shape = 5
+o2_oct = "+1"
+o2_level = 25
+f1_type = "Low"
+f1_cutoff = 3500
+f1_reso = 5
+f1_key = 20
+f1_env = 0
+amp_attack = 8
+amp_sustain = 100
+amp_release = 180
+lfo1_shape = "Sine"
+lfo1_rate = 0.9
+lfo1_mode = "Global"
+m1_src = "LFO 1"
+m1_dst = "Pitch"
+m1_amount = 4
+m2_src = "LFO 1"
+m2_dst = "Pan"
+m2_amount = 40
+drift = 10
+velocity = 10
+chorus_mode = "Chorus"
+chorus_rate = 0.9
+chorus_depth = 50
+chorus_mix = 40
+tape_drive = 30
+tape_age = 55
+reverb_size = 40
+reverb_decay = 1500
+reverb_tone = 35
+reverb_mix = 15
+output = 0.4

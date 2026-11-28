@@ -1,0 +1,41 @@
+# Low cellos in a seven-voice unison that open, widen and grow louder over eight seconds.
+name = "Dread Swell"
+category = "Dark Ambient"
+
+[params]
+o1_wave = "Cello"
+o1_shape = 40
+o1_oct = "-1"
+o1_level = 85
+o1_unison = "7"
+o1_detune = 25
+f1_type = "Low"
+f1_cutoff = 320
+f1_reso = 25
+f1_key = 40
+f1_env = 0
+amp_attack = 9000
+amp_sustain = 100
+amp_release = 5000
+amp_curve = 90
+env3_attack = 8000
+env3_decay = 4000
+env3_sustain = 100
+env3_release = 5000
+m1_src = "Env 3"
+m1_dst = "Cutoff 1"
+m1_amount = 70
+m2_src = "Env 3"
+m2_dst = "Detune"
+m2_amount = 30
+m3_src = "Env 3"
+m3_dst = "Shape 1"
+m3_amount = 40
+drift = 30
+spread = 45
+velocity = 15
+reverb_size = 80
+reverb_decay = 10000
+reverb_tone = 25
+reverb_mix = 25
+output = 1.7

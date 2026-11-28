@@ -354,7 +354,7 @@ The main display redraws only on a parameter change; the keyboard when a
 voice's level moves by a twelfth; the sequencer when the pattern, its
 settings or the playing step change. A moving frame takes 0.3 to 0.5 ms.
 
-## Presets (84)
+## Presets (149)
 
 Levels are measured on a three-note chord and set to about -13 dBFS RMS.
 The 32 released with 0.3.0 come first and sound exactly as they did (the
@@ -437,6 +437,56 @@ Added in 0.6 (nine; each passes the same new-preset test: -13 dB within
   worn tape), Catacomb Heartbeat (a sub sine and dark noise thumping twice
   a beat with the tempo, Hold on).
 
+Added in 0.7 (65, placed with their categories; two new categories at the
+end, 24 in all, so the menu's category list fits). Each passes the same
+new-preset test, and was checked for limiter load (most below 5 dB of
+gain reduction on the fingerprint chord, none above what the released
+drones reach), pitch and envelope paths:
+
+* Dark Ambient: Void Bass, Dread Swell (seven cellos opening, widening and
+  growing over eight seconds), Cavern Breath (key-tracked band of breath,
+  vowels on a sample and hold), Ossuary Drone (Hold on; the throat's
+  overtone rises on Env 3), Glacial Halo, Ghost Signal Drift, Sepulchre
+  Choir, Tidal Dread (one global wave on cutoff and level).
+* Old School Goth: Chorused Pick Bass (Env 3 puts a noise click on the
+  pick), Mausoleum String Machine, Obsidian Brass, Glass Tears Lead,
+  Cold Bell Pluck (FM bell, index on the amp envelope), Post-Punk Eighths
+  (sequenced mono bass, octave jumps), Black Lace Sequence (sixteenths,
+  accents into the filter, dotted ping-pong), Syndrum Fall, Mourning Vox
+  Pad.
+* Death Industrial: Noise Wall (Hold on), Rivet Hammer (FM metal strike),
+  Furnace Sub, Feedback Howl (a wandering resonant band-pass, kept below
+  self-oscillation), Piston Pulse (Hold on, tempo-gated eighths with
+  sixteenth chatter), Bunker Hum, Chain Drag, Grinder Sequence (Random
+  over two octaves with rests and accents).
+* Pagan Ambient: Spirit Throat Drone (Hold on), Bone Flute Lament, Jaw
+  Harp (pulse through the formant filter, Env 3 and an LFO on Vowel),
+  Frost Spirits, Ritual Fire (embers from Tape Age at 100 and an S&H on
+  the noise), Shaman Circle Arp (Up-Down in swung triplets, 12 steps),
+  Overtone Chant.
+* Ritual Percussion: Deep Skin Drum, Bone Rattle, Barrow Tom, Slit Log
+  Drum.
+* Doom: Sludge Chord Bass (fuzz with a notch scooping the mids), Doom Wail
+  Lead, Dirge Organ Bass, Tar Pit Drone (Hold on, sinks slowly), Funeral
+  Doom Pad.
+* Dread: Haunted Nursery, Under the Floorboards, Shrieking Strings,
+  Possession Choir (FM ring tone and a pitch that sinks), Night Terror
+  Pulse (Env 3 on Rate 1: the tremolo speeds up while held).
+* Arpeggios and Sequences: War Drum Ostinato, Banner March (horn chords,
+  ties for the dotted march rhythm), Legion Ostinato (triplet strings),
+  Spirit Circle Arp (latched).
+* Lofi Noir: Detective Piano, Midnight Celesta, Hazy Reed Piano, Smoke
+  Room Organ.
+* Dungeon Synth (new): Castle Hall Organ, Tower Choir, Wizard's Flute,
+  Forest Kingdom Strings, Crypt Harpsichord, Dungeon Bell Keys.
+* Cinematic (new): Abyss Riser (an octave up and the filter open over
+  four seconds), Trailer Impact, Sub Drop, Reverse Swell, Dark Horizon
+  Brass.
+
+Wide, reverb-heavy patches measure low on the mid channel the tests use
+(the reverb's wet signal is mostly side): keep their reverb mix moderate
+or the level match pushes the output into the limiter.
+
 ## Tests
 
 `cargo test -p nirusynth --release` (and in debug for overflow checks):
@@ -455,7 +505,7 @@ pitch, SVF modes, formant vowels, comb peaks, the display model); cutoff
 darkens the sound; mono, legato, glide time, hold and the sustain pedal;
 synced LFO periods at two tempos in both modes; finite and bounded output
 for extreme settings and every preset at 44.1 to 192 kHz; the limiter keeps
-peaks at or below 0.98; presets parse with known keys, are level matched
+peaks at or below 0.98; presets parse with known keys (at least 140, in at most 25 categories), are level matched
 and differ in spectrum, swell, tail, width and movement; every new preset
 is within 1.5 dB of -13 dBFS, sits in a new category after the released
 ones (contiguous with its category), and differs from every other preset both in that print and in its

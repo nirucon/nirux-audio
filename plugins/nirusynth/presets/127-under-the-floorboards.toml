@@ -1,0 +1,46 @@
+# Something breathing under the floor: whispered noise that forms vowels at random, very close.
+name = "Under the Floorboards"
+category = "Dread"
+
+[params]
+o1_wave = "Choir"
+o1_shape = 95
+o1_oct = "-2"
+o1_level = 20
+noise_level = 80
+noise_color = 45
+f1_type = "Formant"
+f1_cutoff = 1100
+f1_reso = 45
+f1_key = 0
+f1_env = 0
+vowel = 20
+f2_type = "High"
+f2_cutoff = 250
+amp_attack = 400
+amp_sustain = 100
+amp_release = 1500
+lfo1_shape = "S&H"
+lfo1_rate = 2.2
+m1_src = "LFO 1"
+m1_dst = "Vowel"
+m1_amount = 60
+lfo2_shape = "Smooth"
+lfo2_rate = 0.8
+m2_src = "LFO 2"
+m2_dst = "Amp"
+m2_amount = 35
+lfo3_shape = "Smooth"
+lfo3_rate = 0.4
+lfo3_mode = "Voice"
+m3_src = "LFO 3"
+m3_dst = "Pan"
+m3_amount = 70
+drift = 10
+velocity = 10
+spread = 100
+reverb_size = 20
+reverb_decay = 600
+reverb_tone = 30
+reverb_mix = 10
+output = 12

@@ -1,0 +1,32 @@
+# A harsh noise wall made playable: driven noise and scraped metal, flattened by tape (Hold on).
+name = "Noise Wall"
+category = "Death Industrial"
+
+[params]
+o1_wave = "Metal"
+o1_shape = 95
+o1_oct = "-2"
+o1_level = 50
+noise_level = 100
+noise_color = 55
+f1_type = "Low"
+f1_cutoff = 2200
+f1_reso = 20
+f1_drive = 100
+f1_key = 0
+f1_env = 0
+f2_type = "High"
+f2_cutoff = 70
+amp_attack = 60
+amp_sustain = 100
+amp_release = 900
+hold = "On"
+velocity = 0
+drift = 40
+tape_drive = 90
+tape_mix = 100
+reverb_size = 40
+reverb_decay = 1500
+reverb_tone = 30
+reverb_mix = 15
+output = 9.4

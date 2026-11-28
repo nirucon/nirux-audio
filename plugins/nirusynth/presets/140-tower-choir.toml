@@ -1,0 +1,31 @@
+# Monks in the high tower, recorded on a worn cassette: honking tape choir and drifting pitch.
+name = "Tower Choir"
+category = "Dungeon Synth"
+
+[params]
+o1_wave = "Tape Vox"
+o1_shape = 80
+o1_level = 70
+o1_unison = "3"
+o1_detune = 25
+o2_wave = "Choir"
+o2_shape = 30
+o2_level = 30
+f1_type = "Low"
+f1_cutoff = 2500
+f1_reso = 10
+f1_key = 0
+f1_env = 0
+amp_attack = 600
+amp_sustain = 100
+amp_release = 2000
+drift = 35
+spread = 50
+velocity = 15
+tape_age = 70
+tape_wow = 60
+reverb_size = 90
+reverb_decay = 8000
+reverb_tone = 30
+reverb_mix = 40
+output = -0.1

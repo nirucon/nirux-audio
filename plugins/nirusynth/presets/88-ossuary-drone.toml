@@ -1,0 +1,46 @@
+# Bone-dry lyre drone strings with an overtone that rises from the throat table (Hold on).
+name = "Ossuary Drone"
+category = "Dark Ambient"
+
+[params]
+o1_wave = "Rosin"
+o1_shape = 80
+o1_oct = "-1"
+o1_level = 70
+o2_wave = "Throat"
+o2_shape = 0
+o2_oct = "-1"
+o2_level = 40
+f1_type = "Low"
+f1_cutoff = 1600
+f1_reso = 15
+f1_key = 20
+f1_env = 0
+f2_type = "Comb"
+f2_cutoff = 110
+f2_reso = 45
+f2_key = 100
+filter_route = "Parallel"
+amp_attack = 2500
+amp_sustain = 100
+amp_release = 6000
+env3_attack = 12000
+env3_sustain = 100
+env3_release = 6000
+m1_src = "Env 3"
+m1_dst = "Shape 2"
+m1_amount = 90
+lfo1_shape = "Triangle"
+lfo1_rate = 0.09
+m2_src = "LFO 1"
+m2_dst = "Cutoff 2"
+m2_amount = 8
+hold = "On"
+drift = 25
+velocity = 10
+tape_age = 25
+reverb_size = 80
+reverb_decay = 10000
+reverb_tone = 30
+reverb_mix = 35
+output = -1.3

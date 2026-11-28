@@ -1,0 +1,35 @@
+# An early sampler choir pad: airy digital vox in unison, ensemble and a slight tape wobble.
+name = "Mourning Vox Pad"
+category = "Old School Goth"
+
+[params]
+o1_wave = "PCM"
+o1_shape = 18
+o1_level = 70
+o1_unison = "3"
+o1_detune = 15
+o2_wave = "PCM"
+o2_shape = 30
+o2_oct = "-1"
+o2_level = 35
+f1_type = "Low"
+f1_cutoff = 4500
+f1_reso = 5
+f1_key = 0
+f1_env = 0
+amp_attack = 800
+amp_sustain = 100
+amp_release = 1800
+drift = 10
+spread = 60
+velocity = 20
+tape_wow = 30
+chorus_mode = "Ensemble"
+chorus_rate = 0.45
+chorus_depth = 50
+chorus_mix = 55
+reverb_size = 75
+reverb_decay = 5000
+reverb_tone = 45
+reverb_mix = 35
+output = 1.6

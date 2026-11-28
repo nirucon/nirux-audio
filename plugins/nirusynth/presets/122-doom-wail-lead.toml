@@ -1,0 +1,41 @@
+# A wailing doom lead: saw and cello burnt by the ladder, slow slides and a vibrato that grows.
+name = "Doom Wail Lead"
+category = "Doom"
+
+[params]
+o1_wave = "Saw"
+o1_level = 60
+o2_wave = "Cello"
+o2_shape = 60
+o2_level = 50
+f1_type = "Ladder"
+f1_cutoff = 1400
+f1_reso = 30
+f1_drive = 75
+f1_key = 40
+f1_env = 20
+fenv_attack = 200
+fenv_decay = 1500
+fenv_sustain = 60
+amp_attack = 30
+amp_sustain = 100
+amp_release = 600
+lfo1_shape = "Sine"
+lfo1_rate = 5.2
+lfo1_fade = 1500
+m1_src = "LFO 1"
+m1_dst = "Pitch"
+m1_amount = 11
+voice_mode = "Legato"
+glide = 180
+drift = 20
+velocity = 30
+tape_drive = 50
+delay_time = "1/4"
+delay_feedback = 40
+delay_mix = 25
+reverb_size = 70
+reverb_decay = 4000
+reverb_tone = 30
+reverb_mix = 25
+output = 1

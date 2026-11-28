@@ -1,0 +1,39 @@
+# A lofi fantasy flute: early digital breath with a light vibrato, legato and a ping-pong echo.
+name = "Wizard's Flute"
+category = "Dungeon Synth"
+
+[params]
+o1_wave = "PCM"
+o1_shape = 70
+o1_oct = "+1"
+o1_level = 70
+noise_level = 10
+noise_color = 60
+f1_type = "Low"
+f1_cutoff = 4000
+f1_reso = 10
+f1_key = 30
+f1_env = 0
+amp_attack = 40
+amp_sustain = 90
+amp_release = 350
+lfo1_shape = "Triangle"
+lfo1_rate = 5.5
+lfo1_fade = 500
+m1_src = "LFO 1"
+m1_dst = "Pitch"
+m1_amount = 7
+voice_mode = "Legato"
+glide = 40
+drift = 10
+velocity = 40
+tape_age = 30
+delay_time = "1/4"
+delay_feedback = 40
+delay_mix = 30
+delay_mode = "Ping-Pong"
+reverb_size = 80
+reverb_decay = 5000
+reverb_tone = 40
+reverb_mix = 30
+output = 6.1

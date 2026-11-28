@@ -1,0 +1,43 @@
+# Spirits in the frost: an ice shimmer high up that twinkles at random, cold air under it.
+name = "Frost Spirits"
+category = "Pagan Ambient"
+
+[params]
+o1_wave = "Glass"
+o1_shape = 90
+o1_oct = "+2"
+o1_level = 55
+o1_unison = "3"
+o1_detune = 25
+o2_wave = "Glass"
+o2_shape = 0
+o2_oct = "+1"
+o2_level = 30
+noise_level = 25
+noise_color = 90
+f1_type = "High"
+f1_cutoff = 400
+f1_reso = 10
+f1_key = 0
+f1_env = 0
+amp_attack = 1500
+amp_sustain = 100
+amp_release = 6000
+lfo1_shape = "S&H"
+lfo1_rate = 9
+m1_src = "LFO 1"
+m1_dst = "Level 1"
+m1_amount = -45
+lfo2_shape = "Smooth"
+lfo2_rate = 0.3
+m2_src = "LFO 2"
+m2_dst = "Noise"
+m2_amount = 20
+drift = 10
+spread = 100
+velocity = 15
+reverb_size = 100
+reverb_decay = 16000
+reverb_tone = 80
+reverb_mix = 55
+output = -2.6

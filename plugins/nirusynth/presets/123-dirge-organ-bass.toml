@@ -1,0 +1,28 @@
+# The bombarde of a ruined organ as a bass: sixteen-foot reeds, darkened and driven on tape.
+name = "Dirge Organ Bass"
+category = "Doom"
+
+[params]
+o1_wave = "Plenum"
+o1_shape = 90
+o1_level = 75
+o2_wave = "Organ"
+o2_shape = 0
+o2_oct = "-1"
+o2_level = 40
+f1_type = "Low"
+f1_cutoff = 900
+f1_reso = 15
+f1_key = 30
+f1_env = 0
+amp_attack = 40
+amp_sustain = 100
+amp_release = 900
+drift = 10
+velocity = 20
+tape_drive = 55
+reverb_size = 80
+reverb_decay = 5000
+reverb_tone = 20
+reverb_mix = 22
+output = 3.5

@@ -1,0 +1,41 @@
+# A tired piano in a back office: soft FM hammers, a dull top, worn tape and a small room.
+name = "Detective Piano"
+category = "Lofi Noir"
+
+[params]
+o1_wave = "Triangle"
+o1_shape = 30
+o1_level = 80
+o2_wave = "Sine"
+o2_oct = "+2"
+o2_level = 0
+fm_source = "Osc 2"
+fm_amount = 22
+f1_type = "Low"
+f1_cutoff = 1800
+f1_reso = 10
+f1_key = 60
+f1_env = 35
+fenv_attack = 0.5
+fenv_decay = 700
+fenv_sustain = 0
+amp_attack = 1
+amp_decay = 3000
+amp_sustain = 0
+amp_release = 500
+amp_curve = 75
+m1_src = "Amp Env"
+m1_dst = "FM"
+m1_amount = 30
+m2_src = "Velocity"
+m2_dst = "FM"
+m2_amount = 25
+drift = 15
+velocity = 60
+tape_age = 50
+tape_wow = 25
+reverb_size = 35
+reverb_decay = 1400
+reverb_tone = 35
+reverb_mix = 18
+output = 8.7

@@ -1,0 +1,39 @@
+# A distorted sub drone from the furnace room: sine and saw burnt by the ladder and hot tape.
+name = "Furnace Sub"
+category = "Death Industrial"
+
+[params]
+o1_wave = "Sine"
+o1_oct = "-2"
+o1_level = 85
+o2_wave = "Saw"
+o2_oct = "-1"
+o2_level = 40
+f1_type = "Ladder"
+f1_cutoff = 260
+f1_reso = 35
+f1_drive = 100
+f1_key = 20
+f1_env = 0
+amp_attack = 400
+amp_sustain = 100
+amp_release = 1800
+lfo1_shape = "S&H"
+lfo1_rate = 1.7
+m1_src = "LFO 1"
+m1_dst = "Drive"
+m1_amount = 30
+lfo2_shape = "Smooth"
+lfo2_rate = 0.12
+m2_src = "LFO 2"
+m2_dst = "Cutoff 1"
+m2_amount = 20
+drift = 30
+velocity = 10
+tape_drive = 80
+tape_mix = 100
+reverb_size = 40
+reverb_decay = 2000
+reverb_tone = 15
+reverb_mix = 12
+output = 4.9

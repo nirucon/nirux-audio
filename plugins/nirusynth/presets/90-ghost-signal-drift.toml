@@ -1,0 +1,42 @@
+# A lost transmission: radio sidebands that wander, worn tape and half-bar echoes into the dark.
+name = "Ghost Signal Drift"
+category = "Dark Ambient"
+
+[params]
+o1_wave = "Radio"
+o1_shape = 20
+o1_level = 70
+o2_wave = "Sine"
+o2_oct = "-1"
+o2_level = 30
+f1_type = "Band"
+f1_cutoff = 900
+f1_reso = 35
+f1_key = 0
+f1_env = 0
+amp_attack = 1200
+amp_sustain = 100
+amp_release = 3000
+lfo1_shape = "Smooth"
+lfo1_rate = 0.15
+m1_src = "LFO 1"
+m1_dst = "Shape 1"
+m1_amount = 55
+lfo2_shape = "Smooth"
+lfo2_rate = 0.4
+m2_src = "LFO 2"
+m2_dst = "Cutoff 1"
+m2_amount = 30
+drift = 40
+velocity = 10
+tape_age = 65
+tape_wow = 70
+delay_time = "1/2"
+delay_feedback = 60
+delay_mix = 35
+delay_mode = "Ping-Pong"
+reverb_size = 80
+reverb_decay = 7000
+reverb_tone = 20
+reverb_mix = 30
+output = 7.5

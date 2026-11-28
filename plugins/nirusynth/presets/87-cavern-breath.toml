@@ -1,0 +1,44 @@
+# Breath in a cave: pitched noise in a key-tracked band, vowels that jump at random, a low hum below.
+name = "Cavern Breath"
+category = "Dark Ambient"
+
+[params]
+o1_wave = "Choir"
+o1_shape = 90
+o1_oct = "-1"
+o1_level = 35
+noise_level = 100
+noise_color = 35
+f1_type = "Band"
+f1_cutoff = 260
+f1_reso = 60
+f1_key = 100
+f1_env = 0
+f2_type = "Formant"
+f2_cutoff = 900
+f2_reso = 50
+vowel = 40
+amp_attack = 900
+amp_sustain = 100
+amp_release = 3500
+lfo1_shape = "S&H"
+lfo1_rate = 0.6
+lfo2_shape = "Smooth"
+lfo2_rate = 0.25
+lfo2_mode = "Global"
+m1_src = "LFO 1"
+m1_dst = "Vowel"
+m1_amount = 50
+m2_src = "LFO 2"
+m2_dst = "Amp"
+m2_amount = 35
+m3_src = "Random"
+m3_dst = "Pan"
+m3_amount = 60
+drift = 20
+velocity = 10
+reverb_size = 85
+reverb_decay = 9000
+reverb_tone = 30
+reverb_mix = 40
+output = 10.9

@@ -1,0 +1,42 @@
+# A riser for the moment before: saws and noise climb an octave and open over four seconds.
+name = "Abyss Riser"
+category = "Cinematic"
+
+[params]
+o1_wave = "Saw"
+o1_level = 60
+o1_unison = "7"
+o1_detune = 45
+noise_level = 40
+noise_color = 70
+f1_type = "Ladder"
+f1_cutoff = 200
+f1_reso = 40
+f1_drive = 30
+f1_key = 0
+f1_env = 0
+amp_attack = 3800
+amp_sustain = 100
+amp_release = 1500
+amp_curve = 80
+env3_attack = 4000
+env3_sustain = 100
+env3_release = 1500
+env3_curve = 30
+m1_src = "Env 3"
+m1_dst = "Pitch"
+m1_amount = 71
+m2_src = "Env 3"
+m2_dst = "Cutoff 1"
+m2_amount = 70
+m3_src = "Env 3"
+m3_dst = "Noise"
+m3_amount = 30
+drift = 10
+spread = 90
+velocity = 20
+reverb_size = 80
+reverb_decay = 5000
+reverb_tone = 50
+reverb_mix = 30
+output = 0.2

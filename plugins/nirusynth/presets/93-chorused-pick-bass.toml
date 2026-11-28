@@ -1,0 +1,45 @@
+# A picked post-punk bass: a click on the attack, a bright snap and a deep, wide chorus.
+name = "Chorused Pick Bass"
+category = "Old School Goth"
+
+[params]
+o1_wave = "Saw"
+o1_level = 70
+o2_wave = "Square"
+o2_shape = 30
+o2_fine = 6
+o2_level = 40
+noise_level = 0
+noise_color = 80
+f1_type = "Ladder"
+f1_cutoff = 900
+f1_reso = 20
+f1_drive = 30
+f1_key = 50
+f1_env = 40
+fenv_attack = 1
+fenv_decay = 180
+fenv_sustain = 20
+fenv_release = 150
+amp_attack = 1
+amp_decay = 600
+amp_sustain = 60
+amp_release = 160
+env3_attack = 0.5
+env3_decay = 12
+env3_sustain = 0
+env3_release = 10
+m1_src = "Env 3"
+m1_dst = "Noise"
+m1_amount = 20
+drift = 10
+velocity = 60
+chorus_mode = "Chorus"
+chorus_rate = 0.9
+chorus_depth = 85
+chorus_mix = 85
+reverb_size = 35
+reverb_decay = 1200
+reverb_tone = 45
+reverb_mix = 8
+output = 6.6

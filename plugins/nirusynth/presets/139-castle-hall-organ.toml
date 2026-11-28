@@ -1,0 +1,28 @@
+# A dungeon synth organ: lofi principals and early digital flute in a vast stone hall.
+name = "Castle Hall Organ"
+category = "Dungeon Synth"
+
+[params]
+o1_wave = "Organ"
+o1_shape = 40
+o1_level = 70
+o2_wave = "PCM"
+o2_shape = 60
+o2_level = 30
+f1_type = "Low"
+f1_cutoff = 2800
+f1_reso = 10
+f1_key = 20
+f1_env = 0
+amp_attack = 35
+amp_sustain = 100
+amp_release = 600
+drift = 15
+velocity = 15
+tape_age = 45
+tape_wow = 20
+reverb_size = 95
+reverb_decay = 7000
+reverb_tone = 30
+reverb_mix = 38
+output = -4.3

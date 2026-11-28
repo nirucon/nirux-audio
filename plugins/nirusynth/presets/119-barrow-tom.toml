@@ -1,0 +1,39 @@
+# A tom in the burial mound: a dull thud that bends down, saturated on tape, no ring.
+name = "Barrow Tom"
+category = "Ritual Percussion"
+
+[params]
+o1_wave = "Triangle"
+o1_oct = "-1"
+o1_level = 90
+noise_level = 30
+noise_color = 40
+f1_type = "Low"
+f1_cutoff = 700
+f1_reso = 25
+f1_drive = 40
+f1_key = 40
+f1_env = 40
+fenv_attack = 0.5
+fenv_decay = 60
+fenv_sustain = 0
+amp_attack = 0.5
+amp_decay = 1000
+amp_sustain = 0
+amp_release = 700
+amp_curve = 65
+env3_attack = 0.5
+env3_decay = 120
+env3_sustain = 0
+env3_release = 100
+m1_src = "Env 3"
+m1_dst = "Pitch"
+m1_amount = 40
+voices = "8"
+velocity = 75
+tape_drive = 50
+reverb_size = 30
+reverb_decay = 700
+reverb_tone = 25
+reverb_mix = 12
+output = 4.1

@@ -1,0 +1,43 @@
+# A pulse that speeds up as fear grows: the tremolo rate climbs over eight seconds while held.
+name = "Night Terror Pulse"
+category = "Dread"
+
+[params]
+o1_wave = "Saw"
+o1_level = 60
+o1_unison = "2"
+o1_detune = 20
+o2_wave = "Metal"
+o2_shape = 20
+o2_oct = "-1"
+o2_level = 35
+f1_type = "Ladder"
+f1_cutoff = 700
+f1_reso = 35
+f1_drive = 30
+f1_key = 40
+f1_env = 0
+amp_attack = 50
+amp_sustain = 100
+amp_release = 700
+lfo1_shape = "Square"
+lfo1_rate = 1.5
+env3_attack = 8000
+env3_sustain = 100
+env3_release = 500
+m1_src = "LFO 1"
+m1_dst = "Amp"
+m1_amount = -80
+m2_src = "Env 3"
+m2_dst = "Rate 1"
+m2_amount = 70
+m3_src = "Env 3"
+m3_dst = "Cutoff 1"
+m3_amount = 25
+drift = 20
+velocity = 20
+reverb_size = 50
+reverb_decay = 2000
+reverb_tone = 30
+reverb_mix = 18
+output = -1.6

@@ -655,6 +655,7 @@ fn the_limiter_keeps_peaks_below_full_scale() {
 #[test]
 fn presets_are_complete_and_unique() {
     let mut names = Vec::new();
+    let mut cats: Vec<String> = Vec::new();
     for text in FACTORY.iter() {
         assert!(text.starts_with("# "), "a preset starts with a comment");
         let p = parse_preset(&PARAMS, text, true);
@@ -677,8 +678,13 @@ fn presets_are_complete_and_unique() {
         assert!(!p.category.is_empty());
         assert!(!names.contains(&p.name), "{}", p.name);
         names.push(p.name);
+        if !cats.contains(&p.category) {
+            cats.push(p.category);
+        }
     }
-    assert!(FACTORY.len() >= 30);
+    assert!(FACTORY.len() >= 140, "{} presets", FACTORY.len());
+    // The menu lists categories first: keep them few enough to read.
+    assert!(cats.len() <= 25, "{} categories", cats.len());
 }
 
 /// The power-weighted mean of log2(frequency) over 16k-sample frames.

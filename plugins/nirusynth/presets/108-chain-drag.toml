@@ -1,0 +1,42 @@
+# Chains dragged over concrete: scraped metal through a key-tracked comb that rattles at random.
+name = "Chain Drag"
+category = "Death Industrial"
+
+[params]
+o1_wave = "Metal"
+o1_shape = 88
+o1_level = 70
+o1_unison = "3"
+o1_detune = 40
+noise_level = 40
+noise_color = 65
+f1_type = "Comb"
+f1_cutoff = 200
+f1_reso = 75
+f1_key = 100
+f1_env = 0
+f2_type = "Low"
+f2_cutoff = 5000
+f2_reso = 10
+amp_attack = 80
+amp_sustain = 100
+amp_release = 800
+lfo1_shape = "S&H"
+lfo1_rate = 7
+m1_src = "LFO 1"
+m1_dst = "Cutoff 1"
+m1_amount = 12
+lfo2_shape = "S&H"
+lfo2_rate = 5
+m2_src = "LFO 2"
+m2_dst = "Amp"
+m2_amount = 45
+drift = 30
+spread = 60
+velocity = 30
+tape_drive = 35
+reverb_size = 50
+reverb_decay = 2000
+reverb_tone = 35
+reverb_mix = 20
+output = 2.9

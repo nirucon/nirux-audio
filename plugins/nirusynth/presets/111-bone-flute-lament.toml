@@ -1,0 +1,47 @@
+# A breathy bone flute for slow laments: sampled breath, a late vibrato, legato slides and echo.
+name = "Bone Flute Lament"
+category = "Pagan Ambient"
+
+[params]
+o1_wave = "PCM"
+o1_shape = 0
+o1_oct = "+1"
+o1_level = 100
+o2_wave = "Sine"
+o2_oct = "+1"
+o2_level = 60
+noise_level = 22
+noise_color = 75
+f1_type = "Low"
+f1_cutoff = 2600
+f1_reso = 15
+f1_key = 50
+f1_env = 20
+fenv_attack = 60
+fenv_decay = 500
+fenv_sustain = 50
+amp_attack = 90
+amp_decay = 600
+amp_sustain = 80
+amp_release = 500
+lfo1_shape = "Sine"
+lfo1_rate = 4.9
+lfo1_fade = 1200
+m1_src = "LFO 1"
+m1_dst = "Pitch"
+m1_amount = 9
+m2_src = "LFO 1"
+m2_dst = "Amp"
+m2_amount = 8
+voice_mode = "Legato"
+glide = 90
+drift = 20
+velocity = 40
+delay_time = "1/4"
+delay_feedback = 40
+delay_mix = 22
+reverb_size = 85
+reverb_decay = 6000
+reverb_tone = 40
+reverb_mix = 35
+output = -0.4

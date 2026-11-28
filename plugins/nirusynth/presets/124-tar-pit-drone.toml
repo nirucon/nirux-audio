@@ -1,0 +1,45 @@
+# A drone that sinks: square sub and low saws that slowly lose their pitch and heave (Hold on).
+name = "Tar Pit Drone"
+category = "Doom"
+
+[params]
+o1_wave = "Saw"
+o1_oct = "-2"
+o1_level = 60
+o1_unison = "2"
+o1_detune = 30
+sub_level = 60
+sub_mode = "-1 Square"
+o2_wave = "Drone"
+o2_shape = 90
+o2_oct = "-1"
+o2_level = 35
+f1_type = "Ladder"
+f1_cutoff = 300
+f1_reso = 40
+f1_drive = 70
+f1_key = 0
+f1_env = 0
+amp_attack = 2500
+amp_sustain = 100
+amp_release = 5000
+env3_attack = 15000
+env3_sustain = 100
+env3_release = 5000
+m1_src = "Env 3"
+m1_dst = "Pitch"
+m1_amount = -25
+lfo1_shape = "Smooth"
+lfo1_rate = 0.3
+m2_src = "LFO 1"
+m2_dst = "Amp"
+m2_amount = 25
+hold = "On"
+drift = 40
+velocity = 10
+tape_drive = 40
+reverb_size = 60
+reverb_decay = 5000
+reverb_tone = 15
+reverb_mix = 20
+output = -2.3

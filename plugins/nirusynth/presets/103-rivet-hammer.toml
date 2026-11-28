@@ -1,0 +1,42 @@
+# A metallic FM strike: a silent square flares into the metal frame and dies in a cold room.
+name = "Rivet Hammer"
+category = "Death Industrial"
+
+[params]
+o1_wave = "Metal"
+o1_shape = 75
+o1_level = 80
+o2_wave = "Square"
+o2_oct = "+1"
+o2_semi = 6
+o2_level = 0
+fm_source = "Osc 2"
+fm_amount = 40
+f1_type = "Low"
+f1_cutoff = 5000
+f1_reso = 15
+f1_drive = 50
+f1_key = 20
+f1_env = 30
+fenv_attack = 0.5
+fenv_decay = 120
+fenv_sustain = 0
+amp_attack = 0.5
+amp_decay = 1000
+amp_sustain = 0
+amp_release = 700
+amp_curve = 60
+m1_src = "Amp Env"
+m1_dst = "FM"
+m1_amount = 45
+m2_src = "Velocity"
+m2_dst = "FM"
+m2_amount = 20
+voices = "8"
+velocity = 70
+tape_drive = 40
+reverb_size = 45
+reverb_decay = 1600
+reverb_tone = 35
+reverb_mix = 22
+output = 7.2

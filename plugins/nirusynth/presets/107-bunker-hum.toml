@@ -1,0 +1,42 @@
+# The hum of a buried bunker: thin mains buzz and a radio whine in a concrete room, slowly beating.
+name = "Bunker Hum"
+category = "Death Industrial"
+
+[params]
+o1_wave = "Square"
+o1_shape = 85
+o1_oct = "-2"
+o1_level = 60
+o2_wave = "Radio"
+o2_shape = 35
+o2_level = 30
+o2_fine = -9
+o3_wave = "Sine"
+o3_oct = "-1"
+o3_fine = 4
+o3_level = 40
+f1_type = "High"
+f1_cutoff = 90
+f1_reso = 10
+f1_key = 0
+f1_env = 0
+f2_type = "Low"
+f2_cutoff = 1500
+f2_reso = 20
+amp_attack = 300
+amp_sustain = 100
+amp_release = 1500
+lfo1_shape = "Sine"
+lfo1_rate = 0.45
+m1_src = "LFO 1"
+m1_dst = "Level 2"
+m1_amount = -25
+drift = 5
+velocity = 0
+spread = 10
+tape_age = 30
+reverb_size = 30
+reverb_decay = 900
+reverb_tone = 20
+reverb_mix = 20
+output = -1.7

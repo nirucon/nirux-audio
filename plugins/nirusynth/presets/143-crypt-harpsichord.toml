@@ -1,0 +1,39 @@
+# A harpsichord of the crypt: a narrow plucked pulse with a quill click, bright and short.
+name = "Crypt Harpsichord"
+category = "Dungeon Synth"
+
+[params]
+o1_wave = "Square"
+o1_shape = 85
+o1_level = 60
+o2_wave = "Saw"
+o2_oct = "+1"
+o2_level = 35
+f1_type = "Low"
+f1_cutoff = 3000
+f1_reso = 15
+f1_key = 60
+f1_env = 35
+fenv_attack = 0.5
+fenv_decay = 500
+fenv_sustain = 0
+f2_type = "High"
+f2_cutoff = 220
+f2_reso = 5
+amp_attack = 0.5
+amp_decay = 2200
+amp_sustain = 0
+amp_release = 400
+amp_curve = 55
+drift = 5
+spread = 40
+velocity = 30
+chorus_mode = "Chorus"
+chorus_rate = 0.5
+chorus_depth = 25
+chorus_mix = 25
+reverb_size = 60
+reverb_decay = 2500
+reverb_tone = 45
+reverb_mix = 25
+output = 2.8

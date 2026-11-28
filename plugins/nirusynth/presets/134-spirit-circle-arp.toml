@@ -1,0 +1,46 @@
+# A ritual circle of throats: sung plucks in dotted eighths, as played, rising into a huge reverb.
+name = "Spirit Circle Arp"
+category = "Arpeggios and Sequences"
+data = "00000002000000000000000000000700000000020000000000000001000005000000000000000000000000000000000000000000000000000000000000000000"
+
+[params]
+o1_wave = "Throat"
+o1_shape = 60
+o1_level = 70
+o2_wave = "Choir"
+o2_shape = 30
+o2_oct = "+1"
+o2_level = 25
+f1_type = "Low"
+f1_cutoff = 3200
+f1_reso = 10
+f1_key = 30
+f1_env = 0
+amp_attack = 15
+amp_decay = 700
+amp_sustain = 10
+amp_release = 900
+lfo1_shape = "Saw"
+lfo1_sync = "2 bars"
+lfo1_mode = "Global"
+m1_src = "LFO 1"
+m1_dst = "Shape 1"
+m1_amount = 60
+drift = 20
+spread = 80
+velocity = 40
+delay_time = "1/4"
+delay_feedback = 45
+delay_mix = 25
+reverb_size = 100
+reverb_decay = 12000
+reverb_tone = 35
+reverb_mix = 50
+arp_mode = "As played"
+arp_rate = "1/8 D"
+arp_octaves = "2"
+arp_gate = 60
+arp_latch = "On"
+arp_seq = "On"
+arp_steps = "8"
+output = 7.1

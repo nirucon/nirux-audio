@@ -1,0 +1,38 @@
+# A sub drop for transitions: two octaves of sine and pulse falling in under a second.
+name = "Sub Drop"
+category = "Cinematic"
+
+[params]
+o1_wave = "Sine"
+o1_oct = "-1"
+o1_level = 90
+o2_wave = "Square"
+o2_shape = 50
+o2_oct = "-1"
+o2_level = 30
+f1_type = "Low"
+f1_cutoff = 1500
+f1_reso = 10
+f1_key = 0
+f1_env = 0
+amp_attack = 1
+amp_decay = 2500
+amp_sustain = 0
+amp_release = 1500
+amp_curve = 40
+env3_attack = 0.5
+env3_decay = 1500
+env3_sustain = 0
+env3_release = 1500
+env3_curve = 40
+m1_src = "Env 3"
+m1_dst = "Pitch"
+m1_amount = 100
+voices = "8"
+velocity = 30
+tape_drive = 30
+reverb_size = 60
+reverb_decay = 2500
+reverb_tone = 20
+reverb_mix = 15
+output = -1.9

@@ -1,0 +1,42 @@
+# A string machine for cold ballads: bright detuned saws and a hollow pulse in a full ensemble.
+name = "Mausoleum String Machine"
+category = "Old School Goth"
+
+[params]
+o1_wave = "Saw"
+o1_level = 60
+o1_unison = "3"
+o1_detune = 22
+o2_wave = "Square"
+o2_shape = 45
+o2_oct = "+1"
+o2_level = 25
+f1_type = "Low"
+f1_cutoff = 3800
+f1_reso = 10
+f1_key = 40
+f1_env = 0
+f2_type = "High"
+f2_cutoff = 180
+f2_reso = 5
+amp_attack = 450
+amp_sustain = 100
+amp_release = 1400
+lfo1_shape = "Triangle"
+lfo1_rate = 4.8
+lfo1_fade = 900
+m1_src = "LFO 1"
+m1_dst = "Pitch"
+m1_amount = 5
+drift = 15
+spread = 70
+velocity = 20
+chorus_mode = "Ensemble"
+chorus_rate = 0.5
+chorus_depth = 70
+chorus_mix = 80
+reverb_size = 60
+reverb_decay = 3000
+reverb_tone = 50
+reverb_mix = 22
+output = 3

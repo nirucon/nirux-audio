@@ -1,0 +1,47 @@
+# A grinding industrial sequence: FM metal at random over two octaves, rests and hard accents.
+name = "Grinder Sequence"
+category = "Death Industrial"
+data = "00000002000000000000000000000001000000020000000000000001000000000000000200000001000000000000000200000000000000000000000100000002"
+
+[params]
+o1_wave = "Metal"
+o1_shape = 60
+o1_level = 75
+o2_wave = "Saw"
+o2_oct = "-1"
+o2_level = 0
+fm_source = "Osc 2"
+fm_amount = 30
+f1_type = "Ladder"
+f1_cutoff = 1200
+f1_reso = 35
+f1_drive = 70
+f1_key = 40
+f1_env = 30
+fenv_attack = 0.5
+fenv_decay = 90
+fenv_sustain = 10
+fenv_release = 80
+amp_attack = 0.5
+amp_decay = 180
+amp_sustain = 30
+amp_release = 90
+m1_src = "Velocity"
+m1_dst = "FM"
+m1_amount = 35
+m2_src = "Velocity"
+m2_dst = "Cutoff"
+m2_amount = 25
+drift = 10
+velocity = 60
+tape_drive = 70
+reverb_size = 30
+reverb_decay = 800
+reverb_tone = 30
+reverb_mix = 10
+arp_mode = "Random"
+arp_rate = "1/16"
+arp_octaves = "2"
+arp_gate = 55
+arp_seq = "On"
+output = 9.9

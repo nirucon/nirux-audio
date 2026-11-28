@@ -1,0 +1,36 @@
+# A celesta at midnight: sine bars with a glass partial, an eighth-note echo and old tape.
+name = "Midnight Celesta"
+category = "Lofi Noir"
+
+[params]
+o1_wave = "Sine"
+o1_oct = "+1"
+o1_level = 75
+o2_wave = "Glass"
+o2_shape = 45
+o2_oct = "+2"
+o2_level = 25
+f1_type = "Off"
+amp_attack = 1
+amp_decay = 1200
+amp_sustain = 0
+amp_release = 900
+amp_curve = 70
+env3_attack = 0.5
+env3_decay = 200
+env3_sustain = 0
+m1_src = "Env 3"
+m1_dst = "Level 2"
+m1_amount = 30
+drift = 10
+velocity = 55
+tape_age = 40
+tape_wow = 15
+delay_time = "1/8"
+delay_feedback = 35
+delay_mix = 22
+reverb_size = 55
+reverb_decay = 2500
+reverb_tone = 45
+reverb_mix = 25
+output = 7
