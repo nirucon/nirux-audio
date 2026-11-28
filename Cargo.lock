@@ -161,7 +161,7 @@ dependencies = [
 
 [[package]]
 name = "niruaudio"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ab_glyph",
  "clap-sys",
@@ -174,77 +174,77 @@ dependencies = [
 
 [[package]]
 name = "nirubeat"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "nirudark"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "nirudelay"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "nirueq"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "nirufx"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "nirumaster"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "nirunam"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "nirusynth"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "nirutape"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "niruverb"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "niruvoc"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "niruaudio",
 ]

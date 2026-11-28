@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.2.0, seven plugins** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.3.0, eleven plugins** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 
@@ -19,10 +19,15 @@ tracks and mixes.
 | [NIRUFX](#nirufx) | Chorus, ensemble, flanger, phaser, vibrato, tremolo, rotary, ring and drift | CLAP, VST3, LV2 |
 | [NIRUVOC](#niruvoc) | Vocal chain: resonance suppressor, de-esser, consonant tamer, leveller | CLAP, VST3, LV2 |
 | [NIRUNAM](#nirunam) | Neural Amp Modeler (NAM) player with cabinet IRs and a TONE3000 library | CLAP, VST3 |
+| [NIRUMASTER](#nirumaster) | Mastering chain with loudness metering and a true-peak limiter | CLAP, VST3, LV2 |
+| [NIRUDARK](#nirudark) | Obscure dark ambient and death industrial effects for anything | CLAP, VST3, LV2 |
+| [NIRUSYNTH](#nirusynth) | Synthesizer for dark ambient, death industrial, pagan ambient and noir | CLAP, VST3 (instrument) |
+| [NIRUBEAT](#nirubeat) | Ritual drum machine with its own sequencer and separate outputs | CLAP, VST3 (instrument) |
 
 Every plugin has presets grouped by use, A/B compare, your own presets, and
-no latency unless it says so (NIRUVOC's resonance suppressor, and NIRUNAM
-with a model at another sample rate). Each one costs a few percent of one
+no latency unless it says so (NIRUVOC's resonance suppressor, NIRUMASTER's
+look-ahead and linear-phase EQ, and NIRUNAM with a model at another sample
+rate). Each one costs a few percent of one
 CPU core at most; the numbers are in each plugin's notes.
 
 ## NIRUTAPE
@@ -116,6 +121,71 @@ of one core. Models and IRs live in `~/.local/share/nirux-audio/nam` and
 `~/.local/share/nirux-audio/ir`. CLAP and VST3 only.
 [Notes](plugins/nirunam/NOTES.md)
 
+## NIRUMASTER
+
+![NIRUMASTER](docs/screenshots/nirumaster.png)
+
+A mastering chain for the master bus, in signal order, every section with
+its own On switch: EQ (tilt, low cut up to 48 dB/oct, low shelf, air; minimum
+or linear phase), a three-band multiband compressor with phase-coherent
+crossovers and solo, a glue compressor (ratio 1.5, 2 or 4, auto release,
+sidechain high-pass, mix), tape or tube saturation, stereo width with mono
+bass below a frequency, a true-peak limiter (default ceiling -1 dBTP) and
+TPDF dither to 24 or 16 bits with optional noise shaping. The display shows
+BS.1770 loudness (momentary, short-term, integrated, LRA), true peak, a 60 s
+history, gain reduction per stage and correlation, against a target
+(Streaming, Loud, Club, Vinyl, Dynamic). Compare plays the input either
+matched in loudness or bypassed, so you judge the sound and not the volume.
+2.6 ms of latency (109 ms with linear phase). 16 presets from Transparent
+Master to Death Industrial Crush. [Notes](plugins/nirumaster/NOTES.md)
+
+## NIRUDARK
+
+![NIRUDARK](docs/screenshots/nirudark.png)
+
+Obscure effects to make anything dirty, murky, ritual and vast: drums,
+percussion, synths, vocals. Four slots in series, each holding one of ten
+modules: Grain Cloud (granular cloud and freeze), Smear (fog), Abyss Pitch
+(down to two octaves, with formants and growl), Metal (tuned pipes, chains,
+bells and tanks), Catacomb (stone and iron spaces), Rust (fuzz, a starved
+transistor, bit and rate crushing), Ritual Voice (vowel filter), Reverse
+Swell, Static (wind, crackle, hum, distant radio) and Tremor (throb, sub,
+rumble). Darkness pushes everything darker at once; Mutate rolls new
+settings within musical limits. 20 presets such as Iron Lung Drums,
+Catacomb Chant, Black Mass Choir and Void Drone. No latency.
+[Notes](plugins/nirudark/NOTES.md)
+
+## NIRUSYNTH
+
+![NIRUSYNTH](docs/screenshots/nirusynth.png)
+
+A synthesizer for drones, pads, basses, bells and pagan sounds: three
+oscillators with analogue waves and its own wavetables (dark organ, choir,
+metal, bowed drone), FM, unison and drift, plus sub and noise; two filters
+(a self-oscillating ladder, state-variable, a vowel formant filter and a
+metallic comb); three envelopes up to two minutes long; three LFOs (synced or
+free, per voice or global); an 8-slot modulation matrix; 2 to 16 voices,
+mono, legato with glide and Drone hold; tape, chorus, delay and a dark
+reverb built in. 32 presets such as Cathedral Drone, Ash Choir, Horn of the
+North, Bone Flute and Funeral Bells. [Notes](plugins/nirusynth/NOTES.md)
+
+## NIRUBEAT
+
+![NIRUBEAT](docs/screenshots/nirubeat.png)
+
+A drum machine for ritual, industrial and gothic music. Twelve synthesised
+voices with three types each: Kick, War Drum, Snare, Clap, two Toms, Frame
+Drum, closed and open Hats, Metal (anvil, pipe, sheet), Chain (chains, bones,
+shaker) and Gong (gong, bell, bowl); any voice can play your own WAV
+instead. The sequencer has 8 patterns of up to 32 steps with accent, chance
+and ratchets, swing and humanize; it follows REAPER's position exactly, or
+runs free, or stays off so only MIDI plays (General MIDI drum map). Every
+voice can go to the main mix or to one of seven extra stereo outputs (Kick,
+Snare, Toms, Hats, Metal, Perc, Low) for separate tracks. A room, drive,
+glue and tape on the master. 12 kits with their own patterns: Ritual, Pagan
+Gathering, Foundry, Machine Liturgy, Blood Rite, Gothic 1983, Wasteland
+March, Catacomb, Noir, Ashes and Funeral Doom. [Notes](plugins/nirubeat/NOTES.md)
+
 ## The editor
 
 Every plugin shares the same editor: the logo, a retro LCD with the preset
@@ -163,6 +233,10 @@ nirux-audio --version
 ```
 
 The plugins need X11 (or XWayland) for the editor and nothing else.
+NIRUSYNTH and NIRUBEAT are instruments: put them on a track and send it MIDI.
+To use NIRUBEAT's separate outputs in REAPER, give the track more channels
+and route its outputs (Routing > Audio hardware/track outputs, or
+Track > Build multichannel routing for output of selected tracks).
 
 ## Development
 

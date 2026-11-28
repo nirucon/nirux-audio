@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3.0 (2026-11-28)
+
+Four new plugins, two of them instruments.
+
+- **NIRUMASTER**: mastering chain (EQ with linear phase, multiband, glue,
+  saturation, stereo, true-peak limiter, dither) with BS.1770 loudness
+  metering, targets and a level-matched compare.
+- **NIRUDARK**: ten obscure dark modules in four slots (grains, smear, pitch,
+  metal, catacombs, rust, ritual voice, reverse swells, static, tremor), with
+  Darkness and Mutate.
+- **NIRUSYNTH**: a dark synthesizer with wavetables, FM, four filter types,
+  a modulation matrix, drone hold and built-in effects; 32 presets.
+- **NIRUBEAT**: a ritual drum machine with 12 synthesised voices or your own
+  samples, a sequencer locked to the host, MIDI, and seven extra outputs.
+- NIRUVOC: its level detector was off by up to 1.8 dB; fixed.
+- The kit: notes and instruments in CLAP and VST3, extra outputs, data saved
+  with projects and presets, interactive displays.
+
 ## 0.2.0 (2026-11-28)
 
 Six new plugins, the same editor, one package.
