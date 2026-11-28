@@ -1,0 +1,14 @@
+name = "Broken Four-Track"
+category = "Character"
+# Under-biased, slow and seasick: for sound design and dusty demos.
+
+[params]
+drive = 82
+bias = -80
+compression = 55
+tape = "Warm"
+speed = "7.5 ips"
+age = 90
+wow = 85
+hiss = 60
+mix = 100

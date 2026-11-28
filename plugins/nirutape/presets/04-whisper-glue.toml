@@ -1,0 +1,11 @@
+name = "Whisper Glue"
+category = "Vocals"
+# Clean tape and slow compression for intimate, quiet vocals and spoken word.
+
+[params]
+drive = 18
+bias = 30
+compression = 45
+tape = "Clean"
+speed = "30 ips"
+mix = 100

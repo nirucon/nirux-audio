@@ -1,0 +1,15 @@
+name = "Old Radio"
+category = "Character"
+# Narrow and saturated, like an old broadcast. Try it on a vocal double.
+
+[params]
+input = 4
+drive = 75
+bias = 40
+compression = 65
+tape = "Hot"
+speed = "7.5 ips"
+age = 100
+wow = 10
+hiss = 25
+mix = 100

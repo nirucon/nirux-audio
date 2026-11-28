@@ -1,0 +1,13 @@
+name = "Vocal Tape Crush"
+category = "Vocals"
+# Pushed hard into old tape: a gritty, compressed vocal for choruses and effects.
+
+[params]
+drive = 78
+bias = -35
+compression = 60
+tape = "Warm"
+speed = "7.5 ips"
+age = 30
+wow = 12
+mix = 85

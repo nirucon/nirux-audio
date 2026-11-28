@@ -1,0 +1,799 @@
+//! CLAP: the plugin factory, the instance and the extensions NIRUX plugins
+//! use (audio ports, params, state, gui on X11, latency, render).
+//!
+//! One library exports one plugin type, so the descriptor and the factory
+//! are built once per process.
+use crate::gui::window::{preferred_size, EditorWindow};
+use crate::param::Kind;
+use crate::plugin::{load_state, save_state, Instance, Plugin, Status, Transport};
+use crate::shared::{Edit, Shared};
+use clap_sys::entry::clap_plugin_entry;
+use clap_sys::events::*;
+use clap_sys::ext::audio_ports::*;
+use clap_sys::ext::gui::*;
+use clap_sys::ext::latency::*;
+use clap_sys::ext::params::*;
+use clap_sys::ext::render::*;
+use clap_sys::ext::state::*;
+use clap_sys::factory::plugin_factory::*;
+use clap_sys::host::clap_host;
+use clap_sys::id::clap_id;
+use clap_sys::plugin::*;
+use clap_sys::process::*;
+use clap_sys::stream::{clap_istream, clap_ostream};
+use clap_sys::version::CLAP_VERSION;
+use std::cell::UnsafeCell;
+use std::ffi::{c_char, c_void, CStr, CString};
+use std::marker::PhantomData;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+pub type Entry = clap_plugin_entry;
+
+pub const fn entry<P: Plugin>() -> Entry {
+    clap_plugin_entry {
+        clap_version: CLAP_VERSION,
+        init: Some(init),
+        deinit: Some(deinit),
+        get_factory: Some(get_factory::<P>),
+    }
+}
+
+unsafe extern "C" fn init(_path: *const c_char) -> bool {
+    true
+}
+
+unsafe extern "C" fn deinit() {}
+
+/// Raw pointers made shareable: they are only written once at start-up.
+struct Statics {
+    desc: clap_plugin_descriptor,
+    factory: clap_plugin_factory,
+    _strings: Vec<CString>,
+    _features: Vec<*const c_char>,
+}
+unsafe impl Send for Statics {}
+unsafe impl Sync for Statics {}
+
+static STATICS: OnceLock<usize> = OnceLock::new();
+
+fn statics<P: Plugin>() -> &'static Statics {
+    let p = *STATICS.get_or_init(|| {
+        let info = P::info();
+        let mut strings = Vec::new();
+        let mut c = |s: &str| {
+            let cs = CString::new(s).unwrap_or_default();
+            let p = cs.as_ptr();
+            strings.push(cs);
+            p
+        };
+        let id = c(info.clap_id);
+        let name = c(info.name);
+        let vendor = c(info.vendor);
+        let url = c(info.url);
+        let version = c(info.version);
+        let description = c(info.description);
+        let mut features: Vec<*const c_char> = info.clap_features.iter().map(|f| c(f)).collect();
+        features.push(std::ptr::null());
+        let empty = c("");
+        let s = Box::new(Statics {
+            desc: clap_plugin_descriptor {
+                clap_version: CLAP_VERSION,
+                id,
+                name,
+                vendor,
+                url,
+                manual_url: url,
+                support_url: url,
+                version,
+                description,
+                features: features.as_ptr(),
+            },
+            factory: clap_plugin_factory {
+                get_plugin_count: Some(factory_count),
+                get_plugin_descriptor: Some(factory_descriptor::<P>),
+                create_plugin: Some(factory_create::<P>),
+            },
+            _strings: strings,
+            _features: features,
+        });
+        let _ = empty;
+        Box::into_raw(s) as usize
+    });
+    unsafe { &*(p as *const Statics) }
+}
+
+unsafe extern "C" fn get_factory<P: Plugin>(id: *const c_char) -> *const c_void {
+    if !id.is_null() && CStr::from_ptr(id) == CLAP_PLUGIN_FACTORY_ID {
+        &statics::<P>().factory as *const _ as *const c_void
+    } else {
+        std::ptr::null()
+    }
+}
+
+unsafe extern "C" fn factory_count(_: *const clap_plugin_factory) -> u32 {
+    1
+}
+
+unsafe extern "C" fn factory_descriptor<P: Plugin>(
+    _: *const clap_plugin_factory,
+    index: u32,
+) -> *const clap_plugin_descriptor {
+    if index == 0 {
+        &statics::<P>().desc
+    } else {
+        std::ptr::null()
+    }
+}
+
+unsafe extern "C" fn factory_create<P: Plugin>(
+    _: *const clap_plugin_factory,
+    host: *const clap_host,
+    id: *const c_char,
+) -> *const clap_plugin {
+    if id.is_null() || CStr::from_ptr(id).to_bytes() != P::info().clap_id.as_bytes() {
+        return std::ptr::null();
+    }
+    let shared = Arc::new(Shared::new(P::params()));
+    let inst = Box::new(Wrapper::<P> {
+        clap: clap_plugin {
+            desc: &statics::<P>().desc,
+            plugin_data: std::ptr::null_mut(),
+            init: Some(plugin_init::<P>),
+            destroy: Some(plugin_destroy::<P>),
+            activate: Some(plugin_activate::<P>),
+            deactivate: Some(plugin_deactivate::<P>),
+            start_processing: Some(plugin_start),
+            stop_processing: Some(plugin_stop),
+            reset: Some(plugin_reset::<P>),
+            process: Some(plugin_process::<P>),
+            get_extension: Some(plugin_extension::<P>),
+            on_main_thread: Some(plugin_main_thread),
+        },
+        host,
+        audio: UnsafeCell::new(Audio {
+            instance: Instance::new(shared.clone()),
+            events: Vec::with_capacity(512),
+            edits: Vec::with_capacity(256),
+        }),
+        shared,
+        editor: Mutex::new(None),
+        offline: AtomicBool::new(false),
+        _p: PhantomData,
+    });
+    let raw = Box::into_raw(inst);
+    (*raw).clap.plugin_data = raw as *mut c_void;
+    &(*raw).clap
+}
+
+struct Audio<P: Plugin> {
+    instance: Instance<P>,
+    events: Vec<(usize, usize, f32)>,
+    edits: Vec<Edit>,
+}
+
+struct Wrapper<P: Plugin> {
+    clap: clap_plugin,
+    host: *const clap_host,
+    /// Touched by activate/deactivate (main thread, never during
+    /// processing) and by the audio thread.
+    audio: UnsafeCell<Audio<P>>,
+    shared: Arc<Shared>,
+    editor: Mutex<Option<EditorWindow>>,
+    offline: AtomicBool,
+    _p: PhantomData<P>,
+}
+
+unsafe fn wrapper<'a, P: Plugin>(p: *const clap_plugin) -> &'a Wrapper<P> {
+    &*((*p).plugin_data as *const Wrapper<P>)
+}
+
+#[derive(Clone, Copy)]
+struct HostPtr(*const clap_host);
+unsafe impl Send for HostPtr {}
+unsafe impl Sync for HostPtr {}
+
+impl HostPtr {
+    /// A method (not `.0`), so closures capture the whole Send wrapper.
+    fn get(self) -> *const clap_host {
+        self.0
+    }
+}
+
+unsafe fn host_ext<T>(host: *const clap_host, id: &CStr) -> *const T {
+    match (*host).get_extension {
+        Some(f) => f(host, id.as_ptr()) as *const T,
+        None => std::ptr::null(),
+    }
+}
+
+unsafe extern "C" fn plugin_init<P: Plugin>(p: *const clap_plugin) -> bool {
+    let w = wrapper::<P>(p);
+    // Editor changes reach the host through params.flush or the next process.
+    let host = HostPtr(w.host);
+    let hp = host_ext::<clap_host_params>(w.host, CLAP_EXT_PARAMS);
+    if !hp.is_null() {
+        let hp = hp as usize;
+        *w.shared.on_edit.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
+            let hp = hp as *const clap_host_params;
+            if let Some(f) = (*hp).request_flush {
+                f(host.get());
+            }
+        }));
+    }
+    true
+}
+
+unsafe extern "C" fn plugin_destroy<P: Plugin>(p: *const clap_plugin) {
+    let raw = (*p).plugin_data as *mut Wrapper<P>;
+    {
+        let w = &*raw;
+        w.editor.lock().unwrap_or_else(|e| e.into_inner()).take();
+        w.shared
+            .on_edit
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+    }
+    drop(Box::from_raw(raw));
+}
+
+unsafe extern "C" fn plugin_activate<P: Plugin>(
+    p: *const clap_plugin,
+    sr: f64,
+    _min: u32,
+    max: u32,
+) -> bool {
+    let w = wrapper::<P>(p);
+    (*w.audio.get())
+        .instance
+        .activate(sr as f32, max.max(1) as usize);
+    true
+}
+
+unsafe extern "C" fn plugin_deactivate<P: Plugin>(p: *const clap_plugin) {
+    let w = wrapper::<P>(p);
+    (*w.audio.get()).instance.deactivate();
+}
+
+unsafe extern "C" fn plugin_start(_: *const clap_plugin) -> bool {
+    true
+}
+
+unsafe extern "C" fn plugin_stop(_: *const clap_plugin) {}
+
+unsafe extern "C" fn plugin_reset<P: Plugin>(p: *const clap_plugin) {
+    let w = wrapper::<P>(p);
+    (*w.audio.get()).instance.reset();
+}
+
+unsafe extern "C" fn plugin_main_thread(_: *const clap_plugin) {}
+
+/// Read parameter events from the host into `out` (sample offset, index, plain value).
+unsafe fn read_events<P: Plugin>(
+    list: *const clap_input_events,
+    out: &mut Vec<(usize, usize, f32)>,
+) {
+    out.clear();
+    if list.is_null() {
+        return;
+    }
+    let (Some(size), Some(get)) = ((*list).size, (*list).get) else {
+        return;
+    };
+    for i in 0..size(list) {
+        let h = get(list, i);
+        if h.is_null()
+            || (*h).space_id != CLAP_CORE_EVENT_SPACE_ID
+            || (*h).type_ != CLAP_EVENT_PARAM_VALUE
+        {
+            continue;
+        }
+        let e = &*(h as *const clap_event_param_value);
+        let idx = e.param_id as usize;
+        if idx < P::params().len() && out.len() < out.capacity() {
+            out.push(((*h).time as usize, idx, e.value as f32));
+        }
+    }
+    out.sort_by_key(|e| e.0);
+}
+
+/// Tell the host about editor changes.
+unsafe fn write_edits(
+    shared: &Shared,
+    edits: &mut Vec<Edit>,
+    list: *const clap_output_events,
+    blocking: bool,
+) {
+    edits.clear();
+    shared.take_edits(edits, blocking);
+    if list.is_null() {
+        return;
+    }
+    let Some(push) = (*list).try_push else {
+        return;
+    };
+    for e in edits.iter() {
+        match *e {
+            Edit::Begin(id) | Edit::End(id) => {
+                let ev = clap_event_param_gesture {
+                    header: clap_event_header {
+                        size: std::mem::size_of::<clap_event_param_gesture>() as u32,
+                        time: 0,
+                        space_id: CLAP_CORE_EVENT_SPACE_ID,
+                        type_: if matches!(e, Edit::Begin(_)) {
+                            CLAP_EVENT_PARAM_GESTURE_BEGIN
+                        } else {
+                            CLAP_EVENT_PARAM_GESTURE_END
+                        },
+                        flags: 0,
+                    },
+                    param_id: id as clap_id,
+                };
+                push(list, &ev.header);
+            }
+            Edit::Set(id, v) => {
+                let ev = clap_event_param_value {
+                    header: clap_event_header {
+                        size: std::mem::size_of::<clap_event_param_value>() as u32,
+                        time: 0,
+                        space_id: CLAP_CORE_EVENT_SPACE_ID,
+                        type_: CLAP_EVENT_PARAM_VALUE,
+                        flags: 0,
+                    },
+                    param_id: id as clap_id,
+                    cookie: std::ptr::null_mut(),
+                    note_id: -1,
+                    port_index: -1,
+                    channel: -1,
+                    key: -1,
+                    value: v as f64,
+                };
+                push(list, &ev.header);
+            }
+        }
+    }
+}
+
+unsafe extern "C" fn plugin_process<P: Plugin>(
+    p: *const clap_plugin,
+    process: *const clap_process,
+) -> clap_process_status {
+    let w = wrapper::<P>(p);
+    let audio = &mut *w.audio.get();
+    let pr = &*process;
+    let n = pr.frames_count as usize;
+    read_events::<P>(pr.in_events, &mut audio.events);
+    write_edits(&w.shared, &mut audio.edits, pr.out_events, false);
+    let mut inputs: [*const f32; 2] = [std::ptr::null(); 2];
+    let mut outputs: [*mut f32; 2] = [std::ptr::null_mut(); 2];
+    let mut n_in = 0;
+    let mut n_out = 0;
+    if pr.audio_inputs_count > 0 && !pr.audio_inputs.is_null() {
+        let b = &*pr.audio_inputs;
+        if !b.data32.is_null() {
+            n_in = (b.channel_count as usize).min(2);
+            for (c, slot) in inputs.iter_mut().enumerate().take(n_in) {
+                *slot = *b.data32.add(c);
+            }
+        }
+    }
+    if pr.audio_outputs_count > 0 && !pr.audio_outputs.is_null() {
+        let b = &*pr.audio_outputs;
+        if !b.data32.is_null() {
+            n_out = (b.channel_count as usize).min(2);
+            for (c, slot) in outputs.iter_mut().enumerate().take(n_out) {
+                *slot = *b.data32.add(c);
+            }
+        }
+    }
+    let playing = if pr.transport.is_null() {
+        true
+    } else {
+        (*pr.transport).flags & CLAP_TRANSPORT_IS_PLAYING != 0
+    };
+    let transport = Transport {
+        offline: w.offline.load(Ordering::Relaxed),
+        playing,
+    };
+    let mut evs = audio.events.iter().copied();
+    let status = audio
+        .instance
+        .process(&inputs[..n_in], &outputs[..n_out], n, transport, &mut evs);
+    if n_out > 0 && !pr.audio_outputs.is_null() {
+        (*pr.audio_outputs).constant_mask = 0;
+    }
+    match status {
+        Status::Sound => CLAP_PROCESS_CONTINUE,
+        Status::Silent => CLAP_PROCESS_SLEEP,
+    }
+}
+
+// ---------------------------------------------------------------- extensions
+
+unsafe extern "C" fn plugin_extension<P: Plugin>(
+    _: *const clap_plugin,
+    id: *const c_char,
+) -> *const c_void {
+    if id.is_null() {
+        return std::ptr::null();
+    }
+    let id = CStr::from_ptr(id);
+    if id == CLAP_EXT_AUDIO_PORTS {
+        &AudioPortsExt::<P>::EXT as *const _ as *const c_void
+    } else if id == CLAP_EXT_PARAMS {
+        &ParamsExt::<P>::EXT as *const _ as *const c_void
+    } else if id == CLAP_EXT_STATE {
+        &StateExt::<P>::EXT as *const _ as *const c_void
+    } else if id == CLAP_EXT_GUI {
+        &GuiExt::<P>::EXT as *const _ as *const c_void
+    } else if id == CLAP_EXT_LATENCY {
+        &LatencyExt::<P>::EXT as *const _ as *const c_void
+    } else if id == CLAP_EXT_RENDER {
+        &RenderExt::<P>::EXT as *const _ as *const c_void
+    } else {
+        std::ptr::null()
+    }
+}
+
+fn copy_str(dst: &mut [c_char], s: &str) {
+    let bytes = s.as_bytes();
+    let n = bytes.len().min(dst.len().saturating_sub(1));
+    for (d, b) in dst.iter_mut().zip(&bytes[..n]) {
+        *d = *b as c_char;
+    }
+    if !dst.is_empty() {
+        dst[n] = 0;
+    }
+}
+
+struct AudioPortsExt<P>(PhantomData<P>);
+impl<P: Plugin> AudioPortsExt<P> {
+    const EXT: clap_plugin_audio_ports = clap_plugin_audio_ports {
+        count: Some(Self::count),
+        get: Some(Self::get),
+    };
+    unsafe extern "C" fn count(_: *const clap_plugin, _is_input: bool) -> u32 {
+        1
+    }
+    unsafe extern "C" fn get(
+        _: *const clap_plugin,
+        index: u32,
+        is_input: bool,
+        info: *mut clap_audio_port_info,
+    ) -> bool {
+        if index != 0 || info.is_null() {
+            return false;
+        }
+        let i = &mut *info;
+        i.id = 0;
+        copy_str(&mut i.name, if is_input { "Input" } else { "Output" });
+        i.flags = CLAP_AUDIO_PORT_IS_MAIN;
+        i.channel_count = 2;
+        i.port_type = CLAP_PORT_STEREO.as_ptr();
+        i.in_place_pair = 0;
+        true
+    }
+}
+
+struct ParamsExt<P>(PhantomData<P>);
+impl<P: Plugin> ParamsExt<P> {
+    const EXT: clap_plugin_params = clap_plugin_params {
+        count: Some(Self::count),
+        get_info: Some(Self::get_info),
+        get_value: Some(Self::get_value),
+        value_to_text: Some(Self::value_to_text),
+        text_to_value: Some(Self::text_to_value),
+        flush: Some(Self::flush),
+    };
+    unsafe extern "C" fn count(_: *const clap_plugin) -> u32 {
+        P::params().len() as u32
+    }
+    unsafe extern "C" fn get_info(
+        _: *const clap_plugin,
+        index: u32,
+        info: *mut clap_param_info,
+    ) -> bool {
+        let Some(p) = P::params().get(index as usize) else {
+            return false;
+        };
+        let i = &mut *info;
+        i.id = index;
+        let mut flags = 0;
+        if p.automatable {
+            flags |= CLAP_PARAM_IS_AUTOMATABLE;
+        }
+        match p.kind {
+            Kind::Choice(_) => flags |= CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_ENUM,
+            Kind::Toggle => flags |= CLAP_PARAM_IS_STEPPED,
+            Kind::Float { .. } => {}
+        }
+        i.flags = flags;
+        i.cookie = std::ptr::null_mut();
+        copy_str(&mut i.name, p.name);
+        copy_str(&mut i.module, "");
+        i.min_value = p.min as f64;
+        i.max_value = p.max as f64;
+        i.default_value = p.default as f64;
+        true
+    }
+    unsafe extern "C" fn get_value(pl: *const clap_plugin, id: clap_id, value: *mut f64) -> bool {
+        let w = wrapper::<P>(pl);
+        if (id as usize) < P::params().len() {
+            *value = w.shared.get(id as usize) as f64;
+            true
+        } else {
+            false
+        }
+    }
+    unsafe extern "C" fn value_to_text(
+        _: *const clap_plugin,
+        id: clap_id,
+        value: f64,
+        out: *mut c_char,
+        size: u32,
+    ) -> bool {
+        let Some(p) = P::params().get(id as usize) else {
+            return false;
+        };
+        if out.is_null() || size == 0 {
+            return false;
+        }
+        let dst = std::slice::from_raw_parts_mut(out, size as usize);
+        copy_str(dst, &p.format(value as f32));
+        true
+    }
+    unsafe extern "C" fn text_to_value(
+        _: *const clap_plugin,
+        id: clap_id,
+        text: *const c_char,
+        value: *mut f64,
+    ) -> bool {
+        let Some(p) = P::params().get(id as usize) else {
+            return false;
+        };
+        if text.is_null() {
+            return false;
+        }
+        match p.parse(&CStr::from_ptr(text).to_string_lossy()) {
+            Some(v) => {
+                *value = v as f64;
+                true
+            }
+            None => false,
+        }
+    }
+    unsafe extern "C" fn flush(
+        pl: *const clap_plugin,
+        input: *const clap_input_events,
+        output: *const clap_output_events,
+    ) {
+        let w = wrapper::<P>(pl);
+        // Not processing: apply host changes directly, report editor changes.
+        let mut events = Vec::with_capacity(64);
+        read_events::<P>(input, &mut events);
+        for (_, idx, v) in events {
+            w.shared.set(idx, v);
+        }
+        let mut edits = Vec::new();
+        write_edits(&w.shared, &mut edits, output, true);
+    }
+}
+
+struct StateExt<P>(PhantomData<P>);
+impl<P: Plugin> StateExt<P> {
+    const EXT: clap_plugin_state = clap_plugin_state {
+        save: Some(Self::save),
+        load: Some(Self::load),
+    };
+    unsafe extern "C" fn save(pl: *const clap_plugin, stream: *const clap_ostream) -> bool {
+        let w = wrapper::<P>(pl);
+        let text = save_state::<P>(&w.shared);
+        let mut buf = text.as_bytes();
+        let Some(write) = (*stream).write else {
+            return false;
+        };
+        while !buf.is_empty() {
+            let n = write(stream, buf.as_ptr() as *const c_void, buf.len() as u64);
+            if n <= 0 {
+                return false;
+            }
+            buf = &buf[n as usize..];
+        }
+        true
+    }
+    unsafe extern "C" fn load(pl: *const clap_plugin, stream: *const clap_istream) -> bool {
+        let w = wrapper::<P>(pl);
+        let Some(read) = (*stream).read else {
+            return false;
+        };
+        let mut data = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let n = read(
+                stream,
+                chunk.as_mut_ptr() as *mut c_void,
+                chunk.len() as u64,
+            );
+            if n < 0 {
+                return false;
+            }
+            if n == 0 {
+                break;
+            }
+            data.extend_from_slice(&chunk[..n as usize]);
+            if data.len() > 1 << 20 {
+                return false;
+            }
+        }
+        load_state::<P>(&w.shared, &String::from_utf8_lossy(&data))
+    }
+}
+
+struct LatencyExt<P>(PhantomData<P>);
+impl<P: Plugin> LatencyExt<P> {
+    const EXT: clap_plugin_latency = clap_plugin_latency {
+        get: Some(Self::get),
+    };
+    unsafe extern "C" fn get(pl: *const clap_plugin) -> u32 {
+        let w = wrapper::<P>(pl);
+        (*w.audio.get())
+            .instance
+            .plugin
+            .as_ref()
+            .map(|p| p.latency())
+            .unwrap_or(0)
+    }
+}
+
+struct RenderExt<P>(PhantomData<P>);
+impl<P: Plugin> RenderExt<P> {
+    const EXT: clap_plugin_render = clap_plugin_render {
+        has_hard_realtime_requirement: Some(Self::hard),
+        set: Some(Self::set),
+    };
+    unsafe extern "C" fn hard(_: *const clap_plugin) -> bool {
+        false
+    }
+    unsafe extern "C" fn set(pl: *const clap_plugin, mode: clap_plugin_render_mode) -> bool {
+        let w = wrapper::<P>(pl);
+        w.offline
+            .store(mode == CLAP_RENDER_OFFLINE, Ordering::Relaxed);
+        true
+    }
+}
+
+struct GuiExt<P>(PhantomData<P>);
+impl<P: Plugin> GuiExt<P> {
+    const EXT: clap_plugin_gui = clap_plugin_gui {
+        is_api_supported: Some(Self::is_api_supported),
+        get_preferred_api: Some(Self::get_preferred_api),
+        create: Some(Self::create),
+        destroy: Some(Self::destroy),
+        set_scale: Some(Self::set_scale),
+        get_size: Some(Self::get_size),
+        can_resize: Some(Self::can_resize),
+        get_resize_hints: Some(Self::get_resize_hints),
+        adjust_size: Some(Self::adjust_size),
+        set_size: Some(Self::set_size),
+        set_parent: Some(Self::set_parent),
+        set_transient: Some(Self::set_transient),
+        suggest_title: Some(Self::suggest_title),
+        show: Some(Self::show),
+        hide: Some(Self::hide),
+    };
+    unsafe extern "C" fn is_api_supported(
+        _: *const clap_plugin,
+        api: *const c_char,
+        floating: bool,
+    ) -> bool {
+        !floating && !api.is_null() && CStr::from_ptr(api) == CLAP_WINDOW_API_X11
+    }
+    unsafe extern "C" fn get_preferred_api(
+        _: *const clap_plugin,
+        api: *mut *const c_char,
+        floating: *mut bool,
+    ) -> bool {
+        *api = CLAP_WINDOW_API_X11.as_ptr();
+        *floating = false;
+        true
+    }
+    unsafe extern "C" fn create(_: *const clap_plugin, api: *const c_char, floating: bool) -> bool {
+        Self::is_api_supported(std::ptr::null(), api, floating)
+    }
+    unsafe extern "C" fn destroy(pl: *const clap_plugin) {
+        let w = wrapper::<P>(pl);
+        w.editor.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+    unsafe extern "C" fn set_scale(_: *const clap_plugin, _scale: f64) -> bool {
+        false
+    }
+    unsafe extern "C" fn get_size(
+        pl: *const clap_plugin,
+        width: *mut u32,
+        height: *mut u32,
+    ) -> bool {
+        let w = wrapper::<P>(pl);
+        let size = match w.editor.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            Some(e) => e
+                .requests
+                .resize
+                .lock()
+                .ok()
+                .and_then(|r| *r)
+                .unwrap_or(e.size),
+            None => preferred_size(&P::editor()),
+        };
+        *width = size.0;
+        *height = size.1;
+        true
+    }
+    unsafe extern "C" fn can_resize(_: *const clap_plugin) -> bool {
+        false
+    }
+    unsafe extern "C" fn get_resize_hints(
+        _: *const clap_plugin,
+        _h: *mut clap_gui_resize_hints,
+    ) -> bool {
+        false
+    }
+    unsafe extern "C" fn adjust_size(
+        pl: *const clap_plugin,
+        width: *mut u32,
+        height: *mut u32,
+    ) -> bool {
+        Self::get_size(pl, width, height)
+    }
+    unsafe extern "C" fn set_size(pl: *const clap_plugin, width: u32, height: u32) -> bool {
+        let (mut w, mut h) = (0, 0);
+        Self::get_size(pl, &mut w, &mut h);
+        w == width && h == height
+    }
+    unsafe extern "C" fn set_parent(pl: *const clap_plugin, window: *const clap_window) -> bool {
+        let w = wrapper::<P>(pl);
+        if window.is_null() || CStr::from_ptr((*window).api) != CLAP_WINDOW_API_X11 {
+            return false;
+        }
+        let parent = (*window).specific.x11 as u32;
+        let host = HostPtr(w.host);
+        let hg = host_ext::<clap_host_gui>(w.host, CLAP_EXT_GUI) as usize;
+        let on_resize: Option<Box<dyn Fn(u32, u32) + Send>> = if hg != 0 {
+            Some(Box::new(move |width, height| {
+                let hg = hg as *const clap_host_gui;
+                if let Some(f) = (*hg).request_resize {
+                    f(host.get(), width, height);
+                }
+            }))
+        } else {
+            None
+        };
+        match EditorWindow::open(
+            parent,
+            P::editor(),
+            P::info(),
+            P::params(),
+            P::factory_presets(),
+            w.shared.clone(),
+            on_resize,
+        ) {
+            Ok(e) => {
+                *w.editor.lock().unwrap_or_else(|e| e.into_inner()) = Some(e);
+                true
+            }
+            Err(e) => {
+                eprintln!("{}: the editor could not open: {e}", P::info().name);
+                false
+            }
+        }
+    }
+    unsafe extern "C" fn set_transient(_: *const clap_plugin, _w: *const clap_window) -> bool {
+        false
+    }
+    unsafe extern "C" fn suggest_title(_: *const clap_plugin, _t: *const c_char) {}
+    unsafe extern "C" fn show(_: *const clap_plugin) -> bool {
+        true
+    }
+    unsafe extern "C" fn hide(_: *const clap_plugin) -> bool {
+        true
+    }
+}

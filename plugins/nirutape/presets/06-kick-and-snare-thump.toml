@@ -1,0 +1,12 @@
+name = "Kick and Snare Thump"
+category = "Drums"
+# Slow tape for the head bump on the kick and rounded transients on the snare.
+
+[params]
+drive = 55
+bias = 0
+compression = 35
+tape = "Hot"
+speed = "7.5 ips"
+age = 10
+mix = 100

@@ -1,0 +1,13 @@
+name = "Keys Vintage"
+category = "Instruments"
+# Electric piano and organ with a little wow, like a well loved machine.
+
+[params]
+drive = 45
+bias = -10
+compression = 25
+tape = "Warm"
+speed = "7.5 ips"
+age = 25
+wow = 22
+mix = 100

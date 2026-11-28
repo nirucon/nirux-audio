@@ -1,0 +1,12 @@
+name = "Parallel Grit"
+category = "Mix and master"
+# Heavy tape blended under the dry signal: density without losing transients.
+
+[params]
+drive = 90
+bias = -40
+compression = 70
+tape = "Warm"
+speed = "15 ips"
+age = 20
+mix = 30

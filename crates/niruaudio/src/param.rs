@@ -1,0 +1,272 @@
+//! Parameters: one static table per plugin, shared by every format.
+//!
+//! A parameter's position in the table is its id in CLAP, VST3 and the LV2
+//! port list, so the table is append-only: never reorder or remove a row
+//! once a version has shipped, or saved automation would point elsewhere.
+//! Values are stored as plain values (decibels, percent, a choice index);
+//! the normalised 0..1 form is only used where a format asks for it.
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    /// A continuous value. `skew` < 1 gives more travel to the low end
+    /// (1 is linear), `center` mirrors the curve around a middle value.
+    Float { skew: f32 },
+    /// One of several named settings, stored as the index.
+    Choice(&'static [&'static str]),
+    /// Off (0) or on (1).
+    Toggle,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Unit {
+    Db,
+    Percent,
+    /// -100 .. 100 shown with a sign.
+    Signed,
+    Hz,
+    None,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ParamInfo {
+    /// A stable symbol: the key in saved state and presets, and the LV2
+    /// port symbol. Lower case, digits and `_`.
+    pub key: &'static str,
+    pub name: &'static str,
+    /// At most eight characters, for small displays.
+    pub short: &'static str,
+    pub min: f32,
+    pub max: f32,
+    pub default: f32,
+    pub kind: Kind,
+    pub unit: Unit,
+    /// Hidden from the host's automation list (GUI-only settings).
+    pub automatable: bool,
+}
+
+impl ParamInfo {
+    pub const fn float(
+        key: &'static str,
+        name: &'static str,
+        short: &'static str,
+        min: f32,
+        max: f32,
+        default: f32,
+        unit: Unit,
+    ) -> Self {
+        ParamInfo {
+            key,
+            name,
+            short,
+            min,
+            max,
+            default,
+            kind: Kind::Float { skew: 1.0 },
+            unit,
+            automatable: true,
+        }
+    }
+
+    pub const fn skewed(mut self, skew: f32) -> Self {
+        self.kind = Kind::Float { skew };
+        self
+    }
+
+    pub const fn choice(
+        key: &'static str,
+        name: &'static str,
+        short: &'static str,
+        options: &'static [&'static str],
+        default: usize,
+    ) -> Self {
+        ParamInfo {
+            key,
+            name,
+            short,
+            min: 0.0,
+            max: (options.len() - 1) as f32,
+            default: default as f32,
+            kind: Kind::Choice(options),
+            unit: Unit::None,
+            automatable: true,
+        }
+    }
+
+    pub const fn toggle(
+        key: &'static str,
+        name: &'static str,
+        short: &'static str,
+        on: bool,
+    ) -> Self {
+        ParamInfo {
+            key,
+            name,
+            short,
+            min: 0.0,
+            max: 1.0,
+            default: if on { 1.0 } else { 0.0 },
+            kind: Kind::Toggle,
+            unit: Unit::None,
+            automatable: true,
+        }
+    }
+
+    /// Steps between min and max for stepped parameters (VST3 stepCount),
+    /// 0 for continuous ones.
+    pub fn steps(&self) -> u32 {
+        match self.kind {
+            Kind::Float { .. } => 0,
+            Kind::Choice(o) => o.len() as u32 - 1,
+            Kind::Toggle => 1,
+        }
+    }
+
+    pub fn is_stepped(&self) -> bool {
+        self.steps() > 0
+    }
+
+    /// Clamp, and round stepped parameters to a whole step.
+    pub fn sanitize(&self, v: f32) -> f32 {
+        let v = if v.is_finite() { v } else { self.default };
+        let v = v.clamp(self.min, self.max);
+        if self.is_stepped() {
+            v.round()
+        } else {
+            v
+        }
+    }
+
+    pub fn to_normalized(&self, plain: f32) -> f32 {
+        let plain = self.sanitize(plain);
+        if self.max <= self.min {
+            return 0.0;
+        }
+        let t = (plain - self.min) / (self.max - self.min);
+        match self.kind {
+            Kind::Float { skew } if skew != 1.0 => t.max(0.0).powf(skew),
+            _ => t,
+        }
+    }
+
+    pub fn from_normalized(&self, n: f32) -> f32 {
+        let n = if n.is_finite() {
+            n.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let t = match self.kind {
+            Kind::Float { skew } if skew != 1.0 => n.powf(1.0 / skew),
+            _ => n,
+        };
+        self.sanitize(self.min + t * (self.max - self.min))
+    }
+
+    /// The value as a person reads it, with its unit.
+    pub fn format(&self, plain: f32) -> String {
+        let v = self.sanitize(plain);
+        match self.kind {
+            Kind::Choice(o) => o[v as usize].to_string(),
+            Kind::Toggle => if v >= 0.5 { "On" } else { "Off" }.to_string(),
+            Kind::Float { .. } => match self.unit {
+                Unit::Db => {
+                    let v = if v.abs() < 0.05 { 0.0 } else { v };
+                    format!("{v:+.1} dB")
+                }
+                Unit::Percent => format!("{v:.0} %"),
+                Unit::Signed => {
+                    let v = v.round();
+                    if v == 0.0 {
+                        "0".to_string()
+                    } else {
+                        format!("{v:+.0}")
+                    }
+                }
+                Unit::Hz => {
+                    if v >= 1000.0 {
+                        format!("{:.2} kHz", v / 1000.0)
+                    } else {
+                        format!("{v:.0} Hz")
+                    }
+                }
+                Unit::None => format!("{v:.2}"),
+            },
+        }
+    }
+
+    /// Read a typed value back ("3", "-2.5 dB", "40%", "Hot", "on").
+    pub fn parse(&self, text: &str) -> Option<f32> {
+        let t = text.trim();
+        match self.kind {
+            Kind::Choice(o) => {
+                if let Some(i) = o.iter().position(|s| s.eq_ignore_ascii_case(t)) {
+                    return Some(i as f32);
+                }
+                t.parse::<f32>().ok().map(|v| self.sanitize(v))
+            }
+            Kind::Toggle => match t.to_ascii_lowercase().as_str() {
+                "on" | "1" | "true" | "yes" => Some(1.0),
+                "off" | "0" | "false" | "no" => Some(0.0),
+                _ => None,
+            },
+            Kind::Float { .. } => {
+                let lower = t.to_ascii_lowercase();
+                let mut s = lower.as_str();
+                let mut scale = 1.0;
+                for suffix in ["db", "%", "hz"] {
+                    if let Some(r) = s.strip_suffix(suffix) {
+                        s = r.trim_end();
+                    }
+                }
+                if let Some(r) = s.strip_suffix('k') {
+                    s = r.trim_end();
+                    scale = 1000.0;
+                }
+                s.parse::<f32>().ok().map(|v| self.sanitize(v * scale))
+            }
+        }
+    }
+}
+
+/// Index of a parameter by key.
+pub fn find(params: &[ParamInfo], key: &str) -> Option<usize> {
+    params.iter().position(|p| p.key == key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DRIVE: ParamInfo =
+        ParamInfo::float("drive", "Drive", "Drive", 0.0, 100.0, 30.0, Unit::Percent);
+    const GAIN: ParamInfo = ParamInfo::float("gain", "Gain", "Gain", -24.0, 24.0, 0.0, Unit::Db);
+    const SKEW: ParamInfo =
+        ParamInfo::float("f", "Freq", "Freq", 20.0, 20000.0, 1000.0, Unit::Hz).skewed(0.3);
+    const SPEED: ParamInfo = ParamInfo::choice("speed", "Speed", "Speed", &["7.5", "15", "30"], 1);
+
+    #[test]
+    fn normalized_round_trips() {
+        for p in [DRIVE, GAIN, SKEW] {
+            for i in 0..=20 {
+                let n = i as f32 / 20.0;
+                let back = p.to_normalized(p.from_normalized(n));
+                assert!((back - n).abs() < 1e-4, "{} {n} {back}", p.key);
+            }
+        }
+        assert_eq!(SPEED.from_normalized(0.5), 1.0);
+        assert_eq!(SPEED.to_normalized(2.0), 1.0);
+        assert_eq!(SPEED.steps(), 2);
+    }
+
+    #[test]
+    fn format_and_parse() {
+        assert_eq!(GAIN.format(-2.5), "-2.5 dB");
+        assert_eq!(GAIN.format(0.01), "+0.0 dB");
+        assert_eq!(GAIN.parse("-2.5 dB"), Some(-2.5));
+        assert_eq!(GAIN.parse("99"), Some(24.0));
+        assert_eq!(DRIVE.parse("40%"), Some(40.0));
+        assert_eq!(SKEW.parse("2.5k"), Some(2500.0));
+        assert_eq!(SPEED.parse("30"), Some(2.0));
+        assert_eq!(SPEED.format(0.0), "7.5");
+        assert_eq!(GAIN.sanitize(f32::NAN), 0.0);
+    }
+}

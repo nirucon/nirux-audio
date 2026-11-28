@@ -1,0 +1,284 @@
+//! What the audio thread, the editor and the host wrapper share.
+//!
+//! The audio thread never blocks: parameter values and meters are atomics,
+//! and the only lock it touches (`edits`) is taken with `try_lock`.
+use crate::param::ParamInfo;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::Mutex;
+
+#[derive(Default)]
+pub struct AtomicF32(AtomicU32);
+
+impl AtomicF32 {
+    pub fn new(v: f32) -> Self {
+        AtomicF32(AtomicU32::new(v.to_bits()))
+    }
+    #[inline]
+    pub fn get(&self) -> f32 {
+        f32::from_bits(self.0.load(Ordering::Relaxed))
+    }
+    #[inline]
+    pub fn set(&self, v: f32) {
+        self.0.store(v.to_bits(), Ordering::Relaxed)
+    }
+}
+
+/// A change the editor made that the host must hear about, so that it can
+/// record automation and mark the project as changed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Edit {
+    Begin(u32),
+    /// A plain value.
+    Set(u32, f32),
+    End(u32),
+}
+
+/// Levels for the meters, written by the audio thread once per block.
+#[derive(Default)]
+pub struct Meters {
+    /// Peak levels (linear) since the editor last read them.
+    pub in_peak: [AtomicF32; 2],
+    pub out_peak: [AtomicF32; 2],
+    /// Smoothed RMS (linear) for the VU needles.
+    pub in_rms: [AtomicF32; 2],
+    pub out_rms: [AtomicF32; 2],
+    /// Gain reduction of the compressor, in dB (positive).
+    pub reduction: AtomicF32,
+    /// Counts processed blocks with sound; the editor animates while it moves.
+    pub activity: AtomicU32,
+}
+
+impl Meters {
+    /// Take the peak (and reset it) so short peaks between frames are seen.
+    pub fn take_peak(slot: &AtomicF32) -> f32 {
+        f32::from_bits(slot.0.swap(0, Ordering::Relaxed))
+    }
+
+    /// Raise a peak slot (audio thread).
+    pub fn raise_peak(slot: &AtomicF32, v: f32) {
+        let mut cur = slot.0.load(Ordering::Relaxed);
+        while v > f32::from_bits(cur) {
+            match slot.0.compare_exchange_weak(
+                cur,
+                v.to_bits(),
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(c) => cur = c,
+            }
+        }
+    }
+}
+
+pub struct Shared {
+    pub params: &'static [ParamInfo],
+    values: Box<[AtomicF32]>,
+    /// Bumped on every value change from any side; the editor redraws and
+    /// the host side resyncs when it moves.
+    generation: AtomicU64,
+    pub meters: Meters,
+    /// Editor changes waiting for the host (drained on the host's thread).
+    pub edits: Mutex<Vec<Edit>>,
+    /// Set when `edits` has something, so the audio thread can skip the lock.
+    pub edits_pending: AtomicBool,
+    /// The loaded preset and whether it was changed since.
+    pub preset: Mutex<PresetMark>,
+    /// The host is rendering offline (CLAP render, VST3 kOffline).
+    pub offline: AtomicBool,
+    pub sample_rate: AtomicF32,
+    /// Called after the editor queued an edit (CLAP asks the host to flush).
+    pub on_edit: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PresetMark {
+    pub name: String,
+    /// The values the preset set, to show "modified".
+    pub values: Vec<f32>,
+}
+
+impl Shared {
+    pub fn new(params: &'static [ParamInfo]) -> Self {
+        Shared {
+            params,
+            values: params.iter().map(|p| AtomicF32::new(p.default)).collect(),
+            generation: AtomicU64::new(1),
+            meters: Meters::default(),
+            edits: Mutex::new(Vec::new()),
+            edits_pending: AtomicBool::new(false),
+            preset: Mutex::new(PresetMark {
+                name: "Init".into(),
+                values: params.iter().map(|p| p.default).collect(),
+            }),
+            offline: AtomicBool::new(false),
+            sample_rate: AtomicF32::new(48000.0),
+            on_edit: Mutex::new(None),
+        }
+    }
+
+    #[inline]
+    pub fn get(&self, i: usize) -> f32 {
+        self.values[i].get()
+    }
+
+    /// Set a plain value (sanitised). Returns whether it changed.
+    pub fn set(&self, i: usize, v: f32) -> bool {
+        let Some(p) = self.params.get(i) else {
+            return false;
+        };
+        let v = p.sanitize(v);
+        if self.values[i].get() == v {
+            return false;
+        }
+        self.values[i].set(v);
+        self.generation.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+
+    pub fn set_normalized(&self, i: usize, n: f32) -> bool {
+        match self.params.get(i) {
+            Some(p) => self.set(i, p.from_normalized(n)),
+            None => false,
+        }
+    }
+
+    pub fn normalized(&self, i: usize) -> f32 {
+        self.params[i].to_normalized(self.get(i))
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Relaxed)
+    }
+
+    pub fn snapshot(&self) -> Vec<f32> {
+        self.values.iter().map(AtomicF32::get).collect()
+    }
+
+    /// The editor changes a value: store it and queue the host notification.
+    pub fn edit(&self, i: usize, v: f32, gesture: Gesture) {
+        let changed = self.set(i, v);
+        let id = i as u32;
+        let mut q = self.edits.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(gesture, Gesture::Begin | Gesture::Single) {
+            q.push(Edit::Begin(id));
+        }
+        if changed || matches!(gesture, Gesture::Begin | Gesture::Single) {
+            // Coalesce a drag: replace the last Set of the same parameter.
+            if let Some(Edit::Set(last, val)) = q.last_mut() {
+                if *last == id {
+                    *val = self.get(i);
+                } else {
+                    q.push(Edit::Set(id, self.get(i)));
+                }
+            } else {
+                q.push(Edit::Set(id, self.get(i)));
+            }
+        }
+        if matches!(gesture, Gesture::End | Gesture::Single) {
+            q.push(Edit::End(id));
+        }
+        self.edits_pending.store(true, Ordering::Release);
+        drop(q);
+        if let Ok(f) = self.on_edit.lock() {
+            if let Some(f) = f.as_ref() {
+                f();
+            }
+        }
+    }
+
+    /// Take the queued editor changes (host thread or audio thread).
+    pub fn take_edits(&self, out: &mut Vec<Edit>, blocking: bool) {
+        if !self.edits_pending.load(Ordering::Acquire) {
+            return;
+        }
+        let guard = if blocking {
+            Some(self.edits.lock().unwrap_or_else(|e| e.into_inner()))
+        } else {
+            self.edits.try_lock().ok()
+        };
+        if let Some(mut q) = guard {
+            out.append(&mut q);
+            self.edits_pending.store(false, Ordering::Release);
+        }
+    }
+
+    /// Load a preset or saved state: values by key, missing keys get their
+    /// default. Every change is queued for the host as a single edit.
+    pub fn apply(&self, values: &[f32], name: &str, notify_host: bool) {
+        for (i, v) in values.iter().enumerate().take(self.params.len()) {
+            if notify_host {
+                if self.get(i) != self.params[i].sanitize(*v) {
+                    self.edit(i, *v, Gesture::Single);
+                }
+            } else {
+                self.set(i, *v);
+            }
+        }
+        let mut p = self.preset.lock().unwrap_or_else(|e| e.into_inner());
+        p.name = name.to_string();
+        p.values = self.snapshot();
+        self.generation.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Whether the values differ from the loaded preset.
+    pub fn modified(&self) -> bool {
+        let p = self.preset.lock().unwrap_or_else(|e| e.into_inner());
+        p.values
+            .iter()
+            .zip(self.values.iter())
+            .any(|(a, b)| (a - b.get()).abs() > 1e-4)
+    }
+
+    pub fn preset_name(&self) -> String {
+        self.preset
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .name
+            .clone()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gesture {
+    Begin,
+    Drag,
+    End,
+    /// A click or a typed value: begin, set and end at once.
+    Single,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::param::{ParamInfo, Unit};
+    static P: [ParamInfo; 2] = [
+        ParamInfo::float("a", "A", "A", 0.0, 10.0, 1.0, Unit::None),
+        ParamInfo::float("b", "B", "B", 0.0, 10.0, 2.0, Unit::None),
+    ];
+
+    #[test]
+    fn edits_coalesce_a_drag() {
+        let s = Shared::new(&P);
+        s.edit(0, 2.0, Gesture::Begin);
+        s.edit(0, 3.0, Gesture::Drag);
+        s.edit(0, 4.0, Gesture::Drag);
+        s.edit(0, 4.0, Gesture::End);
+        let mut out = Vec::new();
+        s.take_edits(&mut out, false);
+        assert_eq!(out, vec![Edit::Begin(0), Edit::Set(0, 4.0), Edit::End(0)]);
+        assert!(s.modified());
+        s.apply(&[1.0, 2.0], "Init", false);
+        assert!(!s.modified());
+        assert_eq!(s.preset_name(), "Init");
+    }
+
+    #[test]
+    fn peaks_are_taken_once() {
+        let m = Meters::default();
+        Meters::raise_peak(&m.in_peak[0], 0.5);
+        Meters::raise_peak(&m.in_peak[0], 0.25);
+        assert_eq!(Meters::take_peak(&m.in_peak[0]), 0.5);
+        assert_eq!(Meters::take_peak(&m.in_peak[0]), 0.0);
+    }
+}

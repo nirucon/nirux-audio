@@ -1,0 +1,16 @@
+[package]
+name = "niruaudio"
+version = "0.1.0"
+description = "The shared kit of the NIRUX audio plugins: parameters, DSP helpers, presets, the NIRUX themed editor and the CLAP, VST3 and LV2 wrappers"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+clap-sys = "0.6"
+vst3 = "0.3"
+x11rb = { version = "0.13", features = ["shm"] }
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+ab_glyph = "0.2"
+libc = "0.2"

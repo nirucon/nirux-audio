@@ -1,0 +1,844 @@
+//! VST3: one class that is both the processor and the edit controller (a
+//! "single component" effect, which REAPER and other hosts support), an
+//! X11 view, and a host run-loop timer that hands editor changes to the
+//! host on its UI thread.
+use crate::gui::window::{preferred_size, EditorWindow};
+use crate::param::Kind;
+use crate::plugin::{load_state, save_state, Instance, Plugin, Status, Transport};
+use crate::shared::{Edit, Shared};
+use std::cell::{Cell, UnsafeCell};
+use std::ffi::{c_char, c_void, CStr};
+use std::marker::PhantomData;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use vst3::Steinberg::Linux::*;
+use vst3::Steinberg::Vst::*;
+use vst3::Steinberg::*;
+use vst3::{Class, ComPtr, ComRef, ComWrapper};
+
+fn copy_cstring(src: &str, dst: &mut [c_char]) {
+    let n = src.len().min(dst.len().saturating_sub(1));
+    for (d, b) in dst.iter_mut().zip(&src.as_bytes()[..n]) {
+        *d = *b as c_char;
+    }
+    if !dst.is_empty() {
+        dst[n] = 0;
+    }
+}
+
+fn copy_wstring(src: &str, dst: &mut [TChar]) {
+    let mut n = 0;
+    for (d, u) in dst.iter_mut().zip(src.encode_utf16()) {
+        *d = u as TChar;
+        n += 1;
+    }
+    let n = n.min(dst.len().saturating_sub(1));
+    if !dst.is_empty() {
+        dst[n] = 0;
+    }
+}
+
+unsafe fn read_wstring(p: *const TChar) -> String {
+    if p.is_null() {
+        return String::new();
+    }
+    let mut len = 0;
+    while *p.add(len) != 0 && len < 1024 {
+        len += 1;
+    }
+    String::from_utf16_lossy(std::slice::from_raw_parts(p, len))
+}
+
+fn cid<P: Plugin>() -> TUID {
+    P::info().vst3_cid.map(|b| b as c_char)
+}
+
+/// A COM pointer kept across threads (the host owns its threading rules).
+struct Shareable<T>(T);
+unsafe impl<T> Send for Shareable<T> {}
+unsafe impl<T> Sync for Shareable<T> {}
+
+// ------------------------------------------------------------------ factory
+
+struct Factory<P: Plugin>(PhantomData<P>);
+
+impl<P: Plugin> Class for Factory<P> {
+    type Interfaces = (IPluginFactory2,);
+}
+
+impl<P: Plugin> IPluginFactoryTrait for Factory<P> {
+    unsafe fn getFactoryInfo(&self, info: *mut PFactoryInfo) -> tresult {
+        let i = &mut *info;
+        copy_cstring(P::info().vendor, &mut i.vendor);
+        copy_cstring(P::info().url, &mut i.url);
+        copy_cstring("", &mut i.email);
+        i.flags = PFactoryInfo_::FactoryFlags_::kUnicode as int32;
+        kResultOk
+    }
+
+    unsafe fn countClasses(&self) -> int32 {
+        1
+    }
+
+    unsafe fn getClassInfo(&self, index: int32, info: *mut PClassInfo) -> tresult {
+        if index != 0 {
+            return kInvalidArgument;
+        }
+        let i = &mut *info;
+        i.cid = cid::<P>();
+        i.cardinality = PClassInfo_::ClassCardinality_::kManyInstances as int32;
+        copy_cstring("Audio Module Class", &mut i.category);
+        copy_cstring(P::info().name, &mut i.name);
+        kResultOk
+    }
+
+    unsafe fn createInstance(
+        &self,
+        cid_: FIDString,
+        iid: FIDString,
+        obj: *mut *mut c_void,
+    ) -> tresult {
+        *obj = std::ptr::null_mut();
+        if *(cid_ as *const TUID) != cid::<P>() {
+            return kInvalidArgument;
+        }
+        let plugin = ComWrapper::new(Vst3Plugin::<P>::new());
+        let Some(unknown) = plugin.to_com_ptr::<FUnknown>() else {
+            return kNoInterface;
+        };
+        let ptr = unknown.as_ptr();
+        ((*(*ptr).vtbl).queryInterface)(ptr, iid as *mut TUID, obj)
+    }
+}
+
+impl<P: Plugin> IPluginFactory2Trait for Factory<P> {
+    unsafe fn getClassInfo2(&self, index: int32, info: *mut PClassInfo2) -> tresult {
+        if index != 0 {
+            return kInvalidArgument;
+        }
+        let i = &mut *info;
+        i.cid = cid::<P>();
+        i.cardinality = PClassInfo_::ClassCardinality_::kManyInstances as int32;
+        copy_cstring("Audio Module Class", &mut i.category);
+        copy_cstring(P::info().name, &mut i.name);
+        i.classFlags = 0;
+        copy_cstring(P::info().vst3_category, &mut i.subCategories);
+        copy_cstring(P::info().vendor, &mut i.vendor);
+        copy_cstring(P::info().version, &mut i.version);
+        copy_cstring("VST 3.7.9", &mut i.sdkVersion);
+        kResultOk
+    }
+}
+
+pub fn factory<P: Plugin>() -> *mut c_void {
+    ComWrapper::new(Factory::<P>(PhantomData))
+        .to_com_ptr::<IPluginFactory>()
+        .map(|p| p.into_raw() as *mut c_void)
+        .unwrap_or(std::ptr::null_mut())
+}
+
+// ------------------------------------------------------------------- plugin
+
+struct Audio<P: Plugin> {
+    instance: Instance<P>,
+    events: Vec<(usize, usize, f32)>,
+}
+
+pub struct Vst3Plugin<P: Plugin> {
+    shared: Arc<Shared>,
+    audio: UnsafeCell<Audio<P>>,
+    offline: AtomicBool,
+    sample_rate: Cell<f32>,
+    max_block: Cell<usize>,
+    handler: Mutex<Option<Shareable<ComPtr<IComponentHandler>>>>,
+}
+
+unsafe impl<P: Plugin> Send for Vst3Plugin<P> {}
+unsafe impl<P: Plugin> Sync for Vst3Plugin<P> {}
+
+impl<P: Plugin> Class for Vst3Plugin<P> {
+    type Interfaces = (
+        IComponent,
+        IAudioProcessor,
+        IEditController,
+        IProcessContextRequirements,
+    );
+}
+
+impl<P: Plugin> Vst3Plugin<P> {
+    fn new() -> Self {
+        let shared = Arc::new(Shared::new(P::params()));
+        Vst3Plugin {
+            audio: UnsafeCell::new(Audio {
+                instance: Instance::new(shared.clone()),
+                events: Vec::with_capacity(1024),
+            }),
+            shared,
+            offline: AtomicBool::new(false),
+            sample_rate: Cell::new(48000.0),
+            max_block: Cell::new(1024),
+            handler: Mutex::new(None),
+        }
+    }
+
+    /// Give the host the editor's changes (UI thread).
+    unsafe fn flush_edits(
+        shared: &Shared,
+        handler: &Mutex<Option<Shareable<ComPtr<IComponentHandler>>>>,
+    ) {
+        let mut edits = Vec::new();
+        shared.take_edits(&mut edits, true);
+        if edits.is_empty() {
+            return;
+        }
+        let h = handler.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(h) = h.as_ref() else {
+            return;
+        };
+        for e in edits {
+            match e {
+                Edit::Begin(id) => {
+                    h.0.beginEdit(id);
+                }
+                Edit::Set(id, v) => {
+                    let n = P::params()[id as usize].to_normalized(v) as f64;
+                    h.0.performEdit(id, n);
+                }
+                Edit::End(id) => {
+                    h.0.endEdit(id);
+                }
+            }
+        }
+    }
+}
+
+impl<P: Plugin> IPluginBaseTrait for Vst3Plugin<P> {
+    unsafe fn initialize(&self, _context: *mut FUnknown) -> tresult {
+        kResultOk
+    }
+    unsafe fn terminate(&self) -> tresult {
+        self.handler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        kResultOk
+    }
+}
+
+unsafe fn read_stream(stream: *mut IBStream) -> Option<String> {
+    let s = ComRef::from_raw(stream)?;
+    let mut data = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        let mut n: int32 = 0;
+        let r = s.read(buf.as_mut_ptr() as *mut c_void, buf.len() as int32, &mut n);
+        if r != kResultOk || n <= 0 {
+            break;
+        }
+        data.extend_from_slice(&buf[..n as usize]);
+        if data.len() > 1 << 20 {
+            return None;
+        }
+    }
+    Some(String::from_utf8_lossy(&data).into_owned())
+}
+
+impl<P: Plugin> IComponentTrait for Vst3Plugin<P> {
+    unsafe fn getControllerClassId(&self, _class_id: *mut TUID) -> tresult {
+        // A single component: the host uses this object as the controller.
+        kNotImplemented
+    }
+
+    unsafe fn setIoMode(&self, _mode: IoMode) -> tresult {
+        kResultOk
+    }
+
+    unsafe fn getBusCount(&self, media_type: MediaType, _dir: BusDirection) -> int32 {
+        if media_type == MediaTypes_::kAudio as MediaType {
+            1
+        } else {
+            0
+        }
+    }
+
+    unsafe fn getBusInfo(
+        &self,
+        media_type: MediaType,
+        dir: BusDirection,
+        index: int32,
+        bus: *mut BusInfo,
+    ) -> tresult {
+        if media_type != MediaTypes_::kAudio as MediaType || index != 0 {
+            return kInvalidArgument;
+        }
+        let b = &mut *bus;
+        b.mediaType = MediaTypes_::kAudio as MediaType;
+        b.direction = dir;
+        b.channelCount = 2;
+        copy_wstring(
+            if dir == BusDirections_::kInput as BusDirection {
+                "Input"
+            } else {
+                "Output"
+            },
+            &mut b.name,
+        );
+        b.busType = BusTypes_::kMain as BusType;
+        b.flags = BusInfo_::BusFlags_::kDefaultActive as uint32;
+        kResultOk
+    }
+
+    unsafe fn getRoutingInfo(&self, _i: *mut RoutingInfo, _o: *mut RoutingInfo) -> tresult {
+        kNotImplemented
+    }
+
+    unsafe fn activateBus(&self, _t: MediaType, _d: BusDirection, _i: int32, _s: TBool) -> tresult {
+        kResultOk
+    }
+
+    unsafe fn setActive(&self, state: TBool) -> tresult {
+        let audio = &mut *self.audio.get();
+        if state != 0 {
+            audio
+                .instance
+                .activate(self.sample_rate.get(), self.max_block.get());
+        } else {
+            audio.instance.deactivate();
+        }
+        kResultOk
+    }
+
+    unsafe fn setState(&self, state: *mut IBStream) -> tresult {
+        match read_stream(state) {
+            Some(text) if load_state::<P>(&self.shared, &text) => kResultOk,
+            _ => kResultFalse,
+        }
+    }
+
+    unsafe fn getState(&self, state: *mut IBStream) -> tresult {
+        let Some(s) = ComRef::from_raw(state) else {
+            return kInvalidArgument;
+        };
+        let text = save_state::<P>(&self.shared);
+        let mut buf = text.as_bytes();
+        while !buf.is_empty() {
+            let mut n: int32 = 0;
+            if s.write(buf.as_ptr() as *mut c_void, buf.len() as int32, &mut n) != kResultOk
+                || n <= 0
+            {
+                return kResultFalse;
+            }
+            buf = &buf[n as usize..];
+        }
+        kResultOk
+    }
+}
+
+impl<P: Plugin> IAudioProcessorTrait for Vst3Plugin<P> {
+    unsafe fn setBusArrangements(
+        &self,
+        inputs: *mut SpeakerArrangement,
+        num_ins: int32,
+        outputs: *mut SpeakerArrangement,
+        num_outs: int32,
+    ) -> tresult {
+        if num_ins != 1 || num_outs != 1 {
+            return kResultFalse;
+        }
+        let ok = |a: SpeakerArrangement| a == SpeakerArr::kStereo || a == SpeakerArr::kMono;
+        if ok(*inputs) && ok(*outputs) {
+            kResultTrue
+        } else {
+            kResultFalse
+        }
+    }
+
+    unsafe fn getBusArrangement(
+        &self,
+        _dir: BusDirection,
+        index: int32,
+        arr: *mut SpeakerArrangement,
+    ) -> tresult {
+        if index != 0 {
+            return kInvalidArgument;
+        }
+        *arr = SpeakerArr::kStereo;
+        kResultOk
+    }
+
+    unsafe fn canProcessSampleSize(&self, size: int32) -> tresult {
+        if size == SymbolicSampleSizes_::kSample32 as int32 {
+            kResultOk
+        } else {
+            kResultFalse
+        }
+    }
+
+    unsafe fn getLatencySamples(&self) -> uint32 {
+        (*self.audio.get())
+            .instance
+            .plugin
+            .as_ref()
+            .map(|p| p.latency())
+            .unwrap_or(0)
+    }
+
+    unsafe fn setupProcessing(&self, setup: *mut ProcessSetup) -> tresult {
+        let s = &*setup;
+        self.sample_rate.set(s.sampleRate as f32);
+        self.max_block.set(s.maxSamplesPerBlock.max(1) as usize);
+        self.offline.store(
+            s.processMode == ProcessModes_::kOffline as int32,
+            Ordering::Relaxed,
+        );
+        kResultOk
+    }
+
+    unsafe fn setProcessing(&self, _state: TBool) -> tresult {
+        kResultOk
+    }
+
+    unsafe fn process(&self, data: *mut ProcessData) -> tresult {
+        let d = &*data;
+        let audio = &mut *self.audio.get();
+        audio.events.clear();
+        if let Some(changes) = ComRef::from_raw(d.inputParameterChanges) {
+            for qi in 0..changes.getParameterCount() {
+                let Some(q) = ComRef::from_raw(changes.getParameterData(qi)) else {
+                    continue;
+                };
+                let id = q.getParameterId() as usize;
+                let Some(p) = P::params().get(id) else {
+                    continue;
+                };
+                for pi in 0..q.getPointCount() {
+                    let mut offset = 0;
+                    let mut value = 0.0;
+                    if q.getPoint(pi, &mut offset, &mut value) == kResultOk
+                        && audio.events.len() < audio.events.capacity()
+                    {
+                        audio.events.push((
+                            offset.max(0) as usize,
+                            id,
+                            p.from_normalized(value as f32),
+                        ));
+                    }
+                }
+            }
+            audio.events.sort_by_key(|e| e.0);
+        }
+        let n = d.numSamples.max(0) as usize;
+        let mut inputs: [*const f32; 2] = [std::ptr::null(); 2];
+        let mut outputs: [*mut f32; 2] = [std::ptr::null_mut(); 2];
+        let (mut n_in, mut n_out) = (0, 0);
+        if d.numInputs > 0 && !d.inputs.is_null() {
+            let b = &*d.inputs;
+            let ch = b.__field0.channelBuffers32;
+            if !ch.is_null() {
+                n_in = (b.numChannels.max(0) as usize).min(2);
+                for (c, slot) in inputs.iter_mut().enumerate().take(n_in) {
+                    *slot = *ch.add(c);
+                }
+            }
+        }
+        if d.numOutputs > 0 && !d.outputs.is_null() {
+            let b = &mut *d.outputs;
+            let ch = b.__field0.channelBuffers32;
+            if !ch.is_null() {
+                n_out = (b.numChannels.max(0) as usize).min(2);
+                for (c, slot) in outputs.iter_mut().enumerate().take(n_out) {
+                    *slot = *ch.add(c);
+                }
+            }
+        }
+        if n == 0 || n_out == 0 {
+            // A parameter flush without audio.
+            for (_, idx, v) in audio.events.drain(..) {
+                self.shared.set(idx, v);
+            }
+            return kResultOk;
+        }
+        let playing = d.processContext.is_null()
+            || (*d.processContext).state & ProcessContext_::StatesAndFlags_::kPlaying as uint32
+                != 0;
+        let transport = Transport {
+            offline: self.offline.load(Ordering::Relaxed)
+                || d.processMode == ProcessModes_::kOffline as int32,
+            playing,
+        };
+        let mut evs = audio.events.iter().copied();
+        let status =
+            audio
+                .instance
+                .process(&inputs[..n_in], &outputs[..n_out], n, transport, &mut evs);
+        if !d.outputs.is_null() {
+            (*d.outputs).silenceFlags = if status == Status::Silent {
+                (1 << n_out) - 1
+            } else {
+                0
+            };
+        }
+        kResultOk
+    }
+
+    unsafe fn getTailSamples(&self) -> uint32 {
+        0
+    }
+}
+
+impl<P: Plugin> IProcessContextRequirementsTrait for Vst3Plugin<P> {
+    unsafe fn getProcessContextRequirements(&self) -> uint32 {
+        IProcessContextRequirements_::Flags_::kNeedTransportState as uint32
+    }
+}
+
+impl<P: Plugin> IEditControllerTrait for Vst3Plugin<P> {
+    unsafe fn setComponentState(&self, state: *mut IBStream) -> tresult {
+        if let Some(text) = read_stream(state) {
+            load_state::<P>(&self.shared, &text);
+        }
+        kResultOk
+    }
+
+    unsafe fn setState(&self, _state: *mut IBStream) -> tresult {
+        kResultOk
+    }
+
+    unsafe fn getState(&self, _state: *mut IBStream) -> tresult {
+        kResultOk
+    }
+
+    unsafe fn getParameterCount(&self) -> int32 {
+        P::params().len() as int32
+    }
+
+    unsafe fn getParameterInfo(&self, index: int32, info: *mut ParameterInfo) -> tresult {
+        let Some(p) = P::params().get(index.max(0) as usize) else {
+            return kInvalidArgument;
+        };
+        let i = &mut *info;
+        i.id = index as ParamID;
+        copy_wstring(p.name, &mut i.title);
+        copy_wstring(p.short, &mut i.shortTitle);
+        let unit = match p.unit {
+            crate::param::Unit::Db => "dB",
+            crate::param::Unit::Percent => "%",
+            crate::param::Unit::Hz => "Hz",
+            _ => "",
+        };
+        copy_wstring(unit, &mut i.units);
+        i.stepCount = p.steps() as int32;
+        i.defaultNormalizedValue = p.to_normalized(p.default) as f64;
+        i.unitId = 0;
+        let mut flags = 0;
+        if p.automatable {
+            flags |= ParameterInfo_::ParameterFlags_::kCanAutomate;
+        }
+        if matches!(p.kind, Kind::Choice(_)) {
+            flags |= ParameterInfo_::ParameterFlags_::kIsList;
+        }
+        i.flags = flags;
+        kResultOk
+    }
+
+    unsafe fn getParamStringByValue(
+        &self,
+        id: ParamID,
+        value: ParamValue,
+        string: *mut String128,
+    ) -> tresult {
+        let Some(p) = P::params().get(id as usize) else {
+            return kInvalidArgument;
+        };
+        copy_wstring(&p.format(p.from_normalized(value as f32)), &mut *string);
+        kResultOk
+    }
+
+    unsafe fn getParamValueByString(
+        &self,
+        id: ParamID,
+        string: *mut TChar,
+        value: *mut ParamValue,
+    ) -> tresult {
+        let Some(p) = P::params().get(id as usize) else {
+            return kInvalidArgument;
+        };
+        match p.parse(&read_wstring(string)) {
+            Some(v) => {
+                *value = p.to_normalized(v) as f64;
+                kResultOk
+            }
+            None => kResultFalse,
+        }
+    }
+
+    unsafe fn normalizedParamToPlain(&self, id: ParamID, value: ParamValue) -> ParamValue {
+        P::params()
+            .get(id as usize)
+            .map(|p| p.from_normalized(value as f32) as f64)
+            .unwrap_or(0.0)
+    }
+
+    unsafe fn plainParamToNormalized(&self, id: ParamID, value: ParamValue) -> ParamValue {
+        P::params()
+            .get(id as usize)
+            .map(|p| p.to_normalized(value as f32) as f64)
+            .unwrap_or(0.0)
+    }
+
+    unsafe fn getParamNormalized(&self, id: ParamID) -> ParamValue {
+        if (id as usize) < P::params().len() {
+            self.shared.normalized(id as usize) as f64
+        } else {
+            0.0
+        }
+    }
+
+    unsafe fn setParamNormalized(&self, id: ParamID, value: ParamValue) -> tresult {
+        if (id as usize) < P::params().len() {
+            self.shared.set_normalized(id as usize, value as f32);
+            kResultOk
+        } else {
+            kInvalidArgument
+        }
+    }
+
+    unsafe fn setComponentHandler(&self, handler: *mut IComponentHandler) -> tresult {
+        let h = ComRef::from_raw(handler).map(|r| Shareable(r.to_com_ptr()));
+        *self.handler.lock().unwrap_or_else(|e| e.into_inner()) = h;
+        kResultOk
+    }
+
+    unsafe fn createView(&self, name: FIDString) -> *mut IPlugView {
+        if name.is_null() || CStr::from_ptr(name) != CStr::from_ptr(ViewType::kEditor) {
+            return std::ptr::null_mut();
+        }
+        // The view shares the parameters and the host's component handler.
+        let handler = self
+            .handler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|h| Shareable(h.0.clone()));
+        let view = ComWrapper::new(View::<P> {
+            shared: self.shared.clone(),
+            handler: Arc::new(Mutex::new(handler)),
+            editor: Mutex::new(None),
+            frame: Mutex::new(None),
+            timer: Mutex::new(None),
+            this: Cell::new(std::ptr::null_mut()),
+            _p: PhantomData,
+        });
+        match view.to_com_ptr::<IPlugView>() {
+            Some(p) => {
+                view.this.set(p.as_ptr());
+                p.into_raw()
+            }
+            None => std::ptr::null_mut(),
+        }
+    }
+}
+
+// --------------------------------------------------------------------- view
+
+struct View<P: Plugin> {
+    shared: Arc<Shared>,
+    handler: Arc<Mutex<Option<Shareable<ComPtr<IComponentHandler>>>>>,
+    editor: Mutex<Option<EditorWindow>>,
+    frame: Mutex<Option<Shareable<ComPtr<IPlugFrame>>>>,
+    timer: Mutex<Option<Shareable<ComPtr<ITimerHandler>>>>,
+    /// This view as an IPlugView (not ref-counted), for resizeView.
+    this: Cell<*mut IPlugView>,
+    _p: PhantomData<P>,
+}
+
+unsafe impl<P: Plugin> Send for View<P> {}
+unsafe impl<P: Plugin> Sync for View<P> {}
+
+impl<P: Plugin> Class for View<P> {
+    type Interfaces = (IPlugView,);
+}
+
+/// Runs on the host's UI thread from its run loop.
+struct Timer<P: Plugin> {
+    shared: Arc<Shared>,
+    handler: Arc<Mutex<Option<Shareable<ComPtr<IComponentHandler>>>>>,
+    resize: Arc<Mutex<Option<(u32, u32)>>>,
+    frame: Shareable<ComPtr<IPlugFrame>>,
+    view: Shareable<*mut IPlugView>,
+    _p: PhantomData<P>,
+}
+
+impl<P: Plugin> Class for Timer<P> {
+    type Interfaces = (ITimerHandler,);
+}
+
+impl<P: Plugin> ITimerHandlerTrait for Timer<P> {
+    unsafe fn onTimer(&self) {
+        Vst3Plugin::<P>::flush_edits(&self.shared, &self.handler);
+        let size = self.resize.lock().ok().and_then(|mut r| r.take());
+        if let Some((w, h)) = size {
+            let mut rect = ViewRect {
+                left: 0,
+                top: 0,
+                right: w as int32,
+                bottom: h as int32,
+            };
+            self.frame.0.resizeView(self.view.0, &mut rect);
+        }
+    }
+}
+
+impl<P: Plugin> View<P> {
+    fn size(&self) -> (u32, u32) {
+        match self
+            .editor
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            Some(e) => e
+                .requests
+                .resize
+                .lock()
+                .ok()
+                .and_then(|r| *r)
+                .unwrap_or(e.size),
+            None => preferred_size(&P::editor()),
+        }
+    }
+
+    unsafe fn run_loop(&self) -> Option<ComPtr<IRunLoop>> {
+        let f = self.frame.lock().unwrap_or_else(|e| e.into_inner());
+        f.as_ref()?.0.cast::<IRunLoop>()
+    }
+}
+
+impl<P: Plugin> IPlugViewTrait for View<P> {
+    unsafe fn isPlatformTypeSupported(&self, t: FIDString) -> tresult {
+        if !t.is_null() && CStr::from_ptr(t) == CStr::from_ptr(kPlatformTypeX11EmbedWindowID) {
+            kResultTrue
+        } else {
+            kResultFalse
+        }
+    }
+
+    unsafe fn attached(&self, parent: *mut c_void, t: FIDString) -> tresult {
+        if self.isPlatformTypeSupported(t) != kResultTrue {
+            return kResultFalse;
+        }
+        // The timer's resize slot is filled from the editor thread.
+        let resize = Arc::new(Mutex::new(None::<(u32, u32)>));
+        let r2 = resize.clone();
+        let on_resize: Box<dyn Fn(u32, u32) + Send> = Box::new(move |w, h| {
+            if let Ok(mut r) = r2.lock() {
+                *r = Some((w, h));
+            }
+        });
+        let editor = match EditorWindow::open(
+            parent as usize as u32,
+            P::editor(),
+            P::info(),
+            P::params(),
+            P::factory_presets(),
+            self.shared.clone(),
+            Some(on_resize),
+        ) {
+            Ok(e) => e,
+            Err(e) => {
+                eprintln!("{}: the editor could not open: {e}", P::info().name);
+                return kResultFalse;
+            }
+        };
+        *self.editor.lock().unwrap_or_else(|e| e.into_inner()) = Some(editor);
+        // Hand editor changes to the host 30 times a second on its UI thread.
+        let frame = self
+            .frame
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|f| f.0.clone());
+        if let (Some(rl), Some(frame)) = (self.run_loop(), frame) {
+            let timer = ComWrapper::new(Timer::<P> {
+                shared: self.shared.clone(),
+                handler: self.handler.clone(),
+                resize,
+                frame: Shareable(frame),
+                view: Shareable(self.this.get()),
+                _p: PhantomData,
+            });
+            if let Some(t) = timer.to_com_ptr::<ITimerHandler>() {
+                if rl.registerTimer(t.as_ptr(), 33) == kResultOk {
+                    *self.timer.lock().unwrap_or_else(|e| e.into_inner()) = Some(Shareable(t));
+                }
+            }
+        }
+        kResultOk
+    }
+
+    unsafe fn removed(&self) -> tresult {
+        if let Some(t) = self.timer.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            if let Some(rl) = self.run_loop() {
+                rl.unregisterTimer(t.0.as_ptr());
+            }
+        }
+        self.editor.lock().unwrap_or_else(|e| e.into_inner()).take();
+        // Last changes from the editor.
+        Vst3Plugin::<P>::flush_edits(&self.shared, &self.handler);
+        kResultOk
+    }
+
+    unsafe fn onWheel(&self, _d: f32) -> tresult {
+        kResultFalse
+    }
+
+    unsafe fn onKeyDown(&self, _k: char16, _c: int16, _m: int16) -> tresult {
+        kResultFalse
+    }
+
+    unsafe fn onKeyUp(&self, _k: char16, _c: int16, _m: int16) -> tresult {
+        kResultFalse
+    }
+
+    unsafe fn getSize(&self, size: *mut ViewRect) -> tresult {
+        if size.is_null() {
+            return kInvalidArgument;
+        }
+        let (w, h) = self.size();
+        *size = ViewRect {
+            left: 0,
+            top: 0,
+            right: w as int32,
+            bottom: h as int32,
+        };
+        kResultOk
+    }
+
+    unsafe fn onSize(&self, _new: *mut ViewRect) -> tresult {
+        kResultOk
+    }
+
+    unsafe fn onFocus(&self, _s: TBool) -> tresult {
+        kResultOk
+    }
+
+    unsafe fn setFrame(&self, frame: *mut IPlugFrame) -> tresult {
+        *self.frame.lock().unwrap_or_else(|e| e.into_inner()) =
+            ComRef::from_raw(frame).map(|f| Shareable(f.to_com_ptr()));
+        kResultOk
+    }
+
+    unsafe fn canResize(&self) -> tresult {
+        kResultFalse
+    }
+
+    unsafe fn checkSizeConstraint(&self, rect: *mut ViewRect) -> tresult {
+        if rect.is_null() {
+            return kInvalidArgument;
+        }
+        let (w, h) = self.size();
+        (*rect).right = (*rect).left + w as int32;
+        (*rect).bottom = (*rect).top + h as int32;
+        kResultTrue
+    }
+}

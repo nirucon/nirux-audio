@@ -1,0 +1,15 @@
+//! niruaudio: the shared kit of the NIRUX audio plugins.
+//!
+//! A plugin implements [`plugin::Plugin`] once (parameters, DSP, presets
+//! and an [`gui::EditorSpec`]); `export_plugin!` turns it into CLAP, VST3
+//! and LV2 from the same shared library, with the NIRUX themed editor.
+// Drawing calls take coordinates and colours; DSP types have `next`.
+#![allow(clippy::too_many_arguments, clippy::should_implement_trait)]
+
+pub mod dsp;
+pub mod gui;
+pub mod param;
+pub mod plugin;
+pub mod preset;
+pub mod shared;
+pub mod wrap;

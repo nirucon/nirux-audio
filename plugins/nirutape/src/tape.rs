@@ -1,0 +1,689 @@
+//! The tape machine.
+//!
+//! ```text
+//! in -> input trim -> record level (drive) -> pre-emphasis
+//!    -> [oversampled] magnetic hysteresis + saturation (bias, tape)
+//!    -> de-emphasis -> head bump, low cut, high-frequency loss (speed, age)
+//!    -> bias tone -> glue compressor -> wow & flutter -> hiss
+//!    -> auto gain -> dry/wet mix -> output
+//! ```
+//!
+//! Everything is computed per sample with no allocation; filters are
+//! redesigned per 32-sample slice only when their settings move.
+use crate::params::*;
+use niruaudio::dsp::oversample::Oversampler;
+use niruaudio::dsp::{db_to_gain, gain_to_db, time_coef, Biquad, Noise, Ramp, Shape};
+
+const SLICE: usize = 32;
+/// Wow delay buffer, a power of two (holds over 20 ms at 192 kHz).
+const DELAY: usize = 4096;
+
+/// A soft clipper with slope 1 at zero, limited to +-1.
+#[inline]
+fn soft(x: f32) -> f32 {
+    let x = x.clamp(-3.0, 3.0);
+    x * (27.0 + x * x) / (27.0 + 9.0 * x * x)
+}
+
+/// The tape's transfer curves, all with slope 1 at zero.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Formula {
+    /// How far below full scale the tape starts to bend (linear factor).
+    headroom: f32,
+    /// A small offset that makes the curve asymmetric: even harmonics.
+    asym: f32,
+    /// 0 = a long, round knee; 1 = a firmer knee near full level.
+    knee: f32,
+    /// Hysteresis width at neutral bias.
+    width: f32,
+}
+
+pub fn formula(tape: usize) -> Formula {
+    match tape {
+        // Warm: an old ferric tape, early and round, rich in 2nd harmonic.
+        0 => Formula {
+            headroom: 1.0,
+            asym: 0.11,
+            knee: 0.0,
+            width: 0.003,
+        },
+        // Hot: a high output tape, more level before it bends, then firmer.
+        1 => Formula {
+            headroom: 1.4,
+            asym: 0.04,
+            knee: 0.6,
+            width: 0.002,
+        },
+        // Clean: modern and transparent, mostly glue and tone.
+        _ => Formula {
+            headroom: 2.2,
+            asym: 0.015,
+            knee: 1.0,
+            width: 0.001,
+        },
+    }
+}
+
+impl Formula {
+    #[inline]
+    fn curve(&self, x: f32) -> f32 {
+        // Both are cubic near zero (clean at low level); the round one
+        // starts to bend earlier.
+        let round = soft(x * 1.25) * 0.8;
+        round + (soft(x) - round) * self.knee
+    }
+
+    #[inline]
+    fn shape(&self, x: f32) -> f32 {
+        let h = self.headroom;
+        let a = self.asym;
+        (self.curve(x / h + a) - self.curve(a)) * h
+    }
+}
+
+/// The static settings that the slice loop turns into coefficients.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Voice {
+    tape: usize,
+    speed: usize,
+    bias: f32,
+    age: f32,
+    comp: f32,
+    drive: f32,
+    sr: f32,
+}
+
+#[derive(Clone, Copy)]
+struct Chan {
+    pre: Biquad,
+    de: Biquad,
+    bump: Biquad,
+    dip: Biquad,
+    lowcut: Biquad,
+    hf: Biquad,
+    tone: Biquad,
+    os: Oversampler,
+    /// The hysteresis (play operator) state.
+    mag: f32,
+    delay: [f32; DELAY],
+    hiss_lp: f32,
+    hiss_hp: f32,
+    noise: Noise,
+}
+
+impl Chan {
+    fn new(seed: u32) -> Self {
+        Chan {
+            pre: Biquad::default(),
+            de: Biquad::default(),
+            bump: Biquad::default(),
+            dip: Biquad::default(),
+            lowcut: Biquad::default(),
+            hf: Biquad::default(),
+            tone: Biquad::default(),
+            os: Oversampler::new(),
+            mag: 0.0,
+            delay: [0.0; DELAY],
+            hiss_lp: 0.0,
+            hiss_hp: 0.0,
+            noise: Noise::new(seed),
+        }
+    }
+}
+
+pub struct Tape {
+    sr: f32,
+    ch: Box<[Chan; 2]>,
+    voice: Option<Voice>,
+    formula: Formula,
+    /// Hysteresis width and blend.
+    width: f32,
+    hyst: f32,
+    in_gain: Ramp,
+    level: Ramp,
+    makeup: Ramp,
+    out_gain: Ramp,
+    mix: Ramp,
+    // Compressor.
+    env: f32,
+    gr_db: f32,
+    slow_db: f32,
+    c_att: f32,
+    c_rel_fast: f32,
+    c_rel_slow: f32,
+    c_rms: f32,
+    threshold: f32,
+    ratio: f32,
+    // Wow & flutter.
+    wpos: usize,
+    phase_w: f32,
+    phase_f: f32,
+    drift: f32,
+    drift_noise: Noise,
+    // Hiss.
+    hiss_a: f32,
+    /// Peak reduction in the last block (dB), for the meter.
+    pub reduction_db: f32,
+}
+
+impl Tape {
+    pub fn new(sr: f32) -> Self {
+        let mut t = Tape {
+            sr,
+            ch: Box::new([Chan::new(0x1234_5678), Chan::new(0x0bad_f00d)]),
+            voice: None,
+            formula: formula(0),
+            width: 0.0,
+            hyst: 0.0,
+            in_gain: Ramp::new(1.0),
+            level: Ramp::new(1.0),
+            makeup: Ramp::new(1.0),
+            out_gain: Ramp::new(1.0),
+            mix: Ramp::new(1.0),
+            env: 0.0,
+            gr_db: 0.0,
+            slow_db: 0.0,
+            c_att: 0.0,
+            c_rel_fast: 0.0,
+            c_rel_slow: 0.0,
+            c_rms: 0.0,
+            threshold: 0.0,
+            ratio: 1.0,
+            wpos: 0,
+            phase_w: 0.0,
+            phase_f: 0.0,
+            drift: 0.0,
+            drift_noise: Noise::new(99),
+            hiss_a: 0.0,
+            reduction_db: 0.0,
+        };
+        t.set_rate(sr);
+        t
+    }
+
+    pub fn set_rate(&mut self, sr: f32) {
+        self.sr = sr;
+        let ramp = (sr * 0.02) as u32;
+        for r in [
+            &mut self.in_gain,
+            &mut self.level,
+            &mut self.makeup,
+            &mut self.out_gain,
+            &mut self.mix,
+        ] {
+            r.set_len(ramp);
+        }
+        self.c_att = time_coef(sr, 12.0);
+        self.c_rel_fast = time_coef(sr, 90.0);
+        self.c_rel_slow = time_coef(sr, 900.0);
+        self.c_rms = time_coef(sr, 8.0);
+        self.hiss_a = time_coef(sr, 0.03);
+        self.voice = None;
+        self.reset();
+    }
+
+    pub fn reset(&mut self) {
+        for c in self.ch.iter_mut() {
+            for b in [
+                &mut c.pre,
+                &mut c.de,
+                &mut c.bump,
+                &mut c.dip,
+                &mut c.lowcut,
+                &mut c.hf,
+                &mut c.tone,
+            ] {
+                b.reset();
+            }
+            c.os.reset();
+            c.mag = 0.0;
+            c.delay = [0.0; DELAY];
+            c.hiss_lp = 0.0;
+            c.hiss_hp = 0.0;
+        }
+        self.env = 0.0;
+        self.gr_db = 0.0;
+        self.slow_db = 0.0;
+        self.wpos = 0;
+    }
+
+    /// Redesign the filters and curves when the static settings change.
+    fn configure(&mut self, v: Voice, oversample: usize) {
+        for c in self.ch.iter_mut() {
+            c.os.set_factor(oversample);
+        }
+        if self.voice == Some(v) {
+            return;
+        }
+        let sr = v.sr;
+        // Record/playback equalisation (NAB-like corners per speed).
+        let (ef, eg) = [(2500.0, 9.0), (3200.0, 7.0), (6000.0, 5.0)][v.speed.min(2)];
+        // Head bump: frequency rises with speed, a small dip above it.
+        let (bf, bg) = [(48.0, 3.2), (75.0, 2.6), (120.0, 2.0)][v.speed.min(2)];
+        // High-frequency loss: slower and older tape is darker.
+        let hf = [12500.0, 18000.0, 22000.0][v.speed.min(2)] * (1.0 - 0.62 * v.age);
+        let bias = v.bias / 100.0;
+        // Over-bias darkens and cleans; under-bias brightens a little.
+        let tone_db = if bias > 0.0 { -4.0 * bias } else { -1.5 * bias };
+        let f = formula(v.tape);
+        // Under-bias widens the hysteresis (grit, crossover); over-bias
+        // narrows it. Age adds a little.
+        let under = if bias < 0.0 {
+            1.0 - 8.0 * bias
+        } else {
+            1.0 - 0.8 * bias
+        };
+        self.width = f.width * under * (1.0 + 0.5 * v.age);
+        self.hyst = (0.4 - 0.3 * bias).clamp(0.05, 1.0);
+        self.formula = f;
+        for c in self.ch.iter_mut() {
+            c.pre.design(Shape::HighShelf, sr, ef, 0.6, eg);
+            c.de.design(Shape::HighShelf, sr, ef, 0.6, -eg);
+            c.bump.design(Shape::Peak, sr, bf, 1.3, bg);
+            c.dip.design(Shape::Peak, sr, bf * 2.3, 1.6, -0.35 * bg);
+            c.lowcut.design(Shape::HighPass, sr, bf * 0.32, 0.6, 0.0);
+            c.hf.design(Shape::LowPass, sr, hf, 0.62, 0.0);
+            c.tone.design(Shape::HighShelf, sr, 7000.0, 0.7, tone_db);
+        }
+        // Compressor: more amount, lower threshold and a higher ratio.
+        self.threshold = -8.0 - 18.0 * v.comp;
+        self.ratio = 1.0 + 3.0 * v.comp;
+        self.voice = Some(v);
+    }
+
+    /// The static gain change of the saturation for a typical signal, so
+    /// Auto Gain can undo it (a two-cycle sine at -18 dBFS RMS).
+    fn calibrate(&self, level: f32) -> f32 {
+        let f = self.formula;
+        let amp = db_to_gain(-18.0) * std::f32::consts::SQRT_2 * level;
+        let n = 96;
+        let mut mag = 0.0f32;
+        let (mut si, mut so) = (0.0f32, 0.0f32);
+        for i in 0..n * 3 {
+            let x = amp * (2.0 * std::f32::consts::PI * i as f32 / n as f32).sin();
+            let y = self.sat(&f, &mut mag, x);
+            if i >= n {
+                si += x * x;
+                so += y * y;
+            }
+        }
+        let tape = if so > 0.0 { (si / so).sqrt() } else { 1.0 };
+        // The compressor's static reduction at a typical post-tape level.
+        let over = (-14.0 - self.threshold).max(0.0);
+        let comp_db = over * (1.0 - 1.0 / self.ratio) * 0.5;
+        tape / level * db_to_gain(comp_db)
+    }
+
+    /// Hysteresis (a play operator, blended) followed by the tape curve.
+    #[inline]
+    fn sat(&self, f: &Formula, mag: &mut f32, x: f32) -> f32 {
+        let w = self.width;
+        *mag = mag.clamp(x - w, x + w);
+        let h = x + (*mag - x) * self.hyst;
+        f.shape(h)
+    }
+
+    /// Process a stereo block in place. `values` are the plain parameter
+    /// values; `quality` is the oversampling factor to use.
+    pub fn process(&mut self, values: &[f32], oversample: usize, l: &mut [f32], r: &mut [f32]) {
+        let n = l.len().min(r.len());
+        let drive = values[DRIVE] / 100.0;
+        let voice = Voice {
+            tape: values[TAPE] as usize,
+            speed: values[SPEED] as usize,
+            bias: values[BIAS],
+            age: values[AGE] / 100.0,
+            comp: values[COMP] / 100.0,
+            drive,
+            sr: self.sr,
+        };
+        self.configure(voice, oversample);
+        let level = record_level(drive);
+        self.in_gain.set(db_to_gain(values[INPUT]));
+        self.level.set(level);
+        let auto = values[AUTO_GAIN] >= 0.5;
+        self.makeup.set(if auto {
+            self.calibrate(level)
+        } else {
+            1.0 / level.sqrt()
+        });
+        self.out_gain.set(db_to_gain(values[OUTPUT]));
+        self.mix.set(values[MIX] / 100.0);
+        let comp_on = voice.comp > 0.001;
+        let wow = values[WOW] / 100.0;
+        let hiss = values[HISS] / 100.0;
+        // Wow up to ~1.1 ms of travel at 0.55 Hz, flutter ~0.1 ms at 7.3 Hz.
+        let wow_depth = wow * 0.0011 * self.sr;
+        let flut_depth = wow * (0.00009 + 0.0001 * voice.age) * self.sr;
+        let dw = 0.55 / self.sr;
+        let df = 7.3 / self.sr;
+        let hiss_gain = if hiss > 0.0 {
+            db_to_gain(-86.0 + 36.0 * hiss + [3.0, 0.0, -3.0][voice.speed.min(2)])
+        } else {
+            0.0
+        };
+        let formula = self.formula;
+        let (width, hyst) = (self.width, self.hyst);
+        let mut max_gr = 0.0f32;
+        let mut i = 0;
+        while i < n {
+            let end = (i + SLICE).min(n);
+            for k in i..end {
+                let ig = self.in_gain.next();
+                let lv = self.level.next();
+                let mk = self.makeup.next();
+                let og = self.out_gain.next();
+                let mx = self.mix.next();
+                let dry = [l[k] * ig, r[k] * ig];
+                let mut y = [0.0f32; 2];
+                for c in 0..2 {
+                    let ch = &mut self.ch[c];
+                    let x = ch.pre.tick(dry[c] * lv);
+                    let mut mag = ch.mag;
+                    let s = ch.os.process(x, |v| {
+                        mag = mag.clamp(v - width, v + width);
+                        formula.shape(v + (mag - v) * hyst)
+                    });
+                    ch.mag = mag;
+                    let mut v = ch.de.tick(s);
+                    v = ch.bump.tick(v);
+                    v = ch.dip.tick(v);
+                    v = ch.lowcut.tick(v);
+                    v = ch.hf.tick(v);
+                    v = ch.tone.tick(v);
+                    y[c] = v;
+                }
+                if comp_on {
+                    // Stereo linked RMS detector, soft knee, two-stage release.
+                    let p = 0.5 * (y[0] * y[0] + y[1] * y[1]);
+                    self.env += self.c_rms * (p - self.env);
+                    let lvl = 10.0 * (self.env + 1e-12).log10();
+                    let over = lvl - self.threshold;
+                    let knee = 6.0;
+                    let target = if over <= -knee {
+                        0.0
+                    } else if over >= knee {
+                        over * (1.0 - 1.0 / self.ratio)
+                    } else {
+                        let t = over + knee;
+                        (1.0 - 1.0 / self.ratio) * t * t / (4.0 * knee)
+                    };
+                    if target > self.gr_db {
+                        self.gr_db += self.c_att * (target - self.gr_db);
+                    } else {
+                        // Release faster when the slow tail is far below.
+                        let rel = if self.gr_db - self.slow_db > 2.0 {
+                            self.c_rel_fast
+                        } else {
+                            self.c_rel_slow
+                        };
+                        self.gr_db += rel * (target - self.gr_db);
+                    }
+                    self.slow_db += self.c_rel_slow * (self.gr_db - self.slow_db);
+                    max_gr = max_gr.max(self.gr_db);
+                    let g = db_to_gain(-self.gr_db);
+                    y[0] *= g;
+                    y[1] *= g;
+                }
+                if wow > 0.0 {
+                    self.phase_w += dw;
+                    if self.phase_w >= 1.0 {
+                        self.phase_w -= 1.0;
+                    }
+                    self.phase_f += df;
+                    if self.phase_f >= 1.0 {
+                        self.phase_f -= 1.0;
+                    }
+                    self.drift += 0.0005 * (self.drift_noise.next() - self.drift);
+                    let tau = std::f32::consts::TAU;
+                    let m = wow_depth
+                        * (0.5 + 0.5 * (tau * self.phase_w).sin() + 0.35 * self.drift * 40.0)
+                            .clamp(0.0, 1.2)
+                        + flut_depth * (0.5 + 0.5 * (tau * self.phase_f).sin());
+                    let pos = self.wpos;
+                    for (c, yc) in y.iter_mut().enumerate() {
+                        let ch = &mut self.ch[c];
+                        ch.delay[pos] = *yc;
+                        *yc = read_delay(&ch.delay, pos, m);
+                    }
+                    self.wpos = (pos + 1) & (DELAY - 1);
+                }
+                if hiss_gain > 0.0 {
+                    for (c, yc) in y.iter_mut().enumerate() {
+                        let ch = &mut self.ch[c];
+                        let w = ch.noise.next();
+                        ch.hiss_lp += self.hiss_a * (w - ch.hiss_lp);
+                        let hp = ch.hiss_lp - ch.hiss_hp;
+                        ch.hiss_hp += 0.01 * hp;
+                        *yc += (w * 0.35 + hp) * hiss_gain;
+                    }
+                }
+                l[k] = (dry[0] + (y[0] * mk - dry[0]) * mx) * og;
+                r[k] = (dry[1] + (y[1] * mk - dry[1]) * mx) * og;
+            }
+            i = end;
+        }
+        self.reduction_db = if comp_on { max_gr } else { 0.0 };
+    }
+
+    /// Whether the machine makes sound on its own (hiss), so the host must
+    /// not put it to sleep in silence.
+    pub fn self_noise(values: &[f32]) -> bool {
+        values[HISS] > 0.0
+    }
+
+    /// The level (dB) of the tape's saturation for a meter or LED: how much
+    /// a -18 dBFS signal is bent, 0 when clean.
+    pub fn bend_db(&self, values: &[f32]) -> f32 {
+        let level = record_level(values[DRIVE] / 100.0);
+        gain_to_db(self.calibrate(level) * level).max(0.0)
+    }
+}
+
+/// The record level for a drive of 0..1: -9 dB .. +18 dB into the tape.
+pub fn record_level(drive: f32) -> f32 {
+    db_to_gain(-9.0 + 27.0 * drive)
+}
+
+/// A fractional delay read (cubic Hermite), `d` samples behind `pos`.
+#[inline]
+fn read_delay(buf: &[f32; DELAY], pos: usize, d: f32) -> f32 {
+    let d = d.max(0.0);
+    let di = d as usize;
+    let frac = d - di as f32;
+    let at = |k: usize| buf[(pos + DELAY * 2 - k) & (DELAY - 1)];
+    let xm1 = at(di.saturating_sub(1).min(di)); // newer sample (or the current)
+    let x0 = at(di);
+    let x1 = at(di + 1);
+    let x2 = at(di + 2);
+    let c1 = 0.5 * (x1 - xm1);
+    let c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2;
+    let c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1);
+    ((c3 * frac + c2) * frac + c1) * frac + x0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use niruaudio::param::ParamInfo;
+
+    fn defaults() -> Vec<f32> {
+        PARAMS.iter().map(|p: &ParamInfo| p.default).collect()
+    }
+
+    fn sine(sr: f32, f: f32, db: f32, n: usize) -> Vec<f32> {
+        let a = db_to_gain(db) * std::f32::consts::SQRT_2;
+        (0..n)
+            .map(|i| a * (std::f32::consts::TAU * f * i as f32 / sr).sin())
+            .collect()
+    }
+
+    fn rms(x: &[f32]) -> f32 {
+        (x.iter().map(|v| (v * v) as f64).sum::<f64>() / x.len() as f64).sqrt() as f32
+    }
+
+    /// Amplitude of the k-th harmonic by a single DFT bin (f must fit whole cycles).
+    fn harmonic(x: &[f32], sr: f32, f: f32) -> f32 {
+        let (mut re, mut im) = (0.0f64, 0.0f64);
+        for (i, v) in x.iter().enumerate() {
+            let ph = std::f64::consts::TAU * f as f64 * i as f64 / sr as f64;
+            re += *v as f64 * ph.cos();
+            im += *v as f64 * ph.sin();
+        }
+        (2.0 * (re * re + im * im).sqrt() / x.len() as f64) as f32
+    }
+
+    fn run(values: &[f32], input: &[f32], os: usize) -> Vec<f32> {
+        let mut t = Tape::new(48000.0);
+        let mut l = input.to_vec();
+        let mut r = input.to_vec();
+        for (a, b) in l.chunks_mut(256).zip(r.chunks_mut(256)) {
+            t.process(values, os, a, b);
+        }
+        assert_eq!(l, r, "a mono signal stays mono without wow and hiss");
+        l
+    }
+
+    #[test]
+    fn auto_gain_keeps_the_level() {
+        for tape in 0..3 {
+            for drive in [0.0, 35.0, 70.0, 100.0] {
+                let mut v = defaults();
+                v[TAPE] = tape as f32;
+                v[DRIVE] = drive;
+                v[COMP] = 0.0;
+                let x = sine(48000.0, 1000.0, -18.0, 48000);
+                let y = run(&v, &x, 2);
+                let d = gain_to_db(rms(&y[24000..]) / rms(&x[24000..]));
+                assert!(d.abs() < 2.0, "tape {tape} drive {drive}: {d:+.2} dB");
+            }
+        }
+    }
+
+    #[test]
+    fn more_drive_more_harmonics_and_warm_is_even() {
+        let thd = |drive: f32, tape: f32| {
+            let x = sine(
+                48000.0,
+                1000.0,
+                if drive < 20.0 { -18.0 } else { -12.0 },
+                48000,
+            );
+            let mut v = defaults();
+            v[DRIVE] = drive;
+            v[TAPE] = tape;
+            v[COMP] = 0.0;
+            let y = run(&v, &x, 4);
+            let y = &y[24000..];
+            let f1 = harmonic(y, 48000.0, 1000.0);
+            let h2 = harmonic(y, 48000.0, 2000.0);
+            let h3 = harmonic(y, 48000.0, 3000.0);
+            (h2 / f1, h3 / f1)
+        };
+        let (lo2, lo3) = thd(10.0, 0.0);
+        eprintln!("warm thd: drive 10: h2 {lo2:.4} h3 {lo3:.4}");
+        assert!(
+            lo2 + lo3 < 0.015,
+            "low drive at nominal level is about 1 % like real tape"
+        );
+        let (hi2, hi3) = thd(90.0, 0.0);
+        eprintln!("warm thd: drive 90: h2 {hi2:.4} h3 {hi3:.4}");
+        assert!(hi2 + hi3 > 3.0 * (lo2 + lo3), "{lo2} {lo3} -> {hi2} {hi3}");
+        assert!(hi2 > 0.003, "warm tape has a second harmonic: {hi2}");
+        let (c2, c3) = thd(50.0, 2.0);
+        let (w2, w3) = thd(50.0, 0.0);
+        assert!(c2 + c3 < w2 + w3, "clean is cleaner than warm");
+    }
+
+    #[test]
+    fn stable_on_silence_extremes_and_rates() {
+        for sr in [44100.0, 48000.0, 96000.0, 192000.0] {
+            let mut t = Tape::new(sr);
+            let mut v = defaults();
+            v[DRIVE] = 100.0;
+            v[INPUT] = 18.0;
+            v[COMP] = 100.0;
+            v[WOW] = 100.0;
+            v[AGE] = 100.0;
+            v[BIAS] = -100.0;
+            let mut l = sine(sr, 60.0, 6.0, 8192);
+            let mut r = sine(sr, 9000.0, 6.0, 8192);
+            t.process(&v, 4, &mut l, &mut r);
+            assert!(l.iter().chain(&r).all(|s| s.is_finite() && s.abs() < 16.0));
+            let mut z = vec![0.0; 48000];
+            let mut z2 = vec![0.0; 48000];
+            t.process(&v, 4, &mut z, &mut z2);
+            assert!(
+                z[47000..].iter().all(|s| s.abs() < 1e-3),
+                "rings out at {sr}"
+            );
+        }
+    }
+
+    #[test]
+    fn mix_zero_is_the_dry_signal() {
+        let mut v = defaults();
+        v[MIX] = 0.0;
+        v[DRIVE] = 90.0;
+        let x = sine(48000.0, 440.0, -10.0, 9600);
+        let y = run(&v, &x, 2);
+        // After the 20 ms ramp the output is the input.
+        for (a, b) in x[2000..].iter().zip(&y[2000..]) {
+            assert!((a - b).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn compression_reduces_loud_parts() {
+        let mut v = defaults();
+        v[COMP] = 100.0;
+        v[AUTO_GAIN] = 0.0;
+        let mut t = Tape::new(48000.0);
+        let mut l = sine(48000.0, 200.0, -3.0, 24000);
+        let mut r = l.clone();
+        t.process(&v, 1, &mut l, &mut r);
+        assert!(t.reduction_db > 3.0, "{}", t.reduction_db);
+    }
+
+    #[test]
+    fn hiss_and_wow_only_when_asked() {
+        let v = defaults();
+        let y = run(&v, &vec![0.0; 4800], 2);
+        assert!(y.iter().all(|s| *s == 0.0), "silent in, silent out");
+        let mut v = defaults();
+        v[HISS] = 100.0;
+        let mut t = Tape::new(48000.0);
+        let mut l = vec![0.0; 48000];
+        let mut r = vec![0.0; 48000];
+        t.process(&v, 1, &mut l, &mut r);
+        let h = gain_to_db(rms(&l[24000..]));
+        assert!((-70.0..-40.0).contains(&h), "hiss at {h:.1} dBFS");
+        assert_ne!(l, r, "hiss is stereo");
+    }
+
+    /// The cost per stereo sample stays small (run with --release).
+    #[test]
+    fn cost_is_low() {
+        let v = {
+            let mut v = defaults();
+            v[COMP] = 50.0;
+            v
+        };
+        let mut t = Tape::new(48000.0);
+        let mut l = sine(48000.0, 440.0, -12.0, 48000);
+        let mut r = l.clone();
+        let start = std::time::Instant::now();
+        for _ in 0..10 {
+            t.process(&v, 2, &mut l, &mut r);
+        }
+        let secs = start.elapsed().as_secs_f64();
+        // Ten seconds of 48 kHz stereo audio; report the share of one core.
+        eprintln!(
+            "NIRUTAPE Mix quality: {:.2} % of a core",
+            secs / 10.0 * 100.0
+        );
+        if !cfg!(debug_assertions) {
+            assert!(secs < 0.5, "{secs} s for 10 s of audio");
+        }
+    }
+}

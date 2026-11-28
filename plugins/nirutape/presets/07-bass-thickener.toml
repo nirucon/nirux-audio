@@ -1,0 +1,12 @@
+name = "Bass Thickener"
+category = "Instruments"
+# Warm tape at 15 ips: a fuller low end and harmonics that let the bass read on small speakers.
+
+[params]
+drive = 58
+bias = -5
+compression = 40
+tape = "Warm"
+speed = "15 ips"
+age = 12
+mix = 100

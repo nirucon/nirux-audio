@@ -1,0 +1,14 @@
+name = "Lo-fi Cassette"
+category = "Character"
+# A worn cassette: dark, wobbly and hissy.
+
+[params]
+drive = 60
+bias = -25
+compression = 40
+tape = "Warm"
+speed = "7.5 ips"
+age = 75
+wow = 55
+hiss = 40
+mix = 100

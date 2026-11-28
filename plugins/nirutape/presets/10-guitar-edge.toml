@@ -1,0 +1,12 @@
+name = "Guitar Edge"
+category = "Instruments"
+# Electric guitars: tames harsh highs and adds edge and sustain.
+
+[params]
+drive = 62
+bias = -20
+compression = 35
+tape = "Hot"
+speed = "15 ips"
+age = 15
+mix = 100

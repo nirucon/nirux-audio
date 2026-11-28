@@ -1,0 +1,12 @@
+name = "Vocal Warmth"
+category = "Vocals"
+# Gentle colour and a little glue: sits a vocal forward without sounding processed.
+
+[params]
+drive = 32
+bias = 10
+compression = 30
+tape = "Warm"
+speed = "15 ips"
+age = 8
+mix = 100

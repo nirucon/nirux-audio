@@ -1,0 +1,1975 @@
+//! The NIRUX deck editor, shared by every NIRUX audio plugin.
+//!
+//! A plugin describes its controls (`EditorSpec`); the kit draws the
+//! faceplate, the header with the retro LCD preset display, A/B and SAVE,
+//! the menus and every control, in the colours of the desktop theme.
+//!
+//! Drawing is retained: the static faceplate is drawn once per theme and
+//! size, and a frame only redraws the controls whose look changed (a knob
+//! that moved, a needle, the reels). An idle editor draws nothing.
+use super::canvas::{copy_rect, Align, Canvas, Face, Fonts, R};
+use super::settings::Settings;
+use super::theme::{self, Palette, Resolved, Rgb};
+use crate::param::{Kind, ParamInfo};
+use crate::plugin::PluginInfo;
+use crate::preset::{self, Preset};
+use crate::shared::{Gesture, Meters, Shared};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tiny_skia::Pixmap;
+
+pub const HEADER: f32 = 52.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MeterSource {
+    Input,
+    Output,
+}
+
+#[derive(Clone, Debug)]
+pub enum Widget {
+    /// An engraved frame with a title.
+    Group { rect: R, label: &'static str },
+    /// A knob centred at (x, y) with diameter `size`.
+    Knob {
+        param: usize,
+        x: f32,
+        y: f32,
+        size: f32,
+        label: &'static str,
+    },
+    /// A row of buttons, one per choice.
+    Switch {
+        param: usize,
+        rect: R,
+        label: &'static str,
+    },
+    /// An on/off button with a lamp.
+    Toggle {
+        param: usize,
+        rect: R,
+        label: &'static str,
+    },
+    /// An analogue VU meter.
+    Vu {
+        meter: MeterSource,
+        rect: R,
+        label: &'static str,
+    },
+    /// A gain reduction lamp row.
+    Reduction { rect: R },
+    /// Two tape reels behind smoked glass; `speed_param` turns them faster.
+    Reels { rect: R, speed_param: Option<usize> },
+}
+
+#[derive(Clone, Debug)]
+pub struct EditorSpec {
+    pub width: f32,
+    pub height: f32,
+    /// A short line under the logo ("VINTAGE TAPE MACHINE").
+    pub tagline: &'static str,
+    pub widgets: Vec<Widget>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hit {
+    Widget(usize),
+    Segment(usize, usize),
+    Prev,
+    Next,
+    Lcd,
+    SlotA,
+    SlotB,
+    Save,
+    Gear,
+    Menu(usize),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Act {
+    Preset(usize),
+    Scale(f32),
+    Theme(String),
+    Animate,
+    OpenFolder,
+    Delete(usize),
+    None,
+}
+
+#[derive(Clone, Debug)]
+struct Item {
+    label: String,
+    header: bool,
+    checked: bool,
+    act: Act,
+}
+
+#[derive(Clone, Debug)]
+struct Menu {
+    items: Vec<Item>,
+    rect: R,
+    scroll: usize,
+    rows: usize,
+    hover: Option<usize>,
+}
+
+const ROW: f32 = 19.0;
+
+#[derive(Clone, Debug)]
+enum Entry {
+    Value { param: usize, text: String },
+    SaveAs { text: String },
+}
+
+struct Drag {
+    widget: usize,
+    param: usize,
+    start_y: f32,
+    start_n: f32,
+    fine: bool,
+}
+
+/// What a control looked like when last drawn, to skip unchanged ones.
+#[derive(Clone, Debug, PartialEq)]
+enum Look {
+    None,
+    Value(u32, bool, bool),
+    Needle(i32, bool),
+    Lamps(u32),
+    Reels(i32),
+    Header(String),
+}
+
+pub struct Editor {
+    spec: EditorSpec,
+    info: &'static PluginInfo,
+    params: &'static [ParamInfo],
+    shared: Arc<Shared>,
+    factory: Vec<Preset>,
+    user: Vec<Preset>,
+    pub settings: Settings,
+    theme: Resolved,
+    pal: Palette,
+    theme_stamp: Vec<Option<std::time::SystemTime>>,
+    theme_checked: Instant,
+    fonts: Fonts,
+    base: Pixmap,
+    frame: Pixmap,
+    looks: Vec<Look>,
+    header_look: Look,
+    full: bool,
+    // Interaction.
+    mouse: (f32, f32),
+    hover: Option<Hit>,
+    drag: Option<Drag>,
+    last_click: Option<(Hit, Instant)>,
+    menu: Option<Menu>,
+    entry: Option<Entry>,
+    message: Option<(String, Instant)>,
+    slots: [Option<Vec<f32>>; 2],
+    slot: usize,
+    // Animation.
+    reel_angle: f32,
+    activity: u32,
+    active_until: Instant,
+    last_tick: Instant,
+    needles: [f32; 2],
+    peak_hold: [Instant; 2],
+    born: Instant,
+    pub resize_to: Option<(u32, u32)>,
+    pub want_focus: bool,
+    pub want_open: Option<std::path::PathBuf>,
+}
+
+fn pixmap(w: u32, h: u32) -> Pixmap {
+    Pixmap::new(w.max(1), h.max(1)).expect("pixmap")
+}
+
+impl Editor {
+    pub fn new(
+        spec: EditorSpec,
+        info: &'static PluginInfo,
+        params: &'static [ParamInfo],
+        factory_texts: &'static [&'static str],
+        shared: Arc<Shared>,
+        auto_scale: f32,
+    ) -> Self {
+        let mut settings = Settings::load();
+        if !settings.scale_set {
+            settings.scale = auto_scale;
+        }
+        let theme = theme::resolve(&settings.theme);
+        let pal = Palette::from_theme(&theme.colors);
+        let factory = factory_texts
+            .iter()
+            .map(|t| preset::parse_preset(params, t, true))
+            .collect();
+        let n = spec.widgets.len();
+        let mut e = Editor {
+            spec,
+            info,
+            params,
+            shared,
+            factory,
+            user: Vec::new(),
+            settings,
+            theme,
+            pal,
+            theme_stamp: theme::stamp(),
+            theme_checked: Instant::now(),
+            fonts: Fonts::new(),
+            base: pixmap(1, 1),
+            frame: pixmap(1, 1),
+            looks: vec![Look::None; n],
+            header_look: Look::None,
+            full: true,
+            mouse: (-1.0, -1.0),
+            hover: None,
+            drag: None,
+            last_click: None,
+            menu: None,
+            entry: None,
+            message: None,
+            slots: [None, None],
+            slot: 0,
+            reel_angle: 0.0,
+            activity: 0,
+            active_until: Instant::now(),
+            last_tick: Instant::now(),
+            needles: [0.0; 2],
+            peak_hold: [Instant::now(); 2],
+            born: Instant::now(),
+            resize_to: None,
+            want_focus: false,
+            want_open: None,
+        };
+        e.reload_user();
+        e.rebuild();
+        e
+    }
+
+    pub fn scale(&self) -> f32 {
+        self.settings.scale
+    }
+
+    /// The window size in device pixels.
+    pub fn size(&self) -> (u32, u32) {
+        let s = self.scale();
+        (
+            (self.spec.width * s).round() as u32,
+            (self.spec.height * s).round() as u32,
+        )
+    }
+
+    pub fn pixmap(&self) -> &Pixmap {
+        &self.frame
+    }
+
+    pub fn palette(&self) -> &Palette {
+        &self.pal
+    }
+
+    fn reload_user(&mut self) {
+        self.user = preset::user_dir(self.info.slug)
+            .map(|d| preset::list_user(self.params, &d))
+            .unwrap_or_default();
+    }
+
+    fn presets(&self) -> impl Iterator<Item = &Preset> {
+        self.factory.iter().chain(self.user.iter())
+    }
+
+    fn preset_at(&self, i: usize) -> Option<Preset> {
+        self.presets().nth(i).cloned()
+    }
+
+    /// Redraw the static faceplate (theme or size changed).
+    fn rebuild(&mut self) {
+        let (w, h) = self.size();
+        self.base = pixmap(w, h);
+        self.frame = pixmap(w, h);
+        let scale = self.scale();
+        let spec = self.spec.clone();
+        let pal = self.pal;
+        let info = self.info;
+        let params = self.params;
+        {
+            let mut c = Canvas {
+                pm: &mut self.base,
+                scale,
+                fonts: &mut self.fonts,
+                clip: None,
+            };
+            draw_faceplate(&mut c, &spec, &pal, info);
+            for wdg in &spec.widgets {
+                draw_static(&mut c, wdg, &pal, params);
+            }
+        }
+        self.full = true;
+        for l in self.looks.iter_mut() {
+            *l = Look::None;
+        }
+        self.header_look = Look::None;
+    }
+
+    // ------------------------------------------------------------ input
+
+    fn to_logical(&self, x: f32, y: f32) -> (f32, f32) {
+        (x / self.scale(), y / self.scale())
+    }
+
+    fn header_rects(&self) -> [(Hit, R); 7] {
+        let w = self.spec.width;
+        let lcd = lcd_rect(w);
+        let bx = lcd.right() + 12.0;
+        [
+            (Hit::Prev, R::new(lcd.x, lcd.y, 22.0, lcd.h)),
+            (Hit::Next, R::new(lcd.right() - 22.0, lcd.y, 22.0, lcd.h)),
+            (Hit::Lcd, R::new(lcd.x + 22.0, lcd.y, lcd.w - 44.0, lcd.h)),
+            (Hit::SlotA, R::new(bx, 14.0, 26.0, 24.0)),
+            (Hit::SlotB, R::new(bx + 28.0, 14.0, 26.0, 24.0)),
+            (Hit::Save, R::new(bx + 62.0, 14.0, 46.0, 24.0)),
+            (Hit::Gear, R::new(w - 38.0, 14.0, 24.0, 24.0)),
+        ]
+    }
+
+    fn hit(&self, x: f32, y: f32) -> Option<Hit> {
+        if let Some(m) = &self.menu {
+            if m.rect.contains(x, y) {
+                let row = ((y - m.rect.y - 4.0) / ROW).floor();
+                if row >= 0.0 {
+                    let i = m.scroll + row as usize;
+                    if i < m.items.len() && (row as usize) < m.rows {
+                        return Some(Hit::Menu(i));
+                    }
+                }
+                return None;
+            }
+            return None;
+        }
+        for (h, r) in self.header_rects() {
+            if r.contains(x, y) {
+                return Some(h);
+            }
+        }
+        for (i, w) in self.spec.widgets.iter().enumerate() {
+            match w {
+                Widget::Knob {
+                    x: cx, y: cy, size, ..
+                } => {
+                    let r = size * 0.5 + 6.0;
+                    if (x - cx).powi(2) + (y - cy).powi(2) <= r * r {
+                        return Some(Hit::Widget(i));
+                    }
+                }
+                Widget::Switch { param, rect, .. } => {
+                    if rect.contains(x, y) {
+                        let n = self.params[*param].steps() as usize + 1;
+                        let seg = (((x - rect.x) / rect.w) * n as f32).floor() as usize;
+                        return Some(Hit::Segment(i, seg.min(n - 1)));
+                    }
+                }
+                Widget::Toggle { rect, .. } if rect.contains(x, y) => {
+                    return Some(Hit::Widget(i));
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    pub fn mouse_move(&mut self, x: f32, y: f32) {
+        let (x, y) = self.to_logical(x, y);
+        self.mouse = (x, y);
+        if let Some(d) = &self.drag {
+            let p = &self.params[d.param];
+            let range = if d.fine { 900.0 } else { 220.0 };
+            let n = (d.start_n + (d.start_y - y) / range).clamp(0.0, 1.0);
+            let v = p.from_normalized(n);
+            let param = d.param;
+            self.shared.edit(param, v, Gesture::Drag);
+            self.show_value(param);
+            return;
+        }
+        let h = self.hit(x, y);
+        if h != self.hover {
+            self.hover = h;
+            if let (Some(m), Some(Hit::Menu(i))) = (self.menu.as_mut(), h) {
+                m.hover = Some(i);
+                self.full = true;
+            } else if let Some(m) = self.menu.as_mut() {
+                if m.hover.is_some() {
+                    m.hover = None;
+                    self.full = true;
+                }
+            }
+        }
+    }
+
+    pub fn leave(&mut self) {
+        if self.drag.is_none() {
+            self.hover = None;
+            if let Some(m) = self.menu.as_mut() {
+                m.hover = None;
+                self.full = true;
+            }
+        }
+    }
+
+    fn show_value(&mut self, param: usize) {
+        let p = &self.params[param];
+        let text = format!(
+            "{} {}",
+            p.short.to_uppercase(),
+            p.format(self.shared.get(param)).to_uppercase()
+        );
+        self.message = Some((text, Instant::now() + Duration::from_millis(1400)));
+    }
+
+    /// Button 1 left, 2 middle, 3 right; `shift` for fine control.
+    pub fn mouse_down(&mut self, button: u8, x: f32, y: f32, shift: bool) {
+        let (x, y) = self.to_logical(x, y);
+        self.mouse = (x, y);
+        let hit = self.hit(x, y);
+        if self.entry.is_some() && hit != Some(Hit::Lcd) {
+            self.entry = None;
+        }
+        if self.menu.is_some() {
+            match hit {
+                Some(Hit::Menu(i)) => self.menu_pick(i, button),
+                _ => {
+                    self.menu = None;
+                    self.full = true;
+                }
+            }
+            return;
+        }
+        let double = matches!(self.last_click, Some((h, t)) if Some(h) == hit && t.elapsed() < Duration::from_millis(350));
+        self.last_click = hit.map(|h| (h, Instant::now()));
+        let Some(hit) = hit else {
+            return;
+        };
+        match hit {
+            Hit::Widget(i) => match self.spec.widgets[i].clone() {
+                Widget::Knob { param, .. } => {
+                    if button == 3 {
+                        self.entry = Some(Entry::Value {
+                            param,
+                            text: String::new(),
+                        });
+                        self.want_focus = true;
+                    } else if button == 1 && double {
+                        self.drag = None;
+                        self.shared
+                            .edit(param, self.params[param].default, Gesture::Single);
+                        self.show_value(param);
+                    } else if button == 1 {
+                        self.shared
+                            .edit(param, self.shared.get(param), Gesture::Begin);
+                        self.drag = Some(Drag {
+                            widget: i,
+                            param,
+                            start_y: y,
+                            start_n: self.shared.normalized(param),
+                            fine: shift,
+                        });
+                        self.show_value(param);
+                    }
+                }
+                Widget::Toggle { param, .. } => {
+                    let v = if self.shared.get(param) >= 0.5 {
+                        0.0
+                    } else {
+                        1.0
+                    };
+                    self.shared.edit(param, v, Gesture::Single);
+                    self.show_value(param);
+                }
+                _ => {}
+            },
+            Hit::Segment(i, seg) => {
+                if let Widget::Switch { param, .. } = self.spec.widgets[i] {
+                    self.shared.edit(param, seg as f32, Gesture::Single);
+                    self.show_value(param);
+                }
+            }
+            Hit::Prev => self.step_preset(-1),
+            Hit::Next => self.step_preset(1),
+            Hit::Lcd => {
+                if self.entry.is_none() {
+                    self.open_preset_menu();
+                }
+            }
+            Hit::SlotA => self.switch_slot(0),
+            Hit::SlotB => self.switch_slot(1),
+            Hit::Save => {
+                let name = self.shared.preset_name();
+                let text = if self.user.iter().any(|p| p.name == name) {
+                    name
+                } else {
+                    String::new()
+                };
+                self.entry = Some(Entry::SaveAs { text });
+                self.want_focus = true;
+            }
+            Hit::Gear => self.open_settings_menu(),
+            Hit::Menu(_) => {}
+        }
+    }
+
+    pub fn mouse_up(&mut self, button: u8) {
+        if button == 1 {
+            if let Some(d) = self.drag.take() {
+                self.shared
+                    .edit(d.param, self.shared.get(d.param), Gesture::End);
+                self.looks[d.widget] = Look::None;
+            }
+        }
+    }
+
+    /// Wheel: `dy` > 0 is up.
+    pub fn wheel(&mut self, dy: f32, shift: bool) {
+        if let Some(m) = self.menu.as_mut() {
+            let max = m.items.len().saturating_sub(m.rows);
+            m.scroll = if dy > 0.0 {
+                m.scroll.saturating_sub(3)
+            } else {
+                (m.scroll + 3).min(max)
+            };
+            self.full = true;
+            return;
+        }
+        match self.hover {
+            Some(Hit::Widget(i)) => {
+                if let Widget::Knob { param, .. } = self.spec.widgets[i] {
+                    let p = &self.params[param];
+                    let step = if shift { 0.002 } else { 0.02 };
+                    let n = (self.shared.normalized(param) + dy.signum() * step).clamp(0.0, 1.0);
+                    self.shared
+                        .edit(param, p.from_normalized(n), Gesture::Single);
+                    self.show_value(param);
+                }
+            }
+            Some(Hit::Segment(i, _)) => {
+                if let Widget::Switch { param, .. } = self.spec.widgets[i] {
+                    let v = self.shared.get(param) + if dy > 0.0 { -1.0 } else { 1.0 };
+                    self.shared.edit(param, v, Gesture::Single);
+                    self.show_value(param);
+                }
+            }
+            Some(Hit::Lcd) | Some(Hit::Prev) | Some(Hit::Next) => {
+                self.step_preset(if dy > 0.0 { -1 } else { 1 })
+            }
+            _ => {}
+        }
+    }
+
+    /// A key while the LCD takes text. `ch` is the typed character.
+    pub fn key(&mut self, ch: Option<char>, enter: bool, escape: bool, backspace: bool) -> bool {
+        let Some(entry) = self.entry.as_mut() else {
+            if escape && self.menu.is_some() {
+                self.menu = None;
+                self.full = true;
+                return true;
+            }
+            return false;
+        };
+        let text = match entry {
+            Entry::Value { text, .. } | Entry::SaveAs { text } => text,
+        };
+        if escape {
+            self.entry = None;
+        } else if backspace {
+            text.pop();
+        } else if enter {
+            let e = self.entry.take();
+            match e {
+                Some(Entry::Value { param, text }) => {
+                    if let Some(v) = self.params[param].parse(&text) {
+                        self.shared.edit(param, v, Gesture::Single);
+                        self.show_value(param);
+                    } else {
+                        self.flash("NOT A VALUE");
+                    }
+                }
+                Some(Entry::SaveAs { text }) => self.save_preset(text.trim()),
+                None => {}
+            }
+        } else if let Some(c) = ch {
+            if !c.is_control() && text.chars().count() < 24 {
+                text.push(c);
+            }
+        }
+        true
+    }
+
+    pub fn has_entry(&self) -> bool {
+        self.entry.is_some()
+    }
+
+    fn flash(&mut self, text: &str) {
+        self.message = Some((
+            text.to_string(),
+            Instant::now() + Duration::from_millis(1600),
+        ));
+    }
+
+    // ---------------------------------------------------------- presets
+
+    fn load_preset(&mut self, p: &Preset) {
+        self.shared.apply(&p.values, &p.name, true);
+        self.message = None;
+    }
+
+    fn step_preset(&mut self, d: i32) {
+        let n = self.presets().count();
+        if n == 0 {
+            return;
+        }
+        let name = self.shared.preset_name();
+        let cur = self.presets().position(|p| p.name == name);
+        let next = match cur {
+            Some(i) => (i as i32 + d).rem_euclid(n as i32) as usize,
+            None => 0,
+        };
+        if let Some(p) = self.preset_at(next) {
+            self.load_preset(&p);
+        }
+    }
+
+    fn save_preset(&mut self, name: &str) {
+        if name.is_empty() {
+            self.flash("NO NAME");
+            return;
+        }
+        if self
+            .factory
+            .iter()
+            .any(|p| p.name.eq_ignore_ascii_case(name))
+        {
+            self.flash("NAME TAKEN BY A FACTORY PRESET");
+            return;
+        }
+        let Some(dir) = preset::user_dir(self.info.slug) else {
+            self.flash("NO HOME FOLDER");
+            return;
+        };
+        match preset::save_user(self.params, &dir, name, &self.shared.snapshot()) {
+            Ok(_) => {
+                self.reload_user();
+                let mut mark = self.shared.preset.lock().unwrap_or_else(|e| e.into_inner());
+                mark.name = name.to_string();
+                mark.values = self.shared.snapshot();
+                drop(mark);
+                self.flash("SAVED");
+            }
+            Err(_) => self.flash("COULD NOT SAVE"),
+        }
+    }
+
+    fn switch_slot(&mut self, to: usize) {
+        if to == self.slot {
+            return;
+        }
+        self.slots[self.slot] = Some(self.shared.snapshot());
+        match self.slots[to].clone() {
+            Some(v) => {
+                for (i, x) in v.iter().enumerate() {
+                    if (self.shared.get(i) - x).abs() > 1e-6 {
+                        self.shared.edit(i, *x, Gesture::Single);
+                    }
+                }
+            }
+            None => self.slots[to] = Some(self.shared.snapshot()),
+        }
+        self.slot = to;
+        self.flash(if to == 0 { "SLOT A" } else { "SLOT B" });
+    }
+
+    fn open_menu(&mut self, items: Vec<Item>, anchor: R) {
+        let w = items
+            .iter()
+            .map(|i| i.label.chars().count() as f32 * 6.6 + 40.0)
+            .fold(180.0f32, f32::max)
+            .min(self.spec.width - 16.0);
+        let max_rows = ((self.spec.height - anchor.bottom() - 12.0 - 8.0) / ROW)
+            .floor()
+            .max(4.0) as usize;
+        let rows = items.len().min(max_rows);
+        let x = (anchor.cx() - w * 0.5).clamp(8.0, self.spec.width - w - 8.0);
+        let rect = R::new(x, anchor.bottom() + 4.0, w, rows as f32 * ROW + 8.0);
+        let name = self.shared.preset_name();
+        let scroll = items
+            .iter()
+            .position(|i| i.checked && i.label == name)
+            .map(|p| p.saturating_sub(rows / 2))
+            .unwrap_or(0)
+            .min(items.len().saturating_sub(rows));
+        self.menu = Some(Menu {
+            items,
+            rect,
+            scroll,
+            rows,
+            hover: None,
+        });
+        self.full = true;
+    }
+
+    fn open_preset_menu(&mut self) {
+        self.reload_user();
+        let name = self.shared.preset_name();
+        let mut items = Vec::new();
+        let mut cat = String::new();
+        for (i, p) in self.presets().enumerate() {
+            let c = if p.factory {
+                p.category.clone()
+            } else {
+                "User".into()
+            };
+            if c != cat {
+                items.push(Item {
+                    label: c.to_uppercase(),
+                    header: true,
+                    checked: false,
+                    act: Act::None,
+                });
+                cat = c;
+            }
+            items.push(Item {
+                label: p.name.clone(),
+                header: false,
+                checked: p.name == name,
+                act: Act::Preset(i),
+            });
+        }
+        if !self.user.is_empty() {
+            items.push(Item {
+                label: "Right-click a user preset to delete it".into(),
+                header: true,
+                checked: false,
+                act: Act::None,
+            });
+        }
+        items.push(Item {
+            label: "Open the preset folder".into(),
+            header: false,
+            checked: false,
+            act: Act::OpenFolder,
+        });
+        let anchor = lcd_rect(self.spec.width);
+        self.open_menu(items, anchor);
+    }
+
+    fn open_settings_menu(&mut self) {
+        let mut items = vec![Item {
+            label: "SIZE".into(),
+            header: true,
+            checked: false,
+            act: Act::None,
+        }];
+        for s in [1.0, 1.25, 1.5, 2.0] {
+            items.push(Item {
+                label: format!("{:.0} %", s * 100.0),
+                header: false,
+                checked: (self.settings.scale - s).abs() < 0.01,
+                act: Act::Scale(s),
+            });
+        }
+        items.push(Item {
+            label: "COLOURS".into(),
+            header: true,
+            checked: false,
+            act: Act::None,
+        });
+        let auto_label = if self.settings.theme == "auto" {
+            format!("Follow the desktop ({})", self.theme.label)
+        } else {
+            "Follow the desktop".into()
+        };
+        items.push(Item {
+            label: auto_label,
+            header: false,
+            checked: self.settings.theme == "auto",
+            act: Act::Theme("auto".into()),
+        });
+        for b in theme::BUILTINS {
+            items.push(Item {
+                label: b.label.into(),
+                header: false,
+                checked: self.settings.theme == b.name,
+                act: Act::Theme(b.name.into()),
+            });
+        }
+        items.push(Item {
+            label: "MOTION".into(),
+            header: true,
+            checked: false,
+            act: Act::None,
+        });
+        items.push(Item {
+            label: "Animate the reels".into(),
+            header: false,
+            checked: self.settings.animate,
+            act: Act::Animate,
+        });
+        items.push(Item {
+            label: format!("{} {} . NIRUX AUDIO", self.info.name, self.info.version),
+            header: true,
+            checked: false,
+            act: Act::None,
+        });
+        let anchor = self.header_rects()[6].1;
+        self.open_menu(items, anchor);
+    }
+
+    fn menu_pick(&mut self, i: usize, button: u8) {
+        let Some(item) = self.menu.as_ref().and_then(|m| m.items.get(i)).cloned() else {
+            return;
+        };
+        if item.header {
+            return;
+        }
+        let act = if button == 3 {
+            match item.act {
+                Act::Preset(p) if p >= self.factory.len() => Act::Delete(p),
+                _ => return,
+            }
+        } else {
+            item.act
+        };
+        self.menu = None;
+        self.full = true;
+        match act {
+            Act::Preset(p) => {
+                if let Some(p) = self.preset_at(p) {
+                    self.load_preset(&p);
+                }
+            }
+            Act::Delete(p) => {
+                if let Some(path) = self.preset_at(p).and_then(|p| p.path) {
+                    let _ = std::fs::remove_file(path);
+                    self.reload_user();
+                    self.flash("PRESET DELETED");
+                }
+            }
+            Act::Scale(s) => {
+                self.settings.scale = s;
+                self.settings.save();
+                self.rebuild();
+                self.resize_to = Some(self.size());
+            }
+            Act::Theme(t) => {
+                self.settings.theme = t;
+                self.settings.save();
+                self.apply_theme();
+            }
+            Act::Animate => {
+                self.settings.animate = !self.settings.animate;
+                self.settings.save();
+            }
+            Act::OpenFolder => {
+                if let Some(d) = preset::user_dir(self.info.slug) {
+                    let _ = std::fs::create_dir_all(&d);
+                    self.want_open = Some(d);
+                }
+            }
+            Act::None => {}
+        }
+    }
+
+    /// Use these colours without saving them (screenshots, tests).
+    pub fn preview_theme(&mut self, choice: &str, scale: f32) {
+        self.settings.theme = choice.to_string();
+        self.settings.scale = scale;
+        self.theme = theme::resolve(choice);
+        self.pal = Palette::from_theme(&self.theme.colors);
+        self.rebuild();
+    }
+
+    /// Open a menu for a screenshot: "presets" or "settings".
+    pub fn preview_menu(&mut self, which: &str) {
+        match which {
+            "presets" => self.open_preset_menu(),
+            "settings" => self.open_settings_menu(),
+            _ => {}
+        }
+    }
+
+    fn apply_theme(&mut self) {
+        self.theme = theme::resolve(&self.settings.theme);
+        let pal = Palette::from_theme(&self.theme.colors);
+        if pal != self.pal {
+            self.pal = pal;
+            self.rebuild();
+        }
+    }
+
+    // ------------------------------------------------------------ frames
+
+    /// Whether the editor wants frames soon (moving needles, reels, a drag).
+    pub fn busy(&self) -> bool {
+        self.drag.is_some()
+            || Instant::now() < self.active_until
+            || self.message.is_some()
+            || self.entry.is_some()
+    }
+
+    /// Advance and draw what changed; returns dirty rectangles in device pixels.
+    pub fn tick(&mut self) -> Vec<(i32, i32, i32, i32)> {
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_tick).as_secs_f32().min(0.1);
+        self.last_tick = now;
+        // Follow theme changes (a few stat calls, once a second).
+        if now.duration_since(self.theme_checked) > Duration::from_secs(1) {
+            self.theme_checked = now;
+            let st = theme::stamp();
+            if st != self.theme_stamp {
+                self.theme_stamp = st;
+                self.apply_theme();
+            }
+        }
+        if self.settings.reload_if_changed() {
+            if self.settings.scale != self.scale_of_base() {
+                self.rebuild();
+                self.resize_to = Some(self.size());
+            }
+            self.apply_theme();
+        }
+        let act = self
+            .shared
+            .meters
+            .activity
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if act != self.activity {
+            self.activity = act;
+            self.active_until = now + Duration::from_millis(600);
+        }
+        if let Some((_, until)) = &self.message {
+            if now > *until {
+                self.message = None;
+            }
+        }
+        let active = now < self.active_until;
+        // Needles: the shared level is already averaged; ease the needle.
+        let m = &self.shared.meters;
+        let lv = [
+            0.5 * (m.in_rms[0].get() + m.in_rms[1].get()),
+            0.5 * (m.out_rms[0].get() + m.out_rms[1].get()),
+        ];
+        let peaks = [
+            Meters::take_peak(&m.in_peak[0]).max(Meters::take_peak(&m.in_peak[1])),
+            Meters::take_peak(&m.out_peak[0]).max(Meters::take_peak(&m.out_peak[1])),
+        ];
+        for k in 0..2 {
+            let target = if active { vu_position(lv[k]) } else { 0.0 };
+            let a = (dt * 12.0).min(1.0);
+            self.needles[k] += (target - self.needles[k]) * a;
+            if peaks[k] > crate::dsp::db_to_gain(-1.0) {
+                self.peak_hold[k] = now + Duration::from_millis(900);
+            }
+        }
+        if active && self.settings.animate {
+            let speed = self
+                .spec
+                .widgets
+                .iter()
+                .find_map(|w| match w {
+                    Widget::Reels {
+                        speed_param: Some(p),
+                        ..
+                    } => Some(*p),
+                    _ => None,
+                })
+                .map(|p| 1.0 + self.shared.get(p) * 0.5)
+                .unwrap_or(1.0);
+            self.reel_angle = (self.reel_angle + dt * 2.6 * speed) % std::f32::consts::TAU;
+        }
+        self.draw(now)
+    }
+
+    fn scale_of_base(&self) -> f32 {
+        self.base.width() as f32 / self.spec.width
+    }
+
+    fn cursor_on(&self, now: Instant) -> bool {
+        (now.duration_since(self.born).as_millis() / 450) % 2 == 0
+    }
+
+    fn header_look(&self, now: Instant) -> Look {
+        let text = self.lcd_text(self.cursor_on(now));
+        Look::Header(format!(
+            "{text}|{}|{:?}|{}",
+            self.slot,
+            self.hover,
+            self.shared.modified()
+        ))
+    }
+
+    fn lcd_text(&self, cursor: bool) -> String {
+        if let Some(e) = &self.entry {
+            let c = if cursor { "_" } else { " " };
+            return match e {
+                Entry::Value { param, text } => {
+                    format!("{}: {text}{c}", self.params[*param].short.to_uppercase())
+                }
+                Entry::SaveAs { text } => format!("SAVE AS: {text}{c}"),
+            };
+        }
+        if let Some((m, _)) = &self.message {
+            return m.clone();
+        }
+        let mut name = self.shared.preset_name().to_uppercase();
+        if self.shared.modified() {
+            name.push('*');
+        }
+        name
+    }
+
+    fn widget_look(&self, w: &Widget, i: usize, now: Instant) -> Look {
+        let hover = matches!(self.hover, Some(Hit::Widget(h)) | Some(Hit::Segment(h, _)) if h == i);
+        let dragging = self.drag.as_ref().is_some_and(|d| d.widget == i);
+        match w {
+            Widget::Knob { param, .. } | Widget::Toggle { param, .. } => {
+                Look::Value(self.shared.get(*param).to_bits(), hover, dragging)
+            }
+            Widget::Switch { param, .. } => {
+                let seg = match self.hover {
+                    Some(Hit::Segment(h, s)) if h == i => s as u32 + 1,
+                    _ => 0,
+                };
+                Look::Value(
+                    self.shared.get(*param).to_bits() ^ (seg << 24),
+                    hover,
+                    false,
+                )
+            }
+            Widget::Vu { meter, .. } => {
+                let k = if *meter == MeterSource::Input { 0 } else { 1 };
+                Look::Needle((self.needles[k] * 600.0) as i32, now < self.peak_hold[k])
+            }
+            Widget::Reduction { .. } => {
+                Look::Lamps(reduction_lamps(self.shared.meters.reduction.get()))
+            }
+            Widget::Reels { .. } => Look::Reels((self.reel_angle * 100.0) as i32),
+            Widget::Group { .. } => Look::None,
+        }
+    }
+
+    fn draw(&mut self, now: Instant) -> Vec<(i32, i32, i32, i32)> {
+        let s = self.scale();
+        let mut dirty: Vec<R> = Vec::new();
+        let full = std::mem::take(&mut self.full);
+        if full {
+            let (w, h) = (self.frame.width() as i32, self.frame.height() as i32);
+            copy_rect(&self.base, &mut self.frame, 0, 0, w, h);
+        }
+        // Header.
+        let hl = self.header_look(now);
+        if full || hl != self.header_look {
+            let r = R::new(0.0, 0.0, self.spec.width, HEADER);
+            if !full {
+                copy_rect(
+                    &self.base,
+                    &mut self.frame,
+                    0,
+                    0,
+                    (r.w * s).ceil() as i32,
+                    (r.h * s).ceil() as i32,
+                );
+            }
+            self.draw_header();
+            self.header_look = hl;
+            dirty.push(r);
+        }
+        let widgets = self.spec.widgets.clone();
+        for (i, w) in widgets.iter().enumerate() {
+            let look = self.widget_look(w, i, now);
+            if !full && look == self.looks[i] {
+                continue;
+            }
+            let r = dyn_rect(w);
+            if !full {
+                let d = to_device(r, s);
+                copy_rect(&self.base, &mut self.frame, d.0, d.1, d.2, d.3);
+            }
+            self.draw_dynamic(w, i, r);
+            self.looks[i] = look;
+            dirty.push(r);
+        }
+        if let Some(m) = self.menu.clone() {
+            if full {
+                self.draw_menu(&m);
+            }
+        }
+        if full {
+            return vec![(0, 0, self.frame.width() as i32, self.frame.height() as i32)];
+        }
+        dirty.iter().map(|r| to_device(*r, s)).collect()
+    }
+
+    fn canvas(&mut self, clip: Option<R>) -> Canvas<'_> {
+        let scale = self.scale();
+        Canvas {
+            pm: &mut self.frame,
+            scale,
+            fonts: &mut self.fonts,
+            clip,
+        }
+    }
+
+    fn draw_header(&mut self) {
+        let pal = self.pal;
+        let w = self.spec.width;
+        let lcd = lcd_rect(w);
+        let text = self.lcd_text(self.cursor_on(Instant::now()));
+        let category = {
+            let name = self.shared.preset_name();
+            self.presets()
+                .find(|p| p.name == name)
+                .map(|p| {
+                    if p.factory {
+                        p.category.to_uppercase()
+                    } else {
+                        "USER".into()
+                    }
+                })
+                .unwrap_or_default()
+        };
+        let editing = self.entry.is_some() || self.message.is_some();
+        let hover = self.hover;
+        let slot = self.slot;
+        let rects = self.header_rects();
+        let mut c = self.canvas(Some(R::new(0.0, 0.0, w, HEADER)));
+        // LCD glass.
+        c.rrect(lcd, 4.0, pal.lcd_bg, 1.0);
+        let inner = lcd.shrink(3.0);
+        // Scan lines.
+        let mut y = inner.y;
+        while y < inner.bottom() {
+            c.rect(R::new(inner.x, y, inner.w, 1.0), pal.lcd_on, 0.025);
+            y += 3.0;
+        }
+        // Arrows.
+        for (hit, r, glyph) in [(Hit::Prev, rects[0].1, "<"), (Hit::Next, rects[1].1, ">")] {
+            let on = hover == Some(hit);
+            c.retro(
+                r.cx() - 6.0,
+                r.cy() - 5.5,
+                1.6,
+                if on {
+                    pal.lcd_on
+                } else {
+                    pal.lcd_dim.mix(pal.lcd_on, 0.5)
+                },
+                None,
+                glyph,
+            );
+        }
+        // Text: fit the retro font, shrink when long.
+        let max_w = lcd.w - 56.0;
+        let n = text.chars().count().max(1) as f32;
+        let px = (max_w / (n * 8.0)).clamp(1.0, 2.0);
+        let tw = n * 8.0 * px;
+        let ty = if category.is_empty() || editing {
+            lcd.cy() - 3.5 * px
+        } else {
+            lcd.cy() - 3.5 * px - 4.0
+        };
+        c.retro(
+            lcd.cx() - tw * 0.5 + 1.0,
+            ty + 1.0,
+            px,
+            pal.lcd_on.mix(pal.lcd_bg, 0.75),
+            None,
+            &text,
+        );
+        c.retro(lcd.cx() - tw * 0.5, ty, px, pal.lcd_on, None, &text);
+        if !category.is_empty() && !editing {
+            c.text_spaced(
+                Face::Mono,
+                7.5,
+                lcd.cx(),
+                lcd.bottom() - 12.0,
+                Align::Center,
+                pal.lcd_on,
+                0.55,
+                &category,
+                1.2,
+            );
+        }
+        if hover == Some(Hit::Lcd) {
+            c.rrect_stroke(lcd.shrink(1.0), 3.0, pal.lcd_on, 0.25, 1.0);
+        }
+        // Buttons.
+        for (hit, r, label) in [
+            (Hit::SlotA, rects[3].1, "A"),
+            (Hit::SlotB, rects[4].1, "B"),
+            (Hit::Save, rects[5].1, "SAVE"),
+            (Hit::Gear, rects[6].1, ""),
+        ] {
+            let lit = (hit == Hit::SlotA && slot == 0) || (hit == Hit::SlotB && slot == 1);
+            button(&mut c, r, &pal, hover == Some(hit), lit);
+            if hit == Hit::Gear {
+                gear(
+                    &mut c,
+                    r.cx(),
+                    r.cy(),
+                    7.0,
+                    if hover == Some(hit) {
+                        pal.text
+                    } else {
+                        pal.label
+                    },
+                );
+            } else {
+                c.text_spaced(
+                    Face::Sans,
+                    10.0,
+                    r.cx(),
+                    r.cy() - 6.5,
+                    Align::Center,
+                    if lit { pal.led } else { pal.text },
+                    1.0,
+                    label,
+                    0.8,
+                );
+            }
+        }
+    }
+
+    fn draw_dynamic(&mut self, w: &Widget, i: usize, r: R) {
+        let pal = self.pal;
+        let hover = matches!(self.hover, Some(Hit::Widget(h)) if h == i);
+        let dragging = self.drag.as_ref().is_some_and(|d| d.widget == i);
+        let seg_hover = match self.hover {
+            Some(Hit::Segment(h, s)) if h == i => Some(s),
+            _ => None,
+        };
+        let shared = self.shared.clone();
+        let params = self.params;
+        let needles = self.needles;
+        let now = Instant::now();
+        let peaks = [now < self.peak_hold[0], now < self.peak_hold[1]];
+        let reel = self.reel_angle;
+        let mut c = self.canvas(Some(r));
+        match w {
+            Widget::Knob {
+                param, x, y, size, ..
+            } => {
+                let p = &params[*param];
+                let v = shared.get(*param);
+                knob_dynamic(&mut c, *x, *y, *size, p, v, &pal, hover || dragging);
+            }
+            Widget::Switch { param, rect, .. } => {
+                let p = &params[*param];
+                let v = shared.get(*param) as usize;
+                let Kind::Choice(opts) = p.kind else { return };
+                let n = opts.len();
+                let sw = rect.w / n as f32;
+                for (k, o) in opts.iter().enumerate() {
+                    let br = R::new(rect.x + k as f32 * sw + 1.0, rect.y, sw - 2.0, rect.h);
+                    let on = k == v;
+                    button(&mut c, br, &pal, seg_hover == Some(k), on);
+                    lamp(&mut c, br.x + 8.0, br.cy(), 2.6, &pal, on);
+                    let label = o.to_uppercase();
+                    c.text_spaced(
+                        Face::Sans,
+                        9.5,
+                        br.cx() + 4.0,
+                        br.cy() - 6.0,
+                        Align::Center,
+                        if on { pal.text } else { pal.label },
+                        1.0,
+                        &label,
+                        0.6,
+                    );
+                }
+            }
+            Widget::Toggle { param, rect, label } => {
+                let on = shared.get(*param) >= 0.5;
+                button(&mut c, *rect, &pal, hover, on);
+                lamp(&mut c, rect.x + 10.0, rect.cy(), 3.0, &pal, on);
+                c.text_spaced(
+                    Face::Sans,
+                    9.5,
+                    rect.cx() + 6.0,
+                    rect.cy() - 6.0,
+                    Align::Center,
+                    if on { pal.text } else { pal.label },
+                    1.0,
+                    &label.to_uppercase(),
+                    0.6,
+                );
+            }
+            Widget::Vu { meter, rect, .. } => {
+                let k = if *meter == MeterSource::Input { 0 } else { 1 };
+                vu_needle(&mut c, *rect, needles[k], peaks[k], &pal);
+            }
+            Widget::Reduction { rect } => {
+                let lit = reduction_lamps(shared.meters.reduction.get());
+                reduction_dynamic(&mut c, *rect, lit, &pal);
+            }
+            Widget::Reels { rect, .. } => {
+                reels_dynamic(&mut c, *rect, reel, &pal);
+            }
+            Widget::Group { .. } => {}
+        }
+    }
+
+    fn draw_menu(&mut self, m: &Menu) {
+        let pal = self.pal;
+        let mut c = self.canvas(None);
+        c.rrect(m.rect.grow(1.0).shrink(-2.0), 7.0, Rgb::BLACK, 0.35);
+        c.rrect(m.rect, 5.0, pal.panel.mix(Rgb::BLACK, 0.2), 1.0);
+        c.rrect_stroke(m.rect, 5.0, pal.edge, 1.0, 1.0);
+        for (row, item) in m.items.iter().enumerate().skip(m.scroll).take(m.rows) {
+            let y = m.rect.y + 4.0 + (row - m.scroll) as f32 * ROW;
+            let r = R::new(m.rect.x + 4.0, y, m.rect.w - 8.0, ROW);
+            if item.header {
+                c.text_spaced(
+                    Face::Sans,
+                    8.5,
+                    r.x + 8.0,
+                    y + 5.0,
+                    Align::Left,
+                    pal.accent,
+                    0.9,
+                    &item.label,
+                    1.0,
+                );
+                continue;
+            }
+            if m.hover == Some(row) {
+                c.rrect(r, 3.0, pal.accent, 0.22);
+            }
+            if item.checked {
+                lamp(&mut c, r.x + 10.0, r.cy(), 2.6, &pal, true);
+            }
+            c.text(
+                Face::Sans,
+                11.5,
+                r.x + 22.0,
+                y + 3.0,
+                Align::Left,
+                pal.text,
+                1.0,
+                &item.label,
+            );
+        }
+        if m.items.len() > m.rows {
+            let track = m.rect.shrink(4.0);
+            let h = track.h * m.rows as f32 / m.items.len() as f32;
+            let y = track.y + (track.h - h) * m.scroll as f32 / (m.items.len() - m.rows) as f32;
+            c.rrect(R::new(track.right() - 3.0, y, 3.0, h), 1.5, pal.label, 0.6);
+        }
+    }
+}
+
+/// Logical to device pixels, rounded outwards.
+fn to_device(r: R, s: f32) -> (i32, i32, i32, i32) {
+    let x0 = (r.x * s).floor() as i32;
+    let y0 = (r.y * s).floor() as i32;
+    let x1 = (r.right() * s).ceil() as i32;
+    let y1 = (r.bottom() * s).ceil() as i32;
+    (x0, y0, x1 - x0, y1 - y0)
+}
+
+pub fn lcd_rect(width: f32) -> R {
+    let w = (width * 0.42).clamp(240.0, 380.0);
+    R::new(width * 0.5 - w * 0.5 + 10.0, 8.0, w, 36.0)
+}
+
+/// The area a widget's moving parts may touch.
+fn dyn_rect(w: &Widget) -> R {
+    match w {
+        Widget::Knob { x, y, size, .. } => R::new(
+            x - size * 0.5 - 8.0,
+            y - size * 0.5 - 8.0,
+            size + 16.0,
+            size + 30.0,
+        ),
+        Widget::Switch { rect, .. } | Widget::Toggle { rect, .. } => rect.grow(1.0),
+        Widget::Vu { rect, .. } => rect.shrink(3.0),
+        Widget::Reduction { rect } => *rect,
+        Widget::Reels { rect, .. } => rect.shrink(4.0),
+        Widget::Group { rect, .. } => *rect,
+    }
+}
+
+/// VU scale position 0..1 for a linear RMS level (0 VU = -18 dBFS).
+pub fn vu_position(rms: f32) -> f32 {
+    let db = crate::dsp::gain_to_db(rms.max(1e-6)) + 18.0;
+    (0.8 + db / 36.0).clamp(0.0, 1.08)
+}
+
+fn reduction_lamps(db: f32) -> u32 {
+    const STEPS: [f32; 8] = [0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 10.0];
+    STEPS.iter().filter(|&&s| db >= s).count() as u32
+}
+
+// -------------------------------------------------------------- drawing
+
+fn draw_faceplate(c: &mut Canvas, spec: &EditorSpec, pal: &Palette, info: &PluginInfo) {
+    let (w, h) = (spec.width, spec.height);
+    // Chassis with a soft vertical light and fine brushed lines.
+    c.gradient(R::new(0.0, 0.0, w, h), 0.0, pal.chassis_hi, pal.chassis_lo);
+    let mut seed = 0x9e37_79b9u32;
+    let mut y = 0.0;
+    while y < h {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        let a = 0.015 + (seed % 100) as f32 / 100.0 * 0.03;
+        let col = if (seed >> 8) % 2 == 0 {
+            Rgb::WHITE
+        } else {
+            Rgb::BLACK
+        };
+        c.rect(R::new(0.0, y, w, 1.0), col, a);
+        y += 2.0;
+    }
+    // Header strip.
+    c.gradient(
+        R::new(0.0, 0.0, w, HEADER),
+        0.0,
+        pal.panel.mix(Rgb::WHITE, 0.04),
+        pal.panel.mix(Rgb::BLACK, 0.1),
+    );
+    c.rect(R::new(0.0, HEADER - 1.0, w, 1.0), Rgb::BLACK, 0.45);
+    c.rect(R::new(0.0, HEADER, w, 1.0), Rgb::WHITE, 0.07);
+    // Logo in the retro font with an accent bar (the NIRUX stripes).
+    let px = 2.6;
+    c.retro_dots(16.0, 10.0, px, 1.0, Rgb::BLACK, None, info.name);
+    c.retro_dots(15.0, 9.0, px, 1.0, pal.text, None, info.name);
+    for (k, a) in [1.0f32, 0.7, 0.45].iter().enumerate() {
+        c.rect(
+            R::new(16.0 + k as f32 * 9.0, 32.0, 7.0, 3.0),
+            pal.accent,
+            *a,
+        );
+    }
+    c.text_spaced(
+        Face::Sans,
+        8.0,
+        46.0,
+        30.5,
+        Align::Left,
+        pal.label,
+        1.0,
+        spec.tagline,
+        1.3,
+    );
+    // Screws in the corners.
+    for (x, y) in [
+        (8.0, HEADER + 8.0),
+        (w - 8.0, HEADER + 8.0),
+        (8.0, h - 8.0),
+        (w - 8.0, h - 8.0),
+    ] {
+        c.circle(x, y, 3.2, pal.chassis_lo.mix(Rgb::BLACK, 0.3), 1.0);
+        c.circle(x, y, 2.6, pal.chassis_hi, 1.0);
+        c.line(
+            x - 1.8,
+            y - 1.0,
+            x + 1.8,
+            y + 1.0,
+            pal.chassis_lo.mix(Rgb::BLACK, 0.4),
+            1.0,
+            0.9,
+        );
+    }
+    // Badge bottom right.
+    let badge = "NIRUX AUDIO";
+    c.text_spaced(
+        Face::Sans,
+        7.5,
+        w - 18.0,
+        h - 15.0,
+        Align::Right,
+        pal.label,
+        0.8,
+        badge,
+        1.6,
+    );
+}
+
+fn engraved(c: &mut Canvas, x: f32, y: f32, align: Align, pal: &Palette, text: &str, size: f32) {
+    let up = text.to_uppercase();
+    let (hi, lo) = if pal.light {
+        (Rgb::WHITE, pal.label)
+    } else {
+        (Rgb::BLACK, pal.label)
+    };
+    c.text_spaced(Face::Sans, size, x, y + 0.8, align, hi, 0.5, &up, 1.2);
+    c.text_spaced(Face::Sans, size, x, y, align, lo, 1.0, &up, 1.2);
+}
+
+fn draw_static(c: &mut Canvas, w: &Widget, pal: &Palette, params: &[ParamInfo]) {
+    match w {
+        Widget::Group { rect, label } => {
+            c.rrect(*rect, 6.0, pal.panel, 0.55);
+            c.rrect_stroke(
+                *rect,
+                6.0,
+                Rgb::BLACK,
+                if pal.light { 0.12 } else { 0.35 },
+                1.0,
+            );
+            c.rrect_stroke(
+                rect.shrink(1.0),
+                5.0,
+                Rgb::WHITE,
+                if pal.light { 0.5 } else { 0.05 },
+                1.0,
+            );
+            if !label.is_empty() {
+                engraved(c, rect.x + 10.0, rect.y + 6.0, Align::Left, pal, label, 8.0);
+            }
+        }
+        Widget::Knob {
+            param,
+            x,
+            y,
+            size,
+            label,
+        } => {
+            let p = &params[*param];
+            let r = size * 0.5;
+            engraved(c, *x, y - r - 17.0, Align::Center, pal, label, 8.5);
+            // Scale dots around the travel.
+            for k in 0..=10 {
+                let a = (-135.0 + 27.0 * k as f32).to_radians();
+                let rr = r + 4.5;
+                let big = k % 5 == 0;
+                c.circle(
+                    x + rr * a.sin(),
+                    y - rr * a.cos(),
+                    if big { 1.3 } else { 0.8 },
+                    pal.label,
+                    0.8,
+                );
+            }
+            let _ = p;
+            // Skirt and shadow.
+            c.circle(*x + 1.0, *y + 2.0, r - 1.0, Rgb::BLACK, 0.35);
+            c.disc(*x, *y, r - 2.0, pal.knob_hi, pal.knob.mix(Rgb::BLACK, 0.4));
+        }
+        Widget::Switch { rect, label, .. } => {
+            engraved(c, rect.cx(), rect.y - 15.0, Align::Center, pal, label, 8.0);
+        }
+        Widget::Toggle { .. } => {}
+        Widget::Vu { rect, label, .. } => vu_face(c, *rect, label, pal),
+        Widget::Reduction { rect } => {
+            engraved(c, rect.x - 6.0, rect.y - 2.0, Align::Right, pal, "GR", 7.5);
+            reduction_dynamic(c, *rect, 0, pal);
+            for (k, l) in ["1", "3", "6", "10"].iter().enumerate() {
+                let idx = [1, 3, 5, 7][k];
+                let lw = rect.w / 8.0;
+                c.text(
+                    Face::Sans,
+                    7.0,
+                    rect.x + lw * (idx as f32 + 0.5),
+                    rect.bottom() + 2.0,
+                    Align::Center,
+                    pal.label,
+                    0.9,
+                    l,
+                );
+            }
+        }
+        Widget::Reels { rect, .. } => reels_static(c, *rect, pal),
+    }
+}
+
+fn button(c: &mut Canvas, r: R, pal: &Palette, hover: bool, lit: bool) {
+    c.rrect(
+        r.grow(0.5),
+        4.0,
+        Rgb::BLACK,
+        if pal.light { 0.25 } else { 0.55 },
+    );
+    let top = if lit {
+        pal.chassis_hi.mix(pal.accent, 0.12)
+    } else {
+        pal.chassis_hi
+            .mix(Rgb::WHITE, if hover { 0.08 } else { 0.0 })
+    };
+    let bottom = if lit {
+        pal.chassis.mix(pal.accent, 0.10)
+    } else {
+        pal.chassis_lo
+            .mix(Rgb::WHITE, if hover { 0.05 } else { 0.0 })
+    };
+    c.gradient(r, 3.5, top, bottom);
+    c.rect(
+        R::new(r.x + 3.0, r.y + 1.0, r.w - 6.0, 1.0),
+        Rgb::WHITE,
+        if pal.light { 0.5 } else { 0.12 },
+    );
+}
+
+fn lamp(c: &mut Canvas, x: f32, y: f32, r: f32, pal: &Palette, on: bool) {
+    if on {
+        c.circle(x, y, r * 2.2, pal.led, 0.16);
+        c.circle(x, y, r, pal.led, 1.0);
+        c.circle(x - r * 0.3, y - r * 0.3, r * 0.4, Rgb::WHITE, 0.6);
+    } else {
+        c.circle(x, y, r, pal.led_off, 1.0);
+    }
+}
+
+fn gear(c: &mut Canvas, x: f32, y: f32, r: f32, col: Rgb) {
+    for k in 0..8 {
+        let a = k as f32 * std::f32::consts::TAU / 8.0;
+        c.line(
+            x + r * 0.55 * a.sin(),
+            y - r * 0.55 * a.cos(),
+            x + r * a.sin(),
+            y - r * a.cos(),
+            col,
+            1.0,
+            2.2,
+        );
+    }
+    c.ring(x, y, r * 0.55, col, 1.0, 2.0);
+}
+
+fn knob_dynamic(
+    c: &mut Canvas,
+    x: f32,
+    y: f32,
+    size: f32,
+    p: &ParamInfo,
+    v: f32,
+    pal: &Palette,
+    hot: bool,
+) {
+    let r = size * 0.5;
+    let n = p.to_normalized(v);
+    let a0 = (-135.0f32).to_radians();
+    let a1 = (135.0f32).to_radians();
+    let av = a0 + (a1 - a0) * n;
+    // A bipolar parameter (min < 0 < max) lights from the centre.
+    let from = if p.min < 0.0 && p.max > 0.0 { 0.0 } else { a0 };
+    // The value ring sits on the knob's skirt.
+    let ring_r = r - 3.5;
+    c.arc(x, y, ring_r, a0, a1, Rgb::BLACK, 0.45, 3.0);
+    let (lo, hi) = if av < from { (av, from) } else { (from, av) };
+    c.arc(
+        x,
+        y,
+        ring_r,
+        lo,
+        hi,
+        pal.accent,
+        if hot { 1.0 } else { 0.9 },
+        3.0,
+    );
+    // The cap.
+    let cap = r * 0.70;
+    c.disc(
+        x,
+        y,
+        cap,
+        pal.knob_hi.mix(Rgb::WHITE, if hot { 0.12 } else { 0.0 }),
+        pal.knob,
+    );
+    c.ring(x, y, cap, Rgb::BLACK, 0.5, 1.0);
+    // Pointer.
+    let (s, co) = (av.sin(), av.cos());
+    c.line(
+        x + s * cap * 0.25,
+        y - co * cap * 0.25,
+        x + s * cap * 0.92,
+        y - co * cap * 0.92,
+        pal.text,
+        1.0,
+        2.2,
+    );
+    // Value read-out.
+    let text = p.format(v);
+    c.text(
+        Face::Mono,
+        8.5,
+        x,
+        y + r + 6.0,
+        Align::Center,
+        if hot { pal.accent } else { pal.label },
+        1.0,
+        &text,
+    );
+}
+
+fn vu_face(c: &mut Canvas, rect: R, label: &str, pal: &Palette) {
+    c.rrect(rect, 4.0, Rgb(20, 20, 22), 1.0);
+    let face = rect.shrink(3.0);
+    c.gradient(face, 2.5, pal.vu_top, pal.vu_bottom);
+    let (pivot, arc_r) = vu_geometry(face);
+    let at = |v: f32, rr: f32| {
+        let a = (-48.0 + 96.0 * v.clamp(0.0, 1.0)).to_radians();
+        (pivot.0 + rr * a.sin(), pivot.1 - rr * a.cos())
+    };
+    let db = |d: f32| 0.8 + d / 36.0;
+    let a_lo = (-48.0 + 96.0 * db(-20.0)).to_radians();
+    let a_0 = (-48.0 + 96.0 * db(0.0)).to_radians();
+    let a_hi = (-48.0 + 96.0 * db(3.0)).to_radians();
+    c.arc(pivot.0, pivot.1, arc_r, a_lo, a_0, pal.ink, 1.0, 1.0);
+    c.arc(pivot.0, pivot.1, arc_r, a_0, a_hi, pal.needle_red, 1.0, 2.4);
+    for (d, t) in [
+        (-20.0, Some("20")),
+        (-10.0, Some("10")),
+        (-7.0, Some("7")),
+        (-5.0, Some("5")),
+        (-3.0, Some("3")),
+        (-2.0, None),
+        (-1.0, None),
+        (0.0, Some("0")),
+        (1.0, None),
+        (2.0, None),
+        (3.0, Some("+3")),
+    ] {
+        let v = db(d);
+        let col = if d > 0.0 { pal.needle_red } else { pal.ink };
+        let long = t.is_some();
+        let (x0, y0) = at(v, arc_r);
+        let (x1, y1) = at(v, arc_r + if long { 5.0 } else { 3.0 });
+        c.line(x0, y0, x1, y1, col, 1.0, 1.0);
+        if let Some(t) = t {
+            let (tx, ty) = at(v, arc_r + 11.0);
+            c.text(Face::Sans, 7.5, tx, ty - 5.0, Align::Center, col, 1.0, t);
+        }
+    }
+    c.text_spaced(
+        Face::Sans,
+        13.0,
+        pivot.0,
+        pivot.1 - arc_r * 0.55,
+        Align::Center,
+        pal.ink,
+        0.85,
+        "VU",
+        1.0,
+    );
+    c.text_spaced(
+        Face::Sans,
+        7.5,
+        face.x + 8.0,
+        face.bottom() - 13.0,
+        Align::Left,
+        pal.ink,
+        0.7,
+        &label.to_uppercase(),
+        1.2,
+    );
+    c.text_spaced(
+        Face::Sans,
+        6.5,
+        face.right() - 8.0,
+        face.bottom() - 12.0,
+        Align::Right,
+        pal.ink,
+        0.55,
+        "PEAK",
+        1.0,
+    );
+}
+
+fn vu_geometry(face: R) -> ((f32, f32), f32) {
+    let arc_r = (face.w * 0.5 - 16.0).min(face.h - 24.0).max(10.0);
+    let pivot = (face.cx(), face.y + 18.0 + arc_r);
+    (pivot, arc_r)
+}
+
+fn vu_needle(c: &mut Canvas, rect: R, pos: f32, peak: bool, pal: &Palette) {
+    let face = rect.shrink(3.0);
+    let (pivot, arc_r) = vu_geometry(face);
+    let a = (-48.0 + 96.0 * pos.clamp(-0.05, 1.08)).to_radians();
+    let len = arc_r + 4.0;
+    let tip = (pivot.0 + len * a.sin(), pivot.1 - len * a.cos());
+    c.line(
+        pivot.0 + 1.2,
+        pivot.1 + 1.0,
+        tip.0 + 1.2,
+        tip.1 + 1.0,
+        Rgb::BLACK,
+        0.2,
+        1.3,
+    );
+    c.line(pivot.0, pivot.1, tip.0, tip.1, Rgb(25, 22, 20), 1.0, 1.3);
+    c.circle(pivot.0, pivot.1, 4.0, Rgb(34, 32, 30), 1.0);
+    c.circle(pivot.0 - 1.0, pivot.1 - 1.0, 1.4, Rgb::WHITE, 0.25);
+    // Peak lamp.
+    let (lx, ly) = (face.right() - 10.0, face.bottom() - 18.0);
+    if peak {
+        c.circle(lx, ly, 6.0, pal.needle_red, 0.25);
+        c.circle(lx, ly, 3.0, Rgb(255, 70, 50), 1.0);
+    } else {
+        c.circle(lx, ly, 3.0, Rgb(120, 50, 40), 0.55);
+    }
+    // Glass reflection.
+    c.rrect(
+        R::new(face.x, face.y, face.w, face.h * 0.22),
+        2.0,
+        Rgb::WHITE,
+        0.10,
+    );
+}
+
+fn reduction_dynamic(c: &mut Canvas, rect: R, lit: u32, pal: &Palette) {
+    let n = 8;
+    let lw = rect.w / n as f32;
+    for k in 0..n {
+        let r = R::new(rect.x + k as f32 * lw + 1.0, rect.y, lw - 2.0, rect.h);
+        let on = (k as u32) < lit;
+        let col = if k >= 6 { pal.warn } else { pal.led };
+        c.rrect(r, 1.5, Rgb::BLACK, 0.5);
+        if on {
+            c.rrect(r.shrink(1.0), 1.0, col, 1.0);
+        } else {
+            c.rrect(r.shrink(1.0), 1.0, pal.led_off, 1.0);
+        }
+    }
+}
+
+fn reel_centres(rect: R) -> ((f32, f32), (f32, f32), f32) {
+    let r = (rect.h * 0.40).min(rect.w * 0.2);
+    let y = rect.y + rect.h * 0.47;
+    ((rect.x + rect.w * 0.25, y), (rect.x + rect.w * 0.75, y), r)
+}
+
+fn reels_static(c: &mut Canvas, rect: R, pal: &Palette) {
+    // Smoked glass window.
+    c.rrect(rect.grow(1.0), 7.0, Rgb::BLACK, 0.5);
+    c.gradient(
+        rect,
+        6.0,
+        Rgb(22, 22, 25).mix(pal.chassis, 0.2),
+        Rgb(10, 10, 12),
+    );
+    // The heads and tape path.
+    let ((lx, ly), (rx, ry), r) = reel_centres(rect);
+    let head_y = rect.bottom() - 14.0;
+    c.rrect(
+        R::new(rect.cx() - 20.0, head_y - 6.0, 40.0, 12.0),
+        3.0,
+        Rgb(70, 72, 76),
+        1.0,
+    );
+    c.rrect(
+        R::new(rect.cx() - 6.0, head_y - 8.0, 12.0, 6.0),
+        1.5,
+        Rgb(150, 152, 156),
+        1.0,
+    );
+    c.circle(rect.cx() - 34.0, head_y, 4.0, Rgb(120, 122, 126), 1.0);
+    c.circle(rect.cx() + 34.0, head_y, 4.0, Rgb(120, 122, 126), 1.0);
+    let tape = Rgb(52, 36, 26);
+    let pack_l = r * 0.92;
+    let pack_r = r * 0.62;
+    c.line(
+        lx - pack_l * 0.2,
+        ly + pack_l * 0.98,
+        rect.cx() - 34.0,
+        head_y + 4.0,
+        tape,
+        1.0,
+        1.6,
+    );
+    c.line(
+        rect.cx() - 34.0,
+        head_y + 4.0,
+        rect.cx() + 34.0,
+        head_y + 4.0,
+        tape,
+        1.0,
+        1.6,
+    );
+    c.line(
+        rect.cx() + 34.0,
+        head_y + 4.0,
+        rx + pack_r * 0.2,
+        ry + pack_r * 0.98,
+        tape,
+        1.0,
+        1.6,
+    );
+    // Tape packs (the reels turn over them).
+    c.circle(lx, ly, pack_l, tape, 1.0);
+    c.circle(rx, ry, pack_r, tape, 1.0);
+    c.ring(lx, ly, pack_l * 0.85, Rgb(70, 50, 38), 0.6, 0.8);
+    c.ring(rx, ry, pack_r * 0.8, Rgb(70, 50, 38), 0.6, 0.8);
+    // A label strip: the NIRUX accent tape.
+    c.text_spaced(
+        Face::Sans,
+        7.0,
+        rect.cx(),
+        rect.y + 6.0,
+        Align::Center,
+        Rgb(150, 152, 156),
+        0.8,
+        "NIRUX  .  MASTER TAPE  .  1/4 INCH",
+        1.4,
+    );
+}
+
+fn reels_dynamic(c: &mut Canvas, rect: R, angle: f32, pal: &Palette) {
+    let ((lx, ly), (rx, ry), r) = reel_centres(rect);
+    for (cx, cy, a) in [(lx, ly, angle), (rx, ry, angle * 1.35)] {
+        // The flange: translucent with three windows.
+        c.ring(cx, cy, r, Rgb(180, 184, 190), 0.55, 1.4);
+        for k in 0..3 {
+            let t = a + k as f32 * std::f32::consts::TAU / 3.0;
+            let mid = t + 0.52;
+            let pts = [
+                (cx + r * 0.28 * t.sin(), cy - r * 0.28 * t.cos()),
+                (cx + r * 0.92 * t.sin(), cy - r * 0.92 * t.cos()),
+                (
+                    cx + r * 0.92 * (t + 0.35).sin(),
+                    cy - r * 0.92 * (t + 0.35).cos(),
+                ),
+                (
+                    cx + r * 0.32 * (t + 0.3).sin(),
+                    cy - r * 0.32 * (t + 0.3).cos(),
+                ),
+            ];
+            c.polygon(&pts, Rgb(205, 208, 214), 0.16);
+            let _ = mid;
+        }
+        // Hub with teeth.
+        c.circle(cx, cy, r * 0.24, Rgb(200, 202, 206), 1.0);
+        c.circle(cx, cy, r * 0.13, Rgb(20, 20, 22), 1.0);
+        for k in 0..3 {
+            let t = a + k as f32 * std::f32::consts::TAU / 3.0;
+            c.line(
+                cx + r * 0.08 * t.sin(),
+                cy - r * 0.08 * t.cos(),
+                cx + r * 0.16 * t.sin(),
+                cy - r * 0.16 * t.cos(),
+                Rgb(200, 202, 206),
+                1.0,
+                2.0,
+            );
+        }
+        // An accent marker on the flange so the turn reads at a glance.
+        c.circle(
+            cx + r * 0.8 * a.sin(),
+            cy - r * 0.8 * a.cos(),
+            2.0,
+            pal.accent,
+            0.9,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn vu_scale() {
+        assert!((vu_position(crate::dsp::db_to_gain(-18.0)) - 0.8).abs() < 1e-4);
+        assert_eq!(vu_position(0.0), 0.0);
+        assert_eq!(reduction_lamps(0.0), 0);
+        assert_eq!(reduction_lamps(3.5), 4);
+        assert_eq!(reduction_lamps(20.0), 8);
+    }
+}

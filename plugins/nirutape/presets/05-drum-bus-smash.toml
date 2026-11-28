@@ -1,0 +1,11 @@
+name = "Drum Bus Smash"
+category = "Drums"
+# Hot tape and heavy compression: punchy, dense drums. Blend with Mix to taste.
+
+[params]
+drive = 70
+bias = -10
+compression = 75
+tape = "Hot"
+speed = "15 ips"
+mix = 70

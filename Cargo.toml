@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = ["crates/niruaudio", "plugins/nirutape", "xtask"]
+
+[workspace.package]
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+repository = "https://github.com/nirucon/nirux-audio"
+
+[workspace.dependencies]
+niruaudio = { path = "crates/niruaudio" }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[profile.dev]
+opt-level = 1
