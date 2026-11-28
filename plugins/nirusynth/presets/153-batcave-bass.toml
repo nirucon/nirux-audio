@@ -1,0 +1,40 @@
+# A driven batcave bass that rings out: a saw with a buzzing narrow pulse, a picked filter snap and a long dying decay, no chorus.
+name = "Batcave Bass"
+category = "Old School Goth"
+
+[params]
+o1_wave = "Saw"
+o1_level = 70
+o2_wave = "Square"
+o2_shape = 75
+o2_oct = "-1"
+o2_fine = 4
+o2_level = 40
+f1_type = "Ladder"
+f1_cutoff = 420
+f1_reso = 40
+f1_drive = 55
+f1_key = 40
+f1_env = 60
+fenv_attack = 0.5
+fenv_decay = 160
+fenv_sustain = 10
+fenv_release = 150
+amp_attack = 1
+amp_decay = 3200
+amp_sustain = 25
+amp_release = 220
+amp_curve = 60
+m1_src = "Velocity"
+m1_dst = "Cutoff"
+m1_amount = 25
+drift = 10
+spread = 0
+velocity = 55
+tape_drive = 40
+tape_mix = 100
+reverb_size = 35
+reverb_decay = "1.2 s"
+reverb_tone = 35
+reverb_mix = 8
+output = 0.1

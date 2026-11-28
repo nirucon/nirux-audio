@@ -1,0 +1,44 @@
+# A gothic harpsichord with both choirs drawn: two quilled pulses an octave apart, slightly out of tune, a soft sixteen-foot saw below and a slow chorus.
+name = "Gothic Harpsichord"
+category = "Old School Goth"
+
+[params]
+o1_wave = "Square"
+o1_shape = 55
+o1_level = 50
+o2_wave = "Square"
+o2_shape = 72
+o2_oct = "+1"
+o2_fine = 7
+o2_level = 40
+o3_wave = "Saw"
+o3_oct = "-1"
+o3_level = 25
+f1_type = "Low"
+f1_cutoff = 2400
+f1_reso = 20
+f1_key = 70
+f1_env = 25
+fenv_attack = 0.5
+fenv_decay = 300
+fenv_sustain = 0
+f2_type = "High"
+f2_cutoff = 90
+f2_reso = 5
+amp_attack = 1.5
+amp_decay = 4500
+amp_sustain = 0
+amp_release = 280
+amp_curve = 70
+drift = 8
+spread = 60
+velocity = 25
+chorus_mode = "Chorus"
+chorus_rate = 0.35
+chorus_depth = 45
+chorus_mix = 40
+reverb_size = 75
+reverb_decay = "4 s"
+reverb_tone = 40
+reverb_mix = 28
+output = 2.6

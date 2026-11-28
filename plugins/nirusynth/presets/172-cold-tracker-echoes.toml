@@ -1,0 +1,41 @@
+# Slow chip arpeggio for night scenes: a hollow triangle and pulse walk down your chord over two octaves in eighths, ringing into long echoes.
+name = "Cold Tracker Echoes"
+category = "Retro SID"
+data = "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+
+[params]
+o1_wave = "Triangle"
+o1_level = 70
+o2_wave = "Square"
+o2_shape = 60
+o2_oct = "+1"
+o2_level = 20
+f1_type = "Low"
+f1_cutoff = 1800
+f1_reso = 20
+f1_key = 50
+f1_env = 20
+fenv_attack = 1
+fenv_decay = 400
+fenv_sustain = 10
+amp_attack = 2
+amp_decay = 900
+amp_sustain = 20
+amp_release = 700
+amp_curve = 65
+drift = 0
+spread = 50
+velocity = 40
+delay_time = "1/4 D"
+delay_feedback = 55
+delay_mix = 30
+delay_mode = "Ping-Pong"
+reverb_size = 80
+reverb_decay = "6 s"
+reverb_tone = 30
+reverb_mix = 28
+arp_mode = "Down"
+arp_rate = "1/8"
+arp_octaves = "2"
+arp_gate = 70
+output = 4.9

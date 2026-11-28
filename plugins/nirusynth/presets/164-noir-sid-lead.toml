@@ -1,0 +1,44 @@
+# A noir lead from a home computer sound chip (mono): one pulse whose width breathes slowly, a 12 dB filter, delayed vibrato and a dotted echo.
+name = "Noir SID Lead"
+category = "Retro SID"
+
+[params]
+voice_mode = "Mono"
+glide = 25
+o1_wave = "Square"
+o1_shape = 35
+o1_level = 80
+f1_type = "Low"
+f1_cutoff = 1600
+f1_reso = 35
+f1_key = 50
+f1_env = 20
+fenv_attack = 2
+fenv_decay = 500
+fenv_sustain = 50
+amp_attack = 2
+amp_decay = 500
+amp_sustain = 80
+amp_release = 250
+lfo1_shape = "Triangle"
+lfo1_rate = 6
+lfo1_fade = 700
+m1_src = "LFO 1"
+m1_dst = "Pitch"
+m1_amount = 7
+lfo2_shape = "Triangle"
+lfo2_rate = 0.4
+m2_src = "LFO 2"
+m2_dst = "Shape 1"
+m2_amount = 30
+drift = 0
+spread = 0
+velocity = 30
+delay_time = "1/8 D"
+delay_feedback = 40
+delay_mix = 25
+reverb_size = 50
+reverb_decay = "2.5 s"
+reverb_tone = 40
+reverb_mix = 15
+output = -1.6

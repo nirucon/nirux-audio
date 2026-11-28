@@ -1,0 +1,47 @@
+# A worn parlour piano that nobody tunes: honky strings wide apart, a woody knock and a tired old recording.
+name = "Worn Parlour Piano"
+category = "Lofi Noir"
+
+[params]
+o1_wave = "Triangle"
+o1_shape = 40
+o1_level = 75
+o2_wave = "Sine"
+o2_oct = "+1"
+o2_fine = 14
+o2_level = 30
+fm_source = "Osc 2"
+fm_amount = 20
+o3_wave = "Triangle"
+o3_shape = 40
+o3_fine = -11
+o3_level = 45
+f1_type = "Low"
+f1_cutoff = 2300
+f1_reso = 12
+f1_key = 55
+f1_env = 30
+fenv_attack = 1
+fenv_decay = 600
+fenv_sustain = 0
+f2_type = "High"
+f2_cutoff = 140
+f2_reso = 5
+amp_attack = 1
+amp_decay = 4200
+amp_sustain = 0
+amp_release = 400
+amp_curve = 70
+m1_src = "Velocity"
+m1_dst = "FM"
+m1_amount = 25
+drift = 25
+spread = 55
+velocity = 70
+tape_age = 35
+tape_wow = 15
+reverb_size = 40
+reverb_decay = "1.5 s"
+reverb_tone = 40
+reverb_mix = 15
+output = 3.7

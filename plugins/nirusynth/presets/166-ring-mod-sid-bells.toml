@@ -1,0 +1,38 @@
+# Clanging chip bells: a triangle ring-modulated by an off-key partner, the clang dying into a hollow tone with a ping-pong echo.
+name = "Ring Mod SID Bells"
+category = "Retro SID"
+
+[params]
+o1_wave = "Triangle"
+o1_level = 80
+o2_wave = "Triangle"
+o2_oct = "+1"
+o2_semi = 6
+o2_level = 0
+fm_source = "Osc 2"
+fm_amount = 40
+f1_type = "Low"
+f1_cutoff = 4000
+f1_reso = 15
+f1_key = 40
+f1_env = 0
+amp_attack = 0.5
+amp_decay = 2400
+amp_sustain = 0
+amp_release = 1200
+amp_curve = 65
+m1_src = "Amp Env"
+m1_dst = "FM"
+m1_amount = 35
+drift = 0
+spread = 40
+velocity = 45
+delay_time = "1/4 T"
+delay_feedback = 45
+delay_mix = 22
+delay_mode = "Ping-Pong"
+reverb_size = 65
+reverb_decay = "4 s"
+reverb_tone = 40
+reverb_mix = 25
+output = 0.5

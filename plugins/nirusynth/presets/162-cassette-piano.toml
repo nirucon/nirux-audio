@@ -1,0 +1,46 @@
+# A piano bounced to an old cassette: warm saturation, a dull top and a slow seasick wobble, with no hiss when it rests.
+name = "Cassette Piano"
+category = "Lofi Noir"
+
+[params]
+o1_wave = "Triangle"
+o1_shape = 30
+o1_level = 75
+o2_wave = "Sine"
+o2_oct = "+1"
+o2_fine = -4
+o2_level = 25
+fm_source = "Osc 2"
+fm_amount = 14
+f1_type = "Low"
+f1_cutoff = 1000
+f1_reso = 8
+f1_key = 55
+f1_env = 30
+fenv_attack = 1
+fenv_decay = 800
+fenv_sustain = 0
+amp_attack = 3
+amp_decay = 6500
+amp_sustain = 0
+amp_release = 550
+amp_curve = 78
+m1_src = "Velocity"
+m1_dst = "Cutoff"
+m1_amount = 30
+drift = 18
+spread = 35
+velocity = 70
+tape_drive = 60
+tape_mix = 100
+tape_age = 15
+tape_wow = 60
+chorus_mode = "Chorus"
+chorus_rate = 0.3
+chorus_depth = 25
+chorus_mix = 15
+reverb_size = 35
+reverb_decay = "1.4 s"
+reverb_tone = 30
+reverb_mix = 14
+output = 4.5

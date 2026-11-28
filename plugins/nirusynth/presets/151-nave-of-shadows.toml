@@ -1,0 +1,44 @@
+# A cathedral organ pad for gothic ballads: soft flue ranks and a hummed choir under a slow swell, drowned in a stone nave.
+name = "Nave of Shadows"
+category = "Old School Goth"
+
+[params]
+o1_wave = "Organ"
+o1_shape = 30
+o1_level = 60
+o2_wave = "Choir"
+o2_shape = 10
+o2_level = 40
+o2_unison = "3"
+o2_detune = 18
+o3_wave = "Organ"
+o3_shape = 5
+o3_oct = "-1"
+o3_level = 25
+f1_type = "Low"
+f1_cutoff = 2600
+f1_reso = 8
+f1_key = 40
+f1_env = 0
+amp_attack = 900
+amp_decay = 2000
+amp_sustain = 100
+amp_release = 2200
+lfo1_shape = "Sine"
+lfo1_rate = 0.12
+lfo1_mode = "Global"
+m1_src = "LFO 1"
+m1_dst = "Cutoff"
+m1_amount = 10
+drift = 10
+spread = 60
+velocity = 15
+chorus_mode = "Ensemble"
+chorus_rate = 0.3
+chorus_depth = 35
+chorus_mix = 30
+reverb_size = 90
+reverb_decay = "6 s"
+reverb_tone = 35
+reverb_mix = 30
+output = -2.9

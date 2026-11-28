@@ -1,0 +1,33 @@
+# A dark chip bass (mono): a triangle with a pulse an octave down, a resonant 12 dB filter that plucks shut and a short glide.
+name = "SID Dark Bass"
+category = "Retro SID"
+
+[params]
+voice_mode = "Mono"
+glide = 20
+o1_wave = "Triangle"
+o1_level = 70
+o2_wave = "Square"
+o2_shape = 45
+o2_oct = "-1"
+o2_level = 50
+f1_type = "Low"
+f1_cutoff = 380
+f1_reso = 45
+f1_key = 40
+f1_env = 55
+fenv_attack = 0.5
+fenv_decay = 260
+fenv_sustain = 15
+amp_attack = 1
+amp_decay = 900
+amp_sustain = 70
+amp_release = 150
+drift = 0
+spread = 0
+velocity = 40
+reverb_size = 30
+reverb_decay = "1 s"
+reverb_tone = 30
+reverb_mix = 6
+output = 2.7

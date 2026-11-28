@@ -1,0 +1,42 @@
+# A post-punk string machine through a slow jet flange: thin detuned saws whose chorus sweeps up and down over seven seconds.
+name = "Flanged String Machine"
+category = "Old School Goth"
+
+[params]
+o1_wave = "Saw"
+o1_level = 65
+o1_unison = "2"
+o1_detune = 14
+o2_wave = "Saw"
+o2_oct = "+1"
+o2_fine = 5
+o2_level = 30
+f1_type = "Low"
+f1_cutoff = 4200
+f1_reso = 8
+f1_key = 40
+f1_env = 0
+f2_type = "High"
+f2_cutoff = 260
+f2_reso = 10
+amp_attack = 700
+amp_sustain = 100
+amp_release = 1100
+lfo1_shape = "Triangle"
+lfo1_rate = 0.14
+lfo1_mode = "Global"
+m1_src = "LFO 1"
+m1_dst = "Cutoff 1"
+m1_amount = 22
+drift = 10
+spread = 40
+velocity = 15
+chorus_mode = "Chorus"
+chorus_rate = 0.14
+chorus_depth = 80
+chorus_mix = 75
+reverb_size = 55
+reverb_decay = "2.5 s"
+reverb_tone = 50
+reverb_mix = 18
+output = 2.3

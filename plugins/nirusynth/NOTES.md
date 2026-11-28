@@ -354,7 +354,7 @@ The main display redraws only on a parameter change; the keyboard when a
 voice's level moves by a twelfth; the sequencer when the pattern, its
 settings or the playing step change. A moving frame takes 0.3 to 0.5 ms.
 
-## Presets (149)
+## Presets (172)
 
 Levels are measured on a three-note chord and set to about -13 dBFS RMS.
 The 32 released with 0.3.0 come first and sound exactly as they did (the
@@ -482,6 +482,53 @@ drones reach), pitch and envelope paths:
 * Cinematic (new): Abyss Riser (an octave up and the filter open over
   four seconds), Trailer Impact, Sub Drop, Reverse Swell, Dark Horizon
   Brass.
+
+Added after 0.7.0 (23, for gothic, Satie-like piano and chip sounds; placed
+with their categories, plus Retro SID at the end as the 25th category, the
+most the menu test allows). Each passes the same new-preset test (level
+within 1.5 dB of -13 dBFS, a print and band profile unlike every other
+preset), is silent without notes and after its tail, and was checked for
+limiter load on the fingerprint chord (peak without the limiter about 5
+dB or less over its threshold, except the Gothic Harpsichord at about 8.5
+dB on the attack of three pulses starting in phase, like the Crypt
+Harpsichord).
+None uses Hold:
+
+* Old School Goth: Deathrock Lead (mono, pulse and saw through a fast
+  chorus near a flanger, a vibrato that creeps in), Nave of Shadows (organ
+  ranks and a hummed choir swelling in a stone nave), Flanged String
+  Machine (thin saws, a chorus at 0.14 Hz and full mix sweeping like a jet
+  flange, a slow filter wave), Batcave Bass (driven saw and narrow pulse,
+  a picked snap and a long decay, no chorus), Tolling Choir Bell (a metal
+  bell whose strike fades while Env 3 raises a choir), Gothic Harpsichord
+  (two quilled pulses an octave apart and a soft sixteen-foot saw), Gothic
+  Machine Stab (a short brassy chord stab for drum-machine songs, a big
+  short room and an eighth echo).
+* Lofi Noir, the Satie pianos (all velocity sensitive, decaying freely with
+  no sustain, the key up damps them): Gymnopedie Upright (strings a few
+  cents apart, gentle wow, nine seconds of decay), Felt Piano Room (round
+  and close, opens a little when struck hard), Worn Parlour Piano (a third
+  string mistuned, a high-pass, worn tape), Cafe 1926 Piano (a narrow band,
+  quick fade, Tape Age 70 for crackle that only plays with the sound),
+  Dusty Celesta Piano (a glassy bar an octave up, a sine ping on Env 3, a
+  dotted echo), Cassette Piano (tape drive 60, wow 60, a dull top, Age only
+  15 so the rest stays silent), Distant Hall Piano (dark body, slow hammer,
+  a seven second hall).
+* Retro SID (new; chip character from the engine's own means: pulses with
+  width modulation, triangles, the 12 dB Low filter, phase modulation in
+  place of ring modulation and hard sync, the arpeggiator for chord
+  arpeggios): Noir SID Lead (mono pulse, slow PWM, delayed vibrato), SID
+  PWM Pad (two pulses sweeping their widths against each other), Ring Mod
+  SID Bells (a triangle phase modulated by a partner a tritone and an
+  octave up, the clang on the amp envelope), SID Minor Chord Arp (Mono, Up,
+  1/32 T at gate 100: one voice flickers through the held chord as trackers
+  faked chords), SID Dark Bass (triangle over a pulse an octave down,
+  plucked filter), SID Ambient Drone (triangle and a fifth pulse, a global
+  wave on the filter, nine second reverb), Loader Screen Nocturne (16-step
+  sequence with octaves, fifths, rests, a tie and accents, ping-pong echo),
+  Sync Tear Lead (legato saw phase modulated by a pulse, Env 3 sweeping the
+  index for a sync-like tear), Cold Tracker Echoes (Down over two octaves in
+  eighths into long echoes).
 
 Wide, reverb-heavy patches measure low on the mid channel the tests use
 (the reverb's wet signal is mostly side): keep their reverb mix moderate

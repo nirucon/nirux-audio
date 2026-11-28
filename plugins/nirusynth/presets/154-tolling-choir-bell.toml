@@ -1,0 +1,44 @@
+# A tolling bell with a hummed choir inside it: the bronze strike fades while the choir rises from the hum, for funeral intros.
+name = "Tolling Choir Bell"
+category = "Old School Goth"
+
+[params]
+o1_wave = "Metal"
+o1_shape = 0
+o1_level = 70
+o2_wave = "Choir"
+o2_shape = 70
+o2_level = 0
+o2_unison = "3"
+o2_detune = 15
+f1_type = "Low"
+f1_cutoff = 3500
+f1_reso = 5
+f1_key = 30
+f1_env = 25
+fenv_attack = 1
+fenv_decay = 1500
+fenv_sustain = 0
+amp_attack = 1
+amp_decay = 9000
+amp_sustain = 15
+amp_release = 3000
+amp_curve = 70
+env3_attack = 2500
+env3_decay = 4000
+env3_sustain = 60
+env3_release = 3000
+m1_src = "Env 3"
+m1_dst = "Level 2"
+m1_amount = 45
+m2_src = "Velocity"
+m2_dst = "Cutoff"
+m2_amount = 20
+drift = 8
+spread = 50
+velocity = 45
+reverb_size = 85
+reverb_decay = "6 s"
+reverb_tone = 35
+reverb_mix = 30
+output = -0.7

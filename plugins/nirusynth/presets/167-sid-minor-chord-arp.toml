@@ -1,0 +1,39 @@
+# The chip-tune chord: hold a minor chord and one pulse voice flickers through its notes in thirty-second triplets, as old trackers faked chords.
+name = "SID Minor Chord Arp"
+category = "Retro SID"
+data = "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+
+[params]
+voice_mode = "Mono"
+o1_wave = "Square"
+o1_shape = 25
+o1_level = 80
+f1_type = "Low"
+f1_cutoff = 2200
+f1_reso = 20
+f1_key = 40
+f1_env = 0
+amp_attack = 1
+amp_decay = 1500
+amp_sustain = 70
+amp_release = 400
+lfo1_shape = "Triangle"
+lfo1_rate = 0.3
+m1_src = "LFO 1"
+m1_dst = "Shape 1"
+m1_amount = 25
+drift = 0
+spread = 0
+velocity = 30
+delay_time = "1/4"
+delay_feedback = 35
+delay_mix = 20
+reverb_size = 55
+reverb_decay = "3 s"
+reverb_tone = 40
+reverb_mix = 20
+arp_mode = "Up"
+arp_rate = "1/32 T"
+arp_octaves = "1"
+arp_gate = 100
+output = -5

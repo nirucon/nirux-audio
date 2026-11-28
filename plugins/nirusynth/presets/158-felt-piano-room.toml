@@ -1,0 +1,39 @@
+# A felt piano in a small room: the felt mutes the hammers, so it is round and close, and opens only a little when struck hard.
+name = "Felt Piano Room"
+category = "Lofi Noir"
+
+[params]
+o1_wave = "Sine"
+o1_shape = 30
+o1_level = 80
+o2_wave = "Triangle"
+o2_oct = "+1"
+o2_fine = 3
+o2_level = 18
+fm_source = "Osc 2"
+fm_amount = 8
+f1_type = "Low"
+f1_cutoff = 900
+f1_reso = 3
+f1_key = 70
+f1_env = 30
+fenv_attack = 3
+fenv_decay = 500
+fenv_sustain = 0
+fenv_release = 400
+amp_attack = 6
+amp_decay = 5000
+amp_sustain = 0
+amp_release = 450
+amp_curve = 75
+m1_src = "Velocity"
+m1_dst = "Cutoff"
+m1_amount = 35
+drift = 8
+spread = 20
+velocity = 85
+reverb_size = 20
+reverb_decay = 700
+reverb_tone = 30
+reverb_mix = 18
+output = -1.7

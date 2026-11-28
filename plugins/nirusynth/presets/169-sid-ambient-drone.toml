@@ -1,0 +1,43 @@
+# A chip drone for empty levels: a triangle and a slow pulse a fifth up, the filter rising and falling on a long wave, deep in reverb.
+name = "SID Ambient Drone"
+category = "Retro SID"
+
+[params]
+o1_wave = "Triangle"
+o1_level = 65
+o2_wave = "Square"
+o2_shape = 50
+o2_semi = 7
+o2_level = 35
+o3_wave = "Square"
+o3_shape = 20
+o3_oct = "-1"
+o3_level = 30
+f1_type = "Low"
+f1_cutoff = 700
+f1_reso = 40
+f1_key = 30
+f1_env = 0
+amp_attack = 2500
+amp_decay = 3000
+amp_sustain = 100
+amp_release = 4000
+lfo1_shape = "Sine"
+lfo1_rate = 0.07
+lfo1_mode = "Global"
+m1_src = "LFO 1"
+m1_dst = "Cutoff 1"
+m1_amount = 30
+lfo2_shape = "Triangle"
+lfo2_rate = 0.11
+m2_src = "LFO 2"
+m2_dst = "Shape 2"
+m2_amount = 40
+drift = 5
+spread = 70
+velocity = 10
+reverb_size = 95
+reverb_decay = "9 s"
+reverb_tone = 30
+reverb_mix = 35
+output = -5.7
