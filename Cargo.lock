@@ -208,6 +208,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nirugate"
+version = "0.4.0"
+dependencies = [
+ "niruaudio",
+]
+
+[[package]]
 name = "nirumaster"
 version = "0.4.0"
 dependencies = [
@@ -229,6 +236,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "nirusample"
+version = "0.4.0"
+dependencies = [
+ "niruaudio",
+]
+
+[[package]]
+name = "niruspace"
+version = "0.4.0"
+dependencies = [
+ "niruaudio",
+]
+
+[[package]]
 name = "nirusynth"
 version = "0.4.0"
 dependencies = [
@@ -244,6 +265,13 @@ dependencies = [
 
 [[package]]
 name = "nirutune"
+version = "0.4.0"
+dependencies = [
+ "niruaudio",
+]
+
+[[package]]
+name = "nirutuner"
 version = "0.4.0"
 dependencies = [
  "niruaudio",
