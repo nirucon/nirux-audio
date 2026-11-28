@@ -50,6 +50,8 @@ impl Rig {
             },
             shared: &self.shared,
             sample_rate: self.sr,
+            notes: &[],
+            block_offset: 0,
         };
         for (a, b) in l.chunks_mut(256).zip(r.chunks_mut(256)) {
             self.p.process(v, &ctx, a, b);

@@ -791,9 +791,9 @@ pub fn vst3(path: &str, gui: bool, params_table: &[HostParam]) {
             (0..n_outs.max(1)).map(|_| std::mem::zeroed()).collect();
         outbs[0].numChannels = 2;
         outbs[0].__field0.channelBuffers32 = op.as_mut_ptr();
-        for k in 1..outbs.len() {
-            outbs[k].numChannels = 2;
-            outbs[k].__field0.channelBuffers32 = aux_ptrs.as_mut_ptr().add((k - 1) * 2);
+        for (k, b) in outbs.iter_mut().enumerate().skip(1) {
+            b.numChannels = 2;
+            b.__field0.channelBuffers32 = aux_ptrs.as_mut_ptr().add((k - 1) * 2);
         }
         let mut finite = true;
         let mut energy = 0.0f64;
