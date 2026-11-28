@@ -1,0 +1,15 @@
+# Bass: mono low end, ready to Unmask around 60 Hz while the kick hits.
+name = "Bass"
+category = "Bass"
+
+[params]
+role = "Bass"
+priority = "3"
+mono_bass = 120
+hpf = 28
+unmask = 4
+unmask_freq = 60
+unmask_q = 1.4
+eq2_freq = 250
+eq2_gain = -1.5
+eq2_q = 1.2

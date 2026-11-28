@@ -1,0 +1,8 @@
+# On the master: the whole mix in the Balance view, nothing changed in the sound.
+name = "Master Overview"
+category = "Master"
+
+[params]
+role = "Master"
+priority = "3"
+view = "Balance"

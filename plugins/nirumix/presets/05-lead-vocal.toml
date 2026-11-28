@@ -1,0 +1,14 @@
+# Lead vocal: top priority (everything else can Unmask for it), high-pass at 80 Hz, a touch of presence.
+name = "Lead Vocal"
+category = "Vocals"
+
+[params]
+role = "Vocal lead"
+priority = "5"
+hpf = 80
+eq2_freq = 300
+eq2_gain = -1.5
+eq2_q = 1.2
+eq3_freq = 3000
+eq3_gain = 1.5
+eq3_q = 0.9

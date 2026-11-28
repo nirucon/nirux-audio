@@ -1,0 +1,8 @@
+# Drum bus: the kit as one track; kick, snare and percussion tracks are balanced against it.
+name = "Drum Bus"
+category = "Drums"
+
+[params]
+role = "Drums bus"
+priority = "4"
+mono_bass = 100

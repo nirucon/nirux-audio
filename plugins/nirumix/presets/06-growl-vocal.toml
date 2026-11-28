@@ -1,0 +1,15 @@
+# Growled or screamed vocal: high priority, more body at 200 Hz, less fizz above 8 kHz.
+name = "Growl Vocal"
+category = "Vocals"
+
+[params]
+role = "Vocal lead"
+priority = "5"
+hpf = 70
+eq1_freq = 200
+eq1_gain = 1.5
+eq1_q = 1
+eq4_freq = 9000
+eq4_gain = -2
+eq4_shelf = 1
+eq4_q = 0.7

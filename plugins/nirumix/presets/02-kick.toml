@@ -1,0 +1,13 @@
+# Kick drum: high priority so the bass and guitars can Unmask against it; mono below 120 Hz.
+name = "Kick"
+category = "Drums"
+
+[params]
+role = "Kick"
+priority = "4"
+mono_bass = 120
+eq1_freq = 60
+eq1_q = 1.4
+eq3_freq = 3500
+eq3_gain = 1.5
+eq3_q = 1.2

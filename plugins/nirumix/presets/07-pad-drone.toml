@@ -1,0 +1,16 @@
+# Pad or drone: low priority, wide, out of the way at 300 Hz and ducking under the vocal.
+name = "Pad/Drone"
+category = "Keys"
+
+[params]
+role = "Pad/Drone"
+priority = "2"
+hpf = 40
+eq2_freq = 300
+eq2_gain = -3
+eq2_q = 1
+width = 120
+mono_bass = 100
+unmask = 4
+unmask_freq = 1500
+unmask_q = 0.8

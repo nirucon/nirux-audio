@@ -1,3 +1,4 @@
+# A neutral start: role Other, priority 3, no fixes. Set the role and priority for this track.
 name = "Init"
 category = "Start"
 

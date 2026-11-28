@@ -1,0 +1,15 @@
+# Doom guitar wall: rumble out, a little less 300 Hz mud, makes room for the vocal at 2.5 kHz.
+name = "Doom Guitar"
+category = "Guitars"
+
+[params]
+role = "Guitar"
+priority = "3"
+hpf = 45
+eq2_freq = 320
+eq2_gain = -2
+eq2_q = 1.1
+unmask = 3
+unmask_freq = 2500
+unmask_q = 1
+mono_bass = 90
