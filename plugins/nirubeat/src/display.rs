@@ -3,9 +3,15 @@
 //! position, the voice panel (the selected voice's knobs) and the
 //! pattern tools. Mouse state (knob drags, painting) lives in scope slots
 //! so it belongs to the instance.
+//!
+//! The VIEW buttons switch the area of the grid between the grid, the
+//! mixer and the song view (`views`). The displays of that area (the
+//! column, the lamps and the twelve rows) tile it without overlapping;
+//! in the mixer and song views each of them draws its part of the view.
 use crate::params::*;
 use crate::samples::{EDIT_SLOT, S_SAMPLE};
 use crate::seq::{self, Lane, Step, MAX_STEPS, PATTERN_COUNT, RES_NAMES};
+use crate::views;
 use crate::*;
 use niruaudio::gui::canvas::{Align, Canvas, Face, R};
 use niruaudio::gui::editor::MouseEvent;
@@ -26,24 +32,27 @@ pub const TOOLS: u32 = 3;
 pub const COLUMN: u32 = 4;
 /// The trigger lamps, inside the column (they move while playing).
 pub const LAMPS: u32 = 5;
+/// GRID / MIXER / SONG.
+pub const VIEW: u32 = 6;
 
 pub const W: f32 = 1120.0;
 pub const H: f32 = 640.0;
 
-pub const GRID_R: R = R::new(172.0, 86.0, 924.0, 288.0);
-pub const STRIP_R: R = R::new(172.0, 66.0, 924.0, 18.0);
-pub const COLUMN_R: R = R::new(24.0, 86.0, 140.0, 288.0);
+pub const GRID_R: R = R::new(208.0, 86.0, 888.0, 288.0);
+pub const STRIP_R: R = R::new(208.0, 66.0, 888.0, 18.0);
+pub const COLUMN_R: R = R::new(24.0, 86.0, 176.0, 288.0);
+pub const VIEW_R: R = R::new(24.0, 64.0, 176.0, 20.0);
 pub const LAMPS_R: R = R::new(27.0, 88.0, 14.0, 284.0);
 pub const PANEL_R: R = R::new(24.0, 398.0, 540.0, 174.0);
 pub const TOOLS_R: R = R::new(592.0, 494.0, 150.0, 132.0);
-const ROW: f32 = 24.0;
+pub const ROW: f32 = 24.0;
 
 /// The rect of voice `v`'s grid row.
 pub const fn row_rect(v: usize) -> R {
     R::new(GRID_R.x, GRID_R.y + v as f32 * ROW, GRID_R.w, ROW)
 }
 
-fn row_of(id: u32) -> Option<usize> {
+pub fn row_of(id: u32) -> Option<usize> {
     (ROW0..ROW0 + VOICES as u32)
         .contains(&id)
         .then(|| (id - ROW0) as usize)
@@ -66,7 +75,7 @@ pub fn editor_spec() -> EditorSpec {
         size,
         label,
     };
-    EditorSpec {
+    let mut spec = EditorSpec {
         width: W,
         height: H,
         tagline: "RITUAL DRUM MACHINE",
@@ -135,6 +144,10 @@ pub fn editor_spec() -> EditorSpec {
                 rect: LAMPS_R,
                 id: LAMPS,
             },
+            Widget::Display {
+                rect: VIEW_R,
+                id: VIEW,
+            },
             Widget::Group {
                 rect: R::new(16.0, 392.0, 556.0, 240.0),
                 label: "",
@@ -186,12 +199,28 @@ pub fn editor_spec() -> EditorSpec {
             knob(OUTPUT, 1066.0, 580.0, 34.0, "Output"),
         ],
         ..Default::default()
+    };
+    // The overlays of the mixer and song views, drawn last.
+    for (k, o) in views::overlays().iter().enumerate() {
+        spec.widgets.push(Widget::Display {
+            rect: o.rect,
+            id: views::OV0 + k as u32,
+        });
     }
+    spec
 }
 
 // ------------------------------------------------------------- drawing
 
-fn engraved(c: &mut Canvas, x: f32, y: f32, align: Align, pal: &Palette, text: &str, size: f32) {
+pub(crate) fn engraved(
+    c: &mut Canvas,
+    x: f32,
+    y: f32,
+    align: Align,
+    pal: &Palette,
+    text: &str,
+    size: f32,
+) {
     let up = text.to_uppercase();
     let hi = if pal.light { Rgb::WHITE } else { Rgb::BLACK };
     c.text_spaced(Face::Sans, size, x, y + 0.8, align, hi, 0.5, &up, 1.2);
@@ -199,7 +228,7 @@ fn engraved(c: &mut Canvas, x: f32, y: f32, align: Align, pal: &Palette, text: &
 }
 
 /// A push button in the kit's style; `lit` shows it selected.
-fn button(c: &mut Canvas, r: R, pal: &Palette, lit: bool, text: &str) {
+pub(crate) fn button(c: &mut Canvas, r: R, pal: &Palette, lit: bool, text: &str) {
     c.rrect(
         r.grow(0.5),
         4.0,
@@ -240,7 +269,7 @@ fn button(c: &mut Canvas, r: R, pal: &Palette, lit: bool, text: &str) {
     );
 }
 
-fn lamp(c: &mut Canvas, x: f32, y: f32, r: f32, pal: &Palette, on: f32) {
+pub(crate) fn lamp(c: &mut Canvas, x: f32, y: f32, r: f32, pal: &Palette, on: f32) {
     c.circle(x, y, r, pal.led_off, 1.0);
     if on > 0.02 {
         c.circle(x, y, r * 2.2, pal.led, 0.16 * on);
@@ -251,7 +280,7 @@ fn lamp(c: &mut Canvas, x: f32, y: f32, r: f32, pal: &Palette, on: f32) {
 /// A knob like the kit's, drawn whole (the panel shows another voice's
 /// knobs when the selection changes).
 #[allow(clippy::too_many_arguments)]
-fn knob(
+pub(crate) fn knob(
     c: &mut Canvas,
     x: f32,
     y: f32,
@@ -369,11 +398,34 @@ fn mix(h: u64, v: u64) -> u64 {
     (h ^ v).wrapping_mul(0x0100_0000_01b3).rotate_left(17)
 }
 
+/// The rect of a display of the grid's area (the tiles).
+pub fn tile_rect(id: u32) -> Option<R> {
+    match id {
+        COLUMN => Some(COLUMN_R),
+        LAMPS => Some(LAMPS_R),
+        id => row_of(id).map(row_rect),
+    }
+}
+
 pub fn look(id: u32, shared: &Shared) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64 ^ id as u64;
     let pat = pattern_shown(shared);
     let sel = seq::selected_voice(shared);
+    let view = views::view(shared);
+    h = mix(h, view as u64);
+    if let Some(o) = views::overlay(id) {
+        return views::overlay_look(o, view, shared, h);
+    }
+    if view != views::GRID_VIEW {
+        if let Some(r) = tile_rect(id) {
+            return views::look(view, r, shared, h);
+        }
+    }
     match id {
+        VIEW => {}
+        STRIP if view != views::GRID_VIEW => {
+            h = views::header_look(view, shared, h);
+        }
         id if row_of(id).is_some() => {
             let v = row_of(id).unwrap_or(0);
             h = mix(h, pat as u64);
@@ -383,6 +435,7 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
                 h = mix(h, shared.data_get(seq::plane_word(pat, v, k)) as u64);
             }
             h = mix(h, shared.get(voice_param(v, F_MUTE)) as u64);
+            h = mix(h, views::solo_state(shared, v) as u64);
         }
         STRIP => {
             h = mix(h, shared.data_get(seq::HEADER_BASE + pat) as u64);
@@ -395,6 +448,7 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
             h = mix(h, sel as u64);
             for v in 0..VOICES {
                 h = mix(h, shared.get(voice_param(v, F_MUTE)) as u64);
+                h = mix(h, views::solo_state(shared, v) as u64);
                 h = mix(h, shared.get(voice_param(v, F_OUT)) as u64);
                 h = mix(h, shared.scope[S_SAMPLE + v].get() as u64);
             }
@@ -423,7 +477,26 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
 }
 
 pub fn draw(id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
+    let view = views::view(shared);
+    if views::overlay(id).is_some() && view == views::GRID_VIEW {
+        // An overlay while the grid shows: the grid under it.
+        if rect.intersects(&COLUMN_R) {
+            draw_column(c, COLUMN_R, shared, pal);
+        }
+        for v in 0..VOICES {
+            if rect.intersects(&row_rect(v)) {
+                draw_row(c, v, row_rect(v), shared, pal);
+            }
+        }
+        return;
+    }
+    if view != views::GRID_VIEW && (tile_rect(id).is_some() || views::overlay(id).is_some()) {
+        views::draw(view, c, rect, shared, pal);
+        return;
+    }
     match id {
+        VIEW => views::draw_view_buttons(c, rect, shared, pal),
+        STRIP if view != views::GRID_VIEW => views::draw_header(view, c, rect, shared, pal),
         id if row_of(id).is_some() => draw_row(c, row_of(id).unwrap_or(0), rect, shared, pal),
         STRIP => draw_strip(c, rect, shared, pal),
         COLUMN => draw_column(c, rect, shared, pal),
@@ -468,7 +541,7 @@ fn draw_row(c: &mut Canvas, v: usize, rect: R, shared: &Shared, pal: &Palette) {
     let on_c = pal.lcd_on;
     {
         let lane = Lane::read(shared, pat, v);
-        let muted = shared.get(voice_param(v, F_MUTE)) >= 0.5;
+        let muted = shared.get(voice_param(v, F_MUTE)) >= 0.5 || views::solo_state(shared, v) == 2;
         let dim = if muted { 0.4 } else { 1.0 };
         for s in 0..cols {
             let r = cell_rect(rect, cols, 0, s);
@@ -580,6 +653,14 @@ fn draw_column(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             pal,
             flash_level(shared, v),
         );
+        let solo = views::solo_state(shared, v);
+        let bright = if solo == 2 {
+            0.4
+        } else if v == sel {
+            1.0
+        } else {
+            0.72
+        };
         c.text(
             Face::Sans,
             11.0,
@@ -587,12 +668,27 @@ fn draw_column(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             y + 5.0,
             Align::Left,
             pal.lcd_on,
-            if v == sel { 1.0 } else { 0.72 },
+            bright,
             VOICE_NAMES[v],
+        );
+        // The voice's General MIDI key and its name ("36 C2").
+        let key = GM_NOTE[v];
+        c.text(
+            Face::Mono,
+            9.0,
+            rect.x + 88.0,
+            y + 6.5,
+            Align::Left,
+            pal.lcd_on,
+            if v == sel { 0.95 } else { 0.7 },
+            &format!("{key} {}", key_name(key)),
         );
         let sample = shared.scope[S_SAMPLE + v].get();
         let out = shared.get(voice_param(v, F_OUT)) as usize;
         let mut tag = String::new();
+        if solo == 1 {
+            tag.push('*');
+        }
         if sample >= 0.5 {
             tag.push_str(if sample >= 1.5 { "!" } else { "S" });
         }
@@ -603,11 +699,11 @@ fn draw_column(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             c.text(
                 Face::Mono,
                 8.0,
-                rect.x + 104.0,
+                rect.x + 145.0,
                 y + 7.0,
                 Align::Right,
-                pal.lcd_on,
-                0.8,
+                pal.accent,
+                0.95,
                 &tag,
             );
         }
@@ -727,7 +823,13 @@ fn draw_panel(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         Align::Right,
         pal.label,
         1.0,
-        &format!("NOTE {} / {}", GM_NOTE[v], 24 + v),
+        &format!(
+            "NOTE {} {} / {} {}",
+            GM_NOTE[v],
+            key_name(GM_NOTE[v]),
+            24 + v,
+            key_name(24 + v as u8)
+        ),
     );
     let drag = shared.scope[SC_DRAG_PARAM].get() as usize;
     for (i, f) in PANEL_KNOBS.iter().enumerate() {
@@ -758,7 +860,21 @@ fn draw_panel(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     for (k, name) in OUTPUTS.iter().enumerate() {
         button(c, at(out_rect(k)), pal, k == out, &name.to_uppercase());
     }
+    c.text(
+        Face::Sans,
+        8.5,
+        rect.x + 76.0,
+        rect.y + 160.0,
+        Align::Left,
+        pal.label,
+        1.0,
+        OUT_HINT_TEXT,
+    );
 }
+
+/// Under the output buttons of the voice panel.
+pub const OUT_HINT_TEXT: &str =
+    "Extra outputs: 16 channels on the REAPER track, then right-click it > Build multichannel routing for output";
 
 // The tools' parts, relative to their rect.
 const T_MINUS: R = R::new(0.0, 0.0, 28.0, 22.0);
@@ -821,7 +937,12 @@ fn clip_full() -> bool {
 }
 
 pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
+    let view = views::view(shared);
+    if view != views::GRID_VIEW && tile_rect(id).is_some() {
+        return views::mouse(view, ev, rect.x + x, rect.y + y, shared);
+    }
     match id {
+        VIEW => views::view_mouse(ev, x, shared),
         GRID => grid_mouse(ev, x, y, rect, shared),
         // A row passes the mouse on in grid coordinates (a drag paints
         // across rows).
@@ -1170,6 +1291,10 @@ pub fn used_params() -> Vec<bool> {
         for f in DISPLAY_FIELDS {
             used[voice_param(v, f)] = true;
         }
+        // The mixer's solo buttons.
+        used[solo_param(v)] = true;
     }
+    // The song view's SONG MODE button.
+    used[SONG] = true;
     used
 }

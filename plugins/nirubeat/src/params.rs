@@ -1,5 +1,7 @@
 //! The parameter table: thirteen global rows, then eleven rows for each
-//! of the twelve voices (`voice_param`). Append only once released.
+//! of the twelve voices (`voice_param`), then the rows appended in 0.5:
+//! Song mode and a Solo per voice (`solo_param`). Append only once
+//! released.
 use niruaudio::param::{ParamInfo, Unit};
 
 pub const PATTERN: usize = 0;
@@ -32,7 +34,18 @@ pub const F_MUTE: usize = 10;
 pub const FIELDS: usize = 11;
 
 pub const VOICES: usize = 12;
-pub const COUNT: usize = GLOBALS + VOICES * FIELDS;
+/// The rows of 0.3 and 0.4.
+pub const OLD_COUNT: usize = GLOBALS + VOICES * FIELDS;
+/// Song mode: play the pattern chain (appended in 0.5).
+pub const SONG: usize = OLD_COUNT;
+/// The first Solo row (appended in 0.5), one per voice.
+pub const SOLO0: usize = SONG + 1;
+pub const COUNT: usize = SOLO0 + VOICES;
+
+/// The Solo parameter of voice `v`.
+pub const fn solo_param(v: usize) -> usize {
+    SOLO0 + v
+}
 
 /// The parameter index of field `f` of voice `v`.
 pub const fn voice_param(v: usize, f: usize) -> usize {
@@ -103,29 +116,46 @@ pub const TYPES: [&[&str]; VOICES] = [
 ];
 
 macro_rules! table {
-    ([$($g:expr),* $(,)?]
-     $( ($key:literal, $name:literal, $short:literal, $snap:literal, $types:expr) ),* $(,)?) => {
+    ([$($g:expr),* $(,)?] [$($tail:expr),* $(,)?]
+     $( ($key:literal, $name:literal, $short:literal, $snap:literal, $snap_help:literal, $types:expr) ),* $(,)?) => {
         [ $($g,)* $(
-            ParamInfo::choice(concat!($key, "_type"), concat!($name, " Type"), concat!($short, " Type"), $types, 0),
-            ParamInfo::float(concat!($key, "_tune"), concat!($name, " Tune"), concat!($short, " Tune"), -24.0, 24.0, 0.0, Unit::Signed),
-            ParamInfo::float(concat!($key, "_decay"), concat!($name, " Decay"), concat!($short, " Dec"), 0.0, 100.0, 50.0, Unit::Percent),
-            ParamInfo::float(concat!($key, "_tone"), concat!($name, " Tone"), concat!($short, " Tone"), 0.0, 100.0, 50.0, Unit::Percent),
-            ParamInfo::float(concat!($key, "_snap"), concat!($name, " ", $snap), concat!($short, " Snap"), 0.0, 100.0, 50.0, Unit::Percent),
-            ParamInfo::float(concat!($key, "_drive"), concat!($name, " Drive"), concat!($short, " Drv"), 0.0, 100.0, 0.0, Unit::Percent),
-            ParamInfo::float(concat!($key, "_level"), concat!($name, " Level"), concat!($short, " Lvl"), -48.0, 6.0, 0.0, Unit::Db).off_at_min(),
-            ParamInfo::float(concat!($key, "_pan"), concat!($name, " Pan"), concat!($short, " Pan"), -100.0, 100.0, 0.0, Unit::Signed),
-            ParamInfo::float(concat!($key, "_room"), concat!($name, " Room"), concat!($short, " Room"), 0.0, 100.0, 20.0, Unit::Percent),
-            ParamInfo::choice(concat!($key, "_out"), concat!($name, " Output"), concat!($short, " Out"), OUTPUTS, 0),
-            ParamInfo::toggle(concat!($key, "_mute"), concat!($name, " Mute"), concat!($short, " Mute"), false),
+            ParamInfo::choice(concat!($key, "_type"), concat!($name, " Type"), concat!($short, " Type"), $types, 0)
+                .help(concat!("Sound of the ", $name)),
+            ParamInfo::float(concat!($key, "_tune"), concat!($name, " Tune"), concat!($short, " Tune"), -24.0, 24.0, 0.0, Unit::Signed)
+                .help("Pitch in semitones"),
+            ParamInfo::float(concat!($key, "_decay"), concat!($name, " Decay"), concat!($short, " Dec"), 0.0, 100.0, 50.0, Unit::Percent)
+                .help("Shorter or longer ring"),
+            ParamInfo::float(concat!($key, "_tone"), concat!($name, " Tone"), concat!($short, " Tone"), 0.0, 100.0, 50.0, Unit::Percent)
+                .help("Darker below noon, brighter above"),
+            ParamInfo::float(concat!($key, "_snap"), concat!($name, " ", $snap), concat!($short, " Snap"), 0.0, 100.0, 50.0, Unit::Percent)
+                .help($snap_help),
+            ParamInfo::float(concat!($key, "_drive"), concat!($name, " Drive"), concat!($short, " Drv"), 0.0, 100.0, 0.0, Unit::Percent)
+                .help("Saturation of this voice"),
+            ParamInfo::float(concat!($key, "_level"), concat!($name, " Level"), concat!($short, " Lvl"), -48.0, 6.0, 0.0, Unit::Db).off_at_min()
+                .help("Volume of this voice"),
+            ParamInfo::float(concat!($key, "_pan"), concat!($name, " Pan"), concat!($short, " Pan"), -100.0, 100.0, 0.0, Unit::Signed)
+                .help("Left or right in the stereo mix"),
+            ParamInfo::float(concat!($key, "_room"), concat!($name, " Room"), concat!($short, " Room"), 0.0, 100.0, 20.0, Unit::Percent)
+                .help("Send to the room (main output only)"),
+            ParamInfo::choice(concat!($key, "_out"), concat!($name, " Output"), concat!($short, " Out"), OUTPUTS, 0)
+                .help("Main mix or an extra output"),
+            ParamInfo::toggle(concat!($key, "_mute"), concat!($name, " Mute"), concat!($short, " Mute"), false)
+                .help("Silence this voice"),
+        )* $($tail,)* $(
+            ParamInfo::toggle(concat!($key, "_solo"), concat!($name, " Solo"), concat!($short, " Solo"), false)
+                .help("Hear only the soloed voices"),
         )* ]
     };
 }
 
 pub static PARAMS: [ParamInfo; COUNT] = table!(
     [
-        ParamInfo::choice("pattern", "Pattern", "Pattern", PATTERNS, 0),
-        ParamInfo::choice("play", "Play mode", "Play", PLAY_MODES, 0),
-        ParamInfo::float("swing", "Swing", "Swing", 0.0, 100.0, 0.0, Unit::Percent),
+        ParamInfo::choice("pattern", "Pattern", "Pattern", PATTERNS, 0)
+            .help("The pattern that plays and is edited"),
+        ParamInfo::choice("play", "Play mode", "Play", PLAY_MODES, 0)
+            .help("Follow the host, run free or MIDI only"),
+        ParamInfo::float("swing", "Swing", "Swing", 0.0, 100.0, 0.0, Unit::Percent)
+            .help("Delays every second step"),
         ParamInfo::float(
             "velocity",
             "Velocity",
@@ -134,7 +164,8 @@ pub static PARAMS: [ParamInfo; COUNT] = table!(
             100.0,
             70.0,
             Unit::Percent
-        ),
+        )
+        .help("How much velocity changes the level"),
         ParamInfo::float(
             "accent",
             "Accent",
@@ -143,11 +174,16 @@ pub static PARAMS: [ParamInfo; COUNT] = table!(
             100.0,
             50.0,
             Unit::Percent
-        ),
-        ParamInfo::float("drive", "Drive", "Drive", 0.0, 100.0, 0.0, Unit::Percent),
-        ParamInfo::float("tape", "Tape", "Tape", 0.0, 100.0, 20.0, Unit::Percent),
-        ParamInfo::float("glue", "Glue", "Glue", 0.0, 100.0, 20.0, Unit::Percent),
-        ParamInfo::float("room", "Room", "Room", 0.0, 100.0, 50.0, Unit::Percent),
+        )
+        .help("Extra level and bite of accents"),
+        ParamInfo::float("drive", "Drive", "Drive", 0.0, 100.0, 0.0, Unit::Percent)
+            .help("Saturation of the main mix"),
+        ParamInfo::float("tape", "Tape", "Tape", 0.0, 100.0, 20.0, Unit::Percent)
+            .help("Tape warmth on the main mix"),
+        ParamInfo::float("glue", "Glue", "Glue", 0.0, 100.0, 20.0, Unit::Percent)
+            .help("Bus compression of the main mix"),
+        ParamInfo::float("room", "Room", "Room", 0.0, 100.0, 50.0, Unit::Percent)
+            .help("Level of the room return"),
         ParamInfo::float(
             "room_decay",
             "Room decay",
@@ -157,7 +193,8 @@ pub static PARAMS: [ParamInfo; COUNT] = table!(
             2500.0,
             Unit::Ms
         )
-        .skewed(0.5),
+        .skewed(0.5)
+        .help("How long the room rings"),
         ParamInfo::float(
             "room_dark",
             "Room darkness",
@@ -166,8 +203,10 @@ pub static PARAMS: [ParamInfo; COUNT] = table!(
             100.0,
             50.0,
             Unit::Percent
-        ),
-        ParamInfo::float("output", "Output", "Output", -24.0, 12.0, 0.0, Unit::Db),
+        )
+        .help("Damping of the room's high end"),
+        ParamInfo::float("output", "Output", "Output", -24.0, 12.0, 0.0, Unit::Db)
+            .help("Level of the main output"),
         ParamInfo::float(
             "humanize",
             "Humanize",
@@ -176,19 +215,91 @@ pub static PARAMS: [ParamInfo; COUNT] = table!(
             100.0,
             0.0,
             Unit::Percent
-        ),
-    ]("kick", "Kick", "BD", "Click", T_KICK),
-    ("war", "War Drum", "WD", "Mallet", T_WAR),
-    ("snare", "Snare", "SD", "Snares", T_SNARE),
-    ("clap", "Clap", "CP", "Spread", T_CLAP),
-    ("tom_low", "Tom Low", "LT", "Sweep", T_TOM),
-    ("tom_high", "Tom High", "HT", "Sweep", T_TOM),
-    ("frame", "Frame Drum", "FD", "Slap", T_FRAME),
-    ("hat_closed", "Hat Closed", "CH", "Ring", T_HAT),
-    ("hat_open", "Hat Open", "OH", "Ring", T_HAT),
-    ("metal", "Metal", "MT", "Strike", T_METAL),
-    ("chain", "Chain", "CN", "Density", T_CHAIN),
-    ("gong", "Gong", "GG", "Swell", T_GONG),
+        )
+        .help("Random timing and velocity"),
+    ][ParamInfo::toggle("song", "Song mode", "Song", false)
+        .help("Play the pattern chain (SONG view)")](
+        "kick",
+        "Kick",
+        "BD",
+        "Click",
+        "The beater click",
+        T_KICK
+    ),
+    ("war", "War Drum", "WD", "Mallet", "Mallet hardness", T_WAR),
+    (
+        "snare",
+        "Snare",
+        "SD",
+        "Snares",
+        "Amount of snare wires",
+        T_SNARE
+    ),
+    (
+        "clap",
+        "Clap",
+        "CP",
+        "Spread",
+        "Spread of the hand claps",
+        T_CLAP
+    ),
+    (
+        "tom_low",
+        "Tom Low",
+        "LT",
+        "Sweep",
+        "Depth of the pitch sweep",
+        T_TOM
+    ),
+    (
+        "tom_high",
+        "Tom High",
+        "HT",
+        "Sweep",
+        "Depth of the pitch sweep",
+        T_TOM
+    ),
+    (
+        "frame",
+        "Frame Drum",
+        "FD",
+        "Slap",
+        "Hand slap (Bodhran: the bend)",
+        T_FRAME
+    ),
+    (
+        "hat_closed",
+        "Hat Closed",
+        "CH",
+        "Ring",
+        "Metallic ring",
+        T_HAT
+    ),
+    ("hat_open", "Hat Open", "OH", "Ring", "Metallic ring", T_HAT),
+    (
+        "metal",
+        "Metal",
+        "MT",
+        "Strike",
+        "Strike hardness (Scrape: drag)",
+        T_METAL
+    ),
+    (
+        "chain",
+        "Chain",
+        "CN",
+        "Density",
+        "Density (Brush: swirl speed)",
+        T_CHAIN
+    ),
+    (
+        "gong",
+        "Gong",
+        "GG",
+        "Swell",
+        "Swell of the upper modes",
+        T_GONG
+    ),
 );
 
 /// The extra output each voice belongs to by its nature (for NOTES and

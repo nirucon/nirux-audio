@@ -8,6 +8,8 @@
 //! | 1-3 | Reserved (zero) |
 //! | 4-11 | Pattern headers A-H: bits 0-5 length (0 means 16, else 1-32), bits 8-10 resolution |
 //! | 12-587 | Steps: for pattern p and voice v, six words at `12 + (p * 12 + v) * 6` |
+//! | 588 | Song chain length, 0 to 32 entries (appended in 0.5) |
+//! | 589-592 | Song chain: entry i in bits `4 * (i % 8)` of word `589 + i / 8`, the pattern 0-7 |
 //!
 //! The six step words of a voice are bit planes, bit s for step s (0-31):
 //! on, accent, probability low bit, probability high bit, ratchet low bit,
@@ -22,7 +24,13 @@ pub const HEADER_BASE: usize = 4;
 pub const STEP_BASE: usize = 12;
 pub const PATTERN_COUNT: usize = 8;
 pub const PLANES: usize = 6;
-pub const DATA_LEN: usize = STEP_BASE + PATTERN_COUNT * VOICES * PLANES;
+/// The words of 0.3 and 0.4 (patterns).
+pub const PATTERN_END: usize = STEP_BASE + PATTERN_COUNT * VOICES * PLANES;
+/// The song chain (appended in 0.5): its length, then 32 entries in nibbles.
+pub const SONG_LEN_WORD: usize = PATTERN_END;
+pub const SONG_BASE: usize = SONG_LEN_WORD + 1;
+pub const SONG_MAX: usize = 32;
+pub const DATA_LEN: usize = SONG_BASE + SONG_MAX / 8;
 pub const MAX_STEPS: usize = 32;
 
 /// Step resolutions: names and length in quarter notes.
@@ -133,6 +141,55 @@ pub fn encode_header(len: usize, res: usize) -> u32 {
 
 pub fn set_header(shared: &Shared, p: usize, len: usize, res: usize) {
     shared.data_set(HEADER_BASE + p % PATTERN_COUNT, encode_header(len, res));
+}
+
+/// The number of entries in the song chain (0 to 32).
+pub fn song_len(shared: &Shared) -> usize {
+    (shared.data_get(SONG_LEN_WORD) as usize).min(SONG_MAX)
+}
+
+pub fn set_song_len(shared: &Shared, n: usize) {
+    shared.data_set(SONG_LEN_WORD, n.min(SONG_MAX) as u32);
+}
+
+/// The pattern of song entry `i`.
+pub fn song_entry(shared: &Shared, i: usize) -> usize {
+    let i = i % SONG_MAX;
+    ((shared.data_get(SONG_BASE + i / 8) >> (4 * (i % 8))) & 7) as usize
+}
+
+pub fn set_song_entry(shared: &Shared, i: usize, pattern: usize) {
+    let i = i % SONG_MAX;
+    let w = SONG_BASE + i / 8;
+    let sh = 4 * (i % 8);
+    let v = (shared.data_get(w) & !(15 << sh)) | (((pattern % PATTERN_COUNT) as u32) << sh);
+    shared.data_set(w, v);
+}
+
+/// The chain as letters ("AABA").
+pub fn song_text(shared: &Shared) -> String {
+    (0..song_len(shared))
+        .map(|i| (b'A' + song_entry(shared, i) as u8) as char)
+        .collect()
+}
+
+/// Set the chain from letters A to H (other characters are skipped).
+pub fn set_song_text(shared: &Shared, text: &str) {
+    let mut n = 0;
+    for c in text.chars() {
+        let c = c.to_ascii_uppercase();
+        if ('A'..='H').contains(&c) && n < SONG_MAX {
+            set_song_entry(shared, n, (c as u8 - b'A') as usize);
+            n += 1;
+        }
+    }
+    set_song_len(shared, n);
+}
+
+/// The length of one pass of pattern `p` in quarter notes.
+pub fn pattern_beats(shared: &Shared, p: usize) -> f64 {
+    let (len, res) = header(shared, p);
+    len as f64 * RES_BEATS[res]
 }
 
 pub fn selected_voice(shared: &Shared) -> usize {
@@ -249,6 +306,11 @@ pub struct Groove {
     /// 0..1: random lateness up to 12 ms and velocity spread.
     pub humanize: f64,
     pub bpm: f64,
+    /// Only steps k in this range (song mode: one pass of the pattern).
+    pub steps: Option<(i64, i64)>,
+    /// Added to the step index for the random draws (song mode: each
+    /// entry of the chain draws anew). 0 outside song mode.
+    pub salt: u64,
 }
 
 impl Default for Clock {
@@ -271,6 +333,19 @@ impl Clock {
         self.last_end = None;
     }
 
+    /// Note where the host is: a jump backwards (a loop) starts a new
+    /// pass. Returns false when there is nothing to play.
+    pub fn advance(&mut self, p0: f64, n: usize, dp: f64) -> bool {
+        if let Some(e) = self.last_end {
+            if p0 + 1e-9 < e - dp * 0.5 {
+                self.pass = self.pass.wrapping_add(1);
+            }
+        }
+        let p1 = p0 + n as f64 * dp;
+        self.last_end = Some(p1);
+        !(n == 0 || dp <= 0.0 || !p0.is_finite())
+    }
+
     /// Hits with start time in [p0, p0 + n * dp) quarter notes, where `dp`
     /// is quarter notes per sample. `lanes` are the pattern's voices.
     /// Pushes into `out` (fixed capacity, never grows past it).
@@ -285,24 +360,38 @@ impl Clock {
         out: &mut [Hit],
         count: &mut usize,
     ) {
-        if let Some(e) = self.last_end {
-            if p0 + 1e-9 < e - dp * 0.5 {
-                self.pass = self.pass.wrapping_add(1);
-            }
+        if self.advance(p0, n, dp) {
+            self.hits_in(p0, n, dp, g, lanes, out, count);
         }
+    }
+
+    /// `hits` without following the host (`advance` was called): `p0` is
+    /// relative to the start of the pattern's step 0.
+    #[allow(clippy::too_many_arguments)]
+    pub fn hits_in(
+        &self,
+        p0: f64,
+        n: usize,
+        dp: f64,
+        g: &Groove,
+        lanes: &[Lane; VOICES],
+        out: &mut [Hit],
+        count: &mut usize,
+    ) {
         let p1 = p0 + n as f64 * dp;
-        self.last_end = Some(p1);
-        if n == 0 || dp <= 0.0 || !p0.is_finite() {
-            return;
-        }
         let q = RES_BEATS[g.res];
         let len = g.len.max(1) as i64;
         let beats_per_ms = g.bpm / 60_000.0;
         // Hits can sit up to a step plus the humanize delay after their step.
         let late = q + 12.0 * beats_per_ms + 1e-9;
-        let k0 = ((p0 - late) / q).floor() as i64;
-        let k1 = (p1 / q).ceil() as i64;
+        let mut k0 = ((p0 - late) / q).floor() as i64;
+        let mut k1 = (p1 / q).ceil() as i64;
+        if let Some((lo, hi)) = g.steps {
+            k0 = k0.max(lo);
+            k1 = k1.min(hi - 1);
+        }
         for k in k0..=k1 {
+            let kh = (k as u64).wrapping_add(g.salt);
             let s = k.rem_euclid(len) as usize;
             let mut base = k as f64 * q;
             if k.rem_euclid(2) == 1 {
@@ -313,11 +402,11 @@ impl Clock {
                 if !st.on {
                     continue;
                 }
-                let h = hash(k as u64, v as u64, self.pass);
+                let h = hash(kh, v as u64, self.pass);
                 if st.prob != 0 && unit(h) >= st.chance() as f64 {
                     continue;
                 }
-                let h2 = hash(k as u64, v as u64 + 100, 7);
+                let h2 = hash(kh, v as u64 + 100, 7);
                 let delay = g.humanize * 12.0 * beats_per_ms * unit(h2);
                 let spread = (g.humanize * 0.18 * (unit(hash(h2 as u64, 3, 5)) - 0.5)) as f32;
                 let vel = if st.accent { 1.0 } else { 0.82 } + spread;

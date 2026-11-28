@@ -944,6 +944,32 @@ fn the_grid_edits_steps_with_the_mouse() {
     assert_eq!(seq::header(&shared, 0), (17, 1));
 }
 
+/// The time this thread spent on a CPU (Linux: from the scheduler, so
+/// other work on the machine does not count), else the wall clock.
+struct CpuClock(Option<u64>, Instant);
+
+impl CpuClock {
+    fn cpu_ns() -> Option<u64> {
+        std::fs::read_to_string("/proc/thread-self/schedstat")
+            .ok()?
+            .split_whitespace()
+            .next()?
+            .parse()
+            .ok()
+    }
+
+    fn now() -> CpuClock {
+        CpuClock(Self::cpu_ns(), Instant::now())
+    }
+
+    fn elapsed(&self) -> Duration {
+        match (self.0, Self::cpu_ns()) {
+            (Some(a), Some(b)) => Duration::from_nanos(b.saturating_sub(a)),
+            _ => self.1.elapsed(),
+        }
+    }
+}
+
 /// A busy pattern with every voice, at 48 kHz.
 #[test]
 fn cost() {
@@ -959,7 +985,7 @@ fn cost() {
     rig.set(TAPE, 40.0);
     rig.play_host(140.0, 0.0, 1.0, 512);
     let secs = 10.0;
-    let t = Instant::now();
+    let t = CpuClock::now();
     rig.play_host(140.0, 4.0, secs, 512);
     let share = t.elapsed().as_secs_f64() / secs as f64 * 100.0;
     eprintln!(
@@ -981,14 +1007,14 @@ fn cost() {
         let mut rig = Rig::new(sr);
         rig.preset(name);
         rig.play_host(120.0, 0.0, 1.0, 512);
-        let t = Instant::now();
+        let t = CpuClock::now();
         rig.play_host(120.0, 2.0, secs, 512);
         let share = t.elapsed().as_secs_f64() / secs as f64 * 100.0;
         eprintln!("NIRUBEAT, {name} pattern A at 120 BPM: {share:.2} % of a core");
     }
     let mut rig = Rig::new(sr);
     rig.preset("Ritual");
-    let t = Instant::now();
+    let t = CpuClock::now();
     rig.play_notes(&[], secs);
     let share = t.elapsed().as_secs_f64() / secs as f64 * 100.0;
     eprintln!("NIRUBEAT, idle with the host stopped: {share:.3} % of a core");
@@ -1014,17 +1040,19 @@ fn a_playing_frame_is_cheap() {
     );
     ed.preview_theme("niru-noir", 1.0);
     ed.tick();
-    let mut spent = Duration::ZERO;
     let frames = 64;
+    let mut times = Vec::new();
     for k in 0..frames {
         shared.scope[SC_STEP].set((k % 32) as f32);
         shared.scope[SC_FLASH + k % VOICES].set(1.0);
         shared.scope[SC_FLASH + (k + 6) % VOICES].set(0.0);
         let t = Instant::now();
         ed.tick();
-        spent += t.elapsed();
+        times.push(t.elapsed());
     }
-    let ms = spent.as_secs_f64() * 1000.0 / frames as f64;
+    // The median frame (other work on the machine only adds time).
+    times.sort();
+    let ms = times[frames / 2].as_secs_f64() * 1000.0;
     eprintln!("a frame with the play position moving: {ms:.2} ms");
     // An edit redraws one row of the grid.
     let mut edit = Duration::ZERO;
@@ -1054,3 +1082,5 @@ fn a_playing_frame_is_cheap() {
 
 #[path = "tests_addon.rs"]
 mod addon;
+#[path = "tests_05.rs"]
+mod v05;

@@ -5,7 +5,10 @@ synthesised from scratch (or played from user samples), a 32-step
 sequencer with eight patterns that follows the host's song position, kits
 as presets, a master section (drive, glue, tape, a dark room) and seven
 extra stereo outputs. CLAP and VST3 only (an instrument that loads files).
-Editor: 1120 x 640 logical pixels.
+Editor: 1120 x 640 logical pixels, with three views in the top area
+(GRID, MIXER, SONG). Since 0.5: a mixer with solo and meters, song mode
+(a chain of patterns), MIDI export, MIDI note names for REAPER and a help
+line on every parameter.
 
 Every sound is synthesised in `src/voices.rs`; nothing is sampled or
 copied. The aim is the cold, dark and ritual percussion of dark ambient,
@@ -22,10 +25,14 @@ death industrial and early gothic rock.
 | `src/master.rs` | Drive, glue compressor, tape, the room (adapted from NIRUVERB) |
 | `src/samples.rs` | Sample slots, the loader thread and the mailbox (from NIRUNAM) |
 | `src/display.rs` | The editor layout and NIRUBEAT's own displays and mouse handling |
+| `src/views.rs` | The MIXER and SONG views (items, overlays, mouse) |
+| `src/midi.rs` | MIDI export: patterns to a standard MIDI file |
 | `src/wav.rs`, `src/resample.rs` | Copied unchanged from NIRUNAM |
 | `src/kits.rs` | The factory kits as source (test only); the preset files are generated from it |
 | `src/tests.rs` | The tests |
 | `src/tests_addon.rs` | Tests of the add-on types and kits, and that 0.3.0 sounds as before |
+| `src/tests_05.rs` | Tests of the 0.5 additions (note names, mixer, MIDI export, song mode, views) |
+| `examples/snap_views.rs` | Pictures of each view: `cargo run -p nirubeat --example snap_views -- THEME OUT.png grid/mixer/song/file [SCALE]` |
 | `src/legacy_fingerprints.txt` | Every 0.3.0 voice type and kit pattern as 50 ms level windows, written before the add-ons |
 
 ## The voices
@@ -168,7 +175,7 @@ that always runs. Off: only MIDI notes play. The plugin never asks the host
 to sleep in Host and Free modes (the sequencer must hear the transport);
 idle it costs 0.03 % of a core.
 
-### Data layout (`Shared::data`, 588 words, saved with the project and in presets)
+### Data layout (`Shared::data`, 593 words, saved with the project and in presets)
 
 | Words | Contents |
 | --- | --- |
@@ -176,8 +183,13 @@ idle it costs 0.03 % of a core.
 | 1-3 | Reserved (zero) |
 | 4-11 | Pattern headers A to H: bits 0-5 length (0 means 16), bits 8-10 resolution |
 | 12-587 | Steps: pattern p, voice v at `12 + (p * 12 + v) * 6`, six bit planes (bit s = step s): on, accent, chance low, chance high, ratchet low, ratchet high |
+| 588 | Song chain length, 0 to 32 (appended in 0.5) |
+| 589-592 | Song chain: entry i in bits `4 * (i % 8)` of word `589 + i / 8`, the pattern 0 to 7 (appended in 0.5) |
 
-All zero is an empty 16-step pattern. Chance codes: 0 = 100 %, 1 = 75 %,
+All zero is an empty 16-step pattern and an empty chain. A project or
+preset of 0.4 (588 words) loads with an empty chain; the factory kits
+were rewritten with the five new words as zeros (only the data string grew;
+`existing_kits_and_types_are_unchanged` still passes). Chance codes: 0 = 100 %, 1 = 75 %,
 2 = 50 %, 3 = 25 %. Ratchet codes: 0 = one hit, 1 = flam (a grace note
 and the main hit 18 ms later), 2 = two hits, 3 = three hits.
 
@@ -193,12 +205,97 @@ and the main hit 18 ms later), 2 = two hits, 3 = three hits.
   Paste (also between instances), Clear, Shift < and Shift > (rotate).
 - The voice column: click a name to select and audition the voice, M mutes
   it (the Mute parameter); the wheel moves the selection. The lamps flash on
-  every hit; "S" marks a voice with a sample ("!" a failed one), a digit
-  its extra output.
+  every hit; next to the name is the voice's General MIDI key and its note
+  name ("36 C2", with middle C = C4 = 60 as REAPER shows it by default);
+  "*" marks a soloed voice, "S" a voice with a sample ("!" a failed one), a
+  digit its extra output. Voices silenced by another voice's solo are dim.
 - The voice panel shows the selected voice: type buttons (up to five;
   click to hear it), eight knobs (drag, Shift for fine, double or right click for the
-  default, wheel), and the output buttons.
+  default, wheel), the output buttons and a one-line reminder of how to
+  route the extra outputs in REAPER. The panel also shows both keys of
+  the voice ("NOTE 36 C2 / 24 C1").
+- GRID / MIXER / SONG (above the voice column) switch the top area.
 - The step strip above the grid shows the play position.
+
+## Mixer (MIXER view)
+
+Thirteen strips side by side: the twelve voices, then MAIN. A voice strip
+has its name and key, OUT (click: the next output, right click: the one
+before), Pan, Room (the send to the room), a level fader (the voice's Level
+parameter: drag, Shift for fine, double or right click for 0 dB, wheel) with
+a live meter beside it (green to -12 dB, the accent colour to -1 dB, then
+the warning colour; it falls 20 dB a second), M (Mute) and S (Solo). MAIN
+has the room return (Room), the room decay and the main output level, with
+the main output's meter. Everything is a parameter, so the host records
+automation.
+
+Solo (one appended parameter per voice, `kick_solo` and so on, Off by
+default): while any voice is soloed, every voice that is not soloed is
+silent on every output (as if muted). With no solo the gains are exactly
+as before. The meters come from the audio thread through `Shared::scope`
+(each voice's peak after its level and pan, and the main output's).
+
+The editor's view is not saved; the editor opens on GRID.
+
+## Song mode (SONG view)
+
+The appended parameter Song mode (`song`, Off by default, automatable)
+plays the chain instead of the Pattern buttons. The chain holds up to 32
+slots, each a pattern A to H, in data words 588 to 592 (saved with the
+project). Each slot plays one pass of its pattern (its own length and
+resolution, so a 32-step pattern takes two bars and a 12-step 1/16 pattern
+three beats), then the next slot; after the last slot the chain starts
+again. The chain follows the host position: it starts at the project's
+start (song position 0), so a jump, a loop or a render lands on the slot
+that belongs there. Swing, flams and ratchets of a slot's last step still
+sound when they fall into the next slot; chance steps draw anew in every
+slot. With song mode on but an empty chain the Pattern buttons play. Free
+mode plays the chain from where its internal clock started.
+
+Editing: the empty slot after the end adds a slot (the last slot's pattern,
+or the Pattern buttons' for the first); click a slot for the next pattern,
+right click for the one before, the wheel too; Shift+click ends the chain
+there; - and + change the length, CLEAR CHAIN empties it. The playing slot
+is lit, and the line under CLEAR CHAIN says which slot plays.
+
+## MIDI export (SONG view)
+
+PATTERN x (the pattern the Pattern buttons show), ALL PATTERNS (every
+pattern with steps, A to H, one pass each) and SONG CHAIN (the chain once
+through) write a standard MIDI file from the editor thread (never the
+audio thread): format 0, 960 ticks per quarter note, one track with a
+track name, the tempo, 4/4, a marker at the start of every pattern ("Pattern
+A", or "3 B" for the song's third slot), and the voices on their General
+MIDI keys (`GM_NOTE`) on channel 10. Accents are velocity 127, other steps
+104 (flam grace notes and ratchets softer, as they play). The notes come
+from the sequencer's own clock, so swing, flams and ratchets are where they
+play; chance steps are written as they fall on the first pass; humanize is
+left out. A note lasts a sixteenth, or until the same key comes again. The
+tempo is the host's (the last one the plugin saw, 120 before it has played).
+
+Files go to `~/Music/NIRUBEAT/` (made when needed; if that fails,
+`~/.local/share/nirux-audio/nirubeat-midi/`), named after the kit, what was
+exported and the tempo, for example `nirubeat-ritual-pattern-a-100bpm.mid`;
+an existing file is never overwritten (`-2`, `-3` are added). The LCD
+flashes the path, the SONG view keeps it under the buttons, and OPEN FOLDER
+opens the folder in the file manager (`xdg-open`), from where the file can
+be dragged onto a REAPER track.
+
+## MIDI note names in REAPER
+
+`Plugin::note_names` names every key that plays a voice: the chromatic map
+24 to 35 and the General MIDI keys, one name per key with its number, such
+as "36 Kick" and "38 Snare" (the two maps share no key). The kit gives the
+names to hosts as CLAP note names, and the build writes them as a REAPER
+note-name file, `midi-note-names/NIRUBEAT.txt`, which the installer copies
+to REAPER's `MIDINoteNames` folder (and to
+`~/.local/share/nirux-audio/midi-note-names/`).
+
+In REAPER: open the MIDI editor on the item (double click it), choose File
+> Note names > Load note names from file and pick `NIRUBEAT.txt` (in
+REAPER's resource folder under `MIDINoteNames`), then View > Mode: Named
+notes for a drum view with only the named keys. Hosts that read CLAP note
+names show them without the file.
 
 ## MIDI
 
@@ -222,10 +319,26 @@ Metal, Perc, Low. Each voice's Output parameter picks Main or one of them;
 a voice on an extra output is removed from the main mix completely, room
 send included (its output is the dry voice after its own drive, tone,
 level and pan; the master section only works on Main). Every voice
-defaults to Main; enable the outputs in REAPER and route the voices you
-want separate. Suggested routing by nature: Kick to Kick, Snare and Clap
+defaults to Main. Suggested routing by nature: Kick to Kick, Snare and Clap
 to Snare, toms to Toms, hats to Hats, Metal to Metal, Frame Drum and Chain
 to Perc, War Drum and Gong to Low.
+
+Separate outputs in REAPER (the editor says the same in the voice panel and
+on top of the MIXER view):
+
+1. Set a voice's OUTPUT (voice panel) or OUT (mixer strip) to an extra
+   output, for example the kick to Kick.
+2. Give the REAPER track 16 channels: the track's routing button (or the
+   plugin window's "2 in 16 out" pins), Track channels: 16. Main is
+   channels 1/2, Kick 3/4, Snare 5/6, Toms 7/8, Hats 9/10, Metal 11/12,
+   Perc 13/14, Low 15/16.
+3. Right-click the track (its number or its name area) and choose Build
+   multichannel routing for output of selected tracks. REAPER makes one
+   receiving track per stereo output pair (it names them after the
+   outputs the plugin reports).
+
+Without step 3 the extra outputs only reach the track's own channels 3 to
+16, which the master does not play.
 
 ## Master section
 
@@ -243,8 +356,12 @@ DC blocker) and Output.
 13 global rows: Pattern, Play mode, Swing, Velocity, Accent, Drive, Tape,
 Glue, Room, Room decay, Room darkness, Output, Humanize. Then 11 rows per
 voice in the order Type, Tune, Decay, Tone, Snap, Drive, Level, Pan, Room,
-Output, Mute (keys like `kick_tune`, `war_snap`, `hat_open_out`); 145 in
-all. The voice panel and the voice column edit the voice rows through
+Output, Mute (keys like `kick_tune`, `war_snap`, `hat_open_out`); 145 rows
+up to 0.4. Appended in 0.5: Song mode (`song`), then a Solo per voice
+(`kick_solo` to `gong_solo`); 158 in all. Every parameter has a help line
+(`ParamInfo::help`, under 40 characters, plain English); the kit shows it
+in the LCD when the mouse rests on one of its own widgets (the Pattern and
+Play buttons, Swing, Humanize and the master knobs). The voice panel and the voice column edit the voice rows through
 `Shared::edit`, so the host records automation for them like any knob.
 
 ## Kits (factory presets)
@@ -313,6 +430,20 @@ old ones.
 | Editor: a frame while playing (step strip and lamps) | 0.1 ms |
 | Editor: a frame after a step edit (one row) | 0.4 to 0.6 ms |
 | Editor: snap's moving frame | 0.3 ms |
+| Editor: a MIXER frame with all thirteen meters moving | 0.2 ms |
+| Editor: a SONG frame while playing | 0.01 ms |
+
+The CPU shares in `cost` are the test thread's own time on a CPU (from
+`/proc/thread-self/schedstat`), so other work on the machine does not
+count; the editor frame tests take the median frame.
+
+How the views stay cheap: every display of the top area draws the whole
+current content of the active view inside its rect, so overlapping
+displays agree pixel for pixel. The column, the lamps and the rows tile
+the area and change only with the view; each item that moves (a meter, a
+fader, a knob, a button, a slot) has a small overlay display of its own
+whose look is that item's state. A meter's overlay is the meter's own
+whole-pixel rect and draws only the meter.
 
 ## Tests (`cargo test -p nirubeat --release`)
 
@@ -334,6 +465,20 @@ crescendo, Temple's pitch); the add-on kits' levels on every pattern, that
 each uses add-on types and differs from every other kit, that categories
 are grouped; that every 0.3.0 type and kit renders as before;
 grid, panel, column and tool mouse handling; editor frame cost; CPU cost.
+Since 0.5 (`tests_05.rs`): the note names cover exactly the keys that play
+and name the voice each plays; every parameter has a short help line; the
+appended rows keep the old table and default to Off; solo, mute and level
+change only their own voices (measured on the extra outputs and the main
+mix); the mixer's buttons, faders and knobs edit the right voice with the
+mouse; the MIDI export is a valid file (parsed back: header, tempo,
+markers, every note's tick, key and velocity, note offs, the file name, no
+overwrite, all patterns, the song) and matches what the sequencer plays to
+the sample; the song chain is off by default, plays the right patterns at
+the right bars, follows a start in the middle and a host loop, keeps late
+ratchets in their slot and falls back to the Pattern buttons when empty;
+the SONG view edits the chain and the chain survives a save, and a 0.4
+project loads with song mode off; the views' frame cost and that a moving
+meter redraws one small display.
 
 ## Unfinished and limits
 
@@ -353,8 +498,21 @@ grid, panel, column and tool mouse handling; editor frame cost; CPU cost.
 - A voice on an extra output loses its room send (clean separation); a
   per-output room is not there.
 - Loading a kit resets the selected voice to Kick (the editor state is a
-  data word that kits also carry).
+  data word that kits also carry), and empties the song chain (the kits
+  carry an empty chain).
 - Pattern edits (`Shared::data`) mark the project changed but have no
   host undo steps (the host only sees parameter edits).
+- The help lines show in the LCD only for the kit's own widgets; the
+  knobs and buttons NIRUBEAT draws itself (voice panel, mixer, song view)
+  do not show them (the kit has no hover hook for displays).
+- The last exported path shown in the SONG view is shared by every
+  NIRUBEAT editor in the process.
+- Song mode counts from the project start; a song that should start at a
+  later bar needs empty slots (an empty pattern) in front.
+- The MIDI export writes humanize as none and chance steps as they fall
+  on the first pass.
+- Not yet checked in REAPER by ear and eye: the MIDI file import, the
+  note-name file and Build multichannel routing were written from REAPER's
+  documented behaviour.
 - Not yet checked with clap-validator and `xtask hosttest` (outside this
   folder's scope); the slug is already in `xtask` and `uninstall.sh`.

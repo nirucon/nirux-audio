@@ -5,10 +5,12 @@
 //! stereo outputs. CLAP and VST3 (an instrument that loads files).
 pub mod display;
 pub mod master;
+pub mod midi;
 pub mod params;
 pub mod resample;
 pub mod samples;
 pub mod seq;
+pub mod views;
 pub mod voices;
 pub mod wav;
 
@@ -81,7 +83,19 @@ pub const SC_PAINT: usize = SC_DRAG_N + 1;
 pub const SC_PAINT_LAST: usize = SC_PAINT + 1;
 pub const SC_FINE: usize = SC_PAINT_LAST + 1;
 pub const SC_PLAY_PATTERN: usize = SC_FINE + 1;
-pub const SCOPE_LEN: usize = SC_PLAY_PATTERN + 1;
+/// Each voice's level for the mixer's meters (linear peak, falling).
+pub const SC_METER: usize = SC_PLAY_PATTERN + 1;
+/// The main output's level.
+pub const SC_METER_MAIN: usize = SC_METER + VOICES;
+/// The song entry that plays (-1: song mode is not playing).
+pub const SC_SONG_POS: usize = SC_METER_MAIN + 1;
+/// The host tempo (for the MIDI export).
+pub const SC_TEMPO: usize = SC_SONG_POS + 1;
+/// The editor's view: 0 grid, 1 mixer, 2 song (editor state, not saved).
+pub const SC_VIEW: usize = SC_TEMPO + 1;
+/// Bumped by mixer and song mouse events so their displays redraw.
+pub const SC_VIEW_TICK: usize = SC_VIEW + 1;
+pub const SCOPE_LEN: usize = SC_VIEW_TICK + 1;
 
 /// The General MIDI drum notes, then the chromatic map from C1 (24).
 pub fn note_voice(key: u8) -> Option<usize> {
@@ -106,6 +120,65 @@ pub fn note_voice(key: u8) -> Option<usize> {
 
 /// The note the editor and NOTES give each voice in the General MIDI map.
 pub const GM_NOTE: [u8; VOICES] = [36, 65, 38, 39, 41, 48, 60, 42, 46, 56, 54, 49];
+
+/// Every key that plays a voice, named for the host's MIDI editor (CLAP
+/// note names and the REAPER note-name file): the chromatic map from 24,
+/// then the General MIDI drum keys. The two maps share no key.
+pub static NOTE_NAMES: [(u8, &str); 45] = [
+    (24, "24 Kick"),
+    (25, "25 War Drum"),
+    (26, "26 Snare"),
+    (27, "27 Clap"),
+    (28, "28 Tom Low"),
+    (29, "29 Tom High"),
+    (30, "30 Frame Drum"),
+    (31, "31 Hat Closed"),
+    (32, "32 Hat Open"),
+    (33, "33 Metal"),
+    (34, "34 Chain"),
+    (35, "35 Gong"),
+    (36, "36 Kick"),
+    (37, "37 Clap"),
+    (38, "38 Snare"),
+    (39, "39 Clap"),
+    (40, "40 Snare"),
+    (41, "41 Tom Low"),
+    (42, "42 Hat Closed"),
+    (43, "43 Tom Low"),
+    (44, "44 Hat Closed"),
+    (45, "45 Tom Low"),
+    (46, "46 Hat Open"),
+    (47, "47 Tom High"),
+    (48, "48 Tom High"),
+    (49, "49 Gong"),
+    (50, "50 Tom High"),
+    (51, "51 Metal"),
+    (52, "52 Gong"),
+    (53, "53 Metal"),
+    (54, "54 Chain"),
+    (55, "55 Gong"),
+    (56, "56 Metal"),
+    (57, "57 Gong"),
+    (59, "59 Metal"),
+    (60, "60 Frame Drum"),
+    (61, "61 Frame Drum"),
+    (62, "62 Frame Drum"),
+    (63, "63 Frame Drum"),
+    (64, "64 Frame Drum"),
+    (65, "65 War Drum"),
+    (66, "66 War Drum"),
+    (69, "69 Chain"),
+    (70, "70 Chain"),
+    (82, "82 Chain"),
+];
+
+/// The note name of a key with middle C = C4 = 60 (REAPER's default).
+pub fn key_name(key: u8) -> String {
+    const N: [&str; 12] = [
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+    ];
+    format!("{}{}", N[key as usize % 12], key as i32 / 12 - 1)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum EvKind {
@@ -132,10 +205,13 @@ struct Strip {
     tail: u32,
 }
 
-/// A voice's level and pan gains from its knobs.
-fn strip_targets(values: &[f32], v: usize) -> (f32, f32, f32) {
+/// A voice's level and pan gains from its knobs. A voice is silent when
+/// muted, or when another voice is soloed and it is not.
+pub fn strip_targets(values: &[f32], v: usize) -> (f32, f32, f32) {
     let p = |f| values[voice_param(v, f)];
-    let level = if p(F_MUTE) >= 0.5 || p(F_LEVEL) <= -47.9 {
+    let any_solo = (0..VOICES).any(|u| values[solo_param(u)] >= 0.5);
+    let soloed_out = any_solo && values[solo_param(v)] < 0.5;
+    let level = if soloed_out || p(F_MUTE) >= 0.5 || p(F_LEVEL) <= -47.9 {
         0.0
     } else {
         db_to_gain(p(F_LEVEL))
@@ -167,6 +243,9 @@ pub struct NiruBeat {
     _loader: Loader,
     seeds: Noise,
     flash: [f32; VOICES],
+    /// Each voice's peak in the current block, and the falling meters.
+    peaks: [f32; VOICES],
+    meters: [f32; VOICES + 1],
     tail_s: f32,
     /// Hits since creation (for tests).
     pub hit_count: u64,
@@ -341,7 +420,12 @@ impl NiruBeat {
             _ => None,
         };
         let pat = values[PATTERN] as usize % seq::PATTERN_COUNT;
+        self.shared.scope[SC_TEMPO].set(bpm as f32);
+        let song = values[SONG] >= 0.5 && seq::song_len(&self.shared) > 0;
         match pos {
+            Some(p0) if song => {
+                self.song_hits(p0, n, dp, values, bpm);
+            }
             Some(p0) => {
                 let (len, res) = seq::header(&self.shared, pat);
                 let mut lanes = [seq::Lane::default(); VOICES];
@@ -355,6 +439,8 @@ impl NiruBeat {
                     swing: values[SWING] as f64 * 0.01,
                     humanize: values[HUMANIZE] as f64 * 0.01,
                     bpm,
+                    steps: None,
+                    salt: 0,
                 };
                 let mut count = 0;
                 self.clock
@@ -374,10 +460,12 @@ impl NiruBeat {
                 let step = ((p0 / q).floor() as i64).rem_euclid(len as i64);
                 self.shared.scope[SC_STEP].set(step as f32);
                 self.shared.scope[SC_PLAY_PATTERN].set(pat as f32);
+                self.shared.scope[SC_SONG_POS].set(-1.0);
             }
             None => {
                 self.clock.stop();
                 self.shared.scope[SC_STEP].set(-1.0);
+                self.shared.scope[SC_SONG_POS].set(-1.0);
             }
         }
         // Closed hats choke the open hat.
@@ -535,6 +623,7 @@ impl NiruBeat {
             return;
         };
         let room = out == 0 && send > 0.0;
+        let mut pk = 0.0f32;
         for i in 0..n {
             let mut x = buf[i];
             if drive > 0.0 {
@@ -550,12 +639,97 @@ impl NiruBeat {
             let b = x * s.level * s.pr;
             ol[i] += a;
             or[i] += b;
+            pk = pk.max(a.abs()).max(b.abs());
             if room {
                 self.room_l[i] += a * send;
                 self.room_r[i] += b * send;
             }
         }
+        self.peaks[v] = self.peaks[v].max(pk);
         self.vbuf = vbuf;
+    }
+
+    /// Song mode: the chain's entries each play one pass of their pattern,
+    /// one after another from the song's start, and the chain loops. The
+    /// entries that can sound in this chunk (the one before for its late
+    /// hits) play with positions relative to their own start.
+    fn song_hits(&mut self, p0: f64, n: usize, dp: f64, values: &[f32], bpm: f64) {
+        let shared = self.shared.clone();
+        let len = seq::song_len(&shared);
+        let mut start = [0.0f64; seq::SONG_MAX + 1];
+        let mut pats = [0usize; seq::SONG_MAX];
+        for i in 0..len {
+            pats[i] = seq::song_entry(&shared, i);
+            start[i + 1] = start[i] + seq::pattern_beats(&shared, pats[i]);
+        }
+        let total = start[len];
+        if !self.clock.advance(p0, n, dp) || total <= 0.0 {
+            return;
+        }
+        let p1 = p0 + n as f64 * dp;
+        let cycle = (p0 / total).floor();
+        let rel = p0 - cycle * total;
+        let e = (0..len).rfind(|&i| start[i] <= rel).unwrap_or(0);
+        let entry_at = |gi: i64| -> (usize, f64) {
+            let j = gi.rem_euclid(len as i64) as usize;
+            let c = gi.div_euclid(len as i64) as f64;
+            (j, c * total + start[j])
+        };
+        let g0 = cycle as i64 * len as i64 + e as i64;
+        // Late hits: a step plus swing, ratchets and humanize.
+        let late = 0.5 + 12.0 * bpm / 60_000.0 + 1e-9;
+        let mut gi = g0;
+        while gi > g0 - 8 {
+            let (j, a) = entry_at(gi - 1);
+            if a + (start[j + 1] - start[j]) + late <= p0 {
+                break;
+            }
+            gi -= 1;
+        }
+        let mut count = 0;
+        for _ in 0..64 {
+            let (j, a) = entry_at(gi);
+            if a >= p1 {
+                break;
+            }
+            let pat = pats[j];
+            let (plen, res) = seq::header(&shared, pat);
+            let mut lanes = [seq::Lane::default(); VOICES];
+            for (v, lane) in lanes.iter_mut().enumerate() {
+                *lane = seq::Lane::read(&shared, pat, v);
+            }
+            let g = seq::Groove {
+                pattern: pat,
+                len: plen,
+                res,
+                swing: values[SWING] as f64 * 0.01,
+                humanize: values[HUMANIZE] as f64 * 0.01,
+                bpm,
+                steps: Some((0, plen as i64)),
+                salt: (gi as u64).wrapping_mul(64),
+            };
+            self.clock
+                .hits_in(p0 - a, n, dp, &g, &lanes, &mut self.hits[..], &mut count);
+            gi += 1;
+        }
+        for k in 0..count {
+            let h = self.hits[k];
+            self.push(Ev {
+                off: h.offset as u32,
+                voice: h.voice as u8,
+                kind: EvKind::Hit {
+                    vel: h.velocity,
+                    accent: h.accent,
+                },
+            });
+        }
+        let pat = pats[e];
+        let (plen, res) = seq::header(&shared, pat);
+        let q = seq::RES_BEATS[res];
+        let step = (((rel - start[e]) / q).floor() as i64).clamp(0, plen as i64 - 1);
+        shared.scope[SC_STEP].set(step as f32);
+        shared.scope[SC_PLAY_PATTERN].set(pat as f32);
+        shared.scope[SC_SONG_POS].set(e as f32);
     }
 }
 
@@ -578,6 +752,9 @@ impl Plugin for NiruBeat {
     }
     fn aux_outputs() -> &'static [&'static str] {
         AUX
+    }
+    fn note_names() -> &'static [(u8, &'static str)] {
+        &NOTE_NAMES
     }
     fn data_len() -> usize {
         seq::DATA_LEN
@@ -624,6 +801,8 @@ impl Plugin for NiruBeat {
             _loader: loader,
             seeds: Noise::new(0x5eed),
             flash: [0.0; VOICES],
+            peaks: [0.0; VOICES],
+            meters: [0.0; VOICES + 1],
             tail_s: 4.0,
             hit_count: 0,
             played: 0,
@@ -705,6 +884,18 @@ impl Plugin for NiruBeat {
             at = e;
         }
         self.played += n as u64;
+        // Meters for the mixer: peaks that fall 20 dB a second.
+        let fall = db_to_gain(-20.0 * n as f32 / self.sr);
+        let main = l.iter().chain(r.iter()).fold(0.0f32, |m, x| m.max(x.abs()));
+        for v in 0..=VOICES {
+            let pk = if v < VOICES {
+                std::mem::take(&mut self.peaks[v])
+            } else {
+                main
+            };
+            self.meters[v] = pk.max(self.meters[v] * fall);
+            self.shared.scope[SC_METER + v].set(self.meters[v]);
+        }
         // Lamps for the editor.
         let k = (-(n as f32) / (0.12 * self.sr)).exp();
         for v in 0..VOICES {

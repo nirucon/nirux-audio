@@ -1094,10 +1094,19 @@ impl Editor {
         };
         let current = self.shared.string(slot);
         let lib = crate::files::library_dir(library);
-        let files = lib
+        let mut files = lib
             .as_deref()
             .map(|l| crate::files::list(l, exts))
             .unwrap_or_default();
+        // Files at the top of the library first, then each folder under
+        // its own heading (a top-level file never lands under a folder).
+        if let Some(l) = lib.as_deref() {
+            files.sort_by_key(|f| {
+                let rel = f.strip_prefix(l).unwrap_or(f);
+                let nested = rel.components().count() > 1;
+                (nested, rel.to_string_lossy().to_lowercase())
+            });
+        }
         let header = |label: String| Item {
             label,
             header: true,
