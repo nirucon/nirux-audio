@@ -54,9 +54,11 @@ pub fn fast_log2(x: f32) -> f32 {
     let bits = x.to_bits();
     let e = ((bits >> 23) & 255) as i32 - 127;
     let m = f32::from_bits((bits & 0x007f_ffff) | 0x3f80_0000);
-    let p = -1.741_793_9
-        + (2.821_202_6 + (-1.469_956_8 + (0.447_179_55 - 0.056_570_85 * m) * m) * m) * m;
-    e as f32 + p
+    // A quintic fit of log2(1 + t) on [0, 1): error below 3e-5 (as in NIRUTAPE).
+    let t = m - 1.0;
+    e as f32
+        + t * (1.441_825_1
+            + t * (-0.708_674_9 + t * (0.415_397_8 + t * (-0.194_390_4 + t * 0.045_870_75))))
 }
 
 /// 2^x with a small error, for gains.

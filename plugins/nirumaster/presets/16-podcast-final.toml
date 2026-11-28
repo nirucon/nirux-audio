@@ -1,0 +1,22 @@
+# Spoken word for podcast delivery: mono, rumble cut, firm glue, -16 LUFS at -1.5 dBTP, 16-bit shaped dither.
+name = "Podcast Final"
+category = "Delivery"
+
+[params]
+eq_lowcut = 80
+eq_lowcut_slope = "24"
+eq_high_freq = 8000
+eq_high_gain = 1.5
+glue_on = "On"
+glue_thresh = -24
+glue_ratio = "4"
+glue_attack = "3"
+glue_release = "0.3"
+glue_makeup = 3
+st_width = 0
+lim_gain = 5.5
+lim_ceiling = -1.5
+lim_release = 80
+dither = "16-bit"
+dither_shape = "On"
+target = "Dynamic"

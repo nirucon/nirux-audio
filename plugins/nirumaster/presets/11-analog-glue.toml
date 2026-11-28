@@ -1,0 +1,16 @@
+# The classic bus compressor sound: 2:1, 10 ms attack, auto release, sidechain high-pass, with a little tape.
+name = "Analog Glue"
+category = "Color"
+
+[params]
+glue_on = "On"
+glue_thresh = -14
+glue_ratio = "2"
+glue_attack = "10"
+glue_release = "Auto"
+glue_sc_hpf = 60
+glue_makeup = 1.5
+sat_on = "On"
+sat_flavour = "Tape"
+sat_drive = 35
+lim_gain = 1

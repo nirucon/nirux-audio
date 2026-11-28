@@ -1,0 +1,17 @@
+# Opens a dull mix: air shelf and a slight tilt up, the high band keeps the brighter top from getting harsh.
+name = "Bright Air"
+category = "Color"
+
+[params]
+eq_tilt = 1.5
+eq_lowcut = 25
+eq_lowcut_slope = "24"
+eq_high_freq = 10000
+eq_high_gain = 3.5
+mb_on = "On"
+mb_xover_high = 4500
+mb_low_ratio = 1
+mb_mid_ratio = 1
+mb_high_thresh = -24
+mb_high_ratio = 2
+lim_gain = 2.5

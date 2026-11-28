@@ -1,0 +1,25 @@
+# Towards -14 LUFS at -1 dBTP for streaming services: light three band control, bus glue, a firm limiter.
+name = "Streaming Ready"
+category = "Loudness"
+
+[params]
+eq_lowcut = 25
+eq_lowcut_slope = "24"
+mb_on = "On"
+mb_attack = 15
+mb_release = 180
+mb_low_thresh = -24
+mb_low_ratio = 1.6
+mb_mid_thresh = -26
+mb_mid_ratio = 1.5
+mb_high_thresh = -28
+mb_high_ratio = 1.6
+glue_on = "On"
+glue_thresh = -16
+glue_ratio = "2"
+glue_attack = "10"
+glue_release = "Auto"
+glue_sc_hpf = 80
+lim_gain = 5
+lim_ceiling = -1
+target = "Stream"

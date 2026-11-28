@@ -1,0 +1,7 @@
+# Only a safety limiter: 3 dB of gain, -1 dBTP, slow release; everything else flat.
+name = "Gentle Limit"
+category = "Clean"
+
+[params]
+lim_gain = 2
+lim_release = 250

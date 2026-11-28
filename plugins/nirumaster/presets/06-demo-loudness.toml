@@ -1,0 +1,16 @@
+# Quick and loud for sharing demos and rough mixes: glue, tape and a lot of limiter gain.
+name = "Demo Loudness"
+category = "Loudness"
+
+[params]
+glue_on = "On"
+glue_thresh = -18
+glue_ratio = "2"
+glue_attack = "3"
+glue_release = "Auto"
+sat_on = "On"
+sat_flavour = "Tape"
+sat_drive = 35
+lim_gain = 15
+lim_ceiling = -0.3
+target = "Club"

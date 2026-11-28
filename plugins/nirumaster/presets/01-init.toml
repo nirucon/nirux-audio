@@ -1,3 +1,4 @@
+# The neutral start: flat EQ, the limiter at -1 dBTP with no gain, everything else off.
 name = "Init"
 category = "Start"
 

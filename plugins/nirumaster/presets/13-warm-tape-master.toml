@@ -1,0 +1,18 @@
+# Warm and round: tape saturation, a darker tilt, a little low shelf and slow glue.
+name = "Warm Tape Master"
+category = "Color"
+
+[params]
+eq_tilt = -1.5
+eq_low_freq = 90
+eq_low_gain = 1
+glue_on = "On"
+glue_thresh = -16
+glue_ratio = "1.5"
+glue_attack = "30"
+glue_release = "Auto"
+sat_on = "On"
+sat_flavour = "Tape"
+sat_drive = 45
+lim_gain = 3
+lim_release = 150

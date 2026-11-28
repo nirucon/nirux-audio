@@ -1,0 +1,38 @@
+# Death industrial and harsh noise: hard bands, fast parallel glue, heavy tube drive and a loud, fast limiter.
+name = "Death Industrial Crush"
+category = "Dark"
+
+[params]
+eq_tilt = 1
+eq_lowcut = 30
+eq_lowcut_slope = "48"
+eq_low_freq = 90
+eq_low_gain = 1.5
+mb_on = "On"
+mb_attack = 3
+mb_release = 60
+mb_low_thresh = -26
+mb_low_ratio = 4
+mb_mid_thresh = -28
+mb_mid_ratio = 4
+mb_mid_gain = 1
+mb_high_thresh = -30
+mb_high_ratio = 4
+mb_high_gain = 1.5
+glue_on = "On"
+glue_thresh = -24
+glue_ratio = "4"
+glue_attack = "0.3"
+glue_release = "0.1"
+glue_mix = 75
+glue_makeup = 3
+sat_on = "On"
+sat_flavour = "Tube"
+sat_drive = 70
+st_width = 120
+st_mono_below = 90
+lim_gain = 14.5
+lim_ceiling = -0.5
+lim_release = 30
+lim_auto = "Off"
+target = "Club"

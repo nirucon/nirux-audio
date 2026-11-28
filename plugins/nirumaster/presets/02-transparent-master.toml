@@ -1,0 +1,19 @@
+# Finished mixes that only need a safe, clean master: linear phase EQ, a touch of glue, gentle limiting.
+name = "Transparent Master"
+category = "Clean"
+
+[params]
+eq_phase = "Linear"
+eq_lowcut = 20
+eq_lowcut_slope = "24"
+eq_high_freq = 16000
+eq_high_gain = 0.5
+glue_on = "On"
+glue_thresh = -22
+glue_ratio = "1.5"
+glue_attack = "30"
+glue_release = "Auto"
+glue_sc_hpf = 80
+lim_gain = 3.5
+lim_ceiling = -1
+lim_release = 150

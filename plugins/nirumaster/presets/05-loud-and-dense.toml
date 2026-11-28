@@ -1,0 +1,31 @@
+# Modern loud masters (about -9 LUFS): dense bands, fast glue, tape drive and a hard working limiter.
+name = "Loud and Dense"
+category = "Loudness"
+
+[params]
+eq_lowcut = 28
+eq_lowcut_slope = "24"
+eq_high_gain = 1
+mb_on = "On"
+mb_attack = 6
+mb_release = 90
+mb_low_thresh = -24
+mb_low_ratio = 2.5
+mb_mid_thresh = -26
+mb_mid_ratio = 2.5
+mb_high_thresh = -28
+mb_high_ratio = 2.5
+mb_high_gain = 1
+glue_on = "On"
+glue_thresh = -20
+glue_ratio = "4"
+glue_attack = "3"
+glue_release = "0.1"
+glue_sc_hpf = 60
+sat_on = "On"
+sat_flavour = "Tape"
+sat_drive = 30
+lim_gain = 12.5
+lim_ceiling = -0.5
+lim_release = 60
+target = "Loud"

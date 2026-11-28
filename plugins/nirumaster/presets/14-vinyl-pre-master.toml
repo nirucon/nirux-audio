@@ -1,0 +1,20 @@
+# A pre-master for vinyl cutting: mono bass below 150 Hz, a softer top, a moderate level (-12 LUFS) and headroom.
+name = "Vinyl Pre-master"
+category = "Delivery"
+
+[params]
+eq_lowcut = 25
+eq_lowcut_slope = "24"
+eq_high_freq = 12000
+eq_high_gain = -1.5
+glue_on = "On"
+glue_thresh = -20
+glue_ratio = "2"
+glue_attack = "10"
+glue_release = "Auto"
+st_width = 90
+st_mono_below = 150
+lim_gain = 7
+lim_ceiling = -2
+lim_release = 200
+target = "Vinyl"

@@ -1,0 +1,18 @@
+# For club systems and dense low end: mono below 160 Hz, a steep sub cut and a controlling low band.
+name = "Mono Bass Tight"
+category = "Delivery"
+
+[params]
+eq_lowcut = 30
+eq_lowcut_slope = "48"
+mb_on = "On"
+mb_xover_low = 160
+mb_attack = 10
+mb_release = 120
+mb_low_thresh = -22
+mb_low_ratio = 3
+mb_mid_ratio = 1
+mb_high_ratio = 1
+st_mono_below = 160
+lim_gain = 7.5
+target = "Club"

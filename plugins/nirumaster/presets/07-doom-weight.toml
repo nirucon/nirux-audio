@@ -1,0 +1,30 @@
+# Doom and sludge: a steep sub cut, more weight at 70 Hz held steady by a slow low band, tube warmth and mono bass.
+name = "Doom Weight"
+category = "Dark"
+
+[params]
+eq_tilt = -1
+eq_lowcut = 25
+eq_lowcut_slope = "48"
+eq_low_freq = 70
+eq_low_gain = 2.5
+mb_on = "On"
+mb_xover_low = 130
+mb_attack = 30
+mb_release = 300
+mb_low_thresh = -20
+mb_low_ratio = 2
+mb_mid_thresh = -22
+mb_mid_ratio = 1.5
+mb_high_thresh = -26
+mb_high_ratio = 2
+mb_high_gain = -1
+sat_on = "On"
+sat_flavour = "Tube"
+sat_drive = 25
+st_width = 110
+st_mono_below = 120
+lim_gain = 9.5
+lim_ceiling = -1
+lim_release = 200
+target = "Loud"

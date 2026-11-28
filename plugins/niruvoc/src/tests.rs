@@ -605,3 +605,11 @@ fn cost_is_low() {
         assert!(share < 5.0, "{share} % of a core");
     }
 }
+
+#[test]
+fn fast_log2_matches_log2() {
+    for k in 1..4000 {
+        let x = k as f32 * 0.0137;
+        assert!((crate::chain::fast_log2(x) - x.log2()).abs() < 1e-3, "{x}");
+    }
+}

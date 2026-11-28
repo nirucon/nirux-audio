@@ -1,0 +1,20 @@
+# Dark ambient and drone: keeps the dynamics, a wide image, soft parallel glue and a slow, light limiter (-16 LUFS).
+name = "Dark Ambient Space"
+category = "Dark"
+
+[params]
+eq_lowcut = 18
+eq_lowcut_slope = "12"
+eq_high_freq = 14000
+eq_high_gain = -1
+glue_on = "On"
+glue_thresh = -26
+glue_ratio = "1.5"
+glue_attack = "30"
+glue_release = "Auto"
+glue_mix = 60
+st_width = 135
+lim_gain = 2.5
+lim_ceiling = -1
+lim_release = 500
+target = "Dynamic"

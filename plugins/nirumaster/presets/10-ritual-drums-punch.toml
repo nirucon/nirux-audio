@@ -1,0 +1,31 @@
+# Ritual and tribal percussion: slow attack glue lets the hits through, the low band holds the toms, a fast limiter catches the peaks.
+name = "Ritual Drums Punch"
+category = "Dark"
+
+[params]
+eq_lowcut = 30
+eq_lowcut_slope = "24"
+eq_low_freq = 60
+eq_low_gain = 1.5
+mb_on = "On"
+mb_attack = 20
+mb_release = 120
+mb_low_thresh = -16
+mb_low_ratio = 2.5
+mb_mid_thresh = -20
+mb_mid_ratio = 1.5
+mb_high_thresh = -24
+mb_high_ratio = 1.5
+glue_on = "On"
+glue_thresh = -18
+glue_ratio = "4"
+glue_attack = "30"
+glue_release = "0.3"
+glue_sc_hpf = 100
+glue_mix = 70
+glue_makeup = 2
+lim_gain = 2.5
+lim_ceiling = -1
+lim_release = 40
+lim_auto = "Off"
+target = "Stream"
