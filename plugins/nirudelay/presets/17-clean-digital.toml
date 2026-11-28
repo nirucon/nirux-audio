@@ -1,0 +1,15 @@
+# A precise, clean digital echo with no colour, synced to eighth notes.
+name = "Clean Digital"
+category = "Digital"
+
+[params]
+mode = "Digital"
+sync = "1/8"
+feedback = 35
+stereo = "Stereo"
+wow = 0
+age = 0
+drive = 0
+low_cut = 20
+high_cut = 18000
+mix = 30

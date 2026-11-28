@@ -1,0 +1,17 @@
+# Heads 1 and 3 on worn tape: a limping, ghostly rhythm for dark ambient.
+name = "Haunted Heads"
+category = "Multi-Head"
+
+[params]
+mode = "Multi"
+time = 900
+heads = "1+3"
+feedback = 70
+stereo = "Stereo"
+wow = 60
+age = 70
+drive = 40
+low_cut = 110
+high_cut = 3000
+diffusion = 15
+mix = 45

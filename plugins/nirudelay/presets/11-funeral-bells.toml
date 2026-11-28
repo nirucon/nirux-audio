@@ -1,0 +1,17 @@
+# Slow multi-head repeats with diffusion for bells, drones and clean arpeggios.
+name = "Funeral Bells"
+category = "Dark Ambient"
+
+[params]
+mode = "Multi"
+time = 1500
+heads = "1+2+3"
+feedback = 72
+stereo = "Ping-pong"
+wow = 30
+age = 35
+drive = 25
+low_cut = 180
+high_cut = 3800
+diffusion = 45
+mix = 42

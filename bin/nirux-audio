@@ -43,11 +43,16 @@ case "${1:-list}" in
         printf '✗ %s: only "%s" found; run nirux extras install nirux-audio again\n' "$name" "$formats"; ok=0
       fi
     done
-    ini="$CONFIG/REAPER/reaper.ini"
-    if [[ -f $ini ]]; then
+    # REAPER keeps its settings in ~/.config/REAPER, or next to the program
+    # when it runs as a portable install (e.g. ~/.local/opt/reaper).
+    ini=""
+    for cand in "$CONFIG/REAPER/reaper.ini" "$HOME/.local/opt/reaper/reaper.ini" "$HOME/opt/REAPER/reaper.ini" "$HOME/REAPER/reaper.ini"; do
+      [[ -f $cand ]] && { ini=$cand; break; }
+    done
+    if [[ -n $ini ]]; then
       vst=$(sed -n 's/^vstpath=//p' "$ini" | head -1)
       if [[ -z $vst || $vst == *"$HOME/.vst3"* || $vst == *"~/.vst3"* ]]; then
-        printf '✓ REAPER: the VST path includes ~/.vst3 (CLAP uses ~/.clap, LV2 ~/.lv2)\n'
+        printf '✓ REAPER (%s): the VST path includes ~/.vst3 (CLAP uses ~/.clap, LV2 ~/.lv2)\n' "${ini%/reaper.ini}"
       else
         printf '✗ REAPER: add %s to Options > Preferences > Plug-ins > VST paths, then Re-scan\n' "$HOME/.vst3"; ok=0
       fi

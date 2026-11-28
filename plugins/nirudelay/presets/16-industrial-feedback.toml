@@ -1,0 +1,16 @@
+# Short, driven BBD loop at the edge of oscillation: metallic death industrial grind.
+name = "Industrial Feedback"
+category = "Death Industrial"
+
+[params]
+mode = "BBD"
+time = 45
+feedback = 104
+stereo = "Stereo"
+wow = 20
+age = 70
+drive = 90
+low_cut = 300
+high_cut = 5000
+mix = 40
+output = -6

@@ -1,0 +1,17 @@
+# Feedback past 100 %: the loop sings and grows until the tape saturates. Ride Time for pitch dives.
+name = "Runaway Oscillation"
+category = "Multi-Head"
+
+[params]
+mode = "Multi"
+time = 380
+heads = "2+3"
+feedback = 112
+stereo = "Stereo"
+wow = 30
+age = 35
+drive = 65
+low_cut = 200
+high_cut = 3500
+mix = 40
+output = -4

@@ -540,6 +540,7 @@ impl<P: Plugin> IEditControllerTrait for Vst3Plugin<P> {
             crate::param::Unit::Db => "dB",
             crate::param::Unit::Percent => "%",
             crate::param::Unit::Hz => "Hz",
+            crate::param::Unit::Ms => "ms",
             _ => "",
         };
         copy_wstring(unit, &mut i.units);

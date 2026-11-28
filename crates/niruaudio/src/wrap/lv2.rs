@@ -541,6 +541,7 @@ pub fn lv2_ttl<P: Plugin>(binary: &str) -> Vec<(String, String)> {
                         extra.push_str(" ;\n        units:unit units:pc")
                     }
                     crate::param::Unit::Hz => extra.push_str(" ;\n        units:unit units:hz"),
+                    crate::param::Unit::Ms => extra.push_str(" ;\n        units:unit units:ms"),
                     _ => {}
                 }
             }

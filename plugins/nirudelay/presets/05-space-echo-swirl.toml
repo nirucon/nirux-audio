@@ -1,0 +1,17 @@
+# All three heads with high intensity: the swirling multi-head wash.
+name = "Space Echo Swirl"
+category = "Multi-Head"
+
+[params]
+mode = "Multi"
+time = 520
+heads = "1+2+3"
+feedback = 78
+stereo = "Wide"
+wow = 35
+age = 30
+drive = 45
+low_cut = 140
+high_cut = 4200
+diffusion = 20
+mix = 40

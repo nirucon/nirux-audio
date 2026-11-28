@@ -1,0 +1,16 @@
+# Long diffused tape repeats that melt into a reverb-like wash.
+name = "Ambient Wash"
+category = "Dark Ambient"
+
+[params]
+mode = "Tape"
+time = 750
+feedback = 82
+stereo = "Wide"
+wow = 40
+age = 40
+drive = 25
+low_cut = 150
+high_cut = 3500
+diffusion = 90
+mix = 50

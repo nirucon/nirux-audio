@@ -1,0 +1,16 @@
+# Reversed repeats swelling in from nowhere, diffused: ghosts behind a vocal or guitar.
+name = "Reverse Ghosts"
+category = "Dark Ambient"
+
+[params]
+mode = "Reverse"
+time = 600
+feedback = 45
+stereo = "Wide"
+wow = 0
+age = 20
+drive = 20
+low_cut = 200
+high_cut = 6000
+diffusion = 35
+mix = 45

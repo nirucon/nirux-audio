@@ -1,0 +1,16 @@
+# Triplet tape echo for frame drums and toms: a tribal pulse behind the hits.
+name = "Ritual Drum Echo"
+category = "Ritual Percussion"
+
+[params]
+mode = "Tape"
+sync = "1/4 T"
+feedback = 58
+stereo = "Ping-pong"
+wow = 18
+age = 40
+drive = 60
+low_cut = 70
+high_cut = 3200
+ducking = 20
+mix = 38

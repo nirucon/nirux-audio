@@ -1,0 +1,15 @@
+# A long bucket brigade line: dark, gritty and breathing repeats.
+name = "BBD Murk"
+category = "Bucket Brigade"
+
+[params]
+mode = "BBD"
+time = 620
+feedback = 62
+stereo = "Stereo"
+wow = 15
+age = 40
+drive = 50
+low_cut = 100
+high_cut = 6000
+mix = 38

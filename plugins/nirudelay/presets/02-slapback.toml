@@ -1,0 +1,15 @@
+# Short single tape slap for vocals, guitars and snares: rockabilly to sludge.
+name = "Slapback"
+category = "Classic Tape"
+
+[params]
+mode = "Tape"
+time = 95
+feedback = 8
+stereo = "Mono"
+wow = 12
+age = 15
+drive = 45
+low_cut = 120
+high_cut = 4500
+mix = 30

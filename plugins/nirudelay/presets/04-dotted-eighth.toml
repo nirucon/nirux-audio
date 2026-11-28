@@ -1,0 +1,16 @@
+# Dotted eighth ping-pong for clean or crunchy lead lines.
+name = "Dotted Eighth"
+category = "Classic Tape"
+
+[params]
+mode = "Tape"
+sync = "1/8 D"
+feedback = 42
+stereo = "Ping-pong"
+wow = 10
+age = 10
+drive = 20
+low_cut = 150
+high_cut = 7000
+ducking = 35
+mix = 35

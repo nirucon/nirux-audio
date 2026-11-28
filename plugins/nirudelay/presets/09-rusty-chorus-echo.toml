@@ -1,0 +1,15 @@
+# Short modulated BBD echo that doubles as a seasick chorus.
+name = "Rusty Chorus Echo"
+category = "Bucket Brigade"
+
+[params]
+mode = "BBD"
+time = 140
+feedback = 30
+stereo = "Wide"
+wow = 70
+age = 30
+drive = 30
+low_cut = 120
+high_cut = 7000
+mix = 45

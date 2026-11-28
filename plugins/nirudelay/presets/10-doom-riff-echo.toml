@@ -1,0 +1,16 @@
+# Half note tape echo under a slow riff: saturated, dark, ducked while you play.
+name = "Doom Riff Echo"
+category = "Doom and Sludge"
+
+[params]
+mode = "Tape"
+sync = "1/2"
+feedback = 55
+stereo = "Wide"
+wow = 25
+age = 45
+drive = 70
+low_cut = 160
+high_cut = 2800
+ducking = 55
+mix = 35

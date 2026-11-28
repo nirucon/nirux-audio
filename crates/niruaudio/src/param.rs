@@ -24,6 +24,8 @@ pub enum Unit {
     /// -100 .. 100 shown with a sign.
     Signed,
     Hz,
+    /// Milliseconds, shown as "350 ms" or "1.25 s".
+    Ms,
     None,
 }
 
@@ -188,6 +190,15 @@ impl ParamInfo {
                         format!("{v:.0} Hz")
                     }
                 }
+                Unit::Ms => {
+                    if v >= 1000.0 {
+                        format!("{:.2} s", v / 1000.0)
+                    } else if v >= 100.0 {
+                        format!("{v:.0} ms")
+                    } else {
+                        format!("{v:.1} ms")
+                    }
+                }
                 Unit::None => format!("{v:.2}"),
             },
         }
@@ -212,9 +223,16 @@ impl ParamInfo {
                 let lower = t.to_ascii_lowercase();
                 let mut s = lower.as_str();
                 let mut scale = 1.0;
-                for suffix in ["db", "%", "hz"] {
+                for suffix in ["db", "%", "hz", "ms"] {
                     if let Some(r) = s.strip_suffix(suffix) {
                         s = r.trim_end();
+                    }
+                }
+                // "1.5 s" for a millisecond parameter.
+                if self.unit == Unit::Ms && !lower.ends_with("ms") {
+                    if let Some(r) = s.strip_suffix('s') {
+                        s = r.trim_end();
+                        scale = 1000.0;
                     }
                 }
                 if let Some(r) = s.strip_suffix('k') {
@@ -267,6 +285,13 @@ mod tests {
         assert_eq!(SKEW.parse("2.5k"), Some(2500.0));
         assert_eq!(SPEED.parse("30"), Some(2.0));
         assert_eq!(SPEED.format(0.0), "7.5");
+        let t = ParamInfo::float("t", "Time", "Time", 1.0, 2000.0, 350.0, Unit::Ms);
+        assert_eq!(t.format(350.0), "350 ms");
+        assert_eq!(t.format(1250.0), "1.25 s");
+        assert_eq!(t.format(12.34), "12.3 ms");
+        assert_eq!(t.parse("1.5 s"), Some(1500.0));
+        assert_eq!(t.parse("80ms"), Some(80.0));
+        assert_eq!(t.parse("200"), Some(200.0));
         assert_eq!(GAIN.sanitize(f32::NAN), 0.0);
     }
 }

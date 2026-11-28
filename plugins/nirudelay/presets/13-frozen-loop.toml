@@ -1,0 +1,16 @@
+# A near endless two second tape loop for drones: press Freeze to hold what is on the tape forever.
+name = "Frozen Loop"
+category = "Dark Ambient"
+
+[params]
+mode = "Tape"
+time = 1800
+feedback = 97
+stereo = "Wide"
+wow = 20
+age = 30
+drive = 30
+low_cut = 100
+high_cut = 5000
+diffusion = 30
+mix = 50
