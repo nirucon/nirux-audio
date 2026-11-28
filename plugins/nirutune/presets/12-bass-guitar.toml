@@ -1,0 +1,15 @@
+# Bass guitar and low synths: steadies long notes, down to a low B.
+name = "Bass Guitar"
+category = "Instruments"
+
+[params]
+style = "Natural"
+scale = "Chromatic"
+range = "Bass"
+amount = 70
+speed = 50
+humanize = 30
+vibrato = 100
+tolerance = 10
+glide = 60
+detect = 50

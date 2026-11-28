@@ -1,0 +1,15 @@
+# For spoken and sung takes: speech glides and near notes are left alone, held notes are helped.
+name = "Spoken Word Off"
+category = "Vocals"
+
+[params]
+style = "Natural"
+scale = "Chromatic"
+range = "Alto/Tenor"
+amount = 80
+speed = 120
+humanize = 80
+vibrato = 100
+tolerance = 25
+glide = 100
+detect = 35

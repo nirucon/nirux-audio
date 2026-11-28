@@ -1,0 +1,15 @@
+# Fretless bass or cello: slow, light help that keeps slides and intonation colour.
+name = "Fretless"
+category = "Instruments"
+
+[params]
+style = "Natural"
+scale = "Chromatic"
+range = "Bass"
+amount = 50
+speed = 140
+humanize = 70
+vibrato = 100
+tolerance = 12
+glide = 90
+detect = 50

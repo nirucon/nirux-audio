@@ -1,0 +1,15 @@
+# Guitar, violin or synth leads: notes pulled firmly, bends and slides left alone.
+name = "Instrument Lead"
+category = "Instruments"
+
+[params]
+style = "Tight"
+scale = "Chromatic"
+range = "Instrument"
+amount = 80
+speed = 40
+humanize = 40
+vibrato = 100
+tolerance = 8
+glide = 80
+detect = 50

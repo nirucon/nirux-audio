@@ -1,0 +1,16 @@
+# Tightens stacked choir or backing parts so they lock together, a little vibrato off.
+name = "Choir Tightener"
+category = "Vocals"
+
+[params]
+style = "Tight"
+scale = "Major"
+auto_key = "On"
+range = "Alto/Tenor"
+amount = 85
+speed = 40
+humanize = 30
+vibrato = 75
+tolerance = 4
+glide = 30
+detect = 50

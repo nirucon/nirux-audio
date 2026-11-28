@@ -1,0 +1,16 @@
+# Slow, gentle pull for long clean doom lines in minor; the key is heard and can be locked.
+name = "Gentle Doom Clean"
+category = "Vocals"
+
+[params]
+style = "Natural"
+scale = "Minor"
+auto_key = "On"
+range = "Low male"
+amount = 55
+speed = 150
+humanize = 75
+vibrato = 100
+tolerance = 10
+glide = 50
+detect = 45

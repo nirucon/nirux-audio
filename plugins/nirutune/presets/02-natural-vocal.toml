@@ -1,0 +1,15 @@
+# Transparent help for a lead vocal: pulls the averages, keeps drift, vibrato and slides.
+name = "Natural Vocal"
+category = "Vocals"
+
+[params]
+style = "Natural"
+scale = "Chromatic"
+range = "Alto/Tenor"
+amount = 65
+speed = 80
+humanize = 60
+vibrato = 100
+tolerance = 6
+glide = 60
+detect = 50

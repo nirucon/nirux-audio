@@ -1,0 +1,15 @@
+# Modern, firm correction: fast retune, little drift, some vibrato kept.
+name = "Tight Pop"
+category = "Modern"
+
+[params]
+style = "Tight"
+scale = "Major"
+range = "Alto/Tenor"
+amount = 100
+speed = 20
+humanize = 15
+vibrato = 70
+tolerance = 0
+glide = 20
+detect = 55

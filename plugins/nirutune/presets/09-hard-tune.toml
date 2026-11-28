@@ -1,0 +1,15 @@
+# The deliberate hard-tune effect: every note snaps at once, steps between notes.
+name = "Hard Tune"
+category = "Effect"
+
+[params]
+style = "Hard"
+scale = "Major"
+range = "Alto/Tenor"
+amount = 100
+speed = 0
+humanize = 0
+vibrato = 0
+tolerance = 0
+glide = 0
+detect = 60

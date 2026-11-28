@@ -1,0 +1,16 @@
+# Hard tune in E phrygian with darker formants: a machine voice for doom and industrial.
+name = "Robot Doom"
+category = "Effect"
+
+[params]
+style = "Hard"
+key = "E"
+scale = "Phrygian"
+range = "Low male"
+amount = 100
+speed = 0
+humanize = 0
+vibrato = 0
+glide = 0
+detect = 65
+formant = -3

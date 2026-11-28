@@ -1,0 +1,17 @@
+# A deep baritone held in minor with a touch of darker formants.
+name = "Goth Baritone"
+category = "Vocals"
+
+[params]
+style = "Natural"
+scale = "Minor"
+auto_key = "On"
+range = "Low male"
+amount = 75
+speed = 60
+humanize = 55
+vibrato = 90
+tolerance = 5
+glide = 55
+detect = 50
+formant = -1

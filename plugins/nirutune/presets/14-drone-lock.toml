@@ -1,0 +1,16 @@
+# Locks a sustained drone (voice, feedback, synth) to the key with a slow, steady pull.
+name = "Drone Lock"
+category = "Instruments"
+
+[params]
+style = "Tight"
+scale = "Penta minor"
+auto_key = "On"
+range = "Instrument"
+amount = 100
+speed = 250
+humanize = 0
+vibrato = 30
+tolerance = 0
+glide = 0
+detect = 60

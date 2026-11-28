@@ -1,0 +1,16 @@
+# Strict detection: growls and screams stay untouched, only the sung clean parts are fixed.
+name = "Death Growl Guard"
+category = "Vocals"
+
+[params]
+style = "Natural"
+scale = "Minor"
+auto_key = "On"
+range = "Low male"
+amount = 70
+speed = 70
+humanize = 50
+vibrato = 100
+tolerance = 10
+glide = 70
+detect = 12
