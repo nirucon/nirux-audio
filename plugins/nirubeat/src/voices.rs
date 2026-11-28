@@ -322,6 +322,15 @@ pub struct Inst {
     crush_n: u32,
     crush_c: u32,
     crush_y: f32,
+    /// Distortion of the whole hit (0.6 types): drive (0 = off), bias for
+    /// the even harmonics, and what keeps the peak and the centre.
+    dist_g: f32,
+    dist_bias: f32,
+    dist_dc: f32,
+    dist_norm: f32,
+    /// The modal bank and the click bypass the distortion (a clang that
+    /// stays clear over a clipped body).
+    clean_top: bool,
 }
 
 /// What a trigger needs to know.
@@ -350,17 +359,60 @@ pub fn decay_scale(d: f32) -> f32 {
 /// Output trims by voice and type (one per entry of `TYPES`), measured so
 /// each type peaks near -6 dBFS at full velocity and the knobs at noon.
 const TRIM: [&[f32]; VOICES] = [
-    &[0.483, 0.472, 0.479, TR_KICK_TAPE],
+    &[
+        0.483,
+        0.472,
+        0.479,
+        TR_KICK_TAPE,
+        TR_KICK_STEEL,
+        TR_KICK_RUMBLE,
+    ],
     &[0.247, 0.262, 0.365, TR_WAR_ODAIKO, TR_WAR_THUNDER],
-    &[0.339, 0.354, 0.302, TR_SNARE_PLATE, TR_SNARE_DUSTY],
-    &[0.819, 0.417, 0.231, TR_CLAP_STEAM],
-    &[0.426, 0.262, 0.374, TR_TOM_LO_SYNTH, TR_TOM_LO_SLIT],
-    &[0.421, 0.256, 0.379, TR_TOM_HI_SYNTH, TR_TOM_HI_SLIT],
+    &[
+        0.339,
+        0.354,
+        0.302,
+        TR_SNARE_PLATE,
+        TR_SNARE_DUSTY,
+        TR_SNARE_FOUNDRY,
+        TR_SNARE_GOTHIC,
+    ],
+    &[0.819, 0.417, 0.231, TR_CLAP_STEAM, TR_CLAP_SLAM],
+    &[
+        0.426,
+        0.262,
+        0.374,
+        TR_TOM_LO_SYNTH,
+        TR_TOM_LO_SLIT,
+        TR_TOM_LO_HUGE,
+    ],
+    &[
+        0.421,
+        0.256,
+        0.379,
+        TR_TOM_HI_SYNTH,
+        TR_TOM_HI_SLIT,
+        TR_TOM_HI_HUGE,
+    ],
     &[0.346, 0.285, 0.265, TR_FRAME_BODHRAN],
-    &[0.566, 0.385, 0.229, TR_HAT_C_DUST],
-    &[0.493, 0.372, 0.279, TR_HAT_O_DUST],
-    &[0.21, 0.277, 0.728, TR_METAL_STONE, TR_METAL_SCRAPE],
-    &[0.403, 0.468, 0.804, TR_CHAIN_ANTLER, TR_CHAIN_BRUSH],
+    &[0.566, 0.385, 0.229, TR_HAT_C_DUST, TR_HAT_C_GRIT],
+    &[0.493, 0.372, 0.279, TR_HAT_O_DUST, TR_HAT_O_GRIT],
+    &[
+        0.21,
+        0.277,
+        0.728,
+        TR_METAL_STONE,
+        TR_METAL_SCRAPE,
+        TR_METAL_HAMMER,
+    ],
+    &[
+        0.403,
+        0.468,
+        0.804,
+        TR_CHAIN_ANTLER,
+        TR_CHAIN_BRUSH,
+        TR_CHAIN_HEAVY,
+    ],
     &[0.09, 0.239, 0.281, TR_GONG_ROLL, TR_GONG_TEMPLE],
 ];
 
@@ -384,6 +436,19 @@ const TR_CHAIN_ANTLER: f32 = 0.518;
 const TR_CHAIN_BRUSH: f32 = 1.21;
 const TR_GONG_ROLL: f32 = 0.421;
 const TR_GONG_TEMPLE: f32 = 0.269;
+
+// Trims of the 0.6 types (heavy industrial and goth).
+const TR_KICK_STEEL: f32 = 0.26;
+const TR_KICK_RUMBLE: f32 = 0.407;
+const TR_SNARE_FOUNDRY: f32 = 0.344;
+const TR_SNARE_GOTHIC: f32 = 0.314;
+const TR_CLAP_SLAM: f32 = 0.283;
+const TR_TOM_LO_HUGE: f32 = 0.4;
+const TR_TOM_HI_HUGE: f32 = 0.4;
+const TR_HAT_C_GRIT: f32 = 0.187;
+const TR_HAT_O_GRIT: f32 = 0.192;
+const TR_METAL_HAMMER: f32 = 0.336;
+const TR_CHAIN_HEAVY: f32 = 0.365;
 
 /// Hat oscillator frequencies (Hz): inharmonic, after the classic
 /// six-oscillator metal circuit.
@@ -525,6 +590,11 @@ impl Inst {
             crush_n: 0,
             crush_c: 0,
             crush_y: 0.0,
+            dist_g: 0.0,
+            dist_bias: 0.0,
+            dist_dc: 0.0,
+            dist_norm: 1.0,
+            clean_top: false,
         }
     }
 
@@ -1082,8 +1152,233 @@ impl Inst {
         self.crk_f.set(self.sr, FMode::High, hz, 0.7);
     }
 
+    /// Distortion of the whole hit: `g` the drive (harder hits drive it
+    /// more), `bias` the asymmetry. A hit of level 1 stays at 1.
+    fn set_dist(&mut self, g: f32, bias: f32, hard: f32) {
+        let g = g * (0.7 + 0.6 * hard);
+        self.dist_g = g;
+        self.dist_bias = bias;
+        self.dist_dc = soft(bias);
+        self.dist_norm = 1.0 / (soft(g + bias) - self.dist_dc).max(1e-3);
+    }
+
+    /// The 0.6 types: heavy industrial and goth. Returns false for the
+    /// other add-on types.
+    fn trigger_heavy(
+        &mut self,
+        voice: usize,
+        kind: usize,
+        tr: f32,
+        dk: f32,
+        s: f32,
+        hard: f32,
+    ) -> bool {
+        let sr = self.sr;
+        let ms = |x: f32| x * 0.001;
+        match (voice, kind) {
+            (KICK, 4) => {
+                // Steel: a huge kick struck on a steel plate, driven into
+                // clipping; Click brings the clang of the plate.
+                self.set_body(44.0 * tr, 6.5, ms(14.0), 0.7 * dk, 1.0);
+                self.sat = 0.7;
+                self.b2 = 0.25;
+                self.b2_ratio = 2.6;
+                self.b2_k = k60(0.06 * dk, sr);
+                let r = [820.0, 1310.0, 2140.0, 3390.0];
+                let t = [0.18, 0.14, 0.1, 0.08];
+                for i in 0..4 {
+                    let g = 0.9 * s * (0.5 + 0.5 * hard) / (1.0 + 0.4 * i as f32);
+                    self.add_mode(r[i] * tr, g, t[i] * dk, 0.0);
+                }
+                self.set_click(
+                    0.6 * s * (0.6 + 0.4 * hard),
+                    ms(8.0),
+                    FMode::High,
+                    2500.0,
+                    0.7,
+                );
+                self.set_dist(3.0, 0.15, hard);
+                self.clean_top = true;
+                self.post_f.set(sr, FMode::Low, 4500.0, 0.6);
+            }
+            (KICK, 5) => {
+                // Rumble: a distorted kick and the dark rumble it leaves
+                // in the room, the industrial techno way.
+                self.set_body(48.0 * tr, 5.0, ms(16.0), 0.45 * dk, 1.0);
+                self.sat = 0.8;
+                self.set_noise(0.9, 40.0, 0.9 * dk, FMode::Low, 140.0 * tr, 0.9);
+                self.noise_f2.set(sr, FMode::Low, 220.0 * tr, 0.7);
+                self.set_am(1, 0.0, 0.0, 0.6, 14.0, ms(25.0));
+                self.set_click(
+                    0.7 * s * (0.6 + 0.4 * hard),
+                    ms(9.0),
+                    FMode::Band,
+                    1200.0,
+                    0.8,
+                );
+                self.set_dist(5.0, 0.1, hard);
+                self.post_f.set(sr, FMode::Low, 2500.0, 0.6);
+                self.life_min = (0.1 * sr) as u32;
+            }
+            (SNARE, 5) => {
+                // Foundry: a snare with a sheet of steel on it, the anvil
+                // ringing through the wires, driven.
+                self.set_body(200.0 * tr, 1.5, ms(5.0), 0.18 * dk, 0.7);
+                self.b2 = 0.3;
+                self.b2_ratio = 1.6;
+                self.b2_k = k60(0.12 * dk, sr);
+                self.set_noise(
+                    0.3 + 0.6 * s,
+                    0.0,
+                    0.24 * dk,
+                    FMode::Band,
+                    3800.0 * tr.sqrt() * (0.8 + 0.4 * hard),
+                    0.6,
+                );
+                self.noise_f2.set(sr, FMode::High, 900.0, 0.7);
+                let r = [1.0, 1.52, 2.03, 2.71, 3.33, 4.17, 5.06, 6.3, 7.9];
+                for (i, ratio) in r.iter().enumerate() {
+                    let g = 0.35 / (1.0 + 0.2 * i as f32);
+                    let t = (0.45 - 0.03 * i as f32) * dk;
+                    self.add_mode(540.0 * tr * ratio, g, t, 0.6);
+                }
+                self.set_ex(0.0, ms(30.0), FMode::Band, 3000.0, 0.7);
+                self.set_click(0.5, ms(4.0), FMode::High, 3000.0, 0.7);
+                self.set_dist(2.5, 0.1, hard);
+                self.post_f.set(sr, FMode::Low, 9000.0, 0.6);
+            }
+            (SNARE, 6) => {
+                // Gothic: the huge gated goth snare, a burst of hall
+                // around it, shut hard (Decay sets the gate).
+                self.set_body(165.0 * tr, 1.6, ms(7.0), 0.6, 0.85);
+                self.b2 = 0.4;
+                self.b2_ratio = 1.72;
+                self.b2_k = k60(0.35, sr);
+                self.set_noise(
+                    0.4 + 0.6 * s,
+                    0.0,
+                    1.5,
+                    FMode::Band,
+                    2400.0 * tr.sqrt() * (0.8 + 0.4 * hard),
+                    0.4,
+                );
+                self.noise_f2.set(sr, FMode::High, 350.0, 0.7);
+                let r = [
+                    1.0, 1.23, 1.61, 1.97, 2.38, 2.86, 3.41, 4.02, 4.77, 5.69, 6.8, 8.1,
+                ];
+                for (i, ratio) in r.iter().enumerate() {
+                    let t = 1.3 - 0.06 * i as f32;
+                    self.add_mode(420.0 * tr.sqrt() * ratio, 0.0, t, 1.2);
+                }
+                self.set_ex(ms(12.0), ms(600.0), FMode::Band, 3000.0, 0.5);
+                self.set_am(3, 0.0, 0.0, 0.25, 40.0, ms(5.0));
+                self.gate_hold = (0.34 * dk * sr) as u32;
+                self.gate_k = k60(ms(18.0), sr);
+                self.set_click(0.35, ms(4.0), FMode::High, 2500.0, 0.7);
+            }
+            (CLAP, 4) => {
+                // Slam: a steel door slammed shut; Spread sets the clang.
+                self.set_body(75.0 * tr, 2.0, ms(10.0), 0.22 * dk, 0.8);
+                self.sat = 0.5;
+                self.set_noise(1.0, 0.0, 0.09 * dk, FMode::Band, 1800.0 * tr, 0.5);
+                self.noise_f2.set(sr, FMode::High, 250.0, 0.7);
+                let r = [1.0, 1.41, 2.13, 2.76, 3.49, 4.62, 5.85, 7.3];
+                for (i, ratio) in r.iter().enumerate() {
+                    let g = 0.25 * (0.4 + s) / (1.0 + 0.2 * i as f32);
+                    let t = (0.35 - 0.03 * i as f32) * dk;
+                    self.add_mode(290.0 * tr * ratio, g, t, 0.0);
+                }
+                self.set_click(0.8, ms(4.0), FMode::High, 2000.0, 0.7);
+                self.set_dist(3.0, 0.2, hard);
+                self.post_f.set(sr, FMode::Low, 8000.0, 0.6);
+            }
+            (TOM_LO | TOM_HI, 5) => {
+                // Huge: the big gated tom of the eighties, a room bursting
+                // around the skin and shut.
+                let f0 = if voice == TOM_LO { 92.0 } else { 150.0 } * tr * 0.9;
+                self.set_body(f0, 1.35 + 0.9 * s, ms(70.0), 1.0 * dk, 1.0);
+                self.sat = 0.35;
+                let r = [1.59, 2.14, 2.30, 2.65];
+                let g = [0.25, 0.18, 0.12, 0.08];
+                for i in 0..4 {
+                    self.add_mode(f0 * r[i], g[i], 0.5 * dk, 0.5);
+                }
+                self.set_ex(ms(5.0), ms(80.0), FMode::Low, 1200.0, 0.7);
+                self.set_noise(0.25, 8.0, 0.5 * dk, FMode::Band, 1100.0, 0.5);
+                self.gate_hold = (0.42 * dk * sr) as u32;
+                self.gate_k = k60(ms(25.0), sr);
+                self.set_click(0.35 * (0.6 + 0.4 * hard), ms(6.0), FMode::Band, 2200.0, 0.8);
+                self.set_dist(1.5, 0.0, hard);
+            }
+            (HAT_C | HAT_O, 4) => {
+                // Grit: ring-modulated metal and noise, distorted, the
+                // hats of a factory.
+                let open = voice == HAT_O;
+                self.nsq = 6;
+                self.ring = true;
+                for i in 0..6 {
+                    self.sq_inc[i] = HAT_HZ[i] * tr * 1.15 / sr;
+                    self.sq_ph[i] = (self.rng.next() * 0.5 + 0.5).fract();
+                }
+                self.sq = 1.0;
+                self.sq_k = k60(if open { 0.7 } else { 0.07 } * dk, sr);
+                self.sq_mix = 0.8 + 0.4 * s;
+                self.sq_noise = 0.8;
+                self.sq_f1.set(sr, FMode::Band, 9000.0 * tr.sqrt(), 0.8);
+                self.sq_f2.set(sr, FMode::High, 6000.0 * tr.sqrt(), 0.7);
+                self.crush_n = (sr / 22000.0).round().max(1.0) as u32;
+                self.set_dist(4.0, 0.25, hard);
+                self.post_f.set(sr, FMode::High, 3500.0, 0.7);
+            }
+            (METAL, 5) => {
+                // Hammer: a sledgehammer on a steel girder, the thud and
+                // the ring, driven.
+                self.set_body(95.0 * tr, 2.2, ms(6.0), 0.16 * dk, 0.7);
+                let r = [1.0, 1.007, 2.31, 2.33, 3.62, 4.4, 5.71, 6.94, 8.6, 10.3];
+                for (i, ratio) in r.iter().enumerate() {
+                    let g = 0.6 / (1.0 + 0.3 * i as f32);
+                    let t = (1.3 - 0.1 * i as f32) * dk;
+                    self.add_mode(410.0 * tr * ratio, g, t, 0.5);
+                }
+                self.set_ex(0.0, ms(6.0), FMode::High, 2500.0, 0.7);
+                self.set_click(
+                    0.6 + 0.4 * s * (0.5 + 0.5 * hard),
+                    ms(5.0),
+                    FMode::High,
+                    3500.0,
+                    0.7,
+                );
+                self.set_noise(0.4, 0.0, ms(30.0), FMode::Band, 2000.0, 0.6);
+                self.set_dist(2.2, 0.1, hard);
+                self.post_f.set(sr, FMode::Low, 10000.0, 0.6);
+            }
+            (CHAIN, 5) => {
+                // Heavy: a heavy chain dropped on steel, big links
+                // clanging, a thump under them.
+                self.events = Events::Chain;
+                self.noise_f.set(sr, FMode::High, 2000.0 * tr, 0.7);
+                self.ev_rate = (60.0 + 160.0 * s) / sr;
+                self.ev_rate_k = k60(0.9 * dk, sr);
+                self.ev_lo = 600.0 * tr;
+                self.ev_hi = 3200.0 * tr;
+                self.ev_t60 = 0.1;
+                self.grain_lvl = 0.5;
+                self.grain_k = k60(ms(4.0), sr);
+                self.set_body(110.0 * tr, 1.5, ms(8.0), 0.12 * dk, 0.6);
+                self.set_click(0.6, ms(5.0), FMode::Band, 1500.0, 0.8);
+                self.set_dist(2.0, 0.1, hard);
+                self.life_min = (0.08 * sr) as u32;
+            }
+            _ => return false,
+        }
+        true
+    }
+
     /// The add-on voice types: index 3 and up of each voice's type list.
     fn trigger_addon(&mut self, voice: usize, kind: usize, tr: f32, dk: f32, s: f32, hard: f32) {
+        if self.trigger_heavy(voice, kind, tr, dk, s, hard) {
+            return;
+        }
         let sr = self.sr;
         let ms = |x: f32| x * 0.001;
         let tick = TICK as f32;
@@ -1511,9 +1806,15 @@ impl Inst {
                 y += body;
             }
             // Click.
+            let mut top = 0.0;
             if self.click > 1e-6 {
                 let n = self.rng.next();
-                y += self.click_f.tick(n) * self.click;
+                let c = self.click_f.tick(n) * self.click;
+                if self.clean_top {
+                    top += c;
+                } else {
+                    y += c;
+                }
                 self.click *= self.click_k;
             }
             // Noise layer (and clap bursts).
@@ -1569,7 +1870,11 @@ impl Inst {
                     m.im = im;
                     sum += im;
                 }
-                y += sum;
+                if self.clean_top {
+                    top += sum;
+                } else {
+                    y += sum;
+                }
             }
             // Events.
             if self.events != Events::None {
@@ -1644,6 +1949,10 @@ impl Inst {
                 self.crush_c -= 1;
                 y = self.crush_y;
             }
+            if self.dist_g > 0.0 {
+                y = (soft(y * self.dist_g + self.dist_bias) - self.dist_dc) * self.dist_norm;
+            }
+            y += top;
             if self.post_f.on {
                 y = self.post_f.tick(y);
             }

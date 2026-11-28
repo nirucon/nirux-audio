@@ -792,7 +792,7 @@ fn extremes_stay_finite_at_every_rate() {
 #[test]
 fn factory_presets_parse_and_their_patterns_apply() {
     let mut names = std::collections::HashSet::new();
-    assert!((22..=24).contains(&FACTORY.len()));
+    assert!((25..=28).contains(&FACTORY.len()));
     for text in FACTORY.iter() {
         assert!(text.starts_with("# "), "a preset starts with a comment");
         let p = parse_preset(&PARAMS, text, true);
@@ -1088,3 +1088,5 @@ fn a_playing_frame_is_cheap() {
 mod addon;
 #[path = "tests_05.rs"]
 mod v05;
+#[path = "tests_06.rs"]
+mod v06;

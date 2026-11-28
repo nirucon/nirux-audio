@@ -372,7 +372,7 @@ pub fn background(id: u32, c: &mut Canvas, rect: R, pal: &Palette) {
     }
 }
 
-fn pattern_shown(shared: &Shared) -> usize {
+pub(crate) fn pattern_shown(shared: &Shared) -> usize {
     shared.get(PATTERN) as usize % PATTERN_COUNT
 }
 
@@ -740,7 +740,7 @@ fn draw_lamps(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     }
 }
 
-fn mute_rect(rect: R, v: usize) -> R {
+pub(crate) fn mute_rect(rect: R, v: usize) -> R {
     R::new(
         rect.right() - 28.0,
         rect.y + v as f32 * ROW + 4.0,
@@ -749,11 +749,16 @@ fn mute_rect(rect: R, v: usize) -> R {
     )
 }
 
-// The voice panel's parts, relative to its rect. Room for five types
-// (the longest list) between the voice name and the note read-out.
-fn type_rect(k: usize) -> R {
-    R::new(128.0 + k as f32 * 64.0, 8.0, 61.0, 22.0)
+// The voice panel's parts, relative to its rect. The type buttons run
+// from after the voice name to the right edge (seven fit); the source
+// and the keys are under the name.
+pub(crate) fn type_rect(k: usize, n: usize) -> R {
+    let pitch = ((PANEL_R.w - 136.0) / n.max(1) as f32).min(64.0);
+    R::new(128.0 + k as f32 * pitch, 8.0, pitch - 3.0, 22.0)
 }
+
+/// The source (SYNTH or SAMPLE) and keys line under the voice name.
+pub(crate) const PANEL_INFO: R = R::new(12.0, 27.0, 112.0, 12.0);
 
 fn knob_pos(i: usize) -> (f32, f32) {
     (36.0 + 67.0 * i as f32, 82.0)
@@ -761,7 +766,7 @@ fn knob_pos(i: usize) -> (f32, f32) {
 
 const PANEL_KNOB: f32 = 38.0;
 
-fn out_rect(k: usize) -> R {
+pub(crate) fn out_rect(k: usize) -> R {
     R::new(76.0 + k as f32 * 57.0, 136.0, 54.0, 22.0)
 }
 
@@ -795,22 +800,24 @@ fn draw_panel(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     let tp = voice_param(v, F_TYPE);
     let ty = shared.get(tp) as usize;
     let sample = shared.scope[S_SAMPLE + v].get() >= 0.5 && shared.scope[S_SAMPLE + v].get() < 1.5;
+    let n = TYPES[v].len();
     for (k, name) in TYPES[v].iter().enumerate() {
         button(
             c,
-            at(type_rect(k)),
+            at(type_rect(k, n)),
             pal,
             k == ty && !sample,
             &name.to_uppercase(),
         );
     }
     let src = if sample { "SAMPLE" } else { "SYNTH" };
+    let info = at(PANEL_INFO);
     c.text(
         Face::Mono,
-        8.5,
-        rect.right() - 10.0,
-        rect.y + 10.0,
-        Align::Right,
+        8.0,
+        info.x,
+        info.y,
+        Align::Left,
         pal.accent,
         1.0,
         src,
@@ -818,13 +825,13 @@ fn draw_panel(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     c.text(
         Face::Mono,
         8.0,
-        rect.right() - 10.0,
-        rect.y + 22.0,
+        info.right(),
+        info.y,
         Align::Right,
         pal.label,
         1.0,
         &format!(
-            "NOTE {} {} / {} {}",
+            "{} {} / {} {}",
             GM_NOTE[v],
             key_name(GM_NOTE[v]),
             24 + v,
@@ -877,18 +884,18 @@ pub const OUT_HINT_TEXT: &str =
     "Extra outputs: 16 channels on the REAPER track, then right-click it > Build multichannel routing for output";
 
 // The tools' parts, relative to their rect.
-const T_MINUS: R = R::new(0.0, 0.0, 28.0, 22.0);
-const T_PLUS: R = R::new(122.0, 0.0, 28.0, 22.0);
-fn res_rect(k: usize) -> R {
+pub(crate) const T_MINUS: R = R::new(0.0, 0.0, 28.0, 22.0);
+pub(crate) const T_PLUS: R = R::new(122.0, 0.0, 28.0, 22.0);
+pub(crate) fn res_rect(k: usize) -> R {
     R::new(k as f32 * 37.5, 27.0, 36.0, 22.0)
 }
-fn tool_rect(k: usize) -> R {
+pub(crate) fn tool_rect(k: usize) -> R {
     R::new(k as f32 * 50.0, 54.0, 49.0, 22.0)
 }
-fn op_rect(k: usize) -> R {
+pub(crate) fn op_rect(k: usize) -> R {
     R::new(k as f32 * 50.0, 81.0, 49.0, 22.0)
 }
-fn shift_rect(k: usize) -> R {
+pub(crate) fn shift_rect(k: usize) -> R {
     R::new(k as f32 * 75.0, 108.0, 74.0, 22.0)
 }
 const TOOL_NAMES: [&str; 3] = ["ACCENT", "CHANCE", "RATCHET"];
@@ -957,7 +964,7 @@ pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) 
     }
 }
 
-fn cell_at(x: f32, y: f32, rect: R, cols: usize) -> Option<(usize, usize)> {
+pub(crate) fn cell_at(x: f32, y: f32, rect: R, cols: usize) -> Option<(usize, usize)> {
     if x < 0.0 || y < 0.0 || x >= rect.w || y >= rect.h {
         return None;
     }
@@ -1097,7 +1104,7 @@ fn column_mouse(ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> boo
     }
 }
 
-fn knob_at(x: f32, y: f32) -> Option<usize> {
+pub(crate) fn knob_at(x: f32, y: f32) -> Option<usize> {
     (0..PANEL_KNOBS.len()).find(|&i| {
         let (kx, ky) = knob_pos(i);
         let r = PANEL_KNOB * 0.5 + 6.0;
@@ -1114,8 +1121,9 @@ fn panel_mouse(ev: MouseEvent, x: f32, y: f32, shared: &Shared) -> bool {
             shift,
             double,
         } => {
-            for k in 0..TYPES[v].len() {
-                if type_rect(k).contains(x, y) {
+            let n = TYPES[v].len();
+            for k in 0..n {
+                if type_rect(k, n).contains(x, y) {
                     shared.edit(voice_param(v, F_TYPE), k as f32, Gesture::Single);
                     shared.scope[SC_AUDITION].set(v as f32 + 1.0);
                     return true;

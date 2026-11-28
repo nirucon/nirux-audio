@@ -881,7 +881,7 @@ pub fn view_mouse(ev: MouseEvent, x: f32, shared: &Shared) -> bool {
     }
 }
 
-fn item_at(view: usize, x: f32, y: f32) -> Option<Item> {
+pub(crate) fn item_at(view: usize, x: f32, y: f32) -> Option<Item> {
     items(view).iter().copied().find(|it| match *it {
         Item::Knob { x: kx, y: ky, .. } => {
             let r = MIX_KNOB * 0.5 + 6.0;

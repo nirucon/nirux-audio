@@ -96,15 +96,17 @@ pub const AUX: &[&str] = &["Kick", "Snare", "Toms", "Hats", "Metal", "Perc", "Lo
 pub const PATTERNS: &[&str] = &["A", "B", "C", "D", "E", "F", "G", "H"];
 pub const PLAY_MODES: &[&str] = &["Host", "Free", "Off"];
 
-const T_KICK: &[&str] = &["Boom", "Punch", "Thud", "Tape"];
+const T_KICK: &[&str] = &["Boom", "Punch", "Thud", "Tape", "Steel", "Rumble"];
 const T_WAR: &[&str] = &["Taiko", "Timpani", "Earth", "Odaiko", "Thunder"];
-const T_SNARE: &[&str] = &["Natural", "Gated", "Machine", "Plate", "Dusty"];
-const T_CLAP: &[&str] = &["Clap", "Whip", "Crack", "Steam"];
-const T_TOM: &[&str] = &["Analog", "Skin", "Log", "Synth", "Slit"];
+const T_SNARE: &[&str] = &[
+    "Natural", "Gated", "Machine", "Plate", "Dusty", "Foundry", "Gothic",
+];
+const T_CLAP: &[&str] = &["Clap", "Whip", "Crack", "Steam", "Slam"];
+const T_TOM: &[&str] = &["Analog", "Skin", "Log", "Synth", "Slit", "Huge"];
 const T_FRAME: &[&str] = &["Bass", "Slap", "Bendir", "Bodhran"];
-const T_HAT: &[&str] = &["Metal", "Machine", "Rust", "Dust"];
-const T_METAL: &[&str] = &["Anvil", "Pipe", "Sheet", "Stone", "Scrape"];
-const T_CHAIN: &[&str] = &["Chain", "Bones", "Shaker", "Antler", "Brush"];
+const T_HAT: &[&str] = &["Metal", "Machine", "Rust", "Dust", "Grit"];
+const T_METAL: &[&str] = &["Anvil", "Pipe", "Sheet", "Stone", "Scrape", "Hammer"];
+const T_CHAIN: &[&str] = &["Chain", "Bones", "Shaker", "Antler", "Brush", "Heavy"];
 const T_GONG: &[&str] = &["Gong", "Bell", "Bowl", "Roll", "Temple"];
 
 // Type lists are append only: kits and projects store the index (and

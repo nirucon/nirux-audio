@@ -4,6 +4,7 @@
 //! presets, a master drive, glue, tape and a dark room, and seven extra
 //! stereo outputs. CLAP and VST3 (an instrument that loads files).
 pub mod display;
+pub mod help;
 pub mod master;
 pub mod midi;
 pub mod params;
@@ -51,6 +52,9 @@ pub static FACTORY: &[&str] = &[
     include_str!("../presets/20-ambient-temple-1993.toml"),
     include_str!("../presets/21-smoke-room-noir.toml"),
     include_str!("../presets/22-tape-ghosts.toml"),
+    include_str!("../presets/23-steel-cathedral.toml"),
+    include_str!("../presets/24-black-factory.toml"),
+    include_str!("../presets/25-gothic-machine-1986.toml"),
 ];
 
 pub const INFO: PluginInfo = PluginInfo {
@@ -931,6 +935,9 @@ impl Plugin for NiruBeat {
     }
     fn display_mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
         display::mouse(id, ev, x, y, rect, shared)
+    }
+    fn display_help(id: u32, x: f32, y: f32, rect: R, shared: &Shared) -> Option<String> {
+        help::help(id, x, y, rect, shared)
     }
     fn reduction_db(&self) -> f32 {
         self.bus.reduction

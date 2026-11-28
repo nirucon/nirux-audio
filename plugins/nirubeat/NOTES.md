@@ -8,7 +8,9 @@ extra stereo outputs. CLAP and VST3 only (an instrument that loads files).
 Editor: 1120 x 640 logical pixels, with three views in the top area
 (GRID, MIXER, SONG). Since 0.5: a mixer with solo and meters, song mode
 (a chain of patterns), MIDI export, MIDI note names for REAPER and a help
-line on every parameter.
+line on every parameter. Since 0.6: nine heavy industrial and goth voice
+types, three Industrial Goth kits, new patterns in the add-on kits and a
+hover help line on every control NIRUBEAT draws itself.
 
 Every sound is synthesised in `src/voices.rs`; nothing is sampled or
 copied. The aim is the cold, dark and ritual percussion of dark ambient,
@@ -20,20 +22,23 @@ death industrial and early gothic rock.
 | --- | --- |
 | `src/lib.rs` | The plugin: notes and sequencer events, voices, routing, master, MIDI map |
 | `src/params.rs` | The parameter table (13 global rows, then 11 per voice) |
-| `src/voices.rs` | The synthesis engine and all 55 voice types (36 from 0.3.0, 19 add-on types) |
+| `src/voices.rs` | The synthesis engine and all 64 voice types (36 from 0.3.0, 19 add-on types of 0.4, 9 heavy types of 0.6) |
 | `src/seq.rs` | Pattern storage in `Shared::data`, the step text format, the clock |
 | `src/master.rs` | Drive, glue compressor, tape, the room (adapted from NIRUVERB) |
 | `src/samples.rs` | Sample slots, the loader thread and the mailbox (from NIRUNAM) |
 | `src/display.rs` | The editor layout and NIRUBEAT's own displays and mouse handling |
 | `src/views.rs` | The MIXER and SONG views (items, overlays, mouse) |
+| `src/help.rs` | The hover help of NIRUBEAT's own controls (`Plugin::display_help`) and a line per voice type |
 | `src/midi.rs` | MIDI export: patterns to a standard MIDI file |
 | `src/wav.rs`, `src/resample.rs` | Copied unchanged from NIRUNAM |
 | `src/kits.rs` | The factory kits as source (test only); the preset files are generated from it |
 | `src/tests.rs` | The tests |
 | `src/tests_addon.rs` | Tests of the add-on types and kits, and that 0.3.0 sounds as before |
 | `src/tests_05.rs` | Tests of the 0.5 additions (note names, mixer, MIDI export, song mode, views) |
-| `examples/snap_views.rs` | Pictures of each view: `cargo run -p nirubeat --example snap_views -- THEME OUT.png grid/mixer/song/file [SCALE]` |
+| `src/tests_06.rs` | Tests of the 0.6 additions (heavy types and kits, hover help, the seven-type panel) and that 0.5 sounds as before |
+| `examples/snap_views.rs` | Pictures of each view: `cargo run -p nirubeat --example snap_views -- THEME OUT.png grid/mixer/song/file [SCALE] [KIT] [VOICE] [X,Y]` (a kit by name, the voice the panel shows, a spot where the mouse rests so the help line shows) |
 | `src/legacy_fingerprints.txt` | Every 0.3.0 voice type and kit pattern as 50 ms level windows, written before the add-ons |
+| `src/addon_fingerprints.txt` | Every add-on type of 0.4 and 0.5 and every pattern the add-on kits had in 0.5, written before the 0.6 types |
 
 ## The voices
 
@@ -119,6 +124,40 @@ Measured at velocity 1, every knob at noon, room off (48 kHz; from
 | Metal Stone / Scrape | -7.5 dBFS | 0.08 / 0.68 s | 619 Hz / sinks from 304 Hz |
 | Chain Antler / Brush | -7 / -7.5 dBFS | 0.39 / 1.11 s | |
 | Gong Roll / Temple | -7.5 dBFS | 4.0 / 7.0 s | 72 / 147 Hz |
+
+### Heavy types (0.6)
+
+Appended after the 0.5 types of each voice, so every older kit and
+project keeps its sound (`existing_kits_and_types_are_unchanged` for 0.3.0,
+`addon_kits_and_types_of_05_are_unchanged` for 0.4 and 0.5). They are
+built in `Inst::trigger_heavy` and bring two blocks of their own, off for
+every older type: a distortion of the whole hit (a soft curve that clips
+hard beyond three times its input, a bias for even harmonics, driven
+harder by harder hits, level 1 kept at 1, before the post filter) and a
+clean top (the modal bank and the click are added after the distortion,
+so a clang stays clear over a clipped body).
+
+| Voice | Heavy types | How it is made | Snap knob |
+| --- | --- | --- | --- |
+| Kick | Steel, Rumble | A 44 Hz body swept from 6.5 times, saturated and clipped, a knock partial, a clean steel plate clang (four modes at 820 to 3390 Hz) on top, low passed at 4.5 kHz; a distorted 48 Hz kick and a dark rumble after it (low noise opening in 40 ms, a random motion on it, everything clipped and low passed at 2.5 kHz) | Click (Steel: the clang) |
+| Snare | Foundry, Gothic | A 200 Hz snare with a steel sheet on it: nine inharmonic modes from 540 Hz struck and driven by the wires, distorted; the huge gated goth snare: a 165 Hz body, a wide noise burst and twelve dense hall modes from 420 Hz swelling in over 12 ms, held for 0.34 s and shut in 18 ms (Decay sets the gate) | Snares |
+| Clap | Slam | A steel door slammed: a 75 Hz thud, a noise crack and eight clanging modes from 290 Hz, distorted | Spread (the clang) |
+| Tom Low, Tom High | Huge | The big gated tom of the eighties: a body at 0.9 times the tom swept from up to 2.25 times, skin modes driven by a room burst, held for 0.42 s and shut | Sweep |
+| Hat Closed, Hat Open | Grit | The six squares 15 % higher, ring modulated, with noise, crushed to 22 kHz, distorted and high passed at 3.5 kHz | Ring |
+| Metal | Hammer | A sledgehammer on a girder: a 95 Hz thud, ten modes from 410 Hz (beating pairs), a stick click and grit, distorted | Strike |
+| Chain | Heavy | A heavy chain dropped on steel: a cascade of big links (re-tuned modes 600 to 3200 Hz, 0.1 s each), a 110 Hz thump, distorted | Density |
+
+Measured like the others (velocity 1, knobs at noon, room off):
+
+| Voice / type | Peak | Decay to -40 dB | Pitch / centroid |
+| --- | --- | --- | --- |
+| Kick Steel / Rumble | -6 dBFS | 0.53 / 0.50 s | 44 Hz / 48 Hz |
+| Snare Foundry / Gothic | -7.5 dBFS | 0.33 / 0.32 s (Gothic: held, then shut) | centroid 2.8 / 3.8 kHz |
+| Clap Slam | -7.5 dBFS | 0.23 s | centroid 1.5 kHz |
+| Tom Low / High Huge | -7.5 dBFS | 0.43 s | 83 / 135 Hz |
+| Hat Closed / Open Grit | -7.5 dBFS | 0.06 / 0.58 s | centroid 10.7 kHz |
+| Metal Hammer | -7.5 dBFS | 1.00 s | 410 Hz |
+| Chain Heavy | -7 dBFS | 0.19 s | centroid 3.2 kHz |
 
 The knobs of each voice: Type, Tune (+-24 semitones), Decay (a factor of
 1/4 to 4 on the natural decay, noon = 1), Tone (below noon a low pass from
@@ -209,11 +248,11 @@ and the main hit 18 ms later), 2 = two hits, 3 = three hits.
   name ("36 C2", with middle C = C4 = 60 as REAPER shows it by default);
   "*" marks a soloed voice, "S" a voice with a sample ("!" a failed one), a
   digit its extra output. Voices silenced by another voice's solo are dim.
-- The voice panel shows the selected voice: type buttons (up to five;
+- The voice panel shows the selected voice: type buttons (up to seven;
   click to hear it), eight knobs (drag, Shift for fine, double or right click for the
   default, wheel), the output buttons and a one-line reminder of how to
-  route the extra outputs in REAPER. The panel also shows both keys of
-  the voice ("NOTE 36 C2 / 24 C1").
+  route the extra outputs in REAPER. Under the voice name: SYNTH or
+  SAMPLE and both keys of the voice ("36 C2 / 24 C1").
 - GRID / MIXER / SONG (above the voice column) switch the top area.
 - The step strip above the grid shows the play position.
 
@@ -361,7 +400,13 @@ up to 0.4. Appended in 0.5: Song mode (`song`), then a Solo per voice
 (`kick_solo` to `gong_solo`); 158 in all. Every parameter has a help line
 (`ParamInfo::help`, under 40 characters, plain English); the kit shows it
 in the LCD when the mouse rests on one of its own widgets (the Pattern and
-Play buttons, Swing, Humanize and the master knobs). The voice panel and the voice column edit the voice rows through
+Play buttons, Swing, Humanize and the master knobs). Since 0.6 every
+control NIRUBEAT draws itself has a hover line too (`src/help.rs`, through
+`Plugin::display_help`): the steps (what the right click does with the
+chosen tool), the voice column (select, mute, the key, the tags), the
+panel (a line per voice type, each knob's parameter help, the outputs),
+the pattern tools, the VIEW buttons, every mixer strip item and every
+item of the song view and the MIDI export. The voice panel and the voice column edit the voice rows through
 `Shared::edit`, so the host records automation for them like any knob.
 
 ## Kits (factory presets)
@@ -369,8 +414,8 @@ Play buttons, Swing, Humanize and the master knobs). The voice panel and the voi
 Grouped by category in the menu; each carries its patterns in `data`.
 Patterns A to D (some up to F) are filled; the rest are free for the user.
 Levels are matched to about -17 to -22 dB RMS with peaks below -1.5 dBFS
-on pattern A at 100 BPM; the add-on kits keep every filled pattern at or
-below -1.5 dBFS.
+on pattern A at 100 BPM; the add-on and heavy kits keep every filled
+pattern at or below -1.5 dBFS.
 
 | Kit | Category | Character |
 | --- | --- | --- |
@@ -403,6 +448,27 @@ patterns):
 | Ambient Temple 1993 | Old School | Old school ambient: temple bowl, slit drum melodies, brush swirls, a soft lazy break, thunder far off (80 to 95 BPM) |
 | Smoke Room Noir | Lofi Noir | Lofi noir: brush swirls, dusty snare with crackle, tape kick, a worn ride, shuffled in eighths (70 to 90 BPM) |
 | Tape Ghosts | Lofi Noir | Dark lofi: lazy tape kick and dusty snare, crushed hats, a ghost temple bell, bone rattles, thunder (75 to 88 BPM) |
+
+The heavy kits of 0.6 (category Industrial Goth, after every other; each
+plays six patterns with accents, flams and ratchets):
+
+| Kit | Character | Pattern A at 100 BPM |
+| --- | --- | --- |
+| Steel Cathedral | Industrial goth on a grand scale: the clipped Steel kick, the gated Gothic snare, Hammer on girders, Heavy chains, Huge toms, Slam, Grit hats, Odaiko and a tam-tam. A groove, a 3-3-2 drive with a flam, a 32-step Laibach march (odaiko, snare rolls with ratchets), a gated tom fill, a half-time doom in eighths and a hammer and slam call-and-response (95 to 115 BPM) | -19.9 dB RMS, -5.4 dB peak |
+| Black Factory | EBM and industrial dance: the distorted Rumble kick, Foundry snare layered with Slam, Grit hats on the offbeats, Hammer, Heavy chain, falling synth toms. A four on the floor, a gallop, a broken Skinny Puppy beat with ratchets and chance, a 32-step thrash run, a tom fill and a 1/32 factory press (110 to 128 BPM) | -18.8 dB RMS, -5.4 dB peak |
+| Gothic Machine 1986 | A goth rock drum machine: punch kick, the gated Gothic snare, Huge toms, machine hats, a tambourine shaker and a rim crack. A driving 4/4, a gallop with sixteenth hats, a tom and rim figure, a tom fill with a flam, a half-time ballad and a punk-goth run (125 to 150 BPM) | -19.2 dB RMS, -2.6 dB peak |
+
+Patterns added in 0.6 to the add-on kits, in slots they left empty (their
+released patterns are unchanged and guarded by `addon_fingerprints.txt`):
+Bone Orchard F (5/4 in twenty steps, rattles and slit drums), Monolith F
+(a 1/16T machine pulse against the odaiko, ratchets), Northern Fires F (7/8
+in fourteen steps), Stone Circle E (thirteen steps, a 3-3-2-3-2 stone
+figure), Iron Forge Rite F (anvil hammering that quickens into a ratchet),
+Cold Cathedral 1984 F (a 3-3-2 gallop with synth toms), Neon Funeral F (a
+triplet shuffle), Ambient Temple 1993 E (chance on nearly every stroke, so
+each pass is new), Smoke Room Noir E (5/4 noir) and Tape Ghosts F (7/8
+lofi). The 0.3.0 kits cannot gain patterns: their fingerprints cover every
+filled pattern, so a new one would change the promise.
 
 To change a kit, edit `src/kits.rs` and run
 `cargo test -p nirubeat --release write_kit_presets -- --ignored`; the test
@@ -465,6 +531,19 @@ crescendo, Temple's pitch); the add-on kits' levels on every pattern, that
 each uses add-on types and differs from every other kit, that categories
 are grouped; that every 0.3.0 type and kit renders as before;
 grid, panel, column and tool mouse handling; editor frame cost; CPU cost.
+Since 0.6 (`tests_06.rs`): every add-on type and released add-on kit
+pattern of 0.5 renders as before; the heavy types come after the 0.5 types
+and have their character (Steel denser than Boom, at 44 Hz, its clang on
+Click; Rumble's late low tail; Foundry's ringing sheet; the Gothic gate
+held and shut, fuller than Plate; Slam's thud and clang; Huge held and
+shut; Grit dense and bright; Hammer's thud and 410 Hz ring; Heavy's
+cascade lower than Chain); the heavy kits use heavy types, play six
+patterns with accents and ratchets and sit in their own category; the
+add-on kits gained patterns only in empty slots; every control NIRUBEAT
+draws (each step under each tool, the column, the strip, the VIEW
+buttons, every voice's panel, the tools, every mixer and song item through
+its tile and its overlay) has a help line under 40 characters; the panel
+fits seven types and each button picks its type.
 Since 0.5 (`tests_05.rs`): the note names cover exactly the keys that play
 and name the voice each plays; every parameter has a short help line; the
 appended rows keep the old table and default to Off; solo, mute and level
@@ -489,7 +568,11 @@ meter redraws one small display.
 - Adding types changed the number of entries of each Type choice. CLAP
   hosts and presets are unaffected (plain index, and presets store the
   name), but a VST3 host's normalised automation of a Type parameter
-  recorded with 0.3.0 now maps to different types.
+  recorded with 0.3.0 (or 0.5, for the voices that gained heavy types in
+  0.6) now maps to different types.
+- The heavy types and kits were tuned by measurement, not by ear: the
+  amount of clipping on Steel and Rumble, the Gothic snare's gate and the
+  Heavy chain's cascade want a listening pass in REAPER.
 - Patterns E to H of most kits are empty.
 - The File widget follows the selected voice through the loader thread,
   so it only updates while the plugin is active in the host.
@@ -502,9 +585,6 @@ meter redraws one small display.
   carry an empty chain).
 - Pattern edits (`Shared::data`) mark the project changed but have no
   host undo steps (the host only sees parameter edits).
-- The help lines show in the LCD only for the kit's own widgets; the
-  knobs and buttons NIRUBEAT draws itself (voice panel, mixer, song view)
-  do not show them (the kit has no hover hook for displays).
 - The last exported path shown in the SONG view is shared by every
   NIRUBEAT editor in the process.
 - Song mode counts from the project start; a song that should start at a

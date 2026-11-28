@@ -1,8 +1,10 @@
 //! Pictures of NIRUBEAT's views for checking the layout:
-//!   cargo run -p nirubeat --example snap_views -- THEME OUT.png VIEW [SCALE]
+//!   cargo run -p nirubeat --example snap_views -- THEME OUT.png VIEW [SCALE] [KIT] [VOICE] [HOVER]
 //! VIEW is grid, mixer, song or file (the grid with the voice sample
-//! menu open). The Ritual kit plays for a few seconds first, so the lamps
-//! and the mixer's meters show live levels.
+//! menu open). A kit (Ritual, or KIT: its name) plays for a few seconds
+//! first, so the lamps and the mixer's meters show live levels. VOICE
+//! (0 to 11) selects a voice for the panel; HOVER ("x,y" in editor
+//! coordinates) rests the mouse there until the help line shows.
 use niruaudio::plugin::{new_shared, AuxBus, Context, Plugin, Transport};
 use nirubeat::NiruBeat;
 
@@ -12,18 +14,27 @@ fn main() {
     let out = a.get(1).map(String::as_str).unwrap_or("nirubeat-views.png");
     let view = a.get(2).map(String::as_str).unwrap_or("mixer");
     let scale: f32 = a.get(3).and_then(|s| s.parse().ok()).unwrap_or(1.0);
+    let kit = a.get(4).map(String::as_str).unwrap_or("Ritual");
     let shared = new_shared::<NiruBeat>();
-    let p =
-        niruaudio::preset::parse_preset(NiruBeat::params(), NiruBeat::factory_presets()[1], true);
+    let p = NiruBeat::factory_presets()
+        .iter()
+        .map(|t| niruaudio::preset::parse_preset(NiruBeat::params(), t, true))
+        .find(|p| p.name == kit)
+        .expect("a factory kit");
     shared.apply(&p.values, &p.name, false);
     shared.set_data_hex(p.data.as_deref().unwrap_or(""));
     nirubeat::seq::set_song_text(&shared, "AABACAAD");
     let params = NiruBeat::params();
     let key = |k: &str| niruaudio::param::find(params, k).unwrap();
     shared.set(key("song"), 1.0);
-    shared.set(key("snare_solo"), 0.0);
-    shared.set(key("chain_out"), 6.0);
-    shared.set(key("gong_mute"), 1.0);
+    if kit == "Ritual" {
+        shared.set(key("snare_solo"), 0.0);
+        shared.set(key("chain_out"), 6.0);
+        shared.set(key("gong_mute"), 1.0);
+    }
+    if let Some(v) = a.get(5).and_then(|s| s.parse::<usize>().ok()) {
+        nirubeat::seq::set_ui(&shared, v.min(11), 0);
+    }
     let mut dsp = NiruBeat::new(48000.0, 512, shared.clone());
     let mut aux: Vec<Vec<f32>> = (0..14).map(|_| vec![0.0; 512]).collect();
     let values = shared.snapshot();
@@ -71,6 +82,13 @@ fn main() {
         "song" => click(&mut ed, vr.right() - 10.0, vr.cy()),
         "file" => click(&mut ed, 200.0, 608.0),
         _ => {}
+    }
+    if let Some((x, y)) = a.get(6).and_then(|s| s.split_once(',')) {
+        let (x, y): (f32, f32) = (x.parse().unwrap_or(0.0), y.parse().unwrap_or(0.0));
+        ed.mouse_move(x * scale, y * scale);
+        ed.tick();
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        ed.tick();
     }
     let mut spent = std::time::Duration::ZERO;
     for _ in 0..20 {
