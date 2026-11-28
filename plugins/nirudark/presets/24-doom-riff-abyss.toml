@@ -1,0 +1,25 @@
+# Doom riffs doubled an octave down by a growling monster, fuzzed and thrown into an iron room.
+name = "Doom Riff Abyss"
+category = "Guitars"
+
+[params]
+output = 0.9
+darkness = 30
+s1_module = "Abyss Pitch"
+s1_a = 33.3
+s1_b = 0
+s1_c = 50
+s1_d = 35
+s1_mix = 45
+s2_module = "Rust"
+s2_a = 30
+s2_b = 0
+s2_c = 0
+s2_d = 0
+s2_mix = 50
+s3_module = "Catacomb"
+s3_a = 30
+s3_b = 30
+s3_c = 60
+s3_d = 5
+s3_mix = 20

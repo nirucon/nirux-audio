@@ -1,0 +1,16 @@
+name = "Cassette Release Master"
+category = "Mix and master"
+# The finished mix as a tape release: warm glue, a softer top and the faintest wobble and hiss.
+
+[params]
+drive = 45
+bias = 25
+compression = 35
+tape = "Warm"
+speed = "15 ips"
+age = 30
+wow = 8
+hiss = 12
+mix = 100
+quality = "Render"
+output = 1.5

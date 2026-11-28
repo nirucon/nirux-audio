@@ -1,0 +1,31 @@
+# The double-tracked growl behind the lead: darker, flatter and denser, so the pair sounds like one huge throat.
+name = "Growl Wall Double"
+category = "Extreme"
+
+[params]
+gate_threshold = -42
+gate_range = 24
+gate_hold = 40
+res_depth = 75
+res_sharpness = 50
+res_selectivity = 20
+res_speed = 75
+res_low = 200
+res_high = 6000
+deess_freq = 6000
+deess_threshold = -34
+deess_range = 8
+consonant = 40
+level_target = -15
+level_range = 10
+level_speed = 70
+comp_threshold = -26
+comp_ratio = 8
+comp_attack = 2
+comp_release = 70
+low_cut = 120
+body = 3
+presence = -2
+air = -4
+warmth = 55
+output = 1

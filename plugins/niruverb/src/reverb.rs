@@ -22,6 +22,10 @@ pub const SCOPE_LEN: usize = HIST + 2;
 pub const HOP_SECONDS: f32 = 0.0625;
 /// The longest pre-delay (ms).
 const MAX_PREDELAY_MS: f32 = 500.0;
+/// The longest Swell (the build-up of the tail).
+const MAX_SWELL_MS: f32 = 1500.0;
+/// Input taps that spread the way into the tank over the Swell time.
+const SWELL_TAPS: usize = 12;
 /// The pitch shifter's window (s).
 const SHIFT_WINDOW: f32 = 0.06;
 /// The highest loop gain a frozen tank gets (guards against slow growth
@@ -253,6 +257,10 @@ pub struct Reverb {
     pre: [Vec<f32>; 2],
     pmask: usize,
     pre_d: Smooth,
+    /// Swell: the spread of the input taps (samples) and their blend.
+    swell_t: Smooth,
+    swell_g: Smooth,
+    swell_norm: f32,
     taps: [Taps; 2],
     tap_pos: [[f32; MAX_TAPS]; 2],
     er_lp: [f32; 2],
@@ -320,8 +328,10 @@ impl Reverb {
             (((max_line * spaces::SCALE_MAX + max_mod) * ms) as usize + 16).next_power_of_two();
         let max_ap = TABLE.iter().map(|s| s.ap_ms.1).fold(0.0, f32::max);
         let asize = (((max_ap * spaces::SCALE_MAX) * ms) as usize + 8).next_power_of_two();
-        let pre_len =
-            ((MAX_PREDELAY_MS + spaces::longest_tap_ms() * spaces::SCALE_MAX) * ms) as usize + 16;
+        let pre_len = ((MAX_PREDELAY_MS
+            + (spaces::longest_tap_ms() * spaces::SCALE_MAX).max(MAX_SWELL_MS))
+            * ms) as usize
+            + 16;
         let psize = pre_len.next_power_of_two();
         let max_diff = TABLE.iter().map(|s| s.diff_ms[3]).fold(0.0, f32::max);
         let dmax = (max_diff * spaces::SCALE_MAX * ms) as usize + 4;
@@ -371,6 +381,9 @@ impl Reverb {
             pre: [vec![0.0; psize], vec![0.0; psize]],
             pmask: psize - 1,
             pre_d: Smooth::new(0.0),
+            swell_t: Smooth::new(0.0),
+            swell_g: Smooth::new(0.0),
+            swell_norm: 1.0,
             taps: [Taps::default(); 2],
             tap_pos: [[0.0; MAX_TAPS]; 2],
             er_lp: [0.0; 2],
@@ -599,6 +612,30 @@ impl Reverb {
             self.pre_d.aim(pre_t, k(0.08));
         }
         let pd_end = self.pre_d.v + self.pre_d.inc * TICK as f32;
+
+        // Swell: the input reaches the tank through taps spread over the
+        // swell time with rising gains, so the tail builds up instead of
+        // starting at once. Close taps add up in phase, far ones in power.
+        let sw_ms = v
+            .get(SWELL)
+            .copied()
+            .unwrap_or(0.0)
+            .clamp(0.0, MAX_SWELL_MS);
+        if first {
+            self.swell_t.jump(sw_ms * ms);
+        } else {
+            self.swell_t.aim(sw_ms * ms, k(0.08));
+        }
+        let sw_now = self.swell_t.v / ms;
+        self.swell_g.aim((sw_now / 15.0).clamp(0.0, 1.0), kk(0.02));
+        let coherent = (sw_now / 60.0).clamp(0.0, 1.0);
+        let (mut sum, mut pow) = (0.0f32, 0.0f32);
+        for kx in 0..SWELL_TAPS {
+            let w = (kx + 1) as f32;
+            sum += w;
+            pow += w * w;
+        }
+        self.swell_norm = 1.0 / (sum + (pow.sqrt() - sum) * coherent);
         let tscale = self.scale * ms;
         for ch in 0..2 {
             let t = &self.taps[ch];
@@ -679,7 +716,7 @@ impl Reverb {
             u32::MAX
         } else {
             let slow = rts[0].max(rts[1]).max(rts[2]).max(v[DECAY] / 1000.0);
-            let secs = 1.5 * slow + v[PREDELAY] / 1000.0 + 0.7;
+            let secs = 1.5 * slow + v[PREDELAY] / 1000.0 + sw_ms / 1000.0 + 0.7;
             (secs * sr).min(u32::MAX as f32 / 2.0) as u32
         };
     }
@@ -721,8 +758,23 @@ impl Reverb {
             self.pre[0][w & pmask] = xl - self.in_hp[0];
             self.pre[1][w & pmask] = xr - self.in_hp[1];
             let pd = self.pre_d.next();
-            let pl = read_lin(&self.pre[0], pmask, w, pd);
-            let pr = read_lin(&self.pre[1], pmask, w, pd);
+            let mut pl = read_lin(&self.pre[0], pmask, w, pd);
+            let mut pr = read_lin(&self.pre[1], pmask, w, pd);
+            let st = self.swell_t.next();
+            let sg = self.swell_g.next();
+            if sg > 0.0 || self.swell_g.inc != 0.0 {
+                let step = st / (SWELL_TAPS - 1) as f32;
+                let (mut sl, mut sr) = (0.0f32, 0.0f32);
+                for kx in 0..SWELL_TAPS {
+                    let d = pd + step * kx as f32;
+                    let g = (kx + 1) as f32;
+                    sl += g * read_lin(&self.pre[0], pmask, w, d);
+                    sr += g * read_lin(&self.pre[1], pmask, w, d);
+                }
+                let nrm = self.swell_norm;
+                pl += (sl * nrm - pl) * sg;
+                pr += (sr * nrm - pr) * sg;
+            }
 
             let ig = self.in_gain.next();
             // Early reflections.
@@ -1347,6 +1399,7 @@ pub(crate) mod tests {
                 v[HIGH_CUT] = if odd { 1000.0 } else { 20000.0 };
                 v[PITCH] = (k % 4) as f32;
                 v[FREEZE] = if k % 7 == 0 { 1.0 } else { 0.0 };
+                v[SWELL] = if k % 3 == 0 { 1500.0 } else { 0.0 };
             });
             let mut l = noise(1000, k + 1, 0.5);
             let mut r = noise(1000, k + 2, 0.5);
@@ -1357,6 +1410,54 @@ pub(crate) mod tests {
             }
         }
         assert!(peak < 8.0, "{peak}");
+    }
+
+    /// Swell moves the peak of the tail later (it builds up over the
+    /// swell time) and keeps the level of the reverb about the same.
+    #[test]
+    fn swell_builds_the_tail_up() {
+        let _shared = sharing();
+        let sr = 48000.0;
+        let peak_at = |swell: f32| {
+            let v = values(|v| {
+                v[SPACE] = 4.0;
+                v[DECAY] = 6000.0;
+                v[PREDELAY] = 0.0;
+                v[EARLY] = 0.0;
+                v[SWELL] = swell;
+            });
+            let ir = impulse(&v, sr, 3.0);
+            // Energy in 50 ms windows: where is the loudest?
+            let e: Vec<f32> = ir
+                .chunks(2400)
+                .map(|c| c.iter().map(|x| x * x).sum())
+                .collect();
+            let (i, _) = e
+                .iter()
+                .enumerate()
+                .fold((0, 0.0f32), |m, (i, x)| if *x > m.1 { (i, *x) } else { m });
+            i as f32 * 0.05
+        };
+        let (t0, t1) = (peak_at(0.0), peak_at(1000.0));
+        eprintln!("tail peak: {t0:.2} s without swell, {t1:.2} s with 1 s swell");
+        assert!(t0 < 0.3, "{t0}");
+        assert!(t1 > 0.7 && t1 < 1.3, "{t1}");
+        // Level on noise: within 3 dB of the plain tail.
+        let level = |swell: f32| {
+            let v = values(|v| {
+                v[SPACE] = 4.0;
+                v[DECAY] = 6000.0;
+                v[SWELL] = swell;
+            });
+            let mut rv = Reverb::new(sr);
+            let mut l = noise(48000 * 4, 3, 0.3);
+            let mut r = noise(48000 * 4, 4, 0.3);
+            run(&mut rv, &v, &mut l, &mut r);
+            db(rms(&l[48000 * 2..]))
+        };
+        let (a, b) = (level(0.0), level(1000.0));
+        eprintln!("level on noise: {a:.1} dB, with swell {b:.1} dB");
+        assert!((a - b).abs() < 3.0, "{a} {b}");
     }
 
     #[test]

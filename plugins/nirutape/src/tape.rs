@@ -8,11 +8,20 @@
 //!    -> auto gain -> dry/wet mix -> output
 //! ```
 //!
-//! Everything is computed per sample with no allocation; filters are
-//! redesigned per 32-sample slice only when their settings move.
+//! Everything is computed per sample with no allocation. Age, Bias and
+//! Speed glide (about 30 ms) and the filters are redesigned per 32-sample
+//! slice only while they move; they are direct form I sections
+//! (`filter.rs`), which stay smooth while their coefficients move. A
+//! change of Tape crossfades the two curves (20 ms), Drive and Auto gain
+//! ramp in dB, and Wow and Hiss fade in and out (the tape delay is always
+//! written, so Wow never replays an old buffer). Neither a knob nor a
+//! preset change clicks: going from every factory preset to the next with
+//! a tone playing measured up to 57 times the tone's own second difference
+//! in 0.5 (Mastering Kiss to Parallel Grit), 1.0 now.
+use crate::filter::Biquad;
 use crate::params::*;
 use niruaudio::dsp::oversample::Oversampler;
-use niruaudio::dsp::{db_to_gain, gain_to_db, time_coef, Biquad, Noise, Ramp, Shape};
+use niruaudio::dsp::{db_to_gain, gain_to_db, time_coef, Noise, Ramp, Shape};
 
 const SLICE: usize = 32;
 /// Wow delay buffer, a power of two (holds over 20 ms at 192 kHz).
@@ -85,11 +94,11 @@ impl Formula {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Voice {
     tape: usize,
-    speed: usize,
+    /// The speed as a position 0..2 (it glides between the three speeds).
+    speed: f32,
     bias: f32,
     age: f32,
     comp: f32,
-    drive: f32,
     sr: f32,
 }
 
@@ -138,6 +147,10 @@ pub struct Tape {
     /// The last Auto Gain calibration and what it was made for.
     calibrated: Option<((Voice, u32), f32)>,
     formula: Formula,
+    /// The formula before a change of Tape, faded out over 20 ms.
+    old_formula: Formula,
+    ffade: f32,
+    ffade_step: f32,
     /// Hysteresis width and blend.
     width: f32,
     hyst: f32,
@@ -164,6 +177,14 @@ pub struct Tape {
     drift_noise: Noise,
     // Hiss.
     hiss_a: f32,
+    /// Wow depth and hiss level fade in and out (no jump of the tape delay).
+    wow_amt: Ramp,
+    hiss_amt: Ramp,
+    /// Age and Bias as they glide toward the knobs.
+    age_s: f32,
+    bias_s: f32,
+    speed_s: f32,
+    glide: f32,
     /// Peak reduction in the last block (dB), for the meter.
     pub reduction_db: f32,
 }
@@ -176,11 +197,14 @@ impl Tape {
             voice: None,
             calibrated: None,
             formula: formula(0),
+            old_formula: formula(0),
+            ffade: 1.0,
+            ffade_step: 1.0,
             width: 0.0,
             hyst: 0.0,
             in_gain: Ramp::new(1.0),
-            level: Ramp::new(1.0),
-            makeup: Ramp::new(1.0),
+            level: Ramp::new(0.0),
+            makeup: Ramp::new(0.0),
             out_gain: Ramp::new(1.0),
             mix: Ramp::new(1.0),
             env: 0.0,
@@ -198,6 +222,12 @@ impl Tape {
             drift: 0.0,
             drift_noise: Noise::new(99),
             hiss_a: 0.0,
+            wow_amt: Ramp::new(0.0),
+            hiss_amt: Ramp::new(0.0),
+            age_s: -1.0,
+            bias_s: 0.0,
+            speed_s: 1.0,
+            glide: 1.0,
             reduction_db: 0.0,
         };
         t.set_rate(sr);
@@ -221,6 +251,10 @@ impl Tape {
         self.c_rel_slow = time_coef(sr, 900.0);
         self.c_rms = time_coef(sr, 8.0);
         self.hiss_a = time_coef(sr, 0.03);
+        self.wow_amt.set_len((sr * 0.15) as u32);
+        self.hiss_amt.set_len((sr * 0.05) as u32);
+        self.glide = 1.0 - (-(SLICE as f32) / (0.03 * sr)).exp();
+        self.ffade_step = 1.0 / (0.02 * sr);
         self.voice = None;
         self.reset();
     }
@@ -248,6 +282,10 @@ impl Tape {
         self.gr_db = 0.0;
         self.slow_db = 0.0;
         self.wpos = 0;
+        self.wow_amt.reset(0.0);
+        self.hiss_amt.reset(0.0);
+        // The next block starts at its settings (no glide from the past).
+        self.age_s = -1.0;
     }
 
     /// Redesign the filters and curves when the static settings change.
@@ -260,11 +298,14 @@ impl Tape {
         }
         let sr = v.sr;
         // Record/playback equalisation (NAB-like corners per speed).
-        let (ef, eg) = [(2500.0, 9.0), (3200.0, 7.0), (6000.0, 5.0)][v.speed.min(2)];
+        let sp = v.speed.clamp(0.0, 2.0);
+        let ef = by_speed([2500.0, 3200.0, 6000.0], sp, true);
+        let eg = by_speed([9.0, 7.0, 5.0], sp, false);
         // Head bump: frequency rises with speed, a small dip above it.
-        let (bf, bg) = [(48.0, 3.2), (75.0, 2.6), (120.0, 2.0)][v.speed.min(2)];
+        let bf = by_speed([48.0, 75.0, 120.0], sp, true);
+        let bg = by_speed([3.2, 2.6, 2.0], sp, false);
         // High-frequency loss: slower and older tape is darker.
-        let hf = [12500.0, 18000.0, 22000.0][v.speed.min(2)] * (1.0 - 0.62 * v.age);
+        let hf = by_speed([12500.0, 18000.0, 22000.0], sp, true) * (1.0 - 0.62 * v.age);
         let bias = v.bias / 100.0;
         // Over-bias darkens and cleans; under-bias brightens a little.
         let tone_db = if bias > 0.0 { -4.0 * bias } else { -1.5 * bias };
@@ -278,6 +319,11 @@ impl Tape {
         };
         self.width = f.width * under * (1.0 + 0.5 * v.age);
         self.hyst = (0.4 - 0.3 * bias).clamp(0.05, 1.0);
+        if f != self.formula && self.voice.is_some() {
+            // A new tape formula: fade from the old curve to the new.
+            self.old_formula = self.formula;
+            self.ffade = 0.0;
+        }
         self.formula = f;
         for c in self.ch.iter_mut() {
             c.pre.design(Shape::HighShelf, sr, ef, 0.6, eg);
@@ -333,51 +379,103 @@ impl Tape {
         let drive = values[DRIVE] / 100.0;
         let voice = Voice {
             tape: values[TAPE] as usize,
-            speed: values[SPEED] as usize,
+            speed: values[SPEED].round().clamp(0.0, 2.0),
             bias: values[BIAS],
             age: values[AGE] / 100.0,
             comp: values[COMP] / 100.0,
-            drive,
             sr: self.sr,
         };
-        self.configure(voice, oversample);
+        if self.age_s < 0.0 {
+            self.age_s = voice.age;
+            self.bias_s = voice.bias;
+            self.speed_s = voice.speed;
+        }
         let level = record_level(drive);
         self.in_gain.set(db_to_gain(values[INPUT]));
-        self.level.set(level);
+        // Record level and makeup glide in dB (log2 units), so a big change
+        // of Drive does not bulge the level halfway through the ramp.
+        self.level.set(level.log2());
         let auto = values[AUTO_GAIN] >= 0.5;
-        // The calibration runs a short sine through the curve: only when
-        // the settings that shape it change.
-        let key = (voice, level.to_bits());
+        // The calibration runs a short sine through the curve as it is now
+        // (it follows the glide), only when the settings that shape it change.
+        self.configure(
+            Voice {
+                age: self.age_s,
+                bias: self.bias_s,
+                speed: self.speed_s,
+                ..voice
+            },
+            oversample,
+        );
+        let key = (self.voice.unwrap_or(voice), level.to_bits());
         if self.calibrated.map(|(k, _)| k) != Some(key) {
             self.calibrated = Some((key, self.calibrate(level)));
         }
         let cal = self.calibrated.map(|(_, g)| g).unwrap_or(1.0);
-        self.makeup.set(if auto { cal } else { 1.0 / level.sqrt() });
+        self.makeup
+            .set(if auto { cal } else { 1.0 / level.sqrt() }.max(1e-6).log2());
         self.out_gain.set(db_to_gain(values[OUTPUT]));
         self.mix.set(values[MIX] / 100.0);
         let comp_on = voice.comp > 0.001;
         let wow = values[WOW] / 100.0;
         let hiss = values[HISS] / 100.0;
-        // Wow up to ~1.1 ms of travel at 0.55 Hz, flutter ~0.1 ms at 7.3 Hz.
-        let wow_depth = wow * 0.0011 * self.sr;
-        let flut_depth = wow * (0.00009 + 0.0001 * voice.age) * self.sr;
+        // Wow up to ~1.1 ms of travel at 0.55 Hz, flutter ~0.1 ms at 7.3 Hz
+        // (per unit of the faded Wow amount).
+        let wow_depth = 0.0011 * self.sr;
+        let flut_depth = (0.00009 + 0.0001 * voice.age) * self.sr;
         let dw = 0.55 / self.sr;
         let df = 7.3 / self.sr;
+        self.wow_amt.set(wow);
         let hiss_gain = if hiss > 0.0 {
-            db_to_gain(-86.0 + 36.0 * hiss + [3.0, 0.0, -3.0][voice.speed.min(2)])
+            db_to_gain(-86.0 + 36.0 * hiss + 3.0 - 3.0 * voice.speed)
         } else {
             0.0
         };
-        let formula = self.formula;
-        let (width, hyst) = (self.width, self.hyst);
+        self.hiss_amt.set(hiss_gain);
         let mut max_gr = 0.0f32;
         let mut i = 0;
         while i < n {
             let end = (i + SLICE).min(n);
+            // The hysteresis moves sample by sample across the slice.
+            let (w0, h0) = (self.width, self.hyst);
+            // Age and Bias glide; the filters follow per slice.
+            let g = self.glide;
+            self.age_s += (voice.age - self.age_s) * g;
+            self.bias_s += (voice.bias - self.bias_s) * g;
+            if (voice.age - self.age_s).abs() < 1e-3 {
+                self.age_s = voice.age;
+            }
+            if (voice.bias - self.bias_s).abs() < 0.1 {
+                self.bias_s = voice.bias;
+            }
+            self.speed_s += (voice.speed - self.speed_s) * g;
+            if (voice.speed - self.speed_s).abs() < 1e-3 {
+                self.speed_s = voice.speed;
+            }
+            self.configure(
+                Voice {
+                    age: self.age_s,
+                    bias: self.bias_s,
+                    speed: self.speed_s,
+                    ..voice
+                },
+                oversample,
+            );
+            let formula = self.formula;
+            let old_formula = self.old_formula;
+            let (w1, h1) = (self.width, self.hyst);
+            let inv = 1.0 / (end - i) as f32;
+            let wow_on = self.wow_amt.is_moving() || self.wow_amt.value() > 0.0;
+            let hiss_on = self.hiss_amt.is_moving() || self.hiss_amt.value() > 0.0;
             for k in i..end {
+                let t = (k + 1 - i) as f32 * inv;
+                let (width, hyst) = (w0 + (w1 - w0) * t, h0 + (h1 - h0) * t);
+                if self.ffade < 1.0 {
+                    self.ffade = (self.ffade + self.ffade_step).min(1.0);
+                }
                 let ig = self.in_gain.next();
-                let lv = self.level.next();
-                let mk = self.makeup.next();
+                let lv = fast_exp2(self.level.next());
+                let mk = fast_exp2(self.makeup.next());
                 let og = self.out_gain.next();
                 let mx = self.mix.next();
                 let dry = [l[k] * ig, r[k] * ig];
@@ -386,9 +484,16 @@ impl Tape {
                     let ch = &mut self.ch[c];
                     let x = ch.pre.tick(dry[c] * lv);
                     let mut mag = ch.mag;
+                    let ff = self.ffade;
                     let s = ch.os.process(x, |v| {
                         mag = mag.clamp(v - width, v + width);
-                        formula.shape(v + (mag - v) * hyst)
+                        let h = v + (mag - v) * hyst;
+                        if ff < 1.0 {
+                            let a = old_formula.shape(h);
+                            a + (formula.shape(h) - a) * ff
+                        } else {
+                            formula.shape(h)
+                        }
                     });
                     ch.mag = mag;
                     let mut v = ch.de.tick(s);
@@ -431,7 +536,12 @@ impl Tape {
                     y[0] *= g;
                     y[1] *= g;
                 }
-                if wow > 0.0 {
+                // The tape delay is always written, so Wow can fade in
+                // from a fresh buffer at any time.
+                let pos = self.wpos;
+                self.wpos = (pos + 1) & (DELAY - 1);
+                if wow_on {
+                    let wa = self.wow_amt.next();
                     self.phase_w += dw;
                     if self.phase_w >= 1.0 {
                         self.phase_w -= 1.0;
@@ -442,19 +552,22 @@ impl Tape {
                     }
                     self.drift += 0.0005 * (self.drift_noise.next() - self.drift);
                     let tau = std::f32::consts::TAU;
-                    let m = wow_depth
-                        * (0.5 + 0.5 * (tau * self.phase_w).sin() + 0.35 * self.drift * 40.0)
-                            .clamp(0.0, 1.2)
-                        + flut_depth * (0.5 + 0.5 * (tau * self.phase_f).sin());
-                    let pos = self.wpos;
+                    let m = wa
+                        * (wow_depth
+                            * (0.5 + 0.5 * (tau * self.phase_w).sin() + 0.35 * self.drift * 40.0)
+                                .clamp(0.0, 1.2)
+                            + flut_depth * (0.5 + 0.5 * (tau * self.phase_f).sin()));
                     for (c, yc) in y.iter_mut().enumerate() {
                         let ch = &mut self.ch[c];
                         ch.delay[pos] = *yc;
                         *yc = read_delay(&ch.delay, pos, m);
                     }
-                    self.wpos = (pos + 1) & (DELAY - 1);
+                } else {
+                    self.ch[0].delay[pos] = y[0];
+                    self.ch[1].delay[pos] = y[1];
                 }
-                if hiss_gain > 0.0 {
+                if hiss_on {
+                    let hiss_gain = self.hiss_amt.next();
                     for (c, yc) in y.iter_mut().enumerate() {
                         let ch = &mut self.ch[c];
                         let w = ch.noise.next();
@@ -508,6 +621,18 @@ fn fast_exp2(x: f32) -> f32 {
     // A quartic fit of 2^f on [0, 1): relative error below 5e-6.
     let p = 1.0 + f * (0.693_018_56 + f * (0.241_405_25 + f * (0.052_072_97 + f * 0.013_494_05)));
     f32::from_bits(((i as i32 + 127) as u32) << 23) * p
+}
+
+/// A value from a per-speed table at a speed position 0..2, geometric for
+/// frequencies, linear for gains.
+fn by_speed(t: [f32; 3], s: f32, geometric: bool) -> f32 {
+    let i = (s.floor() as usize).min(1);
+    let f = s - i as f32;
+    if geometric {
+        t[i] * (t[i + 1] / t[i]).powf(f)
+    } else {
+        t[i] + (t[i + 1] - t[i]) * f
+    }
 }
 
 /// The record level for a drive of 0..1: -6 dB .. +21 dB into the tape.
@@ -704,29 +829,46 @@ mod tests {
         }
     }
 
-    /// The cost per stereo sample stays small (run with --release).
+    /// Seconds this thread has run on a CPU (Linux, in 10 ms ticks).
+    fn thread_cpu() -> Option<f64> {
+        let s = std::fs::read_to_string("/proc/thread-self/stat").ok()?;
+        let rest = &s[s.rfind(')')? + 2..];
+        let f: Vec<&str> = rest.split_whitespace().collect();
+        let ticks: u64 = f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?;
+        Some(ticks as f64 / 100.0)
+    }
+
+    /// The cost per stereo sample stays small (run with --release). Timed
+    /// on this thread's own CPU clock where Linux has one, so other builds
+    /// on the machine do not make it look slower.
     #[test]
     fn cost_is_low() {
         let v = {
             let mut v = defaults();
             v[COMP] = 50.0;
+            v[WOW] = 30.0;
             v
         };
         let mut t = Tape::new(48000.0);
         let mut l = sine(48000.0, 440.0, -12.0, 48000);
         let mut r = l.clone();
-        let start = std::time::Instant::now();
-        for _ in 0..10 {
-            t.process(&v, 2, &mut l, &mut r);
+        let (wall, cpu) = (std::time::Instant::now(), thread_cpu());
+        for _ in 0..30 {
+            for (a, b) in l.chunks_mut(256).zip(r.chunks_mut(256)) {
+                t.process(&v, 2, a, b);
+            }
         }
-        let secs = start.elapsed().as_secs_f64();
-        // Ten seconds of 48 kHz stereo audio; report the share of one core.
+        let secs = match (cpu, thread_cpu()) {
+            (Some(a), Some(b)) if b > a => b - a,
+            _ => wall.elapsed().as_secs_f64(),
+        };
+        // Thirty seconds of 48 kHz stereo audio; report the share of one core.
         eprintln!(
             "NIRUTAPE Mix quality: {:.2} % of a core",
-            secs / 10.0 * 100.0
+            secs / 30.0 * 100.0
         );
         if !cfg!(debug_assertions) {
-            assert!(secs < 0.5, "{secs} s for 10 s of audio");
+            assert!(secs < 1.5, "{secs} s for 30 s of audio");
         }
     }
 }

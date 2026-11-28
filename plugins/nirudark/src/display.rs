@@ -84,6 +84,7 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
             }
             h = mix(h, (pick_open(shared) == k + 1) as u64);
             h = mix(h, q(shared.get(DARKNESS), 2.0));
+            h = mix(h, q(shared.get(SYNC), 1.0));
         }
     }
     h
@@ -539,7 +540,10 @@ fn slot_draw(k: usize, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) 
     for j in 0..5 {
         let x = knob_x(k, j);
         let (label, value) = if j < 4 {
-            (names[j], knob_text(m, j, v[j]))
+            (
+                names[j],
+                knob_text_synced(m, j, v[j], shared.get(SYNC) >= 0.5),
+            )
         } else {
             ("MIX", format!("{mixv:.0}%"))
         };

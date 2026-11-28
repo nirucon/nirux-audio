@@ -24,9 +24,15 @@ in -> 1 EQ (minimum phase sections, or the same curve as a linear phase FIR)
 * Every section has an On button. Switching crossfades over 10 to 30 ms;
   a section that is off costs nothing and its state is cleared before it
   fades back in.
-* Filters are second-order sections in f64 (transposed direct form II).
-  Frequencies glide in octaves over about 25 ms (redesign per 32 sample
-  chunk while they move), gains and mixes are smoothed per sample. A change
+* Filters are second-order sections in f64, direct form I since 0.6
+  (their state is the signal, so redesigning them every chunk while a
+  setting glides leaves no steps; the transposed form zipped: a High gain
+  jump from -12 to +12 dB measured 0.029 in the second difference of a
+  150 Hz tone, now 0.0004). The tilt's level offset ramps per sample, and
+  a section that passes the identity while gliding (Tilt through 0 dB)
+  keeps running instead of restarting (a Tilt jump measured 0.007, now
+  0.0002). Frequencies glide in octaves over about 25 ms (redesign per 32
+  sample chunk while they move), gains and mixes are smoothed per sample. A change
   of the low cut's slope or on/off crossfades from a copy of the old chain.
 * With neutral settings (flat EQ, the other sections off or neutral, the
   limiter not reached) the output is the input delayed by the latency,
@@ -135,6 +141,16 @@ Tuned so a typical mix at about -17 LUFS lands near the preset's target.
 | Vinyl Pre-master | Delivery | -13.5, -2 dBTP, mono below 150 Hz |
 | Mono Bass Tight | Delivery | -10 |
 | Podcast Final | Delivery | -16, mono, 16-bit shaped dither |
+| Pagan Folk Master (0.6) | Clean | -14, barely limited, a little air |
+| Goth Club Master (0.6) | Loudness | -8.6, wide pads, bright top |
+| Dark Ambient Headroom (0.6) | Dark | -17.5, peaks at -3 dBTP |
+| Doom Master Loud (0.6) | Dark | -9.7, mono below 140 Hz, tube |
+| Black Metal Master (0.6) | Dark | -9.1, the high band holds the fizz |
+| Lo-fi Noir Master (0.6) | Color | -14, narrow, dark, saturated tape |
+| Cassette Release Master (0.6) | Delivery | -14, tape, softer top, -1.5 dBTP |
+
+Categories stay together in the list (a test checks it), so the menu
+shows each heading once.
 
 A test checks that every pair differs by more than 0.7 dB in loudness,
 spectral balance, width, crest factor or low side content, that every

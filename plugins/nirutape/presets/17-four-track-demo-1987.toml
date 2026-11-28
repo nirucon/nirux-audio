@@ -1,0 +1,15 @@
+name = "4-Track Demo 1987"
+category = "Character"
+# A home cassette four-track bounced twice: saturated, soft on top, a little seasick and hissy.
+
+[params]
+drive = 82
+bias = -40
+compression = 55
+tape = "Warm"
+speed = "7.5 ips"
+age = 60
+wow = 40
+hiss = 40
+mix = 100
+output = 6

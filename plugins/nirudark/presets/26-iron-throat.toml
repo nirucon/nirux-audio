@@ -1,0 +1,26 @@
+# A voice through a rusted iron horn: the vowel opens and closes on the half note, starved and ringing.
+name = "Iron Throat"
+category = "Vocals"
+
+[params]
+output = -6.5
+darkness = 30
+sync = "On"
+s1_module = "Ritual Voice"
+s1_a = 25
+s1_b = 27.3
+s1_c = 60
+s1_d = 70
+s1_mix = 85
+s2_module = "Rust"
+s2_a = 35
+s2_b = 45
+s2_c = 0
+s2_d = 0
+s2_mix = 55
+s3_module = "Metal"
+s3_a = 20
+s3_b = 30
+s3_c = 100
+s3_d = 50
+s3_mix = 25

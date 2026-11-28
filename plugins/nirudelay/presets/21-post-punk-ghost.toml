@@ -1,0 +1,17 @@
+# Two tape heads on a clean guitar or a chorused bass: the cold, wide echo of old-school goth and post-punk.
+name = "Post-Punk Ghost"
+category = "Goth and Post-Punk"
+
+[params]
+mode = "Multi"
+time = 450
+heads = "1+2"
+feedback = 45
+stereo = "Wide"
+wow = 18
+age = 25
+drive = 30
+low_cut = 250
+high_cut = 5000
+diffusion = 20
+mix = 32

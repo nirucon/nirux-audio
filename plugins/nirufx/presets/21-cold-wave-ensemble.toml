@@ -1,0 +1,14 @@
+# A six-phase string ensemble on a cold wave synth line: clean, wide and shivering, straight from 1983.
+name = "Cold Wave Ensemble"
+category = "Ensemble"
+
+[params]
+mode = "Ensemble"
+order = "III"
+rate = 0.45
+depth = 60
+spread = 80
+center = 40
+tone = 10
+mix = 55
+output = 1.4

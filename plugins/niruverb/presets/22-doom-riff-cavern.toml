@@ -1,0 +1,17 @@
+# A deep cavern for doom riffs: lows kept short and clean, the dark tail ducks while you play.
+name = "Doom Riff Cavern"
+category = "Halls & Cathedrals"
+
+[params]
+space = "Cave"
+decay = "6 s"
+size = 85
+predelay = 35
+low_decay = 60
+high_decay = 35
+early = 45
+modulation = 35
+ducking = 35
+mix = 30
+low_cut = 160
+high_cut = 5000

@@ -16,10 +16,11 @@
 //! Work is done in chunks of 32 samples: parameters are smoothed and
 //! filters redesigned per chunk (only while they move), the rest is per
 //! sample. No allocation after `new`.
+use crate::filter::Biquad;
 use crate::params::*;
 use crate::suppressor::{Settings, Suppressor, BANDS};
 use niruaudio::dsp::oversample::Oversampler;
-use niruaudio::dsp::{db_to_gain, Biquad, Shape};
+use niruaudio::dsp::{db_to_gain, Shape};
 use niruaudio::shared::AtomicF32;
 
 const CHUNK: usize = 32;

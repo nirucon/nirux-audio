@@ -1,0 +1,26 @@
+# Shakers, bones and hand drums turned into a dense rattling cloud that pulses on the eighth note.
+name = "Bone Rattle Ritual"
+category = "Ritual"
+
+[params]
+output = 7.4
+darkness = 20
+sync = "On"
+s1_module = "Grain Cloud"
+s1_a = 10
+s1_b = 90
+s1_c = 40
+s1_d = 0
+s1_mix = 60
+s2_module = "Tremor"
+s2_a = 63.6
+s2_b = 60
+s2_c = 0
+s2_d = 30
+s2_mix = 100
+s3_module = "Catacomb"
+s3_a = 40
+s3_b = 45
+s3_c = 10
+s3_d = 20
+s3_mix = 35

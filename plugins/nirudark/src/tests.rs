@@ -35,7 +35,7 @@ fn one(m: usize, abcd: [f32; 4]) -> Vec<f32> {
 
 fn run(e: &mut Engine, v: &[f32], l: &mut [f32], r: &mut [f32]) {
     for (a, b) in l.chunks_mut(256).zip(r.chunks_mut(256)) {
-        e.process(v, None, a, b);
+        e.process(v, None, None, a, b);
     }
 }
 
@@ -60,7 +60,8 @@ fn ctl(a: f32, b: f32, c: f32, d: f32) -> Ctl {
         b,
         c,
         d,
-        dark: 0.0,
+        len: SUB,
+        ..Default::default()
     }
 }
 
@@ -159,7 +160,17 @@ fn factory_presets_are_complete_and_unique() {
         }
     }
     assert_eq!(parse_preset(&PARAMS, FACTORY[0], true).name, "Init");
-    assert_eq!(FACTORY.len(), 20);
+    assert_eq!(FACTORY.len(), 29);
+    // Categories are contiguous, so the menu shows each heading once.
+    let cats: Vec<String> = FACTORY
+        .iter()
+        .map(|t| parse_preset(&PARAMS, t, true).category)
+        .collect();
+    for (i, c) in cats.iter().enumerate() {
+        if i > 0 && cats[i - 1] != *c {
+            assert!(!cats[..i].contains(c), "category {c} is split");
+        }
+    }
 }
 
 #[test]
@@ -728,11 +739,11 @@ fn catacomb_and_smear_decay_as_set_and_report_it() {
     let v = one(GRAIN, [50.0, 50.0, 50.0, 100.0]);
     let mut l = vec![0.0; 512];
     let mut r = l.clone();
-    p.engine.process(&v, None, &mut l, &mut r);
+    p.engine.process(&v, None, None, &mut l, &mut r);
     assert_eq!(p.tail_samples(), u32::MAX);
     let v = one(OFF, [50.0; 4]);
     for _ in 0..8 {
-        p.engine.process(&v, None, &mut l, &mut r);
+        p.engine.process(&v, None, None, &mut l, &mut r);
     }
     assert_eq!(p.tail_samples(), 0);
 }
@@ -918,4 +929,55 @@ fn modules_keep_the_level_at_middle_settings() {
         }
     }
     assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// Tempo Sync: Tremor throbs at the note value at the host tempo and
+/// locks its phase to the song position (the throb's peak on the beat).
+#[test]
+fn tremor_syncs_to_the_tempo_and_the_song() {
+    let sr = 48000.0;
+    let mut m = module(sr, TREMOR);
+    // 1/8 at 120 BPM: four throbs a second.
+    let x = 7.0 / 11.0;
+    assert_eq!(sync_note(x).0, "1/8");
+    let bps = 2.0;
+    let n = (sr * 3.0) as usize;
+    let mut out = vec![0.0f32; n];
+    let mut pos = 0.3; // starts off the grid
+    for chunk in out.chunks_mut(SUB) {
+        let mut c = ctl(x, 1.0, 0.0, 0.0);
+        c.tempo = Some(modules::Tempo {
+            bps,
+            pos: Some(pos),
+        });
+        c.len = chunk.len();
+        m.set(&c);
+        let mut l = vec![0.5f32; chunk.len()];
+        let mut r = l.clone();
+        m.process(&mut l, &mut r);
+        chunk.copy_from_slice(&l);
+        pos += chunk.len() as f64 / sr as f64 * bps;
+    }
+    // The throbs in the last two seconds: where each dip starts.
+    let mut starts = Vec::new();
+    let mut low = false;
+    for (i, &v) in out.iter().enumerate().skip(n / 3) {
+        if v < 0.2 && !low {
+            starts.push(i);
+            low = true;
+        } else if v > 0.4 {
+            low = false;
+        }
+    }
+    // (The first dip may be cut by the window.)
+    let starts = &starts[1..];
+    let period = (starts[starts.len() - 1] - starts[0]) as f32 / (starts.len() - 1) as f32;
+    assert!((period / (0.25 * sr) - 1.0).abs() < 0.01, "period {period}");
+    let grid: Vec<usize> = (1..12)
+        .map(|k| (((0.5 * k as f64 + 2.0) - 0.3) / bps * sr as f64).round() as usize)
+        .filter(|&i| i < n)
+        .collect();
+    for i in grid {
+        assert!(out[i] > 0.49, "the peak is on the beat: {} at {i}", out[i]);
+    }
 }

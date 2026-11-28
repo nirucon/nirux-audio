@@ -1,0 +1,16 @@
+# Bucket brigade repeats thrown between stone walls: each bounce smears into the dark like a catacomb.
+name = "Ping-Pong Catacomb"
+category = "Dark Ambient"
+
+[params]
+mode = "BBD"
+time = 680
+feedback = 70
+stereo = "Ping-pong"
+wow = 25
+age = 60
+drive = 45
+low_cut = 140
+high_cut = 2600
+diffusion = 65
+mix = 40

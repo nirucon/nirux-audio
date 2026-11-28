@@ -1,0 +1,26 @@
+# A drum machine or loop beating like a huge machine: synced throb and sub, bit-crushed and ringing a steel pipe.
+name = "Machine Heart"
+category = "Industrial"
+
+[params]
+output = -6.3
+darkness = 25
+sync = "On"
+s1_module = "Tremor"
+s1_a = 45.5
+s1_b = 75
+s1_c = 80
+s1_d = 40
+s1_mix = 100
+s2_module = "Rust"
+s2_a = 50
+s2_b = 20
+s2_c = 50
+s2_d = 40
+s2_mix = 70
+s3_module = "Metal"
+s3_a = 15
+s3_b = 25
+s3_c = 0
+s3_d = 70
+s3_mix = 30

@@ -1,0 +1,31 @@
+# A deep old-school goth croon: warm chest, the top end rolled off a little, smooth and steady like a tube channel.
+name = "Goth Croon 1985"
+category = "Doom and Goth"
+
+[params]
+gate_threshold = -60
+gate_range = 8
+gate_hold = 150
+res_depth = 35
+res_sharpness = 45
+res_selectivity = 35
+res_speed = 40
+res_low = 150
+res_high = 10000
+deess_freq = 5500
+deess_threshold = -30
+deess_range = 6
+consonant = 20
+level_target = -20
+level_range = 6
+level_speed = 40
+comp_threshold = -22
+comp_ratio = 3
+comp_attack = 10
+comp_release = 160
+low_cut = 65
+body = 3.5
+presence = 1.5
+air = -3
+warmth = 50
+output = 1

@@ -1,0 +1,24 @@
+# A choir an octave down with its formants kept, ringing a low bronze bell and smeared into the nave.
+name = "Funeral Bell Choir"
+category = "Vocals"
+
+[params]
+darkness = 35
+s1_module = "Abyss Pitch"
+s1_a = 33.3
+s1_b = 100
+s1_c = 40
+s1_d = 10
+s1_mix = 55
+s2_module = "Metal"
+s2_a = 40
+s2_b = 55
+s2_c = 66
+s2_d = 40
+s2_mix = 25
+s3_module = "Smear"
+s3_a = 60
+s3_b = 60
+s3_c = 40
+s3_d = 30
+s3_mix = 40

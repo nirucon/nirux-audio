@@ -2,6 +2,7 @@
 //! NIRUX desktop, as CLAP, VST3 and LV2 from one library.
 pub mod display;
 pub mod echo;
+pub mod filter;
 pub mod params;
 
 use niruaudio::gui::canvas::{Canvas, R};
@@ -18,6 +19,7 @@ pub static FACTORY: &[&str] = &[
     include_str!("../presets/02-slapback.toml"),
     include_str!("../presets/03-quarter-note-tape.toml"),
     include_str!("../presets/04-dotted-eighth.toml"),
+    include_str!("../presets/23-smoke-room-slap.toml"),
     include_str!("../presets/05-space-echo-swirl.toml"),
     include_str!("../presets/06-haunted-heads.toml"),
     include_str!("../presets/07-runaway-oscillation.toml"),
@@ -28,9 +30,17 @@ pub static FACTORY: &[&str] = &[
     include_str!("../presets/12-ambient-wash.toml"),
     include_str!("../presets/13-frozen-loop.toml"),
     include_str!("../presets/14-reverse-ghosts.toml"),
+    include_str!("../presets/20-ping-pong-catacomb.toml"),
+    include_str!("../presets/24-reverse-prayer.toml"),
+    include_str!("../presets/25-tape-loop-decay.toml"),
     include_str!("../presets/15-ritual-drum-echo.toml"),
     include_str!("../presets/16-industrial-feedback.toml"),
+    include_str!("../presets/26-machine-room-echo.toml"),
     include_str!("../presets/17-clean-digital.toml"),
+    include_str!("../presets/18-tape-echo-chants.toml"),
+    include_str!("../presets/22-death-vocal-throw.toml"),
+    include_str!("../presets/19-dub-of-the-dead.toml"),
+    include_str!("../presets/21-post-punk-ghost.toml"),
 ];
 
 pub const INFO: PluginInfo = PluginInfo {

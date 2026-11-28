@@ -1,0 +1,18 @@
+# A tight, dark chamber for growls and death vocals: it ducks under the voice and fills the gaps.
+name = "Death Growl Chamber"
+category = "Vocals & Mixing"
+
+[params]
+space = "Chamber"
+decay = "1.6 s"
+size = 45
+predelay = 25
+low_decay = 80
+high_decay = 40
+early = 55
+modulation = 25
+ducking = 55
+drive = 25
+mix = 25
+low_cut = 220
+high_cut = 6000

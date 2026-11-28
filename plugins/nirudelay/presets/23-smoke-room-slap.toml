@@ -1,0 +1,15 @@
+# A dusty, wobbly slap for lo-fi noir vocals, piano and horns: an old club amp's spring of tape.
+name = "Smoke Room Slap"
+category = "Classic Tape"
+
+[params]
+mode = "Tape"
+time = 140
+feedback = 22
+stereo = "Mono"
+wow = 35
+age = 70
+drive = 35
+low_cut = 180
+high_cut = 2800
+mix = 28

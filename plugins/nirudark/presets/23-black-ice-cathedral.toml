@@ -1,0 +1,20 @@
+# Glittering grains scattered up and down an octave inside a huge, cold cistern: icy, wide and bright.
+name = "Black Ice Cathedral"
+category = "Atmosphere"
+
+[params]
+output = 5.7
+darkness = 10
+width = 150
+s1_module = "Grain Cloud"
+s1_a = 60
+s1_b = 70
+s1_c = 70
+s1_d = 30
+s1_mix = 70
+s2_module = "Catacomb"
+s2_a = 90
+s2_b = 80
+s2_c = 0
+s2_d = 60
+s2_mix = 55

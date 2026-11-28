@@ -106,6 +106,12 @@ Why this order (it differs a little from the editor's group order):
     transparent with neutral settings and the latency stays the same.
 - All continuous parameters are smoothed per 32-sample chunk. Filters are
   redesigned only while they move, and gains are interpolated per sample.
+- Since 0.6 the filters (low cut, tone, de-esser detector, consonant band)
+  are direct form I sections in f64 (`src/filter.rs`, the kit's RBJ
+  designs, so the same curves). The kit's transposed biquad left a small
+  step at every chunk while a knob glided: Air from -12 to +12 dB
+  measured 0.010 in the second difference of a 150 Hz tone, Presence
+  0.0037; now both 0.0002, the level of the tone itself.
 - No allocation, locks or I/O in `process`.
 
 ## Latency
@@ -122,9 +128,9 @@ impulse peak lands exactly on the reported value for both modes at 44.1,
 | 96 kHz | 2148 (22.4 ms) | 1124 (11.7 ms) |
 | 192 kHz | 4292 (22.4 ms) | 2244 (11.7 ms) |
 
-Low latency switches only when the plugin is activated or reset, never
-while processing, because the kit cannot tell the host that the latency
-changed (see "Kit requests").
+Low latency asks the host to restart the plugin (`needs_restart`), which
+then reports the new latency; the frame size changes on that restart,
+never while processing.
 
 ## Parameters (append only, 28)
 
@@ -159,15 +165,25 @@ changed (see "Kit requests").
 | 26 | warmth | 0 to 100 % |
 | 27 | output | +-18 dB |
 
-## Presets (18, by use)
+## Presets (26, by use)
 
 - Start: Init.
-- Extreme: Death Growl, Guttural Low, Black Metal Shriek, Hardcore Shout.
-- Doom and Goth: Doom Clean, Doom Chant, Goth Baritone.
-- Dark and Ritual: Dark Ambient Whisper, Ritual Chant, Choir Pad Vocal.
+- Extreme: Death Growl, Guttural Low, Black Metal Shriek, Hardcore Shout,
+  Growl Wall Double (the darker double behind a lead growl), Industrial
+  Scream (crushed, saturated screams).
+- Doom and Goth: Doom Clean, Doom Chant, Goth Baritone, Doom Clean Choir
+  (stacked clean parts that blend), Goth Croon 1985.
+- Dark and Ritual: Dark Ambient Whisper, Ritual Chant, Choir Pad Vocal,
+  Whisper Ritual (close incantations, consonants held down hard), Throat
+  Singing (the suppressor only works below 1.2 kHz, so the overtones stay).
 - Fix: Harsh S and T Control, Even Takes.
-- Speech: Spoken Word, Podcast Voice.
-- Mix: Backing Vocals, Radio Lead, Gentle Polish.
+- Speech: Spoken Word, Podcast Voice, Incantation Speech (fast riding).
+- Mix: Backing Vocals, Radio Lead, Gentle Polish, Lo-fi Noir Croon.
+
+Categories are kept together in the list (a test checks it), so the menu
+shows each heading once. The presets added in 0.6 were trimmed with Output
+so the reference vocal lands at -18.4 to -19.6 dBFS like the others; the
+test now asserts -21 to -16 dB for every preset.
 
 ### How they were tuned
 
@@ -243,7 +259,7 @@ text overlaps.
 
 ## Unfinished and known limits
 
-- Low latency changes the frame size only on activation or reset (see
+- Low latency changes the frame size on the restart it asks for (see
   "Latency").
 - Low latency halves the frequency resolution (94 Hz bins), so partials
   closer than about 250 Hz are not separated there. This is inherent.
@@ -254,11 +270,8 @@ text overlaps.
 
 ## Kit requests
 
-1. A way to tell the host that the latency changed: CLAP
-   `clap_host_latency.changed()` with `request_restart`, and VST3
-   `restartComponent(kLatencyChanged)`, for example a
-   `Shared::latency_changed` flag the wrappers poll. Then Low latency could
-   switch live.
+1. A direct form (or SVF) section in the kit, so the copies in
+   NIRUTAPE, NIRUDELAY, NIRUFX and NIRUVOC could go.
 2. Optionally, the split-format FFT in src/fft.rs could move to
    `niruaudio::dsp::fft`. It is about twice as fast as the current `Fft`
    for spectral plugins.

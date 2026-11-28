@@ -1,0 +1,20 @@
+# Dark ambient, drone and field recordings with real headroom: no limiting to speak of, peaks kept 3 dB down, slow parallel glue (about -17.5 LUFS).
+name = "Dark Ambient Headroom"
+category = "Dark"
+
+[params]
+eq_lowcut = 16
+eq_lowcut_slope = "24"
+eq_tilt = -0.5
+glue_on = "On"
+glue_thresh = -30
+glue_ratio = "1.5"
+glue_attack = "30"
+glue_release = "1.2"
+glue_mix = 45
+st_width = 120
+st_mono_below = 60
+lim_gain = 1.5
+lim_ceiling = -3
+lim_release = 600
+target = "Dynamic"

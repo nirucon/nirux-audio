@@ -1,0 +1,24 @@
+# A master for a tape release: tape saturation, a softened top and a slightly narrower image, kept dynamic so the cassette adds the rest.
+name = "Cassette Release Master"
+category = "Delivery"
+
+[params]
+eq_tilt = -1
+eq_lowcut = 30
+eq_lowcut_slope = "24"
+eq_high_freq = 12000
+eq_high_gain = -2
+glue_on = "On"
+glue_thresh = -20
+glue_ratio = "2"
+glue_attack = "10"
+glue_release = "Auto"
+sat_on = "On"
+sat_flavour = "Tape"
+sat_drive = 40
+st_width = 90
+st_mono_below = 100
+lim_gain = 6.5
+lim_ceiling = -1.5
+lim_release = 150
+target = "Stream"

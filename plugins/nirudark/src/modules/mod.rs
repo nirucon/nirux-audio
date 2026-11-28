@@ -14,6 +14,32 @@ pub mod voice;
 
 use crate::params::*;
 
+/// The host tempo for synced rates.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Tempo {
+    /// Quarter notes per second.
+    pub bps: f64,
+    /// The song position in quarter notes at the start of this sub-block,
+    /// while the host plays.
+    pub pos: Option<f64>,
+}
+
+impl Tempo {
+    /// A synced LFO: the rate (Hz) for a note value of `beats` quarter
+    /// notes, and the phase correction (added to the phase now) that
+    /// pulls `phase` toward the song position over about 50 ms.
+    pub fn lfo(&self, beats: f64, phase: f32, len: usize, sr: f32) -> (f32, f32) {
+        let rate = (self.bps / beats) as f32;
+        let Some(pos) = self.pos else {
+            return (rate, 0.0);
+        };
+        let want = (pos / beats).rem_euclid(1.0) as f32;
+        let mut err = want - phase;
+        err -= err.round();
+        (rate, err * (len as f32 / (0.05 * sr)).min(1.0))
+    }
+}
+
 /// The controls a module sees, all 0..1 (A..D smoothed by the slot).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Ctl {
@@ -23,6 +49,10 @@ pub struct Ctl {
     pub d: f32,
     /// The global Darkness macro.
     pub dark: f32,
+    /// Tempo Sync is on: the host tempo.
+    pub tempo: Option<Tempo>,
+    /// Samples in the sub-block these controls are for.
+    pub len: usize,
 }
 
 pub trait Module: Send {

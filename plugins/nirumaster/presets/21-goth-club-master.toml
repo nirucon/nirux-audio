@@ -1,0 +1,25 @@
+# Old-school goth and darkwave for the club: punchy drum machine low end, a cool bright top, wide pads and a loud, clean limiter (about -8 LUFS).
+name = "Goth Club Master"
+category = "Loudness"
+
+[params]
+eq_tilt = 0.5
+eq_lowcut = 25
+eq_lowcut_slope = "24"
+eq_low_freq = 50
+eq_low_gain = 1.5
+eq_high_freq = 10000
+eq_high_gain = 1.5
+glue_on = "On"
+glue_thresh = -18
+glue_ratio = "2"
+glue_attack = "10"
+glue_release = "0.3"
+glue_sc_hpf = 90
+st_width = 125
+st_mono_below = 110
+lim_gain = 10
+lim_ceiling = -1
+lim_release = 60
+lim_auto = "On"
+target = "Club"

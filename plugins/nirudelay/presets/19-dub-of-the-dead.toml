@@ -1,0 +1,16 @@
+# A dub echo from the grave: thin, saturated dotted-quarter repeats bouncing side to side and slowly drowning.
+name = "Dub of the Dead"
+category = "Dub"
+
+[params]
+mode = "Tape"
+sync = "1/4 D"
+feedback = 85
+stereo = "Ping-pong"
+wow = 28
+age = 55
+drive = 60
+low_cut = 350
+high_cut = 2400
+diffusion = 10
+mix = 40

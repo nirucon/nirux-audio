@@ -1,0 +1,29 @@
+# A smoky lo-fi noir vocal: thin, mid-forward and saturated like an old club microphone, the air gone.
+name = "Lo-fi Noir Croon"
+category = "Mix"
+
+[params]
+gate_threshold = -55
+gate_range = 8
+gate_hold = 120
+res_depth = 40
+res_sharpness = 50
+res_selectivity = 35
+res_speed = 50
+deess_freq = 5000
+deess_threshold = -30
+deess_range = 6
+consonant = 30
+level_target = -18
+level_range = 6
+level_speed = 40
+comp_threshold = -26
+comp_ratio = 4
+comp_attack = 6
+comp_release = 120
+low_cut = 240
+body = -2
+presence = 5
+air = -9
+warmth = 65
+output = 3.5

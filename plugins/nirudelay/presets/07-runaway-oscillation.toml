@@ -14,4 +14,4 @@ drive = 65
 low_cut = 200
 high_cut = 3500
 mix = 40
-output = -4
+output = -2

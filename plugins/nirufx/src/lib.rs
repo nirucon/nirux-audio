@@ -2,6 +2,7 @@
 //! modulation and drift in one plugin, vintage and modern, for the NIRUX
 //! desktop as CLAP, VST3 and LV2.
 pub mod display;
+pub mod filter;
 pub mod fx;
 pub mod params;
 #[cfg(test)]
@@ -20,21 +21,29 @@ pub static FACTORY: &[&str] = &[
     include_str!("../presets/01-init.toml"),
     include_str!("../presets/02-lush-chorus.toml"),
     include_str!("../presets/03-80s-shimmer.toml"),
+    include_str!("../presets/19-goth-bass-chorus.toml"),
     include_str!("../presets/04-dark-ensemble-strings.toml"),
+    include_str!("../presets/21-cold-wave-ensemble.toml"),
     include_str!("../presets/05-jet-flanger.toml"),
     include_str!("../presets/06-through-zero-swoosh.toml"),
     include_str!("../presets/07-metallic-doom-flange.toml"),
+    include_str!("../presets/24-rusted-jet.toml"),
     include_str!("../presets/08-slow-phase-12.toml"),
     include_str!("../presets/09-funeral-phaser.toml"),
     include_str!("../presets/10-psychedelic-throb.toml"),
+    include_str!("../presets/20-ritual-pad-phaser.toml"),
     include_str!("../presets/11-vibrato-ghost.toml"),
+    include_str!("../presets/22-undertow-vibrato.toml"),
     include_str!("../presets/12-seasick-drift.toml"),
+    include_str!("../presets/23-tape-warble-noir.toml"),
     include_str!("../presets/13-pulse-tremolo.toml"),
     include_str!("../presets/14-ritual-tremolo.toml"),
+    include_str!("../presets/25-tribal-pan.toml"),
     include_str!("../presets/15-rotary-slow.toml"),
     include_str!("../presets/16-rotary-fast.toml"),
     include_str!("../presets/17-ring-mod-bells.toml"),
     include_str!("../presets/18-industrial-ring.toml"),
+    include_str!("../presets/26-gong-ring.toml"),
 ];
 
 pub const INFO: PluginInfo = PluginInfo {

@@ -1,0 +1,14 @@
+# A low sine carrier blended under the dry: hits and voices turn into dark, beating gongs.
+name = "Gong Ring"
+category = "Ring"
+
+[params]
+mode = "Ring"
+order = "I"
+rate = 0.55
+depth = 60
+spread = 20
+tone = -30
+low_keep = 120
+mix = 35
+output = 2

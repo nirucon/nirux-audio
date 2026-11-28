@@ -18,8 +18,15 @@ in -> [M/S encode] -> low cut -> low boost, low atten -> low mid bell
 ```
 
 * Every filter is a minimum phase IIR section (RBJ designs, Butterworth
-  cascades for the cuts) run in f64 with transposed direct form II, so the
-  latency is zero and low shelves stay exact at 192 kHz.
+  cascades for the cuts) run in f64 as direct form I, so the latency is
+  zero and low shelves stay exact at 192 kHz. Until 0.5 the sections were
+  transposed direct form II, whose state is not the signal: redesigning
+  them every 16 samples while a setting glided left small steps, a zipper.
+  A high cut swept from 22 kHz to 1.5 kHz with a 150 Hz tone playing
+  measured 0.037 in the second difference of the output (8 to 1 kHz:
+  0.0037, a high mid gain sweep 0.0012); in direct form I it is 0.001,
+  0.0002 and 0.0001, the level of the tone itself. The curves are the
+  same; flat settings still null below -100 dB.
 * The design lives in `src/design.rs` and is shared by the audio thread,
   the display curve and auto gain, so the curve on screen is the curve you
   hear (the tests check the display against sine measurements).
@@ -100,17 +107,26 @@ Init; Vocal Presence, Death Growl Body, Doom Clean Vocal Air, Whisper
 Clarity (Vocals); Kick Thump, Snare Crack, Ritual Drums (Drums); Doom
 Guitar Wall (Guitars); Bass Weight (Bass); Drone Darkener, Dark Ambient Haze
 (Ambient); Mix Bus Polish (Mix); Master Air (Mastering); Industrial Grind,
-Telephone Old Radio (Effects). A test checks that every pair differs by at
-least 2 dB somewhere or in character, stereo mode or drive, and that each
-keeps pink noise within 4 dB (measured: 0 to -3 dB, the cuts remove some
-low energy).
+Telephone Old Radio (Effects). Added in 0.6: Growl Clarity and Ritual
+Chant Body (Vocals), Guitar Wall Width (Side only: the sides of a doubled
+wall lose mud and gain air) and Black Metal Fizz Tamer (Guitars), Goth
+Bass Clank (Bass), Drum Machine Snap and Pagan Frame Drum (Drums),
+Cassette Noir (Effects) and Mono Bass Master (Side only: no stereo below
+150 Hz). A test checks that every pair differs by at least 2 dB somewhere
+in the curve, or in stereo mode, or in character or drive together with
+at least 1 dB of curve (before 0.6 character or drive alone was enough),
+and that each keeps pink noise within 4 dB (measured: 0 to -3 dB, the
+cuts remove some low energy; the new presets are trimmed to within
+0.3 dB).
 
 ## Cost and latency
 
 * Latency 0, no tail, silence in gives silence out.
 * `cost_is_low` (Tape, low cut, both low controls, both bells, high band,
   high cut, auto gain, analyser, 48 kHz stereo, 256 sample blocks): 0.7 % of
-  one core on an idle machine, up to 1.3 % with other builds running.
+  one core on an idle machine, up to 1.3 % with other builds running. The
+  direct form I sections cost about 0.1 % more (0.72 % against 0.82 % in an
+  A/B run of both versions in one binary).
   Mid or Side mode costs the same as Stereo (both channels run).
 * The editor: about 3.3 ms for a moving frame in the snap tool.
 
@@ -121,15 +137,15 @@ auto gain on and off), every band hits its gain at its frequency by sine
 RMS (and the display agrees within 0.1 dB), low and high cut slopes in
 dB/oct, Mid/Side leaves the other part untouched, auto gain with pink noise,
 no NaN or runaway at 44.1 to 192 kHz with extreme settings and automation,
-silence, no clicks when settings and structure jump every block, character
-distortion levels, analyser level and frequency, presets parse, are
-distinct and keep their level, the editor uses every parameter without
+silence, no clicks when settings and structure jump every block, no
+zipper when filters sweep, character distortion levels, analyser level
+and frequency, presets parse, are distinct and keep their level, the editor uses every parameter without
 overlaps, `display_look` stays still when idle, cost.
 
 ## Unfinished and kit wishes
 
-* The kit `Biquad` keeps its coefficients private, so NIRUEQ has its own
-  section type. A `Biquad::coefs()` / `from_coefs()` (and a first-order
+* The kit `Biquad` keeps its coefficients private (and is a transposed
+  form), so NIRUEQ has its own section type. A `Biquad::coefs()` / `from_coefs()` (and a first-order
   design) in the kit would let it share code.
 * The kit `Oversampler` state is private, so on a switch from Mid/Side to
   Stereo the right channel's oversampler starts from the left one (exact for

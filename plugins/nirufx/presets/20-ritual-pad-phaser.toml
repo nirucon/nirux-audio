@@ -1,0 +1,17 @@
+# Twelve stages wandering at random, wide and dark: pads and drones breathe like smoke over a ritual fire.
+name = "Ritual Pad Phaser"
+category = "Phaser"
+
+[params]
+mode = "Phaser"
+order = "III"
+rate = 0.09
+depth = 75
+feedback = 55
+center = 40
+shape = "Random"
+spread = 90
+character = "Vintage"
+tone = -20
+mix = 50
+output = 3

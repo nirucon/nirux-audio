@@ -1,0 +1,30 @@
+# Throat singing and overtone chant: the whistling overtones are left alone, only low-mid boom is tamed.
+name = "Throat Singing"
+category = "Dark and Ritual"
+
+[params]
+gate_threshold = -65
+gate_range = 6
+gate_hold = 250
+res_depth = 30
+res_sharpness = 40
+res_selectivity = 40
+res_speed = 30
+res_low = 80
+res_high = 1200
+deess_freq = 8000
+deess_threshold = -20
+deess_range = 3
+consonant = 10
+level_target = -20
+level_range = 6
+level_speed = 25
+comp_threshold = -20
+comp_ratio = 2
+comp_attack = 20
+comp_release = 250
+low_cut = 50
+body = 3
+presence = 1
+air = 0
+warmth = 30

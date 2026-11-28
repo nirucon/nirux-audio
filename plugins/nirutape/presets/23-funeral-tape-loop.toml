@@ -1,0 +1,15 @@
+name = "Funeral Tape Loop"
+category = "Character"
+# A stretched, dying tape loop for dark ambient: deep wow, muffled highs and hiss that never stops.
+
+[params]
+drive = 70
+bias = 45
+compression = 45
+tape = "Warm"
+speed = "7.5 ips"
+age = 90
+wow = 85
+hiss = 55
+mix = 100
+output = 4.5

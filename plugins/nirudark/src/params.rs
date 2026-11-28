@@ -24,6 +24,11 @@ pub const S_A: usize = 1;
 pub const S_MIX: usize = 5;
 
 /// The id of slot `k`'s parameter `j` (0 module, 1..4 A..D, 5 mix).
+/// Appended in 0.6 after the slots: Tremor's rate and Ritual Voice's LFO
+/// follow the host tempo in note values.
+pub const SYNC: usize = SLOT_BASE + SLOTS * PER_SLOT;
+pub const N_PARAMS: usize = SYNC + 1;
+
 pub const fn slot_param(k: usize, j: usize) -> usize {
     SLOT_BASE + k * PER_SLOT + j
 }
@@ -120,7 +125,7 @@ macro_rules! slot {
     };
 }
 
-const fn table() -> [ParamInfo; SLOT_BASE + SLOTS * PER_SLOT] {
+const fn table() -> [ParamInfo; N_PARAMS] {
     let head = [
         ParamInfo::float("input", "Input", "Input", -24.0, 24.0, 0.0, Unit::Db)
             .help("Level into the first slot"),
@@ -142,7 +147,7 @@ const fn table() -> [ParamInfo; SLOT_BASE + SLOTS * PER_SLOT] {
             .help("Level after the chain"),
     ];
     let slots = [slot!("1", 0), slot!("2", 0), slot!("3", 0), slot!("4", 0)];
-    let mut out = [head[0]; SLOT_BASE + SLOTS * PER_SLOT];
+    let mut out = [head[0]; N_PARAMS];
     let mut i = 0;
     while i < SLOT_BASE {
         out[i] = head[i];
@@ -157,10 +162,34 @@ const fn table() -> [ParamInfo; SLOT_BASE + SLOTS * PER_SLOT] {
         }
         k += 1;
     }
+    out[SYNC] = ParamInfo::toggle("sync", "Tempo Sync", "Sync", false)
+        .help("Tremor and Voice rates follow tempo");
     out
 }
 
-pub static PARAMS: [ParamInfo; SLOT_BASE + SLOTS * PER_SLOT] = table();
+pub static PARAMS: [ParamInfo; N_PARAMS] = table();
+
+/// Note values for a synced rate knob, slow to fast, and their length in
+/// quarter notes.
+pub const SYNC_NOTES: [(&str, f64); 12] = [
+    ("4 BARS", 16.0),
+    ("2 BARS", 8.0),
+    ("1 BAR", 4.0),
+    ("1/2", 2.0),
+    ("1/2T", 4.0 / 3.0),
+    ("1/4", 1.0),
+    ("1/4T", 2.0 / 3.0),
+    ("1/8", 0.5),
+    ("1/8T", 1.0 / 3.0),
+    ("1/16", 0.25),
+    ("1/16T", 1.0 / 6.0),
+    ("1/32", 0.125),
+];
+
+/// The note value a synced rate knob at `x` (0..1) picks.
+pub fn sync_note(x: f32) -> (&'static str, f64) {
+    SYNC_NOTES[((x.clamp(0.0, 1.0) * 11.0).round() as usize).min(11)]
+}
 
 // ---------------------------------------------------------------------------
 // What A to D mean for each module. All take 0..1 (the knob's percent / 100).
@@ -337,8 +366,14 @@ pub fn note_name(f: f32) -> String {
 
 /// What knob `j` (0 = A .. 3 = D) of `module` means at value `x` (0..1).
 pub fn knob_text(module: usize, j: usize, x: f32) -> String {
+    knob_text_synced(module, j, x, false)
+}
+
+/// As `knob_text`, with Tempo Sync on or off (rates read as note values).
+pub fn knob_text_synced(module: usize, j: usize, x: f32, sync: bool) -> String {
     let x = x.clamp(0.0, 1.0);
     match (module, j) {
+        (VOICE, 1) | (TREMOR, 0) if sync => sync_note(x).0.into(),
         (GRAIN, 0) => ms(grain_size_ms(x)),
         (GRAIN, 1) => format!("{:.0}X", grain_overlap(x)),
         (GRAIN, 3) if x >= 0.999 => "FROZEN".into(),
@@ -388,7 +423,7 @@ mod help {
     fn every_param_has_help() {
         for p in super::PARAMS.iter() {
             let n = p.help.chars().count();
-            assert!(n > 0 && n <= 44, "{}: help is {n} characters", p.key);
+            assert!(n > 0 && n < 40, "{}: help is {n} characters", p.key);
             assert!(
                 !p.help.contains(['\u{2013}', '\u{2014}']),
                 "{}: no long dashes",

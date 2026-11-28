@@ -1,0 +1,37 @@
+# Doom and sludge pushed loud without losing the weight: mono lows, a held low band, tube grit and a hard but slow limiter (about -9.5 LUFS).
+name = "Doom Master Loud"
+category = "Dark"
+
+[params]
+eq_tilt = -0.5
+eq_lowcut = 28
+eq_lowcut_slope = "48"
+eq_low_freq = 60
+eq_low_gain = 2
+mb_on = "On"
+mb_xover_low = 150
+mb_xover_high = 3000
+mb_attack = 25
+mb_release = 250
+mb_low_thresh = -22
+mb_low_ratio = 3
+mb_mid_thresh = -24
+mb_mid_ratio = 2
+mb_high_thresh = -28
+mb_high_ratio = 2.5
+mb_high_gain = -1.5
+glue_on = "On"
+glue_thresh = -20
+glue_ratio = "2"
+glue_attack = "30"
+glue_release = "Auto"
+glue_sc_hpf = 120
+sat_on = "On"
+sat_flavour = "Tube"
+sat_drive = 35
+st_width = 105
+st_mono_below = 140
+lim_gain = 13.5
+lim_ceiling = -1
+lim_release = 250
+target = "Loud"

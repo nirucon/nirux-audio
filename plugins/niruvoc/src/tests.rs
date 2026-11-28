@@ -26,6 +26,15 @@ fn preset(i: usize) -> Vec<f32> {
     parse_preset(&PARAMS, FACTORY[i], true).values
 }
 
+fn preset_named(name: &str) -> Vec<f32> {
+    FACTORY
+        .iter()
+        .map(|t| parse_preset(&PARAMS, t, true))
+        .find(|p| p.name == name)
+        .unwrap_or_else(|| panic!("{name}"))
+        .values
+}
+
 fn run(chain: &mut Chain, v: &[f32], input: &[f32]) -> Vec<f32> {
     let mut l = input.to_vec();
     let mut r = input.to_vec();
@@ -354,9 +363,15 @@ fn stable_at_extremes_and_all_rates() {
             .map(|p| p.sanitize(p.min + (p.max - p.min) * (0.5 + 0.5 * noise.next())))
             .collect();
         mixed[DEESS_LISTEN] = 0.0;
-        for (vi, v) in [mins, maxs, mixed, preset(1), preset(11)]
-            .iter()
-            .enumerate()
+        for (vi, v) in [
+            mins,
+            maxs,
+            mixed,
+            preset(1),
+            preset_named("Harsh S and T Control"),
+        ]
+        .iter()
+        .enumerate()
         {
             for low in [false, true] {
                 let mut c = Chain::new(sr, low);
@@ -413,6 +428,8 @@ fn presets_differ_audibly() {
         let name = parse_preset(&PARAMS, text, true).name;
         eprintln!("{name:24} {fp:.1?}");
         assert!(fp.iter().all(|v| v.is_finite()));
+        // Level-matched: the reference (about -18 dBFS in) lands near -18.
+        assert!((-21.0..-16.0).contains(&fp[0]), "{name}: {:.1} dB", fp[0]);
         prints.push((name, fp));
     }
     for i in 0..prints.len() {

@@ -8,7 +8,8 @@
 //! ```
 //!
 //! Every filter is a minimum-phase IIR section run in f64, so there is no
-//! latency. Continuous settings glide (frequencies in log space) and the
+//! latency. The sections are direct form I (their state is the signal
+//! itself), so redesigning them while a setting glides leaves no steps. Continuous settings glide (frequencies in log space) and the
 //! sections are redesigned every 16 samples while they move; changes of
 //! structure (slopes, shapes, character, stereo mode) crossfade from the
 //! old chain to the new one over 12 ms. Nothing allocates in `process`.
@@ -129,7 +130,8 @@ struct Engine {
     act: [u8; N_SECTIONS],
     n_act: usize,
     n_pre: usize,
-    z: [[[f64; 2]; N_SECTIONS]; 2],
+    /// Per channel and section: the last two inputs and outputs.
+    z: [[[f64; 4]; N_SECTIONS]; 2],
     os: [Oversampler; 2],
     shaper: Shaper,
     dc: [[f32; 2]; 2],
@@ -152,7 +154,7 @@ impl Engine {
             act: [0; N_SECTIONS],
             n_act: 0,
             n_pre: 0,
-            z: [[[0.0; 2]; N_SECTIONS]; 2],
+            z: [[[0.0; 4]; N_SECTIONS]; 2],
             os: [Oversampler::new(); 2],
             shaper: Shaper::new(),
             dc: [[0.0; 2]; 2],
@@ -161,7 +163,7 @@ impl Engine {
     }
 
     fn reset(&mut self) {
-        self.z = [[[0.0; 2]; N_SECTIONS]; 2];
+        self.z = [[[0.0; 4]; N_SECTIONS]; 2];
         for o in &mut self.os {
             o.reset();
         }
@@ -184,7 +186,7 @@ impl Engine {
         if was_ms != is_ms {
             let k = if is_ms { 0.5 } else { 1.0 };
             for s in 0..N_SECTIONS {
-                for j in 0..2 {
+                for j in 0..4 {
                     let (a, b) = (self.z[0][s][j], self.z[1][s][j]);
                     self.z[0][s][j] = (a + b) * k;
                     self.z[1][s][j] = (a - b) * k;
@@ -219,8 +221,8 @@ impl Engine {
             } else {
                 // A section that becomes the identity forgets its state, so
                 // it starts clean if it comes back.
-                self.z[0][k] = [0.0; 2];
-                self.z[1][k] = [0.0; 2];
+                self.z[0][k] = [0.0; 4];
+                self.z[1][k] = [0.0; 4];
             }
         }
         self.n_act = n;
@@ -233,9 +235,8 @@ impl Engine {
             let k = self.act[i] as usize;
             let c = &self.coefs[k];
             let z = &mut self.z[ch][k];
-            let y = c.b0 * v + z[0];
-            z[0] = c.b1 * v - c.a1 * y + z[1];
-            z[1] = c.b2 * v - c.a2 * y;
+            let y = c.b0 * v + c.b1 * z[0] + c.b2 * z[1] - c.a1 * z[2] - c.a2 * z[3];
+            *z = [v, z[0], y, z[2]];
             v = y;
         }
         v

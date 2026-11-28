@@ -1,0 +1,18 @@
+name = "Black Metal Fizz Tamer"
+category = "Guitars"
+# Tremolo-picked guitars through a cheap amp: the harsh 4.5 kHz whine and the fizz above 7 kHz cut, a little warmth back.
+
+[params]
+lowcut_slope = "24 dB/oct"
+lowcut_freq = 80
+lm_freq = 180
+lm_gain = 2
+lm_q = 0.8
+hm_freq = 4500
+hm_gain = -5
+hm_q = 2.5
+highcut_slope = "18 dB/oct"
+highcut_freq = 7000
+character = "Console"
+drive = 10
+output = 2.5

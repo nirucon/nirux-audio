@@ -1,7 +1,7 @@
 //! The signal path: input gain, four slots in series, the Darkness macro,
 //! stereo width, the global dry/wet mix, output gain and a safety limiter.
 //! Also measures what the editor draws (slot energy, the output spectrum).
-use crate::modules::{self, Ctl, Module};
+use crate::modules::{self, Ctl, Module, Tempo};
 use crate::params::*;
 use crate::util::{soft_limit, Svf, SUB};
 use niruaudio::dsp::fft::{hann, Complex, Fft};
@@ -35,6 +35,7 @@ pub fn level_of(rms: f32) -> f32 {
 
 pub struct Slot {
     k: usize,
+    sr: f32,
     mods: Vec<Box<dyn Module>>,
     cur: usize,
     prev: usize,
@@ -53,6 +54,7 @@ impl Slot {
     pub fn new(sr: f32, k: usize) -> Self {
         Slot {
             k,
+            sr,
             mods: modules::all(sr, 0x9e37_79b9u32.wrapping_mul(k as u32 + 1)),
             cur: OFF,
             prev: OFF,
@@ -104,7 +106,16 @@ impl Slot {
     }
 
     /// Process any number of samples in place.
-    pub fn process(&mut self, values: &[f32], dark: f32, l: &mut [f32], r: &mut [f32]) {
+    /// `tempo`: the host tempo when Tempo Sync is on, its song position at
+    /// the first of these samples.
+    pub fn process(
+        &mut self,
+        values: &[f32],
+        dark: f32,
+        tempo: Option<Tempo>,
+        l: &mut [f32],
+        r: &mut [f32],
+    ) {
         let (target, t, mix_t) = self.targets(values);
         if !self.started {
             self.started = true;
@@ -147,6 +158,11 @@ impl Slot {
                 c: self.sm[2],
                 d: self.sm[3],
                 dark,
+                tempo: tempo.map(|t| Tempo {
+                    bps: t.bps,
+                    pos: t.pos.map(|p| p + at as f64 / self.sr as f64 * t.bps),
+                }),
+                len,
             };
             self.mods[self.cur].set(&ctl);
             let (dl, dr) = (&mut l[at..end], &mut r[at..end]);
@@ -302,10 +318,13 @@ impl Engine {
         }
     }
 
+    /// `tempo`: the host tempo when Tempo Sync is on (song position at
+    /// the first sample while the host plays).
     pub fn process(
         &mut self,
         values: &[f32],
         shared: Option<&Shared>,
+        tempo: Option<Tempo>,
         l: &mut [f32],
         r: &mut [f32],
     ) {
@@ -340,8 +359,12 @@ impl Engine {
             };
             let dark = self.dark;
             self.design_dark(dark);
+            let t = tempo.map(|t| Tempo {
+                bps: t.bps,
+                pos: t.pos.map(|p| p + at as f64 / self.sr as f64 * t.bps),
+            });
             for s in self.slots.iter_mut() {
-                s.process(values, dark, bl, br);
+                s.process(values, dark, t, bl, br);
             }
             let amount = (dark * 12.0).min(1.0);
             for i in 0..len {

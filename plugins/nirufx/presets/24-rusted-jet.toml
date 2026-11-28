@@ -1,0 +1,18 @@
+# A slow jet through rusted pipes: near-full feedback, a low, driven comb that screams on noise and cymbals.
+name = "Rusted Jet"
+category = "Flanger"
+
+[params]
+mode = "Flanger"
+order = "I"
+rate = 0.2
+depth = 100
+feedback = 92
+center = 15
+shape = "Triangle"
+spread = 40
+character = "Vintage"
+drive = 50
+tone = -15
+mix = 50
+output = -3.1

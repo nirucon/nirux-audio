@@ -1,0 +1,25 @@
+# A worn gothic cassette played back by ghosts: reversed swells, crackle that follows the music, a soft fog.
+name = "Gothic Tape Ghost"
+category = "Lo-fi"
+
+[params]
+output = 3.1
+darkness = 45
+s1_module = "Reverse Swell"
+s1_a = 45
+s1_b = 40
+s1_c = 60
+s1_d = 60
+s1_mix = 35
+s2_module = "Static"
+s2_a = 10
+s2_b = 35
+s2_c = 0
+s2_d = 60
+s2_mix = 100
+s3_module = "Smear"
+s3_a = 30
+s3_b = 35
+s3_c = 30
+s3_d = 60
+s3_mix = 30

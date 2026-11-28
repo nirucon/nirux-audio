@@ -1,0 +1,14 @@
+name = "Drone Bed Warmth"
+category = "Mix and master"
+# Pads, drones and ambient beds: soft saturation that darkens and thickens with a slow, gentle drift.
+
+[params]
+drive = 50
+bias = 50
+compression = 30
+tape = "Warm"
+speed = "7.5 ips"
+age = 55
+wow = 20
+mix = 100
+output = 1.5

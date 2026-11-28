@@ -1,0 +1,16 @@
+# A two second loop on rotting tape: every pass darker, wobblier and more smeared, for drones and pads.
+name = "Tape Loop Decay"
+category = "Dark Ambient"
+
+[params]
+mode = "Tape"
+time = 2000
+feedback = 92
+stereo = "Wide"
+wow = 55
+age = 85
+drive = 40
+low_cut = 120
+high_cut = 2200
+diffusion = 50
+mix = 50

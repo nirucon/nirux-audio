@@ -1,0 +1,17 @@
+# The big bright 80s plate on a drum machine snare or a clean guitar: old-school goth.
+name = "Goth Snare Plate"
+category = "Drums & Percussion"
+
+[params]
+space = "Plate"
+decay = "2.8 s"
+size = 60
+predelay = 10
+low_decay = 60
+high_decay = 90
+early = 20
+modulation = 35
+width = 120
+mix = 30
+low_cut = 250
+high_cut = 11000

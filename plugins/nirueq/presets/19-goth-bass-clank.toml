@@ -1,0 +1,21 @@
+name = "Goth Bass Clank"
+category = "Bass"
+# Pick bass for old-school goth and post-punk: a round bottom, the mud scooped and the metallic clank brought forward.
+
+[params]
+lowcut_slope = "12 dB/oct"
+lowcut_freq = 35
+low_freq = "60 Hz"
+low_boost = 4
+low_atten = 2
+lm_freq = 260
+lm_gain = -3.5
+lm_q = 1.2
+hm_freq = 1800
+hm_gain = 6
+hm_q = 1.1
+highcut_slope = "12 dB/oct"
+highcut_freq = 6500
+character = "Tube"
+drive = 25
+output = 1

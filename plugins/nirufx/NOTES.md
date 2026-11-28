@@ -39,6 +39,13 @@ out = (low + dry high) + Mix x DepthFade x (wet - dry high), then Output   <+
   lower), so feedback at plus or minus 100 % stays bounded.
 * Vintage noise is about -74 dBFS and follows an envelope of the input:
   silence in gives exactly silence out.
+* Low Keep glides (about 30 ms, in octaves) and its split is a direct form
+  I section (`src/filter.rs`, the kit's design), and the Tone filter's
+  coefficients ramp across each 32 sample update. Before 0.6 a jump of Low
+  Keep from 120 to 20 Hz measured 0.0015 in the second difference of a
+  150 Hz tone through Lush Chorus and a Tone move from +10 to -30 0.0027
+  (the new values every 32 samples were steps); now 0.0001 and 0.0002, the
+  level of the tone itself.
 
 ## Modes and what Order (Voices / Stages) does
 
@@ -69,13 +76,25 @@ Sync uses `transport.bpm()`; while the host plays and gives a song position,
 the LFO phase locks to it (the first lock after a reset jumps, later
 corrections glide over about 50 ms, tested to within 1 % of a cycle).
 
-## Presets (18, level-matched within 1 dB on a music-like test signal)
+## Presets (26, level-matched within 1 dB on a music-like test signal)
 
 Init; Lush Chorus, 80s Shimmer; Dark Ensemble Strings; Jet Flanger,
 Through-Zero Swoosh, Metallic Doom Flange; Slow Phase 12, Funeral Phaser
 (synced, 2 bars), Psychedelic Throb; Vibrato Ghost; Seasick Drift; Pulse
 Tremolo, Ritual Tremolo (synced, quarter note, harmonic); Rotary Slow,
-Rotary Fast; Ring Mod Bells, Industrial Ring.
+Rotary Fast; Ring Mod Bells, Industrial Ring. Added in 0.6: Goth Bass
+Chorus (the low end stays dry below 180 Hz), Ritual Pad Phaser (12
+stages on a random LFO, wide), Cold Wave Ensemble, Undertow Vibrato, Tape
+Warble Noir (Drift), Rusted Jet (flanger at 92 % feedback), Tribal Pan
+(synced eighth-note auto-pan) and Gong Ring (a 55 Hz carrier blended
+under the dry).
+
+A test switches from every preset to the next with a tone playing and
+checks that the switch adds no click (at most twice what the two settings
+make on their own; worst 1.7). The exception is a Flanger change from
+Classic to Through zero: its dry path moves by 3 ms under the 40 ms
+crossfade and the new delay slews into place, which measures up to about
+4 times (a short swish, allowed up to 5).
 
 ## Editor
 
@@ -135,15 +154,8 @@ disturbed.
 
 ## Unfinished and kit requests
 
-* `Unit::Hz` formats "0 Hz" for values below 1, so Rate uses `Unit::None`
-  ("0.35"); the display shows the rate with its unit. A kit change that
-  formats small Hz values with decimals (for example "0.35 Hz") would let
-  Rate use `Unit::Hz`.
-* The kit's `snap` always loads factory preset 2, so other modes were
-  checked by temporarily pointing that slot at other presets. A snap
-  option to choose the preset would help.
+* The snap tool picks a preset with `NIRUAUDIO_SNAP_PRESET=N`.
 * Rate and Sync are not used in Rotary mode, Shape and Sync not in Ring
   (the display says what applies).
-* xtask lists nirufx in `PLUGINS` and `uninstall.sh` has it; whether
-  `ttl_for`, `name_for`, `hosttest` and `snap` need entries is the lead's
-  part. clap-validator and `xtask hosttest` were not run from this crate.
+* The Classic to Through zero crossfade could be softer (fade the dry
+  delay separately, longer); not done in 0.6.

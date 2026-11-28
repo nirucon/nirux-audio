@@ -1,0 +1,24 @@
+# Lo-fi noir: the whole mix through a dark, narrow, saturated tape chain, lows thinned and highs rolled off like an old record.
+name = "Lo-fi Noir Master"
+category = "Color"
+
+[params]
+eq_tilt = -2
+eq_lowcut = 60
+eq_lowcut_slope = "12"
+eq_high_freq = 7000
+eq_high_gain = -5
+glue_on = "On"
+glue_thresh = -18
+glue_ratio = "4"
+glue_attack = "3"
+glue_release = "0.3"
+glue_mix = 60
+sat_on = "On"
+sat_flavour = "Tape"
+sat_drive = 60
+st_width = 75
+lim_gain = 6.5
+lim_ceiling = -1
+lim_release = 120
+target = "Stream"

@@ -1,0 +1,17 @@
+# Worn tape repeats behind chants and ritual vocals: dark, a little smeared, out of the way while you sing.
+name = "Tape Echo Chants"
+category = "Vocals"
+
+[params]
+mode = "Tape"
+time = 420
+feedback = 48
+stereo = "Wide"
+wow = 30
+age = 45
+drive = 40
+low_cut = 220
+high_cut = 3200
+diffusion = 25
+ducking = 40
+mix = 30

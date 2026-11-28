@@ -1,0 +1,13 @@
+name = "Goth Bass 1984"
+category = "Instruments"
+# Pick bass for old-school goth: slow tape for the round head bump, dark bias, held tight by the squash.
+
+[params]
+drive = 68
+bias = 40
+compression = 72
+tape = "Hot"
+speed = "7.5 ips"
+age = 30
+mix = 100
+output = 6

@@ -86,7 +86,17 @@ Static noise darkens, Tremor sub grows).
 0 Input (-24 to +24 dB), 1 Darkness (%), 2 Width (0 to 200 %), 3 Mix (%),
 4 Output (-24 to +24 dB), then per slot k (1 to 4) six rows:
 `sk_module` (Off and the ten modules), `sk_a`, `sk_b`, `sk_c`, `sk_d`
-(0 to 100 %, meaning per module), `sk_mix` (%). 29 parameters.
+(0 to 100 %, meaning per module), `sk_mix` (%). 29 parameters, then
+(0.6) 29 `sync`: Tempo Sync, Off by default.
+
+Tempo Sync (0.6): Tremor's Rate (A) and Ritual Voice's LFO rate (B) pick a
+note value instead of Hz: 4 bars, 2 bars, 1 bar, 1/2, 1/2T, 1/4, 1/4T, 1/8,
+1/8T, 1/16, 1/16T, 1/32 (slow to fast across the knob; the slot screen
+shows the note). The rate follows the host tempo (120 BPM when the host
+gives none), and while the host plays the LFO phase is pulled toward the
+song position over about 50 ms, so the throb's peak sits on the beat
+(tested: 1/8 at 120 BPM throbs every 0.250 s and peaks on every eighth
+note after starting 0.3 beats off).
 
 ## Editor (1120 x 640)
 
@@ -98,7 +108,7 @@ Static noise darkens, Tremor sub grows).
   `Shared::edit` so the host records them.
 - Output spectrum: 48 bands from a 2048-point FFT every 1024 samples, with
   the Darkness veil drawn over the highs it removes.
-- Global group: Darkness (big), Input, Output, Width, Mix.
+- Global group: Darkness (big), Tempo Sync, Input, Output, Width, Mix.
 - Four slot panels: a screen with `<` / `>` (and mouse wheel) to step the
   module, the name to open a picker, a dice to mutate only that slot, a
   short description, a picture of the module's settings (grain dashes,
@@ -108,14 +118,20 @@ Static noise darkens, Tremor sub grows).
   Below: knobs A to D and Mix.
 - A moving frame takes about 0.2 to 0.4 ms (snap, 48 kHz test signal).
 
-## Presets (20)
+## Presets (29)
 
 Start: Init. Drums: Iron Lung Drums, Sub Ritual, War Drums in the Fog,
 Funeral March. Vocals: Catacomb Chant, Black Mass Choir, Abyssal Voice.
 Ritual: Shaman Trance. Resonators: Pipe Organ Ruins, Bell Tower Collapse.
 Industrial: Rusted Machinery, Fallout Shelter. Synths: Cold Iron Synth.
 Atmosphere: Smoke and Ash, Dust Storm. Drones: Frozen Prayer, Void Drone.
-Lo-fi: Radio from the Dead, Ghost Tape.
+Lo-fi: Radio from the Dead, Ghost Tape. Added in 0.6: Pagan Fire Drums
+(Drums, synced quarter-note throb), Funeral Bell Choir and Iron Throat
+(Vocals; Iron Throat's vowel moves on the half note), Bone Rattle Ritual
+(Ritual, synced eighth notes), Machine Heart (Industrial, synced), Black
+Ice Cathedral (Atmosphere), Sinking Choir (Drones), Gothic Tape Ghost
+(Lo-fi) and, in a new Guitars category, Doom Riff Abyss. The list keeps
+each category together (a test checks it).
 
 Output trims were set by measurement so every preset is within 1.5 dB of
 the input level on a drum and tone test signal (the test allows 6 dB);
@@ -172,7 +188,6 @@ levels; cost.
   instead of 110 Hz, with the energy spread around 110 Hz). It sounds like
   the classic rotating-head shifter; a pitch-synchronous shifter would be
   cleaner on pure tones.
-- Tremor has no tempo sync yet; the transport tempo is not used.
 - The module picker state and the Mutate counter live in editor-only scope
   slots, so they work in every format. The kit's LV2 wrapper does not pass
   `Shared::scope` from the DSP to the UI, so under LV2 the energy bars and

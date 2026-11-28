@@ -1,0 +1,31 @@
+# Stacked clean doom choir parts: slow, gentle control, hard edges and nasal peaks smoothed so the voices blend.
+name = "Doom Clean Choir"
+category = "Doom and Goth"
+
+[params]
+gate_threshold = -60
+gate_range = 6
+gate_hold = 200
+res_depth = 55
+res_sharpness = 40
+res_selectivity = 30
+res_speed = 30
+res_low = 250
+res_high = 9000
+deess_freq = 6500
+deess_threshold = -32
+deess_range = 7
+consonant = 25
+level_target = -20
+level_range = 8
+level_speed = 30
+comp_threshold = -24
+comp_ratio = 2.5
+comp_attack = 18
+comp_release = 220
+low_cut = 120
+body = -1.5
+presence = -2
+air = 2.5
+warmth = 20
+output = 1.5

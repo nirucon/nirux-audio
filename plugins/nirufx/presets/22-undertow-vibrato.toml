@@ -1,0 +1,14 @@
+# A slow, wide, sinking vibrato for clean doom guitar and lead synths: notes that never quite hold still.
+name = "Undertow Vibrato"
+category = "Vibrato"
+
+[params]
+mode = "Vibrato"
+order = "III"
+rate = 1.2
+depth = 55
+spread = 30
+character = "Vintage"
+tone = -30
+mix = 100
+output = 0.7

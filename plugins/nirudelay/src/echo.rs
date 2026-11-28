@@ -11,8 +11,9 @@
 //!
 //! Everything runs per sample without allocation; filters and modulation
 //! are updated per 32-sample slice.
+use crate::filter::Biquad;
 use crate::params::*;
-use niruaudio::dsp::{db_to_gain, time_coef, Biquad, Noise, Ramp, Shape};
+use niruaudio::dsp::{db_to_gain, time_coef, Noise, Ramp, Shape};
 
 const SLICE: usize = 32;
 const AP_LEN: usize = 8192;
@@ -332,6 +333,29 @@ impl Echo {
     }
 
     fn enter(&mut self, s: Structure, target: f32) {
+        // The echoes are faded out here. Filters that sat idle in the old
+        // mode start from rest, not from what they held when last used.
+        let (was, now) = (self.active.mode == MODE_BBD, s.mode == MODE_BBD);
+        if was != now {
+            for ch in self.ch.iter_mut() {
+                if now {
+                    ch.bbd_pre.reset();
+                    for b in ch.bbd_post.iter_mut() {
+                        b.reset();
+                    }
+                    ch.held = 0.0;
+                    ch.clock = 0.0;
+                } else {
+                    ch.hc.reset();
+                }
+            }
+        }
+        let tape = |m: usize| m == MODE_TAPE || m == MODE_MULTI;
+        if tape(s.mode) && !tape(self.active.mode) {
+            for ch in self.ch.iter_mut() {
+                ch.tone = 0.0;
+            }
+        }
         if s.mode == MODE_DIGITAL {
             self.d_a = self.d_cur;
             self.xf_on = false;
@@ -636,13 +660,13 @@ impl Echo {
                         v = ch.tone;
                     }
                     v = ch.lc.tick(v);
-                    if dm > 0.0 {
-                        let mut d = v;
-                        for ap in ch.ap.iter_mut() {
-                            d = ap.tick(d, ap_g);
-                        }
-                        v += dm * (d - v);
+                    // The allpasses always run, so turning Diffusion up
+                    // never replays an old buffer or starts from cold.
+                    let mut d = v;
+                    for ap in ch.ap.iter_mut() {
+                        d = ap.tick(d, ap_g);
                     }
+                    v += dm * (d - v);
                     echo[c] = v;
                     main[c] = raw_main;
                 }

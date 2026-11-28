@@ -1,0 +1,21 @@
+name = "Drum Machine Snap"
+category = "Drums"
+# A vintage drum machine bus: weight under the kick, the cardboard taken out and a crisp snap on snare and hats.
+
+[params]
+lowcut_slope = "18 dB/oct"
+lowcut_freq = 28
+low_freq = "60 Hz"
+low_boost = 3
+lm_freq = 420
+lm_gain = -3
+lm_q = 1
+hm_freq = 3500
+hm_gain = 3
+hm_q = 0.8
+high_freq = "12 kHz"
+high_shape = "Shelf"
+high_gain = 2.5
+character = "Tape"
+drive = 30
+output = 0.5

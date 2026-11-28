@@ -11,6 +11,14 @@ tank and ducking. It has zero latency; pre-delay is a parameter.
 1. Input (NaN-safe) feeds a peak envelope (4 ms attack, 120 ms release) for
    Ducking, then an 18 Hz one-pole high-pass, then the pre-delay buffer.
 2. Pre-delay: a fractional, gliding read (0 to 500 ms).
+   Swell (0.6): when it is on, the way into the tank is 12 taps spread
+   evenly over the swell time after the pre-delay, with gains rising
+   1, 2, ... 12, so each sound builds its tail up over that time (the peak
+   of the tail lands about at the swell time) instead of starting at once:
+   a reverse-reverb style swell with no latency. The taps are normalised
+   between amplitude (close taps add in phase) and power (far taps), so the
+   level stays within 0.5 dB of the plain tail on noise. Below 15 ms the
+   path fades back to the single pre-delay read; the spread glides.
 3. Early reflections: 6 to 16 taps per channel (different sets for left and
    right), read from the same buffer after the pre-delay, scaled by Size and
    coloured by a one-pole low-pass per space. Cave taps bunch into clusters
@@ -73,6 +81,7 @@ fades).
 | 15 | high_cut | 1 to 20 kHz | on the wet sound |
 | 16 | mix | 0 to 100 % | equal-power dry/wet |
 | 17 | output | -18 to +18 dB | |
+| 18 | swell | Off, up to 1500 ms | build-up time of the tail (0.6) |
 
 ## Presets
 
@@ -87,6 +96,12 @@ Dark Ambient: Glacier Cave, The Abyss, Endless Void (60 s, size 100 %,
 Pitch & Freeze: Frozen Choir (+1 octave shimmer, press Freeze to hold a
 chord), Octave Below (sinking -1 octave tail).
 Industrial: Death Industrial Chamber (drive 65 %).
+Added in 0.6: Frozen Glacier (a 40 s bright cave that swells in), Tunnel
+of Bones (narrow, hard early walls), Goth Snare Plate (the 80s plate),
+Death Growl Chamber (ducks under growls), Doom Riff Cavern (short clean
+lows, ducking), Stave Church (wooden chamber), Smoky Back Room (lo-fi
+noir), and in a new Swell category Reverse Ritual Swell (1.2 s build-up)
+and The Descent (Abyss, -1 octave, 1.5 s swell).
 
 Freeze is off in every preset on purpose: a preset that loads frozen would
 hold silence. The preset test measures each preset (level through it on
@@ -120,6 +135,10 @@ moving frame at about 0.25 to 0.3 ms.
 * No ringing: averaged tail spectra show no narrow peak more than 6 dB above
   its third-octave neighbourhood.
 * Freeze holds within 0.3 dB over 12 s with input still playing.
+* Swell: with 1 s the tail peaks at 1.1 s (0.1 s without), and the level
+  on noise is within 0.4 dB of the plain tail. It costs about 0.3 % of a
+  core more while it is on, nothing when off (A/B against 0.5.1 in one
+  binary: 2.03 % against 2.06 % for the default Hall).
 * Ducking: -24 dB while a loud input plays, fully back 0.5 s after it stops.
 * Pitch layer: +1 oct adds 58 dB at the octave, -1 oct 46 dB, +5th 38 dB on a
   300 Hz tone.
@@ -129,7 +148,7 @@ moving frame at about 0.25 to 0.3 ms.
 ## Latency and tail
 
 Latency is 0. `tail_samples` is u32::MAX while frozen; otherwise 1.5 times the
-slowest band's RT60 (the -90 dB point) plus pre-delay plus 0.7 s. The test
+slowest band's RT60 (the -90 dB point) plus pre-delay, Swell and 0.7 s. The test
 checks the impulse response really is below -60 dB of its peak by then.
 `self_noise` is true while frozen.
 

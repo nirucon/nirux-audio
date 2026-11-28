@@ -1,0 +1,25 @@
+# Voices or pads two octaves down, smeared into a long fog with reversed swells rising out of it.
+name = "Sinking Choir"
+category = "Drones"
+
+[params]
+output = 2.9
+darkness = 55
+s1_module = "Abyss Pitch"
+s1_a = 0
+s1_b = 100
+s1_c = 40
+s1_d = 0
+s1_mix = 70
+s2_module = "Smear"
+s2_a = 90
+s2_b = 85
+s2_c = 30
+s2_d = 50
+s2_mix = 80
+s3_module = "Reverse Swell"
+s3_a = 80
+s3_b = 50
+s3_c = 90
+s3_d = 30
+s3_mix = 30

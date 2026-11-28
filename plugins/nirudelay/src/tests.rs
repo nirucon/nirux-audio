@@ -396,6 +396,16 @@ fn factory_presets_are_complete_and_unique() {
             }
         }
     }
+    // Categories are contiguous, so the menu shows each heading once.
+    let cats: Vec<String> = FACTORY
+        .iter()
+        .map(|t| parse_preset(&PARAMS, t, true).category)
+        .collect();
+    for (i, c) in cats.iter().enumerate() {
+        if i > 0 && cats[i - 1] != *c {
+            assert!(!cats[..i].contains(c), "category {c} is split");
+        }
+    }
     assert_eq!(parse_preset(&PARAMS, FACTORY[0], true).name, "Init");
 }
 
@@ -519,5 +529,117 @@ fn preset_report() {
             db(wet3),
             d / e.max(1e-12)
         );
+    }
+}
+
+/// Going from each preset to the next while a tone plays: no click (a
+/// broadband step shows in the second difference) beyond what the two
+/// presets make on their own.
+#[test]
+fn switching_presets_does_not_click() {
+    let presets: Vec<(String, Vec<f32>)> = FACTORY
+        .iter()
+        .map(|t| {
+            let p = parse_preset(&PARAMS, t, true);
+            (p.name, p.values)
+        })
+        .collect();
+    let click = |s: &[f32]| {
+        s.windows(3)
+            .fold(0.0f32, |m, w| m.max((w[2] - 2.0 * w[1] + w[0]).abs()))
+    };
+    let mut worst = 0.0f32;
+    for (a, b) in presets.iter().zip(presets.iter().cycle().skip(1)) {
+        let mut rig = Rig::new(48000.0);
+        let x = sine(48000.0, 150.0, 0.25, 48000 * 4);
+        let (mut l, mut r) = (x[..96000].to_vec(), x[..96000].to_vec());
+        rig.run(&a.1, &mut l, &mut r);
+        let (mut l2, mut r2) = (x[96000..].to_vec(), x[96000..].to_vec());
+        rig.run(&b.1, &mut l2, &mut r2);
+        // Before the switch, and the new setting a little after it (the
+        // old echoes played by the new mode are sound, not a click).
+        let settled_a = click(&l[96000 - 9600..]).max(click(&r[96000 - 9600..]));
+        let settled_b = click(&l2[2400..7200]).max(click(&r2[2400..7200]));
+        let mut joined_l = l[96000 - 2..].to_vec();
+        joined_l.extend_from_slice(&l2[..1200]);
+        let mut joined_r = r[96000 - 2..].to_vec();
+        joined_r.extend_from_slice(&r2[..1200]);
+        let across = click(&joined_l).max(click(&joined_r));
+        let ratio = across / settled_a.max(settled_b).max(0.001 / 1.5);
+        worst = worst.max(ratio);
+        assert!(ratio < 2.5, "{} to {}: a click {ratio:.2} times", a.0, b.0);
+    }
+    eprintln!("worst click across a preset change: {worst:.2}");
+}
+
+/// Every preset measured: its level on a steady programme against the
+/// input, and its echoes after a burst (level early, middle and late,
+/// brightness, stereo spread). Levels stay sane and no two presets
+/// measure alike.
+#[test]
+fn presets_are_level_matched_and_distinct() {
+    let sr = 48000.0;
+    let db = |v: f32| (20.0 * v.max(1e-9).log10()).max(-90.0);
+    let pink = |n: usize, seed: u32| {
+        let mut g = niruaudio::dsp::Noise::new(seed);
+        let mut lp = 0.0f32;
+        (0..n)
+            .map(|_| {
+                lp += 0.1 * (g.next() - lp);
+                lp * 2.2
+            })
+            .collect::<Vec<f32>>()
+    };
+    let mut feats: Vec<(String, [f32; 6])> = Vec::new();
+    for text in FACTORY {
+        let p = parse_preset(&PARAMS, text, true);
+        // Level on a steady phrase.
+        let x = pink(48000 * 3, 9);
+        let mut rig = Rig::new(sr);
+        let (l, r) = rig.mono(&p.values, &x);
+        let level = db(rms(&l[48000..]).max(rms(&r[48000..]))) - db(rms(&x[48000..]));
+        // Echoes of a 250 ms burst.
+        let mut x = pink(48000 * 6, 5);
+        x[12000..].fill(0.0);
+        let mut rig = Rig::new(sr);
+        let (l, r) = rig.mono(&p.values, &x);
+        let both = |a: usize, b: usize| db(rms(&l[a..b]).max(rms(&r[a..b])));
+        let seg = &l[12000..96000];
+        let d: f32 = seg.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum();
+        let e: f32 = seg.iter().map(|s| s * s).sum();
+        let bright = 10.0 * (d / e.max(1e-12)).max(1e-9).log10();
+        let side: Vec<f32> = l[12000..144000]
+            .iter()
+            .zip(&r[12000..144000])
+            .map(|(a, b)| a - b)
+            .collect();
+        let spread = db(rms(&side)) - both(12000, 144000);
+        let f = [
+            both(12000, 48000),
+            both(96000, 144000),
+            0.5 * both(240000, 288000),
+            bright,
+            0.5 * spread.max(-40.0),
+            level,
+        ];
+        eprintln!(
+            "{:22} level {level:+5.1} dB echoes {:6.1} {:6.1} {:6.1} bright {bright:+5.1} side {spread:+6.1}",
+            p.name, f[0], f[1], 2.0 * f[2]
+        );
+        assert!(
+            (-4.0..4.0).contains(&level),
+            "{}: level {level:+.1} dB",
+            p.name
+        );
+        feats.push((p.name, f));
+    }
+    for (i, a) in feats.iter().enumerate() {
+        for b in &feats[i + 1..] {
+            let d =
+                a.1.iter()
+                    .zip(&b.1)
+                    .fold(0.0f32, |m, (x, y)| m.max((x - y).abs()));
+            assert!(d > 1.5, "{} and {} measure alike ({d:.2} dB)", a.0, b.0);
+        }
     }
 }

@@ -1,0 +1,15 @@
+name = "Lo-fi Noir Keys"
+category = "Character"
+# Smoky noir piano and Rhodes: dark over-biased tape, slow drift and a soft bed of hiss.
+
+[params]
+drive = 60
+bias = 35
+compression = 40
+tape = "Warm"
+speed = "7.5 ips"
+age = 70
+wow = 55
+hiss = 35
+mix = 100
+output = 3

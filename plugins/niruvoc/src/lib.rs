@@ -6,6 +6,7 @@
 pub mod chain;
 pub mod display;
 pub mod fft;
+pub mod filter;
 pub mod params;
 pub mod suppressor;
 
@@ -24,19 +25,27 @@ pub static FACTORY: &[&str] = &[
     include_str!("../presets/03-guttural-low.toml"),
     include_str!("../presets/04-black-metal-shriek.toml"),
     include_str!("../presets/05-hardcore-shout.toml"),
+    include_str!("../presets/21-growl-wall-double.toml"),
+    include_str!("../presets/25-industrial-scream.toml"),
     include_str!("../presets/06-doom-clean.toml"),
     include_str!("../presets/07-doom-chant.toml"),
     include_str!("../presets/08-goth-baritone.toml"),
+    include_str!("../presets/19-doom-clean-choir.toml"),
+    include_str!("../presets/23-goth-croon-1985.toml"),
     include_str!("../presets/09-dark-ambient-whisper.toml"),
     include_str!("../presets/10-ritual-chant.toml"),
     include_str!("../presets/11-choir-pad-vocal.toml"),
+    include_str!("../presets/20-whisper-ritual.toml"),
+    include_str!("../presets/22-throat-singing.toml"),
     include_str!("../presets/12-harsh-s-and-t-control.toml"),
     include_str!("../presets/13-even-takes.toml"),
     include_str!("../presets/14-spoken-word.toml"),
     include_str!("../presets/15-podcast-voice.toml"),
+    include_str!("../presets/26-incantation-speech.toml"),
     include_str!("../presets/16-backing-vocals.toml"),
     include_str!("../presets/17-radio-lead.toml"),
     include_str!("../presets/18-gentle-polish.toml"),
+    include_str!("../presets/24-lofi-noir-croon.toml"),
 ];
 
 pub const INFO: PluginInfo = PluginInfo {

@@ -1,0 +1,28 @@
+# Spoken word over dark ambient: quick riding so every word sits at the same level in a quiet, open mix.
+name = "Incantation Speech"
+category = "Speech"
+
+[params]
+gate_threshold = -52
+gate_range = 12
+gate_hold = 180
+res_depth = 45
+res_sharpness = 50
+res_selectivity = 35
+res_speed = 55
+deess_freq = 6000
+deess_threshold = -34
+deess_range = 9
+consonant = 50
+level_target = -18
+level_range = 12
+level_speed = 80
+comp_threshold = -24
+comp_ratio = 3
+comp_attack = 8
+comp_release = 140
+low_cut = 90
+body = 2
+presence = 0
+air = 1.5
+warmth = 20

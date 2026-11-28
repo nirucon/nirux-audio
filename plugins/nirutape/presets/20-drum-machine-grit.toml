@@ -1,0 +1,15 @@
+name = "Drum Machine Grit"
+category = "Drums"
+# A drum machine printed to worn tape at 7.5 ips: fatter kicks, softer hats, a faint hiss under it.
+
+[params]
+input = 3
+drive = 85
+bias = -45
+compression = 70
+tape = "Hot"
+speed = "7.5 ips"
+age = 40
+hiss = 15
+mix = 100
+output = 8

@@ -1,0 +1,16 @@
+# Half-note reversed repeats washed in diffusion: prayers played backwards behind a voice or a drone.
+name = "Reverse Prayer"
+category = "Dark Ambient"
+
+[params]
+mode = "Reverse"
+sync = "1/2"
+feedback = 60
+stereo = "Wide"
+wow = 0
+age = 35
+drive = 25
+low_cut = 250
+high_cut = 4500
+diffusion = 55
+mix = 45

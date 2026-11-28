@@ -1,0 +1,15 @@
+# A warped cassette's wow and flutter, dark and a little driven: lo-fi noir piano, horns and vocals.
+name = "Tape Warble Noir"
+category = "Drift"
+
+[params]
+mode = "Drift"
+order = "II"
+rate = 0.5
+depth = 45
+shape = "Sine"
+character = "Vintage"
+tone = -40
+drive = 15
+mix = 100
+output = -1.2

@@ -52,7 +52,7 @@ pub static PARAMS: [ParamInfo; 13] = [
     )
     .help("Pitch wobble of an old transport"),
     ParamInfo::float("hiss", "Hiss", "Hiss", 0.0, 100.0, 0.0, Unit::Percent)
-        .help("Tape noise, follows the signal"),
+        .help("Tape noise floor, more at slow speed"),
     ParamInfo::float("mix", "Mix", "Mix", 0.0, 100.0, 100.0, Unit::Percent)
         .help("Blend of dry and taped signal"),
     ParamInfo::float("output", "Output", "Output", -18.0, 18.0, 0.0, Unit::Db)
@@ -69,7 +69,7 @@ mod help {
     fn every_param_has_help() {
         for p in super::PARAMS.iter() {
             let n = p.help.chars().count();
-            assert!(n > 0 && n <= 44, "{}: help is {n} characters", p.key);
+            assert!(n > 0 && n < 40, "{}: help is {n} characters", p.key);
             assert!(
                 !p.help.contains(['\u{2013}', '\u{2014}']),
                 "{}: no long dashes",

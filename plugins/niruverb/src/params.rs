@@ -19,6 +19,7 @@ pub const LOW_CUT: usize = 14;
 pub const HIGH_CUT: usize = 15;
 pub const MIX: usize = 16;
 pub const OUTPUT: usize = 17;
+pub const SWELL: usize = 18;
 
 pub const SPACES: &[&str] = &[
     "Room",
@@ -31,7 +32,7 @@ pub const SPACES: &[&str] = &[
 ];
 pub const PITCHES: &[&str] = &["Off", "-1 Oct", "+1 Oct", "+5th"];
 
-pub static PARAMS: [ParamInfo; 18] = [
+pub static PARAMS: [ParamInfo; 19] = [
     ParamInfo::choice("space", "Space", "Space", SPACES, 3)
         .help("Kind of space, from room to abyss"),
     // The RT60 of the mid band.
@@ -122,6 +123,11 @@ pub static PARAMS: [ParamInfo; 18] = [
         .help("Blend of dry and reverb"),
     ParamInfo::float("output", "Output", "Output", -18.0, 18.0, 0.0, Unit::Db)
         .help("Level after the reverb"),
+    // Appended in 0.6: the time the reverb takes to build up (0 = Off).
+    ParamInfo::float("swell", "Swell", "Swell", 0.0, 1500.0, 0.0, Unit::Ms)
+        .skewed(0.5)
+        .off_at_min()
+        .help("Reverb rises slowly, like reversed"),
 ];
 
 /// The default values, in table order.
@@ -135,7 +141,7 @@ mod help {
     fn every_param_has_help() {
         for p in super::PARAMS.iter() {
             let n = p.help.chars().count();
-            assert!(n > 0 && n <= 44, "{}: help is {n} characters", p.key);
+            assert!(n > 0 && n < 40, "{}: help is {n} characters", p.key);
             assert!(
                 !p.help.contains(['\u{2013}', '\u{2014}']),
                 "{}: no long dashes",

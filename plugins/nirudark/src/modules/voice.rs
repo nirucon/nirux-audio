@@ -6,7 +6,7 @@
 //! the LFO and the loudness move the vowel), D: throat (a bigger, lower,
 //! narrower and hoarser throat).
 use super::{Ctl, Module};
-use crate::params::voice_rate_hz;
+use crate::params::{sync_note, voice_rate_hz};
 use crate::util::{tanh_fast, Env, Svf};
 
 /// (frequency Hz, bandwidth Hz, gain dB) of four formants per vowel.
@@ -123,7 +123,14 @@ impl Voice {
 impl Module for Voice {
     fn set(&mut self, c: &Ctl) {
         self.vowel = c.a * 4.0;
-        self.rate = voice_rate_hz(c.b);
+        self.rate = match c.tempo {
+            Some(t) => {
+                let (rate, fix) = t.lfo(sync_note(c.b).1, self.phase, c.len, self.sr);
+                self.phase = (self.phase + fix).rem_euclid(1.0);
+                rate
+            }
+            None => voice_rate_hz(c.b),
+        };
         self.depth = c.c;
         self.throat = c.d;
         self.dark = c.dark;

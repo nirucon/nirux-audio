@@ -42,6 +42,7 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
         (FREEZE, 1.0),
         (PITCH, 1.0),
         (PITCH_AMOUNT, 1.0),
+        (SWELL, 5.0),
     ] {
         h = mix(h, q(i, step));
     }
@@ -177,6 +178,7 @@ pub fn draw(id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     let rt = v(DECAY) / 1000.0;
     let rts = [rt * v(LOW_DECAY) / 100.0, rt, rt * v(HIGH_DECAY) / 100.0];
     let pre = v(PREDELAY) / 1000.0;
+    let swell = v(SWELL) / 1000.0;
     let scale = spaces::size_scale(v(SIZE));
 
     let name = space.name.to_uppercase();
@@ -204,9 +206,9 @@ pub fn draw(id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     // long tails both have room; dB runs down.
     let slow = rts.iter().cloned().fold(0.0, f32::max);
     let span = nice(if frozen {
-        (pre + rt).max(2.0)
+        (pre + swell + rt).max(2.0)
     } else {
-        (pre + slow * FLOOR_DB / 60.0) * 1.05
+        (pre + swell + slow * FLOOR_DB / 60.0) * 1.05
     });
     let tx = |t: f32| plot.x + plot.w * (t / span).clamp(0.0, 1.0).sqrt();
     let dy = |db: f32| plot.y + plot.h * (-db / FLOOR_DB).clamp(0.0, 1.0);
@@ -250,10 +252,13 @@ pub fn draw(id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         let mut pts = Vec::with_capacity(STEPS + 1);
         for k in 0..=STEPS {
             let t = onset + (span - onset).max(0.0) * k as f32 / STEPS as f32;
-            let db = if frozen {
+            // With Swell the tail rises first, then decays from its peak.
+            let db = if swell > 0.0 && t < onset + swell {
+                -36.0 * (1.0 - (t - onset) / swell)
+            } else if frozen {
                 -12.0
             } else {
-                -60.0 * (t - onset) / rt.max(0.05)
+                -60.0 * (t - onset - swell) / rt.max(0.05)
             };
             pts.push((tx(t), dy(db)));
             if db <= -FLOOR_DB {
@@ -272,7 +277,6 @@ pub fn draw(id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     c.polyline(&curve(rts[0]), low_c, 0.5, 3.2);
     c.polyline(&curve(rts[2]), high_c, 1.0, 1.2);
     c.polyline(&mid, on, 1.0, 2.0);
-
     // Legend (on a patch of glass, top right of the plot).
     let lw = 132.0;
     let lr = R::new(plot.right() - lw - 2.0, plot.y + 3.0, lw, 11.0);
@@ -310,6 +314,25 @@ pub fn draw(id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             on,
             1.0,
             &p.to_uppercase(),
+        );
+    }
+    if swell > 0.0 {
+        let rows = if pitch > 0 && v(PITCH_AMOUNT) > 0.0 {
+            2.0
+        } else {
+            1.0
+        };
+        let sr = R::new(lr.x, lr.bottom() + 1.0 + 12.0 * (rows - 1.0), lw, 11.0);
+        c.rect(sr, pal.lcd_bg, 0.85);
+        c.text(
+            Face::Mono,
+            7.0,
+            sr.right() - 2.0,
+            sr.y + 1.0,
+            Align::Right,
+            on,
+            1.0,
+            &format!("SWELL {}", seconds(swell)),
         );
     }
 }

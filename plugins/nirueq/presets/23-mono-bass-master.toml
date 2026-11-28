@@ -1,0 +1,11 @@
+name = "Mono Bass Master"
+category = "Mastering"
+# Side only on the master: no stereo below about 150 Hz (tight, vinyl-safe lows) and a touch of width in the air.
+
+[params]
+lowcut_slope = "24 dB/oct"
+lowcut_freq = 150
+high_freq = "12 kHz"
+high_shape = "Shelf"
+high_gain = 1.5
+stereo = "Side"

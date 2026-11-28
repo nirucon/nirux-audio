@@ -1,0 +1,17 @@
+# The tail rises over a second like a reversed reverb, then dies: behind drums, chants and hits.
+name = "Reverse Ritual Swell"
+category = "Swell"
+
+[params]
+space = "Cathedral"
+decay = "7 s"
+size = 75
+predelay = 0
+low_decay = 100
+high_decay = 55
+early = 0
+modulation = 40
+swell = 1200
+mix = 45
+low_cut = 120
+high_cut = 8000

@@ -1,0 +1,13 @@
+name = "Death Vocal Grit"
+category = "Vocals"
+# Growls and death vocals: under-biased hot tape blended in parallel for teeth without losing words.
+
+[params]
+drive = 90
+bias = -60
+compression = 80
+tape = "Hot"
+speed = "15 ips"
+age = 10
+mix = 65
+output = 5.5

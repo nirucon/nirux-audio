@@ -1,0 +1,19 @@
+# Sinking into the abyss: a tail that swells in slowly and falls an octave each time around.
+name = "The Descent"
+category = "Swell"
+
+[params]
+space = "Abyss"
+decay = "45 s"
+size = 90
+predelay = 40
+low_decay = 160
+high_decay = 30
+early = 10
+modulation = 60
+pitch = "-1 Oct"
+pitch_amount = 25
+swell = 1500
+mix = 50
+low_cut = 35
+high_cut = 5000

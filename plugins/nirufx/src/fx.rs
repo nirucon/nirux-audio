@@ -693,7 +693,7 @@ pub struct Fx {
     hist_low: [Delay; 2],
     hist_hi: [Delay; 2],
     tz: usize,
-    low_keep: [Biquad; 2],
+    low_keep: [crate::filter::Biquad; 2],
     low_keep_hz: f32,
     /// Tone: a 12 dB one-pole pair low-pass and a 6 dB high-pass, both
     /// exactly transparent at 0.
@@ -702,6 +702,10 @@ pub struct Fx {
     tone_a: [f32; 2],
     tone_k: [f32; 2],
     tone_last: f32,
+    /// Tone coefficients move to their new values across a 32 sample slice.
+    tone_a_inc: [f32; 2],
+    tone_k_inc: [f32; 2],
+    tone_left: u32,
     bbd: [Biquad; 2],
     env: f32,
     env_rel: f32,
@@ -760,13 +764,16 @@ impl Fx {
             hist_low: [Delay::new(len), Delay::new(len)],
             hist_hi: [Delay::new(len), Delay::new(len)],
             tz: (TZ_MS * sr / 1000.0).round() as usize,
-            low_keep: [Biquad::default(); 2],
+            low_keep: [crate::filter::Biquad::default(); 2],
             low_keep_hz: 0.0,
             tone_lp: [[0.0; 2]; 2],
             tone_hp: [0.0; 2],
             tone_a: [1.0, 0.0],
             tone_k: [0.0; 2],
             tone_last: f32::NAN,
+            tone_a_inc: [0.0; 2],
+            tone_k_inc: [0.0; 2],
+            tone_left: 0,
             bbd,
             env: 0.0,
             env_rel: (-1.0 / (0.1 * sr)).exp(),
@@ -794,11 +801,18 @@ impl Fx {
         {
             d.clear();
         }
-        for b in self.low_keep.iter_mut().chain(self.bbd.iter_mut()) {
+        for b in self.bbd.iter_mut() {
             b.reset();
         }
         self.tone_lp = [[0.0; 2]; 2];
         self.tone_hp = [0.0; 2];
+        // The next block starts at its settings, not gliding from the past.
+        self.low_keep_hz = 0.0;
+        self.tone_last = f32::NAN;
+        self.tone_left = 0;
+        for b in &mut self.low_keep {
+            b.reset();
+        }
         self.fade_left = 0;
         self.shape_left = 0;
         self.started = false;
@@ -806,23 +820,51 @@ impl Fx {
         self.env = 0.0;
     }
 
+    /// Called every 32 samples. Low keep glides (about 30 ms, in octaves)
+    /// and the tone coefficients ramp across the next 32 samples, so
+    /// neither knob zips.
     fn design_filters(&mut self, low_keep: f32, tone: f32) {
-        if low_keep != self.low_keep_hz {
-            self.low_keep_hz = low_keep;
+        let first = self.low_keep_hz <= 0.0;
+        let k_glide = 1.0 - (-32.0 / (0.03 * self.sr)).exp();
+        let lk = if first {
+            low_keep
+        } else {
+            let s = self.low_keep_hz.ln();
+            let next = (s + (low_keep.ln() - s) * k_glide).exp();
+            if (next / low_keep - 1.0).abs() < 1e-3 {
+                low_keep
+            } else {
+                next
+            }
+        };
+        if lk != self.low_keep_hz {
+            self.low_keep_hz = lk;
             for b in &mut self.low_keep {
-                b.design(Shape::LowPass, self.sr, low_keep, 0.707, 0.0);
+                b.design(Shape::LowPass, self.sr, lk, 0.707, 0.0);
             }
         }
+        self.tone_left = 0;
         if (tone - self.tone_last).abs() > 0.002 || self.tone_last.is_nan() {
+            let jump = self.tone_last.is_nan();
             self.tone_last = tone;
             let lp = (16000.0 * (900.0f32 / 16000.0).powf((-tone).max(0.0))).min(0.45 * self.sr);
             let hp = 20.0 * 60.0f32.powf(tone.max(0.0));
             let k = |f: f32| 1.0 - (-std::f32::consts::TAU * f / self.sr).exp();
-            self.tone_a = [k(lp), k(hp)];
-            self.tone_k = [
+            let a = [k(lp), k(hp)];
+            let kk = [
                 ((-tone) * 5.0).clamp(0.0, 1.0),
                 (tone * 5.0).clamp(0.0, 1.0),
             ];
+            if jump {
+                self.tone_a = a;
+                self.tone_k = kk;
+            } else {
+                for j in 0..2 {
+                    self.tone_a_inc[j] = (a[j] - self.tone_a[j]) / 32.0;
+                    self.tone_k_inc[j] = (kk[j] - self.tone_k[j]) / 32.0;
+                }
+                self.tone_left = 32;
+            }
         }
     }
 
@@ -1077,6 +1119,13 @@ impl Fx {
                 }
                 if hiss > 0.0 {
                     w += hiss * self.noise.next();
+                }
+                if ch == 0 && self.tone_left > 0 {
+                    self.tone_left -= 1;
+                    for j in 0..2 {
+                        self.tone_a[j] += self.tone_a_inc[j];
+                        self.tone_k[j] += self.tone_k_inc[j];
+                    }
                 }
                 let [al, ah] = self.tone_a;
                 let z = &mut self.tone_lp[ch];

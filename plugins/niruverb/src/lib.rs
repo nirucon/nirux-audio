@@ -19,18 +19,27 @@ pub static FACTORY: &[&str] = &[
     include_str!("../presets/02-cathedral-of-ash.toml"),
     include_str!("../presets/03-dark-hall.toml"),
     include_str!("../presets/04-sunken-cathedral.toml"),
+    include_str!("../presets/22-doom-riff-cavern.toml"),
+    include_str!("../presets/23-stave-church.toml"),
     include_str!("../presets/05-small-room.toml"),
     include_str!("../presets/06-vocal-plate.toml"),
     include_str!("../presets/07-doom-vocal-hall.toml"),
+    include_str!("../presets/21-death-growl-chamber.toml"),
+    include_str!("../presets/24-smoky-back-room.toml"),
     include_str!("../presets/08-drum-room.toml"),
     include_str!("../presets/09-ritual-drums.toml"),
     include_str!("../presets/10-bone-cave.toml"),
+    include_str!("../presets/19-tunnel-of-bones.toml"),
+    include_str!("../presets/20-goth-snare-plate.toml"),
     include_str!("../presets/11-glacier-cave.toml"),
     include_str!("../presets/12-the-abyss.toml"),
     include_str!("../presets/13-endless-void.toml"),
+    include_str!("../presets/17-frozen-glacier.toml"),
     include_str!("../presets/14-frozen-choir.toml"),
     include_str!("../presets/15-octave-below.toml"),
     include_str!("../presets/16-death-industrial-chamber.toml"),
+    include_str!("../presets/18-reverse-ritual-swell.toml"),
+    include_str!("../presets/25-the-descent.toml"),
 ];
 
 pub const INFO: PluginInfo = PluginInfo {
@@ -115,16 +124,17 @@ pub fn editor_spec() -> EditorSpec {
             },
             Widget::Switch {
                 param: PITCH,
-                rect: R::new(30.0, 420.0, 250.0, 26.0),
+                rect: R::new(30.0, 420.0, 214.0, 26.0),
                 label: "Pitch",
             },
-            knob(PITCH_AMOUNT, 318.0, low, 34.0, "Amount"),
-            knob(MODULATION, 390.0, low, 34.0, "Modulation"),
-            knob(DRIVE, 463.0, low, 34.0, "Drive"),
-            knob(DUCKING, 535.0, low, 34.0, "Ducking"),
-            knob(WIDTH, 607.0, low, 34.0, "Width"),
-            knob(LOW_CUT, 680.0, low, 34.0, "Low cut"),
-            knob(HIGH_CUT, 752.0, low, 34.0, "High cut"),
+            knob(PITCH_AMOUNT, 280.0, low, 34.0, "Amount"),
+            knob(MODULATION, 348.0, low, 34.0, "Modulation"),
+            knob(DRIVE, 416.0, low, 34.0, "Drive"),
+            knob(DUCKING, 484.0, low, 34.0, "Ducking"),
+            knob(SWELL, 552.0, low, 34.0, "Swell"),
+            knob(WIDTH, 620.0, low, 34.0, "Width"),
+            knob(LOW_CUT, 688.0, low, 34.0, "Low cut"),
+            knob(HIGH_CUT, 756.0, low, 34.0, "High cut"),
         ],
         ..Default::default()
     }
@@ -217,7 +227,17 @@ mod tests {
                 }
             }
         }
-        assert_eq!(FACTORY.len(), 16);
+        assert_eq!(FACTORY.len(), 25);
+        // Categories are contiguous, so the menu shows each heading once.
+        let cats: Vec<String> = FACTORY
+            .iter()
+            .map(|t| parse_preset(&PARAMS, t, true).category)
+            .collect();
+        for (i, c) in cats.iter().enumerate() {
+            if i > 0 && cats[i - 1] != *c {
+                assert!(!cats[..i].contains(c), "category {c} is split");
+            }
+        }
         assert_eq!(parse_preset(&PARAMS, FACTORY[0], true).name, "Init");
     }
 

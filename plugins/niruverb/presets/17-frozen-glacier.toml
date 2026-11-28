@@ -1,0 +1,18 @@
+# A glacier that never ends: icy, bright and wide, the tail rising slowly out of the attack.
+name = "Frozen Glacier"
+category = "Dark Ambient"
+
+[params]
+space = "Cave"
+decay = "40 s"
+size = 95
+predelay = 120
+low_decay = 70
+high_decay = 120
+early = 30
+modulation = 70
+swell = 600
+width = 140
+mix = 50
+low_cut = 200
+high_cut = 14000

@@ -1,0 +1,20 @@
+name = "Cassette Noir"
+category = "Effects"
+# Lo-fi noir: a dubbed cassette's narrow band, a soft hump in the mids and a dull top, without the telephone squeeze.
+
+[params]
+lowcut_slope = "12 dB/oct"
+lowcut_freq = 90
+low_freq = "100 Hz"
+low_boost = 2
+lm_freq = 900
+lm_gain = 2.5
+lm_q = 0.7
+high_freq = "5 kHz"
+high_shape = "Shelf"
+high_gain = -4
+highcut_slope = "12 dB/oct"
+highcut_freq = 7000
+character = "Tape"
+drive = 40
+output = 3

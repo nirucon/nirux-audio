@@ -13,6 +13,15 @@ fn preset(i: usize) -> Vec<f32> {
     parse_preset(&PARAMS, FACTORY[i], true).values
 }
 
+fn preset_named(name: &str) -> Vec<f32> {
+    FACTORY
+        .iter()
+        .map(|t| parse_preset(&PARAMS, t, true))
+        .find(|p| p.name == name)
+        .unwrap_or_else(|| panic!("{name}"))
+        .values
+}
+
 /// Init with the limiter off: nothing left that could change the sound.
 fn neutral() -> Vec<f32> {
     let mut v = defaults();
@@ -179,7 +188,17 @@ fn factory_presets_are_complete_and_unique() {
         }
     }
     assert_eq!(parse_preset(&PARAMS, FACTORY[0], true).name, "Init");
-    assert_eq!(FACTORY.len(), 16);
+    assert_eq!(FACTORY.len(), 23);
+    // Categories are contiguous, so the menu shows each heading once.
+    let cats: Vec<String> = FACTORY
+        .iter()
+        .map(|t| parse_preset(&PARAMS, t, true).category)
+        .collect();
+    for (i, c) in cats.iter().enumerate() {
+        if i > 0 && cats[i - 1] != *c {
+            assert!(!cats[..i].contains(c), "category {c} is split");
+        }
+    }
     assert_eq!(preset(0), defaults());
 }
 
@@ -903,7 +922,7 @@ fn dither_adds_noise_at_the_right_level_only_when_on() {
 fn compare_matches_loudness_and_bypasses() {
     let sr = 48000.0;
     let (l, r) = program(sr, 8.0, 0.05);
-    let mut v = preset(5); // Demo Loudness: much louder than its input.
+    let mut v = preset_named("Demo Loudness"); // much louder than its input.
     v[COMPARE] = 1.0;
     let mut m = Master::new(sr, false);
     let (a, b) = run(&mut m, &v, &l, &r);
@@ -1015,7 +1034,7 @@ fn meters_reach_the_editor_and_reset() {
 #[test]
 fn cost_is_low() {
     let sr = 48000.0;
-    let mut v = preset(7); // Death Industrial Crush: every section working.
+    let mut v = preset_named("Death Industrial Crush"); // every section working.
     v[EQ_PHASE] = 0.0;
     v[DITHER] = 2.0;
     v[DITHER_SHAPE] = 1.0;
@@ -1052,5 +1071,44 @@ fn cost_is_low() {
         // About 3.2 % measured alone; the margin is for the other tests
         // running at the same time.
         assert!(secs < 0.09, "{secs} s for 1 s of audio");
+    }
+}
+/// Fast moves of the EQ and stereo settings while a low tone plays leave
+/// no zipper (a broadband step shows in the second difference). With the
+/// transposed sections of 0.5 a High gain jump from -12 to +12 dB measured
+/// 0.029 and a Tilt jump 0.007; now both are at the tone's own 0.0002 to
+/// 0.0005.
+#[test]
+fn eq_and_stereo_moves_do_not_zip() {
+    let click = |s: &[f32]| {
+        s.windows(3)
+            .fold(0.0f32, |m, w| m.max((w[2] - 2.0 * w[1] + w[0]).abs()))
+    };
+    let sr = 48000.0;
+    for (name, k, a, b) in [
+        ("tilt", EQ_TILT, -6.0, 6.0),
+        ("high gain", EQ_HIGH_GAIN, -12.0, 12.0),
+        ("high freq", EQ_HIGH_FREQ, 20000.0, 1000.0),
+        ("low cut", EQ_LOWCUT, 10.0, 300.0),
+        ("low gain", EQ_LOW_GAIN, -12.0, 12.0),
+        ("width", ST_WIDTH, 0.0, 200.0),
+        ("mono below", ST_MONO, 20.0, 300.0),
+    ] {
+        let mut va = neutral();
+        va[k] = a;
+        let mut vb = va.clone();
+        vb[k] = b;
+        let mut m = Master::new(sr, false);
+        let tone =
+            |i: usize, ph: f32| 0.25 * (std::f32::consts::TAU * 150.0 * i as f32 / sr + ph).sin();
+        let x: Vec<f32> = (0..144000).map(|i| tone(i, 0.0)).collect();
+        let xr: Vec<f32> = (0..144000).map(|i| tone(i, 0.5)).collect();
+        let (l1, _) = run(&mut m, &va, &x[..96000], &xr[..96000]);
+        let (l2, _) = run(&mut m, &vb, &x[96000..], &xr[96000..]);
+        let mut j = l1[96000 - 600..].to_vec();
+        j.extend_from_slice(&l2[..9600]);
+        let across = click(&j);
+        eprintln!("{name:10} {across:.5}");
+        assert!(across < 0.002, "{name}: {across}");
     }
 }

@@ -1,0 +1,16 @@
+# The chorused pick bass of old-school goth: a wide, glassy shimmer on top while the low end stays dry and centred.
+name = "Goth Bass Chorus"
+category = "Chorus"
+
+[params]
+mode = "Chorus"
+order = "II"
+rate = 0.7
+depth = 45
+spread = 60
+center = 35
+tone = 15
+character = "Vintage"
+low_keep = 180
+mix = 50
+output = 2.4

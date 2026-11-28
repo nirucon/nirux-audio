@@ -10,3 +10,4 @@ tape = "Hot"
 speed = "7.5 ips"
 age = 15
 mix = 100
+output = 5

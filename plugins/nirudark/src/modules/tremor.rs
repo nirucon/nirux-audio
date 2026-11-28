@@ -5,7 +5,7 @@
 //! A: rate (0.1 .. 12 Hz), B: depth (of the throb), C: sub (the octave
 //! below), D: rumble (low noise following the input's envelope).
 use super::{Ctl, Module};
-use crate::params::tremor_rate_hz;
+use crate::params::{sync_note, tremor_rate_hz};
 use crate::util::{Env, Lp1, Svf};
 use niruaudio::dsp::Noise;
 
@@ -70,7 +70,14 @@ impl Tremor {
 
 impl Module for Tremor {
     fn set(&mut self, c: &Ctl) {
-        self.rate = tremor_rate_hz(c.a);
+        self.rate = match c.tempo {
+            Some(t) => {
+                let (rate, fix) = t.lfo(sync_note(c.a).1, self.phase, c.len, self.sr);
+                self.phase = (self.phase + fix).rem_euclid(1.0);
+                rate
+            }
+            None => tremor_rate_hz(c.a),
+        };
         self.depth = c.b;
         self.sub = c.c * (1.0 + 0.4 * c.dark);
         self.rumble = c.d;

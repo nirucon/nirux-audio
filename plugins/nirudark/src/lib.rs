@@ -28,21 +28,30 @@ pub static FACTORY: &[&str] = &[
     include_str!("../presets/03-sub-ritual.toml"),
     include_str!("../presets/04-war-drums-in-the-fog.toml"),
     include_str!("../presets/05-funeral-march.toml"),
+    include_str!("../presets/21-pagan-fire-drums.toml"),
     include_str!("../presets/06-catacomb-chant.toml"),
     include_str!("../presets/07-black-mass-choir.toml"),
     include_str!("../presets/08-abyssal-voice.toml"),
+    include_str!("../presets/22-funeral-bell-choir.toml"),
+    include_str!("../presets/26-iron-throat.toml"),
     include_str!("../presets/09-shaman-trance.toml"),
+    include_str!("../presets/27-bone-rattle-ritual.toml"),
     include_str!("../presets/10-pipe-organ-ruins.toml"),
     include_str!("../presets/11-bell-tower-collapse.toml"),
     include_str!("../presets/12-rusted-machinery.toml"),
     include_str!("../presets/13-fallout-shelter.toml"),
+    include_str!("../presets/28-machine-heart.toml"),
     include_str!("../presets/14-cold-iron-synth.toml"),
     include_str!("../presets/15-smoke-and-ash.toml"),
     include_str!("../presets/16-dust-storm.toml"),
+    include_str!("../presets/23-black-ice-cathedral.toml"),
     include_str!("../presets/17-frozen-prayer.toml"),
     include_str!("../presets/18-void-drone.toml"),
+    include_str!("../presets/29-sinking-choir.toml"),
     include_str!("../presets/19-radio-from-the-dead.toml"),
     include_str!("../presets/20-ghost-tape.toml"),
+    include_str!("../presets/25-gothic-tape-ghost.toml"),
+    include_str!("../presets/24-doom-riff-abyss.toml"),
 ];
 
 pub const INFO: PluginInfo = PluginInfo {
@@ -83,11 +92,16 @@ pub fn editor_spec() -> EditorSpec {
             rect: R::new(916.0, 62.0, 188.0, 296.0),
             label: "",
         },
-        knob(DARKNESS, 1010.0, 128.0, 84.0, "Darkness"),
-        knob(INPUT, 966.0, 234.0, 40.0, "Input"),
-        knob(OUTPUT, 1054.0, 234.0, 40.0, "Output"),
-        knob(WIDTH, 966.0, 314.0, 40.0, "Width"),
-        knob(MIX, 1054.0, 314.0, 40.0, "Mix"),
+        knob(DARKNESS, 1010.0, 122.0, 76.0, "Darkness"),
+        knob(INPUT, 966.0, 246.0, 40.0, "Input"),
+        knob(OUTPUT, 1054.0, 246.0, 40.0, "Output"),
+        knob(WIDTH, 966.0, 320.0, 40.0, "Width"),
+        knob(MIX, 1054.0, 320.0, 40.0, "Mix"),
+        Widget::Toggle {
+            param: SYNC,
+            rect: R::new(940.0, 182.0, 140.0, 20.0),
+            label: "Tempo sync",
+        },
     ];
     for k in 0..SLOTS {
         w.push(Widget::Group {
@@ -152,8 +166,13 @@ impl Plugin for NiruDark {
     fn reset(&mut self) {
         self.engine.reset();
     }
-    fn process(&mut self, values: &[f32], _ctx: &Context, l: &mut [f32], r: &mut [f32]) {
-        self.engine.process(values, Some(&self.shared), l, r);
+    fn process(&mut self, values: &[f32], ctx: &Context, l: &mut [f32], r: &mut [f32]) {
+        let t = ctx.transport;
+        let tempo = (values[SYNC] >= 0.5).then(|| modules::Tempo {
+            bps: t.bpm().max(1.0) / 60.0,
+            pos: if t.playing { t.beats } else { None },
+        });
+        self.engine.process(values, Some(&self.shared), tempo, l, r);
     }
     fn scope_len() -> usize {
         engine::SCOPE_LEN
@@ -191,7 +210,7 @@ impl Plugin for NiruDark {
                     b: v(S_A + 1) * 0.01,
                     c: v(S_A + 2) * 0.01,
                     d: v(S_A + 3) * 0.01,
-                    dark: 0.0,
+                    ..Default::default()
                 })
         })
     }

@@ -1,0 +1,13 @@
+name = "Sludge Guitar Wall"
+category = "Instruments"
+# Doom rhythm guitars slammed into hot tape: thick, compressed and gritty, the fizz rounded off.
+
+[params]
+drive = 100
+bias = -70
+compression = 80
+tape = "Hot"
+speed = "15 ips"
+age = 20
+mix = 100
+output = 10.5

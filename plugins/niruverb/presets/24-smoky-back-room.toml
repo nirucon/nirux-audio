@@ -1,0 +1,18 @@
+# A small, smoky back room for lo-fi noir: close, dull walls and a slightly driven air.
+name = "Smoky Back Room"
+category = "Vocals & Mixing"
+
+[params]
+space = "Room"
+decay = "0.9 s"
+size = 40
+predelay = 8
+low_decay = 110
+high_decay = 30
+early = 60
+modulation = 20
+drive = 15
+width = 70
+mix = 25
+low_cut = 150
+high_cut = 4000

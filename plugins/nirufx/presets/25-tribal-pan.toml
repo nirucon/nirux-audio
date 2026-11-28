@@ -1,0 +1,12 @@
+# Drums and chants swaying left to right on the eighth note: a trance pulse locked to the song.
+name = "Tribal Pan"
+category = "Tremolo"
+
+[params]
+mode = "Tremolo"
+order = "III"
+sync = "1/8"
+depth = 70
+shape = "Sine"
+mix = 100
+output = 2.9

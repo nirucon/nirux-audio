@@ -1,0 +1,16 @@
+# A wooden stave church: warm, woody reflections and a soft tail for pagan voices, lyre and drums.
+name = "Stave Church"
+category = "Halls & Cathedrals"
+
+[params]
+space = "Chamber"
+decay = "2.6 s"
+size = 60
+predelay = 18
+low_decay = 125
+high_decay = 45
+early = 70
+modulation = 30
+mix = 30
+low_cut = 70
+high_cut = 7500

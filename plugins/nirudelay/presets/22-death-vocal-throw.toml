@@ -1,0 +1,16 @@
+# Dark eighth-note repeats for growls and screams: ducked hard while you shout, they bloom in the gaps.
+name = "Death Vocal Throw"
+category = "Vocals"
+
+[params]
+mode = "Tape"
+sync = "1/8"
+feedback = 30
+stereo = "Stereo"
+wow = 10
+age = 35
+drive = 55
+low_cut = 200
+high_cut = 2000
+ducking = 70
+mix = 35

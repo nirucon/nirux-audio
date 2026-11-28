@@ -21,17 +21,26 @@ pub static FACTORY: &[&str] = &[
     include_str!("../presets/03-death-growl-body.toml"),
     include_str!("../presets/04-doom-clean-vocal-air.toml"),
     include_str!("../presets/05-whisper-clarity.toml"),
+    include_str!("../presets/17-growl-clarity.toml"),
+    include_str!("../presets/25-ritual-chant-body.toml"),
     include_str!("../presets/06-kick-thump.toml"),
     include_str!("../presets/07-snare-crack.toml"),
     include_str!("../presets/08-ritual-drums.toml"),
+    include_str!("../presets/20-drum-machine-snap.toml"),
+    include_str!("../presets/21-pagan-frame-drum.toml"),
     include_str!("../presets/09-doom-guitar-wall.toml"),
+    include_str!("../presets/18-guitar-wall-width.toml"),
+    include_str!("../presets/24-black-metal-fizz-tamer.toml"),
     include_str!("../presets/10-bass-weight.toml"),
+    include_str!("../presets/19-goth-bass-clank.toml"),
     include_str!("../presets/11-drone-darkener.toml"),
     include_str!("../presets/12-dark-ambient-haze.toml"),
     include_str!("../presets/13-mix-bus-polish.toml"),
     include_str!("../presets/14-master-air.toml"),
+    include_str!("../presets/23-mono-bass-master.toml"),
     include_str!("../presets/15-industrial-grind.toml"),
     include_str!("../presets/16-old-radio.toml"),
+    include_str!("../presets/22-cassette-noir.toml"),
 ];
 
 pub const INFO: PluginInfo = PluginInfo {
@@ -240,8 +249,18 @@ mod tests {
                 }
             }
         }
+        // Categories are contiguous, so the menu shows each heading once.
+        let cats: Vec<String> = FACTORY
+            .iter()
+            .map(|t| parse_preset(&PARAMS, t, true).category)
+            .collect();
+        for (i, c) in cats.iter().enumerate() {
+            if i > 0 && cats[i - 1] != *c {
+                assert!(!cats[..i].contains(c), "category {c} is split");
+            }
+        }
         assert_eq!(parse_preset(&PARAMS, FACTORY[0], true).name, "Init");
-        assert_eq!(FACTORY.len(), 16);
+        assert_eq!(FACTORY.len(), 25);
     }
 
     /// Presets are audibly distinct: their curves differ by at least a
@@ -271,8 +290,12 @@ mod tests {
                         .zip(&b.2)
                         .map(|(x, y)| (x - y).abs())
                         .fold(0.0, f32::max);
-                let other = [CHARACTER, STEREO].iter().any(|&k| a.1[k] != b.1[k])
-                    || (a.1[DRIVE] - b.1[DRIVE]).abs() > 20.0;
+                // Another stereo mode is another sound; another character
+                // or drive counts only with some difference in the curve.
+                let other = a.1[STEREO] != b.1[STEREO]
+                    || (d > 1.0
+                        && (a.1[CHARACTER] != b.1[CHARACTER]
+                            || (a.1[DRIVE] - b.1[DRIVE]).abs() > 20.0));
                 assert!(
                     d > 2.0 || other,
                     "{} and {} are too alike ({d:.2} dB)",
@@ -373,5 +396,55 @@ mod tests {
         let p = NiruEq::new(48000.0, 512, shared);
         assert_eq!(p.latency(), 0);
         assert_eq!(p.tail_samples(), 0);
+    }
+}
+#[cfg(test)]
+mod sweeps {
+    use super::*;
+
+    /// Fast moves of the filters while a low tone plays leave no zipper
+    /// (a broadband step shows in the second difference). With the
+    /// transposed sections of 0.5 a high cut sweep from 22 kHz to 1.5 kHz
+    /// measured 0.037 here; the direct form sections measure about 0.001.
+    #[test]
+    fn filter_sweeps_do_not_zipper() {
+        let base: Vec<f32> = PARAMS.iter().map(|p| p.default).collect();
+        let tone = |i: usize| 0.25 * (std::f32::consts::TAU * 150.0 * i as f32 / 48000.0).sin();
+        let click = |s: &[f32]| {
+            s.windows(3)
+                .fold(0.0f32, |m, w| m.max((w[2] - 2.0 * w[1] + w[0]).abs()))
+        };
+        for (name, k, a, b) in [
+            ("high cut", HIGHCUT_FREQ, 22000.0, 1500.0),
+            ("high cut low", HIGHCUT_FREQ, 8000.0, 1000.0),
+            ("low mid gain", LM_GAIN, 0.0, 12.0),
+            ("low mid freq", LM_FREQ, 100.0, 2000.0),
+            ("high mid gain", HM_GAIN, -12.0, 12.0),
+            ("low cut", LOWCUT_FREQ, 10.0, 120.0),
+            ("low boost", LOW_BOOST, 0.0, 10.0),
+        ] {
+            let mut va = base.clone();
+            va[k] = a;
+            va[HIGHCUT_SLOPE] = 3.0;
+            va[LOWCUT_SLOPE] = 2.0;
+            let mut vb = va.clone();
+            vb[k] = b;
+            let mut e = eq::Eq::new(48000.0);
+            let mut out = Vec::new();
+            let mut i = 0;
+            for blk in 0..300 {
+                let v = if blk < 150 { &va } else { &vb };
+                let mut l: Vec<f32> = (i..i + 256).map(tone).collect();
+                let mut r = l.clone();
+                e.process(v, false, None, &mut l, &mut r);
+                out.extend_from_slice(&l);
+                i += 256;
+            }
+            let at = 150 * 256;
+            let across = click(&out[at - 2..at + 4800]);
+            let settled = click(&out[at - 9600..at]).max(click(&out[out.len() - 9600..]));
+            eprintln!("{name:14} {across:.5} (settled {settled:.5})");
+            assert!(across < 0.002, "{name}: {across}");
+        }
     }
 }

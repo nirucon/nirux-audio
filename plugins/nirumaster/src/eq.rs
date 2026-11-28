@@ -91,7 +91,10 @@ pub fn response_db(c: &[Coefs; N_SECTIONS], gain: f64, sr: f32, f: f32) -> f32 {
 struct Engine {
     sec: [[Section; N_SECTIONS]; 2],
     active: [bool; N_SECTIONS],
+    /// The tilt's level offset, ramped per sample across a chunk.
     gain: f64,
+    gain_step: f64,
+    gain_left: u32,
 }
 
 impl Engine {
@@ -100,21 +103,42 @@ impl Engine {
             sec: [[Section::default(); N_SECTIONS]; 2],
             active: [false; N_SECTIONS],
             gain: 1.0,
+            gain_step: 0.0,
+            gain_left: 0,
         }
     }
 
-    fn set(&mut self, c: &[Coefs; N_SECTIONS], gain: f64) {
+    /// New coefficients for the next chunk. `glide`: the level offset
+    /// ramps over 32 samples and a section that passes the identity on its
+    /// way (a tilt through 0 dB) keeps running, so nothing restarts.
+    fn set(&mut self, c: &[Coefs; N_SECTIONS], gain: f64, glide: bool) {
         for k in 0..N_SECTIONS {
             let on = c[k] != Coefs::IDENTITY;
             if on && !self.active[k] {
                 self.sec[0][k].reset();
                 self.sec[1][k].reset();
             }
-            self.active[k] = on;
+            self.active[k] = on || (glide && self.active[k]);
             self.sec[0][k].c = c[k];
             self.sec[1][k].c = c[k];
         }
-        self.gain = gain;
+        if glide {
+            self.gain_step = (gain - self.gain) / 32.0;
+            self.gain_left = 32;
+        } else {
+            self.gain = gain;
+            self.gain_left = 0;
+        }
+    }
+
+    /// The level offset for this sample (once per stereo frame).
+    #[inline]
+    fn gain_next(&mut self) -> f64 {
+        if self.gain_left > 0 {
+            self.gain_left -= 1;
+            self.gain += self.gain_step;
+        }
+        self.gain
     }
 
     #[inline]
@@ -125,7 +149,7 @@ impl Engine {
                 y = self.sec[ch][k].tick(y);
             }
         }
-        y * self.gain
+        y
     }
 
     fn reset(&mut self) {
@@ -228,18 +252,23 @@ impl MinEq {
         };
         if self.designed != Some(cur) {
             let (c, g) = design(&cur, self.sr);
-            self.cur.set(&c, g);
+            // Still moving: glide. Arrived (or a jump): settle exactly, and
+            // sections that ended at the identity stop running.
+            let moving = cur != *s && self.designed.is_some();
+            self.cur.set(&c, g, moving);
             self.designed = Some(cur);
         }
     }
 
     #[inline]
     pub fn tick(&mut self, l: f64, r: f64) -> (f64, f64) {
-        let (a, b) = (self.cur.run(0, l), self.cur.run(1, r));
+        let g = self.cur.gain_next();
+        let (a, b) = (self.cur.run(0, l) * g, self.cur.run(1, r) * g);
         if self.xf >= 1.0 {
             return (a, b);
         }
-        let (oa, ob) = (self.old.run(0, l), self.old.run(1, r));
+        let og = self.old.gain_next();
+        let (oa, ob) = (self.old.run(0, l) * og, self.old.run(1, r) * og);
         self.xf = (self.xf + self.xf_step).min(1.0);
         let t = self.xf as f64;
         (oa + (a - oa) * t, ob + (b - ob) * t)

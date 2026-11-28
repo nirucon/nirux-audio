@@ -66,8 +66,18 @@ fn factory_presets_are_complete_and_unique() {
             }
         }
     }
+    // Categories are contiguous, so the menu shows each heading once.
+    let cats: Vec<String> = FACTORY
+        .iter()
+        .map(|t| parse_preset(&PARAMS, t, true).category)
+        .collect();
+    for (i, c) in cats.iter().enumerate() {
+        if i > 0 && cats[i - 1] != *c {
+            assert!(!cats[..i].contains(c), "category {c} is split");
+        }
+    }
     assert_eq!(parse_preset(&PARAMS, FACTORY[0], true).name, "Init");
-    assert_eq!(FACTORY.len(), 18);
+    assert_eq!(FACTORY.len(), 26);
 }
 
 #[test]
@@ -641,4 +651,55 @@ fn cost_is_low() {
         // The target is 1.5 %; allow room for a busy build machine.
         assert!(worst < 3.0, "{worst} % of a core");
     }
+}
+
+/// Going from each preset to the next while a tone plays: the switch adds
+/// no click beyond what the two presets do on their own (a click is
+/// broadband and shows in the second difference).
+#[test]
+fn switching_presets_does_not_click() {
+    let _serial = serial();
+    let presets: Vec<(String, Vec<f32>)> = FACTORY
+        .iter()
+        .map(|t| {
+            let p = parse_preset(&PARAMS, t, true);
+            (p.name, p.values)
+        })
+        .collect();
+    let click = |s: &[f32]| {
+        s.windows(3)
+            .fold(0.0f32, |m, w| m.max((w[2] - 2.0 * w[1] + w[0]).abs()))
+    };
+    let mut worst = 0.0f32;
+    for (a, b) in presets.iter().zip(presets.iter().cycle().skip(1)) {
+        let mut fx = Fx::new(48000.0);
+        let x = sine(48000.0, 150.0, 0.25, 48000 * 3);
+        let (mut l, mut r) = (x[..96000].to_vec(), x[..96000].to_vec());
+        run_with(&mut fx, &a.1, &Transport::default(), &mut l, &mut r);
+        let (mut l2, mut r2) = (x[96000..].to_vec(), x[96000..].to_vec());
+        run_with(&mut fx, &b.1, &Transport::default(), &mut l2, &mut r2);
+        let settled_a = click(&l[96000 - 24000..]).max(click(&r[96000 - 24000..]));
+        let settled_b = click(&l2[24000..]).max(click(&r2[24000..]));
+        let mut jl = l[96000 - 2..].to_vec();
+        jl.extend_from_slice(&l2[..2400]);
+        let mut jr = r[96000 - 2..].to_vec();
+        jr.extend_from_slice(&r2[..2400]);
+        let across = click(&jl).max(click(&jr));
+        let ratio = across / settled_a.max(settled_b).max(0.001 / 1.5);
+        worst = worst.max(ratio);
+        // Classic to through-zero flanging crossfades two dry paths 3 ms
+        // apart (and the new delay slews into place): up to about 4 times.
+        let limit = if a.1[MODE] as usize == FLANGER && a.1[ORDER] != b.1[ORDER] {
+            5.0
+        } else {
+            2.0
+        };
+        assert!(
+            ratio < limit,
+            "{} to {}: a click {ratio:.2} times",
+            a.0,
+            b.0
+        );
+    }
+    eprintln!("worst click across a preset change: {worst:.2}");
 }

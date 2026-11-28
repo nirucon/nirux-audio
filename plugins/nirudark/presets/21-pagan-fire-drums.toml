@@ -1,0 +1,26 @@
+# Frame drums and toms around a fire: a quarter-note throb locked to the song, a sub under each hit, a stone hollow and grit.
+name = "Pagan Fire Drums"
+category = "Drums"
+
+[params]
+output = 0.7
+darkness = 20
+sync = "On"
+s1_module = "Tremor"
+s1_a = 45.5
+s1_b = 45
+s1_c = 45
+s1_d = 20
+s1_mix = 100
+s2_module = "Catacomb"
+s2_a = 55
+s2_b = 40
+s2_c = 20
+s2_d = 10
+s2_mix = 35
+s3_module = "Rust"
+s3_a = 25
+s3_b = 10
+s3_c = 0
+s3_d = 0
+s3_mix = 60

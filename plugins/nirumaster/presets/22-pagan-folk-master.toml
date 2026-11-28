@@ -1,0 +1,20 @@
+# Pagan folk and ritual ambient on acoustic instruments: natural and open, a little air, barely limited so drums and voices breathe.
+name = "Pagan Folk Master"
+category = "Clean"
+
+[params]
+eq_lowcut = 22
+eq_lowcut_slope = "24"
+eq_high_freq = 14000
+eq_high_gain = 1.5
+glue_on = "On"
+glue_thresh = -22
+glue_ratio = "1.5"
+glue_attack = "30"
+glue_release = "0.6"
+st_width = 112
+st_mono_below = 70
+lim_gain = 5.2
+lim_ceiling = -1
+lim_release = 300
+target = "Stream"

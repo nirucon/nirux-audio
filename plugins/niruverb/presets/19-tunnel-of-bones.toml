@@ -1,0 +1,18 @@
+# A long narrow tunnel of bone and rock: hard close walls, a dark roar behind percussion and voice.
+name = "Tunnel of Bones"
+category = "Drums & Percussion"
+
+[params]
+space = "Cave"
+decay = "4.5 s"
+size = 90
+predelay = 60
+low_decay = 90
+high_decay = 25
+early = 100
+modulation = 15
+drive = 20
+width = 60
+mix = 35
+low_cut = 140
+high_cut = 4500

@@ -26,9 +26,18 @@ echo -> feedback, and -> ducking (input follower) -> mix -> output
 ```
 
 Mode, Stereo and Heads switch with an 8 ms fade of the echoes (and of the
-feedback), so switching never clicks. Feedback, drive, mix, output,
-ducking, diffusion, wow and freeze are ramped (20 to 30 ms); low and high
-cut glide per 32 sample slice.
+feedback), so switching never clicks; filters that sat idle in the old mode
+(the BBD chain, or the high cut and tape tone after BBD) start from rest.
+Feedback, drive, mix, output, ducking, diffusion, wow and freeze are
+ramped (20 to 30 ms); low and high cut glide per 32 sample slice.
+
+Since 0.6 the loop filters are direct form I sections (`src/filter.rs`,
+the kit's RBJ designs, so the same curves): a transposed biquad whose
+coefficients move every slice left a small step each time (a sweep of
+High cut from 18 kHz to 5.5 kHz measured 0.004 in the second difference of
+a 150 Hz tone, 0.0002 now; Age 0.0016 to 0.0001). The diffusion allpasses
+always run, so raising Diffusion never replays an old buffer (0.0013 to
+0.0001).
 
 ## Parameters (append only)
 
@@ -69,7 +78,12 @@ Space Echo Swirl, Haunted Heads, Runaway Oscillation (Multi-Head);
 BBD Murk, Rusty Chorus Echo (Bucket Brigade); Doom Riff Echo (Doom and
 Sludge); Funeral Bells, Ambient Wash, Frozen Loop, Reverse Ghosts (Dark
 Ambient); Ritual Drum Echo (Ritual Percussion); Industrial Feedback (Death
-Industrial); Clean Digital (Digital). Frozen Loop is not frozen on load (a
+Industrial); Clean Digital (Digital). Added in 0.6: Tape Echo Chants and
+Death Vocal Throw (Vocals), Dub of the Dead (Dub), Ping-Pong Catacomb,
+Reverse Prayer and Tape Loop Decay (Dark Ambient), Post-Punk Ghost (Goth
+and Post-Punk), Smoke Room Slap (Classic Tape), Machine Room Echo (Death
+Industrial). Industrial Feedback and Runaway Oscillation were trimmed
+louder to sit within 3 dB of the input like the rest. Frozen Loop is not frozen on load (a
 frozen empty loop would be silent): it is a 97 % feedback, 1.8 s loop and
 the comment says to press Freeze.
 
@@ -79,11 +93,22 @@ a pink burst, and a brightness figure; presets were tuned with it (for
 example Runaway Oscillation settles near -30 dBFS RMS, Ambient Wash is
 still at -40 dB after 5 s, Slapback is gone after 1 s).
 
+A test measures every preset (level on a steady phrase, which must stay
+within 4 dB of the input, measured -3.2 to +1.7 dB; echo level at 0.25 to
+1 s, 2 to 3 s and 5 to 6 s, brightness and stereo spread) and asserts no
+two measure within 1.5 dB of each other on all of them. Another switches
+from every preset to the next with a tone playing and checks that the
+switch adds no click (worst 1.3 times what the settings make alone; up to
+9 times before 0.6).
+
 ## Measurements
 
 - CPU (release, 48 kHz stereo, one core of the build host, from
   `cost_is_low`): Tape 0.46 %, Multi with diffusion 0.83 %, BBD 0.55 %,
-  Digital 0.38 %, Reverse 0.50 %.
+  Digital 0.38 %, Reverse 0.50 %. 0.6 against 0.5.1 in one binary (A/B,
+  same load): Tape 0.42 to 0.54 %, Multi diffused 0.71 to 0.73 %, BBD 0.33
+  to 0.42 %, Digital 0.30 to 0.43 % (the always running allpasses and the
+  direct form filters).
 - Editor: a moving frame takes about 0.15 to 0.2 ms.
 - Latency: 0.
 - Tail: the time until the repeats fall about 80 dB (from Feedback and
@@ -110,15 +135,9 @@ audible; the editor uses every parameter; the tail is honest; cost.
 
 ## Unfinished and kit wishes
 
-- The kit has no millisecond unit, so the Time knob reads "350.00" (plain
-  number; the parameter name is "Time (ms)" and the display shows
-  "350 MS"). A `Unit::Ms` in `niruaudio::param` (formatting "350 ms",
-  "1.25 s", parsing "ms" and "s") would fix it; Time could then switch to
-  it without changing the stored value.
 - Heads only matter in Multi mode; the knob stays visible in other modes.
 - Age does not add noise in Digital and Reverse (only bandwidth loss).
 - The display does not know the host tempo until audio has run (it then
   reads it from a scope slot); before that it assumes 120 BPM.
-- The plugin still has to be added to xtask (PLUGINS, ttl_for, name_for,
-  hosttest, snap) and to `uninstall.sh` by the lead, and run through
-  clap-validator and `xtask hosttest`.
+- The kit's `Biquad` is a transposed form; a direct form (or an SVF) in
+  the kit would let NIRUTAPE and NIRUDELAY drop their copies.

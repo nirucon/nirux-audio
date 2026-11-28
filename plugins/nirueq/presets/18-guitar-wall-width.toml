@@ -1,0 +1,17 @@
+name = "Guitar Wall Width"
+category = "Guitars"
+# Double-tracked rhythm guitars, Side only: the sides lose their mud and get air, so the wall widens around a solid centre.
+
+[params]
+lowcut_slope = "24 dB/oct"
+lowcut_freq = 160
+lm_freq = 300
+lm_gain = -3
+lm_q = 0.9
+hm_freq = 3500
+hm_gain = 2.5
+hm_q = 0.7
+high_freq = "8 kHz"
+high_shape = "Shelf"
+high_gain = 3
+stereo = "Side"

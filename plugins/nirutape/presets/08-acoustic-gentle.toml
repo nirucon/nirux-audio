@@ -10,3 +10,4 @@ tape = "Clean"
 speed = "15 ips"
 age = 10
 mix = 100
+output = 1

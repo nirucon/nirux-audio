@@ -1,0 +1,31 @@
+# Black metal: the cold, bright top kept but its fizz held by the high band, lows tight and mono, dense and loud (about -9 LUFS).
+name = "Black Metal Master"
+category = "Dark"
+
+[params]
+eq_lowcut = 35
+eq_lowcut_slope = "48"
+eq_high_freq = 9000
+eq_high_gain = 1
+mb_on = "On"
+mb_xover_low = 120
+mb_xover_high = 4500
+mb_attack = 5
+mb_release = 80
+mb_low_thresh = -20
+mb_low_ratio = 2
+mb_mid_thresh = -22
+mb_mid_ratio = 1.5
+mb_high_thresh = -30
+mb_high_ratio = 4
+glue_on = "On"
+glue_thresh = -18
+glue_ratio = "2"
+glue_attack = "3"
+glue_release = "0.1"
+st_width = 115
+st_mono_below = 160
+lim_gain = 11.5
+lim_ceiling = -1
+lim_release = 80
+target = "Loud"

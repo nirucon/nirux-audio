@@ -1,0 +1,17 @@
+# Three heads at full feedback on a short loop: a driven, metallic machine rhythm for death industrial.
+name = "Machine Room Echo"
+category = "Death Industrial"
+
+[params]
+mode = "Multi"
+time = 160
+heads = "1+2+3"
+feedback = 110
+stereo = "Stereo"
+wow = 15
+age = 50
+drive = 85
+low_cut = 250
+high_cut = 3000
+mix = 35
+output = -1.5

@@ -9,3 +9,4 @@ compression = 88
 tape = "Hot"
 speed = "15 ips"
 mix = 80
+output = 7.5

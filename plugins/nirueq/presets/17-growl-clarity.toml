@@ -1,0 +1,19 @@
+name = "Growl Clarity"
+category = "Vocals"
+# Death growls that get lost in the guitars: rumble and boxiness out, a firm bite at 2.2 kHz, fizz kept down.
+
+[params]
+lowcut_slope = "24 dB/oct"
+lowcut_freq = 110
+lm_freq = 380
+lm_gain = -4.5
+lm_q = 1.3
+hm_freq = 2200
+hm_gain = 5
+hm_q = 0.9
+high_freq = "12 kHz"
+high_shape = "Shelf"
+high_gain = -3
+character = "Console"
+drive = 20
+output = 1.5

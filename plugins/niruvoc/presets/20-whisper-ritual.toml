@@ -1,0 +1,31 @@
+# Incantations whispered right into the microphone: every breath lifted and even, S, T and P held down hard.
+name = "Whisper Ritual"
+category = "Dark and Ritual"
+
+[params]
+gate_threshold = -58
+gate_range = 14
+gate_hold = 200
+res_depth = 55
+res_sharpness = 60
+res_selectivity = 35
+res_speed = 60
+res_low = 300
+res_high = 16000
+deess_freq = 5000
+deess_threshold = -42
+deess_range = 12
+consonant = 85
+level_target = -18
+level_range = 12
+level_speed = 70
+comp_threshold = -30
+comp_ratio = 6
+comp_attack = 3
+comp_release = 120
+low_cut = 150
+body = -2
+presence = 2
+air = 4
+warmth = 25
+output = 4.5
