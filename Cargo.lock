@@ -215,6 +215,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nirumix"
+version = "0.3.0"
+dependencies = [
+ "niruaudio",
+]
+
+[[package]]
 name = "nirunam"
 version = "0.3.0"
 dependencies = [
@@ -230,6 +237,13 @@ dependencies = [
 
 [[package]]
 name = "nirutape"
+version = "0.3.0"
+dependencies = [
+ "niruaudio",
+]
+
+[[package]]
+name = "nirutune"
 version = "0.3.0"
 dependencies = [
  "niruaudio",
