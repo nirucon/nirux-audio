@@ -113,3 +113,7 @@ no NaN or runaway level, each mode doing what it claims (measure it), every
 factory preset loading with known keys, every parameter used by the editor,
 and the cost. `cargo clippy -p NAME --release --all-targets -- -D warnings`
 and `cargo fmt` must be clean.
+
+Controls a plugin draws itself inside a display get hover help too: implement
+`Plugin::display_help(id, x, y, rect, shared)` and return one short line for
+the spot under the mouse (under 40 characters, plain English).

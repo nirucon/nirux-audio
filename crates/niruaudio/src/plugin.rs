@@ -201,6 +201,17 @@ pub trait Plugin: Send + 'static {
     ) -> bool {
         false
     }
+    /// Hover help for the spot `x`, `y` in display `id` (a control the
+    /// plugin draws itself): one short line, or None.
+    fn display_help(
+        _id: u32,
+        _x: f32,
+        _y: f32,
+        _rect: crate::gui::canvas::R,
+        _shared: &Shared,
+    ) -> Option<String> {
+        None
+    }
     /// Text slots saved with the project besides the parameters (a model
     /// file, an impulse response). Their keys, in order.
     fn strings() -> &'static [&'static str] {
@@ -274,6 +285,7 @@ pub fn editor_spec<P: Plugin>() -> crate::gui::EditorSpec {
     spec.look = Some(P::display_look);
     spec.draw_background = Some(P::draw_display_background);
     spec.mouse = Some(P::display_mouse);
+    spec.help = Some(P::display_help);
     spec
 }
 

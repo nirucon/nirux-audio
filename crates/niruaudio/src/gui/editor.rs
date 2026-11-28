@@ -82,6 +82,8 @@ pub type DrawFn = fn(u32, &mut Canvas, R, &Shared, &Palette);
 pub type LookFn = fn(u32, &Shared) -> u64;
 pub type BackgroundFn = fn(u32, &mut Canvas, R, &Palette);
 pub type MouseFn = fn(u32, MouseEvent, f32, f32, R, &Shared) -> bool;
+/// Help for the spot under the mouse in a display: (id, x, y, rect, shared).
+pub type HelpFn = fn(u32, f32, f32, R, &Shared) -> Option<String>;
 
 /// The mouse in a plugin display (`Plugin::display_mouse`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -118,6 +120,8 @@ pub struct EditorSpec {
     pub draw_background: Option<BackgroundFn>,
     /// Mouse handling for `Widget::Display`.
     pub mouse: Option<MouseFn>,
+    /// Hover help for a spot in `Widget::Display`.
+    pub help: Option<HelpFn>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -501,6 +505,12 @@ impl Editor {
         }
         if let Some(Hit::Display(i)) = self.hit(x, y) {
             self.display_event(i, MouseEvent::Move, x, y);
+            // Moving inside a display restarts the help timer (each spot in
+            // it can have its own help).
+            if self.hover == Some(Hit::Display(i)) {
+                self.hover_since = Instant::now();
+                self.help_shown = false;
+            }
         }
         if let Some(d) = &self.drag {
             let p = &self.params[d.param];
@@ -1347,6 +1357,14 @@ impl Editor {
                 self.help_shown = true;
                 if !p.help.is_empty() {
                     self.message = Some((p.help.to_uppercase(), now + Duration::from_millis(2600)));
+                }
+            } else if let (Some(Hit::Display(i)), Some(f)) = (self.hover, self.spec.help) {
+                self.help_shown = true;
+                if let Some(Widget::Display { rect, id }) = self.spec.widgets.get(i) {
+                    let (x, y) = self.mouse;
+                    if let Some(t) = f(*id, x - rect.x, y - rect.y, *rect, &self.shared) {
+                        self.message = Some((t.to_uppercase(), now + Duration::from_millis(2600)));
+                    }
                 }
             }
         }
