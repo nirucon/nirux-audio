@@ -241,6 +241,15 @@ fn silence_without_notes_and_when_stopped() {
 /// The pitch each type should show (Hz), or None for noise and metal.
 fn expected_pitch(v: usize, k: usize) -> Option<f32> {
     match (v, k) {
+        (KICK, 3) => Some(52.0),
+        (WAR, 3) => Some(52.0),
+        (TOM_LO, 4) => Some(92.0 * 1.6),
+        (TOM_HI, 4) => Some(150.0 * 1.6),
+        (METAL, 3) => Some(620.0),
+        (GONG, 4) => Some(147.0),
+        // Add-on types that glide (Synth, Bodhran, Scrape) or have no
+        // one pitch are measured in `addon`.
+        (_, 3..) => None,
         (KICK, 0) => Some(47.0),
         (KICK, 1) => Some(55.0),
         (KICK, 2) => Some(42.0),
@@ -263,6 +272,11 @@ fn expected_pitch(v: usize, k: usize) -> Option<f32> {
 /// The decay (to -40 dB) each type should roughly have, in seconds.
 fn expected_decay(v: usize, k: usize) -> (f32, f32) {
     match (v, k) {
+        (CLAP, 3) => (0.25, 0.8),
+        (CHAIN, 4) => (0.5, 2.5),
+        (METAL, 3) => (0.04, 0.25),
+        (WAR, 4) => (1.2, 4.0),
+        (GONG, 3) => (2.0, 12.0),
         (KICK, 0) => (0.4, 1.5),
         (KICK, _) => (0.15, 0.9),
         (WAR, _) => (0.6, 4.0),
@@ -773,7 +787,7 @@ fn extremes_stay_finite_at_every_rate() {
 #[test]
 fn factory_presets_parse_and_their_patterns_apply() {
     let mut names = std::collections::HashSet::new();
-    assert!((10..=12).contains(&FACTORY.len()));
+    assert!((22..=24).contains(&FACTORY.len()));
     for text in FACTORY.iter() {
         assert!(text.starts_with("# "), "a preset starts with a comment");
         let p = parse_preset(&PARAMS, text, true);
@@ -954,7 +968,15 @@ fn cost() {
         assert!(share < 6.0, "{share}");
     }
     // A kit as shipped, and an idle instance with the host stopped.
-    for name in ["Ritual", "Gothic 1983", "Blood Rite", "Catacomb"] {
+    for name in [
+        "Ritual",
+        "Gothic 1983",
+        "Blood Rite",
+        "Catacomb",
+        "Monolith",
+        "Bone Orchard",
+        "Smoke Room Noir",
+    ] {
         let mut rig = Rig::new(sr);
         rig.preset(name);
         rig.play_host(120.0, 0.0, 1.0, 512);
@@ -1028,3 +1050,6 @@ fn a_playing_frame_is_cheap() {
         assert!(edit_ms < 1.5, "{edit_ms}");
     }
 }
+
+#[path = "tests_addon.rs"]
+mod addon;

@@ -39,6 +39,16 @@ pub static FACTORY: &[&str] = &[
     include_str!("../presets/10-noir.toml"),
     include_str!("../presets/11-ashes.toml"),
     include_str!("../presets/12-funeral-doom.toml"),
+    include_str!("../presets/13-bone-orchard.toml"),
+    include_str!("../presets/14-monolith.toml"),
+    include_str!("../presets/15-northern-fires.toml"),
+    include_str!("../presets/16-stone-circle.toml"),
+    include_str!("../presets/17-iron-forge-rite.toml"),
+    include_str!("../presets/18-cold-cathedral-1984.toml"),
+    include_str!("../presets/19-neon-funeral.toml"),
+    include_str!("../presets/20-ambient-temple-1993.toml"),
+    include_str!("../presets/21-smoke-room-noir.toml"),
+    include_str!("../presets/22-tape-ghosts.toml"),
 ];
 
 pub const INFO: PluginInfo = PluginInfo {
@@ -135,8 +145,9 @@ fn strip_targets(values: &[f32], v: usize) -> (f32, f32, f32) {
     (level, th.cos() * k, th.sin() * k)
 }
 
-/// The natural decay (s) of each voice at noon, for the reported tail.
-const NATURAL: [f32; VOICES] = [1.1, 3.0, 1.2, 0.4, 0.7, 0.7, 0.9, 0.12, 1.2, 2.4, 0.5, 10.0];
+/// The natural decay (s) of each voice at noon (its longest type), for
+/// the reported tail.
+const NATURAL: [f32; VOICES] = [1.1, 3.5, 1.2, 0.6, 0.7, 0.7, 0.9, 0.12, 1.2, 2.4, 1.8, 12.0];
 
 pub struct NiruBeat {
     sr: f32,

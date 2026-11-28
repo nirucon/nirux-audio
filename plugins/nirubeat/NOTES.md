@@ -17,7 +17,7 @@ death industrial and early gothic rock.
 | --- | --- |
 | `src/lib.rs` | The plugin: notes and sequencer events, voices, routing, master, MIDI map |
 | `src/params.rs` | The parameter table (13 global rows, then 11 per voice) |
-| `src/voices.rs` | The synthesis engine and all 36 voice types |
+| `src/voices.rs` | The synthesis engine and all 55 voice types (36 from 0.3.0, 19 add-on types) |
 | `src/seq.rs` | Pattern storage in `Shared::data`, the step text format, the clock |
 | `src/master.rs` | Drive, glue compressor, tape, the room (adapted from NIRUVERB) |
 | `src/samples.rs` | Sample slots, the loader thread and the mailbox (from NIRUNAM) |
@@ -25,6 +25,8 @@ death industrial and early gothic rock.
 | `src/wav.rs`, `src/resample.rs` | Copied unchanged from NIRUNAM |
 | `src/kits.rs` | The factory kits as source (test only); the preset files are generated from it |
 | `src/tests.rs` | The tests |
+| `src/tests_addon.rs` | Tests of the add-on types and kits, and that 0.3.0 sounds as before |
+| `src/legacy_fingerprints.txt` | Every 0.3.0 voice type and kit pattern as 50 ms level windows, written before the add-ons |
 
 ## The voices
 
@@ -37,7 +39,8 @@ rotation form, struck at the start and driven by a noise exciter that can
 swell, with pitch glide and wobble), six band-limited square oscillators
 at inharmonic ratios (plain or ring modulated), a clap burst train, and
 random events that re-tune and strike the modal bank (chain links, bones,
-shaker grains). Each voice has three instances; drums with one skin cut
+shaker grains). The add-on types (see below) add a few more blocks. Each
+voice has three instances; drums with one skin cut
 their previous hit with a short fade, while War Drum, Metal, Chain and
 Gong let it ring.
 
@@ -53,6 +56,33 @@ Gong let it ring.
 | Metal | Anvil, Pipe, Sheet | Modal anvil at 780 Hz with beating pairs; a hollow pipe at 360 Hz; a thunder sheet with twelve dense modes, shaken and wobbling | Strike |
 | Chain | Chain, Bones, Shaker | Random clinks that strike three re-tuned metal modes; dry wooden clacks; noise grains with a shake envelope | Density |
 | Gong | Gong, Bell, Bowl | Tam-tam with twelve modes: the mallet sounds the low ones, a swelling exciter brings the rest, the pitch sinks slightly; a church bell (hum, prime, minor tierce, quint, nominal); a singing bowl with beating pairs and a rubbed swell | Swell |
+
+### Add-on types
+
+Appended after the 0.3.0 types of each voice (index 3 and 4 of its Type
+list), so projects and kits made with 0.3.0 keep their types and sound
+exactly as before (`existing_kits_and_types_are_unchanged`). They are
+built in `Inst::trigger_addon` and bring a few blocks of their own, all
+off for the 0.3.0 types: a post filter on the whole hit, a vinyl crackle
+layer (sparse random pops, mostly small, a few loud, with a little hiss),
+an amplitude motion on the noise layer or the exciter (a sine swirl, a
+smoothed random rumble or a fast flutter), a sample-and-hold crush, a
+shaken rattle for the events (clacks come in bursts at 6.5 Hz) and a roll
+of soft mallet strokes on the modal bank (no re-tuning, the rate swells
+and then fades).
+
+| Voice | Add-on types | How it is made | Snap knob |
+| --- | --- | --- | --- |
+| Kick | Tape | Saturated 52 Hz body with a short knock partial, a felt click, a 1.8 kHz low pass (worn tape top) | Click |
+| War Drum | Odaiko, Thunder | A 52 Hz great drum whose skin modes bloom from a low noise exciter (70 ms swell) with a low rumble; far thunder: low noise swelling in over 220 ms, its filter falling from 700 to 110 Hz, a random rumble on it | Mallet (Thunder: the first crack) |
+| Snare | Plate, Dusty | The eighties snare into twelve bright plate modes (1.1 to 9 kHz) driven by its noise, gated at 0.26 s; a worn 172 Hz snare, saturated, low passed at 4.2 kHz, with crackle in its tail | Snares |
+| Clap | Steam | A hiss that opens in 10 ms and rises from 1.6 to 6.5 kHz with a fast flutter, a valve pop | Spread (how slowly it rises) |
+| Tom Low, Tom High | Synth, Slit | A cold synth tom falling from 2.25 times its note with a 120 ms glide; a hollow slit drum: four wooden modes at 1.6 times the tom and the hollow below | Sweep |
+| Frame Drum | Bodhran | A 92 Hz goatskin and a tipper; the body and modes bend up after the stroke (1.21 times at noon, up to 1.36) | Slap (the bend) |
+| Hat Closed, Hat Open | Dust | The six squares a little lower, crushed to 16 kHz, low passed at 11 kHz, crackle in the tail | Ring |
+| Metal | Stone, Scrape | Slate struck with stone: eight dense modes at 620 Hz, dead in 0.1 s, a 170 Hz thock and grit; metal dragged on metal: ten modes at 310 Hz driven by a friction exciter with a random stick and slip, sinking 5 % | Strike (Scrape: the drag) |
+| Chain | Antler, Brush | Hollow bone and antler clacks (480 to 1900 Hz) shaken in bursts; wire brushes swirled on a skin: band-passed noise with a swirl of 2.75 Hz at noon | Density (Brush: swirl speed) |
+| Gong | Roll, Temple | Soft mallets rolled on a 72 Hz tam-tam, swelling for 1.6 s and fading; a 147 Hz bronze temple bowl struck with a padded mallet, beating pairs, a hum that rises under it with Swell | Swell |
 
 Measured at velocity 1, every knob at noon, room off (48 kHz; from
 `every_voice_type_sounds_at_its_pitch_and_decay`):
@@ -71,6 +101,17 @@ Measured at velocity 1, every knob at noon, room off (48 kHz; from
 | Metal Anvil / Pipe / Sheet | -7.5 dBFS | 1.32 / 0.87 / 1.42 s | 782 / 359 Hz |
 | Chain Chain / Bones / Shaker | -6 to -7.5 dBFS | 0.31 / 0.12 / 0.11 s | |
 | Gong Gong / Bell / Bowl | -7.5 dBFS | 3.2 / 3.7 / 5.9 s | 98 / 286 Hz (Gong, Bowl) |
+| Kick Tape | -6 dBFS | 0.40 s | 52 Hz |
+| War Drum Odaiko / Thunder | -6 / -7.5 dBFS | 1.15 / 1.87 s (thunder peaks after 0.2 s) | 54 Hz (Odaiko) |
+| Snare Plate / Dusty | -7.5 dBFS | 0.26 / 0.44 s | |
+| Clap Steam | -7.5 dBFS | 0.41 s | |
+| Tom Low Synth / Slit | -7.5 dBFS | 0.45 / 0.37 s | falls 186 to 94 Hz / 148 Hz |
+| Tom High Synth / Slit | -7.5 dBFS | 0.44 / 0.35 s | falls 303 to 153 Hz / 241 Hz |
+| Frame Drum Bodhran | -7.5 dBFS | 0.32 s | bends 95 to 110 Hz |
+| Hat Closed / Open Dust | -7.5 dBFS | 0.05 / 0.49 s | centroid about 6 kHz |
+| Metal Stone / Scrape | -7.5 dBFS | 0.08 / 0.68 s | 619 Hz / sinks from 304 Hz |
+| Chain Antler / Brush | -7 / -7.5 dBFS | 0.39 / 1.11 s | |
+| Gong Roll / Temple | -7.5 dBFS | 4.0 / 7.0 s | 72 / 147 Hz |
 
 The knobs of each voice: Type, Tune (+-24 semitones), Decay (a factor of
 1/4 to 4 on the natural decay, noon = 1), Tone (below noon a low pass from
@@ -154,8 +195,8 @@ and the main hit 18 ms later), 2 = two hits, 3 = three hits.
   it (the Mute parameter); the wheel moves the selection. The lamps flash on
   every hit; "S" marks a voice with a sample ("!" a failed one), a digit
   its extra output.
-- The voice panel shows the selected voice: type buttons (click to hear
-  it), eight knobs (drag, Shift for fine, double or right click for the
+- The voice panel shows the selected voice: type buttons (up to five;
+  click to hear it), eight knobs (drag, Shift for fine, double or right click for the
   default, wheel), and the output buttons.
 - The step strip above the grid shows the play position.
 
@@ -211,7 +252,8 @@ all. The voice panel and the voice column edit the voice rows through
 Grouped by category in the menu; each carries its patterns in `data`.
 Patterns A to D (some up to F) are filled; the rest are free for the user.
 Levels are matched to about -17 to -22 dB RMS with peaks below -1.5 dBFS
-on pattern A at 100 BPM.
+on pattern A at 100 BPM; the add-on kits keep every filled pattern at or
+below -1.5 dBFS.
 
 | Kit | Category | Character |
 | --- | --- | --- |
@@ -228,9 +270,36 @@ on pattern A at 100 BPM.
 | Ashes | Doom | Half-time doom with a long boom, snare on three, swelling gong |
 | Funeral Doom | Doom | A crawl in eighths: timpani, boom kick, distant snare, a tolling bell |
 
+The add-on kits (categories after the 0.3.0 ones, so the menu groups
+them; each uses at least two add-on types and plays four or five
+patterns):
+
+| Kit | Category | Character |
+| --- | --- | --- |
+| Bone Orchard | Abyss | Dark ambient: antler rattles, slit drums, struck stone, far thunder, a rolled tam-tam, long dark room (60 to 75 BPM) |
+| Monolith | Abyss | Death industrial: driven odaiko and punch kick, scraped metal, steam bursts, a 1/32 machine pattern, a tam-tam roll (70 to 90 BPM) |
+| Northern Fires | Pagan | Pagan ambient: a bending bodhran in 12/8 triplets (1/16T), odaiko, antler rattles, a slow roll (90 to 110 BPM) |
+| Stone Circle | Pagan | Pagan ambient: struck slate leads in 3-3-4 figures, slit drums answer, odaiko and bodhran under them (85 to 100 BPM) |
+| Iron Forge Rite | Pagan | Pagan industrial: anvil hammering, steam from the quench, odaiko, bodhran rolls, chains, driven (95 to 110 BPM) |
+| Cold Cathedral 1984 | Old School | Old school goth: punch kick, gated plate snare, falling synth toms, machine hats, a far bell (125 to 140 BPM) |
+| Neon Funeral | Old School | Retro dark: four on the floor, offbeat hats, bright gated plate, synth tom calls, steam risers, a roll (105 to 120 BPM) |
+| Ambient Temple 1993 | Old School | Old school ambient: temple bowl, slit drum melodies, brush swirls, a soft lazy break, thunder far off (80 to 95 BPM) |
+| Smoke Room Noir | Lofi Noir | Lofi noir: brush swirls, dusty snare with crackle, tape kick, a worn ride, shuffled in eighths (70 to 90 BPM) |
+| Tape Ghosts | Lofi Noir | Dark lofi: lazy tape kick and dusty snare, crushed hats, a ghost temple bell, bone rattles, thunder (75 to 88 BPM) |
+
 To change a kit, edit `src/kits.rs` and run
 `cargo test -p nirubeat --release write_kit_presets -- --ignored`; the test
 `presets_are_the_kits` keeps the files and the source equal.
+
+The promise of 0.3.0: `src/legacy_fingerprints.txt` holds every 0.3.0
+voice type (velocity 1 and 0.5) and every filled pattern of every 0.3.0
+kit as the level and top-end level of each 50 ms window, written by
+`write_legacy_fingerprints` (ignored) before the add-ons existed.
+`existing_kits_and_types_are_unchanged` renders them again and allows
+0.02 dB. Never regenerate that file to make the test pass: a difference
+means an old sound changed. New sounds go in new types at the end of a
+Type list, new kits at the end of `KITS` with new categories after the
+old ones.
 
 ## Measured cost (release, 48 kHz, this machine)
 
@@ -239,6 +308,7 @@ To change a kit, edit `src/kits.rs` and run
 | All twelve voices on every other sixteenth at 140 BPM, drive, glue and tape on | 2.3 to 3.6 % |
 | Ritual pattern A at 120 BPM | 1.5 % |
 | Gothic 1983 / Blood Rite / Catacomb pattern A | 1.0 / 1.3 / 1.3 % |
+| Monolith / Bone Orchard / Smoke Room Noir pattern A | 2.0 / 1.5 / 1.5 % |
 | Idle (host stopped) | 0.03 % |
 | Editor: a frame while playing (step strip and lamps) | 0.1 ms |
 | Editor: a frame after a step edit (one row) | 0.4 to 0.6 ms |
@@ -256,13 +326,25 @@ each extra output and back; a sample through the loader (resampled,
 pitch, length, voice selection, removal, a broken file); NaN and level at
 44.1 to 192 kHz at the corners of every knob; presets, their keys and
 data; kit levels; the editor's bounds and that it reaches every parameter;
+the add-on types' pitch, decay and character (Odaiko's bloom, Thunder's
+late peak and low end, the Plate's ringing modes and gate, Dusty's
+crackle, Steam rising, the Synth tom's fall, the Bodhran's bend, Stone's
+dead decay, Scrape sinking, Antler's bursts, Brush's swirls, the Roll's
+crescendo, Temple's pitch); the add-on kits' levels on every pattern, that
+each uses add-on types and differs from every other kit, that categories
+are grouped; that every 0.3.0 type and kit renders as before;
 grid, panel, column and tool mouse handling; editor frame cost; CPU cost.
 
 ## Unfinished and limits
 
 - Sounds were tuned by measurement and design, not by ear on this
   machine: a listening pass in REAPER is the most useful next step
-  (especially Clap, Chain, Sheet and the Gong swell).
+  (especially Clap, Chain, Sheet and the Gong swell, and of the add-ons
+  Thunder, Scrape, Steam, the Roll and the crackle amount).
+- Adding types changed the number of entries of each Type choice. CLAP
+  hosts and presets are unaffected (plain index, and presets store the
+  name), but a VST3 host's normalised automation of a Type parameter
+  recorded with 0.3.0 now maps to different types.
 - Patterns E to H of most kits are empty.
 - The File widget follows the selected voice through the loader thread,
   so it only updates while the plugin is active in the host.

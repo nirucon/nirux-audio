@@ -16,6 +16,13 @@
 //! - a burst train (hand claps) and random events (chain links, bones,
 //!   shaker grains) that re-tune and strike the modal bank;
 //! - sample playback when the voice has a user sample.
+//!
+//! The add-on types (index 3 and up, `Inst::trigger_addon`) bring a few
+//! more blocks, all off for the 0.3.0 types so those sound exactly as
+//! before: a post filter on the whole hit, a vinyl crackle layer, an
+//! amplitude motion (a slow swirl, a random rumble or a fast flutter) on
+//! the noise layer and the exciter, a sample-and-hold crush, a shaken
+//! rattle for the events and a roll of soft mallet strokes on the modes.
 use crate::params::*;
 use niruaudio::dsp::Noise;
 use std::f32::consts::{PI, TAU};
@@ -176,6 +183,10 @@ enum Events {
     Bones,
     /// Shaker grains (noise only).
     Grains,
+    /// Antler and bone rattles: clacks in shaken bursts.
+    Rattle,
+    /// A roll of soft mallet strokes on the modal bank (no re-tuning).
+    Roll,
 }
 
 /// One hit of a voice.
@@ -282,6 +293,35 @@ pub struct Inst {
     smp_k: f32,
     /// Output trim of the voice type.
     trim: f32,
+    // Add-on blocks (all off for the 0.3.0 types).
+    /// A filter on the whole hit (lofi types).
+    post_f: Filt,
+    /// Vinyl crackle: level, its decay, the chance of a pop per sample,
+    /// the current pop and its decay, and a colour filter.
+    crk: f32,
+    crk_k: f32,
+    crk_rate: f32,
+    crk_x: f32,
+    crk_xk: f32,
+    crk_f: Filt,
+    /// Amplitude motion: bit 0 on the noise layer, bit 1 on the exciter.
+    am_on: u8,
+    am_depth: f32,
+    am_inc: f32,
+    am_ph: f32,
+    am_rand: f32,
+    am_tgt: f32,
+    am_v: f32,
+    am_rk: f32,
+    am_p: f32,
+    am: f32,
+    /// Rattle bursts: phase increment of the shake (cycles per sample).
+    shake_inc: f32,
+    shake_ph: f32,
+    /// Sample-and-hold crush: hold length (samples), counter, value.
+    crush_n: u32,
+    crush_c: u32,
+    crush_y: f32,
 }
 
 /// What a trigger needs to know.
@@ -307,22 +347,43 @@ pub fn decay_scale(d: f32) -> f32 {
     2f32.powf((d - 50.0) / 25.0)
 }
 
-/// Output trims by voice and type, measured so each type peaks near
-/// -6 dBFS at full velocity and the knobs at noon.
-const TRIM: [[f32; 3]; VOICES] = [
-    [0.483, 0.472, 0.479],
-    [0.247, 0.262, 0.365],
-    [0.339, 0.354, 0.302],
-    [0.819, 0.417, 0.231],
-    [0.426, 0.262, 0.374],
-    [0.421, 0.256, 0.379],
-    [0.346, 0.285, 0.265],
-    [0.566, 0.385, 0.229],
-    [0.493, 0.372, 0.279],
-    [0.21, 0.277, 0.728],
-    [0.403, 0.468, 0.804],
-    [0.09, 0.239, 0.281],
+/// Output trims by voice and type (one per entry of `TYPES`), measured so
+/// each type peaks near -6 dBFS at full velocity and the knobs at noon.
+const TRIM: [&[f32]; VOICES] = [
+    &[0.483, 0.472, 0.479, TR_KICK_TAPE],
+    &[0.247, 0.262, 0.365, TR_WAR_ODAIKO, TR_WAR_THUNDER],
+    &[0.339, 0.354, 0.302, TR_SNARE_PLATE, TR_SNARE_DUSTY],
+    &[0.819, 0.417, 0.231, TR_CLAP_STEAM],
+    &[0.426, 0.262, 0.374, TR_TOM_LO_SYNTH, TR_TOM_LO_SLIT],
+    &[0.421, 0.256, 0.379, TR_TOM_HI_SYNTH, TR_TOM_HI_SLIT],
+    &[0.346, 0.285, 0.265, TR_FRAME_BODHRAN],
+    &[0.566, 0.385, 0.229, TR_HAT_C_DUST],
+    &[0.493, 0.372, 0.279, TR_HAT_O_DUST],
+    &[0.21, 0.277, 0.728, TR_METAL_STONE, TR_METAL_SCRAPE],
+    &[0.403, 0.468, 0.804, TR_CHAIN_ANTLER, TR_CHAIN_BRUSH],
+    &[0.09, 0.239, 0.281, TR_GONG_ROLL, TR_GONG_TEMPLE],
 ];
+
+// Trims of the add-on types.
+const TR_KICK_TAPE: f32 = 0.461;
+const TR_WAR_ODAIKO: f32 = 0.248;
+const TR_WAR_THUNDER: f32 = 2.13;
+const TR_SNARE_PLATE: f32 = 0.323;
+const TR_SNARE_DUSTY: f32 = 0.375;
+const TR_CLAP_STEAM: f32 = 1.07;
+const TR_TOM_LO_SYNTH: f32 = 0.354;
+const TR_TOM_LO_SLIT: f32 = 0.346;
+const TR_TOM_HI_SYNTH: f32 = 0.334;
+const TR_TOM_HI_SLIT: f32 = 0.327;
+const TR_FRAME_BODHRAN: f32 = 0.358;
+const TR_HAT_C_DUST: f32 = 0.555;
+const TR_HAT_O_DUST: f32 = 0.371;
+const TR_METAL_STONE: f32 = 0.204;
+const TR_METAL_SCRAPE: f32 = 0.998;
+const TR_CHAIN_ANTLER: f32 = 0.518;
+const TR_CHAIN_BRUSH: f32 = 1.21;
+const TR_GONG_ROLL: f32 = 0.421;
+const TR_GONG_TEMPLE: f32 = 0.269;
 
 /// Hat oscillator frequencies (Hz): inharmonic, after the classic
 /// six-oscillator metal circuit.
@@ -442,6 +503,28 @@ impl Inst {
             smp_env: 1.0,
             smp_k: 1.0,
             trim: 0.5,
+            post_f: Filt::default(),
+            crk: 0.0,
+            crk_k: 0.0,
+            crk_rate: 0.0,
+            crk_x: 0.0,
+            crk_xk: 0.0,
+            crk_f: Filt::default(),
+            am_on: 0,
+            am_depth: 0.0,
+            am_inc: 0.0,
+            am_ph: 0.0,
+            am_rand: 0.0,
+            am_tgt: 0.0,
+            am_v: 0.0,
+            am_rk: 0.0,
+            am_p: 0.0,
+            am: 1.0,
+            shake_inc: 0.0,
+            shake_ph: 0.0,
+            crush_n: 0,
+            crush_c: 0,
+            crush_y: 0.0,
         }
     }
 
@@ -523,8 +606,9 @@ impl Inst {
         let dk = decay_scale(h.decay);
         let s = h.snap.clamp(0.0, 1.0);
         let hard = h.hard.clamp(0.0, 1.0);
-        let kind = h.kind.min(2);
-        self.trim = TRIM[h.voice % VOICES][kind];
+        let trims = TRIM[h.voice % VOICES];
+        let kind = h.kind.min(trims.len() - 1);
+        self.trim = trims[kind];
         self.life_min = (0.03 * sr) as u32;
         if h.sample {
             self.smp = true;
@@ -536,6 +620,11 @@ impl Inst {
                 k60(0.02 * 2f32.powf(h.decay / 8.0), sr)
             };
             self.trim = 1.0;
+            return;
+        }
+        if kind >= 3 {
+            self.trigger_addon(h.voice, kind, tr, dk, s, hard);
+            self.sat_norm = 1.0 / soft(1.0 + 2.5 * self.sat);
             return;
         }
         let ms = |x: f32| x * 0.001;
@@ -968,6 +1057,317 @@ impl Inst {
         self.sat_norm = 1.0 / soft(1.0 + 2.5 * self.sat);
     }
 
+    /// Amplitude motion on the noise layer (`on` bit 0) and the exciter
+    /// (bit 1): a swirl of `depth` at `hz`, and a random motion of `rand`
+    /// that picks a new target about `rand_hz` times a second, smoothed
+    /// over `tau` seconds.
+    fn set_am(&mut self, on: u8, depth: f32, hz: f32, rand: f32, rand_hz: f32, tau: f32) {
+        let cr = self.sr / TICK as f32;
+        self.am_on = on;
+        self.am_depth = depth;
+        self.am_inc = hz / cr;
+        self.am_rand = rand;
+        self.am_p = rand_hz / cr;
+        self.am_rk = 1.0 - kglide(tau, cr);
+        self.am = 1.0;
+    }
+
+    /// Vinyl crackle: `rate` pops a second, fading over `t60` s, through
+    /// a high pass at `hz`.
+    fn set_crackle(&mut self, level: f32, rate: f32, t60: f32, hz: f32) {
+        self.crk = level;
+        self.crk_rate = rate / self.sr;
+        self.crk_k = k60(t60, self.sr);
+        self.crk_xk = k60(0.0015, self.sr);
+        self.crk_f.set(self.sr, FMode::High, hz, 0.7);
+    }
+
+    /// The add-on voice types: index 3 and up of each voice's type list.
+    fn trigger_addon(&mut self, voice: usize, kind: usize, tr: f32, dk: f32, s: f32, hard: f32) {
+        let sr = self.sr;
+        let ms = |x: f32| x * 0.001;
+        let tick = TICK as f32;
+        match (voice, kind) {
+            (KICK, _) => {
+                // Tape: a round kick printed hot to tape, its top worn off.
+                self.set_body(52.0 * tr, 3.2, ms(20.0), 0.6 * dk, 1.0);
+                self.sat = 0.9;
+                self.b2 = 0.12;
+                self.b2_ratio = 2.0;
+                self.b2_k = k60(0.08 * dk, sr);
+                self.set_click(
+                    0.5 * s * (0.6 + 0.4 * hard),
+                    ms(9.0),
+                    FMode::Low,
+                    1400.0,
+                    0.7,
+                );
+                self.post_f.set(sr, FMode::Low, 1800.0, 0.6);
+            }
+            (WAR, 3) => {
+                // Odaiko: the great drum, and the hall blooming after it.
+                let f0 = 52.0 * tr;
+                self.set_body(f0, 1.25, ms(90.0), 2.2 * dk, 1.0);
+                self.sat = 0.35;
+                let ratios = [1.59, 2.14, 2.30, 2.65, 2.92, 3.50];
+                let gains = [0.3, 0.22, 0.16, 0.12, 0.08, 0.06];
+                let t = [1.4, 1.1, 0.9, 0.8, 0.6, 0.5];
+                for k in 0..6 {
+                    let drive = 0.9 - 0.1 * k as f32;
+                    self.add_mode(f0 * ratios[k], gains[k], t[k] * dk, drive);
+                }
+                // The bloom: low noise swelling into the skin's modes.
+                self.set_ex(ms(70.0), 0.5 * dk, FMode::Low, 260.0, 0.7);
+                self.set_noise(0.3, 60.0, 1.4 * dk, FMode::Low, 240.0, 0.7);
+                self.set_click(
+                    0.7 * (0.3 + 0.7 * s),
+                    ms(30.0),
+                    FMode::Low,
+                    350.0 + 2200.0 * s * (0.5 + 0.5 * hard),
+                    0.7,
+                );
+                self.life_min = (0.3 * sr) as u32;
+            }
+            (WAR, _) => {
+                // Thunder: a far roll of thunder, rumbling as it passes.
+                self.set_noise(1.0, 220.0, 3.2 * dk, FMode::Low, 700.0 * tr, 0.8);
+                self.noise_f2.set(sr, FMode::Low, 900.0 * tr, 0.6);
+                self.noise_sweep = 700.0 * tr;
+                self.noise_sweep_end = 110.0 * tr;
+                self.noise_sweep_k = kglide(0.9 / tick, sr);
+                self.set_am(1, 0.0, 0.0, 0.75, 9.0, ms(40.0));
+                // Mallet brings the first crack nearer.
+                self.set_click(0.6 * s, ms(60.0), FMode::Band, 1200.0, 0.6);
+                self.life_min = (0.25 * sr) as u32;
+            }
+            (SNARE, 3) => {
+                // Plate: the eighties snare into a bright plate, gated.
+                self.set_body(190.0 * tr, 1.4, ms(6.0), 0.35, 0.8);
+                self.b2 = 0.35;
+                self.b2_ratio = 1.75;
+                self.b2_k = k60(0.25, sr);
+                self.set_noise(
+                    0.3 + 0.6 * s,
+                    0.0,
+                    0.7,
+                    FMode::Band,
+                    3600.0 * tr.sqrt() * (0.8 + 0.4 * hard),
+                    0.5,
+                );
+                self.noise_f2.set(sr, FMode::High, 600.0, 0.7);
+                let r = [
+                    1.0, 1.31, 1.73, 2.08, 2.47, 2.95, 3.42, 4.11, 4.87, 5.6, 6.9, 8.3,
+                ];
+                for (i, ratio) in r.iter().enumerate() {
+                    let t = 1.6 - 0.08 * i as f32;
+                    self.add_mode(1100.0 * tr.sqrt() * ratio, 0.0, t, 1.4);
+                }
+                self.set_ex(0.0, ms(80.0), FMode::Band, 5500.0, 0.5);
+                self.gate_hold = (0.26 * dk * sr) as u32;
+                self.gate_k = k60(ms(14.0), sr);
+                self.set_click(0.35, ms(4.0), FMode::High, 2500.0, 0.7);
+            }
+            (SNARE, _) => {
+                // Dusty: a worn snare off an old record, crackle and all.
+                self.set_body(172.0 * tr, 1.3, ms(6.0), 0.2 * dk, 0.8);
+                self.sat = 0.5;
+                self.b2 = 0.3;
+                self.b2_ratio = 1.68;
+                self.b2_k = k60(0.12 * dk, sr);
+                self.set_noise(
+                    0.3 + 0.6 * s,
+                    0.0,
+                    0.26 * dk,
+                    FMode::Band,
+                    2600.0 * tr.sqrt(),
+                    0.6,
+                );
+                self.noise_f2.set(sr, FMode::High, 400.0, 0.7);
+                self.post_f.set(sr, FMode::Low, 4200.0, 0.8);
+                self.set_crackle(0.5, 90.0, 0.7 * dk, 1500.0);
+                self.set_click(0.3, ms(5.0), FMode::Band, 1800.0, 0.8);
+            }
+            (CLAP, _) => {
+                // Steam: a valve opens, pressure hisses out and rises.
+                self.set_noise(1.0, 10.0, 0.55 * dk, FMode::Band, 1600.0 * tr, 0.9);
+                self.noise_f2.set(sr, FMode::High, 900.0, 0.7);
+                self.noise_sweep = 1600.0 * tr;
+                self.noise_sweep_end = 6500.0 * tr;
+                self.noise_sweep_k = kglide((0.05 + 0.2 * s) / tick, sr);
+                self.set_am(1, 0.0, 0.0, 0.4, 60.0, ms(4.0));
+                self.set_click(0.6, ms(4.0), FMode::Band, 2400.0, 1.0);
+                self.life_min = (0.05 * sr) as u32;
+            }
+            (TOM_LO | TOM_HI, 3) => {
+                // Synth: a cold synth tom, its pitch falling a long way.
+                let f0 = if voice == TOM_LO { 92.0 } else { 150.0 } * tr;
+                self.set_body(f0, 1.5 + 1.5 * s, ms(120.0), 0.7 * dk, 1.0);
+                self.sat = 0.15;
+                self.b2 = 0.15;
+                self.b2_ratio = 1.5;
+                self.b2_k = k60(0.25 * dk, sr);
+                self.set_noise(0.3, 0.0, ms(50.0), FMode::Band, 3500.0, 0.6);
+                self.set_click(0.25, ms(4.0), FMode::High, 3000.0, 0.7);
+            }
+            (TOM_LO | TOM_HI, _) => {
+                // Slit: a hollow wooden slit drum, a tongue struck softly.
+                let f0 = if voice == TOM_LO { 92.0 } else { 150.0 } * tr;
+                let base = f0 * 1.6;
+                let r = [1.0, 1.51, 2.69, 4.1];
+                let g = [1.0, 0.45, 0.25, 0.1];
+                let t = [0.6, 0.4, 0.22, 0.1];
+                for i in 0..4 {
+                    self.add_mode(base * r[i], g[i] * 0.8, t[i] * dk, 0.0);
+                }
+                // The hollow under the slit.
+                self.set_body(base * 0.5, 1.05, ms(10.0), 0.3 * dk, 0.35);
+                self.glide = 1.0 + 0.03 * s;
+                self.glide_end = 1.0;
+                self.glide_k = kglide(ms(40.0) / tick, sr);
+                self.set_click(0.35 * (0.6 + 0.4 * hard), ms(4.0), FMode::Band, 1100.0, 0.8);
+            }
+            (FRAME, _) => {
+                // Bodhran: goatskin and a tipper; the hand inside the skin
+                // bends the tone up (Slap sets how far).
+                let f0 = 92.0 * tr;
+                let bend = 1.06 + 0.3 * s;
+                self.set_body(f0 * bend, 1.0 / bend, ms(110.0), 0.5 * dk, 1.0);
+                let r = [1.59, 2.14, 2.65];
+                for (i, ratio) in r.iter().enumerate() {
+                    self.add_mode(f0 * ratio, 0.18 - 0.05 * i as f32, 0.3 * dk, 0.0);
+                }
+                self.glide = 1.0;
+                self.glide_end = bend;
+                self.glide_k = kglide(ms(110.0) / tick, sr);
+                self.set_click(0.55 * (0.6 + 0.4 * hard), ms(7.0), FMode::Band, 1300.0, 0.8);
+                self.set_noise(0.2, 0.0, ms(20.0), FMode::Band, 2500.0, 0.8);
+            }
+            (HAT_C | HAT_O, _) => {
+                // Dust: a worn hat, crushed and dulled, crackle in its tail.
+                let open = voice == HAT_O;
+                self.nsq = 6;
+                for i in 0..6 {
+                    self.sq_inc[i] = HAT_HZ[i] * tr * 0.92 / sr;
+                    self.sq_ph[i] = (self.rng.next() * 0.5 + 0.5).fract();
+                }
+                self.sq = 1.0;
+                self.sq_k = k60(if open { 0.75 } else { 0.08 } * dk, sr);
+                self.sq_mix = 0.5 + 0.5 * s;
+                self.sq_noise = 0.7;
+                self.sq_f1.set(sr, FMode::Band, 8000.0 * tr.sqrt(), 0.8);
+                self.sq_f2.set(sr, FMode::High, 5000.0 * tr.sqrt(), 0.7);
+                self.crush_n = (sr / 16000.0).round().max(1.0) as u32;
+                self.post_f.set(sr, FMode::Low, 11000.0, 0.7);
+                let tail = if open { 0.8 } else { 0.15 };
+                self.set_crackle(0.25, 60.0, tail * dk, 2500.0);
+            }
+            (METAL, 3) => {
+                // Stone: slate struck with stone, dense and dead, a dull
+                // thock under it.
+                let f0 = 620.0 * tr;
+                let r = [1.0, 1.43, 1.97, 2.61, 3.24, 4.05, 4.88, 6.1];
+                let g = [1.0, 0.8, 0.7, 0.55, 0.45, 0.35, 0.3, 0.2];
+                let t = [0.14, 0.11, 0.09, 0.08, 0.06, 0.05, 0.04, 0.03];
+                for i in 0..8 {
+                    self.add_mode(f0 * r[i], g[i] * 0.5, t[i] * dk, 0.0);
+                }
+                self.set_body(170.0 * tr, 1.3, ms(4.0), 0.09 * dk, 0.6);
+                self.set_noise(0.35, 0.0, ms(30.0), FMode::Band, 2500.0, 0.5);
+                self.set_click(
+                    0.4 + 0.6 * s * (0.5 + 0.5 * hard),
+                    ms(5.0),
+                    FMode::High,
+                    3000.0,
+                    0.7,
+                );
+            }
+            (METAL, _) => {
+                // Scrape: metal dragged over metal, catching and sliding.
+                let f0 = 310.0 * tr;
+                let r = [1.0, 1.58, 2.31, 2.33, 3.7, 4.95, 6.2, 7.9, 9.6, 11.8];
+                for (i, ratio) in r.iter().enumerate() {
+                    let t = (1.3 - 0.1 * i as f32) * dk;
+                    self.add_mode(f0 * ratio, 0.0, t, 1.3 / (1.0 + 0.1 * i as f32));
+                }
+                let att = 0.04 + 0.25 * s;
+                self.set_ex(att, 0.8 * dk, FMode::Band, 3500.0, 0.6);
+                self.set_am(3, 0.0, 0.0, 0.85, 35.0, ms(3.0));
+                self.set_noise(0.15, att * 1000.0, 0.7 * dk, FMode::Band, 5000.0, 0.7);
+                self.glide = 1.0;
+                self.glide_end = 0.95;
+                self.glide_k = kglide(0.5 / tick, sr);
+                self.life_min = ((att + 0.1) * sr) as u32;
+            }
+            (CHAIN, 3) => {
+                // Antler: bones and antlers on a cord, shaken in bursts.
+                self.events = Events::Rattle;
+                self.noise_f.set(sr, FMode::Band, 1200.0 * tr, 0.8);
+                self.ev_rate = (120.0 + 300.0 * s) / sr;
+                self.ev_rate_k = k60(0.9 * dk, sr);
+                self.ev_lo = 480.0 * tr;
+                self.ev_hi = 1900.0 * tr;
+                self.ev_t60 = 0.05;
+                self.shake_inc = 6.5 / sr;
+                self.grain_lvl = 0.3;
+                self.grain_k = k60(ms(2.5), sr);
+                self.set_click(0.45, ms(5.0), FMode::Band, 1100.0, 0.8);
+                // Quiet between the shakes, but not over.
+                self.life_min = (0.6 * dk * sr) as u32;
+            }
+            (CHAIN, _) => {
+                // Brush: wire brushes swirled on a snare skin (Density sets
+                // the speed of the swirl).
+                self.set_noise(0.8, 60.0, 1.8 * dk, FMode::Band, 4200.0 * tr, 0.5);
+                self.noise_f2.set(sr, FMode::High, 1500.0, 0.7);
+                self.set_am(1, 0.7, 1.5 + 2.5 * s, 0.3, 25.0, ms(8.0));
+                self.life_min = (0.1 * sr) as u32;
+            }
+            (GONG, 3) => {
+                // Roll: soft mallets rolled on a tam-tam, swelling and
+                // fading like far thunder (Swell sets the crescendo).
+                let f0 = 72.0 * tr;
+                let r = [
+                    1.0, 1.47, 1.93, 2.52, 2.81, 3.36, 3.89, 4.47, 5.12, 5.93, 6.71, 7.8,
+                ];
+                let t = [7.0, 6.5, 6.0, 5.5, 5.0, 4.5, 4.0, 3.6, 3.2, 2.8, 2.5, 2.2];
+                for i in 0..12 {
+                    self.add_mode(f0 * r[i], 0.0, t[i] * dk, 0.0);
+                }
+                let att = 0.8 + 1.6 * s;
+                self.events = Events::Roll;
+                self.ev_rate = (12.0 + 10.0 * s) / sr;
+                self.ev_att = (att * sr) as u32;
+                self.ev_rate_k = k60(1.5 * dk, sr);
+                self.grain_lvl = 0.3;
+                self.grain_k = k60(ms(12.0), sr);
+                self.noise_f.set(sr, FMode::Low, 300.0, 0.7);
+                self.glide = 1.0;
+                self.glide_end = 0.99;
+                self.glide_k = kglide(3.0 / tick, sr);
+                self.life_min = ((att + 0.5) * sr) as u32;
+            }
+            (GONG, _) => {
+                // Temple: a great bronze bowl struck with a padded mallet;
+                // Swell adds a hum rising under it.
+                let f0 = 147.0 * tr;
+                let r = [1.0, 1.003, 2.74, 2.752, 5.21, 5.23, 8.42];
+                let g = [1.0, 0.85, 0.5, 0.45, 0.25, 0.2, 0.08];
+                let t = [12.0, 12.0, 7.0, 7.0, 4.0, 4.0, 2.2];
+                for i in 0..7 {
+                    let drive = if i < 2 { 0.5 * s } else { 0.0 };
+                    self.add_mode(f0 * r[i], g[i] * 0.5, t[i] * dk, drive);
+                }
+                if s > 0.01 {
+                    let att = 0.5 + 1.5 * s;
+                    self.set_ex(att, 3.0 * dk + att, FMode::Low, 600.0, 0.7);
+                    self.life_min = ((att + 0.2) * sr) as u32;
+                }
+                self.set_click(0.3 * (0.6 + 0.4 * hard), ms(12.0), FMode::Low, 900.0, 0.7);
+            }
+            _ => {}
+        }
+    }
+
     /// Control-rate updates (filter sweeps, pitch glides, wobble).
     fn control(&mut self) {
         let sr = self.sr;
@@ -985,6 +1385,19 @@ impl Inst {
             self.wob *= self.wob_k;
             self.wob_ph = (self.wob_ph + self.wob_inc) % TAU;
         }
+        if self.am_on != 0 {
+            self.am_ph += self.am_inc;
+            if self.am_ph >= 1.0 {
+                self.am_ph -= 1.0;
+            }
+            if 0.5 + 0.5 * self.rng.next() < self.am_p {
+                self.am_tgt = self.rng.next();
+            }
+            self.am_v += (self.am_tgt - self.am_v) * self.am_rk;
+            let swirl = 0.5 - 0.5 * fsin((self.am_ph + 0.25).fract());
+            let rand = 1.0 - self.am_rand * (0.5 + 0.5 * self.am_v);
+            self.am = ((1.0 - self.am_depth * swirl) * rand).max(0.0);
+        }
         self.ctl = self.ctl.wrapping_add(1);
         if (gliding || wobbling) && self.ctl % 4 == 0 {
             let g = self.glide * (1.0 + self.wob * self.wob_ph.sin());
@@ -998,6 +1411,18 @@ impl Inst {
     fn event(&mut self, strength: f32) {
         self.grain = self.grain.max(strength * self.grain_lvl);
         if self.events == Events::Grains {
+            return;
+        }
+        if self.events == Events::Roll {
+            // A soft stroke adds to every mode at a random phase.
+            let a = if self.age == 0 { 0.4 } else { 1.0 } * strength;
+            for i in 0..self.nm {
+                let g = a * 0.25 / (1.0 + 0.25 * i as f32);
+                let (c, s) = (self.rng.next(), self.rng.next());
+                let m = &mut self.modes[i];
+                m.re += g * c;
+                m.im += g * s;
+            }
             return;
         }
         let sr = self.sr;
@@ -1117,7 +1542,8 @@ impl Inst {
                     n *= (body.abs() * self.buzz).min(1.0);
                 }
                 let x = self.noise_f2.tick(self.noise_f.tick(n));
-                y += x * env;
+                let am = if self.am_on & 1 != 0 { self.am } else { 1.0 };
+                y += x * env * am;
             }
             // Modal bank and its exciter.
             if self.nm > 0 {
@@ -1129,7 +1555,8 @@ impl Inst {
                     } else {
                         self.ex *= self.ex_k;
                     }
-                    drive = self.ex_f.tick(self.rng.next()) * self.ex;
+                    let am = if self.am_on & 2 != 0 { self.am } else { 1.0 };
+                    drive = self.ex_f.tick(self.rng.next()) * self.ex * am;
                     if self.ex < 1e-5 && self.age > self.ex_att {
                         self.ex_peak = 0.0;
                     }
@@ -1151,6 +1578,15 @@ impl Inst {
                     rate *= self.age as f32 / self.ev_att as f32;
                 } else {
                     self.ev_rate *= self.ev_rate_k;
+                }
+                if self.events == Events::Rattle {
+                    // Shaken: the clacks come in bursts.
+                    self.shake_ph += self.shake_inc;
+                    if self.shake_ph >= 1.0 {
+                        self.shake_ph -= 1.0;
+                    }
+                    let sh = fsin(self.shake_ph).max(0.0);
+                    rate *= 2.5 * sh * sh;
                 }
                 let u = 0.5 + 0.5 * self.rng.next();
                 if self.age == 0 || u < rate {
@@ -1198,6 +1634,29 @@ impl Inst {
                 let x = self.sq_f2.tick(self.sq_f1.tick(x));
                 y += x * self.sq * 2.0;
                 self.sq *= self.sq_k;
+            }
+            // Add-on blocks: crush, post filter, crackle.
+            if self.crush_n > 1 {
+                if self.crush_c == 0 {
+                    self.crush_y = y;
+                    self.crush_c = self.crush_n;
+                }
+                self.crush_c -= 1;
+                y = self.crush_y;
+            }
+            if self.post_f.on {
+                y = self.post_f.tick(y);
+            }
+            if self.crk > 1e-6 {
+                if 0.5 + 0.5 * self.rng.next() < self.crk_rate {
+                    let a = self.rng.next();
+                    // Most pops are small, a few are loud.
+                    self.crk_x = a * a * a * 3.0;
+                }
+                let hiss = self.rng.next() * 0.015;
+                y += self.crk_f.tick(self.crk_x + hiss) * self.crk;
+                self.crk_x *= self.crk_xk;
+                self.crk *= self.crk_k;
             }
             // Gate.
             if self.age >= self.gate_hold {

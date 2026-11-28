@@ -653,9 +653,10 @@ fn mute_rect(rect: R, v: usize) -> R {
     )
 }
 
-// The voice panel's parts, relative to its rect.
+// The voice panel's parts, relative to its rect. Room for five types
+// (the longest list) between the voice name and the note read-out.
 fn type_rect(k: usize) -> R {
-    R::new(190.0 + k as f32 * 74.0, 8.0, 70.0, 22.0)
+    R::new(128.0 + k as f32 * 64.0, 8.0, 61.0, 22.0)
 }
 
 fn knob_pos(i: usize) -> (f32, f32) {
