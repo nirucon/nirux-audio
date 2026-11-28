@@ -1,6 +1,6 @@
 [package]
 name = "nirutape"
-version = "0.1.0"
+version.workspace = true
 description = "NIRUTAPE: warm vintage tape saturation and compression for the NIRUX desktop (CLAP, VST3, LV2)"
 edition.workspace = true
 rust-version.workspace = true

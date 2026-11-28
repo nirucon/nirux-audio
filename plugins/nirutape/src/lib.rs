@@ -46,7 +46,7 @@ pub const INFO: PluginInfo = PluginInfo {
         0x73,
     ],
     vst3_category: "Fx|Distortion|Dynamics",
-    lv2_uri: "https://github.com/nirucon/nirux-audio#nirutape",
+    lv2_uri: "https://github.com/nirucon/nirux-audio/nirutape",
     lv2_class: "lv2:DistortionPlugin",
 };
 

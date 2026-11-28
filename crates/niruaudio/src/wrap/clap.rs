@@ -626,7 +626,17 @@ impl<P: Plugin> StateExt<P> {
                 return false;
             }
         }
-        load_state::<P>(&w.shared, &String::from_utf8_lossy(&data))
+        if !load_state::<P>(&w.shared, &String::from_utf8_lossy(&data)) {
+            return false;
+        }
+        // Tell the host the values changed.
+        let hp = host_ext::<clap_host_params>(w.host, CLAP_EXT_PARAMS);
+        if !hp.is_null() {
+            if let Some(rescan) = (*hp).rescan {
+                rescan(w.host, CLAP_PARAM_RESCAN_VALUES);
+            }
+        }
+        true
     }
 }
 

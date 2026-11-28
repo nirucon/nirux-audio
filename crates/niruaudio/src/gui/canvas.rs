@@ -193,19 +193,33 @@ pub struct Canvas<'a> {
     pub fonts: &'a mut Fonts,
     /// Drawing is limited to this rectangle (logical), if set.
     pub clip: Option<R>,
+    /// The logical point at the pixmap's top left (a pixmap that holds only
+    /// part of the window).
+    pub origin: (f32, f32),
 }
 
 impl<'a> Canvas<'a> {
+    pub fn new(pm: &'a mut Pixmap, scale: f32, fonts: &'a mut Fonts) -> Self {
+        Canvas {
+            pm,
+            scale,
+            fonts,
+            clip: None,
+            origin: (0.0, 0.0),
+        }
+    }
+
     fn tf(&self) -> Transform {
-        Transform::from_scale(self.scale, self.scale)
+        let s = self.scale;
+        Transform::from_row(s, 0.0, 0.0, s, -self.origin.0 * s, -self.origin.1 * s)
     }
 
     fn mask(&self) -> Option<tiny_skia::Mask> {
         let c = self.clip?;
         let mut m = tiny_skia::Mask::new(self.pm.width(), self.pm.height())?;
         let r = Rect::from_xywh(
-            c.x * self.scale,
-            c.y * self.scale,
+            (c.x - self.origin.0) * self.scale,
+            (c.y - self.origin.1) * self.scale,
             c.w * self.scale,
             c.h * self.scale,
         )?;
@@ -413,15 +427,22 @@ impl<'a> Canvas<'a> {
         let px = size * s;
         let sp = spacing * s;
         let w = self.fonts.width(face, px, text, sp);
+        let (ox, oy) = self.origin;
+        let (x, y) = (x - ox, y - oy);
         let mut pen = match align {
             Align::Left => x * s,
             Align::Center => x * s - w * 0.5,
             Align::Right => x * s - w,
         };
         let base = y * s + self.fonts.ascent(face, px);
-        let clip = self
-            .clip
-            .map(|r| (r.x * s, r.y * s, r.right() * s, r.bottom() * s));
+        let clip = self.clip.map(|r| {
+            (
+                (r.x - ox) * s,
+                (r.y - oy) * s,
+                (r.right() - ox) * s,
+                (r.bottom() - oy) * s,
+            )
+        });
         let (pw, ph) = (self.pm.width() as i32, self.pm.height() as i32);
         let alpha = (a.clamp(0.0, 1.0) * 255.0) as u32;
         for ch in text.chars() {
@@ -529,5 +550,53 @@ pub fn copy_rect(src: &Pixmap, dst: &mut Pixmap, x: i32, y: i32, w: i32, h: i32)
         let a = ((yy * pw + x0) * 4) as usize;
         let b = ((yy * pw + x1) * 4) as usize;
         d[a..b].copy_from_slice(&s[a..b]);
+    }
+}
+
+/// Copy a device-pixel rectangle of `src` into a new pixmap.
+pub fn crop(src: &Pixmap, x: i32, y: i32, w: i32, h: i32) -> Option<Pixmap> {
+    let mut out = Pixmap::new(w.max(1) as u32, h.max(1) as u32)?;
+    let (pw, ph) = (src.width() as i32, src.height() as i32);
+    let s = src.data();
+    let ow = out.width() as usize;
+    let d = out.data_mut();
+    for yy in 0..h {
+        let sy = y + yy;
+        if sy < 0 || sy >= ph {
+            continue;
+        }
+        let x0 = x.max(0);
+        let x1 = (x + w).min(pw);
+        if x1 <= x0 {
+            continue;
+        }
+        let a = ((sy * pw + x0) * 4) as usize;
+        let b = ((sy * pw + x1) * 4) as usize;
+        let o = (yy as usize * ow + (x0 - x) as usize) * 4;
+        d[o..o + (b - a)].copy_from_slice(&s[a..b]);
+    }
+    Some(out)
+}
+
+/// Put a pixmap into `dst` at device pixel (x, y), clipped to `dst`.
+pub fn paste(dst: &mut Pixmap, src: &Pixmap, x: i32, y: i32) {
+    let (pw, ph) = (dst.width() as i32, dst.height() as i32);
+    let (sw, sh) = (src.width() as i32, src.height() as i32);
+    let s = src.data();
+    let d = dst.data_mut();
+    for yy in 0..sh {
+        let dy = y + yy;
+        if dy < 0 || dy >= ph {
+            continue;
+        }
+        let x0 = x.max(0);
+        let x1 = (x + sw).min(pw);
+        if x1 <= x0 {
+            continue;
+        }
+        let a = ((yy * sw + (x0 - x)) * 4) as usize;
+        let o = ((dy * pw + x0) * 4) as usize;
+        let len = ((x1 - x0) * 4) as usize;
+        d[o..o + len].copy_from_slice(&s[a..a + len]);
     }
 }

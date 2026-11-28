@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Remove the NIRUX audio plugins (CLAP, VST3, LV2) and the nirux-audio command.
+#
+#   ./uninstall.sh           keep your own presets and the editor settings
+#   ./uninstall.sh --purge   also remove ~/.local/share/nirux-audio (your
+#                            presets) and ~/.config/nirux-audio
+#
+# Projects that use the plugins keep their settings; they load again when
+# the plugins are installed again.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
+CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}"
+
+# Every plugin this package has ever shipped (name:slug).
+PLUGINS=(NIRUTAPE:nirutape)
+for p in "${PLUGINS[@]}"; do
+  name=${p%%:*}
+  rm -rf "$HOME/.clap/$name.clap" "$HOME/.vst3/$name.vst3" "$HOME/.lv2/$name.lv2"
+done
+rm -f "$HOME/.local/bin/nirux-audio"
+: "$ROOT"
+
+if [[ ${1:-} == --purge ]]; then
+  rm -rf "$DATA/nirux-audio" "$CONFIG/nirux-audio"
+  printf "Removed NIRUX AUDIO, your presets and the editor settings.\n"
+else
+  printf "Removed NIRUX AUDIO. Your presets and the editor settings were kept (--purge removes them).\n"
+fi

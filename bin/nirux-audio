@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# nirux-audio: the NIRUX audio plugins package.
+#
+#   nirux-audio --version     the package version
+#   nirux-audio list          the installed plugins and their formats
+#   nirux-audio doctor        check that a DAW will find them
+#   nirux-audio presets       open the folder with your own presets
+set -euo pipefail
+VERSION="@VERSION@"
+PLUGINS=(@PLUGINS@)
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
+CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}"
+
+where() {
+  local name=$1 slug=$2 out=""
+  [[ -f "$HOME/.clap/$name.clap" ]] && out+=" CLAP"
+  [[ -f "$HOME/.vst3/$name.vst3/Contents/x86_64-linux/$name.so" ]] && out+=" VST3"
+  [[ -f "$HOME/.lv2/$name.lv2/$slug.so" ]] && out+=" LV2"
+  printf '%s' "${out# }"
+}
+
+case "${1:-list}" in
+  -V|--version|version)
+    printf 'NIRUX AUDIO %s\n' "$VERSION"
+    ;;
+  list)
+    printf 'NIRUX AUDIO %s\n' "$VERSION"
+    for p in "${PLUGINS[@]}"; do
+      name=${p%%:*}; slug=${p##*:}
+      formats=$(where "$name" "$slug")
+      printf '  %-12s %s\n' "$name" "${formats:-not installed}"
+    done
+    ;;
+  doctor)
+    ok=1
+    for p in "${PLUGINS[@]}"; do
+      name=${p%%:*}; slug=${p##*:}
+      formats=$(where "$name" "$slug")
+      if [[ $formats == "CLAP VST3 LV2" ]]; then
+        printf '✓ %s: CLAP, VST3 and LV2 are installed\n' "$name"
+      else
+        printf '✗ %s: only "%s" found; run nirux extras install nirux-audio again\n' "$name" "$formats"; ok=0
+      fi
+    done
+    ini="$CONFIG/REAPER/reaper.ini"
+    if [[ -f $ini ]]; then
+      vst=$(sed -n 's/^vstpath=//p' "$ini" | head -1)
+      if [[ -z $vst || $vst == *"$HOME/.vst3"* || $vst == *"~/.vst3"* ]]; then
+        printf '✓ REAPER: the VST path includes ~/.vst3 (CLAP uses ~/.clap, LV2 ~/.lv2)\n'
+      else
+        printf '✗ REAPER: add %s to Options > Preferences > Plug-ins > VST paths, then Re-scan\n' "$HOME/.vst3"; ok=0
+      fi
+    else
+      printf '· REAPER settings not found; any CLAP, VST3 or LV2 host scans ~/.clap, ~/.vst3 and ~/.lv2\n'
+    fi
+    printf '· New plugins appear after the host rescans (REAPER: Preferences > Plug-ins > Re-scan).\n'
+    [[ $ok == 1 ]]
+    ;;
+  presets)
+    dir="$DATA/nirux-audio/presets"
+    mkdir -p "$dir"
+    if command -v xdg-open >/dev/null 2>&1; then xdg-open "$dir" >/dev/null 2>&1 & else printf '%s\n' "$dir"; fi
+    ;;
+  -h|--help|help)
+    sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+    ;;
+  *)
+    printf 'unknown command: %s (try --help)\n' "$1" >&2
+    exit 2
+    ;;
+esac

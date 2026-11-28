@@ -135,6 +135,8 @@ pub struct Tape {
     sr: f32,
     ch: Box<[Chan; 2]>,
     voice: Option<Voice>,
+    /// The last Auto Gain calibration and what it was made for.
+    calibrated: Option<((Voice, u32), f32)>,
     formula: Formula,
     /// Hysteresis width and blend.
     width: f32,
@@ -172,6 +174,7 @@ impl Tape {
             sr,
             ch: Box::new([Chan::new(0x1234_5678), Chan::new(0x0bad_f00d)]),
             voice: None,
+            calibrated: None,
             formula: formula(0),
             width: 0.0,
             hyst: 0.0,
@@ -342,11 +345,14 @@ impl Tape {
         self.in_gain.set(db_to_gain(values[INPUT]));
         self.level.set(level);
         let auto = values[AUTO_GAIN] >= 0.5;
-        self.makeup.set(if auto {
-            self.calibrate(level)
-        } else {
-            1.0 / level.sqrt()
-        });
+        // The calibration runs a short sine through the curve: only when
+        // the settings that shape it change.
+        let key = (voice, level.to_bits());
+        if self.calibrated.map(|(k, _)| k) != Some(key) {
+            self.calibrated = Some((key, self.calibrate(level)));
+        }
+        let cal = self.calibrated.map(|(_, g)| g).unwrap_or(1.0);
+        self.makeup.set(if auto { cal } else { 1.0 / level.sqrt() });
         self.out_gain.set(db_to_gain(values[OUTPUT]));
         self.mix.set(values[MIX] / 100.0);
         let comp_on = voice.comp > 0.001;
@@ -397,7 +403,7 @@ impl Tape {
                     // Stereo linked RMS detector, soft knee, two-stage release.
                     let p = 0.5 * (y[0] * y[0] + y[1] * y[1]);
                     self.env += self.c_rms * (p - self.env);
-                    let lvl = 10.0 * (self.env + 1e-12).log10();
+                    let lvl = 3.010_3 * fast_log2(self.env + 1e-12);
                     let over = lvl - self.threshold;
                     let knee = 6.0;
                     let target = if over <= -knee {
@@ -421,7 +427,7 @@ impl Tape {
                     }
                     self.slow_db += self.c_rel_slow * (self.gr_db - self.slow_db);
                     max_gr = max_gr.max(self.gr_db);
-                    let g = db_to_gain(-self.gr_db);
+                    let g = fast_exp2(-self.gr_db * 0.166_096_4);
                     y[0] *= g;
                     y[1] *= g;
                 }
@@ -478,6 +484,30 @@ impl Tape {
         let level = record_level(values[DRIVE] / 100.0);
         gain_to_db(self.calibrate(level) * level).max(0.0)
     }
+}
+
+/// log2 with an error below 3e-5 (a level detector needs far less).
+#[inline]
+fn fast_log2(x: f32) -> f32 {
+    let bits = x.to_bits();
+    let e = ((bits >> 23) & 0xff) as f32 - 127.0;
+    let m = f32::from_bits((bits & 0x007f_ffff) | 0x3f80_0000);
+    // A quintic fit of log2(1 + t) on [0, 1): error below 3e-5.
+    let t = m - 1.0;
+    e + t
+        * (1.441_825_1
+            + t * (-0.708_674_9 + t * (0.415_397_8 + t * (-0.194_390_4 + t * 0.045_870_75))))
+}
+
+/// 2^x with a small error, for gains in the compressor.
+#[inline]
+fn fast_exp2(x: f32) -> f32 {
+    let x = x.clamp(-126.0, 126.0);
+    let i = x.floor();
+    let f = x - i;
+    // A quartic fit of 2^f on [0, 1): relative error below 5e-6.
+    let p = 1.0 + f * (0.693_018_56 + f * (0.241_405_25 + f * (0.052_072_97 + f * 0.013_494_05)));
+    f32::from_bits(((i as i32 + 127) as u32) << 23) * p
 }
 
 /// The record level for a drive of 0..1: -9 dB .. +18 dB into the tape.
@@ -659,6 +689,19 @@ mod tests {
         let h = gain_to_db(rms(&l[24000..]));
         assert!((-70.0..-40.0).contains(&h), "hiss at {h:.1} dBFS");
         assert_ne!(l, r, "hiss is stereo");
+    }
+
+    #[test]
+    fn fast_math_is_close() {
+        for k in 1..2000 {
+            let x = k as f32 * 0.0137;
+            assert!((fast_log2(x) - x.log2()).abs() < 0.01, "log2 {x}");
+        }
+        for k in -400..400 {
+            let x = k as f32 * 0.05;
+            let rel = (fast_exp2(x) - x.exp2()).abs() / x.exp2();
+            assert!(rel < 0.002, "exp2 {x}: {rel}");
+        }
     }
 
     /// The cost per stereo sample stays small (run with --release).

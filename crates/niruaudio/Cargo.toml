@@ -1,6 +1,6 @@
 [package]
 name = "niruaudio"
-version = "0.1.0"
+version.workspace = true
 description = "The shared kit of the NIRUX audio plugins: parameters, DSP helpers, presets, the NIRUX themed editor and the CLAP, VST3 and LV2 wrappers"
 edition.workspace = true
 rust-version.workspace = true

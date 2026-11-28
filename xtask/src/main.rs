@@ -1,13 +1,18 @@
 //! Build helpers for the NIRUX audio plugins.
 //!
 //!   cargo run -p xtask -- bundle [OUT]        build every plugin as CLAP, VST3 and LV2 in OUT (dist)
-//!   cargo run -p xtask -- snap PLUGIN THEME OUT.png [SCALE] [MENU]
+//!   cargo run -p xtask --features snap -- snap PLUGIN THEME OUT.png [SCALE] [MENU]
 //!                                             draw a plugin's editor without a window
+//!   cargo run -p xtask -- hosttest DIR         load the bundles in DIR as a host does (CLAP, VST3, editor on $DISPLAY)
 //!   cargo run -p xtask -- list                list the plugins
+mod hosttest;
+
 use niruaudio::plugin::Plugin;
+#[cfg(feature = "snap")]
 use niruaudio::shared::Shared;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+#[cfg(feature = "snap")]
 use std::sync::Arc;
 
 /// Every plugin in the package: (slug, crate library name).
@@ -73,6 +78,7 @@ fn bundle(out: &Path) {
     }
 }
 
+#[cfg(feature = "snap")]
 fn snap<P: Plugin>(theme: &str, out: &Path, scale: f32, menu: Option<&str>) {
     let shared = Arc::new(Shared::new(P::params()));
     // Load the second factory preset so the picture shows a real setting.
@@ -96,12 +102,26 @@ fn snap<P: Plugin>(theme: &str, out: &Path, scale: f32, menu: Option<&str>) {
     );
     ed.preview_theme(theme, scale);
     // Let the needles settle and the reels turn a little.
-    for _ in 0..40 {
+    let mut spent = std::time::Duration::ZERO;
+    for k in 0..40 {
         m.activity
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        std::thread::sleep(std::time::Duration::from_millis(8));
+        // Moving levels, like music.
+        let lvl = niruaudio::dsp::db_to_gain(-20.0 + 6.0 * ((k as f32) * 0.7).sin());
+        for c in 0..2 {
+            m.in_rms[c].set(lvl);
+            m.out_rms[c].set(lvl * 0.9);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(33));
+        let t = std::time::Instant::now();
         ed.tick();
+        spent += t.elapsed();
     }
+    eprintln!(
+        "a moving frame takes {:.2} ms (at 30 fps: {:.1} % of a core)",
+        spent.as_secs_f64() * 1000.0 / 40.0,
+        spent.as_secs_f64() / 40.0 * 30.0 * 100.0
+    );
     if let Some(menu) = menu {
         ed.preview_menu(menu);
         ed.tick();
@@ -119,12 +139,44 @@ fn main() {
         Some("snap") if args.len() >= 4 => {
             let scale = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(1.0);
             let menu = args.get(5).map(String::as_str);
+            #[cfg(feature = "snap")]
             match args[1].as_str() {
                 "nirutape" => {
                     snap::<nirutape::NiruTape>(&args[2], Path::new(&args[3]), scale, menu)
                 }
                 other => panic!("unknown plugin {other}"),
             }
+            #[cfg(not(feature = "snap"))]
+            {
+                let _ = (scale, menu);
+                eprintln!("snap needs: cargo run -p xtask --features snap -- snap ...");
+                std::process::exit(2);
+            }
+        }
+        Some("hosttest") if args.len() >= 2 => {
+            // A bundle directory from `bundle`: test every plugin in it.
+            let dir = PathBuf::from(&args[1]);
+            let gui = std::env::var_os("DISPLAY").is_some();
+            for (slug, _) in PLUGINS {
+                let name = name_for(slug);
+                hosttest::clap(dir.join(format!("{name}.clap")).to_str().unwrap(), gui);
+                hosttest::vst3(
+                    dir.join(format!("{name}.vst3/Contents/x86_64-linux/{name}.so"))
+                        .to_str()
+                        .unwrap(),
+                    gui,
+                );
+                let params = match *slug {
+                    "nirutape" => nirutape::NiruTape::params().len(),
+                    _ => 0,
+                };
+                hosttest::lv2(
+                    dir.join(format!("{name}.lv2/{slug}.so")).to_str().unwrap(),
+                    gui,
+                    params,
+                );
+            }
+            println!("all host tests passed");
         }
         Some("list") => {
             for (slug, _) in PLUGINS {

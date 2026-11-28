@@ -7,7 +7,7 @@
 //! Drawing is retained: the static faceplate is drawn once per theme and
 //! size, and a frame only redraws the controls whose look changed (a knob
 //! that moved, a needle, the reels). An idle editor draws nothing.
-use super::canvas::{copy_rect, Align, Canvas, Face, Fonts, R};
+use super::canvas::{copy_rect, crop, paste, Align, Canvas, Face, Fonts, R};
 use super::settings::Settings;
 use super::theme::{self, Palette, Resolved, Rgb};
 use crate::param::{Kind, ParamInfo};
@@ -176,6 +176,9 @@ pub struct Editor {
     needles: [f32; 2],
     peak_hold: [Instant; 2],
     born: Instant,
+    region: Option<(Pixmap, i32, i32)>,
+    sprites: Vec<Pixmap>,
+    reel_clock: f32,
     pub resize_to: Option<(u32, u32)>,
     pub want_focus: bool,
     pub want_open: Option<std::path::PathBuf>,
@@ -239,6 +242,9 @@ impl Editor {
             needles: [0.0; 2],
             peak_hold: [Instant::now(); 2],
             born: Instant::now(),
+            region: None,
+            sprites: Vec::new(),
+            reel_clock: 0.0,
             resize_to: None,
             want_focus: false,
             want_open: None,
@@ -294,17 +300,21 @@ impl Editor {
         let info = self.info;
         let params = self.params;
         {
-            let mut c = Canvas {
-                pm: &mut self.base,
-                scale,
-                fonts: &mut self.fonts,
-                clip: None,
-            };
+            let mut c = Canvas::new(&mut self.base, scale, &mut self.fonts);
             draw_faceplate(&mut c, &spec, &pal, info);
             for wdg in &spec.widgets {
                 draw_static(&mut c, wdg, &pal, params);
             }
         }
+        self.sprites = spec
+            .widgets
+            .iter()
+            .find_map(|w| match w {
+                Widget::Reels { rect, .. } => Some(reel_centres(*rect).2),
+                _ => None,
+            })
+            .map(|r| reel_sprites(r, scale, &pal, &mut self.fonts))
+            .unwrap_or_default();
         self.full = true;
         for l in self.looks.iter_mut() {
             *l = Look::None;
@@ -982,7 +992,14 @@ impl Editor {
                 })
                 .map(|p| 1.0 + self.shared.get(p) * 0.5)
                 .unwrap_or(1.0);
-            self.reel_angle = (self.reel_angle + dt * 2.6 * speed) % std::f32::consts::TAU;
+            // The reels step at 15 frames a second: smooth to the eye, half
+            // the drawing of 30.
+            self.reel_clock += dt;
+            if self.reel_clock >= 1.0 / 15.0 {
+                self.reel_angle =
+                    (self.reel_angle + self.reel_clock * 2.6 * speed) % std::f32::consts::TAU;
+                self.reel_clock = 0.0;
+            }
         }
         self.draw(now)
     }
@@ -1067,17 +1084,9 @@ impl Editor {
         let hl = self.header_look(now);
         if full || hl != self.header_look {
             let r = R::new(0.0, 0.0, self.spec.width, HEADER);
-            if !full {
-                copy_rect(
-                    &self.base,
-                    &mut self.frame,
-                    0,
-                    0,
-                    (r.w * s).ceil() as i32,
-                    (r.h * s).ceil() as i32,
-                );
-            }
+            self.begin_region(r);
             self.draw_header();
+            self.end_region();
             self.header_look = hl;
             dirty.push(r);
         }
@@ -1088,11 +1097,9 @@ impl Editor {
                 continue;
             }
             let r = dyn_rect(w);
-            if !full {
-                let d = to_device(r, s);
-                copy_rect(&self.base, &mut self.frame, d.0, d.1, d.2, d.3);
-            }
+            self.begin_region(r);
             self.draw_dynamic(w, i, r);
+            self.end_region();
             self.looks[i] = look;
             dirty.push(r);
         }
@@ -1107,13 +1114,30 @@ impl Editor {
         dirty.iter().map(|r| to_device(*r, s)).collect()
     }
 
-    fn canvas(&mut self, clip: Option<R>) -> Canvas<'_> {
+    /// Draw the next control into a small copy of the faceplate under it
+    /// (no full-window masks), then `end_region` puts it into the frame.
+    fn begin_region(&mut self, r: R) {
+        let s = self.scale();
+        let d = to_device(r, s);
+        self.region = crop(&self.base, d.0, d.1, d.2, d.3).map(|pm| (pm, d.0, d.1));
+    }
+
+    fn end_region(&mut self) {
+        if let Some((pm, x, y)) = self.region.take() {
+            paste(&mut self.frame, &pm, x, y);
+        }
+    }
+
+    fn canvas(&mut self, _clip: Option<R>) -> Canvas<'_> {
         let scale = self.scale();
-        Canvas {
-            pm: &mut self.frame,
-            scale,
-            fonts: &mut self.fonts,
-            clip,
+        match self.region.as_mut() {
+            Some((pm, x, y)) => {
+                let origin = (*x as f32 / scale, *y as f32 / scale);
+                let mut c = Canvas::new(pm, scale, &mut self.fonts);
+                c.origin = origin;
+                c
+            }
+            None => Canvas::new(&mut self.frame, scale, &mut self.fonts),
         }
     }
 
@@ -1251,6 +1275,7 @@ impl Editor {
         let now = Instant::now();
         let peaks = [now < self.peak_hold[0], now < self.peak_hold[1]];
         let reel = self.reel_angle;
+        let sprites = std::mem::take(&mut self.sprites);
         let mut c = self.canvas(Some(r));
         match w {
             Widget::Knob {
@@ -1310,10 +1335,11 @@ impl Editor {
                 reduction_dynamic(&mut c, *rect, lit, &pal);
             }
             Widget::Reels { rect, .. } => {
-                reels_dynamic(&mut c, *rect, reel, &pal);
+                reels_dynamic(&mut c, *rect, reel, &sprites);
             }
             Widget::Group { .. } => {}
         }
+        self.sprites = sprites;
     }
 
     fn draw_menu(&mut self, m: &Menu) {
@@ -1912,51 +1938,78 @@ fn reels_static(c: &mut Canvas, rect: R, pal: &Palette) {
     );
 }
 
-fn reels_dynamic(c: &mut Canvas, rect: R, angle: f32, pal: &Palette) {
-    let ((lx, ly), (rx, ry), r) = reel_centres(rect);
-    for (cx, cy, a) in [(lx, ly, angle), (rx, ry, angle * 1.35)] {
-        // The flange: translucent with three windows.
-        c.ring(cx, cy, r, Rgb(180, 184, 190), 0.55, 1.4);
-        for k in 0..3 {
-            let t = a + k as f32 * std::f32::consts::TAU / 3.0;
-            let mid = t + 0.52;
-            let pts = [
-                (cx + r * 0.28 * t.sin(), cy - r * 0.28 * t.cos()),
-                (cx + r * 0.92 * t.sin(), cy - r * 0.92 * t.cos()),
-                (
-                    cx + r * 0.92 * (t + 0.35).sin(),
-                    cy - r * 0.92 * (t + 0.35).cos(),
-                ),
-                (
-                    cx + r * 0.32 * (t + 0.3).sin(),
-                    cy - r * 0.32 * (t + 0.3).cos(),
-                ),
-            ];
-            c.polygon(&pts, Rgb(205, 208, 214), 0.16);
-            let _ = mid;
-        }
-        // Hub with teeth.
-        c.circle(cx, cy, r * 0.24, Rgb(200, 202, 206), 1.0);
-        c.circle(cx, cy, r * 0.13, Rgb(20, 20, 22), 1.0);
-        for k in 0..3 {
-            let t = a + k as f32 * std::f32::consts::TAU / 3.0;
-            c.line(
-                cx + r * 0.08 * t.sin(),
-                cy - r * 0.08 * t.cos(),
-                cx + r * 0.16 * t.sin(),
-                cy - r * 0.16 * t.cos(),
-                Rgb(200, 202, 206),
-                1.0,
-                2.0,
-            );
-        }
-        // An accent marker on the flange so the turn reads at a glance.
-        c.circle(
-            cx + r * 0.8 * a.sin(),
-            cy - r * 0.8 * a.cos(),
+/// Frames per third of a turn (the reel looks the same every 120 degrees).
+const REEL_FRAMES: usize = 20;
+
+/// One reel's flange and hub, centred at (cx, cy).
+fn draw_reel(c: &mut Canvas, cx: f32, cy: f32, r: f32, a: f32, pal: &Palette) {
+    c.ring(cx, cy, r, Rgb(180, 184, 190), 0.55, 1.4);
+    for k in 0..3 {
+        let t = a + k as f32 * std::f32::consts::TAU / 3.0;
+        let at = |rr: f32, tt: f32| (cx + rr * tt.sin(), cy - rr * tt.cos());
+        let pts = [
+            at(r * 0.28, t),
+            at(r * 0.92, t),
+            at(r * 0.92, t + 0.35),
+            at(r * 0.32, t + 0.3),
+        ];
+        c.polygon(&pts, Rgb(205, 208, 214), 0.16);
+        // Accent markers on the flange so the turn reads at a glance.
+        let (mx, my) = at(r * 0.8, t - 0.25);
+        c.circle(mx, my, 1.8, pal.accent, 0.85);
+    }
+    c.circle(cx, cy, r * 0.24, Rgb(200, 202, 206), 1.0);
+    c.circle(cx, cy, r * 0.13, Rgb(20, 20, 22), 1.0);
+    for k in 0..3 {
+        let t = a + k as f32 * std::f32::consts::TAU / 3.0;
+        c.line(
+            cx + r * 0.08 * t.sin(),
+            cy - r * 0.08 * t.cos(),
+            cx + r * 0.16 * t.sin(),
+            cy - r * 0.16 * t.cos(),
+            Rgb(200, 202, 206),
+            1.0,
             2.0,
-            pal.accent,
-            0.9,
+        );
+    }
+}
+
+/// Pre-drawn reels for every frame of a third of a turn, so a turning
+/// reel costs a copy instead of antialiased shapes.
+fn reel_sprites(r: f32, scale: f32, pal: &Palette, fonts: &mut Fonts) -> Vec<Pixmap> {
+    let half = r + 3.0;
+    let side = ((half * 2.0) * scale).ceil() as u32;
+    (0..REEL_FRAMES)
+        .filter_map(|k| {
+            let mut pm = Pixmap::new(side.max(1), side.max(1))?;
+            let a = k as f32 * std::f32::consts::TAU / 3.0 / REEL_FRAMES as f32;
+            let mut c = Canvas::new(&mut pm, scale, fonts);
+            c.origin = (-half, -half);
+            draw_reel(&mut c, 0.0, 0.0, r, a, pal);
+            Some(pm)
+        })
+        .collect()
+}
+
+fn reels_dynamic(c: &mut Canvas, rect: R, angle: f32, sprites: &[Pixmap]) {
+    let ((lx, ly), (rx, ry), r) = reel_centres(rect);
+    let half = r + 3.0;
+    let third = std::f32::consts::TAU / 3.0;
+    for (cx, cy, a) in [(lx, ly, angle), (rx, ry, angle * 1.35)] {
+        let k = ((a.rem_euclid(third) / third) * REEL_FRAMES as f32) as usize % REEL_FRAMES;
+        let Some(sprite) = sprites.get(k) else {
+            continue;
+        };
+        let s = c.scale;
+        let x = ((cx - half - c.origin.0) * s).round() as i32;
+        let y = ((cy - half - c.origin.1) * s).round() as i32;
+        c.pm.draw_pixmap(
+            x,
+            y,
+            sprite.as_ref(),
+            &tiny_skia::PixmapPaint::default(),
+            tiny_skia::Transform::identity(),
+            None,
         );
     }
 }

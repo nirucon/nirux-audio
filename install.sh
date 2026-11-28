@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# NIRUX AUDIO installer: builds the NIRUX audio plugins from this source
+# tree with cargo and installs them for the current user, in the folders
+# every Linux DAW scans: ~/.clap, ~/.vst3 and ~/.lv2, plus the
+# `nirux-audio` command in ~/.local/bin.
+#
+#   ./install.sh            install cargo if it is missing (asks first), build
+#                           and install
+#   ./install.sh --yes      install missing packages without asking
+#   ./install.sh --no-deps  never install system packages
+#
+# Build packages per distribution (installed with sudo when missing):
+#   Debian/Ubuntu: cargo   Arch: rust   Void: cargo
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+cd "$ROOT"
+BIN="$HOME/.local/bin"
+B=$'\033[1m'; G=$'\033[32m'; Y=$'\033[33m'; R=$'\033[31m'; N=$'\033[0m'
+
+ASSUME_YES=0
+DEPS=1
+[[ ${NIRUX_ASSUME_YES:-0} == 1 ]] && ASSUME_YES=1
+for arg in "$@"; do
+  case "$arg" in
+    -y|--yes) ASSUME_YES=1 ;;
+    --no-deps) DEPS=0 ;;
+    -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) printf "%sERROR%s unknown option: %s (try --help)\n" "$R" "$N" "$arg"; exit 2 ;;
+  esac
+done
+[[ $(id -u) != 0 ]] || { echo "Run ./install.sh as your own user, not root." >&2; exit 1; }
+
+VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+printf "%sNIRUX AUDIO %s%s: the NIRUX audio plugins, built from source\n\n" "$B" "$VERSION" "$N"
+
+# A rustup toolchain in ~/.cargo/bin counts too.
+[[ -x "$HOME/.cargo/bin/cargo" ]] && export PATH="$PATH:$HOME/.cargo/bin"
+
+OS_ID=unknown; OS_LIKE=""
+if [[ -r /etc/os-release ]]; then
+  OS_ID="$(sed -n 's/^ID=//p' /etc/os-release | tr -d '"')"
+  OS_LIKE=" $(sed -n 's/^ID_LIKE=//p' /etc/os-release | tr -d '"') "
+fi
+if [[ "$OS_ID" =~ ^(arch|omarchy|cachyos|endeavouros|manjaro)$ ]] || [[ "$OS_LIKE" == *" arch "* ]]; then PM=pacman
+elif [[ "$OS_ID" =~ ^(void|voidlinux)$ ]]; then PM=xbps
+elif [[ "$OS_ID" =~ ^(debian|ubuntu|linuxmint|pop)$ ]] || [[ "$OS_LIKE" == *" debian "* ]] || [[ "$OS_LIKE" == *" ubuntu "* ]]; then PM=apt
+else PM=unknown
+fi
+if [[ $PM == unknown ]]; then
+  if command -v xbps-install >/dev/null 2>&1; then PM=xbps
+  elif command -v pacman >/dev/null 2>&1; then PM=pacman
+  elif command -v apt-get >/dev/null 2>&1; then PM=apt
+  fi
+fi
+
+if ! command -v cargo >/dev/null 2>&1; then
+  case $PM in pacman) pkg=rust ;; apt|xbps) pkg=cargo ;; *) pkg="" ;; esac
+  printf "DEPENDENCIES (to build)\n  %s•%s %s\n" "$Y" "$N" "${pkg:-cargo}"
+  if [[ $DEPS == 0 || -z $pkg ]]; then
+    printf "\n%sMissing:%s cargo. Install Rust 1.85 or newer, then run ./install.sh again.\n" "$R" "$N"
+    exit 1
+  fi
+  if [[ $ASSUME_YES == 0 ]]; then
+    if [[ ! -t 0 ]]; then
+      printf "%sCargo is missing and there is no terminal to ask for permission.%s\nRun in a terminal, or with --yes.\n" "$R" "$N"
+      exit 1
+    fi
+    printf "\nInstall it with sudo? [Y/n] "
+    read -r ans
+    [[ ${ans:-Y} =~ ^[Yy]$ ]] || { printf "Installation cancelled.\n"; exit 1; }
+  fi
+  case $PM in
+    pacman) sudo pacman -S --needed --noconfirm "$pkg" ;;
+    xbps) sudo xbps-install -Sy "$pkg" ;;
+    apt) sudo apt-get update; sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y "$pkg" ;;
+  esac
+  hash -r
+fi
+
+rust_ver="$( (rustc --version 2>/dev/null || true) | awk '{print $2}')"
+if [[ -z $rust_ver ]] || [[ "$(printf '%s\n%s\n' 1.85.0 "$rust_ver" | sort -V | head -1)" != 1.85.0 ]]; then
+  printf "%sERROR%s Rust 1.85 or newer is needed (found %s). Update it (rustup update) or the distribution's cargo.\n" "$R" "$N" "${rust_ver:-none}"
+  exit 1
+fi
+
+STAGE="$(mktemp -d "${TMPDIR:-/tmp}/nirux-audio.XXXXXX")"
+trap 'rm -rf "$STAGE"' EXIT
+printf "Building NIRUX AUDIO %s with Rust %s…\n" "$VERSION" "$rust_ver"
+cargo build --release --locked -p xtask
+XTASK="${CARGO_TARGET_DIR:-$ROOT/target}/release/xtask"
+"$XTASK" bundle "$STAGE" >/dev/null
+
+# Replace a file or folder in one step: a DAW that has the old plugin
+# loaded keeps it until it restarts or rescans.
+replace() {
+  local src=$1 dst=$2 dir new old
+  dir=$(dirname "$dst")
+  mkdir -p "$dir"
+  new="$dir/.$(basename "$dst").new.$$"
+  old="$dir/.$(basename "$dst").old.$$"
+  rm -rf "$new" "$old"
+  cp -r "$src" "$new"
+  [[ -e $dst ]] && mv "$dst" "$old"
+  mv "$new" "$dst"
+  rm -rf "$old"
+}
+
+plugins=()
+while read -r slug name; do
+  replace "$STAGE/$name.clap" "$HOME/.clap/$name.clap"
+  replace "$STAGE/$name.vst3" "$HOME/.vst3/$name.vst3"
+  replace "$STAGE/$name.lv2" "$HOME/.lv2/$name.lv2"
+  plugins+=("$name:$slug")
+  printf "%s✓%s %s: CLAP, VST3 and LV2\n" "$G" "$N" "$name"
+done < <("$XTASK" list)
+
+mkdir -p "$BIN"
+sed -e "s|@VERSION@|$VERSION|" -e "s|@PLUGINS@|${plugins[*]}|" bin/nirux-audio > "$BIN/.nirux-audio.new.$$"
+chmod 0755 "$BIN/.nirux-audio.new.$$"
+mv -f "$BIN/.nirux-audio.new.$$" "$BIN/nirux-audio"
+"$BIN/nirux-audio" --version | grep -qx "NIRUX AUDIO $VERSION" || { printf "%sERROR%s the nirux-audio command does not run.\n" "$R" "$N"; exit 1; }
+printf "%s✓%s Installed %s\n" "$G" "$N" "$BIN/nirux-audio"
+printf "\nOpen your DAW and let it rescan its plugins (REAPER: Options > Preferences >\nPlug-ins > Re-scan). The plugins are listed under NIRUX.\n"
