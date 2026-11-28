@@ -19,6 +19,10 @@ impl Rig {
     fn new(sr: f32) -> Rig {
         let shared = new_shared::<NiruBeat>();
         let p = NiruBeat::new(sr, 4096, shared.clone());
+        // The tests build their own patterns on a blank grid.
+        for i in 0..seq::DATA_LEN {
+            shared.data_set(i, 0);
+        }
         Rig {
             p,
             shared,

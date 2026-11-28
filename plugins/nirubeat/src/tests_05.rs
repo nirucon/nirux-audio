@@ -678,3 +678,18 @@ fn the_views_draw_cheaply_while_playing() {
     let dirty = ed.tick();
     assert!(!dirty.is_empty() && dirty.len() <= 4, "{}", dirty.len());
 }
+
+#[test]
+fn a_new_instance_plays_inits_beat_with_the_snare() {
+    let shared = new_shared::<NiruBeat>();
+    let _p = NiruBeat::new(48000.0, 512, shared.clone());
+    let init = parse_preset(&PARAMS, FACTORY[0], true)
+        .data
+        .expect("Init has a beat");
+    assert_eq!(shared.data_hex(), init);
+    let mut rig = Rig::new(48000.0);
+    rig.shared.set_data_hex(&init);
+    rig.play_host(120.0, 0.0, 4.0, 512);
+    assert!(!hits_of(&rig, KICK).is_empty());
+    assert!(!hits_of(&rig, SNARE).is_empty());
+}

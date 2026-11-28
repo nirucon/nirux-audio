@@ -5,6 +5,8 @@
 - CLAP: a host that sets more than 64 parameters at once while not playing
   (NIRUBEAT and NIRUSYNTH have over 130) had the rest ignored. Every
   change is now applied. All 17 plugins pass clap-validator.
+- NIRUBEAT: a new instance starts on Init's 4/4 beat (kick, snare, hats),
+  as the LCD says; before, the grid was empty until a kit was chosen.
 
 ## 0.5.0 (2026-11-28)
 

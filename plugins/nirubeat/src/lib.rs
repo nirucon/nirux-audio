@@ -770,6 +770,17 @@ impl Plugin for NiruBeat {
     }
     fn new(sr: f32, _max_block: usize, shared: Arc<Shared>) -> Self {
         let sr = sr.max(8000.0);
+        // A new instance starts on Init's beat, as the LCD says (a project's
+        // saved pattern, even an empty one, replaces it when the host loads
+        // the state).
+        if (0..seq::DATA_LEN).all(|i| shared.data_get(i) == 0) {
+            if let Some(d) = FACTORY
+                .first()
+                .and_then(|t| niruaudio::preset::parse_preset(&PARAMS, t, true).data)
+            {
+                shared.set_data_hex(&d);
+            }
+        }
         let boxes = samples::boxes();
         let loader = samples::spawn(shared.clone(), sr, boxes.clone());
         NiruBeat {
