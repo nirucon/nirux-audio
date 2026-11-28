@@ -194,6 +194,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "nirudist"
+version = "0.5.1"
+dependencies = [
+ "niruaudio",
+]
+
+[[package]]
+name = "nirudrone"
+version = "0.5.1"
+dependencies = [
+ "niruaudio",
+]
+
+[[package]]
 name = "nirueq"
 version = "0.5.1"
 dependencies = [
@@ -209,6 +223,13 @@ dependencies = [
 
 [[package]]
 name = "nirugate"
+version = "0.5.1"
+dependencies = [
+ "niruaudio",
+]
+
+[[package]]
+name = "nirulofi"
 version = "0.5.1"
 dependencies = [
  "niruaudio",
