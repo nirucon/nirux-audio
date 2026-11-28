@@ -1,0 +1,27 @@
+# A frozen granular cloud from one moment of a field recording; hold a chord for minutes.
+name = "Field Drone"
+category = "Drones"
+
+[params]
+mode = "Granular"
+position = 35
+spray = 300
+grain_size = 400
+density = 25
+scatter = 0.15
+freeze = "On"
+attack = "2.5 s"
+decay = "2 s"
+sustain = 100
+release = "6 s"
+filter = "Low"
+cutoff = 3500
+reso = 10
+lfo_shape = "Smooth"
+lfo_rate = 0.07
+lfo_position = 15
+age = 15
+reverb = 40
+reverb_size = 85
+reverb_decay = "12 s"
+width = 140

@@ -1,0 +1,471 @@
+//! Loaded samples: reading, resampling to the host rate, the waveform the
+//! editor draws, transient candidates for slicing, and the loader thread.
+//!
+//! The loader watches the text slot (`Shared::strings_gen`) from its own
+//! thread, builds a `Sample` and posts it in a mailbox the audio thread
+//! opens with `try_lock`; the replaced sample goes back to the loader,
+//! which drops it. The mailbox and the loader loop are copied from NIRUNAM
+//! (plugins/nirunam/src/engine.rs).
+use crate::resample;
+use crate::wav;
+use niruaudio::shared::Shared;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// The longest sample kept, in frames at the host rate (8 minutes at 48 kHz).
+pub const MAX_FRAMES: usize = 23_040_000;
+/// Transient candidates kept per sample.
+pub const MAX_ONSETS: usize = 4096;
+
+// Scope slots (`Shared::scope`).
+pub const S_STATE: usize = 0; // 0 none, 1 loading, 2 loaded, 3 failed
+pub const S_SECONDS: usize = 1;
+pub const S_RATE: usize = 2; // the file's rate
+pub const S_CHANNELS: usize = 3;
+pub const S_GEN: usize = 4; // moves on every load
+pub const S_NSLICES: usize = 5; // written by the audio thread
+pub const S_SLICE_GEN: usize = 6;
+pub const S_GRAB: usize = 7; // the editor: the marker being dragged
+pub const S_HEADS: usize = 8;
+pub const HEADS: usize = 16;
+pub const S_SLICES: usize = S_HEADS + HEADS;
+pub const MAX_SLICES: usize = 64;
+pub const S_WAVE: usize = S_SLICES + MAX_SLICES + 1;
+pub const WAVE_BINS: usize = 400;
+pub const SCOPE_LEN: usize = S_WAVE + 2 * WAVE_BINS;
+
+/// A sample at the host rate.
+pub struct Sample {
+    /// Interleaved when stereo.
+    pub data: Vec<f32>,
+    pub channels: usize,
+    pub len: usize,
+    /// The gain that brings the peak to -1 dBFS (Normalize).
+    pub norm: f32,
+    /// Transient candidates in time order: (frame, strength in dB).
+    pub onsets: Vec<(u32, f32)>,
+}
+
+impl Sample {
+    /// Build from one or two channels at the host rate.
+    pub fn new(chans: &[Vec<f32>], host: f32) -> Sample {
+        let len = chans[0].len().min(MAX_FRAMES);
+        let stereo = chans.len() > 1;
+        let data = if stereo {
+            let mut d = Vec::with_capacity(len * 2);
+            for i in 0..len {
+                d.push(chans[0][i]);
+                d.push(chans[1].get(i).copied().unwrap_or(0.0));
+            }
+            d
+        } else {
+            chans[0][..len].to_vec()
+        };
+        let peak = data.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        let norm = if peak > 1e-6 {
+            (0.891 / peak).min(31.6)
+        } else {
+            1.0
+        };
+        let mut s = Sample {
+            data,
+            channels: if stereo { 2 } else { 1 },
+            len,
+            norm,
+            onsets: Vec::new(),
+        };
+        s.onsets = find_onsets(&s, host);
+        s
+    }
+
+    /// Frame `i` (must be < len).
+    #[inline]
+    pub fn frame(&self, i: usize) -> (f32, f32) {
+        if self.channels == 2 {
+            (self.data[2 * i], self.data[2 * i + 1])
+        } else {
+            let v = self.data[i];
+            (v, v)
+        }
+    }
+
+    #[inline]
+    fn at(&self, i: i64) -> (f32, f32) {
+        if i < 0 || i >= self.len as i64 {
+            (0.0, 0.0)
+        } else {
+            self.frame(i as usize)
+        }
+    }
+
+    /// The sample at a fractional position (cubic Hermite), silence outside.
+    #[inline]
+    pub fn read(&self, pos: f64) -> (f32, f32) {
+        let mut i = pos as i64;
+        if pos < i as f64 {
+            i -= 1;
+        }
+        let t = (pos - i as f64) as f32;
+        if i >= 1 && i + 2 < self.len as i64 {
+            let i = i as usize;
+            if self.channels == 2 {
+                let d = &self.data[2 * (i - 1)..2 * (i + 3)];
+                (
+                    herm(d[0], d[2], d[4], d[6], t),
+                    herm(d[1], d[3], d[5], d[7], t),
+                )
+            } else {
+                let d = &self.data[i - 1..i + 3];
+                let v = herm(d[0], d[1], d[2], d[3], t);
+                (v, v)
+            }
+        } else {
+            let (a, b, c, d) = (self.at(i - 1), self.at(i), self.at(i + 1), self.at(i + 2));
+            (herm(a.0, b.0, c.0, d.0, t), herm(a.1, b.1, c.1, d.1, t))
+        }
+    }
+
+    /// Mono, for analysis.
+    fn mono(&self, i: usize) -> f32 {
+        let (l, r) = self.frame(i);
+        0.5 * (l + r)
+    }
+}
+
+/// 4-point cubic Hermite (Catmull-Rom) at `t` between `x0` and `x1`, in
+/// Laurent de Soras' form (fewer operations than the textbook one).
+#[inline]
+pub fn herm(xm1: f32, x0: f32, x1: f32, x2: f32, t: f32) -> f32 {
+    let c = (x1 - xm1) * 0.5;
+    let v = x0 - x1;
+    let w = c + v;
+    let a = w + v + (x2 - x0) * 0.5;
+    let b = w + a;
+    ((a * t - b) * t + c) * t + x0
+}
+
+/// The level of each hop in dB, of the signal and of its first
+/// difference (which leans to the highs, where hits stand out over a drone).
+fn hop_levels(s: &Sample, hop: usize, hops: usize) -> (Vec<f32>, Vec<f32>) {
+    let mut full = Vec::with_capacity(hops);
+    let mut high = Vec::with_capacity(hops);
+    let mut prev = 0.0f32;
+    for h in 0..hops {
+        let (mut a, mut b) = (0.0f64, 0.0f64);
+        for i in h * hop..(h + 1) * hop {
+            let v = s.mono(i);
+            let d = v - prev;
+            prev = v;
+            a += (v * v) as f64;
+            b += (d * d) as f64;
+        }
+        full.push((10.0 * (a / hop as f64 + 1e-14).log10()) as f32);
+        high.push((10.0 * (b / hop as f64 + 1e-14).log10()) as f32);
+    }
+    (full, high)
+}
+
+/// How much each hop rises over the quietest of the three before it (dB),
+/// counting only hops within 50 dB of the loudest.
+fn rises(db: &[f32]) -> Vec<f32> {
+    let top = db.iter().fold(-140.0f32, |m, v| m.max(*v));
+    let gate = top - 50.0;
+    (0..db.len())
+        .map(|h| {
+            let now = db[h].max(db.get(h + 1).copied().unwrap_or(db[h]));
+            let before = (1..=3)
+                .map(|k| if h >= k { db[h - k] } else { -140.0 })
+                .fold(f32::MAX, f32::min);
+            if now < gate {
+                0.0
+            } else {
+                (now - before.max(gate - 10.0)).clamp(0.0, 60.0)
+            }
+        })
+        .collect()
+}
+
+/// Transient candidates: the rise of the level in 2.5 ms hops (broadband
+/// and in the highs, whichever is larger), local peaks of the rise, each
+/// placed at the first sample of the hit (minus a short pre-roll).
+pub fn find_onsets(s: &Sample, host: f32) -> Vec<(u32, f32)> {
+    let hop = ((host * 0.0025) as usize).max(16);
+    let hops = s.len / hop;
+    if hops < 4 {
+        return Vec::new();
+    }
+    let (full, high) = hop_levels(s, hop, hops);
+    let rise: Vec<f32> = rises(&full)
+        .iter()
+        .zip(rises(&high))
+        .map(|(a, b)| a.max(b))
+        .collect();
+    let mut out: Vec<(u32, f32)> = Vec::new();
+    let gap = (0.03 * host) as u32;
+    for h in 1..hops {
+        let v = rise[h];
+        if v < 2.0 {
+            continue;
+        }
+        let lo = h.saturating_sub(4);
+        let hi = (h + 4).min(hops - 1);
+        // A local peak (the first of equal ones).
+        if (lo..h).any(|k| rise[k] >= v) || (h + 1..=hi).any(|k| rise[k] > v) {
+            continue;
+        }
+        // The first sample above a quarter of the hit's peak.
+        let a = h.saturating_sub(1) * hop;
+        let b = ((h + 2) * hop).min(s.len);
+        let peak = (a..b).fold(0.0f32, |m, i| m.max(s.mono(i).abs()));
+        let first = (a..b)
+            .find(|&i| s.mono(i).abs() >= 0.25 * peak)
+            .unwrap_or(h * hop);
+        let at = first.saturating_sub((0.0005 * host) as usize) as u32;
+        if let Some(last) = out.last_mut() {
+            if at < last.0 + gap {
+                if v > last.1 {
+                    *last = (at, v);
+                }
+                continue;
+            }
+        }
+        out.push((at, v));
+        if out.len() >= MAX_ONSETS {
+            break;
+        }
+    }
+    out
+}
+
+/// Read, convert and analyse a sample file (on the loader thread).
+pub fn load_file(path: &str, host: f32) -> Result<(wav::Wav, Sample), String> {
+    let bytes = std::fs::read(path).map_err(|_| "cannot read the sample".to_string())?;
+    let w = wav::parse(&bytes)?;
+    drop(bytes);
+    let host_rate = host.round() as u32;
+    // Trim before converting: no point resampling what is dropped.
+    let keep = ((MAX_FRAMES as f64 * w.sample_rate as f64 / host as f64) as usize + 64)
+        .min(w.channels[0].len());
+    let chans: Vec<Vec<f32>> = w
+        .channels
+        .iter()
+        .map(|c| resample::offline(&c[..keep], w.sample_rate, host_rate))
+        .collect();
+    let s = Sample::new(&chans, host);
+    Ok((w, s))
+}
+
+/// Min and max of each waveform bin, scaled to the peak, into the scope.
+fn write_wave(shared: &Shared, s: &Sample) {
+    let sc = &shared.scope;
+    let peak = s.data.iter().fold(1e-9f32, |m, v| m.max(v.abs()));
+    for b in 0..WAVE_BINS {
+        let a = b * s.len / WAVE_BINS;
+        let e = ((b + 1) * s.len / WAVE_BINS).max(a + 1).min(s.len);
+        let (mut lo, mut hi) = (0.0f32, 0.0f32);
+        // Long bins: a stride keeps it quick, the picture stays the same.
+        let step = ((e - a) / 2048).max(1);
+        let mut i = a;
+        while i < e {
+            let (l, r) = s.frame(i);
+            lo = lo.min(l.min(r));
+            hi = hi.max(l.max(r));
+            i += step;
+        }
+        sc[S_WAVE + 2 * b].set(lo / peak);
+        sc[S_WAVE + 2 * b + 1].set(hi / peak);
+    }
+}
+
+// ------------------------------------------------------------ the mailbox
+
+struct Swap<T> {
+    new: Option<Option<Box<T>>>,
+    old: Option<Box<T>>,
+}
+
+/// One-way delivery to the audio thread (from NIRUNAM).
+pub struct Mailbox<T> {
+    slot: Mutex<Swap<T>>,
+    pending: AtomicBool,
+}
+
+impl<T> Default for Mailbox<T> {
+    fn default() -> Self {
+        Mailbox {
+            slot: Mutex::new(Swap {
+                new: None,
+                old: None,
+            }),
+            pending: AtomicBool::new(false),
+        }
+    }
+}
+
+impl<T> Mailbox<T> {
+    /// Loader: deliver `v` (None: remove), replacing anything undelivered.
+    pub fn post(&self, v: Option<Box<T>>) {
+        let (stale, trash) = {
+            let mut s = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+            let stale = s.new.replace(v);
+            (stale, s.old.take())
+        };
+        self.pending.store(true, Ordering::Release);
+        drop(stale);
+        drop(trash);
+    }
+
+    /// Loader: drop what the audio thread handed back.
+    pub fn collect(&self) {
+        let trash = self
+            .slot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .old
+            .take();
+        drop(trash);
+    }
+
+    pub fn pending(&self) -> bool {
+        self.pending.load(Ordering::Acquire)
+    }
+
+    /// Audio thread: swap in a delivery, never blocking or freeing.
+    /// Returns whether `cur` changed.
+    pub fn take(&self, cur: &mut Option<Box<T>>) -> bool {
+        if !self.pending() {
+            return false;
+        }
+        let Ok(mut s) = self.slot.try_lock() else {
+            return false;
+        };
+        if s.old.is_some() {
+            return false; // the loader has not collected the last one yet
+        }
+        match s.new.take() {
+            Some(v) => {
+                s.old = std::mem::replace(cur, v);
+                self.pending.store(false, Ordering::Release);
+                true
+            }
+            None => {
+                self.pending.store(false, Ordering::Release);
+                false
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------ the loader
+
+pub struct Loader {
+    pub quit: Arc<AtomicBool>,
+}
+
+impl Drop for Loader {
+    fn drop(&mut self) {
+        self.quit.store(true, Ordering::Release);
+    }
+}
+
+fn bump(shared: &Shared, slot: usize) {
+    let g = &shared.scope[slot];
+    g.set((g.get() + 1.0) % 1.0e6);
+}
+
+fn short(e: &str) -> String {
+    let e = e.trim();
+    if e.chars().count() > 34 {
+        let s: String = e.chars().take(33).collect();
+        format!("{s}.")
+    } else {
+        e.to_string()
+    }
+}
+
+fn rate_text(r: u32) -> String {
+    let k = r as f64 / 1000.0;
+    if (k - k.round()).abs() < 0.01 {
+        format!("{} kHz", k.round())
+    } else {
+        format!("{k:.1} kHz")
+    }
+}
+
+/// Load the sample in text slot 0 (or remove it) and post it.
+pub fn load_slot(shared: &Shared, path: &str, host: f32, mail: &Mailbox<Sample>) {
+    let sc = &shared.scope;
+    if path.is_empty() {
+        mail.post(None);
+        sc[S_STATE].set(0.0);
+        bump(shared, S_GEN);
+        return;
+    }
+    sc[S_STATE].set(1.0);
+    bump(shared, S_GEN);
+    shared.set_status("Loading sample...");
+    match load_file(path, host) {
+        Ok((w, s)) => {
+            let secs = s.len as f32 / host;
+            let trimmed = w.channels[0].len() as f64 / w.sample_rate as f64 > secs as f64 + 0.01;
+            sc[S_SECONDS].set(secs);
+            sc[S_RATE].set(w.sample_rate as f32);
+            sc[S_CHANNELS].set(s.channels as f32);
+            write_wave(shared, &s);
+            mail.post(Some(Box::new(s)));
+            sc[S_STATE].set(2.0);
+            bump(shared, S_GEN);
+            let ch = if w.file_channels > 1 {
+                "stereo"
+            } else {
+                "mono"
+            };
+            if trimmed {
+                shared.set_status(&format!("Loaded the first {:.0} s", secs));
+            } else {
+                shared.set_status(&format!(
+                    "{secs:.1} s, {} {ch} loaded",
+                    rate_text(w.sample_rate)
+                ));
+            }
+        }
+        Err(e) => {
+            mail.post(None);
+            sc[S_STATE].set(3.0);
+            bump(shared, S_GEN);
+            shared.set_status(&short(&e));
+        }
+    }
+}
+
+/// Start the loader thread for an instance at `host` Hz.
+pub fn spawn(shared: Arc<Shared>, host: f32, mail: Arc<Mailbox<Sample>>) -> Loader {
+    let quit = Arc::new(AtomicBool::new(false));
+    let q = quit.clone();
+    let run = move || {
+        let mut seen = u64::MAX;
+        let mut loaded = String::new();
+        while !q.load(Ordering::Acquire) {
+            let g = shared.strings_gen.load(Ordering::Acquire);
+            if g != seen {
+                seen = g;
+                let path = shared.string(0);
+                if path != loaded {
+                    loaded = path.clone();
+                    load_slot(&shared, &path, host, &mail);
+                }
+            }
+            mail.collect();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    if std::thread::Builder::new()
+        .name("nirusample-loader".into())
+        .spawn(run)
+        .is_err()
+    {
+        quit.store(true, Ordering::Release);
+    }
+    Loader { quit }
+}

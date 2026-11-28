@@ -1,0 +1,27 @@
+# Metal stretched into a sustained, singing resonance an octave down, like a bowed plate.
+name = "Bowed Metal"
+category = "Drones"
+
+[params]
+mode = "Granular"
+transpose = -12
+spray = 15
+grain_size = 250
+density = 60
+scatter = 0.05
+stretch = 6
+attack = "1.2 s"
+release = "3 s"
+filter = "Ladder"
+cutoff = 3000
+reso = 55
+fenv = 25
+fenv_attack = "1 s"
+fenv_decay = "4 s"
+lfo_shape = "Sine"
+lfo_rate = 0.15
+lfo_filter = 25
+drive = 20
+reverb = 40
+reverb_decay = "10 s"
+output = 2

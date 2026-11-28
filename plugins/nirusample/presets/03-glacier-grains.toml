@@ -1,0 +1,21 @@
+# Wide grains drifting through the sample 32 times slower, an octave down: ice moving.
+name = "Glacier Grains"
+category = "Drones"
+
+[params]
+mode = "Granular"
+transpose = -12
+spray = 600
+grain_size = 600
+density = 18
+scatter = 0.3
+stretch = 32
+attack = "4 s"
+release = "10 s"
+filter = "Low"
+cutoff = 1800
+reso = 15
+reverb = 55
+reverb_size = 100
+reverb_decay = "25 s"
+width = 160

@@ -1,0 +1,20 @@
+# A struck bell or bowl whose ring is looped and held, fading over many seconds.
+name = "Infinite Bell"
+category = "Pads"
+
+[params]
+loop = "On"
+loop_start = 30
+loop_end = 60
+xfade = 60
+attack = 5
+decay = "8 s"
+sustain = 70
+release = "12 s"
+lfo_shape = "Sine"
+lfo_rate = 0.08
+lfo_pitch = 5
+reverb = 50
+reverb_size = 90
+reverb_decay = "20 s"
+width = 140

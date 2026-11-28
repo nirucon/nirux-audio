@@ -1,0 +1,23 @@
+# Voices smeared into a far-away choir: slow grains, a worn tone and a very long hall.
+name = "Distant Choir"
+category = "Voices"
+
+[params]
+mode = "Granular"
+spray = 120
+grain_size = 300
+density = 35
+scatter = 0.12
+stretch = 4
+voices = "12"
+attack = "2 s"
+release = "6 s"
+filter = "Low"
+cutoff = 2200
+reso = 5
+age = 25
+reverb = 70
+reverb_size = 95
+reverb_decay = "18 s"
+width = 170
+output = -1.5

@@ -1,0 +1,18 @@
+# A voice or spoken word stretched twelve times longer at its own pitch.
+name = "Stretched Voice"
+category = "Voices"
+
+[params]
+mode = "Granular"
+spray = 30
+grain_size = 180
+density = 40
+stretch = 12
+attack = 400
+release = "3 s"
+filter = "Ladder"
+cutoff = 6000
+reso = 15
+reverb = 30
+reverb_decay = "7 s"
+width = 120

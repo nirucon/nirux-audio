@@ -1,0 +1,19 @@
+# The sample backwards with a slow swell, a soft vibrato and a long dark hall.
+name = "Reverse Ghost"
+category = "Atmospheres"
+
+[params]
+reverse = "On"
+attack = 800
+release = "2.5 s"
+filter = "Low"
+cutoff = 2500
+reso = 25
+lfo_shape = "Sine"
+lfo_rate = 0.2
+lfo_pitch = 8
+reverb = 60
+reverb_size = 90
+reverb_decay = "15 s"
+width = 150
+output = -2

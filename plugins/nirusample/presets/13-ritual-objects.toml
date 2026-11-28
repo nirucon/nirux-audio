@@ -1,0 +1,21 @@
+# Bowls, bones, bells and wood cut at their transients, a little lower and in a dark room.
+name = "Ritual Objects"
+category = "Slices"
+
+[params]
+mode = "Slice"
+slice_mode = "Transient"
+slices = "16"
+sensitivity = 45
+transpose = -5
+attack = 0
+release = 800
+velocity = 70
+filter = "Ladder"
+cutoff = 5000
+reso = 20
+age = 20
+reverb = 35
+reverb_size = 80
+reverb_decay = "6 s"
+output = 2

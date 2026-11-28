@@ -1,0 +1,18 @@
+# A recording of struck scrap metal cut at every hit, one hit per key from C1.
+name = "Scrap Metal Keys"
+category = "Slices"
+
+[params]
+mode = "Slice"
+slice_mode = "Transient"
+slices = "32"
+sensitivity = 60
+attack = 0
+decay = "1.5 s"
+sustain = 100
+release = 400
+velocity = 80
+drive = 35
+reverb = 15
+reverb_size = 60
+reverb_decay = "2.5 s"

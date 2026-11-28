@@ -1,0 +1,23 @@
+# Any loop or recording cut into 16 equal pieces with short, gritty, punchy envelopes.
+name = "Rust Rhythm"
+category = "Slices"
+
+[params]
+mode = "Slice"
+slices = "16"
+attack = 0
+decay = 300
+sustain = 40
+release = 150
+velocity = 90
+filter = "Ladder"
+cutoff = 7000
+reso = 30
+fenv = 30
+fenv_attack = 0
+fenv_decay = 200
+drive = 45
+age = 30
+reverb = 10
+reverb_decay = "1.8 s"
+output = 4

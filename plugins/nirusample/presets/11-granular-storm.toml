@@ -1,0 +1,24 @@
+# Dense short grains thrown all over the sample at scattered pitches: noise, rain, debris.
+name = "Granular Storm"
+category = "Atmospheres"
+
+[params]
+mode = "Granular"
+position = 50
+spray = 1500
+grain_size = 40
+density = 150
+scatter = 7
+stretch = 2
+release = "1.5 s"
+filter = "Band"
+cutoff = 1200
+reso = 30
+lfo_shape = "S&H"
+lfo_rate = 3
+lfo_filter = 50
+lfo_position = 60
+drive = 40
+reverb = 30
+width = 190
+output = 2

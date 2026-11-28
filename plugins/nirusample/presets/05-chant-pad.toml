@@ -1,0 +1,26 @@
+# A sung or hummed note looped smoothly into a pad, with a slow filter bloom and vibrato.
+name = "Chant Pad"
+category = "Pads"
+
+[params]
+loop = "On"
+loop_start = 25
+loop_end = 75
+xfade = 50
+voices = "12"
+attack = "1.5 s"
+release = "4 s"
+filter = "Low"
+cutoff = 3000
+reso = 20
+fenv = 20
+fenv_attack = "2 s"
+fenv_decay = "6 s"
+keytrack = 50
+lfo_shape = "Triangle"
+lfo_rate = 4.5
+lfo_pitch = 6
+reverb = 45
+reverb_decay = "9 s"
+width = 130
+output = -1
