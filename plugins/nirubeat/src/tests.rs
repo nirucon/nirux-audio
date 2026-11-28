@@ -252,6 +252,13 @@ fn expected_pitch(v: usize, k: usize) -> Option<f32> {
         (TOM_HI, 4) => Some(150.0 * 1.6),
         (METAL, 3) => Some(620.0),
         (GONG, 4) => Some(147.0),
+        (KICK, 6) => Some(56.0),
+        (WAR, 6) => Some(46.0),
+        (WAR, 7) => Some(87.3),
+        (TOM_LO, 6) => Some(74.0),
+        (TOM_HI, 6) => Some(110.0),
+        (TOM_LO, 7) => Some(87.3),
+        (TOM_HI, 7) => Some(130.8),
         // Add-on types that glide (Synth, Bodhran, Scrape) or have no
         // one pitch are measured in `addon`.
         (_, 3..) => None,
@@ -283,6 +290,12 @@ fn expected_decay(v: usize, k: usize) -> (f32, f32) {
         (WAR, 4) => (1.2, 4.0),
         (GONG, 3) => (2.0, 12.0),
         (KICK, 0) => (0.4, 1.5),
+        (KICK, 6) => (0.5, 1.6),
+        (KICK, 7) => (0.4, 1.2),
+        (SNARE, 7) => (0.6, 2.0),
+        (SNARE, 8) => (0.3, 0.6),
+        (TOM_LO | TOM_HI, 6) => (0.5, 1.6),
+        (TOM_LO | TOM_HI, 7) => (0.8, 3.0),
         (KICK, _) => (0.15, 0.9),
         (WAR, _) => (0.6, 4.0),
         (SNARE, 1) => (0.1, 0.4),
@@ -792,7 +805,7 @@ fn extremes_stay_finite_at_every_rate() {
 #[test]
 fn factory_presets_parse_and_their_patterns_apply() {
     let mut names = std::collections::HashSet::new();
-    assert!((25..=28).contains(&FACTORY.len()));
+    assert!((29..=32).contains(&FACTORY.len()));
     for text in FACTORY.iter() {
         assert!(text.starts_with("# "), "a preset starts with a comment");
         let p = parse_preset(&PARAMS, text, true);
@@ -1007,6 +1020,10 @@ fn cost() {
         "Monolith",
         "Bone Orchard",
         "Smoke Room Noir",
+        "Slaughter Hall",
+        "Black Basilica",
+        "Velvet Doom",
+        "Gated Cathedral 1985",
     ] {
         let mut rig = Rig::new(sr);
         rig.preset(name);
@@ -1090,3 +1107,5 @@ mod addon;
 mod v05;
 #[path = "tests_06.rs"]
 mod v06;
+#[path = "tests_07.rs"]
+mod v07;

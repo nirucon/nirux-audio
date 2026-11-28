@@ -5,8 +5,10 @@
 //! stereo outputs. CLAP and VST3 (an instrument that loads files).
 pub mod display;
 pub mod help;
+pub mod library;
 pub mod master;
 pub mod midi;
+pub mod packs;
 pub mod params;
 pub mod resample;
 pub mod samples;
@@ -55,6 +57,10 @@ pub static FACTORY: &[&str] = &[
     include_str!("../presets/23-steel-cathedral.toml"),
     include_str!("../presets/24-black-factory.toml"),
     include_str!("../presets/25-gothic-machine-1986.toml"),
+    include_str!("../presets/26-slaughter-hall.toml"),
+    include_str!("../presets/27-black-basilica.toml"),
+    include_str!("../presets/28-velvet-doom.toml"),
+    include_str!("../presets/29-gated-cathedral-1985.toml"),
 ];
 
 pub const INFO: PluginInfo = PluginInfo {
@@ -99,7 +105,13 @@ pub const SC_TEMPO: usize = SC_SONG_POS + 1;
 pub const SC_VIEW: usize = SC_TEMPO + 1;
 /// Bumped by mixer and song mouse events so their displays redraw.
 pub const SC_VIEW_TICK: usize = SC_VIEW + 1;
-pub const SCOPE_LEN: usize = SC_VIEW_TICK + 1;
+/// The PATTERNS view: the source shown (0 kits, 1 packs, 2 the user's).
+pub const SC_LIB_SRC: usize = SC_VIEW_TICK + 1;
+/// The PATTERNS view: the page of the list.
+pub const SC_LIB_PAGE: usize = SC_LIB_SRC + 1;
+/// A SAVE waiting for its name: 1 to 8 one pattern (A to H), 9 all.
+pub const SC_LIB_SAVE: usize = SC_LIB_PAGE + 1;
+pub const SCOPE_LEN: usize = SC_LIB_SAVE + 1;
 
 /// The General MIDI drum notes, then the chromatic map from C1 (24).
 pub fn note_voice(key: u8) -> Option<usize> {
@@ -227,7 +239,7 @@ pub fn strip_targets(values: &[f32], v: usize) -> (f32, f32, f32) {
 
 /// The natural decay (s) of each voice at noon (its longest type), for
 /// the reported tail.
-const NATURAL: [f32; VOICES] = [1.1, 3.5, 1.2, 0.6, 0.7, 0.7, 0.9, 0.12, 1.2, 2.4, 1.8, 12.0];
+const NATURAL: [f32; VOICES] = [1.4, 3.5, 2.0, 0.6, 1.3, 1.3, 0.9, 0.12, 1.2, 2.4, 1.8, 12.0];
 
 pub struct NiruBeat {
     sr: f32,
@@ -748,6 +760,10 @@ impl Plugin for NiruBeat {
     fn factory_presets() -> &'static [&'static str] {
         FACTORY
     }
+    fn presets_load_data() -> bool {
+        // A kit is sounds only: its patterns load from the PATTERNS view.
+        false
+    }
     fn editor() -> EditorSpec {
         display::editor_spec()
     }
@@ -774,17 +790,9 @@ impl Plugin for NiruBeat {
     }
     fn new(sr: f32, _max_block: usize, shared: Arc<Shared>) -> Self {
         let sr = sr.max(8000.0);
-        // A new instance starts on Init's beat, as the LCD says (a project's
-        // saved pattern, even an empty one, replaces it when the host loads
-        // the state).
-        if (0..seq::DATA_LEN).all(|i| shared.data_get(i) == 0) {
-            if let Some(d) = FACTORY
-                .first()
-                .and_then(|t| niruaudio::preset::parse_preset(&PARAMS, t, true).data)
-            {
-                shared.set_data_hex(&d);
-            }
-        }
+        // A new instance starts with an empty grid (since 0.7): it plays
+        // MIDI from the host and nothing of its own until patterns are
+        // drawn or loaded from the PATTERNS view.
         let boxes = samples::boxes();
         let loader = samples::spawn(shared.clone(), sr, boxes.clone());
         NiruBeat {

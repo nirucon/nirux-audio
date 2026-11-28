@@ -14,8 +14,11 @@
 //! the voices with OUT, Pan, Room send, a level fader with a live meter,
 //! Mute and Solo; MAIN with the room return, the room decay and the main
 //! output level. The song view: SONG MODE, the chain of up to 32 patterns
-//! and the MIDI export.
+//! and the MIDI export. The PATTERNS view (0.7): the pattern library
+//! (`library`): the kits' patterns, the genre packs and the user's own
+//! files, loaded one pattern or a whole set at a time, and SAVE.
 use crate::display::{self, button, engraved, knob, COLUMN_R, GRID_R};
+use crate::library::{self, Save, Source};
 use crate::midi::{self, What};
 use crate::params::*;
 use crate::seq;
@@ -30,14 +33,23 @@ use std::sync::{Mutex, OnceLock};
 pub const GRID_VIEW: usize = 0;
 pub const MIXER_VIEW: usize = 1;
 pub const SONG_VIEW: usize = 2;
-const VIEW_NAMES: [&str; 3] = ["GRID", "MIXER", "SONG"];
+pub const PATTERNS_VIEW: usize = 3;
+pub const VIEWS: usize = 4;
+const VIEW_NAMES: [&str; VIEWS] = ["GRID", "MIXER", "SONG", "PATTERNS"];
+/// The widths of the VIEW buttons (they share the column's width).
+const VIEW_W: [f32; VIEWS] = [37.0, 43.0, 38.0, 58.0];
 
 pub fn view(shared: &Shared) -> usize {
-    (shared.scope[SC_VIEW].get().max(0.0) as usize).min(SONG_VIEW)
+    (shared.scope[SC_VIEW].get().max(0.0) as usize).min(PATTERNS_VIEW)
 }
 
 pub fn set_view(shared: &Shared, v: usize) {
-    shared.scope[SC_VIEW].set(v.min(SONG_VIEW) as f32);
+    let v = v.min(PATTERNS_VIEW);
+    if v == PATTERNS_VIEW && view(shared) != v {
+        // The user's files may have changed outside.
+        library::rescan();
+    }
+    shared.scope[SC_VIEW].set(v as f32);
 }
 
 /// 0: no solo anywhere, 1: this voice is soloed, 2: silent by another solo.
@@ -85,6 +97,19 @@ pub enum Item {
     LastPath(R),
     Caption(R, &'static str),
     Text(R, &'static str),
+    /// PATTERNS view: a source (kits, packs, the user's).
+    LibSource(R, usize),
+    /// SAVE PATTERN x (0) or SAVE ALL PATTERNS (1).
+    LibSave(R, u8),
+    LibFolder(R),
+    /// What the list shows.
+    LibTitle(R),
+    LibPrev(R),
+    LibNext(R),
+    /// "1 / 3".
+    LibPage(R),
+    /// Row `i` of the list's page: a set's name, its letters, LOAD ALL.
+    LibRow(R, usize),
 }
 
 const MIX_KNOB: f32 = 28.0;
@@ -134,7 +159,15 @@ pub fn bounds(it: &Item) -> R {
         | Item::SongInfo(r)
         | Item::LastPath(r)
         | Item::Caption(r, _)
-        | Item::Text(r, _) => r.grow(1.0),
+        | Item::Text(r, _)
+        | Item::LibSource(r, _)
+        | Item::LibSave(r, _)
+        | Item::LibFolder(r)
+        | Item::LibTitle(r)
+        | Item::LibPrev(r)
+        | Item::LibNext(r)
+        | Item::LibPage(r)
+        | Item::LibRow(r, _) => r.grow(1.0),
     }
 }
 
@@ -305,12 +338,132 @@ pub fn song_items() -> &'static [Item] {
     })
 }
 
+/// Rows of the pattern list on one page.
+pub const LIB_ROWS: usize = 10;
+
+pub fn lib_row_rect(i: usize) -> R {
+    R::new(
+        GRID_R.x + 4.0,
+        GRID_R.y + 24.0 + i as f32 * 26.0,
+        GRID_R.w - 8.0,
+        24.0,
+    )
+}
+
+/// The parts of a list row (relative to it): pattern letter `k`.
+pub fn lib_letter(k: usize) -> R {
+    R::new(440.0 + k as f32 * 36.0, 2.0, 33.0, 20.0)
+}
+
+/// LOAD ALL, relative to its row.
+pub const LIB_LOAD_ALL: R = R::new(744.0, 2.0, 128.0, 20.0);
+
+const LIB_HELP: [&str; 5] = [
+    "Loading never changes the sounds.",
+    "A letter: that pattern into the",
+    "pattern shown (Pattern buttons).",
+    "LOAD ALL replaces A to H and",
+    "sets Swing and Humanize.",
+];
+
+pub fn lib_items() -> &'static [Item] {
+    static I: OnceLock<Vec<Item>> = OnceLock::new();
+    I.get_or_init(|| {
+        let mut out = Vec::new();
+        let x = COLUMN_R.x + 8.0;
+        let y = COLUMN_R.y;
+        let w = COLUMN_R.w - 16.0;
+        out.push(Item::Caption(R::new(x, y + 6.0, w, 12.0), "Load from"));
+        for k in 0..3 {
+            out.push(Item::LibSource(
+                R::new(x, y + 20.0 + k as f32 * 26.0, w, 22.0),
+                k,
+            ));
+        }
+        out.push(Item::Caption(
+            R::new(x, y + 104.0, w, 12.0),
+            "Save to My patterns",
+        ));
+        out.push(Item::LibSave(R::new(x, y + 118.0, w, 22.0), 0));
+        out.push(Item::LibSave(R::new(x, y + 144.0, w, 22.0), 1));
+        out.push(Item::LibFolder(R::new(x, y + 170.0, w, 22.0)));
+        for (k, t) in LIB_HELP.iter().enumerate() {
+            out.push(Item::Text(
+                R::new(x, y + 204.0 + k as f32 * 14.0, w, 13.0),
+                t,
+            ));
+        }
+        out.push(Item::LibTitle(R::new(
+            GRID_R.x + 8.0,
+            GRID_R.y + 4.0,
+            640.0,
+            16.0,
+        )));
+        let rx = GRID_R.right() - 8.0;
+        out.push(Item::LibPrev(R::new(
+            rx - 124.0,
+            GRID_R.y + 2.0,
+            34.0,
+            19.0,
+        )));
+        out.push(Item::LibPage(R::new(rx - 86.0, GRID_R.y + 2.0, 48.0, 19.0)));
+        out.push(Item::LibNext(R::new(rx - 34.0, GRID_R.y + 2.0, 34.0, 19.0)));
+        for i in 0..LIB_ROWS {
+            out.push(Item::LibRow(lib_row_rect(i), i));
+        }
+        out
+    })
+}
+
 pub fn items(view: usize) -> &'static [Item] {
     match view {
         MIXER_VIEW => mixer_items(),
         SONG_VIEW => song_items(),
+        PATTERNS_VIEW => lib_items(),
         _ => &[],
     }
+}
+
+/// The source the PATTERNS view shows.
+pub fn lib_source(shared: &Shared) -> Source {
+    Source::from_index(shared.scope[SC_LIB_SRC].get().max(0.0) as usize)
+}
+
+pub fn lib_pages(src: Source) -> usize {
+    library::count(src).div_ceil(LIB_ROWS).max(1)
+}
+
+pub fn lib_page(shared: &Shared) -> usize {
+    let src = lib_source(shared);
+    (shared.scope[SC_LIB_PAGE].get().max(0.0) as usize).min(lib_pages(src) - 1)
+}
+
+/// The set index row `i` shows.
+pub fn lib_index(shared: &Shared, i: usize) -> usize {
+    lib_page(shared) * LIB_ROWS + i
+}
+
+fn set_lib_page(shared: &Shared, page: i64) {
+    let n = lib_pages(lib_source(shared)) as i64;
+    shared.scope[SC_LIB_PAGE].set(page.clamp(0, n - 1) as f32);
+}
+
+/// What a click at `x` (relative to a row) hits: a letter, LOAD ALL.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowPart {
+    Name,
+    Letter(usize),
+    LoadAll,
+}
+
+pub fn row_part(x: f32, y: f32) -> RowPart {
+    if let Some(k) = (0..seq::PATTERN_COUNT).find(|&k| lib_letter(k).grow(1.5).contains(x, y)) {
+        return RowPart::Letter(k);
+    }
+    if LIB_LOAD_ALL.contains(x, y) {
+        return RowPart::LoadAll;
+    }
+    RowPart::Name
 }
 
 // --------------------------------------------------------------- state
@@ -376,6 +529,20 @@ fn state(it: &Item, tile: R, shared: &Shared) -> u64 {
                 | (seq::song_len(shared) as u64) << 12
         }
         Item::LastPath(_) => LAST_GEN.load(Ordering::Relaxed),
+        Item::LibSource(_, k) => {
+            ((lib_source(shared) as usize == k) as u64)
+                | (library::count(Source::from_index(k)) as u64) << 1
+        }
+        Item::LibSave(_, 0) => shared.get(PATTERN) as u64,
+        Item::LibTitle(_) | Item::LibPage(_) => {
+            lib_source(shared) as u64 | (lib_page(shared) as u64) << 2 | library::generation() << 12
+        }
+        Item::LibRow(_, i) => {
+            let src = lib_source(shared);
+            let idx = lib_index(shared, i);
+            let id = library::with_set(src, idx, |s| s.ident()).unwrap_or(0);
+            id ^ (src as u64) << 60 ^ (idx as u64) << 48 ^ (shared.get(PATTERN) as u64) << 44
+        }
         _ => 0,
     }
 }
@@ -397,6 +564,11 @@ pub fn dynamic(it: &Item) -> bool {
             | Item::Slot(..)
             | Item::Export(..)
             | Item::LastPath(_)
+            | Item::LibSource(..)
+            | Item::LibSave(_, 0)
+            | Item::LibTitle(_)
+            | Item::LibPage(_)
+            | Item::LibRow(..)
     ) || matches!(it, Item::Name(_, i) if *i < VOICES)
 }
 
@@ -427,7 +599,7 @@ pub fn overlays() -> &'static [Overlay] {
     static O: OnceLock<Vec<Overlay>> = OnceLock::new();
     O.get_or_init(|| {
         let mut out = Vec::new();
-        for view in [MIXER_VIEW, SONG_VIEW] {
+        for view in [MIXER_VIEW, SONG_VIEW, PATTERNS_VIEW] {
             for (k, it) in items(view).iter().enumerate() {
                 if dynamic(it) {
                     let b = bounds(it);
@@ -812,6 +984,48 @@ fn draw_item(c: &mut Canvas, it: &Item, tile: R, shared: &Shared, pal: &Palette)
                 &t,
             );
         }
+        Item::LibSource(r, k) => {
+            let src = Source::from_index(k);
+            let t = format!("{}  ({})", src.name(), library::count(src));
+            button(c, r, pal, lib_source(shared) == src, &t);
+        }
+        Item::LibSave(r, 0) => {
+            let t = format!("SAVE PATTERN {}", PATTERNS[display::pattern_shown(shared)]);
+            button(c, r, pal, false, &t);
+        }
+        Item::LibSave(r, _) => button(c, r, pal, false, "SAVE ALL PATTERNS"),
+        Item::LibFolder(r) => button(c, r, pal, false, "OPEN FOLDER"),
+        Item::LibTitle(r) => {
+            let t = match lib_source(shared) {
+                Source::Kits => "Each kit's own patterns (choosing a kit loads only its sounds)",
+                Source::Packs => "Genre packs: eight grooves each, for any kit",
+                Source::User => {
+                    "My patterns: saved with SAVE, in ~/.local/share/nirux-audio/nirubeat-patterns"
+                }
+            };
+            engraved(c, r.x, r.y + 3.0, Align::Left, pal, t, 8.0);
+        }
+        Item::LibPrev(r) => button(c, r, pal, false, "<"),
+        Item::LibNext(r) => button(c, r, pal, false, ">"),
+        Item::LibPage(r) => {
+            c.rrect(r, 3.0, pal.lcd_bg, 1.0);
+            let t = format!(
+                "{} / {}",
+                lib_page(shared) + 1,
+                lib_pages(lib_source(shared))
+            );
+            c.text(
+                Face::Mono,
+                9.0,
+                r.cx(),
+                r.y + 4.5,
+                Align::Center,
+                pal.lcd_on,
+                1.0,
+                &t,
+            );
+        }
+        Item::LibRow(r, i) => draw_lib_row(c, r, i, shared, pal),
         Item::Caption(r, t) => engraved(c, r.x, r.y + 1.0, Align::Left, pal, t, 8.0),
         Item::Text(r, t) => {
             c.text(
@@ -828,15 +1042,102 @@ fn draw_item(c: &mut Canvas, it: &Item, tile: R, shared: &Shared, pal: &Palette)
     }
 }
 
+fn draw_lib_row(c: &mut Canvas, r: R, i: usize, shared: &Shared, pal: &Palette) {
+    let src = lib_source(shared);
+    let idx = lib_index(shared, i);
+    let at = |q: R| R::new(r.x + q.x, r.y + q.y, q.w, q.h);
+    let shown = library::with_set(src, idx, |set| {
+        // Like the mixer's insets, so the rows follow the theme.
+        let bg = pal.chassis.mix(pal.panel, 0.55);
+        let fill = bg.mix(pal.inset, if i % 2 == 0 { 0.4 } else { 0.25 });
+        c.rrect(r, 4.0, fill, 1.0);
+        c.rrect_stroke(r, 4.0, bg.mix(Rgb::BLACK, 0.25), 0.6, 1.0);
+        c.text(
+            Face::Sans,
+            11.0,
+            r.x + 10.0,
+            r.y + 5.5,
+            Align::Left,
+            pal.text,
+            1.0,
+            &set.name,
+        );
+        let info = if set.one {
+            format!(
+                "one pattern, {} steps",
+                set.pats
+                    .iter()
+                    .flatten()
+                    .map(|d| d.len())
+                    .next()
+                    .unwrap_or(16)
+            )
+        } else {
+            set.info.clone()
+        };
+        c.text(
+            Face::Mono,
+            8.5,
+            r.x + 262.0,
+            r.y + 7.0,
+            Align::Left,
+            pal.label,
+            1.0,
+            &info,
+        );
+        for k in 0..seq::PATTERN_COUNT {
+            let q = at(lib_letter(k));
+            if set.pats[k].is_some() {
+                button(c, q, pal, false, PATTERNS[k]);
+            } else {
+                c.rrect_stroke(q, 3.0, pal.label, 0.25, 1.0);
+                c.text(
+                    Face::Sans,
+                    9.0,
+                    q.cx(),
+                    q.cy() - 5.5,
+                    Align::Center,
+                    pal.label,
+                    0.35,
+                    PATTERNS[k],
+                );
+            }
+        }
+        if !set.one {
+            button(c, at(LIB_LOAD_ALL), pal, false, "LOAD ALL  A TO H");
+        }
+    });
+    if shown.is_none() && idx == 0 && i == 0 {
+        let t = match src {
+            Source::User => {
+                "No saved patterns yet: SAVE PATTERN or SAVE ALL PATTERNS writes one here"
+            }
+            _ => "Nothing here",
+        };
+        c.text(
+            Face::Sans,
+            9.5,
+            r.x + 10.0,
+            r.y + 6.0,
+            Align::Left,
+            pal.label,
+            1.0,
+            t,
+        );
+    }
+}
+
 pub const MIXER_HEADER: &str = "SEPARATE OUTPUTS: set OUT on a strip, give the REAPER track 16 channels, then right-click the track > Build multichannel routing for output of selected tracks";
 pub const SONG_HEADER: &str =
     "SONG MODE: while the host plays, the chain plays from the start of the project, each slot one pass of its pattern";
 
+pub const PATTERNS_HEADER: &str = "PATTERNS: load grooves into the slots A to H. A kit (the preset menu) changes only the sounds; patterns stay until you load others here";
+
 pub fn draw_header(view: usize, c: &mut Canvas, rect: R, _shared: &Shared, pal: &Palette) {
-    let t = if view == MIXER_VIEW {
-        MIXER_HEADER
-    } else {
-        SONG_HEADER
+    let t = match view {
+        MIXER_VIEW => MIXER_HEADER,
+        PATTERNS_VIEW => PATTERNS_HEADER,
+        _ => SONG_HEADER,
     };
     c.text(
         Face::Sans,
@@ -851,13 +1152,26 @@ pub fn draw_header(view: usize, c: &mut Canvas, rect: R, _shared: &Shared, pal: 
 }
 
 pub fn view_rect(k: usize) -> R {
-    let w = display::VIEW_R.w / 3.0;
+    let k = k.min(VIEWS - 1);
+    let x: f32 = VIEW_W[..k].iter().sum();
     R::new(
-        display::VIEW_R.x + k as f32 * w,
+        display::VIEW_R.x + x,
         display::VIEW_R.y,
-        w - 3.0,
+        VIEW_W[k] - 3.0,
         display::VIEW_R.h,
     )
+}
+
+/// The VIEW button under `x` (relative to the VIEW display).
+pub fn view_at(x: f32) -> usize {
+    let mut edge = 0.0;
+    for (k, w) in VIEW_W.iter().enumerate() {
+        edge += w;
+        if x < edge {
+            return k;
+        }
+    }
+    VIEWS - 1
 }
 
 pub fn draw_view_buttons(c: &mut Canvas, _rect: R, shared: &Shared, pal: &Palette) {
@@ -873,8 +1187,7 @@ pub fn draw_view_buttons(c: &mut Canvas, _rect: R, shared: &Shared, pal: &Palett
 pub fn view_mouse(ev: MouseEvent, x: f32, shared: &Shared) -> bool {
     match ev {
         MouseEvent::Down { .. } => {
-            let k = (x / (display::VIEW_R.w / 3.0)).floor().clamp(0.0, 2.0) as usize;
-            set_view(shared, k);
+            set_view(shared, view_at(x));
             true
         }
         _ => false,
@@ -897,7 +1210,13 @@ pub(crate) fn item_at(view: usize, x: f32, y: f32) -> Option<Item> {
         | Item::Clear(r)
         | Item::Slot(r, _)
         | Item::Export(r, _)
-        | Item::OpenFolder(r) => r.contains(x, y),
+        | Item::OpenFolder(r)
+        | Item::LibSource(r, _)
+        | Item::LibSave(r, _)
+        | Item::LibFolder(r)
+        | Item::LibPrev(r)
+        | Item::LibNext(r)
+        | Item::LibRow(r, _) => r.contains(x, y),
         _ => false,
     })
 }
@@ -982,6 +1301,31 @@ pub fn mouse(view: usize, ev: MouseEvent, x: f32, y: f32, shared: &Shared) -> bo
                     }
                     None => shared.set_status("No folder for MIDI files"),
                 },
+                Item::LibSource(_, k) => {
+                    shared.scope[SC_LIB_SRC].set(k as f32);
+                    shared.scope[SC_LIB_PAGE].set(0.0);
+                    if Source::from_index(k) == Source::User {
+                        library::rescan();
+                    }
+                }
+                Item::LibSave(_, k) => {
+                    let what = if k == 0 {
+                        Save::One(display::pattern_shown(shared))
+                    } else {
+                        Save::All
+                    };
+                    library::ask_name(shared, what);
+                }
+                Item::LibFolder(_) => match library::dir() {
+                    Some(d) if std::fs::create_dir_all(&d).is_ok() => {
+                        midi::open_folder(&d);
+                        shared.set_status(&format!("Opening {}", midi::tilde(&d)));
+                    }
+                    _ => shared.set_status("No folder for patterns"),
+                },
+                Item::LibPrev(_) => set_lib_page(shared, lib_page(shared) as i64 - 1),
+                Item::LibNext(_) => set_lib_page(shared, lib_page(shared) as i64 + 1),
+                Item::LibRow(r, i) => return lib_row_click(shared, i, x - r.x, y - r.y),
                 _ => return false,
             }
             true
@@ -1022,10 +1366,31 @@ pub fn mouse(view: usize, ev: MouseEvent, x: f32, y: f32, shared: &Shared) -> bo
                 seq::set_song_entry(shared, i, (seq::song_entry(shared, i) + d) % 8);
                 true
             }
+            _ if view == PATTERNS_VIEW && GRID_R.contains(x, y) => {
+                let d = if dy > 0.0 { -1 } else { 1 };
+                set_lib_page(shared, lib_page(shared) as i64 + d);
+                true
+            }
             _ => false,
         },
         MouseEvent::Move => false,
     }
+}
+
+/// A click in list row `i` at `x`, `y` (relative to the row).
+pub fn lib_row_click(shared: &Shared, i: usize, x: f32, y: f32) -> bool {
+    let src = lib_source(shared);
+    let idx = lib_index(shared, i);
+    let to = display::pattern_shown(shared);
+    library::with_set(src, idx, |set| match row_part(x, y) {
+        RowPart::Letter(k) => library::load_one(shared, set, k, to),
+        RowPart::LoadAll if !set.one => {
+            library::load_all(shared, set);
+            true
+        }
+        _ => false,
+    })
+    .unwrap_or(false)
 }
 
 fn toggle(shared: &Shared, p: usize) {

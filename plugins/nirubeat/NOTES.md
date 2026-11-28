@@ -3,14 +3,19 @@
 NIRUBEAT is the ritual drum machine of NIRUX AUDIO: twelve voices
 synthesised from scratch (or played from user samples), a 32-step
 sequencer with eight patterns that follows the host's song position, kits
-as presets, a master section (drive, glue, tape, a dark room) and seven
-extra stereo outputs. CLAP and VST3 only (an instrument that loads files).
+as presets (sounds only), a pattern library, a master section (drive,
+glue, tape, a dark room) and seven extra stereo outputs. CLAP and VST3 only (an instrument that loads files).
 Editor: 1120 x 640 logical pixels, with three views in the top area
-(GRID, MIXER, SONG). Since 0.5: a mixer with solo and meters, song mode
+(GRID, MIXER, SONG, and PATTERNS since 0.7). Since 0.5: a mixer with solo and meters, song mode
 (a chain of patterns), MIDI export, MIDI note names for REAPER and a help
 line on every parameter. Since 0.6: nine heavy industrial and goth voice
 types, three Industrial Goth kits, new patterns in the add-on kits and a
-hover help line on every control NIRUBEAT draws itself.
+hover help line on every control NIRUBEAT draws itself. Since 0.7: kits
+are sounds only (choosing one never changes the patterns), a PATTERNS view
+with every kit's patterns, nine genre packs and the user's own pattern
+files, a new instance starts with an empty grid, and ten fat layered voice
+types with four kits built on them (orchestral and martial industrial, a
+dark cathedral, Brooklyn gothic doom and a huge 1985 goth machine).
 
 Every sound is synthesised in `src/voices.rs`; nothing is sampled or
 copied. The aim is the cold, dark and ritual percussion of dark ambient,
@@ -27,7 +32,9 @@ death industrial and early gothic rock.
 | `src/master.rs` | Drive, glue compressor, tape, the room (adapted from NIRUVERB) |
 | `src/samples.rs` | Sample slots, the loader thread and the mailbox (from NIRUNAM) |
 | `src/display.rs` | The editor layout and NIRUBEAT's own displays and mouse handling |
-| `src/views.rs` | The MIXER and SONG views (items, overlays, mouse) |
+| `src/views.rs` | The MIXER, SONG and PATTERNS views (items, overlays, mouse) |
+| `src/library.rs` | The pattern library: the kits' and packs' pattern sets, the user's pattern files (format, save, scan), loading |
+| `src/packs.rs` | The nine genre packs as step text (eight patterns each) |
 | `src/help.rs` | The hover help of NIRUBEAT's own controls (`Plugin::display_help`) and a line per voice type |
 | `src/midi.rs` | MIDI export: patterns to a standard MIDI file |
 | `src/wav.rs`, `src/resample.rs` | Copied unchanged from NIRUNAM |
@@ -36,7 +43,8 @@ death industrial and early gothic rock.
 | `src/tests_addon.rs` | Tests of the add-on types and kits, and that 0.3.0 sounds as before |
 | `src/tests_05.rs` | Tests of the 0.5 additions (note names, mixer, MIDI export, song mode, views) |
 | `src/tests_06.rs` | Tests of the 0.6 additions (heavy types and kits, hover help, the seven-type panel) and that 0.5 sounds as before |
-| `examples/snap_views.rs` | Pictures of each view: `cargo run -p nirubeat --example snap_views -- THEME OUT.png grid/mixer/song/file [SCALE] [KIT] [VOICE] [X,Y]` (a kit by name, the voice the panel shows, a spot where the mouse rests so the help line shows) |
+| `src/tests_07.rs` | Tests of the 0.7 additions (kits leave the patterns, the empty new instance, the library, the packs, pattern files, the PATTERNS view, the fat types and kits); `analyse_types` (ignored) prints band levels of chosen types: `TYPES="kick:doom,snare:cannon" cargo test -p nirubeat --release analyse_types -- --ignored --nocapture` |
+| `examples/snap_views.rs` | Pictures of each view: `cargo run -p nirubeat --example snap_views -- THEME OUT.png grid/mixer/song/patterns/packs/mine/file [SCALE] [KIT] [VOICE] [X,Y]` (a kit by name, the voice the panel shows, a spot where the mouse rests so the help line shows; `mine` saves two example files into `$SNAP_PATTERN_DIR` or a temporary folder, never the library) |
 | `src/legacy_fingerprints.txt` | Every 0.3.0 voice type and kit pattern as 50 ms level windows, written before the add-ons |
 | `src/addon_fingerprints.txt` | Every add-on type of 0.4 and 0.5 and every pattern the add-on kits had in 0.5, written before the 0.6 types |
 
@@ -159,6 +167,52 @@ Measured like the others (velocity 1, knobs at noon, room off):
 | Metal Hammer | -7.5 dBFS | 1.00 s | 410 Hz |
 | Chain Heavy | -7 dBFS | 0.19 s | centroid 3.2 kHz |
 
+### Fat types (0.7)
+
+Appended after the 0.6 types of each voice (`TYPES_06` in `tests_07.rs`),
+so every older kit and project keeps its sound. They are built in
+`Inst::trigger_fat` as layers, the way a big drum is recorded and mixed: a
+transient, a body, a sub and a room, glued by the soft distortion of 0.6.
+Four blocks of their own, off for every older type (the fingerprint tests
+of 0.3.0 and 0.5 still pass): a sub layer (a second sine with its own
+pitch fall and attack), a room layer (filtered noise with an attack and a
+long decay, moved by the random motion), delayed strikes on parts of the
+modal bank (several drums a few ms apart, each with its mallet and slap)
+and an attack on the squares (a swelling cymbal).
+
+| Voice | Fat types | How it is made | Snap knob |
+| --- | --- | --- | --- |
+| Kick | Doom | The huge natural kick: a bright beater (high-passed, kept clean above the drive), a 56 Hz body swept from 2.6 times with its shell knock (1.62), a 42 Hz sub that rises in 6 ms and rings 1.2 s, four low shell and room modes, a room of low noise rising in 14 ms, glued (drive 1.9) | Click (the beater) |
+| Kick | Layer | The eighties machine kick at its biggest: a tight 60 Hz punch swept from 6 times, a 46 Hz sub boom falling from 1.35 times, a short room burst and a sharp click, driven | Click |
+| War Drum | Ensemble | Three taiko (62, 55 and 70 Hz) struck 11 and 23 ms apart (a little random), each with its skin modes, mallet and slap; a sub, a low bloom and a hall rumble | Mallet |
+| War Drum | Cassa | The orchestral bass drum: a 46 Hz boom of 2.6 s, skin modes blooming from a low exciter, a 31 Hz sub swelling in, a hall of low noise, a felt mallet | Mallet (felt hardness) |
+| War Drum, Tom Low, Tom High | Kettle | A concert timpani at F2 (the toms: F2 and C3; Tune sets the note): the principal and the harmonic partials (1.5, 1.98, 2.44, 2.94, 3.42), a quick thump, a felt mallet, the pitch settling 0.8 % after the stroke, a little hall | Mallet / Sweep (felt hardness) |
+| Snare | Doom | The big wet snare: a 178 Hz body with its 1.68 partial, a 120 Hz shell layer under it, the wires, the stick, and a hall of twelve dense modes from 380 Hz plus a room of noise left ringing (no gate), glued | Snares |
+| Snare | Cannon | The huge gated eighties snare: a 172 Hz body, a 110 Hz low layer, a clap of three bursts in the transient, the wires and a dense hall from 360 Hz held open for 0.42 s and shut in 14 ms (Decay sets the gate), driven | Snares |
+| Tom Low, Tom High | Floor | A deep floor tom (74 / 110 Hz): the skin swept from up to 1.55 times, its modes blooming, a sub at 0.7 times, a room of noise | Sweep |
+| Gong | Crash | A crash cymbal: ring-modulated squares, bright noise and twelve high modes from 1.45 kHz, ringing 3 to 4 s; Swell brings it in with soft mallets (0 struck with a stick, noon a 0.35 s swell, full 1.4 s) | Swell |
+| Gong | Impact | A cinematic hit: a 52 Hz boom, a sub falling from 70 to 28 Hz, a crack of noise whose filter falls from 3 kHz to 120 Hz, a slab of metal (ten modes from 180 Hz) and a hall, driven | Swell (how much metal) |
+
+Measured like the others (velocity 1, knobs at noon, room off):
+
+| Voice / type | Peak | Decay to -40 dB | Pitch / centroid |
+| --- | --- | --- | --- |
+| Kick Doom / Layer | -6 dBFS | 0.80 / 0.68 s | 56 Hz / centroid 1.7 kHz |
+| War Drum Ensemble / Cassa / Kettle | -6 dBFS | 0.96 / 1.59 / 1.77 s | centroid 1.3 kHz / 46 Hz / 88 Hz |
+| Snare Doom / Cannon | -7.5 dBFS | 0.94 / 0.41 s (Cannon: held, then shut) | centroid 4.1 / 3.9 kHz |
+| Tom Low / High Floor | -7.5 dBFS | 0.83 s | 76 / 113 Hz |
+| Tom Low / High Kettle | -7.5 dBFS | 1.7 s | 88 / 131 Hz |
+| Gong Crash / Impact | -7.5 dBFS | 2.5 / 2.2 s | centroid 8 kHz / 1.6 kHz |
+
+What makes them fat, measured against the older types
+(`fat_types_have_their_character`): the Doom kick has 2.4 dB more sub at
+42 Hz than Boom from 0.15 to 0.5 s, 4 dB more room after it and a beater 4
+dB brighter than Boom's that is gone 20 dB later; Layer's boom at 46 Hz is
+14 dB above Punch's; the Doom snare's body at 150 Hz is 7 dB above
+Natural's and its hall still rings at -31 dB at half a second; Cannon is
+held 7 dB denser than Gothic with 4 dB more low end; Ensemble weighs 7 dB
+more than Taiko over its first 0.3 s and its three strokes are heard.
+
 The knobs of each voice: Type, Tune (+-24 semitones), Decay (a factor of
 1/4 to 4 on the natural decay, noon = 1), Tone (below noon a low pass from
 20 kHz down to 250 Hz, above noon a high shelf at 3.2 kHz up to +12 dB),
@@ -201,6 +255,12 @@ broken, the synthesised voice stays (the status line says why). Library:
 
 ### Sync
 
+A new instance starts with an empty grid (since 0.7): in Host mode it
+plays only the MIDI it gets until patterns are drawn or loaded, so a
+MIDI-only user hears nothing unexpected, and Host stays the default
+(an empty grid makes it the same as Off, and a pattern loaded later
+follows REAPER at once). Before 0.7 a new instance started on Init's beat.
+
 Play mode Host (default): the sequencer runs while the host plays and
 reads the host's song position each block: the position of sample i of a
 slice is `beats + (block_offset + i) * tempo / 60 / rate`. Every step,
@@ -225,7 +285,8 @@ idle it costs 0.03 % of a core.
 | 588 | Song chain length, 0 to 32 (appended in 0.5) |
 | 589-592 | Song chain: entry i in bits `4 * (i % 8)` of word `589 + i / 8`, the pattern 0 to 7 (appended in 0.5) |
 
-All zero is an empty 16-step pattern and an empty chain. A project or
+All zero is an empty 16-step pattern and an empty chain (a new
+instance's grid). A project or
 preset of 0.4 (588 words) loads with an empty chain; the factory kits
 were rewritten with the five new words as zeros (only the data string grew;
 `existing_kits_and_types_are_unchanged` still passes). Chance codes: 0 = 100 %, 1 = 75 %,
@@ -248,13 +309,89 @@ and the main hit 18 ms later), 2 = two hits, 3 = three hits.
   name ("36 C2", with middle C = C4 = 60 as REAPER shows it by default);
   "*" marks a soloed voice, "S" a voice with a sample ("!" a failed one), a
   digit its extra output. Voices silenced by another voice's solo are dim.
-- The voice panel shows the selected voice: type buttons (up to seven;
-  click to hear it), eight knobs (drag, Shift for fine, double or right click for the
+- The voice panel shows the selected voice: type buttons (up to seven in
+  a row, more in two rows; click to hear it), eight knobs (drag, Shift for fine, double or right click for the
   default, wheel), the output buttons and a one-line reminder of how to
   route the extra outputs in REAPER. Under the voice name: SYNTH or
   SAMPLE and both keys of the voice ("36 C2 / 24 C1").
-- GRID / MIXER / SONG (above the voice column) switch the top area.
+- GRID / MIXER / SONG / PATTERNS (above the voice column) switch the top
+  area.
 - The step strip above the grid shows the play position.
+
+## Patterns (PATTERNS view, 0.7)
+
+A kit is sounds only: choosing one in the preset menu (or with the LCD's
+arrows) changes the voices and the master and leaves the patterns, the
+song chain, the Pattern buttons, Play mode, Swing, Humanize and Song mode
+as they are (`Plugin::presets_load_data` is false, and those five
+parameters are `keep`). A saved project still restores everything. Grooves
+load from the PATTERNS view instead:
+
+- LOAD FROM: KITS (the patterns every factory kit carries, listed under
+  the kit's name with its tempo), GENRE PACKS and MY PATTERNS. The list
+  shows ten sets a page (< > or the wheel turn the pages); each row has the
+  set's name, its tempo, its letters A to H (dim where it has none) and
+  LOAD ALL.
+- A letter loads that pattern into the pattern the Pattern buttons show
+  (it fills that one slot, length and resolution included).
+- LOAD ALL A TO H replaces every slot (slots the set leaves empty become
+  empty) and sets Swing and Humanize to the set's.
+- Loading never changes a sound, the song chain or anything else.
+- SAVE PATTERN x writes the pattern shown, SAVE ALL PATTERNS every filled
+  pattern with Swing and Humanize. The LCD asks for a name (Enter saves,
+  Escape cancels); the file goes to
+  `~/.local/share/nirux-audio/nirubeat-patterns/` (under `$XDG_DATA_HOME`
+  when set) as `name.nbpat`. A file is never overwritten: a name that
+  exists gets `-2`, `-3` (and the set's name " 2", " 3"). OPEN FOLDER opens
+  the folder (to rename or delete files). The files load in any project
+  and any instance.
+- Every control has a hover line (the letters say which pattern goes
+  where: "Load B (32 steps) into A").
+
+The name is typed into the text slot `pattern_name` (appended to the
+strings in 0.7, emptied again once the file is written); the editor thread
+writes the file (`library::poll`, once a frame). The user's list is read
+again when the view opens, when MY PATTERNS is clicked and after a save.
+
+A pattern file is plain text:
+
+```text
+# NIRUBEAT patterns (load them from the PATTERNS view)
+name = "Doom crawl"
+patterns = "all"            (or "one": a SAVE PATTERN file)
+swing = 0
+humanize = 20
+
+[A]
+length = 16
+resolution = "1/16"
+kick = X . . .  . . . .  x . . .  . . . .
+snare = . . . .  . . . .  X . . .  . . . x?
+```
+
+One token per step: `.` a rest, `x` a hit, `X` an accent, followed by `?`
+(50 %), `:` (75 %) or `;` (25 %) and `f` (a flam), `2` or `3` (a ratchet).
+Voice keys are the parameter prefixes (`kick`, `war`, `snare`, `clap`,
+`tom_low`, `tom_high`, `frame`, `hat_closed`, `hat_open`, `metal`,
+`chain`, `gong`).
+
+### Genre packs
+
+Nine packs of eight grooves (A to H), written for any kit
+(`src/packs.rs`), with accents, flams, ratchets and chance steps where they
+belong; LOAD ALL also sets the pack's Swing and Humanize.
+
+| Pack | Tempo | Grooves |
+| --- | --- | --- |
+| Doom Half-Time | 60 to 80 BPM | The crawl with the snare on three, a pickup, dragging double kicks, a two-bar tom descent, kicks under a riff with crashes, a triplet shuffle (1/16T), a tom-and-kick breakdown with a flam, a sixteenth fill |
+| Funeral Doom | 40 to 60 BPM | In eighths: the dirge, a war drum toll, a 3/4 dirge, a procession with chance toms, toms and gong alone, double-time kicks under it, four bars of tolling, the last fill into the gong |
+| EBM | 115 to 130 BPM | Four on the floor, the body beat, the gallop, metal on the offbeats, broken, a two-bar build into a roll, half-time, a 1/32 machine roll |
+| Martial Industrial | 70 to 100 BPM | A field-snare march, drum corps triplet rolls, a war drum and anvil call, a funeral march in eighths, two bars with chains, a triplet march (1/16T), flams on every beat, the ending |
+| Goth 4/4 | 120 to 150 BPM | Driving eighths, accented sixteenths, tribal floor toms, open hats, the gallop, a verse into a tom fill, half-time, a tom fill with a flam |
+| 80s Drum Machine | 100 to 130 BPM | The classic, a syncopated kick, synth pop, a ballad with a gated tom, the fill, a sixteenth shuffle, two bars with a crash, hand claps |
+| Ritual and Tribal | 80 to 110 BPM | 6/8 in twelve steps, three against four on the toms, a procession, the frenzy, call and answer, a triplet frame roll, five against four, the climax |
+| Death Industrial | 60 to 90 BPM | A heavy pulse with chance metal, machinery, two sparse bars, pounding, hammering into ratchets, a 1/32 grind, a slow slam, the blast |
+| Odd Meters | 5/4 to 15/16 | 5/4 (3 + 2), 7/8, 9/8, 11/8, 13/16, 15/16, 7/4, 3-3-2 against 4/4 |
 
 ## Mixer (MIXER view)
 
@@ -397,7 +534,9 @@ Glue, Room, Room decay, Room darkness, Output, Humanize. Then 11 rows per
 voice in the order Type, Tune, Decay, Tone, Snap, Drive, Level, Pan, Room,
 Output, Mute (keys like `kick_tune`, `war_snap`, `hat_open_out`); 145 rows
 up to 0.4. Appended in 0.5: Song mode (`song`), then a Solo per voice
-(`kick_solo` to `gong_solo`); 158 in all. Every parameter has a help line
+(`kick_solo` to `gong_solo`); 158 in all. Since 0.7 Pattern, Play mode,
+Swing, Humanize and Song mode are `keep`: they belong to the patterns, so
+choosing a kit leaves them (a project still restores them). Every parameter has a help line
 (`ParamInfo::help`, under 40 characters, plain English); the kit shows it
 in the LCD when the mouse rests on one of its own widgets (the Pattern and
 Play buttons, Swing, Humanize and the master knobs). Since 0.6 every
@@ -411,8 +550,10 @@ item of the song view and the MIDI export. The voice panel and the voice column 
 
 ## Kits (factory presets)
 
-Grouped by category in the menu; each carries its patterns in `data`.
-Patterns A to D (some up to F) are filled; the rest are free for the user.
+Grouped by category in the menu. Each preset file still carries its
+patterns in `data`, but since 0.7 choosing a kit loads only its sounds:
+the patterns are in the PATTERNS view under the kit's name (KITS).
+Patterns A to D (some up to H) are filled.
 Levels are matched to about -17 to -22 dB RMS with peaks below -1.5 dBFS
 on pattern A at 100 BPM; the add-on and heavy kits keep every filled
 pattern at or below -1.5 dBFS.
@@ -458,6 +599,22 @@ plays six patterns with accents, flams and ratchets):
 | Black Factory | EBM and industrial dance: the distorted Rumble kick, Foundry snare layered with Slam, Grit hats on the offbeats, Hammer, Heavy chain, falling synth toms. A four on the floor, a gallop, a broken Skinny Puppy beat with ratchets and chance, a 32-step thrash run, a tom fill and a 1/32 factory press (110 to 128 BPM) | -18.8 dB RMS, -5.4 dB peak |
 | Gothic Machine 1986 | A goth rock drum machine: punch kick, the gated Gothic snare, Huge toms, machine hats, a tambourine shaker and a rim crack. A driving 4/4, a gallop with sixteenth hats, a tom and rim figure, a tom fill with a flam, a half-time ballad and a punk-goth run (125 to 150 BPM) | -19.2 dB RMS, -2.6 dB peak |
 
+The fat kits of 0.7 (categories Orchestral Industrial and Doom Goth, after
+every other; each has seven or eight patterns with accents, flams and
+ratchets; levels on pattern A at 100 BPM, every pattern peaks at or below
+-2.5 dBFS):
+
+| Kit | Character | Pattern A at 100 BPM |
+| --- | --- | --- |
+| Slaughter Hall | Orchestral martial industrial in the In Slaughter Natives spirit: the taiko Ensemble on the War Drum, a pair of Kettle timpani on the toms (F2 and B flat 2), the Doom kick as the great drum, a field snare (Doom, tuned up, more wires), Impact, Anvil and Heavy chains in a 5.5 s hall. A two-bar march, an anvil march, a timpani call, ensemble rolls, a triplet procession, impacts on every bar, a timpani and snare roll build-up, a ritual of anvil and chains (60 to 90 BPM) | -19.1 dB RMS, -3.7 dB peak |
+| Black Basilica | A dark cathedral: the Cassa orchestral bass drum, the Doom kick and a dark Doom snare in an 8 s stone church, a tolling Bell, Floor toms, bones in the crypt, a thunder sheet. A procession, a dirge, bell and bass drum in eighths, toms, a triplet crawl, a fill, a sparse groove with chance (50 to 75 BPM) | -18.3 dB RMS, -3.7 dB peak |
+| Velvet Doom | Gothic doom in the Type O Negative spirit: the huge natural Doom kick, the big wet Doom snare in a long room, deep Floor toms, swelling Crash, a ride on the open hat, a low Kettle under the riff. The half-time crawl, a two-bar riff, a floor tom groove, the stomp, a fill, 3/4, a double-time drive, a swell intro (60 to 80 BPM) | -19.0 dB RMS, -7.8 dB peak |
+| Gated Cathedral 1985 | A heavy goth drum machine: the Layer kick, the gated Cannon snare, Huge toms, a struck Crash, machine hats, a clap. A driving 4/4, sixteenth hats, a tom groove, the gallop, a verse into a fill, half-time, a snare roll, crashes on the bar (110 to 140 BPM) | -18.0 dB RMS, -5.3 dB peak |
+
+Their low crest (Velvet Doom pattern A: 11 dB from peak to RMS where
+Gothic 1983 has 21) is the fatness: the kick and the snare carry body,
+sub and room instead of a thin spike.
+
 Patterns added in 0.6 to the add-on kits, in slots they left empty (their
 released patterns are unchanged and guarded by `addon_fingerprints.txt`):
 Bone Orchard F (5/4 in twenty steps, rattles and slit drums), Monolith F
@@ -492,6 +649,7 @@ old ones.
 | Ritual pattern A at 120 BPM | 1.5 % |
 | Gothic 1983 / Blood Rite / Catacomb pattern A | 1.0 / 1.3 / 1.3 % |
 | Monolith / Bone Orchard / Smoke Room Noir pattern A | 2.0 / 1.5 / 1.5 % |
+| Slaughter Hall / Black Basilica / Velvet Doom / Gated Cathedral 1985 pattern A | 2.6 / 1.9 / 2.2 / 1.9 % |
 | Idle (host stopped) | 0.03 % |
 | Editor: a frame while playing (step strip and lamps) | 0.1 ms |
 | Editor: a frame after a step edit (one row) | 0.4 to 0.6 ms |
@@ -559,6 +717,21 @@ the SONG view edits the chain and the chain survives a save, and a 0.4
 project loads with song mode off; the views' frame cost and that a moving
 meter redraws one small display.
 
+Since 0.7 (`tests_07.rs`): a new instance is empty and silent in Host
+mode while MIDI plays; choosing a kit with the LCD's arrows changes the
+sounds and keeps the patterns, the chain, Pattern, Play mode and Swing,
+and a saved project still restores everything; the nine packs are
+complete (eight slots, every lane as long as its pattern, modifiers only
+after hits, odd meters odd); every kit's patterns are in the library as
+its preset carries them; LOAD ALL replaces A to H and the groove and
+changes no other parameter and not the chain; a letter fills only the
+pattern shown; pattern files round-trip every step state, never
+overwrite, list and load into another instance; the PATTERNS view pages,
+loads and saves with the mouse and the LCD's text entry (Escape saves
+nothing); the fat types are after the 0.6 types and have their character
+(above); the fat kits use at least three fat types, a fat kick and snare,
+seven or more patterns and new categories.
+
 ## Unfinished and limits
 
 - Sounds were tuned by measurement and design, not by ear on this
@@ -580,9 +753,17 @@ meter redraws one small display.
   nothing for samples.
 - A voice on an extra output loses its room send (clean separation); a
   per-output room is not there.
-- Loading a kit resets the selected voice to Kick (the editor state is a
-  data word that kits also carry), and empties the song chain (the kits
-  carry an empty chain).
+- Choosing a user preset made with the kit's SAVE button also leaves the
+  patterns (presets are sounds since 0.7); grooves are saved and loaded in
+  the PATTERNS view.
+- Pattern files are listed by name; renaming or deleting them is done in
+  the folder (OPEN FOLDER).
+- The fat types and kits were tuned by measurement, not by ear: the Doom
+  kick's beater and room, the Doom snare's hall, Cannon's gate, the
+  ensemble's spread and the crash's swell want a listening pass in REAPER.
+- Slaughter Hall pattern A costs 2.6 % of a core (the ensemble, two
+  timpani, impacts and anvils all ring at once); the other fat kits 1.9 to
+  2.2 %.
 - Pattern edits (`Shared::data`) mark the project changed but have no
   host undo steps (the host only sees parameter edits).
 - The last exported path shown in the SONG view is shared by every

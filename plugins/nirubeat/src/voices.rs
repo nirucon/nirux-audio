@@ -331,6 +331,37 @@ pub struct Inst {
     /// The modal bank and the click bypass the distortion (a clang that
     /// stays clear over a clipped body).
     clean_top: bool,
+    // 0.7 blocks (fat layered types; all off for every older type).
+    /// A sub layer: a second sine with its own pitch fall and attack.
+    sub: f32,
+    sub_k: f32,
+    sub_ph: f32,
+    sub_f: f32,
+    sub_f_end: f32,
+    sub_fk: f32,
+    sub_att: u32,
+    /// A room layer: filtered noise with an attack and a long decay (the
+    /// room or hall of a natural drum), moved by the amplitude motion
+    /// (bit 2).
+    rm: f32,
+    rm_k: f32,
+    rm_att: u32,
+    rm_f: Filt,
+    rm_f2: Filt,
+    /// An attack on the squares (a swelling cymbal), in samples.
+    sq_att: u32,
+    /// Delayed strikes on parts of the modal bank (an ensemble of drums
+    /// played a few ms apart): when, how hard, which modes.
+    nst: usize,
+    st_next: usize,
+    st_at: [u32; 4],
+    st_amp: [f32; 4],
+    st_lo: [u8; 4],
+    st_hi: [u8; 4],
+    /// Each mode's strike gain, and the click and noise a strike brings.
+    st_gain: [f32; MAXM],
+    st_click: f32,
+    st_noise: f32,
 }
 
 /// What a trigger needs to know.
@@ -366,8 +397,19 @@ const TRIM: [&[f32]; VOICES] = [
         TR_KICK_TAPE,
         TR_KICK_STEEL,
         TR_KICK_RUMBLE,
+        TR_KICK_DOOM,
+        TR_KICK_LAYER,
     ],
-    &[0.247, 0.262, 0.365, TR_WAR_ODAIKO, TR_WAR_THUNDER],
+    &[
+        0.247,
+        0.262,
+        0.365,
+        TR_WAR_ODAIKO,
+        TR_WAR_THUNDER,
+        TR_WAR_ENSEMBLE,
+        TR_WAR_CASSA,
+        TR_WAR_KETTLE,
+    ],
     &[
         0.339,
         0.354,
@@ -376,6 +418,8 @@ const TRIM: [&[f32]; VOICES] = [
         TR_SNARE_DUSTY,
         TR_SNARE_FOUNDRY,
         TR_SNARE_GOTHIC,
+        TR_SNARE_DOOM,
+        TR_SNARE_CANNON,
     ],
     &[0.819, 0.417, 0.231, TR_CLAP_STEAM, TR_CLAP_SLAM],
     &[
@@ -385,6 +429,8 @@ const TRIM: [&[f32]; VOICES] = [
         TR_TOM_LO_SYNTH,
         TR_TOM_LO_SLIT,
         TR_TOM_LO_HUGE,
+        TR_TOM_LO_FLOOR,
+        TR_TOM_LO_KETTLE,
     ],
     &[
         0.421,
@@ -393,6 +439,8 @@ const TRIM: [&[f32]; VOICES] = [
         TR_TOM_HI_SYNTH,
         TR_TOM_HI_SLIT,
         TR_TOM_HI_HUGE,
+        TR_TOM_HI_FLOOR,
+        TR_TOM_HI_KETTLE,
     ],
     &[0.346, 0.285, 0.265, TR_FRAME_BODHRAN],
     &[0.566, 0.385, 0.229, TR_HAT_C_DUST, TR_HAT_C_GRIT],
@@ -413,7 +461,15 @@ const TRIM: [&[f32]; VOICES] = [
         TR_CHAIN_BRUSH,
         TR_CHAIN_HEAVY,
     ],
-    &[0.09, 0.239, 0.281, TR_GONG_ROLL, TR_GONG_TEMPLE],
+    &[
+        0.09,
+        0.239,
+        0.281,
+        TR_GONG_ROLL,
+        TR_GONG_TEMPLE,
+        TR_GONG_CRASH,
+        TR_GONG_IMPACT,
+    ],
 ];
 
 // Trims of the add-on types.
@@ -449,6 +505,21 @@ const TR_HAT_C_GRIT: f32 = 0.187;
 const TR_HAT_O_GRIT: f32 = 0.192;
 const TR_METAL_HAMMER: f32 = 0.336;
 const TR_CHAIN_HEAVY: f32 = 0.365;
+
+// Trims of the 0.7 types (fat layered drums).
+const TR_KICK_DOOM: f32 = 0.372;
+const TR_KICK_LAYER: f32 = 0.409;
+const TR_WAR_ENSEMBLE: f32 = 0.415;
+const TR_WAR_CASSA: f32 = 0.333;
+const TR_WAR_KETTLE: f32 = 0.241;
+const TR_SNARE_DOOM: f32 = 0.352;
+const TR_SNARE_CANNON: f32 = 0.341;
+const TR_TOM_LO_FLOOR: f32 = 0.362;
+const TR_TOM_HI_FLOOR: f32 = 0.354;
+const TR_TOM_LO_KETTLE: f32 = 0.203;
+const TR_TOM_HI_KETTLE: f32 = 0.199;
+const TR_GONG_CRASH: f32 = 0.259;
+const TR_GONG_IMPACT: f32 = 0.345;
 
 /// Hat oscillator frequencies (Hz): inharmonic, after the classic
 /// six-oscillator metal circuit.
@@ -595,6 +666,28 @@ impl Inst {
             dist_dc: 0.0,
             dist_norm: 1.0,
             clean_top: false,
+            sub: 0.0,
+            sub_k: 0.0,
+            sub_ph: 0.0,
+            sub_f: 0.0,
+            sub_f_end: 0.0,
+            sub_fk: 0.0,
+            sub_att: 0,
+            rm: 0.0,
+            rm_k: 0.0,
+            rm_att: 0,
+            rm_f: Filt::default(),
+            rm_f2: Filt::default(),
+            sq_att: 0,
+            nst: 0,
+            st_next: 0,
+            st_at: [0; 4],
+            st_amp: [0.0; 4],
+            st_lo: [0; 4],
+            st_hi: [0; 4],
+            st_gain: [0.0; MAXM],
+            st_click: 0.0,
+            st_noise: 0.0,
         }
     }
 
@@ -1374,9 +1467,395 @@ impl Inst {
         true
     }
 
+    /// A sub layer at `hz`, starting at `from` times it and falling with
+    /// time constant `tau`, rising over `att` s and ringing for `t60` s.
+    fn set_sub(&mut self, hz: f32, from: f32, tau: f32, att: f32, t60: f32, level: f32) {
+        let sr = self.sr;
+        self.sub = level;
+        self.sub_k = k60(t60, sr);
+        self.sub_f_end = hz / sr;
+        self.sub_f = hz * from / sr;
+        self.sub_fk = kglide(tau, sr);
+        self.sub_att = (att * sr) as u32;
+        self.sub_ph = 0.0;
+    }
+
+    /// A room layer: noise through `f1` (and `f2` when given), rising over
+    /// `att` s, ringing for `t60` s.
+    #[allow(clippy::too_many_arguments)]
+    fn set_room(
+        &mut self,
+        level: f32,
+        att: f32,
+        t60: f32,
+        mode: FMode,
+        hz: f32,
+        q: f32,
+        f2: Option<(FMode, f32)>,
+    ) {
+        let sr = self.sr;
+        self.rm = level;
+        self.rm_att = (att * sr) as u32;
+        self.rm_k = k60(t60, sr);
+        self.rm_f.set(sr, mode, hz, q);
+        if let Some((m2, h2)) = f2 {
+            self.rm_f2.set(sr, m2, h2, 0.7);
+        }
+    }
+
+    /// A delayed strike `ms` after the hit on modes `lo..hi`.
+    fn add_strike(&mut self, ms: f32, amp: f32, lo: usize, hi: usize) {
+        if self.nst >= self.st_at.len() {
+            return;
+        }
+        let k = self.nst;
+        self.st_at[k] = (ms * 0.001 * self.sr) as u32;
+        self.st_amp[k] = amp;
+        self.st_lo[k] = lo as u8;
+        self.st_hi[k] = hi as u8;
+        self.nst += 1;
+    }
+
+    /// The next delayed strike: its modes ring again, with its click and
+    /// noise.
+    fn strike(&mut self) {
+        let k = self.st_next;
+        self.st_next += 1;
+        let a = self.st_amp[k];
+        let hi = (self.st_hi[k] as usize).min(self.nm);
+        for i in self.st_lo[k] as usize..hi {
+            self.modes[i].re += a * self.st_gain[i];
+        }
+        if self.st_click > 0.0 {
+            self.click = self.click.max(a * self.st_click);
+        }
+        if self.st_noise > 0.0 {
+            self.noise = self.noise.max(a * self.st_noise);
+        }
+    }
+
+    /// A concert timpani at `f0`: the principal and its harmonic partials,
+    /// a quick low thump, a felt mallet, the pitch settling after the
+    /// stroke and the hall blooming (War Drum and Tom Kettle).
+    fn kettle(&mut self, f0: f32, dk: f32, s: f32, hard: f32) {
+        let sr = self.sr;
+        let ms = |x: f32| x * 0.001;
+        self.set_body(f0, 1.02, ms(60.0), 3.0 * dk, 0.7);
+        let r = [1.0, 1.504, 1.98, 2.44, 2.94, 3.42, 0.66];
+        let g = [0.35, 0.5, 0.35, 0.22, 0.15, 0.1, 0.3];
+        let t = [3.0, 2.0, 1.5, 1.1, 0.8, 0.6, 0.22];
+        for i in 0..7 {
+            let drive = if i < 3 { 0.3 } else { 0.0 };
+            self.add_mode(f0 * r[i], g[i], t[i] * dk, drive);
+        }
+        self.set_ex(ms(30.0), ms(600.0), FMode::Low, 500.0, 0.7);
+        let felt = (900.0 + 2600.0 * s) * (0.6 + 0.4 * hard);
+        self.set_click(0.4 * (0.3 + 0.7 * s), ms(14.0), FMode::Low, felt, 0.7);
+        self.glide = 1.008;
+        self.glide_end = 1.0;
+        self.glide_k = kglide(ms(150.0) / TICK as f32, sr);
+        self.set_room(0.06, ms(50.0), 1.4 * dk, FMode::Band, f0 * 2.0, 0.5, None);
+        self.life_min = (0.3 * sr) as u32;
+    }
+
+    /// The 0.7 types: fat layered kicks and snares, an ensemble, the
+    /// orchestral drums, a floor tom, a crash and an impact. Each is built
+    /// as layers: a transient, a body, a sub and a room, glued by a soft
+    /// drive. Returns false for the other types.
+    fn trigger_fat(
+        &mut self,
+        voice: usize,
+        kind: usize,
+        tr: f32,
+        dk: f32,
+        s: f32,
+        hard: f32,
+    ) -> bool {
+        let sr = self.sr;
+        let ms = |x: f32| x * 0.001;
+        match (voice, kind) {
+            (KICK, 6) => {
+                // Doom: a huge natural kick. A felt beater, a 56 Hz body with
+                // its shell knock, a sub under it and the room it fills.
+                let f0 = 56.0 * tr;
+                self.set_body(f0, 2.6, ms(22.0), 0.9 * dk, 1.0);
+                self.sat = 0.35;
+                self.b2 = 0.2;
+                self.b2_ratio = 1.62;
+                self.b2_k = k60(0.09 * dk, sr);
+                self.set_sub(f0 * 0.75, 1.06, ms(40.0), ms(6.0), 1.2 * dk, 0.65);
+                let r = [1.9, 2.62, 3.31, 4.4];
+                let g = [0.05, 0.035, 0.025, 0.015];
+                for i in 0..4 {
+                    self.add_mode(f0 * r[i], g[i], (0.32 - 0.05 * i as f32) * dk, 0.25);
+                }
+                self.set_ex(ms(8.0), ms(140.0), FMode::Low, 700.0, 0.7);
+                self.set_room(
+                    0.16,
+                    ms(14.0),
+                    0.55 * dk,
+                    FMode::Low,
+                    420.0 * tr.sqrt(),
+                    0.7,
+                    Some((FMode::High, 45.0)),
+                );
+                self.set_am(4, 0.0, 0.0, 0.45, 18.0, ms(20.0));
+                self.set_click(
+                    2.2 * s * (0.6 + 0.4 * hard),
+                    ms(6.0),
+                    FMode::High,
+                    2500.0,
+                    0.7,
+                );
+                self.clean_top = true;
+                self.set_dist(1.9, 0.06, hard);
+                self.post_f.set(sr, FMode::Low, 10000.0, 0.6);
+                self.life_min = (0.1 * sr) as u32;
+            }
+            (KICK, 7) => {
+                // Layer: the eighties machine kick at its biggest. A tight
+                // punch, a long falling sub boom and a sharp click, driven.
+                self.set_body(60.0 * tr, 6.0, ms(9.0), 0.34 * dk, 1.0);
+                self.sat = 0.8;
+                self.set_sub(46.0 * tr, 1.35, ms(28.0), ms(2.0), 0.95 * dk, 0.72);
+                self.set_room(0.12, ms(3.0), 0.14 * dk, FMode::Band, 520.0, 0.6, None);
+                self.set_click(
+                    0.7 * s * (0.6 + 0.4 * hard),
+                    ms(4.0),
+                    FMode::High,
+                    3800.0,
+                    0.7,
+                );
+                self.clean_top = true;
+                self.set_dist(2.2, 0.1, hard);
+                self.post_f.set(sr, FMode::Low, 9000.0, 0.6);
+            }
+            (WAR, 5) => {
+                // Ensemble: three taiko played together, a few ms apart and a
+                // little apart in pitch, under one low bloom.
+                let f = [62.0 * tr, 55.0 * tr, 70.0 * tr];
+                self.set_body(f[0], 1.4, ms(60.0), 1.4 * dk, 1.0);
+                self.sat = 0.3;
+                let r = [1.0, 1.59, 2.14, 2.65];
+                let g = [0.35, 0.3, 0.2, 0.12];
+                let t = [1.3, 0.75, 0.55, 0.4];
+                for (d, fd) in f.iter().enumerate() {
+                    for i in 0..4 {
+                        let gain = if d == 0 { g[i] } else { 0.0 };
+                        let drive = if i == 0 { 0.5 } else { 0.0 };
+                        self.st_gain[4 * d + i] = g[i] * if i == 0 { 3.0 } else { 1.2 };
+                        self.add_mode(fd * r[i], gain, t[i] * dk, drive);
+                    }
+                }
+                let jit = |rng: &mut Noise| 1.0 + 0.25 * rng.next();
+                let (a1, a2) = (11.0 * jit(&mut self.rng), 23.0 * jit(&mut self.rng));
+                self.add_strike(a1, 1.0, 4, 8);
+                self.add_strike(a2, 0.9, 8, 12);
+                self.set_sub(f[0] * 0.62, 1.1, ms(60.0), ms(10.0), 1.2 * dk, 0.32);
+                self.set_ex(ms(60.0), 0.5 * dk, FMode::Low, 250.0, 0.7);
+                self.set_noise(0.25, 0.0, ms(30.0), FMode::Band, 900.0, 0.6);
+                self.st_noise = 0.22;
+                let mallet = 500.0 + 2600.0 * s * (0.5 + 0.5 * hard);
+                self.set_click(0.6 * (0.3 + 0.7 * s), ms(22.0), FMode::Low, mallet, 0.7);
+                self.st_click = 0.6 * (0.3 + 0.7 * s);
+                self.glide = 1.03;
+                self.glide_end = 1.0;
+                self.glide_k = kglide(ms(80.0) / TICK as f32, sr);
+                self.set_room(0.14, ms(40.0), 1.3 * dk, FMode::Low, 300.0, 0.7, None);
+                self.set_am(4, 0.0, 0.0, 0.5, 10.0, ms(40.0));
+                self.set_dist(1.3, 0.05, hard);
+                self.life_min = (0.3 * sr) as u32;
+            }
+            (WAR, 6) => {
+                // Cassa: the orchestral bass drum, a huge soft boom, the hall
+                // blooming after the felt mallet.
+                let f0 = 46.0 * tr;
+                self.set_body(f0, 1.15, ms(50.0), 2.6 * dk, 1.0);
+                self.sat = 0.15;
+                let r = [1.47, 1.98, 2.44, 2.92, 3.38];
+                let g = [0.25, 0.18, 0.12, 0.08, 0.05];
+                let t = [1.6, 1.3, 1.0, 0.85, 0.7];
+                for i in 0..5 {
+                    self.add_mode(f0 * r[i], g[i], t[i] * dk, 0.6 - 0.1 * i as f32);
+                }
+                self.set_ex(ms(45.0), 0.6 * dk, FMode::Low, 300.0, 0.7);
+                self.set_sub(31.0 * tr, 1.0, ms(30.0), ms(25.0), 2.2 * dk, 0.4);
+                self.set_room(0.22, ms(60.0), 1.6 * dk, FMode::Low, 230.0, 0.7, None);
+                self.set_am(4, 0.0, 0.0, 0.55, 7.0, ms(60.0));
+                let felt = 400.0 + 1800.0 * s * (0.5 + 0.5 * hard);
+                self.set_click(0.45, ms(25.0), FMode::Low, felt, 0.7);
+                self.life_min = (0.4 * sr) as u32;
+            }
+            (WAR, 7) => self.kettle(87.3 * tr, dk, s, hard),
+            (TOM_LO | TOM_HI, 7) => {
+                // Kettle on the toms: a pair of timpani, F2 and C3.
+                let f0 = if voice == TOM_LO { 87.3 } else { 130.8 } * tr;
+                self.kettle(f0, dk, s, hard);
+            }
+            (SNARE, 7) => {
+                // Doom: a big wet snare. A fat two-tone body with a low shell
+                // under it, the wires, the stick, and a long hall left
+                // ringing (no gate).
+                self.set_body(178.0 * tr, 1.5, ms(6.0), 0.28 * dk, 0.85);
+                self.sat = 0.3;
+                self.b2 = 0.4;
+                self.b2_ratio = 1.68;
+                self.b2_k = k60(0.2 * dk, sr);
+                self.set_sub(120.0 * tr, 1.2, ms(8.0), ms(1.0), 0.2 * dk, 0.35);
+                self.set_noise(
+                    0.3 + 0.7 * s,
+                    0.0,
+                    0.36 * dk,
+                    FMode::Band,
+                    3400.0 * tr.sqrt() * (0.8 + 0.4 * hard),
+                    0.55,
+                );
+                self.noise_f2.set(sr, FMode::High, 900.0, 0.7);
+                let r = [
+                    1.0, 1.21, 1.58, 1.93, 2.36, 2.81, 3.37, 3.98, 4.71, 5.62, 6.7, 8.05,
+                ];
+                for (i, ratio) in r.iter().enumerate() {
+                    let t = (1.7 - 0.08 * i as f32) * dk;
+                    self.add_mode(380.0 * tr.sqrt() * ratio, 0.0, t, 0.55);
+                }
+                self.set_ex(ms(10.0), 0.9 * dk, FMode::Band, 2500.0, 0.5);
+                self.set_room(0.1, ms(18.0), 1.3 * dk, FMode::Band, 1600.0, 0.4, None);
+                self.set_am(6, 0.0, 0.0, 0.35, 20.0, ms(12.0));
+                self.set_click(0.45, ms(4.0), FMode::High, 3000.0, 0.7);
+                self.set_dist(1.6, 0.08, hard);
+                self.life_min = (0.2 * sr) as u32;
+            }
+            (SNARE, 8) => {
+                // Cannon: the eighties gated snare at its hugest. A body, a
+                // low shell layer, a clap in the transient, the wires and a
+                // dense hall held open, then shut (Decay sets the gate).
+                self.set_body(172.0 * tr, 1.6, ms(7.0), 0.6, 0.85);
+                self.b2 = 0.38;
+                self.b2_ratio = 1.75;
+                self.b2_k = k60(0.35, sr);
+                self.set_sub(110.0 * tr, 1.3, ms(10.0), ms(1.0), 0.3, 0.45);
+                self.set_noise(
+                    0.45 + 0.55 * s,
+                    0.0,
+                    1.5,
+                    FMode::Band,
+                    2800.0 * tr.sqrt() * (0.8 + 0.4 * hard),
+                    0.45,
+                );
+                self.noise_f2.set(sr, FMode::High, 400.0, 0.7);
+                // The clap in the transient.
+                self.bursts = 3;
+                self.burst_gap = (ms(4.0) * sr) as u32;
+                self.burst_k = k60(ms(9.0), sr);
+                self.tail_level = self.noise;
+                let r = [
+                    1.0, 1.24, 1.6, 1.98, 2.4, 2.88, 3.43, 4.05, 4.8, 5.73, 6.84, 8.2,
+                ];
+                for (i, ratio) in r.iter().enumerate() {
+                    let t = 1.4 - 0.06 * i as f32;
+                    self.add_mode(360.0 * tr.sqrt() * ratio, 0.0, t, 1.3);
+                }
+                self.set_ex(ms(6.0), ms(800.0), FMode::Band, 2800.0, 0.5);
+                self.set_room(0.22, ms(5.0), 1.5, FMode::Band, 1200.0, 0.5, None);
+                self.set_am(7, 0.0, 0.0, 0.22, 40.0, ms(5.0));
+                self.gate_hold = (0.42 * dk * sr) as u32;
+                self.gate_k = k60(ms(14.0), sr);
+                self.set_click(0.4, ms(4.0), FMode::High, 2600.0, 0.7);
+                self.set_dist(2.0, 0.1, hard);
+                self.life_min = 4 * self.burst_gap + (0.02 * sr) as u32;
+            }
+            (TOM_LO | TOM_HI, 6) => {
+                // Floor: a deep floor tom, the skin, a sub and the room.
+                let f0 = if voice == TOM_LO { 74.0 } else { 110.0 } * tr;
+                self.set_body(f0, 1.25 + 0.6 * s, ms(45.0), 1.2 * dk, 1.0);
+                self.sat = 0.3;
+                let r = [1.59, 2.14, 2.30, 2.65];
+                let g = [0.28, 0.2, 0.12, 0.08];
+                for i in 0..4 {
+                    self.add_mode(f0 * r[i], g[i], 0.7 * dk, 0.4);
+                }
+                self.set_ex(ms(6.0), ms(120.0), FMode::Low, 900.0, 0.7);
+                self.set_sub(f0 * 0.7, 1.1, ms(40.0), ms(4.0), 0.9 * dk, 0.35);
+                self.set_room(0.12, ms(10.0), 0.7 * dk, FMode::Band, 600.0, 0.5, None);
+                self.set_am(4, 0.0, 0.0, 0.4, 16.0, ms(20.0));
+                self.set_click(0.4 * (0.6 + 0.4 * hard), ms(8.0), FMode::Band, 1800.0, 0.8);
+                self.set_dist(1.3, 0.04, hard);
+            }
+            (GONG, 5) => {
+                // Crash: a big crash cymbal; Swell brings it in with soft
+                // mallets instead of the stick (at noon a short swell).
+                let att = 0.002 + 1.4 * s * s;
+                self.nsq = 6;
+                self.ring = true;
+                for i in 0..6 {
+                    self.sq_inc[i] = HAT_HZ[i] * tr * 0.62 / sr;
+                    self.sq_ph[i] = (self.rng.next() * 0.5 + 0.5).fract();
+                }
+                self.sq = 1.0;
+                self.sq_k = k60(4.2 * dk, sr);
+                self.sq_att = (att * sr) as u32;
+                self.sq_mix = 0.9;
+                self.sq_noise = 0.5;
+                self.sq_f1.set(sr, FMode::Band, 5200.0 * tr.sqrt(), 0.6);
+                self.sq_f2.set(sr, FMode::High, 2500.0 * tr.sqrt(), 0.7);
+                self.set_noise(
+                    0.35,
+                    att * 1000.0,
+                    3.6 * dk,
+                    FMode::Band,
+                    6000.0 * tr.sqrt(),
+                    0.5,
+                );
+                self.noise_f2.set(sr, FMode::High, 3000.0, 0.7);
+                let r = [
+                    1.0, 1.13, 1.37, 1.52, 1.81, 2.04, 2.29, 2.61, 2.93, 3.3, 3.71, 4.2,
+                ];
+                for (i, ratio) in r.iter().enumerate() {
+                    let t = (3.4 - 0.15 * i as f32) * dk;
+                    let strike = if att < 0.05 { 0.05 } else { 0.0 };
+                    self.add_mode(1450.0 * tr * ratio, strike, t, 0.5);
+                }
+                self.set_ex(att, 1.0 * dk + att, FMode::High, 3000.0, 0.6);
+                if att < 0.05 {
+                    self.set_click(0.4 * (0.6 + 0.4 * hard), ms(5.0), FMode::High, 5000.0, 0.7);
+                }
+                self.life_min = ((att + 0.2) * sr) as u32;
+            }
+            (GONG, 6) => {
+                // Impact: a cinematic hit. A deep boom whose sub falls to
+                // 28 Hz, a crack of noise falling away, and a slab of metal
+                // (Swell sets how much metal), driven.
+                self.set_body(52.0 * tr, 3.5, ms(30.0), 2.0 * dk, 1.0);
+                self.sat = 0.6;
+                self.set_sub(28.0 * tr, 2.5, ms(220.0), ms(3.0), 3.0 * dk, 0.7);
+                self.set_noise(0.9, 0.0, 1.4 * dk, FMode::Low, 3000.0 * tr, 0.7);
+                self.noise_sweep = 3000.0 * tr;
+                self.noise_sweep_end = 120.0 * tr;
+                self.noise_sweep_k = kglide(0.18 / TICK as f32, sr);
+                let r = [1.0, 1.008, 2.27, 2.31, 3.56, 4.33, 5.6, 6.82, 8.4, 10.1];
+                for (i, ratio) in r.iter().enumerate() {
+                    let g = 0.3 * (0.3 + s) / (1.0 + 0.3 * i as f32);
+                    let t = (2.0 - 0.15 * i as f32) * dk;
+                    self.add_mode(180.0 * tr * ratio, g, t, 0.4);
+                }
+                self.set_ex(0.0, ms(20.0), FMode::Band, 2000.0, 0.6);
+                self.set_room(0.18, ms(80.0), 2.5 * dk, FMode::Low, 500.0, 0.6, None);
+                self.set_am(4, 0.0, 0.0, 0.6, 6.0, ms(50.0));
+                self.set_click(0.8 * (0.6 + 0.4 * hard), ms(6.0), FMode::Band, 1800.0, 0.7);
+                self.set_dist(2.5, 0.1, hard);
+                self.post_f.set(sr, FMode::Low, 9000.0, 0.6);
+                self.life_min = (0.4 * sr) as u32;
+            }
+            _ => return false,
+        }
+        true
+    }
+
     /// The add-on voice types: index 3 and up of each voice's type list.
     fn trigger_addon(&mut self, voice: usize, kind: usize, tr: f32, dk: f32, s: f32, hard: f32) {
-        if self.trigger_heavy(voice, kind, tr, dk, s, hard) {
+        if self.trigger_heavy(voice, kind, tr, dk, s, hard)
+            || self.trigger_fat(voice, kind, tr, dk, s, hard)
+        {
             return;
         }
         let sr = self.sr;
@@ -1755,6 +2234,9 @@ impl Inst {
                 self.tick = TICK;
             }
             self.tick -= 1;
+            if self.st_next < self.nst && self.age >= self.st_at[self.st_next] {
+                self.strike();
+            }
             let mut y = 0.0f32;
             if self.smp {
                 let i = self.pos as usize;
@@ -1805,6 +2287,20 @@ impl Inst {
                 }
                 y += body;
             }
+            // The sub layer (0.7 types).
+            if self.sub > 1e-6 {
+                let mut a = self.sub;
+                if self.sub_att > 0 && self.age < self.sub_att {
+                    a *= self.age as f32 / self.sub_att as f32;
+                }
+                y += fsin(self.sub_ph) * a;
+                self.sub_ph += self.sub_f;
+                if self.sub_ph >= 1.0 {
+                    self.sub_ph -= 1.0;
+                }
+                self.sub_f = self.sub_f_end + (self.sub_f - self.sub_f_end) * self.sub_fk;
+                self.sub *= self.sub_k;
+            }
             // Click.
             let mut top = 0.0;
             if self.click > 1e-6 {
@@ -1844,6 +2340,18 @@ impl Inst {
                 }
                 let x = self.noise_f2.tick(self.noise_f.tick(n));
                 let am = if self.am_on & 1 != 0 { self.am } else { 1.0 };
+                y += x * env * am;
+            }
+            // The room layer (0.7 types).
+            if self.rm > 1e-6 {
+                let mut env = self.rm;
+                if self.rm_att > 0 && self.age < self.rm_att {
+                    env *= self.age as f32 / self.rm_att as f32;
+                } else {
+                    self.rm *= self.rm_k;
+                }
+                let x = self.rm_f2.tick(self.rm_f.tick(self.rng.next()));
+                let am = if self.am_on & 4 != 0 { self.am } else { 1.0 };
                 y += x * env * am;
             }
             // Modal bank and its exciter.
@@ -1937,8 +2445,14 @@ impl Inst {
                 }
                 let x = m * self.sq_mix + self.rng.next() * self.sq_noise;
                 let x = self.sq_f2.tick(self.sq_f1.tick(x));
-                y += x * self.sq * 2.0;
-                self.sq *= self.sq_k;
+                if self.sq_att > 0 && self.age < self.sq_att {
+                    // A swell: the squares rise before they decay.
+                    let t = self.age as f32 / self.sq_att as f32;
+                    y += x * self.sq * 2.0 * t * t;
+                } else {
+                    y += x * self.sq * 2.0;
+                    self.sq *= self.sq_k;
+                }
             }
             // Add-on blocks: crush, post filter, crackle.
             if self.crush_n > 1 {

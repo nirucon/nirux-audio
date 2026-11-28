@@ -408,6 +408,10 @@ pub fn tile_rect(id: u32) -> Option<R> {
 }
 
 pub fn look(id: u32, shared: &Shared) -> u64 {
+    if id == VIEW {
+        // Once a frame: a SAVE whose name has been typed.
+        crate::library::poll(shared);
+    }
     let mut h = 0xcbf2_9ce4_8422_2325u64 ^ id as u64;
     let pat = pattern_shown(shared);
     let sel = seq::selected_voice(shared);
@@ -750,11 +754,22 @@ pub(crate) fn mute_rect(rect: R, v: usize) -> R {
 }
 
 // The voice panel's parts, relative to its rect. The type buttons run
-// from after the voice name to the right edge (seven fit); the source
-// and the keys are under the name.
+// from after the voice name to the right edge (seven fit in a row; more
+// than seven take two rows); the source and the keys are under the name.
 pub(crate) fn type_rect(k: usize, n: usize) -> R {
-    let pitch = ((PANEL_R.w - 136.0) / n.max(1) as f32).min(64.0);
-    R::new(128.0 + k as f32 * pitch, 8.0, pitch - 3.0, 22.0)
+    if n <= 7 {
+        let pitch = ((PANEL_R.w - 136.0) / n.max(1) as f32).min(64.0);
+        return R::new(128.0 + k as f32 * pitch, 8.0, pitch - 3.0, 22.0);
+    }
+    let per = n.div_ceil(2);
+    let pitch = ((PANEL_R.w - 136.0) / per as f32).min(64.0);
+    let (row, col) = (k / per, k % per);
+    R::new(
+        128.0 + col as f32 * pitch,
+        4.0 + row as f32 * 19.0,
+        pitch - 3.0,
+        17.0,
+    )
 }
 
 /// The source (SYNTH or SAMPLE) and keys line under the voice name.

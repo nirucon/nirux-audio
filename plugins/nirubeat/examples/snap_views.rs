@@ -1,7 +1,8 @@
 //! Pictures of NIRUBEAT's views for checking the layout:
 //!   cargo run -p nirubeat --example snap_views -- THEME OUT.png VIEW [SCALE] [KIT] [VOICE] [HOVER]
-//! VIEW is grid, mixer, song or file (the grid with the voice sample
-//! menu open). A kit (Ritual, or KIT: its name) plays for a few seconds
+//! VIEW is grid, mixer, song, patterns (the kits' patterns), packs (the
+//! genre packs), mine (two saved files, in $SNAP_PATTERN_DIR or a temp
+//! folder) or file (the grid with the voice sample menu open). A kit (Ritual, or KIT: its name) plays for a few seconds
 //! first, so the lamps and the mixer's meters show live levels. VOICE
 //! (0 to 11) selects a voice for the panel; HOVER ("x,y" in editor
 //! coordinates) rests the mouse there until the help line shows.
@@ -76,10 +77,39 @@ fn main() {
         ed.mouse_up(1);
         ed.tick();
     };
-    let vr = nirubeat::display::VIEW_R;
+    let vr = |k: usize| nirubeat::views::view_rect(k);
+    let src = |ed: &mut niruaudio::gui::Editor, k: usize| {
+        let r = nirubeat::views::lib_items()
+            .iter()
+            .find_map(|it| match it {
+                nirubeat::views::Item::LibSource(r, i) if *i == k => Some(*r),
+                _ => None,
+            })
+            .expect("a source button");
+        click(ed, r.cx(), r.cy());
+    };
+    if view == "mine" {
+        let dir = std::env::var_os("SNAP_PATTERN_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("nirubeat-snap-patterns"));
+        let _ = std::fs::remove_dir_all(&dir);
+        nirubeat::library::set_dir(Some(dir.clone()));
+        use nirubeat::library::{save_into, Save};
+        save_into(&dir, &shared, "Ritual night", Save::All).expect("save");
+        save_into(&dir, &shared, "War drum break", Save::One(2)).expect("save");
+        save_into(&dir, &shared, "Ritual night", Save::All).expect("save");
+    }
     match view {
-        "mixer" => click(&mut ed, vr.x + vr.w * 0.5, vr.cy()),
-        "song" => click(&mut ed, vr.right() - 10.0, vr.cy()),
+        "mixer" => click(&mut ed, vr(1).cx(), vr(1).cy()),
+        "song" => click(&mut ed, vr(2).cx(), vr(2).cy()),
+        "patterns" | "packs" | "mine" => {
+            click(&mut ed, vr(3).cx(), vr(3).cy());
+            match view {
+                "packs" => src(&mut ed, 1),
+                "mine" => src(&mut ed, 2),
+                _ => {}
+            }
+        }
         "file" => click(&mut ed, 200.0, 608.0),
         _ => {}
     }

@@ -96,18 +96,24 @@ pub const AUX: &[&str] = &["Kick", "Snare", "Toms", "Hats", "Metal", "Perc", "Lo
 pub const PATTERNS: &[&str] = &["A", "B", "C", "D", "E", "F", "G", "H"];
 pub const PLAY_MODES: &[&str] = &["Host", "Free", "Off"];
 
-const T_KICK: &[&str] = &["Boom", "Punch", "Thud", "Tape", "Steel", "Rumble"];
-const T_WAR: &[&str] = &["Taiko", "Timpani", "Earth", "Odaiko", "Thunder"];
+const T_KICK: &[&str] = &[
+    "Boom", "Punch", "Thud", "Tape", "Steel", "Rumble", "Doom", "Layer",
+];
+const T_WAR: &[&str] = &[
+    "Taiko", "Timpani", "Earth", "Odaiko", "Thunder", "Ensemble", "Cassa", "Kettle",
+];
 const T_SNARE: &[&str] = &[
-    "Natural", "Gated", "Machine", "Plate", "Dusty", "Foundry", "Gothic",
+    "Natural", "Gated", "Machine", "Plate", "Dusty", "Foundry", "Gothic", "Doom", "Cannon",
 ];
 const T_CLAP: &[&str] = &["Clap", "Whip", "Crack", "Steam", "Slam"];
-const T_TOM: &[&str] = &["Analog", "Skin", "Log", "Synth", "Slit", "Huge"];
+const T_TOM: &[&str] = &[
+    "Analog", "Skin", "Log", "Synth", "Slit", "Huge", "Floor", "Kettle",
+];
 const T_FRAME: &[&str] = &["Bass", "Slap", "Bendir", "Bodhran"];
 const T_HAT: &[&str] = &["Metal", "Machine", "Rust", "Dust", "Grit"];
 const T_METAL: &[&str] = &["Anvil", "Pipe", "Sheet", "Stone", "Scrape", "Hammer"];
 const T_CHAIN: &[&str] = &["Chain", "Bones", "Shaker", "Antler", "Brush", "Heavy"];
-const T_GONG: &[&str] = &["Gong", "Bell", "Bowl", "Roll", "Temple"];
+const T_GONG: &[&str] = &["Gong", "Bell", "Bowl", "Roll", "Temple", "Crash", "Impact"];
 
 // Type lists are append only: kits and projects store the index (and
 // presets the name), so a new type goes at the end of its list.
@@ -152,12 +158,17 @@ macro_rules! table {
 
 pub static PARAMS: [ParamInfo; COUNT] = table!(
     [
+        // Pattern, Play mode, Swing, Humanize and Song mode belong to the
+        // patterns, not the sound: choosing a kit leaves them (`keep`).
         ParamInfo::choice("pattern", "Pattern", "Pattern", PATTERNS, 0)
-            .help("The pattern that plays and is edited"),
+            .help("The pattern that plays and is edited")
+            .keep(),
         ParamInfo::choice("play", "Play mode", "Play", PLAY_MODES, 0)
-            .help("Follow the host, run free or MIDI only"),
+            .help("Follow the host, run free or MIDI only")
+            .keep(),
         ParamInfo::float("swing", "Swing", "Swing", 0.0, 100.0, 0.0, Unit::Percent)
-            .help("Delays every second step"),
+            .help("Delays every second step")
+            .keep(),
         ParamInfo::float(
             "velocity",
             "Velocity",
@@ -218,16 +229,11 @@ pub static PARAMS: [ParamInfo; COUNT] = table!(
             0.0,
             Unit::Percent
         )
-        .help("Random timing and velocity"),
+        .help("Random timing and velocity")
+        .keep(),
     ][ParamInfo::toggle("song", "Song mode", "Song", false)
-        .help("Play the pattern chain (SONG view)")](
-        "kick",
-        "Kick",
-        "BD",
-        "Click",
-        "The beater click",
-        T_KICK
-    ),
+        .help("Play the pattern chain (SONG view)")
+        .keep()]("kick", "Kick", "BD", "Click", "The beater click", T_KICK),
     ("war", "War Drum", "WD", "Mallet", "Mallet hardness", T_WAR),
     (
         "snare",

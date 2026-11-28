@@ -213,7 +213,7 @@ fn heavy_types_have_their_character() {
                 "Steel", "Rumble", "Foundry", "Gothic", "Slam", "Huge", "Grit", "Hammer", "Heavy",
             ];
             check(
-                new.contains(name) == (k >= TYPES_05[v]),
+                new.contains(name) == (k >= TYPES_05[v] && k < super::v07::TYPES_06[v]),
                 format!("{} {name} at {k}", VOICE_NAMES[v]),
             );
         }
@@ -336,7 +336,7 @@ fn heavy_kits_bring_the_new_types_and_groove() {
     let heavy = [
         "Steel", "Rumble", "Foundry", "Gothic", "Slam", "Huge", "Grit", "Hammer", "Heavy",
     ];
-    for text in &FACTORY[KITS_05..] {
+    for text in &FACTORY[KITS_05..super::v07::KITS_06] {
         let p = parse_preset(&PARAMS, text, true);
         assert_eq!(p.category, "Industrial Goth", "{}", p.name);
         let new_types = (0..VOICES)
@@ -441,7 +441,7 @@ fn every_control_drawn_by_nirubeat_has_a_help_line() {
         &at(display::STRIP, display::STRIP_R, 300.0, 70.0),
         "the strip",
     );
-    for k in 0..3 {
+    for k in 0..views::VIEWS {
         let r = views::view_rect(k);
         ok(
             &at(display::VIEW, display::VIEW_R, r.cx(), r.cy()),
@@ -507,7 +507,7 @@ fn every_control_drawn_by_nirubeat_has_a_help_line() {
     }
     // The mixer and the song view: every item that is not plain text,
     // through the tile under it and through its own overlay.
-    for view in [views::MIXER_VIEW, views::SONG_VIEW] {
+    for view in [views::MIXER_VIEW, views::SONG_VIEW, views::PATTERNS_VIEW] {
         views::set_view(&shared, view);
         for it in views::items(view) {
             if matches!(it, views::Item::Panel(_) | views::Item::Text(..)) {
@@ -539,7 +539,8 @@ fn every_control_drawn_by_nirubeat_has_a_help_line() {
     }
 }
 
-/// The voice panel fits seven types and each button picks its type.
+/// The voice panel fits seven types in a row (more take two rows) and
+/// each button picks its type.
 #[test]
 fn the_panel_picks_every_type() {
     let shared = new_shared::<NiruBeat>();
@@ -548,9 +549,12 @@ fn the_panel_picks_every_type() {
         let n = TYPES[v].len();
         for k in (0..n).rev() {
             let r = display::type_rect(k, n);
-            if k + 1 < n {
-                assert!(r.right() < display::type_rect(k + 1, n).x, "overlap");
+            for j in 0..n {
+                if j != k {
+                    assert!(!r.intersects(&display::type_rect(j, n)), "overlap");
+                }
             }
+            assert!(r.right() <= display::PANEL_R.w - 4.0 && r.y >= 0.0);
             let down = MouseEvent::Down {
                 button: 1,
                 shift: false,

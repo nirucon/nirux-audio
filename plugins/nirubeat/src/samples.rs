@@ -26,8 +26,12 @@ pub const STRINGS: &[&str] = &[
     "sample_chain",
     "sample_gong",
     "sample_edit",
+    "pattern_name",
 ];
 pub const EDIT_SLOT: usize = VOICES;
+/// The name typed for SAVE in the PATTERNS view (appended in 0.7; it is
+/// emptied again once the file is written).
+pub const NAME_SLOT: usize = VOICES + 1;
 
 /// Scope slots the loader writes: 0 none, 1 loaded, 2 failed, per voice.
 pub const S_SAMPLE: usize = 0;

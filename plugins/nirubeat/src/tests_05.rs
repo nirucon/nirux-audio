@@ -177,7 +177,8 @@ fn the_mixer_edits_the_right_voices_with_the_mouse() {
         shift: false,
         double: false,
     };
-    display::mouse(display::VIEW, down, vr.w * 0.5, 10.0, vr, &shared);
+    let mx = views::view_rect(views::MIXER_VIEW).cx() - vr.x;
+    display::mouse(display::VIEW, down, mx, 10.0, vr, &shared);
     assert_eq!(views::view(&shared), views::MIXER_VIEW);
     for v in [KICK, WAR, SNARE, GONG] {
         for it in views::mixer_items() {
@@ -677,19 +678,4 @@ fn the_views_draw_cheaply_while_playing() {
     shared.scope[SC_METER + SNARE].set(niruaudio::dsp::db_to_gain(-6.0));
     let dirty = ed.tick();
     assert!(!dirty.is_empty() && dirty.len() <= 4, "{}", dirty.len());
-}
-
-#[test]
-fn a_new_instance_plays_inits_beat_with_the_snare() {
-    let shared = new_shared::<NiruBeat>();
-    let _p = NiruBeat::new(48000.0, 512, shared.clone());
-    let init = parse_preset(&PARAMS, FACTORY[0], true)
-        .data
-        .expect("Init has a beat");
-    assert_eq!(shared.data_hex(), init);
-    let mut rig = Rig::new(48000.0);
-    rig.shared.set_data_hex(&init);
-    rig.play_host(120.0, 0.0, 4.0, 512);
-    assert!(!hits_of(&rig, KICK).is_empty());
-    assert!(!hits_of(&rig, SNARE).is_empty());
 }

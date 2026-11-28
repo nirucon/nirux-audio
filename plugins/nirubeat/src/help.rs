@@ -4,6 +4,7 @@
 //! 40 characters, in plain English. The kit shows it in the LCD when the
 //! mouse rests on the control.
 use crate::display::{self, *};
+use crate::library;
 use crate::params::*;
 use crate::seq::{self, MAX_STEPS, RES_NAMES};
 use crate::views::{self, Item};
@@ -19,6 +20,8 @@ pub const TYPE_HELP: [&[&str]; VOICES] = [
         "Tape: round kick, worn tape top",
         "Steel: huge kick, clipped, plate clang",
         "Rumble: distorted, a dark rumble tail",
+        "Doom: huge natural kick, sub and room",
+        "Layer: 80s machine kick, sub boom",
     ],
     &[
         "Taiko: big drum with skin modes",
@@ -26,6 +29,9 @@ pub const TYPE_HELP: [&[&str]; VOICES] = [
         "Earth: deep drum, long sub rumble",
         "Odaiko: great drum, the hall blooms",
         "Thunder: far thunder rolling past",
+        "Ensemble: three taiko played as one",
+        "Cassa: orchestral bass drum, huge",
+        "Kettle: concert timpani, Tune: note",
     ],
     &[
         "Natural: two-tone body and wires",
@@ -35,6 +41,8 @@ pub const TYPE_HELP: [&[&str]; VOICES] = [
         "Dusty: a worn snare with crackle",
         "Foundry: steel sheet snare, driven",
         "Gothic: huge gated goth snare",
+        "Doom: big wet snare, long hall",
+        "Cannon: huge layered gated snare",
     ],
     &[
         "Clap: four hand claps and a tail",
@@ -75,6 +83,8 @@ pub const TYPE_HELP: [&[&str]; VOICES] = [
         "Bowl: singing bowl, rubbed swell",
         "Roll: soft mallets rolled on a gong",
         "Temple: a bronze temple bowl",
+        "Crash: crash cymbal, Swell: mallets",
+        "Impact: cinematic boom and metal",
     ],
 ];
 
@@ -85,6 +95,8 @@ const TOM_HELP: &[&str] = &[
     "Synth: cold tom, long pitch fall",
     "Slit: a hollow wooden slit drum",
     "Huge: a big gated eighties tom",
+    "Floor: deep floor tom, sub and room",
+    "Kettle: a timpani, Tune sets the note",
 ];
 
 const HAT_HELP: &[&str] = &[
@@ -95,10 +107,11 @@ const HAT_HELP: &[&str] = &[
     "Grit: ring-modulated and distorted",
 ];
 
-const VIEW_HELP: [&str; 3] = [
+const VIEW_HELP: [&str; views::VIEWS] = [
     "Grid: edit the steps of the pattern",
     "Mixer: levels, pans, mute and solo",
     "Song: chain patterns, export MIDI",
+    "Patterns: load grooves, save yours",
 ];
 
 const RES_HELP: [&str; 4] = [
@@ -138,14 +151,12 @@ pub fn help(id: u32, x: f32, y: f32, rect: R, shared: &Shared) -> Option<String>
         };
     }
     match id {
-        VIEW => {
-            let k = (x / (VIEW_R.w / 3.0)).floor().clamp(0.0, 2.0) as usize;
-            Some(VIEW_HELP[k].into())
-        }
+        VIEW => Some(VIEW_HELP[views::view_at(x)].into()),
         STRIP => Some(
             match view {
                 views::MIXER_VIEW => "How to route the extra outputs",
                 views::SONG_VIEW => "Song mode follows the host's position",
+                views::PATTERNS_VIEW => "Kits change sounds, patterns load here",
                 _ => "The steps; the lit one is playing",
             }
             .into(),
@@ -254,8 +265,16 @@ fn tools(x: f32, y: f32) -> Option<String> {
     find(2, shift_rect).map(|k| SHIFT_HELP[k].into())
 }
 
-/// An item of the mixer or the song view (editor coordinates).
+/// An item of the mixer, the song or the patterns view (editor
+/// coordinates).
 fn view_item(view: usize, ax: f32, ay: f32, shared: &Shared) -> Option<String> {
+    if let Some(Item::LibRow(r, i)) = views::item_at(view, ax, ay) {
+        return row_help(i, ax - r.x, ay - r.y, shared);
+    }
+    if view == views::PATTERNS_VIEW && GRID_R.contains(ax, ay) && ay > GRID_R.y + 22.0 {
+        // Between the rows: the list.
+        return Some("Wheel: the next or the last page".into());
+    }
     let it = views::item_at(view, ax, ay).or_else(|| {
         views::items(view).iter().copied().find(|it| {
             !matches!(it, Item::Panel(_) | Item::Text(..))
@@ -263,6 +282,24 @@ fn view_item(view: usize, ax: f32, ay: f32, shared: &Shared) -> Option<String> {
         })
     })?;
     item_help(&it, shared)
+}
+
+/// A row of the pattern list: what a click at `x`, `y` (relative to the
+/// row) does.
+pub fn row_help(i: usize, x: f32, y: f32, shared: &Shared) -> Option<String> {
+    let src = views::lib_source(shared);
+    let idx = views::lib_index(shared, i);
+    let to = PATTERNS[pattern_shown(shared)];
+    let t = library::with_set(src, idx, |set| match views::row_part(x, y) {
+        views::RowPart::Letter(k) => match set.pats[k] {
+            Some(d) => format!("Load {} ({} steps) into {to}", PATTERNS[k], d.len()),
+            None => "This set has no such pattern".into(),
+        },
+        views::RowPart::LoadAll if !set.one => "Replace A to H with this set".into(),
+        _ if set.one => "Click its letter to load it".into(),
+        _ => "Click a letter to load one pattern".into(),
+    });
+    Some(t.unwrap_or_else(|| "An empty row of the list".into()))
 }
 
 pub fn item_help(it: &Item, shared: &Shared) -> Option<String> {
@@ -306,7 +343,22 @@ pub fn item_help(it: &Item, shared: &Shared) -> Option<String> {
         Item::Caption(_, "Main out") => "The level of the main output".into(),
         Item::Caption(_, "Chain length") => "The number of slots in the chain".into(),
         Item::Caption(_, "Chain (slots 1 to 32)") => "Each slot plays one pass of a pattern".into(),
+        Item::Caption(_, "Load from") => "Where the patterns come from".into(),
+        Item::Caption(_, "Save to My patterns") => "Files in your patterns folder".into(),
         Item::Caption(..) => "MIDI files go to ~/Music/NIRUBEAT".into(),
+        Item::LibSource(_, 0) => "Patterns of the factory kits".into(),
+        Item::LibSource(_, 1) => "Genre packs of eight grooves".into(),
+        Item::LibSource(_, _) => "The patterns you saved".into(),
+        Item::LibSave(_, 0) => {
+            format!("Save pattern {} to a file", PATTERNS[pattern_shown(shared)])
+        }
+        Item::LibSave(..) => "Save A to H and the groove to a file".into(),
+        Item::LibFolder(_) => "Open the folder of your patterns".into(),
+        Item::LibTitle(_) => "What the list shows".into(),
+        Item::LibPrev(_) => "The page before".into(),
+        Item::LibNext(_) => "The next page".into(),
+        Item::LibPage(_) => "The page of the list".into(),
+        Item::LibRow(r, i) => return row_help(i, r.w * 0.5, r.h * 0.5, shared),
         Item::Text(..) | Item::Panel(_) => return None,
     };
     Some(s)
