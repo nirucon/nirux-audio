@@ -5,7 +5,7 @@
 // The oscillator kernels walk several small parallel arrays by index.
 #![allow(clippy::needless_range_loop)]
 use crate::dsp::*;
-use crate::tables::{mip_size, Table, Tables, FRAMES, MIPS, TOP};
+use crate::tables::{mip_size, Table, Tables, FRAMES, MIPS, TOP, WAVE_TABLES};
 use niruaudio::dsp::Noise;
 
 /// Samples per control tick.
@@ -145,12 +145,7 @@ fn plan(wave: usize, shape: f32) -> Plan {
         W_TRI => p(Table::Tri, 0, Table::Saw, 0, 1.0 - sh, sh, 0.0),
         W_SINE => p(Table::Sine, 0, Table::Tri, 0, 1.0 - sh, sh, 0.0),
         _ => {
-            let t = match wave {
-                4 => Table::Organ,
-                5 => Table::Choir,
-                6 => Table::Metal,
-                _ => Table::Drone,
-            };
+            let t = WAVE_TABLES[(wave - 4).min(WAVE_TABLES.len() - 1)];
             let x = sh * (FRAMES - 1) as f32;
             let fa = (x as usize).min(FRAMES - 2);
             let fr = x - fa as f32;

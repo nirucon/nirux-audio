@@ -1,0 +1,40 @@
+# An early digital choir sample, looped and grainy, under a chorus in a long dark nave.
+name = "Velvet Mausoleum"
+category = "Old School Goth"
+
+[params]
+o1_wave = "PCM"
+o1_shape = 30
+o1_level = 70
+o1_unison = "3"
+o1_detune = 15
+o2_wave = "PCM"
+o2_shape = 72
+o2_oct = "-1"
+o2_level = 35
+f1_type = "Low"
+f1_cutoff = 4500
+f1_reso = 5
+f1_drive = 0
+f1_key = 30
+f1_env = 0
+amp_attack = 500
+amp_decay = "2 s"
+amp_sustain = 90
+amp_release = "2.5 s"
+lfo1_shape = "Smooth"
+lfo1_rate = 0.15
+m1_src = "LFO 1"
+m1_dst = "Shape 1"
+m1_amount = 12
+drift = 20
+velocity = 30
+chorus_mode = "Chorus"
+chorus_rate = 0.35
+chorus_depth = 50
+chorus_mix = 45
+reverb_size = 90
+reverb_decay = "8 s"
+reverb_tone = 45
+reverb_mix = 45
+output = 2.1

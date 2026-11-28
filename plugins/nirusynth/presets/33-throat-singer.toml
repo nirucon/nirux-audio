@@ -1,0 +1,41 @@
+# Overtone singing: a pressed drone whose sung harmonic wanders up and down; play low single notes or fifths.
+name = "Throat Singer"
+category = "Pagan Ambient"
+
+[params]
+o1_wave = "Throat"
+o1_shape = 25
+o1_level = 85
+o2_wave = "Throat"
+o2_oct = "-1"
+o2_fine = -6
+o2_level = 30
+sub_level = 15
+f1_type = "Low"
+f1_cutoff = 7000
+f1_reso = 10
+f1_drive = 0
+f1_key = 0
+f1_env = 0
+amp_attack = 350
+amp_decay = "1 s"
+amp_sustain = 100
+amp_release = "1.5 s"
+lfo1_shape = "Smooth"
+lfo1_rate = 0.18
+lfo2_shape = "Sine"
+lfo2_rate = 5.2
+lfo2_fade = "1.5 s"
+m1_src = "LFO 1"
+m1_dst = "Shape 1"
+m1_amount = 45
+m2_src = "LFO 2"
+m2_dst = "Pitch 1"
+m2_amount = 6
+drift = 20
+velocity = 30
+reverb_size = 70
+reverb_decay = "4.5 s"
+reverb_tone = 35
+reverb_mix = 30
+output = -4.9

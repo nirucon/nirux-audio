@@ -1,0 +1,42 @@
+# A mono lead from a worn video tape: pulse and saw, wow and flutter, hiss and a short echo.
+name = "VHS Lead"
+category = "Retro Dark"
+
+[params]
+voice_mode = "Mono"
+glide = 60
+o1_wave = "Square"
+o1_shape = 35
+o1_level = 70
+o2_wave = "Saw"
+o2_fine = 10
+o2_level = 45
+f1_type = "Ladder"
+f1_cutoff = 2600
+f1_reso = 30
+f1_drive = 30
+f1_key = 50
+f1_env = 25
+amp_attack = 5
+amp_decay = 600
+amp_sustain = 80
+amp_release = 300
+lfo1_shape = "Sine"
+lfo1_rate = 4.5
+lfo1_fade = "1 s"
+m1_src = "LFO 1"
+m1_dst = "Pitch"
+m1_amount = 5
+drift = 20
+velocity = 40
+tape_drive = 35
+tape_age = 45
+tape_wow = 70
+delay_time = "1/8 D"
+delay_feedback = 35
+delay_mix = 25
+reverb_size = 45
+reverb_decay = "2 s"
+reverb_tone = 40
+reverb_mix = 18
+output = 2.4

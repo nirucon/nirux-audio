@@ -1,0 +1,42 @@
+# A gritty digital breath sample through a slowly turning band-pass, drifting across the stereo field.
+name = "Satellite Breath"
+category = "Old School Ambient"
+
+[params]
+o1_wave = "PCM"
+o1_shape = 57
+o1_level = 100
+o2_wave = "Sine"
+o2_oct = "-1"
+o2_level = 60
+noise_level = 6
+noise_color = 80
+f1_type = "Band"
+f1_cutoff = 1600
+f1_reso = 0
+f1_drive = 20
+f1_key = 60
+f1_env = 0
+amp_attack = "1.5 s"
+amp_decay = "2 s"
+amp_sustain = 85
+amp_release = "3 s"
+lfo1_shape = "Sine"
+lfo1_rate = 0.09
+lfo1_mode = "Global"
+m1_src = "LFO 1"
+m1_dst = "Cutoff"
+m1_amount = 15
+m2_src = "LFO 1"
+m2_dst = "Pan"
+m2_amount = 40
+drift = 20
+velocity = 20
+delay_time = "1/8 D"
+delay_feedback = 45
+delay_mix = 25
+reverb_size = 85
+reverb_decay = "9 s"
+reverb_tone = 55
+reverb_mix = 40
+output = 12.7

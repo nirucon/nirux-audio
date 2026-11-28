@@ -1,0 +1,44 @@
+# A thin early digital lead with a slow vibrato, chorus and a dotted echo, as on a dark single from the mid eighties (legato).
+name = "1984 Chorus Lead"
+category = "Old School Goth"
+
+[params]
+voice_mode = "Legato"
+glide = 40
+o1_wave = "PCM"
+o1_shape = 45
+o1_level = 70
+o2_wave = "Square"
+o2_shape = 20
+o2_oct = "+1"
+o2_level = 15
+f1_type = "Low"
+f1_cutoff = 5000
+f1_reso = 15
+f1_drive = 10
+f1_key = 50
+f1_env = 20
+amp_attack = 10
+amp_decay = "1 s"
+amp_sustain = 80
+amp_release = 500
+lfo1_shape = "Sine"
+lfo1_rate = 5.5
+lfo1_fade = 600
+m1_src = "LFO 1"
+m1_dst = "Pitch"
+m1_amount = 6
+drift = 10
+velocity = 40
+chorus_mode = "Chorus"
+chorus_rate = 0.8
+chorus_depth = 60
+chorus_mix = 55
+delay_time = "1/4 D"
+delay_feedback = 40
+delay_mix = 30
+reverb_size = 70
+reverb_decay = "3.5 s"
+reverb_tone = 50
+reverb_mix = 30
+output = 8.5

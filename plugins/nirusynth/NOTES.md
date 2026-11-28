@@ -8,7 +8,7 @@ death industrial, pagan ambient and dark noir. CLAP and VST3 instrument
 
 | File | Contents |
 | --- | --- |
-| `src/params.rs` | The parameter table (125 rows, append only) and the choice lists |
+| `src/params.rs` | The parameter table (127 rows, append only) and the choice lists (append only) |
 | `src/tables.rs` | Band-limited single-cycle tables, built once per process with an inverse FFT |
 | `src/dsp.rs` | Curves, the ADSR, LFOs, drift, the filters and their response for the display |
 | `src/voice.rs` | One voice: oscillators, sub, noise, filters, envelopes, per-voice LFOs, the matrix |
@@ -17,6 +17,7 @@ death industrial, pagan ambient and dark noir. CLAP and VST3 instrument
 | `src/display.rs` | The main display, the keyboard and the row captions |
 | `src/lib.rs` | Plugin info, presets, the editor layout, the `Plugin` implementation |
 | `src/tests.rs` | Engine tests (see below) |
+| `testdata/presets-0.3.0.txt` | The sound of the 32 released presets, for the golden test |
 
 Processing runs in control slices of at most 16 samples. A block is also
 split at every note's offset, so notes start on their exact sample. At each
@@ -28,7 +29,8 @@ ramped linearly per sample from the previous slice's value.
 
 Nothing in `process` allocates, locks or does I/O. Buffers (comb lines,
 delay, reverb) are allocated in `new`. The tables live in a process-wide
-`OnceLock`, built on the first `Synth::new` (or by the editor), about 4 MB.
+`OnceLock`, built on the first `Synth::new` (or by the editor), about 13 MB
+(4 MB before the ten wavetables added after 0.3.0).
 Denormals are flushed by the kit's guard around `process`; envelopes run in
 f64.
 
@@ -56,7 +58,8 @@ f64.
 ## Oscillators
 
 Three per voice, each with Wave (Saw, Square, Triangle, Sine, Organ, Choir,
-Metal, Drone), Shape, Octave (-3..+3), Semi, Fine (cents), Level, Unison (1,
+Metal, Drone, and appended after 0.3.0: Throat, Rosin, Hurdy, Horn, Tape Vox,
+Glass, Radio, Plenum, Cello, PCM), Shape, Octave (-3..+3), Semi, Fine (cents), Level, Unison (1,
 2, 3, 4, 5, 7) and Detune (up to 50 cents spread).
 
 * Every wave reads band-limited tables. Each cycle is stored at ten mip
@@ -81,6 +84,52 @@ Metal, Drone), Shape, Octave (-3..+3), Semi, Fine (cents), Level, Unison (1,
     so partials sit on quarter-harmonic spacing and can be inharmonic.
   * Drone: bowed string from sul tasto to sul ponticello, then hollow reed
     drones with stronger odd harmonics.
+  * Throat: overtone singing. A pressed drone with a low hum formant and
+    one harmonic sharpened by a very narrow formant; the frames move that
+    sung overtone from harmonic 6 to 13, so an LFO or envelope on Shape
+    plays an overtone melody.
+  * Rosin: a bowed horse-hair lyre (tagelharpa-like), with a fixed rosin
+    grain (random harmonic roughness), a small nasal body and a weak
+    fundamental. Frames 0 to 3 press the bow harder; frames 4 to 7 add the
+    open drone strings an octave below and a fifth above. Half-harmonic
+    spacing (the cycle is two notes long).
+  * Hurdy: hurdy-gurdy. The bright, nasal melody string, then the bourdon
+    (octave below) and mouche (fifth above), then the buzzing trompette (a
+    narrow-pulse rasp) growing over frames 3 to 7. Half-harmonic spacing.
+    A square LFO on Shape gives the rhythmic wheel strokes.
+  * Horn: birch-bark horn (hollow, odd harmonics), soft and open, a goat
+    horn (nasal), then a bronze lur from soft to blaring (the brass
+    spectrum widens with level) and a rasping blare.
+  * Tape Vox: tape choir. Sung vowels by a section (wide formants) as
+    recorded on tape: a low head bump and a steep loss above 2.5 to 6 kHz;
+    frames 5 and 6 are worn tapes with a honk near 1 kHz. Use Tape Wow and
+    Age for the wobble and the hiss.
+  * Glass: glass harmonica (almost a sine), rubbed wine glass, crystal
+    bowl, struck crystal, glass bell, a frost cluster, glass rods, an ice
+    shimmer. Quarter-harmonic spacing like Metal, nothing above the 16th
+    partial.
+  * Radio: shortwave. Everything sits in a narrow receiver band (about 380
+    Hz to 2.7 kHz at C3): an AM buzz, single sideband mistuned up and down
+    (every partial shifted by a quarter or half note harmonic, the
+    inharmonic "duck voice"), a beating heterodyne whistle, a jammer, two
+    teleprinter tones and periodic static. Quarter-harmonic spacing.
+  * Plenum: the full cathedral organ, rank by rank: principals 16' and 8',
+    4', the fifth and 2', a four-rank mixture, a high cymbel, a trumpet 8',
+    a bombarde 16' and the tutti with the tierce. Half-harmonic spacing (the
+    16' sounds an octave below the note).
+  * Cello: cello and double bass bowed (Helmholtz bow spectrum with bow
+    position notches) through bodies with a few strong resonances and fine
+    roughness: cello sul tasto, normale, forte, ponticello, then the bass
+    the same four ways with its resonances lower.
+  * PCM: early digital samples. A cycle of 32, 16 or 8 samples at 8, 6 or
+    4 bits, its breath noise looping with the cycle, held as a staircase;
+    the staircase images around multiples of the sample count are kept
+    (band-limited), which is the grain of early samplers. Frames: breath
+    flute, airy vox, vox, digital bell, then cruder versions down to 8
+    samples at 4 bits.
+  * The new tables are generated like the old ones (spectra, inverse FFT,
+    matched to RMS 0.5 with a peak limit). The old tables keep their data
+    and order; a choice index never changes meaning.
 * Unison: voices spread symmetrically (slightly uneven spacing), random
   start phases (the first voice starts at zero), panned across the stereo
   field by Spread, normalised by 1/sqrt(n).
@@ -175,6 +224,19 @@ In this order after the voices:
   allpasses per side, an eight-line feedback delay network with a Hadamard
   matrix, modulated lines, a damping low-pass (Tone, 1.2 kHz to about 12
   kHz) and Decay as RT60 from 0.3 to 60 s; Size scales the lines.
+* Tape Age and Wow (added after 0.3.0, right after the tape stage; they
+  work with the Drive off too, and are bypassed exactly at zero).
+  * Age is wear on the recording: two one-poles take the top off (from 18
+    kHz down to about 3.6 kHz at 100 %), a high-pass thins the low end (20
+    to 90 Hz), and bright hiss, dust crackle (up to about 25 ticks a second)
+    and occasional level dips (up to about -5 dB) rise with it. Hiss and
+    crackle follow the signal with a gate (5 ms attack, 400 ms release,
+    -80 to -40 dBFS), so silence stays silent and the hiss fades with the
+    tail. At 100 % the hiss is about -42 dBFS before the output level.
+  * Wow and flutter: a short delay (4 ms centre) moved by a 0.55 Hz wow
+    with a slow random wander and a 6.3 Hz flutter; at 100 % the pitch
+    swings by about 8 to 12 cents each way. While on it delays the sound by
+    4 ms; turning it on or off crossfades over 30 ms.
 * Output level (-24..+12 dB) and the soft limiter: a peak gain computer
   (0.8 ms attack, 220 ms release, threshold -1.9 dBFS) followed by a soft
   ceiling at -0.2 dBFS, so drones and big chords never clip hard. The
@@ -182,11 +244,12 @@ In this order after the voices:
 
 Delay and reverb empty their lines when their Mix reaches zero, so turning
 them on again never replays an old tail. Tail reported to the host: amp
-release + reverb decay x 1.2 + the delay's feedback tail.
+release + reverb decay x 1.2 + the delay's feedback tail (+ 2 s with Tape
+Age for the hiss gate).
 
 ## Parameters
 
-125 parameters in these groups (keys in brackets): OSC 1-3 (`o1_*` to
+127 parameters in these groups (keys in brackets): OSC 1-3 (`o1_*` to
 `o3_*`: wave, shape, oct, semi, fine, level, unison, detune), FM
 (`fm_amount`, `fm_source`), sub (`sub_level`, `sub_mode`), noise
 (`noise_level`, `noise_color`), filters (`f1_*`, `f2_*`: type, cutoff,
@@ -195,16 +258,23 @@ reso, drive, key, env; `filter_route`, `vowel`), envelopes (`amp_*`,
 (`lfo1_*` to `lfo3_*`: shape, rate, sync, phase, fade, mode), matrix
 (`m1_*` to `m8_*`: src, dst, amount), voice (`voices`, `voice_mode`,
 `glide`, `hold`, `bend_range`, `velocity`, `drift`, `spread`), effects
-(`tape_drive`, `tape_mix`, `chorus_mode`, `chorus_rate`, `chorus_depth`,
+(`tape_drive`, `tape_mix`, `tape_age`, `tape_wow`, `chorus_mode`, `chorus_rate`, `chorus_depth`,
 `chorus_mix`, `delay_time`, `delay_feedback`, `delay_mix`, `delay_mode`,
 `reverb_size`, `reverb_decay`, `reverb_tone`, `reverb_mix`) and output
 (`output`, `limiter`). This is above the 80 to 110 first expected: the
 three full LFOs and the eight matrix slots account for the difference.
+`tape_age` and `tape_wow` were appended after 0.3.0 (rows 125 and 126).
+
+Choice lists are append only too. Presets and saved projects store choices
+by name, so appending is safe for them; a VST3 host that stored normalised
+automation of an Osc Wave parameter would now map it onto the longer list
+(the step count grew from 7 to 17).
 
 ## Editor
 
 Three bands: OSC 1 / FM, OSC 2 / SUB, OSC 3 / NOISE, TAPE, CHORUS, DELAY and
-REVERB on top (the effects are four small groups); FILTERS, ENVELOPES, LFO
+REVERB on top (the effects are four small groups of 2 x 2 knobs, TAPE with
+Drive, Age, Mix and Wow; the effect knobs sit 42 px apart); FILTERS, ENVELOPES, LFO
 and VOICE in the middle (rows named by small captions drawn as displays);
 MOD MATRIX, the display and OUTPUT at the bottom. Choices with many options
 are knobs that show the option's name; Routing is a switch, Hold and Limiter
@@ -218,9 +288,12 @@ the sounding voices by level and shows the voice count, the mode and Hold.
 The main display redraws only on a parameter change; the keyboard when a
 voice's level moves by a twelfth. A moving frame takes 0.3 to 0.5 ms.
 
-## Presets (32)
+## Presets (65)
 
 Levels are measured on a three-note chord and set to about -13 dBFS RMS.
+The 32 released with 0.3.0 come first and sound exactly as they did (the
+golden test); the 33 added after them sit in new categories after the old
+ones, so the menu (which scrolls) reads in order.
 
 * Start: Init (a plain saw through the ladder).
 * Drones: Cathedral Drone, Abyss Hum, Iron Rain Drone, Black Monolith
@@ -237,21 +310,64 @@ Levels are measured on a three-note chord and set to about -13 dBFS RMS.
 * Sequences: Pulse of the Void (Hold on, tempo-gated with a bar-long filter
   sweep).
 
+Added after 0.3.0, each built on something the first 32 did not have:
+
+* Pagan Ambient: Throat Singer (the sung overtone wanders on an LFO),
+  Tagelharpa Night (rosin lyre with its drone strings), Hurdy Drone (buzz
+  struck in eighths with the tempo, Hold on), Birch Horn Call (legato,
+  scoops up into each note), Bronze Lur (brightens as it swells and with
+  velocity).
+* Pagan Industrial: Forge Bellows (pumping noise over a bass bow and an
+  anvil, Hold on), Iron Choir (tape choir through a pitched comb), Rusted
+  Wheel (full hurdy buzz, driven, stepped by a sixteenth S&H).
+* Old School Goth: Cold Wave Bass (chorused bass), 1984 Chorus Lead
+  (digital lead, chorus and dotted echo), Gothic Strings (a string machine
+  of cellos), Velvet Mausoleum (looped digital choir).
+* Retro Dark: Neon Crypt Pad, VHS Lead (heavy wow and age), Analog Dread (a
+  held chord sequenced by stepped filter and gate, no arpeggiator, Hold
+  on), Neon Hearse Bass.
+* Lofi Noir: Smoky Tines (electric piano tines with bark and stereo
+  tremolo), Tape Choir Noir, Rain Window Pad (glass, rain patter, old
+  tape), Late Night Muted Brass (a horn through a formant mute that opens
+  on each note), Smoke Ring Bass (plucked upright).
+* Old School Ambient: Ambient 1993 Pad, Floating Glass, Dub Space Chord (a
+  stab into a long ping-pong echo), Satellite Breath.
+* Dark Ambient: Necropolis Wind (noise through moving vowels, Hold on),
+  Black Ice Drone (Hold on), Shortwave Requiem (mistuned sidebands, static,
+  worn tape), Plenum of Ashes (full organ, Hold on).
+* Death Industrial: Sirens of Rust, Iron Lung Engine (Hold on, tempo
+  synced breath and piston chatter), Gallows Bow, Interference Grid.
+
 ## Tests
 
 `cargo test -p nirusynth --release` (and in debug for overflow checks):
-silence without notes for every preset; pitch at eight keys and three
+the 32 released presets render exactly as in 0.3.0 (a fixed performance
+with a chord, a late note, the wheel and a bend; 40 block energies and 100
+samples per channel compared with `testdata/presets-0.3.0.txt`, samples
+within 1e-6; written before any change after 0.3.0, rewritten only with
+`NIRUSYNTH_BLESS_GOLDEN=1`, which must never be used to accept a change to
+a released preset); silence without notes for every preset; pitch at eight keys and three
 sample rates within 1 cent; pitch bend at three ranges; notes start on
 their sample offset; release ends within the release time; voice stealing
 and structure changes do not click (max sample step); aliasing of high saw,
-square, choir and metal notes below -70 dB (and a naive saw fails the same
+square, choir, metal, hurdy and PCM notes below -70 dB (radio below -68 dB) (and a naive saw fails the same
 measure); filter responses (ladder slope, resonance peak, self-oscillation
 pitch, SVF modes, formant vowels, comb peaks, the display model); cutoff
 darkens the sound; mono, legato, glide time, hold and the sustain pedal;
 synced LFO periods at two tempos in both modes; finite and bounded output
 for extreme settings and every preset at 44.1 to 192 kHz; the limiter keeps
 peaks at or below 0.98; presets parse with known keys, are level matched
-and differ in spectrum, swell, tail, width and movement; the editor fits,
+and differ in spectrum, swell, tail, width and movement; every new preset
+is within 1.5 dB of -13 dBFS, sits in a new category after the released
+ones, and differs from every other preset both in that print and in its
+half-octave band profile (more than 1.5 dB on average); each new wavetable
+has its intended spectrum (the throat's sung harmonic per frame, the rosin
+grain and drone strings, the growing hurdy buzz, the hollow birch horn and
+brightening lur, the tape loss, glass partials off the harmonic grid, the
+radio band and sidebands, the plenum's 16' and ranks, the cello's bow
+position and body, the PCM staircase images); Tape Age darkens, hisses
+only while there is sound and ends silent, and Wow moves the pitch by a
+few cents (none at zero); the editor fits,
 uses every parameter and no two controls overlap; the cost.
 
 ## Measured CPU
@@ -260,7 +376,8 @@ uses every parameter and no two controls overlap; the cost.
 
 * Eight voices of a rich pad (saw x5 unison, choir x5, square x3, sub,
   noise, ladder plus formant filter, two matrix slots, all four effects):
-  7.6 to 8.4 % of a core, about 0.8 % per voice after the effects.
+  7.6 to 8.6 % of a core, about 0.8 % per voice after the effects. Tape Age
+  and Wow cost nothing at zero.
 * One voice of the same patch with all effects: 2.4 to 2.8 %; the effects
   alone take about 1.5 to 2 %.
 
@@ -277,6 +394,12 @@ synthesizer with unison costs more, roughly 1 % per rich voice.
 * No aftertouch or MPE; per-note expression is limited to velocity, key and
   Random.
 * Linear table interpolation leaves images near -75 dB for notes that use
-  the 128-harmonic level; inaudible, but not zero.
+  the 128-harmonic level; inaudible, but not zero. The Radio table puts its
+  energy high in each level, where the images are strongest: about -70 dB
+  at worst (key 84 at 44.1 kHz).
+* The wavetables are static spectra: the moving parts of the new sounds
+  (the throat's overtone melody, the hurdy strokes, the tape wobble) come
+  from LFOs and envelopes on Shape and from Tape Wow, so they are set in
+  the presets, not built into the waves.
 * The display draws the filter at its knob settings (without key tracking,
   envelope or modulation).

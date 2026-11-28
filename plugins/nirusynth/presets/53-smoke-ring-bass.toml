@@ -1,0 +1,38 @@
+# A plucked upright bass on a dusty record: round, short and woody.
+name = "Smoke Ring Bass"
+category = "Lofi Noir"
+
+[params]
+o1_wave = "Cello"
+o1_shape = 72
+o1_oct = "-1"
+o1_level = 85
+noise_level = 0
+noise_color = 40
+f1_type = "Low"
+f1_cutoff = 900
+f1_reso = 10
+f1_drive = 10
+f1_key = 40
+f1_env = 40
+fenv_attack = 1
+fenv_decay = 300
+fenv_sustain = 0
+fenv_release = 200
+amp_attack = 2
+amp_decay = "1.6 s"
+amp_sustain = 0
+amp_release = 250
+amp_curve = 75
+m1_src = "Filt Env"
+m1_dst = "Noise"
+m1_amount = 10
+drift = 10
+velocity = 60
+tape_drive = 25
+tape_age = 35
+reverb_size = 35
+reverb_decay = "1.2 s"
+reverb_tone = 30
+reverb_mix = 12
+output = 6.3

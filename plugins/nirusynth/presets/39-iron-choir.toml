@@ -1,0 +1,45 @@
+# A tape choir sung through iron pipes: a pitched comb, rusty overtones and a dark hall.
+name = "Iron Choir"
+category = "Pagan Industrial"
+
+[params]
+o1_wave = "Tape Vox"
+o1_shape = 40
+o1_level = 70
+o1_unison = "3"
+o1_detune = 20
+o2_wave = "Metal"
+o2_shape = 85
+o2_oct = "-1"
+o2_level = 25
+f1_type = "Comb"
+f1_cutoff = 110
+f1_reso = 60
+f1_drive = 30
+f1_key = 100
+f1_env = 0
+f2_type = "Ladder"
+f2_cutoff = 2200
+f2_reso = 15
+f2_drive = 40
+amp_attack = 900
+amp_decay = "2 s"
+amp_sustain = 90
+amp_release = "3 s"
+lfo1_shape = "Smooth"
+lfo1_rate = 0.12
+m1_src = "LFO 1"
+m1_dst = "Shape 1"
+m1_amount = 20
+drift = 30
+velocity = 30
+tape_drive = 40
+chorus_mode = "Ensemble"
+chorus_rate = 0.3
+chorus_depth = 50
+chorus_mix = 40
+reverb_size = 90
+reverb_decay = "10 s"
+reverb_tone = 25
+reverb_mix = 45
+output = 4.8

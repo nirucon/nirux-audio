@@ -226,6 +226,8 @@ impl Synth {
         let p = &mut self.fxp;
         p.tape_drive = v[TAPE_DRIVE] * 0.01;
         p.tape_mix = v[TAPE_MIX] * 0.01;
+        p.tape_age = v[TAPE_AGE] * 0.01;
+        p.tape_wow = v[TAPE_WOW] * 0.01;
         p.ensemble = v[CHORUS_MODE] >= 0.5;
         p.chorus_rate = v[CHORUS_RATE];
         p.chorus_depth = v[CHORUS_DEPTH] * 0.01;

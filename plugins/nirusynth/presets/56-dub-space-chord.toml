@@ -1,0 +1,42 @@
+# A short band-passed chord stab thrown into a long ping-pong echo.
+name = "Dub Space Chord"
+category = "Old School Ambient"
+
+[params]
+o1_wave = "Saw"
+o1_level = 100
+o1_unison = "2"
+o1_detune = 8
+o2_wave = "Square"
+o2_shape = 20
+o2_level = 80
+o3_wave = "Saw"
+o3_oct = "-1"
+o3_level = 50
+f1_type = "Band"
+f1_cutoff = 1000
+f1_reso = 0
+f1_drive = 40
+f1_key = 30
+f1_env = 20
+fenv_attack = 1
+fenv_decay = 200
+fenv_sustain = 0
+fenv_release = 200
+amp_attack = 2
+amp_decay = 500
+amp_sustain = 0
+amp_release = 250
+amp_curve = 60
+drift = 10
+velocity = 50
+tape_drive = 25
+tape_wow = 10
+delay_time = "1/4 D"
+delay_feedback = 72
+delay_mix = 45
+reverb_size = 70
+reverb_decay = "4 s"
+reverb_tone = 30
+reverb_mix = 25
+output = 13.5

@@ -1,0 +1,37 @@
+# A punchy retro bass: two saws an octave apart, a resonant snap and a slap of echo.
+name = "Neon Hearse Bass"
+category = "Retro Dark"
+
+[params]
+o1_wave = "Saw"
+o1_level = 70
+o1_unison = "2"
+o1_detune = 10
+o2_wave = "Saw"
+o2_oct = "-1"
+o2_fine = -5
+o2_level = 50
+f1_type = "Ladder"
+f1_cutoff = 300
+f1_reso = 45
+f1_drive = 40
+f1_key = 40
+f1_env = 60
+fenv_attack = 1
+fenv_decay = 180
+fenv_sustain = 10
+fenv_release = 150
+amp_attack = 1
+amp_decay = 400
+amp_sustain = 70
+amp_release = 120
+drift = 10
+velocity = 50
+chorus_mode = "Chorus"
+chorus_rate = 0.4
+chorus_depth = 40
+chorus_mix = 20
+delay_time = "1/8"
+delay_feedback = 25
+delay_mix = 12
+output = -2.3

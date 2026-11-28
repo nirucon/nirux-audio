@@ -1,0 +1,47 @@
+# A double bass bowed at the bridge until it screams: sagging pitch, scratching bow, driven ladder.
+name = "Gallows Bow"
+category = "Death Industrial"
+
+[params]
+o1_wave = "Cello"
+o1_shape = 100
+o1_level = 75
+o1_unison = "3"
+o1_detune = 25
+o2_wave = "Cello"
+o2_shape = 60
+o2_oct = "-1"
+o2_level = 50
+f1_type = "Ladder"
+f1_cutoff = 900
+f1_reso = 40
+f1_drive = 80
+f1_key = 20
+f1_env = 30
+fenv_attack = "2 s"
+fenv_decay = "3 s"
+fenv_sustain = 60
+fenv_release = "2 s"
+amp_attack = 700
+amp_decay = "2 s"
+amp_sustain = 90
+amp_release = "3 s"
+lfo1_shape = "Smooth"
+lfo1_rate = 0.4
+lfo2_shape = "S&H"
+lfo2_rate = 6
+m1_src = "LFO 1"
+m1_dst = "Pitch 1"
+m1_amount = 10
+m2_src = "LFO 2"
+m2_dst = "Shape 1"
+m2_amount = -10
+drift = 40
+velocity = 30
+tape_drive = 50
+tape_age = 30
+reverb_size = 75
+reverb_decay = "7 s"
+reverb_tone = 25
+reverb_mix = 35
+output = 2.2

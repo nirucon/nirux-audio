@@ -57,6 +57,39 @@ pub static FACTORY: &[&str] = &[
     include_str!("../presets/30-noir-piano-ghost.toml"),
     include_str!("../presets/31-pulse-of-the-void.toml"),
     include_str!("../presets/32-eclipse-pad.toml"),
+    include_str!("../presets/33-throat-singer.toml"),
+    include_str!("../presets/34-tagelharpa-night.toml"),
+    include_str!("../presets/35-hurdy-drone.toml"),
+    include_str!("../presets/36-birch-horn-call.toml"),
+    include_str!("../presets/37-bronze-lur.toml"),
+    include_str!("../presets/38-forge-bellows.toml"),
+    include_str!("../presets/39-iron-choir.toml"),
+    include_str!("../presets/40-rusted-wheel.toml"),
+    include_str!("../presets/41-cold-wave-bass.toml"),
+    include_str!("../presets/42-1984-chorus-lead.toml"),
+    include_str!("../presets/43-gothic-strings.toml"),
+    include_str!("../presets/44-velvet-mausoleum.toml"),
+    include_str!("../presets/45-neon-crypt-pad.toml"),
+    include_str!("../presets/46-vhs-lead.toml"),
+    include_str!("../presets/47-analog-dread.toml"),
+    include_str!("../presets/48-neon-hearse-bass.toml"),
+    include_str!("../presets/49-smoky-tines.toml"),
+    include_str!("../presets/50-tape-choir-noir.toml"),
+    include_str!("../presets/51-rain-window-pad.toml"),
+    include_str!("../presets/52-late-night-muted-brass.toml"),
+    include_str!("../presets/53-smoke-ring-bass.toml"),
+    include_str!("../presets/54-ambient-1993-pad.toml"),
+    include_str!("../presets/55-floating-glass.toml"),
+    include_str!("../presets/56-dub-space-chord.toml"),
+    include_str!("../presets/57-satellite-breath.toml"),
+    include_str!("../presets/58-necropolis-wind.toml"),
+    include_str!("../presets/59-black-ice-drone.toml"),
+    include_str!("../presets/60-shortwave-requiem.toml"),
+    include_str!("../presets/61-plenum-of-ashes.toml"),
+    include_str!("../presets/62-sirens-of-rust.toml"),
+    include_str!("../presets/63-iron-lung-engine.toml"),
+    include_str!("../presets/64-gallows-bow.toml"),
+    include_str!("../presets/65-interference-grid.toml"),
 ];
 
 pub const INFO: PluginInfo = PluginInfo {
@@ -147,12 +180,12 @@ pub fn editor_spec() -> EditorSpec {
     // ---- band 1: oscillators and effects (two rows)
     let (y1, h1) = (56.0, 144.0);
     let op = 42.0;
-    let fp = 46.0;
+    let fp = 42.0;
     let widths = [
         Grid::width(0.0, op, 5),
         Grid::width(0.0, op, 5),
         Grid::width(0.0, op, 5),
-        Grid::width(0.0, fp, 1),
+        Grid::width(0.0, fp, 2),
         Grid::width(0.0, fp, 2),
         Grid::width(0.0, fp, 2),
         Grid::width(0.0, fp, 2),
@@ -201,9 +234,9 @@ pub fn editor_spec() -> EditorSpec {
             "TAPE",
             [
                 (TAPE_DRIVE, "Drive"),
-                (usize::MAX, ""),
+                (TAPE_AGE, "Age"),
                 (TAPE_MIX, "Mix"),
-                (usize::MAX, ""),
+                (TAPE_WOW, "Wow"),
             ],
         ),
         (

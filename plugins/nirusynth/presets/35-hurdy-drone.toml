@@ -1,0 +1,42 @@
+# A hurdy-gurdy with bourdon and mouche, its buzzing bridge struck in eighths with the host tempo (Hold on).
+name = "Hurdy Drone"
+category = "Pagan Ambient"
+
+[params]
+o1_wave = "Hurdy"
+o1_shape = 70
+o1_level = 80
+o2_wave = "Hurdy"
+o2_shape = 30
+o2_oct = "-1"
+o2_level = 35
+f1_type = "Low"
+f1_cutoff = 6000
+f1_reso = 5
+f1_drive = 15
+f1_key = 20
+f1_env = 0
+amp_attack = 120
+amp_decay = "1 s"
+amp_sustain = 100
+amp_release = "1.2 s"
+lfo1_shape = "Square"
+lfo1_sync = "1/8"
+lfo2_shape = "Sine"
+lfo2_rate = 5.5
+lfo2_fade = "2 s"
+m1_src = "LFO 1"
+m1_dst = "Shape 1"
+m1_amount = 18
+m2_src = "LFO 2"
+m2_dst = "Pitch 1"
+m2_amount = 3
+hold = "On"
+drift = 15
+velocity = 20
+tape_drive = 15
+reverb_size = 60
+reverb_decay = "3.5 s"
+reverb_tone = 40
+reverb_mix = 25
+output = -1.4

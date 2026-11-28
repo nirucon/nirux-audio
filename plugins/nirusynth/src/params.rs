@@ -2,8 +2,11 @@
 //! append only, never reorder or remove a row.
 use niruaudio::param::{ParamInfo, Unit};
 
-pub const WAVES: [&str; 8] = [
-    "Saw", "Square", "Triangle", "Sine", "Organ", "Choir", "Metal", "Drone",
+/// Append only: a wave's index is its stored value (presets and projects
+/// save the name, hosts may automate the index).
+pub const WAVES: [&str; 18] = [
+    "Saw", "Square", "Triangle", "Sine", "Organ", "Choir", "Metal", "Drone", "Throat", "Rosin",
+    "Hurdy", "Horn", "Tape Vox", "Glass", "Radio", "Plenum", "Cello", "PCM",
 ];
 pub const OCTAVES: [&str; 7] = ["-3", "-2", "-1", "0", "+1", "+2", "+3"];
 pub const UNISON: [&str; 6] = ["1", "2", "3", "4", "5", "7"];
@@ -197,8 +200,11 @@ pub const REVERB_TONE: usize = 121;
 pub const REVERB_MIX: usize = 122;
 pub const OUTPUT: usize = 123;
 pub const LIMITER: usize = 124;
+// Appended after 0.3.0.
+pub const TAPE_AGE: usize = 125;
+pub const TAPE_WOW: usize = 126;
 
-pub const COUNT: usize = 125;
+pub const COUNT: usize = 127;
 
 pub static PARAMS: [ParamInfo; COUNT] = [
     ParamInfo::choice("o1_wave", "Osc 1 Wave", "O1 Wave", &WAVES, 0),
@@ -962,4 +968,24 @@ pub static PARAMS: [ParamInfo; COUNT] = [
     .off_at_min(),
     ParamInfo::float("output", "Output", "Output", -24.0, 12.0, 0.0, Unit::Db),
     ParamInfo::toggle("limiter", "Soft Limiter", "Limiter", true),
+    ParamInfo::float(
+        "tape_age",
+        "Tape Age",
+        "Tape Age",
+        0.0,
+        100.0,
+        0.0,
+        Unit::Percent,
+    )
+    .off_at_min(),
+    ParamInfo::float(
+        "tape_wow",
+        "Tape Wow and Flutter",
+        "Tape Wow",
+        0.0,
+        100.0,
+        0.0,
+        Unit::Percent,
+    )
+    .off_at_min(),
 ];

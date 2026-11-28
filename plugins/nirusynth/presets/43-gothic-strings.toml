@@ -1,0 +1,47 @@
+# A string machine made of bowed cellos: ensemble chorus, slow bows and a cold stone room.
+name = "Gothic Strings"
+category = "Old School Goth"
+
+[params]
+o1_wave = "Cello"
+o1_shape = 30
+o1_level = 70
+o1_unison = "5"
+o1_detune = 25
+o2_wave = "Cello"
+o2_shape = 20
+o2_oct = "+1"
+o2_level = 30
+o2_unison = "3"
+o2_detune = 30
+o3_wave = "Saw"
+o3_level = 15
+o3_unison = "3"
+f1_type = "Low"
+f1_cutoff = 3500
+f1_reso = 5
+f1_drive = 10
+f1_key = 40
+f1_env = 10
+amp_attack = 700
+amp_decay = "2 s"
+amp_sustain = 90
+amp_release = "2.5 s"
+lfo1_shape = "Smooth"
+lfo1_rate = 0.25
+m1_src = "LFO 1"
+m1_dst = "Shape 1"
+m1_amount = 10
+drift = 30
+spread = 80
+velocity = 30
+tape_age = 12
+chorus_mode = "Ensemble"
+chorus_rate = 0.3
+chorus_depth = 55
+chorus_mix = 50
+reverb_size = 85
+reverb_decay = "6 s"
+reverb_tone = 30
+reverb_mix = 40
+output = 6.3

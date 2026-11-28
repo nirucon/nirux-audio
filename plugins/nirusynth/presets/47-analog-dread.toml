@@ -1,0 +1,46 @@
+# A held chord turned into a sequence by stepped filter and gate in sixteenths with the host tempo, no arpeggiator (Hold on).
+name = "Analog Dread"
+category = "Retro Dark"
+
+[params]
+o1_wave = "Saw"
+o1_level = 70
+o1_unison = "3"
+o1_detune = 20
+o2_wave = "Square"
+o2_shape = 30
+o2_oct = "-1"
+o2_level = 50
+sub_level = 25
+f1_type = "Ladder"
+f1_cutoff = 600
+f1_reso = 55
+f1_drive = 30
+f1_key = 30
+f1_env = 20
+amp_attack = 10
+amp_sustain = 100
+amp_release = "1.5 s"
+lfo1_shape = "S&H"
+lfo1_sync = "1/16"
+lfo1_mode = "Global"
+lfo2_shape = "Square"
+lfo2_sync = "1/16"
+lfo2_mode = "Global"
+m1_src = "LFO 1"
+m1_dst = "Cutoff"
+m1_amount = 35
+m2_src = "LFO 2"
+m2_dst = "Amp"
+m2_amount = -40
+hold = "On"
+drift = 15
+velocity = 20
+delay_time = "1/8 D"
+delay_feedback = 45
+delay_mix = 25
+reverb_size = 55
+reverb_decay = "3 s"
+reverb_tone = 35
+reverb_mix = 20
+output = -4.0

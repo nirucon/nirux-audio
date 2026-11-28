@@ -1,0 +1,44 @@
+# Rubbed glasses and crystal bowls drifting through their partials, with a long echo.
+name = "Floating Glass"
+category = "Old School Ambient"
+
+[params]
+o1_wave = "Glass"
+o1_shape = 30
+o1_level = 70
+o1_unison = "2"
+o1_detune = 6
+o2_wave = "Glass"
+o2_shape = 60
+o2_oct = "+1"
+o2_level = 25
+f1_type = "Off"
+amp_attack = 800
+amp_decay = "3 s"
+amp_sustain = 80
+amp_release = "6 s"
+lfo1_shape = "Smooth"
+lfo1_rate = 0.2
+lfo2_shape = "Smooth"
+lfo2_rate = 0.13
+m1_src = "LFO 1"
+m1_dst = "Shape 1"
+m1_amount = 30
+m2_src = "LFO 2"
+m2_dst = "Shape 2"
+m2_amount = 30
+drift = 15
+spread = 70
+velocity = 30
+chorus_mode = "Chorus"
+chorus_rate = 0.2
+chorus_depth = 40
+chorus_mix = 25
+delay_time = "1/2 D"
+delay_feedback = 50
+delay_mix = 25
+reverb_size = 95
+reverb_decay = "14 s"
+reverb_tone = 60
+reverb_mix = 45
+output = 7.3

@@ -309,15 +309,26 @@ fn high_saws_do_not_alias() {
     let _s = serial();
     for sr in [44100.0f32, 48000.0, 96000.0] {
         for key in [40u8, 60, 84, 96, 103, 108] {
-            for wave in ["Saw", "Square", "Choir", "Metal"] {
+            for (wave, div) in [
+                ("Saw", 1.0),
+                ("Square", 1.0),
+                ("Choir", 1.0),
+                ("Metal", 4.0),
+                ("Hurdy", 2.0),
+                ("Radio", 4.0),
+                ("PCM", 1.0),
+            ] {
                 let mut v = plain(wave);
                 set(&mut v, "o1_shape", "30");
                 let mut s = Synth::new(sr);
                 let n = (1 << 15) + 4096;
                 let (l, _) = render(&mut s, &v, &[on(0, key)], n);
-                let f0 = pitch_hz(key as f32) / if wave == "Metal" { 4.0 } else { 1.0 };
+                let f0 = pitch_hz(key as f32) / div;
                 let d = inharmonic_db(&l[4096..], sr, f0, 16000.0);
-                assert!(d < -70.0, "{wave} key {key} at {sr}: {d:.1} dB");
+                // The radio's energy sits high in each mip level, where the
+                // linear read's images are strongest (see the notes).
+                let limit = if wave == "Radio" { -68.0 } else { -70.0 };
+                assert!(d < limit, "{wave} key {key} at {sr}: {d:.1} dB");
             }
         }
     }
@@ -698,6 +709,31 @@ struct Print {
     tail: f32,
     width: f32,
     motion: f32,
+    /// Energy in half-octave bands from 63 Hz to 16 kHz (dB, relative to
+    /// the total), while held.
+    bands: Vec<f32>,
+}
+
+/// Half-octave band energies of `x` (dB re the total), over 16k frames.
+fn band_profile(x: &[f32], sr: f32) -> Vec<f32> {
+    let n = 1 << 14;
+    let fft = Fft::new(n);
+    let mut e = [0.0f64; 16];
+    for frame in x.chunks_exact(n) {
+        let mut buf: Vec<Complex> = frame.iter().map(|v| Complex::new(*v, 0.0)).collect();
+        fft.forward(&mut buf);
+        for (k, c) in buf.iter().enumerate().take(n / 2).skip(1) {
+            let f = k as f64 * sr as f64 / n as f64;
+            let b = ((f / 62.5).log2() * 2.0).floor();
+            if (0.0..16.0).contains(&b) {
+                e[b as usize] += c.norm_sqr() as f64;
+            }
+        }
+    }
+    let total: f64 = e.iter().sum::<f64>().max(1e-30);
+    e.iter()
+        .map(|v| (10.0 * (v / total).max(1e-6).log10()) as f32)
+        .collect()
 }
 
 fn fingerprint(values: &[f32]) -> Print {
@@ -727,6 +763,7 @@ fn fingerprint(values: &[f32]) -> Print {
         tail: db(tail) - db(late),
         width: db(rms(&side[..192000])) - db(rms(&mid[..192000])),
         motion: var.sqrt() / mean.max(1e-9),
+        bands: band_profile(&mid[..192000], sr),
     }
 }
 
@@ -882,4 +919,202 @@ fn cost_is_reasonable() {
     if !cfg!(debug_assertions) {
         assert!(results[0] < 15.0, "{}", results[0]);
     }
+}
+
+/// The presets released with 0.3.0 and the file that holds their sound.
+const RELEASED: usize = 32;
+const GOLDEN: &str = "testdata/presets-0.3.0.txt";
+
+/// A fixed performance of a preset for the golden comparison: a chord with
+/// mixed velocities, a later note, the mod wheel and a bend, released after
+/// three seconds and rendered on into the tail. Returns, per channel, the
+/// energy of 40 blocks of 4800 samples and 100 single samples.
+fn golden_print(values: &[f32]) -> Vec<f64> {
+    let sr = 48000.0;
+    let mut s = Synth::new(sr);
+    let ev = [
+        (
+            0,
+            NoteKind::On {
+                key: 48,
+                velocity: 0.9,
+            },
+        ),
+        (
+            0,
+            NoteKind::On {
+                key: 55,
+                velocity: 0.6,
+            },
+        ),
+        (
+            37,
+            NoteKind::On {
+                key: 60,
+                velocity: 0.75,
+            },
+        ),
+        (
+            48000,
+            NoteKind::On {
+                key: 67,
+                velocity: 0.5,
+            },
+        ),
+        (60000, NoteKind::Cc(1, 0.7)),
+        (90000, NoteKind::Bend(0.3)),
+        off(144000, 48),
+        off(144000, 55),
+        off(144000, 60),
+        off(150000, 67),
+    ];
+    let n = 192000;
+    let (l, r) = render(&mut s, values, &ev, n);
+    let mut out = Vec::new();
+    for x in [&l, &r] {
+        for b in x.chunks(4800) {
+            out.push(b.iter().map(|v| (*v as f64) * (*v as f64)).sum::<f64>());
+        }
+        for k in 0..100 {
+            out.push(x[13 + k * 1913] as f64);
+        }
+    }
+    out
+}
+
+#[test]
+fn released_presets_sound_exactly_as_before() {
+    let _s = serial();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(GOLDEN);
+    let mut lines = Vec::new();
+    for text in FACTORY.iter().take(RELEASED) {
+        let p = parse_preset(&PARAMS, text, true);
+        let v = golden_print(&p.values);
+        let nums: Vec<String> = v.iter().map(|x| format!("{x:e}")).collect();
+        lines.push(format!("{}\t{}", p.name, nums.join(" ")));
+    }
+    if std::env::var_os("NIRUSYNTH_BLESS_GOLDEN").is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        return;
+    }
+    let want = std::fs::read_to_string(&path).expect("the golden file");
+    let want: Vec<&str> = want.lines().collect();
+    assert_eq!(want.len(), RELEASED);
+    for (got, want) in lines.iter().zip(&want) {
+        let (gn, gv) = got.split_once('\t').unwrap();
+        let (wn, wv) = want.split_once('\t').unwrap();
+        assert_eq!(gn, wn, "the released presets keep their order and names");
+        let g: Vec<f64> = gv.split(' ').map(|x| x.parse().unwrap()).collect();
+        let w: Vec<f64> = wv.split(' ').map(|x| x.parse().unwrap()).collect();
+        assert_eq!(g.len(), w.len());
+        for (k, (a, b)) in g.iter().zip(&w).enumerate() {
+            // Within a channel: 40 block energies, then 100 samples.
+            let energy = k % 140 < 40;
+            let tol = if energy { 1e-5 * b.abs() + 1e-9 } else { 1e-6 };
+            assert!((a - b).abs() <= tol, "{gn}: value {k}: {a} vs {b}");
+        }
+    }
+}
+
+#[test]
+fn new_presets_add_new_sounds() {
+    let _s = serial();
+    let prints: Vec<(String, String, Print)> = FACTORY
+        .iter()
+        .map(|text| {
+            let p = parse_preset(&PARAMS, text, true);
+            let f = fingerprint(&p.values);
+            (p.name, p.category, f)
+        })
+        .collect();
+    let released: Vec<&str> = prints[..RELEASED].iter().map(|p| p.1.as_str()).collect();
+    for (i, (name, cat, a)) in prints.iter().enumerate().skip(RELEASED) {
+        // New categories come after the released ones, never mixed in.
+        assert!(!released.contains(&cat.as_str()), "{name}: {cat}");
+        assert!(
+            i == RELEASED
+                || prints[i - 1].1 == *cat
+                || !prints[RELEASED..i].iter().any(|p| p.1 == *cat),
+            "{name}: its category is split"
+        );
+        // Level matched like the released presets.
+        assert!((a.level + 13.0).abs() < 1.5, "{name} level {}", a.level);
+        let mut nearest = (f32::MAX, f32::MAX);
+        for (j, (other, _, b)) in prints.iter().enumerate() {
+            if i == j {
+                continue;
+            }
+            let d = (a.centre - b.centre).abs() / 0.3
+                + (a.swell - b.swell).abs() / 4.0
+                + (a.tail.max(-60.0) - b.tail.max(-60.0)).abs() / 6.0
+                + (a.width.max(-40.0) - b.width.max(-40.0)).abs() / 4.0
+                + (a.motion - b.motion).abs() / 0.08;
+            let spectrum = a
+                .bands
+                .iter()
+                .zip(&b.bands)
+                .map(|(x, y)| (x.max(-50.0) - y.max(-50.0)).abs())
+                .sum::<f32>()
+                / a.bands.len() as f32;
+            nearest = (nearest.0.min(d), nearest.1.min(spectrum));
+            assert!(d > 1.0, "{name} and {other} sound alike ({d:.2})");
+            assert!(
+                spectrum > 1.5,
+                "{name} and {other} have the same spectrum ({spectrum:.2} dB)"
+            );
+        }
+        eprintln!(
+            "{name:24} level {:6.1} dB, nearest print {:.2}, nearest spectrum {:.2} dB",
+            a.level, nearest.0, nearest.1
+        );
+    }
+}
+
+#[test]
+fn tape_age_and_wow_do_what_they_say() {
+    let _s = serial();
+    let sr = 48000.0;
+    // Age takes the top off: a high sine loses level, a low one hardly.
+    let level = |key: u8, age: &str| {
+        let mut v = plain("Sine");
+        set(&mut v, "tape_age", age);
+        let mut s = Synth::new(sr);
+        let (l, _) = render(&mut s, &v, &[on(0, key)], 48000);
+        rms(&l[24000..])
+    };
+    let high = db(level(120, "100")) - db(level(120, "0"));
+    let low = db(level(57, "100")) - db(level(57, "0"));
+    assert!(high < -12.0, "8 kHz through an old tape: {high:.1} dB");
+    assert!(low.abs() < 3.0, "220 Hz: {low:.1} dB");
+    // Hiss and crackle while it plays, nothing once it has stopped.
+    let mut v = plain("Sine");
+    set(&mut v, "tape_age", "100");
+    set(&mut v, "amp_release", "20");
+    let mut s = Synth::new(sr);
+    let (l, _) = render(&mut s, &v, &[on(0, 57), off(48000, 57)], 48000 * 7);
+    let hiss = inharmonic_db(&l[8000..8000 + (1 << 15)], sr, pitch_hz(57.0), 16000.0);
+    assert!(hiss > -60.0 && hiss < -20.0, "hiss {hiss:.1} dB");
+    let end = l[48000 * 6..].iter().fold(0.0f32, |a, x| a.max(x.abs()));
+    assert!(end < 1e-6, "after the note: {end}");
+    // Wow moves the pitch by a few cents; none without it.
+    let wobble = |wow: &str| {
+        let mut v = plain("Sine");
+        set(&mut v, "o1_oct", "+1");
+        set(&mut v, "tape_wow", wow);
+        let mut s = Synth::new(sr);
+        let (l, _) = render(&mut s, &v, &[on(0, 69)], 48000 * 4);
+        let want = pitch_hz(81.0);
+        let c: Vec<f32> = l[24000..]
+            .chunks(4800)
+            .map(|w| cents(frequency(w, sr), want))
+            .collect();
+        let lo = c.iter().fold(f32::MAX, |a, b| a.min(*b));
+        let hi = c.iter().fold(f32::MIN, |a, b| a.max(*b));
+        hi - lo
+    };
+    let still = wobble("0");
+    let moving = wobble("100");
+    assert!(still < 1.0, "no wow: {still:.2} cents");
+    assert!(moving > 6.0 && moving < 40.0, "wow: {moving:.2} cents");
 }

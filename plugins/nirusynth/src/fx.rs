@@ -35,6 +35,10 @@ impl Sm {
 pub struct FxParams {
     pub tape_drive: f32,
     pub tape_mix: f32,
+    /// Wear on the recording: tone loss, hiss, crackle and dropouts.
+    pub tape_age: f32,
+    /// Wow and flutter depth.
+    pub tape_wow: f32,
     pub ensemble: bool,
     pub chorus_rate: f32,
     pub chorus_depth: f32,
@@ -123,6 +127,229 @@ impl Tape {
                 *x = dry + (wet - dry) * k;
             }
         }
+    }
+}
+
+// ------------------------------------------------------------ tape age, wow
+
+/// A small random generator for hiss, crackle and wander.
+#[derive(Clone, Copy, Debug)]
+struct Rng(u32);
+
+impl Rng {
+    #[inline]
+    fn next(&mut self) -> f32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        (self.0 >> 8) as f32 / 16_777_216.0
+    }
+    /// -1..1
+    #[inline]
+    fn bi(&mut self) -> f32 {
+        2.0 * self.next() - 1.0
+    }
+}
+
+/// A slow smooth random value in -1..1: a new target every `period`
+/// samples, followed by a one-pole.
+#[derive(Clone, Copy, Debug)]
+struct Wander {
+    v: f32,
+    target: f32,
+    count: u32,
+}
+
+impl Wander {
+    #[inline]
+    fn tick(&mut self, rng: &mut Rng, period: u32, a: f32) -> f32 {
+        if self.count == 0 {
+            self.target = rng.bi();
+            self.count = period.max(1);
+        }
+        self.count -= 1;
+        self.v += (self.target - self.v) * a;
+        self.v
+    }
+}
+
+/// Tape age and wow, after the tape stage. Age is wear on the recording:
+/// the top end goes (down to about 3.6 kHz), the low end thins, hiss and
+/// dust crackle rise and the level dips now and then. Hiss and crackle
+/// follow the signal (silence stays silent). Wow and flutter move a short
+/// delay: a slow wandering wow of up to about 11 cents and a 6.3 Hz
+/// flutter. Both are bypassed exactly at zero.
+struct Aging {
+    buf: [Box<[f32]>; 2],
+    mask: usize,
+    w: usize,
+    wet: Sm,
+    depth: Sm,
+    age: Sm,
+    ph: f32,
+    ph_fast: f32,
+    wow_wander: Wander,
+    dip_wander: Wander,
+    lp: [[f32; 2]; 2],
+    hp: [f32; 2],
+    tilt: [f32; 2],
+    pop: [f32; 2],
+    follow: f32,
+    rng: Rng,
+    att: f32,
+    rel: f32,
+    cleared: bool,
+    sr: f32,
+}
+
+impl Aging {
+    /// The wow line's centre delay (seconds).
+    const BASE_S: f32 = 0.004;
+
+    fn new(sr: f32) -> Self {
+        let n = ((0.012 * sr) as usize + 8).next_power_of_two();
+        Aging {
+            buf: [
+                vec![0.0; n].into_boxed_slice(),
+                vec![0.0; n].into_boxed_slice(),
+            ],
+            mask: n - 1,
+            w: 0,
+            wet: Sm::new(0.0, time_coef(sr, 30.0)),
+            depth: Sm::new(0.0, time_coef(sr, 60.0)),
+            age: Sm::new(0.0, time_coef(sr, 40.0)),
+            ph: 0.0,
+            ph_fast: 0.0,
+            wow_wander: Wander {
+                v: 0.0,
+                target: 0.0,
+                count: 0,
+            },
+            dip_wander: Wander {
+                v: 0.0,
+                target: 0.0,
+                count: 0,
+            },
+            lp: [[0.0; 2]; 2],
+            hp: [0.0; 2],
+            tilt: [0.0; 2],
+            pop: [0.0; 2],
+            follow: 0.0,
+            rng: Rng(0x2545_F491),
+            att: time_coef(sr, 5.0),
+            rel: time_coef(sr, 400.0),
+            cleared: true,
+            sr,
+        }
+    }
+
+    fn reset(&mut self) {
+        for b in self.buf.iter_mut() {
+            b.fill(0.0);
+        }
+        self.lp = [[0.0; 2]; 2];
+        self.hp = [0.0; 2];
+        self.tilt = [0.0; 2];
+        self.pop = [0.0; 2];
+        self.follow = 0.0;
+    }
+
+    fn process(&mut self, p: &FxParams, l: &mut [f32], r: &mut [f32]) {
+        if p.tape_age <= 0.0 && p.tape_wow <= 0.0 && self.age.v <= 0.0 && self.wet.v <= 0.0 {
+            if !self.cleared {
+                self.reset();
+                self.cleared = true;
+            }
+            return;
+        }
+        self.cleared = false;
+        let sr = self.sr;
+        let tau = std::f32::consts::TAU;
+        // Tone from the age at the start of the slice (slices are short).
+        let a0 = self.age.v;
+        let cut = (18000.0 * 0.2f32.powf(a0)).min(0.45 * sr);
+        let lp_a = 1.0 - (-tau * cut / sr).exp();
+        let hp_a = 1.0 - (-tau * (20.0 + 70.0 * a0) / sr).exp();
+        let wow_a = 1.0 / (0.25 * sr);
+        let dip_a = 1.0 / (0.05 * sr);
+        let wow_period = (0.9 * sr) as u32;
+        let dip_period = (0.35 * sr) as u32;
+        let pop_rate = 25.0 / sr;
+        for i in 0..l.len() {
+            let x = [l[i], r[i]];
+            let mut y = x;
+            // ---- wow and flutter
+            let on = self.wet.next(if p.tape_wow > 0.0 { 1.0 } else { 0.0 });
+            let dep = self.depth.next(p.tape_wow);
+            let w = self.w;
+            self.buf[0][w & self.mask] = x[0];
+            self.buf[1][w & self.mask] = x[1];
+            self.w = w.wrapping_add(1);
+            if on > 0.0 {
+                self.ph = (self.ph + 0.55 / sr).fract();
+                self.ph_fast = (self.ph_fast + 6.3 / sr).fract();
+                let wander = self.wow_wander.tick(&mut self.rng, wow_period, wow_a);
+                let wow = 0.7 * sin_t(self.ph) + 0.5 * wander;
+                let d = (Self::BASE_S + dep * 0.0018 * wow + dep * 0.000_025 * sin_t(self.ph_fast))
+                    * sr;
+                for c in 0..2 {
+                    let t = tap(&self.buf[c], w, d, self.mask);
+                    y[c] = x[c] + (t - x[c]) * on;
+                }
+            }
+            // ---- age
+            let a = self.age.next(p.tape_age);
+            if a > 0.0 {
+                let env = x[0].abs().max(x[1].abs());
+                let k = if env > self.follow {
+                    self.att
+                } else {
+                    self.rel
+                };
+                self.follow += (env - self.follow) * k;
+                if self.follow < 1e-7 {
+                    self.follow = 0.0;
+                }
+                let gate = ((self.follow - 1e-4) * 100.0).clamp(0.0, 1.0);
+                let dip = self.dip_wander.tick(&mut self.rng, dip_period, dip_a);
+                let gain = 1.0 - a * 0.45 * ((dip - 0.55) / 0.45).max(0.0);
+                let hiss = 0.012 * a * a.sqrt() * gate;
+                let fade = (a * 10.0).min(1.0);
+                let crackle = self.rng.next() < a * a * pop_rate;
+                let pop_amp = (0.02 + 0.06 * self.rng.next()) * a * gate;
+                let pop_side = self.rng.next();
+                for c in 0..2 {
+                    self.lp[c][0] += lp_a * (y[c] - self.lp[c][0]);
+                    self.lp[c][1] += lp_a * (self.lp[c][0] - self.lp[c][1]);
+                    self.hp[c] += hp_a * (self.lp[c][1] - self.hp[c]);
+                    let worn = (self.lp[c][1] - self.hp[c]) * gain;
+                    // Hiss is bright: white noise minus part of the last value.
+                    let n = self.rng.bi();
+                    let h = n - 0.6 * self.tilt[c];
+                    self.tilt[c] = n;
+                    if crackle && (pop_side < 0.7 || (c == 1) == (pop_side > 0.85)) {
+                        self.pop[c] += pop_amp;
+                    }
+                    let click = self.pop[c];
+                    self.pop[c] *= -0.55;
+                    let wet = worn + h * hiss + click;
+                    y[c] += (wet - y[c]) * fade;
+                }
+            }
+            l[i] = y[0];
+            r[i] = y[1];
+        }
+    }
+
+    fn tail_s(p: &FxParams) -> f32 {
+        let mut t = 0.0;
+        if p.tape_wow > 0.0 {
+            t += 0.01;
+        }
+        if p.tape_age > 0.0 {
+            t += 2.0;
+        }
+        t
     }
 }
 
@@ -597,6 +824,7 @@ impl Limiter {
 
 pub struct Effects {
     tape: Tape,
+    aging: Aging,
     chorus: Chorus,
     delay: Delay,
     reverb: Reverb,
@@ -608,6 +836,7 @@ impl Effects {
     pub fn new(sr: f32) -> Self {
         Effects {
             tape: Tape::new(sr),
+            aging: Aging::new(sr),
             chorus: Chorus::new(sr),
             delay: Delay::new(sr),
             reverb: Reverb::new(sr),
@@ -618,6 +847,7 @@ impl Effects {
 
     pub fn reset(&mut self) {
         self.tape.reset();
+        self.aging.reset();
         self.chorus.reset();
         self.delay.reset();
         self.reverb.reset();
@@ -626,6 +856,7 @@ impl Effects {
     /// Process a slice in place.
     pub fn process(&mut self, p: &FxParams, l: &mut [f32], r: &mut [f32]) {
         self.tape.process(p, l, r);
+        self.aging.process(p, l, r);
         self.chorus.process(p, l, r);
         self.delay.process(p, l, r);
         self.reverb.process(p, l, r);
@@ -649,6 +880,6 @@ impl Effects {
         } else {
             0.0
         };
-        rv + Delay::tail_s(p) + 0.05
+        rv + Delay::tail_s(p) + Aging::tail_s(p) + 0.05
     }
 }

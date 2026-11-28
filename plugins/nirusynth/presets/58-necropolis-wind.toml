@@ -1,0 +1,47 @@
+# Wind through a city of tombs: noise sung through moving vowels over a low moan (Hold on).
+name = "Necropolis Wind"
+category = "Dark Ambient"
+
+[params]
+o1_wave = "Throat"
+o1_oct = "-1"
+o1_level = 15
+noise_level = 80
+noise_color = 55
+f1_type = "Formant"
+f1_cutoff = 800
+f1_reso = 70
+f1_drive = 0
+f1_key = 0
+f1_env = 0
+f2_type = "Low"
+f2_cutoff = 2500
+vowel = 50
+amp_attack = "3 s"
+amp_decay = "3 s"
+amp_sustain = 100
+amp_release = "6 s"
+lfo1_shape = "Smooth"
+lfo1_rate = 0.08
+lfo2_shape = "Smooth"
+lfo2_rate = 0.11
+lfo3_shape = "Smooth"
+lfo3_rate = 0.05
+lfo3_mode = "Global"
+m1_src = "LFO 1"
+m1_dst = "Vowel"
+m1_amount = 45
+m2_src = "LFO 2"
+m2_dst = "Cutoff 1"
+m2_amount = 20
+m3_src = "LFO 3"
+m3_dst = "Pan"
+m3_amount = 40
+hold = "On"
+drift = 20
+velocity = 10
+reverb_size = 100
+reverb_decay = "20 s"
+reverb_tone = 25
+reverb_mix = 55
+output = 8.7

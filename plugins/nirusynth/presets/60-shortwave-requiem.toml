@@ -1,0 +1,43 @@
+# A requiem heard on shortwave: mistuned sidebands drifting through a narrow band, static and fading tape.
+name = "Shortwave Requiem"
+category = "Dark Ambient"
+
+[params]
+o1_wave = "Radio"
+o1_shape = 20
+o1_level = 70
+o2_wave = "Radio"
+o2_shape = 100
+o2_level = 15
+f1_type = "Band"
+f1_cutoff = 1300
+f1_reso = 20
+f1_drive = 0
+f1_key = 0
+f1_env = 0
+amp_attack = 600
+amp_decay = "2 s"
+amp_sustain = 90
+amp_release = "3 s"
+lfo1_shape = "Smooth"
+lfo1_rate = 0.12
+lfo2_shape = "Sine"
+lfo2_rate = 0.3
+m1_src = "LFO 1"
+m1_dst = "Shape 1"
+m1_amount = 35
+m2_src = "LFO 2"
+m2_dst = "Pitch 1"
+m2_amount = 5
+drift = 30
+velocity = 20
+tape_age = 55
+tape_wow = 30
+delay_time = "1/2"
+delay_feedback = 50
+delay_mix = 20
+reverb_size = 80
+reverb_decay = "9 s"
+reverb_tone = 30
+reverb_mix = 35
+output = 5.1

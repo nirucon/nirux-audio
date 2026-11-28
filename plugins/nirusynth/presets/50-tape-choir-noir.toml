@@ -1,0 +1,34 @@
+# A tape choir from an old keyboard: wobbling tapes, hiss, and a dusty room.
+name = "Tape Choir Noir"
+category = "Lofi Noir"
+
+[params]
+o1_wave = "Tape Vox"
+o1_shape = 20
+o1_level = 75
+o1_unison = "3"
+o1_detune = 12
+o2_wave = "Tape Vox"
+o2_shape = 30
+o2_oct = "+1"
+o2_level = 25
+f1_type = "Low"
+f1_cutoff = 5000
+f1_reso = 0
+f1_drive = 0
+f1_key = 0
+f1_env = 0
+amp_attack = 180
+amp_decay = "2 s"
+amp_sustain = 90
+amp_release = "1.2 s"
+drift = 20
+velocity = 30
+tape_drive = 20
+tape_age = 45
+tape_wow = 45
+reverb_size = 60
+reverb_decay = "3 s"
+reverb_tone = 35
+reverb_mix = 25
+output = 1.8
