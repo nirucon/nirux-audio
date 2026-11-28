@@ -1,0 +1,15 @@
+# High-gain doom and death guitars: silence between riffs, sustained chords never chatter.
+name = "Doom Guitar Gate"
+category = "Gate"
+
+[params]
+gate_on = 1
+threshold = -45
+range = 50
+attack = 1
+hold = 60
+release = 180
+hysteresis = 6
+lookahead = "3 ms"
+key_hpf = 80
+key_lpf = 4000

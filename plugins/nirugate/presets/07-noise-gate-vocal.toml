@@ -1,0 +1,15 @@
+# Vocals and speech: a soft 1:4 expander lowers room noise and breaths without cutting words.
+name = "Noise Gate Vocal"
+category = "Gate"
+
+[params]
+gate_on = 1
+gate_mode = "Exp 1:4"
+threshold = -48
+range = 24
+attack = 2
+hold = 120
+release = 250
+hysteresis = 0
+key_hpf = 100
+key_lpf = 8000

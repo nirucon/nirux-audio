@@ -1,0 +1,13 @@
+# Pads and drones: a slow swell back after every quarter note at the host tempo, no sidechain needed.
+name = "Pad Pump 1/4"
+category = "Duck and pump"
+
+[params]
+gate_on = 0
+duck_mode = "Pump"
+pump_rate = "1/4"
+duck_depth = 18
+duck_attack = 3
+duck_hold = 0
+duck_release = 380
+pump_shape = 35

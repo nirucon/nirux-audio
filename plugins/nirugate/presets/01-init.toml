@@ -1,3 +1,4 @@
+# A clean start: a gentle gate at -40 dB, shaper and ducker off.
 name = "Init"
 category = "Start"
 

@@ -1,0 +1,11 @@
+# Ritual percussion and plucked drones: the ring after each hit swells up, attacks a bit softer.
+name = "Sustain Swell"
+category = "Transients"
+
+[params]
+gate_on = 0
+shape_on = 1
+tr_attack = -3
+tr_sustain = 10
+tr_speed = 35
+clip_guard = 1

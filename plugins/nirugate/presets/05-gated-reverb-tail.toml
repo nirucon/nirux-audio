@@ -1,0 +1,14 @@
+# On a reverb return: keyed from the snare on channels 3-4 (or the reverb itself), cut off hard after 260 ms.
+name = "Gated Reverb Tail"
+category = "Drums"
+
+[params]
+gate_on = 1
+threshold = -30
+range = 80
+attack = 0.2
+hold = 260
+release = 25
+hysteresis = 3
+key_source = "Sidechain"
+key_hpf = 120

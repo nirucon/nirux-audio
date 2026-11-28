@@ -1,0 +1,15 @@
+# Tom mics: the long ring stays, the rumble and spill between fills goes down 30 dB.
+name = "Tom Cleaner"
+category = "Drums"
+
+[params]
+gate_on = 1
+threshold = -32
+range = 30
+attack = 0.3
+hold = 120
+release = 350
+hysteresis = 6
+lookahead = "3 ms"
+key_hpf = 60
+key_lpf = 1500

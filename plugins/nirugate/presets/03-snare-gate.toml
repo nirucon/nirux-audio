@@ -1,0 +1,18 @@
+# Snare top: hi-hat and kick bleed kept out of the key, natural decay, a little extra crack.
+name = "Snare Gate"
+category = "Drums"
+
+[params]
+gate_on = 1
+threshold = -28
+range = 40
+attack = 0.1
+hold = 40
+release = 120
+hysteresis = 5
+lookahead = "1 ms"
+key_hpf = 150
+key_lpf = 6000
+shape_on = 1
+tr_attack = 3
+tr_speed = 70

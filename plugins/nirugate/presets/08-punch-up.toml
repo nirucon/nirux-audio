@@ -1,0 +1,11 @@
+# Drum bus or loops: every hit starts harder, the level stays the same, peaks kept under 0 dBFS.
+name = "Punch Up"
+category = "Transients"
+
+[params]
+gate_on = 0
+shape_on = 1
+tr_attack = 8
+tr_sustain = 0
+tr_speed = 60
+clip_guard = 1

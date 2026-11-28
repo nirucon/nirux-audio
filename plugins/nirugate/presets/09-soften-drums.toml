@@ -1,0 +1,10 @@
+# Harsh or over-hit drums: softer attacks and a little more body.
+name = "Soften Drums"
+category = "Transients"
+
+[params]
+gate_on = 0
+shape_on = 1
+tr_attack = -8
+tr_sustain = 2
+tr_speed = 50

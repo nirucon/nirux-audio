@@ -1,0 +1,13 @@
+# A rolling triplet pulse on pads, synths or reverbs, synced to the host tempo.
+name = "Pump 1/8 Triplet"
+category = "Duck and pump"
+
+[params]
+gate_on = 0
+duck_mode = "Pump"
+pump_rate = "1/8T"
+duck_depth = 14
+duck_attack = 1
+duck_hold = 0
+duck_release = 130
+pump_shape = 60

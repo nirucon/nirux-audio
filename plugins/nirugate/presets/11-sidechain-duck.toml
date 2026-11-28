@@ -1,0 +1,13 @@
+# On the bass, kick on channels 3-4: the bass drops 10 dB under each kick and comes back quickly.
+name = "Sidechain Duck"
+category = "Duck and pump"
+
+[params]
+gate_on = 0
+duck_mode = "Key"
+duck_depth = 10
+duck_threshold = -30
+duck_attack = 2
+duck_hold = 10
+duck_release = 160
+key_lpf = 150

@@ -1,0 +1,21 @@
+# Kick close mic in a heavy mix: keyed on the body only, snaps shut, harder attack, shorter ring.
+name = "Tight Industrial Kick"
+category = "Drums"
+
+[params]
+gate_on = 1
+gate_mode = "Gate"
+threshold = -30
+range = 80
+attack = 0.1
+hold = 15
+release = 60
+hysteresis = 6
+lookahead = "1 ms"
+key_hpf = 40
+key_lpf = 400
+shape_on = 1
+tr_attack = 6
+tr_sustain = -6
+tr_speed = 80
+clip_guard = 1

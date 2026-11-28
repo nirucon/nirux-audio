@@ -1,0 +1,13 @@
+# A hard tremolo chop in sixteenths: the sound cuts out at each step and snaps back.
+name = "Choppy Gate"
+category = "Duck and pump"
+
+[params]
+gate_on = 0
+duck_mode = "Pump"
+pump_rate = "1/16"
+duck_depth = 40
+duck_attack = 0.5
+duck_hold = 40
+duck_release = 30
+pump_shape = 100
