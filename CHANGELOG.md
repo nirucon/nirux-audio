@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.7.1 (2026-11-28)
+
+- NIRULOFI: Noise Mode. In Follow (the default) the medium's noise bed
+  follows the input: it holds 1 s after the input stops, fades out over
+  2 s and comes back in 50 ms, and the plugin can sleep in silence. Always
+  keeps the bed running; Dead Channel, Numbers Station, Late Night AM,
+  Haunted Radio Pad, Signal from the Crypt and Last Transmission use it.
+  Quieter beds in 1930s Gramophone, Warped and Worn and VHS Nightmare.
+- NIRUSYNTH: 23 new presets (172): seven gothic sounds, seven Satie and
+  lofi pianos, and a new Retro SID category with nine noir and ambient
+  sounds.
+
 ## 0.7.0 (2026-11-28)
 
 - **NIRUCOMP**: compressor with Clean, FET, Opto, Tube and Smash

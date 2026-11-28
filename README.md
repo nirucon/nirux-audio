@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.7.0, twenty-two plugins** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.7.1, twenty-two plugins** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 
@@ -183,7 +183,7 @@ bowed lyre, hurdy-gurdy, birch horn and lur, tape choir, glass, shortwave
 radio, a full cathedral organ, cello and early PCM) and tape Age and Wow.
 65 presets such as Cathedral Drone, Ash Choir, Throat Singer, Bronze Lur,
 Cold Wave Bass, Smoky Tines and Funeral Bells, and an arpeggiator with a
-16-step sequencer locked to the song (149 presets in all, from dark ambient, 80s goth and death industrial to pagan, doom, dungeon synth and cinematic; the menu opens by category). [Notes](plugins/nirusynth/NOTES.md)
+16-step sequencer locked to the song (172 presets in all, from dark ambient, 80s goth, Satie pianos and retro SID to death industrial, pagan, doom, dungeon synth and cinematic; the menu opens by category). [Notes](plugins/nirusynth/NOTES.md)
 
 ## NIRUBEAT
 
@@ -340,7 +340,8 @@ Industrial Snare Crush and Goth Bass Grit. [Notes](plugins/nirudist/NOTES.md)
 Lo-fi beyond tape: a sampler (bits, rate, anti-alias), broken media
 (dropouts, stutter like a skipping disc and stretch, on the song's grid and
 repeatable with a Seed), a medium (vinyl, shellac, AM radio, shortwave,
-codec, film, VHS) with its own generated noise, and a speaker (pocket radio,
+codec, film, VHS) with its own generated noise that by default follows the
+input and fades out in silence, and a speaker (pocket radio,
 phone, intercom, megaphone, walkie-talkie, TV, cabinet). Amount takes it all
 from clean to worn. 26 presets such as Numbers Station, Payphone Ghost,
 Shellac Choir, Megaphone Sermon and Haunted Radio Pad.
