@@ -6,8 +6,10 @@ pub mod tape;
 use niruaudio::gui::canvas::R;
 use niruaudio::gui::{EditorSpec, MeterSource, Widget};
 use niruaudio::param::ParamInfo;
-use niruaudio::plugin::{Plugin, PluginInfo, Transport};
+use niruaudio::plugin::{Context, Plugin, PluginInfo};
+use niruaudio::shared::Shared;
 use params::*;
+use std::sync::Arc;
 
 pub struct NiruTape {
     tape: tape::Tape,
@@ -119,6 +121,7 @@ pub fn editor_spec() -> EditorSpec {
                 label: "Quality",
             },
         ],
+        ..Default::default()
     }
 }
 
@@ -140,7 +143,7 @@ impl Plugin for NiruTape {
         editor_spec()
     }
 
-    fn new(sample_rate: f32, _max_block: usize) -> Self {
+    fn new(sample_rate: f32, _max_block: usize, _shared: Arc<Shared>) -> Self {
         NiruTape {
             tape: tape::Tape::new(sample_rate),
         }
@@ -150,7 +153,8 @@ impl Plugin for NiruTape {
         self.tape.reset();
     }
 
-    fn process(&mut self, values: &[f32], transport: Transport, l: &mut [f32], r: &mut [f32]) {
+    fn process(&mut self, values: &[f32], ctx: &Context, l: &mut [f32], r: &mut [f32]) {
+        let transport = ctx.transport;
         // Eco: no oversampling; Mix: 2x (4x when rendering); Render: 4x.
         let os = match values[QUALITY] as usize {
             0 => 1,

@@ -32,6 +32,28 @@ pub struct Transport {
     pub offline: bool,
     /// The transport is playing (unknown hosts: true).
     pub playing: bool,
+    /// Tempo in beats per minute, 0 when the host does not say.
+    pub tempo: f64,
+    /// Song position in quarter notes, when the host says (for synced LFOs).
+    pub beats: Option<f64>,
+}
+
+impl Transport {
+    /// The tempo, or 120 when the host gives none.
+    pub fn bpm(&self) -> f64 {
+        if self.tempo > 1.0 {
+            self.tempo
+        } else {
+            120.0
+        }
+    }
+}
+
+/// Everything a plugin's `process` can read besides the parameter values.
+pub struct Context<'a> {
+    pub transport: Transport,
+    pub shared: &'a Shared,
+    pub sample_rate: f32,
 }
 
 pub trait Plugin: Send + 'static {
@@ -42,10 +64,47 @@ pub trait Plugin: Send + 'static {
     /// The editor: its size in logical pixels and how it is laid out.
     fn editor() -> crate::gui::EditorSpec;
 
-    fn new(sample_rate: f32, max_block: usize) -> Self;
+    /// `shared` stays valid for the instance's life; a plugin that loads
+    /// files (models, impulse responses) watches `shared.strings` from its
+    /// own thread, never from `process`.
+    fn new(sample_rate: f32, max_block: usize, shared: Arc<Shared>) -> Self;
     fn reset(&mut self);
     /// Process a stereo block in place with the current plain values.
-    fn process(&mut self, values: &[f32], transport: Transport, l: &mut [f32], r: &mut [f32]);
+    fn process(&mut self, values: &[f32], ctx: &Context, l: &mut [f32], r: &mut [f32]);
+    /// Text slots saved with the project besides the parameters (a model
+    /// file, an impulse response). Their keys, in order.
+    fn strings() -> &'static [&'static str] {
+        &[]
+    }
+    /// Slots in `Shared::scope` for data the editor draws (a spectrum, a
+    /// gain curve). The plugin decides what they mean.
+    fn scope_len() -> usize {
+        0
+    }
+    /// Draw display `id` of the editor (`Widget::Display`). Runs on the
+    /// editor thread; `c` is clipped to `rect`.
+    fn draw_display(
+        _id: u32,
+        _c: &mut crate::gui::canvas::Canvas,
+        _rect: crate::gui::canvas::R,
+        _shared: &Shared,
+        _pal: &crate::gui::theme::Palette,
+    ) {
+    }
+    /// A value that changes whenever display `id` must be drawn again.
+    fn display_look(_id: u32, _shared: &Shared) -> u64 {
+        0
+    }
+    /// Whether this plugin is also built as LV2 (plugins that load files
+    /// are CLAP and VST3 only: LV2 keeps the editor and the sound apart).
+    fn lv2() -> bool {
+        true
+    }
+    /// How long the plugin sounds after its input stops, in samples
+    /// (u32::MAX: forever, e.g. a frozen reverb).
+    fn tail_samples(&self) -> u32 {
+        0
+    }
     /// Whether the plugin makes sound from silence (noise, tails), which
     /// keeps the host from putting it to sleep.
     fn self_noise(_values: &[f32]) -> bool {
@@ -59,6 +118,23 @@ pub trait Plugin: Send + 'static {
     fn latency(&self) -> u32 {
         0
     }
+}
+
+/// The editor layout of `P` with its display callbacks filled in.
+pub fn editor_spec<P: Plugin>() -> crate::gui::EditorSpec {
+    let mut spec = P::editor();
+    spec.draw = Some(P::draw_display);
+    spec.look = Some(P::display_look);
+    spec
+}
+
+/// The shared state for a new instance of `P`.
+pub fn new_shared<P: Plugin>() -> Arc<Shared> {
+    Arc::new(Shared::with_extras(
+        P::params(),
+        P::strings().len(),
+        P::scope_len(),
+    ))
 }
 
 /// The format-independent half of a plugin instance, owned by a wrapper.
@@ -101,7 +177,7 @@ impl<P: Plugin> Instance<P> {
         self.sample_rate = sample_rate;
         self.max_block = max_block.max(1);
         self.shared.sample_rate.set(sample_rate);
-        self.plugin = Some(P::new(sample_rate, self.max_block));
+        self.plugin = Some(P::new(sample_rate, self.max_block, self.shared.clone()));
         self.scratch = [vec![0.0; self.max_block], vec![0.0; self.max_block]];
         self.silent_for = 0;
     }
@@ -188,7 +264,12 @@ impl<P: Plugin> Instance<P> {
                     in_sq[c] += s * s;
                 }
             }
-            plugin.process(&self.values, transport, l, r);
+            let ctx = Context {
+                transport,
+                shared: &shared,
+                sample_rate: self.sample_rate,
+            };
+            plugin.process(&self.values, &ctx, l, r);
             for (c, buf) in [&*l, &*r].into_iter().enumerate() {
                 for &s in buf.iter() {
                     out_peak[c] = out_peak[c].max(s.abs());
@@ -249,17 +330,22 @@ impl<P: Plugin> Instance<P> {
 pub fn save_state<P: Plugin>(shared: &Shared) -> String {
     let name = shared.preset_name();
     let modified = if shared.modified() { "1" } else { "0" };
-    crate::preset::write(
-        P::params(),
-        &[
-            ("format", "nirux-audio-state 1"),
-            ("plugin", P::info().clap_id),
-            ("version", P::info().version),
-            ("preset", &name),
-            ("modified", modified),
-        ],
-        &shared.snapshot(),
-    )
+    let strings = shared.strings();
+    let mut header: Vec<(String, String)> = vec![
+        ("format".into(), "nirux-audio-state 1".into()),
+        ("plugin".into(), P::info().clap_id.into()),
+        ("version".into(), P::info().version.into()),
+        ("preset".into(), name),
+        ("modified".into(), modified.into()),
+    ];
+    for (k, v) in P::strings().iter().zip(strings.iter()) {
+        header.push((format!("string.{k}"), v.clone()));
+    }
+    let refs: Vec<(&str, &str)> = header
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    crate::preset::write(P::params(), &refs, &shared.snapshot())
 }
 
 /// Load saved state; returns false when the text is not ours.
@@ -270,6 +356,9 @@ pub fn load_state<P: Plugin>(shared: &Shared, text: &str) -> bool {
     }
     let name = h.get("preset").unwrap_or("Init").to_string();
     shared.apply(&values, &name, false);
+    for (i, k) in P::strings().iter().enumerate() {
+        shared.set_string(i, h.get(&format!("string.{k}")).unwrap_or(""));
+    }
     if h.get("modified") == Some("1") {
         // Keep "modified" visible: the preset's own values are unknown here,
         // so look them up among the factory presets.

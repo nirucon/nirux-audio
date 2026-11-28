@@ -1,0 +1,17 @@
+[package]
+name = "niruvoc"
+description = "NIRUVOC: Vocal chain: resonance suppressor, de-esser, leveller and presets for heavy vocals (CLAP, VST3, LV2) for the NIRUX desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+niruaudio.workspace = true
+
+[dev-dependencies]
+niruaudio = { workspace = true, features = ["snap"] }

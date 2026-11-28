@@ -26,7 +26,7 @@ case "${1:-list}" in
   list)
     printf 'NIRUX AUDIO %s\n' "$VERSION"
     for p in "${PLUGINS[@]}"; do
-      name=${p%%:*}; slug=${p##*:}
+      IFS=: read -r name slug _ <<<"$p"
       formats=$(where "$name" "$slug")
       printf '  %-12s %s\n' "$name" "${formats:-not installed}"
     done
@@ -34,10 +34,11 @@ case "${1:-list}" in
   doctor)
     ok=1
     for p in "${PLUGINS[@]}"; do
-      name=${p%%:*}; slug=${p##*:}
+      IFS=: read -r name slug lv2 <<<"$p"
       formats=$(where "$name" "$slug")
-      if [[ $formats == "CLAP VST3 LV2" ]]; then
-        printf '✓ %s: CLAP, VST3 and LV2 are installed\n' "$name"
+      want="CLAP VST3 LV2"; [[ ${lv2:-1} == 1 ]] || want="CLAP VST3"
+      if [[ $formats == "$want" ]]; then
+        printf '✓ %s: %s installed\n' "$name" "${want// /, }"
       else
         printf '✗ %s: only "%s" found; run nirux extras install nirux-audio again\n' "$name" "$formats"; ok=0
       fi

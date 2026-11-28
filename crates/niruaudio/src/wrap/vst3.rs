@@ -167,7 +167,7 @@ impl<P: Plugin> Class for Vst3Plugin<P> {
 
 impl<P: Plugin> Vst3Plugin<P> {
     fn new() -> Self {
-        let shared = Arc::new(Shared::new(P::params()));
+        let shared = crate::plugin::new_shared::<P>();
         Vst3Plugin {
             audio: UnsafeCell::new(Audio {
                 instance: Instance::new(shared.clone()),
@@ -458,14 +458,24 @@ impl<P: Plugin> IAudioProcessorTrait for Vst3Plugin<P> {
             }
             return kResultOk;
         }
-        let playing = d.processContext.is_null()
-            || (*d.processContext).state & ProcessContext_::StatesAndFlags_::kPlaying as uint32
-                != 0;
-        let transport = Transport {
+        let mut transport = Transport {
             offline: self.offline.load(Ordering::Relaxed)
                 || d.processMode == ProcessModes_::kOffline as int32,
-            playing,
+            playing: true,
+            tempo: 0.0,
+            beats: None,
         };
+        if !d.processContext.is_null() {
+            let c = &*d.processContext;
+            use ProcessContext_::StatesAndFlags_ as F;
+            transport.playing = c.state & F::kPlaying as uint32 != 0;
+            if c.state & F::kTempoValid as uint32 != 0 {
+                transport.tempo = c.tempo;
+            }
+            if c.state & F::kProjectTimeMusicValid as uint32 != 0 {
+                transport.beats = Some(c.projectTimeMusic);
+            }
+        }
         let mut evs = audio.events.iter().copied();
         let status =
             audio
@@ -482,13 +492,19 @@ impl<P: Plugin> IAudioProcessorTrait for Vst3Plugin<P> {
     }
 
     unsafe fn getTailSamples(&self) -> uint32 {
-        0
+        (*self.audio.get())
+            .instance
+            .plugin
+            .as_ref()
+            .map(|p| p.tail_samples())
+            .unwrap_or(0)
     }
 }
 
 impl<P: Plugin> IProcessContextRequirementsTrait for Vst3Plugin<P> {
     unsafe fn getProcessContextRequirements(&self) -> uint32 {
-        IProcessContextRequirements_::Flags_::kNeedTransportState as uint32
+        use IProcessContextRequirements_::Flags_ as F;
+        (F::kNeedTransportState | F::kNeedTempo | F::kNeedProjectTimeMusic) as uint32
     }
 }
 
@@ -704,7 +720,7 @@ impl<P: Plugin> View<P> {
                 .ok()
                 .and_then(|r| *r)
                 .unwrap_or(e.size),
-            None => preferred_size(&P::editor()),
+            None => preferred_size(&crate::plugin::editor_spec::<P>()),
         }
     }
 
@@ -737,7 +753,7 @@ impl<P: Plugin> IPlugViewTrait for View<P> {
         });
         let editor = match EditorWindow::open(
             parent as usize as u32,
-            P::editor(),
+            crate::plugin::editor_spec::<P>(),
             P::info(),
             P::params(),
             P::factory_presets(),

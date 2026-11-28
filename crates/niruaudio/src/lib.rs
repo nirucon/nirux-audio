@@ -6,7 +6,10 @@
 // Drawing calls take coordinates and colours; DSP types have `next`.
 #![allow(clippy::too_many_arguments, clippy::should_implement_trait)]
 
+#[cfg(feature = "snap")]
+pub mod devtools;
 pub mod dsp;
+pub mod files;
 pub mod gui;
 pub mod param;
 pub mod plugin;

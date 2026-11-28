@@ -9,6 +9,7 @@
 //! that moved, a needle, the reels). An idle editor draws nothing.
 use super::canvas::{copy_rect, crop, paste, Align, Canvas, Face, Fonts, R};
 use super::settings::Settings;
+pub use super::theme::Palette as ThemePalette;
 use super::theme::{self, Palette, Resolved, Rgb};
 use crate::param::{Kind, ParamInfo};
 use crate::plugin::PluginInfo;
@@ -60,15 +61,36 @@ pub enum Widget {
     Reduction { rect: R },
     /// Two tape reels behind smoked glass; `speed_param` turns them faster.
     Reels { rect: R, speed_param: Option<usize> },
+    /// A display the plugin draws itself (`Plugin::draw_display`).
+    Display { rect: R, id: u32 },
+    /// A file chosen from a library (`Plugin::strings` slot `slot`): click
+    /// for the library, import single files or zip archives into it.
+    File {
+        slot: usize,
+        rect: R,
+        label: &'static str,
+        /// File extensions without the dot ("nam", "wav").
+        exts: &'static [&'static str],
+        /// The library folder under ~/.local/share/nirux-audio/.
+        library: &'static str,
+        /// A web page to get files from: (menu label, URL).
+        link: Option<(&'static str, &'static str)>,
+    },
 }
 
-#[derive(Clone, Debug)]
+pub type DrawFn = fn(u32, &mut Canvas, R, &Shared, &Palette);
+pub type LookFn = fn(u32, &Shared) -> u64;
+
+#[derive(Clone, Debug, Default)]
 pub struct EditorSpec {
     pub width: f32,
     pub height: f32,
     /// A short line under the logo ("VINTAGE TAPE MACHINE").
     pub tagline: &'static str,
     pub widgets: Vec<Widget>,
+    /// Draws `Widget::Display` (filled in from the plugin by the wrappers).
+    pub draw: Option<DrawFn>,
+    pub look: Option<LookFn>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,6 +115,13 @@ enum Act {
     Animate,
     OpenFolder,
     Delete(usize),
+    /// Choose a file for widget `w` ("" for none).
+    PickFile(usize, String),
+    /// Browse a folder for widget `w`.
+    Browse(usize, std::path::PathBuf),
+    /// Import a file or zip for widget `w`.
+    Import(usize, std::path::PathBuf),
+    Open(String),
     None,
 }
 
@@ -138,6 +167,7 @@ enum Look {
     Lamps(u32),
     Reels(i32),
     Header(String),
+    Display(u64),
 }
 
 pub struct Editor {
@@ -179,6 +209,7 @@ pub struct Editor {
     region: Option<(Pixmap, i32, i32)>,
     sprites: Vec<Pixmap>,
     reel_clock: f32,
+    status_seen: u64,
     pub resize_to: Option<(u32, u32)>,
     pub want_focus: bool,
     pub want_open: Option<std::path::PathBuf>,
@@ -245,6 +276,7 @@ impl Editor {
             region: None,
             sprites: Vec::new(),
             reel_clock: 0.0,
+            status_seen: 0,
             resize_to: None,
             want_focus: false,
             want_open: None,
@@ -379,6 +411,9 @@ impl Editor {
                         return Some(Hit::Segment(i, seg.min(n - 1)));
                     }
                 }
+                Widget::File { rect, .. } if rect.contains(x, y) => {
+                    return Some(Hit::Widget(i));
+                }
                 Widget::Toggle { rect, .. } if rect.contains(x, y) => {
                     return Some(Hit::Widget(i));
                 }
@@ -495,6 +530,7 @@ impl Editor {
                     self.shared.edit(param, v, Gesture::Single);
                     self.show_value(param);
                 }
+                Widget::File { .. } => self.open_file_menu(i),
                 _ => {}
             },
             Hit::Segment(i, seg) => {
@@ -883,8 +919,217 @@ impl Editor {
                     self.want_open = Some(d);
                 }
             }
+            Act::PickFile(w, path) => {
+                if let Some(Widget::File { slot, .. }) = self.spec.widgets.get(w) {
+                    self.shared.set_string(*slot, &path);
+                    let name = std::path::Path::new(&path)
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().to_uppercase())
+                        .unwrap_or_else(|| "NONE".into());
+                    self.flash(&name);
+                }
+            }
+            Act::Browse(w, dir) => self.open_browse_menu(w, &dir),
+            Act::Import(w, path) => {
+                if let Some(Widget::File { exts, library, .. }) = self.spec.widgets.get(w).cloned()
+                {
+                    let lib = crate::files::library_dir(library);
+                    match lib.map(|l| crate::files::import(&path, &l, exts)) {
+                        Some(Ok(files)) => {
+                            let n = files.len();
+                            if let Some(first) = files.first() {
+                                self.menu_pick_file(w, first.to_string_lossy().into_owned());
+                            }
+                            self.flash(&format!(
+                                "IMPORTED {n} FILE{}",
+                                if n == 1 { "" } else { "S" }
+                            ));
+                        }
+                        Some(Err(e)) => self.flash(&e.to_string().to_uppercase()),
+                        None => self.flash("NO HOME FOLDER"),
+                    }
+                }
+            }
+            Act::Open(target) => self.want_open = Some(target.into()),
             Act::None => {}
         }
+    }
+
+    fn menu_pick_file(&mut self, w: usize, path: String) {
+        if let Some(Widget::File { slot, .. }) = self.spec.widgets.get(w) {
+            self.shared.set_string(*slot, &path);
+        }
+    }
+
+    fn open_file_menu(&mut self, w: usize) {
+        let Some(Widget::File {
+            slot,
+            rect,
+            exts,
+            library,
+            link,
+            ..
+        }) = self.spec.widgets.get(w).cloned()
+        else {
+            return;
+        };
+        let current = self.shared.string(slot);
+        let lib = crate::files::library_dir(library);
+        let files = lib
+            .as_deref()
+            .map(|l| crate::files::list(l, exts))
+            .unwrap_or_default();
+        let header = |label: String| Item {
+            label,
+            header: true,
+            checked: false,
+            act: Act::None,
+        };
+        let mut items = vec![header("LIBRARY".into())];
+        let mut folder = String::new();
+        for f in &files {
+            let rel = lib
+                .as_deref()
+                .and_then(|l| f.strip_prefix(l).ok())
+                .unwrap_or(f);
+            let dir = rel
+                .parent()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if dir != folder && !dir.is_empty() {
+                items.push(header(dir.to_uppercase()));
+            }
+            folder = dir;
+            let path = f.to_string_lossy().into_owned();
+            items.push(Item {
+                label: f
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                header: false,
+                checked: path == current,
+                act: Act::PickFile(w, path),
+            });
+        }
+        if files.is_empty() {
+            items.push(header("Empty: import files or a zip below".into()));
+        }
+        items.push(Item {
+            label: "None".into(),
+            header: false,
+            checked: current.is_empty(),
+            act: Act::PickFile(w, String::new()),
+        });
+        items.push(header("ADD".into()));
+        let home = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| "/".into());
+        let downloads = [
+            home.join("Downloads"),
+            home.join("Hämtningar"),
+            home.clone(),
+        ]
+        .into_iter()
+        .find(|d| d.is_dir())
+        .unwrap_or(home);
+        items.push(Item {
+            label: format!("Import files or a zip ({})", exts.join(", ")),
+            header: false,
+            checked: false,
+            act: Act::Browse(w, downloads),
+        });
+        if let Some(l) = lib {
+            items.push(Item {
+                label: "Open the library folder".into(),
+                header: false,
+                checked: false,
+                act: Act::Open(l.to_string_lossy().into_owned()),
+            });
+        }
+        if let Some((label, url)) = link {
+            items.push(Item {
+                label: label.into(),
+                header: false,
+                checked: false,
+                act: Act::Open(url.into()),
+            });
+        }
+        self.open_menu(items, rect);
+    }
+
+    fn open_browse_menu(&mut self, w: usize, dir: &std::path::Path) {
+        let Some(Widget::File { rect, exts, .. }) = self.spec.widgets.get(w).cloned() else {
+            return;
+        };
+        let mut dirs = Vec::new();
+        let mut files = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for e in rd.flatten().take(2000) {
+                let p = e.path();
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') {
+                    continue;
+                }
+                if p.is_dir() {
+                    dirs.push(p);
+                } else {
+                    let ext = p
+                        .extension()
+                        .and_then(|x| x.to_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    if ext == "zip" || exts.iter().any(|x| x.eq_ignore_ascii_case(&ext)) {
+                        files.push(p);
+                    }
+                }
+            }
+        }
+        dirs.sort_by_key(|p| p.to_string_lossy().to_lowercase());
+        files.sort_by_key(|p| p.to_string_lossy().to_lowercase());
+        let shown = dir.to_string_lossy().into_owned();
+        let mut items = vec![Item {
+            label: shown
+                .chars()
+                .rev()
+                .take(48)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect(),
+            header: true,
+            checked: false,
+            act: Act::None,
+        }];
+        if let Some(parent) = dir.parent() {
+            items.push(Item {
+                label: "..  (up)".into(),
+                header: false,
+                checked: false,
+                act: Act::Browse(w, parent.to_path_buf()),
+            });
+        }
+        for d in dirs {
+            items.push(Item {
+                label: format!("{}/", d.file_name().unwrap_or_default().to_string_lossy()),
+                header: false,
+                checked: false,
+                act: Act::Browse(w, d),
+            });
+        }
+        for f in files {
+            items.push(Item {
+                label: f
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                header: false,
+                checked: true,
+                act: Act::Import(w, f),
+            });
+        }
+        self.open_menu(items, rect);
     }
 
     /// Use these colours without saving them (screenshots, tests).
@@ -953,6 +1198,25 @@ impl Editor {
         if act != self.activity {
             self.activity = act;
             self.active_until = now + Duration::from_millis(600);
+        }
+        let sg = self
+            .shared
+            .status_gen
+            .load(std::sync::atomic::Ordering::Acquire);
+        if sg != self.status_seen {
+            self.status_seen = sg;
+            let st = self
+                .shared
+                .status
+                .lock()
+                .map(|s| s.clone())
+                .unwrap_or_default();
+            if !st.is_empty() {
+                self.message = Some((
+                    st.to_uppercase(),
+                    Instant::now() + Duration::from_millis(2200),
+                ));
+            }
         }
         if let Some((_, until)) = &self.message {
             if now > *until {
@@ -1069,6 +1333,12 @@ impl Editor {
             }
             Widget::Reels { .. } => Look::Reels((self.reel_angle * 100.0) as i32),
             Widget::Group { .. } => Look::None,
+            Widget::Display { id, .. } => {
+                Look::Display(self.spec.look.map(|f| f(*id, &self.shared)).unwrap_or(0))
+            }
+            Widget::File { slot, .. } => {
+                Look::Header(format!("{}|{hover}", self.shared.string(*slot)))
+            }
         }
     }
 
@@ -1279,6 +1549,7 @@ impl Editor {
         let now = Instant::now();
         let peaks = [now < self.peak_hold[0], now < self.peak_hold[1]];
         let reel = self.reel_angle;
+        let draw_fn = self.spec.draw;
         let sprites = std::mem::take(&mut self.sprites);
         let mut c = self.canvas(Some(r));
         match w {
@@ -1340,6 +1611,42 @@ impl Editor {
             }
             Widget::Reels { rect, .. } => {
                 reels_dynamic(&mut c, *rect, reel, &sprites);
+            }
+            Widget::Display { rect, id } => {
+                if let Some(draw) = draw_fn {
+                    draw(*id, &mut c, *rect, &shared, &pal);
+                }
+            }
+            Widget::File { slot, rect, .. } => {
+                let path = shared.string(*slot);
+                let name = std::path::Path::new(&path)
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_uppercase())
+                    .unwrap_or_else(|| "NONE".into());
+                c.rrect(*rect, 4.0, pal.lcd_bg, 1.0);
+                if hover {
+                    c.rrect_stroke(rect.shrink(1.0), 3.0, pal.lcd_on, 0.3, 1.0);
+                }
+                let n = name.chars().count().max(1) as f32;
+                let px = ((rect.w - 30.0) / (n * 8.0)).clamp(0.9, 1.6);
+                c.retro(
+                    rect.x + 9.0,
+                    rect.cy() - 3.5 * px,
+                    px,
+                    pal.lcd_on,
+                    None,
+                    &name,
+                );
+                c.text(
+                    Face::Sans,
+                    10.0,
+                    rect.right() - 14.0,
+                    rect.cy() - 7.0,
+                    Align::Center,
+                    pal.lcd_on,
+                    0.8,
+                    "v",
+                );
             }
             Widget::Group { .. } => {}
         }
@@ -1424,6 +1731,8 @@ fn dyn_rect(w: &Widget) -> R {
         Widget::Reduction { rect } => *rect,
         Widget::Reels { rect, .. } => rect.shrink(4.0),
         Widget::Group { rect, .. } => *rect,
+        Widget::Display { rect, .. } => *rect,
+        Widget::File { rect, .. } => rect.grow(1.0),
     }
 }
 
@@ -1537,6 +1846,10 @@ fn engraved(c: &mut Canvas, x: f32, y: f32, align: Align, pal: &Palette, text: &
 
 fn draw_static(c: &mut Canvas, w: &Widget, pal: &Palette, params: &[ParamInfo]) {
     match w {
+        Widget::File { rect, label, .. } => {
+            engraved(c, rect.x + 2.0, rect.y - 14.0, Align::Left, pal, label, 8.0);
+        }
+        Widget::Display { .. } => {}
         Widget::Group { rect, label } => {
             c.rrect(*rect, 6.0, pal.panel, 0.55);
             c.rrect_stroke(

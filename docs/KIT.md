@@ -45,3 +45,38 @@ pixels; the editor scales them.
 - The editor draws only what changed, and nothing when idle or closed.
 - Report latency honestly; prefer designs with none.
 - Every plugin passes `cargo test`, clap-validator and `xtask hosttest`.
+
+## Building a plugin well (the house rules)
+
+**Sound.** Each plugin must be clearly better than "good enough" for dark,
+heavy music (doom, death, dark ambient, death industrial, ritual
+percussion) and still sound right on ordinary material. Presets must be
+audibly distinct out of the box, named and categorised by use, and tuned
+by measurement (level, spectrum, decay) as well as by design. A preset file
+starts with a one-line `#` comment that says what it is for.
+
+**CPU.** No allocation, locking, I/O or logging in `process`. Smooth every
+parameter that would click. Report latency (`Plugin::latency`) and tails
+(`Plugin::tail_samples`) honestly. Measure the cost in a release test (see
+NIRUTAPE's `cost_is_low`) and keep a normal instance under about 2 % of one
+core at 48 kHz (heavy convolution or neural models may cost more, but say so).
+Return silence for silence (the host may put the plugin to sleep) unless the
+plugin has a tail.
+
+**Editor.** Use the kit widgets; draw custom displays with `Widget::Display`
+and `Plugin::draw_display`, keeping `display_look` cheap and changing only
+when the picture changes. Layouts are 820 x 480 logical pixels unless a
+plugin truly needs more (then at most 980 x 560). Follow NIRUTAPE: group
+frames, big knobs for the main controls, switches for modes, the theme's
+palette only (`Palette` fields), labels in English, no text overlapping at
+100 % scale. Check every layout with
+`cargo run -p NAME --example snap -- THEME out.png [SCALE] [presets|settings]`
+in at least niru-noir, niru-carl-larsson (light) and niru-nord, and look at
+the pictures.
+
+**Tests.** `cargo test -p NAME --release` covers: silence in gives silence
+out (or a decaying tail), stability at 44.1 to 192 kHz with extreme settings,
+no NaN or runaway level, each mode doing what it claims (measure it), every
+factory preset loading with known keys, every parameter used by the editor,
+and the cost. `cargo clippy -p NAME --release --all-targets -- -D warnings`
+and `cargo fmt` must be clean.

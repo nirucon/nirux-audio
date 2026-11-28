@@ -128,7 +128,7 @@ fn descs<P: Plugin>() -> &'static Descs {
 }
 
 pub fn descriptor<P: Plugin>(index: u32) -> *const c_void {
-    if index == 0 {
+    if index == 0 && P::lv2() {
         &descs::<P>().plugin as *const _ as *const c_void
     } else {
         std::ptr::null()
@@ -136,7 +136,7 @@ pub fn descriptor<P: Plugin>(index: u32) -> *const c_void {
 }
 
 pub fn ui_descriptor<P: Plugin>(index: u32) -> *const c_void {
-    if index == 0 {
+    if index == 0 && P::lv2() {
         &descs::<P>().ui as *const _ as *const c_void
     } else {
         std::ptr::null()
@@ -159,7 +159,7 @@ unsafe extern "C" fn instantiate<P: Plugin>(
     _bundle: *const c_char,
     _f: *const *const LV2Feature,
 ) -> *mut c_void {
-    let shared = Arc::new(Shared::new(P::params()));
+    let shared = crate::plugin::new_shared::<P>();
     let n = AUDIO_PORTS + P::params().len() + METERS.len();
     Box::into_raw(Box::new(Lv2Plugin::<P> {
         instance: Instance::new(shared.clone()),
@@ -222,6 +222,8 @@ unsafe extern "C" fn run<P: Plugin>(h: *mut c_void, n: u32) {
             Transport {
                 offline: false,
                 playing: true,
+                tempo: 0.0,
+                beats: None,
             },
             &mut evs,
         );
@@ -296,10 +298,10 @@ unsafe extern "C" fn ui_instantiate<P: Plugin>(
         eprintln!("{}: the LV2 host gave no parent window", P::info().name);
         return std::ptr::null_mut();
     };
-    let shared = Arc::new(Shared::new(P::params()));
+    let shared = crate::plugin::new_shared::<P>();
     let editor = match EditorWindow::open(
         parent as usize as u32,
-        P::editor(),
+        crate::plugin::editor_spec::<P>(),
         P::info(),
         P::params(),
         P::factory_presets(),

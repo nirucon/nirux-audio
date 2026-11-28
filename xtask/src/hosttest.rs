@@ -130,7 +130,36 @@ unsafe extern "C" fn is_read(_: *const clap_istream, buf: *mut c_void, n: u64) -
     })
 }
 
-pub fn clap(path: &str, gui: bool) {
+/// A parameter as the CLAP interface describes it.
+#[derive(Clone, Debug)]
+pub struct HostParam {
+    pub min: f64,
+    pub max: f64,
+    pub default: f64,
+    pub stepped: bool,
+}
+
+impl HostParam {
+    fn at(&self, n: f64) -> f64 {
+        self.min + (self.max - self.min) * n
+    }
+    fn steps(&self) -> i32 {
+        if self.stepped {
+            (self.max - self.min).round() as i32
+        } else {
+            0
+        }
+    }
+}
+
+/// The first continuous parameter: the one the tests automate.
+fn float_param(params: &[HostParam]) -> u32 {
+    params.iter().position(|p| !p.stepped).unwrap_or(0) as u32
+}
+
+/// Test the CLAP build; returns its parameters for the other formats.
+pub fn clap(path: &str, gui: bool, interact: bool) -> Vec<HostParam> {
+    let mut table = Vec::new();
     println!("CLAP {path}");
     unsafe {
         let lib = open_lib(path);
@@ -176,6 +205,18 @@ pub fn clap(path: &str, gui: bool) {
         check(!params.is_null(), "params extension");
         let count = ((*params).count.unwrap())(p);
         check(count > 0, &format!("{count} parameters"));
+        for k in 0..count {
+            let mut info: clap_param_info = std::mem::zeroed();
+            ((*params).get_info.unwrap())(p, k, &mut info);
+            table.push(HostParam {
+                min: info.min_value,
+                max: info.max_value,
+                default: info.default_value,
+                stepped: info.flags & CLAP_PARAM_IS_STEPPED != 0,
+            });
+        }
+        let fp = float_param(&table);
+        let target = table[fp as usize].at(0.8);
         check(((*p).activate.unwrap())(p, 48000.0, 1, 1024), "activate");
         check(((*p).start_processing.unwrap())(p), "start processing");
         // Process two seconds with a parameter change in the middle.
@@ -212,13 +253,13 @@ pub fn clap(path: &str, gui: bool) {
                         type_: CLAP_EVENT_PARAM_VALUE,
                         flags: 0,
                     },
-                    param_id: 1,
+                    param_id: fp,
                     cookie: std::ptr::null_mut(),
                     note_id: -1,
                     port_index: -1,
                     channel: -1,
                     key: -1,
-                    value: 80.0,
+                    value: target,
                 }]
             } else {
                 Vec::new()
@@ -253,8 +294,11 @@ pub fn clap(path: &str, gui: bool) {
         check(finite, "output is finite and bounded");
         check(energy > 1.0, "output has sound");
         let mut drive = 0.0;
-        ((*params).get_value.unwrap())(p, 1, &mut drive);
-        check((drive - 80.0).abs() < 1e-3, "a parameter event took effect");
+        ((*params).get_value.unwrap())(p, fp, &mut drive);
+        check(
+            (drive - target).abs() < 1e-3,
+            "a parameter event took effect",
+        );
         // State round trip into a second instance.
         let state =
             ((*p).get_extension.unwrap())(p, CLAP_EXT_STATE.as_ptr()) as *const clap_plugin_state;
@@ -310,7 +354,7 @@ pub fn clap(path: &str, gui: bool) {
                 };
                 ((*p).process.unwrap())(p, &pr);
             };
-            clap_gui(p, &mut play);
+            clap_gui(p, &mut play, interact);
         }
         ((*p).stop_processing.unwrap())(p);
         ((*p).deactivate.unwrap())(p);
@@ -318,9 +362,10 @@ pub fn clap(path: &str, gui: bool) {
         ((*q).destroy.unwrap())(q);
         ((*entry).deinit.unwrap())();
     }
+    table
 }
 
-unsafe fn clap_gui(p: *const clap_plugin, play: &mut dyn FnMut()) {
+unsafe fn clap_gui(p: *const clap_plugin, play: &mut dyn FnMut(), interact: bool) {
     let gui = ((*p).get_extension.unwrap())(p, CLAP_EXT_GUI.as_ptr()) as *const clap_plugin_gui;
     check(!gui.is_null(), "gui extension");
     check(
@@ -376,7 +421,7 @@ unsafe fn clap_gui(p: *const clap_plugin, play: &mut dyn FnMut()) {
             .map(|s| s.success())
             .unwrap_or(false)
     };
-    if xdo("version") {
+    if interact && xdo("version") {
         let before = get(1);
         xdo("mousemove 206 290 mousedown 1");
         std::thread::sleep(Duration::from_millis(80));
@@ -521,7 +566,8 @@ impl IParameterChangesTrait for Changes {
     }
 }
 
-pub fn vst3(path: &str, gui: bool) {
+pub fn vst3(path: &str, gui: bool, params_table: &[HostParam]) {
+    let fp = float_param(params_table);
     println!("VST3 {path}");
     unsafe {
         let lib = open_lib(path);
@@ -606,7 +652,7 @@ pub fn vst3(path: &str, gui: bool) {
         let drive_norm = 0.8; // 80 % of 0..100
         for block in 0..190 {
             let changes = ComWrapper::new(Changes(if block == 90 {
-                vec![(1, 100, drive_norm)]
+                vec![(fp, 100, drive_norm)]
             } else {
                 Vec::new()
             }));
@@ -635,7 +681,7 @@ pub fn vst3(path: &str, gui: bool) {
         check(finite, "output is finite and bounded");
         check(energy > 1.0, "output has sound");
         check(
-            (ctrl.getParamNormalized(1) - drive_norm).abs() < 1e-3,
+            (ctrl.getParamNormalized(fp) - drive_norm).abs() < 1e-3,
             "a parameter change took effect",
         );
         let stream = ComWrapper::new(Stream {
@@ -655,7 +701,13 @@ pub fn vst3(path: &str, gui: bool) {
         check(same, "every parameter survived the state round trip");
         let mut pinfo: ParameterInfo = std::mem::zeroed();
         check(
-            ctrl.getParameterInfo(4, &mut pinfo) == kResultOk && pinfo.stepCount == 2,
+            match params_table.iter().position(|p| p.stepped) {
+                Some(i) => {
+                    ctrl.getParameterInfo(i as i32, &mut pinfo) == kResultOk
+                        && pinfo.stepCount == params_table[i].steps()
+                }
+                None => true,
+            },
             "a choice parameter has steps",
         );
         if gui {
@@ -722,7 +774,9 @@ unsafe extern "C" fn ui_write(
 }
 
 /// `so` is the bundle's library; the plugin and UI descriptors are tested.
-pub fn lv2(so: &str, gui: bool, params: usize) {
+pub fn lv2(so: &str, gui: bool, params_table: &[HostParam]) {
+    let params = params_table.len();
+    let fp = float_param(params_table) as usize;
     println!("LV2 {so}");
     unsafe {
         let lib = open_lib(so);
@@ -748,9 +802,9 @@ pub fn lv2(so: &str, gui: bool, params: usize) {
         for (k, c) in controls.iter_mut().enumerate() {
             ((*desc).connect_port)(h, (4 + k) as u32, c as *mut f32 as *mut c_void);
         }
-        let defaults: Vec<f32> = nirutape::params::PARAMS.iter().map(|p| p.default).collect();
+        let defaults: Vec<f32> = params_table.iter().map(|p| p.default as f32).collect();
         controls[..params].copy_from_slice(&defaults);
-        controls[1] = 80.0;
+        controls[fp] = params_table[fp].at(0.8) as f32;
         if let Some(a) = (*desc).activate {
             a(h);
         }

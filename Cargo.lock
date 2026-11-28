@@ -166,13 +166,56 @@ dependencies = [
  "ab_glyph",
  "clap-sys",
  "libc",
+ "miniz_oxide 0.8.9",
  "tiny-skia",
  "vst3",
  "x11rb",
 ]
 
 [[package]]
+name = "nirudelay"
+version = "0.1.0"
+dependencies = [
+ "niruaudio",
+]
+
+[[package]]
+name = "nirueq"
+version = "0.1.0"
+dependencies = [
+ "niruaudio",
+]
+
+[[package]]
+name = "nirufx"
+version = "0.1.0"
+dependencies = [
+ "niruaudio",
+]
+
+[[package]]
+name = "nirunam"
+version = "0.1.0"
+dependencies = [
+ "niruaudio",
+]
+
+[[package]]
 name = "nirutape"
+version = "0.1.0"
+dependencies = [
+ "niruaudio",
+]
+
+[[package]]
+name = "niruverb"
+version = "0.1.0"
+dependencies = [
+ "niruaudio",
+]
+
+[[package]]
+name = "niruvoc"
 version = "0.1.0"
 dependencies = [
  "niruaudio",
@@ -305,8 +348,6 @@ dependencies = [
  "clap-sys",
  "libc",
  "niruaudio",
- "nirutape",
- "tiny-skia",
  "vst3",
  "x11rb",
 ]

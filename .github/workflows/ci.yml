@@ -37,6 +37,8 @@ jobs:
       - name: LV2 metadata
         run: |
           mkdir -p "$RUNNER_TEMP/lv2" && cp -r "$RUNNER_TEMP/dist/NIRUTAPE.lv2" "$RUNNER_TEMP/lv2/"
+          for d in "$RUNNER_TEMP"/dist/*.lv2; do cp -r "$d" "$RUNNER_TEMP/lv2/"; done
+          LV2_PATH="$RUNNER_TEMP/lv2" lv2ls | tee "$RUNNER_TEMP/lv2.txt"
           LV2_PATH="$RUNNER_TEMP/lv2" lv2info https://github.com/nirucon/nirux-audio/nirutape | grep -q "Name: *NIRUTAPE"
       - name: Install into a temporary home
         run: |

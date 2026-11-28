@@ -88,7 +88,7 @@ trap 'rm -rf "$STAGE"' EXIT
 printf "Building NIRUX AUDIO %s with Rust %s…\n" "$VERSION" "$rust_ver"
 cargo build --release --locked -p xtask
 XTASK="${CARGO_TARGET_DIR:-$ROOT/target}/release/xtask"
-"$XTASK" bundle "$STAGE" >/dev/null
+"$XTASK" bundle "$STAGE" > "$STAGE/plugins.txt"
 
 # Replace a file or folder in one step: a DAW that has the old plugin
 # loaded keeps it until it restarts or rescans.
@@ -106,13 +106,19 @@ replace() {
 }
 
 plugins=()
-while read -r slug name; do
+while read -r slug name lv2; do
+  [[ -n $slug ]] || continue
   replace "$STAGE/$name.clap" "$HOME/.clap/$name.clap"
   replace "$STAGE/$name.vst3" "$HOME/.vst3/$name.vst3"
-  replace "$STAGE/$name.lv2" "$HOME/.lv2/$name.lv2"
-  plugins+=("$name:$slug")
-  printf "%s✓%s %s: CLAP, VST3 and LV2\n" "$G" "$N" "$name"
-done < <("$XTASK" list)
+  if [[ $lv2 == 1 ]]; then
+    replace "$STAGE/$name.lv2" "$HOME/.lv2/$name.lv2"
+    printf "%s✓%s %s: CLAP, VST3 and LV2\n" "$G" "$N" "$name"
+  else
+    rm -rf "$HOME/.lv2/$name.lv2"
+    printf "%s✓%s %s: CLAP and VST3\n" "$G" "$N" "$name"
+  fi
+  plugins+=("$name:$slug:$lv2")
+done < "$STAGE/plugins.txt"
 
 mkdir -p "$BIN"
 sed -e "s|@VERSION@|$VERSION|" -e "s|@PLUGINS@|${plugins[*]}|" bin/nirux-audio > "$BIN/.nirux-audio.new.$$"

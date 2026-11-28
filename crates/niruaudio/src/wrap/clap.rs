@@ -134,7 +134,7 @@ unsafe extern "C" fn factory_create<P: Plugin>(
     if id.is_null() || CStr::from_ptr(id).to_bytes() != P::info().clap_id.as_bytes() {
         return std::ptr::null();
     }
-    let shared = Arc::new(Shared::new(P::params()));
+    let shared = crate::plugin::new_shared::<P>();
     let inst = Box::new(Wrapper::<P> {
         clap: clap_plugin {
             desc: &statics::<P>().desc,
@@ -387,15 +387,23 @@ unsafe extern "C" fn plugin_process<P: Plugin>(
             }
         }
     }
-    let playing = if pr.transport.is_null() {
-        true
-    } else {
-        (*pr.transport).flags & CLAP_TRANSPORT_IS_PLAYING != 0
-    };
-    let transport = Transport {
+    let mut transport = Transport {
         offline: w.offline.load(Ordering::Relaxed),
-        playing,
+        playing: true,
+        tempo: 0.0,
+        beats: None,
     };
+    if !pr.transport.is_null() {
+        let t = &*pr.transport;
+        transport.playing = t.flags & CLAP_TRANSPORT_IS_PLAYING != 0;
+        if t.flags & CLAP_TRANSPORT_HAS_TEMPO != 0 {
+            transport.tempo = t.tempo;
+        }
+        if t.flags & CLAP_TRANSPORT_HAS_BEATS_TIMELINE != 0 {
+            transport.beats =
+                Some(t.song_pos_beats as f64 / clap_sys::fixedpoint::CLAP_BEATTIME_FACTOR as f64);
+        }
+    }
     let mut evs = audio.events.iter().copied();
     let status = audio
         .instance
@@ -429,6 +437,8 @@ unsafe extern "C" fn plugin_extension<P: Plugin>(
         &GuiExt::<P>::EXT as *const _ as *const c_void
     } else if id == CLAP_EXT_LATENCY {
         &LatencyExt::<P>::EXT as *const _ as *const c_void
+    } else if id == clap_sys::ext::tail::CLAP_EXT_TAIL {
+        &TailExt::<P>::EXT as *const _ as *const c_void
     } else if id == CLAP_EXT_RENDER {
         &RenderExt::<P>::EXT as *const _ as *const c_void
     } else {
@@ -656,6 +666,22 @@ impl<P: Plugin> LatencyExt<P> {
     }
 }
 
+struct TailExt<P>(PhantomData<P>);
+impl<P: Plugin> TailExt<P> {
+    const EXT: clap_sys::ext::tail::clap_plugin_tail = clap_sys::ext::tail::clap_plugin_tail {
+        get: Some(Self::get),
+    };
+    unsafe extern "C" fn get(pl: *const clap_plugin) -> u32 {
+        let w = wrapper::<P>(pl);
+        (*w.audio.get())
+            .instance
+            .plugin
+            .as_ref()
+            .map(|p| p.tail_samples())
+            .unwrap_or(0)
+    }
+}
+
 struct RenderExt<P>(PhantomData<P>);
 impl<P: Plugin> RenderExt<P> {
     const EXT: clap_plugin_render = clap_plugin_render {
@@ -732,7 +758,7 @@ impl<P: Plugin> GuiExt<P> {
                 .ok()
                 .and_then(|r| *r)
                 .unwrap_or(e.size),
-            None => preferred_size(&P::editor()),
+            None => preferred_size(&crate::plugin::editor_spec::<P>()),
         };
         *width = size.0;
         *height = size.1;
@@ -779,7 +805,7 @@ impl<P: Plugin> GuiExt<P> {
         };
         match EditorWindow::open(
             parent,
-            P::editor(),
+            crate::plugin::editor_spec::<P>(),
             P::info(),
             P::params(),
             P::factory_presets(),

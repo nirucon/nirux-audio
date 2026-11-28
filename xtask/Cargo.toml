@@ -8,13 +8,8 @@ license.workspace = true
 
 [dependencies]
 niruaudio.workspace = true
-nirutape = { path = "../plugins/nirutape" }
-tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"], optional = true }
 clap-sys = "0.6"
 vst3 = "0.3"
 x11rb = "0.13"
 libc = "0.2"
 
-[features]
-# Screenshots (`snap`) need PNG encoding; the installer does not.
-snap = ["dep:tiny-skia", "tiny-skia/png-format"]

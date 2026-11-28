@@ -87,6 +87,15 @@ pub struct Shared {
     /// The host is rendering offline (CLAP render, VST3 kOffline).
     pub offline: AtomicBool,
     pub sample_rate: AtomicF32,
+    /// Text slots (`Plugin::strings`), e.g. the path of a loaded model.
+    strings: Mutex<Vec<String>>,
+    /// Bumped when a text slot changes; loader threads watch it.
+    pub strings_gen: AtomicU64,
+    /// Data the plugin shows in its displays (`Plugin::scope_len` slots).
+    pub scope: Box<[AtomicF32]>,
+    /// A short status line from the plugin (e.g. "model loaded"), and its generation.
+    pub status: Mutex<String>,
+    pub status_gen: AtomicU64,
     /// Called after the editor queued an edit (CLAP asks the host to flush).
     pub on_edit: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
@@ -100,7 +109,17 @@ pub struct PresetMark {
 
 impl Shared {
     pub fn new(params: &'static [ParamInfo]) -> Self {
+        Self::with_extras(params, 0, 0)
+    }
+
+    /// With `strings` text slots and `scope` display slots.
+    pub fn with_extras(params: &'static [ParamInfo], strings: usize, scope: usize) -> Self {
         Shared {
+            strings: Mutex::new(vec![String::new(); strings]),
+            strings_gen: AtomicU64::new(0),
+            scope: (0..scope).map(|_| AtomicF32::new(0.0)).collect(),
+            status: Mutex::new(String::new()),
+            status_gen: AtomicU64::new(0),
             params,
             values: params.iter().map(|p| AtomicF32::new(p.default)).collect(),
             generation: AtomicU64::new(1),
@@ -228,6 +247,42 @@ impl Shared {
             .iter()
             .zip(self.values.iter())
             .any(|(a, b)| (a - b.get()).abs() > 1e-4)
+    }
+
+    pub fn strings(&self) -> Vec<String> {
+        self.strings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn string(&self, i: usize) -> String {
+        self.strings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(i)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Set a text slot; the plugin's loader sees the generation move.
+    pub fn set_string(&self, i: usize, v: &str) {
+        let mut s = self.strings.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(slot) = s.get_mut(i) {
+            if slot != v {
+                *slot = v.to_string();
+                self.strings_gen.fetch_add(1, Ordering::Release);
+                self.generation.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    pub fn set_status(&self, text: &str) {
+        let mut s = self.status.lock().unwrap_or_else(|e| e.into_inner());
+        if *s != text {
+            *s = text.to_string();
+            self.status_gen.fetch_add(1, Ordering::Release);
+        }
     }
 
     pub fn preset_name(&self) -> String {
