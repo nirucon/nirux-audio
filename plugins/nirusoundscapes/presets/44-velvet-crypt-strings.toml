@@ -1,0 +1,18 @@
+# Warm string machine strings with the octave above.
+name = "Velvet Crypt Strings"
+category = "Goth"
+
+[params]
+strings = 100
+choir = 0
+section = "Oct Up"
+str_tone = 45
+age = 25
+vibrato = 30
+attack = 500
+release = 3000
+space = 55
+decay = "6 s"
+darkness = 30
+drive = 10
+output = -1.3

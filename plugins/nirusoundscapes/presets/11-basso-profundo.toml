@@ -1,0 +1,16 @@
+# The lowest basses an octave down, rich and dark.
+name = "Basso Profundo"
+category = "Choirs"
+
+[params]
+choir_type = "Male"
+choir_oct = "-1"
+vowel = 25
+choir = 100
+strings = 0
+vibrato = 15
+ensemble = 8
+darkness = 30
+space = 45
+decay = "6 s"
+output = 5.1

@@ -1,0 +1,19 @@
+# Short, hard choir and string hits for marches and war themes.
+name = "Martial Choir and Strings"
+category = "Orch Industrial"
+
+[params]
+choir = 90
+choir_type = "Male"
+vowel = 50
+attack = 60
+strings = 90
+artic = "Marcato"
+section = "Oct Down"
+brass = 50
+velocity = 80
+release = 700
+space = 45
+decay = "4 s"
+drive = 25
+output = 1.9

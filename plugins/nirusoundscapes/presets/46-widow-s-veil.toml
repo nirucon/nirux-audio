@@ -1,0 +1,17 @@
+# Women with a wide vibrato over high strings.
+name = "Widow's Veil"
+category = "Goth"
+
+[params]
+choir_type = "Female"
+vowel = 60
+vibrato = 55
+choir = 90
+strings = 60
+section = "Oct Up"
+ponti = 15
+space = 60
+decay = "8 s"
+age = 15
+darkness = 20
+output = 1.8

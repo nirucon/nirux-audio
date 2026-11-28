@@ -1,4 +1,6 @@
+# The plain patch: a mixed choir and strings in a hall.
 name = "Init"
 category = "Start"
 
 [params]
+output = 2.3

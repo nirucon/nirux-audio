@@ -1,0 +1,18 @@
+# A slow mixed choir on AH with low strings under it, for the last procession.
+name = "Funeral Choir"
+category = "Choirs"
+
+[params]
+choir_type = "Mixed"
+vowel = 48
+choir = 100
+strings = 30
+str_oct = "-1"
+vibrato = 30
+attack = 1500
+release = 5000
+darkness = 35
+space = 55
+decay = "8 s"
+dynamics = 55
+output = 6.4

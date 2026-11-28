@@ -1,0 +1,18 @@
+# Men in a cluster, low strings and a horn: the rite in the crypt.
+name = "Black Mass"
+category = "Choirs"
+
+[params]
+choir_type = "Male"
+vowel = 35
+choir = 100
+cluster = 15
+strings = 35
+section = "Oct Down"
+brass = 25
+darkness = 45
+drive = 15
+space = 50
+decay = "7 s"
+attack = 800
+output = 1.6

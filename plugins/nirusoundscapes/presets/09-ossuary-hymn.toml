@@ -1,0 +1,17 @@
+# A soft, large choir between OO and OH, sung under the breath.
+name = "Ossuary Hymn"
+category = "Choirs"
+
+[params]
+choir_type = "Mixed"
+vowel = 30
+ensemble = 8
+cluster = 8
+vibrato = 25
+space = 50
+choir = 100
+strings = 0
+dynamics = 40
+breath = 40
+attack = 1200
+output = 6.9

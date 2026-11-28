@@ -1,0 +1,17 @@
+# Accented strings, blaring brass and a choir, driven hard.
+name = "Iron Requiem"
+category = "Orch Industrial"
+
+[params]
+choir = 70
+strings = 100
+artic = "Marcato"
+brass = 60
+brass_tone = 75
+drive = 45
+age = 20
+space = 50
+decay = "6 s"
+attack = 40
+release = 1500
+output = 1.3

@@ -1,0 +1,18 @@
+# Cellos and basses with an octave below: slow, heavy dread.
+name = "Dread Cellos"
+category = "Strings"
+
+[params]
+strings = 100
+choir = 0
+str_oct = "-1"
+section = "Oct Down"
+str_tone = 30
+bow = 40
+attack = 1200
+release = 3000
+vibrato = 25
+darkness = 30
+space = 40
+decay = "5 s"
+output = -0.9

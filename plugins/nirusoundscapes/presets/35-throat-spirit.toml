@@ -1,0 +1,20 @@
+# Two throat singers with undertone and a whistling overtone by a fire.
+name = "Throat Spirit"
+category = "Pagan"
+
+[params]
+choir = 100
+choir_type = "Male"
+throat = 70
+overtone = 70
+vowel = 15
+ensemble = 2
+scatter = 20
+vibrato = 0
+strings = 0
+texture = 30
+tex_kind = "Embers"
+space = 35
+decay = "3.5 s"
+room = 50
+output = -5.5

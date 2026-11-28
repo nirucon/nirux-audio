@@ -1,0 +1,18 @@
+# Strings in fifths, slowly rising out of the wind.
+name = "Black Horizon"
+category = "Dark Ambient"
+
+[params]
+strings = 100
+choir = 0
+ponti = 30
+section = "Fifths"
+motion = 80
+texture = 40
+tex_kind = "Wind"
+attack = 5000
+release = 9000
+space = 70
+decay = "15 s"
+darkness = 35
+output = -1.8

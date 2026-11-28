@@ -1,0 +1,19 @@
+# A rough village choir and fiddles around the fire.
+name = "Ancestor Fire"
+category = "Pagan"
+
+[params]
+choir_type = "Mixed"
+vowel = 40
+choir = 90
+throat = 30
+texture = 50
+tex_kind = "Embers"
+strings = 40
+bow = 70
+str_tone = 35
+space = 40
+decay = "4 s"
+room = 40
+scatter = 70
+output = 3.3

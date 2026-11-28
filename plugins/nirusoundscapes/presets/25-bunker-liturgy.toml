@@ -1,0 +1,19 @@
+# A rough men's choir and bridge strings in a concrete room.
+name = "Bunker Liturgy"
+category = "Orch Industrial"
+
+[params]
+choir = 100
+choir_type = "Male"
+throat = 30
+strings = 50
+ponti = 40
+texture = 35
+tex_kind = "Cavern"
+drive = 30
+age = 40
+darkness = 50
+room = 40
+decay = "3 s"
+space = 45
+output = 3.0

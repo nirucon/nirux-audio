@@ -1,0 +1,22 @@
+# A few voices on worn tape, like the old tape-replay choirs.
+name = "Tape Choir 1983"
+category = "Goth"
+
+[params]
+choir_type = "Mixed"
+vowel = 40
+choir = 100
+strings = 0
+ensemble = 3
+vibrato = 20
+spread = 20
+scatter = 10
+age = 55
+drive = 20
+darkness = 40
+space = 35
+room = 50
+decay = "3 s"
+attack = 40
+release = 500
+output = 5.1

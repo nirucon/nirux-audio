@@ -1,0 +1,20 @@
+# Low hummed breath in a cave that breathes back.
+name = "Breathing Dark"
+category = "Horror"
+
+[params]
+choir = 70
+choir_type = "Male"
+vowel = 0
+breath = 90
+choir_oct = "-1"
+texture = 50
+tex_kind = "Cavern"
+darkness = 55
+motion = 70
+space = 60
+decay = "12 s"
+attack = 2500
+release = 6000
+strings = 0
+output = 7.1

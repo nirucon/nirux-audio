@@ -1,0 +1,19 @@
+# Wide detuned strings, dull and wobbling, for cold wave.
+name = "Cold Wave Strings"
+category = "Goth"
+
+[params]
+strings = 100
+choir = 0
+spread = 70
+vibrato = 0
+motion = 80
+age = 35
+darkness = 45
+attack = 200
+release = 1500
+space = 40
+decay = "4 s"
+ensemble = 8
+bow = 0
+output = -2.7

@@ -1,0 +1,17 @@
+# Hummed OO in a small stone room with the cave breathing.
+name = "Catacomb Air"
+category = "Dark Ambient"
+
+[params]
+choir = 60
+choir_type = "Male"
+vowel = 0
+texture = 70
+tex_kind = "Cavern"
+strings = 30
+darkness = 40
+room = 35
+decay = "4 s"
+space = 55
+breath = 50
+output = 6.8

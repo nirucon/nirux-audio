@@ -1,0 +1,19 @@
+# Monks singing an undertone an octave down (kargyraa).
+name = "Throat Chant"
+category = "Choirs"
+
+[params]
+choir_type = "Monks"
+throat = 85
+vowel = 15
+choir = 100
+vibrato = 0
+ensemble = 4
+scatter = 25
+choir_oct = "-1"
+darkness = 30
+space = 40
+decay = "5 s"
+attack = 400
+strings = 0
+output = 2.8

@@ -1,0 +1,16 @@
+# Violins with the octave above and a faint choir, for slow grief.
+name = "Ashen Adagio"
+category = "Strings"
+
+[params]
+strings = 100
+choir = 20
+choir_type = "Female"
+vowel = 0
+section = "Oct Up"
+vibrato = 45
+str_tone = 55
+attack = 1200
+space = 60
+decay = "8 s"
+output = -3.0

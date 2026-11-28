@@ -1,0 +1,18 @@
+# Tremolo at the bridge: glassy, thin and trembling.
+name = "Sul Ponticello Fear"
+category = "Strings"
+
+[params]
+strings = 100
+ponti = 85
+artic = "Tremolo"
+choir = 0
+cluster = 10
+str_tone = 70
+bow = 60
+space = 50
+decay = "6 s"
+darkness = 0
+attack = 300
+str_oct = "+1"
+output = -0.2

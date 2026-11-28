@@ -1,0 +1,16 @@
+# Bouncing short notes for pulses and rhythms.
+name = "Bone Spiccato"
+category = "Strings"
+
+[params]
+strings = 100
+artic = "Spiccato"
+attack = 5
+release = 200
+space = 30
+decay = "3 s"
+str_tone = 60
+bow = 50
+choir = 0
+darkness = 10
+output = 8.4

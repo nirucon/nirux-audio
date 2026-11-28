@@ -1,0 +1,18 @@
+# A screaming clustered choir, brass and trembling strings.
+name = "Hymn for the Hanged"
+category = "Horror"
+
+[params]
+choir = 100
+vowel = 50
+cluster = 50
+brass = 60
+brass_tone = 80
+strings = 70
+artic = "Tremolo"
+dynamics = 90
+drive = 25
+space = 60
+decay = "9 s"
+attack = 300
+output = -1.7

@@ -1,0 +1,19 @@
+# Three women singing close and plain in the forest.
+name = "Birch Grove Chant"
+category = "Pagan"
+
+[params]
+choir_type = "Female"
+vowel = 15
+ensemble = 3
+choir = 100
+vibrato = 10
+breath = 35
+scatter = 50
+texture = 25
+tex_kind = "Wind"
+space = 45
+decay = "6 s"
+motion = 50
+strings = 0
+output = 1.4

@@ -1,0 +1,16 @@
+# The whole section in a loud bowed tremolo.
+name = "Tremolo Storm"
+category = "Strings"
+
+[params]
+strings = 100
+artic = "Tremolo"
+section = "Full"
+bow = 50
+str_tone = 60
+dynamics = 85
+space = 45
+decay = "5 s"
+attack = 200
+choir = 0
+output = -2.7

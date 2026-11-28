@@ -1,0 +1,18 @@
+# Men, a long horn and low strings under a cold sky.
+name = "Northern Rite"
+category = "Pagan"
+
+[params]
+choir_type = "Male"
+vowel = 30
+choir = 100
+brass = 60
+brass_tone = 40
+brass_oct = "0"
+strings = 40
+section = "Oct Down"
+texture = 30
+tex_kind = "Wind"
+space = 55
+decay = "9 s"
+output = -0.7

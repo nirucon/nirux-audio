@@ -1,0 +1,19 @@
+# High women's voices in a moving cluster, light and cold.
+name = "Ash Nebula"
+category = "Dark Ambient"
+
+[params]
+choir = 100
+choir_type = "Female"
+vowel = 90
+choir_oct = "+1"
+cluster = 25
+motion = 100
+strings = 0
+space = 80
+decay = "20 s"
+darkness = 15
+breath = 40
+attack = 5000
+release = 9000
+output = -4.7

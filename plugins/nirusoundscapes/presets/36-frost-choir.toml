@@ -1,0 +1,20 @@
+# Women on EE with icy strings above and the wind.
+name = "Frost Choir"
+category = "Pagan"
+
+[params]
+choir_type = "Female"
+vowel = 80
+breath = 45
+choir = 100
+strings = 30
+ponti = 20
+str_oct = "+1"
+texture = 45
+tex_kind = "Wind"
+tex_tone = 70
+space = 60
+decay = "12 s"
+darkness = 10
+motion = 60
+output = 0.6

@@ -1,0 +1,18 @@
+# Clustered strings and ghosts drifting over the deep.
+name = "Lightless Sea"
+category = "Dark Ambient"
+
+[params]
+strings = 70
+cluster = 20
+choir = 50
+choir_type = "Ghost"
+texture = 40
+tex_kind = "Rumble"
+motion = 90
+darkness = 65
+space = 80
+decay = "25 s"
+attack = 6000
+release = 9000
+output = -1.2

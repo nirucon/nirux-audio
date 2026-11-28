@@ -1,0 +1,16 @@
+# Strings with a sick, slow vibrato bending into each other.
+name = "Red Room Strings"
+category = "Horror"
+
+[params]
+strings = 100
+choir = 0
+cluster = 35
+vibrato = 70
+vib_rate = 3.5
+str_tone = 40
+space = 55
+decay = "6 s"
+drive = 15
+attack = 1000
+output = -1.8

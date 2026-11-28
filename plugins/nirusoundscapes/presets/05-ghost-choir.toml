@@ -1,0 +1,23 @@
+# Breathing high voices that drift apart in a huge room.
+name = "Ghost Choir"
+category = "Choirs"
+
+[params]
+choir_type = "Ghost"
+vowel = 85
+breath = 70
+choir = 100
+strings = 0
+vibrato = 15
+scatter = 80
+motion = 80
+space = 70
+decay = "14 s"
+room = 100
+darkness = 10
+attack = 2500
+release = 8000
+choir_oct = "+1"
+texture = 25
+tex_kind = "Wind"
+output = -5.9

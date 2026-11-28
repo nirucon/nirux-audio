@@ -1,0 +1,18 @@
+# Men under water and stone: dark, moving and far away.
+name = "Sunken Abbey"
+category = "Choirs"
+
+[params]
+choir_type = "Male"
+vowel = 20
+choir = 90
+strings = 0
+darkness = 70
+motion = 70
+space = 65
+decay = "16 s"
+texture = 30
+tex_kind = "Rumble"
+attack = 2000
+release = 6000
+output = 4.9

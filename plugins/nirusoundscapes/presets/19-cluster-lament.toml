@@ -1,0 +1,15 @@
+# Strings fanning out into semitone clusters.
+name = "Cluster Lament"
+category = "Strings"
+
+[params]
+strings = 100
+choir = 0
+cluster = 60
+vibrato = 20
+str_tone = 45
+attack = 2000
+release = 5000
+space = 60
+decay = "9 s"
+output = -3.0

@@ -1,0 +1,17 @@
+# Choir and strings together, slow and wide in a cathedral.
+name = "Cathedral Pad"
+category = "Goth"
+
+[params]
+choir = 70
+vowel = 20
+strings = 70
+section = "Full"
+attack = 1500
+release = 6000
+space = 75
+room = 100
+decay = "14 s"
+darkness = 30
+motion = 50
+output = 1.1

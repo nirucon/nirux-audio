@@ -1,0 +1,17 @@
+# A gliding line of men in fifths with a throaty edge.
+name = "Raven Circle"
+category = "Pagan"
+
+[params]
+choir_type = "Male"
+throat = 40
+choir = 100
+vowel = 55
+chord = "Fifth"
+mode = "Legato"
+glide = 250
+ensemble = 5
+strings = 0
+space = 50
+decay = "6 s"
+output = 3.7

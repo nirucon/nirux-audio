@@ -1,0 +1,18 @@
+# Men, low strings and brass through warm tape, over a rumble.
+name = "Slaughter Hymn"
+category = "Orch Industrial"
+
+[params]
+choir = 100
+choir_type = "Male"
+vowel = 40
+strings = 80
+section = "Oct Down"
+brass = 40
+drive = 35
+darkness = 35
+texture = 30
+tex_kind = "Rumble"
+space = 55
+decay = "8 s"
+output = -0.3

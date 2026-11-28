@@ -1,0 +1,18 @@
+# A low horn line that glides, with monks humming under it.
+name = "Horn of the Fells"
+category = "Pagan"
+
+[params]
+brass = 100
+brass_tone = 35
+choir = 40
+choir_type = "Monks"
+strings = 0
+mode = "Legato"
+glide = 150
+texture = 25
+tex_kind = "Wind"
+space = 65
+decay = "12 s"
+attack = 900
+output = 6.0

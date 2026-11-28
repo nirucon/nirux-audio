@@ -1,0 +1,16 @@
+# Monks and a horn heard from far away, mostly the hall.
+name = "Distant Rite"
+category = "Dark Ambient"
+
+[params]
+choir = 70
+choir_type = "Monks"
+brass = 50
+strings = 0
+space = 95
+room = 100
+decay = "20 s"
+darkness = 50
+attack = 2500
+release = 7000
+output = 4.8

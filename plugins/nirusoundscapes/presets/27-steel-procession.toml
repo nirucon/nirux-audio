@@ -1,0 +1,18 @@
+# Brass in front, short strings and men behind.
+name = "Steel Procession"
+category = "Orch Industrial"
+
+[params]
+brass = 100
+brass_tone = 80
+strings = 70
+artic = "Marcato"
+section = "Oct Down"
+choir = 40
+choir_type = "Male"
+vowel = 50
+drive = 30
+attack = 150
+release = 1200
+space = 40
+output = 1.5

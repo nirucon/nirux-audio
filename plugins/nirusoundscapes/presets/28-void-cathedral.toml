@@ -1,0 +1,19 @@
+# Choir and strings swelling for seconds into an endless nave.
+name = "Void Cathedral"
+category = "Dark Ambient"
+
+[params]
+choir = 80
+vowel = 10
+strings = 50
+section = "Full"
+attack = 4000
+release = 10000
+motion = 70
+space = 85
+decay = "22 s"
+room = 100
+darkness = 45
+texture = 20
+tex_kind = "Wind"
+output = 2.4

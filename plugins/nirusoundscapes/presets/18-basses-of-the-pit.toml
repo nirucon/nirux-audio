@@ -1,0 +1,16 @@
+# Double basses two octaves down: a floor of dread.
+name = "Basses of the Pit"
+category = "Strings"
+
+[params]
+strings = 100
+str_oct = "-2"
+choir = 0
+darkness = 40
+bow = 60
+attack = 700
+release = 2500
+space = 35
+decay = "4 s"
+str_tone = 35
+output = -0.8

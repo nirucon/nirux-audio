@@ -1,0 +1,16 @@
+# Clustered choir, trembling strings and crackle in a vast space.
+name = "Rust Cathedral"
+category = "Orch Industrial"
+
+[params]
+choir = 80
+cluster = 12
+strings = 60
+artic = "Tremolo"
+ponti = 50
+texture = 30
+tex_kind = "Embers"
+drive = 50
+space = 70
+decay = "14 s"
+output = 2.1

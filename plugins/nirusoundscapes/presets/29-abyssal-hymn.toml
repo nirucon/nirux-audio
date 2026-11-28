@@ -1,0 +1,18 @@
+# Monks an octave down and basses below them, over a deep rumble.
+name = "Abyssal Hymn"
+category = "Dark Ambient"
+
+[params]
+choir = 90
+choir_type = "Monks"
+choir_oct = "-1"
+strings = 60
+str_oct = "-2"
+texture = 50
+tex_kind = "Rumble"
+darkness = 60
+space = 70
+decay = "18 s"
+attack = 3000
+release = 8000
+output = 0.9

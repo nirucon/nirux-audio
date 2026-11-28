@@ -1,0 +1,17 @@
+# Ghosts whispering in clusters, never in time.
+name = "Whispering Walls"
+category = "Horror"
+
+[params]
+choir_type = "Ghost"
+vowel = 95
+breath = 100
+choir = 100
+cluster = 40
+scatter = 100
+motion = 100
+strings = 0
+space = 70
+decay = "10 s"
+darkness = 0
+output = -4.4

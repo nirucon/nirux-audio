@@ -1,0 +1,16 @@
+# Trembling bridge strings in a cluster, ghosts behind them.
+name = "Sanatorium"
+category = "Horror"
+
+[params]
+strings = 100
+ponti = 100
+artic = "Tremolo"
+cluster = 30
+str_oct = "+1"
+choir = 30
+choir_type = "Ghost"
+space = 60
+decay = "7 s"
+darkness = 0
+output = 0.0

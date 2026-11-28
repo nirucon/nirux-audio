@@ -1,0 +1,17 @@
+# Sopranos and altos on EH with a wide, slow vibrato.
+name = "Cold Cloister"
+category = "Choirs"
+
+[params]
+choir_type = "Female"
+vowel = 70
+vibrato = 60
+vib_rate = 5.6
+choir = 100
+strings = 0
+attack = 700
+space = 55
+decay = "7 s"
+darkness = 5
+choir_oct = "+1"
+output = -2.6

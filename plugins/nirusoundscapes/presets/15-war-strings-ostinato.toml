@@ -1,0 +1,20 @@
+# Accented short bows with an octave below, for driving ostinati.
+name = "War Strings Ostinato"
+category = "Strings"
+
+[params]
+strings = 100
+artic = "Marcato"
+attack = 10
+release = 150
+section = "Oct Down"
+str_tone = 65
+bow = 55
+velocity = 80
+space = 25
+decay = "2.5 s"
+drive = 20
+ensemble = 8
+scatter = 15
+choir = 0
+output = 2.8

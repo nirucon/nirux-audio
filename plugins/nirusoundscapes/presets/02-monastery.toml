@@ -1,0 +1,21 @@
+# Monks in a stone cloister: close, low, hardly any vibrato.
+name = "Monastery"
+category = "Choirs"
+
+[params]
+choir_type = "Monks"
+vowel = 10
+choir = 100
+strings = 0
+vibrato = 8
+scatter = 30
+spread = 25
+breath = 15
+room = 90
+decay = "9 s"
+space = 55
+darkness = 30
+attack = 900
+release = 4000
+ensemble = 8
+output = 4.1

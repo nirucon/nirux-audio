@@ -1,0 +1,14 @@
+# A women's choir and soft strings for slow goth ballads.
+name = "Moonlit Chapel"
+category = "Goth"
+
+[params]
+choir = 80
+choir_type = "Female"
+vowel = 25
+strings = 40
+age = 20
+space = 70
+decay = "9 s"
+darkness = 25
+output = 1.3

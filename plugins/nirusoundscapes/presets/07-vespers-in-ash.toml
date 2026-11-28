@@ -1,0 +1,15 @@
+# Women at evening prayer on an old tape, with faint strings.
+name = "Vespers in Ash"
+category = "Choirs"
+
+[params]
+choir_type = "Female"
+vowel = 55
+choir = 100
+strings = 20
+vibrato = 40
+space = 60
+decay = "10 s"
+age = 30
+darkness = 25
+output = 5.2

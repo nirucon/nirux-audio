@@ -1,0 +1,16 @@
+# The full section in octaves, warm and mourning.
+name = "Requiem Strings"
+category = "Strings"
+
+[params]
+strings = 100
+section = "Full"
+choir = 0
+str_tone = 50
+vibrato = 40
+attack = 900
+release = 3500
+space = 55
+decay = "7 s"
+ensemble = 8
+output = -3.0

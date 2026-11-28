@@ -1,0 +1,17 @@
+# Low clustered strings over a rumble: something waits below.
+name = "Under the Floor"
+category = "Horror"
+
+[params]
+strings = 80
+cluster = 80
+str_oct = "-1"
+ponti = 30
+choir = 0
+texture = 40
+tex_kind = "Rumble"
+darkness = 50
+space = 50
+decay = "8 s"
+attack = 3000
+output = 3.3

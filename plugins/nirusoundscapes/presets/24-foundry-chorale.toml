@@ -1,0 +1,17 @@
+# Monks and horns in a hall of furnaces.
+name = "Foundry Chorale"
+category = "Orch Industrial"
+
+[params]
+choir = 80
+choir_type = "Monks"
+strings = 0
+brass = 70
+brass_tone = 60
+texture = 50
+tex_kind = "Rumble"
+drive = 40
+darkness = 40
+space = 60
+decay = "10 s"
+output = 2.9
