@@ -739,7 +739,7 @@ impl Editor {
                 None => {}
             }
         } else if let Some(c) = ch {
-            if !c.is_control() && text.chars().count() < 24 {
+            if !c.is_control() && text.chars().count() < 200 {
                 text.push(c);
             }
         }
@@ -1437,12 +1437,23 @@ impl Editor {
     fn lcd_text(&self, cursor: bool) -> String {
         if let Some(e) = &self.entry {
             let c = if cursor { "_" } else { " " };
+            // Long text: the LCD shows its end, where you type.
+            let tail = |t: &str| -> String {
+                let n = t.chars().count();
+                if n > 28 {
+                    format!("..{}", t.chars().skip(n - 26).collect::<String>())
+                } else {
+                    t.to_string()
+                }
+            };
             return match e {
                 Entry::Value { param, text } => {
                     format!("{}: {text}{c}", self.params[*param].short.to_uppercase())
                 }
                 Entry::SaveAs { text } => format!("SAVE AS: {text}{c}"),
-                Entry::Text { prompt, text, .. } => format!("{}: {text}{c}", prompt.to_uppercase()),
+                Entry::Text { prompt, text, .. } => {
+                    format!("{}: {}{c}", prompt.to_uppercase(), tail(text))
+                }
             };
         }
         if let Some((m, _)) = &self.message {
@@ -1721,16 +1732,25 @@ impl Editor {
                     button(&mut c, br, &pal, seg_hover == Some(k), on);
                     lamp(&mut c, br.x + 8.0, br.cy(), 2.6, &pal, on);
                     let label = o.to_uppercase();
+                    // The label sits in the room right of the lamp and
+                    // shrinks when a narrow button would make them touch.
+                    let room = (br.w - 18.0).max(8.0);
+                    let mut size = 9.5;
+                    let mut sp = 0.6;
+                    while size > 7.0 && c.text_width(Face::Sans, size, &label, sp) > room - 2.0 {
+                        size -= 0.5;
+                        sp = 0.3;
+                    }
                     c.text_spaced(
                         Face::Sans,
-                        9.5,
-                        br.cx() + 4.0,
-                        br.cy() - 6.0,
+                        size,
+                        br.x + 14.0 + room * 0.5,
+                        br.cy() - size * 0.63,
                         Align::Center,
                         if on { pal.text } else { pal.label },
                         1.0,
                         &label,
-                        0.6,
+                        sp,
                     );
                 }
             }

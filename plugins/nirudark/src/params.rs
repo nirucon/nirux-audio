@@ -64,7 +64,8 @@ macro_rules! slot {
                 concat!($n, " Module"),
                 MODULES,
                 $module,
-            ),
+            )
+            .help("Effect in this slot (run in order)"),
             ParamInfo::float(
                 concat!("s", $n, "_a"),
                 concat!("Slot ", $n, " A"),
@@ -73,7 +74,8 @@ macro_rules! slot {
                 100.0,
                 50.0,
                 Unit::Percent,
-            ),
+            )
+            .help("First control of this slot's module"),
             ParamInfo::float(
                 concat!("s", $n, "_b"),
                 concat!("Slot ", $n, " B"),
@@ -82,7 +84,8 @@ macro_rules! slot {
                 100.0,
                 50.0,
                 Unit::Percent,
-            ),
+            )
+            .help("Second control of this slot's module"),
             ParamInfo::float(
                 concat!("s", $n, "_c"),
                 concat!("Slot ", $n, " C"),
@@ -91,7 +94,8 @@ macro_rules! slot {
                 100.0,
                 50.0,
                 Unit::Percent,
-            ),
+            )
+            .help("Third control of this slot's module"),
             ParamInfo::float(
                 concat!("s", $n, "_d"),
                 concat!("Slot ", $n, " D"),
@@ -100,7 +104,8 @@ macro_rules! slot {
                 100.0,
                 50.0,
                 Unit::Percent,
-            ),
+            )
+            .help("Fourth control of this slot's module"),
             ParamInfo::float(
                 concat!("s", $n, "_mix"),
                 concat!("Slot ", $n, " Mix"),
@@ -109,14 +114,16 @@ macro_rules! slot {
                 100.0,
                 100.0,
                 Unit::Percent,
-            ),
+            )
+            .help("Dry and wet blend of this slot"),
         ]
     };
 }
 
 const fn table() -> [ParamInfo; SLOT_BASE + SLOTS * PER_SLOT] {
     let head = [
-        ParamInfo::float("input", "Input", "Input", -24.0, 24.0, 0.0, Unit::Db),
+        ParamInfo::float("input", "Input", "Input", -24.0, 24.0, 0.0, Unit::Db)
+            .help("Level into the first slot"),
         ParamInfo::float(
             "darkness",
             "Darkness",
@@ -125,10 +132,14 @@ const fn table() -> [ParamInfo; SLOT_BASE + SLOTS * PER_SLOT] {
             100.0,
             0.0,
             Unit::Percent,
-        ),
-        ParamInfo::float("width", "Width", "Width", 0.0, 200.0, 100.0, Unit::Percent),
-        ParamInfo::float("mix", "Mix", "Mix", 0.0, 100.0, 100.0, Unit::Percent),
-        ParamInfo::float("output", "Output", "Output", -24.0, 24.0, 0.0, Unit::Db),
+        )
+        .help("Veils highs and thickens lows"),
+        ParamInfo::float("width", "Width", "Width", 0.0, 200.0, 100.0, Unit::Percent)
+            .help("Stereo width of the result"),
+        ParamInfo::float("mix", "Mix", "Mix", 0.0, 100.0, 100.0, Unit::Percent)
+            .help("Blend of dry and the whole chain"),
+        ParamInfo::float("output", "Output", "Output", -24.0, 24.0, 0.0, Unit::Db)
+            .help("Level after the chain"),
     ];
     let slots = [slot!("1", 0), slot!("2", 0), slot!("3", 0), slot!("4", 0)];
     let mut out = [head[0]; SLOT_BASE + SLOTS * PER_SLOT];
@@ -368,5 +379,21 @@ pub fn knob_text(module: usize, j: usize, x: f32) -> String {
         }
         (TREMOR, 0) => hz(tremor_rate_hz(x)),
         _ => pct(x),
+    }
+}
+
+#[cfg(test)]
+mod help {
+    #[test]
+    fn every_param_has_help() {
+        for p in super::PARAMS.iter() {
+            let n = p.help.chars().count();
+            assert!(n > 0 && n <= 44, "{}: help is {n} characters", p.key);
+            assert!(
+                !p.help.contains(['\u{2013}', '\u{2014}']),
+                "{}: no long dashes",
+                p.key
+            );
+        }
     }
 }

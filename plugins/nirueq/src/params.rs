@@ -56,7 +56,8 @@ pub static PARAMS: [ParamInfo; N_PARAMS] = [
         "LC Slope",
         LOWCUT_SLOPES,
         0,
-    ),
+    )
+    .help("Steepness of the low cut"),
     ParamInfo::float(
         "lowcut_freq",
         "Low Cut Frequency",
@@ -66,8 +67,10 @@ pub static PARAMS: [ParamInfo; N_PARAMS] = [
         30.0,
         Unit::Hz,
     )
-    .skewed(0.4),
-    ParamInfo::choice("low_freq", "Low Frequency", "Low Hz", LOW_FREQS, 2),
+    .skewed(0.4)
+    .help("Removes rumble below this"),
+    ParamInfo::choice("low_freq", "Low Frequency", "Low Hz", LOW_FREQS, 2)
+        .help("Frequency of the low boost and atten"),
     ParamInfo::float(
         "low_boost",
         "Low Boost",
@@ -76,7 +79,8 @@ pub static PARAMS: [ParamInfo; N_PARAMS] = [
         10.0,
         0.0,
         Unit::None,
-    ),
+    )
+    .help("Low shelf boost, 1.5 dB a step"),
     ParamInfo::float(
         "low_atten",
         "Low Atten",
@@ -85,7 +89,8 @@ pub static PARAMS: [ParamInfo; N_PARAMS] = [
         10.0,
         0.0,
         Unit::None,
-    ),
+    )
+    .help("Wide cut above the boost, 1 dB steps"),
     ParamInfo::float(
         "lm_freq",
         "Low Mid Frequency",
@@ -95,7 +100,8 @@ pub static PARAMS: [ParamInfo; N_PARAMS] = [
         400.0,
         Unit::Hz,
     )
-    .skewed(0.4),
+    .skewed(0.4)
+    .help("Centre of the low mid bell"),
     ParamInfo::float(
         "lm_gain",
         "Low Mid Gain",
@@ -104,8 +110,11 @@ pub static PARAMS: [ParamInfo; N_PARAMS] = [
         18.0,
         0.0,
         Unit::Db,
-    ),
-    ParamInfo::float("lm_q", "Low Mid Q", "LM Q", 0.3, 8.0, 1.0, Unit::None).skewed(0.45),
+    )
+    .help("Boost or cut of the low mids"),
+    ParamInfo::float("lm_q", "Low Mid Q", "LM Q", 0.3, 8.0, 1.0, Unit::None)
+        .skewed(0.45)
+        .help("Low mid bell width, high is narrow"),
     ParamInfo::float(
         "hm_freq",
         "High Mid Frequency",
@@ -115,7 +124,8 @@ pub static PARAMS: [ParamInfo; N_PARAMS] = [
         2500.0,
         Unit::Hz,
     )
-    .skewed(0.4),
+    .skewed(0.4)
+    .help("Centre of the high mid bell"),
     ParamInfo::float(
         "hm_gain",
         "High Mid Gain",
@@ -124,18 +134,25 @@ pub static PARAMS: [ParamInfo; N_PARAMS] = [
         18.0,
         0.0,
         Unit::Db,
-    ),
-    ParamInfo::float("hm_q", "High Mid Q", "HM Q", 0.3, 8.0, 1.0, Unit::None).skewed(0.45),
-    ParamInfo::choice("high_freq", "High Frequency", "High Hz", HIGH_FREQS, 3),
-    ParamInfo::choice("high_shape", "High Shape", "H Shape", HIGH_SHAPES, 0),
-    ParamInfo::float("high_gain", "High Gain", "High", -18.0, 18.0, 0.0, Unit::Db),
+    )
+    .help("Boost or cut of the high mids"),
+    ParamInfo::float("hm_q", "High Mid Q", "HM Q", 0.3, 8.0, 1.0, Unit::None)
+        .skewed(0.45)
+        .help("High mid bell width, high is narrow"),
+    ParamInfo::choice("high_freq", "High Frequency", "High Hz", HIGH_FREQS, 3)
+        .help("Frequency of the high band"),
+    ParamInfo::choice("high_shape", "High Shape", "H Shape", HIGH_SHAPES, 0)
+        .help("High band as shelf or bell"),
+    ParamInfo::float("high_gain", "High Gain", "High", -18.0, 18.0, 0.0, Unit::Db)
+        .help("Boost or cut of the highs"),
     ParamInfo::choice(
         "highcut_slope",
         "High Cut Slope",
         "HC Slope",
         HIGHCUT_SLOPES,
         0,
-    ),
+    )
+    .help("Steepness of the high cut"),
     ParamInfo::float(
         "highcut_freq",
         "High Cut Frequency",
@@ -145,10 +162,32 @@ pub static PARAMS: [ParamInfo; N_PARAMS] = [
         18000.0,
         Unit::Hz,
     )
-    .skewed(0.5),
-    ParamInfo::choice("character", "Character", "Char", CHARACTERS, 0),
-    ParamInfo::float("drive", "Drive", "Drive", 0.0, 100.0, 0.0, Unit::Percent),
-    ParamInfo::choice("stereo", "Stereo Mode", "Stereo", STEREO_MODES, 0),
-    ParamInfo::toggle("auto_gain", "Auto Gain", "Auto", false),
-    ParamInfo::float("output", "Output", "Output", -18.0, 18.0, 0.0, Unit::Db),
+    .skewed(0.5)
+    .help("Removes fizz above this"),
+    ParamInfo::choice("character", "Character", "Char", CHARACTERS, 0)
+        .help("Colour: clean, console, tube or tape"),
+    ParamInfo::float("drive", "Drive", "Drive", 0.0, 100.0, 0.0, Unit::Percent)
+        .help("How hard the character is driven"),
+    ParamInfo::choice("stereo", "Stereo Mode", "Stereo", STEREO_MODES, 0)
+        .help("EQ both, only mid or only side"),
+    ParamInfo::toggle("auto_gain", "Auto Gain", "Auto", false)
+        .help("Keeps the level steady as you boost"),
+    ParamInfo::float("output", "Output", "Output", -18.0, 18.0, 0.0, Unit::Db)
+        .help("Level after the EQ"),
 ];
+
+#[cfg(test)]
+mod help {
+    #[test]
+    fn every_param_has_help() {
+        for p in super::PARAMS.iter() {
+            let n = p.help.chars().count();
+            assert!(n > 0 && n <= 44, "{}: help is {n} characters", p.key);
+            assert!(
+                !p.help.contains(['\u{2013}', '\u{2014}']),
+                "{}: no long dashes",
+                p.key
+            );
+        }
+    }
+}

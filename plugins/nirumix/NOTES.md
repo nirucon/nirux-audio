@@ -27,7 +27,8 @@ plugin starts helper threads).
    apply a suggestion for another track, open the NIRUMIX on that track.
 
 The track name comes from the host (CLAP track info, VST3 channel context).
-NAME opens an on-screen keyboard to type your own (empty: the host's name).
+NAME opens the LCD to type your own (Enter stores it, Escape cancels;
+empty: the host's name).
 Tracks without any name get their role's name ("Guitar", "Guitar 2").
 
 ### Hosts: one process
@@ -194,10 +195,13 @@ name only.
 
 ## Text entry
 
-The kit has no way for a plugin to take keyboard text in the LCD, so the
-goal and the track name are typed on an on-screen keyboard in the Mix
-display (click GOAL or NAME). Both are saved with the project. A kit hook
-for plugin text entry in the LCD would be the nicer solution.
+The goal and the track name are typed in the LCD, like preset names and
+typed values: click GOAL (Advice view) or NAME (the track strip), type,
+then Enter stores the text and Escape cancels. This uses the kit's
+`Shared::request_text`; the editor takes keyboard focus while the LCD is
+open, so it works in every host that lets a plugin window have the
+keyboard (the same as typing a value with a right click). Both texts are
+saved with the project. The kit's LCD entry takes up to 24 characters.
 
 ## Cost
 
@@ -216,6 +220,7 @@ and only when what it shows changed; a moving frame takes about 0.2 to
 - `src/dsp.rs`: the corrective section and Unmask.
 - `src/apply.rs`: suggestions to parameter changes, and undo.
 - `src/ai.rs`, `src/json.rs`: the AI config, request, curl and answer.
-- `src/ui.rs`: the displays, the on-screen keyboard and the mouse.
+- `src/ui.rs`: the displays and the mouse.
 - `src/demo.rs`: synthetic tracks for the tests and the `snap` example
-  (`NIRUMIX_VIEW=0..3` and `NIRUMIX_KEYBOARD=text` show other views).
+  (`NIRUMIX_VIEW=0..3` shows other views, `NIRUMIX_TEXT=text` the goal
+  being typed in the LCD).

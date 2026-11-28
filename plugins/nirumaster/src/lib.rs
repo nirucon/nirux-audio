@@ -96,15 +96,17 @@ pub fn editor_spec() -> EditorSpec {
     // Section on/off buttons sit at the top right of their group.
     let power =
         |param, gx: f32, gy: f32, gw: f32| toggle(param, gx + gw - 58.0, gy + 4.0, 50.0, "On");
-    let (r2, r2h) = (300.0, 178.0);
-    let (r3, r3h) = (486.0, 146.0);
-    let k1 = r2 + 64.0; // first knob row of the second row of groups
-    let k2 = k1 + 76.0;
+    // The third row ends at 624, so the NIRUX AUDIO badge below it stays
+    // clear of the frames.
+    let (r2, r2h) = (298.0, 174.0);
+    let (r3, r3h) = (480.0, 144.0);
+    let k1 = r2 + 62.0; // first knob row of the second row of groups
+    let k2 = k1 + 74.0;
     let k3 = r3 + 62.0;
-    let s3 = r3 + 118.0; // switch row of the third row
+    let s3 = r3 + 117.0; // switch row of the third row
     let mut w = vec![
         Widget::Display {
-            rect: R::new(16.0, 60.0, 700.0, 232.0),
+            rect: R::new(16.0, 60.0, 700.0, 230.0),
             id: display::LOUDNESS,
         },
         Widget::Vu {
@@ -117,7 +119,7 @@ pub fn editor_spec() -> EditorSpec {
             rect: R::new(918.0, 60.0, 186.0, 104.0),
             label: "Output",
         },
-        group(724.0, 172.0, 380.0, 120.0, "Target and compare"),
+        group(724.0, 172.0, 380.0, 118.0, "Target and compare"),
         switch(TARGET, 742.0, 206.0, 344.0, "Loudness target"),
         switch(COMPARE, 742.0, 258.0, 240.0, "Compare (level matched A/B)"),
         // 1. EQ
@@ -168,8 +170,8 @@ pub fn editor_spec() -> EditorSpec {
         knob(GLUE_MIX, 192.0, k3, SMALL, "Mix"),
         knob(GLUE_SC_HPF, 258.0, k3, SMALL, "SC HPF"),
         switch(GLUE_RATIO, 314.0, k3 - 10.0, 122.0, "Ratio"),
-        switch(GLUE_ATTACK, 28.0, s3, 212.0, "Attack ms"),
-        switch(GLUE_RELEASE, 246.0, s3, 190.0, "Release s"),
+        switch(GLUE_ATTACK, 28.0, s3, 180.0, "Attack ms"),
+        switch(GLUE_RELEASE, 212.0, s3, 224.0, "Release s"),
     ]);
     // 4. Saturation
     w.push(group(456.0, r3, 152.0, r3h, "4  Saturate"));

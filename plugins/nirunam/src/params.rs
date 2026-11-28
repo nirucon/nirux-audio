@@ -25,8 +25,11 @@ pub const TIGHT_OFF: f32 = 20.0;
 pub const HICUT_OFF: f32 = 20000.0;
 
 pub static PARAMS: [ParamInfo; 13] = [
-    ParamInfo::float("input", "Input", "Input", -24.0, 24.0, 0.0, Unit::Db),
-    ParamInfo::float("gate", "Gate", "Gate", GATE_OFF, -20.0, GATE_OFF, Unit::Db).off_at_min(),
+    ParamInfo::float("input", "Input", "Input", -24.0, 24.0, 0.0, Unit::Db)
+        .help("Level into the amp model"),
+    ParamInfo::float("gate", "Gate", "Gate", GATE_OFF, -20.0, GATE_OFF, Unit::Db)
+        .off_at_min()
+        .help("Silences hum and noise between notes"),
     ParamInfo::float(
         "tight",
         "Tight",
@@ -37,10 +40,13 @@ pub static PARAMS: [ParamInfo; 13] = [
         Unit::Hz,
     )
     .skewed(0.5)
-    .off_at_min(),
-    ParamInfo::float("bass", "Bass", "Bass", -12.0, 12.0, 0.0, Unit::Db),
-    ParamInfo::float("mid", "Mid", "Mid", -12.0, 12.0, 0.0, Unit::Db),
-    ParamInfo::float("treble", "Treble", "Treble", -12.0, 12.0, 0.0, Unit::Db),
+    .off_at_min()
+    .help("Tightens the low end before the amp"),
+    ParamInfo::float("bass", "Bass", "Bass", -12.0, 12.0, 0.0, Unit::Db)
+        .help("Low end after the amp"),
+    ParamInfo::float("mid", "Mid", "Mid", -12.0, 12.0, 0.0, Unit::Db).help("Mids after the amp"),
+    ParamInfo::float("treble", "Treble", "Treble", -12.0, 12.0, 0.0, Unit::Db)
+        .help("Highs after the amp"),
     ParamInfo::float(
         "presence",
         "Presence",
@@ -49,8 +55,9 @@ pub static PARAMS: [ParamInfo; 13] = [
         12.0,
         0.0,
         Unit::Db,
-    ),
-    ParamInfo::toggle("cab", "Cab", "Cab", true),
+    )
+    .help("Upper bite and pick attack"),
+    ParamInfo::toggle("cab", "Cab", "Cab", true).help("Speaker cabinet impulse on or off"),
     ParamInfo::float(
         "high_cut",
         "High Cut",
@@ -61,9 +68,30 @@ pub static PARAMS: [ParamInfo; 13] = [
         Unit::Hz,
     )
     .skewed(0.5)
-    .off_at_max(),
-    ParamInfo::toggle("normalize", "Normalize", "Norm", true),
-    ParamInfo::float("output", "Output", "Output", -24.0, 24.0, 0.0, Unit::Db),
-    ParamInfo::float("mix", "Mix", "Mix", 0.0, 100.0, 100.0, Unit::Percent),
-    ParamInfo::choice("mode", "Mode", "Mode", MODES, 0),
+    .off_at_max()
+    .help("Tames fizz above this"),
+    ParamInfo::toggle("normalize", "Normalize", "Norm", true)
+        .help("Matches the loudness of each model"),
+    ParamInfo::float("output", "Output", "Output", -24.0, 24.0, 0.0, Unit::Db)
+        .help("Level after the amp"),
+    ParamInfo::float("mix", "Mix", "Mix", 0.0, 100.0, 100.0, Unit::Percent)
+        .help("Blend of dry and amp"),
+    ParamInfo::choice("mode", "Mode", "Mode", MODES, 0)
+        .help("Mono saves CPU, stereo runs two amps"),
 ];
+
+#[cfg(test)]
+mod help {
+    #[test]
+    fn every_param_has_help() {
+        for p in super::PARAMS.iter() {
+            let n = p.help.chars().count();
+            assert!(n > 0 && n <= 44, "{}: help is {n} characters", p.key);
+            assert!(
+                !p.help.contains(['\u{2013}', '\u{2014}']),
+                "{}: no long dashes",
+                p.key
+            );
+        }
+    }
+}

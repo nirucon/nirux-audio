@@ -1,6 +1,6 @@
 //! The editor's displays: the Mix view (Spectrum, Masking, Balance,
-//! Advice and an on-screen keyboard for the goal and the track name), the
-//! suggestion list, this track's strip and the Unmask meter.
+//! Advice), the suggestion list, this track's strip and the Unmask meter.
+//! The goal and the track name are typed in the LCD (`Shared::request_text`).
 //!
 //! The editor callbacks only get `&Shared`, so each instance's editor
 //! state lives in a table keyed by the address of its `Shared`. The report
@@ -26,10 +26,14 @@ pub const TRACK: u32 = 2;
 pub const UNMASK_METER: u32 = 3;
 const DISPLAYS: usize = 4;
 
+/// The LCD prompts for the two text slots (Enter stores, Escape cancels).
+const GOAL_PROMPT: &str = "Goal";
+const NAME_PROMPT: &str = "Name";
+
 /// Example pictures: show this view regardless of the parameter.
 pub static FORCE_VIEW: AtomicU32 = AtomicU32::new(u32::MAX);
-/// Example pictures: show the on-screen keyboard with this text.
-pub static FORCE_KEYBOARD: Mutex<Option<String>> = Mutex::new(None);
+/// Example pictures: open the goal entry in the LCD with this text.
+pub static FORCE_TEXT: Mutex<Option<String>> = Mutex::new(None);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hot {
@@ -42,20 +46,7 @@ pub enum Hot {
     EditGoal,
     EditName,
     Track(usize),
-    Key(char),
-    Shift,
-    Space,
-    Back,
-    Clear,
-    Done,
-    KbCancel,
     ClearAi,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum KbTarget {
-    Goal,
-    Name,
 }
 
 #[derive(Clone, Debug)]
@@ -85,9 +76,6 @@ pub struct Ui {
     pub ai: Arc<Mutex<AiPhase>>,
     ai_gen: Arc<AtomicU64>,
     ai_seen: u64,
-    pub kb: Option<KbTarget>,
-    pub kb_text: String,
-    shift: bool,
     scroll: usize,
     text_scroll: usize,
     status: Option<String>,
@@ -108,9 +96,6 @@ impl Default for Ui {
             ai: Arc::new(Mutex::new(AiPhase::Idle)),
             ai_gen: Arc::new(AtomicU64::new(0)),
             ai_seen: 0,
-            kb: None,
-            kb_text: String::new(),
-            shift: true,
             scroll: 0,
             text_scroll: 0,
             status: None,
@@ -283,7 +268,6 @@ impl Ui {
             }
             h.s(&self.my_name(shared));
         }
-        h.u(self.kb.is_some() as u64);
         self.hashes[MIX as usize] = h.0;
         // The list.
         let mut h = H::new();
@@ -516,19 +500,15 @@ pub fn draw(id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     u.hot[i].clear();
     match id {
         MIX => {
-            if let Some(t) = FORCE_KEYBOARD.lock().ok().and_then(|f| f.clone()) {
-                u.kb = Some(KbTarget::Goal);
-                u.kb_text = t;
+            if let Some(t) = FORCE_TEXT.lock().ok().and_then(|mut f| f.take()) {
+                shared.set_string(crate::STR_GOAL, &t);
+                shared.request_text(GOAL_PROMPT, crate::STR_GOAL);
             }
-            if u.kb.is_some() {
-                draw_keyboard(&mut u, c, rect, pal);
-            } else {
-                match view_of(shared) {
-                    view::MASKING => draw_masking(&u, c, rect, pal),
-                    view::BALANCE => draw_balance(&u, c, rect, pal),
-                    view::ADVICE => draw_advice(&mut u, c, rect, shared, pal),
-                    _ => draw_spectrum(&mut u, c, rect, pal),
-                }
+            match view_of(shared) {
+                view::MASKING => draw_masking(&u, c, rect, pal),
+                view::BALANCE => draw_balance(&u, c, rect, pal),
+                view::ADVICE => draw_advice(&mut u, c, rect, shared, pal),
+                _ => draw_spectrum(&mut u, c, rect, pal),
             }
         }
         LIST => draw_list(&mut u, c, rect, shared, pal),
@@ -972,7 +952,7 @@ fn goal_line(u: &mut Ui, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette
     c.rrect(field, 3.0, ink, if hover { 0.14 } else { 0.06 });
     c.rrect_stroke(field, 3.0, ink, 0.35, 1.0);
     let text = if goal.trim().is_empty() {
-        "GOAL (OPTIONAL): CLICK TO TYPE WHAT YOU WANT FROM THE MIX".to_string()
+        "GOAL (OPTIONAL): CLICK, THEN TYPE IN THE LCD WHAT YOU WANT".to_string()
     } else {
         format!("GOAL: {goal}")
     };
@@ -1238,96 +1218,6 @@ An example without a key was written to {}. A local server needs base_url instea
                 suggestion_row(u, c, row, i, &me, MIX, pal);
             }
         }
-    }
-}
-
-const KEYS: [&str; 4] = ["1234567890-", "qwertyuiop'", "asdfghjkl:/", "zxcvbnm,.?!"];
-
-fn draw_keyboard(u: &mut Ui, c: &mut Canvas, rect: R, pal: &Palette) {
-    let ink = pal.lcd_on;
-    let title = match u.kb {
-        Some(KbTarget::Name) => "TRACK NAME (EMPTY: THE HOST'S NAME)",
-        _ => "YOUR GOAL FOR THE AI (E.G. HEAVIER BUT CLEARER LOW END)",
-    };
-    c.text(
-        Face::Mono,
-        8.5,
-        rect.cx(),
-        rect.y + 10.0,
-        Align::Center,
-        ink,
-        0.7,
-        title,
-    );
-    let field = R::new(rect.x + 40.0, rect.y + 28.0, rect.w - 80.0, 30.0);
-    c.rrect(field, 4.0, ink, 0.08);
-    c.rrect_stroke(field, 4.0, ink, 0.5, 1.0);
-    let shown = fit(
-        c,
-        Face::Sans,
-        12.0,
-        &format!("{}_", u.kb_text),
-        field.w - 20.0,
-    );
-    // Show the end of a long text.
-    let shown = if shown.ends_with("...") {
-        let chars: Vec<char> = u.kb_text.chars().collect();
-        let mut n = chars.len();
-        loop {
-            let t: String = chars[chars.len() - n..].iter().collect::<String>() + "_";
-            if c.text_width(Face::Sans, 12.0, &t, 0.0) <= field.w - 20.0 || n == 0 {
-                break t;
-            }
-            n -= 1;
-        }
-    } else {
-        shown
-    };
-    c.text(
-        Face::Sans,
-        12.0,
-        field.x + 10.0,
-        field.y + 7.0,
-        Align::Left,
-        ink,
-        1.0,
-        &shown,
-    );
-    let (kw, kh, gap) = (52.0f32, 32.0f32, 6.0f32);
-    let total = 11.0 * kw + 10.0 * gap;
-    let x0 = rect.cx() - total * 0.5;
-    let y0 = rect.y + 74.0;
-    let hover = u.hover[MIX as usize];
-    for (rn, row) in KEYS.iter().enumerate() {
-        for (k, ch) in row.chars().enumerate() {
-            let ch = if u.shift { ch.to_ascii_uppercase() } else { ch };
-            let r = R::new(
-                x0 + k as f32 * (kw + gap),
-                y0 + rn as f32 * (kh + gap),
-                kw,
-                kh,
-            );
-            let h = Hot::Key(ch);
-            button(c, r, &ch.to_string(), hover == Some(h), true, pal);
-            u.hot[MIX as usize].push((r, h));
-        }
-    }
-    let y = y0 + 4.0 * (kh + gap);
-    let mut x = x0;
-    for (label, h, w) in [
-        ("SHIFT", Hot::Shift, 2.0),
-        ("SPACE", Hot::Space, 3.0),
-        ("BACK", Hot::Back, 1.5),
-        ("CLEAR", Hot::Clear, 1.5),
-        ("CANCEL", Hot::KbCancel, 1.5),
-        ("DONE", Hot::Done, 1.5),
-    ] {
-        let wpx = w * kw + (w - 1.0) * gap;
-        let r = R::new(x, y, wpx, kh);
-        let lit = h == Hot::Shift && u.shift;
-        button(c, r, label, hover == Some(h) || lit, true, pal);
-        u.hot[MIX as usize].push((r, h));
-        x += wpx + gap;
     }
 }
 
@@ -1706,52 +1596,6 @@ fn send_ai(u: &mut Ui) -> String {
     "ASKING THE AI".into()
 }
 
-fn key(u: &mut Ui, shared: &Shared, h: Hot) -> Option<String> {
-    let max = if u.kb == Some(KbTarget::Name) {
-        40
-    } else {
-        200
-    };
-    match h {
-        Hot::Key(ch) => {
-            if u.kb_text.chars().count() < max {
-                u.kb_text.push(ch);
-            }
-            if u.shift && ch.is_alphabetic() {
-                u.shift = false;
-            }
-        }
-        Hot::Shift => u.shift = !u.shift,
-        Hot::Space => {
-            if u.kb_text.chars().count() < max {
-                u.kb_text.push(' ');
-            }
-        }
-        Hot::Back => {
-            u.kb_text.pop();
-        }
-        Hot::Clear => u.kb_text.clear(),
-        Hot::KbCancel => u.kb = None,
-        Hot::Done => {
-            let slot = if u.kb == Some(KbTarget::Name) {
-                crate::STR_NAME
-            } else {
-                crate::STR_GOAL
-            };
-            shared.set_string(slot, u.kb_text.trim());
-            u.kb = None;
-            u.computed = None;
-            return Some(if slot == crate::STR_NAME {
-                "NAME SET".into()
-            } else {
-                "GOAL SET".into()
-            });
-        }
-        _ => {}
-    }
-    None
-}
-
 /// `Plugin::display_mouse`.
 pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, _rect: R, shared: &Shared) -> bool {
     let u = ui_for(shared);
@@ -1782,39 +1626,31 @@ pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, _rect: R, shared: &Shared)
             let Some(h) = h else {
                 return false;
             };
-            if u.kb.is_some() && id == MIX {
-                status = key(&mut u, shared, h);
-            } else {
-                status = Some(match h {
-                    Hot::Apply(i) => apply_index(&mut u, shared, i),
-                    Hot::Undo => undo_last(&mut u, shared),
-                    Hot::AskAi => ask_ai(&mut u, shared),
-                    Hot::Send => send_ai(&mut u),
-                    Hot::Cancel | Hot::ClearAi => {
-                        if let Ok(mut p) = u.ai.lock() {
-                            *p = AiPhase::Idle;
-                        }
-                        String::new()
+            status = Some(match h {
+                Hot::Apply(i) => apply_index(&mut u, shared, i),
+                Hot::Undo => undo_last(&mut u, shared),
+                Hot::AskAi => ask_ai(&mut u, shared),
+                Hot::Send => send_ai(&mut u),
+                Hot::Cancel | Hot::ClearAi => {
+                    if let Ok(mut p) = u.ai.lock() {
+                        *p = AiPhase::Idle;
                     }
-                    Hot::EditGoal => {
-                        u.kb = Some(KbTarget::Goal);
-                        u.kb_text = shared.string(crate::STR_GOAL);
-                        u.shift = u.kb_text.is_empty();
-                        String::new()
-                    }
-                    Hot::EditName => {
-                        u.kb = Some(KbTarget::Name);
-                        u.kb_text = shared.string(crate::STR_NAME);
-                        u.shift = u.kb_text.is_empty();
-                        String::new()
-                    }
-                    Hot::Row(i) => {
-                        let s = u.list.get(i).cloned();
-                        s.map(|s| s.summary().to_uppercase()).unwrap_or_default()
-                    }
-                    _ => String::new(),
-                });
-            }
+                    String::new()
+                }
+                Hot::EditGoal => {
+                    shared.request_text(GOAL_PROMPT, crate::STR_GOAL);
+                    String::new()
+                }
+                Hot::EditName => {
+                    shared.request_text(NAME_PROMPT, crate::STR_NAME);
+                    String::new()
+                }
+                Hot::Row(i) => {
+                    let s = u.list.get(i).cloned();
+                    s.map(|s| s.summary().to_uppercase()).unwrap_or_default()
+                }
+                _ => String::new(),
+            });
             u.computed = None;
             u.bump_all();
             true

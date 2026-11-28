@@ -106,17 +106,21 @@ const fn toggle(key: &'static str, name: &'static str, short: &'static str, on: 
 }
 
 pub static PARAMS: [ParamInfo; N_PARAMS] = [
-    toggle("eq_on", "EQ On", "EQ", true),
-    ParamInfo::choice("eq_phase", "EQ Phase", "Phase", PHASES, 0),
-    db("eq_tilt", "EQ Tilt", "Tilt", -6.0, 6.0, 0.0),
-    hz("eq_lowcut", "EQ Low Cut", "Low cut", 10.0, 300.0, 10.0).off_at_min(),
+    toggle("eq_on", "EQ On", "EQ", true).help("Turns the EQ stage on"),
+    ParamInfo::choice("eq_phase", "EQ Phase", "Phase", PHASES, 0)
+        .help("Linear phase keeps transients exact"),
+    db("eq_tilt", "EQ Tilt", "Tilt", -6.0, 6.0, 0.0).help("Tilts the mix darker or brighter"),
+    hz("eq_lowcut", "EQ Low Cut", "Low cut", 10.0, 300.0, 10.0)
+        .off_at_min()
+        .help("Removes sub rumble below this"),
     ParamInfo::choice(
         "eq_lowcut_slope",
         "EQ Low Cut Slope (dB/oct)",
         "LC slope",
         LOWCUT_SLOPES,
         1,
-    ),
+    )
+    .help("Steepness of the low cut"),
     hz(
         "eq_low_freq",
         "EQ Low Shelf Frequency",
@@ -124,8 +128,10 @@ pub static PARAMS: [ParamInfo; N_PARAMS] = [
         20.0,
         400.0,
         80.0,
-    ),
-    db("eq_low_gain", "EQ Low Shelf Gain", "Low", -12.0, 12.0, 0.0),
+    )
+    .help("Corner of the low shelf"),
+    db("eq_low_gain", "EQ Low Shelf Gain", "Low", -12.0, 12.0, 0.0)
+        .help("Boost or cut of the lows"),
     hz(
         "eq_high_freq",
         "EQ High Shelf Frequency",
@@ -133,7 +139,8 @@ pub static PARAMS: [ParamInfo; N_PARAMS] = [
         1000.0,
         20000.0,
         12000.0,
-    ),
+    )
+    .help("Corner of the high shelf"),
     db(
         "eq_high_gain",
         "EQ High Shelf Gain",
@@ -141,9 +148,10 @@ pub static PARAMS: [ParamInfo; N_PARAMS] = [
         -12.0,
         12.0,
         0.0,
-    ),
+    )
+    .help("Boost or cut of the highs"),
     // Multiband
-    toggle("mb_on", "Multiband On", "MB", false),
+    toggle("mb_on", "Multiband On", "MB", false).help("Turns the multiband compressor on"),
     hz(
         "mb_xover_low",
         "Multiband Low Crossover",
@@ -151,7 +159,8 @@ pub static PARAMS: [ParamInfo; N_PARAMS] = [
         40.0,
         500.0,
         150.0,
-    ),
+    )
+    .help("Split between low and mid band"),
     hz(
         "mb_xover_high",
         "Multiband High Crossover",
@@ -159,7 +168,8 @@ pub static PARAMS: [ParamInfo; N_PARAMS] = [
         1000.0,
         8000.0,
         3000.0,
-    ),
+    )
+    .help("Split between mid and high band"),
     ParamInfo::float(
         "mb_attack",
         "Multiband Attack",
@@ -169,7 +179,8 @@ pub static PARAMS: [ParamInfo; N_PARAMS] = [
         10.0,
         Unit::Ms,
     )
-    .skewed(0.4),
+    .skewed(0.4)
+    .help("How fast the bands compress"),
     ParamInfo::float(
         "mb_release",
         "Multiband Release",
@@ -179,7 +190,8 @@ pub static PARAMS: [ParamInfo; N_PARAMS] = [
         150.0,
         Unit::Ms,
     )
-    .skewed(0.4),
+    .skewed(0.4)
+    .help("How fast the bands let go"),
     db(
         "mb_low_thresh",
         "Low Band Threshold",
@@ -187,10 +199,11 @@ pub static PARAMS: [ParamInfo; N_PARAMS] = [
         -40.0,
         0.0,
         -18.0,
-    ),
-    ratio("mb_low_ratio", "Low Band Ratio"),
-    db("mb_low_gain", "Low Band Gain", "Gain", -12.0, 12.0, 0.0),
-    toggle("mb_low_solo", "Low Band Solo", "Solo", false),
+    )
+    .help("Level where the low band compresses"),
+    ratio("mb_low_ratio", "Low Band Ratio").help("How hard the low band compresses"),
+    db("mb_low_gain", "Low Band Gain", "Gain", -12.0, 12.0, 0.0).help("Level of the low band"),
+    toggle("mb_low_solo", "Low Band Solo", "Solo", false).help("Hear only the low band"),
     db(
         "mb_mid_thresh",
         "Mid Band Threshold",
@@ -198,10 +211,11 @@ pub static PARAMS: [ParamInfo; N_PARAMS] = [
         -40.0,
         0.0,
         -18.0,
-    ),
-    ratio("mb_mid_ratio", "Mid Band Ratio"),
-    db("mb_mid_gain", "Mid Band Gain", "Gain", -12.0, 12.0, 0.0),
-    toggle("mb_mid_solo", "Mid Band Solo", "Solo", false),
+    )
+    .help("Level where the mid band compresses"),
+    ratio("mb_mid_ratio", "Mid Band Ratio").help("How hard the mid band compresses"),
+    db("mb_mid_gain", "Mid Band Gain", "Gain", -12.0, 12.0, 0.0).help("Level of the mid band"),
+    toggle("mb_mid_solo", "Mid Band Solo", "Solo", false).help("Hear only the mid band"),
     db(
         "mb_high_thresh",
         "High Band Threshold",
@@ -209,22 +223,27 @@ pub static PARAMS: [ParamInfo; N_PARAMS] = [
         -40.0,
         0.0,
         -18.0,
-    ),
-    ratio("mb_high_ratio", "High Band Ratio"),
-    db("mb_high_gain", "High Band Gain", "Gain", -12.0, 12.0, 0.0),
-    toggle("mb_high_solo", "High Band Solo", "Solo", false),
+    )
+    .help("Level where the high band compresses"),
+    ratio("mb_high_ratio", "High Band Ratio").help("How hard the high band compresses"),
+    db("mb_high_gain", "High Band Gain", "Gain", -12.0, 12.0, 0.0).help("Level of the high band"),
+    toggle("mb_high_solo", "High Band Solo", "Solo", false).help("Hear only the high band"),
     // Glue
-    toggle("glue_on", "Glue On", "Glue", false),
-    db("glue_thresh", "Glue Threshold", "Thresh", -40.0, 0.0, -12.0),
-    ParamInfo::choice("glue_ratio", "Glue Ratio", "Ratio", GLUE_RATIOS, 1),
-    ParamInfo::choice("glue_attack", "Glue Attack (ms)", "Attack", GLUE_ATTACKS, 4),
+    toggle("glue_on", "Glue On", "Glue", false).help("Turns the bus compressor on"),
+    db("glue_thresh", "Glue Threshold", "Thresh", -40.0, 0.0, -12.0)
+        .help("Level where the glue starts"),
+    ParamInfo::choice("glue_ratio", "Glue Ratio", "Ratio", GLUE_RATIOS, 1)
+        .help("How hard the glue compresses"),
+    ParamInfo::choice("glue_attack", "Glue Attack (ms)", "Attack", GLUE_ATTACKS, 4)
+        .help("Slow attack lets the punch through"),
     ParamInfo::choice(
         "glue_release",
         "Glue Release (s)",
         "Release",
         GLUE_RELEASES,
         4,
-    ),
+    )
+    .help("How fast it lets go; Auto adapts"),
     hz(
         "glue_sc_hpf",
         "Glue Sidechain High-pass",
@@ -233,7 +252,8 @@ pub static PARAMS: [ParamInfo; N_PARAMS] = [
         300.0,
         20.0,
     )
-    .off_at_min(),
+    .off_at_min()
+    .help("Lows below this do not trigger glue"),
     ParamInfo::float(
         "glue_mix",
         "Glue Mix",
@@ -242,11 +262,13 @@ pub static PARAMS: [ParamInfo; N_PARAMS] = [
         100.0,
         100.0,
         Unit::Percent,
-    ),
-    db("glue_makeup", "Glue Makeup", "Makeup", -6.0, 12.0, 0.0),
+    )
+    .help("Parallel blend of the glue"),
+    db("glue_makeup", "Glue Makeup", "Makeup", -6.0, 12.0, 0.0).help("Gain after the glue"),
     // Saturation
-    toggle("sat_on", "Saturation On", "Sat", false),
-    ParamInfo::choice("sat_flavour", "Saturation Flavour", "Flavour", FLAVOURS, 0),
+    toggle("sat_on", "Saturation On", "Sat", false).help("Turns the saturation on"),
+    ParamInfo::choice("sat_flavour", "Saturation Flavour", "Flavour", FLAVOURS, 0)
+        .help("Tape is smooth, tube is richer"),
     ParamInfo::float(
         "sat_drive",
         "Saturation Drive",
@@ -255,10 +277,12 @@ pub static PARAMS: [ParamInfo; N_PARAMS] = [
         100.0,
         20.0,
         Unit::Percent,
-    ),
-    toggle("sat_auto", "Saturation Auto Gain", "Auto", true),
+    )
+    .help("How hard the saturation is driven"),
+    toggle("sat_auto", "Saturation Auto Gain", "Auto", true)
+        .help("Keeps the level steady as you drive"),
     // Stereo
-    toggle("st_on", "Stereo On", "Stereo", true),
+    toggle("st_on", "Stereo On", "Stereo", true).help("Turns the stereo stage on"),
     ParamInfo::float(
         "st_width",
         "Stereo Width",
@@ -267,8 +291,11 @@ pub static PARAMS: [ParamInfo; N_PARAMS] = [
         200.0,
         100.0,
         Unit::Percent,
-    ),
-    hz("st_mono_below", "Mono Below", "Mono", 20.0, 300.0, 20.0).off_at_min(),
+    )
+    .help("Narrower or wider stereo image"),
+    hz("st_mono_below", "Mono Below", "Mono", 20.0, 300.0, 20.0)
+        .off_at_min()
+        .help("Lows below this go mono"),
     ParamInfo::float(
         "st_balance",
         "Balance",
@@ -277,10 +304,11 @@ pub static PARAMS: [ParamInfo; N_PARAMS] = [
         100.0,
         0.0,
         Unit::Signed,
-    ),
+    )
+    .help("Left and right balance"),
     // Limiter
-    toggle("lim_on", "Limiter On", "Limiter", true),
-    db("lim_gain", "Limiter Gain", "Gain", 0.0, 24.0, 0.0),
+    toggle("lim_on", "Limiter On", "Limiter", true).help("Turns the limiter on"),
+    db("lim_gain", "Limiter Gain", "Gain", 0.0, 24.0, 0.0).help("Drives the mix into the limiter"),
     db(
         "lim_ceiling",
         "Limiter Ceiling (dBTP)",
@@ -288,7 +316,8 @@ pub static PARAMS: [ParamInfo; N_PARAMS] = [
         -12.0,
         0.0,
         -1.0,
-    ),
+    )
+    .help("Highest true peak allowed out"),
     ParamInfo::float(
         "lim_release",
         "Limiter Release",
@@ -298,17 +327,39 @@ pub static PARAMS: [ParamInfo; N_PARAMS] = [
         100.0,
         Unit::Ms,
     )
-    .skewed(0.4),
-    toggle("lim_auto", "Limiter Auto Release", "Auto", true),
+    .skewed(0.4)
+    .help("How fast the limiter lets go"),
+    toggle("lim_auto", "Limiter Auto Release", "Auto", true)
+        .help("Release that adapts to the material"),
     // Dither
-    ParamInfo::choice("dither", "Dither", "Dither", DITHERS, 0),
-    toggle("dither_shape", "Dither Noise Shaping", "Shaping", false),
+    ParamInfo::choice("dither", "Dither", "Dither", DITHERS, 0)
+        .help("For 24 or 16 bit exports only"),
+    toggle("dither_shape", "Dither Noise Shaping", "Shaping", false)
+        .help("Moves dither noise out of the way"),
     // Metering and compare
-    ParamInfo::choice("target", "Loudness Target", "Target", TARGETS, 0),
-    ParamInfo::choice("compare", "Compare", "Compare", COMPARES, 0),
+    ParamInfo::choice("target", "Loudness Target", "Target", TARGETS, 0)
+        .help("Loudness the meter aims for"),
+    ParamInfo::choice("compare", "Compare", "Compare", COMPARES, 0)
+        .help("Matched: same loudness, fair compare"),
 ];
 
 /// The default values.
 pub fn defaults() -> Vec<f32> {
     PARAMS.iter().map(|p| p.default).collect()
+}
+
+#[cfg(test)]
+mod help {
+    #[test]
+    fn every_param_has_help() {
+        for p in super::PARAMS.iter() {
+            let n = p.help.chars().count();
+            assert!(n > 0 && n <= 44, "{}: help is {n} characters", p.key);
+            assert!(
+                !p.help.contains(['\u{2013}', '\u{2014}']),
+                "{}: no long dashes",
+                p.key
+            );
+        }
+    }
 }

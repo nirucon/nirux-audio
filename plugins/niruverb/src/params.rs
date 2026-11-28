@@ -32,10 +32,14 @@ pub const SPACES: &[&str] = &[
 pub const PITCHES: &[&str] = &["Off", "-1 Oct", "+1 Oct", "+5th"];
 
 pub static PARAMS: [ParamInfo; 18] = [
-    ParamInfo::choice("space", "Space", "Space", SPACES, 3),
+    ParamInfo::choice("space", "Space", "Space", SPACES, 3)
+        .help("Kind of space, from room to abyss"),
     // The RT60 of the mid band.
-    ParamInfo::float("decay", "Decay", "Decay", 200.0, 60000.0, 2500.0, Unit::Ms).skewed(0.3),
-    ParamInfo::float("size", "Size", "Size", 0.0, 100.0, 50.0, Unit::Percent),
+    ParamInfo::float("decay", "Decay", "Decay", 200.0, 60000.0, 2500.0, Unit::Ms)
+        .skewed(0.3)
+        .help("How long the tail rings (mid band)"),
+    ParamInfo::float("size", "Size", "Size", 0.0, 100.0, 50.0, Unit::Percent)
+        .help("Small and close to huge and far"),
     ParamInfo::float(
         "predelay",
         "Pre-delay",
@@ -45,7 +49,8 @@ pub static PARAMS: [ParamInfo; 18] = [
         20.0,
         Unit::Ms,
     )
-    .skewed(0.5),
+    .skewed(0.5)
+    .help("Gap before the reverb starts"),
     ParamInfo::float(
         "low_decay",
         "Low Decay",
@@ -55,7 +60,8 @@ pub static PARAMS: [ParamInfo; 18] = [
         120.0,
         Unit::Percent,
     )
-    .skewed(0.53),
+    .skewed(0.53)
+    .help("Bass tail length, relative to Decay"),
     ParamInfo::float(
         "high_decay",
         "High Decay",
@@ -64,8 +70,10 @@ pub static PARAMS: [ParamInfo; 18] = [
         150.0,
         60.0,
         Unit::Percent,
-    ),
-    ParamInfo::float("early", "Early", "Early", 0.0, 100.0, 50.0, Unit::Percent),
+    )
+    .help("Treble tail length, lower is darker"),
+    ParamInfo::float("early", "Early", "Early", 0.0, 100.0, 50.0, Unit::Percent)
+        .help("Level of the first reflections"),
     ParamInfo::float(
         "modulation",
         "Modulation",
@@ -74,8 +82,10 @@ pub static PARAMS: [ParamInfo; 18] = [
         100.0,
         40.0,
         Unit::Percent,
-    ),
-    ParamInfo::choice("pitch", "Pitch", "Pitch", PITCHES, 0),
+    )
+    .help("Slow movement, less metallic tail"),
+    ParamInfo::choice("pitch", "Pitch", "Pitch", PITCHES, 0)
+        .help("Pitch shift in the tail (shimmer)"),
     ParamInfo::float(
         "pitch_amount",
         "Pitch Amount",
@@ -84,12 +94,19 @@ pub static PARAMS: [ParamInfo; 18] = [
         100.0,
         30.0,
         Unit::Percent,
-    ),
-    ParamInfo::toggle("freeze", "Freeze", "Freeze", false),
-    ParamInfo::float("ducking", "Ducking", "Duck", 0.0, 100.0, 0.0, Unit::Percent),
-    ParamInfo::float("drive", "Drive", "Drive", 0.0, 100.0, 0.0, Unit::Percent),
-    ParamInfo::float("width", "Width", "Width", 0.0, 150.0, 100.0, Unit::Percent),
-    ParamInfo::float("low_cut", "Low Cut", "LowCut", 20.0, 1000.0, 60.0, Unit::Hz).skewed(0.4),
+    )
+    .help("How much shifted tail is heard"),
+    ParamInfo::toggle("freeze", "Freeze", "Freeze", false)
+        .help("Holds the tail forever, input muted"),
+    ParamInfo::float("ducking", "Ducking", "Duck", 0.0, 100.0, 0.0, Unit::Percent)
+        .help("Tucks the reverb under the dry"),
+    ParamInfo::float("drive", "Drive", "Drive", 0.0, 100.0, 0.0, Unit::Percent)
+        .help("Saturation inside the tail"),
+    ParamInfo::float("width", "Width", "Width", 0.0, 150.0, 100.0, Unit::Percent)
+        .help("Stereo width of the reverb"),
+    ParamInfo::float("low_cut", "Low Cut", "LowCut", 20.0, 1000.0, 60.0, Unit::Hz)
+        .skewed(0.4)
+        .help("Removes reverb mud below this"),
     ParamInfo::float(
         "high_cut",
         "High Cut",
@@ -99,12 +116,31 @@ pub static PARAMS: [ParamInfo; 18] = [
         12000.0,
         Unit::Hz,
     )
-    .skewed(0.5),
-    ParamInfo::float("mix", "Mix", "Mix", 0.0, 100.0, 30.0, Unit::Percent),
-    ParamInfo::float("output", "Output", "Output", -18.0, 18.0, 0.0, Unit::Db),
+    .skewed(0.5)
+    .help("Darkens the reverb above this"),
+    ParamInfo::float("mix", "Mix", "Mix", 0.0, 100.0, 30.0, Unit::Percent)
+        .help("Blend of dry and reverb"),
+    ParamInfo::float("output", "Output", "Output", -18.0, 18.0, 0.0, Unit::Db)
+        .help("Level after the reverb"),
 ];
 
 /// The default values, in table order.
 pub fn defaults() -> Vec<f32> {
     PARAMS.iter().map(|p| p.default).collect()
+}
+
+#[cfg(test)]
+mod help {
+    #[test]
+    fn every_param_has_help() {
+        for p in super::PARAMS.iter() {
+            let n = p.help.chars().count();
+            assert!(n > 0 && n <= 44, "{}: help is {n} characters", p.key);
+            assert!(
+                !p.help.contains(['\u{2013}', '\u{2014}']),
+                "{}: no long dashes",
+                p.key
+            );
+        }
+    }
 }

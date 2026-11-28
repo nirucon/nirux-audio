@@ -61,10 +61,13 @@ pub const SHAPES: &[&str] = &["Sine", "Triangle", "Square", "Saw", "Random", "Th
 pub const CHARACTERS: &[&str] = &["Modern", "Vintage"];
 
 pub static PARAMS: [ParamInfo; 15] = [
-    ParamInfo::choice("mode", "Mode", "Mode", MODES, 0),
-    ParamInfo::float("rate", "Rate", "Rate", 0.01, 20.0, 0.5, Unit::Hz).skewed(0.3),
-    ParamInfo::choice("sync", "Sync", "Sync", SYNCS, 0),
-    ParamInfo::float("depth", "Depth", "Depth", 0.0, 100.0, 50.0, Unit::Percent),
+    ParamInfo::choice("mode", "Mode", "Mode", MODES, 0).help("Chorus, flanger, phaser and more"),
+    ParamInfo::float("rate", "Rate", "Rate", 0.01, 20.0, 0.5, Unit::Hz)
+        .skewed(0.3)
+        .help("Speed of the modulation"),
+    ParamInfo::choice("sync", "Sync", "Sync", SYNCS, 0).help("Speed in note values from the host"),
+    ParamInfo::float("depth", "Depth", "Depth", 0.0, 100.0, 50.0, Unit::Percent)
+        .help("How far it sweeps; 0 is no effect"),
     ParamInfo::float(
         "feedback",
         "Feedback",
@@ -73,9 +76,11 @@ pub static PARAMS: [ParamInfo; 15] = [
         100.0,
         0.0,
         Unit::Signed,
-    ),
-    ParamInfo::choice("order", "Voices / Stages", "Order", ORDERS, 1),
-    ParamInfo::choice("shape", "Shape", "Shape", SHAPES, 0),
+    )
+    .help("Resonance; minus inverts polarity"),
+    ParamInfo::choice("order", "Voices / Stages", "Order", ORDERS, 1)
+        .help("Voices or stages, meaning per mode"),
+    ParamInfo::choice("shape", "Shape", "Shape", SHAPES, 0).help("LFO wave shape"),
     ParamInfo::float(
         "spread",
         "Spread",
@@ -84,7 +89,8 @@ pub static PARAMS: [ParamInfo; 15] = [
         100.0,
         50.0,
         Unit::Percent,
-    ),
+    )
+    .help("LFO offset left to right, wider"),
     ParamInfo::float(
         "center",
         "Center",
@@ -93,10 +99,14 @@ pub static PARAMS: [ParamInfo; 15] = [
         100.0,
         50.0,
         Unit::Percent,
-    ),
-    ParamInfo::float("tone", "Tone", "Tone", -100.0, 100.0, 0.0, Unit::Signed),
-    ParamInfo::choice("character", "Character", "Char", CHARACTERS, 0),
-    ParamInfo::float("drive", "Drive", "Drive", 0.0, 100.0, 0.0, Unit::Percent),
+    )
+    .help("Centre of the sweep"),
+    ParamInfo::float("tone", "Tone", "Tone", -100.0, 100.0, 0.0, Unit::Signed)
+        .help("Minus: darker wet, plus: thinner wet"),
+    ParamInfo::choice("character", "Character", "Char", CHARACTERS, 0)
+        .help("Modern clean, vintage BBD colour"),
+    ParamInfo::float("drive", "Drive", "Drive", 0.0, 100.0, 0.0, Unit::Percent)
+        .help("Saturation before the effect"),
     ParamInfo::float(
         "low_keep",
         "Low Keep",
@@ -106,9 +116,12 @@ pub static PARAMS: [ParamInfo; 15] = [
         20.0,
         Unit::Hz,
     )
-    .skewed(0.5),
-    ParamInfo::float("mix", "Mix", "Mix", 0.0, 100.0, 50.0, Unit::Percent),
-    ParamInfo::float("output", "Output", "Output", -18.0, 18.0, 0.0, Unit::Db),
+    .skewed(0.5)
+    .help("Lows below this stay dry and solid"),
+    ParamInfo::float("mix", "Mix", "Mix", 0.0, 100.0, 50.0, Unit::Percent)
+        .help("Blend of dry and effect"),
+    ParamInfo::float("output", "Output", "Output", -18.0, 18.0, 0.0, Unit::Db)
+        .help("Level after the effect"),
 ];
 
 /// What Order I, II and III do in each mode (for the display).
@@ -124,5 +137,21 @@ pub fn order_name(mode: usize, order: usize) -> &'static str {
         ROTARY => ["SLOW", "FAST", "BRAKE"][o],
         RING => ["SINE CARRIER", "SQUARE CARRIER", "BELL CARRIER"][o],
         _ => ["WOW", "WOW + FLUTTER", "WARPED STEREO"][o],
+    }
+}
+
+#[cfg(test)]
+mod help {
+    #[test]
+    fn every_param_has_help() {
+        for p in super::PARAMS.iter() {
+            let n = p.help.chars().count();
+            assert!(n > 0 && n <= 44, "{}: help is {n} characters", p.key);
+            assert!(
+                !p.help.contains(['\u{2013}', '\u{2014}']),
+                "{}: no long dashes",
+                p.key
+            );
+        }
     }
 }

@@ -110,29 +110,37 @@ const fn gui_only(mut p: ParamInfo) -> ParamInfo {
 }
 
 pub static PARAMS: [ParamInfo; N_PARAMS] = [
-    ParamInfo::choice("role", "Role", "Role", ROLES, role::OTHER),
-    ParamInfo::choice("priority", "Priority", "Priority", PRIORITIES, 2),
-    ParamInfo::choice("genre", "Genre", "Genre", GENRES, 0),
-    gui_only(ParamInfo::choice("view", "View", "View", VIEWS, 0)),
-    ParamInfo::float("trim", "Trim", "Trim", -24.0, 24.0, 0.0, Unit::Db),
+    ParamInfo::choice("role", "Role", "Role", ROLES, role::OTHER)
+        .help("What this track is, for the advice"),
+    ParamInfo::choice("priority", "Priority", "Priority", PRIORITIES, 2)
+        .help("How much it must be heard, 5 is most"),
+    ParamInfo::choice("genre", "Genre", "Genre", GENRES, 0).help("Genre for the balance targets"),
+    gui_only(ParamInfo::choice("view", "View", "View", VIEWS, 0))
+        .help("What the big display shows"),
+    ParamInfo::float("trim", "Trim", "Trim", -24.0, 24.0, 0.0, Unit::Db)
+        .help("Level of this track for balance"),
     ParamInfo::float("hpf", "High-pass", "HPF", 20.0, 1000.0, 20.0, Unit::Hz)
         .skewed(0.4)
-        .off_at_min(),
-    freq("eq1_freq", "EQ 1 Frequency", "EQ1 Hz", 100.0),
-    gain("eq1_gain", "EQ 1 Gain", "EQ1 dB"),
-    q("eq1_q", "EQ 1 Q", "EQ1 Q"),
-    freq("eq2_freq", "EQ 2 Frequency", "EQ2 Hz", 400.0),
-    gain("eq2_gain", "EQ 2 Gain", "EQ2 dB"),
-    q("eq2_q", "EQ 2 Q", "EQ2 Q"),
-    freq("eq3_freq", "EQ 3 Frequency", "EQ3 Hz", 2000.0),
-    gain("eq3_gain", "EQ 3 Gain", "EQ3 dB"),
-    q("eq3_q", "EQ 3 Q", "EQ3 Q"),
-    freq("eq4_freq", "EQ 4 Frequency", "EQ4 Hz", 8000.0),
-    gain("eq4_gain", "EQ 4 Gain", "EQ4 dB"),
-    q("eq4_q", "EQ 4 Q", "EQ4 Q"),
-    ParamInfo::toggle("eq1_shelf", "EQ 1 Low Shelf", "EQ1 Shlf", false),
-    ParamInfo::toggle("eq4_shelf", "EQ 4 High Shelf", "EQ4 Shlf", false),
-    ParamInfo::float("width", "Width", "Width", 0.0, 200.0, 100.0, Unit::Percent),
+        .off_at_min()
+        .help("Removes rumble below this"),
+    freq("eq1_freq", "EQ 1 Frequency", "EQ1 Hz", 100.0).help("Centre of EQ band 1"),
+    gain("eq1_gain", "EQ 1 Gain", "EQ1 dB").help("Boost or cut of EQ band 1"),
+    q("eq1_q", "EQ 1 Q", "EQ1 Q").help("Width of band 1, high is narrow"),
+    freq("eq2_freq", "EQ 2 Frequency", "EQ2 Hz", 400.0).help("Centre of EQ band 2"),
+    gain("eq2_gain", "EQ 2 Gain", "EQ2 dB").help("Boost or cut of EQ band 2"),
+    q("eq2_q", "EQ 2 Q", "EQ2 Q").help("Width of band 2, high is narrow"),
+    freq("eq3_freq", "EQ 3 Frequency", "EQ3 Hz", 2000.0).help("Centre of EQ band 3"),
+    gain("eq3_gain", "EQ 3 Gain", "EQ3 dB").help("Boost or cut of EQ band 3"),
+    q("eq3_q", "EQ 3 Q", "EQ3 Q").help("Width of band 3, high is narrow"),
+    freq("eq4_freq", "EQ 4 Frequency", "EQ4 Hz", 8000.0).help("Centre of EQ band 4"),
+    gain("eq4_gain", "EQ 4 Gain", "EQ4 dB").help("Boost or cut of EQ band 4"),
+    q("eq4_q", "EQ 4 Q", "EQ4 Q").help("Width of band 4, high is narrow"),
+    ParamInfo::toggle("eq1_shelf", "EQ 1 Low Shelf", "EQ1 Shlf", false)
+        .help("Band 1 as a low shelf"),
+    ParamInfo::toggle("eq4_shelf", "EQ 4 High Shelf", "EQ4 Shlf", false)
+        .help("Band 4 as a high shelf"),
+    ParamInfo::float("width", "Width", "Width", 0.0, 200.0, 100.0, Unit::Percent)
+        .help("Narrower or wider stereo image"),
     ParamInfo::float(
         "mono_bass",
         "Mono Bass",
@@ -143,8 +151,11 @@ pub static PARAMS: [ParamInfo; N_PARAMS] = [
         Unit::Hz,
     )
     .skewed(0.6)
-    .off_at_min(),
-    ParamInfo::float("unmask", "Unmask Depth", "Unmask", 0.0, 12.0, 0.0, Unit::Db).off_at_min(),
+    .off_at_min()
+    .help("Lows below this go mono"),
+    ParamInfo::float("unmask", "Unmask Depth", "Unmask", 0.0, 12.0, 0.0, Unit::Db)
+        .off_at_min()
+        .help("Ducks this when a key track plays"),
     ParamInfo::float(
         "unmask_freq",
         "Unmask Frequency",
@@ -154,11 +165,30 @@ pub static PARAMS: [ParamInfo; N_PARAMS] = [
         1000.0,
         Unit::Hz,
     )
-    .skewed(0.3),
-    ParamInfo::float("unmask_q", "Unmask Q", "Unm Q", 0.5, 4.0, 1.2, Unit::None).skewed(0.6),
-    ParamInfo::toggle("fixes", "Fixes", "Fixes", true),
+    .skewed(0.3)
+    .help("Where the Unmask dip sits"),
+    ParamInfo::float("unmask_q", "Unmask Q", "Unm Q", 0.5, 4.0, 1.2, Unit::None)
+        .skewed(0.6)
+        .help("Width of the Unmask dip"),
+    ParamInfo::toggle("fixes", "Fixes", "Fixes", true).help("Off: compare without the fixes"),
 ];
 
 pub fn defaults() -> Vec<f32> {
     PARAMS.iter().map(|p| p.default).collect()
+}
+
+#[cfg(test)]
+mod help {
+    #[test]
+    fn every_param_has_help() {
+        for p in super::PARAMS.iter() {
+            let n = p.help.chars().count();
+            assert!(n > 0 && n <= 44, "{}: help is {n} characters", p.key);
+            assert!(
+                !p.help.contains(['\u{2013}', '\u{2014}']),
+                "{}: no long dashes",
+                p.key
+            );
+        }
+    }
 }

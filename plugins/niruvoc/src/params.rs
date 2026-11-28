@@ -41,7 +41,8 @@ pub static PARAMS: [ParamInfo; COUNT] = [
         -10.0,
         -80.0,
         Unit::Db,
-    ),
+    )
+    .help("Quieter than this is gated (breaths)"),
     ParamInfo::float(
         "gate_range",
         "Gate Range",
@@ -50,8 +51,11 @@ pub static PARAMS: [ParamInfo; COUNT] = [
         60.0,
         12.0,
         Unit::Db,
-    ),
-    ParamInfo::float("gate_hold", "Gate Hold", "Hold", 5.0, 500.0, 80.0, Unit::Ms).skewed(0.5),
+    )
+    .help("How far the gate turns down"),
+    ParamInfo::float("gate_hold", "Gate Hold", "Hold", 5.0, 500.0, 80.0, Unit::Ms)
+        .skewed(0.5)
+        .help("How long the gate stays open"),
     ParamInfo::float(
         "res_depth",
         "Resonance Depth",
@@ -60,7 +64,8 @@ pub static PARAMS: [ParamInfo; COUNT] = [
         100.0,
         35.0,
         Unit::Percent,
-    ),
+    )
+    .help("How much resonances are tamed"),
     ParamInfo::float(
         "res_sharpness",
         "Resonance Sharpness",
@@ -69,7 +74,8 @@ pub static PARAMS: [ParamInfo; COUNT] = [
         100.0,
         50.0,
         Unit::Percent,
-    ),
+    )
+    .help("Narrow at high, broad at low"),
     ParamInfo::float(
         "res_selectivity",
         "Resonance Selectivity",
@@ -78,7 +84,8 @@ pub static PARAMS: [ParamInfo; COUNT] = [
         100.0,
         50.0,
         Unit::Percent,
-    ),
+    )
+    .help("Higher: only the worst peaks are cut"),
     ParamInfo::float(
         "res_speed",
         "Resonance Speed",
@@ -87,7 +94,8 @@ pub static PARAMS: [ParamInfo; COUNT] = [
         100.0,
         50.0,
         Unit::Percent,
-    ),
+    )
+    .help("How fast resonances are followed"),
     ParamInfo::float(
         "res_low",
         "Resonance Low Limit",
@@ -97,7 +105,8 @@ pub static PARAMS: [ParamInfo; COUNT] = [
         150.0,
         Unit::Hz,
     )
-    .skewed(0.35),
+    .skewed(0.35)
+    .help("No resonance taming below this"),
     ParamInfo::float(
         "res_high",
         "Resonance High Limit",
@@ -107,8 +116,10 @@ pub static PARAMS: [ParamInfo; COUNT] = [
         14000.0,
         Unit::Hz,
     )
-    .skewed(0.5),
-    ParamInfo::toggle("res_low_latency", "Low Latency", "Low Lat", false),
+    .skewed(0.5)
+    .help("No resonance taming above this"),
+    ParamInfo::toggle("res_low_latency", "Low Latency", "Low Lat", false)
+        .help("Half the latency, coarser detection"),
     ParamInfo::float(
         "deess_freq",
         "De-ess Frequency",
@@ -118,7 +129,8 @@ pub static PARAMS: [ParamInfo; COUNT] = [
         6000.0,
         Unit::Hz,
     )
-    .skewed(0.6),
+    .skewed(0.6)
+    .help("Where the sibilance is"),
     ParamInfo::float(
         "deess_threshold",
         "De-ess Threshold",
@@ -127,7 +139,8 @@ pub static PARAMS: [ParamInfo; COUNT] = [
         0.0,
         -30.0,
         Unit::Db,
-    ),
+    )
+    .help("S sounds above this are reduced"),
     ParamInfo::float(
         "deess_range",
         "De-ess Range",
@@ -136,7 +149,8 @@ pub static PARAMS: [ParamInfo; COUNT] = [
         24.0,
         6.0,
         Unit::Db,
-    ),
+    )
+    .help("Most the de-esser cuts"),
     ParamInfo::float(
         "consonant",
         "Consonant Tamer",
@@ -145,8 +159,10 @@ pub static PARAMS: [ParamInfo; COUNT] = [
         100.0,
         0.0,
         Unit::Percent,
-    ),
-    ParamInfo::toggle("deess_listen", "De-ess Listen", "Listen", false),
+    )
+    .help("Softens hard T, K and P sounds"),
+    ParamInfo::toggle("deess_listen", "De-ess Listen", "Listen", false)
+        .help("Hear only what the de-esser removes"),
     ParamInfo::float(
         "level_target",
         "Leveler Target",
@@ -155,7 +171,8 @@ pub static PARAMS: [ParamInfo; COUNT] = [
         -6.0,
         -18.0,
         Unit::Db,
-    ),
+    )
+    .help("Level the leveler rides toward"),
     ParamInfo::float(
         "level_range",
         "Leveler Range",
@@ -164,7 +181,8 @@ pub static PARAMS: [ParamInfo; COUNT] = [
         12.0,
         0.0,
         Unit::Db,
-    ),
+    )
+    .help("Most the leveler may ride, 0 is off"),
     ParamInfo::float(
         "level_speed",
         "Leveler Speed",
@@ -173,7 +191,8 @@ pub static PARAMS: [ParamInfo; COUNT] = [
         100.0,
         40.0,
         Unit::Percent,
-    ),
+    )
+    .help("How fast the leveler rides"),
     ParamInfo::float(
         "comp_threshold",
         "Compressor Threshold",
@@ -182,7 +201,8 @@ pub static PARAMS: [ParamInfo; COUNT] = [
         0.0,
         -18.0,
         Unit::Db,
-    ),
+    )
+    .help("Level where compression starts"),
     ParamInfo::float(
         "comp_ratio",
         "Compressor Ratio",
@@ -192,7 +212,8 @@ pub static PARAMS: [ParamInfo; COUNT] = [
         2.0,
         Unit::None,
     )
-    .skewed(0.5),
+    .skewed(0.5)
+    .help("How hard the compressor squeezes"),
     ParamInfo::float(
         "comp_attack",
         "Compressor Attack",
@@ -202,7 +223,8 @@ pub static PARAMS: [ParamInfo; COUNT] = [
         8.0,
         Unit::Ms,
     )
-    .skewed(0.4),
+    .skewed(0.4)
+    .help("How fast the compressor grabs"),
     ParamInfo::float(
         "comp_release",
         "Compressor Release",
@@ -212,9 +234,12 @@ pub static PARAMS: [ParamInfo; COUNT] = [
         140.0,
         Unit::Ms,
     )
-    .skewed(0.5),
-    ParamInfo::float("low_cut", "Low Cut", "Low Cut", 20.0, 400.0, 60.0, Unit::Hz).skewed(0.5),
-    ParamInfo::float("body", "Body", "Body", -12.0, 12.0, 0.0, Unit::Db),
+    .skewed(0.5)
+    .help("How fast the compressor lets go"),
+    ParamInfo::float("low_cut", "Low Cut", "Low Cut", 20.0, 400.0, 60.0, Unit::Hz)
+        .skewed(0.5)
+        .help("Removes rumble and pops below this"),
+    ParamInfo::float("body", "Body", "Body", -12.0, 12.0, 0.0, Unit::Db).help("Chest and fullness"),
     ParamInfo::float(
         "presence",
         "Presence",
@@ -223,13 +248,33 @@ pub static PARAMS: [ParamInfo; COUNT] = [
         12.0,
         0.0,
         Unit::Db,
-    ),
-    ParamInfo::float("air", "Air", "Air", -12.0, 12.0, 0.0, Unit::Db),
-    ParamInfo::float("warmth", "Warmth", "Warmth", 0.0, 100.0, 0.0, Unit::Percent),
-    ParamInfo::float("output", "Output", "Output", -18.0, 18.0, 0.0, Unit::Db),
+    )
+    .help("Clarity and forwardness"),
+    ParamInfo::float("air", "Air", "Air", -12.0, 12.0, 0.0, Unit::Db)
+        .help("Breath and sheen at the top"),
+    ParamInfo::float("warmth", "Warmth", "Warmth", 0.0, 100.0, 0.0, Unit::Percent)
+        .help("Gentle saturation for a fuller voice"),
+    ParamInfo::float("output", "Output", "Output", -18.0, 18.0, 0.0, Unit::Db)
+        .help("Level after the chain"),
 ];
 
 /// Plain default values, for tests and tools.
 pub fn defaults() -> Vec<f32> {
     PARAMS.iter().map(|p| p.default).collect()
+}
+
+#[cfg(test)]
+mod help {
+    #[test]
+    fn every_param_has_help() {
+        for p in super::PARAMS.iter() {
+            let n = p.help.chars().count();
+            assert!(n > 0 && n <= 44, "{}: help is {n} characters", p.key);
+            assert!(
+                !p.help.contains(['\u{2013}', '\u{2014}']),
+                "{}: no long dashes",
+                p.key
+            );
+        }
+    }
 }

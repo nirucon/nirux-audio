@@ -71,9 +71,12 @@ pub const MIN_MS: f32 = 1.0;
 pub const MAX_MS: f32 = 2000.0;
 
 pub static PARAMS: [ParamInfo; 16] = [
-    ParamInfo::choice("mode", "Mode", "Mode", MODES, MODE_TAPE),
-    ParamInfo::float("time", "Time", "Time", MIN_MS, MAX_MS, 350.0, Unit::Ms).skewed(0.4),
-    ParamInfo::choice("sync", "Sync", "Sync", SYNCS, 0),
+    ParamInfo::choice("mode", "Mode", "Mode", MODES, MODE_TAPE)
+        .help("Tape, multi, BBD, digital or reverse"),
+    ParamInfo::float("time", "Time", "Time", MIN_MS, MAX_MS, 350.0, Unit::Ms)
+        .skewed(0.4)
+        .help("Delay time when Sync is off"),
+    ParamInfo::choice("sync", "Sync", "Sync", SYNCS, 0).help("Time in note values at host tempo"),
     ParamInfo::float(
         "feedback",
         "Feedback",
@@ -82,9 +85,12 @@ pub static PARAMS: [ParamInfo; 16] = [
         120.0,
         40.0,
         Unit::Percent,
-    ),
-    ParamInfo::choice("heads", "Heads", "Heads", HEAD_SETS, 6),
-    ParamInfo::choice("stereo", "Stereo", "Stereo", STEREOS, ST_STEREO),
+    )
+    .help("Repeats; over 100 % they grow"),
+    ParamInfo::choice("heads", "Heads", "Heads", HEAD_SETS, 6)
+        .help("Multi mode: which tape heads play"),
+    ParamInfo::choice("stereo", "Stereo", "Stereo", STEREOS, ST_STEREO)
+        .help("Mono, stereo, ping-pong or wide"),
     ParamInfo::float(
         "wow",
         "Wow & Flutter",
@@ -93,9 +99,12 @@ pub static PARAMS: [ParamInfo; 16] = [
         100.0,
         20.0,
         Unit::Percent,
-    ),
-    ParamInfo::float("age", "Age", "Age", 0.0, 100.0, 20.0, Unit::Percent),
-    ParamInfo::float("drive", "Drive", "Drive", 0.0, 100.0, 30.0, Unit::Percent),
+    )
+    .help("Pitch wobble of the tape"),
+    ParamInfo::float("age", "Age", "Age", 0.0, 100.0, 20.0, Unit::Percent)
+        .help("Worn sound: darker, noisier repeats"),
+    ParamInfo::float("drive", "Drive", "Drive", 0.0, 100.0, 30.0, Unit::Percent)
+        .help("Saturation of the repeats"),
     ParamInfo::float(
         "low_cut",
         "Low Cut",
@@ -105,7 +114,8 @@ pub static PARAMS: [ParamInfo; 16] = [
         80.0,
         Unit::Hz,
     )
-    .skewed(0.4),
+    .skewed(0.4)
+    .help("Thins out the repeats below this"),
     ParamInfo::float(
         "high_cut",
         "High Cut",
@@ -115,7 +125,8 @@ pub static PARAMS: [ParamInfo; 16] = [
         5500.0,
         Unit::Hz,
     )
-    .skewed(0.4),
+    .skewed(0.4)
+    .help("Darkens the repeats above this"),
     ParamInfo::float(
         "diffusion",
         "Diffusion",
@@ -124,11 +135,15 @@ pub static PARAMS: [ParamInfo; 16] = [
         100.0,
         0.0,
         Unit::Percent,
-    ),
-    ParamInfo::float("ducking", "Ducking", "Duck", 0.0, 100.0, 0.0, Unit::Percent),
-    ParamInfo::toggle("freeze", "Freeze", "Freeze", false),
-    ParamInfo::float("mix", "Mix", "Mix", 0.0, 100.0, 35.0, Unit::Percent),
-    ParamInfo::float("output", "Output", "Output", -18.0, 18.0, 0.0, Unit::Db),
+    )
+    .help("Smears each repeat toward a wash"),
+    ParamInfo::float("ducking", "Ducking", "Duck", 0.0, 100.0, 0.0, Unit::Percent)
+        .help("Echoes duck while you play"),
+    ParamInfo::toggle("freeze", "Freeze", "Freeze", false).help("Loops the echoes, input muted"),
+    ParamInfo::float("mix", "Mix", "Mix", 0.0, 100.0, 35.0, Unit::Percent)
+        .help("Blend of dry and echoes"),
+    ParamInfo::float("output", "Output", "Output", -18.0, 18.0, 0.0, Unit::Db)
+        .help("Level after the delay"),
 ];
 
 /// The delay time in milliseconds for the current settings and tempo.
@@ -140,4 +155,20 @@ pub fn time_ms(values: &[f32], bpm: f64) -> f32 {
         (SYNC_BEATS[sync] * 60000.0 / bpm.max(1.0)) as f32
     };
     ms.clamp(MIN_MS, MAX_MS)
+}
+
+#[cfg(test)]
+mod help {
+    #[test]
+    fn every_param_has_help() {
+        for p in super::PARAMS.iter() {
+            let n = p.help.chars().count();
+            assert!(n > 0 && n <= 44, "{}: help is {n} characters", p.key);
+            assert!(
+                !p.help.contains(['\u{2013}', '\u{2014}']),
+                "{}: no long dashes",
+                p.key
+            );
+        }
+    }
 }

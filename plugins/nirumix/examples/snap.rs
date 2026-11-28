@@ -2,7 +2,7 @@
 //!   cargo run -p nirumix --example snap -- THEME OUT.png [SCALE] [MENU]
 //! A small synthetic doom mix is put in the registry first, so the Mix view
 //! has tracks to show. NIRUMIX_VIEW=0..3 shows another view, and
-//! NIRUMIX_KEYBOARD=text the on-screen keyboard.
+//! NIRUMIX_TEXT=text the goal being typed in the LCD.
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let theme = a.first().map(String::as_str).unwrap_or("niru-noir");
@@ -15,8 +15,8 @@ fn main() {
     {
         nirumix::ui::FORCE_VIEW.store(v, std::sync::atomic::Ordering::Relaxed);
     }
-    if let Ok(t) = std::env::var("NIRUMIX_KEYBOARD") {
-        if let Ok(mut k) = nirumix::ui::FORCE_KEYBOARD.lock() {
+    if let Ok(t) = std::env::var("NIRUMIX_TEXT") {
+        if let Ok(mut k) = nirumix::ui::FORCE_TEXT.lock() {
             *k = Some(t);
         }
     }
