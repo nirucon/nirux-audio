@@ -3,10 +3,10 @@ category = "Vocals"
 # Gentle colour and a little glue: sits a vocal forward without sounding processed.
 
 [params]
-drive = 32
-bias = 10
-compression = 30
+drive = 55
+bias = 5
+compression = 40
 tape = "Warm"
 speed = "15 ips"
-age = 8
+age = 15
 mix = 100

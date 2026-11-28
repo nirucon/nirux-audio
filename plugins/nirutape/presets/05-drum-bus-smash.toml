@@ -3,9 +3,9 @@ category = "Drums"
 # Hot tape and heavy compression: punchy, dense drums. Blend with Mix to taste.
 
 [params]
-drive = 70
-bias = -10
-compression = 75
+drive = 88
+bias = -20
+compression = 88
 tape = "Hot"
 speed = "15 ips"
-mix = 70
+mix = 80

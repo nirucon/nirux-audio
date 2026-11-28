@@ -3,10 +3,10 @@ category = "Instruments"
 # Electric guitars: tames harsh highs and adds edge and sustain.
 
 [params]
-drive = 62
-bias = -20
-compression = 35
+drive = 80
+bias = -30
+compression = 45
 tape = "Hot"
 speed = "15 ips"
-age = 15
+age = 20
 mix = 100

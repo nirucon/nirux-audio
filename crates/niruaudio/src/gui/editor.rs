@@ -1103,9 +1103,13 @@ impl Editor {
             self.looks[i] = look;
             dirty.push(r);
         }
+        // An open menu lies over everything: whatever moved under it (the
+        // reels, a needle) was just drawn, so draw the menu again on top.
         if let Some(m) = self.menu.clone() {
-            if full {
+            let area = m.rect.grow(4.0);
+            if full || dirty.iter().any(|r| r.intersects(&area)) {
                 self.draw_menu(&m);
+                dirty.push(area);
             }
         }
         if full {
@@ -1345,7 +1349,8 @@ impl Editor {
     fn draw_menu(&mut self, m: &Menu) {
         let pal = self.pal;
         let mut c = self.canvas(None);
-        c.rrect(m.rect.grow(1.0).shrink(-2.0), 7.0, Rgb::BLACK, 0.35);
+        // An opaque frame (a translucent shadow would darken with each redraw).
+        c.rrect(m.rect.grow(2.0), 7.0, pal.panel.mix(Rgb::BLACK, 0.7), 1.0);
         c.rrect(m.rect, 5.0, pal.panel.mix(Rgb::BLACK, 0.2), 1.0);
         c.rrect_stroke(m.rect, 5.0, pal.edge, 1.0, 1.0);
         for (row, item) in m.items.iter().enumerate().skip(m.scroll).take(m.rows) {

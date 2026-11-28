@@ -510,9 +510,9 @@ fn fast_exp2(x: f32) -> f32 {
     f32::from_bits(((i as i32 + 127) as u32) << 23) * p
 }
 
-/// The record level for a drive of 0..1: -9 dB .. +18 dB into the tape.
+/// The record level for a drive of 0..1: -6 dB .. +21 dB into the tape.
 pub fn record_level(drive: f32) -> f32 {
-    db_to_gain(-9.0 + 27.0 * drive)
+    db_to_gain(-6.0 + 27.0 * drive)
 }
 
 /// A fractional delay read (cubic Hermite), `d` samples behind `pos`.
@@ -610,8 +610,8 @@ mod tests {
             let h3 = harmonic(y, 48000.0, 3000.0);
             (h2 / f1, h3 / f1)
         };
-        let (lo2, lo3) = thd(10.0, 0.0);
-        eprintln!("warm thd: drive 10: h2 {lo2:.4} h3 {lo3:.4}");
+        let (lo2, lo3) = thd(0.0, 0.0);
+        eprintln!("warm thd: drive 0: h2 {lo2:.4} h3 {lo3:.4}");
         assert!(
             lo2 + lo3 < 0.015,
             "low drive at nominal level is about 1 % like real tape"

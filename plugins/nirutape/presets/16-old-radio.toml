@@ -4,12 +4,12 @@ category = "Character"
 
 [params]
 input = 4
-drive = 75
-bias = 40
-compression = 65
+drive = 88
+bias = 50
+compression = 75
 tape = "Hot"
 speed = "7.5 ips"
 age = 100
-wow = 10
-hiss = 25
+wow = 12
+hiss = 30
 mix = 100

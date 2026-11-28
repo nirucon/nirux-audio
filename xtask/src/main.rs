@@ -124,7 +124,13 @@ fn snap<P: Plugin>(theme: &str, out: &Path, scale: f32, menu: Option<&str>) {
     );
     if let Some(menu) = menu {
         ed.preview_menu(menu);
-        ed.tick();
+        // Keep the reels and needles moving under the open menu.
+        for _ in 0..12 {
+            m.activity
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            ed.tick();
+        }
     }
     ed.pixmap().save_png(out).expect("png");
     println!("{}", out.display());

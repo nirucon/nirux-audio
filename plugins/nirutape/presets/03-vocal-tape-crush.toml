@@ -3,11 +3,11 @@ category = "Vocals"
 # Pushed hard into old tape: a gritty, compressed vocal for choruses and effects.
 
 [params]
-drive = 78
-bias = -35
-compression = 60
+drive = 92
+bias = -55
+compression = 70
 tape = "Warm"
 speed = "7.5 ips"
-age = 30
-wow = 12
-mix = 85
+age = 35
+wow = 15
+mix = 90

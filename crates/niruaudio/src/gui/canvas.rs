@@ -65,6 +65,9 @@ impl R {
     pub fn cy(&self) -> f32 {
         self.y + self.h * 0.5
     }
+    pub fn intersects(&self, o: &R) -> bool {
+        self.x < o.right() && o.x < self.right() && self.y < o.bottom() && o.y < self.bottom()
+    }
     pub fn union(&self, o: &R) -> R {
         let x = self.x.min(o.x);
         let y = self.y.min(o.y);

@@ -3,12 +3,12 @@ category = "Character"
 # Under-biased, slow and seasick: for sound design and dusty demos.
 
 [params]
-drive = 82
-bias = -80
-compression = 55
+drive = 95
+bias = -95
+compression = 65
 tape = "Warm"
 speed = "7.5 ips"
-age = 90
-wow = 85
-hiss = 60
+age = 100
+wow = 100
+hiss = 70
 mix = 100

@@ -3,10 +3,10 @@ category = "Drums"
 # Slow tape for the head bump on the kick and rounded transients on the snare.
 
 [params]
-drive = 55
+drive = 72
 bias = 0
-compression = 35
+compression = 45
 tape = "Hot"
 speed = "7.5 ips"
-age = 10
+age = 15
 mix = 100

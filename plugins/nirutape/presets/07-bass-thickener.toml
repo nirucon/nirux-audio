@@ -3,10 +3,10 @@ category = "Instruments"
 # Warm tape at 15 ips: a fuller low end and harmonics that let the bass read on small speakers.
 
 [params]
-drive = 58
-bias = -5
-compression = 40
+drive = 75
+bias = -15
+compression = 50
 tape = "Warm"
 speed = "15 ips"
-age = 12
+age = 18
 mix = 100
