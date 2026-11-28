@@ -165,6 +165,7 @@ impl<P: Plugin> Class for Vst3Plugin<P> {
         IAudioProcessor,
         IEditController,
         IProcessContextRequirements,
+        ChannelContext::IInfoListener,
     );
 }
 
@@ -606,6 +607,29 @@ impl<P: Plugin> IProcessContextRequirementsTrait for Vst3Plugin<P> {
     unsafe fn getProcessContextRequirements(&self) -> uint32 {
         use IProcessContextRequirements_::Flags_ as F;
         (F::kNeedTransportState | F::kNeedTempo | F::kNeedProjectTimeMusic) as uint32
+    }
+}
+
+impl<P: Plugin> ChannelContext::IInfoListenerTrait for Vst3Plugin<P> {
+    /// The host tells the track (channel) name.
+    unsafe fn setChannelContextInfos(&self, list: *mut IAttributeList) -> tresult {
+        let Some(l) = ComRef::from_raw(list) else {
+            return kInvalidArgument;
+        };
+        let mut buf = [0 as TChar; 256];
+        if l.getString(
+            ChannelContext::kChannelNameKey,
+            buf.as_mut_ptr(),
+            (buf.len() * 2) as uint32,
+        ) == kResultOk
+        {
+            *self
+                .shared
+                .track_name
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = read_wstring(buf.as_ptr());
+        }
+        kResultOk
     }
 }
 

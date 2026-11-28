@@ -211,8 +211,32 @@ unsafe fn host_ext<T>(host: *const clap_host, id: &CStr) -> *const T {
     }
 }
 
+/// Ask the host for the track name (CLAP track-info).
+unsafe fn read_track_name<P: Plugin>(w: &Wrapper<P>) {
+    use clap_sys::ext::track_info::*;
+    let mut ext = host_ext::<clap_host_track_info>(w.host, CLAP_EXT_TRACK_INFO);
+    if ext.is_null() {
+        ext = host_ext::<clap_host_track_info>(w.host, CLAP_EXT_TRACK_INFO_COMPAT);
+    }
+    if ext.is_null() {
+        return;
+    }
+    let Some(get) = (*ext).get else { return };
+    let mut info: clap_track_info = std::mem::zeroed();
+    if get(w.host, &mut info) && info.flags & CLAP_TRACK_INFO_HAS_TRACK_NAME != 0 {
+        let name = CStr::from_ptr(info.name.as_ptr())
+            .to_string_lossy()
+            .into_owned();
+        *w.shared
+            .track_name
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = name;
+    }
+}
+
 unsafe extern "C" fn plugin_init<P: Plugin>(p: *const clap_plugin) -> bool {
     let w = wrapper::<P>(p);
+    read_track_name(w);
     // Editor changes reach the host through params.flush or the next process.
     let host = HostPtr(w.host);
     let hp = host_ext::<clap_host_params>(w.host, CLAP_EXT_PARAMS);
@@ -512,6 +536,10 @@ unsafe extern "C" fn plugin_extension<P: Plugin>(
         &GuiExt::<P>::EXT as *const _ as *const c_void
     } else if id == CLAP_EXT_LATENCY {
         &LatencyExt::<P>::EXT as *const _ as *const c_void
+    } else if id == clap_sys::ext::track_info::CLAP_EXT_TRACK_INFO
+        || id == clap_sys::ext::track_info::CLAP_EXT_TRACK_INFO_COMPAT
+    {
+        &TrackInfoExt::<P>::EXT as *const _ as *const c_void
     } else if id == clap_sys::ext::note_ports::CLAP_EXT_NOTE_PORTS {
         &NotePortsExt::<P>::EXT as *const _ as *const c_void
     } else if id == clap_sys::ext::tail::CLAP_EXT_TAIL {
@@ -578,6 +606,17 @@ impl<P: Plugin> AudioPortsExt<P> {
         i.channel_count = 2;
         i.port_type = CLAP_PORT_STEREO.as_ptr();
         true
+    }
+}
+
+struct TrackInfoExt<P>(PhantomData<P>);
+impl<P: Plugin> TrackInfoExt<P> {
+    const EXT: clap_sys::ext::track_info::clap_plugin_track_info =
+        clap_sys::ext::track_info::clap_plugin_track_info {
+            changed: Some(Self::changed),
+        };
+    unsafe extern "C" fn changed(p: *const clap_plugin) {
+        read_track_name(wrapper::<P>(p));
     }
 }
 

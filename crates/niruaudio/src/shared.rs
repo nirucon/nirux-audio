@@ -95,6 +95,8 @@ pub struct Shared {
     pub strings_gen: AtomicU64,
     /// Data the plugin shows in its displays (`Plugin::scope_len` slots).
     pub scope: Box<[AtomicF32]>,
+    /// The host's name for the track this instance is on ("" if unknown).
+    pub track_name: Mutex<String>,
     /// Words saved with the project (`Plugin::data_len`), lock-free.
     pub data: Box<[AtomicU32]>,
     /// Bumped when `data` changes from the editor or a loaded state.
@@ -127,6 +129,7 @@ impl Shared {
             status: Mutex::new(String::new()),
             status_gen: AtomicU64::new(0),
             data: Box::new([]),
+            track_name: Mutex::new(String::new()),
             data_gen: AtomicU64::new(0),
             params,
             values: params.iter().map(|p| AtomicF32::new(p.default)).collect(),
