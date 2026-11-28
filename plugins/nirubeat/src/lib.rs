@@ -1,23 +1,45 @@
-//! NIRUBEAT: A drum machine with ritual, industrial and gothic kits, its own sequencer and separate outputs.
-//! (A skeleton, to be replaced.)
-use niruaudio::dsp::db_to_gain;
-use niruaudio::gui::{EditorSpec, Widget};
-use niruaudio::param::{ParamInfo, Unit};
-use niruaudio::plugin::{Context, NoteKind, Plugin, PluginInfo, PluginKind};
+//! NIRUBEAT: a ritual drum machine for the NIRUX desktop. Twelve voices
+//! synthesised from scratch (or played from user samples), a 32-step
+//! sequencer with eight patterns locked to the host's position, kits as
+//! presets, a master drive, glue, tape and a dark room, and seven extra
+//! stereo outputs. CLAP and VST3 (an instrument that loads files).
+pub mod display;
+pub mod master;
+pub mod params;
+pub mod resample;
+pub mod samples;
+pub mod seq;
+pub mod voices;
+pub mod wav;
+
+use master::{Bus, Room};
+use niruaudio::dsp::{db_to_gain, Biquad, DenormalGuard, Noise, Shape};
+use niruaudio::gui::canvas::{Canvas, R};
+use niruaudio::gui::editor::MouseEvent;
+use niruaudio::gui::theme::Palette;
+use niruaudio::gui::EditorSpec;
+use niruaudio::param::ParamInfo;
+use niruaudio::plugin::{AuxBus, Context, NoteKind, Plugin, PluginInfo, PluginKind};
 use niruaudio::shared::Shared;
+use params::*;
+use samples::{Boxes, Loader, Sample};
 use std::sync::Arc;
+use voices::{decay_scale, Inst, POLY};
 
-pub static PARAMS: [ParamInfo; 1] = [ParamInfo::float(
-    "output",
-    "Output",
-    "Output",
-    -18.0,
-    18.0,
-    0.0,
-    Unit::Db,
-)];
-
-pub static FACTORY: &[&str] = &[include_str!("../presets/01-init.toml")];
+pub static FACTORY: &[&str] = &[
+    include_str!("../presets/01-init.toml"),
+    include_str!("../presets/02-ritual.toml"),
+    include_str!("../presets/03-pagan-gathering.toml"),
+    include_str!("../presets/04-foundry.toml"),
+    include_str!("../presets/05-machine-liturgy.toml"),
+    include_str!("../presets/06-blood-rite.toml"),
+    include_str!("../presets/07-gothic-1983.toml"),
+    include_str!("../presets/08-wasteland-march.toml"),
+    include_str!("../presets/09-catacomb.toml"),
+    include_str!("../presets/10-noir.toml"),
+    include_str!("../presets/11-ashes.toml"),
+    include_str!("../presets/12-funeral-doom.toml"),
+];
 
 pub const INFO: PluginInfo = PluginInfo {
     name: "NIRUBEAT",
@@ -34,11 +56,496 @@ pub const INFO: PluginInfo = PluginInfo {
     lv2_class: "lv2:InstrumentPlugin",
 };
 
+/// Internal block length.
+pub const CHUNK: usize = 256;
+const MAX_EVENTS: usize = 512;
+
+// Slots of `Shared::scope` (after the loader's per-voice sample states).
+pub const SC_STEP: usize = samples::S_SAMPLE + VOICES;
+pub const SC_FLASH: usize = SC_STEP + 1;
+pub const SC_AUDITION: usize = SC_FLASH + VOICES;
+pub const SC_DRAG_PARAM: usize = SC_AUDITION + 1;
+pub const SC_DRAG_Y: usize = SC_DRAG_PARAM + 1;
+pub const SC_DRAG_N: usize = SC_DRAG_Y + 1;
+pub const SC_PAINT: usize = SC_DRAG_N + 1;
+pub const SC_PAINT_LAST: usize = SC_PAINT + 1;
+pub const SC_FINE: usize = SC_PAINT_LAST + 1;
+pub const SC_PLAY_PATTERN: usize = SC_FINE + 1;
+pub const SCOPE_LEN: usize = SC_PLAY_PATTERN + 1;
+
+/// The General MIDI drum notes, then the chromatic map from C1 (24).
+pub fn note_voice(key: u8) -> Option<usize> {
+    Some(match key {
+        24..=35 => (key - 24) as usize,
+        36 => KICK,
+        37 => CLAP,
+        38 | 40 => SNARE,
+        39 => CLAP,
+        41 | 43 | 45 => TOM_LO,
+        47 | 48 | 50 => TOM_HI,
+        42 | 44 => HAT_C,
+        46 => HAT_O,
+        49 | 52 | 55 | 57 => GONG,
+        51 | 53 | 56 | 59 => METAL,
+        54 | 69 | 70 | 82 => CHAIN,
+        60..=64 => FRAME,
+        65 | 66 => WAR,
+        _ => return None,
+    })
+}
+
+/// The note the editor and NOTES give each voice in the General MIDI map.
+pub const GM_NOTE: [u8; VOICES] = [36, 65, 38, 39, 41, 48, 60, 42, 46, 56, 54, 49];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum EvKind {
+    Hit { vel: f32, accent: bool },
+    Choke,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Ev {
+    off: u32,
+    voice: u8,
+    kind: EvKind,
+}
+
+/// Each voice's own processing after its hits.
+struct Strip {
+    tone: Biquad,
+    tone_v: f32,
+    tone_on: bool,
+    level: f32,
+    pl: f32,
+    pr: f32,
+    /// Samples of filter tail left after the last hit ended.
+    tail: u32,
+}
+
+/// A voice's level and pan gains from its knobs.
+fn strip_targets(values: &[f32], v: usize) -> (f32, f32, f32) {
+    let p = |f| values[voice_param(v, f)];
+    let level = if p(F_MUTE) >= 0.5 || p(F_LEVEL) <= -47.9 {
+        0.0
+    } else {
+        db_to_gain(p(F_LEVEL))
+    };
+    let th = (p(F_PAN) + 100.0) / 200.0 * std::f32::consts::FRAC_PI_2;
+    let k = std::f32::consts::SQRT_2;
+    (level, th.cos() * k, th.sin() * k)
+}
+
+/// The natural decay (s) of each voice at noon, for the reported tail.
+const NATURAL: [f32; VOICES] = [1.1, 3.0, 1.2, 0.4, 0.7, 0.7, 0.9, 0.12, 1.2, 2.4, 0.5, 10.0];
+
 pub struct NiruBeat {
-    phase: f32,
-    gate: f32,
-    freq: f32,
     sr: f32,
+    shared: Arc<Shared>,
+    insts: Vec<Inst>,
+    strips: Vec<Strip>,
+    vbuf: Vec<f32>,
+    room_l: Vec<f32>,
+    room_r: Vec<f32>,
+    room: Room,
+    bus: Bus,
+    clock: seq::Clock,
+    hits: Box<[seq::Hit; 256]>,
+    events: Vec<Ev>,
+    samples: Vec<Option<Box<Sample>>>,
+    boxes: Boxes,
+    _loader: Loader,
+    seeds: Noise,
+    flash: [f32; VOICES],
+    tail_s: f32,
+    /// Hits since creation (for tests).
+    pub hit_count: u64,
+    /// Samples processed since creation.
+    pub played: u64,
+    /// The latest hits as (absolute sample, voice), for tests; fixed
+    /// capacity, never grows on the audio thread.
+    pub trace: Vec<(u64, u8)>,
+    /// Where the current chunk starts (absolute sample).
+    chunk_at: u64,
+    /// The sample in the chunk where the current hit lands.
+    cursor: usize,
+    /// Smoothed values start at their targets.
+    primed: bool,
+}
+
+impl NiruBeat {
+    /// Whether a user sample is playing on voice `v` (for tests).
+    pub fn has_sample(&self, v: usize) -> bool {
+        self.samples[v].is_some()
+    }
+
+    pub fn samples_pending(&self) -> bool {
+        self.boxes.iter().any(|b| b.pending())
+    }
+
+    fn trigger(&mut self, values: &[f32], v: usize, vel: f32, accent: bool) {
+        let p = |f| values[voice_param(v, f)];
+        let sens = values[VELOCITY] * 0.01;
+        let acc = values[ACCENT] * 0.01;
+        let mut gain = (1.0 - sens) + sens * vel.clamp(0.0, 1.0).powf(1.6);
+        let mut hard = vel * 0.6;
+        if accent {
+            gain *= db_to_gain(8.0 * acc);
+            hard += 0.2 + 0.4 * acc;
+        }
+        let sample = self.samples[v].is_some();
+        let ratio = 1.0;
+        let hit = voices::Hit {
+            voice: v,
+            kind: p(F_TYPE) as usize,
+            tune: p(F_TUNE),
+            decay: p(F_DECAY),
+            snap: p(F_SNAP) * 0.01,
+            gain,
+            hard,
+            seed: self.seeds.next().to_bits(),
+            sample,
+        };
+        let base = v * POLY;
+        // Drums with one skin cut their last hit short; ringing metal,
+        // gongs and big drums let it ring.
+        let mono = !matches!(v, WAR | METAL | CHAIN | GONG);
+        if mono {
+            for inst in &mut self.insts[base..base + POLY] {
+                inst.choke(if v == KICK { 12.0 } else { 30.0 });
+            }
+        }
+        let slot = (base..base + POLY)
+            .find(|&i| !self.insts[i].active)
+            .unwrap_or_else(|| {
+                (base..base + POLY)
+                    .min_by(|&a, &b| {
+                        self.insts[a]
+                            .loudness()
+                            .total_cmp(&self.insts[b].loudness())
+                    })
+                    .unwrap_or(base)
+            });
+        self.insts[slot].trigger(&hit, ratio);
+        self.strips[v].tail = (0.25 * self.sr) as u32;
+        self.flash[v] = 1.0;
+        self.hit_count += 1;
+        if self.trace.len() < self.trace.capacity() {
+            self.trace
+                .push((self.chunk_at + self.cursor as u64, v as u8));
+        }
+    }
+
+    fn push(&mut self, ev: Ev) {
+        if self.events.len() < MAX_EVENTS {
+            self.events.push(ev);
+        }
+    }
+
+    /// One chunk (at most CHUNK samples) at `start` of the plugin's slice.
+    fn chunk(
+        &mut self,
+        values: &[f32],
+        ctx: &Context,
+        start: usize,
+        l: &mut [f32],
+        r: &mut [f32],
+        aux: &mut [AuxBus],
+    ) {
+        let n = l.len();
+        self.events.clear();
+        // Notes.
+        for nt in ctx.notes {
+            let at = nt.offset as usize;
+            if at < start || at >= start + n {
+                continue;
+            }
+            let off = (at - start) as u32;
+            match nt.kind {
+                NoteKind::On { key, velocity } => {
+                    if let Some(v) = note_voice(key) {
+                        self.push(Ev {
+                            off,
+                            voice: v as u8,
+                            kind: EvKind::Hit {
+                                vel: velocity,
+                                accent: false,
+                            },
+                        });
+                    }
+                }
+                NoteKind::Choke { key } => {
+                    if let Some(v) = note_voice(key) {
+                        self.push(Ev {
+                            off,
+                            voice: v as u8,
+                            kind: EvKind::Choke,
+                        });
+                    }
+                }
+                NoteKind::AllOff => {
+                    for v in 0..VOICES {
+                        self.push(Ev {
+                            off,
+                            voice: v as u8,
+                            kind: EvKind::Choke,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        // An audition from the editor.
+        let aud = self.shared.scope[SC_AUDITION].get();
+        if aud >= 1.0 && start == 0 {
+            self.shared.scope[SC_AUDITION].set(0.0);
+            let v = (aud as usize - 1).min(VOICES - 1);
+            self.push(Ev {
+                off: 0,
+                voice: v as u8,
+                kind: EvKind::Hit {
+                    vel: 0.9,
+                    accent: false,
+                },
+            });
+        }
+        // The sequencer.
+        let mode = values[PLAY] as usize;
+        let t = ctx.transport;
+        let bpm = t.bpm();
+        let dp = bpm / 60.0 / self.sr as f64;
+        let pos = match mode {
+            0 if t.playing => match t.beats {
+                Some(b) => Some(b + (ctx.block_offset + start) as f64 * dp),
+                None => {
+                    let p = self.clock.free_pos;
+                    self.clock.free_pos += n as f64 * dp;
+                    Some(p)
+                }
+            },
+            1 => {
+                let p = self.clock.free_pos;
+                self.clock.free_pos += n as f64 * dp;
+                Some(p)
+            }
+            _ => None,
+        };
+        let pat = values[PATTERN] as usize % seq::PATTERN_COUNT;
+        match pos {
+            Some(p0) => {
+                let (len, res) = seq::header(&self.shared, pat);
+                let mut lanes = [seq::Lane::default(); VOICES];
+                for (v, lane) in lanes.iter_mut().enumerate() {
+                    *lane = seq::Lane::read(&self.shared, pat, v);
+                }
+                let g = seq::Groove {
+                    pattern: pat,
+                    len,
+                    res,
+                    swing: values[SWING] as f64 * 0.01,
+                    humanize: values[HUMANIZE] as f64 * 0.01,
+                    bpm,
+                };
+                let mut count = 0;
+                self.clock
+                    .hits(p0, n, dp, &g, &lanes, &mut self.hits[..], &mut count);
+                for k in 0..count {
+                    let h = self.hits[k];
+                    self.push(Ev {
+                        off: h.offset as u32,
+                        voice: h.voice as u8,
+                        kind: EvKind::Hit {
+                            vel: h.velocity,
+                            accent: h.accent,
+                        },
+                    });
+                }
+                let q = seq::RES_BEATS[res];
+                let step = ((p0 / q).floor() as i64).rem_euclid(len as i64);
+                self.shared.scope[SC_STEP].set(step as f32);
+                self.shared.scope[SC_PLAY_PATTERN].set(pat as f32);
+            }
+            None => {
+                self.clock.stop();
+                self.shared.scope[SC_STEP].set(-1.0);
+            }
+        }
+        // Closed hats choke the open hat.
+        let count = self.events.len();
+        for k in 0..count {
+            let e = self.events[k];
+            if e.voice as usize == HAT_C && matches!(e.kind, EvKind::Hit { .. }) {
+                self.push(Ev {
+                    off: e.off,
+                    voice: HAT_O as u8,
+                    kind: EvKind::Choke,
+                });
+            }
+        }
+        // In time order; at the same sample a choke comes before a hit,
+        // so a closed and an open hat written on one step both sound.
+        let key = |e: &Ev| (e.off, !matches!(e.kind, EvKind::Choke));
+        let evs = &mut self.events;
+        for i in 1..evs.len() {
+            let mut j = i;
+            while j > 0 && key(&evs[j - 1]) > key(&evs[j]) {
+                evs.swap(j - 1, j);
+                j -= 1;
+            }
+        }
+        // Voices.
+        let (rl, rr) = (&mut self.room_l[..n], &mut self.room_r[..n]);
+        rl.fill(0.0);
+        rr.fill(0.0);
+        for v in 0..VOICES {
+            self.voice(values, v, l, r, aux);
+        }
+        // The room, then the bus.
+        let decay = values[ROOM_DECAY] * 0.001;
+        self.room.set(decay, values[ROOM_DARK] * 0.01);
+        let wet = (values[ROOM] * 0.01).powf(1.5) * 1.6;
+        self.room
+            .process(&self.room_l[..n], &self.room_r[..n], l, r, wet);
+        self.bus.process(
+            values[DRIVE] * 0.01,
+            values[GLUE] * 0.01,
+            values[TAPE] * 0.01,
+            values[OUTPUT],
+            l,
+            r,
+        );
+    }
+
+    fn voice(
+        &mut self,
+        values: &[f32],
+        v: usize,
+        l: &mut [f32],
+        r: &mut [f32],
+        aux: &mut [AuxBus],
+    ) {
+        let n = l.len();
+        let p = |f| values[voice_param(v, f)];
+        let base = v * POLY;
+        let has_events = self.events.iter().any(|e| e.voice as usize == v);
+        let live = (base..base + POLY).any(|i| self.insts[i].active);
+        // Level, pan and tone targets.
+        let (level, tl, tr) = strip_targets(values, v);
+        if !has_events && !live && self.strips[v].tail == 0 {
+            let s = &mut self.strips[v];
+            s.level = level;
+            s.pl = tl;
+            s.pr = tr;
+            return;
+        }
+        let tone = p(F_TONE);
+        {
+            let s = &mut self.strips[v];
+            if tone != s.tone_v {
+                s.tone_v = tone;
+                if tone < 49.5 {
+                    let f = 250.0 * 2f32.powf(tone / 50.0 * 6.3);
+                    s.tone.design(Shape::LowPass, self.sr, f, 0.707, 0.0);
+                    s.tone_on = true;
+                } else if tone > 50.5 {
+                    s.tone.design(
+                        Shape::HighShelf,
+                        self.sr,
+                        3200.0,
+                        0.707,
+                        (tone - 50.0) * 0.24,
+                    );
+                    s.tone_on = true;
+                } else {
+                    s.tone_on = false;
+                    s.tone.reset();
+                }
+            }
+        }
+        let mut vbuf = std::mem::take(&mut self.vbuf);
+        let buf = &mut vbuf[..n];
+        buf.fill(0.0);
+        let mut cursor = 0usize;
+        let mut k = 0;
+        while k <= self.events.len() {
+            let (end, ev) = match self.events.get(k) {
+                Some(e) if e.voice as usize == v => (e.off as usize, Some(*e)),
+                Some(_) => {
+                    k += 1;
+                    continue;
+                }
+                None => (n, None),
+            };
+            let end = end.min(n);
+            if end > cursor {
+                let sample: &[f32] = self.samples[v].as_ref().map(|s| &s.data[..]).unwrap_or(&[]);
+                for inst in &mut self.insts[base..base + POLY] {
+                    inst.render(&mut buf[cursor..end], sample);
+                }
+                cursor = end;
+            }
+            match ev {
+                Some(e) => {
+                    self.cursor = cursor;
+                    match e.kind {
+                        EvKind::Hit { vel, accent } => {
+                            self.trigger(values, v, vel, accent);
+                        }
+                        EvKind::Choke => {
+                            for inst in &mut self.insts[base..base + POLY] {
+                                inst.choke(if v == HAT_O { 12.0 } else { 6.0 });
+                            }
+                        }
+                    }
+                    k += 1;
+                }
+                None => break,
+            }
+        }
+        let live = (base..base + POLY).any(|i| self.insts[i].active);
+        let s = &mut self.strips[v];
+        if live {
+            s.tail = (0.25 * self.sr) as u32;
+        } else {
+            s.tail = s.tail.saturating_sub(n as u32);
+        }
+        // Drive, tone, level, pan.
+        let drive = p(F_DRIVE) * 0.01;
+        let dg = 1.0 + drive * 12.0;
+        let dc = 1.0 / dg.powf(0.6);
+        let ks = 1.0 - (-1.0 / (0.004 * self.sr)).exp();
+        let send = p(F_ROOM) * 0.01;
+        let out = p(F_OUT) as usize;
+        let (ol, or): (&mut [f32], &mut [f32]) = if out == 0 {
+            (l, r)
+        } else if let Some(b) = aux.get_mut(out - 1) {
+            (&mut *b.0, &mut *b.1)
+        } else {
+            self.vbuf = vbuf;
+            return;
+        };
+        let room = out == 0 && send > 0.0;
+        for i in 0..n {
+            let mut x = buf[i];
+            if drive > 0.0 {
+                x = voices::soft(x * dg) * dc;
+            }
+            if s.tone_on {
+                x = s.tone.tick(x);
+            }
+            s.level += ks * (level - s.level);
+            s.pl += ks * (tl - s.pl);
+            s.pr += ks * (tr - s.pr);
+            let a = x * s.level * s.pl;
+            let b = x * s.level * s.pr;
+            ol[i] += a;
+            or[i] += b;
+            if room {
+                self.room_l[i] += a * send;
+                self.room_r[i] += b * send;
+            }
+        }
+        self.vbuf = vbuf;
+    }
 }
 
 impl Plugin for NiruBeat {
@@ -53,72 +560,180 @@ impl Plugin for NiruBeat {
         FACTORY
     }
     fn editor() -> EditorSpec {
-        EditorSpec {
-            width: 820.0,
-            height: 480.0,
-            tagline: "RITUAL DRUM MACHINE",
-            widgets: vec![Widget::Knob {
-                param: 0,
-                x: 410.0,
-                y: 260.0,
-                size: 80.0,
-                label: "Output",
-            }],
-            ..Default::default()
-        }
+        display::editor_spec()
     }
     fn kind() -> PluginKind {
         PluginKind::Instrument
     }
     fn aux_outputs() -> &'static [&'static str] {
-        &["Kick", "Snare", "Toms", "Hats", "Metal", "Perc"]
+        AUX
     }
     fn data_len() -> usize {
-        64
+        seq::DATA_LEN
     }
-    fn new(sr: f32, _max_block: usize, _shared: Arc<Shared>) -> Self {
-        let _ = sr;
+    fn strings() -> &'static [&'static str] {
+        samples::STRINGS
+    }
+    fn scope_len() -> usize {
+        SCOPE_LEN
+    }
+    fn lv2() -> bool {
+        false
+    }
+    fn new(sr: f32, _max_block: usize, shared: Arc<Shared>) -> Self {
+        let sr = sr.max(8000.0);
+        let boxes = samples::boxes();
+        let loader = samples::spawn(shared.clone(), sr, boxes.clone());
         NiruBeat {
-            phase: 0.0,
-            gate: 0.0,
-            freq: 220.0,
             sr,
+            insts: (0..VOICES * POLY)
+                .map(|i| Inst::new(sr, 0x1234_5677 + 977 * i as u32))
+                .collect(),
+            strips: (0..VOICES)
+                .map(|_| Strip {
+                    tone: Biquad::default(),
+                    tone_v: 50.0,
+                    tone_on: false,
+                    level: 1.0,
+                    pl: 1.0,
+                    pr: 1.0,
+                    tail: 0,
+                })
+                .collect(),
+            vbuf: vec![0.0; CHUNK],
+            room_l: vec![0.0; CHUNK],
+            room_r: vec![0.0; CHUNK],
+            room: Room::new(sr),
+            bus: Bus::new(sr),
+            clock: seq::Clock::new(),
+            hits: Box::new([seq::Hit::default(); 256]),
+            events: Vec::with_capacity(MAX_EVENTS),
+            samples: (0..VOICES).map(|_| None).collect(),
+            boxes,
+            _loader: loader,
+            seeds: Noise::new(0x5eed),
+            flash: [0.0; VOICES],
+            tail_s: 4.0,
+            hit_count: 0,
+            played: 0,
+            trace: Vec::with_capacity(4096),
+            chunk_at: 0,
+            cursor: 0,
+            primed: false,
+            shared,
         }
     }
-    fn reset(&mut self) {}
+    fn reset(&mut self) {
+        for i in self.insts.iter_mut() {
+            i.active = false;
+        }
+        for s in self.strips.iter_mut() {
+            s.tone.reset();
+            s.tail = 0;
+        }
+        self.room.reset();
+        self.bus.reset();
+        self.clock = seq::Clock::new();
+        self.primed = false;
+    }
     fn process(&mut self, values: &[f32], ctx: &Context, l: &mut [f32], r: &mut [f32]) {
-        let g = db_to_gain(values[0]);
-        if Self::kind() == PluginKind::Instrument {
-            let mut next = ctx.notes.iter().peekable();
-            for i in 0..l.len() {
-                while let Some(nt) = next.peek() {
-                    if nt.offset as usize > i {
-                        break;
-                    }
-                    match nt.kind {
-                        NoteKind::On { key, .. } => {
-                            self.gate = 1.0;
-                            self.freq = 440.0 * 2f32.powf((key as f32 - 69.0) / 12.0);
-                        }
-                        NoteKind::Off { .. } | NoteKind::AllOff | NoteKind::Choke { .. } => {
-                            self.gate = 0.0
-                        }
-                        _ => {}
-                    }
-                    next.next();
-                }
-                self.phase = (self.phase + self.freq / self.sr).fract();
-                let v = 0.2 * self.gate * (std::f32::consts::TAU * self.phase).sin() * g;
-                l[i] = v;
-                r[i] = v;
+        self.process_aux(values, ctx, l, r, &mut []);
+    }
+    fn process_aux(
+        &mut self,
+        values: &[f32],
+        ctx: &Context,
+        l: &mut [f32],
+        r: &mut [f32],
+        aux: &mut [AuxBus],
+    ) {
+        let _guard = DenormalGuard::new();
+        if !self.primed {
+            self.primed = true;
+            for (v, s) in self.strips.iter_mut().enumerate() {
+                let (level, pl, pr) = strip_targets(values, v);
+                s.level = level;
+                s.pl = pl;
+                s.pr = pr;
             }
-            return;
+            self.bus.prime(values[OUTPUT]);
         }
-        for (a, b) in l.iter_mut().zip(r.iter_mut()) {
-            *a *= g;
-            *b *= g;
+        // New samples: wait until the voice's sample hits have ended.
+        for v in 0..VOICES {
+            if self.boxes[v].pending() {
+                let base = v * POLY;
+                let busy =
+                    self.samples[v].is_some() && (base..base + POLY).any(|i| self.insts[i].active);
+                if busy {
+                    for inst in &mut self.insts[base..base + POLY] {
+                        inst.choke(5.0);
+                    }
+                } else {
+                    self.boxes[v].take(&mut self.samples[v]);
+                }
+            }
         }
+        let n = l.len();
+        let mut at = 0;
+        while at < n {
+            let e = (at + CHUNK).min(n);
+            let mut subs: [AuxBus; 8] = Default::default();
+            let count = aux.len().min(8);
+            for (k, b) in aux.iter_mut().take(count).enumerate() {
+                subs[k] = (&mut b.0[at..e], &mut b.1[at..e]);
+            }
+            self.chunk_at = self.played + at as u64;
+            self.chunk(
+                values,
+                ctx,
+                at,
+                &mut l[at..e],
+                &mut r[at..e],
+                &mut subs[..count],
+            );
+            at = e;
+        }
+        self.played += n as u64;
+        // Lamps for the editor.
+        let k = (-(n as f32) / (0.12 * self.sr)).exp();
+        for v in 0..VOICES {
+            self.shared.scope[SC_FLASH + v].set(self.flash[v]);
+            self.flash[v] *= k;
+        }
+        // The reported tail follows the knobs.
+        let mut t = 0.0f32;
+        for (v, nat) in NATURAL.iter().enumerate() {
+            t = t.max(nat * decay_scale(values[voice_param(v, F_DECAY)]));
+        }
+        self.tail_s = t + values[ROOM_DECAY] * 0.001;
+    }
+    fn draw_display(id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
+        display::draw(id, c, rect, shared, pal);
+    }
+    fn draw_display_background(id: u32, c: &mut Canvas, rect: R, pal: &Palette) {
+        display::background(id, c, rect, pal);
+    }
+    fn display_look(id: u32, shared: &Shared) -> u64 {
+        display::look(id, shared)
+    }
+    fn display_mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
+        display::mouse(id, ev, x, y, rect, shared)
+    }
+    fn reduction_db(&self) -> f32 {
+        self.bus.reduction
+    }
+    fn tail_samples(&self) -> u32 {
+        (self.tail_s * self.sr) as u32
+    }
+    fn self_noise(values: &[f32]) -> bool {
+        // The sequencer must keep running (Host and Free).
+        values[PLAY] < 1.5
     }
 }
 
 niruaudio::export_plugin!(NiruBeat);
+
+#[cfg(test)]
+mod kits;
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,193 @@
+//! The parameter table: thirteen global rows, then eleven rows for each
+//! of the twelve voices (`voice_param`). Append only once released.
+use niruaudio::param::{ParamInfo, Unit};
+
+pub const PATTERN: usize = 0;
+pub const PLAY: usize = 1;
+pub const SWING: usize = 2;
+pub const VELOCITY: usize = 3;
+pub const ACCENT: usize = 4;
+pub const DRIVE: usize = 5;
+pub const TAPE: usize = 6;
+pub const GLUE: usize = 7;
+pub const ROOM: usize = 8;
+pub const ROOM_DECAY: usize = 9;
+pub const ROOM_DARK: usize = 10;
+pub const OUTPUT: usize = 11;
+pub const HUMANIZE: usize = 12;
+pub const GLOBALS: usize = 13;
+
+/// The fields of a voice, in table order.
+pub const F_TYPE: usize = 0;
+pub const F_TUNE: usize = 1;
+pub const F_DECAY: usize = 2;
+pub const F_TONE: usize = 3;
+pub const F_SNAP: usize = 4;
+pub const F_DRIVE: usize = 5;
+pub const F_LEVEL: usize = 6;
+pub const F_PAN: usize = 7;
+pub const F_ROOM: usize = 8;
+pub const F_OUT: usize = 9;
+pub const F_MUTE: usize = 10;
+pub const FIELDS: usize = 11;
+
+pub const VOICES: usize = 12;
+pub const COUNT: usize = GLOBALS + VOICES * FIELDS;
+
+/// The parameter index of field `f` of voice `v`.
+pub const fn voice_param(v: usize, f: usize) -> usize {
+    GLOBALS + v * FIELDS + f
+}
+
+pub const KICK: usize = 0;
+pub const WAR: usize = 1;
+pub const SNARE: usize = 2;
+pub const CLAP: usize = 3;
+pub const TOM_LO: usize = 4;
+pub const TOM_HI: usize = 5;
+pub const FRAME: usize = 6;
+pub const HAT_C: usize = 7;
+pub const HAT_O: usize = 8;
+pub const METAL: usize = 9;
+pub const CHAIN: usize = 10;
+pub const GONG: usize = 11;
+
+/// Names as the editor shows them.
+pub const VOICE_NAMES: [&str; VOICES] = [
+    "Kick",
+    "War Drum",
+    "Snare",
+    "Clap",
+    "Tom Low",
+    "Tom High",
+    "Frame Drum",
+    "Hat Closed",
+    "Hat Open",
+    "Metal",
+    "Chain",
+    "Gong",
+];
+
+/// What the Snap knob does on each voice.
+pub const SNAP_NAMES: [&str; VOICES] = [
+    "Click", "Mallet", "Snares", "Spread", "Sweep", "Sweep", "Slap", "Ring", "Ring", "Strike",
+    "Density", "Swell",
+];
+
+pub const OUTPUTS: &[&str] = &[
+    "Main", "Kick", "Snare", "Toms", "Hats", "Metal", "Perc", "Low",
+];
+/// The extra stereo outputs (`Plugin::aux_outputs`), Out choices 1 to 7.
+pub const AUX: &[&str] = &["Kick", "Snare", "Toms", "Hats", "Metal", "Perc", "Low"];
+
+pub const PATTERNS: &[&str] = &["A", "B", "C", "D", "E", "F", "G", "H"];
+pub const PLAY_MODES: &[&str] = &["Host", "Free", "Off"];
+
+const T_KICK: &[&str] = &["Boom", "Punch", "Thud"];
+const T_WAR: &[&str] = &["Taiko", "Timpani", "Earth"];
+const T_SNARE: &[&str] = &["Natural", "Gated", "Machine"];
+const T_CLAP: &[&str] = &["Clap", "Whip", "Crack"];
+const T_TOM: &[&str] = &["Analog", "Skin", "Log"];
+const T_FRAME: &[&str] = &["Bass", "Slap", "Bendir"];
+const T_HAT: &[&str] = &["Metal", "Machine", "Rust"];
+const T_METAL: &[&str] = &["Anvil", "Pipe", "Sheet"];
+const T_CHAIN: &[&str] = &["Chain", "Bones", "Shaker"];
+const T_GONG: &[&str] = &["Gong", "Bell", "Bowl"];
+
+/// The type names of each voice.
+pub const TYPES: [&[&str]; VOICES] = [
+    T_KICK, T_WAR, T_SNARE, T_CLAP, T_TOM, T_TOM, T_FRAME, T_HAT, T_HAT, T_METAL, T_CHAIN, T_GONG,
+];
+
+macro_rules! table {
+    ([$($g:expr),* $(,)?]
+     $( ($key:literal, $name:literal, $short:literal, $snap:literal, $types:expr) ),* $(,)?) => {
+        [ $($g,)* $(
+            ParamInfo::choice(concat!($key, "_type"), concat!($name, " Type"), concat!($short, " Type"), $types, 0),
+            ParamInfo::float(concat!($key, "_tune"), concat!($name, " Tune"), concat!($short, " Tune"), -24.0, 24.0, 0.0, Unit::Signed),
+            ParamInfo::float(concat!($key, "_decay"), concat!($name, " Decay"), concat!($short, " Dec"), 0.0, 100.0, 50.0, Unit::Percent),
+            ParamInfo::float(concat!($key, "_tone"), concat!($name, " Tone"), concat!($short, " Tone"), 0.0, 100.0, 50.0, Unit::Percent),
+            ParamInfo::float(concat!($key, "_snap"), concat!($name, " ", $snap), concat!($short, " Snap"), 0.0, 100.0, 50.0, Unit::Percent),
+            ParamInfo::float(concat!($key, "_drive"), concat!($name, " Drive"), concat!($short, " Drv"), 0.0, 100.0, 0.0, Unit::Percent),
+            ParamInfo::float(concat!($key, "_level"), concat!($name, " Level"), concat!($short, " Lvl"), -48.0, 6.0, 0.0, Unit::Db).off_at_min(),
+            ParamInfo::float(concat!($key, "_pan"), concat!($name, " Pan"), concat!($short, " Pan"), -100.0, 100.0, 0.0, Unit::Signed),
+            ParamInfo::float(concat!($key, "_room"), concat!($name, " Room"), concat!($short, " Room"), 0.0, 100.0, 20.0, Unit::Percent),
+            ParamInfo::choice(concat!($key, "_out"), concat!($name, " Output"), concat!($short, " Out"), OUTPUTS, 0),
+            ParamInfo::toggle(concat!($key, "_mute"), concat!($name, " Mute"), concat!($short, " Mute"), false),
+        )* ]
+    };
+}
+
+pub static PARAMS: [ParamInfo; COUNT] = table!(
+    [
+        ParamInfo::choice("pattern", "Pattern", "Pattern", PATTERNS, 0),
+        ParamInfo::choice("play", "Play mode", "Play", PLAY_MODES, 0),
+        ParamInfo::float("swing", "Swing", "Swing", 0.0, 100.0, 0.0, Unit::Percent),
+        ParamInfo::float(
+            "velocity",
+            "Velocity",
+            "Velocity",
+            0.0,
+            100.0,
+            70.0,
+            Unit::Percent
+        ),
+        ParamInfo::float(
+            "accent",
+            "Accent",
+            "Accent",
+            0.0,
+            100.0,
+            50.0,
+            Unit::Percent
+        ),
+        ParamInfo::float("drive", "Drive", "Drive", 0.0, 100.0, 0.0, Unit::Percent),
+        ParamInfo::float("tape", "Tape", "Tape", 0.0, 100.0, 20.0, Unit::Percent),
+        ParamInfo::float("glue", "Glue", "Glue", 0.0, 100.0, 20.0, Unit::Percent),
+        ParamInfo::float("room", "Room", "Room", 0.0, 100.0, 50.0, Unit::Percent),
+        ParamInfo::float(
+            "room_decay",
+            "Room decay",
+            "Decay",
+            300.0,
+            12000.0,
+            2500.0,
+            Unit::Ms
+        )
+        .skewed(0.5),
+        ParamInfo::float(
+            "room_dark",
+            "Room darkness",
+            "Dark",
+            0.0,
+            100.0,
+            50.0,
+            Unit::Percent
+        ),
+        ParamInfo::float("output", "Output", "Output", -24.0, 12.0, 0.0, Unit::Db),
+        ParamInfo::float(
+            "humanize",
+            "Humanize",
+            "Human",
+            0.0,
+            100.0,
+            0.0,
+            Unit::Percent
+        ),
+    ]("kick", "Kick", "BD", "Click", T_KICK),
+    ("war", "War Drum", "WD", "Mallet", T_WAR),
+    ("snare", "Snare", "SD", "Snares", T_SNARE),
+    ("clap", "Clap", "CP", "Spread", T_CLAP),
+    ("tom_low", "Tom Low", "LT", "Sweep", T_TOM),
+    ("tom_high", "Tom High", "HT", "Sweep", T_TOM),
+    ("frame", "Frame Drum", "FD", "Slap", T_FRAME),
+    ("hat_closed", "Hat Closed", "CH", "Ring", T_HAT),
+    ("hat_open", "Hat Open", "OH", "Ring", T_HAT),
+    ("metal", "Metal", "MT", "Strike", T_METAL),
+    ("chain", "Chain", "CN", "Density", T_CHAIN),
+    ("gong", "Gong", "GG", "Swell", T_GONG),
+);
+
+/// The extra output each voice belongs to by its nature (for NOTES and
+/// the editor's hint; the Out parameter defaults to Main).
+pub const NATURAL_OUT: [usize; VOICES] = [1, 7, 2, 2, 3, 3, 6, 4, 4, 5, 6, 7];
