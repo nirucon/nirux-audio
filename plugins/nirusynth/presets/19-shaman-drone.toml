@@ -1,0 +1,43 @@
+# Reed drones and a throat hum that pulse with the drum tempo.
+name = "Shaman Drone"
+category = "Pagan"
+
+[params]
+o1_wave = "Drone"
+o1_shape = 70
+o1_level = 70
+o2_wave = "Drone"
+o2_shape = 40
+o2_oct = "-1"
+o2_semi = 7
+o2_level = 45
+o3_wave = "Choir"
+o3_shape = 90
+o3_oct = "-1"
+o3_level = 30
+f1_type = "Formant"
+f1_cutoff = 800
+f1_reso = 60
+vowel = 80
+amp_attack = "2.5 s"
+amp_decay = "2 s"
+amp_sustain = 95
+amp_release = "5 s"
+lfo1_shape = "Smooth"
+lfo1_rate = 0.12
+lfo2_shape = "Triangle"
+lfo2_sync = "1/4"
+lfo2_mode = "Global"
+m1_src = "LFO 1"
+m1_dst = "Vowel"
+m1_amount = 30
+m2_src = "LFO 2"
+m2_dst = "Amp"
+m2_amount = 14
+drift = 40
+velocity = 20
+tape_drive = 30
+reverb_size = 65
+reverb_decay = "6 s"
+reverb_mix = 40
+output = -0.2

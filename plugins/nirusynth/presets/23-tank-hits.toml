@@ -1,0 +1,40 @@
+# Struck steel tanks: a pitch-dropping body, metal clang and a ringing comb.
+name = "Tank Hits"
+category = "Bells and Metal"
+
+[params]
+o1_wave = "Metal"
+o1_shape = 85
+o1_oct = "-1"
+o1_level = 70
+o2_wave = "Sine"
+o2_oct = "-2"
+o2_level = 60
+noise_level = 40
+noise_color = 40
+f1_type = "Ladder"
+f1_cutoff = 2500
+f1_reso = 25
+f1_drive = 80
+f1_env = 40
+f2_type = "Comb"
+f2_cutoff = 70
+f2_reso = 60
+fenv_attack = "1"
+fenv_decay = "150"
+fenv_sustain = 0
+fenv_release = "150"
+amp_attack = "1"
+amp_decay = "700"
+amp_sustain = 0
+amp_release = "600"
+amp_curve = 70
+m1_src = "Filt Env"
+m1_dst = "Pitch"
+m1_amount = 45
+velocity = 80
+tape_drive = 70
+reverb_size = 60
+reverb_decay = "3 s"
+reverb_mix = 30
+output = 9.3

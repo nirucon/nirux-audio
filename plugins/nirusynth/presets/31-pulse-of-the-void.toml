@@ -1,0 +1,46 @@
+# A held, tempo-gated pulse with a filter that sweeps every bar: hold a note and let it run.
+name = "Pulse of the Void"
+category = "Sequences"
+
+[params]
+o1_wave = "Saw"
+o1_level = 70
+o1_unison = "3"
+o1_detune = 20
+o2_wave = "Square"
+o2_oct = "-1"
+o2_level = 50
+f1_type = "Ladder"
+f1_cutoff = 600
+f1_reso = 65
+f1_env = 50
+f1_key = 30
+f1_drive = 35
+fenv_attack = "1"
+fenv_decay = "220"
+fenv_sustain = 0
+amp_attack = "2"
+amp_decay = "1 s"
+amp_sustain = 100
+amp_release = "400"
+lfo1_shape = "Square"
+lfo1_sync = "1/16"
+lfo1_mode = "Global"
+lfo2_shape = "Saw"
+lfo2_sync = "1 bar"
+lfo2_mode = "Global"
+m1_src = "LFO 1"
+m1_dst = "Amp"
+m1_amount = 60
+m2_src = "LFO 2"
+m2_dst = "Cutoff"
+m2_amount = -30
+hold = "On"
+velocity = 30
+delay_time = "1/8 D"
+delay_feedback = 45
+delay_mix = 30
+reverb_size = 50
+reverb_decay = "3 s"
+reverb_mix = 30
+output = -1.8

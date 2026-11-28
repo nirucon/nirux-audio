@@ -1,0 +1,45 @@
+# The ghost of a bar piano: soft hammered tones with a tiny ping and a smoky room.
+name = "Noir Piano Ghost"
+category = "Keys"
+
+[params]
+o1_wave = "Triangle"
+o1_shape = 30
+o1_level = 70
+o2_wave = "Sine"
+o2_oct = "+1"
+o2_level = 25
+fm_amount = 15
+fm_source = "Osc 2"
+o3_wave = "Metal"
+o3_shape = 14
+o3_oct = "+2"
+o3_level = 8
+f1_type = "Low"
+f1_cutoff = 2200
+f1_reso = 5
+f1_key = 60
+f1_env = 35
+fenv_attack = "1"
+fenv_decay = "800"
+fenv_sustain = 0
+fenv_release = "500"
+amp_attack = "2"
+amp_decay = "3.5 s"
+amp_sustain = 0
+amp_release = "900"
+amp_curve = 70
+m1_src = "Velocity"
+m1_dst = "Cutoff"
+m1_amount = 25
+velocity = 80
+drift = 15
+tape_drive = 20
+chorus_rate = 0.5
+chorus_depth = 30
+chorus_mix = 15
+reverb_size = 75
+reverb_decay = "5 s"
+reverb_tone = 40
+reverb_mix = 40
+output = 4.3

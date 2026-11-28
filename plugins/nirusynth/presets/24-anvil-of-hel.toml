@@ -1,0 +1,38 @@
+# An anvil in the underworld: clanging FM metal with a resonant band.
+name = "Anvil of Hel"
+category = "Bells and Metal"
+
+[params]
+o1_wave = "Metal"
+o1_shape = 57
+o1_level = 80
+o2_wave = "Saw"
+o2_oct = "-1"
+o2_level = 30
+o3_wave = "Sine"
+o3_oct = "+1"
+o3_semi = 5
+o3_level = 0
+fm_amount = 30
+fm_source = "Osc 3"
+f1_type = "Band"
+f1_cutoff = 1800
+f1_reso = 50
+f1_env = 40
+fenv_attack = "1"
+fenv_decay = "600"
+fenv_sustain = 10
+amp_attack = "1"
+amp_decay = "2.5 s"
+amp_sustain = 0
+amp_release = "2 s"
+amp_curve = 65
+velocity = 70
+tape_drive = 45
+delay_time = "1/4"
+delay_feedback = 40
+delay_mix = 20
+reverb_size = 55
+reverb_decay = "4 s"
+reverb_mix = 35
+output = 8.3

@@ -1,0 +1,41 @@
+# Howling wind over an empty plain: noise through a pitched, wandering band.
+name = "Wind of the Wastes"
+category = "Noise and Textures"
+
+[params]
+o1_level = 0
+noise_level = 100
+noise_color = 55
+f1_type = "Band"
+f1_cutoff = 700
+f1_reso = 80
+f1_key = 50
+f2_type = "Low"
+f2_cutoff = 3000
+f2_reso = 0
+amp_attack = "2.5 s"
+amp_decay = "2 s"
+amp_sustain = 95
+amp_release = "5 s"
+lfo1_shape = "Smooth"
+lfo1_rate = 0.15
+lfo1_mode = "Global"
+lfo2_shape = "Smooth"
+lfo2_rate = 0.4
+m1_src = "LFO 1"
+m1_dst = "Cutoff"
+m1_amount = 30
+m2_src = "LFO 2"
+m2_dst = "Amp"
+m2_amount = 20
+velocity = 10
+spread = 100
+chorus_mode = "Ensemble"
+chorus_rate = 0.2
+chorus_depth = 50
+chorus_mix = 30
+reverb_size = 100
+reverb_decay = "20 s"
+reverb_tone = 30
+reverb_mix = 55
+output = 10.0

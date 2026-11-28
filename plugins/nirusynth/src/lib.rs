@@ -1,23 +1,63 @@
 //! NIRUSYNTH: A synthesizer for dark ambient, death industrial, pagan ambient and dark noir.
-//! (A skeleton, to be replaced.)
-use niruaudio::dsp::db_to_gain;
+//!
+//! Three oscillators per voice (analogue shapes and wavetables, all
+//! band-limited, with unison, drift and FM), a sub oscillator and noise,
+//! two filters (ladder, state variable, formant, comb), three envelopes,
+//! three LFOs, an eight-slot modulation matrix, poly, mono, legato and drone
+//! hold, and tape, chorus, delay and reverb at the end. CLAP and VST3.
+pub mod display;
+pub mod dsp;
+pub mod fx;
+pub mod params;
+pub mod synth;
+pub mod tables;
+#[cfg(test)]
+mod tests;
+pub mod voice;
+
+use niruaudio::gui::canvas::{Canvas, R};
+use niruaudio::gui::theme::Palette;
 use niruaudio::gui::{EditorSpec, Widget};
-use niruaudio::param::{ParamInfo, Unit};
-use niruaudio::plugin::{Context, NoteKind, Plugin, PluginInfo, PluginKind};
+use niruaudio::param::ParamInfo;
+use niruaudio::plugin::{Context, Plugin, PluginInfo, PluginKind};
 use niruaudio::shared::Shared;
+use params::*;
 use std::sync::Arc;
 
-pub static PARAMS: [ParamInfo; 1] = [ParamInfo::float(
-    "output",
-    "Output",
-    "Output",
-    -18.0,
-    18.0,
-    0.0,
-    Unit::Db,
-)];
-
-pub static FACTORY: &[&str] = &[include_str!("../presets/01-init.toml")];
+pub static FACTORY: &[&str] = &[
+    include_str!("../presets/01-init.toml"),
+    include_str!("../presets/02-cathedral-drone.toml"),
+    include_str!("../presets/03-abyss-hum.toml"),
+    include_str!("../presets/04-iron-rain-drone.toml"),
+    include_str!("../presets/05-black-monolith.toml"),
+    include_str!("../presets/06-ash-choir.toml"),
+    include_str!("../presets/07-frozen-steppe.toml"),
+    include_str!("../presets/08-noir-strings.toml"),
+    include_str!("../presets/09-mourning-veil.toml"),
+    include_str!("../presets/10-doom-sub.toml"),
+    include_str!("../presets/11-industrial-grind-bass.toml"),
+    include_str!("../presets/12-ritual-pulse.toml"),
+    include_str!("../presets/13-crypt-bass.toml"),
+    include_str!("../presets/14-noir-saxophone.toml"),
+    include_str!("../presets/15-wailing-spirit.toml"),
+    include_str!("../presets/16-rust-lead.toml"),
+    include_str!("../presets/17-bone-flute.toml"),
+    include_str!("../presets/18-horn-of-the-north.toml"),
+    include_str!("../presets/19-shaman-drone.toml"),
+    include_str!("../presets/20-throat-of-the-earth.toml"),
+    include_str!("../presets/21-funeral-bells.toml"),
+    include_str!("../presets/22-rusted-chimes.toml"),
+    include_str!("../presets/23-tank-hits.toml"),
+    include_str!("../presets/24-anvil-of-hel.toml"),
+    include_str!("../presets/25-static-storm.toml"),
+    include_str!("../presets/26-wind-of-the-wastes.toml"),
+    include_str!("../presets/27-machine-breath.toml"),
+    include_str!("../presets/28-dark-organ.toml"),
+    include_str!("../presets/29-broken-music-box.toml"),
+    include_str!("../presets/30-noir-piano-ghost.toml"),
+    include_str!("../presets/31-pulse-of-the-void.toml"),
+    include_str!("../presets/32-eclipse-pad.toml"),
+];
 
 pub const INFO: PluginInfo = PluginInfo {
     name: "NIRUSYNTH",
@@ -37,11 +77,336 @@ pub const INFO: PluginInfo = PluginInfo {
     lv2_class: "lv2:InstrumentPlugin",
 };
 
+pub const WIDTH: f32 = 1120.0;
+pub const HEIGHT: f32 = 640.0;
+const KNOB: f32 = 28.0;
+
+/// A group of knob rows: where each cell's centre is.
+struct Grid {
+    x: f32,
+    y: f32,
+    caption: f32,
+    pitch: f32,
+}
+
+impl Grid {
+    fn width(caption: f32, pitch: f32, cols: usize) -> f32 {
+        16.0 + caption + pitch * cols as f32
+    }
+    fn cx(&self, c: usize) -> f32 {
+        self.x + 8.0 + self.caption + self.pitch * (c as f32 + 0.5)
+    }
+    fn cy(&self, r: usize) -> f32 {
+        self.y + 48.0 + 62.0 * r as f32
+    }
+}
+
+/// Place groups side by side across the editor, spreading spare width
+/// into the gaps. Returns each group's x.
+fn row_of(widths: &[f32]) -> Vec<f32> {
+    let margin = 10.0;
+    let total: f32 = widths.iter().sum();
+    let gap = ((WIDTH - 2.0 * margin - total) / (widths.len() - 1).max(1) as f32).max(4.0);
+    let mut x = margin;
+    widths
+        .iter()
+        .map(|w| {
+            let at = x;
+            x += w + gap;
+            at
+        })
+        .collect()
+}
+
+/// The editor layout (logical pixels).
+pub fn editor_spec() -> EditorSpec {
+    let mut w: Vec<Widget> = Vec::new();
+    let knob = |w: &mut Vec<Widget>, param: usize, x: f32, y: f32, label: &'static str| {
+        w.push(Widget::Knob {
+            param,
+            x,
+            y,
+            size: KNOB,
+            label,
+        })
+    };
+    let group = |w: &mut Vec<Widget>, x: f32, y: f32, width: f32, h: f32, label: &'static str| {
+        w.push(Widget::Group {
+            rect: R::new(x, y, width, h),
+            label,
+        })
+    };
+    let mut captions: Vec<Widget> = Vec::new();
+    let caption = |c: &mut Vec<Widget>, g: &Grid, id: u32, rows: usize| {
+        c.push(Widget::Display {
+            rect: R::new(g.x + 10.0, g.cy(0) - 31.0, g.caption, 62.0 * rows as f32),
+            id: display::CAPTION + id,
+        })
+    };
+
+    // ---- band 1: oscillators and effects (two rows)
+    let (y1, h1) = (56.0, 144.0);
+    let op = 42.0;
+    let fp = 46.0;
+    let widths = [
+        Grid::width(0.0, op, 5),
+        Grid::width(0.0, op, 5),
+        Grid::width(0.0, op, 5),
+        Grid::width(0.0, fp, 1),
+        Grid::width(0.0, fp, 2),
+        Grid::width(0.0, fp, 2),
+        Grid::width(0.0, fp, 2),
+    ];
+    let xs = row_of(&widths);
+    let titles = ["OSC 1  /  FM", "OSC 2  /  SUB", "OSC 3  /  NOISE"];
+    let extras = [
+        [(FM_AMOUNT, "FM"), (FM_SOURCE, "FM Src")],
+        [(SUB_LEVEL, "Sub"), (SUB_MODE, "Mode")],
+        [(NOISE_LEVEL, "Noise"), (NOISE_COLOR, "Color")],
+    ];
+    for i in 0..3 {
+        group(&mut w, xs[i], y1, widths[i], h1, titles[i]);
+        let g = Grid {
+            x: xs[i],
+            y: y1,
+            caption: 0.0,
+            pitch: op,
+        };
+        let b = O1_WAVE + i * OSC_STRIDE;
+        for (c, (p, l)) in [
+            (b, "Wave"),
+            (b + 1, "Shape"),
+            (b + 2, "Octave"),
+            (b + 3, "Semi"),
+            (b + 4, "Fine"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            knob(&mut w, p, g.cx(c), g.cy(0), l);
+        }
+        let row2 = [
+            (b + 5, "Level"),
+            (b + 6, "Unison"),
+            (b + 7, "Detune"),
+            extras[i][0],
+            extras[i][1],
+        ];
+        for (c, (p, l)) in row2.into_iter().enumerate() {
+            knob(&mut w, p, g.cx(c), g.cy(1), l);
+        }
+    }
+    let fx: [(&'static str, [(usize, &'static str); 4]); 4] = [
+        (
+            "TAPE",
+            [
+                (TAPE_DRIVE, "Drive"),
+                (usize::MAX, ""),
+                (TAPE_MIX, "Mix"),
+                (usize::MAX, ""),
+            ],
+        ),
+        (
+            "CHORUS",
+            [
+                (CHORUS_MODE, "Mode"),
+                (CHORUS_RATE, "Rate"),
+                (CHORUS_DEPTH, "Depth"),
+                (CHORUS_MIX, "Mix"),
+            ],
+        ),
+        (
+            "DELAY",
+            [
+                (DELAY_TIME, "Time"),
+                (DELAY_FEEDBACK, "Feedback"),
+                (DELAY_MODE, "Mode"),
+                (DELAY_MIX, "Mix"),
+            ],
+        ),
+        (
+            "REVERB",
+            [
+                (REVERB_SIZE, "Size"),
+                (REVERB_DECAY, "Decay"),
+                (REVERB_TONE, "Tone"),
+                (REVERB_MIX, "Mix"),
+            ],
+        ),
+    ];
+    for (k, (title, cells)) in fx.into_iter().enumerate() {
+        let gi = 3 + k;
+        group(&mut w, xs[gi], y1, widths[gi], h1, title);
+        let g = Grid {
+            x: xs[gi],
+            y: y1,
+            caption: 0.0,
+            pitch: fp,
+        };
+        for (c, (p, l)) in cells.into_iter().enumerate() {
+            if p != usize::MAX {
+                knob(&mut w, p, g.cx(c % 2), g.cy(c / 2), l);
+            }
+        }
+    }
+
+    // ---- band 2: filters, envelopes, LFOs, voice (three rows)
+    let (y2, h2) = (204.0, 206.0);
+    let p2 = 44.0;
+    let widths = [
+        Grid::width(46.0, p2, 6),
+        Grid::width(40.0, p2, 5),
+        Grid::width(34.0, p2, 6),
+        Grid::width(0.0, p2, 3),
+    ];
+    let xs = row_of(&widths);
+    // Filters.
+    group(&mut w, xs[0], y2, widths[0], h2, "FILTERS");
+    let g = Grid {
+        x: xs[0],
+        y: y2,
+        caption: 46.0,
+        pitch: p2,
+    };
+    caption(&mut captions, &g, 0, 3);
+    for k in 0..2 {
+        let b = F1_TYPE + k * FILTER_STRIDE;
+        for (c, l) in ["Type", "Cutoff", "Reso", "Drive", "Key", "Env"]
+            .into_iter()
+            .enumerate()
+        {
+            knob(&mut w, b + c, g.cx(c), g.cy(k), l);
+        }
+    }
+    w.push(Widget::Switch {
+        param: FILTER_ROUTE,
+        rect: R::new(g.cx(0) - 20.0, g.cy(2) - 6.0, p2 * 3.0, 22.0),
+        label: "Routing",
+    });
+    knob(&mut w, VOWEL, g.cx(4), g.cy(2), "Vowel");
+    // Envelopes.
+    group(&mut w, xs[1], y2, widths[1], h2, "ENVELOPES");
+    let g = Grid {
+        x: xs[1],
+        y: y2,
+        caption: 40.0,
+        pitch: p2,
+    };
+    caption(&mut captions, &g, 1, 3);
+    for k in 0..3 {
+        let b = AMP_ATTACK + k * ENV_STRIDE;
+        for (c, l) in ["Attack", "Decay", "Sustain", "Release", "Curve"]
+            .into_iter()
+            .enumerate()
+        {
+            knob(&mut w, b + c, g.cx(c), g.cy(k), l);
+        }
+    }
+    // LFOs.
+    group(&mut w, xs[2], y2, widths[2], h2, "LFO");
+    let g = Grid {
+        x: xs[2],
+        y: y2,
+        caption: 34.0,
+        pitch: p2,
+    };
+    caption(&mut captions, &g, 2, 3);
+    for k in 0..3 {
+        let b = LFO1_SHAPE + k * LFO_STRIDE;
+        for (c, l) in ["Shape", "Rate", "Sync", "Phase", "Fade", "Mode"]
+            .into_iter()
+            .enumerate()
+        {
+            knob(&mut w, b + c, g.cx(c), g.cy(k), l);
+        }
+    }
+    // Voice.
+    group(&mut w, xs[3], y2, widths[3], h2, "VOICE");
+    let g = Grid {
+        x: xs[3],
+        y: y2,
+        caption: 0.0,
+        pitch: p2,
+    };
+    knob(&mut w, VOICES, g.cx(0), g.cy(0), "Voices");
+    knob(&mut w, VOICE_MODE, g.cx(1), g.cy(0), "Mode");
+    knob(&mut w, GLIDE, g.cx(2), g.cy(0), "Glide");
+    knob(&mut w, BEND_RANGE, g.cx(0), g.cy(1), "Bend");
+    knob(&mut w, VELOCITY, g.cx(1), g.cy(1), "Velo");
+    w.push(Widget::Toggle {
+        param: HOLD,
+        rect: R::new(g.cx(2) - 21.0, g.cy(1) - 11.0, 42.0, 22.0),
+        label: "Hold",
+    });
+    knob(&mut w, DRIFT, g.cx(0), g.cy(2), "Drift");
+    knob(&mut w, SPREAD, g.cx(1), g.cy(2), "Spread");
+
+    // ---- band 3: modulation matrix, display, output
+    let (y3, h3) = (414.0, 206.0);
+    let mw = Grid::width(46.0, p2, 8);
+    let ow = 112.0;
+    let xs = row_of(&[mw, WIDTH - 20.0 - mw - ow - 16.0, ow]);
+    group(&mut w, xs[0], y3, mw, h3, "MOD MATRIX");
+    let g = Grid {
+        x: xs[0],
+        y: y3,
+        caption: 46.0,
+        pitch: p2,
+    };
+    caption(&mut captions, &g, 3, 3);
+    const SLOT_NAMES: [&str; 8] = ["1", "2", "3", "4", "5", "6", "7", "8"];
+    for (s, name) in SLOT_NAMES.into_iter().enumerate() {
+        let b = M1_SRC + s * MOD_STRIDE;
+        knob(&mut w, b, g.cx(s), g.cy(0), name);
+        knob(&mut w, b + 1, g.cx(s), g.cy(1), "");
+        knob(&mut w, b + 2, g.cx(s), g.cy(2), "");
+    }
+    let dx = xs[1];
+    let dw = xs[2] - 8.0 - dx;
+    w.push(Widget::Display {
+        rect: R::new(dx, y3, dw, 150.0),
+        id: display::MAIN,
+    });
+    w.push(Widget::Display {
+        rect: R::new(dx, y3 + 156.0, dw, h3 - 156.0),
+        id: display::KEYS,
+    });
+    group(&mut w, xs[2], y3, ow, h3, "OUTPUT");
+    let cx = xs[2] + ow * 0.5;
+    w.push(Widget::Knob {
+        param: OUTPUT,
+        x: cx,
+        y: y3 + 62.0,
+        size: 44.0,
+        label: "Level",
+    });
+    w.push(Widget::Toggle {
+        param: LIMITER,
+        rect: R::new(cx - 38.0, y3 + 118.0, 76.0, 22.0),
+        label: "Limiter",
+    });
+    w.push(Widget::Reduction {
+        rect: R::new(cx - 30.0, y3 + 160.0, 64.0, 9.0),
+    });
+    w.extend(captions);
+    EditorSpec {
+        width: WIDTH,
+        height: HEIGHT,
+        tagline: "DARK SYNTHESIZER",
+        widgets: w,
+        ..Default::default()
+    }
+}
+
 pub struct NiruSynth {
-    phase: f32,
-    gate: f32,
-    freq: f32,
-    sr: f32,
+    synth: synth::Synth,
+    shared: Arc<Shared>,
+}
+
+impl NiruSynth {
+    pub fn engine(&mut self) -> &mut synth::Synth {
+        &mut self.synth
+    }
 }
 
 impl Plugin for NiruSynth {
@@ -56,65 +421,42 @@ impl Plugin for NiruSynth {
         FACTORY
     }
     fn editor() -> EditorSpec {
-        EditorSpec {
-            width: 820.0,
-            height: 480.0,
-            tagline: "DARK SYNTHESIZER",
-            widgets: vec![Widget::Knob {
-                param: 0,
-                x: 410.0,
-                y: 260.0,
-                size: 80.0,
-                label: "Output",
-            }],
-            ..Default::default()
-        }
+        editor_spec()
     }
     fn kind() -> PluginKind {
         PluginKind::Instrument
     }
-    fn new(sr: f32, _max_block: usize, _shared: Arc<Shared>) -> Self {
-        let _ = sr;
+    fn new(sr: f32, _max_block: usize, shared: Arc<Shared>) -> Self {
         NiruSynth {
-            phase: 0.0,
-            gate: 0.0,
-            freq: 220.0,
-            sr,
+            synth: synth::Synth::new(sr),
+            shared,
         }
     }
-    fn reset(&mut self) {}
+    fn reset(&mut self) {
+        self.synth.reset();
+    }
     fn process(&mut self, values: &[f32], ctx: &Context, l: &mut [f32], r: &mut [f32]) {
-        let g = db_to_gain(values[0]);
-        if Self::kind() == PluginKind::Instrument {
-            let mut next = ctx.notes.iter().peekable();
-            for i in 0..l.len() {
-                while let Some(nt) = next.peek() {
-                    if nt.offset as usize > i {
-                        break;
-                    }
-                    match nt.kind {
-                        NoteKind::On { key, .. } => {
-                            self.gate = 1.0;
-                            self.freq = 440.0 * 2f32.powf((key as f32 - 69.0) / 12.0);
-                        }
-                        NoteKind::Off { .. } | NoteKind::AllOff | NoteKind::Choke { .. } => {
-                            self.gate = 0.0
-                        }
-                        _ => {}
-                    }
-                    next.next();
-                }
-                self.phase = (self.phase + self.freq / self.sr).fract();
-                let v = 0.2 * self.gate * (std::f32::consts::TAU * self.phase).sin() * g;
-                l[i] = v;
-                r[i] = v;
-            }
-            return;
-        }
-        for (a, b) in l.iter_mut().zip(r.iter_mut()) {
-            *a *= g;
-            *b *= g;
-        }
+        self.synth
+            .process(values, &ctx.transport, ctx.block_offset, ctx.notes, l, r);
+        display::publish(&self.synth, &self.shared);
+    }
+    fn scope_len() -> usize {
+        display::SLOTS
+    }
+    fn draw_display(id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
+        display::draw(id, c, rect, shared, pal);
+    }
+    fn draw_display_background(id: u32, c: &mut Canvas, rect: R, pal: &Palette) {
+        display::draw_background(id, c, rect, pal);
+    }
+    fn display_look(id: u32, shared: &Shared) -> u64 {
+        display::look(id, shared)
+    }
+    fn reduction_db(&self) -> f32 {
+        self.synth.last_reduction
+    }
+    fn tail_samples(&self) -> u32 {
+        (self.synth.tail_s * self.shared.sample_rate.get()).min(u32::MAX as f32 / 2.0) as u32
     }
 }
 

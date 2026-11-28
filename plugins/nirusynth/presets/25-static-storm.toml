@@ -1,0 +1,44 @@
+# Pure static torn by random filters and a tempo stutter.
+name = "Static Storm"
+category = "Noise and Textures"
+
+[params]
+o1_level = 0
+noise_level = 90
+noise_color = 85
+f1_type = "Band"
+f1_cutoff = 1500
+f1_reso = 60
+f1_key = 0
+f2_type = "Comb"
+f2_cutoff = 220
+f2_reso = 50
+filter_route = "Parallel"
+amp_attack = "300"
+amp_decay = "1 s"
+amp_sustain = 90
+amp_release = "2 s"
+lfo1_shape = "S&H"
+lfo1_rate = 9
+lfo2_shape = "Smooth"
+lfo2_rate = 0.3
+lfo3_shape = "Square"
+lfo3_sync = "1/16"
+lfo3_mode = "Global"
+m1_src = "LFO 1"
+m1_dst = "Cutoff 1"
+m1_amount = 40
+m2_src = "LFO 2"
+m2_dst = "Cutoff 2"
+m2_amount = 30
+m3_src = "LFO 3"
+m3_dst = "Amp"
+m3_amount = 30
+velocity = 20
+delay_time = "1/16"
+delay_feedback = 50
+delay_mix = 30
+reverb_size = 60
+reverb_decay = "4 s"
+reverb_mix = 45
+output = 6.7

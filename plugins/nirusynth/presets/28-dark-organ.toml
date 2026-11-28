@@ -1,0 +1,46 @@
+# A full church organ with reeds and a slow tremulant, in a stone nave.
+name = "Dark Organ"
+category = "Keys"
+
+[params]
+o1_wave = "Organ"
+o1_shape = 85
+o1_level = 70
+o2_wave = "Organ"
+o2_shape = 45
+o2_oct = "-1"
+o2_level = 55
+o3_wave = "Organ"
+o3_shape = 15
+o3_oct = "+1"
+o3_level = 25
+f1_type = "Low"
+f1_cutoff = 5000
+f1_reso = 0
+f1_key = 0
+amp_attack = "15"
+amp_decay = "100"
+amp_sustain = 100
+amp_release = "450"
+amp_curve = 30
+lfo1_shape = "Sine"
+lfo1_rate = 6.5
+lfo2_shape = "Sine"
+lfo2_rate = 6.5
+m1_src = "LFO 1"
+m1_dst = "Amp"
+m1_amount = 6
+m2_src = "LFO 2"
+m2_dst = "Pitch"
+m2_amount = 3
+voices = "12"
+velocity = 0
+drift = 10
+chorus_rate = 0.8
+chorus_depth = 40
+chorus_mix = 25
+reverb_size = 100
+reverb_decay = "6 s"
+reverb_tone = 40
+reverb_mix = 45
+output = -5.6

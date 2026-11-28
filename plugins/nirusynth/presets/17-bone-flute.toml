@@ -1,0 +1,44 @@
+# An old bone flute: soft sine with breath, flutter and a gentle vibrato.
+name = "Bone Flute"
+category = "Pagan"
+
+[params]
+o1_wave = "Sine"
+o1_shape = 25
+o1_level = 80
+o2_wave = "Sine"
+o2_oct = "+1"
+o2_level = 10
+noise_level = 18
+noise_color = 65
+f1_type = "Low"
+f1_cutoff = 3000
+f1_reso = 10
+f1_key = 60
+amp_attack = "80"
+amp_decay = "400"
+amp_sustain = 85
+amp_release = "250"
+lfo1_shape = "Sine"
+lfo1_rate = 4.8
+lfo1_fade = "500"
+lfo2_shape = "Smooth"
+lfo2_rate = 7
+m1_src = "LFO 1"
+m1_dst = "Pitch"
+m1_amount = 6
+m2_src = "LFO 2"
+m2_dst = "Amp"
+m2_amount = 8
+m3_src = "Amp Env"
+m3_dst = "Noise"
+m3_amount = -10
+voice_mode = "Legato"
+glide = 40
+velocity = 50
+drift = 35
+reverb_size = 70
+reverb_decay = "4.5 s"
+reverb_tone = 45
+reverb_mix = 45
+output = 0.3

@@ -1,0 +1,35 @@
+# A hollow, vocal bass from under the floor stones: drone wave through a U-shaped formant.
+name = "Crypt Bass"
+category = "Bass"
+
+[params]
+o1_wave = "Drone"
+o1_shape = 50
+o1_oct = "-1"
+o1_level = 75
+o2_wave = "Saw"
+o2_oct = "-2"
+o2_level = 40
+f1_type = "Formant"
+f1_cutoff = 600
+f1_reso = 40
+vowel = 90
+f1_key = 40
+f1_env = 0
+f2_type = "Ladder"
+f2_cutoff = 900
+f2_reso = 20
+f2_env = 20
+f2_key = 30
+amp_attack = "8"
+amp_decay = "1.5 s"
+amp_sustain = 60
+amp_release = "400"
+voice_mode = "Mono"
+glide = 40
+velocity = 40
+tape_drive = 50
+reverb_size = 40
+reverb_decay = "2 s"
+reverb_mix = 15
+output = 8.9

@@ -1,0 +1,44 @@
+# Soft organ and humming choir behind a slow tremolo, with distant echoes.
+name = "Mourning Veil"
+category = "Pads"
+
+[params]
+o1_wave = "Organ"
+o1_shape = 20
+o1_level = 65
+o1_unison = "3"
+o1_detune = 15
+o2_wave = "Choir"
+o2_shape = 80
+o2_level = 50
+o2_unison = "3"
+o2_detune = 20
+f1_type = "Low"
+f1_cutoff = 1200
+f1_reso = 35
+f1_key = 30
+f1_env = 0
+amp_attack = "2.5 s"
+amp_decay = "3 s"
+amp_sustain = 90
+amp_release = "6 s"
+lfo1_shape = "Sine"
+lfo1_rate = 0.3
+lfo2_shape = "Smooth"
+lfo2_rate = 0.08
+m1_src = "LFO 1"
+m1_dst = "Amp"
+m1_amount = 10
+m2_src = "LFO 2"
+m2_dst = "Cutoff"
+m2_amount = 25
+drift = 30
+velocity = 20
+delay_time = "1/2"
+delay_feedback = 45
+delay_mix = 20
+reverb_size = 70
+reverb_decay = "9 s"
+reverb_tone = 30
+reverb_mix = 55
+output = -6.1

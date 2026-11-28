@@ -1,0 +1,44 @@
+# A huge machine breathing in bars: low saws and noise through a resonant comb.
+name = "Machine Breath"
+category = "Noise and Textures"
+
+[params]
+o1_wave = "Saw"
+o1_oct = "-2"
+o1_level = 40
+o1_unison = "3"
+o1_detune = 25
+noise_level = 50
+noise_color = 30
+f1_type = "Comb"
+f1_cutoff = 55
+f1_reso = 75
+f1_drive = 60
+f1_key = 100
+f2_type = "Low"
+f2_cutoff = 2500
+f2_reso = 20
+amp_attack = "800"
+amp_decay = "2 s"
+amp_sustain = 90
+amp_release = "3 s"
+lfo1_shape = "Triangle"
+lfo1_sync = "1 bar"
+lfo1_mode = "Global"
+lfo2_shape = "S&H"
+lfo2_sync = "1/16"
+m1_src = "LFO 1"
+m1_dst = "Cutoff 2"
+m1_amount = 15
+m2_src = "LFO 1"
+m2_dst = "Amp"
+m2_amount = 35
+m3_src = "LFO 2"
+m3_dst = "Shape 1"
+m3_amount = 20
+velocity = 20
+tape_drive = 60
+reverb_size = 55
+reverb_decay = "3.5 s"
+reverb_mix = 35
+output = 5.5

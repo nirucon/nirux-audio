@@ -1,0 +1,37 @@
+# Overtone throat singing: a low saw through sharp formants that whistle as they sweep.
+name = "Throat of the Earth"
+category = "Pagan"
+
+[params]
+o1_wave = "Saw"
+o1_oct = "-1"
+o1_level = 80
+sub_level = 25
+f1_type = "Formant"
+f1_cutoff = 700
+f1_reso = 95
+vowel = 85
+f2_type = "Band"
+f2_cutoff = 2000
+f2_reso = 80
+filter_route = "Parallel"
+amp_attack = "1.5 s"
+amp_decay = "2 s"
+amp_sustain = 95
+amp_release = "4 s"
+lfo1_shape = "Sine"
+lfo1_rate = 0.09
+lfo2_shape = "Smooth"
+lfo2_rate = 0.25
+m1_src = "LFO 1"
+m1_dst = "Cutoff 2"
+m1_amount = 25
+m2_src = "LFO 2"
+m2_dst = "Vowel"
+m2_amount = 20
+velocity = 20
+drift = 20
+reverb_size = 60
+reverb_decay = "5 s"
+reverb_mix = 40
+output = 7.3

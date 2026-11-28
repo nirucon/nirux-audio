@@ -1,0 +1,42 @@
+# A corroded mono lead: driven ladder into a pitched comb.
+name = "Rust Lead"
+category = "Leads"
+
+[params]
+o1_wave = "Saw"
+o1_shape = 40
+o1_level = 70
+o1_unison = "2"
+o1_detune = 15
+o2_wave = "Square"
+o2_shape = 70
+o2_oct = "+1"
+o2_level = 45
+f1_type = "Ladder"
+f1_cutoff = 1600
+f1_reso = 45
+f1_drive = 70
+f1_env = 35
+f1_key = 50
+f2_type = "Comb"
+f2_cutoff = 880
+f2_reso = 30
+f2_key = 100
+fenv_attack = "5"
+fenv_decay = "400"
+fenv_sustain = 30
+amp_attack = "5"
+amp_decay = "600"
+amp_sustain = 80
+amp_release = "300"
+voice_mode = "Mono"
+glide = 35
+velocity = 40
+tape_drive = 50
+delay_time = "1/8 D"
+delay_feedback = 30
+delay_mix = 22
+reverb_size = 40
+reverb_decay = "2 s"
+reverb_mix = 20
+output = 4.8

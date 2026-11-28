@@ -1,0 +1,34 @@
+# A slow, heavy mono sub for doom: sine and saw an octave down, ladder growl and glide.
+name = "Doom Sub"
+category = "Bass"
+
+[params]
+o1_wave = "Sine"
+o1_shape = 15
+o1_oct = "-1"
+o1_level = 80
+o2_wave = "Saw"
+o2_oct = "-1"
+o2_level = 30
+sub_level = 60
+sub_mode = "-2 Sine"
+f1_type = "Ladder"
+f1_cutoff = 380
+f1_reso = 20
+f1_drive = 45
+f1_env = 25
+f1_key = 20
+fenv_attack = "1"
+fenv_decay = "600"
+fenv_sustain = 20
+fenv_release = "400"
+amp_attack = "3"
+amp_decay = "1 s"
+amp_sustain = 85
+amp_release = "600"
+voice_mode = "Legato"
+glide = 60
+velocity = 40
+drift = 15
+tape_drive = 40
+output = -0.5
