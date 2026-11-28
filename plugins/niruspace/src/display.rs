@@ -165,6 +165,7 @@ fn draw_ir(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     let w = c.retro(glass.x + 9.0, ty, 1.2, on, None, &name);
     let chans = match sc(S_CH) as i32 {
         1 => "MONO",
+        3 => "MONO SPREAD",
         4 => "TRUE STEREO",
         _ => "STEREO",
     };

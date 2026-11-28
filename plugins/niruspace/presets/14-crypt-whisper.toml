@@ -1,0 +1,11 @@
+# A small dark stone crypt, bass-free and close: whispers, spoken word and noir vocals.
+name = "Crypt Whisper"
+category = "Rooms"
+
+[params]
+space = "Chamber"
+decay = 140
+low_cut = 250
+high_cut = 3000
+width = 160
+mix = 30

@@ -1,0 +1,17 @@
+# Doom and death leads: more into the amp, a forward middle that sings over the wall, the fizz cut.
+name = "Lead Wail"
+category = "Lead"
+
+[params]
+input = 6
+gate = -60
+tight = 80
+bass = -1
+mid = 5
+treble = 1
+presence = 2
+cab = "On"
+high_cut = 8500
+normalize = "On"
+mix = 100
+mode = "Mono"

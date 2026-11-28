@@ -14,6 +14,7 @@ pub const SWAP: usize = 9;
 pub const DUCKING: usize = 10;
 pub const MIX: usize = 11;
 pub const OUTPUT: usize = 12;
+pub const SPREAD: usize = 13;
 
 /// "File" plays the loaded impulse response; the others are built in.
 pub const SPACES: &[&str] = &[
@@ -31,7 +32,7 @@ pub const LOW_CUT_OFF: f32 = 20.0;
 pub const HIGH_CUT_OFF: f32 = 20000.0;
 pub const MAX_PREDELAY_MS: f32 = 500.0;
 
-pub static PARAMS: [ParamInfo; 13] = [
+pub static PARAMS: [ParamInfo; 14] = [
     ParamInfo::choice("space", "Space", "Space", SPACES, 1)
         .help("The loaded file or a built-in space"),
     ParamInfo::float(
@@ -96,4 +97,14 @@ pub static PARAMS: [ParamInfo; 13] = [
         .help("Dry and reverb balance"),
     ParamInfo::float("output", "Output", "Output", -24.0, 12.0, 0.0, Unit::Db)
         .help("Level after the mix"),
+    ParamInfo::float(
+        "spread",
+        "Mono Spread",
+        "Spread",
+        0.0,
+        100.0,
+        0.0,
+        Unit::Percent,
+    )
+    .help("Make a mono IR a stereo space"),
 ];

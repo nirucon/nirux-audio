@@ -1,0 +1,41 @@
+# Dread that will not stop climbing: scraped metal in a tuned comb, a bass rising for twenty-five seconds.
+name = "Rising Dread"
+category = "Dread"
+
+[params]
+o1_wave = "Metal"
+o1_shape = 80
+o1_oct = "-1"
+o1_level = 50
+o1_unison = "4"
+o1_detune = 40
+o2_wave = "Saw"
+o2_oct = "-2"
+o2_level = 40
+noise_level = 20
+noise_color = 30
+f1_type = "Comb"
+f1_cutoff = 110
+f1_reso = 70
+f1_key = 100
+f1_env = 0
+f2_type = "Low"
+f2_cutoff = 1800
+amp_attack = "6 s"
+amp_sustain = 100
+amp_release = "8 s"
+env3_attack = "25 s"
+env3_sustain = 100
+env3_release = "8 s"
+m1_src = "Env 3"
+m1_dst = "Pitch 2"
+m1_amount = 35
+m2_src = "Env 3"
+m2_dst = "Cutoff 2"
+m2_amount = 40
+drift = 35
+reverb_size = 90
+reverb_decay = "12 s"
+reverb_tone = 30
+reverb_mix = 40
+output = 10.4

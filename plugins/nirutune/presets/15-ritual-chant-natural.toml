@@ -1,0 +1,16 @@
+# Chants and ritual singing in a modal scale: a slow, light pull that keeps every slide, drift and ornament.
+name = "Ritual Chant Natural"
+category = "Vocals"
+
+[params]
+style = "Natural"
+scale = "Dorian"
+auto_key = "On"
+range = "Low male"
+amount = 50
+speed = 200
+humanize = 85
+vibrato = 100
+tolerance = 15
+glide = 80
+detect = 40

@@ -1,0 +1,42 @@
+# A heart beating under the floor: a sub thump twice a beat with a dark breath between (Hold on).
+name = "Catacomb Heartbeat"
+category = "Dread"
+
+[params]
+o1_wave = "Sine"
+o1_oct = "-2"
+o1_level = 85
+noise_level = 15
+noise_color = 20
+f1_type = "Low"
+f1_cutoff = 280
+f1_reso = 20
+f1_key = 0
+f1_env = 0
+amp_attack = 300
+amp_sustain = 100
+amp_release = "2 s"
+lfo1_shape = "Saw"
+lfo1_sync = "1/4"
+lfo1_mode = "Global"
+lfo1_phase = 50
+lfo2_shape = "Saw"
+lfo2_sync = "1/8"
+lfo2_mode = "Global"
+lfo2_phase = 50
+m1_src = "LFO 1"
+m1_dst = "Amp"
+m1_amount = -60
+m2_src = "LFO 2"
+m2_dst = "Amp"
+m2_amount = -35
+m3_src = "LFO 1"
+m3_dst = "Pitch"
+m3_amount = -20
+hold = "On"
+velocity = 10
+reverb_size = 70
+reverb_decay = "4 s"
+reverb_tone = 20
+reverb_mix = 25
+output = -8.5

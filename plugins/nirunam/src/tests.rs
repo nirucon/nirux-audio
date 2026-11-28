@@ -390,7 +390,7 @@ fn silence_stays_silent_and_extremes_stay_finite() {
 #[test]
 fn factory_presets_are_complete_and_unique() {
     let mut names = std::collections::HashSet::new();
-    assert!((8..=10).contains(&FACTORY.len()));
+    assert_eq!(FACTORY.len(), 15);
     for text in FACTORY {
         assert!(text.starts_with("# "), "a preset starts with a comment");
         let p = parse_preset(&PARAMS, text, true);
@@ -449,6 +449,13 @@ fn the_editor_fits_and_uses_every_parameter() {
 }
 
 /// The whole plugin with a standard WaveNet and a 200 ms cabinet.
+/// This thread's CPU time in seconds (`/proc/thread-self/schedstat`).
+fn thread_cpu() -> Option<f64> {
+    let s = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
+    let ns: u64 = s.split_whitespace().next()?.parse().ok()?;
+    Some(ns as f64 * 1e-9)
+}
+
 #[test]
 fn cost() {
     let dir = tmp("cost");
@@ -462,11 +469,21 @@ fn cost() {
         rig.set(params::BASS, 3.0);
         let secs = 4.0;
         let n = (sr * secs) as usize;
-        let mut l = sine(sr, 110.0, -12.0, n);
-        let mut r = l.clone();
-        let t = Instant::now();
-        rig.run(&mut l, &mut r);
-        let share = t.elapsed().as_secs_f64() / secs as f64 * 100.0;
+        let x = sine(sr, 110.0, -12.0, n);
+        // Thread CPU time (other work on the machine does not count), wall
+        // time where it cannot be read; the best of three rounds, since a
+        // busy machine (shared cores, lower clocks) only slows a round.
+        let mut used = f64::MAX;
+        for _ in 0..3 {
+            let (mut l, mut r) = (x.clone(), x.clone());
+            let (t, c0) = (Instant::now(), thread_cpu());
+            rig.run(&mut l, &mut r);
+            used = used.min(match (c0, thread_cpu()) {
+                (Some(a), Some(b)) if b > a => b - a,
+                _ => t.elapsed().as_secs_f64(),
+            });
+        }
+        let share = used / secs as f64 * 100.0;
         eprintln!(
             "NIRUNAM, standard WaveNet + 200 ms IR, {} at {sr} Hz: {share:.2} % of a core",
             if mode > 0.5 { "stereo" } else { "mono" }
@@ -480,4 +497,58 @@ fn cost() {
 
 fn engine_fma() -> bool {
     crate::nam::kern::has_fma()
+}
+
+#[test]
+fn switching_mono_to_stereo_does_not_jump() {
+    // An LSTM keeps a long memory: in Mono the right model idles with the
+    // state it had, so without care the right side starts from it.
+    let dir = tmp("widen");
+    let sr = 48000.0;
+    let mut rig = Rig::new(sr);
+    rig.set(params::CAB, 0.0);
+    let lstm = write_model(
+        &dir,
+        "Lstm.nam",
+        "LSTM",
+        r#"{"input_size": 1, "hidden_size": 8, "num_layers": 1}"#,
+        3,
+    );
+    rig.load(0, &lstm);
+    let blk = 4800;
+    let x = sine(sr, 110.0, -6.0, blk);
+    let quiet = sine(sr, 110.0, -40.0, blk);
+    // Stereo with a loud right side, then Mono for a while with a quiet
+    // input, then Stereo again: the right side should go on from the left.
+    let play = |rig: &mut Rig, a: &[f32], b: &[f32], blocks: usize| {
+        let mut out = Vec::new();
+        for _ in 0..blocks {
+            let (mut l, mut r) = (a.to_vec(), b.to_vec());
+            rig.run(&mut l, &mut r);
+            out.push((l, r));
+        }
+        out
+    };
+    let worst = |rig: &mut Rig| {
+        rig.set(params::MODE, 1.0);
+        play(rig, &quiet, &x, 10);
+        rig.set(params::MODE, 0.0);
+        play(rig, &quiet, &quiet, 10);
+        rig.set(params::MODE, 1.0);
+        let out = play(rig, &quiet, &quiet, 5);
+        // How far the right side strays from the left (they get the same
+        // input, so they should agree) in the first 300 ms of stereo.
+        let l: Vec<f32> = out[..3].iter().flat_map(|o| o.0.clone()).collect();
+        let r: Vec<f32> = out[..3].iter().flat_map(|o| o.1.clone()).collect();
+        let base = rms(&l).max(1e-9);
+        let d: Vec<f32> = l.iter().zip(&r).map(|(a, b)| a - b).collect();
+        20.0 * (rms(&d) / base).log10()
+    };
+    let now = worst(&mut rig);
+    rig.p.widen_off_for_test = true;
+    let before = worst(&mut rig);
+    eprintln!("mono to stereo: right side off by {before:.1} dB before, {now:.1} dB now");
+    assert!(now < -60.0, "{now}");
+    assert!(before > now + 20.0, "{before} {now}");
+    std::fs::remove_dir_all(&dir).unwrap();
 }

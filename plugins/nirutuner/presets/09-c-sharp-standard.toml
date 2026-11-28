@@ -1,0 +1,9 @@
+# Six-string guitar a half step down from D, C# F# B E G# C#: the classic stoner and doom tuning.
+name = "C# Standard"
+category = "Guitar"
+
+[params]
+reference = 440
+tuning = "C# Standard"
+mute = "Off"
+response = "Medium"

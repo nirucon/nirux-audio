@@ -686,10 +686,22 @@ fn changing_the_range_asks_for_a_restart() {
     assert!(rig.p.needs_restart(&v));
 }
 
+/// The index of the factory preset called `name`.
+fn preset_at(name: &str) -> usize {
+    FACTORY
+        .iter()
+        .position(|t| parse_preset(&PARAMS, t, true).name == name)
+        .unwrap_or_else(|| panic!("{name}"))
+}
+
 #[test]
 fn silence_in_gives_silence_out() {
     let _s = serial();
-    for i in [1usize, 8, 9] {
+    for i in [
+        preset_at("Natural Vocal"),
+        preset_at("Hard Tune"),
+        preset_at("Robot Doom"),
+    ] {
         let p = parse_preset(&PARAMS, FACTORY[i], true);
         let mut rig = Rig::new(48000.0, &p.values);
         let y = rig.run(&vec![0.0; 48000]);
@@ -1127,8 +1139,8 @@ fn factory_presets_are_complete_and_unique() {
         }
     }
     assert_eq!(parse_preset(&PARAMS, FACTORY[0], true).name, "Init");
-    assert_eq!(FACTORY.len(), 14);
-    let hard = parse_preset(&PARAMS, FACTORY[8], true);
+    assert_eq!(FACTORY.len(), 18);
+    let hard = parse_preset(&PARAMS, FACTORY[preset_at("Hard Tune")], true);
     assert_eq!(hard.name, "Hard Tune");
     assert_eq!(hard.values[STYLE], HARD as f32);
 }
@@ -1300,13 +1312,19 @@ fn glides_and_note_steps_do_not_click() {
         worst
     };
     let base = rough(&x);
-    for i in [1usize, 7, 8, 9] {
+    let hard_at = preset_at("Hard Tune");
+    for i in [
+        preset_at("Natural Vocal"),
+        preset_at("Tight Pop"),
+        hard_at,
+        preset_at("Robot Doom"),
+    ] {
         let p = parse_preset(&PARAMS, FACTORY[i], true);
         let (y, lat) = through(&p.values, &x, sr);
         let r = rough(&y[lat..]);
         eprintln!("{}: roughness {:.2} x input", p.name, r / base);
         assert!(r < base * 2.0, "{}: roughness {r} vs {base}", p.name);
-        if i == 8 {
+        if i == hard_at {
             // Hard Tune: the glide comes out as steps on the semitones.
             let w = (0.03 * sr) as usize;
             let (mut on, mut all) = (0, 0);

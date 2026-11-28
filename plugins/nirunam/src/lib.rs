@@ -26,14 +26,19 @@ use tone::{Cut, DcBlock, Delay, Eq, Gate};
 pub static FACTORY: &[&str] = &[
     include_str!("../presets/01-init.toml"),
     include_str!("../presets/02-clean-di.toml"),
+    include_str!("../presets/07-ambient-clean.toml"),
+    include_str!("../presets/13-post-punk-jangle.toml"),
+    include_str!("../presets/09-crunch-rhythm.toml"),
     include_str!("../presets/03-doom-wall.toml"),
+    include_str!("../presets/11-funeral-doom.toml"),
     include_str!("../presets/04-death-tight.toml"),
     include_str!("../presets/05-sludge-fuzz.toml"),
-    include_str!("../presets/06-bass-grind.toml"),
-    include_str!("../presets/07-ambient-clean.toml"),
     include_str!("../presets/08-black-buzz.toml"),
-    include_str!("../presets/09-crunch-rhythm.toml"),
+    include_str!("../presets/15-lead-wail.toml"),
+    include_str!("../presets/06-bass-grind.toml"),
+    include_str!("../presets/14-doom-bass.toml"),
     include_str!("../presets/10-ritual-drone.toml"),
+    include_str!("../presets/12-industrial-grind.toml"),
 ];
 
 pub const INFO: PluginInfo = PluginInfo {
@@ -137,6 +142,9 @@ pub fn editor_spec() -> EditorSpec {
     }
 }
 
+/// `widen` when no mono to stereo crossfade runs.
+const WIDEN_END: u32 = u32::MAX;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Fade {
     Steady,
@@ -169,6 +177,14 @@ pub struct NiruNam {
     fade: Ramp,
     fade_state: Fade,
     cab_live: bool,
+    /// Mono in the last block; after a switch to stereo, samples since it
+    /// (the right side fades over from the left while its own model,
+    /// filters and cabinet, idle in mono, settle).
+    was_mono: bool,
+    widen: u32,
+    /// Tests: play as before 0.6 (no crossfade).
+    #[cfg(test)]
+    pub(crate) widen_off_for_test: bool,
     dry: [Vec<f32>; 2],
     wet: [Vec<f32>; 2],
     gain: [Vec<f32>; 2],
@@ -199,7 +215,14 @@ impl NiruNam {
             for (a, b) in l.iter_mut().zip(r.iter()) {
                 *a = 0.5 * (*a + b);
             }
+        } else if self.was_mono {
+            self.widen = 0;
+            #[cfg(test)]
+            if self.widen_off_for_test {
+                self.widen = WIDEN_END;
+            }
         }
+        self.was_mono = mono;
         // New engines: fade the model out, swap, fade back in.
         if self.amp_box.pending() && self.fade_state == Fade::Steady {
             self.fade_state = Fade::Out;
@@ -308,6 +331,20 @@ impl NiruNam {
         }
         if mono {
             r.copy_from_slice(l);
+        } else if self.widen < WIDEN_END {
+            // Mono to stereo: the right side idled in mono, so its model,
+            // filters and cabinet hold an old state. It plays the left side
+            // for 100 ms, then fades over to its own in 150 ms.
+            let (wait, len) = (0.1 * self.sr, 0.15 * self.sr);
+            for (a, b) in l.iter().zip(r.iter_mut()) {
+                let t = ((self.widen as f32 - wait) / len).clamp(0.0, 1.0);
+                let w = t * t * (3.0 - 2.0 * t);
+                *b = a + w * (*b - a);
+                self.widen = self.widen.saturating_add(1);
+            }
+            if self.widen as f32 >= wait + len {
+                self.widen = WIDEN_END;
+            }
         }
     }
 }
@@ -373,6 +410,10 @@ impl Plugin for NiruNam {
             fade: Self::ramp(sr, 12.0, 1.0),
             fade_state: Fade::Steady,
             cab_live: false,
+            was_mono: false,
+            widen: WIDEN_END,
+            #[cfg(test)]
+            widen_off_for_test: false,
             dry: [vec![0.0; MAXB], vec![0.0; MAXB]],
             wet: [vec![0.0; MAXB], vec![0.0; MAXB]],
             gain: [vec![0.0; MAXB], vec![0.0; MAXB]],

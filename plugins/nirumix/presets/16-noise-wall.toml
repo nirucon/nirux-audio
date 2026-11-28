@@ -1,0 +1,13 @@
+# Death industrial noise, feedback or power electronics: priority 3, sub rumble out, harsh top tamed.
+name = "Noise Wall"
+category = "FX"
+
+[params]
+role = "FX/Ambience"
+priority = "3"
+hpf = 50
+eq4_freq = 6000
+eq4_gain = -2.5
+eq4_shelf = 1
+eq4_q = 0.7
+mono_bass = 120

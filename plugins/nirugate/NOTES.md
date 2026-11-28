@@ -26,7 +26,20 @@ in ──┬──────────── look-ahead delay ── gate �
 ## Gate and expander
 
 - Detector: the key (mono sum) through the key high-pass and low-pass (12
-  dB/oct each, skipped when Off), then a peak follower with an 8 ms decay.
+  dB/oct each, skipped when Off), then a peak follower that holds each
+  peak for 12.5 ms (renewed by any peak within 1.5 dB of it) and then
+  decays in 8 ms. The hold is new in 0.6 and a bug fix: before, the
+  follower decayed between the peaks of a low note (13.6 dB between the
+  peaks of a 40 Hz tone), so a bass or down-tuned guitar near the
+  threshold made the gate flap at twice the note with a short Hold, and
+  a keyed or self ducker ripple. Measured on E1 (41.2 Hz) 1 dB over the
+  threshold, Hold 0, Release 20 ms: the gain dipped to -2.1 dB twice a
+  cycle (sidebands at -24 dB) and now stays at 0 dB (-48 dB, the
+  measurement's floor); a self ducker on the same note: -16 dB of
+  ripple products before, -48 dB now. The gate and the ducker now let go
+  up to 12.5 ms later than before on a falling key (under Hold and
+  Release, which are usually longer). The ducker's key uses the same
+  follower.
 - Gate mode: opens when the key passes Threshold; closes only when it falls
   below Threshold minus Hysteresis and Hold has run out. A key that stays
   inside the band neither opens a closed gate nor closes an open one.
@@ -118,11 +131,17 @@ configuration, add a sidechain input).
 
 ## Presets
 
-Init; Drums: Tight Industrial Kick, Snare Gate, Tom Cleaner, Gated Reverb
-Tail (keyed from a snare on the sidechain, falls back to the reverb
-itself); Gate: Doom Guitar Gate, Noise Gate Vocal (1:4 expander);
-Transients: Punch Up, Soften Drums, Sustain Swell; Duck and pump: Sidechain
-Duck (bass under kick), Pad Pump 1/4, Pump 1/8 Triplet, Choppy Gate (1/16
+Init; Drums: Tight Industrial Kick, Snare Gate, Industrial Gated Snare
+(0.6: crack and room pushed up by the shaper, cut dead after 90 ms), Tom
+Cleaner, Gated Reverb Tail (keyed from a snare on the sidechain, falls back
+to the reverb itself); Gate: Doom Guitar Gate, Death Metal Chug Gate (0.6:
+shut between palm-muted stabs, 5 ms look-ahead), Noise Gate Vocal (1:4
+expander), Growl Vocal Gate (0.6: a gentler 1:4 expander for growls and
+screams); Transients: Punch Up, Soften Drums, Sustain Swell, Metal Hit
+Choke (0.6: harder strike, ring choked, for scrap metal); Duck and pump:
+Sidechain Duck (bass under kick), Kick Breathes Drone (0.6: a gentle,
+slow dip of a drone under the kick), Pad Pump 1/4, Drone Breath 1/2 (0.6:
+one slow, deep breath per half note), Pump 1/8 Triplet, Choppy Gate (1/16
 chop, tremolo-like).
 
 ## Cost
@@ -135,7 +154,9 @@ about 0.4 to 0.6 ms (snap, busy machine up to 0.9 ms).
 ## Tests (`cargo test -p nirugate --release`)
 
 Silence in gives silence out for every preset; gate opens and closes at the
-threshold with hysteresis and hold; expander ratios; look-ahead latency
+threshold with hysteresis and hold; a low note near the threshold does not
+make the gate chatter or a self ducker ripple (measured against the old
+detector); expander ratios; look-ahead latency
 equals the measured impulse delay at 44.1 to 192 kHz and a change applies
 on reset; look-ahead lets the start of a hit through; the key filter
 changes detection; sidechain keying (feeding `Context::sidechain`) and the

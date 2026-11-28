@@ -1,0 +1,17 @@
+# Funeral doom chords that ring for bars: no tightening, a deep low end, soft and dark on top, a slow gate.
+name = "Funeral Doom"
+category = "Heavy"
+
+[params]
+input = 2
+gate = -70
+tight = 20
+bass = 5
+mid = -2
+treble = -3
+presence = -1
+cab = "On"
+high_cut = 6500
+normalize = "On"
+mix = 100
+mode = "Mono"

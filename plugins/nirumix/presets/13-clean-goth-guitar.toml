@@ -1,0 +1,15 @@
+# Chorused clean goth or post-punk guitar: wide, no lows, ducking at 2.5 kHz when the vocal sings.
+name = "Clean Goth Guitar"
+category = "Guitars"
+
+[params]
+role = "Guitar"
+priority = "3"
+hpf = 110
+eq2_freq = 280
+eq2_gain = -2
+eq2_q = 1
+width = 125
+unmask = 3
+unmask_freq = 2500
+unmask_q = 1

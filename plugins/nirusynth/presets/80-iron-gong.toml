@@ -1,0 +1,39 @@
+# A great iron gong: FM that flares at the strike, a long bloom of metal and a slow shimmer.
+name = "Iron Gong"
+category = "Ritual Percussion"
+
+[params]
+o1_wave = "Metal"
+o1_shape = 40
+o1_oct = "-1"
+o1_level = 70
+o2_level = 0
+o3_wave = "Sine"
+o3_oct = "+1"
+o3_semi = 7
+o3_level = 0
+fm_source = "Osc 3"
+fm_amount = 25
+f1_type = "Low"
+f1_cutoff = 5000
+f1_env = 30
+fenv_attack = 1
+fenv_decay = "3 s"
+fenv_sustain = 0
+amp_attack = 2
+amp_decay = "12 s"
+amp_sustain = 0
+amp_release = "10 s"
+lfo1_shape = "Sine"
+lfo1_rate = 0.4
+m1_src = "Amp Env"
+m1_dst = "FM"
+m1_amount = 30
+m2_src = "LFO 1"
+m2_dst = "Pitch"
+m2_amount = 3
+velocity = 70
+reverb_size = 90
+reverb_decay = "10 s"
+reverb_mix = 35
+output = 4.1

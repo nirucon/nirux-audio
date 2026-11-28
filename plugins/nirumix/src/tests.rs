@@ -278,6 +278,16 @@ fn balance_targets_depend_on_the_genre() {
     let amb = mix::analyse(tracks(-14.0, -16.0, -17.0), 2);
     let row = |r: &mix::Report, i: usize| r.balance.iter().find(|b| b.track == i).unwrap().dev;
     assert!(row(&amb, 0) > row(&r, 0));
+    // Every genre has its targets (0.6 added Lofi noir, Retro dark and
+    // Pagan/Martial), and the names fit under the Genre knob.
+    assert_eq!(GENRES.len(), mix::TARGETS.len());
+    assert!(GENRES.iter().skip(7).all(|g| g.len() <= 13), "{GENRES:?}");
+    let t = |g: &str, r: usize| mix::TARGETS[GENRES.iter().position(|x| *x == g).unwrap()][r];
+    // Lofi noir: keys over guitar; Retro dark: kick louder than in Lofi
+    // noir; Pagan/Martial: percussion near the top.
+    assert!(t("Lofi noir", role::SYNTH) > t("Lofi noir", role::GUITAR));
+    assert!(t("Retro dark", role::KICK) > t("Lofi noir", role::KICK));
+    assert!(t("Pagan/Martial", role::PERC) > t("Doom/Sludge", role::PERC) + 5.0);
 }
 
 #[test]
@@ -821,7 +831,7 @@ fn factory_presets_are_complete_and_unique() {
         }
     }
     assert_eq!(parse_preset(&PARAMS, FACTORY[0], true).name, "Init");
-    assert_eq!(FACTORY.len(), 10);
+    assert_eq!(FACTORY.len(), 16);
     // Presets set roles: all but Init differ in role or priority or fixes.
     let all: Vec<Vec<f32>> = FACTORY
         .iter()

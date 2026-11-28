@@ -31,7 +31,8 @@ pub const STROBE_RECT: R = R::new(28.0, 242.0, 556.0, 58.0);
 pub const STRINGS_RECT: R = R::new(28.0, 306.0, 556.0, 46.0);
 pub const LIST_GROUP: R = R::new(608.0, 64.0, 196.0, 410.0);
 pub const LIST_RECT: R = R::new(616.0, 84.0, 180.0, 380.0);
-const ROW_H: f32 = 18.0;
+/// Every tuning gets a row (18 px while 21 fit, less since 0.6 added four).
+pub const ROW_H: f32 = (LIST_RECT.h - 4.0) / NAMES.len() as f32;
 
 /// Within this many cents the tuner says "in tune".
 pub const IN_TUNE: f32 = 1.0;

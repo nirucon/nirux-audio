@@ -82,7 +82,7 @@ pub static PARAMS: [ParamInfo; COUNT] = [
         0.0,
         Unit::Signed,
     )
-    .help("Notes this close are left alone"),
+    .help("Notes this close (cents) stay as sung"),
     ParamInfo::float(
         "formant",
         "Formant (semitones)",
@@ -92,7 +92,7 @@ pub static PARAMS: [ParamInfo; COUNT] = [
         0.0,
         Unit::Signed,
     )
-    .help("Moves the voice character up or down"),
+    .help("Voice character up or down, semitones"),
     ParamInfo::float(
         "detect",
         "Detect sensitivity",
@@ -151,7 +151,7 @@ mod help {
     fn every_param_has_help() {
         for p in super::PARAMS.iter() {
             let n = p.help.chars().count();
-            assert!(n > 0 && n <= 44, "{}: help is {n} characters", p.key);
+            assert!(n > 0 && n < 40, "{}: help is {n} characters", p.key);
             assert!(
                 !p.help.contains(['\u{2013}', '\u{2014}']),
                 "{}: no long dashes",

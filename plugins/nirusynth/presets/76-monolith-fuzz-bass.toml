@@ -1,0 +1,39 @@
+# A mono doom bass to double the guitars: detuned saw and pulse, a driven ladder and hot tape.
+name = "Monolith Fuzz Bass"
+category = "Doom"
+
+[params]
+o1_wave = "Saw"
+o1_oct = "-1"
+o1_level = 70
+o1_unison = "3"
+o1_detune = 12
+o2_wave = "Square"
+o2_shape = 30
+o2_oct = "-1"
+o2_fine = -6
+o2_level = 50
+sub_level = 40
+sub_mode = "-1 Sine"
+f1_type = "Ladder"
+f1_cutoff = 650
+f1_reso = 25
+f1_drive = 85
+f1_key = 30
+f1_env = 25
+fenv_attack = 5
+fenv_decay = 900
+fenv_sustain = 30
+fenv_release = 300
+amp_attack = 8
+amp_decay = 1000
+amp_sustain = 85
+amp_release = 400
+voice_mode = "Mono"
+glide = 40
+drift = 10
+velocity = 30
+tape_drive = 70
+tape_mix = 100
+reverb_mix = 8
+output = 2.9

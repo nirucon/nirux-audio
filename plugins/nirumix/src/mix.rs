@@ -272,7 +272,7 @@ pub struct Report {
 /// fitted reference level is 0; louder is higher).
 /// Columns: Kick, Snare, Drums bus, Bass, Guitar, Vocal lead, Backing
 /// vocal, Synth/Keys, Pad/Drone, FX/Ambience, Percussion, Master, Other.
-pub const TARGETS: [[f32; 13]; 7] = [
+pub const TARGETS: [[f32; 13]; 10] = [
     // Doom/Sludge: the guitar wall and the bass carry it, vocals sit in.
     [
         -3.0, -4.0, -1.0, -2.0, 0.0, -3.0, -8.0, -7.0, -6.0, -10.0, -9.0, 0.0, -6.0,
@@ -300,6 +300,22 @@ pub const TARGETS: [[f32; 13]; 7] = [
     // Rock/Pop reference.
     [
         -2.0, -2.0, 0.0, -3.0, -4.0, 0.0, -7.0, -6.0, -9.0, -11.0, -9.0, 0.0, -6.0,
+    ],
+    // Lofi noir: the keys and a close voice lead; dusty, soft drums, the
+    // upright bass under them, the room kept low.
+    [
+        -5.0, -6.0, -3.0, -3.0, -4.0, -1.0, -7.0, 0.0, -5.0, -6.0, -8.0, 0.0, -5.0,
+    ],
+    // Retro dark: big gated drums, a driving synth bass and the lead synth
+    // up front, pads behind, the voice one layer among them.
+    [
+        -1.0, -2.0, 0.0, -2.0, -5.0, -3.0, -8.0, 0.0, -5.0, -8.0, -6.0, 0.0, -5.0,
+    ],
+    // Pagan/Martial (pagan and martial industrial): war drums and metal
+    // percussion carry it, chants and
+    // synths over them, noise and ambience close behind.
+    [
+        -2.0, -3.0, 0.0, -3.0, -4.0, -2.0, -5.0, -2.0, -4.0, -5.0, -1.0, 0.0, -5.0,
     ],
 ];
 

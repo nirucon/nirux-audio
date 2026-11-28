@@ -1,0 +1,17 @@
+# Old-school goth and post-punk clean: thin, bright and chiming, made for chorus and delay after it.
+name = "Post-Punk Jangle"
+category = "Clean"
+
+[params]
+input = -4
+gate = -75
+tight = 130
+bass = -4
+mid = -2
+treble = 4
+presence = 3
+cab = "On"
+high_cut = 15000
+normalize = "On"
+mix = 100
+mode = "Stereo"

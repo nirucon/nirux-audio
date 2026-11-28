@@ -1,0 +1,41 @@
+# A mournful legato cello for doom melodies: a slow vibrato that grows into each note and a dotted echo.
+name = "Lament Cello Lead"
+category = "Doom"
+
+[params]
+o1_wave = "Cello"
+o1_shape = 30
+o1_level = 80
+o2_wave = "Cello"
+o2_shape = 50
+o2_fine = 7
+o2_level = 35
+f1_type = "Low"
+f1_cutoff = 4000
+f1_reso = 10
+f1_key = 50
+f1_env = 10
+amp_attack = 180
+amp_decay = 1000
+amp_sustain = 90
+amp_release = 900
+lfo1_shape = "Sine"
+lfo1_rate = 5.2
+lfo1_fade = "1.2 s"
+lfo2_shape = "Sine"
+lfo2_rate = 0.3
+m1_src = "LFO 1"
+m1_dst = "Pitch"
+m1_amount = 9
+m2_src = "LFO 2"
+m2_dst = "Cutoff"
+m2_amount = 8
+voice_mode = "Legato"
+glide = 120
+delay_time = "1/4 D"
+delay_feedback = 30
+delay_mix = 18
+reverb_size = 80
+reverb_decay = "6 s"
+reverb_mix = 30
+output = 4.6

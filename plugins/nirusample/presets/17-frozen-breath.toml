@@ -1,0 +1,26 @@
+# One instant frozen into tiny, dense grains: a buzzing, breathing spectral hold of any sound.
+name = "Frozen Breath"
+category = "Drones"
+
+[params]
+mode = "Granular"
+position = 40
+spray = 8
+grain_size = 28
+density = 140
+freeze = "On"
+attack = "1 s"
+release = "4 s"
+filter = "Band"
+cutoff = 1500
+reso = 20
+lfo_shape = "Smooth"
+lfo_rate = 0.05
+lfo_filter = 35
+lfo_position = 6
+age = 10
+reverb = 50
+reverb_size = 80
+reverb_decay = "14 s"
+width = 160
+output = -3

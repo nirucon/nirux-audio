@@ -1,0 +1,12 @@
+# A lead synth or keys line: priority 4, no rumble, the 300 Hz mud trimmed, mono in the lows.
+name = "Synth Lead"
+category = "Keys"
+
+[params]
+role = "Synth/Keys"
+priority = "4"
+hpf = 70
+eq2_freq = 300
+eq2_gain = -1.5
+eq2_q = 1
+mono_bass = 120

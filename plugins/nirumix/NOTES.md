@@ -12,8 +12,14 @@ plugin starts helper threads).
 
 1. Put one NIRUMIX last on every track you want in the picture, and
    optionally one on the master (role Master). Load the preset that fits
-   (Kick, Bass, Doom Guitar, Lead Vocal, Growl Vocal, Pad/Drone, Drum Bus,
-   Master Overview, Ambience) or set Role and Priority by hand.
+   (Drums: Kick, Snare, Ritual Percussion, Drum Bus; Bass; Guitars: Doom
+   Guitar, Clean Goth Guitar; Vocals: Lead Vocal, Growl Vocal, Backing
+   Choir; Keys: Pad/Drone, Synth Lead; FX: Ambience, Noise Wall; Master:
+   Master Overview; the 0.6 additions are Snare, Ritual Percussion, Clean
+   Goth Guitar, Backing Choir, Synth Lead and Noise Wall) or set Role and
+   Priority by hand. Loading a preset also sets Genre back to its default
+   (the kit applies every value of a preset), so choose the Genre after
+   the preset.
 2. Priority (1 low to 5 high) says what must be heard: the lead vocal is
    usually 5, the kick 4, pads and ambience 1 or 2. Masking is judged by
    it, and Unmask only ducks a track for tracks with a higher priority.
@@ -78,7 +84,13 @@ removed is dropped. Up to 64 instances.
   victim has the higher priority, Unmask is offered as the dynamic
   alternative.
 - Balance: every role has a target level per genre (Doom/Sludge, Death
-  industrial, Dark ambient, Goth rock, Black metal, Folk/Pagan, Rock/Pop).
+  industrial, Dark ambient, Goth rock, Black metal, Folk/Pagan, Rock/Pop,
+  and from 0.6 Lofi noir, Retro dark and Pagan/Martial). Lofi noir: the
+  keys and a close voice lead, soft dusty drums, the upright bass under
+  them. Retro dark: big drums, a driving synth bass and the lead synth up
+  front, the voice one layer among them. Pagan/Martial (pagan and martial
+  industrial): war drums and metal percussion carry it, chants and synths
+  over them, noise and ambience close behind.
   The reference is fitted to the tracks (weighted by priority), so the
   targets are relative and do not depend on the number of tracks. Tracks
   more than 2 dB off get a Trim suggestion of about three quarters of the

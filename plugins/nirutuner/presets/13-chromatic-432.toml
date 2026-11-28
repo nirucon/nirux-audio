@@ -1,0 +1,9 @@
+# Chromatic against A4 at 432 Hz, steady reading: for drones, bowls and instruments tuned to 432.
+name = "Chromatic 432 Hz"
+category = "Reference"
+
+[params]
+reference = 432
+tuning = "Chromatic"
+mute = "Off"
+response = "Steady"

@@ -123,7 +123,7 @@ fn factory_presets_are_complete_and_unique() {
             }
         }
     }
-    assert_eq!(FACTORY.len(), 10);
+    assert_eq!(FACTORY.len(), 16);
     assert_eq!(parse_preset(&PARAMS, FACTORY[0], true).name, "Init");
 }
 
@@ -131,7 +131,7 @@ fn factory_presets_are_complete_and_unique() {
 fn every_parameter_has_help() {
     for p in PARAMS.iter() {
         assert!(
-            !p.help.is_empty() && p.help.len() <= 40,
+            !p.help.is_empty() && p.help.chars().count() < 40,
             "{}: {}",
             p.key,
             p.help
@@ -672,4 +672,44 @@ fn the_display_follows_state() {
     }
     let s = engine::stamp();
     assert_eq!(s.len(), 19, "{s}");
+}
+
+#[test]
+fn mono_spread_widens_a_mono_file() {
+    let sr = 48000.0;
+    // A mono noise IR, 1.5 s.
+    let mut g = Noise::new(31);
+    let h: Vec<f32> = (0..72000)
+        .map(|k| 0.2 * g.next() * (-(k as f32) / 9000.0).exp())
+        .collect();
+    let file = write_ir("mono-room.wav", 48000, &[h]);
+    let mut v = defaults();
+    v[SPACE] = 0.0;
+    v[MIX] = 100.0;
+    let side_share = |v: &[f32]| {
+        let (mut p, shared) = plugin_with(sr, v, Some(&file));
+        let n = 48000;
+        let mut g = Noise::new(8);
+        let mut l: Vec<f32> = (0..n).map(|_| 0.3 * g.next()).collect();
+        let mut r = l.clone();
+        run(&mut p, &shared, sr, &mut l, &mut r, 256);
+        let e = |x: &[f32]| x.iter().map(|v| v * v).sum::<f32>();
+        let side: Vec<f32> = l.iter().zip(&r).map(|(a, b)| 0.5 * (a - b)).collect();
+        let mid: Vec<f32> = l.iter().zip(&r).map(|(a, b)| 0.5 * (a + b)).collect();
+        (e(&side) / e(&mid), shared.scope[engine::S_CH].get())
+    };
+    // Off (as before 0.6): a mono reverb.
+    let (s0, ch0) = side_share(&v);
+    assert!(s0 < 1e-6, "{s0}");
+    assert_eq!(ch0, 1.0);
+    // Full spread: side about as strong as mid (bass stays in the middle).
+    v[SPREAD] = 100.0;
+    let (s1, ch1) = side_share(&v);
+    eprintln!("mono spread: side/mid energy {s1:.2}");
+    assert!(s1 > 0.5 && s1 < 1.2, "{s1}");
+    assert_eq!(ch1, 3.0);
+    // Width now works on it: 200 % widens further.
+    v[WIDTH] = 200.0;
+    let (s2, _) = side_share(&v);
+    assert!(s2 > 2.5 * s1, "{s1} {s2}");
 }

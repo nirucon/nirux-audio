@@ -1,0 +1,20 @@
+# Snare with room or reverb: the crack and the room pushed up, then cut dead after 90 ms, the industrial gated snare.
+name = "Industrial Gated Snare"
+category = "Drums"
+
+[params]
+gate_on = 1
+threshold = -26
+range = 80
+attack = 0.05
+hold = 90
+release = 15
+hysteresis = 4
+lookahead = "1 ms"
+key_hpf = 200
+key_lpf = 8000
+shape_on = 1
+tr_attack = 6
+tr_sustain = 9
+tr_speed = 60
+clip_guard = 1

@@ -13,7 +13,7 @@ one of three modes: Classic, Granular or Slice.
 | File | Contents |
 | --- | --- |
 | `src/params.rs` | The parameter table (50 rows, append only) and the choice lists (append only) |
-| `src/sample.rs` | `Sample` (host-rate audio, normalize gain, transient candidates), loading, the waveform for the display, the mailbox and the loader thread |
+| `src/sample.rs` | `Sample` (host-rate audio, normalize gain, transient candidates, band-limited copies), loading, the waveform for the display, the mailbox and the loader thread |
 | `src/wav.rs` | WAV reading, copied from NIRUNAM |
 | `src/resample.rs` | Windowed-sinc offline resampler, copied from NIRUNAM (its host/model pair left out) |
 | `src/engine.rs` | Voices, note handling, the three play modes, grains, slices |
@@ -51,7 +51,8 @@ All modes play the region between Start and End.
 
 **Classic.** Pitched across the keyboard: the Root key plays the sample as
 is, other keys transpose by equal-tempered semitones (plus Transpose, Fine,
-bend, the LFO). Reads use 4-point cubic Hermite interpolation. One-shot:
+bend, the LFO). Reads use 4-point cubic Hermite interpolation of the
+sample, or of band-limited copies far above the root (see below). One-shot:
 the voice plays the region once (with a 3 ms fade at the far end) and ends
 even with the key held. Loop: from Start into the loop, then between Loop
 In and Loop Out until the release ends. The seam is crossfaded with equal
@@ -60,6 +61,32 @@ material after Loop In fades in, then the read jumps to Loop In + X (X is
 X-Fade times half the loop). No material before the loop is needed, so a
 loop starting at 0 also works. Reverse plays from End backwards and loops
 backwards the same way.
+
+**Band-limited playback (0.6).** On load the loader thread also builds
+five band-limited copies: each is the one before low-passed (a 97-tap
+Kaiser-windowed sinc, flat to 0.2 of its rate, at least 80 dB down from
+0.25) and decimated by two, so copy k sits at 1/2^k of the rate and
+playing it 2^k times faster is alias free. They cost 0.97 x the sample's
+memory and about 0.4 s of loader time per minute of stereo. Classic and
+Slice choose per control slice (16 samples, so bends and the LFO follow):
+the sample itself up to half an octave above the root (unchanged, and
+downward), a blend that reaches the first copy at exactly an octave, and
+from there within each octave the copy of that octave up to 0.4 of it and
+the next copy from 0.6 on (blended between; the top of the sound stays at
+14 kHz or more at 48 kHz). Each grain reads one copy, chosen when it
+starts. Measured on a band-limited sawtooth at 201.3 Hz (energy away from
+its harmonics, relative to all of it; old: plain cubic reads):
+
+| Above the root | +5 | +9 | +12 | +14 | +17 | +19 | +21 | +24 | +28 | +31 | +36 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Old (dB) | -30 | -26 | -23 | -23 | -22 | -21 | -20 | -18 | -17 | -16 | -14 |
+| Now (dB) | -30 | -32 | -65 | -47 | -29 | -33 | -32 | -63 | -27 | -30 | -62 |
+
+Its harmonics above 8 kHz stay within 2.5 dB of an ideal sawtooth's. What
+remains between octaves is Hermite imaging of each copy's top (as near the
+root today); a 2x-oversampled pyramid would remove it at twice the memory.
+Old projects play as before up to half an octave above the root and
+downward; higher up they play cleaner (a fix, not a new sound).
 
 **Granular.** Each voice has a playhead that starts at Position (a fraction
 of the region) and moves at 1 / Stretch of real time (Stretch 8 plays the
@@ -159,6 +186,14 @@ whatever is loaded. Good pairings:
 | Scrap Metal Keys | Slices | a recording of hits on metal, one hit per key |
 | Ritual Objects | Slices | bowls, bones, rattles, drums, wood |
 | Rust Rhythm | Slices | any drum loop or rhythmic recording, 16 equal pieces |
+| Sub Rumble | Drones | anything: two octaves down, looped and darkened (0.6) |
+| Frozen Breath | Drones | breath, a voice, a cymbal: one instant as a buzzing hold (0.6) |
+| Noir Keys | Keys | a piano, guitar or vibraphone note: smoky lofi keys (0.6) |
+| Haunted Music Box | Keys | a bell, glockenspiel or bright pluck, an octave up (0.6) |
+| Throat of the Earth | Voices | a sung, chanted or growled voice, an octave down (0.6) |
+| Litany Loop | Voices | chant, a drone or a held word: a tight backwards loop (0.6) |
+| Cavern Drip | Atmospheres | water, glass, bells: sparse drips in a huge cave (0.6) |
+| Furnace Hits | Slices | metal, drums, objects: a fifth lower, crushed hot (0.6) |
 
 Measured with a struck-metal-over-drone test recording (the loudest half
 second of a three-note chord): every preset between -20 and -12 dB RMS,
@@ -176,6 +211,9 @@ peaks below -0.2 dBFS.
   replaces it (voices fade, state "failed").
 * Classic pitch per key from the root (within 0.2 %), transpose, fine and
   bend; a 44.1 kHz file plays at the right pitch at 48 kHz.
+* Band-limited playback: the aliasing table above (whole octaves below
+  -55 dB, everything above +12 at least 6 dB better than before), the highs
+  kept, building the copies of a minute of stereo in under 6 s.
 * Loops: a seam with very different values plays without a step larger
   than the tone's own (forward and reverse), and clicks without X-Fade.
 * Reverse plays a ramp downwards; one-shots end and free the voice.
@@ -213,14 +251,13 @@ cargo run -p nirusample --release --example snap -- THEME OUT.png [SCALE] [prese
 A generated demo sample (seven seconds of struck metal over a low drone)
 is written to a temporary library and loaded; three notes play so the
 playheads show. `NIRUAUDIO_SNAP_PRESET=N` picks the preset (default 1,
-Field Drone; 12 is Scrap Metal Keys).
+Field Drone; 18 is Scrap Metal Keys).
 
 ## Limits and ideas
 
 * One sample slot; layers were left out to keep the instrument simple.
-* Classic pitches up by plain interpolation (no band-limited copies):
-  more than an octave above the root, bright material aliases. Dark
-  material and downward playing, the usual use, are clean.
+* Between whole octaves far above the root some Hermite imaging of the
+  band-limited copies remains (about -30 dB on a sawtooth, see above).
 * WAV only (no FLAC or AIFF yet).
 * Loading a long file at another rate takes a few seconds on the loader
   thread, during which the old sample keeps playing.

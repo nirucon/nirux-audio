@@ -1,0 +1,13 @@
+# The cathedral backwards and shortened: a slow rising ghost before every word or chord.
+name = "Reverse Cathedral"
+category = "Effects"
+
+[params]
+space = "Cathedral"
+decay = 150
+length = 40
+reverse = "On"
+low_cut = 120
+high_cut = 5000
+width = 160
+mix = 50

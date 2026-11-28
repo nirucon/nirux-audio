@@ -10,7 +10,7 @@ unless Mute is on. No latency, no tail.
 | # | Key | Range | Default | Notes |
 | --- | --- | --- | --- | --- |
 | 0 | `reference` | 415 to 466 Hz | 440 | A4; read in whole hertz (`params::reference`) |
-| 1 | `tuning` | 21 choices | Chromatic | see `tunings::TUNINGS` (MIDI notes, low string first) |
+| 1 | `tuning` | 25 choices | Chromatic | see `tunings::TUNINGS` (MIDI notes, low string first); 0.6 appended C# Standard, A Standard, Open G and Bass B Standard |
 | 2 | `mute` | toggle | Off | 5 ms ramp; analysis keeps running while muted |
 | 3 | `response` | Fast, Medium, Steady | Medium | smoothing and how many readings confirm a new note |
 
@@ -54,6 +54,13 @@ The audio thread cost is about 0.3 % of one core at 48 kHz alone (the test
 allows 1 % because other tests run beside it). The analysis buffers are all
 allocated in `new`.
 
+## Presets
+
+Init; Guitar: Guitar Standard, Drop D, C# Standard (0.6), Drop C, B
+Standard, Baritone B, A Standard (0.6), Open G (0.6); Bass: Bass Standard,
+Bass B Standard (0.6), Bass 5 Standard; Reference: Chromatic 432 Hz (0.6,
+for drones, bowls and instruments tuned to A4 = 432 Hz).
+
 ## Display
 
 Scope slots: state (none, live, held), smoothed Hz, strobe phase, input
@@ -76,3 +83,6 @@ highest string (1) as players do.
   stage's octave protection handles the usual case).
 - The tuning knob shows the tuning name under the knob; it is 64 px so the
   longest names fit.
+- The TUNINGS list gives every tuning a row: 18 px for the first 21,
+  about 15 px since 0.6 added four (`display::ROW_H` follows the count).
+  More tunings would need a scrolling list.

@@ -1,0 +1,22 @@
+# Sparse short grains at random pitches and places, far apart in a huge cave: drips in the dark.
+name = "Cavern Drip"
+category = "Atmospheres"
+
+[params]
+mode = "Granular"
+position = 50
+spray = 2000
+grain_size = 70
+density = 3.5
+scatter = 12
+stretch = 3
+attack = 300
+release = "6 s"
+filter = "Low"
+cutoff = 5000
+reso = 10
+reverb = 75
+reverb_size = 100
+reverb_decay = "16 s"
+width = 200
+output = 6

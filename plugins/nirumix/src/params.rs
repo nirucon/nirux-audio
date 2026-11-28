@@ -81,6 +81,10 @@ pub const GENRES: &[&str] = &[
     "Black metal",
     "Folk/Pagan",
     "Rock/Pop",
+    // Added in 0.6 (append only).
+    "Lofi noir",
+    "Retro dark",
+    "Pagan/Martial",
 ];
 
 pub const VIEWS: &[&str] = &["Spectrum", "Masking", "Balance", "Advice"];
@@ -183,7 +187,7 @@ mod help {
     fn every_param_has_help() {
         for p in super::PARAMS.iter() {
             let n = p.help.chars().count();
-            assert!(n > 0 && n <= 44, "{}: help is {n} characters", p.key);
+            assert!(n > 0 && n < 40, "{}: help is {n} characters", p.key);
             assert!(
                 !p.help.contains(['\u{2013}', '\u{2014}']),
                 "{}: no long dashes",

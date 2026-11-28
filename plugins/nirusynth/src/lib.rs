@@ -79,6 +79,7 @@ pub static FACTORY: &[&str] = &[
     include_str!("../presets/51-rain-window-pad.toml"),
     include_str!("../presets/52-late-night-muted-brass.toml"),
     include_str!("../presets/53-smoke-ring-bass.toml"),
+    include_str!("../presets/84-smoked-vibraphone.toml"),
     include_str!("../presets/54-ambient-1993-pad.toml"),
     include_str!("../presets/55-floating-glass.toml"),
     include_str!("../presets/56-dub-space-chord.toml"),
@@ -101,6 +102,14 @@ pub static FACTORY: &[&str] = &[
     include_str!("../presets/73-blood-moon-choir-arp.toml"),
     include_str!("../presets/74-iron-dance-sequence.toml"),
     include_str!("../presets/75-black-ice-cascade.toml"),
+    include_str!("../presets/76-monolith-fuzz-bass.toml"),
+    include_str!("../presets/77-funeral-choir-swell.toml"),
+    include_str!("../presets/78-lament-cello-lead.toml"),
+    include_str!("../presets/79-frame-drum.toml"),
+    include_str!("../presets/80-iron-gong.toml"),
+    include_str!("../presets/81-rising-dread.toml"),
+    include_str!("../presets/82-seance-radio.toml"),
+    include_str!("../presets/83-catacomb-heartbeat.toml"),
 ];
 
 pub const INFO: PluginInfo = PluginInfo {

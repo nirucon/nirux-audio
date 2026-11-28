@@ -1,0 +1,27 @@
+# Hits cut at their transients, a fifth lower and crushed hot: heavy death industrial percussion.
+name = "Furnace Hits"
+category = "Slices"
+
+[params]
+mode = "Slice"
+slice_mode = "Transient"
+slices = "16"
+sensitivity = 55
+transpose = -7
+attack = 0
+decay = 700
+sustain = 50
+release = 300
+velocity = 85
+filter = "Ladder"
+cutoff = 2600
+reso = 40
+fenv = 45
+fenv_attack = 0
+fenv_decay = 180
+drive = 75
+age = 35
+reverb = 20
+reverb_size = 55
+reverb_decay = "1.5 s"
+output = 5

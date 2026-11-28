@@ -92,6 +92,23 @@ pub const TUNINGS: &[Tuning] = &[
         name: "Bass C Standard",
         strings: &[24, 29, 34, 39],
     },
+    // Added in 0.6 (append only).
+    Tuning {
+        name: "C# Standard",
+        strings: &[37, 42, 47, 52, 56, 61],
+    },
+    Tuning {
+        name: "A Standard",
+        strings: &[33, 38, 43, 48, 52, 57],
+    },
+    Tuning {
+        name: "Open G",
+        strings: &[38, 43, 50, 55, 59, 62],
+    },
+    Tuning {
+        name: "Bass B Standard",
+        strings: &[23, 28, 33, 38],
+    },
 ];
 
 /// The tuning names for the parameter (kept in step with `TUNINGS`).
@@ -117,6 +134,10 @@ pub const NAMES: &[&str] = &[
     "Bass 5 Standard",
     "Bass Drop A",
     "Bass C Standard",
+    "C# Standard",
+    "A Standard",
+    "Open G",
+    "Bass B Standard",
 ];
 
 pub const CHROMATIC: usize = 0;
@@ -197,7 +218,7 @@ mod tests {
         for (n, t) in NAMES.iter().zip(TUNINGS) {
             assert_eq!(*n, t.name);
         }
-        assert_eq!(TUNINGS.len(), 21);
+        assert_eq!(TUNINGS.len(), 25);
         for t in &TUNINGS[1..] {
             assert!(t.strings.windows(2).all(|w| w[0] < w[1]), "{}", t.name);
         }
@@ -245,6 +266,10 @@ mod tests {
             ("Bass 5 Standard", "B0 E1 A1 D2 G2"),
             ("Bass Drop A", "A0 E1 A1 D2 G2"),
             ("Bass C Standard", "C1 F1 A#1 D#2"),
+            ("C# Standard", "C#2 F#2 B2 E3 G#3 C#4"),
+            ("A Standard", "A1 D2 G2 C3 E3 A3"),
+            ("Open G", "D2 G2 D3 G3 B3 D4"),
+            ("Bass B Standard", "B0 E1 A1 D2"),
         ];
         for (name, notes) in want {
             let t = NAMES.iter().position(|n| n == name).unwrap();

@@ -1,0 +1,41 @@
+# A skin frame drum for ritual rhythms: a pitch-dropping thump and a slap that brightens with velocity.
+name = "Frame Drum"
+category = "Ritual Percussion"
+
+[params]
+o1_wave = "Sine"
+o1_oct = "-2"
+o1_level = 100
+o2_level = 0
+noise_level = 35
+noise_color = 35
+f1_type = "Low"
+f1_cutoff = 900
+f1_reso = 15
+f1_key = 0
+f1_env = 40
+fenv_attack = 0.5
+fenv_decay = 120
+fenv_sustain = 0
+fenv_release = 120
+amp_attack = 0.5
+amp_decay = 900
+amp_sustain = 0
+amp_release = 800
+amp_curve = 80
+env3_attack = 0.5
+env3_decay = 90
+env3_sustain = 0
+env3_release = 90
+m1_src = "Env 3"
+m1_dst = "Pitch"
+m1_amount = 45
+m2_src = "Velocity"
+m2_dst = "Cutoff"
+m2_amount = 20
+voices = "8"
+velocity = 80
+reverb_size = 50
+reverb_decay = "1.8 s"
+reverb_mix = 18
+output = 11

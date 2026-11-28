@@ -1,0 +1,27 @@
+# A voice an octave down and sixteen times slower, resonant and saturated: a doom chant from below.
+name = "Throat of the Earth"
+category = "Voices"
+
+[params]
+mode = "Granular"
+transpose = -12
+spray = 25
+grain_size = 220
+density = 45
+scatter = 0.08
+stretch = 16
+attack = "1.5 s"
+release = "5 s"
+filter = "Ladder"
+cutoff = 1400
+reso = 45
+keytrack = 40
+lfo_shape = "Sine"
+lfo_rate = 0.09
+lfo_filter = 30
+drive = 40
+age = 15
+reverb = 45
+reverb_size = 85
+reverb_decay = "12 s"
+width = 120

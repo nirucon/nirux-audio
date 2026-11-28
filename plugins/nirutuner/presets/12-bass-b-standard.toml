@@ -1,0 +1,9 @@
+# Four-string bass a fourth down, B E A D: doom and sludge bass without a fifth string.
+name = "Bass B Standard"
+category = "Bass"
+
+[params]
+reference = 440
+tuning = "Bass B Standard"
+mute = "Off"
+response = "Steady"

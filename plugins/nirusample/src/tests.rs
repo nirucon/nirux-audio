@@ -882,7 +882,7 @@ fn presets_are_complete_and_unique() {
         assert!(!names.contains(&p.name), "{}", p.name);
         names.push(p.name);
     }
-    assert_eq!(FACTORY.len(), 14);
+    assert_eq!(FACTORY.len(), 22);
 }
 
 /// A test recording: struck metal over a low drone (like the snap demo).
@@ -1035,7 +1035,7 @@ fn the_editor_fits_and_uses_every_parameter() {
     for p in PARAMS.iter() {
         assert!(p.short.len() <= 8, "{}", p.key);
         assert!(
-            !p.help.is_empty() && p.help.len() <= 40,
+            !p.help.is_empty() && p.help.chars().count() < 40,
             "{}: {}",
             p.key,
             p.help
@@ -1102,4 +1102,122 @@ fn cost_is_low() {
         assert!(results[0] < 8.5, "{}", results[0]);
         assert!(results[1] < 4.0, "{}", results[1]);
     }
+}
+
+// ------------------------------------------------------------ aliasing
+
+/// A band-limited sawtooth at `f0` (every harmonic below Nyquist).
+fn saw(f0: f32, secs: f32, rate: f32) -> Vec<f32> {
+    let n = (secs * rate) as usize;
+    let top = ((0.5 * rate / f0) as usize).max(1);
+    let mut x = vec![0.0f32; n];
+    for h in 1..=top {
+        let w = std::f64::consts::TAU * (f0 as f64 * h as f64) / rate as f64;
+        let a = 0.3 / h as f32;
+        for (i, v) in x.iter_mut().enumerate() {
+            *v += a * (w * i as f64).sin() as f32;
+        }
+    }
+    x
+}
+
+/// Of a sawtooth played at `f`: the energy away from its harmonics
+/// (aliasing) relative to all of it, and the energy of the harmonics
+/// above 8 kHz relative to an ideal sawtooth's (the top kept), in dB.
+fn alias_and_top(x: &[f32], f: f32, sr: f32) -> (f32, f32) {
+    let n = 1usize << 15;
+    let w = hann(n);
+    let mut buf: Vec<Complex> = (0..n).map(|i| Complex::new(x[i] * w[i], 0.0)).collect();
+    Fft::new(n).forward(&mut buf);
+    let bin = sr / n as f32;
+    let (mut alias, mut all, mut top) = (0.0f64, 0.0f64, 0.0f64);
+    let mut fund = 0.0f64;
+    for (k, c) in buf.iter().enumerate().take(n / 2).skip(4) {
+        let p = c.norm_sqr() as f64;
+        let fk = k as f32 * bin;
+        let h = (fk / f).round().max(1.0);
+        let near = (fk - h * f).abs() < 8.0 * bin;
+        all += p;
+        if !near {
+            alias += p;
+        } else if h == 1.0 {
+            fund += p;
+        } else if fk > 8000.0 {
+            top += p;
+        }
+    }
+    // An ideal sawtooth's harmonics above 8 kHz relative to its first.
+    let ideal: f64 = (1..)
+        .map(|h| h as f64)
+        .take_while(|h| h * (f as f64) < 0.5 * sr as f64 - 200.0)
+        .filter(|h| h * f as f64 > 8000.0)
+        .map(|h| 1.0 / (h * h))
+        .sum();
+    (
+        (10.0 * (alias / all.max(1e-30)).log10()) as f32,
+        (10.0 * (top / fund.max(1e-30) / ideal.max(1e-30)).log10()) as f32,
+    )
+}
+
+#[test]
+fn classic_is_band_limited_far_above_the_root() {
+    let _s = serial();
+    // Not a divisor of the rate, so aliases fall between the harmonics.
+    let f0 = 201.3;
+    // Long enough to play 2^15 samples eight times faster without a wrap.
+    let data = saw(f0, 5.6, SR);
+    let s = Sample::new(std::slice::from_ref(&data), SR);
+    let n = 1usize << 15;
+    let wrap = s.len as f64 - 8.0;
+    let mut rows = Vec::new();
+    for semis in [5u8, 7, 9, 12, 14, 16, 17, 19, 21, 24, 28, 31, 36] {
+        let inc = (semis as f64 / 12.0).exp2();
+        let f = f0 * inc as f32;
+        let at = |i: usize| (2000.0 + i as f64 * inc) % wrap;
+        // Before: plain cubic reads of the sample at every pitch.
+        let old: Vec<f32> = (0..n).map(|i| s.read(at(i)).0).collect();
+        let lod = s.lod(inc);
+        let new: Vec<f32> = (0..n).map(|i| s.read_bl(at(i), &lod).0).collect();
+        let (a_old, t_old) = alias_and_top(&old, f, SR);
+        let (a_new, t_new) = alias_and_top(&new, f, SR);
+        rows.push((semis, a_old, a_new, t_new));
+        eprintln!(
+            "+{semis:2}: alias {a_old:6.1} -> {a_new:6.1} dB, top {t_old:5.1} -> {t_new:5.1} dB"
+        );
+    }
+    for &(semis, a_old, a_new, t_new) in &rows {
+        if semis <= 5 {
+            // Near the root nothing changes.
+            assert!((a_new - a_old).abs() < 0.1, "+{semis}: {a_old} {a_new}");
+        } else if semis % 12 == 0 {
+            // Whole octaves read a copy at its own rate: alias free.
+            assert!(a_new < -55.0, "+{semis}: {a_old} -> {a_new}");
+        } else if semis > 12 {
+            assert!(a_new < a_old - 6.0, "+{semis}: {a_old} -> {a_new}");
+            assert!(a_new < -27.0, "+{semis}: {a_new}");
+        } else {
+            assert!(a_new <= a_old + 0.1, "+{semis}: {a_old} -> {a_new}");
+        }
+        // The highs that belong to the sound stay (within 3 dB).
+        assert!(t_new > -3.0, "+{semis}: top {t_new}");
+    }
+    // Building the copies is quick on the loader thread (a minute of
+    // stereo) and costs less memory than the sample itself.
+    let long = vec![0.1f32; (60.0 * SR) as usize];
+    let t = std::time::Instant::now();
+    let big = Sample::new(&[long.clone(), long], SR);
+    let took = t.elapsed().as_secs_f64();
+    let extra: usize = big.mips.iter().map(|m| m.data.len()).sum();
+    eprintln!(
+        "copies of 60 s stereo: {took:.2} s, {:.2} x the sample",
+        extra as f64 / big.data.len() as f64
+    );
+    assert!(extra < big.data.len());
+    assert!(took < 6.0, "{took}");
+    // The engine plays these copies: two octaves up, the same pitch and
+    // no more aliasing than the reads above.
+    let mut e = engine(data);
+    let (l, _) = render(&mut e, &defaults(), &[on(0, 84)], 12000);
+    let f = peak_hz(&l[2000..10192], SR);
+    assert!((f / (4.0 * f0) - 1.0).abs() < 0.01, "{f}");
 }

@@ -166,6 +166,8 @@ pub struct Shaping {
     pub length_pct: f32,
     pub decay_pct: f32,
     pub reverse: bool,
+    /// Mono Spread: 0 to 100 %.
+    pub spread_pct: f32,
 }
 
 impl Default for Shaping {
@@ -175,6 +177,7 @@ impl Default for Shaping {
             length_pct: 100.0,
             decay_pct: 100.0,
             reverse: false,
+            spread_pct: 0.0,
         }
     }
 }
@@ -208,6 +211,11 @@ pub fn shape(raw: &Ir, rate: f32, s: &Shaping) -> Ir {
             fade_out(c, fade);
         }
     }
+    // Mono Spread: a mono response (or two identical channels) made stereo
+    // before a reverse, so a reversed swell still ends on a centred hit.
+    if s.spread_pct > 0.05 {
+        spread(&mut ir, rate, (s.spread_pct / 100.0).min(1.0));
+    }
     if s.reverse {
         for c in ir.ch.iter_mut() {
             c.reverse();
@@ -217,6 +225,111 @@ pub fn shape(raw: &Ir, rate: f32, s: &Shaping) -> Ir {
     ir.strip();
     ir.normalise(rate);
     ir
+}
+
+/// Whether the response is mono: one channel, or two that are the same
+/// (a mono recording saved as stereo).
+pub fn is_mono(ir: &Ir) -> bool {
+    match ir.ch.len() {
+        1 => true,
+        2 => {
+            let (a, b) = (&ir.ch[0], &ir.ch[1]);
+            let (mut ab, mut aa, mut bb) = (0.0f64, 0.0f64, 0.0f64);
+            for (x, y) in a.iter().zip(b) {
+                let (x, y) = (*x as f64, *y as f64);
+                ab += x * y;
+                aa += x * x;
+                bb += y * y;
+            }
+            aa > 0.0 && bb > 0.0 && ab / (aa * bb).sqrt() > 0.999 && (aa / bb - 1.0).abs() < 0.01
+        }
+        _ => false,
+    }
+}
+
+/// The velvet-noise decorrelator: sparse signed pulses (about 1500 a
+/// second) over 30 ms, falling by 20 dB, unit energy (Alary, Politis and
+/// Valimaki, 2017). Its spectrum is flat on average, so the side it makes
+/// has the colour of the response itself. Fixed seed: a project always
+/// gets the same stereo picture.
+fn velvet(rate: f32) -> Vec<(usize, f32)> {
+    let mut noise = Noise::new(0x5eed_5ace);
+    let seg = (rate / 1500.0).max(2.0);
+    let span = 0.03 * rate;
+    let mut out = Vec::new();
+    let mut at = 0.0f32;
+    while at < span {
+        let pos = (at + (0.5 + 0.5 * noise.next()) * (seg - 1.0)) as usize;
+        let sign = if noise.next() >= 0.0 { 1.0 } else { -1.0 };
+        let fall = (-std::f32::consts::LN_10 * pos as f32 / span).exp(); // -20 dB at the end
+        out.push((pos, sign * fall));
+        at += seg;
+    }
+    let e: f32 = out.iter().map(|(_, w)| w * w).sum::<f32>().max(1e-12);
+    for (_, w) in out.iter_mut() {
+        *w /= e.sqrt();
+    }
+    out
+}
+
+/// Make a mono response stereo: mid = the response, side = `amount` x the
+/// response through the velvet-noise decorrelator, high-passed at 180 Hz
+/// (the bass stays in the middle, so left and right keep the same low
+/// end) and faded in over the 15 ms after the direct sound (which stays
+/// centred). The mono sum is exactly the original response.
+fn spread(ir: &mut Ir, rate: f32, amount: f32) {
+    if !is_mono(ir) || ir.is_empty() {
+        return;
+    }
+    let h = std::mem::take(&mut ir.ch[0]);
+    let n = h.len();
+    let mut side = vec![0.0f32; n];
+    for (pos, w) in velvet(rate) {
+        if pos >= n {
+            continue;
+        }
+        for (d, x) in side[pos..].iter_mut().zip(&h) {
+            *d += w * x;
+        }
+    }
+    let mut hp = [Biquad::default(); 2];
+    for f in hp.iter_mut() {
+        f.design(Filter::HighPass, rate, 180.0, 0.707, 0.0);
+    }
+    let peak = h
+        .iter()
+        .enumerate()
+        .fold(
+            (0, 0.0f32),
+            |m, (i, v)| if v.abs() > m.1 { (i, v.abs()) } else { m },
+        )
+        .0;
+    let ramp = (0.015 * rate).max(1.0);
+    for (i, d) in side.iter_mut().enumerate() {
+        let a = hp[0].tick(*d);
+        let y = hp[1].tick(a);
+        let t = ((i as f32 - peak as f32) / ramp).clamp(0.0, 1.0);
+        *d = y * amount * t * t * (3.0 - 2.0 * t);
+    }
+    let l: Vec<f32> = h.iter().zip(&side).map(|(m, s)| m + s).collect();
+    let r: Vec<f32> = h.iter().zip(&side).map(|(m, s)| m - s).collect();
+    ir.ch = vec![l, r];
+}
+
+/// The correlation of a stereo response's two channels after `skip`
+/// samples (1 for mono).
+pub fn correlation(ir: &Ir, skip: usize) -> f32 {
+    if ir.ch.len() < 2 {
+        return 1.0;
+    }
+    let (mut ab, mut aa, mut bb) = (0.0f64, 0.0f64, 0.0f64);
+    for (x, y) in ir.ch[0].iter().zip(&ir.ch[1]).skip(skip) {
+        let (x, y) = (*x as f64, *y as f64);
+        ab += x * y;
+        aa += x * x;
+        bb += y * y;
+    }
+    (ab / (aa * bb).sqrt().max(1e-30)) as f32
 }
 
 /// Where the response sinks into its noise floor (or its end).
@@ -608,6 +721,116 @@ mod tests {
         Ir {
             ch: vec![(0..n).map(|i| g.next() * (-k * i as f32).exp()).collect()],
         }
+    }
+
+    /// Energy of `x` below (`low`) or above 180 Hz, by a 4th-order filter.
+    fn band_energy(x: &[f32], rate: f32, low: bool, cut: f32) -> f64 {
+        let mut f = [Biquad::default(); 2];
+        let shape = if low {
+            Filter::LowPass
+        } else {
+            Filter::HighPass
+        };
+        for b in f.iter_mut() {
+            b.design(shape, rate, cut, 0.707, 0.0);
+        }
+        x.iter()
+            .map(|v| {
+                let a = f[0].tick(*v);
+                let y = f[1].tick(a) as f64;
+                y * y
+            })
+            .sum()
+    }
+
+    #[test]
+    fn mono_spread_makes_a_stereo_space() {
+        let rate = 48000.0;
+        let mut raw = decaying(rate, 1.8, 2.5);
+        // A direct sound first.
+        raw.ch[0][0] = 4.0;
+        let plain = shape(&raw, rate, &Shaping::default());
+        assert_eq!(plain.ch.len(), 1, "no spread: unchanged, mono");
+        for (pct, most) in [(50.0f32, 0.65f32), (100.0, 0.1)] {
+            let s = Shaping {
+                spread_pct: pct,
+                ..Default::default()
+            };
+            let w = shape(&raw, rate, &s);
+            assert_eq!(w.ch.len(), 2);
+            // The tail is decorrelated (after 50 ms), above the bass.
+            let c = correlation(&w, (0.05 * rate) as usize);
+            let hi = |x: &[f32]| {
+                let mut f = [Biquad::default(); 2];
+                for b in f.iter_mut() {
+                    b.design(Filter::HighPass, rate, 400.0, 0.707, 0.0);
+                }
+                x.iter()
+                    .map(|v| {
+                        let a = f[0].tick(*v);
+                        f[1].tick(a)
+                    })
+                    .collect::<Vec<f32>>()
+            };
+            let hi_ir = Ir {
+                ch: vec![hi(&w.ch[0]), hi(&w.ch[1])],
+            };
+            let ch = correlation(&hi_ir, (0.05 * rate) as usize);
+            eprintln!("spread {pct} %: correlation {c:.3}, above 400 Hz {ch:.3}");
+            assert!(ch < most, "{pct}: {ch}");
+            // The mono sum is the response (up to the loudness scaling).
+            let sum: Vec<f32> = w.ch[0]
+                .iter()
+                .zip(&w.ch[1])
+                .map(|(a, b)| 0.5 * (a + b))
+                .collect();
+            let g = plain.ch[0]
+                .iter()
+                .zip(&sum)
+                .map(|(a, b)| a * b)
+                .sum::<f32>()
+                / plain.ch[0].iter().map(|a| a * a).sum::<f32>();
+            let err = plain.ch[0]
+                .iter()
+                .zip(&sum)
+                .map(|(a, b)| (a * g - b).powi(2))
+                .sum::<f32>()
+                / sum.iter().map(|b| b * b).sum::<f32>();
+            assert!(err < 1e-6, "{pct}: mono sum error {err}");
+            // Left and right keep the same bass, and the same level.
+            let (bl, br) = (
+                band_energy(&w.ch[0], rate, true, 80.0),
+                band_energy(&w.ch[1], rate, true, 80.0),
+            );
+            let db = 10.0 * (bl / br).log10();
+            assert!(db.abs() < 0.5, "{pct}: bass L/R {db} dB");
+            let (el, er) = (
+                band_energy(&w.ch[0], rate, false, 20.0),
+                band_energy(&w.ch[1], rate, false, 20.0),
+            );
+            let db = 10.0 * (el / er).log10();
+            assert!(db.abs() < 1.0, "{pct}: L/R {db} dB");
+            // The direct sound stays in the middle.
+            assert!((w.ch[0][0] - w.ch[1][0]).abs() < 1e-6);
+            // Loudness is still unity.
+            assert!((loudness(&w, rate) - 1.0).abs() < 1e-3);
+        }
+        // A stereo file whose channels are the same counts as mono; a real
+        // stereo response is left alone.
+        let twin = Ir {
+            ch: vec![raw.ch[0].clone(), raw.ch[0].clone()],
+        };
+        assert!(is_mono(&twin));
+        let s = Shaping {
+            spread_pct: 100.0,
+            ..Default::default()
+        };
+        assert!(correlation(&shape(&twin, rate, &s), 2400) < 0.5);
+        let st = builtin(0, rate);
+        assert!(!is_mono(&st));
+        let a = shape(&st, rate, &Shaping::default());
+        let b = shape(&st, rate, &s);
+        assert_eq!(a, b);
     }
 
     #[test]

@@ -1,0 +1,14 @@
+# Snare: priority 4, rumble and kick bleed out below 90 Hz, a little less box at 450 Hz, crack at 5 kHz.
+name = "Snare"
+category = "Drums"
+
+[params]
+role = "Snare"
+priority = "4"
+hpf = 90
+eq2_freq = 450
+eq2_gain = -1.5
+eq2_q = 1.4
+eq3_freq = 5000
+eq3_gain = 1.5
+eq3_q = 1

@@ -1,0 +1,9 @@
+# Open G, D G D G B D: drones and folk figures on open strings for pagan and ritual songs.
+name = "Open G"
+category = "Guitar"
+
+[params]
+reference = 440
+tuning = "Open G"
+mute = "Off"
+response = "Medium"

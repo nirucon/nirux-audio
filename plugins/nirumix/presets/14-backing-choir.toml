@@ -1,0 +1,15 @@
+# Backing vocals and chant layers: priority 2, thinned at 120 Hz, a soft dip where the lead lives.
+name = "Backing Choir"
+category = "Vocals"
+
+[params]
+role = "Backing vocal"
+priority = "2"
+hpf = 120
+eq3_freq = 3000
+eq3_gain = -1.5
+eq3_q = 0.9
+width = 130
+unmask = 4
+unmask_freq = 2500
+unmask_q = 0.8

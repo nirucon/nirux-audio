@@ -1,0 +1,15 @@
+# A low lofi noir crooner: only the sour notes are nudged, the lazy scoops and fall-offs stay.
+name = "Noir Croon"
+category = "Vocals"
+
+[params]
+style = "Natural"
+scale = "Chromatic"
+range = "Low male"
+amount = 45
+speed = 130
+humanize = 80
+vibrato = 100
+tolerance = 14
+glide = 75
+detect = 45

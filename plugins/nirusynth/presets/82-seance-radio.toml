@@ -1,0 +1,41 @@
+# Voices from the other side of the dial: shortwave hopping between stations, static and worn tape.
+name = "Seance Radio"
+category = "Dread"
+
+[params]
+o1_wave = "Radio"
+o1_shape = 40
+o1_level = 70
+noise_level = 25
+noise_color = 70
+f1_type = "Band"
+f1_cutoff = 1200
+f1_reso = 40
+f1_env = 0
+lfo1_shape = "S&H"
+lfo1_rate = 5
+lfo2_shape = "Smooth"
+lfo2_rate = 0.2
+lfo3_shape = "S&H"
+lfo3_rate = 7
+lfo3_mode = "Global"
+m1_src = "LFO 1"
+m1_dst = "Shape 1"
+m1_amount = 30
+m2_src = "LFO 2"
+m2_dst = "Cutoff"
+m2_amount = 50
+m3_src = "LFO 3"
+m3_dst = "Pan"
+m3_amount = 75
+amp_attack = 40
+amp_sustain = 100
+amp_release = "1.5 s"
+tape_age = 50
+tape_wow = 40
+delay_time = "1/8 D"
+delay_feedback = 45
+delay_mix = 25
+delay_mode = "Ping-Pong"
+reverb_mix = 30
+output = 8.7

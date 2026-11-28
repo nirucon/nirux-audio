@@ -363,6 +363,7 @@ fn shaping(shared: &Shared) -> Shaping {
         length_pct: shared.get(LENGTH),
         decay_pct: shared.get(DECAY),
         reverse: shared.get(REVERSE) >= 0.5,
+        spread_pct: shared.get(SPREAD),
     }
 }
 
@@ -690,7 +691,9 @@ impl Worker {
         drop(self.link.fresh.put(Box::new(Engine { conv })));
         sc[S_SRC].set(if space == 0 { 1.0 } else { 2.0 });
         sc[S_LEN].set(shaped.len() as f32 / self.host);
-        sc[S_CH].set(shaped.ch.len() as f32);
+        // 3: a mono response made stereo by Mono Spread.
+        let spread = s.spread_pct > 0.05 && ir::is_mono(&raw);
+        sc[S_CH].set(if spread { 3.0 } else { shaped.ch.len() as f32 });
         sc[S_RT].set(ir::rt60(&shaped, self.host));
         sc[S_RATE].set(file_rate);
         for (k, v) in ir::wave_db(&shaped, BINS).iter().enumerate() {

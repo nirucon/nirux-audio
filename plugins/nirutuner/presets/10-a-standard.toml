@@ -1,0 +1,9 @@
+# Six-string guitar in A standard, A D G C E A: funeral doom and sludge on a baritone or heavy strings.
+name = "A Standard"
+category = "Guitar"
+
+[params]
+reference = 440
+tuning = "A Standard"
+mute = "Off"
+response = "Steady"

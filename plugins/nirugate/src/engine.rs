@@ -39,6 +39,28 @@ pub mod scope {
 const COLUMN_S: f32 = 0.016;
 /// The detector's peak decay.
 const ENV_MS: f32 = 8.0;
+/// The detector holds each peak this long before it decays (0.6): longer
+/// than the gap between the peaks of a 40 Hz note, so a low bass or guitar
+/// note near the threshold no longer makes the gate chatter (or a keyed
+/// ducker ripple) at twice its frequency.
+const ENV_HOLD_MS: f32 = 12.5;
+
+/// A peak follower that holds each peak for `hold` samples, then decays.
+/// A new peak within 1.5 dB of the held one renews the hold (the sampled
+/// peaks of a steady tone differ a little from cycle to cycle).
+#[inline]
+fn peak_hold(env: &mut f32, count: &mut u32, x: f32, hold: u32, decay: f32) {
+    if x >= *env {
+        *env = x;
+        *count = hold;
+    } else if x >= 0.84 * *env && hold > 0 {
+        *count = hold;
+    } else if *count > 0 {
+        *count -= 1;
+    } else {
+        *env = x.max(*env * decay);
+    }
+}
 /// The lowest level shown and used in dB maths.
 pub const FLOOR_DB: f32 = -100.0;
 
@@ -135,6 +157,9 @@ pub struct Engine {
     duck_key: KeyFilter,
     // Gate.
     pub gate_env: f32,
+    gate_pk: u32,
+    /// The detectors' peak hold (`ENV_HOLD_MS`; tests set 0 for the old one).
+    pub env_hold_ms: f32,
     pub gate_open: bool,
     gate_hold: u32,
     pub gate_gain: f32,
@@ -144,6 +169,7 @@ pub struct Engine {
     tr_c: f32,
     // Ducker.
     duck_env: f32,
+    duck_pk: u32,
     pub duck_amt: f32,
     duck_hold: u32,
     /// The free-running pump position in quarter notes.
@@ -178,6 +204,8 @@ impl Engine {
             gate_key: KeyFilter::default(),
             duck_key: KeyFilter::default(),
             gate_env: 0.0,
+            gate_pk: 0,
+            env_hold_ms: ENV_HOLD_MS,
             gate_open: false,
             gate_hold: 0,
             gate_gain: 1.0,
@@ -185,6 +213,7 @@ impl Engine {
             tr_b: 0.0,
             tr_c: 0.0,
             duck_env: 0.0,
+            duck_pk: 0,
             duck_amt: 0.0,
             duck_hold: 0,
             pump_beats: 0.0,
@@ -226,6 +255,7 @@ impl Engine {
         self.gate_key.reset();
         self.duck_key.reset();
         self.gate_env = 0.0;
+        self.gate_pk = 0;
         self.gate_open = false;
         self.gate_hold = 0;
         self.gate_gain = 1.0;
@@ -233,6 +263,7 @@ impl Engine {
         self.tr_b = 0.0;
         self.tr_c = 0.0;
         self.duck_env = 0.0;
+        self.duck_pk = 0;
         self.duck_amt = 0.0;
         self.duck_hold = 0;
         self.pump_beats = 0.0;
@@ -271,6 +302,7 @@ impl Engine {
             self.duck_key.design(sr, filt.0, filt.1);
         }
         let env_decay = 1.0 - time_coef(sr, ENV_MS);
+        let env_hold = (self.env_hold_ms * 0.001 * sr) as u32;
 
         // Gate.
         let gate_on = v[GATE_ON] >= 0.5;
@@ -364,7 +396,13 @@ impl Engine {
 
             // Gate or expander.
             if gate_on {
-                self.gate_env = gk.abs().max(self.gate_env * env_decay);
+                peak_hold(
+                    &mut self.gate_env,
+                    &mut self.gate_pk,
+                    gk.abs(),
+                    env_hold,
+                    env_decay,
+                );
                 let target = if mode == MODE_GATE {
                     if self.gate_env > thr_open {
                         self.gate_open = true;
@@ -441,7 +479,13 @@ impl Engine {
             let mut g_duck = 1.0;
             if keyed_duck {
                 let dk = self.duck_key.tick(if duck_sc { sc_m } else { in_m });
-                self.duck_env = dk.abs().max(self.duck_env * env_decay);
+                peak_hold(
+                    &mut self.duck_env,
+                    &mut self.duck_pk,
+                    dk.abs(),
+                    env_hold,
+                    env_decay,
+                );
                 let e_db = db_fast(self.duck_env).max(FLOOR_DB);
                 let target = ((e_db - d_thr + 3.0) * (1.0 / 6.0)).clamp(0.0, 1.0);
                 if target >= self.duck_amt {

@@ -1,0 +1,17 @@
+# Doom and sludge bass through a bass amp model: huge lows, growl in the middle, the clean sub blended back.
+name = "Doom Bass"
+category = "Bass"
+
+[params]
+input = 4
+gate = -72
+tight = 20
+bass = 5
+mid = 3
+treble = -3
+presence = 1
+cab = "On"
+high_cut = 5000
+normalize = "On"
+mix = 80
+mode = "Mono"

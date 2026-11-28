@@ -1,0 +1,17 @@
+# Death industrial noise guitar: slammed into the amp, the middle pushed, everything above 4 kHz gone.
+name = "Industrial Grind"
+category = "Texture"
+
+[params]
+input = 12
+gate = -96
+tight = 60
+bass = 2
+mid = 6
+treble = -4
+presence = -3
+cab = "On"
+high_cut = 4000
+normalize = "On"
+mix = 100
+mode = "Stereo"

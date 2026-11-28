@@ -1,0 +1,11 @@
+# Scrap metal, anvils and pipes: a harder strike and the long ring choked off, for tight industrial rhythms.
+name = "Metal Hit Choke"
+category = "Transients"
+
+[params]
+gate_on = 0
+shape_on = 1
+tr_attack = 6
+tr_sustain = -12
+tr_speed = 80
+clip_guard = 1

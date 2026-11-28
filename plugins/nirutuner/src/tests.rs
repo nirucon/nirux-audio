@@ -328,6 +328,10 @@ fn strings_are_targeted_through_the_plugin() {
         ("Bass Drop A", 21, 0, 5.0),
         ("Bass C Standard", 24, 0, 0.0),
         ("DADGAD", 57, 4, 7.0),
+        ("C# Standard", 37, 0, -9.0),
+        ("A Standard", 33, 0, 4.0),
+        ("Open G", 43, 1, -3.0),
+        ("Bass B Standard", 23, 0, 6.0),
     ] {
         let t = NAMES.iter().position(|n| *n == tuning).unwrap();
         let (mut p, shared) = plugin(sr);
@@ -490,17 +494,22 @@ fn every_factory_preset_loads_with_known_keys() {
             "Init",
             "Guitar Standard",
             "Drop D",
+            "C# Standard",
             "Drop C",
             "B Standard",
             "Baritone B",
+            "A Standard",
+            "Open G",
             "Bass Standard",
-            "Bass 5 Standard"
+            "Bass B Standard",
+            "Bass 5 Standard",
+            "Chromatic 432 Hz"
         ]
     );
     let init = niruaudio::preset::parse_preset(&PARAMS, FACTORY[0], true);
     assert_eq!(init.values[TUNING], 0.0);
     assert_eq!(init.values[REFERENCE], 440.0);
-    let bass5 = niruaudio::preset::parse_preset(&PARAMS, FACTORY[7], true);
+    let bass5 = niruaudio::preset::parse_preset(&PARAMS, FACTORY[11], true);
     assert_eq!(NAMES[bass5.values[TUNING] as usize], "Bass 5 Standard");
 }
 
@@ -568,7 +577,7 @@ fn clicking_the_list_picks_a_tuning() {
         display::DISP_LIST,
         ev,
         20.0,
-        2.0 + 18.0 * 3.5,
+        2.0 + display::ROW_H * 3.5,
         r,
         &shared
     ));
@@ -607,14 +616,23 @@ fn cost_is_low() {
     let v = defaults();
     let x = tone(Wave::Saw, sr, 82.407, 10.0, 0.3);
     let (mut l, mut r) = (x.clone(), x.clone());
-    // The best of three: other tests run at the same time.
+    // The best of three in this thread's CPU time (other tests and
+    // programs run at the same time); wall time where it cannot be read.
+    let cpu = || -> Option<f64> {
+        let s = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
+        Some(s.split_whitespace().next()?.parse::<u64>().ok()? as f64 * 1e-9)
+    };
     let mut secs = f64::MAX;
     for _ in 0..3 {
-        let start = std::time::Instant::now();
+        let (start, c0) = (std::time::Instant::now(), cpu());
         for (a, b) in l.chunks_mut(512).zip(r.chunks_mut(512)) {
             p.process(&v, &ctx(&shared, sr), a, b);
         }
-        secs = secs.min(start.elapsed().as_secs_f64());
+        let used = match (c0, cpu()) {
+            (Some(a), Some(b)) if b > a => b - a,
+            _ => start.elapsed().as_secs_f64(),
+        };
+        secs = secs.min(used);
     }
     eprintln!("NIRUTUNER: {:.3} % of a core", secs / 10.0 * 100.0);
     if !cfg!(debug_assertions) {

@@ -1,0 +1,12 @@
+# The iron tank stretched three times: a vast, ringing metal void for death industrial drones.
+name = "Abyssal Tank"
+category = "Industrial"
+
+[params]
+space = "Iron Tank"
+predelay = 40
+decay = 300
+low_cut = 60
+high_cut = 5000
+width = 170
+mix = 50

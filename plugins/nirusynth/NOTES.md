@@ -354,7 +354,7 @@ The main display redraws only on a parameter change; the keyboard when a
 voice's level moves by a twelfth; the sequencer when the pattern, its
 settings or the playing step change. A moving frame takes 0.3 to 0.5 ms.
 
-## Presets (75)
+## Presets (84)
 
 Levels are measured on a three-note chord and set to about -13 dBFS RMS.
 The 32 released with 0.3.0 come first and sound exactly as they did (the
@@ -417,6 +417,26 @@ Added after 0.3.0, each built on something the first 32 did not have:
   dotted eighths into a frozen reverb). They are level matched like the
   others (measured free running at 120 BPM with the fingerprint chord).
 
+Added in 0.6 (nine; each passes the same new-preset test: -13 dB within
+1.5 dB, a print and a band profile unlike every other preset):
+
+* Lofi Noir (placed with its category): Smoked Vibraphone (sine bars
+  with a glass partial, a 4.5 Hz motor tremolo on the amp, worn tape).
+* Doom: Monolith Fuzz Bass (mono, detuned saw and pulse, ladder drive 85
+  and hot tape, to double down-tuned guitars), Funeral Choir Swell (a
+  five-voice choir through the formant filter on O with a drifting vowel,
+  a tape choir an octave below, opening over eight seconds), Lament Cello
+  Lead (legato cello pair with a vibrato that fades in and a dotted echo).
+* Ritual Percussion: Frame Drum (a sine whose pitch drops five semitones
+  in 90 ms, a noise slap brighter with velocity; play it low), Iron Gong
+  (metal frame of the gong, phase modulated by a silent fifth that flares
+  with the amp envelope, twelve seconds of bloom).
+* Dread: Rising Dread (scraped metal in a key-tracked comb while the bass
+  oscillator and the second filter climb for 25 seconds), Seance Radio
+  (shortwave hopping on a sample and hold, static, ping-pong eighths and
+  worn tape), Catacomb Heartbeat (a sub sine and dark noise thumping twice
+  a beat with the tempo, Hold on).
+
 ## Tests
 
 `cargo test -p nirusynth --release` (and in debug for overflow checks):
@@ -438,7 +458,7 @@ for extreme settings and every preset at 44.1 to 192 kHz; the limiter keeps
 peaks at or below 0.98; presets parse with known keys, are level matched
 and differ in spectrum, swell, tail, width and movement; every new preset
 is within 1.5 dB of -13 dBFS, sits in a new category after the released
-ones, and differs from every other preset both in that print and in its
+ones (contiguous with its category), and differs from every other preset both in that print and in its
 half-octave band profile (more than 1.5 dB on average); the arpeggiator
 plays each mode in its order (a chord arriving a sample apart), steps and
 gates fall on their samples at 90 and 140 BPM with and without swing,

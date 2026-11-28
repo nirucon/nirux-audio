@@ -1,0 +1,14 @@
+# Growled and screamed vocals: a soft 1:4 expander that keeps breaths and room bleed down between lines.
+name = "Growl Vocal Gate"
+category = "Gate"
+
+[params]
+gate_on = 1
+gate_mode = "Exp 1:4"
+threshold = -42
+range = 30
+attack = 1
+hold = 80
+release = 250
+key_hpf = 150
+key_lpf = 5000

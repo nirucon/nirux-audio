@@ -1,0 +1,26 @@
+# A short slice of chant or drone looped tight and backwards: a hypnotic, ritual litany.
+name = "Litany Loop"
+category = "Voices"
+
+[params]
+reverse = "On"
+loop = "On"
+loop_start = 40
+loop_end = 55
+xfade = 40
+attack = 250
+release = "2 s"
+filter = "Band"
+cutoff = 900
+reso = 30
+keytrack = 60
+lfo_shape = "Triangle"
+lfo_rate = 0.25
+lfo_filter = 25
+drive = 20
+age = 25
+reverb = 40
+reverb_size = 85
+reverb_decay = "9 s"
+width = 140
+output = 3

@@ -55,7 +55,7 @@ half a second for LSTM).
 
 ## How correctness was checked
 
-`cargo test -p nirunam --release` (26 tests):
+`cargo test -p nirunam --release` (28 tests; since 0.6 the cost test takes the best of three rounds in thread CPU time):
 
 - `nam::tests::wavenet_matches_the_reference` and
   `lstm_convnet_and_linear_match_the_reference`: a separate, deliberately
@@ -105,6 +105,12 @@ path delayed like the model) -> output gain.
 - Normalize: `-18 dB - loudness` (the reference plugin's target), clamped to
   +-30 dB; nothing when the file has no loudness.
 - Model changes fade out (12 ms), swap, and fade in.
+- Mono to Stereo (0.6): in Mono the right side's model, filters and
+  cabinet idle with an old state, so on the switch the right side plays
+  the left for 100 ms and then fades over to its own in 150 ms (smooth
+  step). Measured with an LSTM model after a loud stereo passage and a
+  quiet mono one: the right side strayed from the left by -5.5 dB in the
+  first 300 ms before, -75 dB now. Stereo to Mono needs nothing.
 
 ## Parameters
 
@@ -125,8 +131,11 @@ Text slots (saved with the project): `model`, `ir` (file paths).
 
 ## Presets (parameters only)
 
-Init, Clean DI, Doom Wall, Death Tight, Sludge Fuzz, Bass Grind, Ambient
-Clean, Black Buzz, Crunch Rhythm, Ritual Drone. They are designed, not
+Init; Clean: Clean DI, Ambient Clean, Post-Punk Jangle (0.6); Rhythm:
+Crunch Rhythm; Heavy: Doom Wall, Funeral Doom (0.6), Death Tight, Sludge
+Fuzz, Black Buzz; Lead: Lead Wail (0.6); Bass: Bass Grind, Doom Bass
+(0.6); Texture: Ritual Drone, Industrial Grind (0.6). The menu groups them
+by category (the list order, not the file numbers). They are designed, not
 measured against a particular capture (the sound depends on the model the
 user loads); each file starts with a one-line comment saying what it is for.
 
@@ -185,9 +194,6 @@ cabinet so the display shows a real state; `empty` shows the empty state.
 
 ## Unfinished or limited
 
-- The kit prints parameter values only with units, so Gate at its minimum
-  reads "-96.0 dB" (it is off), Tight "20 Hz" (off) and High cut "20.00 kHz"
-  (off). A per-parameter "Off" label would need a kit change.
 - No size choice for SlimmableContainer files: the full size always plays.
 - FiLM and conditioning DSPs (in NeuralAmpModelerCore's newest feature test
   file, not in published captures) are not supported.

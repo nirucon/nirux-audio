@@ -1,0 +1,15 @@
+# Palm-muted death and doom chugs: shut between every stab, opened early by 5 ms of look-ahead.
+name = "Death Metal Chug Gate"
+category = "Gate"
+
+[params]
+gate_on = 1
+threshold = -38
+range = 80
+attack = 0.1
+hold = 8
+release = 35
+hysteresis = 8
+lookahead = "5 ms"
+key_hpf = 100
+key_lpf = 3000

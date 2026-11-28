@@ -18,15 +18,21 @@ pub static FACTORY: &[&str] = &[
     include_str!("../presets/01-init.toml"),
     include_str!("../presets/02-tight-industrial-kick.toml"),
     include_str!("../presets/03-snare-gate.toml"),
+    include_str!("../presets/15-industrial-gated-snare.toml"),
     include_str!("../presets/04-tom-cleaner.toml"),
     include_str!("../presets/05-gated-reverb-tail.toml"),
     include_str!("../presets/06-doom-guitar-gate.toml"),
+    include_str!("../presets/16-death-metal-chug-gate.toml"),
     include_str!("../presets/07-noise-gate-vocal.toml"),
+    include_str!("../presets/17-growl-vocal-gate.toml"),
     include_str!("../presets/08-punch-up.toml"),
     include_str!("../presets/09-soften-drums.toml"),
     include_str!("../presets/10-sustain-swell.toml"),
+    include_str!("../presets/18-metal-hit-choke.toml"),
     include_str!("../presets/11-sidechain-duck.toml"),
+    include_str!("../presets/19-kick-breathes-drone.toml"),
     include_str!("../presets/12-pad-pump-quarter.toml"),
+    include_str!("../presets/20-drone-breath-half.toml"),
     include_str!("../presets/13-pump-eighth-triplet.toml"),
     include_str!("../presets/14-choppy-gate.toml"),
 ];
@@ -194,6 +200,11 @@ impl NiruGate {
     /// The engine, for tests.
     pub fn engine(&self) -> &engine::Engine {
         &self.engine
+    }
+
+    #[cfg(test)]
+    pub(crate) fn engine_mut(&mut self) -> &mut engine::Engine {
+        &mut self.engine
     }
 }
 

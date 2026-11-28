@@ -52,7 +52,7 @@ pub const RATE_BEATS: [f64; 6] = [2.0, 1.0, 0.5, 0.25, 2.0 / 3.0, 1.0 / 3.0];
 pub static PARAMS: [ParamInfo; COUNT] = [
     ParamInfo::toggle("gate_on", "Gate On", "Gate", true).help("Gate or expander on or off"),
     ParamInfo::choice("gate_mode", "Gate Mode", "Mode", MODES, 0)
-        .help("Hard gate, or a soft 1:2 or 1:4 expander"),
+        .help("Hard gate or a soft 1:2 or 1:4 expander"),
     ParamInfo::float(
         "threshold",
         "Threshold",

@@ -1,0 +1,26 @@
+# Any recording two octaves down, looped and darkened into a subterranean rumble for death industrial.
+name = "Sub Rumble"
+category = "Drones"
+
+[params]
+transpose = -24
+loop = "On"
+loop_start = 10
+loop_end = 90
+xfade = 60
+attack = 600
+release = "4 s"
+filter = "Ladder"
+cutoff = 450
+reso = 35
+keytrack = 30
+lfo_shape = "Smooth"
+lfo_rate = 0.12
+lfo_filter = 20
+drive = 55
+age = 20
+reverb = 25
+reverb_size = 90
+reverb_decay = "8 s"
+width = 80
+output = 2

@@ -1607,3 +1607,16 @@ fn the_pattern_is_edited_in_the_display() {
     let state = niruaudio::plugin::save_state::<crate::NiruSynth>(&shared);
     assert!(state.contains("data"));
 }
+
+#[test]
+fn every_parameter_has_a_short_help_line() {
+    for p in PARAMS.iter() {
+        let n = p.help.chars().count();
+        assert!(n > 0 && n < 40, "{}: help is {n} characters", p.key);
+        assert!(
+            !p.help.contains(['\u{2013}', '\u{2014}']),
+            "{}: no long dashes",
+            p.key
+        );
+    }
+}

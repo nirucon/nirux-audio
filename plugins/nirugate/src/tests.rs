@@ -10,6 +10,15 @@ fn preset(i: usize) -> Vec<f32> {
     parse_preset(&PARAMS, FACTORY[i], true).values
 }
 
+fn preset_named(name: &str) -> Vec<f32> {
+    FACTORY
+        .iter()
+        .map(|t| parse_preset(&PARAMS, t, true))
+        .find(|p| p.name == name)
+        .unwrap_or_else(|| panic!("{name}"))
+        .values
+}
+
 /// Everything off: only the look-ahead delay remains.
 fn neutral() -> Vec<f32> {
     let mut v = defaults();
@@ -429,6 +438,84 @@ fn clip_guard_keeps_peaks_under_full_scale() {
     assert_eq!(engine::soft_ceiling(0.5), 0.5);
 }
 
+/// Energy away from `f` (its harmonics and sidebands) relative to the
+/// energy at `f`, in dB: how much the gain moves inside a steady tone.
+fn distortion_db(x: &[f32], f: f32) -> f32 {
+    use niruaudio::dsp::fft::{hann, Complex, Fft};
+    let n = 1usize << 16;
+    let x = &x[x.len() - n..];
+    let w = hann(n);
+    let mut buf: Vec<Complex> = (0..n).map(|i| Complex::new(x[i] * w[i], 0.0)).collect();
+    Fft::new(n).forward(&mut buf);
+    let bin = SR / n as f32;
+    let (mut on, mut off) = (0.0f64, 0.0f64);
+    for (k, c) in buf.iter().enumerate().take(n / 2).skip(2) {
+        let p = c.norm_sqr() as f64;
+        if (k as f32 * bin - f).abs() < 4.0 * bin {
+            on += p;
+        } else {
+            off += p;
+        }
+    }
+    (10.0 * (off / on.max(1e-30)).log10()) as f32
+}
+
+#[test]
+fn low_notes_near_the_threshold_do_not_chatter() {
+    // E1 (41.2 Hz, a down-tuned bass or 7-string guitar) 1 dB over the
+    // threshold, Hold 0 and a fast release: the old detector (8 ms decay
+    // from each peak) fell below the close level between the peaks, so
+    // the gate flapped at twice the note; it now holds the peak 12.5 ms.
+    let f = 41.2;
+    let x = sine(f, -29.0, 96000 + 65536);
+    let mut v = gate_values(-30.0, 4.0, 0.0);
+    v[RELEASE] = 20.0;
+    let mut out = Vec::new();
+    for hold in [0.0f32, 12.5] {
+        let (mut p, s) = plugin(SR, &v);
+        p.engine_mut().env_hold_ms = hold;
+        let y = run_with(&mut p, &s, &v, &x, &Run::default());
+        // The gain over the steady part (where the tone is not near zero).
+        let lo = (x.len() - 65536..x.len())
+            .filter(|&i| x[i].abs() > 0.02)
+            .map(|i| y[i] / x[i])
+            .fold(f32::MAX, f32::min);
+        out.push((distortion_db(&y, f), db(lo)));
+    }
+    eprintln!(
+        "E1 near the threshold: (distortion, lowest gain) before {:?}, now {:?}",
+        out[0], out[1]
+    );
+    assert!(
+        out[0].0 > -35.0 && out[0].1 < -1.5,
+        "the old detector chattered: {:?}",
+        out[0]
+    );
+    // Now the gate stays open: the gain does not move (the measure's own
+    // floor, the window's leakage, is about -48 dB).
+    assert!(out[1].0 < -45.0 && out[1].1 > -0.01, "{:?}", out[1]);
+    // The same with a keyed ducker on a bass under a held low note.
+    let mut v = neutral();
+    v[DUCK_MODE] = DUCK_SELF as f32;
+    v[DUCK_DEPTH] = 12.0;
+    v[DUCK_THRESHOLD] = -32.0;
+    v[DUCK_ATTACK] = 1.0;
+    v[DUCK_HOLD] = 0.0;
+    v[DUCK_RELEASE] = 10.0;
+    let mut out = Vec::new();
+    for hold in [0.0f32, 12.5] {
+        let (mut p, s) = plugin(SR, &v);
+        p.engine_mut().env_hold_ms = hold;
+        let y = run_with(&mut p, &s, &v, &x, &Run::default());
+        out.push(distortion_db(&y, f));
+    }
+    eprintln!(
+        "self duck on E1: distortion {:.1} dB before, {:.1} dB now",
+        out[0], out[1]
+    );
+    assert!(out[1] < out[0] - 20.0, "{out:?}");
+}
+
 #[test]
 fn ducker_ducks_while_the_key_is_present_and_recovers() {
     let mut v = neutral();
@@ -538,7 +625,7 @@ fn pump_follows_the_host_tempo() {
 
 #[test]
 fn pump_runs_free_without_a_playing_host() {
-    let mut v = preset(11);
+    let mut v = preset_named("Pad Pump 1/4");
     v[DUCK_DEPTH] = 20.0;
     let x = vec![0.5f32; 96000];
     let (mut p, s) = plugin(SR, &v);
@@ -646,7 +733,7 @@ fn presets_differ_and_do_something() {
 
 #[test]
 fn factory_presets_are_complete_and_unique() {
-    assert_eq!(FACTORY.len(), 14);
+    assert_eq!(FACTORY.len(), 20);
     let mut names = std::collections::HashSet::new();
     for text in FACTORY {
         assert!(text.starts_with("# "), "a preset starts with a comment");
@@ -719,7 +806,7 @@ fn parameters_have_keys_short_names_and_help() {
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'));
         assert!(
-            !p.help.is_empty() && p.help.len() <= 40,
+            !p.help.is_empty() && p.help.chars().count() < 40,
             "{}: {}",
             p.key,
             p.help

@@ -1,0 +1,13 @@
+# On a drone or pad, kick on channels 3-4: a gentle dip under each kick that swells back slowly.
+name = "Kick Breathes Drone"
+category = "Duck and pump"
+
+[params]
+gate_on = 0
+duck_mode = "Key"
+duck_depth = 7
+duck_threshold = -32
+duck_attack = 4
+duck_hold = 30
+duck_release = 600
+key_lpf = 150

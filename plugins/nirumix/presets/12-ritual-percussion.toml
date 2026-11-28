@@ -1,0 +1,15 @@
+# Frame drums, toms and metal hits of a ritual: priority 3, mono lows, out of the vocal's way at 2 kHz.
+name = "Ritual Percussion"
+category = "Drums"
+
+[params]
+role = "Percussion"
+priority = "3"
+hpf = 35
+mono_bass = 110
+eq2_freq = 350
+eq2_gain = -1.5
+eq2_q = 1
+unmask = 3
+unmask_freq = 2000
+unmask_q = 0.8

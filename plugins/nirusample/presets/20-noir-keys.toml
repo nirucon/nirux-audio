@@ -1,0 +1,24 @@
+# A sampled piano, guitar or vibraphone note played as smoky lofi noir keys on worn tape.
+name = "Noir Keys"
+category = "Keys"
+
+[params]
+attack = 3
+decay = "3 s"
+sustain = 35
+release = 900
+velocity = 70
+filter = "Ladder"
+cutoff = 2800
+reso = 15
+keytrack = 50
+lfo_shape = "Smooth"
+lfo_rate = 0.6
+lfo_pitch = 4
+drive = 15
+age = 60
+reverb = 30
+reverb_size = 50
+reverb_decay = "2.5 s"
+width = 90
+output = 4

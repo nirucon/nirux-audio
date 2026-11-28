@@ -1,0 +1,12 @@
+# A short, hard concrete room with the lows cut: a cracking industrial snare or clap.
+name = "Bunker Snare"
+category = "Industrial"
+
+[params]
+space = "Bunker"
+decay = 60
+length = 45
+low_cut = 220
+high_cut = 9000
+width = 140
+mix = 35

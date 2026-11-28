@@ -1,0 +1,13 @@
+# Dark ambient drones: one deep, slow breath every half note at the host tempo, no sidechain needed.
+name = "Drone Breath 1/2"
+category = "Duck and pump"
+
+[params]
+gate_on = 0
+duck_mode = "Pump"
+pump_rate = "1/2"
+duck_depth = 14
+duck_attack = 120
+duck_hold = 40
+duck_release = 700
+pump_shape = 20

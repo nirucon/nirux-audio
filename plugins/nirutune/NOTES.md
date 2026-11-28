@@ -157,12 +157,20 @@ restart):
 Init, Natural Vocal, Gentle Doom Clean, Choir Tightener, Death Growl
 Guard (Detect at 12 % so growls are not pitched and stay untouched),
 Goth Baritone, Spoken Word Off (Glide guard 100 %, Tolerance 25 cents),
+Ritual Chant Natural (0.6: Dorian, a slow 200 ms pull with Humanize 85,
+Tolerance 15 and Glide guard 80, so chant ornaments and slides stay),
+Doom Wail (0.6: harmonic minor, firm centres, the wide vibrato kept),
+Kulning Call (0.6: soprano, pentatonic, Glide guard 90 for the swoops of
+herding calls and high folk lines), Noir Croon (0.6: chromatic, only sour
+notes nudged, scoops and fall-offs kept),
 Tight Pop, Hard Tune, Robot Doom (E phrygian, formants down 3), Instrument
 Lead, Bass Guitar, Fretless, Drone Lock.
 
 ## Measured
 
 - Live mode (Natural Vocal, mono, 48 kHz): 0.8 % of one core.
+- The Vocals presets are listed together in the menu; the tests find
+  presets by name, not by position.
 - Editor: a moving frame takes about 0.4 ms (1.2 % of a core at 30 fps).
 - Detection: under 4 cents (95th percentile) across all ranges with noise.
 

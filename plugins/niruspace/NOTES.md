@@ -29,6 +29,20 @@ one of six built-in spaces generated from seeds. CLAP and VST3 only
   ends), Width (0 is mono, 200 % doubles the side signal), Swap L/R,
   Ducking (the wet sound drops by up to 24 dB while the input plays, like
   NIRUVERB), Mix (equal power), Output. The GR lamps show the ducking.
+- **Spread** (Mono Spread, 0.6, rebuilds the IR on the loader thread):
+  turns a mono IR (or a stereo file whose two channels are the same, as
+  most captures with one microphone are) into a stereo space, so Width
+  works on it too. Mid stays the IR; the side is the IR through a
+  velvet-noise decorrelator (about 45 signed pulses over 30 ms, falling
+  20 dB, fixed seed; Alary, Politis and Valimaki 2017), high-passed at
+  180 Hz so the bass stays centred and equal in both channels, and faded
+  in over the 15 ms after the direct sound, which stays in the middle.
+  Applied before Reverse. The mono sum is exactly the IR; the result is
+  normalised like any IR. Measured on a noise IR: correlation of the tail
+  above 400 Hz 0.59 at 50 % and -0.02 at 100 % (1.0 before); left and
+  right within 0.5 dB below 80 Hz and 1 dB overall. Real stereo and true
+  stereo IRs and the built-in spaces are left as they are. Default 0, so
+  old projects sound as before. The IR screen says MONO SPREAD.
 - There is no freeze: a convolution plays the IR it has.
 - Every parameter has a hover help line.
 - The IR screen shows the IR as it plays (after shaping): its level over
@@ -39,7 +53,13 @@ one of six built-in spaces generated from seeds. CLAP and VST3 only
 Loudness: every shaped IR is scaled so pink noise comes out at the level it
 went in (energy in three bands weighted by their share of pink noise), so
 switching IRs, stretching or shortening keeps the reverb at the same level.
-The factory presets measure between -1.2 and +0.1 dB through the plugin.
+The factory presets measure between -2.9 and +1.2 dB through the plugin.
+
+Presets (16): Init; Halls: Stone Hall, Cathedral Tail, Funeral Hall
+(0.6); Rooms: Small Chamber, Dark Damped, Close Room, Crypt Whisper (0.6);
+Industrial: Iron Tank, Long Tunnel, Bunker Snare, Abyssal Tank, Ritual
+Tunnel (0.6); Effects: Reverse Swell, Reverse Cathedral (0.6); Ambience:
+Wide Ambience.
 
 ## Capturing a space (step by step)
 
@@ -155,14 +175,18 @@ mean of the last quarter), faded at both ends, and normalised to -1 dBFS.
 
 ## Tests
 
-`cargo test -p niruspace --release` (28, one benchmark ignored):
+`cargo test -p niruspace --release` (30, one benchmark ignored):
 
 - `conv`: equals direct convolution (f64 reference) for IRs of 50 to 30000
   taps, mono, stereo and true stereo, blocks of 1 to 1024 samples (error
   below 2e-5 of the peak); skipping silence and resuming is exact.
 - `fft`: matches the kit's FFT, inverse round trip.
 - `ir`: RT60 measurement, shaping (decay 50/200/300 %, length, trim, reverse,
-  loudness), built-ins distinct and stereo.
+  loudness), built-ins distinct and stereo; Mono Spread (correlation at 50
+  and 100 %, the mono sum is the IR, equal bass and level left and right,
+  the direct sound centred, identical twin channels count as mono, real
+  stereo untouched); through the plugin a mono file gives side/mid energy
+  0.88 at full Spread (0 without) and Width 200 % widens it further.
 - `sweep`: the deconvolution recovers a known two-channel room (with a 700
   sample delay, -80 dB noise in the recording) to -57 and -61 dB error; the
   cut starts 2 ms before the direct sound; a mono recording gives a mono IR.
@@ -173,7 +197,7 @@ mean of the last quarter), faded at both ends, and normalised to -1 dBFS.
   cost; silence in gives silence out and every built-in space at 44.1 to
   192 kHz with extreme settings stays finite and dies away to exact silence;
   width, high cut, swap and ducking measured; presets level matched
-  (-1.2 to +0.1 dB) and distinct (RT60, length, decay shape); picking a file
+  (-2.9 to +1.2 dB) and distinct (RT60, length, decay shape); picking a file
   switches Space; a capture end to end (the plugin plays the sweep into a
   simulated room of two echoes, records it, the loader makes, saves and loads
   the IR, whose echo is measured at the right time and level); "Make IR from
@@ -192,8 +216,8 @@ presets menu and the capture states (`snap ... - warn|countdown|sweep|work`,
 
 ## Not done / ideas
 
-- A mono IR gives a mono reverb (Width cannot widen it); a stereo
-  decorrelation option for mono IRs could come later.
+- Spread works on mono IRs only; it does not narrow or re-widen real
+  stereo IRs (Width does that).
 - The capture records whatever the host delivers; round trip latency only
   moves the IR's start, which is cut anyway.
 - Not run in a real REAPER session with a speaker and microphone here; the

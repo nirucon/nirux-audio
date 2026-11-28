@@ -13,7 +13,7 @@
 //! per sample. Nothing here allocates, locks or does I/O.
 use crate::dsp::*;
 use crate::params::*;
-use crate::sample::{herm, Sample, MAX_SLICES};
+use crate::sample::{herm, Lod, Sample, MAX_SLICES};
 use niruaudio::plugin::{Note, NoteKind};
 
 /// Physical voices: the playing limit (8, 12, 16) plus room for stolen
@@ -53,6 +53,8 @@ struct Grain {
     gr: f32,
     /// Samples into the current slice before it starts.
     delay: usize,
+    /// The band-limited copy it reads (`pos` and `inc` in its frames).
+    lvl: u8,
 }
 
 impl Grain {
@@ -89,7 +91,9 @@ impl Grain {
         let last = pos + inc * m as f64;
         let ol = &mut out_l[self.delay..self.delay + m];
         let or = &mut out_r[self.delay..self.delay + m];
-        if pos.min(last) >= 1.0 && pos.max(last) + 3.0 < s.len as f64 {
+        let lvl = self.lvl as usize;
+        let (data, len) = s.level(lvl);
+        if pos.min(last) >= 1.0 && pos.max(last) + 3.0 < len as f64 {
             // Inside the sample all the way: step in f32 from a whole
             // frame below every position of the slice (exact enough for
             // 16 steps; the f64 position is updated exactly below).
@@ -103,11 +107,11 @@ impl Grain {
                 let t = p - k as f32;
                 let j = j0 + k;
                 if STEREO {
-                    let d = &s.data[2 * j - 2..2 * j + 6];
+                    let d = &data[2 * j - 2..2 * j + 6];
                     *a += herm(d[0], d[2], d[4], d[6], t) * wl;
                     *b += herm(d[1], d[3], d[5], d[7], t) * wr;
                 } else {
-                    let d = &s.data[j - 1..j + 3];
+                    let d = &data[j - 1..j + 3];
                     let v = herm(d[0], d[1], d[2], d[3], t);
                     *a += v * wl;
                     *b += v * wr;
@@ -119,7 +123,7 @@ impl Grain {
             pos = last;
         } else {
             for (a, b) in ol.iter_mut().zip(or.iter_mut()) {
-                let (x, y) = s.read(pos);
+                let (x, y) = s.read_level(lvl, pos);
                 *a += x * w * gl;
                 *b += y * w * gr;
                 pos += inc;
@@ -375,6 +379,8 @@ impl Voice {
         let mut bl = [0.0f32; SUB];
         let mut br = [0.0f32; SUB];
         let granular = f.mode == M_GRANULAR;
+        // Band-limited copies when playing far above the root.
+        let lod = if granular { Lod::BASE } else { s.lod(ratio) };
         if granular {
             self.grains(f, s, c, semis, dir, &mut bl[..n], &mut br[..n]);
         }
@@ -382,7 +388,7 @@ impl Voice {
             let (mut yl, mut yr, ended) = if granular {
                 (bl[i], br[i], false)
             } else {
-                self.play_tick(f, s, c, ratio * dir)
+                self.play_tick(f, s, c, ratio * dir, &lod)
             };
             if ended {
                 self.stop();
@@ -412,7 +418,14 @@ impl Voice {
 
     /// Classic and Slice: one sample at increment `inc` (negative: backwards).
     #[inline]
-    fn play_tick(&mut self, f: &Frame, s: &Sample, c: &Ctl, inc: f64) -> (f32, f32, bool) {
+    fn play_tick(
+        &mut self,
+        f: &Frame,
+        s: &Sample,
+        c: &Ctl,
+        inc: f64,
+        lod: &Lod,
+    ) -> (f32, f32, bool) {
         let p = self.pos;
         let (mut l, mut r);
         if f.looping && f.mode == M_CLASSIC {
@@ -421,12 +434,12 @@ impl Voice {
                 if x > 0.5 && p >= l1 - x && p < l1 {
                     // The seam: fade the end out and the start in.
                     let t = ((p - (l1 - x)) / x) as f32;
-                    let (a, b) = (s.read(p), s.read(l0 + (p - (l1 - x))));
+                    let (a, b) = (s.read_bl(p, lod), s.read_bl(l0 + (p - (l1 - x)), lod));
                     let (fo, fi) = (sin_t(0.25 + 0.25 * t), sin_t(0.25 * t));
                     l = a.0 * fo + b.0 * fi;
                     r = a.1 * fo + b.1 * fi;
                 } else {
-                    (l, r) = s.read(p);
+                    (l, r) = s.read_bl(p, lod);
                 }
                 let mut q = p + inc;
                 if q >= l1 {
@@ -439,12 +452,12 @@ impl Voice {
             } else {
                 if x > 0.5 && p <= l0 + x && p > l0 {
                     let t = (((l0 + x) - p) / x) as f32;
-                    let (a, b) = (s.read(p), s.read(l1 - ((l0 + x) - p)));
+                    let (a, b) = (s.read_bl(p, lod), s.read_bl(l1 - ((l0 + x) - p), lod));
                     let (fo, fi) = (sin_t(0.25 + 0.25 * t), sin_t(0.25 * t));
                     l = a.0 * fo + b.0 * fi;
                     r = a.1 * fo + b.1 * fi;
                 } else {
-                    (l, r) = s.read(p);
+                    (l, r) = s.read_bl(p, lod);
                 }
                 let mut q = p + inc;
                 if q <= l0 {
@@ -462,7 +475,7 @@ impl Voice {
         if left <= 0.0 {
             return (0.0, 0.0, true);
         }
-        (l, r) = s.read(p);
+        (l, r) = s.read_bl(p, lod);
         if left < c.fade_len {
             let g = (left / c.fade_len) as f32;
             l *= g;
@@ -517,10 +530,14 @@ impl Voice {
             let p = f.s0 + (p - f.s0).rem_euclid(span);
             let st = semis + f.scatter * self.rng.bi();
             let pan = f.spread * self.rng.bi();
+            let ginc = ((st / 12.0).exp2() as f64).clamp(1.0 / 256.0, 32.0);
+            let lvl = s.grain_level(ginc);
+            let scale = (-(lvl as f64)).exp2();
             self.grains[k] = Grain {
                 on: true,
-                pos: p,
-                inc: ((st / 12.0).exp2() as f64).clamp(1.0 / 256.0, 32.0) * dir,
+                pos: p * scale,
+                inc: ginc * dir * scale,
+                lvl: lvl as u8,
                 age: 0,
                 len: f.grain_len,
                 step: WIN as f32 / f.grain_len as f32,

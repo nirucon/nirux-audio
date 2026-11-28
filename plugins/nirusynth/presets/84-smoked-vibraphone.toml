@@ -1,0 +1,33 @@
+# A vibraphone in a smoky club at 3 a.m.: soft bars, a slow motor tremolo and a worn tape.
+name = "Smoked Vibraphone"
+category = "Lofi Noir"
+
+[params]
+o1_wave = "Sine"
+o1_level = 70
+o2_wave = "Glass"
+o2_shape = 25
+o2_oct = "+1"
+o2_level = 25
+f1_type = "Low"
+f1_cutoff = 5000
+f1_key = 30
+f1_env = 0
+amp_attack = 1
+amp_decay = "2.5 s"
+amp_sustain = 0
+amp_release = "1.5 s"
+amp_curve = 70
+lfo1_shape = "Sine"
+lfo1_rate = 4.5
+lfo1_mode = "Global"
+m1_src = "LFO 1"
+m1_dst = "Amp"
+m1_amount = -30
+velocity = 60
+tape_age = 35
+tape_wow = 25
+reverb_size = 55
+reverb_decay = "2.5 s"
+reverb_mix = 25
+output = 0.3

@@ -23,11 +23,16 @@ pub static FACTORY: &[&str] = &[
     include_str!("../presets/01-init.toml"),
     include_str!("../presets/02-guitar-standard.toml"),
     include_str!("../presets/03-drop-d.toml"),
+    include_str!("../presets/09-c-sharp-standard.toml"),
     include_str!("../presets/04-drop-c.toml"),
     include_str!("../presets/05-b-standard.toml"),
     include_str!("../presets/06-baritone-b.toml"),
+    include_str!("../presets/10-a-standard.toml"),
+    include_str!("../presets/11-open-g.toml"),
     include_str!("../presets/07-bass-standard.toml"),
+    include_str!("../presets/12-bass-b-standard.toml"),
     include_str!("../presets/08-bass-5-standard.toml"),
+    include_str!("../presets/13-chromatic-432.toml"),
 ];
 
 pub const INFO: PluginInfo = PluginInfo {

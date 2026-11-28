@@ -1,0 +1,16 @@
+# Nordic herding calls and high pagan folk lines: pentatonic, the long slides and swoops kept.
+name = "Kulning Call"
+category = "Vocals"
+
+[params]
+style = "Natural"
+scale = "Penta major"
+auto_key = "On"
+range = "Soprano"
+amount = 60
+speed = 120
+humanize = 70
+vibrato = 100
+tolerance = 12
+glide = 90
+detect = 45

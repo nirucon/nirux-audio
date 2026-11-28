@@ -1,0 +1,16 @@
+# High, operatic clean doom lines in harmonic minor: firm note centres, the wide vibrato left alone.
+name = "Doom Wail"
+category = "Vocals"
+
+[params]
+style = "Natural"
+scale = "Harm. minor"
+auto_key = "On"
+range = "Alto/Tenor"
+amount = 75
+speed = 70
+humanize = 45
+vibrato = 100
+tolerance = 6
+glide = 55
+detect = 50

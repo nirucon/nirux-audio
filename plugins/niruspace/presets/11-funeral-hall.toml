@@ -1,0 +1,13 @@
+# The cathedral darkened, late and long, ducked under the playing: funeral doom guitars and vocals.
+name = "Funeral Hall"
+category = "Halls"
+
+[params]
+space = "Cathedral"
+predelay = 120
+decay = 140
+low_cut = 90
+high_cut = 2800
+width = 150
+ducking = 45
+mix = 42

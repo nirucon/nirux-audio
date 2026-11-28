@@ -45,6 +45,145 @@ pub struct Sample {
     pub norm: f32,
     /// Transient candidates in time order: (frame, strength in dB).
     pub onsets: Vec<(u32, f32)>,
+    /// Band-limited copies for playing far above the root: level k + 1 is
+    /// level k low-passed below half its Nyquist frequency and decimated
+    /// by two (so frame j of level k sits at frame j * 2^k of the sample).
+    pub mips: Vec<Mip>,
+}
+
+/// One band-limited, decimated copy (same channel layout as the sample).
+pub struct Mip {
+    pub data: Vec<f32>,
+    pub len: usize,
+}
+
+/// Band-limited copies kept: factors 2 to 32 (the playback limit).
+pub const MIP_LEVELS: usize = 5;
+/// Half the decimation filter, in taps of the finer level.
+const MIP_HALF: usize = 48;
+
+/// Which copies a read blends: `(1 - w) x level k + w x level k + 1`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Lod {
+    pub k: usize,
+    pub w: f32,
+    /// 2^-k and 2^-(k+1): level positions per sample frame.
+    pub s0: f64,
+    pub s1: f64,
+}
+
+impl Lod {
+    pub const BASE: Lod = Lod {
+        k: 0,
+        w: 0.0,
+        s0: 1.0,
+        s1: 0.5,
+    };
+}
+
+/// The decimation filter: Kaiser-windowed sinc, cut at 0.225 of the finer
+/// rate (pass band to about 0.2, at least 80 dB down from 0.25), unity at
+/// DC; `MIP_HALF + 1` taps of the symmetric half.
+fn mip_taps() -> &'static [f32] {
+    static T: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
+    T.get_or_init(|| {
+        let fc = 0.225f64;
+        let beta = 8.0;
+        let i0 = |x: f64| {
+            let (mut sum, mut term, q) = (1.0f64, 1.0f64, x * x / 4.0);
+            for k in 1..60 {
+                term *= q / (k * k) as f64;
+                sum += term;
+            }
+            sum
+        };
+        let mut h: Vec<f64> = (0..=MIP_HALF)
+            .map(|m| {
+                let x = m as f64;
+                let t = x / (MIP_HALF as f64 + 1.0);
+                let win = i0(beta * (1.0 - t * t).sqrt()) / i0(beta);
+                let a = std::f64::consts::PI * 2.0 * fc * x;
+                let sinc = if m == 0 { 1.0 } else { a.sin() / a };
+                2.0 * fc * sinc * win
+            })
+            .collect();
+        let sum = h[0] + 2.0 * h[1..].iter().sum::<f64>();
+        for v in h.iter_mut() {
+            *v /= sum;
+        }
+        h.iter().map(|v| *v as f32).collect()
+    })
+}
+
+/// Low-pass and decimate by two (zero phase: output j sits at input 2j).
+fn decimate(src: &[f32], len: usize, ch: usize) -> Mip {
+    let h = mip_taps();
+    let out_len = len.div_ceil(2);
+    let mut data = vec![0.0f32; out_len * ch];
+    let at = |i: i64, c: usize| -> f32 {
+        if i < 0 || i >= len as i64 {
+            0.0
+        } else {
+            src[i as usize * ch + c]
+        }
+    };
+    for j in 0..out_len {
+        let centre = 2 * j;
+        let inside = centre >= MIP_HALF && centre + MIP_HALF < len;
+        for c in 0..ch {
+            let mut acc = h[0] * src[centre * ch + c];
+            if inside {
+                for (m, hm) in h.iter().enumerate().skip(1) {
+                    acc += hm * (src[(centre - m) * ch + c] + src[(centre + m) * ch + c]);
+                }
+            } else {
+                for (m, hm) in h.iter().enumerate().skip(1) {
+                    let i = centre as i64;
+                    acc += hm * (at(i - m as i64, c) + at(i + m as i64, c));
+                }
+            }
+            data[j * ch + c] = acc;
+        }
+    }
+    Mip { data, len: out_len }
+}
+
+/// 4-point Hermite read of interleaved `data` (`len` frames, `ch`
+/// channels) at a fractional frame, silence outside.
+#[inline]
+fn read_in(data: &[f32], len: usize, ch: usize, pos: f64) -> (f32, f32) {
+    let mut i = pos as i64;
+    if pos < i as f64 {
+        i -= 1;
+    }
+    let t = (pos - i as f64) as f32;
+    if i >= 1 && i + 2 < len as i64 {
+        let i = i as usize;
+        if ch == 2 {
+            let d = &data[2 * (i - 1)..2 * (i + 3)];
+            (
+                herm(d[0], d[2], d[4], d[6], t),
+                herm(d[1], d[3], d[5], d[7], t),
+            )
+        } else {
+            let d = &data[i - 1..i + 3];
+            let v = herm(d[0], d[1], d[2], d[3], t);
+            (v, v)
+        }
+    } else {
+        let at = |i: i64| -> (f32, f32) {
+            if i < 0 || i >= len as i64 {
+                (0.0, 0.0)
+            } else if ch == 2 {
+                (data[2 * i as usize], data[2 * i as usize + 1])
+            } else {
+                let v = data[i as usize];
+                (v, v)
+            }
+        };
+        let (a, b, c, d) = (at(i - 1), at(i), at(i + 1), at(i + 2));
+        (herm(a.0, b.0, c.0, d.0, t), herm(a.1, b.1, c.1, d.1, t))
+    }
 }
 
 impl Sample {
@@ -74,9 +213,116 @@ impl Sample {
             len,
             norm,
             onsets: Vec::new(),
+            mips: Vec::new(),
         };
         s.onsets = find_onsets(&s, host);
+        s.build_mips();
         s
+    }
+
+    /// Build the band-limited copies (on the loader thread).
+    fn build_mips(&mut self) {
+        let ch = self.channels;
+        let mut mips: Vec<Mip> = Vec::with_capacity(MIP_LEVELS);
+        for _ in 0..MIP_LEVELS {
+            let (src, len) = match mips.last() {
+                Some(m) => (&m.data[..], m.len),
+                None => (&self.data[..], self.len),
+            };
+            if len < 64 {
+                break;
+            }
+            let next = decimate(src, len, ch);
+            mips.push(next);
+        }
+        self.mips = mips;
+    }
+
+    /// The copies to read when playing at `inc` frames per sample.
+    ///
+    /// In the first octave above the root the sample itself up to half an
+    /// octave, then a blend that reaches the first copy at exactly twice
+    /// the speed (the highs stay, as before). From there on, within each
+    /// octave the copy of that octave plays up to 0.4 of it and the next
+    /// copy (alias free there, its top at 14 kHz or more at 48 kHz) from
+    /// 0.6 on, blended between. Downward: the sample as is.
+    #[inline]
+    pub fn lod(&self, inc: f64) -> Lod {
+        let a = inc.abs();
+        if a <= std::f64::consts::SQRT_2 || self.mips.is_empty() {
+            return Lod::BASE;
+        }
+        let l = a.log2();
+        let mut k = l.floor() as usize;
+        let t = l - k as f64;
+        let (t0, t1) = if k == 0 { (0.5, 1.0) } else { (0.4, 0.6) };
+        let mut w = ((t - t0) / (t1 - t0)).clamp(0.0, 1.0) as f32;
+        if w >= 1.0 {
+            k += 1;
+            w = 0.0;
+        }
+        let top = self.mips.len();
+        if k >= top {
+            k = top;
+            w = 0.0;
+        }
+        let s0 = (-(k as f64)).exp2();
+        Lod {
+            k,
+            w,
+            s0,
+            s1: 0.5 * s0,
+        }
+    }
+
+    /// The single copy a grain at `inc` reads (grains are short, so one
+    /// copy each): the sample up to 3/4 octave above the root, then from
+    /// half way through each octave the next copy.
+    #[inline]
+    pub fn grain_level(&self, inc: f64) -> usize {
+        let a = inc.abs();
+        if a <= 1.6818 || self.mips.is_empty() {
+            0
+        } else {
+            ((a.log2() + 0.5).floor() as usize).min(self.mips.len())
+        }
+    }
+
+    /// Level `k` (0: the sample) at a position in that level's frames.
+    #[inline]
+    pub fn read_level(&self, k: usize, pos: f64) -> (f32, f32) {
+        if k == 0 {
+            read_in(&self.data, self.len, self.channels, pos)
+        } else {
+            let m = &self.mips[k - 1];
+            read_in(&m.data, m.len, self.channels, pos)
+        }
+    }
+
+    /// Level `k`'s data and length in frames.
+    #[inline]
+    pub fn level(&self, k: usize) -> (&[f32], usize) {
+        if k == 0 {
+            (&self.data, self.len)
+        } else {
+            let m = &self.mips[k - 1];
+            (&m.data, m.len)
+        }
+    }
+
+    /// A band-limited read at a sample frame for the copies in `lod`.
+    #[inline]
+    pub fn read_bl(&self, pos: f64, lod: &Lod) -> (f32, f32) {
+        if lod.k == 0 && lod.w == 0.0 {
+            return self.read(pos);
+        }
+        let a = self.read_level(lod.k, pos * lod.s0);
+        if lod.w <= 0.0 {
+            return a;
+        }
+        let b = self.read_level(lod.k + 1, pos * lod.s1);
+        let w = lod.w;
+        (a.0 + (b.0 - a.0) * w, a.1 + (b.1 - a.1) * w)
     }
 
     /// Frame `i` (must be < len).
@@ -90,40 +336,10 @@ impl Sample {
         }
     }
 
-    #[inline]
-    fn at(&self, i: i64) -> (f32, f32) {
-        if i < 0 || i >= self.len as i64 {
-            (0.0, 0.0)
-        } else {
-            self.frame(i as usize)
-        }
-    }
-
     /// The sample at a fractional position (cubic Hermite), silence outside.
     #[inline]
     pub fn read(&self, pos: f64) -> (f32, f32) {
-        let mut i = pos as i64;
-        if pos < i as f64 {
-            i -= 1;
-        }
-        let t = (pos - i as f64) as f32;
-        if i >= 1 && i + 2 < self.len as i64 {
-            let i = i as usize;
-            if self.channels == 2 {
-                let d = &self.data[2 * (i - 1)..2 * (i + 3)];
-                (
-                    herm(d[0], d[2], d[4], d[6], t),
-                    herm(d[1], d[3], d[5], d[7], t),
-                )
-            } else {
-                let d = &self.data[i - 1..i + 3];
-                let v = herm(d[0], d[1], d[2], d[3], t);
-                (v, v)
-            }
-        } else {
-            let (a, b, c, d) = (self.at(i - 1), self.at(i), self.at(i + 1), self.at(i + 2));
-            (herm(a.0, b.0, c.0, d.0, t), herm(a.1, b.1, c.1, d.1, t))
-        }
+        read_in(&self.data, self.len, self.channels, pos)
     }
 
     /// Mono, for analysis.

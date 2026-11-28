@@ -1,0 +1,13 @@
+# The tunnel with its first echoes cut and a long gap: hand drums and chants answered from afar.
+name = "Ritual Tunnel"
+category = "Industrial"
+
+[params]
+space = "Tunnel"
+predelay = 160
+trim = 40
+decay = 130
+low_cut = 80
+high_cut = 4500
+width = 130
+mix = 38

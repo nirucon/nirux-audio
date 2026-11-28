@@ -1,0 +1,23 @@
+# Any bright tone an octave up, warbling and faded like a music box in an empty house.
+name = "Haunted Music Box"
+category = "Keys"
+
+[params]
+transpose = 12
+attack = 2
+decay = "2.5 s"
+sustain = 0
+release = "1.5 s"
+velocity = 50
+filter = "Low"
+cutoff = 6500
+reso = 10
+lfo_shape = "Smooth"
+lfo_rate = 0.8
+lfo_pitch = 5
+age = 45
+reverb = 45
+reverb_size = 75
+reverb_decay = "6 s"
+width = 130
+output = 2

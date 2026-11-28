@@ -40,14 +40,20 @@ pub const STR_GOAL: usize = 1;
 pub static FACTORY: &[&str] = &[
     include_str!("../presets/01-init.toml"),
     include_str!("../presets/02-kick.toml"),
+    include_str!("../presets/11-snare.toml"),
+    include_str!("../presets/12-ritual-percussion.toml"),
+    include_str!("../presets/08-drum-bus.toml"),
     include_str!("../presets/03-bass.toml"),
     include_str!("../presets/04-doom-guitar.toml"),
+    include_str!("../presets/13-clean-goth-guitar.toml"),
     include_str!("../presets/05-lead-vocal.toml"),
     include_str!("../presets/06-growl-vocal.toml"),
+    include_str!("../presets/14-backing-choir.toml"),
     include_str!("../presets/07-pad-drone.toml"),
-    include_str!("../presets/08-drum-bus.toml"),
-    include_str!("../presets/09-master-overview.toml"),
+    include_str!("../presets/15-synth-lead.toml"),
     include_str!("../presets/10-ambience.toml"),
+    include_str!("../presets/16-noise-wall.toml"),
+    include_str!("../presets/09-master-overview.toml"),
 ];
 
 pub const INFO: PluginInfo = PluginInfo {
