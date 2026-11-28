@@ -17,9 +17,7 @@ plugin starts helper threads).
    Choir; Keys: Pad/Drone, Synth Lead; FX: Ambience, Noise Wall; Master:
    Master Overview; the 0.6 additions are Snare, Ritual Percussion, Clean
    Goth Guitar, Backing Choir, Synth Lead and Noise Wall) or set Role and
-   Priority by hand. Loading a preset also sets Genre back to its default
-   (the kit applies every value of a preset), so choose the Genre after
-   the preset.
+   Priority by hand. Choosing a preset keeps the Genre you set.
 2. Priority (1 low to 5 high) says what must be heard: the lead vocal is
    usually 5, the kick 4, pads and ambience 1 or 2. Masking is judged by
    it, and Unmask only ducks a track for tracks with a higher priority.

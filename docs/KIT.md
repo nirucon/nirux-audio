@@ -117,3 +117,7 @@ and `cargo fmt` must be clean.
 Controls a plugin draws itself inside a display get hover help too: implement
 `Plugin::display_help(id, x, y, rect, shared)` and return one short line for
 the spot under the mouse (under 40 characters, plain English).
+
+A parameter that is a setting about the project rather than the sound (a
+genre, a song key) is marked `.keep()`: choosing a preset in the editor
+leaves it as it is. Loading a project still restores it.

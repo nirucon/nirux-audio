@@ -241,6 +241,10 @@ impl Shared {
     /// default. Every change is queued for the host as a single edit.
     pub fn apply(&self, values: &[f32], name: &str, notify_host: bool) {
         for (i, v) in values.iter().enumerate().take(self.params.len()) {
+            // A preset chosen in the editor leaves project settings alone.
+            if notify_host && self.params[i].keep {
+                continue;
+            }
             if notify_host {
                 if self.get(i) != self.params[i].sanitize(*v) {
                     self.edit(i, *v, Gesture::Single);

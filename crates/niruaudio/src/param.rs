@@ -50,6 +50,9 @@ pub struct ParamInfo {
     /// One short line (at most about 40 characters) shown in the LCD when
     /// the mouse rests on the control.
     pub help: &'static str,
+    /// Kept when a preset is chosen in the editor (a setting about the
+    /// project, such as NIRUMIX's genre, not about the sound).
+    pub keep: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,10 +84,16 @@ impl ParamInfo {
             automatable: true,
             off: Off::Never,
             help: "",
+            keep: false,
         }
     }
 
     /// A short help line for the LCD (keep it under about 40 characters).
+    /// Keep this parameter's value when a preset is chosen in the editor.
+    pub const fn keep(mut self) -> Self {
+        self.keep = true;
+        self
+    }
     pub const fn help(mut self, text: &'static str) -> Self {
         self.help = text;
         self
@@ -126,6 +135,7 @@ impl ParamInfo {
             automatable: true,
             off: Off::Never,
             help: "",
+            keep: false,
         }
     }
 
@@ -147,6 +157,7 @@ impl ParamInfo {
             automatable: true,
             off: Off::Never,
             help: "",
+            keep: false,
         }
     }
 

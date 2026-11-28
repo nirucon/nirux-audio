@@ -118,7 +118,9 @@ pub static PARAMS: [ParamInfo; N_PARAMS] = [
         .help("What this track is, for the advice"),
     ParamInfo::choice("priority", "Priority", "Priority", PRIORITIES, 2)
         .help("How much it must be heard, 5 is most"),
-    ParamInfo::choice("genre", "Genre", "Genre", GENRES, 0).help("Genre for the balance targets"),
+    ParamInfo::choice("genre", "Genre", "Genre", GENRES, 0)
+        .keep()
+        .help("Genre for the balance targets"),
     gui_only(ParamInfo::choice("view", "View", "View", VIEWS, 0))
         .help("What the big display shows"),
     ParamInfo::float("trim", "Trim", "Trim", -24.0, 24.0, 0.0, Unit::Db)

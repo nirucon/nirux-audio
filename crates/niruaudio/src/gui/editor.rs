@@ -2226,11 +2226,19 @@ fn knob_dynamic(
         1.0,
         2.2,
     );
-    // Value read-out.
+    // Value read-out, smaller when a long one (a genre name) would be cut
+    // off at the edges of the knob's area.
     let text = p.format(v);
+    let room = size + 14.0;
+    let wide = c.text_width(Face::Mono, 8.5, &text, 1.0);
+    let pt = if wide > room {
+        (8.5 * room / wide).max(6.0)
+    } else {
+        8.5
+    };
     c.text(
         Face::Mono,
-        8.5,
+        pt,
         x,
         y + r + 6.0,
         Align::Center,

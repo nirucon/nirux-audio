@@ -33,7 +33,9 @@ pub const RANGES: &[&str] = &["Soprano", "Alto/Tenor", "Low male", "Instrument",
 pub static PARAMS: [ParamInfo; COUNT] = [
     ParamInfo::choice("style", "Style", "Style", STYLES, NATURAL)
         .help("Natural, tight or hard robot tuning"),
-    ParamInfo::choice("key", "Key", "Key", KEYS, 0).help("Root note of the scale"),
+    ParamInfo::choice("key", "Key", "Key", KEYS, 0)
+        .keep()
+        .help("Root note of the scale"),
     ParamInfo::choice("scale", "Scale", "Scale", crate::scales::NAMES, 0)
         .help("Notes the voice is pulled toward"),
     ParamInfo::toggle("auto_key", "Auto key", "Auto key", false)
