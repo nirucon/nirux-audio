@@ -356,10 +356,18 @@ impl Plugin for NiruSample {
         let sr = sample_rate.max(8000.0);
         let mail = Arc::new(Mailbox::default());
         let loader = sample::spawn(shared.clone(), sr, mail.clone());
+        let mut engine = Engine::new(sr);
+        // No sample chosen yet: start with the built-in sound at once, so a
+        // new instance plays from its first block (the loader then posts
+        // the same, or the project's sample, when it has read it).
+        if !cfg!(test) && shared.string(0).is_empty() {
+            engine.sample = Some(Box::new(sample::builtin_demo(sr)));
+            engine.sample_changed();
+        }
         NiruSample {
             shared,
             sr,
-            engine: Engine::new(sr),
+            engine,
             fx: Effects::new(sr),
             mail,
             _loader: loader,

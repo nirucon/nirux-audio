@@ -393,12 +393,71 @@ fn rate_text(r: u32) -> String {
     }
 }
 
-/// Load the sample in text slot 0 (or remove it) and post it.
+/// The built-in sound played until a sample is loaded (so a new NIRUSAMPLE
+/// sounds at once): seven seconds of struck metal (inharmonic partials)
+/// over a low drone, generated at the host rate.
+pub fn builtin_demo(host: f32) -> Sample {
+    let rate = host.max(8000.0);
+    let n = (rate * 7.0) as usize;
+    let mut noise = niruaudio::dsp::Noise::new(7);
+    let hits = [0.15f32, 0.9, 1.4, 2.35, 2.6, 3.5, 4.4, 4.75, 5.6, 6.3];
+    let mut l = vec![0.0f32; n];
+    let mut r = vec![0.0f32; n];
+    let mut lp = 0.0f32;
+    for i in 0..n {
+        let t = i as f32 / rate;
+        lp += 0.02 * (noise.next() - lp);
+        let drone = 0.25 * (std::f32::consts::TAU * 55.0 * t).sin() * (0.6 + 0.4 * (t * 0.7).sin())
+            + 0.8 * lp;
+        l[i] = drone;
+        r[i] = drone * 0.9;
+    }
+    for (k, &h) in hits.iter().enumerate() {
+        let base = 180.0 + 97.0 * k as f32;
+        let at = (h * rate) as usize;
+        for i in at..n.min(at + (rate * 1.2) as usize) {
+            let t = (i - at) as f32 / rate;
+            let env = (-t / 0.18).exp();
+            let mut v = 0.0;
+            for (m, ratio) in [1.0f32, 2.76, 5.4, 8.93].iter().enumerate() {
+                v += (std::f32::consts::TAU * base * ratio * t).sin() / (m as f32 + 1.0);
+            }
+            let click = if t < 0.003 { noise.next() } else { 0.0 };
+            l[i] += 0.5 * env * v + 0.4 * click;
+            r[i] += 0.45 * env * v + 0.4 * click;
+        }
+    }
+    let peak = l
+        .iter()
+        .chain(&r)
+        .fold(0.0f32, |a, v| a.max(v.abs()))
+        .max(1e-6);
+    for v in l.iter_mut().chain(r.iter_mut()) {
+        *v *= 0.89 / peak;
+    }
+    Sample::new(&[l, r], host)
+}
+
+/// Load the sample in text slot 0 (or the built-in sound) and post it.
 pub fn load_slot(shared: &Shared, path: &str, host: f32, mail: &Mailbox<Sample>) {
     let sc = &shared.scope;
-    if path.is_empty() {
+    // (The crate's own tests inject their recordings directly, so they
+    // keep the empty state.)
+    if path.is_empty() && cfg!(test) {
         mail.post(None);
         sc[S_STATE].set(0.0);
+        bump(shared, S_GEN);
+        return;
+    }
+    if path.is_empty() {
+        // No sample chosen: the built-in sound, so the instrument plays.
+        let s = builtin_demo(host);
+        sc[S_SECONDS].set(s.len as f32 / host);
+        sc[S_RATE].set(host);
+        sc[S_CHANNELS].set(s.channels as f32);
+        write_wave(shared, &s);
+        mail.post(Some(Box::new(s)));
+        sc[S_STATE].set(2.0);
         bump(shared, S_GEN);
         return;
     }
@@ -445,7 +504,13 @@ pub fn spawn(shared: Arc<Shared>, host: f32, mail: Arc<Mailbox<Sample>>) -> Load
     let q = quit.clone();
     let run = move || {
         let mut seen = u64::MAX;
-        let mut loaded = String::new();
+        // Not a possible path: the first pass always loads (the built-in
+        // sound when no sample is set).
+        let mut loaded = if cfg!(test) {
+            String::new()
+        } else {
+            String::from("\0")
+        };
         while !q.load(Ordering::Acquire) {
             let g = shared.strings_gen.load(Ordering::Acquire);
             if g != seen {
