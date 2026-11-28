@@ -1,0 +1,9 @@
+# Five-string bass down to the low B at 30.9 Hz: B E A D G.
+name = "Bass 5 Standard"
+category = "Bass"
+
+[params]
+reference = 440
+tuning = "Bass 5 Standard"
+mute = "Off"
+response = "Steady"

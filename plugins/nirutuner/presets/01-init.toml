@@ -1,4 +1,9 @@
+# Chromatic at A4 = 440 Hz: any instrument, the nearest note.
 name = "Init"
 category = "Start"
 
 [params]
+reference = 440
+tuning = "Chromatic"
+mute = "Off"
+response = "Medium"

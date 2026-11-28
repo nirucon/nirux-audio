@@ -1,0 +1,9 @@
+# Baritone guitar, B E A D F# B, muted while you tune on stage.
+name = "Baritone B"
+category = "Guitar"
+
+[params]
+reference = 440
+tuning = "Baritone B"
+mute = "On"
+response = "Steady"

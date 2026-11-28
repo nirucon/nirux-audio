@@ -1,0 +1,9 @@
+# Six-string guitar in standard tuning, E A D G B E.
+name = "Guitar Standard"
+category = "Guitar"
+
+[params]
+reference = 440
+tuning = "Guitar Standard"
+mute = "Off"
+response = "Medium"

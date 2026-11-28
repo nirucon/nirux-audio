@@ -1,0 +1,9 @@
+# Four-string bass, E A D G, with a steady reading for the low strings.
+name = "Bass Standard"
+category = "Bass"
+
+[params]
+reference = 440
+tuning = "Bass 4 Standard"
+mute = "Off"
+response = "Steady"

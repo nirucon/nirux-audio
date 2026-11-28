@@ -1,0 +1,9 @@
+# Six-string guitar tuned down a fourth for heavy riffs: B E A D F# B.
+name = "B Standard"
+category = "Guitar"
+
+[params]
+reference = 440
+tuning = "B Standard"
+mute = "Off"
+response = "Steady"

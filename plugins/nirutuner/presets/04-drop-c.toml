@@ -1,0 +1,9 @@
+# Down a whole step and dropped, the doom and metal staple: C G C F A D.
+name = "Drop C"
+category = "Guitar"
+
+[params]
+reference = 440
+tuning = "Drop C"
+mute = "Off"
+response = "Medium"

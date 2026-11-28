@@ -1,0 +1,9 @@
+# Six-string guitar with the low E dropped to D: D A D G B E.
+name = "Drop D"
+category = "Guitar"
+
+[params]
+reference = 440
+tuning = "Drop D"
+mute = "Off"
+response = "Medium"
