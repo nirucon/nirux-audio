@@ -90,8 +90,8 @@ impl Fft {
     fn run(&self, x: &mut [Complex], inverse: bool) {
         let n = self.n;
         assert_eq!(x.len(), n);
-        for i in 0..n {
-            let j = self.rev[i] as usize;
+        for (i, &r) in self.rev.iter().enumerate() {
+            let j = r as usize;
             if j > i {
                 x.swap(i, j);
             }

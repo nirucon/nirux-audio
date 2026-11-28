@@ -131,7 +131,7 @@ impl Delay {
         let f = d - i as f32;
         let m = self.mask;
         let base = self.w.wrapping_sub(i);
-        let xm1 = self.buf[(base + 1) & m];
+        let xm1 = self.buf[base.wrapping_add(1) & m];
         let x0 = self.buf[base & m];
         let x1 = self.buf[base.wrapping_sub(1) & m];
         let x2 = self.buf[base.wrapping_sub(2) & m];
