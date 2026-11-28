@@ -1,0 +1,23 @@
+# Church bell partials over a shimmering drone in a huge, long space.
+name = "Nave of Bells"
+category = "Cathedral"
+
+[params]
+spectrum = "Stretched"
+darkness = 40
+density = 60
+evolution = 50
+motion = 30
+sub = 20
+air = 15
+air_tune = 60
+metal = 55
+metal_kind = "Bell"
+events = 45
+event_kind = "Chimes"
+event_rate = "9 s"
+space = 80
+size = 100
+decay = "22 s"
+cutoff = 10000
+output = -4.4

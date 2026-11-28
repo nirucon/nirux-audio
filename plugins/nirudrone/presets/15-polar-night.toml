@@ -1,0 +1,23 @@
+# Wind across the ice over a hollow, pale drone; the swells are the northern lights.
+name = "Polar Night"
+category = "Arctic"
+
+[params]
+spectrum = "Hollow"
+darkness = 40
+density = 40
+evolution = 45
+motion = 20
+sub = 25
+air = 70
+air_tune = 15
+metal = 20
+metal_kind = "Plate"
+events = 20
+event_kind = "Swells"
+event_rate = "30 s"
+space = 70
+decay = "18 s"
+cutoff = 9000
+width = 120
+output = -5.3

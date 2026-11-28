@@ -1,0 +1,26 @@
+# Octaves and fifths under a vast stone vault; slow swells rise out of the nave.
+name = "Cathedral of Ash"
+category = "Cathedral"
+
+[params]
+spectrum = "Organum"
+darkness = 50
+density = 70
+evolution = 45
+motion = 30
+harmonic = 85
+sub = 30
+air = 20
+air_tune = 70
+metal = 15
+metal_kind = "Bell"
+events = 25
+event_kind = "Swells"
+event_rate = "30 s"
+space = 75
+size = 95
+decay = "18 s"
+attack = "6 s"
+release = "12 s"
+cutoff = 7000
+output = -3.0

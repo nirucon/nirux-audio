@@ -1,0 +1,22 @@
+# A stretched, slowly shimmering drone with singing bowls and the odd far chime.
+name = "The Long Dark"
+category = "Dark Ambient"
+
+[params]
+spectrum = "Stretched"
+darkness = 70
+density = 55
+evolution = 70
+motion = 45
+sub = 35
+air = 30
+air_tune = 60
+metal = 25
+metal_kind = "Bowl"
+events = 20
+event_kind = "Chimes"
+event_rate = "40 s"
+cutoff = 4000
+space = 55
+decay = "14 s"
+output = -5.9

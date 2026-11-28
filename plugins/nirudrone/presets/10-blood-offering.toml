@@ -1,0 +1,25 @@
+# A chanting choir drone with heavy drums far off; for slow ritual pieces.
+name = "Blood Offering"
+category = "Ritual"
+
+[params]
+spectrum = "Choir"
+darkness = 60
+density = 75
+evolution = 70
+motion = 40
+sub = 40
+air = 25
+air_tune = 80
+metal = 20
+metal_kind = "Bowl"
+events = 45
+event_kind = "Hits"
+event_rate = "12 s"
+cutoff = 5000
+resonance = 15
+drive = 30
+space = 50
+size = 70
+decay = "9 s"
+output = -1.0

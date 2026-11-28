@@ -1,0 +1,24 @@
+# Voices out of rusted metal; scrap resonances sing along with the vowels.
+name = "Rust Choir"
+category = "Industrial"
+
+[params]
+spectrum = "Choir"
+darkness = 55
+density = 80
+evolution = 65
+motion = 65
+sub = 30
+air = 25
+air_tune = 50
+metal = 60
+metal_kind = "Rust"
+events = 30
+event_kind = "Chimes"
+event_rate = "18 s"
+drive = 45
+age = 50
+cutoff = 6000
+space = 45
+decay = "9 s"
+output = -2.8

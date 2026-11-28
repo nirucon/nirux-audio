@@ -1,0 +1,23 @@
+# An old-school goth pad: chorused, a little worn, its tide locked to four bars.
+name = "Veil of Mourning"
+category = "Goth"
+
+[params]
+spectrum = "Harmonic"
+darkness = 60
+density = 50
+evolution = 45
+motion = 55
+sub = 30
+air = 15
+air_tune = 50
+metal = 0
+events = 0
+attack = "1.5 s"
+release = "4 s"
+age = 35
+drive = 30
+space = 55
+decay = "6 s"
+sync = "4 bars"
+output = -0.8

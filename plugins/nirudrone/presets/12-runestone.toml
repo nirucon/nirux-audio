@@ -1,0 +1,25 @@
+# An earthy organum drone like a hurdy-gurdy or pipes left playing in the hills.
+name = "Runestone"
+category = "Pagan"
+
+[params]
+spectrum = "Organum"
+darkness = 55
+density = 50
+evolution = 40
+motion = 25
+sub = 45
+air = 20
+air_tune = 40
+metal = 10
+metal_kind = "Bowl"
+events = 0
+cutoff = 6000
+drive = 15
+age = 20
+space = 40
+size = 60
+decay = "7 s"
+attack = "1.5 s"
+release = "5 s"
+output = 0.9

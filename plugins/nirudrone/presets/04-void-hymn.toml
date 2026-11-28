@@ -1,0 +1,25 @@
+# A hollow, near black hum two octaves over a sub, with distant hits far away.
+name = "Void Hymn"
+category = "Void"
+
+[params]
+spectrum = "Hollow"
+darkness = 80
+density = 40
+evolution = 35
+motion = 20
+sub = 60
+sub_oct = "-2"
+air = 30
+air_tune = 20
+metal = 0
+events = 35
+event_kind = "Hits"
+event_rate = "30 s"
+space = 60
+decay = "20 s"
+cutoff = 2500
+drive = 20
+attack = "5 s"
+release = "15 s"
+output = -3.8

@@ -1,0 +1,25 @@
+# Hollow overtones through a hot, resonant filter over a deep sub; a factory at night.
+name = "Furnace Hymn"
+category = "Industrial"
+
+[params]
+spectrum = "Hollow"
+darkness = 75
+density = 70
+evolution = 55
+motion = 55
+sub = 65
+sub_oct = "-2"
+air = 40
+air_tune = 25
+metal = 35
+metal_kind = "Plate"
+events = 40
+event_kind = "Mixed"
+event_rate = "10 s"
+cutoff = 2200
+resonance = 40
+drive = 85
+space = 40
+decay = "7 s"
+output = 1.2

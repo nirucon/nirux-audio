@@ -1,0 +1,23 @@
+# Bright, cold harmonics in a forest clearing; plates ring now and then.
+name = "Birch and Frost"
+category = "Pagan"
+
+[params]
+spectrum = "Harmonic"
+darkness = 35
+density = 65
+evolution = 50
+motion = 50
+sub = 15
+air = 50
+air_tune = 50
+metal = 20
+metal_kind = "Plate"
+events = 25
+event_kind = "Chimes"
+event_rate = "20 s"
+space = 65
+size = 85
+decay = "16 s"
+cutoff = 12000
+output = -4.5

@@ -1,0 +1,27 @@
+# A wall of low harmonics and rumble falling into a black space that never ends.
+name = "Event Horizon"
+category = "Void"
+
+[params]
+spectrum = "Harmonic"
+darkness = 85
+density = 90
+evolution = 85
+motion = 30
+sub = 70
+sub_oct = "-2"
+air = 50
+air_tune = 0
+metal = 15
+metal_kind = "Plate"
+events = 45
+event_kind = "Swells"
+event_rate = "20 s"
+cutoff = 1500
+resonance = 30
+space = 80
+size = 100
+decay = "30 s"
+attack = "10 s"
+release = "20 s"
+output = -0.6

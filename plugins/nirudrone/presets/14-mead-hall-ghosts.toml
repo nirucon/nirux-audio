@@ -1,0 +1,22 @@
+# Worn tape voices in an empty hall: a vowel drone that swells and sinks.
+name = "Mead Hall Ghosts"
+category = "Pagan"
+
+[params]
+spectrum = "Choir"
+darkness = 50
+density = 45
+evolution = 60
+motion = 35
+sub = 25
+air = 35
+air_tune = 60
+metal = 0
+events = 20
+event_kind = "Swells"
+event_rate = "25 s"
+age = 45
+drive = 25
+space = 50
+decay = "10 s"
+output = 0.1

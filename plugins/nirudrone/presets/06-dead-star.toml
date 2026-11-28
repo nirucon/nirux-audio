@@ -1,0 +1,23 @@
+# Cold, sparse and wide: whistling air and singing bowls in deep space.
+name = "Dead Star"
+category = "Void"
+
+[params]
+spectrum = "Stretched"
+darkness = 30
+density = 25
+evolution = 80
+motion = 15
+sub = 0
+air = 40
+air_tune = 95
+metal = 40
+metal_kind = "Bowl"
+events = 35
+event_kind = "Chimes"
+event_rate = "25 s"
+cutoff = 14000
+space = 85
+decay = "26 s"
+width = 130
+output = -10.0

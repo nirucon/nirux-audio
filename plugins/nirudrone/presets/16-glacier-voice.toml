@@ -1,0 +1,24 @@
+# A high, clear choir of ice with bowls that sing when the glacier moves.
+name = "Glacier Voice"
+category = "Arctic"
+
+[params]
+spectrum = "Choir"
+darkness = 30
+density = 55
+evolution = 40
+motion = 25
+sub = 10
+air = 45
+air_tune = 70
+metal = 25
+metal_kind = "Bowl"
+events = 20
+event_kind = "Chimes"
+event_rate = "35 s"
+cutoff = 13000
+space = 75
+decay = "20 s"
+width = 120
+octave = "+1"
+output = -4.0

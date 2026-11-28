@@ -1,0 +1,27 @@
+# A wheezing machine: driven, resonant, rusty and full of hits; death industrial.
+name = "Iron Lung"
+category = "Industrial"
+
+[params]
+spectrum = "Stretched"
+darkness = 65
+density = 85
+evolution = 75
+motion = 70
+sub = 50
+air = 55
+air_tune = 10
+metal = 50
+metal_kind = "Rust"
+events = 50
+event_kind = "Hits"
+event_rate = "8 s"
+cutoff = 3500
+resonance = 35
+drive = 70
+age = 30
+space = 35
+decay = "5 s"
+attack = "2 s"
+release = "6 s"
+output = 1.6

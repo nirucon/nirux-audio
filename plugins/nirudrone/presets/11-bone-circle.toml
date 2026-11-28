@@ -1,0 +1,24 @@
+# Breathy tuned whistles over a hollow tone and rusted scrap; latched, so it keeps going.
+name = "Bone Circle"
+category = "Ritual"
+
+[params]
+spectrum = "Hollow"
+darkness = 45
+density = 30
+evolution = 55
+motion = 60
+sub = 20
+air = 60
+air_tune = 85
+metal = 35
+metal_kind = "Rust"
+events = 30
+event_kind = "Chimes"
+event_rate = "15 s"
+cutoff = 9000
+space = 45
+decay = "8 s"
+age = 30
+hold = "On"
+output = -3.3

@@ -1,0 +1,27 @@
+# Deep sea pressure: filtered overtones, rumble and plate groans with rare events.
+name = "Sunless Deep"
+category = "Dark Ambient"
+
+[params]
+spectrum = "Harmonic"
+darkness = 90
+density = 60
+evolution = 60
+motion = 25
+sub = 55
+air = 45
+air_tune = 30
+metal = 10
+metal_kind = "Plate"
+events = 35
+event_kind = "Mixed"
+event_rate = "25 s"
+cutoff = 1800
+resonance = 25
+space = 70
+size = 90
+decay = "25 s"
+drive = 25
+attack = "8 s"
+release = "15 s"
+output = -4.1

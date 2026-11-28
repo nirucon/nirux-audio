@@ -1,0 +1,23 @@
+# A dense, dark organ of fifths below the floor; slow and steady, with rare swells.
+name = "Crypt Organum"
+category = "Cathedral"
+
+[params]
+spectrum = "Organum"
+darkness = 65
+density = 85
+evolution = 30
+motion = 20
+sub = 50
+air = 10
+air_tune = 50
+metal = 0
+events = 20
+event_kind = "Swells"
+event_rate = "30 s"
+cutoff = 5000
+space = 65
+size = 85
+decay = "14 s"
+drive = 10
+output = -2.7
