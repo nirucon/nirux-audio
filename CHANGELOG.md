@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0 (2026-11-28)
+
+- **NIRUTUNE**: natural pitch correction with Live and Edit modes, formant
+  keeping, Natural, Tight and Hard styles, and 14 presets.
+- **NIRUMIX**: a mix assistant across tracks (spectra, masking, balance by
+  genre, one-click fixes, Unmask) with optional AI advice from Claude,
+  ChatGPT, DeepSeek or a compatible server.
+- NIRUBEAT: 10 add-on kits and 19 new voice types; the released kits sound
+  exactly as before.
+- NIRUSYNTH: 10 new wavetables, tape Age and Wow, and 33 new presets; the
+  released presets sound exactly as before.
+- The kit: the host's track name reaches the plugins.
+
 ## 0.3.0 (2026-11-28)
 
 Four new plugins, two of them instruments.

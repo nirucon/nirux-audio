@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.3.0, eleven plugins** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.4.0, thirteen plugins** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 
@@ -23,6 +23,8 @@ tracks and mixes.
 | [NIRUDARK](#nirudark) | Obscure dark ambient and death industrial effects for anything | CLAP, VST3, LV2 |
 | [NIRUSYNTH](#nirusynth) | Synthesizer for dark ambient, death industrial, pagan ambient and noir | CLAP, VST3 (instrument) |
 | [NIRUBEAT](#nirubeat) | Ritual drum machine with its own sequencer and separate outputs | CLAP, VST3 (instrument) |
+| [NIRUTUNE](#nirutune) | Natural pitch correction, live or edited note by note | CLAP, VST3 |
+| [NIRUMIX](#nirumix) | Mix assistant: every track's balance, frequencies and masking, with fixes and optional AI advice | CLAP, VST3 |
 
 Every plugin has presets grouped by use, A/B compare, your own presets, and
 no latency unless it says so (NIRUVOC's resonance suppressor, NIRUMASTER's
@@ -166,8 +168,11 @@ metal, bowed drone), FM, unison and drift, plus sub and noise; two filters
 metallic comb); three envelopes up to two minutes long; three LFOs (synced or
 free, per voice or global); an 8-slot modulation matrix; 2 to 16 voices,
 mono, legato with glide and Drone hold; tape, chorus, delay and a dark
-reverb built in. 32 presets such as Cathedral Drone, Ash Choir, Horn of the
-North, Bone Flute and Funeral Bells. [Notes](plugins/nirusynth/NOTES.md)
+reverb built in. Ten more wavetables for pagan, goth and lofi sounds (throat singing, a
+bowed lyre, hurdy-gurdy, birch horn and lur, tape choir, glass, shortwave
+radio, a full cathedral organ, cello and early PCM) and tape Age and Wow.
+65 presets such as Cathedral Drone, Ash Choir, Throat Singer, Bronze Lur,
+Cold Wave Bass, Smoky Tines and Funeral Bells. [Notes](plugins/nirusynth/NOTES.md)
 
 ## NIRUBEAT
 
@@ -182,9 +187,48 @@ and ratchets, swing and humanize; it follows REAPER's position exactly, or
 runs free, or stays off so only MIDI plays (General MIDI drum map). Every
 voice can go to the main mix or to one of seven extra stereo outputs (Kick,
 Snare, Toms, Hats, Metal, Perc, Low) for separate tracks. A room, drive,
-glue and tape on the master. 12 kits with their own patterns: Ritual, Pagan
-Gathering, Foundry, Machine Liturgy, Blood Rite, Gothic 1983, Wasteland
-March, Catacomb, Noir, Ashes and Funeral Doom. [Notes](plugins/nirubeat/NOTES.md)
+glue and tape on the master. 22 kits with their own patterns, from Ritual, Foundry,
+Gothic 1983 and Funeral Doom to the add-on kits Bone Orchard, Monolith,
+Northern Fires, Stone Circle, Iron Forge Rite, Cold Cathedral 1984, Neon
+Funeral, Ambient Temple 1993, Smoke Room Noir and Tape Ghosts, with new
+sounds such as a tape kick, odaiko, distant thunder, an 80s gated plate
+snare, a bending bodhran, slate, metal scrapes, antler rattles, brushes and
+a tam-tam roll. [Notes](plugins/nirubeat/NOTES.md)
+
+## NIRUTUNE
+
+![NIRUTUNE](docs/screenshots/nirutune.png)
+
+Pitch correction that keeps the singer human. **Live** corrects in real
+time: Key and Scale (or Auto key), Amount (60 % keeps character), Speed,
+Humanize (long notes keep their natural drift), Vibrato (keep or flatten),
+Tolerance and a style switch: Natural, Tight or Hard (the deliberate robot
+effect). Breaths and S, T and SH sounds pass untouched, and the shifter
+keeps the voice's formants. **Edit** captures a take while the DAW plays and
+shows it as notes with their pitch curves: drag a note to another pitch,
+straighten its drift, tame its vibrato, split or merge, or snap it with a
+double click; it plays back corrected in time with the song and is saved
+with the project. 8 to 33 ms of latency depending on the voice range,
+reported to the DAW. 14 presets from Natural Vocal and Death Growl Guard to
+Hard Tune and Drone Lock. [Notes](plugins/nirutune/NOTES.md)
+
+## NIRUMIX
+
+![NIRUMIX](docs/screenshots/nirumix.png)
+
+Put NIRUMIX last on each track you want in the picture. The instances find
+each other inside the DAW and take the track names from it, and every one
+shows the whole mix: the spectra of all tracks, where they mask each other,
+the level balance against a genre profile (Doom/Sludge, Death industrial,
+Dark ambient, Goth rock, Black metal, Folk/Pagan, Rock/Pop), headroom and
+low-end mono checks, and concrete suggestions ("Bass masks Kick at 60 Hz").
+APPLY sets the fix on that track (Trim, high-pass, four EQ bands, width and
+mono bass), UNDO takes it back, and Unmask dips a track only while a more
+important one plays in the same range. **ASK AI** can send a text summary of
+the mix (never audio, and only after you have seen it and pressed SEND) to
+Claude, ChatGPT, DeepSeek or a local OpenAI-compatible server, with your own
+key in `~/.config/nirux-audio/ai.toml`; its suggestions can be applied the
+same way. Everything else works without AI. [Notes](plugins/nirumix/NOTES.md)
 
 ## The editor
 
