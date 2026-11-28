@@ -34,6 +34,18 @@ jobs:
           T=$(mktemp -d)
           HOME="$T" XDG_CONFIG_HOME="$T/.config" XDG_DATA_HOME="$T/.local/share" DISPLAY=:99 \
             target/release/xtask hosttest "$RUNNER_TEMP/dist"
+      - name: clap-validator on every CLAP plugin
+        run: |
+          cargo install --locked --git https://github.com/free-audio/clap-validator --rev e11b52b57d44f6304108fd0bfa269ea4a804d7c2 --root "$RUNNER_TEMP/cv" clap-validator
+          T=$(mktemp -d)
+          fail=0
+          for f in "$RUNNER_TEMP"/dist/*.clap; do
+            HOME="$T" "$RUNNER_TEMP/cv/bin/clap-validator" validate --only-failed "$f" > "$RUNNER_TEMP/cv.log" 2>&1 || true
+            line=$(sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/cv.log" | grep "tests run")
+            echo "$(basename "$f"): $line"
+            echo "$line" | grep -qE ", 0 failed," || { cat "$RUNNER_TEMP/cv.log"; fail=1; }
+          done
+          exit $fail
       - name: LV2 metadata
         run: |
           mkdir -p "$RUNNER_TEMP/lv2" && cp -r "$RUNNER_TEMP/dist/NIRUTAPE.lv2" "$RUNNER_TEMP/lv2/"

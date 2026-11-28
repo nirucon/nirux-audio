@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.6.0 (2026-11-28)
+
+- **NIRUDRONE**: generative drone instrument with four evolving layers,
+  events, a tide and its own space; repeatable with a Seed.
+- **NIRUDIST**: eleven oversampled distortion circuits, from overdrive and
+  the Swedish chainsaw to octave fuzz, industrial and crush.
+- **NIRULOFI**: lo-fi media and devices: sampler, broken media, vinyl,
+  shellac, radio, shortwave, codec, film, VHS and small speakers.
+- NIRUBEAT: three heavy industrial and goth kits (Steel Cathedral, Black
+  Factory, Gothic Machine 1986), nine new voice types, more patterns, and
+  hover help in the grid, mixer and song views.
+- About 150 new presets across the suite, fitted to dark ambient, doom,
+  death industrial, pagan and goth.
+- NIRUTAPE, NIRUDELAY, NIRUEQ, NIRUFX, NIRUVOC and NIRUMASTER: filters that
+  glide without zipper noise. NIRUTAPE: no click when Wow turns on or off,
+  presets level-matched.
+- NIRUVERB: Swell, a reverse-reverb build-up without latency. NIRUDARK:
+  tempo sync for Tremor and Ritual Voice.
+- NIRUSAMPLE: band-limited playback (no aliasing high up the keyboard).
+  NIRUSPACE: Mono Spread makes a mono impulse response stereo.
+- NIRUGATE: no chatter on low notes near the threshold. NIRUNAM: no jump
+  from mono to stereo.
+- NIRUMIX: Lofi noir, Retro dark and Pagan/Martial genres. NIRUTUNER: 25
+  tunings.
+- The kit: hover help for controls a plugin draws itself, presets keep
+  project settings (NIRUMIX's genre, NIRUTUNE's key), long knob values fit.
+- NIRULOFI no longer crashes at very low sample rates; clap-validator runs
+  on every plugin in CI.
+
 ## 0.5.1 (2026-11-28)
 
 - CLAP: a host that sets more than 64 parameters at once while not playing

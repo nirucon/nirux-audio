@@ -452,7 +452,7 @@ impl Medium {
             self.designed = key;
             let top = sr * 0.45;
             let hp = toward(10.0, s.hp.clamp(10.0, 2000.0), a);
-            let lp = toward(top.min(21000.0), s.lp.clamp(800.0, top), a);
+            let lp = toward(top.min(21000.0), s.lp.clamp(800.0f32.min(top), top), a);
             for ch in 0..2 {
                 self.hp[ch].design(Shape::HighPass, sr, hp, if a > 0.0 { s.hp_st } else { 0 });
                 self.lp[ch].design(Shape::LowPass, sr, lp, if a > 0.0 { s.lp_st } else { 0 });

@@ -225,7 +225,11 @@ impl Speaker {
             self.designed = [a, c.size];
             let top = sr * 0.45;
             let hp = toward(10.0, (s.hp * scale).clamp(20.0, 3000.0), a);
-            let lp = toward(top.min(21000.0), (s.lp * scale).clamp(1000.0, top), a);
+            let lp = toward(
+                top.min(21000.0),
+                (s.lp * scale).clamp(1000.0f32.min(top), top),
+                a,
+            );
             let on = if a > 0.0 { 2 } else { 0 };
             self.hp.design(Shape::HighPass, sr, hp, on);
             self.lp.design(Shape::LowPass, sr, lp, on);

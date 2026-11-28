@@ -180,6 +180,9 @@ impl Plugin for NiruLofi {
     }
 
     fn new(sr: f32, _max_block: usize, _shared: Arc<Shared>) -> Self {
+        // Band edges in Hz assume an audio rate; a host may try rates down
+        // to 1 kHz, where they are designed at 8 kHz instead (stable).
+        let sr = sr.max(8000.0);
         NiruLofi {
             engine: engine::Engine::new(sr),
             sr,

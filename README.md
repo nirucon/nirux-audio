@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.5.1, seventeen plugins** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.6.0, twenty plugins** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 
@@ -28,7 +28,10 @@ tracks and mixes.
 | [NIRUSAMPLE](#nirusample) | Sampler and granular instrument for field recordings, objects, metal and voices | CLAP, VST3 (instrument) |
 | [NIRUSPACE](#niruspace) | Convolution reverb with your own impulse responses, and a tool to record them | CLAP, VST3 |
 | [NIRUGATE](#nirugate) | Gate, transient shaper and ducker with a sidechain input and a tempo pump | CLAP, VST3 |
-| [NIRUTUNER](#nirutuner) | Strobe tuner for guitar and bass with 21 tunings | CLAP, VST3, LV2 |
+| [NIRUTUNER](#nirutuner) | Strobe tuner for guitar and bass with 25 tunings | CLAP, VST3, LV2 |
+| [NIRUDRONE](#nirudrone) | Generative drone instrument: living drones from one key or a chord | CLAP, VST3 (instrument) |
+| [NIRUDIST](#nirudist) | Eleven oversampled distortion, fuzz and overdrive circuits | CLAP, VST3, LV2 |
+| [NIRULOFI](#nirulofi) | Lo-fi media and devices: radio, phone, vinyl, sampler, broken media | CLAP, VST3, LV2 |
 
 Every plugin has presets grouped by use, A/B compare, your own presets, and
 no latency unless it says so (NIRUVOC's resonance suppressor, NIRUMASTER's
@@ -44,8 +47,8 @@ A tape machine for single instruments, vocals and the mix bus: Input, Drive,
 Bias, Compression, Tape (Warm, Hot, Clean), Speed (7.5, 15, 30 ips), Age, Wow,
 Hiss, Mix, Output, Auto gain and Quality (Eco, Mix, Render). The tape stage is
 a hysteresis model and an asymmetric curve between record and playback
-equalisation, oversampled without latency. 16 presets from Vocal Warmth to
-Broken Four-Track. [Notes](plugins/nirutape/src/tape.rs)
+equalisation, oversampled without latency. 25 presets from Vocal Warmth and 4-Track Demo 1987 to
+Broken Four-Track and Cassette Release Master. [Notes](plugins/nirutape/src/tape.rs)
 
 ## NIRUVERB
 
@@ -55,7 +58,8 @@ feedback network with slow, drifting modulation keeps even minute-long tails
 dense and free of ringing. Separate low and high decay, early reflections,
 pre-delay, a pitch layer in the tail (an octave down, an octave up or a
 fifth), Freeze, Ducking, Drive inside the tank, Width, Low cut and High cut.
-The display draws the decay per band and the live wet level. 16 presets such
+The display draws the decay per band and the live wet level. Swell builds
+the tail up like a reverse reverb, without latency. 25 presets such
 as Cathedral of Ash, Bone Cave, The Abyss, Frozen Choir and Ritual Drums.
 [Notes](plugins/niruverb/NOTES.md)
 
@@ -68,7 +72,7 @@ in pitch when you change the time; Multi has three playback heads in seven
 combinations; BBD gets darker and grittier as the delay grows; Digital is
 clean; Reverse plays backwards. Time in ms or synced to the tempo, Feedback up
 to 120 % with bounded self-oscillation, Freeze, Ping-pong and Wide stereo,
-Wow, Age, Drive, Diffusion and Ducking. 17 presets from Slapback to Funeral
+Wow, Age, Drive, Diffusion and Ducking. 26 presets from Slapback to Funeral
 Bells. [Notes](plugins/nirudelay/NOTES.md)
 
 ## NIRUEQ
@@ -79,7 +83,7 @@ Low cut (up to 48 dB/oct), a vintage low band whose Boost and Atten together
 give the classic passive-EQ low end, two bells, a high shelf or bell with air
 frequencies, and a high cut. Character Clean, Console, Tube or Tape with Drive,
 Stereo, Mid or Side processing, and Auto gain. A large display shows the curve
-over a live spectrum. 16 presets for vocals, drums, guitars, bass and the mix
+over a live spectrum. 25 presets for vocals, drums, guitars, bass and the mix
 bus. [Notes](plugins/nirueq/NOTES.md)
 
 ## NIRUFX
@@ -91,7 +95,7 @@ One plugin for the whole modulation family: Chorus, Ensemble, Flanger
 (amplitude, harmonic, pan), Rotary (slow, fast, brake), Ring and Drift (slow,
 seasick tape wobble). Rate in Hz or synced and phase-locked to the song,
 Shape, Spread, Feedback, Vintage character with darkening and grit, and Low
-keep so the bass stays solid. Mode changes crossfade. 18 presets.
+keep so the bass stays solid. Mode changes crossfade. 26 presets.
 [Notes](plugins/nirufx/NOTES.md)
 
 ## NIRUVOC
@@ -108,7 +112,7 @@ A vocal channel strip for heavy vocals and clear speech:
   compressor, so tracks sit evenly.
 - Gate, tone (low cut, body, presence, air) and warmth.
 
-18 presets from Death Growl and Doom Chant to Harsh S and T Control, Even
+26 presets from Death Growl and Doom Chant to Harsh S and T Control, Even
 Takes and Podcast Voice. The suppressor adds 22 ms of latency (12 ms in Low
 latency mode), reported to the DAW. [Notes](plugins/niruvoc/NOTES.md)
 
@@ -142,7 +146,7 @@ BS.1770 loudness (momentary, short-term, integrated, LRA), true peak, a 60 s
 history, gain reduction per stage and correlation, against a target
 (Streaming, Loud, Club, Vinyl, Dynamic). Compare plays the input either
 matched in loudness or bypassed, so you judge the sound and not the volume.
-2.6 ms of latency (109 ms with linear phase). 16 presets from Transparent
+2.6 ms of latency (109 ms with linear phase). 23 presets from Transparent
 Master to Death Industrial Crush. [Notes](plugins/nirumaster/NOTES.md)
 
 ## NIRUDARK
@@ -157,7 +161,7 @@ bells and tanks), Catacomb (stone and iron spaces), Rust (fuzz, a starved
 transistor, bit and rate crushing), Ritual Voice (vowel filter), Reverse
 Swell, Static (wind, crackle, hum, distant radio) and Tremor (throb, sub,
 rumble). Darkness pushes everything darker at once; Mutate rolls new
-settings within musical limits. 20 presets such as Iron Lung Drums,
+settings within musical limits. 29 presets such as Iron Lung Drums,
 Catacomb Chant, Black Mass Choir and Void Drone. No latency.
 [Notes](plugins/nirudark/NOTES.md)
 
@@ -177,7 +181,7 @@ bowed lyre, hurdy-gurdy, birch horn and lur, tape choir, glass, shortwave
 radio, a full cathedral organ, cello and early PCM) and tape Age and Wow.
 65 presets such as Cathedral Drone, Ash Choir, Throat Singer, Bronze Lur,
 Cold Wave Bass, Smoky Tines and Funeral Bells, and an arpeggiator with a
-16-step sequencer locked to the song (75 presets in all). [Notes](plugins/nirusynth/NOTES.md)
+16-step sequencer locked to the song (84 presets in all). [Notes](plugins/nirusynth/NOTES.md)
 
 ## NIRUBEAT
 
@@ -192,7 +196,7 @@ and ratchets, swing and humanize; it follows REAPER's position exactly, or
 runs free, or stays off so only MIDI plays (General MIDI drum map). Every
 voice can go to the main mix or to one of seven extra stereo outputs (Kick,
 Snare, Toms, Hats, Metal, Perc, Low) for separate tracks. A room, drive,
-glue and tape on the master. 22 kits with their own patterns, from Ritual, Foundry,
+glue and tape on the master. 25 kits with their own patterns, from Ritual, Foundry,
 Gothic 1983 and Funeral Doom to the add-on kits Bone Orchard, Monolith,
 Northern Fires, Stone Circle, Iron Forge Rite, Cold Cathedral 1984, Neon
 Funeral, Ambient Temple 1993, Smoke Room Noir and Tape Ghosts, with new
@@ -219,7 +223,7 @@ shows it as notes with their pitch curves: drag a note to another pitch,
 straighten its drift, tame its vibrato, split or merge, or snap it with a
 double click; it plays back corrected in time with the song and is saved
 with the project. 8 to 33 ms of latency depending on the voice range,
-reported to the DAW. 14 presets from Natural Vocal and Death Growl Guard to
+reported to the DAW. 18 presets from Natural Vocal and Death Growl Guard to
 Hard Tune and Drone Lock. [Notes](plugins/nirutune/NOTES.md)
 
 ## NIRUMIX
@@ -251,7 +255,7 @@ changing the pitch) or Slice (equal parts or cut at the hits, mapped from
 C1 upward). Drag start, end, loop and position on the waveform. Voices with
 glide, envelope, ladder and state-variable filters, an LFO, drive, tape age
 and a dark reverb. Until you load a sample it plays a built-in sound.
-14 presets such as Field Drone, Stretched Voice, Scrap Metal Keys and Rust
+22 presets such as Field Drone, Stretched Voice, Scrap Metal Keys and Rust
 Rhythm. [Notes](plugins/nirusample/NOTES.md)
 
 ## NIRUSPACE
@@ -274,7 +278,7 @@ can be turned into one too. [Notes](plugins/niruspace/NOTES.md)
 A gate and expander (look-ahead, hysteresis, key filter, internal or
 sidechain key), a level-independent transient shaper (attack and sustain),
 and a ducker keyed from the sidechain, from itself, or a Pump synced to the
-tempo. 14 presets from Tight Industrial Kick and Gated Reverb Tail to
+tempo. 20 presets from Tight Industrial Kick and Gated Reverb Tail to
 Sidechain Duck and Pad Pump. [Notes](plugins/nirugate/NOTES.md)
 
 ## NIRUTUNER
@@ -283,10 +287,50 @@ Sidechain Duck and Pad Pump. [Notes](plugins/nirugate/NOTES.md)
 
 A strobe tuner for guitar and bass, accurate to a fraction of a cent from
 low A on a five-string bass upward: the note in big retro letters, cents,
-a three-band strobe and the target string of 21 tunings (Standard, Drop D,
+a three-band strobe and the target string of 25 tunings (Standard, Drop D,
 D and C Standard, Drop C, B Standard, Drop A, open tunings, 7 and 8 strings,
 baritone, bass 4 and 5 strings). Reference 415 to 466 Hz, and a mute.
 [Notes](plugins/nirutuner/NOTES.md)
+
+## NIRUDRONE
+
+![NIRUDRONE](docs/screenshots/nirudrone.png)
+
+Hold one key or a chord and the drone lives on its own: 16 partials that
+breathe and drift (Harmonic, Hollow, Organum, Stretched or Choir), a sub
+under the lowest note, wind and air tuned to the note, and bowed metal
+resonators (bowl, bell, plate, rust). Slow walks move its brightness and
+balance over minutes; a Tide swells it, free or over 1 to 16 bars; optional
+events add distant hits, chimes and swells. Its own tape, width and space.
+A Seed makes every life repeatable, so a bounce sounds like the playback.
+20 presets in Dark Ambient, Void, Cathedral, Ritual, Pagan, Arctic,
+Industrial and Goth. [Notes](plugins/nirudrone/NOTES.md)
+
+## NIRUDIST
+
+![NIRUDIST](docs/screenshots/nirudist.png)
+
+Eleven circuits, each with its own Character: Drive, Distort, Chainsaw (the
+Swedish death metal pedal sound), Muff, Fuzz, Velcro, Octave, Bass, Warm,
+Industrial and Crush. A gate and Tight before the drive, Low Keep that keeps
+the clean lows of a bass, oversampling (2, 4 or 8 times) with antiderivative
+anti-aliasing, and Auto Level so louder does not fool you. Put it before
+NIRUNAM for guitar and bass, or on synths, drums, vocals and buses.
+27 presets such as Swedish Chainsaw, Funeral Doom Fuzz, Sludge Bass,
+Industrial Snare Crush and Goth Bass Grit. [Notes](plugins/nirudist/NOTES.md)
+
+## NIRULOFI
+
+![NIRULOFI](docs/screenshots/nirulofi.png)
+
+Lo-fi beyond tape: a sampler (bits, rate, anti-alias), broken media
+(dropouts, stutter like a skipping disc and stretch, on the song's grid and
+repeatable with a Seed), a medium (vinyl, shellac, AM radio, shortwave,
+codec, film, VHS) with its own generated noise, and a speaker (pocket radio,
+phone, intercom, megaphone, walkie-talkie, TV, cabinet). Amount takes it all
+from clean to worn. 26 presets such as Numbers Station, Payphone Ghost,
+Shellac Choir, Megaphone Sermon and Haunted Radio Pad.
+[Notes](plugins/nirulofi/NOTES.md)
 
 ## The editor
 
