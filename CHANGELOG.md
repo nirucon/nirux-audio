@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1 (2026-11-28)
+
+- CLAP: a host that sets more than 64 parameters at once while not playing
+  (NIRUBEAT and NIRUSYNTH have over 130) had the rest ignored. Every
+  change is now applied. All 17 plugins pass clap-validator.
+
 ## 0.5.0 (2026-11-28)
 
 - **NIRUSAMPLE**: sampler and granular instrument (classic, granular,

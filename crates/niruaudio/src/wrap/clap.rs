@@ -155,7 +155,7 @@ unsafe extern "C" fn factory_create<P: Plugin>(
         host,
         audio: UnsafeCell::new(Audio {
             instance: Instance::new(shared.clone()),
-            events: Vec::with_capacity(512),
+            events: Vec::with_capacity(P::params().len() * 4 + 512),
             notes: Vec::with_capacity(1024),
             edits: Vec::with_capacity(256),
         }),
@@ -793,7 +793,9 @@ impl<P: Plugin> ParamsExt<P> {
     ) {
         let w = wrapper::<P>(pl);
         // Not processing: apply host changes directly, report editor changes.
-        let mut events = Vec::with_capacity(64);
+        // Room for every parameter (and a few repeats): not on the audio
+        // thread, so this may allocate.
+        let mut events = Vec::with_capacity(P::params().len() * 4 + 64);
         read_events::<P>(input, &mut events);
         for (_, idx, v) in events {
             w.shared.set(idx, v);
