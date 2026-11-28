@@ -1,0 +1,13 @@
+# Op-amp into hard diodes, tight and gated: palm-muted rhythm for thrash and death.
+name = "Thrash Rhythm Clip"
+category = "Guitar"
+
+[params]
+mode = "Distort"
+drive = 70
+character = 75
+tone = 55
+tight = 130
+gate = -60
+pre_mid = 3
+pre_freq = 900

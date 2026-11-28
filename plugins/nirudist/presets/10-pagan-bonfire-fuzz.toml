@@ -1,0 +1,10 @@
+# A round germanium-style fuzz with some bias sag: warm folk-metal and pagan riffs.
+name = "Pagan Bonfire Fuzz"
+category = "Guitar"
+
+[params]
+mode = "Fuzz"
+drive = 55
+character = 35
+tone = 45
+post_low = 1

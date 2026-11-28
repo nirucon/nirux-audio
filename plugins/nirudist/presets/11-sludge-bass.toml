@@ -1,0 +1,11 @@
+# Grinding bass drive above 150 Hz with the clean low end kept underneath: sludge and doom bass.
+name = "Sludge Bass"
+category = "Bass"
+
+[params]
+mode = "Bass"
+drive = 65
+character = 60
+tone = 45
+low_keep = 150
+gate = -70

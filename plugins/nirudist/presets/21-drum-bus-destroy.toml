@@ -1,0 +1,10 @@
+# Parallel crusher on the drum bus: grit and aliasing tucked under the clean kit.
+name = "Drum Bus Destroy"
+category = "Drums"
+
+[params]
+mode = "Crush"
+drive = 60
+character = 60
+tone = 50
+mix = 40

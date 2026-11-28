@@ -1,0 +1,11 @@
+# Post-punk bass: a little grit and bite in the mids with the clean low band carrying the line.
+name = "Goth Bass Grit"
+category = "Bass"
+
+[params]
+mode = "Bass"
+drive = 28
+character = 40
+tone = 70
+low_keep = 110
+low_level = -2

@@ -1,0 +1,10 @@
+# Industrial folding on metal hits and junk percussion: clanging, rusty overtones.
+name = "Metal Junk Percussion"
+category = "Drums"
+
+[params]
+mode = "Industrial"
+drive = 55
+character = 60
+tone = 65
+tight = 120

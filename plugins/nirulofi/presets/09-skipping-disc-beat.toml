@@ -1,0 +1,13 @@
+# A loop on a scratched disc that skips and drags on the eighths.
+name = "Skipping Disc Beat"
+category = "Drums"
+
+[params]
+medium = "Off"
+dropout = 20
+stutter = 60
+stretch = 20
+grid = "1/8"
+seed = "7"
+noise = -40
+output = 0.9

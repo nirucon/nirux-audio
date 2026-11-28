@@ -1,0 +1,12 @@
+# A record from the bottom of the crate, sampled at 12 bits.
+name = "Dusty Crate"
+category = "Samples"
+
+[params]
+medium = "Vinyl"
+age = 55
+drift = 30
+bits = "12"
+rate = 32000
+aa = "Vintage"
+noise = -2

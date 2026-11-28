@@ -1,0 +1,14 @@
+# Gritty 12-bit drums with no filters and a stutter on the sixteenths.
+name = "Broken Sampler Drums"
+category = "Drums"
+
+[params]
+medium = "Off"
+bits = "12"
+rate = 16000
+aa = "None"
+dropout = 10
+stutter = 40
+grid = "1/16"
+seed = "3"
+noise = -40

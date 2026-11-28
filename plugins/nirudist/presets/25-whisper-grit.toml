@@ -1,0 +1,11 @@
+# Parallel soft fuzz on whispers and spoken word: texture without losing the words.
+name = "Whisper Grit"
+category = "Vocals"
+
+[params]
+mode = "Fuzz"
+drive = 45
+character = 20
+tone = 60
+tight = 180
+mix = 45

@@ -1,0 +1,12 @@
+# A huge, scooped two-stage fuzz for slow funeral doom chords; dark tone, gate for the pauses.
+name = "Funeral Doom Fuzz"
+category = "Guitar"
+
+[params]
+mode = "Muff"
+drive = 78
+character = 80
+tone = 35
+gate = -66
+post_low = 2
+high_cut = 7000

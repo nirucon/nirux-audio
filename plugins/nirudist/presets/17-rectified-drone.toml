@@ -1,0 +1,9 @@
+# Octave fuzz on a synth drone: the rectifier doubles it up, the divider adds a sub below.
+name = "Rectified Drone"
+category = "Synth"
+
+[params]
+mode = "Octave"
+drive = 40
+character = 85
+tone = 55

@@ -1,0 +1,16 @@
+# A radio from below, rattling, skipping and drowned in static.
+name = "Signal from the Crypt"
+category = "Broken"
+
+[params]
+medium = "Shortwave"
+age = 85
+drift = 90
+speaker = "Walkie"
+drive = 70
+rattle = 40
+stutter = 25
+grid = "1/8"
+seed = "13"
+noise = 5
+output = -3.9

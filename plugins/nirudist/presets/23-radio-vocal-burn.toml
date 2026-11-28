@@ -1,0 +1,13 @@
+# A band-limited, clipped vocal like a burnt radio: low cut, high cut and hard clipping.
+name = "Radio Vocal Burn"
+category = "Vocals"
+
+[params]
+mode = "Distort"
+drive = 45
+character = 60
+tone = 50
+tight = 450
+high_cut = 3800
+pre_mid = 4
+pre_freq = 1500

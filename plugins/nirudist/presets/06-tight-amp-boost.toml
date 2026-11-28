@@ -1,0 +1,11 @@
+# Before NIRUNAM: a low-gain overdrive that cuts the lows and pushes the mids, 6 dB hotter, into a high-gain amp model.
+name = "Tight Amp Boost"
+category = "Guitar"
+
+[params]
+mode = "Drive"
+drive = 12
+character = 70
+tone = 60
+tight = 110
+output = 6

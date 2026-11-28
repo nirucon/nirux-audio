@@ -1,0 +1,13 @@
+# A pad drifting in and out of a shortwave band at night.
+name = "Haunted Radio Pad"
+category = "Synths"
+
+[params]
+medium = "Shortwave"
+age = 40
+drift = 70
+speaker = "Cabinet"
+drive = 15
+noise = 0
+mix = 85
+output = 3.9

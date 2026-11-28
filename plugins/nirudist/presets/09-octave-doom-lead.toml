@@ -1,0 +1,10 @@
+# Octave-up fuzz with the octave below mixed in: thick single-note doom leads; play on the neck pickup.
+name = "Octave Doom Lead"
+category = "Guitar"
+
+[params]
+mode = "Octave"
+drive = 55
+character = 60
+tone = 45
+gate = -66

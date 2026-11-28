@@ -1,0 +1,10 @@
+# Folding, rectified bass for industrial and EBM: harsh top with a clean low band under it.
+name = "Industrial Bass Rip"
+category = "Bass"
+
+[params]
+mode = "Industrial"
+drive = 45
+character = 40
+tone = 45
+low_keep = 130

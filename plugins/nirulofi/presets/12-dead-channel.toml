@@ -1,0 +1,12 @@
+# Barely there under the static between stations.
+name = "Dead Channel"
+category = "Synths"
+
+[params]
+medium = "AM Radio"
+age = 90
+drift = 80
+speaker = "TV"
+drive = 30
+noise = 8
+output = -2.0

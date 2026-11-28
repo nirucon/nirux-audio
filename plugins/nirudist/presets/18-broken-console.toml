@@ -1,0 +1,9 @@
+# Low bits and a low sample rate: an eight-bit console in ruins, for leads and arpeggios.
+name = "Broken Console"
+category = "Synth"
+
+[params]
+mode = "Crush"
+drive = 75
+character = 45
+tone = 70

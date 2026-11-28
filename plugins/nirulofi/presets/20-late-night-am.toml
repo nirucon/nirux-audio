@@ -1,0 +1,13 @@
+# The mix on a medium-wave station in a dark kitchen.
+name = "Late Night AM"
+category = "Mix bus"
+
+[params]
+medium = "AM Radio"
+age = 25
+drift = 20
+speaker = "Cabinet"
+drive = 15
+amount = 80
+noise = -6
+output = -1.9

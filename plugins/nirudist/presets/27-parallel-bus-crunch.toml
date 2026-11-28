@@ -1,0 +1,11 @@
+# Soft overdrive blended under a bus: density and mid bite for a heavy mix.
+name = "Parallel Bus Crunch"
+category = "Bus"
+
+[params]
+mode = "Drive"
+drive = 50
+character = 55
+tone = 55
+mix = 30
+tight = 60

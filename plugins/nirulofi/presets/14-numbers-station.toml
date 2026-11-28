@@ -1,0 +1,13 @@
+# Cold voices and tones read out on a narrow shortwave band.
+name = "Numbers Station"
+category = "Synths"
+
+[params]
+medium = "Shortwave"
+age = 60
+drift = 30
+band = -40
+speaker = "Pocket"
+drive = 30
+noise = 3
+output = -7.1

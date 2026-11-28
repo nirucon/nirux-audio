@@ -1,0 +1,9 @@
+# Gentle tape-style warmth for a mix or group bus: low drive, some even harmonics.
+name = "Tape Bus Warmth"
+category = "Bus"
+
+[params]
+mode = "Warm"
+drive = 22
+character = 45
+tone = 50

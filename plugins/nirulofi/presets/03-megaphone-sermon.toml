@@ -1,0 +1,11 @@
+# A preacher through a cracked horn speaker in an empty square.
+name = "Megaphone Sermon"
+category = "Vocals"
+
+[params]
+medium = "Off"
+speaker = "Megaphone"
+drive = 70
+rattle = 30
+noise = -40
+output = -1.4

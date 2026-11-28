@@ -1,0 +1,11 @@
+# A whisper through the wall unit of a cold institution.
+name = "Intercom Confession"
+category = "Vocals"
+
+[params]
+medium = "Off"
+speaker = "Intercom"
+drive = 45
+size = 20
+dropout = 10
+noise = -40

@@ -1,0 +1,9 @@
+# A starved fuzz that sputters and gates as notes die: broken, ugly sustain for noise rock and sludge.
+name = "Dying Battery Velcro"
+category = "Guitar"
+
+[params]
+mode = "Velcro"
+drive = 70
+character = 75
+tone = 50

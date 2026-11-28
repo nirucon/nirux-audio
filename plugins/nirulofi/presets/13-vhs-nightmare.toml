@@ -1,0 +1,13 @@
+# A worn tape of a horror film, dragging and buzzing on a small set.
+name = "VHS Nightmare"
+category = "Synths"
+
+[params]
+medium = "VHS"
+age = 80
+drift = 70
+speaker = "TV"
+drive = 25
+stretch = 25
+noise = 2
+output = -0.8

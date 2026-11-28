@@ -1,0 +1,13 @@
+# The final call from a handheld radio, fading out under static.
+name = "Last Transmission"
+category = "Vocals"
+
+[params]
+medium = "Shortwave"
+age = 50
+drift = 45
+speaker = "Walkie"
+drive = 50
+dropout = 15
+noise = -3
+output = -6.3

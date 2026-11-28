@@ -1,0 +1,12 @@
+# Chainsaw voice with less EQ and drive: buzzing death metal rhythm that still keeps the chords readable.
+name = "Old School Death Buzz"
+category = "Guitar"
+
+[params]
+mode = "Chainsaw"
+drive = 60
+character = 65
+tone = 40
+tight = 90
+gate = -64
+post_low = -2

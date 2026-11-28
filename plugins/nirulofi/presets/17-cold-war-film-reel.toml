@@ -1,0 +1,12 @@
+# An information film on a tired projector in a bunker.
+name = "Cold War Film Reel"
+category = "Samples"
+
+[params]
+medium = "Film"
+age = 60
+drift = 50
+speaker = "Cabinet"
+drive = 25
+noise = 0
+output = -1.3

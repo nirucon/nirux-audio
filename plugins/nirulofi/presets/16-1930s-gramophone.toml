@@ -1,0 +1,9 @@
+# A shellac disc on a wind-up gramophone.
+name = "1930s Gramophone"
+category = "Samples"
+
+[params]
+medium = "Shellac"
+age = 60
+drift = 40
+noise = 2

@@ -1,0 +1,11 @@
+# A stream on a failing connection: holes, robots and gaps.
+name = "Dying Stream"
+category = "Broken"
+
+[params]
+medium = "Codec"
+age = 85
+drift = 0
+dropout = 30
+stutter = 20
+noise = -4

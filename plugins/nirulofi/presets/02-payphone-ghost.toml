@@ -1,0 +1,12 @@
+# A voice down a bad line from a payphone that should not ring.
+name = "Payphone Ghost"
+category = "Vocals"
+
+[params]
+medium = "Codec"
+age = 35
+drift = 0
+band = -20
+speaker = "Phone"
+drive = 35
+noise = -6

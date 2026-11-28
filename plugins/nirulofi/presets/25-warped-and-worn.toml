@@ -1,0 +1,11 @@
+# A warped, worn-out record that drags and drops out.
+name = "Warped and Worn"
+category = "Broken"
+
+[params]
+medium = "Vinyl"
+age = 90
+drift = 100
+dropout = 10
+stretch = 35
+noise = 4

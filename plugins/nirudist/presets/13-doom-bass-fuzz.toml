@@ -1,0 +1,11 @@
+# Scooped two-stage fuzz on bass with the clean sub kept below 100 Hz: wall-of-fuzz doom bass.
+name = "Doom Bass Fuzz"
+category = "Bass"
+
+[params]
+mode = "Muff"
+drive = 70
+character = 55
+tone = 50
+low_keep = 100
+gate = -70

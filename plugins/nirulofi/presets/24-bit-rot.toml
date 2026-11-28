@@ -1,0 +1,16 @@
+# A corrupt file: 6 bits, aliasing, lost packets and skips.
+name = "Bit Rot"
+category = "Broken"
+
+[params]
+medium = "Codec"
+age = 60
+drift = 0
+bits = "6"
+rate = 6000
+aa = "None"
+dropout = 25
+stutter = 30
+grid = "1/16"
+seed = "5"
+noise = 0

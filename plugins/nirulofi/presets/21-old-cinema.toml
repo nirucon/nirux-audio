@@ -1,0 +1,10 @@
+# The mix as an optical soundtrack in an old picture house.
+name = "Old Cinema"
+category = "Mix bus"
+
+[params]
+medium = "Film"
+age = 30
+drift = 20
+amount = 75
+noise = -6

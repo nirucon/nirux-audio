@@ -1,0 +1,14 @@
+# Drums from a cheap pocket radio, the cone rattling on the kicks.
+name = "Pocket Radio Drums"
+category = "Drums"
+
+[params]
+medium = "AM Radio"
+age = 20
+drift = 10
+speaker = "Pocket"
+drive = 60
+rattle = 50
+size = 10
+noise = -8
+output = -3.9

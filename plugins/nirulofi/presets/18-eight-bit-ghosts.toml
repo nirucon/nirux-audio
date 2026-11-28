@@ -1,0 +1,13 @@
+# 8 bits at 8 kHz with no filters: hard aliasing and grain.
+name = "Eight-Bit Ghosts"
+category = "Samples"
+
+[params]
+medium = "Off"
+bits = "8"
+rate = 8000
+aa = "None"
+stutter = 15
+grid = "1/16"
+seed = "11"
+noise = -40

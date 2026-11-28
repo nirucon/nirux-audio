@@ -1,0 +1,12 @@
+# Hard-clipped snare with the body boosted into the drive: a slamming industrial crack.
+name = "Industrial Snare Crush"
+category = "Drums"
+
+[params]
+mode = "Distort"
+drive = 60
+character = 95
+tone = 60
+pre_mid = 4
+pre_freq = 250
+mix = 80

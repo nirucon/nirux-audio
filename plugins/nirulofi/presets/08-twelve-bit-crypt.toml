@@ -1,0 +1,12 @@
+# Warm, dull 12-bit drums sampled off a worn record.
+name = "Twelve-Bit Crypt"
+category = "Drums"
+
+[params]
+medium = "Vinyl"
+age = 50
+drift = 10
+bits = "12"
+rate = 15000
+aa = "Vintage"
+noise = -10

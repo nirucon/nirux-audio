@@ -1,0 +1,9 @@
+# Warm asymmetric saturation for mono synths and pads: thicker, rounder, a little brighter.
+name = "Analog Synth Burn"
+category = "Synth"
+
+[params]
+mode = "Warm"
+drive = 70
+character = 55
+tone = 55

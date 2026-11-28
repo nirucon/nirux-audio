@@ -1,0 +1,11 @@
+# Fuzzed vocal with the octave below underneath: a demon voice for black and death industrial.
+name = "Demon Vocal Fuzz"
+category = "Vocals"
+
+[params]
+mode = "Octave"
+drive = 50
+character = 100
+tone = 40
+mix = 85
+gate = -58

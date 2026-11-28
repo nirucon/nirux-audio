@@ -1,0 +1,11 @@
+# Old-school goth: a clean tone just breaking up, bright and thin for chorus and delay after it.
+name = "Cold Goth Edge"
+category = "Guitar"
+
+[params]
+mode = "Drive"
+drive = 30
+character = 40
+tone = 78
+tight = 150
+mix = 70

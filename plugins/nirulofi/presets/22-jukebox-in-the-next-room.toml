@@ -1,0 +1,14 @@
+# A record on a jukebox, heard through the wall of a bar.
+name = "Jukebox in the Next Room"
+category = "Mix bus"
+
+[params]
+medium = "Vinyl"
+age = 30
+drift = 20
+band = -30
+speaker = "Cabinet"
+drive = 30
+size = -40
+noise = -6
+output = -1.1

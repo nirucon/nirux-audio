@@ -1,0 +1,10 @@
+# The whole mix pressed to vinyl: gentle, warm, a little dust.
+name = "Noir Vinyl Bus"
+category = "Mix bus"
+
+[params]
+medium = "Vinyl"
+age = 20
+drift = 15
+amount = 70
+noise = -8

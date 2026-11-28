@@ -1,0 +1,11 @@
+# Voices pressed into a 78 and played on a cabinet gramophone.
+name = "Shellac Choir"
+category = "Vocals"
+
+[params]
+medium = "Shellac"
+age = 45
+drift = 30
+speaker = "Cabinet"
+drive = 20
+noise = -4
