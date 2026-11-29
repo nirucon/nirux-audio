@@ -1,0 +1,25 @@
+# Three saws, drive and feedback screaming through the ladder.
+name = "Howling Iron Lead"
+category = "Leads"
+tags = "lead, industrial, distortion"
+
+[params]
+o1_wave = "Saw"
+o1_level = 100
+o2_wave = "Saw"
+o2_tune = 0.12
+o2_level = 100
+o3_wave = "Square"
+o3_range = "16'"
+o3_level = 100
+drive = 70
+feedback = 50
+cutoff = 2200
+emphasis = 45
+contour = 20
+a_sustain = 95
+a_release = 200
+voice_mode = "Legato"
+glide = 50
+vintage = 50
+output = -5.4

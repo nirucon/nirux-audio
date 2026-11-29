@@ -1,0 +1,30 @@
+# Paraphonic saws at thirty-two and sixteen feet, a smooth random sweep every four bars.
+name = "Black Sun Drone"
+category = "Drones and Atmospheres"
+tags = "drone, doom, sweep"
+
+[params]
+voice_mode = "Para"
+o1_wave = "Saw"
+o1_range = "32'"
+o1_level = 70
+o2_wave = "Saw"
+o2_range = "16'"
+o2_tune = 0.1
+o2_level = 60
+cutoff = 300
+emphasis = 50
+contour = 0
+sweep_shape = "Smooth"
+sweep_rate = "4 bars"
+sweep_depth = 40
+sweep_smooth = 50
+a_attack = 2000
+a_sustain = 100
+a_release = 3500
+drive = 35
+space_mode = "Hall"
+space_decay = 6000
+space_mix = 26
+vintage = 70
+output = -5.3

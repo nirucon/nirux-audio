@@ -1,0 +1,28 @@
+# A soft plucked bass for noir jazz: triangle and shark, decays freely, darker when played gently.
+name = "Noir Upright Pluck"
+category = "Bass"
+tags = "bass, noir, pluck"
+
+[params]
+o1_wave = "Triangle"
+o1_range = "16'"
+o1_level = 75
+o2_wave = "Shark"
+o2_range = "16'"
+o2_level = 40
+cutoff = 300
+emphasis = 15
+contour = 80
+f_attack = 1
+f_decay = 250
+f_sustain = 0
+a_attack = 1
+a_decay = 1400
+a_sustain = 0
+a_release = 300
+vel_amp = 60
+vel_filter = 55
+space_mode = "Plate"
+space_decay = 1200
+space_mix = 12
+output = 1.0

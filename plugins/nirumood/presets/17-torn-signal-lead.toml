@@ -1,0 +1,26 @@
+# A tearing, sync-like lead: a fifth up, high emphasis and a fast contour sweep.
+name = "Torn Signal Lead"
+category = "Leads"
+tags = "lead, sync, aggressive"
+
+[params]
+o1_wave = "Saw"
+o1_level = 80
+o2_wave = "Saw"
+o2_range = "4'"
+o2_tune = 7
+o2_level = 55
+cutoff = 700
+emphasis = 70
+contour = 80
+f_attack = 1
+f_decay = 280
+f_sustain = 20
+drive = 35
+a_sustain = 85
+a_release = 180
+glide = 30
+delay_time = "1/8"
+delay_feedback = 25
+delay_mix = 12
+output = -2.8

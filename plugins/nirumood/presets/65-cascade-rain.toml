@@ -1,0 +1,27 @@
+# Falling steps on the cutoff of a resonant triangle chord: rain down a gutter.
+name = "Cascade Rain"
+category = "Sweeps and Pulses"
+tags = "sweep, steps, ambient"
+
+[params]
+voice_mode = "Poly"
+o1_wave = "Triangle"
+o1_level = 70
+o2_wave = "Saw"
+o2_range = "4'"
+o2_level = 25
+cutoff = 600
+emphasis = 60
+contour = 0
+sweep_shape = "Steps"
+sweep_pattern = "Cascade"
+sweep_rate = "1/16"
+sweep_depth = 62
+sweep_smooth = 10
+a_attack = 40
+a_sustain = 100
+a_release = 500
+space_mode = "Plate"
+space_decay = 3000
+space_mix = 24
+output = -3.2

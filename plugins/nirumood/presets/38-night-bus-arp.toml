@@ -1,0 +1,28 @@
+# Soft triangles in eighths in the order played, chorused: rain on the window.
+name = "Night Bus Arp"
+category = "Sequences and Arps"
+tags = "arp, noir, synthwave"
+
+[params]
+o1_wave = "Triangle"
+o1_level = 80
+o2_wave = "Triangle"
+o2_range = "4'"
+o2_tune = 0.08
+o2_level = 30
+cutoff = 1800
+emphasis = 10
+contour = 20
+a_decay = 700
+a_sustain = 40
+a_release = 300
+arp_mode = "Order"
+arp_rate = "1/8"
+arp_oct = "2"
+arp_gate = 60
+chorus_mode = "Ensemble"
+chorus_mix = 50
+space_mode = "Plate"
+space_decay = 2000
+space_mix = 20
+output = -3.0

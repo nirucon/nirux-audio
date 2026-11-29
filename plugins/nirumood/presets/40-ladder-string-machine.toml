@@ -1,0 +1,24 @@
+# Two saws through the ensemble: the 1970s string machine.
+name = "Ladder String Machine"
+category = "Pads and Strings"
+tags = "pad, strings, 80s"
+
+[params]
+voice_mode = "Poly"
+o1_wave = "Saw"
+o1_level = 65
+o2_wave = "Saw"
+o2_tune = 0.1
+o2_level = 60
+cutoff = 2400
+emphasis = 5
+contour = 8
+a_attack = 300
+a_decay = 1000
+a_sustain = 90
+a_release = 900
+chorus_mode = "Ensemble"
+chorus_mix = 85
+vel_amp = 20
+vintage = 40
+output = -10.0

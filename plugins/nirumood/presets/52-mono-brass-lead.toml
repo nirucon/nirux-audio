@@ -1,0 +1,30 @@
+# A single brass voice with legato glide and a slow vibrato on the wheel.
+name = "Mono Brass Lead"
+category = "Brass and Keys"
+tags = "brass, lead"
+
+[params]
+voice_mode = "Legato"
+o1_wave = "Saw"
+o1_level = 75
+o2_wave = "Saw"
+o2_range = "16'"
+o2_tune = 0.06
+o2_level = 50
+cutoff = 550
+emphasis = 12
+contour = 55
+f_attack = 70
+f_decay = 600
+f_sustain = 45
+a_attack = 25
+a_sustain = 90
+a_release = 250
+glide = 70
+glide_mode = "Legato"
+mod_pitch = 20
+lfo_rate = 5.0
+space_mode = "Hall"
+space_decay = 2500
+space_mix = 16
+output = -6.1

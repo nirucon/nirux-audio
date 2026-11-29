@@ -1,0 +1,23 @@
+# A doom bass whose filter rolls in triplet quarters with the song.
+name = "Wobble Dirge Bass"
+category = "Bass"
+tags = "bass, doom, sweep"
+
+[params]
+o1_wave = "Saw"
+o1_range = "16'"
+o1_level = 80
+o2_wave = "Shark"
+o2_range = "32'"
+o2_level = 50
+cutoff = 300
+emphasis = 45
+contour = 10
+sweep_shape = "Sine"
+sweep_rate = "1/4 T"
+sweep_depth = 38
+sweep_smooth = 20
+a_sustain = 95
+a_release = 250
+drive = 30
+output = -4.3

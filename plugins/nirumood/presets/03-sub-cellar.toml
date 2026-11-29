@@ -1,0 +1,23 @@
+# A round sub bass: triangle with a quiet square an octave down, almost no filter movement.
+name = "Sub Cellar"
+category = "Bass"
+tags = "bass, sub, doom"
+
+[params]
+o1_wave = "Triangle"
+o1_range = "16'"
+o1_level = 85
+o2_wave = "Square"
+o2_range = "32'"
+o2_level = 22
+cutoff = 240
+emphasis = 8
+contour = 12
+key_track = "2/3"
+a_attack = 3
+a_decay = 800
+a_sustain = 95
+a_release = 180
+vel_filter = 0
+vintage = 20
+output = -7.1

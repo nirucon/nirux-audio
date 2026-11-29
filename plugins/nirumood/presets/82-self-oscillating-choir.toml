@@ -1,0 +1,26 @@
+# Ladders singing by themselves, a little pink breath under them: chords of eerie sines.
+name = "Self Oscillating Choir"
+category = "Drones and Atmospheres"
+tags = "drone, self oscillation, eerie"
+
+[params]
+voice_mode = "Poly"
+o1_level = 0
+noise_level = 10
+noise_color = "Pink"
+emphasis = 97
+key_track = "Full"
+cutoff = 261.63
+contour = 0
+vel_filter = 0
+mod_pitch = 0
+a_attack = 900
+a_sustain = 100
+a_release = 2000
+vintage = 60
+chorus_mode = "Ensemble"
+chorus_mix = 50
+space_mode = "Hall"
+space_decay = 5000
+space_mix = 30
+output = -0.2

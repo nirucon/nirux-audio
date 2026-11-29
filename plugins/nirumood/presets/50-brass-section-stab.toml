@@ -1,0 +1,26 @@
+# Poly brass: two saws, the filter blooms open on each chord and closes again.
+name = "Brass Section Stab"
+category = "Brass and Keys"
+tags = "brass, classic, stab"
+
+[params]
+voice_mode = "Poly"
+o1_wave = "Saw"
+o1_level = 70
+o2_wave = "Saw"
+o2_tune = -0.1
+o2_level = 65
+cutoff = 650
+emphasis = 10
+contour = 50
+f_attack = 45
+f_decay = 500
+f_sustain = 40
+a_attack = 15
+a_decay = 800
+a_sustain = 80
+a_release = 250
+space_mode = "Plate"
+space_decay = 1500
+space_mix = 12
+output = -10.6

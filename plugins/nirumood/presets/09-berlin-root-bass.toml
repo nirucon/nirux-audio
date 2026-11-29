@@ -1,0 +1,25 @@
+# A resonant sequencer bass with a short contour, made for running sixteenths.
+name = "Berlin Root Bass"
+category = "Bass"
+tags = "bass, berlin school, sequence"
+
+[params]
+o1_wave = "Saw"
+o1_range = "16'"
+o1_level = 70
+o2_wave = "Square"
+o2_range = "16'"
+o2_level = 55
+cutoff = 320
+emphasis = 48
+contour = 60
+f_attack = 0.5
+f_decay = 160
+f_sustain = 15
+a_decay = 300
+a_sustain = 60
+a_release = 90
+delay_time = "1/8 D"
+delay_feedback = 30
+delay_mix = 14
+output = -0.9

@@ -1,0 +1,23 @@
+# A short, metallic hat: bright noise through the 12 dB tap.
+name = "Rusted Hat"
+category = "FX and Percussion"
+tags = "percussion, hat, metal"
+
+[params]
+o1_wave = "Square"
+o1_range = "2'"
+o1_tune = 6.3
+o1_level = 40
+noise_level = 100
+filter_mode = "12 dB"
+cutoff = 7000
+emphasis = 40
+contour = 0
+key_track = "Off"
+a_attack = 0.5
+a_decay = 150
+a_sustain = 0
+a_release = 60
+vel_amp = 60
+output = 11.6
+drive = 40

@@ -1,0 +1,25 @@
+# A low reed organ: square and saw at sixteen feet, slow to speak, ensemble wide.
+name = "Funeral Harmonium"
+category = "Brass and Keys"
+tags = "keys, organ, doom"
+
+[params]
+voice_mode = "Poly"
+o1_wave = "Square"
+o1_range = "16'"
+o1_level = 60
+o2_wave = "Saw"
+o2_level = 45
+cutoff = 750
+emphasis = 12
+contour = 0
+a_attack = 120
+a_sustain = 100
+a_release = 500
+chorus_mode = "Ensemble"
+chorus_mix = 45
+space_mode = "Hall"
+space_decay = 3500
+space_mix = 20
+vintage = 55
+output = -11.5

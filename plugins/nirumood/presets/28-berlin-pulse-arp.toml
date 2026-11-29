@@ -1,0 +1,30 @@
+# Sixteenths up two octaves with a resonant snap and a dotted echo: hold a chord.
+name = "Berlin Pulse Arp"
+category = "Sequences and Arps"
+tags = "arp, berlin school, sequence"
+
+[params]
+o1_wave = "Saw"
+o1_level = 70
+o2_wave = "Square"
+o2_range = "16'"
+o2_level = 45
+cutoff = 420
+emphasis = 50
+contour = 55
+f_decay = 150
+f_sustain = 10
+a_decay = 250
+a_sustain = 50
+a_release = 90
+arp_mode = "Up"
+arp_rate = "1/16"
+arp_oct = "2"
+arp_gate = 45
+delay_time = "1/8 D"
+delay_feedback = 35
+delay_mix = 22
+space_mode = "Hall"
+space_decay = 2500
+space_mix = 12
+output = 3.2

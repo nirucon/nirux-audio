@@ -1,0 +1,25 @@
+# A deep tom from the ringing ladder, tuned by the keys: play it low for ritual drums.
+name = "Ritual Tom"
+category = "FX and Percussion"
+tags = "percussion, tom, ritual"
+
+[params]
+o1_level = 0
+noise_level = 6
+emphasis = 97
+key_track = "Full"
+cutoff = 110
+contour = 35
+f_attack = 0.5
+f_decay = 140
+f_sustain = 0
+vel_filter = 0
+a_attack = 0.5
+a_decay = 700
+a_sustain = 0
+a_release = 400
+vel_amp = 50
+space_mode = "Hall"
+space_decay = 2500
+space_mix = 16
+output = 11.3

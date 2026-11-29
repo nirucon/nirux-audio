@@ -1,0 +1,24 @@
+# Sixteen rising steps a bar: the filter climbs and drops back, a build for every bar.
+name = "Rise Sixteen Build"
+category = "Sweeps and Pulses"
+tags = "sweep, riser, build"
+
+[params]
+o1_wave = "Saw"
+o1_range = "16'"
+o1_level = 75
+o2_wave = "Saw"
+o2_tune = 0.14
+o2_level = 60
+cutoff = 220
+emphasis = 55
+contour = 0
+sweep_shape = "Steps"
+sweep_pattern = "Rise 16"
+sweep_rate = "1/16"
+sweep_depth = 75
+sweep_smooth = 10
+a_sustain = 100
+a_release = 200
+drive = 30
+output = -3.8

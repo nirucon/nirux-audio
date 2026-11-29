@@ -1,0 +1,28 @@
+# Paraphonic saws with a breath of pink noise through the soft 12 dB tap.
+name = "Bleak Choir Strings"
+category = "Pads and Strings"
+tags = "strings, gothic"
+
+[params]
+voice_mode = "Para"
+o1_wave = "Saw"
+o1_level = 60
+o2_wave = "Saw"
+o2_range = "4'"
+o2_tune = 0.06
+o2_level = 30
+noise_level = 10
+noise_color = "Pink"
+filter_mode = "12 dB"
+cutoff = 1400
+emphasis = 20
+contour = 10
+a_attack = 350
+a_sustain = 90
+a_release = 900
+chorus_mode = "Ensemble"
+chorus_mix = 55
+space_mode = "Hall"
+space_decay = 4500
+space_mix = 26
+output = -7.1

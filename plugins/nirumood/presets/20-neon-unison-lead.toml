@@ -1,0 +1,26 @@
+# Three stacked saws with chorus and a dotted echo: a bright retro lead.
+name = "Neon Unison Lead"
+category = "Leads"
+tags = "lead, synthwave, retro"
+
+[params]
+o1_wave = "Saw"
+o1_level = 75
+unison = "3"
+detune = 30
+cutoff = 2400
+emphasis = 20
+contour = 25
+f_decay = 500
+f_sustain = 60
+a_sustain = 90
+a_release = 220
+chorus_mode = "Chorus"
+chorus_mix = 45
+delay_time = "1/8 D"
+delay_feedback = 35
+delay_mix = 16
+space_mode = "Plate"
+space_decay = 1800
+space_mix = 12
+output = -7.4

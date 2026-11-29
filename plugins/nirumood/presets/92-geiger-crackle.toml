@@ -1,0 +1,24 @@
+# Noise chopped by a fast random gate: counters ticking in the dead zone.
+name = "Geiger Crackle"
+category = "FX and Percussion"
+tags = "fx, noise, industrial"
+
+[params]
+voice_mode = "Poly"
+o1_level = 0
+noise_level = 85
+cutoff = 4000
+emphasis = 45
+contour = 0
+key_track = "Off"
+mod_amp = 100
+lfo_shape = "S&H"
+lfo_rate = 18
+mod_wheel = 0
+mod_filter = 40
+a_sustain = 100
+a_release = 200
+delay_time = "1/16 D"
+delay_feedback = 30
+delay_mix = 14
+output = 0.4

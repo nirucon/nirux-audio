@@ -1,0 +1,27 @@
+# Straight eighth pulses chopped from a held chord, cold wave style.
+name = "Pulse Eight Gate"
+category = "Sweeps and Pulses"
+tags = "pulse, gate, coldwave"
+
+[params]
+voice_mode = "Poly"
+o1_wave = "Wide"
+o1_level = 70
+o2_wave = "Saw"
+o2_tune = 0.08
+o2_level = 45
+cutoff = 1100
+emphasis = 40
+contour = 0
+sweep_shape = "Steps"
+sweep_pattern = "Pulse 8"
+sweep_rate = "1/16"
+sweep_amp = 100
+sweep_depth = 25
+sweep_smooth = 10
+a_sustain = 100
+a_release = 150
+delay_time = "1/8 D"
+delay_feedback = 30
+delay_mix = 15
+output = -9.5

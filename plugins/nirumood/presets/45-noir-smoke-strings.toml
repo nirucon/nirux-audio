@@ -1,0 +1,29 @@
+# Bowed strings for noir: velocity opens them, the ensemble moves slowly.
+name = "Noir Smoke Strings"
+category = "Pads and Strings"
+tags = "strings, noir"
+
+[params]
+voice_mode = "Poly"
+o1_wave = "Saw"
+o1_level = 65
+o2_wave = "Shark"
+o2_tune = -0.08
+o2_level = 45
+cutoff = 1200
+emphasis = 10
+contour = 20
+f_attack = 500
+f_decay = 1500
+f_sustain = 60
+a_attack = 500
+a_sustain = 90
+a_release = 1000
+vel_filter = 70
+vel_amp = 40
+chorus_mode = "Ensemble"
+chorus_mix = 60
+space_mode = "Hall"
+space_decay = 3000
+space_mix = 18
+output = -9.1

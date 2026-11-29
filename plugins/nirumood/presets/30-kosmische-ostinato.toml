@@ -1,0 +1,29 @@
+# Triplet eighths in the order played while a two bar sweep opens and closes the filter.
+name = "Kosmische Ostinato"
+category = "Sequences and Arps"
+tags = "arp, berlin school, sweep"
+
+[params]
+o1_wave = "Saw"
+o1_level = 70
+o2_wave = "Saw"
+o2_tune = 0.1
+o2_level = 55
+cutoff = 500
+emphasis = 55
+contour = 30
+f_decay = 180
+f_sustain = 20
+a_decay = 280
+a_sustain = 55
+arp_mode = "Order"
+arp_rate = "1/8 T"
+arp_gate = 60
+sweep_shape = "Sine"
+sweep_rate = "2 bars"
+sweep_depth = 45
+sweep_smooth = 10
+delay_time = "1/4 T"
+delay_feedback = 40
+delay_mix = 18
+output = 0.1

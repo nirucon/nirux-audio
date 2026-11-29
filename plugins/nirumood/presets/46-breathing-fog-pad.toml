@@ -1,0 +1,26 @@
+# A pad that breathes with the song: a two bar sine on the cutoff.
+name = "Breathing Fog Pad"
+category = "Pads and Strings"
+tags = "pad, dark ambient, sweep"
+
+[params]
+voice_mode = "Poly"
+o1_wave = "Triangle"
+o1_level = 60
+o2_wave = "Saw"
+o2_range = "16'"
+o2_level = 40
+cutoff = 500
+emphasis = 40
+contour = 0
+sweep_shape = "Sine"
+sweep_rate = "2 bars"
+sweep_depth = 35
+sweep_smooth = 20
+a_attack = 800
+a_sustain = 100
+a_release = 1500
+space_mode = "Hall"
+space_decay = 6000
+space_mix = 30
+output = -7.4

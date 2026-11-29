@@ -1,0 +1,27 @@
+# A low triangle beating twice a bar like a heart, the filter opening on each beat.
+name = "Ritual Heartbeat"
+category = "Sweeps and Pulses"
+tags = "pulse, ritual, dark ambient"
+
+[params]
+o1_wave = "Triangle"
+o1_range = "16'"
+o1_level = 85
+o2_wave = "Square"
+o2_range = "32'"
+o2_level = 30
+cutoff = 200
+emphasis = 30
+contour = 0
+sweep_shape = "Steps"
+sweep_pattern = "Heartbeat"
+sweep_rate = "1/16"
+sweep_amp = 95
+sweep_depth = 25
+sweep_smooth = 12
+a_sustain = 100
+a_release = 300
+space_mode = "Hall"
+space_decay = 4000
+space_mix = 18
+output = -2.0

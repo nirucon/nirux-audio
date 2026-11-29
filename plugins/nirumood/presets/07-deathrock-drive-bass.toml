@@ -1,0 +1,25 @@
+# Narrow pulse and saw through a driven ladder with the feedback loop open: a snarling goth bass.
+name = "Deathrock Drive Bass"
+category = "Bass"
+tags = "bass, deathrock, goth"
+
+[params]
+o1_wave = "Narrow"
+o1_range = "16'"
+o1_level = 75
+o2_wave = "Saw"
+o2_range = "16'"
+o2_tune = 0.1
+o2_level = 70
+drive = 60
+feedback = 40
+cutoff = 700
+emphasis = 30
+contour = 40
+f_decay = 300
+f_sustain = 35
+a_decay = 600
+a_sustain = 80
+a_release = 140
+vintage = 35
+output = -5.2

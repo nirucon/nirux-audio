@@ -1,0 +1,26 @@
+# A triangle sweep a bar long, the channels in opposite phase: the sound circles your head.
+name = "Stereo Spiral"
+category = "Sweeps and Pulses"
+tags = "sweep, stereo, ambient"
+
+[params]
+voice_mode = "Poly"
+o1_wave = "Saw"
+o1_level = 60
+o2_wave = "Square"
+o2_range = "16'"
+o2_level = 35
+cutoff = 650
+emphasis = 45
+contour = 0
+sweep_shape = "Triangle"
+sweep_rate = "1 bar"
+sweep_depth = 50
+sweep_phase = 100
+a_attack = 200
+a_sustain = 100
+a_release = 800
+space_mode = "Hall"
+space_decay = 4000
+space_mix = 20
+output = -5.0

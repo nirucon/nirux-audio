@@ -1,0 +1,28 @@
+# Stacked saws racing up two octaves in sixteenths.
+name = "Synthwave Runner"
+category = "Sequences and Arps"
+tags = "arp, synthwave, retro"
+
+[params]
+o1_wave = "Saw"
+o1_level = 70
+unison = "2"
+detune = 30
+cutoff = 1500
+emphasis = 30
+contour = 40
+f_decay = 200
+f_sustain = 30
+a_decay = 250
+a_sustain = 55
+arp_mode = "Up"
+arp_rate = "1/16"
+arp_oct = "2"
+arp_gate = 40
+delay_time = "1/8 D"
+delay_feedback = 35
+delay_mix = 16
+space_mode = "Plate"
+space_decay = 1500
+space_mix = 14
+output = 3.6

@@ -1,0 +1,27 @@
+# A picked cold wave bass: square and saw with a quick filter snap into a wide chorus.
+name = "Cold Wave Pick"
+category = "Bass"
+tags = "bass, coldwave, goth, 80s"
+
+[params]
+o1_wave = "Square"
+o1_range = "16'"
+o1_level = 65
+o2_wave = "Saw"
+o2_range = "8'"
+o2_tune = -0.06
+o2_level = 45
+cutoff = 520
+emphasis = 20
+contour = 60
+f_attack = 0.5
+f_decay = 180
+f_sustain = 10
+a_attack = 1
+a_decay = 700
+a_sustain = 40
+a_release = 150
+chorus_mode = "Chorus"
+chorus_mix = 65
+vintage = 30
+output = -7.1

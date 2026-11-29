@@ -1,0 +1,30 @@
+# Triangles a fifth apart, plucked and echoed: cold bells for noir.
+name = "Glass Bell Keys"
+category = "Brass and Keys"
+tags = "keys, bell, noir"
+
+[params]
+voice_mode = "Poly"
+o1_wave = "Triangle"
+o1_range = "4'"
+o1_level = 70
+o2_wave = "Triangle"
+o2_range = "2'"
+o2_tune = 7
+o2_level = 35
+cutoff = 4000
+emphasis = 20
+contour = 30
+f_decay = 400
+f_sustain = 0
+a_attack = 0.5
+a_decay = 1800
+a_sustain = 0
+a_release = 900
+delay_time = "1/8 D"
+delay_feedback = 45
+delay_mix = 22
+space_mode = "Plate"
+space_decay = 3000
+space_mix = 20
+output = -2.4

@@ -1,0 +1,25 @@
+# A thin, cutting 12 dB lead for cold wave hooks.
+name = "Cold Steel Lead"
+category = "Leads"
+tags = "lead, coldwave"
+
+[params]
+o1_wave = "Square"
+o1_range = "4'"
+o1_level = 55
+o2_wave = "Saw"
+o2_level = 60
+filter_mode = "12 dB"
+cutoff = 1500
+emphasis = 55
+contour = 25
+f_decay = 350
+f_sustain = 40
+a_sustain = 80
+a_release = 200
+chorus_mode = "Chorus"
+chorus_mix = 30
+delay_time = "1/8 D"
+delay_feedback = 45
+delay_mix = 20
+output = -4.1

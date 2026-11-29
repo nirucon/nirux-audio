@@ -1,0 +1,25 @@
+# A wavering theremin for noir scores: triangle, long glide and a constant vibrato.
+name = "Noir Theremin"
+category = "Leads"
+tags = "lead, noir, theremin"
+
+[params]
+o1_wave = "Triangle"
+o1_level = 80
+cutoff = 2600
+emphasis = 0
+contour = 0
+voice_mode = "Legato"
+glide = 260
+glide_mode = "Always"
+mod_pitch = 18
+lfo_rate = 5.2
+mod_wheel = 0
+a_attack = 80
+a_sustain = 100
+a_release = 400
+space_mode = "Hall"
+space_decay = 3500
+space_mix = 28
+vintage = 50
+output = -10.1

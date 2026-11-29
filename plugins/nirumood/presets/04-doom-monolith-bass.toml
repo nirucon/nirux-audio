@@ -1,0 +1,28 @@
+# All three saws pushed into the ladder for a heavy driven bass to double down-tuned guitars.
+name = "Doom Monolith Bass"
+category = "Bass"
+tags = "bass, doom, drive"
+
+[params]
+o1_wave = "Saw"
+o1_range = "16'"
+o1_level = 100
+o2_wave = "Saw"
+o2_range = "16'"
+o2_tune = -0.12
+o2_level = 100
+o3_wave = "Saw"
+o3_range = "32'"
+o3_level = 100
+drive = 45
+cutoff = 650
+emphasis = 32
+contour = 30
+f_decay = 900
+f_sustain = 40
+a_attack = 12
+a_decay = 1500
+a_sustain = 90
+a_release = 400
+vintage = 55
+output = -7.9

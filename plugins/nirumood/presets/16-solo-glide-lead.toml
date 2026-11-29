@@ -1,0 +1,31 @@
+# The classic solo lead: saw and square slightly apart, legato glide, vibrato on the wheel.
+name = "Solo Glide Lead"
+category = "Leads"
+tags = "lead, classic, glide, solo"
+
+[params]
+o1_wave = "Saw"
+o1_level = 75
+o2_wave = "Square"
+o2_tune = 0.1
+o2_level = 55
+o3_wave = "Saw"
+o3_range = "4'"
+o3_level = 25
+cutoff = 1800
+emphasis = 30
+contour = 35
+f_decay = 600
+f_sustain = 50
+voice_mode = "Legato"
+glide = 90
+glide_mode = "Legato"
+mod_pitch = 25
+lfo_rate = 5.5
+a_sustain = 90
+a_release = 250
+delay_time = "1/8 D"
+delay_feedback = 30
+delay_mix = 15
+vintage = 35
+output = -5.8

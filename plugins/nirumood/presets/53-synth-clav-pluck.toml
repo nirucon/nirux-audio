@@ -1,0 +1,25 @@
+# A funky, nasal pluck from narrow pulses; every key short and bright.
+name = "Synth Clav Pluck"
+category = "Brass and Keys"
+tags = "keys, pluck, noir"
+
+[params]
+voice_mode = "Poly"
+o1_wave = "Narrow"
+o1_level = 75
+o2_wave = "Square"
+o2_range = "4'"
+o2_level = 25
+cutoff = 500
+emphasis = 35
+contour = 75
+f_attack = 0.5
+f_decay = 110
+f_sustain = 0
+a_attack = 0.5
+a_decay = 450
+a_sustain = 0
+a_release = 120
+vel_filter = 60
+vel_amp = 50
+output = 4.4

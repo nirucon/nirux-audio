@@ -1,0 +1,32 @@
+# Three detuned saws at thirty-two feet, rising over seconds: the floor of the abyss.
+name = "Abyssal Ladder Drone"
+category = "Drones and Atmospheres"
+tags = "drone, doom, dark ambient"
+
+[params]
+voice_mode = "Poly"
+o1_wave = "Saw"
+o1_range = "32'"
+o1_level = 75
+o2_wave = "Saw"
+o2_range = "32'"
+o2_tune = 0.15
+o2_level = 70
+o3_wave = "Saw"
+o3_range = "16'"
+o3_tune = -0.1
+o3_level = 50
+cutoff = 260
+emphasis = 58
+contour = 25
+f_attack = 3000
+f_decay = 5000
+f_sustain = 40
+a_attack = 2500
+a_sustain = 100
+a_release = 4000
+vintage = 70
+space_mode = "Hall"
+space_decay = 6000
+space_mix = 25
+output = -9.0

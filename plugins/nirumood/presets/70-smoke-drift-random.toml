@@ -1,0 +1,28 @@
+# A smooth random drift on the cutoff in quarters, like smoke under a lamp.
+name = "Smoke Drift Random"
+category = "Sweeps and Pulses"
+tags = "sweep, noir, smooth"
+
+[params]
+voice_mode = "Poly"
+o1_wave = "Shark"
+o1_level = 65
+o2_wave = "Triangle"
+o2_range = "4'"
+o2_level = 30
+cutoff = 900
+emphasis = 35
+contour = 0
+sweep_shape = "Smooth"
+sweep_rate = "1/4"
+sweep_depth = 45
+sweep_smooth = 60
+a_attack = 150
+a_sustain = 100
+a_release = 700
+chorus_mode = "Chorus"
+chorus_mix = 40
+space_mode = "Plate"
+space_decay = 2500
+space_mix = 18
+output = -6.4

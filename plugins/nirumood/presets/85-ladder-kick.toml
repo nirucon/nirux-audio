@@ -1,0 +1,22 @@
+# A kick drum from the self-oscillating ladder: the contour drops its pitch in a blink.
+name = "Ladder Kick"
+category = "FX and Percussion"
+tags = "percussion, kick, self oscillation"
+
+[params]
+o1_level = 0
+emphasis = 100
+key_track = "Off"
+cutoff = 48
+contour = 55
+f_attack = 0.5
+f_decay = 70
+f_sustain = 0
+vel_filter = 0
+a_attack = 0.5
+a_decay = 420
+a_sustain = 0
+a_release = 200
+vintage = 0
+vel_amp = 40
+output = 10.3

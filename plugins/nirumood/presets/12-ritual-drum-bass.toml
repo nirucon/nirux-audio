@@ -1,0 +1,25 @@
+# A short, ringing bass that works as a tuned drum for pagan and ritual rhythms.
+name = "Ritual Drum Bass"
+category = "Bass"
+tags = "bass, pagan, ritual, percussive"
+
+[params]
+o1_wave = "Triangle"
+o1_range = "16'"
+o1_level = 80
+cutoff = 180
+emphasis = 72
+contour = 70
+key_track = "2/3"
+f_attack = 0.5
+f_decay = 120
+f_sustain = 0
+a_attack = 0.5
+a_decay = 320
+a_sustain = 0
+a_release = 200
+vel_amp = 60
+space_mode = "Hall"
+space_decay = 2500
+space_mix = 14
+output = 9.8

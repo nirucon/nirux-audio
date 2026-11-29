@@ -1,0 +1,27 @@
+# The gallop pattern gating a shark chord: riders in the dark.
+name = "Gallop Gate"
+category = "Sweeps and Pulses"
+tags = "sweep, gate, pagan"
+
+[params]
+voice_mode = "Poly"
+o1_wave = "Shark"
+o1_level = 70
+o2_wave = "Triangle"
+o2_range = "16'"
+o2_level = 45
+cutoff = 1200
+emphasis = 25
+contour = 0
+sweep_shape = "Steps"
+sweep_pattern = "Gallop"
+sweep_rate = "1/16"
+sweep_amp = 100
+sweep_depth = 15
+sweep_smooth = 10
+a_sustain = 100
+a_release = 150
+space_mode = "Hall"
+space_decay = 2500
+space_mix = 14
+output = -7.4

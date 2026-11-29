@@ -1,0 +1,30 @@
+# Triplet arpeggio gated by the ritual step pattern, like a drum circle.
+name = "Ritual Fire Arp"
+category = "Sequences and Arps"
+tags = "arp, pagan, ritual"
+
+[params]
+o1_wave = "Shark"
+o1_level = 80
+o2_wave = "Square"
+o2_range = "16'"
+o2_level = 30
+cutoff = 900
+emphasis = 30
+contour = 30
+f_decay = 200
+f_sustain = 30
+a_sustain = 80
+a_release = 150
+arp_mode = "Up-Down"
+arp_rate = "1/8 T"
+arp_gate = 70
+sweep_shape = "Steps"
+sweep_pattern = "Ritual"
+sweep_rate = "1/16"
+sweep_amp = 60
+sweep_depth = 15
+space_mode = "Hall"
+space_decay = 3000
+space_mix = 16
+output = -3.1

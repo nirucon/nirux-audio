@@ -1,0 +1,24 @@
+# A falling saw sweep every half note, the right channel half a cycle behind.
+name = "Falling Ash Saw"
+category = "Sweeps and Pulses"
+tags = "sweep, doom, stereo"
+
+[params]
+o1_wave = "Saw"
+o1_range = "16'"
+o1_level = 75
+o2_wave = "Saw"
+o2_tune = -0.1
+o2_level = 55
+cutoff = 420
+emphasis = 45
+contour = 0
+sweep_shape = "Saw Down"
+sweep_rate = "1/2"
+sweep_depth = 60
+sweep_phase = 60
+sweep_smooth = 6
+a_sustain = 100
+a_release = 300
+drive = 20
+output = -2.1

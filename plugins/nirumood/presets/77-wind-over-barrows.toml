@@ -1,0 +1,25 @@
+# Pink noise through a resonant filter moved by a slow random wind.
+name = "Wind Over Barrows"
+category = "Drones and Atmospheres"
+tags = "atmosphere, wind, pagan"
+
+[params]
+voice_mode = "Poly"
+o1_level = 0
+noise_level = 80
+noise_color = "Pink"
+cutoff = 700
+emphasis = 72
+contour = 0
+key_track = "2/3"
+mod_filter = 60
+lfo_shape = "Smooth"
+lfo_rate = 0.3
+mod_wheel = 0
+a_attack = 1200
+a_sustain = 100
+a_release = 2500
+space_mode = "Hall"
+space_decay = 5000
+space_mix = 30
+output = -9.7

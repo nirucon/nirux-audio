@@ -1,0 +1,25 @@
+# A gate of 100 % joins the notes, so the glide slides each step into the next.
+name = "Legato Slide Arp"
+category = "Sequences and Arps"
+tags = "arp, acid, glide"
+
+[params]
+o1_wave = "Saw"
+o1_range = "16'"
+o1_level = 75
+cutoff = 380
+emphasis = 75
+contour = 50
+f_decay = 180
+f_sustain = 15
+voice_mode = "Legato"
+glide = 55
+glide_mode = "Legato"
+arp_mode = "Up-Down"
+arp_rate = "1/16"
+arp_oct = "2"
+arp_gate = 100
+a_sustain = 80
+a_release = 120
+drive = 20
+output = 0.2

@@ -1,0 +1,24 @@
+# Legato bass that slides between overlapping notes, two footages deep.
+name = "Glide Serpent Bass"
+category = "Bass"
+tags = "bass, glide, mono"
+
+[params]
+o1_wave = "Saw"
+o1_range = "32'"
+o1_level = 65
+o2_wave = "Saw"
+o2_range = "16'"
+o2_tune = 0.05
+o2_level = 65
+cutoff = 450
+emphasis = 40
+contour = 35
+f_decay = 500
+f_sustain = 45
+voice_mode = "Legato"
+glide = 180
+glide_mode = "Legato"
+a_sustain = 90
+a_release = 150
+output = -2.0

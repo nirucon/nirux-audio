@@ -1,0 +1,29 @@
+# Soft electric keys with a gentle tremolo and a smoky plate.
+name = "Electric Noir Keys"
+category = "Brass and Keys"
+tags = "keys, noir, tremolo"
+
+[params]
+voice_mode = "Poly"
+o1_wave = "Triangle"
+o1_level = 70
+o2_wave = "Shark"
+o2_range = "4'"
+o2_level = 20
+cutoff = 1300
+emphasis = 10
+contour = 35
+f_decay = 600
+f_sustain = 10
+a_attack = 1
+a_decay = 2500
+a_sustain = 20
+a_release = 500
+mod_amp = 40
+lfo_rate = 4.2
+mod_wheel = 0
+vel_amp = 50
+space_mode = "Plate"
+space_decay = 2200
+space_mix = 18
+output = -5.2

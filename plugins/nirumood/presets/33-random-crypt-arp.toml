@@ -1,0 +1,27 @@
+# Notes picked at random over two octaves, ringing resonance in a hall.
+name = "Random Crypt Arp"
+category = "Sequences and Arps"
+tags = "arp, dark ambient, random"
+
+[params]
+o1_wave = "Triangle"
+o1_level = 75
+o2_wave = "Square"
+o2_range = "4'"
+o2_level = 20
+cutoff = 700
+emphasis = 62
+contour = 40
+f_decay = 250
+f_sustain = 10
+a_decay = 500
+a_sustain = 30
+a_release = 400
+arp_mode = "Random"
+arp_rate = "1/16"
+arp_oct = "2"
+arp_gate = 50
+space_mode = "Hall"
+space_decay = 5000
+space_mix = 32
+output = 3.9

@@ -1,0 +1,27 @@
+# A held chord sequenced by the Berlin step pattern on cutoff and level.
+name = "Berlin Steps Filter"
+category = "Sweeps and Pulses"
+tags = "sweep, steps, berlin school"
+
+[params]
+voice_mode = "Poly"
+o1_wave = "Saw"
+o1_level = 65
+o2_wave = "Square"
+o2_range = "16'"
+o2_level = 35
+cutoff = 350
+emphasis = 55
+contour = 0
+sweep_shape = "Steps"
+sweep_pattern = "Berlin"
+sweep_rate = "1/16"
+sweep_depth = 55
+sweep_amp = 35
+sweep_smooth = 15
+a_sustain = 100
+a_release = 200
+delay_time = "1/8 D"
+delay_feedback = 35
+delay_mix = 16
+output = -5.5

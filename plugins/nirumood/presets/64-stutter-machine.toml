@@ -1,0 +1,25 @@
+# Thirty-second stutters gating a driven pulse: machinery for death industrial.
+name = "Stutter Machine"
+category = "Sweeps and Pulses"
+tags = "sweep, gate, industrial"
+
+[params]
+o1_wave = "Square"
+o1_level = 80
+o2_wave = "Saw"
+o2_range = "16'"
+o2_level = 70
+drive = 60
+feedback = 35
+cutoff = 900
+emphasis = 35
+contour = 0
+sweep_shape = "Steps"
+sweep_pattern = "Stutter"
+sweep_rate = "1/32"
+sweep_amp = 100
+sweep_depth = 30
+sweep_smooth = 5
+a_sustain = 100
+a_release = 120
+output = -4.6

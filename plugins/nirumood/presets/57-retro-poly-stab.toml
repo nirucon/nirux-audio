@@ -1,0 +1,29 @@
+# Short stacked saw chords for synthwave hooks.
+name = "Retro Poly Stab"
+category = "Brass and Keys"
+tags = "keys, synthwave, stab"
+
+[params]
+voice_mode = "Poly"
+unison = "2"
+detune = 35
+o1_wave = "Saw"
+o1_level = 70
+cutoff = 1100
+emphasis = 25
+contour = 55
+f_decay = 200
+f_sustain = 10
+a_attack = 1
+a_decay = 350
+a_sustain = 10
+a_release = 200
+chorus_mode = "Chorus"
+chorus_mix = 40
+delay_time = "1/8"
+delay_feedback = 30
+delay_mix = 15
+space_mode = "Plate"
+space_decay = 1800
+space_mix = 18
+output = 1.3

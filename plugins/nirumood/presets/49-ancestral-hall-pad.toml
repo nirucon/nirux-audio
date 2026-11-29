@@ -1,0 +1,26 @@
+# Triangle and shark swelling for seconds in a long hall: pagan dusk.
+name = "Ancestral Hall Pad"
+category = "Pads and Strings"
+tags = "pad, pagan, ambient"
+
+[params]
+voice_mode = "Poly"
+o1_wave = "Triangle"
+o1_level = 65
+o2_wave = "Shark"
+o2_range = "16'"
+o2_level = 45
+cutoff = 900
+emphasis = 20
+contour = 20
+f_attack = 2500
+f_decay = 4000
+f_sustain = 60
+a_attack = 1500
+a_sustain = 100
+a_release = 2500
+space_mode = "Hall"
+space_decay = 7000
+space_mix = 35
+vintage = 60
+output = -12.3

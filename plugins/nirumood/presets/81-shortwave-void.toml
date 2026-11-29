@@ -1,0 +1,29 @@
+# Osc 3 at audio rate scrambles the resonant cutoff: radio from nowhere.
+name = "Shortwave Void"
+category = "Drones and Atmospheres"
+tags = "atmosphere, noise, dark ambient"
+
+[params]
+voice_mode = "Poly"
+o1_wave = "Triangle"
+o1_level = 40
+o3_wave = "Square"
+o3_range = "16'"
+o3_tune = 0.37
+noise_level = 12
+cutoff = 1200
+emphasis = 80
+contour = 0
+mod_src = "Osc 3"
+mod_filter = 45
+mod_wheel = 0
+a_attack = 600
+a_sustain = 100
+a_release = 1800
+delay_time = "1/4 D"
+delay_feedback = 50
+delay_mix = 20
+space_mode = "Hall"
+space_decay = 4500
+space_mix = 26
+output = 1.8

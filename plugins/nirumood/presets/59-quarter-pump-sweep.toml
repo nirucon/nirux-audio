@@ -1,0 +1,25 @@
+# A held chord pumped in quarter notes by the sweep's gate, the filter dipping with it.
+name = "Quarter Pump Sweep"
+category = "Sweeps and Pulses"
+tags = "sweep, pulse, synthwave"
+
+[params]
+voice_mode = "Poly"
+o1_wave = "Saw"
+o1_level = 65
+o2_wave = "Saw"
+o2_tune = 0.12
+o2_level = 55
+cutoff = 1500
+emphasis = 20
+contour = 0
+sweep_shape = "Saw Down"
+sweep_rate = "1/4"
+sweep_amp = 85
+sweep_depth = 30
+sweep_smooth = 8
+a_sustain = 100
+a_release = 300
+chorus_mode = "Chorus"
+chorus_mix = 35
+output = -5.1

@@ -1,0 +1,28 @@
+# Up and down three octaves in sixteenths with a little glide, for long Berlin school builds.
+name = "Cathedral Sequencer"
+category = "Sequences and Arps"
+tags = "arp, berlin school"
+
+[params]
+o1_wave = "Triangle"
+o1_level = 70
+o2_wave = "Saw"
+o2_range = "4'"
+o2_level = 35
+cutoff = 900
+emphasis = 35
+contour = 35
+f_decay = 220
+f_sustain = 20
+a_decay = 300
+a_sustain = 60
+a_release = 120
+glide = 25
+arp_mode = "Up-Down"
+arp_rate = "1/16"
+arp_oct = "3"
+arp_gate = 55
+space_mode = "Hall"
+space_decay = 4500
+space_mix = 26
+output = 1.7

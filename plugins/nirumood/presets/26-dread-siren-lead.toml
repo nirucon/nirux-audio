@@ -1,0 +1,25 @@
+# A rising and falling siren: long glide and a slow triangle on the pitch.
+name = "Dread Siren Lead"
+category = "Leads"
+tags = "lead, dark, siren"
+
+[params]
+o1_wave = "Saw"
+o1_level = 70
+o2_wave = "Triangle"
+o2_level = 50
+cutoff = 1100
+emphasis = 35
+contour = 0
+glide = 600
+glide_mode = "Always"
+mod_pitch = 40
+lfo_rate = 0.3
+mod_wheel = 0
+a_attack = 150
+a_sustain = 100
+a_release = 800
+space_mode = "Hall"
+space_decay = 4500
+space_mix = 25
+output = -4.8

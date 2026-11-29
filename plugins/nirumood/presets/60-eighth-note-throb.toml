@@ -1,0 +1,21 @@
+# A mono bass throbbing in eighths: the sine sweep rides the cutoff.
+name = "Eighth Note Throb"
+category = "Sweeps and Pulses"
+tags = "sweep, bass, doom"
+
+[params]
+o1_wave = "Saw"
+o1_range = "16'"
+o1_level = 75
+o2_wave = "Square"
+o2_range = "32'"
+o2_level = 40
+cutoff = 250
+emphasis = 50
+contour = 0
+sweep_shape = "Sine"
+sweep_rate = "1/8"
+sweep_depth = 48
+a_sustain = 100
+a_release = 200
+output = -2.5

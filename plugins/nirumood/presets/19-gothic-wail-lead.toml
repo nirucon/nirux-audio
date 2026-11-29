@@ -1,0 +1,26 @@
+# A narrow pulse and a saw drifting apart, chorused and echoed: the 1983 goth lead.
+name = "Gothic Wail Lead"
+category = "Leads"
+tags = "lead, goth, deathrock"
+
+[params]
+o1_wave = "Narrow"
+o1_level = 70
+o2_wave = "Saw"
+o2_tune = -0.14
+o2_level = 60
+cutoff = 1200
+emphasis = 50
+contour = 30
+f_decay = 700
+f_sustain = 40
+a_attack = 8
+a_sustain = 85
+a_release = 350
+chorus_mode = "Chorus"
+chorus_mix = 55
+delay_time = "1/4 T"
+delay_feedback = 40
+delay_mix = 18
+vintage = 45
+output = 0.1

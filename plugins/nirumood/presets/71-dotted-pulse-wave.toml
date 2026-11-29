@@ -1,0 +1,23 @@
+# A sine in dotted eighths on cutoff and level: the pulse of a night drive.
+name = "Dotted Pulse Wave"
+category = "Sweeps and Pulses"
+tags = "sweep, pulse, synthwave"
+
+[params]
+voice_mode = "Poly"
+unison = "2"
+detune = 25
+o1_wave = "Saw"
+o1_level = 65
+cutoff = 900
+emphasis = 30
+contour = 0
+sweep_shape = "Sine"
+sweep_rate = "1/8 D"
+sweep_depth = 40
+sweep_amp = 50
+a_sustain = 100
+a_release = 300
+chorus_mode = "Chorus"
+chorus_mix = 45
+output = -0.9

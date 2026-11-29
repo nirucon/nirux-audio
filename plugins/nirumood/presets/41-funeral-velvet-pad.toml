@@ -1,0 +1,29 @@
+# A dark doom pad that opens over two seconds, stacked and wide in a hall.
+name = "Funeral Velvet Pad"
+category = "Pads and Strings"
+tags = "pad, doom, goth"
+
+[params]
+voice_mode = "Poly"
+unison = "2"
+detune = 30
+o1_wave = "Shark"
+o1_level = 65
+o2_wave = "Saw"
+o2_range = "16'"
+o2_level = 45
+cutoff = 380
+emphasis = 25
+contour = 40
+f_attack = 2000
+f_decay = 3000
+f_sustain = 60
+f_release = 2000
+a_attack = 700
+a_sustain = 100
+a_release = 2000
+space_mode = "Hall"
+space_decay = 5000
+space_mix = 30
+vintage = 50
+output = -5.7

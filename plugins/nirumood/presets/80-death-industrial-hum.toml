@@ -1,0 +1,31 @@
+# Feedback, drive and noise, osc 3 crawling slowly over the cutoff: a furnace that never stops.
+name = "Death Industrial Hum"
+category = "Drones and Atmospheres"
+tags = "drone, death industrial, noise"
+
+[params]
+o1_wave = "Square"
+o1_range = "32'"
+o1_level = 80
+o2_wave = "Saw"
+o2_range = "16'"
+o2_tune = 0.3
+o2_level = 70
+o3_wave = "Triangle"
+o3_low = "On"
+o3_kbd = "Off"
+o3_range = "32'"
+noise_level = 22
+feedback = 90
+drive = 80
+cutoff = 400
+emphasis = 40
+contour = 0
+mod_src = "Osc 3"
+mod_filter = 40
+mod_wheel = 0
+a_attack = 600
+a_sustain = 100
+a_release = 2500
+vintage = 80
+output = -4.0

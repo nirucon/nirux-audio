@@ -1,0 +1,27 @@
+# Mixer flat out and the loop fed back: a fuzzed, sludgy bass wall.
+name = "Feedback Sludge"
+category = "Bass"
+tags = "bass, doom, sludge"
+
+[params]
+o1_wave = "Saw"
+o1_range = "16'"
+o1_level = 100
+o2_wave = "Square"
+o2_range = "16'"
+o2_tune = -0.15
+o2_level = 100
+o3_wave = "Square"
+o3_range = "32'"
+o3_level = 100
+feedback = 60
+drive = 40
+cutoff = 900
+emphasis = 20
+contour = 15
+a_attack = 5
+a_decay = 2000
+a_sustain = 100
+a_release = 350
+vintage = 60
+output = -11.1

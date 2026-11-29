@@ -1,4 +1,7 @@
+# A plain saw through the ladder filter, mono: the starting point.
 name = "Init"
 category = "Start"
+tags = "init, basic"
 
 [params]
+output = -4.1

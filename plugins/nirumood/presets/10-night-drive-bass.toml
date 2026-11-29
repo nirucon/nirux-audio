@@ -1,0 +1,22 @@
+# Three detuned saws stacked in unison with a chorus: the retro synthwave bass.
+name = "Night Drive Bass"
+category = "Bass"
+tags = "bass, synthwave, retro"
+
+[params]
+o1_wave = "Saw"
+o1_range = "16'"
+o1_level = 70
+unison = "3"
+detune = 25
+cutoff = 900
+emphasis = 18
+contour = 40
+f_decay = 400
+f_sustain = 40
+a_decay = 600
+a_sustain = 85
+a_release = 160
+chorus_mode = "Chorus"
+chorus_mix = 40
+output = -8.4

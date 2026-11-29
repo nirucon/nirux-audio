@@ -1,0 +1,28 @@
+# Osc 3 in its low range bends the pitch up and down: a ship's siren in the fog.
+name = "Siren From The Fog"
+category = "FX and Percussion"
+tags = "fx, siren, noir"
+
+[params]
+o1_wave = "Triangle"
+o1_level = 70
+o2_wave = "Square"
+o2_tune = 0.2
+o2_level = 30
+o3_wave = "Triangle"
+o3_low = "On"
+o3_kbd = "Off"
+o3_range = "16'"
+mod_src = "Osc 3"
+mod_pitch = 55
+mod_wheel = 0
+cutoff = 1200
+emphasis = 25
+contour = 0
+a_attack = 300
+a_sustain = 100
+a_release = 1500
+space_mode = "Hall"
+space_decay = 5000
+space_mix = 32
+output = -3.8

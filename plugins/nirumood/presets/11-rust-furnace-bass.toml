@@ -1,0 +1,30 @@
+# Industrial grind: feedback, drive and noise, osc 3 rattling the cutoff at audio rate.
+name = "Rust Furnace Bass"
+category = "Bass"
+tags = "bass, death industrial, noise"
+
+[params]
+o1_wave = "Square"
+o1_range = "16'"
+o1_level = 80
+o2_wave = "Saw"
+o2_range = "16'"
+o2_level = 70
+o3_wave = "Square"
+o3_range = "32'"
+o3_tune = 0.3
+o3_level = 0
+noise_level = 15
+feedback = 80
+drive = 70
+cutoff = 500
+emphasis = 35
+contour = 35
+mod_src = "Osc 3"
+mod_filter = 30
+mod_wheel = 0
+a_decay = 900
+a_sustain = 85
+a_release = 200
+vintage = 60
+output = -4.0

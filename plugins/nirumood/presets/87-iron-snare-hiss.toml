@@ -1,0 +1,26 @@
+# White noise and a triangle snapped by the contours, in a short plate.
+name = "Iron Snare Hiss"
+category = "FX and Percussion"
+tags = "percussion, snare, industrial"
+
+[params]
+o1_wave = "Triangle"
+o1_range = "4'"
+o1_level = 40
+noise_level = 80
+cutoff = 2500
+emphasis = 20
+contour = 50
+key_track = "Off"
+f_attack = 0.5
+f_decay = 120
+f_sustain = 0
+a_attack = 0.5
+a_decay = 220
+a_sustain = 0
+a_release = 150
+vel_amp = 50
+space_mode = "Plate"
+space_decay = 900
+space_mix = 18
+output = 12.0

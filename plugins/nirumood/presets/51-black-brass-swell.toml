@@ -1,0 +1,29 @@
+# Slow, dark brass that swells into the chord: doom fanfares.
+name = "Black Brass Swell"
+category = "Brass and Keys"
+tags = "brass, doom, swell"
+
+[params]
+voice_mode = "Poly"
+unison = "2"
+detune = 20
+o1_wave = "Saw"
+o1_range = "16'"
+o1_level = 70
+o2_wave = "Square"
+o2_level = 40
+cutoff = 380
+emphasis = 15
+contour = 55
+f_attack = 900
+f_decay = 2500
+f_sustain = 50
+a_attack = 500
+a_sustain = 100
+a_release = 900
+drive = 25
+space_mode = "Hall"
+space_decay = 4000
+space_mix = 22
+vintage = 45
+output = -11.1

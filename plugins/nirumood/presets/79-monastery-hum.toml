@@ -1,0 +1,31 @@
+# A low square, a triangle and a shark a fifth up: a sung drone under stone arches.
+name = "Monastery Hum"
+category = "Drones and Atmospheres"
+tags = "drone, ritual, pagan"
+
+[params]
+voice_mode = "Poly"
+o1_wave = "Square"
+o1_range = "32'"
+o1_level = 55
+o2_wave = "Triangle"
+o2_range = "16'"
+o2_level = 60
+o3_wave = "Shark"
+o3_tune = 7.02
+o3_level = 40
+cutoff = 600
+emphasis = 30
+contour = 0
+mod_filter = 15
+lfo_rate = 0.15
+mod_wheel = 0
+a_attack = 1800
+a_sustain = 100
+a_release = 3000
+chorus_mode = "Ensemble"
+chorus_mix = 40
+space_mode = "Hall"
+space_decay = 7000
+space_mix = 32
+output = -9.3

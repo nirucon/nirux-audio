@@ -1,0 +1,26 @@
+# Falling three octaves in long eighths with long echoes.
+name = "Down Into The Well"
+category = "Sequences and Arps"
+tags = "arp, noir, dark"
+
+[params]
+o1_wave = "Saw"
+o1_level = 70
+o2_wave = "Triangle"
+o2_range = "16'"
+o2_level = 40
+cutoff = 800
+emphasis = 20
+contour = 30
+f_decay = 500
+f_sustain = 40
+a_sustain = 80
+a_release = 250
+arp_mode = "Down"
+arp_rate = "1/8"
+arp_oct = "3"
+arp_gate = 80
+delay_time = "1/4 D"
+delay_feedback = 50
+delay_mix = 22
+output = -2.7

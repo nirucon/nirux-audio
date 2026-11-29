@@ -1,0 +1,25 @@
+# A squelching acid line kept dark: high emphasis, short contour and legato slides.
+name = "Acid Grave"
+category = "Bass"
+tags = "bass, acid, dark"
+
+[params]
+o1_wave = "Saw"
+o1_range = "16'"
+o1_level = 70
+cutoff = 260
+emphasis = 82
+contour = 70
+f_attack = 1
+f_decay = 220
+f_sustain = 0
+decay_rel = "On"
+a_decay = 400
+a_sustain = 70
+voice_mode = "Legato"
+glide = 60
+glide_mode = "Legato"
+vel_filter = 60
+drive = 25
+vintage = 25
+output = 1.9

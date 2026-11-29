@@ -1,0 +1,28 @@
+# Triangles and a high square under a slow wandering filter, chorused.
+name = "Cold Mist Pad"
+category = "Pads and Strings"
+tags = "pad, coldwave, ambient"
+
+[params]
+voice_mode = "Poly"
+o1_wave = "Triangle"
+o1_level = 70
+o2_wave = "Square"
+o2_range = "4'"
+o2_level = 25
+cutoff = 1100
+emphasis = 30
+contour = 0
+mod_filter = 35
+lfo_shape = "Smooth"
+lfo_rate = 0.25
+mod_wheel = 0
+a_attack = 600
+a_sustain = 100
+a_release = 1500
+chorus_mode = "Chorus"
+chorus_mix = 60
+space_mode = "Plate"
+space_decay = 3000
+space_mix = 25
+output = -6.4

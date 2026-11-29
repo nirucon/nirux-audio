@@ -1,0 +1,30 @@
+# Thirty-seconds over three octaves through the 12 dB tap, a slow triangle sweep on top.
+name = "Tangent Machine"
+category = "Sequences and Arps"
+tags = "arp, berlin school, fast"
+
+[params]
+o1_wave = "Saw"
+o1_level = 70
+o2_wave = "Wide"
+o2_range = "16'"
+o2_level = 40
+filter_mode = "12 dB"
+cutoff = 700
+emphasis = 45
+contour = 30
+f_decay = 120
+f_sustain = 20
+a_decay = 200
+a_sustain = 60
+arp_mode = "Up"
+arp_rate = "1/32"
+arp_oct = "3"
+arp_gate = 50
+sweep_shape = "Triangle"
+sweep_rate = "2 bars"
+sweep_depth = 32
+delay_time = "1/8 T"
+delay_feedback = 30
+delay_mix = 12
+output = -5.7

@@ -1,0 +1,27 @@
+# Paraphonic: every key its own oscillators, one shared filter and contour, like the old string ensembles.
+name = "Paraphonic Choir Ghost"
+category = "Pads and Strings"
+tags = "pad, paraphonic, strings"
+
+[params]
+voice_mode = "Para"
+o1_wave = "Saw"
+o1_level = 60
+o2_wave = "Square"
+o2_range = "16'"
+o2_level = 35
+cutoff = 900
+emphasis = 30
+contour = 25
+f_attack = 500
+f_decay = 2000
+f_sustain = 50
+a_attack = 400
+a_sustain = 95
+a_release = 1200
+chorus_mode = "Ensemble"
+chorus_mix = 70
+space_mode = "Hall"
+space_decay = 4000
+space_mix = 22
+output = -4.7

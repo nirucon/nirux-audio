@@ -1,0 +1,23 @@
+# No oscillators: the self-oscillating ladder itself plays the melody as a pure whistle.
+name = "Whistling Ladder"
+category = "Leads"
+tags = "lead, self oscillation, whistle"
+
+[params]
+o1_level = 0
+emphasis = 100
+key_track = "Full"
+cutoff = 523.25
+contour = 0
+vel_filter = 0
+voice_mode = "Legato"
+glide = 70
+glide_mode = "Legato"
+a_attack = 20
+a_sustain = 100
+a_release = 300
+space_mode = "Plate"
+space_decay = 2500
+space_mix = 20
+vintage = 15
+output = -1.6

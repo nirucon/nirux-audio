@@ -1,0 +1,26 @@
+# Low pink noise rolling in and out over seconds, far away in a hall.
+name = "Thunder Roll"
+category = "FX and Percussion"
+tags = "fx, thunder, dark ambient"
+
+[params]
+voice_mode = "Poly"
+o1_level = 0
+noise_level = 100
+noise_color = "Pink"
+cutoff = 150
+emphasis = 50
+contour = 40
+key_track = "Off"
+f_attack = 300
+f_decay = 3000
+f_sustain = 0
+a_attack = 400
+a_decay = 4000
+a_sustain = 0
+a_release = 2500
+drive = 40
+space_mode = "Hall"
+space_decay = 5000
+space_mix = 30
+output = -6.4

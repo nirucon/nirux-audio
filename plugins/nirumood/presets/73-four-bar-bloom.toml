@@ -1,0 +1,25 @@
+# A pad that opens and closes over four bars: patient, slow tension.
+name = "Four Bar Bloom"
+category = "Sweeps and Pulses"
+tags = "sweep, pad, dark ambient"
+
+[params]
+voice_mode = "Poly"
+o1_wave = "Saw"
+o1_level = 60
+o2_wave = "Shark"
+o2_range = "16'"
+o2_level = 45
+cutoff = 320
+emphasis = 35
+contour = 0
+sweep_shape = "Sine"
+sweep_rate = "4 bars"
+sweep_depth = 65
+a_attack = 900
+a_sustain = 100
+a_release = 1500
+space_mode = "Hall"
+space_decay = 5000
+space_mix = 28
+output = -8.2

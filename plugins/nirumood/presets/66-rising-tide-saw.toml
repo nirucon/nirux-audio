@@ -1,0 +1,24 @@
+# A saw sweep climbing once a bar through high emphasis: a riser that never ends.
+name = "Rising Tide Saw"
+category = "Sweeps and Pulses"
+tags = "sweep, riser, synthwave"
+
+[params]
+voice_mode = "Poly"
+o1_wave = "Saw"
+o1_level = 65
+unison = "2"
+detune = 30
+cutoff = 300
+emphasis = 62
+contour = 0
+sweep_shape = "Saw Up"
+sweep_rate = "1 bar"
+sweep_depth = 70
+sweep_smooth = 5
+a_sustain = 100
+a_release = 400
+delay_time = "1/8 D"
+delay_feedback = 40
+delay_mix = 16
+output = -2.2

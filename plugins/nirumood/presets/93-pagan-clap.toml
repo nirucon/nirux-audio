@@ -1,0 +1,26 @@
+# A clap of bodies: band of noise snapped and smeared in a room.
+name = "Pagan Clap"
+category = "FX and Percussion"
+tags = "percussion, clap, pagan"
+
+[params]
+o1_level = 0
+noise_level = 90
+cutoff = 2600
+emphasis = 45
+contour = 30
+key_track = "Off"
+f_attack = 0.5
+f_decay = 80
+f_sustain = 10
+a_attack = 0.5
+a_decay = 220
+a_sustain = 0
+a_release = 200
+vel_amp = 50
+space_mode = "Plate"
+space_decay = 1200
+space_mix = 24
+output = 12.0
+drive = 40
+filter_mode = "12 dB"

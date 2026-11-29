@@ -1,0 +1,28 @@
+# A horn call: shark and square, the filter swelling open after the attack.
+name = "Pagan Horn Lead"
+category = "Leads"
+tags = "lead, pagan, horn"
+
+[params]
+o1_wave = "Shark"
+o1_level = 80
+o2_wave = "Square"
+o2_range = "16'"
+o2_level = 35
+cutoff = 700
+emphasis = 15
+contour = 45
+f_attack = 120
+f_decay = 900
+f_sustain = 40
+a_attack = 60
+a_sustain = 90
+a_release = 400
+mod_pitch = 8
+lfo_rate = 4.5
+mod_wheel = 0
+space_mode = "Hall"
+space_decay = 4000
+space_mix = 20
+vintage = 40
+output = -8.0

@@ -1,0 +1,26 @@
+# Narrow pulses climbing in eighths through a chorus and dotted echo.
+name = "Coldwave Arp Lines"
+category = "Sequences and Arps"
+tags = "arp, coldwave, goth"
+
+[params]
+o1_wave = "Narrow"
+o1_level = 75
+cutoff = 1400
+emphasis = 25
+contour = 30
+f_decay = 300
+f_sustain = 30
+a_decay = 400
+a_sustain = 60
+a_release = 150
+arp_mode = "Up"
+arp_rate = "1/8"
+arp_oct = "2"
+arp_gate = 50
+chorus_mode = "Chorus"
+chorus_mix = 60
+delay_time = "1/8 D"
+delay_feedback = 40
+delay_mix = 20
+output = 8.5

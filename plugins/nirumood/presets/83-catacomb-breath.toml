@@ -1,0 +1,26 @@
+# Breath of pink noise over a dark low triangle, rising and falling slowly.
+name = "Catacomb Breath"
+category = "Drones and Atmospheres"
+tags = "atmosphere, breath, dark ambient"
+
+[params]
+voice_mode = "Poly"
+o1_wave = "Triangle"
+o1_range = "32'"
+o1_level = 55
+noise_level = 55
+noise_color = "Pink"
+cutoff = 450
+emphasis = 45
+contour = 0
+mod_amp = 55
+mod_filter = 30
+lfo_rate = 0.18
+mod_wheel = 0
+a_attack = 1500
+a_sustain = 100
+a_release = 2500
+space_mode = "Hall"
+space_decay = 6000
+space_mix = 28
+output = -4.1

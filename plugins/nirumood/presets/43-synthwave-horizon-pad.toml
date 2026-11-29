@@ -1,0 +1,26 @@
+# Wide detuned saws, chorus and plate: a sunset pad.
+name = "Synthwave Horizon Pad"
+category = "Pads and Strings"
+tags = "pad, synthwave"
+
+[params]
+voice_mode = "Poly"
+unison = "2"
+detune = 45
+o1_wave = "Saw"
+o1_level = 65
+cutoff = 1800
+emphasis = 15
+contour = 20
+f_attack = 400
+f_decay = 2000
+f_sustain = 50
+a_attack = 250
+a_sustain = 95
+a_release = 1200
+chorus_mode = "Chorus"
+chorus_mix = 55
+space_mode = "Plate"
+space_decay = 3500
+space_mix = 28
+output = -4.3

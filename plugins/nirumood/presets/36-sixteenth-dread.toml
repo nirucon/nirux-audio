@@ -1,0 +1,27 @@
+# Short plucks in sixteenths while a one bar saw sweep keeps opening the filter.
+name = "Sixteenth Dread"
+category = "Sequences and Arps"
+tags = "arp, death industrial, sequence"
+
+[params]
+o1_wave = "Square"
+o1_level = 75
+o2_wave = "Saw"
+o2_range = "16'"
+o2_level = 50
+cutoff = 350
+emphasis = 50
+contour = 40
+f_decay = 90
+f_sustain = 0
+a_decay = 150
+a_sustain = 20
+a_release = 60
+arp_mode = "Up"
+arp_rate = "1/16"
+arp_gate = 30
+sweep_shape = "Saw Up"
+sweep_rate = "1 bar"
+sweep_depth = 42
+drive = 40
+output = 8.5

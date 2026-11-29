@@ -1,0 +1,28 @@
+# A breathy flute from triangle and noise with a slow swell, as in the cosmic records.
+name = "Berlin Flute Lead"
+category = "Leads"
+tags = "lead, berlin school, flute"
+
+[params]
+o1_wave = "Triangle"
+o1_level = 80
+o2_wave = "Triangle"
+o2_range = "4'"
+o2_level = 20
+noise_level = 12
+noise_color = "Pink"
+cutoff = 1600
+emphasis = 20
+contour = 15
+a_attack = 45
+a_sustain = 95
+a_release = 300
+mod_pitch = 12
+lfo_rate = 4.8
+voice_mode = "Legato"
+glide = 40
+glide_mode = "Legato"
+space_mode = "Hall"
+space_decay = 3000
+space_mix = 22
+output = -6.1

@@ -1,0 +1,26 @@
+# Triplet eighth gates on a cold square chord with a little filter flutter.
+name = "Triplet Shiver"
+category = "Sweeps and Pulses"
+tags = "pulse, gate, goth"
+
+[params]
+voice_mode = "Poly"
+o1_wave = "Square"
+o1_level = 65
+o2_wave = "Narrow"
+o2_range = "4'"
+o2_level = 25
+cutoff = 1400
+emphasis = 20
+contour = 0
+sweep_shape = "Square"
+sweep_rate = "1/8 T"
+sweep_amp = 80
+sweep_depth = 20
+sweep_smooth = 20
+a_sustain = 100
+a_release = 250
+space_mode = "Plate"
+space_decay = 2000
+space_mix = 18
+output = -11.5

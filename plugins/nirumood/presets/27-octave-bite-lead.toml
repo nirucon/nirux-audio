@@ -1,0 +1,22 @@
+# Saws an octave apart with a biting contour on every note.
+name = "Octave Bite Lead"
+category = "Leads"
+tags = "lead, classic, bite"
+
+[params]
+o1_wave = "Saw"
+o1_level = 75
+o2_wave = "Saw"
+o2_range = "16'"
+o2_level = 60
+cutoff = 600
+emphasis = 40
+contour = 70
+f_decay = 200
+f_sustain = 35
+a_sustain = 85
+a_release = 180
+delay_time = "1/8"
+delay_feedback = 30
+delay_mix = 14
+output = -3.0

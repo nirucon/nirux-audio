@@ -1,0 +1,24 @@
+# Sample and hold on a resonant filter in sixteenths: the classic random computer sound.
+name = "Random Static Hold"
+category = "Sweeps and Pulses"
+tags = "sweep, random, berlin school"
+
+[params]
+o1_wave = "Saw"
+o1_level = 70
+o2_wave = "Square"
+o2_range = "4'"
+o2_level = 30
+cutoff = 800
+emphasis = 60
+contour = 0
+sweep_shape = "S&H"
+sweep_rate = "1/16"
+sweep_depth = 50
+sweep_smooth = 8
+a_sustain = 100
+a_release = 300
+delay_time = "1/8 D"
+delay_feedback = 40
+delay_mix = 18
+output = -2.2

@@ -1,0 +1,29 @@
+# Three squares at 8', 4' and 2' with the filter open: a combo organ.
+name = "Ladder Organ"
+category = "Brass and Keys"
+tags = "keys, organ"
+
+[params]
+voice_mode = "Poly"
+o1_wave = "Square"
+o1_level = 60
+o2_wave = "Square"
+o2_range = "4'"
+o2_level = 45
+o3_wave = "Square"
+o3_range = "2'"
+o3_level = 30
+cutoff = 3500
+emphasis = 0
+contour = 0
+a_attack = 3
+a_sustain = 100
+a_release = 60
+vel_amp = 0
+vel_filter = 0
+chorus_mode = "Chorus"
+chorus_mix = 40
+space_mode = "Plate"
+space_decay = 1500
+space_mix = 12
+output = -14.6

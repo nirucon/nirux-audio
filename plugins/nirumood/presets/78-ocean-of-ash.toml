@@ -1,0 +1,27 @@
+# White noise surging in slow free waves, level and filter together: a grey sea.
+name = "Ocean Of Ash"
+category = "Drones and Atmospheres"
+tags = "atmosphere, ocean, dark ambient"
+
+[params]
+voice_mode = "Poly"
+o1_level = 0
+noise_level = 85
+cutoff = 900
+emphasis = 20
+contour = 0
+key_track = "Off"
+sweep_shape = "Sine"
+sweep_rate = "Free"
+sweep_free = 0.12
+sweep_depth = 45
+sweep_amp = 70
+sweep_phase = 35
+sweep_smooth = 30
+a_attack = 1500
+a_sustain = 100
+a_release = 3000
+space_mode = "Hall"
+space_decay = 6000
+space_mix = 30
+output = 1.5
