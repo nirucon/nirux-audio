@@ -262,10 +262,13 @@ impl Shared {
     /// Whether the values differ from the loaded preset.
     pub fn modified(&self) -> bool {
         let p = self.preset.lock().unwrap_or_else(|e| e.into_inner());
+        // Kept params (`ParamInfo::keep`) belong to the session, not the
+        // preset: a plugin may set them itself without marking it modified.
         p.values
             .iter()
             .zip(self.values.iter())
-            .any(|(a, b)| (a - b.get()).abs() > 1e-4)
+            .zip(self.params.iter())
+            .any(|((a, b), info)| !info.keep && (a - b.get()).abs() > 1e-4)
     }
 
     pub fn strings(&self) -> Vec<String> {
