@@ -2,8 +2,10 @@
 //! of TOML), so a preset file can be read and edited by hand:
 //!
 //! ```toml
+//! # Warm and close: a vocal that sits in front.
 //! name = "Vocal Warmth"
 //! category = "Vocals"
+//! tags = "vocal, warm"
 //! [params]
 //! drive = 35
 //! speed = "15 ips"
@@ -12,6 +14,11 @@
 //! Values are read by key: a key the plugin no longer has is ignored and a
 //! key that is missing keeps its default, so presets and projects survive
 //! new versions. Choices are written by name.
+//!
+//! The first `#` line is the preset's description, which the preset
+//! browser searches. `tags` is optional: without it the browser derives
+//! tags from the category, the name and the description
+//! (`crate::browser::derive_tags`).
 use crate::param::{find, Kind, ParamInfo};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,6 +32,12 @@ pub struct Preset {
     pub path: Option<PathBuf>,
     /// Saved data words as hex (`Plugin::data_len`), e.g. drum patterns.
     pub data: Option<String>,
+    /// Lower-case tags: the `tags` field, or derived when it is absent.
+    pub tags: Vec<String>,
+    /// Whether `tags` came from the file.
+    pub tags_given: bool,
+    /// The first `#` comment line, without the `#`.
+    pub comment: String,
 }
 
 /// Header fields that are not parameters.
@@ -141,15 +154,44 @@ pub fn write(params: &[ParamInfo], header: &[(&str, &str)], values: &[f32]) -> S
     out
 }
 
+/// The first `#` comment line of a preset text (before `[params]`).
+pub fn comment(text: &str) -> String {
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            break;
+        }
+        if let Some(c) = line.strip_prefix('#') {
+            let c = c.trim();
+            if !c.is_empty() {
+                return c.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
 pub fn parse_preset(params: &[ParamInfo], text: &str, factory: bool) -> Preset {
     let (h, values) = parse(params, text);
+    let name = h.get("name").unwrap_or("Untitled").to_string();
+    let category = h.get("category").unwrap_or("User").to_string();
+    let comment = comment(text);
+    let given = h
+        .get("tags")
+        .map(crate::browser::parse_tags)
+        .filter(|t| !t.is_empty());
+    let tags_given = given.is_some();
+    let tags = given.unwrap_or_else(|| crate::browser::derive_tags(&category, &name, &comment));
     Preset {
-        name: h.get("name").unwrap_or("Untitled").to_string(),
-        category: h.get("category").unwrap_or("User").to_string(),
+        name,
+        category,
         values,
         factory,
         path: None,
         data: h.get("data").map(str::to_string),
+        tags,
+        tags_given,
+        comment,
     }
 }
 
@@ -224,9 +266,26 @@ pub fn save_user_with_data(
     values: &[f32],
     data: Option<&str>,
 ) -> std::io::Result<PathBuf> {
+    save_user_tagged(params, dir, name, values, data, &[])
+}
+
+/// Save a user preset with data words and tags (the editor passes the tags
+/// of the preset it was made from, so it shows up when browsing by tag).
+pub fn save_user_tagged(
+    params: &[ParamInfo],
+    dir: &Path,
+    name: &str,
+    values: &[f32],
+    data: Option<&str>,
+    tags: &[String],
+) -> std::io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     let path = dir.join(format!("{}.toml", file_stem(name)));
     let mut header = vec![("name", name), ("category", "User")];
+    let tag_text = tags.join(", ");
+    if !tag_text.is_empty() {
+        header.push(("tags", &tag_text));
+    }
     if let Some(d) = data {
         header.push(("data", d));
     }
@@ -279,6 +338,41 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].name, "My/Vox");
         assert!(list[0].path.as_ref().unwrap().ends_with("My_Vox.toml"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn tags_field_and_old_presets() {
+        // An old preset without tags still loads, with derived tags.
+        let old = "# A slow doom bass for the low end.\nname = \"Tar\"\ncategory = \"Bass\"\n\n[params]\ndrive = 50\n";
+        let p = parse_preset(&P, old, true);
+        assert_eq!(p.name, "Tar");
+        assert_eq!(p.values, vec![50.0, 1.0, 1.0]);
+        assert_eq!(p.comment, "A slow doom bass for the low end.");
+        assert!(!p.tags_given);
+        assert_eq!(p.tags, vec!["bass", "doom"]);
+        // A given field wins over derived tags.
+        let new = "name = \"Tar\"\ncategory = \"Bass\"\ntags = \"Sweep, ritual\"\n[params]\n";
+        let p = parse_preset(&P, new, true);
+        assert!(p.tags_given);
+        assert_eq!(p.tags, vec!["sweep", "ritual"]);
+        // An empty field counts as none.
+        let p = parse_preset(&P, "name = \"Bell\"\ntags = \"\"\n", true);
+        assert_eq!(p.tags, vec!["bell"]);
+        // A comment after [params] is not the description.
+        assert_eq!(comment("name = \"x\"\n[params]\n# not this\n"), "");
+        // A saved state (no tags, a preset key) still parses as before.
+        let (h, _) = parse(&P, "preset = \"Tar\"\n[params]\ndrive = 2\n");
+        assert_eq!(h.get("preset"), Some("Tar"));
+        // User presets keep tags.
+        let dir = std::env::temp_dir().join(format!("niruaudio-tag-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let tags = ["doom".to_string(), "pad".to_string()];
+        save_user_tagged(&P, &dir, "Mine", &[1.0, 0.0, 0.0], None, &tags).unwrap();
+        let list = list_user(&P, &dir);
+        assert_eq!(list[0].tags, vec!["doom", "pad"]);
+        assert!(list[0].tags_given);
+        assert_eq!(list[0].category, "User");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

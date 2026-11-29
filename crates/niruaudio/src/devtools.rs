@@ -5,7 +5,9 @@ use std::path::Path;
 
 /// Draw `P`'s editor without a window into a PNG: the second factory
 /// preset, the DSP run on a test signal for live displays, meters moving,
-/// and optionally a menu open ("presets" or "settings").
+/// and optionally a menu open: "presets", "settings", or a page of the
+/// preset browser ("all", "tags", "tag:doom", "category:Bass",
+/// "search:doom bass", "favorites", "recent"; see `Editor::preview_menu`).
 pub fn snap<P: Plugin>(theme: &str, out: &Path, scale: f32, menu: Option<&str>) {
     let shared = crate::plugin::new_shared::<P>();
     // Load the second factory preset so the picture shows a real setting.

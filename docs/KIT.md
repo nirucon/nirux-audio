@@ -60,6 +60,77 @@ offline rendering). Parameters have units (dB, %, Hz, ms), skew, and can show
 | `gui` | The NIRUX editor: theme, drawing, controls, menus, the X11 window |
 | `wrap` | CLAP, VST3 (single component) and LV2 (with an X11 UI and generated Turtle) |
 
+## The preset browser
+
+Every plugin gets the same preset browser in the LCD; a plugin does nothing
+to have it, but good names, categories, description comments and tags make
+it work well.
+
+- **Menu.** A click on the LCD opens it. A bank of more than 48 presets in
+  more than 3 categories opens on a front page: Search, Add to (or Remove
+  from) favorites, the favorites (inline up to 5, else a Favorites
+  submenu), Recent, Tags, All presets and the categories. A bank of 17 to
+  48 presets shows its presets under category headers with Search, the
+  favorite entry, the favorites and Recent above them (Tags too from 25
+  presets). A bank of 16 or fewer shows only its presets, with the
+  favorites above them when there are any and the favorite entry at the
+  bottom. Long menus scroll with the wheel; menus use logical pixels and
+  scale with the editor (75 to 200 %).
+- **Search.** The Search entry, the `/` key or typing while the preset menu
+  is open puts `FIND:` in the LCD. The menu shows the hits as you type:
+  every word must be found (case does not matter) in the name, the
+  category, the tags or the description comment, and presets whose name
+  has every word come first. Enter loads the selected hit (the first one
+  unless the arrow keys or the mouse chose another), Escape closes. Keys
+  reach the editor only when the host lets the plugin window take the
+  focus; without keys the menu still lists every preset under the search
+  and works with the mouse.
+- **Keys.** With the editor focused: Up, Down, Page Up, Page Down, Home and
+  End move in an open menu, Enter picks, Right opens a submenu, Left goes
+  back, Escape closes. With no menu open the arrow keys step through
+  presets like the LCD arrows.
+- **Favorites.** The star at the right of the LCD (or the menu entry) marks
+  the current preset. Favorites are kept per plugin in
+  `$XDG_CONFIG_HOME/nirux-audio/favorites/<slug>.txt` (or
+  `~/.config/...`), one preset name per line, factory or user presets,
+  written atomically. Deleting a user preset removes it from the
+  favorites.
+- **Recent.** The last 8 presets picked in the menu or the search (not the
+  arrow steps) are kept in `$XDG_CONFIG_HOME/nirux-audio/recent/<slug>.txt`.
+- **Tags.** The Tags page lists the tags in use with their counts, grouped
+  as Sound, Style and More tags; a tag lists its presets across categories.
+- **Arrows.** The LCD arrows (and the wheel over the LCD) step through the
+  list you browsed last, wrapping around: in a large bank the current
+  preset's category, or the favorites, a tag or the hits of a search when
+  the preset was picked there, or every preset after a pick in All
+  presets. A small bank steps through every preset as before. Shift and an
+  arrow always step through every preset. The line under the preset name
+  shows the category or the list and the position in it ("DOOM  3/8",
+  "FAVORITES  2/5").
+
+### Tags in a preset file
+
+A preset may have a `tags` header field, words or short phrases separated
+by commas (a TOML array of strings works too):
+
+```toml
+# A slow, heavy bass that opens like a gate.
+name = "Iron Gate"
+category = "Bass"
+tags = "bass, doom, sweep"
+```
+
+Without the field (every older preset) tags are derived from the category,
+the name and the description comment: sounds (bass, lead, pad, keys,
+piano, organ, bell, drone, choir, strings, brass, arp, sequence, sweep,
+pulse, perc, fx) and styles (doom, goth, ambient, industrial, noir, pagan,
+ritual, sid, retro, lofi, cinematic, dungeon). Words that describe
+synthesis more often than a sound (sub, pulse, hum, bowed, noise, voice,
+chip) count only in the category and the name, so "a sub oscillator" in a
+comment does not make a bass. A given `tags` field replaces the derived
+tags. A user preset saved in the editor gets the tags of the preset it was
+made from. Presets and projects without the field load as before.
+
 ## Editor widgets
 
 `Group`, `Knob`, `Switch` (one button per choice), `Toggle`, `Vu` (input or
@@ -103,9 +174,11 @@ plugin truly needs more (then at most 980 x 560). Follow NIRUTAPE: group
 frames, big knobs for the main controls, switches for modes, the theme's
 palette only (`Palette` fields), labels in English, no text overlapping at
 100 % scale. Check every layout with
-`cargo run -p NAME --example snap -- THEME out.png [SCALE] [presets|settings]`
+`cargo run -p NAME --example snap -- THEME out.png [SCALE] [MENU]`
 in at least niru-noir, niru-carl-larsson (light) and niru-nord, and look at
-the pictures.
+the pictures. MENU is `presets`, `settings` or a page of the preset browser:
+`all`, `tags`, `tag:doom`, `category:Bass`, `search:doom bass`, `favorites`
+or `recent` (the last two fill the lists in memory and write nothing).
 
 **Tests.** `cargo test -p NAME --release` covers: silence in gives silence
 out (or a decaying tail), stability at 44.1 to 192 kHz with extreme settings,

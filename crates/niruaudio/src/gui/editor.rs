@@ -11,6 +11,7 @@ use super::canvas::{copy_rect, crop, paste, Align, Canvas, Face, Fonts, R};
 use super::settings::Settings;
 pub use super::theme::Palette as ThemePalette;
 use super::theme::{self, Palette, Resolved, Rgb};
+use crate::browser::{self, NameList, Walk};
 use crate::param::{Kind, ParamInfo};
 use crate::plugin::PluginInfo;
 use crate::preset::{self, Preset};
@@ -139,12 +140,51 @@ enum Hit {
     SlotB,
     Save,
     Gear,
+    /// The favorite star in the LCD.
+    Star,
     Menu(usize),
+}
+
+/// Where a preset was picked in the browser: what the arrows step through
+/// afterwards.
+#[derive(Clone, Debug, PartialEq)]
+enum Src {
+    All,
+    Category,
+    Favorites,
+    Recent,
+    Tag(String),
+    Search(String),
+}
+
+/// A page of the preset browser.
+#[derive(Clone, Debug, PartialEq)]
+enum View {
+    Top,
+    All,
+    Category(String),
+    Tags,
+    Tag(String),
+    Favorites,
+    Recent,
+}
+
+/// Keys that move in menus and between presets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Nav {
+    Up,
+    Down,
+    Left,
+    Right,
+    PageUp,
+    PageDown,
+    Home,
+    End,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 enum Act {
-    Preset(usize),
+    Preset(usize, Src),
     Scale(f32),
     Theme(String),
     Animate,
@@ -157,17 +197,50 @@ enum Act {
     /// Import a file or zip for widget `w`.
     Import(usize, std::path::PathBuf),
     Open(String),
-    /// Show the presets of one category ("" for the list of categories).
-    Category(String),
+    /// A page of the preset browser.
+    View(View),
+    /// Type in the LCD to find presets.
+    Search,
+    /// Add the current preset to the favorites or remove it.
+    Favorite,
     None,
 }
 
+/// A menu row. A tab in the label puts the rest at the right, dimmed
+/// (a category, a count).
 #[derive(Clone, Debug)]
 struct Item {
     label: String,
     header: bool,
     checked: bool,
     act: Act,
+}
+
+fn head(label: impl Into<String>) -> Item {
+    Item {
+        label: label.into(),
+        header: true,
+        checked: false,
+        act: Act::None,
+    }
+}
+
+fn row(label: impl Into<String>, act: Act) -> Item {
+    Item {
+        label: label.into(),
+        header: false,
+        checked: false,
+        act,
+    }
+}
+
+/// The category a preset is listed under (user presets: "User").
+fn cat_of(p: &Preset) -> String {
+    if p.factory {
+        p.category.clone()
+    } else {
+        "User".into()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -180,6 +253,8 @@ struct Menu {
 }
 
 const ROW: f32 = 19.0;
+/// The width of the favorite star in the LCD.
+const STAR: f32 = 18.0;
 
 #[derive(Clone, Debug)]
 enum Entry {
@@ -194,6 +269,10 @@ enum Entry {
     Text {
         prompt: String,
         slot: usize,
+        text: String,
+    },
+    /// Finding presets; the menu shows the hits as you type.
+    Search {
         text: String,
     },
 }
@@ -225,6 +304,19 @@ pub struct Editor {
     shared: Arc<Shared>,
     factory: Vec<Preset>,
     user: Vec<Preset>,
+    /// Per preset (factory then user): its category and the text a search
+    /// looks in.
+    cats: Vec<String>,
+    hay: Vec<String>,
+    /// More presets than a flat menu holds: the menu opens on categories
+    /// and the arrows step within a category.
+    large: bool,
+    favorites: NameList,
+    recent: NameList,
+    /// What the arrows step through (None: the category or everything).
+    walk: Option<Walk>,
+    /// The open menu is the preset browser (typing starts a search).
+    menu_presets: bool,
     pub settings: Settings,
     theme: Resolved,
     pal: Palette,
@@ -299,6 +391,13 @@ impl Editor {
             shared,
             factory,
             user: Vec::new(),
+            cats: Vec::new(),
+            hay: Vec::new(),
+            large: false,
+            favorites: NameList::load(Some(browser::favorites_path(info.slug))),
+            recent: NameList::load(Some(browser::recent_path(info.slug))),
+            walk: None,
+            menu_presets: false,
             settings,
             theme,
             pal,
@@ -367,6 +466,103 @@ impl Editor {
         self.user = preset::user_dir(self.info.slug)
             .map(|d| preset::list_user(self.params, &d))
             .unwrap_or_default();
+        let (cats, hay): (Vec<String>, Vec<String>) = self
+            .factory
+            .iter()
+            .chain(self.user.iter())
+            .map(|p| {
+                let c = cat_of(p);
+                let h = browser::haystack(&p.name, &c, &p.tags, &p.comment);
+                (c, h)
+            })
+            .unzip();
+        let mut distinct: Vec<&str> = Vec::new();
+        for c in &cats {
+            if !distinct.contains(&c.as_str()) {
+                distinct.push(c);
+            }
+        }
+        self.large = cats.len() > 48 && distinct.len() > 3;
+        self.cats = cats;
+        self.hay = hay;
+    }
+
+    fn preset_count(&self) -> usize {
+        self.factory.len() + self.user.len()
+    }
+
+    fn index_of(&self, name: &str) -> Option<usize> {
+        self.presets().position(|p| p.name == name)
+    }
+
+    /// The names the arrows step through and their label.
+    fn step_names(&self, current: &str) -> (String, Vec<&str>) {
+        let bank: Vec<(&str, &str)> = self
+            .presets()
+            .zip(self.cats.iter())
+            .map(|(p, c)| (p.name.as_str(), c.as_str()))
+            .collect();
+        browser::step_list(&bank, current, self.walk.as_ref(), self.large)
+    }
+
+    /// The hits of a search, as preset indices.
+    fn search_hits(&self, query: &str) -> Vec<usize> {
+        let items: Vec<(&str, &str)> = self
+            .presets()
+            .zip(self.hay.iter())
+            .map(|(p, h)| (p.name.as_str(), h.as_str()))
+            .collect();
+        browser::search(&items, query)
+    }
+
+    /// Indices of the presets in a name list (names not found are skipped).
+    fn indices_of(&self, names: &[String]) -> Vec<usize> {
+        names.iter().filter_map(|n| self.index_of(n)).collect()
+    }
+
+    fn is_favorite(&self) -> bool {
+        self.favorites.contains(&self.shared.preset_name())
+    }
+
+    /// Tags in use with their counts, by group then label.
+    fn tag_counts(&self) -> Vec<(String, usize)> {
+        let mut out: Vec<(String, usize)> = Vec::new();
+        for p in self.presets() {
+            for t in &p.tags {
+                match out.iter_mut().find(|e| &e.0 == t) {
+                    Some(e) => e.1 += 1,
+                    None => out.push((t.clone(), 1)),
+                }
+            }
+        }
+        out.sort_by_key(|(t, _)| (browser::tag_group(t), browser::tag_label(t).to_lowercase()));
+        out
+    }
+
+    /// The line under the preset name: its category, the list the arrows
+    /// step through when it is another, and the position in it.
+    fn lcd_subline(&self) -> (String, String) {
+        let name = self.shared.preset_name();
+        let Some(i) = self.index_of(&name) else {
+            return (String::new(), String::new());
+        };
+        let cat = self
+            .cats
+            .get(i)
+            .map(|c| c.to_uppercase())
+            .unwrap_or_default();
+        let (label, list) = self.step_names(&name);
+        let pos = list
+            .iter()
+            .position(|n| *n == name)
+            .filter(|_| list.len() > 1 && !label.is_empty())
+            .map(|k| format!("  {}/{}", k + 1, list.len()))
+            .unwrap_or_default();
+        if label.is_empty() || label == cat {
+            (cat.clone(), format!("{cat}{pos}"))
+        } else {
+            (cat, format!("{label}{pos}"))
+        }
     }
 
     fn presets(&self) -> impl Iterator<Item = &Preset> {
@@ -419,18 +615,25 @@ impl Editor {
         (x / self.scale(), y / self.scale())
     }
 
-    fn header_rects(&self) -> [(Hit, R); 7] {
+    fn header_rects(&self) -> [(Hit, R); 8] {
         let w = self.spec.width;
         let lcd = lcd_rect(w);
         let bx = lcd.right() + 12.0;
         [
             (Hit::Prev, R::new(lcd.x, lcd.y, 22.0, lcd.h)),
             (Hit::Next, R::new(lcd.right() - 22.0, lcd.y, 22.0, lcd.h)),
-            (Hit::Lcd, R::new(lcd.x + 22.0, lcd.y, lcd.w - 44.0, lcd.h)),
+            (
+                Hit::Lcd,
+                R::new(lcd.x + 22.0, lcd.y, lcd.w - 44.0 - STAR, lcd.h),
+            ),
             (Hit::SlotA, R::new(bx, 14.0, 26.0, 24.0)),
             (Hit::SlotB, R::new(bx + 28.0, 14.0, 26.0, 24.0)),
             (Hit::Save, R::new(bx + 62.0, 14.0, 46.0, 24.0)),
             (Hit::Gear, R::new(w - 38.0, 14.0, 24.0, 24.0)),
+            (
+                Hit::Star,
+                R::new(lcd.right() - 22.0 - STAR, lcd.y, STAR, lcd.h),
+            ),
         ]
     }
 
@@ -569,12 +772,23 @@ impl Editor {
         let (x, y) = self.to_logical(x, y);
         self.mouse = (x, y);
         let hit = self.hit(x, y);
-        if self.entry.is_some() && hit != Some(Hit::Lcd) {
+        let searching = matches!(self.entry, Some(Entry::Search { .. }));
+        // A click in the hits of a search keeps the search going until a
+        // preset is picked.
+        let keep = searching && matches!(hit, Some(Hit::Menu(_)));
+        if self.entry.is_some() && hit != Some(Hit::Lcd) && !keep {
             self.entry = None;
         }
         if self.menu.is_some() {
             match hit {
-                Some(Hit::Menu(i)) => self.menu_pick(i, button),
+                Some(Hit::Menu(i)) => {
+                    self.menu_pick(i, button);
+                    if self.menu.is_none() && searching {
+                        if let Some(Entry::Search { .. }) = self.entry {
+                            self.entry = None;
+                        }
+                    }
+                }
                 _ => {
                     self.menu = None;
                     self.full = true;
@@ -632,8 +846,9 @@ impl Editor {
                     self.show_value(param);
                 }
             }
-            Hit::Prev => self.step_preset(-1),
-            Hit::Next => self.step_preset(1),
+            Hit::Prev => self.step_preset(-1, shift),
+            Hit::Next => self.step_preset(1, shift),
+            Hit::Star => self.toggle_favorite(),
             Hit::Lcd => {
                 if self.entry.is_none() {
                     self.open_preset_menu();
@@ -715,7 +930,7 @@ impl Editor {
                 }
             }
             Some(Hit::Lcd) | Some(Hit::Prev) | Some(Hit::Next) => {
-                self.step_preset(if dy > 0.0 { -1 } else { 1 })
+                self.step_preset(if dy > 0.0 { -1 } else { 1 }, shift)
             }
             _ => {}
         }
@@ -723,16 +938,67 @@ impl Editor {
 
     /// A key while the LCD takes text. `ch` is the typed character.
     pub fn key(&mut self, ch: Option<char>, enter: bool, escape: bool, backspace: bool) -> bool {
-        let Some(entry) = self.entry.as_mut() else {
-            if escape && self.menu.is_some() {
+        if let Some(Entry::Search { text }) = self.entry.as_mut() {
+            let mut changed = false;
+            if escape {
+                self.entry = None;
                 self.menu = None;
                 self.full = true;
+            } else if backspace {
+                changed = text.pop().is_some();
+            } else if enter {
+                self.entry = None;
+                match self.menu_choice() {
+                    Some(i) => self.menu_pick(i, 1),
+                    None => {
+                        self.menu = None;
+                        self.full = true;
+                    }
+                }
+            } else if let Some(c) = ch {
+                if !c.is_control() && text.chars().count() < 60 {
+                    text.push(c);
+                    changed = true;
+                }
+            }
+            if changed {
+                self.refresh_search();
+            }
+            return true;
+        }
+        let Some(entry) = self.entry.as_mut() else {
+            if self.menu.is_some() {
+                if escape {
+                    self.menu = None;
+                    self.full = true;
+                    return true;
+                }
+                if enter {
+                    if let Some(i) = self.menu.as_ref().and_then(|m| m.hover) {
+                        self.menu_pick(i, 1);
+                    }
+                    return true;
+                }
+                // Typing in the preset menu starts a search.
+                if let Some(c) = ch.filter(|c| !c.is_control() && *c != ' ') {
+                    if self.menu_presets {
+                        self.start_search(c.to_string());
+                        return true;
+                    }
+                }
+                return false;
+            }
+            if ch == Some('/') {
+                self.start_search(String::new());
                 return true;
             }
             return false;
         };
         let text = match entry {
-            Entry::Value { text, .. } | Entry::SaveAs { text } | Entry::Text { text, .. } => text,
+            Entry::Value { text, .. }
+            | Entry::SaveAs { text }
+            | Entry::Text { text, .. }
+            | Entry::Search { text } => text,
         };
         if escape {
             self.entry = None;
@@ -751,7 +1017,7 @@ impl Editor {
                 }
                 Some(Entry::SaveAs { text }) => self.save_preset(text.trim()),
                 Some(Entry::Text { slot, text, .. }) => self.shared.set_string(slot, text.trim()),
-                None => {}
+                Some(Entry::Search { .. }) | None => {}
             }
         } else if let Some(c) = ch {
             if !c.is_control() && text.chars().count() < 200 {
@@ -763,6 +1029,83 @@ impl Editor {
 
     pub fn has_entry(&self) -> bool {
         self.entry.is_some()
+    }
+
+    /// Arrow keys, Page Up/Down, Home and End: move in an open menu (Right
+    /// opens a submenu, Left goes back), otherwise step through presets.
+    pub fn nav(&mut self, k: Nav) -> bool {
+        if let Some(m) = self.menu.as_mut() {
+            let rows: Vec<usize> = m
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, it)| !it.header)
+                .map(|(i, _)| i)
+                .collect();
+            if rows.is_empty() {
+                return true;
+            }
+            let n = rows.len();
+            let cur = m.hover.and_then(|h| rows.iter().position(|&r| r == h));
+            let page = m.rows.saturating_sub(1).max(1);
+            let to = match k {
+                Nav::Down => cur.map(|c| (c + 1).min(n - 1)).unwrap_or(0),
+                Nav::Up => cur.map(|c| c.saturating_sub(1)).unwrap_or(n - 1),
+                Nav::PageDown => (cur.unwrap_or(0) + page).min(n - 1),
+                Nav::PageUp => cur.unwrap_or(0).saturating_sub(page),
+                Nav::Home => 0,
+                Nav::End => n - 1,
+                Nav::Right => {
+                    let sel = m.hover;
+                    if let Some(i) = sel.filter(|&i| matches!(m.items[i].act, Act::View(_))) {
+                        self.menu_pick(i, 1);
+                    }
+                    return true;
+                }
+                Nav::Left => {
+                    let back = m
+                        .items
+                        .iter()
+                        .position(|it| it.label.starts_with('<') && matches!(it.act, Act::View(_)));
+                    if let Some(i) = back {
+                        self.menu_pick(i, 1);
+                    }
+                    return true;
+                }
+            };
+            let idx = rows[to];
+            m.hover = Some(idx);
+            if to == 0 {
+                m.scroll = 0;
+            } else if idx < m.scroll {
+                m.scroll = idx;
+            } else if idx >= m.scroll + m.rows {
+                m.scroll = idx + 1 - m.rows;
+            }
+            self.full = true;
+            return true;
+        }
+        if self.entry.is_some() {
+            return false;
+        }
+        match k {
+            Nav::Left | Nav::Up => self.step_preset(-1, false),
+            Nav::Right | Nav::Down => self.step_preset(1, false),
+            _ => return false,
+        }
+        true
+    }
+
+    /// The menu row Enter picks: the selected preset, else the first one.
+    fn menu_choice(&self) -> Option<usize> {
+        let m = self.menu.as_ref()?;
+        m.hover
+            .filter(|&h| matches!(m.items.get(h).map(|i| &i.act), Some(Act::Preset(..))))
+            .or_else(|| {
+                m.items
+                    .iter()
+                    .position(|i| matches!(i.act, Act::Preset(..)))
+            })
     }
 
     fn flash(&mut self, text: &str) {
@@ -782,19 +1125,112 @@ impl Editor {
         self.message = None;
     }
 
-    fn step_preset(&mut self, d: i32) {
-        let n = self.presets().count();
-        if n == 0 {
+    /// The arrows: step within the current list (a category in a large
+    /// bank, the favorites or the hits of a search when a preset was picked
+    /// there), wrapping around; `all` steps through every preset.
+    fn step_preset(&mut self, d: i32, all: bool) {
+        let name = self.shared.preset_name();
+        let next = if all {
+            let l: Vec<&str> = self.presets().map(|p| p.name.as_str()).collect();
+            browser::step(&l, &name, d).map(str::to_string)
+        } else {
+            let (_, l) = self.step_names(&name);
+            browser::step(&l, &name, d).map(str::to_string)
+        };
+        if let Some(p) = next.and_then(|n| self.presets().find(|p| p.name == n).cloned()) {
+            self.load_preset(&p);
+        }
+    }
+
+    /// Load a preset picked in the browser: remember it as recent and step
+    /// through the list it came from.
+    fn pick_preset(&mut self, i: usize, src: Src) {
+        let Some(p) = self.preset_at(i) else {
+            return;
+        };
+        self.load_preset(&p);
+        let _ = self.recent.push_front(&p.name, browser::RECENT);
+        let names = |ix: Vec<usize>| -> Vec<String> {
+            ix.into_iter()
+                .filter_map(|i| self.presets().nth(i).map(|p| p.name.clone()))
+                .collect()
+        };
+        self.walk = match src {
+            Src::All if self.large => Some(Walk {
+                label: "ALL".into(),
+                names: self.presets().map(|p| p.name.clone()).collect(),
+            }),
+            Src::All | Src::Category | Src::Recent => None,
+            Src::Favorites => Some(Walk {
+                label: "FAVORITES".into(),
+                names: names(self.indices_of(&self.favorites.names)),
+            }),
+            Src::Tag(t) => Some(Walk {
+                label: format!("TAG {}", browser::tag_label(&t).to_uppercase()),
+                names: self
+                    .presets()
+                    .filter(|p| p.tags.contains(&t))
+                    .map(|p| p.name.clone())
+                    .collect(),
+            }),
+            Src::Search(q) => Some(Walk {
+                label: format!("FOUND {}", q.trim().to_uppercase()),
+                names: names(self.search_hits(&q)),
+            }),
+        };
+    }
+
+    fn toggle_favorite(&mut self) {
+        let name = self.shared.preset_name();
+        if self.index_of(&name).is_none() {
+            self.flash("SAVE THE PRESET FIRST");
             return;
         }
-        let name = self.shared.preset_name();
-        let cur = self.presets().position(|p| p.name == name);
-        let next = match cur {
-            Some(i) => (i as i32 + d).rem_euclid(n as i32) as usize,
-            None => 0,
+        match self.favorites.toggle(&name) {
+            Ok(true) => self.flash("ADDED TO FAVORITES"),
+            Ok(false) => self.flash("REMOVED FROM FAVORITES"),
+            Err(_) => self.flash("COULD NOT SAVE FAVORITES"),
+        }
+    }
+
+    /// Open the LCD for a search; the menu shows the hits as you type.
+    fn start_search(&mut self, text: String) {
+        self.reload_user();
+        self.entry = Some(Entry::Search { text });
+        self.want_focus = true;
+        self.refresh_search();
+    }
+
+    fn refresh_search(&mut self) {
+        let Some(Entry::Search { text }) = &self.entry else {
+            return;
         };
-        if let Some(p) = self.preset_at(next) {
-            self.load_preset(&p);
+        let q = text.clone();
+        let hits = self.search_hits(&q);
+        let name = self.shared.preset_name();
+        let title = if q.trim().is_empty() {
+            "TYPE TO FIND . ENTER LOADS . ESC CLOSES".to_string()
+        } else if hits.is_empty() {
+            "NOTHING FOUND".to_string()
+        } else {
+            format!("{} FOUND", hits.len())
+        };
+        let mut items = vec![head(title)];
+        for i in hits {
+            if let Some(p) = self.presets().nth(i) {
+                items.push(Item {
+                    label: format!("{}\t{}", p.name, self.cats[i]),
+                    header: false,
+                    checked: p.name == name,
+                    act: Act::Preset(i, Src::Search(q.clone())),
+                });
+            }
+        }
+        self.open_menu(items, lcd_rect(self.spec.width));
+        self.menu_presets = true;
+        if let Some(m) = self.menu.as_mut() {
+            m.scroll = 0;
+            m.hover = m.items.iter().position(|it| !it.header);
         }
     }
 
@@ -815,7 +1251,14 @@ impl Editor {
             self.flash("NO HOME FOLDER");
             return;
         };
-        match preset::save_user_with_data(
+        // The new preset keeps the tags of the one it was made from.
+        let from = self.shared.preset_name();
+        let tags = self
+            .presets()
+            .find(|p| p.name == from)
+            .map(|p| p.tags.clone())
+            .unwrap_or_default();
+        match preset::save_user_tagged(
             self.params,
             &dir,
             name,
@@ -823,6 +1266,7 @@ impl Editor {
             (!self.shared.data.is_empty())
                 .then(|| self.shared.data_hex())
                 .as_deref(),
+            &tags,
         ) {
             Ok(_) => {
                 self.reload_user();
@@ -856,9 +1300,13 @@ impl Editor {
     }
 
     fn open_menu(&mut self, items: Vec<Item>, anchor: R) {
+        self.menu_presets = false;
         let w = items
             .iter()
-            .map(|i| i.label.chars().count() as f32 * 6.6 + 40.0)
+            .map(|i| match i.label.split_once('\t') {
+                Some((a, b)) => (a.chars().count() + b.chars().count()) as f32 * 6.6 + 64.0,
+                None => i.label.chars().count() as f32 * 6.6 + 40.0,
+            })
             .fold(180.0f32, f32::max)
             .min(self.spec.width - 16.0);
         // Below the anchor when it fits, otherwise wherever there is more
@@ -881,7 +1329,7 @@ impl Editor {
         let name = self.shared.preset_name();
         let scroll = items
             .iter()
-            .position(|i| i.checked && i.label == name)
+            .position(|i| i.checked && i.label.split('\t').next() == Some(name.as_str()))
             .map(|p| p.saturating_sub(rows / 2))
             .unwrap_or(0)
             .min(items.len().saturating_sub(rows));
@@ -896,107 +1344,222 @@ impl Editor {
     }
 
     fn open_preset_menu(&mut self) {
-        self.open_preset_category(None);
+        self.open_view(View::Top);
     }
 
-    /// The preset menu. A large library (more presets than fit in a tall
-    /// menu) first lists its categories; `only` shows one category.
-    fn open_preset_category(&mut self, only: Option<String>) {
+    /// The preset browser. A large bank opens on search, favorites, recent,
+    /// tags and categories; a small one on its presets, with search and
+    /// favorites added only where they help.
+    fn open_view(&mut self, view: View) {
         self.reload_user();
-        let name = self.shared.preset_name();
-        let cat_of = |p: &Preset| -> String {
-            if p.factory {
-                p.category.clone()
+        self.favorites.reload();
+        self.recent.reload();
+        let items = self.view_items(&view);
+        self.open_menu(items, lcd_rect(self.spec.width));
+        self.menu_presets = true;
+    }
+
+    /// A preset row; `detail` shows its category at the right.
+    fn preset_row(&self, i: usize, src: Src, detail: bool, current: &str) -> Option<Item> {
+        let p = self.presets().nth(i)?;
+        Some(Item {
+            label: if detail {
+                format!("{}\t{}", p.name, self.cats[i])
             } else {
-                "User".into()
-            }
-        };
-        let all: Vec<(usize, String, String)> = self
-            .presets()
-            .enumerate()
-            .map(|(i, p)| (i, cat_of(p), p.name.clone()))
-            .collect();
-        let mut cats: Vec<(String, usize)> = Vec::new();
-        for (_, c, _) in &all {
-            match cats.iter_mut().find(|e| &e.0 == c) {
-                Some(e) => e.1 += 1,
-                None => cats.push((c.clone(), 1)),
-            }
-        }
-        let large = all.len() > 48 && cats.len() > 3;
-        if large && only.is_none() {
-            let current = all.iter().find(|e| e.2 == name).map(|e| e.1.clone());
-            let mut items = vec![Item {
-                label: format!("{} PRESETS", all.len()),
-                header: true,
-                checked: false,
-                act: Act::None,
-            }];
-            for (c, n) in &cats {
-                items.push(Item {
-                    label: format!("{c}  ({n})  >"),
-                    header: false,
-                    checked: current.as_deref() == Some(c.as_str()),
-                    act: Act::Category(c.clone()),
-                });
-            }
-            items.push(Item {
-                label: "Open the preset folder".into(),
-                header: false,
-                checked: false,
-                act: Act::OpenFolder,
-            });
-            let anchor = lcd_rect(self.spec.width);
-            self.open_menu(items, anchor);
-            return;
-        }
-        let mut items = Vec::new();
-        if only.is_some() {
-            items.push(Item {
-                label: "<  All categories".into(),
-                header: false,
-                checked: false,
-                act: Act::Category(String::new()),
-            });
-        }
-        let mut cat = String::new();
-        for (i, p) in self.presets().enumerate() {
-            let c = cat_of(p);
-            if only.as_ref().is_some_and(|o| *o != c) {
+                p.name.clone()
+            },
+            header: false,
+            checked: p.name == current,
+            act: Act::Preset(i, src),
+        })
+    }
+
+    /// Presets under category headers, in bank order.
+    fn push_grouped(&self, items: &mut Vec<Item>, only: Option<&str>, src: Src, current: &str) {
+        let mut cat = "";
+        for (i, c) in self.cats.iter().enumerate() {
+            if only.is_some_and(|o| o != c) {
                 continue;
             }
             if c != cat {
-                items.push(Item {
-                    label: c.to_uppercase(),
-                    header: true,
-                    checked: false,
-                    act: Act::None,
-                });
+                items.push(head(c.to_uppercase()));
                 cat = c;
             }
-            items.push(Item {
-                label: p.name.clone(),
-                header: false,
-                checked: p.name == name,
-                act: Act::Preset(i),
-            });
+            items.extend(self.preset_row(i, src.clone(), false, current));
         }
-        if !self.user.is_empty() {
-            items.push(Item {
-                label: "Right-click a user preset to delete it".into(),
-                header: true,
-                checked: false,
-                act: Act::None,
-            });
+    }
+
+    /// The favorites: inline when there are a few, else a submenu.
+    fn push_favorites(&self, items: &mut Vec<Item>, inline: usize, current: &str) {
+        let favs = self.indices_of(&self.favorites.names);
+        if favs.is_empty() {
+            return;
         }
-        items.push(Item {
-            label: "Open the preset folder".into(),
-            header: false,
-            checked: false,
-            act: Act::OpenFolder,
-        });
-        let anchor = lcd_rect(self.spec.width);
-        self.open_menu(items, anchor);
+        if favs.len() <= inline {
+            items.push(head("FAVORITES"));
+            for i in favs {
+                items.extend(self.preset_row(i, Src::Favorites, true, current));
+            }
+        } else {
+            items.push(row(
+                format!("Favorites\t{}  >", favs.len()),
+                Act::View(View::Favorites),
+            ));
+        }
+    }
+
+    fn favorite_row(&self, current: &str) -> Option<Item> {
+        self.index_of(current)?;
+        Some(row(
+            if self.favorites.contains(current) {
+                format!("Remove from favorites\t{current}")
+            } else {
+                format!("Add to favorites\t{current}")
+            },
+            Act::Favorite,
+        ))
+    }
+
+    fn view_items(&self, view: &View) -> Vec<Item> {
+        let name = self.shared.preset_name();
+        let n = self.preset_count();
+        let back = |label: &str, to: View| row(format!("<  {label}"), Act::View(to));
+        let mut items = Vec::new();
+        match view {
+            View::Top if self.large => {
+                items.push(head(format!("{n} PRESETS")));
+                items.push(row("Search\ttype /", Act::Search));
+                items.extend(self.favorite_row(&name));
+                self.push_favorites(&mut items, 5, &name);
+                let recent = self.indices_of(&self.recent.names).len();
+                if recent > 0 {
+                    items.push(row(format!("Recent\t{recent}  >"), Act::View(View::Recent)));
+                }
+                let tags = self.tag_counts().len();
+                if tags > 0 {
+                    items.push(row(format!("Tags\t{tags}  >"), Act::View(View::Tags)));
+                }
+                items.push(row(format!("All presets\t{n}  >"), Act::View(View::All)));
+                items.push(head("CATEGORIES"));
+                let current = self.index_of(&name).map(|i| self.cats[i].clone());
+                let mut cats: Vec<(&str, usize)> = Vec::new();
+                for c in &self.cats {
+                    match cats.iter_mut().find(|e| e.0 == c) {
+                        Some(e) => e.1 += 1,
+                        None => cats.push((c, 1)),
+                    }
+                }
+                for (c, k) in cats {
+                    items.push(Item {
+                        label: format!("{c}\t{k}  >"),
+                        header: false,
+                        checked: current.as_deref() == Some(c),
+                        act: Act::View(View::Category(c.to_string())),
+                    });
+                }
+            }
+            View::Top => {
+                // A small bank: its presets, with the browser's extras only
+                // when there are enough presets to need them.
+                let medium = n > 16;
+                if medium {
+                    items.push(row("Search\ttype /", Act::Search));
+                    items.extend(self.favorite_row(&name));
+                }
+                self.push_favorites(&mut items, if medium { 5 } else { 8 }, &name);
+                if medium {
+                    let recent = self.indices_of(&self.recent.names).len();
+                    if recent > 0 {
+                        items.push(row(format!("Recent\t{recent}  >"), Act::View(View::Recent)));
+                    }
+                    let tags = self.tag_counts().len();
+                    if n > 24 && tags > 2 {
+                        items.push(row(format!("Tags\t{tags}  >"), Act::View(View::Tags)));
+                    }
+                }
+                self.push_grouped(&mut items, None, Src::All, &name);
+                if !medium {
+                    items.extend(self.favorite_row(&name));
+                }
+                if !self.user.is_empty() {
+                    items.push(head("Right-click a user preset to delete it"));
+                }
+            }
+            View::All => {
+                items.push(back("Back", View::Top));
+                self.push_grouped(&mut items, None, Src::All, &name);
+                if !self.user.is_empty() {
+                    items.push(head("Right-click a user preset to delete it"));
+                }
+            }
+            View::Category(c) => {
+                items.push(back("All categories", View::Top));
+                self.push_grouped(&mut items, Some(c), Src::Category, &name);
+                if c == "User" {
+                    items.push(head("Right-click a user preset to delete it"));
+                }
+            }
+            View::Tags => {
+                items.push(back("Back", View::Top));
+                let have: Vec<String> = self
+                    .index_of(&name)
+                    .and_then(|i| self.presets().nth(i))
+                    .map(|p| p.tags.clone())
+                    .unwrap_or_default();
+                let mut group = None;
+                for (t, k) in self.tag_counts() {
+                    let g = browser::tag_group(&t);
+                    if group != Some(g) {
+                        items.push(head(match g {
+                            browser::TagGroup::Sound => "SOUND",
+                            browser::TagGroup::Style => "STYLE",
+                            browser::TagGroup::Other => "MORE TAGS",
+                        }));
+                        group = Some(g);
+                    }
+                    items.push(Item {
+                        label: format!("{}\t{k}  >", browser::tag_label(&t)),
+                        header: false,
+                        checked: have.contains(&t),
+                        act: Act::View(View::Tag(t)),
+                    });
+                }
+            }
+            View::Tag(t) => {
+                items.push(back("Tags", View::Tags));
+                let hits: Vec<usize> = self
+                    .presets()
+                    .enumerate()
+                    .filter(|(_, p)| p.tags.contains(t))
+                    .map(|(i, _)| i)
+                    .collect();
+                items.push(head(format!(
+                    "{}  ({})",
+                    browser::tag_label(t).to_uppercase(),
+                    hits.len()
+                )));
+                for i in hits {
+                    items.extend(self.preset_row(i, Src::Tag(t.clone()), true, &name));
+                }
+            }
+            View::Favorites => {
+                items.push(back("Back", View::Top));
+                items.push(head("FAVORITES"));
+                for i in self.indices_of(&self.favorites.names) {
+                    items.extend(self.preset_row(i, Src::Favorites, true, &name));
+                }
+                items.extend(self.favorite_row(&name));
+            }
+            View::Recent => {
+                items.push(back("Back", View::Top));
+                items.push(head("RECENT"));
+                for i in self.indices_of(&self.recent.names) {
+                    items.extend(self.preset_row(i, Src::Recent, true, &name));
+                }
+            }
+        }
+        items.push(row("Open the preset folder", Act::OpenFolder));
+        items
     }
 
     fn open_settings_menu(&mut self) {
@@ -1070,7 +1633,7 @@ impl Editor {
         }
         let act = if button == 3 {
             match item.act {
-                Act::Preset(p) if p >= self.factory.len() => Act::Delete(p),
+                Act::Preset(p, _) if p >= self.factory.len() => Act::Delete(p),
                 _ => return,
             }
         } else {
@@ -1079,19 +1642,20 @@ impl Editor {
         self.menu = None;
         self.full = true;
         match act {
-            Act::Preset(p) => {
-                if let Some(p) = self.preset_at(p) {
-                    self.load_preset(&p);
-                }
-            }
-            Act::Category(c) => {
-                self.open_preset_category((!c.is_empty()).then_some(c));
-            }
+            Act::Preset(p, src) => self.pick_preset(p, src),
+            Act::View(v) => self.open_view(v),
+            Act::Search => self.start_search(String::new()),
+            Act::Favorite => self.toggle_favorite(),
             Act::Delete(p) => {
-                if let Some(path) = self.preset_at(p).and_then(|p| p.path) {
-                    let _ = std::fs::remove_file(path);
-                    self.reload_user();
-                    self.flash("PRESET DELETED");
+                if let Some(p) = self.preset_at(p) {
+                    if let Some(path) = p.path {
+                        let _ = std::fs::remove_file(path);
+                        if self.favorites.contains(&p.name) {
+                            let _ = self.favorites.toggle(&p.name);
+                        }
+                        self.reload_user();
+                        self.flash("PRESET DELETED");
+                    }
                 }
             }
             Act::Scale(s) => {
@@ -1346,11 +1910,47 @@ impl Editor {
         self.rebuild();
     }
 
-    /// Open a menu for a screenshot: "presets" or "settings".
+    /// Open a menu for a screenshot: "presets", "settings", "all",
+    /// "tags", "tag:doom", "category:Bass", "search:doom bass",
+    /// "favorites" or "recent" (the last two fill the lists in memory
+    /// with a few presets, nothing is written).
     pub fn preview_menu(&mut self, which: &str) {
-        match which {
+        let (what, arg) = which.split_once(':').unwrap_or((which, ""));
+        match what {
             "presets" => self.open_preset_menu(),
             "settings" => self.open_settings_menu(),
+            "all" => self.open_view(View::All),
+            "tags" => self.open_view(View::Tags),
+            "tag" => self.open_view(View::Tag(arg.trim().to_lowercase())),
+            "category" => self.open_view(View::Category(arg.trim().to_string())),
+            "search" => {
+                self.reload_user();
+                self.entry = Some(Entry::Search { text: arg.into() });
+                self.refresh_search();
+            }
+            "favorites" | "recent" => {
+                self.reload_user();
+                let current = self.shared.preset_name();
+                let mut names: Vec<String> = self
+                    .presets()
+                    .skip(2)
+                    .step_by(7)
+                    .take(4)
+                    .map(|p| p.name.clone())
+                    .collect();
+                names.insert(0, current);
+                self.favorites = NameList {
+                    path: None,
+                    names: names.clone(),
+                };
+                names.reverse();
+                self.recent = NameList { path: None, names };
+                if what == "recent" {
+                    self.open_view(View::Recent);
+                } else {
+                    self.open_preset_menu();
+                }
+            }
             _ => {}
         }
     }
@@ -1425,6 +2025,9 @@ impl Editor {
                 if !p.help.is_empty() {
                     self.message = Some((p.help.to_uppercase(), now + Duration::from_millis(2600)));
                 }
+            } else if let Some(t) = self.header_help() {
+                self.help_shown = true;
+                self.message = Some((t, now + Duration::from_millis(2600)));
             } else if let (Some(Hit::Display(i)), Some(f)) = (self.hover, self.spec.help) {
                 self.help_shown = true;
                 if let Some(Widget::Display { rect, id }) = self.spec.widgets.get(i) {
@@ -1510,6 +2113,26 @@ impl Editor {
         self.draw(now)
     }
 
+    /// Hover help for the arrows and the star.
+    fn header_help(&self) -> Option<String> {
+        let list = || {
+            let name = self.shared.preset_name();
+            let (label, _) = self.step_names(&name);
+            if label.is_empty() || label == "ALL" {
+                "ALL PRESETS".to_string()
+            } else {
+                label
+            }
+        };
+        match self.hover? {
+            Hit::Prev => Some(format!("BACK IN {} (SHIFT: ALL)", list())),
+            Hit::Next => Some(format!("NEXT IN {} (SHIFT: ALL)", list())),
+            Hit::Star if self.is_favorite() => Some("REMOVE FROM FAVORITES".into()),
+            Hit::Star => Some("ADD TO FAVORITES".into()),
+            _ => None,
+        }
+    }
+
     fn scale_of_base(&self) -> f32 {
         self.base.width() as f32 / self.spec.width
     }
@@ -1521,10 +2144,12 @@ impl Editor {
     fn header_look(&self, now: Instant) -> Look {
         let text = self.lcd_text(self.cursor_on(now));
         Look::Header(format!(
-            "{text}|{}|{:?}|{}",
+            "{text}|{}|{:?}|{}|{}|{}",
             self.slot,
             self.hover,
-            self.shared.modified()
+            self.shared.modified(),
+            self.is_favorite(),
+            self.lcd_subline().1
         ))
     }
 
@@ -1548,6 +2173,7 @@ impl Editor {
                 Entry::Text { prompt, text, .. } => {
                     format!("{}: {}{c}", prompt.to_uppercase(), tail(text))
                 }
+                Entry::Search { text } => format!("FIND: {}{c}", tail(text)),
             };
         }
         if let Some((m, _)) = &self.message {
@@ -1674,19 +2300,8 @@ impl Editor {
         let w = self.spec.width;
         let lcd = lcd_rect(w);
         let text = self.lcd_text(self.cursor_on(Instant::now()));
-        let category = {
-            let name = self.shared.preset_name();
-            self.presets()
-                .find(|p| p.name == name)
-                .map(|p| {
-                    if p.factory {
-                        p.category.to_uppercase()
-                    } else {
-                        "USER".into()
-                    }
-                })
-                .unwrap_or_default()
-        };
+        let (cat_only, category) = self.lcd_subline();
+        let favorite = self.is_favorite();
         let editing = self.entry.is_some() || self.message.is_some();
         let hover = self.hover;
         let slot = self.slot;
@@ -1717,8 +2332,26 @@ impl Editor {
                 glyph,
             );
         }
+        // The favorite star.
+        {
+            let r = rects[7].1;
+            let on = hover == Some(Hit::Star);
+            let col = if favorite || on {
+                pal.lcd_on
+            } else {
+                pal.lcd_dim.mix(pal.lcd_on, 0.45)
+            };
+            let pts = star_points(r.cx(), r.cy(), 6.0, 2.5);
+            if favorite {
+                c.polygon(&pts, col, 1.0);
+            } else {
+                let mut ring = pts.clone();
+                ring.push(pts[0]);
+                c.polyline(&ring, col, if on { 0.9 } else { 0.7 }, 1.1);
+            }
+        }
         // Text: fit the retro font, shrink when long.
-        let max_w = lcd.w - 56.0;
+        let max_w = lcd.w - 56.0 - 2.0 * STAR;
         let n = text.chars().count().max(1) as f32;
         let px = (max_w / (n * 8.0)).clamp(1.0, 2.0);
         let tw = n * 8.0 * px;
@@ -1737,6 +2370,14 @@ impl Editor {
         );
         c.retro(lcd.cx() - tw * 0.5, ty, px, pal.lcd_on, None, &text);
         if !category.is_empty() && !editing {
+            // The category and the list the arrows step through; only the
+            // category when that does not fit.
+            let room = lcd.w - 56.0 - 2.0 * STAR;
+            let line = if c.text_width(Face::Mono, 7.5, &category, 1.2) <= room {
+                category
+            } else {
+                cat_only
+            };
             c.text_spaced(
                 Face::Mono,
                 7.5,
@@ -1745,7 +2386,7 @@ impl Editor {
                 Align::Center,
                 pal.lcd_on,
                 0.55,
-                &category,
+                &line,
                 1.2,
             );
         }
@@ -1946,6 +2587,10 @@ impl Editor {
             if item.checked {
                 lamp(&mut c, r.x + 10.0, r.cy(), 2.6, &pal, true);
             }
+            let (main, detail) = item
+                .label
+                .split_once('\t')
+                .unwrap_or((item.label.as_str(), ""));
             c.text(
                 Face::Sans,
                 11.5,
@@ -1954,8 +2599,20 @@ impl Editor {
                 Align::Left,
                 pal.text,
                 1.0,
-                &item.label,
+                main,
             );
+            if !detail.is_empty() {
+                c.text(
+                    Face::Sans,
+                    10.0,
+                    r.right() - 10.0,
+                    y + 4.0,
+                    Align::Right,
+                    pal.label,
+                    0.9,
+                    detail,
+                );
+            }
         }
         if m.items.len() > m.rows {
             let track = m.rect.shrink(4.0);
@@ -1964,6 +2621,17 @@ impl Editor {
             c.rrect(R::new(track.right() - 3.0, y, 3.0, h), 1.5, pal.label, 0.6);
         }
     }
+}
+
+/// A five-pointed star around (cx, cy).
+fn star_points(cx: f32, cy: f32, outer: f32, inner: f32) -> Vec<(f32, f32)> {
+    (0..10)
+        .map(|k| {
+            let a = -std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::PI / 5.0;
+            let r = if k % 2 == 0 { outer } else { inner };
+            (cx + r * a.cos(), cy + r * a.sin())
+        })
+        .collect()
 }
 
 /// Logical to device pixels, rounded outwards.
@@ -2617,5 +3285,202 @@ mod tests {
         assert_eq!(reduction_lamps(0.0), 0);
         assert_eq!(reduction_lamps(3.5), 4);
         assert_eq!(reduction_lamps(20.0), 8);
+    }
+
+    use crate::param::Unit;
+    static P: [ParamInfo; 1] = [ParamInfo::float(
+        "drive",
+        "Drive",
+        "Drive",
+        0.0,
+        100.0,
+        0.0,
+        Unit::None,
+    )];
+    static INFO: PluginInfo = PluginInfo {
+        name: "TEST",
+        slug: "niruaudio-browser-test-no-such-plugin",
+        vendor: "",
+        url: "",
+        version: "0",
+        description: "",
+        clap_id: "",
+        clap_features: &[],
+        vst3_cid: [0; 16],
+        vst3_category: "",
+        lv2_uri: "",
+        lv2_class: "",
+    };
+
+    /// An editor over `n` presets in five categories, with favorites and
+    /// recent kept in memory (nothing is written).
+    fn editor(n: usize) -> Editor {
+        let cats = ["Bass", "Pads", "Doom", "Keys", "Bells"];
+        let texts: Vec<&'static str> = (0..n)
+            .map(|i| {
+                let t = format!(
+                    "# Preset {i}.\nname = \"P{i}\"\ncategory = \"{}\"\n[params]\ndrive = {i}\n",
+                    cats[i % 5]
+                );
+                &*Box::leak(t.into_boxed_str())
+            })
+            .collect();
+        let texts: &'static [&'static str] = Box::leak(texts.into_boxed_slice());
+        let spec = EditorSpec {
+            width: 820.0,
+            height: 480.0,
+            ..Default::default()
+        };
+        let mut e = Editor::new(spec, &INFO, &P, texts, Arc::new(Shared::new(&P)), 1.0);
+        e.favorites = NameList::default();
+        e.recent = NameList::default();
+        e
+    }
+
+    fn labels(e: &Editor) -> Vec<String> {
+        e.menu
+            .as_ref()
+            .map(|m| m.items.iter().map(|i| i.label.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn search_loads_and_steps_through_the_hits() {
+        let mut e = editor(60);
+        assert!(e.large);
+        // "/" opens the search; typing filters the menu live.
+        assert!(e.key(Some('/'), false, false, false));
+        for c in "doom p1".chars() {
+            e.key(Some(c), false, false, false);
+        }
+        // Doom is every fifth preset (2, 7, 12, 17, ...).
+        assert_eq!(labels(&e), vec!["2 FOUND", "P12\tDoom", "P17\tDoom"]);
+        // Down moves the selection, Enter loads it.
+        e.nav(Nav::Down);
+        e.key(None, true, false, false);
+        assert!(e.menu.is_none() && e.entry.is_none());
+        assert_eq!(e.shared.preset_name(), "P17");
+        assert_eq!(e.recent.names, vec!["P17"]);
+        // The arrows now step through the hits, wrapping around.
+        e.step_preset(1, false);
+        assert_eq!(e.shared.preset_name(), "P12");
+        e.step_preset(1, false);
+        assert_eq!(e.shared.preset_name(), "P17");
+        assert_eq!(e.lcd_subline().1, "FOUND DOOM P1  2/2");
+        // Shift steps through everything.
+        e.step_preset(1, true);
+        assert_eq!(e.shared.preset_name(), "P18");
+        // Out of the hits, the arrows follow the category.
+        assert_eq!(e.lcd_subline().1, "KEYS  4/12");
+        e.step_preset(1, false);
+        assert_eq!(e.shared.preset_name(), "P23");
+        // Escape cancels a search and leaves the preset alone.
+        e.key(Some('/'), false, false, false);
+        e.key(Some('x'), false, false, false);
+        e.key(None, false, true, false);
+        assert!(e.menu.is_none() && e.entry.is_none());
+        assert_eq!(e.shared.preset_name(), "P23");
+        // Arrow keys without a menu step too.
+        e.nav(Nav::Right);
+        assert_eq!(e.shared.preset_name(), "P28");
+    }
+
+    #[test]
+    fn large_bank_menu_categories_tags_and_favorites() {
+        let mut e = editor(60);
+        e.open_preset_menu();
+        let l = labels(&e);
+        assert_eq!(l[0], "60 PRESETS");
+        assert_eq!(l[1], "Search\ttype /");
+        assert!(l.contains(&"Tags\t5  >".to_string()));
+        assert!(l.contains(&"Bass\t12  >".to_string()));
+        assert!(!l.iter().any(|x| x == "FAVORITES"));
+        // Typing in the open preset menu starts a search.
+        e.key(Some('k'), false, false, false);
+        assert!(matches!(&e.entry, Some(Entry::Search { text }) if text == "k"));
+        e.key(None, false, true, false);
+        // A category, then the arrows stay in it.
+        e.open_view(View::Category("Pads".into()));
+        let l = labels(&e);
+        assert_eq!(l[0], "<  All categories");
+        assert_eq!(l[1], "PADS");
+        let pick = e
+            .menu
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .rposition(|i| matches!(i.act, Act::Preset(..)))
+            .unwrap();
+        e.menu_pick(pick, 1);
+        assert_eq!(e.shared.preset_name(), "P56");
+        e.step_preset(1, false);
+        assert_eq!(e.shared.preset_name(), "P1");
+        // The star adds a favorite; the menu shows it at the top and
+        // picking it there makes the arrows step through the favorites.
+        e.toggle_favorite();
+        e.step_preset(1, false);
+        e.toggle_favorite();
+        assert_eq!(e.favorites.names, vec!["P1", "P6"]);
+        e.open_preset_menu();
+        let l = labels(&e);
+        assert_eq!(l[2], "Remove from favorites\tP6");
+        assert_eq!(l[3], "FAVORITES");
+        assert_eq!(l[4], "P1\tPads");
+        e.menu_pick(4, 1);
+        e.step_preset(1, false);
+        assert_eq!(e.shared.preset_name(), "P6");
+        e.step_preset(1, false);
+        assert_eq!(e.shared.preset_name(), "P1");
+        assert_eq!(e.lcd_subline().1, "FAVORITES  1/2");
+        // Tags: derived from the categories here.
+        e.open_view(View::Tags);
+        let l = labels(&e);
+        assert_eq!(l[1], "SOUND");
+        assert!(l.contains(&"Bass\t12  >".to_string()));
+        e.open_view(View::Tag("bell".into()));
+        assert_eq!(labels(&e)[1], "BELL  (12)");
+        // Right goes into a submenu, Left back out.
+        e.open_preset_menu();
+        let tags = labels(&e)
+            .iter()
+            .position(|x| x.starts_with("Tags"))
+            .unwrap();
+        e.menu.as_mut().unwrap().hover = Some(tags);
+        e.nav(Nav::Right);
+        assert_eq!(labels(&e)[1], "SOUND");
+        e.nav(Nav::Left);
+        assert_eq!(labels(&e)[0], "60 PRESETS");
+    }
+
+    #[test]
+    fn small_bank_menu_stays_plain() {
+        let mut e = editor(8);
+        assert!(!e.large);
+        e.open_preset_menu();
+        let l = labels(&e);
+        assert_eq!(l[0], "BASS");
+        assert_eq!(l[1], "P0");
+        assert!(!l
+            .iter()
+            .any(|x| x.starts_with("Search") || x.starts_with("Tags") || x.starts_with("Recent")));
+        // The arrows step through every preset, as before.
+        e.menu_pick(1, 1);
+        assert_eq!(e.shared.preset_name(), "P0");
+        e.step_preset(1, false);
+        assert_eq!(e.shared.preset_name(), "P1");
+        e.step_preset(-1, false);
+        e.step_preset(-1, false);
+        assert_eq!(e.shared.preset_name(), "P7");
+        assert_eq!(e.lcd_subline().1, "DOOM");
+        // Add to favorites sits at the bottom, the favorites at the top.
+        e.open_preset_menu();
+        let l = labels(&e);
+        assert_eq!(l[l.len() - 2], "Add to favorites\tP7");
+        e.menu_pick(l.len() - 2, 1);
+        e.open_preset_menu();
+        let l = labels(&e);
+        assert_eq!(&l[..2], ["FAVORITES", "P7\tDoom"]);
+        assert_eq!(l[l.len() - 2], "Remove from favorites\tP7");
     }
 }

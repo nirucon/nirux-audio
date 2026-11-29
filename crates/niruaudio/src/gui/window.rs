@@ -387,7 +387,26 @@ impl Window {
                 let enter = sym == 0xff0d || sym == 0xff8d;
                 let escape = sym == 0xff1b;
                 let backspace = sym == 0xff08;
-                self.editor.key(ch, enter, escape, backspace);
+                use super::editor::Nav;
+                let nav = match sym {
+                    0xff51 | 0xff96 => Some(Nav::Left),
+                    0xff52 | 0xff97 => Some(Nav::Up),
+                    0xff53 | 0xff98 => Some(Nav::Right),
+                    0xff54 | 0xff99 => Some(Nav::Down),
+                    0xff55 | 0xff9a => Some(Nav::PageUp),
+                    0xff56 | 0xff9b => Some(Nav::PageDown),
+                    0xff50 | 0xff95 => Some(Nav::Home),
+                    0xff57 | 0xff9c => Some(Nav::End),
+                    _ => None,
+                };
+                match nav {
+                    Some(k) => {
+                        self.editor.nav(k);
+                    }
+                    None => {
+                        self.editor.key(ch, enter, escape, backspace);
+                    }
+                }
             }
             Event::VisibilityNotify(e) => {
                 self.visible = e.state != x11rb::protocol::xproto::Visibility::FULLY_OBSCURED;
