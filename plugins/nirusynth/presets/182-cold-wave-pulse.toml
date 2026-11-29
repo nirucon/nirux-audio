@@ -1,0 +1,40 @@
+# A thin pulse chord gated on the 3-3-2 of each half bar, chorused like a drum machine song from 1983.
+name = "Cold Wave Pulse"
+category = "Sweeps and Pulses"
+tags = "pulse, cold wave, goth, gate"
+
+[params]
+o1_wave = "Square"
+o1_shape = 55
+o1_level = 70
+o2_wave = "Saw"
+o2_fine = -9
+o2_level = 45
+f1_type = "High"
+f1_cutoff = 180
+f1_reso = 10
+amp_attack = 3
+amp_sustain = 100
+amp_release = 350
+drift = 10
+spread = 40
+velocity = 40
+sw_on = "On"
+sw_type = "Ladder 24"
+sw_shape = "Gate 3-3-2"
+sw_rate = "1/16"
+sw_low = 220
+sw_high = 6000
+sw_reso = 35
+sw_smooth = 25
+chorus_mode = "Chorus"
+chorus_rate = 0.7
+chorus_depth = 70
+chorus_mix = 60
+delay_time = "1/8"
+delay_feedback = 25
+delay_mix = 12
+reverb_size = 40
+reverb_decay = "1.5 s"
+reverb_mix = 12
+output = 8.9

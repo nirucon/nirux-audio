@@ -1,0 +1,35 @@
+# A choir and string pad chopped into sixteenths by a fast-closing filter gate, the old trance gate made cold and dark.
+name = "Gated Sixteenths Pad"
+category = "Sweeps and Pulses"
+tags = "pulse, gate, pad, cold wave"
+
+[params]
+o1_wave = "Choir"
+o1_shape = 40
+o1_level = 70
+o1_unison = "3"
+o2_wave = "Saw"
+o2_level = 45
+o2_unison = "3"
+o2_detune = 25
+f1_type = "Off"
+amp_attack = 40
+amp_sustain = 100
+amp_release = 900
+spread = 70
+velocity = 20
+sw_on = "On"
+sw_type = "Low 12"
+sw_shape = "Square"
+sw_rate = "1/16"
+sw_low = 140
+sw_high = 5200
+sw_reso = 20
+sw_smooth = 15
+delay_time = "1/8 D"
+delay_feedback = 30
+delay_mix = 15
+reverb_size = 60
+reverb_decay = "3 s"
+reverb_mix = 22
+output = 1.3

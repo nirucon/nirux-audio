@@ -1,0 +1,35 @@
+# Glass and old digital voices drift through a low-pass that wanders at random, one smooth move every two beats, never the same twice.
+name = "Smooth Random Haze"
+category = "Sweeps and Pulses"
+tags = "random, ambient, glass, haze"
+
+[params]
+o1_wave = "Glass"
+o1_shape = 35
+o1_level = 70
+o1_unison = "3"
+o2_wave = "PCM"
+o2_shape = 15
+o2_oct = "+1"
+o2_level = 35
+f1_type = "Off"
+amp_attack = 800
+amp_sustain = 100
+amp_release = "3 s"
+drift = 25
+spread = 80
+sw_on = "On"
+sw_type = "Low 12"
+sw_shape = "Smooth"
+sw_rate = "1/2"
+sw_low = 500
+sw_high = 9000
+sw_reso = 35
+sw_stereo = "150 deg"
+delay_time = "1/4 D"
+delay_feedback = 50
+delay_mix = 25
+reverb_size = 80
+reverb_decay = "7 s"
+reverb_mix = 30
+output = 1.1

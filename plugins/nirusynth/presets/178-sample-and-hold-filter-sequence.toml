@@ -1,0 +1,35 @@
+# A held chord turned into a sequence: a band-pass jumps to a new random place every sixteenth, the same pattern every time the song plays.
+name = "Sample and Hold Filter Sequence"
+category = "Sweeps and Pulses"
+tags = "sample and hold, sequence, berlin school, ambient"
+
+[params]
+o1_wave = "Saw"
+o1_level = 70
+o2_wave = "Square"
+o2_shape = 20
+o2_oct = "+1"
+o2_level = 35
+f1_type = "Off"
+amp_attack = 4
+amp_sustain = 100
+amp_release = 700
+spread = 40
+velocity = 30
+sw_on = "On"
+sw_type = "Band"
+sw_shape = "S&H"
+sw_rate = "1/16"
+sw_low = 260
+sw_high = 4200
+sw_reso = 55
+sw_smooth = 10
+sw_stereo = "45 deg"
+delay_time = "1/8 D"
+delay_feedback = 50
+delay_mix = 25
+delay_mode = "Ping-Pong"
+reverb_size = 60
+reverb_decay = "4 s"
+reverb_mix = 20
+output = 4.7

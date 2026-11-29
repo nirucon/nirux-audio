@@ -1,0 +1,33 @@
+# A dark choir pulsing on every quarter note: the filter glides open on the beat and sinks before the next one.
+name = "Choir Quarter Pulse"
+category = "Sweeps and Pulses"
+tags = "choir, pulse, dark ambient, goth"
+
+[params]
+o1_wave = "Choir"
+o1_shape = 60
+o1_level = 75
+o1_unison = "5"
+o1_detune = 20
+o2_wave = "Tape Vox"
+o2_shape = 20
+o2_oct = "-1"
+o2_level = 40
+f1_type = "Off"
+amp_attack = 250
+amp_sustain = 100
+amp_release = "2 s"
+drift = 20
+spread = 70
+sw_on = "On"
+sw_type = "Low 12"
+sw_shape = "Square"
+sw_rate = "1/4"
+sw_low = 200
+sw_high = 2800
+sw_reso = 25
+sw_smooth = 55
+reverb_size = 80
+reverb_decay = "6 s"
+reverb_mix = 28
+output = 0.1

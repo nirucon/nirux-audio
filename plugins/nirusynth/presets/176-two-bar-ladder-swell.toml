@@ -1,0 +1,34 @@
+# A heavy drone pad that swells from mud to a resonant scream and back every two bars: hold a chord through a doom riff.
+name = "Two Bar Ladder Swell"
+category = "Sweeps and Pulses"
+tags = "sweep, swell, doom, drone"
+
+[params]
+o1_wave = "Drone"
+o1_shape = 50
+o1_level = 70
+o1_unison = "3"
+o2_wave = "Saw"
+o2_oct = "-1"
+o2_level = 55
+o2_unison = "2"
+sub_level = 25
+f1_type = "Off"
+amp_attack = 300
+amp_sustain = 100
+amp_release = "2 s"
+drift = 30
+spread = 50
+sw_on = "On"
+sw_type = "Ladder 24"
+sw_shape = "Triangle"
+sw_rate = "2 bars"
+sw_low = 80
+sw_high = 5000
+sw_reso = 65
+sw_drive = 35
+tape_drive = 25
+reverb_size = 75
+reverb_decay = "6 s"
+reverb_mix = 20
+output = 1.3

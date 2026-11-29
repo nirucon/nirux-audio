@@ -10,6 +10,7 @@ pub mod display;
 pub mod dsp;
 pub mod fx;
 pub mod params;
+pub mod sweep;
 pub mod synth;
 pub mod tables;
 #[cfg(test)]
@@ -198,6 +199,26 @@ pub static FACTORY: &[&str] = &[
     include_str!("../presets/170-loader-screen-nocturne.toml"),
     include_str!("../presets/171-sync-tear-lead.toml"),
     include_str!("../presets/172-cold-tracker-echoes.toml"),
+    include_str!("../presets/173-synced-ladder-sweep-pad.toml"),
+    include_str!("../presets/174-gated-sixteenths-pad.toml"),
+    include_str!("../presets/175-dotted-eighth-filter-pulse.toml"),
+    include_str!("../presets/176-two-bar-ladder-swell.toml"),
+    include_str!("../presets/177-triplet-wobble-bass.toml"),
+    include_str!("../presets/178-sample-and-hold-filter-sequence.toml"),
+    include_str!("../presets/179-berlin-step-filter-sequence.toml"),
+    include_str!("../presets/180-ping-pong-sweep-drone.toml"),
+    include_str!("../presets/181-notch-phaser-pad.toml"),
+    include_str!("../presets/182-cold-wave-pulse.toml"),
+    include_str!("../presets/183-industrial-noise-sweep.toml"),
+    include_str!("../presets/184-ritual-breath-drone.toml"),
+    include_str!("../presets/185-choir-quarter-pulse.toml"),
+    include_str!("../presets/186-doom-half-note-grind.toml"),
+    include_str!("../presets/187-smoke-room-notch-organ.toml"),
+    include_str!("../presets/188-smooth-random-haze.toml"),
+    include_str!("../presets/189-hurdy-gate-dance.toml"),
+    include_str!("../presets/190-vowel-step-choir.toml"),
+    include_str!("../presets/191-free-running-cello-swirl.toml"),
+    include_str!("../presets/192-furnace-step-pulse.toml"),
 ];
 
 pub const INFO: PluginInfo = PluginInfo {
@@ -482,17 +503,20 @@ pub fn editor_spec() -> EditorSpec {
     knob(&mut w, DRIFT, g.cx(0), g.cy(2), "Drift");
     knob(&mut w, SPREAD, g.cx(1), g.cy(2), "Spread");
 
-    // ---- band 3: modulation matrix, display, output
+    // ---- band 3: modulation matrix, display, sweep, output
     let (y3, h3) = (414.0, 206.0);
-    let mw = Grid::width(46.0, p2, 8);
-    let ow = 112.0;
-    let xs = row_of(&[mw, WIDTH - 20.0 - mw - ow - 16.0, ow]);
+    let pm = 41.0;
+    let mw = Grid::width(46.0, pm, 8);
+    let sp = 42.0;
+    let sw = Grid::width(0.0, sp, 5);
+    let ow = 90.0;
+    let xs = row_of(&[mw, WIDTH - 20.0 - mw - sw - ow - 24.0, sw, ow]);
     group(&mut w, xs[0], y3, mw, h3, "MOD MATRIX");
     let g = Grid {
         x: xs[0],
         y: y3,
         caption: 46.0,
-        pitch: p2,
+        pitch: pm,
     };
     caption(&mut captions, &g, 3, 3);
     const SLOT_NAMES: [&str; 8] = ["1", "2", "3", "4", "5", "6", "7", "8"];
@@ -504,6 +528,47 @@ pub fn editor_spec() -> EditorSpec {
     }
     let dx = xs[1];
     let dw = xs[2] - 8.0 - dx;
+    // The sweep filter: what and how it moves, the range and the tone, the
+    // timing.
+    group(&mut w, xs[2], y3, sw, h3, "SWEEP");
+    let g = Grid {
+        x: xs[2],
+        y: y3,
+        caption: 0.0,
+        pitch: sp,
+    };
+    w.push(Widget::Toggle {
+        param: SW_ON,
+        rect: R::new(g.cx(0) - 19.0, g.cy(0) - 11.0, 38.0, 22.0),
+        label: "On",
+    });
+    let rows: [&[(usize, &'static str)]; 3] = [
+        &[
+            (SW_TYPE, "Type"),
+            (SW_SHAPE, "Shape"),
+            (SW_RATE, "Rate"),
+            (SW_HZ, "Free"),
+        ],
+        &[
+            (SW_LOW, "Low"),
+            (SW_HIGH, "High"),
+            (SW_RESO, "Reso"),
+            (SW_DRIVE, "Drive"),
+            (SW_MIX, "Mix"),
+        ],
+        &[
+            (SW_TRIGGER, "Trigger"),
+            (SW_PHASE, "Phase"),
+            (SW_STEREO, "Stereo"),
+            (SW_SMOOTH, "Smooth"),
+        ],
+    ];
+    for (r, cells) in rows.into_iter().enumerate() {
+        let first = if r == 0 { 1 } else { 0 };
+        for (c, (p, l)) in cells.iter().enumerate() {
+            knob(&mut w, *p, g.cx(c + first), g.cy(r), l);
+        }
+    }
     w.push(Widget::Display {
         rect: R::new(dx, y3, dw, 150.0),
         id: display::MAIN,
@@ -512,8 +577,8 @@ pub fn editor_spec() -> EditorSpec {
         rect: R::new(dx, y3 + 156.0, dw, h3 - 156.0),
         id: display::KEYS,
     });
-    group(&mut w, xs[2], y3, ow, h3, "OUTPUT");
-    let cx = xs[2] + ow * 0.5;
+    group(&mut w, xs[3], y3, ow, h3, "OUTPUT");
+    let cx = xs[3] + ow * 0.5;
     w.push(Widget::Knob {
         param: OUTPUT,
         x: cx,
@@ -523,7 +588,7 @@ pub fn editor_spec() -> EditorSpec {
     });
     w.push(Widget::Toggle {
         param: LIMITER,
-        rect: R::new(cx - 38.0, y3 + 118.0, 76.0, 22.0),
+        rect: R::new(cx - 35.0, y3 + 118.0, 70.0, 22.0),
         label: "Limiter",
     });
     w.push(Widget::Reduction {

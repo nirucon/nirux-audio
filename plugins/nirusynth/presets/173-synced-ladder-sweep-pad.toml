@@ -1,0 +1,35 @@
+# A wide saw pad whose ladder filter opens and closes once a bar in time with the song, the right side a quarter bar ahead.
+name = "Synced Ladder Sweep Pad"
+category = "Sweeps and Pulses"
+tags = "sweep, pad, synthwave, dark ambient"
+
+[params]
+o1_wave = "Saw"
+o1_level = 70
+o1_unison = "5"
+o1_detune = 30
+o2_wave = "Saw"
+o2_oct = "-1"
+o2_level = 40
+f1_type = "Off"
+amp_attack = 600
+amp_decay = "2 s"
+amp_sustain = 90
+amp_release = "2.5 s"
+drift = 25
+spread = 80
+velocity = 30
+sw_on = "On"
+sw_type = "Ladder 24"
+sw_shape = "Sine"
+sw_rate = "1 bar"
+sw_low = 180
+sw_high = 3200
+sw_reso = 45
+sw_stereo = "90 deg"
+chorus_mode = "Ensemble"
+chorus_mix = 35
+reverb_size = 70
+reverb_decay = "5 s"
+reverb_mix = 25
+output = 3.1

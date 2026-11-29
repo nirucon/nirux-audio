@@ -1,0 +1,36 @@
+# A string machine pad through a deep six-stage phaser that turns over four bars, notches sliding slowly through the chord.
+name = "Notch Phaser Pad"
+category = "Sweeps and Pulses"
+tags = "phaser, pad, goth, strings"
+
+[params]
+o1_wave = "Saw"
+o1_level = 60
+o1_unison = "5"
+o1_detune = 20
+o2_wave = "Square"
+o2_shape = 50
+o2_oct = "+1"
+o2_level = 25
+f1_type = "Low"
+f1_cutoff = 4500
+f1_reso = 10
+amp_attack = 400
+amp_sustain = 95
+amp_release = "2 s"
+drift = 20
+spread = 70
+sw_on = "On"
+sw_type = "Phaser"
+sw_shape = "Triangle"
+sw_rate = "4 bars"
+sw_low = 150
+sw_high = 3500
+sw_reso = 75
+sw_stereo = "60 deg"
+chorus_mode = "Ensemble"
+chorus_mix = 30
+reverb_size = 65
+reverb_decay = "4 s"
+reverb_mix = 22
+output = 2.4

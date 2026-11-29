@@ -683,8 +683,9 @@ fn presets_are_complete_and_unique() {
         }
     }
     assert!(FACTORY.len() >= 140, "{} presets", FACTORY.len());
-    // The menu lists categories first: keep them few enough to read.
-    assert!(cats.len() <= 25, "{} categories", cats.len());
+    // The menu lists categories first: keep them few enough to read (25
+    // until the sweep presets added Sweeps and Pulses as the 26th).
+    assert!(cats.len() <= 26, "{} categories", cats.len());
 }
 
 /// The power-weighted mean of log2(frequency) over 16k-sample frames.
@@ -1540,8 +1541,21 @@ fn preset_levels() {
     for text in FACTORY.iter().skip(RELEASED) {
         let p = parse_preset(&PARAMS, text, true);
         let f = fingerprint_with(&p.values, pattern_of(text));
+        // The deepest limiter reduction on the fingerprint chord.
+        let mut syn = Synth::new(48000.0);
+        syn.pattern = pattern_of(text);
+        let mut gr = 0.0f32;
+        for k in 0..375 {
+            let ev = if k == 0 {
+                vec![on(0, 48), on(0, 55), on(0, 60)]
+            } else {
+                Vec::new()
+            };
+            render(&mut syn, &p.values, &ev, 512);
+            gr = gr.max(syn.last_reduction);
+        }
         println!(
-            "LEVEL {} = {:.2} out {:.1} motion {:.2} centre {:.0}",
+            "LEVEL {} = {:.2} out {:.1} motion {:.2} centre {:.0} limiter {gr:.1} dB",
             p.name,
             f.level,
             p.values[OUTPUT],
@@ -1624,5 +1638,391 @@ fn every_parameter_has_a_short_help_line() {
             "{}: no long dashes",
             p.key
         );
+    }
+}
+
+// ------------------------------------------------------------ sweep
+
+use crate::sweep::{self, Clock, Sweep};
+
+/// The sweep's settings by name, on, from the defaults.
+fn sweep_settings(kind: &str, shape: &str, rate: &str) -> sweep::Settings {
+    let find = |list: &[&str], name: &str| {
+        list.iter()
+            .position(|s| *s == name)
+            .unwrap_or_else(|| panic!("{name}"))
+    };
+    sweep::Settings {
+        on: true,
+        kind: find(&sweep::TYPES, kind),
+        shape: find(&sweep::SHAPES, shape),
+        beats: sweep::RATE_BEATS[find(&sweep::RATES, rate)],
+        ..Default::default()
+    }
+}
+
+/// Run the module over `l`/`r` in slices of 16 samples from song
+/// position `beats` (None: the host is stopped).
+fn run_sweep(
+    sw: &mut Sweep,
+    s: &sweep::Settings,
+    sr: f32,
+    bpm: f64,
+    beats: Option<f64>,
+    l: &mut [f32],
+    r: &mut [f32],
+) {
+    let mut pos = 0;
+    while pos < l.len() {
+        let end = (pos + 16).min(l.len());
+        let clock = Clock {
+            bpm,
+            song_beats: beats.map(|b| b + pos as f64 / sr as f64 * bpm / 60.0),
+        };
+        sw.process(s, clock, &mut l[pos..end], &mut r[pos..end]);
+        pos = end;
+    }
+}
+
+#[test]
+fn sweep_off_is_transparent() {
+    let _s = serial();
+    // Every sweep setting moved, the module off: the same samples.
+    let mut a = defaults();
+    set(&mut a, "o1_unison", "3");
+    set(&mut a, "reverb_mix", "20");
+    let mut b = a.clone();
+    for (k, val) in [
+        ("sw_type", "Phaser"),
+        ("sw_shape", "Steps 8"),
+        ("sw_rate", "1/16"),
+        ("sw_low", "80"),
+        ("sw_high", "9000"),
+        ("sw_reso", "100"),
+        ("sw_drive", "100"),
+        ("sw_mix", "50"),
+        ("sw_trigger", "Each note"),
+        ("sw_phase", "30"),
+        ("sw_stereo", "180 deg"),
+        ("sw_smooth", "80"),
+    ] {
+        set(&mut b, k, val);
+    }
+    let ev = [on(0, 48), on(100, 55), off(30000, 48), off(30000, 55)];
+    let t = Transport {
+        tempo: 133.0,
+        playing: true,
+        beats: Some(3.3),
+        ..Default::default()
+    };
+    let mut sa = Synth::new(48000.0);
+    let mut sb = Synth::new(48000.0);
+    let (la, ra) = render_with(&mut sa, &a, &ev, 60000, 256, t);
+    let (lb, rb) = render_with(&mut sb, &b, &ev, 60000, 256, t);
+    assert_eq!(la, lb);
+    assert_eq!(ra, rb);
+    // A saved state or preset without the sweep keys loads with it off.
+    for text in FACTORY.iter().take(RELEASED) {
+        let p = parse_preset(&PARAMS, text, true);
+        assert_eq!(p.values[SW_ON], 0.0, "{}", p.name);
+    }
+    // The module itself leaves the samples alone when off.
+    let mut sw = Sweep::new(48000.0);
+    let s = sweep::Settings::default();
+    let x: Vec<f32> = (0..999).map(|i| (i as f32 * 0.37).sin()).collect();
+    let (mut l, mut r) = (x.clone(), x.clone());
+    run_sweep(&mut sw, &s, 48000.0, 120.0, None, &mut l, &mut r);
+    assert_eq!(l, x);
+    assert_eq!(r, x);
+}
+
+#[test]
+fn sweep_locks_to_the_song_position() {
+    let sr = 48000.0;
+    for shape in ["Triangle", "Saw Up", "Steps 8", "S&H"] {
+        let mut s = sweep_settings("Ladder 24", shape, "1/4");
+        s.stereo_deg = 90.0;
+        // One run from the song start, one that joins at beat 5.3: after a
+        // moment they sit at the same place (and S&H at the same value).
+        let start = 5.3;
+        let mut a = Sweep::new(sr);
+        let n = (start * 0.5 * sr as f64) as usize;
+        let (mut l, mut r) = (vec![0.0; n], vec![0.0; n]);
+        run_sweep(&mut a, &s, sr, 120.0, Some(0.0), &mut l, &mut r);
+        let mut b = Sweep::new(sr);
+        let m = 2400;
+        let (mut l, mut r) = (vec![0.0; m], vec![0.0; m]);
+        run_sweep(&mut a, &s, sr, 120.0, Some(start), &mut l, &mut r);
+        run_sweep(&mut b, &s, sr, 120.0, Some(start), &mut l, &mut r);
+        let (pa, pb) = (a.position(), b.position());
+        for c in 0..2 {
+            assert!((pa[c] - pb[c]).abs() < 1e-3, "{shape}: {pa:?} vs {pb:?}");
+        }
+        // And where the song is: beat 5.35 (each step is a quarter, the
+        // right channel runs a quarter cycle ahead).
+        let now = start + m as f64 / sr as f64 * 2.0;
+        let units = sweep::units_per_cycle(s.shape) as f64;
+        let want = sweep::shape_value(s.shape, now / units);
+        let want_r = sweep::shape_value(s.shape, now / units + 0.25);
+        assert!((pa[0] - want).abs() < 0.02, "{shape}: {} vs {want}", pa[0]);
+        assert!(
+            (pa[1] - want_r).abs() < 0.02,
+            "{shape}: {} vs {want_r}",
+            pa[1]
+        );
+    }
+}
+
+/// The times (seconds) the left position crosses 0.5 upwards.
+fn sweep_rises(
+    s: &sweep::Settings,
+    bpm: f64,
+    beats: Option<f64>,
+    secs: f32,
+    note_at: &[usize],
+) -> Vec<f32> {
+    let sr = 48000.0;
+    let mut sw = Sweep::new(sr);
+    let mut rises = Vec::new();
+    let mut last = 0.0;
+    let n = (secs * sr) as usize;
+    let mut pos = 0;
+    while pos < n {
+        if note_at.contains(&pos) {
+            sw.note_on(true);
+        }
+        let (mut l, mut r) = ([0.0f32; 16], [0.0f32; 16]);
+        let clock = Clock {
+            bpm,
+            song_beats: beats.map(|b| b + pos as f64 / sr as f64 * bpm / 60.0),
+        };
+        sw.process(s, clock, &mut l, &mut r);
+        let p = sw.position()[0];
+        if last < 0.5 && p >= 0.5 {
+            rises.push(pos as f32 / sr);
+        }
+        last = p;
+        pos += 16;
+    }
+    rises
+}
+
+#[test]
+fn sweep_rates_follow_the_tempo() {
+    // Square: open for the first half of each cycle.
+    for (bpm, rate, beats) in [
+        (120.0, "1/4", 1.0),
+        (90.0, "1/4", 1.0),
+        (120.0, "1/8 D", 0.75),
+        (140.0, "1/8 T", 1.0 / 3.0),
+        (100.0, "1 bar", 4.0),
+    ] {
+        let s = sweep_settings("Ladder 24", "Square", rate);
+        for song in [None, Some(0.0)] {
+            let rises = sweep_rises(&s, bpm, song, 9.0, &[]);
+            assert!(rises.len() >= 2, "{rate}");
+            let p = (rises[rises.len() - 1] - rises[0]) / (rises.len() - 1) as f32;
+            let want = (beats * 60.0 / bpm) as f32;
+            assert!((p - want).abs() < 0.001, "{bpm} {rate}: {p} want {want}");
+        }
+    }
+    // A step shape takes one rate unit per step: Gate 3-3-2 at 1/16 opens
+    // on steps 0, 3 and 6 of eight.
+    let s = sweep_settings("Ladder 24", "Gate 3-3-2", "1/16");
+    let rises = sweep_rises(&s, 120.0, Some(0.0), 2.0, &[]);
+    let step = 0.125f32;
+    let gaps: Vec<f32> = rises.windows(2).map(|w| (w[1] - w[0]) / step).collect();
+    for g in gaps.iter().take(6) {
+        assert!(
+            [3.0, 3.0, 2.0].iter().any(|w| (g - w).abs() < 0.02),
+            "{gaps:?}"
+        );
+    }
+    // Free: the rate in Hz.
+    let mut s = sweep_settings("Ladder 24", "Square", "Free");
+    s.hz = 3.0;
+    let rises = sweep_rises(&s, 120.0, None, 4.0, &[]);
+    let p = (rises[rises.len() - 1] - rises[0]) / (rises.len() - 1) as f32;
+    assert!((p - 1.0 / 3.0).abs() < 0.001, "{p}");
+    // First note restarts it: a note at 0.7 s (the square is closed then)
+    // opens it at once.
+    let mut s = sweep_settings("Ladder 24", "Square", "1/2");
+    s.trigger = sweep::TR_FIRST;
+    let at = 33600;
+    let rises = sweep_rises(&s, 120.0, Some(0.0), 1.0, &[at]);
+    assert!(rises.iter().any(|t| (t - 0.7).abs() < 0.002), "{rises:?}");
+}
+
+/// A test tone through the module: the largest step between two samples.
+fn sweep_max_step(s: &sweep::Settings, sr: f32, bpm: f64, secs: f32) -> (f32, f32) {
+    let n = (secs * sr) as usize;
+    let x: Vec<f32> = (0..n)
+        .map(|i| 0.5 * (std::f32::consts::TAU * 110.0 * i as f32 / sr).sin())
+        .collect();
+    let (mut l, mut r) = (x.clone(), x.clone());
+    let mut sw = Sweep::new(sr);
+    run_sweep(&mut sw, s, sr, bpm, Some(0.0), &mut l, &mut r);
+    let step = l
+        .windows(2)
+        .chain(r.windows(2))
+        .fold(0.0f32, |a, w| a.max((w[1] - w[0]).abs()));
+    let peak = l.iter().chain(&r).fold(0.0f32, |a, v| a.max(v.abs()));
+    (step, peak)
+}
+
+#[test]
+fn sweep_steps_do_not_click() {
+    let sr = 48000.0;
+    // The tone's own largest step.
+    let tone = 0.5 * std::f32::consts::TAU * 110.0 / sr;
+    // Without resonance the output can only move as fast as the tone
+    // (times the filter's gain) plus what the slewed cutoff adds; with
+    // resonance a jump of the cutoff rings at the new frequency (that is
+    // the sound; a 12 dB filter with a Q of 7 also lifts the tone sevenfold
+    // when it stops on it), which stays bounded.
+    for (reso, bound, most) in [(0.0, 3.0 * tone, 1.2), (0.6, 0.35, 4.0)] {
+        for kind in sweep::TYPES {
+            for shape in ["Gate 3-3-2", "Steps 16", "Square", "Saw Down", "S&H"] {
+                let mut s = sweep_settings(kind, shape, "1/32");
+                s.low_hz = 60.0;
+                s.high_hz = 6000.0;
+                s.reso = reso;
+                s.stereo_deg = 180.0;
+                let (step, peak) = sweep_max_step(&s, sr, 180.0, 1.0);
+                eprintln!("sweep step {kind} {shape} reso {reso}: {step:.4} peak {peak:.2}");
+                assert!(
+                    step < bound,
+                    "{kind} {shape} {reso}: step {step} (tone {tone})"
+                );
+                assert!(peak < most, "{kind} {shape}: peak {peak}");
+            }
+        }
+    }
+    // Switching on and off and changing the type while a tone plays.
+    let n = 48000;
+    let x: Vec<f32> = (0..n)
+        .map(|i| 0.5 * (std::f32::consts::TAU * 110.0 * i as f32 / sr).sin())
+        .collect();
+    let (mut l, mut r) = (x.clone(), x.clone());
+    let mut sw = Sweep::new(sr);
+    let mut s = sweep_settings("Ladder 24", "Sine", "1/4");
+    s.low_hz = 60.0;
+    s.reso = 0.8;
+    let mut pos = 0;
+    while pos < n {
+        s.on = (pos / 6000) % 2 == 1 || pos > 30000;
+        s.kind = (pos / 4000) % sweep::TYPES.len();
+        let end = pos + 16;
+        let clock = Clock {
+            bpm: 120.0,
+            song_beats: None,
+        };
+        sw.process(&s, clock, &mut l[pos..end], &mut r[pos..end]);
+        pos = end;
+    }
+    let step = l.windows(2).fold(0.0f32, |a, w| a.max((w[1] - w[0]).abs()));
+    assert!(step < 8.0 * tone, "switching: {step}");
+}
+
+#[test]
+fn sweep_is_stable_at_full_resonance_at_every_rate() {
+    for sr in [44100.0f32, 48000.0, 88200.0, 96000.0, 192000.0] {
+        for (k, kind) in sweep::TYPES.iter().enumerate() {
+            for shape in ["Steps 16", "S&H", "Saw Up"] {
+                let mut s = sweep_settings(kind, shape, "1/32");
+                s.low_hz = 20.0;
+                s.high_hz = 20000.0;
+                s.reso = 1.0;
+                s.drive = if k % 2 == 0 { 1.0 } else { 0.0 };
+                s.stereo_deg = 90.0;
+                let n = (sr * 0.5) as usize;
+                // Loud noise, then an impulse, then silence.
+                let mut seed = 0x1234_5678u32;
+                let mut x: Vec<f32> = (0..n)
+                    .map(|_| {
+                        seed ^= seed << 13;
+                        seed ^= seed >> 17;
+                        seed ^= seed << 5;
+                        (seed >> 8) as f32 / 8_388_608.0 - 1.0
+                    })
+                    .collect();
+                x.extend((0..n).map(|i| if i == 10 { 1.0 } else { 0.0 }));
+                x.extend(std::iter::repeat_n(0.0, 2 * n));
+                let (mut l, mut r) = (x.clone(), x.clone());
+                let mut sw = Sweep::new(sr);
+                run_sweep(&mut sw, &s, sr, 999.0, None, &mut l, &mut r);
+                for v in l.iter().chain(&r) {
+                    assert!(v.is_finite() && v.abs() < 16.0, "{kind} {shape} {sr}: {v}");
+                }
+                // Silence comes back to exactly zero.
+                let tail = &l[l.len() - 1000..];
+                assert!(
+                    tail.iter().all(|v| *v == 0.0),
+                    "{kind} {shape} {sr}: ringing"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn sweep_presets_end_silent() {
+    let _s = serial();
+    let mut count = 0;
+    for text in FACTORY.iter() {
+        let p = parse_preset(&PARAMS, text, true);
+        if p.values[SW_ON] < 0.5 {
+            continue;
+        }
+        count += 1;
+        let sr = 48000.0;
+        let mut s = Synth::new(sr);
+        s.pattern = pattern_of(text);
+        let ev = [
+            on(0, 48),
+            on(0, 55),
+            on(0, 60),
+            off(48000, 48),
+            off(48000, 55),
+            off(48000, 60),
+        ];
+        render(&mut s, &p.values, &ev, 96000);
+        let tail = (s.tail_s * sr) as usize;
+        render(&mut s, &p.values, &[], tail);
+        assert_eq!(s.active_voices(), 0, "{}", p.name);
+        let (l, r) = render(&mut s, &p.values, &[], 24000);
+        let peak = l.iter().chain(&r).fold(0.0f32, |a, v| a.max(v.abs()));
+        assert!(peak < 2e-3, "{}: {peak} after the tail", p.name);
+    }
+    assert!(count >= 15, "{count} sweep presets");
+}
+
+#[test]
+fn sweep_cost_is_small() {
+    let _s = serial();
+    let sr = 48000.0;
+    let secs = 4.0;
+    let n = (sr * secs) as usize;
+    let x: Vec<f32> = (0..n).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
+    let mut worst = 0.0f64;
+    for kind in sweep::TYPES {
+        let mut s = sweep_settings(kind, "Steps 16", "1/16");
+        s.stereo_deg = 90.0;
+        s.drive = 0.5;
+        let mut sw = Sweep::new(sr);
+        let (mut l, mut r) = (x.clone(), x.clone());
+        let (wall, cpu) = (std::time::Instant::now(), thread_cpu());
+        run_sweep(&mut sw, &s, sr, 120.0, Some(0.0), &mut l, &mut r);
+        let used = match (cpu, thread_cpu()) {
+            (Some(a), Some(b)) if b > a => b - a,
+            _ => wall.elapsed().as_secs_f64(),
+        };
+        let pct = used / secs as f64 * 100.0;
+        eprintln!("NIRUSYNTH sweep {kind}: {pct:.2} % of a core at 48 kHz");
+        worst = worst.max(pct);
+        assert!(l.iter().all(|v| v.is_finite()));
+    }
+    if !cfg!(debug_assertions) {
+        assert!(worst < 2.0, "{worst}");
     }
 }

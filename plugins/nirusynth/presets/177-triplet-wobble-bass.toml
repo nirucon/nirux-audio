@@ -1,0 +1,34 @@
+# A dark mono bass whose filter rolls in eighth-note triplets, restarted on every note so the wobble always lands with the riff.
+name = "Triplet Wobble Bass"
+category = "Sweeps and Pulses"
+tags = "bass, wobble, triplet, industrial"
+
+[params]
+o1_wave = "Saw"
+o1_level = 75
+o2_wave = "Square"
+o2_oct = "-1"
+o2_level = 50
+sub_level = 40
+f1_type = "Off"
+amp_attack = 2
+amp_sustain = 100
+amp_release = 120
+voice_mode = "Mono"
+glide = 20
+drift = 5
+velocity = 30
+sw_on = "On"
+sw_type = "Ladder 24"
+sw_shape = "Sine"
+sw_rate = "1/8 T"
+sw_trigger = "Each note"
+sw_low = 55
+sw_high = 950
+sw_reso = 50
+sw_drive = 55
+tape_drive = 30
+reverb_size = 30
+reverb_decay = "1 s"
+reverb_mix = 8
+output = 3.9

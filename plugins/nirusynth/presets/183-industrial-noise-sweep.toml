@@ -1,0 +1,33 @@
+# Metal and noise through a driven, resonant high-pass that climbs every bar and drops back: a machine spinning up again and again.
+name = "Industrial Noise Sweep"
+category = "Sweeps and Pulses"
+tags = "industrial, noise, riser, death industrial"
+
+[params]
+o1_wave = "Metal"
+o1_shape = 70
+o1_level = 60
+o1_unison = "3"
+noise_level = 55
+noise_color = 80
+sub_level = 20
+f1_type = "Off"
+amp_attack = 20
+amp_sustain = 100
+amp_release = 800
+drift = 30
+spread = 60
+sw_on = "On"
+sw_type = "High"
+sw_shape = "Saw Up"
+sw_rate = "1 bar"
+sw_low = 60
+sw_high = 5500
+sw_reso = 65
+sw_drive = 75
+sw_stereo = "30 deg"
+tape_drive = 40
+reverb_size = 60
+reverb_decay = "3 s"
+reverb_mix = 18
+output = 1.4

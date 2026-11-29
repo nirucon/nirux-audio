@@ -1,0 +1,32 @@
+# A bowed drone through a low-pass that sweeps over two bars, the two sides half a cycle apart: the sound rolls from left to right.
+name = "Ping-Pong Sweep Drone"
+category = "Sweeps and Pulses"
+tags = "drone, stereo, sweep, dark ambient"
+
+[params]
+o1_wave = "Drone"
+o1_shape = 30
+o1_level = 60
+o1_unison = "2"
+o2_wave = "Cello"
+o2_shape = 40
+o2_oct = "-1"
+o2_level = 35
+f1_type = "Off"
+amp_attack = "1.5 s"
+amp_sustain = 100
+amp_release = "3 s"
+drift = 35
+spread = 30
+sw_on = "On"
+sw_type = "Low 12"
+sw_shape = "Sine"
+sw_rate = "2 bars"
+sw_low = 120
+sw_high = 2400
+sw_reso = 35
+sw_stereo = "180 deg"
+reverb_size = 85
+reverb_decay = "8 s"
+reverb_mix = 22
+output = 1.7

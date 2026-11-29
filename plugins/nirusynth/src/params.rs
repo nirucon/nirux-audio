@@ -1,5 +1,6 @@
 //! The parameter table. A row's position is its id in CLAP and VST3:
 //! append only, never reorder or remove a row.
+use crate::sweep;
 use niruaudio::param::{ParamInfo, Unit};
 
 /// Append only: a wave's index is its stored value (presets and projects
@@ -245,8 +246,23 @@ pub const ARP_SWING: usize = 131;
 pub const ARP_LATCH: usize = 132;
 pub const ARP_SEQ: usize = 133;
 pub const ARP_STEPS: usize = 134;
+// The sweep filter (appended after 0.7.0; off by default).
+pub const SW_ON: usize = 135;
+pub const SW_TYPE: usize = 136;
+pub const SW_SHAPE: usize = 137;
+pub const SW_RATE: usize = 138;
+pub const SW_HZ: usize = 139;
+pub const SW_LOW: usize = 140;
+pub const SW_HIGH: usize = 141;
+pub const SW_RESO: usize = 142;
+pub const SW_DRIVE: usize = 143;
+pub const SW_MIX: usize = 144;
+pub const SW_TRIGGER: usize = 145;
+pub const SW_PHASE: usize = 146;
+pub const SW_STEREO: usize = 147;
+pub const SW_SMOOTH: usize = 148;
 
-pub const COUNT: usize = 135;
+pub const COUNT: usize = 149;
 
 pub static PARAMS: [ParamInfo; COUNT] = [
     ParamInfo::choice("o1_wave", "Osc 1 Wave", "O1 Wave", &WAVES, 0)
@@ -1191,4 +1207,105 @@ pub static PARAMS: [ParamInfo; COUNT] = [
         15,
     )
     .help("Length of the step pattern"),
+    ParamInfo::toggle("sw_on", "Sweep On", "Sw On", false)
+        .help("Tempo-synced sweep filter on the mix"),
+    ParamInfo::choice("sw_type", "Sweep Type", "Sw Type", &sweep::TYPES, 0)
+        .help("Filter the sweep moves"),
+    ParamInfo::choice("sw_shape", "Sweep Shape", "Sw Shape", &sweep::SHAPES, 0)
+        .help("Movement: wave, steps or random"),
+    ParamInfo::choice("sw_rate", "Sweep Rate", "Sw Rate", &sweep::RATES, 4)
+        .help("Cycle (steps: one step) in tempo"),
+    ParamInfo::float(
+        "sw_hz",
+        "Sweep Free Rate",
+        "Sw Hz",
+        0.02,
+        20.0,
+        0.5,
+        Unit::Hz,
+    )
+    .skewed(0.3)
+    .help("Speed when the rate is Free"),
+    ParamInfo::float(
+        "sw_low",
+        "Sweep Low",
+        "Sw Low",
+        20.0,
+        20000.0,
+        250.0,
+        Unit::Hz,
+    )
+    .skewed(0.25)
+    .help("Frequency at the bottom of the sweep"),
+    ParamInfo::float(
+        "sw_high",
+        "Sweep High",
+        "Sw High",
+        20.0,
+        20000.0,
+        4000.0,
+        Unit::Hz,
+    )
+    .skewed(0.25)
+    .help("Frequency at the top of the sweep"),
+    ParamInfo::float(
+        "sw_reso",
+        "Sweep Resonance",
+        "Sw Reso",
+        0.0,
+        100.0,
+        30.0,
+        Unit::Percent,
+    )
+    .help("Resonance or phaser feedback"),
+    ParamInfo::float(
+        "sw_drive",
+        "Sweep Drive",
+        "Sw Drive",
+        0.0,
+        100.0,
+        0.0,
+        Unit::Percent,
+    )
+    .help("Saturation into the sweep filter"),
+    ParamInfo::float(
+        "sw_mix",
+        "Sweep Mix",
+        "Sw Mix",
+        0.0,
+        100.0,
+        100.0,
+        Unit::Percent,
+    )
+    .help("Swept sound against the dry sound"),
+    ParamInfo::choice(
+        "sw_trigger",
+        "Sweep Trigger",
+        "Sw Trig",
+        &sweep::TRIGGERS,
+        0,
+    )
+    .help("Lock to the song or restart on notes"),
+    ParamInfo::float(
+        "sw_phase",
+        "Sweep Phase",
+        "Sw Phase",
+        0.0,
+        100.0,
+        0.0,
+        Unit::Percent,
+    )
+    .help("Where in the cycle the sweep starts"),
+    ParamInfo::choice("sw_stereo", "Sweep Stereo", "SwStereo", &sweep::STEREO, 0)
+        .help("Right channel runs ahead of the left"),
+    ParamInfo::float(
+        "sw_smooth",
+        "Sweep Smooth",
+        "SwSmooth",
+        0.0,
+        100.0,
+        0.0,
+        Unit::Percent,
+    )
+    .help("Glide between steps and edges"),
 ];

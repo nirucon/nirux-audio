@@ -1,0 +1,36 @@
+# Fuzzed saws ground down every half note: the filter rips open on the beat and closes over the bar, under drop-tuned guitars.
+name = "Doom Half-Note Grind"
+category = "Sweeps and Pulses"
+tags = "doom, sweep, bass, sludge"
+
+[params]
+o1_wave = "Saw"
+o1_level = 75
+o1_unison = "2"
+o1_detune = 15
+o2_wave = "Square"
+o2_shape = 35
+o2_oct = "-1"
+o2_level = 55
+sub_level = 35
+f1_type = "Off"
+amp_attack = 4
+amp_sustain = 100
+amp_release = 300
+voice_mode = "Mono"
+glide = 30
+drift = 15
+sw_on = "On"
+sw_type = "Ladder 24"
+sw_shape = "Saw Down"
+sw_rate = "1/2"
+sw_low = 70
+sw_high = 2200
+sw_reso = 40
+sw_drive = 80
+sw_smooth = 15
+tape_drive = 45
+reverb_size = 35
+reverb_decay = "1.5 s"
+reverb_mix = 10
+output = 1.8

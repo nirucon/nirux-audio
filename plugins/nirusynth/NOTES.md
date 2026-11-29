@@ -9,12 +9,13 @@ death industrial, pagan ambient and dark noir. CLAP and VST3 instrument
 
 | File | Contents |
 | --- | --- |
-| `src/params.rs` | The parameter table (135 rows, append only, each with a hover help line) and the choice lists (append only) |
+| `src/params.rs` | The parameter table (149 rows, append only, each with a hover help line) and the choice lists (append only) |
 | `src/tables.rs` | Band-limited single-cycle tables, built once per process with an inverse FFT |
 | `src/dsp.rs` | Curves, the ADSR, LFOs, drift, the filters and their response for the display |
 | `src/voice.rs` | One voice: oscillators, sub, noise, filters, envelopes, per-voice LFOs, the matrix |
 | `src/arp.rs` | The arpeggiator and step sequencer: held keys in, notes out on their sample |
 | `src/synth.rs` | The engine: note handling, the arpeggiator's notes, voice allocation and stealing, global LFOs, the frame of per-block settings, click-free structural changes |
+| `src/sweep.rs` | The sweep filter: a stereo, tempo-synced filter with its own modulator, self-contained (only `std`) so other plugins can reuse it |
 | `src/fx.rs` | Tape, chorus/ensemble, delay, reverb, output level and soft limiter |
 | `src/display.rs` | The main display, the keyboard, the step sequencer (drawn and edited with the mouse) and the row captions |
 | `src/lib.rs` | Plugin info, presets, the editor layout, the `Plugin` implementation |
@@ -266,6 +267,68 @@ amount), Level 1-3 and Noise (full level, added), Cutoff (both filters),
 Cutoff 1, Cutoff 2 (6 octaves), Reso, Vowel, Drive (full range), Pan,
 Amp (gain x (1 + amount), 0 to 2), Rate 1, Rate 2 (4 octaves), Detune.
 
+## Sweep
+
+A tempo-synced sweep filter on the whole synth, added after 0.7.0 for
+filter sweeps, gated and pulsing pads, wobbles and rhythmic filter steps.
+It sits between the voices and the effects (after the voice bus and the
+structural dip, before tape, chorus, delay and reverb), so the echoes and
+the reverb tail are not chopped by a gate. It is off by default, and off
+it returns without touching the samples: every preset and saved project
+without the `sw_*` keys loads with it off and sounds as before (a test
+renders the same samples with every other sweep setting moved).
+
+`src/sweep.rs` depends only on `std`: `Sweep::new(sr)`, `process(&Settings,
+Clock, l, r)` per slice, `note_on(first)`, `reset()`, `position()` and
+`Sweep::tail_s`; the choice lists and their beat table live in the module
+too, so another plugin can take the file as it is.
+
+* Type: Ladder 24 (a TPT four-pole whose feedback stays just below self
+  oscillation, k up to 3.8, with a bounded saturator on the input sum and
+  partial bass make-up), Low 12, Band (unity peak), High, Notch (Simper
+  SVFs; Q 0.6 to 24 for low and high, 0.8 to 24 for band, 0.35 to 7 for
+  the notch), Phaser (six one-pole allpasses with feedback up to 0.88
+  through a saturator, mixed with the input for three notches) and Vowel
+  (two formant band-passes; the frequency picks the vowel, U at 200 Hz to
+  I at 3.2 kHz, through O, A and E).
+* Shape: Sine, Triangle (both start at Low), Saw Up, Saw Down (opens on the
+  beat), Square (open for the first half), Steps 4 (a climbing staircase),
+  Steps 8 (a Berlin school figure), Steps 16 (a wandering sequence), Gate
+  3-3-2 (open on the tresillo of eight steps), S&H and Smooth (random). The
+  random shapes take their values from the cycle number, so a song-locked
+  S&H plays the same pattern on every pass.
+* Rate: Free (the Free knob, 0.02 to 20 Hz) or 8 bars, 4 bars, 2 bars, 1
+  bar, 1/2 D, 1/2, 1/2 T, 1/4 D, 1/4, 1/4 T, 1/8 D, 1/8, 1/8 T, 1/16 D, 1/16,
+  1/16 T, 1/32 at the host tempo (120 BPM when the host gives none). For
+  the step shapes the rate is one step (Steps 8 at 1/16 is a half-bar
+  pattern), for the others one cycle.
+* Low and High: the range in Hz; the position moves on a log scale between
+  them (High below Low turns the movement over). Reso, Drive (0 to +18 dB
+  into the saturator, with partial make-up) and Mix.
+* Trigger: Song locks the phase to the host's song position while the host
+  plays (song beats / beats per cycle + Phase, like the global LFOs; loops
+  and jumps follow) and runs free at the tempo otherwise; First note
+  restarts the cycle when a note starts while no key is down; Each note
+  restarts it on every note (for mono basses). Phase sets where the cycle
+  starts.
+* Stereo: the right channel runs 0 to 180 degrees ahead of the left
+  (choices 0, 30, 45, 60, 90, 120, 150, 180), so a sweep can roll across
+  the stereo field.
+* Smooth: a glide between steps and edges, up to half a rate unit.
+* Click safety: the frequency moves at most 1600 octaves a second (a gate
+  over six octaves opens in about 4 ms; the phaser glides at a quarter of
+  that, as its allpass chain rings when the notches jump), then through a
+  one-pole of at least 0.5 ms; range, resonance, drive and mix are smoothed
+  over 20 ms; On and Off crossfade over 10 ms; a change of type fades the
+  wet signal out, switches and fades back in (4 ms each way). No
+  allocation in `process`; every cutoff is clamped to 0.45 of the sample
+  rate (and 20 kHz); states decaying below 1e-20 with a silent input are
+  set to zero, so silence stays exactly silent with no denormals; a
+  non-finite state resets the filter.
+* Cost: 0.25 to 0.5 % of a core at 48 kHz for the SVF types and the
+  ladder, about 0.75 % for the phaser and the vowel filter (stereo, a
+  sixteenth step pattern, measured with 10 ms CPU ticks).
+
 ## Effects and output
 
 In this order after the voices:
@@ -309,7 +372,7 @@ Age for the hiss gate).
 
 ## Parameters
 
-135 parameters in these groups (keys in brackets): OSC 1-3 (`o1_*` to
+149 parameters in these groups (keys in brackets): OSC 1-3 (`o1_*` to
 `o3_*`: wave, shape, oct, semi, fine, level, unison, detune), FM
 (`fm_amount`, `fm_source`), sub (`sub_level`, `sub_mode`), noise
 (`noise_level`, `noise_color`), filters (`f1_*`, `f2_*`: type, cutoff,
@@ -322,10 +385,14 @@ reso, drive, key, env; `filter_route`, `vowel`), envelopes (`amp_*`,
 `chorus_mix`, `delay_time`, `delay_feedback`, `delay_mix`, `delay_mode`,
 `reverb_size`, `reverb_decay`, `reverb_tone`, `reverb_mix`) and output
 (`output`, `limiter`), arpeggiator (`arp_mode`, `arp_rate`, `arp_octaves`,
-`arp_gate`, `arp_swing`, `arp_latch`, `arp_seq`, `arp_steps`). This is above the 80 to 110 first expected: the
+`arp_gate`, `arp_swing`, `arp_latch`, `arp_seq`, `arp_steps`) and the
+sweep (`sw_on`, `sw_type`, `sw_shape`, `sw_rate`, `sw_hz`, `sw_low`,
+`sw_high`, `sw_reso`, `sw_drive`, `sw_mix`, `sw_trigger`, `sw_phase`,
+`sw_stereo`, `sw_smooth`). This is above the 80 to 110 first expected: the
 three full LFOs and the eight matrix slots account for the difference.
 `tape_age` and `tape_wow` were appended after 0.3.0 (rows 125 and 126),
-the arpeggiator after them (rows 127 to 134). Every parameter has a short
+the arpeggiator after them (rows 127 to 134), the sweep after 0.7.0
+(rows 135 to 148). Every parameter has a short
 hover help line (`ParamInfo::help`, under 40 characters) shown in the LCD.
 
 Choice lists are append only too. Presets and saved projects store choices
@@ -339,11 +406,17 @@ Three bands: OSC 1 / FM, OSC 2 / SUB, OSC 3 / NOISE, TAPE, CHORUS, DELAY and
 REVERB on top (the effects are four small groups of 2 x 2 knobs, TAPE with
 Drive, Age, Mix and Wow; the effect knobs sit 42 px apart); FILTERS, ENVELOPES, LFO
 and VOICE in the middle (rows named by small captions drawn as displays);
-MOD MATRIX, the display and OUTPUT below them; ARPEGGIATOR (Mode, Rate,
+MOD MATRIX (its knobs 41 px apart since the sweep came), the display,
+SWEEP and OUTPUT below them; ARPEGGIATOR (Mode, Rate,
 Octaves, Gate, Swing, Steps, the Latch and Seq toggles) and the step
 sequencer display in a fourth band at the bottom. Choices with many options
-are knobs that show the option's name; Routing is a switch, Hold and Limiter
-are toggles.
+are knobs that show the option's name; Routing is a switch, Hold, Limiter
+and the sweep's On are toggles.
+
+SWEEP is a group of three rows of five beside OUTPUT (which became 90 px
+wide; the display gave up the rest of the room): On, Type, Shape, Rate and
+Free (the rate in Hz when Rate is Free); Low, High, Reso, Drive and Mix;
+Trigger, Phase, Stereo and Smooth. Every control has its hover help.
 
 The display shows the three oscillators' current cycles (wave and shape,
 dimmed by level), the combined filter response of both filters (the linear
@@ -354,7 +427,7 @@ The main display redraws only on a parameter change; the keyboard when a
 voice's level moves by a twelfth; the sequencer when the pattern, its
 settings or the playing step change. A moving frame takes 0.3 to 0.5 ms.
 
-## Presets (172)
+## Presets (192)
 
 Levels are measured on a three-note chord and set to about -13 dBFS RMS.
 The 32 released with 0.3.0 come first and sound exactly as they did (the
@@ -530,6 +603,39 @@ None uses Hold:
   index for a sync-like tear), Cold Tracker Echoes (Down over two octaves in
   eighths into long echoes).
 
+Added after 0.7.0, the sweep batch (20, in a new category at the end,
+Sweeps and Pulses, the 26th: the menu test's sanity bound on categories
+went from 25 to 26 for it; the menu scrolls). Each uses the sweep filter,
+passes the same new-preset test (level within 1.5 dB of -13 dBFS, a print
+and band profile unlike every other preset), is silent without notes and
+ends silent after its tail (a test), and was checked for limiter load on
+the fingerprint chord (3.5 dB or less of reduction, most under 1 dB).
+None uses Hold. They carry a `tags` header line (ignored until the kit
+reads it):
+
+* Synced Ladder Sweep Pad (saw pad, ladder Sine a bar, right side 90
+  degrees ahead), Gated Sixteenths Pad (choir and saws, Low 12 Square
+  1/16), Dotted Eighth Filter Pulse (ladder Saw Down 1/8 D with a dotted
+  echo), Two Bar Ladder Swell (drone and saws, driven ladder Triangle two
+  bars, resonance 65), Triplet Wobble Bass (mono, ladder Sine 1/8 T,
+  restarted on each note), Sample and Hold Filter Sequence (band-pass S&H
+  in sixteenths, the same pattern on every song pass), Berlin Step Filter
+  Sequence (arpeggiator Up two octaves in sixteenths against Steps 8),
+  Ping-Pong Sweep Drone (bowed drone, Low 12 Sine two bars, sides 180
+  degrees apart), Notch Phaser Pad (string machine, phaser over four bars),
+  Cold Wave Pulse (pulse and saw chord gated on Gate 3-3-2, chorused),
+  Industrial Noise Sweep (metal and noise, driven high-pass Saw Up a bar),
+  Ritual Breath Drone (throat drone breathing U to A on the vowel filter in
+  half notes), Choir Quarter Pulse (choir, Low 12 Square quarters, Smooth
+  55), Doom Half-Note Grind (mono fuzz saws, ladder Saw Down half notes,
+  drive 80), Smoke Room Notch Organ (organ, notch on Smooth random a bar,
+  worn tape), Smooth Random Haze (glass and PCM, Low 12 Smooth half notes,
+  wide), Hurdy Gate Dance (hurdy through a band-pass Gate 3-3-2 in
+  eighths), Vowel Step Choir (tape choir on Steps 4 through the vowels in
+  quarters), Free Running Cello Swirl (cellos, phaser at a free 0.13 Hz,
+  sides opposite), Furnace Step Pulse (sub, saw and dark noise, ladder Steps
+  16 in sixteenths at full drive).
+
 Wide, reverb-heavy patches measure low on the mid channel the tests use
 (the reverb's wet signal is mostly side): keep their reverb mix moderate
 or the level match pushes the output into the limiter.
@@ -552,7 +658,7 @@ pitch, SVF modes, formant vowels, comb peaks, the display model); cutoff
 darkens the sound; mono, legato, glide time, hold and the sustain pedal;
 synced LFO periods at two tempos in both modes; finite and bounded output
 for extreme settings and every preset at 44.1 to 192 kHz; the limiter keeps
-peaks at or below 0.98; presets parse with known keys (at least 140, in at most 25 categories), are level matched
+peaks at or below 0.98; presets parse with known keys (at least 140, in at most 26 categories), are level matched
 and differ in spectrum, swell, tail, width and movement; every new preset
 is within 1.5 dB of -13 dBFS, sits in a new category after the released
 ones (contiguous with its category), and differs from every other preset both in that print and in its
@@ -573,7 +679,21 @@ radio band and sidebands, the plenum's 16' and ranks, the cello's bow
 position and body, the PCM staircase images); Tape Age darkens, hisses
 only while there is sound and ends silent, and Wow moves the pitch by a
 few cents (none at zero); the editor fits,
-uses every parameter and no two controls overlap; the cost.
+uses every parameter and no two controls overlap; the cost. The sweep:
+off it is bit-transparent (the same samples with every other sweep
+setting moved, and the module leaves a buffer untouched) and the released
+presets load with it off; its phase locks to the song position (a run
+joining at beat 5.3 matches one from the song start, and both sit where
+the shape says, the right side a quarter cycle ahead); rates follow the
+tempo (square periods at 90 to 140 BPM for 1/4, 1/8 D, 1/8 T and a bar,
+locked and free, Gate 3-3-2 opening on steps 0, 3 and 6 of eight, Free in
+Hz, First note restarting the cycle); no clicks at step changes (a 110 Hz
+tone through every type and five shapes at 1/32 and 180 BPM moves at most
+three times as fast as the tone without resonance, bounded with it;
+switching on, off and between types while it plays); every type at full
+resonance and drive at 44.1 to 192 kHz with the fastest steps at 999 BPM
+stays finite and bounded on loud noise and an impulse, and returns to
+exactly zero; every sweep preset ends silent after its tail; its cost.
 
 ## Measured CPU
 
@@ -583,6 +703,8 @@ uses every parameter and no two controls overlap; the cost.
   noise, ladder plus formant filter, two matrix slots, all four effects):
   7.6 to 8.6 % of a core, about 0.8 % per voice after the effects. Tape Age
   and Wow cost nothing at zero.
+* The sweep filter alone: 0.25 to 0.5 % of a core (ladder and SVF types),
+  about 0.75 % (phaser, vowel); nothing when off.
 * One voice of the same patch with all effects: 2.4 to 2.8 %; the effects
   alone take about 1.5 to 2 %.
 
@@ -590,6 +712,13 @@ The kit's guideline of 2 % per instance is for effects; a polyphonic
 synthesizer with unison costs more, roughly 1 % per rich voice.
 
 ## Unfinished and limits
+
+* The sweep follows the tempo at slice starts (16 samples at most), and a
+  host tempo ramp is followed per slice; its patterns are built in (four
+  step shapes), not editable, and the main display does not draw it.
+* The sweep's ladder stops just short of self-oscillation on purpose, so
+  every sweep preset ends silent; the voice filters keep the screaming
+  ladder.
 
 * The arpeggiator follows the tempo only at block (and slice) starts; a
   host tempo ramp within a block is heard at the next block.

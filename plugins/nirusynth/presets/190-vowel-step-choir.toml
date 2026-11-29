@@ -1,0 +1,31 @@
+# A tape choir that speaks in four vowel steps each quarter note, U, O, A, E, like a broken talk box in a crypt.
+name = "Vowel Step Choir"
+category = "Sweeps and Pulses"
+tags = "vowel, steps, choir, goth"
+
+[params]
+o1_wave = "Tape Vox"
+o1_shape = 40
+o1_level = 75
+o1_unison = "3"
+o2_wave = "Saw"
+o2_level = 35
+f1_type = "Off"
+amp_attack = 60
+amp_sustain = 100
+amp_release = "1.2 s"
+drift = 20
+spread = 60
+sw_on = "On"
+sw_type = "Vowel"
+sw_shape = "Steps 4"
+sw_rate = "1/4"
+sw_low = 200
+sw_high = 2400
+sw_reso = 60
+sw_smooth = 20
+tape_wow = 25
+reverb_size = 60
+reverb_decay = "3 s"
+reverb_mix = 20
+output = 4.6

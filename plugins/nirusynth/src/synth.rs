@@ -7,6 +7,7 @@ use crate::arp::{self, Arp, Out, Outs};
 use crate::dsp::{lfo_hz, EnvCoefs, Lfo};
 use crate::fx::{Effects, FxParams};
 use crate::params::*;
+use crate::sweep::{self, Sweep};
 use crate::tables::Tables;
 use crate::voice::*;
 use niruaudio::dsp::db_to_gain;
@@ -67,6 +68,9 @@ pub struct Synth {
     seed: u32,
     fx: Effects,
     fxp: FxParams,
+    /// The sweep filter between the voices and the effects.
+    pub sweep: Sweep,
+    pub swp: sweep::Settings,
     /// Seconds the sound lasts after the last note ends.
     pub tail_s: f32,
     /// The limiter's deepest reduction in the last block (dB).
@@ -115,6 +119,8 @@ impl Synth {
             seed: 0xC0FF_EE11,
             fx: Effects::new(sr),
             fxp: FxParams::default(),
+            sweep: Sweep::new(sr),
+            swp: sweep::Settings::default(),
             tail_s: 0.0,
             last_reduction: 0.0,
             arp: Arp::new(),
@@ -138,6 +144,7 @@ impl Synth {
         self.dip = 1.0;
         self.dip_dir = 0.0;
         self.fx.reset();
+        self.sweep.reset();
         self.arp.reset();
     }
 
@@ -265,7 +272,22 @@ impl Synth {
         p.rv_mix = v[REVERB_MIX] * 0.01;
         p.out_gain = db_to_gain(v[OUTPUT]);
         p.limiter = v[LIMITER] >= 0.5;
-        self.tail_s = v[AMP_RELEASE] * 0.001 + Effects::tail_s(p);
+        let w = &mut self.swp;
+        w.on = v[SW_ON] >= 0.5;
+        w.kind = v[SW_TYPE] as usize;
+        w.shape = v[SW_SHAPE] as usize;
+        w.beats = sweep::RATE_BEATS[(v[SW_RATE] as usize).min(sweep::RATE_BEATS.len() - 1)];
+        w.hz = v[SW_HZ];
+        w.low_hz = v[SW_LOW];
+        w.high_hz = v[SW_HIGH];
+        w.reso = v[SW_RESO] * 0.01;
+        w.drive = v[SW_DRIVE] * 0.01;
+        w.mix = v[SW_MIX] * 0.01;
+        w.trigger = v[SW_TRIGGER] as usize;
+        w.phase = v[SW_PHASE] * 0.01;
+        w.stereo_deg = sweep::STEREO_DEG[(v[SW_STEREO] as usize).min(sweep::STEREO_DEG.len() - 1)];
+        w.smooth = v[SW_SMOOTH] * 0.01;
+        self.tail_s = v[AMP_RELEASE] * 0.001 + Effects::tail_s(p) + Sweep::tail_s(w);
     }
 
     fn structure_of(v: &[f32]) -> [f32; STRUCTURE.len()] {
@@ -370,6 +392,7 @@ impl Synth {
         let key = key.min(127);
         let vel = vel.clamp(0.0, 1.0);
         let was_held = self.held_any();
+        self.sweep.note_on(!was_held);
         self.held[key as usize] = true;
         self.counter += 1;
         let age = self.counter;
@@ -714,6 +737,17 @@ impl Synth {
             let (ol, or) = (&mut l[pos..end], &mut r[pos..end]);
             ol.copy_from_slice(&bl[..len]);
             or.copy_from_slice(&br[..len]);
+            let bpm = t.bpm();
+            let clock = sweep::Clock {
+                bpm,
+                song_beats: match t.beats {
+                    Some(b) if t.playing => {
+                        Some(b + (block_offset + pos) as f64 / self.sr as f64 * bpm / 60.0)
+                    }
+                    _ => None,
+                },
+            };
+            self.sweep.process(&self.swp, clock, ol, or);
             self.fx.process(&self.fxp, ol, or);
             pos = end;
         }

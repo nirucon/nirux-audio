@@ -1,0 +1,34 @@
+# A noir organ whose notch drifts at random through the chord, one smooth bend a bar, like a speaker cabinet in a smoky bar.
+name = "Smoke Room Notch Organ"
+category = "Sweeps and Pulses"
+tags = "noir, organ, notch, lofi"
+
+[params]
+o1_wave = "Organ"
+o1_shape = 25
+o1_level = 75
+o2_wave = "Organ"
+o2_shape = 55
+o2_oct = "+1"
+o2_level = 30
+f1_type = "Low"
+f1_cutoff = 5000
+amp_attack = 15
+amp_sustain = 100
+amp_release = 400
+drift = 15
+spread = 40
+sw_on = "On"
+sw_type = "Notch"
+sw_shape = "Smooth"
+sw_rate = "1 bar"
+sw_low = 300
+sw_high = 3000
+sw_reso = 70
+sw_stereo = "120 deg"
+tape_age = 25
+tape_wow = 20
+reverb_size = 45
+reverb_decay = "2 s"
+reverb_mix = 18
+output = -4.7

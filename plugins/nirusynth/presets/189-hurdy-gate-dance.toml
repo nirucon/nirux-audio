@@ -1,0 +1,32 @@
+# A hurdy-gurdy drone cut into the 3-3-2 dance step by a band-pass gate in eighths, the buzz bright on every stroke.
+name = "Hurdy Gate Dance"
+category = "Sweeps and Pulses"
+tags = "pagan, hurdy, pulse, folk"
+
+[params]
+o1_wave = "Hurdy"
+o1_shape = 55
+o1_level = 75
+o2_wave = "Hurdy"
+o2_shape = 20
+o2_oct = "-1"
+o2_level = 40
+f1_type = "Off"
+amp_attack = 30
+amp_sustain = 100
+amp_release = 500
+drift = 20
+spread = 40
+sw_on = "On"
+sw_type = "Band"
+sw_shape = "Gate 3-3-2"
+sw_rate = "1/8"
+sw_low = 350
+sw_high = 2600
+sw_reso = 30
+sw_smooth = 30
+sw_mix = 80
+reverb_size = 55
+reverb_decay = "2.5 s"
+reverb_mix = 18
+output = 8.1

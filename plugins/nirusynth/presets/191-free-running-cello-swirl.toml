@@ -1,0 +1,34 @@
+# Low cellos through a slow phaser that runs free of the tempo, its two sides opposite, a swirl that never lines up with the bar.
+name = "Free Running Cello Swirl"
+category = "Sweeps and Pulses"
+tags = "phaser, free, drone, strings"
+
+[params]
+o1_wave = "Cello"
+o1_shape = 55
+o1_level = 75
+o1_unison = "3"
+o1_detune = 15
+o2_wave = "Cello"
+o2_shape = 20
+o2_oct = "-1"
+o2_level = 45
+f1_type = "Off"
+amp_attack = 900
+amp_sustain = 100
+amp_release = "2.5 s"
+drift = 30
+spread = 50
+sw_on = "On"
+sw_type = "Phaser"
+sw_shape = "Sine"
+sw_rate = "Free"
+sw_hz = 0.13
+sw_low = 120
+sw_high = 2600
+sw_reso = 60
+sw_stereo = "180 deg"
+reverb_size = 75
+reverb_decay = "5 s"
+reverb_mix = 22
+output = 2.7

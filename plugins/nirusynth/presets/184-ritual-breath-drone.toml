@@ -1,0 +1,30 @@
+# A throat drone that breathes through the vowel filter every half note, from a closed U to an open A and back, like a slow chant.
+name = "Ritual Breath Drone"
+category = "Sweeps and Pulses"
+tags = "ritual, drone, pagan, vowel"
+
+[params]
+o1_wave = "Throat"
+o1_shape = 30
+o1_level = 75
+o2_wave = "Drone"
+o2_oct = "-1"
+o2_level = 45
+f1_type = "Off"
+amp_attack = 700
+amp_sustain = 100
+amp_release = "2 s"
+drift = 30
+spread = 40
+sw_on = "On"
+sw_type = "Vowel"
+sw_shape = "Sine"
+sw_rate = "1/2"
+sw_low = 220
+sw_high = 900
+sw_reso = 55
+sw_mix = 85
+reverb_size = 80
+reverb_decay = "6 s"
+reverb_mix = 25
+output = 7.8

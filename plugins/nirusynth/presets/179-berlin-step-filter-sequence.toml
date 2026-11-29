@@ -1,0 +1,41 @@
+# A sixteenth arpeggio over two octaves with an eight-step filter figure running against it, the classic Berlin school machine.
+name = "Berlin Step Filter Sequence"
+category = "Sweeps and Pulses"
+tags = "sequence, steps, berlin school, arpeggio"
+data = "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+
+[params]
+o1_wave = "Saw"
+o1_level = 70
+o2_wave = "Square"
+o2_shape = 45
+o2_fine = 7
+o2_level = 45
+f1_type = "Off"
+amp_attack = 1
+amp_decay = 250
+amp_sustain = 40
+amp_release = 200
+drift = 10
+spread = 30
+velocity = 20
+sw_on = "On"
+sw_type = "Ladder 24"
+sw_shape = "Steps 8"
+sw_rate = "1/16"
+sw_low = 250
+sw_high = 4500
+sw_reso = 60
+sw_drive = 20
+delay_time = "1/8 D"
+delay_feedback = 45
+delay_mix = 25
+delay_mode = "Ping-Pong"
+reverb_size = 55
+reverb_decay = "3 s"
+reverb_mix = 18
+arp_mode = "Up"
+arp_rate = "1/16"
+arp_octaves = "2"
+arp_gate = 60
+output = 3.0

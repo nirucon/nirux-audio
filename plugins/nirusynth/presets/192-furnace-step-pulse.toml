@@ -1,0 +1,33 @@
+# Sub, saw and dark noise stepped through a driven ladder by a sixteen-step figure in sixteenths: a death industrial engine.
+name = "Furnace Step Pulse"
+category = "Sweeps and Pulses"
+tags = "death industrial, pulse, steps, bass"
+
+[params]
+o1_wave = "Saw"
+o1_level = 50
+o1_unison = "2"
+o1_detune = 25
+noise_level = 55
+noise_color = 25
+sub_level = 75
+f1_type = "Off"
+amp_attack = 5
+amp_sustain = 100
+amp_release = 400
+drift = 20
+spread = 30
+sw_on = "On"
+sw_type = "Ladder 24"
+sw_shape = "Steps 16"
+sw_rate = "1/16"
+sw_low = 70
+sw_high = 3000
+sw_reso = 55
+sw_drive = 100
+tape_drive = 50
+tape_age = 20
+reverb_size = 45
+reverb_decay = "2 s"
+reverb_mix = 12
+output = 2.0

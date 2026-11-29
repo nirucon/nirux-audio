@@ -1,0 +1,36 @@
+# Each dotted eighth the ladder snaps open and falls shut, so a held chord bounces against the beat like an echo of itself.
+name = "Dotted Eighth Filter Pulse"
+category = "Sweeps and Pulses"
+tags = "pulse, synthwave, retro dark"
+
+[params]
+o1_wave = "Saw"
+o1_level = 70
+o1_unison = "3"
+o1_detune = 15
+o2_wave = "Square"
+o2_shape = 30
+o2_oct = "-1"
+o2_level = 45
+f1_type = "Off"
+amp_attack = 5
+amp_sustain = 100
+amp_release = 500
+drift = 10
+spread = 50
+velocity = 40
+sw_on = "On"
+sw_type = "Ladder 24"
+sw_shape = "Saw Down"
+sw_rate = "1/8 D"
+sw_low = 110
+sw_high = 2600
+sw_reso = 55
+sw_drive = 25
+delay_time = "1/8 D"
+delay_feedback = 40
+delay_mix = 22
+reverb_size = 45
+reverb_decay = "2 s"
+reverb_mix = 15
+output = -1.0
