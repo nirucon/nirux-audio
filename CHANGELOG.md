@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.9.0 (2026-11-29)
+
+- **NIRUSAMPLE** becomes a sample studio, on pages next to PLAY:
+  - RECORD from the track input (microphone, turntable), the desktop or
+    one application through PipeWire, with a threshold start, a level
+    meter and a clip lamp.
+  - EDIT: zoom, selection with zero-crossing snap, cut, copy, paste,
+    crop, auto trim, peak and loudness normalize, fades with curves, gain,
+    DC removal, mono and stereo, reverse, root note and tempo detection,
+    best loop search with a baked crossfade, and repair (learned noise
+    reduction, hum filter, de-clicker). Undo and redo; the edit plays on
+    the keys at once and a project reopens with it.
+  - EFFECTS: 35 effects printed into the selection or the whole sample
+    after a preview, from EQ, dynamics and drive to reverbs, convolution,
+    pitch shift, time stretch, granular freeze and formant shift.
+  - LIBRARY: the shared sample folder with categories and tags, search,
+    preview, load, rename and delete; saved as 24-bit WAV with the root
+    note, loop and tempo in the file, and linked as ~/Music/NIRUX Samples.
+  - Loads FLAC, Ogg Vorbis, MP3 and AIFF as well as WAV (and more through
+    ffmpeg when it is installed).
+- The kit: editor pages (tabs), instruments with a track input, a way to
+  keep the host from letting a plugin sleep while it previews or records,
+  and the kit's knobs and buttons for plugins that draw their own pages.
+
 ## 0.8.0 (2026-11-29)
 
 - **NIRUMOOD**: classic ladder-filter analog synthesizer (three oscillators,

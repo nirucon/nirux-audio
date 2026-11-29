@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.8.0, twenty-five plugins** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.9.0, twenty-five plugins** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 
@@ -25,7 +25,7 @@ tracks and mixes.
 | [NIRUBEAT](#nirubeat) | Ritual drum machine with its own sequencer and separate outputs | CLAP, VST3 (instrument) |
 | [NIRUTUNE](#nirutune) | Natural pitch correction, live or edited note by note | CLAP, VST3 |
 | [NIRUMIX](#nirumix) | Mix assistant: every track's balance, frequencies and masking, with fixes and optional AI advice | CLAP, VST3 |
-| [NIRUSAMPLE](#nirusample) | Sampler and granular instrument for field recordings, objects, metal and voices | CLAP, VST3 (instrument) |
+| [NIRUSAMPLE](#nirusample) | Sampler, granular instrument, recorder and sample editor with printed effects and a sample library | CLAP, VST3 (instrument) |
 | [NIRUSPACE](#niruspace) | Convolution reverb with your own impulse responses, and a tool to record them | CLAP, VST3 |
 | [NIRUGATE](#nirugate) | Gate, transient shaper and ducker with a sidechain input and a tempo pump | CLAP, VST3 |
 | [NIRUTUNER](#nirutuner) | Strobe tuner for guitar and bass with 25 tunings | CLAP, VST3, LV2 |
@@ -276,7 +276,47 @@ C1 upward). Drag start, end, loop and position on the waveform. Voices with
 glide, envelope, ladder and state-variable filters, an LFO, drive, tape age
 and a dark reverb. Until you load a sample it plays a built-in sound.
 22 presets such as Field Drone, Stretched Voice, Scrap Metal Keys and Rust
-Rhythm. [Notes](plugins/nirusample/NOTES.md)
+Rhythm. It loads WAV, FLAC, Ogg Vorbis, MP3 and AIFF (more formats through
+ffmpeg when it is installed).
+
+Since 0.9 NIRUSAMPLE is also a small sample studio, on pages next to PLAY:
+
+* **RECORD** from the track's input (a microphone or a turntable through
+  the audio interface: arm the track in REAPER with record monitoring on),
+  from the desktop (everything that goes to the speakers) or from one
+  application only (the browser, without system sounds or chat pings).
+  Desktop and application recording go through PipeWire's `pw-record`, so
+  no routing is needed in REAPER. Arm with a threshold start, watch the
+  level meter and the clip lamp; takes are 32-bit float at the project's
+  rate, up to 8 minutes at 48 kHz.
+* **EDIT**: zoom and scroll, select (edges snap to zero crossings), cut,
+  copy, paste, delete, crop and silence; auto trim, normalize (peak or
+  loudness in LUFS), fades with four curves, gain, DC removal, mono and
+  stereo, reverse; detect the root note and the tempo, find the best loop
+  and bake a crossfade into it; repair with noise reduction learned from a
+  selection, a 50/60 Hz hum filter and a vinyl de-clicker. Undo and redo in
+  many steps, and the edit plays on the keys at once (Classic, Granular and
+  Slice). The original file is never changed.
+* **EFFECTS**: 35 effects printed into the selection or the whole sample
+  after a preview: EQ, filters, tilt, compressor, limiter, gate, transient
+  shaper, drive, tape, exciter, sub bass, lo-fi, bitcrush, ring modulation,
+  tremolo, volume envelope, pan and width, stutter, chorus, flanger, phaser,
+  delay, tape echo, dark reverb, reverb, convolution with NIRUSPACE's
+  impulse responses, reverse reverb, pitch shift and time stretch (each on
+  its own), varispeed, granular freeze and smear, formant shift, resonator
+  and comb.
+* **LIBRARY**: one shared folder, `~/.local/share/nirux-audio/samples/`,
+  with a folder per category (Drums, Vocal, Texture, Metal, Field, Vinyl,
+  Synth, Loop, Other) and a link `~/Music/NIRUX Samples` so REAPER's Media
+  Explorer finds it. Samples are saved as 24-bit WAV with a name, a
+  category and free tags; the root note, loop and tempo go into the file
+  (smpl and acid chunks), so NIRUSAMPLE maps it right when it is loaded
+  again. Search, filter by category and tag, preview, load, rename,
+  re-tag and delete (after a second click).
+
+[Notes](plugins/nirusample/NOTES.md)
+
+![NIRUSAMPLE EDIT page](docs/screenshots/nirusample-edit.png)
 
 ## NIRUSPACE
 
@@ -496,6 +536,10 @@ nirux-audio --version
 ```
 
 The plugins need X11 (or XWayland) for the editor and nothing else.
+NIRUSAMPLE records the desktop or one application with `pw-record` and
+`pw-dump` from PipeWire (Debian: `pipewire-bin`, Void: `pipewire`), and
+uses `ffmpeg` for audio formats it does not read itself, when they are
+installed; everything else works without them.
 NIRUSYNTH and NIRUBEAT are instruments: put them on a track and send it MIDI.
 To use NIRUBEAT's separate outputs in REAPER: set a voice's OUT to an extra
 output, give the track 16 channels (the track's Route button), then

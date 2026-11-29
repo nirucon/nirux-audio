@@ -3,7 +3,8 @@
 NIRUSAMPLE, "SAMPLER": a sampler and granular instrument for field
 recordings, ritual objects, scrap metal, voices and drones. CLAP and VST3
 instrument (it loads files, so no LV2), built on the niruaudio kit. Editor
-980 x 560 logical pixels.
+980 x 594 logical pixels on five pages: PLAY (the sampler), EDIT, EFFECTS,
+RECORD and LIBRARY (0.9, see "The studio" below).
 
 One strong sample slot (no layers). The owner loads a WAV and plays it in
 one of three modes: Classic, Granular or Slice.
@@ -22,12 +23,27 @@ one of three modes: Classic, Granular or Slice.
 | `src/display.rs` | The waveform screen and its mouse handling |
 | `src/lib.rs` | Plugin info, presets, the editor layout, the `Plugin` implementation |
 | `src/tests.rs` | Engine and plugin tests (see below) |
+| `src/audio.rs` | `Audio` (planar channels at one rate) and `Job` (progress, cancel) for the studio |
+| `src/decode.rs` | WAV, FLAC (claxon), Ogg Vorbis (lewton), MP3 (nanomp3), AIFF/AIFC; ffmpeg for the rest |
+| `src/studio.rs` | The studio: the work with undo, the worker thread, the recorder, the work file, library actions, the registry |
+| `src/ui.rs` | The EDIT, EFFECTS, RECORD and LIBRARY pages (drawing, mouse, help) |
+| `src/edit.rs` | Edit operations (delete, crop, paste, fades, gain, normalize, DC, reverse, mono, zero crossings) |
+| `src/analyze.rs` | Root note (YIN), tempo, loudness (BS.1770-4), best loop, loop crossfade, trim bounds |
+| `src/repair.rs` | Spectral noise reduction, hum filter, de-clicker |
+| `src/print/` | The printed effects: `tone.rs` (18) and `space.rs` (17) behind one interface in `mod.rs` |
+| `src/player.rs` | The preview player on the audio thread |
+| `src/peaks.rs` | Min and max per block at several sizes, for drawing long samples |
+| `src/meta.rs` | 24-bit WAV writer with INFO, smpl and acid chunks; metadata reader |
+| `src/library.rs` | The sample library: scan, filter, tags, save, rename, move, delete, the Music link |
+| `src/capture.rs`, `src/json.rs` | PipeWire: `pw-dump` parsing (a small JSON parser) and `pw-record` capture |
+| `src/tests_studio.rs` | Studio tests (recording, edits, work file, effects, repair, library, pages, fake PipeWire) |
 | `examples/snap.rs` | Editor pictures with a generated demo sample |
 
 ## Loading samples
 
 * `Widget::File` with library `samples` (`~/.local/share/nirux-audio/samples/`),
-  extension `wav`, with the kit's import of single files and zip archives.
+  extensions wav, flac, ogg, mp3 and aiff (0.9), with the kit's import of
+  single files and zip archives.
   The path is text slot 0 (`sample`), saved with the project.
 * WAV: PCM 8, 16, 24 and 32 bit, float 32 and 64 bit, plain or
   WAVE_FORMAT_EXTENSIBLE, mono or stereo (more channels: the first two).
@@ -258,6 +274,162 @@ Field Drone; 18 is Scrap Metal Keys).
 * One sample slot; layers were left out to keep the instrument simple.
 * Between whole octaves far above the root some Hermite imaging of the
   band-limited copies remains (about -30 dB on a sawtooth, see above).
-* WAV only (no FLAC or AIFF yet).
+* Desktop and application recording need PipeWire's `pw-record` and
+  `pw-dump`; they were tested with fake tools only (no PipeWire on the
+  build host).
+* Pitch detection gives the periodicity for bells and other inharmonic
+  sounds (not always the heard strike tone); tempo detection folds into
+  70 to 180 BPM.
 * Loading a long file at another rate takes a few seconds on the loader
   thread, during which the old sample keeps playing.
+
+## The studio (0.9)
+
+### Pages
+
+The kit's tabs (`EditorSpec::pages`) switch between PLAY (the sampler as
+before, 34 px lower) and four pages that are each one display the plugin
+draws (`ui.rs`). A page is a list of items (buttons, knobs, text, the
+waveform, list rows) built from the studio's state; drawing, the mouse
+and the hover help walk the same list. Buttons, lamps and knobs are the
+kit's own (`niruaudio::gui::editor::{button, lamp, knob}`), so the pages
+follow the theme. The editor tools' settings (fade curve, gain, levels,
+repair and effect settings) are the studio's, not host parameters: the
+parameter table is unchanged (50 rows) and projects sound the same.
+
+### The work, undo and the work file
+
+The studio keeps the sample being edited as `Audio` at the host rate.
+Every file the loader loads (and the built-in sound) becomes the work.
+Edits run on the studio's worker thread; each result replaces the work,
+the old audio becomes an undo step (at most 40 steps or 1 GB) and the new
+audio goes to the engine through the loader's mailbox, so the keys play
+it at once in every mode. The original file is never written.
+
+About a second after the last edit the worker writes the work to
+`~/.local/share/nirux-audio/nirusample/edits/<name> <date time>.wav`
+(32-bit float, one file per instance life) and points text slot 0 at it,
+so a saved project reopens with the edit; slot 1 remembers the original.
+The loader skips a path the studio set itself. SAVE on LIBRARY points the
+project at the saved library file instead. Old work files are not deleted
+automatically (a saved project may use one); the folder can be emptied by
+hand when no project needs it.
+
+Text slots (append only): sample, original, save_name, save_tags, search,
+rename, entry_tags.
+
+### Recording
+
+* Track input: NIRUSAMPLE has an audio input since 0.9
+  (`Plugin::instrument_input`); the audio thread copies it into a lock-free
+  ring while recording (no allocation, no lock) and measures its peak for
+  the meter while the RECORD page is open. MONITOR adds the input to the
+  output (off by default). In REAPER: arm the track, choose the input and
+  turn on record monitoring.
+* Desktop and one application: the worker runs
+  `pw-record --rate R --channels 2 --format f32 --raw --media-category
+  Capture -P "{ node.name=nirusample-capture ... }" --target X -` and reads
+  raw float frames from its standard output. Desktop: the default sink's
+  monitor (`stream.capture.sink=true`, target the default sink from
+  `pw-dump`'s metadata). One application: target the application's
+  `Stream/Output/Audio` node by its serial, listed from `pw-dump` (our own
+  capture and other recorders left out). No routing in REAPER is needed.
+  Missing tools give "PipeWire tools not found: install pipewire (pw-dump,
+  pw-record)". Hosts checked (2026-11-29): othala and niruxwork (Debian 13,
+  pipewire 1.4.2, package pipewire-bin) and void (pipewire 1.6.12, package
+  pipewire) all have both tools.
+* Threshold start keeps 100 ms before the first sample above the level.
+  The take is stereo, or mono when both sides are equal; at most
+  `MAX_FRAMES` (8 minutes at 48 kHz); the clip lamp lights at 0 dBFS. When
+  it stops, the take becomes the work and the EDIT page opens.
+* The host is kept from letting the plugin sleep while it records or
+  previews (`Plugin::busy`), and a CLAP host that let it sleep is asked to
+  process again (`Shared::wake`).
+
+### Editing
+
+Selections snap to zero crossings (within 10 ms) when SNAP ZERO is on.
+With no selection the tools act on the whole sample (fades, cut, delete,
+crop, silence and learn need a selection). Auto trim keeps 2 ms before and
+4 ms after the parts above the Trim level. Loudness uses BS.1770-4
+integrated loudness and holds the gain back so the peak stays at -0.1
+dBFS. DC removal subtracts the mean and runs an 8 Hz high-pass forward and
+backward. DETECT ROOT runs YIN over the loudest steady frames; SET ROOT
+sets Root and Fine on PLAY. DETECT TEMPO scores the onset envelope's
+autocorrelation from 60 to 200 BPM and snaps loops to whole beats. FIND
+LOOP compares 30 ms before candidate ends and starts (upward zero
+crossings, coarse to fine); CROSSFADE bakes an equal-power crossfade before
+the loop end; USE LOOP sets Loop In, Loop Out and Loop on PLAY.
+
+Repair (each part switched on or off, applied in the order clicks, hum,
+noise): the de-clicker finds outliers of an AR(20) prediction error and
+rebuilds them by least-squares AR interpolation (up to 2 ms); the hum
+filter notches 50 or 60 Hz (or what it finds) and its harmonics forward
+and backward; noise reduction uses the profile LEARNed from a noise-only
+selection, an STFT (2048 at 48 kHz, hop 512) with smoothed gains against
+musical noise. PREVIEW plays up to 20 s of the result without applying it.
+
+### Printed effects
+
+35 effects in `print/` behind one interface (`Effect`: name, group, help,
+up to six knobs, tail, `render(values, input, job)`). PREVIEW renders up to
+20 s of the selection on the worker and plays it; PRINT reuses the preview
+when it covered the whole selection with the same settings, otherwise
+renders it. Effects with a tail (reverbs, delays, resonator) add their
+tail to the audio after the selection (the sample grows at the end);
+length-changing effects (time stretch, varispeed, granular freeze, reverse
+reverb) replace the selection. Inside the sample the printed part is
+crossfaded with the untouched audio over 3 ms at its edges. The page's
+MIX knob shows for effects without a Mix of their own. Convolution uses an
+impulse response from NIRUSPACE's library (`~/.local/share/nirux-audio/ir/`)
+or a built-in dark hall.
+
+Render times for one minute of stereo at 48 kHz in release: most effects
+0.02 to 0.8 s, pitch shift 1.4 s (up to 2.9 s at the extremes).
+
+### Library
+
+`~/.local/share/nirux-audio/samples/<Category>/<name>.wav`, the kit's
+library folder for NIRUSAMPLE, so the File widget's import lands there too.
+SAVE writes 24-bit PCM (plain rounding, no dither) with LIST/INFO (INAM
+name, IGNR category, IKEY tags, ISFT NIRUSAMPLE), `smpl` (unity note, pitch
+fraction, one loop) and `acid` (root, beats, tempo) before the data, and
+creates `~/Music/NIRUX Samples` as a link to the library when the music
+folder exists and nothing has that name. LOAD (or a double click) sets the
+sample and applies the file's root (Root and Fine), loop and tempo; a file
+picked with the Sample button on PLAY gets them when the editor is open.
+No source or licence fields (owner decision).
+
+### Decoders
+
+| Format | Crate | Licence |
+| --- | --- | --- |
+| WAV | own (`wav.rs`) | MIT |
+| FLAC | claxon 0.4.3 | Apache-2.0 |
+| Ogg Vorbis | lewton 0.10.2, ogg 0.8.0 | MIT or Apache-2.0, BSD-3-Clause |
+| MP3 | nanomp3 0.1.1 (a port of minimp3; 0.2 needs Rust 1.89) | MIT or Apache-2.0 |
+| AIFF, AIFC | own (`decode.rs`) | MIT |
+| others | `ffmpeg` and `ffprobe` on PATH, when installed | (a separate program) |
+
+Transitive: byteorder (Unlicense or MIT), tinyvec (Zlib, Apache-2.0 or MIT).
+Test files in `testdata/` are made with ffmpeg (the commands are in the
+tests).
+
+### Studio tests
+
+`tests_studio.rs` (in a private data home): the track input recorded
+exactly and kept from the output without monitoring; the threshold start
+with its pre-roll and a mono take; monitoring; an edit that plays on a key
+at once, undo and redo; the work file a new instance reopens with, and no
+reload of the studio's own file; preview and print with a tail and every
+effect on a short piece; noise learned and reduced; the library round
+trip (24-bit file, category folder, root, fine, loop, tags) and LOAD
+applying them; every page drawn and every button clicked, with help on
+every control; one application recorded through fake `pw-dump` and
+`pw-record` scripts, and the message when the tools are missing. Each
+module has its own unit tests (edits, effects, repair, analysis, decoders,
+WAV metadata, library, JSON, PipeWire parsing and the capture plumbing).
+
+Pictures of the pages: `NIRUAUDIO_SNAP_PAGE=1..4` with the snap tool (run
+it with a temporary `HOME` and `XDG_DATA_HOME`: page 4 writes demo entries
+into the library).

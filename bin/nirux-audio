@@ -59,6 +59,18 @@ case "${1:-list}" in
     else
       printf '· REAPER settings not found; any CLAP, VST3 or LV2 host scans ~/.clap, ~/.vst3 and ~/.lv2\n'
     fi
+    # Optional: NIRUSAMPLE records the desktop or one application through
+    # PipeWire and reads more audio formats through ffmpeg.
+    if command -v pw-record >/dev/null && command -v pw-dump >/dev/null; then
+      printf '✓ PipeWire tools found: NIRUSAMPLE can record the desktop and single applications\n'
+    else
+      printf '· pw-record or pw-dump missing: NIRUSAMPLE records the track input only (install pipewire; Debian: pipewire-bin)\n'
+    fi
+    if command -v ffmpeg >/dev/null; then
+      printf '✓ ffmpeg found: NIRUSAMPLE also loads M4A, Opus and other formats\n'
+    else
+      printf '· ffmpeg not found: NIRUSAMPLE loads WAV, FLAC, Ogg, MP3 and AIFF\n'
+    fi
     printf '· New plugins appear after the host rescans (REAPER: Preferences > Plug-ins > Re-scan).\n'
     [[ $ok == 1 ]]
     ;;
