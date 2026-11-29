@@ -135,6 +135,16 @@ if [[ -d "$STAGE/midi-note-names" ]]; then
   printf "%s✓%s MIDI note names in %s\n" "$G" "$N" "$NN"
 fi
 
+# REAPER scripts (NIRUDRUMS: build multichannel tracks, humanize MIDI):
+# Actions > New action > Load ReaScript, from Scripts/NIRUX.
+for r in "${XDG_CONFIG_HOME:-$HOME/.config}/REAPER" "$HOME/.local/opt/reaper"; do
+  if [[ -f "$r/reaper.ini" ]] && compgen -G "$ROOT/plugins/*/reaper/*.lua" >/dev/null; then
+    mkdir -p "$r/Scripts/NIRUX"
+    cp "$ROOT"/plugins/*/reaper/*.lua "$r/Scripts/NIRUX/"
+    printf "%s✓%s REAPER scripts in %s\n" "$G" "$N" "$r/Scripts/NIRUX"
+  fi
+done
+
 mkdir -p "$BIN"
 sed -e "s|@VERSION@|$VERSION|" -e "s|@PLUGINS@|${plugins[*]}|" bin/nirux-audio > "$BIN/.nirux-audio.new.$$"
 chmod 0755 "$BIN/.nirux-audio.new.$$"

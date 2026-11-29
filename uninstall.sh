@@ -25,6 +25,10 @@ for p in "${PLUGINS[@]}"; do
     rm -f "$r/MIDINoteNames/$name.txt"
   done
 done
+for r in "$CONFIG/REAPER" "$HOME/.local/opt/reaper"; do
+  rm -f "$r/Scripts/NIRUX/NIRUDRUMS - "*.lua
+  rmdir "$r/Scripts/NIRUX" 2>/dev/null || true
+done
 rm -rf "$DATA/nirux-audio/midi-note-names"
 : "$ROOT"
 
