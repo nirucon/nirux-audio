@@ -249,6 +249,13 @@ unsafe extern "C" fn plugin_init<P: Plugin>(p: *const clap_plugin) -> bool {
             }
         }));
     }
+    let host = HostPtr(w.host);
+    *w.shared.on_wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
+        let h = host.get();
+        if let Some(f) = (*h).request_process {
+            f(h);
+        }
+    }));
     true
 }
 
@@ -259,6 +266,11 @@ unsafe extern "C" fn plugin_destroy<P: Plugin>(p: *const clap_plugin) {
         w.editor.lock().unwrap_or_else(|e| e.into_inner()).take();
         w.shared
             .on_edit
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        w.shared
+            .on_wake
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
@@ -586,11 +598,7 @@ impl<P: Plugin> AudioPortsExt<P> {
     };
     unsafe extern "C" fn count(_: *const clap_plugin, is_input: bool) -> u32 {
         if is_input {
-            if P::kind() == PluginKind::Instrument {
-                0
-            } else {
-                1 + P::sidechain() as u32
-            }
+            crate::plugin::audio_inputs::<P>()
         } else {
             1 + P::aux_outputs().len() as u32
         }

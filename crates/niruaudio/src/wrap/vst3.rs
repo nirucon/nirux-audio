@@ -262,10 +262,10 @@ impl<P: Plugin> IComponentTrait for Vst3Plugin<P> {
         let input = dir == BusDirections_::kInput as BusDirection;
         let instrument = P::kind() == PluginKind::Instrument;
         if media_type == MediaTypes_::kAudio as MediaType {
-            match (input, instrument) {
-                (true, true) => 0,
-                (true, false) => 1 + P::sidechain() as int32,
-                (false, _) => 1 + P::aux_outputs().len() as int32,
+            if input {
+                crate::plugin::audio_inputs::<P>() as int32
+            } else {
+                1 + P::aux_outputs().len() as int32
             }
         } else if media_type == MediaTypes_::kEvent as MediaType && input && instrument {
             1
@@ -372,11 +372,7 @@ impl<P: Plugin> IAudioProcessorTrait for Vst3Plugin<P> {
         outputs: *mut SpeakerArrangement,
         num_outs: int32,
     ) -> tresult {
-        let want_in = if P::kind() == PluginKind::Instrument {
-            0
-        } else {
-            1 + P::sidechain() as int32
-        };
+        let want_in = crate::plugin::audio_inputs::<P>() as int32;
         let want_out = 1 + P::aux_outputs().len() as int32;
         if num_ins != want_in || num_outs != want_out {
             return kResultFalse;

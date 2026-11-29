@@ -42,6 +42,18 @@ when there is no room below; the LV2 UI shares the plugin's state when the
 host offers instance access, so displays work there too;
 `Shared::track_name` is the host's name for the track.
 
+More in 0.9: pages. `EditorSpec::pages` names the tabs, drawn as a row of
+buttons in `page_tabs`; `widget_page` gives each widget its page
+(`ALL_PAGES` for every page) and the current page lives in the scope slot
+`page_slot`, so the plugin can read it and switch pages itself. An
+instrument can have the track's audio as its input
+(`Plugin::instrument_input`: its `process` gets the input in `l` and `r`,
+for a sampler that records); `Plugin::busy` keeps the host from letting the
+plugin sleep while it plays a preview or records, and `Shared::wake` asks a
+CLAP host that let it sleep to process again. `gui::editor::{button, lamp,
+knob, label}` draw the kit's own controls for plugins that draw their pages
+themselves.
+
 Other hooks: `latency` and `needs_restart` (the host restarts the plugin when
 its latency must change), `tail_samples`, `self_noise`, `lv2()` (false for
 plugins that load files), `Context::transport` (tempo, song position,

@@ -126,11 +126,26 @@ pub struct EditorSpec {
     /// Choosing a preset leaves the data words (a drum machine's patterns)
     /// as they are; the plugin offers its own way to load them.
     pub presets_keep_data: bool,
+    /// Pages: the names of the tabs (empty: one page, no tabs). The tabs
+    /// are drawn as a row of buttons in `page_tabs`.
+    pub pages: &'static [&'static str],
+    pub page_tabs: R,
+    /// The `Shared::scope` slot that holds the current page, so the plugin
+    /// can read it and switch pages itself.
+    pub page_slot: usize,
+    /// The page of each widget, by index (missing or `ALL_PAGES`: shown on
+    /// every page).
+    pub widget_page: Vec<u8>,
 }
+
+/// `EditorSpec::widget_page`: the widget is on every page.
+pub const ALL_PAGES: u8 = 255;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Hit {
     Widget(usize),
+    /// A page tab.
+    Page(usize),
     Display(usize),
     Segment(usize, usize),
     Prev,
@@ -327,6 +342,9 @@ pub struct Editor {
     frame: Pixmap,
     looks: Vec<Look>,
     header_look: Look,
+    tabs_look: Look,
+    /// The page the faceplate was drawn for.
+    page: usize,
     full: bool,
     // Interaction.
     mouse: (f32, f32),
@@ -408,6 +426,8 @@ impl Editor {
             frame: pixmap(1, 1),
             looks: vec![Look::None; n],
             header_look: Look::None,
+            tabs_look: Look::None,
+            page: 0,
             full: true,
             mouse: (-1.0, -1.0),
             hover: None,
@@ -586,7 +606,10 @@ impl Editor {
         {
             let mut c = Canvas::new(&mut self.base, scale, &mut self.fonts);
             draw_faceplate(&mut c, &spec, &pal, info);
-            for wdg in &spec.widgets {
+            for (i, wdg) in spec.widgets.iter().enumerate() {
+                if !on_page(&spec, i, self.page) {
+                    continue;
+                }
                 draw_static(&mut c, wdg, &pal, params);
                 if let (Widget::Display { rect, id }, Some(bg)) = (wdg, spec.draw_background) {
                     bg(*id, &mut c, *rect, &pal);
@@ -607,6 +630,28 @@ impl Editor {
             *l = Look::None;
         }
         self.header_look = Look::None;
+        self.tabs_look = Look::None;
+    }
+
+    /// The page the plugin asks for (its scope slot).
+    fn wanted_page(&self) -> usize {
+        if self.spec.pages.is_empty() {
+            return 0;
+        }
+        let v = self
+            .shared
+            .scope
+            .get(self.spec.page_slot)
+            .map_or(0.0, |s| s.get());
+        (v.max(0.0) as usize).min(self.spec.pages.len() - 1)
+    }
+
+    /// The tab of page `k`.
+    fn tab_rect(&self, k: usize) -> R {
+        let r = self.spec.page_tabs;
+        let n = self.spec.pages.len().max(1) as f32;
+        let w = r.w / n;
+        R::new(r.x + k as f32 * w + 1.0, r.y, w - 2.0, r.h)
     }
 
     // ------------------------------------------------------------ input
@@ -656,7 +701,15 @@ impl Editor {
                 return Some(h);
             }
         }
+        for k in 0..self.spec.pages.len() {
+            if self.tab_rect(k).contains(x, y) {
+                return Some(Hit::Page(k));
+            }
+        }
         for (i, w) in self.spec.widgets.iter().enumerate() {
+            if !on_page(&self.spec, i, self.page) {
+                continue;
+            }
             match w {
                 Widget::Knob {
                     x: cx, y: cy, size, ..
@@ -846,6 +899,12 @@ impl Editor {
                     self.show_value(param);
                 }
             }
+            Hit::Page(k) => {
+                if let Some(s) = self.shared.scope.get(self.spec.page_slot) {
+                    s.set(k as f32);
+                }
+                self.set_page(k);
+            }
             Hit::Prev => self.step_preset(-1, shift),
             Hit::Next => self.step_preset(1, shift),
             Hit::Star => self.toggle_favorite(),
@@ -879,6 +938,21 @@ impl Editor {
             }
             Hit::Menu(_) => {}
         }
+    }
+
+    /// Show page `k` (the faceplate is drawn again for its controls).
+    fn set_page(&mut self, k: usize) {
+        if k == self.page {
+            return;
+        }
+        if let Some(i) = self.display_drag.take() {
+            let (x, y) = self.mouse;
+            self.display_event(i, MouseEvent::Up, x, y);
+        }
+        self.drag = None;
+        self.page = k;
+        self.hover = None;
+        self.rebuild();
     }
 
     pub fn mouse_up(&mut self, button: u8) {
@@ -1995,6 +2069,10 @@ impl Editor {
             }
             self.apply_theme();
         }
+        let want = self.wanted_page();
+        if want != self.page {
+            self.set_page(want);
+        }
         let act = self
             .shared
             .meters
@@ -2127,6 +2205,7 @@ impl Editor {
         match self.hover? {
             Hit::Prev => Some(format!("BACK IN {} (SHIFT: ALL)", list())),
             Hit::Next => Some(format!("NEXT IN {} (SHIFT: ALL)", list())),
+            Hit::Page(k) => Some(format!("{} PAGE", self.spec.pages.get(k)?.to_uppercase())),
             Hit::Star if self.is_favorite() => Some("REMOVE FROM FAVORITES".into()),
             Hit::Star => Some("ADD TO FAVORITES".into()),
             _ => None,
@@ -2240,8 +2319,22 @@ impl Editor {
             self.header_look = hl;
             dirty.push(r);
         }
+        if !self.spec.pages.is_empty() {
+            let tl = Look::Header(format!("{}|{:?}", self.page, self.hover));
+            if full || tl != self.tabs_look {
+                let r = self.spec.page_tabs.grow(1.0);
+                self.begin_region(r);
+                self.draw_tabs();
+                self.end_region();
+                self.tabs_look = tl;
+                dirty.push(r);
+            }
+        }
         let widgets = self.spec.widgets.clone();
         for (i, w) in widgets.iter().enumerate() {
+            if !on_page(&self.spec, i, self.page) {
+                continue;
+            }
             let look = self.widget_look(w, i, now);
             if !full && look == self.looks[i] {
                 continue;
@@ -2557,6 +2650,37 @@ impl Editor {
         self.sprites = sprites;
     }
 
+    /// The page tabs: a row of buttons, the current one lit.
+    fn draw_tabs(&mut self) {
+        let pal = self.pal;
+        let page = self.page;
+        let hover = match self.hover {
+            Some(Hit::Page(k)) => Some(k),
+            _ => None,
+        };
+        let rects: Vec<R> = (0..self.spec.pages.len())
+            .map(|k| self.tab_rect(k))
+            .collect();
+        let pages = self.spec.pages;
+        let mut c = self.canvas(None);
+        for (k, (name, br)) in pages.iter().zip(rects).enumerate() {
+            let on = k == page;
+            button(&mut c, br, &pal, hover == Some(k), on);
+            lamp(&mut c, br.x + 10.0, br.cy(), 2.8, &pal, on);
+            c.text_spaced(
+                Face::Sans,
+                9.5,
+                br.cx() + 6.0,
+                br.cy() - 6.0,
+                Align::Center,
+                if on { pal.text } else { pal.label },
+                1.0,
+                &name.to_uppercase(),
+                0.8,
+            );
+        }
+    }
+
     fn draw_menu(&mut self, m: &Menu) {
         let pal = self.pal;
         let mut c = self.canvas(None);
@@ -2860,7 +2984,16 @@ fn draw_static(c: &mut Canvas, w: &Widget, pal: &Palette, params: &[ParamInfo]) 
     }
 }
 
-fn button(c: &mut Canvas, r: R, pal: &Palette, hover: bool, lit: bool) {
+/// Whether widget `i` shows on page `page`.
+fn on_page(spec: &EditorSpec, i: usize, page: usize) -> bool {
+    match spec.widget_page.get(i) {
+        None => true,
+        Some(&p) => p == ALL_PAGES || p as usize == page,
+    }
+}
+
+/// A NIRUX push button (plugins that draw their own buttons use it too).
+pub fn button(c: &mut Canvas, r: R, pal: &Palette, hover: bool, lit: bool) {
     c.rrect(
         r.grow(0.5),
         4.0,
@@ -2887,7 +3020,8 @@ fn button(c: &mut Canvas, r: R, pal: &Palette, hover: bool, lit: bool) {
     );
 }
 
-fn lamp(c: &mut Canvas, x: f32, y: f32, r: f32, pal: &Palette, on: bool) {
+/// A round lamp, lit or off.
+pub fn lamp(c: &mut Canvas, x: f32, y: f32, r: f32, pal: &Palette, on: bool) {
     if on {
         c.circle(x, y, r * 2.2, pal.led, 0.16);
         c.circle(x, y, r, pal.led, 1.0);
@@ -2923,13 +3057,79 @@ fn knob_dynamic(
     pal: &Palette,
     hot: bool,
 ) {
+    // A bipolar parameter (min < 0 < max) lights from the centre.
+    let bipolar = p.min < 0.0 && p.max > 0.0;
+    knob_face(
+        c,
+        x,
+        y,
+        size,
+        p.to_normalized(v),
+        bipolar,
+        &p.format(v),
+        pal,
+        hot,
+    );
+}
+
+/// A whole knob as the editor draws it (label, scale, skirt, cap, value),
+/// for plugins that draw their own controls: `n` is the position 0..1,
+/// `text` the value read-out.
+#[allow(clippy::too_many_arguments)]
+pub fn knob(
+    c: &mut Canvas,
+    x: f32,
+    y: f32,
+    size: f32,
+    label: &str,
+    n: f32,
+    bipolar: bool,
+    text: &str,
+    pal: &Palette,
+    hot: bool,
+) {
     let r = size * 0.5;
-    let n = p.to_normalized(v);
+    engraved(c, x, y - r - 17.0, Align::Center, pal, label, 8.5);
+    for k in 0..=10 {
+        let a = (-135.0 + 27.0 * k as f32).to_radians();
+        let rr = r + 4.5;
+        let big = k % 5 == 0;
+        c.circle(
+            x + rr * a.sin(),
+            y - rr * a.cos(),
+            if big { 1.3 } else { 0.8 },
+            pal.label,
+            0.8,
+        );
+    }
+    c.circle(x + 1.0, y + 2.0, r - 1.0, Rgb::BLACK, 0.35);
+    c.disc(x, y, r - 2.0, pal.knob_hi, pal.knob.mix(Rgb::BLACK, 0.4));
+    knob_face(c, x, y, size, n, bipolar, text, pal, hot);
+}
+
+/// Engraved text on the faceplate (group titles, labels).
+pub fn label(c: &mut Canvas, x: f32, y: f32, align: Align, pal: &Palette, text: &str, size: f32) {
+    engraved(c, x, y, align, pal, text, size);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn knob_face(
+    c: &mut Canvas,
+    x: f32,
+    y: f32,
+    size: f32,
+    n: f32,
+    bipolar: bool,
+    text: &str,
+    pal: &Palette,
+    hot: bool,
+) {
+    let r = size * 0.5;
+    let n = n.clamp(0.0, 1.0);
     let a0 = (-135.0f32).to_radians();
     let a1 = (135.0f32).to_radians();
     let av = a0 + (a1 - a0) * n;
-    // A bipolar parameter (min < 0 < max) lights from the centre.
-    let from = if p.min < 0.0 && p.max > 0.0 { 0.0 } else { a0 };
+    let from = if bipolar { 0.0 } else { a0 };
     // The value ring sits on the knob's skirt.
     let ring_r = r - 3.5;
     c.arc(x, y, ring_r, a0, a1, Rgb::BLACK, 0.45, 3.0);
@@ -2967,9 +3167,8 @@ fn knob_dynamic(
     );
     // Value read-out, smaller when a long one (a genre name) would be cut
     // off at the edges of the knob's area.
-    let text = p.format(v);
     let room = size + 14.0;
-    let wide = c.text_width(Face::Mono, 8.5, &text, 1.0);
+    let wide = c.text_width(Face::Mono, 8.5, text, 1.0);
     let pt = if wide > room {
         (8.5 * room / wide).max(6.0)
     } else {
@@ -2983,7 +3182,7 @@ fn knob_dynamic(
         Align::Center,
         if hot { pal.accent } else { pal.label },
         1.0,
-        &text,
+        text,
     );
 }
 

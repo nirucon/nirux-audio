@@ -184,6 +184,12 @@ pub trait Plugin: Send + 'static {
     fn sidechain() -> bool {
         false
     }
+    /// Instruments only: whether the instrument also has the track's audio
+    /// as an input (a sampler that records). Its `process` then gets the
+    /// input in `l` and `r` instead of silence and writes its sound there.
+    fn instrument_input() -> bool {
+        false
+    }
     /// 32-bit words saved with the project besides the parameters (a drum
     /// machine's patterns). Read and written lock-free via `Shared::data`.
     fn data_len() -> usize {
@@ -267,6 +273,11 @@ pub trait Plugin: Send + 'static {
     fn self_noise(_values: &[f32]) -> bool {
         false
     }
+    /// Whether the instance makes sound on its own right now (a preview
+    /// playing, a recording armed): the host is not told it may sleep.
+    fn busy(&self) -> bool {
+        false
+    }
     /// Gain reduction to show (dB, positive), read after `process`.
     fn reduction_db(&self) -> f32 {
         0.0
@@ -293,6 +304,16 @@ pub fn editor_spec<P: Plugin>() -> crate::gui::EditorSpec {
     spec.help = Some(P::display_help);
     spec.presets_keep_data = !P::presets_load_data();
     spec
+}
+
+/// Audio input ports of `P`: effects have the main input (and the
+/// sidechain), instruments none unless `Plugin::instrument_input`.
+pub fn audio_inputs<P: Plugin>() -> u32 {
+    if P::kind() == PluginKind::Instrument {
+        P::instrument_input() as u32
+    } else {
+        1 + P::sidechain() as u32
+    }
 }
 
 /// The shared state for a new instance of `P`.
@@ -476,7 +497,7 @@ impl<P: Plugin> Instance<P> {
                     in_sq[c] += s * s;
                 }
             }
-            if P::kind() == PluginKind::Instrument {
+            if P::kind() == PluginKind::Instrument && !P::instrument_input() {
                 l.fill(0.0);
                 r.fill(0.0);
             }
@@ -573,7 +594,10 @@ impl<P: Plugin> Instance<P> {
             self.silent_for += n;
         }
         // Silent for two seconds and nothing of its own: sleep.
-        if self.silent_for > (self.sample_rate * 2.0) as usize && !P::self_noise(&self.values) {
+        if self.silent_for > (self.sample_rate * 2.0) as usize
+            && !P::self_noise(&self.values)
+            && !plugin.busy()
+        {
             Status::Silent
         } else {
             Status::Sound

@@ -257,10 +257,14 @@ pub fn clap(path: &str, gui: bool, interact: bool) -> Vec<HostParam> {
         let n_outs = ((*ap).count.unwrap())(p, false) as usize;
         let n_ins = ((*ap).count.unwrap())(p, true) as usize;
         if instrument {
+            // A sampler that records has the track's audio as its input.
             check(
-                n_ins == 0,
-                "an instrument with a note input and no audio input",
+                n_ins <= 1,
+                "an instrument with a note input and at most a track input",
             );
+            if n_ins == 1 {
+                println!("       a track input (recording)");
+            }
         }
         if n_outs > 1 {
             println!("       {} extra stereo outputs", n_outs - 1);

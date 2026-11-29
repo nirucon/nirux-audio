@@ -108,6 +108,9 @@ pub struct Shared {
     pub status_gen: AtomicU64,
     /// Called after the editor queued an edit (CLAP asks the host to flush).
     pub on_edit: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    /// Asks the host to call `process` again after the plugin let it
+    /// sleep (CLAP request_process); see `wake`.
+    pub on_wake: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -148,6 +151,7 @@ impl Shared {
             restart: AtomicBool::new(false),
             sample_rate: AtomicF32::new(48000.0),
             on_edit: Mutex::new(None),
+            on_wake: Mutex::new(None),
         }
     }
 
@@ -360,6 +364,17 @@ impl Shared {
         if *s != text {
             *s = text.to_string();
             self.status_gen.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    /// The plugin is about to make sound on its own (a preview, a
+    /// recording): ask a host that let it sleep to process again. Not for
+    /// the audio thread.
+    pub fn wake(&self) {
+        if let Ok(f) = self.on_wake.lock() {
+            if let Some(f) = f.as_ref() {
+                f();
+            }
         }
     }
 
