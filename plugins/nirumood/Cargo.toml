@@ -1,0 +1,17 @@
+[package]
+name = "nirumood"
+description = "NIRUMOOD: Classic ladder-filter analog synthesizer for basses, leads, sequences and sweeps for the NIRUX desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+niruaudio.workspace = true
+
+[dev-dependencies]
+niruaudio = { workspace = true, features = ["snap"] }

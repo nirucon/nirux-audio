@@ -215,6 +215,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nirudrums"
+version = "0.7.1"
+dependencies = [
+ "niruaudio",
+]
+
+[[package]]
 name = "nirueq"
 version = "0.7.1"
 dependencies = [
@@ -257,6 +264,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nirumood"
+version = "0.7.1"
+dependencies = [
+ "niruaudio",
+]
+
+[[package]]
 name = "nirunam"
 version = "0.7.1"
 dependencies = [
@@ -279,6 +293,13 @@ dependencies = [
 
 [[package]]
 name = "niruspace"
+version = "0.7.1"
+dependencies = [
+ "niruaudio",
+]
+
+[[package]]
+name = "nirustrip"
 version = "0.7.1"
 dependencies = [
  "niruaudio",
