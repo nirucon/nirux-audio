@@ -535,18 +535,30 @@ fn one_application_is_recorded_through_fake_pipewire_tools() {
     assert_eq!(s.state().graph.as_ref().map(|g| g.apps.len()), Some(1));
     s.state().app = Some(0);
     s.rec_start();
-    assert_eq!(s.rec.load(Ordering::Acquire), studio::REC_ON, "{}", s.state().note);
+    assert_eq!(
+        s.rec.load(Ordering::Acquire),
+        studio::REC_ON,
+        "{}",
+        s.state().note
+    );
     // Collect until the fake has delivered everything.
     let t = Instant::now();
     while s.state().take.data.len() < frames * 2 {
-        assert!(t.elapsed() < Duration::from_secs(10), "{}", s.state().take.data.len());
+        assert!(
+            t.elapsed() < Duration::from_secs(10),
+            "{}",
+            s.state().take.data.len()
+        );
         s.work();
         std::thread::sleep(Duration::from_millis(5));
     }
     s.rec_stop();
     std::env::set_var("PATH", old_path);
     let args = std::fs::read_to_string(bin.join("args.txt")).unwrap();
-    assert!(args.contains("--raw") && args.contains("--format f32"), "{args}");
+    assert!(
+        args.contains("--raw") && args.contains("--format f32"),
+        "{args}"
+    );
     let st = s.state();
     assert_eq!(st.audio.channels(), 2);
     assert_eq!(st.audio.len(), frames);
