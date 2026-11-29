@@ -1,0 +1,20 @@
+# A state radio studio: cold valves and iron, hum and hiss, a slow leveller.
+name = "Eastern Bloc Broadcast"
+category = "Character"
+tags = "radio, retro, noir, dark"
+
+[params]
+model = "Iron"
+drive = 45
+hpf = 100
+lpf = 8000
+hm_gain = 3
+hm_freq = 2000
+comp_in = 1
+threshold = -24
+ratio = 4
+attack = 20
+release = 500
+makeup = 3
+noise = 6
+output = 0.2

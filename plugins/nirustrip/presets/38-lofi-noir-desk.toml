@@ -1,0 +1,14 @@
+# A narrow, smoky band: an old cheap desk with the ends cut off.
+name = "Lofi Noir Desk"
+category = "Character"
+tags = "lofi, noir, retro"
+
+[params]
+model = "Garage"
+drive = 55
+hpf = 200
+lpf = 6000
+lm_gain = 3
+lm_freq = 1000
+noise = 0
+output = -0.7

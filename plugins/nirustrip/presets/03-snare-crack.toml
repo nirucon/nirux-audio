@@ -1,0 +1,22 @@
+# A snare that cracks: stepped mid lift, air, a fast aggressive VCA.
+name = "Snare Crack"
+category = "Drums"
+tags = "drums, snare, punch"
+
+[params]
+model = "Coast"
+drive = 45
+hpf = 80
+lm_gain = 4
+lm_freq = 200
+hm_gain = 4
+hm_freq = 5000
+high_gain = 2
+high_freq = 10000
+comp_in = 1
+threshold = -20
+ratio = 4
+attack = 3
+release = 90
+makeup = 3
+output = -0.9

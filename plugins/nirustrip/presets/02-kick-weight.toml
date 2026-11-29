@@ -1,0 +1,23 @@
+# A kick with weight under it: resonant low shelf, boxy mids out, diode glue.
+name = "Kick Weight"
+category = "Drums"
+tags = "drums, kick, doom"
+
+[params]
+model = "Albion"
+drive = 40
+hpf = 25
+low_gain = 5
+low_freq = 60
+lm_gain = -4
+lm_freq = 360
+lm_q = 1.2
+hm_gain = 3
+hm_freq = 3200
+comp_in = 1
+threshold = -18
+ratio = 4
+attack = 20
+release = 120
+makeup = 2
+output = -0.2

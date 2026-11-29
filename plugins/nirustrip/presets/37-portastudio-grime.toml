@@ -1,0 +1,17 @@
+# The cassette desk input pushed into the red, hiss included.
+name = "Portastudio Grime"
+category = "Character"
+tags = "lofi, retro, grime"
+
+[params]
+model = "Porta"
+input = 8
+drive = 80
+hpf = 80
+lm_gain = 2
+lm_freq = 1000
+high_gain = -2
+high_freq = 10000
+noise = 4
+quality = "4x"
+output = 1.6

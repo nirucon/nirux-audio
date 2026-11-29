@@ -1,0 +1,20 @@
+# Drum subgroup on the 1980s VCA desk: clean, punchy, fast.
+name = "Drum Bus Glue Regent"
+category = "Drum bus"
+tags = "drums, bus, glue, punch"
+
+[params]
+model = "Regent"
+mode = "Group"
+drive = 30
+low_gain = 1.5
+low_freq = 60
+hm_gain = 1.5
+hm_freq = 4000
+comp_in = 1
+threshold = -18
+ratio = 4
+attack = 10
+release = 100
+makeup = 2.5
+output = 0.8

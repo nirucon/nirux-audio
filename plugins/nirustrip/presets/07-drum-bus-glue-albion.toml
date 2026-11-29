@@ -1,0 +1,20 @@
+# Drum subgroup on the class-A desk: diode-bridge glue and thick iron.
+name = "Drum Bus Glue Albion"
+category = "Drum bus"
+tags = "drums, bus, glue"
+
+[params]
+model = "Albion"
+mode = "Group"
+drive = 40
+low_gain = 2
+low_freq = 60
+high_gain = 2
+high_freq = 12000
+comp_in = 1
+threshold = -18
+ratio = 3
+attack = 10
+release = 200
+makeup = 2
+output = 1.3

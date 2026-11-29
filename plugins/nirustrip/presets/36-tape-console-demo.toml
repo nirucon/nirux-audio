@@ -1,0 +1,18 @@
+# A four-track demo mix: the cassette desk's narrow band, saturation and hiss.
+name = "Tape Console Demo"
+category = "Character"
+tags = "tape, retro, lofi, bus"
+
+[params]
+model = "Porta"
+mode = "Bus"
+drive = 50
+hpf = 40
+comp_in = 1
+threshold = -18
+ratio = 3
+attack = 10
+release = 200
+makeup = 1.5
+noise = 0
+output = 1.1

@@ -1,0 +1,21 @@
+# A close whisper in a smoky club: bright valve air and room hiss behind it.
+name = "Noir Whisper"
+category = "Vocals"
+tags = "vocal, noir, whisper"
+
+[params]
+model = "Valve"
+drive = 25
+hpf = 120
+lm_gain = -2
+lm_freq = 500
+high_gain = 4
+high_freq = 10000
+comp_in = 1
+threshold = -30
+ratio = 4
+attack = 5
+release = 200
+makeup = 6
+noise = 0
+output = 2.8

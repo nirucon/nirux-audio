@@ -1,0 +1,19 @@
+# A last gentle touch on the master: a hint of valve, a slow optical lean and air.
+name = "Master Bus Gentle"
+category = "Mix bus"
+tags = "master, bus, gentle"
+
+[params]
+model = "Valve"
+mode = "Bus"
+drive = 15
+high_gain = 1.5
+high_freq = 15000
+comp_in = 1
+comp_type = "Opto"
+threshold = -16
+ratio = 1.5
+attack = 30
+release = 600
+makeup = 0.5
+output = 1.1

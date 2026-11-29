@@ -1,0 +1,22 @@
+# A deep goth voice: chest weight from the iron, a dark top, slow glue.
+name = "Goth Baritone"
+category = "Vocals"
+tags = "vocal, goth, dark"
+
+[params]
+model = "Iron"
+drive = 40
+hpf = 60
+low_gain = 3
+low_freq = 80
+hm_gain = 2
+hm_freq = 2000
+high_gain = -1
+high_freq = 9000
+comp_in = 1
+threshold = -22
+ratio = 3
+attack = 15
+release = 300
+makeup = 3
+output = 0.7

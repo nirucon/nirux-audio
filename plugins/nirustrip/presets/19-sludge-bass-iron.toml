@@ -1,0 +1,23 @@
+# Doom and sludge bass: the heavy iron saturates the low notes first.
+name = "Sludge Bass Iron"
+category = "Bass"
+tags = "bass, doom, sludge"
+
+[params]
+model = "Iron"
+input = 4
+drive = 70
+hpf = 35
+low_gain = 2
+low_freq = 80
+lm_gain = -2
+lm_freq = 250
+hm_gain = 3
+hm_freq = 1000
+comp_in = 1
+threshold = -22
+ratio = 4
+attack = 20
+release = 250
+makeup = 3
+output = 6.6

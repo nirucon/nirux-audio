@@ -1,0 +1,22 @@
+# Acoustic guitar, lyre or dulcimer: valve warmth, boom out, a woody top.
+name = "Pagan Acoustic"
+category = "Guitars"
+tags = "acoustic, pagan, folk"
+
+[params]
+model = "Valve"
+drive = 30
+hpf = 90
+lm_gain = -3
+lm_freq = 200
+hm_gain = 2
+hm_freq = 5600
+high_gain = 2
+high_freq = 15000
+comp_in = 1
+threshold = -22
+ratio = 3
+attack = 15
+release = 250
+makeup = 2
+output = 1.9

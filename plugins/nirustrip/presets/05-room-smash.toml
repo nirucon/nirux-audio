@@ -1,0 +1,20 @@
+# Room mics crushed by an all-out FET and blended back under the kit.
+name = "Room Smash"
+category = "Drums"
+tags = "drums, room, industrial"
+
+[params]
+model = "Rook"
+drive = 60
+hpf = 60
+high_gain = 2
+high_freq = 10000
+comp_in = 1
+comp_type = "FET"
+threshold = -34
+ratio = 20
+attack = 0.5
+release = 80
+makeup = 12
+comp_mix = 60
+output = 3.8

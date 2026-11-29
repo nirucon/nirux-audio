@@ -1,0 +1,22 @@
+# A DI bass made thick: class-A saturation, a resonant low lift, mid growl.
+name = "Bass DI Thickener"
+category = "Bass"
+tags = "bass, warm"
+
+[params]
+model = "Albion"
+drive = 55
+hpf = 30
+low_gain = 3
+low_freq = 60
+lm_gain = 2
+lm_freq = 700
+high_gain = -2
+high_freq = 10000
+comp_in = 1
+threshold = -20
+ratio = 4
+attack = 15
+release = 150
+makeup = 3
+output = 1.4

@@ -1,0 +1,21 @@
+# A lead synth that bites: the cheap desk's hard clip and a forward mid.
+name = "Retro Dark Lead"
+category = "Synths"
+tags = "lead, retro, synth"
+
+[params]
+model = "Garage"
+input = 4
+drive = 60
+hpf = 120
+hm_gain = 4
+hm_freq = 2000
+high_gain = 2
+high_freq = 12000
+comp_in = 1
+threshold = -20
+ratio = 4
+attack = 5
+release = 120
+makeup = 2
+output = 1.7

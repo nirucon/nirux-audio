@@ -1,0 +1,24 @@
+# A synth subgroup through discrete op-amps: weight, edge, mud out and VCA glue after the EQ.
+name = "Synth Bus Analog"
+category = "Synths"
+tags = "synth, bus, analog, retro"
+
+[params]
+model = "Coast"
+mode = "Group"
+order = "Dyn > EQ"
+drive = 50
+hpf = 30
+low_gain = 3
+low_freq = 100
+lm_gain = -2
+lm_freq = 400
+high_gain = 3
+high_freq = 12500
+comp_in = 1
+threshold = -18
+ratio = 2
+attack = 10
+release = 200
+makeup = 1.5
+output = -0.3

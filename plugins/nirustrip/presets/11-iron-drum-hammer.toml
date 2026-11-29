@@ -1,0 +1,23 @@
+# Death industrial drums: driven Eastern iron and a slow vari-mu clamp.
+name = "Iron Drum Hammer"
+category = "Drum bus"
+tags = "drums, bus, industrial, doom"
+
+[params]
+model = "Iron"
+mode = "Group"
+input = 6
+drive = 75
+hpf = 35
+low_gain = 3
+low_freq = 80
+lm_gain = -3
+lm_freq = 500
+comp_in = 1
+threshold = -24
+ratio = 8
+attack = 5
+release = 250
+makeup = 4
+comp_mix = 80
+output = 7.4

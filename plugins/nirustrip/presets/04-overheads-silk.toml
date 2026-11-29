@@ -1,0 +1,14 @@
+# Cymbals and room with a silky class-A top and the low end thinned.
+name = "Overheads Silk"
+category = "Drums"
+tags = "drums, overheads, air"
+
+[params]
+model = "Albion"
+drive = 25
+hpf = 160
+lm_gain = -2
+lm_freq = 360
+high_gain = 3
+high_freq = 16000
+output = 1.5

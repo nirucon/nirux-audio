@@ -1,0 +1,15 @@
+# Organ and drones for funeral doom: valve bloom and the program low lift.
+name = "Funeral Organ Weight"
+category = "Character"
+tags = "organ, doom, funeral"
+
+[params]
+model = "Valve"
+eq_mode = "Program"
+drive = 50
+low_gain = 5
+low_freq = 50
+atten = 4
+high_gain = -2
+high_freq = 10000
+output = 0.1

@@ -1,0 +1,22 @@
+# A lead vocal on the class-A desk: low cut, presence, air, gentle diode control.
+name = "Warm Vocal Channel"
+category = "Vocals"
+tags = "vocal, warm"
+
+[params]
+model = "Albion"
+drive = 30
+hpf = 80
+lm_gain = -2
+lm_freq = 360
+hm_gain = 3
+hm_freq = 3200
+high_gain = 2
+high_freq = 12000
+comp_in = 1
+threshold = -22
+ratio = 3
+attack = 10
+release = 150
+makeup = 3
+output = 0.2

@@ -1,0 +1,15 @@
+# A drone through cold Eastern iron: sub bloom, a closed top, faint hum.
+name = "Dark Ambient Drone"
+category = "Synths"
+tags = "drone, dark ambient, doom"
+
+[params]
+model = "Iron"
+drive = 50
+lpf = 7000
+low_gain = 3
+low_freq = 40
+hm_gain = -2
+hm_freq = 2000
+noise = -6
+output = 0.2

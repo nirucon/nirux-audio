@@ -1,4 +1,6 @@
+# A clean start: the British class-A desk with a little colour, EQ flat, dynamics out.
 name = "Init"
 category = "Start"
+tags = "channel, clean"
 
 [params]

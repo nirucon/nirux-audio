@@ -1,0 +1,23 @@
+# A 1960s announcer: valve warmth, a lifted presence and a soft leveller.
+name = "Broadcast Valve Voice"
+category = "Vocals"
+tags = "vocal, radio, retro, noir"
+
+[params]
+model = "Valve"
+drive = 40
+hpf = 100
+low_gain = -2
+low_freq = 100
+hm_gain = 3
+hm_freq = 2800
+high_gain = -2
+high_freq = 10000
+comp_in = 1
+threshold = -24
+ratio = 4
+attack = 10
+release = 400
+makeup = 4
+noise = -6
+output = 0.8

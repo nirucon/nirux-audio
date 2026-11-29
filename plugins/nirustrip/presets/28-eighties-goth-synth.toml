@@ -1,0 +1,20 @@
+# Goth and darkwave synths: the clean 1980s desk with gloss and VCA snap.
+name = "Eighties Goth Synth"
+category = "Synths"
+tags = "synth, goth, 80s"
+
+[params]
+model = "Regent"
+drive = 30
+hpf = 60
+lm_gain = -2
+lm_freq = 400
+high_gain = 3
+high_freq = 10000
+comp_in = 1
+threshold = -18
+ratio = 3
+attack = 10
+release = 150
+makeup = 2
+output = 0.0

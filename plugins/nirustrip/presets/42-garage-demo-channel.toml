@@ -1,0 +1,18 @@
+# A 1990s home-studio channel: bright, a little hard, cheap and honest.
+name = "Garage Demo Channel"
+category = "Character"
+tags = "channel, retro, 90s"
+
+[params]
+model = "Garage"
+drive = 40
+hpf = 80
+high_gain = 3
+high_freq = 12000
+comp_in = 1
+threshold = -20
+ratio = 4
+attack = 5
+release = 100
+makeup = 2
+output = 0.6

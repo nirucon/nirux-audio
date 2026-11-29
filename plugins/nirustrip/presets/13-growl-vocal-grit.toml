@@ -1,0 +1,21 @@
+# Death growls pushed into a fat rock preamp with FET bite and mid bark.
+name = "Growl Vocal Grit"
+category = "Vocals"
+tags = "vocal, growl, death, doom"
+
+[params]
+model = "Rook"
+input = 6
+drive = 75
+hpf = 120
+lm_gain = -3
+lm_freq = 400
+hm_gain = 5
+hm_freq = 1500
+comp_in = 1
+threshold = -24
+ratio = 8
+attack = 1
+release = 80
+makeup = 4
+output = 8.0

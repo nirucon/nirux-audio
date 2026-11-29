@@ -1,0 +1,24 @@
+# Frame drums and toms: gated, a fat rock preamp and a peaky body.
+name = "Ritual Drum Channel"
+category = "Drums"
+tags = "drums, ritual, pagan, perc"
+
+[params]
+model = "Rook"
+drive = 50
+hpf = 50
+low_gain = 4
+low_freq = 100
+lm_gain = -3
+lm_freq = 400
+hm_gain = 3
+hm_freq = 3000
+comp_in = 1
+threshold = -20
+ratio = 4
+attack = 8
+release = 150
+makeup = 3
+gate = -42
+gate_range = 30
+output = 1.1

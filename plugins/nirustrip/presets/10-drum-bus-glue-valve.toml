@@ -1,0 +1,20 @@
+# Drum subgroup through valves: rounded transients, an optical squeeze.
+name = "Drum Bus Glue Valve"
+category = "Drum bus"
+tags = "drums, bus, glue, warm"
+
+[params]
+model = "Valve"
+mode = "Group"
+drive = 40
+low_gain = 2
+low_freq = 100
+high_gain = -1
+high_freq = 10000
+comp_in = 1
+threshold = -20
+ratio = 3
+attack = 10
+release = 300
+makeup = 2
+output = 2.9

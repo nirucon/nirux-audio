@@ -1,0 +1,23 @@
+# Choirs and string sections: a warm low lift, honk out, a soft top.
+name = "Choir and Strings Warmth"
+category = "Vocals"
+tags = "choir, strings, warm, cinematic"
+
+[params]
+model = "Albion"
+drive = 30
+hpf = 50
+low_gain = 2
+low_freq = 110
+lm_gain = -2
+lm_freq = 700
+high_gain = 2
+high_freq = 16000
+comp_in = 1
+comp_type = "Opto"
+threshold = -24
+ratio = 2
+attack = 20
+release = 500
+makeup = 2
+output = 2.8

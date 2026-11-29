@@ -1,0 +1,16 @@
+# The boost-and-cut trick on the valve desk: a firm bottom, the mud dipped.
+name = "Program EQ Low Lift"
+category = "Mix bus"
+tags = "bus, program eq, bass"
+
+[params]
+model = "Valve"
+mode = "Bus"
+eq_mode = "Program"
+drive = 25
+low_gain = 6
+low_freq = 50
+atten = 5
+high_gain = 2
+high_freq = 10000
+output = 0.2

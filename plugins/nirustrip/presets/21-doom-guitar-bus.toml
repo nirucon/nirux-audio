@@ -1,0 +1,23 @@
+# Doubled doom guitars: a fat rock desk group, fizz cut, vari-mu weight.
+name = "Doom Guitar Bus"
+category = "Guitars"
+tags = "guitar, doom, bus"
+
+[params]
+model = "Rook"
+mode = "Group"
+drive = 45
+hpf = 70
+lpf = 9000
+lm_gain = 2
+lm_freq = 800
+hm_gain = -2
+hm_freq = 3000
+comp_in = 1
+comp_type = "Vari-mu"
+threshold = -18
+ratio = 3
+attack = 20
+release = 300
+makeup = 2
+output = -0.6

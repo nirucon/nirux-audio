@@ -1,0 +1,20 @@
+# Pads made softer and older: valve haze, a dull top, a breathing opto.
+name = "Ambient Pad Softening"
+category = "Synths"
+tags = "pad, ambient, warm"
+
+[params]
+model = "Valve"
+drive = 35
+lpf = 9000
+lm_gain = -1.5
+lm_freq = 500
+high_gain = -3
+high_freq = 10000
+comp_in = 1
+threshold = -26
+ratio = 2
+attack = 30
+release = 800
+makeup = 2
+output = 5.2

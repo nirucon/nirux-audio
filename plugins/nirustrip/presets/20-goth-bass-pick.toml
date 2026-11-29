@@ -1,0 +1,22 @@
+# A picked goth bass: the VCA desk's sharp click and scooped low mids.
+name = "Goth Bass Pick"
+category = "Bass"
+tags = "bass, goth, 80s"
+
+[params]
+model = "Regent"
+drive = 30
+hpf = 40
+low_gain = 2
+low_freq = 80
+lm_gain = -3
+lm_freq = 250
+hm_gain = 4
+hm_freq = 1600
+comp_in = 1
+threshold = -20
+ratio = 4
+attack = 5
+release = 100
+makeup = 3
+output = 1.1

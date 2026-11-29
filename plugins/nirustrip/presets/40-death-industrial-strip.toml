@@ -1,0 +1,24 @@
+# Everything in the red: overdriven iron, FET crush and a gate.
+name = "Death Industrial Strip"
+category = "Character"
+tags = "industrial, death, harsh"
+
+[params]
+model = "Iron"
+input = 10
+drive = 100
+hpf = 60
+hm_gain = 4
+hm_freq = 2000
+comp_in = 1
+comp_type = "FET"
+threshold = -30
+ratio = 20
+attack = 0.3
+release = 60
+makeup = 8
+comp_mix = 70
+gate = -45
+gate_range = 40
+quality = "4x"
+output = 9.8

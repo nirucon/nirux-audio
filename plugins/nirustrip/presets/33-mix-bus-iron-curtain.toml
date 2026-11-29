@@ -1,0 +1,19 @@
+# A whole mix through the Eastern broadcast desk: dense, cold, glued.
+name = "Mix Bus Iron Curtain"
+category = "Mix bus"
+tags = "mix, bus, dark, industrial"
+
+[params]
+model = "Iron"
+mode = "Bus"
+drive = 40
+hpf = 25
+high_gain = -1
+high_freq = 9000
+comp_in = 1
+threshold = -16
+ratio = 3
+attack = 20
+release = 400
+makeup = 2
+output = 0.4

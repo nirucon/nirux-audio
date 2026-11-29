@@ -1,0 +1,23 @@
+# Chorused clean guitar of the 1980s: clean VCA desk, sparkle, light control.
+name = "Clean Goth Guitar"
+category = "Guitars"
+tags = "guitar, goth, 80s, clean"
+
+[params]
+model = "Regent"
+drive = 20
+hpf = 100
+lm_gain = -2
+lm_freq = 315
+hm_gain = 2
+hm_freq = 3150
+high_gain = 3
+high_freq = 10000
+comp_in = 1
+comp_type = "Opto"
+threshold = -22
+ratio = 3
+attack = 10
+release = 300
+makeup = 2
+output = 1.6

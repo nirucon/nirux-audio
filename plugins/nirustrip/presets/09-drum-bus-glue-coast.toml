@@ -1,0 +1,22 @@
+# Drum subgroup on the American discrete desk: forward mids and bite.
+name = "Drum Bus Glue Coast"
+category = "Drum bus"
+tags = "drums, bus, glue, punch"
+
+[params]
+model = "Coast"
+mode = "Group"
+drive = 40
+low_gain = 2
+low_freq = 50
+lm_gain = 2
+lm_freq = 800
+high_gain = 2
+high_freq = 12500
+comp_in = 1
+threshold = -20
+ratio = 3
+attack = 3
+release = 150
+makeup = 2
+output = 3.0
