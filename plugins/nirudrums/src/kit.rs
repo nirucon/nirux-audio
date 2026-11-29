@@ -561,6 +561,46 @@ pub fn route_mics(names: &[String]) -> Vec<KitChannel> {
 pub struct FileInfo {
     pub path: PathBuf,
     pub header: wav::Header,
+    /// Where the FLAC frames start (FLAC files that stream).
+    pub index: Option<crate::flac::Index>,
+}
+
+/// Scratch for reading WAV and FLAC frames (reused).
+#[derive(Default)]
+pub struct ReadBufs {
+    pub bytes: Vec<u8>,
+    pub flac: crate::flac::Scratch,
+}
+
+impl FileInfo {
+    /// Read `count` frames from `start` of the wanted file channels:
+    /// `out(index_in_wanted, frame, value)`. Returns the frames read.
+    pub fn read(
+        &self,
+        f: &std::fs::File,
+        start: usize,
+        count: usize,
+        wanted: &[usize],
+        bufs: &mut ReadBufs,
+        out: impl FnMut(usize, usize, f32),
+    ) -> usize {
+        if self.header.flac.is_some() {
+            crate::flac::read_frames(
+                f,
+                &self.header,
+                self.index.as_ref(),
+                start,
+                count,
+                wanted,
+                &mut bufs.flac,
+                out,
+            )
+            .unwrap_or(0)
+        } else {
+            wav::read_frames(f, &self.header, start, count, wanted, &mut bufs.bytes, out)
+                .unwrap_or(0)
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -583,8 +623,12 @@ pub struct Sample {
     pub head: Vec<f32>,
     /// Loudness of the hit (peak of the first 30 ms of its loudest mic, dB).
     pub level_db: f32,
-    /// The sample's own rate (files of one kit may differ).
+    /// The rate the sample plays at: the host's once converted.
     pub rate: f32,
+    /// The rate of its files when they are converted to `rate` (0: they
+    /// are at `rate`), and their length in frames.
+    pub src_rate: u32,
+    pub src_frames: usize,
 }
 
 impl Sample {
@@ -729,6 +773,8 @@ pub struct KitData {
     pub self_choke: bool,
     /// A unique number for the streamer.
     pub id: u32,
+    /// Rate converters to the host rate, by the files' rate.
+    pub resamplers: Vec<(u32, std::sync::Arc<crate::resample::Resampler>)>,
 }
 
 impl KitData {
@@ -753,7 +799,19 @@ impl KitData {
             chokes: Vec::new(),
             self_choke: false,
             id: 0,
+            resamplers: Vec::new(),
         }
+    }
+
+    /// The converter of a sample (None when it plays at its own rate).
+    pub fn resampler(&self, smp: &Sample) -> Option<&crate::resample::Resampler> {
+        if smp.src_rate == 0 {
+            return None;
+        }
+        self.resamplers
+            .iter()
+            .find(|(r, _)| *r == smp.src_rate)
+            .map(|(_, r)| &**r)
     }
 
     /// The instrument for an articulation, following fallbacks.

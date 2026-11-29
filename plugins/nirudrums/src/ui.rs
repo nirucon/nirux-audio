@@ -591,7 +591,7 @@ fn list_dir(dir: &Path) -> Vec<Entry> {
             kind: EntryKind::Dir,
         });
     }
-    // WAV files here: the folder itself is a kit.
+    // WAV or FLAC files here: the folder itself is a kit.
     if formats::detect(dir).is_some_and(|(k, _)| k == formats::Kind::Folder) {
         let name = dir
             .file_name()
@@ -1172,9 +1172,14 @@ fn draw_kit(c: &mut Canvas, shared: &Shared, pal: &Palette) {
         c.text(Face::Sans, 13.0, x, 104.0, Align::Left, pal.text, 1.0, &t__);
     }
     let line = format!(
-        "{}   {:.1} kHz   {} mics   {} hits   RAM {} of {}{}",
+        "{}   {:.1} kHz{}   {} mics   {} hits   RAM {} of {}{}",
         info.format,
         info.rate / 1000.0,
+        if info.to_rate > 0.0 {
+            format!(" to {:.1}", info.to_rate / 1000.0)
+        } else {
+            String::new()
+        },
         info.mics.len(),
         info.samples,
         mb(info.ram),

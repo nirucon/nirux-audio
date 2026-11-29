@@ -1,7 +1,7 @@
 # NIRUDRUMS notes
 
 NIRUDRUMS plays sampled acoustic drums from MIDI. It reads open kit
-formats (DrumGizmo, SFZ, Hydrogen, plain WAV folders), streams big kits
+formats (DrumGizmo, SFZ, Hydrogen, plain WAV or FLAC folders), streams big kits
 from disk, puts a drummer model between the MIDI part and the samples,
 and sends fifteen mixer channels to their own stereo outputs. Without a
 kit it plays its own synthesised starter kit. CLAP and VST3 only (an
@@ -21,6 +21,8 @@ tied to Toontrack's license. NIRUDRUMS does not read them and never will.
 | `src/formats.rs` | DrumGizmo, SFZ, Hydrogen and WAV folder parsers (text and names only) |
 | `src/xml.rs` | A small XML reader |
 | `src/wav.rs` | WAV headers, ranges of frames, every channel |
+| `src/flac.rs` | FLAC headers, whole and indexed decoding (with `claxon`), a small FLAC writer for the tests |
+| `src/resample.rs` | The polyphase windowed-sinc rate converter (kit rate to host rate) |
 | `src/loader.rs` | The loader thread, streaming decision, heads, the mailbox, the kit summary for the editor |
 | `src/stream.rs` | The lock-free streaming pool and the streamer thread |
 | `src/builtin.rs` | The synthesised starter kit |
@@ -61,27 +63,29 @@ Hi-hat `group`s choke each other.
 `hirand` (random round robin without repeats), `group`, `off_by`,
 `trigger=attack` (release regions are skipped), `volume`, `pan`,
 `amp_veltrack`, `ampeg_release` (choke fade), `tune`, `transpose`,
-`offset`, `group_label`. Other opcodes are ignored. WAV samples only.
+`offset`, `group_label`. Other opcodes are ignored. WAV and FLAC
+samples (others are skipped with a warning).
 
 **Hydrogen**: `drumkit.xml` (`<drumkit_info>`), instruments with
 layers (0.9.7 and later inside `instrumentComponent`, older ones
 directly or a single `filename`), `min`/`max` velocity, `gain`, `pitch`,
 `volume`, `pan` or `pan_L`/`pan_R`, `muteGroup`. Instrument n plays on key
-36 + n (Hydrogen's order). Hydrogen ships most kits as FLAC, which
-NIRUDRUMS does not decode: those layers are skipped with a warning
-(convert the kit to WAV).
+36 + n (Hydrogen's order). WAV and FLAC layers (most Hydrogen kits are
+FLAC); other files are skipped with a warning.
 
-**WAV folders**: a folder per piece or files named by piece. Velocity and
+**WAV folders** (WAV or FLAC files): a folder per piece or files named by piece. Velocity and
 round robin hints in names: `kick_v3_rr2`, `Snare_Hard_02`,
 `hh-closed-vel4-rr1`, `layer2`, `l2`, words ghost, soft, medium, hard,
 accent; a trailing number is a round robin. Without velocity hints the
 hits are sorted by measured loudness.
 
 WAV: PCM 8, 16, 24, 32 bit, float 32 and 64 bit, plain or extensible,
-any channel count. Kits at another rate than the host play resampled on
-the fly (4-point Hermite, the same path as tuning). Kits at 88.2 or 96 kHz
-in a 44.1 or 48 kHz project are read without an anti-aliasing filter; no
-common kit is recorded like that.
+any channel count. FLAC: 8 to 32 bit, any channel count, any block size
+(decoded by `claxon` 0.4.3, Apache-2.0, pure Rust; its license is in
+`licenses/`). Files are recognised by their first bytes, not their
+names. A FLAC frame header that leaves the sample size to STREAMINFO
+(allowed, but no common encoder writes it) is not decoded. OGG Vorbis is
+not read.
 
 Names become articulations by keywords (`kit::art_from_name`): kick,
 kdrum, bd; snare, rimshot, side stick, rim click; hi-hat closed, tight,
@@ -91,9 +95,48 @@ shank; crash (a second crash becomes Crash 2), china, splash;
 tambourine, cowbell, clap. Names with choke, stop, rest, mute or whisker
 are not used for an articulation (they stay on the kit's own map).
 
+### Kits at another rate
+
+Every sample is converted to the host rate when it is read, on the
+loader thread for what lives in RAM and on the streamer thread for
+streamed chunks (`resample.rs`): a polyphase windowed-sinc filter
+(Kaiser, beta 9, 40 zero crossings each side) whose transition band ends
+at the lower of the two Nyquist frequencies. The phase table has a row
+per phase of the rate pair (`rout / gcd`: 160 for 44.1 to 48 kHz, 1 for
+96 to 48), so the common pairs are exact; odd pairs round the phase to
+1/4096 of a frame. The voices then play at the host rate, and per-piece
+Tune still uses the cheap 4-point Hermite interpolator on data that is
+already band-limited. The audio thread does no more work than before
+(less: an untuned voice at the host rate copies instead of
+interpolating).
+
+Measured (release, `resample::tests`, one core of this machine):
+
+| Rate pair | Taps | Alias of a tone above the new Nyquist | Cost per output frame and channel |
+| --- | --- | --- | --- |
+| 96 to 48 kHz (30 kHz tone) | 174 | -107.5 dB | 55 ns |
+| 96 to 44.1 kHz (26 kHz) | 190 | -102.0 dB | 63 ns |
+| 88.2 to 48 kHz (25 kHz) | 160 | -100.5 dB | 52 ns |
+| 48 to 44.1 kHz (23 kHz) | 96 | -97.4 dB | 37 ns |
+| 44.1 to 48 kHz | 88 | (upsampling) | 31 ns |
+
+The passband is flat (a 15 kHz tone within 0.05 dB); the top of the band
+rolls off from about 0.87 of the lower Nyquist (20.8 kHz at 48 kHz, 19.1
+kHz at 44.1 kHz). Through the whole plugin a 30 kHz burst in a 96 kHz kit
+comes out of a 48 kHz project 107 dB below a 1 kHz burst, loaded whole
+or streamed (`high_rate_kits_do_not_alias`); plain decimation, as before,
+would have let it through at full level. The conversion of a 44.1 kHz
+kit for a 48 kHz project costs about 1 s of loader time per 35 million
+sample frames (136 MB as floats). Each output frame depends only on its position
+and the input, with a dot product in a fixed order, so a sample converted
+whole and the same sample converted a chunk at a time are bit-identical:
+streamed and RAM kits sound the same (tested at every output). SFZ
+`offset` is converted with the sample. The built-in kit (made at 48 kHz)
+is converted once per host rate with the same filter and shared.
+
 ## Loading and streaming
 
-The loader thread parses, reads every WAV header, then decides:
+The loader thread parses, reads every WAV and FLAC header, then decides:
 Disk streaming (MAPPING view) Auto streams kits larger than 640 MB (as
 32-bit floats), Always streams every kit, RAM loads everything. A
 streamed kit keeps the head of each hit in RAM: as long as fits 320 MB,
@@ -110,7 +153,17 @@ streamer only exchange atomics (generation, wanted chunk, ready chunk;
 the protocol is described at the top of `stream.rs`), so nothing locks
 or allocates on the audio thread, and a slot reused by a new hit can
 never deliver the old hit's audio. With no free slot a hit plays its
-head and fades. Underruns (a chunk not read in time) play silence and are
+head and fades.
+
+FLAC streams too, without a decoded copy in RAM or on disk: when a kit
+streams, the loader decodes each streamed FLAC file once and keeps an
+index of its frames (byte offset and first sample of each, 16 bytes per
+FLAC frame of usually 4096 samples); the streamer reads and decodes only
+the frames a chunk needs (plus one frame on each side for the rate
+converter's window). Loading a streamed FLAC kit therefore reads the
+whole kit once (compressed size); RAM held FLAC kits decode straight
+into RAM. A converted chunk reads the input frames the filter needs on
+both sides, so a chunk costs a little more than its share of the file. Underruns (a chunk not read in time) play silence and are
 counted.
 
 ## The built-in kit
@@ -150,6 +203,11 @@ other pieces' close mics). Kits without room mics (the built-in kit,
 SFZ, Hydrogen, WAV) get a small synthetic room on the Room channel (a
 four-line feedback delay network, about 0.75 s), fed by each piece's
 close sound times its Room amount.
+Until the REAPER test the room was silent: it cleared itself whenever a
+block's output was quiet, which was always the case while the first
+input was still in its 7 ms pre-delay (longer than a 256-frame block). It
+now holds until the input has passed the pre-delay and the longest line
+(`builtin_kit_feeds_the_synthetic_room`).
 
 ## Mapping
 
@@ -283,20 +341,72 @@ same text the kit writes from `Plugin::note_names()`
 `reaper/NIRUDRUMS - Build multichannel tracks.lua`: for the selected
 track with NIRUDRUMS it sets 32 track channels, turns off the plugin's
 To Main switches, turns off the track's master send and builds a folder
-`<track> Outputs` right below with fifteen named tracks (Kick to
-Percussion), each with a send from the instrument track's pair (3/4 to
-31/32) to its 1/2. The folder is the drum bus. One undo step.
+`<track> Outputs` with fifteen named tracks (Kick to Percussion), each
+with a send from the instrument track's pair (3/4 to 31/32) to its 1/2.
+The folder is the drum bus. It goes right below the track at the
+track's level: inside the same parent folder when the track is in one
+(a folder the track closed now closes after the new folder), and after
+the track's own children when the track is itself a folder (that track
+keeps its master send, since its children go through it; its outputs
+1/2 are silent with To Main off). A track that already sends to the
+output tracks is refused with a message. One undo step.
 
 `reaper/NIRUDRUMS - Humanize selected MIDI items.lua`: asks for
 Humanize, Drummer (1 to 6), Feel, the largest shift and Take, and moves
 and re-velocities the notes of the selected items (or only the selected
-notes) with the same model, keeping their lengths. Set NIRUDRUMS'
-Humanize to 0 afterwards. One undo step.
+notes) with the same model, keeping their lengths. Notes never move
+before the item's start (REAPER would cut them there and shorten them).
+Set NIRUDRUMS' Humanize to 0 afterwards. One undo step.
 
 Install both into REAPER's resource path `Scripts/NIRUX/` and load them
-in the Actions list (New action > Load ReaScript). No Lua interpreter was
-available on the build machine: the scripts were checked for balanced
-blocks and brackets only, and against REAPER's API names.
+in the Actions list (New action > Load ReaScript).
+
+### How the scripts were tested
+
+In REAPER 7.86 on niruxwork (Debian 13, x86_64), in a throwaway copy
+under `/tmp` (the program files only, a fresh `reaper.ini`, a temporary
+HOME with only the freshly built `NIRUDRUMS.clap` in `~/.clap`, ALSA's
+default device set to the null plugin, no audio device), started under
+`xvfb-run` with `-nosplash -newinst`. A `Scripts/__startup.lua` built
+each project, answered the scripts' dialogs (by replacing
+`reaper.ShowMessageBox` and `reaper.GetUserInputs`), ran the scripts with
+`dofile`, logged the track structure, sends and the plugin's To Main
+switches, saved the project as RPP and rendered every track as a stem
+plus the master (24-bit WAV, 48 kHz, 5 s, `RENDER_SETTINGS` 1). The
+owner's REAPER, projects and plugins were not used or changed.
+
+Results (two bars of a groove on the built-in kit, every piece):
+
+- Build, plain track: 32 channels, master send off, `Drums Outputs`
+  (folder start) with 15 children, the last closing the folder; sends
+  3/4 to 31/32 into each child's 1/2, post-fader. Every child whose
+  channel the kit has gets audio (Kick, Snare, Tom 1 to 4, Hi-hat, Ride,
+  Cymbals, Overheads, Room, Percussion: peaks -4.6 to -15 dBFS); Kick
+  Out, Snare Bottom and Ambience stay silent, as the built-in kit has no
+  such mics. The instrument track's own stem (outputs 1/2) is silent and
+  the master equals the folder exactly (same peak and RMS), so nothing
+  is doubled. A control run without the script's switch-off (To Main on,
+  master send off by hand) carries the whole kit on outputs 1/2 at the
+  same level, which shows the switches act. REAPER applies the switches
+  when the plugin next processes: read back before any processing (no
+  audio device) they still show on, and off after the render.
+- Build, track that closes a parent folder: the new folder lands inside
+  the parent, its last child closes both folders, the track after stays
+  outside; the parent's stem equals the master.
+- Build, track that is a folder: the new folder comes after the track's
+  children at the track's level (version 1.0 put it inside the track's
+  own folder, where the bus fed back into the instrument track, and
+  turned off the master send that the children need).
+- Build twice: refused the second time (version 1.0 built a second
+  folder). Undo removes everything in one step.
+- Humanize, whole item, Humanize 50, Live Doom: 31 of 36 notes moved,
+  at most 5.7 ms (mean 2.4 ms), lengths kept, velocities 1 to 127; undo
+  restores every note.
+- Humanize, only the selected snares, 100, Sloppy Punk, behind, at most
+  8 ms: the 3 snares moved 7.8 ms, nothing else changed.
+- Humanize, everything ahead at 100 (up to 14.6 ms): version 1.0 moved
+  notes at the item start before it, REAPER cut them at the start and 2
+  notes lost length; they now stay at the start and keep their length.
 
 ## Cost and RAM
 
@@ -306,9 +416,12 @@ Humanize on), on this machine's thread CPU clock while other builds ran:
 
 | Kit | CPU (one core) | RAM |
 | --- | --- | --- |
-| Built-in (3 mics per hit, synthetic room) | 1.1 % | 47.6 MB, shared by every instance |
-| Six-mic DrumGizmo fixture, 44.1 kHz resampled, streamed, Punch on all channels | 2.3 % | heads + 12 MB pool |
-| ShittyKit 1.2 (8 mics, 24 bit, 44.1 kHz; 47 of its 139 files) | 2.8 % in RAM, 2.8 to 3.1 % streamed | 136 MB in RAM, or 6.3 MB heads + 12 MB pool streamed |
+| Built-in (3 mics per hit, synthetic room) | 1.2 % | 47.6 MB, shared by every instance (another 44 MB per other host rate, converted once in 0.18 s) |
+| Six-mic DrumGizmo fixture, 44.1 kHz converted to 48 kHz, streamed, Punch on all channels | 1.3 % (2.3 % when it was interpolated on the audio thread) | heads + 12 MB pool |
+| ShittyKit 1.2 (8 mics, 24 bit, 44.1 kHz; 47 of its 139 files), measured before the rate converter | 2.8 % in RAM, 2.8 to 3.1 % streamed | 136 MB in RAM, or 6.3 MB heads + 12 MB pool streamed |
+
+The rate converter runs on the loader and streamer threads (see Kits at
+another rate); the audio thread only copies untuned voices.
 
 Inaudible tails (under -110 dB for four sub-blocks after 0.2 s) end
 early. The editor draws only what changed; a moving frame is about 0.3
@@ -317,11 +430,19 @@ ms. Silence in gives silence out and the plugin sleeps after its tail;
 
 ## Tests
 
-`cargo test -p nirudrums --release` (38 tests, one more ignored):
+`cargo test -p nirudrums --release` (44 tests, one more ignored):
 format parsers from fixtures made in the tests (a six-mic DrumGizmo kit
 with a midimap and a hi-hat group, an SFZ with defines, sequential and
 random round robins, release regions and `off_by`, a Hydrogen kit with a
-FLAC layer, WAV folders with and without velocity names), velocity
+FLAC layer and a skipped OGG layer, WAV folders with and without
+velocity names), FLAC decoding (16 and 24 bit, compressed and verbatim
+frames from a small FLAC writer in `flac.rs`, whole and through the
+frame index), the fixture kit as FLAC sounding bit-identical to the
+same kit as WAV, loaded whole and streamed, the rate converter (aliases
+of tones above the new Nyquist below -60 dB for 96, 88.2 and 48 kHz
+sources, a flat passband, chunks bit-identical to whole), a 96 kHz kit
+in a 48 kHz project through the whole plugin, the built-in kit at 44.1
+kHz, the synthetic room, velocity
 layers getting louder, round robins never repeating, the hi-hat pedal
 and chokes, flams, every mapping preset playing the built-in kit,
 streaming bit-identical to full preload (every output, 0 underruns),

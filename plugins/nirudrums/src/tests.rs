@@ -312,7 +312,7 @@ fn dg_fixture(dir: &Path, secs: f32) -> PathBuf {
 }
 
 fn load(path: &Path, mode: Mode) -> KitData {
-    loader::load_path(path, mode, &mut |_, _| true).unwrap()
+    loader::load_path(path, mode, 48000.0, &mut |_, _| true).unwrap()
 }
 
 // --------------------------------------------------------------- tests
@@ -328,6 +328,19 @@ fn builtin_kit_plays_every_gm_key_and_is_small() {
         t.elapsed().as_secs_f64()
     );
     assert!(k.ram_bytes < 64 << 20, "{} bytes", k.ram_bytes);
+    // At another host rate: converted once, then shared.
+    let t = std::time::Instant::now();
+    let k44 = builtin::kit_at(44100.0);
+    eprintln!(
+        "built-in kit at 44.1 kHz: converted in {:.2} s",
+        t.elapsed().as_secs_f64()
+    );
+    assert!(Arc::ptr_eq(&k44, &builtin::kit_at(44100.0)));
+    assert!(Arc::ptr_eq(&k, &builtin::kit_at(48000.0)));
+    assert!(k44
+        .samples
+        .iter()
+        .all(|s| s.rate == 44100.0 && s.head_len == s.frames));
     for a in 0..ART_COUNT as u8 {
         assert!(k.art_map[a as usize] != NONE, "{}", ART_NAMES[a as usize]);
     }
@@ -502,12 +515,11 @@ fn drumgizmo_kit_loads_routes_mics_and_chokes() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-#[test]
-fn streaming_sounds_exactly_like_preloading() {
-    let dir = tmp("stream");
-    let p = dg_fixture(&dir, 1.6);
-    let full = load(&p, Mode::Never);
-    let streamed = load(&p, Mode::Always);
+/// Play a groove on a kit loaded whole and streamed: every output must be
+/// the same. Returns the output.
+fn stream_equals_ram(p: &Path) -> Out {
+    let full = load(p, Mode::Never);
+    let streamed = load(p, Mode::Always);
     assert!(!full.streaming && streamed.streaming);
     assert!(
         streamed.ram_bytes * 4 < full.ram_bytes,
@@ -541,6 +553,145 @@ fn streaming_sounds_exactly_like_preloading() {
         assert_eq!(outs[0].aux[b][1], outs[1].aux[b][1], "channel {b}");
     }
     assert_eq!(outs[0].l, outs[1].l);
+    outs.remove(0)
+}
+
+#[test]
+fn streaming_sounds_exactly_like_preloading() {
+    let dir = tmp("stream");
+    let p = dg_fixture(&dir, 1.6);
+    let k = load(&p, Mode::Never);
+    // The fixture is at 44.1 kHz: converted to the host's 48 kHz.
+    assert_eq!(k.rate, 44100.0);
+    assert!(k
+        .samples
+        .iter()
+        .all(|s| s.rate == 48000.0 && s.src_rate == 44100));
+    stream_equals_ram(&p);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Turn every WAV of a kit folder into FLAC (same bits) and point the
+/// kit's text files at them.
+fn to_flac(dir: &Path) {
+    fn walk(d: &Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(dir, &mut files);
+    for p in files {
+        let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if ext == "wav" {
+            let h = wav::header_of(&p).unwrap();
+            let f = std::fs::File::open(&p).unwrap();
+            let mut chans = vec![vec![0.0f32; h.frames]; h.channels];
+            let all: Vec<usize> = (0..h.channels).collect();
+            wav::read_frames(&f, &h, 0, h.frames, &all, &mut Vec::new(), |c, fr, v| {
+                chans[c][fr] = v
+            })
+            .unwrap();
+            let bits = (h.format.bytes() * 8) as u32;
+            std::fs::write(
+                p.with_extension("flac"),
+                flac::encode(h.rate, bits, &chans, 1152, false),
+            )
+            .unwrap();
+            std::fs::remove_file(&p).unwrap();
+        } else if ext == "xml" || ext == "sfz" {
+            let t = std::fs::read_to_string(&p).unwrap();
+            std::fs::write(&p, t.replace(".wav", ".flac")).unwrap();
+        }
+    }
+}
+
+#[test]
+fn flac_kits_sound_like_wav_whole_and_streamed() {
+    let dir = tmp("flac-wav");
+    let p = dg_fixture(&dir, 1.6);
+    let wav_out = stream_equals_ram(&p);
+    let dir2 = tmp("flac");
+    let p2 = dg_fixture(&dir2, 1.6);
+    to_flac(&dir2);
+    let k = load(&p2, Mode::Always);
+    assert!(k
+        .files
+        .iter()
+        .all(|f| f.header.flac == Some(24) && f.index.is_some()));
+    assert!(k.warnings.is_empty(), "{:?}", k.warnings);
+    let flac_out = stream_equals_ram(&p2);
+    // 24-bit FLAC decodes to the same floats as 24-bit WAV.
+    assert_eq!(wav_out.l, flac_out.l);
+    for b in 0..BUSES {
+        assert_eq!(wav_out.aux[b][0], flac_out.aux[b][0], "channel {b}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&dir2).unwrap();
+}
+
+/// A Hann-windowed tone burst.
+fn burst(rate: u32, f: f64, secs: f64) -> Vec<f32> {
+    let n = (secs * rate as f64) as usize;
+    (0..n)
+        .map(|i| {
+            let w = (std::f64::consts::PI * i as f64 / n as f64).sin().powi(2);
+            ((std::f64::consts::TAU * f * i as f64 / rate as f64).sin() * w * 0.5) as f32
+        })
+        .collect()
+}
+
+#[test]
+fn high_rate_kits_do_not_alias() {
+    // A 96 kHz kit in a 48 kHz project: a 30 kHz tone must not come back
+    // as 18 kHz. Also the reverse direction keeps the band.
+    let dir = tmp("alias");
+    put(
+        &dir.join("kick.wav"),
+        96000,
+        24,
+        false,
+        &[burst(96000, 1000.0, 0.3)],
+    );
+    put(
+        &dir.join("snare.wav"),
+        96000,
+        24,
+        false,
+        &[burst(96000, 30000.0, 0.3)],
+    );
+    put(
+        &dir.join("ride.wav"),
+        96000,
+        24,
+        false,
+        &[burst(96000, 15000.0, 0.3)],
+    );
+    for mode in [Mode::Never, Mode::Always] {
+        let k = load(&dir, mode);
+        assert_eq!(k.rate, 96000.0);
+        let mut e = Vec::new();
+        for key in [36u8, 38, 51] {
+            let mut rig = Rig::new(48000.0, Some(load(&dir, mode)));
+            rig.sync = true;
+            let o = rig.run(&[(0, on(key, 1.0))], 24000);
+            e.push(o.energy(None));
+        }
+        let db = |x: f64| 10.0 * (x / e[0]).log10();
+        eprintln!(
+            "96 kHz kit at 48 kHz ({mode:?}): 30 kHz alias {:.1} dB, 15 kHz {:.2} dB re 1 kHz",
+            db(e[1]),
+            db(e[2])
+        );
+        assert!(db(e[1]) < -60.0, "alias {:.1} dB", db(e[1]));
+        assert!(db(e[2]).abs() < 0.5, "15 kHz {:.2} dB", db(e[2]));
+        let _ = k;
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -660,12 +811,25 @@ fn hydrogen_kit_loads() {
    <layer><filename>snare.wav</filename><min>0</min><max>1</max></layer></instrument>
   <instrument><id>3</id><name>Closed HH</name><muteGroup>0</muteGroup>
    <layer><filename>hh.wav</filename><min>0</min><max>1</max></layer>
-   <layer><filename>missing.flac</filename><min>0</min><max>1</max></layer></instrument>
+   <layer><filename>hh_soft.flac</filename><min>0</min><max>0.5</max></layer>
+   <layer><filename>hh.ogg</filename><min>0.5</min><max>1</max></layer></instrument>
  </instrumentList>
 </drumkit_info>"#;
     std::fs::write(dir.join("drumkit.xml"), x).unwrap();
+    std::fs::write(
+        dir.join("hh_soft.flac"),
+        flac::encode(rate, 16, &[hit(rate, 3000.0, 0.2, 0.3, 5)], 4096, false),
+    )
+    .unwrap();
     let k = load(&dir, Mode::Never);
     assert_eq!((k.format, k.name.as_str()), ("Hydrogen", "H2 Fixture"));
+    // The FLAC layer loads; the OGG one is skipped with a warning.
+    let hh = &k.instruments[3];
+    assert_eq!(hh.layers.len(), 2);
+    assert!(k
+        .files
+        .iter()
+        .any(|f| f.header.flac == Some(16) && f.header.frames > 0));
     assert_eq!(k.instruments.len(), 4);
     assert_eq!(k.instruments[0].layers.len(), 2);
     assert_eq!(k.instruments[1].art, Some(SNARE_STICK));
@@ -673,7 +837,7 @@ fn hydrogen_kit_loads() {
     assert_eq!(k.instruments[3].art, Some(HAT_CLOSED));
     assert_eq!(k.key_map[36], 0);
     assert_eq!(k.key_map[39], 3);
-    assert!(k.warnings.iter().any(|w| w.contains("FLAC")));
+    assert!(k.warnings.iter().any(|w| w.contains("only WAV and FLAC")));
     // Stereo samples land on the piece's own channel.
     let mut rig = Rig::new(48000.0, Some(k));
     let o = rig.run(&[(0, on(38, 1.0))], 8000);
@@ -1356,4 +1520,15 @@ fn the_browser_finds_kits_in_a_folder() {
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(matches!(found[0].kind, ui::EntryKind::Kit("DRUMGIZMO")));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn builtin_kit_feeds_the_synthetic_room() {
+    for sr in [48000.0f32, 44100.0] {
+        let mut rig = Rig::new(sr, None);
+        let o = rig.run(&[(0, on(38, 1.0)), (4000, on(36, 1.0))], 24000);
+        let (snare, room) = (o.energy(Some(B_SNARE)), o.energy(Some(B_ROOM)));
+        eprintln!("{sr}: snare {snare:.3} room {room:.5}");
+        assert!(room > snare * 1e-3, "room {room} snare {snare}");
+    }
 }

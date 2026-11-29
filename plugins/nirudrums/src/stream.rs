@@ -1,6 +1,7 @@
 //! Disk streaming for big kits. Each sample keeps its head in RAM; when a
 //! hit plays past it, the voice reads the rest from a slot of a pool of
-//! preallocated buffers that the streamer thread fills from the WAV file.
+//! preallocated buffers that the streamer thread fills from the WAV or
+//! FLAC file (converted to the host rate when the kit is at another).
 //!
 //! A slot has `K` chunks of `CHUNK` frames for every mic channel. Chunk
 //! `seq` (frames `head_len + seq * CHUNK` on) lives in buffer `seq % K`.
@@ -16,8 +17,7 @@
 //! that `req` did not change while it read, and publishes with Release.
 //! A new hit in a slot gets a new generation, so a late fill for the old
 //! hit never matches. No locks, no allocation on the audio thread.
-use crate::kit::KitData;
-use crate::wav;
+use crate::kit::{KitData, ReadBufs};
 use std::cell::UnsafeCell;
 use std::collections::HashMap;
 use std::fs::File;
@@ -141,7 +141,7 @@ impl Pool {
     }
 
     /// Streamer: fill what is wanted. Returns whether anything was read.
-    pub fn service(&self, kit: &KitData, files: &mut FileCache, scratch: &mut Vec<u8>) -> bool {
+    pub fn service(&self, kit: &KitData, files: &mut FileCache, scratch: &mut Scratch) -> bool {
         let mut worked = false;
         for s in self.slots.iter() {
             let r = s.req.load(Ordering::Acquire);
@@ -169,7 +169,7 @@ impl Pool {
                 buf.fill(0.0);
                 if start < smp.frames {
                     let count = CHUNK.min(smp.frames - start);
-                    fill(kit, smp, start, count, buf, files, scratch);
+                    fill(kit, smp, start, count, buf, CHUNK, files, scratch);
                     self.reads.fetch_add(1, Ordering::Relaxed);
                 }
                 worked = true;
@@ -183,14 +183,14 @@ impl Pool {
     }
 }
 
-/// Open files of the streamer, by (kit id, file).
+/// Open files of the streamer (and the loader), by (kit id, file).
 #[derive(Default)]
 pub struct FileCache {
     open: HashMap<(u32, u32), File>,
 }
 
 impl FileCache {
-    fn get(&mut self, kit: &KitData, file: u32) -> Option<&File> {
+    pub fn get(&mut self, kit: &KitData, file: u32) -> Option<&File> {
         let k = (kit.id, file);
         if !self.open.contains_key(&k) {
             if self.open.len() >= 96 {
@@ -203,44 +203,84 @@ impl FileCache {
     }
 }
 
-/// Read frames `start..start + count` of every mic channel of `smp`
-/// into `buf` (planar, `CHUNK` frames per channel).
+/// Scratch for `fill`: file buffers and the input window.
+#[derive(Default)]
+pub struct Scratch {
+    pub io: ReadBufs,
+    pub win: Vec<f32>,
+}
+
+/// Frames `start..start + count` (at the rate the sample plays) of every
+/// mic channel of `smp` into `buf`, planar with `stride` frames per
+/// channel. Converted samples read the input frames the filter needs and
+/// resample them (see `resample.rs`), so any range equals the same frames
+/// of the whole sample. The loader reads heads and whole samples with this
+/// too.
+#[allow(clippy::too_many_arguments)]
 pub fn fill(
     kit: &KitData,
     smp: &crate::kit::Sample,
     start: usize,
     count: usize,
     buf: &mut [f32],
+    stride: usize,
     files: &mut FileCache,
-    scratch: &mut Vec<u8>,
+    sc: &mut Scratch,
 ) {
+    let nch = smp.chans.len().min(crate::kit::MAX_CH);
+    let rs = kit.resampler(smp);
+    let (x0, xlen) = match rs {
+        Some(r) => r.in_range(start, count),
+        None => (start as i64, count),
+    };
+    let src_frames = if rs.is_some() {
+        smp.src_frames
+    } else {
+        smp.frames
+    };
+    let mut win = std::mem::take(&mut sc.win);
+    win.clear();
+    win.resize(nch * xlen, 0.0);
+    // Input frames a..b exist; the rest of the window stays silent.
+    let a = x0.max(0) as usize;
+    let b = ((x0 + xlen as i64).max(0) as usize).min(src_frames);
+    let skip = (a as i64 - x0) as usize;
     let mut done = [false; crate::kit::MAX_CH];
-    for (c0, sc) in smp.chans.iter().enumerate() {
-        if done[c0] {
+    for c0 in 0..nch {
+        if done[c0] || a >= b {
             continue;
         }
+        let sc0 = smp.chans[c0];
         // Every channel of this sample from the same file in one read.
         let mut wanted = [0usize; crate::kit::MAX_CH];
         let mut dest = [0usize; crate::kit::MAX_CH];
         let mut n = 0;
-        for (c, o) in smp.chans.iter().enumerate().skip(c0) {
-            if o.file == sc.file && !done[c] {
+        for (c, o) in smp.chans.iter().enumerate().take(nch).skip(c0) {
+            if o.file == sc0.file && !done[c] {
                 done[c] = true;
                 wanted[n] = o.file_ch as usize;
                 dest[n] = c;
                 n += 1;
             }
         }
-        let Some(info) = kit.files.get(sc.file as usize) else {
+        let Some(info) = kit.files.get(sc0.file as usize) else {
             continue;
         };
-        let h: wav::Header = info.header;
-        if let Some(f) = files.get(kit, sc.file) {
-            let _ = wav::read_frames(f, &h, start, count, &wanted[..n], scratch, |k, fr, v| {
-                buf[dest[k] * CHUNK + fr] = v;
+        if let Some(f) = files.get(kit, sc0.file) {
+            info.read(f, a, b - a, &wanted[..n], &mut sc.io, |k, fr, v| {
+                win[dest[k] * xlen + skip + fr] = v;
             });
         }
     }
+    for c in 0..nch {
+        let x = &win[c * xlen..(c + 1) * xlen];
+        let o = &mut buf[c * stride..c * stride + count];
+        match rs {
+            Some(r) => r.render(x, x0, start, o),
+            None => o.copy_from_slice(x),
+        }
+    }
+    sc.win = win;
 }
 
 /// The streamer thread of an instance: serves the pools of the kits the
@@ -262,7 +302,7 @@ impl Streamer {
         let me = s.clone();
         let run = move || {
             let mut files = FileCache::default();
-            let mut scratch = Vec::new();
+            let mut scratch = Scratch::default();
             let mut list: Vec<(Arc<KitData>, Arc<Pool>)> = Vec::new();
             let mut busy = false;
             while !me.quit.load(Ordering::Acquire) {

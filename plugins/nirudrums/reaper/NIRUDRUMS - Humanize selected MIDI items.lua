@@ -12,7 +12,7 @@
 --   bar, fatigue in fast runs, the weaker hand in fast repeats, and
 --   spread for hits on several pieces at the same moment. Notes keep
 --   their length. Undo with Ctrl+Z.
--- @version 1.0
+-- @version 1.1
 -- @author NIRUX AUDIO
 
 -- Pieces: 1 kick, 2 snare, 3 toms, 4 hi-hat, 5 ride, 6 cymbals, 7 perc.
@@ -117,6 +117,11 @@ local function humanize_take(take, s)
   end
   local prof = s.profile
   local seed = s.take * 7.13
+  -- Notes may not move before the item's start: REAPER would cut them
+  -- there and shorten them.
+  local item = reaper.GetMediaItemTake_Item(take)
+  local first_ppq = reaper.MIDI_GetPPQPosFromProjTime(take,
+    reaper.GetMediaItemInfo_Value(item, "D_POSITION"))
   local last_time = {}
   local fatigue = {}
   local hand = {}
@@ -172,6 +177,7 @@ local function humanize_take(take, s)
       end
       local vel = clamp(math.floor(v * 127 + 0.5), 1, 127)
       local start = reaper.MIDI_GetPPQPosFromProjTime(take, t + ms / 1000)
+      start = math.max(start, math.min(note.s, first_ppq))
       local shift = start - note.s
       reaper.MIDI_SetNote(take, note.i, note.sel, note.muted, note.s + shift, note.e + shift,
         note.chan, note.pitch, vel, true)

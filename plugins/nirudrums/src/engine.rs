@@ -155,6 +155,10 @@ struct Room {
     g: f32,
     damp_a: f32,
     energy: f32,
+    /// Frames until the last input has reached the output (pre-delay and
+    /// the longest line): the room must not be cleared before.
+    hold: usize,
+    hold_len: usize,
 }
 
 impl Room {
@@ -165,6 +169,7 @@ impl Room {
         let mean = ms.iter().sum::<f32>() / 4.0 * 0.001;
         let g = 10f32.powf(-3.0 * mean / rt60);
         let pre = (0.007 * sr) as usize + 1;
+        let hold_len = pre + lines.iter().map(|l| l.len()).max().unwrap_or(0);
         Room {
             lines,
             pos: [0; 4],
@@ -175,6 +180,8 @@ impl Room {
             g,
             damp_a: 1.0 - (-std::f32::consts::TAU * 5500.0 / sr).exp(),
             energy: 0.0,
+            hold: 0,
+            hold_len,
         }
     }
 
@@ -186,12 +193,23 @@ impl Room {
         self.pre_r.fill(0.0);
         self.damp = [0.0; 4];
         self.energy = 0.0;
+        self.hold = 0;
+    }
+
+    /// Still sounding, or input on its way to the output.
+    fn active(&self) -> bool {
+        self.hold > 0 || self.energy > 1e-9
     }
 
     /// In place: the dry sends in, the room out.
     fn process(&mut self, l: &mut [f32], r: &mut [f32]) {
         let mut e = 0.0f32;
         for i in 0..l.len() {
+            if l[i] != 0.0 || r[i] != 0.0 {
+                self.hold = self.hold_len;
+            } else {
+                self.hold = self.hold.saturating_sub(1);
+            }
             let p = self.pre_pos;
             let (il, ir) = (self.pre_l[p], self.pre_r[p]);
             self.pre_l[p] = l[i];
@@ -217,7 +235,9 @@ impl Room {
             e += l[i].abs() + r[i].abs();
         }
         self.energy = e / l.len().max(1) as f32;
-        if self.energy < 1e-9 {
+        // Clearing before the input came through would lose it (the bug
+        // that kept the room silent: the pre-delay is longer than a block).
+        if self.energy < 1e-9 && self.hold == 0 {
             self.clear();
         }
     }
@@ -301,7 +321,7 @@ impl Engine {
         let mb = max_block.max(1);
         Engine {
             sr,
-            kit: Some(Box::new(Loaded::new(crate::builtin::kit()))),
+            kit: Some(Box::new(Loaded::new(crate::builtin::kit_at(sr)))),
             mail,
             streamer,
             voices: Box::new([Voice::default(); MAX_VOICES]),
@@ -384,7 +404,10 @@ impl Engine {
     }
 
     pub fn has_tail(&self) -> bool {
-        self.active_voices() > 0 || !self.queue.is_empty() || self.room.energy > 1e-7
+        self.active_voices() > 0
+            || !self.queue.is_empty()
+            || self.room.energy > 1e-7
+            || self.room.hold > 0
     }
 
     fn settings(values: &[f32], lookahead: bool) -> Settings {
@@ -1073,7 +1096,10 @@ impl Engine {
         shared: &Shared,
     ) {
         // The synthetic room (kits without room mics).
-        if self.room_in[0][..n].iter().any(|&x| x != 0.0) || self.room.energy > 1e-9 {
+        if self.room_in[0][..n].iter().any(|&x| x != 0.0)
+            || self.room_in[1][..n].iter().any(|&x| x != 0.0)
+            || self.room.active()
+        {
             let [a, b] = &mut self.room_in;
             self.room.process(&mut a[..n], &mut b[..n]);
             let [bl, br] = &mut self.buses[B_ROOM];

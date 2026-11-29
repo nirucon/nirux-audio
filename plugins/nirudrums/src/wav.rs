@@ -1,7 +1,8 @@
 //! WAV files for kits: the header alone (where the frames are, so the
 //! streamer can read any range later), whole files, and ranges of frames.
 //! PCM 16, 24 and 32 bit, float 32 and 64 bit, plain or
-//! WAVE_FORMAT_EXTENSIBLE, any number of channels (all kept).
+//! WAVE_FORMAT_EXTENSIBLE, any number of channels (all kept). FLAC files
+//! share the header type (`flac` is set) and decode in `flac.rs`.
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::FileExt;
@@ -58,6 +59,8 @@ pub struct Header {
     /// Byte offset of the first frame.
     pub data_offset: u64,
     pub frames: usize,
+    /// FLAC (its bits per sample) rather than WAV.
+    pub flac: Option<u8>,
 }
 
 impl Header {
@@ -140,6 +143,7 @@ pub fn read_header(f: &mut File) -> Result<Header, String> {
                 format,
                 data_offset: body,
                 frames,
+                flac: None,
             });
         }
         pos = body + size + (size & 1);
@@ -147,8 +151,12 @@ pub fn read_header(f: &mut File) -> Result<Header, String> {
     Err("WAV without data".into())
 }
 
+/// The header of a WAV or FLAC file (by its first bytes).
 pub fn header_of(path: &Path) -> Result<Header, String> {
     let mut f = File::open(path).map_err(|e| format!("{}: {e}", short_name(path)))?;
+    if crate::flac::is_flac(&mut f) {
+        return crate::flac::read_header(&mut f);
+    }
     read_header(&mut f)
 }
 

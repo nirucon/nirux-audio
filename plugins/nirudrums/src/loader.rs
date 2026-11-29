@@ -58,8 +58,10 @@ impl Mode {
 pub fn build(
     mut d: Desc,
     mode: Mode,
+    host_rate: f32,
     progress: &mut dyn FnMut(f32, &str) -> bool,
 ) -> Result<KitData, String> {
+    let host = host_rate.round().max(8000.0) as u32;
     let mut kit = std::mem::replace(&mut d.kit, KitData::empty(""));
     // Unique files and their headers.
     let mut index: HashMap<PathBuf, u32> = HashMap::new();
@@ -83,6 +85,20 @@ pub fn build(
             return Err("cancelled".into());
         }
         match wav::header_of(p) {
+            Ok(h) if h.flac.is_some() && h.frames == 0 => {
+                // FLAC without its length in STREAMINFO: count the frames.
+                let n = std::fs::File::open(p)
+                    .ok()
+                    .and_then(|f| crate::flac::index(&f, &h).ok())
+                    .map(|ix| ix.total as usize)
+                    .unwrap_or(0);
+                if n > 0 {
+                    headers.push(Some(wav::Header { frames: n, ..h }));
+                } else {
+                    missing += 1;
+                    headers.push(None);
+                }
+            }
             Ok(h) => headers.push(Some(h)),
             Err(_) => {
                 missing += 1;
@@ -92,12 +108,13 @@ pub fn build(
     }
     if missing > 0 {
         kit.warnings
-            .push(format!("{missing} files missing or not WAV"));
+            .push(format!("{missing} files missing or not WAV or FLAC"));
     }
     kit.files = order
         .iter()
         .zip(&headers)
         .map(|(p, h)| FileInfo {
+            index: None,
             path: p.clone(),
             header: h.unwrap_or(wav::Header {
                 rate: 48000,
@@ -105,6 +122,7 @@ pub fn build(
                 format: wav::Format::Pcm16,
                 data_offset: 0,
                 frames: 0,
+                flac: None,
             }),
         })
         .collect();
@@ -195,6 +213,35 @@ pub fn build(
     {
         kit.rate = r as f32;
     }
+    // Samples at another rate than the host's are converted on reading.
+    for smp in kit.samples.iter_mut() {
+        let r = smp.rate.round() as u32;
+        if r == host || smp.frames == 0 {
+            smp.rate = host as f32;
+            continue;
+        }
+        let rs = match kit.resamplers.iter().find(|(k, _)| *k == r) {
+            Some((_, rs)) => rs.clone(),
+            None => {
+                let rs = Arc::new(crate::resample::Resampler::new(r, host));
+                kit.resamplers.push((r, rs.clone()));
+                rs
+            }
+        };
+        smp.src_rate = r;
+        smp.src_frames = smp.frames;
+        smp.frames = rs.out_len(smp.frames);
+        smp.rate = host as f32;
+    }
+    for ins in kit.instruments.iter_mut() {
+        for reg in ins.regions.iter_mut() {
+            if let Some(smp) = kit.samples.get(reg.sample as usize) {
+                if let Some((_, rs)) = kit.resamplers.iter().find(|(k, _)| *k == smp.src_rate) {
+                    reg.offset = rs.out_pos(reg.offset);
+                }
+            }
+        }
+    }
     kit.max_chans = kit.samples.iter().map(|s| s.chans.len()).max().unwrap_or(0);
     // Stream or not, and how long the heads are.
     let full: usize = kit
@@ -230,10 +277,35 @@ pub fn build(
     }
     kit.streaming = kit.samples.iter().any(|s| s.streamed());
     kit.head_frames = if kit.streaming {
-        (head_secs * kit.rate as f64) as usize
+        (head_secs * host as f64) as usize
     } else {
         0
     };
+    // FLAC files that stream need their frame index.
+    if kit.streaming {
+        let mut need = vec![false; kit.files.len()];
+        for smp in kit.samples.iter().filter(|s| s.streamed()) {
+            for c in &smp.chans {
+                if kit.files[c.file as usize].header.flac.is_some() {
+                    need[c.file as usize] = true;
+                }
+            }
+        }
+        let count = need.iter().filter(|n| **n).count().max(1);
+        let mut k = 0;
+        for (f, info) in kit.files.iter_mut().enumerate() {
+            if !need[f] {
+                continue;
+            }
+            k += 1;
+            if k % 16 == 0 && !progress(0.1 + 0.2 * k as f32 / count as f32, "Indexing") {
+                return Err("cancelled".into());
+            }
+            info.index = std::fs::File::open(&info.path)
+                .ok()
+                .and_then(|fh| crate::flac::index(&fh, &info.header).ok());
+        }
+    }
     // Read the heads (or everything).
     let total: usize = kit
         .samples
@@ -242,44 +314,23 @@ pub fn build(
         .sum::<usize>()
         .max(1);
     let mut done = 0usize;
-    let mut scratch = Vec::new();
-    let mut open: HashMap<u32, std::fs::File> = HashMap::new();
+    let mut files = crate::stream::FileCache::default();
+    let mut scratch = crate::stream::Scratch::default();
     let mut last = 0.0;
     for k in 0..kit.samples.len() {
         let (head_len, nch) = (kit.samples[k].head_len, kit.samples[k].chans.len());
         let mut head = vec![0.0f32; head_len * nch];
-        let chans = kit.samples[k].chans.clone();
-        let mut handled = vec![false; nch];
-        for c0 in 0..nch {
-            if handled[c0] {
-                continue;
-            }
-            let file = chans[c0].file;
-            let mut wanted = Vec::new();
-            let mut dest = Vec::new();
-            for (c, sc) in chans.iter().enumerate().skip(c0) {
-                if sc.file == file && !handled[c] {
-                    handled[c] = true;
-                    wanted.push(sc.file_ch as usize);
-                    dest.push(c);
-                }
-            }
-            if open.len() > 64 {
-                open.clear();
-            }
-            let f = match open.entry(file) {
-                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                std::collections::hash_map::Entry::Vacant(e) => {
-                    match std::fs::File::open(&kit.files[file as usize].path) {
-                        Ok(f) => e.insert(f),
-                        Err(_) => continue,
-                    }
-                }
-            };
-            let h = kit.files[file as usize].header;
-            let _ = wav::read_frames(f, &h, 0, head_len, &wanted, &mut scratch, |w, fr, v| {
-                head[dest[w] * head_len + fr] = v;
-            });
+        if head_len > 0 && nch > 0 {
+            crate::stream::fill(
+                &kit,
+                &kit.samples[k],
+                0,
+                head_len,
+                &mut head,
+                head_len,
+                &mut files,
+                &mut scratch,
+            );
         }
         done += head_len * nch;
         let frac = 0.1 + 0.88 * done as f32 / total as f32;
@@ -338,11 +389,12 @@ pub fn build(
 pub fn load_path(
     path: &Path,
     mode: Mode,
+    host_rate: f32,
     progress: &mut dyn FnMut(f32, &str) -> bool,
 ) -> Result<KitData, String> {
     let (kind, p) = formats::detect(path).ok_or("no kit found there")?;
     let d = formats::parse(kind, &p)?;
-    build(d, mode, progress)
+    build(d, mode, host_rate, progress)
 }
 
 // ------------------------------------------------------------- mailbox
@@ -452,7 +504,10 @@ pub struct KitInfo {
     pub name: String,
     pub format: String,
     pub path: String,
+    /// The kit's recorded rate, and the host rate it is converted to (0
+    /// when it plays at its own rate).
     pub rate: f32,
+    pub to_rate: f32,
     pub samples: usize,
     pub files: usize,
     pub mics: Vec<(String, usize)>,
@@ -503,11 +558,13 @@ impl KitInfo {
                 }
             }
         }
+        let play = k.samples.first().map(|s| s.rate).unwrap_or(k.rate);
         KitInfo {
             name: k.name.clone(),
             format: k.format.to_string(),
             path: k.path.clone(),
             rate: k.rate,
+            to_rate: if k.resamplers.is_empty() { 0.0 } else { play },
             samples: k.samples.len(),
             files: k.files.len(),
             mics: k.channels.iter().map(|c| (c.name.clone(), c.bus)).collect(),
@@ -520,7 +577,7 @@ impl KitInfo {
             ram,
             full: k.full_bytes,
             streaming: k.streaming,
-            head_ms: k.head_frames as f32 * 1000.0 / k.rate.max(1.0),
+            head_ms: k.head_frames as f32 * 1000.0 / play.max(1.0),
             warnings: k.warnings.clone(),
             error: String::new(),
             key_map: (0..128u8)
@@ -588,6 +645,8 @@ pub struct Slots {
     pub state: usize,
     pub progress: usize,
     pub gen: usize,
+    /// The host's sample rate (kits are converted to it).
+    pub rate: f32,
 }
 
 fn short(e: &str) -> String {
@@ -662,7 +721,7 @@ fn load_into(
 ) {
     let sc = &shared.scope;
     if path.is_empty() {
-        let k = crate::builtin::kit();
+        let k = crate::builtin::kit_at(slots.rate);
         let l = Loaded::new(k.clone());
         *info.lock().unwrap_or_else(|e| e.into_inner()) = KitInfo::of(&k, l.ram());
         mail.post(Box::new(l));
@@ -691,7 +750,7 @@ fn load_into(
         }
         !quit.load(Ordering::Acquire) && shared.strings_gen.load(Ordering::Acquire) == gen0
     };
-    match load_path(Path::new(path), mode, &mut progress) {
+    match load_path(Path::new(path), mode, slots.rate, &mut progress) {
         Ok(k) => {
             let k = Arc::new(k);
             let l = Loaded::new(k.clone());

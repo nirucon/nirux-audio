@@ -1,5 +1,5 @@
 //! Kit formats: DrumGizmo, SFZ (a drum subset), Hydrogen and plain WAV
-//! folders. Each parser reads only text and file names and returns a
+//! or FLAC folders. Each parser reads only text and file names and returns a
 //! `Desc`: the kit's instruments, layers and regions, and for every
 //! sample where its audio is. The loader reads the audio afterwards.
 use crate::kit::*;
@@ -74,6 +74,11 @@ fn ext_is(p: &Path, e: &str) -> bool {
         .is_some_and(|x| x.eq_ignore_ascii_case(e))
 }
 
+/// A sample file NIRUDRUMS reads (WAV or FLAC).
+pub fn is_audio(p: &Path) -> bool {
+    ext_is(p, "wav") || ext_is(p, "flac")
+}
+
 /// Recognise a kit at `path` (a file, or a folder holding one).
 pub fn detect(path: &Path) -> Option<(Kind, PathBuf)> {
     if path.is_file() {
@@ -91,7 +96,7 @@ pub fn detect(path: &Path) -> Option<(Kind, PathBuf)> {
             }
             return None;
         }
-        if ext_is(path, "wav") {
+        if is_audio(path) {
             return path.parent().map(|d| (Kind::Folder, d.to_path_buf()));
         }
         return None;
@@ -134,7 +139,7 @@ fn has_wavs(dir: &Path, depth: usize) -> bool {
     };
     for e in rd.flatten() {
         let p = e.path();
-        if p.is_file() && ext_is(&p, "wav") {
+        if p.is_file() && is_audio(&p) {
             return true;
         }
         if p.is_dir() && depth < 2 && has_wavs(&p, depth + 1) {
@@ -617,10 +622,10 @@ pub fn sfz(path: &Path) -> Result<Desc, String> {
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            if !ext_is(&p, "wav") {
+            if !is_audio(&p) {
                 d.kit
                     .warnings
-                    .push(format!("{}: only WAV is read", file_name(&p)));
+                    .push(format!("{}: only WAV and FLAC are read", file_name(&p)));
                 continue;
             }
             let id = d.add_sample(
@@ -762,7 +767,7 @@ pub fn hydrogen(path: &Path) -> Result<Desc, String> {
     let Some(list) = root.child("instrumentList") else {
         return Err("Hydrogen kit without instruments".into());
     };
-    let mut flac = 0;
+    let mut other = 0;
     for (idx, ie) in list.children_named("instrument").enumerate() {
         let iname = ie.child_text("name").unwrap_or("?").to_string();
         let mut ins = Instrument::new(&iname, art_from_name(&iname));
@@ -807,8 +812,8 @@ pub fn hydrogen(path: &Path) -> Result<Desc, String> {
                         d: &mut Desc,
                         ins: &mut Instrument| {
             let p = dir.join(file.replace('\\', "/"));
-            if !ext_is(&p, "wav") {
-                flac += 1;
+            if !is_audio(&p) {
+                other += 1;
                 return;
             }
             let stem = p
@@ -882,14 +887,14 @@ pub fn hydrogen(path: &Path) -> Result<Desc, String> {
         }
         d.kit.instruments.push(ins);
     }
-    if flac > 0 {
-        d.kit
-            .warnings
-            .push(format!("{flac} FLAC layers skipped (only WAV is read)"));
+    if other > 0 {
+        d.kit.warnings.push(format!(
+            "{other} layers skipped (only WAV and FLAC are read)"
+        ));
     }
     if d.kit.instruments.iter().all(|i| i.layers.is_empty()) {
-        return Err(if flac > 0 {
-            "this kit is FLAC: convert it to WAV".into()
+        return Err(if other > 0 {
+            "no WAV or FLAC samples in the Hydrogen kit".into()
         } else {
             "no samples in the Hydrogen kit".into()
         });
@@ -989,7 +994,7 @@ fn wavs_in(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         }
         if p.is_dir() && depth < 2 {
             wavs_in(&p, depth + 1, out);
-        } else if p.is_file() && ext_is(&p, "wav") && out.len() < 20000 {
+        } else if p.is_file() && is_audio(&p) && out.len() < 20000 {
             out.push(p);
         }
     }
@@ -999,7 +1004,7 @@ pub fn folder(dir: &Path) -> Result<Desc, String> {
     let mut files = Vec::new();
     wavs_in(dir, 0, &mut files);
     if files.is_empty() {
-        return Err("no WAV files in the folder".into());
+        return Err("no WAV or FLAC files in the folder".into());
     }
     let mut d = Desc::new(&file_name(dir), "WAV folder", dir);
     // Instrument key: a folder per piece, else the file name's base.

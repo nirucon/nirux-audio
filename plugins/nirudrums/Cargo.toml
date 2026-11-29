@@ -12,6 +12,8 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 niruaudio.workspace = true
+# FLAC kit samples (Apache-2.0, pure Rust, no dependencies).
+claxon = "0.4.3"
 
 [dev-dependencies]
 niruaudio = { workspace = true, features = ["snap"] }

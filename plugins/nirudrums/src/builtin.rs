@@ -10,7 +10,7 @@
 use crate::kit::*;
 use niruaudio::dsp::{Biquad, Noise, Shape};
 use std::f32::consts::TAU;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub const RATE: f32 = 48000.0;
 
@@ -369,12 +369,17 @@ fn placement(art: u8) -> (f32, f32) {
     }
 }
 
+/// Headroom of the built-in kit (dB below full scale at full velocity).
+const BUILTIN_TRIM_DB: f32 = 4.0;
+
 fn render_hit(art: u8, secs: f32, v: f32, seed: u32, oh_level: f32) -> [Vec<f32>; 3] {
     let len = (secs * RATE) as usize;
     let mut x = vec![0.0f32; len];
     synth(art, v, seed, &mut x);
     // Softer strokes are quieter as well as darker: 28 dB over the layers.
-    let g = niruaudio::dsp::db_to_gain(-28.0 * (1.0 - v));
+    // The whole kit sits 4 dB down so a busy groove with room and overheads
+    // keeps headroom on the main output.
+    let g = niruaudio::dsp::db_to_gain(-28.0 * (1.0 - v) - BUILTIN_TRIM_DB);
     for s in x.iter_mut() {
         *s *= g;
     }
@@ -425,10 +430,57 @@ fn render_hit(art: u8, secs: f32, v: f32, seed: u32, oh_level: f32) -> [Vec<f32>
 }
 
 static KIT: OnceLock<Arc<KitData>> = OnceLock::new();
+/// The kit converted to other host rates (one per rate, shared).
+static AT: Mutex<Vec<(u32, Arc<KitData>)>> = Mutex::new(Vec::new());
 
-/// The built-in kit (built on first use, then shared).
+/// The built-in kit at 48 kHz (built on first use, then shared).
 pub fn kit() -> Arc<KitData> {
     KIT.get_or_init(|| Arc::new(build())).clone()
+}
+
+/// The built-in kit at the host rate: resampled once per rate with the
+/// kit loader's filter (`resample.rs`), then shared.
+pub fn kit_at(rate: f32) -> Arc<KitData> {
+    let r = rate.round().max(8000.0) as u32;
+    if r == RATE as u32 {
+        return kit();
+    }
+    let mut at = AT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, k)) = at.iter().find(|(k, _)| *k == r) {
+        return k.clone();
+    }
+    let mut k = build();
+    let rs = crate::resample::Resampler::new(RATE as u32, r);
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2)
+        .clamp(1, 4);
+    std::thread::scope(|s| {
+        let mut parts: Vec<Vec<&mut Sample>> = (0..threads).map(|_| Vec::new()).collect();
+        for (i, smp) in k.samples.iter_mut().enumerate() {
+            parts[i % threads].push(smp);
+        }
+        for part in parts {
+            let rs = &rs;
+            s.spawn(move || {
+                for smp in part {
+                    let (head, n) =
+                        crate::resample::whole(rs, &smp.head, smp.chans.len(), smp.frames);
+                    smp.head = head;
+                    smp.frames = n;
+                    smp.head_len = n;
+                    smp.rate = r as f32;
+                    smp.level_db =
+                        crate::loader::measure_level(&smp.head, smp.chans.len(), n, r as f32);
+                }
+            });
+        }
+    });
+    k.ram_bytes = k.samples.iter().map(|s| s.head.len() * 4).sum();
+    k.full_bytes = k.ram_bytes;
+    let k = Arc::new(k);
+    at.push((r, k.clone()));
+    k
 }
 
 fn build() -> KitData {
@@ -559,6 +611,8 @@ fn build() -> KitData {
                 head,
                 level_db,
                 rate: RATE,
+                src_rate: 0,
+                src_frames: 0,
             });
             let mut reg = Region::new(si);
             if piece_bus(piece) == B_CYMBALS {

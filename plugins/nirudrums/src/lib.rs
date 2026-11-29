@@ -7,6 +7,7 @@
 //! CLAP and VST3 (an instrument that loads files).
 pub mod builtin;
 pub mod engine;
+pub mod flac;
 pub mod formats;
 pub mod help;
 pub mod humanize;
@@ -14,6 +15,7 @@ pub mod kit;
 pub mod loader;
 pub mod mapping;
 pub mod params;
+pub mod resample;
 pub mod stream;
 pub mod ui;
 pub mod wav;
@@ -131,7 +133,7 @@ impl Plugin for NiruDrums {
         let lookahead = shared.get(LOOKAHEAD) >= 0.5;
         let engine = Engine::new(sr, max_block, mail.clone(), streamer.clone(), lookahead);
         let info = Arc::new(Mutex::new(KitInfo::of(
-            &builtin::kit(),
+            &builtin::kit_at(sr),
             engine.kit.as_ref().map(|k| k.ram()).unwrap_or(0),
         )));
         loader::register(&shared, info.clone());
@@ -146,6 +148,7 @@ impl Plugin for NiruDrums {
                 state: engine::SC_STATE,
                 progress: engine::SC_PROGRESS,
                 gen: engine::SC_GEN,
+                rate: sr,
             },
         );
         NiruDrums {

@@ -428,7 +428,8 @@ drum buses and the mix bus. [Notes](plugins/nirustrip/NOTES.md)
 
 Real sampled drums played from MIDI, with a drummer that makes them sound
 alive. It loads DrumGizmo kits with all their microphones and recorded
-bleed, SFZ drum kits, Hydrogen kits and plain folders of WAV files; kits of
+bleed, SFZ drum kits, Hydrogen kits and plain folders of WAV or FLAC files,
+converted to the project's rate with a clean sinc resampler; kits of
 several gigabytes stream from disk and keep only a short head of each hit in
 memory. Without a kit it plays its own synthesized starter kit. The drummer
 plays the notes you draw in REAPER: snare behind, hats pushing, a slowly
@@ -540,4 +541,5 @@ CLAP, VST3 and LV2 C interfaces, `tiny-skia` and `ab_glyph` for drawing, and
 MIT. See [LICENSE](LICENSE). The embedded fonts are Ubuntu Light (Ubuntu
 Font Licence, `assets/fonts/UFL.txt`) and Hack (MIT and Bitstream Vera
 licence, `assets/fonts/Hack-Regular.txt`). NIRUNAM's model engine follows the
-MIT-licensed NeuralAmpModelerCore.
+MIT-licensed NeuralAmpModelerCore. NIRUDRUMS decodes FLAC with claxon (Apache-2.0,
+`plugins/nirudrums/licenses/claxon-Apache-2.0.txt`).
