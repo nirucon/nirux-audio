@@ -118,6 +118,71 @@ fn main() {
             _ => {}
         }
     }
+    // NIRUAUDIO_SNAP_PAGE=1..4: EDIT, EFFECTS, RECORD, LIBRARY.
+    let page = std::env::var("NIRUAUDIO_SNAP_PAGE")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
+    shared.scope[nirusample::sample::S_PAGE].set(page as f32);
+    if page > 0 && !empty {
+        // Wait for the editor's copy, then select a part and zoom a little.
+        for _ in 0..400 {
+            if !dsp.studio.state().audio.is_empty() && !dsp.studio.is_busy() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut st = dsp.studio.state();
+        let n = st.audio.len();
+        st.sel = (n * 3 / 10, n * 45 / 100);
+        st.fx = 7;
+        st.note = "Selected a hit: try FADE OUT, or print an effect on EFFECTS".into();
+        drop(st);
+        if page == 4 {
+            // A few library entries made from the demo.
+            let lib = nirusample::library::library_dir().expect("library");
+            let a = dsp.studio.state().audio.clone();
+            for (name, cat, tags, root, bpm) in [
+                (
+                    "Rusted Bell Hit",
+                    "Metal",
+                    "bell, dark, hit",
+                    Some(57u8),
+                    None,
+                ),
+                ("Basement Drone", "Texture", "drone, low", Some(33), None),
+                (
+                    "Crackle Loop 92",
+                    "Vinyl",
+                    "crackle, loop",
+                    None,
+                    Some(92.0f32),
+                ),
+                ("Whispered Name", "Vocal", "voice, breath", Some(64), None),
+                ("Rain on Tin Roof", "Field", "rain, metal", None, None),
+                ("Steel Kick", "Drums", "kick, industrial", Some(36), None),
+            ] {
+                let meta = nirusample::meta::Meta {
+                    name: name.into(),
+                    category: cat.into(),
+                    tags: nirusample::library::parse_tags(tags),
+                    root,
+                    bpm,
+                    ..Default::default()
+                };
+                let part = a.slice(0, a.len() / 3);
+                nirusample::library::save(&lib, &part, &meta).expect("save");
+            }
+        }
+        dsp.studio.scan_library();
+        for _ in 0..200 {
+            if !dsp.studio.is_busy() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        dsp.studio.bump();
+    }
     let m = &shared.meters;
     let mut ed = niruaudio::gui::Editor::new(
         niruaudio::plugin::editor_spec::<NiruSample>(),

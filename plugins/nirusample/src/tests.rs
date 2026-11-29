@@ -12,7 +12,7 @@ use niruaudio::preset::parse_preset;
 use std::sync::{Mutex, MutexGuard};
 
 /// Tests run one at a time, so the cost test measures a quiet machine.
-fn serial() -> MutexGuard<'static, ()> {
+pub(crate) fn serial() -> MutexGuard<'static, ()> {
     static M: Mutex<()> = Mutex::new(());
     M.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -141,7 +141,7 @@ fn wav_files_load_in_every_format_and_are_resampled() {
                 let path = dir.join(format!("t-{rate}-{bits}-{float}-{chans}.wav"));
                 std::fs::write(&path, wav::write(rate, bits, float, &data)).unwrap();
                 let (w, s) = sample::load_file(&path.to_string_lossy(), SR).unwrap();
-                assert_eq!(w.sample_rate, rate);
+                assert_eq!(w.rate, rate);
                 assert_eq!(s.channels, chans);
                 assert!(
                     (s.len as i64 - 24000).abs() <= 2,
@@ -955,10 +955,30 @@ fn presets_play_at_a_sensible_level() {
 fn the_editor_fits_and_uses_every_parameter() {
     let _s = serial();
     let spec = editor_spec();
-    assert!(spec.width <= 980.0 && spec.height <= 560.0);
+    // 0.9: 34 px taller for the page tabs.
+    assert!(spec.width <= 980.0 && spec.height <= 594.0);
+    assert_eq!(spec.widget_page.len(), spec.widgets.len());
+    // The tabs lie above everything on the PLAY page.
+    let top = spec
+        .widgets
+        .iter()
+        .filter_map(|w| match w {
+            Widget::File { rect, .. } | Widget::Switch { rect, .. } => Some(rect.y - 15.0),
+            Widget::Display { rect, .. } => Some(rect.y),
+            _ => None,
+        })
+        .fold(f32::MAX, f32::min);
+    assert!(spec.page_tabs.bottom() <= top, "tabs overlap");
     let mut used = vec![false; PARAMS.len()];
     let mut boxes: Vec<(f32, f32, f32, f32, String)> = Vec::new();
-    for w in &spec.widgets {
+    // Each page is checked for overlaps on its own (PLAY here; the other
+    // pages are one display each).
+    for (w, _) in spec
+        .widgets
+        .iter()
+        .zip(&spec.widget_page)
+        .filter(|(_, p)| **p == 0)
+    {
         match w {
             Widget::Knob {
                 param, x, y, size, ..

@@ -8,15 +8,36 @@
 //! transients, from C1 up). Up to 16 voices with mono and legato glide, an
 //! ADSR, a ladder or state-variable filter with its own envelope, an LFO,
 //! then drive, tape age, width and a dark reverb send. CLAP and VST3.
+//!
+//! 0.9: a studio around the sampler, on pages: EDIT (zoom, select, cut,
+//! clean up, pitch and loop tools, repair), EFFECTS (printed into the
+//! sample), RECORD (the track input, the desktop or one application
+//! through PipeWire) and LIBRARY (the shared sample folder).
+pub mod analyze;
+pub mod audio;
+pub mod capture;
+pub mod decode;
 pub mod display;
 pub mod dsp;
+pub mod edit;
 pub mod engine;
 pub mod fx;
+pub mod json;
+pub mod library;
+pub mod meta;
 pub mod params;
+pub mod peaks;
+pub mod player;
+pub mod print;
+pub mod repair;
 pub mod resample;
 pub mod sample;
+pub mod studio;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_studio;
+pub mod ui;
 pub mod wav;
 
 use engine::Engine;
@@ -24,14 +45,17 @@ use fx::{Effects, FxParams};
 use niruaudio::dsp::db_to_gain;
 use niruaudio::gui::canvas::{Canvas, R};
 use niruaudio::gui::editor::MouseEvent;
+use niruaudio::gui::editor::ALL_PAGES;
 use niruaudio::gui::theme::Palette;
 use niruaudio::gui::{EditorSpec, Widget};
 use niruaudio::param::ParamInfo;
 use niruaudio::plugin::{Context, Plugin, PluginInfo, PluginKind};
 use niruaudio::shared::Shared;
 use params::*;
-use sample::{Loader, Mailbox, Sample, HEADS, S_HEADS, S_NSLICES, S_SLICES, S_SLICE_GEN};
+use sample::{Loader, Mailbox, Sample, HEADS, S_HEADS, S_NSLICES, S_PAGE, S_SLICES, S_SLICE_GEN};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use studio::{Studio, Worker, REC_IDLE};
 
 pub use params::PARAMS;
 
@@ -79,13 +103,28 @@ pub const INFO: PluginInfo = PluginInfo {
     lv2_class: "lv2:InstrumentPlugin",
 };
 
-/// Text slots saved with the project: the sample file.
-pub const STRINGS: &[&str] = &["sample"];
+/// Text slots saved with the project: the sample file, the original of
+/// an edited sample, and what was typed on the LIBRARY page (append only).
+pub const STRINGS: &[&str] = &[
+    "sample",
+    "original",
+    "save_name",
+    "save_tags",
+    "search",
+    "rename",
+    "entry_tags",
+];
 
 pub const WIDTH_PX: f32 = 980.0;
-pub const HEIGHT_PX: f32 = 560.0;
+pub const HEIGHT_PX: f32 = 594.0;
+/// The PLAY page sits this much lower than before 0.9 (the tabs above).
+pub const TOP: f32 = 34.0;
 /// The waveform display.
-pub const WAVE_RECT: R = R::new(16.0, 112.0, 832.0, 122.0);
+pub const WAVE_RECT: R = R::new(16.0, 112.0 + TOP, 832.0, 122.0);
+/// The page tabs.
+pub const TABS: R = R::new(16.0, 60.0, 560.0, 24.0);
+/// Where the other pages draw.
+pub const PAGE_RECT: R = R::new(16.0, 96.0, 948.0, 486.0);
 
 type Row = &'static [(&'static str, &'static [(usize, &'static str)])];
 
@@ -209,20 +248,20 @@ pub fn editor_spec() -> EditorSpec {
     let mut w = vec![
         Widget::File {
             slot: 0,
-            rect: R::new(16.0, 76.0, 300.0, 28.0),
+            rect: R::new(16.0, 76.0 + TOP, 300.0, 28.0),
             label: "Sample",
-            exts: &["wav"],
+            exts: decode::EXTS,
             library: "samples",
             link: None,
         },
         Widget::Switch {
             param: MODE,
-            rect: R::new(332.0, 78.0, 258.0, 24.0),
+            rect: R::new(332.0, 78.0 + TOP, 258.0, 24.0),
             label: "Play mode",
         },
         Widget::Switch {
             param: SLICE_MODE,
-            rect: R::new(606.0, 78.0, 208.0, 24.0),
+            rect: R::new(606.0, 78.0 + TOP, 208.0, 24.0),
             label: "Slice by",
         },
         Widget::Display {
@@ -247,14 +286,32 @@ pub fn editor_spec() -> EditorSpec {
             label,
         });
     }
-    row(&mut w, 242.0, ROW1);
-    row(&mut w, 342.0, ROW2);
-    row(&mut w, 442.0, ROW3);
+    row(&mut w, 242.0 + TOP, ROW1);
+    row(&mut w, 342.0 + TOP, ROW2);
+    row(&mut w, 442.0 + TOP, ROW3);
+    let mut pages = vec![studio::PAGE_PLAY as u8; w.len()];
+    for (page, id) in [
+        (studio::PAGE_EDIT, ui::ID_EDIT),
+        (studio::PAGE_FX, ui::ID_FX),
+        (studio::PAGE_RECORD, ui::ID_RECORD),
+        (studio::PAGE_LIBRARY, ui::ID_LIBRARY),
+    ] {
+        w.push(Widget::Display {
+            rect: PAGE_RECT,
+            id,
+        });
+        pages.push(page as u8);
+    }
+    let _ = ALL_PAGES;
     EditorSpec {
         width: WIDTH_PX,
         height: HEIGHT_PX,
         tagline: "SAMPLER",
         widgets: w,
+        pages: studio::PAGES,
+        page_tabs: TABS,
+        page_slot: S_PAGE,
+        widget_page: pages,
         ..Default::default()
     }
 }
@@ -281,6 +338,13 @@ pub struct NiruSample {
     fx: Effects,
     mail: Arc<Mailbox<Sample>>,
     _loader: Loader,
+    pub studio: Arc<Studio>,
+    _worker: Worker,
+    player: player::Player,
+    /// The track input, interleaved for the recorder (max block x 2).
+    rec_buf: Vec<f32>,
+    /// The track input kept for monitoring.
+    mon: [Vec<f32>; 2],
     /// Fading out before a new sample comes in.
     fade: f32,
     fade_step: f32,
@@ -360,10 +424,21 @@ impl Plugin for NiruSample {
         false
     }
 
-    fn new(sample_rate: f32, _max_block: usize, shared: Arc<Shared>) -> Self {
+    fn instrument_input() -> bool {
+        true
+    }
+
+    fn busy(&self) -> bool {
+        self.player.active() || self.studio.rec.load(Ordering::Relaxed) != REC_IDLE
+    }
+
+    fn new(sample_rate: f32, max_block: usize, shared: Arc<Shared>) -> Self {
         let sr = sample_rate.max(8000.0);
         let mail = Arc::new(Mailbox::default());
-        let loader = sample::spawn(shared.clone(), sr, mail.clone());
+        let studio = Arc::new(Studio::new(shared.clone(), sr, mail.clone()));
+        let worker = studio::spawn(studio.clone());
+        let loader = sample::spawn(shared.clone(), sr, mail.clone(), Some(studio.clone()));
+        let mb = max_block.max(1);
         let mut engine = Engine::new(sr);
         // No sample chosen yet: start with the built-in sound at once, so a
         // new instance plays from its first block (the loader then posts
@@ -379,6 +454,11 @@ impl Plugin for NiruSample {
             fx: Effects::new(sr),
             mail,
             _loader: loader,
+            studio,
+            _worker: worker,
+            player: player::Player::new(sr),
+            rec_buf: vec![0.0; mb * 2],
+            mon: [vec![0.0; mb], vec![0.0; mb]],
             fade: 1.0,
             fade_step: 1.0 / (0.01 * sr),
             tail: 0,
@@ -392,6 +472,34 @@ impl Plugin for NiruSample {
     }
 
     fn process(&mut self, values: &[f32], ctx: &Context, l: &mut [f32], r: &mut [f32]) {
+        // The track input arrives in l and r: the recorder and the meter
+        // take it, then the instrument writes its own sound.
+        let n = l.len().min(self.mon[0].len());
+        let st = &self.studio;
+        let rec = st.rec.load(Ordering::Relaxed);
+        let monitor = st.monitor.load(Ordering::Relaxed);
+        if rec != REC_IDLE || st.metering.load(Ordering::Relaxed) {
+            let (mut pl, mut pr) = (0.0f32, 0.0f32);
+            for i in 0..n {
+                pl = pl.max(l[i].abs());
+                pr = pr.max(r[i].abs());
+            }
+            niruaudio::shared::Meters::raise_peak(&st.in_peak[0], pl);
+            niruaudio::shared::Meters::raise_peak(&st.in_peak[1], pr);
+        }
+        if rec != REC_IDLE && st.state_src_track() {
+            for i in 0..n {
+                self.rec_buf[2 * i] = l[i];
+                self.rec_buf[2 * i + 1] = r[i];
+            }
+            st.ring.push(&self.rec_buf[..2 * n]);
+        }
+        if monitor {
+            self.mon[0][..n].copy_from_slice(&l[..n]);
+            self.mon[1][..n].copy_from_slice(&r[..n]);
+        }
+        l.fill(0.0);
+        r.fill(0.0);
         self.take_sample();
         self.engine.process(values, ctx.notes, l, r);
         if self.mail.pending() {
@@ -405,6 +513,14 @@ impl Plugin for NiruSample {
         let p = fx_params(values);
         self.fx
             .process(&p, values[WIDTH] * 0.01, db_to_gain(values[OUTPUT]), l, r);
+        // The preview player and the monitored input, after the effects.
+        self.player.process(&self.studio.player, l, r);
+        if monitor {
+            for i in 0..n {
+                l[i] += self.mon[0][i];
+                r[i] += self.mon[1][i];
+            }
+        }
         for (a, b) in l.iter_mut().zip(r.iter_mut()) {
             *a = dsp::ceiling(if a.is_finite() { *a } else { 0.0 }, 0.98, 0.85);
             *b = dsp::ceiling(if b.is_finite() { *b } else { 0.0 }, 0.98, 0.85);
@@ -414,16 +530,41 @@ impl Plugin for NiruSample {
     }
 
     fn draw_display(id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
-        display::draw(id, c, rect, shared, pal);
+        if id == 0 {
+            display::draw(id, c, rect, shared, pal);
+        } else {
+            ui::draw(id, c, rect, shared, pal);
+        }
     }
     fn draw_display_background(id: u32, c: &mut Canvas, rect: R, pal: &Palette) {
-        display::background(id, c, rect, pal);
+        if id == 0 {
+            display::background(id, c, rect, pal);
+        }
     }
     fn display_look(id: u32, shared: &Shared) -> u64 {
-        display::look(id, shared)
+        if id == 0 {
+            if let Some(s) = studio::find(shared) {
+                s.metering.store(false, Ordering::Relaxed);
+                s.drawn();
+            }
+            display::look(id, shared)
+        } else {
+            ui::look(id, shared)
+        }
     }
     fn display_mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
-        display::mouse(id, ev, x, y, rect, shared)
+        if id == 0 {
+            display::mouse(id, ev, x, y, rect, shared)
+        } else {
+            ui::mouse(id, ev, x, y, rect, shared)
+        }
+    }
+    fn display_help(id: u32, x: f32, y: f32, rect: R, shared: &Shared) -> Option<String> {
+        if id == 0 {
+            None
+        } else {
+            ui::help(id, x, y, rect, shared)
+        }
     }
     fn tail_samples(&self) -> u32 {
         self.tail

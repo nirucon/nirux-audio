@@ -7,7 +7,6 @@
 //! which drops it. The mailbox and the loader loop are copied from NIRUNAM
 //! (plugins/nirunam/src/engine.rs).
 use crate::resample;
-use crate::wav;
 use niruaudio::shared::Shared;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -33,7 +32,9 @@ pub const S_SLICES: usize = S_HEADS + HEADS;
 pub const MAX_SLICES: usize = 64;
 pub const S_WAVE: usize = S_SLICES + MAX_SLICES + 1;
 pub const WAVE_BINS: usize = 400;
-pub const SCOPE_LEN: usize = S_WAVE + 2 * WAVE_BINS;
+/// The editor page shown (the kit's tabs read and write it).
+pub const S_PAGE: usize = S_WAVE + 2 * WAVE_BINS;
+pub const SCOPE_LEN: usize = S_PAGE + 1;
 
 /// A sample at the host rate.
 pub struct Sample {
@@ -454,22 +455,62 @@ pub fn find_onsets(s: &Sample, host: f32) -> Vec<(u32, f32)> {
     out
 }
 
-/// Read, convert and analyse a sample file (on the loader thread).
-pub fn load_file(path: &str, host: f32) -> Result<(wav::Wav, Sample), String> {
-    let bytes = std::fs::read(path).map_err(|_| "cannot read the sample".to_string())?;
-    let w = wav::parse(&bytes)?;
-    drop(bytes);
+/// What a file held: its rate, channels and whether it was cut.
+pub struct Loaded {
+    pub rate: u32,
+    pub file_channels: usize,
+    pub trimmed: bool,
+    /// The audio at the host rate (one or two channels).
+    pub chans: Vec<Vec<f32>>,
+}
+
+/// Read, convert and analyse a sample file (on the loader thread): WAV,
+/// FLAC, Ogg Vorbis, MP3 and AIFF (and more through ffmpeg).
+pub fn load_file(path: &str, host: f32) -> Result<(Loaded, Sample), String> {
     let host_rate = host.round() as u32;
-    // Trim before converting: no point resampling what is dropped.
-    let keep = ((MAX_FRAMES as f64 * w.sample_rate as f64 / host as f64) as usize + 64)
-        .min(w.channels[0].len());
-    let chans: Vec<Vec<f32>> = w
+    // Decode a little more than the limit (at the file's rate it is not
+    // known yet: allow up to 192 kHz files), then trim exactly.
+    let limit = (MAX_FRAMES as f64 * 192_000.0 / host as f64) as usize + 64;
+    let d = crate::decode::decode_file(std::path::Path::new(path), limit)?;
+    let keep =
+        ((MAX_FRAMES as f64 * d.rate as f64 / host as f64) as usize + 64).min(d.channels[0].len());
+    let trimmed = keep < d.channels[0].len();
+    let mut chans: Vec<Vec<f32>> = d
         .channels
         .iter()
-        .map(|c| resample::offline(&c[..keep], w.sample_rate, host_rate))
+        .map(|c| {
+            if d.rate == host_rate {
+                c[..keep].to_vec()
+            } else {
+                resample::offline(&c[..keep], d.rate, host_rate)
+            }
+        })
         .collect();
+    for c in chans.iter_mut() {
+        c.truncate(MAX_FRAMES);
+    }
     let s = Sample::new(&chans, host);
-    Ok((w, s))
+    Ok((
+        Loaded {
+            rate: d.rate,
+            file_channels: d.file_channels,
+            trimmed,
+            chans,
+        },
+        s,
+    ))
+}
+
+/// Show and post a sample made in the studio (an edit, a recording).
+pub fn publish(shared: &Shared, s: Sample, host: f32, file_rate: f32, mail: &Mailbox<Sample>) {
+    let sc = &shared.scope;
+    sc[S_SECONDS].set(s.len as f32 / host);
+    sc[S_RATE].set(file_rate);
+    sc[S_CHANNELS].set(s.channels as f32);
+    write_wave(shared, &s);
+    mail.post(Some(Box::new(s)));
+    sc[S_STATE].set(2.0);
+    bump(shared, S_GEN);
 }
 
 /// Min and max of each waveform bin, scaled to the peak, into the scope.
@@ -654,8 +695,15 @@ pub fn builtin_demo(host: f32) -> Sample {
     Sample::new(&[l, r], host)
 }
 
-/// Load the sample in text slot 0 (or the built-in sound) and post it.
-pub fn load_slot(shared: &Shared, path: &str, host: f32, mail: &Mailbox<Sample>) {
+/// Load the sample in text slot 0 (or the built-in sound) and post it;
+/// the studio gets the audio to edit.
+pub fn load_slot(
+    shared: &Shared,
+    path: &str,
+    host: f32,
+    mail: &Mailbox<Sample>,
+    studio: Option<&crate::studio::Studio>,
+) {
     let sc = &shared.scope;
     // (The crate's own tests inject their recordings directly, so they
     // keep the empty state.)
@@ -668,6 +716,9 @@ pub fn load_slot(shared: &Shared, path: &str, host: f32, mail: &Mailbox<Sample>)
     if path.is_empty() {
         // No sample chosen: the built-in sound, so the instrument plays.
         let s = builtin_demo(host);
+        if let Some(st) = studio {
+            st.adopt(sample_audio(&s, host), "");
+        }
         sc[S_SECONDS].set(s.len as f32 / host);
         sc[S_RATE].set(host);
         sc[S_CHANNELS].set(s.channels as f32);
@@ -681,11 +732,18 @@ pub fn load_slot(shared: &Shared, path: &str, host: f32, mail: &Mailbox<Sample>)
     bump(shared, S_GEN);
     shared.set_status("Loading sample...");
     match load_file(path, host) {
-        Ok((w, s)) => {
+        Ok((mut w, s)) => {
             let secs = s.len as f32 / host;
-            let trimmed = w.channels[0].len() as f64 / w.sample_rate as f64 > secs as f64 + 0.01;
+            let trimmed = w.trimmed;
+            let frames = s.len;
+            if let Some(st) = studio {
+                st.adopt(
+                    crate::audio::Audio::new(host, std::mem::take(&mut w.chans)),
+                    path,
+                );
+            }
             sc[S_SECONDS].set(secs);
-            sc[S_RATE].set(w.sample_rate as f32);
+            sc[S_RATE].set(w.rate as f32);
             sc[S_CHANNELS].set(s.channels as f32);
             write_wave(shared, &s);
             mail.post(Some(Box::new(s)));
@@ -699,10 +757,10 @@ pub fn load_slot(shared: &Shared, path: &str, host: f32, mail: &Mailbox<Sample>)
             if trimmed {
                 shared.set_status(&format!("Loaded the first {:.0} s", secs));
             } else {
-                shared.set_status(&format!(
-                    "{secs:.1} s, {} {ch} loaded",
-                    rate_text(w.sample_rate)
-                ));
+                shared.set_status(&format!("{secs:.1} s, {} {ch} loaded", rate_text(w.rate)));
+            }
+            if let Some(st) = studio {
+                st.apply_meta(path, frames);
             }
         }
         Err(e) => {
@@ -714,8 +772,21 @@ pub fn load_slot(shared: &Shared, path: &str, host: f32, mail: &Mailbox<Sample>)
     }
 }
 
+/// The sample's audio as planar channels (the built-in sound for the editor).
+fn sample_audio(s: &Sample, host: f32) -> crate::audio::Audio {
+    let ch = (0..s.channels)
+        .map(|c| (0..s.len).map(|i| s.data[i * s.channels + c]).collect())
+        .collect();
+    crate::audio::Audio::new(host, ch)
+}
+
 /// Start the loader thread for an instance at `host` Hz.
-pub fn spawn(shared: Arc<Shared>, host: f32, mail: Arc<Mailbox<Sample>>) -> Loader {
+pub fn spawn(
+    shared: Arc<Shared>,
+    host: f32,
+    mail: Arc<Mailbox<Sample>>,
+    studio: Option<Arc<crate::studio::Studio>>,
+) -> Loader {
     let quit = Arc::new(AtomicBool::new(false));
     let q = quit.clone();
     let run = move || {
@@ -734,7 +805,20 @@ pub fn spawn(shared: Arc<Shared>, host: f32, mail: Arc<Mailbox<Sample>>) -> Load
                 let path = shared.string(0);
                 if path != loaded {
                     loaded = path.clone();
-                    load_slot(&shared, &path, host, &mail);
+                    // The studio put its own file there (an edit written,
+                    // a save): it already plays.
+                    let own = studio.as_ref().is_some_and(|s| {
+                        let mut p = s.posted_path.lock().unwrap_or_else(|e| e.into_inner());
+                        if *p == path {
+                            p.clear();
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    if !own {
+                        load_slot(&shared, &path, host, &mail, studio.as_deref());
+                    }
                 }
             }
             mail.collect();
