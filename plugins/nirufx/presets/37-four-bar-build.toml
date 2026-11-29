@@ -1,0 +1,17 @@
+# A low-pass opening over four bars, locked to the song: a build into the next section.
+name = "Four Bar Build"
+category = "Sweep"
+tags = "transition, build, riser, low-pass, synthwave"
+
+[params]
+mode = "Sweep"
+order = "II"
+sync = "4 bars"
+depth = 84
+feedback = 30
+spread = 0
+center = 66
+mix = 100
+output = 3.7
+sweep_type = "Ladder 24"
+sweep_shape = "Saw Up"

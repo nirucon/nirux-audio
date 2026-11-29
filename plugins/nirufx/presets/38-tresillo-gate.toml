@@ -1,0 +1,17 @@
+# A filter gate on the 3-3-2 tresillo in sixteenths, for darkwave and synthwave pulses.
+name = "Tresillo Gate"
+category = "Sweep"
+tags = "gate, tresillo, rhythmic, darkwave, synthwave"
+
+[params]
+mode = "Sweep"
+order = "I"
+sync = "1/16"
+depth = 85
+feedback = 35
+spread = 0
+center = 52
+mix = 100
+output = 5.7
+sweep_type = "Ladder 24"
+sweep_shape = "Gate 3-3-2"

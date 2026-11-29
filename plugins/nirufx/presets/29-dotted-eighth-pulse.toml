@@ -1,0 +1,17 @@
+# Falling filter plucks on the dotted eighth, for clean or chorused guitar in post-punk and goth.
+name = "Dotted Eighth Pulse"
+category = "Sweep"
+tags = "guitar, dotted eighth, pulse, post-punk, goth"
+
+[params]
+mode = "Sweep"
+order = "II"
+sync = "1/8 D"
+depth = 70
+feedback = 50
+spread = 0
+center = 55
+mix = 100
+output = 3.4
+sweep_type = "Ladder 24"
+sweep_shape = "Saw Down"

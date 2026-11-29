@@ -1,0 +1,17 @@
+# An eight step filter sequence in sixteenths over a synth bus, Berlin school style.
+name = "Berlin Step Filter"
+category = "Sweep"
+tags = "synth bus, steps, sequencer, berlin school, synthwave"
+
+[params]
+mode = "Sweep"
+order = "I"
+sync = "1/16"
+depth = 75
+feedback = 60
+spread = 0
+center = 55
+mix = 100
+output = 3.3
+sweep_type = "Ladder 24"
+sweep_shape = "Steps 8"

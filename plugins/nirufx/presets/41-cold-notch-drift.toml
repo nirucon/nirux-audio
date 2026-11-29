@@ -1,0 +1,17 @@
+# A notch sweeping in opposite directions left and right: wide, cold and hollow.
+name = "Cold Notch Drift"
+category = "Sweep"
+tags = "notch, stereo, cold wave, pad, wide"
+
+[params]
+mode = "Sweep"
+order = "II"
+sync = "2 bars"
+depth = 60
+feedback = 30
+spread = 100
+center = 55
+mix = 100
+output = 1.3
+sweep_type = "Notch"
+sweep_shape = "Triangle"

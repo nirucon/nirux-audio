@@ -1,0 +1,20 @@
+# A slow half-note swell for a doom guitar bus: the low end stays dry and solid, the top breathes.
+name = "Doom Half-Note Swell"
+category = "Sweep"
+tags = "doom, guitar bus, swell, sludge, heavy"
+
+[params]
+mode = "Sweep"
+order = "II"
+sync = "1/2"
+depth = 55
+feedback = 35
+spread = 0
+center = 45
+character = "Vintage"
+drive = 20
+low_keep = 90
+mix = 100
+output = 0.7
+sweep_type = "Ladder 24"
+sweep_shape = "Sine"

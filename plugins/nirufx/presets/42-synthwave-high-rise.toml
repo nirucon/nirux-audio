@@ -1,0 +1,17 @@
+# A high-pass that thins the sound and fills it back in every two bars: neon tension.
+name = "Synthwave High Rise"
+category = "Sweep"
+tags = "synthwave, high-pass, pulse, tension, retro"
+
+[params]
+mode = "Sweep"
+order = "II"
+sync = "2 bars"
+depth = 45
+feedback = 40
+spread = 25
+center = 35
+mix = 100
+output = -1.5
+sweep_type = "High"
+sweep_shape = "Sine"

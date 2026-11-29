@@ -1,0 +1,17 @@
+# A drone chopped into sixteenth notes by a low-pass gate that opens and shuts on the grid.
+name = "Drone Gate 16ths"
+category = "Sweep"
+tags = "gate, drone, rhythmic, sixteenths, dark ambient"
+
+[params]
+mode = "Sweep"
+order = "I"
+sync = "1/8"
+depth = 90
+feedback = 20
+spread = 0
+center = 50
+mix = 100
+output = 2.4
+sweep_type = "Low 12"
+sweep_shape = "Square"

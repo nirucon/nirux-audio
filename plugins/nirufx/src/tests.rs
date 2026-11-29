@@ -77,7 +77,7 @@ fn factory_presets_are_complete_and_unique() {
         }
     }
     assert_eq!(parse_preset(&PARAMS, FACTORY[0], true).name, "Init");
-    assert_eq!(FACTORY.len(), 26);
+    assert_eq!(FACTORY.len(), 44);
 }
 
 #[test]
@@ -113,14 +113,27 @@ fn presets_sound_different() {
         })
         .collect();
     let mut outs: Vec<(String, Vec<f32>)> = Vec::new();
+    // Sweep presets run cycles up to 8 bars long: their level is taken
+    // over 16 seconds (whole cycles at 120 BPM), not over the start.
+    let mut z = 0.0;
+    let x16: Vec<f32> = noise(48000 * 16, 1.0, 11)
+        .iter()
+        .map(|w| {
+            z += 0.06 * (w - z);
+            0.9 * z + 0.04 * w
+        })
+        .collect();
     for text in FACTORY.iter().skip(1) {
         let p = parse_preset(&PARAMS, text, true);
+        let sweep = p.values[MODE] as usize == SWEEP;
+        let x = if sweep { &x16 } else { &x };
         let mut fx = Fx::new(48000.0);
         let (mut l, mut r) = (x.clone(), x.clone());
         run_with(&mut fx, &p.values, &Transport::default(), &mut l, &mut r);
         let rms = (l.iter().map(|s| s * s).sum::<f32>() / l.len() as f32).sqrt();
         let in_rms = (x.iter().map(|s| s * s).sum::<f32>() / x.len() as f32).sqrt();
         let db = 20.0 * (rms / in_rms).log10();
+        l.truncate(48000);
         eprintln!("{}: {db:+.1} dB", p.name);
         // Presets are level-matched to within a few dB of the input.
         assert!(db.abs() < 1.0, "{}: {db:+.1} dB", p.name);
@@ -631,6 +644,11 @@ fn cost_is_low() {
         v[TONE] = -20.0;
         v[LOW_KEEP] = 100.0;
         v[SHAPE] = 4.0;
+        // Sweep mode: the dearest filter (two formants), S&H, envelope.
+        v[SWEEP_TYPE] = crate::sweep::T_VOWEL as f32;
+        v[SWEEP_SHAPE] = crate::sweep::S_SH as f32;
+        v[ENVELOPE] = 50.0;
+        v[TRIGGER] = 1.0;
         let mut fx = Fx::new(sr);
         let (mut l, mut r) = (x.clone(), x.clone());
         run_with(&mut fx, &v, &Transport::default(), &mut l, &mut r);
@@ -702,4 +720,239 @@ fn switching_presets_does_not_click() {
         );
     }
     eprintln!("worst click across a preset change: {worst:.2}");
+}
+
+fn sweep_values() -> Vec<f32> {
+    let mut v = defaults();
+    v[MODE] = SWEEP as f32;
+    v[DEPTH] = 100.0;
+    v[MIX] = 100.0;
+    v[FEEDBACK] = 0.0;
+    v
+}
+
+#[test]
+fn sweep_locks_to_the_song_and_follows_the_tempo() {
+    let _serial = serial();
+    let sr = 48000.0;
+    // (sync, bpm, shape, quarter notes per cycle, playing)
+    for (sync, bpm, shape, beats_per_cycle, playing) in [
+        ("1/4", 120.0, "Square", 1.0, true),
+        ("1 bar", 90.0, "Square", 4.0, true),
+        ("1/8 T", 100.0, "Square", 1.0 / 3.0, true),
+        // Steps: the rate is one step, the pattern is eight steps long.
+        ("1/16", 110.0, "Steps 8", 2.0, true),
+        // Stopped: free running, still at the tempo.
+        ("1/4", 140.0, "Square", 1.0, false),
+    ] {
+        let mut v = sweep_values();
+        set(&mut v, "sync", sync);
+        set(&mut v, "sweep_shape", shape);
+        set(&mut v, "sweep_type", "Low 12");
+        v[RATE] = 7.7; // ignored while synced
+        let mut fx = Fx::new(sr);
+        let n = (sr * 8.0) as usize;
+        let (mut l, mut r) = (sine(sr, 1000.0, 0.5, n), sine(sr, 1000.0, 0.5, n));
+        let start = 0.37; // song position at the first sample
+        let mut worst = 0.0f64;
+        for (k, (a, b)) in l.chunks_mut(256).zip(r.chunks_mut(256)).enumerate() {
+            let beats = start + (k * 256) as f64 / sr as f64 * bpm / 60.0;
+            let t = Transport {
+                playing,
+                tempo: bpm,
+                beats: Some(beats),
+                offline: false,
+            };
+            fx.process(&v, &t, a, b);
+            if playing {
+                let end = beats + 256.0 / sr as f64 * bpm / 60.0;
+                let want = (end / beats_per_cycle).rem_euclid(1.0);
+                let mut e = fx.phase_l as f64 - want;
+                e -= e.round();
+                worst = worst.max(e.abs());
+            }
+        }
+        if playing {
+            assert!(worst < 1e-3, "{sync} {shape}: phase error {worst}");
+        }
+        if shape == "Square" {
+            let env = envelope(&l[(sr as usize)..], 48);
+            let p = period(&env) * 48.0 / sr;
+            let want = 60.0 / bpm as f32 * beats_per_cycle as f32;
+            assert!(
+                (p - want).abs() < 0.01 * want,
+                "{sync} at {bpm}: period {p}, want {want}"
+            );
+            let (lo, hi) = env
+                .iter()
+                .fold((1.0f32, 0.0f32), |(a, b), &e| (a.min(e), b.max(e)));
+            assert!(hi > 0.3 && lo < 0.05, "{sync}: {lo}..{hi}");
+        }
+    }
+}
+
+#[test]
+fn sweep_steps_do_not_click() {
+    let _serial = serial();
+    // Without resonance, jumps between steps (gate, S&H, square, steps at
+    // a 32nd note at 180 BPM) glide: the output steps between samples no
+    // much further than when the same filter sweeps slowly over the range
+    // (the types' own gain, a formant or the phaser's peaks, is not a
+    // click). A gate opening in about 4 ms on a held 220 Hz tone measures
+    // up to about 1.45 times; a real click (a jump of the tone's level)
+    // would be over 30 times.
+    let sr = 48000.0;
+    let x = sine(sr, 220.0, 0.5, 96000);
+    let t = Transport {
+        playing: true,
+        tempo: 180.0,
+        beats: None,
+        offline: false,
+    };
+    let run = |kind: usize, shape: &str, sync: &str| {
+        let mut v = sweep_values();
+        v[SWEEP_TYPE] = kind as f32;
+        set(&mut v, "sweep_shape", shape);
+        set(&mut v, "sync", sync);
+        v[ORDER] = 0.0; // sharp: no extra smoothing
+        let mut fx = Fx::new(sr);
+        let (mut l, mut r) = (x.clone(), x.clone());
+        run_with(&mut fx, &v, &t, &mut l, &mut r);
+        max_jump(&l[4800..]).max(max_jump(&r[4800..]))
+    };
+    let mut worst = 0.0f32;
+    for kind in 0..crate::sweep::TYPES.len() {
+        // A triangle over one bar passes every frequency in the range.
+        let slow = run(kind, "Triangle", "1 bar").max(max_jump(&x));
+        for shape in ["Gate 3-3-2", "S&H", "Square", "Steps 16"] {
+            let j = run(kind, shape, "1/32");
+            let ratio = j / slow;
+            worst = worst.max(ratio);
+            assert!(
+                ratio < 1.6,
+                "{} {shape}: step {j}, slow sweep {slow} ({ratio:.2} times)",
+                crate::sweep::TYPES[kind]
+            );
+        }
+    }
+    eprintln!("sweep: steps at most {worst:.2} times a slow sweep's");
+}
+
+#[test]
+fn sweep_is_stable_at_full_resonance() {
+    let _serial = serial();
+    for sr in [44100.0, 48000.0, 88200.0, 96000.0, 192000.0] {
+        for kind in 0..crate::sweep::TYPES.len() {
+            for (shape, sync, env, center) in [
+                ("Square", "1/32", 100.0, 100.0),
+                ("S&H", "1/16", -100.0, 0.0),
+                ("Sine", "Off", 100.0, 50.0),
+            ] {
+                let mut v = sweep_values();
+                v[SWEEP_TYPE] = kind as f32;
+                set(&mut v, "sweep_shape", shape);
+                set(&mut v, "sync", sync);
+                v[RATE] = 20.0;
+                v[FEEDBACK] = 100.0;
+                v[DRIVE] = 100.0;
+                v[ENVELOPE] = env;
+                v[CENTER] = center;
+                v[CHARACTER] = 1.0;
+                v[SPREAD] = 100.0;
+                v[TRIGGER] = 1.0;
+                let mut fx = Fx::new(sr);
+                let n = (sr * 0.3) as usize;
+                let (mut l, mut r) = (noise(n, 1.0, 3), noise(n, 1.0, 4));
+                run_with(&mut fx, &v, &Transport::default(), &mut l, &mut r);
+                let peak = l.iter().chain(&r).fold(0.0f32, |m, s| {
+                    assert!(s.is_finite(), "{kind} {shape} at {sr}: NaN");
+                    m.max(s.abs())
+                });
+                assert!(
+                    peak < 6.0,
+                    "{} {shape} at {sr}: peak {peak}",
+                    crate::sweep::TYPES[kind]
+                );
+                // It rings out: no self-oscillation once the input stops.
+                let m = (sr * 0.5) as usize;
+                let (mut l, mut r) = (vec![0.0; m], vec![0.0; m]);
+                run_with(&mut fx, &v, &Transport::default(), &mut l, &mut r);
+                let tail = l[m - m / 5..]
+                    .iter()
+                    .chain(&r[m - m / 5..])
+                    .fold(0.0f32, |a, s| a.max(s.abs()));
+                assert!(
+                    tail < 1e-4,
+                    "{} {shape} at {sr}: rings on at {tail}",
+                    crate::sweep::TYPES[kind]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn sweep_input_trigger_restarts_on_hits() {
+    let _serial = serial();
+    let sr = 48000.0;
+    let mut v = sweep_values();
+    set(&mut v, "sweep_shape", "Saw Down");
+    set(&mut v, "trigger", "Input");
+    v[RATE] = 0.3;
+    // Decaying noise bursts at uneven times, quiet noise in between.
+    let hits = [4800usize, 30000, 41000, 70000, 83000];
+    let n = 96000;
+    let mut x = noise(n, 0.002, 8);
+    let burst = noise(4800, 0.8, 9);
+    for &h in &hits {
+        for (i, b) in burst.iter().enumerate() {
+            x[h + i] += b * (-(i as f32) / 600.0).exp();
+        }
+    }
+    let mut fx = Fx::new(sr);
+    let mut seen = 0;
+    for (k, c) in x.chunks(64).enumerate() {
+        let (mut l, mut r) = (c.to_vec(), c.to_vec());
+        fx.process(&v, &Transport::default(), &mut l, &mut r);
+        let at = k * 64 + 64;
+        if hits.iter().any(|&h| at > h && at <= h + 64) {
+            seen += 1;
+            // Just restarted: the cycle is at its start.
+            assert!(fx.phase_l < 0.01, "phase {} after a hit", fx.phase_l);
+        }
+    }
+    assert_eq!(seen, hits.len());
+    assert_eq!(
+        fx.sweep_triggers() as usize,
+        hits.len(),
+        "one restart per hit"
+    );
+}
+
+#[test]
+fn sweep_envelope_opens_the_filter() {
+    let _serial = serial();
+    let sr = 48000.0;
+    let gain = |amp: f32, env: f32| {
+        let mut v = sweep_values();
+        set(&mut v, "sweep_shape", "Hold");
+        set(&mut v, "sweep_type", "Low 12");
+        v[CENTER] = 30.0; // about 210 Hz
+        v[ENVELOPE] = env;
+        let x = sine(sr, 2000.0, amp, 48000);
+        let mut fx = Fx::new(sr);
+        let (mut l, mut r) = (x.clone(), x.clone());
+        run_with(&mut fx, &v, &Transport::default(), &mut l, &mut r);
+        let rms = |s: &[f32]| (s.iter().map(|a| a * a).sum::<f32>() / s.len() as f32).sqrt();
+        20.0 * (rms(&l[24000..]) / rms(&x[24000..])).log10()
+    };
+    let (loud, quiet, off) = (gain(0.5, 100.0), gain(0.005, 100.0), gain(0.5, 0.0));
+    assert!(
+        loud > quiet + 20.0,
+        "loud {loud:.1} dB, quiet {quiet:.1} dB"
+    );
+    assert!(
+        loud > off + 20.0,
+        "loud {loud:.1} dB, no envelope {off:.1} dB"
+    );
 }

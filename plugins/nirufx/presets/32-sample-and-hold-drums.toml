@@ -1,0 +1,17 @@
+# Random filter steps on every sixteenth: drum loops turn restless and mechanical.
+name = "Sample And Hold Drums"
+category = "Sweep"
+tags = "drums, sample and hold, random, industrial, loop"
+
+[params]
+mode = "Sweep"
+order = "I"
+sync = "1/16"
+depth = 70
+feedback = 40
+spread = 0
+center = 62
+mix = 100
+output = -0.9
+sweep_type = "Low 12"
+sweep_shape = "S&H"

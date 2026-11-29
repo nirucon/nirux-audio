@@ -5,6 +5,7 @@ pub mod display;
 pub mod filter;
 pub mod fx;
 pub mod params;
+pub mod sweep;
 #[cfg(test)]
 mod tests;
 
@@ -44,6 +45,24 @@ pub static FACTORY: &[&str] = &[
     include_str!("../presets/17-ring-mod-bells.toml"),
     include_str!("../presets/18-industrial-ring.toml"),
     include_str!("../presets/26-gong-ring.toml"),
+    include_str!("../presets/27-synced-pad-sweep.toml"),
+    include_str!("../presets/28-drone-gate-16ths.toml"),
+    include_str!("../presets/29-dotted-eighth-pulse.toml"),
+    include_str!("../presets/30-doom-half-note-swell.toml"),
+    include_str!("../presets/31-berlin-step-filter.toml"),
+    include_str!("../presets/32-sample-and-hold-drums.toml"),
+    include_str!("../presets/33-auto-wah-bass.toml"),
+    include_str!("../presets/34-choir-phase-sweep.toml"),
+    include_str!("../presets/35-vowel-ghost.toml"),
+    include_str!("../presets/36-industrial-chop.toml"),
+    include_str!("../presets/37-four-bar-build.toml"),
+    include_str!("../presets/38-tresillo-gate.toml"),
+    include_str!("../presets/39-noir-smoke-wah.toml"),
+    include_str!("../presets/40-pagan-drum-trigger.toml"),
+    include_str!("../presets/41-cold-notch-drift.toml"),
+    include_str!("../presets/42-synthwave-high-rise.toml"),
+    include_str!("../presets/43-death-industrial-grinder.toml"),
+    include_str!("../presets/44-dark-ambient-breath.toml"),
 ];
 
 pub const INFO: PluginInfo = PluginInfo {
@@ -79,7 +98,7 @@ pub fn editor_spec() -> EditorSpec {
     let small = |k: usize| 65.0 + 98.5 * k as f32;
     EditorSpec {
         width: 820.0,
-        height: 480.0,
+        height: 586.0,
         tagline: "MODULATION",
         widgets: vec![
             Widget::Group {
@@ -129,6 +148,24 @@ pub fn editor_spec() -> EditorSpec {
                 rect: R::new(390.0, 424.0, 400.0, 26.0),
                 label: "Shape",
             },
+            // Sweep mode only: the filter, its own shape, the trigger and
+            // the envelope (the other modes ignore them).
+            Widget::Group {
+                rect: R::new(16.0, 478.0, 788.0, 96.0),
+                label: "Sweep mode",
+            },
+            Widget::Switch {
+                param: SWEEP_TYPE,
+                rect: R::new(32.0, 526.0, 440.0, 26.0),
+                label: "Sweep Type",
+            },
+            knob(SWEEP_SHAPE, 532.0, 528.0, 44.0, "Sweep Shape"),
+            Widget::Switch {
+                param: TRIGGER,
+                rect: R::new(596.0, 526.0, 120.0, 26.0),
+                label: "Trigger",
+            },
+            knob(ENVELOPE, 760.0, 528.0, 44.0, "Envelope"),
         ],
         ..Default::default()
     }

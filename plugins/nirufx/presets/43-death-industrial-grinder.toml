@@ -1,0 +1,19 @@
+# Fast random resonance at thirty-second notes, driven and dirty: grinding noise walls.
+name = "Death Industrial Grinder"
+category = "Sweep"
+tags = "death industrial, harsh, noise, random, grinder"
+
+[params]
+mode = "Sweep"
+order = "I"
+sync = "1/32"
+depth = 60
+feedback = 85
+spread = 0
+center = 55
+character = "Vintage"
+drive = 70
+mix = 100
+output = -4.1
+sweep_type = "Ladder 24"
+sweep_shape = "Smooth"

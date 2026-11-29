@@ -1,0 +1,18 @@
+# Driven band-pass steps in sixteenths with high resonance: a machine chewing the signal.
+name = "Industrial Chop"
+category = "Sweep"
+tags = "industrial, death industrial, rhythmic, chop, harsh"
+
+[params]
+mode = "Sweep"
+order = "I"
+sync = "1/16"
+depth = 70
+feedback = 70
+spread = 0
+center = 52
+drive = 50
+mix = 85
+output = 8.5
+sweep_type = "Band"
+sweep_shape = "Steps 16"

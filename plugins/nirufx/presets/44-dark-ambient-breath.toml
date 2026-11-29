@@ -1,0 +1,19 @@
+# An eight bar sine sweep that also opens a little with the input: a drone that breathes.
+name = "Dark Ambient Breath"
+category = "Sweep"
+tags = "dark ambient, slow, breathing, drone, pad"
+
+[params]
+mode = "Sweep"
+order = "III"
+sync = "8 bars"
+depth = 55
+feedback = 25
+spread = 50
+center = 45
+character = "Vintage"
+mix = 100
+output = 4.1
+sweep_type = "Ladder 24"
+sweep_shape = "Sine"
+envelope = 30

@@ -16,9 +16,15 @@ pub const DRIVE: usize = 11;
 pub const LOW_KEEP: usize = 12;
 pub const MIX: usize = 13;
 pub const OUTPUT: usize = 14;
+/// Sweep mode only (appended after 0.7.1).
+pub const SWEEP_TYPE: usize = 15;
+pub const SWEEP_SHAPE: usize = 16;
+pub const TRIGGER: usize = 17;
+pub const ENVELOPE: usize = 18;
 
 pub const MODES: &[&str] = &[
     "Chorus", "Ensemble", "Flanger", "Phaser", "Vibrato", "Tremolo", "Rotary", "Ring", "Drift",
+    "Sweep",
 ];
 
 pub const CHORUS: usize = 0;
@@ -30,6 +36,7 @@ pub const TREMOLO: usize = 5;
 pub const ROTARY: usize = 6;
 pub const RING: usize = 7;
 pub const DRIFT: usize = 8;
+pub const SWEEP: usize = 9;
 
 /// Note values for Sync, and their length in quarter notes.
 pub const SYNCS: &[&str] = &[
@@ -60,7 +67,7 @@ pub const ORDERS: &[&str] = &["I", "II", "III"];
 pub const SHAPES: &[&str] = &["Sine", "Triangle", "Square", "Saw", "Random", "Throb"];
 pub const CHARACTERS: &[&str] = &["Modern", "Vintage"];
 
-pub static PARAMS: [ParamInfo; 15] = [
+pub static PARAMS: [ParamInfo; 19] = [
     ParamInfo::choice("mode", "Mode", "Mode", MODES, 0).help("Chorus, flanger, phaser and more"),
     ParamInfo::float("rate", "Rate", "Rate", 0.01, 20.0, 0.5, Unit::Hz)
         .skewed(0.3)
@@ -80,7 +87,8 @@ pub static PARAMS: [ParamInfo; 15] = [
     .help("Resonance; minus inverts polarity"),
     ParamInfo::choice("order", "Voices / Stages", "Order", ORDERS, 1)
         .help("Voices or stages, meaning per mode"),
-    ParamInfo::choice("shape", "Shape", "Shape", SHAPES, 0).help("LFO wave shape"),
+    ParamInfo::choice("shape", "Shape", "Shape", SHAPES, 0)
+        .help("LFO wave shape (Sweep: Sweep Shape)"),
     ParamInfo::float(
         "spread",
         "Spread",
@@ -122,6 +130,34 @@ pub static PARAMS: [ParamInfo; 15] = [
         .help("Blend of dry and effect"),
     ParamInfo::float("output", "Output", "Output", -18.0, 18.0, 0.0, Unit::Db)
         .help("Level after the effect"),
+    ParamInfo::choice(
+        "sweep_type",
+        "Sweep Type",
+        "SwType",
+        &crate::sweep::TYPES,
+        0,
+    )
+    .help("Sweep mode: the filter that moves"),
+    ParamInfo::choice(
+        "sweep_shape",
+        "Sweep Shape",
+        "SwShape",
+        &crate::sweep::SHAPES,
+        0,
+    )
+    .help("Sweep mode: how the filter moves"),
+    ParamInfo::choice("trigger", "Trigger", "Trigger", &crate::sweep::TRIGGERS, 0)
+        .help("Sweep: lock to song or restart on hits"),
+    ParamInfo::float(
+        "envelope",
+        "Envelope",
+        "Env",
+        -100.0,
+        100.0,
+        0.0,
+        Unit::Signed,
+    )
+    .help("Sweep: input level opens the filter"),
 ];
 
 /// What Order I, II and III do in each mode (for the display).
@@ -136,7 +172,8 @@ pub fn order_name(mode: usize, order: usize) -> &'static str {
         TREMOLO => ["AMPLITUDE", "HARMONIC", "PAN"][o],
         ROTARY => ["SLOW", "FAST", "BRAKE"][o],
         RING => ["SINE CARRIER", "SQUARE CARRIER", "BELL CARRIER"][o],
-        _ => ["WOW", "WOW + FLUTTER", "WARPED STEREO"][o],
+        DRIFT => ["WOW", "WOW + FLUTTER", "WARPED STEREO"][o],
+        _ => ["SHARP", "SOFT", "GLIDE"][o],
     }
 }
 

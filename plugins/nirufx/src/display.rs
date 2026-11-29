@@ -6,6 +6,7 @@
 //! picture is computed from them and the parameter values.
 use crate::fx::{self, shape_value, sin_t, softclip};
 use crate::params::*;
+use crate::sweep;
 use niruaudio::gui::canvas::{Align, Canvas, Face, R};
 use niruaudio::gui::theme::Palette;
 use niruaudio::shared::Shared;
@@ -19,7 +20,10 @@ pub const HORN_HZ: usize = 5;
 pub const DRUM_HZ: usize = 6;
 pub const BPM: usize = 7;
 pub const SYNCED: usize = 8;
-pub const SLOTS: usize = 9;
+/// Sweep mode: the filter frequency of each channel (Hz).
+pub const CUT_L: usize = 9;
+pub const CUT_R: usize = 10;
+pub const SLOTS: usize = 11;
 
 /// Audio thread: publish the current phases (atomics only).
 pub fn publish(f: &fx::Fx, shared: &Shared) {
@@ -37,6 +41,9 @@ pub fn publish(f: &fx::Fx, shared: &Shared) {
     s[DRUM_HZ].set(ds);
     s[BPM].set(f.bpm);
     s[SYNCED].set(if f.synced { 1.0 } else { 0.0 });
+    let (cut, _) = f.sweep_state();
+    s[CUT_L].set(cut[0]);
+    s[CUT_R].set(cut[1]);
 }
 
 fn slot(shared: &Shared, i: usize) -> f32 {
@@ -57,6 +64,8 @@ pub fn look(shared: &Shared) -> u64 {
         q(HORN_HZ, 10.0),
         q(BPM, 1.0),
         q(SYNCED, 1.0),
+        (slot(shared, CUT_L).max(1.0).log2() * 40.0).round() as i64 as u64,
+        (slot(shared, CUT_R).max(1.0).log2() * 40.0).round() as i64 as u64,
     ] {
         h = (h ^ v).wrapping_mul(0x100_0000_01B3);
     }
@@ -71,6 +80,7 @@ struct View {
     center: f32,
     fb: f32,
     ph: [f32; 2],
+    sweep_shape: usize,
 }
 
 /// Editor thread: draw the display.
@@ -83,6 +93,7 @@ pub fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         center: shared.get(CENTER) * 0.01,
         fb: shared.get(FEEDBACK) * 0.01,
         ph: [slot(shared, PHASE_L), slot(shared, PHASE_R)],
+        sweep_shape: (shared.get(SWEEP_SHAPE) as usize).min(sweep::SHAPES.len() - 1),
     };
     c.rrect(rect, 5.0, pal.lcd_bg, 1.0);
     c.rrect_stroke(rect, 5.0, pal.edge, 0.8, 1.0);
@@ -112,6 +123,14 @@ pub fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     let rate = match v.mode {
         ROTARY => format!("HORN {:.1} HZ", slot(shared, HORN_HZ)),
         RING => format!("CARRIER {hz:.0} HZ"),
+        SWEEP if sync > 0 && sweep::units_per_cycle(v.sweep_shape) > 1 => format!(
+            "{} STEPS AT {:.0} BPM",
+            SYNCS[sync].to_uppercase(),
+            slot(shared, BPM)
+        ),
+        SWEEP if sweep::units_per_cycle(v.sweep_shape) > 1 => {
+            format!("{} HZ STEPS", fmt_hz(shared.get(RATE)))
+        }
         _ if sync > 0 => format!(
             "{} AT {:.0} BPM",
             SYNCS[sync].to_uppercase(),
@@ -135,11 +154,13 @@ pub fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     match v.mode {
         ROTARY => rotors(c, wave, shared, pal),
         RING => carrier(c, wave, &v, pal),
+        SWEEP => sweep_wave(c, wave, &v, pal),
         _ => waveform(c, wave, &v, pal),
     }
     match v.mode {
         PHASER | FLANGER => comb(c, hint, &v, pal),
         TREMOLO => gains(c, hint, &v, pal),
+        SWEEP => sweep_band(c, hint, shared, pal),
         ROTARY => {
             let text = format!(
                 "DRUM {:.1} HZ   DEPTH {:.0} %",
@@ -470,4 +491,115 @@ fn delays(c: &mut Canvas, r: R, v: &View, pal: &Palette) {
             }
         }
     }
+}
+
+/// Sweep mode: one cycle of the sweep shape (low at the bottom, high at
+/// the top) with both channels' markers.
+fn sweep_wave(c: &mut Canvas, r: R, v: &View, pal: &Palette) {
+    let y_of = |u: f32| r.bottom() - 6.0 - (r.h - 12.0) * u;
+    c.line(r.x, y_of(0.0), r.right(), y_of(0.0), pal.lcd_dim, 1.0, 1.0);
+    c.line(r.x, y_of(1.0), r.right(), y_of(1.0), pal.lcd_dim, 0.6, 1.0);
+    let units = sweep::units_per_cycle(v.sweep_shape);
+    let grid = if units > 1 { units } else { 4 };
+    for k in 1..grid {
+        let x = r.x + r.w * k as f32 / grid as f32;
+        c.line(x, r.y, x, r.bottom(), pal.lcd_dim, 0.6, 1.0);
+    }
+    // Random shapes show a fixed stretch of their sequence.
+    let val = |p: f32| sweep::shape_value(v.sweep_shape, 3.0 + p as f64);
+    let steps = 192;
+    let mut prev = (r.x, y_of(val(0.0)));
+    for k in 1..=steps {
+        let p = k as f32 / steps as f32;
+        let pt = (r.x + r.w * p, y_of(val(p.min(0.9999))));
+        c.line(prev.0, prev.1, pt.0, pt.1, pal.lcd_on, 0.9, 1.6);
+        prev = pt;
+    }
+    for (ch, &p) in v.ph.iter().enumerate() {
+        let x = r.x + r.w * p;
+        let y = y_of(val(p));
+        if ch == 0 {
+            c.line(x, r.y, x, r.bottom(), pal.accent, 0.35, 1.0);
+            c.circle(x, y, 4.0, pal.accent, 1.0);
+        } else {
+            c.ring(x, y, 4.5, pal.lcd_on, 1.0, 1.5);
+        }
+    }
+    for (u, t) in [(1.0, "HI"), (0.0, "LO")] {
+        c.text(
+            Face::Mono,
+            7.5,
+            r.right(),
+            y_of(u) - 10.0,
+            Align::Right,
+            pal.lcd_on,
+            0.5,
+            t,
+        );
+    }
+}
+
+/// Sweep mode: a 20 Hz to 20 kHz axis with the range and the filter
+/// frequency of both channels, and the type, trigger and envelope.
+fn sweep_band(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
+    let fx_ = |f: f32| r.x + r.w * ((f / 20.0).max(1.0).log10() / 3.0).min(1.0);
+    let base = r.bottom() - 12.0;
+    c.line(r.x, base, r.right(), base, pal.lcd_dim, 1.0, 1.0);
+    for (f, t) in [(100.0, "100"), (1000.0, "1K"), (10000.0, "10K")] {
+        let x = fx_(f);
+        c.line(x, base, x, base + 3.0, pal.lcd_dim, 1.0, 1.0);
+        c.text(
+            Face::Mono,
+            7.5,
+            x,
+            base + 3.0,
+            Align::Center,
+            pal.lcd_on,
+            0.5,
+            t,
+        );
+    }
+    let (lo, hi) = fx::sweep_range(shared.get(CENTER) * 0.01, shared.get(DEPTH) * 0.01);
+    let (x0, x1) = (fx_(lo), fx_(hi));
+    c.rrect(
+        R::new(x0, base - 7.0, (x1 - x0).max(2.0), 5.0),
+        2.0,
+        pal.lcd_dim,
+        1.0,
+    );
+    for (ch, i) in [CUT_L, CUT_R].into_iter().enumerate() {
+        let f = slot(shared, i);
+        if f < 1.0 {
+            continue;
+        }
+        let x = fx_(f);
+        if ch == 0 {
+            c.line(x, r.y + 14.0, x, base, pal.accent, 0.5, 1.4);
+            c.circle(x, r.y + 14.0, 3.5, pal.accent, 1.0);
+        } else {
+            c.line(x, r.y + 24.0, x, base, pal.lcd_on, 0.3, 1.0);
+            c.ring(x, r.y + 24.0, 3.5, pal.lcd_on, 1.0, 1.4);
+        }
+    }
+    let kind = (shared.get(SWEEP_TYPE) as usize).min(sweep::TYPES.len() - 1);
+    let trig = (shared.get(TRIGGER) as usize).min(sweep::TRIGGERS.len() - 1);
+    let env = shared.get(ENVELOPE);
+    let mut text = format!(
+        "{}  {}",
+        sweep::TYPES[kind].to_uppercase(),
+        sweep::TRIGGERS[trig].to_uppercase()
+    );
+    if env.abs() >= 0.5 {
+        text.push_str(&format!("  ENV {env:+.0} %"));
+    }
+    c.text(
+        Face::Mono,
+        7.5,
+        r.right(),
+        r.y - 2.0,
+        Align::Right,
+        pal.lcd_on,
+        0.6,
+        &text,
+    );
 }

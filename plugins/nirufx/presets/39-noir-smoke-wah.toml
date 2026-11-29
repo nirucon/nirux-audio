@@ -1,0 +1,19 @@
+# A slow, wandering vintage wah for noir horns, keys and guitar: smoky and unhurried.
+name = "Noir Smoke Wah"
+category = "Sweep"
+tags = "noir, slow, smoky, jazz, vintage"
+
+[params]
+mode = "Sweep"
+order = "III"
+rate = 0.15
+depth = 40
+feedback = 50
+spread = 20
+center = 48
+tone = -20
+character = "Vintage"
+mix = 100
+output = -2.2
+sweep_type = "Low 12"
+sweep_shape = "Smooth"

@@ -1,0 +1,17 @@
+# A slow synced phaser sweep across the stereo field for choirs and vocal pads.
+name = "Choir Phase Sweep"
+category = "Sweep"
+tags = "choir, phaser, vocal, pad, gothic"
+
+[params]
+mode = "Sweep"
+order = "II"
+sync = "2 bars"
+depth = 55
+feedback = 55
+spread = 50
+center = 50
+mix = 100
+output = 0.4
+sweep_type = "Phaser"
+sweep_shape = "Triangle"

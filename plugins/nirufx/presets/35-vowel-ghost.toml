@@ -1,0 +1,17 @@
+# A voice drifts through the vowels on a smooth random path: eerie, half spoken.
+name = "Vowel Ghost"
+category = "Sweep"
+tags = "voice, vowel, talking, eerie, dark ambient"
+
+[params]
+mode = "Sweep"
+order = "II"
+sync = "1 bar"
+depth = 50
+feedback = 40
+spread = 30
+center = 55
+mix = 100
+output = 5.5
+sweep_type = "Vowel"
+sweep_shape = "Smooth"

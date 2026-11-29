@@ -1,0 +1,17 @@
+# A slow low-pass sweep locked to the bar, with resonance and a little stereo lead: the classic moving pad.
+name = "Synced Pad Sweep"
+category = "Sweep"
+tags = "pad, synced, filter sweep, synthwave, ambient"
+
+[params]
+mode = "Sweep"
+order = "II"
+sync = "1 bar"
+depth = 60
+feedback = 45
+spread = 25
+center = 58
+mix = 100
+output = 3.6
+sweep_type = "Ladder 24"
+sweep_shape = "Sine"

@@ -1,4 +1,5 @@
-//! The NIRUFX engine: one LFO family and nine modulation modes.
+//! The NIRUFX engine: one LFO family, nine modulation modes and the Sweep
+//! filter (`crate::sweep`, which runs on its own clock).
 //!
 //! Signal flow (per channel):
 //!
@@ -153,6 +154,9 @@ impl Delay {
 pub struct Prog {
     pub mode: usize,
     pub order: usize,
+    /// Sweep mode: the filter type (a change crossfades the banks); 0 in
+    /// the other modes.
+    pub kind: usize,
 }
 
 /// Everything a mode needs for one sample.
@@ -182,6 +186,8 @@ pub struct Frame {
     pub ring_hz: f32,
     pub tz_full: [f32; 2],
     pub tz_hi: [f32; 2],
+    /// The input level (the larger channel) for the sweep's envelope.
+    pub level: f32,
 }
 
 impl Frame {
@@ -238,6 +244,9 @@ struct Bank {
     drum: f64,
     ring: f64,
     ring2: f64,
+    /// Sweep mode's filter and clock (each bank has one, so a type change
+    /// crossfades like a mode change).
+    sw: crate::sweep::Sweep,
 }
 
 /// The largest delay change per sample (pitch stays within 0.7..1.3).
@@ -267,8 +276,16 @@ impl Bank {
             drum: 0.0,
             ring: 0.0,
             ring2: 0.0,
+            sw: crate::sweep::Sweep::new(sr),
         };
-        b.design(sr, Prog { mode: 0, order: 0 });
+        b.design(
+            sr,
+            Prog {
+                mode: 0,
+                order: 0,
+                kind: 0,
+            },
+        );
         b
     }
 
@@ -611,6 +628,7 @@ impl Bank {
                 self.dl[0].write(high);
                 self.dl[1].write(low);
             }
+            SWEEP => wet = self.sw.tick(x, f.level),
             _ => {
                 let hz = f.ring_hz;
                 self.ring = (self.ring + (hz / f.sr) as f64).fract();
@@ -626,6 +644,9 @@ impl Bank {
                     wet[ch] = x[ch] * (1.0 - f.depth + f.depth * c);
                 }
             }
+        }
+        if prog.mode != SWEEP {
+            self.sw.idle();
         }
         self.fresh = false;
         (wet, ref_full, ref_hi)
@@ -730,7 +751,11 @@ impl Fx {
         let mut fx = Fx {
             sr,
             banks: [Bank::new(sr, len), Bank::new(sr, len)],
-            prog: [Prog { mode: 0, order: 1 }; 2],
+            prog: [Prog {
+                mode: 0,
+                order: 1,
+                kind: 0,
+            }; 2],
             cur: 0,
             started: false,
             fade_left: 0,
@@ -818,6 +843,9 @@ impl Fx {
         self.started = false;
         self.locked = false;
         self.env = 0.0;
+        for b in &mut self.banks {
+            b.sw.reset();
+        }
     }
 
     /// Called every 32 samples. Low keep glides (about 30 ms, in octaves)
@@ -891,9 +919,15 @@ impl Fx {
             return;
         }
         let sr = self.sr;
+        let mode = (values[MODE] as usize).min(MODES.len() - 1);
         let target = Prog {
-            mode: (values[MODE] as usize).min(MODES.len() - 1),
+            mode,
             order: (values[ORDER] as usize).min(2),
+            kind: if mode == SWEEP {
+                (values[SWEEP_TYPE] as usize).min(crate::sweep::TYPES.len() - 1)
+            } else {
+                0
+            },
         };
         if !self.started {
             self.started = true;
@@ -977,7 +1011,26 @@ impl Fx {
             ring_hz: 100.0,
             tz_full: [0.0; 2],
             tz_hi: [0.0; 2],
+            level: 0.0,
         };
+        let sweep_set = sweep_settings(values, sync);
+        let clock = crate::sweep::Clock {
+            bpm,
+            song_beats: if transport.playing {
+                transport.beats
+            } else {
+                None
+            },
+        };
+        for (b, p) in self.banks.iter_mut().zip(self.prog) {
+            // Each bank keeps the filter type it was started with.
+            let kind = if p.mode == SWEEP {
+                p.kind
+            } else {
+                sweep_set.kind
+            };
+            b.sw.begin(&crate::sweep::Settings { kind, ..sweep_set }, clock);
+        }
         let low_keep = values[LOW_KEEP].clamp(20.0, 500.0);
         let inv_sr = 1.0 / sr as f64;
         let noise_lvl = 2.0e-4;
@@ -989,10 +1042,13 @@ impl Fx {
             // A mode change: fade from the current bank to the other one.
             if self.fade_left == 0
                 && target != self.prog[self.cur]
-                && target.mode == ROTARY
-                && self.prog[self.cur].mode == ROTARY
+                && ((target.mode == ROTARY && self.prog[self.cur].mode == ROTARY)
+                    || (target.mode == SWEEP
+                        && self.prog[self.cur].mode == SWEEP
+                        && target.kind == self.prog[self.cur].kind))
             {
-                // Slow, fast and brake ramp the rotors themselves.
+                // Slow, fast and brake ramp the rotors themselves; the
+                // sweep's smoothing changes without a fade.
                 self.prog[self.cur] = target;
             }
             if self.fade_left == 0 && target != self.prog[self.cur] {
@@ -1002,6 +1058,17 @@ impl Fx {
                     self.banks[self.cur].drum_speed,
                 );
                 self.banks[next].activate(sr, target, &self.hist_hi, rs);
+                if target.mode == SWEEP {
+                    // The filter starts from rest under the fade, the clock
+                    // and the position carry on from the other bank.
+                    let (a, b) = self.banks.split_at_mut(1);
+                    let (to, from) = if next == 0 {
+                        (&mut a[0], &b[0])
+                    } else {
+                        (&mut b[0], &a[0])
+                    };
+                    to.sw.start_from(&from.sw, target.kind);
+                }
                 self.prog[next] = target;
                 self.cur = next;
                 self.fade_left = self.fade_len;
@@ -1077,8 +1144,12 @@ impl Fx {
                     *v += k * (s - *v);
                 }
             }
+            frame.level = x[0].abs().max(x[1].abs());
             let (mut wet, mut rf, mut rh) =
                 self.banks[self.cur].tick(self.prog[self.cur], &frame, d, hi, x);
+            if self.fade_left == 0 {
+                self.banks[1 - self.cur].sw.idle();
+            }
             if self.fade_left > 0 {
                 self.fade_left -= 1;
                 let t = 1.0 - self.fade_left as f32 / self.fade_len as f32;
@@ -1144,11 +1215,61 @@ impl Fx {
         }
         self.lfo_hz = match target.mode {
             RING => frame.ring_hz,
+            SWEEP => self.banks[self.cur].sw.cycle_hz(),
             _ => self.freq,
         };
-        let s = self.spread.v;
-        self.phase_l = (self.phase - self.phase.floor()) as f32;
-        let pr = self.phase + s as f64;
-        self.phase_r = (pr - pr.floor()) as f32;
+        if target.mode == SWEEP {
+            [self.phase_l, self.phase_r] = self.banks[self.cur].sw.phase();
+            self.synced =
+                sync > 0 && values[TRIGGER] < 0.5 && transport.playing && transport.beats.is_some();
+        } else {
+            let s = self.spread.v;
+            self.phase_l = (self.phase - self.phase.floor()) as f32;
+            let pr = self.phase + s as f64;
+            self.phase_r = (pr - pr.floor()) as f32;
+        }
+    }
+
+    /// Sweep mode: the filter frequency per channel (Hz) and the position
+    /// in the range (0 = low, 1 = high).
+    pub fn sweep_state(&self) -> ([f32; 2], [f32; 2]) {
+        let sw = &self.banks[self.cur].sw;
+        (sw.cutoff(), sw.position())
+    }
+
+    /// Sweep mode: transients the Input trigger has seen.
+    pub fn sweep_triggers(&self) -> u32 {
+        self.banks[0].sw.triggers + self.banks[1].sw.triggers
+    }
+}
+
+/// The lowest and highest sweep frequency for Center and Depth (0..1):
+/// the centre runs from 40 Hz to 10 kHz, Depth spans up to 8 octaves.
+pub fn sweep_range(center: f32, depth: f32) -> (f32, f32) {
+    let c = 40f32.log2() + 8.0 * center.clamp(0.0, 1.0);
+    let half = 4.0 * depth.clamp(0.0, 1.0);
+    ((c - half).exp2(), (c + half).exp2())
+}
+
+/// The sweep's smoothing for Order I, II and III.
+pub const SWEEP_SMOOTH: [f32; 3] = [0.0, 0.35, 0.7];
+
+/// The shared controls mapped onto the sweep filter: Rate and Sync, Center
+/// and Depth (the range), Feedback (resonance), Spread (the right
+/// channel's lead, up to half a cycle) and Order (smoothing).
+fn sweep_settings(values: &[f32], sync: usize) -> crate::sweep::Settings {
+    let (low_hz, high_hz) = sweep_range(values[CENTER] * 0.01, values[DEPTH] * 0.01);
+    crate::sweep::Settings {
+        kind: (values[SWEEP_TYPE] as usize).min(crate::sweep::TYPES.len() - 1),
+        shape: (values[SWEEP_SHAPE] as usize).min(crate::sweep::SHAPES.len() - 1),
+        beats: SYNC_BEATS[sync],
+        hz: values[RATE],
+        low_hz,
+        high_hz,
+        reso: (values[FEEDBACK] * 0.01).abs().min(1.0),
+        stereo_deg: (values[SPREAD] * 1.8).clamp(0.0, 180.0),
+        trigger: (values[TRIGGER] as usize).min(crate::sweep::TRIGGERS.len() - 1),
+        smooth: SWEEP_SMOOTH[(values[ORDER] as usize).min(2)],
+        env_oct: values[ENVELOPE] * 0.05,
     }
 }

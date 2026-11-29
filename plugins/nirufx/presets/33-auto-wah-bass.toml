@@ -1,0 +1,17 @@
+# An envelope filter for bass: harder notes open it, then it closes as they fade.
+name = "Auto-Wah Bass"
+category = "Sweep"
+tags = "bass, auto-wah, envelope, funk, goth"
+
+[params]
+mode = "Sweep"
+order = "II"
+depth = 100
+feedback = 65
+spread = 0
+center = 30
+mix = 100
+output = -3.9
+sweep_type = "Low 12"
+sweep_shape = "Hold"
+envelope = 70
