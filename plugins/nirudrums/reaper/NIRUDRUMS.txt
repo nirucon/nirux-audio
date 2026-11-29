@@ -1,0 +1,40 @@
+# MIDI note/CC name map
+# NIRUDRUMS by NIRUX AUDIO
+21 21 Hi-hat Foot Splash
+22 22 Hi-hat Tight
+23 23 Hi-hat Half Open
+24 24 Hi-hat CC4 Pedal
+25 25 Snare Flam
+26 26 Crash 1 Choke
+27 27 Crash 2 Choke
+28 28 China Choke
+29 29 Splash Choke
+30 30 Ride Choke
+31 31 All Cymbals Choke
+32 32 Tom 1 Flam
+33 33 Tom 3 Flam
+34 34 Ride Edge
+35 35 Kick
+36 36 Kick
+37 37 Snare Side Stick
+38 38 Snare
+39 39 Clap
+40 40 Snare Rimshot
+41 41 Tom 4
+42 42 Hi-hat Closed
+43 43 Tom 3
+44 44 Hi-hat Pedal
+45 45 Tom 2
+46 46 Hi-hat Open
+47 47 Tom 2
+48 48 Tom 1
+49 49 Crash 1
+50 50 Tom 1
+51 51 Ride
+52 52 China
+53 53 Ride Bell
+54 54 Tambourine
+55 55 Splash
+56 56 Cowbell
+57 57 Crash 2
+59 59 Ride Edge

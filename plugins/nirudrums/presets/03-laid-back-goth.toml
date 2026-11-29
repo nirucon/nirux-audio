@@ -1,0 +1,10 @@
+# Cold and steady with a lazy snare: gothic rock and post-punk.
+name = "Laid-back Goth"
+category = "Drummer"
+tags = "goth, post-punk, laid back, snare behind"
+
+[params]
+drummer = "Laid-back Goth"
+humanize = 60
+accent = 90
+ch_room_level = 1

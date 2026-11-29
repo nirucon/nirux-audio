@@ -1,0 +1,120 @@
+-- @description NIRUDRUMS: build multichannel tracks
+-- @about
+--   Select the track with NIRUDRUMS and run this script. It gives the
+--   track 32 channels (NIRUDRUMS has 16 stereo outputs), turns off the
+--   plugin's "To Main" switches so nothing is heard twice, and builds a
+--   folder "NIRUDRUMS Outputs" right below it with one track per mixer
+--   channel (Kick, Kick Out, Snare, ... Percussion), each receiving its
+--   channel pair. The instrument track itself no longer sends to the
+--   master: the folder is the drum bus. Undo with Ctrl+Z.
+-- @version 1.0
+-- @author NIRUX AUDIO
+
+local OUTPUTS = {
+  "Kick", "Kick Out", "Snare", "Snare Bottom", "Tom 1", "Tom 2", "Tom 3",
+  "Tom 4", "Hi-hat", "Ride", "Cymbals", "Overheads", "Room", "Ambience",
+  "Percussion",
+}
+
+local function find_fx(track)
+  local n = reaper.TrackFX_GetCount(track)
+  for fx = 0, n - 1 do
+    local _, name = reaper.TrackFX_GetFXName(track, fx, "")
+    if name and name:upper():find("NIRUDRUMS", 1, true) then
+      return fx
+    end
+  end
+  return nil
+end
+
+-- Turn off every "<channel> To Main" switch of the plugin.
+local function stems_only(track, fx)
+  local count = 0
+  for p = 0, reaper.TrackFX_GetNumParams(track, fx) - 1 do
+    local _, pname = reaper.TrackFX_GetParamName(track, fx, p, "")
+    if pname and pname:sub(-8) == " To Main" then
+      reaper.TrackFX_SetParam(track, fx, p, 0)
+      count = count + 1
+    end
+  end
+  return count
+end
+
+local function main()
+  local track = reaper.GetSelectedTrack(0, 0)
+  if not track then
+    reaper.ShowMessageBox("Select the track with NIRUDRUMS first.", "NIRUDRUMS", 0)
+    return
+  end
+  local fx = find_fx(track)
+  if not fx then
+    reaper.ShowMessageBox("There is no NIRUDRUMS on the selected track.", "NIRUDRUMS", 0)
+    return
+  end
+  local ok = reaper.ShowMessageBox(
+    "Build 15 output tracks in a folder below this track?\n\n" ..
+    "NIRUDRUMS' channels will play only on their own outputs " ..
+    "(To Main off), and the folder becomes the drum bus.",
+    "NIRUDRUMS", 1)
+  if ok ~= 1 then
+    return
+  end
+
+  reaper.Undo_BeginBlock()
+  reaper.PreventUIRefresh(1)
+
+  reaper.SetMediaTrackInfo_Value(track, "I_NCHAN", 32)
+  stems_only(track, fx)
+  -- The instrument track feeds the folder through sends only.
+  reaper.SetMediaTrackInfo_Value(track, "B_MAINSEND", 0)
+
+  local _, base = reaper.GetSetMediaTrackInfo_String(track, "P_NAME", "", false)
+  if base == nil or base == "" then
+    base = "NIRUDRUMS"
+  end
+  -- IP_TRACKNUMBER is 1-based: inserting at it puts a track right below.
+  local at = math.floor(reaper.GetMediaTrackInfo_Value(track, "IP_TRACKNUMBER"))
+  -- A track that closed a folder keeps closing it: the new folder comes
+  -- after, at the outer level.
+  reaper.InsertTrackAtIndex(at, true)
+  local bus = reaper.GetTrack(0, at)
+  reaper.GetSetMediaTrackInfo_String(bus, "P_NAME", base .. " Outputs", true)
+  local depth = reaper.GetMediaTrackInfo_Value(track, "I_FOLDERDEPTH")
+  if depth < 0 then
+    -- Move the closing of the outer folder to the new bus's last child.
+    reaper.SetMediaTrackInfo_Value(track, "I_FOLDERDEPTH", 0)
+  end
+  reaper.SetMediaTrackInfo_Value(bus, "I_FOLDERDEPTH", 1)
+
+  local last = nil
+  for i, name in ipairs(OUTPUTS) do
+    local idx = at + i
+    reaper.InsertTrackAtIndex(idx, true)
+    local child = reaper.GetTrack(0, idx)
+    reaper.GetSetMediaTrackInfo_String(child, "P_NAME", name, true)
+    reaper.SetMediaTrackInfo_Value(child, "I_FOLDERDEPTH", 0)
+    -- A send from the instrument track: its pair 3/4, 5/6, ... to 1/2.
+    local send = reaper.CreateTrackSend(track, child)
+    if send >= 0 then
+      reaper.SetTrackSendInfo_Value(track, 0, send, "I_SRCCHAN", 2 * i)
+      reaper.SetTrackSendInfo_Value(track, 0, send, "I_DSTCHAN", 0)
+      reaper.SetTrackSendInfo_Value(track, 0, send, "I_SENDMODE", 0)
+    end
+    last = child
+  end
+  if last then
+    -- -1 closes our folder; an outer folder the track was closing closes here too.
+    local close = -1
+    if depth < 0 then
+      close = depth - 1
+    end
+    reaper.SetMediaTrackInfo_Value(last, "I_FOLDERDEPTH", close)
+  end
+
+  reaper.PreventUIRefresh(-1)
+  reaper.TrackList_AdjustWindows(false)
+  reaper.UpdateArrange()
+  reaper.Undo_EndBlock("NIRUDRUMS: build multichannel tracks", -1)
+end
+
+main()

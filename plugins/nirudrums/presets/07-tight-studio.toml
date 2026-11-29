@@ -1,0 +1,9 @@
+# A session player on a click: tiny deviations, even dynamics.
+name = "Tight Studio"
+category = "Drummer"
+tags = "studio, tight, pop, metal"
+
+[params]
+drummer = "Tight Studio"
+humanize = 45
+dynamics = 50

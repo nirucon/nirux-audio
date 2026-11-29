@@ -1,0 +1,21 @@
+# Every channel on its own output only: record stems, mix in the host.
+name = "Stems"
+category = "Routing"
+tags = "stems, multichannel, outputs, mixing"
+
+[params]
+ch_kick_main = "Off"
+ch_kickout_main = "Off"
+ch_snare_main = "Off"
+ch_snarebot_main = "Off"
+ch_tom1_main = "Off"
+ch_tom2_main = "Off"
+ch_tom3_main = "Off"
+ch_tom4_main = "Off"
+ch_hihat_main = "Off"
+ch_ride_main = "Off"
+ch_cymbals_main = "Off"
+ch_oh_main = "Off"
+ch_room_main = "Off"
+ch_amb_main = "Off"
+ch_perc_main = "Off"

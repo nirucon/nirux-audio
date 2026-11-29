@@ -1,4 +1,6 @@
+# A clean start: the built-in kit, a lightly human studio drummer, GM map.
 name = "Init"
 category = "Start"
+tags = "init, built-in kit, studio"
 
 [params]

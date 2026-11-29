@@ -1,0 +1,15 @@
+# Tribal toms and floor, deep accents, wide flams: ritual and dark ambient.
+name = "Ritual"
+category = "Drummer"
+tags = "ritual, tribal, dark ambient, toms"
+
+[params]
+drummer = "Ritual"
+humanize = 75
+accent = 140
+drift = 130
+tom1_room = 140
+tom2_room = 140
+tom3_room = 140
+tom4_room = 140
+ch_room_level = 3

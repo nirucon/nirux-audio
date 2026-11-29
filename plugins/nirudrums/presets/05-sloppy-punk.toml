@@ -1,0 +1,11 @@
+# Rushing and loose, tiring in fast runs: garage and punk.
+name = "Sloppy Punk"
+category = "Drummer"
+tags = "punk, garage, sloppy, rushing"
+
+[params]
+drummer = "Sloppy Punk"
+humanize = 80
+feel = "Ahead"
+velocity = 130
+variation = 70

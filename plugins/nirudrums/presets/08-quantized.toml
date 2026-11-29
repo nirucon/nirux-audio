@@ -1,0 +1,8 @@
+# No humanizing at all: every hit exactly on the grid, as written.
+name = "Quantized"
+category = "Start"
+tags = "quantized, grid, exact, programmed"
+
+[params]
+humanize = 0
+variation = 30

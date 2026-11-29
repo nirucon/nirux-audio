@@ -1,0 +1,10 @@
+# Hats and kick push, a fat backbeat on 2 and 4.
+name = "Driving Rock"
+category = "Drummer"
+tags = "rock, driving, ahead, backbeat"
+
+[params]
+drummer = "Driving Rock"
+humanize = 60
+accent = 110
+ch_snare_punch = 20

@@ -1,0 +1,13 @@
+# Heavy and behind the beat: slow breathing time, big accents, wide flams.
+name = "Live Doom"
+category = "Drummer"
+tags = "doom, sludge, heavy, behind, live"
+
+[params]
+drummer = "Live Doom"
+humanize = 70
+feel = "Behind"
+accent = 120
+dynamics = 75
+kick_decay = 80
+ch_room_level = 2

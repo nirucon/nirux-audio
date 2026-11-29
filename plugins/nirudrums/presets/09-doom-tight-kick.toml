@@ -1,0 +1,15 @@
+# Short, punchy doom kick and a dry snare for fast low riffs.
+name = "Doom Tight Kick"
+category = "Sound"
+tags = "doom, death, tight kick, punch"
+
+[params]
+drummer = "Live Doom"
+humanize = 50
+kick_decay = 35
+kick_tune = -1.5
+ch_kick_punch = 45
+ch_kick_hp = 30
+ch_kick_sat = 25
+snare_decay = 60
+ch_room_level = -4
