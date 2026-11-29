@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.7.1, twenty-two plugins** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.8.0, twenty-five plugins** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 
@@ -16,7 +16,7 @@ tracks and mixes.
 | [NIRUVERB](#niruverb) | Dark reverb: rooms and plates to cathedrals, caves and the abyss | CLAP, VST3, LV2 |
 | [NIRUDELAY](#nirudelay) | Tape, multi-head, bucket brigade, digital and reverse echo | CLAP, VST3, LV2 |
 | [NIRUEQ](#nirueq) | Vintage and modern equaliser with a curve and an analyser | CLAP, VST3, LV2 |
-| [NIRUFX](#nirufx) | Chorus, ensemble, flanger, phaser, vibrato, tremolo, rotary, ring and drift | CLAP, VST3, LV2 |
+| [NIRUFX](#nirufx) | Chorus, ensemble, flanger, phaser, vibrato, tremolo, rotary, ring, drift and tempo sweeps | CLAP, VST3, LV2 |
 | [NIRUVOC](#niruvoc) | Vocal chain: resonance suppressor, de-esser, consonant tamer, leveller | CLAP, VST3, LV2 |
 | [NIRUNAM](#nirunam) | Neural Amp Modeler (NAM) player with cabinet IRs and a TONE3000 library | CLAP, VST3 |
 | [NIRUMASTER](#nirumaster) | Mastering chain with loudness metering and a true-peak limiter | CLAP, VST3, LV2 |
@@ -34,6 +34,9 @@ tracks and mixes.
 | [NIRULOFI](#nirulofi) | Lo-fi media and devices: radio, phone, vinyl, sampler, broken media | CLAP, VST3, LV2 |
 | [NIRUCOMP](#nirucomp) | Compressor with Clean, FET, Opto, Tube and Smash characters, sidechain and parallel mix | CLAP, VST3 |
 | [NIRUSOUNDSCAPES](#nirusoundscapes) | Synthesized dark choirs, strings, brass and textures | CLAP, VST3 (instrument) |
+| [NIRUMOOD](#nirumood) | Classic ladder-filter analog synthesizer with tempo sweeps and an arpeggiator | CLAP, VST3 (instrument) |
+| [NIRUSTRIP](#nirustrip) | Vintage console channel strip: eight desks, preamp, transformers, EQ and dynamics | CLAP, VST3, LV2 |
+| [NIRUDRUMS](#nirudrums) | Sampled acoustic drums with multi-mic kits, a human drummer and 15 outputs | CLAP, VST3 (instrument) |
 
 Every plugin has presets grouped by use, A/B compare, your own presets, and
 no latency unless it says so (NIRUVOC's resonance suppressor, NIRUMASTER's
@@ -97,7 +100,10 @@ One plugin for the whole modulation family: Chorus, Ensemble, Flanger
 (amplitude, harmonic, pan), Rotary (slow, fast, brake), Ring and Drift (slow,
 seasick tape wobble). Rate in Hz or synced and phase-locked to the song,
 Shape, Spread, Feedback, Vintage character with darkening and grit, and Low
-keep so the bass stays solid. Mode changes crossfade. 26 presets.
+keep so the bass stays solid. Sweep mode is a tempo-locked auto-filter
+(ladder, low, band, high, notch, phaser or vowel) with step patterns, a
+3-3-2 gate, sample and hold, an Input trigger that restarts it on every hit
+and an envelope for auto-wah. Mode changes crossfade. 44 presets.
 [Notes](plugins/nirufx/NOTES.md)
 
 ## NIRUVOC
@@ -183,7 +189,7 @@ bowed lyre, hurdy-gurdy, birch horn and lur, tape choir, glass, shortwave
 radio, a full cathedral organ, cello and early PCM) and tape Age and Wow.
 65 presets such as Cathedral Drone, Ash Choir, Throat Singer, Bronze Lur,
 Cold Wave Bass, Smoky Tines and Funeral Bells, and an arpeggiator with a
-16-step sequencer locked to the song (172 presets in all, from dark ambient, 80s goth, Satie pianos and retro SID to death industrial, pagan, doom, dungeon synth and cinematic; the menu opens by category). [Notes](plugins/nirusynth/NOTES.md)
+16-step sequencer locked to the song (192 presets in all, with a tempo-locked Sweep stage and a Sweeps and Pulses bank; from dark ambient, 80s goth, Satie pianos and retro SID to death industrial, pagan, doom, dungeon synth and cinematic; the menu opens by category). [Notes](plugins/nirusynth/NOTES.md)
 
 ## NIRUBEAT
 
@@ -376,6 +382,68 @@ Goth and Horror, such as Monastery, Black Mass, Dread Cellos, Slaughter
 Hymn, Throat Spirit and Tape Choir 1983.
 [Notes](plugins/nirusoundscapes/NOTES.md)
 
+## NIRUMOOD
+
+![NIRUMOOD](docs/screenshots/nirumood.png)
+
+NIRUMOOD is a classic analog synthesizer in the spirit of the American
+ladder-filter synths, on one front panel you just turn knobs on. Three
+band-limited oscillators (Triangle, Shark, Saw and three pulse widths, 32' to
+2', with osc 3 as a slow modulation source) and noise feed a mixer you can
+push into a self-oscillating 24 dB transistor ladder that tracks the
+keyboard, with drive, a feedback path and the original's bass loss at high
+emphasis. Two snappy contours, glide, an LFO and a tempo-locked SWEEP
+section shape it: the sweep follows the song position and gives rhythmic
+filter sweeps, step patterns and gated pulses from 4 bars to 1/32, with a
+stereo phase offset. Play it Mono, Legato, Paraphonic or Poly with unison
+stacks, run Berlin school lines from the arpeggiator, and finish with chorus
+or ensemble, a tape-style echo and a plate or hall. 93 presets cover fat
+basses, solo leads, sequences, pads, brass, 17 tempo sweeps and pulses,
+drones, and kicks and toms from the singing filter. About 1 % of a core per
+voice. [Notes](plugins/nirumood/NOTES.md)
+
+## NIRUSTRIP
+
+![NIRUSTRIP](docs/screenshots/nirustrip.png)
+
+A channel strip with the sound of eight kinds of vintage mixing console: a
+British 1970s class-A desk, a British 1980s VCA desk, an American 1970s
+discrete desk, a 1960s valve broadcast desk, a British 1960s rock desk, a
+1990s home-studio desk, a 1980s cassette portastudio and an Eastern Bloc
+broadcast desk. Each has its own preamp and transformers (harmonics that
+grow with the level, bass that saturates first, oversampled), its own
+filters and EQ curves (resonant shelves, proportional or inductor bells,
+stepped switch positions, a program EQ mode) and its own compressor (VCA,
+diode bridge, opto, vari-mu or FET), plus an expander/gate. Channel, Group
+and Bus modes turn it into a mix bus amplifier with glue compression.
+Analog tolerance makes every instance a slightly different channel of the
+desk, desk hiss and hum follow the signal and fade out in silence, Auto Gain
+keeps A/B fair, latency is zero, and a full channel costs about half a
+percent of one core, so it can sit on every track. 42 presets for channels,
+drum buses and the mix bus. [Notes](plugins/nirustrip/NOTES.md)
+
+## NIRUDRUMS
+
+![NIRUDRUMS](docs/screenshots/nirudrums.png)
+
+Real sampled drums played from MIDI, with a drummer that makes them sound
+alive. It loads DrumGizmo kits with all their microphones and recorded
+bleed, SFZ drum kits, Hydrogen kits and plain folders of WAV files; kits of
+several gigabytes stream from disk and keep only a short head of each hit in
+memory. Without a kit it plays its own synthesized starter kit. The drummer
+plays the notes you draw in REAPER: snare behind, hats pushing, a slowly
+breathing time feel, accents, fatigue in fast rolls, alternating hands and
+natural flams. A fixed 25 ms look-ahead, which the host compensates, lets
+hits land early as well as late, and Humanize 0 keeps every hit on the
+grid. Fifteen mixer channels (kick in and out, snare top and bottom, four
+toms, hi-hat, ride, cymbals, overheads, room, ambience, percussion) have
+their own stereo outputs, and a REAPER script builds the matching tracks in
+one click. Mapping presets cover General MIDI, Superior Drummer and
+EZdrummer, GetGood Drums, Addictive Drums, MT Power Drum Kit and
+DrumGizmo, with hi-hat pedal (CC4) and choke notes. Superior Drummer and
+EZdrummer libraries are closed formats and are not supported.
+[Notes](plugins/nirudrums/NOTES.md)
+
 ## The editor
 
 Every plugin shares the same editor: the logo, a retro LCD with the preset
@@ -393,7 +461,10 @@ your desktop theme.
 - **Knobs**: drag up and down (hold Shift for fine steps), scroll, double click
   for the default, right click to type a value into the LCD.
 - **Presets**: click the LCD for the list, or the arrows for the previous and
-  next. SAVE stores your own; right click one of yours in the list to delete
+  next. Large banks open by category, with Search (or type `/`), Favorites
+  (the star in the LCD), Recent and Tags (such as Bass, Pad, Sweep, Doom or
+  Goth) across categories; the arrows step within the list you browsed
+  (Shift for all presets). Presets may carry `tags = "..."`. SAVE stores your own; right click one of yours in the list to delete
   it. Your presets are files in `~/.local/share/nirux-audio/presets/`.
 - **A/B**: two settings to compare; the first click on B copies A.
 
@@ -433,6 +504,12 @@ Note names > Load note names from file > NIRUBEAT (the installer puts the
 file in REAPER's MIDINoteNames folder), then View > Mode: Named notes.
 NIRUGATE's sidechain is its inputs 3 and 4: give the track 4 channels and
 send the key track to channels 3/4.
+NIRUDRUMS: select its track and run the REAPER action "NIRUDRUMS - Build
+multichannel tracks" (Actions > New action > Load ReaScript, from
+`Scripts/NIRUX` in REAPER's resource folder, where the installer puts it):
+it gives the track 32 channels and builds a folder of named tracks, one per
+output. "NIRUDRUMS - Humanize selected MIDI items" bakes the drummer's
+timing into the notes if you want to see and edit it.
 
 ## Development
 

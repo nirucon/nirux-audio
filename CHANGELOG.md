@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.8.0 (2026-11-29)
+
+- **NIRUMOOD**: classic ladder-filter analog synthesizer (three oscillators,
+  mixer overdrive, a self-oscillating 24 dB ladder, Mono, Legato,
+  Paraphonic and Poly, arpeggiator, tempo-locked SWEEP) with 93 presets.
+- **NIRUSTRIP**: vintage console channel strip with eight desk models,
+  preamp and transformers, console EQ curves, six compressor types, gate,
+  Channel, Group and Bus modes and analog tolerance; 42 presets.
+- **NIRUDRUMS**: sampled acoustic drums from DrumGizmo, SFZ, Hydrogen and
+  WAV kits, disk streaming, a humanizing drummer with look-ahead, 15 stereo
+  outputs, mapping presets and REAPER scripts for multichannel tracks and
+  baked humanization.
+- Tempo-locked sweeps: a Sweep stage in NIRUSYNTH with 20 Sweeps and Pulses
+  presets (192), and a Sweep mode in NIRUFX with 18 presets.
+- The preset browser: search, favorites, recent, tags across categories,
+  and arrows that step within the list you browsed.
+- The installer puts REAPER scripts in REAPER's Scripts/NIRUX folder.
+
 ## 0.7.1 (2026-11-28)
 
 - NIRULOFI: Noise Mode. In Follow (the default) the medium's noise bed
