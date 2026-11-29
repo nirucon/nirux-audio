@@ -859,20 +859,21 @@ fn a_new_instance_takes_a_unit_and_keeps_a_saved_one() {
     let shared = niruaudio::plugin::new_shared::<NiruStrip>();
     assert_eq!(shared.get(UNIT), 0.0);
     let _p = NiruStrip::new(SR, 512, shared.clone());
-    let u = shared.get(UNIT);
-    assert!((1.0..=99.0).contains(&u), "{u}");
-    // The preset shown is not marked modified by it.
+    // The parameter stays on Auto: a plugin never changes its own params.
+    assert_eq!(shared.get(UNIT), 0.0);
+    let u = shared.data_get(0);
+    assert!((1..=99).contains(&u), "{u}");
     assert!(!shared.modified());
     // A saved unit stays.
     let shared = niruaudio::plugin::new_shared::<NiruStrip>();
-    shared.set(UNIT, 37.0);
+    shared.data_set(0, 37);
     let _p = NiruStrip::new(SR, 512, shared.clone());
-    assert_eq!(shared.get(UNIT), 37.0);
-    // Choosing a preset keeps the unit (a property of the channel).
+    assert_eq!(shared.data_get(0), 37);
+    // The Unit knob is per channel too.
     assert!(PARAMS[UNIT].keep);
     // It is saved with the project.
     let state = niruaudio::plugin::save_state::<NiruStrip>(&shared);
-    assert!(state.contains("unit"), "{state}");
+    assert!(state.contains("data = \"00000025\""), "{state}");
 }
 
 // ------------------------------------------------------------- switching

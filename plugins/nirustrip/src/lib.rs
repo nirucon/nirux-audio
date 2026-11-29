@@ -22,7 +22,7 @@ use niruaudio::gui::theme::Palette;
 use niruaudio::gui::{EditorSpec, MeterSource, Widget};
 use niruaudio::param::ParamInfo;
 use niruaudio::plugin::{Context, Plugin, PluginInfo};
-use niruaudio::shared::{Gesture, Shared};
+use niruaudio::shared::Shared;
 use params::*;
 use std::sync::Arc;
 
@@ -272,6 +272,16 @@ impl Plugin for NiruStrip {
         FACTORY
     }
 
+    /// One saved word: this instance's own unit (1 to 99).
+    fn data_len() -> usize {
+        1
+    }
+
+    /// Presets never carry the unit: it belongs to the channel.
+    fn presets_load_data() -> bool {
+        false
+    }
+
     fn editor() -> EditorSpec {
         editor_spec()
     }
@@ -280,18 +290,14 @@ impl Plugin for NiruStrip {
         // Filter corners assume an audio rate; very low host rates design
         // them at 8 kHz instead (stable).
         let sr = sr.max(8000.0);
-        let fallback = new_unit();
-        // A new instance takes its own unit, saved with the project (a
-        // project or a state loaded later brings its own back).
-        if shared.get(UNIT) < 0.5 {
-            shared.edit(UNIT, fallback as f32, Gesture::Single);
-            // The unit belongs to the channel, not to the preset: the
-            // preset shown stays unmodified.
-            let mut mark = shared.preset.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(x) = mark.values.get_mut(UNIT) {
-                *x = fallback as f32;
-            }
+        // A new instance takes its own unit, kept in the saved data (not in
+        // a parameter: a plugin must not change its own parameters), so a
+        // project or a state loaded later brings its own back. The Unit
+        // knob (Auto by default) overrides it.
+        if shared.data_get(0) == 0 {
+            shared.data_set(0, new_unit());
         }
+        let fallback = shared.data_get(0).clamp(1, 99);
         NiruStrip {
             engine: engine::Engine::new(sr, fallback),
             sr,
@@ -303,6 +309,8 @@ impl Plugin for NiruStrip {
     }
 
     fn process(&mut self, values: &[f32], ctx: &Context, l: &mut [f32], r: &mut [f32]) {
+        // A state loaded after creation brings its own unit.
+        self.engine.set_fallback_unit(ctx.shared.data_get(0));
         self.engine.process(values, l, r, Some(ctx.shared));
     }
 

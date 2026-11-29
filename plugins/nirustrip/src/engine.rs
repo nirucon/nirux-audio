@@ -236,6 +236,13 @@ pub struct Engine {
 }
 
 impl Engine {
+    /// The instance's own unit (from the saved data); 0 keeps the current.
+    pub fn set_fallback_unit(&mut self, u: u32) {
+        if u != 0 {
+            self.fallback_unit = u.clamp(1, 99);
+        }
+    }
+
     pub fn new(sr: f32, fallback_unit: u32) -> Self {
         let v = defaults();
         let mut e = Engine {

@@ -114,7 +114,7 @@ tone: Albion -25.7 against -29.6 dB, Iron -28.2 against -34.9 dB, Valve
 | Output | -24 to +24 dB | Output level |
 | Auto Gain | off, on | The output undoes Input and the colour stages' level change (measured on a -14 dBFS sine), so Drive and Input change the colour, not the level |
 | Tolerance | 0 to 100 % | Analog part tolerance (see below) |
-| Unit | Auto, 1 to 99 | Which channel of the desk this is: the seed of its tolerances. Kept when a preset is chosen, saved with the project, not automatable |
+| Unit | Auto, 1 to 99 | Which channel of the desk this is: the seed of its tolerances. Auto uses the instance's own unit (saved with the project); kept when a preset is chosen, not automatable |
 | Noise | Off, -30 to +20 dB | The desk's hiss and hum, relative to the model's own level |
 | Noise Mode (Follow) | Always, Follow | Follow (default): the noise plays only while there is signal |
 | Quality (4x OS) | 2x, 4x | Oversampling of the colour stages; no latency in either |
@@ -221,13 +221,15 @@ fifth differs between left and right (a stereo channel pair of the same
 desk).
 
 A new instance takes a unit from 1 to 99 (a counter mixed with the clock,
-so the channels of a session differ), saved with the project; a loaded
-project or state brings its own back, choosing a preset keeps it (the unit
-belongs to the channel, not to the sound), and the preset shown is not
-marked modified by it. The same unit always sounds the same (tested), and
-Tolerance 0 makes every unit identical. In LV2 the host owns the control
-ports, so Unit stays Auto there and the instance uses its own pick for the
-session (not saved); set a unit by hand to keep it.
+so the channels of a session differ). It lives in the instance's saved data
+word, not in a parameter (a plugin must not change its own parameters; the
+CLAP validator checks this), so the Unit knob stays on Auto and the preset
+shown is not marked modified. A loaded project or state brings its own unit
+back, choosing a preset keeps it (presets never load the data word: the unit
+belongs to the channel, not to the sound), and the Unit knob overrides it.
+The same unit always sounds the same (tested), and Tolerance 0 makes every
+unit identical. In LV2 the host keeps no data words, so the instance uses
+its own pick for the session (not saved); set a unit by hand to keep it.
 
 ## Noise Mode
 
