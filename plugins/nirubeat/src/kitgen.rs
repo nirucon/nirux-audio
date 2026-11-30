@@ -489,6 +489,8 @@ pub struct Row {
     pub voices: Vec<(usize, String)>,
     /// Every file with its role and measures (`--explain`).
     pub explain: Vec<String>,
+    /// The first kit of its set (the others share its files).
+    pub first: bool,
 }
 
 /// Options of a run.
@@ -665,6 +667,7 @@ pub fn run(o: &Options, progress: &mut dyn FnMut(&str)) -> Vec<Row> {
                     Vec::new()
                 };
                 rows.push(Row {
+                    first,
                     explain,
                     kit: name,
                     group: m.group.clone(),

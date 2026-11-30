@@ -101,7 +101,10 @@ fn main() {
     println!(
         "\n{} kits from {} files{}.",
         rows.len(),
-        rows.iter().map(|r| r.files).sum::<usize>(),
+        rows.iter()
+            .filter(|r| r.first)
+            .map(|r| r.files)
+            .sum::<usize>(),
         if dry {
             " (dry run: nothing written)"
         } else {
