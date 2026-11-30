@@ -38,6 +38,7 @@ pub fn display_help(id: u32, x: f32, y: f32, rect: R, shared: &Shared) -> Option
                     Act::Builtin => "The built-in starter kit",
                     Act::Rescan => "Look for kits again",
                     Act::OpenLibrary => "Put kit folders here",
+                    Act::Places => "Your places, search, favourites",
                     Act::View(_) => "",
                 }
                 .to_string(),

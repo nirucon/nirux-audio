@@ -71,6 +71,8 @@ pub enum Act {
     Rescan,
     OpenLibrary,
     Builtin,
+    /// The kit's file browser, with the shared places.
+    Places,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -181,9 +183,14 @@ fn kit_items() -> Vec<Item> {
             label: "RESCAN",
         },
         Item::Button {
-            r: R::new(26.0, 450.0, 150.0, 20.0),
+            r: R::new(26.0, 450.0, 104.0, 20.0),
             act: Act::OpenLibrary,
-            label: "OPEN KIT FOLDER",
+            label: "KIT FOLDER",
+        },
+        Item::Button {
+            r: R::new(134.0, 450.0, 96.0, 20.0),
+            act: Act::Places,
+            label: "PLACES...",
         },
     ];
     for p in 0..PIECES {
@@ -1135,7 +1142,7 @@ fn draw_kit(c: &mut Canvas, shared: &Shared, pal: &Palette) {
     );
     // Load progress.
     let state = sc[SC_STATE].get() as i32;
-    let bar = R::new(186.0, 452.0, 150.0, 16.0);
+    let bar = R::new(236.0, 452.0, 100.0, 16.0);
     screen(c, bar, pal);
     let (txt, f) = match state {
         1 => ("LOADING".to_string(), sc[SC_PROGRESS].get()),
@@ -1755,6 +1762,24 @@ fn act(shared: &Shared, a: Act) {
             });
         }
         Act::Builtin => shared.set_string(0, ""),
+        Act::Places => {
+            // The drum machine collection when there is one (the browser
+            // starts in the folder used last anyway).
+            let drums = niruaudio::filebrowse::home().join("Music/Drum-machines");
+            let start = if drums.is_dir() {
+                drums
+            } else {
+                with_browse(shared, |b| b.dir.clone())
+            };
+            shared.request_browse(niruaudio::shared::BrowseRequest {
+                slot: 0,
+                start,
+                exts: vec!["sfz".into(), "xml".into()],
+                folders: true,
+                title: "Choose a kit (a file or a folder)".into(),
+                key: "kit".into(),
+            });
+        }
         Act::OpenLibrary => {
             if let Some(l) = niruaudio::files::library_dir(LIBRARY) {
                 let _ = std::fs::create_dir_all(&l);
