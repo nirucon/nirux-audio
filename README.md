@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.10.0, twenty-five plugins** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.11.0, twenty-five plugins** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 
@@ -130,9 +130,10 @@ latency mode), reported to the DAW. [Notes](plugins/niruvoc/NOTES.md)
 
 Plays Neural Amp Modeler models (`.nam`, as shared on
 [tone3000.com](https://www.tone3000.com)): WaveNet in every size, A2, LSTM,
-ConvNet and Linear. Click the model or cabinet field to pick from your
-library, import a downloaded `.nam`, an impulse response (`.wav`) or a whole
-zip in one go, or open tone3000.com. Input, Gate, Tight, an amp-style Bass,
+ConvNet and Linear. Click the model or cabinet field to open the file
+browser: load a `.nam` or an impulse response (`.wav`) from anywhere, copy
+it into your library, import a downloaded zip in one go, or open
+tone3000.com from the places. Input, Gate, Tight, an amp-style Bass,
 Mid, Treble and Presence, cabinet IR with High cut, Normalize (models play at
 the same level), Mix and Mono or Stereo. A standard WaveNet costs about 3 %
 of one core. Models and IRs live in `~/.local/share/nirux-audio/nam` and
@@ -261,8 +262,10 @@ There are three ways, and none needs a new NIRUBEAT:
    too, `--dry-run` only shows what it would do, `--root DIR` reads another
    folder, `--voices` lists the sample of each voice).
 2. **Make one kit from a folder.** Click MAKE KIT FROM FOLDER in the voice
-   panel and pick a folder of WAV files. NIRUBEAT maps them to its voices
-   and loads the kit; change what you like and SAVE it.
+   panel, find a folder of WAV files in the file browser (your places,
+   search and favourites work here too; click a file to hear it) and
+   press USE THIS FOLDER. NIRUBEAT maps the files to its voices and loads
+   the kit; change what you like and SAVE it.
 3. **Drop a kit file in.** Kits are small text files in
    `~/.local/share/nirux-audio/presets/nirubeat/` (subfolders become
    categories). A file you put there shows up the next time you open the
@@ -342,7 +345,8 @@ same way. Everything else works without AI. [Notes](plugins/nirumix/NOTES.md)
 
 ![NIRUSAMPLE](docs/screenshots/nirusample.png)
 
-Load a recording (or import a zip) and play it: Classic (pitched across the
+Load a recording from anywhere with the file browser (see
+[Browsing your sounds](#browsing-your-sounds)), or import a zip, and play it: Classic (pitched across the
 keyboard, one-shot or looped, reverse), Granular (position, spray, grain
 size, density, pitch scatter, freeze, and stretch up to 64 times without
 changing the pitch) or Slice (equal parts or cut at the hits, mapped from
@@ -571,6 +575,9 @@ percussion keys), and every other sound of the machine is on keys 84 to
 127, grouped by kind (kicks first, then snares, claps, rims, hats, toms,
 percussion and cymbals). When a machine has more sounds than keys, a key
 plays several sounds of its kind in turn, so nothing is left out.
+Besides KITS and BROWSE in the KIT view, PLACES... opens the shared file
+browser to pick a kit file (SFZ, DrumGizmo) or a kit folder (USE THIS
+FOLDER) from your places, favourites or a search.
 [Notes](plugins/nirudrums/NOTES.md)
 
 ## The editor
@@ -597,13 +604,73 @@ your desktop theme.
   it. Your presets are files in `~/.local/share/nirux-audio/presets/`.
 - **A/B**: two settings to compare; the first click on B copies A.
 - **Files** (a NIRUBEAT voice sample, a NIRUSAMPLE sample, an impulse
-  response): with Auto preview on (the default; it is in the file menu), one
-  click on a file, or the up and down keys, plays it through the plugin's
-  output at once, so you hear it in REAPER without routing. A second click
-  or Enter loads it. Up and down through a folder is a quick audition.
+  response, a NAM model): click the file field for the file browser, below.
 
 The settings live in `~/.config/nirux-audio/config.toml` and are shared by all
 NIRUX audio plugins.
+
+## Browsing your sounds
+
+Every plugin that loads files (NIRUSAMPLE, NIRUBEAT's voice samples and
+MAKE KIT FROM FOLDER, NIRUSPACE, NIRUNAM, and NIRUDRUMS' PLACES button)
+opens the same file browser over its window. Files load where they are:
+the project remembers the file's own path, nothing is copied unless you ask.
+
+![The file browser in NIRUSAMPLE](docs/screenshots/nirusample-browser.png)
+
+- **Places** on the left: the plugin's own library, then your places. The
+  first time they are Drum machines (`~/Music/Drum-machines`), Music,
+  Downloads (or Hämtningar) and Home, when those folders exist. "+ Add this
+  folder" (or Ctrl+D) adds the folder you are in; right click a place to
+  rename it, move it up or down, remove it or open it in the file manager.
+  A place whose folder is missing (an unplugged drive) is shown dimmed and
+  kept. Below the places: **Favourites** (star a file or a folder with the
+  star at the left of its row, or the folder you are in with the star in
+  the path bar) and **Recent** (the files you loaded last, in any plugin).
+- **Moving around**: click a folder twice (or Enter, or the right arrow) to
+  open it, Backspace or the left arrow to go up, the arrows at the top (or
+  Alt+Left and Alt+Right) for back and forward, and any part of the path bar
+  to jump there. Ctrl+L lets you type a path (`~/Music/...` or `/media/...`)
+  and Enter goes there. Up, Down, Page Up, Page Down, Home and End move;
+  typing the first letters of a name jumps to it; the wheel and the
+  scrollbar scroll. Hidden files stay hidden until HIDDEN (or Ctrl+H). The
+  browser opens in the folder you used last in that plugin, with the loaded
+  file selected.
+- **Finding**: the filter (click it, or type `/` or Ctrl+F) narrows the
+  folder as you type, every word must be in the name. Enter (or SEARCH
+  SUBFOLDERS) looks through every folder below for names with those words,
+  and lists what it finds with the folder each one is in; Escape or STOP
+  SEARCH stops it. It shows at most 2000 hits.
+- **Files** show their length, sample rate, channels, size and date (WAV,
+  AIFF, FLAC and Ogg headers are read in the background). Click a column
+  title to sort by name, length, size or date, again to reverse.
+- **Hearing and loading**: with AUTO PREVIEW on (the default), one click on
+  a file or an arrow key plays it through the plugin's output at once, so
+  you hear it in REAPER without routing; a second click or Enter loads it.
+  Space or PREVIEW plays the selected file, STOP stops it. LOAD loads it,
+  COPY TO LIBRARY copies it into the plugin's library first (the old import),
+  and a zip in the list is imported into the library when you load it.
+  NO FILE unloads, FILE MANAGER opens the folder you are in. Right click a
+  row for more (show a search hit in its folder, add a folder as a place).
+
+Places are kept in `~/.config/nirux-audio/places.toml`, shared by every
+plugin, and you can edit it by hand (`nirux-audio doctor` shows it):
+
+```toml
+[[place]]
+name = "Drum machines"
+path = "~/Music/Drum-machines"
+
+[[place]]
+name = "Field recordings"
+path = "/media/usb/Field Recordings"
+```
+
+Each `[[place]]` is shown in this order; `~/` is your home folder, a place
+without a `name` is named after its folder. Favourites, Recent and the last
+folder of each plugin are kept in `~/.config/nirux-audio/browser/`. Dragging
+files from a file manager onto the plugin window is not supported (the
+plugin window lives inside the DAW's window, which handles drops itself).
 
 ## Install
 

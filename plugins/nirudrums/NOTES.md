@@ -37,11 +37,15 @@ tied to Toontrack's license. NIRUDRUMS does not read them and never will.
 ## Formats
 
 The kit is chosen in the KIT view: KITS lists kits found in
-`~/.local/share/nirux-audio/drumkits/` (OPEN KIT FOLDER), in DrumGizmo's
+`~/.local/share/nirux-audio/drumkits/` (KIT FOLDER), in DrumGizmo's
 folders (`~/.local/share/drumgizmo`, `~/drumgizmo`, `/usr/share/drumgizmo`)
 and in Hydrogen's (`~/.hydrogen/data/drumkits`,
 `~/.local/share/hydrogen/data/drumkits`, `/usr/share/hydrogen/data/drumkits`);
-BROWSE walks any folder. The path is text slot `kit`, saved with the
+BROWSE walks any folder. PLACES... (0.11) opens the kit's shared file
+browser (`Shared::request_browse`: `.sfz` and `.xml` files, or USE THIS
+FOLDER for a Hydrogen or WAV folder kit; starts in `~/Music/Drum-machines`
+when it exists, remembers `nirudrums.kit`); the in-view browser stays for
+its kit detection. The path is text slot `kit`, saved with the
 project. Kits are not copied: a multi-gigabyte kit stays where it is.
 
 **DrumGizmo** (the most complete): `drumkit.xml` (any name) with

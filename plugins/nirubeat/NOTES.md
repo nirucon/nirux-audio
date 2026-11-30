@@ -372,7 +372,11 @@ hold `=` cannot be written in SFZ and are left out with a warning.
 ### MAKE KIT FROM FOLDER and the variants
 
 The button asks the editor for a folder (`Shared::request_folder`, starting
-in `~/Music/Drum-machines`); the folder goes to text slot `kit_folder`
+in `~/Music/Drum-machines`); since 0.11 that opens the kit's file browser in
+folder mode (places, favourites, search, WAV files listed and playable,
+USE THIS FOLDER; the last folder is remembered as `nirubeat.folder`). The
+voice sample field (slot `EDIT_SLOT`) opens the same browser for files.
+The folder goes to text slot `kit_folder`
 (appended in 0.10) and the loader thread maps it (subfolders three levels
 down) and loads it like a kit, named after the folder; the host hears every
 change. SAVE offers that name. `< n/N >` (`variants`): the files of the
@@ -383,7 +387,7 @@ at once through the kit's preview.
 
 ### File previews
 
-The kit plays files from the file menus and from `< n/N >` through the
+The kit plays files from the file browser and from `< n/N >` through the
 plugin's main output (`niruaudio::preview`): a worker thread per instance
 decodes WAV (NIRUSAMPLE gives its own decoders), keeps the first 10 s at
 the host rate in a cache of eight, and the audio thread takes it from a

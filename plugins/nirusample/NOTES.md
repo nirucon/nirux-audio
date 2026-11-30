@@ -45,6 +45,15 @@ one of three modes: Classic, Granular or Slice.
   extensions wav, flac, ogg, mp3 and aiff (0.9), with the kit's import of
   single files and zip archives.
   The path is text slot 0 (`sample`), saved with the project.
+* 0.11: the field opens the kit's file browser (places, favourites, recent,
+  filter, recursive search, length and rate columns, Auto preview through
+  `decode_preview`, so every format above plays). A file loads where it is:
+  slot 0 gets its absolute path; COPY TO LIBRARY is the old import. The
+  browser starts in the folder used last (key `nirusample.0`). Pictures:
+  `snap THEME OUT.png 1 browser` (a made-up collection of generated sounds;
+  never the owner's files). `xtask hosttest` opens the browser in a private
+  Xvfb, types a folder's path, loads a file by type-ahead and Enter, then
+  another with two clicks, and checks the saved state.
 * WAV: PCM 8, 16, 24 and 32 bit, float 32 and 64 bit, plain or
   WAVE_FORMAT_EXTENSIBLE, mono or stereo (more channels: the first two).
   Any rate: converted to the host rate on load (Kaiser windowed sinc, 64

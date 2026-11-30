@@ -6,11 +6,13 @@ only (`Plugin::lv2()` is false, since it loads files).
 
 ## Using it
 
-- **Amp model** (File slot 0, library `nam`): click for the library, import a
-  downloaded `.nam` or a whole zip from tone3000.com (the kit's File widget
-  copies or unpacks it into `~/.local/share/nirux-audio/nam/`). The menu also
-  links to tone3000.com.
-- **Cabinet IR** (File slot 1, library `ir`): `.wav` files or zips of them.
+- **Amp model** (File slot 0, library `nam`): the field opens the kit's file
+  browser (0.11): load a `.nam` where it is, or COPY TO LIBRARY, or load a
+  zip from tone3000.com (unpacked into `~/.local/share/nirux-audio/nam/`).
+  The places list ends with a link to tone3000.com. `.nam` files have no
+  preview and no length column.
+- **Cabinet IR** (File slot 1, library `ir`): `.wav` files or zips of them,
+  the same browser; an IR plays when clicked (Auto preview).
 - The display shows the architecture and size (WaveNet Standard, Lite,
   Feather, Nano, A2, LSTM, ConvNet, Linear), the model's rate, its loudness
   and the normalisation applied, the weight count, extra latency if any, the

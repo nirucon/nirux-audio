@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.11.0 (unreleased)
+
+- **A file browser for every plugin that loads files.** Clicking a file
+  field (NIRUSAMPLE's sample, NIRUBEAT's voice sample, NIRUSPACE's impulse
+  responses, NIRUNAM's model and cabinet) opens a browser over the plugin
+  window instead of the library menu, and files load where they are (the
+  project keeps the file's own path, as before):
+  - **Places** on the left: the plugin's library, then your own places,
+    which start as Drum machines (`~/Music/Drum-machines`), Music,
+    Downloads (or Hämtningar) and Home. Add the folder you are in, rename,
+    move up and down and remove them (right click); they are kept in
+    `~/.config/nirux-audio/places.toml`, shared by all plugins and easy to
+    edit by hand. A missing folder is shown dimmed and kept.
+  - **Favourites** (star files and folders) and **Recent** (the files
+    loaded last, shared by all plugins).
+  - **Navigation**: a path bar to click, back, forward and up, folders
+    opened with a double click or Enter, Backspace to go up, the arrows,
+    Page Up and Down, Home and End, type-ahead, the wheel and a scrollbar,
+    Ctrl+L to type a path, hidden files on request (Ctrl+H). The browser
+    opens in the folder used last in that plugin with the loaded file
+    selected.
+  - **Filter and search**: the filter narrows the folder as you type; Enter
+    or SEARCH SUBFOLDERS finds names in every folder below on a worker
+    thread (up to 2000 hits, stops on Escape) and shows each hit's folder.
+  - **Columns**: length, sample rate, channels, size and date, read from
+    WAV, AIFF, FLAC and Ogg headers on a worker thread and kept in a cache;
+    sort by name, length, size or date.
+  - Auto preview as before (one click or an arrow key plays, a second click
+    or Enter loads), plus LOAD, PREVIEW/STOP (or Space), COPY TO LIBRARY
+    (the old import), NO FILE and FILE MANAGER. A zip in the list is
+    imported into the library when loaded.
+  - Folders with thousands of files stay quick: the list draws only the
+    rows on screen, folders are read on a worker thread, and the editor
+    still sends the X server only the pixels that changed.
+- **NIRUBEAT:** MAKE KIT FROM FOLDER uses the same browser to choose the
+  folder (USE THIS FOLDER), with the places, search and previews.
+- **NIRUDRUMS:** PLACES... in the KIT view opens the browser to pick a kit
+  file or a kit folder; OPEN KIT FOLDER is now KIT FOLDER.
+- `nirux-audio doctor` shows the places file.
+- The kit: `Shared::request_browse` lets a plugin open the browser for a
+  file or a folder; `filebrowse` holds the browser's logic (places,
+  listings, search, headers, recent and favourites) with its tests.
+  Dragging files onto the plugin window is not supported: the window is a
+  child of the DAW's window, which takes drops itself.
+
 ## 0.10.0 (2026-11-30)
 
 - **NIRUBEAT sample kits.** A kit (factory or your own) can carry the

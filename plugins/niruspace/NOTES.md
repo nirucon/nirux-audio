@@ -14,7 +14,10 @@ one of six built-in spaces generated from seeds. CLAP and VST3 only
   `File` (except in the first 1.5 s of an instance, so a project that was
   saved with a built-in space selected opens as it was saved).
 - **Impulse response file** (File slot 0, library `spaces`): WAV files or
-  zips of them, imported into `~/.local/share/nirux-audio/spaces/`. Mono,
+  zips of them, loaded where they are from the kit's file browser (0.11),
+  or copied (COPY TO LIBRARY) or unpacked into
+  `~/.local/share/nirux-audio/spaces/`. The recorded sweep field (slot 1)
+  uses the same browser. Mono,
   stereo and true stereo (4 channels in the order L to L, L to R, R to L,
   R to R); other channel counts use the first two. Any sample rate (resampled
   to the host rate with the polyphase resampler copied from NIRUNAM), PCM 8,

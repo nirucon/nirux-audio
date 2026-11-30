@@ -80,6 +80,14 @@ case "${1:-list}" in
     elif [[ -d "$HOME/Music/Drum-machines" ]]; then
       printf '· ~/Music/Drum-machines found: run nirux-audio kits to make NIRUBEAT and NIRUDRUMS kits from it\n'
     fi
+    # The file browser's places, shared by every plugin.
+    places="$CONFIG/nirux-audio/places.toml"
+    if [[ -f $places ]]; then
+      n=$(grep -c '^[[:space:]]*\[\[[[:space:]]*place[[:space:]]*\]\]' "$places" || true)
+      printf '✓ File browser places: %s in %s (edit it by hand or in the browser)\n' "$n" "$places"
+    else
+      printf '· File browser places: the defaults (Drum machines, Music, Downloads, Home); %s is written when you change them\n' "$places"
+    fi
     printf '· New plugins appear after the host rescans (REAPER: Preferences > Plug-ins > Re-scan).\n'
     [[ $ok == 1 ]]
     ;;

@@ -149,11 +149,56 @@ made from. Presets and projects without the field load as before.
 output), `Reduction` (gain reduction lamps), `Reels`, `Display` (drawn by the
 plugin: `Plugin::draw_display` for what moves, `draw_display_background`
 once for the screen and grid, `display_look` to say when to redraw; data from
-the audio thread goes through `Shared::scope`) and `File` (a library under
-`~/.local/share/nirux-audio/<library>/` with import of files and zip archives,
-stored in a `Plugin::strings` slot). The header (logo,
+the audio thread goes through `Shared::scope`) and `File` (a file chosen in the file browser, below, stored as its absolute
+path in a `Plugin::strings` slot; the plugin's library is
+`~/.local/share/nirux-audio/<library>/`). The header (logo,
 LCD, A/B, SAVE, the gear menu) is always there. Coordinates are logical
 pixels; the editor scales them.
+
+## The file browser
+
+Every `Widget::File` opens the kit's file browser (`gui::filebrowser`, its
+logic in `filebrowse`) over the editor, below the header. A plugin does
+nothing to have it; it gets:
+
+- Places: the widget's library, then the user's places from
+  `$XDG_CONFIG_HOME/nirux-audio/places.toml` (shared by all plugins; without
+  the file the defaults that exist: `~/Music/Drum-machines`, `~/Music`,
+  `~/Downloads`, `~/Hämtningar`, `~/`), Favourites and Recent
+  (`$XDG_CONFIG_HOME/nirux-audio/browser/favourites.txt` and `recent.txt`,
+  one absolute path per line, shared) and the widget's `link`. The last
+  folder of each plugin and slot is kept in `browser/last-folders.txt`.
+- A listing of folders and the widget's `exts` (and zip archives) read on a
+  worker thread, a virtual list, a filter, a recursive search on a worker
+  thread (cancelable, at most 2000 hits), headers (length, rate, channels)
+  of WAV, AIFF, FLAC and Ogg read lazily on a worker thread and cached, and
+  sorting by name (numbers by value), length, size or date.
+- Auto preview through `Shared::request_preview`, LOAD (the absolute path
+  goes into the slot), COPY TO LIBRARY and zip import (`files::import`).
+
+The places file:
+
+```toml
+[[place]]
+name = "Drum machines"
+path = "~/Music/Drum-machines"
+```
+
+One `[[place]]` table per place, in the order shown; `path` may start with
+`~/`; a place without `name` is named after its folder; unknown keys and
+tables are ignored; a missing folder is shown dimmed and kept. The browser
+writes the whole file (atomically) when places are added, renamed, moved or
+removed, and reads it again when it changes on disk.
+
+A plugin that draws its own controls opens the browser with
+`Shared::request_folder(slot, start)` (a folder for the slot: USE THIS
+FOLDER, files can be heard) or `Shared::request_browse(BrowseRequest {
+slot, start, exts, folders, title, key })` (a file with one of `exts`, and
+with `folders` a folder too; `key` names the remembered last folder). The
+editor picks the request up on its next frame. NIRUBEAT's MAKE KIT FROM
+FOLDER uses the first, NIRUDRUMS' PLACES... the second. For pictures,
+`snap` takes the menu `browser` (the first file field) or `folder` (the
+folder picker) and shows a made-up collection of generated sounds.
 
 ## Rules
 
@@ -190,7 +235,9 @@ palette only (`Palette` fields), labels in English, no text overlapping at
 in at least niru-noir, niru-carl-larsson (light) and niru-nord, and look at
 the pictures. MENU is `presets`, `settings` or a page of the preset browser:
 `all`, `tags`, `tag:doom`, `category:Bass`, `search:doom bass`, `favorites`
-or `recent` (the last two fill the lists in memory and write nothing).
+or `recent` (the last two fill the lists in memory and write nothing), or
+`browser` and `folder` for the file browser (a made-up collection of
+generated sounds, nothing written).
 
 **Tests.** `cargo test -p NAME --release` covers: silence in gives silence
 out (or a decaying tail), stability at 44.1 to 192 kHz with extreme settings,
