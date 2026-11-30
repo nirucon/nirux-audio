@@ -15,7 +15,10 @@ are sounds only (choosing one never changes the patterns), a PATTERNS view
 with every kit's patterns, nine genre packs and the user's own pattern
 files, a new instance starts with an empty grid, and ten fat layered voice
 types with four kits built on them (orchestral and martial industrial, a
-dark cathedral, Brooklyn gothic doom and a huge 1985 goth machine).
+dark cathedral, Brooklyn gothic doom and a huge 1985 goth machine). Since
+0.10: kits that carry a sample per voice, MAKE KIT FROM FOLDER, the
+`nirux-audio kits` command for a whole drum machine collection, the
+`< n/N >` sample variants and file previews (see "Sample kits (0.10)").
 
 Every sound is synthesised in `src/voices.rs`; nothing is sampled or
 copied. The aim is the cold, dark and ritual percussion of dark ambient,
@@ -39,6 +42,12 @@ death industrial and early gothic rock.
 | `src/midi.rs` | MIDI export: patterns to a standard MIDI file |
 | `src/wav.rs`, `src/resample.rs` | Copied unchanged from NIRUNAM |
 | `src/kits.rs` | The factory kits as source (test only); the preset files are generated from it |
+| `src/kitmap.rs` | Sample kits (0.10): names and sounds to drum roles, roles to the twelve voices, the choice of take, levels, variant kits, the SFZ key map |
+| `src/kitgen.rs` | `nirux-audio kits`: machines and sets in a collection, kit and SFZ files, the hash that keeps edited kits, the summary table |
+| `src/kitmake.rs` | MAKE KIT FROM FOLDER (on the loader thread) and the LCD's note |
+| `src/variants.rs` | The `< n/N >` control: the samples of the same kind in a voice's folder |
+| `src/bin/nirux-audio-kits.rs` | The command `nirux-audio kits` runs |
+| `src/tests_010.rs` | Tests of the 0.10 additions, on generated sounds and folders only |
 | `src/tests.rs` | The tests |
 | `src/tests_addon.rs` | Tests of the add-on types and kits, and that 0.3.0 sounds as before |
 | `src/tests_05.rs` | Tests of the 0.5 additions (note names, mixer, MIDI export, song mode, views) |
@@ -238,6 +247,148 @@ exponential fade from 20 ms upward), Tone, Drive, Level, Pan, Room,
 Output; Type and Snap do nothing. When no sample is set, or the file is
 broken, the synthesised voice stays (the status line says why). Library:
 `~/.local/share/nirux-audio/beat/`.
+
+## Sample kits (0.10)
+
+### Kits carry samples
+
+`Plugin::preset_strings` is the twelve voice slots (`samples::PRESET_STRINGS`).
+A kit file keeps them in a `[strings]` section with the slot keys
+(`sample_kick` to `sample_gong`), next to `[params]`. Choosing a kit in the
+editor sets every voice slot: the kit's file, or "" when it has none, so a
+factory kit (none has samples) puts every voice back on its synth. The
+patterns are never touched (`presets_load_data` stays false). SAVE writes
+the slots of the voices that have a sample, as `~/...` inside the home
+folder. Saving under the name of an existing user kit replaces that file
+where it is (in its subfolder, keeping its category). Old kits and
+projects load as before: a project keeps its `string.sample_*` lines, and a
+reader before 0.10 sees the `[strings]` lines as unknown header lines.
+
+Paths: absolute, `~/` (the home folder of the computer the kit is used
+on) or relative to the kit file's folder (`preset::resolve_path`). The
+loader also expands `~/` in a project's slots. A missing or broken file
+leaves the voice on its synth (scope state 2), and the status line names
+it ("Snare: missing SD01.wav", "(+2 more)"). The LCD's note
+(`Plugin::lcd_note`) counts the voices: "10 samples, 1 missing"; the voice
+column shows S or !, the panel SAMPLE, SYNTH or NO FILE. The loader keeps
+the editor's file slot equal to the selected voice's sample also when a
+kit changes it.
+
+Kit files are read from `~/.local/share/nirux-audio/presets/nirubeat/` and
+three levels of subfolders each time the kit menu opens
+(`preset::list_user`); a file's `category` wins, else the folder's name.
+
+### The mapping rule (`kitmap`)
+
+A file name is cut into words (at spaces, `_`, `-`, digits and lower to
+upper case: "BassDrum_Room_1" is bass, drum, room, 1). The leftmost word
+(or two words together, "Bass" "Drum") that names a drum gives the role;
+generic words (perc, fx, bass, cy) give way to a specific one anywhere.
+Hi-hats look for a hat word and an open, closed or pedal mark anywhere
+("Hat_O01", "hh brs_op1", "Hi Hat Closed", "Clhh", "HHCD4"); the 909 sample
+set's coded names (BT0A0D7, ST3T7S0, LT7DA) are read as kick, snare and
+toms. Heights come from hi, mid, lo, l, h, floor and words such as Tomhh,
+Congal, Hagog. Words for loops, fills, grooves, synth bass, whistles,
+stabs and chimes skip the file. A file named only by a number (or only
+"Perc", "FX", "Drum") is heard instead: band energies below 150 Hz, to
+1 kHz, to 5 kHz and above, the length to -40 dB, the pitch (autocorrelation
+past its first dip) and the noise bursts of the first 60 ms (three or more
+is a clap) give kick, tom, hat, crash, rim, snare, clap, cowbell, bell or
+perc. Such guesses only fill voices no named file fills, and the summary
+says how many voices were guessed.
+
+Voices: Kick, Snare, Clap (or a finger snap), Hat Closed (or the shortest
+unnamed hat), Hat Open (or a hat 1.5 times longer); War Drum: a great drum
+(taiko, daiko, surdo, timpani), a floor tom, the longest other kick, the
+lowest of three toms, a low conga; Tom Low and Tom High: the lowest and
+highest tom by name or by measured pitch (a quarter in from each end of a
+big bank; a single tom plays both, the high one 5 semitones up), timbales
+when there are no toms; Frame Drum: a conga (not muted), bongo, hand drum,
+timbale, rim or tambourine; Metal: cowbell, agogo, clave, block, triangle,
+bell, ride bell, a rim (not when Frame Drum already has one); Chain: shaker,
+maracas, cabasa, tambourine, guiro; Gong: gong, crash, china, cymbal, ride,
+splash; still empty: a perc for Frame Drum, Metal, Chain.
+
+The take (`pick`): the plainest names first (effects, reverb, rooms,
+gates, rolls, brushes, soft or hard hits lose; real, dry, standard, orig
+win), then of one file itself, of two the louder (velocity layers), of more
+the median length (decay and tune variants, banks).
+
+Levels (`level_for`): RMS over the first 150 ms is brought to a target per
+voice (-15 dB kick to -24 dB hats and gong), at most -3 dBFS peak, half-dB
+steps. Every other parameter is its default; a voice without a sample is
+muted (its level stays at 0 dB, so unmuting gives the synth at its usual
+level). Choice: muting keeps a vintage kit coherent instead of mixing in
+synthesised gongs.
+
+### Several kits from a big machine (`variants`)
+
+A set with 40 files or more and at least three takes of its deepest kind
+(kick, snare or closed hat) gives several kits: the representative one,
+then one per name family (a word that names takes of three kinds or more,
+a kick or a snare among them, such as Real, 808, House, Brs, Rev, Amb on a
+Boss DR-660), then the next takes of every kind in turn (`ranked`: the
+plainest and most typical first; kit 2 has the second kick, snare and hat).
+A kit with the same kick, snare and closed hat as an earlier one is left
+out. A machine gives eight kits at most (`kitgen::MAX_KITS`), shared by its
+sets (the 909's three sets get two each; a machine with eight sets or more,
+such as the ER-1's 22 kit folders, one per set). A machine with more than
+one kit has its own category, "Vintage: <Group> / <Machine>" (a submenu in
+the kit menu) and folder.
+
+### `nirux-audio kits` (`kitgen`)
+
+`ROOT/<Group>/<Machine>/` (folders starting with `_` or `.`, such as
+`_zip`, are skipped; a folder directly under the root with WAV files is a
+machine of its own, category "Vintage"). A machine's subfolders that fill
+three voices by name are kits of their own ("Roland TR-909 Set1", "Korg
+Electribe ER-1 Kit 4", "Simmons SDS5 Kits"); the others join the files of
+the machine folder. Kits go to `presets/nirubeat/Vintage <Group>/`
+(`/<Machine>/` for a machine with several), SFZ files to
+`drumkits/Vintage <Group>/<Set>.sfz` with `default_path` relative to the
+SFZ file (so a home folder with another name works). A file written
+carries `generator = "nirux-audio kits 1"` and a hash of its text (FNV-1a);
+a run replaces a file only while its hash still matches. A kit saved from
+NIRUBEAT has no marker and is kept, as is any edited one, unless `--force`.
+The table prints the kit, voices filled, files read, what happened to the
+kit and SFZ file (new, updated, unchanged, kept, would write) and warnings
+(guessed voices, no kick, no snare, unreadable files, files left out of
+the SFZ). `--voices` lists each voice's file and level, `--explain` every
+file with its role and measures.
+
+SFZ (`gm_map`): the kit's takes on 36, 38, 39, 42, 46, 35 (second kick or
+great drum), 49 and the percussion keys; up to six toms on 41 to 50; the
+best take of every other kind on its General MIDI key (37 rim, 40 second
+snare, 44 pedal, 51 ride, 52 china, 53 bell, 54 tamb, 55 splash, 56 cowbell,
+57 second crash, 59 second ride, 60 to 68 bongos, congas, timbales, agogos,
+69 cabasa, 70 maracas, 75 claves, 76 and 77 blocks, 81 triangle, 82
+shaker); every sound left goes to keys 84 to 127 grouped by kind (kicks,
+snares, claps, rims, hats, toms, hand drums and percussion, cymbals), and
+when there are more sounds than keys, a key gets several of one kind as a
+sequential round robin. Hats choke (46 in group 1, off by group 2). Files
+whose names start or end with a space (all of the Pollard Syndrum set) or
+hold `=` cannot be written in SFZ and are left out with a warning.
+
+### MAKE KIT FROM FOLDER and the variants
+
+The button asks the editor for a folder (`Shared::request_folder`, starting
+in `~/Music/Drum-machines`); the folder goes to text slot `kit_folder`
+(appended in 0.10) and the loader thread maps it (subfolders three levels
+down) and loads it like a kit, named after the folder; the host hears every
+change. SAVE offers that name. `< n/N >` (`variants`): the files of the
+same kind (by name) in the folder of the selected voice's sample, in
+natural order; files named only by numbers step through each other. Names
+only, on the editor thread; the loader loads the file, and the file plays
+at once through the kit's preview.
+
+### File previews
+
+The kit plays files from the file menus and from `< n/N >` through the
+plugin's main output (`niruaudio::preview`): a worker thread per instance
+decodes WAV (NIRUSAMPLE gives its own decoders), keeps the first 10 s at
+the host rate in a cache of eight, and the audio thread takes it from a
+mailbox with `try_lock` and mixes it after `process`. The plugin is not put
+to sleep while a preview plays.
 
 ## Sequencer
 

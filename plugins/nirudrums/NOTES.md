@@ -134,6 +134,17 @@ streamed and RAM kits sound the same (tested at every output). SFZ
 `offset` is converted with the sample. The built-in kit (made at 48 kHz)
 is converted once per host rate with the same filter and shared.
 
+### Kits from `nirux-audio kits` (0.10)
+
+The command writes one SFZ file per drum machine into
+`~/.local/share/nirux-audio/drumkits/Vintage <Group>/`: one opcode a line,
+`default_path` relative to the SFZ file, `group_label` names, General MIDI
+keys for the main sounds and every other sound on keys 84 to 127 grouped by
+kind, with sequential round robins when a kind has more sounds than keys
+(layout in `plugins/nirubeat/NOTES.md`, "Sample kits"). A kit folder now
+lists up to 256 SFZ files (it was 12), and choosing KITS scans again, so a
+new kit shows up without RESCAN.
+
 ## Loading and streaming
 
 The loader thread parses, reads every WAV and FLAC header, then decides:

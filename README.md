@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.9.0, twenty-five plugins** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.10.0, twenty-five plugins** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 
@@ -22,7 +22,7 @@ tracks and mixes.
 | [NIRUMASTER](#nirumaster) | Mastering chain with loudness metering and a true-peak limiter | CLAP, VST3, LV2 |
 | [NIRUDARK](#nirudark) | Obscure dark ambient and death industrial effects for anything | CLAP, VST3, LV2 |
 | [NIRUSYNTH](#nirusynth) | Synthesizer for dark ambient, death industrial, pagan ambient and noir | CLAP, VST3 (instrument) |
-| [NIRUBEAT](#nirubeat) | Ritual drum machine with its own sequencer and separate outputs | CLAP, VST3 (instrument) |
+| [NIRUBEAT](#nirubeat) | Ritual drum machine with its own sequencer, separate outputs and sample kits made from your drum machine samples | CLAP, VST3 (instrument) |
 | [NIRUTUNE](#nirutune) | Natural pitch correction, live or edited note by note | CLAP, VST3 |
 | [NIRUMIX](#nirumix) | Mix assistant: every track's balance, frequencies and masking, with fixes and optional AI advice | CLAP, VST3 |
 | [NIRUSAMPLE](#nirusample) | Sampler, granular instrument, recorder and sample editor with printed effects and a sample library | CLAP, VST3 (instrument) |
@@ -36,7 +36,7 @@ tracks and mixes.
 | [NIRUSOUNDSCAPES](#nirusoundscapes) | Synthesized dark choirs, strings, brass and textures | CLAP, VST3 (instrument) |
 | [NIRUMOOD](#nirumood) | Classic ladder-filter analog synthesizer with tempo sweeps and an arpeggiator | CLAP, VST3 (instrument) |
 | [NIRUSTRIP](#nirustrip) | Vintage console channel strip: eight desks, preamp, transformers, EQ and dynamics | CLAP, VST3, LV2 |
-| [NIRUDRUMS](#nirudrums) | Sampled acoustic drums with multi-mic kits, a human drummer and 15 outputs | CLAP, VST3 (instrument) |
+| [NIRUDRUMS](#nirudrums) | Sampled acoustic drums with multi-mic kits, a human drummer, 15 outputs and SFZ kits of your drum machines | CLAP, VST3 (instrument) |
 
 Every plugin has presets grouped by use, A/B compare, your own presets, and
 no latency unless it says so (NIRUVOC's resonance suppressor, NIRUMASTER's
@@ -225,6 +225,80 @@ The fat kits Slaughter Hall, Black Basilica, Velvet Doom and Gated Cathedral
 1985 bring layered doom kicks and snares, a gated cannon snare, timpani, a
 taiko ensemble, an orchestral bass drum, floor toms and swelling cymbals.
 
+Since 0.10 a kit can be made of samples. A kit then carries the sample of
+each voice together with every knob (level, tune, decay, tone and so on),
+and SAVE stores the samples with your kit. A kit without samples (every
+factory kit) sets the voices back to their synthesised sound, so each kit
+is complete on its own. The LCD says how many voices play samples (and how
+many files are missing), the voice column marks them with S (and ! for a
+missing file), and the voice panel says SAMPLE, SYNTH or NO FILE. A missing
+file never stops anything: that voice plays its synthesised sound and the
+LCD names the file. Next to the voice sample, `< 3/40 >` steps the selected
+voice through the other samples of its kind in the same folder (every kick
+for the Kick voice) and plays each one at once, so you can audition forty
+kicks without leaving the kit and then SAVE the result as your own.
+
+![NIRUBEAT with a sample kit](docs/screenshots/nirubeat-samples.png)
+
+### Add your own kits
+
+There are three ways, and none needs a new NIRUBEAT:
+
+1. **Make kits from a whole collection.** Put your drum machine samples in
+   `~/Music/Drum-machines/<Group>/<Machine>/` (WAV files, sets and kit
+   folders inside a machine are fine) and run:
+
+   ```sh
+   nirux-audio kits
+   ```
+
+   It makes a NIRUBEAT kit for every machine (one per set, such as Set1 to
+   Set3, and up to eight for a machine with many sounds) in the kit menu
+   under "Vintage: <Group>", and an SFZ file per machine for NIRUDRUMS. It
+   prints a table of every kit with the voices it filled, the files it read
+   and any warnings. Run it again whenever you add samples: it updates the
+   kits it made and keeps every kit you changed (`--force` replaces those
+   too, `--dry-run` only shows what it would do, `--root DIR` reads another
+   folder, `--voices` lists the sample of each voice).
+2. **Make one kit from a folder.** Click MAKE KIT FROM FOLDER in the voice
+   panel and pick a folder of WAV files. NIRUBEAT maps them to its voices
+   and loads the kit; change what you like and SAVE it.
+3. **Drop a kit file in.** Kits are small text files in
+   `~/.local/share/nirux-audio/presets/nirubeat/` (subfolders become
+   categories). A file you put there shows up the next time you open the
+   kit menu. Sample paths may be absolute, start with `~/`, or be relative
+   to the kit file's own folder:
+
+   ```toml
+   name = "My Machine"
+   category = "Vintage: Mine"
+   [strings]
+   sample_kick = "~/Music/Drum-machines/Mine/My Machine/BD01.wav"
+   sample_snare = "samples/SD.wav"
+   [params]
+   kick_level = -6
+   snare_tune = -2
+   ```
+
+   The voices are `sample_kick`, `sample_war`, `sample_snare`,
+   `sample_clap`, `sample_tom_low`, `sample_tom_high`, `sample_frame`,
+   `sample_hat_closed`, `sample_hat_open`, `sample_metal`, `sample_chain`
+   and `sample_gong`; any parameter left out keeps its default.
+
+![Sample kits in NIRUBEAT's kit menu](docs/screenshots/nirubeat-kits.png)
+
+How files find their voice: names such as BD, Kick, BassDrum, SD, Snare,
+Rim, Clap, CP, CH, OH, HT, MT, LT, Conga, Cowbell, CB, Tamb, Shaker, Crash,
+Ride and CY give the kind (files named only by a number are recognised by
+their sound). War Drum gets a great drum (taiko, timpani), a floor tom, a
+second kick or a low conga; Frame Drum a conga, bongo, rim or tambourine;
+Metal a cowbell, agogo or clave; Chain a shaker, maracas or cabasa; Gong a
+gong, crash or cymbal. Of many takes of one kind the most typical one is
+chosen (the median length of the plainest names; effects, rooms and
+rolls come last), every voice gets a level near the synthesised voices, and
+a voice with no sample is muted (unmute it to hear its synth). Kits live
+on your computer only, made from your own files.
+
 ![NIRUBEAT patterns](docs/screenshots/nirubeat-patterns.png)
 
 ![NIRUBEAT mixer](docs/screenshots/nirubeat-mixer.png) [Notes](plugins/nirubeat/NOTES.md)
@@ -313,6 +387,10 @@ Since 0.9 NIRUSAMPLE is also a small sample studio, on pages next to PLAY:
   (smpl and acid chunks), so NIRUSAMPLE maps it right when it is loaded
   again. Search, filter by category and tag, preview, load, rename,
   re-tag and delete (after a second click).
+
+PLAY and LOOP next to the page tabs work on every page, without a MIDI
+keyboard: PLAY plays the sample as it is (on EDIT the selection, when there
+is one) through the plugin's output, and turns into STOP while it plays.
 
 [Notes](plugins/nirusample/NOTES.md)
 
@@ -483,6 +561,16 @@ one click. Mapping presets cover General MIDI, Superior Drummer and
 EZdrummer, GetGood Drums, Addictive Drums, MT Power Drum Kit and
 DrumGizmo, with hi-hat pedal (CC4) and choke notes. Superior Drummer and
 EZdrummer libraries are closed formats and are not supported.
+
+`nirux-audio kits` (see [Add your own kits](#add-your-own-kits)) also
+writes an SFZ file for each drum machine in
+`~/.local/share/nirux-audio/drumkits/Vintage <Group>/`, which the KIT view
+lists under KITS. The machine's main sounds sit on the General MIDI keys
+(36 kick, 38 snare, 42, 44 and 46 hats, the toms, 49 crash, 51 ride and the
+percussion keys), and every other sound of the machine is on keys 84 to
+127, grouped by kind (kicks first, then snares, claps, rims, hats, toms,
+percussion and cymbals). When a machine has more sounds than keys, a key
+plays several sounds of its kind in turn, so nothing is left out.
 [Notes](plugins/nirudrums/NOTES.md)
 
 ## The editor
@@ -508,6 +596,11 @@ your desktop theme.
   (Shift for all presets). Presets may carry `tags = "..."`. SAVE stores your own; right click one of yours in the list to delete
   it. Your presets are files in `~/.local/share/nirux-audio/presets/`.
 - **A/B**: two settings to compare; the first click on B copies A.
+- **Files** (a NIRUBEAT voice sample, a NIRUSAMPLE sample, an impulse
+  response): with Auto preview on (the default; it is in the file menu), one
+  click on a file, or the up and down keys, plays it through the plugin's
+  output at once, so you hear it in REAPER without routing. A second click
+  or Enter loads it. Up and down through a folder is a quick audition.
 
 The settings live in `~/.config/nirux-audio/config.toml` and are shared by all
 NIRUX audio plugins.
@@ -532,6 +625,7 @@ Plug-ins > Re-scan). The plugins are listed under the vendor NIRUX.
 nirux-audio list       the installed plugins and their formats
 nirux-audio doctor     check that a DAW will find them
 nirux-audio presets    open the folder with your own presets
+nirux-audio kits       NIRUBEAT and NIRUDRUMS kits from ~/Music/Drum-machines
 nirux-audio --version
 ```
 

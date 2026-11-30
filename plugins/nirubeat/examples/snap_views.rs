@@ -6,6 +6,13 @@
 //! first, so the lamps and the mixer's meters show live levels. VOICE
 //! (0 to 11) selects a voice for the panel; HOVER ("x,y" in editor
 //! coordinates) rests the mouse there until the help line shows.
+//!
+//! Sample kits (0.10), with generated sounds only, written under
+//! $XDG_DATA_HOME (it must be a temporary folder):
+//!   samples   a kit made from a folder of generated WAVs (MAKE KIT FROM
+//!             FOLDER), the grid with the S tags and the LCD's note
+//!   folder    the folder menu MAKE KIT FROM FOLDER opens
+//!   kits      the kit menu with generated kits in Vintage categories
 use niruaudio::plugin::{new_shared, AuxBus, Context, Plugin, Transport};
 use nirubeat::NiruBeat;
 
@@ -37,6 +44,9 @@ fn main() {
         nirubeat::seq::set_ui(&shared, v.min(11), 0);
     }
     let mut dsp = NiruBeat::new(48000.0, 512, shared.clone());
+    if matches!(view, "samples" | "folder" | "kits") {
+        sample_kits(view, &shared, &mut dsp);
+    }
     let mut aux: Vec<Vec<f32>> = (0..14).map(|_| vec![0.0; 512]).collect();
     let values = shared.snapshot();
     let blocks = 300usize;
@@ -111,6 +121,11 @@ fn main() {
             }
         }
         "file" => click(&mut ed, 200.0, 608.0),
+        "folder" => {
+            let r = nirubeat::display::KIT_BTN_R;
+            click(&mut ed, r.cx(), r.cy());
+        }
+        "kits" => ed.preview_menu("search:vintage"),
         _ => {}
     }
     if let Some((x, y)) = a.get(6).and_then(|s| s.split_once(',')) {
@@ -129,4 +144,119 @@ fn main() {
     }
     eprintln!("a frame: {:.2} ms", spent.as_secs_f64() * 1000.0 / 20.0);
     ed.pixmap().save_png(out).expect("png");
+}
+
+/// The temporary data folder the sample-kit pictures write into.
+fn scratch() -> std::path::PathBuf {
+    let d = std::env::var_os("XDG_DATA_HOME")
+        .map(std::path::PathBuf::from)
+        .expect("set XDG_DATA_HOME (and HOME) to a temporary folder");
+    assert!(
+        d.starts_with(std::env::temp_dir()),
+        "XDG_DATA_HOME must be under {}",
+        std::env::temp_dir().display()
+    );
+    d
+}
+
+/// A generated drum sound (a sine sweep, a noise burst) as a WAV file.
+fn wav(path: &std::path::Path, f0: f32, noise: f32, decay: f32) {
+    let sr = 44100.0;
+    let mut n = niruaudio::dsp::Noise::new(5);
+    let x: Vec<f32> = (0..(sr * 0.6) as usize)
+        .map(|i| {
+            let t = i as f32 / sr;
+            let f = f0 * (1.0 + 2.0 * (-t * 40.0).exp());
+            let tone = (std::f32::consts::TAU * f * t).sin() * (1.0 - noise);
+            (tone + noise * n.next()) * (-t * decay).exp() * 0.8
+        })
+        .collect();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, nirubeat::wav::write(44100, 16, false, &[x])).unwrap();
+}
+
+/// A machine folder of generated sounds with drum machine style names.
+fn machine(dir: &std::path::Path) {
+    for (name, f, nz, d) in [
+        ("BD01", 55.0, 0.0, 7.0),
+        ("BD02", 48.0, 0.0, 3.0),
+        ("SD01", 190.0, 0.7, 14.0),
+        ("CP", 1000.0, 1.0, 20.0),
+        ("LT", 95.0, 0.1, 8.0),
+        ("HT", 160.0, 0.1, 8.0),
+        ("Conga Hi", 330.0, 0.05, 12.0),
+        ("CH", 8000.0, 1.0, 60.0),
+        ("OH", 8000.0, 1.0, 8.0),
+        ("Cowbell", 560.0, 0.0, 10.0),
+        ("Shaker", 6000.0, 1.0, 30.0),
+    ] {
+        wav(&dir.join(format!("{name}.wav")), f, nz, d);
+    }
+}
+
+fn sample_kits(view: &str, shared: &niruaudio::shared::Shared, dsp: &mut NiruBeat) {
+    let data = scratch();
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME"));
+    assert!(
+        home.starts_with(std::env::temp_dir()),
+        "HOME must be a temporary folder"
+    );
+    let root = home.join("Music/Drum-machines");
+    for (g, m) in [
+        ("Cold Machines", "Box 77"),
+        ("Cold Machines", "Rhythm Ace 2"),
+        ("Iron Machines", "Factory 909"),
+        ("Iron Machines", "Pulse Unit"),
+        ("Ritual Machines", "Temple Synth"),
+    ] {
+        machine(&root.join(g).join(m));
+    }
+    match view {
+        "samples" => {
+            shared.set_string(
+                nirubeat::samples::KIT_SLOT,
+                &root.join("Cold Machines/Box 77").to_string_lossy(),
+            );
+            let start = std::time::Instant::now();
+            let mut l = vec![0.0; 512];
+            let mut r = vec![0.0; 512];
+            while !(dsp.has_sample(nirubeat::params::KICK)
+                && dsp.has_sample(nirubeat::params::CHAIN))
+            {
+                assert!(start.elapsed().as_secs() < 20, "the kit did not load");
+                let ctx = Context {
+                    transport: Transport::default(),
+                    shared,
+                    sample_rate: 48000.0,
+                    notes: &[],
+                    block_offset: 0,
+                    sidechain: None,
+                };
+                let values = shared.snapshot();
+                dsp.process(&values, &ctx, &mut l, &mut r);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            // A missing file, as after moving the collection.
+            shared.set_string(
+                nirubeat::params::GONG,
+                &root
+                    .join("Cold Machines/Box 77/Crash.wav")
+                    .to_string_lossy(),
+            );
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+        "kits" => {
+            let o = nirubeat::kitgen::Options {
+                root,
+                presets: data.join("nirux-audio/presets/nirubeat"),
+                drumkits: data.join("nirux-audio/drumkits"),
+                force: true,
+                dry: false,
+                sfz: true,
+            };
+            let rows = nirubeat::kitgen::run(&o, &mut |_| {});
+            eprint!("{}", nirubeat::kitgen::table(&rows));
+        }
+        _ => {}
+    }
 }

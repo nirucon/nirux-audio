@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.10.0 (2026-11-30)
+
+- **NIRUBEAT sample kits.** A kit (factory or your own) can carry the
+  sample of each voice next to every parameter; SAVE stores the samples
+  with your kit, and a kit without samples sets the voices back to their
+  synthesised sound. Paths may be absolute, `~/` or relative to the kit
+  file. A missing file leaves that voice on its synth and the LCD names
+  the file; the LCD, the voice column and the voice panel show which
+  voices play samples.
+- **Easy new kits, without a new NIRUBEAT:** kit files are read again
+  (subfolders as categories) every time the kit menu opens; MAKE KIT FROM
+  FOLDER maps a folder of WAV files to the voices; and
+  `nirux-audio kits` makes kits for a whole drum machine collection in
+  `~/Music/Drum-machines` (up to eight per machine with many sounds, one
+  per set or kit folder, in a category per group and a submenu per big
+  machine), keeps the kits you edited, and prints a table of what it did.
+- **NIRUBEAT sample variants:** `< n/N >` next to the voice sample steps
+  the selected voice through the samples of the same kind in its folder
+  and plays each at once.
+- **NIRUDRUMS:** `nirux-audio kits` writes an SFZ file per machine with the
+  General MIDI keys and every other sound on keys 84 to 127; a kit folder
+  lists all its SFZ files, and KITS looks for new kits again when chosen.
+- **File preview:** with Auto preview on (the default), one click or the
+  up and down keys in a file menu play the file through the plugin's
+  output; a second click or Enter loads it. Decoded on a worker thread,
+  the first 10 s, a small cache.
+- **NIRUSAMPLE:** PLAY/STOP and LOOP next to the page tabs, on every page
+  (the selection on EDIT); file previews read every format it loads.
+- The editor sends the X server only the pixels that changed (a moving
+  playhead is a thin strip, not the whole display), through MIT-SHM on a
+  local display, one frame at a time.
+- The kit: presets carry text slots (`Plugin::preset_strings`), user
+  presets in subfolders, a folder picker, an LCD note and file previews
+  for every plugin that loads files.
+
 ## 0.9.0 (2026-11-29)
 
 - **NIRUSAMPLE** becomes a sample studio, on pages next to PLAY:

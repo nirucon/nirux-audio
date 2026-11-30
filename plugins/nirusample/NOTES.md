@@ -400,6 +400,17 @@ sample and applies the file's root (Root and Fine), loop and tempo; a file
 picked with the Sample button on PLAY gets them when the editor is open.
 No source or licence fields (owner decision).
 
+### PLAY and LOOP on every page (0.10)
+
+Display `ui::ID_TRANSPORT` next to the tabs, on every page: PLAY plays the
+work (the loaded or edited sample) from start to end at its root, or the
+selection when the EDIT page shows one, through the preview player
+(`Studio::play_range`, the same clip path as EDIT's PLAY, which stays);
+while it plays the button is STOP. LOOP (`State::loop_all`) makes it loop
+until STOP. The plugin reports itself busy while it plays, so the host
+keeps calling it. File menus preview with `Plugin::decode_preview`, which
+NIRUSAMPLE gives its own decoders (FLAC, Ogg, MP3, AIFF, ffmpeg).
+
 ### Decoders
 
 | Format | Crate | Licence |
