@@ -5,6 +5,8 @@
 #   nirux-audio list          the installed plugins and their formats
 #   nirux-audio doctor        check that a DAW will find them
 #   nirux-audio presets       open the folder with your own presets
+#   nirux-audio kits          NIRUBEAT kits and NIRUDRUMS SFZ files from your
+#                             drum machine samples (kits --help for more)
 set -euo pipefail
 VERSION="@VERSION@"
 PLUGINS=(@PLUGINS@)
@@ -71,6 +73,13 @@ case "${1:-list}" in
     else
       printf '· ffmpeg not found: NIRUSAMPLE loads WAV, FLAC, Ogg, MP3 and AIFF\n'
     fi
+    # Sample kits made from the owner's drum machine collection.
+    vintage=$( { find "$DATA/nirux-audio/presets/nirubeat" -name '*.toml' -path '*/Vintage*' 2>/dev/null || true; } | wc -l)
+    if (( vintage > 0 )); then
+      printf '✓ NIRUBEAT: %s sample kits made by nirux-audio kits\n' "$vintage"
+    elif [[ -d "$HOME/Music/Drum-machines" ]]; then
+      printf '· ~/Music/Drum-machines found: run nirux-audio kits to make NIRUBEAT and NIRUDRUMS kits from it\n'
+    fi
     printf '· New plugins appear after the host rescans (REAPER: Preferences > Plug-ins > Re-scan).\n'
     [[ $ok == 1 ]]
     ;;
@@ -79,8 +88,14 @@ case "${1:-list}" in
     mkdir -p "$dir"
     if command -v xdg-open >/dev/null 2>&1; then xdg-open "$dir" >/dev/null 2>&1 & else printf '%s\n' "$dir"; fi
     ;;
+  kits)
+    shift
+    tool="$HOME/.local/lib/nirux-audio/nirux-audio-kits"
+    [[ -x $tool ]] || { printf 'nirux-audio kits is not installed; run nirux extras install nirux-audio again\n' >&2; exit 1; }
+    exec "$tool" "$@"
+    ;;
   -h|--help|help)
-    sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
     ;;
   *)
     printf 'unknown command: %s (try --help)\n' "$1" >&2

@@ -145,6 +145,16 @@ for r in "${XDG_CONFIG_HOME:-$HOME/.config}/REAPER" "$HOME/.local/opt/reaper"; d
   fi
 done
 
+# Tools the nirux-audio command runs (nirux-audio kits).
+LIBEXEC="$HOME/.local/lib/nirux-audio"
+if [[ -d "$STAGE/bin" ]]; then
+  mkdir -p "$LIBEXEC"
+  for t in "$STAGE"/bin/*; do
+    install -m 0755 "$t" "$LIBEXEC/.$(basename "$t").new.$$"
+    mv -f "$LIBEXEC/.$(basename "$t").new.$$" "$LIBEXEC/$(basename "$t")"
+  done
+fi
+
 mkdir -p "$BIN"
 sed -e "s|@VERSION@|$VERSION|" -e "s|@PLUGINS@|${plugins[*]}|" bin/nirux-audio > "$BIN/.nirux-audio.new.$$"
 chmod 0755 "$BIN/.nirux-audio.new.$$"

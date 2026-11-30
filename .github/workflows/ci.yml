@@ -59,8 +59,12 @@ jobs:
           HOME="$T" CARGO_HOME="$R/.cargo" RUSTUP_HOME="$R/.rustup" \
             CARGO_TARGET_DIR="$PWD/target" bash ./install.sh --no-deps
           HOME="$T" "$T/.local/bin/nirux-audio" doctor
+          HOME="$T" "$T/.local/bin/nirux-audio" kits --help
+          mkdir -p "$T/Music/Drum-machines"
+          HOME="$T" "$T/.local/bin/nirux-audio" kits --dry-run
           HOME="$T" bash ./uninstall.sh --purge
           test ! -e "$T/.clap/NIRUTAPE.clap"
+          test ! -e "$T/.local/lib/nirux-audio"
       - name: Shell scripts
         run: bash -n install.sh && bash -n uninstall.sh && bash -n bin/nirux-audio
 

@@ -131,7 +131,20 @@ fn bundle(out: &Path) {
         }
         println!("{slug} {name} {}", if b.lv2 { 1 } else { 0 });
     }
+    // Tools the `nirux-audio` command runs (`nirux-audio kits`).
+    for tool in TOOLS {
+        let bin = target.join("release").join(tool);
+        if bin.exists() {
+            let dir = out.join("bin");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::copy(&bin, dir.join(tool)).unwrap();
+        }
+    }
 }
+
+/// Command-line tools built with the plugins (bin targets of plugin
+/// crates), installed to ~/.local/lib/nirux-audio/.
+const TOOLS: &[&str] = &["nirux-audio-kits"];
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
