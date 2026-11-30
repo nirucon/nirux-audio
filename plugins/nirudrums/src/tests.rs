@@ -1532,3 +1532,47 @@ fn builtin_kit_feeds_the_synthetic_room() {
         assert!(room > snare * 1e-3, "room {room} snare {snare}");
     }
 }
+
+#[test]
+fn sfz_kits_from_nirux_audio_kits_load_and_are_listed() {
+    // The format `nirux-audio kits` writes: one opcode a line, samples in
+    // a folder elsewhere reached through a relative default_path, names
+    // with spaces, General MIDI keys and the hi-hat choke.
+    let dir = tmp("vintage");
+    let rate = 44100;
+    let machine = dir.join("Music/Drum-machines/Goth and Coldwave/Box 77");
+    for (name, f) in [
+        ("Kick 01", 60.0),
+        ("Snare", 200.0),
+        ("Hat C", 3000.0),
+        ("Hat O", 3300.0),
+    ] {
+        put(
+            &machine.join(format!("{name}.wav")),
+            rate,
+            16,
+            false,
+            &[hit(rate, f, 0.7, 0.3, 3)],
+        );
+    }
+    let kits = dir.join("share/nirux-audio/drumkits/Vintage Goth and Coldwave");
+    std::fs::create_dir_all(&kits).unwrap();
+    let sfz = "// Box 77 for NIRUDRUMS (General MIDI drum keys)\n// generator: nirux-audio kits 1\n// hash: 0123456789abcdef\n<control>\ndefault_path=../../../../Music/Drum-machines/Goth and Coldwave/Box 77/\n\n<region>\nsample=Kick 01.wav\nkey=36\ngroup_label=Kick\nvolume=-6.0\n\n<region>\nsample=Snare.wav\nkey=38\ngroup_label=Snare\nvolume=-6.0\n\n<region>\nsample=Hat C.wav\nkey=42\ngroup_label=Hat closed\nvolume=-6.0\ngroup=2\n\n<region>\nsample=Hat O.wav\nkey=46\ngroup_label=Hat open\nvolume=-6.0\ngroup=1\noff_by=2\n";
+    for k in 0..20 {
+        std::fs::write(kits.join(format!("Box {k:02}.sfz")), sfz).unwrap();
+    }
+    let k = load(&kits.join("Box 00.sfz"), Mode::Never);
+    assert_eq!(k.format, "SFZ");
+    let kick = &k.instruments[k.key_map[36] as usize];
+    assert_eq!(kick.art, Some(KICK));
+    assert_eq!(kick.name, "Kick");
+    assert!((kick.regions[0].gain - db_gain(-6.0)).abs() < 1e-4);
+    assert!(k.key_map[38] != NONE && k.key_map[42] != NONE);
+    let hho = &k.instruments[k.key_map[46] as usize];
+    assert_eq!((hho.group, hho.off_by), (1, 2));
+    // Every kit of the group folder is listed (not only the first 12).
+    let found = ui::scan_kits(&[dir.join("share/nirux-audio/drumkits")]);
+    assert_eq!(found.len(), 20, "{found:?}");
+    assert_eq!(found[0].name, "Vintage Goth and Coldwave / Box 00");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

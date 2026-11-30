@@ -554,7 +554,9 @@ fn kit_files(dir: &Path) -> Vec<Entry> {
                 kind: EntryKind::Kit(kind_label(k)),
             })
         })
-        .take(12)
+        // A folder of SFZ files (such as the kits `nirux-audio kits`
+        // writes for each group of drum machines) lists them all.
+        .take(256)
         .collect()
 }
 
@@ -1737,6 +1739,10 @@ fn act(shared: &Shared, a: Act) {
         Act::Source(s) => {
             with_browse(shared, |b| {
                 b.source = s;
+                // KITS looks again: a kit added since shows up.
+                if s == 0 {
+                    b.kits = None;
+                }
                 b.gen += 1;
             });
             shared.scope[SC_SCROLL].set(0.0);
