@@ -856,3 +856,177 @@ fn the_kit_button_asks_for_a_folder() {
         |w| matches!(w, niruaudio::gui::Widget::Display { id, .. } if *id == display::KIT_BTN)
     ));
 }
+
+#[test]
+fn a_big_machine_gives_several_coherent_kits() {
+    let mut cs = Vec::new();
+    for i in 1..=6 {
+        cs.push(cand(
+            &format!("Kick{i}"),
+            feat(0.2 + 0.05 * i as f32, -10.0, 50.0),
+        ));
+        cs.push(cand(
+            &format!("Snare{i}"),
+            feat(0.2 + 0.03 * i as f32, -12.0, 0.0),
+        ));
+        cs.push(cand(
+            &format!("Hat_C{i}"),
+            feat(0.05 + 0.01 * i as f32, -18.0, 0.0),
+        ));
+    }
+    // A family of takes across kinds ("Elec").
+    cs.push(cand("BassDrum_Elec", feat(0.4, -10.0, 50.0)));
+    cs.push(cand("Sd elec_1", feat(0.3, -12.0, 0.0)));
+    cs.push(cand("hh elec_cl", feat(0.06, -18.0, 0.0)));
+    assert_eq!(kitmap::families(&cs), vec!["elec"]);
+    assert_eq!(kitmap::depth(&cs), 7);
+    // Seven takes of each kind and a family: eight kits.
+    let v = kitmap::variants(&cs, 8);
+    assert_eq!(v.len(), 8);
+    assert_eq!(v[0].0, "");
+    assert_eq!(v[1].0, "Elec");
+    assert_eq!(file(&v[1].1.picks[KICK]), "BassDrum_Elec");
+    assert_eq!(file(&v[1].1.picks[SNARE]), "Sd elec_1");
+    assert_eq!(file(&v[1].1.picks[HAT_C]), "hh elec_cl");
+    // Every kit has its own kick, snare and hat set.
+    let mut cores: Vec<Vec<String>> = v
+        .iter()
+        .map(|(_, k)| {
+            [KICK, SNARE, HAT_C]
+                .iter()
+                .map(|&x| file(&k.picks[x]))
+                .collect()
+        })
+        .collect();
+    cores.sort();
+    cores.dedup();
+    assert_eq!(cores.len(), 8);
+    // The first numbered kit after the family takes the second takes.
+    let r = kitmap::ranked(
+        &cs.iter()
+            .filter(|c| c.role == Role::Kick)
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(file(&v[2].1.picks[KICK]), r[1].stem);
+    // A small machine still gives one kit.
+    assert_eq!(kitmap::variants(&cs[..3], 1).len(), 1);
+}
+
+#[test]
+fn the_sfz_keeps_every_sound() {
+    let mut cs = Vec::new();
+    for i in 1..=70 {
+        cs.push(cand(&format!("Kick{i:02}"), feat(0.3, -10.0, 50.0)));
+    }
+    for i in 1..=20 {
+        cs.push(cand(&format!("Snare{i:02}"), feat(0.2, -12.0, 0.0)));
+    }
+    cs.push(cand("CH", feat(0.05, -18.0, 0.0)));
+    let kit = kitmap::Kit {
+        picks: kitmap::assign(&cs),
+        files: cs.len(),
+    };
+    let map = kitmap::gm_map(&cs, &kit);
+    let mut all: Vec<usize> = map.iter().flat_map(|e| e.2.clone()).collect();
+    all.sort();
+    assert_eq!(all, (0..cs.len()).collect::<Vec<_>>(), "every file once");
+    assert!(map.iter().any(|e| e.0 == 36 && e.2.len() == 1));
+    let extra: Vec<&(u8, String, Vec<usize>)> = map.iter().filter(|e| e.0 >= 84).collect();
+    assert_eq!(extra.len(), 44, "keys 84 to 127");
+    assert!(extra[0].1.starts_with("Kick extra"));
+    // More sounds than keys: kicks share keys in turn, snares follow.
+    assert!(extra.iter().any(|e| e.2.len() > 1));
+    let first_snare = extra.iter().position(|e| e.1.starts_with("Snare")).unwrap();
+    assert!(extra[..first_snare].iter().all(|e| e.1.starts_with("Kick")));
+    // Few sounds: one key each.
+    let small = &cs[..5];
+    let kit = kitmap::Kit {
+        picks: kitmap::assign(small),
+        files: 5,
+    };
+    let map = kitmap::gm_map(small, &kit);
+    assert!(map.iter().all(|e| e.2.len() == 1));
+    assert_eq!(map.iter().map(|e| e.2.len()).sum::<usize>(), 5);
+}
+
+#[test]
+fn a_voice_steps_through_samples_of_its_kind() {
+    let dir = tmp("variants");
+    for f in ["Kick1", "Kick2", "Kick10", "Snare", "Loop"] {
+        write_wav(&dir.join(format!("{f}.wav")), "kick");
+    }
+    let shared = new_shared::<NiruBeat>();
+    let k = |f: &str| dir.join(format!("{f}.wav")).to_string_lossy().into_owned();
+    shared.set_string(KICK, &k("Kick2"));
+    crate::variants::forget();
+    assert_eq!(crate::variants::position(&shared, KICK), Some((2, 3)));
+    assert!(crate::variants::step(&shared, KICK, 1));
+    assert_eq!(shared.string(KICK), k("Kick10"));
+    assert!(crate::variants::step(&shared, KICK, 1));
+    assert_eq!(shared.string(KICK), k("Kick1"), "wraps around");
+    assert!(crate::variants::step(&shared, KICK, -1));
+    assert_eq!(shared.string(KICK), k("Kick10"));
+    // The snare has no other snare; a synth voice has nothing to step.
+    shared.set_string(SNARE, &k("Snare"));
+    assert!(!crate::variants::step(&shared, SNARE, 1));
+    assert!(!crate::variants::step(&shared, CLAP, 1));
+    // The control: < and > in the voice panel, and its help line.
+    seq::set_ui(&shared, KICK, 0);
+    let r = display::SAMPLE_NAV_R;
+    let down = niruaudio::gui::editor::MouseEvent::Down {
+        button: 1,
+        shift: false,
+        double: false,
+    };
+    assert!(display::mouse(
+        display::SAMPLE_NAV,
+        down,
+        r.w - 5.0,
+        10.0,
+        r,
+        &shared
+    ));
+    assert_eq!(shared.string(KICK), k("Kick1"));
+    assert!(help::help(display::SAMPLE_NAV, 5.0, 5.0, r, &shared)
+        .unwrap()
+        .contains('3'));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_kits_command_gives_a_big_machine_its_own_submenu() {
+    let base = tmp("big");
+    let root = base.join("Drum-machines");
+    for i in 1..=14 {
+        write_wav(&root.join(format!("Iron/Big Box/Kick{i}.wav")), "kick");
+        write_wav(&root.join(format!("Iron/Big Box/Snare{i}.wav")), "clap");
+        write_wav(&root.join(format!("Iron/Big Box/Hat_C{i}.wav")), "hat");
+    }
+    let o = Options {
+        root,
+        presets: base.join("presets"),
+        drumkits: base.join("drumkits"),
+        force: false,
+        dry: false,
+        sfz: true,
+    };
+    let rows = kitgen::run(&o, &mut |_| {});
+    assert!(
+        rows.len() > 1 && rows.len() <= kitgen::MAX_KITS,
+        "{}",
+        rows.len()
+    );
+    assert_eq!(rows[0].kit, "Big Box 1");
+    let list = niruaudio::preset::list_user(&PARAMS, &o.presets);
+    assert_eq!(list.len(), rows.len());
+    assert!(list.iter().all(|k| k.category == "Vintage: Iron / Big Box"));
+    assert!(o
+        .presets
+        .join("Vintage Iron/Big Box/Big Box 1.toml")
+        .is_file());
+    // One SFZ for the machine with every file.
+    let sfz = std::fs::read_to_string(o.drumkits.join("Vintage Iron/Big Box.sfz")).unwrap();
+    assert_eq!(sfz.matches("<region>").count(), 42);
+    assert_eq!(rows.iter().filter(|r| r.sfz.is_some()).count(), 1);
+    std::fs::remove_dir_all(&base).unwrap();
+}

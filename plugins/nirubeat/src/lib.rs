@@ -16,6 +16,7 @@ pub mod params;
 pub mod resample;
 pub mod samples;
 pub mod seq;
+pub mod variants;
 pub mod views;
 pub mod voices;
 pub mod wav;

@@ -251,7 +251,7 @@ pub fn spawn(shared: Arc<Shared>, host: f32, boxes: Boxes) -> Loader {
                             boxes[v].post(Some(Box::new(s)));
                             shared.scope[S_SAMPLE + v].set(1.0);
                             ok += 1;
-                            last = format!("{} sample, {secs:.2} s", VOICE_NAMES[v]);
+                            last = format!("{}: {}, {secs:.2} s", VOICE_NAMES[v], file_name(&path));
                         }
                         Err(e) => {
                             // The voice plays its synthesised sound.

@@ -165,6 +165,14 @@ pub fn help(id: u32, x: f32, y: f32, rect: R, shared: &Shared) -> Option<String>
         PANEL => panel(x, y, shared),
         TOOLS => tools(x, y),
         display::KIT_BTN => Some("Map a folder of WAVs to the voices".into()),
+        display::SAMPLE_NAV => {
+            let v = seq::selected_voice(shared);
+            Some(match crate::variants::position(shared, v) {
+                Some((_, n)) if n > 1 => format!("< >: the {n} samples of this kind"),
+                Some(_) => "No other sample of this kind here".into(),
+                None => "Steps through samples of one kind".into(),
+            })
+        }
         _ => None,
     }
 }

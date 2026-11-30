@@ -36,7 +36,12 @@ pub const LAMPS: u32 = 5;
 pub const VIEW: u32 = 6;
 /// MAKE KIT FROM FOLDER, next to the voice sample (0.10).
 pub const KIT_BTN: u32 = 7;
-pub const KIT_BTN_R: R = R::new(362.0, 594.0, 198.0, 28.0);
+pub const KIT_BTN_R: R = R::new(400.0, 594.0, 160.0, 28.0);
+/// < n/N >: the selected voice's sample variants (0.10).
+pub const SAMPLE_NAV: u32 = 8;
+pub const SAMPLE_NAV_R: R = R::new(260.0, 594.0, 132.0, 28.0);
+/// The width of the < and > buttons of `SAMPLE_NAV`.
+pub const NAV_BTN: f32 = 26.0;
 
 pub const W: f32 = 1120.0;
 pub const H: f32 = 640.0;
@@ -161,7 +166,7 @@ pub fn editor_spec() -> EditorSpec {
             },
             Widget::File {
                 slot: EDIT_SLOT,
-                rect: R::new(36.0, 594.0, 316.0, 28.0),
+                rect: R::new(36.0, 594.0, 216.0, 28.0),
                 label: "Voice sample (WAV)",
                 exts: &["wav"],
                 library: "beat",
@@ -213,6 +218,10 @@ pub fn editor_spec() -> EditorSpec {
     spec.widgets.push(Widget::Display {
         rect: KIT_BTN_R,
         id: KIT_BTN,
+    });
+    spec.widgets.push(Widget::Display {
+        rect: SAMPLE_NAV_R,
+        id: SAMPLE_NAV,
     });
     spec
 }
@@ -488,6 +497,13 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
                 !shared.string(crate::samples::KIT_SLOT).is_empty() as u64,
             );
         }
+        SAMPLE_NAV => {
+            h = mix(h, sel as u64);
+            for b in shared.string(sel).bytes() {
+                h = mix(h, b as u64);
+            }
+            h = mix(h, shared.scope[S_SAMPLE + sel].get() as u64);
+        }
         _ => {}
     }
     h
@@ -534,8 +550,42 @@ pub fn draw(id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
                 },
             );
         }
+        SAMPLE_NAV => draw_sample_nav(c, rect, shared, pal),
         _ => {}
     }
+}
+
+/// < 3/40 >: where the selected voice's sample is among its kind.
+fn draw_sample_nav(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
+    let v = seq::selected_voice(shared);
+    let pos = crate::variants::position(shared, v);
+    let on = pos.is_some_and(|(_, n)| n > 1);
+    let l = R::new(rect.x, rect.y, NAV_BTN, rect.h);
+    let r = R::new(rect.right() - NAV_BTN, rect.y, NAV_BTN, rect.h);
+    button(c, l, pal, false, if on { "<" } else { "" });
+    button(c, r, pal, false, if on { ">" } else { "" });
+    let mid = R::new(
+        l.right() + 2.0,
+        rect.y,
+        rect.w - 2.0 * NAV_BTN - 4.0,
+        rect.h,
+    );
+    screen(c, mid, pal);
+    let text = match pos {
+        Some((i, n)) => format!("{i}/{n}"),
+        None if shared.string(v).is_empty() => "SYNTH".into(),
+        None => "-".into(),
+    };
+    c.text(
+        Face::Mono,
+        9.0,
+        mid.cx(),
+        mid.cy() - 5.0,
+        Align::Center,
+        pal.lcd_on,
+        if on { 1.0 } else { 0.55 },
+        &text,
+    );
 }
 
 fn cell_rect(rect: R, cols: usize, v: usize, s: usize) -> R {
@@ -1017,6 +1067,21 @@ pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) 
             }
             _ => false,
         },
+        SAMPLE_NAV => {
+            let v = seq::selected_voice(shared);
+            match ev {
+                MouseEvent::Down { button: 1, .. } if x < NAV_BTN => {
+                    crate::variants::step(shared, v, -1)
+                }
+                MouseEvent::Down { button: 1, .. } if x > rect.w - NAV_BTN => {
+                    crate::variants::step(shared, v, 1)
+                }
+                MouseEvent::Wheel { dy, .. } => {
+                    crate::variants::step(shared, v, if dy > 0.0 { -1 } else { 1 })
+                }
+                _ => false,
+            }
+        }
         _ => false,
     }
 }

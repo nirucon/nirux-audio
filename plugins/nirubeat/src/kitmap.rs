@@ -412,7 +412,8 @@ pub fn role_of(stem: &str) -> Option<Named> {
     // The 909 tune/attack/decay names: BT0A0D0 (bass), ST0T0S0 (snare).
     let tr909 = |p: u8| {
         let s = compact.as_bytes();
-        s.len() >= 5 && s[0] == p && s[1] == b't' && (s[2].is_ascii_digit() || s[2] == b'a')
+        let d = |c: u8| c.is_ascii_digit() || c == b'a';
+        s.len() == 7 && s[0] == p && s[1] == b't' && d(s[2]) && d(s[4]) && d(s[6])
     };
     // A letter and a number: "K1" (Fairlight), "Heavy S2" (RX5).
     let lettered = ws.windows(2).find_map(|p| {
@@ -903,18 +904,84 @@ fn sort_key(c: &Cand) -> (i32, i32) {
     )
 }
 
+/// Which takes a kit prefers: the most representative (`rank` 0), the
+/// next ones in turn (a second kit of a big machine), or the takes of a
+/// name family ("real", "808") where the family has one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pref {
+    pub rank: usize,
+    pub family: Option<String>,
+}
+
+/// Takes of one kind, the most representative first, then the plainest
+/// and most typical ones (quality, then length near the median).
+pub fn ranked<'a>(c: &[&'a Cand]) -> Vec<&'a Cand> {
+    let Some(first) = pick(c) else {
+        return Vec::new();
+    };
+    let best_q = c.iter().map(|x| x.quality).max().unwrap_or(0);
+    let mut lens: Vec<f32> = c.iter().map(|x| x.feat.dur).collect();
+    lens.sort_by(f32::total_cmp);
+    let median = lens[(lens.len() - 1) / 2];
+    let mut rest: Vec<&Cand> = c
+        .iter()
+        .copied()
+        .filter(|x| !std::ptr::eq(*x, first) && x.quality >= best_q - 2)
+        .collect();
+    rest.sort_by(|a, b| {
+        b.quality
+            .cmp(&a.quality)
+            .then(
+                (a.feat.dur - median)
+                    .abs()
+                    .total_cmp(&(b.feat.dur - median).abs()),
+            )
+            .then(natural_key(&a.stem).cmp(&natural_key(&b.stem)))
+    });
+    let mut out = vec![first];
+    out.extend(rest);
+    out
+}
+
+/// The take a kit with preference `p` uses among `c`.
+pub fn choose<'a>(c: &[&'a Cand], p: &Pref) -> Option<&'a Cand> {
+    if c.is_empty() {
+        return None;
+    }
+    if let Some(f) = &p.family {
+        let fam: Vec<&Cand> = c
+            .iter()
+            .copied()
+            .filter(|x| words(&x.stem).iter().any(|w| w == f))
+            .collect();
+        if !fam.is_empty() {
+            return pick(&fam);
+        }
+    }
+    if p.rank == 0 {
+        return pick(c);
+    }
+    let r = ranked(c);
+    r.get(p.rank % r.len()).copied()
+}
+
 /// Map candidates to the twelve voices. Named files come first; files
 /// classified by their sound only fill voices no named file fills.
 pub fn assign(cands: &[Cand]) -> [Option<Pick>; VOICES] {
+    assign_pref(cands, &Pref::default())
+}
+
+/// `assign` with a preference for other takes (`Pref`).
+pub fn assign_pref(cands: &[Cand], pref: &Pref) -> [Option<Pick>; VOICES] {
     let named: Vec<&Cand> = cands.iter().filter(|c| !c.by_sound).collect();
-    let mut out = assign_from(&named, &mut Vec::new());
+    let mut out = assign_from(&named, &mut Vec::new(), pref);
     if out.iter().any(Option::is_none) && cands.iter().any(|c| c.by_sound) {
         let mut used: Vec<PathBuf> = out.iter().flatten().map(|p| p.path.clone()).collect();
         let guessed: Vec<&Cand> = cands
             .iter()
             .filter(|c| c.by_sound && !used.contains(&c.path))
             .collect();
-        let extra = assign_from(&guessed, &mut used);
+        let extra = assign_from(&guessed, &mut used, pref);
         for (v, e) in extra.into_iter().enumerate() {
             if out[v].is_none() {
                 out[v] = e;
@@ -927,7 +994,12 @@ pub fn assign(cands: &[Cand]) -> [Option<Pick>; VOICES] {
     out
 }
 
-fn assign_from(cands: &[&Cand], used: &mut Vec<PathBuf>) -> [Option<Pick>; VOICES] {
+fn assign_from(cands: &[&Cand], used: &mut Vec<PathBuf>, pref: &Pref) -> [Option<Pick>; VOICES] {
+    macro_rules! ch {
+        ($c:expr) => {
+            choose($c, pref)
+        };
+    }
     let mut out: [Option<Pick>; VOICES] = Default::default();
     let of = |roles: &[Role], used: &[PathBuf]| -> Vec<&Cand> {
         cands
@@ -948,37 +1020,45 @@ fn assign_from(cands: &[&Cand], used: &mut Vec<PathBuf>) -> [Option<Pick>; VOICE
         };
     // Kick, snare, clap, hats.
     let kicks = of(&[Role::Kick], used);
-    let kick = pick(&kicks);
+    let kick = ch!(&kicks);
     take(KICK, kick, used, &mut out);
-    let snare = pick(&of(&[Role::Snare], used));
+    let snare = ch!(&of(&[Role::Snare], used));
     take(SNARE, snare, used, &mut out);
-    let clap = pick(&of(&[Role::Clap], used)).or_else(|| pick(&of(&[Role::Snap], used)));
+    let clap = ch!(&of(&[Role::Clap], used)).or_else(|| ch!(&of(&[Role::Snap], used)));
     take(CLAP, clap, used, &mut out);
-    let hc = pick(&of(&[Role::HatClosed], used));
+    let hc = ch!(&of(&[Role::HatClosed], used));
     if !take(HAT_C, hc, used, &mut out) {
         // A hat that does not say: the shortest is the closed one.
         let mut hats = of(&[Role::Hat], used);
         hats.sort_by(|a, b| a.feat.dur.total_cmp(&b.feat.dur));
+        // A bank of hats that do not say: the shortest ones are closed
+        // (another kit takes the next short one).
+        let short = hats.iter().filter(|h| h.feat.dur < 0.25).count().max(1);
         let h = hats
-            .first()
+            .get(pref.rank % short)
             .copied()
-            .or_else(|| pick(&of(&[Role::HatPedal], used)));
+            .or_else(|| ch!(&of(&[Role::HatPedal], used)));
         take(HAT_C, h, used, &mut out);
     }
-    let ho = pick(&of(&[Role::HatOpen], used));
+    let ho = ch!(&of(&[Role::HatOpen], used));
     if !take(HAT_O, ho, used, &mut out) {
         let closed = out[HAT_C].as_ref().map(|p| p.feat.dur).unwrap_or(0.0);
         let mut hats = of(&[Role::Hat], used);
         hats.sort_by(|a, b| b.feat.dur.total_cmp(&a.feat.dur));
-        let h = hats
-            .first()
-            .copied()
-            .filter(|h| h.feat.dur > closed * 1.5 && h.feat.dur > 0.15);
+        let long = hats
+            .iter()
+            .filter(|h| h.feat.dur > closed * 1.5 && h.feat.dur > 0.15)
+            .count();
+        let h = if long == 0 {
+            None
+        } else {
+            hats.get(pref.rank % long).copied()
+        };
         take(HAT_O, h, used, &mut out);
     }
 
     // War Drum: a great drum, a floor tom, a second kick, a low conga.
-    let war = pick(&of(&[Role::BigDrum], used))
+    let war = ch!(&of(&[Role::BigDrum], used))
         .or_else(|| {
             pick(
                 &of(&[Role::Tom], used)
@@ -994,7 +1074,11 @@ fn assign_from(cands: &[&Cand], used: &mut Vec<PathBuf>) -> [Option<Pick>; VOICE
                 .filter(|k| k.quality >= -2)
                 .collect();
             ks.sort_by(|a, b| b.feat.dur.total_cmp(&a.feat.dur));
-            ks.first().copied()
+            if ks.is_empty() {
+                None
+            } else {
+                ks.get(pref.rank % ks.len().min(3)).copied()
+            }
         });
     take(WAR, war, used, &mut out);
 
@@ -1030,14 +1114,16 @@ fn assign_from(cands: &[&Cand], used: &mut Vec<PathBuf>) -> [Option<Pick>; VOICE
             // extremes are often odd ones).
             let n = toms.len();
             if n >= 5 {
-                (vec![toms[n / 4]], vec![toms[n - 1 - n / 4]])
+                // Another kit moves a step in from each end.
+                let off = (n / 4 + pref.rank).min(n / 2 - 1);
+                (vec![toms[off]], vec![toms[n - 1 - off]])
             } else {
                 (vec![toms[0]], vec![toms[n - 1]])
             }
         } else {
             (vec![toms[0]], Vec::new())
         };
-        let l = pick(&lo);
+        let l = ch!(&lo);
         take(TOM_LO, l, used, &mut out);
         let h = pick(
             &hi.into_iter()
@@ -1066,13 +1152,13 @@ fn assign_from(cands: &[&Cand], used: &mut Vec<PathBuf>) -> [Option<Pick>; VOICE
     let frame = {
         let mut cg = of(&[Role::Conga], used);
         cg.retain(|c| !c.muted);
-        pick(&cg)
-            .or_else(|| pick(&of(&[Role::Conga], used)))
-            .or_else(|| pick(&of(&[Role::Bongo], used)))
-            .or_else(|| pick(&of(&[Role::HandDrum], used)))
-            .or_else(|| pick(&of(&[Role::Timbale], used)))
-            .or_else(|| pick(&of(&[Role::Rim], used)))
-            .or_else(|| pick(&of(&[Role::Tamb], used)))
+        ch!(&cg)
+            .or_else(|| ch!(&of(&[Role::Conga], used)))
+            .or_else(|| ch!(&of(&[Role::Bongo], used)))
+            .or_else(|| ch!(&of(&[Role::HandDrum], used)))
+            .or_else(|| ch!(&of(&[Role::Timbale], used)))
+            .or_else(|| ch!(&of(&[Role::Rim], used)))
+            .or_else(|| ch!(&of(&[Role::Tamb], used)))
     };
     take(FRAME, frame, used, &mut out);
     // A rim on Metal only when Frame Drum has none (not the same rim
@@ -1100,7 +1186,7 @@ fn assign_from(cands: &[&Cand], used: &mut Vec<PathBuf>) -> [Option<Pick>; VOICE
             Role::Rim,
         ]
     };
-    let metal = metal_roles.iter().find_map(|r| pick(&of(&[*r], used)));
+    let metal = metal_roles.iter().find_map(|r| ch!(&of(&[*r], used)));
     take(METAL, metal, used, &mut out);
     let chain = [
         Role::Shaker,
@@ -1110,7 +1196,7 @@ fn assign_from(cands: &[&Cand], used: &mut Vec<PathBuf>) -> [Option<Pick>; VOICE
         Role::Guiro,
     ]
     .iter()
-    .find_map(|r| pick(&of(&[*r], used)));
+    .find_map(|r| ch!(&of(&[*r], used)));
     take(CHAIN, chain, used, &mut out);
     let gong = [
         Role::Gong,
@@ -1121,14 +1207,120 @@ fn assign_from(cands: &[&Cand], used: &mut Vec<PathBuf>) -> [Option<Pick>; VOICE
         Role::Splash,
     ]
     .iter()
-    .find_map(|r| pick(&of(&[*r], used)));
+    .find_map(|r| ch!(&of(&[*r], used)));
     take(GONG, gong, used, &mut out);
     // Still empty and a plain percussion hit left: Frame Drum, then Metal.
     for v in [FRAME, METAL, CHAIN] {
         if out[v].is_none() {
-            let p = pick(&of(&[Role::Perc], used));
+            let p = ch!(&of(&[Role::Perc], used));
             take(v, p, used, &mut out);
         }
+    }
+    out
+}
+
+/// Name families: a word (not a drum word) that names takes of at least
+/// three kinds of drum, a kick or a snare among them ("real" in
+/// "BassDrum_Real", "Sd Real_1", "hh real_cl"; "808"), most kinds first.
+pub fn families(cands: &[Cand]) -> Vec<String> {
+    let kind = |r: Role| match r {
+        Role::Kick => Some(0),
+        Role::Snare => Some(1),
+        Role::Clap => Some(2),
+        Role::HatClosed | Role::HatOpen | Role::Hat | Role::HatPedal => Some(3),
+        Role::Tom => Some(4),
+        Role::Rim => Some(5),
+        Role::Crash | Role::Ride | Role::Cymbal => Some(6),
+        _ => None,
+    };
+    let mut found: Vec<(String, [bool; 7])> = Vec::new();
+    for c in cands.iter().filter(|c| !c.by_sound) {
+        let Some(k) = kind(c.role) else { continue };
+        for w in words(&c.stem) {
+            let numeric = is_num(&w);
+            let ok = if numeric {
+                // Machine names such as 808 and 909, not take numbers.
+                w.len() == 3 && !w.starts_with('0')
+            } else {
+                w.len() >= 3 && word_role(&w).is_none() && !SKIP.iter().any(|s| w.starts_with(s))
+            };
+            if !ok
+                || matches!(
+                    w.as_str(),
+                    "open" | "closed" | "close" | "hat" | "low" | "high" | "mid"
+                )
+            {
+                continue;
+            }
+            match found.iter_mut().find(|e| e.0 == w) {
+                Some(e) => e.1[k] = true,
+                None => {
+                    let mut m = [false; 7];
+                    m[k] = true;
+                    found.push((w, m));
+                }
+            }
+        }
+    }
+    let mut out: Vec<(String, usize)> = found
+        .into_iter()
+        .filter(|(_, m)| m[0] || m[1])
+        .map(|(w, m)| (w, m.iter().filter(|x| **x).count()))
+        .filter(|(_, n)| *n >= 3)
+        .collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    out.into_iter().map(|(w, _)| w).collect()
+}
+
+/// How many takes the deepest of kick, snare and closed hat has (how
+/// many different kits a machine can give).
+pub fn depth(cands: &[Cand]) -> usize {
+    [Role::Kick, Role::Snare, Role::HatClosed]
+        .iter()
+        .map(|r| cands.iter().filter(|c| !c.by_sound && c.role == *r).count())
+        .max()
+        .unwrap_or(0)
+}
+
+/// Up to `max` kits from one set of files, each a different coherent
+/// choice: the most representative takes first, then a kit per name
+/// family ("Real", "808"), then the next takes of every kind in turn
+/// (kit 2 has the second kick, snare and hat). A kit whose kick, snare
+/// and closed hat are all the same as an earlier one's is left out.
+/// Each comes with its name suffix ("" for the first).
+pub fn variants(cands: &[Cand], max: usize) -> Vec<(String, Kit)> {
+    let kit = |pref: &Pref| Kit {
+        picks: assign_pref(cands, pref),
+        files: cands.len(),
+    };
+    let core = |k: &Kit| [KICK, SNARE, HAT_C].map(|v| k.picks[v].as_ref().map(|p| p.path.clone()));
+    let mut out = vec![(String::new(), kit(&Pref::default()))];
+    let mut seen = vec![core(&out[0].1)];
+    let mut add = |name: String, k: Kit, out: &mut Vec<(String, Kit)>| {
+        let c = core(&k);
+        if out.len() < max && !seen.contains(&c) {
+            seen.push(c);
+            out.push((name, k));
+        }
+    };
+    for f in families(cands) {
+        let k = kit(&Pref {
+            rank: 0,
+            family: Some(f.clone()),
+        });
+        let mut label: String = f.clone();
+        if let Some(c) = label.get_mut(0..1) {
+            c.make_ascii_uppercase();
+        }
+        add(label, k, &mut out);
+    }
+    for rank in 1..max * 3 {
+        if out.len() >= max {
+            break;
+        }
+        let k = kit(&Pref { rank, family: None });
+        let n = out.len() + 1;
+        add(format!("{n}"), k, &mut out);
     }
     out
 }
@@ -1225,9 +1417,124 @@ pub fn kit_from_files(files: &[PathBuf]) -> Kit {
     }
 }
 
-/// General MIDI keys for an SFZ map: (key, label, candidate index), the
-/// best take per key, each file on one key at most.
-pub fn gm_map(cands: &[Cand], kit: &Kit) -> Vec<(u8, String, usize)> {
+/// An SFZ map for NIRUDRUMS: (key, label, candidate indices). The General
+/// MIDI keys get the kit's takes and the best take of every other kind;
+/// every sound left over goes to keys 84 to 127 (`EXTRA_KEYS`), grouped by
+/// kind (kicks first, then snares, claps, rims, hats, toms, percussion and
+/// cymbals); when there are more of them than keys, a key plays several
+/// sounds of one kind in turn (a round robin). No file is lost and none
+/// is on two keys.
+pub fn gm_map(cands: &[Cand], kit: &Kit) -> Vec<(u8, String, Vec<usize>)> {
+    let mut out: Vec<(u8, String, Vec<usize>)> = gm_main(cands, kit)
+        .into_iter()
+        .map(|(k, l, i)| (k, l, vec![i]))
+        .collect();
+    let used: Vec<usize> = out.iter().flat_map(|e| e.2.clone()).collect();
+    let keys: Vec<u8> = EXTRA_KEYS
+        .filter(|k| !out.iter().any(|e| e.0 == *k))
+        .collect();
+    let mut groups: Vec<(Role, Vec<usize>)> = Vec::new();
+    for r in EXTRA_ORDER {
+        let mut ix: Vec<usize> = (0..cands.len())
+            .filter(|i| cands[*i].role == *r && !used.contains(i))
+            .collect();
+        ix.sort_by_key(|&i| natural_key(&cands[i].stem));
+        if !ix.is_empty() {
+            groups.push((*r, ix));
+        }
+    }
+    groups.truncate(keys.len());
+    let total: usize = groups.iter().map(|g| g.1.len()).sum();
+    if total == 0 {
+        return out;
+    }
+    // Keys per kind: one per sound when they fit, else shared fairly.
+    let mut per: Vec<usize> = if total <= keys.len() {
+        groups.iter().map(|g| g.1.len()).collect()
+    } else {
+        groups
+            .iter()
+            .map(|g| (keys.len() * g.1.len() / total).max(1))
+            .collect()
+    };
+    while per.iter().sum::<usize>() > keys.len() {
+        if let Some(i) = (0..per.len())
+            .filter(|&i| per[i] > 1)
+            .max_by_key(|&i| per[i])
+        {
+            per[i] -= 1;
+        } else {
+            break;
+        }
+    }
+    while total > keys.len() && per.iter().sum::<usize>() < keys.len() {
+        let i = (0..per.len())
+            .max_by(|&a, &b| {
+                let x = groups[a].1.len() as f32 / per[a] as f32;
+                let y = groups[b].1.len() as f32 / per[b] as f32;
+                x.total_cmp(&y)
+            })
+            .unwrap_or(0);
+        per[i] += 1;
+    }
+    let mut k = 0;
+    for ((r, ix), n) in groups.iter().zip(per) {
+        for j in 0..n {
+            let mine: Vec<usize> = ix.iter().copied().skip(j).step_by(n).collect();
+            if mine.is_empty() || k >= keys.len() {
+                continue;
+            }
+            out.push((keys[k], format!("{} extra {}", r.label(), j + 1), mine));
+            k += 1;
+        }
+    }
+    out.sort_by_key(|e| e.0);
+    out
+}
+
+/// The keys of the sounds an SFZ map has beyond General MIDI.
+pub const EXTRA_KEYS: std::ops::RangeInclusive<u8> = 84..=127;
+
+/// The order kinds of extra sounds take the keys from 84 up.
+const EXTRA_ORDER: &[Role] = &[
+    Role::Kick,
+    Role::BigDrum,
+    Role::Snare,
+    Role::Clap,
+    Role::Snap,
+    Role::Rim,
+    Role::HatClosed,
+    Role::HatPedal,
+    Role::Hat,
+    Role::HatOpen,
+    Role::Tom,
+    Role::Conga,
+    Role::Bongo,
+    Role::Timbale,
+    Role::HandDrum,
+    Role::Cowbell,
+    Role::Agogo,
+    Role::Clave,
+    Role::Block,
+    Role::Triangle,
+    Role::Bell,
+    Role::Tamb,
+    Role::Shaker,
+    Role::Maraca,
+    Role::Cabasa,
+    Role::Guiro,
+    Role::Perc,
+    Role::Crash,
+    Role::Cymbal,
+    Role::China,
+    Role::Splash,
+    Role::Ride,
+    Role::RideBell,
+    Role::Gong,
+];
+
+/// The General MIDI part of `gm_map`: (key, label, candidate index).
+fn gm_main(cands: &[Cand], kit: &Kit) -> Vec<(u8, String, usize)> {
     let mut out: Vec<(u8, String, usize)> = Vec::new();
     let mut used: Vec<usize> = Vec::new();
     let idx_of = |p: &Path| cands.iter().position(|c| c.path == p);

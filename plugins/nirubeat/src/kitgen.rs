@@ -309,7 +309,7 @@ pub fn tags(group: &str) -> Vec<String> {
 
 /// The text of a NIRUBEAT kit file for `kit` (paths written with `~/`
 /// inside the home folder).
-pub fn kit_text(name: &str, group: &str, source: &Path, kit: &Kit) -> String {
+pub fn kit_text(name: &str, cat: &str, group: &str, source: &Path, kit: &Kit) -> String {
     let src = preset::portable_path(&source.to_string_lossy());
     let samples: Vec<(&str, String)> = kit
         .picks
@@ -325,11 +325,10 @@ pub fn kit_text(name: &str, group: &str, source: &Path, kit: &Kit) -> String {
         })
         .collect();
     let refs: Vec<(&str, &str)> = samples.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let cat = category(group);
     let tag_text = tags(group).join(", ");
     let header = [
         ("name", name),
-        ("category", cat.as_str()),
+        ("category", cat),
         ("tags", tag_text.as_str()),
         ("generator", GENERATOR),
         ("source", src.as_str()),
@@ -388,20 +387,30 @@ pub fn sfz_text(
         dp.push('/');
     }
     t.push_str(&format!("default_path={dp}\n\n"));
-    for (key, label, i) in &map {
-        let c = &usable[*i];
-        let vol = (-6.0 - c.feat.peak_db).min(6.0);
-        t.push_str("<region>\n");
-        t.push_str(&format!("sample={}\n", rel(c)));
-        t.push_str(&format!("key={key}\n"));
-        t.push_str(&format!("group_label={label}\n"));
-        t.push_str(&format!("volume={vol:.1}\n"));
-        match key {
-            46 => t.push_str("group=1\noff_by=2\n"),
-            42 | 44 => t.push_str("group=2\n"),
-            _ => {}
+    for (key, label, ix) in &map {
+        for (n, i) in ix.iter().enumerate() {
+            let c = &usable[*i];
+            let vol = (-6.0 - c.feat.peak_db).min(6.0);
+            t.push_str("<region>\n");
+            t.push_str(&format!("sample={}\n", rel(c)));
+            t.push_str(&format!("key={key}\n"));
+            t.push_str(&format!("group_label={label}\n"));
+            t.push_str(&format!("volume={vol:.1}\n"));
+            if ix.len() > 1 {
+                // Several sounds of one kind on a key: in turn.
+                t.push_str(&format!(
+                    "seq_length={}\nseq_position={}\n",
+                    ix.len(),
+                    n + 1
+                ));
+            }
+            match key {
+                46 => t.push_str("group=1\noff_by=2\n"),
+                42 | 44 => t.push_str("group=2\n"),
+                _ => {}
+            }
+            t.push('\n');
         }
-        t.push('\n');
     }
     (
         Some(with_hash(&t, "// generator: ", |h| format!("// hash: {h}"))),
@@ -508,126 +517,176 @@ pub fn run(o: &Options, progress: &mut dyn FnMut(&str)) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut names: Vec<String> = Vec::new();
     for m in machines(&o.root) {
-        for set in split(&m, &mut feat) {
+        let sets = split(&m, &mut feat);
+        // Up to eight kits a machine: big sets give several variants,
+        // a machine of many sets one kit a set.
+        let cap = if sets.len() >= MAX_KITS {
+            1
+        } else {
+            MAX_KITS / sets.len().max(1)
+        };
+        let mut made: Vec<Made> = Vec::new();
+        for set in sets {
             progress(&set.name);
             let cands = kitmap::candidates(&set.files, &mut feat);
-            let kit = Kit {
-                files: cands.len(),
-                picks: kitmap::assign(&cands),
-            };
-            let mut warnings = set.warnings.clone();
-            let unread = set.files.len() - cands.len();
-            let skipped = set
-                .files
-                .iter()
-                .filter(|f| {
-                    let stem = f
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    kitmap::role_of(&stem).is_some_and(|n| n.role == kitmap::Role::Skip)
-                })
-                .count();
-            if unread > skipped {
-                warnings.push(format!("{} files unreadable or silent", unread - skipped));
-            }
-            if kit.guessed() > 0 {
-                warnings.push(format!("{} voices guessed by sound", kit.guessed()));
-            }
-            if kit.picks[KICK].is_none() {
-                warnings.push("no kick".into());
-            }
-            if kit.picks[SNARE].is_none() {
-                warnings.push("no snare".into());
-            }
-            let mut name = set.name.clone();
-            let mut n = 2;
-            while names.iter().any(|x| x.eq_ignore_ascii_case(&name)) {
-                name = format!("{} {n}", set.name);
-                n += 1;
-            }
-            names.push(name.clone());
-            let file = format!("{}.toml", preset::file_stem(&name));
-            let kit_path = o.presets.join(folder(&m.group)).join(&file);
-            let (kit_file, sfz) = if kit.mapped() == 0 {
-                warnings.push("no drum sounds found, no kit written".into());
-                (Outcome::Failed, None)
+            let max = if cands.len() >= 40 && kitmap::depth(&cands) >= 3 {
+                cap.min(kitmap::depth(&cands))
             } else {
-                let text = kit_text(&name, &m.group, &set.folder, &kit);
-                let r = put(&kit_path, &text, o.force, o.dry);
-                let s = if o.sfz {
-                    let dir = o.drumkits.join(folder(&m.group));
-                    let (text, skipped) = sfz_text(&name, &dir, &set.folder, &cands, &kit);
-                    if skipped > 0 {
-                        warnings.push(format!(
-                            "{skipped} files left out of the SFZ (spaces around or = in the name)"
-                        ));
-                    }
-                    text.map(|t| {
-                        let p = dir.join(format!("{}.sfz", preset::file_stem(&name)));
-                        put(&p, &t, o.force, o.dry)
-                    })
-                } else {
-                    None
-                };
-                (r, s)
+                1
             };
-            let voices = kit
-                .picks
-                .iter()
-                .enumerate()
-                .filter_map(|(v, p)| {
-                    p.as_ref().map(|p| {
-                        let f = p.path.strip_prefix(&set.folder).unwrap_or(&p.path);
-                        let mut s = f.to_string_lossy().into_owned();
-                        if p.by_sound {
-                            s.push_str(" (by sound)");
+            let vars = kitmap::variants(&cands, max);
+            made.push((set, cands, vars));
+        }
+        let total: usize = made.iter().map(|m| m.2.len()).sum();
+        // A machine with several kits gets a submenu of its own.
+        let (cat, dir) = if total > 1 {
+            (
+                format!("{} / {}", category(&m.group), m.name),
+                PathBuf::from(folder(&m.group)).join(preset::file_stem(&m.name)),
+            )
+        } else {
+            (category(&m.group), PathBuf::from(folder(&m.group)))
+        };
+        for (set, cands, vars) in made {
+            let count = vars.len();
+            for (vi, (suffix, kit)) in vars.into_iter().enumerate() {
+                let first = vi == 0;
+                let mut warnings = if first {
+                    set.warnings.clone()
+                } else {
+                    Vec::new()
+                };
+                if first {
+                    let unread = set.files.len() - cands.len();
+                    let skipped = set
+                        .files
+                        .iter()
+                        .filter(|f| {
+                            let stem = f
+                                .file_stem()
+                                .map(|s| s.to_string_lossy().into_owned())
+                                .unwrap_or_default();
+                            kitmap::role_of(&stem).is_some_and(|n| n.role == kitmap::Role::Skip)
+                        })
+                        .count();
+                    if unread > skipped {
+                        warnings.push(format!("{} files unreadable or silent", unread - skipped));
+                    }
+                    if kit.guessed() > 0 {
+                        warnings.push(format!("{} voices guessed by sound", kit.guessed()));
+                    }
+                    if kit.picks[KICK].is_none() {
+                        warnings.push("no kick".into());
+                    }
+                    if kit.picks[SNARE].is_none() {
+                        warnings.push("no snare".into());
+                    }
+                }
+                let base = match (suffix.is_empty(), count > 1) {
+                    (true, true) => format!("{} 1", set.name),
+                    (true, false) => set.name.clone(),
+                    (false, _) => format!("{} {suffix}", set.name),
+                };
+                let mut name = base.clone();
+                let mut n = 2;
+                while names.iter().any(|x| x.eq_ignore_ascii_case(&name)) {
+                    name = format!("{base} {n}");
+                    n += 1;
+                }
+                names.push(name.clone());
+                let file = format!("{}.toml", preset::file_stem(&name));
+                let kit_path = o.presets.join(&dir).join(&file);
+                let (kit_file, sfz) = if kit.mapped() == 0 {
+                    warnings.push("no drum sounds found, no kit written".into());
+                    (Outcome::Failed, None)
+                } else {
+                    let text = kit_text(&name, &cat, &m.group, &set.folder, &kit);
+                    let r = put(&kit_path, &text, o.force, o.dry);
+                    // One SFZ a set: its main keys and every other sound.
+                    let s = if o.sfz && first {
+                        let sdir = o.drumkits.join(folder(&m.group));
+                        let (text, skipped) = sfz_text(&set.name, &sdir, &set.folder, &cands, &kit);
+                        if skipped > 0 {
+                            warnings.push(format!(
+                                "{skipped} files left out of the SFZ (spaces around or = in the name)"
+                            ));
                         }
-                        if p.tune != 0.0 {
-                            s.push_str(&format!(" (tuned {:+})", p.tune));
-                        }
-                        s = format!("{:>6.1} dB  {s}", kitmap::level_for(v, &p.feat));
-                        (v, s)
+                        text.map(|t| {
+                            let p = sdir.join(format!("{}.sfz", preset::file_stem(&set.name)));
+                            put(&p, &t, o.force, o.dry)
+                        })
+                    } else {
+                        None
+                    };
+                    (r, s)
+                };
+                let voices = kit
+                    .picks
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(v, p)| {
+                        p.as_ref().map(|p| {
+                            let f = p.path.strip_prefix(&set.folder).unwrap_or(&p.path);
+                            let mut s = f.to_string_lossy().into_owned();
+                            if p.by_sound {
+                                s.push_str(" (by sound)");
+                            }
+                            if p.tune != 0.0 {
+                                s.push_str(&format!(" (tuned {:+})", p.tune));
+                            }
+                            s = format!("{:>6.1} dB  {s}", kitmap::level_for(v, &p.feat));
+                            (v, s)
+                        })
                     })
-                })
-                .collect();
-            let explain = cands
-                .iter()
-                .map(|c| {
-                    let f = c.path.strip_prefix(&set.folder).unwrap_or(&c.path);
-                    format!(
-                        "{:<28} {:<11}{} q{:+} len {:.2} s, rms {:.0} dB, low {:.2} mid {:.2} upper {:.2} high {:.2}, pitch {:.0}, bursts {}",
-                        f.to_string_lossy(),
-                        c.role.label(),
-                        if c.by_sound { "*" } else { " " },
-                        c.quality,
-                        c.feat.dur,
-                        c.feat.rms_db,
-                        c.feat.low,
-                        c.feat.mid,
-                        c.feat.upper,
-                        c.feat.high,
-                        c.feat.pitch,
-                        c.feat.bursts
-                    )
-                })
-                .collect();
-            rows.push(Row {
-                explain,
-                kit: name,
-                group: m.group.clone(),
-                mapped: kit.mapped(),
-                guessed: kit.guessed(),
-                files: kit.files,
-                kit_file,
-                sfz,
-                warnings,
-                voices,
-            });
+                    .collect();
+                let explain = if first {
+                    cands
+                        .iter()
+                        .map(|c| {
+                            let f = c.path.strip_prefix(&set.folder).unwrap_or(&c.path);
+                            format!(
+                                "{:<28} {:<11}{} q{:+} len {:.2} s, rms {:.0} dB, low {:.2} mid {:.2} upper {:.2} high {:.2}, pitch {:.0}, bursts {}",
+                                f.to_string_lossy(),
+                                c.role.label(),
+                                if c.by_sound { "*" } else { " " },
+                                c.quality,
+                                c.feat.dur,
+                                c.feat.rms_db,
+                                c.feat.low,
+                                c.feat.mid,
+                                c.feat.upper,
+                                c.feat.high,
+                                c.feat.pitch,
+                                c.feat.bursts
+                            )
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                rows.push(Row {
+                    explain,
+                    kit: name,
+                    group: m.group.clone(),
+                    mapped: kit.mapped(),
+                    guessed: kit.guessed(),
+                    files: kit.files,
+                    kit_file,
+                    sfz,
+                    warnings,
+                    voices,
+                });
+            }
         }
     }
     rows
 }
+
+/// A set with its candidates and its kits (name suffix, kit).
+type Made = (Set, Vec<Cand>, Vec<(String, Kit)>);
+
+/// Kits a machine gives at most.
+pub const MAX_KITS: usize = 8;
 
 /// The summary table.
 pub fn table(rows: &[Row]) -> String {
