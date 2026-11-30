@@ -97,6 +97,8 @@ pub struct Shared {
     pub scope: Box<[AtomicF32]>,
     /// A plugin's request to type text into a slot: (prompt, slot).
     text_request: Mutex<Option<(String, usize)>>,
+    /// A plugin's request to pick a folder into a slot: (slot, start).
+    folder_request: Mutex<Option<(usize, std::path::PathBuf)>>,
     /// The host's name for the track this instance is on ("" if unknown).
     pub track_name: Mutex<String>,
     /// Words saved with the project (`Plugin::data_len`), lock-free.
@@ -136,6 +138,7 @@ impl Shared {
             data: Box::new([]),
             track_name: Mutex::new(String::new()),
             text_request: Mutex::new(None),
+            folder_request: Mutex::new(None),
             data_gen: AtomicU64::new(0),
             params,
             values: params.iter().map(|p| AtomicF32::new(p.default)).collect(),
@@ -354,6 +357,23 @@ impl Shared {
 
     pub fn take_text_request(&self) -> Option<(String, usize)> {
         self.text_request
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+
+    /// Ask the editor to let the user pick a folder, starting in `start`;
+    /// the chosen folder's path goes into text slot `slot`. Call from
+    /// `display_mouse`.
+    pub fn request_folder(&self, slot: usize, start: &std::path::Path) {
+        *self
+            .folder_request
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some((slot, start.to_path_buf()));
+    }
+
+    pub fn take_folder_request(&self) -> Option<(usize, std::path::PathBuf)> {
+        self.folder_request
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take()

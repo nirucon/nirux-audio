@@ -85,6 +85,8 @@ pub type BackgroundFn = fn(u32, &mut Canvas, R, &Palette);
 pub type MouseFn = fn(u32, MouseEvent, f32, f32, R, &Shared) -> bool;
 /// Help for the spot under the mouse in a display: (id, x, y, rect, shared).
 pub type HelpFn = fn(u32, f32, f32, R, &Shared) -> Option<String>;
+/// The LCD's note under the preset name (`Plugin::lcd_note`).
+pub type NoteFn = fn(&Shared) -> String;
 
 /// The mouse in a plugin display (`Plugin::display_mouse`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -126,6 +128,10 @@ pub struct EditorSpec {
     /// Choosing a preset leaves the data words (a drum machine's patterns)
     /// as they are; the plugin offers its own way to load them.
     pub presets_keep_data: bool,
+    /// Text slots presets carry: (slot, key) (`Plugin::preset_strings`).
+    pub preset_strings: Vec<(usize, &'static str)>,
+    /// The LCD's note under the preset name.
+    pub note: Option<NoteFn>,
     /// Pages: the names of the tabs (empty: one page, no tabs). The tabs
     /// are drawn as a row of buttons in `page_tabs`.
     pub pages: &'static [&'static str],
@@ -218,6 +224,10 @@ enum Act {
     Search,
     /// Add the current preset to the favorites or remove it.
     Favorite,
+    /// Browse folders for text slot `slot` (`Shared::request_folder`).
+    Folders(usize, std::path::PathBuf),
+    /// Put this folder into text slot `slot`.
+    PickFolder(usize, std::path::PathBuf),
     None,
 }
 
@@ -250,8 +260,10 @@ fn row(label: impl Into<String>, act: Act) -> Item {
 }
 
 /// The category a preset is listed under (user presets: "User").
+/// The category a preset is listed under: its own (user presets get
+/// "User" or their subfolder from `preset::list_user`).
 fn cat_of(p: &Preset) -> String {
-    if p.factory {
+    if p.factory || !p.category.trim().is_empty() {
         p.category.clone()
     } else {
         "User".into()
@@ -562,6 +574,22 @@ impl Editor {
     /// The line under the preset name: its category, the list the arrows
     /// step through when it is another, and the position in it.
     fn lcd_subline(&self) -> (String, String) {
+        let (cat, line) = self.lcd_subline_plain();
+        let note = self.spec.note.map(|f| f(&self.shared)).unwrap_or_default();
+        if note.is_empty() {
+            return (cat, line);
+        }
+        let join = |a: &str| {
+            if a.is_empty() {
+                note.to_uppercase()
+            } else {
+                format!("{a} . {}", note.to_uppercase())
+            }
+        };
+        (join(&cat), join(&line))
+    }
+
+    fn lcd_subline_plain(&self) -> (String, String) {
         let name = self.shared.preset_name();
         let Some(i) = self.index_of(&name) else {
             return (String::new(), String::new());
@@ -917,7 +945,12 @@ impl Editor {
             Hit::SlotB => self.switch_slot(1),
             Hit::Save => {
                 let name = self.shared.preset_name();
-                let text = if self.user.iter().any(|p| p.name == name) {
+                // A user preset's name, or a name no factory preset has
+                // (a kit a plugin made, such as NIRUBEAT's kit from a
+                // folder), is offered to save under.
+                let text = if self.user.iter().any(|p| p.name == name)
+                    || (!self.factory.iter().any(|p| p.name == name) && name != "Init")
+                {
                     name
                 } else {
                     String::new()
@@ -1193,6 +1226,11 @@ impl Editor {
 
     fn load_preset(&mut self, p: &Preset) {
         self.shared.apply(&p.values, &p.name, true);
+        // Text slots the preset carries (a sample per drum voice): a
+        // preset without them clears them, so every preset is complete.
+        for &(slot, key) in &self.spec.preset_strings {
+            self.shared.set_string(slot, &p.string_path(key));
+        }
         if let Some(d) = p.data.as_ref().filter(|_| !self.spec.presets_keep_data) {
             self.shared.set_data_hex(d);
         }
@@ -1332,15 +1370,34 @@ impl Editor {
             .find(|p| p.name == from)
             .map(|p| p.tags.clone())
             .unwrap_or_default();
-        match preset::save_user_tagged(
+        // Saving under the name of a user preset replaces that file where
+        // it is (a kit in its own subfolder) and keeps its category.
+        let existing = self
+            .user
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case(name))
+            .map(|p| (p.path.clone(), p.category.clone()));
+        let (path, category) = existing.unwrap_or((None, String::new()));
+        let strings: Vec<(&str, String)> = self
+            .spec
+            .preset_strings
+            .iter()
+            .map(|&(slot, key)| (key, preset::portable_path(&self.shared.string(slot))))
+            .collect();
+        let data = (!self.shared.data.is_empty()).then(|| self.shared.data_hex());
+        let values = self.shared.snapshot();
+        match preset::save_user_full(
             self.params,
-            &dir,
-            name,
-            &self.shared.snapshot(),
-            (!self.shared.data.is_empty())
-                .then(|| self.shared.data_hex())
-                .as_deref(),
-            &tags,
+            &preset::UserSave {
+                dir: &dir,
+                name,
+                values: &values,
+                data: data.as_deref(),
+                tags: &tags,
+                strings: &strings,
+                category: &category,
+                path: path.as_deref(),
+            },
         ) {
             Ok(_) => {
                 self.reload_user();
@@ -1785,6 +1842,10 @@ impl Editor {
                 }
             }
             Act::Open(target) => self.want_open = Some(target.into()),
+            Act::Folders(slot, dir) => self.open_folder_menu(slot, &dir),
+            Act::PickFolder(slot, dir) => {
+                self.shared.set_string(slot, &dir.to_string_lossy());
+            }
             Act::None => {}
         }
     }
@@ -1899,6 +1960,59 @@ impl Editor {
             });
         }
         self.open_menu(items, rect);
+    }
+
+    /// Pick a folder for text slot `slot` (a plugin asked with
+    /// `Shared::request_folder`): the folder's subfolders, the way up and
+    /// "Use this folder" with the number of audio files in it.
+    fn open_folder_menu(&mut self, slot: usize, dir: &std::path::Path) {
+        let mut dirs = Vec::new();
+        let mut audio = 0usize;
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for e in rd.flatten().take(4000) {
+                let p = e.path();
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') {
+                    continue;
+                }
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p
+                    .extension()
+                    .and_then(|x| x.to_str())
+                    .is_some_and(|x| x.eq_ignore_ascii_case("wav"))
+                {
+                    audio += 1;
+                }
+            }
+        }
+        dirs.sort_by_key(|p| p.to_string_lossy().to_lowercase());
+        let shown: String = {
+            let t = dir.to_string_lossy();
+            let n = t.chars().count();
+            t.chars().skip(n.saturating_sub(48)).collect()
+        };
+        let mut items = vec![head(shown)];
+        items.push(Item {
+            label: if audio > 0 {
+                format!("Use this folder\t{audio} WAV")
+            } else {
+                "Use this folder\tsubfolders too".into()
+            },
+            header: false,
+            checked: true,
+            act: Act::PickFolder(slot, dir.to_path_buf()),
+        });
+        if let Some(parent) = dir.parent() {
+            items.push(row("..  (up)", Act::Folders(slot, parent.to_path_buf())));
+        }
+        for d in dirs {
+            items.push(row(
+                format!("{}/", d.file_name().unwrap_or_default().to_string_lossy()),
+                Act::Folders(slot, d),
+            ));
+        }
+        self.open_menu(items, lcd_rect(self.spec.width));
     }
 
     fn open_browse_menu(&mut self, w: usize, dir: &std::path::Path) {
@@ -2117,6 +2231,9 @@ impl Editor {
             }
         }
         // A plugin asked for text (a name, a goal for an AI): open the LCD.
+        if let Some((slot, dir)) = self.shared.take_folder_request() {
+            self.open_folder_menu(slot, &dir);
+        }
         if let Some((prompt, slot)) = self.shared.take_text_request() {
             let text = self.shared.string(slot);
             self.entry = Some(Entry::Text { prompt, slot, text });
@@ -3681,5 +3798,67 @@ mod tests {
         let l = labels(&e);
         assert_eq!(&l[..2], ["FAVORITES", "P7\tDoom"]);
         assert_eq!(l[l.len() - 2], "Remove from favorites\tP7");
+    }
+    fn three_samples(_: &Shared) -> String {
+        "3 samples".into()
+    }
+
+    #[test]
+    fn presets_carry_their_text_slots() {
+        static TEXTS: [&str; 2] = [
+            "name = \"With\"\ncategory = \"Kits\"\n[strings]\nsample_kick = \"/k/Kick.wav\"\n[params]\ndrive = 1\n",
+            "name = \"Without\"\ncategory = \"Kits\"\n[params]\ndrive = 2\n",
+        ];
+        let spec = EditorSpec {
+            width: 820.0,
+            height: 480.0,
+            preset_strings: vec![(0, "sample_kick")],
+            note: Some(three_samples),
+            ..Default::default()
+        };
+        let shared = Arc::new(Shared::with_extras(&P, 2, 0));
+        let mut e = Editor::new(spec, &INFO, &P, &TEXTS, shared.clone(), 1.0);
+        e.favorites = NameList::default();
+        e.recent = NameList::default();
+        shared.set_string(1, "project only");
+        e.pick_preset(0, Src::All);
+        assert_eq!(shared.string(0), "/k/Kick.wav");
+        assert_eq!(shared.get(0), 1.0);
+        // A preset without the slot clears it; other slots stay.
+        e.pick_preset(1, Src::All);
+        assert_eq!(shared.string(0), "");
+        assert_eq!(shared.string(1), "project only");
+        // The LCD's note follows the category.
+        assert_eq!(e.lcd_subline().0, "KITS . 3 SAMPLES");
+    }
+
+    #[test]
+    fn a_plugin_can_ask_for_a_folder() {
+        let dir =
+            std::env::temp_dir().join(format!("niruaudio-folder-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Kit A")).unwrap();
+        std::fs::write(dir.join("one.wav"), b"x").unwrap();
+        std::fs::write(dir.join("two.WAV"), b"x").unwrap();
+        let mut e = editor(3);
+        e.open_folder_menu(0, &dir);
+        let l = labels(&e);
+        assert_eq!(l[1], "Use this folder\t2 WAV");
+        assert!(l.contains(&"..  (up)".to_string()));
+        assert!(l.contains(&"Kit A/".to_string()));
+        // Into the subfolder, then pick it.
+        let sub = e
+            .menu
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .position(|i| i.label == "Kit A/")
+            .unwrap();
+        e.menu_pick(sub, 1);
+        assert_eq!(labels(&e)[1], "Use this folder\tsubfolders too");
+        e.menu_pick(1, 1);
+        assert!(e.menu.is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

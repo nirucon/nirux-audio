@@ -19,6 +19,22 @@
 //! browser searches. `tags` is optional: without it the browser derives
 //! tags from the category, the name and the description
 //! (`crate::browser::derive_tags`).
+//!
+//! A preset may also carry text slots (`Plugin::preset_strings`, such as
+//! the sample file of each drum voice) in a `[strings]` section, keyed like
+//! the slots:
+//!
+//! ```toml
+//! name = "My Kit"
+//! [strings]
+//! sample_kick = "~/Music/Drums/Kick.wav"
+//! [params]
+//! kick_level = -3
+//! ```
+//!
+//! A path there is absolute, starts with `~/` (the home folder) or is
+//! relative to the folder of the preset file (`resolve_path`). Older
+//! versions read the section as unknown header lines and ignore it.
 use crate::param::{find, Kind, ParamInfo};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -38,6 +54,82 @@ pub struct Preset {
     pub tags_given: bool,
     /// The first `#` comment line, without the `#`.
     pub comment: String,
+    /// Text slots from the `[strings]` section: (slot key, value as
+    /// written in the file).
+    pub strings: Vec<(String, String)>,
+}
+
+impl Preset {
+    /// The value of text slot `key` as written in the file.
+    pub fn string(&self, key: &str) -> Option<&str> {
+        self.strings
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// Text slot `key` as a path to open: `~/` expanded, a relative path
+    /// joined to the folder of the preset file (`resolve_path`).
+    pub fn string_path(&self, key: &str) -> String {
+        match self.string(key) {
+            Some(v) => resolve_path(v, self.path.as_deref().and_then(Path::parent)),
+            None => String::new(),
+        }
+    }
+}
+
+/// The header prefix of text slots in a parsed text (`string.KEY`): saved
+/// state writes them as header lines, presets in a `[strings]` section.
+pub const STRING_PREFIX: &str = "string.";
+
+/// The home folder, if known.
+pub fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+}
+
+/// A path as written in a preset, made openable: empty stays empty, `~/`
+/// (or `~` alone) is the home folder, an absolute path stays, and anything
+/// else is relative to `base` (the folder of the preset file) when given.
+pub fn resolve_path(value: &str, base: Option<&Path>) -> String {
+    let v = value.trim();
+    if v.is_empty() {
+        return String::new();
+    }
+    if v == "~" || v.starts_with("~/") {
+        if let Some(h) = home() {
+            let rest = v.trim_start_matches('~').trim_start_matches('/');
+            if rest.is_empty() {
+                return h.to_string_lossy().into_owned();
+            }
+            return h.join(rest).to_string_lossy().into_owned();
+        }
+        return v.to_string();
+    }
+    let p = Path::new(v);
+    if p.is_absolute() {
+        return v.to_string();
+    }
+    match base {
+        Some(b) => b.join(p).to_string_lossy().into_owned(),
+        None => v.to_string(),
+    }
+}
+
+/// A path written so it survives a move to another computer with the
+/// same layout: inside the home folder it becomes `~/...`, otherwise it is
+/// left as it is.
+pub fn portable_path(path: &str) -> String {
+    if let Some(h) = home() {
+        if let Ok(rest) = Path::new(path).strip_prefix(&h) {
+            if rest.as_os_str().is_empty() {
+                return "~".into();
+            }
+            return format!("~/{}", rest.to_string_lossy());
+        }
+    }
+    path.to_string()
 }
 
 /// Header fields that are not parameters.
@@ -100,6 +192,7 @@ pub fn parse(params: &[ParamInfo], text: &str) -> (Header, Vec<f32>) {
     let mut values: Vec<f32> = params.iter().map(|p| p.default).collect();
     let mut header = Header::default();
     let mut in_params = false;
+    let mut in_strings = false;
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -107,6 +200,7 @@ pub fn parse(params: &[ParamInfo], text: &str) -> (Header, Vec<f32>) {
         }
         if line.starts_with('[') {
             in_params = line == "[params]";
+            in_strings = line == "[strings]";
             continue;
         }
         let Some((k, v)) = line.split_once('=') else {
@@ -114,7 +208,9 @@ pub fn parse(params: &[ParamInfo], text: &str) -> (Header, Vec<f32>) {
         };
         let k = k.trim();
         let v = unquote(v);
-        if in_params {
+        if in_strings {
+            header.fields.push((format!("{STRING_PREFIX}{k}"), v));
+        } else if in_params {
             if let Some(i) = find(params, k) {
                 if let Some(x) = params[i].parse(&v) {
                     values[i] = x;
@@ -129,9 +225,26 @@ pub fn parse(params: &[ParamInfo], text: &str) -> (Header, Vec<f32>) {
 
 /// Write values (and header fields) in the preset format.
 pub fn write(params: &[ParamInfo], header: &[(&str, &str)], values: &[f32]) -> String {
+    write_full(params, header, &[], values)
+}
+
+/// Write values, header fields and text slots (a `[strings]` section,
+/// left out when there are none).
+pub fn write_full(
+    params: &[ParamInfo],
+    header: &[(&str, &str)],
+    strings: &[(&str, &str)],
+    values: &[f32],
+) -> String {
     let mut out = String::new();
     for (k, v) in header {
         out.push_str(&format!("{k} = {}\n", quote(v)));
+    }
+    if !strings.is_empty() {
+        out.push_str("\n[strings]\n");
+        for (k, v) in strings {
+            out.push_str(&format!("{k} = {}\n", quote(v)));
+        }
     }
     out.push_str("\n[params]\n");
     for (p, v) in params.iter().zip(values) {
@@ -182,6 +295,14 @@ pub fn parse_preset(params: &[ParamInfo], text: &str, factory: bool) -> Preset {
         .filter(|t| !t.is_empty());
     let tags_given = given.is_some();
     let tags = given.unwrap_or_else(|| crate::browser::derive_tags(&category, &name, &comment));
+    let strings = h
+        .fields
+        .iter()
+        .filter_map(|(k, v)| {
+            k.strip_prefix(STRING_PREFIX)
+                .map(|k| (k.to_string(), v.clone()))
+        })
+        .collect();
     Preset {
         name,
         category,
@@ -192,6 +313,7 @@ pub fn parse_preset(params: &[ParamInfo], text: &str, factory: bool) -> Preset {
         tags,
         tags_given,
         comment,
+        strings,
     }
 }
 
@@ -224,26 +346,73 @@ pub fn file_stem(name: &str) -> String {
     }
 }
 
+/// The user presets in `dir` and its subfolders (three levels), read
+/// fresh from disk on every call, so a file dropped in shows up the next
+/// time the menu opens. A preset's category is its `category` field; a
+/// preset without one (or with "User") in a subfolder takes the folder's
+/// name ("Vintage/Goth" for two levels), at the top it is "User". Hidden
+/// files and folders are skipped.
 pub fn list_user(params: &[ParamInfo], dir: &Path) -> Vec<Preset> {
-    let mut out = Vec::new();
-    let Ok(rd) = fs::read_dir(dir) else {
-        return out;
-    };
-    for e in rd.flatten() {
-        let path = e.path();
-        if path.extension().and_then(|x| x.to_str()) != Some("toml") {
-            continue;
-        }
-        if let Ok(text) = fs::read_to_string(&path) {
+    fn walk(params: &[ParamInfo], root: &Path, dir: &Path, depth: usize, out: &mut Vec<Preset>) {
+        let Ok(rd) = fs::read_dir(dir) else {
+            return;
+        };
+        let mut paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for path in paths {
+            let hidden = path
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with('.'));
+            if hidden {
+                continue;
+            }
+            if path.is_dir() {
+                if depth < 3 {
+                    walk(params, root, &path, depth + 1, out);
+                }
+                continue;
+            }
+            if path.extension().and_then(|x| x.to_str()) != Some("toml") {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(&path) else {
+                continue;
+            };
             let mut p = parse_preset(params, &text, false);
-            if p.category == "User" || p.category.is_empty() {
-                p.category = "User".into();
+            if p.category == "User" || p.category.trim().is_empty() {
+                let folder = path
+                    .parent()
+                    .and_then(|d| d.strip_prefix(root).ok())
+                    .map(|r| r.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                p.category = if folder.is_empty() {
+                    "User".into()
+                } else {
+                    folder
+                };
             }
             p.path = Some(path);
             out.push(p);
+            if out.len() >= 4000 {
+                return;
+            }
         }
     }
-    out.sort_by_key(|p| p.name.to_lowercase());
+    let mut out = Vec::new();
+    walk(params, dir, dir, 0, &mut out);
+    out.sort_by_key(|p| (p.category.to_lowercase(), p.name.to_lowercase()));
+    // Names are the presets' identity in the menus: a later file with a
+    // name already taken is left out.
+    let mut seen: Vec<String> = Vec::new();
+    out.retain(|p| {
+        let k = p.name.to_lowercase();
+        if seen.contains(&k) {
+            false
+        } else {
+            seen.push(k);
+            true
+        }
+    });
     out
 }
 
@@ -279,18 +448,84 @@ pub fn save_user_tagged(
     data: Option<&str>,
     tags: &[String],
 ) -> std::io::Result<PathBuf> {
-    fs::create_dir_all(dir)?;
-    let path = dir.join(format!("{}.toml", file_stem(name)));
-    let mut header = vec![("name", name), ("category", "User")];
-    let tag_text = tags.join(", ");
+    save_user_full(
+        params,
+        &UserSave {
+            dir,
+            name,
+            values,
+            data,
+            tags,
+            ..Default::default()
+        },
+    )
+}
+
+/// Everything a saved user preset can hold.
+pub struct UserSave<'a> {
+    /// The user preset folder.
+    pub dir: &'a Path,
+    pub name: &'a str,
+    pub values: &'a [f32],
+    pub data: Option<&'a str>,
+    pub tags: &'a [String],
+    /// Text slots: (slot key, value). Empty values are left out.
+    pub strings: &'a [(&'a str, String)],
+    /// The category ("" or "User": User).
+    pub category: &'a str,
+    /// Write here instead of `dir/<name>.toml` (replacing a preset file
+    /// in its own subfolder).
+    pub path: Option<&'a Path>,
+}
+
+impl Default for UserSave<'_> {
+    fn default() -> Self {
+        UserSave {
+            dir: Path::new(""),
+            name: "",
+            values: &[],
+            data: None,
+            tags: &[],
+            strings: &[],
+            category: "",
+            path: None,
+        }
+    }
+}
+
+/// Save a user preset; returns its path. The file is replaced atomically.
+pub fn save_user_full(params: &[ParamInfo], s: &UserSave) -> std::io::Result<PathBuf> {
+    let path = match s.path {
+        Some(p) => p.to_path_buf(),
+        None => s.dir.join(format!("{}.toml", file_stem(s.name))),
+    };
+    let dir = path.parent().unwrap_or(s.dir).to_path_buf();
+    fs::create_dir_all(&dir)?;
+    let category = if s.category.trim().is_empty() {
+        "User"
+    } else {
+        s.category
+    };
+    let mut header = vec![("name", s.name), ("category", category)];
+    let tag_text = s.tags.join(", ");
     if !tag_text.is_empty() {
         header.push(("tags", &tag_text));
     }
-    if let Some(d) = data {
+    if let Some(d) = s.data {
         header.push(("data", d));
     }
-    let text = write(params, &header, values);
-    let tmp = dir.join(format!(".{}.tmp", file_stem(name)));
+    let strings: Vec<(&str, &str)> = s
+        .strings
+        .iter()
+        .filter(|(_, v)| !v.is_empty())
+        .map(|(k, v)| (*k, v.as_str()))
+        .collect();
+    let text = write_full(params, &header, &strings, s.values);
+    let stem = path
+        .file_stem()
+        .map(|x| x.to_string_lossy().into_owned())
+        .unwrap_or_else(|| file_stem(s.name));
+    let tmp = dir.join(format!(".{stem}.tmp"));
     fs::write(&tmp, text)?;
     fs::rename(&tmp, &path)?;
     Ok(path)
@@ -373,6 +608,143 @@ mod tests {
         assert_eq!(list[0].tags, vec!["doom", "pad"]);
         assert!(list[0].tags_given);
         assert_eq!(list[0].category, "User");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+    #[test]
+    fn strings_section_round_trip_and_old_readers() {
+        let text = write_full(
+            &P,
+            &[("name", "Kit"), ("category", "Vintage: Goth")],
+            &[
+                ("sample_kick", "~/Music/K i c k.wav"),
+                ("sample_snare", "sn/Snare.wav"),
+            ],
+            &[1.0, 2.0, 1.0],
+        );
+        assert!(text.contains("[strings]\nsample_kick = \"~/Music/K i c k.wav\""));
+        let p = parse_preset(&P, &text, false);
+        assert_eq!(p.values, vec![1.0, 2.0, 1.0]);
+        assert_eq!(p.string("sample_kick"), Some("~/Music/K i c k.wav"));
+        assert_eq!(p.string("sample_snare"), Some("sn/Snare.wav"));
+        assert_eq!(p.string("sample_gong"), None);
+        // Without the section: no strings, and nothing else changes.
+        let plain = write(&P, &[("name", "Kit")], &[1.0, 2.0, 1.0]);
+        assert_eq!(
+            plain,
+            write_full(&P, &[("name", "Kit")], &[], &[1.0, 2.0, 1.0])
+        );
+        assert!(parse_preset(&P, &plain, false).strings.is_empty());
+        // A reader before 0.10 saw the section as header lines: the
+        // parameters it reads are the same.
+        let (_, v) = parse(&P, &text);
+        assert_eq!(v, vec![1.0, 2.0, 1.0]);
+        // Saved state keeps its `string.` header lines.
+        let (h, _) = parse(&P, "string.sample_kick = \"/a.wav\"\n[params]\n");
+        assert_eq!(h.get("string.sample_kick"), Some("/a.wav"));
+    }
+
+    #[test]
+    fn paths_resolve_from_home_and_the_kit_folder() {
+        let Some(home) = home() else { return };
+        let h = home.to_string_lossy().into_owned();
+        assert_eq!(resolve_path("", None), "");
+        assert_eq!(
+            resolve_path("/abs/k.wav", Some(Path::new("/x"))),
+            "/abs/k.wav"
+        );
+        assert_eq!(
+            resolve_path("~/Music/k.wav", None),
+            format!("{h}/Music/k.wav")
+        );
+        assert_eq!(resolve_path("~", None), h);
+        assert_eq!(
+            resolve_path("k/k.wav", Some(Path::new("/kits/a"))),
+            "/kits/a/k/k.wav"
+        );
+        assert_eq!(
+            resolve_path("../s/k.wav", Some(Path::new("/kits/a"))),
+            "/kits/a/../s/k.wav"
+        );
+        assert_eq!(resolve_path("k.wav", None), "k.wav");
+        assert_eq!(portable_path(&format!("{h}/Music/k.wav")), "~/Music/k.wav");
+        assert_eq!(portable_path("/opt/k.wav"), "/opt/k.wav");
+        let p = Preset {
+            path: Some(PathBuf::from("/kits/a/My.toml")),
+            strings: vec![("s".into(), "k.wav".into()), ("t".into(), "~/x.wav".into())],
+            ..parse_preset(&P, "name = \"My\"\n", false)
+        };
+        assert_eq!(p.string_path("s"), "/kits/a/k.wav");
+        assert_eq!(p.string_path("t"), format!("{h}/x.wav"));
+        assert_eq!(p.string_path("u"), "");
+    }
+
+    #[test]
+    fn user_kits_in_subfolders_are_listed_with_categories() {
+        let dir = std::env::temp_dir().join(format!("niruaudio-sub-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("Vintage Goth/deeper")).unwrap();
+        fs::create_dir_all(dir.join(".hidden")).unwrap();
+        save_user(&P, &dir, "Top", &[1.0, 0.0, 0.0]).unwrap();
+        let kit = write_full(
+            &P,
+            &[("name", "TR808"), ("category", "Vintage: Goth")],
+            &[("sample_kick", "Kick.wav")],
+            &[2.0, 0.0, 0.0],
+        );
+        fs::write(dir.join("Vintage Goth/TR808.toml"), &kit).unwrap();
+        fs::write(
+            dir.join("Vintage Goth/deeper/Plain.toml"),
+            "name = \"Plain\"\n",
+        )
+        .unwrap();
+        fs::write(dir.join(".hidden/Hidden.toml"), "name = \"Hidden\"\n").unwrap();
+        // A second file with a name already taken is left out.
+        fs::write(dir.join("Vintage Goth/Again.toml"), "name = \"top\"\n").unwrap();
+        let list = list_user(&P, &dir);
+        let names: Vec<(&str, &str)> = list
+            .iter()
+            .map(|p| (p.name.as_str(), p.category.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                ("Top", "User"),
+                ("Plain", "Vintage Goth/deeper"),
+                ("TR808", "Vintage: Goth")
+            ]
+        );
+        let kit = &list[2];
+        assert_eq!(
+            kit.string_path("sample_kick"),
+            dir.join("Vintage Goth/Kick.wav").to_string_lossy()
+        );
+        // Saving in place keeps the file where it is, with its strings.
+        let strings = [
+            ("sample_kick", "~/K.wav".to_string()),
+            ("sample_snare", String::new()),
+        ];
+        let path = save_user_full(
+            &P,
+            &UserSave {
+                dir: &dir,
+                name: "TR808",
+                values: &[3.0, 0.0, 0.0],
+                strings: &strings,
+                category: &kit.category,
+                path: kit.path.as_deref(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(path, dir.join("Vintage Goth/TR808.toml"));
+        let again = list_user(&P, &dir);
+        assert_eq!(again[2].values[0], 3.0);
+        assert_eq!(again[2].category, "Vintage: Goth");
+        assert_eq!(
+            again[2].strings,
+            vec![("sample_kick".to_string(), "~/K.wav".to_string())]
+        );
+        assert!(!dir.join("TR808.toml").exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 }

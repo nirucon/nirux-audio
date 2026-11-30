@@ -228,6 +228,19 @@ pub trait Plugin: Send + 'static {
     fn strings() -> &'static [&'static str] {
         &[]
     }
+    /// The text slots (indices into `strings`) a preset carries, such as
+    /// a drum machine's sample per voice. Choosing a preset sets each of
+    /// them (to "" when the preset has none) and saving a user preset
+    /// writes them in its `[strings]` section; the others belong to the
+    /// project only.
+    fn preset_strings() -> &'static [usize] {
+        &[]
+    }
+    /// A short note the LCD shows under the preset name, after the
+    /// category ("10 SAMPLES"); empty for none. Editor thread, cheap.
+    fn lcd_note(_shared: &Shared) -> String {
+        String::new()
+    }
     /// Slots in `Shared::scope` for data the editor draws (a spectrum, a
     /// gain curve). The plugin decides what they mean.
     fn scope_len() -> usize {
@@ -303,6 +316,11 @@ pub fn editor_spec<P: Plugin>() -> crate::gui::EditorSpec {
     spec.mouse = Some(P::display_mouse);
     spec.help = Some(P::display_help);
     spec.presets_keep_data = !P::presets_load_data();
+    spec.preset_strings = P::preset_strings()
+        .iter()
+        .filter_map(|&i| P::strings().get(i).map(|k| (i, *k)))
+        .collect();
+    spec.note = Some(P::lcd_note);
     spec
 }
 
