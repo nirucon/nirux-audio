@@ -6,6 +6,9 @@
 //! theme = "auto"      # or a NIRUX theme name such as "niru-nord"
 //! animate = true      # turn the tape reels
 //! auto_preview = true # file menus play a file when it is selected
+//! show_hidden = false # the file browser shows hidden files
+//! sort = "name"       # the file browser's order: name, date, length, size
+//! sort_desc = false   # ... reversed
 //! ```
 use super::theme::{config_home, flat_toml};
 use std::fs;
@@ -22,6 +25,11 @@ pub struct Settings {
     /// File menus play the selected file (a click, the arrow keys);
     /// a double click or Enter loads it.
     pub auto_preview: bool,
+    /// The file browser shows hidden files and folders.
+    pub show_hidden: bool,
+    /// The file browser's order ("name", "date", "length", "size").
+    pub sort: String,
+    pub sort_desc: bool,
     stamp: Option<SystemTime>,
 }
 
@@ -33,6 +41,9 @@ impl Default for Settings {
             theme: "auto".into(),
             animate: true,
             auto_preview: true,
+            show_hidden: false,
+            sort: "name".into(),
+            sort_desc: false,
             stamp: None,
         }
     }
@@ -67,6 +78,9 @@ impl Settings {
                     }
                     "animate" => s.animate = v != "false",
                     "auto_preview" => s.auto_preview = v != "false",
+                    "show_hidden" => s.show_hidden = v == "true",
+                    "sort" => s.sort = v,
+                    "sort_desc" => s.sort_desc = v == "true",
                     _ => {}
                 }
             }
@@ -77,8 +91,14 @@ impl Settings {
 
     pub fn save(&mut self) {
         let text = format!(
-            "# NIRUX audio plugin editors (all plugins share this file)\nscale = {}\ntheme = \"{}\"\nanimate = {}\nauto_preview = {}\n",
-            self.scale, self.theme, self.animate, self.auto_preview
+            "# NIRUX audio plugin editors (all plugins share this file)\nscale = {}\ntheme = \"{}\"\nanimate = {}\nauto_preview = {}\nshow_hidden = {}\nsort = \"{}\"\nsort_desc = {}\n",
+            self.scale,
+            self.theme,
+            self.animate,
+            self.auto_preview,
+            self.show_hidden,
+            self.sort,
+            self.sort_desc
         );
         let p = path();
         if let Some(dir) = p.parent() {

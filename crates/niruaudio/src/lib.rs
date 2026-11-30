@@ -10,6 +10,7 @@ pub mod browser;
 #[cfg(feature = "snap")]
 pub mod devtools;
 pub mod dsp;
+pub mod filebrowse;
 pub mod files;
 pub mod gui;
 pub mod param;

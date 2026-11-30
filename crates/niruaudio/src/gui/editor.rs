@@ -8,6 +8,7 @@
 //! size, and a frame only redraws the controls whose look changed (a knob
 //! that moved, a needle, the reels). An idle editor draws nothing.
 use super::canvas::{copy_rect, crop, paste, Align, Canvas, Face, Fonts, R};
+use super::filebrowser::{BHit, Browser, Cmd, Files, Out, Target};
 use super::settings::Settings;
 pub use super::theme::Palette as ThemePalette;
 use super::theme::{self, Palette, Resolved, Rgb};
@@ -211,25 +212,16 @@ enum Act {
     Animate,
     OpenFolder,
     Delete(usize),
-    /// Choose a file for widget `w` ("" for none).
-    PickFile(usize, String),
-    /// Browse a folder for widget `w`.
-    Browse(usize, std::path::PathBuf),
-    /// Import a file or zip for widget `w`.
-    Import(usize, std::path::PathBuf),
-    Open(String),
+    /// A command of the file browser's menus.
+    File(Cmd),
+    /// Type a new name for place `i` in the LCD.
+    RenamePlace(usize),
     /// A page of the preset browser.
     View(View),
     /// Type in the LCD to find presets.
     Search,
     /// Add the current preset to the favorites or remove it.
     Favorite,
-    /// Browse folders for text slot `slot` (`Shared::request_folder`).
-    Folders(usize, std::path::PathBuf),
-    /// Put this folder into text slot `slot`.
-    PickFolder(usize, std::path::PathBuf),
-    /// Turn AUTO PREVIEW on or off, then show widget `w`'s menu again.
-    AutoPreview(usize),
     None,
 }
 
@@ -302,6 +294,11 @@ enum Entry {
     },
     /// Finding presets; the menu shows the hits as you type.
     Search {
+        text: String,
+    },
+    /// A new name for a place of the file browser.
+    PlaceName {
+        index: usize,
         text: String,
     },
 }
@@ -393,8 +390,15 @@ pub struct Editor {
     pub resize_to: Option<(u32, u32)>,
     pub want_focus: bool,
     pub want_open: Option<std::path::PathBuf>,
-    /// The last file row clicked in a menu (a second click loads it).
-    file_click: Option<(usize, Instant)>,
+    /// The file browser, when open, and what it keeps between opens.
+    browser: Option<Browser>,
+    files: Option<Files>,
+    /// When the places file was last checked for changes.
+    places_checked: Instant,
+    /// The browser control whose help the LCD showed last.
+    browser_help: Option<BHit>,
+    /// Ctrl and Alt held with the key being handled.
+    mods: (bool, bool),
 }
 
 fn pixmap(w: u32, h: u32) -> Pixmap {
@@ -475,7 +479,11 @@ impl Editor {
             resize_to: None,
             want_focus: false,
             want_open: None,
-            file_click: None,
+            browser: None,
+            files: None,
+            places_checked: Instant::now(),
+            browser_help: None,
+            mods: (false, false),
         };
         e.reload_user();
         e.rebuild();
@@ -733,6 +741,9 @@ impl Editor {
             }
             return None;
         }
+        if self.browser.is_some() && y >= HEADER {
+            return None;
+        }
         for (h, r) in self.header_rects() {
             if r.contains(x, y) {
                 return Some(h);
@@ -797,6 +808,11 @@ impl Editor {
     pub fn mouse_move(&mut self, x: f32, y: f32) {
         let (x, y) = self.to_logical(x, y);
         self.mouse = (x, y);
+        if let Some(b) = self.browser.as_mut() {
+            if self.menu.is_none() {
+                b.mouse_move(x, y);
+            }
+        }
         if let Some(i) = self.display_drag {
             self.display_event(i, MouseEvent::Drag, x, y);
             return;
@@ -838,6 +854,9 @@ impl Editor {
     }
 
     pub fn leave(&mut self) {
+        if let Some(b) = self.browser.as_mut() {
+            b.leave();
+        }
         if self.drag.is_none() {
             self.hover = None;
             if let Some(m) = self.menu.as_mut() {
@@ -886,6 +905,14 @@ impl Editor {
             }
             return;
         }
+        if self.browser.is_some() && y >= HEADER {
+            let out = match (self.browser.as_mut(), self.files.as_mut()) {
+                (Some(b), Some(f)) => b.mouse_down(x, y, button, f),
+                _ => Out::None,
+            };
+            self.browser_out(out);
+            return;
+        }
         let double = matches!(self.last_click, Some((h, t)) if Some(h) == hit && t.elapsed() < Duration::from_millis(350));
         self.last_click = hit.map(|h| (h, Instant::now()));
         let Some(hit) = hit else {
@@ -927,7 +954,7 @@ impl Editor {
                     self.shared.edit(param, v, Gesture::Single);
                     self.show_value(param);
                 }
-                Widget::File { .. } => self.open_file_menu(i),
+                Widget::File { .. } => self.open_browser(i),
                 _ => {}
             },
             Hit::Segment(i, seg) => {
@@ -998,6 +1025,9 @@ impl Editor {
     }
 
     pub fn mouse_up(&mut self, button: u8) {
+        if let Some(b) = self.browser.as_mut() {
+            b.mouse_up();
+        }
         if let Some(i) = self.display_drag.take() {
             let (x, y) = self.mouse;
             self.display_event(i, MouseEvent::Up, x, y);
@@ -1022,6 +1052,13 @@ impl Editor {
             };
             self.full = true;
             return;
+        }
+        if let Some(b) = self.browser.as_mut() {
+            let (x, y) = self.mouse;
+            if y >= HEADER {
+                b.wheel(dy, x, y);
+                return;
+            }
         }
         match self.hover {
             Some(Hit::Display(i)) => {
@@ -1105,6 +1142,15 @@ impl Editor {
                 }
                 return false;
             }
+            if self.browser.is_some() {
+                let (ctrl, _) = self.mods;
+                let out = match (self.browser.as_mut(), self.files.as_mut()) {
+                    (Some(b), Some(f)) => b.key(ch, enter, escape, backspace, ctrl, f),
+                    _ => Out::None,
+                };
+                self.browser_out(out);
+                return true;
+            }
             if ch == Some('/') {
                 self.start_search(String::new());
                 return true;
@@ -1115,6 +1161,7 @@ impl Editor {
             Entry::Value { text, .. }
             | Entry::SaveAs { text }
             | Entry::Text { text, .. }
+            | Entry::PlaceName { text, .. }
             | Entry::Search { text } => text,
         };
         if escape {
@@ -1134,6 +1181,16 @@ impl Editor {
                 }
                 Some(Entry::SaveAs { text }) => self.save_preset(text.trim()),
                 Some(Entry::Text { slot, text, .. }) => self.shared.set_string(slot, text.trim()),
+                Some(Entry::PlaceName { index, text }) => {
+                    if let (Some(b), Some(f)) = (self.browser.as_mut(), self.files.as_mut()) {
+                        match f.places.rename(index, &text) {
+                            Ok(()) => b.places_changed(&f.places),
+                            Err(e) => {
+                                self.flash(&format!("COULD NOT SAVE PLACES: {e}").to_uppercase())
+                            }
+                        }
+                    }
+                }
                 Some(Entry::Search { .. }) | None => {}
             }
         } else if let Some(c) = ch {
@@ -1200,12 +1257,19 @@ impl Editor {
                 m.scroll = idx + 1 - m.rows;
             }
             self.full = true;
-            // Up and down through a folder: hear each file.
-            self.preview_row(idx);
             return true;
         }
         if self.entry.is_some() {
             return false;
+        }
+        if self.browser.is_some() {
+            let (_, alt) = self.mods;
+            let out = match (self.browser.as_mut(), self.files.as_mut()) {
+                (Some(b), Some(f)) => b.nav(k, alt, f),
+                _ => Out::None,
+            };
+            self.browser_out(out);
+            return true;
         }
         match k {
             Nav::Left | Nav::Up => self.step_preset(-1, false),
@@ -1767,51 +1831,8 @@ impl Editor {
         self.open_menu(items, anchor);
     }
 
-    /// The file a menu row would load or import, if it can be heard.
-    fn row_file(&self, i: usize) -> Option<String> {
-        let item = self.menu.as_ref()?.items.get(i)?;
-        let path = match &item.act {
-            Act::PickFile(_, p) if !p.is_empty() => p.clone(),
-            Act::Import(_, p) => p.to_string_lossy().into_owned(),
-            _ => return None,
-        };
-        let zip = path.to_ascii_lowercase().ends_with(".zip");
-        (!zip).then_some(path)
-    }
-
-    /// AUTO PREVIEW: play the file of row `i`, if it has one.
-    fn preview_row(&mut self, i: usize) -> bool {
-        if !self.settings.auto_preview {
-            return false;
-        }
-        match self.row_file(i) {
-            Some(p) => {
-                self.shared.request_preview(&p);
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// A click in a menu. With AUTO PREVIEW on, the first click on a file
-    /// plays it and keeps the menu open; a second click on it (or Enter)
-    /// loads it.
+    /// A click in a menu.
     fn menu_click(&mut self, i: usize, button: u8) {
-        if button == 1 && self.settings.auto_preview && self.row_file(i).is_some() {
-            let again = self
-                .file_click
-                .is_some_and(|(r, t)| r == i && t.elapsed() < Duration::from_millis(1500));
-            if !again {
-                self.preview_row(i);
-                self.file_click = Some((i, Instant::now()));
-                if let Some(m) = self.menu.as_mut() {
-                    m.hover = Some(i);
-                }
-                self.full = true;
-                return;
-            }
-        }
-        self.file_click = None;
         self.menu_pick(i, button);
     }
 
@@ -1870,65 +1891,65 @@ impl Editor {
                     self.want_open = Some(d);
                 }
             }
-            Act::AutoPreview(w) => {
-                self.settings.auto_preview = !self.settings.auto_preview;
-                self.settings.save();
-                if !self.settings.auto_preview {
-                    self.shared.stop_preview();
-                }
-                self.open_file_menu(w);
-            }
-            Act::PickFile(w, path) => {
-                self.shared.stop_preview();
-                if let Some(Widget::File { slot, .. }) = self.spec.widgets.get(w) {
-                    self.shared.set_string(*slot, &path);
-                    let name = std::path::Path::new(&path)
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().to_uppercase())
-                        .unwrap_or_else(|| "NONE".into());
-                    self.flash(&name);
+            Act::File(cmd) => {
+                if let (Some(b), Some(f)) = (self.browser.as_mut(), self.files.as_mut()) {
+                    let out = b.command(cmd, f);
+                    self.browser_out(out);
                 }
             }
-            Act::Browse(w, dir) => self.open_browse_menu(w, &dir),
-            Act::Import(w, path) => {
-                if let Some(Widget::File { exts, library, .. }) = self.spec.widgets.get(w).cloned()
-                {
-                    let lib = crate::files::library_dir(library);
-                    match lib.map(|l| crate::files::import(&path, &l, exts)) {
-                        Some(Ok(files)) => {
-                            let n = files.len();
-                            if let Some(first) = files.first() {
-                                self.menu_pick_file(w, first.to_string_lossy().into_owned());
-                            }
-                            self.flash(&format!(
-                                "IMPORTED {n} FILE{}",
-                                if n == 1 { "" } else { "S" }
-                            ));
-                        }
-                        Some(Err(e)) => self.flash(&e.to_string().to_uppercase()),
-                        None => self.flash("NO HOME FOLDER"),
-                    }
-                }
-            }
-            Act::Open(target) => self.want_open = Some(target.into()),
-            Act::Folders(slot, dir) => self.open_folder_menu(slot, &dir),
-            Act::PickFolder(slot, dir) => {
-                self.shared.set_string(slot, &dir.to_string_lossy());
+            Act::RenamePlace(i) => {
+                let text = self
+                    .files
+                    .as_ref()
+                    .and_then(|f| f.places.list.get(i))
+                    .map(|p| p.name.clone())
+                    .unwrap_or_default();
+                self.entry = Some(Entry::PlaceName { index: i, text });
+                self.want_focus = true;
             }
             Act::None => {}
         }
     }
 
-    fn menu_pick_file(&mut self, w: usize, path: String) {
-        if let Some(Widget::File { slot, .. }) = self.spec.widgets.get(w) {
-            self.shared.set_string(*slot, &path);
-        }
+    // ----------------------------------------------------- file browser
+
+    /// Ctrl and Alt held with the next key or arrow (the window says).
+    pub fn set_mods(&mut self, ctrl: bool, alt: bool) {
+        self.mods = (ctrl, alt);
     }
 
-    fn open_file_menu(&mut self, w: usize) {
+    /// The file browser's area: the editor below the header.
+    fn browser_rect(&self) -> R {
+        R::new(0.0, HEADER, self.spec.width, self.spec.height - HEADER)
+    }
+
+    fn open_target(&mut self, t: Target) {
+        let files = self.files.get_or_insert_with(Files::load);
+        files.places.reload_if_changed();
+        let rect = R::new(0.0, HEADER, self.spec.width, self.spec.height - HEADER);
+        let st = &self.settings;
+        let b = Browser::new(
+            t,
+            rect,
+            files,
+            (
+                st.show_hidden,
+                st.sort.as_str(),
+                st.sort_desc,
+                st.auto_preview,
+            ),
+        );
+        self.browser = Some(b);
+        self.menu = None;
+        self.browser_help = None;
+        self.want_focus = true;
+    }
+
+    /// The browser for `Widget::File` `w`.
+    fn open_browser(&mut self, w: usize) {
         let Some(Widget::File {
             slot,
-            rect,
+            label,
             exts,
             library,
             link,
@@ -1937,238 +1958,347 @@ impl Editor {
         else {
             return;
         };
-        let current = self.shared.string(slot);
-        let lib = crate::files::library_dir(library);
-        let mut files = lib
-            .as_deref()
-            .map(|l| crate::files::list(l, exts))
-            .unwrap_or_default();
-        // Files at the top of the library first, then each folder under
-        // its own heading (a top-level file never lands under a folder).
-        if let Some(l) = lib.as_deref() {
-            files.sort_by_key(|f| {
-                let rel = f.strip_prefix(l).unwrap_or(f);
-                let nested = rel.components().count() > 1;
-                (nested, rel.to_string_lossy().to_lowercase())
-            });
-        }
-        let header = |label: String| Item {
-            label,
-            header: true,
-            checked: false,
-            act: Act::None,
+        let t = Target {
+            slot,
+            widget: Some(w),
+            title: label.into(),
+            exts: exts.iter().map(|e| e.to_string()).collect(),
+            files: true,
+            folders: false,
+            library: crate::files::library_dir(library),
+            link: link.map(|(a, b)| (a.to_string(), b.to_string())),
+            key: format!("{}.{slot}", self.info.slug),
+            current: crate::preset::resolve_path(&self.shared.string(slot), None),
+            start: None,
         };
-        let mut items = vec![header("LIBRARY".into())];
-        let mut folder = String::new();
-        for f in &files {
-            let rel = lib
-                .as_deref()
-                .and_then(|l| f.strip_prefix(l).ok())
-                .unwrap_or(f);
-            let dir = rel
-                .parent()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            if dir != folder && !dir.is_empty() {
-                items.push(header(dir.to_uppercase()));
-            }
-            folder = dir;
-            let path = f.to_string_lossy().into_owned();
-            items.push(Item {
-                label: f
-                    .file_stem()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned(),
-                header: false,
-                checked: path == current,
-                act: Act::PickFile(w, path),
-            });
-        }
-        if files.is_empty() {
-            items.push(header("Empty: import files or a zip below".into()));
-        }
-        items.push(Item {
-            label: "None".into(),
-            header: false,
-            checked: current.is_empty(),
-            act: Act::PickFile(w, String::new()),
-        });
-        items.push(header("ADD".into()));
-        let home = std::env::var_os("HOME")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| "/".into());
-        let downloads = [
-            home.join("Downloads"),
-            home.join("Hämtningar"),
-            home.clone(),
-        ]
-        .into_iter()
-        .find(|d| d.is_dir())
-        .unwrap_or(home);
-        items.push(Item {
-            label: format!(
-                "Auto preview\t{}",
-                if self.settings.auto_preview {
-                    "on: click hears, twice loads"
+        self.open_target(t);
+    }
+
+    /// Pick a folder for text slot `slot` (`Shared::request_folder`).
+    fn open_folder_browser(&mut self, slot: usize, start: &std::path::Path) {
+        let t = Target {
+            slot,
+            widget: None,
+            title: "Choose a folder".into(),
+            exts: vec!["wav".into()],
+            files: false,
+            folders: true,
+            library: None,
+            link: None,
+            key: format!("{}.folder", self.info.slug),
+            current: String::new(),
+            start: Some(start.to_path_buf()),
+        };
+        self.open_target(t);
+    }
+
+    /// A plugin's own request (`Shared::request_browse`).
+    fn open_pick_browser(&mut self, req: crate::shared::BrowseRequest) {
+        let t = Target {
+            slot: req.slot,
+            widget: None,
+            title: if req.title.is_empty() {
+                "Choose".into()
+            } else {
+                req.title
+            },
+            files: !req.exts.is_empty(),
+            exts: req.exts,
+            folders: req.folders,
+            library: None,
+            link: None,
+            key: format!(
+                "{}.{}",
+                self.info.slug,
+                if req.key.is_empty() {
+                    "browse"
                 } else {
-                    "off"
+                    &req.key
                 }
             ),
-            header: false,
-            checked: self.settings.auto_preview,
-            act: Act::AutoPreview(w),
-        });
-        items.push(Item {
-            label: format!("Import files or a zip ({})", exts.join(", ")),
-            header: false,
-            checked: false,
-            act: Act::Browse(w, downloads),
-        });
-        if let Some(l) = lib {
-            items.push(Item {
-                label: "Open the library folder".into(),
-                header: false,
-                checked: false,
-                act: Act::Open(l.to_string_lossy().into_owned()),
-            });
-        }
-        if let Some((label, url)) = link {
-            items.push(Item {
-                label: label.into(),
-                header: false,
-                checked: false,
-                act: Act::Open(url.into()),
-            });
-        }
-        self.open_menu(items, rect);
+            current: crate::preset::resolve_path(&self.shared.string(req.slot), None),
+            start: Some(req.start),
+        };
+        self.open_target(t);
     }
 
-    /// Pick a folder for text slot `slot` (a plugin asked with
-    /// `Shared::request_folder`): the folder's subfolders, the way up and
-    /// "Use this folder" with the number of audio files in it.
-    fn open_folder_menu(&mut self, slot: usize, dir: &std::path::Path) {
-        let mut dirs = Vec::new();
-        let mut audio = 0usize;
-        if let Ok(rd) = std::fs::read_dir(dir) {
-            for e in rd.flatten().take(4000) {
-                let p = e.path();
-                let name = e.file_name().to_string_lossy().into_owned();
-                if name.starts_with('.') {
-                    continue;
+    /// Whether the file browser is open.
+    pub fn browsing(&self) -> bool {
+        self.browser.is_some()
+    }
+
+    fn close_browser(&mut self) {
+        if let Some(b) = self.browser.take() {
+            if let (Some(f), Some(d)) = (self.files.as_mut(), b.dir()) {
+                if matches!(b.hist.loc, crate::filebrowse::Loc::Dir(_)) {
+                    f.store.set_last_folder(&b.target.key, &d);
                 }
-                if p.is_dir() {
-                    dirs.push(p);
-                } else if p
+            }
+            self.shared.stop_preview();
+            self.menu = None;
+            if matches!(self.entry, Some(Entry::PlaceName { .. })) {
+                self.entry = None;
+            }
+            self.full = true;
+        }
+    }
+
+    /// Do what the browser asks.
+    fn browser_out(&mut self, out: Out) {
+        let Some(b) = self.browser.as_ref() else {
+            return;
+        };
+        let slot = b.target.slot;
+        let widget = b.target.widget;
+        match out {
+            Out::None => {}
+            Out::Load(p) => {
+                let zip = p
                     .extension()
-                    .and_then(|x| x.to_str())
-                    .is_some_and(|x| x.eq_ignore_ascii_case("wav"))
-                {
-                    audio += 1;
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+                if zip {
+                    self.import_into_library(widget, &p);
+                } else {
+                    self.load_file(slot, &p);
+                }
+            }
+            Out::Copy(p) => self.import_into_library(widget, &p),
+            Out::UseFolder(d) => {
+                self.close_browser();
+                self.shared.set_string(slot, &d.to_string_lossy());
+                self.flash(&crate::filebrowse::base_name(&d).to_uppercase());
+            }
+            Out::NoFile => {
+                self.close_browser();
+                self.shared.set_string(slot, "");
+                self.flash("NO FILE");
+            }
+            Out::Preview(p) => self.shared.request_preview(&p.to_string_lossy()),
+            Out::StopPreview => self.shared.stop_preview(),
+            Out::Open(t) => self.want_open = Some(t.into()),
+            Out::Close => self.close_browser(),
+            Out::Flash(t) => self.flash(&t),
+            Out::ToggleAuto => {
+                self.settings.auto_preview = !self.settings.auto_preview;
+                self.settings.save();
+                if !self.settings.auto_preview {
+                    self.shared.stop_preview();
+                }
+                let on = self.settings.auto_preview;
+                if let Some(b) = self.browser.as_mut() {
+                    b.auto = on;
+                    b.dirty = true;
+                }
+                self.flash(if on {
+                    "AUTO PREVIEW ON: CLICK PLAYS, AGAIN LOADS"
+                } else {
+                    "AUTO PREVIEW OFF"
+                });
+            }
+            Out::PlaceMenu(k, anchor) => {
+                let Some(f) = self.files.as_ref() else { return };
+                let place = b.place_of(k);
+                let items = b
+                    .place_menu(k, &f.places)
+                    .into_iter()
+                    .map(|(label, cmd)| match (cmd, place) {
+                        (Some(c), _) => row(label, Act::File(c)),
+                        (None, Some(i)) => row(label, Act::RenamePlace(i)),
+                        (None, None) => head(label.to_uppercase()),
+                    })
+                    .collect();
+                self.open_menu(items, anchor);
+            }
+            Out::RowMenu(r, anchor) => {
+                let Some(f) = self.files.as_ref() else { return };
+                let items: Vec<Item> = b
+                    .row_menu(r, f)
+                    .into_iter()
+                    .map(|(label, cmd)| row(label, Act::File(cmd)))
+                    .collect();
+                if !items.is_empty() {
+                    self.open_menu(items, anchor);
                 }
             }
         }
-        dirs.sort_by_key(|p| p.to_string_lossy().to_lowercase());
-        let shown: String = {
-            let t = dir.to_string_lossy();
-            let n = t.chars().count();
-            t.chars().skip(n.saturating_sub(48)).collect()
-        };
-        let mut items = vec![head(shown)];
-        items.push(Item {
-            label: if audio > 0 {
-                format!("Use this folder\t{audio} WAV")
-            } else {
-                "Use this folder\tsubfolders too".into()
-            },
-            header: false,
-            checked: true,
-            act: Act::PickFolder(slot, dir.to_path_buf()),
-        });
-        if let Some(parent) = dir.parent() {
-            items.push(row("..  (up)", Act::Folders(slot, parent.to_path_buf())));
-        }
-        for d in dirs {
-            items.push(row(
-                format!("{}/", d.file_name().unwrap_or_default().to_string_lossy()),
-                Act::Folders(slot, d),
-            ));
-        }
-        self.open_menu(items, lcd_rect(self.spec.width));
     }
 
-    fn open_browse_menu(&mut self, w: usize, dir: &std::path::Path) {
-        let Some(Widget::File { rect, exts, .. }) = self.spec.widgets.get(w).cloned() else {
+    /// Put `p` into text slot `slot` (where it is: the project keeps the
+    /// absolute path) and close the browser.
+    fn load_file(&mut self, slot: usize, p: &std::path::Path) {
+        self.close_browser();
+        self.shared.set_string(slot, &p.to_string_lossy());
+        let name = p
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_uppercase())
+            .unwrap_or_default();
+        self.flash(&name);
+    }
+
+    /// Copy a file (or a zip's files) into widget `w`'s library and load
+    /// the first.
+    fn import_into_library(&mut self, w: Option<usize>, p: &std::path::Path) {
+        let Some(Widget::File {
+            slot,
+            exts,
+            library,
+            ..
+        }) = w.and_then(|w| self.spec.widgets.get(w)).cloned()
+        else {
+            self.flash("NO LIBRARY HERE");
             return;
         };
-        let mut dirs = Vec::new();
-        let mut files = Vec::new();
-        if let Ok(rd) = std::fs::read_dir(dir) {
-            for e in rd.flatten().take(2000) {
-                let p = e.path();
-                let name = e.file_name().to_string_lossy().into_owned();
-                if name.starts_with('.') {
-                    continue;
+        let lib = crate::files::library_dir(library);
+        match lib.map(|l| crate::files::import(p, &l, exts)) {
+            Some(Ok(files)) => {
+                let n = files.len();
+                if let Some(first) = files.first() {
+                    if let Some(f) = self.files.as_mut() {
+                        let _ = f
+                            .store
+                            .recent
+                            .push_front(&first.to_string_lossy(), crate::filebrowse::RECENT_FILES);
+                    }
+                    self.load_file(slot, first);
                 }
-                if p.is_dir() {
-                    dirs.push(p);
-                } else {
-                    let ext = p
-                        .extension()
-                        .and_then(|x| x.to_str())
-                        .unwrap_or("")
-                        .to_ascii_lowercase();
-                    if ext == "zip" || exts.iter().any(|x| x.eq_ignore_ascii_case(&ext)) {
-                        files.push(p);
+                self.flash(&format!(
+                    "COPIED {n} FILE{} TO THE LIBRARY",
+                    if n == 1 { "" } else { "S" }
+                ));
+            }
+            Some(Err(e)) => self.flash(&e.to_string().to_uppercase()),
+            None => self.flash("NO HOME FOLDER"),
+        }
+    }
+
+    /// Results from the browser's workers, the preview lamp, the places
+    /// file, and hover help.
+    fn tick_browser(&mut self, now: Instant) {
+        let (Some(b), Some(f)) = (self.browser.as_mut(), self.files.as_mut()) else {
+            return;
+        };
+        b.poll(f);
+        let playing = self
+            .shared
+            .preview
+            .playing
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if playing != b.playing {
+            b.playing = playing;
+            b.dirty = true;
+        }
+        if now.duration_since(self.places_checked) > Duration::from_secs(1) {
+            self.places_checked = now;
+            if f.places.reload_if_changed() {
+                b.places_changed(&f.places);
+            }
+        }
+        if b.hover != self.browser_help
+            && self.menu.is_none()
+            && self.entry.is_none()
+            && now.duration_since(b.hover_since) > Duration::from_millis(700)
+        {
+            self.browser_help = b.hover;
+            if let Some(t) = b.help() {
+                self.message = Some((t, now + Duration::from_millis(2600)));
+            }
+        }
+    }
+
+    /// A frame with the browser open: the header, the browser when it
+    /// changed, and a menu over it.
+    fn draw_browser(&mut self, full: bool, mut dirty: Vec<R>) -> Vec<(i32, i32, i32, i32)> {
+        let s = self.scale();
+        let rect = self.browser_rect();
+        if let (Some(b), Some(f)) = (self.browser.as_mut(), self.files.as_ref()) {
+            if full || b.dirty {
+                let mut c = Canvas::new(&mut self.frame, s, &mut self.fonts);
+                b.draw(&mut c, &self.pal, f);
+                dirty.push(rect);
+            }
+        }
+        if let Some(m) = self.menu.clone() {
+            let area = m.rect.grow(4.0);
+            if full || dirty.iter().any(|r| r.intersects(&area)) {
+                self.draw_menu(&m);
+                dirty.push(area);
+            }
+        }
+        if full {
+            return vec![(0, 0, self.frame.width() as i32, self.frame.height() as i32)];
+        }
+        dirty.iter().map(|r| to_device(*r, s)).collect()
+    }
+
+    /// Open the file browser of the first file field for a picture or a
+    /// test: in `start`, with these places, kept in memory (nothing is
+    /// written), `select` selected and Recent filled with `recent`.
+    pub fn preview_browser(
+        &mut self,
+        start: &std::path::Path,
+        places: Vec<crate::filebrowse::Place>,
+        select: Option<&str>,
+        recent: &[std::path::PathBuf],
+    ) {
+        let mut f = Files::memory(places);
+        for r in recent.iter().rev() {
+            let _ = f.store.recent.push_front(&r.to_string_lossy(), 40);
+        }
+        self.files = Some(f);
+        let Some(w) = self
+            .spec
+            .widgets
+            .iter()
+            .position(|w| matches!(w, Widget::File { .. }))
+        else {
+            return;
+        };
+        if let Some(f) = self.files.as_mut() {
+            let key = match &self.spec.widgets[w] {
+                Widget::File { slot, .. } => format!("{}.{slot}", self.info.slug),
+                _ => String::new(),
+            };
+            f.store.set_last_folder(&key, start);
+        }
+        self.open_browser(w);
+        if let (Some(b), Some(f)) = (self.browser.as_mut(), self.files.as_mut()) {
+            b.settle(f);
+            if let Some(name) = select {
+                while b.selected().is_none_or(|e| e.name != name) {
+                    if b.nav(Nav::Down, false, f) == Out::None && b.selected().is_none() {
+                        break;
+                    }
+                    if b.sel.is_some_and(|s| s + 1 >= b.names().len()) {
+                        break;
                     }
                 }
             }
+            b.settle(f);
+            b.dirty = true;
         }
-        dirs.sort_by_key(|p| p.to_string_lossy().to_lowercase());
-        files.sort_by_key(|p| p.to_string_lossy().to_lowercase());
-        let shown = dir.to_string_lossy().into_owned();
-        let mut items = vec![Item {
-            label: shown
-                .chars()
-                .rev()
-                .take(48)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect(),
-            header: true,
-            checked: false,
-            act: Act::None,
-        }];
-        if let Some(parent) = dir.parent() {
-            items.push(Item {
-                label: "..  (up)".into(),
-                header: false,
-                checked: false,
-                act: Act::Browse(w, parent.to_path_buf()),
-            });
+    }
+
+    /// The folder picker for a picture: in `start`, these places, in
+    /// memory.
+    pub fn preview_folder_browser(
+        &mut self,
+        start: &std::path::Path,
+        places: Vec<crate::filebrowse::Place>,
+    ) {
+        self.files = Some(Files::memory(places));
+        self.open_folder_browser(0, start);
+        if let (Some(b), Some(f)) = (self.browser.as_mut(), self.files.as_mut()) {
+            b.settle(f);
         }
-        for d in dirs {
-            items.push(Item {
-                label: format!("{}/", d.file_name().unwrap_or_default().to_string_lossy()),
-                header: false,
-                checked: false,
-                act: Act::Browse(w, d),
-            });
+    }
+
+    /// The browser, for tests and pictures.
+    pub fn file_browser(&mut self) -> Option<(&mut Browser, &mut Files)> {
+        match (self.browser.as_mut(), self.files.as_mut()) {
+            (Some(b), Some(f)) => Some((b, f)),
+            _ => None,
         }
-        for f in files {
-            items.push(Item {
-                label: f
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned(),
-                header: false,
-                checked: true,
-                act: Act::Import(w, f),
-            });
-        }
-        self.open_menu(items, rect);
     }
 
     /// Use these colours without saving them (screenshots, tests).
@@ -2187,6 +2317,10 @@ impl Editor {
     pub fn preview_menu(&mut self, which: &str) {
         let (what, arg) = which.split_once(':').unwrap_or((which, ""));
         match what {
+            #[cfg(feature = "snap")]
+            "browser" => crate::devtools::demo_browser(self, false),
+            #[cfg(feature = "snap")]
+            "folder" => crate::devtools::demo_browser(self, true),
             "presets" => self.open_preset_menu(),
             "settings" => self.open_settings_menu(),
             "all" => self.open_view(View::All),
@@ -2242,6 +2376,11 @@ impl Editor {
             || Instant::now() < self.active_until
             || self.message.is_some()
             || self.entry.is_some()
+            || self
+                .browser
+                .as_ref()
+                .zip(self.files.as_ref())
+                .is_some_and(|(b, f)| b.busy(f))
     }
 
     /// Advance and draw what changed; returns dirty rectangles in device pixels.
@@ -2314,8 +2453,12 @@ impl Editor {
         }
         // A plugin asked for text (a name, a goal for an AI): open the LCD.
         if let Some((slot, dir)) = self.shared.take_folder_request() {
-            self.open_folder_menu(slot, &dir);
+            self.open_folder_browser(slot, &dir);
         }
+        if let Some(req) = self.shared.take_browse_request() {
+            self.open_pick_browser(req);
+        }
+        self.tick_browser(now);
         if let Some((prompt, slot)) = self.shared.take_text_request() {
             let text = self.shared.string(slot);
             self.entry = Some(Entry::Text { prompt, slot, text });
@@ -2535,6 +2678,7 @@ impl Editor {
                     format!("{}: {}{c}", prompt.to_uppercase(), tail(text))
                 }
                 Entry::Search { text } => format!("FIND: {}{c}", tail(text)),
+                Entry::PlaceName { text, .. } => format!("PLACE NAME: {}{c}", tail(text)),
             };
         }
         if let Some((m, _)) = &self.message {
@@ -2600,6 +2744,9 @@ impl Editor {
             self.end_region();
             self.header_look = hl;
             dirty.push(r);
+        }
+        if self.browser.is_some() {
+            return self.draw_browser(full, dirty);
         }
         if !self.spec.pages.is_empty() {
             let tl = Look::Header(format!("{}|{:?}", self.page, self.hover));
@@ -3997,70 +4144,86 @@ mod tests {
         assert_eq!(e.lcd_subline().0, "KITS . 3 SAMPLES");
     }
 
-    #[test]
-    fn a_plugin_can_ask_for_a_folder() {
-        let dir =
-            std::env::temp_dir().join(format!("niruaudio-folder-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("Kit A")).unwrap();
-        std::fs::write(dir.join("one.wav"), b"x").unwrap();
-        std::fs::write(dir.join("two.WAV"), b"x").unwrap();
-        let mut e = editor(3);
-        e.open_folder_menu(0, &dir);
-        let l = labels(&e);
-        assert_eq!(l[1], "Use this folder\t2 WAV");
-        assert!(l.contains(&"..  (up)".to_string()));
-        assert!(l.contains(&"Kit A/".to_string()));
-        // Into the subfolder, then pick it.
-        let sub = e
-            .menu
-            .as_ref()
-            .unwrap()
-            .items
-            .iter()
-            .position(|i| i.label == "Kit A/")
-            .unwrap();
-        e.menu_pick(sub, 1);
-        assert_eq!(labels(&e)[1], "Use this folder\tsubfolders too");
-        e.menu_pick(1, 1);
-        assert!(e.menu.is_none());
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn file_menus_preview_on_a_click_and_load_on_the_second() {
+    fn file_editor(shared: Arc<Shared>) -> Editor {
         let spec = EditorSpec {
-            width: 820.0,
-            height: 480.0,
+            width: 980.0,
+            height: 594.0,
             widgets: vec![Widget::File {
                 slot: 0,
-                rect: R::new(10.0, 400.0, 200.0, 28.0),
-                label: "File",
+                rect: R::new(10.0, 70.0, 200.0, 28.0),
+                label: "Sample",
                 exts: &["wav"],
-                library: "niruaudio-preview-test-no-such-library",
+                library: "niruaudio-browser-test-no-such-library",
                 link: None,
             }],
             ..Default::default()
         };
-        let shared = Arc::new(Shared::with_extras(&P, 1, 0));
-        let mut e = Editor::new(spec, &INFO, &P, &[], shared.clone(), 1.0);
+        let mut e = Editor::new(spec, &INFO, &P, &[], shared, 1.0);
+        e.preview_theme("niru-noir", 1.0);
         e.settings.auto_preview = true;
-        e.open_menu(
-            vec![
-                head("LIBRARY"),
-                row("Kick 1", Act::PickFile(0, "/k/Kick 1.wav".into())),
-                row("Kick 2", Act::PickFile(0, "/k/Kick 2.wav".into())),
-                row("None", Act::PickFile(0, String::new())),
-            ],
-            R::new(10.0, 400.0, 200.0, 28.0),
+        e.favorites = NameList::default();
+        e.recent = NameList::default();
+        e
+    }
+
+    fn sound_dir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("niruaudio-ed-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("Kit A")).unwrap();
+        for f in ["Kick 1.wav", "Kick 2.wav", "Snare.wav"] {
+            let w = crate::wav::write(44100, 16, false, &[vec![0.0; 4410]]);
+            std::fs::write(d.join(f), &w).unwrap();
+            std::fs::write(d.join("Kit A").join(f), &w).unwrap();
+        }
+        d
+    }
+
+    #[test]
+    fn a_plugin_can_ask_for_a_folder() {
+        let dir = sound_dir("folder");
+        let shared = Arc::new(Shared::with_extras(&P, 3, 0));
+        let mut e = file_editor(shared.clone());
+        e.files = Some(Files::memory(Vec::new()));
+        shared.request_folder(2, &dir);
+        e.tick();
+        assert!(e.browsing());
+        let (b, f) = e.file_browser().unwrap();
+        b.settle(f);
+        assert_eq!(
+            b.names(),
+            ["Kit A", "Kick 1.wav", "Kick 2.wav", "Snare.wav"]
         );
+        // Into the subfolder, then USE THIS FOLDER.
+        e.nav(Nav::Down);
+        e.key(None, true, false, false);
+        let (b, f) = e.file_browser().unwrap();
+        b.settle(f);
+        let r = b.button_rect(BHit::UseFolder).unwrap();
+        assert!(b.button_rect(BHit::Load).is_none());
+        e.mouse_down(1, r.cx(), r.cy(), false);
+        assert!(!e.browsing());
+        assert_eq!(shared.string(2), dir.join("Kit A").to_string_lossy());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_file_browser_previews_loads_in_place_and_remembers() {
+        let dir = sound_dir("load");
+        let shared = Arc::new(Shared::with_extras(&P, 1, 0));
+        let mut e = file_editor(shared.clone());
+        let places = vec![crate::filebrowse::Place {
+            name: "Sounds".into(),
+            path: dir.clone(),
+        }];
+        e.preview_browser(&dir, places, None, &[]);
+        assert!(e.browsing());
         let n0 = shared
             .preview
             .requests
             .load(std::sync::atomic::Ordering::Relaxed);
-        e.menu_click(1, 1);
-        assert!(e.menu.is_some(), "the first click only plays");
-        assert_eq!(shared.string(0), "");
+        // Down: the first file plays (the folder does not).
+        e.nav(Nav::Down);
+        e.nav(Nav::Down);
         assert_eq!(
             shared
                 .preview
@@ -4068,41 +4231,100 @@ mod tests {
                 .load(std::sync::atomic::Ordering::Relaxed),
             n0 + 1
         );
-        // Down: the next file plays.
-        e.nav(Nav::Down);
-        assert_eq!(
-            shared
-                .preview
-                .requests
-                .load(std::sync::atomic::Ordering::Relaxed),
-            n0 + 2
-        );
-        assert_eq!(e.menu.as_ref().unwrap().hover, Some(2));
-        // Enter loads it.
+        // Enter loads it where it is and closes the browser.
         e.key(None, true, false, false);
-        assert!(e.menu.is_none());
-        assert_eq!(shared.string(0), "/k/Kick 2.wav");
-        // "None" is no file: it loads at once.
-        e.open_menu(
-            vec![row("None", Act::PickFile(0, String::new()))],
-            R::new(10.0, 400.0, 200.0, 28.0),
+        assert!(!e.browsing());
+        assert_eq!(shared.string(0), dir.join("Kick 1.wav").to_string_lossy());
+        // A click on the field opens it again in the same folder, with the
+        // loaded file selected.
+        e.mouse_down(1, 50.0, 80.0, false);
+        assert!(e.browsing());
+        let (b, f) = e.file_browser().unwrap();
+        b.settle(f);
+        assert_eq!(b.dir(), Some(dir.clone()));
+        assert_eq!(b.selected().unwrap().name, "Kick 1.wav");
+        assert_eq!(
+            f.store.recent.items[0],
+            dir.join("Kick 1.wav").to_string_lossy()
         );
-        e.menu_click(0, 1);
+        // One click plays, a second loads.
+        let r = b.row_rect(3);
+        e.mouse_down(1, r.cx(), r.cy(), false);
+        assert!(e.browsing());
+        e.mouse_down(1, r.cx(), r.cy(), false);
+        assert!(!e.browsing());
+        assert_eq!(shared.string(0), dir.join("Snare.wav").to_string_lossy());
+        // NO FILE clears the field.
+        e.mouse_down(1, 50.0, 80.0, false);
+        let r = e
+            .file_browser()
+            .unwrap()
+            .0
+            .button_rect(BHit::NoFile)
+            .unwrap();
+        e.mouse_down(1, r.cx(), r.cy(), false);
         assert_eq!(shared.string(0), "");
-        // Twice on a file loads it; with AUTO PREVIEW off once is enough.
-        e.open_menu(
-            vec![row("Kick 1", Act::PickFile(0, "/k/Kick 1.wav".into()))],
-            R::new(10.0, 400.0, 200.0, 28.0),
+        // Escape closes; nothing under the browser takes clicks.
+        e.mouse_down(1, 50.0, 80.0, false);
+        e.key(None, false, true, false);
+        assert!(!e.browsing());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn places_are_renamed_from_their_menu() {
+        let dir = sound_dir("rename");
+        let shared = Arc::new(Shared::with_extras(&P, 1, 0));
+        let mut e = file_editor(shared);
+        let places = vec![crate::filebrowse::Place {
+            name: "Sounds".into(),
+            path: dir.clone(),
+        }];
+        e.preview_browser(&dir, places, None, &[]);
+        let b = e.file_browser().unwrap().0;
+        // The side list: PLACES, Library, Sounds, ...
+        let r = b.side_rect(2);
+        e.mouse_down(3, r.cx(), r.cy(), false);
+        assert_eq!(labels(&e)[0], "Rename");
+        e.menu_pick(0, 1);
+        assert!(matches!(e.entry, Some(Entry::PlaceName { .. })));
+        for _ in 0..6 {
+            e.key(None, false, false, true);
+        }
+        for c in "Drums".chars() {
+            e.key(Some(c), false, false, false);
+        }
+        e.key(None, true, false, false);
+        assert_eq!(e.files.as_ref().unwrap().places.list[0].name, "Drums");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_browser_uploads_only_what_changed() {
+        let dir = sound_dir("upload");
+        let shared = Arc::new(Shared::with_extras(&P, 1, 0));
+        let mut e = file_editor(shared);
+        e.preview_browser(&dir, Vec::new(), None, &[]);
+        let area =
+            |r: &[(i32, i32, i32, i32)]| r.iter().map(|x| x.2 as i64 * x.3 as i64).sum::<i64>();
+        let whole = 980i64 * 594;
+        assert!(area(&e.tick()) >= whole / 2, "the first frame is drawn");
+        // Idle: nothing.
+        for _ in 0..3 {
+            let r = e.tick();
+            assert!(r.is_empty(), "{r:?}");
+        }
+        // Hovering a row: only that row changes on screen.
+        let r = e.file_browser().unwrap().0.row_rect(2);
+        e.mouse_move(r.cx(), r.cy());
+        let up = area(&e.tick());
+        assert!(
+            up > 0 && up < whole / 12,
+            "hover uploads {up} of {whole} pixels"
         );
-        e.menu_click(0, 1);
-        e.menu_click(0, 1);
-        assert_eq!(shared.string(0), "/k/Kick 1.wav");
-        e.settings.auto_preview = false;
-        e.open_menu(
-            vec![row("Kick 2", Act::PickFile(0, "/k/Kick 2.wav".into()))],
-            R::new(10.0, 400.0, 200.0, 28.0),
-        );
-        e.menu_click(0, 1);
-        assert_eq!(shared.string(0), "/k/Kick 2.wav");
+        // Closing draws the editor again.
+        e.key(None, false, true, false);
+        assert!(area(&e.tick()) >= whole / 2);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -142,3 +142,130 @@ pub fn snap<P: Plugin>(theme: &str, out: &Path, scale: f32, menu: Option<&str>) 
     ed.pixmap().save_png(out).expect("png");
     println!("{}", out.display());
 }
+
+/// A made-up sound collection for pictures of the file browser: invented
+/// machine and file names, short generated sounds (nothing is read from
+/// the user's own folders). Returns the folder to show and the places.
+pub fn demo_sounds(root: &Path) -> (std::path::PathBuf, Vec<crate::filebrowse::Place>) {
+    use std::f32::consts::TAU;
+    let lib = root.join("Sound Library");
+    let machine = lib.join("Analog Boxes/Rhythm Box 77");
+    let make = |dir: &Path, name: &str, rate: u32, ch: usize, secs: f32, kind: u32| {
+        let _ = std::fs::create_dir_all(dir);
+        let n = (rate as f32 * secs) as usize;
+        let mut noise = crate::dsp::Noise::new(kind + 1);
+        let s: Vec<f32> = (0..n)
+            .map(|i| {
+                let t = i as f32 / rate as f32;
+                let env = (-t * (3.0 + kind as f32 * 2.0)).exp();
+                let tone = (TAU * (50.0 + 40.0 * kind as f32) * t).sin();
+                0.5 * env * if kind % 3 == 2 { noise.next() } else { tone }
+            })
+            .collect();
+        let chans = vec![s; ch];
+        let _ = std::fs::write(dir.join(name), crate::wav::write(rate, 24, false, &chans));
+    };
+    for (k, (name, secs)) in [
+        ("BD Long.wav", 1.6),
+        ("BD Short.wav", 0.4),
+        ("BD Tape.wav", 0.9),
+        ("SD Snappy.wav", 0.5),
+        ("SD Brush.wav", 0.7),
+        ("RS Rim.wav", 0.15),
+        ("CP Clap.wav", 0.6),
+        ("CH Closed Hat.wav", 0.2),
+        ("OH Open Hat.wav", 1.1),
+        ("LT Low Tom.wav", 0.8),
+        ("MT Mid Tom.wav", 0.7),
+        ("HT High Tom.wav", 0.6),
+        ("CY Crash.wav", 2.8),
+        ("CB Cowbell.wav", 0.5),
+        ("MA Maracas.wav", 0.2),
+        ("Fill 120 BPM.wav", 2.0),
+        ("Groove 96 BPM.wav", 10.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (rate, ch) = match k % 4 {
+            0 => (44100, 1),
+            1 => (48000, 1),
+            2 => (44100, 2),
+            _ => (96000, 2),
+        };
+        make(&machine, name, rate, ch, secs, k as u32);
+    }
+    for set in ["Set A Dry", "Set B Saturated", "Set C Room"] {
+        make(&machine.join(set), "BD.wav", 44100, 1, 0.5, 1);
+    }
+    for m in ["Pulse Unit 12", "Oscar Drum 3", "Tin Can Rhythm"] {
+        make(
+            &lib.join("Analog Boxes").join(m),
+            "BD.wav",
+            44100,
+            1,
+            0.3,
+            0,
+        );
+    }
+    for m in ["Bit Crusher 64", "Sample Deck 8"] {
+        make(
+            &lib.join("Digital Boxes").join(m),
+            "SD.wav",
+            48000,
+            1,
+            0.3,
+            2,
+        );
+    }
+    make(
+        &root.join("Field Recordings/Rain"),
+        "Tin Roof.wav",
+        48000,
+        2,
+        4.0,
+        5,
+    );
+    make(&root.join("Downloads"), "Hits.wav", 44100, 2, 1.0, 3);
+    let place = |name: &str, p: std::path::PathBuf| crate::filebrowse::Place {
+        name: name.into(),
+        path: p,
+    };
+    let places = vec![
+        place("Sound library", lib.clone()),
+        place("Drum machines", lib.join("Analog Boxes")),
+        place("Field recordings", root.join("Field Recordings")),
+        place("Downloads", root.join("Downloads")),
+        place("Gig drive", root.join("Unplugged Drive")),
+    ];
+    (machine, places)
+}
+
+/// Open the file browser in a picture: `folder` for the folder picker
+/// (NIRUBEAT's MAKE KIT FROM FOLDER), else the first file field with a
+/// file selected, a star and the header of every row read.
+pub fn demo_browser(ed: &mut crate::gui::Editor, folder: bool) {
+    let root = std::env::temp_dir().join(format!("nirux-browser-demo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (start, places) = demo_sounds(&root);
+    let recent = [start.join("BD Long.wav"), start.join("SD Snappy.wav")];
+    if folder {
+        ed.preview_folder_browser(&start, places);
+    } else {
+        ed.preview_browser(&start, places, Some("CP Clap.wav"), &recent);
+    }
+    if let Some((b, f)) = ed.file_browser() {
+        // The path bar shows the made-up folders under "Home".
+        f.places.home = root.clone();
+        let _ = f
+            .store
+            .favourites
+            .toggle(&start.join("OH Open Hat.wav").to_string_lossy());
+        let _ = f
+            .store
+            .favourites
+            .toggle(&start.join("Set B Saturated").to_string_lossy());
+        b.settle(f);
+        b.dirty = true;
+    }
+}

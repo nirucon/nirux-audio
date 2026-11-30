@@ -101,6 +101,8 @@ pub struct Shared {
     pub preview: crate::preview::Preview,
     /// A plugin's request to pick a folder into a slot: (slot, start).
     folder_request: Mutex<Option<(usize, std::path::PathBuf)>>,
+    /// A plugin's request to open the file browser (`request_browse`).
+    browse_request: Mutex<Option<BrowseRequest>>,
     /// The host's name for the track this instance is on ("" if unknown).
     pub track_name: Mutex<String>,
     /// Words saved with the project (`Plugin::data_len`), lock-free.
@@ -115,6 +117,22 @@ pub struct Shared {
     /// Asks the host to call `process` again after the plugin let it
     /// sleep (CLAP request_process); see `wake`.
     pub on_wake: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+}
+
+/// What a plugin asks the file browser for (`Shared::request_browse`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BrowseRequest {
+    pub slot: usize,
+    /// Where to start when there is no last folder for `key`.
+    pub start: std::path::PathBuf,
+    /// The file types to show and pick, without the dot.
+    pub exts: Vec<String>,
+    /// "Use this folder" is offered (a kit that is a folder).
+    pub folders: bool,
+    /// A short title ("Choose a kit").
+    pub title: String,
+    /// The name its last folder is remembered under ("kits").
+    pub key: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -141,6 +159,7 @@ impl Shared {
             track_name: Mutex::new(String::new()),
             text_request: Mutex::new(None),
             folder_request: Mutex::new(None),
+            browse_request: Mutex::new(None),
             preview: Default::default(),
             data_gen: AtomicU64::new(0),
             params,
@@ -377,6 +396,24 @@ impl Shared {
 
     pub fn take_folder_request(&self) -> Option<(usize, std::path::PathBuf)> {
         self.folder_request
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+
+    /// Ask the editor to open its file browser for text slot `slot`: the
+    /// chosen file (one of `exts`), or with `folders` the chosen folder
+    /// too ("Use this folder"), goes into the slot. Call from
+    /// `display_mouse`.
+    pub fn request_browse(&self, req: BrowseRequest) {
+        *self
+            .browse_request
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(req);
+    }
+
+    pub fn take_browse_request(&self) -> Option<BrowseRequest> {
+        self.browse_request
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take()

@@ -500,6 +500,10 @@ impl Window {
             Event::LeaveNotify(_) => self.editor.leave(),
             Event::KeyPress(e) => {
                 let shift = e.state.contains(KeyButMask::SHIFT);
+                self.editor.set_mods(
+                    e.state.contains(KeyButMask::CONTROL),
+                    e.state.contains(KeyButMask::MOD1),
+                );
                 let sym = self.keysym(e.detail, shift);
                 let ch = match sym {
                     0x20..=0x7e => Some(sym as u8 as char),
