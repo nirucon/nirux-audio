@@ -185,7 +185,7 @@ fn float_param(params: &[HostParam]) -> u32 {
 }
 
 /// Test the CLAP build; returns its parameters for the other formats.
-pub fn clap(path: &str, gui: bool, interact: bool) -> Vec<HostParam> {
+pub fn clap(path: &str, gui: bool, slug: &str) -> Vec<HostParam> {
     let mut table = Vec::new();
     println!("CLAP {path}");
     unsafe {
@@ -441,7 +441,7 @@ pub fn clap(path: &str, gui: bool, interact: bool) -> Vec<HostParam> {
                 };
                 ((*p).process.unwrap())(p, &pr);
             };
-            clap_gui(p, &mut play, interact);
+            clap_gui(p, &mut play, slug);
         }
         ((*p).stop_processing.unwrap())(p);
         ((*p).deactivate.unwrap())(p);
@@ -452,7 +452,99 @@ pub fn clap(path: &str, gui: bool, interact: bool) -> Vec<HostParam> {
     table
 }
 
-unsafe fn clap_gui(p: *const clap_plugin, play: &mut dyn FnMut(), interact: bool) {
+/// A short 16-bit mono WAV of a decaying tone.
+fn test_wav(path: &std::path::Path, freq: f32) {
+    let rate = 44100u32;
+    let n = 4410usize;
+    let mut d = Vec::with_capacity(44 + n * 2);
+    d.extend_from_slice(b"RIFF");
+    d.extend_from_slice(&(36 + n as u32 * 2).to_le_bytes());
+    d.extend_from_slice(b"WAVEfmt ");
+    d.extend_from_slice(&16u32.to_le_bytes());
+    d.extend_from_slice(&1u16.to_le_bytes());
+    d.extend_from_slice(&1u16.to_le_bytes());
+    d.extend_from_slice(&rate.to_le_bytes());
+    d.extend_from_slice(&(rate * 2).to_le_bytes());
+    d.extend_from_slice(&2u16.to_le_bytes());
+    d.extend_from_slice(&16u16.to_le_bytes());
+    d.extend_from_slice(b"data");
+    d.extend_from_slice(&(n as u32 * 2).to_le_bytes());
+    for i in 0..n {
+        let t = i as f32 / rate as f32;
+        let v = (std::f32::consts::TAU * freq * t).sin() * (-t * 20.0).exp() * 0.5;
+        d.extend_from_slice(&((v * 32767.0) as i16).to_le_bytes());
+    }
+    std::fs::write(path, d).expect("test wav");
+}
+
+/// The plugin's saved state as text (to find a loaded file's path).
+unsafe fn saved_state(p: *const clap_plugin) -> String {
+    let state =
+        ((*p).get_extension.unwrap())(p, CLAP_EXT_STATE.as_ptr()) as *const clap_plugin_state;
+    STREAM.with(|s| *s.borrow_mut() = (Vec::new(), 0));
+    let os = clap_ostream {
+        ctx: std::ptr::null_mut(),
+        write: Some(os_write),
+    };
+    ((*state).save.unwrap())(p, &os);
+    STREAM.with(|s| String::from_utf8_lossy(&s.borrow().0).into_owned())
+}
+
+/// NIRUSAMPLE: open the file browser from the sample field, type a
+/// folder's path, find a file by typing and load it with Enter; open it
+/// again and load another file with two clicks. The editor is 980 x 594
+/// at 100 %; the browser's list starts at y 150 (rows of 20 px).
+unsafe fn browse_and_load(p: *const clap_plugin, xdo: &dyn Fn(&str) -> bool) {
+    let dir = std::env::temp_dir().join(format!("hosttest-browser-{}", std::process::id()));
+    let box_one = dir.join("Test Group/Box One");
+    std::fs::create_dir_all(&box_one).expect("test folder");
+    test_wav(&box_one.join("Kick A.wav"), 60.0);
+    test_wav(&box_one.join("Snare B.wav"), 200.0);
+    let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
+    // The sample field.
+    xdo("mousemove 166 124 click 1");
+    wait(400);
+    // Ctrl+L, clear, type the folder, Enter.
+    xdo("key ctrl+l");
+    wait(80);
+    xdo("key Escape");
+    wait(80);
+    let typed = std::process::Command::new("xdotool")
+        .args(["type", "--delay", "8", &box_one.to_string_lossy()])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    check(typed, "typed a folder into the browser");
+    wait(100);
+    xdo("key Return");
+    wait(300);
+    // Type-ahead to the snare, Enter loads it where it is.
+    xdo("type sn");
+    wait(200);
+    xdo("key Return");
+    wait(400);
+    let snare = box_one.join("Snare B.wav");
+    check(
+        saved_state(p).contains(&*snare.to_string_lossy()),
+        "the browser loaded a file by keyboard (path, type-ahead, Enter)",
+    );
+    // Open again: the same folder; the first row is Kick A.wav. One
+    // click plays it, a second loads it.
+    xdo("mousemove 166 124 click 1");
+    wait(400);
+    xdo("mousemove 300 160 click 1");
+    wait(250);
+    xdo("click 1");
+    wait(400);
+    let kick = box_one.join("Kick A.wav");
+    check(
+        saved_state(p).contains(&*kick.to_string_lossy()),
+        "the browser loaded a file with two clicks, in the folder used last",
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+unsafe fn clap_gui(p: *const clap_plugin, play: &mut dyn FnMut(), slug: &str) {
     let gui = ((*p).get_extension.unwrap())(p, CLAP_EXT_GUI.as_ptr()) as *const clap_plugin_gui;
     check(!gui.is_null(), "gui extension");
     check(
@@ -508,7 +600,9 @@ unsafe fn clap_gui(p: *const clap_plugin, play: &mut dyn FnMut(), interact: bool
             .map(|s| s.success())
             .unwrap_or(false)
     };
-    if interact && xdo("version") {
+    if slug == "nirusample" && xdo("version") {
+        browse_and_load(p, &xdo);
+    } else if slug == "nirutape" && xdo("version") {
         let before = get(1);
         xdo("mousemove 206 290 mousedown 1");
         std::thread::sleep(Duration::from_millis(80));
@@ -533,7 +627,7 @@ unsafe fn clap_gui(p: *const clap_plugin, play: &mut dyn FnMut(), interact: bool
             "a double click reset DRIVE to its default",
         );
     } else {
-        println!("  skip interaction: no xdotool");
+        println!("  skip interaction (none for this plugin, or no xdotool)");
     }
     if let Some(secs) = std::env::var("HOSTTEST_HOLD")
         .ok()

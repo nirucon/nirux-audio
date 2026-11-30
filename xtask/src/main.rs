@@ -182,7 +182,7 @@ fn main() {
                 }
                 let b = describe(&clap);
                 let name = &b.name;
-                let params = hosttest::clap(clap.to_str().unwrap(), gui, *slug == "nirutape");
+                let params = hosttest::clap(clap.to_str().unwrap(), gui, slug);
                 hosttest::vst3(
                     dir.join(format!("{name}.vst3/Contents/x86_64-linux/{name}.so"))
                         .to_str()

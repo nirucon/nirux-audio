@@ -29,8 +29,8 @@ jobs:
         run: cargo run --locked --release -p xtask -- bundle "$RUNNER_TEMP/dist"
       - name: Load the plugins like a host (CLAP, VST3, LV2, editors)
         run: |
-          Xvfb :99 -screen 0 1600x1000x24 -nolisten tcp &
-          sleep 1
+          Xvfb :99 -screen 0 1600x1000x24 -nolisten tcp -noreset &
+          sleep 2
           T=$(mktemp -d)
           HOME="$T" XDG_CONFIG_HOME="$T/.config" XDG_DATA_HOME="$T/.local/share" DISPLAY=:99 \
             target/release/xtask hosttest "$RUNNER_TEMP/dist"
