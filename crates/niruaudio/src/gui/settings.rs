@@ -5,6 +5,7 @@
 //! scale = 1.25        # 0.75, 0.9, 1, 1.25, 1.5 or 2; absent: from the DPI
 //! theme = "auto"      # or a NIRUX theme name such as "niru-nord"
 //! animate = true      # turn the tape reels
+//! auto_preview = true # file menus play a file when it is selected
 //! ```
 use super::theme::{config_home, flat_toml};
 use std::fs;
@@ -18,6 +19,9 @@ pub struct Settings {
     pub scale_set: bool,
     pub theme: String,
     pub animate: bool,
+    /// File menus play the selected file (a click, the arrow keys);
+    /// a double click or Enter loads it.
+    pub auto_preview: bool,
     stamp: Option<SystemTime>,
 }
 
@@ -28,6 +32,7 @@ impl Default for Settings {
             scale_set: false,
             theme: "auto".into(),
             animate: true,
+            auto_preview: true,
             stamp: None,
         }
     }
@@ -61,6 +66,7 @@ impl Settings {
                         }
                     }
                     "animate" => s.animate = v != "false",
+                    "auto_preview" => s.auto_preview = v != "false",
                     _ => {}
                 }
             }
@@ -71,8 +77,8 @@ impl Settings {
 
     pub fn save(&mut self) {
         let text = format!(
-            "# NIRUX audio plugin editors (all plugins share this file)\nscale = {}\ntheme = \"{}\"\nanimate = {}\n",
-            self.scale, self.theme, self.animate
+            "# NIRUX audio plugin editors (all plugins share this file)\nscale = {}\ntheme = \"{}\"\nanimate = {}\nauto_preview = {}\n",
+            self.scale, self.theme, self.animate, self.auto_preview
         );
         let p = path();
         if let Some(dir) = p.parent() {
@@ -92,8 +98,10 @@ impl Settings {
             return false;
         }
         let fresh = Settings::load();
-        let changed =
-            fresh.scale != self.scale || fresh.theme != self.theme || fresh.animate != self.animate;
+        let changed = fresh.scale != self.scale
+            || fresh.theme != self.theme
+            || fresh.animate != self.animate
+            || fresh.auto_preview != self.auto_preview;
         let keep_scale = !fresh.scale_set;
         let old_scale = self.scale;
         *self = fresh;

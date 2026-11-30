@@ -1030,3 +1030,80 @@ fn the_kits_command_gives_a_big_machine_its_own_submenu() {
     assert_eq!(rows.iter().filter(|r| r.sfz.is_some()).count(), 1);
     std::fs::remove_dir_all(&base).unwrap();
 }
+
+#[test]
+fn a_preview_plays_through_the_plugin_output() {
+    use niruaudio::plugin::{Instance, Status};
+    let dir = tmp("preview");
+    let f = dir.join("Kick7.wav");
+    write_wav(&f, "kick");
+    let shared = new_shared::<NiruBeat>();
+    let mut inst: Instance<NiruBeat> = Instance::new(shared.clone());
+    inst.activate(48000.0, 512);
+    let mut l = vec![0.0f32; 512];
+    let mut r = vec![0.0f32; 512];
+    let mut run = |inst: &mut Instance<NiruBeat>| {
+        l.fill(0.0);
+        r.fill(0.0);
+        let outs = [l.as_mut_ptr(), r.as_mut_ptr()];
+        let st = unsafe {
+            inst.process(
+                &[],
+                &outs,
+                512,
+                Transport::default(),
+                &mut std::iter::empty(),
+            )
+        };
+        (l.iter().fold(0.0f32, |m, v| m.max(v.abs())), st)
+    };
+    // Silent without notes or a preview.
+    assert!(run(&mut inst).0 < 1e-4);
+    shared.request_preview(f.to_str().unwrap());
+    let start = std::time::Instant::now();
+    let (peak, status) = loop {
+        let (p, s) = run(&mut inst);
+        if p > 0.05 {
+            break (p, s);
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "no preview heard"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    };
+    assert!(peak < 1.0);
+    assert_eq!(status, Status::Sound);
+    assert!(shared
+        .preview
+        .playing
+        .load(std::sync::atomic::Ordering::Acquire));
+    // The variant control auditions through the same path.
+    let n = shared
+        .preview
+        .requests
+        .load(std::sync::atomic::Ordering::Relaxed);
+    write_wav(&dir.join("Kick8.wav"), "kick");
+    shared.set_string(KICK, f.to_str().unwrap());
+    crate::variants::forget();
+    assert!(crate::variants::step(&shared, KICK, 1));
+    assert_eq!(
+        shared
+            .preview
+            .requests
+            .load(std::sync::atomic::Ordering::Relaxed),
+        n + 1
+    );
+    shared.stop_preview();
+    let start = std::time::Instant::now();
+    while shared
+        .preview
+        .playing
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        run(&mut inst);
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    }
+    inst.deactivate();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

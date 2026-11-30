@@ -24,6 +24,9 @@ pub const ID_EDIT: u32 = 1;
 pub const ID_FX: u32 = 2;
 pub const ID_RECORD: u32 = 3;
 pub const ID_LIBRARY: u32 = 4;
+/// PLAY/STOP and LOOP next to the page tabs, on every page (0.10).
+pub const ID_TRANSPORT: u32 = 5;
+pub const TRANSPORT_R: R = R::new(772.0, 58.0, 192.0, 28.0);
 
 /// What a mouse drag is doing.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -46,6 +49,11 @@ pub enum Drag {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Act {
+    /// The always-visible PLAY/STOP: the whole sample, or the selection
+    /// on the EDIT page.
+    Transport,
+    /// LOOP for `Transport`.
+    TransportLoop,
     Undo,
     Redo,
     Play,
@@ -408,6 +416,33 @@ fn status(out: &mut Vec<Item>, s: &Studio, st: &State, r: R) {
     } else {
         out.push(text(r.x, r.y + 6.0, Align::Left, 9.5, st.note.clone()));
     }
+}
+
+/// PLAY/STOP and LOOP, reachable on every page without a keyboard.
+fn transport(s: &Studio, st: &State, rr: R) -> Vec<Item> {
+    let playing = s.player.is_playing();
+    vec![
+        Item::Button {
+            r: R::new(rr.x, rr.y, 118.0, rr.h),
+            label: if playing {
+                "STOP".into()
+            } else {
+                "PLAY".into()
+            },
+            act: Act::Transport,
+            lit: playing,
+            lamp: true,
+            help: "Play the sample (EDIT: the selection) or stop",
+        },
+        Item::Button {
+            r: R::new(rr.x + 126.0, rr.y, rr.w - 126.0, rr.h),
+            label: "LOOP".into(),
+            act: Act::TransportLoop,
+            lit: st.loop_all,
+            lamp: true,
+            help: "PLAY loops until STOP",
+        },
+    ]
 }
 
 fn edit_page(s: &Studio, st: &State, rr: R) -> Vec<Item> {
@@ -1358,6 +1393,7 @@ fn items(id: u32, s: &Studio, st: &State, rect: R) -> Vec<Item> {
         ID_FX => fx_page(s, st, rect),
         ID_RECORD => record_page(s, st, rect),
         ID_LIBRARY => library_page(s, st, rect),
+        ID_TRANSPORT => transport(s, st, rect),
         _ => Vec::new(),
     }
 }
@@ -2066,6 +2102,31 @@ fn zoom(st: &mut State, factor: f32, around: usize) {
 
 fn act_on(s: &Arc<Studio>, act: Act, shared: &Shared) {
     match act {
+        Act::Transport => {
+            if s.player.is_playing() {
+                s.stop();
+            } else {
+                let on_edit =
+                    shared.scope[crate::sample::S_PAGE].get() as usize == crate::studio::PAGE_EDIT;
+                let (a, b, looped) = {
+                    let st = s.state();
+                    let (a, b) = if on_edit && st.has_selection() {
+                        st.sel
+                    } else {
+                        (0, st.audio.len())
+                    };
+                    (a, b, st.loop_all)
+                };
+                s.play_range(a, b, looped);
+            }
+        }
+        Act::TransportLoop => {
+            {
+                let mut st = s.state();
+                st.loop_all = !st.loop_all;
+            }
+            s.bump();
+        }
         Act::Undo => s.run("Undo", |s| s.undo(false)),
         Act::Redo => s.run("Redo", |s| s.undo(true)),
         Act::Play | Act::PlayLoop => {

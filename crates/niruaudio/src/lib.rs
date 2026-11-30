@@ -15,5 +15,7 @@ pub mod gui;
 pub mod param;
 pub mod plugin;
 pub mod preset;
+pub mod preview;
 pub mod shared;
+pub mod wav;
 pub mod wrap;

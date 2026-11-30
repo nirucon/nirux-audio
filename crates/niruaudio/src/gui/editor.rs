@@ -228,6 +228,8 @@ enum Act {
     Folders(usize, std::path::PathBuf),
     /// Put this folder into text slot `slot`.
     PickFolder(usize, std::path::PathBuf),
+    /// Turn AUTO PREVIEW on or off, then show widget `w`'s menu again.
+    AutoPreview(usize),
     None,
 }
 
@@ -388,6 +390,8 @@ pub struct Editor {
     pub resize_to: Option<(u32, u32)>,
     pub want_focus: bool,
     pub want_open: Option<std::path::PathBuf>,
+    /// The last file row clicked in a menu (a second click loads it).
+    file_click: Option<(usize, Instant)>,
 }
 
 fn pixmap(w: u32, h: u32) -> Pixmap {
@@ -467,6 +471,7 @@ impl Editor {
             resize_to: None,
             want_focus: false,
             want_open: None,
+            file_click: None,
         };
         e.reload_user();
         e.rebuild();
@@ -863,7 +868,7 @@ impl Editor {
         if self.menu.is_some() {
             match hit {
                 Some(Hit::Menu(i)) => {
-                    self.menu_pick(i, button);
+                    self.menu_click(i, button);
                     if self.menu.is_none() && searching {
                         if let Some(Entry::Search { .. }) = self.entry {
                             self.entry = None;
@@ -1078,6 +1083,7 @@ impl Editor {
                 if escape {
                     self.menu = None;
                     self.full = true;
+                    self.shared.stop_preview();
                     return true;
                 }
                 if enter {
@@ -1190,6 +1196,8 @@ impl Editor {
                 m.scroll = idx + 1 - m.rows;
             }
             self.full = true;
+            // Up and down through a folder: hear each file.
+            self.preview_row(idx);
             return true;
         }
         if self.entry.is_some() {
@@ -1755,6 +1763,54 @@ impl Editor {
         self.open_menu(items, anchor);
     }
 
+    /// The file a menu row would load or import, if it can be heard.
+    fn row_file(&self, i: usize) -> Option<String> {
+        let item = self.menu.as_ref()?.items.get(i)?;
+        let path = match &item.act {
+            Act::PickFile(_, p) if !p.is_empty() => p.clone(),
+            Act::Import(_, p) => p.to_string_lossy().into_owned(),
+            _ => return None,
+        };
+        let zip = path.to_ascii_lowercase().ends_with(".zip");
+        (!zip).then_some(path)
+    }
+
+    /// AUTO PREVIEW: play the file of row `i`, if it has one.
+    fn preview_row(&mut self, i: usize) -> bool {
+        if !self.settings.auto_preview {
+            return false;
+        }
+        match self.row_file(i) {
+            Some(p) => {
+                self.shared.request_preview(&p);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// A click in a menu. With AUTO PREVIEW on, the first click on a file
+    /// plays it and keeps the menu open; a second click on it (or Enter)
+    /// loads it.
+    fn menu_click(&mut self, i: usize, button: u8) {
+        if button == 1 && self.settings.auto_preview && self.row_file(i).is_some() {
+            let again = self
+                .file_click
+                .is_some_and(|(r, t)| r == i && t.elapsed() < Duration::from_millis(1500));
+            if !again {
+                self.preview_row(i);
+                self.file_click = Some((i, Instant::now()));
+                if let Some(m) = self.menu.as_mut() {
+                    m.hover = Some(i);
+                }
+                self.full = true;
+                return;
+            }
+        }
+        self.file_click = None;
+        self.menu_pick(i, button);
+    }
+
     fn menu_pick(&mut self, i: usize, button: u8) {
         let Some(item) = self.menu.as_ref().and_then(|m| m.items.get(i)).cloned() else {
             return;
@@ -1810,7 +1866,16 @@ impl Editor {
                     self.want_open = Some(d);
                 }
             }
+            Act::AutoPreview(w) => {
+                self.settings.auto_preview = !self.settings.auto_preview;
+                self.settings.save();
+                if !self.settings.auto_preview {
+                    self.shared.stop_preview();
+                }
+                self.open_file_menu(w);
+            }
             Act::PickFile(w, path) => {
+                self.shared.stop_preview();
                 if let Some(Widget::File { slot, .. }) = self.spec.widgets.get(w) {
                     self.shared.set_string(*slot, &path);
                     let name = std::path::Path::new(&path)
@@ -1937,6 +2002,19 @@ impl Editor {
         .into_iter()
         .find(|d| d.is_dir())
         .unwrap_or(home);
+        items.push(Item {
+            label: format!(
+                "Auto preview\t{}",
+                if self.settings.auto_preview {
+                    "on: click hears, twice loads"
+                } else {
+                    "off"
+                }
+            ),
+            header: false,
+            checked: self.settings.auto_preview,
+            act: Act::AutoPreview(w),
+        });
         items.push(Item {
             label: format!("Import files or a zip ({})", exts.join(", ")),
             header: false,
@@ -3860,5 +3938,84 @@ mod tests {
         e.menu_pick(1, 1);
         assert!(e.menu.is_none());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn file_menus_preview_on_a_click_and_load_on_the_second() {
+        let spec = EditorSpec {
+            width: 820.0,
+            height: 480.0,
+            widgets: vec![Widget::File {
+                slot: 0,
+                rect: R::new(10.0, 400.0, 200.0, 28.0),
+                label: "File",
+                exts: &["wav"],
+                library: "niruaudio-preview-test-no-such-library",
+                link: None,
+            }],
+            ..Default::default()
+        };
+        let shared = Arc::new(Shared::with_extras(&P, 1, 0));
+        let mut e = Editor::new(spec, &INFO, &P, &[], shared.clone(), 1.0);
+        e.settings.auto_preview = true;
+        e.open_menu(
+            vec![
+                head("LIBRARY"),
+                row("Kick 1", Act::PickFile(0, "/k/Kick 1.wav".into())),
+                row("Kick 2", Act::PickFile(0, "/k/Kick 2.wav".into())),
+                row("None", Act::PickFile(0, String::new())),
+            ],
+            R::new(10.0, 400.0, 200.0, 28.0),
+        );
+        let n0 = shared
+            .preview
+            .requests
+            .load(std::sync::atomic::Ordering::Relaxed);
+        e.menu_click(1, 1);
+        assert!(e.menu.is_some(), "the first click only plays");
+        assert_eq!(shared.string(0), "");
+        assert_eq!(
+            shared
+                .preview
+                .requests
+                .load(std::sync::atomic::Ordering::Relaxed),
+            n0 + 1
+        );
+        // Down: the next file plays.
+        e.nav(Nav::Down);
+        assert_eq!(
+            shared
+                .preview
+                .requests
+                .load(std::sync::atomic::Ordering::Relaxed),
+            n0 + 2
+        );
+        assert_eq!(e.menu.as_ref().unwrap().hover, Some(2));
+        // Enter loads it.
+        e.key(None, true, false, false);
+        assert!(e.menu.is_none());
+        assert_eq!(shared.string(0), "/k/Kick 2.wav");
+        // "None" is no file: it loads at once.
+        e.open_menu(
+            vec![row("None", Act::PickFile(0, String::new()))],
+            R::new(10.0, 400.0, 200.0, 28.0),
+        );
+        e.menu_click(0, 1);
+        assert_eq!(shared.string(0), "");
+        // Twice on a file loads it; with AUTO PREVIEW off once is enough.
+        e.open_menu(
+            vec![row("Kick 1", Act::PickFile(0, "/k/Kick 1.wav".into()))],
+            R::new(10.0, 400.0, 200.0, 28.0),
+        );
+        e.menu_click(0, 1);
+        e.menu_click(0, 1);
+        assert_eq!(shared.string(0), "/k/Kick 1.wav");
+        e.settings.auto_preview = false;
+        e.open_menu(
+            vec![row("Kick 2", Act::PickFile(0, "/k/Kick 2.wav".into()))],
+            R::new(10.0, 400.0, 200.0, 28.0),
+        );
+        e.menu_click(0, 1);
+        assert_eq!(shared.string(0), "/k/Kick 2.wav");
     }
 }

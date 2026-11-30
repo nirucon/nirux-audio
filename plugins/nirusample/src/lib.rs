@@ -302,7 +302,12 @@ pub fn editor_spec() -> EditorSpec {
         });
         pages.push(page as u8);
     }
-    let _ = ALL_PAGES;
+    // PLAY/STOP and LOOP on every page.
+    w.push(Widget::Display {
+        rect: ui::TRANSPORT_R,
+        id: ui::ID_TRANSPORT,
+    });
+    pages.push(ALL_PAGES);
     EditorSpec {
         width: WIDTH_PX,
         height: HEIGHT_PX,
@@ -426,6 +431,12 @@ impl Plugin for NiruSample {
 
     fn instrument_input() -> bool {
         true
+    }
+
+    fn decode_preview(path: &std::path::Path) -> Option<(Vec<Vec<f32>>, u32)> {
+        // Every format NIRUSAMPLE loads, the first ten seconds.
+        let d = decode::decode_file(path, 192_000 * 10).ok()?;
+        Some((d.channels, d.rate))
     }
 
     fn busy(&self) -> bool {

@@ -241,6 +241,17 @@ pub trait Plugin: Send + 'static {
     fn lcd_note(_shared: &Shared) -> String {
         String::new()
     }
+    /// Whether the instance plays file previews (`crate::preview`): by
+    /// default the plugins that load files.
+    fn preview() -> bool {
+        !Self::strings().is_empty()
+    }
+    /// Decode a file for a preview: channels and rate. WAV by default; a
+    /// plugin with its own decoders (more formats) gives them here.
+    /// Runs on the preview worker thread.
+    fn decode_preview(path: &std::path::Path) -> Option<(Vec<Vec<f32>>, u32)> {
+        crate::preview::decode_wav(path)
+    }
     /// Slots in `Shared::scope` for data the editor draws (a spectrum, a
     /// gain curve). The plugin decides what they mean.
     fn scope_len() -> usize {
@@ -338,6 +349,7 @@ pub fn audio_inputs<P: Plugin>() -> u32 {
 pub fn new_shared<P: Plugin>() -> Arc<Shared> {
     let mut s = Shared::with_extras(P::params(), P::strings().len(), P::scope_len());
     s.init_data(P::data_len());
+    s.preview.set_decoder(P::decode_preview);
     Arc::new(s)
 }
 
@@ -358,6 +370,16 @@ pub struct Instance<P: Plugin> {
     /// Samples of silence seen in a row (input and output).
     silent_for: usize,
     vu: [[f32; 2]; 2],
+    /// The preview that plays and where (`crate::preview`).
+    pv: Option<Box<crate::preview::Clip>>,
+    pv_pos: usize,
+    pv_quit: Option<Arc<std::sync::atomic::AtomicBool>>,
+}
+
+impl<P: Plugin> Drop for Instance<P> {
+    fn drop(&mut self) {
+        self.stop_worker();
+    }
 }
 
 /// The result of a block, for formats that let the plugin sleep.
@@ -383,6 +405,15 @@ impl<P: Plugin> Instance<P> {
             slice_notes: Vec::with_capacity(1024),
             silent_for: 0,
             vu: [[0.0; 2]; 2],
+            pv: None,
+            pv_pos: 0,
+            pv_quit: None,
+        }
+    }
+
+    fn stop_worker(&mut self) {
+        if let Some(q) = self.pv_quit.take() {
+            q.store(true, Ordering::Release);
         }
     }
 
@@ -399,10 +430,16 @@ impl<P: Plugin> Instance<P> {
             self.sc = [vec![0.0; self.max_block], vec![0.0; self.max_block]];
         }
         self.silent_for = 0;
+        if P::preview() && self.pv_quit.is_none() {
+            let q = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            crate::preview::spawn(&self.shared, q.clone());
+            self.pv_quit = Some(q);
+        }
     }
 
     pub fn deactivate(&mut self) {
         self.plugin = None;
+        self.stop_worker();
     }
 
     pub fn reset(&mut self) {
@@ -561,6 +598,21 @@ impl<P: Plugin> Instance<P> {
                     }
                 }
             }
+            // A file preview, mixed into the main output.
+            if shared.preview.take(&mut self.pv) {
+                self.pv_pos = 0;
+            }
+            if let Some(c) = self.pv.as_ref() {
+                let left = c.l.len().saturating_sub(self.pv_pos).min(len);
+                for k in 0..left {
+                    l[k] += c.l[self.pv_pos + k];
+                    r[k] += c.r[self.pv_pos + k];
+                }
+                self.pv_pos += left;
+                if left < len && self.pv_pos >= c.l.len() {
+                    shared.preview.playing.store(false, Ordering::Release);
+                }
+            }
             for (c, buf) in [&*l, &*r].into_iter().enumerate() {
                 for &s in buf.iter() {
                     out_peak[c] = out_peak[c].max(s.abs());
@@ -615,6 +667,7 @@ impl<P: Plugin> Instance<P> {
         if self.silent_for > (self.sample_rate * 2.0) as usize
             && !P::self_noise(&self.values)
             && !plugin.busy()
+            && !shared.preview.playing.load(Ordering::Acquire)
         {
             Status::Silent
         } else {

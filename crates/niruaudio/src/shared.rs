@@ -97,6 +97,8 @@ pub struct Shared {
     pub scope: Box<[AtomicF32]>,
     /// A plugin's request to type text into a slot: (prompt, slot).
     text_request: Mutex<Option<(String, usize)>>,
+    /// Hearing a file before loading it (`crate::preview`).
+    pub preview: crate::preview::Preview,
     /// A plugin's request to pick a folder into a slot: (slot, start).
     folder_request: Mutex<Option<(usize, std::path::PathBuf)>>,
     /// The host's name for the track this instance is on ("" if unknown).
@@ -139,6 +141,7 @@ impl Shared {
             track_name: Mutex::new(String::new()),
             text_request: Mutex::new(None),
             folder_request: Mutex::new(None),
+            preview: Default::default(),
             data_gen: AtomicU64::new(0),
             params,
             values: params.iter().map(|p| AtomicF32::new(p.default)).collect(),
@@ -377,6 +380,18 @@ impl Shared {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take()
+    }
+
+    /// Play `path` through the plugin's output (a file menu, a sample
+    /// browser); it replaces a preview that plays. Not the audio thread.
+    pub fn request_preview(&self, path: &str) {
+        self.preview.request(path);
+        self.wake();
+    }
+
+    /// Stop a preview.
+    pub fn stop_preview(&self) {
+        self.preview.stop();
     }
 
     pub fn set_status(&self, text: &str) {

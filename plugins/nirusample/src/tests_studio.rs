@@ -583,3 +583,73 @@ fn missing_pipewire_tools_give_a_clear_message() {
     let note = s.state().note.clone();
     assert!(note.contains("PipeWire"), "{note}");
 }
+
+#[test]
+fn play_and_stop_work_on_every_page() {
+    let _g = serial();
+    let _h = Home::new("transport");
+    let (mut p, shared) = plugin();
+    let a = Audio::new(SR, vec![tone(440.0, 1.0, 0.5)]);
+    with_work(&mut p, &shared, a.clone());
+    let s = p.studio.clone();
+    let rect = crate::ui::TRANSPORT_R;
+    let click = |label: &str| {
+        let (x, y, _) = crate::ui::click_spots(crate::ui::ID_TRANSPORT, rect, &shared)
+            .into_iter()
+            .find(|c| c.2 == label)
+            .unwrap_or_else(|| {
+                panic!(
+                    "no {label} in {:?}",
+                    crate::ui::click_spots(crate::ui::ID_TRANSPORT, rect, &shared)
+                )
+            });
+        let down = niruaudio::gui::editor::MouseEvent::Down {
+            button: 1,
+            shift: false,
+            double: false,
+        };
+        crate::ui::mouse(
+            crate::ui::ID_TRANSPORT,
+            down,
+            x - rect.x,
+            y - rect.y,
+            rect,
+            &shared,
+        );
+    };
+    // The LIBRARY page: PLAY plays the whole sample at its root.
+    shared.scope[crate::sample::S_PAGE].set(crate::studio::PAGE_LIBRARY as f32);
+    click("PLAY");
+    until(&mut p, &shared, |p| {
+        p.studio.player.playing.load(Ordering::Acquire)
+    });
+    assert!(p.busy());
+    let v = defaults();
+    let (mut l, mut r) = (vec![0.0; 512], vec![0.0; 512]);
+    p.process(&v, &ctx(&shared, &[]), &mut l, &mut r);
+    assert!(l.iter().any(|x| x.abs() > 0.05), "it is heard");
+    assert!(crate::ui::help(crate::ui::ID_TRANSPORT, 5.0, 5.0, rect, &shared).is_some());
+    // The same button now stops.
+    click("STOP");
+    until(&mut p, &shared, |p| {
+        !p.busy() && !p.studio.player.is_playing()
+    });
+    // EDIT with a selection: only the selection, looped with LOOP.
+    shared.scope[crate::sample::S_PAGE].set(crate::studio::PAGE_EDIT as f32);
+    s.state().sel = (1000, 5000);
+    click("LOOP");
+    assert!(s.state().loop_all);
+    click("PLAY");
+    until(&mut p, &shared, |p| {
+        p.studio.player.playing.load(Ordering::Acquire)
+    });
+    // Looped: still playing after more than the 4000 frames.
+    for _ in 0..30 {
+        p.process(&v, &ctx(&shared, &[]), &mut l, &mut r);
+    }
+    assert!(p.busy());
+    click("STOP");
+    until(&mut p, &shared, |p| {
+        !p.busy() && !p.studio.player.is_playing()
+    });
+}

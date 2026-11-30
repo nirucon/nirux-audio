@@ -958,13 +958,17 @@ fn the_editor_fits_and_uses_every_parameter() {
     // 0.9: 34 px taller for the page tabs.
     assert!(spec.width <= 980.0 && spec.height <= 594.0);
     assert_eq!(spec.widget_page.len(), spec.widgets.len());
-    // The tabs lie above everything on the PLAY page.
+    // The tabs lie above everything on the PLAY page (PLAY/STOP and LOOP
+    // sit beside them, 0.10).
+    let tabs = spec.page_tabs;
+    assert!(crate::ui::TRANSPORT_R.x > tabs.right());
+    assert!(crate::ui::TRANSPORT_R.bottom() < crate::WAVE_RECT.y - 20.0);
     let top = spec
         .widgets
         .iter()
         .filter_map(|w| match w {
             Widget::File { rect, .. } | Widget::Switch { rect, .. } => Some(rect.y - 15.0),
-            Widget::Display { rect, .. } => Some(rect.y),
+            Widget::Display { rect, .. } if rect.x < tabs.right() => Some(rect.y),
             _ => None,
         })
         .fold(f32::MAX, f32::min);
@@ -1045,6 +1049,9 @@ fn the_editor_fits_and_uses_every_parameter() {
         .map(|(i, _)| PARAMS[i].key)
         .collect();
     assert!(missing.is_empty(), "{missing:?}");
+    // PLAY/STOP and LOOP are on every page, so on PLAY too.
+    let t = crate::ui::TRANSPORT_R;
+    boxes.push((t.x, t.y, t.right(), t.bottom(), "transport".into()));
     for i in 0..boxes.len() {
         for j in i + 1..boxes.len() {
             let (a, b) = (&boxes[i], &boxes[j]);

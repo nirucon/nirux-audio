@@ -80,5 +80,7 @@ pub fn step(shared: &Shared, v: usize, d: i32) -> bool {
     let n = list.len() as i32;
     let j = (i + d).rem_euclid(n) as usize;
     shared.set_string(v, &list[j]);
+    // Hear it at once, the way the file menus' AUTO PREVIEW does.
+    shared.request_preview(&list[j]);
     true
 }

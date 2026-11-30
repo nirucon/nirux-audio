@@ -153,6 +153,8 @@ pub struct Take {
 }
 
 pub struct State {
+    /// The always-visible PLAY loops (LOOP next to the tabs).
+    pub loop_all: bool,
     // The work.
     pub audio: Arc<Audio>,
     pub peaks: Arc<Peaks>,
@@ -228,6 +230,7 @@ impl State {
     fn new(sr: f32) -> State {
         let audio = Arc::new(Audio::silence(sr, 1, 0));
         State {
+            loop_all: false,
             peaks: Arc::new(Peaks::new(&audio)),
             audio,
             name: String::new(),
