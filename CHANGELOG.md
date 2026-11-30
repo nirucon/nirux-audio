@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.11.0 (unreleased)
+## 0.11.0 (2026-11-30)
 
 - **A file browser for every plugin that loads files.** Clicking a file
   field (NIRUSAMPLE's sample, NIRUBEAT's voice sample, NIRUSPACE's impulse
