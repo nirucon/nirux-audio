@@ -5,7 +5,10 @@
 //! The thread wakes 30 times a second while something moves (meters, the
 //! reels, a drag) and about eight times a second when idle, to notice
 //! automation and sound starting. It draws only what changed and uploads
-//! only those rectangles.
+//! only the pixels that changed (`Editor::tick`), through MIT-SHM when the
+//! X server offers it (a local display), else with plain PutImage, and
+//! waits for the server to take each frame before drawing the next, so a
+//! busy editor never floods the X server the host draws with.
 use super::editor::Editor;
 use super::EditorSpec;
 use crate::param::ParamInfo;
@@ -17,6 +20,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 use x11rb::connection::{Connection, RequestConnection};
+use x11rb::protocol::shm::ConnectionExt as _;
 use x11rb::protocol::xproto::{
     ConnectionExt as _, CreateGCAux, CreateWindowAux, EventMask, ImageFormat, InputFocus,
     KeyButMask, WindowClass,
@@ -156,6 +160,63 @@ struct Window {
     min_code: u8,
     max_bytes: usize,
     visible: bool,
+    /// The shared memory image (MIT-SHM), when the server has it.
+    shm: Option<Shm>,
+    /// Uploads were sent since the last sync with the server.
+    sent: bool,
+}
+
+/// A shared memory segment the size of the window, attached to the server.
+struct Shm {
+    seg: u32,
+    addr: *mut u8,
+    w: usize,
+    h: usize,
+}
+
+impl Shm {
+    fn new(conn: &RustConnection, w: usize, h: usize) -> Option<Shm> {
+        conn.shm_query_version().ok()?.reply().ok()?;
+        let size = (w * h * 4).max(4);
+        unsafe {
+            let id = libc::shmget(libc::IPC_PRIVATE, size, libc::IPC_CREAT | 0o600);
+            if id < 0 {
+                return None;
+            }
+            let addr = libc::shmat(id, std::ptr::null(), 0);
+            if addr as isize == -1 {
+                libc::shmctl(id, libc::IPC_RMID, std::ptr::null_mut());
+                return None;
+            }
+            let seg = conn.generate_id().ok();
+            let ok = seg.is_some_and(|seg| {
+                conn.shm_attach(seg, id as u32, true)
+                    .ok()
+                    .and_then(|c| c.check().ok())
+                    .is_some()
+            });
+            // Freed once both sides have detached.
+            libc::shmctl(id, libc::IPC_RMID, std::ptr::null_mut());
+            if !ok {
+                libc::shmdt(addr);
+                return None;
+            }
+            Some(Shm {
+                seg: seg?,
+                addr: addr as *mut u8,
+                w,
+                h,
+            })
+        }
+    }
+
+    fn free(self, conn: &RustConnection) {
+        let _ = conn.shm_detach(self.seg);
+        let _ = conn.flush();
+        unsafe {
+            libc::shmdt(self.addr as *const libc::c_void);
+        }
+    }
 }
 
 impl Window {
@@ -223,6 +284,8 @@ impl Window {
             min_code,
             max_bytes,
             visible: true,
+            shm: None,
+            sent: false,
         })
     }
 
@@ -237,9 +300,21 @@ impl Window {
         }
     }
 
-    fn upload(&self, x: i32, y: i32, w: i32, h: i32) {
-        let pm = self.editor.pixmap();
-        let (pw, ph) = (pm.width() as i32, pm.height() as i32);
+    /// Wait until the server has taken what was sent (the shared image
+    /// may then be written again, and the next frame never piles up).
+    fn sync(&mut self) {
+        if std::mem::take(&mut self.sent) {
+            if let Ok(c) = self.conn.get_input_focus() {
+                let _ = c.reply();
+            }
+        }
+    }
+
+    fn upload(&mut self, x: i32, y: i32, w: i32, h: i32) {
+        let (pw, ph) = {
+            let pm = self.editor.pixmap();
+            (pm.width() as i32, pm.height() as i32)
+        };
         let x0 = x.clamp(0, pw);
         let y0 = y.clamp(0, ph);
         let x1 = (x + w).clamp(0, pw);
@@ -247,6 +322,55 @@ impl Window {
         if x1 <= x0 || y1 <= y0 {
             return;
         }
+        self.sent = true;
+        if (self.depth == 24 || self.depth == 32)
+            && std::env::var_os("NIRUX_AUDIO_NO_SHM").is_none()
+        {
+            let size_ok = self
+                .shm
+                .as_ref()
+                .is_some_and(|m| m.w == pw as usize && m.h == ph as usize);
+            if !size_ok {
+                if let Some(old) = self.shm.take() {
+                    self.sync();
+                    old.free(&self.conn);
+                }
+                self.shm = Shm::new(&self.conn, pw as usize, ph as usize);
+            }
+            if let Some(m) = &self.shm {
+                let src = self.editor.pixmap().data();
+                let dst = unsafe { std::slice::from_raw_parts_mut(m.addr, m.w * m.h * 4) };
+                for yy in y0..y1 {
+                    let row = yy as usize * pw as usize;
+                    for px in x0 as usize..x1 as usize {
+                        let i = (row + px) * 4;
+                        dst[i] = src[i + 2];
+                        dst[i + 1] = src[i + 1];
+                        dst[i + 2] = src[i];
+                        dst[i + 3] = 255;
+                    }
+                }
+                let _ = self.conn.shm_put_image(
+                    self.win,
+                    self.gc,
+                    pw as u16,
+                    ph as u16,
+                    x0 as u16,
+                    y0 as u16,
+                    (x1 - x0) as u16,
+                    (y1 - y0) as u16,
+                    x0 as i16,
+                    y0 as i16,
+                    self.depth,
+                    ImageFormat::Z_PIXMAP.into(),
+                    false,
+                    m.seg,
+                    0,
+                );
+                return;
+            }
+        }
+        let pm = self.editor.pixmap();
         let rw = (x1 - x0) as usize;
         let rows_per = (self.max_bytes / (rw * 4)).max(1);
         let src = pm.data();
@@ -320,6 +444,8 @@ impl Window {
             for (x, y, w, h) in self.editor.tick() {
                 self.upload(x, y, w, h);
             }
+            let _ = self.conn.flush();
+            self.sync();
             if let Some(size) = self.editor.resize_to.take() {
                 let _ = self.conn.configure_window(
                     self.win,
@@ -418,6 +544,10 @@ impl Window {
     }
 
     fn close(&mut self) {
+        self.sync();
+        if let Some(m) = self.shm.take() {
+            m.free(&self.conn);
+        }
         let _ = self.conn.destroy_window(self.win);
         let _ = self.conn.free_gc(self.gc);
         let _ = self.conn.flush();

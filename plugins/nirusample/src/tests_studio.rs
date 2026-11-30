@@ -653,3 +653,132 @@ fn play_and_stop_work_on_every_page() {
         !p.busy() && !p.studio.player.is_playing()
     });
 }
+
+/// Bytes the editor sends to the X server per second while a held note
+/// plays (the waveform's playheads move) and the host transport runs.
+fn upload_rate(page: usize, secs: f32) -> (f64, usize) {
+    let (mut p, shared) = plugin();
+    let a = Audio::new(SR, vec![tone(220.0, 4.0, 0.5)]);
+    with_work(&mut p, &shared, a);
+    shared.scope[crate::sample::S_PAGE].set(page as f32);
+    let mut ed = niruaudio::gui::Editor::new(
+        niruaudio::plugin::editor_spec::<NiruSample>(),
+        NiruSample::info(),
+        &PARAMS,
+        NiruSample::factory_presets(),
+        shared.clone(),
+        1.0,
+    );
+    ed.tick();
+    let v = defaults();
+    let on = [Note {
+        offset: 0,
+        kind: NoteKind::On {
+            key: 60,
+            velocity: 0.9,
+        },
+        channel: 0,
+    }];
+    let (mut l, mut r) = (vec![0.0; 512], vec![0.0; 512]);
+    p.process(&v, &ctx(&shared, &on), &mut l, &mut r);
+    let mut bytes = 0f64;
+    let mut frames = 0;
+    let t = Instant::now();
+    while t.elapsed().as_secs_f32() < secs {
+        // About 33 ms of audio per frame, as the editor's busy rate.
+        for _ in 0..3 {
+            p.process(&v, &ctx(&shared, &[]), &mut l, &mut r);
+        }
+        for (_, _, w, h) in ed.tick() {
+            bytes += (w * h) as f64 * 4.0;
+        }
+        frames += 1;
+        std::thread::sleep(Duration::from_millis(33));
+    }
+    (bytes / secs as f64, frames)
+}
+
+#[test]
+fn a_playing_editor_uploads_little_and_calls_the_host_rarely() {
+    let _g = serial();
+    let _h = Home::new("upload");
+    // The waveform is redrawn every frame while a note plays (the
+    // playheads move); only the pixels that change go to the X server
+    // (before 0.10 the whole display went, about 12 MB a second).
+    for page in [0, crate::studio::PAGE_EDIT, crate::studio::PAGE_LIBRARY] {
+        let (b, frames) = upload_rate(page, 1.5);
+        eprintln!("page {page}: {:.0} kB/s over {frames} frames", b / 1000.0);
+        assert!(b < 600_000.0, "page {page}: {b} bytes a second");
+    }
+    // The host is not called on every block: no parameter flushes, no
+    // wake-ups, no restarts while a note plays and the transport runs.
+    use niruaudio::plugin::{Instance, Status};
+    use std::sync::atomic::AtomicUsize;
+    let shared = niruaudio::plugin::new_shared::<NiruSample>();
+    let edits = Arc::new(AtomicUsize::new(0));
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let (e2, w2) = (edits.clone(), wakes.clone());
+    *shared.on_edit.lock().unwrap() = Some(Box::new(move || {
+        e2.fetch_add(1, Ordering::Relaxed);
+    }));
+    *shared.on_wake.lock().unwrap() = Some(Box::new(move || {
+        w2.fetch_add(1, Ordering::Relaxed);
+    }));
+    let mut inst: Instance<NiruSample> = Instance::new(shared.clone());
+    inst.activate(SR, 512);
+    let mut l = vec![0.0f32; 512];
+    let mut r = vec![0.0f32; 512];
+    let gen0 = shared.strings_gen.load(Ordering::Acquire);
+    let t = Instant::now();
+    let mut k = 0u64;
+    while t.elapsed() < Duration::from_millis(1500) {
+        let notes: Vec<Note> = if k % 40 == 0 {
+            vec![Note {
+                offset: 0,
+                kind: NoteKind::On {
+                    key: 60,
+                    velocity: 0.8,
+                },
+                channel: 0,
+            }]
+        } else {
+            Vec::new()
+        };
+        let outs = [l.as_mut_ptr(), r.as_mut_ptr()];
+        let tr = Transport {
+            playing: true,
+            tempo: 120.0,
+            beats: Some(k as f64 * 512.0 / SR as f64 * 2.0),
+            ..Default::default()
+        };
+        let st = unsafe {
+            inst.process_full(
+                &[],
+                &outs,
+                &notes,
+                &[],
+                &[],
+                512,
+                tr,
+                &mut std::iter::empty(),
+            )
+        };
+        assert!(st == Status::Sound || st == Status::Silent);
+        k += 1;
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(!shared.restart.load(Ordering::Acquire), "no restart asked");
+    assert!(
+        edits.load(Ordering::Relaxed) == 0,
+        "{} flushes",
+        edits.load(Ordering::Relaxed)
+    );
+    assert!(
+        wakes.load(Ordering::Relaxed) <= 1,
+        "{} wake-ups",
+        wakes.load(Ordering::Relaxed)
+    );
+    // The work file is written without touching the project's slots.
+    assert!(shared.strings_gen.load(Ordering::Acquire) - gen0 <= 2);
+    inst.deactivate();
+}

@@ -354,6 +354,9 @@ pub struct Editor {
     fonts: Fonts,
     base: Pixmap,
     frame: Pixmap,
+    /// What the window shows (the frame as last uploaded): `tick` sends
+    /// only the pixels that differ from it.
+    shown: Pixmap,
     looks: Vec<Look>,
     header_look: Look,
     tabs_look: Look,
@@ -440,6 +443,7 @@ impl Editor {
             fonts: Fonts::new(),
             base: pixmap(1, 1),
             frame: pixmap(1, 1),
+            shown: pixmap(1, 1),
             looks: vec![Look::None; n],
             header_look: Look::None,
             tabs_look: Look::None,
@@ -2383,7 +2387,90 @@ impl Editor {
                 self.reel_clock = 0.0;
             }
         }
-        self.draw(now)
+        let rects = self.draw(now);
+        self.changed(rects)
+    }
+
+    /// The parts of `rects` whose pixels differ from what the window
+    /// shows: thin strips for a moving playhead instead of the whole
+    /// display. Columns that changed are grouped into runs (gaps under 12
+    /// pixels joined), each run with the rows that changed in it.
+    fn changed(&mut self, rects: Vec<(i32, i32, i32, i32)>) -> Vec<(i32, i32, i32, i32)> {
+        let (w, h) = (self.frame.width() as i32, self.frame.height() as i32);
+        if self.shown.width() != self.frame.width() || self.shown.height() != self.frame.height() {
+            self.shown = self.frame.clone();
+            return rects;
+        }
+        let stride = w as usize * 4;
+        let mut out = Vec::new();
+        for (x, y, rw, rh) in rects {
+            let (x0, y0) = (x.clamp(0, w), y.clamp(0, h));
+            let (x1, y1) = ((x + rw).clamp(0, w), (y + rh).clamp(0, h));
+            if x1 <= x0 || y1 <= y0 {
+                continue;
+            }
+            let new = self.frame.data();
+            let old = self.shown.data();
+            // For each column: the first and last row that changed.
+            let mut cols: Vec<Option<(i32, i32)>> = vec![None; (x1 - x0) as usize];
+            for yy in y0..y1 {
+                let row = yy as usize * stride;
+                let a = &new[row + x0 as usize * 4..row + x1 as usize * 4];
+                let b = &old[row + x0 as usize * 4..row + x1 as usize * 4];
+                if a == b {
+                    continue;
+                }
+                for (k, (pa, pb)) in a.chunks_exact(4).zip(b.chunks_exact(4)).enumerate() {
+                    if pa != pb {
+                        let c = &mut cols[k];
+                        *c = Some(match *c {
+                            Some((t, _)) => (t, yy),
+                            None => (yy, yy),
+                        });
+                    }
+                }
+            }
+            let mut run: Option<(i32, i32, i32, i32)> = None;
+            let mut gap = 0;
+            for (k, c) in cols.iter().enumerate() {
+                let cx = x0 + k as i32;
+                match (c, run.as_mut()) {
+                    (Some((t, b)), Some(r)) => {
+                        r.1 = r.1.max(cx);
+                        r.2 = r.2.min(*t);
+                        r.3 = r.3.max(*b);
+                        gap = 0;
+                    }
+                    (Some((t, b)), None) => {
+                        run = Some((cx, cx, *t, *b));
+                        gap = 0;
+                    }
+                    (None, Some(_)) => {
+                        gap += 1;
+                        if gap >= 12 {
+                            out.extend(run.take());
+                        }
+                    }
+                    (None, None) => {}
+                }
+            }
+            out.extend(run);
+        }
+        let out: Vec<(i32, i32, i32, i32)> = out
+            .into_iter()
+            .map(|(a, b, t, bt)| (a, t, b - a + 1, bt - t + 1))
+            .collect();
+        // The window shows these now.
+        let new = self.frame.data();
+        let shown = self.shown.data_mut();
+        for &(x, y, rw, rh) in &out {
+            for yy in y..y + rh {
+                let i = yy as usize * stride + x as usize * 4;
+                let n = rw as usize * 4;
+                shown[i..i + n].copy_from_slice(&new[i..i + n]);
+            }
+        }
+        out
     }
 
     /// Hover help for the arrows and the star.

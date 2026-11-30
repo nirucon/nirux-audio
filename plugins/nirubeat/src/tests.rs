@@ -1091,7 +1091,19 @@ fn a_playing_frame_is_cheap() {
         let t = Instant::now();
         let dirty = ed.tick();
         edit += t.elapsed();
-        assert_eq!(dirty.len(), 1, "an edit redraws its row");
+        // Only pixels of its row go to the window (since 0.10 the changed
+        // strips of it, not the whole row).
+        let row = display::row_rect(k % VOICES);
+        assert!(!dirty.is_empty());
+        for (x, y, w, h) in dirty {
+            assert!(
+                x as f32 >= row.x - 1.0
+                    && y as f32 >= row.y - 1.0
+                    && (x + w) as f32 <= row.right() + 1.0
+                    && (y + h) as f32 <= row.bottom() + 1.0,
+                "an edit redraws in its row"
+            );
+        }
     }
     let edit_ms = edit.as_secs_f64() * 1000.0 / 16.0;
     eprintln!("a frame after a step edit: {edit_ms:.2} ms");
