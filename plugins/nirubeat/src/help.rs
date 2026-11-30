@@ -164,6 +164,7 @@ pub fn help(id: u32, x: f32, y: f32, rect: R, shared: &Shared) -> Option<String>
         GRID => grid_area(ax, ay, shared),
         PANEL => panel(x, y, shared),
         TOOLS => tools(x, y),
+        display::KIT_BTN => Some("Map a folder of WAVs to the voices".into()),
         _ => None,
     }
 }

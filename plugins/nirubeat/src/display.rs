@@ -34,6 +34,9 @@ pub const COLUMN: u32 = 4;
 pub const LAMPS: u32 = 5;
 /// GRID / MIXER / SONG.
 pub const VIEW: u32 = 6;
+/// MAKE KIT FROM FOLDER, next to the voice sample (0.10).
+pub const KIT_BTN: u32 = 7;
+pub const KIT_BTN_R: R = R::new(362.0, 594.0, 198.0, 28.0);
 
 pub const W: f32 = 1120.0;
 pub const H: f32 = 640.0;
@@ -207,6 +210,10 @@ pub fn editor_spec() -> EditorSpec {
             id: views::OV0 + k as u32,
         });
     }
+    spec.widgets.push(Widget::Display {
+        rect: KIT_BTN_R,
+        id: KIT_BTN,
+    });
     spec
 }
 
@@ -475,6 +482,12 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
             h = mix(h, seq::tool(shared) as u64);
             h = mix(h, clip_full() as u64);
         }
+        KIT_BTN => {
+            h = mix(
+                h,
+                !shared.string(crate::samples::KIT_SLOT).is_empty() as u64,
+            );
+        }
         _ => {}
     }
     h
@@ -507,6 +520,20 @@ pub fn draw(id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         LAMPS => draw_lamps(c, rect, shared, pal),
         PANEL => draw_panel(c, rect, shared, pal),
         TOOLS => draw_tools(c, rect, shared, pal),
+        KIT_BTN => {
+            let busy = !shared.string(crate::samples::KIT_SLOT).is_empty();
+            button(
+                c,
+                rect,
+                pal,
+                busy,
+                if busy {
+                    "READING FOLDER"
+                } else {
+                    "MAKE KIT FROM FOLDER"
+                },
+            );
+        }
         _ => {}
     }
 }
@@ -814,7 +841,8 @@ fn draw_panel(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     );
     let tp = voice_param(v, F_TYPE);
     let ty = shared.get(tp) as usize;
-    let sample = shared.scope[S_SAMPLE + v].get() >= 0.5 && shared.scope[S_SAMPLE + v].get() < 1.5;
+    let state = shared.scope[S_SAMPLE + v].get();
+    let sample = (0.5..1.5).contains(&state);
     let n = TYPES[v].len();
     for (k, name) in TYPES[v].iter().enumerate() {
         button(
@@ -825,7 +853,14 @@ fn draw_panel(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             &name.to_uppercase(),
         );
     }
-    let src = if sample { "SAMPLE" } else { "SYNTH" };
+    let src = if sample {
+        "SAMPLE"
+    } else if state >= 1.5 {
+        // The file is missing or broken: the synth plays.
+        "NO FILE"
+    } else {
+        "SYNTH"
+    };
     let info = at(PANEL_INFO);
     c.text(
         Face::Mono,
@@ -975,6 +1010,13 @@ pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) 
         COLUMN => column_mouse(ev, x, y, rect, shared),
         PANEL => panel_mouse(ev, x, y, shared),
         TOOLS => tools_mouse(ev, x, y, shared),
+        KIT_BTN => match ev {
+            MouseEvent::Down { button: 1, .. } => {
+                crate::kitmake::request(shared);
+                true
+            }
+            _ => false,
+        },
         _ => false,
     }
 }

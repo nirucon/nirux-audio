@@ -93,8 +93,9 @@ pub fn home() -> Option<PathBuf> {
 /// (or `~` alone) is the home folder, an absolute path stays, and anything
 /// else is relative to `base` (the folder of the preset file) when given.
 pub fn resolve_path(value: &str, base: Option<&Path>) -> String {
-    let v = value.trim();
-    if v.is_empty() {
+    // Not trimmed: a file name may start with a space.
+    let v = value;
+    if v.trim().is_empty() {
         return String::new();
     }
     if v == "~" || v.starts_with("~/") {

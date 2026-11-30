@@ -5,6 +5,9 @@
 //! stereo outputs. CLAP and VST3 (an instrument that loads files).
 pub mod display;
 pub mod help;
+pub mod kitgen;
+pub mod kitmake;
+pub mod kitmap;
 pub mod library;
 pub mod master;
 pub mod midi;
@@ -781,6 +784,13 @@ impl Plugin for NiruBeat {
     }
     fn strings() -> &'static [&'static str] {
         samples::STRINGS
+    }
+    fn preset_strings() -> &'static [usize] {
+        // A kit carries the sample of each voice (since 0.10).
+        &samples::PRESET_STRINGS
+    }
+    fn lcd_note(shared: &Shared) -> String {
+        kitmake::lcd_note(shared)
     }
     fn scope_len() -> usize {
         SCOPE_LEN

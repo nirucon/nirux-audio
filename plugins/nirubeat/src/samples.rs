@@ -27,14 +27,35 @@ pub const STRINGS: &[&str] = &[
     "sample_gong",
     "sample_edit",
     "pattern_name",
+    "kit_folder",
 ];
 pub const EDIT_SLOT: usize = VOICES;
 /// The name typed for SAVE in the PATTERNS view (appended in 0.7; it is
 /// emptied again once the file is written).
 pub const NAME_SLOT: usize = VOICES + 1;
+/// MAKE KIT FROM FOLDER: the folder picked (appended in 0.10; emptied
+/// again once the kit is made).
+pub const KIT_SLOT: usize = VOICES + 2;
 
-/// Scope slots the loader writes: 0 none, 1 loaded, 2 failed, per voice.
+/// The voices' sample slots: what a kit (preset) carries since 0.10.
+pub const PRESET_STRINGS: [usize; VOICES] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+
+/// Scope slots the loader writes: 0 none, 1 loaded, 2 failed (broken or
+/// missing), per voice.
 pub const S_SAMPLE: usize = 0;
+
+/// A path from a slot made openable (`~/` is the home folder).
+pub fn open_path(path: &str) -> String {
+    niruaudio::preset::resolve_path(path, None)
+}
+
+/// The file name of a path, for messages.
+pub fn file_name(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string())
+}
 
 /// The longest sample kept (seconds at the host rate).
 pub const MAX_SECONDS: f32 = 30.0;
@@ -128,7 +149,11 @@ pub fn boxes() -> Boxes {
 
 /// Read a WAV file and bring it to the host rate (loader thread).
 pub fn load(path: &str, host: f32) -> Result<Sample, String> {
-    let bytes = std::fs::read(path).map_err(|_| "cannot read the sample".to_string())?;
+    let path = open_path(path);
+    if !std::path::Path::new(&path).is_file() {
+        return Err(format!("missing {}", file_name(&path)));
+    }
+    let bytes = std::fs::read(&path).map_err(|_| format!("cannot read {}", file_name(&path)))?;
     let wav = crate::wav::parse(&bytes)?;
     let n = wav.channels[0].len();
     let mono: Vec<f32> = (0..n)
@@ -170,33 +195,50 @@ pub fn spawn(shared: Arc<Shared>, host: f32, boxes: Boxes) -> Loader {
         let mut seen_data = u64::MAX;
         let mut seen_sel = usize::MAX;
         let mut seen_edit = String::new();
+        let mut seen_voice = String::new();
         let mut loaded: Vec<Option<String>> = vec![None; VOICES];
         while !q.load(Ordering::Acquire) {
             let g = shared.strings_gen.load(Ordering::Acquire);
             let dg = shared.data_gen.load(Ordering::Acquire);
             if g != seen || dg != seen_data {
                 seen_data = dg;
+                // MAKE KIT FROM FOLDER: a folder was picked.
+                let folder = shared.string(KIT_SLOT);
+                if !folder.is_empty() {
+                    crate::kitmake::make(&shared, &folder);
+                    shared.set_string(KIT_SLOT, "");
+                }
                 // The editor's slot follows the selected voice; a file
-                // picked there goes to that voice.
+                // picked there goes to that voice, and a voice's sample
+                // set elsewhere (a kit) shows there.
                 let sel = seq::selected_voice(&shared);
                 let edit = shared.string(EDIT_SLOT);
+                let voice = shared.string(sel);
                 if sel != seen_sel {
                     seen_sel = sel;
-                    let want = shared.string(sel);
-                    if edit != want {
-                        shared.set_string(EDIT_SLOT, &want);
+                    if edit != voice {
+                        shared.set_string(EDIT_SLOT, &voice);
                     }
-                    seen_edit = want;
+                    seen_edit = voice.clone();
                 } else if edit != seen_edit {
-                    seen_edit = edit.clone();
                     shared.set_string(sel, &edit);
+                    seen_edit = edit.clone();
+                } else if voice != seen_voice {
+                    shared.set_string(EDIT_SLOT, &voice);
+                    seen_edit = voice.clone();
                 }
+                seen_voice = shared.string(sel);
                 seen = shared.strings_gen.load(Ordering::Acquire);
+                let mut ok = 0;
+                let mut failed: Vec<String> = Vec::new();
+                let mut changed = 0;
+                let mut last = String::new();
                 for v in 0..VOICES {
                     let path = shared.string(v);
                     if loaded[v].as_deref() == Some(path.as_str()) {
                         continue;
                     }
+                    changed += 1;
                     loaded[v] = Some(path.clone());
                     if path.is_empty() {
                         boxes[v].post(None);
@@ -208,14 +250,28 @@ pub fn spawn(shared: Arc<Shared>, host: f32, boxes: Boxes) -> Loader {
                             let secs = s.data.len() as f32 / host;
                             boxes[v].post(Some(Box::new(s)));
                             shared.scope[S_SAMPLE + v].set(1.0);
-                            shared.set_status(&format!("{} sample, {secs:.2} s", VOICE_NAMES[v]));
+                            ok += 1;
+                            last = format!("{} sample, {secs:.2} s", VOICE_NAMES[v]);
                         }
                         Err(e) => {
+                            // The voice plays its synthesised sound.
                             boxes[v].post(None);
                             shared.scope[S_SAMPLE + v].set(2.0);
-                            shared.set_status(&e);
+                            failed.push(format!("{}: {e}", VOICE_NAMES[v]));
                         }
                     }
+                }
+                if changed == 1 && failed.is_empty() && ok == 1 {
+                    shared.set_status(&last);
+                } else if failed.is_empty() && ok > 1 {
+                    shared.set_status(&format!("{ok} samples loaded"));
+                } else if let Some(first) = failed.first() {
+                    let more = if failed.len() > 1 {
+                        format!(" (+{} more)", failed.len() - 1)
+                    } else {
+                        String::new()
+                    };
+                    shared.set_status(&format!("{first}{more}"));
                 }
             }
             for b in boxes.iter() {

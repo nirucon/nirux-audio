@@ -1103,6 +1103,8 @@ fn a_playing_frame_is_cheap() {
 
 #[path = "tests_addon.rs"]
 mod addon;
+#[path = "tests_010.rs"]
+mod v010;
 #[path = "tests_05.rs"]
 mod v05;
 #[path = "tests_06.rs"]
