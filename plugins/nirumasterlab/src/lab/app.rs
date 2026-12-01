@@ -1,12 +1,18 @@
 //! The app's state and its worker: the project, what is known about each
-//! track (probe, measurements, automatic levels), the DDP reader, the
-//! render, and everything slow (decoding, analysis, level solving,
-//! rendering, file I/O) on one worker thread so the window never waits.
+//! track (probe, measurements, automatic levels, waveform, loudness lane,
+//! error scan), the timeline's program for the player, the undo history,
+//! snapshots, the DDP reader, the render, and everything slow (decoding,
+//! analysis, level solving, rendering, file I/O) on one worker thread so
+//! the window never waits.
+//!
+//! What is known about a track is kept by its content (its clips, edits,
+//! gains and repair: `track_key`), not its position, so reordering, undo
+//! and redo never measure again what was measured already.
 //!
 //! The editor thread locks `State` for short moments (drawing, clicks)
 //! and queues jobs; the worker locks it only to take its input and to
 //! put a result.
-use crate::lab::player::{Clip, Control};
+use crate::lab::player::{Clip, Control, Program, Seg};
 use niruaudio::shared::{BrowseRequest, Shared};
 use nirumasterlab_core::analysis::Analysis;
 use nirumasterlab_core::chain::Profile;
@@ -14,8 +20,10 @@ use nirumasterlab_core::ddp::DdpImage;
 use nirumasterlab_core::decode;
 use nirumasterlab_core::offline::{self, Level};
 use nirumasterlab_core::params::*;
-use nirumasterlab_core::project::{Project, Track};
+use nirumasterlab_core::project::{Project, Snapshot, Track};
 use nirumasterlab_core::render::{Outcome, Progress};
+use nirumasterlab_core::timeline::{self, History, Lengths};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
@@ -25,6 +33,11 @@ use std::time::{Duration, Instant};
 /// Text slots (`LabUi::strings`).
 pub const SLOT_FILE: usize = 0;
 pub const SLOT_TEXT: usize = 1;
+
+/// Frames per waveform peak (at the mix's rate).
+pub const PEAK_BLOCK: usize = 512;
+/// The true-peak lane's step (seconds).
+pub const TP_STEP: f64 = 0.5;
 
 /// What a file or text result is for.
 #[derive(Clone, Debug, PartialEq)]
@@ -37,33 +50,19 @@ pub enum Pending {
     SaveFolder,
     SaveName(PathBuf),
     Cover,
+    TrackCover,
     OutFolder,
     OpenDdp,
     ExportDdp(&'static str),
-    Field(Field),
-}
-
-/// An editable text or number field.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Field {
-    AlbumTitle,
-    AlbumArtist,
-    AlbumGenre,
-    AlbumYear,
-    AlbumUpc,
-    AlbumCopyright,
-    AlbumComment,
-    TrackTitle,
-    TrackArtist,
-    TrackComposer,
-    TrackIsrc,
-    TrackSide,
-    TrackIndexes,
-    Num(Num),
+    ReplaceMix(usize, usize),
+    ImportMastering,
+    WatchFolder,
+    CollectTo,
+    NewFromTemplate,
 }
 
 /// Numbers of the selected track (adjusted with the wheel or typed).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Num {
     Trim,
     Offset,
@@ -76,10 +75,11 @@ pub enum Num {
     FadeOut,
     Start,
     End,
+    Marker,
 }
 
 impl Num {
-    pub const ALL: [Num; 11] = [
+    pub const ALL: [Num; 12] = [
         Num::Trim,
         Num::Offset,
         Num::Tilt,
@@ -91,6 +91,7 @@ impl Num {
         Num::FadeOut,
         Num::Start,
         Num::End,
+        Num::Marker,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -105,6 +106,7 @@ impl Num {
             Num::FadeOut => "FADE OUT",
             Num::Start => "START AT",
             Num::End => "END AT",
+            Num::Marker => "CD START",
         }
     }
     pub fn unit(self) -> &'static str {
@@ -124,6 +126,7 @@ impl Num {
             Num::Crossfade => (0.5, 0.0, 30.0),
             Num::FadeIn | Num::FadeOut => (0.5, 0.0, 60.0),
             Num::Start | Num::End => (0.5, 0.0, 36_000.0),
+            Num::Marker => (1.0 / 75.0, -60.0, 600.0),
         }
     }
     pub fn help(self) -> &'static str {
@@ -139,6 +142,7 @@ impl Num {
             Num::FadeOut => "Fade at the end",
             Num::Start => "Start this far into the mix file",
             Num::End => "End here in the mix file (0: the end)",
+            Num::Marker => "CD track start against the audio (s)",
         }
     }
     pub fn get(self, t: &Track) -> f64 {
@@ -154,6 +158,7 @@ impl Num {
             Num::FadeOut => t.fade_out,
             Num::Start => t.start,
             Num::End => t.end,
+            Num::Marker => t.marker,
         }
     }
     pub fn set(self, t: &mut Track, v: f64) {
@@ -171,30 +176,71 @@ impl Num {
             Num::FadeOut => t.fade_out = v,
             Num::Start => t.start = v,
             Num::End => t.end = v,
+            Num::Marker => t.marker = (v * 75.0).round() / 75.0,
         }
+    }
+    /// Whether changing it changes the track's audio (not just its chain).
+    pub fn edits_audio(self) -> bool {
+        matches!(self, Num::Start | Num::End)
     }
 }
 
-/// What is known about a track.
+/// What is known about a track (by its content).
 #[derive(Clone, Debug, Default)]
 pub struct Info {
+    /// The first clip's file, and every clip's file length (seconds).
     pub probe: Option<decode::Probe>,
+    pub files: Vec<f64>,
     pub error: String,
     /// The mix's loudness and the master's measurements.
     pub mix: Option<Analysis>,
     pub master: Option<Analysis>,
     pub auto_in: f32,
     pub auto_drive: f32,
-    /// The parameter generation the master was measured with.
-    pub measured_gen: u64,
+    /// What the master was measured with (`master_key`).
+    pub measured: String,
+    /// The composed mix's waveform: (min, max) per `PEAK_BLOCK` frames at
+    /// `rate`, both channels together.
+    pub rate: u32,
+    pub peaks: Arc<Vec<(f32, f32)>>,
+    /// The master's true peak per `TP_STEP` (dBTP).
+    pub tp: Arc<Vec<f32>>,
+    /// The master's long-term spectrum (`tonal::long_term_spectrum`).
+    pub tonal: Vec<(f32, f32)>,
+    /// The error scan of the mix (seconds from the track's start).
+    pub findings: Vec<nirumasterlab_core::errorscan::Finding>,
+    pub scanned: bool,
+    /// Whether a probe or measure job is queued.
+    pub queued: bool,
+}
+
+/// A track's chain and repair, to copy to other tracks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub chain: [f32; 5],
+    pub repair: nirumasterlab_core::project::Repair,
+    pub inserts: Vec<nirumasterlab_core::project::Insert>,
+}
+
+/// A deliverable job waiting in the render queue.
+#[derive(Clone, Debug)]
+pub struct Queued {
+    pub label: String,
+    pub project: Project,
+    pub selection: Option<nirumasterlab_core::render::Selection>,
 }
 
 pub struct State {
     pub project: Project,
     pub dirty: bool,
     pub selected: usize,
-    pub infos: Vec<Info>,
-    /// The track in the player and the reference in the player.
+    /// The selected clip (track, clip) on the timeline.
+    pub clip: Option<(usize, usize)>,
+    /// What is known per track content, and each track's key.
+    pub store: HashMap<String, Info>,
+    pub keys: Vec<String>,
+    pub history: History,
+    /// The track under the playhead.
     pub loaded: Option<usize>,
     pub loaded_ref: Option<usize>,
     pub pending: Pending,
@@ -208,20 +254,156 @@ pub struct State {
     pub codec_lines: Vec<String>,
     pub device: String,
     pub out_rate: u32,
-    /// The loaded reference's loudness.
+    /// The loaded reference's loudness and long-term spectrum.
     pub ref_loudness: Option<f32>,
+    pub ref_spectrum: Vec<(f32, f32)>,
+    /// Composed tracks at the output's rate, by key.
+    pub audio: HashMap<String, Arc<Clip>>,
+    /// Copied track settings.
+    pub clipboard: Option<Settings>,
+    /// The snapshot last chosen, and each snapshot's loudness on the
+    /// track under the playhead (for level matched A/B).
+    pub snapshot: Option<usize>,
+    pub snap_lufs: HashMap<String, f32>,
+    pub snap_match: bool,
+    /// New mix versions the watch folder found: (track, file).
+    pub offers: Vec<(usize, PathBuf)>,
+    pub queue: Vec<Queued>,
+    pub recent: Vec<PathBuf>,
+    /// A crash recovery file was found at start.
+    pub recovery: Option<PathBuf>,
+    /// The time selection on the timeline (seconds), for playing and
+    /// rendering a range.
+    pub range: Option<(f64, f64)>,
+    /// Plugins found by the scan, files that failed it, and the one picked.
+    pub plugins: Vec<niruhost::PluginDesc>,
+    pub blocked: Vec<(PathBuf, String)>,
+    pub scanning: bool,
+    pub plugin_sel: Option<usize>,
+    /// Running plugin instances: the album's (for playback; their editors
+    /// are live) and the tracks' (for their editors; printed into the
+    /// track when applied). Key: "album:K:A", "album:K:B", "track:T:K".
+    pub hosts: Vec<(String, niruhost::Remote)>,
+    /// The album inserts the running instances were made for.
+    pub hosts_for: String,
+}
+
+impl State {
+    pub fn info(&self, i: usize) -> Option<&Info> {
+        self.keys.get(i).and_then(|k| self.store.get(k))
+    }
+
+    pub fn info_mut(&mut self, i: usize) -> Option<&mut Info> {
+        let k = self.keys.get(i)?.clone();
+        Some(self.store.entry(k).or_default())
+    }
+
+    /// Track keys after the project changed.
+    pub fn sync(&mut self) {
+        self.keys = self
+            .project
+            .tracks
+            .iter()
+            .map(|t| track_key(&self.project, t))
+            .collect();
+        self.selected = self
+            .selected
+            .min(self.project.tracks.len().saturating_sub(1));
+        if let Some((t, c)) = self.clip {
+            let ok = self
+                .project
+                .tracks
+                .get(t)
+                .is_some_and(|tr| c <= tr.clips.len());
+            if !ok {
+                self.clip = None;
+            }
+        }
+    }
+
+    /// Clip and file lengths from what the probes found.
+    pub fn lengths(&self) -> Lengths {
+        let files = (0..self.project.tracks.len())
+            .map(|i| {
+                let n = 1 + self.project.tracks[i].clips.len();
+                let mut v = self.info(i).map(|x| x.files.clone()).unwrap_or_default();
+                v.resize(n, 0.0);
+                v
+            })
+            .collect();
+        Lengths::from_files(&self.project, files)
+    }
+
+    pub fn layout(&self) -> timeline::Layout {
+        timeline::layout(&self.project, &self.lengths())
+    }
+
+    pub fn ref_lufs(&self) -> Option<f32> {
+        self.ref_loudness
+    }
+}
+
+/// A track's content: what its composed audio depends on.
+pub fn track_key(p: &Project, t: &Track) -> String {
+    let mut k = String::new();
+    for c in t.all_clips() {
+        k.push_str(&format!(
+            "{}|{}|{}|{}|{:?};",
+            p.resolve(&c.file).display(),
+            c.start,
+            c.end,
+            c.gain,
+            c.repair
+        ));
+        k.push_str(&format!("{}|{}|{:?}#", c.pre, c.fade, c.curve));
+    }
+    for i in &t.inserts {
+        k.push_str(&format!(
+            "I{}|{}|{}|{}|{};",
+            i.path,
+            i.id,
+            i.bypass,
+            i.state.len(),
+            i.state
+        ));
+    }
+    k
+}
+
+/// What a master measurement depends on besides the audio.
+fn master_key(p: &Project, t: &Track, gen: u64) -> String {
+    format!(
+        "{gen}|{:?}|{}|{:?}",
+        t.chain(),
+        track_key(p, t),
+        p.level_lock
+    )
 }
 
 pub enum Job {
     Probe(usize),
-    Load(usize),
-    LoadRef(usize),
     Measure(usize),
+    Compose(usize),
+    LoadRef(usize),
     Render,
+    RenderQueue,
     OpenDdp(PathBuf),
     PlayDdp(usize),
     ExportDdp(PathBuf, &'static str),
     Codec(usize),
+    Scan(usize),
+    SnapLoudness,
+    ImportMastering(PathBuf),
+    Collect(PathBuf),
+    ScanPlugins(bool),
+    /// Start the album inserts for playback again (after a change).
+    LiveInserts,
+    /// Open the editor of an insert: (track or None for the album, index).
+    ShowEditor(Option<usize>, usize),
+    Drives,
+    Burn,
+    Verify,
+    PlantDocs,
 }
 
 pub struct App {
@@ -236,12 +418,39 @@ pub struct App {
     /// The strings generation already handled.
     seen_strings: AtomicU64,
     pub quit: AtomicBool,
+    /// The program needs building again.
+    program_dirty: AtomicBool,
 }
 
 static APP: OnceLock<Arc<App>> = OnceLock::new();
 
 pub fn app() -> Option<&'static Arc<App>> {
     APP.get()
+}
+
+/// The app's own data folder.
+pub fn data_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
+    Some(base.join("nirux-audio/nirumasterlab"))
+}
+
+fn recent_file() -> Option<PathBuf> {
+    data_dir().map(|d| d.join("recent.txt"))
+}
+
+pub fn load_recent() -> Vec<PathBuf> {
+    recent_file()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .map(|t| {
+            t.lines()
+                .map(PathBuf::from)
+                .filter(|p| p.exists())
+                .take(12)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 impl App {
@@ -252,29 +461,50 @@ impl App {
         device: String,
     ) -> (Arc<App>, Receiver<Job>) {
         let (tx, rx) = std::sync::mpsc::channel();
-        let n = project.tracks.len();
+        let mut st = State {
+            project,
+            dirty: false,
+            selected: 0,
+            clip: None,
+            store: HashMap::new(),
+            keys: Vec::new(),
+            history: History::default(),
+            loaded: None,
+            loaded_ref: None,
+            pending: Pending::None,
+            ddp: None,
+            ddp_sel: 0,
+            outcome: None,
+            report_sel: 0,
+            report_scroll: 0,
+            album_scroll: 0,
+            busy: String::new(),
+            codec_lines: Vec::new(),
+            device,
+            out_rate,
+            ref_loudness: None,
+            ref_spectrum: Vec::new(),
+            audio: HashMap::new(),
+            clipboard: None,
+            snapshot: None,
+            snap_lufs: HashMap::new(),
+            snap_match: true,
+            offers: Vec::new(),
+            queue: Vec::new(),
+            recent: load_recent(),
+            recovery: None,
+            range: None,
+            plugins: Vec::new(),
+            blocked: Vec::new(),
+            scanning: false,
+            plugin_sel: None,
+            hosts: Vec::new(),
+            hosts_for: String::new(),
+        };
+        st.sync();
         let app = Arc::new(App {
             shared,
-            state: Mutex::new(State {
-                project,
-                dirty: false,
-                selected: 0,
-                infos: vec![Info::default(); n],
-                loaded: None,
-                loaded_ref: None,
-                pending: Pending::None,
-                ddp: None,
-                ddp_sel: 0,
-                outcome: None,
-                report_sel: 0,
-                report_scroll: 0,
-                album_scroll: 0,
-                busy: String::new(),
-                codec_lines: Vec::new(),
-                device,
-                out_rate,
-                ref_loudness: None,
-            }),
+            state: Mutex::new(st),
             ctl: Arc::new(Control::new()),
             progress: Arc::new(Progress::default()),
             rendering: AtomicBool::new(false),
@@ -282,6 +512,7 @@ impl App {
             version: AtomicU64::new(1),
             seen_strings: AtomicU64::new(0),
             quit: AtomicBool::new(false),
+            program_dirty: AtomicBool::new(true),
         });
         let _ = APP.set(app.clone());
         (app, rx)
@@ -354,7 +585,6 @@ impl App {
         let pending = std::mem::replace(&mut self.state().pending, Pending::None);
         match pending {
             Pending::None => {}
-            Pending::Field(f) => self.apply_field(f, &text),
             Pending::SaveName(dir) => {
                 if !text.trim().is_empty() {
                     let mut name = nirumasterlab_core::render::file_name(text.trim());
@@ -408,10 +638,7 @@ impl App {
                 };
                 self.job(Job::LoadRef(i));
             }
-            Pending::OpenProject => match Project::load(&path) {
-                Ok(p) => self.set_project(p),
-                Err(e) => self.status(&e),
-            },
+            Pending::OpenProject => self.open_project(&path),
             Pending::SaveFolder => {
                 let title = self.state().project.album.title.clone();
                 let name = if title.trim().is_empty() {
@@ -421,16 +648,20 @@ impl App {
                 };
                 self.ask(Pending::SaveName(path), "PROJECT NAME:", &name);
             }
-            Pending::Cover => {
-                let mut st = self.state();
-                st.project.album.cover = path.to_string_lossy().to_string();
-                st.dirty = true;
+            Pending::Cover => self.edit("Cover", |p, _| {
+                p.album.cover = path.to_string_lossy().to_string();
+            }),
+            Pending::TrackCover => {
+                let sel = self.state().selected;
+                self.edit("Track cover", |p, _| {
+                    if let Some(t) = p.tracks.get_mut(sel) {
+                        t.cover = path.to_string_lossy().to_string();
+                    }
+                });
             }
-            Pending::OutFolder => {
-                let mut st = self.state();
-                st.project.deliver.folder = path.to_string_lossy().to_string();
-                st.dirty = true;
-            }
+            Pending::OutFolder => self.edit("Output folder", |p, _| {
+                p.deliver.folder = path.to_string_lossy().to_string();
+            }),
             Pending::OpenDdp => {
                 let dir = if path.is_dir() {
                     path
@@ -447,92 +678,198 @@ impl App {
                 };
                 self.job(Job::ExportDdp(dir, fmt));
             }
+            Pending::ReplaceMix(t, c) => self.replace_mix(t, c, &path),
+            Pending::ImportMastering => self.job(Job::ImportMastering(path)),
+            Pending::WatchFolder => {
+                let dir = if path.is_dir() {
+                    path
+                } else {
+                    path.parent().map(Path::to_path_buf).unwrap_or_default()
+                };
+                self.edit("Watch folder", |p, _| {
+                    p.watch = dir.to_string_lossy().to_string();
+                });
+            }
+            Pending::CollectTo => {
+                let dir = if path.is_dir() {
+                    path
+                } else {
+                    path.parent().map(Path::to_path_buf).unwrap_or_default()
+                };
+                self.job(Job::Collect(dir));
+            }
+            Pending::NewFromTemplate => match Project::from_template(&path) {
+                Ok(p) => {
+                    self.set_project(p);
+                    self.status("New project from the template");
+                }
+                Err(e) => self.status(&e),
+            },
             _ => {}
         }
     }
 
-    fn apply_field(&self, f: Field, text: &str) {
-        let v = if text.trim() == "-" { "" } else { text.trim() };
+    // ------------------------------------------------------------ editing
+
+    /// Change the project as one undoable step called `label`.
+    pub fn edit(&self, label: &str, f: impl FnOnce(&mut Project, &Lengths)) {
         let mut st = self.state();
-        let sel = st.selected;
-        let a = &mut st.project.album;
-        match f {
-            Field::AlbumTitle => a.title = v.into(),
-            Field::AlbumArtist => a.artist = v.into(),
-            Field::AlbumGenre => a.genre = v.into(),
-            Field::AlbumYear => a.year = v.into(),
-            Field::AlbumUpc => a.upc = nirumasterlab_core::cd::normalize_upc(v),
-            Field::AlbumCopyright => a.copyright = v.into(),
-            Field::AlbumComment => a.comment = v.into(),
-            _ => {
-                let Some(t) = st.project.tracks.get_mut(sel) else {
-                    return;
-                };
-                match f {
-                    Field::TrackTitle => t.title = v.into(),
-                    Field::TrackArtist => t.artist = v.into(),
-                    Field::TrackComposer => t.composer = v.into(),
-                    Field::TrackIsrc => t.isrc = nirumasterlab_core::cd::normalize_isrc(v),
-                    Field::TrackSide => t.side = v.to_uppercase(),
-                    Field::TrackIndexes => {
-                        t.indexes = v
-                            .split([',', ' '])
-                            .filter_map(|x| x.trim().parse::<f64>().ok())
-                            .filter(|x| *x > 0.0)
-                            .collect();
-                    }
-                    Field::Num(n) => {
-                        if let Some(x) = parse_number(v) {
-                            n.set(t, x);
-                        }
-                    }
-                    _ => {}
-                }
-            }
+        let before = st.project.clone();
+        let lens = st.lengths();
+        f(&mut st.project, &lens);
+        if st.project == before {
+            return;
         }
+        st.history.push(label, &before);
         st.dirty = true;
         drop(st);
+        self.after_edit();
+    }
+
+    /// Change the project inside a gesture whose step was recorded with
+    /// `begin_gesture` (a drag): no new history step.
+    pub fn edit_more(&self, f: impl FnOnce(&mut Project, &Lengths)) {
+        let mut st = self.state();
+        let lens = st.lengths();
+        let before = st.project.tracks.len();
+        f(&mut st.project, &lens);
+        st.dirty = true;
+        let _ = before;
+        drop(st);
+        self.after_edit();
+    }
+
+    /// Record the state before a gesture (a drag) as one step.
+    pub fn begin_gesture(&self, label: &str) {
+        let mut st = self.state();
+        let p = st.project.clone();
+        st.history.push(label, &p);
+    }
+
+    /// After any change of the tracks: keys, jobs, the program.
+    pub fn after_edit(&self) {
+        let todo: Vec<usize> = {
+            let mut st = self.state();
+            st.sync();
+            let n = st.project.tracks.len();
+            let mut v = Vec::new();
+            for i in 0..n {
+                let k = st.keys[i].clone();
+                let inf = st.store.entry(k).or_default();
+                if inf.probe.is_none() && inf.error.is_empty() && !inf.queued {
+                    inf.queued = true;
+                    v.push(i);
+                }
+            }
+            v
+        };
+        for i in todo {
+            self.job(Job::Probe(i));
+        }
         self.push_tone();
+        self.program_dirty.store(true, Ordering::Release);
+        self.changed();
+    }
+
+    pub fn undo(&self) {
+        let mut st = self.state();
+        let cur = st.project.clone();
+        if let Some(p) = st.history.undo(&cur) {
+            st.project = p;
+            st.dirty = true;
+            drop(st);
+            self.after_edit();
+            self.status("Undo");
+        } else {
+            drop(st);
+            self.status("Nothing to undo");
+        }
+    }
+
+    pub fn redo(&self) {
+        let mut st = self.state();
+        let cur = st.project.clone();
+        if let Some(p) = st.history.redo(&cur) {
+            st.project = p;
+            st.dirty = true;
+            drop(st);
+            self.after_edit();
+            self.status("Redo");
+        } else {
+            drop(st);
+            self.status("Nothing to redo");
+        }
+    }
+
+    /// Go to step `n` of the history list.
+    pub fn history_jump(&self, n: usize) {
+        let mut st = self.state();
+        let cur = st.project.clone();
+        if let Some(p) = st.history.jump(&cur, n) {
+            st.project = p;
+            st.dirty = true;
+            drop(st);
+            self.after_edit();
+        }
     }
 
     pub fn add_tracks(&self, files: Vec<PathBuf>) {
-        let first_new = {
-            let mut st = self.state();
-            let first = st.project.tracks.len();
+        if files.is_empty() {
+            return;
+        }
+        let first_new = self.state().project.tracks.len();
+        self.edit("Add tracks", |p, _| {
             for f in files {
                 let title = f
                     .file_stem()
                     .map(|s| clean_title(&s.to_string_lossy()))
                     .unwrap_or_default();
-                let gap = if first == 0 && st.project.tracks.is_empty() {
-                    0.0
-                } else {
-                    2.0
-                };
-                st.project.tracks.push(Track {
+                let gap = if p.tracks.is_empty() { 0.0 } else { 2.0 };
+                p.tracks.push(Track {
                     file: f.to_string_lossy().to_string(),
                     title,
                     gap,
                     ..Default::default()
                 });
-                st.infos.push(Info::default());
             }
-            st.dirty = true;
-            first
-        };
-        let n = self.state().project.tracks.len();
-        for i in first_new..n {
-            self.job(Job::Probe(i));
-        }
-        if self.state().loaded.is_none() && n > first_new {
+        });
+        if self.state().loaded.is_none() {
             self.select(first_new);
         }
-        self.changed();
+    }
+
+    pub fn open_project(&self, path: &Path) {
+        match Project::load(path) {
+            Ok(p) => {
+                self.set_project(p);
+                self.remember(path);
+            }
+            Err(e) => self.status(&e),
+        }
+    }
+
+    /// Put a project file first in the recent list.
+    pub fn remember(&self, path: &Path) {
+        let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let mut st = self.state();
+        st.recent.retain(|p| p != &abs);
+        st.recent.insert(0, abs);
+        st.recent.truncate(12);
+        let text: String = st
+            .recent
+            .iter()
+            .map(|p| format!("{}\n", p.display()))
+            .collect();
+        drop(st);
+        if let Some(f) = recent_file() {
+            let _ = std::fs::create_dir_all(f.parent().unwrap_or(Path::new(".")));
+            let _ = std::fs::write(f, text);
+        }
     }
 
     pub fn set_project(&self, p: Project) {
         self.ctl.playing.store(false, Ordering::Relaxed);
-        let n = p.tracks.len();
+        self.ctl.seek.store(0, Ordering::Relaxed);
         // The album chain goes to the parameters.
         let name = p.preset.clone();
         self.shared.apply(&p.master, &name, false);
@@ -540,18 +877,25 @@ impl App {
             let mut st = self.state();
             st.project = p;
             st.dirty = false;
-            st.infos = vec![Info::default(); n];
             st.selected = 0;
+            st.clip = None;
             st.loaded = None;
             st.loaded_ref = None;
             st.outcome = None;
+            st.history.clear();
+            st.snapshot = None;
+            st.snap_lufs.clear();
+            st.offers.clear();
+            st.range = None;
         }
-        self.ctl.set_track(None);
         self.ctl.set_reference(None);
-        for i in 0..n {
-            self.job(Job::Probe(i));
+        self.ctl.set_ports(None);
+        self.state().hosts.clear();
+        self.after_edit();
+        if !self.state().project.inserts.is_empty() {
+            self.job(Job::LiveInserts);
         }
-        if n > 0 {
+        if !self.state().project.tracks.is_empty() {
             self.select(0);
         }
         let refs = self.state().project.references.len();
@@ -570,23 +914,43 @@ impl App {
             st.selected = i;
         }
         self.push_tone();
-        self.job(Job::Load(i));
+        self.job(Job::Compose(i));
         self.changed();
     }
 
-    /// The selected track's chain to the player.
+    /// Jump the playhead to track `i`'s start.
+    pub fn seek_track(&self, i: usize) {
+        let x = {
+            let st = self.state();
+            st.layout().tracks.get(i).map(|s| s.start).unwrap_or(0.0) * st.out_rate as f64
+        };
+        self.ctl.seek.store(x.max(0.0) as u64, Ordering::Relaxed);
+        self.ctl.pos.store(x.max(0.0) as u64, Ordering::Relaxed);
+    }
+
+    /// Jump the playhead to timeline second `x`.
+    pub fn seek_time(&self, x: f64) {
+        let rate = self.state().out_rate as f64;
+        let f = (x.max(0.0) * rate) as u64;
+        self.ctl.seek.store(f, Ordering::Relaxed);
+        self.ctl.pos.store(f, Ordering::Relaxed);
+        self.changed();
+    }
+
+    /// The playhead in timeline seconds.
+    pub fn playhead(&self) -> f64 {
+        let rate = self.state().out_rate.max(1) as f64;
+        self.ctl.pos.load(Ordering::Relaxed) as f64 / rate
+    }
+
+    /// The track chains changed: the program carries them.
     pub fn push_tone(&self) {
-        let st = self.state();
-        if let Some(t) = st.project.tracks.get(st.selected) {
-            self.ctl.tone[0].set(t.trim);
-            self.ctl.tone[1].set(t.tilt);
-            self.ctl.tone[2].set(t.low);
-            self.ctl.tone[3].set(t.air);
-        }
+        self.program_dirty.store(true, Ordering::Release);
     }
 
     /// The project with the current master settings.
     pub fn project_now(&self) -> Project {
+        let _ = self.pull_states();
         let mut p = self.state().project.clone();
         p.master = self.shared.snapshot();
         if let Ok(m) = self.shared.preset.lock() {
@@ -616,8 +980,13 @@ impl App {
                 let mut st = self.state();
                 st.project = p;
                 st.dirty = false;
+                st.sync();
                 drop(st);
                 self.status("Project saved");
+                self.remember(path);
+                if let Some(r) = recovery_path() {
+                    let _ = std::fs::remove_file(r);
+                }
             }
             Err(e) => self.status(&e),
         }
@@ -626,62 +995,361 @@ impl App {
 
     /// Where the app keeps a project that was never saved.
     pub fn autosave_path() -> Option<PathBuf> {
-        let base = std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
-        Some(base.join("nirux-audio/nirumasterlab/autosave.nmlab"))
+        data_dir().map(|d| d.join("autosave.nmlab"))
     }
 
     pub fn move_track(&self, from: usize, to: usize) {
-        let mut st = self.state();
-        let n = st.project.tracks.len();
-        if from >= n || to >= n || from == to {
+        let moved = {
+            let st = self.state();
+            let n = st.project.tracks.len();
+            from < n && to < n && from != to
+        };
+        if !moved {
             return;
         }
-        let t = st.project.tracks.remove(from);
-        st.project.tracks.insert(to, t);
-        let info = st.infos.remove(from);
-        st.infos.insert(to, info);
-        if st.loaded == Some(from) {
-            st.loaded = Some(to);
-        } else if let Some(l) = st.loaded {
-            if from < l && to >= l {
-                st.loaded = Some(l - 1);
-            } else if from > l && to <= l {
-                st.loaded = Some(l + 1);
-            }
-        }
-        st.selected = to;
-        st.dirty = true;
-        drop(st);
+        self.edit("Move track", |p, _| {
+            timeline::reorder_track(p, from, to);
+        });
+        self.state().selected = to;
         self.changed();
     }
 
     pub fn remove_track(&self, i: usize) {
-        let mut st = self.state();
-        if i >= st.project.tracks.len() {
+        if i >= self.state().project.tracks.len() {
             return;
         }
-        st.project.tracks.remove(i);
-        st.infos.remove(i);
-        if st.loaded == Some(i) {
-            st.loaded = None;
-            self.ctl.playing.store(false, Ordering::Relaxed);
-            self.ctl.set_track(None);
-        } else if let Some(l) = st.loaded {
-            if l > i {
-                st.loaded = Some(l - 1);
-            }
-        }
-        st.selected = st.selected.min(st.project.tracks.len().saturating_sub(1));
-        st.dirty = true;
-        let sel = st.selected;
-        let has = !st.project.tracks.is_empty();
-        drop(st);
+        self.edit("Remove track", |p, _| {
+            p.tracks.remove(i);
+        });
+        let has = !self.state().project.tracks.is_empty();
         if has {
+            let sel = self.state().selected;
             self.select(sel);
         }
+    }
+
+    // ------------------------------------------------------------ inserts
+
+    /// The plugin states of the running instances into the project (no
+    /// undo step: the plugin's own editor made the change).
+    pub fn pull_states(&self) -> bool {
+        let mut st = self.state();
+        let mut changes: Vec<(String, String)> = Vec::new();
+        for (key, r) in st.hosts.iter_mut() {
+            if key.ends_with(":B") || !r.alive() {
+                continue;
+            }
+            if let Ok(b) = r.state() {
+                changes.push((key.clone(), niruhost::state_to_text(&b)));
+            }
+        }
+        let mut changed = false;
+        let mut twins: Vec<(String, String)> = Vec::new();
+        for (key, text) in changes {
+            let parts: Vec<&str> = key.split(':').collect();
+            let slot = match parts.as_slice() {
+                ["album", k, _] => k
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|k| st.project.inserts.get_mut(k)),
+                ["track", t, k] => match (t.parse::<usize>(), k.parse::<usize>()) {
+                    (Ok(t), Ok(k)) => st
+                        .project
+                        .tracks
+                        .get_mut(t)
+                        .and_then(|tr| tr.inserts.get_mut(k)),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(ins) = slot {
+                if ins.state != text {
+                    ins.state = text.clone();
+                    changed = true;
+                    // The second instance of a pre-chain insert follows.
+                    if let ["album", k, "A"] = parts.as_slice() {
+                        twins.push((format!("album:{k}:B"), text.clone()));
+                    }
+                }
+            }
+        }
+        for (twin, text) in twins {
+            if let Some(b) = niruhost::state_from_text(&text) {
+                if let Some((_, r)) = st.hosts.iter_mut().find(|(h, _)| *h == twin) {
+                    let _ = r.set_state(&b);
+                }
+            }
+        }
+        if changed {
+            st.dirty = true;
+            st.sync();
+        }
+        changed
+    }
+
+    /// What the album inserts are (for knowing when to restart them).
+    fn album_inserts_key(p: &Project) -> String {
+        p.inserts
+            .iter()
+            .map(|i| format!("{}|{}|{}|{};", i.path, i.id, i.post, i.bypass))
+            .collect()
+    }
+
+    /// A change of the inserts (add, remove, move): an undo step, and the
+    /// album's instances start again.
+    pub fn edit_inserts(&self, label: &str, f: impl FnOnce(&mut Project)) {
+        let _ = self.pull_states();
+        self.edit(label, |p, _| f(p));
+        self.job(Job::LiveInserts);
+    }
+
+    // ------------------------------------------------------------ settings
+
+    pub fn copy_settings(&self) {
+        let mut st = self.state();
+        let sel = st.selected;
+        let Some(t) = st.project.tracks.get(sel) else {
+            return;
+        };
+        let s = Settings {
+            chain: t.chain(),
+            repair: t.repair.clone(),
+            inserts: t.inserts.clone(),
+        };
+        st.clipboard = Some(s);
+        drop(st);
+        self.status("Track settings copied");
+    }
+
+    /// Paste the copied chain, repair and inserts onto track `i` (None:
+    /// every track).
+    pub fn paste_settings(&self, to: Option<usize>) {
+        let Some(s) = self.state().clipboard.clone() else {
+            self.status("Copy a track's settings first");
+            return;
+        };
+        let label = if to.is_some() {
+            "Paste settings"
+        } else {
+            "Settings to all tracks"
+        };
+        self.edit(label, |p, _| {
+            for (i, t) in p.tracks.iter_mut().enumerate() {
+                if to.is_none_or(|k| k == i) {
+                    t.set_chain(s.chain);
+                    t.repair = s.repair.clone();
+                    t.inserts = s.inserts.clone();
+                }
+            }
+        });
+    }
+
+    /// The selected track's chain on every track.
+    pub fn apply_to_all(&self) {
+        self.copy_settings();
+        self.paste_settings(None);
+    }
+
+    /// Swap a clip's mix for a new render, keeping every setting and edit.
+    pub fn replace_mix(&self, track: usize, clip: usize, file: &Path) {
+        let old_len = self
+            .state()
+            .info(track)
+            .and_then(|i| i.files.get(clip).copied())
+            .unwrap_or(0.0);
+        let new_len = decode::probe(file)
+            .map(|p| p.frames as f64 / p.rate.max(1) as f64)
+            .unwrap_or(0.0);
+        let f = file.to_string_lossy().to_string();
+        self.edit("Replace mix", |p, _| {
+            if let Some(t) = p.tracks.get_mut(track) {
+                let mut all = t.all_clips();
+                if let Some(c) = all.get_mut(clip) {
+                    c.file = f.clone();
+                }
+                // Every clip of the same old file follows (a split mix).
+                t.set_all_clips(all);
+            }
+        });
+        if old_len > 0.0 && (new_len - old_len).abs() > 0.05 {
+            self.status(&format!(
+                "New mix is {:+.2} s longer: check the edits and fades",
+                new_len - old_len
+            ));
+        } else {
+            self.status("Mix replaced; every setting kept");
+        }
+        self.state().offers.retain(|(t, _)| *t != track);
+    }
+
+    // ------------------------------------------------------------ snapshots
+
+    pub fn take_snapshot(&self, name: &str) {
+        let master = self.shared.snapshot();
+        let preset = self.shared.preset_name();
+        let name = name.trim().to_string();
+        self.edit("Snapshot", |p, _| {
+            let snap = Snapshot {
+                name: name.clone(),
+                preset,
+                master,
+                tracks: p.tracks.iter().map(|t| t.chain()).collect(),
+            };
+            match p.snapshots.iter_mut().find(|s| s.name == name) {
+                Some(s) => *s = snap,
+                None => p.snapshots.push(snap),
+            }
+        });
+        let k = self
+            .state()
+            .project
+            .snapshots
+            .iter()
+            .position(|s| s.name == name);
+        self.state().snapshot = k;
+        self.job(Job::SnapLoudness);
+    }
+
+    /// Switch to snapshot `k` (the sound only; level matched to the first
+    /// snapshot when matching is on).
+    pub fn recall_snapshot(&self, k: usize) {
+        let Some(s) = self.state().project.snapshots.get(k).cloned() else {
+            return;
+        };
+        self.shared.apply(&s.master, &s.preset, true);
+        {
+            let mut st = self.state();
+            for (t, c) in st.project.tracks.iter_mut().zip(&s.tracks) {
+                t.set_chain(*c);
+            }
+            st.snapshot = Some(k);
+            st.dirty = true;
+            st.sync();
+        }
+        self.update_match_gain();
+        self.push_tone();
         self.changed();
+        self.status(&format!("Snapshot {}", s.name));
+    }
+
+    pub fn delete_snapshot(&self, k: usize) {
+        self.edit("Delete snapshot", |p, _| {
+            if k < p.snapshots.len() {
+                p.snapshots.remove(k);
+            }
+        });
+        self.state().snapshot = None;
+    }
+
+    /// The match gain from the snapshots' measured loudness.
+    pub fn update_match_gain(&self) {
+        let st = self.state();
+        let g = if st.snap_match {
+            let first = st
+                .project
+                .snapshots
+                .first()
+                .and_then(|s| st.snap_lufs.get(&s.name).copied());
+            let now = st
+                .snapshot
+                .and_then(|k| st.project.snapshots.get(k))
+                .and_then(|s| st.snap_lufs.get(&s.name).copied());
+            match (first, now) {
+                (Some(a), Some(b)) => (a - b).clamp(-24.0, 24.0),
+                _ => 0.0,
+            }
+        } else {
+            0.0
+        };
+        self.ctl.match_gain.set(g);
+    }
+
+    // ------------------------------------------------------------ program
+
+    /// Build the player's program from the layout, the levels and the
+    /// composed audio (any thread; cheap).
+    pub fn refresh_program(&self) {
+        let st = self.state();
+        let rate = st.out_rate as f64;
+        let lay = st.layout();
+        let lock = st.project.level_lock.clone();
+        let manual = self.shared.get(LEVEL_MODE) >= 0.5;
+        let mut segs = Vec::with_capacity(lay.tracks.len());
+        let n = st.project.tracks.len();
+        for (i, span) in lay.tracks.iter().enumerate() {
+            let t = &st.project.tracks[i];
+            let start = (span.start * rate).round() as u64;
+            let len = ((span.end - span.start) * rate).round() as u64;
+            let next_x = st
+                .project
+                .tracks
+                .get(i + 1)
+                .map(|n| n.crossfade)
+                .unwrap_or(0.0);
+            let inf = st.info(i);
+            let (auto_in, auto_drive) = match (&lock, manual) {
+                (_, true) => (0.0, 0.0),
+                (Some(l), false) => (l.auto_in, l.drive + t.offset),
+                (None, false) => inf.map(|x| (x.auto_in, x.auto_drive)).unwrap_or((0.0, 0.0)),
+            };
+            let audio = st.keys.get(i).and_then(|k| st.audio.get(k)).cloned();
+            let len = audio.as_ref().map(|a| a.l.len() as u64).unwrap_or(len);
+            segs.push(Seg {
+                track: i,
+                start,
+                len,
+                fade_in: (t.fade_in * rate) as u32,
+                curve_in: t.curve_in,
+                fade_out: (t.fade_out * rate) as u32,
+                curve_out: t.curve_out,
+                xin: if i > 0 {
+                    (t.crossfade * rate) as u32
+                } else {
+                    0
+                },
+                xout: if i + 1 < n { (next_x * rate) as u32 } else { 0 },
+                tone: t.tone(),
+                auto_in,
+                auto_drive,
+                audio,
+            });
+        }
+        let total = (lay.total * rate) as u64;
+        drop(st);
+        self.ctl
+            .set_program(Some(Arc::new(Program { segs, total })));
+    }
+
+    /// The tracks the player needs soon: under the playhead, the next
+    /// two, the previous one and the selected one.
+    fn wanted_audio(&self) -> Vec<usize> {
+        let st = self.state();
+        let n = st.project.tracks.len();
+        if n == 0 {
+            return Vec::new();
+        }
+        let x = self.ctl.pos.load(Ordering::Relaxed) as f64 / st.out_rate.max(1) as f64;
+        let lay = st.layout();
+        let cur = lay.tracks.iter().rposition(|s| x >= s.pregap).unwrap_or(0);
+        let mut v = vec![cur, st.selected];
+        if cur + 1 < n {
+            v.push(cur + 1);
+        }
+        if cur + 2 < n {
+            v.push(cur + 2);
+        }
+        if cur > 0 {
+            v.push(cur - 1);
+        }
+        if let Some((a, b)) = st.range {
+            for (i, s) in lay.tracks.iter().enumerate() {
+                if s.end > a && s.start < b && v.len() < 8 {
+                    v.push(i);
+                }
+            }
+        }
+        v.dedup();
+        v
     }
 }
 
@@ -730,42 +1398,40 @@ fn natural_key(s: &str) -> Vec<(u64, String)> {
     out
 }
 
-/// "2.5", "-3 dB", "1:30" (minutes and seconds).
+/// "2.5", "-3 dB", "1:30" (minutes and seconds), "1:02:03.5".
 pub fn parse_number(s: &str) -> Option<f64> {
-    let t = s.trim().to_lowercase();
+    let t = s.trim().to_lowercase().replace(',', ".");
     let t = t
         .trim_end_matches("db")
         .trim_end_matches("lu")
         .trim_end_matches('s')
         .trim();
-    if let Some((m, sec)) = t.split_once(':') {
-        let m: f64 = m.trim().parse().ok()?;
-        let s: f64 = sec.trim().parse().ok()?;
-        return Some(m * 60.0 + s);
+    if t.contains(':') {
+        let mut v = 0.0;
+        for part in t.split(':') {
+            let x: f64 = part.trim().parse().ok()?;
+            if !x.is_finite() || x < 0.0 {
+                return None;
+            }
+            v = v * 60.0 + x;
+        }
+        let neg = s.trim().starts_with('-');
+        return Some(if neg { -v } else { v });
     }
-    t.parse().ok()
+    t.parse().ok().filter(|v: &f64| v.is_finite())
+}
+
+/// The recovery copy of an open project (written every minute while it
+/// has unsaved changes, removed on save and on a clean exit).
+pub fn recovery_path() -> Option<PathBuf> {
+    data_dir().map(|d| d.join("recovery.nmlab"))
 }
 
 // ---------------------------------------------------------------- worker
 
-fn load_audio(path: &Path, start: f64, end: f64) -> Result<(Vec<f32>, Vec<f32>, u32), String> {
-    let d = decode::decode_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let rate = d.rate;
-    let mut ch = d.channels;
-    if ch.len() == 1 {
-        let c = ch[0].clone();
-        ch.push(c);
-    }
-    let r = ch.pop().unwrap_or_default();
-    let l = ch.pop().unwrap_or_default();
-    let n = l.len();
-    let a = ((start * rate as f64) as usize).min(n);
-    let b = if end > 0.0 {
-        ((end * rate as f64) as usize).clamp(a, n)
-    } else {
-        n
-    };
-    Ok((l[a..b].to_vec(), r[a..b].to_vec(), rate))
+/// A track composed (clips, gains, repair, joins) at its own rate.
+fn compose(p: &Project, i: usize) -> Result<(Vec<f32>, Vec<f32>, u32), String> {
+    timeline::compose_track(p, i)
 }
 
 fn to_rate(l: Vec<f32>, r: Vec<f32>, from: u32, to: u32) -> (Vec<f32>, Vec<f32>) {
@@ -776,51 +1442,86 @@ fn to_rate(l: Vec<f32>, r: Vec<f32>, from: u32, to: u32) -> (Vec<f32>, Vec<f32>)
     }
 }
 
+/// (min, max) per block of both channels.
+pub fn peaks_of(l: &[f32], r: &[f32]) -> Vec<(f32, f32)> {
+    l.chunks(PEAK_BLOCK)
+        .zip(r.chunks(PEAK_BLOCK))
+        .map(|(a, b)| {
+            let mut lo = 0.0f32;
+            let mut hi = 0.0f32;
+            for v in a.iter().chain(b) {
+                lo = lo.min(*v);
+                hi = hi.max(*v);
+            }
+            (lo, hi)
+        })
+        .collect()
+}
+
+/// True peak per `TP_STEP` seconds (dBTP).
+fn tp_lane(l: &[f32], r: &[f32], rate: u32) -> Vec<f32> {
+    let step = ((TP_STEP * rate as f64) as usize).max(1);
+    l.chunks(step)
+        .zip(r.chunks(step))
+        .map(|(a, b)| nirumasterlab_core::truepeak::true_peak_db(a, b))
+        .collect()
+}
+
 /// Measure track `i` through the master as it is set now: the automatic
-/// levels (for playback) and the master's analysis.
+/// levels (for playback), the master's analysis and its true-peak lane.
 fn measure(app: &App, i: usize, l: &[f32], r: &[f32], rate: u32) {
-    let (values, tone, offset, gen) = {
+    let (values, tone, offset, mkey, key) = {
         let st = app.state();
         let Some(t) = st.project.tracks.get(i) else {
             return;
         };
         let mut v = app.shared.snapshot();
         v[PREVIEW] = 0.0;
-        (v, t.tone(), t.offset, app.shared.generation())
+        (
+            v,
+            t.tone(),
+            t.offset,
+            master_key(&st.project, t, app.shared.generation()),
+            st.keys.get(i).cloned().unwrap_or_default(),
+        )
     };
+    let lock = app.state().project.level_lock.clone();
     let target = values[LOUDNESS] + offset;
     let level = if values[LEVEL_MODE] >= 0.5 {
         Level::Manual
+    } else if let Some(lk) = &lock {
+        Level::Fixed {
+            auto_in: lk.auto_in,
+            drive: lk.drive + offset,
+        }
     } else {
         Level::Auto { target }
     };
     let (a, b, info) = offline::render_track(&values, Profile::Master, &tone, l, r, rate, level);
     let an = nirumasterlab_core::analysis::analyze(&a, &b, rate);
+    let tp = tp_lane(&a, &b, rate);
+    let tonal = nirumasterlab_core::tonal::long_term_spectrum(&a, &b, rate);
     let mut st = app.state();
-    if let Some(inf) = st.infos.get_mut(i) {
-        inf.auto_in = info.auto_in;
-        inf.auto_drive = info.drive - values[DRIVE];
-        inf.master = Some(an);
-        inf.measured_gen = gen;
-    }
-    if st.loaded == Some(i) {
-        app.ctl.auto_in.set(info.auto_in);
-        app.ctl.auto_drive.set(info.drive - values[DRIVE]);
-        app.ctl.auto_target.set(values[LOUDNESS]);
-        app.ctl.auto_gen.fetch_add(1, Ordering::Release);
-    }
+    let inf = st.store.entry(key).or_default();
+    inf.auto_in = info.auto_in;
+    inf.auto_drive = info.drive - values[DRIVE];
+    inf.master = Some(an);
+    inf.tp = Arc::new(tp);
+    inf.tonal = tonal;
+    inf.measured = mkey;
     drop(st);
+    app.program_dirty.store(true, Ordering::Release);
     app.update_ref_gain();
     app.changed();
 }
 
 impl App {
-    /// The reference plays at the loaded master's loudness.
+    /// The reference plays at the loudness of the master under the playhead.
     pub fn update_ref_gain(&self) {
         let st = self.state();
+        let cur = st.loaded.unwrap_or(st.selected);
         let master = st
-            .loaded
-            .and_then(|i| st.infos.get(i))
+            .info(cur)
             .and_then(|i| i.master.as_ref())
             .map(|a| a.integrated);
         let r = st.loaded_ref.and_then(|_| st.ref_lufs());
@@ -828,140 +1529,293 @@ impl App {
             self.ctl.ref_gain.set((m - r).clamp(-30.0, 30.0));
         }
     }
-}
 
-impl State {
-    pub fn ref_lufs(&self) -> Option<f32> {
-        self.ref_loudness
+    /// A track whose master was measured with other settings.
+    fn stale_master(&self, gen: u64) -> Option<usize> {
+        let st = self.state();
+        let order: Vec<usize> = {
+            let mut v = vec![st.loaded.unwrap_or(st.selected), st.selected];
+            v.extend(0..st.project.tracks.len());
+            v
+        };
+        order.into_iter().find(|&i| {
+            let Some(t) = st.project.tracks.get(i) else {
+                return false;
+            };
+            st.info(i).is_some_and(|inf| {
+                inf.probe.is_some() && inf.measured != master_key(&st.project, t, gen)
+            })
+        })
     }
 }
 
 /// The worker loop: runs until the app quits.
 pub fn worker(app: Arc<App>, rx: Receiver<Job>) {
-    let mut cache: Option<(usize, Vec<f32>, Vec<f32>, u32)> = None;
     let mut last_gen = app.shared.generation();
     let mut gen_since = Instant::now();
+    let mut last_save = Instant::now();
+    let mut last_pull = Instant::now();
+    let mut watcher: Option<(String, nirumasterlab_core::watch::Watcher)> = None;
     loop {
         if app.quit.load(Ordering::Relaxed) {
             break;
         }
-        // Clips the audio thread let go of are freed here.
-        if let Ok(mut t) = app.ctl.trash.lock() {
-            t.clear();
-        }
+        // What the audio thread let go of is freed here.
+        app.ctl.empty_trash();
         app.poll_strings();
-        // Settings changed: measure the loaded track again once they rest.
+        // The track under the playhead.
+        let cur = app.ctl.current.load(Ordering::Relaxed);
+        {
+            let mut st = app.state();
+            let c = (cur != u64::MAX).then_some(cur as usize);
+            if c.is_some() && st.loaded != c {
+                st.loaded = c;
+                drop(st);
+                app.update_match_gain();
+                app.changed();
+            }
+        }
+        // Compose what the player needs soon; drop what it does not.
+        for i in app.wanted_audio() {
+            let missing = {
+                let st = app.state();
+                st.keys.get(i).is_some_and(|k| {
+                    !st.audio.contains_key(k) && st.info(i).is_some_and(|x| x.probe.is_some())
+                })
+            };
+            if missing {
+                run_job(&app, Job::Compose(i));
+            }
+        }
+        {
+            let wanted = app.wanted_audio();
+            let keep: Vec<String> = {
+                let st = app.state();
+                wanted
+                    .into_iter()
+                    .filter_map(|i| st.keys.get(i).cloned())
+                    .collect()
+            };
+            let mut st = app.state();
+            let before = st.audio.len();
+            st.audio.retain(|k, _| keep.contains(k));
+            if st.audio.len() != before {
+                app.program_dirty.store(true, Ordering::Release);
+            }
+        }
+        if app.program_dirty.swap(false, Ordering::AcqRel) {
+            app.refresh_program();
+        }
+        // Settings changed: measure the masters again once they rest.
         let g = app.shared.generation();
         if g != last_gen {
             last_gen = g;
             gen_since = Instant::now();
-        } else if gen_since.elapsed() > Duration::from_millis(700) {
-            let todo = {
-                let st = app.state();
-                st.loaded.filter(|&i| {
-                    st.infos
-                        .get(i)
-                        .is_some_and(|inf| inf.master.is_some() && inf.measured_gen != g)
-                })
-            };
-            if let (Some(i), Some((ci, l, r, rate))) = (todo, &cache) {
-                if *ci == i && !app.rendering.load(Ordering::Relaxed) {
-                    app.state().busy = "Measuring the master".into();
-                    app.changed();
-                    measure(&app, i, l, r, *rate);
-                    app.state().busy.clear();
+            app.program_dirty.store(true, Ordering::Release);
+        } else if gen_since.elapsed() > Duration::from_millis(700)
+            && !app.rendering.load(Ordering::Relaxed)
+        {
+            if let Some(i) = app.stale_master(g) {
+                app.state().busy = format!("Measuring the master of track {}", i + 1);
+                app.changed();
+                let proj = app.state().project.clone();
+                if let Ok((l, r, rate)) = compose(&proj, i) {
+                    measure(&app, i, &l, &r, rate);
+                }
+                app.state().busy.clear();
+                app.changed();
+            }
+        }
+        // The watch folder.
+        let want_watch = {
+            let st = app.state();
+            if st.project.watch.is_empty() {
+                String::new()
+            } else {
+                st.project
+                    .resolve(&st.project.watch)
+                    .to_string_lossy()
+                    .to_string()
+            }
+        };
+        if watcher.as_ref().map(|w| w.0.as_str()).unwrap_or("") != want_watch {
+            watcher = None;
+            if !want_watch.is_empty() {
+                if let Ok(mut w) = nirumasterlab_core::watch::Watcher::new() {
+                    if w.add(Path::new(&want_watch)).is_ok() {
+                        watcher = Some((want_watch.clone(), w));
+                    }
                 }
             }
-            gen_since = Instant::now();
+        }
+        if let Some((_, w)) = watcher.as_mut() {
+            for ch in w.poll() {
+                if !is_audio(&ch.path) {
+                    continue;
+                }
+                let (titles, files) = {
+                    let st = app.state();
+                    (
+                        st.project
+                            .tracks
+                            .iter()
+                            .map(|t| t.name())
+                            .collect::<Vec<_>>(),
+                        (0..st.project.tracks.len())
+                            .map(|i| st.project.track_path(i))
+                            .collect::<Vec<_>>(),
+                    )
+                };
+                if let Some(t) = nirumasterlab_core::watch::matches_track(&ch.path, &titles, &files)
+                {
+                    let mut st = app.state();
+                    st.offers.retain(|(k, _)| *k != t);
+                    st.offers.push((t, ch.path.clone()));
+                    drop(st);
+                    app.status(&format!(
+                        "New mix for track {}: {}",
+                        t + 1,
+                        ch.path.file_name().unwrap_or_default().to_string_lossy()
+                    ));
+                    app.changed();
+                }
+            }
+        }
+        // Plugin editors open: take their settings now and then.
+        if last_pull.elapsed() > Duration::from_secs(3) {
+            last_pull = Instant::now();
+            let open = app.state().hosts.iter().any(|(_, r)| r.editor_open());
+            if open && app.pull_states() {
+                app.after_edit();
+            }
+        }
+        // Crash recovery: keep a copy of unsaved work.
+        if last_save.elapsed() > Duration::from_secs(60) {
+            last_save = Instant::now();
+            let dirty = app.state().dirty;
+            if dirty {
+                if let Some(rp) = recovery_path() {
+                    let mut p = app.project_now();
+                    let orig = p.path.clone();
+                    let _ = std::fs::create_dir_all(rp.parent().unwrap_or(Path::new(".")));
+                    // The copy keeps the original location for relative paths.
+                    let text = {
+                        let mut q = p.clone();
+                        q.path = orig.clone();
+                        q.to_toml()
+                    };
+                    let _ = std::fs::write(&rp, text);
+                    let _ = std::fs::write(
+                        rp.with_extension("from"),
+                        orig.map(|o| o.to_string_lossy().to_string())
+                            .unwrap_or_default(),
+                    );
+                    p.path = None;
+                }
+            }
         }
         let job = match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(j) => j,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
             Err(_) => break,
         };
-        run_job(&app, job, &mut cache);
+        run_job(&app, job);
         app.changed();
     }
 }
 
-fn run_job(app: &Arc<App>, job: Job, cache: &mut Option<(usize, Vec<f32>, Vec<f32>, u32)>) {
+fn run_job(app: &Arc<App>, job: Job) {
     match job {
         Job::Probe(i) => {
-            let path = app.state().project.track_path(i);
-            let res = decode::probe(&path);
-            let mut st = app.state();
-            if let Some(inf) = st.infos.get_mut(i) {
-                match res {
-                    Ok(p) => {
-                        inf.probe = Some(p);
-                        inf.error.clear();
+            let (p, key) = {
+                let st = app.state();
+                let Some(k) = st.keys.get(i).cloned() else {
+                    return;
+                };
+                (st.project.clone(), k)
+            };
+            let Some(t) = p.tracks.get(i) else { return };
+            let mut first = None;
+            let mut files = Vec::new();
+            let mut err = String::new();
+            for c in t.all_clips() {
+                match decode::probe(&p.resolve(&c.file)) {
+                    Ok(pr) => {
+                        files.push(pr.frames as f64 / pr.rate.max(1) as f64);
+                        if first.is_none() {
+                            first = Some(pr);
+                        }
                     }
-                    Err(e) => inf.error = e,
+                    Err(e) => {
+                        files.push(0.0);
+                        if err.is_empty() {
+                            err = e;
+                        }
+                    }
                 }
             }
-            drop(st);
+            {
+                let mut st = app.state();
+                let inf = st.store.entry(key).or_default();
+                inf.probe = first;
+                inf.files = files;
+                inf.error = err;
+                inf.queued = false;
+            }
+            app.program_dirty.store(true, Ordering::Release);
             app.job(Job::Measure(i));
         }
         Job::Measure(i) => {
-            // The mix's own measurements (the album overview).
-            let (path, start, end) = {
+            // The mix's own measurements, its waveform and the master.
+            let (p, key) = {
                 let st = app.state();
-                let Some(t) = st.project.tracks.get(i) else {
+                let Some(k) = st.keys.get(i).cloned() else {
                     return;
                 };
-                if st.infos.get(i).is_some_and(|x| x.mix.is_some()) {
+                if st.store.get(&k).is_some_and(|x| x.mix.is_some()) {
                     return;
                 }
-                (st.project.track_path(i), t.start, t.end)
+                (st.project.clone(), k)
             };
             app.state().busy = format!("Measuring track {}", i + 1);
             app.changed();
-            if let Ok((l, r, rate)) = load_audio(&path, start, end) {
+            if let Ok((l, r, rate)) = compose(&p, i) {
                 let an = nirumasterlab_core::analysis::analyze(&l, &r, rate);
-                if let Some(inf) = app.state().infos.get_mut(i) {
+                let peaks = peaks_of(&l, &r);
+                {
+                    let mut st = app.state();
+                    let inf = st.store.entry(key).or_default();
                     inf.mix = Some(an);
+                    inf.rate = rate;
+                    inf.peaks = Arc::new(peaks);
                 }
                 measure(app, i, &l, &r, rate);
             }
             app.state().busy.clear();
         }
-        Job::Load(i) => {
-            let (path, start, end, out_rate) = {
+        Job::Compose(i) => {
+            let (p, key, out_rate) = {
                 let st = app.state();
-                let Some(t) = st.project.tracks.get(i) else {
+                let Some(k) = st.keys.get(i).cloned() else {
                     return;
                 };
-                (st.project.track_path(i), t.start, t.end, st.out_rate)
+                if st.audio.contains_key(&k) {
+                    return;
+                }
+                (st.project.clone(), k, st.out_rate)
             };
             app.state().busy = format!("Loading track {}", i + 1);
             app.changed();
-            match load_audio(&path, start, end) {
+            match compose(&p, i) {
                 Ok((l, r, rate)) => {
-                    let (pl, pr) = to_rate(l.clone(), r.clone(), rate, out_rate);
-                    {
-                        let mut st = app.state();
-                        st.loaded = Some(i);
-                    }
-                    app.ctl.set_track(Some(Arc::new(Clip { l: pl, r: pr })));
-                    // Known levels at once, then measure again.
-                    let known = app.state().infos.get(i).map(|x| (x.auto_in, x.auto_drive));
-                    if let Some((ai, ad)) = known {
-                        app.ctl.auto_in.set(ai);
-                        app.ctl.auto_drive.set(ad);
-                        app.ctl.auto_target.set(app.shared.get(LOUDNESS));
-                        app.ctl.auto_gen.fetch_add(1, Ordering::Release);
-                    }
-                    if app.state().infos.get(i).is_some_and(|x| x.mix.is_none()) {
-                        let an = nirumasterlab_core::analysis::analyze(&l, &r, rate);
-                        if let Some(inf) = app.state().infos.get_mut(i) {
-                            inf.mix = Some(an);
-                        }
-                    }
-                    measure(app, i, &l, &r, rate);
-                    *cache = Some((i, l, r, rate));
+                    let (pl, pr) = to_rate(l, r, rate, out_rate);
+                    app.state()
+                        .audio
+                        .insert(key, Arc::new(Clip { l: pl, r: pr }));
+                    app.program_dirty.store(true, Ordering::Release);
                 }
                 Err(e) => {
-                    if let Some(inf) = app.state().infos.get_mut(i) {
+                    if let Some(inf) = app.state().store.get_mut(&key) {
                         inf.error = e.clone();
                     }
                     app.status(&e);
@@ -977,18 +1831,28 @@ fn run_job(app: &Arc<App>, job: Job, cache: &mut Option<(usize, Vec<f32>, Vec<f3
                 };
                 (st.project.resolve(p), st.out_rate)
             };
-            match load_audio(&path, 0.0, 0.0) {
-                Ok((l, r, rate)) => {
+            match decode::decode_file(&path) {
+                Ok(d) => {
+                    let rate = d.rate;
+                    let mut ch = d.channels;
+                    if ch.len() == 1 {
+                        let c = ch[0].clone();
+                        ch.push(c);
+                    }
+                    let r = ch.pop().unwrap_or_default();
+                    let l = ch.pop().unwrap_or_default();
                     let lufs = offline::integrated(&l, &r, rate);
+                    let spec = nirumasterlab_core::tonal::long_term_spectrum(&l, &r, rate);
                     let (pl, pr) = to_rate(l, r, rate, out_rate);
                     app.ctl.set_reference(Some(Arc::new(Clip { l: pl, r: pr })));
                     let mut st = app.state();
                     st.loaded_ref = Some(i);
                     st.ref_loudness = Some(lufs);
+                    st.ref_spectrum = spec;
                     drop(st);
                     app.update_ref_gain();
                 }
-                Err(e) => app.status(&e),
+                Err(e) => app.status(&format!("{}: {e}", path.display())),
             }
         }
         Job::Render => {
@@ -998,20 +1862,37 @@ fn run_job(app: &Arc<App>, job: Job, cache: &mut Option<(usize, Vec<f32>, Vec<f3
             app.progress.set(0.0, "Starting");
             let res = nirumasterlab_core::render::render(&p, &app.progress);
             app.rendering.store(false, Ordering::Relaxed);
-            match res {
-                Ok(o) => {
-                    let speed = o.audio_seconds / o.wall_seconds.max(1e-3);
-                    app.status(&format!(
-                        "Rendered in {:.0} s ({speed:.1}x realtime)",
-                        o.wall_seconds
-                    ));
+            finish_render(app, res);
+        }
+        Job::RenderQueue => {
+            app.rendering.store(true, Ordering::Relaxed);
+            loop {
+                let next = {
                     let mut st = app.state();
-                    st.outcome = Some(o);
-                    st.report_sel = 0;
-                    st.report_scroll = 0;
+                    if st.queue.is_empty() {
+                        None
+                    } else {
+                        Some(st.queue.remove(0))
+                    }
+                };
+                let Some(q) = next else { break };
+                app.progress.cancel.store(false, Ordering::Relaxed);
+                app.progress.set(0.0, &format!("Queue: {}", q.label));
+                let res = match &q.selection {
+                    Some(sel) => {
+                        nirumasterlab_core::render::render_selection(&q.project, sel, &app.progress)
+                    }
+                    None => nirumasterlab_core::render::render(&q.project, &app.progress),
+                };
+                let cancelled = app.progress.cancel.load(Ordering::Relaxed);
+                finish_render(app, res);
+                app.changed();
+                if cancelled {
+                    app.state().queue.clear();
+                    break;
                 }
-                Err(e) => app.status(&format!("Render failed: {e}")),
             }
+            app.rendering.store(false, Ordering::Relaxed);
         }
         Job::OpenDdp(dir) => match nirumasterlab_core::ddp::read(&dir) {
             Ok(img) => {
@@ -1038,7 +1919,7 @@ fn run_job(app: &Arc<App>, job: Job, cache: &mut Option<(usize, Vec<f32>, Vec<f3
                         app.ctl.ref_gain.set(0.0);
                         app.ctl.set_reference(Some(Arc::new(Clip { l: pl, r: pr })));
                         app.ctl.reference.store(true, Ordering::Relaxed);
-                        app.ctl.seek.store(0, Ordering::Relaxed);
+                        app.ctl.ref_seek.store(0, Ordering::Relaxed);
                         app.ctl.playing.store(true, Ordering::Relaxed);
                         app.state().loaded_ref = None;
                     }
@@ -1046,138 +1927,413 @@ fn run_job(app: &Arc<App>, job: Job, cache: &mut Option<(usize, Vec<f32>, Vec<f3
                 }
             }
         }
-        Job::ExportDdp(dir, fmt) => {
-            let img = app.state().ddp.clone();
-            if let Some(img) = img {
-                let n = img.disc.tracks.len();
-                for i in 0..n {
-                    let Ok(pcm) = nirumasterlab_core::ddp::read_track_pcm(&img, i) else {
-                        continue;
-                    };
-                    let (l, r): (Vec<f32>, Vec<f32>) = pcm
-                        .chunks_exact(2)
-                        .map(|c| (c[0] as f32 / 32768.0, c[1] as f32 / 32768.0))
-                        .unzip();
-                    let t = &img.disc.tracks[i];
-                    let title = if t.title.is_empty() {
-                        format!("Track {}", i + 1)
-                    } else {
-                        t.title.clone()
-                    };
-                    let name = format!(
-                        "{:02} {}",
-                        i + 1,
-                        nirumasterlab_core::render::file_name(&title)
-                    );
-                    let res = if fmt == "flac" {
-                        let to_i = |x: &[f32]| {
-                            x.iter()
-                                .map(|v| (v * 32768.0).round() as i32)
-                                .collect::<Vec<i32>>()
-                        };
-                        let mut tags = vec![
-                            ("TITLE".to_string(), title.clone()),
-                            ("TRACKNUMBER".to_string(), format!("{}", i + 1)),
-                        ];
-                        if !t.performer.is_empty() {
-                            tags.push(("ARTIST".into(), t.performer.clone()));
-                        }
-                        if !img.disc.title.is_empty() {
-                            tags.push(("ALBUM".into(), img.disc.title.clone()));
-                        }
-                        if !t.isrc.is_empty() {
-                            tags.push(("ISRC".into(), t.isrc.clone()));
-                        }
-                        let meta = nirumasterlab_core::flac::FlacMeta {
-                            vendor: format!("NIRUMASTERLAB {}", env!("CARGO_PKG_VERSION")),
-                            tags,
-                            picture: None,
-                        };
-                        nirumasterlab_core::flac::encode(&[to_i(&l), to_i(&r)], 44_100, 16, &meta)
-                            .and_then(|b| {
-                                std::fs::write(dir.join(format!("{name}.flac")), b)
-                                    .map_err(|e| e.to_string())
-                            })
-                    } else {
-                        let meta = nirumasterlab_core::wav::WavMeta {
-                            title: title.clone(),
-                            artist: t.performer.clone(),
-                            album: img.disc.title.clone(),
-                            isrc: t.isrc.clone(),
-                            originator: "NIRUMASTERLAB".into(),
-                            ..Default::default()
-                        };
-                        nirumasterlab_core::wav::write_file(
-                            &dir.join(format!("{name}.wav")),
-                            44_100,
-                            &[&l, &r],
-                            nirumasterlab_core::wav::SampleFormat::Int16,
-                            &meta,
-                        )
-                        .map_err(|e| e.to_string())
-                    };
-                    if let Err(e) = res {
-                        app.status(&e);
-                        return;
-                    }
-                }
-                app.status(&format!("{n} tracks exported as {}", fmt.to_uppercase()));
-            }
-        }
-        Job::Codec(i) => {
-            let Some((ci, l, r, rate)) = cache.as_ref().filter(|c| c.0 == i) else {
-                app.status("Select the track first");
-                return;
-            };
-            let _ = ci;
-            app.state().busy = "Codec check".into();
-            app.changed();
-            let (values, tone, offset) = {
+        Job::ExportDdp(dir, fmt) => export_ddp(app, &dir, fmt),
+        Job::Codec(i) => codec_check(app, i),
+        Job::Scan(i) => {
+            let (p, key) = {
                 let st = app.state();
-                let Some(t) = st.project.tracks.get(i) else {
+                let Some(k) = st.keys.get(i).cloned() else {
                     return;
                 };
-                (app.shared.snapshot(), t.tone(), t.offset)
+                (st.project.clone(), k)
             };
-            let mut lines = Vec::new();
-            let target = values[LOUDNESS] + offset;
-            let ceiling = nirumasterlab_core::deliver::digital_ceiling(
-                app.state().project.deliver.digital_ceiling,
-                values[LOUDNESS],
-            );
-            let mut v = values.clone();
-            v[CEILING] = ceiling;
-            let level = if v[LEVEL_MODE] >= 0.5 {
-                Level::Manual
-            } else {
-                Level::Auto { target }
+            app.state().busy = format!("Scanning track {}", i + 1);
+            app.changed();
+            if let Ok((l, r, rate)) = compose(&p, i) {
+                let f = nirumasterlab_core::errorscan::scan(&l, &r, rate, &Default::default());
+                let mut st = app.state();
+                let inf = st.store.entry(key).or_default();
+                inf.findings = f;
+                inf.scanned = true;
+            }
+            app.state().busy.clear();
+        }
+        Job::SnapLoudness => {
+            let (p, cur, snaps) = {
+                let st = app.state();
+                (
+                    st.project.clone(),
+                    st.loaded.unwrap_or(st.selected),
+                    st.project.snapshots.clone(),
+                )
             };
-            let (a, b, _) = offline::render_track(&v, Profile::Master, &tone, l, r, *rate, level);
-            let tp = nirumasterlab_core::truepeak::true_peak_db(&a, &b);
-            lines.push(format!("Master: {tp:+.2} dBTP (ceiling {ceiling:.1})"));
-            for (codec, name) in [
-                (nirumasterlab_core::codec::Codec::Mp3Cbr320, "MP3 320"),
-                (nirumasterlab_core::codec::Codec::Mp3V0, "MP3 V0"),
-                (nirumasterlab_core::codec::Codec::Aac256, "AAC 256"),
-            ] {
-                match nirumasterlab_core::codec::roundtrip(&a, &b, *rate, codec) {
-                    Ok((x, y)) => {
-                        let t = nirumasterlab_core::truepeak::true_peak_db(&x, &y);
-                        let verdict = if t > 0.0 {
-                            "CLIPS"
-                        } else if t > -0.3 {
-                            "close"
-                        } else {
-                            "fine"
-                        };
-                        lines.push(format!("{name}: {t:+.2} dBTP after decoding, {verdict}"));
+            if p.tracks.is_empty() {
+                return;
+            }
+            app.state().busy = "Measuring the snapshots".into();
+            app.changed();
+            if let Ok((l, r, rate)) = compose(&p, cur) {
+                for s in &snaps {
+                    let mut v = s.master.clone();
+                    v[PREVIEW] = 0.0;
+                    let t = p.tracks[cur].clone();
+                    let mut tt = t.clone();
+                    if let Some(c) = s.tracks.get(cur) {
+                        tt.set_chain(*c);
                     }
-                    Err(e) => lines.push(format!("{name}: {e}")),
+                    let level = if v[LEVEL_MODE] >= 0.5 {
+                        Level::Manual
+                    } else {
+                        Level::Auto {
+                            target: v[LOUDNESS] + tt.offset,
+                        }
+                    };
+                    let (a, b, _) =
+                        offline::render_track(&v, Profile::Master, &tt.tone(), &l, &r, rate, level);
+                    let lufs = offline::integrated(&a, &b, rate);
+                    app.state().snap_lufs.insert(s.name.clone(), lufs);
                 }
             }
+            app.state().busy.clear();
+            app.update_match_gain();
+        }
+        Job::ImportMastering(path) => {
+            match Project::load(&path) {
+                Ok(other) => {
+                    let from = path
+                        .file_name()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    app.state().busy = "Finding the album level of that project".into();
+                    app.changed();
+                    let res =
+                        nirumasterlab_core::render::level_lock_of(&other, &from, &app.progress);
+                    app.state().busy.clear();
+                    // The master settings come over at once; the level lock
+                    // when it could be found.
+                    app.shared.apply(&other.master, &other.preset, true);
+                    let lock = res.as_ref().ok().cloned();
+                    let refs = other.references.clone();
+                    let style = other.style.clone();
+                    app.edit("Import mastering", |p, _| {
+                        p.master = other.master.clone();
+                        p.preset = other.preset.clone();
+                        p.style = style;
+                        if let Some(l) = lock {
+                            p.level_lock = Some(l);
+                        }
+                        for r in refs {
+                            let abs = other.resolve(&r).to_string_lossy().to_string();
+                            if !p.references.contains(&abs) {
+                                p.references.push(abs);
+                            }
+                        }
+                    });
+                    match res {
+                        Ok(l) => app.status(&format!(
+                            "Mastering of {from} imported, level locked (input {:+.1} dB)",
+                            l.auto_in
+                        )),
+                        Err(e) => app.status(&format!("Settings imported; no level: {e}")),
+                    }
+                }
+                Err(e) => app.status(&e),
+            }
+        }
+        Job::ScanPlugins(force) => {
+            app.state().scanning = true;
+            app.changed();
+            let cache = niruhost::default_cache_path();
+            let a2 = app.clone();
+            let res = niruhost::scan(&cache, force, &|k, n, path| {
+                a2.state().busy = format!(
+                    "Scanning plugins {}/{}: {}",
+                    k + 1,
+                    n,
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                );
+                a2.changed();
+            });
             let mut st = app.state();
-            st.codec_lines = lines;
+            st.plugins = res.plugins;
+            st.plugins.sort_by_key(|d| d.name.to_lowercase());
+            st.blocked = res.blocked;
+            st.scanning = false;
             st.busy.clear();
+        }
+        Job::LiveInserts => live_inserts(app),
+        Job::Drives => crate::lab::burn_view::drives_job(app),
+        Job::Burn => crate::lab::burn_view::burn_job(app, false),
+        Job::Verify => crate::lab::burn_view::burn_job(app, true),
+        Job::PlantDocs => crate::lab::burn_view::docs_job(app),
+        Job::ShowEditor(track, k) => show_editor(app, track, k),
+        Job::Collect(dir) => {
+            let p = app.project_now();
+            app.state().busy = "Collecting the files".into();
+            app.changed();
+            match crate::lab::collect::collect(&p, &dir, &app.progress) {
+                Ok((q, copied)) => {
+                    let path = q.path.clone();
+                    app.set_project(q);
+                    if let Some(pp) = path {
+                        app.remember(&pp);
+                    }
+                    app.status(&format!("{copied} files collected into the project folder"));
+                }
+                Err(e) => app.status(&e),
+            }
+            app.state().busy.clear();
+        }
+    }
+}
+
+fn finish_render(app: &Arc<App>, res: Result<Outcome, String>) {
+    match res {
+        Ok(o) => {
+            let speed = o.audio_seconds / o.wall_seconds.max(1e-3);
+            app.status(&format!(
+                "Rendered in {:.0} s ({speed:.1}x realtime)",
+                o.wall_seconds
+            ));
+            let mut st = app.state();
+            st.outcome = Some(o);
+            st.report_sel = 0;
+            st.report_scroll = 0;
+        }
+        Err(e) => app.status(&format!("Render failed: {e}")),
+    }
+}
+
+fn export_ddp(app: &Arc<App>, dir: &Path, fmt: &str) {
+    let img = app.state().ddp.clone();
+    let Some(img) = img else { return };
+    let n = img.disc.tracks.len();
+    for i in 0..n {
+        let Ok(pcm) = nirumasterlab_core::ddp::read_track_pcm(&img, i) else {
+            continue;
+        };
+        let (l, r): (Vec<f32>, Vec<f32>) = pcm
+            .chunks_exact(2)
+            .map(|c| (c[0] as f32 / 32768.0, c[1] as f32 / 32768.0))
+            .unzip();
+        let t = &img.disc.tracks[i];
+        let title = if t.title.is_empty() {
+            format!("Track {}", i + 1)
+        } else {
+            t.title.clone()
+        };
+        let name = format!(
+            "{:02} {}",
+            i + 1,
+            nirumasterlab_core::render::file_name(&title)
+        );
+        let res = if fmt == "flac" {
+            let to_i = |x: &[f32]| {
+                x.iter()
+                    .map(|v| (v * 32768.0).round() as i32)
+                    .collect::<Vec<i32>>()
+            };
+            let mut tags = vec![
+                ("TITLE".to_string(), title.clone()),
+                ("TRACKNUMBER".to_string(), format!("{}", i + 1)),
+            ];
+            if !t.performer.is_empty() {
+                tags.push(("ARTIST".into(), t.performer.clone()));
+            }
+            if !img.disc.title.is_empty() {
+                tags.push(("ALBUM".into(), img.disc.title.clone()));
+            }
+            if !t.isrc.is_empty() {
+                tags.push(("ISRC".into(), t.isrc.clone()));
+            }
+            let meta = nirumasterlab_core::flac::FlacMeta {
+                vendor: format!("NIRUMASTERLAB {}", env!("CARGO_PKG_VERSION")),
+                tags,
+                picture: None,
+            };
+            nirumasterlab_core::flac::encode(&[to_i(&l), to_i(&r)], 44_100, 16, &meta).and_then(
+                |b| std::fs::write(dir.join(format!("{name}.flac")), b).map_err(|e| e.to_string()),
+            )
+        } else {
+            let meta = nirumasterlab_core::wav::WavMeta {
+                title: title.clone(),
+                artist: t.performer.clone(),
+                album: img.disc.title.clone(),
+                isrc: t.isrc.clone(),
+                originator: "NIRUMASTERLAB".into(),
+                ..Default::default()
+            };
+            nirumasterlab_core::wav::write_file(
+                &dir.join(format!("{name}.wav")),
+                44_100,
+                &[&l, &r],
+                nirumasterlab_core::wav::SampleFormat::Int16,
+                &meta,
+            )
+            .map_err(|e| e.to_string())
+        };
+        if let Err(e) = res {
+            app.status(&e);
+            return;
+        }
+    }
+    app.status(&format!("{n} tracks exported as {}", fmt.to_uppercase()));
+}
+
+fn codec_check(app: &Arc<App>, i: usize) {
+    let p = app.state().project.clone();
+    let Ok((l, r, rate)) = compose(&p, i) else {
+        app.status("Could not read that track");
+        return;
+    };
+    app.state().busy = "Codec check".into();
+    app.changed();
+    let (values, tone, offset) = {
+        let st = app.state();
+        let Some(t) = st.project.tracks.get(i) else {
+            return;
+        };
+        (app.shared.snapshot(), t.tone(), t.offset)
+    };
+    let mut lines = Vec::new();
+    let target = values[LOUDNESS] + offset;
+    let ceiling =
+        nirumasterlab_core::deliver::digital_ceiling(p.deliver.digital_ceiling, values[LOUDNESS]);
+    let mut v = values.clone();
+    v[CEILING] = ceiling;
+    let level = if v[LEVEL_MODE] >= 0.5 {
+        Level::Manual
+    } else {
+        Level::Auto { target }
+    };
+    let (a, b, _) = offline::render_track(&v, Profile::Master, &tone, &l, &r, rate, level);
+    let tp = nirumasterlab_core::truepeak::true_peak_db(&a, &b);
+    lines.push(format!("Master: {tp:+.2} dBTP (ceiling {ceiling:.1})"));
+    for (codec, name) in [
+        (nirumasterlab_core::codec::Codec::Mp3Cbr320, "MP3 320"),
+        (nirumasterlab_core::codec::Codec::Mp3V0, "MP3 V0"),
+        (nirumasterlab_core::codec::Codec::Aac256, "AAC 256"),
+    ] {
+        match nirumasterlab_core::codec::roundtrip(&a, &b, rate, codec) {
+            Ok((x, y)) => {
+                let t = nirumasterlab_core::truepeak::true_peak_db(&x, &y);
+                let verdict = if t > 0.0 {
+                    "CLIPS"
+                } else if t > -0.3 {
+                    "close"
+                } else {
+                    "fine"
+                };
+                lines.push(format!("{name}: {t:+.2} dBTP after decoding, {verdict}"));
+            }
+            Err(e) => lines.push(format!("{name}: {e}")),
+        }
+    }
+    let mut st = app.state();
+    st.codec_lines = lines;
+    st.busy.clear();
+}
+
+/// Start the album inserts for playback: pre-chain inserts twice (one per
+/// engine), post-chain once; ports to the player, controls kept for the
+/// editors. Track instances for editing are kept.
+fn live_inserts(app: &Arc<App>) {
+    let _ = app.pull_states();
+    let (p, rate) = {
+        let st = app.state();
+        (st.project.clone(), st.out_rate)
+    };
+    let key = App::album_inserts_key(&p);
+    // Stop the old album instances (their ports first, off the audio thread).
+    app.ctl.set_ports(None);
+    {
+        let mut st = app.state();
+        st.hosts.retain(|(k, _)| !k.starts_with("album:"));
+        st.hosts_for = key;
+    }
+    let mut ports = crate::lab::player::Ports::default();
+    let mut hosts = Vec::new();
+    let mut errors = Vec::new();
+    for (k, ins) in p.inserts.iter().enumerate() {
+        let Some(d) = nirumasterlab_core::inserts::desc(&p, ins) else {
+            continue;
+        };
+        let copies: &[&str] = if ins.post { &["A"] } else { &["A", "B"] };
+        for (c, tag) in copies.iter().enumerate() {
+            match niruhost::Remote::spawn(&d, rate as f64, nirumasterlab_core::output::MAX_BLOCK) {
+                Ok(mut r) => {
+                    if let Some(b) = niruhost::state_from_text(&ins.state) {
+                        let _ = r.set_state(&b);
+                    }
+                    r.set_bypass(ins.bypass);
+                    if let Some(port) = r.take_port() {
+                        if ins.post {
+                            ports.post.push(port);
+                        } else {
+                            if c == 0 {
+                                ports.pre_latency += r.latency();
+                            }
+                            ports.pre[c].push(port);
+                        }
+                    }
+                    hosts.push((format!("album:{k}:{tag}"), r));
+                }
+                Err(e) => errors.push(format!("{}: {e}", ins.name)),
+            }
+        }
+    }
+    let any = !hosts.is_empty();
+    app.state().hosts.extend(hosts);
+    app.ctl.insert_dead.store(false, Ordering::Relaxed);
+    if any {
+        app.ctl.set_ports(Some(Box::new(ports)));
+    }
+    if !errors.is_empty() {
+        app.status(&errors.join("; "));
+    }
+    app.changed();
+}
+
+fn show_editor(app: &Arc<App>, track: Option<usize>, k: usize) {
+    let key = match track {
+        None => format!("album:{k}:A"),
+        Some(t) => format!("track:{t}:{k}"),
+    };
+    let exists = app
+        .state()
+        .hosts
+        .iter()
+        .any(|(h, r)| *h == key && r.alive());
+    if !exists {
+        if track.is_none() {
+            live_inserts(app);
+        } else if let Some(t) = track {
+            let (p, rate) = {
+                let st = app.state();
+                (st.project.clone(), st.out_rate)
+            };
+            let Some(ins) = p.tracks.get(t).and_then(|tr| tr.inserts.get(k)).cloned() else {
+                return;
+            };
+            let Some(d) = nirumasterlab_core::inserts::desc(&p, &ins) else {
+                return;
+            };
+            match niruhost::Remote::spawn(&d, rate as f64, 1024) {
+                Ok(mut r) => {
+                    if let Some(b) = niruhost::state_from_text(&ins.state) {
+                        let _ = r.set_state(&b);
+                    }
+                    let mut st = app.state();
+                    st.hosts.retain(|(h, _)| *h != key);
+                    st.hosts.push((key.clone(), r));
+                }
+                Err(e) => {
+                    app.status(&format!("{}: {e}", ins.name));
+                    return;
+                }
+            }
+        }
+    }
+    let mut st = app.state();
+    if let Some((_, r)) = st.hosts.iter_mut().find(|(h, _)| *h == key) {
+        if !r.has_gui() {
+            drop(st);
+            app.status("This plugin has no editor of its own");
+            return;
+        }
+        if let Err(e) = r.show_editor() {
+            drop(st);
+            app.status(&e);
         }
     }
 }

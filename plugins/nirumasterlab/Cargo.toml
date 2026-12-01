@@ -17,6 +17,7 @@ path = "src/bin/nirumasterlab/main.rs"
 [dependencies]
 niruaudio.workspace = true
 nirumasterlab-core = { path = "../../crates/nirumasterlab-core" }
+niruhost = { path = "../../crates/niruhost" }
 libc = "0.2"
 
 [dev-dependencies]

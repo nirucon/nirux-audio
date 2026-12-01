@@ -6,13 +6,25 @@
 //! it the app's pages; it is a `Plugin` only to describe the editor (it
 //! never processes audio: the player does).
 pub mod app;
+pub mod burn_view;
+pub mod collect;
+pub mod fields;
+pub mod help;
+pub mod inserts_view;
+pub mod monitor;
+pub mod monitor_view;
 pub mod player;
+pub mod sound;
+pub mod timeline_view;
+pub mod tonal_view;
 pub mod views;
+pub mod widgets;
 
 use crate::ui;
 use app::{App, Job};
 use niruaudio::gui::canvas::{Canvas, R};
 use niruaudio::gui::editor::MouseEvent;
+use niruaudio::gui::keys::{Key, KeyEvent};
 use niruaudio::gui::theme::Palette;
 use niruaudio::gui::{EditorSpec, Widget};
 use niruaudio::param::ParamInfo;
@@ -24,86 +36,234 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+/// The natural size (logical pixels) and the smallest the layout takes.
 pub const WIDTH: f32 = 1200.0;
-pub const HEIGHT: f32 = 740.0;
-pub const PAGES: &[&str] = &["Album", "Master", "Advanced", "Deliver", "DDP", "Report"];
-pub const TABS: R = R::new(16.0, 60.0, 600.0, 24.0);
-pub const PAGE_RECT: R = R::new(16.0, 96.0, 1168.0, 630.0);
-pub const TRANSPORT_RECT: R = R::new(632.0, 58.0, 552.0, 28.0);
+pub const HEIGHT: f32 = 780.0;
+pub const MIN_WIDTH: f32 = 1080.0;
+pub const MIN_HEIGHT: f32 = 700.0;
+pub const PAGES: &[&str] = &[
+    "Album", "Timeline", "Master", "Advanced", "Tonal", "Inserts", "Deliver", "Disc", "Report",
+    "Help",
+];
+pub const PAGE_ALBUM: usize = 0;
+pub const PAGE_TIMELINE: usize = 1;
+pub const PAGE_MASTER: usize = 2;
+pub const PAGE_TONAL: usize = 4;
+pub const PAGE_INSERTS: usize = 5;
+pub const PAGE_DELIVER: usize = 6;
+pub const PAGE_DISC: usize = 7;
+pub const PAGE_REPORT: usize = 8;
+pub const PAGE_HELP: usize = 9;
 
 pub struct LabUi;
 
-pub fn spec() -> EditorSpec {
-    let mut w: Vec<Widget> = Vec::new();
+/// Where things go for a logical window size.
+#[derive(Clone, Copy, Debug)]
+pub struct Frame {
+    pub w: f32,
+    pub h: f32,
+    pub tabs: R,
+    pub transport: R,
+    pub page: R,
+    pub monitor: R,
+}
+
+pub fn frame(w: f32, h: f32) -> Frame {
+    let w = w.max(MIN_WIDTH);
+    let h = h.max(MIN_HEIGHT);
+    let tabs_w = ((w - 32.0) * 0.56).round();
+    Frame {
+        w,
+        h,
+        tabs: R::new(16.0, 60.0, tabs_w, 24.0),
+        transport: R::new(16.0 + tabs_w + 16.0, 58.0, w - 48.0 - tabs_w, 28.0),
+        page: R::new(16.0, 96.0, w - 32.0, h - 96.0 - 46.0),
+        monitor: R::new(16.0, h - 40.0, w - 32.0, 30.0),
+    }
+}
+
+/// The page rect a display sits in (for code that needs it outside a draw).
+pub fn page_rect() -> R {
+    let s = SIZE.lock().map(|g| *g).unwrap_or((WIDTH, HEIGHT));
+    frame(s.0, s.1).page
+}
+
+static SIZE: std::sync::Mutex<(f32, f32)> = std::sync::Mutex::new((WIDTH, HEIGHT));
+
+/// The widgets for a logical size (the same count at every size).
+pub fn widgets_for(w: f32, h: f32) -> (Vec<Widget>, Vec<u8>, R) {
+    let f = frame(w, h);
+    let mut wd: Vec<Widget> = Vec::new();
     let mut pages: Vec<u8> = Vec::new();
-    let mut add = |items: Vec<Widget>, page: u8, w: &mut Vec<Widget>| {
+    let mut add = |items: Vec<Widget>, page: u8, wd: &mut Vec<Widget>| {
         for it in items {
-            w.push(it);
+            wd.push(it);
             pages.push(page);
         }
     };
     let disp = |id: u32, rect: R| Widget::Display { rect, id };
-    add(vec![disp(views::ID_ALBUM, PAGE_RECT)], 0, &mut w);
-    // Master: the plugin's main page, wider, and the track chain.
+    let p = f.page;
+    add(vec![disp(views::ID_ALBUM, p)], PAGE_ALBUM as u8, &mut wd);
     add(
-        vec![disp(ui::ID_METERS, R::new(16.0, 96.0, 1168.0, 236.0))],
-        1,
-        &mut w,
+        vec![disp(timeline_view::ID_TIMELINE, p)],
+        PAGE_TIMELINE as u8,
+        &mut wd,
     );
-    add(crate::macro_widgets(16.0, 342.0, 1168.0), 1, &mut w);
+    // Master: the meters, the sound panel (presets, snapshots,
+    // templates), the macros, Listen and the track chain.
+    let track_h = 164.0;
+    let listen_h = 66.0;
+    let macros_h = 136.0;
+    let meters_h = (p.h - track_h - listen_h - macros_h - 30.0).max(200.0);
+    let meters_w = ((p.w - 10.0) * 0.64).round();
+    let my = p.y + meters_h + 10.0;
+    let ly = my + macros_h + 10.0;
+    add(
+        vec![
+            disp(ui::ID_METERS, R::new(p.x, p.y, meters_w, meters_h)),
+            disp(
+                sound::ID_SOUND,
+                R::new(p.x + meters_w + 10.0, p.y, p.w - meters_w - 10.0, meters_h),
+            ),
+        ],
+        PAGE_MASTER as u8,
+        &mut wd,
+    );
+    add(
+        crate::macro_widgets(p.x, my, p.w),
+        PAGE_MASTER as u8,
+        &mut wd,
+    );
+    let sw = (p.w - 48.0) / 3.3;
     add(
         vec![
             Widget::Group {
-                rect: R::new(16.0, 486.0, 1168.0, 66.0),
+                rect: R::new(p.x, ly, p.w, listen_h),
                 label: "Listen",
             },
             Widget::Switch {
                 param: PREVIEW,
-                rect: R::new(28.0, 520.0, 500.0, 24.0),
+                rect: R::new(p.x + 12.0, ly + 34.0, sw * 1.4, 24.0),
                 label: "Preview",
             },
             Widget::Switch {
                 param: COMPARE,
-                rect: R::new(548.0, 520.0, 250.0, 24.0),
+                rect: R::new(p.x + 24.0 + sw * 1.4, ly + 34.0, sw * 0.7, 24.0),
                 label: "Compare (level matched)",
             },
             Widget::Switch {
                 param: PLATFORM,
-                rect: R::new(818.0, 520.0, 354.0, 24.0),
+                rect: R::new(
+                    p.x + 36.0 + sw * 2.1,
+                    ly + 34.0,
+                    p.w - 48.0 - sw * 2.1,
+                    24.0,
+                ),
                 label: "Platform (streaming preview)",
             },
-            disp(views::ID_TRACK, R::new(16.0, 562.0, 1168.0, 164.0)),
+            disp(
+                views::ID_TRACK,
+                R::new(
+                    p.x,
+                    ly + listen_h + 10.0,
+                    p.w,
+                    p.bottom() - ly - listen_h - 10.0,
+                ),
+            ),
         ],
-        1,
-        &mut w,
+        PAGE_MASTER as u8,
+        &mut wd,
     );
     // Advanced: the plugin's page and the live checks.
-    add(crate::advanced_widgets(16.0, 96.0), 2, &mut w);
+    add(crate::advanced_widgets(p.x, p.y), 3, &mut wd);
     add(
-        vec![disp(ui::ID_CHECKS, R::new(16.0, 556.0, 1168.0, 170.0))],
-        2,
-        &mut w,
+        vec![disp(
+            ui::ID_CHECKS,
+            R::new(p.x, p.y + 460.0, p.w, (p.bottom() - p.y - 460.0).max(120.0)),
+        )],
+        3,
+        &mut wd,
     );
-    add(vec![disp(views::ID_DELIVER, PAGE_RECT)], 3, &mut w);
-    add(vec![disp(views::ID_DDP, PAGE_RECT)], 4, &mut w);
-    add(vec![disp(views::ID_REPORT, PAGE_RECT)], 5, &mut w);
     add(
-        vec![disp(views::ID_TRANSPORT, TRANSPORT_RECT)],
+        vec![disp(tonal_view::ID_TONAL, p)],
+        PAGE_TONAL as u8,
+        &mut wd,
+    );
+    add(
+        vec![disp(views::ID_INSERTS, p)],
+        PAGE_INSERTS as u8,
+        &mut wd,
+    );
+    add(
+        vec![disp(views::ID_DELIVER, p)],
+        PAGE_DELIVER as u8,
+        &mut wd,
+    );
+    add(vec![disp(views::ID_DDP, p)], PAGE_DISC as u8, &mut wd);
+    add(vec![disp(views::ID_REPORT, p)], PAGE_REPORT as u8, &mut wd);
+    add(vec![disp(help::ID_HELP, p)], PAGE_HELP as u8, &mut wd);
+    add(
+        vec![
+            disp(views::ID_TRANSPORT, f.transport),
+            disp(monitor_view::ID_MONITOR, f.monitor),
+        ],
         niruaudio::gui::editor::ALL_PAGES,
-        &mut w,
+        &mut wd,
     );
+    (wd, pages, f.tabs)
+}
+
+/// The kit calls this when the window gets a new logical size.
+fn layout(spec: &mut EditorSpec, w: f32, h: f32) {
+    let (wd, pages, tabs) = widgets_for(w, h);
+    if wd.len() == spec.widgets.len() {
+        spec.widgets = wd;
+        spec.widget_page = pages;
+        spec.page_tabs = tabs;
+    }
+    if let Ok(mut s) = SIZE.lock() {
+        *s = (w, h);
+    }
+    if let Some(a) = app::app() {
+        a.changed();
+    }
+}
+
+pub fn spec() -> EditorSpec {
+    let (widgets, widget_page, page_tabs) = widgets_for(WIDTH, HEIGHT);
     EditorSpec {
         width: WIDTH,
         height: HEIGHT,
+        min_width: MIN_WIDTH,
+        min_height: MIN_HEIGHT,
+        layout: Some(layout),
         tagline: "MASTERING LAB",
-        widgets: w,
+        widgets,
         pages: PAGES,
-        page_tabs: TABS,
+        page_tabs,
         page_slot: ui::scope::PAGE,
-        widget_page: pages,
+        widget_page,
         ..Default::default()
     }
 }
+
+pub fn ui_slot(shared: &Shared, i: usize) -> f32 {
+    ui::slot(shared, i)
+}
+
+/// The page on screen.
+pub fn page(shared: &Shared) -> usize {
+    ui::slot(shared, ui::scope::PAGE).max(0.0) as usize
+}
+
+pub fn set_page(shared: &Shared, k: usize) {
+    if let Some(s) = shared.scope.get(ui::scope::PAGE) {
+        s.set(k as f32);
+    }
+}
+
+/// The page shown before the help, for F1 to go back.
+static BEFORE_HELP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 impl Plugin for LabUi {
     fn info() -> &'static PluginInfo {
@@ -140,6 +300,11 @@ impl Plugin for LabUi {
         match id {
             ui::ID_METERS => ui::meters_draw(c, rect, shared, pal, false),
             ui::ID_CHECKS => ui::checks_draw(c, rect, shared, pal),
+            timeline_view::ID_TIMELINE => timeline_view::draw(c, rect, shared, pal),
+            sound::ID_SOUND => sound::draw(c, rect, shared, pal),
+            tonal_view::ID_TONAL => tonal_view::draw(c, rect, shared, pal),
+            monitor_view::ID_MONITOR => monitor_view::draw(c, rect, shared, pal),
+            help::ID_HELP => help::draw(c, rect, pal),
             _ => views::draw(id, c, rect, shared, pal),
         }
     }
@@ -151,16 +316,70 @@ impl Plugin for LabUi {
         }
     }
     fn display_look(id: u32, shared: &Shared) -> u64 {
-        match id {
+        let base = match id {
             ui::ID_METERS => ui::meters_look(shared),
             ui::ID_CHECKS => ui::checks_look(shared),
+            timeline_view::ID_TIMELINE => timeline_view::look(shared),
+            monitor_view::ID_MONITOR => monitor_view::look(shared),
+            views::ID_DDP => views::look(id, shared) ^ burn_view::look(),
             _ => views::look(id, shared),
-        }
+        };
+        base ^ fields::look().rotate_left(id)
     }
     fn display_mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
+        let (ax, ay) = (x + rect.x, y + rect.y);
+        // A press outside the field being edited commits it.
+        if let MouseEvent::Down { .. } = ev {
+            if let Some(f) = fields::editing() {
+                let inside =
+                    widgets::find(id, ax, ay).is_some_and(|h| h.1 == widgets::Act::Field(f));
+                if !inside {
+                    fields::commit(shared);
+                }
+            }
+        }
+        // Text fields first, on every page.
+        if let Some((r, widgets::Act::Field(f), _)) = widgets::find(id, ax, ay) {
+            match ev {
+                MouseEvent::Down {
+                    button: 1,
+                    shift,
+                    double,
+                } => {
+                    let _ = r;
+                    fields::press(f, ax, shift, double, shared);
+                    return true;
+                }
+                MouseEvent::Down { button: 2, .. } => {
+                    fields::press(f, ax, false, false, shared);
+                    shared.request_paste(true);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if fields::editing().is_some() {
+            match ev {
+                MouseEvent::Drag => {
+                    fields::drag(ax);
+                    return true;
+                }
+                MouseEvent::Up => {
+                    fields::release(shared);
+                }
+                _ => {}
+            }
+        }
         match id {
             ui::ID_METERS => ui::meters_mouse(ev, x, y, rect, shared, false),
             ui::ID_CHECKS => false,
+            timeline_view::ID_TIMELINE => timeline_view::mouse(ev, ax, ay, rect, shared),
+            sound::ID_SOUND => sound::mouse(ev, ax, ay, rect, shared),
+            tonal_view::ID_TONAL => tonal_view::mouse(ev, ax, ay, rect, shared),
+            monitor_view::ID_MONITOR => monitor_view::mouse(ev, ax, ay, rect, shared),
+            help::ID_HELP => false,
+            views::ID_INSERTS => inserts_view::mouse(ev, ax, ay, rect, shared),
+            views::ID_DDP if burn_view::mouse(ev, ax, ay, rect, shared) => true,
             _ => views::mouse(id, ev, x, y, rect, shared),
         }
     }
@@ -168,8 +387,16 @@ impl Plugin for LabUi {
         match id {
             ui::ID_METERS => ui::meters_help(x, y, rect, false),
             ui::ID_CHECKS => None,
-            _ => views::help(id, x, y, rect),
+            _ => widgets::find(id, x + rect.x, y + rect.y)
+                .map(|(_, _, h)| h.to_string())
+                .filter(|h| !h.is_empty()),
         }
+    }
+    fn display_key(ev: &KeyEvent, shared: &Shared) -> bool {
+        if fields::key(ev, shared) {
+            return true;
+        }
+        shortcut(ev, shared)
     }
     fn lcd_note(shared: &Shared) -> String {
         let _ = shared;
@@ -187,6 +414,78 @@ impl Plugin for LabUi {
             })
             .unwrap_or_default()
     }
+}
+
+/// The keyboard shortcuts (the Help page lists them).
+pub fn shortcut(ev: &KeyEvent, shared: &Shared) -> bool {
+    let Some(a) = app::app() else { return false };
+    let pg = page(shared);
+    let ch = ev.ch().map(|c| c.to_ascii_lowercase());
+    // F1 (0xffbe) or '?' toggles the help page.
+    if ev.sym == 0xffbe || (ch == Some('?') && !ev.ctrl) {
+        if pg == PAGE_HELP {
+            set_page(shared, BEFORE_HELP.load(Ordering::Relaxed));
+        } else {
+            BEFORE_HELP.store(pg, Ordering::Relaxed);
+            set_page(shared, PAGE_HELP);
+        }
+        return true;
+    }
+    if ev.ctrl {
+        match ch {
+            Some('z') if ev.shift => a.redo(),
+            Some('z') => a.undo(),
+            Some('y') => a.redo(),
+            Some('s') => a.save(),
+            Some('o') => views::command(a, views::Cmd::Open, shared),
+            Some('n') => views::command(a, views::Cmd::New, shared),
+            Some('r') => views::command(a, views::Cmd::Render, shared),
+            Some('c') if pg == PAGE_ALBUM || pg == PAGE_TIMELINE => a.copy_settings(),
+            Some('v') if pg == PAGE_ALBUM || pg == PAGE_TIMELINE => {
+                let sel = a.state().selected;
+                a.paste_settings(Some(sel));
+            }
+            Some(d @ '1'..='9') => {
+                let k = d as usize - '1' as usize;
+                if k < PAGES.len() {
+                    set_page(shared, k);
+                }
+            }
+            _ => return false,
+        }
+        a.changed();
+        return true;
+    }
+    if ev.key == Some(Key::Escape) && pg == PAGE_HELP {
+        set_page(shared, BEFORE_HELP.load(Ordering::Relaxed));
+        return true;
+    }
+    match ch {
+        Some(' ') => {
+            views::command(a, views::Cmd::Play, shared);
+            return true;
+        }
+        Some('r') if !ev.alt => {
+            views::command(a, views::Cmd::Ref, shared);
+            return true;
+        }
+        Some('b') => {
+            views::command(a, views::Cmd::Ab, shared);
+            return true;
+        }
+        _ => {}
+    }
+    if ev.key == Some(Key::Home) && pg != PAGE_TIMELINE {
+        a.seek_time(0.0);
+        return true;
+    }
+    if pg == PAGE_TIMELINE {
+        return timeline_view::key(ev, shared);
+    }
+    if pg == PAGE_ALBUM {
+        return views::album_key(ev, shared);
+    }
+    false
 }
 
 /// The app's shared state, as for a plugin instance.
@@ -481,7 +780,8 @@ fn smoke_test(a: &Arc<App>, dir: &Path, stop: &AtomicBool) -> bool {
     while wait(120) {
         let ready = {
             let st = a.state();
-            !st.infos.is_empty() && st.infos.iter().all(|i| i.master.is_some())
+            let n = st.project.tracks.len();
+            n > 0 && (0..n).all(|i| st.info(i).is_some_and(|x| x.master.is_some()))
         };
         if ready {
             break;

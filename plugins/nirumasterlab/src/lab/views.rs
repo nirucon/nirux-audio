@@ -3,7 +3,8 @@
 //! deliverables with the render, the DDP reader, the reports and the
 //! transport. Each draw records where its controls are; the mouse uses
 //! that list (both run on the editor thread).
-use crate::lab::app::{app, Field, Job, Num, Pending};
+use crate::lab::app::{app, App, Job, Num, Pending};
+use crate::lab::fields::{self, FieldId};
 use crate::ui;
 use niruaudio::gui::canvas::{Align, Canvas, Face, R};
 use niruaudio::gui::editor::{button, MouseEvent};
@@ -21,13 +22,45 @@ pub const ID_DELIVER: u32 = 12;
 pub const ID_DDP: u32 = 13;
 pub const ID_REPORT: u32 = 14;
 pub const ID_TRANSPORT: u32 = 15;
+pub const ID_INSERTS: u32 = 20;
 
-pub const PAGE_ALBUM: usize = 0;
-pub const PAGE_MASTER: usize = 1;
-pub const PAGE_DELIVER: usize = 3;
+/// The amber of a warning that is not a failure.
+pub const AMBER: Rgb = niruaudio::gui::textfield::WARN_AMBER;
+
+/// What every display's look starts from: the app's change counter, the
+/// render's progress and the field being edited.
+pub fn look_base() -> u64 {
+    let Some(a) = app() else { return 0 };
+    let mut k = a
+        .version
+        .load(Ordering::Relaxed)
+        .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    if a.rendering.load(Ordering::Relaxed) {
+        k ^= (a.progress.fraction() * 1000.0) as u64;
+        k ^= a.progress.stage().len() as u64 * 31;
+    }
+    k
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Cmd {
+    Explicit,
+    TrackCover,
+    CopySettings,
+    PasteSettings,
+    ApplyAll,
+    ReplaceMix,
+    ImportMastering,
+    WatchFolder,
+    Recover,
+    DiscardRecovery,
+    Unlock,
+    Collect,
+    Recent,
+    Queue,
+    RenderQueue,
+    RenderSelection,
+    ClearQueue,
     AddFile,
     AddFolder,
     Remove,
@@ -78,13 +111,20 @@ pub enum Opt {
     TapeKind(usize),
     ZeroVu(i32),
     Tones,
+    Aac,
+    Opus,
+    AlbumFile,
+    Adm,
+    PlantDocs,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Act {
     Cmd(Cmd),
-    Field(Field),
     Row(usize),
+    Offer(usize),
+    Ignore(usize),
+    RecentRow(usize),
     DdpRow(usize),
     Tab(usize),
     Opt(Opt),
@@ -180,26 +220,6 @@ fn btn(
     hit(id, r, act, help);
 }
 
-/// A labelled value box on the glass (click to type, wheel for numbers).
-#[allow(clippy::too_many_arguments)]
-fn field(
-    c: &mut Canvas,
-    id: u32,
-    r: R,
-    pal: &Palette,
-    label: &str,
-    value: &str,
-    act: Act,
-    help: &'static str,
-) {
-    caption(c, r.x, r.y, pal, label);
-    let b = R::new(r.x, r.y + 11.0, r.w, r.h - 11.0);
-    c.rrect_stroke(b, 2.0, ink(pal), 0.25, 1.0);
-    let v = fit(c, value, 9.5, b.w - 10.0);
-    txt(c, b.x + 5.0, b.y + 3.0, pal, 1.0, &v);
-    hit(id, b, act, help);
-}
-
 fn mmss(s: f64) -> String {
     let s = s.max(0.0);
     format!("{}:{:02}", (s / 60.0) as u32, (s % 60.0) as u32)
@@ -235,11 +255,18 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
 
 pub fn draw(id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     clear_hits(id);
+    crate::lab::widgets::clear_hits(id);
     match id {
+        ID_INSERTS => crate::lab::inserts_view::draw(c, rect, shared, pal),
         ID_ALBUM => album(c, rect, shared, pal),
         ID_TRACK => track_panel(c, rect, shared, pal),
         ID_DELIVER => deliver_page(c, rect, shared, pal),
-        ID_DDP => ddp_page(c, rect, pal),
+        ID_DDP => {
+            let left = R::new(rect.x, rect.y, (rect.w * 0.56).round(), rect.h);
+            ddp_page(c, left, pal);
+            let right = R::new(left.right() + 10.0, rect.y, rect.w - left.w - 10.0, rect.h);
+            crate::lab::burn_view::draw(c, right, shared, pal);
+        }
         ID_REPORT => report_page(c, rect, pal),
         ID_TRANSPORT => transport(c, rect, shared, pal),
         _ => {}
@@ -349,7 +376,7 @@ fn album(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     let scroll = st.album_scroll.min(n.saturating_sub(ROWS));
     for (row, i) in (scroll..n).take(ROWS).enumerate() {
         let t = &st.project.tracks[i];
-        let inf = st.infos.get(i);
+        let inf = st.info(i);
         let y = ty + 16.0 + row as f32 * ROW_H;
         let r = R::new(tx - 4.0, y - 2.0, tw + 8.0, ROW_H);
         if i == st.selected {
@@ -473,7 +500,7 @@ fn album(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     if n > 0 {
         let bw = (g.w - 40.0) / n as f32;
         for i in 0..n {
-            let inf = &st.infos[i];
+            let Some(inf) = st.info(i) else { continue };
             let x = g.x + 6.0 + bw * i as f32;
             if let Some(m) = inf.mix.as_ref().filter(|m| m.integrated > -70.0) {
                 let y = gy(m.integrated);
@@ -506,9 +533,8 @@ fn album(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             }
         }
         // Consistency.
-        let masters: Vec<&nirumasterlab_core::analysis::Analysis> = st
-            .infos
-            .iter()
+        let masters: Vec<&nirumasterlab_core::analysis::Analysis> = (0..n)
+            .filter_map(|i| st.info(i))
             .filter_map(|i| i.master.as_ref())
             .filter(|m| m.integrated > -70.0)
             .collect();
@@ -536,109 +562,161 @@ fn album(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             );
         }
     }
-    // The right panel: album and track metadata.
+    // The right panel: album and track metadata, typed in place.
     let px = rect.x + 800.0;
     let pw = rect.right() - px - 10.0;
-    let al = &st.project.album;
-    caption(c, px, rect.y + 44.0, pal, "ALBUM");
+    let al = st.project.album.clone();
+    let track = st.project.tracks.get(st.selected).cloned();
+    let sel = st.selected;
+    let busy = st.busy.clone();
+    let offers = st.offers.clone();
+    let recovery = st.recovery.clone();
+    drop(st);
     let half = (pw - 8.0) / 2.0;
-    let fields: [(&str, String, Field, f32, f32, f32, &'static str); 7] = [
-        (
-            "TITLE",
-            al.title.clone(),
-            Field::AlbumTitle,
-            0.0,
-            0.0,
-            pw,
-            "Album title (CD-Text, tags)",
-        ),
-        (
-            "ARTIST",
-            al.artist.clone(),
-            Field::AlbumArtist,
-            0.0,
-            1.0,
-            half,
-            "Album artist",
-        ),
-        (
-            "GENRE",
-            al.genre.clone(),
-            Field::AlbumGenre,
-            half + 8.0,
-            1.0,
-            half,
-            "Genre (tags and CD-Text)",
-        ),
-        (
-            "YEAR",
-            al.year.clone(),
-            Field::AlbumYear,
-            0.0,
-            2.0,
-            half,
-            "Release year",
-        ),
-        (
-            "UPC / EAN",
-            al.upc.clone(),
-            Field::AlbumUpc,
-            half + 8.0,
-            2.0,
-            half,
-            "13 digit barcode for CD and tags",
-        ),
-        (
-            "COPYRIGHT",
-            al.copyright.clone(),
-            Field::AlbumCopyright,
-            0.0,
-            3.0,
-            pw,
-            "Copyright line for the tags",
-        ),
-        (
-            "COMMENT",
-            al.comment.clone(),
-            Field::AlbumComment,
-            0.0,
-            4.0,
-            pw,
-            "A comment for the tags",
-        ),
-    ];
-    for (label, value, f, fx, row, w, help) in fields {
-        field(
-            c,
-            id,
-            R::new(px + fx, rect.y + 58.0 + row * 32.0, w, 30.0),
-            pal,
-            label,
-            &value,
-            Act::Field(f),
-            help,
-        );
-    }
-    let upc_ok = al.upc.is_empty() || nirumasterlab_core::cd::valid_ean13(&al.upc);
-    if !upc_ok {
-        caption(
-            c,
-            px + half + 8.0,
-            rect.y + 58.0 + 2.0 * 32.0 + 32.0,
-            pal,
-            "CHECK DIGIT WRONG",
-        );
-    }
-    let cover = if al.cover.is_empty() {
-        "COVER...".to_string()
-    } else {
-        "COVER: SET".to_string()
+    let third = (pw - 16.0) / 3.0;
+    let row = 33.0;
+    let mut y = rect.y + 40.0;
+    caption(c, px, y, pal, "ALBUM");
+    y += 12.0;
+    let f = |c: &mut Canvas,
+             x: f32,
+             y: f32,
+             w: f32,
+             label: &str,
+             fid: FieldId,
+             v: &str,
+             help: &'static str| {
+        fields::field(c, id, R::new(x, y, w, 30.0), pal, label, fid, v, help);
     };
-    let _ = cover;
+    f(
+        c,
+        px,
+        y,
+        pw,
+        "TITLE",
+        FieldId::AlbumTitle,
+        &al.title,
+        "Album title (CD-Text, tags)",
+    );
+    y += row;
+    f(
+        c,
+        px,
+        y,
+        half,
+        "ARTIST",
+        FieldId::AlbumArtist,
+        &al.artist,
+        "Album artist",
+    );
+    f(
+        c,
+        px + half + 8.0,
+        y,
+        half,
+        "GENRE",
+        FieldId::AlbumGenre,
+        &al.genre,
+        "Genre (tags and CD-Text)",
+    );
+    y += row;
+    f(
+        c,
+        px,
+        y,
+        third,
+        "YEAR",
+        FieldId::AlbumYear,
+        &al.year,
+        "Release year",
+    );
+    f(
+        c,
+        px + third + 8.0,
+        y,
+        third,
+        "RELEASE DATE",
+        FieldId::AlbumRelease,
+        &al.release_date,
+        "YYYY-MM-DD (tags, label copy)",
+    );
+    f(
+        c,
+        px + 2.0 * (third + 8.0),
+        y,
+        third,
+        "UPC / EAN",
+        FieldId::AlbumUpc,
+        &al.upc,
+        "13 digit barcode (check digit verified)",
+    );
+    y += row;
+    f(
+        c,
+        px,
+        y,
+        third,
+        "LABEL",
+        FieldId::AlbumLabel,
+        &al.label,
+        "Record label",
+    );
+    f(
+        c,
+        px + third + 8.0,
+        y,
+        third,
+        "CATALOGUE",
+        FieldId::AlbumCatalog,
+        &al.catalog,
+        "Catalogue number",
+    );
+    f(
+        c,
+        px + 2.0 * (third + 8.0),
+        y,
+        third,
+        "PUBLISHER",
+        FieldId::AlbumPublisher,
+        &al.publisher,
+        "Music publisher",
+    );
+    y += row;
+    f(
+        c,
+        px,
+        y,
+        half,
+        "(C) LINE",
+        FieldId::AlbumCopyright,
+        &al.copyright,
+        "Copyright line (the artwork and text)",
+    );
+    f(
+        c,
+        px + half + 8.0,
+        y,
+        half,
+        "(P) LINE",
+        FieldId::AlbumPLine,
+        &al.p_line,
+        "Sound recording line (P)",
+    );
+    y += row;
+    f(
+        c,
+        px,
+        y,
+        pw - 118.0,
+        "COMMENT",
+        FieldId::AlbumComment,
+        &al.comment,
+        "A comment for the tags and CD-Text",
+    );
     btn(
         c,
         id,
-        R::new(px, rect.y + 58.0 + 5.0 * 32.0 + 2.0, 110.0, 22.0),
+        R::new(px + pw - 110.0, y + 11.0, 110.0, 19.0),
         pal,
         if al.cover.is_empty() {
             "COVER..."
@@ -647,112 +725,352 @@ fn album(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         },
         !al.cover.is_empty(),
         Act::Cmd(Cmd::Cover),
-        "Front cover (JPEG or PNG) for FLAC and MP3",
+        "Front cover (JPEG or PNG) for FLAC, MP3, M4A and Opus",
     );
-    let ty2 = rect.y + 58.0 + 6.0 * 32.0;
-    if let Some(t) = st.project.tracks.get(st.selected) {
-        caption(c, px, ty2, pal, &format!("TRACK {}", st.selected + 1));
-        let tf: [(&str, String, Field, f32, f32, f32, &'static str); 6] = [
-            (
-                "TITLE",
-                t.title.clone(),
-                Field::TrackTitle,
-                0.0,
-                0.0,
-                pw,
-                "Track title",
-            ),
-            (
-                "ARTIST",
-                t.artist.clone(),
-                Field::TrackArtist,
-                0.0,
-                1.0,
-                half,
-                "Track artist (empty: the album's)",
-            ),
-            (
-                "COMPOSER",
-                t.composer.clone(),
-                Field::TrackComposer,
-                half + 8.0,
-                1.0,
-                half,
-                "Composer (CD-Text)",
-            ),
-            (
-                "ISRC",
-                t.isrc.clone(),
-                Field::TrackIsrc,
-                0.0,
-                2.0,
-                half,
-                "ISRC: CC-XXX-YY-NNNNN",
-            ),
-            (
-                "SIDE",
-                t.side.clone(),
-                Field::TrackSide,
-                half + 8.0,
-                2.0,
-                half * 0.4,
-                "Vinyl or tape side (empty: auto)",
-            ),
-            (
-                "CD INDEXES",
-                t.indexes
-                    .iter()
-                    .map(|v| format!("{v:.1}"))
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                Field::TrackIndexes,
-                half + 8.0 + half * 0.45,
-                2.0,
-                half * 0.55,
-                "Index marks, seconds into the track",
-            ),
+    y += row + 6.0;
+    if let Some(t) = track {
+        caption(c, px, y, pal, &format!("TRACK {}", sel + 1));
+        y += 12.0;
+        f(
+            c,
+            px,
+            y,
+            pw - 96.0,
+            "TITLE",
+            FieldId::TrackTitle,
+            &t.title,
+            "Track title",
+        );
+        btn(
+            c,
+            id,
+            R::new(px + pw - 88.0, y + 11.0, 88.0, 19.0),
+            pal,
+            "EXPLICIT",
+            t.explicit,
+            Act::Cmd(Cmd::Explicit),
+            "Explicit lyrics (tags)",
+        );
+        y += row;
+        f(
+            c,
+            px,
+            y,
+            third,
+            "ARTIST",
+            FieldId::TrackArtist,
+            &t.artist,
+            "Track artist (empty: the album's)",
+        );
+        f(
+            c,
+            px + third + 8.0,
+            y,
+            third,
+            "COMPOSER",
+            FieldId::TrackComposer,
+            &t.composer,
+            "Composer (CD-Text, tags)",
+        );
+        f(
+            c,
+            px + 2.0 * (third + 8.0),
+            y,
+            third,
+            "LYRICIST",
+            FieldId::TrackLyricist,
+            &t.lyricist,
+            "Lyricist (tags, label copy)",
+        );
+        y += row;
+        f(
+            c,
+            px,
+            y,
+            third,
+            "ISRC",
+            FieldId::TrackIsrc,
+            &t.isrc,
+            "ISRC: CC-XXX-YY-NNNNN",
+        );
+        f(
+            c,
+            px + third + 8.0,
+            y,
+            third,
+            "ISWC",
+            FieldId::TrackIswc,
+            &t.iswc,
+            "ISWC: T-DDD.DDD.DDD-C",
+        );
+        f(
+            c,
+            px + 2.0 * (third + 8.0),
+            y,
+            third,
+            "PUBLISHER",
+            FieldId::TrackPublisher,
+            &t.publisher,
+            "Track publisher (empty: the album's)",
+        );
+        y += row;
+        f(
+            c,
+            px,
+            y,
+            third * 0.5,
+            "SIDE",
+            FieldId::TrackSide,
+            &t.side,
+            "Vinyl or tape side (empty: auto)",
+        );
+        let idx = t
+            .indexes
+            .iter()
+            .map(|v| format!("{v:.2}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        f(
+            c,
+            px + third * 0.5 + 8.0,
+            y,
+            third * 1.5,
+            "CD INDEXES (S)",
+            FieldId::TrackIndexes,
+            &idx,
+            "Index marks, seconds after the track start",
+        );
+        btn(
+            c,
+            id,
+            R::new(px + 2.0 * (third + 8.0), y + 11.0, third, 19.0),
+            pal,
+            if t.cover.is_empty() {
+                "TRACK COVER..."
+            } else {
+                "TRACK COVER SET"
+            },
+            !t.cover.is_empty(),
+            Act::Cmd(Cmd::TrackCover),
+            "A cover for this track only (else the album's)",
+        );
+        y += row + 2.0;
+        let cw = (pw - 24.0) / 4.0;
+        let nums = [
+            Num::Trim,
+            Num::Offset,
+            Num::Tilt,
+            Num::Low,
+            Num::Air,
+            Num::Gap,
+            Num::Crossfade,
+            Num::FadeIn,
+            Num::FadeOut,
+            Num::Start,
+            Num::End,
+            Num::Marker,
         ];
-        for (label, value, f, fx, row, w, help) in tf {
-            field(
+        for (k, num) in nums.iter().enumerate() {
+            let col = k % 4;
+            let r = k / 4;
+            let v = num.get(&t);
+            let text = if num.unit() == "s" {
+                format!("{v:.2} s")
+            } else {
+                format!("{v:+.1} {}", num.unit())
+            };
+            fields::field(
                 c,
                 id,
-                R::new(px + fx, ty2 + 14.0 + row * 32.0, w, 30.0),
-                pal,
-                label,
-                &value,
-                Act::Field(f),
-                help,
-            );
-        }
-        let ny = ty2 + 14.0 + 3.0 * 32.0 + 4.0;
-        let cw = (pw - 16.0) / 3.0;
-        for (k, num) in Num::ALL.iter().enumerate() {
-            let col = k % 3;
-            let row = k / 3;
-            let v = num.get(t);
-            let text = format!("{v:+.1} {}", num.unit())
-                .replace("+", if num.unit() == "s" { "" } else { "+" });
-            field(
-                c,
-                id,
-                R::new(
-                    px + col as f32 * (cw + 8.0),
-                    ny + row as f32 * 32.0,
-                    cw,
-                    30.0,
-                ),
+                R::new(px + col as f32 * (cw + 8.0), y + r as f32 * row, cw, 30.0),
                 pal,
                 num.name(),
+                FieldId::Num(*num),
                 &text,
-                Act::Field(Field::Num(*num)),
                 num.help(),
             );
         }
+        y += 3.0 * row + 4.0;
+        let bw = (pw - 16.0) / 3.0;
+        for (k, (label, cmd, help)) in [
+            (
+                "COPY SETTINGS",
+                Cmd::CopySettings,
+                "Copy this track's chain, repair and inserts (Ctrl+C)",
+            ),
+            (
+                "PASTE",
+                Cmd::PasteSettings,
+                "Paste them onto this track (Ctrl+V)",
+            ),
+            (
+                "TO ALL TRACKS",
+                Cmd::ApplyAll,
+                "This track's chain, repair and inserts on every track",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            btn(
+                c,
+                id,
+                R::new(px + k as f32 * (bw + 8.0), y, bw, 20.0),
+                pal,
+                label,
+                false,
+                Act::Cmd(cmd),
+                help,
+            );
+        }
+        y += 26.0;
+        for (k, (label, cmd, help)) in [
+            (
+                "REPLACE MIX...",
+                Cmd::ReplaceMix,
+                "A new render of the mix; every setting and edit kept",
+            ),
+            (
+                "IMPORT MASTERING...",
+                Cmd::ImportMastering,
+                "Master settings and the album level of another project (side A for side B)",
+            ),
+            (
+                "WATCH FOLDER...",
+                Cmd::WatchFolder,
+                "Offer new renders from a folder (REAPER's Renders)",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            btn(
+                c,
+                id,
+                R::new(px + k as f32 * (bw + 8.0), y, bw, 20.0),
+                pal,
+                label,
+                false,
+                Act::Cmd(cmd),
+                help,
+            );
+        }
+        y += 26.0;
     }
-    let busy = st.busy.clone();
-    drop(st);
+    // New mixes from the watch folder, a level lock, recovery.
+    let mut ny = y;
+    for (t, path) in offers.iter().take(2) {
+        let name = path
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let line = fit(
+            c,
+            &format!("New mix for track {}: {name}", t + 1),
+            9.0,
+            pw - 150.0,
+        );
+        c.text(
+            Face::Sans,
+            9.0,
+            px,
+            ny + 4.0,
+            Align::Left,
+            pal.accent,
+            1.0,
+            &line,
+        );
+        btn(
+            c,
+            id,
+            R::new(px + pw - 140.0, ny, 66.0, 19.0),
+            pal,
+            "USE IT",
+            true,
+            Act::Offer(*t),
+            "Replace the track's mix with this render",
+        );
+        btn(
+            c,
+            id,
+            R::new(px + pw - 70.0, ny, 66.0, 19.0),
+            pal,
+            "IGNORE",
+            false,
+            Act::Ignore(*t),
+            "Keep the current mix",
+        );
+        ny += 22.0;
+    }
+    if let Some(rp) = recovery {
+        let line = fit(
+            c,
+            &format!("Unsaved work was found: {}", rp.display()),
+            9.0,
+            pw - 150.0,
+        );
+        c.text(
+            Face::Sans,
+            9.0,
+            px,
+            ny + 4.0,
+            Align::Left,
+            pal.warn,
+            1.0,
+            &line,
+        );
+        btn(
+            c,
+            id,
+            R::new(px + pw - 140.0, ny, 66.0, 19.0),
+            pal,
+            "RECOVER",
+            true,
+            Act::Cmd(Cmd::Recover),
+            "Open the recovered project",
+        );
+        btn(
+            c,
+            id,
+            R::new(px + pw - 70.0, ny, 66.0, 19.0),
+            pal,
+            "DISCARD",
+            false,
+            Act::Cmd(Cmd::DiscardRecovery),
+            "Throw it away",
+        );
+        ny += 22.0;
+    }
+    let lock = app().and_then(|a| a.state().project.level_lock.clone());
+    if let Some(l) = lock {
+        let line = format!(
+            "Album level locked to {} (input {:+.1} dB, drive {:+.1} dB)",
+            l.from, l.auto_in, l.drive
+        );
+        let line = fit(c, &line, 9.0, pw - 80.0);
+        c.text(
+            Face::Sans,
+            9.0,
+            px,
+            ny + 4.0,
+            Align::Left,
+            ink(pal),
+            0.9,
+            &line,
+        );
+        btn(
+            c,
+            id,
+            R::new(px + pw - 70.0, ny, 66.0, 19.0),
+            pal,
+            "UNLOCK",
+            true,
+            Act::Cmd(Cmd::Unlock),
+            "Find the album level from this project again",
+        );
+    }
     if !busy.is_empty() {
-        caption(c, px, rect.bottom() - 16.0, pal, &busy.to_uppercase());
+        caption(c, px, rect.bottom() - 12.0, pal, &busy.to_uppercase());
     }
 }
 
@@ -786,7 +1104,7 @@ fn track_panel(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     );
     let name = fit(c, &t.name(), 9.5, 300.0);
     txt(c, x, rect.y + 24.0, pal, 1.0, &name);
-    let inf = st.infos.get(st.selected);
+    let inf = st.info(st.selected);
     let manual = shared.get(LEVEL_MODE) >= 0.5;
     let line = match inf {
         Some(i) if manual => format!(
@@ -818,14 +1136,14 @@ fn track_panel(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         .enumerate()
     {
         let v = num.get(t);
-        field(
+        fields::field(
             c,
             id,
             R::new(fx + k as f32 * (w + 8.0), rect.y + 14.0, w, 32.0),
             pal,
             num.name(),
+            FieldId::Num(*num),
             &format!("{v:+.2} {}", num.unit()),
-            Act::Field(Field::Num(*num)),
             num.help(),
         );
     }
@@ -898,36 +1216,9 @@ fn deliver_page(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     let st = a.state();
     let d = st.project.deliver.clone();
     let target = shared.get(LOUDNESS);
-    let lengths: Vec<f64> = st
-        .project
-        .tracks
-        .iter()
-        .zip(&st.infos)
-        .map(|(t, i)| {
-            i.probe
-                .as_ref()
-                .map(|p| {
-                    let full = p.frames as f64 / p.rate.max(1) as f64;
-                    let end = if t.end > 0.0 { t.end.min(full) } else { full };
-                    (end - t.start).max(0.0)
-                })
-                .unwrap_or(0.0)
-        })
-        .collect();
-    let gaps: f64 = st
-        .project
-        .tracks
-        .iter()
-        .skip(1)
-        .map(|t| {
-            if t.crossfade > 0.0 {
-                -t.crossfade
-            } else {
-                t.gap
-            }
-        })
-        .sum();
-    let total = lengths.iter().sum::<f64>() + gaps.max(0.0);
+    let lay = st.layout();
+    let lengths: Vec<f64> = lay.tracks.iter().map(|s| s.end - s.start).collect();
+    let total = lay.total;
     let explicit: Vec<String> = st.project.tracks.iter().map(|t| t.side.clone()).collect();
     drop(st);
     let cw = (rect.w - 50.0) / 4.0;
@@ -1249,7 +1540,87 @@ fn deliver_page(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     );
     side_lines(c, x, cy + 166.0, pal, &tsides, &lengths, tmax, tmax);
     // The render.
-    let ry = cy + ch + 16.0;
+    // More formats, names and the queue.
+    let ey = cy + ch + 8.0;
+    let ex = rect.x + 10.0;
+    let mut bx = ex;
+    for (name, lit, opt, help) in [
+        (
+            "AAC / M4A",
+            d.aac,
+            Opt::Aac,
+            "AAC in M4A with tags and cover (ffmpeg)",
+        ),
+        (
+            "OPUS",
+            d.opus,
+            Opt::Opus,
+            "Opus in Ogg with tags and cover (ffmpeg)",
+        ),
+        (
+            "ALBUM AS ONE FILE",
+            d.album_file,
+            Opt::AlbumFile,
+            "The whole album as one WAV with track markers, and a CUE",
+        ),
+        (
+            "ADM-STYLE CHECK",
+            d.adm_report,
+            Opt::Adm,
+            "An approximation of Apple Digital Masters checks (AAC 256 round trip)",
+        ),
+        (
+            "PLANT DOCS",
+            d.plant_docs,
+            Opt::PlantDocs,
+            "PQ sheet, ISRC list and label copy with the CD",
+        ),
+    ] {
+        let w = 26.0 + c.text_width(Face::Sans, 8.0, name, 0.7);
+        btn(
+            c,
+            id,
+            R::new(bx, ey + 11.0, w, 20.0),
+            pal,
+            name,
+            lit,
+            Act::Opt(opt),
+            help,
+        );
+        bx += w + 4.0;
+    }
+    caption(c, ex, ey, pal, "MORE");
+    fields::field(
+        c,
+        id,
+        R::new(bx + 6.0, ey, 64.0, 31.0),
+        pal,
+        "AAC KBPS",
+        FieldId::AacKbps,
+        &format!("{}", d.aac_kbps),
+        "AAC bit rate",
+    );
+    fields::field(
+        c,
+        id,
+        R::new(bx + 76.0, ey, 64.0, 31.0),
+        pal,
+        "OPUS KBPS",
+        FieldId::OpusKbps,
+        &format!("{}", d.opus_kbps),
+        "Opus bit rate",
+    );
+    fields::field(
+        c,
+        id,
+        R::new(bx + 146.0, ey, (rect.right() - bx - 156.0).max(120.0), 31.0),
+        pal,
+        "FILE NAMES",
+        FieldId::NameTemplate,
+        &d.name_template,
+        "{n} {title} {artist} {album} {isrc} {year} {side} {catalog}",
+    );
+    let ry = cy + ch + 52.0;
     let folder = a.state().project.out_dir();
     btn(
         c,
@@ -1261,7 +1632,66 @@ fn deliver_page(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         Act::Cmd(Cmd::OutFolder),
         "Where the deliverables go",
     );
-    let folder = fit(c, &folder.to_string_lossy(), 9.5, 560.0);
+    let folder = fit(
+        c,
+        &folder.to_string_lossy(),
+        9.5,
+        (rect.w - 860.0).max(160.0),
+    );
+    let qn = a.state().queue.len();
+    let has_range = a.state().range.is_some();
+    let mut qx = rect.right() - 290.0;
+    for (label, cmd, help) in [
+        (
+            if qn > 0 {
+                "RENDER QUEUE"
+            } else {
+                "QUEUE EMPTY"
+            },
+            Cmd::RenderQueue,
+            "Render every queued job, one after the other",
+        ),
+        (
+            "ADD TO QUEUE",
+            Cmd::Queue,
+            "Queue this project as it is now (with the timeline range, if one is selected)",
+        ),
+        (
+            if has_range {
+                "RENDER RANGE"
+            } else {
+                "RENDER TRACK"
+            },
+            Cmd::RenderSelection,
+            "Only the timeline's selected range, or else the selected track",
+        ),
+        (
+            "COLLECT...",
+            Cmd::Collect,
+            "Copy every source into one folder with the project (backup, another computer)",
+        ),
+    ] {
+        qx -= 116.0;
+        btn(
+            c,
+            id,
+            R::new(qx, ry, 112.0, 24.0),
+            pal,
+            label,
+            cmd == Cmd::RenderQueue && qn > 0,
+            Act::Cmd(cmd),
+            help,
+        );
+    }
+    if qn > 0 {
+        caption(
+            c,
+            rect.right() - 290.0,
+            ry + 50.0,
+            pal,
+            &format!("{qn} JOBS QUEUED"),
+        );
+    }
     txt(c, rect.x + 150.0, ry + 5.0, pal, 0.85, &folder);
     let rendering = a.rendering.load(Ordering::Relaxed);
     btn(
@@ -1744,20 +2174,12 @@ pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) 
         }
         MouseEvent::Wheel { dy, shift } => {
             let step = if dy > 0.0 { 1.0 } else { -1.0 };
+            if let Some((_, crate::lab::widgets::Act::Field(f), _)) =
+                crate::lab::widgets::find(id, x, y)
+            {
+                return wheel_field(a, f, dy, shift);
+            }
             match found.map(|f| f.1) {
-                Some(Act::Field(Field::Num(n))) => {
-                    let mut st = a.state();
-                    let sel = st.selected;
-                    if let Some(t) = st.project.tracks.get_mut(sel) {
-                        let (s, _, _) = n.step();
-                        let s = if shift { s * 0.2 } else { s };
-                        let v = n.get(t) + step * s;
-                        n.set(t, (v / s).round() * s);
-                        st.dirty = true;
-                    }
-                    drop(st);
-                    a.push_tone();
-                }
                 Some(Act::Row(_)) | None if id == ID_ALBUM => {
                     let mut st = a.state();
                     let n = st.project.tracks.len();
@@ -1787,14 +2209,9 @@ pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) 
 fn click(a: &crate::lab::app::App, act: Act, x: f32, r: R, double: bool, shared: &Shared) {
     match act {
         Act::Row(i) => {
-            let loaded = a.state().loaded;
-            if loaded != Some(i) || double {
-                a.select(i);
-            } else {
-                a.state().selected = i;
-            }
+            a.select(i);
             if double {
-                a.ctl.seek.store(0, Ordering::Relaxed);
+                a.seek_track(i);
                 a.ctl.playing.store(true, Ordering::Relaxed);
             }
         }
@@ -1817,52 +2234,34 @@ fn click(a: &crate::lab::app::App, act: Act, x: f32, r: R, double: bool, shared:
                 a.ctl.frames.load(Ordering::Relaxed)
             };
             let f = ((x - r.x) / r.w).clamp(0.0, 1.0) as f64;
-            a.ctl.seek.store((len as f64 * f) as u64, Ordering::Relaxed);
+            let to = (len as f64 * f) as u64;
+            if reference {
+                a.ctl.ref_seek.store(to, Ordering::Relaxed);
+            } else {
+                a.ctl.seek.store(to, Ordering::Relaxed);
+                a.ctl.pos.store(to, Ordering::Relaxed);
+            }
         }
-        Act::Field(f) => {
-            let (label, cur) = field_text(a, f);
-            a.ask(Pending::Field(f), &format!("{label}:"), &cur);
+        Act::Offer(t) => {
+            let path = a
+                .state()
+                .offers
+                .iter()
+                .find(|o| o.0 == t)
+                .map(|o| o.1.clone());
+            if let Some(p) = path {
+                a.replace_mix(t, 0, &p);
+            }
+        }
+        Act::Ignore(t) => a.state().offers.retain(|o| o.0 != t),
+        Act::RecentRow(k) => {
+            let p = a.state().recent.get(k).cloned();
+            if let Some(p) = p {
+                a.open_project(&p);
+            }
         }
         Act::Opt(o) => set_opt(a, o),
         Act::Cmd(c) => command(a, c, shared),
-    }
-}
-
-fn field_text(a: &crate::lab::app::App, f: Field) -> (&'static str, String) {
-    let st = a.state();
-    let al = &st.project.album;
-    let t = st.project.tracks.get(st.selected);
-    match f {
-        Field::AlbumTitle => ("ALBUM TITLE", al.title.clone()),
-        Field::AlbumArtist => ("ARTIST", al.artist.clone()),
-        Field::AlbumGenre => ("GENRE", al.genre.clone()),
-        Field::AlbumYear => ("YEAR", al.year.clone()),
-        Field::AlbumUpc => ("UPC/EAN", al.upc.clone()),
-        Field::AlbumCopyright => ("COPYRIGHT", al.copyright.clone()),
-        Field::AlbumComment => ("COMMENT", al.comment.clone()),
-        Field::TrackTitle => ("TITLE", t.map(|t| t.title.clone()).unwrap_or_default()),
-        Field::TrackArtist => ("ARTIST", t.map(|t| t.artist.clone()).unwrap_or_default()),
-        Field::TrackComposer => (
-            "COMPOSER",
-            t.map(|t| t.composer.clone()).unwrap_or_default(),
-        ),
-        Field::TrackIsrc => ("ISRC", t.map(|t| t.isrc.clone()).unwrap_or_default()),
-        Field::TrackSide => ("SIDE", t.map(|t| t.side.clone()).unwrap_or_default()),
-        Field::TrackIndexes => (
-            "INDEXES (S)",
-            t.map(|t| {
-                t.indexes
-                    .iter()
-                    .map(|v| format!("{v}"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            })
-            .unwrap_or_default(),
-        ),
-        Field::Num(n) => (
-            n.name(),
-            t.map(|t| format!("{}", n.get(t))).unwrap_or_default(),
-        ),
     }
 }
 
@@ -1890,13 +2289,156 @@ fn set_opt(a: &crate::lab::app::App, o: Opt) {
         Opt::TapeKind(k) => d.tape_kind = deliver::TAPE_KINDS[k.min(4)].into(),
         Opt::ZeroVu(v) => d.tape_zero_vu = v as f32,
         Opt::Tones => d.tape_tones = !d.tape_tones,
+        Opt::Aac => d.aac = !d.aac,
+        Opt::Opus => d.opus = !d.opus,
+        Opt::AlbumFile => d.album_file = !d.album_file,
+        Opt::Adm => d.adm_report = !d.adm_report,
+        Opt::PlantDocs => d.plant_docs = !d.plant_docs,
     }
     st.dirty = true;
 }
 
-fn command(a: &crate::lab::app::App, c: Cmd, shared: &Shared) {
+pub fn command(a: &App, c: Cmd, shared: &Shared) {
     let exts: Vec<&str> = nirumasterlab_core::decode::EXTS.to_vec();
     match c {
+        Cmd::Explicit => {
+            let sel = a.state().selected;
+            a.edit("Explicit", |p, _| {
+                if let Some(t) = p.tracks.get_mut(sel) {
+                    t.explicit = !t.explicit;
+                }
+            });
+        }
+        Cmd::TrackCover => a.browse(
+            Pending::TrackCover,
+            "A cover for this track",
+            &["jpg", "jpeg", "png"],
+            false,
+            "covers",
+        ),
+        Cmd::CopySettings => a.copy_settings(),
+        Cmd::PasteSettings => {
+            let sel = a.state().selected;
+            a.paste_settings(Some(sel));
+        }
+        Cmd::ApplyAll => a.apply_to_all(),
+        Cmd::ReplaceMix => {
+            let sel = a.state().selected;
+            a.browse(
+                Pending::ReplaceMix(sel, 0),
+                "The new mix",
+                &exts,
+                false,
+                "mixes",
+            );
+        }
+        Cmd::ImportMastering => a.browse(
+            Pending::ImportMastering,
+            "Import the mastering of a project",
+            &["nmlab"],
+            false,
+            "projects",
+        ),
+        Cmd::WatchFolder => a.browse(
+            Pending::WatchFolder,
+            "Watch this folder for new mixes",
+            &[],
+            true,
+            "watch",
+        ),
+        Cmd::Recover => {
+            let r = a.state().recovery.take();
+            if let Some(r) = r {
+                match nirumasterlab_core::project::Project::load(&r) {
+                    Ok(mut p) => {
+                        let from =
+                            std::fs::read_to_string(r.with_extension("from")).unwrap_or_default();
+                        p.path = if from.trim().is_empty() {
+                            None
+                        } else {
+                            Some(std::path::PathBuf::from(from.trim()))
+                        };
+                        a.set_project(p);
+                        a.state().dirty = true;
+                        a.status("Recovered: save it to keep it");
+                    }
+                    Err(e) => a.status(&e),
+                }
+                let _ = std::fs::remove_file(&r);
+                let _ = std::fs::remove_file(r.with_extension("from"));
+            }
+        }
+        Cmd::DiscardRecovery => {
+            let r = a.state().recovery.take();
+            if let Some(r) = r {
+                let _ = std::fs::remove_file(&r);
+                let _ = std::fs::remove_file(r.with_extension("from"));
+            }
+        }
+        Cmd::Unlock => a.edit("Unlock level", |p, _| p.level_lock = None),
+        Cmd::Collect => a.browse(
+            Pending::CollectTo,
+            "Collect every file into this folder",
+            &[],
+            true,
+            "collect",
+        ),
+        Cmd::Recent => {}
+        Cmd::Queue => {
+            let p = a.project_now();
+            let sel = a.state().range;
+            let label = format!(
+                "{}{}",
+                if p.album.title.is_empty() {
+                    "Album"
+                } else {
+                    &p.album.title
+                },
+                if sel.is_some() { " (range)" } else { "" }
+            );
+            a.state().queue.push(crate::lab::app::Queued {
+                label,
+                project: p,
+                selection: sel.map(|(x0, x1)| nirumasterlab_core::render::Selection::Range {
+                    start: x0,
+                    end: x1,
+                }),
+            });
+            a.status("Added to the render queue");
+        }
+        Cmd::RenderQueue => {
+            if a.state().queue.is_empty() {
+                a.status("The queue is empty: ADD TO QUEUE first");
+            } else if !a.rendering.load(Ordering::Relaxed) {
+                a.rendering.store(true, Ordering::Relaxed);
+                a.job(Job::RenderQueue);
+            }
+        }
+        Cmd::RenderSelection => {
+            let (range, sel) = {
+                let st = a.state();
+                (st.range, st.selected)
+            };
+            let selection = match range {
+                Some((x0, x1)) => {
+                    nirumasterlab_core::render::Selection::Range { start: x0, end: x1 }
+                }
+                None => nirumasterlab_core::render::Selection::Tracks(vec![sel]),
+            };
+            a.state().queue.insert(
+                0,
+                crate::lab::app::Queued {
+                    label: "Selection".into(),
+                    project: a.project_now(),
+                    selection: Some(selection),
+                },
+            );
+            if !a.rendering.load(Ordering::Relaxed) {
+                a.rendering.store(true, Ordering::Relaxed);
+                a.job(Job::RenderQueue);
+            }
+        }
+        Cmd::ClearQueue => a.state().queue.clear(),
         Cmd::AddFile => a.browse(Pending::AddTrack, "Add a mix", &exts, false, "mixes"),
         Cmd::AddFolder => a.browse(
             Pending::AddFolder,
@@ -2047,4 +2589,96 @@ fn command(a: &crate::lab::app::App, c: Cmd, shared: &Shared) {
             "exports",
         ),
     }
+}
+
+/// The wheel over a number field: one step (Shift: a fifth of it); a
+/// whole turn of steps is one undo step per field.
+pub fn wheel_field(a: &App, f: FieldId, dy: f32, shift: bool) -> bool {
+    if fields::editing() == Some(f) {
+        return true;
+    }
+    let step = if dy > 0.0 { 1.0 } else { -1.0 };
+    let fine = if shift { 0.2 } else { 1.0 };
+    match f {
+        FieldId::Num(n) => {
+            let sel = a.state().selected;
+            let (s, _, _) = n.step();
+            let s = s * fine;
+            a.edit(n.name(), |p, _| {
+                if let Some(t) = p.tracks.get_mut(sel) {
+                    let v = n.get(t) + step * s;
+                    n.set(t, (v / s).round() * s);
+                }
+            });
+        }
+        FieldId::ClipGain => {
+            let c = a.state().clip.unwrap_or((a.state().selected, 0));
+            a.edit("Clip gain", |p, _| {
+                let g = p
+                    .tracks
+                    .get(c.0)
+                    .and_then(|t| t.all_clips().get(c.1).map(|x| x.gain))
+                    .unwrap_or(0.0);
+                nirumasterlab_core::timeline::set_gain(
+                    p,
+                    c.0,
+                    c.1,
+                    g + step as f32 * 0.5 * fine as f32,
+                );
+            });
+        }
+        FieldId::MonVolume
+        | FieldId::MonRefDbfs
+        | FieldId::MonRefSpl
+        | FieldId::MonTargetSpl
+        | FieldId::MonDim => {
+            let m = crate::lab::monitor::shared();
+            let x = match f {
+                FieldId::MonVolume => &m.volume,
+                FieldId::MonRefDbfs => &m.ref_dbfs,
+                FieldId::MonRefSpl => &m.ref_spl,
+                FieldId::MonTargetSpl => &m.target_spl,
+                _ => &m.dim_db,
+            };
+            x.set(((x.get() + step as f32 * fine as f32 * 0.5) * 10.0).round() / 10.0);
+            m.save();
+        }
+        _ => return false,
+    }
+    a.changed();
+    true
+}
+
+/// Keys on the Album page.
+pub fn album_key(ev: &niruaudio::gui::keys::KeyEvent, shared: &Shared) -> bool {
+    use niruaudio::gui::keys::Key;
+    let Some(a) = app() else { return false };
+    let (sel, n) = {
+        let st = a.state();
+        (st.selected, st.project.tracks.len())
+    };
+    match ev.key {
+        Some(Key::Up) if sel > 0 => {
+            if ev.alt {
+                a.move_track(sel, sel - 1);
+            } else {
+                a.select(sel - 1);
+            }
+        }
+        Some(Key::Down) if sel + 1 < n => {
+            if ev.alt {
+                a.move_track(sel, sel + 1);
+            } else {
+                a.select(sel + 1);
+            }
+        }
+        Some(Key::Enter) => {
+            a.seek_track(sel);
+            a.ctl.playing.store(true, Ordering::Relaxed);
+        }
+        Some(Key::Delete) => command(a, Cmd::Remove, shared),
+        _ => return false,
+    }
+    a.changed();
+    true
 }

@@ -2,8 +2,13 @@
 //!   cargo run -p nirumasterlab --example snap -- THEME OUT.png [SCALE] [MENU]
 //! draws the plugin (NIRUAUDIO_SNAP_PAGE=1 or 2 for Advanced or Checks);
 //!   cargo run -p nirumasterlab --example snap -- --app PAGE THEME OUT.png [SCALE]
-//! draws the app's page PAGE (album, master, advanced, deliver, ddp,
-//! report) with a generated demo album, rendered, and its DDP opened.
+//! draws the app's page PAGE (album, timeline, master, advanced, tonal,
+//! inserts, deliver, disc, report, help) with a generated demo album,
+//! rendered, and its DDP opened. More arguments: [SCALE] [WxH] [STATE]
+//! where WxH is a window size in device pixels (a tiled window) and
+//! STATE one of: edit (typing in a field), edits (timeline edits: a
+//! split, fades, a crossfade, a range, markers), scan (error scan),
+//! snapshots.
 use nirumasterlab::lab::{self, app, player};
 use nirumasterlab::ui;
 use std::sync::atomic::Ordering;
@@ -19,7 +24,12 @@ fn main() {
             .map(String::as_str)
             .unwrap_or("nirumasterlab-app.png");
         let scale = a.get(4).and_then(|s| s.parse().ok()).unwrap_or(1.0);
-        snap_app(page, theme, std::path::Path::new(out), scale);
+        let size = a.get(5).and_then(|s| {
+            let (w, h) = s.split_once('x')?;
+            Some((w.parse().ok()?, h.parse().ok()?))
+        });
+        let state = a.get(6).cloned().unwrap_or_default();
+        snap_app(page, theme, std::path::Path::new(out), scale, size, &state);
         return;
     }
     let theme = a.first().map(String::as_str).unwrap_or("niru-noir");
@@ -33,15 +43,18 @@ fn main() {
     );
 }
 
-fn snap_app(page: &str, theme: &str, out: &std::path::Path, scale: f32) {
-    let page_no = match page {
-        "master" => 1,
-        "advanced" => 2,
-        "deliver" => 3,
-        "ddp" => 4,
-        "report" => 5,
-        _ => 0,
-    };
+fn snap_app(
+    page: &str,
+    theme: &str,
+    out: &std::path::Path,
+    scale: f32,
+    size: Option<(u32, u32)>,
+    state: &str,
+) {
+    let page_no = lab::PAGES
+        .iter()
+        .position(|p| p.eq_ignore_ascii_case(page))
+        .unwrap_or(if page == "ddp" { lab::PAGE_DISC } else { 0 });
     let dir = std::env::temp_dir().join(format!("nirumasterlab-snap-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let project = lab::demo_project(&dir, 5, 20.0);
@@ -60,15 +73,62 @@ fn snap_app(page: &str, theme: &str, out: &std::path::Path, scale: f32) {
             std::thread::sleep(Duration::from_millis(100));
         }
     };
-    wait(
-        &|| app.state().infos.iter().all(|i| i.master.is_some()),
-        300,
-    );
-    if page_no >= 3 {
+    let measured = || {
+        let st = app.state();
+        let n = st.project.tracks.len();
+        (0..n).all(|i| st.info(i).is_some_and(|x| x.master.is_some()))
+    };
+    wait(&measured, 300);
+    match state {
+        "edits" => {
+            app.edit("Split", |p, lens| {
+                let lay = nirumasterlab_core::timeline::layout(p, lens);
+                let at = lay.tracks[1].start + 8.0;
+                nirumasterlab_core::timeline::split(p, lens, at);
+                p.tracks[1].clips[0].pre = -1.5;
+                p.tracks[1].clips[0].curve = nirumasterlab_core::project::Curve::Smooth;
+                p.tracks[2].crossfade = 3.0;
+                p.tracks[2].gap = 0.0;
+                p.tracks[0].fade_in = 2.0;
+                p.tracks[0].curve_in = nirumasterlab_core::project::Curve::Log;
+                p.tracks[3].fade_out = 4.0;
+                p.tracks[3].gain = -2.0;
+                p.tracks[3].marker = -0.8;
+                p.tracks[2].indexes = vec![6.0];
+            });
+            app.state().clip = Some((1, 1));
+            app.state().range = Some((30.0, 44.0));
+            wait(&measured, 300);
+        }
+        "scan" => {
+            for i in 0..app.state().project.tracks.len() {
+                app.job(app::Job::Scan(i));
+            }
+            wait(
+                &|| {
+                    let st = app.state();
+                    (0..st.project.tracks.len()).all(|i| st.info(i).is_some_and(|x| x.scanned))
+                },
+                300,
+            );
+        }
+        "snapshots" => {
+            app.take_snapshot("Warm and wide");
+            app.shared.edit(
+                nirumasterlab_core::params::WARMTH,
+                60.0,
+                niruaudio::shared::Gesture::Single,
+            );
+            app.take_snapshot("Lean");
+            wait(&|| app.state().snap_lufs.len() == 2, 120);
+        }
+        _ => {}
+    }
+    if (lab::PAGE_DELIVER..=lab::PAGE_REPORT).contains(&page_no) {
         app.rendering.store(true, Ordering::Relaxed);
         app.job(app::Job::Render);
         wait(&|| !app.rendering.load(Ordering::Relaxed), 600);
-        if page_no == 4 {
+        if page_no == lab::PAGE_DISC {
             let ddp = app
                 .state()
                 .outcome
@@ -79,7 +139,7 @@ fn snap_app(page: &str, theme: &str, out: &std::path::Path, scale: f32) {
                 wait(&|| app.state().ddp.is_some(), 30);
             }
         }
-        if page_no == 3 {
+        if page_no == lab::PAGE_DELIVER {
             app.state().codec_lines = vec![
                 "Master: -1.02 dBTP (ceiling -1.0)".into(),
                 "MP3 320: -0.71 dBTP after decoding, fine".into(),
@@ -112,6 +172,32 @@ fn snap_app(page: &str, theme: &str, out: &std::path::Path, scale: f32) {
         scale,
     );
     ed.preview_theme(theme, scale);
+    if let Some((w, h)) = size {
+        ed.set_toplevel();
+        ed.fit(w, h);
+    }
+    if state == "edit" {
+        nirumasterlab::lab::fields::begin(
+            nirumasterlab::lab::fields::FieldId::AlbumTitle,
+            None,
+            &shared,
+        );
+        for _ in 0..3 {
+            ed.tick();
+        }
+        for t in ["Åska över ", "Mossen"] {
+            nirumasterlab::lab::fields::key(&niruaudio::gui::keys::KeyEvent::text(t), &shared);
+        }
+        nirumasterlab::lab::fields::begin(
+            nirumasterlab::lab::fields::FieldId::TrackIsrc,
+            None,
+            &shared,
+        );
+        nirumasterlab::lab::fields::key(
+            &niruaudio::gui::keys::KeyEvent::text("se-abc-26"),
+            &shared,
+        );
+    }
     for _ in 0..12 {
         app.changed();
         std::thread::sleep(Duration::from_millis(40));

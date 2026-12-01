@@ -51,6 +51,9 @@ pub struct Engine {
     learn_secs: f32,
     learn_pass: u32,
     stream_gain: f32,
+    /// Keep the meters to itself (the app's second track slot during a
+    /// crossfade: only one engine writes the shared meters).
+    pub quiet: bool,
 }
 
 impl Engine {
@@ -85,6 +88,7 @@ impl Engine {
             learn_secs: 0.0,
             learn_pass: 0,
             stream_gain: 0.0,
+            quiet: false,
         }
     }
 
@@ -269,7 +273,7 @@ impl Engine {
                 r[i] = r[i] * a + self.dry_r[i] * b;
             }
         }
-        if step {
+        if step && !self.quiet {
             self.meters_step(shared, playing, learn, values);
         }
     }
