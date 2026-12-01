@@ -362,6 +362,9 @@ pub fn mouse(ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
     let MouseEvent::Down { button: 1, .. } = ev else {
         return false;
     };
+    // The kit passes x and y relative to the display, so test the buttons in
+    // display coordinates too.
+    let rect = R::new(0.0, 0.0, rect.w, rect.h);
     if reset_button(rect).contains(x, y) {
         if let Some(s) = shared.scope.get(scope::RESET) {
             s.set(s.get() + 1.0);

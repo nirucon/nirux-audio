@@ -1112,3 +1112,33 @@ fn eq_and_stereo_moves_do_not_zip() {
         assert!(across < 0.002, "{name}: {across}");
     }
 }
+
+#[test]
+fn reset_button_answers_display_relative_clicks() {
+    // The kit hands the display x and y relative to the display and the
+    // display's absolute rect: RESET must answer a click on itself even
+    // when the display does not sit at the editor's origin.
+    use niruaudio::gui::canvas::R;
+    use niruaudio::gui::editor::MouseEvent;
+    let shared = niruaudio::plugin::new_shared::<NiruMaster>();
+    let rect = R::new(300.0, 200.0, 560.0, 240.0);
+    let b = crate::display::reset_button(R::new(0.0, 0.0, rect.w, rect.h));
+    let before = shared
+        .scope
+        .get(scope::RESET)
+        .map(|s| s.get())
+        .unwrap_or(0.0);
+    let ev = MouseEvent::Down {
+        button: 1,
+        shift: false,
+        double: false,
+    };
+    let hit = crate::display::mouse(ev, b.x + 4.0, b.y + 4.0, rect, &shared);
+    assert!(hit, "RESET did not answer");
+    let after = shared
+        .scope
+        .get(scope::RESET)
+        .map(|s| s.get())
+        .unwrap_or(0.0);
+    assert!(after > before, "RESET did not bump the reset counter");
+}

@@ -33,6 +33,8 @@
 - The kit: a top-level window for standalone apps (`window::run_app`), a
   LUFS unit for parameters, and `NIRUAUDIO_SNAP_PAGE` for pictures of a
   paged editor.
+- Fixed: NIRUMASTER's RESET and AUTO GAIN buttons in the loudness display
+  did not answer clicks (the display tested them in the wrong coordinates).
 
 ## 0.11.0 (2026-11-30)
 
