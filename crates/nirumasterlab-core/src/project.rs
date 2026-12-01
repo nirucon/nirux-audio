@@ -7,7 +7,10 @@ use crate::toml::{self, num, quote};
 use std::path::{Component, Path, PathBuf};
 
 pub const EXT: &str = "nmlab";
-pub const FORMAT: u32 = 1;
+/// 2 (0.13): clips, CD markers, fade curves, repair, extended metadata,
+/// snapshots, inserts, a level lock and export settings; format 1 files
+/// open unchanged (every new key has a default).
+pub const FORMAT: u32 = 2;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Album {
@@ -21,6 +24,14 @@ pub struct Album {
     pub comment: String,
     /// A front cover (JPEG or PNG) for FLAC and MP3 files.
     pub cover: String,
+    /// Extended metadata (0.13): the label, its catalogue number, the
+    /// release date (YYYY-MM-DD), the publisher and the sound recording
+    /// line (the P line, without the symbol).
+    pub label: String,
+    pub catalog: String,
+    pub release_date: String,
+    pub publisher: String,
+    pub p_line: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -51,6 +62,182 @@ pub struct Track {
     pub indexes: Vec<f64>,
     /// Vinyl or tape side ("A", "B", ...); empty: placed automatically.
     pub side: String,
+    /// The shape of the outer fades (after the master).
+    pub curve_in: Curve,
+    pub curve_out: Curve,
+    /// The first clip's gain (dB, into the chain) and repair.
+    pub gain: f32,
+    pub repair: Repair,
+    /// More clips after the first (a split, an edit).
+    pub clips: Vec<Clip>,
+    /// The CD track start (index 1) relative to the start of the first
+    /// clip (seconds): below 0 it starts in the gap or the previous
+    /// track's tail, above 0 the audio before it is in the pregap (on
+    /// track 1: a hidden track before track 1).
+    pub marker: f64,
+    /// Extended metadata (0.13).
+    pub lyricist: String,
+    pub iswc: String,
+    pub publisher: String,
+    pub explicit: bool,
+    /// A cover for this track (empty: the album's).
+    pub cover: String,
+    /// Plugin inserts before this track's chain.
+    pub inserts: Vec<Insert>,
+}
+
+/// A fade shape. `S` (a raised cosine) is what 0.12 used for every fade.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Curve {
+    Linear,
+    /// A quarter sine: equal power when two meet.
+    Smooth,
+    #[default]
+    S,
+    /// Exponential (dB-linear over 60 dB): slow start, natural fade-outs.
+    Log,
+}
+
+impl Curve {
+    pub const ALL: [Curve; 4] = [Curve::Linear, Curve::Smooth, Curve::S, Curve::Log];
+    pub fn key(self) -> &'static str {
+        match self {
+            Curve::Linear => "linear",
+            Curve::Smooth => "smooth",
+            Curve::S => "s",
+            Curve::Log => "log",
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Curve::Linear => "Linear",
+            Curve::Smooth => "Smooth",
+            Curve::S => "S",
+            Curve::Log => "Log",
+        }
+    }
+    pub fn parse(s: &str) -> Curve {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "linear" => Curve::Linear,
+            "smooth" => Curve::Smooth,
+            "log" => Curve::Log,
+            _ => Curve::S,
+        }
+    }
+    /// The gain of a fade in at `t` (0 to 1).
+    pub fn gain(self, t: f32) -> f32 {
+        let t = t.clamp(0.0, 1.0);
+        match self {
+            Curve::Linear => t,
+            Curve::Smooth => (t * std::f32::consts::FRAC_PI_2).sin(),
+            Curve::S => {
+                let g = (t * std::f32::consts::FRAC_PI_2).sin();
+                g * g
+            }
+            Curve::Log => {
+                if t <= 0.0 {
+                    0.0
+                } else {
+                    // -60 dB at the start, then lifted to reach 0 exactly.
+                    let g = 10f32.powf(-3.0 * (1.0 - t));
+                    ((g - 0.001) / 0.999).max(0.0)
+                }
+            }
+        }
+    }
+}
+
+/// Non-destructive repair of a clip's source (NIRUSAMPLE's tools), done
+/// when the clip is read; the file is never changed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Repair {
+    /// Noise reduction (dB, 0 = off) and its sensitivity (0 to 100).
+    pub denoise: f32,
+    pub denoise_sens: f32,
+    /// Where the noise is learned (seconds in the file; both 0: the
+    /// quietest half second of the clip).
+    pub noise_from: f64,
+    pub noise_to: f64,
+    /// Hum (Hz: 50 or 60, 0 = off, -1 = detect) and harmonics.
+    pub dehum: f32,
+    pub hum_harmonics: u32,
+    /// De-click sensitivity (0 = off, 1 to 100).
+    pub declick: f32,
+}
+
+impl Repair {
+    pub fn active(&self) -> bool {
+        self.denoise > 0.0 || self.dehum != 0.0 || self.declick > 0.0
+    }
+}
+
+/// A clip after the first one of a track.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Clip {
+    pub file: String,
+    /// Edit points in the file (seconds; end 0 = to the end).
+    pub start: f64,
+    pub end: f64,
+    /// Gain into the chain (dB).
+    pub gain: f32,
+    /// Where it starts after the previous clip ends (seconds): a gap
+    /// above 0, a crossfade (overlap) below 0.
+    pub pre: f64,
+    /// The join with the previous clip: the fade length (seconds; an
+    /// overlap is always faded over its whole length) and shape.
+    pub fade: f64,
+    pub curve: Curve,
+    pub repair: Repair,
+}
+
+impl Default for Clip {
+    fn default() -> Self {
+        Clip {
+            file: String::new(),
+            start: 0.0,
+            end: 0.0,
+            gain: 0.0,
+            pre: 0.0,
+            fade: 0.01,
+            curve: Curve::Smooth,
+            repair: Repair::default(),
+        }
+    }
+}
+
+/// A plugin in an insert slot (hosted out of process by niruhost).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Insert {
+    /// "clap" or "vst3".
+    pub format: String,
+    pub path: String,
+    pub id: String,
+    pub name: String,
+    /// The plugin's state (base64).
+    pub state: String,
+    pub bypass: bool,
+    /// Album inserts: after the NIRUMASTERLAB chain (else before it).
+    pub post: bool,
+}
+
+/// A named version of the sound: the album chain and every track chain.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Snapshot {
+    pub name: String,
+    pub preset: String,
+    pub master: Vec<f32>,
+    /// Per track (in order): trim, offset, tilt, low, air.
+    pub tracks: Vec<[f32; 5]>,
+}
+
+/// A fixed album level (input and drive), taken from another project so
+/// a second side or an EP is driven exactly like the first.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LevelLock {
+    pub auto_in: f32,
+    pub drive: f32,
+    /// Where it came from (a project file name), for the display.
+    pub from: String,
 }
 
 impl Default for Track {
@@ -74,6 +261,18 @@ impl Default for Track {
             end: 0.0,
             indexes: Vec::new(),
             side: String::new(),
+            curve_in: Curve::S,
+            curve_out: Curve::S,
+            gain: 0.0,
+            repair: Repair::default(),
+            clips: Vec::new(),
+            marker: 0.0,
+            lyricist: String::new(),
+            iswc: String::new(),
+            publisher: String::new(),
+            explicit: false,
+            cover: String::new(),
+            inserts: Vec::new(),
         }
     }
 }
@@ -86,6 +285,51 @@ impl Track {
             low_db: self.low,
             air_db: self.air,
         }
+    }
+
+    /// Every clip, the first one included (the first clip's join fields
+    /// are unused).
+    pub fn all_clips(&self) -> Vec<Clip> {
+        let mut v = Vec::with_capacity(1 + self.clips.len());
+        v.push(Clip {
+            file: self.file.clone(),
+            start: self.start,
+            end: self.end,
+            gain: self.gain,
+            pre: 0.0,
+            fade: 0.0,
+            curve: Curve::Smooth,
+            repair: self.repair.clone(),
+        });
+        v.extend(self.clips.iter().cloned());
+        v
+    }
+
+    /// Set every clip (at least one).
+    pub fn set_all_clips(&mut self, mut v: Vec<Clip>) {
+        if v.is_empty() {
+            return;
+        }
+        let first = v.remove(0);
+        self.file = first.file;
+        self.start = first.start;
+        self.end = first.end;
+        self.gain = first.gain;
+        self.repair = first.repair;
+        self.clips = v;
+    }
+
+    /// The track chain values a snapshot keeps.
+    pub fn chain(&self) -> [f32; 5] {
+        [self.trim, self.offset, self.tilt, self.low, self.air]
+    }
+
+    pub fn set_chain(&mut self, c: [f32; 5]) {
+        self.trim = c[0];
+        self.offset = c[1];
+        self.tilt = c[2];
+        self.low = c[3];
+        self.air = c[4];
     }
 
     /// The name to show: the title, else the file name without extension.
@@ -132,7 +376,24 @@ pub struct Deliver {
     /// The level of 0 VU in dBFS for the reference tones.
     pub tape_zero_vu: f32,
     pub tape_tones: bool,
+    /// 0.13: AAC (M4A) and Opus (Ogg) through ffmpeg, their bit rates
+    /// (kbit/s), the file name template ("{n} {title}": see
+    /// `render::name_from_template`), the whole album as one file with
+    /// track markers (WAV cue chunk and a CUE sheet), an "Apple Digital
+    /// Masters"-style check report (an approximation) and the plant
+    /// documents (PQ sheet, ISRC list, label copy) with the CD.
+    pub aac: bool,
+    pub aac_kbps: u32,
+    pub opus: bool,
+    pub opus_kbps: u32,
+    pub name_template: String,
+    pub album_file: bool,
+    pub adm_report: bool,
+    pub plant_docs: bool,
 }
+
+/// File names as 0.12 wrote them: "01 Title".
+pub const DEFAULT_NAME_TEMPLATE: &str = "{n} {title}";
 
 impl Default for Deliver {
     fn default() -> Self {
@@ -158,6 +419,14 @@ impl Default for Deliver {
             tape_kind: "C60".into(),
             tape_zero_vu: -18.0,
             tape_tones: true,
+            aac: false,
+            aac_kbps: 256,
+            opus: false,
+            opus_kbps: 160,
+            name_template: DEFAULT_NAME_TEMPLATE.into(),
+            album_file: false,
+            adm_report: false,
+            plant_docs: true,
         }
     }
 }
@@ -175,6 +444,16 @@ pub struct Project {
     /// Reference tracks for A/B (files).
     pub references: Vec<String>,
     pub deliver: Deliver,
+    /// 0.13: named versions of the sound.
+    pub snapshots: Vec<Snapshot>,
+    /// Album inserts (`Insert::post`: after the NIRUMASTERLAB chain).
+    pub inserts: Vec<Insert>,
+    /// A fixed album level from another project.
+    pub level_lock: Option<LevelLock>,
+    /// A folder watched for new mix versions (empty: none).
+    pub watch: String,
+    /// The tonal balance target (a preset category; empty: the preset's).
+    pub style: String,
 }
 
 impl Default for Project {
@@ -187,6 +466,11 @@ impl Default for Project {
             tracks: Vec::new(),
             references: Vec::new(),
             deliver: Deliver::default(),
+            snapshots: Vec::new(),
+            inserts: Vec::new(),
+            level_lock: None,
+            watch: String::new(),
+            style: String::new(),
         }
     }
 }
@@ -281,6 +565,26 @@ impl Project {
             o.push_str(&format!("{k} = {}\n", quote(v)));
         }
         o.push_str(&format!("cover = {}\n", quote(&rel(&a.cover))));
+        for (k, v) in [
+            ("label", &a.label),
+            ("catalog", &a.catalog),
+            ("release_date", &a.release_date),
+            ("publisher", &a.publisher),
+            ("p_line", &a.p_line),
+        ] {
+            if !v.is_empty() {
+                o.push_str(&format!("{k} = {}\n", quote(v)));
+            }
+        }
+        if !self.watch.is_empty() || !self.style.is_empty() {
+            o.push_str("\n[project]\n");
+            if !self.watch.is_empty() {
+                o.push_str(&format!("watch = {}\n", quote(&rel(&self.watch))));
+            }
+            if !self.style.is_empty() {
+                o.push_str(&format!("style = {}\n", quote(&self.style)));
+            }
+        }
         o.push_str("\n# The album chain: the same keys as a NIRUMASTERLAB preset.\n[master]\n");
         o.push_str(&format!("preset = {}\n", quote(&self.preset)));
         for (i, p) in PARAMS.iter().enumerate() {
@@ -323,6 +627,26 @@ impl Project {
             num(d.tape_zero_vu as f64),
             b(d.tape_tones)
         ));
+        o.push_str(&format!(
+            "aac = {}\naac_kbps = {}\nopus = {}\nopus_kbps = {}\nname_template = {}\nalbum_file = {}\nadm_report = {}\nplant_docs = {}\n",
+            b(d.aac),
+            d.aac_kbps,
+            b(d.opus),
+            d.opus_kbps,
+            quote(&d.name_template),
+            b(d.album_file),
+            b(d.adm_report),
+            b(d.plant_docs)
+        ));
+        if let Some(l) = &self.level_lock {
+            o.push_str("\n# The album level taken from another project.\n[level_lock]\n");
+            o.push_str(&format!(
+                "auto_in = {}\ndrive = {}\nfrom = {}\n",
+                num(l.auto_in as f64),
+                num(l.drive as f64),
+                quote(&l.from)
+            ));
+        }
         for t in &self.tracks {
             o.push_str("\n[[track]]\n");
             o.push_str(&format!("file = {}\n", quote(&rel(&t.file))));
@@ -357,6 +681,72 @@ impl Project {
             if !t.indexes.is_empty() {
                 o.push_str(&format!("indexes = {}\n", toml::nums(&t.indexes)));
             }
+            for (k, v) in [
+                ("lyricist", &t.lyricist),
+                ("iswc", &t.iswc),
+                ("publisher", &t.publisher),
+            ] {
+                if !v.is_empty() {
+                    o.push_str(&format!("{k} = {}\n", quote(v)));
+                }
+            }
+            if !t.cover.is_empty() {
+                o.push_str(&format!("cover = {}\n", quote(&rel(&t.cover))));
+            }
+            if t.explicit {
+                o.push_str("explicit = true\n");
+            }
+            if t.marker != 0.0 {
+                o.push_str(&format!("marker = {}\n", num(t.marker)));
+            }
+            if t.gain != 0.0 {
+                o.push_str(&format!("gain = {}\n", num(t.gain as f64)));
+            }
+            if t.curve_in != Curve::S {
+                o.push_str(&format!("curve_in = {}\n", quote(t.curve_in.key())));
+            }
+            if t.curve_out != Curve::S {
+                o.push_str(&format!("curve_out = {}\n", quote(t.curve_out.key())));
+            }
+            write_repair(&mut o, &t.repair);
+            for c in &t.clips {
+                o.push_str("\n[[track.clip]]\n");
+                o.push_str(&format!("file = {}\n", quote(&rel(&c.file))));
+                for (k, v) in [
+                    ("start", c.start),
+                    ("end", c.end),
+                    ("gain", c.gain as f64),
+                    ("pre", c.pre),
+                    ("fade", c.fade),
+                ] {
+                    o.push_str(&format!("{k} = {}\n", num(v)));
+                }
+                o.push_str(&format!("curve = {}\n", quote(c.curve.key())));
+                write_repair(&mut o, &c.repair);
+            }
+            for ins in &t.inserts {
+                o.push_str("\n[[track.insert]]\n");
+                write_insert(&mut o, ins, &rel);
+            }
+        }
+        for ins in &self.inserts {
+            o.push_str("\n[[insert]]\n");
+            write_insert(&mut o, ins, &rel);
+        }
+        for snap in &self.snapshots {
+            o.push_str("\n[[snapshot]]\n");
+            o.push_str(&format!("name = {}\n", quote(&snap.name)));
+            o.push_str(&format!("preset = {}\n", quote(&snap.preset)));
+            for (i, p) in PARAMS.iter().enumerate() {
+                let v = snap.master.get(i).copied().unwrap_or(p.default);
+                o.push_str(&format!("{} = {}\n", p.key, num(p.sanitize(v) as f64)));
+            }
+            let flat: Vec<f64> = snap
+                .tracks
+                .iter()
+                .flat_map(|c| c.iter().map(|v| *v as f64))
+                .collect();
+            o.push_str(&format!("track_chains = {}\n", toml::nums(&flat)));
         }
         for r in &self.references {
             o.push_str("\n[[reference]]\n");
@@ -392,22 +782,20 @@ impl Project {
                 copyright: a.str("copyright"),
                 comment: a.str("comment"),
                 cover: a.str("cover"),
+                label: a.str("label"),
+                catalog: a.str("catalog"),
+                release_date: a.str("release_date"),
+                publisher: a.str("publisher"),
+                p_line: a.str("p_line"),
             };
+        }
+        if let Some(t) = doc.table("project") {
+            p.watch = t.str("watch");
+            p.style = t.str("style");
         }
         if let Some(m) = doc.table("master") {
             p.preset = m.str("preset");
-            for (i, info) in PARAMS.iter().enumerate() {
-                match m.get(info.key) {
-                    Some(toml::Value::Num(v)) => p.master[i] = info.sanitize(*v as f32),
-                    Some(toml::Value::Str(s)) => {
-                        if let Some(v) = info.parse(s) {
-                            p.master[i] = v;
-                        }
-                    }
-                    Some(toml::Value::Bool(b)) => p.master[i] = *b as u8 as f32,
-                    _ => {}
-                }
-            }
+            read_params(m, &mut p.master);
         }
         if let Some(d) = doc.table("deliver") {
             let def = Deliver::default();
@@ -445,30 +833,69 @@ impl Project {
                 },
                 tape_zero_vu: d.num("tape_zero_vu", def.tape_zero_vu as f64) as f32,
                 tape_tones: d.bool("tape_tones", def.tape_tones),
+                aac: d.bool("aac", def.aac),
+                aac_kbps: (d.num("aac_kbps", def.aac_kbps as f64) as u32).clamp(64, 512),
+                opus: d.bool("opus", def.opus),
+                opus_kbps: (d.num("opus_kbps", def.opus_kbps as f64) as u32).clamp(32, 512),
+                name_template: if d.str("name_template").trim().is_empty() {
+                    def.name_template.clone()
+                } else {
+                    d.str("name_template")
+                },
+                album_file: d.bool("album_file", def.album_file),
+                adm_report: d.bool("adm_report", def.adm_report),
+                plant_docs: d.bool("plant_docs", def.plant_docs),
             };
         }
-        for t in doc.array("track") {
-            let def = Track::default();
-            p.tracks.push(Track {
-                file: t.str("file"),
-                title: t.str("title"),
-                artist: t.str("artist"),
-                composer: t.str("composer"),
-                isrc: t.str("isrc"),
-                trim: t.num("trim", 0.0) as f32,
-                offset: t.num("offset", 0.0) as f32,
-                tilt: t.num("tilt", 0.0) as f32,
-                low: t.num("low", 0.0) as f32,
-                air: t.num("air", 0.0) as f32,
-                gap: t.num("gap", def.gap).max(0.0),
-                crossfade: t.num("crossfade", 0.0).max(0.0),
-                fade_in: t.num("fade_in", 0.0).max(0.0),
-                fade_out: t.num("fade_out", 0.0).max(0.0),
-                start: t.num("start", 0.0).max(0.0),
-                end: t.num("end", 0.0).max(0.0),
-                indexes: t.nums("indexes"),
-                side: t.str("side"),
+        if let Some(l) = doc.table("level_lock") {
+            p.level_lock = Some(LevelLock {
+                auto_in: l.num("auto_in", 0.0) as f32,
+                drive: l.num("drive", 0.0) as f32,
+                from: l.str("from"),
             });
+        }
+        // Tables in order: a [[track.clip]] or [[track.insert]] belongs to
+        // the [[track]] before it.
+        for t in doc.tables.iter() {
+            match (t.name.as_str(), t.array) {
+                ("track", true) => p.tracks.push(read_track(t)),
+                ("track.clip", true) => {
+                    if let Some(tr) = p.tracks.last_mut() {
+                        tr.clips.push(Clip {
+                            file: t.str("file"),
+                            start: t.num("start", 0.0).max(0.0),
+                            end: t.num("end", 0.0).max(0.0),
+                            gain: t.num("gain", 0.0) as f32,
+                            pre: t.num("pre", 0.0),
+                            fade: t.num("fade", 0.01).max(0.0),
+                            curve: Curve::parse(&t.str("curve")),
+                            repair: read_repair(t),
+                        });
+                    }
+                }
+                ("track.insert", true) => {
+                    if let Some(tr) = p.tracks.last_mut() {
+                        tr.inserts.push(read_insert(t));
+                    }
+                }
+                ("insert", true) => p.inserts.push(read_insert(t)),
+                ("snapshot", true) => {
+                    let mut master = params::defaults();
+                    read_params(t, &mut master);
+                    let flat = t.nums("track_chains");
+                    let tracks = flat
+                        .chunks_exact(5)
+                        .map(|c| [c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32, c[4] as f32])
+                        .collect();
+                    p.snapshots.push(Snapshot {
+                        name: t.str("name"),
+                        preset: t.str("preset"),
+                        master,
+                        tracks,
+                    });
+                }
+                _ => {}
+            }
         }
         for r in doc.array("reference") {
             let f = r.str("file");
@@ -495,6 +922,27 @@ impl Project {
         // Resolve every path against the old location first.
         let abs_tracks: Vec<PathBuf> = (0..self.tracks.len()).map(|i| self.track_path(i)).collect();
         let abs_refs: Vec<PathBuf> = self.references.iter().map(|r| self.resolve(r)).collect();
+        // Clips, covers, inserts and the watch folder too.
+        let abs = |s: &str| -> String {
+            if s.is_empty() {
+                String::new()
+            } else {
+                self.resolve(s).to_string_lossy().to_string()
+            }
+        };
+        let extra: Vec<(Vec<String>, String, Vec<String>)> = self
+            .tracks
+            .iter()
+            .map(|t| {
+                (
+                    t.clips.iter().map(|c| abs(&c.file)).collect(),
+                    abs(&t.cover),
+                    t.inserts.iter().map(|i| abs(&i.path)).collect(),
+                )
+            })
+            .collect();
+        let album_inserts: Vec<String> = self.inserts.iter().map(|i| abs(&i.path)).collect();
+        let watch = abs(&self.watch);
         let cover = if self.album.cover.is_empty() {
             None
         } else {
@@ -511,6 +959,19 @@ impl Project {
         for (t, a) in self.tracks.iter_mut().zip(abs_tracks) {
             t.file = a.to_string_lossy().to_string();
         }
+        for (t, (clips, cover, ins)) in self.tracks.iter_mut().zip(extra) {
+            for (c, f) in t.clips.iter_mut().zip(clips) {
+                c.file = f;
+            }
+            t.cover = cover;
+            for (i, f) in t.inserts.iter_mut().zip(ins) {
+                i.path = f;
+            }
+        }
+        for (i, f) in self.inserts.iter_mut().zip(album_inserts) {
+            i.path = f;
+        }
+        self.watch = watch;
         self.references = abs_refs
             .iter()
             .map(|a| a.to_string_lossy().to_string())
@@ -538,10 +999,189 @@ impl Project {
         if let Ok(p) = Project::from_toml(&text, Some(path)) {
             self.tracks = p.tracks;
             self.references = p.references;
+            self.inserts = p.inserts;
+            self.watch = p.watch;
             self.album.cover = p.album.cover;
             self.deliver.folder = p.deliver.folder;
         }
         Ok(())
+    }
+}
+
+// ---------------------------------------------------------------- templates
+
+/// Templates: everything but the audio (the album chain, loudness
+/// targets, deliverables and side lengths, dither, export settings,
+/// album inserts and metadata defaults such as the artist, label and
+/// copyright lines). Plain project files without tracks, `.nmlabt`.
+pub const TEMPLATE_EXT: &str = "nmlabt";
+
+pub fn templates_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
+    Some(base.join("nirux-audio/nirumasterlab/templates"))
+}
+
+/// Template names (file stems), sorted.
+pub fn list_templates(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .map(|d| {
+            d.filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|e| e == TEMPLATE_EXT))
+                .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort_by_key(|a| a.to_lowercase());
+    v
+}
+
+impl Project {
+    /// This project as a template (no audio, no per-release metadata).
+    pub fn as_template(&self) -> Project {
+        let mut t = self.clone();
+        t.path = None;
+        t.tracks.clear();
+        t.references.clear();
+        t.snapshots.clear();
+        t.level_lock = None;
+        t.watch.clear();
+        let a = &mut t.album;
+        a.title.clear();
+        a.upc.clear();
+        a.catalog.clear();
+        a.release_date.clear();
+        a.cover.clear();
+        a.year.clear();
+        // A relative output folder stays relative to the next project.
+        if Path::new(&t.deliver.folder).is_absolute() {
+            t.deliver.folder = Deliver::default().folder;
+        }
+        t
+    }
+
+    /// Save as template `name` in `dir`.
+    pub fn save_template(&self, dir: &Path, name: &str) -> Result<PathBuf, String> {
+        let stem = crate::render::file_name(name.trim());
+        if stem.is_empty() {
+            return Err("a template needs a name".into());
+        }
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let path = dir.join(format!("{stem}.{TEMPLATE_EXT}"));
+        let text = self.as_template().to_toml();
+        std::fs::write(&path, text).map_err(|e| format!("cannot write: {e}"))?;
+        Ok(path)
+    }
+
+    /// A new, unsaved project from a template file.
+    pub fn from_template(path: &Path) -> Result<Project, String> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let mut p = Project::from_toml(&text, None)?.as_template();
+        p.path = None;
+        Ok(p)
+    }
+}
+
+fn read_params(m: &toml::Table, out: &mut [f32]) {
+    for (i, info) in PARAMS.iter().enumerate() {
+        match m.get(info.key) {
+            Some(toml::Value::Num(v)) => out[i] = info.sanitize(*v as f32),
+            Some(toml::Value::Str(s)) => {
+                if let Some(v) = info.parse(s) {
+                    out[i] = v;
+                }
+            }
+            Some(toml::Value::Bool(b)) => out[i] = *b as u8 as f32,
+            _ => {}
+        }
+    }
+}
+
+fn read_repair(t: &toml::Table) -> Repair {
+    Repair {
+        denoise: t.num("denoise", 0.0).clamp(0.0, 40.0) as f32,
+        denoise_sens: t.num("denoise_sens", 50.0).clamp(0.0, 100.0) as f32,
+        noise_from: t.num("noise_from", 0.0).max(0.0),
+        noise_to: t.num("noise_to", 0.0).max(0.0),
+        dehum: t.num("dehum", 0.0) as f32,
+        hum_harmonics: t.num("hum_harmonics", 4.0).clamp(1.0, 16.0) as u32,
+        declick: t.num("declick", 0.0).clamp(0.0, 100.0) as f32,
+    }
+}
+
+fn write_repair(o: &mut String, r: &Repair) {
+    if !r.active() {
+        return;
+    }
+    o.push_str(&format!(
+        "denoise = {}\ndenoise_sens = {}\nnoise_from = {}\nnoise_to = {}\ndehum = {}\nhum_harmonics = {}\ndeclick = {}\n",
+        num(r.denoise as f64),
+        num(r.denoise_sens as f64),
+        num(r.noise_from),
+        num(r.noise_to),
+        num(r.dehum as f64),
+        r.hum_harmonics,
+        num(r.declick as f64)
+    ));
+}
+
+fn read_insert(t: &toml::Table) -> Insert {
+    Insert {
+        format: t.str("format"),
+        path: t.str("path"),
+        id: t.str("id"),
+        name: t.str("name"),
+        state: t.str("state"),
+        bypass: t.bool("bypass", false),
+        post: t.bool("post", false),
+    }
+}
+
+fn write_insert(o: &mut String, i: &Insert, rel: &dyn Fn(&str) -> String) {
+    o.push_str(&format!("format = {}\n", quote(&i.format)));
+    o.push_str(&format!("path = {}\n", quote(&rel(&i.path))));
+    o.push_str(&format!("id = {}\n", quote(&i.id)));
+    o.push_str(&format!("name = {}\n", quote(&i.name)));
+    o.push_str(&format!("bypass = {}\npost = {}\n", i.bypass, i.post));
+    o.push_str(&format!("state = {}\n", quote(&i.state)));
+}
+
+fn read_track(t: &toml::Table) -> Track {
+    let def = Track::default();
+    Track {
+        file: t.str("file"),
+        title: t.str("title"),
+        artist: t.str("artist"),
+        composer: t.str("composer"),
+        isrc: t.str("isrc"),
+        trim: t.num("trim", 0.0) as f32,
+        offset: t.num("offset", 0.0) as f32,
+        tilt: t.num("tilt", 0.0) as f32,
+        low: t.num("low", 0.0) as f32,
+        air: t.num("air", 0.0) as f32,
+        gap: t.num("gap", def.gap).max(0.0),
+        crossfade: t.num("crossfade", 0.0).max(0.0),
+        fade_in: t.num("fade_in", 0.0).max(0.0),
+        fade_out: t.num("fade_out", 0.0).max(0.0),
+        start: t.num("start", 0.0).max(0.0),
+        end: t.num("end", 0.0).max(0.0),
+        indexes: t.nums("indexes"),
+        side: t.str("side"),
+        curve_in: Curve::parse(&t.str("curve_in")),
+        curve_out: Curve::parse(&t.str("curve_out")),
+        gain: t.num("gain", 0.0) as f32,
+        repair: read_repair(t),
+        clips: Vec::new(),
+        marker: t.num("marker", 0.0),
+        lyricist: t.str("lyricist"),
+        iswc: t.str("iswc"),
+        publisher: t.str("publisher"),
+        explicit: t.bool("explicit", false),
+        cover: t.str("cover"),
+        inserts: Vec::new(),
     }
 }
 
@@ -590,6 +1230,183 @@ mod tests {
         assert_eq!(q.deliver, p.deliver);
         assert_eq!(q.track_path(0), dir.join("Album/../Mixes/01 Intro.wav"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn new_fields_round_trip() {
+        let dir = std::env::temp_dir().join(format!("nmlab-proj2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut p = Project::default();
+        p.album.title = "Åska över Mossen".into();
+        p.album.label = "Nattlig".into();
+        p.album.catalog = "NAT-013".into();
+        p.album.release_date = "2026-12-24".into();
+        p.album.p_line = "2026 Nattlig".into();
+        p.watch = dir.join("Renders").to_string_lossy().to_string();
+        p.style = "Doom".into();
+        p.level_lock = Some(LevelLock {
+            auto_in: 3.5,
+            drive: 2.25,
+            from: "Side A.nmlab".into(),
+        });
+        p.deliver.aac = true;
+        p.deliver.opus = true;
+        p.deliver.name_template = "{n} {artist} - {title}".into();
+        let mut t = Track {
+            file: dir.join("a.wav").to_string_lossy().to_string(),
+            title: "Ash".into(),
+            marker: 1.5,
+            gain: -1.5,
+            curve_out: Curve::Log,
+            lyricist: "L".into(),
+            iswc: "T-345246800-1".into(),
+            explicit: true,
+            ..Default::default()
+        };
+        t.repair.declick = 40.0;
+        t.clips.push(Clip {
+            file: dir.join("b.wav").to_string_lossy().to_string(),
+            start: 10.0,
+            end: 20.5,
+            gain: 2.0,
+            pre: -1.25,
+            fade: 1.25,
+            curve: Curve::Linear,
+            repair: Repair {
+                dehum: 50.0,
+                hum_harmonics: 6,
+                ..Default::default()
+            },
+        });
+        t.inserts.push(Insert {
+            format: "clap".into(),
+            path: "/usr/lib/clap/x.clap".into(),
+            id: "com.x".into(),
+            name: "X".into(),
+            state: "AAEC".into(),
+            bypass: true,
+            post: false,
+        });
+        p.tracks.push(t);
+        p.tracks.push(Track::default());
+        p.inserts.push(Insert {
+            format: "vst3".into(),
+            path: "/usr/lib/vst3/y.vst3".into(),
+            post: true,
+            ..Default::default()
+        });
+        p.snapshots.push(Snapshot {
+            name: "Warmer".into(),
+            preset: "Doom Weight".into(),
+            master: params::defaults(),
+            tracks: vec![[1.0, -1.0, 0.5, 0.0, 0.25], [0.0; 5]],
+        });
+        let file = dir.join("p.nmlab");
+        p.save(&file).unwrap();
+        let q = Project::load(&file).unwrap();
+        assert_eq!(q.album, p.album);
+        assert_eq!(q.tracks, p.tracks);
+        assert_eq!(q.inserts, p.inserts);
+        assert_eq!(q.snapshots, p.snapshots);
+        assert_eq!(q.level_lock, p.level_lock);
+        assert_eq!(q.deliver, p.deliver);
+        assert_eq!(q.style, "Doom");
+        assert_eq!(q.resolve(&q.watch), dir.join("Renders"));
+        // A template keeps the sound and the deliverables, not the audio.
+        let tdir = dir.join("templates");
+        let tp = q.save_template(&tdir, "Doom LP").unwrap();
+        assert_eq!(list_templates(&tdir), vec!["Doom LP".to_string()]);
+        let n = Project::from_template(&tp).unwrap();
+        assert!(n.tracks.is_empty() && n.snapshots.is_empty() && n.level_lock.is_none());
+        assert_eq!(n.album.label, "Nattlig");
+        assert!(n.album.title.is_empty());
+        assert_eq!(n.deliver.name_template, p.deliver.name_template);
+        assert_eq!(n.master, p.master);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A project written by 0.12.0 opens with every new field at its default.
+    #[test]
+    fn format_1_projects_open_unchanged() {
+        let text = r#"# NIRUMASTERLAB project. Plain TOML: safe to edit by hand.
+format = 1
+
+[album]
+title = "Old"
+artist = "A"
+genre = ""
+year = "2025"
+upc = ""
+copyright = ""
+comment = ""
+cover = ""
+
+[master]
+preset = "Doom Weight"
+loudness = -11
+
+[deliver]
+folder = "Deliverables"
+digital = true
+digital_rate = 48000
+digital_bits = 24
+wav = true
+flac = true
+mp3 = true
+mp3_mode = "V0"
+digital_ceiling = 0
+cd = true
+ddp = true
+cue = true
+cd_text = true
+cd_ceiling = -0.5
+vinyl = false
+vinyl_size = 12
+vinyl_rpm = 33
+tape = false
+tape_kind = "C60"
+tape_zero_vu = -18
+tape_tones = true
+
+[[track]]
+file = "Mixes/01 A.wav"
+title = "A"
+gap = 0
+fade_out = 1
+
+[[track]]
+file = "Mixes/02 B.wav"
+crossfade = 2.5
+"#;
+        let p = Project::from_toml(text, None).unwrap();
+        assert_eq!(p.tracks.len(), 2);
+        assert_eq!(p.tracks[0].fade_out, 1.0);
+        assert!(p.tracks[0].clips.is_empty());
+        assert_eq!(p.tracks[0].curve_out, Curve::S);
+        assert_eq!(p.tracks[1].crossfade, 2.5);
+        assert_eq!(p.tracks[1].marker, 0.0);
+        assert_eq!(p.deliver.name_template, DEFAULT_NAME_TEMPLATE);
+        assert!(!p.deliver.aac && p.snapshots.is_empty() && p.inserts.is_empty());
+        assert_eq!(p.tracks[0].all_clips().len(), 1);
+    }
+
+    #[test]
+    fn curves() {
+        for c in Curve::ALL {
+            assert_eq!(c.gain(0.0), 0.0, "{c:?}");
+            assert!((c.gain(1.0) - 1.0).abs() < 1e-6, "{c:?}");
+            let mut last = 0.0;
+            for k in 1..=100 {
+                let g = c.gain(k as f32 / 100.0);
+                assert!(g >= last, "{c:?} falls");
+                last = g;
+            }
+            assert_eq!(Curve::parse(c.key()), c);
+        }
+        // Equal power: smooth in and out meet at -3 dB.
+        let g = Curve::Smooth.gain(0.5);
+        assert!((g * g * 2.0 - 1.0).abs() < 1e-5);
+        assert!(Curve::Log.gain(0.5) < 0.05);
     }
 
     #[test]
