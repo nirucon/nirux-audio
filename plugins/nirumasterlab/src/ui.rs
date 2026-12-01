@@ -623,6 +623,9 @@ pub fn checks_draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             break;
         }
     }
+    if rect.h < 150.0 {
+        return;
+    }
     let b = band_rect(rect);
     for k in 0..4 {
         let v = slot(shared, scope::BANDS + k);

@@ -7,6 +7,7 @@
 // Real-time entry points take the whole context as arguments.
 #![allow(clippy::too_many_arguments)]
 pub mod engine;
+pub mod lab;
 pub mod ui;
 
 use engine::Engine;
