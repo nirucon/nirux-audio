@@ -209,9 +209,21 @@ fn cost_is_low() {
     values[CLIP] = 30.0;
     let secs = 20.0;
     let (mut l, mut r) = presets::test_mix(sr, secs);
+    // This thread's own CPU time, so tests running in parallel (CI) do not
+    // count; wall time when the kernel does not tell.
+    let thread_ns = || {
+        std::fs::read_to_string("/proc/thread-self/schedstat")
+            .ok()
+            .and_then(|s| s.split_whitespace().next()?.parse::<u64>().ok())
+    };
     let t = std::time::Instant::now();
+    let c0 = thread_ns();
     run(&mut p, &shared, &values, &mut l, &mut r, sr);
-    let cpu = t.elapsed().as_secs_f64() / secs as f64 * 100.0;
+    let spent = match (c0, thread_ns()) {
+        (Some(a), Some(b)) if b > a => (b - a) as f64 / 1e9,
+        _ => t.elapsed().as_secs_f64(),
+    };
+    let cpu = spent / secs as f64 * 100.0;
     eprintln!("NIRUMASTERLAB at 48 kHz: {cpu:.2} % of one core");
     assert!(cpu < 8.0, "{cpu}");
 }
