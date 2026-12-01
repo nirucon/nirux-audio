@@ -1490,6 +1490,14 @@ mod tests {
             return;
         }
         let mut w = window();
+        // Out of the way of the other tests' windows (no window manager
+        // places them: they all open at 0,0 and read their pixels).
+        let _ = w.conn.configure_window(
+            w.win,
+            &x11rb::protocol::xproto::ConfigureWindowAux::new()
+                .x(1100)
+                .y(600),
+        );
         for _ in 0..20 {
             pump(&mut w);
         }

@@ -128,6 +128,7 @@ pub enum Act {
     DdpRow(usize),
     Tab(usize),
     Opt(Opt),
+    Bundle(usize),
     Seek,
 }
 
@@ -1227,7 +1228,31 @@ fn deliver_page(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     let explicit: Vec<String> = st.project.tracks.iter().map(|t| t.side.clone()).collect();
     drop(st);
     let cw = (rect.w - 50.0) / 4.0;
-    let cy = rect.y + 10.0;
+    // One-click bundles above the cards.
+    {
+        let cur = nirumasterlab_core::easy::Bundle::detect(&d);
+        caption(c, rect.x + 12.0, rect.y + 13.0, pal, "ONE CLICK");
+        let mut bx = rect.x + 76.0;
+        for (k, b) in nirumasterlab_core::easy::Bundle::ALL
+            .into_iter()
+            .enumerate()
+        {
+            let name = b.name().to_uppercase();
+            let w = c.text_width(Face::Sans, 8.0, &name, 0.7) + 26.0;
+            btn(
+                c,
+                id,
+                R::new(bx, rect.y + 6.0, w, 22.0),
+                pal,
+                &name,
+                cur == Some(b),
+                Act::Bundle(k),
+                b.help(),
+            );
+            bx += w + 4.0;
+        }
+    }
+    let cy = rect.y + 36.0;
     let ch = 300.0;
     let cards = ["DIGITAL", "CD", "VINYL", "TAPE"];
     let on = [d.digital, d.cd, d.vinyl, d.tape];
@@ -2270,6 +2295,7 @@ fn click(a: &crate::lab::app::App, act: Act, x: f32, r: R, double: bool, shared:
             }
         }
         Act::Opt(o) => set_opt(a, o),
+        Act::Bundle(k) => a.apply_bundle(nirumasterlab_core::easy::Bundle::ALL[k.min(6)]),
         Act::Cmd(c) => command(a, c, shared),
     }
 }

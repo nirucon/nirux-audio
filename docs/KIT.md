@@ -287,6 +287,17 @@ A plugin whose presets carry data words it does not want replaced when a
 preset is chosen (NIRUBEAT: a kit is sounds, patterns load from their own
 menu) returns false from `Plugin::presets_load_data()`.
 
+More in 0.14: a top-level window takes files dropped from a file
+manager (XDND version 5, `text/uri-list`): `Shared::take_drops` gives
+the absolute paths and where they were dropped (logical pixels), and
+`Shared::drag_over` is true while files are dragged over the window so a
+drop zone can light up. `gui::xdnd::send_files` is a small drag source for
+tests. `Plugin::frame_rate` asks for frames at a rate (a smooth playhead);
+the window paces them, capped at the display's refresh rate from RandR
+(`NIRUAUDIO_FPS` overrides it), and goes back to its own pace at 0. An
+`EditorSpec::page_tabs` of zero width hides the kit's tab row for a plugin
+that draws its own tabs in a display.
+
 A display can have an overlay (a playhead): `Plugin::draw_display_overlay`
 draws it over the display's cached content and returns the rectangles it
 covered, and `Plugin::display_overlay_look` says when it moved. When only

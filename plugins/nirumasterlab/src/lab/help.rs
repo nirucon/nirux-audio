@@ -11,7 +11,8 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         "EVERYWHERE",
         &[
             ("Space", "Play or stop"),
-            ("B", "Master or the mix (level matched)"),
+            ("B", "Before or after, at equal loudness"),
+            ("Shift+B", "Leave before/after (the master as it is)"),
             ("R", "The reference track"),
             ("Ctrl+Z / Ctrl+Y", "Undo / redo (also Ctrl+Shift+Z)"),
             ("Ctrl+S", "Save the project"),
@@ -19,6 +20,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl+R", "Render every deliverable"),
             ("Ctrl+1 ... Ctrl+9", "Go to a page"),
             ("F1 or ?", "This page (again: back)"),
+            ("Drop files", "Mixes or a folder from a file manager"),
         ],
     ),
     (

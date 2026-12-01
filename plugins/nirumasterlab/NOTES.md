@@ -86,9 +86,12 @@ duplicator's tape does), Streaming (the platform's level: Spotify -14,
 Apple Music -16, YouTube -14, Tidal -14 LUFS, approximations; quiet masters
 are turned up only where the platform does and only as far as the peaks
 allow) and Codec (the band an encoder keeps; the app's CODEC CHECK and the
-renders measure the real MP3 and AAC). Compare: Matched (the master at the
-mix's loudness) and Bypass (the mix, in time) crossfade, so A/B is fair and
-clean.
+renders measure the real MP3 and AAC). Compare (before and after, B in
+the app): Matched (after) and Bypass (before, the mix in time) crossfade
+and play at the loudness of the quieter of the two: the louder one is
+turned down, never the quieter up, so nothing clips and louder never wins
+(0.14; before, Matched could raise a quiet master and Bypass played a
+loud mix as it was).
 
 ## Deliverables
 
@@ -406,7 +409,168 @@ preset: warmth, tape, soft clip), measured per thread from `/proc` over
 `install.sh` offers lame, cdrdao and cdparanoia (best effort, never
 failing the install); ffmpeg is left to you.
 
+## 0.14: the easy path
+
+The owner's brief: "easy to get a good master without a lot of settings,
+but if you want, you can tweak lots of settings too." Everything below is
+on top of 0.13; nothing was removed.
+
+### The quick start and the tabs
+
+* The Start page is four steps (songs, style and how loud, release on,
+  MASTER ALBUM). MASTER ALBUM applies the style's preset with the
+  suggestion's moves for that style (when the mixes are measured), the
+  target word and the bundle, goes to the Master page and plays from the
+  top. It does not render: listening comes first; RENDER ALL is on the
+  summary bar.
+* It opens when a new project starts (the first launch, New, a send list
+  or mixes on the command line) unless "Open on the Album page" is on.
+  The user's choices live in `$XDG_CONFIG_HOME/nirux-audio/nirumasterlab.conf`
+  (`skip_quickstart`, `pro`, `bundle`, `style`), not in projects.
+* Tabs: Start, Album, Timeline, Master and Deliver stay visible (the
+  owner likes the Timeline; it is where an album is shaped). MORE swaps
+  the row for Ready, Advanced, Tonal, Inserts, Disc, Report and Help
+  (BACK returns); PRO shows every page in one row. The page indexes and
+  Ctrl+1 to Ctrl+9 are as in 0.13. The app draws its own tab row (a
+  display); the kit's row has zero width.
+* The Master page's right panel has ASSIST (below) and PRESETS &
+  SNAPSHOTS (0.13's panel). The Listen row lost its group title (16 px)
+  and the track panel 16 px to make room; the smallest window is 26 px
+  taller (the summary bar), so every page keeps its 0.13 height there.
+
+### Styles and targets (`easy`)
+
+Fourteen styles, each a preset category with a starting preset and three
+targets. The default word lands within 1.5 LU of the preset's own
+Loudness (tested), so a style never fights its preset:
+
+| Style | Preset | Dynamic | Balanced | Loud | Default |
+| --- | --- | --- | --- | --- | --- |
+| Dark ambient | Abyssal Space | -20 | -17 | -14 | Dynamic |
+| Drone | Drone Monolith | -16 | -14 | -12 | Dynamic |
+| Dungeon synth | Dungeon Tape Hiss | -18 | -14 | -12 | Balanced |
+| Funeral doom | Funeral Procession | -18 | -15 | -12 | Balanced |
+| Doom | Doom Weight | -14 | -11 | -9.5 | Balanced |
+| Sludge and stoner | Sludge Swamp | -13 | -11 | -9.5 | Loud |
+| Death metal | Death Metal Modern | -13 | -10.5 | -9 | Loud |
+| Black metal | Second Wave Frost | -14 | -11 | -9.5 | Balanced |
+| Death industrial | Rust Furnace | -14 | -11 | -9 | Balanced |
+| Industrial and EBM | Steel Pulse EBM | -13 | -10.5 | -9 | Loud |
+| Gothic and darkwave | Gothic Rock Velvet | -14 | -11 | -9.5 | Balanced |
+| Pagan and neofolk | Pagan Hearth | -18 | -14 | -12 | Balanced |
+| Vintage tape | 70s Tape Warmth | -16 | -14 | -11 | Balanced |
+| Transparent | Transparent Master | -18 | -14 | -10 | Balanced |
+
+A loudness within 0.75 LU of a word shows that word lit; the exact LUFS
+is a field beside them (and the Loudness knob).
+
+### The suggestion (`suggest`)
+
+Each mix is described by its long-term spectrum against the modern
+master curve (`tonal::base_db`, both normalised to 500 Hz to 2 kHz): the
+low end (40 to 125 Hz), the top (4 to 12.5 kHz) and mud (200 to 400 Hz
+against its neighbours); plus its loudness range, correlation, side level
+below 150 Hz and PLR. The album's features are the tracks' by length.
+Each style has a hand-voiced prior of what its mixes look like (from the
+presets' intent in this file, not measured records); the closest style
+wins (squared distance in units of 2.5 dB, 3 LU and 0.2 correlation),
+and an album genre that names a style ("Funeral Doom") overrides it. The
+moves go 60 % of the way past a dead band of 1 dB and stay within 35 % of
+Weight or Air: Weight and Air by the low end and the top, Width by the
+correlation, Mono below 120 Hz for a wide low end, Clarity for mud, less
+Glue for a mix already limited (PLR under 9 dB), a little more for one
+much more dynamic than its style. Each move has its sentence.
+
+### Matching a reference (`refmatch`)
+
+The curve is the reference's normalised spectrum minus the album
+master's (the tracks' measured masters by length), plus the match
+already in use (so matching again never stacks), smoothed over five 1/3
+octave bands, taken from 31.5 Hz to 16 kHz, centred on the mids and
+limited to +-4 dB. A low shelf at 60 Hz, bells from 125 Hz to 8 kHz an
+octave apart (Q 1) and a high shelf at 12 kHz are fitted to it (40
+Jacobi steps on the dB responses). The sections live in the tone EQ
+(`blocks::MATCH_BANDS`): they glide like the other tone settings, are in
+the linear phase FIR of renders, and do not run at all while the match
+is flat (the plugin never has one, so it costs it nothing). The loudness
+moves from the target before the match toward the reference's by the
+amount (`[match] base_lufs`). "My previous album" is a folder of masters
+(its `Digital` folder when it has one) or a project: its rendered digital
+masters, else its mixes through its own chain. The reference keeps
+playing level matched to the master.
+
+### Ready to release (`readiness`)
+
+Before a render, a preflight from the measured masters and the project:
+digital (a true peak with no room, MP3 and AAC that would clip a loud
+master with a ceiling above -1.5 dBTP, too loud for the style, a low end
+far from mono), CD (track count, total and minimum lengths, ISRC syntax,
+peaks), vinyl (side lengths with the track to move and where, bright or
+sibilant tracks in the last 40 % of a side, sibilance), tape (side
+lengths, a longer tape). After a render of the same project and sound (a
+hash of the project file's text with the master's values), the render's
+reports decide and the preflight adds what they do not say. Fixes are
+pure changes of the project and the values (`readiness::apply`), so each
+is one undo step; a step that changed the sound puts the master's values
+back when undone (`App::edit_sound`, the "Sound: " steps of the history).
+
+The mix input check: clipped samples in runs, already limited (louder
+than -13 LUFS with a PLR under 9 dB), no headroom (a sample peak above
+-0.3 dBFS), DC above 0.002, under 24 bits, a sample rate other than the
+album's; with how to render from REAPER.
+
+### Listening
+
+* Before and after at equal loudness (see Previews above).
+* Listening simulations (`monitor::ListenSim`), after the master and
+  before the monitor matrix, never rendered or metered, crossfaded over
+  30 ms, about as loud as the speakers: PHONE (mono, nothing below about
+  400 Hz, a presence peak, no top), LAPTOP (more low end, a boxy mid, a
+  hard top), CAR (cabin gain in the lows, a low-mid dip, a masked top),
+  EARBUDS (a bass lift, a bright 3 kHz, a dark top), BT SPEAKER (mono, a
+  port bump at 130 Hz over a steep cut). Approximations, labelled so in
+  the monitor strip; never saved (the app starts on the speakers).
+
+### Drops and REAPER
+
+* Files and folders dropped on the window from a file manager (XDND 5 in
+  the kit) are added as mixes on any page (folders give their audio files
+  in natural order); a dropped `.nmlab` opens.
+* `nirumasterlab --send LIST` reads the send list of reaper-suite's
+  action NIRUX - Send to MASTERLAB (`sendlist`: `project`, `album`,
+  `artist`, `rate`, `track` and `note` lines), creates the project (the
+  masters folder `~/Music/Masters`, the last bundle) or updates it (a
+  known title gets the new mix in its first clip and keeps its settings,
+  new titles are added), saves it and opens it on the quick start.
+  Release nirux-audio 0.14.0 before reaper-suite 1.5.0, whose action
+  checks for it.
+
+### The playhead
+
+`playhead::Interp` draws the line from the last play position seen and
+the time since (at most 0.2 s ahead), moving by the frame time plus 15 %
+of the error each frame, never backward while playing, snapping on a seek
+(over 0.3 s) or a stop. The app asks the kit for frames at the display's
+refresh rate (`Plugin::frame_rate`, RandR, capped) only while it plays on
+the Timeline page; the overlay moves in quarter pixels, drawn
+anti-aliased. Following glides a page (0.35 s, smoothstep) when the line
+passes 85 % of the width, to a third of it. Continuous scrolling would
+redraw and upload the whole lane area every frame.
+
+RESOURCES_PLACEHOLDER
+
 ## Known limits
+
+* The suggestion's style priors are hand voiced from the presets' intent,
+  not learned from measured records: a starting point, which the album's
+  genre overrides.
+* XDND was tested with the kit's own drag source on Xvfb (the protocol a
+  file manager speaks), not with Thunar, Nautilus or Dolphin here.
+* The REAPER action (reaper-suite 1.5.0) was tested against a mock of
+  REAPER's API; a render in a running REAPER is still to be tried.
+* The refresh rate comes from RandR 1.0 (one rate for the screen); with
+  monitors at different rates the window uses the screen's, and
+  `NIRUAUDIO_FPS` sets it by hand.
 
 * Plugin hosting was tested with the NIRUX AUDIO plugins (CLAP and VST3,
   bit exact against loading them in process); VST3 plugins with a

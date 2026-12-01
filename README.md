@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.13.0, twenty-six plugins and the NIRUMASTERLAB app** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.14.0, twenty-six plugins and the NIRUMASTERLAB app** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 
@@ -583,11 +583,41 @@ FOLDER) from your places, favourites or a search.
 
 ## NIRUMASTERLAB
 
-![NIRUMASTERLAB, the app's album page](docs/screenshots/nirumasterlab-app-album.png)
+![NIRUMASTERLAB, the quick start](docs/screenshots/nirumasterlab-app-start.png)
 
 From finished mixes to a release in every format: an app for whole albums
 and a plugin for the master bus, sharing one mastering chain and the same
 presets.
+
+### Quick start
+
+A good master without a lot of settings:
+
+1. Open NIRUMASTERLAB. The quick start opens on the first launch and with
+   New (or press START).
+2. **Your songs:** drop the mixes or their folder on the window from your
+   file manager, or ADD FILES. Each mix is checked as it comes in
+   (limited, clipped, no headroom, DC, 16-bit), with how to render it again
+   from REAPER. From REAPER itself, the action **NIRUX - Send to
+   MASTERLAB** (reaper-suite 1.5.0) renders the regions as premasters and
+   opens them here, in order and named.
+3. **Style:** the one the mixes sound like is marked with a star (or the
+   one the album's genre names); pick any. **How loud:** Dynamic, Balanced
+   or Loud, with the LUFS beside each word.
+4. **Release on:** Bandcamp + streaming, Spotify / Apple, CD + DDP,
+   12-inch LP, 7-inch single, Cassette C60 or Everything.
+5. **MASTER ALBUM.** It plays at once on the Master page. The bar on top
+   says what is ready to release (a light per deliverable); click a light
+   for the details and the FIX buttons. RENDER ALL puts the masters in
+   `~/Music/Masters/<Album>/<format>/`.
+
+Everything else is still there for fine-tuning: the macros, the Assist
+panel (style, target, the suggestion from the mixes, matching a reference
+or your previous album), and Tonal, Inserts, Advanced, Disc and Report
+under MORE, or every tab at once with PRO. Press B for before and after at
+the same loudness.
+
+![NIRUMASTERLAB, the app's album page](docs/screenshots/nirumasterlab-app-album.png)
 
 **Eight macros** do the musical work: **Loudness** (the target; Auto level
 sets the input and the drive into the true-peak limiter for it),
@@ -633,6 +663,36 @@ clip, ceiling, dither.
   --render album.nmlab` renders without a window.
 
 ![NIRUMASTERLAB, the timeline](docs/screenshots/nirumasterlab-app-timeline.png)
+
+**New in 0.14: easy to use, easy to get good results.**
+
+* **Quick start** (above): songs, style, release, MASTER ALBUM; skip it
+  from then on with "Open on the Album page" (remembered).
+* **Ready to release:** a bar on every page with a light per deliverable
+  (green, amber, red) and one for the mixes coming in. Every warning has a
+  suggestion and, where it can, a FIX button, heard at once and undone
+  with Ctrl+Z: the low end not mono (Mono below), a true peak over (the
+  ceiling), MP3 or AAC that would clip (a lower ceiling for the digital
+  files), too loud for the style (its Balanced target), a bright track
+  near a record's label (earlier on the side, or the highs tamed), a side
+  too long (which track to move to which side), a tape too short.
+* **Assist** on the Master page: the style with its preset, the target in
+  words (Dynamic, Balanced, Loud) with the LUFS and an exact field, the
+  suggestion from the mixes with its reasons ("more low end than typical
+  doom; Weight lowered") and APPLY, and **match a reference**: a reference
+  track or your previous album (a folder of masters or a project) by a
+  smooth, limited EQ curve (+-4 dB) and the loudness, with an amount.
+* **Before and after at equal loudness:** B switches; the louder one is
+  turned down, never the quieter up. Shift+B leaves the comparison.
+* **Listening simulations** in the monitor strip: phone, laptop, car,
+  earbuds and a small Bluetooth speaker (approximations, monitor only,
+  never rendered).
+* **Deliverable bundles** with one click, the masters in
+  `~/Music/Masters/<Album>/` by default, the last choice remembered.
+* **Tabs:** Start, Album, Timeline, Master and Deliver; MORE for the rest,
+  or PRO for every tab (remembered). Nothing was removed.
+* The timeline's playhead glides at the display's refresh rate, and the
+  view glides a page when the playhead nears its edge.
 
 **New in 0.13: a complete mastering suite.** The pages are Album,
 Timeline, Master, Advanced, Tonal, Inserts, Deliver, Disc, Report and Help.

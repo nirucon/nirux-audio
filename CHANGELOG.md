@@ -1,5 +1,68 @@
 # Changelog
 
+## 0.14.0 (unreleased)
+
+- **NIRUMASTERLAB: easy to use, easy to get good results, every setting
+  still there.**
+  - **Quick start:** on the first launch and with New: drop or add the
+    songs, choose a style (the mixes' suggestion is marked) and how loud,
+    choose what you release on, MASTER ALBUM. The master plays at once
+    with the summary showing. "Open on the Album page" skips it from then
+    on (remembered).
+  - **Suggestions from the mixes:** each mix's tonal balance against the
+    modern master curve, its loudness range, width, low end and how
+    limited it already is give the closest style (or the album's genre
+    does) and its preset with the macros moved toward the style, with the
+    reasons in plain words. One click applies it; Ctrl+Z undoes it.
+  - **Match a reference:** a reference track, a folder of masters or a
+    project ("my previous album"): a smooth EQ curve limited to +-4 dB
+    (a low shelf, seven bells, a high shelf in the tone EQ, in playback
+    and renders, linear phase in renders) and the loudness, with an amount
+    from 0 to 100 %. Matching again never stacks. The reference plays
+    level matched.
+  - **Ready to release:** a summary bar on every page, a light per
+    deliverable and one for the mixes coming in, and a Ready page with
+    every warning, what to do, and FIX buttons (Mono below, the ceiling,
+    the digital ceiling for MP3 and AAC, the style's target, a track
+    earlier on its side, the highs tamed, more de-essing, a track to
+    another side, a longer tape), each heard at once and undoable. After a
+    render of the same settings the render's reports decide.
+  - **The target in words:** Dynamic, Balanced or Loud with the LUFS
+    beside it, a default per style (dark ambient Dynamic, death metal
+    Loud, black metal and doom Balanced...), the exact LUFS still typed or
+    turned.
+  - **Deliverable bundles:** Bandcamp + streaming, Spotify / Apple, CD +
+    DDP, 12-inch LP, 7-inch single, Cassette C60, Everything. New projects
+    put their masters in `~/Music/Masters/<Album>/<format>/`; the last
+    bundle is remembered.
+  - **Before and after at equal loudness** by default: the louder of the
+    two is turned down, never the quieter up (nothing clips). B switches,
+    Shift+B leaves. In the plugin too: Matched no longer turns a quieter
+    master up, and Bypass turns a louder mix down.
+  - **The mix input check:** limited, clipped, no headroom, DC, 16-bit, a
+    different sample rate, with how to render a mix from REAPER.
+  - **Drag and drop** of files and folders from a file manager onto the
+    window (XDND), on any page; a dropped project opens.
+  - **Send to MASTERLAB from REAPER:** `nirumasterlab --send LIST` makes
+    or updates a project from the send list reaper-suite 1.5.0's action
+    writes (a known title gets the new mix and keeps its settings).
+  - **Listening simulations** in the monitor strip: phone, laptop, car,
+    earbuds, a small Bluetooth speaker. Approximations, labelled so,
+    monitor only, never rendered.
+  - **Fewer tabs:** Start, Album, Timeline, Master and Deliver; MORE for
+    Advanced, Tonal, Inserts, Disc, Report, Ready and Help; PRO shows them
+    all (remembered). The Master page's right panel has ASSIST and
+    PRESETS & SNAPSHOTS.
+  - **A smooth playhead:** the timeline's line glides at the display's
+    refresh rate (interpolated from the audio clock), and following the
+    playhead glides a page.
+  - Projects keep format 2: 0.12 and 0.13 projects open unchanged; the
+    reference match is a new `[match]` table.
+- **The kit:** files dropped on a top-level window (XDND 5,
+  `Shared::take_drops`, `gui::xdnd`), `Plugin::frame_rate` for frames
+  paced at the display's refresh rate (RandR), and a zero-width tab row
+  for a plugin that draws its own tabs.
+
 ## 0.13.0 (2026-12-01)
 
 - **NIRUMASTERLAB becomes a complete mastering suite** (in place of WaveLab,
