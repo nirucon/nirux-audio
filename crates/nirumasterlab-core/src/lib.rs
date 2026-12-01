@@ -10,8 +10,6 @@ pub mod analysis;
 /// shared from its source so both apps repair the same way.
 #[path = "../../../plugins/nirusample/src/audio.rs"]
 pub mod audio;
-#[path = "../../../plugins/nirusample/src/repair.rs"]
-pub mod repair;
 pub mod blocks;
 pub mod burn;
 pub mod cd;
@@ -24,13 +22,17 @@ pub mod decode;
 pub mod deliver;
 pub mod dither;
 pub mod errorscan;
+pub mod export;
 pub mod filters;
 pub mod flac;
+pub mod inserts;
 pub mod limiter;
 pub mod loudness;
 pub mod md5;
 pub mod monitor;
+pub mod mp4tag;
 pub mod offline;
+pub mod opustag;
 pub mod os;
 pub mod output;
 pub mod params;
@@ -39,11 +41,13 @@ pub mod plantdocs;
 pub mod presets;
 pub mod project;
 pub mod render;
+#[path = "../../../plugins/nirusample/src/repair.rs"]
+pub mod repair;
 pub mod report;
 pub mod src;
 pub mod timeline;
-pub mod tonal;
-pub mod watch;
 pub mod toml;
+pub mod tonal;
 pub mod truepeak;
+pub mod watch;
 pub mod wav;

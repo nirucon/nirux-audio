@@ -335,7 +335,11 @@ struct Plan {
 /// Track `i` as it goes into the chain: its clips composed (gain,
 /// repair, joins; `timeline::compose_track`).
 fn load_track(p: &Project, i: usize) -> Result<(Vec<f32>, Vec<f32>, u32), String> {
-    crate::timeline::compose_track(p, i)
+    let (l, r, rate) = crate::timeline::compose_track(p, i)?;
+    // The album's plugin inserts before the NIRUMASTERLAB chain.
+    let pre: Vec<&crate::project::Insert> = p.inserts.iter().filter(|x| !x.post).collect();
+    let (l, r) = crate::inserts::process(p, &pre, l, r, rate)?;
+    Ok((l, r, rate))
 }
 
 /// The values for one output (its ceiling).
@@ -383,7 +387,10 @@ fn render_one(
             })
             .collect();
         let res = offline::render_jobs(&jobs, &t.tone(), &il, &ir, orate);
-        for (k, (mut a, mut b, info)) in ks.into_iter().zip(res) {
+        let post: Vec<&crate::project::Insert> = p.inserts.iter().filter(|x| x.post).collect();
+        for (k, (a, b, info)) in ks.into_iter().zip(res) {
+            // The album's plugin inserts after the chain, before the fades.
+            let (mut a, mut b) = crate::inserts::process(p, &post, a, b, orate)?;
             crate::timeline::outer_fades(&mut a, &mut b, orate, t);
             out.push((k, a, b, info));
         }
@@ -477,7 +484,11 @@ fn album_levels(p: &Project, plan: &Plan, prog: &Progress) -> Result<(f32, Vec<f
 /// The album level of a project, for "Import mastering from project":
 /// the input and each deliverable's drive, so another project (side B,
 /// an EP) is driven exactly the same.
-pub fn level_lock_of(p: &Project, from: &str, prog: &Progress) -> Result<crate::project::LevelLock, String> {
+pub fn level_lock_of(
+    p: &Project,
+    from: &str,
+    prog: &Progress,
+) -> Result<crate::project::LevelLock, String> {
     if p.tracks.is_empty() {
         return Err("that project has no tracks".into());
     }
@@ -505,6 +516,305 @@ pub fn level_lock_of(p: &Project, from: &str, prog: &Progress) -> Result<crate::
     })
 }
 
+// ---------------------------------------------------------------- names
+
+/// The values a file name template can use (see [`name_from_template`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NameFields {
+    /// The track number in the album (1 based).
+    pub number: u32,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub isrc: String,
+    pub year: String,
+    /// The vinyl or tape side set on the track ("A"), else empty.
+    pub side: String,
+    pub catalog: String,
+}
+
+impl NameFields {
+    /// Track `i` of a project (the track's artist, else the album's; the
+    /// release year, else the year).
+    pub fn for_track(p: &Project, i: usize) -> NameFields {
+        let tags = crate::export::Tags::for_track(p, i);
+        NameFields {
+            number: i as u32 + 1,
+            year: tags.year(),
+            title: tags.title,
+            artist: tags.artist,
+            album: tags.album,
+            isrc: tags.isrc,
+            side: p.tracks[i].side.trim().to_string(),
+            catalog: p.album.catalog.trim().to_string(),
+        }
+    }
+}
+
+/// A piece of a name with the characters a file name cannot hold
+/// replaced (as [`file_name`] does), nothing else changed.
+fn name_part(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => ' ',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect()
+}
+
+/// A file name (without extension) from a template: `{n}` the track
+/// number with two digits ("01"; "100" past 99), `{nn}` the number as it
+/// is ("1"), `{title}`, `{artist}`, `{album}`, `{isrc}`, `{year}`,
+/// `{side}`, `{catalog}`. Anything else in braces stays as written.
+/// The result follows the [`file_name`] rules (no slashes or control
+/// characters, single spaces, no dots at the ends, "Untitled" when
+/// empty) and is at most 200 bytes. An empty template is the default,
+/// which gives exactly the names 0.12 wrote ("01 Title").
+pub fn name_from_template(template: &str, f: &NameFields) -> String {
+    let template = if template.trim().is_empty() {
+        crate::project::DEFAULT_NAME_TEMPLATE
+    } else {
+        template
+    };
+    if template == crate::project::DEFAULT_NAME_TEMPLATE {
+        // 0.12's names, character for character.
+        return format!("{:02} {}", f.number, file_name(&f.title));
+    }
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&name_part(&rest[..open]));
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('}') else {
+            out.push_str(&name_part(&rest[open..]));
+            rest = "";
+            break;
+        };
+        let key = &after[..close];
+        let v = match key {
+            "n" => Some(format!("{:02}", f.number)),
+            "nn" => Some(f.number.to_string()),
+            "title" => Some(f.title.clone()),
+            "artist" => Some(f.artist.clone()),
+            "album" => Some(f.album.clone()),
+            "isrc" => Some(f.isrc.clone()),
+            "year" => Some(f.year.clone()),
+            "side" => Some(f.side.clone()),
+            "catalog" => Some(f.catalog.clone()),
+            _ => None,
+        };
+        match v {
+            Some(v) => out.push_str(&name_part(&v)),
+            None => out.push_str(&name_part(&rest[open..open + close + 2])),
+        }
+        rest = &after[close + 1..];
+    }
+    out.push_str(&name_part(rest));
+    let t = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    let t = t.trim_matches('.').trim().to_string();
+    if t.is_empty() {
+        return "Untitled".into();
+    }
+    let mut cut = t.len().min(200);
+    while !t.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    t[..cut].trim_end().to_string()
+}
+
+/// The file names of tracks `tracks` (album indices) from the project's
+/// template; a name that repeats gets " (2)", " (3)", ...
+fn track_names(p: &Project, tracks: &[usize]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(tracks.len());
+    for &i in tracks {
+        let base = name_from_template(&p.deliver.name_template, &NameFields::for_track(p, i));
+        let mut name = base.clone();
+        let mut k = 2;
+        while out.iter().any(|o| o.to_lowercase() == name.to_lowercase()) {
+            name = format!("{base} ({k})");
+            k += 1;
+        }
+        out.push(name);
+    }
+    out
+}
+
+// ---------------------------------------------------------------- selections
+
+/// What [`render_selection`] renders.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Selection {
+    /// These tracks (album indices from 0): the Digital deliverable's
+    /// files of each, mastered, numbered and named exactly as in the
+    /// album render (album level, crossfades with neighbours included).
+    Tracks(Vec<usize>),
+    /// A range of the timeline (seconds, as `timeline::layout` places
+    /// the album): the program of every selected deliverable cut to it,
+    /// one WAV each (a bounce of the range with the album's mastering).
+    Range { start: f64, end: f64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Mode {
+    Full,
+    Tracks,
+    Range(f64, f64),
+}
+
+/// Which tracks a render masters and writes.
+struct Scope {
+    /// The program's entries in order: (album index, phantom). A phantom
+    /// is the gap (and CD marker) of a track that is not rendered, so the
+    /// file before it ends where it ends in the album.
+    order: Vec<(usize, bool)>,
+    /// Per album track: its files are written.
+    write: Vec<bool>,
+    mode: Mode,
+    /// The album's layout (for ranges).
+    spans: Vec<crate::timeline::Span>,
+}
+
+impl Scope {
+    fn full(n: usize) -> Scope {
+        Scope {
+            order: (0..n).map(|i| (i, false)).collect(),
+            write: vec![true; n],
+            mode: Mode::Full,
+            spans: Vec::new(),
+        }
+    }
+
+    /// The wanted tracks, the neighbours their files share audio with (a
+    /// crossfade, or a CD marker that moves the next start into its
+    /// audio), everything in between for a range, and a phantom after
+    /// each run.
+    fn select(
+        p: &Project,
+        wanted: &[bool],
+        mode: Mode,
+        spans: Vec<crate::timeline::Span>,
+    ) -> Scope {
+        let n = p.tracks.len();
+        let mut need = wanted.to_vec();
+        for i in 0..n {
+            if !wanted[i] {
+                continue;
+            }
+            if i > 0 && p.tracks[i].crossfade > 0.0 {
+                need[i - 1] = true;
+            }
+            if let Some(t) = p.tracks.get(i + 1) {
+                if t.crossfade > 0.0 || t.marker > 0.0 {
+                    need[i + 1] = true;
+                }
+            }
+        }
+        if let Mode::Range(..) = mode {
+            if let (Some(a), Some(b)) =
+                (need.iter().position(|&x| x), need.iter().rposition(|&x| x))
+            {
+                for x in &mut need[a..=b] {
+                    *x = true;
+                }
+            }
+        }
+        let mut order = Vec::new();
+        for i in 0..n {
+            if need[i] {
+                order.push((i, false));
+            } else if i > 0 && need[i - 1] {
+                order.push((i, true));
+            }
+        }
+        Scope {
+            order,
+            write: wanted.to_vec(),
+            mode,
+            spans,
+        }
+    }
+}
+
+/// Render a selection (see [`Selection`]) into `<album>/Selection <date>
+/// <time>` in the deliverables folder: the same pipeline, levels and
+/// files as [`render`], for part of the album.
+pub fn render_selection(p: &Project, sel: &Selection, prog: &Progress) -> Result<Outcome, String> {
+    let started = std::time::Instant::now();
+    let n = p.tracks.len();
+    if n == 0 {
+        return Err("no tracks to render".into());
+    }
+    prog.set(0.0, "Reading the mixes");
+    let (lens, _) = crate::timeline::probe_lengths(p)?;
+    let lay = crate::timeline::layout(p, &lens);
+    let mut q = p.clone();
+    let (wanted, mode, seconds) = match sel {
+        Selection::Tracks(v) => {
+            if v.is_empty() {
+                return Err("no tracks are selected".into());
+            }
+            let mut w = vec![false; n];
+            for &i in v {
+                *w.get_mut(i).ok_or("a selected track is not in the album")? = true;
+            }
+            // The per-track files are the Digital deliverable's.
+            q.deliver.digital = true;
+            q.deliver.cd = false;
+            q.deliver.vinyl = false;
+            q.deliver.tape = false;
+            let s = (0..n)
+                .filter(|&i| w[i])
+                .map(|i| lay.tracks[i].end - lay.tracks[i].start)
+                .sum();
+            (w, Mode::Tracks, s)
+        }
+        Selection::Range { start, end } => {
+            let a = start.max(0.0);
+            let b = end.min(lay.total);
+            if b <= a + 0.001 {
+                return Err("the range is empty".into());
+            }
+            let w: Vec<bool> = lay
+                .tracks
+                .iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    let from = if i == 0 { 0.0 } else { s.pregap };
+                    from < b && s.end > a
+                })
+                .collect();
+            if !w.iter().any(|&x| x) {
+                return Err("the range holds no track".into());
+            }
+            (w, Mode::Range(a, b), b - a)
+        }
+    };
+    let (plan, lengths) = make_plan(&q, false)?;
+    let album = file_name(if p.album.title.trim().is_empty() {
+        "Master"
+    } else {
+        &p.album.title
+    });
+    let (_, date, time) = now_local();
+    let base = p
+        .out_dir()
+        .join(&album)
+        .join(format!("Selection {date} {}", time.replace(':', ".")));
+    // Two selections in the same second get their own folders.
+    let mut root = base.clone();
+    let mut k = 2;
+    while root.exists() {
+        root = PathBuf::from(format!("{} ({k})", base.display()));
+        k += 1;
+    }
+    let scope = Scope::select(p, &wanted, mode, lay.tracks.clone());
+    let mut out = run(&q, prog, &plan, &lengths, &root, &scope)?;
+    out.audio_seconds = seconds;
+    out.wall_seconds = started.elapsed().as_secs_f64();
+    Ok(out)
+}
+
 // ---------------------------------------------------------------- the render
 
 /// Render every deliverable the project asks for.
@@ -521,15 +831,35 @@ pub fn render(p: &Project, prog: &Progress) -> Result<Outcome, String> {
         &p.album.title
     });
     let root = p.out_dir().join(&album);
-    std::fs::create_dir_all(&root).map_err(|e| format!("{}: {e}", root.display()))?;
-    let work = root.join(format!(".work-{}", std::process::id()));
-    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
-    let result = render_inner(p, prog, &plan, &lengths, &root, &work);
-    let _ = std::fs::remove_dir_all(&work);
-    let mut outcome = result?;
-    outcome.folder = root;
+    let mut outcome = run(
+        p,
+        prog,
+        &plan,
+        &lengths,
+        &root,
+        &Scope::full(p.tracks.len()),
+    )?;
     outcome.audio_seconds = lengths.iter().sum();
     outcome.wall_seconds = started.elapsed().as_secs_f64();
+    Ok(outcome)
+}
+
+/// The render into `root` with a work folder that is removed again.
+fn run(
+    p: &Project,
+    prog: &Progress,
+    plan: &Plan,
+    lengths: &[f64],
+    root: &Path,
+    scope: &Scope,
+) -> Result<Outcome, String> {
+    std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
+    let work = root.join(format!(".work-{}", std::process::id()));
+    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+    let result = render_inner(p, prog, plan, lengths, root, &work, scope);
+    let _ = std::fs::remove_dir_all(&work);
+    let mut outcome = result?;
+    outcome.folder = root.to_path_buf();
     Ok(outcome)
 }
 
@@ -540,6 +870,7 @@ fn render_inner(
     lengths: &[f64],
     root: &Path,
     work: &Path,
+    scope: &Scope,
 ) -> Result<Outcome, String> {
     let n = p.tracks.len();
     let target = p.master[LOUDNESS];
@@ -603,23 +934,46 @@ fn render_inner(
         )?);
     }
     let mut infos: Vec<offline::Rendered> = vec![Default::default(); n];
+    let mut rendered = vec![false; n];
     let workers = std::thread::available_parallelism()
         .map(|v| v.get())
         .unwrap_or(2)
         .clamp(1, 8)
         / 2;
     let workers = workers.max(1);
-    let mut i0 = 0;
-    while i0 < n {
+    let entries = &scope.order;
+    let real_total = entries.iter().filter(|e| !e.1).count().max(1);
+    let mut real_done = 0;
+    let mut e0 = 0;
+    while e0 < entries.len() {
         prog.cancelled()?;
-        let i1 = (i0 + workers).min(n);
+        // The next `workers` tracks to master (and the phantoms between).
+        let mut e1 = e0;
+        let mut count = 0;
+        while e1 < entries.len() && (count < workers || entries[e1].1) {
+            if !entries[e1].1 {
+                count += 1;
+            }
+            e1 += 1;
+        }
+        let first = entries[e0..e1]
+            .iter()
+            .find(|e| !e.1)
+            .map(|e| e.0)
+            .unwrap_or(entries[e0].0);
         prog.set(
-            0.05 + 0.6 * i0 as f32 / n as f32,
-            &format!("Mastering track {} of {n}", i0 + 1),
+            0.05 + 0.6 * real_done as f32 / real_total as f32,
+            &format!("Mastering track {} of {n}", first + 1),
         );
+        let reals: Vec<usize> = entries[e0..e1]
+            .iter()
+            .filter(|e| !e.1)
+            .map(|e| e.0)
+            .collect();
         let results: Vec<Result<TrackOut, String>> = std::thread::scope(|s| {
-            let hs: Vec<_> = (i0..i1)
-                .map(|i| {
+            let hs: Vec<_> = reals
+                .iter()
+                .map(|&i| {
                     let levels = &levels;
                     s.spawn(move || render_one(p, i, plan, levels))
                 })
@@ -631,15 +985,32 @@ fn render_inner(
                 })
                 .collect()
         });
-        for (j, res) in results.into_iter().enumerate() {
-            let i = i0 + j;
-            let outs = res?;
+        let mut results = results.into_iter();
+        for &(i, phantom) in &entries[e0..e1] {
             let t = &p.tracks[i];
+            if phantom {
+                for pr in programs.iter_mut() {
+                    let rate = pr.rate as f64;
+                    pr.add(
+                        &[],
+                        &[],
+                        (t.gap * rate) as u64,
+                        0,
+                        0,
+                        (t.marker * rate).round() as i64,
+                    )?;
+                }
+                continue;
+            }
+            let outs = results
+                .next()
+                .unwrap_or_else(|| Err("a render thread failed".into()))?;
             let next_x = p.tracks.get(i + 1).map(|t| t.crossfade).unwrap_or(0.0);
             for (k, a, b, info) in outs {
                 let rate = programs[k].rate as f64;
                 if k == 0 {
                     infos[i] = info;
+                    rendered[i] = true;
                 }
                 programs[k].add(
                     &a,
@@ -651,11 +1022,20 @@ fn render_inner(
                 )?;
             }
         }
-        i0 = i1;
+        real_done += reals.len();
+        e0 = e1;
     }
     let (created, date, time) = now_local();
     let mut outcome = Outcome::default();
     let total = plan.outs.len() as f32;
+    let mut range_rep = Report {
+        kind: "Selection".into(),
+        album: p.album.title.clone(),
+        artist: p.album.artist.clone(),
+        created: created.clone(),
+        preset: p.preset.clone(),
+        ..Default::default()
+    };
     for (k, prog_k) in programs.into_iter().enumerate() {
         prog.cancelled()?;
         let (o, _, _, ceiling) = plan.outs[k];
@@ -664,17 +1044,16 @@ fn render_inner(
             &format!("Writing {}", o.name()),
         );
         let (path, rate, frames, marks) = prog_k.finish()?;
-        let dir = root.join(o.name());
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let mut rep = Report {
-            kind: o.name().into(),
-            album: p.album.title.clone(),
-            artist: p.album.artist.clone(),
-            created: created.clone(),
-            preset: p.preset.clone(),
-            ..Default::default()
+        let range = match scope.mode {
+            Mode::Range(a, b) => Some((a, b)),
+            _ => None,
         };
-        settings_lines(p, &mut rep, rate, ceiling, &infos);
+        let dir = if range.is_some() {
+            root.to_path_buf()
+        } else {
+            root.join(o.name())
+        };
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let ctx = Ctx {
             p,
             path: &path,
@@ -685,9 +1064,26 @@ fn render_inner(
             ceiling,
             date: &date,
             time: &time,
+            created: &created,
             lengths,
             cd: o == Out::Cd,
+            order: &scope.order,
+            write: &scope.write,
+            full: scope.mode == Mode::Full,
         };
+        if let Some((a, b)) = range {
+            write_range(&ctx, o, k, a, b, &scope.spans, &mut range_rep)?;
+            continue;
+        }
+        let mut rep = Report {
+            kind: o.name().into(),
+            album: p.album.title.clone(),
+            artist: p.album.artist.clone(),
+            created: created.clone(),
+            preset: p.preset.clone(),
+            ..Default::default()
+        };
+        settings_lines(p, &mut rep, rate, ceiling, &infos, &rendered);
         match o {
             Out::Digital => write_digital(&ctx, &mut rep, prog)?,
             Out::Cd => write_cd(&ctx, &mut rep)?,
@@ -696,6 +1092,26 @@ fn render_inner(
         }
         rep.write(&dir).map_err(|e| e.to_string())?;
         outcome.reports.push(rep);
+    }
+    if let Mode::Range(a, b) = scope.mode {
+        range_rep
+            .settings
+            .insert(0, ("Range".into(), format!("{} to {}", clock(a), clock(b))));
+        for (i, info) in infos.iter().enumerate() {
+            if rendered[i] {
+                range_rep.settings.push((
+                    format!("Track {} level", i + 1),
+                    format!(
+                        "{}: input {:+.1} dB, drive {:+.1} dB",
+                        p.tracks[i].name(),
+                        info.auto_in,
+                        info.drive
+                    ),
+                ));
+            }
+        }
+        range_rep.write(root).map_err(|e| e.to_string())?;
+        outcome.reports.push(range_rep);
     }
     // A summary at the top.
     let mut sum = format!("NIRUMASTERLAB render, {created}\n\n");
@@ -714,12 +1130,19 @@ fn render_inner(
     Ok(outcome)
 }
 
+/// "1:05.250" for a time in seconds.
+fn clock(s: f64) -> String {
+    let ms = (s.max(0.0) * 1000.0).round() as u64;
+    format!("{}:{:02}.{:03}", ms / 60_000, ms / 1000 % 60, ms % 1000)
+}
+
 fn settings_lines(
     p: &Project,
     rep: &mut Report,
     rate: u32,
     ceiling: f32,
     infos: &[offline::Rendered],
+    rendered: &[bool],
 ) {
     let v = &p.master;
     let fmt = |i: usize| PARAMS[i].format(v[i]);
@@ -743,6 +1166,9 @@ fn settings_lines(
         rep.settings.push((PARAMS[i].name.into(), fmt(i)));
     }
     for (i, (t, info)) in p.tracks.iter().zip(infos).enumerate() {
+        if !rendered[i] {
+            continue;
+        }
         rep.settings.push((
             format!("Track {} level", i + 1),
             format!(
@@ -760,29 +1186,35 @@ struct Ctx<'a> {
     path: &'a Path,
     rate: u32,
     frames: u64,
+    /// Per program entry (see `Scope::order`).
     marks: &'a [Mark],
     dir: &'a Path,
     ceiling: f32,
     date: &'a str,
     time: &'a str,
+    created: &'a str,
     lengths: &'a [f64],
     cd: bool,
+    order: &'a [(usize, bool)],
+    write: &'a [bool],
+    /// The whole album (not a selection).
+    full: bool,
 }
 
 impl Ctx<'_> {
-    /// Track i's segment: from its start to the next track's start.
-    fn segment(&self, i: usize) -> (u64, u64) {
-        let m = &self.marks[i];
+    /// Program entry k's segment: from its start to the next start.
+    fn segment(&self, k: usize) -> (u64, u64) {
+        let m = &self.marks[k];
         // A file starts at index 1, but the first one keeps a hidden track
         // that sits before it (only a CD has a pregap to hide it in).
-        let a = if i == 0 && !self.cd {
+        let a = if self.order[k].0 == 0 && !self.cd {
             m.start.min(m.audio)
         } else {
             m.start
         };
         let b = self
             .marks
-            .get(i + 1)
+            .get(k + 1)
             .map(|m| m.start)
             .unwrap_or(self.frames)
             .max(a);
@@ -831,20 +1263,38 @@ fn track_title(p: &Project, i: usize) -> String {
     p.tracks[i].name()
 }
 
+/// A cover file the tag writers take: readable, JPEG or PNG.
+fn cover_usable(path: &Path) -> Result<(), String> {
+    let mut head = [0u8; 8];
+    let mut f = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    f.read_exact(&mut head)
+        .map_err(|_| format!("{}: not a picture", path.display()))?;
+    if head.starts_with(&[0xff, 0xd8, 0xff]) || &head == b"\x89PNG\r\n\x1a\n" {
+        Ok(())
+    } else {
+        Err(format!("{}: not a JPEG or PNG picture", path.display()))
+    }
+}
+
+/// What one track's writer gives back.
+#[derive(Default)]
+struct Part {
+    rep: Report,
+    adm: Vec<Check>,
+}
+
 fn write_digital(c: &Ctx, rep: &mut Report, prog: &Progress) -> Result<(), String> {
+    use crate::export::Tags;
     let p = c.p;
     let d = &p.deliver;
     let n = p.tracks.len();
     let bits = if d.digital_bits <= 16 { 16 } else { 24 };
     let kind = dither_kind(&p.master, bits);
-    let cover = if p.album.cover.is_empty() {
+    let album_picture = if p.album.cover.is_empty() {
         None
     } else {
-        Some(p.resolve(&p.album.cover))
+        crate::flac::Picture::from_file(&p.resolve(&p.album.cover)).ok()
     };
-    let picture = cover
-        .as_ref()
-        .and_then(|c| crate::flac::Picture::from_file(c).ok());
     let mp3_mode = if d.mp3_mode.contains("320") {
         crate::codec::Mp3Mode::Cbr320
     } else {
@@ -857,28 +1307,72 @@ fn write_digital(c: &Ctx, rep: &mut Report, prog: &Progress) -> Result<(), Strin
             "No MP3 encoder: install lame (or ffmpeg) for the MP3 files",
         ));
     }
+    let can_aac = crate::codec::ffmpeg_has_aac();
+    if d.aac && !can_aac {
+        rep.checks.push(Check::warn(
+            "aac.encoder",
+            "No AAC encoder: install ffmpeg for the M4A files",
+        ));
+    }
+    let can_opus = crate::codec::ffmpeg_has_opus();
+    if d.opus && !can_opus {
+        rep.checks.push(Check::warn(
+            "opus.encoder",
+            "No Opus encoder: install ffmpeg (with libopus) for the Opus files",
+        ));
+    }
+    let encoder = format!("NIRUMASTERLAB {}", env!("CARGO_PKG_VERSION"));
     let rate_k = format!("{:.1} kHz", c.rate as f32 / 1000.0).replace(".0 ", " ");
+    // The tracks to write: (program entry, album index) and their names.
+    let todo: Vec<(usize, usize)> = (0..c.marks.len())
+        .filter_map(|k| {
+            let (i, phantom) = c.order[k];
+            (!phantom && c.write[i]).then_some((k, i))
+        })
+        .collect();
+    let names = track_names(p, &todo.iter().map(|x| x.1).collect::<Vec<_>>());
+    let mut adm_checks: Vec<Check> = Vec::new();
     // Tracks are written in parallel (encoders and codec checks run as
     // separate processes), a few at a time, and reported in order.
     let par = std::thread::available_parallelism()
         .map(|v| v.get())
         .unwrap_or(2)
         .clamp(1, 4);
-    let mut i0 = 0;
-    while i0 < n {
+    let mut j0 = 0;
+    while j0 < todo.len() {
         prog.cancelled()?;
-        let i1 = (i0 + par).min(n);
-        let parts: Vec<Result<Report, String>> = std::thread::scope(|sc| {
-            let hs: Vec<_> = (i0..i1)
-                .map(|i| {
-                    let (cover, picture, rate_k) = (&cover, &picture, &rate_k);
-                    sc.spawn(move || -> Result<Report, String> {
-                        let mut rp = Report::default();
-                        let (a, b) = c.segment(i);
+        let j1 = (j0 + par).min(todo.len());
+        let parts: Vec<Result<Part, String>> = std::thread::scope(|sc| {
+            let hs: Vec<_> = (j0..j1)
+                .map(|j| {
+                    let (album_picture, rate_k, encoder) = (&album_picture, &rate_k, &encoder);
+                    let (k, i) = todo[j];
+                    let name = names[j].clone();
+                    sc.spawn(move || -> Result<Part, String> {
+                        let mut part = Part::default();
+                        let rp = &mut part.rep;
+                        let (a, b) = c.segment(k);
                         let (l, r) = read_range(c.path, a, b)?;
                         let an = analyze(&l, &r, c.rate);
                         let t = &p.tracks[i];
-                        let name = format!("{:02} {}", i + 1, file_name(&track_title(p, i)));
+                        let mut tags = Tags::for_track(p, i);
+                        // A cover that cannot be used is left out (with a
+                        // warning), the album's taking the track's place.
+                        if let Some(cv) = tags.cover.clone() {
+                            if let Err(e) = cover_usable(&cv) {
+                                rp.checks.push(Check::warn(
+                                    "cover.read",
+                                    format!("{name}: the cover was not used: {e}"),
+                                ));
+                                tags.cover = None;
+                                if !t.cover.trim().is_empty() && !p.album.cover.is_empty() {
+                                    let ac = p.resolve(&p.album.cover);
+                                    if cover_usable(&ac).is_ok() {
+                                        tags.cover = Some(ac);
+                                    }
+                                }
+                            }
+                        }
                         let want = if p.master[LEVEL_MODE] >= 0.5 || p.master[LEVEL_MATCH] >= 0.5 {
                             None
                         } else {
@@ -890,28 +1384,26 @@ fn write_digital(c: &Ctx, rep: &mut Report, prog: &Progress) -> Result<(), Strin
                             rp.notes.push(format!("{name}: {line}"));
                         }
                         let (ql, qr) = quantize(&l, &r, bits, kind, 0x1000 + i as u32);
-                        let isrc = cd::normalize_isrc(&t.isrc);
-                        let artist = if t.artist.is_empty() {
-                            p.album.artist.clone()
+                        let artist = tags.artist.clone();
+                        let picture = if t.cover.is_empty() {
+                            album_picture.clone()
                         } else {
-                            t.artist.clone()
+                            crate::flac::Picture::from_file(&p.resolve(t.cover.trim()))
+                                .ok()
+                                .or_else(|| album_picture.clone())
                         };
                         if d.wav || (d.mp3 && can_mp3) {
                             let meta = crate::wav::WavMeta {
-                                title: track_title(p, i),
+                                title: tags.title.clone(),
                                 artist: artist.clone(),
                                 album: p.album.title.clone(),
                                 genre: p.album.genre.clone(),
-                                date: p.album.year.clone(),
+                                date: tags.date.clone(),
                                 comment: p.album.comment.clone(),
                                 track: format!("{}/{}", i + 1, n),
-                                isrc: if cd::valid_isrc(&isrc) {
-                                    isrc.clone()
-                                } else {
-                                    String::new()
-                                },
+                                isrc: tags.isrc.clone(),
                                 copyright: p.album.copyright.clone(),
-                                description: format!("{}, {}", track_title(p, i), artist),
+                                description: format!("{}, {}", tags.title, artist),
                                 originator: "NIRUMASTERLAB".into(),
                                 originator_reference: String::new(),
                                 origination_date: c.date.into(),
@@ -934,24 +1426,7 @@ fn write_digital(c: &Ctx, rep: &mut Report, prog: &Progress) -> Result<(), Strin
                                 .map_err(|e| e.to_string())?;
                             if d.mp3 && can_mp3 {
                                 let mp3 = c.dir.join(format!("{name}.mp3"));
-                                let id3 = crate::codec::Id3 {
-                                    title: track_title(p, i),
-                                    artist: artist.clone(),
-                                    album: p.album.title.clone(),
-                                    album_artist: p.album.artist.clone(),
-                                    year: p.album.year.clone(),
-                                    track: i as u32 + 1,
-                                    track_total: n as u32,
-                                    genre: p.album.genre.clone(),
-                                    comment: p.album.comment.clone(),
-                                    isrc: if cd::valid_isrc(&isrc) {
-                                        isrc.clone()
-                                    } else {
-                                        String::new()
-                                    },
-                                    cover: cover.clone(),
-                                };
-                                match crate::codec::encode_mp3(&wav, &mp3, mp3_mode, &id3) {
+                                match crate::codec::encode_mp3(&wav, &mp3, mp3_mode, &tags.id3()) {
                                     Ok(tool) => {
                                         rp.files.push(file_entry(
                                             &mp3,
@@ -1007,28 +1482,9 @@ fn write_digital(c: &Ctx, rep: &mut Report, prog: &Progress) -> Result<(), Strin
                             }
                         }
                         if d.flac {
-                            let mut tags = vec![
-                                ("TITLE".to_string(), track_title(p, i)),
-                                ("ARTIST".to_string(), artist.clone()),
-                                ("ALBUM".to_string(), p.album.title.clone()),
-                                ("ALBUMARTIST".to_string(), p.album.artist.clone()),
-                                ("TRACKNUMBER".to_string(), format!("{}", i + 1)),
-                                ("TRACKTOTAL".to_string(), format!("{n}")),
-                                ("DATE".to_string(), p.album.year.clone()),
-                                ("GENRE".to_string(), p.album.genre.clone()),
-                                ("COPYRIGHT".to_string(), p.album.copyright.clone()),
-                                ("COMMENT".to_string(), p.album.comment.clone()),
-                            ];
-                            if cd::valid_isrc(&isrc) {
-                                tags.push(("ISRC".into(), isrc.clone()));
-                            }
-                            if cd::valid_ean13(&cd::normalize_upc(&p.album.upc)) {
-                                tags.push(("BARCODE".into(), cd::normalize_upc(&p.album.upc)));
-                            }
-                            tags.retain(|(_, v)| !v.is_empty());
                             let meta = crate::flac::FlacMeta {
-                                vendor: format!("NIRUMASTERLAB {}", env!("CARGO_PKG_VERSION")),
-                                tags,
+                                vendor: encoder.clone(),
+                                tags: tags.vorbis(),
                                 picture: picture.clone(),
                             };
                             let bytes = crate::flac::encode(
@@ -1042,13 +1498,97 @@ fn write_digital(c: &Ctx, rep: &mut Report, prog: &Progress) -> Result<(), Strin
                             rp.files
                                 .push(file_entry(&f, &format!("FLAC {bits}-bit {rate_k}"))?);
                         }
-                        rp.rows.push(Row {
+                        // The lossy formats start from the float master (no
+                        // dither: the codec's own noise is far above it).
+                        if d.aac && can_aac {
+                            let arate = if c.rate <= 48_000 { c.rate } else { 48_000 };
+                            let (al, ar) = if arate != c.rate {
+                                crate::src::convert_stereo(&l, &r, c.rate, arate)
+                            } else {
+                                (l.clone(), r.clone())
+                            };
+                            let f = c.dir.join(format!("{name}.m4a"));
+                            let what = format!("AAC {} kbit/s", d.aac_kbps.clamp(64, 320));
+                            let res = tags.mp4(encoder).and_then(|items| {
+                                crate::codec::encode_aac(&al, &ar, arate, d.aac_kbps, &items, &f)
+                            });
+                            match res {
+                                Ok(tool) => {
+                                    let k = format!("{:.1} kHz", arate as f32 / 1000.0)
+                                        .replace(".0 ", " ");
+                                    rp.files
+                                        .push(file_entry(&f, &format!("M4A {what} {k} ({tool})"))?);
+                                    match crate::codec::decode_delivered(&f, arate) {
+                                        Ok((dl, dr)) => rp.checks.push(deliver::codec_check(
+                                            &name,
+                                            &what,
+                                            crate::truepeak::true_peak_db(&dl, &dr),
+                                            true,
+                                        )),
+                                        Err(e) => rp.checks.push(Check::info(
+                                            "codec.skip",
+                                            format!("{name}: AAC check skipped: {e}"),
+                                        )),
+                                    }
+                                }
+                                Err(e) => rp.checks.push(Check::fail(
+                                    "aac.encode",
+                                    format!("{name}: AAC failed: {e}"),
+                                )),
+                            }
+                        }
+                        if d.opus && can_opus {
+                            let (ol, or) = if c.rate != 48_000 {
+                                crate::src::convert_stereo(&l, &r, c.rate, 48_000)
+                            } else {
+                                (l.clone(), r.clone())
+                            };
+                            let f = c.dir.join(format!("{name}.opus"));
+                            let what = format!("Opus {} kbit/s", d.opus_kbps.clamp(32, 512));
+                            let res = tags.opus().and_then(|cm| {
+                                crate::codec::encode_opus(&ol, &or, d.opus_kbps, &cm, &f)
+                            });
+                            match res {
+                                Ok(tool) => {
+                                    rp.files.push(file_entry(
+                                        &f,
+                                        &format!("Ogg {what} 48 kHz ({tool})"),
+                                    )?);
+                                    match crate::codec::decode_delivered(&f, 48_000) {
+                                        Ok((dl, dr)) => rp.checks.push(deliver::codec_check(
+                                            &name,
+                                            &what,
+                                            crate::truepeak::true_peak_db(&dl, &dr),
+                                            true,
+                                        )),
+                                        Err(e) => rp.checks.push(Check::info(
+                                            "codec.skip",
+                                            format!("{name}: Opus check skipped: {e}"),
+                                        )),
+                                    }
+                                }
+                                Err(e) => rp.checks.push(Check::fail(
+                                    "opus.encode",
+                                    format!("{name}: Opus failed: {e}"),
+                                )),
+                            }
+                        }
+                        if d.adm_report {
+                            match crate::export::adm_measure(&l, &r, c.rate) {
+                                Ok(m) => part.adm.extend(crate::export::adm_checks(&name, &m)),
+                                Err(e) => part.adm.push(Check::info(
+                                    "adm.skip",
+                                    format!("{name}: ADM check skipped: {e}"),
+                                )),
+                            }
+                        }
+                        part.rep.rows.push(Row {
                             name: track_title(p, i),
                             start: a as f64 / c.rate as f64,
                             seconds: (b - a) as f64 / c.rate as f64,
                             a: an,
                         });
-                        Ok(rp)
+                        Ok(part)
                     })
                 })
                 .collect();
@@ -1061,17 +1601,349 @@ fn write_digital(c: &Ctx, rep: &mut Report, prog: &Progress) -> Result<(), Strin
         });
         for part in parts {
             let part = part?;
-            rep.checks.extend(part.checks);
-            rep.notes.extend(part.notes);
-            rep.files.extend(part.files);
-            rep.rows.extend(part.rows);
+            rep.checks.extend(part.rep.checks);
+            rep.notes.extend(part.rep.notes);
+            rep.files.extend(part.rep.files);
+            rep.rows.extend(part.rep.rows);
+            adm_checks.extend(part.adm);
         }
-        i0 = i1;
+        j0 = j1;
     }
     let _ = c.lengths;
+    if c.full && d.album_file {
+        prog.set(prog.fraction(), "Writing the album file");
+        write_album_file(c, rep, bits, kind, album_picture.clone())?;
+    }
+    if d.adm_report {
+        write_adm(c, rep, bits, adm_checks)?;
+    }
     rep.notes.push(
         "Platform levels are approximations of the published reference levels; they change.".into(),
     );
+    Ok(())
+}
+
+/// The ADM-style report next to the Digital report, and its checks in
+/// the Digital report.
+fn write_adm(c: &Ctx, rep: &mut Report, bits: u32, checks: Vec<Check>) -> Result<(), String> {
+    let p = c.p;
+    let mut adm = Report {
+        kind: "ADM check".into(),
+        album: p.album.title.clone(),
+        artist: p.album.artist.clone(),
+        created: c.created.to_string(),
+        preset: p.preset.clone(),
+        ..Default::default()
+    };
+    adm.settings
+        .push(("Master".into(), format!("{bits}-bit {} Hz", c.rate)));
+    adm.settings.push((
+        "Encoder".into(),
+        "ffmpeg AAC 256 kbit/s (fast coder) at 44.1 kHz, standing in for Apple's".into(),
+    ));
+    if bits >= 24 {
+        adm.checks.push(Check::pass(
+            "adm.source",
+            format!("The masters are {bits}-bit, as Apple Digital Masters asks"),
+        ));
+    } else {
+        adm.checks.push(Check::warn(
+            "adm.source",
+            "Apple Digital Masters asks for 24-bit masters: set the digital bit depth to 24",
+        ));
+    }
+    if c.rate < 88_200 {
+        adm.checks.push(Check::info(
+            "adm.rate",
+            format!(
+                "{} Hz masters are accepted; Apple prefers 88.2 or 96 kHz when the mixes have it",
+                c.rate
+            ),
+        ));
+    }
+    if checks.is_empty() {
+        adm.checks.push(Check::info(
+            "adm.skip",
+            "No track was checked (ffmpeg with an AAC encoder is needed)",
+        ));
+    }
+    adm.checks.extend(checks.iter().cloned());
+    adm.notes.push(crate::export::ADM_NOTE.into());
+    adm.write_as(c.dir, "ADM check")
+        .map_err(|e| e.to_string())?;
+    rep.checks.extend(checks);
+    rep.notes.push(
+        "ADM check: an approximation of Apple's Digital Masters checks with ffmpeg's AAC encoder (see ADM check.txt)."
+            .into(),
+    );
+    Ok(())
+}
+
+/// The whole album as one file: a WAV with markers and a CUE sheet, and
+/// a FLAC with a CUESHEET block when FLAC is on.
+fn write_album_file(
+    c: &Ctx,
+    rep: &mut Report,
+    bits: u32,
+    kind: DitherKind,
+    picture: Option<crate::flac::Picture>,
+) -> Result<(), String> {
+    use crate::export::{album_cue, album_cues, album_cuesheet, AlbumTrack, Tags};
+    let p = c.p;
+    let d = &p.deliver;
+    let stem = file_name(if p.album.title.trim().is_empty() {
+        "Album"
+    } else {
+        &p.album.title
+    });
+    let tracks: Vec<AlbumTrack> = c
+        .marks
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let t = &p.tracks[i];
+            let tags = Tags::for_track(p, i);
+            let end = c.marks.get(i + 1).map(|n| n.start).unwrap_or(c.frames);
+            AlbumTrack {
+                title: tags.title,
+                performer: tags.artist,
+                isrc: tags.isrc,
+                pregap: if i == 0 { 0 } else { m.pregap },
+                start: m.start,
+                indexes: t
+                    .indexes
+                    .iter()
+                    .map(|s| m.start + (s.max(0.0) * c.rate as f64).round() as u64)
+                    .filter(|&x| x > m.start && x < end)
+                    .collect(),
+            }
+        })
+        .collect();
+    let first = Tags::for_track(p, 0);
+    let meta = crate::wav::WavMeta {
+        title: p.album.title.clone(),
+        artist: p.album.artist.clone(),
+        album: p.album.title.clone(),
+        genre: p.album.genre.clone(),
+        date: first.date.clone(),
+        comment: p.album.comment.clone(),
+        copyright: p.album.copyright.clone(),
+        description: format!("{}, {}, the whole album", p.album.title, p.album.artist),
+        originator: "NIRUMASTERLAB".into(),
+        origination_date: c.date.into(),
+        origination_time: c.time.into(),
+        ..Default::default()
+    };
+    let fmt = if bits == 16 {
+        crate::wav::SampleFormat::Int16
+    } else {
+        crate::wav::SampleFormat::Int24
+    };
+    let wav_path = c.dir.join(format!("{stem}.wav"));
+    let cues = album_cues(&tracks);
+    let mut wav = crate::wav::WavWriter::create_with_cues(&wav_path, c.rate, 2, fmt, &meta, &cues)
+        .map_err(|e| e.to_string())?;
+    let flac_path = c.dir.join(format!("{stem}.flac"));
+    let mut flac = if d.flac {
+        let mut tags = first.vorbis();
+        // Album-level tags only: the tracks are in the cue sheet.
+        tags.retain(|(k, _)| {
+            !matches!(
+                k.as_str(),
+                "TITLE"
+                    | "TRACKNUMBER"
+                    | "TRACKTOTAL"
+                    | "ISRC"
+                    | "ISWC"
+                    | "COMPOSER"
+                    | "LYRICIST"
+                    | "ITUNESADVISORY"
+                    | "ARTIST"
+            )
+        });
+        tags.insert(0, ("TITLE".into(), p.album.title.clone()));
+        tags.insert(1, ("ARTIST".into(), p.album.artist.clone()));
+        tags.retain(|(_, v)| !v.is_empty());
+        let fm = crate::flac::FlacMeta {
+            vendor: format!("NIRUMASTERLAB {}", env!("CARGO_PKG_VERSION")),
+            tags,
+            picture,
+        };
+        let sheet = album_cuesheet(p, &tracks, c.frames);
+        Some(crate::flac::FlacWriter::create(
+            &flac_path,
+            c.rate,
+            bits,
+            2,
+            &fm,
+            Some(&sheet),
+        )?)
+    } else {
+        None
+    };
+    let mut dith = Dither::new(bits, kind, 0x0a1b_0a1b);
+    let mut pos = 0u64;
+    while pos < c.frames {
+        let end = (pos + (1 << 20)).min(c.frames);
+        let (l, r) = read_range(c.path, pos, end)?;
+        let mut ql = Vec::with_capacity(l.len());
+        let mut qr = Vec::with_capacity(l.len());
+        for (a, b) in l.iter().zip(&r) {
+            let (x, y) = dith.tick(*a, *b);
+            ql.push(x);
+            qr.push(y);
+        }
+        wav.write(&[&ql, &qr]).map_err(|e| e.to_string())?;
+        if let Some(f) = flac.as_mut() {
+            f.write(&[&to_int(&ql, bits), &to_int(&qr, bits)])?;
+        }
+        pos = end;
+    }
+    wav.finish().map_err(|e| e.to_string())?;
+    let rate_k = format!("{:.1} kHz", c.rate as f32 / 1000.0).replace(".0 ", " ");
+    rep.files.push(file_entry(
+        &wav_path,
+        &format!("WAV {bits}-bit {rate_k}, the whole album with markers"),
+    )?);
+    let cue_path = c.dir.join(format!("{stem}.cue"));
+    std::fs::write(
+        &cue_path,
+        album_cue(p, &format!("{stem}.wav"), c.rate, &tracks),
+    )
+    .map_err(|e| e.to_string())?;
+    rep.files
+        .push(file_entry(&cue_path, "CUE sheet for the album WAV")?);
+    if let Some(f) = flac {
+        f.finish()?;
+        rep.files.push(file_entry(
+            &flac_path,
+            &format!("FLAC {bits}-bit {rate_k}, the whole album with a CUESHEET"),
+        )?);
+    }
+    // Read the markers back.
+    match crate::wav::read_cues(&wav_path) {
+        Ok(back) if back == cues => rep.checks.push(Check::pass(
+            "album.markers",
+            format!("The album file's {} markers read back", back.len()),
+        )),
+        Ok(_) => rep.checks.push(Check::fail(
+            "album.markers",
+            "The album file's markers did not read back as written",
+        )),
+        Err(e) => rep.checks.push(Check::fail(
+            "album.markers",
+            format!("The album file's markers do not read back: {e}"),
+        )),
+    }
+    if c.rate != 44_100 {
+        rep.notes.push(format!(
+            "{stem}.cue: CUE times are in CD frames (1/75 s), so at {} Hz they are rounded to the nearest 13.3 ms; the WAV markers and the FLAC CUESHEET are exact.",
+            c.rate
+        ));
+    }
+    Ok(())
+}
+
+/// A range of one program as a WAV (see `Selection::Range`).
+fn write_range(
+    c: &Ctx,
+    o: Out,
+    k: usize,
+    a: f64,
+    b: f64,
+    spans: &[crate::timeline::Span],
+    rep: &mut Report,
+) -> Result<(), String> {
+    let p = c.p;
+    // A time on the timeline as a frame of this program: through the
+    // last rendered track that starts (its gap included) before it.
+    let frame_at = |t: f64| -> u64 {
+        let mut best: Option<(usize, usize)> = None;
+        for (pos, &(i, phantom)) in c.order.iter().enumerate() {
+            if phantom {
+                continue;
+            }
+            let from = if i == 0 { 0.0 } else { spans[i].pregap };
+            if best.is_none() || from <= t {
+                best = Some((pos, i));
+            }
+        }
+        let Some((pos, i)) = best else {
+            return 0;
+        };
+        let f = c.marks[pos].audio as f64 + (t - spans[i].start) * c.rate as f64;
+        (f.round().max(0.0) as u64).min(c.frames)
+    };
+    let fa = frame_at(a);
+    let fb = frame_at(b).max(fa);
+    if fb <= fa {
+        return Err("the range is empty".into());
+    }
+    let (mut l, mut r) = read_range(c.path, fa, fb)?;
+    // A short fade (2 ms, raised cosine) where the cut is inside the
+    // music, so the bounce does not click.
+    let fade = ((c.rate as f64 * 0.002) as usize).min(l.len() / 2);
+    for j in 0..fade {
+        let g = 0.5 - 0.5 * (std::f32::consts::PI * (j as f32 + 0.5) / fade as f32).cos();
+        if fa > 0 {
+            l[j] *= g;
+            r[j] *= g;
+        }
+        if fb < c.frames {
+            let e = l.len() - 1 - j;
+            l[e] *= g;
+            r[e] *= g;
+        }
+    }
+    let bits = match o {
+        Out::Digital if p.deliver.digital_bits <= 16 => 16,
+        Out::Cd => 16,
+        _ => 24,
+    };
+    let (ql, qr) = quantize(
+        &l,
+        &r,
+        bits,
+        dither_kind(&p.master, bits),
+        0x7000 + k as u32,
+    );
+    let an = analyze(&l, &r, c.rate);
+    let label = |t: f64| clock(t).replace(':', ".");
+    let name = format!("{} {} to {}", o.name(), label(a), label(b));
+    let f = c.dir.join(format!("{name}.wav"));
+    let meta = crate::wav::WavMeta {
+        title: format!("{}, {} to {}", p.album.title, clock(a), clock(b)),
+        artist: p.album.artist.clone(),
+        album: p.album.title.clone(),
+        description: format!("{} bounce, {} to {}", o.name(), clock(a), clock(b)),
+        originator: "NIRUMASTERLAB".into(),
+        origination_date: c.date.into(),
+        origination_time: c.time.into(),
+        loudness_lufs: Some(an.integrated),
+        loudness_range: Some(an.lra),
+        true_peak_dbtp: Some(an.true_peak),
+        max_momentary: Some(an.max_momentary),
+        max_short_term: Some(an.max_short_term),
+        ..Default::default()
+    };
+    let fmt = if bits == 16 {
+        crate::wav::SampleFormat::Int16
+    } else {
+        crate::wav::SampleFormat::Int24
+    };
+    crate::wav::write_file(&f, c.rate, &[&ql, &qr], fmt, &meta).map_err(|e| e.to_string())?;
+    rep.checks
+        .extend(deliver::level_checks(&name, &an, c.ceiling, None));
+    rep.files.push(file_entry(
+        &f,
+        &format!("WAV {bits}-bit {} Hz, {} range", c.rate, o.name()),
+    )?);
+    rep.rows.push(Row {
+        name,
+        start: a,
+        seconds: (fb - fa) as f64 / c.rate as f64,
+        a: an,
+    });
     Ok(())
 }
 
@@ -1602,6 +2474,476 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(!s.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn name_templates() {
+        let f = |n: u32, title: &str| NameFields {
+            number: n,
+            title: title.into(),
+            artist: "Åsa Ödlund".into(),
+            album: "Mörkt/ljus".into(),
+            isrc: "SEABC2600001".into(),
+            year: "2026".into(),
+            side: "B".into(),
+            catalog: "MÄRK-001".into(),
+        };
+        // The default gives 0.12's names exactly.
+        let long = "Ä".repeat(150);
+        for (n, t) in [
+            (1, "Song 1"),
+            (12, "Svart katedral"),
+            (3, ""),
+            (4, "a/b:c*d?"),
+            (5, ". x"),
+            (6, "..."),
+            (7, "  två   ord  "),
+            (100, long.as_str()),
+        ] {
+            let want = format!("{:02} {}", n, file_name(t));
+            assert_eq!(name_from_template("{n} {title}", &f(n, t)), want);
+            assert_eq!(name_from_template("", &f(n, t)), want);
+        }
+        let x = f(3, "Svart \"katedral\"");
+        assert_eq!(
+            name_from_template("{nn}. {artist} - {title}", &x),
+            "3. Åsa Ödlund - Svart katedral"
+        );
+        assert_eq!(
+            name_from_template("{album} {side}{n} {isrc} {year} {catalog}", &x),
+            "Mörkt ljus B03 SEABC2600001 2026 MÄRK-001"
+        );
+        // Unknown placeholders stay, an open brace stays, empty fields
+        // leave no double spaces.
+        assert_eq!(
+            name_from_template("{n} {foo} {title}", &x),
+            "03 {foo} Svart katedral"
+        );
+        assert_eq!(name_from_template("{n} {title", &x), "03 {title");
+        let mut e = x.clone();
+        e.artist.clear();
+        assert_eq!(
+            name_from_template("{n} {artist} {title}", &e),
+            "03 Svart katedral"
+        );
+        assert_eq!(name_from_template("{artist}", &e), "Untitled");
+        assert_eq!(name_from_template("../{title}/..", &x), "Svart katedral");
+        let big = name_from_template("{title}{title}", &f(1, &long));
+        assert!(
+            big.len() <= 200 && big.chars().all(|c| c == 'Ä'),
+            "{}",
+            big.len()
+        );
+        // Repeats get a number.
+        let mut p = Project::default();
+        for _ in 0..3 {
+            p.tracks.push(Track {
+                file: "x.wav".into(),
+                title: "Same".into(),
+                ..Default::default()
+            });
+        }
+        p.deliver.name_template = "{title}".into();
+        assert_eq!(
+            track_names(&p, &[0, 1, 2]),
+            vec!["Same", "Same (2)", "Same (3)"]
+        );
+    }
+
+    /// A real 2x3 RGB PNG (from the FLAC tests), and the same with the
+    /// width changed (to tell the track cover from the album's).
+    fn png(width: u8) -> Vec<u8> {
+        let mut v = vec![
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x03, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0x36, 0x88, 0x49, 0xd6, 0x00, 0x00, 0x00, 0x11, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0x00, 0x44, 0x60, 0x02, 0x4e, 0x03, 0x00, 0x3e, 0xd6,
+            0x05, 0xfb, 0x58, 0x82, 0xcf, 0x46, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44,
+            0xae, 0x42, 0x60, 0x82,
+        ];
+        v[19] = width;
+        v
+    }
+
+    fn ffprobe(path: &Path) -> String {
+        let o = std::process::Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "format_tags:stream_tags:stream=codec_name,codec_type,sample_rate:stream_disposition=attached_pic",
+                "-of",
+                "flat",
+            ])
+            .arg(path)
+            .stdin(std::process::Stdio::null())
+            .output();
+        o.map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default()
+    }
+
+    /// CPU time of this process and its children (seconds).
+    fn cpu_seconds() -> (f64, f64) {
+        let get = |who| {
+            let mut u: libc::rusage = unsafe { std::mem::zeroed() };
+            unsafe { libc::getrusage(who, &mut u) };
+            let t = |v: libc::timeval| v.tv_sec as f64 + v.tv_usec as f64 / 1e6;
+            t(u.ru_utime) + t(u.ru_stime)
+        };
+        (get(libc::RUSAGE_SELF), get(libc::RUSAGE_CHILDREN))
+    }
+
+    /// Every 0.13 export at once with Swedish metadata: names from a
+    /// template, extended tags in WAV, FLAC, MP3, M4A and Opus (read back
+    /// with our readers and ffprobe), per-track covers, the album file
+    /// with its markers, CUE sheet and FLAC CUESHEET, and the ADM check.
+    #[test]
+    fn renders_every_export_with_swedish_metadata() {
+        let dir = std::env::temp_dir().join(format!("nmlab-exports-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let secs = if cfg!(debug_assertions) { 4.0 } else { 20.0 };
+        let mut p = demo(&dir, 3, secs);
+        std::fs::write(dir.join("album.png"), png(2)).unwrap();
+        std::fs::write(dir.join("track.png"), png(4)).unwrap();
+        let a = &mut p.album;
+        a.title = "Mörkt ljus".into();
+        a.artist = "Åsa Ödlund".into();
+        a.genre = "Doom".into();
+        a.year = "2026".into();
+        a.release_date = "2026-12-24".into();
+        a.label = "Märkligt Skivbolag".into();
+        a.catalog = "MÄRK-001".into();
+        a.publisher = "Förlaget Åt".into();
+        a.p_line = "2026 Märkligt Skivbolag".into();
+        a.copyright = "2026 Åsa Ödlund".into();
+        a.cover = "album.png".into();
+        let t = &mut p.tracks[0];
+        t.title = "Svart källa".into();
+        t.composer = "Örjan Ström".into();
+        t.lyricist = "Ärla Ås".into();
+        t.iswc = "T-034.524.680-1".into();
+        t.explicit = true;
+        t.cover = "track.png".into();
+        t.indexes = vec![1.0];
+        p.tracks[1].publisher = "Egen Förläggare".into();
+        // A missing track cover: a warning, and the album's instead.
+        p.tracks[1].cover = "missing.png".into();
+        let d = &mut p.deliver;
+        d.cd = false;
+        d.aac = true;
+        d.opus = true;
+        d.album_file = true;
+        d.adm_report = true;
+        d.name_template = "{nn}. {artist} - {title}".into();
+        let prog = Progress::default();
+        let (c0, k0) = cpu_seconds();
+        let out = render(&p, &prog).unwrap();
+        let (c1, k1) = cpu_seconds();
+        eprintln!(
+            "all exports: {:.1} s of audio, wall {:.2} s, CPU here {:.2} s, in tools {:.2} s: {:.1}x realtime per CPU second",
+            out.audio_seconds,
+            out.wall_seconds,
+            c1 - c0,
+            k1 - k0,
+            out.audio_seconds / ((c1 - c0) + (k1 - k0))
+        );
+        let dg = out.folder.join("Digital");
+        let stem = "1. Åsa Ödlund - Svart källa";
+        let have_aac = crate::codec::ffmpeg_has_aac();
+        let have_opus = crate::codec::ffmpeg_has_opus();
+        let have_mp3 = crate::codec::have_lame() || crate::codec::ffmpeg_has_mp3();
+        for f in [
+            format!("{stem}.wav"),
+            format!("{stem}.flac"),
+            "2. Åsa Ödlund - Song 2.wav".into(),
+            "Mörkt ljus.wav".into(),
+            "Mörkt ljus.cue".into(),
+            "Mörkt ljus.flac".into(),
+            "ADM check.txt".into(),
+            "ADM check.html".into(),
+        ] {
+            assert!(dg.join(&f).exists(), "{f} missing");
+        }
+        // WAV: INFO and bext.
+        let w = crate::wav::read_info(&dg.join(format!("{stem}.wav"))).unwrap();
+        assert_eq!(w.meta.title, "Svart källa");
+        assert_eq!(w.meta.artist, "Åsa Ödlund");
+        assert_eq!(w.meta.album, "Mörkt ljus");
+        assert_eq!(w.meta.date, "2026-12-24");
+        assert_eq!(w.meta.copyright, "2026 Åsa Ödlund");
+        assert_eq!(w.meta.isrc, "SEABC2600001");
+        // FLAC: the Vorbis comments and the track's own cover.
+        let fi = crate::flac::read_info(&std::fs::read(dg.join(format!("{stem}.flac"))).unwrap())
+            .unwrap();
+        let tag = |k: &str| {
+            fi.tags
+                .iter()
+                .find(|(a, _)| a == k)
+                .map(|(_, b)| b.clone())
+                .unwrap_or_default()
+        };
+        for (k, v) in [
+            ("TITLE", "Svart källa"),
+            ("ALBUM", "Mörkt ljus"),
+            ("ALBUMARTIST", "Åsa Ödlund"),
+            ("DATE", "2026-12-24"),
+            ("COMPOSER", "Örjan Ström"),
+            ("LYRICIST", "Ärla Ås"),
+            ("PUBLISHER", "Förlaget Åt"),
+            ("LABEL", "Märkligt Skivbolag"),
+            ("CATALOGNUMBER", "MÄRK-001"),
+            ("BARCODE", "0123456789012"),
+            ("ISRC", "SEABC2600001"),
+            ("ISWC", "T-034.524.680-1"),
+            ("COPYRIGHT", "2026 Åsa Ödlund"),
+            ("PRODUCEDNOTICE", "2026 Märkligt Skivbolag"),
+            ("ITUNESADVISORY", "1"),
+        ] {
+            assert_eq!(tag(k), v, "{k}");
+        }
+        assert_eq!(fi.picture.as_ref().map(|x| x.1), Some(4));
+        let f2 =
+            crate::flac::read_info(&std::fs::read(dg.join("2. Åsa Ödlund - Song 2.flac")).unwrap())
+                .unwrap();
+        assert_eq!(f2.picture.as_ref().map(|x| x.1), Some(2));
+        assert!(f2
+            .tags
+            .contains(&("PUBLISHER".into(), "Egen Förläggare".into())));
+        assert!(!f2.tags.iter().any(|(k, _)| k == "ITUNESADVISORY"));
+        // MP3: ID3v2.3.
+        if have_mp3 {
+            let b = std::fs::read(dg.join(format!("{stem}.mp3"))).unwrap();
+            let fr = crate::decode::id3_frames(&b);
+            let get = |id: &str| {
+                fr.iter()
+                    .find(|(i, _)| i == id)
+                    .map(|(_, b)| crate::decode::id3_text(b))
+                    .unwrap_or_default()
+            };
+            assert_eq!(get("TIT2"), "Svart källa");
+            assert_eq!(get("TCOM"), "Örjan Ström");
+            assert_eq!(get("TEXT"), "Ärla Ås");
+            assert_eq!(get("TPUB"), "Förlaget Åt");
+            assert_eq!(get("TDAT"), "2412");
+            assert!(fr
+                .iter()
+                .any(|(i, b)| i == "TXXX" && String::from_utf8_lossy(b).contains("LABEL")));
+            let apic = &fr.iter().find(|(i, _)| i == "APIC").unwrap().1;
+            assert!(apic.windows(4).any(|w| w == [0, 0, 0, 4]));
+        }
+        // M4A: the iTunes atoms, also as ffprobe sees them.
+        if have_aac {
+            let m4a = dg.join(format!("{stem}.m4a"));
+            let items = crate::mp4tag::read(&std::fs::read(&m4a).unwrap()).unwrap();
+            let t = |k: &str| {
+                crate::mp4tag::text(&items, k)
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            assert_eq!(t("©nam"), "Svart källa");
+            assert_eq!(t("©ART"), "Åsa Ödlund");
+            assert_eq!(t("aART"), "Åsa Ödlund");
+            assert_eq!(t("©alb"), "Mörkt ljus");
+            assert_eq!(t("©day"), "2026-12-24");
+            assert_eq!(t("©wrt"), "Örjan Ström");
+            assert_eq!(t("cprt"), "2026 Åsa Ödlund");
+            assert_eq!(t("----:com.apple.iTunes:LABEL"), "Märkligt Skivbolag");
+            assert_eq!(t("----:com.apple.iTunes:ISRC"), "SEABC2600001");
+            assert_eq!(t("----:com.apple.iTunes:LYRICIST"), "Ärla Ås");
+            assert!(items
+                .iter()
+                .any(|i| i.key == "trkn" && i.value == crate::mp4tag::Value::Pair(1, 3)));
+            assert!(items.iter().any(|i| i.key == "rtng"));
+            assert!(items
+                .iter()
+                .any(|i| i.key == "covr" && i.value == crate::mp4tag::Value::Image(png(4))));
+            let probe = ffprobe(&m4a);
+            for want in [
+                "Svart källa",
+                "Märkligt Skivbolag",
+                "Örjan Ström",
+                "SEABC2600001",
+                "attached_pic=1",
+                "codec_name=\"aac\"",
+                "sample_rate=\"48000\"",
+            ] {
+                assert!(probe.contains(want), "{want} in {probe}");
+            }
+        }
+        // Opus: the comments and the cover as METADATA_BLOCK_PICTURE.
+        if have_opus {
+            let op = dg.join(format!("{stem}.opus"));
+            let (_, cm) = crate::opustag::read(&std::fs::read(&op).unwrap()).unwrap();
+            let get = |k: &str| {
+                cm.iter()
+                    .find(|(a, _)| a == k)
+                    .map(|(_, b)| b.clone())
+                    .unwrap_or_default()
+            };
+            assert_eq!(get("TITLE"), "Svart källa");
+            assert_eq!(get("LABEL"), "Märkligt Skivbolag");
+            assert_eq!(get("ITUNESADVISORY"), "1");
+            let pic = crate::opustag::unbase64(&get("METADATA_BLOCK_PICTURE")).unwrap();
+            assert_eq!(&pic[..4], &[0, 0, 0, 3]);
+            assert!(pic.ends_with(&png(4)));
+            let probe = ffprobe(&op);
+            for want in [
+                "Svart källa",
+                "Mörkt ljus",
+                "codec_name=\"opus\"",
+                "attached_pic=1",
+            ] {
+                assert!(probe.contains(want), "{want} in {probe}");
+            }
+        }
+        // The album file: markers, CUE sheet and the FLAC CUESHEET.
+        let cues = crate::wav::read_cues(&dg.join("Mörkt ljus.wav")).unwrap();
+        assert_eq!(cues.len(), 4, "{cues:?}");
+        assert_eq!(cues[0].label, "01 Svart källa");
+        assert!(cues[1].label.contains("index 2"));
+        assert_eq!(cues[1].frame - cues[0].frame, 48_000);
+        let cue = std::fs::read_to_string(dg.join("Mörkt ljus.cue")).unwrap();
+        assert!(cue.contains("FILE \"Mörkt ljus.wav\" WAVE"), "{cue}");
+        assert!(cue.contains("TITLE \"Svart källa\""), "{cue}");
+        assert!(cue.contains("ISRC SEABC2600001"), "{cue}");
+        assert!(cue.contains("  TRACK 03 AUDIO"), "{cue}");
+        let fl = std::fs::read(dg.join("Mörkt ljus.flac")).unwrap();
+        let sheet = crate::flac::read_cuesheet(&fl).unwrap().unwrap();
+        assert_eq!(sheet.tracks.len(), 3);
+        for (t, c) in sheet
+            .tracks
+            .iter()
+            .zip(cues.iter().filter(|c| !c.label.contains("index")))
+        {
+            let i1 = t.indexes.iter().find(|x| x.0 == 1).unwrap().1;
+            assert_eq!(t.offset + i1, c.frame);
+        }
+        let aw = crate::decode::decode_file(&dg.join("Mörkt ljus.wav")).unwrap();
+        let af = crate::decode::decode_file(&dg.join("Mörkt ljus.flac")).unwrap();
+        assert_eq!(aw.channels, af.channels);
+        assert_eq!(sheet.lead_out, aw.channels[0].len() as u64);
+        // The reports.
+        let digital = out.reports.iter().find(|r| r.kind == "Digital").unwrap();
+        assert!(digital
+            .checks
+            .iter()
+            .any(|c| c.code == "album.markers" && c.level == crate::checks::Level::Pass));
+        let msgs: Vec<&str> = digital.checks.iter().map(|c| c.message.as_str()).collect();
+        if have_aac {
+            assert!(
+                msgs.iter().any(|m| m.contains("AAC 256 kbit/s decodes")),
+                "{msgs:#?}"
+            );
+            assert!(msgs.iter().any(|m| m.contains("codec error")), "{msgs:#?}");
+        }
+        if have_opus {
+            assert!(
+                msgs.iter().any(|m| m.contains("Opus 160 kbit/s decodes")),
+                "{msgs:#?}"
+            );
+        }
+        assert!(digital
+            .checks
+            .iter()
+            .any(|c| c.code == "cover.read" && c.message.contains("Song 2")));
+        if have_aac {
+            let items =
+                crate::mp4tag::read(&std::fs::read(dg.join("2. Åsa Ödlund - Song 2.m4a")).unwrap())
+                    .unwrap();
+            assert!(items
+                .iter()
+                .any(|i| i.key == "covr" && i.value == crate::mp4tag::Value::Image(png(2))));
+        }
+        let adm = std::fs::read_to_string(dg.join("ADM check.txt")).unwrap();
+        assert!(adm.contains("approximation"), "{adm}");
+        let sums = std::fs::read_to_string(dg.join("checksums.md5")).unwrap();
+        assert!(sums.contains("Mörkt ljus.flac") && sums.contains(".opus") == have_opus);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn samples(path: &Path) -> Vec<Vec<f32>> {
+        crate::decode::decode_file(path).unwrap().channels
+    }
+
+    /// A selection of tracks gives the album's own files for them (album
+    /// level, crossfades with the neighbours that are not written), and a
+    /// range gives the program cut to it.
+    #[test]
+    fn selections_match_the_album() {
+        let dir = std::env::temp_dir().join(format!("nmlab-sel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut p = demo(&dir, 4, 4.0);
+        p.master[LEVEL_MATCH] = 1.0;
+        p.deliver.cd = true;
+        p.deliver.ddp = false;
+        p.deliver.mp3 = false;
+        p.deliver.flac = false;
+        p.tracks[3].marker = -0.5;
+        let prog = Progress::default();
+        let full = render(&p, &prog).unwrap();
+        let d0 = full.folder.join("Digital");
+        // Track 2 is crossfaded into track 3 (index 2 has the crossfade).
+        let sel = render_selection(&p, &Selection::Tracks(vec![1, 2]), &prog).unwrap();
+        assert!(sel.folder.starts_with(&full.folder));
+        assert!(sel
+            .folder
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("Selection "));
+        let d1 = sel.folder.join("Digital");
+        for f in ["02 Song 2.wav", "03 Song 3.wav"] {
+            assert_eq!(samples(&d0.join(f)), samples(&d1.join(f)), "{f}");
+        }
+        assert!(!d1.join("01 Song 1.wav").exists());
+        assert!(!d1.join("04 Song 4.wav").exists());
+        assert!(!sel.folder.join("CD").exists());
+        // The last track alone (its CD marker moves its start into the gap).
+        let sel = render_selection(&p, &Selection::Tracks(vec![3]), &prog).unwrap();
+        assert_eq!(
+            samples(&d0.join("04 Song 4.wav")),
+            samples(&sel.folder.join("Digital/04 Song 4.wav"))
+        );
+        // A range inside track 1 (it starts after its 2 s gap).
+        let sel = render_selection(
+            &p,
+            &Selection::Range {
+                start: 3.0,
+                end: 4.5,
+            },
+            &prog,
+        )
+        .unwrap();
+        let rep = &sel.reports[0];
+        assert_eq!(rep.kind, "Selection");
+        let dname = "Digital 0.03.000 to 0.04.500.wav";
+        let cname = "CD 0.03.000 to 0.04.500.wav";
+        let r = crate::decode::decode_file(&sel.folder.join(dname)).unwrap();
+        assert_eq!(r.channels[0].len(), 72_000);
+        assert_eq!(r.rate, 48_000);
+        let c = crate::decode::decode_file(&sel.folder.join(cname)).unwrap();
+        assert_eq!((c.rate, c.bits), (44_100, 16));
+        assert!((c.channels[0].len() as i64 - 66_150).abs() <= 1);
+        // The same samples as the album's track file (other dither, a
+        // 2 ms fade at the cuts).
+        let t1 = samples(&d0.join("01 Song 1.wav"));
+        let at = 48_000; // 3 s on the timeline is 1 s into track 1
+        let mut worst = 0.0f32;
+        for i in 200..72_000 - 200 {
+            worst = worst.max((t1[0][at + i] - r.channels[0][i]).abs());
+        }
+        assert!(worst < 1e-5, "{worst}");
+        assert!(render_selection(&p, &Selection::Tracks(vec![9]), &prog).is_err());
+        assert!(render_selection(
+            &p,
+            &Selection::Range {
+                start: 5.0,
+                end: 5.0
+            },
+            &prog
+        )
+        .is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

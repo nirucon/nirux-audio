@@ -302,6 +302,7 @@ version = "0.12.0"
 dependencies = [
  "libc",
  "niruaudio",
+ "niruhost",
  "nirumasterlab-core",
 ]
 
@@ -314,6 +315,7 @@ dependencies = [
  "libc",
  "nanomp3",
  "niruaudio",
+ "niruhost",
 ]
 
 [[package]]

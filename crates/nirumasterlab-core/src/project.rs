@@ -896,7 +896,15 @@ impl Project {
                     let flat = t.nums("track_chains");
                     let tracks = flat
                         .chunks_exact(5)
-                        .map(|c| [c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32, c[4] as f32])
+                        .map(|c| {
+                            [
+                                c[0] as f32,
+                                c[1] as f32,
+                                c[2] as f32,
+                                c[3] as f32,
+                                c[4] as f32,
+                            ]
+                        })
                         .collect();
                     p.snapshots.push(Snapshot {
                         name: t.str("name"),

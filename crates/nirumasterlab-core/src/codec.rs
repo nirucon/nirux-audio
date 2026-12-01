@@ -357,6 +357,21 @@ pub struct Id3 {
     pub isrc: String,
     /// JPEG or PNG front cover.
     pub cover: Option<PathBuf>,
+    /// 0.13, extended metadata (see `export` for the keys and why):
+    /// TCOM, TEXT, TPUB, TCOP, TXXX:PRODUCEDNOTICE (the P line),
+    /// TXXX:LABEL, TXXX:CATALOGNUMBER, TXXX:BARCODE, TXXX:ISWC and
+    /// TXXX:ITUNESADVISORY = 1 for explicit. A `year` of YYYY-MM-DD also
+    /// writes TDAT (DDMM), the ID3v2.3 form of a release date.
+    pub composer: String,
+    pub lyricist: String,
+    pub publisher: String,
+    pub copyright: String,
+    pub p_line: String,
+    pub label: String,
+    pub catalog: String,
+    pub barcode: String,
+    pub iswc: String,
+    pub explicit: bool,
 }
 
 fn text_body(s: &str) -> Vec<u8> {
@@ -367,6 +382,28 @@ fn text_body(s: &str) -> Vec<u8> {
     } else {
         let mut b = vec![1u8, 0xff, 0xfe];
         for u in s.encode_utf16() {
+            b.extend_from_slice(&u.to_le_bytes());
+        }
+        b
+    }
+}
+
+/// A TXXX body: the description and the value in one encoding.
+fn txxx_body(desc: &str, value: &str) -> Vec<u8> {
+    let latin = |s: &str| s.chars().all(|c| (c as u32) < 256);
+    if latin(desc) && latin(value) {
+        let mut b = vec![0u8];
+        b.extend(desc.chars().map(|c| c as u8));
+        b.push(0);
+        b.extend(value.chars().map(|c| c as u8));
+        b
+    } else {
+        let mut b = vec![1u8, 0xff, 0xfe];
+        for u in desc.encode_utf16() {
+            b.extend_from_slice(&u.to_le_bytes());
+        }
+        b.extend_from_slice(&[0, 0, 0xff, 0xfe]);
+        for u in value.encode_utf16() {
             b.extend_from_slice(&u.to_le_bytes());
         }
         b
@@ -396,6 +433,16 @@ pub(crate) fn id3v2_tag(t: &Id3, encoder: &str) -> Result<Vec<u8>, String> {
     let year: String = t.year.trim().chars().take(4).collect();
     if year.len() == 4 && year.chars().all(|c| c.is_ascii_digit()) {
         text(b"TYER", &year);
+        // A full date: TDAT holds the day and month (DDMM).
+        let d = t.year.trim().as_bytes();
+        if d.len() == 10
+            && d[4] == b'-'
+            && d[7] == b'-'
+            && d[5..7].iter().chain(&d[8..10]).all(u8::is_ascii_digit)
+        {
+            let ddmm = format!("{}{}", &t.year.trim()[8..10], &t.year.trim()[5..7]);
+            text(b"TDAT", &ddmm);
+        }
     } else if !t.year.trim().is_empty() {
         return Err(format!("the year must start with four digits: {}", t.year));
     }
@@ -413,7 +460,23 @@ pub(crate) fn id3v2_tag(t: &Id3, encoder: &str) -> Result<Vec<u8>, String> {
             .ok_or("the ISRC must look like CC-XXX-YY-NNNNN (for example SE-ABC-26-00001)")?;
         text(b"TSRC", &code);
     }
+    text(b"TCOM", &t.composer);
+    text(b"TEXT", &t.lyricist);
+    text(b"TPUB", &t.publisher);
+    text(b"TCOP", &t.copyright);
     text(b"TSSE", encoder);
+    for (desc, v) in [
+        ("PRODUCEDNOTICE", t.p_line.trim()),
+        ("LABEL", t.label.trim()),
+        ("CATALOGNUMBER", t.catalog.trim()),
+        ("BARCODE", t.barcode.trim()),
+        ("ISWC", t.iswc.trim()),
+        ("ITUNESADVISORY", if t.explicit { "1" } else { "" }),
+    ] {
+        if !v.is_empty() {
+            frame(&mut f, b"TXXX", &txxx_body(desc, v));
+        }
+    }
     if !t.comment.trim().is_empty() {
         // Encoding, language, empty description, text.
         let body = text_body(t.comment.trim());
@@ -609,6 +672,164 @@ pub fn encode_mp3(wav: &Path, out: &Path, mode: Mp3Mode, tags: &Id3) -> Result<S
         return Err(format!("cannot write {}: {e}", out.display()));
     }
     Ok(tool)
+}
+
+// ------------------------------------------------------------------ AAC, Opus
+
+/// Whether ffmpeg can encode Opus (libopus; ffmpeg's own Opus encoder is
+/// experimental and not used).
+pub fn ffmpeg_has_opus() -> bool {
+    ffmpeg_has("libopus")
+}
+
+/// Write `bytes` next to `out` and move it into place.
+fn write_atomic(out: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut part = out.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    let write = || -> std::io::Result<()> {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&part)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        std::fs::rename(&part, out)
+    };
+    write().map_err(|e| {
+        let _ = std::fs::remove_file(&part);
+        format!("cannot write {}: {e}", out.display())
+    })
+}
+
+/// Encode a float master to AAC in an M4A file (ffmpeg, libfdk_aac when
+/// the build has it, else its own encoder with the "fast" coder: see
+/// `roundtrip`) at `kbps`, then write the iTunes metadata (`mp4tag`).
+/// The rate must be one AAC players take (up to 48 kHz here: the caller
+/// converts with our SRC, ffmpeg never resamples). Gives the tool used.
+///
+/// `ffmpeg -nostdin -hide_banner -v error -y -i file:IN.wav -map 0:a:0
+/// -map_metadata -1 -c:a (libfdk_aac | aac -aac_coder fast) -b:a Nk
+/// -f ipod file:OUT.m4a`
+pub fn encode_aac(
+    l: &[f32],
+    r: &[f32],
+    rate: u32,
+    kbps: u32,
+    items: &[crate::mp4tag::Item],
+    out: &Path,
+) -> Result<String, String> {
+    if !ffmpeg_has_aac() {
+        return Err("AAC needs ffmpeg with an AAC encoder".into());
+    }
+    if l.is_empty() || l.len() != r.len() {
+        return Err("nothing to encode".into());
+    }
+    if rate > 48_000 {
+        return Err("AAC is encoded at 48 kHz or below".into());
+    }
+    // Check the tags (and the cover) before the slow part.
+    crate::mp4tag::ilst(items)?;
+    let tmp = TempDir::new()?;
+    let w = tmp.path("in.wav");
+    wav::write_plain(&w, rate, &[l, r], SampleFormat::Float32)
+        .map_err(|e| format!("cannot write a temporary file: {e}"))?;
+    let m4a = tmp.path("out.m4a");
+    let enc = if ffmpeg_has("libfdk_aac") {
+        "libfdk_aac"
+    } else {
+        "aac"
+    };
+    let kbps = kbps.clamp(64, 320);
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-nostdin", "-hide_banner", "-v", "error", "-y", "-i"])
+        .arg(ffmpeg_input(&w))
+        .args(["-map", "0:a:0", "-map_metadata", "-1", "-c:a", enc])
+        .arg("-b:a")
+        .arg(format!("{kbps}k"));
+    if enc == "aac" {
+        cmd.args(["-aac_coder", "fast"]);
+    }
+    cmd.args(["-f", "ipod"]).arg(out_arg(&m4a));
+    let o = run_tool(cmd, 1 << 16, ENCODE_TIMEOUT)?;
+    if !o.ok {
+        return Err(tool_error("ffmpeg", &o));
+    }
+    let bytes = std::fs::read(&m4a).map_err(|e| format!("cannot read the encoded file: {e}"))?;
+    let tagged = crate::mp4tag::retag(&bytes, items)?;
+    write_atomic(out, &tagged)?;
+    Ok(format!(
+        "ffmpeg {} ({enc})",
+        ffmpeg_version().as_deref().unwrap_or("")
+    ))
+}
+
+/// Encode a 48 kHz float master to Opus in Ogg (ffmpeg's libopus, VBR,
+/// the "audio" application, the slowest and best setting) at `kbps`,
+/// then replace the comment header with `comments` (`opustag`). Gives
+/// the tool used.
+///
+/// `ffmpeg -nostdin -hide_banner -v error -y -i file:IN.wav -map 0:a:0
+/// -map_metadata -1 -c:a libopus -b:a Nk -vbr on -compression_level 10
+/// -application audio -f opus file:OUT.opus`
+pub fn encode_opus(
+    l: &[f32],
+    r: &[f32],
+    kbps: u32,
+    comments: &[(String, String)],
+    out: &Path,
+) -> Result<String, String> {
+    if !ffmpeg_has_opus() {
+        return Err("Opus needs ffmpeg built with libopus".into());
+    }
+    if l.is_empty() || l.len() != r.len() {
+        return Err("nothing to encode".into());
+    }
+    let tmp = TempDir::new()?;
+    let w = tmp.path("in.wav");
+    wav::write_plain(&w, 48_000, &[l, r], SampleFormat::Float32)
+        .map_err(|e| format!("cannot write a temporary file: {e}"))?;
+    let ogg = tmp.path("out.opus");
+    let kbps = kbps.clamp(32, 512);
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-nostdin", "-hide_banner", "-v", "error", "-y", "-i"])
+        .arg(ffmpeg_input(&w))
+        .args(["-map", "0:a:0", "-map_metadata", "-1", "-c:a", "libopus"])
+        .arg("-b:a")
+        .arg(format!("{kbps}k"))
+        .args([
+            "-vbr",
+            "on",
+            "-compression_level",
+            "10",
+            "-application",
+            "audio",
+            "-f",
+            "opus",
+        ])
+        .arg(out_arg(&ogg));
+    let o = run_tool(cmd, 1 << 16, ENCODE_TIMEOUT)?;
+    if !o.ok {
+        return Err(tool_error("ffmpeg", &o));
+    }
+    let bytes = std::fs::read(&ogg).map_err(|e| format!("cannot read the encoded file: {e}"))?;
+    let tagged = crate::opustag::retag(&bytes, comments)?;
+    write_atomic(out, &tagged)?;
+    Ok(format!(
+        "ffmpeg {} (libopus)",
+        ffmpeg_version().as_deref().unwrap_or("")
+    ))
+}
+
+/// Decode a delivered file with ffmpeg at `rate` (stereo), for the
+/// post-codec checks.
+pub fn decode_delivered(path: &Path, rate: u32) -> Result<(Vec<f32>, Vec<f32>), String> {
+    let c = decode::ffmpeg_pcm(&ffmpeg_input(path), rate, 2)?;
+    let mut it = c.into_iter();
+    let l = it.next().unwrap_or_default();
+    let r = it.next().unwrap_or_else(|| l.clone());
+    if l.is_empty() {
+        return Err("it decoded to nothing".into());
+    }
+    Ok((l, r))
 }
 
 // ------------------------------------------------------------------ preview
@@ -874,6 +1095,7 @@ mod tests {
             comment: "Μάστερ".into(),
             isrc: "se-abc-26-00001".into(),
             cover: Some(cover.clone()),
+            ..Id3::default()
         };
         let tag = id3v2_tag(&t, "NIRUMASTERLAB").unwrap();
         let f = id3_frames(&tag);
@@ -1088,5 +1310,156 @@ mod tests {
         }
         drop(t);
         assert!(!p.exists());
+    }
+
+    /// TXXX frames as (description, value).
+    fn txxx(f: &[(String, Vec<u8>)]) -> Vec<(String, String)> {
+        f.iter()
+            .filter(|(i, _)| i == "TXXX")
+            .map(|(_, b)| {
+                if b[0] == 0 {
+                    let z = b[1..].iter().position(|&c| c == 0).unwrap() + 1;
+                    let l = |x: &[u8]| x.iter().map(|&c| c as char).collect::<String>();
+                    (l(&b[1..z]), l(&b[z + 1..]))
+                } else {
+                    let u: Vec<u16> = b[1..]
+                        .chunks_exact(2)
+                        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                        .collect();
+                    let z = u.iter().skip(1).position(|&c| c == 0).unwrap() + 1;
+                    (
+                        String::from_utf16(&u[1..z]).unwrap(),
+                        String::from_utf16(&u[z + 2..]).unwrap(),
+                    )
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn id3_extended_frames() {
+        let t = Id3 {
+            title: "Svart".into(),
+            year: "2026-12-24".into(),
+            composer: "Åke Öberg".into(),
+            lyricist: "Märta".into(),
+            publisher: "Förlaget".into(),
+            copyright: "2026 NIRU".into(),
+            p_line: "2026 NIRU Records".into(),
+            label: "Mörk Musik".into(),
+            catalog: "MM-001".into(),
+            barcode: "0123456789012".into(),
+            iswc: "T-123.456.789-0".into(),
+            explicit: true,
+            ..Id3::default()
+        };
+        let tag = id3v2_tag(&t, "").unwrap();
+        let f = id3_frames(&tag);
+        let get = |id: &str| {
+            f.iter()
+                .find(|(i, _)| i == id)
+                .map(|(_, b)| id3_text(b))
+                .unwrap_or_default()
+        };
+        assert_eq!(get("TYER"), "2026");
+        assert_eq!(get("TDAT"), "2412");
+        assert_eq!(get("TCOM"), "Åke Öberg");
+        assert_eq!(get("TEXT"), "Märta");
+        assert_eq!(get("TPUB"), "Förlaget");
+        assert_eq!(get("TCOP"), "2026 NIRU");
+        let x = txxx(&f);
+        for (k, v) in [
+            ("PRODUCEDNOTICE", "2026 NIRU Records"),
+            ("LABEL", "Mörk Musik"),
+            ("CATALOGNUMBER", "MM-001"),
+            ("BARCODE", "0123456789012"),
+            ("ISWC", "T-123.456.789-0"),
+            ("ITUNESADVISORY", "1"),
+        ] {
+            assert!(x.contains(&(k.to_string(), v.to_string())), "{k} in {x:?}");
+        }
+        // UTF-16 for text outside Latin-1.
+        let t = Id3 {
+            label: "Ангел".into(),
+            ..Id3::default()
+        };
+        let x = txxx(&id3_frames(&id3v2_tag(&t, "").unwrap()));
+        assert_eq!(x, vec![("LABEL".to_string(), "Ангел".to_string())]);
+        // Defaults write none of them.
+        let f = id3_frames(&id3v2_tag(&Id3::default(), "x").unwrap());
+        assert_eq!(f.len(), 1);
+    }
+
+    fn ffprobe_tags(p: &Path) -> String {
+        let o = Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "format_tags:stream_tags:stream=codec_name,sample_rate,channels",
+                "-of",
+                "flat",
+            ])
+            .arg(p)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    }
+
+    #[test]
+    fn aac_and_opus_with_tags() {
+        let d = dir("aacopus");
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x02\0\0\0\x03\x08\x02\0\0\0".to_vec();
+        let items = vec![
+            crate::mp4tag::Item::text("©nam", "Två toner"),
+            crate::mp4tag::Item::itunes("ISRC", "SEABC2600001"),
+            crate::mp4tag::Item {
+                key: "covr".into(),
+                value: crate::mp4tag::Value::Image(png.clone()),
+            },
+        ];
+        let n = 48000 * 2;
+        let l = tone(n, 48000, 440.0, 0.5);
+        let r = tone(n, 48000, 660.0, 0.25);
+        if ffmpeg_has_aac() {
+            let out = d.join("a.m4a");
+            let tool = encode_aac(&l, &r, 48000, 256, &items, &out).unwrap();
+            assert!(tool.contains("ffmpeg"), "{tool}");
+            let got = crate::mp4tag::read(&std::fs::read(&out).unwrap()).unwrap();
+            assert_eq!(got, items);
+            let t = ffprobe_tags(&out);
+            assert!(t.contains("Två toner"), "{t}");
+            assert!(t.contains("SEABC2600001"), "{t}");
+            let (dl, _) = decode_delivered(&out, 48000).unwrap();
+            assert!((dl.len() as i64 - n as i64).abs() < 2048, "{}", dl.len());
+            let lvl = rms(&dl[n / 4..n * 3 / 4]) / rms(&l[n / 4..n * 3 / 4]);
+            assert!((lvl - 1.0).abs() < 0.05, "{lvl}");
+            assert!(!d.join("a.m4a.part").exists());
+        } else {
+            eprintln!("note: no AAC encoder, skipping");
+            assert!(encode_aac(&l, &r, 48000, 256, &items, &d.join("x.m4a")).is_err());
+        }
+        let comments = vec![
+            ("TITLE".to_string(), "Två toner".to_string()),
+            ("ISRC".to_string(), "SEABC2600001".to_string()),
+        ];
+        if ffmpeg_has_opus() {
+            let out = d.join("a.opus");
+            encode_opus(&l, &r, 160, &comments, &out).unwrap();
+            let (vendor, got) = crate::opustag::read(&std::fs::read(&out).unwrap()).unwrap();
+            // ffmpeg's vendor string (libavformat) is kept.
+            assert!(!vendor.is_empty());
+            assert_eq!(got, comments);
+            let t = ffprobe_tags(&out);
+            assert!(t.contains("Två toner"), "{t}");
+            assert!(t.contains("opus"), "{t}");
+            let (dl, _) = decode_delivered(&out, 48000).unwrap();
+            assert!((dl.len() as i64 - n as i64).abs() < 2048, "{}", dl.len());
+        } else {
+            eprintln!("note: no libopus in ffmpeg, skipping");
+            assert!(encode_opus(&l, &r, 160, &comments, &d.join("x.opus")).is_err());
+        }
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

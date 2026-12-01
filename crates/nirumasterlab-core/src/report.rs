@@ -245,6 +245,13 @@ code{font-size:12px}li{margin:3px 0}@media print{body{margin:0}}
         o
     }
 
+    /// Write `<stem>.txt` and `<stem>.html` into `dir` (a report beside
+    /// the deliverable's own, such as "ADM check").
+    pub fn write_as(&self, dir: &std::path::Path, stem: &str) -> std::io::Result<()> {
+        std::fs::write(dir.join(format!("{stem}.txt")), self.text())?;
+        std::fs::write(dir.join(format!("{stem}.html")), self.html())
+    }
+
     /// Write `Report.txt`, `Report.html` and `checksums.md5` into `dir`.
     pub fn write(&self, dir: &std::path::Path) -> std::io::Result<()> {
         std::fs::write(dir.join("Report.txt"), self.text())?;

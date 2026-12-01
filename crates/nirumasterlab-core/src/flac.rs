@@ -1064,6 +1064,392 @@ pub fn encode(
     Ok(out)
 }
 
+/// The body of a PICTURE metadata block (front cover), as it also goes
+/// base64 encoded into `METADATA_BLOCK_PICTURE` of Ogg files.
+pub fn picture_block_bytes(pic: &Picture) -> Result<Vec<u8>, String> {
+    picture_block(pic)
+}
+
+// ---------------------------------------------------------------------------
+// CUESHEET
+// ---------------------------------------------------------------------------
+
+const BLOCK_CUESHEET: u8 = 5;
+
+/// One track of a CUESHEET block. Offsets are in samples from the start
+/// of the stream; index offsets are relative to the track's offset.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CueTrack {
+    pub number: u8,
+    pub offset: u64,
+    /// 12 characters or empty.
+    pub isrc: String,
+    /// (index number, offset from the track offset).
+    pub indexes: Vec<(u8, u64)>,
+}
+
+/// A CUESHEET block for a file that is not a CD image (`is_cd` clear, no
+/// lead-in, offsets need not sit on CD frames, lead-out number 255).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CueSheet {
+    /// The media catalogue number (the UPC/EAN), up to 128 ASCII bytes.
+    pub catalog: String,
+    pub tracks: Vec<CueTrack>,
+    /// The lead-out offset: the number of samples.
+    pub lead_out: u64,
+}
+
+fn cuesheet_block(c: &CueSheet) -> Result<Vec<u8>, String> {
+    if c.tracks.is_empty() || c.tracks.len() > 99 {
+        return Err("a cue sheet needs 1 to 99 tracks".into());
+    }
+    if c.catalog.len() > 128 || !c.catalog.is_ascii() {
+        return Err("the catalogue number must be ASCII, at most 128 bytes".into());
+    }
+    let mut b = Vec::with_capacity(400 + c.tracks.len() * 60);
+    b.extend_from_slice(c.catalog.as_bytes());
+    b.resize(128, 0);
+    b.extend_from_slice(&0u64.to_be_bytes()); // lead-in
+    b.push(0); // not a CD, 7 reserved bits
+    b.extend_from_slice(&[0u8; 258]);
+    b.push(c.tracks.len() as u8 + 1);
+    let mut prev = 0u64;
+    for t in &c.tracks {
+        if t.number == 0 || t.number == 255 {
+            return Err("cue sheet track numbers are 1 to 254".into());
+        }
+        if t.offset < prev || t.offset > c.lead_out {
+            return Err("cue sheet tracks must be in order".into());
+        }
+        prev = t.offset;
+        if t.indexes.is_empty() || t.indexes.len() > 100 {
+            return Err("a cue sheet track needs at least one index".into());
+        }
+        b.extend_from_slice(&t.offset.to_be_bytes());
+        b.push(t.number);
+        let isrc = t.isrc.as_bytes();
+        if !(isrc.is_empty() || isrc.len() == 12) || !t.isrc.is_ascii() {
+            return Err("a cue sheet ISRC has 12 characters".into());
+        }
+        let mut f = isrc.to_vec();
+        f.resize(12, 0);
+        b.extend_from_slice(&f);
+        b.push(0); // audio, no pre-emphasis
+        b.extend_from_slice(&[0u8; 13]);
+        b.push(t.indexes.len() as u8);
+        for (n, off) in &t.indexes {
+            b.extend_from_slice(&off.to_be_bytes());
+            b.push(*n);
+            b.extend_from_slice(&[0u8; 3]);
+        }
+    }
+    // The lead-out track.
+    b.extend_from_slice(&c.lead_out.to_be_bytes());
+    b.push(255);
+    b.extend_from_slice(&[0u8; 12]);
+    b.push(0);
+    b.extend_from_slice(&[0u8; 13]);
+    b.push(0);
+    Ok(b)
+}
+
+/// The CUESHEET block of a FLAC stream, if it has one.
+pub fn read_cuesheet(bytes: &[u8]) -> Result<Option<CueSheet>, String> {
+    if !bytes.starts_with(b"fLaC") {
+        return Err("not a FLAC stream (missing fLaC marker)".into());
+    }
+    let mut at = 4;
+    loop {
+        if at + 4 > bytes.len() {
+            return Err("truncated metadata".into());
+        }
+        let last = bytes[at] & 0x80 != 0;
+        let kind = bytes[at] & 0x7F;
+        let len = (be32(bytes, at) & 0x00FF_FFFF) as usize;
+        at += 4;
+        let body = bytes.get(at..at + len).ok_or("truncated metadata block")?;
+        at += len;
+        if kind == BLOCK_CUESHEET {
+            let mut c = Cursor { b: body, at: 0 };
+            let cat = c.take(128)?;
+            let catalog = String::from_utf8_lossy(cat)
+                .trim_end_matches('\0')
+                .to_string();
+            c.take(8 + 1 + 258)?;
+            let n = c.take(1)?[0] as usize;
+            let mut sheet = CueSheet {
+                catalog,
+                ..Default::default()
+            };
+            for _ in 0..n {
+                let off = u64::from_be_bytes(c.take(8)?.try_into().map_err(|_| "cuesheet")?);
+                let number = c.take(1)?[0];
+                let isrc = String::from_utf8_lossy(c.take(12)?)
+                    .trim_end_matches('\0')
+                    .to_string();
+                c.take(14)?;
+                let k = c.take(1)?[0] as usize;
+                let mut idx = Vec::with_capacity(k);
+                for _ in 0..k {
+                    let o = u64::from_be_bytes(c.take(8)?.try_into().map_err(|_| "cuesheet")?);
+                    let num = c.take(1)?[0];
+                    c.take(3)?;
+                    idx.push((num, o));
+                }
+                if number == 255 || number == 170 {
+                    sheet.lead_out = off;
+                } else {
+                    sheet.tracks.push(CueTrack {
+                        number,
+                        offset: off,
+                        isrc,
+                        indexes: idx,
+                    });
+                }
+            }
+            return Ok(Some(sheet));
+        }
+        if last {
+            return Ok(None);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Streaming writer
+// ---------------------------------------------------------------------------
+
+/// Frames encoded in parallel at a time by [`FlacWriter`].
+const STREAM_FRAMES: usize = 64;
+
+/// A FLAC file written in pieces (an album that should not sit in memory
+/// as integers at once): the same frames as [`encode`], encoded
+/// `STREAM_FRAMES` at a time on worker threads; STREAMINFO (sizes, sample
+/// count, MD5) is filled in by [`FlacWriter::finish`]. Writes to
+/// `<name>.part` and renames into place at the end.
+pub struct FlacWriter {
+    out: std::io::BufWriter<std::fs::File>,
+    part: std::path::PathBuf,
+    dest: std::path::PathBuf,
+    params: StreamParams,
+    channels: usize,
+    pending: Vec<Vec<i32>>,
+    frame_no: u64,
+    total: u64,
+    min_frame: u32,
+    max_frame: u32,
+    md5: Md5,
+    done: bool,
+}
+
+impl FlacWriter {
+    pub fn create(
+        path: &std::path::Path,
+        rate: u32,
+        bits: u32,
+        channels: usize,
+        meta: &FlacMeta,
+        cuesheet: Option<&CueSheet>,
+    ) -> Result<FlacWriter, String> {
+        use std::io::Write;
+        if channels == 0 || channels > 2 {
+            return Err(format!(
+                "FLAC encoder supports 1 or 2 channels, got {channels}"
+            ));
+        }
+        if !(8..=24).contains(&bits) {
+            return Err(format!("unsupported bit depth {bits} (8 to 24)"));
+        }
+        if rate == 0 || rate > MAX_RATE {
+            return Err(format!(
+                "unsupported sample rate {rate} (1 to {MAX_RATE} Hz)"
+            ));
+        }
+        let comment = vorbis_comment(meta)?;
+        let picture = meta.picture.as_ref().map(picture_block).transpose()?;
+        let cue = cuesheet.map(cuesheet_block).transpose()?;
+        let mut head = Vec::new();
+        head.extend_from_slice(b"fLaC");
+        let info = StreamInfoFields {
+            min_frame: 0,
+            max_frame: 0,
+            rate,
+            channels: channels as u32,
+            bits,
+            total: 0,
+            md5: [0; 16],
+        };
+        push_block(&mut head, BLOCK_STREAMINFO, false, &streaminfo(&info))?;
+        push_block(&mut head, BLOCK_VORBIS_COMMENT, false, &comment)?;
+        if let Some(p) = &picture {
+            push_block(&mut head, BLOCK_PICTURE, false, p)?;
+        }
+        if let Some(c) = &cue {
+            push_block(&mut head, BLOCK_CUESHEET, false, c)?;
+        }
+        push_block(&mut head, BLOCK_PADDING, true, &[0u8; PADDING_BYTES])?;
+        let mut part = path.as_os_str().to_owned();
+        part.push(".part");
+        let part = std::path::PathBuf::from(part);
+        let f = std::fs::File::create(&part).map_err(|e| format!("{}: {e}", part.display()))?;
+        let mut out = std::io::BufWriter::with_capacity(1 << 20, f);
+        if let Err(e) = out.write_all(&head) {
+            let _ = std::fs::remove_file(&part);
+            return Err(e.to_string());
+        }
+        Ok(FlacWriter {
+            out,
+            part,
+            dest: path.to_path_buf(),
+            params: StreamParams { rate, bits },
+            channels,
+            pending: vec![Vec::new(); channels],
+            frame_no: 0,
+            total: 0,
+            min_frame: u32::MAX,
+            max_frame: 0,
+            md5: Md5::new(),
+            done: false,
+        })
+    }
+
+    /// Append samples (one slice per channel, equal lengths, within the
+    /// bit depth).
+    pub fn write(&mut self, chans: &[&[i32]]) -> Result<(), String> {
+        if chans.len() != self.channels {
+            return Err("the channel count changed".into());
+        }
+        let n = chans[0].len();
+        if chans.iter().any(|c| c.len() != n) {
+            return Err("channels have different lengths".into());
+        }
+        let lo = -(1i32 << (self.params.bits - 1));
+        let hi = (1i32 << (self.params.bits - 1)) - 1;
+        if chans.iter().any(|c| c.iter().any(|&v| v < lo || v > hi)) {
+            return Err(format!(
+                "a sample does not fit in {} bits",
+                self.params.bits
+            ));
+        }
+        // The MD5 of the interleaved little-endian samples.
+        let bytes = self.params.bits.div_ceil(8) as usize;
+        let mut buf = Vec::with_capacity(n * bytes * self.channels);
+        for i in 0..n {
+            for c in chans {
+                buf.extend_from_slice(&c[i].to_le_bytes()[..bytes]);
+            }
+        }
+        self.md5.update(&buf);
+        for (p, c) in self.pending.iter_mut().zip(chans) {
+            p.extend_from_slice(c);
+        }
+        self.total += n as u64;
+        if self.total >= 1u64 << 36 {
+            return Err("too many samples".into());
+        }
+        let whole = self.pending[0].len() / BLOCK_SIZE;
+        if whole >= STREAM_FRAMES {
+            self.flush_frames(whole)?;
+        }
+        Ok(())
+    }
+
+    /// Encode the first `frames` blocks of the pending samples (the last
+    /// one may be short when finishing).
+    fn flush_frames(&mut self, frames: usize) -> Result<(), String> {
+        use std::io::Write;
+        let len = self.pending[0].len();
+        let upto = (frames * BLOCK_SIZE).min(len);
+        if upto == 0 {
+            return Ok(());
+        }
+        let count = upto.div_ceil(BLOCK_SIZE);
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .clamp(1, count);
+        let per = count.div_ceil(threads);
+        let pending = &self.pending;
+        let params = &self.params;
+        let first_no = self.frame_no;
+        let parts: Vec<Vec<Vec<u8>>> = std::thread::scope(|sc| {
+            let hs: Vec<_> = (0..threads)
+                .map(|t| {
+                    sc.spawn(move || {
+                        let mut s = Scratch::new();
+                        let mut v = Vec::new();
+                        for f in t * per..((t + 1) * per).min(count) {
+                            let a = f * BLOCK_SIZE;
+                            let b = (a + BLOCK_SIZE).min(upto);
+                            let ch: Vec<&[i32]> = pending.iter().map(|c| &c[a..b]).collect();
+                            v.push(encode_frame(&ch, first_no + f as u64, params, &mut s));
+                        }
+                        v
+                    })
+                })
+                .collect();
+            hs.into_iter()
+                .map(|h| h.join().unwrap_or_default())
+                .collect()
+        });
+        let mut written = 0;
+        for frame in parts.into_iter().flatten() {
+            self.min_frame = self.min_frame.min(frame.len() as u32);
+            self.max_frame = self.max_frame.max(frame.len() as u32);
+            self.out.write_all(&frame).map_err(|e| e.to_string())?;
+            written += 1;
+        }
+        if written != count {
+            return Err("encoder thread failed".into());
+        }
+        self.frame_no += count as u64;
+        for p in self.pending.iter_mut() {
+            p.drain(..upto);
+        }
+        Ok(())
+    }
+
+    /// Encode what is left, fill in STREAMINFO and move the file into
+    /// place.
+    pub fn finish(mut self) -> Result<u64, String> {
+        use std::io::{Seek, SeekFrom, Write};
+        let left = self.pending[0].len().div_ceil(BLOCK_SIZE);
+        self.flush_frames(left)?;
+        if self.frame_no == 0 {
+            self.min_frame = 0;
+        }
+        if self.max_frame >= 1 << 24 {
+            return Err("frame too large".into());
+        }
+        let md5 = std::mem::take(&mut self.md5).finish();
+        let info = StreamInfoFields {
+            min_frame: self.min_frame,
+            max_frame: self.max_frame,
+            rate: self.params.rate,
+            channels: self.channels as u32,
+            bits: self.params.bits,
+            total: self.total,
+            md5,
+        };
+        self.out.flush().map_err(|e| e.to_string())?;
+        let f = self.out.get_mut();
+        f.seek(SeekFrom::Start(8)).map_err(|e| e.to_string())?;
+        f.write_all(&streaminfo(&info)).map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())?;
+        std::fs::rename(&self.part, &self.dest).map_err(|e| e.to_string())?;
+        self.done = true;
+        Ok(self.total)
+    }
+}
+
+impl Drop for FlacWriter {
+    fn drop(&mut self) {
+        if !self.done {
+            let _ = std::fs::remove_file(&self.part);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Metadata reader
 // ---------------------------------------------------------------------------
@@ -1675,5 +2061,87 @@ mod tests {
             f.len() as f64 / pcm_size(&ch, 24) as f64
         );
         claxon_check(&f, &ch, rate, 24);
+    }
+
+    /// The streaming writer gives the same stream as `encode` (apart from
+    /// the CUESHEET block) for any way the samples are handed in, and the
+    /// cue sheet reads back (also through ffmpeg, which shows it as
+    /// chapters).
+    #[test]
+    fn streaming_writer_and_cuesheet() {
+        let len = BLOCK_SIZE * (STREAM_FRAMES + 5) + 77;
+        let ch = vec![
+            sine(len, 24, 48_000, 440.0, 0.5),
+            sine(len, 24, 48_000, 660.0, 0.4),
+        ];
+        let meta = FlacMeta {
+            vendor: "v".into(),
+            tags: vec![("TITLE".into(), "Album åäö".into())],
+            picture: Some(Picture::from_bytes(PNG.to_vec()).unwrap()),
+        };
+        let whole = encode(&ch, 48_000, 24, &meta).unwrap();
+        let sheet = CueSheet {
+            catalog: "0123456789012".into(),
+            tracks: vec![
+                CueTrack {
+                    number: 1,
+                    offset: 0,
+                    isrc: "SEABC2600001".into(),
+                    indexes: vec![(1, 0)],
+                },
+                CueTrack {
+                    number: 2,
+                    offset: 100_000,
+                    isrc: String::new(),
+                    indexes: vec![(0, 0), (1, 48_000), (2, 60_000)],
+                },
+            ],
+            lead_out: len as u64,
+        };
+        for (k, piece) in [(0usize, 1000usize), (1, BLOCK_SIZE * 70), (2, len)] {
+            let path = temp_path(&format!("stream{k}"));
+            let mut w = FlacWriter::create(&path, 48_000, 24, 2, &meta, Some(&sheet)).unwrap();
+            let mut at = 0;
+            while at < len {
+                let b = (at + piece).min(len);
+                w.write(&[&ch[0][at..b], &ch[1][at..b]]).unwrap();
+                at = b;
+            }
+            assert_eq!(w.finish().unwrap(), len as u64);
+            let f = std::fs::read(&path).unwrap();
+            assert_eq!(read_cuesheet(&f).unwrap(), Some(sheet.clone()));
+            assert_eq!(read_info(&f).unwrap(), read_info(&whole).unwrap());
+            // The audio frames are the same bytes.
+            let tail = |x: &[u8]| x.len() - x.windows(2).position(|w| w == [0xff, 0xf8]).unwrap();
+            assert_eq!(tail(&f), tail(&whole));
+            assert_eq!(&f[f.len() - 1000..], &whole[whole.len() - 1000..]);
+            claxon_check(&f, &ch, 48_000, 24);
+            if k == 0 && std::path::Path::new("/usr/bin/ffprobe").exists() {
+                let o = Command::new("ffprobe")
+                    .args(["-v", "error", "-show_chapters", "-of", "compact"])
+                    .arg(&path)
+                    .output()
+                    .unwrap();
+                let t = String::from_utf8_lossy(&o.stdout);
+                // ffmpeg shows the CUESHEET's tracks as chapters.
+                assert_eq!(t.lines().count(), 2, "{t}");
+                assert!(t.contains("start=100000"), "{t}");
+            }
+            let _ = std::fs::remove_file(&path);
+        }
+        assert_eq!(read_cuesheet(&whole).unwrap(), None);
+        // Bad sheets are refused.
+        let mut bad = sheet.clone();
+        bad.tracks[1].offset = len as u64 + 1;
+        assert!(cuesheet_block(&bad).is_err());
+        bad = sheet.clone();
+        bad.tracks[0].indexes.clear();
+        assert!(cuesheet_block(&bad).is_err());
+        let path = temp_path("bad");
+        assert!(FlacWriter::create(&path, 48_000, 25, 2, &meta, None).is_err());
+        let mut w = FlacWriter::create(&path, 48_000, 16, 2, &meta, None).unwrap();
+        assert!(w.write(&[&[40_000], &[0]]).is_err());
+        drop(w);
+        assert!(!path.exists());
     }
 }

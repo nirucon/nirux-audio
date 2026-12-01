@@ -352,6 +352,96 @@ fn fmt_body(rate: u32, ch: u16, format: SampleFormat) -> Vec<u8> {
     b
 }
 
+/// A marker in a WAV file (`cue ` chunk) with its label (`labl`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CuePoint {
+    /// A unique number (1, 2, ...).
+    pub id: u32,
+    /// The sample frame it marks.
+    pub frame: u64,
+    pub label: String,
+}
+
+/// The `cue ` body and the `LIST` body ("adtl" and the `labl` chunks).
+fn cue_bodies(cues: &[CuePoint]) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    let bad = |m: &str| io::Error::new(io::ErrorKind::InvalidInput, m.to_string());
+    let mut cue = Vec::with_capacity(4 + 24 * cues.len());
+    cue.extend_from_slice(&(cues.len() as u32).to_le_bytes());
+    let mut adtl = b"adtl".to_vec();
+    for c in cues {
+        let pos = u32::try_from(c.frame).map_err(|_| bad("a marker past 2^32 frames"))?;
+        cue.extend_from_slice(&c.id.to_le_bytes());
+        cue.extend_from_slice(&pos.to_le_bytes()); // dwPosition
+        cue.extend_from_slice(b"data");
+        cue.extend_from_slice(&0u32.to_le_bytes()); // chunk start
+        cue.extend_from_slice(&0u32.to_le_bytes()); // block start
+        cue.extend_from_slice(&pos.to_le_bytes()); // sample offset
+        let text = c.label.trim_matches('\0');
+        let mut body = c.id.to_le_bytes().to_vec();
+        body.extend_from_slice(text.as_bytes());
+        body.push(0);
+        chunk(&mut adtl, b"labl", &body);
+    }
+    Ok((cue, adtl))
+}
+
+/// The markers of a WAV file (the `cue ` chunk, labels from `LIST`/`adtl`),
+/// in file order.
+pub fn read_cues(path: &Path) -> Result<Vec<CuePoint>, String> {
+    let mut f = File::open(path).map_err(|e| format!("cannot read the file: {e}"))?;
+    let len = f.metadata().map_err(|e| e.to_string())?.len();
+    let mut head = [0u8; 12];
+    f.read_exact(&mut head).map_err(|_| "not a WAV file")?;
+    if &head[8..12] != b"WAVE" {
+        return Err("not a WAV file".into());
+    }
+    let mut cues = Vec::new();
+    let mut labels: Vec<(u32, String)> = Vec::new();
+    let mut p = 12u64;
+    while p + 8 <= len {
+        f.seek(SeekFrom::Start(p)).map_err(|e| e.to_string())?;
+        let mut h = [0u8; 8];
+        f.read_exact(&mut h).map_err(|e| e.to_string())?;
+        let size = u32::from_le_bytes([h[4], h[5], h[6], h[7]]) as u64;
+        let id = [h[0], h[1], h[2], h[3]];
+        if (&id == b"cue " || &id == b"LIST") && size <= MAX_META_CHUNK {
+            let mut body = vec![0u8; size.min(len - p - 8) as usize];
+            f.read_exact(&mut body).map_err(|e| e.to_string())?;
+            if &id == b"cue " {
+                let n = le32(&body, 0).unwrap_or(0) as usize;
+                for k in 0..n {
+                    let at = 4 + 24 * k;
+                    if let (Some(i), Some(off)) = (le32(&body, at), le32(&body, at + 20)) {
+                        cues.push(CuePoint {
+                            id: i,
+                            frame: off as u64,
+                            label: String::new(),
+                        });
+                    }
+                }
+            } else if body.starts_with(b"adtl") {
+                let mut q = 4;
+                while q + 8 <= body.len() {
+                    let sid = &body[q..q + 4];
+                    let n = le32(&body, q + 4).unwrap_or(0) as usize;
+                    let b = &body[q + 8..(q + 8 + n).min(body.len())];
+                    if sid == b"labl" && b.len() >= 4 {
+                        labels.push((le32(b, 0).unwrap_or(0), text(&b[4..])));
+                    }
+                    q += 8 + n + (n & 1);
+                }
+            }
+        }
+        p += 8 + size + (size & 1);
+    }
+    for c in &mut cues {
+        if let Some((_, l)) = labels.iter().find(|(i, _)| *i == c.id) {
+            c.label = l.clone();
+        }
+    }
+    Ok(cues)
+}
+
 /// Frames per block when interleaving.
 const BLOCK: usize = 8192;
 /// The largest size a 32-bit RIFF field holds.
@@ -403,6 +493,32 @@ impl WavWriter {
         meta: Option<&WavMeta>,
         limit: u64,
     ) -> io::Result<WavWriter> {
+        Self::create_inner(path, rate, channels, format, meta, &[], limit)
+    }
+
+    /// A file with markers: a `cue ` chunk and a `LIST`/`adtl` chunk with
+    /// a `labl` (the label text) per point, before the data (the positions
+    /// are known up front; readers find the chunks anywhere).
+    pub fn create_with_cues(
+        path: &Path,
+        rate: u32,
+        channels: u16,
+        format: SampleFormat,
+        meta: &WavMeta,
+        cues: &[CuePoint],
+    ) -> io::Result<WavWriter> {
+        Self::create_inner(path, rate, channels, format, Some(meta), cues, RIFF_LIMIT)
+    }
+
+    fn create_inner(
+        path: &Path,
+        rate: u32,
+        channels: u16,
+        format: SampleFormat,
+        meta: Option<&WavMeta>,
+        cues: &[CuePoint],
+        limit: u64,
+    ) -> io::Result<WavWriter> {
         let bad = |m: &str| io::Error::new(io::ErrorKind::InvalidInput, m.to_string());
         if channels == 0 || rate == 0 {
             return Err(bad("a WAV needs a rate and at least one channel"));
@@ -428,6 +544,11 @@ impl WavWriter {
             if !isrc.is_empty() {
                 chunk(&mut h, b"axml", &axml_body(&isrc));
             }
+        }
+        if !cues.is_empty() {
+            let (cue, adtl) = cue_bodies(cues)?;
+            chunk(&mut h, b"cue ", &cue);
+            chunk(&mut h, b"LIST", &adtl);
         }
         h.extend_from_slice(b"data\0\0\0\0");
         let data_size_at = h.len() as u64 - 4;
@@ -1279,6 +1400,39 @@ mod tests {
                 assert!(t.contains("NML0001"), "{t}");
                 assert!(t.contains("time_reference=\"4886718345\""), "{t}");
             }
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn cue_points_read_back() {
+        let d = dir("cues");
+        let p = d.join("album.wav");
+        let cues = vec![
+            CuePoint {
+                id: 1,
+                frame: 0,
+                label: "Svart katedral".into(),
+            },
+            CuePoint {
+                id: 2,
+                frame: 48_123,
+                label: "Åsa, index 2".into(),
+            },
+        ];
+        let l = signal(100_000, 24, 3);
+        let mut w =
+            WavWriter::create_with_cues(&p, 48000, 2, SampleFormat::Int24, &full_meta(), &cues)
+                .unwrap();
+        w.write(&[&l, &l]).unwrap();
+        w.finish().unwrap();
+        assert_eq!(read_cues(&p).unwrap(), cues);
+        let info = read_info(&p).unwrap();
+        assert_eq!(info.frames, 100_000);
+        assert_eq!(info.meta.title, "Svart katedral");
+        // ffprobe still reads the file.
+        if have_ffprobe() {
+            assert!(ffprobe(&p).is_some());
         }
         std::fs::remove_dir_all(&d).unwrap();
     }

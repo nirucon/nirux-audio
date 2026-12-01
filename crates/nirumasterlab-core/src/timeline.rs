@@ -37,8 +37,8 @@ pub struct Sources {
 impl Sources {
     fn get(&mut self, path: &Path) -> Result<&(Vec<f32>, Vec<f32>, u32), String> {
         if !self.files.contains_key(path) {
-            let d = crate::decode::decode_file(path)
-                .map_err(|e| format!("{}: {e}", path.display()))?;
+            let d =
+                crate::decode::decode_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
             let rate = d.rate;
             let mut ch = d.channels;
             if ch.len() == 1 {
@@ -124,8 +124,12 @@ pub fn repair_clip(
             }
             _ => {
                 let len = (rate as usize) / 2;
-                quietest(&x.ch[0], &x.ch[1], len)
-                    .map(|(a, b)| Audio::new(rate as f32, vec![x.ch[0][a..b].to_vec(), x.ch[1][a..b].to_vec()]))
+                quietest(&x.ch[0], &x.ch[1], len).map(|(a, b)| {
+                    Audio::new(
+                        rate as f32,
+                        vec![x.ch[0][a..b].to_vec(), x.ch[1][a..b].to_vec()],
+                    )
+                })
             }
         };
         if let Some(p) = region.as_ref().and_then(crate::repair::learn_noise) {
@@ -227,6 +231,11 @@ pub fn compose_with(
     for c in &clips[1..] {
         let (l, r, _) = read_clip(src, p, c, Some(rate))?;
         join(&mut out, (l, r), rate, c);
+    }
+    // The track's plugin inserts, before its chain.
+    if t.inserts.iter().any(|i| !i.bypass) {
+        let list: Vec<&crate::project::Insert> = t.inserts.iter().collect();
+        out = crate::inserts::process(p, &list, out.0, out.1, rate)?;
     }
     Ok((out.0, out.1, rate))
 }
@@ -344,9 +353,7 @@ pub struct Layout {
 impl Layout {
     /// The clip under time `x` (the later one in an overlap).
     pub fn clip_at(&self, x: f64) -> Option<usize> {
-        self.clips
-            .iter()
-            .rposition(|c| x >= c.start && x < c.end())
+        self.clips.iter().rposition(|c| x >= c.start && x < c.end())
     }
 
     /// Every clip edge, track start and CD marker (for snapping).
@@ -650,7 +657,14 @@ pub fn set_gain(p: &mut Project, track: usize, clip: usize, db: f32) {
 }
 
 /// A track's outer fade (`out`: the fade out) length and shape.
-pub fn set_outer_fade(p: &mut Project, lens: &Lengths, track: usize, out: bool, secs: f64, curve: Curve) {
+pub fn set_outer_fade(
+    p: &mut Project,
+    lens: &Lengths,
+    track: usize,
+    out: bool,
+    secs: f64,
+    curve: Curve,
+) {
     let lay = layout(p, lens);
     let len = lay
         .tracks
@@ -693,10 +707,7 @@ pub fn set_marker(p: &mut Project, lens: &Lengths, track: usize, x: f64) {
 /// after its index 1); returns the track.
 pub fn add_index(p: &mut Project, lens: &Lengths, x: f64) -> Option<usize> {
     let lay = layout(p, lens);
-    let ti = lay
-        .tracks
-        .iter()
-        .rposition(|s| x > s.index1 && x < s.end)?;
+    let ti = lay.tracks.iter().rposition(|s| x > s.index1 && x < s.end)?;
     let v = ((x - lay.tracks[ti].index1) * CD_FPS).round() / CD_FPS;
     let t = &mut p.tracks[ti];
     if !t.indexes.iter().any(|i| (i - v).abs() < 1.0 / CD_FPS) {
@@ -772,8 +783,7 @@ impl History {
 
     /// The steps, oldest first: (label, done). The undone ones follow.
     pub fn list(&self) -> Vec<(String, bool)> {
-        let mut v: Vec<(String, bool)> =
-            self.undo.iter().map(|(l, _)| (l.clone(), true)).collect();
+        let mut v: Vec<(String, bool)> = self.undo.iter().map(|(l, _)| (l.clone(), true)).collect();
         v.extend(self.redo.iter().rev().map(|(l, _)| (l.clone(), false)));
         v
     }
@@ -1027,6 +1037,11 @@ mod tests {
         };
         let (a, b) = repair_clip(&l, &r, rate, &rep, None);
         assert_eq!(a.len(), l.len());
-        assert!(a[20000].abs() < 0.6 && b[20000].abs() < 0.6, "{} {}", a[20000], b[20000]);
+        assert!(
+            a[20000].abs() < 0.6 && b[20000].abs() < 0.6,
+            "{} {}",
+            a[20000],
+            b[20000]
+        );
     }
 }
