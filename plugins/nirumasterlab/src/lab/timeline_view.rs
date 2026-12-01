@@ -1816,3 +1816,17 @@ pub fn key(ev: &KeyEvent, shared: &Shared) -> bool {
     a.changed();
     true
 }
+
+/// A point on the body of track `t`'s first clip and the lane's middle
+/// (logical window coordinates), for the GUI smoke test.
+pub fn clip_point(t: usize) -> Option<(f32, f32)> {
+    let a = app()?;
+    let rect = crate::lab::page_rect();
+    let g = geo(rect);
+    let lay = a.state().layout();
+    let v = view();
+    let s = lay.tracks.get(t)?;
+    let x0 = tx(&v, &g, s.start);
+    let x1 = tx(&v, &g, s.end);
+    Some((x0 + (x1 - x0) * 0.4, g.clips.cy()))
+}

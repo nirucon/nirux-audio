@@ -628,7 +628,11 @@ pub fn main() {
     let mut project = Project::default();
     let mut mixes: Vec<PathBuf> = Vec::new();
     if let Some(dir) = &smoke {
-        let p = demo_project(dir, 3, 6.0);
+        let mut p = demo_project(dir, 3, 6.0);
+        p.deliver.aac = true;
+        p.deliver.opus = true;
+        p.deliver.album_file = true;
+        p.deliver.adm_report = true;
         project = p;
     } else {
         for a in &args {
@@ -706,6 +710,12 @@ pub fn main() {
             .ok()
     };
     app.set_project(project);
+    // Unsaved work of a session that did not end cleanly.
+    if smoke.is_none() {
+        if let Some(r) = app::recovery_path().filter(|r| r.exists()) {
+            app.state().recovery = Some(r);
+        }
+    }
     if !mixes.is_empty() {
         app.add_tracks(mixes);
     }
@@ -757,8 +767,18 @@ pub fn main() {
             _ => {}
         }
     }
+    // A clean exit: the recovery copy is not needed.
+    if smoke.is_none() && app.state().recovery.is_none() {
+        if let Some(r) = app::recovery_path() {
+            let _ = std::fs::remove_file(&r);
+            let _ = std::fs::remove_file(r.with_extension("from"));
+        }
+    }
     app.quit.store(true, Ordering::Release);
     app.progress.cancel.store(true, Ordering::Relaxed);
+    // Plugin helpers stop with the app.
+    app.ctl.set_ports(None);
+    app.state().hosts.clear();
     drop(output);
     if let Some(w) = worker {
         let _ = w.join();
@@ -771,8 +791,170 @@ pub fn spec_with_callbacks() -> EditorSpec {
     niruaudio::plugin::editor_spec::<LabUi>()
 }
 
-/// The smoke test: wait for the window and the tracks, render through the
-/// same command as the RENDER button, check the files, close.
+/// Run xdotool (the GUI part of the smoke test).
+fn xdo(args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new("xdotool")
+        .args(args)
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn sleep_ms(ms: u64) {
+    std::thread::sleep(std::time::Duration::from_millis(ms));
+}
+
+/// The GUI part of the smoke test, through the X server like a user:
+/// resize the window as a tiling window manager does, type mixed case
+/// and Swedish letters into a field, drag a clip on the timeline, split,
+/// undo. Returns the failures.
+fn gui_steps(a: &Arc<App>) -> Vec<String> {
+    let mut fail = Vec::new();
+    let Some(wid) = (0..50).find_map(|_| {
+        let w = xdo(&["search", "--name", "^NIRUMASTERLAB$"]).filter(|s| !s.is_empty());
+        if w.is_none() {
+            sleep_ms(100);
+        }
+        w
+    }) else {
+        return vec!["no window found".into()];
+    };
+    let wid = wid.lines().next().unwrap_or("").to_string();
+    // 1. A large tile, then the natural size (floating).
+    let _ = xdo(&["windowsize", &wid, "1900", "1040"]);
+    sleep_ms(800);
+    let big = SIZE.lock().map(|g| *g).unwrap_or((0.0, 0.0));
+    if big.0 <= WIDTH {
+        fail.push(format!("the layout did not grow with the window: {big:?}"));
+    }
+    let _ = xdo(&["windowsize", &wid, "1200", "780"]);
+    sleep_ms(800);
+    let small = SIZE.lock().map(|g| *g).unwrap_or((0.0, 0.0));
+    if (small.0 - WIDTH).abs() > 1.0 {
+        fail.push(format!(
+            "the layout did not return to the natural size: {small:?}"
+        ));
+    }
+    let _ = xdo(&["windowactivate", "--sync", &wid]);
+    let _ = xdo(&["windowfocus", "--sync", &wid]);
+    let click = |x: f32, y: f32| {
+        let _ = xdo(&[
+            "mousemove",
+            "--window",
+            &wid,
+            &format!("{}", x as i32),
+            &format!("{}", y as i32),
+        ]);
+        sleep_ms(80);
+        let _ = xdo(&["click", "1"]);
+        sleep_ms(150);
+    };
+    // 2. Type into the album title.
+    set_page(&a.shared, PAGE_ALBUM);
+    sleep_ms(400);
+    let p = page_rect();
+    click(p.x + 830.0, p.y + 70.0);
+    let _ = xdo(&["key", "ctrl+a"]);
+    // xdotool types capitals with Shift but binds å, ä, ö to a spare key
+    // without a capital, so the capitals here are ASCII.
+    let typed = "Svart Kärr över ån";
+    let _ = xdo(&["type", "--delay", "40", typed]);
+    let _ = xdo(&["key", "Return"]);
+    sleep_ms(500);
+    let got = a.state().project.album.title.clone();
+    if got != typed {
+        fail.push(format!("typed {typed:?}, the title is {got:?}"));
+    }
+    // 3. The timeline: drag track 2 to the right, split, undo.
+    set_page(&a.shared, PAGE_TIMELINE);
+    sleep_ms(600);
+    let gap0 = a
+        .state()
+        .project
+        .tracks
+        .get(1)
+        .map(|t| t.gap)
+        .unwrap_or(0.0);
+    if let Some((x, y)) = timeline_view::clip_point(1) {
+        let _ = xdo(&[
+            "mousemove",
+            "--window",
+            &wid,
+            &format!("{}", x as i32),
+            &format!("{}", y as i32),
+        ]);
+        sleep_ms(100);
+        let _ = xdo(&["mousedown", "1"]);
+        for k in 1..=10 {
+            sleep_ms(30);
+            let _ = xdo(&[
+                "mousemove",
+                "--window",
+                &wid,
+                &format!("{}", x as i32 + 6 * k),
+                &format!("{}", y as i32),
+            ]);
+        }
+        let _ = xdo(&["mouseup", "1"]);
+        sleep_ms(400);
+        let gap1 = a
+            .state()
+            .project
+            .tracks
+            .get(1)
+            .map(|t| t.gap)
+            .unwrap_or(0.0);
+        if gap1 <= gap0 + 0.05 {
+            fail.push(format!(
+                "dragging the clip did not move it: gap {gap0} -> {gap1}"
+            ));
+        }
+        // Split at a playhead inside track 1.
+        let start = a
+            .state()
+            .layout()
+            .tracks
+            .first()
+            .map(|s| s.start)
+            .unwrap_or(0.0);
+        a.seek_time(start + 1.5);
+        sleep_ms(200);
+        let _ = xdo(&["key", "s"]);
+        sleep_ms(400);
+        let clips = a
+            .state()
+            .project
+            .tracks
+            .first()
+            .map(|t| t.clips.len())
+            .unwrap_or(0);
+        if clips != 1 {
+            fail.push(format!("S did not split track 1 ({clips} extra clips)"));
+        }
+        let _ = xdo(&["key", "ctrl+z"]);
+        sleep_ms(400);
+        let clips = a
+            .state()
+            .project
+            .tracks
+            .first()
+            .map(|t| t.clips.len())
+            .unwrap_or(9);
+        if clips != 0 {
+            fail.push("Ctrl+Z did not undo the split".into());
+        }
+    } else {
+        fail.push("no clip on the timeline".into());
+    }
+    set_page(&a.shared, PAGE_ALBUM);
+    fail
+}
+
+/// The smoke test: wait for the window and the tracks, drive the window
+/// (when xdotool is there), render every deliverable through the same
+/// command as the RENDER button, check the files, close.
 fn smoke_test(a: &Arc<App>, dir: &Path, stop: &AtomicBool) -> bool {
     let t0 = std::time::Instant::now();
     let wait = |secs: u64| t0.elapsed().as_secs() < secs;
@@ -786,23 +968,41 @@ fn smoke_test(a: &Arc<App>, dir: &Path, stop: &AtomicBool) -> bool {
         if ready {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        sleep_ms(100);
     }
-    // Play a little.
+    let mut ok = true;
+    if std::env::var_os("DISPLAY").is_some()
+        && std::process::Command::new("xdotool")
+            .arg("version")
+            .output()
+            .is_ok()
+    {
+        let f = gui_steps(a);
+        for e in &f {
+            eprintln!("GUI: {e}");
+        }
+        println!("GUI steps: {}", if f.is_empty() { "ok" } else { "FAILED" });
+        ok &= f.is_empty();
+    } else {
+        println!("GUI steps skipped (no xdotool)");
+    }
+    // Play a little through the timeline.
+    a.seek_time(0.0);
     a.ctl.playing.store(true, Ordering::Relaxed);
-    std::thread::sleep(std::time::Duration::from_millis(800));
+    sleep_ms(800);
     a.ctl.playing.store(false, Ordering::Relaxed);
     a.rendering.store(true, Ordering::Relaxed);
     a.job(Job::Render);
-    while wait(600) && a.rendering.load(Ordering::Relaxed) {
-        std::thread::sleep(std::time::Duration::from_millis(100));
+    while wait(900) && a.rendering.load(Ordering::Relaxed) {
+        sleep_ms(100);
     }
-    let ok = {
+    let have_ffmpeg = nirumasterlab_core::codec::have_ffmpeg();
+    ok &= {
         let st = a.state();
         match &st.outcome {
             Some(o) => {
                 let root = &o.folder;
-                let files = [
+                let mut files = vec![
                     "Digital/01 Procession.wav",
                     "Digital/01 Procession.flac",
                     "Digital/Report.html",
@@ -813,11 +1013,25 @@ fn smoke_test(a: &Arc<App>, dir: &Path, stop: &AtomicBool) -> bool {
                     "Tape/Reference tones.wav",
                     "Summary.txt",
                 ];
-                let missing: Vec<&str> = files
+                if have_ffmpeg {
+                    files.push("Digital/01 Procession.m4a");
+                    files.push("Digital/01 Procession.opus");
+                }
+                let mut missing: Vec<String> = files
                     .iter()
-                    .copied()
                     .filter(|f| !root.join(f).exists())
+                    .map(|f| f.to_string())
                     .collect();
+                let cues = std::fs::read_dir(root.join("Digital"))
+                    .map(|d| {
+                        d.filter_map(|e| e.ok())
+                            .filter(|e| e.path().extension().is_some_and(|x| x == "cue"))
+                            .count()
+                    })
+                    .unwrap_or(0);
+                if cues == 0 {
+                    missing.push("the album file's CUE sheet".into());
+                }
                 for r in &o.reports {
                     println!("{:<8} {}", r.kind, r.verdict().word());
                 }
