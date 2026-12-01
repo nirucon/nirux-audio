@@ -18,7 +18,7 @@ jobs:
       - name: Test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xdotool lilv-utils
+          sudo apt-get install -y xvfb xdotool lilv-utils lame flac ffmpeg
       - name: Format
         run: cargo fmt --all -- --check
       - name: Clippy
@@ -34,6 +34,14 @@ jobs:
           T=$(mktemp -d)
           HOME="$T" XDG_CONFIG_HOME="$T/.config" XDG_DATA_HOME="$T/.local/share" DISPLAY=:99 \
             target/release/xtask hosttest "$RUNNER_TEMP/dist"
+      - name: NIRUMASTERLAB app, a generated album to every deliverable (window on Xvfb)
+        run: |
+          pgrep -f "Xvfb :99" >/dev/null || { Xvfb :99 -screen 0 1600x1000x24 -nolisten tcp -noreset & sleep 2; }
+          T=$(mktemp -d)
+          HOME="$T" XDG_CONFIG_HOME="$T/.config" XDG_DATA_HOME="$T/.local/share" DISPLAY=:99 NIRUMASTERLAB_AUDIO=null \
+            timeout 600 target/release/nirumasterlab --smoke-test "$T/smoke"
+          T2=$(mktemp -d)
+          HOME="$T2" target/release/nirumasterlab --render "$T/smoke/Smoke.nmlab" || test $? -eq 1
       - name: clap-validator on every CLAP plugin
         run: |
           cargo install --locked --git https://github.com/free-audio/clap-validator --rev e11b52b57d44f6304108fd0bfa269ea4a804d7c2 --root "$RUNNER_TEMP/cv" clap-validator
@@ -59,12 +67,16 @@ jobs:
           HOME="$T" CARGO_HOME="$R/.cargo" RUSTUP_HOME="$R/.rustup" \
             CARGO_TARGET_DIR="$PWD/target" bash ./install.sh --no-deps
           HOME="$T" "$T/.local/bin/nirux-audio" doctor
+          HOME="$T" "$T/.local/bin/nirumasterlab" --version | grep -q NIRUMASTERLAB
+          test -f "$T/.local/share/applications/nirumasterlab.desktop"
           HOME="$T" "$T/.local/bin/nirux-audio" kits --help
           mkdir -p "$T/Music/Drum-machines"
           HOME="$T" "$T/.local/bin/nirux-audio" kits --dry-run
           HOME="$T" bash ./uninstall.sh --purge
           test ! -e "$T/.clap/NIRUTAPE.clap"
           test ! -e "$T/.local/lib/nirux-audio"
+          test ! -e "$T/.local/bin/nirumasterlab"
+          test ! -e "$T/.local/share/applications/nirumasterlab.desktop"
       - name: Shell scripts
         run: bash -n install.sh && bash -n uninstall.sh && bash -n bin/nirux-audio
 

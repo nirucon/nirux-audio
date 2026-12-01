@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=NIRUMASTERLAB
+GenericName=Mastering Lab
+Comment=Master albums and deliver them for streaming, download, CD (DDP), vinyl and tape
+Exec=@BIN@/nirumasterlab %F
+Icon=nirumasterlab
+Terminal=false
+Categories=AudioVideo;Audio;
+Keywords=mastering;master;album;DDP;CD;vinyl;tape;loudness;FLAC;MP3;
+MimeType=audio/x-wav;audio/flac;audio/x-flac;audio/x-aiff;audio/mpeg;audio/ogg;
+StartupWMClass=nirumasterlab

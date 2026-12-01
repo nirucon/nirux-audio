@@ -429,6 +429,7 @@ pub fn meters_mouse(
 }
 
 pub fn meters_help(x: f32, y: f32, rect: R, show_learn: bool) -> Option<String> {
+    let (x, y) = (x + rect.x, y + rect.y);
     if reset_button(rect).contains(x, y) {
         return Some("Start the measurements again".into());
     }

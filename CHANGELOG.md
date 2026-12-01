@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.12.0 (unreleased)
+
+- **NIRUMASTERLAB, a mastering lab:** from finished mixes to a release in
+  every format, as an app (`nirumasterlab`, with a desktop entry and an
+  icon) and a CLAP and VST3 plugin for the master bus, sharing one chain
+  and the same presets.
+  - Eight macros: Loudness (with Auto level), Weight, Warmth, Air, Glue,
+    Width, Clarity and Tape; the detail on the Advanced page (EQ with a
+    linear phase render, dynamic EQ, de-esser, multiband, glue, tube,
+    console and transformer colour, a tape model with speed and
+    formulation, stereo, soft clip, an 8x true-peak limiter, dither).
+  - Album work: order, gaps, crossfades, fades, edit points, a track chain
+    per track, metadata with ISRC, UPC/EAN and CD-Text, an overview of the
+    album's loudness and consistency, Track or Album level matching,
+    reference tracks.
+  - Deliverables with automatic checks and reports (text, HTML, MD5):
+    digital (WAV/BWF, FLAC, MP3 through lame or ffmpeg, with a true-peak
+    check after MP3 and AAC encoding), CD (16-bit, DDP 2.0 read back after
+    writing, CUE/BIN, Red Book checks), vinyl (sides, timing sheet, low end,
+    phase, top end and inner groove checks) and tape (sides, reference
+    tones, a saturation preview).
+  - A DDP reader: verify, list, play and export as WAV or FLAC.
+  - Playback through PipeWire's JACK, ALSA or a silent output; previews of
+    CD, vinyl, tape, platform levels and the codec; level matched A/B.
+  - Projects in TOML (`.nmlab`); `nirumasterlab --render` renders without a
+    window. 49 presets for the dark and heavy styles and a vintage family,
+    with golden outputs.
+- `nirux-audio doctor` reports NIRUMASTERLAB, lame, ffmpeg and the JACK
+  library; `install.sh` and `uninstall.sh` install and remove the app, its
+  desktop entry and its icon.
+- The kit: a top-level window for standalone apps (`window::run_app`), a
+  LUFS unit for parameters, and `NIRUAUDIO_SNAP_PAGE` for pictures of a
+  paged editor.
+
 ## 0.11.0 (2026-11-30)
 
 - **A file browser for every plugin that loads files.** Clicking a file

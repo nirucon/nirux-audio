@@ -1713,15 +1713,24 @@ fn transport(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
 
 // ---------------------------------------------------------------- mouse
 
-pub fn help(id: u32, x: f32, y: f32) -> Option<String> {
-    find(id, x, y)
+/// `x`, `y` are inside the display (the kit passes them so).
+pub fn help(id: u32, x: f32, y: f32, rect: R) -> Option<String> {
+    find(id, x + rect.x, y + rect.y)
         .map(|(_, _, h)| h.to_string())
         .filter(|h| !h.is_empty())
 }
 
+/// `x`, `y` are inside the display (the kit passes them so).
 pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
     let Some(a) = app() else { return false };
+    let (x, y) = (x + rect.x, y + rect.y);
     let found = find(id, x, y);
+    if std::env::var_os("NIRUMASTERLAB_DEBUG").is_some() {
+        eprintln!(
+            "mouse {id} {ev:?} at {x:.0},{y:.0}: {:?}",
+            found.map(|f| f.1)
+        );
+    }
     match ev {
         MouseEvent::Down {
             button: 1, double, ..
@@ -1771,10 +1780,7 @@ pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) 
             a.changed();
             true
         }
-        _ => {
-            let _ = rect;
-            false
-        }
+        _ => false,
     }
 }
 

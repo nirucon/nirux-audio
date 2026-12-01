@@ -54,6 +54,13 @@ CLAP host that let it sleep to process again. `gui::editor::{button, lamp,
 knob, label}` draw the kit's own controls for plugins that draw their pages
 themselves.
 
+More in 0.12: `gui::window::run_app` runs an editor as a standalone app's
+main window (a top-level X11 window with a title, an icon, the window
+manager's close button and a fixed size) on the calling thread; the app's
+own pages are `Widget::Display`s and its type implements `Plugin` only to
+describe the editor (NIRUMASTERLAB's `src/lab`). `Unit::Lufs` shows a
+loudness ("-14.0 LUFS"). `NIRUAUDIO_SNAP_PAGE=N` makes `snap` show page N.
+
 Other hooks: `latency` and `needs_restart` (the host restarts the plugin when
 its latency must change), `tail_samples`, `self_noise`, `lv2()` (false for
 plugins that load files), `Context::transport` (tempo, song position,

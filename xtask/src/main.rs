@@ -41,6 +41,7 @@ const PLUGINS: &[&str] = &[
     "nirumood",
     "nirustrip",
     "nirudrums",
+    "nirumasterlab",
 ];
 
 fn root() -> PathBuf {
@@ -140,11 +141,27 @@ fn bundle(out: &Path) {
             std::fs::copy(&bin, dir.join(tool)).unwrap();
         }
     }
+    for app in APPS {
+        let bin = target.join("release").join(app);
+        assert!(bin.exists(), "the app {app} was not built");
+        let dir = out.join("apps");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(&bin, dir.join(app)).unwrap();
+        for ext in ["desktop", "svg"] {
+            let src = root().join("assets").join(format!("{app}.{ext}"));
+            std::fs::copy(&src, dir.join(format!("{app}.{ext}")))
+                .unwrap_or_else(|e| panic!("{}: {e}", src.display()));
+        }
+    }
 }
 
 /// Command-line tools built with the plugins (bin targets of plugin
 /// crates), installed to ~/.local/lib/nirux-audio/.
 const TOOLS: &[&str] = &["nirux-audio-kits"];
+
+/// Apps built with the plugins (bin targets of plugin crates), installed
+/// to ~/.local/bin with a desktop entry and an icon from assets/.
+const APPS: &[&str] = &["nirumasterlab"];
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

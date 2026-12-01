@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.11.0, twenty-five plugins** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.12.0, twenty-six plugins and the NIRUMASTERLAB app** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 
@@ -37,6 +37,7 @@ tracks and mixes.
 | [NIRUMOOD](#nirumood) | Classic ladder-filter analog synthesizer with tempo sweeps and an arpeggiator | CLAP, VST3 (instrument) |
 | [NIRUSTRIP](#nirustrip) | Vintage console channel strip: eight desks, preamp, transformers, EQ and dynamics | CLAP, VST3, LV2 |
 | [NIRUDRUMS](#nirudrums) | Sampled acoustic drums with multi-mic kits, a human drummer, 15 outputs and SFZ kits of your drum machines | CLAP, VST3 (instrument) |
+| [NIRUMASTERLAB](#nirumasterlab) | Mastering lab: an app for albums and deliverables (digital, CD/DDP, vinyl, tape) and a master bus plugin with eight macros | App, CLAP, VST3 |
 
 Every plugin has presets grouped by use, A/B compare, your own presets, and
 no latency unless it says so (NIRUVOC's resonance suppressor, NIRUMASTER's
@@ -580,6 +581,72 @@ browser to pick a kit file (SFZ, DrumGizmo) or a kit folder (USE THIS
 FOLDER) from your places, favourites or a search.
 [Notes](plugins/nirudrums/NOTES.md)
 
+## NIRUMASTERLAB
+
+![NIRUMASTERLAB, the app's album page](docs/screenshots/nirumasterlab-app-album.png)
+
+From finished mixes to a release in every format: an app for whole albums
+and a plugin for the master bus, sharing one mastering chain and the same
+presets.
+
+**Eight macros** do the musical work: **Loudness** (the target; Auto level
+sets the input and the drive into the true-peak limiter for it),
+**Weight** (body without mud, or leaner), **Warmth** (tube, console or
+transformer harmonics and a softer top), **Air**, **Glue** (bus
+compression that keeps the punch), **Width** (with mono lows), **Clarity**
+(mud and harsh resonances cut only when they stick out) and **Tape**
+(saturation, head bump, the top end of a cassette or a reel, wow and
+flutter, from subtle to obvious). The Advanced page has the detail: EQ
+(minimum phase, linear phase in renders, mid/side air), dynamic EQ, a
+mastering de-esser, multiband and glue, tape speed and formulation, soft
+clip, ceiling, dither.
+
+**The app** (`nirumasterlab`, in the application menu):
+
+* **Album:** add mixes (WAV, RF64/BWF, FLAC, AIFF, MP3, Ogg), order them,
+  gaps, crossfades, fades and edit points, a track chain per track (trim,
+  level offset, tilt, low, air) before the album chain, metadata (titles,
+  artists, ISRC, UPC/EAN, CD-Text), and an overview of every track's
+  loudness with the album's consistency. Track mode puts each track on the
+  target; Album mode keeps the record's own dynamics.
+* **Listen:** playback through PipeWire (its JACK, or ALSA), the master
+  live as you turn the macros, level matched A/B against the mix and a
+  reference track, and previews of the deliverables: CD 16-bit, vinyl,
+  tape, the streaming platforms' levels (approximations) and the codec.
+* **Deliver**, all at once, each with automatic checks and a report (text
+  and HTML, with MD5 checksums):
+  * Digital: WAV (BWF, ISRC, loudness) and FLAC (tags, ISRC, cover) at 44.1,
+    48 or 96 kHz, MP3 320 or V0 with ID3 (needs `lame` or `ffmpeg`), the
+    true peak checked again after MP3 and AAC encoding.
+  * CD: 16-bit with dither, frame aligned, pregaps, indexes, ISRC, UPC and
+    CD-Text, Red Book checks, a DDP 2.0 image and CUE/BIN.
+  * Vinyl: a 24-bit WAV per side for 7, 10 or 12 inch at 33 or 45, a timing
+    sheet, checks of the low end, phase, top end, sibilance and the inner
+    grooves; no hard limiting.
+  * Tape: a WAV per side for C46, C60, C90 or a reel, reference tones and a
+    saturation preview.
+* **DDP:** open a DDP image, verify its checksums, see its tracks, PQ codes,
+  ISRCs and CD-Text, play it and export it as WAV or FLAC. The official DDP
+  specification is not public: check images in an established DDP player
+  or with the plant before production.
+* Projects are plain TOML (`.nmlab`) with relative paths. `nirumasterlab
+  --render album.nmlab` renders without a window.
+
+**The plugin** (CLAP, VST3) puts the same chain on the master bus with
+every meter (BS.1770 loudness, LRA, true peak, PLR, correlation, the lows'
+correlation, band balance), live checks for the deliverable you preview and
+Auto level that learns while the song plays. About 2 to 4.5 % of one core
+at 48 kHz, 7.4 ms of latency (reported).
+
+49 presets: three or more for dark ambient, death industrial, industrial
+and EBM, death metal, black metal, doom, funeral doom, sludge and stoner,
+dungeon synth, pagan and neofolk, gothic and darkwave and drone, a vintage
+family (70s Tape Warmth, 80s Cassette Demo, 90s CD Era, Rehearsal Tape
+Black Metal, Warm Reel to Reel, Transformer Warmth) and delivery presets
+such as Vinyl Doom. [Notes](plugins/nirumasterlab/NOTES.md)
+
+![NIRUMASTERLAB, the deliverables](docs/screenshots/nirumasterlab-app-deliver.png)
+
 ## The editor
 
 Every plugin shares the same editor: the logo, a retro LCD with the preset
@@ -682,7 +749,9 @@ nirux extras install nirux-audio
 
 From this repository: `./install.sh` builds the plugins with cargo (it offers
 to install cargo when it is missing) and installs them in `~/.clap`,
-`~/.vst3` and `~/.lv2`, plus the `nirux-audio` command. `./uninstall.sh`
+`~/.vst3` and `~/.lv2`, plus the `nirux-audio` command and the
+NIRUMASTERLAB app (`~/.local/bin/nirumasterlab`, with a desktop entry and
+an icon). `./uninstall.sh`
 removes them (`--purge` also removes your presets, libraries and settings).
 
 Then let the DAW rescan its plugins (REAPER: Options > Preferences >
@@ -701,6 +770,10 @@ NIRUSAMPLE records the desktop or one application with `pw-record` and
 `pw-dump` from PipeWire (Debian: `pipewire-bin`, Void: `pipewire`), and
 uses `ffmpeg` for audio formats it does not read itself, when they are
 installed; everything else works without them.
+NIRUMASTERLAB writes MP3 with `lame` (or ffmpeg's libmp3lame) and checks
+AAC with `ffmpeg` when they are installed (`nirux-audio doctor` says which
+it found); it plays through PipeWire's JACK library (`pipewire-jack`) or
+ALSA.
 NIRUSYNTH and NIRUBEAT are instruments: put them on a track and send it MIDI.
 To use NIRUBEAT's separate outputs in REAPER: set a voice's OUT to an extra
 output, give the track 16 channels (the track's Route button), then

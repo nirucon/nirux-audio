@@ -2,7 +2,12 @@
 # NIRUX AUDIO installer: builds the NIRUX audio plugins from this source
 # tree with cargo and installs them for the current user, in the folders
 # every Linux DAW scans: ~/.clap, ~/.vst3 and ~/.lv2, plus the
-# `nirux-audio` command in ~/.local/bin.
+# `nirux-audio` command and the NIRUMASTERLAB app in ~/.local/bin (with a
+# desktop entry and an icon).
+#
+# Optional at run time (not needed to build): lame (or ffmpeg) for MP3
+# files from NIRUMASTERLAB, PipeWire's JACK library (pipewire-jack) or
+# ALSA for its playback.
 #
 #   ./install.sh            install cargo if it is missing (asks first), build
 #                           and install
@@ -155,7 +160,25 @@ if [[ -d "$STAGE/bin" ]]; then
   done
 fi
 
+# Apps (NIRUMASTERLAB): the program in ~/.local/bin, a desktop entry and
+# an icon, so it is in the application menu and the NIRUX launcher.
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
 mkdir -p "$BIN"
+if [[ -d "$STAGE/apps" ]]; then
+  for app in "$STAGE"/apps/*; do
+    case "$app" in *.desktop|*.svg) continue ;; esac
+    name=$(basename "$app")
+    install -m 0755 "$app" "$BIN/.$name.new.$$"
+    mv -f "$BIN/.$name.new.$$" "$BIN/$name"
+    mkdir -p "$DATA/applications" "$DATA/icons/hicolor/scalable/apps"
+    sed "s|@BIN@|$BIN|" "$STAGE/apps/$name.desktop" > "$DATA/applications/$name.desktop"
+    cp "$STAGE/apps/$name.svg" "$DATA/icons/hicolor/scalable/apps/$name.svg"
+    printf "%s✓%s %s: the app, its desktop entry and icon\n" "$G" "$N" "$name"
+  done
+  command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$DATA/applications" >/dev/null 2>&1 || true
+  command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t "$DATA/icons/hicolor" >/dev/null 2>&1 || true
+fi
+
 sed -e "s|@VERSION@|$VERSION|" -e "s|@PLUGINS@|${plugins[*]}|" bin/nirux-audio > "$BIN/.nirux-audio.new.$$"
 chmod 0755 "$BIN/.nirux-audio.new.$$"
 mv -f "$BIN/.nirux-audio.new.$$" "$BIN/nirux-audio"

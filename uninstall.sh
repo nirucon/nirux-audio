@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Remove the NIRUX audio plugins (CLAP, VST3, LV2) and the nirux-audio command.
+# Remove the NIRUX audio plugins (CLAP, VST3, LV2), the NIRUMASTERLAB app and
+# the nirux-audio command.
 #
 #   ./uninstall.sh           keep your own presets and the editor settings
 #   ./uninstall.sh --purge   also remove ~/.local/share/nirux-audio (your
-#                            presets and NAM/IR libraries) and ~/.config/nirux-audio
+#                            presets, NAM/IR libraries and NIRUMASTERLAB's
+#                            autosave) and ~/.config/nirux-audio
 #
 # Projects that use the plugins keep their settings; they load again when
 # the plugins are installed again.
@@ -13,12 +15,17 @@ DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
 CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}"
 
 # Every plugin this package has ever shipped (name:slug).
-PLUGINS=(NIRUTAPE:nirutape NIRUVERB:niruverb NIRUDELAY:nirudelay NIRUEQ:nirueq NIRUFX:nirufx NIRUVOC:niruvoc NIRUNAM:nirunam NIRUMASTER:nirumaster NIRUDARK:nirudark NIRUSYNTH:nirusynth NIRUBEAT:nirubeat NIRUTUNE:nirutune NIRUMIX:nirumix NIRUSAMPLE:nirusample NIRUSPACE:niruspace NIRUGATE:nirugate NIRUTUNER:nirutuner NIRUDRONE:nirudrone NIRUDIST:nirudist NIRULOFI:nirulofi NIRUCOMP:nirucomp NIRUSOUNDSCAPES:nirusoundscapes NIRUMOOD:nirumood NIRUSTRIP:nirustrip NIRUDRUMS:nirudrums)
+PLUGINS=(NIRUTAPE:nirutape NIRUVERB:niruverb NIRUDELAY:nirudelay NIRUEQ:nirueq NIRUFX:nirufx NIRUVOC:niruvoc NIRUNAM:nirunam NIRUMASTER:nirumaster NIRUDARK:nirudark NIRUSYNTH:nirusynth NIRUBEAT:nirubeat NIRUTUNE:nirutune NIRUMIX:nirumix NIRUSAMPLE:nirusample NIRUSPACE:niruspace NIRUGATE:nirugate NIRUTUNER:nirutuner NIRUDRONE:nirudrone NIRUDIST:nirudist NIRULOFI:nirulofi NIRUCOMP:nirucomp NIRUSOUNDSCAPES:nirusoundscapes NIRUMOOD:nirumood NIRUSTRIP:nirustrip NIRUDRUMS:nirudrums NIRUMASTERLAB:nirumasterlab)
 for p in "${PLUGINS[@]}"; do
   name=${p%%:*}
   rm -rf "$HOME/.clap/$name.clap" "$HOME/.vst3/$name.vst3" "$HOME/.lv2/$name.lv2"
 done
 rm -f "$HOME/.local/bin/nirux-audio"
+# Apps: the program, its desktop entry and its icon.
+for app in nirumasterlab; do
+  rm -f "$HOME/.local/bin/$app" "$DATA/applications/$app.desktop" "$DATA/icons/hicolor/scalable/apps/$app.svg"
+done
+command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$DATA/applications" >/dev/null 2>&1 || true
 rm -rf "$HOME/.local/lib/nirux-audio"
 for p in "${PLUGINS[@]}"; do
   name=${p%%:*}

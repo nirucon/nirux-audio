@@ -168,7 +168,7 @@ impl Plugin for LabUi {
         match id {
             ui::ID_METERS => ui::meters_help(x, y, rect, false),
             ui::ID_CHECKS => None,
-            _ => views::help(id, x, y),
+            _ => views::help(id, x, y, rect),
         }
     }
     fn lcd_note(shared: &Shared) -> String {
