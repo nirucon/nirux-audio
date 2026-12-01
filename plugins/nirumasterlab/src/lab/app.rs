@@ -406,6 +406,34 @@ pub enum Job {
     PlantDocs,
 }
 
+impl Job {
+    fn name(&self) -> &'static str {
+        match self {
+            Job::Probe(_) => "probe",
+            Job::Measure(_) => "measure",
+            Job::Compose(_) => "compose",
+            Job::LoadRef(_) => "load reference",
+            Job::Render => "render",
+            Job::RenderQueue => "render queue",
+            Job::OpenDdp(_) => "open DDP",
+            Job::PlayDdp(_) => "play DDP",
+            Job::ExportDdp(..) => "export DDP",
+            Job::Codec(_) => "codec check",
+            Job::Scan(_) => "error scan",
+            Job::SnapLoudness => "snapshot loudness",
+            Job::ImportMastering(_) => "import mastering",
+            Job::Collect(_) => "collect",
+            Job::ScanPlugins(_) => "scan plugins",
+            Job::LiveInserts => "live inserts",
+            Job::ShowEditor(..) => "show editor",
+            Job::Drives => "drives",
+            Job::Burn => "burn",
+            Job::Verify => "verify",
+            Job::PlantDocs => "plant docs",
+        }
+    }
+}
+
 pub struct App {
     pub shared: Arc<Shared>,
     state: Mutex<State>,
@@ -1594,6 +1622,9 @@ pub fn worker(app: Arc<App>, rx: Receiver<Job>) {
                 })
             };
             if missing {
+                if std::env::var_os("NIRUMASTERLAB_DEBUG").is_some() {
+                    eprintln!("compose track {}", i + 1);
+                }
                 run_job(&app, Job::Compose(i));
             }
         }
@@ -1626,6 +1657,9 @@ pub fn worker(app: Arc<App>, rx: Receiver<Job>) {
             && !app.rendering.load(Ordering::Relaxed)
         {
             if let Some(i) = app.stale_master(g) {
+                if std::env::var_os("NIRUMASTERLAB_DEBUG").is_some() {
+                    eprintln!("measure the master of track {} (gen {g})", i + 1);
+                }
                 app.state().busy = format!("Measuring the master of track {}", i + 1);
                 app.changed();
                 let proj = app.state().project.clone();
@@ -1735,6 +1769,9 @@ pub fn worker(app: Arc<App>, rx: Receiver<Job>) {
 }
 
 fn run_job(app: &Arc<App>, job: Job) {
+    if std::env::var_os("NIRUMASTERLAB_DEBUG").is_some() {
+        eprintln!("job {}", job.name());
+    }
     match job {
         Job::Probe(i) => {
             let (p, key) = {
@@ -1799,7 +1836,19 @@ fn run_job(app: &Arc<App>, job: Job) {
                     inf.rate = rate;
                     inf.peaks = Arc::new(peaks);
                 }
-                measure(app, i, &l, &r, rate);
+                // The master is measured by the worker loop once the
+                // settings rest (one measurement per track, not two).
+                let g = app.shared.generation();
+                let fresh = {
+                    let st = app.state();
+                    st.project.tracks.get(i).is_some_and(|t| {
+                        st.info(i)
+                            .is_some_and(|x| x.measured == master_key(&st.project, t, g))
+                    })
+                };
+                if !fresh {
+                    measure(app, i, &l, &r, rate);
+                }
             }
             app.state().busy.clear();
         }

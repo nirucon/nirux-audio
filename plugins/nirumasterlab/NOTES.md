@@ -351,6 +351,24 @@ Apple's afconvert and afclip, which are macOS only.
   the one-speaker pink noise calibration (-20 dBFS RMS reads 83 dB SPL by
   default) and assumes program weighs like pink noise (about 1 to 2 dB).
 
+### Resource use in 0.13 (i7-1165G7, release, Xvfb, the silent output)
+
+A generated album of 10 tracks (7 min 15 s):
+
+* Idle (stopped, after the masters are measured): about 0.8 % of one core
+  on the Album page and on the Timeline page.
+* Playing: about 16 % with the Master page shown (the chain, the meters,
+  the monitor strip) and about 22 % with the Timeline shown (it redraws
+  its waveforms each time the playhead moves a pixel); the worker also
+  composes the next tracks while playing.
+* Measuring the masters after opening the project (one time, in the
+  background): about 3 to 4 s of CPU per track of half a minute (the
+  chain with the level search, the analysis, the true-peak lane and the
+  tonal spectrum).
+* Render to all four deliverables: 63 s for 435 s of audio (6.9x
+  realtime) on 8 threads.
+* The plugin is unchanged (about 2 to 4.5 % of one core).
+
 ### Runtime packages
 
 | | Debian 13 | Arch | Void |
