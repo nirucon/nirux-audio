@@ -118,12 +118,15 @@ fn snap_app(
         }
         "fixes" => {
             app.edit_sound("Too loud", None, |p, m| {
-                m[nirumasterlab_core::params::LOUDNESS] = -7.5;
-                p.deliver.digital_ceiling = -1.0;
+                m[nirumasterlab_core::params::LOUDNESS] = -8.0;
+                m[nirumasterlab_core::params::AIR] = 40.0;
+                p.deliver.digital_ceiling = -0.5;
             });
-            std::thread::sleep(Duration::from_millis(900));
+            // The masters are measured again with the new sound.
+            std::thread::sleep(Duration::from_secs(15));
             wait(&measured, 300);
-            app.state().ready_kind = 0;
+            // Vinyl: the side lengths and the inner grooves.
+            app.state().ready_kind = 2;
         }
         "match" => {
             // A reference: the same kind of generated mix, brighter, leaner

@@ -694,6 +694,10 @@ clip, ceiling, dither.
 * The timeline's playhead glides at the display's refresh rate, and the
   view glides a page when the playhead nears its edge.
 
+![NIRUMASTERLAB, ready to release: the checks and their fixes](docs/screenshots/nirumasterlab-app-ready.png)
+
+![NIRUMASTERLAB, the Assist panel with a reference matched](docs/screenshots/nirumasterlab-app-match.png)
+
 **New in 0.13: a complete mastering suite.** The pages are Album,
 Timeline, Master, Advanced, Tonal, Inserts, Deliver, Disc, Report and Help.
 

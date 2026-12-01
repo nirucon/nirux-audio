@@ -82,9 +82,8 @@ impl App {
         );
         crate::lab::prefs::update(|x| x.style = s.name.to_string());
         self.status(&format!(
-            "{}: {}, {} ({:.1} LUFS)",
+            "{}, {} {:.1}",
             s.name,
-            s.preset,
             target.name(),
             s.lufs_of(target)
         ));
@@ -162,7 +161,7 @@ impl App {
                 p.style = st.category.to_string();
             },
         );
-        self.status(&format!("Suggestion applied: {} ({})", st.name, s.preset));
+        self.status(&format!("Suggestion: {}", st.name));
     }
 
     /// A fix from the summary, one undoable step, heard at once.
@@ -171,7 +170,7 @@ impl App {
         self.edit_sound(&format!("Fix: {}", fix.label()), None, |p, m| {
             line = readiness::apply(fix, p, m);
         });
-        self.status(&format!("{line} (Ctrl+Z undoes it)"));
+        self.status(&line);
     }
 
     /// One-click deliverables.
@@ -183,7 +182,7 @@ impl App {
             }
         });
         crate::lab::prefs::update(|x| x.bundle = b.key().into());
-        self.status(&format!("{}: {}", b.name(), b.help()));
+        self.status(b.name());
     }
 
     /// Where this project's masters go (the render adds the formats).
@@ -247,11 +246,11 @@ impl App {
     /// `amount` (0 to 1): one undoable step.
     pub fn match_now(&self, amount: f32) {
         let Some(r) = self.match_reference() else {
-            self.status("Add a reference (Album page) or choose a previous album first");
+            self.status("Choose a reference first");
             return;
         };
         let Some((master, _)) = self.album_master() else {
-            self.status("The masters are still being measured");
+            self.status("Still measuring the masters");
             return;
         };
         let current = self.state().project.matched.db();
@@ -272,13 +271,7 @@ impl App {
             };
             m[LOUDNESS] = nirumasterlab_core::refmatch::loudness_target(base, r.lufs, a);
         });
-        self.status(&format!(
-            "Matched to {} at {:.0} %: tone {}, loudness {:.1} LUFS",
-            r.label,
-            a * 100.0,
-            describe(&gains),
-            self.shared.get(LOUDNESS)
-        ));
+        self.status(&format!("Matched at {:.0} %", a * 100.0));
     }
 
     /// The match's amount (tone and loudness together).
@@ -379,7 +372,7 @@ impl App {
             (st.qs_style, st.qs_target, st.qs_bundle)
         };
         if self.state().project.tracks.is_empty() {
-            self.status("Add the songs first (drop them on the window)");
+            self.status("Add the songs first");
             return;
         }
         let style = style
@@ -396,13 +389,7 @@ impl App {
         self.seek_time(0.0);
         self.ctl.playing.store(true, Ordering::Relaxed);
         let s = &STYLES[style];
-        self.status(&format!(
-            "Mastered as {} ({}, {:.1} LUFS) for {}. Listen; RENDER on the summary bar when it is right",
-            s.name.to_lowercase(),
-            target.name(),
-            s.lufs_of(target),
-            b.name()
-        ));
+        self.status(&format!("Mastered: {}, {}", s.name, target.name()));
     }
 
     /// A new project from the app: the masters folder, the last bundle.
@@ -433,7 +420,7 @@ impl App {
             }
             let files = dropped_mixes(&d.paths);
             if files.is_empty() {
-                self.status("Nothing to add: drop WAV, FLAC, AIFF, MP3 or Ogg files or a folder");
+                self.status("No audio files dropped");
                 continue;
             }
             let n = files.len();
@@ -481,7 +468,7 @@ pub fn match_source(app: &App, path: &Path) {
         Ok(m) => {
             let label = m.label.clone();
             app.state().match_ref = Some(m);
-            app.status(&format!("{label} measured: MATCH to use it"));
+            let _ = label;
             app.match_now(1.0);
         }
         Err(e) => app.status(&e),

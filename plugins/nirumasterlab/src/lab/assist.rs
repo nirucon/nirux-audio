@@ -165,7 +165,7 @@ fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         );
     }
     // The suggestion.
-    let mid = R::new(top.x, top.bottom() + 6.0, top.w, 92.0);
+    let mid = R::new(top.x, top.bottom() + 6.0, top.w, 84.0);
     panel(c, mid, pal, "SUGGESTED FROM THE MIXES");
     match a.suggestion() {
         Some(sg) => {
@@ -193,7 +193,7 @@ fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
                 "APPLY",
                 false,
                 Act::Cmd(APPLY),
-                "Load it (one step: Ctrl+Z undoes it)",
+                "Load it; Ctrl+Z undoes it. REF (R) plays level matched",
             );
         }
         None => {
@@ -281,38 +281,24 @@ fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             .unwrap_or_default();
         format!("{name}: {}", describe(&matched.gains))
     };
-    let lines = wrap(c, &label, 9.0, w - 96.0);
+    let lines = wrap(c, &label, 9.0, w - 130.0);
     for (k, l) in lines.iter().take(2).enumerate() {
-        c.text(
-            Face::Sans,
-            9.0,
-            x,
-            ay + k as f32 * 13.0,
-            Align::Left,
-            ink(pal),
-            0.85,
-            l,
-        );
+        let y = ay + k as f32 * 13.0;
+        c.text(Face::Sans, 9.0, x, y, Align::Left, ink(pal), 0.85, l);
     }
     if !matched.gains.is_empty() {
+        caption(c, bot.right() - 122.0, ay + 4.0, pal, "AMOUNT %");
         fields::field(
             c,
             ID,
-            R::new(bot.right() - 88.0, ay - 4.0, 80.0, 31.0),
+            R::new(bot.right() - 68.0, ay, 60.0, 20.0),
             pal,
-            "AMOUNT %",
+            "",
             FieldId::MatchAmount,
             &format!("{:.0}", matched.amount * 100.0),
             "How far toward the reference (tone and loudness)",
         );
     }
-    caption(
-        c,
-        x,
-        bot.bottom() - 13.0,
-        pal,
-        "LISTEN LEVEL MATCHED: REF (R) PLAYS AT THE MASTER'S LOUDNESS",
-    );
 }
 
 fn mouse(ev: MouseEvent, x: f32, y: f32, shared: &Shared) -> bool {
