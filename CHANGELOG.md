@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.13.0 (unreleased)
+## 0.13.0 (2026-12-01)
 
 - **NIRUMASTERLAB becomes a complete mastering suite** (in place of WaveLab,
   Studio One's Project page and HOFA CD-Burn):
