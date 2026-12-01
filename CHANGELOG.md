@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.12.0 (unreleased)
+## 0.12.0 (2026-12-01)
 
 - **NIRUMASTERLAB, a mastering lab:** from finished mixes to a release in
   every format, as an app (`nirumasterlab`, with a desktop entry and an
@@ -35,6 +35,8 @@
   paged editor.
 - Fixed: NIRUMASTER's RESET and AUTO GAIN buttons in the loudness display
   did not answer clicks (the display tested them in the wrong coordinates).
+- `install.sh` adds lame (Debian, Arch and Void) for MP3 export from
+  NIRUMASTERLAB when it is missing; the install goes on without it.
 
 ## 0.11.0 (2026-11-30)
 

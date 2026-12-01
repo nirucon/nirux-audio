@@ -82,6 +82,25 @@ if ! command -v cargo >/dev/null 2>&1; then
   hash -r
 fi
 
+# Optional: lame for MP3 files from NIRUMASTERLAB (the same package name on
+# Debian, Arch and Void). Never stops the install when it cannot be added.
+if [[ $DEPS == 1 ]] && ! command -v lame >/dev/null 2>&1 && [[ $PM != unknown ]]; then
+  want=1
+  if [[ $ASSUME_YES == 0 && -t 0 ]]; then
+    printf "Install lame for MP3 export from NIRUMASTERLAB (sudo)? [Y/n] "
+    read -r ans
+    [[ ${ans:-Y} =~ ^[Yy]$ ]] || want=0
+  fi
+  if [[ $want == 1 ]]; then
+    case $PM in
+      pacman) sudo pacman -S --needed --noconfirm lame ;;
+      xbps) sudo xbps-install -Sy lame ;;
+      apt) sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y lame ;;
+    esac >/dev/null 2>&1 || printf "%sNote:%s lame could not be installed; MP3 export needs lame or ffmpeg.\n" "$Y" "$N"
+    hash -r
+  fi
+fi
+
 rust_ver="$( (rustc --version 2>/dev/null || true) | awk '{print $2}')"
 if [[ -z $rust_ver ]] || [[ "$(printf '%s\n%s\n' 1.85.0 "$rust_ver" | sort -V | head -1)" != 1.85.0 ]]; then
   printf "%sERROR%s Rust 1.85 or newer is needed (found %s). Update it (rustup update) or the distribution's cargo.\n" "$R" "$N" "${rust_ver:-none}"
