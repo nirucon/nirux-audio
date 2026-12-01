@@ -157,6 +157,33 @@ pub struct ToneSettings {
     pub bloom_db: f32,
     /// Warmth and tape soften the very top (high shelf at 9 kHz).
     pub soft_top_db: f32,
+    /// The app's reference match (`refmatch`): gains of a low shelf, seven
+    /// bells and a high shelf at `MATCH_FREQS`. All zero (the plugin, and
+    /// a project without a match): those sections do not run at all.
+    pub match_db: [f32; MATCH_BANDS],
+}
+
+/// The bands of the reference match: a low shelf at 60 Hz, bells an
+/// octave apart from 125 Hz to 8 kHz, a high shelf at 12 kHz.
+pub const MATCH_BANDS: usize = 9;
+pub const MATCH_FREQS: [f32; MATCH_BANDS] = [
+    60.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 12000.0,
+];
+/// The bells' Q: about 1.4 octaves wide, so neighbours overlap into a
+/// smooth curve.
+pub const MATCH_Q: f32 = 1.0;
+
+/// The sections of a match curve.
+pub fn match_design(g: &[f32; MATCH_BANDS], sr: f32) -> [Coefs; MATCH_BANDS] {
+    let mut c = [Coefs::IDENTITY; MATCH_BANDS];
+    for k in 0..MATCH_BANDS {
+        c[k] = match k {
+            0 => shelf_low(sr, MATCH_FREQS[0], 0.7, g[0]),
+            8 => shelf_high(sr, MATCH_FREQS[8], 0.7, g[8]),
+            _ => peaking(sr, MATCH_FREQS[k], MATCH_Q, g[k]),
+        };
+    }
+    c
 }
 
 impl Default for ToneSettings {
@@ -174,11 +201,14 @@ impl Default for ToneSettings {
             tilt_db: 0.0,
             bloom_db: 0.0,
             soft_top_db: 0.0,
+            match_db: [0.0; MATCH_BANDS],
         }
     }
 }
 
-pub const TONE_SECTIONS: usize = 10;
+/// The tone EQ's own sections, then the match's.
+pub const TONE_BASE: usize = 10;
+pub const TONE_SECTIONS: usize = TONE_BASE + MATCH_BANDS;
 
 /// The sections of a tone setting (also used to design the linear phase
 /// version from the same curve).
@@ -197,6 +227,9 @@ pub fn tone_design(t: &ToneSettings, sr: f32) -> [Coefs; TONE_SECTIONS] {
     c[7] = shelf_high(sr, 1000.0, 0.4, 0.5 * t.tilt_db);
     c[8] = shelf_low(sr, 90.0, 0.6, t.bloom_db);
     c[9] = shelf_high(sr, 9000.0, 0.5, t.soft_top_db);
+    if t.match_db.iter().any(|g| *g != 0.0) {
+        c[TONE_BASE..].copy_from_slice(&match_design(&t.match_db, sr));
+    }
     c
 }
 
@@ -210,11 +243,15 @@ pub fn tone_response_db(t: &ToneSettings, sr: f32, f: f32) -> f32 {
     (10.0 * m.max(1e-30).log10()) as f32
 }
 
+const PACK: usize = 11 + MATCH_BANDS;
+
 pub struct ToneEq {
     sr: f32,
     s: [[Section; TONE_SECTIONS]; 2],
-    cur: [Glide; 11],
+    cur: [Glide; PACK],
     designed: Option<ToneSettings>,
+    /// The sections that run: the match's only while it is not flat.
+    active: usize,
 }
 
 impl ToneEq {
@@ -223,14 +260,16 @@ impl ToneEq {
         let mut e = ToneEq {
             sr,
             s: [[Section::default(); TONE_SECTIONS]; 2],
-            cur: [Glide::new(0.0, sr); 11],
+            cur: [Glide::new(0.0, sr); PACK],
             designed: None,
+            active: TONE_BASE,
         };
         e.jump(&d);
         e
     }
 
-    fn pack(t: &ToneSettings) -> [f32; 11] {
+    fn pack(t: &ToneSettings) -> [f32; PACK] {
+        let m = &t.match_db;
         [
             t.lowcut.max(10.0).ln(),
             t.low_freq.ln(),
@@ -243,6 +282,15 @@ impl ToneEq {
             t.tilt_db,
             t.bloom_db + 1e-3 * t.dip_db,
             t.soft_top_db,
+            m[0],
+            m[1],
+            m[2],
+            m[3],
+            m[4],
+            m[5],
+            m[6],
+            m[7],
+            m[8],
         ]
     }
 
@@ -264,6 +312,16 @@ impl ToneEq {
                 s.c = *c;
             }
         }
+        let on = t.match_db.iter().any(|g| *g != 0.0);
+        if on && self.active == TONE_BASE {
+            // The match comes in from flat: its sections start clean.
+            for ch in self.s.iter_mut() {
+                for s in ch[TONE_BASE..].iter_mut() {
+                    s.reset();
+                }
+            }
+        }
+        self.active = if on { TONE_SECTIONS } else { TONE_BASE };
         self.designed = Some(t);
     }
 
@@ -307,13 +365,21 @@ impl ToneEq {
             tilt_db: c[8].v,
             bloom_db: t.bloom_db,
             soft_top_db: c[10].v,
+            match_db: std::array::from_fn(|k| c[11 + k].v),
         };
         self.design(g);
     }
 
     #[inline]
     pub fn tick(&mut self, l: f64, r: f64) -> (f64, f64) {
-        (cascade(&mut self.s[0], l), cascade(&mut self.s[1], r))
+        if self.active == TONE_BASE {
+            (
+                cascade(&mut self.s[0][..TONE_BASE], l),
+                cascade(&mut self.s[1][..TONE_BASE], r),
+            )
+        } else {
+            (cascade(&mut self.s[0], l), cascade(&mut self.s[1], r))
+        }
     }
 }
 

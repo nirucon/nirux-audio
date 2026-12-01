@@ -206,7 +206,12 @@ pub struct EditorSpec {
     /// (a moving playhead over a waveform redraws nothing else).
     pub overlay: Option<OverlayFn>,
     pub overlay_look: Option<LookFn>,
+    /// Frames a second wanted now (`Plugin::frame_rate`; 0: the kit's pace).
+    pub frame_rate: Option<FrameRateFn>,
 }
+
+/// `Plugin::frame_rate`.
+pub type FrameRateFn = fn(&Shared) -> u32;
 
 /// `EditorSpec::widget_page`: the widget is on every page.
 pub const ALL_PAGES: u8 = 255;
@@ -914,6 +919,16 @@ impl Editor {
 
     // ------------------------------------------------------------ input
 
+    /// A point in the window's pixels in the editor's logical pixels.
+    pub fn logical_point(&self, x: f32, y: f32) -> (f32, f32) {
+        self.to_logical(x, y)
+    }
+
+    /// Draw frames for a moment (something arrived from outside).
+    pub fn wake(&mut self) {
+        self.active_until = Instant::now() + Duration::from_millis(600);
+    }
+
     fn to_logical(&self, x: f32, y: f32) -> (f32, f32) {
         let (ox, oy) = (self.off.0 as f32, self.off.1 as f32);
         ((x - ox) / self.scale(), (y - oy) / self.scale())
@@ -977,7 +992,7 @@ impl Editor {
             }
         }
         for k in 0..self.spec.pages.len() {
-            if self.tab_rect(k).contains(x, y) {
+            if self.spec.page_tabs.w > 0.0 && self.tab_rect(k).contains(x, y) {
                 return Some(Hit::Page(k));
             }
         }
@@ -2703,7 +2718,8 @@ impl Editor {
 
     /// Whether the editor wants frames soon (moving needles, reels, a drag).
     pub fn busy(&self) -> bool {
-        self.drag.is_some()
+        self.frame_rate() > 0
+            || self.drag.is_some()
             || self.shared.text_focused()
             || Instant::now() < self.active_until
             || self.message.is_some()
@@ -2713,6 +2729,11 @@ impl Editor {
                 .as_ref()
                 .zip(self.files.as_ref())
                 .is_some_and(|(b, f)| b.busy(f))
+    }
+
+    /// The frames a second the plugin wants now (0: the kit's own pace).
+    pub fn frame_rate(&self) -> u32 {
+        self.spec.frame_rate.map_or(0, |f| f(&self.shared))
     }
 
     /// Advance and draw what changed; returns dirty rectangles in device pixels.
@@ -3081,7 +3102,8 @@ impl Editor {
         if self.browser.is_some() {
             return self.draw_browser(full, dirty);
         }
-        if !self.spec.pages.is_empty() {
+        // A zero-width tab row: the plugin draws its own tabs.
+        if !self.spec.pages.is_empty() && self.spec.page_tabs.w > 0.0 {
             let tl = Look::Header(format!("{}|{:?}", self.page, self.hover));
             if full || tl != self.tabs_look {
                 let r = self.spec.page_tabs.grow(1.0);

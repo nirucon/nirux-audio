@@ -381,6 +381,219 @@ impl PinkNoise {
     }
 }
 
+// ---------------------------------------------------------------- sim
+
+/// Listening simulations: rough models of small playback systems, for
+/// the monitor only (never rendered, never metered). They are
+/// approximations from published and typical responses (a phone's small
+/// speaker, laptop speakers, a car cabin, earbuds, a small Bluetooth
+/// speaker), meant to answer "does the bass line survive, is the vocal
+/// or the lead still there, is it harsh", not to imitate a product.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ListenSim {
+    #[default]
+    Off,
+    Phone,
+    Laptop,
+    Car,
+    Earbuds,
+    Speaker,
+}
+
+impl ListenSim {
+    pub const ALL: [ListenSim; 6] = [
+        ListenSim::Off,
+        ListenSim::Phone,
+        ListenSim::Laptop,
+        ListenSim::Car,
+        ListenSim::Earbuds,
+        ListenSim::Speaker,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ListenSim::Off => "OFF",
+            ListenSim::Phone => "PHONE",
+            ListenSim::Laptop => "LAPTOP",
+            ListenSim::Car => "CAR",
+            ListenSim::Earbuds => "EARBUDS",
+            ListenSim::Speaker => "BT SPEAKER",
+        }
+    }
+
+    pub fn from_index(i: u32) -> ListenSim {
+        ListenSim::ALL[(i as usize).min(5)]
+    }
+
+    /// Whether it sums to mono (single small speakers).
+    pub fn mono(self) -> bool {
+        matches!(self, ListenSim::Phone | ListenSim::Speaker)
+    }
+
+    /// The sections: (kind, Hz, Q, dB) with kind 0 high-pass, 1 low-pass,
+    /// 2 bell, 3 low shelf, 4 high shelf.
+    fn sections(self) -> &'static [(u8, f32, f32, f32)] {
+        match self {
+            ListenSim::Off => &[],
+            // A phone speaker: almost nothing below 400 Hz, a presence
+            // peak, rolled off above 10 kHz.
+            ListenSim::Phone => &[
+                (0, 380.0, 0.9, 0.0),
+                (0, 380.0, 0.6, 0.0),
+                (2, 2500.0, 1.2, 5.0),
+                (2, 900.0, 1.0, 2.0),
+                (1, 10000.0, 0.7, 0.0),
+            ],
+            // Laptop speakers: a little more low end, a boxy mid, a hard
+            // top around 5 kHz.
+            ListenSim::Laptop => &[
+                (0, 180.0, 0.9, 0.0),
+                (0, 180.0, 0.6, 0.0),
+                (2, 600.0, 1.2, 3.0),
+                (2, 4500.0, 1.5, 4.0),
+                (1, 14000.0, 0.7, 0.0),
+            ],
+            // A car: cabin gain in the low end, a dip in the low mids from
+            // the seating position, road noise masking the top.
+            ListenSim::Car => &[
+                (0, 30.0, 0.7, 0.0),
+                (3, 80.0, 0.7, 6.0),
+                (2, 250.0, 1.0, -3.0),
+                (4, 8000.0, 0.7, -4.0),
+            ],
+            // Earbuds: a bass lift, a bright 3 kHz, a dark top.
+            ListenSim::Earbuds => &[
+                (0, 25.0, 0.7, 0.0),
+                (3, 120.0, 0.7, 4.0),
+                (2, 3200.0, 1.5, 4.0),
+                (4, 10000.0, 0.7, -5.0),
+            ],
+            // A small Bluetooth speaker: a port bump at 120 Hz over a
+            // steep cut below it, mono, a soft top.
+            ListenSim::Speaker => &[
+                (0, 90.0, 0.9, 0.0),
+                (0, 90.0, 0.6, 0.0),
+                (2, 130.0, 1.4, 5.0),
+                (2, 2000.0, 1.0, 2.0),
+                (1, 12000.0, 0.7, 0.0),
+            ],
+        }
+    }
+
+    /// The model's magnitude at `f` (dB), for the tests and the label.
+    pub fn response_db(self, sr: f32, f: f32) -> f32 {
+        let mut m = 1.0f64;
+        for c in design_sim(self, sr).iter().take(SIM_SECTIONS) {
+            m *= c.mag2(sr, f);
+        }
+        (10.0 * m.max(1e-30).log10()) as f32
+    }
+}
+
+const SIM_SECTIONS: usize = 5;
+
+fn design_sim(s: ListenSim, sr: f32) -> [crate::filters::Coefs; SIM_SECTIONS] {
+    use crate::filters::Coefs;
+    let mut c = [Coefs::IDENTITY; SIM_SECTIONS];
+    for (k, &(kind, f, q, db)) in s.sections().iter().enumerate().take(SIM_SECTIONS) {
+        let f = f.min(sr * 0.45);
+        c[k] = match kind {
+            0 => Coefs::high_pass(sr, f, q as f64),
+            1 => Coefs::low_pass(sr, f, q as f64),
+            2 => crate::blocks::peaking(sr, f, q, db),
+            3 => Coefs::low_shelf(sr, f, q, db),
+            _ => Coefs::high_shelf(sr, f, q, db),
+        };
+    }
+    c
+}
+
+/// The simulation as the audio thread runs it: filters designed when the
+/// model changes (no allocation), the switch crossfaded over 30 ms.
+pub struct SimFilter {
+    sr: f32,
+    cur: ListenSim,
+    s: [[crate::filters::Section; SIM_SECTIONS]; 2],
+    /// The crossfade: from the old output (dry or the old model) to the new.
+    fade: f32,
+    step: f32,
+    gain: f32,
+}
+
+impl SimFilter {
+    pub fn new(sr: f32) -> Self {
+        SimFilter {
+            sr,
+            cur: ListenSim::Off,
+            s: Default::default(),
+            fade: 1.0,
+            step: 1.0 / (0.030 * sr).max(1.0),
+            gain: 1.0,
+        }
+    }
+
+    pub fn current(&self) -> ListenSim {
+        self.cur
+    }
+
+    /// Process in place. Realtime safe.
+    pub fn process(&mut self, sim: ListenSim, l: &mut [f32], r: &mut [f32]) {
+        if sim != self.cur {
+            self.cur = sim;
+            let c = design_sim(sim, self.sr);
+            for ch in self.s.iter_mut() {
+                for (sec, c) in ch.iter_mut().zip(c.iter()) {
+                    sec.c = *c;
+                    sec.reset();
+                }
+            }
+            // The models take some level away: about as loud as before.
+            self.gain = db_to_gain(match sim {
+                ListenSim::Phone => 4.0,
+                ListenSim::Laptop => 2.0,
+                ListenSim::Speaker => 1.0,
+                ListenSim::Car => -1.0,
+                ListenSim::Earbuds => -1.0,
+                ListenSim::Off => 0.0,
+            });
+            self.fade = 0.0;
+        }
+        if self.cur == ListenSim::Off && self.fade >= 1.0 {
+            return;
+        }
+        let mono = self.cur.mono();
+        let n = l.len().min(r.len());
+        for i in 0..n {
+            let (x, y) = (l[i], r[i]);
+            let (a, b) = if mono {
+                let m = (x + y) as f64 * 0.5;
+                (m, m)
+            } else {
+                (x as f64, y as f64)
+            };
+            let mut fa = a;
+            let mut fb = b;
+            if self.cur != ListenSim::Off {
+                fa = crate::filters::cascade(&mut self.s[0], fa) * self.gain as f64;
+                fb = if mono {
+                    fa
+                } else {
+                    crate::filters::cascade(&mut self.s[1], fb) * self.gain as f64
+                };
+            }
+            if self.fade < 1.0 {
+                self.fade = (self.fade + self.step).min(1.0);
+                let t = self.fade as f64;
+                l[i] = (x as f64 * (1.0 - t) + fa * t) as f32;
+                r[i] = (y as f64 * (1.0 - t) + fb * t) as f32;
+            } else {
+                l[i] = fa as f32;
+                r[i] = fb as f32;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -600,5 +813,42 @@ mod tests {
         let mut b2 = vec![1.0f32; 512];
         p.process(&mut a2, &mut b2);
         assert!(b2.iter().all(|v| *v == 0.0) && a2.iter().any(|v| *v != 0.0));
+    }
+
+    #[test]
+    fn listening_simulations_shape_the_sound() {
+        let sr = 48000.0;
+        // The phone loses the bass, keeps the presence.
+        assert!(ListenSim::Phone.response_db(sr, 60.0) < -20.0);
+        assert!(ListenSim::Phone.response_db(sr, 2500.0) > 3.0);
+        assert!(ListenSim::Laptop.response_db(sr, 60.0) < -10.0);
+        assert!(ListenSim::Car.response_db(sr, 60.0) > 3.0);
+        assert!(ListenSim::Car.response_db(sr, 12000.0) < -2.0);
+        assert!(ListenSim::Earbuds.response_db(sr, 100.0) > 2.0);
+        assert!(ListenSim::Speaker.response_db(sr, 40.0) < -10.0);
+        assert!(ListenSim::Speaker.response_db(sr, 130.0) > 0.0);
+        assert!(ListenSim::Off.response_db(sr, 1000.0).abs() < 1e-6);
+        assert!(ListenSim::Phone.mono() && !ListenSim::Car.mono());
+        for (k, s) in ListenSim::ALL.iter().enumerate() {
+            assert_eq!(ListenSim::from_index(k as u32), *s);
+            assert!(!s.name().is_empty());
+        }
+        // Off is a pure pass; a switch is crossfaded and stays bounded.
+        let mut f = SimFilter::new(sr);
+        let x: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+        let (mut l, mut r) = (x.clone(), x.clone());
+        f.process(ListenSim::Off, &mut l, &mut r);
+        assert_eq!(l, x);
+        let (mut l, mut r) = (x.clone(), x.clone());
+        f.process(ListenSim::Phone, &mut l, &mut r);
+        assert!(l.iter().all(|v| v.is_finite() && v.abs() < 2.0));
+        assert_eq!(l, r);
+        // The first sample is still the dry one (a crossfade, no click).
+        assert!((l[0] - x[0]).abs() < 0.01);
+        let (mut l, mut r) = (x.clone(), x.clone());
+        f.process(ListenSim::Off, &mut l, &mut r);
+        let (mut l, mut r) = (x.clone(), x.clone());
+        f.process(ListenSim::Off, &mut l, &mut r);
+        assert_eq!(l, x);
     }
 }

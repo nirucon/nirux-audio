@@ -27,6 +27,8 @@ pub struct TrackTone {
     pub tilt_db: f32,
     pub low_db: f32,
     pub air_db: f32,
+    /// The album's reference match (app only; zero in the plugin).
+    pub match_db: [f32; crate::blocks::MATCH_BANDS],
 }
 
 /// Which deliverable the chain is voiced for.
@@ -163,6 +165,7 @@ impl Settings {
                 tilt_db: get(TILT) + track.tilt_db - 0.6 * warmth,
                 bloom_db,
                 soft_top_db,
+                match_db: track.match_db,
             },
             dynamics: DynSettings {
                 mud_freq: get(MUD_FREQ),

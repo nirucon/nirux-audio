@@ -8,6 +8,7 @@ pub mod settings;
 pub mod textfield;
 pub mod theme;
 pub mod window;
+pub mod xdnd;
 
 pub use editor::{Editor, EditorSpec, MeterSource, Widget};
 pub use keys::{Key, KeyEvent};

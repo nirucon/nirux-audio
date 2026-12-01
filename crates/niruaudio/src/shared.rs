@@ -125,6 +125,18 @@ pub struct Shared {
     clipboard: Mutex<Vec<(bool, String)>>,
     /// A paste asked for: Some(primary).
     paste_request: Mutex<Option<bool>>,
+    /// Files dropped on a top-level window (XDND), for the plugin to take.
+    drops: Mutex<Vec<FileDrop>>,
+    /// A drag with files is over the window (the drop target can light up).
+    pub drag_over: AtomicBool,
+}
+
+/// Files dropped on the window: absolute paths and where (logical pixels).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FileDrop {
+    pub paths: Vec<std::path::PathBuf>,
+    pub x: f32,
+    pub y: f32,
 }
 
 /// The most text `Shared::set_clipboard` offers (bytes).
@@ -191,6 +203,8 @@ impl Shared {
             text_focus: AtomicBool::new(false),
             clipboard: Mutex::new(Vec::new()),
             paste_request: Mutex::new(None),
+            drops: Mutex::new(Vec::new()),
+            drag_over: AtomicBool::new(false),
         }
     }
 
@@ -492,6 +506,16 @@ impl Shared {
     /// `Plugin::display_key` as a `KeyEvent` with `paste: Some(text)`.
     pub fn request_paste(&self, primary: bool) {
         *self.paste_request.lock().unwrap_or_else(|e| e.into_inner()) = Some(primary);
+    }
+
+    /// The window got files dropped on it (not for the audio thread).
+    pub fn push_drop(&self, d: FileDrop) {
+        self.drops.lock().unwrap_or_else(|e| e.into_inner()).push(d);
+    }
+
+    /// Files dropped since the last call.
+    pub fn take_drops(&self) -> Vec<FileDrop> {
+        std::mem::take(&mut *self.drops.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     pub fn take_paste_request(&self) -> Option<bool> {

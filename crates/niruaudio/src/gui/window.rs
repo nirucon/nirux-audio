@@ -170,6 +170,29 @@ pub fn run_app(
     Ok(())
 }
 
+/// The display's refresh rate (RandR), 60 when unknown; `NIRUAUDIO_FPS`
+/// overrides it.
+fn refresh_rate(conn: &RustConnection, root: u32) -> u32 {
+    use x11rb::protocol::randr::ConnectionExt as _;
+    if let Some(v) = std::env::var("NIRUAUDIO_FPS")
+        .ok()
+        .and_then(|s| s.parse::<u32>().ok())
+    {
+        return v.clamp(10, 240);
+    }
+    let r = conn
+        .randr_get_screen_info(root)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .map(|r| r.rate as u32)
+        .unwrap_or(0);
+    if (30..=240).contains(&r) {
+        r
+    } else {
+        60
+    }
+}
+
 /// The atoms the window uses for its selections.
 #[derive(Clone, Copy, Default)]
 struct Atoms {
@@ -298,6 +321,17 @@ struct Window {
     last_time: u32,
     /// `Shared::text_focus` when last seen.
     text_focus: bool,
+    /// Drag and drop (top-level windows): the atoms, the source of the
+    /// drag over the window, whether it offers files, the last position
+    /// (window pixels) and the root window.
+    dnd: super::xdnd::Atoms,
+    dnd_source: u32,
+    dnd_files: bool,
+    dnd_pos: (f32, f32),
+    root: u32,
+    /// The display's refresh rate (Hz) and when the next paced frame is due.
+    refresh: u32,
+    next_frame: std::time::Instant,
 }
 
 /// A shared memory segment the size of the window, attached to the server.
@@ -428,6 +462,13 @@ impl Window {
             pasting: None,
             last_time: 0,
             text_focus: false,
+            dnd: super::xdnd::Atoms::default(),
+            dnd_source: 0,
+            dnd_files: false,
+            dnd_pos: (0.0, 0.0),
+            root: 0,
+            refresh: 60,
+            next_frame: std::time::Instant::now(),
         })
     }
 
@@ -522,6 +563,19 @@ impl Window {
                 .conn
                 .change_property32(PropMode::REPLACE, win, t, AtomEnum::ATOM, &[v]);
         }
+        // Files can be dropped on it (XDND).
+        w.dnd = super::xdnd::Atoms::new(&w.conn);
+        w.root = root;
+        if w.dnd.aware != 0 {
+            let _ = w.conn.change_property32(
+                PropMode::REPLACE,
+                win,
+                w.dnd.aware,
+                AtomEnum::ATOM,
+                &[super::xdnd::VERSION],
+            );
+        }
+        w.refresh = refresh_rate(&w.conn, root);
         w.size_hints();
         // The editor fills the window from the start; the window manager's
         // size arrives as ConfigureNotify.
@@ -678,8 +732,17 @@ impl Window {
         let _ = self.conn.flush();
         while !stop.load(Ordering::Acquire) && !self.closed {
             let busy = self.editor.busy();
+            let hz = self.editor.frame_rate().min(self.refresh);
             let timeout = if !self.visible {
                 250
+            } else if hz > 0 {
+                // Paced frames (a smooth playhead): wait until the next one.
+                let period = std::time::Duration::from_secs_f64(1.0 / hz as f64);
+                let now = std::time::Instant::now();
+                if self.next_frame <= now {
+                    self.next_frame = (self.next_frame + period).max(now);
+                }
+                self.next_frame.saturating_duration_since(now).as_millis() as i32
             } else if busy {
                 33
             } else {
@@ -892,8 +955,131 @@ impl Window {
         let _ = self.conn.flush();
     }
 
+    // ------------------------------------------------------- drag and drop
+
+    fn xdnd_send(&self, to: u32, type_: u32, data: [u32; 5]) {
+        let ev = super::xdnd::message(to, type_, data);
+        let _ = self.conn.send_event(false, to, EventMask::NO_EVENT, ev);
+        let _ = self.conn.flush();
+    }
+
+    fn xdnd_event(&mut self, e: x11rb::protocol::xproto::ClientMessageEvent) {
+        let d = e.data.as_data32();
+        let a = self.dnd;
+        if e.type_ == a.enter {
+            self.dnd_source = d[0];
+            let more = d[1] & 1 == 1;
+            let mut types: Vec<u32> = d[2..5].to_vec();
+            if more {
+                if let Some(r) = self
+                    .conn
+                    .get_property(false, d[0], a.type_list, AtomEnum::ATOM, 0, 64)
+                    .ok()
+                    .and_then(|c| c.reply().ok())
+                {
+                    types.extend(r.value32().into_iter().flatten());
+                }
+            }
+            self.dnd_files = types.contains(&a.uri_list);
+        } else if e.type_ == a.position {
+            if self.dnd_source == 0 {
+                self.dnd_source = d[0];
+            }
+            let (rx, ry) = ((d[2] >> 16) as i16, (d[2] & 0xffff) as i16);
+            if let Some(r) = self
+                .conn
+                .translate_coordinates(self.root, self.win, rx, ry)
+                .ok()
+                .and_then(|c| c.reply().ok())
+            {
+                self.dnd_pos = self.editor.logical_point(r.dst_x as f32, r.dst_y as f32);
+            }
+            self.editor
+                .shared()
+                .drag_over
+                .store(self.dnd_files, Ordering::Relaxed);
+            let accept = u32::from(self.dnd_files);
+            self.xdnd_send(
+                d[0],
+                a.status,
+                [
+                    self.win,
+                    accept | 2,
+                    0,
+                    0,
+                    if self.dnd_files { a.action_copy } else { 0 },
+                ],
+            );
+        } else if e.type_ == a.leave {
+            self.dnd_source = 0;
+            self.editor
+                .shared()
+                .drag_over
+                .store(false, Ordering::Relaxed);
+        } else if e.type_ == a.drop {
+            self.dnd_source = d[0];
+            if self.dnd_files {
+                let _ = self.conn.delete_property(self.win, a.data);
+                let _ =
+                    self.conn
+                        .convert_selection(self.win, a.selection, a.uri_list, a.data, d[2]);
+                let _ = self.conn.flush();
+            } else {
+                self.xdnd_send(d[0], a.finished, [self.win, 0, 0, 0, 0]);
+                self.dnd_source = 0;
+            }
+            self.editor
+                .shared()
+                .drag_over
+                .store(false, Ordering::Relaxed);
+        }
+    }
+
+    /// The dropped files arrived: hand them over and finish the drop.
+    fn xdnd_data(&mut self, e: SelectionNotifyEvent) {
+        let a = self.dnd;
+        let mut ok = false;
+        if e.property != 0 {
+            if let Some(r) = self
+                .conn
+                .get_property(true, self.win, e.property, AtomEnum::ANY, 0, PASTE_MAX / 4)
+                .ok()
+                .and_then(|c| c.reply().ok())
+            {
+                let paths = super::xdnd::parse_uri_list(&String::from_utf8_lossy(&r.value));
+                if !paths.is_empty() {
+                    ok = true;
+                    self.editor.shared().push_drop(crate::shared::FileDrop {
+                        paths,
+                        x: self.dnd_pos.0,
+                        y: self.dnd_pos.1,
+                    });
+                    self.editor.wake();
+                }
+            }
+        }
+        if self.dnd_source != 0 {
+            self.xdnd_send(
+                self.dnd_source,
+                a.finished,
+                [
+                    self.win,
+                    u32::from(ok),
+                    if ok { a.action_copy } else { 0 },
+                    0,
+                    0,
+                ],
+            );
+        }
+        self.dnd_source = 0;
+    }
+
     /// The answer to a paste: read the text and give it to the displays.
     fn selection_notify(&mut self, e: SelectionNotifyEvent) {
+        if self.toplevel && e.selection == self.dnd.selection && e.selection != 0 {
+            self.xdnd_data(e);
+            return;
+        }
         let Some((sel, tried_string)) = self.pasting else {
             return;
         };
@@ -991,6 +1177,9 @@ impl Window {
                 self.visible = e.state != x11rb::protocol::xproto::Visibility::FULLY_OBSCURED;
             }
             Event::UnmapNotify(_) => self.visible = false,
+            Event::ClientMessage(e) if self.toplevel && self.dnd.is_xdnd(e.type_) => {
+                self.xdnd_event(e);
+            }
             Event::ClientMessage(e) => {
                 if self.delete_atom.is_some()
                     && e.data.as_data32()[0] == self.delete_atom.unwrap_or(0)
@@ -1292,6 +1481,45 @@ mod tests {
         );
         let _ = c2.destroy_window(win2);
         let _ = c2.flush();
+        w.close();
+    }
+
+    #[test]
+    fn files_dropped_from_a_file_manager_arrive() {
+        if !have_display() {
+            return;
+        }
+        let mut w = window();
+        for _ in 0..20 {
+            pump(&mut w);
+        }
+        let win = w.win;
+        let paths = vec![
+            std::path::PathBuf::from("/tmp/Mixes/01 Ash Field.wav"),
+            std::path::PathBuf::from("/tmp/Mixes/Åska.flac"),
+        ];
+        let p2 = paths.clone();
+        let t =
+            std::thread::spawn(move || super::super::xdnd::send_files(win, &p2, 100, 120, 5000));
+        let mut got = Vec::new();
+        for _ in 0..500 {
+            pump(&mut w);
+            got.extend(w.editor.shared().take_drops());
+            if !got.is_empty() && t.is_finished() {
+                break;
+            }
+        }
+        assert_eq!(t.join().unwrap(), Ok(true), "the source saw XdndFinished");
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].paths, paths);
+        // Where it was dropped, in logical pixels.
+        let s = w.editor.scale();
+        assert!(
+            (got[0].x - 100.0 / s).abs() < 2.0 && (got[0].y - 120.0 / s).abs() < 2.0,
+            "{:?}",
+            got[0]
+        );
+        assert!(!w.editor.shared().drag_over.load(Ordering::Relaxed));
         w.close();
     }
 }

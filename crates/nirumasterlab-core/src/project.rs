@@ -289,6 +289,7 @@ impl Track {
             tilt_db: self.tilt,
             low_db: self.low,
             air_db: self.air,
+            ..Default::default()
         }
     }
 
@@ -459,6 +460,37 @@ pub struct Project {
     pub watch: String,
     /// The tonal balance target (a preset category; empty: the preset's).
     pub style: String,
+    /// 0.14: the reference match (tonal balance and loudness).
+    pub matched: Match,
+}
+
+/// A reference match (`refmatch`): the curve's gains at full amount, the
+/// amount, and what was matched.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Match {
+    /// One gain per `blocks::MATCH_BANDS` (dB); empty: no match.
+    pub gains: Vec<f32>,
+    /// 0 to 1.
+    pub amount: f32,
+    /// The reference: a file, a folder or a project.
+    pub source: String,
+    /// The reference's integrated loudness (LUFS; -inf when unknown).
+    pub lufs: f32,
+}
+
+impl Match {
+    pub fn active(&self) -> bool {
+        self.amount > 0.0 && self.gains.iter().any(|g| *g != 0.0)
+    }
+
+    /// The gains as the chain applies them.
+    pub fn db(&self) -> [f32; crate::blocks::MATCH_BANDS] {
+        if self.active() {
+            crate::refmatch::scaled(&self.gains, self.amount)
+        } else {
+            [0.0; crate::blocks::MATCH_BANDS]
+        }
+    }
 }
 
 impl Default for Project {
@@ -476,6 +508,7 @@ impl Default for Project {
             level_lock: None,
             watch: String::new(),
             style: String::new(),
+            matched: Match::default(),
         }
     }
 }
@@ -529,6 +562,13 @@ impl Project {
         } else {
             self.base().join(path)
         }
+    }
+
+    /// Track `i`'s chain settings with the album's reference match.
+    pub fn tone_of(&self, i: usize) -> crate::chain::TrackTone {
+        let mut t = self.tracks.get(i).map(|t| t.tone()).unwrap_or_default();
+        t.match_db = self.matched.db();
+        t
     }
 
     pub fn track_path(&self, i: usize) -> PathBuf {
@@ -598,7 +638,13 @@ impl Project {
         }
         let d = &self.deliver;
         o.push_str("\n[deliver]\n");
-        o.push_str(&format!("folder = {}\n", quote(&rel(&d.folder))));
+        // "~/Music/Masters" stays as written (it follows the user's home).
+        let folder = if d.folder.starts_with("~/") {
+            d.folder.clone()
+        } else {
+            rel(&d.folder)
+        };
+        o.push_str(&format!("folder = {}\n", quote(&folder)));
         let b = |x: bool| if x { "true" } else { "false" };
         o.push_str(&format!(
             "digital = {}\ndigital_rate = {}\ndigital_bits = {}\nwav = {}\nflac = {}\nmp3 = {}\nmp3_mode = {}\ndigital_ceiling = {}\n",
@@ -654,6 +700,17 @@ impl Project {
                 num(l.tape_drive as f64),
                 quote(&l.from)
             ));
+        }
+        if !self.matched.gains.is_empty() {
+            let m = &self.matched;
+            o.push_str("\n# The reference match: EQ gains (dB) at full amount.\n[match]\n");
+            let g: Vec<f64> = m.gains.iter().map(|v| *v as f64).collect();
+            o.push_str(&format!("gains = {}\n", toml::nums(&g)));
+            o.push_str(&format!("amount = {}\n", num(m.amount as f64)));
+            o.push_str(&format!("source = {}\n", quote(&rel(&m.source))));
+            if m.lufs.is_finite() {
+                o.push_str(&format!("lufs = {}\n", num(m.lufs as f64)));
+            }
         }
         for t in &self.tracks {
             o.push_str("\n[[track]]\n");
@@ -865,6 +922,20 @@ impl Project {
                 from: l.str("from"),
             });
         }
+        if let Some(m) = doc.table("match") {
+            let gains: Vec<f32> = m
+                .nums("gains")
+                .iter()
+                .take(crate::blocks::MATCH_BANDS)
+                .map(|v| (*v as f32).clamp(-12.0, 12.0))
+                .collect();
+            p.matched = Match {
+                gains,
+                amount: (m.num("amount", 1.0) as f32).clamp(0.0, 1.0),
+                source: m.str("source"),
+                lufs: m.num("lufs", f64::NEG_INFINITY) as f32,
+            };
+        }
         // Tables in order: a [[track.clip]] or [[track.insert]] belongs to
         // the [[track]] before it.
         for t in doc.tables.iter() {
@@ -962,6 +1033,7 @@ impl Project {
             .collect();
         let album_inserts: Vec<String> = self.inserts.iter().map(|i| abs(&i.path)).collect();
         let watch = abs(&self.watch);
+        let match_src = abs(&self.matched.source);
         let cover = if self.album.cover.is_empty() {
             None
         } else {
@@ -969,7 +1041,10 @@ impl Project {
         };
         // A relative output folder of a project never saved stays relative
         // to wherever the project is saved.
-        let folder = if self.path.is_none() && Path::new(&self.deliver.folder).is_relative() {
+        let home_folder = self.deliver.folder.starts_with("~/");
+        let folder = if home_folder
+            || (self.path.is_none() && Path::new(&self.deliver.folder).is_relative())
+        {
             PathBuf::from(&self.deliver.folder)
         } else {
             self.out_dir()
@@ -991,6 +1066,7 @@ impl Project {
             i.path = f;
         }
         self.watch = watch;
+        self.matched.source = match_src;
         self.references = abs_refs
             .iter()
             .map(|a| a.to_string_lossy().to_string())
@@ -998,7 +1074,7 @@ impl Project {
         if let Some(c) = cover {
             self.album.cover = c.to_string_lossy().to_string();
         }
-        self.deliver.folder = if folder.is_absolute() {
+        self.deliver.folder = if home_folder || folder.is_absolute() {
             folder.to_string_lossy().to_string()
         } else {
             path.parent()
@@ -1020,6 +1096,7 @@ impl Project {
             self.references = p.references;
             self.inserts = p.inserts;
             self.watch = p.watch;
+            self.matched.source = p.matched.source;
             self.album.cover = p.album.cover;
             self.deliver.folder = p.deliver.folder;
         }

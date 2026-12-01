@@ -386,7 +386,7 @@ fn render_one(
                 level: levels[k][i],
             })
             .collect();
-        let res = offline::render_jobs(&jobs, &t.tone(), &il, &ir, orate);
+        let res = offline::render_jobs(&jobs, &p.tone_of(i), &il, &ir, orate);
         let post: Vec<&crate::project::Insert> = p.inserts.iter().filter(|x| x.post).collect();
         for (k, (a, b, info)) in ks.into_iter().zip(res) {
             // The album's plugin inserts after the chain, before the fades.
@@ -466,11 +466,10 @@ fn album_levels(p: &Project, plan: &Plan, prog: &Progress) -> Result<(f32, Vec<f
     let (l, r, rate) = load_track(p, loudest.0)?;
     let mut drives = Vec::new();
     for (_, _, profile, ceiling) in &plan.outs {
-        let t = &p.tracks[loudest.0];
         let (_, _, info) = offline::render_track(
             &values_for(p, *ceiling),
             *profile,
-            &t.tone(),
+            &p.tone_of(loudest.0),
             &l,
             &r,
             rate,

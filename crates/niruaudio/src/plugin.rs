@@ -307,6 +307,12 @@ pub trait Plugin: Send + 'static {
     fn display_overlay_look(_id: u32, _shared: &Shared) -> u64 {
         0
     }
+    /// Frames a second the editor wants right now (0: the kit's own pace,
+    /// about 30 while something moves). A smooth playhead asks for the
+    /// display's refresh rate while it plays.
+    fn frame_rate(_shared: &Shared) -> u32 {
+        0
+    }
     /// Whether this plugin is also built as LV2 (plugins that load files
     /// are CLAP and VST3 only: LV2 keeps the editor and the sound apart).
     fn lv2() -> bool {
@@ -354,6 +360,7 @@ pub fn editor_spec<P: Plugin>() -> crate::gui::EditorSpec {
     spec.key = Some(P::display_key);
     spec.overlay = Some(P::draw_display_overlay);
     spec.overlay_look = Some(P::display_overlay_look);
+    spec.frame_rate = Some(P::frame_rate);
     spec.help = Some(P::display_help);
     spec.presets_keep_data = !P::presets_load_data();
     spec.preset_strings = P::preset_strings()

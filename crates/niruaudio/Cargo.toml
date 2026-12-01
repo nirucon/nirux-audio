@@ -10,7 +10,7 @@ repository.workspace = true
 [dependencies]
 clap-sys = "0.6"
 vst3 = "0.3"
-x11rb = { version = "0.13", features = ["shm"] }
+x11rb = { version = "0.13", features = ["shm", "randr"] }
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 ab_glyph = "0.2"
 libc = "0.2"
