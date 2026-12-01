@@ -198,6 +198,16 @@ if [[ -d "$STAGE/apps" ]]; then
   command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t "$DATA/icons/hicolor" >/dev/null 2>&1 || true
 fi
 
+# Helpers the apps start (NIRUMASTERLAB's plugin host), next to them.
+if [[ -d "$STAGE/helpers" ]]; then
+  for h in "$STAGE"/helpers/*; do
+    name=$(basename "$h")
+    install -m 0755 "$h" "$BIN/.$name.new.$$"
+    mv -f "$BIN/.$name.new.$$" "$BIN/$name"
+    printf "%s✓%s %s: NIRUMASTERLAB's plugin host\n" "$G" "$N" "$name"
+  done
+fi
+
 sed -e "s|@VERSION@|$VERSION|" -e "s|@PLUGINS@|${plugins[*]}|" bin/nirux-audio > "$BIN/.nirux-audio.new.$$"
 chmod 0755 "$BIN/.nirux-audio.new.$$"
 mv -f "$BIN/.nirux-audio.new.$$" "$BIN/nirux-audio"

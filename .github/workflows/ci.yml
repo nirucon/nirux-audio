@@ -34,6 +34,15 @@ jobs:
           T=$(mktemp -d)
           HOME="$T" XDG_CONFIG_HOME="$T/.config" XDG_DATA_HOME="$T/.local/share" DISPLAY=:99 \
             target/release/xtask hosttest "$RUNNER_TEMP/dist"
+      - name: NIRUMASTERLAB plugin host, every plugin out of process (CLAP, VST3, editors)
+        run: |
+          pgrep -f "Xvfb :99" >/dev/null || { Xvfb :99 -screen 0 1600x1000x24 -nolisten tcp -noreset & sleep 2; }
+          T=$(mktemp -d)
+          R=$HOME
+          HOME="$T" XDG_CONFIG_HOME="$T/.config" XDG_DATA_HOME="$T/.local/share" XDG_CACHE_HOME="$T/.cache" DISPLAY=:99 \
+            target/release/nirumasterlab-host --selftest "$RUNNER_TEMP/dist"
+          HOME="$T" CARGO_HOME="$R/.cargo" RUSTUP_HOME="$R/.rustup" DISPLAY=:99 NIRUHOST_TEST_PLUGINS="$RUNNER_TEMP/dist" \
+            cargo test --locked --release -p niruhost -- --nocapture
       - name: NIRUMASTERLAB app, a generated album to every deliverable (window on Xvfb)
         run: |
           pgrep -f "Xvfb :99" >/dev/null || { Xvfb :99 -screen 0 1600x1000x24 -nolisten tcp -noreset & sleep 2; }

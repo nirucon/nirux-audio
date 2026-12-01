@@ -273,6 +273,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "niruhost"
+version = "0.12.0"
+dependencies = [
+ "clap-sys",
+ "libc",
+ "vst3",
+ "x11rb",
+]
+
+[[package]]
 name = "nirulofi"
 version = "0.12.0"
 dependencies = [

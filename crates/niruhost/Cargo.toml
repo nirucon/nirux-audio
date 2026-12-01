@@ -1,0 +1,21 @@
+[package]
+name = "niruhost"
+version.workspace = true
+description = "Out-of-process CLAP and VST3 plugin hosting for NIRUMASTERLAB: scanning, a helper process per plugin, shared-memory audio and the plugin editors"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "nirumasterlab-host"
+path = "src/bin/nirumasterlab-host.rs"
+
+[dependencies]
+clap-sys = "0.6"
+vst3 = "0.3"
+x11rb = "0.13"
+libc = "0.2"

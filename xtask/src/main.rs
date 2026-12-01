@@ -89,6 +89,7 @@ fn bundle(out: &Path) {
     let status = cargo()
         .args(["build", "--release", "--locked"])
         .args(PLUGINS.iter().flat_map(|p| ["-p", p]))
+        .args(["-p", "niruhost"])
         .status()
         .expect("cargo");
     assert!(status.success(), "the build failed");
@@ -141,6 +142,13 @@ fn bundle(out: &Path) {
             std::fs::copy(&bin, dir.join(tool)).unwrap();
         }
     }
+    for helper in HELPERS {
+        let bin = target.join("release").join(helper);
+        assert!(bin.exists(), "the helper {helper} was not built");
+        let dir = out.join("helpers");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(&bin, dir.join(helper)).unwrap();
+    }
     for app in APPS {
         let bin = target.join("release").join(app);
         assert!(bin.exists(), "the app {app} was not built");
@@ -154,6 +162,10 @@ fn bundle(out: &Path) {
         }
     }
 }
+
+/// Helper programs an app starts, installed next to the apps in
+/// ~/.local/bin (NIRUMASTERLAB's plugin host, from crates/niruhost).
+const HELPERS: &[&str] = &["nirumasterlab-host"];
 
 /// Command-line tools built with the plugins (bin targets of plugin
 /// crates), installed to ~/.local/lib/nirux-audio/.
