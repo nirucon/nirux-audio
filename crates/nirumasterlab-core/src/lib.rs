@@ -13,6 +13,7 @@ pub mod audio;
 #[path = "../../../plugins/nirusample/src/repair.rs"]
 pub mod repair;
 pub mod blocks;
+pub mod burn;
 pub mod cd;
 pub mod cdtext;
 pub mod chain;
@@ -31,6 +32,8 @@ pub mod offline;
 pub mod os;
 pub mod output;
 pub mod params;
+pub mod pdf;
+pub mod plantdocs;
 pub mod presets;
 pub mod project;
 pub mod render;
