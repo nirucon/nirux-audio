@@ -584,6 +584,9 @@ pub struct Multiband {
     f2: Glide,
     designed: (f32, f32),
     pub peak_gr: [f32; 3],
+    g: [f32; 3],
+    g_target: [f32; 3],
+    tick: u32,
 }
 
 const MB_TIME: [(f32, f32); 3] = [(25.0, 250.0), (12.0, 160.0), (5.0, 90.0)];
@@ -604,6 +607,9 @@ impl Multiband {
             f2: Glide::new(4000f32.ln(), sr),
             designed: (0.0, 0.0),
             peak_gr: [0.0; 3],
+            g: [1.0; 3],
+            g_target: [1.0; 3],
+            tick: 0,
         };
         for (k, (a, r)) in MB_TIME.iter().enumerate() {
             m.att[k] = coef(sr, *a);
@@ -675,20 +681,27 @@ impl Multiband {
                     self.slow_a
                 };
                 self.slow[k] += sa * (self.fast[k] - self.slow[k]);
-                let over =
-                    (db_fast(self.fast[k].max(1e-12)) - db_fast(self.slow[k].max(1e-12))) * 0.5;
-                let want = if s.amount[k] > 0.001 {
-                    reduction(over, thresh[k], ratio[k], 6.0).min(max_gr[k])
-                } else {
-                    0.0
-                };
-                // The detector already has the attack; smooth only a little.
-                self.gr[k] += 0.02 * (want - self.gr[k]);
-                self.peak_gr[k] = self.peak_gr[k].max(self.gr[k]);
-                let g = gain_fast(-self.gr[k]) as f64;
+                // The gain is worked out every eighth sample (the
+                // detector is far slower than that) and glides between.
+                if self.tick % 8 == 0 {
+                    let over =
+                        (db_fast(self.fast[k].max(1e-12)) - db_fast(self.slow[k].max(1e-12))) * 0.5;
+                    let want = if s.amount[k] > 0.001 {
+                        reduction(over, thresh[k], ratio[k], 6.0).min(max_gr[k])
+                    } else {
+                        0.0
+                    };
+                    // The detector already has the attack; smooth only a little.
+                    self.gr[k] += 0.15 * (want - self.gr[k]);
+                    self.peak_gr[k] = self.peak_gr[k].max(self.gr[k]);
+                    self.g_target[k] = gain_fast(-self.gr[k]);
+                }
+                self.g[k] += (self.g_target[k] - self.g[k]) * 0.125;
+                let g = self.g[k] as f64;
                 ol += bl[k] * g;
                 or += br[k] * g;
             }
+            self.tick = self.tick.wrapping_add(1);
             let f = f as f64;
             l[i] += (ol - l[i]) * f;
             r[i] += (or - r[i]) * f;
@@ -1119,6 +1132,20 @@ impl Tape {
             .map(|d| niruaudio::dsp::db_to_gain(d) * 3.0)
             .unwrap_or(0.0);
         let active = on || self.mix.v > 0.0;
+        if !active {
+            // Off: the resampler's plain delay and the line's base delay.
+            let base = self.base as usize;
+            for i in 0..l.len() {
+                let dpos = self.pos;
+                for (ch, x) in [(0usize, &mut l[i]), (1, &mut r[i])] {
+                    let v = self.os[ch].bypass(*x as f32);
+                    self.line[ch][dpos] = v;
+                    *x = self.line[ch][(dpos + n - base) % n] as f64;
+                }
+                self.pos = (dpos + 1) % n;
+            }
+            return;
+        }
         for i in 0..l.len() {
             let f = self.mix.next(if on { 1.0 } else { 0.0 });
             let d = self.drive.next(dt);

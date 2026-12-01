@@ -101,8 +101,18 @@ pub fn snap<P: Plugin>(theme: &str, out: &Path, scale: f32, menu: Option<&str>) 
         m.out_rms[c].set(crate::dsp::db_to_gain(-19.5));
     }
     m.reduction.set(2.4);
+    // NIRUAUDIO_SNAP_PAGE=N shows another page of a paged editor.
+    let spec = crate::plugin::editor_spec::<P>();
+    if let Some(page) = std::env::var("NIRUAUDIO_SNAP_PAGE")
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok())
+    {
+        if let Some(a) = shared.scope.get(spec.page_slot) {
+            a.set(page);
+        }
+    }
     let mut ed = crate::gui::Editor::new(
-        crate::plugin::editor_spec::<P>(),
+        spec,
         P::info(),
         P::params(),
         P::factory_presets(),

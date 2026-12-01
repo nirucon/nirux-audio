@@ -64,13 +64,16 @@ fn taps() -> &'static [f32] {
 #[derive(Clone)]
 pub struct Os2 {
     h: &'static [f32],
-    /// Input history (twice the length so reads are contiguous).
+    /// The last 2n inputs, written twice so a window is one slice.
     up: Vec<f32>,
     up_pos: usize,
     /// High rate history of the odd phase input (one per base sample).
     dn_a: Vec<f32>,
     dn_b: Vec<f32>,
     dn_pos: usize,
+    /// `idle` ran since the last `process`: the down history is rebuilt
+    /// from the inputs before the next `process`.
+    stale: bool,
 }
 
 impl Default for Os2 {
@@ -85,11 +88,12 @@ impl Os2 {
         let n = h.len();
         Os2 {
             h,
-            up: vec![0.0; 2 * n],
+            up: vec![0.0; 4 * n],
             up_pos: 0,
             dn_a: vec![0.0; 2 * n],
             dn_b: vec![0.0; 2 * n],
             dn_pos: 0,
+            stale: false,
         }
     }
 
@@ -99,6 +103,7 @@ impl Os2 {
         self.dn_b.fill(0.0);
         self.up_pos = 0;
         self.dn_pos = 0;
+        self.stale = false;
     }
 
     #[inline]
@@ -117,36 +122,69 @@ impl Os2 {
         s
     }
 
-    /// The stage is off: a pure delay of `DELAY` samples that keeps the
-    /// filters' history filled, so switching on is seamless.
+    #[inline]
+    fn push(&mut self, x: f32) {
+        let w = self.h.len() * 2;
+        self.up[self.up_pos] = x;
+        self.up[self.up_pos + w] = x;
+        self.up_pos = (self.up_pos + 1) % w;
+    }
+
+    #[inline]
+    fn push_down(&mut self, ya: f32, yb: f32) {
+        let n = self.h.len();
+        self.dn_a[self.dn_pos] = ya;
+        self.dn_a[self.dn_pos + n] = ya;
+        self.dn_b[self.dn_pos] = yb;
+        self.dn_b[self.dn_pos + n] = yb;
+        self.dn_pos = (self.dn_pos + 1) % n;
+    }
+
+    /// The stage is off: a plain delay of `DELAY` samples (the same delay
+    /// as the filters), cheap. The inputs are kept, so `process` can
+    /// start again seamlessly.
     #[inline]
     pub fn bypass(&mut self, x: f32) -> f32 {
-        self.process(x, |v| v)
+        self.push(x);
+        self.stale = true;
+        let w = self.h.len() * 2;
+        // The newest sample sits at up_pos + w - 1.
+        self.up[self.up_pos + w - 1 - DELAY]
+    }
+
+    /// Fill the down history with what the identity would have made.
+    fn rebuild(&mut self) {
+        let n = self.h.len();
+        for j in 0..n {
+            let s = self.up_pos + j + 1;
+            let win = &self.up[s..s + n];
+            let ya = 2.0 * Self::dot(self.h, win);
+            let yb = win[n / 2];
+            self.push_down(ya, yb);
+        }
+        self.stale = false;
     }
 
     /// Process one base rate sample through `f` at twice the rate.
     #[inline]
     pub fn process(&mut self, x: f32, mut f: impl FnMut(f32) -> f32) -> f32 {
+        if self.stale {
+            self.rebuild();
+        }
         let n = self.h.len();
-        // Up: push x; the even output is x delayed by half the odd
-        // filter's span (the centre tap), the odd one is the odd phase.
-        self.up[self.up_pos] = x;
-        self.up[self.up_pos + n] = x;
-        self.up_pos = (self.up_pos + 1) % n;
-        let hist = &self.up[self.up_pos..self.up_pos + n];
+        self.push(x);
+        // The last n inputs, oldest first.
+        let s = self.up_pos + n;
+        let hist = &self.up[s..s + n];
         // The centre tap sits n/2 samples back.
-        let even = 2.0 * 0.5 * hist[n / 2];
+        let even = hist[n / 2];
         let odd = 2.0 * Self::dot(self.h, hist);
         // `odd` is the earlier high rate sample, `even` the later one.
         let ya = f(odd);
         let yb = f(even);
         // Down: the same half-band at the high rate, keeping every
         // second output.
-        self.dn_a[self.dn_pos] = ya;
-        self.dn_a[self.dn_pos + n] = ya;
-        self.dn_b[self.dn_pos] = yb;
-        self.dn_b[self.dn_pos + n] = yb;
-        self.dn_pos = (self.dn_pos + 1) % n;
+        self.push_down(ya, yb);
         let a = &self.dn_a[self.dn_pos..self.dn_pos + n];
         let b = &self.dn_b[self.dn_pos..self.dn_pos + n];
         0.5 * b[n / 2 - 1] + Self::dot(self.h, a)
@@ -183,6 +221,24 @@ mod tests {
         for k in 1..20 {
             assert!((y[pos - k] - y[pos + k]).abs() < 1e-5, "{k}");
         }
+    }
+
+    #[test]
+    fn bypass_and_process_join_seamlessly() {
+        let mut a = Os2::new();
+        let mut b = Os2::new();
+        let x = |i: usize| (i as f32 * 0.05).sin() * 0.5;
+        let mut worst = 0.0f32;
+        for i in 0..2000 {
+            let ya = a.process(x(i), |u| u);
+            let yb = if (500..1200).contains(&i) {
+                b.bypass(x(i))
+            } else {
+                b.process(x(i), |u| u)
+            };
+            worst = worst.max((ya - yb).abs());
+        }
+        assert!(worst < 1e-4, "{worst}");
     }
 
     #[test]

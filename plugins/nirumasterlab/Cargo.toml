@@ -1,0 +1,23 @@
+[package]
+name = "nirumasterlab"
+description = "NIRUMASTERLAB: a mastering lab: macros for loudness, weight, warmth, air, glue, width, clarity and tape, deliverable previews and checks (CLAP, VST3), and the standalone app for albums, CD/DDP, vinyl and tape deliverables"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "nirumasterlab"
+path = "src/bin/nirumasterlab/main.rs"
+
+[dependencies]
+niruaudio.workspace = true
+nirumasterlab-core = { path = "../../crates/nirumasterlab-core" }
+libc = "0.2"
+
+[dev-dependencies]
+niruaudio = { workspace = true, features = ["snap"] }
