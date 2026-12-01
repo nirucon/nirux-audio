@@ -500,7 +500,13 @@ impl Project {
         } else {
             Some(self.resolve(&self.album.cover))
         };
-        let folder = self.out_dir();
+        // A relative output folder of a project never saved stays relative
+        // to wherever the project is saved.
+        let folder = if self.path.is_none() && Path::new(&self.deliver.folder).is_relative() {
+            PathBuf::from(&self.deliver.folder)
+        } else {
+            self.out_dir()
+        };
         self.path = Some(path.to_path_buf());
         for (t, a) in self.tracks.iter_mut().zip(abs_tracks) {
             t.file = a.to_string_lossy().to_string();
@@ -512,7 +518,15 @@ impl Project {
         if let Some(c) = cover {
             self.album.cover = c.to_string_lossy().to_string();
         }
-        self.deliver.folder = folder.to_string_lossy().to_string();
+        self.deliver.folder = if folder.is_absolute() {
+            folder.to_string_lossy().to_string()
+        } else {
+            path.parent()
+                .unwrap_or(Path::new("."))
+                .join(&folder)
+                .to_string_lossy()
+                .to_string()
+        };
         let text = self.to_toml();
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;

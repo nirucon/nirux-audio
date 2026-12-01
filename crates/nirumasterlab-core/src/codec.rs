@@ -752,6 +752,13 @@ pub fn roundtrip(
             cmd.args(["-nostdin", "-hide_banner", "-v", "error", "-y", "-i"])
                 .arg(ffmpeg_input(&w))
                 .args(["-map_metadata", "-1", "-c:a", enc, "-b:a", "256k"]);
+            if enc == "aac" {
+                // ffmpeg's default AAC coder ("twoloop") puts spikes of
+                // several dB into dense, loud material (measured: +7 dBTP
+                // from a -2 dBTP doom master); the "fast" coder behaves
+                // like the encoders platforms use.
+                cmd.args(["-aac_coder", "fast"]);
+            }
             if rate > 96_000 {
                 cmd.args(["-ar", "48000"]);
             }
@@ -1024,7 +1031,10 @@ mod tests {
             assert!((lvl - 1.0).abs() < 0.03, "{codec:?} {rate}: level {lvl}");
             let diff: Vec<f32> = x[a..b].iter().zip(&y[a..b]).map(|(p, q)| p - q).collect();
             let snr = 20.0 * (rms(&x[a..b]) / rms(&diff)).log10();
-            assert!(snr > 30.0, "{codec:?} {rate}: {snr:.1} dB");
+            // ffmpeg's "fast" AAC coder is noisier on pure tones; this
+            // only checks level and timing.
+            let min = if codec == Codec::Aac256 { 20.0 } else { 30.0 };
+            assert!(snr > min, "{codec:?} {rate}: {snr:.1} dB");
         }
     }
 

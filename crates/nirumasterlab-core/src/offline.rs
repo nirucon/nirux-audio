@@ -223,6 +223,107 @@ pub fn solve_drive(s: &Settings, pre: &(Vec<f32>, Vec<f32>), target: f32, sr: u3
     best
 }
 
+/// Two channels.
+type Stereo = (Vec<f32>, Vec<f32>);
+
+/// One output of a track: the values (with its ceiling), the profile
+/// and how its level is set.
+#[derive(Clone, Copy, Debug)]
+pub struct Job<'a> {
+    pub values: &'a [f32],
+    pub profile: Profile,
+    pub level: Level,
+}
+
+/// The settings of a job and the part of them the pre chain depends on.
+fn job_settings(j: &Job, tone: &TrackTone, l: &[f32], r: &[f32], sr: u32) -> (Settings, f32, bool) {
+    let manual = j.values[crate::params::LEVEL_MODE] >= 0.5 || j.level == Level::Manual;
+    let auto_in = match j.level {
+        Level::Fixed { auto_in, .. } => auto_in,
+        _ if manual => 0.0,
+        _ => auto_input(l, r, sr, tone.trim_db),
+    };
+    (
+        Settings::new(j.values, j.profile, tone, auto_in, 0.0),
+        auto_in,
+        manual,
+    )
+}
+
+fn pre_key(s: &Settings) -> Settings {
+    let mut k = *s;
+    k.drive_db = 0.0;
+    k.ceiling_db = 0.0;
+    k.clip = 0.0;
+    k.release_ms = 0.0;
+    k.target_lufs = 0.0;
+    k
+}
+
+/// Render several outputs of one track: outputs whose pre chain is the
+/// same (a digital and a tape master differ only after the drive) share
+/// it, and the level solving and the post chain run in parallel.
+pub fn render_jobs(
+    jobs: &[Job],
+    tone: &TrackTone,
+    l: &[f32],
+    r: &[f32],
+    sr: u32,
+) -> Vec<(Vec<f32>, Vec<f32>, Rendered)> {
+    let setts: Vec<(Settings, f32, bool)> = jobs
+        .iter()
+        .map(|j| job_settings(j, tone, l, r, sr))
+        .collect();
+    let mut pres: Vec<(Settings, Stereo)> = Vec::new();
+    for (s, _, _) in &setts {
+        let k = pre_key(s);
+        if !pres.iter().any(|(p, _)| *p == k) {
+            let (a, b, _) = run_pre(s, l, r, sr);
+            pres.push((k, (a, b)));
+        }
+    }
+    std::thread::scope(|sc| {
+        let hs: Vec<_> = jobs
+            .iter()
+            .zip(&setts)
+            .map(|(j, (s, auto_in, manual))| {
+                let pre = &pres.iter().find(|(p, _)| *p == pre_key(s)).expect("pre").1;
+                sc.spawn(move || {
+                    let drive = match j.level {
+                        Level::Fixed { drive, .. } => drive,
+                        Level::Auto { target } if !*manual => {
+                            // Vinyl and tape masters are never driven past their cap.
+                            let cap = match j.profile {
+                                Profile::Master => f32::INFINITY,
+                                Profile::Vinyl => crate::chain::VINYL_MAX_LUFS,
+                                Profile::Tape => crate::chain::TAPE_MAX_LUFS,
+                            };
+                            let (d, _) = solve_drive(s, pre, target.min(cap), sr);
+                            // Drive is an offset on top of Auto.
+                            d + j.values[crate::params::DRIVE]
+                        }
+                        _ => s.drive_db,
+                    };
+                    let (a, b) = run_post(s, pre, drive, sr);
+                    let lufs = integrated(&a, &b, sr);
+                    (
+                        a,
+                        b,
+                        Rendered {
+                            auto_in: *auto_in,
+                            drive,
+                            lufs,
+                        },
+                    )
+                })
+            })
+            .collect();
+        hs.into_iter()
+            .map(|h| h.join().expect("render thread"))
+            .collect()
+    })
+}
+
 /// Render one track through the whole chain.
 pub fn render_track(
     values: &[f32],
@@ -233,44 +334,14 @@ pub fn render_track(
     sr: u32,
     level: Level,
 ) -> (Vec<f32>, Vec<f32>, Rendered) {
-    let manual = values[crate::params::LEVEL_MODE] >= 0.5 || level == Level::Manual;
-    let auto_in = match level {
-        Level::Fixed { auto_in, .. } => auto_in,
-        _ if manual => 0.0,
-        _ => auto_input(l, r, sr, tone.trim_db),
+    let job = Job {
+        values,
+        profile,
+        level,
     };
-    let s = Settings::new(values, profile, tone, auto_in, 0.0);
-    let pre = {
-        let (a, b, _) = run_pre(&s, l, r, sr);
-        (a, b)
-    };
-    let (drive, lufs) = match level {
-        Level::Fixed { drive, .. } => (drive, f32::NAN),
-        Level::Auto { target } if !manual => {
-            // Vinyl and tape masters are never driven past their cap.
-            let cap = match profile {
-                Profile::Master => f32::INFINITY,
-                Profile::Vinyl => crate::chain::VINYL_MAX_LUFS,
-                Profile::Tape => crate::chain::TAPE_MAX_LUFS,
-            };
-            let (d, got) = solve_drive(&s, &pre, target.min(cap), sr);
-            // Drive is an offset on top of Auto.
-            (d + values[crate::params::DRIVE], got)
-        }
-        _ => (s.drive_db, f32::NAN),
-    };
-    let (a, b) = run_post(&s, &pre, drive, sr);
-    let _ = lufs;
-    let lufs = integrated(&a, &b, sr);
-    (
-        a,
-        b,
-        Rendered {
-            auto_in,
-            drive,
-            lufs,
-        },
-    )
+    render_jobs(&[job], tone, l, r, sr)
+        .pop()
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
