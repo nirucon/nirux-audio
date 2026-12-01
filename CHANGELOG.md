@@ -1,5 +1,92 @@
 # Changelog
 
+## 0.13.0 (unreleased)
+
+- **NIRUMASTERLAB becomes a complete mastering suite** (in place of WaveLab,
+  Studio One's Project page and HOFA CD-Burn):
+  - **The window fills any size.** Tiled large by NIRUWM (or any tiling
+    window manager) the app lays itself out for the tile and scales in the
+    kit's steps, crisply, with the theme's colour in any margin; floating,
+    it goes back to its own size. WM_NORMAL_HINTS give a sensible minimum.
+    The gear menu can make it start floating at its own size instead.
+  - **Typing happens in the field:** mixed case, a blinking caret,
+    selection with the mouse and Shift, Ctrl+A/C/V/X with the X clipboard
+    (and the middle-click selection), Tab between fields, Enter keeps and
+    Escape undoes. Full Unicode input (å, ä, ö, dead keys, Compose).
+    Fields check as you type: ISRC (upper case, format), UPC/EAN (the check
+    digit, and what it should be), ISWC, dates, times and numbers; CD-Text
+    warns about characters outside Latin-1. The LCD shows help only.
+  - **Timeline page:** the whole album as clips with waveforms, the
+    master's short-term loudness and true peaks under them, and the error
+    scan. Move clips (and what follows), reorder by dragging out of the
+    lane, trim edges, fades with handles and four curves (linear, smooth,
+    S, log), crossfades by overlap, split at the playhead, a gain line per
+    clip, and non-destructive repair per clip (NIRUSAMPLE's noise, hum and
+    click removal). CD markers apart from the clip edges: track starts
+    earlier or later than the audio, pregaps, index marks and a hidden
+    track before track 1, snapped to CD frames. Vinyl and tape sides as
+    sections with their lengths checked. Snap to frames, edges and a grid,
+    zoom and scroll, undo and redo with a history list. Seamless playback
+    of the whole album through gaps and crossfades with the master chain,
+    click anywhere to play from there, play a selected range.
+  - **Presets, snapshots, templates:** save (over your own preset), save as
+    new with an optional style subfolder ("User/Doom"), rename, delete,
+    star, with a modified mark; the files are shared with the plugin.
+    Snapshots are named versions of the sound in a project, switched level
+    matched. Templates keep everything but the audio; "New from" starts a
+    project from one. Copy and paste a track's settings, or apply them to
+    every track.
+  - **Side A, then side B:** "Import mastering from project" takes another
+    project's master settings and its album level (input and drive per
+    deliverable) and locks it, so the second side, a cassette side or an EP
+    is driven exactly like the first. Its references come along for a
+    tonal and loudness comparison.
+  - **Monitor section:** stereo, mono, mid, side, L/R swap, polarity per
+    channel, dim, mute, the monitor volume, pink noise for calibration and
+    the listening level in dB SPL with a target marker.
+  - **Tonal page:** the master's long-term spectrum (a track or the album)
+    against a target curve per style, derived from the presets' voicing,
+    and against the reference track.
+  - **Plugin inserts:** CLAP and VST3 effects (yours in `~/.clap` and
+    `~/.vst3`, the system's, and the NIRUX AUDIO plugins) before and after
+    the NIRUMASTERLAB chain for the album and before each track's chain.
+    Each runs in its own helper process (`nirumasterlab-host`), so a
+    crashing plugin never takes the app down; their editors open in their
+    own windows; states are saved in the project; latency is compensated
+    in playback and renders; bypass per slot; a scan cache with a
+    blocklist for plugins that crash or hang while scanned.
+  - **Mix revisions:** "Replace mix" swaps a clip's file and keeps every
+    setting and edit (with a warning when the length changed). A watch
+    folder (for example REAPER's Renders) offers new versions as they
+    arrive.
+  - **CD burning:** a reference CD in disc-at-once with CD-Text and ISRCs
+    through cdrdao, from the DDP image, with progress; simulate first;
+    read back with cdparanoia and compared with the image sample by
+    sample (finding the drive's read offset). Plant documents: PQ sheet,
+    ISRC list and label copy as text, HTML and PDF.
+  - **More deliverables:** AAC (M4A) and Opus (Ogg) through ffmpeg with
+    full tags and the cover; file name templates; a render queue; render
+    of a selection or a range; the whole album as one file with track
+    markers (WAV cue chunk, CUE sheet, a FLAC with a cue sheet); an
+    "Apple Digital Masters"-style check report (an approximation, stated
+    as one).
+  - **More metadata:** composer, lyricist, ISWC, publisher, label,
+    catalogue number, release date, explicit, (C) and (P) lines, a cover
+    per track, written to FLAC, Ogg, MP3, M4A and Broadcast WAV.
+  - **Collect and save** copies every source into one folder with the
+    project (relative paths), for backups and other computers.
+  - **Error scan:** clicks, dropouts, DC, unexpected silence, phase trouble,
+    inter-sample peaks and clipping, as marks on the timeline and a list.
+  - **Workflow:** keyboard shortcuts with a Help page (F1 or ?), undo
+    history, recovery of unsaved work after a crash, recent projects.
+  - Projects are format 2; 0.12.0 projects open unchanged.
+- **The kit:** top-level windows that lay out for any size
+  (`EditorSpec::layout`, `min_width`, `min_height`), real Unicode keyboard
+  input with dead keys and Compose, a text field for plugin displays
+  (`gui::textfield`) with the X clipboard, and `Plugin::display_key`.
+- `install.sh` also offers cdrdao and cdparanoia (best effort, like lame)
+  and installs `nirumasterlab-host`; `nirux-audio doctor` reports them.
+
 ## 0.12.0 (2026-12-01)
 
 - **NIRUMASTERLAB, a mastering lab:** from finished mixes to a release in

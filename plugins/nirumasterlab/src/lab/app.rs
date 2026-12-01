@@ -1555,6 +1555,16 @@ pub fn worker(app: Arc<App>, rx: Receiver<Job>) {
     let mut gen_since = Instant::now();
     let mut last_save = Instant::now();
     let mut last_pull = Instant::now();
+    // The tonal target of the preset's style, ready before the Tonal page.
+    {
+        let style = nirumasterlab_core::tonal::style_of_preset(&app.shared.preset_name())
+            .unwrap_or_else(|| "Doom".into());
+        let _ = std::thread::Builder::new()
+            .name("nirumasterlab-tonal".into())
+            .spawn(move || {
+                let _ = nirumasterlab_core::tonal::target_for(&style);
+            });
+    }
     let mut watcher: Option<(String, nirumasterlab_core::watch::Watcher)> = None;
     loop {
         if app.quit.load(Ordering::Relaxed) {

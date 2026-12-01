@@ -407,7 +407,7 @@ pub fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     let active = st.snapshot;
     let matched = st.snap_match;
     drop(st);
-    let rows = (((rect.bottom() - 64.0) - (sy + 46.0)) / 17.0).max(1.0) as usize;
+    let rows = (((rect.bottom() - 40.0) - (sy + 46.0)) / 17.0).max(1.0) as usize;
     let snap_h = 46.0 + rows.min(snaps.len().max(1)) as f32 * 17.0 + 6.0;
     panel(
         c,
@@ -500,61 +500,36 @@ pub fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         );
     }
     // Templates.
-    let ty = rect.bottom() - 58.0;
-    panel(
-        c,
-        R::new(rect.x + 2.0, ty, rect.w - 4.0, 56.0),
-        pal,
-        "TEMPLATES (ALL BUT THE AUDIO)",
-    );
+    let ty = rect.bottom() - 36.0;
     fields::field(
         c,
         ID_SOUND,
-        R::new(x, ty + 14.0, w - 160.0, 24.0),
+        R::new(x, ty + 6.0, w - 176.0, 24.0),
         pal,
         "",
         FieldId::TemplateName,
         &scratch(FieldId::TemplateName),
-        "A template name (Enter saves it)",
+        "A template name: everything but the audio (Enter saves it)",
     );
     btn(
         c,
         ID_SOUND,
-        R::new(rect.right() - 156.0, ty + 15.0, 66.0, 22.0),
+        R::new(rect.right() - 170.0, ty + 7.0, 76.0, 22.0),
         pal,
-        "SAVE",
+        "TEMPLATE",
         false,
         Act::Cmd(TEMPLATE_SAVE),
-        "Save the master, targets, deliverables and metadata defaults",
+        "Save the master, targets, deliverables and metadata defaults as a template",
     );
     btn(
         c,
         ID_SOUND,
-        R::new(rect.right() - 86.0, ty + 15.0, 76.0, 22.0),
+        R::new(rect.right() - 90.0, ty + 7.0, 80.0, 22.0),
         pal,
         "NEW FROM",
         false,
         Act::Cmd(TEMPLATE_PICK),
         "Start a new project from a template",
-    );
-    let list = nirumasterlab_core::project::templates_dir()
-        .map(|d| nirumasterlab_core::project::list_templates(&d))
-        .unwrap_or_default();
-    let line = if list.is_empty() {
-        "No templates yet".to_string()
-    } else {
-        format!("{}: {}", list.len(), list.join(", "))
-    };
-    let line = fit(c, &line, 9.0, w);
-    c.text(
-        Face::Sans,
-        9.0,
-        x,
-        ty + 41.0,
-        Align::Left,
-        ink(pal),
-        0.6,
-        &line,
     );
     let _ = caption;
 }

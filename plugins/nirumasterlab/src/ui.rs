@@ -104,6 +104,11 @@ pub fn glass(c: &mut Canvas, rect: R, pal: &Palette) {
 const HIST_TOP: f32 = -4.0;
 const HIST_BOTTOM: f32 = -40.0;
 
+/// The loudness (LUFS) that plays at the calibrated target SPL, drawn on
+/// the history as a dotted line (f32 bits; NaN: none, as in the plugin).
+pub static LISTEN_MARK: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0x7fc0_0000);
+
 pub fn history_rect(r: R) -> R {
     R::new(r.x + 250.0, r.y + 24.0, r.w - 400.0, r.h - 64.0)
 }
@@ -131,7 +136,8 @@ fn hy(p: &R, lufs: f32) -> f32 {
 
 pub fn meters_look(shared: &Shared) -> u64 {
     let f = slot(shared, scope::FRAME).to_bits() as u64;
-    let t = shared.get(LOUDNESS).to_bits() as u64;
+    let t = shared.get(LOUDNESS).to_bits() as u64
+        ^ (LISTEN_MARK.load(std::sync::atomic::Ordering::Relaxed) as u64) << 21;
     let m = shared.get(LEVEL_MODE) as u64;
     let c = shared.get(CEILING).to_bits() as u64;
     f ^ t.rotate_left(13) ^ (m << 50) ^ c.rotate_left(29)
@@ -300,6 +306,29 @@ pub fn meters_draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette, show
     let h = history_rect(rect);
     let ty = hy(&h, target);
     c.line(h.x, ty, h.right(), ty, pal.accent, 0.6, 1.0);
+    // The app's calibrated listening level: the loudness that plays at
+    // the target SPL (a dotted line).
+    let mark = f32::from_bits(LISTEN_MARK.load(std::sync::atomic::Ordering::Relaxed));
+    if mark.is_finite() {
+        let my = hy(&h, mark);
+        if my > h.y && my < h.bottom() {
+            let mut x0 = h.x;
+            while x0 < h.right() {
+                c.line(x0, my, (x0 + 4.0).min(h.right()), my, pal.led, 0.8, 1.0);
+                x0 += 8.0;
+            }
+            c.text(
+                Face::Sans,
+                7.0,
+                h.x + 3.0,
+                my - 9.0,
+                Align::Left,
+                pal.led,
+                0.9,
+                "SPL TARGET",
+            );
+        }
+    }
     let pos = slot(shared, scope::HIST_POS) as usize;
     let n = scope::HIST_LEN;
     let mut pts = Vec::with_capacity(n);

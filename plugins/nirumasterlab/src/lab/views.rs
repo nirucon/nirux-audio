@@ -574,7 +574,7 @@ fn album(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     drop(st);
     let half = (pw - 8.0) / 2.0;
     let third = (pw - 16.0) / 3.0;
-    let row = 33.0;
+    let row = 35.0;
     let mut y = rect.y + 40.0;
     caption(c, px, y, pal, "ALBUM");
     y += 12.0;
@@ -1157,15 +1157,15 @@ fn track_panel(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     drop(st);
     // The live checks of what plays (the full list is on Advanced).
     caption(c, x, rect.y + 84.0, pal, "LIVE CHECKS");
-    for (k, (lvl, text)) in ui::live_checks(shared).into_iter().take(8).enumerate() {
+    for (k, (lvl, text)) in ui::live_checks(shared).into_iter().take(6).enumerate() {
         let (tag, col) = match lvl {
             0 => ("PASS", ink(pal)),
             1 => ("WARN", pal.warn),
             2 => ("FAIL", pal.warn),
             _ => ("INFO", ink(pal)),
         };
-        let cx = x + (k / 4) as f32 * 560.0;
-        let y = rect.y + 98.0 + (k % 4) as f32 * 15.0;
+        let cx = x + (k / 3) as f32 * 560.0;
+        let y = rect.y + 98.0 + (k % 3) as f32 * 15.0;
         c.text(Face::Mono, 8.5, cx, y, Align::Left, col, 1.0, tag);
         let t = fit(c, &text, 9.0, 500.0);
         c.text(
@@ -1901,8 +1901,8 @@ fn ddp_page(c: &mut Canvas, rect: R, pal: &Palette) {
         ("LENGTH", 174.0),
         ("ISRC", 244.0),
         ("TITLE", 360.0),
-        ("PERFORMER", 640.0),
-        ("MORE INDEXES", 860.0),
+        ("PERFORMER", 500.0),
+        ("MORE", 600.0),
     ];
     for (n, cx) in cols {
         c.text_spaced(
@@ -1939,11 +1939,11 @@ fn ddp_page(c: &mut Canvas, rect: R, pal: &Palette) {
         for (s, cx) in cells {
             mono(c, x + cx, y, Align::Left, pal, 0.95, &s);
         }
-        let title = fit(c, &t.title, 9.5, 270.0);
+        let title = fit(c, &t.title, 9.5, 130.0);
         txt(c, x + 360.0, y, pal, 1.0, &title);
-        let perf = fit(c, &t.performer, 9.5, 210.0);
-        txt(c, x + 640.0, y, pal, 0.9, &perf);
-        mono(c, x + 860.0, y, Align::Left, pal, 0.8, &more.join(" "));
+        let perf = fit(c, &t.performer, 9.5, 90.0);
+        txt(c, x + 500.0, y, pal, 0.9, &perf);
+        mono(c, x + 600.0, y, Align::Left, pal, 0.8, &more.join(" "));
         hit(id, r, Act::DdpRow(i), "Select a track to play");
     }
     // Checks.

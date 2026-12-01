@@ -64,3 +64,79 @@ pub fn process(
     let mut chain = spawn(p, list, rate)?;
     niruhost::render_offline(&mut chain, &l, &r, 1024)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The owner's own plugins as inserts (CI: `NIRUHOST_TEST_PLUGINS` is
+    /// the bundle folder): a track insert and album inserts before and
+    /// after the chain go through a full render, in time.
+    #[test]
+    fn renders_through_nirux_plugins() {
+        let Some(dist) = std::env::var_os("NIRUHOST_TEST_PLUGINS").map(std::path::PathBuf::from)
+        else {
+            eprintln!("skipped: NIRUHOST_TEST_PLUGINS is not set");
+            return;
+        };
+        let eq = dist.join("NIRUEQ.clap");
+        let tape = dist.join("NIRUTAPE.vst3");
+        if !eq.exists() || !tape.exists() {
+            eprintln!(
+                "skipped: no NIRUEQ.clap or NIRUTAPE.vst3 in {}",
+                dist.display()
+            );
+            return;
+        }
+        let found = niruhost::scan_paths(
+            std::slice::from_ref(&dist),
+            &std::env::temp_dir().join(format!("nmlab-ins-cache-{}", std::process::id())),
+            true,
+            &|_, _, _| {},
+        );
+        let pick = |name: &str, fmt: Format| {
+            found
+                .plugins
+                .iter()
+                .find(|d| d.name.eq_ignore_ascii_case(name) && d.format == fmt)
+                .cloned()
+                .expect("plugin scanned")
+        };
+        let dir = std::env::temp_dir().join(format!("nmlab-ins-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (l, r) = crate::presets::test_mix(48000.0, 4.0);
+        let f = dir.join("mix.wav");
+        crate::wav::write_file(
+            &f,
+            48000,
+            &[&l, &r],
+            crate::wav::SampleFormat::Float32,
+            &Default::default(),
+        )
+        .unwrap();
+        let mut p = Project::default();
+        let mut t = crate::project::Track {
+            file: f.to_string_lossy().to_string(),
+            gap: 0.0,
+            ..Default::default()
+        };
+        t.inserts
+            .push(insert_of(&pick("NIRUEQ", Format::Clap), false));
+        p.tracks.push(t);
+        p.inserts
+            .push(insert_of(&pick("NIRUTAPE", Format::Vst3), false));
+        p.inserts
+            .push(insert_of(&pick("NIRUEQ", Format::Clap), true));
+        p.deliver.cd = false;
+        p.deliver.mp3 = false;
+        p.deliver.flac = false;
+        p.path = Some(dir.join("p.nmlab"));
+        // The track's insert keeps the length (latency compensated).
+        let (a, _, _) = crate::timeline::compose_track(&p, 0).unwrap();
+        assert_eq!(a.len(), l.len());
+        let out = crate::render::render(&p, &crate::render::Progress::default()).unwrap();
+        assert!(out.folder.join("Digital").read_dir().unwrap().count() > 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

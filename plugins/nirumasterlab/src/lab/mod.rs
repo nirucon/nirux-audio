@@ -111,7 +111,7 @@ pub fn widgets_for(w: f32, h: f32) -> (Vec<Widget>, Vec<u8>, R) {
     );
     // Master: the meters, the sound panel (presets, snapshots,
     // templates), the macros, Listen and the track chain.
-    let track_h = 164.0;
+    let track_h = 140.0;
     let listen_h = 66.0;
     let macros_h = 136.0;
     let meters_h = (p.h - track_h - listen_h - macros_h - 30.0).max(200.0);
@@ -532,6 +532,7 @@ fn usage() {
 
   nirumasterlab [PROJECT.nmlab | MIX FILES...]   open the app
   nirumasterlab --render PROJECT.nmlab           render every deliverable, no window
+  nirumasterlab --demo DIR [TRACKS]              write a generated demo album project
   nirumasterlab --smoke-test DIR                 open the window, render a generated
                                                  album to every deliverable, quit
   nirumasterlab --version
@@ -604,6 +605,29 @@ pub fn main() {
         }
         Some("--help") | Some("-h") => {
             usage();
+            return;
+        }
+        Some("--demo") => {
+            // A generated album to try things with (never recordings).
+            let dir = PathBuf::from(
+                args.get(1)
+                    .cloned()
+                    .unwrap_or_else(|| "nirumasterlab-demo".into()),
+            );
+            let n = args
+                .get(2)
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(5usize)
+                .clamp(1, 99);
+            let mut p = demo_project(&dir, n, 30.0);
+            let file = dir.join("Demo Album.nmlab");
+            match p.save(&file) {
+                Ok(()) => println!("{}", file.display()),
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            }
             return;
         }
         Some("--render") => {

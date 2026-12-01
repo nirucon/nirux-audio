@@ -559,8 +559,24 @@ pub fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         0.6,
         1.0,
     );
+    // The calibrated listening level (dotted).
     let marker = crate::lab::monitor::shared().target_lufs();
-    let _ = marker;
+    if marker > bot && marker < top {
+        let my = ly(marker);
+        let mut x0 = g.loud.x;
+        while x0 < g.loud.right() {
+            c.line(
+                x0,
+                my,
+                (x0 + 4.0).min(g.loud.right()),
+                my,
+                pal.led,
+                0.7,
+                1.0,
+            );
+            x0 += 8.0;
+        }
+    }
     for (i, s) in lay.tracks.iter().enumerate() {
         let Some(inf) = st.info(i) else { continue };
         for (an, alpha) in [(&inf.mix, 0.3f32), (&inf.master, 0.95)] {

@@ -43,6 +43,8 @@ jobs:
             target/release/nirumasterlab-host --selftest "$RUNNER_TEMP/dist"
           HOME="$T" CARGO_HOME="$R/.cargo" RUSTUP_HOME="$R/.rustup" DISPLAY=:99 NIRUHOST_TEST_PLUGINS="$RUNNER_TEMP/dist" \
             cargo test --locked --release -p niruhost -- --nocapture
+          HOME="$T" CARGO_HOME="$R/.cargo" RUSTUP_HOME="$R/.rustup" DISPLAY=:99 NIRUHOST_TEST_PLUGINS="$RUNNER_TEMP/dist" \
+            cargo test --locked --release -p nirumasterlab-core inserts:: -- --nocapture
       - name: NIRUMASTERLAB app, a generated album to every deliverable (window on Xvfb)
         run: |
           pgrep -f "Xvfb :99" >/dev/null || { Xvfb :99 -screen 0 1600x1000x24 -nolisten tcp -noreset & sleep 2; }

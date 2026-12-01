@@ -5,7 +5,8 @@
 # `nirux-audio` command and the NIRUMASTERLAB app in ~/.local/bin (with a
 # desktop entry and an icon).
 #
-# Optional at run time (not needed to build): lame (or ffmpeg) for MP3
+# Optional at run time (not needed to build): lame (or ffmpeg) for MP3,
+# cdrdao and cdparanoia for CD burning and verify, ffmpeg for AAC and Opus
 # files from NIRUMASTERLAB, PipeWire's JACK library (pipewire-jack) or
 # ALSA for its playback.
 #
@@ -82,21 +83,30 @@ if ! command -v cargo >/dev/null 2>&1; then
   hash -r
 fi
 
-# Optional: lame for MP3 files from NIRUMASTERLAB (the same package name on
-# Debian, Arch and Void). Never stops the install when it cannot be added.
-if [[ $DEPS == 1 ]] && ! command -v lame >/dev/null 2>&1 && [[ $PM != unknown ]]; then
+# Optional, small run-time tools for NIRUMASTERLAB (the same package names
+# on Debian, Arch and Void): lame for MP3 files, cdrdao to burn a reference
+# CD, cdparanoia to verify it. Never stops the install when they cannot be
+# added. (ffmpeg, for AAC, Opus and the codec checks, is larger: install it
+# yourself if you want those.)
+opt_missing=()
+for tool in lame cdrdao cdparanoia; do
+  command -v "$tool" >/dev/null 2>&1 || opt_missing+=("$tool")
+done
+if [[ $DEPS == 1 && ${#opt_missing[@]} -gt 0 && $PM != unknown ]]; then
   want=1
   if [[ $ASSUME_YES == 0 && -t 0 ]]; then
-    printf "Install lame for MP3 export from NIRUMASTERLAB (sudo)? [Y/n] "
+    printf "Install %s for NIRUMASTERLAB (MP3 export, CD burning and verify; sudo)? [Y/n] " "${opt_missing[*]}"
     read -r ans
     [[ ${ans:-Y} =~ ^[Yy]$ ]] || want=0
   fi
   if [[ $want == 1 ]]; then
-    case $PM in
-      pacman) sudo pacman -S --needed --noconfirm lame ;;
-      xbps) sudo xbps-install -Sy lame ;;
-      apt) sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y lame ;;
-    esac >/dev/null 2>&1 || printf "%sNote:%s lame could not be installed; MP3 export needs lame or ffmpeg.\n" "$Y" "$N"
+    for pkg in "${opt_missing[@]}"; do
+      case $PM in
+        pacman) sudo pacman -S --needed --noconfirm "$pkg" ;;
+        xbps) sudo xbps-install -Sy "$pkg" ;;
+        apt) sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y "$pkg" ;;
+      esac >/dev/null 2>&1 || printf "%sNote:%s %s could not be installed; NIRUMASTERLAB works without it.\n" "$Y" "$N" "$pkg"
+    done
     hash -r
   fi
 fi

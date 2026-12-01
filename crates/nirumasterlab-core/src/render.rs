@@ -2086,6 +2086,30 @@ fn write_cd(c: &Ctx, rep: &mut Report) -> Result<(), String> {
         }
         rep.notes.push("DDP 2.0 follows the layout common mastering tools write; the official specification is proprietary. Check the image in an established DDP player or with the plant before production.".into());
     }
+    if d.plant_docs {
+        // PQ sheet, ISRC list and label copy for the plant.
+        let extra = crate::plantdocs::PlantExtra {
+            ddp_md5: crate::md5::file_hex(&bin).unwrap_or_default(),
+            created: c.date.to_string(),
+            ..Default::default()
+        };
+        match crate::plantdocs::write_plant_docs(&c.dir.join("Plant"), &disc, p, &extra) {
+            Ok(files) => {
+                for f in files {
+                    if let Ok(e) = file_entry(&f, "plant document") {
+                        rep.files.push(FileEntry {
+                            name: format!("Plant/{}", e.name),
+                            ..e
+                        });
+                    }
+                }
+            }
+            Err(e) => rep.checks.push(Check::warn(
+                "plant.docs",
+                format!("Plant documents not written: {e}"),
+            )),
+        }
+    }
     if !d.cue {
         let _ = std::fs::remove_file(&bin);
     }
@@ -2392,6 +2416,7 @@ mod tests {
             "CD/disc.bin",
             "CD/DDP/IMAGE.DAT",
             "CD/Report.txt",
+            "CD/Plant/PQ-Sheet.pdf",
             "Vinyl/Side A.wav",
             "Vinyl/Timing sheet.txt",
             "Tape/Side A.wav",

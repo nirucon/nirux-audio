@@ -8,8 +8,10 @@ release in every format. It is three things sharing one Rust core:
   CD-Text, CUE, FLAC, WAV/BWF, MP3, the project file and the presets.
 * The plugin NIRUMASTERLAB (CLAP and VST3) for the master bus.
 * The app `nirumasterlab` (in this crate: `src/lab`, the binary is
-  `src/bin/nirumasterlab`): albums, playback, deliverables, the DDP reader
-  and reports.
+  `src/bin/nirumasterlab`): albums, the timeline, playback, inserts,
+  deliverables, the DDP reader, CD burning and reports.
+* `crates/niruhost` and its helper `nirumasterlab-host`: CLAP and VST3
+  plugin hosting out of process, for the app's insert slots.
 
 ## The chain
 
@@ -220,7 +222,164 @@ Manual or after learning.
   44.1 kHz, vinyl and tape), more for fewer deliverables. Analysis runs at
   about 700x realtime, FLAC encoding at about 400x.
 
+## 0.13: the mastering suite
+
+### Window and text
+
+The app is the kit's editor in a top-level window with a `layout`
+function (`lab::widgets_for`): on every new window size the kit picks the
+largest scale step (0.75 to 3) at which the natural size (1200 x 780)
+fits, falling back to the smallest at which the minimum (1080 x 700)
+fits, and the app lays its pages out for the logical size left, so a tile
+of any shape is filled and nothing is stretched. Margins (rounding) are
+the theme's chassis colour. "Window: float at its own size" (gear menu,
+`app_window = "float"` in `config.toml`) sets `_NET_WM_WINDOW_TYPE_DIALOG`,
+which NIRUWM and most window managers float.
+
+Text fields are the kit's `TextEdit` (`gui::textfield`), keys come from
+the kit's XKB-style keymap with dead keys and the system's Compose table;
+`lab::fields` adds the app's validation and Tab order. Invalid numbers are
+not stored; identifiers (ISRC, UPC/EAN, ISWC, release date) are stored as
+typed and shown red until they are right, so they can be finished later.
+
+### The timeline
+
+A track is one or more clips (`Project::tracks[i]`: the first clip's
+fields are the track's `file`, `start`, `end`, `gain`, `repair`; more
+clips in `clips`). The album is a sequence, never free placement: a track
+starts its gap after the previous track ends (or overlaps it by its
+crossfade); inside a track every clip starts `pre` seconds after the one
+before (an overlap when negative). Moving a clip moves what follows
+(ripple), and clips can never pile up three deep. Trimming a start keeps
+the audio where it is. Reordering: drag a clip up or down out of the lane
+and drop it.
+
+* A track's outer fades (first clip in, last clip out) are applied after
+  the master, as in 0.12, so the limiter never pumps against them. Joins
+  between a track's clips (fades and overlaps) shape the mix going into
+  the chain. Curves: linear, smooth (quarter sine, equal power), S (a
+  raised cosine, the 0.12 shape and the default) and log (dB-linear over
+  60 dB). Track crossfades stay equal power.
+* Clip gain and repair (NIRUSAMPLE's de-click, hum filter and noise
+  reduction, from its own source: `plugins/nirusample/src/repair.rs`) are
+  applied when a track is composed (`timeline::compose_track`); the files
+  are only read. Noise is learned from a range you give, else from the
+  quietest half second of the clip.
+* CD markers: index 1 sits at the first clip's start plus `marker`
+  (seconds; below 0 into the gap or the previous track's tail, above 0
+  later, which on track 1 puts a hidden track in its pregap). Index 0 is
+  where the previous track ends. Indexes count from index 1. All snap to
+  CD frames (1/75 s); the render rounds them to whole sectors. Digital
+  files start at index 1 (the first one keeps a hidden track).
+* Undo keeps whole project states (a project is a few kB), 200 steps.
+* Playback: the player plays a program of the whole album (one segment
+  per track, composed at the output's rate) on two engines (segment k on
+  engine k % 2), so a crossfade runs two masters and mixes them after the
+  chain as the render does; fades and crossfades follow the chain's delay.
+  The worker composes the tracks near the playhead (and the selected one)
+  and lets go of the others, so a long album is never all in memory.
+* Measurements are kept by a track's content (its clips, gains, repair and
+  inserts), not its position: reordering, undo and redo never measure
+  again what was measured.
+
+### Inserts
+
+Each plugin instance runs in its own `nirumasterlab-host` process; the
+app talks to it over a Unix socket and shares the audio through a memfd
+with futex hand-over (about 5 us of the app's CPU per 256 frames, 40 to
+50 us wall round trip). A late block plays dry; a dead helper is
+reported and the slot plays dry until the inserts change. Album inserts
+before the chain run twice (one per engine: a crossfade plays two
+tracks), after the chain once on the sum; their editors are live. A
+track's inserts are printed into the track when it is composed (their
+editor's settings are taken every three seconds while it is open, and the
+track is composed again). Renders spawn their own instances with the
+saved states and compensate the latency (`niruhost::render_offline`). The
+app measures its automatic level for playback without the album inserts;
+renders include them.
+
+Scanning runs each file in a helper with a timeout; the result is cached
+in `~/.cache/nirux-audio/nirumasterlab-plugins.tsv` by path, size and
+modification time; files that crash or hang are blocked until they change
+or RESCAN ALL. Only effects are listed.
+
+### Burning and plant documents
+
+The TOC for cdrdao references the DDP's IMAGE.DAT with `FILE ... SWAP`
+(little-endian samples), puts track 1 at 00:02:00 (a hidden track becomes
+`START`), every pregap as `START`, indexes, ISRCs, the catalog number and
+CD-Text (Latin-1 as octal escapes; a field used anywhere is written for
+every track, as cdrdao requires). Burning uses cdrdao's own driver choice
+(`generic-mmc:0x10` for CD-Text with cdrdao older than 1.2.5), `-n`,
+`--buffers 64`, never `--eject` by default. SIMULATE runs the whole write
+with the laser off. Verify reads with cdparanoia (it re-reads and checks
+overlaps, so a mismatch is on the disc), finds the drive's read offset by
+an exact match within 5000 samples, then compares every sample: "bit exact
+with a read offset of +N samples", or the tracks and positions that
+differ. The PDF writer is our own (PDF 1.4, the standard Helvetica and
+Courier fonts with WinAnsi, so Latin-1 text prints; the (P) sign prints
+as "(P)").
+
+### Exports and tags
+
+AAC is ffmpeg's AAC (the fast coder) in M4A with iTunes-style atoms that
+NIRUMASTERLAB writes itself (ffmpeg's muxer drops the ISRC and other
+custom keys); Opus is ffmpeg's libopus with the OpusTags rewritten to
+carry the cover (ffmpeg cannot put a picture into Ogg). Both start from
+the same master as WAV, FLAC and MP3 (converted by our own SRC, never by
+ffmpeg), and are decoded again and checked. Tag keys follow Picard's
+mapping (details in `crates/nirumasterlab-core/src/export.rs`); the (P)
+line is `PRODUCEDNOTICE`, explicit is `ITUNESADVISORY=1` (and `rtng` in
+M4A). iXML is not written (a location-recording format with no release
+fields). The ADM-style check encodes AAC 256 at 44.1 kHz, decodes and
+counts clips and inter-sample overs and the codec error: it approximates
+Apple's afconvert and afclip, which are macOS only.
+
+### Analysis
+
+* Tonal balance: a Welch long-term spectrum in 1/3 octaves, normalised to
+  the 500 Hz to 2 kHz band. A style's target is a modelled modern master
+  slope plus the mean voicing of the style's presets (the test mix through
+  each preset against Init), with a tolerance from their spread. The
+  styles differ by only one or two dB (the driven limiter evens the tone);
+  the targets show what the presets do, they are not measured records.
+* Error scan: clicks (a linear prediction residual), dropouts, DC,
+  silence, phase, inter-sample peaks and clipping, merged and capped per
+  kind; tuned for no false alarms on dense metal and quiet ambient.
+* Monitor: MONO is (L+R) x 0.71 (power kept), MID is (L+R)/2 (the M of
+  M/S, 3 dB lower); every change is a 20 ms ramp. The SPL estimate uses
+  the one-speaker pink noise calibration (-20 dBFS RMS reads 83 dB SPL by
+  default) and assumes program weighs like pink noise (about 1 to 2 dB).
+
+### Runtime packages
+
+| | Debian 13 | Arch | Void |
+| --- | --- | --- | --- |
+| MP3 | lame | lame | lame |
+| AAC, Opus, codec checks | ffmpeg | ffmpeg | ffmpeg |
+| Burn | cdrdao (1.2.5) | cdrdao (1.2.6) | cdrdao (1.2.5) |
+| Verify | cdparanoia | cdparanoia | cdparanoia |
+| Playback | pipewire-jack (or ALSA) | pipewire-jack | pipewire (its JACK) |
+
+`install.sh` offers lame, cdrdao and cdparanoia (best effort, never
+failing the install); ffmpeg is left to you.
+
 ## Known limits
+
+* Plugin hosting was tested with the NIRUX AUDIO plugins (CLAP and VST3,
+  bit exact against loading them in process); VST3 plugins with a
+  separate controller and CLAP timer and fd support are written but were
+  not run against a third-party plugin here. Plugin GUIs that need their
+  own GTK or Qt main loop are not served.
+* CD burning and verify ran only against fake cdrdao and cdparanoia here
+  (the drive on hand reads but cannot write CDs); try SIMULATE first.
+  The CD-Text on a burned disc is not read back, only the audio.
+* Playback's automatic level is measured without album inserts (renders
+  include them); a pre-chain insert that changes the level shows in the
+  meters until the render.
+* xdotool cannot type capital Å, Ä or Ö on a bare X server (it binds them
+  to a spare key without a capital), so the GUI smoke test types them in
+  lower case; real keyboards type them.
 
 * The DDP writer follows public descriptions; verify images with a DDP
   player or the plant.

@@ -22,6 +22,7 @@ const NOISE: u32 = 6;
 
 pub fn look(shared: &Shared) -> u64 {
     let m = mon();
+    crate::ui::LISTEN_MARK.store(m.target_lufs().to_bits(), Ordering::Relaxed);
     let mut k = m.mode.load(Ordering::Relaxed) as u64;
     k = k * 31 + m.pol_l.load(Ordering::Relaxed) as u64;
     k = k * 31 + m.pol_r.load(Ordering::Relaxed) as u64;

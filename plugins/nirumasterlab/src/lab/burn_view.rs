@@ -133,7 +133,7 @@ pub fn draw(c: &mut Canvas, rect: R, _shared: &Shared, pal: &Palette) {
     y += 26.0;
     if b.drives.is_empty() {
         txt(c, x, y, pal, 0.6, "No drives listed yet.");
-        y += 18.0;
+        y += 22.0;
     }
     for (k, d) in b.drives.iter().enumerate().take(4) {
         let r = R::new(x - 4.0, y - 2.0, w + 8.0, 17.0);
@@ -155,7 +155,7 @@ pub fn draw(c: &mut Canvas, rect: R, _shared: &Shared, pal: &Palette) {
         c.text(Face::Sans, 9.0, x, y, Align::Left, ink(pal), 0.8, &m);
         y += 18.0;
     }
-    y += 6.0;
+    y += 10.0;
     let busy = b.busy;
     let sim = b.simulate;
     let ver = b.verify_after;
