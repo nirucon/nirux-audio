@@ -394,9 +394,29 @@ fn table() -> &'static [[u8; 8]; 128] {
     })
 }
 
-/// The bitmap of a character (upper case is used for lower case).
+/// Accented Latin letters as their base letter (the LCD has no accents).
+fn fold(c: char) -> char {
+    match c {
+        'À'..='Æ' | 'à'..='æ' | 'Ā'..='ą' => 'A',
+        'Ç' | 'ç' | 'Ć'..='č' => 'C',
+        'È'..='Ë' | 'è'..='ë' | 'Ē'..='ě' => 'E',
+        'Ì'..='Ï' | 'ì'..='ï' => 'I',
+        'Ñ' | 'ñ' | 'Ń'..='ň' => 'N',
+        'Ò'..='Ö' | 'Ø' | 'ò'..='ö' | 'ø' | 'Ő' | 'ő' => 'O',
+        'Ù'..='Ü' | 'ù'..='ü' | 'Ů'..='ű' => 'U',
+        'Ý' | 'ý' | 'ÿ' => 'Y',
+        'ß' | 'Ś'..='š' => 'S',
+        'Ź'..='ž' => 'Z',
+        'Ł' | 'ł' => 'L',
+        'Ř' | 'ř' => 'R',
+        c => c,
+    }
+}
+
+/// The bitmap of a character (upper case is used for lower case, accented
+/// letters show their base letter).
 pub fn glyph(c: char) -> [u8; 8] {
-    let c = c.to_ascii_uppercase();
+    let c = fold(c).to_ascii_uppercase();
     if (c as u32) < 128 {
         table()[c as usize]
     } else {
@@ -418,5 +438,8 @@ mod tests {
             assert!(glyph(c).iter().any(|&b| b != 0), "{c}");
         }
         assert_eq!(glyph('a'), glyph('A'));
+        assert_eq!(glyph('Å'), glyph('A'));
+        assert_eq!(glyph('ö'), glyph('O'));
+        assert_eq!(glyph('€'), glyph('?'));
     }
 }

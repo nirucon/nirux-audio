@@ -9,6 +9,7 @@
 //! that moved, a needle, the reels). An idle editor draws nothing.
 use super::canvas::{copy_rect, crop, paste, Align, Canvas, Face, Fonts, R};
 use super::filebrowser::{BHit, Browser, Cmd, Files, Out, Target};
+use super::keys::{Key, KeyEvent};
 use super::settings::Settings;
 pub use super::theme::Palette as ThemePalette;
 use super::theme::{self, Palette, Resolved, Rgb};
@@ -88,6 +89,49 @@ pub type MouseFn = fn(u32, MouseEvent, f32, f32, R, &Shared) -> bool;
 pub type HelpFn = fn(u32, f32, f32, R, &Shared) -> Option<String>;
 /// The LCD's note under the preset name (`Plugin::lcd_note`).
 pub type NoteFn = fn(&Shared) -> String;
+/// A key for the plugin's displays (`Plugin::display_key`): true when taken.
+pub type KeyFn = fn(&KeyEvent, &Shared) -> bool;
+/// Lays the editor out for a new logical size (`EditorSpec::layout`):
+/// `spec.width` and `spec.height` are already set to it, the function
+/// moves the widget rects and the page tabs (never adds or removes
+/// widgets).
+pub type LayoutFn = fn(&mut EditorSpec, f32, f32);
+
+/// The sizes the editor is drawn at (the gear menu offers the first six).
+pub const SCALE_STEPS: [f32; 9] = [0.75, 0.9, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
+
+/// The scale step for a top-level window of `device` pixels: the largest
+/// step at which the natural size fits, else the largest at which the
+/// minimum size fits, else the smallest step; never above `cap` (a scale
+/// the user chose in config.toml).
+pub fn choose_scale(
+    natural: (f32, f32),
+    min: (f32, f32),
+    device: (u32, u32),
+    cap: Option<f32>,
+) -> f32 {
+    let (w, h) = (device.0 as f32 + 0.01, device.1 as f32 + 0.01);
+    let steps = || {
+        SCALE_STEPS
+            .iter()
+            .copied()
+            .filter(move |s| cap.is_none_or(|c| *s <= c + 1e-3))
+    };
+    let fits = |size: (f32, f32), s: f32| (size.0 * s).round() <= w && (size.1 * s).round() <= h;
+    steps()
+        .rfind(|&s| fits(natural, s))
+        .or_else(|| steps().rfind(|&s| fits(min, s)))
+        .unwrap_or(SCALE_STEPS[0])
+}
+
+/// The logical size for `device` pixels at scale `s` (whole pixels, at
+/// least `min`).
+pub fn logical_size(device: (u32, u32), s: f32, min: (f32, f32)) -> (f32, f32) {
+    (
+        (device.0 as f32 / s + 1e-3).floor().max(min.0),
+        (device.1 as f32 / s + 1e-3).floor().max(min.1),
+    )
+}
 
 /// The mouse in a plugin display (`Plugin::display_mouse`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -143,6 +187,16 @@ pub struct EditorSpec {
     /// The page of each widget, by index (missing or `ALL_PAGES`: shown on
     /// every page).
     pub widget_page: Vec<u8>,
+    /// The smallest logical size a top-level window may get (0: the
+    /// natural size `width` x `height` is also the minimum).
+    pub min_width: f32,
+    pub min_height: f32,
+    /// For a top-level window that fills any size: lays the editor out
+    /// for a new logical size. Without it the editor keeps its size,
+    /// scaled by the best step and centred.
+    pub layout: Option<LayoutFn>,
+    /// Keys for the plugin's displays (`Plugin::display_key`).
+    pub key: Option<KeyFn>,
 }
 
 /// `EditorSpec::widget_page`: the widget is on every page.
@@ -208,6 +262,8 @@ pub enum Nav {
 enum Act {
     Preset(usize, Src),
     Scale(f32),
+    /// A standalone app's window: "fill" or "float".
+    AppWindow(&'static str),
     Theme(String),
     Animate,
     OpenFolder,
@@ -399,6 +455,15 @@ pub struct Editor {
     browser_help: Option<BHit>,
     /// Ctrl and Alt held with the key being handled.
     mods: (bool, bool),
+    /// The spec's own size (before a layout changed it).
+    natural: (f32, f32),
+    /// A top-level window: its size in device pixels (the editor fills
+    /// it), the scale step chosen for it and where the editor sits in it.
+    device: Option<(u32, u32)>,
+    fit_scale: Option<f32>,
+    off: (i32, i32),
+    /// A standalone app's main window (the gear menu offers the window mode).
+    toplevel: bool,
 }
 
 fn pixmap(w: u32, h: u32) -> Pixmap {
@@ -425,6 +490,7 @@ impl Editor {
             .map(|t| preset::parse_preset(params, t, true))
             .collect();
         let n = spec.widgets.len();
+        let natural = (spec.width, spec.height);
         let mut e = Editor {
             spec,
             info,
@@ -484,6 +550,11 @@ impl Editor {
             places_checked: Instant::now(),
             browser_help: None,
             mods: (false, false),
+            natural,
+            device: None,
+            fit_scale: None,
+            off: (0, 0),
+            toplevel: false,
         };
         e.reload_user();
         e.rebuild();
@@ -491,16 +562,128 @@ impl Editor {
     }
 
     pub fn scale(&self) -> f32 {
-        self.settings.scale
+        self.fit_scale.unwrap_or(self.settings.scale)
     }
 
-    /// The window size in device pixels.
-    pub fn size(&self) -> (u32, u32) {
+    /// The size of the drawn editor in device pixels.
+    fn content_size(&self) -> (u32, u32) {
         let s = self.scale();
         (
             (self.spec.width * s).round() as u32,
             (self.spec.height * s).round() as u32,
         )
+    }
+
+    /// The window size in device pixels (a top-level window: its own
+    /// size, unless that is below the editor's minimum).
+    pub fn size(&self) -> (u32, u32) {
+        let (cw, ch) = self.content_size();
+        match self.device {
+            Some((w, h)) => (w.max(cw), h.max(ch)),
+            None => (cw, ch),
+        }
+    }
+
+    /// The spec's natural logical size.
+    pub fn natural_size(&self) -> (f32, f32) {
+        self.natural
+    }
+
+    /// The smallest logical size (`EditorSpec::min_width/min_height`, or
+    /// the natural size; without a layout always the natural size).
+    pub fn min_size(&self) -> (f32, f32) {
+        if self.spec.layout.is_none() {
+            return self.natural;
+        }
+        let m = |v: f32, n: f32| if v > 0.0 { v.min(n) } else { n };
+        (
+            m(self.spec.min_width, self.natural.0),
+            m(self.spec.min_height, self.natural.1),
+        )
+    }
+
+    /// The current logical size of the editor.
+    pub fn logical_size(&self) -> (f32, f32) {
+        (self.spec.width, self.spec.height)
+    }
+
+    /// The spec as laid out now.
+    pub fn spec(&self) -> &EditorSpec {
+        &self.spec
+    }
+
+    /// Make this a standalone app's main window: it fills whatever size
+    /// the window gets (`fit`) and the gear menu offers the window mode.
+    pub fn set_toplevel(&mut self) {
+        self.toplevel = true;
+    }
+
+    pub fn is_toplevel(&self) -> bool {
+        self.toplevel
+    }
+
+    /// The colour around the editor in a larger window (and the window's
+    /// background).
+    pub fn background(&self) -> Rgb {
+        self.pal.chassis_lo
+    }
+
+    /// What the editor shares with the plugin.
+    pub fn shared(&self) -> &Arc<Shared> {
+        &self.shared
+    }
+
+    /// A display edits a text field (`Shared::text_focus`).
+    pub fn shared_text_focus(&self) -> bool {
+        self.shared.text_focused()
+    }
+
+    /// The window's size in device pixels, when the editor fills it.
+    pub fn device_size(&self) -> Option<(u32, u32)> {
+        self.device
+    }
+
+    /// Fill a top-level window of `w` x `h` device pixels: choose the
+    /// scale step, lay the editor out for the new logical size (with
+    /// `EditorSpec::layout`) or centre it, and draw everything again.
+    pub fn fit(&mut self, w: u32, h: u32) {
+        let dev = (w.max(1), h.max(1));
+        self.device = Some(dev);
+        let cap = self.settings.scale_set.then_some(self.settings.scale);
+        let min = self.min_size();
+        let s = choose_scale(self.natural, min, dev, cap);
+        self.fit_scale = Some(s);
+        if self.spec.layout.is_some() {
+            let (lw, lh) = logical_size(dev, s, min);
+            if (lw, lh) != (self.spec.width, self.spec.height) {
+                self.spec.width = lw;
+                self.spec.height = lh;
+                if let Some(f) = self.spec.layout {
+                    f(&mut self.spec, lw, lh);
+                }
+            }
+        }
+        // Whatever was open belongs to the old layout.
+        if self.menu.take().is_some() {
+            self.menu_presets = false;
+        }
+        let rect = self.browser_rect();
+        if let Some(b) = self.browser.as_mut() {
+            b.rect = rect;
+            b.dirty = true;
+        }
+        self.drag = None;
+        self.hover = None;
+        self.rebuild();
+        // The window lost what it showed: upload everything again.
+        self.shown = pixmap(1, 1);
+    }
+
+    /// Fit the current window again (the scale setting changed).
+    fn refit(&mut self) {
+        if let Some((w, h)) = self.device {
+            self.fit(w, h);
+        }
     }
 
     pub fn pixmap(&self) -> &Pixmap {
@@ -641,15 +824,28 @@ impl Editor {
     /// Redraw the static faceplate (theme or size changed).
     fn rebuild(&mut self) {
         let (w, h) = self.size();
+        let (cw, ch) = self.content_size();
+        self.off = if self.device.is_some() {
+            (((w - cw.min(w)) / 2) as i32, ((h - ch.min(h)) / 2) as i32)
+        } else {
+            (0, 0)
+        };
         self.base = pixmap(w, h);
         self.frame = pixmap(w, h);
         let scale = self.scale();
+        if self.device.is_some() {
+            let b = self.background();
+            self.base
+                .fill(tiny_skia::Color::from_rgba8(b.0, b.1, b.2, 255));
+        }
         let spec = self.spec.clone();
         let pal = self.pal;
         let info = self.info;
         let params = self.params;
+        let origin = self.origin();
         {
             let mut c = Canvas::new(&mut self.base, scale, &mut self.fonts);
+            c.origin = origin;
             draw_faceplate(&mut c, &spec, &pal, info);
             for (i, wdg) in spec.widgets.iter().enumerate() {
                 if !on_page(&spec, i, self.page) {
@@ -702,7 +898,21 @@ impl Editor {
     // ------------------------------------------------------------ input
 
     fn to_logical(&self, x: f32, y: f32) -> (f32, f32) {
-        (x / self.scale(), y / self.scale())
+        let (ox, oy) = (self.off.0 as f32, self.off.1 as f32);
+        ((x - ox) / self.scale(), (y - oy) / self.scale())
+    }
+
+    /// The logical point at the frame's top left (the editor is centred
+    /// in a larger top-level window).
+    fn origin(&self) -> (f32, f32) {
+        let s = self.scale();
+        (-(self.off.0 as f32) / s, -(self.off.1 as f32) / s)
+    }
+
+    /// A logical rect in the frame's device pixels.
+    fn dev(&self, r: R) -> (i32, i32, i32, i32) {
+        let (x, y, w, h) = to_device(r, self.scale());
+        (x + self.off.0, y + self.off.1, w, h)
     }
 
     fn header_rects(&self) -> [(Hit, R); 8] {
@@ -1199,6 +1409,74 @@ impl Editor {
             }
         }
         true
+    }
+
+    /// A key press from the window (`keys::KeyDecoder`). With no LCD
+    /// entry, menu or file browser open the plugin's displays get it
+    /// first (`EditorSpec::key`); otherwise, or when they leave it, the
+    /// LCD entries, menus, the file browser and preset stepping take it
+    /// as `key` and `nav` always did. A paste goes to the displays, or
+    /// into an open LCD entry.
+    pub fn key_event(&mut self, ev: &KeyEvent) -> bool {
+        self.set_mods(ev.ctrl, ev.alt);
+        let open = self.entry.is_some() || self.menu.is_some() || self.browser.is_some();
+        if !open {
+            if let Some(f) = self.spec.key {
+                if f(ev, &self.shared) {
+                    self.redraw_displays();
+                    return true;
+                }
+            }
+        }
+        if let Some(p) = &ev.paste {
+            if self.entry.is_none() {
+                return false;
+            }
+            for c in p.chars() {
+                let c = if c == '\n' || c == '\t' { ' ' } else { c };
+                self.key(Some(c), false, false, false);
+            }
+            return true;
+        }
+        let nav = match ev.key {
+            Some(Key::Left) => Some(Nav::Left),
+            Some(Key::Right) => Some(Nav::Right),
+            Some(Key::Up) => Some(Nav::Up),
+            Some(Key::Down) => Some(Nav::Down),
+            Some(Key::PageUp) => Some(Nav::PageUp),
+            Some(Key::PageDown) => Some(Nav::PageDown),
+            Some(Key::Home) => Some(Nav::Home),
+            Some(Key::End) => Some(Nav::End),
+            _ => None,
+        };
+        if let Some(k) = nav {
+            return self.nav(k);
+        }
+        match ev.key {
+            Some(Key::Enter) => self.key(None, true, false, false),
+            Some(Key::Escape) => self.key(None, false, true, false),
+            Some(Key::Backspace) => self.key(None, false, false, true),
+            Some(_) => self.key(None, false, false, false),
+            None => match ev.text.as_deref() {
+                Some(t) if !t.is_empty() => {
+                    let mut taken = false;
+                    for c in t.chars() {
+                        taken |= self.key(Some(c), false, false, false);
+                    }
+                    taken
+                }
+                _ => self.key(None, false, false, false),
+            },
+        }
+    }
+
+    /// Draw the plugin's displays again (a key changed them).
+    fn redraw_displays(&mut self) {
+        for (i, w) in self.spec.widgets.iter().enumerate() {
+            if matches!(w, Widget::Display { .. }) {
+                self.looks[i] = Look::None;
+            }
+        }
     }
 
     pub fn has_entry(&self) -> bool {
@@ -1821,6 +2099,18 @@ impl Editor {
             checked: self.settings.animate,
             act: Act::Animate,
         });
+        if self.toplevel {
+            items.push(head("WINDOW"));
+            let floats = self.settings.app_floats();
+            items.push(Item {
+                checked: !floats,
+                ..row("Window: fill the tile", Act::AppWindow("fill"))
+            });
+            items.push(Item {
+                checked: floats,
+                ..row("Window: float at its own size", Act::AppWindow("float"))
+            });
+        }
         items.push(Item {
             label: format!("{} {} . NIRUX AUDIO", self.info.name, self.info.version),
             header: true,
@@ -1873,8 +2163,30 @@ impl Editor {
             Act::Scale(s) => {
                 self.settings.scale = s;
                 self.settings.save();
-                self.rebuild();
-                self.resize_to = Some(self.size());
+                if self.device.is_some() {
+                    // A top-level window asks for the natural size at the
+                    // new scale (a floating window manager gives it) and
+                    // fills what it has meanwhile.
+                    self.refit();
+                    self.resize_to = Some((
+                        (self.natural.0 * s).round() as u32,
+                        (self.natural.1 * s).round() as u32,
+                    ));
+                } else {
+                    self.rebuild();
+                    self.resize_to = Some(self.size());
+                }
+            }
+            Act::AppWindow(mode) => {
+                if self.settings.app_window != mode {
+                    self.settings.app_window = mode.into();
+                    self.settings.save();
+                }
+                self.flash(if mode == "float" {
+                    "WINDOW: FLOAT AT NEXT START"
+                } else {
+                    "WINDOW: FILL AT NEXT START"
+                });
             }
             Act::Theme(t) => {
                 self.settings.theme = t;
@@ -2211,9 +2523,11 @@ impl Editor {
     fn draw_browser(&mut self, full: bool, mut dirty: Vec<R>) -> Vec<(i32, i32, i32, i32)> {
         let s = self.scale();
         let rect = self.browser_rect();
+        let origin = self.origin();
         if let (Some(b), Some(f)) = (self.browser.as_mut(), self.files.as_ref()) {
             if full || b.dirty {
                 let mut c = Canvas::new(&mut self.frame, s, &mut self.fonts);
+                c.origin = origin;
                 b.draw(&mut c, &self.pal, f);
                 dirty.push(rect);
             }
@@ -2228,7 +2542,7 @@ impl Editor {
         if full {
             return vec![(0, 0, self.frame.width() as i32, self.frame.height() as i32)];
         }
-        dirty.iter().map(|r| to_device(*r, s)).collect()
+        dirty.iter().map(|r| self.dev(*r)).collect()
     }
 
     /// Open the file browser of the first file field for a picture or a
@@ -2373,6 +2687,7 @@ impl Editor {
     /// Whether the editor wants frames soon (moving needles, reels, a drag).
     pub fn busy(&self) -> bool {
         self.drag.is_some()
+            || self.shared.text_focused()
             || Instant::now() < self.active_until
             || self.message.is_some()
             || self.entry.is_some()
@@ -2398,7 +2713,9 @@ impl Editor {
             }
         }
         if self.settings.reload_if_changed() {
-            if self.settings.scale != self.scale_of_base() {
+            if self.device.is_some() {
+                self.refit();
+            } else if self.settings.scale != self.scale_of_base() {
                 self.rebuild();
                 self.resize_to = Some(self.size());
             }
@@ -2728,7 +3045,6 @@ impl Editor {
     }
 
     fn draw(&mut self, now: Instant) -> Vec<(i32, i32, i32, i32)> {
-        let s = self.scale();
         let mut dirty: Vec<R> = Vec::new();
         let full = std::mem::take(&mut self.full);
         if full {
@@ -2787,14 +3103,13 @@ impl Editor {
         if full {
             return vec![(0, 0, self.frame.width() as i32, self.frame.height() as i32)];
         }
-        dirty.iter().map(|r| to_device(*r, s)).collect()
+        dirty.iter().map(|r| self.dev(*r)).collect()
     }
 
     /// Draw the next control into a small copy of the faceplate under it
     /// (no full-window masks), then `end_region` puts it into the frame.
     fn begin_region(&mut self, r: R) {
-        let s = self.scale();
-        let d = to_device(r, s);
+        let d = self.dev(r);
         self.region = crop(&self.base, d.0, d.1, d.2, d.3).map(|pm| (pm, d.0, d.1));
     }
 
@@ -2808,12 +3123,20 @@ impl Editor {
         let scale = self.scale();
         match self.region.as_mut() {
             Some((pm, x, y)) => {
-                let origin = (*x as f32 / scale, *y as f32 / scale);
+                let origin = (
+                    (*x - self.off.0) as f32 / scale,
+                    (*y - self.off.1) as f32 / scale,
+                );
                 let mut c = Canvas::new(pm, scale, &mut self.fonts);
                 c.origin = origin;
                 c
             }
-            None => Canvas::new(&mut self.frame, scale, &mut self.fonts),
+            None => {
+                let origin = (-(self.off.0 as f32) / scale, -(self.off.1 as f32) / scale);
+                let mut c = Canvas::new(&mut self.frame, scale, &mut self.fonts);
+                c.origin = origin;
+                c
+            }
         }
     }
 
@@ -4326,5 +4649,137 @@ mod tests {
         e.key(None, false, true, false);
         assert!(area(&e.tick()) >= whole / 2);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn scale_choice_for_a_window() {
+        let nat = (800.0, 600.0);
+        let min = (600.0, 400.0);
+        assert_eq!(choose_scale(nat, min, (1900, 1040), None), 1.5);
+        assert_eq!(choose_scale(nat, min, (1900, 1040), Some(1.25)), 1.25);
+        assert_eq!(choose_scale(nat, min, (2400, 1800), None), 3.0);
+        assert_eq!(choose_scale(nat, min, (800, 600), None), 1.0);
+        assert_eq!(choose_scale(nat, min, (799, 600), None), 0.9);
+        // The natural size does not fit at all: the minimum decides.
+        assert_eq!(choose_scale(nat, min, (640, 420), None), 1.0);
+        assert_eq!(choose_scale(nat, min, (640, 420), Some(0.9)), 0.9);
+        // Not even the minimum fits: the smallest step.
+        assert_eq!(choose_scale(nat, min, (300, 200), None), 0.75);
+        assert_eq!(logical_size((1900, 1040), 1.5, min), (1266.0, 693.0));
+        assert_eq!(logical_size((640, 420), 1.0, min), (640.0, 420.0));
+        assert_eq!(logical_size((300, 200), 0.75, min), (600.0, 400.0));
+    }
+
+    static LAYOUTS: std::sync::Mutex<Vec<(f32, f32)>> = std::sync::Mutex::new(Vec::new());
+
+    fn test_layout(spec: &mut EditorSpec, w: f32, h: f32) {
+        LAYOUTS.lock().unwrap().push((w, h));
+        if let Some(Widget::Display { rect, .. }) = spec.widgets.get_mut(0) {
+            *rect = R::new(10.0, HEADER + 10.0, w - 20.0, h - HEADER - 20.0);
+        }
+    }
+
+    fn fit_editor(layout: bool) -> Editor {
+        let spec = EditorSpec {
+            width: 700.0,
+            height: 420.0,
+            min_width: 560.0,
+            min_height: 360.0,
+            layout: if layout { Some(test_layout) } else { None },
+            widgets: vec![Widget::Display {
+                rect: R::new(10.0, HEADER + 10.0, 680.0, 348.0),
+                id: 0,
+            }],
+            ..Default::default()
+        };
+        let mut e = Editor::new(spec, &INFO, &P, &[], Arc::new(Shared::new(&P)), 1.0);
+        e.set_toplevel();
+        e
+    }
+
+    #[test]
+    fn a_toplevel_editor_fills_its_window() {
+        let mut e = fit_editor(true);
+        let cap = e.settings.scale_set.then_some(e.settings.scale);
+        for (w, h) in [(1900u32, 1040u32), (640, 420), (700, 420), (1900, 1040)] {
+            e.fit(w, h);
+            let s = choose_scale((700.0, 420.0), (560.0, 360.0), (w, h), cap);
+            assert_eq!(e.scale(), s);
+            let l = logical_size((w, h), s, (560.0, 360.0));
+            assert_eq!(e.logical_size(), l);
+            e.tick();
+            assert_eq!((e.pixmap().width(), e.pixmap().height()), (w, h));
+            match e.spec().widgets[0] {
+                Widget::Display { rect, .. } => assert_eq!(rect.right(), l.0 - 10.0),
+                _ => unreachable!(),
+            }
+            // The mouse maps into the laid out editor.
+            assert_eq!(e.to_logical(0.0, 0.0).0, -(e.off.0 as f32) / s);
+        }
+        let calls = LAYOUTS.lock().unwrap().clone();
+        assert!(calls.len() >= 3, "{calls:?}");
+        // Without a layout the editor keeps its size, centred on the
+        // background colour.
+        let mut e = fit_editor(false);
+        e.fit(1900, 1040);
+        e.tick();
+        let s = e.scale();
+        assert_eq!(e.logical_size(), (700.0, 420.0));
+        assert_eq!((e.pixmap().width(), e.pixmap().height()), (1900, 1040));
+        let cw = (700.0 * s).round() as i32;
+        assert_eq!(e.off.0, (1900 - cw) / 2);
+        let bg = e.background();
+        let px = e.pixmap().pixel(0, 0).expect("pixel");
+        assert_eq!((px.red(), px.green(), px.blue()), (bg.0, bg.1, bg.2));
+    }
+
+    #[test]
+    fn only_a_toplevel_offers_the_window_mode() {
+        let mut e = fit_editor(false);
+        e.open_settings_menu();
+        let l = labels(&e);
+        assert!(l.iter().any(|x| x == "Window: fill the tile"), "{l:?}");
+        assert!(l.iter().any(|x| x == "Window: float at its own size"));
+        let mut e = editor(3);
+        e.open_settings_menu();
+        assert!(!labels(&e).iter().any(|x| x.starts_with("Window:")));
+    }
+
+    static KEYS: std::sync::Mutex<Vec<KeyEvent>> = std::sync::Mutex::new(Vec::new());
+
+    /// A display that takes 'x' and pastes, and leaves every other key.
+    fn display_key(ev: &KeyEvent, _: &Shared) -> bool {
+        KEYS.lock().unwrap().push(ev.clone());
+        ev.paste.is_some() || ev.ch() == Some('x')
+    }
+
+    #[test]
+    fn keys_go_to_the_displays_first() {
+        let mut e = editor(12);
+        e.spec.key = Some(display_key);
+        KEYS.lock().unwrap().clear();
+        assert!(e.key_event(&KeyEvent::text("x")));
+        assert!(e.key_event(&KeyEvent::paste("Åsa")));
+        assert_eq!(KEYS.lock().unwrap().len(), 2);
+        // Keys the display leaves work as before: the arrows step
+        // presets, '/' searches.
+        let before = e.shared.preset_name();
+        assert!(e.key_event(&KeyEvent::key(Key::Right)));
+        assert_ne!(e.shared.preset_name(), before);
+        assert!(e.key_event(&KeyEvent::text("/")));
+        assert!(matches!(e.entry, Some(Entry::Search { .. })));
+        // With the LCD open the display gets nothing; a paste and
+        // Unicode text go into the LCD.
+        let n = KEYS.lock().unwrap().len();
+        assert!(e.key_event(&KeyEvent::text("ö")));
+        assert!(e.key_event(&KeyEvent::paste("p1")));
+        assert_eq!(KEYS.lock().unwrap().len(), n);
+        assert!(matches!(&e.entry, Some(Entry::Search { text }) if text == "öp1"));
+        assert!(e.key_event(&KeyEvent::key(Key::Escape)));
+        assert!(e.entry.is_none());
+        // The text focus keeps the editor busy (the caret blinks).
+        e.shared.set_text_focus(true);
+        assert!(e.busy());
+        e.shared.set_text_focus(false);
     }
 }

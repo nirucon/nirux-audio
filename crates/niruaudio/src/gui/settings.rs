@@ -9,6 +9,9 @@
 //! show_hidden = false # the file browser shows hidden files
 //! sort = "name"       # the file browser's order: name, date, length, size
 //! sort_desc = false   # ... reversed
+//! app_window = "fill" # a standalone app (NIRUMASTERLAB): "fill" the tile
+//!                     # a tiling window manager gives it, or "float" at
+//!                     # its own size (a dialog window)
 //! ```
 use super::theme::{config_home, flat_toml};
 use std::fs;
@@ -30,6 +33,8 @@ pub struct Settings {
     /// The file browser's order ("name", "date", "length", "size").
     pub sort: String,
     pub sort_desc: bool,
+    /// A standalone app's window: "fill" (default) or "float".
+    pub app_window: String,
     stamp: Option<SystemTime>,
 }
 
@@ -44,6 +49,7 @@ impl Default for Settings {
             show_hidden: false,
             sort: "name".into(),
             sort_desc: false,
+            app_window: "fill".into(),
             stamp: None,
         }
     }
@@ -58,6 +64,11 @@ fn stamp() -> Option<SystemTime> {
 }
 
 impl Settings {
+    /// A standalone app floats at its own size instead of filling a tile.
+    pub fn app_floats(&self) -> bool {
+        self.app_window == "float"
+    }
+
     pub fn load() -> Settings {
         let mut s = Settings::default();
         if let Ok(text) = fs::read_to_string(path()) {
@@ -81,6 +92,9 @@ impl Settings {
                     "show_hidden" => s.show_hidden = v == "true",
                     "sort" => s.sort = v,
                     "sort_desc" => s.sort_desc = v == "true",
+                    "app_window" => {
+                        s.app_window = if v == "float" { "float" } else { "fill" }.into()
+                    }
                     _ => {}
                 }
             }
@@ -91,14 +105,15 @@ impl Settings {
 
     pub fn save(&mut self) {
         let text = format!(
-            "# NIRUX audio plugin editors (all plugins share this file)\nscale = {}\ntheme = \"{}\"\nanimate = {}\nauto_preview = {}\nshow_hidden = {}\nsort = \"{}\"\nsort_desc = {}\n",
+            "# NIRUX audio plugin editors (all plugins share this file)\nscale = {}\ntheme = \"{}\"\nanimate = {}\nauto_preview = {}\nshow_hidden = {}\nsort = \"{}\"\nsort_desc = {}\napp_window = \"{}\"\n",
             self.scale,
             self.theme,
             self.animate,
             self.auto_preview,
             self.show_hidden,
             self.sort,
-            self.sort_desc
+            self.sort_desc,
+            self.app_window
         );
         let p = path();
         if let Some(dir) = p.parent() {

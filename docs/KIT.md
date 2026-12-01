@@ -61,6 +61,28 @@ own pages are `Widget::Display`s and its type implements `Plugin` only to
 describe the editor (NIRUMASTERLAB's `src/lab`). `Unit::Lufs` shows a
 loudness ("-14.0 LUFS"). `NIRUAUDIO_SNAP_PAGE=N` makes `snap` show page N.
 
+More in 0.13: a top-level window (`run_app`) fills whatever size the window
+manager gives it, always drawn sharp at the device size. The kit picks the
+largest of its scale steps (75 % to 300 %) at which the editor's natural
+size fits, else the largest at which `EditorSpec::min_width`/`min_height`
+fits, never above a `scale` set in config.toml; with `EditorSpec::layout`
+the plugin moves its widgets for the new logical size, without one the
+editor is centred on the theme's background. `app_window = "float"` in
+config.toml (or the gear menu, "Window: float at its own size") makes the
+app a dialog window that NIRUWM floats at its natural size; a NIRUWM rule
+`[[rules]] class = "nirumasterlab" floating = true` does the same. Keys
+arrive as `gui::keys::KeyEvent` (Unicode text after Shift, Caps Lock, AltGr,
+the XKB group, dead keys and Compose, plus the editing keys and Ctrl/Alt);
+`Plugin::display_key` gets every key first while no LCD entry, menu or file
+browser is open (return true to take it). `gui::textfield` has a one-line
+field for displays: `TextEdit` (caret, selection, word moves, clipboard
+keys, a maximum length, caret from a mouse x) and `draw_text_field` (glass
+look, blinking caret, `FieldState::Warn`/`Error` with a reason line). While
+a field is edited the plugin sets `Shared::text_focus` (the window takes the
+keyboard focus and the caret blinks). `Shared::set_clipboard` offers text as
+CLIPBOARD or PRIMARY to other X apps and `Shared::request_paste` fetches it;
+the text arrives at `display_key` as a `KeyEvent` with `paste`.
+
 Other hooks: `latency` and `needs_restart` (the host restarts the plugin when
 its latency must change), `tail_samples`, `self_noise`, `lv2()` (false for
 plugins that load files), `Context::transport` (tempo, song position,

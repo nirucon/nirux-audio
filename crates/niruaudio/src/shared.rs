@@ -117,7 +117,18 @@ pub struct Shared {
     /// Asks the host to call `process` again after the plugin let it
     /// sleep (CLAP request_process); see `wake`.
     pub on_wake: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    /// A display edits a text field (set and cleared by the plugin): the
+    /// editor draws about 30 frames a second so the caret blinks, and the
+    /// window takes the keyboard focus.
+    pub text_focus: AtomicBool,
+    /// Text for the X selections, waiting for the window: (primary, text).
+    clipboard: Mutex<Vec<(bool, String)>>,
+    /// A paste asked for: Some(primary).
+    paste_request: Mutex<Option<bool>>,
 }
+
+/// The most text `Shared::set_clipboard` offers (bytes).
+pub const CLIPBOARD_MAX: usize = 1 << 20;
 
 /// What a plugin asks the file browser for (`Shared::request_browse`).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -177,6 +188,9 @@ impl Shared {
             sample_rate: AtomicF32::new(48000.0),
             on_edit: Mutex::new(None),
             on_wake: Mutex::new(None),
+            text_focus: AtomicBool::new(false),
+            clipboard: Mutex::new(Vec::new()),
+            paste_request: Mutex::new(None),
         }
     }
 
@@ -448,6 +462,53 @@ impl Shared {
                 f();
             }
         }
+    }
+
+    /// Offer `text` to other X apps: as the clipboard (Ctrl+C), or with
+    /// `primary` as the primary selection (selected text, pasted with the
+    /// middle button). The editor window owns the selection until another
+    /// app takes it. Text over 1 MB is cut.
+    pub fn set_clipboard(&self, text: &str, primary: bool) {
+        let mut t = text;
+        if t.len() > CLIPBOARD_MAX {
+            let mut end = CLIPBOARD_MAX;
+            while !t.is_char_boundary(end) {
+                end -= 1;
+            }
+            t = &t[..end];
+        }
+        let mut q = self.clipboard.lock().unwrap_or_else(|e| e.into_inner());
+        q.retain(|(p, _)| *p != primary);
+        q.push((primary, t.to_string()));
+    }
+
+    /// The selections to take (the window thread).
+    pub fn take_clipboard(&self) -> Vec<(bool, String)> {
+        std::mem::take(&mut *self.clipboard.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Ask for the clipboard (Ctrl+V) or, with `primary`, the primary
+    /// selection (the middle button). The text arrives at
+    /// `Plugin::display_key` as a `KeyEvent` with `paste: Some(text)`.
+    pub fn request_paste(&self, primary: bool) {
+        *self.paste_request.lock().unwrap_or_else(|e| e.into_inner()) = Some(primary);
+    }
+
+    pub fn take_paste_request(&self) -> Option<bool> {
+        self.paste_request
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+
+    /// Whether a display edits a text field (`text_focus`).
+    pub fn text_focused(&self) -> bool {
+        self.text_focus.load(Ordering::Relaxed)
+    }
+
+    /// Set or clear `text_focus`.
+    pub fn set_text_focus(&self, on: bool) {
+        self.text_focus.store(on, Ordering::Relaxed);
     }
 
     pub fn preset_name(&self) -> String {

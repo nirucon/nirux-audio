@@ -207,6 +207,14 @@ pub trait Plugin: Send + 'static {
     ) -> bool {
         false
     }
+    /// A key for the plugin's displays (a text field being edited, a
+    /// shortcut). Offered first whenever no LCD entry, menu or file
+    /// browser is open; return true when taken (the displays are drawn
+    /// again), false to leave the key to the editor (arrows step presets,
+    /// '/' searches). Pastes (`Shared::request_paste`) arrive here too.
+    fn display_key(_ev: &crate::gui::keys::KeyEvent, _shared: &Shared) -> bool {
+        false
+    }
     /// False when choosing a preset must not replace the data words (a drum
     /// machine whose kits are sounds and whose patterns load separately).
     fn presets_load_data() -> bool {
@@ -325,6 +333,7 @@ pub fn editor_spec<P: Plugin>() -> crate::gui::EditorSpec {
     spec.look = Some(P::display_look);
     spec.draw_background = Some(P::draw_display_background);
     spec.mouse = Some(P::display_mouse);
+    spec.key = Some(P::display_key);
     spec.help = Some(P::display_help);
     spec.presets_keep_data = !P::presets_load_data();
     spec.preset_strings = P::preset_strings()

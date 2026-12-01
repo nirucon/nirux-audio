@@ -2,9 +2,13 @@
 pub mod canvas;
 pub mod editor;
 pub mod filebrowser;
+pub mod keys;
 pub mod retro;
 pub mod settings;
+pub mod textfield;
 pub mod theme;
 pub mod window;
 
 pub use editor::{Editor, EditorSpec, MeterSource, Widget};
+pub use keys::{Key, KeyEvent};
+pub use textfield::{draw_text_field, EditResult, FieldState, TextEdit};

@@ -9,7 +9,14 @@
 //! X server offers it (a local display), else with plain PutImage, and
 //! waits for the server to take each frame before drawing the next, so a
 //! busy editor never floods the X server the host draws with.
+//!
+//! A standalone app's window (`run_app`) fills whatever size the window
+//! manager gives it (`Editor::fit`); embedded editors keep their size. The
+//! window owns the X selections the displays copy to
+//! (`Shared::set_clipboard`) and fetches pastes for them
+//! (`Shared::request_paste`).
 use super::editor::Editor;
+use super::keys::{KeyDecoder, KeyEvent, Keymap};
 use super::EditorSpec;
 use crate::param::ParamInfo;
 use crate::plugin::PluginInfo;
@@ -22,11 +29,13 @@ use std::time::Duration;
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::shm::ConnectionExt as _;
 use x11rb::protocol::xproto::{
-    ConnectionExt as _, CreateGCAux, CreateWindowAux, EventMask, ImageFormat, InputFocus,
-    KeyButMask, WindowClass,
+    AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, CreateGCAux, CreateWindowAux,
+    EventMask, ImageFormat, InputFocus, KeyButMask, PropMode, SelectionNotifyEvent, WindowClass,
+    SELECTION_NOTIFY_EVENT,
 };
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as _;
 
 /// What the editor asks the host for, picked up on the host's thread.
 #[derive(Default)]
@@ -107,7 +116,7 @@ impl EditorWindow {
             .name(format!("{}-editor", info.slug))
             .spawn(move || {
                 let editor = Editor::new(spec, info, params, factory, shared, auto_scale());
-                match Window::create(parent, editor) {
+                match Window::create(parent, editor, false) {
                     Ok(mut w) => {
                         let _ = tx.send(Ok(w.win));
                         w.run(&st, &rq, on_resize.as_deref());
@@ -161,6 +170,93 @@ pub fn run_app(
     Ok(())
 }
 
+/// The atoms the window uses for its selections.
+#[derive(Clone, Copy, Default)]
+struct Atoms {
+    clipboard: u32,
+    targets: u32,
+    utf8: u32,
+    text: u32,
+    incr: u32,
+    /// The property a paste is delivered to.
+    paste: u32,
+}
+
+impl Atoms {
+    fn new(conn: &RustConnection) -> Atoms {
+        let names = [
+            "CLIPBOARD",
+            "TARGETS",
+            "UTF8_STRING",
+            "TEXT",
+            "INCR",
+            "NIRUX_AUDIO_PASTE",
+        ];
+        let cookies: Vec<_> = names
+            .iter()
+            .map(|n| conn.intern_atom(false, n.as_bytes()).ok())
+            .collect();
+        let mut v = [0u32; 6];
+        for (slot, c) in v.iter_mut().zip(cookies) {
+            *slot = c.and_then(|c| c.reply().ok()).map_or(0, |r| r.atom);
+        }
+        Atoms {
+            clipboard: v[0],
+            targets: v[1],
+            utf8: v[2],
+            text: v[3],
+            incr: v[4],
+            paste: v[5],
+        }
+    }
+}
+
+/// The keyboard mapping of the server (core protocol).
+fn load_keymap(conn: &RustConnection) -> Option<Keymap> {
+    let setup = conn.setup();
+    let (min_code, max_code) = (setup.min_keycode, setup.max_keycode);
+    let km = conn
+        .get_keyboard_mapping(min_code, max_code - min_code + 1)
+        .ok()?
+        .reply()
+        .ok()?;
+    let mm = conn.get_modifier_mapping().ok()?.reply().ok();
+    let (codes, per_mod) = mm
+        .map(|m| {
+            let per = m.keycodes_per_modifier() as usize;
+            (m.keycodes, per)
+        })
+        .unwrap_or_default();
+    Some(Keymap::new(
+        min_code,
+        km.keysyms_per_keycode as usize,
+        km.keysyms,
+        &codes,
+        per_mod,
+    ))
+}
+
+/// A colour as a pixel of a 24 or 32 bit TrueColor window.
+fn pixel(c: super::theme::Rgb) -> u32 {
+    ((c.0 as u32) << 16) | ((c.1 as u32) << 8) | c.2 as u32
+}
+
+/// Text in ISO 8859-1 (the STRING target); other characters become '?'.
+fn latin1(s: &str) -> Vec<u8> {
+    s.chars()
+        .map(|c| {
+            if (c as u32) < 256 {
+                c as u32 as u8
+            } else {
+                b'?'
+            }
+        })
+        .collect()
+}
+
+/// The largest paste taken (bytes).
+const PASTE_MAX: u32 = 1 << 20;
+
 impl Drop for EditorWindow {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
@@ -176,9 +272,7 @@ struct Window {
     gc: u32,
     depth: u8,
     editor: Editor,
-    keymap: Vec<u32>,
-    per_code: usize,
-    min_code: u8,
+    keys: KeyDecoder,
     max_bytes: usize,
     visible: bool,
     /// The shared memory image (MIT-SHM), when the server has it.
@@ -189,6 +283,21 @@ struct Window {
     delete_atom: Option<u32>,
     /// The window manager asked a top-level window to close.
     closed: bool,
+    /// A standalone app's window (fills its size, see `Editor::fit`).
+    toplevel: bool,
+    /// A new size from ConfigureNotify, applied after the events.
+    pending_size: Option<(u32, u32)>,
+    /// The background pixel set on the window.
+    bg: u32,
+    atoms: Atoms,
+    /// The text this window offers as PRIMARY [0] and CLIPBOARD [1].
+    selections: [Option<String>; 2],
+    /// A paste on its way: (selection atom, asked for STRING already).
+    pasting: Option<(u32, bool)>,
+    /// The time of the last input event (for selection ownership).
+    last_time: u32,
+    /// `Shared::text_focus` when last seen.
+    text_focus: bool,
 }
 
 /// A shared memory segment the size of the window, attached to the server.
@@ -245,7 +354,7 @@ impl Shm {
 }
 
 impl Window {
-    fn create(parent: u32, editor: Editor) -> Result<Window, String> {
+    fn create(parent: u32, editor: Editor, toplevel: bool) -> Result<Window, String> {
         let (conn, _) = RustConnection::connect(None).map_err(|e| format!("X11: {e}"))?;
         let geo = conn
             .get_geometry(parent)
@@ -263,6 +372,7 @@ impl Window {
             | EventMask::LEAVE_WINDOW
             | EventMask::STRUCTURE_NOTIFY
             | EventMask::VISIBILITY_CHANGE;
+        let bg = pixel(editor.background());
         conn.create_window(
             x11rb::COPY_FROM_PARENT as u8,
             win,
@@ -274,7 +384,9 @@ impl Window {
             0,
             WindowClass::INPUT_OUTPUT,
             x11rb::COPY_FROM_PARENT,
-            &CreateWindowAux::new().event_mask(mask).background_pixel(0),
+            &CreateWindowAux::new()
+                .event_mask(mask)
+                .background_pixel(if toplevel { bg } else { 0 }),
         )
         .map_err(|e| e.to_string())?
         .check()
@@ -288,14 +400,11 @@ impl Window {
         let gc = conn.generate_id().map_err(|e| e.to_string())?;
         conn.create_gc(gc, win, &CreateGCAux::new())
             .map_err(|e| e.to_string())?;
-        conn.map_window(win).map_err(|e| e.to_string())?;
-        let setup = conn.setup();
-        let (min_code, max_code) = (setup.min_keycode, setup.max_keycode);
-        let km = conn
-            .get_keyboard_mapping(min_code, max_code - min_code + 1)
-            .map_err(|e| e.to_string())?
-            .reply()
-            .map_err(|e| e.to_string())?;
+        if !toplevel {
+            conn.map_window(win).map_err(|e| e.to_string())?;
+        }
+        let keymap = load_keymap(&conn).ok_or("no keyboard mapping")?;
+        let atoms = Atoms::new(&conn);
         let max_bytes = conn.maximum_request_bytes().saturating_sub(64).max(16384);
         conn.flush().map_err(|e| e.to_string())?;
         Ok(Window {
@@ -304,36 +413,43 @@ impl Window {
             gc,
             depth,
             editor,
-            per_code: km.keysyms_per_keycode as usize,
-            keymap: km.keysyms,
-            min_code,
+            keys: KeyDecoder::new(keymap),
             max_bytes,
             visible: true,
             shm: None,
             sent: false,
             delete_atom: None,
             closed: false,
+            toplevel,
+            pending_size: None,
+            bg: if toplevel { bg } else { 0 },
+            atoms,
+            selections: [None, None],
+            pasting: None,
+            last_time: 0,
+            text_focus: false,
         })
     }
 
     /// A top-level window for a standalone app: titled, with the window
-    /// manager's close button, a fixed size and an optional icon
-    /// (`_NET_WM_ICON`: width, height, then ARGB pixels).
+    /// manager's close button and an optional icon (`_NET_WM_ICON`: width,
+    /// height, then ARGB pixels). It fills whatever size it gets; with
+    /// `app_window = "float"` it asks to float at its own size (a dialog).
     fn create_toplevel(
-        editor: Editor,
+        mut editor: Editor,
         title: &str,
         class: &str,
         icon: Option<&[u32]>,
     ) -> Result<Window, String> {
-        use x11rb::protocol::xproto::{AtomEnum, PropMode};
-        use x11rb::wrapper::ConnectionExt as _;
         let root = {
             let (conn, screen) = RustConnection::connect(None).map_err(|e| format!("X11: {e}"))?;
             let r = conn.setup().roots.get(screen).ok_or("no X11 screen")?.root;
             drop(conn);
             r
         };
-        let mut w = Window::create(root, editor)?;
+        editor.set_toplevel();
+        let floats = editor.settings.app_floats();
+        let mut w = Window::create(root, editor, true)?;
         let atom = |name: &str| -> Option<u32> {
             Some(
                 w.conn
@@ -350,6 +466,12 @@ impl Window {
         let net_name = atom("_NET_WM_NAME");
         let net_icon = atom("_NET_WM_ICON");
         let pid_atom = atom("_NET_WM_PID");
+        let wtype = atom("_NET_WM_WINDOW_TYPE");
+        let wtype_value = atom(if floats {
+            "_NET_WM_WINDOW_TYPE_DIALOG"
+        } else {
+            "_NET_WM_WINDOW_TYPE_NORMAL"
+        });
         let win = w.win;
         let _ = w.conn.change_property8(
             PropMode::REPLACE,
@@ -395,27 +517,44 @@ impl Window {
                 &[std::process::id()],
             );
         }
+        if let (Some(t), Some(v)) = (wtype, wtype_value) {
+            let _ = w
+                .conn
+                .change_property32(PropMode::REPLACE, win, t, AtomEnum::ATOM, &[v]);
+        }
         w.size_hints();
+        // The editor fills the window from the start; the window manager's
+        // size arrives as ConfigureNotify.
+        let (iw, ih) = w.editor.size();
+        w.editor.fit(iw, ih);
+        let _ = w.conn.map_window(win);
         let _ = w.conn.flush();
         Ok(w)
     }
 
-    /// A top-level window keeps the editor's size (WM_NORMAL_HINTS with
-    /// equal minimum and maximum).
+    /// WM_NORMAL_HINTS of a top-level window: the smallest size (the
+    /// minimum logical size at the smallest step) and the natural size at
+    /// the preferred scale; no maximum, so a tiling window manager can
+    /// give it any size.
     fn size_hints(&self) {
-        use x11rb::protocol::xproto::{AtomEnum, PropMode};
-        use x11rb::wrapper::ConnectionExt as _;
-        if self.delete_atom.is_none() {
+        if !self.toplevel {
             return;
         }
-        let (w, h) = self.editor.size();
-        // flags: PMinSize (16) | PMaxSize (32); then x, y, w, h, min w/h, max w/h, ...
+        let (nw, nh) = self.editor.natural_size();
+        let (mw, mh) = self.editor.min_size();
+        let pref = self.editor.settings.scale;
+        let min_s = super::editor::SCALE_STEPS[0];
+        let (w, h) = ((nw * pref).round() as u32, (nh * pref).round() as u32);
+        // flags: PSize (8) | PMinSize (16) | PBaseSize (256); then x, y,
+        // w, h, min w/h, max w/h, inc w/h, aspects, base w/h, gravity.
         let mut hints = [0u32; 18];
-        hints[0] = 16 | 32;
-        hints[5] = w;
-        hints[6] = h;
-        hints[7] = w;
-        hints[8] = h;
+        hints[0] = 8 | 16 | 256;
+        hints[3] = w;
+        hints[4] = h;
+        hints[5] = (mw * min_s).ceil() as u32;
+        hints[6] = (mh * min_s).ceil() as u32;
+        hints[15] = w;
+        hints[16] = h;
         let _ = self.conn.change_property32(
             PropMode::REPLACE,
             self.win,
@@ -423,17 +562,6 @@ impl Window {
             AtomEnum::WM_SIZE_HINTS,
             &hints,
         );
-    }
-
-    fn keysym(&self, code: u8, shift: bool) -> u32 {
-        let i = (code.saturating_sub(self.min_code)) as usize * self.per_code;
-        let base = self.keymap.get(i).copied().unwrap_or(0);
-        let shifted = self.keymap.get(i + 1).copied().unwrap_or(0);
-        if shift && shifted != 0 {
-            shifted
-        } else {
-            base
-        }
     }
 
     /// Wait until the server has taken what was sent (the shared image
@@ -543,7 +671,6 @@ impl Window {
         requests: &Requests,
         on_resize: Option<&(dyn Fn(u32, u32) + Send)>,
     ) {
-        let fd = self.conn.stream().as_raw_fd();
         // Draw the first frame.
         for (x, y, w, h) in self.editor.tick() {
             self.upload(x, y, w, h);
@@ -558,61 +685,256 @@ impl Window {
             } else {
                 120
             };
-            let mut pfd = libc::pollfd {
-                fd,
-                events: libc::POLLIN,
-                revents: 0,
+            if !self.step(timeout, requests, on_resize) {
+                return;
+            }
+        }
+    }
+
+    /// One turn of the loop: wait up to `timeout` ms for events, handle
+    /// them, draw and upload what changed. False when the connection is gone.
+    fn step(
+        &mut self,
+        timeout: i32,
+        requests: &Requests,
+        on_resize: Option<&(dyn Fn(u32, u32) + Send)>,
+    ) -> bool {
+        let fd = self.conn.stream().as_raw_fd();
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        unsafe {
+            libc::poll(&mut pfd, 1, timeout);
+        }
+        loop {
+            let ev = match self.conn.poll_for_event() {
+                Ok(Some(ev)) => ev,
+                Ok(None) => break,
+                Err(_) => return false,
             };
-            unsafe {
-                libc::poll(&mut pfd, 1, timeout);
+            self.event(ev);
+        }
+        // A top-level window got a new size: fill it.
+        if let Some((w, h)) = self.pending_size.take() {
+            if self.editor.device_size() != Some((w, h)) {
+                self.editor.fit(w, h);
             }
-            loop {
-                let ev = match self.conn.poll_for_event() {
-                    Ok(Some(ev)) => ev,
-                    Ok(None) => break,
-                    Err(_) => return,
-                };
-                self.event(ev);
-            }
-            if !self.visible {
-                continue;
-            }
-            for (x, y, w, h) in self.editor.tick() {
-                self.upload(x, y, w, h);
-            }
-            let _ = self.conn.flush();
-            self.sync();
-            if let Some(size) = self.editor.resize_to.take() {
-                let _ = self.conn.configure_window(
+        }
+        self.clipboard();
+        if self.toplevel {
+            let bg = pixel(self.editor.background());
+            if bg != self.bg {
+                self.bg = bg;
+                let _ = self.conn.change_window_attributes(
                     self.win,
-                    &x11rb::protocol::xproto::ConfigureWindowAux::new()
-                        .width(size.0)
-                        .height(size.1),
+                    &ChangeWindowAttributesAux::new().background_pixel(bg),
                 );
+            }
+        }
+        if !self.visible {
+            return true;
+        }
+        for (x, y, w, h) in self.editor.tick() {
+            self.upload(x, y, w, h);
+        }
+        let _ = self.conn.flush();
+        self.sync();
+        if let Some(size) = self.editor.resize_to.take() {
+            let _ = self.conn.configure_window(
+                self.win,
+                &x11rb::protocol::xproto::ConfigureWindowAux::new()
+                    .width(size.0)
+                    .height(size.1),
+            );
+            if !self.toplevel {
                 if let Ok(mut r) = requests.resize.lock() {
                     *r = Some(size);
                 }
                 if let Some(f) = on_resize {
                     f(size.0, size.1);
                 }
-                self.size_hints();
                 let (w, h) = size;
                 self.upload(0, 0, w as i32, h as i32);
             }
-            if std::mem::take(&mut self.editor.want_focus) {
-                let _ =
-                    self.conn
-                        .set_input_focus(InputFocus::PARENT, self.win, x11rb::CURRENT_TIME);
+            self.size_hints();
+        }
+        let focus = self.editor.shared_text_focus();
+        if std::mem::take(&mut self.editor.want_focus) || (focus && !self.text_focus) {
+            let _ = self
+                .conn
+                .set_input_focus(InputFocus::PARENT, self.win, x11rb::CURRENT_TIME);
+        }
+        self.text_focus = focus;
+        if let Some(dir) = self.editor.want_open.take() {
+            let _ = std::process::Command::new("xdg-open")
+                .arg(dir)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+        }
+        let _ = self.conn.flush();
+        true
+    }
+
+    // ------------------------------------------------------- selections
+
+    fn sel_index(&self, selection: u32) -> Option<usize> {
+        if selection == u32::from(AtomEnum::PRIMARY) {
+            Some(0)
+        } else if selection == self.atoms.clipboard && selection != 0 {
+            Some(1)
+        } else {
+            None
+        }
+    }
+
+    fn time(&self) -> u32 {
+        if self.last_time != 0 {
+            self.last_time
+        } else {
+            x11rb::CURRENT_TIME
+        }
+    }
+
+    /// Take the selections the displays offer and the pastes they ask for.
+    fn clipboard(&mut self) {
+        for (primary, text) in self.editor.shared().take_clipboard() {
+            let sel = if primary {
+                u32::from(AtomEnum::PRIMARY)
+            } else {
+                self.atoms.clipboard
+            };
+            if sel == 0 {
+                continue;
             }
-            if let Some(dir) = self.editor.want_open.take() {
-                let _ = std::process::Command::new("xdg-open")
-                    .arg(dir)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .spawn();
+            let _ = self.conn.set_selection_owner(self.win, sel, self.time());
+            // ICCCM: check that the selection was taken (a later time of
+            // another owner wins).
+            let owner = self
+                .conn
+                .get_selection_owner(sel)
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .map_or(0, |r| r.owner);
+            self.selections[if primary { 0 } else { 1 }] = (owner == self.win).then_some(text);
+        }
+        if let Some(primary) = self.editor.shared().take_paste_request() {
+            let sel = if primary {
+                u32::from(AtomEnum::PRIMARY)
+            } else {
+                self.atoms.clipboard
+            };
+            if sel != 0 {
+                self.pasting = Some((sel, false));
+                let _ = self.conn.delete_property(self.win, self.atoms.paste);
+                let _ = self.conn.convert_selection(
+                    self.win,
+                    sel,
+                    self.atoms.utf8,
+                    self.atoms.paste,
+                    self.time(),
+                );
             }
-            let _ = self.conn.flush();
+        }
+    }
+
+    /// Another client asks for a selection this window owns.
+    fn selection_request(&mut self, e: x11rb::protocol::xproto::SelectionRequestEvent) {
+        let text = self
+            .sel_index(e.selection)
+            .and_then(|i| self.selections[i].clone());
+        // Obsolete clients give no property: use the target.
+        let prop = if e.property == 0 {
+            e.target
+        } else {
+            e.property
+        };
+        let a = self.atoms;
+        let ok = match text {
+            None => false,
+            Some(_) if e.target == a.targets => {
+                let list = [a.targets, a.utf8, u32::from(AtomEnum::STRING), a.text];
+                self.conn
+                    .change_property32(PropMode::REPLACE, e.requestor, prop, AtomEnum::ATOM, &list)
+                    .is_ok()
+            }
+            Some(t) if e.target == a.utf8 || e.target == a.text => self
+                .conn
+                .change_property8(PropMode::REPLACE, e.requestor, prop, a.utf8, t.as_bytes())
+                .is_ok(),
+            Some(t) if e.target == u32::from(AtomEnum::STRING) => self
+                .conn
+                .change_property8(
+                    PropMode::REPLACE,
+                    e.requestor,
+                    prop,
+                    AtomEnum::STRING,
+                    &latin1(&t),
+                )
+                .is_ok(),
+            Some(_) => false,
+        };
+        let reply = SelectionNotifyEvent {
+            response_type: SELECTION_NOTIFY_EVENT,
+            sequence: 0,
+            time: e.time,
+            requestor: e.requestor,
+            selection: e.selection,
+            target: e.target,
+            property: if ok { prop } else { 0 },
+        };
+        let _ = self
+            .conn
+            .send_event(false, e.requestor, EventMask::NO_EVENT, reply);
+        let _ = self.conn.flush();
+    }
+
+    /// The answer to a paste: read the text and give it to the displays.
+    fn selection_notify(&mut self, e: SelectionNotifyEvent) {
+        let Some((sel, tried_string)) = self.pasting else {
+            return;
+        };
+        if e.selection != sel || e.requestor != self.win {
+            return;
+        }
+        if e.property == 0 {
+            // No UTF-8 offered: ask for Latin-1 once.
+            if !tried_string {
+                self.pasting = Some((sel, true));
+                let _ = self.conn.convert_selection(
+                    self.win,
+                    sel,
+                    u32::from(AtomEnum::STRING),
+                    self.atoms.paste,
+                    self.time(),
+                );
+            } else {
+                self.pasting = None;
+            }
+            return;
+        }
+        self.pasting = None;
+        let reply = self
+            .conn
+            .get_property(true, self.win, e.property, AtomEnum::ANY, 0, PASTE_MAX / 4)
+            .ok()
+            .and_then(|c| c.reply().ok());
+        let Some(r) = reply else {
+            return;
+        };
+        if r.type_ == self.atoms.incr || r.format != 8 {
+            return;
+        }
+        let text = if r.type_ == u32::from(AtomEnum::STRING) {
+            r.value.iter().map(|&b| b as char).collect()
+        } else {
+            String::from_utf8_lossy(&r.value).into_owned()
+        };
+        if !text.is_empty() {
+            self.editor.key_event(&KeyEvent::paste(&text));
         }
     }
 
@@ -621,8 +943,17 @@ impl Window {
             Event::Expose(e) => {
                 self.upload(e.x as i32, e.y as i32, e.width as i32, e.height as i32);
             }
-            Event::MotionNotify(e) => self.editor.mouse_move(e.event_x as f32, e.event_y as f32),
+            Event::ConfigureNotify(e) if self.toplevel && e.window == self.win => {
+                if e.width > 0 && e.height > 0 {
+                    self.pending_size = Some((e.width as u32, e.height as u32));
+                }
+            }
+            Event::MotionNotify(e) => {
+                self.last_time = e.time;
+                self.editor.mouse_move(e.event_x as f32, e.event_y as f32)
+            }
             Event::ButtonPress(e) => {
+                self.last_time = e.time;
                 let shift = e.state.contains(KeyButMask::SHIFT);
                 match e.detail {
                     4 => self.editor.wheel(1.0, shift),
@@ -633,48 +964,29 @@ impl Window {
                         .mouse_down(b, e.event_x as f32, e.event_y as f32, shift),
                 }
             }
-            Event::ButtonRelease(e) => self.editor.mouse_up(e.detail),
+            Event::ButtonRelease(e) => {
+                self.last_time = e.time;
+                self.editor.mouse_up(e.detail)
+            }
             Event::LeaveNotify(_) => self.editor.leave(),
             Event::KeyPress(e) => {
-                let shift = e.state.contains(KeyButMask::SHIFT);
-                self.editor.set_mods(
-                    e.state.contains(KeyButMask::CONTROL),
-                    e.state.contains(KeyButMask::MOD1),
-                );
-                let sym = self.keysym(e.detail, shift);
-                let ch = match sym {
-                    0x20..=0x7e => Some(sym as u8 as char),
-                    0xa0..=0xff => char::from_u32(sym),
-                    0xffb0..=0xffb9 => Some((b'0' + (sym - 0xffb0) as u8) as char),
-                    0xffae => Some('.'),
-                    0xffad => Some('-'),
-                    0xffab => Some('+'),
-                    _ => None,
-                };
-                let enter = sym == 0xff0d || sym == 0xff8d;
-                let escape = sym == 0xff1b;
-                let backspace = sym == 0xff08;
-                use super::editor::Nav;
-                let nav = match sym {
-                    0xff51 | 0xff96 => Some(Nav::Left),
-                    0xff52 | 0xff97 => Some(Nav::Up),
-                    0xff53 | 0xff98 => Some(Nav::Right),
-                    0xff54 | 0xff99 => Some(Nav::Down),
-                    0xff55 | 0xff9a => Some(Nav::PageUp),
-                    0xff56 | 0xff9b => Some(Nav::PageDown),
-                    0xff50 | 0xff95 => Some(Nav::Home),
-                    0xff57 | 0xff9c => Some(Nav::End),
-                    _ => None,
-                };
-                match nav {
-                    Some(k) => {
-                        self.editor.nav(k);
-                    }
-                    None => {
-                        self.editor.key(ch, enter, escape, backspace);
-                    }
+                self.last_time = e.time;
+                if let Some(k) = self.keys.press(e.detail, u16::from(e.state)) {
+                    self.editor.key_event(&k);
                 }
             }
+            Event::MappingNotify(_) => {
+                if let Some(map) = load_keymap(&self.conn) {
+                    self.keys.set_map(map);
+                }
+            }
+            Event::SelectionRequest(e) => self.selection_request(e),
+            Event::SelectionClear(e) => {
+                if let Some(i) = self.sel_index(e.selection) {
+                    self.selections[i] = None;
+                }
+            }
+            Event::SelectionNotify(e) => self.selection_notify(e),
             Event::VisibilityNotify(e) => {
                 self.visible = e.state != x11rb::protocol::xproto::Visibility::FULLY_OBSCURED;
             }
@@ -699,5 +1011,287 @@ impl Window {
         let _ = self.conn.destroy_window(self.win);
         let _ = self.conn.free_gc(self.gc);
         let _ = self.conn.flush();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! These need an X server (`DISPLAY`); without one they pass at once.
+    use super::*;
+    use crate::gui::canvas::R;
+    use crate::gui::editor::{choose_scale, logical_size, Widget, HEADER};
+    use crate::param::{ParamInfo, Unit};
+    use x11rb::protocol::xproto::{ConfigureWindowAux, CreateWindowAux};
+
+    static P: [ParamInfo; 1] = [ParamInfo::float(
+        "drive",
+        "Drive",
+        "Drive",
+        0.0,
+        100.0,
+        0.0,
+        Unit::None,
+    )];
+    static INFO: PluginInfo = PluginInfo {
+        name: "TEST",
+        slug: "niruaudio-window-test-no-such-plugin",
+        vendor: "",
+        url: "",
+        version: "0",
+        description: "",
+        clap_id: "",
+        clap_features: &[],
+        vst3_cid: [0; 16],
+        vst3_category: "",
+        lv2_uri: "",
+        lv2_class: "",
+    };
+
+    /// Whether there is an X server. A connection is kept open for the
+    /// whole test run: a plain Xvfb resets when its last client leaves,
+    /// which would drop the connections of a test running meanwhile.
+    fn have_display() -> bool {
+        static KEEP: OnceLock<Option<RustConnection>> = OnceLock::new();
+        if std::env::var_os("DISPLAY").is_none() {
+            eprintln!("no DISPLAY: skipped");
+            return false;
+        }
+        KEEP.get_or_init(|| RustConnection::connect(None).ok().map(|c| c.0))
+            .is_some()
+    }
+
+    static LAYOUTS: Mutex<Vec<(f32, f32)>> = Mutex::new(Vec::new());
+    static PASTES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    fn layout(spec: &mut EditorSpec, w: f32, h: f32) {
+        LAYOUTS.lock().unwrap().push((w, h));
+        if let Some(Widget::Display { rect, .. }) = spec.widgets.get_mut(0) {
+            *rect = R::new(10.0, HEADER + 10.0, w - 20.0, h - HEADER - 20.0);
+        }
+    }
+
+    fn key(ev: &KeyEvent, _: &Shared) -> bool {
+        if let Some(p) = &ev.paste {
+            PASTES.lock().unwrap().push(p.clone());
+            return true;
+        }
+        false
+    }
+
+    const NAT: (f32, f32) = (700.0, 420.0);
+    const MIN: (f32, f32) = (560.0, 360.0);
+
+    fn window() -> Window {
+        let spec = EditorSpec {
+            width: NAT.0,
+            height: NAT.1,
+            min_width: MIN.0,
+            min_height: MIN.1,
+            layout: Some(layout),
+            key: Some(key),
+            widgets: vec![Widget::Display {
+                rect: R::new(10.0, HEADER + 10.0, NAT.0 - 20.0, NAT.1 - HEADER - 20.0),
+                id: 0,
+            }],
+            ..Default::default()
+        };
+        let shared = Arc::new(Shared::new(&P));
+        let editor = Editor::new(spec, &INFO, &P, &[], shared, auto_scale());
+        Window::create_toplevel(editor, "niruaudio test", "niruaudio-test", None).expect("a window")
+    }
+
+    fn pump(w: &mut Window) {
+        assert!(w.step(10, &Requests::default(), None));
+    }
+
+    fn pixel_at(conn: &RustConnection, win: u32, x: u32, y: u32) -> [u8; 3] {
+        let r = conn
+            .get_image(ImageFormat::Z_PIXMAP, win, x as i16, y as i16, 1, 1, !0)
+            .expect("get_image")
+            .reply()
+            .expect("image");
+        [r.data[2], r.data[1], r.data[0]]
+    }
+
+    #[test]
+    fn a_toplevel_window_fills_any_size() {
+        if !have_display() {
+            return;
+        }
+        let mut w = window();
+        for _ in 0..20 {
+            pump(&mut w);
+            if w.visible {
+                break;
+            }
+        }
+        let (c2, _) = RustConnection::connect(None).expect("second connection");
+        let pref = w.editor.settings.scale;
+        let cap = w.editor.settings.scale_set.then_some(pref);
+        let natural = ((NAT.0 * pref).round() as u32, (NAT.1 * pref).round() as u32);
+        // A tiling window manager's big tile, a small one, then floating
+        // at the natural size.
+        for (dw, dh) in [(1900u32, 1040u32), (640, 420), natural] {
+            c2.configure_window(w.win, &ConfigureWindowAux::new().width(dw).height(dh))
+                .expect("configure");
+            c2.flush().expect("flush");
+            for _ in 0..200 {
+                pump(&mut w);
+                if w.editor.device_size() == Some((dw, dh)) {
+                    break;
+                }
+            }
+            pump(&mut w);
+            pump(&mut w);
+            assert_eq!(w.editor.device_size(), Some((dw, dh)));
+            let pm = w.editor.pixmap();
+            assert_eq!((pm.width(), pm.height()), (dw, dh));
+            let s = choose_scale(NAT, MIN, (dw, dh), cap);
+            assert_eq!(w.editor.scale(), s, "scale for {dw}x{dh}");
+            let l = logical_size((dw, dh), s, MIN);
+            assert_eq!(w.editor.logical_size(), l);
+            if l != NAT {
+                assert_eq!(LAYOUTS.lock().unwrap().last().copied(), Some(l));
+            }
+            // Corners and edges show the editor or the theme's
+            // background, never black.
+            for (x, y) in [
+                (0, 0),
+                (dw - 1, 0),
+                (0, dh - 1),
+                (dw - 1, dh - 1),
+                (dw / 2, 0),
+                (dw / 2, dh - 1),
+                (0, dh / 2),
+                (dw - 1, dh / 2),
+            ] {
+                let px = pixel_at(&c2, w.win, x, y);
+                assert_ne!(px, [0, 0, 0], "black at {x},{y} of {dw}x{dh}");
+                // What the window shows is the editor's frame.
+                let want = w.editor.pixmap().pixel(x, y).expect("pixel");
+                assert_eq!(px, [want.red(), want.green(), want.blue()], "{x},{y}");
+            }
+        }
+        w.close();
+    }
+
+    #[test]
+    fn selections_go_both_ways() {
+        if !have_display() {
+            return;
+        }
+        let mut w = window();
+        pump(&mut w);
+        let (c2, screen) = RustConnection::connect(None).expect("second connection");
+        let root = c2.setup().roots[screen].root;
+        let win2 = c2.generate_id().expect("id");
+        c2.create_window(
+            x11rb::COPY_FROM_PARENT as u8,
+            win2,
+            root,
+            0,
+            0,
+            10,
+            10,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            x11rb::COPY_FROM_PARENT,
+            &CreateWindowAux::new(),
+        )
+        .expect("window");
+        let a = Atoms::new(&c2);
+        let prop = c2
+            .intern_atom(false, b"NIRUX_TEST_PROP")
+            .expect("atom")
+            .reply()
+            .expect("atom")
+            .atom;
+        // This window offers the clipboard; the other client reads it.
+        w.editor.shared().set_clipboard("Åsa ÄÖ ö €", false);
+        pump(&mut w);
+        let ask = |target: u32, w: &mut Window| -> Option<(u32, Vec<u8>)> {
+            c2.convert_selection(win2, a.clipboard, target, prop, x11rb::CURRENT_TIME)
+                .ok()?;
+            c2.flush().ok()?;
+            for _ in 0..200 {
+                pump(w);
+                while let Some(ev) = c2.poll_for_event().ok()? {
+                    if let Event::SelectionNotify(e) = ev {
+                        if e.property == 0 {
+                            return None;
+                        }
+                        let r = c2
+                            .get_property(true, win2, prop, AtomEnum::ANY, 0, 1 << 16)
+                            .ok()?
+                            .reply()
+                            .ok()?;
+                        return Some((r.type_, r.value));
+                    }
+                }
+            }
+            None
+        };
+        let (t, v) = ask(a.utf8, &mut w).expect("UTF8_STRING");
+        assert_eq!(t, a.utf8);
+        assert_eq!(String::from_utf8(v).unwrap(), "Åsa ÄÖ ö €");
+        let (t, v) = ask(u32::from(AtomEnum::STRING), &mut w).expect("STRING");
+        assert_eq!(t, u32::from(AtomEnum::STRING));
+        assert_eq!(v, latin1("Åsa ÄÖ ö €"));
+        let (t, v) = ask(a.targets, &mut w).expect("TARGETS");
+        assert_eq!(t, u32::from(AtomEnum::ATOM));
+        let atoms: Vec<u32> = v
+            .chunks_exact(4)
+            .map(|c| u32::from_ne_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+        assert!(atoms.contains(&a.utf8) && atoms.contains(&a.targets));
+        // The other client owns PRIMARY; a middle click pastes it.
+        c2.set_selection_owner(win2, u32::from(AtomEnum::PRIMARY), x11rb::CURRENT_TIME)
+            .expect("owner");
+        c2.flush().expect("flush");
+        PASTES.lock().unwrap().clear();
+        w.editor.shared().request_paste(true);
+        let mut answered = false;
+        for _ in 0..300 {
+            pump(&mut w);
+            while let Ok(Some(ev)) = c2.poll_for_event() {
+                if let Event::SelectionRequest(e) = ev {
+                    let ok = e.target == a.utf8;
+                    if ok {
+                        c2.change_property8(
+                            PropMode::REPLACE,
+                            e.requestor,
+                            e.property,
+                            a.utf8,
+                            "Lisa Öberg".as_bytes(),
+                        )
+                        .expect("property");
+                    }
+                    let reply = SelectionNotifyEvent {
+                        response_type: SELECTION_NOTIFY_EVENT,
+                        sequence: 0,
+                        time: e.time,
+                        requestor: e.requestor,
+                        selection: e.selection,
+                        target: e.target,
+                        property: if ok { e.property } else { 0 },
+                    };
+                    c2.send_event(false, e.requestor, EventMask::NO_EVENT, reply)
+                        .expect("notify");
+                    c2.flush().expect("flush");
+                    answered = true;
+                }
+            }
+            if !PASTES.lock().unwrap().is_empty() {
+                break;
+            }
+        }
+        assert!(answered, "the paste asked the owner");
+        assert_eq!(
+            PASTES.lock().unwrap().clone(),
+            vec!["Lisa Öberg".to_string()]
+        );
+        let _ = c2.destroy_window(win2);
+        let _ = c2.flush();
+        w.close();
     }
 }
