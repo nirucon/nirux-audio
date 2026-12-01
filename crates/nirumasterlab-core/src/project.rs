@@ -235,7 +235,12 @@ pub struct Snapshot {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LevelLock {
     pub auto_in: f32,
+    /// The drive into the limiter per deliverable (each has its own
+    /// ceiling and chain profile): digital, CD, vinyl, tape.
     pub drive: f32,
+    pub cd_drive: f32,
+    pub vinyl_drive: f32,
+    pub tape_drive: f32,
     /// Where it came from (a project file name), for the display.
     pub from: String,
 }
@@ -641,9 +646,12 @@ impl Project {
         if let Some(l) = &self.level_lock {
             o.push_str("\n# The album level taken from another project.\n[level_lock]\n");
             o.push_str(&format!(
-                "auto_in = {}\ndrive = {}\nfrom = {}\n",
+                "auto_in = {}\ndrive = {}\ncd_drive = {}\nvinyl_drive = {}\ntape_drive = {}\nfrom = {}\n",
                 num(l.auto_in as f64),
                 num(l.drive as f64),
+                num(l.cd_drive as f64),
+                num(l.vinyl_drive as f64),
+                num(l.tape_drive as f64),
                 quote(&l.from)
             ));
         }
@@ -851,6 +859,9 @@ impl Project {
             p.level_lock = Some(LevelLock {
                 auto_in: l.num("auto_in", 0.0) as f32,
                 drive: l.num("drive", 0.0) as f32,
+                cd_drive: l.num("cd_drive", l.num("drive", 0.0)) as f32,
+                vinyl_drive: l.num("vinyl_drive", l.num("drive", 0.0)) as f32,
+                tape_drive: l.num("tape_drive", l.num("drive", 0.0)) as f32,
                 from: l.str("from"),
             });
         }
@@ -1247,6 +1258,9 @@ mod tests {
         p.level_lock = Some(LevelLock {
             auto_in: 3.5,
             drive: 2.25,
+            cd_drive: 2.5,
+            vinyl_drive: 1.0,
+            tape_drive: 0.5,
             from: "Side A.nmlab".into(),
         });
         p.deliver.aac = true;

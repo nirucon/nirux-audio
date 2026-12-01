@@ -6,6 +6,12 @@
 #![allow(clippy::needless_range_loop, clippy::too_many_arguments)]
 
 pub mod analysis;
+/// NIRUSAMPLE's audio buffer and repair tools (noise, hum, clicks),
+/// shared from its source so both apps repair the same way.
+#[path = "../../../plugins/nirusample/src/audio.rs"]
+pub mod audio;
+#[path = "../../../plugins/nirusample/src/repair.rs"]
+pub mod repair;
 pub mod blocks;
 pub mod cd;
 pub mod cdtext;
@@ -30,6 +36,7 @@ pub mod project;
 pub mod render;
 pub mod report;
 pub mod src;
+pub mod timeline;
 pub mod toml;
 pub mod truepeak;
 pub mod wav;

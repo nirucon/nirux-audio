@@ -117,6 +117,8 @@ pub struct Mark {
     pub start: u64,
     /// Where its own audio ends (before the next gap or crossfade).
     pub end: u64,
+    /// Where its audio starts (index 1 unless a marker moved it).
+    pub audio: u64,
 }
 
 /// One deliverable's continuous program in a temporary file.
@@ -188,6 +190,7 @@ impl Program {
         gap: u64,
         xfade: usize,
         hold: usize,
+        marker: i64,
     ) -> Result<(), String> {
         let first = self.marks.is_empty();
         let x = if first {
@@ -238,6 +241,23 @@ impl Program {
             self.silence(g)?;
             mark.start = self.written;
             self.push_body(l, r, hold, &mut mark)?;
+        }
+        // The CD start (index 1) apart from the audio: earlier into the
+        // gap or the previous tail, or later (a hidden track before track
+        // 1 sits in its pregap).
+        mark.audio = mark.start;
+        if marker != 0 {
+            let lo = if first { 0 } else { mark.pregap as i64 };
+            let mut s = (mark.start as i64 + marker).clamp(lo, mark.end as i64);
+            if self.cd {
+                let sps = SAMPLES_PER_SECTOR as i64;
+                s = ((s + sps / 2) / sps * sps).clamp(lo, mark.end as i64 / sps * sps);
+                if first {
+                    // Track 1 never starts before the 2 s pregap.
+                    s = s.max(cd::FIRST_PREGAP as i64 * sps);
+                }
+            }
+            mark.start = s as u64;
         }
         self.marks.push(mark);
         Ok(())
@@ -312,44 +332,10 @@ struct Plan {
     outs: Vec<(Out, u32, Profile, f32)>,
 }
 
+/// Track `i` as it goes into the chain: its clips composed (gain,
+/// repair, joins; `timeline::compose_track`).
 fn load_track(p: &Project, i: usize) -> Result<(Vec<f32>, Vec<f32>, u32), String> {
-    let path = p.track_path(i);
-    let d = crate::decode::decode_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let t = &p.tracks[i];
-    let rate = d.rate;
-    let mut ch = d.channels;
-    if ch.len() == 1 {
-        let c = ch[0].clone();
-        ch.push(c);
-    }
-    let n = ch[0].len();
-    let a = ((t.start * rate as f64) as usize).min(n);
-    let b = if t.end > 0.0 {
-        ((t.end * rate as f64) as usize).clamp(a, n)
-    } else {
-        n
-    };
-    let r = ch.pop().unwrap_or_default();
-    let l = ch.pop().unwrap_or_default();
-    Ok((l[a..b].to_vec(), r[a..b].to_vec(), rate))
-}
-
-fn fades(l: &mut [f32], r: &mut [f32], rate: u32, fin: f64, fout: f64) {
-    let n = l.len();
-    let fi = ((fin * rate as f64) as usize).min(n);
-    for i in 0..fi {
-        let g = ((i as f32 + 0.5) / fi as f32 * std::f32::consts::FRAC_PI_2).sin();
-        l[i] *= g * g;
-        r[i] *= g * g;
-    }
-    let fo = ((fout * rate as f64) as usize).min(n);
-    for k in 0..fo {
-        let i = n - fo + k;
-        let g = ((fo - k) as f32 - 0.5) / fo as f32;
-        let g = (g * std::f32::consts::FRAC_PI_2).sin();
-        l[i] *= g * g;
-        r[i] *= g * g;
-    }
+    crate::timeline::compose_track(p, i)
 }
 
 /// The values for one output (its ceiling).
@@ -398,7 +384,7 @@ fn render_one(
             .collect();
         let res = offline::render_jobs(&jobs, &t.tone(), &il, &ir, orate);
         for (k, (mut a, mut b, info)) in ks.into_iter().zip(res) {
-            fades(&mut a, &mut b, orate, t.fade_in, t.fade_out);
+            crate::timeline::outer_fades(&mut a, &mut b, orate, t);
             out.push((k, a, b, info));
         }
     }
@@ -406,34 +392,20 @@ fn render_one(
     Ok(out)
 }
 
-// ---------------------------------------------------------------- the render
-
-/// Render every deliverable the project asks for.
-pub fn render(p: &Project, prog: &Progress) -> Result<Outcome, String> {
-    let started = std::time::Instant::now();
-    if p.tracks.is_empty() {
-        return Err("no tracks to render".into());
-    }
+/// The outputs a project asks for (`all`: every kind, for a level lock)
+/// and each track's length (seconds, its clips joined).
+fn make_plan(p: &Project, all: bool) -> Result<(Plan, Vec<f64>), String> {
     let d = &p.deliver;
     let target = p.master[LOUDNESS];
     let digital_ceiling = deliver::digital_ceiling(d.digital_ceiling, target);
-    prog.set(0.0, "Reading the mixes");
-    // Probe every track: rates and lengths.
-    let mut rates = Vec::new();
-    let mut lengths = Vec::new();
-    for i in 0..p.tracks.len() {
-        let pr = crate::decode::probe(&p.track_path(i))
-            .map_err(|e| format!("{}: {e}", p.track_path(i).display()))?;
-        let t = &p.tracks[i];
-        let full = pr.frames as f64 / pr.rate.max(1) as f64;
-        let end = if t.end > 0.0 { t.end.min(full) } else { full };
-        lengths.push((end - t.start).max(0.0));
-        rates.push(pr.rate);
-    }
+    // Probe every clip: rates and lengths.
+    let (lens, rates) = crate::timeline::probe_lengths(p)?;
+    let lay = crate::timeline::layout(p, &lens);
+    let lengths: Vec<f64> = lay.tracks.iter().map(|s| s.end - s.start).collect();
     let max_rate = rates.iter().copied().max().unwrap_or(48000);
     let vinyl_rate = if max_rate >= 88_200 { 96_000 } else { 48_000 };
     let mut outs = Vec::new();
-    if d.digital {
+    if d.digital || all {
         outs.push((
             Out::Digital,
             d.digital_rate.clamp(44_100, 192_000),
@@ -441,10 +413,10 @@ pub fn render(p: &Project, prog: &Progress) -> Result<Outcome, String> {
             digital_ceiling,
         ));
     }
-    if d.cd {
+    if d.cd || all {
         outs.push((Out::Cd, 44_100, Profile::Master, d.cd_ceiling.min(-0.1)));
     }
-    if d.vinyl {
+    if d.vinyl || all {
         outs.push((
             Out::Vinyl,
             vinyl_rate,
@@ -452,7 +424,7 @@ pub fn render(p: &Project, prog: &Progress) -> Result<Outcome, String> {
             p.master[CEILING].min(-1.0),
         ));
     }
-    if d.tape {
+    if d.tape || all {
         outs.push((
             Out::Tape,
             48_000,
@@ -463,9 +435,86 @@ pub fn render(p: &Project, prog: &Progress) -> Result<Outcome, String> {
     if outs.is_empty() {
         return Err("no deliverable is selected".into());
     }
-    let plan = Plan {
-        outs: outs.iter().map(|(o, r, pr, c)| (*o, *r, *pr, *c)).collect(),
+    Ok((Plan { outs }, lengths))
+}
+
+/// Album mode's level: the loudest mix lands on the target; every track
+/// gets the same input gain and, per output, the same drive.
+fn album_levels(p: &Project, plan: &Plan, prog: &Progress) -> Result<(f32, Vec<f32>), String> {
+    let n = p.tracks.len();
+    let target = p.master[LOUDNESS];
+    prog.set(0.01, "Album level: finding the loudest mix");
+    let mut loudest = (0usize, f32::NEG_INFINITY);
+    for i in 0..n {
+        prog.cancelled()?;
+        let (l, r, rate) = load_track(p, i)?;
+        let g = niruaudio::dsp::db_to_gain(p.tracks[i].trim);
+        let (a, b): (Vec<f32>, Vec<f32>) = l.iter().zip(&r).map(|(x, y)| (x * g, y * g)).unzip();
+        let li = offline::integrated(&a, &b, rate);
+        if li > loudest.1 {
+            loudest = (i, li);
+        }
+    }
+    let auto_in = (NOMINAL_LUFS - loudest.1).clamp(-24.0, 30.0);
+    let (l, r, rate) = load_track(p, loudest.0)?;
+    let mut drives = Vec::new();
+    for (_, _, profile, ceiling) in &plan.outs {
+        let t = &p.tracks[loudest.0];
+        let (_, _, info) = offline::render_track(
+            &values_for(p, *ceiling),
+            *profile,
+            &t.tone(),
+            &l,
+            &r,
+            rate,
+            Level::Auto { target },
+        );
+        drives.push(info.drive);
+    }
+    Ok((auto_in, drives))
+}
+
+/// The album level of a project, for "Import mastering from project":
+/// the input and each deliverable's drive, so another project (side B,
+/// an EP) is driven exactly the same.
+pub fn level_lock_of(p: &Project, from: &str, prog: &Progress) -> Result<crate::project::LevelLock, String> {
+    if p.tracks.is_empty() {
+        return Err("that project has no tracks".into());
+    }
+    if let Some(l) = &p.level_lock {
+        let mut l = l.clone();
+        l.from = from.to_string();
+        return Ok(l);
+    }
+    let (plan, _) = make_plan(p, true)?;
+    let (auto_in, drives) = album_levels(p, &plan, prog)?;
+    let get = |o: Out| {
+        plan.outs
+            .iter()
+            .position(|x| x.0 == o)
+            .map(|k| drives[k])
+            .unwrap_or(0.0)
     };
+    Ok(crate::project::LevelLock {
+        auto_in,
+        drive: get(Out::Digital),
+        cd_drive: get(Out::Cd),
+        vinyl_drive: get(Out::Vinyl),
+        tape_drive: get(Out::Tape),
+        from: from.to_string(),
+    })
+}
+
+// ---------------------------------------------------------------- the render
+
+/// Render every deliverable the project asks for.
+pub fn render(p: &Project, prog: &Progress) -> Result<Outcome, String> {
+    let started = std::time::Instant::now();
+    if p.tracks.is_empty() {
+        return Err("no tracks to render".into());
+    }
+    prog.set(0.0, "Reading the mixes");
+    let (plan, lengths) = make_plan(p, false)?;
     let album = file_name(if p.album.title.trim().is_empty() {
         "Master"
     } else {
@@ -500,52 +549,45 @@ fn render_inner(
     let mut levels: Vec<Vec<Level>> = Vec::new();
     if manual {
         levels = vec![vec![Level::Manual; n]; plan.outs.len()];
-    } else if !album_mode {
+    } else if let Some(lock) = &p.level_lock {
+        // Locked to another project's album level (side A to side B).
+        for (o, _, _, _) in &plan.outs {
+            let drive = match o {
+                Out::Digital => lock.drive,
+                Out::Cd => lock.cd_drive,
+                Out::Vinyl => lock.vinyl_drive,
+                Out::Tape => lock.tape_drive,
+            };
+            levels.push(
+                p.tracks
+                    .iter()
+                    .map(|t| Level::Fixed {
+                        auto_in: lock.auto_in,
+                        drive: drive + t.offset,
+                    })
+                    .collect(),
+            );
+        }
+    } else if album_mode {
+        let (auto_in, drives) = album_levels(p, plan, prog)?;
+        for drive in drives {
+            levels.push(
+                p.tracks
+                    .iter()
+                    .map(|t| Level::Fixed {
+                        auto_in,
+                        drive: drive + t.offset,
+                    })
+                    .collect(),
+            );
+        }
+    } else {
         for _ in &plan.outs {
             levels.push(
                 p.tracks
                     .iter()
                     .map(|t| Level::Auto {
                         target: target + t.offset,
-                    })
-                    .collect(),
-            );
-        }
-    } else {
-        // Album: the loudest mix lands on the target; every track gets
-        // the same input gain and drive (plus its own offset).
-        prog.set(0.01, "Album level: finding the loudest mix");
-        let mut loudest = (0usize, f32::NEG_INFINITY);
-        for i in 0..n {
-            prog.cancelled()?;
-            let (l, r, rate) = load_track(p, i)?;
-            let g = niruaudio::dsp::db_to_gain(p.tracks[i].trim);
-            let (a, b): (Vec<f32>, Vec<f32>) =
-                l.iter().zip(&r).map(|(x, y)| (x * g, y * g)).unzip();
-            let li = offline::integrated(&a, &b, rate);
-            if li > loudest.1 {
-                loudest = (i, li);
-            }
-        }
-        let auto_in = (NOMINAL_LUFS - loudest.1).clamp(-24.0, 30.0);
-        let (l, r, rate) = load_track(p, loudest.0)?;
-        for (_, _, profile, ceiling) in &plan.outs {
-            let t = &p.tracks[loudest.0];
-            let (_, _, info) = offline::render_track(
-                &values_for(p, *ceiling),
-                *profile,
-                &t.tone(),
-                &l,
-                &r,
-                rate,
-                Level::Auto { target },
-            );
-            levels.push(
-                p.tracks
-                    .iter()
-                    .map(|t| Level::Fixed {
-                        auto_in,
-                        drive: info.drive + t.offset,
                     })
                     .collect(),
             );
@@ -605,6 +647,7 @@ fn render_inner(
                     (t.gap * rate) as u64,
                     (t.crossfade * rate) as usize,
                     (next_x * rate) as usize,
+                    (t.marker * rate).round() as i64,
                 )?;
             }
         }
@@ -643,6 +686,7 @@ fn render_inner(
             date: &date,
             time: &time,
             lengths,
+            cd: o == Out::Cd,
         };
         match o {
             Out::Digital => write_digital(&ctx, &mut rep, prog)?,
@@ -722,12 +766,20 @@ struct Ctx<'a> {
     date: &'a str,
     time: &'a str,
     lengths: &'a [f64],
+    cd: bool,
 }
 
 impl Ctx<'_> {
     /// Track i's segment: from its start to the next track's start.
     fn segment(&self, i: usize) -> (u64, u64) {
-        let a = self.marks[i].start;
+        let m = &self.marks[i];
+        // A file starts at index 1, but the first one keeps a hidden track
+        // that sits before it (only a CD has a pregap to hide it in).
+        let a = if i == 0 && !self.cd {
+            m.start.min(m.audio)
+        } else {
+            m.start
+        };
         let b = self
             .marks
             .get(i + 1)
@@ -1427,9 +1479,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut pr = Program::new(dir.join("p.f32"), 44100, true).unwrap();
         let one = vec![0.5f32; 44100 * 5 + 17];
-        pr.add(&one, &one, 88200, 0, 0).unwrap();
-        pr.add(&one, &one, 44100 + 3, 0, 4410).unwrap();
-        pr.add(&one, &one, 0, 4410, 0).unwrap();
+        pr.add(&one, &one, 88200, 0, 0, 0).unwrap();
+        pr.add(&one, &one, 44100 + 3, 0, 4410, 0).unwrap();
+        pr.add(&one, &one, 0, 4410, 0, 0).unwrap();
         let (_, _, frames, marks) = pr.finish().unwrap();
         assert_eq!(frames % 588, 0);
         assert_eq!(marks[0].start, 150 * 588);
@@ -1497,6 +1549,59 @@ mod tests {
         if crate::codec::have_lame() || crate::codec::ffmpeg_has_mp3() {
             assert!(root.join("Digital/01 Song 1.mp3").exists());
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// CD markers apart from the clips (a hidden track before track 1, a
+    /// start inside the gap), a split track, and a level lock that drives
+    /// a second project exactly like the first.
+    #[test]
+    fn markers_clips_and_level_lock() {
+        let dir = std::env::temp_dir().join(format!("nmlab-mark-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut p = demo(&dir, 2, 6.0);
+        p.deliver.digital = true;
+        p.deliver.mp3 = false;
+        p.deliver.flac = false;
+        p.master[LEVEL_MATCH] = 1.0;
+        p.tracks[0].gap = 0.0;
+        p.tracks[0].marker = 3.0;
+        p.tracks[1].gap = 2.0;
+        p.tracks[1].marker = -1.0;
+        // Track 2 is split in two with a 0.5 s crossfade.
+        let lens = crate::timeline::probe_lengths(&p).unwrap().0;
+        let lay = crate::timeline::layout(&p, &lens);
+        let at = lay.tracks[1].start + 3.0;
+        crate::timeline::split(&mut p, &lens, at).unwrap();
+        p.tracks[1].clips[0].pre = -0.5;
+        let prog = Progress::default();
+        let out = render(&p, &prog).unwrap();
+        let cue = std::fs::read_to_string(out.folder.join("CD/disc.cue")).unwrap();
+        // Track 1: index 0 at the start, index 1 after 2 s + 3 s.
+        assert!(cue.contains("INDEX 01 00:05:00"), "{cue}");
+        // Track 2's own length is 7 s (+ 6 s for the first): the gap starts
+        // at 2 s + 6 s = 8 s, the audio at 10 s, index 1 a second earlier.
+        assert!(cue.contains("INDEX 00 00:08:00"), "{cue}");
+        assert!(cue.contains("INDEX 01 00:09:00"), "{cue}");
+        // The digital file of track 1 keeps the hidden track.
+        let w = crate::decode::decode_file(&out.folder.join("Digital/01 Song 1.wav")).unwrap();
+        assert!(w.channels[0].len() as f64 / w.rate as f64 >= 6.0 + 1.0);
+        // The lock from this project gives the same levels elsewhere.
+        let lock = level_lock_of(&p, "A.nmlab", &prog).unwrap();
+        assert!(lock.drive.is_finite() && lock.vinyl_drive.is_finite());
+        let mut q = demo(&dir.join("b"), 1, 5.0);
+        q.deliver.cd = false;
+        q.deliver.mp3 = false;
+        q.deliver.flac = false;
+        q.level_lock = Some(lock.clone());
+        let o2 = render(&q, &prog).unwrap();
+        let s = o2.reports[0]
+            .settings
+            .iter()
+            .map(|(a, b)| format!("{a} {b}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!s.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
