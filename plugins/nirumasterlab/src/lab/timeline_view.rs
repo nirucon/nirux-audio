@@ -149,6 +149,22 @@ static PLAY: Mutex<(
     f64,
 )> = Mutex::new((crate::lab::playhead::Interp::new(), None, 0.0));
 
+/// The frames a second the playhead needs: a quarter pixel a frame at
+/// most (the line is drawn in quarter pixels), the display's rate while
+/// the view glides; 0 (the kit's pace, about 30) when that is enough.
+pub fn wanted_fps() -> u32 {
+    let v = view();
+    if v.glide.moving() {
+        return 240;
+    }
+    let need = v.zoom * 4.0;
+    if need <= 30.0 {
+        0
+    } else {
+        need.ceil().min(240.0) as u32
+    }
+}
+
 pub fn smooth_pos(a: &App) -> f64 {
     let now = std::time::Instant::now();
     let mut g = PLAY.lock().unwrap_or_else(|e| e.into_inner());

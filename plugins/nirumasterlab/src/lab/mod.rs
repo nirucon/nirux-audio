@@ -445,11 +445,12 @@ impl Plugin for LabUi {
         }
     }
     fn frame_rate(shared: &Shared) -> u32 {
-        // The timeline's playhead glides at the display's rate while it
-        // plays (the window caps this at the refresh rate).
+        // The timeline's playhead glides while it plays: as many frames
+        // as it needs to move a quarter pixel each (the window caps this
+        // at the refresh rate).
         let playing = app::app().is_some_and(|a| a.ctl.playing.load(Ordering::Relaxed));
         if playing && page(shared) == PAGE_TIMELINE {
-            240
+            timeline_view::wanted_fps()
         } else {
             0
         }

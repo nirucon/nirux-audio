@@ -557,7 +557,31 @@ anti-aliased. Following glides a page (0.35 s, smoothstep) when the line
 passes 85 % of the width, to a third of it. Continuous scrolling would
 redraw and upload the whole lane area every frame.
 
-RESOURCES_PLACEHOLDER
+### Resource use in 0.14 (i7-1165G7, release, Xvfb, the silent output)
+
+The same generated album of 10 tracks with Doom Weight as in 0.13,
+measured per thread from `/proc` over 20 s each, 0.13.0 and 0.14.0
+built from this repository and run alternately twice (the figures are
+the means; at this light load the CPU stays at a low clock, see 0.13):
+
+| | 0.13.0 | 0.14.0 |
+| --- | --- | --- |
+| Idle (Album page) | 0.8 % | 0.8 % |
+| Playing, Master page | 14.5 % (window 1.5 %) | 13.8 % (window 1.4 %) |
+| Playing, Timeline, the whole album in view | 12.8 % (window 0.9 %) | 12.9 % (window 1.2 %) |
+| Playing, Timeline zoomed in (the line moves about 100 px/s) | 13.5 % (window 1.0 %, the line steps) | 16.5 % (window 4.2 %, the line glides at 60 frames/s) |
+
+* The audio thread is unchanged (the match sections do not run while
+  flat; the before/after level match is two more smoothed gains).
+* The window asks for frames only as fast as the playhead needs to move
+  a quarter pixel each (`timeline_view::wanted_fps`): with the whole
+  album in view that is under the kit's own 30 frames a second, so a
+  smooth line costs nothing extra; zoomed in it is the display's rate,
+  about 3 % of a core more for the window. Each frame still uploads only
+  the two thin strips: the upload budget test (1.5 % of the window per
+  frame) passes unchanged, its budget was not raised.
+* The summary bar, the tabs and the quick start draw only when the app
+  changes (their looks follow the app's change counter).
 
 ## Known limits
 
