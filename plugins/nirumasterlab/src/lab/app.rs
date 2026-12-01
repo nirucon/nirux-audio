@@ -27,7 +27,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// Text slots (`LabUi::strings`).
@@ -483,10 +483,15 @@ pub struct App {
     program_dirty: AtomicBool,
 }
 
-static APP: OnceLock<Arc<App>> = OnceLock::new();
+/// The app the window shows: the one installed last (the app installs
+/// one; tests install one each, one at a time, see `lab::TEST_APP`).
+static APP: std::sync::atomic::AtomicPtr<Arc<App>> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 
 pub fn app() -> Option<&'static Arc<App>> {
-    APP.get()
+    let p = APP.load(Ordering::Acquire);
+    // A leaked box (one per install), never freed: 'static.
+    (!p.is_null()).then(|| unsafe { &*p })
 }
 
 /// The app's own data folder.
@@ -582,7 +587,7 @@ impl App {
             quit: AtomicBool::new(false),
             program_dirty: AtomicBool::new(true),
         });
-        let _ = APP.set(app.clone());
+        APP.store(Box::into_raw(Box::new(app.clone())), Ordering::Release);
         (app, rx)
     }
 

@@ -27,13 +27,54 @@ thread_local! {
     static ORDER: RefCell<Vec<(u32, crate::lab::fields::FieldId)>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Where the controls of a few displays were drawn, for the GUI smoke
+/// test, which clicks them through the X server from another thread.
+static PUBLISHED: std::sync::Mutex<Vec<(u32, R, Act)>> = std::sync::Mutex::new(Vec::new());
+
+/// The displays whose controls are published.
+fn published(id: u32) -> bool {
+    matches!(
+        id,
+        crate::lab::start::ID_START | crate::lab::summary::ID_READY | crate::lab::tabs::ID_TABS
+    )
+}
+
+/// Where control `a` of display `id` was drawn last (logical pixels).
+pub fn control_rect(id: u32, a: Act) -> Option<R> {
+    PUBLISHED
+        .lock()
+        .ok()?
+        .iter()
+        .rev()
+        .find(|x| x.0 == id && x.2 == a)
+        .map(|x| x.1)
+}
+
+/// Every control of display `id` drawn last.
+pub fn controls(id: u32) -> Vec<(R, Act)> {
+    PUBLISHED
+        .lock()
+        .map(|v| v.iter().filter(|x| x.0 == id).map(|x| (x.1, x.2)).collect())
+        .unwrap_or_default()
+}
+
 pub fn clear_hits(id: u32) {
     HITS.with(|h| h.borrow_mut().retain(|x| x.0 != id));
     ORDER.with(|h| h.borrow_mut().retain(|x| x.0 != id));
+    if published(id) {
+        if let Ok(mut v) = PUBLISHED.lock() {
+            v.retain(|x| x.0 != id);
+        }
+    }
 }
 
 pub fn hit(id: u32, r: R, a: Act, help: &'static str) {
     HITS.with(|h| h.borrow_mut().push((id, r, a, help)));
+    if published(id) {
+        if let Ok(mut v) = PUBLISHED.lock() {
+            v.push((id, r, a));
+        }
+    }
     if let Act::Field(f) = a {
         ORDER.with(|o| o.borrow_mut().push((id, f)));
     }

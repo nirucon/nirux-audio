@@ -21,10 +21,10 @@ pub const ID_START: u32 = 26;
 
 const ADD_FILES: u32 = 1;
 const ADD_FOLDER: u32 = 2;
-const STYLE: u32 = 3;
-const TARGET: u32 = 4;
-const BUNDLE: u32 = 5;
-const MASTER: u32 = 6;
+pub const STYLE: u32 = 3;
+pub const TARGET: u32 = 4;
+pub const BUNDLE: u32 = 5;
+pub const MASTER: u32 = 6;
 const SKIP: u32 = 7;
 const FULL: u32 = 8;
 const REMOVE: u32 = 9;

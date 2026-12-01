@@ -187,11 +187,14 @@ pub fn loudness_target(current: f32, reference: f32, amount: f32) -> f32 {
     ((t * 10.0).round() / 10.0).clamp(-24.0, -6.0)
 }
 
+/// One file of a reference: its normalised spectrum, seconds and LUFS.
+pub type Part = (Vec<(f32, f32)>, f64, f32);
+
 /// Several files as one reference ("my previous album"): the power mean
 /// of their normalised spectra weighted by length, renormalised, and the
 /// energy mean of their integrated loudness. `parts`: (spectrum, seconds,
 /// integrated LUFS).
-pub fn combine(parts: &[(Vec<(f32, f32)>, f64, f32)]) -> (Vec<(f32, f32)>, f32) {
+pub fn combine(parts: &[Part]) -> (Vec<(f32, f32)>, f32) {
     let total: f64 = parts.iter().map(|p| p.1.max(0.0)).sum();
     if parts.is_empty() || total <= 0.0 {
         return (Vec::new(), f32::NEG_INFINITY);

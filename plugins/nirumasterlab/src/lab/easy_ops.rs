@@ -489,7 +489,7 @@ pub fn match_source(app: &App, path: &Path) {
     app.changed();
 }
 
-fn spectrum_of(path: &Path) -> Result<(Vec<(f32, f32)>, f64, f32), String> {
+fn spectrum_of(path: &Path) -> Result<nirumasterlab_core::refmatch::Part, String> {
     let d = nirumasterlab_core::decode::decode_file(path)?;
     let rate = d.rate;
     let mut ch = d.channels;

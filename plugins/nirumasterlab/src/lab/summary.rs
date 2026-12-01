@@ -20,7 +20,7 @@ pub const ID_READY: u32 = 25;
 
 const LIGHT: u32 = 1;
 const RENDER: u32 = 2;
-const FIX: u32 = 3;
+pub const FIX: u32 = 3;
 const CANCEL: u32 = 4;
 const OPEN: u32 = 5;
 const MIXES: u32 = 6;
@@ -131,7 +131,7 @@ pub fn draw_bar(c: &mut Canvas, rect: R, _shared: &Shared, pal: &Palette) {
             hit(id, r, Act::Pick(LIGHT, k), "Details and fixes");
             x += w + 6.0;
         }
-        let ml = mixes_level(&a);
+        let ml = mixes_level(a);
         let label = match ml {
             Some(l) if l >= Level::Warn => "MIXES CHECK",
             _ => "MIXES OK",
@@ -352,7 +352,7 @@ pub fn draw_ready(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     if sel >= st.len() {
         c.rrect(r, 3.0, pal.accent, 0.18);
     }
-    let ml = mixes_level(&a).unwrap_or(Level::Pass);
+    let ml = mixes_level(a).unwrap_or(Level::Pass);
     lamp(c, r.x + 12.0, r.y + 13.0, colour(ml));
     c.text(
         Face::Sans,
@@ -407,7 +407,7 @@ pub fn draw_ready(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         rect.right() - left.right() - 30.0,
         rect.h - 20.0,
     );
-    let (what, issues) = selected_issues(&a);
+    let (what, issues) = selected_issues(a);
     caption(
         c,
         right.x,

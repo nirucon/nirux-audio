@@ -10,6 +10,8 @@ pub mod assist;
 pub mod burn_view;
 pub mod collect;
 pub mod easy_ops;
+#[cfg(test)]
+mod easy_tests;
 pub mod fields;
 pub mod help;
 pub mod inserts_view;
@@ -967,6 +969,7 @@ fn gui_steps(a: &Arc<App>) -> Vec<String> {
     }
     let _ = xdo(&["windowactivate", "--sync", &wid]);
     let _ = xdo(&["windowfocus", "--sync", &wid]);
+    fail.extend(quick_start_steps(a, &wid));
     let click = |x: f32, y: f32| {
         let _ = xdo(&[
             "mousemove",
@@ -1077,6 +1080,191 @@ fn gui_steps(a: &Arc<App>) -> Vec<String> {
         fail.push("no clip on the timeline".into());
     }
     set_page(&a.shared, PAGE_ALBUM);
+    fail
+}
+
+/// The quick start through the window: a new project, the demo's mixes
+/// dropped on it from a drag source (XDND, as a file manager does), a
+/// style, a target and a bundle clicked, MASTER ALBUM; then a fix on the
+/// Ready page clicked and undone with Ctrl+Z. The demo project comes
+/// back afterwards for the other steps.
+fn quick_start_steps(a: &Arc<App>, wid: &str) -> Vec<String> {
+    use nirumasterlab_core::easy::{Bundle, Target, STYLES};
+    use widgets::{control_rect, controls, Act};
+    let mut fail = Vec::new();
+    let demo = a.state().project.clone();
+    let Some(mixes) = demo
+        .path
+        .as_ref()
+        .and_then(|p| p.parent())
+        .map(|d| d.join("Mixes"))
+    else {
+        return vec!["no demo folder".into()];
+    };
+    let click_at = |r: R| {
+        let _ = xdo(&[
+            "mousemove",
+            "--window",
+            wid,
+            &format!("{}", r.cx() as i32),
+            &format!("{}", r.cy() as i32),
+        ]);
+        sleep_ms(80);
+        let _ = xdo(&["click", "1"]);
+        sleep_ms(250);
+    };
+    let find = |id: u32, act: Act| -> Option<R> {
+        (0..40).find_map(|_| {
+            let r = control_rect(id, act);
+            if r.is_none() {
+                sleep_ms(50);
+            }
+            r
+        })
+    };
+    a.new_project();
+    set_page(&a.shared, PAGE_START);
+    a.changed();
+    sleep_ms(500);
+    // 1. Drop the mixes folder on the window (the drop zone).
+    let win: u32 = wid.parse().unwrap_or(0);
+    let p = page_rect();
+    match niruaudio::gui::xdnd::send_files(
+        win,
+        std::slice::from_ref(&mixes),
+        (p.x + 200.0) as i16,
+        (p.y + 120.0) as i16,
+        5000,
+    ) {
+        Ok(true) => {}
+        other => fail.push(format!("the drop was not finished: {other:?}")),
+    }
+    let t0 = std::time::Instant::now();
+    while a.state().project.tracks.len() < demo.tracks.len() && t0.elapsed().as_secs() < 10 {
+        sleep_ms(100);
+    }
+    if a.state().project.tracks.len() != demo.tracks.len() {
+        fail.push(format!(
+            "dropped {} mixes, the album has {}",
+            demo.tracks.len(),
+            a.state().project.tracks.len()
+        ));
+        return fail;
+    }
+    // Wait for the mixes to be measured (the suggestion needs them).
+    let t0 = std::time::Instant::now();
+    while !a.measured() && t0.elapsed().as_secs() < 120 {
+        sleep_ms(100);
+    }
+    a.changed();
+    sleep_ms(400);
+    // 2. A style and a target; 3. a bundle; 4. MASTER ALBUM.
+    let bm = nirumasterlab_core::easy::style_index("Black metal").unwrap_or(0);
+    let steps = [
+        (Act::Pick(start::STYLE, bm), "the Black metal style"),
+        (Act::Pick(start::TARGET, Target::Loud.index()), "LOUD"),
+        (Act::Pick(start::BUNDLE, 3), "12-INCH LP"),
+        (Act::Cmd(start::MASTER), "MASTER ALBUM"),
+    ];
+    for (act, what) in steps {
+        match find(start::ID_START, act) {
+            Some(r) => click_at(r),
+            None => {
+                fail.push(format!("no {what} button"));
+                return fail;
+            }
+        }
+    }
+    sleep_ms(500);
+    let lufs = a.shared.get(LOUDNESS);
+    if a.shared.preset_name() != STYLES[bm].preset || (lufs - STYLES[bm].lufs[2]).abs() > 0.01 {
+        fail.push(format!(
+            "MASTER ALBUM: preset {} at {lufs} LUFS",
+            a.shared.preset_name()
+        ));
+    }
+    if Bundle::detect(&a.state().project.deliver) != Some(Bundle::Lp12) {
+        fail.push("the 12-inch LP bundle was not applied".into());
+    }
+    if page(&a.shared) != PAGE_MASTER || !a.ctl.playing.load(Ordering::Relaxed) {
+        fail.push("MASTER ALBUM did not go to the Master page and play".into());
+    }
+    a.ctl.playing.store(false, Ordering::Relaxed);
+    // A fix: a loud master for MP3 and AAC with a ceiling set too high.
+    a.apply_bundle(Bundle::BandcampStreaming);
+    a.edit("Ceiling", |p, _| p.deliver.digital_ceiling = -0.5);
+    sleep_ms(900);
+    let t0 = std::time::Instant::now();
+    while !a.measured() && t0.elapsed().as_secs() < 120 {
+        sleep_ms(100);
+    }
+    a.state().ready_kind = 0;
+    set_page(&a.shared, PAGE_READY);
+    a.changed();
+    sleep_ms(600);
+    // The masters are measured again with the new level: wait for the
+    // fix to show.
+    let fixes: Vec<R> = (0..240)
+        .find_map(|_| {
+            let v: Vec<R> = controls(summary::ID_READY)
+                .into_iter()
+                .filter(|(_, act)| matches!(act, Act::Pick(summary::FIX, _)))
+                .map(|(r, _)| r)
+                .collect();
+            if v.is_empty() {
+                a.changed();
+                sleep_ms(500);
+                None
+            } else {
+                Some(v)
+            }
+        })
+        .unwrap_or_default();
+    match fixes.first() {
+        Some(r) => {
+            let before = a.shared.snapshot();
+            let d0 = a.state().project.deliver.clone();
+            click_at(*r);
+            sleep_ms(300);
+            let changed = a.shared.snapshot() != before || a.state().project.deliver != d0;
+            if !changed {
+                fail.push("the FIX button changed nothing".into());
+            }
+            let _ = xdo(&["key", "ctrl+z"]);
+            sleep_ms(400);
+            if a.shared.snapshot() != before || a.state().project.deliver != d0 {
+                fail.push("Ctrl+Z did not undo the fix".into());
+            }
+        }
+        None => {
+            let st = a.readiness();
+            let lufs: Vec<f32> = {
+                let s = a.state();
+                (0..s.project.tracks.len())
+                    .filter_map(|i| {
+                        s.info(i)
+                            .and_then(|x| x.master.as_ref())
+                            .map(|m| m.integrated)
+                    })
+                    .collect()
+            };
+            fail.push(format!(
+                "no FIX button on the Ready page (page {}, {:?}, masters {lufs:?}, style {:?})",
+                page(&a.shared),
+                st.iter()
+                    .map(|s| (s.kind, s.issues.len()))
+                    .collect::<Vec<_>>(),
+                a.state().project.style
+            ))
+        }
+    }
+    // The demo project back for the other steps.
+    a.set_project(demo);
+    set_page(&a.shared, PAGE_ALBUM);
+    let t0 = std::time::Instant::now();
+    while !a.measured() && t0.elapsed().as_secs() < 120 {
+        sleep_ms(100);
+    }
     fail
 }
 
@@ -1276,6 +1464,11 @@ mod tests {
     }
 }
 
+/// Tests that install an app run one at a time (the window draws the
+/// app installed last).
+#[cfg(test)]
+pub static TEST_APP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod upload_budget {
     use super::*;
@@ -1287,6 +1480,7 @@ mod upload_budget {
     /// is about 60 %), counted in pixels, not time.
     #[test]
     fn playing_timeline_uploads_only_the_playhead() {
+        let _one = TEST_APP.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("nmlab-upload-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let project = demo_project(&dir, 4, 8.0);
