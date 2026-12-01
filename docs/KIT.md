@@ -286,3 +286,10 @@ leaves it as it is. Loading a project still restores it.
 A plugin whose presets carry data words it does not want replaced when a
 preset is chosen (NIRUBEAT: a kit is sounds, patterns load from their own
 menu) returns false from `Plugin::presets_load_data()`.
+
+A display can have an overlay (a playhead): `Plugin::draw_display_overlay`
+draws it over the display's cached content and returns the rectangles it
+covered, and `Plugin::display_overlay_look` says when it moved. When only
+the overlay's look changes, the kit restores those rectangles from the
+cache and draws the overlay again, so a moving playhead costs two thin
+strips instead of the whole display.

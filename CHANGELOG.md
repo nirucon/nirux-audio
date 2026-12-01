@@ -80,10 +80,17 @@
   - **Workflow:** keyboard shortcuts with a Help page (F1 or ?), undo
     history, recovery of unsaved work after a crash, recent projects.
   - Projects are format 2; 0.12.0 projects open unchanged.
+  - Light while playing: the timeline's playhead is an overlay over its
+    cached lanes (two thin strips a frame), the panels follow the meters
+    at 2 to 10 Hz, and the true-peak limiter's detection and the meter
+    use AVX where the CPU has it (bit for bit the same sound, a third
+    faster; the plugin gains too).
 - **The kit:** top-level windows that lay out for any size
   (`EditorSpec::layout`, `min_width`, `min_height`), real Unicode keyboard
   input with dead keys and Compose, a text field for plugin displays
-  (`gui::textfield`) with the X clipboard, and `Plugin::display_key`.
+  (`gui::textfield`) with the X clipboard, `Plugin::display_key`, and
+  display overlays (`Plugin::draw_display_overlay`) drawn over cached
+  content.
 - `install.sh` also offers cdrdao and cdparanoia (best effort, like lame)
   and installs `nirumasterlab-host`; `nirux-audio doctor` reports them.
 

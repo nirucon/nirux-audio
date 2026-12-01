@@ -240,12 +240,17 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
         k ^= (a.progress.fraction() * 1000.0) as u64;
         k ^= a.progress.stage().len() as u64 * 31;
     }
-    if id == ID_TRANSPORT || id == ID_TRACK {
+    if id == ID_TRANSPORT {
+        // The position at 10 Hz (the bar and the time).
         k ^= (a.ctl.pos.load(Ordering::Relaxed) / 4800).rotate_left(20);
+        k ^= a.ctl.ref_pos.load(Ordering::Relaxed) / 4800;
         k ^= a.ctl.playing.load(Ordering::Relaxed) as u64 * 77;
         k ^= a.ctl.reference.load(Ordering::Relaxed) as u64 * 1313;
         k ^= shared.get(COMPARE) as u64 * 999;
-        k ^= ui::slot(shared, ui::scope::FRAME).to_bits() as u64;
+    }
+    if id == ID_TRACK {
+        // The live checks follow the meters at 2 Hz.
+        k ^= ((ui::slot(shared, ui::scope::FRAME) / 5.0) as u64).rotate_left(24);
     }
     if id == ID_DELIVER {
         k ^= shared.generation();

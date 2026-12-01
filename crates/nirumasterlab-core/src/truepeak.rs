@@ -69,7 +69,7 @@ pub fn interp_table() -> Table {
 }
 
 /// A dot product written so that it vectorises (eight lanes).
-#[inline]
+#[inline(always)]
 pub fn dot(row: &[f32; TAPS], x: &[f32]) -> f32 {
     let mut acc = [0.0f32; 8];
     for (r, v) in row.chunks_exact(8).zip(x[..TAPS].chunks_exact(8)) {
@@ -83,7 +83,7 @@ pub fn dot(row: &[f32; TAPS], x: &[f32]) -> f32 {
 /// The largest absolute value in the interval after the sample at `K - 1`
 /// of `x` (which holds `TAPS` samples) at the given phases, with the
 /// samples at both ends (the 4x true peak of BS.1770 with `METER_PHASES`).
-#[inline]
+#[inline(always)]
 pub fn interval_peak(table: &Table, x: &[f32], phases: &[usize]) -> f32 {
     let mut m = x[K - 1].abs().max(x[K].abs());
     for &j in phases {
@@ -222,6 +222,24 @@ impl TruePeak {
     /// channels (linear) for the interval `K - 1` samples back.
     #[inline]
     pub fn tick(&mut self, l: f32, r: f32) -> f32 {
+        #[cfg(target_arch = "x86_64")]
+        {
+            if crate::limiter::have_avx() {
+                // SAFETY: the CPU has AVX (checked above).
+                return unsafe { self.tick_avx(l, r) };
+            }
+        }
+        self.tick_body(l, r)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx")]
+    unsafe fn tick_avx(&mut self, l: f32, r: f32) -> f32 {
+        self.tick_body(l, r)
+    }
+
+    #[inline(always)]
+    fn tick_body(&mut self, l: f32, r: f32) -> f32 {
         let a = interval_peak(&self.table, self.hist[0].push(l), &METER_PHASES);
         let b = interval_peak(&self.table, self.hist[1].push(r), &METER_PHASES);
         self.max[0] = self.max[0].max(a);
@@ -360,6 +378,29 @@ pub fn count_overs(l: &[f32], r: &[f32], ceiling_dbtp: f32) -> usize {
 
 #[cfg(test)]
 pub(crate) mod tests {
+
+    /// The AVX paths give exactly the plain paths' results.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn avx_paths_are_bit_exact() {
+        if !std::is_x86_feature_detected!("avx") {
+            return;
+        }
+        let (l, r) = crate::presets::test_mix(48000.0, 2.0);
+        let mut a = TruePeak::new();
+        let mut b = TruePeak::new();
+        let table = crate::limiter::interp_table();
+        let mut da = crate::limiter::PeakDetector::default();
+        let mut db = crate::limiter::PeakDetector::default();
+        for (x, y) in l.iter().zip(&r) {
+            let p = a.tick_body(*x * 1.7, *y * 1.7);
+            let q = unsafe { b.tick_avx(*x * 1.7, *y * 1.7) };
+            assert_eq!(p.to_bits(), q.to_bits());
+            let p = da.push_plain(&table, *x * 1.9);
+            let q = unsafe { db.push_avx_for_test(&table, *x * 1.9) };
+            assert_eq!(p.to_bits(), q.to_bits());
+        }
+    }
     use super::*;
     use std::f64::consts::PI;
 

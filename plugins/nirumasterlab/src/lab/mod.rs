@@ -392,6 +392,24 @@ impl Plugin for LabUi {
                 .filter(|h| !h.is_empty()),
         }
     }
+    fn draw_display_overlay(
+        id: u32,
+        c: &mut Canvas,
+        rect: R,
+        shared: &Shared,
+        pal: &Palette,
+    ) -> Vec<R> {
+        match id {
+            timeline_view::ID_TIMELINE => timeline_view::draw_overlay(c, rect, shared, pal),
+            _ => Vec::new(),
+        }
+    }
+    fn display_overlay_look(id: u32, shared: &Shared) -> u64 {
+        match id {
+            timeline_view::ID_TIMELINE => timeline_view::overlay_look(shared),
+            _ => 0,
+        }
+    }
     fn display_key(ev: &KeyEvent, shared: &Shared) -> bool {
         if fields::key(ev, shared) {
             return true;
@@ -1169,5 +1187,75 @@ mod tests {
         assert_eq!(app::clean_title("01"), "01");
         assert_eq!(app::parse_number("1:30"), Some(90.0));
         assert_eq!(app::parse_number("-3 dB"), Some(-3.0));
+    }
+}
+
+#[cfg(test)]
+mod upload_budget {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    /// Playing on the Timeline page moves only the playhead: the window
+    /// gets two thin strips per frame, not the waveforms again. A frame
+    /// budget of 1.5 % of the window per playhead step (the whole timeline
+    /// is about 60 %), counted in pixels, not time.
+    #[test]
+    fn playing_timeline_uploads_only_the_playhead() {
+        let dir = std::env::temp_dir().join(format!("nmlab-upload-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let project = demo_project(&dir, 4, 8.0);
+        let shared = new_shared();
+        let (a, rx) = App::install(shared.clone(), Default::default(), 48000, String::new());
+        let a2 = a.clone();
+        let w = std::thread::spawn(move || app::worker(a2, rx));
+        a.set_project(project);
+        let t0 = std::time::Instant::now();
+        while t0.elapsed().as_secs() < 120 {
+            let st = a.state();
+            let n = st.project.tracks.len();
+            if (0..n).all(|i| st.info(i).is_some_and(|x| x.master.is_some())) {
+                break;
+            }
+            drop(st);
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        set_page(&shared, PAGE_TIMELINE);
+        let mut ed = niruaudio::gui::Editor::new(
+            spec_with_callbacks(),
+            <LabUi as Plugin>::info(),
+            &PARAMS,
+            nirumasterlab_core::presets::FACTORY,
+            shared.clone(),
+            1.0,
+        );
+        let area =
+            |r: &[(i32, i32, i32, i32)]| r.iter().map(|x| x.2 as i64 * x.3 as i64).sum::<i64>();
+        let whole = (WIDTH * HEIGHT) as i64;
+        // Settle: the first frames draw everything.
+        for _ in 0..6 {
+            ed.tick();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // "Play": the playhead moves a few pixels per frame; nothing else
+        // changes (the worker is idle, the meters do not run here).
+        a.ctl.playing.store(true, Ordering::Relaxed);
+        let mut total = 0i64;
+        let frames = 60;
+        let mut pos = 48000u64;
+        for _ in 0..frames {
+            pos += 48000 / 30;
+            a.ctl.pos.store(pos, Ordering::Relaxed);
+            total += area(&ed.tick());
+        }
+        a.ctl.playing.store(false, Ordering::Relaxed);
+        let per_frame = total / frames;
+        assert!(
+            per_frame < whole * 15 / 1000,
+            "playing uploads {per_frame} pixels a frame of {whole}"
+        );
+        assert!(total > 0, "the playhead moved on screen");
+        a.quit.store(true, Ordering::Release);
+        let _ = w.join();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

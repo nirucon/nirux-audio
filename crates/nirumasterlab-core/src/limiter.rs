@@ -66,8 +66,34 @@ pub fn interp_table() -> [[f32; TAPS]; PHASES] {
     t
 }
 
-/// A dot product written so that it vectorises (eight lanes).
+/// Whether the CPU has AVX (checked once). The AVX paths below are the
+/// same code compiled for 256-bit registers: the same operations in the
+/// same order, so the results are bit for bit the same (no FMA).
 #[inline]
+pub fn have_avx() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::sync::atomic::{AtomicU8, Ordering};
+        static AVX: AtomicU8 = AtomicU8::new(0);
+        match AVX.load(Ordering::Relaxed) {
+            1 => true,
+            2 => false,
+            _ => {
+                let has = std::is_x86_feature_detected!("avx")
+                    && std::env::var_os("NIRUMASTERLAB_NO_AVX").is_none();
+                AVX.store(if has { 1 } else { 2 }, Ordering::Relaxed);
+                has
+            }
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
+}
+
+/// A dot product written so that it vectorises (eight lanes).
+#[inline(always)]
 pub fn dot(row: &[f32; TAPS], x: &[f32]) -> f32 {
     let mut acc = [0.0f32; 8];
     for (r, v) in row.chunks_exact(8).zip(x[..TAPS].chunks_exact(8)) {
@@ -129,6 +155,36 @@ impl PeakDetector {
     /// Push a sample; the peak of the interval `K` samples back.
     #[inline]
     pub fn push(&mut self, table: &[[f32; TAPS]; PHASES], x: f32) -> f32 {
+        #[cfg(target_arch = "x86_64")]
+        {
+            if have_avx() {
+                // SAFETY: the CPU has AVX (checked above).
+                return unsafe { self.push_avx(table, x) };
+            }
+        }
+        self.push_body(table, x)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx")]
+    unsafe fn push_avx(&mut self, table: &[[f32; TAPS]; PHASES], x: f32) -> f32 {
+        self.push_body(table, x)
+    }
+
+    #[cfg(test)]
+    pub fn push_plain(&mut self, table: &[[f32; TAPS]; PHASES], x: f32) -> f32 {
+        self.push_body(table, x)
+    }
+
+    /// # Safety
+    /// The CPU must have AVX.
+    #[cfg(all(test, target_arch = "x86_64"))]
+    pub unsafe fn push_avx_for_test(&mut self, table: &[[f32; TAPS]; PHASES], x: f32) -> f32 {
+        self.push_avx(table, x)
+    }
+
+    #[inline(always)]
+    fn push_body(&mut self, table: &[[f32; TAPS]; PHASES], x: f32) -> f32 {
         let h = self.hist.push(x);
         // v[0] is the previous interval's last point, v[1] the sample,
         // v[2..9] the points between, v[9] the next sample.

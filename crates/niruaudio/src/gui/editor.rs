@@ -83,6 +83,9 @@ pub enum Widget {
 
 pub type DrawFn = fn(u32, &mut Canvas, R, &Shared, &Palette);
 pub type LookFn = fn(u32, &Shared) -> u64;
+/// Draws a display's overlay (a playhead) over its cached content and
+/// returns the rectangles it covered (`Plugin::draw_display_overlay`).
+pub type OverlayFn = fn(u32, &mut Canvas, R, &Shared, &Palette) -> Vec<R>;
 pub type BackgroundFn = fn(u32, &mut Canvas, R, &Palette);
 pub type MouseFn = fn(u32, MouseEvent, f32, f32, R, &Shared) -> bool;
 /// Help for the spot under the mouse in a display: (id, x, y, rect, shared).
@@ -197,6 +200,12 @@ pub struct EditorSpec {
     pub layout: Option<LayoutFn>,
     /// Keys for the plugin's displays (`Plugin::display_key`).
     pub key: Option<KeyFn>,
+    /// A display's overlay: when only `overlay_look` changes, the kit
+    /// restores the overlay's old rectangles from the display's cached
+    /// content and draws the overlay again, uploading only those strips
+    /// (a moving playhead over a waveform redraws nothing else).
+    pub overlay: Option<OverlayFn>,
+    pub overlay_look: Option<LookFn>,
 }
 
 /// `EditorSpec::widget_page`: the widget is on every page.
@@ -411,6 +420,11 @@ pub struct Editor {
     /// only the pixels that differ from it.
     shown: Pixmap,
     looks: Vec<Look>,
+    /// Per display with an overlay: its content as last drawn (device
+    /// pixels at x, y), the overlay's rectangles and look.
+    content: Vec<Option<(Pixmap, i32, i32)>>,
+    over_rects: Vec<Vec<R>>,
+    over_looks: Vec<u64>,
     header_look: Look,
     tabs_look: Look,
     /// The page the faceplate was drawn for.
@@ -515,6 +529,9 @@ impl Editor {
             frame: pixmap(1, 1),
             shown: pixmap(1, 1),
             looks: vec![Look::None; n],
+            content: vec![None; n],
+            over_rects: vec![Vec::new(); n],
+            over_looks: vec![0; n],
             header_look: Look::None,
             tabs_look: Look::None,
             page: 0,
@@ -3081,13 +3098,43 @@ impl Editor {
                 continue;
             }
             let look = self.widget_look(w, i, now);
+            let overlay = match (w, self.spec.overlay_look) {
+                (Widget::Display { id, .. }, Some(f)) => f(*id, &self.shared),
+                _ => 0,
+            };
             if !full && look == self.looks[i] {
+                if overlay != 0 && overlay != self.over_looks[i] && self.content[i].is_some() {
+                    // Only the overlay moved: restore its old strips from
+                    // the cached content and draw it again.
+                    for r in std::mem::take(&mut self.over_rects[i]) {
+                        let d = self.dev(r);
+                        if let Some((pm, x, y)) = &self.content[i] {
+                            restore(pm, *x, *y, &mut self.frame, d);
+                        }
+                        dirty.push(r);
+                    }
+                    let rects = self.draw_overlay(w);
+                    dirty.extend(rects.iter().copied());
+                    self.over_rects[i] = rects;
+                    self.over_looks[i] = overlay;
+                }
                 continue;
             }
             let r = dyn_rect(w);
             self.begin_region(r);
             self.draw_dynamic(w, i, r);
+            if overlay != 0 {
+                self.content[i] = self.region.clone();
+            } else {
+                self.content[i] = None;
+            }
             self.end_region();
+            if overlay != 0 {
+                self.over_rects[i] = self.draw_overlay(w);
+                self.over_looks[i] = overlay;
+            } else {
+                self.over_rects[i].clear();
+            }
             self.looks[i] = look;
             dirty.push(r);
         }
@@ -3104,6 +3151,18 @@ impl Editor {
             return vec![(0, 0, self.frame.width() as i32, self.frame.height() as i32)];
         }
         dirty.iter().map(|r| self.dev(*r)).collect()
+    }
+
+    /// Draw a display's overlay straight into the frame.
+    fn draw_overlay(&mut self, w: &Widget) -> Vec<R> {
+        let (Widget::Display { rect, id }, Some(f)) = (w, self.spec.overlay) else {
+            return Vec::new();
+        };
+        let (rect, id) = (*rect, *id);
+        let pal = self.pal;
+        let shared = self.shared.clone();
+        let mut c = self.canvas(None);
+        f(id, &mut c, rect, &shared, &pal)
     }
 
     /// Draw the next control into a small copy of the faceplate under it
@@ -3517,6 +3576,28 @@ fn to_device(r: R, s: f32) -> (i32, i32, i32, i32) {
     let x1 = (r.right() * s).ceil() as i32;
     let y1 = (r.bottom() * s).ceil() as i32;
     (x0, y0, x1 - x0, y1 - y0)
+}
+
+/// Copy device rectangle `d` from `src` (whose top left is at `x`, `y` in
+/// the frame) into the frame.
+fn restore(src: &Pixmap, x: i32, y: i32, frame: &mut Pixmap, d: (i32, i32, i32, i32)) {
+    let (fw, fh) = (frame.width() as i32, frame.height() as i32);
+    let (sw, sh) = (src.width() as i32, src.height() as i32);
+    let x0 = d.0.max(x).max(0);
+    let y0 = d.1.max(y).max(0);
+    let x1 = (d.0 + d.2).min(x + sw).min(fw);
+    let y1 = (d.1 + d.3).min(y + sh).min(fh);
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let s = src.data();
+    let f = frame.data_mut();
+    for yy in y0..y1 {
+        let a = (((yy - y) * sw + (x0 - x)) * 4) as usize;
+        let n = ((x1 - x0) * 4) as usize;
+        let b = ((yy * fw + x0) * 4) as usize;
+        f[b..b + n].copy_from_slice(&s[a..a + n]);
+    }
 }
 
 pub fn lcd_rect(width: f32) -> R {

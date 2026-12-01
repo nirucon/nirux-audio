@@ -143,6 +143,8 @@ pub struct Control {
     pub current: AtomicU64,
     /// Blocks that found their segment's audio not composed yet.
     pub starved: AtomicU64,
+    /// Programs the audio thread took (each one a new layout or audio).
+    pub programs: AtomicU64,
 }
 
 impl Control {
@@ -350,6 +352,7 @@ impl Player {
             };
             if let Some(new) = got {
                 self.ctl.new_program.store(false, Ordering::Release);
+                self.ctl.programs.fetch_add(1, Ordering::Relaxed);
                 if let Some(old) = std::mem::replace(&mut self.program, new) {
                     self.discard(old);
                 }
@@ -523,6 +526,9 @@ impl Player {
 
 impl nirumasterlab_core::output::Source for Player {
     fn render(&mut self, l: &mut [f32], r: &mut [f32]) {
+        // Denormals flushed to zero, as the plugin wrappers do for a host:
+        // decaying filter states would otherwise cost several times more.
+        let _ftz = niruaudio::dsp::DenormalGuard::new();
         self.take_new();
         let seek = self.ctl.seek.swap(u64::MAX, Ordering::AcqRel);
         if seek != u64::MAX {
@@ -691,5 +697,89 @@ mod tests {
         assert!(out[pos(10000)].abs() < 1e-3, "{}", out[pos(10000)]);
         assert!(out[pos(13000)].abs() > 0.01);
         assert_eq!(ctl.starved.load(Ordering::Relaxed), 0);
+    }
+}
+
+#[cfg(test)]
+mod bench {
+    use super::*;
+    use nirumasterlab_core::output::Source;
+
+    fn cpu() -> f64 {
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+        ts.tv_sec as f64 + ts.tv_nsec as f64 * 1e-9
+    }
+
+    /// The player's own cost (thread CPU) with a busy preset:
+    /// `cargo test --release -p nirumasterlab --lib player_cost -- --ignored --nocapture`.
+    /// BENCH_SLEEP=1 paces the blocks like an audio device (480 frames,
+    /// BENCH_BLOCK to change): at such a light load the CPU's clock stays
+    /// low, so the same work reads about three times the percentage of a
+    /// tight loop.
+    #[test]
+    #[ignore]
+    fn player_cost() {
+        let shared = crate::lab::new_shared();
+        let name = std::env::var("BENCH_PRESET").unwrap_or_else(|_| "Doom Weight".into());
+        if let Some(p) = nirumasterlab_core::presets::factory()
+            .into_iter()
+            .find(|p| p.name == name)
+        {
+            shared.apply(&p.values, &p.name, false);
+        }
+        let ctl = Arc::new(Control::new());
+        let mut p = Player::new(48000.0, shared.clone(), ctl.clone());
+        let (l, r) = nirumasterlab_core::presets::test_mix(48000.0, 30.0);
+        let n = l.len() as u64;
+        let seg = Seg {
+            track: 0,
+            start: 0,
+            len: n,
+            fade_in: 0,
+            curve_in: Curve::S,
+            fade_out: 0,
+            curve_out: Curve::S,
+            xin: 0,
+            xout: 0,
+            tone: TrackTone::default(),
+            auto_in: -0.1,
+            auto_drive: 9.0,
+            audio: Some(Arc::new(Clip { l, r })),
+        };
+        ctl.set_program(Some(Arc::new(Program {
+            segs: vec![seg],
+            total: n,
+        })));
+        ctl.playing.store(true, Ordering::Relaxed);
+        let bs: usize = std::env::var("BENCH_BLOCK")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(480);
+        let (mut bl, mut br) = (vec![0.0f32; bs], vec![0.0f32; bs]);
+        for _ in 0..50 {
+            p.render(&mut bl, &mut br);
+        }
+        let blocks = 48000 * 20 / bs;
+        let nap = std::env::var("BENCH_SLEEP").is_ok();
+        let mut used = 0.0;
+        for blocks_done in 0..blocks {
+            let t0 = cpu();
+            p.render(&mut bl, &mut br);
+            used += cpu() - t0;
+            if nap {
+                let burst: usize = std::env::var("BENCH_BURST")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(1);
+                if blocks_done % burst == burst - 1 {
+                    std::thread::sleep(std::time::Duration::from_millis(9 * burst as u64));
+                }
+            }
+        }
+        println!("player: {:.2} % of a core", used / 20.0 * 100.0);
     }
 }

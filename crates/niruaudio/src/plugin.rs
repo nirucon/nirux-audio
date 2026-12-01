@@ -289,6 +289,24 @@ pub trait Plugin: Send + 'static {
     fn display_look(_id: u32, _shared: &Shared) -> u64 {
         0
     }
+    /// A display's overlay (a playhead) drawn over its cached content:
+    /// when only `display_overlay_look` changes (and it is not 0), the
+    /// kit restores the rectangles the overlay returned last time and
+    /// calls this again, so a moving playhead costs two thin strips.
+    /// Returns the rectangles it drew in.
+    fn draw_display_overlay(
+        _id: u32,
+        _c: &mut crate::gui::canvas::Canvas,
+        _rect: crate::gui::canvas::R,
+        _shared: &Shared,
+        _pal: &crate::gui::theme::Palette,
+    ) -> Vec<crate::gui::canvas::R> {
+        Vec::new()
+    }
+    /// The overlay's look (0: the display has no overlay).
+    fn display_overlay_look(_id: u32, _shared: &Shared) -> u64 {
+        0
+    }
     /// Whether this plugin is also built as LV2 (plugins that load files
     /// are CLAP and VST3 only: LV2 keeps the editor and the sound apart).
     fn lv2() -> bool {
@@ -334,6 +352,8 @@ pub fn editor_spec<P: Plugin>() -> crate::gui::EditorSpec {
     spec.draw_background = Some(P::draw_display_background);
     spec.mouse = Some(P::display_mouse);
     spec.key = Some(P::display_key);
+    spec.overlay = Some(P::draw_display_overlay);
+    spec.overlay_look = Some(P::display_overlay_look);
     spec.help = Some(P::display_help);
     spec.presets_keep_data = !P::presets_load_data();
     spec.preset_strings = P::preset_strings()

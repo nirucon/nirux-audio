@@ -353,21 +353,45 @@ Apple's afconvert and afclip, which are macOS only.
 
 ### Resource use in 0.13 (i7-1165G7, release, Xvfb, the silent output)
 
-A generated album of 10 tracks (7 min 15 s):
+A generated album of 10 tracks (7 min 15 s) with Doom Weight (a busy
+preset: warmth, tape, soft clip), measured per thread from `/proc` over
+20 s, playing in 10 ms blocks:
 
-* Idle (stopped, after the masters are measured): about 0.8 % of one core
-  on the Album page and on the Timeline page.
-* Playing: about 16 % with the Master page shown (the chain, the meters,
-  the monitor strip) and about 22 % with the Timeline shown (it redraws
-  its waveforms each time the playhead moves a pixel); the worker also
-  composes the next tracks while playing.
-* Measuring the masters after opening the project (one time, in the
-  background): about 3 to 4 s of CPU per track of half a minute (the
-  chain with the level search, the analysis, the true-peak lane and the
-  tonal spectrum).
+| | before the tuning | now |
+| --- | --- | --- |
+| Idle (Album or Timeline page) | 0.8 % | 0.7 to 0.8 % |
+| Playing, Timeline page | 21.4 % (window 7.4 %, audio 13.8 %) | 12.8 % (window 0.6 %, audio 12.0 %) |
+| Playing, Master page | 16.1 % (window 2.1 %, audio 13.6 %) | 13.2 % (window 1.5 %, audio 11.2 %) |
+
+* The window: the timeline keeps its lanes as a cached layer and the
+  playhead is an overlay (the kit's `draw_display_overlay`): playing
+  uploads two thin strips a frame instead of the whole page (a test
+  keeps it under 1.5 % of the window per frame); the track panel follows
+  the meters at 2 Hz, the transport at 10 Hz; following the playhead
+  scrolls a page at a time.
+* The audio: what is left is the mastering chain itself, the same as the
+  plugin's. The 8x true-peak detection of the limiter and the 4x meter
+  run in 256-bit registers when the CPU has AVX (the same operations in
+  the same order: bit for bit the same output, tested; about a third
+  faster). Nothing heavy runs per block apart from the chain: the
+  waveforms, lanes and spectra are computed on the worker.
+* About the percentages: at a load this light the CPU stays at a low
+  clock (the "powersave" governor), so the same work reads about three
+  to four times the percentage of a busy machine. The player alone with
+  blocks paced like an audio device, and in a tight loop (the clock up):
+
+| Preset | paced | tight loop |
+| --- | --- | --- |
+| Doom Weight | 12.3 % | 3.3 % |
+| Abyssal Space | 8.9 % | 2.4 % |
+| Init | 6.1 % | 1.6 % |
+
+  (`cargo test --release -p nirumasterlab --lib player_cost -- --ignored
+  --nocapture`, with `BENCH_SLEEP=1` for paced and `BENCH_PRESET=name`.)
+* Measuring the masters after opening a project (one time, in the
+  background): about 3 to 4 s of CPU per track of half a minute.
 * Render to all four deliverables: 63 s for 435 s of audio (6.9x
   realtime) on 8 threads.
-* The plugin is unchanged (about 2 to 4.5 % of one core).
 
 ### Runtime packages
 

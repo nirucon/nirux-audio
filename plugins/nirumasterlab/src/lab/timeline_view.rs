@@ -205,22 +205,60 @@ fn xt(v: &View, g: &Geo, x: f32) -> f64 {
     v.scroll + (x - g.area.x) as f64 / v.zoom
 }
 
+/// The content's look: everything but the playhead (the overlay), so
+/// playing redraws only the playhead's strips.
 pub fn look(shared: &Shared) -> u64 {
     let Some(a) = app() else { return 0 };
-    let v = view();
     let base = crate::lab::views::look_base();
-    // The playhead in whole pixels: no redraw for movement under a pixel.
-    let rate = a.state().out_rate.max(1) as f64;
-    let pos = a.ctl.pos.load(Ordering::Relaxed) as f64 / rate;
-    let px = (pos * v.zoom) as u64;
-    base ^ px.rotate_left(17)
-        ^ (v.zoom.to_bits() >> 8)
+    let playing = a.ctl.playing.load(Ordering::Relaxed);
+    let mut v = view();
+    // Follow the playhead while playing: a page at a time.
+    if playing && v.follow && v.drag.is_none() {
+        let g = geo(crate::lab::page_rect());
+        let rate = a.state().out_rate.max(1) as f64;
+        let playhead = a.ctl.pos.load(Ordering::Relaxed) as f64 / rate;
+        let px = tx(&v, &g, playhead);
+        if px > g.area.right() - 4.0 || px < g.area.x {
+            v.scroll = (playhead - 0.05 * g.area.w as f64 / v.zoom).max(0.0);
+        }
+    }
+    base ^ (v.zoom.to_bits() >> 8)
         ^ v.scroll.to_bits().rotate_left(3)
         ^ (v.snap as u64) << 5
         ^ (v.grid as u64) << 9
-        ^ (a.ctl.playing.load(Ordering::Relaxed) as u64) << 11
+        ^ (v.follow as u64) << 13
         ^ shared.generation().rotate_left(40)
-        ^ format!("{:?}", v.drag).len() as u64
+}
+
+/// The playhead's look: its pixel column.
+pub fn overlay_look(_shared: &Shared) -> u64 {
+    let Some(a) = app() else { return 0 };
+    let v = view();
+    let g = geo(crate::lab::page_rect());
+    let rate = a.state().out_rate.max(1) as f64;
+    let pos = a.ctl.pos.load(Ordering::Relaxed) as f64 / rate;
+    let px = tx(&v, &g, pos).round() as i64;
+    (px as u64).wrapping_mul(0x9e37_79b9) | 1
+}
+
+/// The playhead over the cached lanes.
+pub fn draw_overlay(c: &mut Canvas, rect: R, _shared: &Shared, pal: &Palette) -> Vec<R> {
+    let Some(a) = app() else { return Vec::new() };
+    let v = view();
+    let g = geo(rect);
+    let rate = a.state().out_rate.max(1) as f64;
+    let pos = a.ctl.pos.load(Ordering::Relaxed) as f64 / rate;
+    let px = tx(&v, &g, pos).round();
+    if px < g.area.x || px > g.area.right() {
+        return Vec::new();
+    }
+    c.line(px, g.ruler.y, px, g.scan.bottom(), pal.led, 0.95, 1.5);
+    vec![R::new(
+        px - 2.0,
+        g.ruler.y - 1.0,
+        4.0,
+        g.scan.bottom() - g.ruler.y + 2.0,
+    )]
 }
 
 fn colour(pal: &Palette, k: usize) -> Rgb {
@@ -260,13 +298,7 @@ pub fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     if !v.zoomed {
         fit_all(&mut v, &g, lay.total);
     }
-    // Follow the playhead while playing.
-    if playing && v.follow && v.drag.is_none() {
-        let px = tx(&v, &g, playhead);
-        if px > g.area.right() - 20.0 || px < g.area.x {
-            v.scroll = (playhead - 0.1 * g.area.w as f64 / v.zoom).max(0.0);
-        }
-    }
+    let _ = playing;
     toolbar(c, rect, pal, &v, &st.history);
     let ink = ink(pal);
     let n = st.project.tracks.len();
@@ -629,9 +661,6 @@ pub fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     );
     mono(c, g.tp.x + 4.0, g.tp.y, Align::Left, pal, 0.4, "TP");
     mono(c, g.scan.x + 4.0, g.scan.y, Align::Left, pal, 0.4, "SCAN");
-    // The playhead.
-    let px = tx(&v, &g, playhead);
-    c.line(px, g.ruler.y, px, g.scan.bottom(), pal.led, 0.95, 1.5);
     // A reorder ghost.
     if let Some(Drag::Reorder { x, .. }) = v.drag {
         c.rect(
