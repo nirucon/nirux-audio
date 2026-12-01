@@ -1,0 +1,373 @@
+//! The Master page's right panel: ASSIST (the style, the target in words
+//! with its LUFS, the suggestion from the mixes, matching a reference)
+//! or PRESETS (presets, snapshots, templates as in 0.13). The choice is
+//! kept while the app runs.
+use crate::lab::app::{app, Pending};
+use crate::lab::easy_ops::describe;
+use crate::lab::fields::{self, FieldId};
+use crate::lab::summary::wrap;
+use crate::lab::widgets::{btn, caption, clear_hits, find, fit, ink, panel, Act};
+use niruaudio::gui::canvas::{Align, Canvas, Face, R};
+use niruaudio::gui::editor::MouseEvent;
+use niruaudio::gui::theme::Palette;
+use niruaudio::shared::Shared;
+use nirumasterlab_core::easy::{Target, STYLES};
+use nirumasterlab_core::params::*;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use crate::lab::sound::ID_SOUND as ID;
+
+const TAB_ASSIST: u32 = 101;
+const TAB_PRESETS: u32 = 102;
+const PREV_STYLE: u32 = 103;
+const NEXT_STYLE: u32 = 104;
+const TARGET: u32 = 105;
+const APPLY: u32 = 106;
+const REF_TRACK: u32 = 107;
+const PREVIOUS: u32 = 108;
+const MATCH: u32 = 109;
+const CLEAR: u32 = 110;
+
+/// The PRESETS side is shown.
+static PRESETS: AtomicBool = AtomicBool::new(false);
+
+fn header(c: &mut Canvas, rect: R, pal: &Palette) -> R {
+    let presets = PRESETS.load(Ordering::Relaxed);
+    let w = (rect.w - 6.0) / 2.0;
+    btn(
+        c,
+        ID,
+        R::new(rect.x, rect.y, w, 20.0),
+        pal,
+        "ASSIST",
+        !presets,
+        Act::Cmd(TAB_ASSIST),
+        "Style, target, suggestion, reference match",
+    );
+    btn(
+        c,
+        ID,
+        R::new(rect.x + w + 6.0, rect.y, w, 20.0),
+        pal,
+        "PRESETS & SNAPSHOTS",
+        presets,
+        Act::Cmd(TAB_PRESETS),
+        "Presets, snapshots, templates",
+    );
+    R::new(rect.x, rect.y + 24.0, rect.w, rect.h - 24.0)
+}
+
+pub fn draw_panel(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
+    let body = R::new(rect.x, rect.y + 24.0, rect.w, rect.h - 24.0);
+    if PRESETS.load(Ordering::Relaxed) {
+        crate::lab::sound::draw(c, body, shared, pal);
+    } else {
+        clear_hits(ID);
+        draw(c, body, shared, pal);
+    }
+    header(c, rect, pal);
+}
+
+pub fn mouse_panel(ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
+    if let MouseEvent::Down { button: 1, .. } = ev {
+        match find(ID, x, y).map(|h| h.1) {
+            Some(Act::Cmd(TAB_ASSIST)) => {
+                PRESETS.store(false, Ordering::Relaxed);
+                changed();
+                return true;
+            }
+            Some(Act::Cmd(TAB_PRESETS)) => {
+                PRESETS.store(true, Ordering::Relaxed);
+                changed();
+                return true;
+            }
+            _ => {}
+        }
+    }
+    if PRESETS.load(Ordering::Relaxed) {
+        crate::lab::sound::mouse(ev, x, y, rect, shared)
+    } else {
+        mouse(ev, x, y, shared)
+    }
+}
+
+fn changed() {
+    if let Some(a) = app() {
+        a.changed();
+    }
+}
+
+fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
+    let Some(a) = app() else { return };
+    let x = rect.x + 8.0;
+    let w = rect.w - 16.0;
+    // Style and target.
+    let style = a.style_now();
+    let s = &STYLES[style];
+    let lufs = shared.get(LOUDNESS);
+    let word = s.word_of(lufs);
+    let top = R::new(rect.x + 2.0, rect.y + 2.0, rect.w - 4.0, 76.0);
+    panel(c, top, pal, "STYLE AND TARGET");
+    btn(
+        c,
+        ID,
+        R::new(x, top.y + 18.0, 22.0, 20.0),
+        pal,
+        "<",
+        false,
+        Act::Cmd(PREV_STYLE),
+        "The style before (its preset)",
+    );
+    c.text(
+        Face::Sans,
+        11.0,
+        x + 30.0,
+        top.y + 21.0,
+        Align::Left,
+        ink(pal),
+        1.0,
+        s.name,
+    );
+    let pw = c.text_width(Face::Sans, 11.0, s.name, 0.0);
+    btn(
+        c,
+        ID,
+        R::new(x + 38.0 + pw, top.y + 18.0, 22.0, 20.0),
+        pal,
+        ">",
+        false,
+        Act::Cmd(NEXT_STYLE),
+        "The next style (its preset)",
+    );
+    fields::field(
+        c,
+        ID,
+        R::new(rect.right() - 98.0, top.y + 7.0, 88.0, 31.0),
+        pal,
+        "EXACT LUFS",
+        FieldId::TargetLufs,
+        &format!("{lufs:.1}"),
+        "The loudness target in LUFS (typed or wheel)",
+    );
+    let tw = (w - 12.0) / 3.0;
+    for (n, t) in Target::ALL.into_iter().enumerate() {
+        let r = R::new(x + n as f32 * (tw + 6.0), top.y + 44.0, tw, 24.0);
+        let label = format!("{} {:.1}", t.name().to_uppercase(), s.lufs_of(t));
+        btn(
+            c,
+            ID,
+            r,
+            pal,
+            &label,
+            word == Some(t),
+            Act::Pick(TARGET, n),
+            t.help(),
+        );
+    }
+    // The suggestion.
+    let mid = R::new(top.x, top.bottom() + 6.0, top.w, 92.0);
+    panel(c, mid, pal, "SUGGESTED FROM THE MIXES");
+    match a.suggestion() {
+        Some(sg) => {
+            let mut y = mid.y + 18.0;
+            let max = ((mid.h - 22.0) / 13.0) as usize;
+            for (k, r) in sg.reasons.iter().enumerate().take(max) {
+                let l = fit(c, r, 9.0, w - 72.0);
+                c.text(
+                    Face::Sans,
+                    9.0,
+                    x,
+                    y,
+                    Align::Left,
+                    ink(pal),
+                    if k == 0 { 1.0 } else { 0.7 },
+                    &l,
+                );
+                y += 13.0;
+            }
+            btn(
+                c,
+                ID,
+                R::new(mid.right() - 70.0, mid.y + 16.0, 62.0, 22.0),
+                pal,
+                "APPLY",
+                false,
+                Act::Cmd(APPLY),
+                "Load it (one step: Ctrl+Z undoes it)",
+            );
+        }
+        None => {
+            c.text(
+                Face::Sans,
+                9.0,
+                x,
+                mid.y + 20.0,
+                Align::Left,
+                ink(pal),
+                0.6,
+                "Waiting for the mixes to be measured",
+            );
+        }
+    }
+    // The reference match.
+    let bot = R::new(
+        top.x,
+        mid.bottom() + 6.0,
+        top.w,
+        (rect.bottom() - mid.bottom() - 8.0).max(60.0),
+    );
+    panel(c, bot, pal, "MATCH A REFERENCE");
+    let (matched, src) = {
+        let st = a.state();
+        (
+            st.project.matched.clone(),
+            st.match_ref.as_ref().map(|m| m.label.clone()),
+        )
+    };
+    let have_ref = a.match_reference().is_some();
+    let bw = (w - 18.0 - 70.0) / 3.0;
+    let by = bot.y + 16.0;
+    btn(
+        c,
+        ID,
+        R::new(x, by, bw, 20.0),
+        pal,
+        "REF TRACK...",
+        false,
+        Act::Cmd(REF_TRACK),
+        "A reference track (also on the Album page)",
+    );
+    btn(
+        c,
+        ID,
+        R::new(x + bw + 6.0, by, bw, 20.0),
+        pal,
+        "PREVIOUS ALBUM...",
+        false,
+        Act::Cmd(PREVIOUS),
+        "A folder of masters or a .nmlab project",
+    );
+    btn(
+        c,
+        ID,
+        R::new(x + 2.0 * (bw + 6.0), by, bw, 20.0),
+        pal,
+        "MATCH",
+        matched.active(),
+        Act::Cmd(MATCH),
+        "Match its tone and loudness",
+    );
+    btn(
+        c,
+        ID,
+        R::new(bot.right() - 70.0, by, 62.0, 20.0),
+        pal,
+        "CLEAR",
+        false,
+        Act::Cmd(CLEAR),
+        "Take the match off",
+    );
+    let ay = by + 26.0;
+    let label = if matched.gains.is_empty() {
+        match (&src, have_ref) {
+            (Some(l), _) => format!("Ready: {l}"),
+            (None, true) => "Ready: the album's reference track".into(),
+            _ => "Choose a reference track or your previous album".into(),
+        }
+    } else {
+        let name = std::path::Path::new(&matched.source)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        format!("{name}: {}", describe(&matched.gains))
+    };
+    let lines = wrap(c, &label, 9.0, w - 96.0);
+    for (k, l) in lines.iter().take(2).enumerate() {
+        c.text(
+            Face::Sans,
+            9.0,
+            x,
+            ay + k as f32 * 13.0,
+            Align::Left,
+            ink(pal),
+            0.85,
+            l,
+        );
+    }
+    if !matched.gains.is_empty() {
+        fields::field(
+            c,
+            ID,
+            R::new(bot.right() - 88.0, ay - 4.0, 80.0, 31.0),
+            pal,
+            "AMOUNT %",
+            FieldId::MatchAmount,
+            &format!("{:.0}", matched.amount * 100.0),
+            "How far toward the reference (tone and loudness)",
+        );
+    }
+    caption(
+        c,
+        x,
+        bot.bottom() - 13.0,
+        pal,
+        "LISTEN LEVEL MATCHED: REF (R) PLAYS AT THE MASTER'S LOUDNESS",
+    );
+}
+
+fn mouse(ev: MouseEvent, x: f32, y: f32, shared: &Shared) -> bool {
+    let Some(a) = app() else { return false };
+    let MouseEvent::Down { button: 1, .. } = ev else {
+        return false;
+    };
+    let Some((_, act, _)) = find(ID, x, y) else {
+        return false;
+    };
+    match act {
+        Act::Cmd(PREV_STYLE) | Act::Cmd(NEXT_STYLE) => {
+            let n = STYLES.len();
+            let cur = a.style_now();
+            let k = if act == Act::Cmd(NEXT_STYLE) {
+                (cur + 1) % n
+            } else {
+                (cur + n - 1) % n
+            };
+            a.apply_style(k, STYLES[k].default);
+        }
+        Act::Pick(TARGET, n) => a.apply_target(Target::ALL[n.min(2)]),
+        Act::Cmd(APPLY) => {
+            if let Some(s) = a.suggestion() {
+                a.apply_suggestion(&s);
+            }
+        }
+        Act::Cmd(REF_TRACK) => {
+            crate::lab::views::command(a, crate::lab::views::Cmd::AddRef, shared)
+        }
+        Act::Cmd(PREVIOUS) => {
+            let mut exts: Vec<&str> = nirumasterlab_core::decode::EXTS.to_vec();
+            exts.push(nirumasterlab_core::project::EXT);
+            a.browse(
+                Pending::MatchSource,
+                "Your previous album: a folder of masters or a project",
+                &exts,
+                true,
+                "match",
+            );
+        }
+        Act::Cmd(MATCH) => {
+            let amt = {
+                let m = &a.state().project.matched;
+                if m.gains.is_empty() {
+                    1.0
+                } else {
+                    m.amount
+                }
+            };
+            a.match_now(amt);
+        }
+        Act::Cmd(CLEAR) => a.clear_match(),
+        _ => return false,
+    }
+    a.changed();
+    true
+}

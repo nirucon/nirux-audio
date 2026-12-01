@@ -476,6 +476,8 @@ pub struct Match {
     pub source: String,
     /// The reference's integrated loudness (LUFS; -inf when unknown).
     pub lufs: f32,
+    /// The loudness target before the match (the amount moves from it).
+    pub base_lufs: f32,
 }
 
 impl Match {
@@ -711,6 +713,7 @@ impl Project {
             if m.lufs.is_finite() {
                 o.push_str(&format!("lufs = {}\n", num(m.lufs as f64)));
             }
+            o.push_str(&format!("base_lufs = {}\n", num(m.base_lufs as f64)));
         }
         for t in &self.tracks {
             o.push_str("\n[[track]]\n");
@@ -934,6 +937,7 @@ impl Project {
                 amount: (m.num("amount", 1.0) as f32).clamp(0.0, 1.0),
                 source: m.str("source"),
                 lufs: m.num("lufs", f64::NEG_INFINITY) as f32,
+                base_lufs: m.num("base_lufs", -14.0) as f32,
             };
         }
         // Tables in order: a [[track.clip]] or [[track.insert]] belongs to
@@ -1528,5 +1532,43 @@ file = "/x/a.wav"
         assert_eq!(p.master[params::DC_BLOCK], 0.0);
         assert_eq!(p.tracks[0].gap, 2.0);
         assert!(Project::from_toml("format = 9\n", None).is_err());
+    }
+
+    #[test]
+    fn the_match_and_a_home_folder_survive_save_and_load() {
+        let dir = std::env::temp_dir().join(format!("nmlab-match-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut p = Project::default();
+        p.tracks.push(Track {
+            file: dir.join("Mixes/a.wav").to_string_lossy().to_string(),
+            ..Default::default()
+        });
+        p.deliver.folder = "~/Music/Masters".into();
+        p.matched = Match {
+            gains: vec![1.5, 0.5, 0.0, -0.5, 0.0, 0.25, 1.0, 0.0, -1.0],
+            amount: 0.6,
+            source: dir.join("ref.wav").to_string_lossy().to_string(),
+            lufs: -9.5,
+            base_lufs: -12.0,
+        };
+        let file = dir.join("A.nmlab");
+        p.save(&file).unwrap();
+        assert_eq!(p.deliver.folder, "~/Music/Masters");
+        let q = Project::load(&file).unwrap();
+        assert_eq!(q.deliver.folder, "~/Music/Masters");
+        assert_eq!(q.matched.gains, p.matched.gains);
+        assert_eq!(q.matched.amount, 0.6);
+        assert_eq!(q.matched.lufs, -9.5);
+        assert_eq!(q.matched.base_lufs, -12.0);
+        assert_eq!(q.resolve(&q.matched.source), dir.join("ref.wav"));
+        let d = q.matched.db();
+        assert!((d[0] - 0.9).abs() < 1e-6);
+        assert_eq!(q.tone_of(0).match_db, d);
+        // A project without a match (0.12, 0.13) has none, and none is written.
+        let old = Project::from_toml("format = 2\n[[track]]\nfile = \"/x.wav\"\n", None).unwrap();
+        assert!(!old.matched.active());
+        assert_eq!(old.tone_of(0).match_db, [0.0; crate::blocks::MATCH_BANDS]);
+        assert!(!old.to_toml().contains("[match]"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -47,6 +47,7 @@ pub mod render;
 #[path = "../../../plugins/nirusample/src/repair.rs"]
 pub mod repair;
 pub mod report;
+pub mod sendlist;
 pub mod src;
 pub mod suggest;
 pub mod timeline;

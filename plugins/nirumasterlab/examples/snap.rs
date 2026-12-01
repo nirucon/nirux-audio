@@ -8,7 +8,11 @@
 //! where WxH is a window size in device pixels (a tiled window) and
 //! STATE one of: edit (typing in a field), edits (timeline edits: a
 //! split, fades, a crossfade, a range, markers), scan (error scan),
-//! snapshots.
+//! snapshots, fixes (a master too loud for its style, a tight codec
+//! ceiling: the Ready page's fixes), match (a generated reference
+//! matched), pro (every tab), sim (the car simulation), playing (the
+//! timeline mid-album). Run it with a temporary HOME: pro writes the
+//! app's preferences.
 use nirumasterlab::lab::{self, app, player};
 use nirumasterlab::ui;
 use std::sync::atomic::Ordering;
@@ -112,6 +116,53 @@ fn snap_app(
                 300,
             );
         }
+        "fixes" => {
+            app.edit_sound("Too loud", None, |p, m| {
+                m[nirumasterlab_core::params::LOUDNESS] = -7.5;
+                p.deliver.digital_ceiling = -1.0;
+            });
+            std::thread::sleep(Duration::from_millis(900));
+            wait(&measured, 300);
+            app.state().ready_kind = 0;
+        }
+        "match" => {
+            // A reference: the same kind of generated mix, brighter, leaner
+            // and louder, through the chain.
+            let (l, r) = nirumasterlab_core::presets::test_mix(48000.0, 20.0);
+            let mut v = nirumasterlab_core::params::defaults();
+            v[nirumasterlab_core::params::AIR] = 90.0;
+            v[nirumasterlab_core::params::WEIGHT] = -60.0;
+            let (a, b, _) = nirumasterlab_core::offline::render_track(
+                &v,
+                nirumasterlab_core::chain::Profile::Master,
+                &Default::default(),
+                &l,
+                &r,
+                48000,
+                nirumasterlab_core::offline::Level::Auto { target: -9.0 },
+            );
+            let f = dir.join("Reference.wav");
+            let _ = nirumasterlab_core::wav::write_file(
+                &f,
+                48000,
+                &[&a, &b],
+                nirumasterlab_core::wav::SampleFormat::Int24,
+                &Default::default(),
+            );
+            app.state()
+                .project
+                .references
+                .push(f.to_string_lossy().to_string());
+            app.job(app::Job::LoadRef(0));
+            wait(&|| app.state().ref_loudness.is_some(), 60);
+            app.match_now(0.8);
+            std::thread::sleep(Duration::from_millis(900));
+            wait(&measured, 300);
+        }
+        "pro" => lab::prefs::update(|p| p.pro = true),
+        "sim" => lab::monitor::shared()
+            .sim
+            .store(3, std::sync::atomic::Ordering::Relaxed),
         "snapshots" => {
             app.take_snapshot("Warm and wide");
             app.shared.edit(
@@ -162,6 +213,10 @@ fn snap_app(
     }
     if let Some(s) = shared.scope.get(ui::scope::PAGE) {
         s.set(page_no as f32);
+    }
+    if state == "playing" {
+        // Mid-album with the playhead in view.
+        app.seek_time(40.0);
     }
     let mut ed = niruaudio::gui::Editor::new(
         lab::spec_with_callbacks(),

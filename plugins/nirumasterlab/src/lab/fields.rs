@@ -63,6 +63,9 @@ pub enum FieldId {
     MonTargetSpl,
     MonDim,
     BurnSpeed,
+    /// 0.14: the loudness target (LUFS) and the reference match's amount (%).
+    TargetLufs,
+    MatchAmount,
 }
 
 /// The field being edited.
@@ -151,6 +154,8 @@ fn is_number(f: FieldId) -> bool {
             | FieldId::MonTargetSpl
             | FieldId::MonDim
             | FieldId::BurnSpeed
+            | FieldId::TargetLufs
+            | FieldId::MatchAmount
     )
 }
 
@@ -352,6 +357,8 @@ pub fn current(f: FieldId) -> String {
         FieldId::MonRefSpl => num(mon.ref_spl.get() as f64),
         FieldId::MonTargetSpl => num(mon.target_spl.get() as f64),
         FieldId::MonDim => num(mon.dim_db.get() as f64),
+        FieldId::TargetLufs => format!("{:.1}", a.shared.get(nirumasterlab_core::params::LOUDNESS)),
+        FieldId::MatchAmount => format!("{:.0}", st.project.matched.amount * 100.0),
         FieldId::SnapshotName
         | FieldId::TemplateName
         | FieldId::PresetName
@@ -381,6 +388,18 @@ fn apply(f: FieldId, text: &str) {
         FieldId::MonRefSpl => return set_mon(&mon.ref_spl, 60.0, 100.0),
         FieldId::MonTargetSpl => return set_mon(&mon.target_spl, 60.0, 95.0),
         FieldId::MonDim => return set_mon(&mon.dim_db, -40.0, -3.0),
+        FieldId::TargetLufs => {
+            if let Some(n) = n {
+                a.apply_loudness(n as f32, "typed");
+            }
+            return;
+        }
+        FieldId::MatchAmount => {
+            if let Some(n) = n {
+                a.set_match_amount((n / 100.0) as f32);
+            }
+            return;
+        }
         FieldId::SnapshotName
         | FieldId::TemplateName
         | FieldId::PresetName

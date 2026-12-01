@@ -59,6 +59,8 @@ pub enum Pending {
     WatchFolder,
     CollectTo,
     NewFromTemplate,
+    /// A reference to match: a file, a folder of masters or a project.
+    MatchSource,
 }
 
 /// Numbers of the selected track (adjusted with the wheel or typed).
@@ -286,7 +288,34 @@ pub struct State {
     pub hosts: Vec<(String, niruhost::Remote)>,
     /// The album inserts the running instances were made for.
     pub hosts_for: String,
+    /// 0.14: the suggestion from the mixes (by what it was made from).
+    pub suggestion: Option<(String, nirumasterlab_core::suggest::Suggestion)>,
+    /// A reference made for matching (a previous album, or a file).
+    pub match_ref: Option<MatchRef>,
+    /// What the last render was made from (`render_key`), so the summary
+    /// knows whether its reports still hold.
+    pub rendered_key: u64,
+    /// The deliverable shown on the Ready page.
+    pub ready_kind: usize,
+    /// The quick start's choices before MASTER ALBUM.
+    pub qs_style: Option<usize>,
+    pub qs_target: Option<nirumasterlab_core::easy::Target>,
+    pub qs_bundle: Option<nirumasterlab_core::easy::Bundle>,
 }
+
+/// A reference for matching: its normalised long-term spectrum and
+/// integrated loudness, and a name to show.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MatchRef {
+    pub label: String,
+    pub source: String,
+    pub spectrum: Vec<(f32, f32)>,
+    pub lufs: f32,
+}
+
+/// Labels of history steps that changed the sound (the master's values):
+/// undoing them puts the values back too.
+pub const SOUND: &str = "Sound: ";
 
 impl State {
     pub fn info(&self, i: usize) -> Option<&Info> {
@@ -373,10 +402,11 @@ pub fn track_key(p: &Project, t: &Track) -> String {
 /// What a master measurement depends on besides the audio.
 fn master_key(p: &Project, t: &Track, gen: u64) -> String {
     format!(
-        "{gen}|{:?}|{}|{:?}",
+        "{gen}|{:?}|{}|{:?}|{:?}",
         t.chain(),
         track_key(p, t),
-        p.level_lock
+        p.level_lock,
+        p.matched.db()
     )
 }
 
@@ -404,6 +434,8 @@ pub enum Job {
     Burn,
     Verify,
     PlantDocs,
+    /// Measure a reference for matching (a file, a folder or a project).
+    MatchSource(PathBuf),
 }
 
 impl Job {
@@ -430,6 +462,7 @@ impl Job {
             Job::Burn => "burn",
             Job::Verify => "verify",
             Job::PlantDocs => "plant docs",
+            Job::MatchSource(_) => "match source",
         }
     }
 }
@@ -528,6 +561,13 @@ impl App {
             plugin_sel: None,
             hosts: Vec::new(),
             hosts_for: String::new(),
+            suggestion: None,
+            match_ref: None,
+            rendered_key: 0,
+            ready_kind: 0,
+            qs_style: None,
+            qs_target: None,
+            qs_bundle: None,
         };
         st.sync();
         let app = Arc::new(App {
@@ -726,6 +766,7 @@ impl App {
                 };
                 self.job(Job::Collect(dir));
             }
+            Pending::MatchSource => self.job(Job::MatchSource(path)),
             Pending::NewFromTemplate => match Project::from_template(&path) {
                 Ok(p) => {
                     self.set_project(p);
@@ -801,11 +842,21 @@ impl App {
 
     pub fn undo(&self) {
         let mut st = self.state();
-        let cur = st.project.clone();
+        let sound = st
+            .history
+            .undo_label()
+            .is_some_and(|l| l.starts_with(SOUND));
+        let mut cur = st.project.clone();
+        cur.master = self.shared.snapshot();
+        cur.preset = self.shared.preset_name();
         if let Some(p) = st.history.undo(&cur) {
+            let (m, name) = (p.master.clone(), p.preset.clone());
             st.project = p;
             st.dirty = true;
             drop(st);
+            if sound {
+                self.restore_master(&m, &name);
+            }
             self.after_edit();
             self.status("Undo");
         } else {
@@ -816,11 +867,21 @@ impl App {
 
     pub fn redo(&self) {
         let mut st = self.state();
-        let cur = st.project.clone();
+        let sound = st
+            .history
+            .redo_label()
+            .is_some_and(|l| l.starts_with(SOUND));
+        let mut cur = st.project.clone();
+        cur.master = self.shared.snapshot();
+        cur.preset = self.shared.preset_name();
         if let Some(p) = st.history.redo(&cur) {
+            let (m, name) = (p.master.clone(), p.preset.clone());
             st.project = p;
             st.dirty = true;
             drop(st);
+            if sound {
+                self.restore_master(&m, &name);
+            }
             self.after_edit();
             self.status("Redo");
         } else {
@@ -832,13 +893,102 @@ impl App {
     /// Go to step `n` of the history list.
     pub fn history_jump(&self, n: usize) {
         let mut st = self.state();
-        let cur = st.project.clone();
+        let list = st.history.list();
+        let done = list.iter().filter(|x| x.1).count();
+        let (a, b) = (n.min(done), n.max(done));
+        let sound = list
+            .get(a..b.min(list.len()))
+            .is_some_and(|v| v.iter().any(|x| x.0.starts_with(SOUND)));
+        let mut cur = st.project.clone();
+        cur.master = self.shared.snapshot();
+        cur.preset = self.shared.preset_name();
         if let Some(p) = st.history.jump(&cur, n) {
+            let (m, name) = (p.master.clone(), p.preset.clone());
             st.project = p;
             st.dirty = true;
             drop(st);
+            if sound {
+                self.restore_master(&m, &name);
+            }
             self.after_edit();
         }
+    }
+
+    /// Put the master's values back as they were (an undone sound step):
+    /// the preset they came from, then what differs from it, so the
+    /// preset shows "modified" as it did.
+    pub fn restore_master(&self, values: &[f32], preset: &str) {
+        let base = nirumasterlab_core::presets::factory()
+            .into_iter()
+            .find(|p| p.name == preset)
+            .map(|p| p.values);
+        match base {
+            Some(b) => self.shared.apply(&b, preset, true),
+            None => {
+                if let Ok(mut m) = self.shared.preset.lock() {
+                    m.name = preset.to_string();
+                }
+            }
+        }
+        self.set_values(values);
+    }
+
+    /// Set master values that differ (heard at once, shown as edits).
+    pub fn set_values(&self, values: &[f32]) {
+        for (i, v) in values.iter().enumerate().take(COUNT) {
+            if PARAMS[i].keep {
+                continue;
+            }
+            if self.shared.get(i) != PARAMS[i].sanitize(*v) {
+                self.shared.edit(i, *v, niruaudio::shared::Gesture::Single);
+            }
+        }
+    }
+
+    /// Change the sound (the master's values) and maybe the project as
+    /// one undoable step. `preset`: load this factory preset first (a
+    /// style), so the result reads "Doom Weight (modified)".
+    pub fn edit_sound(
+        &self,
+        label: &str,
+        preset: Option<&str>,
+        f: impl FnOnce(&mut Project, &mut Vec<f32>),
+    ) {
+        let mut st = self.state();
+        let mut before = st.project.clone();
+        before.master = self.shared.snapshot();
+        before.preset = self.shared.preset_name();
+        let mut p = before.clone();
+        let mut m = before.master.clone();
+        if let Some(name) = preset {
+            if let Some(pr) = nirumasterlab_core::presets::factory()
+                .into_iter()
+                .find(|x| x.name == name)
+            {
+                for (i, v) in pr.values.iter().enumerate().take(COUNT) {
+                    if !PARAMS[i].keep {
+                        m[i] = *v;
+                    }
+                }
+                p.preset = name.to_string();
+            }
+        }
+        f(&mut p, &mut m);
+        if p == before && m == before.master {
+            return;
+        }
+        st.history.push(&format!("{SOUND}{label}"), &before);
+        p.master = m.clone();
+        let name = p.preset.clone();
+        st.project = p;
+        st.dirty = true;
+        drop(st);
+        if preset.is_some() {
+            self.restore_master(&m, &name);
+        } else {
+            self.set_values(&m);
+        }
+        self.after_edit();
     }
 
     pub fn add_tracks(&self, files: Vec<PathBuf>) {
@@ -1336,7 +1486,7 @@ impl App {
                     0
                 },
                 xout: if i + 1 < n { (next_x * rate) as u32 } else { 0 },
-                tone: t.tone(),
+                tone: st.project.tone_of(i),
                 auto_in,
                 auto_drive,
                 audio,
@@ -1397,6 +1547,11 @@ pub fn clean_title(stem: &str) -> String {
     } else {
         t.to_string()
     }
+}
+
+/// File names in natural order ("2 x" before "10 x").
+pub fn sort_key(s: &str) -> Vec<(u64, String)> {
+    natural_key(s)
 }
 
 fn natural_key(s: &str) -> Vec<(u64, String)> {
@@ -1507,7 +1662,7 @@ fn measure(app: &App, i: usize, l: &[f32], r: &[f32], rate: u32) {
         v[PREVIEW] = 0.0;
         (
             v,
-            t.tone(),
+            st.project.tone_of(i),
             t.offset,
             master_key(&st.project, t, app.shared.generation()),
             st.keys.get(i).cloned().unwrap_or_default(),
@@ -1601,6 +1756,8 @@ pub fn worker(app: Arc<App>, rx: Receiver<Job>) {
         // What the audio thread let go of is freed here.
         app.ctl.empty_trash();
         app.poll_strings();
+        // Files dropped on the window.
+        app.take_drops();
         // The track under the playhead.
         let cur = app.ctl.current.load(Ordering::Relaxed);
         {
@@ -1916,6 +2073,7 @@ fn run_job(app: &Arc<App>, job: Job) {
         }
         Job::Render => {
             let p = app.project_now();
+            crate::lab::easy_ops::mark_render(app, &p);
             app.rendering.store(true, Ordering::Relaxed);
             app.progress.cancel.store(false, Ordering::Relaxed);
             app.progress.set(0.0, "Starting");
@@ -2037,8 +2195,10 @@ fn run_job(app: &Arc<App>, job: Job) {
                             target: v[LOUDNESS] + tt.offset,
                         }
                     };
+                    let mut tone = tt.tone();
+                    tone.match_db = p.matched.db();
                     let (a, b, _) =
-                        offline::render_track(&v, Profile::Master, &tt.tone(), &l, &r, rate, level);
+                        offline::render_track(&v, Profile::Master, &tone, &l, &r, rate, level);
                     let lufs = offline::integrated(&a, &b, rate);
                     app.state().snap_lufs.insert(s.name.clone(), lufs);
                 }
@@ -2115,6 +2275,7 @@ fn run_job(app: &Arc<App>, job: Job) {
         Job::Burn => crate::lab::burn_view::burn_job(app, false),
         Job::Verify => crate::lab::burn_view::burn_job(app, true),
         Job::PlantDocs => crate::lab::burn_view::docs_job(app),
+        Job::MatchSource(path) => crate::lab::easy_ops::match_source(app, &path),
         Job::ShowEditor(track, k) => show_editor(app, track, k),
         Job::Collect(dir) => {
             let p = app.project_now();
@@ -2242,7 +2403,7 @@ fn codec_check(app: &Arc<App>, i: usize) {
         let Some(t) = st.project.tracks.get(i) else {
             return;
         };
-        (app.shared.snapshot(), t.tone(), t.offset)
+        (app.shared.snapshot(), st.project.tone_of(i), t.offset)
     };
     let mut lines = Vec::new();
     let target = values[LOUDNESS] + offset;

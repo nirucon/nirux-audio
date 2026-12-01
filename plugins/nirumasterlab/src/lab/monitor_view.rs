@@ -9,6 +9,7 @@ use niruaudio::gui::canvas::{Align, Canvas, Face, R};
 use niruaudio::gui::editor::MouseEvent;
 use niruaudio::gui::theme::Palette;
 use niruaudio::shared::Shared;
+use nirumasterlab_core::monitor::ListenSim;
 use std::sync::atomic::Ordering;
 
 pub const ID_MONITOR: u32 = 19;
@@ -19,6 +20,7 @@ const POL_R: u32 = 3;
 const DIM: u32 = 4;
 const MUTE: u32 = 5;
 const NOISE: u32 = 6;
+const SIM: u32 = 7;
 
 pub fn look(shared: &Shared) -> u64 {
     let m = mon();
@@ -29,6 +31,7 @@ pub fn look(shared: &Shared) -> u64 {
     k = k * 31 + m.dim.load(Ordering::Relaxed) as u64;
     k = k * 31 + m.mute.load(Ordering::Relaxed) as u64;
     k = k * 31 + m.noise.load(Ordering::Relaxed) as u64;
+    k = k * 31 + m.sim.load(Ordering::Relaxed) as u64;
     k ^= (m.volume.get().to_bits() as u64) << 7;
     // The SPL readout follows the short-term loudness (in 0.5 dB steps).
     k ^= ((ui_slot(shared, crate::ui::scope::SHORT) * 2.0).round() as i64 as u64) << 30;
@@ -132,10 +135,27 @@ pub fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         "Calibration pink noise: both, left, right, off",
     );
     x += 72.0;
+    // Listening simulations (monitor only, approximations).
+    let sim = ListenSim::from_index(m.sim.load(Ordering::Relaxed));
+    btn(
+        c,
+        ID_MONITOR,
+        R::new(x, y, 104.0, h),
+        pal,
+        &format!("SIM: {}", sim.name()),
+        sim != ListenSim::Off,
+        Act::Cmd(SIM),
+        "Phone, laptop, car, earbuds, speaker (right click back)",
+    );
     // The estimated listening level.
     let st = ui_slot(shared, crate::ui::scope::SHORT);
     let target = m.target_spl.get();
-    let line = if st > -70.0 {
+    let line = if sim != ListenSim::Off {
+        format!(
+            "{} SIMULATION: AN APPROXIMATION, MONITOR ONLY, NEVER RENDERED",
+            sim.name()
+        )
+    } else if st > -70.0 {
         format!(
             "~{:.0} dB SPL now (target {:.0}: {:.1} LUFS)",
             m.spl_of(st),
@@ -179,12 +199,27 @@ pub fn mouse(ev: MouseEvent, x: f32, y: f32, _rect: R, _shared: &Shared) -> bool
                     let n = (m.noise.load(Ordering::Relaxed) + 1) % 4;
                     m.noise.store(n, Ordering::Relaxed);
                 }
+                Act::Cmd(SIM) => {
+                    let n = (m.sim.load(Ordering::Relaxed) + 1) % 6;
+                    m.sim.store(n, Ordering::Relaxed);
+                }
                 _ => return false,
             }
             if let Some(a) = crate::lab::app::app() {
                 a.changed();
             }
             true
+        }
+        MouseEvent::Down { button: 3, .. } => {
+            if let Some((_, Act::Cmd(SIM), _)) = found {
+                let n = (m.sim.load(Ordering::Relaxed) + 5) % 6;
+                m.sim.store(n, Ordering::Relaxed);
+                if let Some(a) = crate::lab::app::app() {
+                    a.changed();
+                }
+                return true;
+            }
+            false
         }
         MouseEvent::Wheel { dy, shift } => {
             if let Some((_, Act::Field(FieldId::MonVolume), _)) = found {

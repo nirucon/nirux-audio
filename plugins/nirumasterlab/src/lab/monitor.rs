@@ -6,7 +6,7 @@
 //! (`$XDG_DATA_HOME/nirux-audio/nirumasterlab/monitor.toml`).
 use niruaudio::shared::AtomicF32;
 use nirumasterlab_core::monitor::{
-    Calibration, Monitor, MonitorMode, MonitorSettings, NoiseRoute, PinkNoise,
+    Calibration, ListenSim, Monitor, MonitorMode, MonitorSettings, NoiseRoute, PinkNoise, SimFilter,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -34,6 +34,9 @@ pub struct Shared {
     pub target_spl: AtomicF32,
     /// Calibration noise: 0 off, 1 both, 2 left, 3 right.
     pub noise: AtomicU32,
+    /// The listening simulation (`ListenSim::ALL` index; never saved: a
+    /// simulation is a moment's check, the app starts on the speakers).
+    pub sim: AtomicU32,
 }
 
 impl Default for Shared {
@@ -51,6 +54,7 @@ impl Default for Shared {
             ref_spl: AtomicF32::new(d.calibration.ref_spl),
             target_spl: AtomicF32::new(d.calibration.target_spl),
             noise: AtomicU32::new(0),
+            sim: AtomicU32::new(0),
         }
     }
 }
@@ -142,6 +146,7 @@ impl Shared {
 /// The audio thread's half: the monitor matrix and the calibration noise.
 pub struct Live {
     mon: Monitor,
+    sim: SimFilter,
     noise: PinkNoise,
     noise_level: f32,
     shared: Arc<Shared>,
@@ -155,6 +160,7 @@ impl Live {
         mon.reset(&s);
         Live {
             mon,
+            sim: SimFilter::new(sr),
             noise: PinkNoise::new(0x5eed, s.calibration.ref_dbfs),
             noise_level: s.calibration.ref_dbfs,
             shared,
@@ -191,6 +197,10 @@ impl Live {
             self.mon.process(&ns, l, r);
             return;
         }
+        // The simulation first (what the small speaker plays), then the
+        // monitor matrix and volume.
+        let sim = ListenSim::from_index(self.shared.sim.load(Ordering::Relaxed));
+        self.sim.process(sim, l, r);
         self.mon.process(&s, l, r);
     }
 }

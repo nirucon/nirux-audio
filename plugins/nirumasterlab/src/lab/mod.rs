@@ -6,15 +6,22 @@
 //! it the app's pages; it is a `Plugin` only to describe the editor (it
 //! never processes audio: the player does).
 pub mod app;
+pub mod assist;
 pub mod burn_view;
 pub mod collect;
+pub mod easy_ops;
 pub mod fields;
 pub mod help;
 pub mod inserts_view;
 pub mod monitor;
 pub mod monitor_view;
 pub mod player;
+pub mod playhead;
+pub mod prefs;
 pub mod sound;
+pub mod start;
+pub mod summary;
+pub mod tabs;
 pub mod timeline_view;
 pub mod tonal_view;
 pub mod views;
@@ -40,10 +47,15 @@ use std::sync::Arc;
 pub const WIDTH: f32 = 1200.0;
 pub const HEIGHT: f32 = 780.0;
 pub const MIN_WIDTH: f32 = 1080.0;
-pub const MIN_HEIGHT: f32 = 700.0;
+/// 0.14 added the summary bar (26 px): every page keeps its 0.13 height
+/// at the smallest size.
+pub const MIN_HEIGHT: f32 = 726.0;
+/// The pages in their 0.13 order (indexes are kept: shortcuts, pictures),
+/// then the quick start and the Ready page. The app draws its own tabs
+/// (`tabs`): the everyday pages, the rest under More or in Pro mode.
 pub const PAGES: &[&str] = &[
     "Album", "Timeline", "Master", "Advanced", "Tonal", "Inserts", "Deliver", "Disc", "Report",
-    "Help",
+    "Help", "Start", "Ready",
 ];
 pub const PAGE_ALBUM: usize = 0;
 pub const PAGE_TIMELINE: usize = 1;
@@ -54,6 +66,8 @@ pub const PAGE_DELIVER: usize = 6;
 pub const PAGE_DISC: usize = 7;
 pub const PAGE_REPORT: usize = 8;
 pub const PAGE_HELP: usize = 9;
+pub const PAGE_START: usize = 10;
+pub const PAGE_READY: usize = 11;
 
 pub struct LabUi;
 
@@ -64,6 +78,7 @@ pub struct Frame {
     pub h: f32,
     pub tabs: R,
     pub transport: R,
+    pub summary: R,
     pub page: R,
     pub monitor: R,
 }
@@ -75,9 +90,10 @@ pub fn frame(w: f32, h: f32) -> Frame {
     Frame {
         w,
         h,
-        tabs: R::new(16.0, 60.0, tabs_w, 24.0),
+        tabs: R::new(16.0, 58.0, tabs_w, 28.0),
         transport: R::new(16.0 + tabs_w + 16.0, 58.0, w - 48.0 - tabs_w, 28.0),
-        page: R::new(16.0, 96.0, w - 32.0, h - 96.0 - 46.0),
+        summary: R::new(16.0, 92.0, w - 32.0, 24.0),
+        page: R::new(16.0, 122.0, w - 32.0, h - 122.0 - 46.0),
         monitor: R::new(16.0, h - 40.0, w - 32.0, 30.0),
     }
 }
@@ -111,8 +127,8 @@ pub fn widgets_for(w: f32, h: f32) -> (Vec<Widget>, Vec<u8>, R) {
     );
     // Master: the meters, the sound panel (presets, snapshots,
     // templates), the macros, Listen and the track chain.
-    let track_h = 140.0;
-    let listen_h = 66.0;
+    let track_h = 124.0;
+    let listen_h = 50.0;
     let macros_h = 136.0;
     let meters_h = (p.h - track_h - listen_h - macros_h - 30.0).max(200.0);
     let meters_w = ((p.w - 10.0) * 0.64).round();
@@ -139,23 +155,23 @@ pub fn widgets_for(w: f32, h: f32) -> (Vec<Widget>, Vec<u8>, R) {
         vec![
             Widget::Group {
                 rect: R::new(p.x, ly, p.w, listen_h),
-                label: "Listen",
+                label: "",
             },
             Widget::Switch {
                 param: PREVIEW,
-                rect: R::new(p.x + 12.0, ly + 34.0, sw * 1.4, 24.0),
-                label: "Preview",
+                rect: R::new(p.x + 12.0, ly + 20.0, sw * 1.4, 24.0),
+                label: "Preview (hear a deliverable)",
             },
             Widget::Switch {
                 param: COMPARE,
-                rect: R::new(p.x + 24.0 + sw * 1.4, ly + 34.0, sw * 0.7, 24.0),
-                label: "Compare (level matched)",
+                rect: R::new(p.x + 24.0 + sw * 1.4, ly + 20.0, sw * 0.7, 24.0),
+                label: "Before / after (equal loudness, B)",
             },
             Widget::Switch {
                 param: PLATFORM,
                 rect: R::new(
                     p.x + 36.0 + sw * 2.1,
-                    ly + 34.0,
+                    ly + 20.0,
                     p.w - 48.0 - sw * 2.1,
                     24.0,
                 ),
@@ -202,15 +218,20 @@ pub fn widgets_for(w: f32, h: f32) -> (Vec<Widget>, Vec<u8>, R) {
     add(vec![disp(views::ID_DDP, p)], PAGE_DISC as u8, &mut wd);
     add(vec![disp(views::ID_REPORT, p)], PAGE_REPORT as u8, &mut wd);
     add(vec![disp(help::ID_HELP, p)], PAGE_HELP as u8, &mut wd);
+    add(vec![disp(start::ID_START, p)], PAGE_START as u8, &mut wd);
+    add(vec![disp(summary::ID_READY, p)], PAGE_READY as u8, &mut wd);
     add(
         vec![
             disp(views::ID_TRANSPORT, f.transport),
             disp(monitor_view::ID_MONITOR, f.monitor),
+            disp(tabs::ID_TABS, f.tabs),
+            disp(summary::ID_SUMMARY, f.summary),
         ],
         niruaudio::gui::editor::ALL_PAGES,
         &mut wd,
     );
-    (wd, pages, f.tabs)
+    // The kit's own tab row is not drawn: `tabs` draws the app's.
+    (wd, pages, R::new(0.0, 0.0, 0.0, 0.0))
 }
 
 /// The kit calls this when the window gets a new logical size.
@@ -301,7 +322,11 @@ impl Plugin for LabUi {
             ui::ID_METERS => ui::meters_draw(c, rect, shared, pal, false),
             ui::ID_CHECKS => ui::checks_draw(c, rect, shared, pal),
             timeline_view::ID_TIMELINE => timeline_view::draw(c, rect, shared, pal),
-            sound::ID_SOUND => sound::draw(c, rect, shared, pal),
+            sound::ID_SOUND => assist::draw_panel(c, rect, shared, pal),
+            tabs::ID_TABS => tabs::draw(c, rect, shared, pal),
+            summary::ID_SUMMARY => summary::draw_bar(c, rect, shared, pal),
+            summary::ID_READY => summary::draw_ready(c, rect, shared, pal),
+            start::ID_START => start::draw(c, rect, shared, pal),
             tonal_view::ID_TONAL => tonal_view::draw(c, rect, shared, pal),
             monitor_view::ID_MONITOR => monitor_view::draw(c, rect, shared, pal),
             help::ID_HELP => help::draw(c, rect, pal),
@@ -312,6 +337,8 @@ impl Plugin for LabUi {
         match id {
             ui::ID_METERS => ui::meters_background(c, rect, pal),
             ui::ID_CHECKS => ui::checks_background(c, rect, pal),
+            // The tabs sit on the faceplate, like the kit's.
+            tabs::ID_TABS => {}
             _ => views::background(id, c, rect, pal),
         }
     }
@@ -321,6 +348,8 @@ impl Plugin for LabUi {
             ui::ID_CHECKS => ui::checks_look(shared),
             timeline_view::ID_TIMELINE => timeline_view::look(shared),
             monitor_view::ID_MONITOR => monitor_view::look(shared),
+            tabs::ID_TABS => tabs::look(shared),
+            summary::ID_SUMMARY | summary::ID_READY | start::ID_START => summary::look(id, shared),
             views::ID_DDP => views::look(id, shared) ^ burn_view::look(),
             _ => views::look(id, shared),
         };
@@ -374,7 +403,10 @@ impl Plugin for LabUi {
             ui::ID_METERS => ui::meters_mouse(ev, x, y, rect, shared, false),
             ui::ID_CHECKS => false,
             timeline_view::ID_TIMELINE => timeline_view::mouse(ev, ax, ay, rect, shared),
-            sound::ID_SOUND => sound::mouse(ev, ax, ay, rect, shared),
+            sound::ID_SOUND => assist::mouse_panel(ev, ax, ay, rect, shared),
+            tabs::ID_TABS => tabs::mouse(ev, ax, ay, rect, shared),
+            summary::ID_SUMMARY | summary::ID_READY => summary::mouse(id, ev, ax, ay, rect, shared),
+            start::ID_START => start::mouse(ev, ax, ay, rect, shared),
             tonal_view::ID_TONAL => tonal_view::mouse(ev, ax, ay, rect, shared),
             monitor_view::ID_MONITOR => monitor_view::mouse(ev, ax, ay, rect, shared),
             help::ID_HELP => false,
@@ -408,6 +440,16 @@ impl Plugin for LabUi {
         match id {
             timeline_view::ID_TIMELINE => timeline_view::overlay_look(shared),
             _ => 0,
+        }
+    }
+    fn frame_rate(shared: &Shared) -> u32 {
+        // The timeline's playhead glides at the display's rate while it
+        // plays (the window caps this at the refresh rate).
+        let playing = app::app().is_some_and(|a| a.ctl.playing.load(Ordering::Relaxed));
+        if playing && page(shared) == PAGE_TIMELINE {
+            240
+        } else {
+            0
         }
     }
     fn display_key(ev: &KeyEvent, shared: &Shared) -> bool {
@@ -487,6 +529,11 @@ pub fn shortcut(ev: &KeyEvent, shared: &Shared) -> bool {
             views::command(a, views::Cmd::Ref, shared);
             return true;
         }
+        Some('b') if ev.shift => {
+            shared.edit(COMPARE, 0.0, niruaudio::shared::Gesture::Single);
+            a.status("Before/after off: the master at its own level");
+            return true;
+        }
         Some('b') => {
             views::command(a, views::Cmd::Ab, shared);
             return true;
@@ -550,6 +597,9 @@ fn usage() {
 
   nirumasterlab [PROJECT.nmlab | MIX FILES...]   open the app
   nirumasterlab --render PROJECT.nmlab           render every deliverable, no window
+  nirumasterlab --send LIST                      make or update a project from a send
+                                                 list (REAPER: NIRUX - Send to MASTERLAB)
+                                                 and open it
   nirumasterlab --demo DIR [TRACKS]              write a generated demo album project
   nirumasterlab --smoke-test DIR                 open the window, render a generated
                                                  album to every deliverable, quit
@@ -666,9 +716,11 @@ pub fn main() {
     } else {
         None
     };
-    // The project: a file, mixes, the autosave, or a new one.
+    // The project: a file, mixes, a send list, the autosave, or a new one.
     let mut project = Project::default();
     let mut mixes: Vec<PathBuf> = Vec::new();
+    let mut startup_status = String::new();
+    let mut sent = false;
     if let Some(dir) = &smoke {
         let mut p = demo_project(dir, 3, 6.0);
         p.deliver.aac = true;
@@ -676,6 +728,22 @@ pub fn main() {
         p.deliver.album_file = true;
         p.deliver.adm_report = true;
         project = p;
+    } else if args.first().map(String::as_str) == Some("--send") {
+        match args.get(1).map(|f| easy_ops::send_list(Path::new(f))) {
+            Some(Ok((p, what))) => {
+                project = p;
+                startup_status = what;
+                sent = true;
+            }
+            Some(Err(e)) => {
+                eprintln!("{e}");
+                startup_status = format!("Send list: {e}");
+            }
+            None => {
+                usage();
+                std::process::exit(2);
+            }
+        }
     } else {
         for a in &args {
             let p = PathBuf::from(a);
@@ -695,6 +763,14 @@ pub fn main() {
                     project = p;
                 }
             }
+        }
+    }
+    // A new project gets the masters folder and the bundle chosen last.
+    let fresh = project.path.is_none() && project.tracks.is_empty() && smoke.is_none();
+    if fresh {
+        project.deliver.folder = nirumasterlab_core::easy::MASTERS_FOLDER.into();
+        if let Some(b) = nirumasterlab_core::easy::Bundle::parse(&prefs::get().bundle) {
+            b.apply(&mut project.deliver);
         }
     }
     let shared = new_shared();
@@ -758,8 +834,18 @@ pub fn main() {
             app.state().recovery = Some(r);
         }
     }
+    let quick = (fresh || sent) && !prefs::get().skip_quickstart;
     if !mixes.is_empty() {
         app.add_tracks(mixes);
+    }
+    if let Some(p) = app.state().project.path.clone().filter(|_| sent) {
+        app.remember(&p);
+    }
+    if quick {
+        set_page(&shared, PAGE_START);
+    }
+    if !startup_status.is_empty() {
+        app.status(&startup_status);
     }
     let stop = Arc::new(AtomicBool::new(false));
     let mut code = 0;

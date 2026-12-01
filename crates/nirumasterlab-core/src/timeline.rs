@@ -760,6 +760,16 @@ impl History {
         self.redo.clear();
     }
 
+    /// The label of the step an undo would take back.
+    pub fn undo_label(&self) -> Option<&str> {
+        self.undo.last().map(|x| x.0.as_str())
+    }
+
+    /// The label of the step a redo would do again.
+    pub fn redo_label(&self) -> Option<&str> {
+        self.redo.last().map(|x| x.0.as_str())
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }

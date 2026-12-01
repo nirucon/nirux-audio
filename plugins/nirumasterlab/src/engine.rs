@@ -37,6 +37,8 @@ pub struct Engine {
     proc_w: Fade,
     dry_w: Fade,
     match_g: Smooth,
+    /// The dry side's level match (Bypass).
+    dry_g: Smooth,
     dry_l: Vec<f32>,
     dry_r: Vec<f32>,
     steps: u32,
@@ -75,6 +77,7 @@ impl Engine {
             proc_w: Fade::new(1.0, sr, 30.0),
             dry_w: Fade::new(0.0, sr, 30.0),
             match_g: Smooth::new(1.0, coef(sr, 300.0)),
+            dry_g: Smooth::new(1.0, coef(sr, 300.0)),
             dry_l: vec![0.0; BLOCK],
             dry_r: vec![0.0; BLOCK],
             steps: 0,
@@ -247,28 +250,31 @@ impl Engine {
             l,
             r,
         );
-        // Compare: Matched brings the master to the mix's loudness,
-        // Bypass plays the mix; both crossfade.
+        // Compare at equal loudness: Matched (after) and Bypass (before)
+        // both play at the quieter of the two, so louder never wins: the
+        // louder one is turned down, nothing is turned up (nothing clips).
+        // Both crossfade.
         let compare = values[COMPARE].round() as usize;
         let (pw, dw) = match compare {
             2 => (0.0, 1.0),
             _ => (1.0, 0.0),
         };
-        let mg = if compare == 1 {
+        let (mg, dg) = {
             let a = self.in_meter.short_term();
             let b = self.live.short_term();
-            if a > -60.0 && b > -60.0 {
-                db_to_gain((a - b).clamp(-24.0, 24.0))
-            } else {
-                self.match_g.v
+            let ok = a > -60.0 && b > -60.0;
+            match compare {
+                1 if ok => (db_to_gain((a - b).clamp(-24.0, 0.0)), 1.0),
+                2 if ok => (1.0, db_to_gain((b - a).clamp(-24.0, 0.0))),
+                1 => (self.match_g.v, 1.0),
+                2 => (1.0, self.dry_g.v),
+                _ => (1.0, 1.0),
             }
-        } else {
-            1.0
         };
         if self.proc_w.v != pw || self.dry_w.v != dw || compare != 0 {
             for i in 0..n {
                 let a = self.proc_w.next(pw) * self.match_g.next(mg);
-                let b = self.dry_w.next(dw);
+                let b = self.dry_w.next(dw) * self.dry_g.next(dg);
                 l[i] = l[i] * a + self.dry_l[i] * b;
                 r[i] = r[i] * a + self.dry_r[i] * b;
             }

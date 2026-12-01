@@ -2083,17 +2083,21 @@ fn transport(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     btn(
         c,
         id,
-        R::new(rect.x + 78.0, y, 70.0, 22.0),
+        R::new(rect.x + 78.0, y, 86.0, 22.0),
         pal,
-        "MIX A/B",
-        compare == 2,
+        match compare {
+            2 => "BEFORE",
+            1 => "AFTER =",
+            _ => "BEFORE/AFTER",
+        },
+        compare != 0,
         Act::Cmd(Cmd::Ab),
-        "Master or the mix, at the same loudness",
+        "Before or after at equal loudness (B; Shift+B off)",
     );
     btn(
         c,
         id,
-        R::new(rect.x + 152.0, y, 58.0, 22.0),
+        R::new(rect.x + 168.0, y, 50.0, 22.0),
         pal,
         "REF",
         reference,
@@ -2113,7 +2117,7 @@ fn transport(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             a.ctl.frames.load(Ordering::Relaxed),
         )
     };
-    let bar = R::new(rect.x + 218.0, rect.y + 9.0, rect.w - 330.0, 10.0);
+    let bar = R::new(rect.x + 226.0, rect.y + 9.0, rect.w - 338.0, 10.0);
     c.rrect_stroke(bar, 2.0, ink(pal), 0.3, 1.0);
     if len > 0 {
         let f = (pos as f64 / len as f64).clamp(0.0, 1.0) as f32;
@@ -2473,7 +2477,12 @@ pub fn command(a: &App, c: Cmd, shared: &Shared) {
             let i = a.state().selected;
             a.move_track(i, i + 1);
         }
-        Cmd::New => a.set_project(Default::default()),
+        Cmd::New => {
+            a.new_project();
+            if !crate::lab::prefs::get().skip_quickstart {
+                crate::lab::set_page(shared, crate::lab::PAGE_START);
+            }
+        }
         Cmd::Open => a.browse(
             Pending::OpenProject,
             "Open a project",
@@ -2499,12 +2508,19 @@ pub fn command(a: &App, c: Cmd, shared: &Shared) {
             a.ctl.playing.store(p, Ordering::Relaxed);
         }
         Cmd::Ab => {
-            let v = if shared.get(COMPARE).round() as usize == 2 {
-                1.0
+            // Before and after at the same loudness: the louder one is
+            // turned down to the other (nothing is raised, nothing clips).
+            let before = shared.get(COMPARE).round() as usize != 2;
+            shared.edit(
+                COMPARE,
+                if before { 2.0 } else { 1.0 },
+                niruaudio::shared::Gesture::Single,
+            );
+            a.status(if before {
+                "BEFORE: the mix (B for after, Shift+B to leave)"
             } else {
-                2.0
-            };
-            shared.edit(COMPARE, v, niruaudio::shared::Gesture::Single);
+                "AFTER: the master at the mix's loudness (B for before)"
+            });
         }
         Cmd::Ref => {
             if a.state().loaded_ref.is_none() && !a.ctl.reference.load(Ordering::Relaxed) {

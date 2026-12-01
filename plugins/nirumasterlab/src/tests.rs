@@ -146,6 +146,9 @@ fn bypass_compare_plays_the_dry_mix_in_time() {
     let mut values = shared.snapshot();
     values[COMPARE] = 2.0;
     values[WARMTH] = 80.0;
+    // A master louder than the mix: the mix plays as it is.
+    values[LEVEL_MODE] = 1.0;
+    values[DRIVE] = 6.0;
     let (l0, r0) = presets::test_mix(sr, 2.0);
     let (mut l, mut r) = (l0.clone(), r0.clone());
     run(&mut p, &shared, &values, &mut l, &mut r, sr);
@@ -153,6 +156,40 @@ fn bypass_compare_plays_the_dry_mix_in_time() {
     for i in 48000..48100 {
         assert!((l[i] - l0[i - lat]).abs() < 1e-6);
     }
+}
+
+/// Before and after play at the same loudness: the louder one is turned
+/// down (a loud master in Matched, a loud mix in Bypass), nothing up.
+#[test]
+fn before_and_after_play_at_equal_loudness() {
+    let sr = 48000.0;
+    let (l0, r0) = presets::test_mix(sr, 10.0);
+    let mix = nirumasterlab_core::offline::integrated(&l0, &r0, 48000);
+    let play = |drive: f32, compare: f32| {
+        let shared = new_shared::<NiruMasterLab>();
+        let mut p = NiruMasterLab::new(sr, 512, shared.clone());
+        let mut values = shared.snapshot();
+        values[LEVEL_MODE] = 1.0;
+        values[DRIVE] = drive;
+        values[COMPARE] = compare;
+        let (mut l, mut r) = (l0.clone(), r0.clone());
+        run(&mut p, &shared, &values, &mut l, &mut r, sr);
+        nirumasterlab_core::offline::integrated(&l[48000 * 4..], &r[48000 * 4..], 48000)
+    };
+    // A loud master: after is turned down to the mix, before is the mix.
+    let loud = play(10.0, 0.0);
+    assert!(loud > mix + 5.0, "{loud} vs {mix}");
+    let after = play(10.0, 1.0);
+    let before = play(10.0, 2.0);
+    assert!((after - before).abs() < 1.0, "{after} vs {before}");
+    assert!((before - mix).abs() < 0.3, "{before} vs {mix}");
+    // A quiet master: before is turned down to it.
+    let quiet = play(-8.0, 0.0);
+    assert!(quiet < mix - 4.0);
+    let after = play(-8.0, 1.0);
+    let before = play(-8.0, 2.0);
+    assert!((after - quiet).abs() < 0.3, "{after} vs {quiet}");
+    assert!((before - quiet).abs() < 1.0, "{before} vs {quiet}");
 }
 
 #[test]

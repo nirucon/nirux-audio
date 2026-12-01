@@ -124,6 +124,8 @@ struct View {
     /// The zoom was set by the user (else it fits the album).
     zoomed: bool,
     hist_scroll: usize,
+    /// Following the playhead: the glide of the view.
+    glide: crate::lab::playhead::Follow,
 }
 
 static VIEW: Mutex<View> = Mutex::new(View {
@@ -135,7 +137,34 @@ static VIEW: Mutex<View> = Mutex::new(View {
     drag: None,
     zoomed: false,
     hist_scroll: 0,
+    glide: crate::lab::playhead::Follow::NEW,
 });
+
+/// The drawn playhead (seconds), interpolated from the audio clock once
+/// per frame (`playhead::Interp`); the look, the follow and the overlay
+/// of one frame all use the same value.
+static PLAY: Mutex<(
+    crate::lab::playhead::Interp,
+    Option<std::time::Instant>,
+    f64,
+)> = Mutex::new((crate::lab::playhead::Interp::new(), None, 0.0));
+
+pub fn smooth_pos(a: &App) -> f64 {
+    let now = std::time::Instant::now();
+    let mut g = PLAY.lock().unwrap_or_else(|e| e.into_inner());
+    if g.1
+        .is_some_and(|t| now.duration_since(t).as_secs_f64() < 0.004)
+    {
+        return g.2;
+    }
+    let rate = a.state().out_rate.max(1) as f64;
+    let raw = a.ctl.pos.load(Ordering::Relaxed);
+    let playing = a.ctl.playing.load(Ordering::Relaxed);
+    let v = g.0.update(raw, rate, playing, now);
+    g.1 = Some(now);
+    g.2 = v;
+    v
+}
 
 fn view() -> std::sync::MutexGuard<'static, View> {
     VIEW.lock().unwrap_or_else(|e| e.into_inner())
@@ -212,15 +241,17 @@ pub fn look(shared: &Shared) -> u64 {
     let base = crate::lab::views::look_base();
     let playing = a.ctl.playing.load(Ordering::Relaxed);
     let mut v = view();
-    // Follow the playhead while playing: a page at a time.
+    // Follow the playhead while playing: the view glides a page when the
+    // playhead passes 85 % of it (`playhead::Follow`).
     if playing && v.follow && v.drag.is_none() {
         let g = geo(crate::lab::page_rect());
-        let rate = a.state().out_rate.max(1) as f64;
-        let playhead = a.ctl.pos.load(Ordering::Relaxed) as f64 / rate;
-        let px = tx(&v, &g, playhead);
-        if px > g.area.right() - 4.0 || px < g.area.x {
-            v.scroll = (playhead - 0.05 * g.area.w as f64 / v.zoom).max(0.0);
-        }
+        let playhead = smooth_pos(a);
+        let width = g.area.w as f64 / v.zoom;
+        let now = std::time::Instant::now();
+        let s = v.scroll;
+        v.scroll = v.glide.scroll(s, playhead, width, now);
+    } else {
+        v.glide.stop();
     }
     base ^ (v.zoom.to_bits() >> 8)
         ^ v.scroll.to_bits().rotate_left(3)
@@ -233,30 +264,29 @@ pub fn look(shared: &Shared) -> u64 {
 /// The playhead's look: its pixel column.
 pub fn overlay_look(_shared: &Shared) -> u64 {
     let Some(a) = app() else { return 0 };
+    let pos = smooth_pos(a);
     let v = view();
     let g = geo(crate::lab::page_rect());
-    let rate = a.state().out_rate.max(1) as f64;
-    let pos = a.ctl.pos.load(Ordering::Relaxed) as f64 / rate;
-    let px = tx(&v, &g, pos).round() as i64;
+    // A quarter pixel: the line is drawn anti-aliased between pixels.
+    let px = (tx(&v, &g, pos) * 4.0).round() as i64;
     (px as u64).wrapping_mul(0x9e37_79b9) | 1
 }
 
 /// The playhead over the cached lanes.
 pub fn draw_overlay(c: &mut Canvas, rect: R, _shared: &Shared, pal: &Palette) -> Vec<R> {
     let Some(a) = app() else { return Vec::new() };
+    let pos = smooth_pos(a);
     let v = view();
     let g = geo(rect);
-    let rate = a.state().out_rate.max(1) as f64;
-    let pos = a.ctl.pos.load(Ordering::Relaxed) as f64 / rate;
-    let px = tx(&v, &g, pos).round();
+    let px = (tx(&v, &g, pos) * 4.0).round() / 4.0;
     if px < g.area.x || px > g.area.right() {
         return Vec::new();
     }
     c.line(px, g.ruler.y, px, g.scan.bottom(), pal.led, 0.95, 1.5);
     vec![R::new(
-        px - 2.0,
+        px - 2.5,
         g.ruler.y - 1.0,
-        4.0,
+        5.0,
         g.scan.bottom() - g.ruler.y + 2.0,
     )]
 }
