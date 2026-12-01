@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.14.0 (unreleased)
+## 0.14.0 (2026-12-02)
 
 - **NIRUMASTERLAB: easy to use, easy to get good results, every setting
   still there.**
