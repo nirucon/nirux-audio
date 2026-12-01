@@ -1,0 +1,16 @@
+# Sludge: thick console drive and clipped peaks, the low mids kept from drowning.
+name = "Sludge Swamp"
+category = "Sludge and Stoner"
+
+[params]
+loudness = -9.5
+weight = 40
+warmth = 55
+warmth_kind = "Console"
+air = -10
+glue = 50
+glue_attack = 25
+clarity = 40
+clip = 30
+tape = 20
+mono_below = 130

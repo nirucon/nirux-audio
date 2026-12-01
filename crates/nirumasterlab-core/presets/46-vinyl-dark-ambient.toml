@@ -1,0 +1,14 @@
+# Dark ambient for vinyl: quiet, mono below 150 Hz, the top kept gentle for the inner grooves.
+name = "Vinyl Dark Ambient"
+category = "Delivery"
+
+[params]
+loudness = -17
+weight = 10
+warmth = 15
+air = -5
+glue = 5
+width = 15
+clarity = 15
+deess = 20
+mono_below = 150

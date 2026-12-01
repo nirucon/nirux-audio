@@ -1,0 +1,16 @@
+# Hazy stoner: a hot reel at 15 ips pushed hard, warm and round.
+name = "Smoke Filled Reel"
+category = "Sludge and Stoner"
+
+[params]
+loudness = -11
+weight = 35
+warmth = 35
+air = -5
+glue = 30
+width = 15
+clarity = 25
+tape = 45
+tape_speed = "15 ips"
+tape_formula = "Hot reel"
+mono_below = 120

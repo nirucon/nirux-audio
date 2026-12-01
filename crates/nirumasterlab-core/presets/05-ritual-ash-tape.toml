@@ -1,0 +1,16 @@
+# Ritual dark ambient through a 7.5 ips reel: soft top, gentle wow, warm low end.
+name = "Ritual Ash Tape"
+category = "Dark Ambient"
+
+[params]
+loudness = -18
+weight = 15
+warmth = 30
+air = -10
+glue = 10
+width = 20
+clarity = 10
+tape = 35
+tape_speed = "7.5 ips"
+tape_formula = "Studio reel"
+tape_wow = 60

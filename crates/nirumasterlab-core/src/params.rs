@@ -1,0 +1,282 @@
+//! NIRUMASTERLAB's parameters, shared by the app and the plugin (so their
+//! presets are the same files). The order is the id in CLAP, VST3 and
+//! saved projects: append only, never reorder or remove a row.
+//!
+//! The first eight are the macros of the main page; the rest is the
+//! detail behind them (the Advanced page) and the listening settings.
+use niruaudio::param::{ParamInfo, Unit};
+
+// Macros.
+pub const LOUDNESS: usize = 0;
+pub const WEIGHT: usize = 1;
+pub const WARMTH: usize = 2;
+pub const AIR: usize = 3;
+pub const GLUE: usize = 4;
+pub const WIDTH: usize = 5;
+pub const CLARITY: usize = 6;
+pub const TAPE: usize = 7;
+// Level.
+pub const LEVEL_MODE: usize = 8;
+pub const INPUT: usize = 9;
+pub const DRIVE: usize = 10;
+pub const CEILING: usize = 11;
+pub const LIM_RELEASE: usize = 12;
+pub const CLIP: usize = 13;
+// EQ.
+pub const EQ_PHASE: usize = 14;
+pub const LOWCUT: usize = 15;
+pub const LOW_FREQ: usize = 16;
+pub const LOW_GAIN: usize = 17;
+pub const MID_FREQ: usize = 18;
+pub const MID_GAIN: usize = 19;
+pub const MID_Q: usize = 20;
+pub const HIGH_FREQ: usize = 21;
+pub const HIGH_GAIN: usize = 22;
+pub const TILT: usize = 23;
+pub const SIDE_AIR: usize = 24;
+// Dynamic EQ.
+pub const MUD_FREQ: usize = 25;
+pub const RES_FREQ: usize = 26;
+pub const DEESS: usize = 27;
+pub const DEESS_FREQ: usize = 28;
+// Compression.
+pub const MB_AMOUNT: usize = 29;
+pub const MB_XLOW: usize = 30;
+pub const MB_XHIGH: usize = 31;
+pub const GLUE_RATIO: usize = 32;
+pub const GLUE_ATTACK: usize = 33;
+pub const GLUE_RELEASE: usize = 34;
+pub const GLUE_MIX: usize = 35;
+// Colour.
+pub const WARMTH_KIND: usize = 36;
+pub const TAPE_SPEED: usize = 37;
+pub const TAPE_FORMULA: usize = 38;
+pub const TAPE_WOW: usize = 39;
+pub const TAPE_HISS: usize = 40;
+// Stereo and housekeeping.
+pub const MONO_BELOW: usize = 41;
+pub const DC_BLOCK: usize = 42;
+// Output and listening.
+pub const DITHER: usize = 43;
+pub const PREVIEW: usize = 44;
+pub const PLATFORM: usize = 45;
+pub const COMPARE: usize = 46;
+pub const LEVEL_MATCH: usize = 47;
+
+pub const COUNT: usize = 48;
+
+pub const MACROS: [usize; 8] = [LOUDNESS, WEIGHT, WARMTH, AIR, GLUE, WIDTH, CLARITY, TAPE];
+
+pub const LEVEL_MODES: &[&str] = &["Auto", "Manual"];
+pub const PHASES: &[&str] = &["Minimum", "Linear"];
+pub const GLUE_RATIOS: &[&str] = &["1.5", "2", "3", "4"];
+pub const GLUE_RATIO_VALUES: [f32; 4] = [1.5, 2.0, 3.0, 4.0];
+pub const GLUE_RELEASES: &[&str] = &["Auto", "0.1", "0.3", "0.6", "1.2"];
+pub const GLUE_RELEASE_MS: [f32; 5] = [0.0, 100.0, 300.0, 600.0, 1200.0];
+pub const WARMTH_KINDS: &[&str] = &["Tube", "Console", "Transformer"];
+pub const TAPE_SPEEDS: &[&str] = &["Cassette", "7.5 ips", "15 ips", "30 ips"];
+pub const TAPE_FORMULAS: &[&str] = &["Ferric", "Chrome", "Metal", "Studio reel", "Hot reel"];
+pub const DITHERS: &[&str] = &["Auto", "Off", "TPDF", "Shaped"];
+pub const PREVIEWS: &[&str] = &["Off", "CD 16-bit", "Vinyl", "Tape", "Streaming", "Codec"];
+pub const PREVIEW_OFF: usize = 0;
+pub const PREVIEW_CD: usize = 1;
+pub const PREVIEW_VINYL: usize = 2;
+pub const PREVIEW_TAPE: usize = 3;
+pub const PREVIEW_STREAM: usize = 4;
+pub const PREVIEW_CODEC: usize = 5;
+pub const PLATFORMS: &[&str] = &["Spotify", "Apple Music", "YouTube", "Tidal"];
+pub const COMPARES: &[&str] = &["Off", "Matched", "Bypass"];
+pub const LEVEL_MATCHES: &[&str] = &["Track", "Album"];
+
+/// The loudness the chain's thresholds are voiced for: in Auto every
+/// track is brought to this integrated loudness before the chain.
+pub const NOMINAL_LUFS: f32 = -18.0;
+
+const fn pct(key: &'static str, name: &'static str, short: &'static str, def: f32) -> ParamInfo {
+    ParamInfo::float(key, name, short, 0.0, 100.0, def, Unit::Percent)
+}
+
+const fn signed(key: &'static str, name: &'static str, short: &'static str) -> ParamInfo {
+    ParamInfo::float(key, name, short, -100.0, 100.0, 0.0, Unit::Signed)
+}
+
+const fn db(
+    key: &'static str,
+    name: &'static str,
+    short: &'static str,
+    min: f32,
+    max: f32,
+    def: f32,
+) -> ParamInfo {
+    ParamInfo::float(key, name, short, min, max, def, Unit::Db)
+}
+
+const fn hz(
+    key: &'static str,
+    name: &'static str,
+    short: &'static str,
+    min: f32,
+    max: f32,
+    def: f32,
+) -> ParamInfo {
+    ParamInfo::float(key, name, short, min, max, def, Unit::Hz).skewed(0.35)
+}
+
+pub static PARAMS: [ParamInfo; COUNT] = [
+    ParamInfo::float(
+        "loudness",
+        "Loudness",
+        "Loudness",
+        -24.0,
+        -6.0,
+        -14.0,
+        Unit::Lufs,
+    )
+    .help("Target loudness: the level is set for you"),
+    signed("weight", "Weight", "Weight").help("Low end: more body, or leaner"),
+    pct("warmth", "Warmth", "Warmth", 0.0).help("Tube harmonics and a softer top"),
+    signed("air", "Air", "Air").help("Top end: open air, or darker"),
+    pct("glue", "Glue", "Glue", 0.0).help("Glue and punch: gentle bus compression"),
+    signed("width", "Width", "Width").help("Stereo width; Mono below keeps lows centred"),
+    pct("clarity", "Clarity", "Clarity", 0.0).help("Tames mud and harsh resonances"),
+    pct("tape", "Tape", "Tape", 0.0).help("Tape: saturation, bump, wow, softer top"),
+    ParamInfo::choice("level_mode", "Level", "Level", LEVEL_MODES, 0)
+        .help("Auto: input and level follow the target"),
+    db("input", "Input", "Input", -24.0, 24.0, 0.0).help("Trim into the chain (on top of Auto)"),
+    db("drive", "Drive", "Drive", -12.0, 24.0, 0.0).help("Into the limiter (on top of Auto)"),
+    db("ceiling", "Ceiling", "Ceiling", -6.0, 0.0, -1.0).help("Highest true peak, dBTP"),
+    ParamInfo::float(
+        "lim_release",
+        "Release",
+        "Release",
+        10.0,
+        1000.0,
+        150.0,
+        Unit::Ms,
+    )
+    .skewed(0.4)
+    .help("Limiter release (program dependent)"),
+    pct("clip", "Soft clip", "Clip", 0.0).help("Shaves the sharpest peaks first"),
+    ParamInfo::choice("eq_phase", "EQ phase", "Phase", PHASES, 0)
+        .help("Linear phase applies to app renders"),
+    hz("lowcut", "Low cut", "Low cut", 10.0, 120.0, 10.0)
+        .off_at_min()
+        .help("Cuts rumble below this"),
+    hz("low_freq", "Low Hz", "Low Hz", 30.0, 250.0, 80.0).help("Where Weight works"),
+    db("low_gain", "Low", "Low", -6.0, 6.0, 0.0).help("Low shelf on top of Weight"),
+    hz("mid_freq", "Mid Hz", "Mid Hz", 100.0, 8000.0, 800.0).help("A broad mid band"),
+    db("mid_gain", "Mid", "Mid", -6.0, 6.0, 0.0).help("Mid band gain"),
+    ParamInfo::float("mid_q", "Mid Q", "Mid Q", 0.3, 4.0, 0.8, Unit::None)
+        .skewed(0.5)
+        .help("Mid band width (low is broad)"),
+    hz("high_freq", "High Hz", "High Hz", 2000.0, 20000.0, 12000.0).help("Where Air works"),
+    db("high_gain", "High", "High", -6.0, 6.0, 0.0).help("High shelf on top of Air"),
+    db("tilt", "Tilt", "Tilt", -3.0, 3.0, 0.0).help("Tilts the whole spectrum around 1 kHz"),
+    db("side_air", "Side air", "S air", -6.0, 6.0, 0.0).help("Air on the sides only (mid/side)"),
+    hz("mud_freq", "Mud Hz", "Mud Hz", 150.0, 600.0, 300.0).help("Where Clarity looks for mud"),
+    hz("res_freq", "Harsh Hz", "Harsh", 1500.0, 8000.0, 3500.0)
+        .help("Where Clarity tames harshness"),
+    pct("deess", "De-ess", "De-ess", 0.0).help("Mastering de-esser"),
+    hz("deess_freq", "De-ess Hz", "Ess Hz", 4000.0, 12000.0, 7000.0).help("De-esser frequency"),
+    pct("mb_amount", "Multiband", "MB", 0.0).help("Holds lows, mids and highs steady"),
+    hz("mb_xlow", "X low", "X low", 60.0, 400.0, 150.0).help("Multiband low split"),
+    hz("mb_xhigh", "X high", "X high", 1500.0, 8000.0, 4000.0).help("Multiband high split"),
+    ParamInfo::choice("glue_ratio", "Glue ratio", "Ratio", GLUE_RATIOS, 1)
+        .help("Glue compressor ratio"),
+    ParamInfo::float(
+        "glue_attack",
+        "Glue attack",
+        "Attack",
+        0.3,
+        50.0,
+        10.0,
+        Unit::Ms,
+    )
+    .skewed(0.4)
+    .help("Slower attack lets the punch through"),
+    ParamInfo::choice("glue_release", "Glue release", "Release", GLUE_RELEASES, 0)
+        .help("Glue release in seconds, or Auto"),
+    pct("glue_mix", "Glue mix", "Mix", 100.0).help("Parallel glue: dry under the glued"),
+    ParamInfo::choice("warmth_kind", "Warmth type", "Type", WARMTH_KINDS, 0)
+        .help("Tube, console or transformer colour"),
+    ParamInfo::choice("tape_speed", "Tape speed", "Speed", TAPE_SPEEDS, 2)
+        .help("Slower: more bump, darker top"),
+    ParamInfo::choice("tape_formula", "Tape", "Formula", TAPE_FORMULAS, 3)
+        .help("Tape formulation (headroom, top end)"),
+    ParamInfo::float("tape_wow", "Wow", "Wow", 0.0, 200.0, 100.0, Unit::Percent)
+        .help("Wow and flutter, of the Tape amount"),
+    db("tape_hiss", "Hiss", "Hiss", -90.0, -50.0, -90.0)
+        .off_at_min()
+        .help("Tape hiss level (Off at the left)"),
+    hz("mono_below", "Mono below", "Mono", 20.0, 300.0, 20.0)
+        .off_at_min()
+        .help("Lows below this are made mono"),
+    ParamInfo::toggle("dc_block", "DC block", "DC", true).help("Removes DC and sub-sonic drift"),
+    ParamInfo::choice("dither", "Dither", "Dither", DITHERS, 0)
+        .help("Auto: shaped for 16-bit, TPDF for 24")
+        .keep(),
+    ParamInfo::choice("preview", "Preview", "Preview", PREVIEWS, 0)
+        .help("Hear a deliverable: CD, vinyl, tape...")
+        .keep(),
+    ParamInfo::choice("platform", "Platform", "Platform", PLATFORMS, 0)
+        .help("Streaming preview: whose normalisation")
+        .keep(),
+    ParamInfo::choice("compare", "Compare", "Compare", COMPARES, 0)
+        .help("Matched: the mix at the same loudness")
+        .keep(),
+    ParamInfo::choice("level_match", "Level match", "Match", LEVEL_MATCHES, 0)
+        .help("Each track on target, or one album level")
+        .keep(),
+];
+
+/// Integrated loudness each platform plays at (approximations of their
+/// published reference levels; they change, check before relying on it).
+pub const PLATFORM_LUFS: [f32; 4] = [-14.0, -16.0, -14.0, -14.0];
+/// Whether the platform also turns quiet tracks up (as far as the peaks
+/// allow): Spotify and Apple Music do, YouTube and Tidal only turn down.
+pub const PLATFORM_TURNS_UP: [bool; 4] = [true, true, false, false];
+
+pub fn defaults() -> Vec<f32> {
+    PARAMS.iter().map(|p| p.default).collect()
+}
+
+/// The value of `key` (for tests and the project file).
+pub fn index(key: &str) -> Option<usize> {
+    niruaudio::param::find(&PARAMS, key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_are_unique_and_symbols() {
+        for (i, p) in PARAMS.iter().enumerate() {
+            assert!(
+                p.key
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'),
+                "{}",
+                p.key
+            );
+            assert_eq!(index(p.key), Some(i), "{}", p.key);
+            assert!(!p.help.is_empty(), "{} has help", p.key);
+            assert!(p.help.len() <= 44, "{} help too long", p.key);
+            assert!(p.short.len() <= 8, "{} short name", p.key);
+            assert!(p.default >= p.min && p.default <= p.max, "{}", p.key);
+        }
+    }
+
+    #[test]
+    fn the_table_is_append_only() {
+        // Ids that shipped can never move. (Update this list only by
+        // appending when parameters are added.)
+        let keys: Vec<&str> = PARAMS.iter().map(|p| p.key).collect();
+        let first = [
+            "loudness", "weight", "warmth", "air", "glue", "width", "clarity", "tape",
+        ];
+        assert_eq!(&keys[..8], &first);
+        assert_eq!(keys[LEVEL_MATCH], "level_match");
+        assert_eq!(keys.len(), COUNT);
+    }
+}

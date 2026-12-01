@@ -1,0 +1,19 @@
+# Raw rehearsal tape: a boombox cassette pushed into the red, thin and narrow.
+name = "Rehearsal Tape Black Metal"
+category = "Vintage"
+
+[params]
+loudness = -12
+weight = -40
+warmth = 40
+warmth_kind = "Console"
+air = -15
+glue = 30
+width = -30
+clarity = 30
+tape = 85
+tape_speed = "Cassette"
+tape_formula = "Ferric"
+tape_hiss = -58
+tape_wow = 150
+lowcut = 60

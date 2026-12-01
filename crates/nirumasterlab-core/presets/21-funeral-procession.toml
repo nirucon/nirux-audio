@@ -1,0 +1,14 @@
+# Funeral doom: slow and enormous, long glue release, a limiter that breathes.
+name = "Funeral Procession"
+category = "Funeral Doom"
+
+[params]
+loudness = -15
+weight = 40
+warmth = 25
+glue = 20
+glue_release = "1.2"
+width = 30
+clarity = 30
+mono_below = 120
+lim_release = 400

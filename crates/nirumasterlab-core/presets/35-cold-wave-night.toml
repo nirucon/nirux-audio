@@ -1,0 +1,14 @@
+# Cold wave: crisp air, wide and dry, gentle glue.
+name = "Cold Wave Night"
+category = "Gothic and Darkwave"
+
+[params]
+loudness = -12
+weight = 10
+warmth = 10
+air = 35
+glue = 30
+width = 35
+clarity = 20
+tape = 10
+side_air = 1.5

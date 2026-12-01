@@ -1,0 +1,17 @@
+# Modern death metal: loud, articulate low end, harsh guitar resonances held down, mono bass.
+name = "Death Metal Modern"
+category = "Death Metal"
+
+[params]
+loudness = -9
+weight = 20
+warmth = 15
+air = 20
+glue = 45
+glue_attack = 15
+width = 10
+clarity = 55
+clip = 35
+mb_amount = 30
+mono_below = 140
+res_freq = 3000

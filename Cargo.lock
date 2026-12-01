@@ -287,6 +287,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nirumasterlab-core"
+version = "0.11.0"
+dependencies = [
+ "claxon",
+ "lewton",
+ "libc",
+ "nanomp3",
+ "niruaudio",
+]
+
+[[package]]
 name = "nirumix"
 version = "0.11.0"
 dependencies = [

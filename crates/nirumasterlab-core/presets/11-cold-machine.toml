@@ -1,0 +1,13 @@
+# Colder, cleaner industrial: air and width, the glue only holds the groove.
+name = "Cold Machine"
+category = "Industrial"
+
+[params]
+loudness = -11
+weight = 10
+warmth = 15
+air = 35
+glue = 35
+width = 25
+clarity = 20
+mono_below = 100

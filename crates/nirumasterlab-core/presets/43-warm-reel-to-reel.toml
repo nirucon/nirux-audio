@@ -1,0 +1,15 @@
+# A hot reel at 30 ips: round lows, a soft but open top, steady.
+name = "Warm Reel to Reel"
+category = "Vintage"
+
+[params]
+loudness = -14
+weight = 20
+warmth = 25
+glue = 25
+width = 5
+clarity = 10
+tape = 45
+tape_speed = "30 ips"
+tape_formula = "Hot reel"
+tape_wow = 40

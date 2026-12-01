@@ -1,0 +1,14 @@
+# Death industrial: heavy, console-driven density, soft clipped peaks, lows held mono.
+name = "Rust Furnace"
+category = "Death Industrial"
+
+[params]
+loudness = -11
+weight = 30
+warmth = 45
+warmth_kind = "Console"
+air = -15
+glue = 55
+clarity = 35
+clip = 35
+mono_below = 120

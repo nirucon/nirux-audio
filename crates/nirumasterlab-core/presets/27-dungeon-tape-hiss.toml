@@ -1,0 +1,17 @@
+# Dungeon synth as it was: a ferric cassette with wow and a little hiss.
+name = "Dungeon Tape Hiss"
+category = "Dungeon Synth"
+
+[params]
+loudness = -14
+weight = 10
+warmth = 25
+air = -15
+glue = 15
+width = 20
+clarity = 10
+tape = 50
+tape_speed = "Cassette"
+tape_formula = "Ferric"
+tape_hiss = -68
+tape_wow = 120

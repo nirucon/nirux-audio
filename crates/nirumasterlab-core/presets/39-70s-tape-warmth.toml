@@ -1,0 +1,17 @@
+# The seventies: a studio reel at 15 ips, transformer lows, a narrower image.
+name = "70s Tape Warmth"
+category = "Vintage"
+
+[params]
+loudness = -14
+weight = 20
+warmth = 30
+warmth_kind = "Transformer"
+air = -10
+glue = 30
+width = -10
+clarity = 10
+tape = 55
+tape_speed = "15 ips"
+tape_formula = "Studio reel"
+tape_wow = 50

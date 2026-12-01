@@ -1,0 +1,13 @@
+# Funeral doom with organs and choirs: wide, airy sides, dynamics kept.
+name = "Mourning Cathedral"
+category = "Funeral Doom"
+
+[params]
+loudness = -16
+weight = 30
+warmth = 20
+air = 20
+glue = 15
+width = 45
+clarity = 25
+side_air = 2

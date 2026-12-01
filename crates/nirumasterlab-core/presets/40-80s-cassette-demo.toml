@@ -1,0 +1,17 @@
+# An eighties demo tape: ferric cassette, hiss and wow, narrow and warm.
+name = "80s Cassette Demo"
+category = "Vintage"
+
+[params]
+loudness = -13
+weight = 10
+warmth = 25
+air = -20
+glue = 35
+width = -15
+clarity = 15
+tape = 70
+tape_speed = "Cassette"
+tape_formula = "Ferric"
+tape_hiss = -62
+tape_wow = 120

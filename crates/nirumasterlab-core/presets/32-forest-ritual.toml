@@ -1,0 +1,13 @@
+# Pagan ambient: drums and drones in a wide space, a little tape.
+name = "Forest Ritual"
+category = "Pagan and Neofolk"
+
+[params]
+loudness = -16
+weight = 20
+warmth = 25
+air = 10
+glue = 10
+width = 35
+clarity = 15
+tape = 20

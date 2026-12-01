@@ -1,0 +1,15 @@
+# Power electronics: loud and dense, tube grit, harsh peaks tamed so it stays a wall, not a hiss.
+name = "Power Electronics Wall"
+category = "Death Industrial"
+
+[params]
+loudness = -9
+weight = 10
+warmth = 60
+air = 10
+glue = 70
+width = -10
+clarity = 45
+clip = 50
+deess = 20
+mb_amount = 30

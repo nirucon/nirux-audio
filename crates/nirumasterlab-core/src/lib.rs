@@ -1,0 +1,32 @@
+//! NIRUMASTERLAB's core, shared by the app and the plugin: the mastering
+//! chain, analysis, offline render, sample rate conversion, dither,
+//! deliverable rules and checks, DDP write and read, reports and project
+//! files.
+// DSP loops index several arrays in step; ranges read clearer there.
+#![allow(clippy::needless_range_loop, clippy::too_many_arguments)]
+
+pub mod analysis;
+pub mod blocks;
+pub mod cd;
+pub mod cdtext;
+pub mod chain;
+pub mod checks;
+pub mod codec;
+pub mod ddp;
+pub mod decode;
+pub mod dither;
+pub mod filters;
+pub mod flac;
+pub mod limiter;
+pub mod loudness;
+pub mod md5;
+pub mod offline;
+pub mod os;
+pub mod output;
+pub mod params;
+pub mod presets;
+pub mod project;
+pub mod src;
+pub mod toml;
+pub mod truepeak;
+pub mod wav;

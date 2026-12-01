@@ -1,0 +1,15 @@
+# Second wave black metal: icy top kept smooth by the de-esser, lean low end.
+name = "Second Wave Frost"
+category = "Black Metal"
+
+[params]
+loudness = -11
+weight = -15
+warmth = 10
+air = 25
+glue = 35
+width = 20
+clarity = 50
+deess = 40
+res_freq = 5000
+mb_amount = 20

@@ -1,0 +1,13 @@
+# Cleaner dungeon synth: warm, a little tape, room for the melodies.
+name = "Castle Keep"
+category = "Dungeon Synth"
+
+[params]
+loudness = -14
+weight = 15
+warmth = 20
+air = 10
+glue = 20
+width = 30
+clarity = 15
+tape = 20

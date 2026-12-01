@@ -1,0 +1,14 @@
+# Traditional doom: valve warmth and a reel at 15 ips, riffs that sound like a room.
+name = "Traditional Doom Valve"
+category = "Doom"
+
+[params]
+loudness = -11
+weight = 30
+warmth = 50
+air = 0
+glue = 35
+width = 10
+clarity = 25
+tape = 25
+tape_speed = "15 ips"

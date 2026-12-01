@@ -1,0 +1,14 @@
+# Dark ambient with its dynamics kept: low loudness, wide, a slow limiter that rarely works.
+name = "Abyssal Space"
+category = "Dark Ambient"
+
+[params]
+loudness = -20
+weight = 10
+warmth = 15
+air = 10
+width = 30
+clarity = 15
+mono_below = 60
+lim_release = 400
+ceiling = -1.5

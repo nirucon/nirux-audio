@@ -1,0 +1,11 @@
+# Just iron: input and output transformers, thicker lows, nothing else.
+name = "Transformer Warmth"
+category = "Vintage"
+
+[params]
+loudness = -14
+weight = 20
+warmth = 55
+warmth_kind = "Transformer"
+glue = 20
+clarity = 10

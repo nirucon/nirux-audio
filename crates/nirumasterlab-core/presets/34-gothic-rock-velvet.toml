@@ -1,0 +1,14 @@
+# Gothic rock: velvet console warmth, chorus guitars wide but solid.
+name = "Gothic Rock Velvet"
+category = "Gothic and Darkwave"
+
+[params]
+loudness = -11
+weight = 15
+warmth = 35
+warmth_kind = "Console"
+air = 20
+glue = 35
+width = 20
+clarity = 20
+tape = 15

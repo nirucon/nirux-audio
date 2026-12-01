@@ -1,0 +1,15 @@
+# EBM: punchy kicks through a slow attack glue, bright synths, tight mono bass.
+name = "Steel Pulse EBM"
+category = "Industrial"
+
+[params]
+loudness = -9.5
+weight = 25
+warmth = 20
+air = 25
+glue = 50
+glue_attack = 20
+width = 15
+clarity = 30
+clip = 30
+mono_below = 120

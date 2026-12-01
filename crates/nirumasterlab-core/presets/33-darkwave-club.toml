@@ -1,0 +1,14 @@
+# Darkwave for the club: loud, bright, wide pads, mono bass.
+name = "Darkwave Club"
+category = "Gothic and Darkwave"
+
+[params]
+loudness = -9.5
+weight = 25
+warmth = 15
+air = 30
+glue = 45
+width = 30
+clarity = 25
+clip = 25
+mono_below = 110

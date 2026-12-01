@@ -27,6 +27,8 @@ pub enum Unit {
     /// Milliseconds, shown as "350 ms" or "1.25 s".
     Ms,
     None,
+    /// Loudness in LUFS, shown as "-14.0 LUFS" (added in 0.12).
+    Lufs,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -258,6 +260,7 @@ impl ParamInfo {
                     }
                 }
                 Unit::None => format!("{v:.2}"),
+                Unit::Lufs => format!("{v:.1} LUFS"),
             },
         }
     }
@@ -288,7 +291,7 @@ impl ParamInfo {
                 }
                 let mut s = lower.as_str();
                 let mut scale = 1.0;
-                for suffix in ["db", "%", "hz", "ms"] {
+                for suffix in ["lufs", "db", "%", "hz", "ms"] {
                     if let Some(r) = s.strip_suffix(suffix) {
                         s = r.trim_end();
                     }

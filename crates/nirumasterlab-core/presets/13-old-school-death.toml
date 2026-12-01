@@ -1,0 +1,13 @@
+# Old school death metal: tube warmth and some tape, less loud, more growl than click.
+name = "Old School Death"
+category = "Death Metal"
+
+[params]
+loudness = -11
+weight = 25
+warmth = 40
+air = -5
+glue = 35
+clarity = 40
+tape = 25
+mono_below = 120

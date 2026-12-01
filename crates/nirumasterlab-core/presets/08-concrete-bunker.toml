@@ -1,0 +1,15 @@
+# Claustrophobic death industrial: transformer weight, a dark top and a little tape.
+name = "Concrete Bunker"
+category = "Death Industrial"
+
+[params]
+loudness = -12
+weight = 40
+warmth = 30
+warmth_kind = "Transformer"
+air = -25
+glue = 40
+width = 10
+clarity = 30
+tape = 20
+mono_below = 110

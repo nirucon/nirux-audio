@@ -1,0 +1,14 @@
+# Pagan folk: warm transformer body, voices and strings clear, sibilance smoothed.
+name = "Pagan Hearth"
+category = "Pagan and Neofolk"
+
+[params]
+loudness = -14
+weight = 15
+warmth = 30
+warmth_kind = "Transformer"
+air = 20
+glue = 20
+width = 20
+clarity = 20
+deess = 20

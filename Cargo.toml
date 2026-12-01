@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/niruaudio", "plugins/*", "xtask"]
+members = ["crates/niruaudio", "crates/nirumasterlab-core", "plugins/*", "xtask"]
 
 [workspace.package]
 version = "0.11.0"

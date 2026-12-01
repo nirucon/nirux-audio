@@ -1,0 +1,14 @@
+# Cold, airy dark ambient: open top on the sides, mud kept out, very wide.
+name = "Cold Cavern Drift"
+category = "Dark Ambient"
+
+[params]
+loudness = -19
+weight = -5
+warmth = 5
+air = 25
+glue = 5
+width = 40
+clarity = 20
+side_air = 1.5
+mono_below = 50

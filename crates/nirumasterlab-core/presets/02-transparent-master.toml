@@ -1,0 +1,9 @@
+# A clean, honest master: a touch of clarity and glue, nothing that colours.
+name = "Transparent Master"
+category = "Start"
+
+[params]
+loudness = -14
+glue = 25
+clarity = 20
+air = 5

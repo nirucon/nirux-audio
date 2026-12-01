@@ -1,0 +1,560 @@
+//! The mastering chain: the macros turned into settings, and the blocks
+//! run in order. The same chain runs in the plugin (real time), in the
+//! app's playback and in offline renders.
+//!
+//! ```text
+//! in -> input gain (Auto input + Input + track trim)
+//!    -> DC block -> tone EQ (or the linear phase FIR, offline)
+//!    -> dynamic EQ (Clarity: mud and harshness; de-ess)
+//!    -> multiband -> glue -> warmth -> tape -> stereo
+//!    -> drive (Auto drive + Drive) -> soft clip -> true-peak limiter
+//!    -> preview (CD dither, tape duplication, platform level, codec band)
+//! ```
+//!
+//! Everything before the drive is the "pre" part, everything from the
+//! drive on the "post" part: the offline level solver runs the pre part
+//! once and only the post part for each level it tries.
+use crate::blocks::*;
+use crate::filters::{coef, Coefs, Fade, Section, Smooth};
+use crate::limiter::Limiter;
+use crate::params::*;
+use niruaudio::dsp::db_to_gain;
+
+/// Per track adjustments of an album (the app's track chain).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TrackTone {
+    pub trim_db: f32,
+    pub tilt_db: f32,
+    pub low_db: f32,
+    pub air_db: f32,
+}
+
+/// Which deliverable the chain is voiced for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Profile {
+    /// Digital, CD and the plain master.
+    #[default]
+    Master,
+    /// Vinyl pre-master: mono lows (at least 150 Hz), more de-essing,
+    /// a gentler top, no soft clip, limiter only as a safety.
+    Vinyl,
+    /// Tape duplication master: more headroom, no soft clip.
+    Tape,
+}
+
+/// The highest loudness a vinyl or tape master is driven to.
+pub const VINYL_MAX_LUFS: f32 = -13.0;
+pub const TAPE_MAX_LUFS: f32 = -14.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Settings {
+    pub input_db: f32,
+    pub drive_db: f32,
+    pub ceiling_db: f32,
+    pub release_ms: f32,
+    pub clip: f32,
+    pub limiter: bool,
+    pub dc: bool,
+    pub linear: bool,
+    pub tone: ToneSettings,
+    pub dynamics: DynSettings,
+    pub mb: MbSettings,
+    pub glue: GlueSettings,
+    pub warmth: WarmthSettings,
+    pub tape: TapeSettings,
+    pub stereo: StereoSettings,
+    pub target_lufs: f32,
+}
+
+impl Settings {
+    /// The settings for parameter values, a profile and a track's tone.
+    /// `auto_in` and `auto_drive` are the automatic levels (0 in Manual).
+    pub fn new(
+        v: &[f32],
+        profile: Profile,
+        track: &TrackTone,
+        auto_in: f32,
+        auto_drive: f32,
+    ) -> Self {
+        let get = |i: usize| v.get(i).copied().unwrap_or(PARAMS[i].default);
+        let weight = get(WEIGHT) / 100.0;
+        let warmth = get(WARMTH) / 100.0;
+        let air = get(AIR) / 100.0;
+        let glue = get(GLUE) / 100.0;
+        let width = get(WIDTH) / 100.0;
+        let clarity = get(CLARITY) / 100.0;
+        let tape = get(TAPE) / 100.0;
+        let manual = get(LEVEL_MODE) >= 0.5;
+        let (auto_in, auto_drive) = if manual {
+            (0.0, 0.0)
+        } else {
+            (auto_in, auto_drive)
+        };
+        // Weight: a low shelf, a little dip above it to keep it clear, a
+        // firmer low band; leaner raises the low cut.
+        let mut lowcut = get(LOWCUT);
+        if weight < 0.0 {
+            lowcut = lowcut.max(20.0 - 30.0 * weight);
+        }
+        let low_db = 3.5 * weight + get(LOW_GAIN) + track.low_db;
+        let dip_db = -weight.max(0.0);
+        // Warmth: harmonics, a transformer bloom and a softer top.
+        let kind = get(WARMTH_KIND).round() as usize;
+        let bloom_db = if kind == 2 {
+            1.2 * warmth
+        } else {
+            0.4 * warmth
+        };
+        let soft_top_db = -1.2 * warmth - 0.6 * tape;
+        let mut high_db = 3.5 * air + get(HIGH_GAIN) + track.air_db;
+        let mut deess = get(DEESS) / 100.0 + 0.35 * air.max(0.0);
+        let mut mono = get(MONO_BELOW);
+        let mut clip = get(CLIP) / 100.0;
+        let mut ceiling = get(CEILING);
+        let mut target = get(LOUDNESS);
+        let mut drive = auto_drive + get(DRIVE);
+        match profile {
+            Profile::Master => {}
+            Profile::Vinyl => {
+                mono = mono.max(150.0);
+                deess = (deess + 0.3).min(1.0);
+                high_db = high_db.min(1.5);
+                clip = 0.0;
+                ceiling = ceiling.min(-1.0);
+                if target > VINYL_MAX_LUFS {
+                    drive -= target - VINYL_MAX_LUFS;
+                    target = VINYL_MAX_LUFS;
+                }
+            }
+            Profile::Tape => {
+                clip = 0.0;
+                ceiling = ceiling.min(-3.0);
+                if target > TAPE_MAX_LUFS {
+                    drive -= target - TAPE_MAX_LUFS;
+                    target = TAPE_MAX_LUFS;
+                }
+            }
+        }
+        let side = if width >= 0.0 {
+            1.0 + 0.6 * width
+        } else {
+            1.0 + 0.5 * width
+        };
+        let glue_on = glue > 0.001;
+        Settings {
+            input_db: auto_in + get(INPUT) + track.trim_db,
+            drive_db: drive,
+            ceiling_db: ceiling,
+            release_ms: get(LIM_RELEASE),
+            clip,
+            limiter: true,
+            dc: get(DC_BLOCK) >= 0.5,
+            linear: get(EQ_PHASE) >= 0.5,
+            tone: ToneSettings {
+                lowcut,
+                low_freq: get(LOW_FREQ),
+                low_db,
+                dip_db,
+                mid_freq: get(MID_FREQ),
+                mid_db: get(MID_GAIN),
+                mid_q: get(MID_Q),
+                high_freq: get(HIGH_FREQ),
+                high_db,
+                tilt_db: get(TILT) + track.tilt_db - 0.6 * warmth,
+                bloom_db,
+                soft_top_db,
+            },
+            dynamics: DynSettings {
+                mud_freq: get(MUD_FREQ),
+                mud_depth: 4.0 * clarity,
+                mud_static: 0.3,
+                res_freq: get(RES_FREQ),
+                res_depth: 3.5 * clarity,
+                deess_freq: get(DEESS_FREQ),
+                deess_depth: 6.0 * deess,
+            },
+            mb: MbSettings {
+                amount: [
+                    (get(MB_AMOUNT) / 100.0 + 0.35 * weight.max(0.0) + 0.2 * glue).min(1.0),
+                    (get(MB_AMOUNT) / 100.0 + 0.1 * glue).min(1.0),
+                    (get(MB_AMOUNT) / 100.0 + 0.25 * clarity + 0.1 * glue).min(1.0),
+                ],
+                xlow: get(MB_XLOW),
+                xhigh: get(MB_XHIGH),
+            },
+            glue: GlueSettings {
+                amount: if glue_on { glue } else { 0.0 },
+                ratio: GLUE_RATIO_VALUES[(get(GLUE_RATIO).round() as usize).min(3)],
+                attack_ms: get(GLUE_ATTACK),
+                release_ms: GLUE_RELEASE_MS[(get(GLUE_RELEASE).round() as usize).min(4)],
+                mix: get(GLUE_MIX) / 100.0,
+            },
+            warmth: WarmthSettings {
+                amount: warmth,
+                kind: kind.min(2),
+            },
+            tape: TapeSettings {
+                amount: tape,
+                speed: (get(TAPE_SPEED).round() as usize).min(3),
+                formula: (get(TAPE_FORMULA).round() as usize).min(4),
+                wow: get(TAPE_WOW) / 100.0,
+                hiss_db: if get(TAPE_HISS) > -89.5 {
+                    Some(get(TAPE_HISS))
+                } else {
+                    None
+                },
+            },
+            stereo: StereoSettings {
+                side,
+                mono_below: if mono > 20.5 { mono } else { 0.0 },
+                side_air_db: get(SIDE_AIR),
+            },
+            target_lufs: target,
+        }
+    }
+}
+
+/// The preview stage (real time listening only).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PreviewSettings {
+    pub mode: usize,
+    /// Gain for the streaming preview (dB), worked out by the caller from
+    /// the measured loudness.
+    pub stream_gain_db: f32,
+    /// Dither for the CD preview (0 TPDF, 1 shaped).
+    pub shaped: bool,
+}
+
+pub struct Chain {
+    sr: f32,
+    in_gain: Smooth,
+    dc: DcBlock,
+    tone: ToneEq,
+    dyn_eq: DynEq,
+    mb: Multiband,
+    glue: Glue,
+    warmth: Warmth,
+    tape: Tape,
+    stereo: Stereo,
+    drive: Smooth,
+    clip: SoftClip,
+    pub limiter: Limiter,
+    /// The tone EQ runs outside (a linear phase FIR in an offline render).
+    pub external_eq: bool,
+    // Preview.
+    pv_tape: Tape,
+    pv_band: [[Section; 2]; 2],
+    pv_gain: Smooth,
+    pv_fade: [Fade; 4],
+    dither: crate::dither::Dither,
+    // Work buffers.
+    bl: Vec<f64>,
+    br: Vec<f64>,
+    prepared: bool,
+}
+
+/// The largest block `process` takes at once (longer ones are split).
+pub const MAX_BLOCK: usize = 1024;
+
+impl Chain {
+    pub fn new(sr: f32) -> Self {
+        let lp = Coefs::low_pass(sr, (19500.0f32).min(sr * 0.45), 0.54);
+        let lp2 = Coefs::low_pass(sr, (19500.0f32).min(sr * 0.45), 1.31);
+        let g = coef(sr, 20.0);
+        Chain {
+            sr,
+            in_gain: Smooth::new(1.0, g),
+            dc: DcBlock::new(sr),
+            tone: ToneEq::new(sr),
+            dyn_eq: DynEq::new(sr),
+            mb: Multiband::new(sr),
+            glue: Glue::new(sr),
+            warmth: Warmth::new(sr),
+            tape: Tape::new(sr),
+            stereo: Stereo::new(sr),
+            drive: Smooth::new(1.0, g),
+            clip: SoftClip::new(sr),
+            limiter: Limiter::new(sr),
+            external_eq: false,
+            pv_tape: Tape::new(sr),
+            pv_band: [[Section::new(lp), Section::new(lp2)]; 2],
+            pv_gain: Smooth::new(1.0, coef(sr, 200.0)),
+            pv_fade: [
+                Fade::new(0.0, sr, 30.0),
+                Fade::new(0.0, sr, 30.0),
+                Fade::new(0.0, sr, 30.0),
+                Fade::new(0.0, sr, 30.0),
+            ],
+            dither: crate::dither::Dither::new(16, crate::dither::DitherKind::Tpdf, 0x51ed_270b),
+            bl: vec![0.0; MAX_BLOCK],
+            br: vec![0.0; MAX_BLOCK],
+            prepared: false,
+        }
+    }
+
+    pub fn sample_rate(&self) -> f32 {
+        self.sr
+    }
+
+    /// The chain's delay in samples: the tape line, the limiter's
+    /// look-ahead and the three linear phase oversamplers (warmth, tape,
+    /// soft clip).
+    pub fn latency(&self) -> usize {
+        self.tape.latency() + self.limiter.latency() + 3 * crate::os::DELAY
+    }
+
+    pub fn reset(&mut self) {
+        self.dc.reset();
+        self.tone.reset();
+        self.dyn_eq.reset();
+        self.mb.reset();
+        self.glue.reset();
+        self.warmth.reset();
+        self.tape.reset();
+        self.stereo.reset();
+        self.clip.reset();
+        self.limiter.reset();
+        self.pv_tape.reset();
+        for ch in self.pv_band.iter_mut() {
+            for s in ch.iter_mut() {
+                s.reset();
+            }
+        }
+    }
+
+    /// Settle every smoothed setting at once (before a render, after a reset).
+    pub fn prepare(&mut self, s: &Settings) {
+        self.in_gain.v = db_to_gain(s.input_db);
+        self.drive.v = db_to_gain(s.drive_db);
+        self.tone.jump(&s.tone);
+        self.mb.jump(&s.mb);
+        self.glue.jump(&s.glue);
+        self.warmth.jump(&s.warmth);
+        self.tape.jump(&s.tape);
+        self.stereo.jump(&s.stereo);
+        self.clip.jump(s.clip);
+        self.limiter
+            .set(s.limiter, 0.0, s.ceiling_db, s.release_ms, true);
+        self.limiter.jump();
+        self.prepared = true;
+    }
+
+    /// Everything up to the drive, in place (f32 in and out).
+    pub fn process_pre(&mut self, s: &Settings, l: &mut [f32], r: &mut [f32]) {
+        if !self.prepared {
+            self.prepare(s);
+        }
+        for (cl, cr) in l.chunks_mut(CHUNK).zip(r.chunks_mut(CHUNK)) {
+            let n = cl.len();
+            let gt = db_to_gain(s.input_db);
+            for i in 0..n {
+                let g = self.in_gain.next(gt) as f64;
+                let (a, b) = self.dc.tick(s.dc, cl[i] as f64 * g, cr[i] as f64 * g);
+                self.bl[i] = a;
+                self.br[i] = b;
+            }
+            let (bl, br) = (&mut self.bl[..n], &mut self.br[..n]);
+            if !self.external_eq {
+                self.tone.update(&s.tone);
+                for i in 0..n {
+                    let (a, b) = self.tone.tick(bl[i], br[i]);
+                    bl[i] = a;
+                    br[i] = b;
+                }
+            }
+            self.dyn_eq.process(&s.dynamics, bl, br);
+            self.mb.process(&s.mb, bl, br);
+            self.glue.process(&s.glue, bl, br);
+            self.warmth.process(&s.warmth, bl, br);
+            self.tape.process(&s.tape, bl, br);
+            self.stereo.process(&s.stereo, bl, br);
+            for i in 0..n {
+                cl[i] = bl[i] as f32;
+                cr[i] = br[i] as f32;
+            }
+        }
+    }
+
+    /// Drive, soft clip and the limiter, in place. `drive_db` is the total
+    /// drive (the solver tries several).
+    pub fn process_post(&mut self, s: &Settings, drive_db: f32, l: &mut [f32], r: &mut [f32]) {
+        let ceiling = db_to_gain(s.ceiling_db);
+        let dt = db_to_gain(drive_db);
+        for (cl, cr) in l.chunks_mut(CHUNK).zip(r.chunks_mut(CHUNK)) {
+            for i in 0..cl.len() {
+                let g = self.drive.next(dt);
+                cl[i] *= g;
+                cr[i] *= g;
+            }
+            self.clip.process(s.clip, ceiling, cl, cr);
+            self.limiter
+                .set(s.limiter, 0.0, s.ceiling_db, s.release_ms, true);
+            for i in 0..cl.len() {
+                let (a, b) = self.limiter.tick(cl[i], cr[i]);
+                cl[i] = a;
+                cr[i] = b;
+            }
+        }
+    }
+
+    /// The whole chain in place.
+    pub fn process(&mut self, s: &Settings, l: &mut [f32], r: &mut [f32]) {
+        for (cl, cr) in l.chunks_mut(MAX_BLOCK).zip(r.chunks_mut(MAX_BLOCK)) {
+            self.process_pre(s, cl, cr);
+            self.process_post(s, s.drive_db, cl, cr);
+        }
+    }
+
+    /// The listening preview after the master (real time only).
+    pub fn process_preview(&mut self, p: &PreviewSettings, l: &mut [f32], r: &mut [f32]) {
+        if p.mode == PREVIEW_OFF && self.pv_fade.iter().all(|f| f.v <= 0.0) {
+            return;
+        }
+        let tape = TapeSettings {
+            amount: 0.45,
+            speed: 0,
+            formula: 0,
+            wow: 0.6,
+            hiss_db: Some(-72.0),
+        };
+        let gain_t = if p.mode == PREVIEW_STREAM {
+            db_to_gain(p.stream_gain_db)
+        } else {
+            1.0
+        };
+        for (cl, cr) in l.chunks_mut(MAX_BLOCK).zip(r.chunks_mut(MAX_BLOCK)) {
+            let n = cl.len();
+            // Tape duplication: a cassette after the master.
+            if p.mode == PREVIEW_TAPE || self.pv_fade[1].v > 0.0 {
+                let (bl, br) = (&mut self.bl[..n], &mut self.br[..n]);
+                for i in 0..n {
+                    bl[i] = cl[i] as f64;
+                    br[i] = cr[i] as f64;
+                }
+                for (a, b) in bl.chunks_mut(CHUNK).zip(br.chunks_mut(CHUNK)) {
+                    self.pv_tape.process(&tape, a, b);
+                }
+                for i in 0..n {
+                    let f = self.pv_fade[1].next(if p.mode == PREVIEW_TAPE { 1.0 } else { 0.0 });
+                    cl[i] += (bl[i] as f32 - cl[i]) * f;
+                    cr[i] += (br[i] as f32 - cr[i]) * f;
+                }
+            }
+            for i in 0..n {
+                // Streaming: the platform's level.
+                let g = self.pv_gain.next(gain_t);
+                let (mut a, mut b) = (cl[i] * g, cr[i] * g);
+                // Codec: the band an encoder keeps (an approximation;
+                // the app renders the real codec).
+                let fc = self.pv_fade[3].next(if p.mode == PREVIEW_CODEC { 1.0 } else { 0.0 });
+                if fc > 0.0 {
+                    let x = crate::filters::cascade(&mut self.pv_band[0], a as f64) as f32;
+                    let y = crate::filters::cascade(&mut self.pv_band[1], b as f64) as f32;
+                    a += (x - a) * fc;
+                    b += (y - b) * fc;
+                }
+                // CD: 16-bit dither (the rate stays the session's).
+                let fd = self.pv_fade[0].next(if p.mode == PREVIEW_CD { 1.0 } else { 0.0 });
+                if fd > 0.0 {
+                    let kind = if p.shaped {
+                        crate::dither::DitherKind::Shaped
+                    } else {
+                        crate::dither::DitherKind::Tpdf
+                    };
+                    self.dither.set_kind(kind);
+                    let (x, y) = self.dither.tick(a, b);
+                    if fd >= 1.0 {
+                        a = x;
+                        b = y;
+                    } else {
+                        a += (x - a) * fd;
+                        b += (y - b) * fd;
+                    }
+                }
+                cl[i] = a;
+                cr[i] = b;
+            }
+        }
+    }
+
+    /// Gain reduction the blocks did since the last call (dB): dynamic EQ
+    /// (mud, harsh, ess), multiband (low, mid, high), glue, limiter.
+    pub fn take_reduction(&mut self) -> [f32; 8] {
+        let d = self.dyn_eq.peak_gr;
+        let m = self.mb.peak_gr;
+        let out = [
+            d[0],
+            d[1],
+            d[2],
+            m[0],
+            m[1],
+            m[2],
+            self.glue.peak_gr,
+            self.limiter.peak_gr,
+        ];
+        self.dyn_eq.peak_gr = [0.0; 3];
+        self.mb.peak_gr = [0.0; 3];
+        self.glue.peak_gr = 0.0;
+        self.limiter.peak_gr = 0.0;
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn noise_mix(sr: f32, secs: f32) -> (Vec<f32>, Vec<f32>) {
+        let n = (sr * secs) as usize;
+        let mut nz = niruaudio::dsp::Noise::new(7);
+        let mut l = Vec::with_capacity(n);
+        let mut r = Vec::with_capacity(n);
+        for i in 0..n {
+            let t = i as f32 / sr;
+            let kick = (std::f32::consts::TAU * 55.0 * t).sin() * (-(t % 0.5) * 12.0).exp();
+            let a = 0.25 * kick + 0.05 * nz.next();
+            let b = 0.25 * kick + 0.05 * nz.next();
+            l.push(a);
+            r.push(b);
+        }
+        (l, r)
+    }
+
+    #[test]
+    fn neutral_settings_are_a_pure_delay() {
+        let sr = 48000.0;
+        let v = defaults();
+        let s = Settings::new(&v, Profile::Master, &TrackTone::default(), 0.0, 0.0);
+        let mut c = Chain::new(sr);
+        c.prepare(&s);
+        let n = 48000;
+        let mut l = vec![0.0f32; n];
+        l[1000] = 0.5;
+        let mut r = l.clone();
+        c.process(&s, &mut l, &mut r);
+        let (pos, peak) =
+            l.iter().enumerate().fold(
+                (0, 0.0f32),
+                |m, (i, v)| if v.abs() > m.1 { (i, v.abs()) } else { m },
+            );
+        assert_eq!(pos - 1000, c.latency(), "peak {peak}");
+    }
+
+    #[test]
+    fn limiter_holds_the_ceiling_with_everything_on() {
+        let sr = 48000.0;
+        let mut v = defaults();
+        for m in MACROS {
+            v[m] = if PARAMS[m].min < 0.0 { 60.0 } else { 70.0 };
+        }
+        v[LOUDNESS] = -8.0;
+        v[CLIP] = 50.0;
+        let s = Settings::new(&v, Profile::Master, &TrackTone::default(), 0.0, 12.0);
+        let mut c = Chain::new(sr);
+        let (mut l, mut r) = noise_mix(sr, 4.0);
+        c.process(&s, &mut l, &mut r);
+        let peak = l.iter().chain(r.iter()).fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(peak <= db_to_gain(-1.0) * 1.001, "{peak}");
+        assert!(l.iter().all(|v| v.is_finite()));
+    }
+}

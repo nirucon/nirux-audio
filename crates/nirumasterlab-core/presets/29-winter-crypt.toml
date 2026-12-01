@@ -1,0 +1,13 @@
+# Wintry dungeon synth: wide pads with air on the sides, quiet and dynamic.
+name = "Winter Crypt"
+category = "Dungeon Synth"
+
+[params]
+loudness = -15
+weight = 5
+warmth = 15
+air = 20
+glue = 10
+width = 40
+clarity = 15
+side_air = 1

@@ -1,0 +1,13 @@
+# Epic doom: big and wide, choirs and leads with some air, lows mono.
+name = "Epic Doom Hall"
+category = "Doom"
+
+[params]
+loudness = -12
+weight = 30
+warmth = 25
+air = 15
+glue = 30
+width = 30
+clarity = 30
+mono_below = 120

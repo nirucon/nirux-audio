@@ -1,0 +1,15 @@
+# Funeral doom on a slow reel: dark top, heavy transformer lows, earth and dust.
+name = "Grave Earth Tape"
+category = "Funeral Doom"
+
+[params]
+loudness = -14
+weight = 45
+warmth = 35
+warmth_kind = "Transformer"
+air = -20
+glue = 25
+width = 20
+clarity = 35
+tape = 30
+tape_speed = "7.5 ips"

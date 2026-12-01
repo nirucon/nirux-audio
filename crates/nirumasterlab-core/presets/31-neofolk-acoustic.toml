@@ -1,0 +1,13 @@
+# Neofolk: acoustic guitars and voice, open and natural, gentle valve.
+name = "Neofolk Acoustic"
+category = "Pagan and Neofolk"
+
+[params]
+loudness = -15
+weight = 5
+warmth = 20
+air = 25
+glue = 15
+width = 15
+clarity = 25
+deess = 25

@@ -1,0 +1,12 @@
+# A loud CD master: dense, clipped and limited, -0.5 dBTP.
+name = "CD Loud Master"
+category = "Delivery"
+
+[params]
+loudness = -9
+ceiling = -0.5
+weight = 15
+air = 10
+glue = 45
+clarity = 30
+clip = 40

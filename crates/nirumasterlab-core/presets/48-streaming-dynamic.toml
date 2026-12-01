@@ -1,0 +1,12 @@
+# For streaming: at the platforms' level so nothing gets turned down, dynamics kept, a little extra air and width.
+name = "Streaming Dynamic"
+category = "Delivery"
+
+[params]
+loudness = -14
+ceiling = -1
+weight = 10
+air = 15
+width = 15
+glue = 20
+clarity = 15

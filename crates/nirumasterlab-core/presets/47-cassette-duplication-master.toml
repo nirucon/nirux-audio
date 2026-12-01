@@ -1,0 +1,13 @@
+# For duplication to cassette: headroom, a slightly lifted top to make up for the tape.
+name = "Cassette Duplication Master"
+category = "Delivery"
+
+[params]
+loudness = -14
+ceiling = -3
+weight = 10
+warmth = 15
+air = 10
+glue = 25
+clarity = 20
+deess = 25

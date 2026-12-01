@@ -1,0 +1,12 @@
+# Quiet drone and soundscapes: wide, warm, barely limited.
+name = "Endless Hum"
+category = "Drone"
+
+[params]
+loudness = -18
+weight = 20
+warmth = 15
+air = 10
+width = 40
+clarity = 15
+tape = 15

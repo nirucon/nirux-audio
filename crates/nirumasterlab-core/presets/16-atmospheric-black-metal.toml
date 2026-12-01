@@ -1,0 +1,14 @@
+# Atmospheric black metal: tremolo guitars clear without harshness, wide, synths in the air.
+name = "Atmospheric Black Metal"
+category = "Black Metal"
+
+[params]
+loudness = -12
+warmth = 15
+air = 15
+glue = 30
+width = 35
+clarity = 45
+deess = 35
+res_freq = 4000
+mono_below = 120

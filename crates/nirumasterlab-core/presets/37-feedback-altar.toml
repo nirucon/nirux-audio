@@ -1,0 +1,14 @@
+# Guitar drone: transformer saturation, harsh feedback peaks held back.
+name = "Feedback Altar"
+category = "Drone"
+
+[params]
+loudness = -13
+weight = 25
+warmth = 40
+warmth_kind = "Transformer"
+air = -10
+glue = 15
+width = 20
+clarity = 40
+mb_amount = 20

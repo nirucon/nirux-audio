@@ -1,0 +1,20 @@
+[package]
+name = "nirumasterlab-core"
+description = "NIRUMASTERLAB's shared core: the mastering chain, analysis, offline render, sample rate conversion, dither, deliverables and their checks, DDP, reports and project files"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+niruaudio.workspace = true
+libc = "0.2"
+# Decoders for importing mixes (all pure Rust), as NIRUSAMPLE uses them:
+# FLAC (Apache-2.0), Ogg Vorbis (MIT or Apache-2.0), MP3 (MIT or Apache-2.0).
+claxon = "0.4.3"
+lewton = { version = "0.10.2", default-features = false, features = ["ogg"] }
+nanomp3 = ">=0.1.1, <0.2"
+
+[dev-dependencies]
+niruaudio = { workspace = true, features = ["snap"] }

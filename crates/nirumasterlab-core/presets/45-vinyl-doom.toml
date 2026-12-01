@@ -1,0 +1,14 @@
+# Doom for lacquer: mono lows to 150 Hz, sibilance and top tamed, no clipping, moderate level.
+name = "Vinyl Doom"
+category = "Delivery"
+
+[params]
+loudness = -13
+weight = 30
+warmth = 30
+air = -10
+glue = 30
+clarity = 35
+deess = 30
+mono_below = 150
+ceiling = -1.5

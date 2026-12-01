@@ -1,0 +1,17 @@
+# Doom: weight without mud. Transformer lows, a slow glue, the mud band watched closely.
+name = "Doom Weight"
+category = "Doom"
+
+[params]
+loudness = -10.5
+weight = 45
+warmth = 35
+warmth_kind = "Transformer"
+air = -10
+glue = 40
+glue_attack = 30
+width = 10
+clarity = 40
+mud_freq = 220
+mono_below = 140
+tape = 15

@@ -1,0 +1,16 @@
+# Raw black metal: thin and cold on purpose, cassette grit, the fizz kept from cutting.
+name = "Raw Black Metal"
+category = "Black Metal"
+
+[params]
+loudness = -12
+weight = -30
+warmth = 30
+glue = 20
+width = 15
+clarity = 35
+tape = 40
+tape_speed = "Cassette"
+tape_formula = "Ferric"
+deess = 30
+res_freq = 4500

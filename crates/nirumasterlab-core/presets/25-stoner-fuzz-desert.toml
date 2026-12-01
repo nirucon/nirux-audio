@@ -1,0 +1,14 @@
+# Stoner doom: fuzz with room to breathe, tube and tape, some sparkle on the cymbals.
+name = "Stoner Fuzz Desert"
+category = "Sludge and Stoner"
+
+[params]
+loudness = -10.5
+weight = 30
+warmth = 40
+air = 10
+glue = 40
+width = 15
+clarity = 30
+tape = 30
+mono_below = 120

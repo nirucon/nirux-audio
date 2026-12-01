@@ -1,0 +1,15 @@
+# Very low tunings: the mud band lower, the lows held steady by the multiband, wide mono floor.
+name = "Brutal Low Tuned"
+category = "Death Metal"
+
+[params]
+loudness = -9.5
+weight = 35
+warmth = 20
+air = 10
+glue = 50
+width = 5
+clarity = 60
+mud_freq = 250
+mb_amount = 40
+mono_below = 150

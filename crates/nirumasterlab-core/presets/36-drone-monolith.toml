@@ -1,0 +1,12 @@
+# Drone: huge and still, the dynamics untouched, the sub kept centred.
+name = "Drone Monolith"
+category = "Drone"
+
+[params]
+loudness = -16
+weight = 30
+warmth = 20
+width = 30
+clarity = 25
+mono_below = 80
+lim_release = 600

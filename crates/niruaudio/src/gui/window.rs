@@ -140,6 +140,27 @@ impl EditorWindow {
     }
 }
 
+/// Run an editor as a standalone app's main window on the calling thread
+/// until the window is closed or `stop` is set. `icon` is `_NET_WM_ICON`
+/// data (width, height, ARGB pixels).
+pub fn run_app(
+    spec: EditorSpec,
+    info: &'static PluginInfo,
+    params: &'static [ParamInfo],
+    factory: &'static [&'static str],
+    shared: Arc<Shared>,
+    title: &str,
+    icon: Option<&[u32]>,
+    stop: &AtomicBool,
+) -> Result<(), String> {
+    let editor = Editor::new(spec, info, params, factory, shared, auto_scale());
+    let mut w = Window::create_toplevel(editor, title, info.slug, icon)?;
+    let requests = Requests::default();
+    w.run(stop, &requests, None);
+    w.close();
+    Ok(())
+}
+
 impl Drop for EditorWindow {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
@@ -164,6 +185,10 @@ struct Window {
     shm: Option<Shm>,
     /// Uploads were sent since the last sync with the server.
     sent: bool,
+    /// A top-level window (the standalone app): the WM_DELETE_WINDOW atom.
+    delete_atom: Option<u32>,
+    /// The window manager asked a top-level window to close.
+    closed: bool,
 }
 
 /// A shared memory segment the size of the window, attached to the server.
@@ -286,7 +311,118 @@ impl Window {
             visible: true,
             shm: None,
             sent: false,
+            delete_atom: None,
+            closed: false,
         })
+    }
+
+    /// A top-level window for a standalone app: titled, with the window
+    /// manager's close button, a fixed size and an optional icon
+    /// (`_NET_WM_ICON`: width, height, then ARGB pixels).
+    fn create_toplevel(
+        editor: Editor,
+        title: &str,
+        class: &str,
+        icon: Option<&[u32]>,
+    ) -> Result<Window, String> {
+        use x11rb::protocol::xproto::{AtomEnum, PropMode};
+        use x11rb::wrapper::ConnectionExt as _;
+        let root = {
+            let (conn, screen) = RustConnection::connect(None).map_err(|e| format!("X11: {e}"))?;
+            let r = conn.setup().roots.get(screen).ok_or("no X11 screen")?.root;
+            drop(conn);
+            r
+        };
+        let mut w = Window::create(root, editor)?;
+        let atom = |name: &str| -> Option<u32> {
+            Some(
+                w.conn
+                    .intern_atom(false, name.as_bytes())
+                    .ok()?
+                    .reply()
+                    .ok()?
+                    .atom,
+            )
+        };
+        let protocols = atom("WM_PROTOCOLS");
+        let delete = atom("WM_DELETE_WINDOW");
+        let utf8 = atom("UTF8_STRING");
+        let net_name = atom("_NET_WM_NAME");
+        let net_icon = atom("_NET_WM_ICON");
+        let pid_atom = atom("_NET_WM_PID");
+        let win = w.win;
+        let _ = w.conn.change_property8(
+            PropMode::REPLACE,
+            win,
+            AtomEnum::WM_NAME,
+            AtomEnum::STRING,
+            title.as_bytes(),
+        );
+        if let (Some(n), Some(u)) = (net_name, utf8) {
+            let _ = w
+                .conn
+                .change_property8(PropMode::REPLACE, win, n, u, title.as_bytes());
+        }
+        let mut cls = Vec::new();
+        cls.extend_from_slice(class.as_bytes());
+        cls.push(0);
+        cls.extend_from_slice(title.as_bytes());
+        cls.push(0);
+        let _ = w.conn.change_property8(
+            PropMode::REPLACE,
+            win,
+            AtomEnum::WM_CLASS,
+            AtomEnum::STRING,
+            &cls,
+        );
+        if let (Some(p), Some(d)) = (protocols, delete) {
+            let _ = w
+                .conn
+                .change_property32(PropMode::REPLACE, win, p, AtomEnum::ATOM, &[d]);
+            w.delete_atom = Some(d);
+        }
+        if let (Some(a), Some(px)) = (net_icon, icon) {
+            let _ = w
+                .conn
+                .change_property32(PropMode::REPLACE, win, a, AtomEnum::CARDINAL, px);
+        }
+        if let Some(a) = pid_atom {
+            let _ = w.conn.change_property32(
+                PropMode::REPLACE,
+                win,
+                a,
+                AtomEnum::CARDINAL,
+                &[std::process::id()],
+            );
+        }
+        w.size_hints();
+        let _ = w.conn.flush();
+        Ok(w)
+    }
+
+    /// A top-level window keeps the editor's size (WM_NORMAL_HINTS with
+    /// equal minimum and maximum).
+    fn size_hints(&self) {
+        use x11rb::protocol::xproto::{AtomEnum, PropMode};
+        use x11rb::wrapper::ConnectionExt as _;
+        if self.delete_atom.is_none() {
+            return;
+        }
+        let (w, h) = self.editor.size();
+        // flags: PMinSize (16) | PMaxSize (32); then x, y, w, h, min w/h, max w/h, ...
+        let mut hints = [0u32; 18];
+        hints[0] = 16 | 32;
+        hints[5] = w;
+        hints[6] = h;
+        hints[7] = w;
+        hints[8] = h;
+        let _ = self.conn.change_property32(
+            PropMode::REPLACE,
+            self.win,
+            AtomEnum::WM_NORMAL_HINTS,
+            AtomEnum::WM_SIZE_HINTS,
+            &hints,
+        );
     }
 
     fn keysym(&self, code: u8, shift: bool) -> u32 {
@@ -413,7 +549,7 @@ impl Window {
             self.upload(x, y, w, h);
         }
         let _ = self.conn.flush();
-        while !stop.load(Ordering::Acquire) {
+        while !stop.load(Ordering::Acquire) && !self.closed {
             let busy = self.editor.busy();
             let timeout = if !self.visible {
                 250
@@ -459,6 +595,7 @@ impl Window {
                 if let Some(f) = on_resize {
                     f(size.0, size.1);
                 }
+                self.size_hints();
                 let (w, h) = size;
                 self.upload(0, 0, w as i32, h as i32);
             }
@@ -542,6 +679,13 @@ impl Window {
                 self.visible = e.state != x11rb::protocol::xproto::Visibility::FULLY_OBSCURED;
             }
             Event::UnmapNotify(_) => self.visible = false,
+            Event::ClientMessage(e) => {
+                if self.delete_atom.is_some()
+                    && e.data.as_data32()[0] == self.delete_atom.unwrap_or(0)
+                {
+                    self.closed = true;
+                }
+            }
             Event::MapNotify(_) => self.visible = true,
             _ => {}
         }

@@ -1,0 +1,14 @@
+# The nineties CD: louder, brighter, digital and tight, clipped a little.
+name = "90s CD Era"
+category = "Vintage"
+
+[params]
+loudness = -10
+weight = 15
+warmth = 10
+air = 20
+glue = 40
+width = 10
+clarity = 25
+clip = 20
+mb_amount = 20
