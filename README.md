@@ -865,6 +865,13 @@ plugin window lives inside the DAW's window, which handles drops itself).
 
 ## Install
 
+NIRUX installs the prebuilt bundle from the GitHub release
+(`nirux-audio-VERSION-x86_64-linux.tar.gz`, checked against the SHA-256 that
+NIRUX pins): no cargo and no build, a few seconds. To install a
+downloaded bundle yourself, unpack it and run
+`./install.sh --prebuilt .` in its folder. The steps below build from
+source.
+
 On NIRUX:
 
 ```sh

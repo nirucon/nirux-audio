@@ -89,7 +89,7 @@ jobs:
           test ! -e "$T/.local/bin/nirumasterlab"
           test ! -e "$T/.local/share/applications/nirumasterlab.desktop"
       - name: Shell scripts
-        run: bash -n install.sh && bash -n uninstall.sh && bash -n bin/nirux-audio
+        run: bash -n install.sh && bash -n uninstall.sh && bash -n tools/bundle.sh && bash -n bin/nirux-audio
 
   msrv:
     # Cargo.toml declares rust-version 1.85, which is also Debian 13's rustc.

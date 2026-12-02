@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.14.2 (2026-12-02)
+
+- Every release now carries a prebuilt x86_64 Linux bundle,
+  `nirux-audio-VERSION-x86_64-linux.tar.gz` with its `.sha256`. It is built on
+  Debian 12 and needs glibc 2.36 or newer (Debian 12 and 13, Arch, Void
+  glibc). NIRUX installs it in seconds instead of building with cargo.
+- `./install.sh --prebuilt DIR` installs an unpacked bundle after checking
+  every file against its MANIFEST, with the same files and steps as before.
+  Plain `./install.sh` still builds from source.
+- `tools/bundle.sh` makes the bundle; the release workflow runs it for
+  every tag.
+
 ## 0.14.1 (2026-12-02)
 
 - Fixed: NIRUX AUDIO 0.14.0 did not install on Debian 13. Its Rust 1.85

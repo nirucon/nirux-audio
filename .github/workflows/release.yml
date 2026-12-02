@@ -1,0 +1,61 @@
+name: Release
+# A v* tag builds the prebuilt x86_64 Linux bundle that NIRUX installs
+# (tools/bundle.sh) and publishes it with its .sha256 as release assets.
+# Run by hand (workflow_dispatch) it builds and checks without publishing.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+permissions:
+  contents: write
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    # Debian 12 is the glibc baseline (2.36): one bundle runs on Debian 12
+    # and 13, Arch and Void (glibc). Nothing is kept as an Actions artifact;
+    # the bundle goes to the release only.
+    container: rust:1-bookworm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Trust the checkout (the container runs as root)
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Build the bundle
+        run: bash tools/bundle.sh dist
+      - name: The tag names this version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: test -f "dist/nirux-audio-${GITHUB_REF_NAME#v}-x86_64-linux.tar.gz"
+      - name: Install into a temporary home as a user, then uninstall
+        run: |
+          useradd -m tester
+          D=$(ls -d "$PWD"/dist/*-x86_64-linux)
+          chmod -R a+rX dist
+          runuser -u tester -- env HOME=/home/tester bash "$D/install.sh" --prebuilt "$D" --no-deps
+          runuser -u tester -- env HOME=/home/tester /home/tester/.local/bin/nirux-audio --version
+          runuser -u tester -- env HOME=/home/tester /home/tester/.local/bin/nirumasterlab --version
+          test -f /home/tester/.clap/NIRUTAPE.clap
+          runuser -u tester -- env HOME=/home/tester bash "$D/uninstall.sh"
+          test ! -e /home/tester/.local/bin/nirux-audio
+      - name: Release notes from CHANGELOG.md
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          v=${GITHUB_REF_NAME#v}
+          awk -v v="$v" '
+            /^#+ / { n = match($0, /^#+/) ? RLENGTH : 0
+                     if (on && n <= level) exit
+                     if (!on && index($0, v)) { on = 1; level = n; next } }
+            on' CHANGELOG.md > notes.md
+          printf '\nPrebuilt for x86_64 Linux (glibc %s or newer): `%s`. NIRUX installs it after checking its SHA-256.\n' \
+            "$(awk '$1 == "glibc" {print $2}' dist/*-x86_64-linux/MANIFEST)" "$(basename dist/*.tar.gz)" >> notes.md
+          cat notes.md
+      - name: Publish
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          body_path: notes.md
+          make_latest: true
+          files: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256

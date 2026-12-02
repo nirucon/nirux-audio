@@ -14,6 +14,9 @@
 #                           and install
 #   ./install.sh --yes      install missing packages without asking
 #   ./install.sh --no-deps  never install system packages
+#   ./install.sh --prebuilt DIR
+#                           install a release bundle instead of building
+#                           (no cargo needed; NIRUX does this)
 #
 # Build packages per distribution (installed with sudo when missing):
 #   Debian/Ubuntu: cargo   Arch: rust   Void: cargo
@@ -23,21 +26,54 @@ cd "$ROOT"
 BIN="$HOME/.local/bin"
 B=$'\033[1m'; G=$'\033[32m'; Y=$'\033[33m'; R=$'\033[31m'; N=$'\033[0m'
 
+# ./install.sh --prebuilt DIR installs the programs of a release bundle (the
+# GitHub release asset nirux-audio-VERSION-x86_64-linux.tar.gz, made by
+# tools/bundle.sh) instead of building them: no cargo is needed. Every file
+# must match the bundle's MANIFEST and the bundle must be this version, or
+# nothing is installed.
+prebuilt_check() {
+  local d=$1 m=$1/MANIFEST kind sum path f listed=$'\n'
+  prebuilt_fail() { printf "%sERROR%s %s\n" "$R" "$N" "$*"; exit 1; }
+  [[ -f $m ]] || prebuilt_fail "$d is not a prebuilt bundle (no MANIFEST)."
+  [[ $(awk '$1 == "name" {print $2}' "$m") == nirux-audio && $(awk '$1 == "version" {print $2}' "$m") == "$VERSION" ]] ||
+    prebuilt_fail "$d is not nirux-audio $VERSION."
+  [[ $(awk '$1 == "arch" {print $2}' "$m") == "$(uname -m)" ]] || prebuilt_fail "$d is built for another architecture."
+  while read -r kind sum path; do
+    [[ $kind == sha256 ]] || continue
+    [[ $path != /* && $path != *..* && -f $d/$path && ! -L $d/$path ]] || prebuilt_fail "$path is missing from the bundle."
+    [[ $(sha256sum "$d/$path" | awk '{print $1}') == "$sum" ]] || prebuilt_fail "checksum mismatch for $path; nothing installed."
+    listed+="$path"$'\n'
+  done < "$m"
+  while IFS= read -r f; do
+    [[ $listed == *$'\n'"$f"$'\n'* ]] || prebuilt_fail "$f is not in the bundle's MANIFEST; nothing installed."
+  done < <(cd "$d" && find prebuilt ! -type d)
+}
+
 ASSUME_YES=0
 DEPS=1
 [[ ${NIRUX_ASSUME_YES:-0} == 1 ]] && ASSUME_YES=1
-for arg in "$@"; do
+PREBUILT=""
+while [[ $# -gt 0 ]]; do
+  arg=$1; shift
   case "$arg" in
     -y|--yes) ASSUME_YES=1 ;;
     --no-deps) DEPS=0 ;;
-    -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --prebuilt) PREBUILT=${1:?--prebuilt needs the unpacked bundle folder}; shift ;;
+    --prebuilt=*) PREBUILT=${arg#--prebuilt=} ;;
+    -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) printf "%sERROR%s unknown option: %s (try --help)\n" "$R" "$N" "$arg"; exit 2 ;;
   esac
 done
 [[ $(id -u) != 0 ]] || { echo "Run ./install.sh as your own user, not root." >&2; exit 1; }
 
 VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
-printf "%sNIRUX AUDIO %s%s: the NIRUX audio plugins, built from source\n\n" "$B" "$VERSION" "$N"
+HOW="built from source"
+if [[ -n $PREBUILT ]]; then
+  [[ $PREBUILT == /* ]] || PREBUILT="$OLDPWD/$PREBUILT"
+  HOW=prebuilt
+  prebuilt_check "$PREBUILT"
+fi
+printf "%sNIRUX AUDIO %s%s: the NIRUX audio plugins, $HOW\n\n" "$B" "$VERSION" "$N"
 
 # A rustup toolchain in ~/.cargo/bin counts too.
 [[ -x "$HOME/.cargo/bin/cargo" ]] && export PATH="$PATH:$HOME/.cargo/bin"
@@ -59,7 +95,8 @@ if [[ $PM == unknown ]]; then
   fi
 fi
 
-if ! command -v cargo >/dev/null 2>&1; then
+# A prebuilt bundle needs no cargo.
+if [[ -z $PREBUILT ]] && ! command -v cargo >/dev/null 2>&1; then
   case $PM in pacman) pkg=rust ;; apt|xbps) pkg=cargo ;; *) pkg="" ;; esac
   printf "DEPENDENCIES (to build)\n  %s•%s %s\n" "$Y" "$N" "${pkg:-cargo}"
   if [[ $DEPS == 0 || -z $pkg ]]; then
@@ -111,18 +148,23 @@ if [[ $DEPS == 1 && ${#opt_missing[@]} -gt 0 && $PM != unknown ]]; then
   fi
 fi
 
-rust_ver="$( (rustc --version 2>/dev/null || true) | awk '{print $2}')"
-if [[ -z $rust_ver ]] || [[ "$(printf '%s\n%s\n' 1.85.0 "$rust_ver" | sort -V | head -1)" != 1.85.0 ]]; then
-  printf "%sERROR%s Rust 1.85 or newer is needed (found %s). Update it (rustup update) or the distribution's cargo.\n" "$R" "$N" "${rust_ver:-none}"
-  exit 1
-fi
+if [[ -n $PREBUILT ]]; then
+  # The bundle's prebuilt/ is what `xtask bundle` writes, plugins.txt included.
+  STAGE="$PREBUILT/prebuilt"
+else
+  rust_ver="$( (rustc --version 2>/dev/null || true) | awk '{print $2}')"
+  if [[ -z $rust_ver ]] || [[ "$(printf '%s\n%s\n' 1.85.0 "$rust_ver" | sort -V | head -1)" != 1.85.0 ]]; then
+    printf "%sERROR%s Rust 1.85 or newer is needed (found %s). Update it (rustup update) or the distribution's cargo.\n" "$R" "$N" "${rust_ver:-none}"
+    exit 1
+  fi
 
-STAGE="$(mktemp -d "${TMPDIR:-/tmp}/nirux-audio.XXXXXX")"
-trap 'rm -rf "$STAGE"' EXIT
-printf "Building NIRUX AUDIO %s with Rust %s…\n" "$VERSION" "$rust_ver"
-cargo build --release --locked -p xtask
-XTASK="${CARGO_TARGET_DIR:-$ROOT/target}/release/xtask"
-"$XTASK" bundle "$STAGE" > "$STAGE/plugins.txt"
+  STAGE="$(mktemp -d "${TMPDIR:-/tmp}/nirux-audio.XXXXXX")"
+  trap 'rm -rf "$STAGE"' EXIT
+  printf "Building NIRUX AUDIO %s with Rust %s…\n" "$VERSION" "$rust_ver"
+  cargo build --release --locked -p xtask
+  XTASK="${CARGO_TARGET_DIR:-$ROOT/target}/release/xtask"
+  "$XTASK" bundle "$STAGE" > "$STAGE/plugins.txt"
+fi
 
 # Replace a file or folder in one step: a DAW that has the old plugin
 # loaded keeps it until it restarts or rescans.
