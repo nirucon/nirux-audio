@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.14.1 (2026-12-02)
+
+- Fixed: NIRUX AUDIO 0.14.0 did not install on Debian 13. Its Rust 1.85
+  (LLVM 19) failed while compiling the NIRUMASTERLAB app with link-time
+  optimisation ("Cannot select: AtomicLoad"). The app's window pointer is
+  now an exported symbol, which keeps LLVM from turning it into a flag it
+  cannot compile. CI now also builds the release bundle with Rust 1.85, the
+  way install.sh builds it on Debian.
+
 ## 0.14.0 (2026-12-02)
 
 - **NIRUMASTERLAB: easy to use, easy to get good results, every setting

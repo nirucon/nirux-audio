@@ -99,3 +99,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.85
       - name: Tests on the declared rust-version
         run: cargo test --locked
+      - name: Release build on the declared rust-version (what install.sh builds on Debian 13)
+        # LTO with Rust 1.85's LLVM 19 once failed to compile NIRUMASTERLAB
+        # ("Cannot select: AtomicLoad"), which the debug tests never see.
+        run: |
+          cargo build --release --locked -p xtask
+          mkdir -p "$RUNNER_TEMP/bundle"
+          RUSTUP_TOOLCHAIN=1.85 target/release/xtask bundle "$RUNNER_TEMP/bundle" > "$RUNNER_TEMP/bundle/plugins.txt"

@@ -485,8 +485,16 @@ pub struct App {
 
 /// The app the window shows: the one installed last (the app installs
 /// one; tests install one each, one at a time, see `lab::TEST_APP`).
-static APP: std::sync::atomic::AtomicPtr<Arc<App>> =
+///
+/// Exported on purpose: with LTO, LLVM 19 (Rust 1.85, as Debian 13 ships
+/// it) shrinks a private pointer that is only ever null or one value into
+/// a boolean and then fails to select the atomic byte load ("Cannot
+/// select: AtomicLoad ... APP.0.init"). An exported symbol keeps it a
+/// pointer. CI builds the release app with 1.85 to catch this.
+#[no_mangle]
+pub static NIRUMASTERLAB_APP: std::sync::atomic::AtomicPtr<Arc<App>> =
     std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+use NIRUMASTERLAB_APP as APP;
 
 pub fn app() -> Option<&'static Arc<App>> {
     let p = APP.load(Ordering::Acquire);
