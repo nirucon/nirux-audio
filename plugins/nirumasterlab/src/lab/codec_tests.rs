@@ -214,3 +214,107 @@ fn the_streaming_preview_plays_the_measured_gain_at_once() {
     let _ = w.join();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_reference_list_is_kept_switched_and_compared() {
+    let _one = TEST_APP.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("nmlab-refs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let project = demo_project(&dir, 2, 6.0);
+    let shared = new_shared();
+    let (a, rx) = App::install(shared.clone(), Default::default(), 48000, String::new());
+    let a2 = a.clone();
+    let w = std::thread::spawn(move || app::worker(a2, rx));
+    a.set_project(project);
+    assert!(wait(|| a.measured(), 180));
+    // Three references of different lengths and loudness.
+    let mut files = Vec::new();
+    for (k, (secs, g)) in [(8.0f32, 0.3f32), (10.0, 0.9), (12.0, 0.6)]
+        .iter()
+        .enumerate()
+    {
+        let (mut l, mut r) = nirumasterlab_core::presets::test_mix(44100.0, *secs);
+        for v in l.iter_mut().chain(r.iter_mut()) {
+            *v *= g;
+        }
+        let f = dir.join(format!("Ref {}.wav", k + 1));
+        nirumasterlab_core::wav::write_file(
+            &f,
+            44100,
+            &[&l, &r],
+            nirumasterlab_core::wav::SampleFormat::Int24,
+            &Default::default(),
+        )
+        .unwrap();
+        files.push(f.to_string_lossy().to_string());
+    }
+    a.state().project.references = files.clone();
+    crate::lab::refs::pick(&a, 1);
+    assert!(wait(|| a.state().loaded_ref == Some(1), 60));
+    assert_eq!(a.state().project.reference_sel, 1);
+    // Level matched to the master under the playhead.
+    let gain = a.ctl.ref_gain.get();
+    let (m, r) = {
+        let st = a.state();
+        (
+            st.info(0)
+                .and_then(|x| x.master.as_ref())
+                .unwrap()
+                .integrated,
+            st.ref_loudness.unwrap(),
+        )
+    };
+    assert!((gain - (m - r)).abs() < 0.01, "{gain} {m} {r}");
+    // The same place in the song: half way through the first track.
+    let half = {
+        let st = a.state();
+        let s = &st.layout().tracks[0];
+        (s.start + s.end) / 2.0
+    };
+    a.seek_time(half);
+    crate::lab::refs::step(&a, 1);
+    assert!(wait(|| a.state().loaded_ref == Some(2), 60));
+    assert!(a.ctl.reference.load(Ordering::Relaxed));
+    let frames = a.ctl.ref_frames.load(Ordering::Relaxed) as f64;
+    let at = a.ctl.ref_seek.load(Ordering::Relaxed) as f64;
+    assert!((at / frames - 0.5).abs() < 0.02, "{at} of {frames}");
+    crate::lab::refs::step(&a, 1);
+    assert!(wait(|| a.state().loaded_ref == Some(0), 60));
+    crate::lab::refs::step(&a, -1);
+    assert!(wait(|| a.state().loaded_ref == Some(2), 60));
+    // The difference in tone, width and punch.
+    let (name, d) = crate::lab::refs::difference(&a, false).expect("a difference");
+    assert_eq!(name, "Ref 3");
+    assert_eq!(d.lines().len(), 4);
+    assert!(crate::lab::refs::difference(&a, true).is_some());
+    // Reorder and remove follow the chosen one.
+    crate::lab::refs::move_ref(&a, 2, -1);
+    assert_eq!(a.state().project.references[1], files[2]);
+    assert_eq!(a.state().loaded_ref, Some(1));
+    assert_eq!(a.state().project.reference_sel, 1);
+    a.undo();
+    assert_eq!(a.state().project.references, files);
+    a.redo();
+    crate::lab::refs::remove(&a, 0);
+    assert_eq!(a.state().project.references.len(), 2);
+    assert_eq!(a.state().loaded_ref, Some(0));
+    assert_eq!(a.state().project.reference_sel, 0);
+    // Kept in the project: saved and opened again, the chosen one too.
+    crate::lab::refs::pick(&a, 1);
+    assert!(wait(|| a.state().loaded_ref == Some(1), 60));
+    let file = dir.join("Refs.nmlab");
+    a.save_to(&file);
+    let back = nirumasterlab_core::project::Project::load(&file).unwrap();
+    assert_eq!(back.references.len(), 2);
+    assert_eq!(back.reference_sel, 1);
+    a.open_project(&file);
+    assert!(wait(|| a.state().loaded_ref == Some(1), 60));
+    // Removing the last one stops the reference.
+    crate::lab::refs::remove(&a, 1);
+    crate::lab::refs::remove(&a, 0);
+    assert!(wait(|| a.state().loaded_ref.is_none(), 30));
+    assert!(!a.ctl.reference.load(Ordering::Relaxed));
+    a.quit.store(true, Ordering::Release);
+    let _ = w.join();
+    let _ = std::fs::remove_dir_all(&dir);
+}

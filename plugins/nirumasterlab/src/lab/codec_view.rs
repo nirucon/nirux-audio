@@ -304,6 +304,23 @@ pub(crate) fn make(
     Ok((clip, done))
 }
 
+/// The worker's look at the Preview switch: its "Codec" (the band-limit
+/// approximation) becomes the real encoder when there is one.
+pub fn poll(a: &Arc<App>) {
+    static SEEN: AtomicBool = AtomicBool::new(false);
+    let codec = a.shared.get(PREVIEW).round() as usize == PREVIEW_CODEC;
+    if codec == SEEN.swap(codec, Ordering::Relaxed) || !codec {
+        return;
+    }
+    if tools().missing(Codec::Mp3Cbr320, 48_000).is_none() {
+        a.shared.edit(PREVIEW, PREVIEW_OFF as f32, Gesture::Single);
+        SEEN.store(false, Ordering::Relaxed);
+        listen_as(a, Some(Codec::Mp3Cbr320));
+    } else {
+        a.status("Codec preview: an approximation (the band an encoder keeps); install lame or ffmpeg for the real one");
+    }
+}
+
 /// Hear the codec, the master or the codec's difference.
 pub fn hear(a: &App, mode: u64) {
     let has = listening().done.is_some();

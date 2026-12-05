@@ -1089,9 +1089,12 @@ impl App {
         if !self.state().project.tracks.is_empty() {
             self.select(0);
         }
-        let refs = self.state().project.references.len();
+        let (refs, sel) = {
+            let st = self.state();
+            (st.project.references.len(), st.project.reference_sel)
+        };
         if refs > 0 {
-            self.job(Job::LoadRef(0));
+            self.job(Job::LoadRef(sel.min(refs - 1)));
         }
         self.changed();
     }
@@ -1783,6 +1786,8 @@ pub fn worker(app: Arc<App>, rx: Receiver<Job>) {
         app.poll_strings();
         // Files dropped on the window.
         app.take_drops();
+        // Preview "Codec": the real encoder when there is one.
+        crate::lab::codec_view::poll(&app);
         // The track under the playhead.
         let cur = app.ctl.current.load(Ordering::Relaxed);
         {
@@ -2064,38 +2069,7 @@ fn run_job(app: &Arc<App>, job: Job) {
             }
             app.state().busy.clear();
         }
-        Job::LoadRef(i) => {
-            let (path, out_rate) = {
-                let st = app.state();
-                let Some(p) = st.project.references.get(i) else {
-                    return;
-                };
-                (st.project.resolve(p), st.out_rate)
-            };
-            match decode::decode_file(&path) {
-                Ok(d) => {
-                    let rate = d.rate;
-                    let mut ch = d.channels;
-                    if ch.len() == 1 {
-                        let c = ch[0].clone();
-                        ch.push(c);
-                    }
-                    let r = ch.pop().unwrap_or_default();
-                    let l = ch.pop().unwrap_or_default();
-                    let lufs = offline::integrated(&l, &r, rate);
-                    let spec = nirumasterlab_core::tonal::long_term_spectrum(&l, &r, rate);
-                    let (pl, pr) = to_rate(l, r, rate, out_rate);
-                    app.ctl.set_reference(Some(Arc::new(Clip { l: pl, r: pr })));
-                    let mut st = app.state();
-                    st.loaded_ref = Some(i);
-                    st.ref_loudness = Some(lufs);
-                    st.ref_spectrum = spec;
-                    drop(st);
-                    app.update_ref_gain();
-                }
-                Err(e) => app.status(&format!("{}: {e}", path.display())),
-            }
-        }
+        Job::LoadRef(i) => crate::lab::refs::load_now(app, i),
         Job::Render => {
             let p = app.project_now();
             crate::lab::easy_ops::mark_render(app, &p);

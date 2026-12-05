@@ -43,6 +43,7 @@ pub mod plantdocs;
 pub mod presets;
 pub mod project;
 pub mod readiness;
+pub mod refdiff;
 pub mod refmatch;
 pub mod render;
 #[path = "../../../plugins/nirusample/src/repair.rs"]

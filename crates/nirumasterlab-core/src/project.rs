@@ -449,6 +449,9 @@ pub struct Project {
     pub tracks: Vec<Track>,
     /// Reference tracks for A/B (files).
     pub references: Vec<String>,
+    /// 0.15: the reference chosen in the list (written as `selected =
+    /// true` on its entry when it is not the first).
+    pub reference_sel: usize,
     pub deliver: Deliver,
     /// 0.13: named versions of the sound.
     pub snapshots: Vec<Snapshot>,
@@ -504,6 +507,7 @@ impl Default for Project {
             preset: String::new(),
             tracks: Vec::new(),
             references: Vec::new(),
+            reference_sel: 0,
             deliver: Deliver::default(),
             snapshots: Vec::new(),
             inserts: Vec::new(),
@@ -816,9 +820,12 @@ impl Project {
                 .collect();
             o.push_str(&format!("track_chains = {}\n", toml::nums(&flat)));
         }
-        for r in &self.references {
+        for (k, r) in self.references.iter().enumerate() {
             o.push_str("\n[[reference]]\n");
             o.push_str(&format!("file = {}\n", quote(&rel(r))));
+            if k == self.reference_sel && k > 0 {
+                o.push_str("selected = true\n");
+            }
         }
         o
     }
@@ -994,6 +1001,9 @@ impl Project {
         for r in doc.array("reference") {
             let f = r.str("file");
             if !f.is_empty() {
+                if r.bool("selected", false) {
+                    p.reference_sel = p.references.len();
+                }
                 p.references.push(f);
             }
         }
@@ -1145,6 +1155,7 @@ impl Project {
         t.path = None;
         t.tracks.clear();
         t.references.clear();
+        t.reference_sel = 0;
         t.snapshots.clear();
         t.level_lock = None;
         t.watch.clear();
@@ -1330,6 +1341,32 @@ mod tests {
         assert_eq!(q.deliver, p.deliver);
         assert_eq!(q.track_path(0), dir.join("Album/../Mixes/01 Intro.wav"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reference_list_and_choice_round_trip() {
+        let mut p = Project::default();
+        // No references, or the first chosen: the file is as before 0.15.
+        let plain = p.to_toml();
+        assert!(!plain.contains("selected"));
+        p.references = vec!["/r/a.wav".into(), "/r/b.flac".into(), "/r/c.wav".into()];
+        let first = p.to_toml();
+        assert!(!first.contains("selected"));
+        let back = Project::from_toml(&first, None).unwrap();
+        assert_eq!(back.references, p.references);
+        assert_eq!(back.reference_sel, 0);
+        p.reference_sel = 2;
+        let text = p.to_toml();
+        assert_eq!(text.matches("selected = true").count(), 1);
+        let back = Project::from_toml(&text, None).unwrap();
+        assert_eq!(back.references, p.references);
+        assert_eq!(back.reference_sel, 2);
+        // A 0.14 project (no "selected") opens with the first chosen.
+        let old = "format = 1\n\n[[reference]]\nfile = \"/r/a.wav\"\n\n[[reference]]\nfile = \"/r/b.wav\"\n";
+        let o = Project::from_toml(old, None).unwrap();
+        assert_eq!(o.references.len(), 2);
+        assert_eq!(o.reference_sel, 0);
+        assert_eq!(p.as_template().reference_sel, 0);
     }
 
     #[test]

@@ -2564,6 +2564,11 @@ pub fn command(a: &App, c: Cmd, shared: &Shared) {
                 a.status("Add a reference on the ALBUM page");
             } else {
                 let v = !a.ctl.reference.load(Ordering::Relaxed);
+                if v {
+                    // The same place in the song as the master.
+                    let frames = a.ctl.ref_frames.load(Ordering::Relaxed);
+                    crate::lab::refs::sync_position(a, frames);
+                }
                 a.ctl.reference.store(v, Ordering::Relaxed);
             }
         }

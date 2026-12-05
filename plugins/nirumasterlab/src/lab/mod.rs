@@ -23,6 +23,7 @@ pub mod monitor_view;
 pub mod player;
 pub mod playhead;
 pub mod prefs;
+pub mod refs;
 pub mod sound;
 pub mod start;
 pub mod summary;
@@ -530,6 +531,15 @@ pub fn shortcut(ev: &KeyEvent, shared: &Shared) -> bool {
     match ch {
         Some(' ') => {
             views::command(a, views::Cmd::Play, shared);
+            return true;
+        }
+        // References: Shift+R the next, Alt+R the one before.
+        Some('r') if ev.shift => {
+            refs::step(a, 1);
+            return true;
+        }
+        Some('r') if ev.alt => {
+            refs::step(a, -1);
             return true;
         }
         Some('r') if !ev.alt => {

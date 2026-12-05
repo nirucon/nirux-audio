@@ -17,9 +17,23 @@ pub const ID_TONAL: u32 = 18;
 const STYLE: u32 = 1;
 const SCOPE: u32 = 2;
 const AUTO_STYLE: u32 = 3;
+const PANEL: u32 = 4;
+const REF_ROW: u32 = 5;
+const REF_ADD: u32 = 10;
+const REF_REMOVE: u32 = 11;
+const REF_UP: u32 = 12;
+const REF_DOWN: u32 = 13;
+const REF_PLAY: u32 = 14;
 
 /// Show the album's average instead of the selected track.
 static ALBUM: AtomicBool = AtomicBool::new(false);
+/// The right column shows the reference list instead of the styles.
+static REFS: AtomicBool = AtomicBool::new(false);
+
+/// Show the reference list (the REFERENCES tab of the right column).
+pub fn show_references(on: bool) {
+    REFS.store(on, Ordering::Relaxed);
+}
 
 /// The style used: the project's, else the preset's category.
 pub fn style(shared: &Shared, p: &nirumasterlab_core::project::Project) -> String {
@@ -30,7 +44,7 @@ pub fn style(shared: &Shared, p: &nirumasterlab_core::project::Project) -> Strin
 }
 
 /// The power mean of the spectra of several tracks.
-fn average(specs: &[&Vec<(f32, f32)>]) -> Vec<(f32, f32)> {
+pub fn average(specs: &[&Vec<(f32, f32)>]) -> Vec<(f32, f32)> {
     let Some(first) = specs.first() else {
         return Vec::new();
     };
@@ -231,6 +245,23 @@ pub fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             ),
         );
     }
+    // The master against the chosen reference: tone, width, punch.
+    if let Some((name, d)) = crate::lab::refs::difference(&a, album) {
+        let dx = g.x + g.w * 0.5;
+        let mut y = ly + 22.0;
+        caption(
+            c,
+            dx,
+            y,
+            pal,
+            &format!("AGAINST THE REFERENCE: {}", name.to_uppercase()),
+        );
+        for l in d.lines() {
+            y += 15.0;
+            let l = fit(c, &l, 9.5, g.right() - dx);
+            txt(c, dx, y, pal, 0.95, &l);
+        }
+    }
     // The right column: scope, styles, calibration.
     let x = rect.right() - 310.0;
     let w = 300.0;
@@ -267,37 +298,62 @@ pub fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         Act::Cmd(AUTO_STYLE),
         "The target follows the preset's style",
     );
-    let styles: Vec<String> = crate::lab::sound::styles();
     let sy = rect.y + 40.0;
     let rows_h = rect.h - 240.0;
-    panel(c, R::new(x, sy, w, rows_h), pal, "STYLE TARGET");
-    let per = ((rows_h - 22.0) / 16.0).max(1.0) as usize;
-    let cols = styles.len().div_ceil(per).max(1);
-    let cw = (w - 16.0) / cols as f32;
-    for (k, s) in styles.iter().enumerate() {
-        let col = k / per;
-        let row = k % per;
-        let r = R::new(
-            x + 8.0 + col as f32 * cw,
-            sy + 18.0 + row as f32 * 16.0,
-            cw - 4.0,
-            15.0,
+    panel(c, R::new(x, sy, w, rows_h), pal, "");
+    let refs_on = REFS.load(Ordering::Relaxed);
+    for (k, (label, help)) in [
+        ("STYLE TARGET", "The styles' tonal targets"),
+        ("REFERENCES", "Your reference tracks: add, pick, order"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        btn(
+            c,
+            ID_TONAL,
+            R::new(x + 6.0 + k as f32 * 116.0, sy + 5.0, 112.0, 18.0),
+            pal,
+            label,
+            refs_on == (k == 1),
+            Act::Pick(PANEL, k),
+            help,
         );
-        if *s == style_name {
-            c.rrect(r, 2.0, ink(pal), 0.15);
+    }
+    if refs_on {
+        references(c, R::new(x, sy + 26.0, w, rows_h - 26.0), pal);
+    } else {
+        let styles: Vec<String> = crate::lab::sound::styles();
+        let sy = sy + 12.0;
+        let rows_h = rows_h - 12.0;
+        let per = ((rows_h - 22.0) / 16.0).max(1.0) as usize;
+        let cols = styles.len().div_ceil(per).max(1);
+        let cw = (w - 16.0) / cols as f32;
+        for (k, s) in styles.iter().enumerate() {
+            let col = k / per;
+            let row = k % per;
+            let r = R::new(
+                x + 8.0 + col as f32 * cw,
+                sy + 18.0 + row as f32 * 16.0,
+                cw - 4.0,
+                15.0,
+            );
+            if *s == style_name {
+                c.rrect(r, 2.0, ink(pal), 0.15);
+            }
+            let label = fit(c, s, 9.0, cw - 8.0);
+            c.text(
+                Face::Sans,
+                9.0,
+                r.x + 3.0,
+                r.y + 1.0,
+                Align::Left,
+                ink(pal),
+                0.95,
+                &label,
+            );
+            crate::lab::widgets::hit(ID_TONAL, r, Act::Pick(STYLE, k), "Use this style's target");
         }
-        let label = fit(c, s, 9.0, cw - 8.0);
-        c.text(
-            Face::Sans,
-            9.0,
-            r.x + 3.0,
-            r.y + 1.0,
-            Align::Left,
-            ink(pal),
-            0.95,
-            &label,
-        );
-        crate::lab::widgets::hit(ID_TONAL, r, Act::Pick(STYLE, k), "Use this style's target");
     }
     // Calibration.
     let cy = rect.bottom() - 190.0;
@@ -369,6 +425,134 @@ pub fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     }
 }
 
+/// The reference list: buttons, then one row per reference.
+fn references(c: &mut Canvas, r: R, pal: &Palette) {
+    let Some(a) = app() else { return };
+    let (list, loaded, sel, playing) = {
+        let st = a.state();
+        (
+            st.project.references.clone(),
+            st.loaded_ref,
+            st.project.reference_sel,
+            a.ctl.reference.load(Ordering::Relaxed),
+        )
+    };
+    let bw = (r.w - 16.0 - 16.0) / 5.0;
+    for (k, (label, cmd, help, lit)) in [
+        ("ADD", REF_ADD, "Add a reference track", false),
+        (
+            "REMOVE",
+            REF_REMOVE,
+            "Take the chosen reference out of the list",
+            false,
+        ),
+        ("UP", REF_UP, "Move the chosen reference up", false),
+        ("DOWN", REF_DOWN, "Move the chosen reference down", false),
+        (
+            "PLAY",
+            REF_PLAY,
+            "Hear the reference, level matched, at the same place (R)",
+            playing,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        btn(
+            c,
+            ID_TONAL,
+            R::new(r.x + 8.0 + k as f32 * (bw + 4.0), r.y + 4.0, bw, 20.0),
+            pal,
+            label,
+            lit,
+            Act::Cmd(cmd),
+            help,
+        );
+    }
+    let mut y = r.y + 32.0;
+    if list.is_empty() {
+        txt(
+            c,
+            r.x + 8.0,
+            y,
+            pal,
+            0.6,
+            "No references yet: ADD one or more",
+        );
+        txt(
+            c,
+            r.x + 8.0,
+            y + 15.0,
+            pal,
+            0.6,
+            "finished masters you like.",
+        );
+    }
+    let chosen = loaded.unwrap_or(sel);
+    let p = a.state().project.clone();
+    for (k, f) in list.iter().enumerate() {
+        if y + 16.0 > r.bottom() - 34.0 {
+            break;
+        }
+        let row = R::new(r.x + 6.0, y, r.w - 12.0, 16.0);
+        if k == chosen {
+            c.rrect(row, 2.0, ink(pal), 0.15);
+        }
+        let known = crate::lab::refs::known(&p.resolve(f));
+        let lufs = known
+            .map(|x| format!("{:.1} LUFS", x.lufs))
+            .unwrap_or_default();
+        let name = format!("{}  {}", k + 1, crate::lab::refs::name_of(f));
+        let name = fit(c, &name, 9.0, row.w - 80.0);
+        c.text(
+            Face::Sans,
+            9.0,
+            row.x + 3.0,
+            row.y + 1.0,
+            Align::Left,
+            ink(pal),
+            0.95,
+            &name,
+        );
+        mono(
+            c,
+            row.right() - 4.0,
+            row.y + 1.0,
+            Align::Right,
+            pal,
+            0.7,
+            &lufs,
+        );
+        crate::lab::widgets::hit(
+            ID_TONAL,
+            row,
+            Act::Pick(REF_ROW, k),
+            "Choose this reference (Shift+R the next, Alt+R the one before)",
+        );
+        y += 17.0;
+    }
+    c.text(
+        Face::Sans,
+        8.5,
+        r.x + 8.0,
+        r.bottom() - 28.0,
+        Align::Left,
+        ink(pal),
+        0.65,
+        "Shift+R next, Alt+R before, R master/reference:",
+    );
+    c.text(
+        Face::Sans,
+        8.5,
+        r.x + 8.0,
+        r.bottom() - 15.0,
+        Align::Left,
+        ink(pal),
+        0.65,
+        "level matched, at the same place in the song.",
+    );
+}
+
 pub fn mouse(ev: MouseEvent, x: f32, y: f32, _rect: R, _shared: &Shared) -> bool {
     let Some(a) = app() else { return false };
     let found = find(ID_TONAL, x, y);
@@ -387,6 +571,21 @@ pub fn mouse(ev: MouseEvent, x: f32, y: f32, _rect: R, _shared: &Shared) -> bool
                     a.edit("Tonal target", |p, _| p.style = s);
                 }
                 Act::Cmd(AUTO_STYLE) => a.edit("Tonal target", |p, _| p.style.clear()),
+                Act::Pick(PANEL, k) => REFS.store(k == 1, Ordering::Relaxed),
+                Act::Pick(REF_ROW, k) => crate::lab::refs::pick(a, k),
+                Act::Cmd(REF_ADD) => crate::lab::refs::add(a),
+                Act::Cmd(cmd @ (REF_REMOVE | REF_UP | REF_DOWN | REF_PLAY)) => {
+                    let k = {
+                        let st = a.state();
+                        st.loaded_ref.unwrap_or(st.project.reference_sel)
+                    };
+                    match cmd {
+                        REF_REMOVE => crate::lab::refs::remove(a, k),
+                        REF_UP => crate::lab::refs::move_ref(a, k, -1),
+                        REF_DOWN => crate::lab::refs::move_ref(a, k, 1),
+                        _ => crate::lab::views::command(a, crate::lab::views::Cmd::Ref, _shared),
+                    }
+                }
                 _ => return false,
             }
             a.changed();
