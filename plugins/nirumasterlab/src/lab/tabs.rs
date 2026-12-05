@@ -51,6 +51,11 @@ pub fn menu_open() -> bool {
     MENU_OPEN.load(Ordering::Relaxed)
 }
 
+/// Open the MORE menu (the pictures).
+pub fn open_menu() {
+    MENU_OPEN.store(true, Ordering::Relaxed);
+}
+
 pub fn close_menu() -> bool {
     let was = MENU_OPEN.swap(false, Ordering::Relaxed);
     if was {
