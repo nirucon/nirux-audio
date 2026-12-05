@@ -409,3 +409,5 @@ niruaudio::export_plugin!(NiruMasterLab);
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod detail_tests;
