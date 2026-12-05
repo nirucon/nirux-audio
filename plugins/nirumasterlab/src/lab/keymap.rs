@@ -168,7 +168,7 @@ mod tests {
 
     #[test]
     fn no_two_actions_share_a_key_on_a_page() {
-        for page in 0..PAGES.len() {
+        for (page, name) in PAGES.iter().enumerate() {
             let keys = on_page(page);
             for (i, a) in keys.iter().enumerate() {
                 for b in &keys[i + 1..] {
@@ -176,7 +176,7 @@ mod tests {
                         a.key != b.key,
                         "page {} ({}): {} is both {:?} and {:?}",
                         page,
-                        PAGES[page],
+                        name,
                         a.key,
                         a.action,
                         b.action
