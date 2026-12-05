@@ -1361,7 +1361,12 @@ fn listen_steps(a: &Arc<App>) -> Vec<String> {
     for k in [2usize, 1] {
         let _ = xdo(&["key", &format!("alt+{k}")]);
         sleep_ms(400);
-        let want = a.state().project.snapshots.get(k - 1).map(|s| s.master.clone());
+        let want = a
+            .state()
+            .project
+            .snapshots
+            .get(k - 1)
+            .map(|s| s.master.clone());
         let got = a.shared.snapshot();
         let same = want.as_ref().is_some_and(|w| {
             (0..COUNT)

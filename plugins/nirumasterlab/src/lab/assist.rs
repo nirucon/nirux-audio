@@ -302,7 +302,7 @@ fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         Act::Cmd(CLEAR),
         "Take the match off",
     );
-    let ay = by + 26.0;
+    let ay = by + 23.0;
     let label = if matched.gains.is_empty() {
         match (&src, have_ref) {
             (Some(l), _) => format!("Ready: {l}"),
@@ -317,7 +317,9 @@ fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         format!("{name}: {}", describe(&matched.gains))
     };
     let lines = wrap(c, &label, 9.0, w - 130.0);
-    for (k, l) in lines.iter().take(2).enumerate() {
+    // As many lines as the panel holds (one on a small window).
+    let fits = (((bot.bottom() - ay - 2.0) / 13.0).floor() as usize).clamp(1, 2);
+    for (k, l) in lines.iter().take(fits).enumerate() {
         let y = ay + k as f32 * 13.0;
         c.text(Face::Sans, 9.0, x, y, Align::Left, ink(pal), 0.85, l);
     }
@@ -326,7 +328,7 @@ fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         fields::field(
             c,
             ID,
-            R::new(bot.right() - 68.0, ay, 60.0, 20.0),
+            R::new(bot.right() - 68.0, ay - 2.0, 60.0, 18.0),
             pal,
             "",
             FieldId::MatchAmount,
