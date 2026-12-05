@@ -1467,6 +1467,16 @@ impl App {
         let manual = self.shared.get(LEVEL_MODE) >= 0.5;
         let mut segs = Vec::with_capacity(lay.tracks.len());
         let n = st.project.tracks.len();
+        // The measured masters for the streaming preview, and the album's.
+        let levels: Vec<(f32, f32, f64)> = (0..n)
+            .map(|i| {
+                st.info(i)
+                    .and_then(|x| x.master.as_ref())
+                    .map(|a| (a.integrated, a.true_peak, a.seconds))
+                    .unwrap_or((f32::NEG_INFINITY, f32::NEG_INFINITY, 0.0))
+            })
+            .collect();
+        let album_level = crate::lab::codec_view::album_level(&levels);
         for (i, span) in lay.tracks.iter().enumerate() {
             let t = &st.project.tracks[i];
             let start = (span.start * rate).round() as u64;
@@ -1502,6 +1512,8 @@ impl App {
                 tone: st.project.tone_of(i),
                 auto_in,
                 auto_drive,
+                level: (levels[i].0, levels[i].1),
+                album_level,
                 audio,
             });
         }

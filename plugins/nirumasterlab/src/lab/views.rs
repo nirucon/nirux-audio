@@ -1796,17 +1796,25 @@ fn deliver_page(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
                 .find(|c| c.level >= Level::Warn)
                 .map(|c| c.message.clone())
                 .unwrap_or_else(|| "every check passed".into());
-            let line = fit(c, &first, 9.5, rect.w - 160.0);
+            let line = fit(c, &first, 9.5, rect.w * 0.62 - 130.0);
             txt(c, rect.x + 120.0, y, pal, 0.85, &line);
             y += 15.0;
         }
     }
-    if !st.codec_lines.is_empty() {
-        let cx = rect.x + rect.w * 0.62;
-        let mut cy2 = ry + 70.0;
+    let lines = st.codec_lines.clone();
+    drop(st);
+    // Listening through a codec, then the codec check's lines.
+    let cx = rect.x + rect.w * 0.62;
+    let panel = R::new(cx, ry + 60.0, rect.right() - cx - 10.0, 90.0);
+    crate::lab::codec_view::draw_panel(c, panel, shared, pal, ID_DELIVER);
+    if !lines.is_empty() {
+        let mut cy2 = panel.bottom() + 8.0;
         caption(c, cx, cy2, pal, "CODEC CHECK (SELECTED TRACK)");
-        for l in &st.codec_lines {
+        for l in &lines {
             cy2 += 15.0;
+            if cy2 > rect.bottom() - 12.0 {
+                break;
+            }
             txt(c, cx, cy2, pal, 0.9, l);
         }
     }
@@ -2188,6 +2196,9 @@ pub fn help(id: u32, x: f32, y: f32, rect: R) -> Option<String> {
 pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
     let Some(a) = app() else { return false };
     let (x, y) = (x + rect.x, y + rect.y);
+    if id == ID_DELIVER && crate::lab::codec_view::mouse_panel(id, ev, x, y) {
+        return true;
+    }
     let found = find(id, x, y);
     if std::env::var_os("NIRUMASTERLAB_DEBUG").is_some() {
         eprintln!(

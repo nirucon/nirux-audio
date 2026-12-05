@@ -53,6 +53,10 @@ pub struct Engine {
     learn_secs: f32,
     learn_pass: u32,
     stream_gain: f32,
+    /// The measured loudness of what plays, for the streaming preview:
+    /// (integrated LUFS, true peak dBTP) of the track or the album (the
+    /// app's offline measurements). None: the live meter (the plugin).
+    stream_level: Option<(f32, f32)>,
     /// Keep the meters to itself (the app's second track slot during a
     /// crossfade: only one engine writes the shared meters).
     pub quiet: bool,
@@ -91,6 +95,7 @@ impl Engine {
             learn_secs: 0.0,
             learn_pass: 0,
             stream_gain: 0.0,
+            stream_level: None,
             quiet: false,
         }
     }
@@ -117,6 +122,13 @@ impl Engine {
         self.auto_drive = auto_drive;
         self.learned_target = target;
         self.learn_state = LEARN_DONE;
+    }
+
+    /// The streaming preview follows this measured loudness (integrated
+    /// LUFS, true peak dBTP) instead of the live meter; None goes back
+    /// to the live meter.
+    pub fn set_stream_level(&mut self, level: Option<(f32, f32)>) {
+        self.stream_level = level;
     }
 
     /// Restore learned levels (the plugin's saved data words).
@@ -228,16 +240,23 @@ impl Engine {
         let step = self.live.process(l, r);
         // Preview.
         let preview = values[PREVIEW].round() as usize;
-        let integ = self.live.integrated();
-        if preview == PREVIEW_STREAM && integ > -70.0 {
-            let k = (values[PLATFORM].round() as usize).min(3);
-            self.stream_gain = nirumasterlab_core::deliver::platform_gain(
-                integ,
-                self.live.true_peak(),
-                PLATFORM_LUFS[k],
-                PLATFORM_TURNS_UP[k],
-            );
-        } else if preview != PREVIEW_STREAM {
+        if preview == PREVIEW_STREAM {
+            let platform =
+                nirumasterlab_core::deliver::streaming(values[PLATFORM].round() as usize);
+            match self.stream_level {
+                // Measured offline: one steady gain from the first block.
+                Some((integ, tp)) if integ > -70.0 => {
+                    self.stream_gain = platform.preview_gain(integ, tp);
+                }
+                // The live meter (the plugin): it settles as it plays.
+                _ => {
+                    let integ = self.live.integrated();
+                    if integ > -70.0 {
+                        self.stream_gain = platform.preview_gain(integ, self.live.true_peak());
+                    }
+                }
+            }
+        } else {
             self.stream_gain = 0.0;
         }
         let shaped = matches!(values[DITHER].round() as usize, 0 | 3);
