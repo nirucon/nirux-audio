@@ -227,6 +227,18 @@ pub fn widgets_for(w: f32, h: f32) -> (Vec<Widget>, Vec<u8>, R) {
         PAGE_BANDS as u8,
         &mut wd,
     );
+    // The live analysis in the room right of Advanced and its sub-pages.
+    for pg in [3, PAGE_BANDS, PAGE_OUTPUT] {
+        let x = p.x + 958.0;
+        add(
+            vec![disp(
+                crate::detail::ID_ANALYSIS_SIDE,
+                R::new(x, p.y, (p.right() - x).max(1.0), 474.0),
+            )],
+            pg as u8,
+            &mut wd,
+        );
+    }
     add(
         crate::detail::output_widgets(p.x, p.y + sub),
         PAGE_OUTPUT as u8,

@@ -398,6 +398,9 @@ pub struct DynSettings {
     pub res_depth: f32,
     pub deess_freq: f32,
     pub deess_depth: f32,
+    /// Where the de-esser listens and cuts (0.15): 0 both channels,
+    /// 1 the mid, 2 the side.
+    pub deess_mode: usize,
 }
 
 struct DynBand {
@@ -514,8 +517,10 @@ impl DynEq {
         self.bands[2].retune(sr, s.deess_freq);
         // Detect over the chunk.
         let mut bmax = [0.0f32; 3];
+        let side_ess = s.deess_mode == 2;
         for i in 0..l.len() {
             let m = 0.5 * (l[i] + r[i]);
+            let sd = if side_ess { 0.5 * (l[i] - r[i]) } else { m };
             let p = (m * m) as f32;
             let a = if p > self.full_fast {
                 self.fast_a
@@ -525,7 +530,7 @@ impl DynEq {
             self.full_fast += a * (p - self.full_fast);
             self.full_slow += self.slow_a * (p - self.full_slow);
             for (k, b) in self.bands.iter_mut().enumerate() {
-                let y = b.det.tick(m);
+                let y = b.det.tick(if k == 2 { sd } else { m });
                 let q = (y * y) as f32;
                 let a = if q > b.fast { self.fast_a } else { self.fast_r };
                 b.fast += a * (q - b.fast);
@@ -562,14 +567,34 @@ impl DynEq {
             }
             self.peak_gr[k] = self.peak_gr[k].max(b.gr);
         }
-        for i in 0..l.len() {
-            let (mut x, mut y) = (l[i], r[i]);
-            for b in self.bands.iter_mut() {
-                x = b.filt[0].tick(x);
-                y = b.filt[1].tick(y);
+        if s.deess_mode == 0 {
+            for i in 0..l.len() {
+                let (mut x, mut y) = (l[i], r[i]);
+                for b in self.bands.iter_mut() {
+                    x = b.filt[0].tick(x);
+                    y = b.filt[1].tick(y);
+                }
+                l[i] = x;
+                r[i] = y;
             }
-            l[i] = x;
-            r[i] = y;
+        } else {
+            // The de-esser on the mid or the side only.
+            let side = s.deess_mode == 2;
+            for i in 0..l.len() {
+                let (mut x, mut y) = (l[i], r[i]);
+                for b in self.bands[..2].iter_mut() {
+                    x = b.filt[0].tick(x);
+                    y = b.filt[1].tick(y);
+                }
+                let (mut m, mut sd) = (0.5 * (x + y), 0.5 * (x - y));
+                if side {
+                    sd = self.bands[2].filt[0].tick(sd);
+                } else {
+                    m = self.bands[2].filt[0].tick(m);
+                }
+                l[i] = m + sd;
+                r[i] = m - sd;
+            }
         }
         self.count += 1;
     }
@@ -631,6 +656,21 @@ pub struct MbSettings {
     pub amount: [f32; 3],
     pub xlow: f32,
     pub xhigh: f32,
+    /// Per band settings (0.15); None follows the amount ("Auto").
+    /// Threshold: dB the band's peaks rise over its own level.
+    pub thr: [Option<f32>; 3],
+    pub ratio: [Option<f32>; 3],
+    pub attack_ms: [Option<f32>; 3],
+    pub release_ms: [Option<f32>; 3],
+    /// The band's level after it (dB).
+    pub gain_db: [f32; 3],
+}
+
+impl MbSettings {
+    /// A band set by hand (it holds even with the amount at zero).
+    pub fn explicit(&self, k: usize) -> bool {
+        self.thr[k].is_some() || self.ratio[k].is_some()
+    }
 }
 
 /// Holds each band steady against its own recent level: peaks that rise
@@ -656,6 +696,12 @@ pub struct Multiband {
     /// Band solo gains (listening only; 1 when nothing is soloed).
     solo_g: [f32; 3],
     solo_step: f32,
+    /// The attack and release times the coefficients are for (ms).
+    att_ms: [f32; 3],
+    rel_ms: [f32; 3],
+    /// Band gains (linear, glide per sample).
+    band_g: [f32; 3],
+    band_a: f32,
 }
 
 const MB_TIME: [(f32, f32); 3] = [(25.0, 250.0), (12.0, 160.0), (5.0, 90.0)];
@@ -681,6 +727,10 @@ impl Multiband {
             tick: 0,
             solo_g: [1.0; 3],
             solo_step: 1.0 / (0.015 * sr).max(1.0),
+            att_ms: [MB_TIME[0].0, MB_TIME[1].0, MB_TIME[2].0],
+            rel_ms: [MB_TIME[0].1, MB_TIME[1].1, MB_TIME[2].1],
+            band_g: [1.0; 3],
+            band_a: coef(sr, 20.0),
         };
         for (k, (a, r)) in MB_TIME.iter().enumerate() {
             m.att[k] = coef(sr, *a);
@@ -712,15 +762,23 @@ impl Multiband {
         self.f1.v = s.xlow.ln();
         self.f2.v = s.xhigh.ln();
         self.redesign(s.xlow, s.xhigh);
-        let on = s.amount.iter().any(|a| *a > 0.001);
+        let on = s.amount.iter().any(|a| *a > 0.001)
+            || (0..3).any(|k| s.explicit(k) || s.gain_db[k] != 0.0);
         self.on.set(if on { 1.0 } else { 0.0 });
+        for k in 0..3 {
+            if s.gain_db[k] != 0.0 {
+                self.band_g[k] = niruaudio::dsp::db_to_gain(s.gain_db[k]);
+            }
+        }
     }
 
     /// `solo`: hear only that band (listening only, never in a render).
     pub fn process(&mut self, s: &MbSettings, solo: Option<usize>, l: &mut [f64], r: &mut [f64]) {
-        let compress = s.amount.iter().any(|a| *a > 0.001);
+        let active: [bool; 3] = std::array::from_fn(|k| s.amount[k] > 0.001 || s.explicit(k));
+        let compress = active.iter().any(|a| *a);
         let soloing = solo.is_some() || self.solo_g.iter().any(|g| *g != 1.0);
-        let on = compress || soloing;
+        let gains = s.gain_db.iter().any(|g| *g != 0.0) || self.band_g.iter().any(|g| *g != 1.0);
+        let on = compress || soloing || gains;
         if !on && self.on.v <= 0.0 {
             self.peak_gr = [0.0; 3];
             return;
@@ -733,6 +791,31 @@ impl Multiband {
         let ratio = s.amount.map(|a| 1.0 + 3.0 * a);
         let thresh = s.amount.map(|a| 4.5 - 2.5 * a);
         let max_gr = s.amount.map(|a| 2.0 + 6.0 * a);
+        // Per band settings by hand (0.15): their own threshold and
+        // ratio, room for deep holds, their own times.
+        let ratio: [f32; 3] = std::array::from_fn(|k| s.ratio[k].unwrap_or(ratio[k]));
+        let thresh: [f32; 3] = std::array::from_fn(|k| s.thr[k].unwrap_or(thresh[k]));
+        let max_gr: [f32; 3] =
+            std::array::from_fn(|k| if s.explicit(k) { 24.0 } else { max_gr[k] });
+        for k in 0..3 {
+            let a = s.attack_ms[k].unwrap_or(MB_TIME[k].0);
+            if a != self.att_ms[k] {
+                self.att_ms[k] = a;
+                self.att[k] = coef(self.sr, a);
+            }
+            let r = s.release_ms[k].unwrap_or(MB_TIME[k].1);
+            if r != self.rel_ms[k] {
+                self.rel_ms[k] = r;
+                self.rel[k] = coef(self.sr, r);
+            }
+        }
+        let band_t = s.gain_db.map(|g| {
+            if g == 0.0 {
+                1.0
+            } else {
+                niruaudio::dsp::db_to_gain(g)
+            }
+        });
         for i in 0..l.len() {
             let f = self.on.next(if on { 1.0 } else { 0.0 });
             let bl = self.split[0].tick(l[i]);
@@ -760,7 +843,7 @@ impl Multiband {
                 if self.tick % 8 == 0 {
                     let over =
                         (db_fast(self.fast[k].max(1e-12)) - db_fast(self.slow[k].max(1e-12))) * 0.5;
-                    let want = if s.amount[k] > 0.001 {
+                    let want = if active[k] {
                         reduction(over, thresh[k], ratio[k], 6.0).min(max_gr[k])
                     } else {
                         0.0
@@ -772,6 +855,15 @@ impl Multiband {
                 }
                 self.g[k] += (self.g_target[k] - self.g[k]) * 0.125;
                 let mut g = self.g[k];
+                if gains {
+                    let d = band_t[k] - self.band_g[k];
+                    self.band_g[k] = if d.abs() < 1e-6 {
+                        band_t[k]
+                    } else {
+                        self.band_g[k] + self.band_a * d
+                    };
+                    g *= self.band_g[k];
+                }
                 if soloing {
                     let t = if solo.is_none_or(|b| b == k) {
                         1.0
@@ -907,6 +999,110 @@ impl Glue {
             let g = 1.0 + (wet - 1.0) * f as f64;
             l[i] *= g;
             r[i] *= g;
+        }
+    }
+}
+
+// ---------------------------------------------------------------- punch
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PunchSettings {
+    /// 0..1; 0 is off (the stage does not touch the audio).
+    pub amount: f32,
+    /// 0 fast, 1 medium, 2 slow.
+    pub speed: usize,
+}
+
+/// Punch (0.15): an upward transient shaper. A fast and a slow envelope
+/// of the peaks; where the fast one rises over the slow one (the attack
+/// of a hit) the gain goes up, by up to 6 dB at 100 %, and comes back as
+/// the slow envelope catches up. Nothing is turned down, so it restores
+/// what the multiband and the glue took off the attacks.
+pub struct Punch {
+    sr: f32,
+    fast: f32,
+    slow: f32,
+    g: f32,
+    att_f: f32,
+    rel_f: f32,
+    att_s: f32,
+    rel_s: f32,
+    g_a: f32,
+    speed: usize,
+    mix: Fade,
+}
+
+/// Per speed: the fast envelope's release and the slow one's attack (ms).
+const PUNCH_TIMES: [(f32, f32); 3] = [(10.0, 12.0), (20.0, 30.0), (40.0, 60.0)];
+
+impl Punch {
+    pub fn new(sr: f32) -> Self {
+        let mut p = Punch {
+            sr,
+            fast: 0.0,
+            slow: 0.0,
+            g: 0.0,
+            att_f: coef(sr, 0.3),
+            rel_f: 0.0,
+            att_s: 0.0,
+            rel_s: coef(sr, 250.0),
+            g_a: coef(sr, 0.8),
+            speed: usize::MAX,
+            mix: Fade::new(0.0, sr, 30.0),
+        };
+        p.times(1);
+        p
+    }
+
+    fn times(&mut self, speed: usize) {
+        if speed != self.speed {
+            let (rf, a) = PUNCH_TIMES[speed.min(2)];
+            self.rel_f = coef(self.sr, rf);
+            self.att_s = coef(self.sr, a);
+            self.speed = speed;
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.fast = 0.0;
+        self.slow = 0.0;
+        self.g = 0.0;
+    }
+
+    pub fn jump(&mut self, s: &PunchSettings) {
+        self.mix.set(if s.amount > 0.001 { 1.0 } else { 0.0 });
+    }
+
+    pub fn process(&mut self, s: &PunchSettings, l: &mut [f64], r: &mut [f64]) {
+        let on = s.amount > 0.001;
+        if !on && self.mix.v <= 0.0 {
+            return;
+        }
+        self.times(s.speed);
+        let depth = 6.0 * s.amount.clamp(0.0, 1.0);
+        for i in 0..l.len() {
+            let f = self.mix.next(if on { 1.0 } else { 0.0 });
+            let p = l[i].abs().max(r[i].abs()) as f32;
+            let a = if p > self.fast {
+                self.att_f
+            } else {
+                self.rel_f
+            };
+            self.fast += a * (p - self.fast);
+            let a = if p > self.slow {
+                self.att_s
+            } else {
+                self.rel_s
+            };
+            self.slow += a * (p - self.slow);
+            let rise = db_fast(self.fast.max(1e-9)) - db_fast(self.slow.max(1e-9));
+            // Quiet passages are left alone (below about -50 dBFS).
+            let gate = ((db_fast(self.slow.max(1e-9)) + 50.0) / 10.0).clamp(0.0, 1.0);
+            let want = depth * (rise / 6.0).clamp(0.0, 1.0) * gate;
+            self.g += self.g_a * (want - self.g);
+            let gain = 1.0 + (gain_fast(self.g) - 1.0) * f;
+            l[i] *= gain as f64;
+            r[i] *= gain as f64;
         }
     }
 }
@@ -1296,6 +1492,191 @@ impl Tape {
     }
 }
 
+// ---------------------------------------------------------------- M/S EQ
+
+/// One channel of the M/S EQ: a low shelf, a bell and a high shelf.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MsBand {
+    pub low_freq: f32,
+    pub low_db: f32,
+    pub bell_freq: f32,
+    pub bell_db: f32,
+    pub high_freq: f32,
+    pub high_db: f32,
+}
+
+impl Default for MsBand {
+    fn default() -> Self {
+        MsBand {
+            low_freq: 100.0,
+            low_db: 0.0,
+            bell_freq: 1000.0,
+            bell_db: 0.0,
+            high_freq: 10000.0,
+            high_db: 0.0,
+        }
+    }
+}
+
+/// The M/S EQ (0.15): its own ON switch, off by default; off, it does
+/// not touch the audio at all.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MsSettings {
+    pub on: bool,
+    pub mid: MsBand,
+    pub side: MsBand,
+    /// The side's low cut (24 dB/oct); 0 or below 10.5 Hz: off.
+    pub side_cut: f32,
+}
+
+/// The bell's width (about 1.5 octaves).
+pub const MS_BELL_Q: f32 = 0.9;
+
+/// The sections of one channel: low shelf, bell, high shelf, then (the
+/// side only) the low cut's two.
+pub fn ms_design(b: &MsBand, cut: f32, sr: f32) -> [Coefs; 5] {
+    let mut c = [Coefs::IDENTITY; 5];
+    c[0] = shelf_low(sr, b.low_freq, 0.7, b.low_db);
+    c[1] = peaking(sr, b.bell_freq, MS_BELL_Q, b.bell_db);
+    c[2] = shelf_high(sr, b.high_freq, 0.7, b.high_db);
+    if cut > 10.5 {
+        let f = cut.min(sr * 0.2);
+        c[3] = Coefs::high_pass(sr, f, 0.541_196_1);
+        c[4] = Coefs::high_pass(sr, f, 1.306_563);
+    }
+    c
+}
+
+/// A channel's magnitude in dB at `f` (the curve display).
+pub fn ms_response_db(b: &MsBand, cut: f32, sr: f32, f: f32) -> f32 {
+    let mut m = 1.0f64;
+    for s in ms_design(b, cut, sr).iter() {
+        m *= s.mag2(sr, f);
+    }
+    (10.0 * m.max(1e-30).log10()) as f32
+}
+
+pub struct MsEq {
+    sr: f32,
+    /// Mid, side.
+    s: [[Section; 5]; 2],
+    cur: [Glide; 13],
+    designed: Option<MsSettings>,
+    fade: Fade,
+}
+
+impl MsEq {
+    pub fn new(sr: f32) -> Self {
+        let mut e = MsEq {
+            sr,
+            s: [[Section::default(); 5]; 2],
+            cur: [Glide::new(0.0, sr); 13],
+            designed: None,
+            fade: Fade::new(0.0, sr, 30.0),
+        };
+        e.jump(&MsSettings::default());
+        e
+    }
+
+    fn pack(s: &MsSettings) -> [f32; 13] {
+        let (m, d) = (&s.mid, &s.side);
+        [
+            m.low_freq.ln(),
+            m.low_db,
+            m.bell_freq.ln(),
+            m.bell_db,
+            m.high_freq.ln(),
+            m.high_db,
+            d.low_freq.ln(),
+            d.low_db,
+            d.bell_freq.ln(),
+            d.bell_db,
+            d.high_freq.ln(),
+            d.high_db,
+            s.side_cut.max(10.0).ln(),
+        ]
+    }
+
+    fn design(&mut self, t: MsSettings) {
+        if self.designed == Some(t) {
+            return;
+        }
+        let m = ms_design(&t.mid, 0.0, self.sr);
+        let d = ms_design(&t.side, t.side_cut, self.sr);
+        for (sec, c) in self.s[0].iter_mut().zip(m) {
+            sec.c = c;
+        }
+        for (sec, c) in self.s[1].iter_mut().zip(d) {
+            sec.c = c;
+        }
+        self.designed = Some(t);
+    }
+
+    pub fn reset(&mut self) {
+        for ch in self.s.iter_mut() {
+            for s in ch.iter_mut() {
+                s.reset();
+            }
+        }
+    }
+
+    pub fn jump(&mut self, s: &MsSettings) {
+        for (g, v) in self.cur.iter_mut().zip(Self::pack(s)) {
+            g.v = v;
+        }
+        self.fade.set(if s.on { 1.0 } else { 0.0 });
+        self.design(*s);
+    }
+
+    /// A chunk in place.
+    pub fn process(&mut self, s: &MsSettings, l: &mut [f64], r: &mut [f64]) {
+        if !s.on && self.fade.v <= 0.0 {
+            return;
+        }
+        let p = Self::pack(s);
+        let mut moving = false;
+        for (g, v) in self.cur.iter_mut().zip(p) {
+            moving |= g.step(v);
+        }
+        if moving {
+            let c = &self.cur;
+            let band = |o: usize| MsBand {
+                low_freq: c[o].v.exp(),
+                low_db: c[o + 1].v,
+                bell_freq: c[o + 2].v.exp(),
+                bell_db: c[o + 3].v,
+                high_freq: c[o + 4].v.exp(),
+                high_db: c[o + 5].v,
+            };
+            let cut = c[12].v.exp();
+            let g = MsSettings {
+                on: s.on,
+                mid: band(0),
+                side: band(6),
+                side_cut: if s.side_cut > 10.5 || cut > 10.5 {
+                    cut.max(10.6)
+                } else {
+                    0.0
+                },
+            };
+            self.design(g);
+        } else {
+            self.design(*s);
+        }
+        for i in 0..l.len() {
+            let f = self.fade.next(if s.on { 1.0 } else { 0.0 }) as f64;
+            let m = 0.5 * (l[i] + r[i]);
+            let sd = 0.5 * (l[i] - r[i]);
+            let m2 = cascade(&mut self.s[0], m);
+            let s2 = cascade(&mut self.s[1], sd);
+            let m = m + (m2 - m) * f;
+            let sd = sd + (s2 - sd) * f;
+            l[i] = m + sd;
+            r[i] = m - sd;
+        }
+    }
+}
+
 // ---------------------------------------------------------------- stereo
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -1522,6 +1903,7 @@ mod tests {
             res_depth: 6.0,
             deess_freq: 7000.0,
             deess_depth: 0.0,
+            deess_mode: 0,
         };
         // A steady bed with a 3.5 kHz burst in the second half.
         let bed = tone(sr, 200.0, 0.3, n);
@@ -1546,6 +1928,7 @@ mod tests {
             amount: [0.0; 3],
             xlow: 150.0,
             xhigh: 4000.0,
+            ..Default::default()
         };
         mb.jump(&off);
         let x = tone(sr, 1000.0, 0.5, 4800);

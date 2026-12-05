@@ -1,13 +1,15 @@
 //! The EQ curve on the Bands page: the album chain's static EQ (the tone
-//! EQ with the macros' shelves, tilt and colour, as it plays now), and
-//! listen chips for the EQ's and the dynamic EQ's bands.
+//! EQ with the macros' shelves, tilt and colour, as it plays now; the mid
+//! and the side apart when the M/S EQ is on), the dynamic EQ's cuts live
+//! as shaded dips, and listen chips for the EQ's and the dynamic EQ's
+//! bands.
 use crate::detail::{solo_chip, ID_CURVE};
 use crate::lab::widgets::clear_hits;
 use crate::ui;
 use niruaudio::gui::canvas::{Align, Canvas, Face, R};
 use niruaudio::gui::theme::Palette;
 use niruaudio::shared::Shared;
-use nirumasterlab_core::blocks::tone_response_db;
+use nirumasterlab_core::blocks::{ms_response_db, tone_response_db};
 use nirumasterlab_core::chain::{Profile, Settings, TrackTone};
 use nirumasterlab_core::listen;
 use nirumasterlab_core::params::*;
@@ -120,13 +122,23 @@ pub fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     let p = plot_rect(rect);
     let s = settings(shared);
     let n = 160;
-    let pts: Vec<(f32, f32)> = (0..=n)
-        .map(|k| {
-            let f = F_LO * (F_HI / F_LO).powf(k as f32 / n as f32);
-            (fx(&p, f), dy(&p, response_db(&s, f)))
-        })
+    let freqs: Vec<f32> = (0..=n)
+        .map(|k| F_LO * (F_HI / F_LO).powf(k as f32 / n as f32))
         .collect();
-    c.polyline(&pts, pal.lcd_on, 0.95, 1.6);
+    let line = |c: &mut Canvas, db: &dyn Fn(f32) -> f32, a: f32, w: f32| {
+        let pts: Vec<(f32, f32)> = freqs.iter().map(|f| (fx(&p, *f), dy(&p, db(*f)))).collect();
+        c.polyline(&pts, pal.lcd_on, a, w);
+    };
+    if s.ms.on {
+        // The mid and the side apart (the stereo EQ is in both).
+        line(c, &|f| mid_db(&s, f), 0.95, 1.6);
+        line(c, &|f| side_db(&s, f), 0.5, 1.2);
+        legend(c, p, pal, &[("MID", 0.95), ("SIDE", 0.5)]);
+    } else {
+        line(c, &|f| response_db(&s, f), 0.95, 1.6);
+    }
+    // The dynamic EQ working now: its cuts at their frequencies.
+    dynamic(c, &p, shared, &s, pal);
     // Listen chips.
     let chips = [
         listen::EQ_LOW,
@@ -162,11 +174,94 @@ pub fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     }
 }
 
+/// The mid's response (the stereo EQ and the M/S EQ's mid).
+pub fn mid_db(s: &Settings, f: f32) -> f32 {
+    response_db(s, f) + ms_response_db(&s.ms.mid, 0.0, 48000.0, f)
+}
+
+/// The side's response (the stereo EQ and the M/S EQ's side with its cut).
+pub fn side_db(s: &Settings, f: f32) -> f32 {
+    response_db(s, f) + ms_response_db(&s.ms.side, s.ms.side_cut, 48000.0, f)
+}
+
+fn legend(c: &mut Canvas, p: R, pal: &Palette, items: &[(&str, f32)]) {
+    let mut x = p.x + 8.0;
+    for (name, a) in items {
+        c.line(x, p.y + 10.0, x + 16.0, p.y + 10.0, pal.lcd_on, *a, 1.6);
+        c.text(
+            Face::Sans,
+            7.5,
+            x + 20.0,
+            p.y + 5.0,
+            Align::Left,
+            pal.lcd_on,
+            0.8,
+            name,
+        );
+        x += 64.0;
+    }
+}
+
+/// The dynamic EQ's cuts as they are now (the meters' reduction), drawn
+/// as shaded dips: mud and harshness as bells, the de-esser as a shelf.
+fn dynamic(c: &mut Canvas, p: &R, shared: &Shared, s: &Settings, pal: &Palette) {
+    let gr = [
+        ui::slot(shared, ui::scope::GR),
+        ui::slot(shared, ui::scope::GR + 1),
+        ui::slot(shared, ui::scope::GR + 2),
+    ];
+    let d = &s.dynamics;
+    let f0 = [d.mud_freq, d.res_freq, d.deess_freq * 0.85];
+    let base = |f: f32| {
+        if s.ms.on {
+            mid_db(s, f)
+        } else {
+            response_db(s, f)
+        }
+    };
+    for k in 0..3 {
+        let g = gr[k].clamp(0.0, RANGE_DB);
+        if g < 0.05 {
+            continue;
+        }
+        let n = 48;
+        let (lo, hi) = if k == 2 {
+            (f0[k] * 0.5, F_HI)
+        } else {
+            (f0[k] / 2.5, f0[k] * 2.5)
+        };
+        let mut top = Vec::with_capacity(n + 1);
+        let mut bottom = Vec::with_capacity(n + 1);
+        for j in 0..=n {
+            let f = lo * (hi / lo).powf(j as f32 / n as f32);
+            let w = if k == 2 {
+                // A shelf: full from the frequency up.
+                (((f / f0[k]).ln() * 2.0).tanh() * 0.5 + 0.5).clamp(0.0, 1.0)
+            } else {
+                let o = (f / f0[k]).log2();
+                (-o * o * 2.0).exp()
+            };
+            let b = base(f);
+            top.push((fx(p, f), dy(p, b)));
+            bottom.push((fx(p, f), dy(p, b - g * w)));
+        }
+        bottom.reverse();
+        top.extend(bottom);
+        c.polygon(&top, pal.led, 0.35);
+    }
+}
+
 /// Changes when the curve or the chips would.
 pub fn look(shared: &Shared) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     for i in 0..COUNT {
         h ^= shared.get(i).to_bits() as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    // The dynamic EQ's reduction (rounded, so it redraws as it moves).
+    for k in 0..3 {
+        let g = (ui::slot(shared, ui::scope::GR + k) * 10.0).round() as i64 as u64;
+        h ^= g << (k * 12);
         h = h.wrapping_mul(0x0100_0000_01b3);
     }
     h

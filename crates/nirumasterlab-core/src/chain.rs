@@ -5,8 +5,11 @@
 //! ```text
 //! in -> input gain (Auto input + Input + track trim)
 //!    -> DC block -> tone EQ (or the linear phase FIR, offline)
-//!    -> dynamic EQ (Clarity: mud and harshness; de-ess)
-//!    -> multiband -> glue -> warmth -> tape -> stereo
+//!    -> M/S EQ (0.15, off by default; minimum phase everywhere)
+//!    -> dynamic EQ (Clarity: mud and harshness; de-ess, on both
+//!       channels, the mid or the side)
+//!    -> multiband -> glue -> punch (0.15, off by default)
+//!    -> warmth -> tape -> stereo
 //!    -> drive (Auto drive + Drive) -> soft clip -> true-peak limiter
 //!    -> preview (CD dither, tape duplication, platform level, codec band)
 //! ```
@@ -56,12 +59,19 @@ pub struct Settings {
     pub release_ms: f32,
     pub clip: f32,
     pub limiter: bool,
+    /// The limiter's character (`LIM_CHARACTERS`) and look-ahead (ms).
+    pub lim_character: usize,
+    pub lookahead_ms: f32,
     pub dc: bool,
     pub linear: bool,
     pub tone: ToneSettings,
+    /// The M/S EQ (0.15; off by default).
+    pub ms: MsSettings,
     pub dynamics: DynSettings,
     pub mb: MbSettings,
     pub glue: GlueSettings,
+    /// Punch after the glue (0.15; 0 is off).
+    pub punch: PunchSettings,
     pub warmth: WarmthSettings,
     pub tape: TapeSettings,
     pub stereo: StereoSettings,
@@ -82,6 +92,15 @@ impl Settings {
         // A stage's ON switch (0.15): off takes the stage out as if its
         // amount were zero (the same crossfades, the same delay).
         let on = |i: usize| get(i) >= 0.5;
+        // A setting with "Auto" at its minimum: None there.
+        let auto = |i: usize| {
+            let x = get(i);
+            if x <= PARAMS[i].min + 1e-4 * (PARAMS[i].max - PARAMS[i].min) {
+                None
+            } else {
+                Some(x)
+            }
+        };
         let weight = get(WEIGHT) / 100.0;
         let warmth = if on(COLOUR_ON) {
             get(WARMTH) / 100.0
@@ -149,6 +168,14 @@ impl Settings {
         } else {
             1.0 + 0.5 * width
         };
+        let ms_band = |b: usize| MsBand {
+            low_freq: get(b + M_LOW_HZ),
+            low_db: get(b + M_LOW),
+            bell_freq: get(b + M_BELL_HZ),
+            bell_db: get(b + M_BELL),
+            high_freq: get(b + M_HIGH_HZ),
+            high_db: get(b + M_HIGH),
+        };
         let glue_on = glue > 0.001 && on(GLUE_ON);
         let width_on = on(WIDTH_ON);
         let dyn_on = on(DYN_ON);
@@ -160,6 +187,8 @@ impl Settings {
             release_ms: get(LIM_RELEASE),
             clip,
             limiter: true,
+            lim_character: (get(LIM_CHARACTER).round() as usize).min(3),
+            lookahead_ms: get(LIM_LOOKAHEAD),
             dc: get(DC_BLOCK) >= 0.5,
             linear: get(EQ_PHASE) >= 0.5,
             tone: ToneSettings {
@@ -177,6 +206,16 @@ impl Settings {
                 soft_top_db,
                 match_db: track.match_db,
             },
+            ms: MsSettings {
+                on: on(MS_ON),
+                mid: ms_band(MS_MID),
+                side: ms_band(MS_SIDE),
+                side_cut: if get(SIDE_CUT) > 10.5 {
+                    get(SIDE_CUT)
+                } else {
+                    0.0
+                },
+            },
             dynamics: DynSettings {
                 mud_freq: get(MUD_FREQ),
                 mud_depth: 4.0 * clarity,
@@ -185,6 +224,7 @@ impl Settings {
                 res_depth: 3.5 * clarity,
                 deess_freq: get(DEESS_FREQ),
                 deess_depth: 6.0 * deess,
+                deess_mode: (get(DEESS_MODE).round() as usize).min(2),
             },
             mb: MbSettings {
                 amount: [
@@ -194,6 +234,11 @@ impl Settings {
                 ],
                 xlow: get(MB_XLOW),
                 xhigh: get(MB_XHIGH),
+                thr: MB_BANDS.map(|b| auto(b + B_THR)),
+                ratio: MB_BANDS.map(|b| auto(b + B_RATIO)),
+                attack_ms: MB_BANDS.map(|b| auto(b + B_ATTACK)),
+                release_ms: MB_BANDS.map(|b| auto(b + B_RELEASE)),
+                gain_db: MB_BANDS.map(|b| get(b + B_GAIN)),
             },
             glue: GlueSettings {
                 amount: if glue_on { glue } else { 0.0 },
@@ -201,6 +246,10 @@ impl Settings {
                 attack_ms: get(GLUE_ATTACK),
                 release_ms: GLUE_RELEASE_MS[(get(GLUE_RELEASE).round() as usize).min(4)],
                 mix: get(GLUE_MIX) / 100.0,
+            },
+            punch: PunchSettings {
+                amount: get(PUNCH) / 100.0,
+                speed: (get(PUNCH_SPEED).round() as usize).min(2),
             },
             warmth: WarmthSettings {
                 amount: warmth,
@@ -233,7 +282,12 @@ impl Settings {
             s.dynamics.deess_depth = 0.0;
         }
         if !mb_on {
-            s.mb.amount = [0.0; 3];
+            s.mb = MbSettings {
+                amount: [0.0; 3],
+                xlow: s.mb.xlow,
+                xhigh: s.mb.xhigh,
+                ..Default::default()
+            };
         }
         if !width_on {
             s.stereo.side = 1.0;
@@ -258,6 +312,8 @@ pub struct PreviewSettings {
     pub stream_gain_db: f32,
     /// Dither for the CD preview (0 TPDF, 1 shaped).
     pub shaped: bool,
+    /// The noise shaping curve (`params::DITHER_SHAPES`, 0.15).
+    pub curve: usize,
 }
 
 pub struct Chain {
@@ -265,9 +321,11 @@ pub struct Chain {
     in_gain: Smooth,
     dc: DcBlock,
     tone: ToneEq,
+    ms_eq: MsEq,
     dyn_eq: DynEq,
     mb: Multiband,
     glue: Glue,
+    punch: Punch,
     warmth: Warmth,
     tape: Tape,
     stereo: Stereo,
@@ -304,9 +362,11 @@ impl Chain {
             in_gain: Smooth::new(1.0, g),
             dc: DcBlock::new(sr),
             tone: ToneEq::new(sr),
+            ms_eq: MsEq::new(sr),
             dyn_eq: DynEq::new(sr),
             mb: Multiband::new(sr),
             glue: Glue::new(sr),
+            punch: Punch::new(sr),
             warmth: Warmth::new(sr),
             tape: Tape::new(sr),
             stereo: Stereo::new(sr),
@@ -345,9 +405,11 @@ impl Chain {
     pub fn reset(&mut self) {
         self.dc.reset();
         self.tone.reset();
+        self.ms_eq.reset();
         self.dyn_eq.reset();
         self.mb.reset();
         self.glue.reset();
+        self.punch.reset();
         self.warmth.reset();
         self.tape.reset();
         self.stereo.reset();
@@ -366,16 +428,32 @@ impl Chain {
         self.in_gain.v = db_to_gain(s.input_db);
         self.drive.v = db_to_gain(s.drive_db);
         self.tone.jump(&s.tone);
+        self.ms_eq.jump(&s.ms);
         self.mb.jump(&s.mb);
         self.glue.jump(&s.glue);
+        self.punch.jump(&s.punch);
         self.warmth.jump(&s.warmth);
         self.tape.jump(&s.tape);
         self.stereo.jump(&s.stereo);
         self.clip.jump(s.clip);
         self.limiter
             .set(s.limiter, 0.0, s.ceiling_db, s.release_ms, true);
+        self.limiter_shape(s);
         self.limiter.jump();
         self.prepared = true;
+    }
+
+    /// The limiter's character and look-ahead.
+    fn limiter_shape(&mut self, s: &Settings) {
+        let (scale, rel) = LIM_SHAPES[s.lim_character.min(3)];
+        let max = self.limiter.max_ramp();
+        let ramp = if s.lookahead_ms >= LOOKAHEAD_MAX_MS && scale == 1.0 {
+            max
+        } else {
+            let full = s.lookahead_ms.min(LOOKAHEAD_MAX_MS) / LOOKAHEAD_MAX_MS;
+            ((max as f32) * full * scale).round() as usize
+        };
+        self.limiter.set_shape(ramp, rel);
     }
 
     /// Everything up to the drive, in place (f32 in and out).
@@ -401,10 +479,12 @@ impl Chain {
                     br[i] = b;
                 }
             }
+            self.ms_eq.process(&s.ms, bl, br);
             self.dyn_eq.process(&s.dynamics, bl, br);
             self.mb
                 .process(&s.mb, crate::listen::mb_band(self.solo), bl, br);
             self.glue.process(&s.glue, bl, br);
+            self.punch.process(&s.punch, bl, br);
             self.warmth.process(&s.warmth, bl, br);
             self.tape.process(&s.tape, bl, br);
             self.stereo.process(&s.stereo, bl, br);
@@ -429,6 +509,7 @@ impl Chain {
             self.clip.process(s.clip, ceiling, cl, cr);
             self.limiter
                 .set(s.limiter, 0.0, s.ceiling_db, s.release_ms, true);
+            self.limiter_shape(s);
             for i in 0..cl.len() {
                 let (a, b) = self.limiter.tick(cl[i], cr[i]);
                 cl[i] = a;
@@ -505,7 +586,7 @@ impl Chain {
                 let fd = self.pv_fade[0].next(if p.mode == PREVIEW_CD { 1.0 } else { 0.0 });
                 if fd > 0.0 {
                     let kind = if p.shaped {
-                        crate::dither::DitherKind::Shaped
+                        crate::dither::DitherKind::shaped(p.curve)
                     } else {
                         crate::dither::DitherKind::Tpdf
                     };

@@ -57,6 +57,7 @@ fn main() {
         res_depth: 3.0,
         deess_freq: 7000.0,
         deess_depth: 3.0,
+        deess_mode: 0,
     };
     report("dyn eq", &mut |a, b| d.process(&ds, a, b));
     let mut mb = Multiband::new(sr);
@@ -64,6 +65,7 @@ fn main() {
         amount: [0.4; 3],
         xlow: 150.0,
         xhigh: 4000.0,
+        ..Default::default()
     };
     mb.jump(&ms);
     report("multiband", &mut |a, b| mb.process(&ms, None, a, b));

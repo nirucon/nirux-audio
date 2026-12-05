@@ -1,5 +1,43 @@
 # Changelog
 
+## Unreleased
+
+- **NIRUMASTERLAB: the detail layer** (the expert view behind the macros;
+  every new setting is neutral by default, so old projects and presets
+  sound exactly as before, bit for bit, tested):
+  - An ON switch on every stage of the chain: EQ, M/S EQ, dynamic EQ,
+    multiband, glue, colour, tape, width, soft clip and limiter, in the
+    group headers and in one row on the new Output page. The limiter's
+    switch is marked unsafe: with it off only full scale is held, the
+    meters, the notes and the live checks say so in red.
+  - Band solo ("listen"): hear only what one band works on, for the EQ's
+    shelves and mid band, the dynamic EQ's mud, harshness and de-ess
+    bands, each multiband band and each M/S band. Listening only: never
+    saved, never rendered, never measured.
+  - The multiband in full on the new Bands page: threshold, ratio, attack,
+    release and gain per band, and the crossovers. At "Auto" a band
+    follows the Multiband amount as before.
+  - An M/S EQ (off by default): low shelf, bell and high shelf on the mid
+    and on the side, a side low cut, and the de-esser on both channels,
+    the mid or the side.
+  - An EQ curve on the Bands page: the album chain's static EQ (mid and
+    side apart with the M/S EQ on) and the dynamic EQ's cuts live.
+  - Live analysis: spectrum with the style's target, spectrogram,
+    vectorscope with correlation, short-term loudness and PSR over the
+    last minute. On Master (LIVE ANALYSIS), beside Advanced in the app and
+    on the plugin's Analysis page. The audio thread hands it over through
+    a lock-free ring and only while it is on screen.
+  - Limiter character (Transparent, Punchy, Smooth, Dense) and look-ahead,
+    with the same latency.
+  - Dither: a noise shaping curve (F-weighted, Light, E-weighted, First
+    order) for Shaped dither at 16 and 24 bit, and "dither only once"
+    notes (inserts after the master, 16-bit files without dither).
+  - Punch: an upward transient shaper after the glue (off by default).
+  - Restore: a per track repair for over-limited or clipped mixes (flat
+    tops redrawn, attacks lifted). The mixes check offers it as a fix.
+  - Fixed: the meters' RESET (and the plugin's LEARN AGAIN) buttons
+    compared the mouse with the wrong origin.
+
 ## 0.14.2 (2026-12-02)
 
 - Every release now carries a prebuilt x86_64 Linux bundle,

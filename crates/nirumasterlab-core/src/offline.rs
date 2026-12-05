@@ -256,6 +256,9 @@ fn pre_key(s: &Settings) -> Settings {
     k.ceiling_db = 0.0;
     k.clip = 0.0;
     k.release_ms = 0.0;
+    k.limiter = true;
+    k.lim_character = 0;
+    k.lookahead_ms = 0.0;
     k.target_lufs = 0.0;
     k
 }

@@ -38,6 +38,42 @@ pub enum DitherKind {
     Tpdf,
     /// TPDF with F-weighted noise shaping.
     Shaped,
+    /// Gentler curves (0.15): Wannamaker's 3-tap F-weighted filter (less
+    /// noise up top), Lipshitz's 5-tap E-weighted filter (deeper in the
+    /// midrange), and a first-order high-pass (the plainest).
+    ShapedLight,
+    ShapedE,
+    ShapedFirst,
+}
+
+/// Wannamaker's 3-tap F-weighted filter.
+pub const SHAPE_LIGHT: [f64; 3] = [1.623, -0.982, 0.109];
+/// Lipshitz, Vanderkooy and Wannamaker's 5-tap E-weighted filter.
+pub const SHAPE_E: [f64; 5] = [2.033, -2.165, 1.959, -1.590, 0.6149];
+/// A first-order high-pass (the error fed back once).
+pub const SHAPE_FIRST: [f64; 1] = [1.0];
+
+impl DitherKind {
+    /// The error feedback taps of a shaped kind (empty: not shaped).
+    pub fn taps(self) -> &'static [f64] {
+        match self {
+            DitherKind::Shaped => &SHAPE,
+            DitherKind::ShapedLight => &SHAPE_LIGHT,
+            DitherKind::ShapedE => &SHAPE_E,
+            DitherKind::ShapedFirst => &SHAPE_FIRST,
+            _ => &[],
+        }
+    }
+
+    /// The shaped kind of a curve (`params::DITHER_SHAPES`).
+    pub fn shaped(curve: usize) -> Self {
+        match curve {
+            1 => DitherKind::ShapedLight,
+            2 => DitherKind::ShapedE,
+            3 => DitherKind::ShapedFirst,
+            _ => DitherKind::Shaped,
+        }
+    }
 }
 
 /// Wannamaker's 9-tap F-weighted error feedback filter: the output noise
@@ -164,14 +200,18 @@ impl Dither {
                     out[c] = self.round(x as f64 + d) as f32;
                 }
             }
-            DitherKind::Shaped => {
+            DitherKind::Shaped
+            | DitherKind::ShapedLight
+            | DitherKind::ShapedE
+            | DitherKind::ShapedFirst => {
+                let taps = self.kind.taps();
                 let pos = self.pos;
                 self.pos = (pos + 15) % 16;
                 let bound = 2.0 * self.lsb;
                 for (c, x) in [l, r].into_iter().enumerate() {
                     let e = &self.err[c];
                     let mut fb = 0.0;
-                    for (k, s) in SHAPE.iter().enumerate() {
+                    for (k, s) in taps.iter().enumerate() {
                         fb += s * e[(pos + k) % 16];
                     }
                     let v = x as f64 - fb;

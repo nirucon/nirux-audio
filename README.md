@@ -739,6 +739,13 @@ Timeline, Master, Advanced, Tonal, Inserts, Deliver, Disc, Report and Help.
   one file with track markers, a render queue, a range or track render,
   an "Apple Digital Masters"-style check (an approximation), plant
   documents, Collect (every source into the project's folder).
+* **The detail layer** (Advanced, Bands, Output): an ON switch on every
+  stage, band solo to hear what one band works on, the multiband's
+  threshold, ratio, attack, release and gain per band, an M/S EQ, the EQ
+  curve with the dynamic EQ live, limiter character and look-ahead, noise
+  shaping curves, Punch, and Restore for over-limited mixes. LIVE ANALYSIS
+  on Master shows the spectrum against the style's target, a spectrogram,
+  a vectorscope and the loudness with its PSR.
 * **Disc:** the DDP reader, burning a reference CD (DAO, CD-Text, ISRC)
   with cdrdao, simulate, and a verify that reads the disc back with
   cdparanoia and compares every sample.
@@ -759,7 +766,8 @@ Timeline, Master, Advanced, Tonal, Inserts, Deliver, Disc, Report and Help.
 **The plugin** (CLAP, VST3) puts the same chain on the master bus with
 every meter (BS.1770 loudness, LRA, true peak, PLR, correlation, the lows'
 correlation, band balance), live checks for the deliverable you preview and
-Auto level that learns while the song plays. About 2 to 4.5 % of one core
+Auto level that learns while the song plays. Its Bands, Output and Analysis
+pages have the detail layer and the live analysis. About 2 to 4.5 % of one core
 at 48 kHz, 7.4 ms of latency (reported).
 
 49 presets: three or more for dark ambient, death industrial, industrial

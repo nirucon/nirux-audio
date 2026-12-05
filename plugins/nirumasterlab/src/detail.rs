@@ -129,12 +129,87 @@ pub fn bands_widgets(ox: f32, oy: f32) -> Vec<Widget> {
     {
         let bx = 186.0 + 254.0 * b as f32;
         w.push(group(x(bx), y(gy), 246.0, 148.0, name));
+        let p = MB_BANDS[b];
+        for (i, (o, n)) in [
+            (B_THR, "Thr"),
+            (B_RATIO, "Ratio"),
+            (B_ATTACK, "Attack"),
+            (B_RELEASE, "Release"),
+            (B_GAIN, "Gain"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            w.push(knob(p + o, x(bx + 27.0 + 48.0 * i as f32), y(gy + 62.0), n));
+        }
         w.push(disp(
             ID_SOLO + code,
             x(bx + 246.0 - 74.0),
             y(gy + 5.0),
             66.0,
             18.0,
+        ));
+    }
+    // The M/S EQ: the mid, then the side with its low cut and the
+    // de-esser's channel.
+    let my = 300.0;
+    let names = [
+        (M_LOW_HZ, "Low Hz"),
+        (M_LOW, "Low"),
+        (M_BELL_HZ, "Bell Hz"),
+        (M_BELL, "Bell"),
+        (M_HIGH_HZ, "High Hz"),
+        (M_HIGH, "High"),
+    ];
+    w.push(group(
+        x(0.0),
+        y(my),
+        420.0,
+        144.0,
+        "M/S EQ: mid (the centre)",
+    ));
+    w.push(toggle(MS_ON, x(332.0), y(my + 5.0), 80.0, "M/S EQ"));
+    for (i, (o, n)) in names.into_iter().enumerate() {
+        w.push(knob(MS_MID + o, x(36.0 + 66.0 * i as f32), y(my + 58.0), n));
+    }
+    for (k, code) in [listen::MID_LOW, listen::MID_BELL, listen::MID_HIGH]
+        .into_iter()
+        .enumerate()
+    {
+        w.push(disp(
+            ID_SOLO + code,
+            x(36.0 + 132.0 * k as f32),
+            y(my + 112.0),
+            66.0,
+            20.0,
+        ));
+    }
+    w.push(group(
+        x(428.0),
+        y(my),
+        520.0,
+        144.0,
+        "M/S EQ: side (the width)",
+    ));
+    w.push(knob(SIDE_CUT, x(462.0), y(my + 58.0), "Low cut"));
+    for (i, (o, n)) in names.into_iter().enumerate() {
+        w.push(knob(
+            MS_SIDE + o,
+            x(526.0 + 66.0 * i as f32),
+            y(my + 58.0),
+            n,
+        ));
+    }
+    for (k, code) in [listen::SIDE_LOW, listen::SIDE_BELL, listen::SIDE_HIGH]
+        .into_iter()
+        .enumerate()
+    {
+        w.push(disp(
+            ID_SOLO + code,
+            x(526.0 + 132.0 * k as f32),
+            y(my + 112.0),
+            66.0,
+            20.0,
         ));
     }
     w
@@ -160,7 +235,52 @@ pub fn output_widgets(ox: f32, oy: f32) -> Vec<Widget> {
             label: name,
         });
     }
-    w.push(disp(ID_NOTES, x(478.0), y(72.0), 470.0, 372.0));
+    // The limiter: its character and look-ahead (and the ceiling and
+    // release, also on Advanced).
+    w.push(group(x(0.0), y(72.0), 470.0, 148.0, "Limiter"));
+    w.push(toggle(LIMITER_ON, x(384.0), y(77.0), 78.0, "On"));
+    for (i, (p, n)) in [
+        (CEILING, "Ceiling"),
+        (LIM_RELEASE, "Release"),
+        (LIM_LOOKAHEAD, "Look-ahead"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        w.push(knob(p, x(48.0 + 72.0 * i as f32), y(72.0 + 62.0), n));
+    }
+    w.push(Widget::Switch {
+        param: LIM_CHARACTER,
+        rect: R::new(x(14.0), y(72.0 + 114.0), 442.0, 24.0),
+        label: "Character",
+    });
+    // Dither: the kind and the noise shaping curve.
+    w.push(group(x(0.0), y(228.0), 470.0, 148.0, "Dither (on export)"));
+    w.push(Widget::Switch {
+        param: DITHER,
+        rect: R::new(x(14.0), y(228.0 + 52.0), 442.0, 24.0),
+        label: "Dither",
+    });
+    w.push(Widget::Switch {
+        param: DITHER_SHAPE,
+        rect: R::new(x(14.0), y(228.0 + 110.0), 442.0, 24.0),
+        label: "Noise shaping curve (Shaped, 16 and 24 bit)",
+    });
+    // Punch: the attack of each hit lifted (after the glue).
+    w.push(group(
+        x(478.0),
+        y(72.0),
+        470.0,
+        148.0,
+        "Punch (after the glue)",
+    ));
+    w.push(knob(PUNCH, x(530.0), y(72.0 + 62.0), "Punch"));
+    w.push(Widget::Switch {
+        param: PUNCH_SPEED,
+        rect: R::new(x(600.0), y(72.0 + 56.0), 330.0, 24.0),
+        label: "Speed",
+    });
+    w.push(disp(ID_NOTES, x(478.0), y(228.0), 470.0, 216.0));
     w
 }
 
@@ -178,7 +298,7 @@ fn caption(c: &mut Canvas, x: f32, y: f32, pal: &Palette, a: f32, text: &str) {
 pub fn bypassed(shared: &Shared) -> Vec<&'static str> {
     STAGE_SWITCHES
         .iter()
-        .filter(|(p, _)| shared.get(*p) < 0.5)
+        .filter(|(p, _)| PARAMS[*p].default >= 0.5 && shared.get(*p) < 0.5)
         .map(|(_, n)| *n)
         .collect()
 }
@@ -213,11 +333,55 @@ pub fn notes(shared: &Shared) -> Vec<(u8, String)> {
     v
 }
 
+/// Dither only once: where the master could be quantised twice.
+pub fn dither_notes(shared: &Shared) -> Vec<(u8, String)> {
+    let mut v = Vec::new();
+    let dither = shared.get(DITHER).round() as usize;
+    let Some(a) = crate::lab::app::app() else {
+        v.push((
+            3,
+            "Dither only once: this plugin dithers only its CD preview, never its output. Dither once, at the end of the DAW's export, and nothing after it.".into(),
+        ));
+        return v;
+    };
+    // Read what is needed and let the state go at once.
+    let (post, bits16, digital) = {
+        let st = a.state();
+        let p = &st.project;
+        (
+            p.inserts.iter().filter(|i| i.post && !i.bypass).count(),
+            p.deliver.digital_bits <= 16,
+            p.deliver.digital,
+        )
+    };
+    if post > 0 && dither != 1 {
+        v.push((
+            1,
+            format!(
+                "Dither only once: {post} plugin insert{} after the master. If one of them dithers too, switch its dither off (NIRUMASTERLAB dithers last, on export).",
+                if post == 1 { "" } else { "s" }
+            ),
+        ));
+    }
+    if dither == 1 && digital && bits16 {
+        v.push((
+            1,
+            "Dither is Off with 16-bit files: quiet fades and reverb tails can turn grainy. Auto or Shaped is safer.".into(),
+        ));
+    }
+    v.push((
+        3,
+        "Every file is dithered once, from the 32-bit master, at its own word length. Do not dither a file again (a 16-bit file into another tool, or a DAW's export dither on top).".into(),
+    ));
+    v
+}
+
 fn notes_draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     ui::glass(c, rect, pal);
     caption(c, rect.x + 12.0, rect.y + 10.0, pal, 0.75, "NOTES");
     let mut y = rect.y + 30.0;
-    let lines = notes(shared);
+    let mut lines = notes(shared);
+    lines.extend(dither_notes(shared));
     if lines.is_empty() {
         c.text(
             Face::Sans,
@@ -344,7 +508,7 @@ pub fn draw(id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         ID_NOTES => notes_draw(c, rect, shared, pal),
         ID_SUBTABS => subtabs_draw(c, rect, shared, pal),
         ID_CURVE => crate::curve::draw(c, rect, shared, pal),
-        ID_ANALYSIS | ID_ANALYSIS_SIDE => {}
+        ID_ANALYSIS | ID_ANALYSIS_SIDE => crate::analysis_view::draw(c, rect, shared, pal, true),
         _ if id >= ID_SOLO => solo_draw(id, c, rect, shared, pal),
         _ => {}
     }
@@ -370,7 +534,11 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
     match id {
         ID_CURVE => crate::curve::look(shared) ^ solo << 56,
         ID_SUBTABS => subpage(shared) as u64 | 0x5ab0_0000,
-        _ => solo << 40 | switches << 20 | id as u64,
+        ID_ANALYSIS | ID_ANALYSIS_SIDE => crate::analysis_view::look(shared) ^ id as u64,
+        _ => {
+            let d = (shared.get(DITHER) as u64) << 8 | shared.get(DITHER_SHAPE) as u64;
+            (solo << 40 | switches << 20 | id as u64 | d << 50) ^ crate::lab::views::look_base()
+        }
     }
 }
 
@@ -399,6 +567,9 @@ pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) 
 
 /// Hover help; `x`, `y` relative to `rect`.
 pub fn help(id: u32, x: f32, y: f32, rect: R) -> Option<String> {
+    if id == ID_ANALYSIS || id == ID_ANALYSIS_SIDE {
+        return Some(crate::analysis_view::help());
+    }
     find(id, x + rect.x, y + rect.y)
         .map(|(_, _, h)| h.to_string())
         .filter(|h| !h.is_empty())

@@ -163,11 +163,14 @@ pub struct Repair {
     pub hum_harmonics: u32,
     /// De-click sensitivity (0 = off, 1 to 100).
     pub declick: f32,
+    /// Restore an over-limited mix (0.15; 0 = off, 1 to 100):
+    /// `crate::restore`.
+    pub restore: f32,
 }
 
 impl Repair {
     pub fn active(&self) -> bool {
-        self.denoise > 0.0 || self.dehum != 0.0 || self.declick > 0.0
+        self.denoise > 0.0 || self.dehum != 0.0 || self.declick > 0.0 || self.restore > 0.0
     }
 }
 
@@ -1209,6 +1212,7 @@ fn read_repair(t: &toml::Table) -> Repair {
         dehum: t.num("dehum", 0.0) as f32,
         hum_harmonics: t.num("hum_harmonics", 4.0).clamp(1.0, 16.0) as u32,
         declick: t.num("declick", 0.0).clamp(0.0, 100.0) as f32,
+        restore: t.num("restore", 0.0).clamp(0.0, 100.0) as f32,
     }
 }
 
@@ -1226,6 +1230,10 @@ fn write_repair(o: &mut String, r: &Repair) {
         r.hum_harmonics,
         num(r.declick as f64)
     ));
+    // Only when used: older versions read the file as before.
+    if r.restore > 0.0 {
+        o.push_str(&format!("restore = {}\n", num(r.restore as f64)));
+    }
 }
 
 fn read_insert(t: &toml::Table) -> Insert {

@@ -33,6 +33,7 @@ pub mod flac;
 pub mod inserts;
 pub mod limiter;
 pub mod listen;
+pub mod livetap;
 pub mod loudness;
 pub mod md5;
 pub mod monitor;
@@ -52,6 +53,7 @@ pub mod render;
 #[path = "../../../plugins/nirusample/src/repair.rs"]
 pub mod repair;
 pub mod report;
+pub mod restore;
 pub mod sendlist;
 pub mod src;
 pub mod suggest;

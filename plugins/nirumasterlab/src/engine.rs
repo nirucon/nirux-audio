@@ -10,6 +10,7 @@ use nirumasterlab_core::analysis::Live;
 use nirumasterlab_core::chain::{Chain, PreviewSettings, Profile, Settings, TrackTone};
 use nirumasterlab_core::filters::{coef, Fade, Smooth};
 use nirumasterlab_core::listen::Listen;
+use nirumasterlab_core::livetap::{self, TapWriter};
 use nirumasterlab_core::loudness::Meter;
 use nirumasterlab_core::params::*;
 
@@ -63,6 +64,8 @@ pub struct Engine {
     pub quiet: bool,
     /// Band solo (listening only, after the meters).
     listen: Listen,
+    /// The live analysis (only while one is on screen).
+    tap: TapWriter,
 }
 
 impl Engine {
@@ -100,6 +103,7 @@ impl Engine {
             stream_gain: 0.0,
             quiet: false,
             listen: Listen::new(sr),
+            tap: TapWriter::new(),
         }
     }
 
@@ -257,6 +261,10 @@ impl Engine {
                 mode: preview,
                 stream_gain_db: self.stream_gain,
                 shaped,
+                curve: values
+                    .get(DITHER_SHAPE)
+                    .map(|v| v.round() as usize)
+                    .unwrap_or(0),
             },
             l,
             r,
@@ -289,6 +297,12 @@ impl Engine {
                 l[i] = l[i] * a + self.dry_l[i] * b;
                 r[i] = r[i] * a + self.dry_r[i] * b;
             }
+        }
+        // The live analysis sees what plays (before a band solo).
+        if !self.quiet {
+            let end = (scope::TAP + livetap::SLOTS).min(shared.scope.len());
+            let tap = shared.scope.get(scope::TAP..end).unwrap_or(&[]);
+            self.tap.write(tap, l, r, self.sr);
         }
         // Band solo: heard, never measured.
         self.listen.process(solo, &s, l, r);

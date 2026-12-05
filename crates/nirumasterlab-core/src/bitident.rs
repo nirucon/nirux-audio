@@ -126,6 +126,7 @@ pub fn cases() -> Vec<(String, u64)> {
             mode,
             stream_gain_db: -3.0,
             shaped,
+            ..Default::default()
         };
         for (a, b) in l.chunks_mut(512).zip(r.chunks_mut(512)) {
             c.process_preview(&p, a, b);

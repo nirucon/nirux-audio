@@ -11,7 +11,7 @@
 //! snapshots, fixes (a master too loud for its style, a tight codec
 //! ceiling: the Ready page's fixes), match (a generated reference
 //! matched), pro (every tab), sim (the car simulation), playing (the
-//! timeline mid-album). Run it with a temporary HOME: pro writes the
+//! timeline mid-album), analysis (the live analysis on Master). Run it with a temporary HOME: pro writes the
 //! app's preferences.
 use nirumasterlab::lab::{self, app, player};
 use nirumasterlab::ui;
@@ -209,8 +209,16 @@ fn snap_app(
         app.ctl.playing.store(true, Ordering::Relaxed);
         let mut l = vec![0.0f32; 1024];
         let mut r = vec![0.0f32; 1024];
-        for _ in 0..(48000 * 18 / 1024) {
+        // The live analysis takes the audio in as the window would (0.15).
+        let live = state == "analysis" || [3, lab::PAGE_BANDS, lab::PAGE_OUTPUT].contains(&page_no);
+        if state == "analysis" {
+            ui::ANALYSIS_ON.store(true, Ordering::Relaxed);
+        }
+        for k in 0..(48000 * 18 / 1024) {
             nirumasterlab_core::output::Source::render(&mut p, &mut l, &mut r);
+            if live && k % 4 == 0 {
+                nirumasterlab::analysis_view::feed(&shared);
+            }
         }
         app.ctl.playing.store(false, Ordering::Relaxed);
     }

@@ -6,6 +6,7 @@
 //! editor's pages. See NOTES.md.
 // Real-time entry points take the whole context as arguments.
 #![allow(clippy::too_many_arguments)]
+pub mod analysis_view;
 pub mod curve;
 pub mod detail;
 pub mod engine;
@@ -44,11 +45,14 @@ pub const INFO: PluginInfo = PluginInfo {
 
 pub const WIDTH: f32 = 980.0;
 pub const HEIGHT: f32 = 560.0;
-pub const PAGES: &[&str] = &["Master", "Advanced", "Bands", "Output", "Checks"];
+pub const PAGES: &[&str] = &[
+    "Master", "Advanced", "Bands", "Output", "Analysis", "Checks",
+];
 pub const PAGE_BANDS: u8 = 2;
 pub const PAGE_OUTPUT: u8 = 3;
-pub const PAGE_CHECKS: u8 = 4;
-pub const TABS: R = R::new(16.0, 60.0, 560.0, 24.0);
+pub const PAGE_ANALYSIS: u8 = 4;
+pub const PAGE_CHECKS: u8 = 5;
+pub const TABS: R = R::new(16.0, 60.0, 660.0, 24.0);
 
 pub const METERS_RECT: R = R::new(16.0, 96.0, 948.0, 236.0);
 pub const CHECKS_RECT: R = R::new(16.0, 96.0, 948.0, 380.0);
@@ -174,8 +178,15 @@ pub fn advanced_widgets(ox: f32, oy: f32) -> Vec<Widget> {
         GLUE_RELEASE,
         x(230.0),
         y(158.0 + 116.0),
-        260.0,
+        236.0,
         "Glue release s",
+    ));
+    w.push(switch(
+        DEESS_MODE,
+        x(476.0),
+        y(158.0 + 116.0),
+        126.0,
+        "De-ess on",
     ));
     w.push(group(x(618.0), y(158.0), 330.0, 150.0, "Stereo and output"));
     w.push(knob(MONO_BELOW, x(660.0), y(158.0 + 64.0), "Mono below"));
@@ -247,6 +258,14 @@ pub fn editor_spec() -> EditorSpec {
     // The detail pages (0.15).
     add(detail::bands_widgets(16.0, 96.0), PAGE_BANDS, &mut w);
     add(detail::output_widgets(16.0, 96.0), PAGE_OUTPUT, &mut w);
+    add(
+        vec![Widget::Display {
+            rect: R::new(16.0, 96.0, 948.0, 444.0),
+            id: detail::ID_ANALYSIS,
+        }],
+        PAGE_ANALYSIS,
+        &mut w,
+    );
     // Checks.
     add(
         vec![

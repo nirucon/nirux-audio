@@ -44,12 +44,12 @@ pub fn name(code: u32) -> (&'static str, &'static str) {
         MB_LOW => ("SOLO", "Hear only the multiband's low band"),
         MB_MID => ("SOLO", "Hear only the multiband's mid band"),
         MB_HIGH => ("SOLO", "Hear only the multiband's high band"),
-        MID_LOW => ("SOLO", "Hear only the mid's low shelf region"),
-        MID_BELL => ("SOLO", "Hear only the mid's bell band"),
-        MID_HIGH => ("SOLO", "Hear only the mid's high shelf region"),
-        SIDE_LOW => ("SOLO", "Hear only the side's low shelf region"),
-        SIDE_BELL => ("SOLO", "Hear only the side's bell band"),
-        SIDE_HIGH => ("SOLO", "Hear only the side's high shelf region"),
+        MID_LOW => ("LOW", "Hear only the mid's low shelf region"),
+        MID_BELL => ("BELL", "Hear only the mid's bell band"),
+        MID_HIGH => ("HIGH", "Hear only the mid's high shelf region"),
+        SIDE_LOW => ("LOW", "Hear only the side's low shelf region"),
+        SIDE_BELL => ("BELL", "Hear only the side's bell band"),
+        SIDE_HIGH => ("HIGH", "Hear only the side's high shelf region"),
         _ => ("OFF", "Hear the whole master"),
     }
 }
@@ -82,7 +82,12 @@ enum Chan {
 fn shape(code: u32, s: &Settings) -> Option<(Shape, Chan)> {
     let t = &s.tone;
     let d = &s.dynamics;
-    let ess_chan = Chan::Stereo;
+    let ms = &s.ms;
+    let ess_chan = match d.deess_mode {
+        1 => Chan::Mid,
+        2 => Chan::Side,
+        _ => Chan::Stereo,
+    };
     Some(match code {
         EQ_LOW => (Shape::Low(t.low_freq), Chan::Stereo),
         EQ_MID => (Shape::Band(t.mid_freq, t.mid_q.max(0.3)), Chan::Stereo),
@@ -90,12 +95,12 @@ fn shape(code: u32, s: &Settings) -> Option<(Shape, Chan)> {
         MUD => (Shape::Band(d.mud_freq, 1.2), Chan::Stereo),
         HARSH => (Shape::Band(d.res_freq, 2.0), Chan::Stereo),
         ESS => (Shape::High(d.deess_freq * 0.85), ess_chan),
-        MID_LOW => (Shape::Low(100.0), Chan::Mid),
-        MID_BELL => (Shape::Band(1000.0, 1.0), Chan::Mid),
-        MID_HIGH => (Shape::High(10000.0), Chan::Mid),
-        SIDE_LOW => (Shape::Low(100.0), Chan::Side),
-        SIDE_BELL => (Shape::Band(1000.0, 1.0), Chan::Side),
-        SIDE_HIGH => (Shape::High(10000.0), Chan::Side),
+        MID_LOW => (Shape::Low(ms.mid.low_freq), Chan::Mid),
+        MID_BELL => (Shape::Band(ms.mid.bell_freq, 1.0), Chan::Mid),
+        MID_HIGH => (Shape::High(ms.mid.high_freq), Chan::Mid),
+        SIDE_LOW => (Shape::Low(ms.side.low_freq), Chan::Side),
+        SIDE_BELL => (Shape::Band(ms.side.bell_freq, 1.0), Chan::Side),
+        SIDE_HIGH => (Shape::High(ms.side.high_freq), Chan::Side),
         _ => return None,
     })
 }

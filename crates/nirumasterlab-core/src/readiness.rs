@@ -69,6 +69,8 @@ pub enum Fix {
     Side(usize, String),
     /// A longer tape.
     TapeKind(String),
+    /// Restore an over-limited mix: track `t`'s repair (0.15).
+    Restore(usize),
 }
 
 impl Fix {
@@ -84,6 +86,7 @@ impl Fix {
             Fix::MoveEarlier(t) => format!("Track {} earlier", t + 1),
             Fix::Side(t, s) => format!("Track {} to side {s}", t + 1),
             Fix::TapeKind(k) => format!("Use a {k}"),
+            Fix::Restore(t) => format!("Restore track {}", t + 1),
         }
     }
 
@@ -570,8 +573,26 @@ pub fn apply(fix: &Fix, p: &mut Project, master: &mut [f32]) -> String {
             p.deliver.tape_kind = k.clone();
             format!("Tape: {k}")
         }
+        Fix::Restore(t) => {
+            if let Some(tr) = p.tracks.get_mut(*t) {
+                let mut all = tr.all_clips();
+                for c in all.iter_mut() {
+                    if c.repair.restore <= 0.0 {
+                        c.repair.restore = RESTORE_FIX;
+                    }
+                }
+                tr.set_all_clips(all);
+            }
+            format!(
+                "Restore on track {} (its Repair on the Timeline; 0 turns it off)",
+                t + 1
+            )
+        }
     }
 }
+
+/// The Restore amount the input check's fix sets.
+pub const RESTORE_FIX: f32 = 50.0;
 
 // ---------------------------------------------------------------- input
 
@@ -602,7 +623,7 @@ pub fn input_check(a: &Analysis, bits: u32, rate: u32, album_rate: u32) -> Vec<I
             ),
             None,
         );
-        i.hint = "Render again with the master fader lower (peaks near -3 dBFS)".into();
+        i.hint = "Render again with the master fader lower (peaks near -3 dBFS), or use Restore if you cannot".into();
         v.push(i);
     }
     if a.plr < 9.0 && a.integrated > -13.0 {
@@ -615,7 +636,9 @@ pub fn input_check(a: &Analysis, bits: u32, rate: u32, album_rate: u32) -> Vec<I
             ),
             None,
         );
-        i.hint = "Bypass the limiter on REAPER's master and render again".into();
+        i.hint =
+            "Bypass the limiter on REAPER's master and render again, or use Restore if you cannot"
+                .into();
         v.push(i);
     } else if a.sample_peak > -0.3 && a.clipped_samples == 0 {
         let mut i = Issue::new(

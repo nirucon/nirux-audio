@@ -72,12 +72,44 @@ pub const TAPE_ON: usize = 53;
 pub const WIDTH_ON: usize = 54;
 pub const CLIP_ON: usize = 55;
 pub const LIMITER_ON: usize = 56;
+// 0.15: the multiband's bands (low, mid, high), each: threshold, ratio,
+// attack, release, gain. At their minimum ("Auto") the first four follow
+// the Multiband amount as before.
+pub const MB_BANDS: [usize; 3] = [57, 62, 67];
+pub const B_THR: usize = 0;
+pub const B_RATIO: usize = 1;
+pub const B_ATTACK: usize = 2;
+pub const B_RELEASE: usize = 3;
+pub const B_GAIN: usize = 4;
+// 0.15: the M/S EQ (off by default): a low shelf, a bell and a high
+// shelf on the mid and on the side, a side low cut, and where the
+// de-esser works (both channels, the mid or the side).
+pub const MS_ON: usize = 72;
+pub const MS_MID: usize = 73;
+pub const MS_SIDE: usize = 79;
+pub const M_LOW_HZ: usize = 0;
+pub const M_LOW: usize = 1;
+pub const M_BELL_HZ: usize = 2;
+pub const M_BELL: usize = 3;
+pub const M_HIGH_HZ: usize = 4;
+pub const M_HIGH: usize = 5;
+pub const SIDE_CUT: usize = 85;
+pub const DEESS_MODE: usize = 86;
+// 0.15: the limiter's character and look-ahead, the noise shaping curve.
+pub const LIM_CHARACTER: usize = 87;
+pub const LIM_LOOKAHEAD: usize = 88;
+pub const DITHER_SHAPE: usize = 89;
+// 0.15: punch (an upward transient shaper after the glue; 0 is off).
+pub const PUNCH: usize = 90;
+pub const PUNCH_SPEED: usize = 91;
 
-pub const COUNT: usize = 57;
+pub const COUNT: usize = 92;
 
-/// The stages with an ON switch, in signal order, with their names.
-pub const STAGE_SWITCHES: [(usize, &str); 9] = [
+/// The stages with an ON switch, in signal order, with their names (the
+/// M/S EQ is off by default, every other stage on).
+pub const STAGE_SWITCHES: [(usize, &str); 10] = [
     (EQ_ON, "EQ"),
+    (MS_ON, "M/S EQ"),
     (DYN_ON, "Dynamic EQ"),
     (MB_ON, "Multiband"),
     (GLUE_ON, "Glue"),
@@ -110,6 +142,15 @@ pub const PREVIEW_CODEC: usize = 5;
 pub const PLATFORMS: &[&str] = &["Spotify", "Apple Music", "YouTube", "Tidal"];
 pub const COMPARES: &[&str] = &["Off", "Matched", "Bypass"];
 pub const LEVEL_MATCHES: &[&str] = &["Track", "Album"];
+pub const DEESS_MODES: &[&str] = &["Stereo", "Mid", "Side"];
+pub const LIM_CHARACTERS: &[&str] = &["Transparent", "Punchy", "Smooth", "Dense"];
+/// Per character: the share of the look-ahead the gain ramps over, and
+/// the release scale. Transparent is the limiter as it always was.
+pub const LIM_SHAPES: [(f32, f32); 4] = [(1.0, 1.0), (0.35, 0.7), (1.0, 1.8), (0.6, 0.45)];
+pub const DITHER_SHAPES: &[&str] = &["F-weighted", "Light", "E-weighted", "First order"];
+pub const PUNCH_SPEEDS: &[&str] = &["Fast", "Medium", "Slow"];
+/// The longest look-ahead (ms): the limiter's delay, which never changes.
+pub const LOOKAHEAD_MAX_MS: f32 = 1.5;
 
 /// The loudness the chain's thresholds are voiced for: in Auto every
 /// track is brought to this integrated loudness before the chain.
@@ -265,7 +306,128 @@ pub static PARAMS: [ParamInfo; COUNT] = [
         .help("Off: the soft clip is skipped"),
     ParamInfo::toggle("limiter_on", "Limiter on", "Limiter", true)
         .help("Off is unsafe: peaks pass the ceiling"),
+    band_thr("mb_low_thr", "Low band threshold"),
+    band_ratio("mb_low_ratio", "Low band ratio"),
+    band_attack("mb_low_attack", "Low band attack"),
+    band_release("mb_low_release", "Low band release"),
+    band_gain("mb_low_gain", "Low band gain"),
+    band_thr("mb_mid_thr", "Mid band threshold"),
+    band_ratio("mb_mid_ratio", "Mid band ratio"),
+    band_attack("mb_mid_attack", "Mid band attack"),
+    band_release("mb_mid_release", "Mid band release"),
+    band_gain("mb_mid_gain", "Mid band gain"),
+    band_thr("mb_high_thr", "High band threshold"),
+    band_ratio("mb_high_ratio", "High band ratio"),
+    band_attack("mb_high_attack", "High band attack"),
+    band_release("mb_high_release", "High band release"),
+    band_gain("mb_high_gain", "High band gain"),
+    ParamInfo::toggle("ms_on", "M/S EQ on", "M/S EQ", false)
+        .help("EQ for the centre and the sides apart"),
+    hz("mid_low_hz", "Mid low Hz", "Low Hz", 30.0, 400.0, 100.0).help("Mid low shelf frequency"),
+    db("mid_low", "Mid low", "Low", -6.0, 6.0, 0.0).help("Mid low shelf: the centre's lows"),
+    hz(
+        "mid_bell_hz",
+        "Mid bell Hz",
+        "Bell Hz",
+        150.0,
+        8000.0,
+        1000.0,
+    )
+    .help("Mid bell frequency"),
+    db("mid_bell", "Mid bell", "Bell", -6.0, 6.0, 0.0).help("Mid bell: vocals, snare, bass"),
+    hz(
+        "mid_high_hz",
+        "Mid high Hz",
+        "High Hz",
+        2000.0,
+        20000.0,
+        10000.0,
+    )
+    .help("Mid high shelf frequency"),
+    db("mid_high", "Mid high", "High", -6.0, 6.0, 0.0).help("Mid high shelf: the centre's top"),
+    hz("side_low_hz", "Side low Hz", "Low Hz", 30.0, 400.0, 100.0).help("Side low shelf frequency"),
+    db("side_low", "Side low", "Low", -6.0, 6.0, 0.0).help("Side low shelf: the sides' lows"),
+    hz(
+        "side_bell_hz",
+        "Side bell Hz",
+        "Bell Hz",
+        150.0,
+        8000.0,
+        1000.0,
+    )
+    .help("Side bell frequency"),
+    db("side_bell", "Side bell", "Bell", -6.0, 6.0, 0.0).help("Side bell: guitars, keys, room"),
+    hz(
+        "side_high_hz",
+        "Side high Hz",
+        "High Hz",
+        2000.0,
+        20000.0,
+        10000.0,
+    )
+    .help("Side high shelf frequency"),
+    db("side_high", "Side high", "High", -6.0, 6.0, 0.0).help("Side high shelf: width up top"),
+    hz("side_cut", "Side low cut", "S cut", 10.0, 300.0, 10.0)
+        .off_at_min()
+        .help("Cuts the sides below this (tight lows)"),
+    ParamInfo::choice("deess_mode", "De-ess on", "Ess on", DEESS_MODES, 0)
+        .help("De-ess both channels, the mid or the side"),
+    ParamInfo::choice(
+        "lim_character",
+        "Limiter character",
+        "Limit",
+        LIM_CHARACTERS,
+        0,
+    )
+    .help("How the limiter catches peaks"),
+    ParamInfo::float(
+        "lim_lookahead",
+        "Look-ahead",
+        "Look",
+        0.2,
+        LOOKAHEAD_MAX_MS,
+        LOOKAHEAD_MAX_MS,
+        Unit::Ms,
+    )
+    .help("Shorter: punchier attack, more grit"),
+    ParamInfo::choice("dither_shape", "Noise shaping", "Shaping", DITHER_SHAPES, 0)
+        .help("Shaped dither's curve, 16 and 24 bit"),
+    pct("punch", "Punch", "Punch", 0.0).help("Lifts the attack of each hit (0: off)"),
+    ParamInfo::choice("punch_speed", "Punch speed", "Speed", PUNCH_SPEEDS, 1)
+        .help("How long the lifted attack lasts"),
 ];
+
+const fn band_thr(key: &'static str, name: &'static str) -> ParamInfo {
+    ParamInfo::float(key, name, "Thr", 0.0, 12.0, 0.0, Unit::Db)
+        .auto_at_min()
+        .help("Peaks over the band's level it holds")
+}
+
+const fn band_ratio(key: &'static str, name: &'static str) -> ParamInfo {
+    ParamInfo::float(key, name, "Ratio", 1.0, 8.0, 1.0, Unit::None)
+        .skewed(0.6)
+        .auto_at_min()
+        .help("How firmly it holds them (Auto: Amount)")
+}
+
+const fn band_attack(key: &'static str, name: &'static str) -> ParamInfo {
+    ParamInfo::float(key, name, "Attack", 0.5, 100.0, 0.5, Unit::Ms)
+        .skewed(0.4)
+        .auto_at_min()
+        .help("How fast it reacts (Auto: per band)")
+}
+
+const fn band_release(key: &'static str, name: &'static str) -> ParamInfo {
+    ParamInfo::float(key, name, "Release", 20.0, 2000.0, 20.0, Unit::Ms)
+        .skewed(0.4)
+        .auto_at_min()
+        .help("How fast it lets go (Auto: per band)")
+}
+
+const fn band_gain(key: &'static str, name: &'static str) -> ParamInfo {
+    ParamInfo::float(key, name, "Gain", -12.0, 12.0, 0.0, Unit::Db)
+        .help("The band's level after it")
+}
 
 /// Integrated loudness each platform plays at (approximations of their
 /// published reference levels; they change, check before relying on it).
@@ -317,6 +479,11 @@ mod tests {
         assert_eq!(keys[LEVEL_MATCH], "level_match");
         assert_eq!(keys[EQ_ON], "eq_on");
         assert_eq!(keys[LIMITER_ON], "limiter_on");
+        assert_eq!(keys[MB_BANDS[2] + B_GAIN], "mb_high_gain");
+        assert_eq!(keys[MS_SIDE + M_HIGH], "side_high");
+        assert_eq!(keys[DEESS_MODE], "deess_mode");
+        assert_eq!(keys[DITHER_SHAPE], "dither_shape");
+        assert_eq!(keys[PUNCH_SPEED], "punch_speed");
         assert_eq!(keys.len(), COUNT);
     }
 }
