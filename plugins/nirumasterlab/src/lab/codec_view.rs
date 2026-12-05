@@ -92,6 +92,30 @@ static LISTEN: Mutex<Option<Listening>> = Mutex::new(None);
 /// Pretend no encoder is installed (tests of the fallback).
 pub static NO_TOOLS: AtomicBool = AtomicBool::new(false);
 
+/// The encoders, when known, without waiting (the first look runs the
+/// tools' version checks on a thread of its own, never on the window's).
+fn tools_known() -> Option<Tools> {
+    static KNOWN: std::sync::OnceLock<Tools> = std::sync::OnceLock::new();
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    if NO_TOOLS.load(Ordering::Relaxed) {
+        return Some(Tools::NONE);
+    }
+    if let Some(t) = KNOWN.get() {
+        return Some(*t);
+    }
+    if !ASKED.swap(true, Ordering::AcqRel) {
+        let _ = std::thread::Builder::new()
+            .name("nirumasterlab-tools".into())
+            .spawn(|| {
+                let _ = KNOWN.set(Tools::detect());
+                if let Some(a) = app() {
+                    a.changed();
+                }
+            });
+    }
+    None
+}
+
 fn tools() -> Tools {
     if NO_TOOLS.load(Ordering::Relaxed) {
         Tools::NONE
@@ -194,14 +218,9 @@ pub fn listen_as(a: &Arc<App>, codec: Option<Codec>) {
                     }
                     a2.ctl.playing.store(true, Ordering::Relaxed);
                     a2.status(&format!(
-                        "{}: {}{}",
+                        "{}{}, X: master",
                         codec.name(),
-                        if done.approx {
-                            "an approximation, no encoder found"
-                        } else {
-                            "heard through the real encoder"
-                        },
-                        " (X: the master, Shift+X: the difference)"
+                        if done.approx { " (approximation)" } else { "" }
                     ));
                     update(|l| {
                         l.busy = None;
@@ -332,7 +351,7 @@ pub fn hear(a: &App, mode: u64) {
     a.ctl.codec_hear.store(mode, Ordering::Relaxed);
     a.status(match mode {
         HEAR_CODEC => "Hearing the codec",
-        HEAR_DIFFERENCE => "Hearing what the codec changes (codec minus master)",
+        HEAR_DIFFERENCE => "The codec's difference only",
         _ => "Hearing the master",
     });
     a.changed();
@@ -543,8 +562,7 @@ pub fn draw_panel(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette, id: u32)
         }
     } else if !l.message.is_empty() {
         line(c, &l.message, true);
-    } else {
-        let t = tools();
+    } else if let Some(t) = tools_known() {
         let missing: Vec<String> = Codec::LISTEN
             .iter()
             .filter_map(|c| t.missing(*c, 48_000).map(|w| format!("{}: {w}", c.name())))
@@ -560,6 +578,8 @@ pub fn draw_panel(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette, id: u32)
                 line(c, &format!("{m} (heard as an approximation)"), true);
             }
         }
+    } else {
+        line(c, "Looking for the encoders...", false);
     }
 }
 

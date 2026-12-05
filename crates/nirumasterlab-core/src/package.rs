@@ -262,7 +262,7 @@ pub fn addresses(html: &str) -> Vec<String> {
         let mut rest = html;
         while let Some(p) = rest.find(key) {
             rest = &rest[p + key.len()..];
-            let end = rest.find(|c| c == '"' || c == ')').unwrap_or(rest.len());
+            let end = rest.find(['"', ')']).unwrap_or(rest.len());
             v.push(rest[..end].to_string());
         }
     }

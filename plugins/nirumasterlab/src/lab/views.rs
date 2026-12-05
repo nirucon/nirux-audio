@@ -2021,13 +2021,10 @@ fn report_page(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     // 0.15: each track's loudness over time, its range, the platforms.
     let lb = R::new(rect.right() - 376.0, rect.y + 8.0, 120.0, 22.0);
     crate::lab::loudness_view::draw_toggle(c, lb, pal, id);
-    if crate::lab::loudness_view::on() {
-        crate::lab::loudness_view::draw(
-            c,
-            R::new(rect.x, rect.y + 40.0, rect.w, rect.h - 44.0),
-            shared,
-            pal,
-        );
+    let loud = crate::lab::loudness_view::on();
+    let loud_rect = R::new(rect.x, rect.y + 40.0, rect.w, rect.h - 44.0);
+    if loud && a.state().outcome.is_none() {
+        crate::lab::loudness_view::draw(c, loud_rect, shared, pal);
         return;
     }
     let st = a.state();
@@ -2060,7 +2057,7 @@ fn report_page(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             R::new(bx, rect.y + 8.0, w, 22.0),
             pal,
             &r.kind.to_uppercase(),
-            k == st.report_sel,
+            k == st.report_sel && !loud,
             Act::Tab(k),
             "Show this deliverable's report",
         );
@@ -2086,6 +2083,11 @@ fn report_page(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         Act::Cmd(Cmd::OpenHtml),
         "Open the HTML report in the browser",
     );
+    if loud {
+        drop(st);
+        crate::lab::loudness_view::draw(c, loud_rect, shared, pal);
+        return;
+    }
     let Some(r) = o.reports.get(st.report_sel) else {
         return;
     };
