@@ -68,3 +68,24 @@ dither 1 16	7cd62cb5166baaa2
 dither 1 24	4ce92a0e63c160b2
 dither 2 16	1c2b0ed203cd9959
 dither 2 24	e982b18f4fccf594
+chain Rock Arena	6043f2b37b9f8d6f
+chain Classic Rock Warmth	06fa2494c8a1012c
+chain Garage Rock Edge	07a8aa695add9caf
+chain Modern Pop Sheen	14a762dac09db26e
+chain Radio Ready	4e83d2f98fea7040
+chain Indie Pop Air	8f99087aae15e5c9
+chain Club Master	b469d557368c97c4
+chain Synthwave Glow	f71b4178c4b7b605
+chain Deep House Space	cbe4475fab145cd2
+chain Hip Hop Boom	6ebe8f6c395eca79
+chain Trap Sub	c02da6cd06ce704f
+chain Lo-fi Beat Tape	ceffc2752dc85b4f
+chain Acoustic Natural	91ebbd8a69e6acae
+chain Singer Songwriter Warm	1f0491bb53f85a32
+chain Folk Room	17c0e48b0ff63615
+chain Concert Hall	565669d92bb6531a
+chain Jazz Club Warmth	30b63d3dc87cc2e9
+chain Chamber Clarity	91bd182ac9353f26
+chain Podcast Voice	79b02b3cb0179521
+chain Audiobook Clean	29eceb6c55d01135
+chain Radio Voice	628bd0744f3d0cb3
