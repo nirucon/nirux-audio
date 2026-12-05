@@ -246,7 +246,7 @@ pub fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         );
     }
     // The master against the chosen reference: tone, width, punch.
-    if let Some((name, d)) = crate::lab::refs::difference(&a, album) {
+    if let Some((name, d)) = crate::lab::refs::difference(a, album) {
         let dx = g.x + g.w * 0.5;
         let mut y = ly + 22.0;
         caption(
