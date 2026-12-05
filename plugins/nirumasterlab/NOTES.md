@@ -616,9 +616,54 @@ the means; at this light load the CPU stays at a low clock, see 0.13):
 * The summary bar, the tabs and the quick start draw only when the app
   changes (their looks follow the app's change counter).
 
-## 0.15: clarity
+## 0.15: hear it, find your way, go deeper
 
-### Pages and keys
+0.15 was built in four parts that meet in one app: clarity (pages, words,
+help, undo), hearing it immediately (auditions, level matching, the loop,
+variants), hearing it as the listener will (codecs, streaming, references)
+and the detail layer (stage switches, bands, analysis). Every factory
+preset and old project renders bit for bit as in 0.14.2
+(`core/bitident.rs`, `src/detail_tests.rs` and the golden tests; never
+blessed again).
+
+### How the parts fit
+
+* **One key map** (`lab/keymap.rs`): every shortcut with the pages it
+  works on. The codec keys (C, Shift+C, X, Shift+X) work on the Deliver
+  page only, so C compares the starred candidates everywhere else; L
+  plays the selected range on the Timeline and loops elsewhere (Shift+L
+  loops there). A test checks that no two actions share a key on a page
+  and that the Help page lists every key.
+* **Listening is never measured:** before/after, the preview, the
+  platform (`params::LISTENING`), codec listening (`player::Control`), a
+  band solo (the display slot `ui::scope::SOLO`), the loop, the held delta
+  and original, references and variants kept are outside `sound_key`,
+  `master_key` and `easy_ops::key_of`. Listening through the styles (P)
+  changes the sound every few seconds; the measuring thread waits until
+  it stops instead of measuring the album for every style. Every other
+  parameter, the detail layer's included, is a sound change (tested).
+* **Undo:** the detail parameters are ordinary sound parameters for
+  `sound_undo` (a gesture is a step); auditions and variant recalls go
+  through `App::edit_sound`, whose `Applying` guard keeps the poll from
+  recording them twice.
+* **Pages:** Bands and Output are Advanced's sub-pages (its own row;
+  `detail::tab_page` keeps the Advanced tab lit), so `tabs::ORDER` and
+  Ctrl+1 to Ctrl+9 are unchanged. The LISTEN side shares the sound panel
+  with Assist and Presets; the codec panel is on Deliver, the reference
+  list on Tonal, LOUDNESS on Report.
+* **The loop:** codec listening and the references start from the
+  listening loop while LOOP is on (`codec_view::listen_loop`), unless a
+  timeline range is selected.
+* **Names:** the core's band solo is `solo` (`BandSolo`), the codec
+  round trip is `codec_audition`; `audition` (core) and `lab/listen` are
+  the auditions.
+* **Between songs:** a style heard at once takes the Between songs choice
+  made on Start for that style, else the style's default, like MASTER
+  ALBUM; a choice on Start is heard at once when songs are in.
+
+### Clarity
+
+#### Pages and keys
 
 * The tab row is Start, Album, Timeline, Master, Ready and Deliver, in the
   order of the work; Ready (every check and its fix) is a main tab
@@ -640,7 +685,7 @@ the means; at this light load the CPU stays at a low clock, see 0.13):
   kit's `Shared::hover_param`, a control of the app's own pages through
   its hover line (the longest matching word picks the entry).
 
-### Words
+#### Words
 
 * One name per style everywhere: the style's name is its preset category
   (the preset menu, the Tonal page, Start, Assist, these notes), except
@@ -654,7 +699,7 @@ the means; at this light load the CPU stays at a low clock, see 0.13):
   Masters in its help; PLANT DOCS is CD PLANT PAPERS. Every one of them
   has a glossary entry. Parameter keys and names in hosts are unchanged.
 
-### Undo for the sound
+#### Undo for the sound
 
 * Every change of the sound is an undo step: knob and switch gestures on
   Master and Advanced, preset arrows, the kit's A/B slots (`sound_undo`).
@@ -667,7 +712,7 @@ the means; at this light load the CPU stays at a low clock, see 0.13):
 * The app's own sound actions (styles, fixes, undo, opening) hold a guard
   so they are not recorded twice. Snapshot recall is a step of its own.
 
-### Between songs
+#### Between songs
 
 * "Between songs: Even / Keep the album's dynamics" sits on the Start page
   (a choice for MASTER ALBUM) and in the Assist panel (one undo step). It
@@ -676,7 +721,7 @@ the means; at this light load the CPU stays at a low clock, see 0.13):
   Ambient, Drone, Funeral Doom and Jazz and Classical keep the album's
   dynamics; the others are even. Applying a style sets its default.
 
-### General styles
+#### General styles
 
 * Seven general styles join the heavy and dark ones, listed under their
   own caption: Rock, Pop and Modern, Electronic, Hip Hop, Acoustic and
@@ -690,7 +735,7 @@ the means; at this light load the CPU stays at a low clock, see 0.13):
   Genre words reach them too ("Indie Rock", "Techno", "Podcast"); the
   longest word still wins ("Gothic Rock" stays Gothic and Darkwave).
 
-### Batch
+#### Batch
 
 * `nirumasterlab --batch DIR --style NAME --target Dynamic|Balanced|Loud
   --bundle NAME [--out DIR]` masters every audio file in DIR on its own
@@ -703,24 +748,25 @@ the means; at this light load the CPU stays at a low clock, see 0.13):
   bundles. A watch folder that masters new files by itself is not there
   yet.
 
-### Track chain
+#### Track chain
 
 * The Master page's track panel and the Album page draw the track's chain
   numbers with one component (`views::track_fields`), the same fields and
   number format. The empty right part of Advanced is left for the detail
   work of this release.
-## 0.15: hearing it as the listener will
+### Hearing it as the listener will
 
-### Listening through a codec (`audition`, `lab/codec_view`)
+#### Listening through a codec (`codec_audition`, `lab/codec_view`)
 
 On the Deliver page, LISTEN AS A CODEC: OFF, MP3 320, MP3 128, AAC 256,
 OPUS 160 (keys: C the next codec, Shift+C off, X the codec or the master,
 Shift+X the codec's difference).
 
-* The region: the loop or the timeline selection when there is one (at
-  most 30 s; `codec_view::listen_loop` is the one place that decides, so
-  a loop of its own can take over), else 25 s around the playhead (from
-  5 s before it), inside the track under the playhead.
+* The region: the timeline selection when there is one, else the
+  listening loop while LOOP is on (at most 30 s;
+  `codec_view::listen_loop` is the one place that decides, the
+  references start from it too), else 25 s around the playhead (from 5 s
+  before it), inside the track under the playhead.
 * On a thread of its own (the GUI, the audio thread and the worker never
   wait): the region of the master is rendered offline with 4 s of
   pre-roll (dropped, so the compressors and the limiter have settled),
@@ -751,7 +797,7 @@ Shift+X the codec's difference).
 * Listening only: the clip and what is heard are never saved and are not
   part of what the masters are measured with.
 
-### Streaming normalisation (`deliver::STREAMING`)
+#### Streaming normalisation (`deliver::STREAMING`)
 
 The streaming preview's gain comes from the master's measured integrated
 loudness and true peak (the offline measurement of the track, or of the
@@ -809,7 +855,7 @@ Sources (checked 2026-12-05):
 10. SoundCloud Help, Will SoundCloud play my track at the level it's
     mastered: https://help.soundcloud.com/hc/en-us/articles/360053660014
 
-### References (`lab/refs`, `refdiff`)
+#### References (`lab/refs`, `refdiff`)
 
 The Tonal page's right column has STYLE TARGET and REFERENCES. The list:
 ADD, REMOVE, UP, DOWN (undo steps), PLAY (R), a click picks one. The list
@@ -830,7 +876,7 @@ lower is wider) and punch (PLR and crest factor), with the loudness. In
 ALBUM view the master is the album's average spectrum and its loudest
 track.
 
-### Loudness over time (`loudhist`, Report, LOUDNESS)
+#### Loudness over time (`loudhist`, Report, LOUDNESS)
 
 Report, LOUDNESS: the track list (click one); the short-term loudness
 each second against the integrated loudness, the target (dashed) and
@@ -846,7 +892,7 @@ writer): the settings, the measurements, each track's short-term
 loudness lane with its integrated loudness and range, the checks, the
 notes and the files with their MD5 sums. OPEN PDF beside OPEN HTML.
 
-### The listening package (`package`, `lab/listen_package`)
+#### The listening package (`package`, `lab/listen_package`)
 
 Deliver, PACKAGE FLAC or PACKAGE OPUS (after a render with digital WAV or
 FLAC masters): the folder `Listening package` (or `Listening package
@@ -860,9 +906,9 @@ list (index 1 start, pregap, length), ISRC, CD-Text and UPC, and the
 files with their MD5. The page refers to nothing outside the folder (no
 scheme, no absolute address, no web fonts); the test checks every
 address in it is a file in the package.
-## 0.15: hear it immediately
+### Hear it immediately
 
-### Measuring
+#### Measuring
 
 * What a master is measured with is its values (`app::sound_key`)
   without the listening settings (`params::LISTENING`: Preview, Platform,
@@ -883,7 +929,7 @@ address in it is a file in the package.
 * Until a master is measured again its drive moves by the target's
   change (`Info::measured_target`), so a new target is heard at once.
 
-### Level matching
+#### Level matching
 
 * Before/after, the original (hold O) and the delta (hold D) match with
   a constant gain from the integrated loudness of the mix and the master
@@ -907,7 +953,7 @@ address in it is a file in the package.
   (`audition::compensation`, never up). A new loop or track measures
   again (cached per place).
 
-### The loop
+#### The loop
 
 `Control::looping`, `loop_a`, `loop_b` (timeline frames). Past the end
 the player jumps back without resetting the chain: a 10 ms fade out, the
@@ -918,7 +964,7 @@ kept per track (`loop = [a, b]` in `[[track]]`, seconds from the track's
 start). With the loop on, the bar shows the selected track. The
 auditioner pulls the playhead back into the loop after a seek outside.
 
-### Keys and the kit
+#### Keys and the kit
 
 The kit's window now reports keys let go (`EditorSpec::key_up`, the
 unshifted keysym, auto-repeat filtered: a release counts when no press of
@@ -928,13 +974,13 @@ fitted; elsewhere only the loudness), Alt+1..4 variants, L loop (Shift+L
 on the Timeline, where L plays the range), P listen through all styles,
 F star, C compare the starred, D and O held.
 
-### Blind
+#### Blind
 
 BLIND gives every logged candidate a letter in a shuffled order (and new
 ones the next letters; a cycle visits the styles shuffled), shows
 "Candidate B" in the log, the strip and the LCD (the preset mark is
 renamed until REVEAL), and hides what changed. REVEAL lists the letters.
-## 0.15: the detail layer
+### The detail layer
 
 Everything below is neutral by default: a project or preset from before
 plays exactly as it did, bit for bit. `bitident.rs` (the chain for every
@@ -943,7 +989,7 @@ offline renders with the level solver and linear phase, the previews and
 the dither) and `detail_tests.rs` in the plugin (the real-time engine) hold
 FNV hashes of the output recorded with 0.14.2's code; they are append only.
 
-### Stage switches
+#### Stage switches
 
 `eq_on`, `dyn_on`, `mb_on`, `glue_on`, `colour_on`, `tape_on`, `width_on`,
 `clip_on`, `limiter_on` (on by default) and `ms_on` (the M/S EQ, off by
@@ -958,9 +1004,10 @@ audio through the same delay and holds only full scale (a hard clamp at
 the live checks warn in red, and a render fails its true peak check. The
 switches are sound: saved, in presets, snapshots and undo.
 
-### Band solo
+#### Band solo
 
-`listen` and the display slot `ui::scope::SOLO` (never a parameter, so
+`solo` (core; `BandSolo` in the engine) and the display slot
+`ui::scope::SOLO` (never a parameter, so
 never saved, rendered or part of a measurement key). One band at a time;
 clicking it again plays everything. The multiband's bands are soloed inside
 the multiband (the band as compressed, through its crossovers, 15 ms
@@ -970,7 +1017,7 @@ dynamic band (the detector's Q), a high-pass over a high shelf and the
 de-esser, M/S bands in their channel only (the mid in the centre, the side
 as a side signal). A change fades the old choice out and the new one in.
 
-### Multiband per band
+#### Multiband per band
 
 `mb_{low,mid,high}_{thr,ratio,attack,release,gain}`. Threshold, ratio,
 attack and release have "Auto" at their minimum: the amount's values as
@@ -980,7 +1027,7 @@ band even with the amount at zero, with room for 24 dB. Gain is the band's
 level after it (glides, 20 ms). With every band on Auto and no gain the
 multiband runs exactly as in 0.14 (and does not run at all at amount 0).
 
-### M/S EQ
+#### M/S EQ
 
 Mid and side each: a low shelf (30-400 Hz), a bell (150 Hz-8 kHz, Q 0.9)
 and a high shelf (2-20 kHz), plus a 24 dB/oct side low cut. After the tone
@@ -989,7 +1036,7 @@ Off it does not touch the audio. `deess_mode` puts the de-esser on the mid
 or the side: it listens and cuts in that channel only (Stereo is the 0.14
 code path).
 
-### EQ curve
+#### EQ curve
 
 The Bands page draws the album chain's static EQ from the same design the
 audio uses (`tone_response_db`, `ms_response_db` at 48 kHz): one line, or
@@ -998,7 +1045,7 @@ drawn live as shaded dips from the meters' reduction (mud and harshness as
 bells, the de-esser as a shelf). Listen chips solo the EQ's and the dynamic
 EQ's bands.
 
-### Live analysis
+#### Live analysis
 
 `livetap` hands the engine's output (what plays, before a band solo) to
 the editor through `livetap::SLOTS` display slots: an 8192 frame ring of
@@ -1017,7 +1064,7 @@ peak of the last 3 s over the short-term loudness) over the last minute.
 The app shows it on Master (LIVE ANALYSIS swaps the meters) and in the room
 right of Advanced; the plugin on its Analysis page.
 
-### Limiter character and look-ahead
+#### Limiter character and look-ahead
 
 `lim_character` (Transparent, Punchy, Smooth, Dense) and `lim_lookahead`
 (0.2 to 1.5 ms). The limiter's delay and hold never change (the latency
@@ -1027,7 +1074,7 @@ steeper; the character also scales the release (Punchy 0.7, Smooth 1.8,
 Dense 0.45). Transparent at 1.5 ms is the 0.14 limiter. Every character and
 look-ahead holds the ceiling (tested).
 
-### Dither
+#### Dither
 
 `dither_shape`: the curve Shaped dither uses (F-weighted 9 taps, the
 default and the 0.14 one; Light, Wannamaker's 3-tap F-weighted; E-weighted,
@@ -1038,14 +1085,14 @@ word length; plugin inserts after the master that dither too, and 16-bit
 files with dither Off, are pointed out. The plugin never dithers its
 output (only its CD preview).
 
-### Punch
+#### Punch
 
 `punch` (0 to 100 %, off at 0) and `punch_speed`: after the glue, a fast
 and a slow peak envelope; where the fast one rises over the slow one (an
 attack) the gain goes up by up to 6 dB, back as the slow one catches up.
 Upward only, gated below about -50 dBFS.
 
-### Restore
+#### Restore
 
 A per clip repair (`Repair::restore`, 0 to 100, in the Timeline's repair
 fields; saved only when used). Offline, before declick: runs of three or
@@ -1055,7 +1102,7 @@ then the attacks are lifted up to about 4 dB over the short-term level with
 a zero-phase smoothed gain. The mixes check (Ready page) offers it as a fix
 for a clipped or already limited mix; the fix is one undo step.
 
-### Pages
+#### Pages
 
 The plugin has Master, Advanced, Bands, Output, Analysis and Checks. The
 app shows Bands and Output as sub-pages of Advanced (a row at the top of

@@ -688,6 +688,45 @@ clip, ceiling, dither.
 
 ![NIRUMASTERLAB, the timeline](docs/screenshots/nirumasterlab-app-timeline.png)
 
+**New in 0.15: hear it, find your way, go deeper.**
+
+* **Hear it immediately** (above): styles, targets and variants play the
+  moment you click them, level matched, on a loop of the loudest 15
+  seconds; listen through every style, star, compare blind; hold D for the
+  delta or O for the original. Before and after no longer pumps, and
+  listening never starts a new measurement of the album.
+* **Clearer:** Ready is a main tab, MORE is a menu under the tabs, Help
+  explains every word (F1 over a control opens it) and lists every key in
+  one key map without clashes. Every knob gesture, preset, variant and
+  audition is one undo step.
+* **The detail layer** (Advanced, with Bands and Output in its own row):
+  an ON switch on every stage, band solo to hear what one band works on,
+  the multiband's threshold, ratio, attack, release and gain per band, an
+  M/S EQ, the EQ curve with the dynamic EQ live, limiter character and
+  look-ahead, noise shaping curves, Punch, and Restore for over-limited
+  mixes. LIVE ANALYSIS on Master shows the spectrum against the style's
+  target, a spectrogram, a vectorscope and the loudness with its PSR.
+* **As the listener hears it:** listen through a real codec on the Deliver
+  page (C picks MP3 320, MP3 128, AAC 256 or Opus 160; X switches to the
+  master and back, Shift+X plays what the codec changes); the streaming
+  preview from the measured loudness for eight platforms, per track or per
+  album ("Spotify turns this down by 4.2 dB"); a reference list on the
+  Tonal page (Shift+R and Alt+R switch, each level matched at the master's
+  place in the song, with the difference in tone, width and punch);
+  Report, LOUDNESS with each track's loudness over time, its range and
+  punch and every platform, also as PDF; a listening package for clients
+  and plants (FLAC or Opus, MD5 sums, PQ list, ISRC, CD-Text and an
+  offline HTML player).
+* **Batch:** `nirumasterlab --batch` masters a folder of loose files.
+
+![NIRUMASTERLAB, the Listen side: styles, stars, blind and the log](docs/screenshots/nirumasterlab-app-listen.png)
+
+![NIRUMASTERLAB, the Bands page: the EQ curve, the multiband per band and the M/S EQ](docs/screenshots/nirumasterlab-app-bands.png)
+
+![NIRUMASTERLAB, the live analysis on the Master page](docs/screenshots/nirumasterlab-app-analysis.png)
+
+![NIRUMASTERLAB, listening through a codec on the Deliver page](docs/screenshots/nirumasterlab-app-codec.png)
+
 **New in 0.14: easy to use, easy to get good results.**
 
 * **Quick start** (above): songs, style, release, MASTER ALBUM; skip it
@@ -753,15 +792,7 @@ Timeline, Master, Advanced, Tonal, Inserts, Deliver, Disc, Report and Help.
   from project" on side A's: the same settings and the same album level,
   locked.
 * **Tonal:** the master's spectrum against a target curve per style and
-  against the reference; a reference list (switched with Shift+R, each
-  played level matched at the master's place in the song) with the
-  difference in tone, width and punch; the monitor calibration.
-* **Report, LOUDNESS:** each track's loudness over time against its
-  target, its loudness range and punch, and what every streaming
-  platform does to the track and to the album. Reports are also PDF.
-* **Listening package:** a folder for clients and plants with FLAC or
-  Opus files, MD5 sums, the PQ list, ISRC, CD-Text, the loudness and an
-  offline HTML player.
+  against the reference; the monitor calibration.
 * **Monitor strip** on every page: stereo, mono, mid, side, L/R swap,
   polarity, dim, mute, volume, pink noise, and the listening level in dB
   SPL.
@@ -773,13 +804,6 @@ Timeline, Master, Advanced, Tonal, Inserts, Deliver, Disc, Report and Help.
   one file with track markers, a render queue, a range or track render,
   an "Apple Digital Masters"-style check (an approximation), plant
   documents, Collect (every source into the project's folder).
-* **The detail layer** (Advanced, Bands, Output): an ON switch on every
-  stage, band solo to hear what one band works on, the multiband's
-  threshold, ratio, attack, release and gain per band, an M/S EQ, the EQ
-  curve with the dynamic EQ live, limiter character and look-ahead, noise
-  shaping curves, Punch, and Restore for over-limited mixes. LIVE ANALYSIS
-  on Master shows the spectrum against the style's target, a spectrogram,
-  a vectorscope and the loudness with its PSR.
 * **Disc:** the DDP reader, burning a reference CD (DAO, CD-Text, ISRC)
   with cdrdao, simulate, and a verify that reads the disc back with
   cdparanoia and compares every sample.
@@ -790,8 +814,12 @@ Timeline, Master, Advanced, Tonal, Inserts, Deliver, Disc, Report and Help.
 | --- | --- |
 | Space, B, R | Play or stop, master or mix, the reference |
 | Shift+R, Alt+R | The next or the previous reference |
-| C, Shift+C | Listen through the next codec, back to the master |
-| X, Shift+X | Codec or master, the codec's difference |
+| L, [ ], 1 2 3 | Loop, the style before or after, Dynamic, Balanced or Loud |
+| Alt+1 ... Alt+4 | Variant 1 to 4 |
+| P, F, C | Listen through all styles, star, compare the starred |
+| Hold D, hold O | The delta, the original mix |
+| Deliver: C, Shift+C | Listen through the next codec, back to the master |
+| Deliver: X, Shift+X | Codec or master, the codec's difference |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Ctrl+S, Ctrl+O, Ctrl+N, Ctrl+R | Save, open, new, render |
 | Ctrl+1 ... Ctrl+9 | The pages as shown: Start, Album, Timeline, Master, Ready, Deliver, Advanced, Tonal, Inserts |

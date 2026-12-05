@@ -1,129 +1,124 @@
 # Changelog
 
-## Unreleased
+## 0.15.0 (2026-12-05)
 
-- **NIRUMASTERLAB: clearer to find your way.**
-  - Ready is a main tab between Master and Deliver. MORE opens a small menu
-    under the tab row instead of replacing it. Ctrl+1 to Ctrl+9 follow the
-    tabs as shown (Start, Album, Timeline, Master, Ready, Deliver, then
-    Advanced, Tonal, Inserts).
-  - A real Help page: how to master an album in five steps, the words
-    explained (LUFS, true peak, PLR, dither, DDP, ISRC and more) and the
-    keys by task. F1 or ? over a control opens its word.
-  - One name per style everywhere, OK / CHECK / FIX for every check, and
-    plain words for Drive (Push), PLR, the ADM-style check (streaming check)
-    and plant docs (CD plant papers).
-  - Undo covers the sound: every knob or switch gesture, preset arrows, A/B
-    slots and snapshot recall are steps with readable names ("Sound: Weight
-    +40 -> +55").
-  - Between songs: Even or Keep the album's dynamics, on the Start page and
-    in Assist, with a default per style (dark ambient, drone, funeral doom,
-    jazz and classical keep the album's dynamics).
-  - Seven general styles with three presets each: Rock, Pop and Modern,
-    Electronic, Hip Hop, Acoustic and Folk, Jazz and Classical, Spoken Word
-    and Podcast. The style list is grouped (Heavy and dark, General). The
-    suggestion reaches them only when the mixes clearly fit; dark and heavy
-    mixes get the same suggestion as before.
-  - `nirumasterlab --batch DIR --style NAME --target WORD --bundle NAME`
-    masters loose files without a window, with a report per file and a
-    summary.
-- NIRUMASTERLAB, hear it as the listener will (codec, streaming, references):
-  - **Listen through a real codec:** MP3 320, MP3 128, AAC 256 or Opus
-    160 of the loop or 25 s around the playhead, encoded with the
-    exports' encoder in the background and played in place of the master,
-    sample aligned and looping. X switches to the master and back at
-    once, Shift+X plays only what the codec changes; the true peak after
-    decoding is shown. Without an encoder it says so and plays an
-    approximation. On the Deliver page; C picks the next codec.
-  - **Streaming preview from the measured loudness:** the platform's gain
-    is steady from the first moment (it followed a drifting live meter).
-    New platforms: Spotify Loud, Amazon Music, Deezer, SoundCloud; track
-    or album normalisation where the platform has it; "Spotify turns this
-    down by 4.2 dB" per track and for the album. Sources in NOTES.md.
-  - **References:** a list on the Tonal page (add, pick, remove, reorder,
-    kept in the project), Shift+R and Alt+R switch, each reference starts
-    at the master's place in the song, level matched, and the difference
-    in tone, width and punch is shown.
-  - **Loudness over time:** Report, LOUDNESS shows each track's
-    short-term loudness against its target, the loudness range and punch
-    histograms and every platform. Reports are also written as PDF.
-  - **Listening package:** a folder for clients and plants with FLAC or
-    Opus files, MD5 sums, the PQ list, ISRC, CD-Text, the loudness and an
-    offline HTML player.
-- **NIRUMASTERLAB: hear it immediately (listen).**
-  - Choosing a style or a target on Start or in Assist plays it at once
-    while the music plays (one undo step), as the mix-fitted preset
-    MASTER ALBUM applies. Stepping styles keeps the target word; an
-    active reference match is taken off with a note. Stopped with songs
-    in: it starts on the loop. Keys: `[` `]` step the styles, 1 2 3 are
-    Dynamic, Balanced and Loud.
-  - Level matched auditions by default (LEVEL MATCHED on the Master
-    page): every candidate plays at the level of the quietest one heard,
-    in the monitor only, never in a render, measured on the loop with
-    each candidate. A line says "Loud is 3.1 LU louder than Balanced,
-    compensated -3.1 dB" and what changed ("Weight +12 %, target -11.0 ->
-    -9.5 LUFS").
-  - LOOP (L; Shift+L on the Timeline page): the loudest 15 seconds of the
-    track, or a range dragged on the position bar, kept per track in the
-    project. Switching style, variant, snapshot or before/after keeps the
-    position and the loop.
-  - Variants: a style's presets as chips under it (Start and Assist); a
-    Variants strip on the Master page with four slots (Alt+1 to Alt+4,
-    matched to each other, one undo step) and MAKE 3 VARIANTS from the
-    mixes (the closest style, the next closest, louder or more dynamic).
-  - A LISTEN side in the sound panel: listen through all styles (P, every
-    8 seconds or as set, level matched, named in the LCD), stars (F),
-    compare the starred (C), blind listening with shuffled letters and
-    REVEAL, and a listening log (time listened, LUFS on the loop, click to
-    hear again).
-  - Hold D for the delta (the master minus the level matched mix, in
-    time) or O for the original mix, level matched; or hold the buttons.
-  - Fixed: before/after, a preview or a platform no longer measure every
-    master again (they are left out of what a measurement and a render
-    depend on), and no longer make the Ready bar forget the last render.
-    They are not saved in projects and are not restored from old files.
-  - Before/after (and the delta) match with a constant gain from the
-    measured loudness of the mix and the master, so it no longer pumps;
-    the short-term meters only until they are measured.
-  - Measuring runs on its own low-priority thread, so loading the next
-    tracks never waits for it; the Ready bar shows "MEASURING 3/10" in
-    amber while the lights still show the last measurement. A new target
-    is heard at once (the drive moves with it until measured again).
-- **NIRUMASTERLAB: the detail layer** (the expert view behind the macros;
-  every new setting is neutral by default, so old projects and presets
-  sound exactly as before, bit for bit, tested):
-  - An ON switch on every stage of the chain: EQ, M/S EQ, dynamic EQ,
-    multiband, glue, colour, tape, width, soft clip and limiter, in the
-    group headers and in one row on the new Output page. The limiter's
-    switch is marked unsafe: with it off only full scale is held, the
-    meters, the notes and the live checks say so in red.
-  - Band solo ("listen"): hear only what one band works on, for the EQ's
-    shelves and mid band, the dynamic EQ's mud, harshness and de-ess
-    bands, each multiband band and each M/S band. Listening only: never
-    saved, never rendered, never measured.
-  - The multiband in full on the new Bands page: threshold, ratio, attack,
-    release and gain per band, and the crossovers. At "Auto" a band
-    follows the Multiband amount as before.
-  - An M/S EQ (off by default): low shelf, bell and high shelf on the mid
-    and on the side, a side low cut, and the de-esser on both channels,
-    the mid or the side.
-  - An EQ curve on the Bands page: the album chain's static EQ (mid and
-    side apart with the M/S EQ on) and the dynamic EQ's cuts live.
-  - Live analysis: spectrum with the style's target, spectrogram,
-    vectorscope with correlation, short-term loudness and PSR over the
-    last minute. On Master (LIVE ANALYSIS), beside Advanced in the app and
-    on the plugin's Analysis page. The audio thread hands it over through
-    a lock-free ring and only while it is on screen.
-  - Limiter character (Transparent, Punchy, Smooth, Dense) and look-ahead,
-    with the same latency.
-  - Dither: a noise shaping curve (F-weighted, Light, E-weighted, First
-    order) for Shaped dither at 16 and 24 bit, and "dither only once"
-    notes (inserts after the master, 16-bit files without dither).
-  - Punch: an upward transient shaper after the glue (off by default).
-  - Restore: a per track repair for over-limited or clipped mixes (flat
-    tops redrawn, attacks lifted). The mixes check offers it as a fix.
-  - Fixed: the meters' RESET (and the plugin's LEARN AGAIN) buttons
-    compared the mouse with the wrong origin.
+NIRUMASTERLAB: you hear a style the moment you click it, the expert detail
+is one page away, and the release sounds as the listener will hear it.
+Every existing preset, style and project renders exactly as before, bit for
+bit (tested); every new setting is neutral by default.
+
+### Hear it immediately
+
+- Choosing a style or a target on Start or in Assist plays it at once while
+  the music plays, as the mix-fitted preset MASTER ALBUM applies, as one
+  undo step. Stepping styles keeps the target word; an active reference
+  match is taken off with a note. Stopped with songs in, it starts on the
+  loop. `[` and `]` step the styles in the listed order, 1 2 3 are Dynamic,
+  Balanced and Loud.
+- Level matched auditions by default (LEVEL MATCHED on the Master page):
+  every candidate plays at the level of the quietest one heard, in the
+  monitor only, never in a render. A line says "Loud is 3.1 LU louder than
+  Balanced, compensated -3.1 dB" and what changed.
+- LOOP (L; Shift+L on the Timeline page): the loudest 15 seconds of the
+  track, or a range dragged on the position bar, kept per track in the
+  project. Switching style, variant or before/after keeps the place.
+- Variants: a style's presets as chips (Start and Assist), and a Variants
+  strip on the Master page with four slots (Alt+1 to Alt+4, matched to each
+  other) and MAKE 3 VARIANTS from the mixes.
+- A LISTEN side in the sound panel: listen through all styles (P), stars
+  (F), compare the starred (C), blind listening with shuffled letters and
+  REVEAL, and a listening log.
+- Hold D for the delta (only what the master changes) or O for the
+  original mix, level matched.
+- Before/after (and the delta) match with a constant gain from the
+  measured loudness of the mix and the master, so it no longer pumps.
+- Measuring runs on its own low-priority thread; the Ready bar shows
+  "MEASURING 3/10" while it works, and a new target is heard at once.
+
+### Easier to find your way
+
+- Ready is a main tab between Master and Deliver. MORE opens a menu under
+  the tab row (Advanced, Tonal, Inserts, Disc, Report, Help). Ctrl+1 to
+  Ctrl+9 follow the tabs as shown.
+- A real Help page: how to master an album in five steps, WORDS EXPLAINED
+  (a glossary of every term, from LUFS and true peak to delta, band solo,
+  look-ahead, PSR and the streaming preview) and every key grouped by task.
+  F1 or ? over a control opens its word.
+- One key map for the whole app, without clashes: the codec keys (C,
+  Shift+C, X, Shift+X) belong to the Deliver page, C compares the starred
+  candidates everywhere else.
+- One name per style everywhere, OK / CHECK / FIX for every check, and
+  plain words for Drive (Push), PLR, the streaming check and the CD plant
+  papers.
+- Undo covers the sound: every knob or switch gesture (the detail settings
+  too), preset arrows, A/B slots, snapshots, variants and auditions are
+  single steps with readable names ("Sound: Weight +40 -> +55").
+- Between songs: Even or Keep the album's dynamics, on the Start page and in
+  Assist, with a default per style; heard at once.
+- Seven general styles with three presets each: Rock, Pop and Modern,
+  Electronic, Hip Hop, Acoustic and Folk, Jazz and Classical, Spoken Word
+  and Podcast. The style list is grouped (Heavy and dark, General); dark and
+  heavy mixes get the same suggestion as before.
+- `nirumasterlab --batch DIR --style NAME --target WORD --bundle NAME`
+  masters loose files without a window, with a report per file and a
+  summary.
+
+### The detail layer
+
+- An ON switch on every stage of the chain (EQ, M/S EQ, dynamic EQ,
+  multiband, glue, colour, tape, width, soft clip, limiter), in the group
+  headers and in one row on the new Output page. The limiter's switch is
+  marked unsafe.
+- Band solo: hear only what one band works on (the EQ's bands, the dynamic
+  EQ's mud, harshness and de-ess bands, each multiband band, each M/S
+  band). Listening only: never saved, rendered or measured.
+- The new Bands page: the multiband in full (threshold, ratio, attack,
+  release and gain per band, and the crossovers; at "Auto" a band follows
+  the Multiband amount as before), an M/S EQ (off by default) and an EQ
+  curve. Bands and Output sit in Advanced's own row.
+- Live analysis: spectrum with the style's target, spectrogram,
+  vectorscope with correlation, short-term loudness and PSR, on Master
+  (LIVE ANALYSIS), beside Advanced, Bands and Output, and on the plugin's
+  Analysis page. Lock-free, and only while it is on screen.
+- Limiter character (Transparent, Punchy, Smooth, Dense) and look-ahead;
+  noise shaping curves for Shaped dither and "dither only once" notes;
+  Punch, an upward transient shaper after the glue; Restore, a per track
+  repair for over-limited or clipped mixes, offered as a FIX.
+
+### Codec and streaming
+
+- Listen through a real codec on the Deliver page: MP3 320, MP3 128, AAC
+  256 or Opus 160 of the loop, encoded in the background with the exports'
+  encoder and played in place of the master, sample aligned. X switches to
+  the master and back, Shift+X plays only what the codec changes; the true
+  peak after decoding is shown. Without an encoder it says so and plays an
+  approximation.
+- The streaming preview uses the measured loudness, so its gain is steady
+  from the first moment. New platforms: Spotify Loud, Amazon Music, Deezer,
+  SoundCloud; track or album normalisation where the platform has it;
+  "Spotify turns this down by 4.2 dB" per track and for the album.
+- References: a list on the Tonal page (add, pick, remove, reorder, kept
+  in the project), Shift+R and Alt+R switch, each starts at the master's
+  place in the song, level matched, with the difference in tone, width and
+  punch.
+- Report, LOUDNESS: each track's loudness over time against its target,
+  the loudness range and punch, and every platform. Reports are also
+  written as PDF.
+- A listening package for clients and plants: FLAC or Opus files, MD5
+  sums, the PQ list, ISRC, CD-Text, the loudness and an offline HTML
+  player.
+
+### Fixes
+
+- Before/after, a preview, a platform, codec listening, a band solo, the
+  loop, references and listening through the styles no longer measure the
+  masters again, and no longer make the Ready bar forget the last render.
+  Listening settings are not saved in projects and are not restored from
+  old files.
+- The meters' RESET (and the plugin's LEARN AGAIN) buttons compared the
+  mouse with the wrong origin.
+- The variant chips and the Between songs buttons no longer share a click
+  code on the Start page and in Assist.
 
 ## 0.14.2 (2026-12-02)
 
