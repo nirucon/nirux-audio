@@ -301,6 +301,9 @@ pub struct State {
     pub qs_style: Option<usize>,
     pub qs_target: Option<nirumasterlab_core::easy::Target>,
     pub qs_bundle: Option<nirumasterlab_core::easy::Bundle>,
+    /// Between songs as chosen on the Start page, for a style:
+    /// (style, keep the album's dynamics). None: the style's default.
+    pub qs_between: Option<(usize, bool)>,
 }
 
 /// A reference for matching: its normalised long-term spectrum and
@@ -581,6 +584,7 @@ impl App {
             qs_style: None,
             qs_target: None,
             qs_bundle: None,
+            qs_between: None,
         };
         st.sync();
         let app = Arc::new(App {
@@ -949,7 +953,9 @@ impl App {
     /// Set master values that differ (heard at once, shown as edits).
     pub fn set_values(&self, values: &[f32]) {
         for (i, v) in values.iter().enumerate().take(COUNT) {
-            if PARAMS[i].keep {
+            // Listening settings are not the sound; Level match (between
+            // songs) is, and its undo step puts it back.
+            if PARAMS[i].keep && i != LEVEL_MATCH {
                 continue;
             }
             if self.shared.get(i) != PARAMS[i].sanitize(*v) {

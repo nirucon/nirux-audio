@@ -62,7 +62,13 @@ fn is_factory(name: &str) -> bool {
 
 /// The styles a user preset can be filed under: the factory categories.
 pub fn styles() -> Vec<String> {
-    let mut v: Vec<String> = Vec::new();
+    // The styles in their listed order (by group), then the other
+    // categories (Delivery).
+    let mut v: Vec<String> = nirumasterlab_core::easy::listed()
+        .into_iter()
+        .map(|i| nirumasterlab_core::easy::STYLES[i].category.to_string())
+        .filter(|c| c != "Start")
+        .collect();
     for p in nirumasterlab_core::presets::factory() {
         if !v.contains(&p.category) && p.category != "Start" {
             v.push(p.category.clone());
@@ -340,7 +346,7 @@ pub fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         "STYLE (OPTIONAL)",
         FieldId::PresetStyle,
         &scratch(FieldId::PresetStyle),
-        "A style subfolder: Doom, Black metal ... (click > for the list)",
+        "A style subfolder: Doom, Black Metal ... (click > for the list)",
     );
     btn(
         c,

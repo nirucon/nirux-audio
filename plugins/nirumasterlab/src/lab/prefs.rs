@@ -89,7 +89,7 @@ mod tests {
             skip_quickstart: true,
             pro: false,
             bundle: "lp12".into(),
-            style: "Funeral doom".into(),
+            style: "Funeral Doom".into(),
         };
         assert_eq!(Prefs::parse(&p.text()), p);
         assert_eq!(

@@ -148,7 +148,7 @@ const ROWS: [&str; 6] = [
     "SHORT-TERM",
     "RANGE (LRA)",
     "TRUE PEAK MAX",
-    "PLR",
+    "PEAK TO LOUD (PLR)",
     "TO TARGET",
 ];
 
@@ -520,9 +520,12 @@ pub fn live_checks(shared: &Shared) -> Vec<(u8, String)> {
     }
     let plr = tp - integ;
     if plr < 6.0 {
-        v.push((1, format!("PLR {plr:.1} dB: very dense, little punch left")));
+        v.push((
+            1,
+            format!("Peak to loudness (PLR) {plr:.1} dB: very dense, little punch left"),
+        ));
     } else {
-        v.push((0, format!("PLR {plr:.1} dB")));
+        v.push((0, format!("Peak to loudness (PLR) {plr:.1} dB")));
     }
     let low = slot(shared, scope::LOW_CORR);
     let corr = slot(shared, scope::CORR);
@@ -623,10 +626,10 @@ pub fn checks_draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     let mut y = rect.y + 30.0;
     for (lvl, text) in list {
         let (tag, col) = match lvl {
-            0 => ("PASS", ink),
-            1 => ("WARN", pal.warn),
-            2 => ("FAIL", pal.warn),
-            _ => ("INFO", ink),
+            0 => ("OK", ink),
+            1 => ("CHECK", pal.warn),
+            2 => ("FIX", pal.warn),
+            _ => ("NOTE", ink),
         };
         c.text(
             Face::Mono,

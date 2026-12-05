@@ -39,7 +39,7 @@ pub fn colour(l: Level) -> Rgb {
 
 fn word(l: Level) -> &'static str {
     match l {
-        Level::Pass | Level::Info => "READY",
+        Level::Pass | Level::Info => "OK",
         Level::Warn => "CHECK",
         Level::Fail => "FIX",
     }

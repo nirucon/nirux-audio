@@ -7,6 +7,7 @@
 //! never processes audio: the player does).
 pub mod app;
 pub mod assist;
+pub mod between;
 pub mod burn_view;
 pub mod collect;
 pub mod easy_ops;

@@ -562,7 +562,7 @@ fn album(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
                 g.bottom() + 16.0,
                 pal,
                 &format!(
-                    "CONSISTENCY: LOUDNESS {lo:.1} TO {hi:.1} LUFS (SPREAD {:.1} LU), HIGHEST TRUE PEAK {tp:.1} DBTP, PLR {plr_lo:.1} TO {plr_hi:.1} DB",
+                    "CONSISTENCY: LOUDNESS {lo:.1} TO {hi:.1} LUFS (SPREAD {:.1} LU), HIGHEST TRUE PEAK {tp:.1} DBTP, PEAK TO LOUDNESS (PLR) {plr_lo:.1} TO {plr_hi:.1} DB",
                     hi - lo
                 ),
             );
@@ -1165,10 +1165,10 @@ fn track_panel(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     caption(c, x, rect.y + 84.0, pal, "LIVE CHECKS");
     for (k, (lvl, text)) in ui::live_checks(shared).into_iter().take(6).enumerate() {
         let (tag, col) = match lvl {
-            0 => ("PASS", ink(pal)),
-            1 => ("WARN", pal.warn),
-            2 => ("FAIL", pal.warn),
-            _ => ("INFO", ink(pal)),
+            0 => ("OK", ink(pal)),
+            1 => ("CHECK", pal.warn),
+            2 => ("FIX", pal.warn),
+            _ => ("NOTE", ink(pal)),
         };
         let cx = x + (k / 3) as f32 * 560.0;
         let y = rect.y + 98.0 + (k % 3) as f32 * 15.0;
@@ -1594,16 +1594,16 @@ fn deliver_page(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             "The whole album as one WAV with track markers, and a CUE",
         ),
         (
-            "ADM-STYLE CHECK",
+            "STREAMING CHECK",
             d.adm_report,
             Opt::Adm,
-            "An approximation of Apple Digital Masters checks (AAC 256 round trip)",
+            "Encodes to AAC and back like Apple's Digital Masters (ADM) check: true peak and clipping after it",
         ),
         (
-            "PLANT DOCS",
+            "CD PLANT PAPERS",
             d.plant_docs,
             Opt::PlantDocs,
-            "PQ sheet, ISRC list and label copy with the CD",
+            "For the pressing plant: the PQ sheet (track starts), ISRC list and label copy",
         ),
     ] {
         let w = 26.0 + c.text_width(Face::Sans, 8.0, name, 0.7);

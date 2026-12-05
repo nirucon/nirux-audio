@@ -104,7 +104,7 @@ pub fn advanced_widgets(ox: f32, oy: f32) -> Vec<Widget> {
     let mut w = vec![group(x(0.0), y(0.0), 330.0, 150.0, "Level")];
     for (i, (p, n)) in [
         (INPUT, "Input"),
-        (DRIVE, "Drive"),
+        (DRIVE, "Push"),
         (CEILING, "Ceiling"),
         (LIM_RELEASE, "Release"),
         (CLIP, "Soft clip"),
@@ -120,7 +120,7 @@ pub fn advanced_widgets(ox: f32, oy: f32) -> Vec<Widget> {
         x(168.0),
         y(116.0),
         150.0,
-        "Level match",
+        "Between songs",
     ));
     w.push(group(x(338.0), y(0.0), 610.0, 150.0, "EQ"));
     for (i, (p, n)) in [

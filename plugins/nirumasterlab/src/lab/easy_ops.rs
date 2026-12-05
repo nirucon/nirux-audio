@@ -77,6 +77,8 @@ impl App {
             Some(s.preset),
             |p, m| {
                 m[LOUDNESS] = s.lufs_of(target);
+                // Between songs: the style's default (Advanced shows it).
+                m[LEVEL_MATCH] = if s.album_dynamics { 1.0 } else { 0.0 };
                 p.style = s.category.to_string();
             },
         );
@@ -158,6 +160,7 @@ impl App {
                         m[i] = *v;
                     }
                 }
+                m[LEVEL_MATCH] = if st.album_dynamics { 1.0 } else { 0.0 };
                 p.style = st.category.to_string();
             },
         );
@@ -383,6 +386,9 @@ impl App {
             Some(s) => self.apply_suggestion(&s),
             None => self.apply_style(style, target),
         }
+        // Between songs as chosen on the Start page (else the style's).
+        let qb = self.state().qs_between;
+        self.set_between(crate::lab::between::start_value(qb, style));
         let b = bundle.unwrap_or(Bundle::BandcampStreaming);
         self.apply_bundle(b);
         crate::lab::set_page(&self.shared, crate::lab::PAGE_MASTER);
@@ -404,6 +410,7 @@ impl App {
         st.qs_style = None;
         st.qs_target = None;
         st.qs_bundle = Bundle::parse(&crate::lab::prefs::get().bundle);
+        st.qs_between = None;
         st.match_ref = None;
     }
 

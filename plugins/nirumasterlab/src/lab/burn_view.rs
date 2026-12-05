@@ -238,10 +238,10 @@ pub fn draw(c: &mut Canvas, rect: R, _shared: &Shared, pal: &Palette) {
         id,
         R::new(x + 348.0, y, (w - 348.0).max(80.0), 24.0),
         pal,
-        "PLANT DOCS",
+        "CD PLANT PAPERS",
         false,
         Act::Cmd(DOCS),
-        "PQ sheet, ISRC list and label copy (text, HTML, PDF) next to the DDP",
+        "For the pressing plant: PQ sheet (track starts), ISRC list and label copy (text, HTML, PDF) next to the DDP",
     );
     y += 32.0;
     let pb = R::new(x, y, w, 10.0);
