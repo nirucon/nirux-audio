@@ -122,9 +122,10 @@ pub fn load_now(app: &App, i: usize) {
 /// playhead.
 pub fn master_fraction(app: &App) -> Option<f64> {
     let pos = app.playhead();
+    let looping = app.looping();
     let st = app.state();
     let lay = st.layout();
-    let at = crate::lab::codec_view::listen_loop(&st)
+    let at = crate::lab::codec_view::listen_loop(&st, &lay, looping)
         .map(|(a, _)| a)
         .unwrap_or(pos);
     let span = lay.tracks.iter().rev().find(|s| at >= s.start)?;

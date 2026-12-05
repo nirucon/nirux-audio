@@ -132,7 +132,7 @@ fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     let s = &STYLES[style];
     let lufs = shared.get(LOUDNESS);
     let word = s.word_of(lufs);
-    let top = R::new(rect.x + 2.0, rect.y + 2.0, rect.w - 4.0, 96.0);
+    let top = R::new(rect.x + 2.0, rect.y + 2.0, rect.w - 4.0, 88.0);
     panel(c, top, pal, "STYLE AND TARGET");
     btn(
         c,
@@ -177,7 +177,7 @@ fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     );
     let tw = (w - 12.0) / 3.0;
     for (n, t) in Target::ALL.into_iter().enumerate() {
-        let r = R::new(x + n as f32 * (tw + 6.0), top.y + 44.0, tw, 24.0);
+        let r = R::new(x + n as f32 * (tw + 6.0), top.y + 40.0, tw, 22.0);
         let label = format!("{} {:.1}", t.name().to_uppercase(), s.lufs_of(t));
         btn(
             c,
@@ -194,7 +194,7 @@ fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     crate::lab::listen_view::chips(
         c,
         ID,
-        R::new(x, top.y + 72.0, w, 18.0),
+        R::new(x, top.y + 66.0, w, 18.0),
         pal,
         style,
         &shared.preset_name(),
@@ -202,16 +202,19 @@ fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     // Between songs (track or album level), one row.
     crate::lab::between::draw_assist(c, ID, R::new(x, top.bottom() + 4.0, w, 22.0), pal);
     // The suggestion, then the reference match: the match keeps room for
-    // its buttons (46 px) and the suggestion takes what is left (two
-    // reasons when there is room, one at the least).
+    // its buttons (and its line when a match is on) and the suggestion
+    // takes what is left (two reasons when there is room, one at least).
+    // An active match also needs its line and amount (62 px).
+    let match_on = a.state().project.matched.active();
+    let need = if match_on { 62.0 } else { 46.0 };
     let mid_y = top.bottom() + 30.0;
-    let mid_h = (rect.bottom() - mid_y - 4.0 - 46.0).clamp(36.0, 54.0);
+    let mid_h = (rect.bottom() - mid_y - 4.0 - need).clamp(32.0, 54.0);
     let mid = R::new(top.x, mid_y, top.w, mid_h);
     panel(c, mid, pal, "SUGGESTED FROM THE MIXES");
     match a.suggestion() {
         Some(sg) => {
             let mut y = mid.y + 18.0;
-            let max = ((mid.h - 22.0) / 13.0) as usize;
+            let max = (((mid.h - 20.0) / 13.0) as usize).max(1);
             for (k, r) in sg.reasons.iter().enumerate().take(max) {
                 let l = fit(c, r, 9.0, w - 72.0);
                 c.text(
@@ -229,7 +232,7 @@ fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             btn(
                 c,
                 ID,
-                R::new(mid.right() - 70.0, mid.y + 16.0, 62.0, 22.0),
+                R::new(mid.right() - 70.0, mid.y + 11.0, 62.0, 19.0),
                 pal,
                 "APPLY",
                 false,

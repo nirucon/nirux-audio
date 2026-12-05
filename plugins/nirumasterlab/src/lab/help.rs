@@ -701,18 +701,48 @@ mod tests {
         assert_eq!(term(entry_for_text("Play or stop")), None);
         // 0.15: the new controls' help lines and knobs point at theirs.
         for (line, want) in [
-            ("Hold: only what the master changes (the mix level matched and taken away)", "Delta"),
-            ("Auditions at the same loudness (monitor only, never in a render)", "Level matched"),
-            ("The loop back on the loudest 15 seconds of the track", "Loop"),
-            ("Hear this variant (Alt+number); empty or Shift+click: keep the sound here", "Variants"),
-            ("Hide the names: letters in a shuffled order until REVEAL", "Blind compare"),
+            (
+                "Hold: only what the master changes (the mix level matched and taken away)",
+                "Delta",
+            ),
+            (
+                "Auditions at the same loudness (monitor only, never in a render)",
+                "Level matched",
+            ),
+            (
+                "The loop back on the loudest 15 seconds of the track",
+                "Loop",
+            ),
+            (
+                "Hear this variant (Alt+number); empty or Shift+click: keep the sound here",
+                "Variants",
+            ),
+            (
+                "Hide the names: letters in a shuffled order until REVEAL",
+                "Blind compare",
+            ),
             ("Hear only what the Low shelf works on", "Band solo"),
             ("Hear only the multiband's low band", "Band solo"),
-            ("Chain: every stage on or off, in signal order", "Stage on/off (bypass)"),
-            ("Hear only what the codec changes (Shift+X)", "Codec listening"),
-            ("Hear it as AAC 256 (Apple Music, iTunes)", "Codec listening"),
-            ("Hear this platform's level (Preview: Streaming)", "Streaming preview"),
-            ("Live: spectrum against the style target, spectrogram", "Spectrogram"),
+            (
+                "Chain: every stage on or off, in signal order",
+                "Stage on/off (bypass)",
+            ),
+            (
+                "Hear only what the codec changes (Shift+X)",
+                "Codec listening",
+            ),
+            (
+                "Hear it as AAC 256 (Apple Music, iTunes)",
+                "Codec listening",
+            ),
+            (
+                "Hear this platform's level (Preview: Streaming)",
+                "Streaming preview",
+            ),
+            (
+                "Live: spectrum against the style target, spectrogram",
+                "Spectrogram",
+            ),
             ("VECTORSCOPE AND CORRELATION", "Vectorscope"),
             ("PSR now", "PSR (peak to short-term)"),
             ("Restore on track 2", "Restore"),

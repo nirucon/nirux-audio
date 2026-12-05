@@ -80,8 +80,18 @@ pub const BINDINGS: &[Binding] = &[
     b("Ctrl+O", All, "open a project", "Ctrl+O / Ctrl+N"),
     b("Ctrl+N", All, "new project", "Ctrl+O / Ctrl+N"),
     b("Ctrl+R", All, "render", "Ctrl+R"),
-    b("Ctrl+C", Only(AL_TL), "copy track settings", "Ctrl+C / Ctrl+V"),
-    b("Ctrl+V", Only(AL_TL), "paste track settings", "Ctrl+C / Ctrl+V"),
+    b(
+        "Ctrl+C",
+        Only(AL_TL),
+        "copy track settings",
+        "Ctrl+C / Ctrl+V",
+    ),
+    b(
+        "Ctrl+V",
+        Only(AL_TL),
+        "paste track settings",
+        "Ctrl+C / Ctrl+V",
+    ),
     // Play and compare.
     b("Space", All, "play or stop", "Space"),
     b("B", All, "before or after", "B"),
@@ -111,7 +121,12 @@ pub const BINDINGS: &[Binding] = &[
     b("C", Only(DELIVER), "the next codec", "C"),
     b("Shift+C", Only(DELIVER), "codec off", "Shift+C"),
     b("X", Only(DELIVER), "codec or master", "X"),
-    b("Shift+X", Only(DELIVER), "only what the codec changes", "Shift+X"),
+    b(
+        "Shift+X",
+        Only(DELIVER),
+        "only what the codec changes",
+        "Shift+X",
+    ),
     // Album.
     b("Up", Only(AL), "select the track above", "Up / Down"),
     b("Down", Only(AL), "select the track below", "Up / Down"),
@@ -125,7 +140,12 @@ pub const BINDINGS: &[Binding] = &[
     b("Shift+Right", Only(TL), "nudge right 1 s", "Left / Right"),
     b("Up", Only(TL), "previous clip", "Up / Down"),
     b("Down", Only(TL), "next clip", "Up / Down"),
-    b("Delete", Only(TL), "join the clip to the one before", "Delete"),
+    b(
+        "Delete",
+        Only(TL),
+        "join the clip to the one before",
+        "Delete",
+    ),
     b("S", Only(TL), "split", "S"),
     b("M", Only(TL), "CD index mark", "M"),
     b("T", Only(TL), "track start", "T"),
@@ -173,7 +193,12 @@ mod tests {
             .flat_map(|g| g.1.iter().map(|r| r.0))
             .collect();
         for b in BINDINGS {
-            assert!(rows.contains(&b.row), "{} ({}) is not listed", b.key, b.action);
+            assert!(
+                rows.contains(&b.row),
+                "{} ({}) is not listed",
+                b.key,
+                b.action
+            );
         }
         // And the keyboard rows of the Help page are all real keys.
         for g in crate::lab::help::SHORTCUTS {
@@ -196,12 +221,7 @@ mod tests {
     #[test]
     fn the_codec_keys_belong_to_the_deliver_page() {
         for k in ["C", "Shift+C", "X", "Shift+X"] {
-            let on = |p: usize| {
-                on_page(p)
-                    .iter()
-                    .find(|b| b.key == k)
-                    .map(|b| b.action)
-            };
+            let on = |p: usize| on_page(p).iter().find(|b| b.key == k).map(|b| b.action);
             assert!(on(PAGE_DELIVER).is_some_and(|a| a.contains("codec")), "{k}");
             assert!(on(PAGE_MASTER).is_none_or(|a| !a.contains("codec")), "{k}");
         }

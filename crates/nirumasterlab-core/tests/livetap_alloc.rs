@@ -1,8 +1,8 @@
 //! The live analysis tap never allocates on the audio thread. A test
 //! binary of its own, so it can have its own counting allocator.
 use niruaudio::shared::AtomicF32;
-use nirumasterlab_core::solo::{self as listen, BandSolo};
 use nirumasterlab_core::livetap::{self, TapWriter};
+use nirumasterlab_core::solo::{self as listen, BandSolo};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 

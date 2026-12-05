@@ -2199,7 +2199,12 @@ fn transport(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         )
     };
     // The position bar takes what the buttons and the time leave.
-    let bar = R::new(rect.x + 254.0, rect.y + 9.0, (rect.w - 254.0 - 104.0).max(40.0), 10.0);
+    let bar = R::new(
+        rect.x + 254.0,
+        rect.y + 9.0,
+        (rect.w - 254.0 - 104.0).max(40.0),
+        10.0,
+    );
     let dev = st.device.clone();
     drop(st);
     crate::lab::listen_view::draw_bar(c, bar, pal);

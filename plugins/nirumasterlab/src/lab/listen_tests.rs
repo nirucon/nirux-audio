@@ -272,7 +272,12 @@ fn hearing_it_immediately() {
     assert!(!shortcut(&key("x", false), &a.shared), "X on Master");
     set_page(&a.shared, crate::lab::PAGE_DELIVER);
     assert!(shortcut(&key("x", false), &a.shared), "X on Deliver");
-    let said = a.shared.status.lock().map(|s| s.clone()).unwrap_or_default();
+    let said = a
+        .shared
+        .status
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
     assert!(said.contains("codec"), "{said}");
     set_page(&a.shared, PAGE_MASTER);
     a.toggle_blind();
@@ -374,7 +379,9 @@ fn only_real_sound_changes_are_measured() {
     };
     let k0 = measured();
     let r0 = key_of(&a.project_sound());
-    a.ctl.playing.store(true, std::sync::atomic::Ordering::Relaxed);
+    a.ctl
+        .playing
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     // Before/after, a preview, a platform with album normalisation.
     views::command(&a, views::Cmd::Ab, &a.shared);
     a.shared
@@ -394,6 +401,16 @@ fn only_real_sound_changes_are_measured() {
     // A band solo, the loop, the held delta and original.
     crate::detail::set_solo(&a.shared, nirumasterlab_core::solo::MB_LOW);
     a.toggle_loop();
+    // Codec listening and the references follow the listening loop.
+    let span = a.loop_span();
+    assert!(span.is_some());
+    {
+        let st = a.state();
+        let lay = st.layout();
+        assert!(st.range.is_none());
+        assert_eq!(crate::lab::codec_view::listen_loop(&st, &lay, true), span);
+        assert_eq!(crate::lab::codec_view::listen_loop(&st, &lay, false), None);
+    }
     a.hold(crate::engine::LISTEN_DELTA, true);
     a.hold(crate::engine::LISTEN_DELTA, false);
     a.hold(crate::engine::LISTEN_ORIGINAL, true);
@@ -408,10 +425,10 @@ fn only_real_sound_changes_are_measured() {
         nirumasterlab_core::wav::SampleFormat::Int24,
         &Default::default(),
     );
-    a.state()
-        .project
-        .references
-        .extend([rf.to_string_lossy().to_string(), rf.to_string_lossy().to_string()]);
+    a.state().project.references.extend([
+        rf.to_string_lossy().to_string(),
+        rf.to_string_lossy().to_string(),
+    ]);
     crate::lab::refs::step(&a, 1);
     crate::lab::refs::step(&a, -1);
     std::thread::sleep(Duration::from_millis(2000));
@@ -420,7 +437,9 @@ fn only_real_sound_changes_are_measured() {
     assert_eq!(key_of(&a.project_sound()), r0, "the render still holds");
     crate::lab::codec_view::cycle(&a, true);
     crate::detail::set_solo(&a.shared, nirumasterlab_core::solo::NONE);
-    a.ctl.reference.store(false, std::sync::atomic::Ordering::Relaxed);
+    a.ctl
+        .reference
+        .store(false, std::sync::atomic::Ordering::Relaxed);
 
     // Listening through the styles: measured once it stops, not per style.
     a.set_cycle_secs(1.0);

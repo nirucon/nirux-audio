@@ -15,8 +15,8 @@ use niruaudio::gui::editor::MouseEvent;
 use niruaudio::gui::theme::Palette;
 use niruaudio::gui::Widget;
 use niruaudio::shared::Shared;
-use nirumasterlab_core::solo as listen;
 use nirumasterlab_core::params::*;
+use nirumasterlab_core::solo as listen;
 
 /// Display ids (clear of the app's own, which count up from 10).
 pub const ID_CURVE: u32 = 100;

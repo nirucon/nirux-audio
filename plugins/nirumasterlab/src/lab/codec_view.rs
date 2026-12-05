@@ -25,8 +25,8 @@ use niruaudio::gui::editor::MouseEvent;
 use niruaudio::gui::keys::KeyEvent;
 use niruaudio::gui::theme::Palette;
 use niruaudio::shared::{Gesture, Shared};
-use nirumasterlab_core::codec_audition as audition;
 use nirumasterlab_core::codec::{Codec, Tools};
+use nirumasterlab_core::codec_audition as audition;
 use nirumasterlab_core::deliver;
 use nirumasterlab_core::offline::Level;
 use nirumasterlab_core::params::*;
@@ -139,10 +139,23 @@ fn update(f: impl FnOnce(&mut Listening)) {
     }
 }
 
-/// The loop to listen in (timeline seconds): for now the timeline's
-/// selection. The listening loop can take its place here.
-pub fn listen_loop(st: &State) -> Option<(f64, f64)> {
-    st.range
+/// The loop to listen in (timeline seconds): the timeline's selection
+/// when there is one, else the listening loop (LOOP, L) while it is on.
+/// `looping` is `App::looping()`, read before the state is locked.
+pub fn listen_loop(
+    st: &State,
+    lay: &nirumasterlab_core::timeline::Layout,
+    looping: bool,
+) -> Option<(f64, f64)> {
+    st.range.or_else(|| {
+        if !looping {
+            return None;
+        }
+        let i = st.selected;
+        let (a, b) = crate::lab::listen::loop_of(st, lay, i)?;
+        let s = lay.tracks.get(i)?.start;
+        Some((s + a, s + b))
+    })
 }
 
 /// What is heard in the codec's region now.
@@ -154,6 +167,7 @@ pub fn hearing(a: &App) -> u64 {
 /// playhead (or the selected one), and the region in its seconds.
 fn region_now(a: &App) -> Option<(usize, f64, f64, f64)> {
     let pos = a.playhead();
+    let looping = a.looping();
     let st = a.state();
     let lay = st.layout();
     let n = st.project.tracks.len();
@@ -168,7 +182,7 @@ fn region_now(a: &App) -> Option<(usize, f64, f64, f64)> {
         .min(n - 1);
     let span = lay.tracks.get(i)?;
     let len = span.end - span.start;
-    let sel = listen_loop(&st).map(|(x, y)| (x - span.start, y - span.start));
+    let sel = listen_loop(&st, &lay, looping).map(|(x, y)| (x - span.start, y - span.start));
     let (from, to) = audition::region(len, pos - span.start, sel, AROUND, MAX_REGION);
     Some((i, from, to, span.start))
 }

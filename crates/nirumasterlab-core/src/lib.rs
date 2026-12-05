@@ -13,7 +13,6 @@ pub mod audio;
 pub mod audition;
 #[cfg(test)]
 mod bitident;
-pub mod codec_audition;
 pub mod blocks;
 pub mod burn;
 pub mod cd;
@@ -21,6 +20,7 @@ pub mod cdtext;
 pub mod chain;
 pub mod checks;
 pub mod codec;
+pub mod codec_audition;
 pub mod ddp;
 pub mod decode;
 pub mod deliver;

@@ -11,8 +11,8 @@ use niruaudio::gui::theme::Palette;
 use niruaudio::shared::Shared;
 use nirumasterlab_core::blocks::{ms_response_db, tone_response_db};
 use nirumasterlab_core::chain::{Profile, Settings, TrackTone};
-use nirumasterlab_core::solo as listen;
 use nirumasterlab_core::params::*;
+use nirumasterlab_core::solo as listen;
 
 /// The curve's range (dB each way).
 pub const RANGE_DB: f32 = 12.0;

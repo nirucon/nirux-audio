@@ -9,10 +9,10 @@ use niruaudio::shared::Shared;
 use nirumasterlab_core::analysis::Live;
 use nirumasterlab_core::chain::{Chain, PreviewSettings, Profile, Settings, TrackTone};
 use nirumasterlab_core::filters::{coef, Fade, Smooth};
-use nirumasterlab_core::solo::BandSolo;
 use nirumasterlab_core::livetap::{self, TapWriter};
 use nirumasterlab_core::loudness::Meter;
 use nirumasterlab_core::params::*;
+use nirumasterlab_core::solo::BandSolo;
 
 /// Seconds of music each learning step listens to.
 const LEARN_SECS: f32 = 8.0;

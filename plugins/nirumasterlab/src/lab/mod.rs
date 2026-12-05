@@ -21,12 +21,12 @@ pub mod fields;
 pub mod help;
 pub mod inserts_view;
 pub mod keymap;
-pub mod listen_package;
-pub mod loudness_view;
 pub mod listen;
+pub mod listen_package;
 #[cfg(test)]
 mod listen_tests;
 pub mod listen_view;
+pub mod loudness_view;
 pub mod monitor;
 pub mod monitor_view;
 pub mod player;
