@@ -10,6 +10,8 @@ pub mod analysis;
 /// shared from its source so both apps repair the same way.
 #[path = "../../../plugins/nirusample/src/audio.rs"]
 pub mod audio;
+#[cfg(test)]
+mod bitident;
 pub mod blocks;
 pub mod burn;
 pub mod cd;
