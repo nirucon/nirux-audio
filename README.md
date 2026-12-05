@@ -602,8 +602,12 @@ A good master without a lot of settings:
    MASTERLAB** (reaper-suite 1.5.0) renders the regions as premasters and
    opens them here, in order and named.
 3. **Style:** the one the mixes sound like is marked with a star (or the
-   one the album's genre names); pick any. **How loud:** Dynamic, Balanced
-   or Loud, with the LUFS beside each word.
+   one the album's genre names); pick any, from the heavy and dark ones or
+   the general ones (Rock, Pop and Modern, Electronic, Hip Hop, Acoustic
+   and Folk, Jazz and Classical, Spoken Word and Podcast). **How loud:**
+   Dynamic, Balanced or Loud, with the LUFS beside each word. **Between
+   songs:** Even, or Keep the album's dynamics so quiet songs stay quiet
+   (the style chooses one for you).
 4. **Release on:** Bandcamp + streaming, Spotify / Apple, CD + DDP,
    12-inch LP, 7-inch single, Cassette C60 or Everything.
 5. **MASTER ALBUM.** It plays at once on the Master page. The bar on top
@@ -613,9 +617,11 @@ A good master without a lot of settings:
 
 Everything else is still there for fine-tuning: the macros, the Assist
 panel (style, target, the suggestion from the mixes, matching a reference
-or your previous album), and Tonal, Inserts, Advanced, Disc and Report
-under MORE, or every tab at once with PRO. Press B for before and after at
-the same loudness.
+or your previous album), the Ready tab, and Tonal, Inserts, Advanced,
+Disc, Report and Help in the MORE menu, or every tab at once with PRO.
+Press B for before and after at the same loudness. Every turn of a knob is
+an undo step. Help (F1) has a five step guide and explains the words
+(LUFS, true peak, PLR, dither, DDP...); F1 over a control opens its word.
 
 ![NIRUMASTERLAB, the app's album page](docs/screenshots/nirumasterlab-app-album.png)
 
@@ -660,7 +666,9 @@ clip, ceiling, dither.
   specification is not public: check images in an established DDP player
   or with the plant before production.
 * Projects are plain TOML (`.nmlab`) with relative paths. `nirumasterlab
-  --render album.nmlab` renders without a window.
+  --render album.nmlab` renders without a window. `nirumasterlab --batch
+  DIR --style Rock --target Balanced --bundle streaming` masters every loose
+  file in a folder on its own, with a report per file and a summary.
 
 ![NIRUMASTERLAB, the timeline](docs/screenshots/nirumasterlab-app-timeline.png)
 
@@ -689,8 +697,9 @@ clip, ceiling, dither.
   never rendered).
 * **Deliverable bundles** with one click, the masters in
   `~/Music/Masters/<Album>/` by default, the last choice remembered.
-* **Tabs:** Start, Album, Timeline, Master and Deliver; MORE for the rest,
-  or PRO for every tab (remembered). Nothing was removed.
+* **Tabs:** Start, Album, Timeline, Master, Ready and Deliver; the MORE
+  menu for the rest, or PRO for every tab (remembered). Nothing was
+  removed.
 * The timeline's playhead glides at the display's refresh rate, and the
   view glides a page when the playhead nears its edge.
 
@@ -750,8 +759,8 @@ Timeline, Master, Advanced, Tonal, Inserts, Deliver, Disc, Report and Help.
 | Space, B, R | Play or stop, master or mix, the reference |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Ctrl+S, Ctrl+O, Ctrl+N, Ctrl+R | Save, open, new, render |
-| Ctrl+1 ... Ctrl+9 | Pages |
-| F1 or ? | Every shortcut |
+| Ctrl+1 ... Ctrl+9 | The pages as shown: Start, Album, Timeline, Master, Ready, Deliver, Advanced, Tonal, Inserts |
+| F1 or ? | Help: five steps, the words explained, every key (over a control: its word) |
 | Timeline: S, M, T | Split, index mark, track start at the playhead |
 | Timeline: arrows | Nudge a clip (Shift: 1 s), previous and next clip |
 | Timeline: + - 0, G, L | Zoom, the whole album, snap, play the range |
@@ -762,9 +771,11 @@ correlation, band balance), live checks for the deliverable you preview and
 Auto level that learns while the song plays. About 2 to 4.5 % of one core
 at 48 kHz, 7.4 ms of latency (reported).
 
-49 presets: three or more for dark ambient, death industrial, industrial
-and EBM, death metal, black metal, doom, funeral doom, sludge and stoner,
-dungeon synth, pagan and neofolk, gothic and darkwave and drone, a vintage
+70 presets: three or more for Dark Ambient, Death Industrial, Industrial,
+Death Metal, Black Metal, Doom, Funeral Doom, Sludge and Stoner, Dungeon
+Synth, Pagan and Neofolk, Gothic and Darkwave and Drone, three each for
+Rock, Pop and Modern, Electronic, Hip Hop, Acoustic and Folk, Jazz and
+Classical and Spoken Word and Podcast, a Vintage
 family (70s Tape Warmth, 80s Cassette Demo, 90s CD Era, Rehearsal Tape
 Black Metal, Warm Reel to Reel, Transformer Warmth) and delivery presets
 such as Vinyl Doom. [Notes](plugins/nirumasterlab/NOTES.md)

@@ -153,37 +153,37 @@ image in an established DDP player or with the plant before production.
 * **Dither:** TPDF (2 LSB peak to peak) or noise shaped (a 9 tap F-weighted
   filter), only when the bit depth is reduced; silence stays silence.
 
-## Presets (49)
+## Presets (70)
 
 Plain TOML in the kit's format, shared by the app and the plugin; your own
 presets (SAVE in either) live in `~/.local/share/nirux-audio/presets/nirumasterlab/`.
 The voicing intent:
 
-* **Dark ambient:** dynamics kept, low loudness (-18 to -20 LUFS), wide,
+* **Dark Ambient:** dynamics kept, low loudness (-18 to -20 LUFS), wide,
   slow limiter release. Abyssal Space, Cold Cavern Drift, Ritual Ash Tape.
-* **Death industrial:** dense and heavy, console or tube drive, soft clipped
+* **Death Industrial:** dense and heavy, console or tube drive, soft clipped
   peaks, harshness held down so it stays a wall, not a hiss. Rust Furnace,
   Power Electronics Wall, Concrete Bunker.
-* **Industrial and EBM:** punch through slow glue attacks, mono bass,
+* **Industrial (EBM too):** punch through slow glue attacks, mono bass,
   bright synths. Steel Pulse EBM, Factory Floor, Cold Machine.
-* **Death metal:** loud but articulate, harsh guitar resonances tamed,
+* **Death Metal:** loud but articulate, harsh guitar resonances tamed,
   steady lows, mono below 140 Hz. Death Metal Modern, Old School Death,
   Brutal Low Tuned.
-* **Black metal:** tremolo guitars clear without harshness (Clarity, the
+* **Black Metal:** tremolo guitars clear without harshness (Clarity, the
   de-esser on the fizz), lean or thin on purpose. Raw Black Metal,
   Atmospheric Black Metal, Second Wave Frost.
 * **Doom:** weight without mud (Weight with the mud band watched),
   transformer lows, slow glue. Doom Weight, Epic Doom Hall, Traditional
   Doom Valve.
-* **Funeral doom:** enormous and slow, long releases, wide, dynamics kept.
+* **Funeral Doom:** enormous and slow, long releases, wide, dynamics kept.
   Funeral Procession, Mourning Cathedral, Grave Earth Tape.
-* **Sludge and stoner:** thick console drive, clipped peaks, fuzz with room.
+* **Sludge and Stoner:** thick console drive, clipped peaks, fuzz with room.
   Sludge Swamp, Stoner Fuzz Desert, Smoke Filled Reel.
-* **Dungeon synth:** cassette with wow and hiss, or clean and roomy.
+* **Dungeon Synth:** cassette with wow and hiss, or clean and roomy.
   Dungeon Tape Hiss, Castle Keep, Winter Crypt.
-* **Pagan and neofolk:** natural, open, voices smooth. Pagan Hearth,
+* **Pagan and Neofolk:** natural, open, voices smooth. Pagan Hearth,
   Neofolk Acoustic, Forest Ritual.
-* **Gothic and darkwave:** club loudness and air, or velvet warmth. Darkwave
+* **Gothic and Darkwave:** club loudness and air, or velvet warmth. Darkwave
   Club, Gothic Rock Velvet, Cold Wave Night.
 * **Drone:** still and huge, barely limited. Drone Monolith, Feedback
   Altar, Endless Hum.
@@ -193,7 +193,26 @@ The voicing intent:
   Reel (a hot reel at 30 ips), Transformer Warmth (just iron).
 * **Delivery:** Vinyl Doom, Vinyl Dark Ambient, Cassette Duplication
   Master, Streaming Dynamic, CD Loud Master.
-* **Start:** Init and Transparent Master.
+* **Start:** Init and Transparent Master (the Transparent style).
+* **Rock (0.15):** Rock Arena (firm lows, open top, steady glue), Classic
+  Rock Warmth (valve mids, a 15 ips reel), Garage Rock Edge (lean, bright,
+  clipped hard).
+* **Pop and Modern (0.15):** Modern Pop Sheen (bright, tight sub, wide),
+  Radio Ready (dense and loud, multiband, the vocal forward), Indie Pop Air
+  (airy, light glue).
+* **Electronic (0.15):** Club Master (big mono sub, crisp top), Synthwave
+  Glow (warm, wide, chrome tape), Deep House Space (round lows, space).
+* **Hip Hop (0.15):** Hip Hop Boom (heavy round lows, clear vocal), Trap
+  Sub (808 in mono below 180 Hz, the clipper working), Lo-fi Beat Tape
+  (dusty cassette with wow, a darker top).
+* **Acoustic and Folk (0.15):** Acoustic Natural, Singer Songwriter Warm,
+  Folk Room: light or no glue, the dynamics kept.
+* **Jazz and Classical (0.15):** Concert Hall, Jazz Club Warmth, Chamber
+  Clarity: transparent, only the peaks caught; the style keeps the
+  album's dynamics between songs.
+* **Spoken Word and Podcast (0.15):** Podcast Voice (-16 LUFS, rumble cut,
+  de-essed, narrow), Audiobook Clean (-18, gentle), Radio Voice (-14,
+  dense and present).
 
 Golden outputs: `crates/nirumasterlab-core/testdata/preset-goldens.txt`
 holds every preset's fingerprint (band levels, side level, crest, peak on a
@@ -432,7 +451,7 @@ on top of 0.13; nothing was removed.
   the row for Ready, Advanced, Tonal, Inserts, Disc, Report and Help
   (BACK returns); PRO shows every page in one row. The page indexes and
   Ctrl+1 to Ctrl+9 are as in 0.13. The app draws its own tab row (a
-  display); the kit's row has zero width.
+  display); the kit's row has zero width. (0.15 changed this, below.)
 * The Master page's right panel has ASSIST (below) and PRESETS &
   SNAPSHOTS (0.13's panel). The Listen row lost its group title (16 px)
   and the track panel 16 px to make room; the smallest window is 26 px
@@ -440,26 +459,36 @@ on top of 0.13; nothing was removed.
 
 ### Styles and targets (`easy`)
 
-Fourteen styles, each a preset category with a starting preset and three
-targets. The default word lands within 1.5 LU of the preset's own
+Fourteen styles (21 since 0.15, below), each a preset category with a
+starting preset and three targets. The default word lands within 1.5 LU of the preset's own
 Loudness (tested), so a style never fights its preset:
 
 | Style | Preset | Dynamic | Balanced | Loud | Default |
 | --- | --- | --- | --- | --- | --- |
-| Dark ambient | Abyssal Space | -20 | -17 | -14 | Dynamic |
+| Dark Ambient | Abyssal Space | -20 | -17 | -14 | Dynamic |
 | Drone | Drone Monolith | -16 | -14 | -12 | Dynamic |
-| Dungeon synth | Dungeon Tape Hiss | -18 | -14 | -12 | Balanced |
-| Funeral doom | Funeral Procession | -18 | -15 | -12 | Balanced |
+| Dungeon Synth | Dungeon Tape Hiss | -18 | -14 | -12 | Balanced |
+| Funeral Doom | Funeral Procession | -18 | -15 | -12 | Balanced |
 | Doom | Doom Weight | -14 | -11 | -9.5 | Balanced |
-| Sludge and stoner | Sludge Swamp | -13 | -11 | -9.5 | Loud |
-| Death metal | Death Metal Modern | -13 | -10.5 | -9 | Loud |
-| Black metal | Second Wave Frost | -14 | -11 | -9.5 | Balanced |
-| Death industrial | Rust Furnace | -14 | -11 | -9 | Balanced |
-| Industrial and EBM | Steel Pulse EBM | -13 | -10.5 | -9 | Loud |
-| Gothic and darkwave | Gothic Rock Velvet | -14 | -11 | -9.5 | Balanced |
-| Pagan and neofolk | Pagan Hearth | -18 | -14 | -12 | Balanced |
-| Vintage tape | 70s Tape Warmth | -16 | -14 | -11 | Balanced |
+| Sludge and Stoner | Sludge Swamp | -13 | -11 | -9.5 | Loud |
+| Death Metal | Death Metal Modern | -13 | -10.5 | -9 | Loud |
+| Black Metal | Second Wave Frost | -14 | -11 | -9.5 | Balanced |
+| Death Industrial | Rust Furnace | -14 | -11 | -9 | Balanced |
+| Industrial | Steel Pulse EBM | -13 | -10.5 | -9 | Loud |
+| Gothic and Darkwave | Gothic Rock Velvet | -14 | -11 | -9.5 | Balanced |
+| Pagan and Neofolk | Pagan Hearth | -18 | -14 | -12 | Balanced |
+| Vintage | 70s Tape Warmth | -16 | -14 | -11 | Balanced |
 | Transparent | Transparent Master | -18 | -14 | -10 | Balanced |
+| Rock | Rock Arena | -13 | -10.5 | -9 | Balanced |
+| Pop and Modern | Modern Pop Sheen | -12 | -10 | -8.5 | Balanced |
+| Electronic | Club Master | -12 | -10 | -8 | Balanced |
+| Hip Hop | Hip Hop Boom | -12 | -9.5 | -8 | Balanced |
+| Acoustic and Folk | Acoustic Natural | -18 | -15 | -12 | Balanced |
+| Jazz and Classical | Concert Hall | -23 | -18 | -14 | Balanced |
+| Spoken Word and Podcast | Podcast Voice | -19 | -16 | -14 | Balanced |
+
+(Names as of 0.15; 0.14 wrote them in sentence case and called two of
+them Industrial and EBM and Vintage tape, which still open.)
 
 A loudness within 0.75 LU of a word shows that word lit; the exact LUFS
 is a field beside them (and the Loudness knob).
@@ -582,6 +611,100 @@ the means; at this light load the CPU stays at a low clock, see 0.13):
   frame) passes unchanged, its budget was not raised.
 * The summary bar, the tabs and the quick start draw only when the app
   changes (their looks follow the app's change counter).
+
+## 0.15: clarity
+
+### Pages and keys
+
+* The tab row is Start, Album, Timeline, Master, Ready and Deliver, in the
+  order of the work; Ready (every check and its fix) is a main tab
+  between Master and Deliver. MORE opens a menu of Advanced, Tonal,
+  Inserts, Disc, Report and Help that drops down over the summary bar
+  under the row; the tabs stay where they are, the button names the
+  menu's page that is shown, Escape or a click elsewhere closes it. PRO
+  still shows every page in one row, in the same order.
+* Ctrl+1 to Ctrl+9 follow the order on screen (`tabs::ORDER`): Start,
+  Album, Timeline, Master, Ready, Deliver, Advanced, Tonal, Inserts; the
+  tab's hover line names its key. The page indexes inside are as before
+  (pictures, tests).
+* Help (F1 or ?) has three parts: how to master an album in five steps,
+  WORDS EXPLAINED (a glossary of LUFS, LU, true peak, dBTP, PLR, LRA,
+  crest factor, dither, noise shaping, mid and side, ISRC, UPC/EAN, DDP,
+  CD-Text, PQ sheet, pregap, codec, normalisation, push, the streaming
+  check and between songs) and the keys grouped by task. F1 or ? over a
+  control opens the glossary at its word: a knob or switch through the
+  kit's `Shared::hover_param`, a control of the app's own pages through
+  its hover line (the longest matching word picks the entry).
+
+### Words
+
+* One name per style everywhere: the style's name is its preset category
+  (the preset menu, the Tonal page, Start, Assist, these notes), except
+  Transparent, whose presets are under Start. A test checks it.
+* The states are OK, CHECK and FIX (and NOTE for information) on the
+  Ready page, the summary bar, the live checks and the batch summary. The
+  rendered reports keep PASS, WARN and FAIL (files for plants and
+  engineers).
+* Drive is shown as Push (the knob) with its help line; PLR is "peak to
+  loudness (PLR)"; ADM-STYLE CHECK is STREAMING CHECK with Apple Digital
+  Masters in its help; PLANT DOCS is CD PLANT PAPERS. Every one of them
+  has a glossary entry. Parameter keys and names in hosts are unchanged.
+
+### Undo for the sound
+
+* Every change of the sound is an undo step: knob and switch gestures on
+  Master and Advanced, preset arrows, the kit's A/B slots (`sound_undo`).
+  The worker polls the kit's edit queue: while a gesture is open nothing
+  is recorded; after it, what differs from the last known values is one
+  step labelled "Sound: Weight +40 -> +55" (one control), "Sound: preset
+  Epic Doom Hall" or "Sound: Air, Glue". Wheel notches on the same knob
+  within 1.5 s join the step before. Listening settings (before/after,
+  preview, platform) are not steps; Between songs is.
+* The app's own sound actions (styles, fixes, undo, opening) hold a guard
+  so they are not recorded twice. Snapshot recall is a step of its own.
+
+### Between songs
+
+* "Between songs: Even / Keep the album's dynamics" sits on the Start page
+  (a choice for MASTER ALBUM) and in the Assist panel (one undo step). It
+  is the master's Level match (Track or Album), the same switch as on
+  Advanced, now labelled Between songs. Each style has a default: Dark
+  Ambient, Drone, Funeral Doom and Jazz and Classical keep the album's
+  dynamics; the others are even. Applying a style sets its default.
+
+### General styles
+
+* Seven general styles join the heavy and dark ones, listed under their
+  own caption: Rock, Pop and Modern, Electronic, Hip Hop, Acoustic and
+  Folk, Jazz and Classical, Spoken Word and Podcast, three presets each
+  (golden outputs added, the old ones untouched). Their tonal targets come
+  from their presets like every style's.
+* The suggestion adds `GENERAL_MARGIN` (0.75) to a general style's
+  distance, so it wins only when a mix fits it clearly better than every
+  heavy and dark style. A test walks a grid around every dark style's
+  typical mix and finds the same winner as without the general styles.
+  Genre words reach them too ("Indie Rock", "Techno", "Podcast"); the
+  longest word still wins ("Gothic Rock" stays Gothic and Darkwave).
+
+### Batch
+
+* `nirumasterlab --batch DIR --style NAME --target Dynamic|Balanced|Loud
+  --bundle NAME [--out DIR]` masters every audio file in DIR on its own
+  without a window: the style's preset with the moves the mix suggests,
+  each file even on the target, the bundle's deliverables through the
+  same render as `--render`. Each file gets OUT/<title>/ with the render's
+  reports and Summary.txt; OUT/Batch summary.txt lists every file. Exit
+  code 0 when all were made without a FIX, 1 when one failed or has a FIX,
+  2 for a wrong command line. `--batch --help` lists the styles and
+  bundles. A watch folder that masters new files by itself is not there
+  yet.
+
+### Track chain
+
+* The Master page's track panel and the Album page draw the track's chain
+  numbers with one component (`views::track_fields`), the same fields and
+  number format. The empty right part of Advanced is left for the detail
+  work of this release.
 
 ## Known limits
 

@@ -151,3 +151,26 @@ mod tests {
         assert_eq!(clicked(Act::Cmd(BETWEEN)), None);
     }
 }
+
+#[cfg(test)]
+mod list_tests {
+    use nirumasterlab_core::easy::{listed, style_label, STYLES};
+
+    /// The Tonal page, the Start page and the Assist arrows list the
+    /// styles from one source in one order with one name each.
+    #[test]
+    fn style_lists_share_one_order_and_name() {
+        let tonal: Vec<String> = crate::lab::sound::styles()
+            .iter()
+            .map(|c| style_label(c).to_string())
+            .collect();
+        let start: Vec<String> = listed()
+            .into_iter()
+            .filter(|&i| STYLES[i].category != "Start")
+            .map(|i| STYLES[i].name.to_string())
+            .collect();
+        assert_eq!(&tonal[..start.len()], &start[..]);
+        assert_eq!(tonal.len(), start.len() + 1, "{tonal:?}");
+        assert_eq!(tonal.last().map(String::as_str), Some("Delivery"));
+    }
+}
