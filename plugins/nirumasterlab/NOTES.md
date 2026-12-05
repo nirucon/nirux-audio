@@ -583,6 +583,81 @@ the means; at this light load the CPU stays at a low clock, see 0.13):
 * The summary bar, the tabs and the quick start draw only when the app
   changes (their looks follow the app's change counter).
 
+## 0.15: hear it immediately
+
+### Measuring
+
+* What a master is measured with is its values (`app::sound_key`)
+  without the listening settings (`params::LISTENING`: Preview, Platform,
+  Compare), its track chain and content, the album level and the match
+  (`app::master_key`); the render key (`easy_ops::key_of`) also leaves
+  them out, with the listening loops and the snapshots. Pressing B or
+  choosing a preview measures nothing and keeps the last render's
+  reports. The listening settings are written neutral to project files
+  and set neutral when a file opens (old files with them still open);
+  presets and snapshots never carried them (`ParamInfo::keep`).
+* The measuring thread (`app::measurer`, nice 10, started and joined by
+  the worker): new mixes first (the playing or selected one first), then
+  every master measured with other settings once the settings rest for
+  700 ms. The worker only composes and plays, so the next tracks load
+  while a master is measured. `App::measuring` counts the masters
+  measured with the settings now; the summary bar shows MEASURING n/N
+  in amber until all are.
+* Until a master is measured again its drive moves by the target's
+  change (`Info::measured_target`), so a new target is heard at once.
+
+### Level matching
+
+* Before/after, the original (hold O) and the delta (hold D) match with
+  a constant gain from the integrated loudness of the mix and the master
+  (`audition::compare_gains`: the louder one down, nothing up), which the
+  program carries per track (`Seg::mix_lufs`, `master_lufs`, the master's
+  moved with the target as above, plus the streaming preview's gain); the
+  plugin, and a track not measured yet, follow the 3 s short-term meters
+  as before. The delta is the master minus the dry ring (the mix delayed
+  by the latency) at the master's loudness: silence at neutral settings
+  (tested), a plain gain change leaves under -34 dB.
+* Auditions (`listen`): every candidate heard (a style, a target, a
+  preset chip, a variant, a log entry) is logged by its values. The
+  auditioner thread (nice 10) measures each on the loop: the loop's audio
+  (the composed track at the output's rate) with up to 3 s before it,
+  rendered offline with the levels the player uses for it (the measured
+  ones, the drive moved by the target's change), integrated over the
+  loop; others heard before or measured ahead (variants, every style of a
+  cycle) with the same estimate. The player's match gain (monitor only,
+  after the master, not over before/after or a held key) brings the one
+  playing to the quietest of the set on this loop
+  (`audition::compensation`, never up). A new loop or track measures
+  again (cached per place).
+
+### The loop
+
+`Control::looping`, `loop_a`, `loop_b` (timeline frames). Past the end
+the player jumps back without resetting the chain: a 10 ms fade out, the
+chain's delay muted, a 10 ms fade in. The default is the loudest 15 s
+(`audition::loudest_window` on the mix's short-term lane, whole seconds;
+a short track loops whole); a range dragged on the transport's bar is
+kept per track (`loop = [a, b]` in `[[track]]`, seconds from the track's
+start). With the loop on, the bar shows the selected track. The
+auditioner pulls the playhead back into the loop after a seek outside.
+
+### Keys and the kit
+
+The kit's window now reports keys let go (`EditorSpec::key_up`, the
+unshifted keysym, auto-repeat filtered: a release counts when no press of
+the same key follows within 30 ms), for the held D and O. Keys: `[` `]`
+styles, 1 2 3 targets (Start: the whole style at that target, mix
+fitted; elsewhere only the loudness), Alt+1..4 variants, L loop (Shift+L
+on the Timeline, where L plays the range), P listen through all styles,
+F star, C compare the starred, D and O held.
+
+### Blind
+
+BLIND gives every logged candidate a letter in a shuffled order (and new
+ones the next letters; a cycle visits the styles shuffled), shows
+"Candidate B" in the log, the strip and the LCD (the preset mark is
+renamed until REVEAL), and hides what changed. REVEAL lists the letters.
+
 ## Known limits
 
 * The suggestion's style priors are hand voiced from the presets' intent,

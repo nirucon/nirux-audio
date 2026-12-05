@@ -11,7 +11,9 @@
 //! snapshots, fixes (a master too loud for its style, a tight codec
 //! ceiling: the Ready page's fixes), match (a generated reference
 //! matched), pro (every tab), sim (the car simulation), playing (the
-//! timeline mid-album). Run it with a temporary HOME: pro writes the
+//! timeline mid-album), audition (variants made, two targets heard and
+//! level matched), listen (the same with the LISTEN side shown),
+//! measuring (a sound change being measured again). Run it with a temporary HOME: pro writes the
 //! app's preferences.
 use nirumasterlab::lab::{self, app, player};
 use nirumasterlab::ui;
@@ -161,6 +163,34 @@ fn snap_app(
             app.match_now(0.8);
             std::thread::sleep(Duration::from_millis(900));
             wait(&measured, 300);
+        }
+        // 0.15: listening: three variants, two targets heard and level
+        // matched, a star, the loop on; "listen" shows the LISTEN side.
+        "listen" | "audition" => {
+            app.make_variants();
+            let s = app.suggestion().map(|s| s.style).unwrap_or(0);
+            app.audition_style(s, nirumasterlab_core::easy::Target::Dynamic);
+            app.star_current();
+            app.audition_style(s, nirumasterlab_core::easy::Target::Loud);
+            app.star_current();
+            wait(
+                &|| {
+                    let l = app.listen();
+                    l.log.iter().all(|e| l.loudness(&e.key).is_some())
+                },
+                120,
+            );
+            std::thread::sleep(Duration::from_millis(300));
+            if state == "listen" {
+                lab::assist::show_side(1);
+            }
+        }
+        "measuring" => {
+            app.shared.edit(
+                nirumasterlab_core::params::WEIGHT,
+                45.0,
+                niruaudio::shared::Gesture::Single,
+            );
         }
         "pro" => lab::prefs::update(|p| p.pro = true),
         "sim" => lab::monitor::shared()

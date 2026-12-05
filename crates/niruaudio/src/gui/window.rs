@@ -52,6 +52,10 @@ pub struct EditorWindow {
     pub window_id: u32,
 }
 
+/// How long a key must stay up to count as let go (auto-repeat's release
+/// and press come together).
+const RELEASE_MS: u128 = 30;
+
 /// The screen's scale from `Xft.dpi` (1, 1.25, 1.5 or 2), read once.
 pub fn auto_scale() -> f32 {
     static SCALE: OnceLock<f32> = OnceLock::new();
@@ -296,6 +300,10 @@ struct Window {
     depth: u8,
     editor: Editor,
     keys: KeyDecoder,
+    /// A key let go: (keycode, unshifted keysym, when). Auto-repeat sends
+    /// a release and a press at once, so a release counts only when no
+    /// press of the same key follows within `RELEASE_MS`.
+    released: Option<(u8, u32, std::time::Instant)>,
     max_bytes: usize,
     visible: bool,
     /// The shared memory image (MIT-SHM), when the server has it.
@@ -403,6 +411,7 @@ impl Window {
             | EventMask::BUTTON_RELEASE
             | EventMask::POINTER_MOTION
             | EventMask::KEY_PRESS
+            | EventMask::KEY_RELEASE
             | EventMask::LEAVE_WINDOW
             | EventMask::STRUCTURE_NOTIFY
             | EventMask::VISIBILITY_CHANGE;
@@ -448,6 +457,7 @@ impl Window {
             depth,
             editor,
             keys: KeyDecoder::new(keymap),
+            released: None,
             max_bytes,
             visible: true,
             shm: None,
@@ -748,6 +758,12 @@ impl Window {
             } else {
                 120
             };
+            // A key let go is confirmed after `RELEASE_MS`.
+            let timeout = if self.released.is_some() {
+                timeout.min(RELEASE_MS as i32 + 5)
+            } else {
+                timeout
+            };
             if !self.step(timeout, requests, on_resize) {
                 return;
             }
@@ -778,6 +794,12 @@ impl Window {
                 Err(_) => return false,
             };
             self.event(ev);
+        }
+        if let Some((_, sym, t)) = self.released {
+            if t.elapsed().as_millis() >= RELEASE_MS {
+                self.released = None;
+                self.editor.key_up(sym);
+            }
         }
         // A top-level window got a new size: fill it.
         if let Some((w, h)) = self.pending_size.take() {
@@ -1155,8 +1177,22 @@ impl Window {
                 self.editor.mouse_up(e.detail)
             }
             Event::LeaveNotify(_) => self.editor.leave(),
+            Event::KeyRelease(e) => {
+                self.last_time = e.time;
+                let (sym, _) = self.keys.map.lookup(e.detail, 0);
+                if let Some((code, s, _)) = self.released.take() {
+                    if code != e.detail {
+                        self.editor.key_up(s);
+                    }
+                }
+                self.released = Some((e.detail, sym, std::time::Instant::now()));
+            }
             Event::KeyPress(e) => {
                 self.last_time = e.time;
+                if self.released.is_some_and(|r| r.0 == e.detail) {
+                    // Auto-repeat: the key is still held.
+                    self.released = None;
+                }
                 if let Some(k) = self.keys.press(e.detail, u16::from(e.state)) {
                     self.editor.key_event(&k);
                 }

@@ -65,6 +65,28 @@ pub const LEVEL_MATCH: usize = 47;
 
 pub const COUNT: usize = 48;
 
+/// What only changes what is heard while listening (a preview, the
+/// platform it imitates, before/after): never part of what a master is
+/// measured or rendered with, never restored from a file, a snapshot or
+/// a preset.
+pub const LISTENING: [usize; 3] = [PREVIEW, PLATFORM, COMPARE];
+
+/// Whether parameter `i` is a listening setting (`LISTENING`).
+pub fn is_listening(i: usize) -> bool {
+    LISTENING.contains(&i)
+}
+
+/// Put the listening settings back to their defaults (preview off,
+/// compare off): what a project, a snapshot or a preset brings never
+/// starts a preview or a before/after.
+pub fn neutral_listening(values: &mut [f32]) {
+    for i in LISTENING {
+        if let Some(v) = values.get_mut(i) {
+            *v = PARAMS[i].default;
+        }
+    }
+}
+
 pub const MACROS: [usize; 8] = [LOUDNESS, WEIGHT, WARMTH, AIR, GLUE, WIDTH, CLARITY, TAPE];
 
 pub const LEVEL_MODES: &[&str] = &["Auto", "Manual"];

@@ -199,8 +199,11 @@ pub struct Info {
     pub master: Option<Analysis>,
     pub auto_in: f32,
     pub auto_drive: f32,
-    /// What the master was measured with (`master_key`).
+    /// What the master was measured with (`master_key`), and the
+    /// loudness target then (a changed target is heard at once by moving
+    /// the measured drive until the master is measured again).
     pub measured: String,
+    pub measured_target: Option<f32>,
     /// The composed mix's waveform: (min, max) per `PEAK_BLOCK` frames at
     /// `rate`, both channels together.
     pub rate: u32,
@@ -301,6 +304,8 @@ pub struct State {
     pub qs_style: Option<usize>,
     pub qs_target: Option<nirumasterlab_core::easy::Target>,
     pub qs_bundle: Option<nirumasterlab_core::easy::Bundle>,
+    /// The track the measuring thread works on.
+    pub measuring: Option<usize>,
 }
 
 /// A reference for matching: its normalised long-term spectrum and
@@ -399,10 +404,25 @@ pub fn track_key(p: &Project, t: &Track) -> String {
     k
 }
 
-/// What a master measurement depends on besides the audio.
-fn master_key(p: &Project, t: &Track, gen: u64) -> String {
+/// The master's values as a measurement sees them: the listening
+/// settings (preview, platform, before/after) left out, so pressing B or
+/// choosing a preview never measures anything again.
+pub fn sound_key(values: &[f32]) -> String {
+    let mut k = String::with_capacity(values.len() * 9);
+    for (i, v) in values.iter().enumerate().take(COUNT) {
+        if !is_listening(i) {
+            k.push_str(&format!("{:x},", v.to_bits()));
+        }
+    }
+    k
+}
+
+/// What a master measurement depends on besides the audio: the master's
+/// values (`sound_key`), the track's chain and content, the album level
+/// and the reference match.
+pub fn master_key(p: &Project, t: &Track, sound: &str) -> String {
     format!(
-        "{gen}|{:?}|{}|{:?}|{:?}",
+        "{sound}|{:?}|{}|{:?}|{:?}",
         t.chain(),
         track_key(p, t),
         p.level_lock,
@@ -412,7 +432,6 @@ fn master_key(p: &Project, t: &Track, gen: u64) -> String {
 
 pub enum Job {
     Probe(usize),
-    Measure(usize),
     Compose(usize),
     LoadRef(usize),
     Render,
@@ -442,7 +461,6 @@ impl Job {
     fn name(&self) -> &'static str {
         match self {
             Job::Probe(_) => "probe",
-            Job::Measure(_) => "measure",
             Job::Compose(_) => "compose",
             Job::LoadRef(_) => "load reference",
             Job::Render => "render",
@@ -481,6 +499,8 @@ pub struct App {
     pub quit: AtomicBool,
     /// The program needs building again.
     program_dirty: AtomicBool,
+    /// 0.15: listening (auditions, the log, the level match); see `listen`.
+    pub listen: Mutex<crate::lab::listen::Listen>,
 }
 
 /// The app the window shows: the one installed last (the app installs
@@ -581,6 +601,7 @@ impl App {
             qs_style: None,
             qs_target: None,
             qs_bundle: None,
+            measuring: None,
         };
         st.sync();
         let app = Arc::new(App {
@@ -594,6 +615,7 @@ impl App {
             seen_strings: AtomicU64::new(0),
             quit: AtomicBool::new(false),
             program_dirty: AtomicBool::new(true),
+            listen: Mutex::new(Default::default()),
         });
         APP.store(Box::into_raw(Box::new(app.clone())), Ordering::Release);
         (app, rx)
@@ -1058,10 +1080,12 @@ impl App {
         }
     }
 
-    pub fn set_project(&self, p: Project) {
+    pub fn set_project(&self, mut p: Project) {
         self.ctl.playing.store(false, Ordering::Relaxed);
         self.ctl.seek.store(0, Ordering::Relaxed);
-        // The album chain goes to the parameters.
+        // The album chain goes to the parameters; what a file says about
+        // listening (an old file's preview or before/after) is not taken.
+        neutral_listening(&mut p.master);
         let name = p.preset.clone();
         self.shared.apply(&p.master, &name, false);
         {
@@ -1144,6 +1168,7 @@ impl App {
         let _ = self.pull_states();
         let mut p = self.state().project.clone();
         p.master = self.shared.snapshot();
+        neutral_listening(&mut p.master);
         if let Ok(m) = self.shared.preset.lock() {
             p.preset = m.name.clone();
         }
@@ -1432,27 +1457,11 @@ impl App {
         self.state().snapshot = None;
     }
 
-    /// The match gain from the snapshots' measured loudness.
+    /// The match gain is the auditioner's now (`listen`): every
+    /// candidate heard (styles, targets, variants, snapshots) plays at the
+    /// level of the quietest one on the loop. Kept for the callers.
     pub fn update_match_gain(&self) {
-        let st = self.state();
-        let g = if st.snap_match {
-            let first = st
-                .project
-                .snapshots
-                .first()
-                .and_then(|s| st.snap_lufs.get(&s.name).copied());
-            let now = st
-                .snapshot
-                .and_then(|k| st.project.snapshots.get(k))
-                .and_then(|s| st.snap_lufs.get(&s.name).copied());
-            match (first, now) {
-                (Some(a), Some(b)) => (a - b).clamp(-24.0, 24.0),
-                _ => 0.0,
-            }
-        } else {
-            0.0
-        };
-        self.ctl.match_gain.set(g);
+        self.changed();
     }
 
     // ------------------------------------------------------------ program
@@ -1460,11 +1469,13 @@ impl App {
     /// Build the player's program from the layout, the levels and the
     /// composed audio (any thread; cheap).
     pub fn refresh_program(&self) {
+        let values = self.shared.snapshot();
+        let sound = sound_key(&values);
         let st = self.state();
         let rate = st.out_rate as f64;
         let lay = st.layout();
         let lock = st.project.level_lock.clone();
-        let manual = self.shared.get(LEVEL_MODE) >= 0.5;
+        let manual = values[LEVEL_MODE] >= 0.5;
         let mut segs = Vec::with_capacity(lay.tracks.len());
         let n = st.project.tracks.len();
         for (i, span) in lay.tracks.iter().enumerate() {
@@ -1478,11 +1489,29 @@ impl App {
                 .map(|n| n.crossfade)
                 .unwrap_or(0.0);
             let inf = st.info(i);
+            // Measured with another target (the settings moved, the
+            // measuring thread has not caught up): the drive moves by the
+            // target's change, so a new target is heard at once.
+            let moved = inf
+                .filter(|x| !manual && x.measured != master_key(&st.project, t, &sound))
+                .and_then(|x| x.measured_target)
+                .map(|m| values[LOUDNESS] - m)
+                .unwrap_or(0.0);
             let (auto_in, auto_drive) = match (&lock, manual) {
                 (_, true) => (0.0, 0.0),
                 (Some(l), false) => (l.auto_in, l.drive + t.offset),
-                (None, false) => inf.map(|x| (x.auto_in, x.auto_drive)).unwrap_or((0.0, 0.0)),
+                (None, false) => inf
+                    .map(|x| (x.auto_in, x.auto_drive + moved))
+                    .unwrap_or((0.0, 0.0)),
             };
+            let mix_lufs = inf
+                .and_then(|x| x.mix.as_ref())
+                .map(|m| m.integrated)
+                .unwrap_or(-100.0);
+            let master_lufs = inf
+                .and_then(|x| x.master.as_ref())
+                .map(|m| m.integrated + if lock.is_none() { moved } else { 0.0 })
+                .unwrap_or(-100.0);
             let audio = st.keys.get(i).and_then(|k| st.audio.get(k)).cloned();
             let len = audio.as_ref().map(|a| a.l.len() as u64).unwrap_or(len);
             segs.push(Seg {
@@ -1502,11 +1531,15 @@ impl App {
                 tone: st.project.tone_of(i),
                 auto_in,
                 auto_drive,
+                mix_lufs,
+                master_lufs,
                 audio,
             });
         }
         let total = (lay.total * rate) as u64;
+        let lp = crate::lab::listen::loop_frames(&st, &lay);
         drop(st);
+        crate::lab::listen::set_loop(&self.ctl, lp);
         self.ctl
             .set_program(Some(Arc::new(Program { segs, total })));
     }
@@ -1673,11 +1706,12 @@ fn measure(app: &App, i: usize, l: &[f32], r: &[f32], rate: u32) {
         };
         let mut v = app.shared.snapshot();
         v[PREVIEW] = 0.0;
+        let mk = master_key(&st.project, t, &sound_key(&v));
         (
             v,
             st.project.tone_of(i),
             t.offset,
-            master_key(&st.project, t, app.shared.generation()),
+            mk,
             st.keys.get(i).cloned().unwrap_or_default(),
         )
     };
@@ -1705,6 +1739,7 @@ fn measure(app: &App, i: usize, l: &[f32], r: &[f32], rate: u32) {
     inf.tp = Arc::new(tp);
     inf.tonal = tonal;
     inf.measured = mkey;
+    inf.measured_target = Some(values[LOUDNESS]);
     drop(st);
     app.program_dirty.store(true, Ordering::Release);
     app.update_ref_gain();
@@ -1727,7 +1762,8 @@ impl App {
     }
 
     /// A track whose master was measured with other settings.
-    fn stale_master(&self, gen: u64) -> Option<usize> {
+    fn stale_master(&self) -> Option<usize> {
+        let sound = sound_key(&self.shared.snapshot());
         let st = self.state();
         let order: Vec<usize> = {
             let mut v = vec![st.loaded.unwrap_or(st.selected), st.selected];
@@ -1739,7 +1775,9 @@ impl App {
                 return false;
             };
             st.info(i).is_some_and(|inf| {
-                inf.probe.is_some() && inf.measured != master_key(&st.project, t, gen)
+                inf.probe.is_some()
+                    && inf.mix.is_some()
+                    && inf.measured != master_key(&st.project, t, &sound)
             })
         })
     }
@@ -1748,7 +1786,22 @@ impl App {
 /// The worker loop: runs until the app quits.
 pub fn worker(app: Arc<App>, rx: Receiver<Job>) {
     let mut last_gen = app.shared.generation();
-    let mut gen_since = Instant::now();
+    // Measuring runs beside the worker, at a low priority, so composing
+    // what plays next never waits for a measurement.
+    let measuring = {
+        let a = app.clone();
+        std::thread::Builder::new()
+            .name("nirumasterlab-measure".into())
+            .spawn(move || measurer(a))
+            .ok()
+    };
+    let auditioning = {
+        let a = app.clone();
+        std::thread::Builder::new()
+            .name("nirumasterlab-audition".into())
+            .spawn(move || crate::lab::listen::auditioner(a))
+            .ok()
+    };
     let mut last_save = Instant::now();
     let mut last_pull = Instant::now();
     // The tonal target of the preset's style, ready before the Tonal page.
@@ -1817,28 +1870,12 @@ pub fn worker(app: Arc<App>, rx: Receiver<Job>) {
         if app.program_dirty.swap(false, Ordering::AcqRel) {
             app.refresh_program();
         }
-        // Settings changed: measure the masters again once they rest.
+        // Settings changed: the program carries the new levels (the
+        // masters are measured again by the measuring thread).
         let g = app.shared.generation();
         if g != last_gen {
             last_gen = g;
-            gen_since = Instant::now();
             app.program_dirty.store(true, Ordering::Release);
-        } else if gen_since.elapsed() > Duration::from_millis(700)
-            && !app.rendering.load(Ordering::Relaxed)
-        {
-            if let Some(i) = app.stale_master(g) {
-                if std::env::var_os("NIRUMASTERLAB_DEBUG").is_some() {
-                    eprintln!("measure the master of track {} (gen {g})", i + 1);
-                }
-                app.state().busy = format!("Measuring the master of track {}", i + 1);
-                app.changed();
-                let proj = app.state().project.clone();
-                if let Ok((l, r, rate)) = compose(&proj, i) {
-                    measure(&app, i, &l, &r, rate);
-                }
-                app.state().busy.clear();
-                app.changed();
-            }
         }
         // The watch folder.
         let want_watch = {
@@ -1936,6 +1973,147 @@ pub fn worker(app: Arc<App>, rx: Receiver<Job>) {
         run_job(&app, job);
         app.changed();
     }
+    app.quit.store(true, Ordering::Release);
+    for h in [measuring, auditioning].into_iter().flatten() {
+        let _ = h.join();
+    }
+}
+
+/// Run this thread (and what it starts) below the audio, the window and
+/// the worker: measuring may take whatever is left.
+pub fn lower_priority() {
+    // Linux: a thread's own nice value (inherited by threads it starts).
+    unsafe {
+        let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
+        libc::setpriority(libc::PRIO_PROCESS, tid, 10);
+    }
+}
+
+impl App {
+    /// A track whose mix is probed but not measured yet (the one playing
+    /// or selected first).
+    fn unmeasured_mix(&self) -> Option<usize> {
+        let st = self.state();
+        let n = st.project.tracks.len();
+        let mut order = vec![st.loaded.unwrap_or(st.selected), st.selected];
+        order.extend(0..n);
+        order.into_iter().find(|&i| {
+            i < n
+                && st
+                    .info(i)
+                    .is_some_and(|x| x.probe.is_some() && x.mix.is_none() && x.error.is_empty())
+        })
+    }
+
+    /// How far the masters' measurements are: (measured with the
+    /// settings as they are now, tracks with a mix). Both equal when
+    /// nothing waits.
+    pub fn measuring(&self) -> (usize, usize) {
+        let sound = sound_key(&self.shared.snapshot());
+        let st = self.state();
+        let mut done = 0;
+        let mut total = 0;
+        for (i, t) in st.project.tracks.iter().enumerate() {
+            let Some(inf) = st.info(i) else { continue };
+            if inf.probe.is_none() || !inf.error.is_empty() {
+                continue;
+            }
+            total += 1;
+            if inf.mix.is_some()
+                && inf.master.is_some()
+                && inf.measured == master_key(&st.project, t, &sound)
+            {
+                done += 1;
+            }
+        }
+        (done, total)
+    }
+}
+
+/// The measuring thread: the mixes as they come in, then every master
+/// measured with other settings once the settings rest (700 ms). It never
+/// holds the state while it works, and it pauses while a render runs.
+fn measurer(app: Arc<App>) {
+    lower_priority();
+    let mut last = String::new();
+    let mut since = Instant::now();
+    let debug = std::env::var_os("NIRUMASTERLAB_DEBUG").is_some();
+    while !app.quit.load(Ordering::Acquire) {
+        if let Some(i) = app.unmeasured_mix() {
+            measure_mix(&app, i);
+            continue;
+        }
+        let sound = sound_key(&app.shared.snapshot());
+        if sound != last {
+            last = sound;
+            since = Instant::now();
+        } else if since.elapsed() > Duration::from_millis(700)
+            && !app.rendering.load(Ordering::Relaxed)
+        {
+            if let Some(i) = app.stale_master() {
+                if debug {
+                    eprintln!("measure the master of track {}", i + 1);
+                }
+                app.state().measuring = Some(i);
+                app.changed();
+                let proj = app.state().project.clone();
+                if let Ok((l, r, rate)) = compose(&proj, i) {
+                    measure(&app, i, &l, &r, rate);
+                }
+                app.state().measuring = None;
+                app.changed();
+                continue;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(60));
+    }
+}
+
+/// Measure a mix (its loudness, waveform) and its master.
+fn measure_mix(app: &Arc<App>, i: usize) {
+    let (p, key) = {
+        let st = app.state();
+        let Some(k) = st.keys.get(i).cloned() else {
+            return;
+        };
+        (st.project.clone(), k)
+    };
+    app.state().measuring = Some(i);
+    app.changed();
+    match compose(&p, i) {
+        Ok((l, r, rate)) => {
+            let an = nirumasterlab_core::analysis::analyze(&l, &r, rate);
+            let peaks = peaks_of(&l, &r);
+            {
+                let mut st = app.state();
+                let inf = st.store.entry(key).or_default();
+                inf.mix = Some(an);
+                inf.rate = rate;
+                inf.peaks = Arc::new(peaks);
+            }
+            app.program_dirty.store(true, Ordering::Release);
+            // The master too, from the same audio, unless the settings
+            // are still moving (then the loop measures it once they rest).
+            let fresh = {
+                let sound = sound_key(&app.shared.snapshot());
+                let st = app.state();
+                st.project.tracks.get(i).is_some_and(|t| {
+                    st.info(i)
+                        .is_some_and(|x| x.measured == master_key(&st.project, t, &sound))
+                })
+            };
+            if !fresh {
+                measure(app, i, &l, &r, rate);
+            }
+        }
+        Err(e) => {
+            let mut st = app.state();
+            let inf = st.store.entry(key).or_default();
+            inf.error = e;
+        }
+    }
+    app.state().measuring = None;
+    app.changed();
 }
 
 fn run_job(app: &Arc<App>, job: Job) {
@@ -1980,47 +2158,6 @@ fn run_job(app: &Arc<App>, job: Job) {
                 inf.queued = false;
             }
             app.program_dirty.store(true, Ordering::Release);
-            app.job(Job::Measure(i));
-        }
-        Job::Measure(i) => {
-            // The mix's own measurements, its waveform and the master.
-            let (p, key) = {
-                let st = app.state();
-                let Some(k) = st.keys.get(i).cloned() else {
-                    return;
-                };
-                if st.store.get(&k).is_some_and(|x| x.mix.is_some()) {
-                    return;
-                }
-                (st.project.clone(), k)
-            };
-            app.state().busy = format!("Measuring track {}", i + 1);
-            app.changed();
-            if let Ok((l, r, rate)) = compose(&p, i) {
-                let an = nirumasterlab_core::analysis::analyze(&l, &r, rate);
-                let peaks = peaks_of(&l, &r);
-                {
-                    let mut st = app.state();
-                    let inf = st.store.entry(key).or_default();
-                    inf.mix = Some(an);
-                    inf.rate = rate;
-                    inf.peaks = Arc::new(peaks);
-                }
-                // The master is measured by the worker loop once the
-                // settings rest (one measurement per track, not two).
-                let g = app.shared.generation();
-                let fresh = {
-                    let st = app.state();
-                    st.project.tracks.get(i).is_some_and(|t| {
-                        st.info(i)
-                            .is_some_and(|x| x.measured == master_key(&st.project, t, g))
-                    })
-                };
-                if !fresh {
-                    measure(app, i, &l, &r, rate);
-                }
-            }
-            app.state().busy.clear();
         }
         Job::Compose(i) => {
             let (p, key, out_rate) = {

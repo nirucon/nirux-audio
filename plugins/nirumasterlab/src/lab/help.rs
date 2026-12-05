@@ -24,6 +24,20 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "LISTENING (HEARD AT ONCE, LEVEL MATCHED)",
+        &[
+            ("L", "Loop the loudest 15 s (Timeline: Shift+L)"),
+            ("Drag the position bar", "Loop that range (kept per track)"),
+            ("[ / ]", "The style before / after (same target)"),
+            ("1 / 2 / 3", "Dynamic / Balanced / Loud"),
+            ("Alt+1 ... Alt+4", "Variant 1 to 4"),
+            ("P", "Listen through all styles in turn"),
+            ("F / C", "Star what plays / compare the starred"),
+            ("Hold D", "Delta: only what the master changes"),
+            ("Hold O", "The original mix, level matched"),
+        ],
+    ),
+    (
         "TEXT FIELDS",
         &[
             ("Click", "Edit in place; Shift+click selects"),

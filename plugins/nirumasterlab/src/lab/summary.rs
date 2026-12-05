@@ -68,6 +68,41 @@ fn mixes_level(a: &crate::lab::app::App) -> Option<Level> {
         .max()
 }
 
+/// "MEASURING 3/10" with an amber light; returns its width.
+fn measuring_chip(
+    c: &mut Canvas,
+    x: f32,
+    y: f32,
+    h: f32,
+    cy: f32,
+    _pal: &Palette,
+    (done, total): (usize, usize),
+) -> f32 {
+    let label = format!("MEASURING {done}/{total}");
+    let w = c.text_width(Face::Sans, 8.0, &label, 0.6) + 26.0;
+    let r = R::new(x, y, w, h);
+    c.rrect(r, 3.0, Rgb::BLACK, 0.18);
+    lamp(c, r.x + 9.0, cy, crate::lab::views::AMBER);
+    c.text_spaced(
+        Face::Sans,
+        8.0,
+        r.x + 18.0,
+        cy - 5.0,
+        Align::Left,
+        crate::lab::views::AMBER,
+        0.95,
+        &label,
+        0.6,
+    );
+    hit(
+        ID_SUMMARY,
+        r,
+        Act::Cmd(MIXES + 100),
+        "The masters are measured again with the settings now; the lights follow",
+    );
+    w
+}
+
 pub fn draw_bar(c: &mut Canvas, rect: R, _shared: &Shared, pal: &Palette) {
     clear_hits(ID_SUMMARY);
     let Some(a) = app() else { return };
@@ -99,17 +134,14 @@ pub fn draw_bar(c: &mut Canvas, rect: R, _shared: &Shared, pal: &Palette) {
             "Drop your mixes on the window, or ADD on the Start or Album page",
         );
     } else if !a.measured() {
-        c.text(
-            Face::Sans,
-            9.0,
-            x,
-            cy - 5.5,
-            Align::Left,
-            ink(pal),
-            0.75,
-            "Measuring the masters...",
-        );
+        measuring_chip(c, x, y, rect.h - 4.0, cy, pal, a.measuring());
     } else {
+        // 0.15: while the masters are measured again (the settings moved)
+        // the lights still show the last measurement: say so, in amber.
+        let (done, total) = a.measuring();
+        if done < total {
+            x += measuring_chip(c, x, y, rect.h - 4.0, cy, pal, (done, total)) + 6.0;
+        }
         let st = a.readiness();
         for (k, s) in st.iter().enumerate() {
             let label = format!("{} {}", s.kind.name().to_uppercase(), word(s.level));
