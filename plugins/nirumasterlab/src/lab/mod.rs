@@ -7,6 +7,7 @@
 //! never processes audio: the player does).
 pub mod app;
 pub mod assist;
+pub mod batch;
 pub mod between;
 pub mod burn_view;
 pub mod collect;
@@ -647,6 +648,9 @@ fn usage() {
 
   nirumasterlab [PROJECT.nmlab | MIX FILES...]   open the app
   nirumasterlab --render PROJECT.nmlab           render every deliverable, no window
+  nirumasterlab --batch DIR --style NAME --target Dynamic|Balanced|Loud --bundle NAME [--out DIR]
+                                                 master every audio file in DIR on its
+                                                 own, no window (--batch --help: more)
   nirumasterlab --send LIST                      make or update a project from a send
                                                  list (REAPER: NIRUX - Send to MASTERLAB)
                                                  and open it
@@ -748,6 +752,7 @@ pub fn main() {
             }
             return;
         }
+        Some("--batch") => std::process::exit(batch::cli(&args[1..])),
         Some("--render") => {
             let Some(path) = args.get(1) else {
                 usage();
