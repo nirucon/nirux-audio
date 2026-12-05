@@ -168,6 +168,92 @@ pub const GLOSSARY_ENTRIES: &[Entry] = &[
         text: "Even (track level): every song is set to the loudness target. Keep the album's dynamics (album level): the loudest song lands on the target and the others keep their distance to it, so a quiet interlude stays quiet.",
         words: &["between songs", "album level", "track level", "level match", "album's dynamics"],
     },
+    // 0.15: listening, the detail layer, codecs and streaming.
+    Entry {
+        term: "Level matched",
+        text: "Two sounds compared at the same loudness: the louder one is turned down to the quieter, in the monitor only (never in a render). Louder almost always sounds better at first, so this is how a fair choice is made.",
+        words: &["level matched", "same loudness", "compensated"],
+    },
+    Entry {
+        term: "Delta",
+        text: "Hold D: only what the master adds or takes away, the mix brought to the master's level and subtracted. Silence means the mastering changes nothing there; harsh or pumping sounds show what to turn down.",
+        words: &["delta", "only what the master changes"],
+    },
+    Entry {
+        term: "Loop",
+        text: "The part of a song played over and over while you decide (L). It starts on the loudest 15 seconds; drag the position bar to choose your own range, kept per track in the project.",
+        words: &["loop", "loudest 15"],
+    },
+    Entry {
+        term: "Variants",
+        text: "Up to four complete sounds kept side by side (Alt+1 to Alt+4), each the master and every track's settings. MAKE 3 VARIANTS fills them from the mixes; they play level matched to each other.",
+        words: &["variant"],
+    },
+    Entry {
+        term: "Blind compare",
+        text: "The candidates' names are hidden behind letters in a shuffled order, so you choose by ear alone. REVEAL shows which letter was which. Star (F) the ones you like and compare them with C.",
+        words: &["blind", "shuffled order", "reveal", "starred"],
+    },
+    Entry {
+        term: "Band solo",
+        text: "Hear only the part of the sound one band works on (an EQ band, a multiband band, the mid or side region) while the master plays. Listening only: it is never rendered, saved or measured.",
+        words: &["solo", "soloed", "hear only the", "shelf works on", "de-esser works on"],
+    },
+    Entry {
+        term: "Stage on/off (bypass)",
+        text: "Every stage of the chain has its own ON switch on the Advanced page, so you can hear what one stage does by turning it off. A stage switched off is skipped in the render too.",
+        words: &["stage on", "every stage", "switched off", "is skipped"],
+    },
+    Entry {
+        term: "Multiband",
+        text: "A compressor split into low, mid and high bands that each hold their own peaks. Threshold, ratio, attack and release per band; at the far left they follow Amount (Auto).",
+        words: &["multiband", "band's level", "per band"],
+    },
+    Entry {
+        term: "Look-ahead",
+        text: "How far ahead the limiter sees the peaks coming. Longer is cleaner and more transparent; shorter lets the first moment of a hit through, punchier with a little more grit.",
+        words: &["look-ahead", "lookahead"],
+    },
+    Entry {
+        term: "Limiter character",
+        text: "How the limiter catches peaks: clean and transparent, or with more colour and density. The ceiling is the same in every character.",
+        words: &["limiter character", "catches peaks"],
+    },
+    Entry {
+        term: "Punch",
+        text: "Lifts the attack of each hit (drums, picked notes) after the glue, so a dense master keeps its impact. 0 turns it off; the speed sets how long the lifted attack lasts.",
+        words: &["punch", "lifted attack"],
+    },
+    Entry {
+        term: "Restore",
+        text: "A repair for a mix that was limited or clipped too hard before mastering: flattened peaks are rebuilt (declip) and the attacks lifted again. Offered as a FIX on the Ready page; per clip on the Timeline.",
+        words: &["restore", "over-limited", "declip"],
+    },
+    Entry {
+        term: "Codec listening",
+        text: "The loop encoded and decoded with a real encoder (MP3, AAC, Opus) and played in place of the master, sample aligned. X switches between codec and master at once, Shift+X plays only what the codec changes. On the Deliver page.",
+        words: &["listen through", "hear it as", "what the codec changes", "codec's difference", "as a codec"],
+    },
+    Entry {
+        term: "Streaming preview",
+        text: "Hear the master at the level a platform plays it: its loudness measured offline and turned down (or up) as the platform does, per track or for the album. \"Spotify turns this down by 4.2 dB\" is that gain.",
+        words: &["streaming preview", "platform's level", "turns this down", "album at one gain"],
+    },
+    Entry {
+        term: "Spectrogram",
+        text: "The spectrum over time: low notes at the bottom, high at the top, brighter where there is more energy. Shows a ringing note, a hiss or a sudden bright spot that a moment's spectrum hides.",
+        words: &["spectrogram"],
+    },
+    Entry {
+        term: "Vectorscope",
+        text: "The stereo picture as a shape: a vertical line is mono, a wide cloud is wide stereo, a horizontal shape means the channels cancel. The correlation meter under it should stay above zero.",
+        words: &["vectorscope", "correlation"],
+    },
+    Entry {
+        term: "PSR (peak to short-term)",
+        text: "Peak to short-term loudness ratio: the true peak minus the 3-second loudness, moment by moment. It shows where a song is squashed (low PSR) while PLR is one number for the whole song.",
+        words: &["psr", "peak to short-term"],
+    },
 ];
 
 /// The keys, grouped by task.
@@ -604,6 +690,36 @@ mod tests {
             Some("DDP")
         );
         assert_eq!(term(entry_for_text("Play or stop")), None);
+        // 0.15: the new controls' help lines and knobs point at theirs.
+        for (line, want) in [
+            ("Hold: only what the master changes (the mix level matched and taken away)", "Delta"),
+            ("Auditions at the same loudness (monitor only, never in a render)", "Level matched"),
+            ("The loop back on the loudest 15 seconds of the track", "Loop"),
+            ("Hear this variant (Alt+number); empty or Shift+click: keep the sound here", "Variants"),
+            ("Hide the names: letters in a shuffled order until REVEAL", "Blind compare"),
+            ("Hear only what the Low shelf works on", "Band solo"),
+            ("Hear only the multiband's low band", "Band solo"),
+            ("Chain: every stage on or off, in signal order", "Stage on/off (bypass)"),
+            ("Hear only what the codec changes (Shift+X)", "Codec listening"),
+            ("Hear it as AAC 256 (Apple Music, iTunes)", "Codec listening"),
+            ("Hear this platform's level (Preview: Streaming)", "Streaming preview"),
+            ("Live: spectrum against the style target, spectrogram", "Spectrogram"),
+            ("VECTORSCOPE AND CORRELATION", "Vectorscope"),
+            ("PSR now", "PSR (peak to short-term)"),
+            ("Restore on track 2", "Restore"),
+        ] {
+            assert_eq!(term(entry_for_text(line)), Some(want), "{line}");
+        }
+        for (p, want) in [
+            (LIM_LOOKAHEAD, "Look-ahead"),
+            (LIM_CHARACTER, "Limiter character"),
+            (DITHER_SHAPE, "Noise shaping"),
+            (PUNCH, "Punch"),
+            (MS_ON, "M/S (mid and side)"),
+            (MB_BANDS[0], "Multiband"),
+        ] {
+            assert_eq!(term(entry_for_param(p)), Some(want), "{}", PARAMS[p].key);
+        }
         // Every entry says something and the steps are five.
         assert!(GLOSSARY_ENTRIES.iter().all(|e| e.text.len() > 40));
         assert_eq!(STEPS.len(), 5);
