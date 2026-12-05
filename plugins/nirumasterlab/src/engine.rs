@@ -9,6 +9,8 @@ use niruaudio::shared::Shared;
 use nirumasterlab_core::analysis::Live;
 use nirumasterlab_core::chain::{Chain, PreviewSettings, Profile, Settings, TrackTone};
 use nirumasterlab_core::filters::{coef, Fade, Smooth};
+use nirumasterlab_core::solo::BandSolo;
+use nirumasterlab_core::livetap::{self, TapWriter};
 use nirumasterlab_core::loudness::Meter;
 use nirumasterlab_core::params::*;
 
@@ -17,6 +19,10 @@ const LEARN_SECS: f32 = 8.0;
 /// Below this short-term loudness the learning does not count time.
 const LEARN_GATE: f32 = -45.0;
 const BLOCK: usize = 1024;
+
+fn get_slot(shared: &Shared, i: usize) -> f32 {
+    shared.scope.get(i).map(|a| a.get()).unwrap_or(0.0)
+}
 
 /// Data words the plugin saves with the project (`Plugin::data_len`).
 pub const DATA_FLAGS: usize = 0;
@@ -73,6 +79,10 @@ pub struct Engine {
     levels: Option<(f32, f32)>,
     /// `LISTEN_NORMAL`, `LISTEN_ORIGINAL` or `LISTEN_DELTA` (the app).
     pub listen: u8,
+    /// Band solo (listening only, after the meters).
+    solo: BandSolo,
+    /// The live analysis (only while one is on screen).
+    tap: TapWriter,
 }
 
 impl Engine {
@@ -112,6 +122,8 @@ impl Engine {
             quiet: false,
             levels: None,
             listen: LISTEN_NORMAL,
+            solo: BandSolo::new(sr),
+            tap: TapWriter::new(),
         }
     }
 
@@ -121,6 +133,7 @@ impl Engine {
 
     pub fn reset(&mut self) {
         self.chain.reset();
+        self.solo.reset();
         for r in self.ring.iter_mut() {
             r.fill(0.0);
         }
@@ -258,6 +271,8 @@ impl Engine {
         }
         self.in_meter.process(l, r);
         let s = self.settings(values, tone);
+        let solo = get_slot(shared, scope::SOLO).max(0.0) as u32;
+        self.chain.solo = solo;
         self.chain.process(&s, l, r);
         if self.learning && self.learn_state == LEARN_LEVEL {
             self.learn_meter.process(l, r);
@@ -290,6 +305,10 @@ impl Engine {
                 mode: preview,
                 stream_gain_db: self.stream_gain,
                 shaped,
+                curve: values
+                    .get(DITHER_SHAPE)
+                    .map(|v| v.round() as usize)
+                    .unwrap_or(0),
             },
             l,
             r,
@@ -347,6 +366,14 @@ impl Engine {
                 r[i] = r[i] * a + self.dry_r[i] * b;
             }
         }
+        // The live analysis sees what plays (before a band solo).
+        if !self.quiet {
+            let end = (scope::TAP + livetap::SLOTS).min(shared.scope.len());
+            let tap = shared.scope.get(scope::TAP..end).unwrap_or(&[]);
+            self.tap.write(tap, l, r, self.sr);
+        }
+        // Band solo: heard, never measured.
+        self.solo.process(solo, &s, l, r);
         if step && !self.quiet {
             self.meters_step(shared, playing, learn, values);
         }

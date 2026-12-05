@@ -89,6 +89,7 @@ pub fn approximate(l: &[f32], r: &[f32], rate: u32) -> (Vec<f32>, Vec<f32>) {
         mode: PREVIEW_CODEC,
         stream_gain_db: 0.0,
         shaped: false,
+        curve: 0,
     };
     // Half a second of silence first: the preview's fade is in by then.
     let mut zl = vec![0.0f32; rate as usize / 2];

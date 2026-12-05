@@ -370,7 +370,19 @@ impl App {
                     .as_ref()
                     .map(|p| (p.bits, p.rate))
                     .unwrap_or((24, album_rate));
-                let v = readiness::input_check(a, bits, rate, album_rate);
+                let mut v = readiness::input_check(a, bits, rate, album_rate);
+                // Squashed or clipped and not restored yet: offer Restore
+                // (0.15), one undo step like every fix.
+                let restored = st
+                    .project
+                    .tracks
+                    .get(i)
+                    .is_some_and(|t| t.all_clips().iter().any(|c| c.repair.restore > 0.0));
+                for x in v.iter_mut() {
+                    if matches!(x.code, "mix.clipped" | "mix.limited") && !restored {
+                        x.fix = Some(readiness::Fix::Restore(i));
+                    }
+                }
                 (!v.is_empty()).then_some((i, v))
             })
             .collect()

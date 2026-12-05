@@ -11,6 +11,8 @@ pub mod analysis;
 #[path = "../../../plugins/nirusample/src/audio.rs"]
 pub mod audio;
 pub mod audition;
+#[cfg(test)]
+mod bitident;
 pub mod codec_audition;
 pub mod blocks;
 pub mod burn;
@@ -22,6 +24,8 @@ pub mod codec;
 pub mod ddp;
 pub mod decode;
 pub mod deliver;
+#[cfg(test)]
+mod detail_tests;
 pub mod dither;
 pub mod easy;
 pub mod errorscan;
@@ -30,6 +34,7 @@ pub mod filters;
 pub mod flac;
 pub mod inserts;
 pub mod limiter;
+pub mod livetap;
 pub mod loudhist;
 pub mod loudness;
 pub mod md5;
@@ -52,7 +57,9 @@ pub mod render;
 #[path = "../../../plugins/nirusample/src/repair.rs"]
 pub mod repair;
 pub mod report;
+pub mod restore;
 pub mod sendlist;
+pub mod solo;
 pub mod src;
 pub mod suggest;
 pub mod timeline;

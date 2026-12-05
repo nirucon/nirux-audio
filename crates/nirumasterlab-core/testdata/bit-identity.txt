@@ -1,0 +1,70 @@
+# Bit identity hashes (FNV-1a of the f32 bits). Append only.
+chain Init	b5427f97f7957bc9
+chain Transparent Master	c0995322c22d89e6
+chain Abyssal Space	af88aff2edf526a4
+chain Cold Cavern Drift	3053783c48013673
+chain Ritual Ash Tape	2b3c073e026a1cde
+chain Rust Furnace	cbc9dc2c14ac09b2
+chain Power Electronics Wall	53b62f1d15fea26b
+chain Concrete Bunker	2c979d2c27eddff3
+chain Steel Pulse EBM	989ca8f69410cc6a
+chain Factory Floor	abb692acc83dfd8a
+chain Cold Machine	c2756865aabaed7a
+chain Death Metal Modern	d3fccf508555d35f
+chain Old School Death	3b634026e55ac02b
+chain Brutal Low Tuned	cbb567cae388b14a
+chain Raw Black Metal	ab9bff2c01ffeeb7
+chain Atmospheric Black Metal	200447d33ae7b38d
+chain Second Wave Frost	920caf97d71346d1
+chain Doom Weight	e244927e0da94ff8
+chain Epic Doom Hall	f19db4a53dacecb5
+chain Traditional Doom Valve	ac287f9a68b1c89e
+chain Funeral Procession	ffc5e7b54506c837
+chain Mourning Cathedral	65b6be2e92054817
+chain Grave Earth Tape	df0a77a8e1e828e1
+chain Sludge Swamp	a560083832af94c7
+chain Stoner Fuzz Desert	15eb2a515277126f
+chain Smoke Filled Reel	d876b5b5ca7cda28
+chain Dungeon Tape Hiss	979d0e242b52ced0
+chain Castle Keep	eecb3ad4532122ce
+chain Winter Crypt	d8efe2c23824b9c0
+chain Pagan Hearth	74c0e54e17d0ff1d
+chain Neofolk Acoustic	3e854455860abee5
+chain Forest Ritual	e4dd406efd8379a0
+chain Darkwave Club	ec9e9ae2552940ef
+chain Gothic Rock Velvet	e608c6cefd50168b
+chain Cold Wave Night	ac3cc7471634a234
+chain Drone Monolith	cf1b76fcae5dbb25
+chain Feedback Altar	a8700c0a6c43e6de
+chain Endless Hum	66bafe4e58b77b78
+chain 70s Tape Warmth	7d65376727497de2
+chain 80s Cassette Demo	de3c15dbc090f5d1
+chain 90s CD Era	f4197ce197ea4773
+chain Rehearsal Tape Black Metal	826b0c843a85d277
+chain Warm Reel to Reel	4ed4adc151db38d0
+chain Transformer Warmth	2634ea44223871f5
+chain Vinyl Doom	8ec898a91ab62e34
+chain Vinyl Dark Ambient	dcc0d87faf9d9104
+chain Cassette Duplication Master	9c88cae27362fc6a
+chain Streaming Dynamic	7375b0c8fe580a81
+chain CD Loud Master	df7e761ebe7973fd
+vinyl Doom Weight	e5ad76ecf00b6262
+tape Doom Weight	51cda5ff17f9910d
+track tone Doom Weight	6ac45a3879c0f37a
+chain everything on	916ef94892895064
+chain defaults	b5427f97f7957bc9
+render Doom Weight phase 0	df15c21b6b67a27e
+render Doom Weight phase 1	d804ab7ffd8c3380
+render Transparent Master phase 0	2b29dc388e820e25
+render Transparent Master phase 1	46b63317a69921ed
+preview 1 false	baee481f088f14bf
+preview 1 true	61a1ea34cffaa4fe
+preview 3 false	881af03d80a99cbf
+preview 5 false	dcb74b890772a7ac
+preview 4 false	6c0983b97cc59525
+dither 0 16	b52df227695bfb5e
+dither 0 24	57822f6f073d8763
+dither 1 16	7cd62cb5166baaa2
+dither 1 24	4ce92a0e63c160b2
+dither 2 16	1c2b0ed203cd9959
+dither 2 24	e982b18f4fccf594

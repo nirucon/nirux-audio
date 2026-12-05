@@ -127,7 +127,7 @@ fn more_rect(rect: R) -> R {
 
 pub fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     clear_hits(ID_TABS);
-    let pg = page(shared);
+    let pg = crate::detail::tab_page(page(shared));
     let pro = prefs::get().pro;
     let tabs = shown(pro);
     let pro_w = 44.0;
@@ -188,7 +188,7 @@ pub fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
 pub fn draw_menu(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     let id = crate::lab::summary::ID_SUMMARY;
     clear_hits(id);
-    let pg = page(shared);
+    let pg = crate::detail::tab_page(page(shared));
     let bw = 92.0;
     let n = MORE_PAGES.len() as f32;
     let need = n * (bw + 4.0) + 8.0;
@@ -295,7 +295,8 @@ mod tests {
     #[test]
     fn every_page_has_a_tab_in_both_modes() {
         let all = shown(true);
-        for k in 0..PAGES.len() {
+        // Bands and Output are Advanced's sub-pages: its tab is lit there.
+        for k in (0..PAGES.len()).map(crate::detail::tab_page) {
             assert!(all.contains(&k), "Pro misses page {k}");
             assert!(
                 MAIN.contains(&k) || MORE_PAGES.contains(&k),

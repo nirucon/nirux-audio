@@ -19,9 +19,12 @@ release in every format. It is three things sharing one Rust core:
 in -> input gain (Auto input + Input + track trim)
    -> DC block (5 Hz) -> tone EQ (minimum phase; a linear phase FIR of the
       same curve in app renders)
-   -> dynamic EQ: mud (150-600 Hz), harshness (1.5-8 kHz), de-ess (4-12 kHz)
+   -> M/S EQ (0.15, off by default; minimum phase everywhere)
+   -> dynamic EQ: mud (150-600 Hz), harshness (1.5-8 kHz), de-ess (4-12 kHz;
+      on both channels, the mid or the side)
    -> multiband (LR4 split, each band held steady against its own 3 s level)
    -> glue (stereo linked, side-chain high-pass at 90 Hz, program release)
+   -> punch (0.15, an upward transient shaper, off by default)
    -> warmth (tube, console or transformer at 2x)
    -> tape (emphasis, saturation at 2x, head bump and dip, the speed's and
       formulation's top end, wow and flutter on a modulated delay, hiss)
@@ -931,6 +934,132 @@ BLIND gives every logged candidate a letter in a shuffled order (and new
 ones the next letters; a cycle visits the styles shuffled), shows
 "Candidate B" in the log, the strip and the LCD (the preset mark is
 renamed until REVEAL), and hides what changed. REVEAL lists the letters.
+## 0.15: the detail layer
+
+Everything below is neutral by default: a project or preset from before
+plays exactly as it did, bit for bit. `bitident.rs` (the chain for every
+factory preset, the profiles, a track tone with a match, everything on,
+offline renders with the level solver and linear phase, the previews and
+the dither) and `detail_tests.rs` in the plugin (the real-time engine) hold
+FNV hashes of the output recorded with 0.14.2's code; they are append only.
+
+### Stage switches
+
+`eq_on`, `dyn_on`, `mb_on`, `glue_on`, `colour_on`, `tape_on`, `width_on`,
+`clip_on`, `limiter_on` (on by default) and `ms_on` (the M/S EQ, off by
+default). Off takes a stage out exactly as its amount at zero would (the
+same crossfades, the same delay; tested equal for colour, tape and clip):
+EQ off is a flat tone EQ (with the track tone and the reference match),
+colour off removes the warmth stage with its bloom, soft top and tilt, tape
+off the tape stage with its soft top, width off the width and side air (the
+vinyl profile's mono lows stay: a cutting rule). The limiter off passes the
+audio through the same delay and holds only full scale (a hard clamp at
+0 dBFS for ears and speakers); the switch's help, the meters, the notes and
+the live checks warn in red, and a render fails its true peak check. The
+switches are sound: saved, in presets, snapshots and undo.
+
+### Band solo
+
+`listen` and the display slot `ui::scope::SOLO` (never a parameter, so
+never saved, rendered or part of a measurement key). One band at a time;
+clicking it again plays everything. The multiband's bands are soloed inside
+the multiband (the band as compressed, through its crossovers, 15 ms
+crossfades); every other band is heard through a filter after the meters:
+a 12 dB/oct low-pass under a low shelf, a band-pass around a bell or a
+dynamic band (the detector's Q), a high-pass over a high shelf and the
+de-esser, M/S bands in their channel only (the mid in the centre, the side
+as a side signal). A change fades the old choice out and the new one in.
+
+### Multiband per band
+
+`mb_{low,mid,high}_{thr,ratio,attack,release,gain}`. Threshold, ratio,
+attack and release have "Auto" at their minimum: the amount's values as
+before (threshold 4.5 - 2.5 a dB over the band's own 3 s level, ratio
+1 + 3 a, the band's own times). A threshold or ratio set by hand holds the
+band even with the amount at zero, with room for 24 dB. Gain is the band's
+level after it (glides, 20 ms). With every band on Auto and no gain the
+multiband runs exactly as in 0.14 (and does not run at all at amount 0).
+
+### M/S EQ
+
+Mid and side each: a low shelf (30-400 Hz), a bell (150 Hz-8 kHz, Q 0.9)
+and a high shelf (2-20 kHz), plus a 24 dB/oct side low cut. After the tone
+EQ and before the dynamic EQ; minimum phase in the plugin and in renders.
+Off it does not touch the audio. `deess_mode` puts the de-esser on the mid
+or the side: it listens and cuts in that channel only (Stereo is the 0.14
+code path).
+
+### EQ curve
+
+The Bands page draws the album chain's static EQ from the same design the
+audio uses (`tone_response_db`, `ms_response_db` at 48 kHz): one line, or
+the mid and the side apart with the M/S EQ on. The dynamic EQ's cuts are
+drawn live as shaded dips from the meters' reduction (mud and harshness as
+bells, the de-esser as a shelf). Listen chips solo the EQ's and the dynamic
+EQ's bands.
+
+### Live analysis
+
+`livetap` hands the engine's output (what plays, before a band solo) to
+the editor through `livetap::SLOTS` display slots: an 8192 frame ring of
+atomic floats, the write position and a frame counter. The audio thread
+only stores (two relaxed stores per frame, no allocation, lock or wait;
+tested with a counting allocator) and only for a second after the editor
+asked: an analysis that is not on screen costs one atomic load per block.
+The editor, at the meters' pace (10 frames a second while playing, none
+while stopped), takes the newest 4096 frames: a Hann windowed FFT of the
+mid gives a 1/12 octave spectrum (falling 20 dB a second) and a slow 1/3
+octave balance, normalised like the Tonal page (500 Hz to 2 kHz at 0 dB)
+so the style's target (computed once on its own thread) lies under it; a
+spectrogram (40 rows, 150 columns, 60 dB); a vectorscope (mid up, side
+across) with the correlation; the short-term loudness and the PSR (the
+peak of the last 3 s over the short-term loudness) over the last minute.
+The app shows it on Master (LIVE ANALYSIS swaps the meters) and in the room
+right of Advanced; the plugin on its Analysis page.
+
+### Limiter character and look-ahead
+
+`lim_character` (Transparent, Punchy, Smooth, Dense) and `lim_lookahead`
+(0.2 to 1.5 ms). The limiter's delay and hold never change (the latency
+stays 356 samples at 48 kHz): a shorter look-ahead or a punchier character
+shortens the gain's ramp into a peak, which then starts later and is
+steeper; the character also scales the release (Punchy 0.7, Smooth 1.8,
+Dense 0.45). Transparent at 1.5 ms is the 0.14 limiter. Every character and
+look-ahead holds the ceiling (tested).
+
+### Dither
+
+`dither_shape`: the curve Shaped dither uses (F-weighted 9 taps, the
+default and the 0.14 one; Light, Wannamaker's 3-tap F-weighted; E-weighted,
+the 5-tap Lipshitz filter; First order, a plain high-pass), at 16 and 24
+bit, in renders and in the CD preview. The Output page's notes say "dither
+only once": every file is dithered once from the 32-bit master at its own
+word length; plugin inserts after the master that dither too, and 16-bit
+files with dither Off, are pointed out. The plugin never dithers its
+output (only its CD preview).
+
+### Punch
+
+`punch` (0 to 100 %, off at 0) and `punch_speed`: after the glue, a fast
+and a slow peak envelope; where the fast one rises over the slow one (an
+attack) the gain goes up by up to 6 dB, back as the slow one catches up.
+Upward only, gated below about -50 dBFS.
+
+### Restore
+
+A per clip repair (`Repair::restore`, 0 to 100, in the Timeline's repair
+fields; saved only when used). Offline, before declick: runs of three or
+more samples at the mix's highest level are redrawn as a cubic Hermite
+curve through the samples around them (at most 6 dB above the flat top),
+then the attacks are lifted up to about 4 dB over the short-term level with
+a zero-phase smoothed gain. The mixes check (Ready page) offers it as a fix
+for a clipped or already limited mix; the fix is one undo step.
+
+### Pages
+
+The plugin has Master, Advanced, Bands, Output, Analysis and Checks. The
+app shows Bands and Output as sub-pages of Advanced (a row at the top of
+each; `detail::tab_page` keeps the Advanced tab lit).
 
 ## Known limits
 

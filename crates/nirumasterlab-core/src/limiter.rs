@@ -307,6 +307,10 @@ pub struct Limiter {
     box_pos: usize,
     box_sum: f64,
     w: usize,
+    /// The longest ramp (the look-ahead the delay is built for).
+    w_max: usize,
+    /// The release scale of the character (1: as it always was).
+    rel_mul: f32,
     env: f32,
     avg_gr: f32,
     avg_a: f32,
@@ -345,6 +349,8 @@ impl Limiter {
             box_pos: 0,
             box_sum: w as f64,
             w,
+            w_max: w,
+            rel_mul: 1.0,
             env: 1.0,
             avg_gr: 0.0,
             avg_a: coef(sr, 800.0),
@@ -396,6 +402,32 @@ impl Limiter {
         self.update_release();
     }
 
+    /// The ramp into a peak (samples, at most the built look-ahead) and
+    /// the release scale: the limiter's character (0.15). The delay and
+    /// the hold never change, so the latency stays the same; a shorter
+    /// ramp starts later and is steeper (punchier, a little grittier).
+    pub fn set_shape(&mut self, ramp: usize, release_scale: f32) {
+        let w = ramp.clamp(8.min(self.w_max), self.w_max);
+        if w != self.w {
+            // Start the shorter or longer average from where the gain is.
+            let g = (self.box_sum / self.w as f64) as f32;
+            self.w = w;
+            self.box_buf[..w].fill(g);
+            self.box_pos = 0;
+            self.box_sum = g as f64 * w as f64;
+            self.resum = 0;
+        }
+        if release_scale != self.rel_mul {
+            self.rel_mul = release_scale;
+            self.update_release();
+        }
+    }
+
+    /// The longest ramp (samples).
+    pub fn max_ramp(&self) -> usize {
+        self.w_max
+    }
+
     /// The release follows the program; call once per block.
     pub fn update_release(&mut self) {
         let ms = if self.auto {
@@ -406,6 +438,11 @@ impl Limiter {
             self.release_ms * (0.3 + 1.7 * sustained)
         } else {
             self.release_ms
+        };
+        let ms = if self.rel_mul != 1.0 {
+            ms * self.rel_mul
+        } else {
+            ms
         };
         self.rel = coef(self.sr, ms.max(1.0));
     }
@@ -446,7 +483,7 @@ impl Limiter {
         self.resum += 1;
         if self.resum >= 4096 {
             self.resum = 0;
-            self.box_sum = self.box_buf.iter().map(|&x| x as f64).sum();
+            self.box_sum = self.box_buf[..self.w].iter().map(|&x| x as f64).sum();
         }
         let g = ((self.box_sum / self.w as f64) as f32).min(1.0);
         // The delayed audio.

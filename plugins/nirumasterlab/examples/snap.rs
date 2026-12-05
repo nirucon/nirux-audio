@@ -17,7 +17,8 @@
 //! (Report, LOUDNESS), stream (the streaming preview on Deezer), audition
 //! (variants made, two targets heard and level matched), listen (the same
 //! with the LISTEN side shown), measuring (a sound change being measured
-//! again). Run it with a temporary HOME: pro writes the app's preferences.
+//! again), analysis (the live analysis on Master). Run it with a
+//! temporary HOME: pro writes the app's preferences.
 use nirumasterlab::lab::{self, app, player};
 use nirumasterlab::ui;
 use std::sync::atomic::Ordering;
@@ -294,8 +295,16 @@ fn snap_app(
         app.ctl.playing.store(true, Ordering::Relaxed);
         let mut l = vec![0.0f32; 1024];
         let mut r = vec![0.0f32; 1024];
-        for _ in 0..(48000 * 18 / 1024) {
+        // The live analysis takes the audio in as the window would (0.15).
+        let live = state == "analysis" || [3, lab::PAGE_BANDS, lab::PAGE_OUTPUT].contains(&page_no);
+        if state == "analysis" {
+            ui::ANALYSIS_ON.store(true, Ordering::Relaxed);
+        }
+        for k in 0..(48000 * 18 / 1024) {
             nirumasterlab_core::output::Source::render(&mut p, &mut l, &mut r);
+            if live && k % 4 == 0 {
+                nirumasterlab::analysis_view::feed(&shared);
+            }
         }
         app.ctl.playing.store(false, Ordering::Relaxed);
     }

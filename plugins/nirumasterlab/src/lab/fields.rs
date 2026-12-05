@@ -49,6 +49,8 @@ pub enum FieldId {
     Dehum,
     HumHarmonics,
     Declick,
+    /// Restore an over-limited mix (0.15).
+    Restore,
     NameTemplate,
     AacKbps,
     OpusKbps,
@@ -146,6 +148,7 @@ fn is_number(f: FieldId) -> bool {
             | FieldId::NoiseTo
             | FieldId::HumHarmonics
             | FieldId::Declick
+            | FieldId::Restore
             | FieldId::AacKbps
             | FieldId::OpusKbps
             | FieldId::MonVolume
@@ -349,6 +352,9 @@ pub fn current(f: FieldId) -> String {
         FieldId::Declick => clip
             .map(|c| num(c.repair.declick as f64))
             .unwrap_or_default(),
+        FieldId::Restore => clip
+            .map(|c| num(c.repair.restore as f64))
+            .unwrap_or_default(),
         FieldId::NameTemplate => st.project.deliver.name_template.clone(),
         FieldId::AacKbps => format!("{}", st.project.deliver.aac_kbps),
         FieldId::OpusKbps => format!("{}", st.project.deliver.opus_kbps),
@@ -456,7 +462,8 @@ fn apply(f: FieldId, text: &str) {
             | FieldId::NoiseTo
             | FieldId::Dehum
             | FieldId::HumHarmonics
-            | FieldId::Declick => {
+            | FieldId::Declick
+            | FieldId::Restore => {
                 let (Some((ti, ci)), Some(n)) = (clip, n) else {
                     return;
                 };
@@ -475,6 +482,7 @@ fn apply(f: FieldId, text: &str) {
                     FieldId::Dehum => c.repair.dehum = n as f32,
                     FieldId::HumHarmonics => c.repair.hum_harmonics = (n as u32).clamp(1, 16),
                     FieldId::Declick => c.repair.declick = (n as f32).clamp(0.0, 100.0),
+                    FieldId::Restore => c.repair.restore = (n as f32).clamp(0.0, 100.0),
                     _ => {}
                 }
                 t.set_all_clips(all);

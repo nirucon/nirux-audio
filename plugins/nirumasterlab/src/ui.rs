@@ -43,8 +43,13 @@ pub mod scope {
     pub const HIST_POS: usize = HIST + HIST_LEN;
     /// The current page (the kit's tabs).
     pub const PAGE: usize = HIST_POS + 1;
+    /// 0.15, the detail layer: the band soloed for listening
+    /// (`nirumasterlab_core::solo`; never saved).
+    pub const SOLO: usize = PAGE + 1;
+    /// The live analysis tap (`nirumasterlab_core::livetap`).
+    pub const TAP: usize = SOLO + 1;
     /// The app's own slots start here.
-    pub const LEN: usize = PAGE + 1;
+    pub const LEN: usize = TAP + nirumasterlab_core::livetap::SLOTS;
 }
 
 pub const LEARN_IDLE: f32 = 0.0;
@@ -140,7 +145,12 @@ pub fn meters_look(shared: &Shared) -> u64 {
         ^ (LISTEN_MARK.load(std::sync::atomic::Ordering::Relaxed) as u64) << 21;
     let m = shared.get(LEVEL_MODE) as u64;
     let c = shared.get(CEILING).to_bits() as u64;
-    f ^ t.rotate_left(13) ^ (m << 50) ^ c.rotate_left(29)
+    let a = if ANALYSIS_ON.load(std::sync::atomic::Ordering::Relaxed) {
+        crate::analysis_view::look(shared) ^ 0x55
+    } else {
+        0
+    };
+    f ^ t.rotate_left(13) ^ (m << 50) ^ c.rotate_left(29) ^ a.rotate_left(7)
 }
 
 const ROWS: [&str; 6] = [
@@ -260,7 +270,45 @@ pub fn meters_background(c: &mut Canvas, rect: R, pal: &Palette) {
     );
 }
 
+/// The app's Master page: the live analysis in place of the meters
+/// (0.15; the button where the plugin has LEARN AGAIN).
+pub static ANALYSIS_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn analysis_on(show_learn: bool) -> bool {
+    !show_learn && ANALYSIS_ON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The METERS / ANALYSIS button (the app only).
+pub fn analysis_button(r: R) -> R {
+    learn_button(r)
+}
+
+fn analysis_button_draw(c: &mut Canvas, rect: R, pal: &Palette) {
+    let b = analysis_button(rect);
+    let on = ANALYSIS_ON.load(std::sync::atomic::Ordering::Relaxed);
+    button(c, b, pal, false, on);
+    c.text_spaced(
+        Face::Sans,
+        8.0,
+        b.cx(),
+        b.y + 5.0,
+        Align::Center,
+        pal.text,
+        0.9,
+        if on { "METERS" } else { "LIVE ANALYSIS" },
+        0.8,
+    );
+}
+
 pub fn meters_draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette, show_learn: bool) {
+    if analysis_on(show_learn) {
+        // The analysis covers the meters (their still parts underneath).
+        glass(c, rect, pal);
+        let a = R::new(rect.x, rect.y, rect.w, rect.h - 36.0);
+        crate::analysis_view::draw(c, a, shared, pal, false);
+        analysis_button_draw(c, rect, pal);
+        return;
+    }
     let ink = pal.lcd_on;
     let x = rect.x + 12.0;
     let integ = slot(shared, scope::INTEGRATED);
@@ -382,6 +430,7 @@ pub fn meters_draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette, show
         (learn_button(rect), "LEARN AGAIN"),
     ] {
         if t == "LEARN AGAIN" && !show_learn {
+            analysis_button_draw(c, rect, pal);
             continue;
         }
         button(c, b, pal, hover, false);
@@ -444,7 +493,16 @@ pub fn meters_mouse(
     shared: &Shared,
     show_learn: bool,
 ) -> bool {
+    // The kit gives the mouse relative to the display.
+    let (x, y) = (x + rect.x, y + rect.y);
     if let MouseEvent::Down { button: 1, .. } = ev {
+        if !show_learn && analysis_button(rect).contains(x, y) {
+            ANALYSIS_ON.fetch_xor(true, std::sync::atomic::Ordering::Relaxed);
+            return true;
+        }
+        if analysis_on(show_learn) {
+            return false;
+        }
         if reset_button(rect).contains(x, y) {
             set(shared, scope::REQ_RESET, 1.0);
             return true;
@@ -459,6 +517,12 @@ pub fn meters_mouse(
 
 pub fn meters_help(x: f32, y: f32, rect: R, show_learn: bool) -> Option<String> {
     let (x, y) = (x + rect.x, y + rect.y);
+    if !show_learn && analysis_button(rect).contains(x, y) {
+        return Some("Live analysis: spectrum, vectorscope, loudness and PSR".into());
+    }
+    if analysis_on(show_learn) {
+        return Some(crate::analysis_view::help());
+    }
     if reset_button(rect).contains(x, y) {
         return Some("Start the measurements again".into());
     }
@@ -488,6 +552,8 @@ pub fn live_checks(shared: &Shared) -> Vec<(u8, String)> {
     let ceiling = shared.get(CEILING);
     let target = shared.get(LOUDNESS);
     let preview = shared.get(PREVIEW).round() as usize;
+    // Switched off stages, the limiter's safety, a band solo (0.15).
+    v.extend(crate::detail::notes(shared));
     if integ <= -70.0 {
         v.push((3, "Play the loudest part for a while to measure".into()));
         return v;
@@ -576,7 +642,9 @@ pub fn live_checks(shared: &Shared) -> Vec<(u8, String)> {
 
 pub fn checks_look(shared: &Shared) -> u64 {
     let f = slot(shared, scope::FRAME).to_bits() as u64;
-    f ^ ((shared.get(PREVIEW) as u64) << 48) ^ shared.get(CEILING).to_bits() as u64
+    f ^ ((shared.get(PREVIEW) as u64) << 48)
+        ^ shared.get(CEILING).to_bits() as u64
+        ^ crate::detail::look(crate::detail::ID_NOTES, shared).rotate_left(7)
 }
 
 pub fn checks_background(c: &mut Canvas, rect: R, pal: &Palette) {

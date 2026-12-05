@@ -1023,10 +1023,12 @@ fn sidebar(
         caption(c, x, y, pal, "REPAIR (NIRUSAMPLE, NON-DESTRUCTIVE)");
         y += 12.0;
         let q = (w - 16.0) / 3.0;
+        // Four in the first row (0.15 added Restore).
+        let q4 = (w - 24.0) / 4.0;
         fields::field(
             c,
             id,
-            R::new(x, y, q, 30.0),
+            R::new(x, y, q4, 30.0),
             pal,
             "DENOISE DB",
             FieldId::Denoise,
@@ -1036,7 +1038,7 @@ fn sidebar(
         fields::field(
             c,
             id,
-            R::new(x + q + 8.0, y, q, 30.0),
+            R::new(x + q4 + 8.0, y, q4, 30.0),
             pal,
             "SENSITIVITY",
             FieldId::DenoiseSens,
@@ -1046,12 +1048,22 @@ fn sidebar(
         fields::field(
             c,
             id,
-            R::new(x + 2.0 * (q + 8.0), y, q, 30.0),
+            R::new(x + 2.0 * (q4 + 8.0), y, q4, 30.0),
             pal,
             "DECLICK",
             FieldId::Declick,
             &format!("{:.0}", cl.repair.declick),
             "De-click sensitivity (0: off, 1 to 100)",
+        );
+        fields::field(
+            c,
+            id,
+            R::new(x + 3.0 * (q4 + 8.0), y, q4, 30.0),
+            pal,
+            "RESTORE",
+            FieldId::Restore,
+            &format!("{:.0}", cl.repair.restore),
+            "Restore an over-limited mix: flat tops redrawn, attacks lifted (0: off, 1 to 100)",
         );
         y += 36.0;
         fields::field(

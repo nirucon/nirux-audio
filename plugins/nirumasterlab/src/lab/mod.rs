@@ -70,7 +70,7 @@ pub const MIN_HEIGHT: f32 = 726.0;
 /// (`tabs`): the everyday pages, the rest under More or in Pro mode.
 pub const PAGES: &[&str] = &[
     "Album", "Timeline", "Master", "Advanced", "Tonal", "Inserts", "Deliver", "Disc", "Report",
-    "Help", "Start", "Ready",
+    "Help", "Start", "Ready", "Bands", "Output",
 ];
 pub const PAGE_ALBUM: usize = 0;
 pub const PAGE_TIMELINE: usize = 1;
@@ -84,6 +84,9 @@ pub const PAGE_REPORT: usize = 8;
 pub const PAGE_HELP: usize = 9;
 pub const PAGE_START: usize = 10;
 pub const PAGE_READY: usize = 11;
+/// Advanced's sub-pages (0.15, the detail layer: `crate::detail`).
+pub const PAGE_BANDS: usize = 12;
+pub const PAGE_OUTPUT: usize = 13;
 
 pub struct LabUi;
 
@@ -206,14 +209,53 @@ pub fn widgets_for(w: f32, h: f32) -> (Vec<Widget>, Vec<u8>, R) {
         PAGE_MASTER as u8,
         &mut wd,
     );
-    // Advanced: the plugin's page and the live checks.
-    add(crate::advanced_widgets(p.x, p.y), 3, &mut wd);
+    // Advanced: the plugin's page and the live checks, and its sub-pages
+    // Bands and Output (0.15), each under the row that picks them.
+    let sub = 30.0;
+    for pg in [3, PAGE_BANDS, PAGE_OUTPUT] {
+        add(
+            vec![disp(
+                crate::detail::ID_SUBTABS,
+                R::new(p.x, p.y, 948.0, 22.0),
+            )],
+            pg as u8,
+            &mut wd,
+        );
+    }
+    add(crate::advanced_widgets(p.x, p.y + sub), 3, &mut wd);
     add(
         vec![disp(
             ui::ID_CHECKS,
-            R::new(p.x, p.y + 460.0, p.w, (p.bottom() - p.y - 460.0).max(120.0)),
+            R::new(
+                p.x,
+                p.y + sub + 456.0,
+                p.w,
+                (p.bottom() - p.y - sub - 456.0).max(110.0),
+            ),
         )],
         3,
+        &mut wd,
+    );
+    add(
+        crate::detail::bands_widgets(p.x, p.y + sub),
+        PAGE_BANDS as u8,
+        &mut wd,
+    );
+    // The live analysis in the room right of Advanced and its sub-pages.
+    for pg in [3, PAGE_BANDS, PAGE_OUTPUT] {
+        let x = p.x + 958.0;
+        add(
+            vec![disp(
+                crate::detail::ID_ANALYSIS_SIDE,
+                R::new(x, p.y, (p.right() - x).max(1.0), 474.0),
+            )],
+            pg as u8,
+            &mut wd,
+        );
+    }
+    add(
+        crate::detail::output_widgets(p.x, p.y + sub),
+        PAGE_OUTPUT as u8,
         &mut wd,
     );
     add(
@@ -350,6 +392,7 @@ impl Plugin for LabUi {
             codec_view::ID_STREAM => codec_view::draw_stream(c, rect, shared, pal),
             monitor_view::ID_MONITOR => monitor_view::draw(c, rect, shared, pal),
             help::ID_HELP => help::draw(c, rect, pal),
+            _ if crate::detail::owns(id) => crate::detail::draw(id, c, rect, shared, pal),
             _ => views::draw(id, c, rect, shared, pal),
         }
     }
@@ -359,6 +402,7 @@ impl Plugin for LabUi {
             ui::ID_CHECKS => ui::checks_background(c, rect, pal),
             // The tabs sit on the faceplate, like the kit's.
             tabs::ID_TABS | codec_view::ID_STREAM => {}
+            _ if crate::detail::owns(id) => crate::detail::background(id, c, rect, pal),
             _ => views::background(id, c, rect, pal),
         }
     }
@@ -375,6 +419,7 @@ impl Plugin for LabUi {
             codec_view::ID_STREAM => codec_view::look_stream(shared),
             listen_view::ID_VARIANTS => listen_view::look(shared),
             views::ID_DDP => views::look(id, shared) ^ burn_view::look(),
+            _ if crate::detail::owns(id) => crate::detail::look(id, shared),
             _ => views::look(id, shared),
         };
         base ^ fields::look().rotate_left(id)
@@ -450,6 +495,7 @@ impl Plugin for LabUi {
             codec_view::ID_STREAM => codec_view::mouse_stream(ev, ax, ay, shared),
             monitor_view::ID_MONITOR => monitor_view::mouse(ev, ax, ay, rect, shared),
             help::ID_HELP => help::mouse(ev, ax, ay, rect, shared),
+            _ if crate::detail::owns(id) => crate::detail::mouse(id, ev, x, y, rect, shared),
             views::ID_INSERTS => inserts_view::mouse(ev, ax, ay, rect, shared),
             views::ID_DDP if burn_view::mouse(ev, ax, ay, rect, shared) => true,
             _ => views::mouse(id, ev, x, y, rect, shared),

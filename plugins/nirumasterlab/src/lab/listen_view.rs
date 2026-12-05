@@ -36,7 +36,7 @@ pub const ROW: u32 = 128;
 pub const ROW_STAR: u32 = 129;
 pub const LOOP_RESET: u32 = 130;
 /// A style's preset chip (Start and Assist).
-pub const CHIP: u32 = 140;
+pub const CHIP: u32 = 1000;
 
 pub fn look(shared: &Shared) -> u64 {
     let mut k = crate::lab::views::look_base() ^ 0x2727;

@@ -89,7 +89,8 @@ fn quietest(l: &[f32], r: &[f32], len: usize) -> Option<(usize, usize)> {
     best.map(|(_, i)| (i, i + len))
 }
 
-/// NIRUSAMPLE's repair in its order (clicks, hum, noise) on a clip.
+/// The repair in its order (restore, then NIRUSAMPLE's clicks, hum and
+/// noise) on a clip.
 /// `full` is the whole file (for a noise region outside the clip).
 pub fn repair_clip(
     l: &[f32],
@@ -100,6 +101,13 @@ pub fn repair_clip(
 ) -> (Vec<f32>, Vec<f32>) {
     let job = Job::new();
     let mut x = Audio::new(rate as f32, vec![l.to_vec(), r.to_vec()]);
+    if rep.restore > 0.0 {
+        // First, so the flat tops are round again before anything else
+        // looks at them (0.15).
+        if let [a, b] = &mut x.ch[..] {
+            crate::restore::restore(a, b, rate, rep.restore);
+        }
+    }
     if rep.declick > 0.0 {
         x = crate::repair::declick(&x, rep.declick, &job).0;
     }

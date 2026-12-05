@@ -1234,12 +1234,17 @@ fn file_entry(path: &Path, detail: &str) -> Result<FileEntry, String> {
     })
 }
 
-fn dither_kind(values: &[f32], bits: u32) -> DitherKind {
+pub fn dither_kind(values: &[f32], bits: u32) -> DitherKind {
+    // The noise shaping curve (0.15; older projects: F-weighted).
+    let curve = values
+        .get(DITHER_SHAPE)
+        .map(|v| v.round() as usize)
+        .unwrap_or(0);
     match values[DITHER].round() as usize {
         1 => DitherKind::Off,
         2 => DitherKind::Tpdf,
-        3 => DitherKind::Shaped,
-        _ if bits <= 16 => DitherKind::Shaped,
+        3 => DitherKind::shaped(curve),
+        _ if bits <= 16 => DitherKind::shaped(curve),
         _ => DitherKind::Tpdf,
     }
 }

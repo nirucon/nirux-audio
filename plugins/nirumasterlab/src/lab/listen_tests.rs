@@ -9,7 +9,7 @@ use crate::lab::easy_ops::key_of;
 use crate::lab::*;
 use niruaudio::gui::keys::KeyEvent;
 use niruaudio::shared::Gesture;
-use nirumasterlab_core::easy::{Target, STYLES};
+use nirumasterlab_core::easy::Target;
 use nirumasterlab_core::params::*;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
