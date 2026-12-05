@@ -1460,6 +1460,9 @@ mod tests {
                 Widget::Knob { param, .. }
                 | Widget::Switch { param, .. }
                 | Widget::Toggle { param, .. } => *param == i,
+                // The platform has a display of its own (arrows, track
+                // or album, the gain).
+                Widget::Display { id, .. } => i == PLATFORM && *id == codec_view::ID_STREAM,
                 _ => false,
             });
             assert!(used, "{} is not in the app", p.key);

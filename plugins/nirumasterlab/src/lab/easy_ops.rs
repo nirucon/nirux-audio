@@ -18,7 +18,11 @@ use std::sync::atomic::Ordering;
 /// know whether the last render still describes them).
 pub fn key_of(p: &Project) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    p.to_toml().hash(&mut h);
+    // The references are for listening: they never change a render.
+    let mut q = p.clone();
+    q.references.clear();
+    q.reference_sel = 0;
+    q.to_toml().hash(&mut h);
     h.finish()
 }
 

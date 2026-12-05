@@ -391,3 +391,14 @@ fn the_listening_package_plays_offline() {
     let _ = w.join();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn references_never_make_a_render_look_old() {
+    let mut p = nirumasterlab_core::project::Project::default();
+    let k = crate::lab::easy_ops::key_of(&p);
+    p.references = vec!["/a.wav".into(), "/b.wav".into()];
+    p.reference_sel = 1;
+    assert_eq!(crate::lab::easy_ops::key_of(&p), k);
+    p.album.title = "Other".into();
+    assert_ne!(crate::lab::easy_ops::key_of(&p), k);
+}
