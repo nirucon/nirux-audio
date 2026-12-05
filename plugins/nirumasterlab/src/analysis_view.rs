@@ -27,8 +27,8 @@ const COLS: usize = 150;
 /// The PSR history: one value every half second, a minute.
 const HIST: usize = 120;
 /// The spectrum's range (dB, 500 Hz to 2 kHz at 0).
-const TOP_DB: f32 = 12.0;
-const BOTTOM_DB: f32 = -48.0;
+const TOP_DB: f32 = 18.0;
+const BOTTOM_DB: f32 = -42.0;
 
 struct State {
     key: usize,
@@ -242,7 +242,7 @@ fn target(shared: &Shared) -> Option<(String, Target)> {
 fn spectrum(c: &mut Canvas, p: R, st: &State, shared: &Shared, pal: &Palette, labels: bool) {
     let ink = pal.lcd_on;
     c.rrect_stroke(p, 2.0, ink, 0.18, 1.0);
-    for db in [0.0f32, -12.0, -24.0, -36.0] {
+    for db in [12.0f32, 0.0, -12.0, -24.0, -36.0] {
         let y = sy(&p, db);
         c.line(
             p.x,
