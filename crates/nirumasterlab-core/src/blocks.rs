@@ -653,6 +653,9 @@ pub struct Multiband {
     g: [f32; 3],
     g_target: [f32; 3],
     tick: u32,
+    /// Band solo gains (listening only; 1 when nothing is soloed).
+    solo_g: [f32; 3],
+    solo_step: f32,
 }
 
 const MB_TIME: [(f32, f32); 3] = [(25.0, 250.0), (12.0, 160.0), (5.0, 90.0)];
@@ -676,6 +679,8 @@ impl Multiband {
             g: [1.0; 3],
             g_target: [1.0; 3],
             tick: 0,
+            solo_g: [1.0; 3],
+            solo_step: 1.0 / (0.015 * sr).max(1.0),
         };
         for (k, (a, r)) in MB_TIME.iter().enumerate() {
             m.att[k] = coef(sr, *a);
@@ -711,8 +716,11 @@ impl Multiband {
         self.on.set(if on { 1.0 } else { 0.0 });
     }
 
-    pub fn process(&mut self, s: &MbSettings, l: &mut [f64], r: &mut [f64]) {
-        let on = s.amount.iter().any(|a| *a > 0.001);
+    /// `solo`: hear only that band (listening only, never in a render).
+    pub fn process(&mut self, s: &MbSettings, solo: Option<usize>, l: &mut [f64], r: &mut [f64]) {
+        let compress = s.amount.iter().any(|a| *a > 0.001);
+        let soloing = solo.is_some() || self.solo_g.iter().any(|g| *g != 1.0);
+        let on = compress || soloing;
         if !on && self.on.v <= 0.0 {
             self.peak_gr = [0.0; 3];
             return;
@@ -763,7 +771,18 @@ impl Multiband {
                     self.g_target[k] = gain_fast(-self.gr[k]);
                 }
                 self.g[k] += (self.g_target[k] - self.g[k]) * 0.125;
-                let g = self.g[k] as f64;
+                let mut g = self.g[k];
+                if soloing {
+                    let t = if solo.is_none_or(|b| b == k) {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    let d = (t - self.solo_g[k]).clamp(-self.solo_step, self.solo_step);
+                    self.solo_g[k] += d;
+                    g *= self.solo_g[k];
+                }
+                let g = g as f64;
                 ol += bl[k] * g;
                 or += br[k] * g;
             }
@@ -1531,7 +1550,7 @@ mod tests {
         mb.jump(&off);
         let x = tone(sr, 1000.0, 0.5, 4800);
         let (mut l, mut r) = (x.clone(), x.clone());
-        run(&mut l, &mut r, |a, b| mb.process(&off, a, b));
+        run(&mut l, &mut r, |a, b| mb.process(&off, None, a, b));
         assert_eq!(l, x);
         // On with a steady tone: nothing sticks out, so no reduction and
         // the level is the same (the split sums to an all-pass).
@@ -1543,7 +1562,7 @@ mod tests {
         mb.jump(&on);
         let x = tone(sr, 1000.0, 0.5, 48000 * 4);
         let (mut l, mut r) = (x.clone(), x.clone());
-        run(&mut l, &mut r, |a, b| mb.process(&on, a, b));
+        run(&mut l, &mut r, |a, b| mb.process(&on, None, a, b));
         let g = rms(&l[48000 * 3..]) / rms(&x[48000 * 3..]);
         assert!((g - 1.0).abs() < 0.02, "{g} {:?}", mb.peak_gr);
     }

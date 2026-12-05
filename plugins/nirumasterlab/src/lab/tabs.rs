@@ -61,6 +61,7 @@ pub fn shown(page: usize, pro: bool) -> (Vec<usize>, bool) {
     if pro {
         return (ALL.to_vec(), false);
     }
+    let page = crate::detail::tab_page(page);
     let more = MORE_OPEN.load(Ordering::Relaxed) || MORE_PAGES.contains(&page);
     if more {
         (MORE_PAGES.to_vec(), true)
@@ -96,7 +97,7 @@ pub fn look(shared: &Shared) -> u64 {
 
 pub fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     clear_hits(ID_TABS);
-    let pg = page(shared);
+    let pg = crate::detail::tab_page(page(shared));
     let pro = prefs::get().pro;
     let (tabs, more) = shown(pg, pro);
     let pro_w = 44.0;
@@ -222,7 +223,7 @@ mod tests {
     #[test]
     fn every_page_has_a_tab_in_both_modes() {
         let (all, _) = shown(PAGE_ALBUM, true);
-        for k in 0..PAGES.len() {
+        for k in (0..PAGES.len()).map(crate::detail::tab_page) {
             assert!(all.contains(&k), "Pro misses page {k}");
             assert!(
                 MAIN.contains(&k) || MORE_PAGES.contains(&k),

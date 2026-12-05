@@ -79,13 +79,20 @@ impl Settings {
         auto_drive: f32,
     ) -> Self {
         let get = |i: usize| v.get(i).copied().unwrap_or(PARAMS[i].default);
+        // A stage's ON switch (0.15): off takes the stage out as if its
+        // amount were zero (the same crossfades, the same delay).
+        let on = |i: usize| get(i) >= 0.5;
         let weight = get(WEIGHT) / 100.0;
-        let warmth = get(WARMTH) / 100.0;
+        let warmth = if on(COLOUR_ON) {
+            get(WARMTH) / 100.0
+        } else {
+            0.0
+        };
         let air = get(AIR) / 100.0;
         let glue = get(GLUE) / 100.0;
         let width = get(WIDTH) / 100.0;
         let clarity = get(CLARITY) / 100.0;
-        let tape = get(TAPE) / 100.0;
+        let tape = if on(TAPE_ON) { get(TAPE) / 100.0 } else { 0.0 };
         let manual = get(LEVEL_MODE) >= 0.5;
         let (auto_in, auto_drive) = if manual {
             (0.0, 0.0)
@@ -142,8 +149,11 @@ impl Settings {
         } else {
             1.0 + 0.5 * width
         };
-        let glue_on = glue > 0.001;
-        Settings {
+        let glue_on = glue > 0.001 && on(GLUE_ON);
+        let width_on = on(WIDTH_ON);
+        let dyn_on = on(DYN_ON);
+        let mb_on = on(MB_ON);
+        let mut s = Settings {
             input_db: auto_in + get(INPUT) + track.trim_db,
             drive_db: drive,
             ceiling_db: ceiling,
@@ -213,7 +223,29 @@ impl Settings {
                 side_air_db: get(SIDE_AIR),
             },
             target_lufs: target,
+        };
+        if !on(EQ_ON) {
+            s.tone = ToneSettings::default();
         }
+        if !dyn_on {
+            s.dynamics.mud_depth = 0.0;
+            s.dynamics.res_depth = 0.0;
+            s.dynamics.deess_depth = 0.0;
+        }
+        if !mb_on {
+            s.mb.amount = [0.0; 3];
+        }
+        if !width_on {
+            s.stereo.side = 1.0;
+            s.stereo.side_air_db = 0.0;
+            // The vinyl profile's mono lows are a cutting rule, not width.
+            s.stereo.mono_below = if profile == Profile::Vinyl { mono } else { 0.0 };
+        }
+        if !on(CLIP_ON) {
+            s.clip = 0.0;
+        }
+        s.limiter = on(LIMITER_ON);
+        s
     }
 }
 
@@ -244,6 +276,9 @@ pub struct Chain {
     pub limiter: Limiter,
     /// The tone EQ runs outside (a linear phase FIR in an offline render).
     pub external_eq: bool,
+    /// The band soloed for listening (`listen`; the real-time engine sets
+    /// it, renders never do).
+    pub solo: u32,
     // Preview.
     pv_tape: Tape,
     pv_band: [[Section; 2]; 2],
@@ -279,6 +314,7 @@ impl Chain {
             clip: SoftClip::new(sr),
             limiter: Limiter::new(sr),
             external_eq: false,
+            solo: crate::listen::NONE,
             pv_tape: Tape::new(sr),
             pv_band: [[Section::new(lp), Section::new(lp2)]; 2],
             pv_gain: Smooth::new(1.0, coef(sr, 200.0)),
@@ -366,7 +402,8 @@ impl Chain {
                 }
             }
             self.dyn_eq.process(&s.dynamics, bl, br);
-            self.mb.process(&s.mb, bl, br);
+            self.mb
+                .process(&s.mb, crate::listen::mb_band(self.solo), bl, br);
             self.glue.process(&s.glue, bl, br);
             self.warmth.process(&s.warmth, bl, br);
             self.tape.process(&s.tape, bl, br);
@@ -396,6 +433,14 @@ impl Chain {
                 let (a, b) = self.limiter.tick(cl[i], cr[i]);
                 cl[i] = a;
                 cr[i] = b;
+            }
+            if !s.limiter {
+                // The limiter is switched off: only full scale is held
+                // (it protects ears and speakers, not the ceiling).
+                for i in 0..cl.len() {
+                    cl[i] = cl[i].clamp(-1.0, 1.0);
+                    cr[i] = cr[i].clamp(-1.0, 1.0);
+                }
             }
         }
     }

@@ -36,7 +36,12 @@ fn engine_hash(values: &[f32]) -> u64 {
 fn engine_is_bit_identical_at_neutral_defaults() {
     let ps = presets::factory();
     let mut got = Vec::new();
-    for name in ["Init", "Doom Weight", "Death Metal Modern", "Raw Black Metal"] {
+    for name in [
+        "Init",
+        "Doom Weight",
+        "Death Metal Modern",
+        "Raw Black Metal",
+    ] {
         let p = ps.iter().find(|p| p.name == name).expect(name);
         got.push((name.to_string(), engine_hash(&p.values)));
         let mut v = p.values.clone();
@@ -53,4 +58,34 @@ fn engine_is_bit_identical_at_neutral_defaults() {
         panic!("record this:\n{text}");
     }
     assert_eq!(text, want);
+}
+
+#[test]
+fn engine_solo_comes_from_the_display_slot_and_is_heard_after_the_meters() {
+    use nirumasterlab_core::listen;
+    let sr = 48000.0;
+    let shared = new_shared::<crate::NiruMasterLab>();
+    let mut v = nirumasterlab_core::params::defaults();
+    v[LEVEL_MODE] = 1.0;
+    let run = |code: u32| {
+        crate::detail::set_solo(&shared, code);
+        let mut e = Engine::new(sr);
+        let (mut l, mut r) = presets::test_mix(sr, 2.0);
+        for (a, b) in l.chunks_mut(480).zip(r.chunks_mut(480)) {
+            e.process(&v, &TrackTone::default(), a, b, &shared, true, false);
+        }
+        let lows: f32 = l[48000..]
+            .windows(2)
+            .map(|w| (w[0] + w[1]).powi(2))
+            .sum::<f32>();
+        (lows, crate::ui::slot(&shared, crate::ui::scope::SHORT))
+    };
+    let (full, st_full) = run(listen::NONE);
+    let (high, st_high) = run(listen::EQ_HIGH);
+    // Listening to the High shelf's region drops the kick and the bass.
+    assert!(high < full * 0.05, "{high} {full}");
+    // The meters still see the whole master.
+    assert!((st_full - st_high).abs() < 0.2, "{st_full} {st_high}");
+    // Nothing of it is a parameter.
+    assert!(PARAMS.iter().all(|p| !p.key.contains("solo")));
 }

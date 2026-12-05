@@ -22,6 +22,8 @@ pub mod codec;
 pub mod ddp;
 pub mod decode;
 pub mod deliver;
+#[cfg(test)]
+mod detail_tests;
 pub mod dither;
 pub mod easy;
 pub mod errorscan;
@@ -30,6 +32,7 @@ pub mod filters;
 pub mod flac;
 pub mod inserts;
 pub mod limiter;
+pub mod listen;
 pub mod loudness;
 pub mod md5;
 pub mod monitor;

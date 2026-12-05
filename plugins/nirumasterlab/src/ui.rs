@@ -43,8 +43,11 @@ pub mod scope {
     pub const HIST_POS: usize = HIST + HIST_LEN;
     /// The current page (the kit's tabs).
     pub const PAGE: usize = HIST_POS + 1;
+    /// 0.15, the detail layer: the band soloed for listening
+    /// (`nirumasterlab_core::listen`; never saved).
+    pub const SOLO: usize = PAGE + 1;
     /// The app's own slots start here.
-    pub const LEN: usize = PAGE + 1;
+    pub const LEN: usize = SOLO + 1;
 }
 
 pub const LEARN_IDLE: f32 = 0.0;
@@ -488,6 +491,8 @@ pub fn live_checks(shared: &Shared) -> Vec<(u8, String)> {
     let ceiling = shared.get(CEILING);
     let target = shared.get(LOUDNESS);
     let preview = shared.get(PREVIEW).round() as usize;
+    // Switched off stages, the limiter's safety, a band solo (0.15).
+    v.extend(crate::detail::notes(shared));
     if integ <= -70.0 {
         v.push((3, "Play the loudest part for a while to measure".into()));
         return v;
@@ -573,7 +578,9 @@ pub fn live_checks(shared: &Shared) -> Vec<(u8, String)> {
 
 pub fn checks_look(shared: &Shared) -> u64 {
     let f = slot(shared, scope::FRAME).to_bits() as u64;
-    f ^ ((shared.get(PREVIEW) as u64) << 48) ^ shared.get(CEILING).to_bits() as u64
+    f ^ ((shared.get(PREVIEW) as u64) << 48)
+        ^ shared.get(CEILING).to_bits() as u64
+        ^ crate::detail::look(crate::detail::ID_NOTES, shared).rotate_left(7)
 }
 
 pub fn checks_background(c: &mut Canvas, rect: R, pal: &Palette) {

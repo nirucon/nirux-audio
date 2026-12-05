@@ -62,6 +62,8 @@ pub enum Off {
     Never,
     AtMin,
     AtMax,
+    /// Show "Auto" at the minimum (the value follows something else there).
+    AutoAtMin,
 }
 
 impl ParamInfo {
@@ -104,6 +106,12 @@ impl ParamInfo {
     /// Show "Off" at the minimum.
     pub const fn off_at_min(mut self) -> Self {
         self.off = Off::AtMin;
+        self
+    }
+
+    /// Show "Auto" at the minimum.
+    pub const fn auto_at_min(mut self) -> Self {
+        self.off = Off::AutoAtMin;
         self
     }
 
@@ -220,6 +228,7 @@ impl ParamInfo {
         match self.off {
             Off::AtMin if v <= self.min + span => return "Off".into(),
             Off::AtMax if v >= self.max - span => return "Off".into(),
+            Off::AutoAtMin if v <= self.min + span => return "Auto".into(),
             _ => {}
         }
         match self.kind {
@@ -286,8 +295,11 @@ impl ParamInfo {
                     match self.off {
                         Off::AtMin => return Some(self.min),
                         Off::AtMax => return Some(self.max),
-                        Off::Never => {}
+                        Off::Never | Off::AutoAtMin => {}
                     }
+                }
+                if lower == "auto" && self.off == Off::AutoAtMin {
+                    return Some(self.min);
                 }
                 let mut s = lower.as_str();
                 let mut scale = 1.0;

@@ -9,6 +9,7 @@ use niruaudio::shared::Shared;
 use nirumasterlab_core::analysis::Live;
 use nirumasterlab_core::chain::{Chain, PreviewSettings, Profile, Settings, TrackTone};
 use nirumasterlab_core::filters::{coef, Fade, Smooth};
+use nirumasterlab_core::listen::Listen;
 use nirumasterlab_core::loudness::Meter;
 use nirumasterlab_core::params::*;
 
@@ -17,6 +18,10 @@ const LEARN_SECS: f32 = 8.0;
 /// Below this short-term loudness the learning does not count time.
 const LEARN_GATE: f32 = -45.0;
 const BLOCK: usize = 1024;
+
+fn get_slot(shared: &Shared, i: usize) -> f32 {
+    shared.scope.get(i).map(|a| a.get()).unwrap_or(0.0)
+}
 
 /// Data words the plugin saves with the project (`Plugin::data_len`).
 pub const DATA_FLAGS: usize = 0;
@@ -56,6 +61,8 @@ pub struct Engine {
     /// Keep the meters to itself (the app's second track slot during a
     /// crossfade: only one engine writes the shared meters).
     pub quiet: bool,
+    /// Band solo (listening only, after the meters).
+    listen: Listen,
 }
 
 impl Engine {
@@ -92,6 +99,7 @@ impl Engine {
             learn_pass: 0,
             stream_gain: 0.0,
             quiet: false,
+            listen: Listen::new(sr),
         }
     }
 
@@ -101,6 +109,7 @@ impl Engine {
 
     pub fn reset(&mut self) {
         self.chain.reset();
+        self.listen.reset();
         for r in self.ring.iter_mut() {
             r.fill(0.0);
         }
@@ -221,6 +230,8 @@ impl Engine {
         }
         self.in_meter.process(l, r);
         let s = self.settings(values, tone);
+        let solo = get_slot(shared, scope::SOLO).max(0.0) as u32;
+        self.chain.solo = solo;
         self.chain.process(&s, l, r);
         if self.learning && self.learn_state == LEARN_LEVEL {
             self.learn_meter.process(l, r);
@@ -279,6 +290,8 @@ impl Engine {
                 r[i] = r[i] * a + self.dry_r[i] * b;
             }
         }
+        // Band solo: heard, never measured.
+        self.listen.process(solo, &s, l, r);
         if step && !self.quiet {
             self.meters_step(shared, playing, learn, values);
         }

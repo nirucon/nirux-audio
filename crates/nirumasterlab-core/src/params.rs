@@ -62,8 +62,31 @@ pub const PREVIEW: usize = 44;
 pub const PLATFORM: usize = 45;
 pub const COMPARE: usize = 46;
 pub const LEVEL_MATCH: usize = 47;
+// 0.15: each stage's ON switch (a bypass; on by default).
+pub const EQ_ON: usize = 48;
+pub const DYN_ON: usize = 49;
+pub const MB_ON: usize = 50;
+pub const GLUE_ON: usize = 51;
+pub const COLOUR_ON: usize = 52;
+pub const TAPE_ON: usize = 53;
+pub const WIDTH_ON: usize = 54;
+pub const CLIP_ON: usize = 55;
+pub const LIMITER_ON: usize = 56;
 
-pub const COUNT: usize = 48;
+pub const COUNT: usize = 57;
+
+/// The stages with an ON switch, in signal order, with their names.
+pub const STAGE_SWITCHES: [(usize, &str); 9] = [
+    (EQ_ON, "EQ"),
+    (DYN_ON, "Dynamic EQ"),
+    (MB_ON, "Multiband"),
+    (GLUE_ON, "Glue"),
+    (COLOUR_ON, "Colour"),
+    (TAPE_ON, "Tape"),
+    (WIDTH_ON, "Width"),
+    (CLIP_ON, "Soft clip"),
+    (LIMITER_ON, "Limiter"),
+];
 
 pub const MACROS: [usize; 8] = [LOUDNESS, WEIGHT, WARMTH, AIR, GLUE, WIDTH, CLARITY, TAPE];
 
@@ -227,6 +250,21 @@ pub static PARAMS: [ParamInfo; COUNT] = [
     ParamInfo::choice("level_match", "Level match", "Match", LEVEL_MATCHES, 0)
         .help("Each track on target, or one album level")
         .keep(),
+    ParamInfo::toggle("eq_on", "EQ on", "EQ", true).help("Off: the tone EQ is skipped"),
+    ParamInfo::toggle("dyn_on", "Dynamic EQ on", "Dyn EQ", true)
+        .help("Off: no mud, harsh or de-ess cuts"),
+    ParamInfo::toggle("mb_on", "Multiband on", "MB", true).help("Off: the multiband is skipped"),
+    ParamInfo::toggle("glue_on", "Glue on", "Glue", true)
+        .help("Off: the glue compressor is skipped"),
+    ParamInfo::toggle("colour_on", "Colour on", "Colour", true)
+        .help("Off: no tube, console or transformer"),
+    ParamInfo::toggle("tape_on", "Tape on", "Tape", true).help("Off: the tape stage is skipped"),
+    ParamInfo::toggle("width_on", "Width on", "Width", true)
+        .help("Off: width, mono below and side air"),
+    ParamInfo::toggle("clip_on", "Soft clip on", "Clip", true)
+        .help("Off: the soft clip is skipped"),
+    ParamInfo::toggle("limiter_on", "Limiter on", "Limiter", true)
+        .help("Off is unsafe: peaks pass the ceiling"),
 ];
 
 /// Integrated loudness each platform plays at (approximations of their
@@ -277,6 +315,8 @@ mod tests {
         ];
         assert_eq!(&keys[..8], &first);
         assert_eq!(keys[LEVEL_MATCH], "level_match");
+        assert_eq!(keys[EQ_ON], "eq_on");
+        assert_eq!(keys[LIMITER_ON], "limiter_on");
         assert_eq!(keys.len(), COUNT);
     }
 }
