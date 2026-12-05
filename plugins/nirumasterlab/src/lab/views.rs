@@ -74,6 +74,7 @@ pub enum Cmd {
     Play,
     Ab,
     Ref,
+    Loop,
     Render,
     Cancel,
     OutFolder,
@@ -574,7 +575,10 @@ fn album(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     let al = st.project.album.clone();
     let track = st.project.tracks.get(st.selected).cloned();
     let sel = st.selected;
-    let busy = st.busy.clone();
+    let busy = match (st.busy.is_empty(), st.measuring) {
+        (true, Some(i)) => format!("Measuring track {}", i + 1),
+        _ => st.busy.clone(),
+    };
     let offers = st.offers.clone();
     let recovery = st.recovery.clone();
     drop(st);
@@ -1154,7 +1158,10 @@ fn track_panel(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         None => String::new(),
     };
     txt(c, x, rect.y + 42.0, pal, 0.8, &line);
-    let busy = st.busy.clone();
+    let busy = match (st.busy.is_empty(), st.measuring) {
+        (true, Some(i)) => format!("Measuring track {}", i + 1),
+        _ => st.busy.clone(),
+    };
     if !busy.is_empty() {
         caption(c, x, rect.y + 62.0, pal, &busy.to_uppercase());
     }
@@ -2168,6 +2175,16 @@ fn transport(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         Act::Cmd(Cmd::Ref),
         "The reference track, level matched",
     );
+    btn(
+        c,
+        id,
+        R::new(rect.x + 222.0, y, 52.0, 22.0),
+        pal,
+        "LOOP",
+        a.looping(),
+        Act::Cmd(Cmd::Loop),
+        "Loop the loudest 15 s of the track (L); drag on the bar to choose",
+    );
     let st = a.state();
     let rate = st.out_rate.max(1) as f64;
     let (pos, len) = if reference {
@@ -2181,17 +2198,16 @@ fn transport(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             a.ctl.frames.load(Ordering::Relaxed),
         )
     };
-    let bar = R::new(rect.x + 226.0, rect.y + 9.0, rect.w - 338.0, 10.0);
-    c.rrect_stroke(bar, 2.0, ink(pal), 0.3, 1.0);
-    if len > 0 {
-        let f = (pos as f64 / len as f64).clamp(0.0, 1.0) as f32;
-        c.rect(
-            R::new(bar.x + 1.0, bar.y + 1.0, (bar.w - 2.0) * f, bar.h - 2.0),
-            pal.accent,
-            0.8,
-        );
-    }
-    hit(id, bar.grow(4.0), Act::Seek, "Click to jump");
+    let bar = R::new(rect.x + 282.0, rect.y + 9.0, rect.w - 394.0, 10.0);
+    let dev = st.device.clone();
+    drop(st);
+    crate::lab::listen_view::draw_bar(c, bar, pal);
+    hit(
+        id,
+        bar.grow(4.0),
+        Act::Seek,
+        "Click to jump; drag to loop that range",
+    );
     mono(
         c,
         rect.right() - 6.0,
@@ -2201,7 +2217,6 @@ fn transport(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         0.95,
         &format!("{} / {}", mmss(pos as f64 / rate), mmss(len as f64 / rate)),
     );
-    let dev = st.device.clone();
     c.text(
         Face::Sans,
         7.0,
@@ -2231,6 +2246,10 @@ pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) 
         return true;
     }
     if id == ID_REPORT && crate::lab::loudness_view::mouse(id, ev, x, y) {
+        return true;
+    }
+    if id == ID_TRANSPORT && crate::lab::listen_view::bar_mouse(ev, x, y) {
+        a.changed();
         return true;
     }
     let found = find(id, x, y);
@@ -2594,6 +2613,7 @@ pub fn command(a: &App, c: Cmd, shared: &Shared) {
                 "AFTER: the master at the mix's loudness (B for before)"
             });
         }
+        Cmd::Loop => a.toggle_loop(),
         Cmd::Ref => {
             if a.state().loaded_ref.is_none() && !a.ctl.reference.load(Ordering::Relaxed) {
                 a.status("Add a reference on the ALBUM page");

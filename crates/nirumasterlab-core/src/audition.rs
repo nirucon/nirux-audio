@@ -1,298 +1,275 @@
-//! Listening through a codec: a region of the master rendered offline,
-//! encoded and decoded with the real encoder (lame, ffmpeg), aligned
-//! sample for sample with the master, with its true peak after decoding
-//! and how far the codec's difference lies below the master.
-//!
-//! Without an encoder the band an encoder keeps is imitated (the old
-//! band-limit preview), and the result says it is an approximation and
-//! what to install.
-//!
-//! Nothing here touches the audio thread: the app runs it on a thread of
-//! its own and hands the result to the player.
-use crate::chain::{Chain, PreviewSettings, Profile, TrackTone};
-use crate::codec::{self, Codec, Tools};
-use crate::offline::{self, Level};
-use crate::params::PREVIEW_CODEC;
+//! Listening helpers (0.15): the loop's default range (the loudest 15
+//! seconds of a track), level matching for before/after, delta and
+//! auditions (constant gains from measured loudness, never turning
+//! anything up), a blind order, and a few words for what changed between
+//! two settings. Pure functions, shared by the app and its tests.
+use crate::params::*;
 
-/// Seconds rendered before the region so the compressors and the limiter
-/// have settled when it starts.
-pub const PREROLL: f64 = 4.0;
-/// Edge fades of a clip (seconds), so a loop of it does not click.
-pub const EDGE: f64 = 0.01;
+/// The default listening loop (seconds).
+pub const LOOP_SECS: f64 = 15.0;
 
-/// A region of the master and the same through a codec.
-#[derive(Clone, Debug, Default)]
-pub struct Audition {
-    /// What was asked for, and what was heard (the real codec, or the
-    /// band-limit approximation when `approx` is set).
-    pub codec: Option<Codec>,
-    pub approx: bool,
-    /// Why it is an approximation (the tool to install), or the tool used.
-    pub note: String,
-    pub master_l: Vec<f32>,
-    pub master_r: Vec<f32>,
-    pub coded_l: Vec<f32>,
-    pub coded_r: Vec<f32>,
-    /// True peaks (dBTP) of the master region and after decoding.
-    pub tp_master: f32,
-    pub tp_coded: f32,
-    /// The codec's difference (coded minus master) against the master,
-    /// as an RMS ratio in dB (very negative: nothing audible lost).
-    pub diff_db: f32,
+/// Below this a loudness counts as unknown (silence, not measured).
+pub const KNOWN: f32 = -70.0;
+
+fn known(x: f32) -> bool {
+    x.is_finite() && x > KNOWN
 }
 
-/// The master of `[from, to)` frames of a track's mix (`l`, `r` at
-/// `rate`), rendered with `PREROLL` seconds before it that are dropped.
-pub fn render_region(
-    values: &[f32],
-    tone: &TrackTone,
-    l: &[f32],
-    r: &[f32],
-    rate: u32,
-    level: Level,
-    from: usize,
-    to: usize,
-) -> (Vec<f32>, Vec<f32>) {
-    let n = l.len().min(r.len());
-    let to = to.min(n);
-    let from = from.min(to);
-    let pre = (PREROLL * rate as f64) as usize;
-    let a = from.saturating_sub(pre);
-    let (ml, mr, _) = offline::render_track(
-        values,
-        Profile::Master,
-        tone,
-        &l[a..to],
-        &r[a..to],
-        rate,
-        level,
-    );
-    let skip = from - a;
-    (ml[skip..].to_vec(), mr[skip..].to_vec())
-}
-
-/// Short fades at both ends, the same on every clip.
-pub fn edge_fades(x: &mut [f32], rate: u32) {
-    let n = x.len();
-    let k = ((EDGE * rate as f64) as usize).min(n / 2);
-    for i in 0..k {
-        let g = (i as f32 + 0.5) / k as f32;
-        x[i] *= g;
-        x[n - 1 - i] *= g;
+/// The loudest `secs` of a track `len` seconds long from its short-term
+/// loudness lane (`curve[k]` is the short-term loudness at `k + 1` s, over
+/// the 3 s before it): the window whose short-term values inside it have
+/// the most energy, on whole seconds. A track no longer than `secs` loops
+/// whole; without a lane the loop is the first `secs`.
+pub fn loudest_window(curve: &[f32], len: f64, secs: f64) -> (f64, f64) {
+    if len <= secs || secs <= 0.0 {
+        return (0.0, len.max(0.0));
     }
-}
-
-/// The band-limit approximation of a codec (the chain's codec preview).
-pub fn approximate(l: &[f32], r: &[f32], rate: u32) -> (Vec<f32>, Vec<f32>) {
-    let mut chain = Chain::new(rate as f32);
-    let p = PreviewSettings {
-        mode: PREVIEW_CODEC,
-        stream_gain_db: 0.0,
-        shaped: false,
-    };
-    // Half a second of silence first: the preview's fade is in by then.
-    let mut zl = vec![0.0f32; rate as usize / 2];
-    let mut zr = zl.clone();
-    chain.process_preview(&p, &mut zl, &mut zr);
-    let (mut a, mut b) = (l.to_vec(), r.to_vec());
-    chain.process_preview(&p, &mut a, &mut b);
-    (a, b)
-}
-
-fn rms(x: &[f32], y: &[f32]) -> f64 {
-    let n = (x.len() + y.len()).max(1) as f64;
-    (x.iter()
-        .chain(y)
-        .map(|v| *v as f64 * *v as f64)
-        .sum::<f64>()
-        / n)
-        .sqrt()
-}
-
-/// Encode and decode the master region (`l`, `r`, edge fades already
-/// applied) through `codec` with `tools`; without an encoder for it, the
-/// approximation, saying so.
-pub fn audition(l: Vec<f32>, r: Vec<f32>, rate: u32, codec: Codec, tools: Tools) -> Audition {
-    let (coded, approx, note) = match codec::roundtrip_with(&l, &r, rate, codec, tools) {
-        Ok(x) => (x, false, String::new()),
-        Err(why) => (
-            approximate(&l, &r, rate),
-            true,
-            format!("an approximation (the band an encoder keeps): {why}"),
-        ),
-    };
-    let (cl, cr) = coded;
-    let dl: Vec<f32> = cl.iter().zip(&l).map(|(a, b)| a - b).collect();
-    let dr: Vec<f32> = cr.iter().zip(&r).map(|(a, b)| a - b).collect();
-    let m = rms(&l, &r);
-    let d = rms(&dl, &dr);
-    let diff_db = if m > 0.0 && d > 0.0 {
-        (20.0 * (d / m).log10()) as f32
-    } else {
-        -150.0
-    };
-    Audition {
-        codec: Some(codec),
-        approx,
-        note,
-        tp_master: crate::truepeak::true_peak_db(&l, &r),
-        tp_coded: crate::truepeak::true_peak_db(&cl, &cr),
-        diff_db,
-        master_l: l,
-        master_r: r,
-        coded_l: cl,
-        coded_r: cr,
-    }
-}
-
-/// A region to listen to: the loop or selection when there is one (at
-/// most `max` seconds of it), else `len` seconds around the playhead
-/// (starting a fifth of it before), kept inside the track `[0, track)`.
-/// All in seconds from the track's start.
-pub fn region(
-    track: f64,
-    playhead: f64,
-    selection: Option<(f64, f64)>,
-    len: f64,
-    max: f64,
-) -> (f64, f64) {
-    let track = track.max(0.0);
-    if let Some((a, b)) = selection {
-        let a = a.clamp(0.0, track);
-        let b = b.clamp(a, track).min(a + max);
-        if b - a >= 1.0 {
-            return (a, b);
+    let w = secs.round().max(1.0) as usize;
+    let last = (len - secs).floor().max(0.0) as usize;
+    let mut best: Option<(usize, f64)> = None;
+    for s in 0..=last {
+        // The short-term values whose 3 s lie inside [s, s + w].
+        let a = (s + 2).min(curve.len());
+        let b = (s + w).min(curve.len());
+        if a >= b {
+            continue;
+        }
+        let e: f64 = curve[a..b]
+            .iter()
+            .map(|&v| {
+                if known(v) {
+                    10f64.powf(v as f64 / 10.0)
+                } else {
+                    0.0
+                }
+            })
+            .sum::<f64>()
+            / (b - a) as f64;
+        if best.is_none_or(|x| e > x.1) {
+            best = Some((s, e));
         }
     }
-    let len = len.min(track);
-    let a = (playhead - len * 0.2).clamp(0.0, (track - len).max(0.0));
-    (a, a + len)
+    match best {
+        Some((s, _)) => (s as f64, s as f64 + secs),
+        None => (0.0, secs),
+    }
+}
+
+/// Before and after at equal loudness from the integrated loudness of
+/// the mix and the master: (gain on the master, gain on the mix) in dB.
+/// The louder one is turned down to the other, nothing is turned up.
+/// None when either is unknown (then the meters decide).
+pub fn compare_gains(mix: f32, master: f32) -> Option<(f32, f32)> {
+    if !known(mix) || !known(master) {
+        return None;
+    }
+    Some((
+        (mix - master).clamp(-24.0, 0.0),
+        (master - mix).clamp(-24.0, 0.0),
+    ))
+}
+
+/// The gain (dB) that brings the mix to the master's loudness, for the
+/// delta (master minus mix): what is left is what the master changed,
+/// not the level.
+pub fn delta_gain(mix: f32, master: f32) -> Option<f32> {
+    (known(mix) && known(master)).then(|| (master - mix).clamp(-24.0, 24.0))
+}
+
+/// The common level of a set of candidates: the quietest of them, so a
+/// candidate is only ever turned down (nothing clips, louder never wins).
+pub fn reference(lufs: impl IntoIterator<Item = f32>) -> Option<f32> {
+    lufs.into_iter()
+        .filter(|x| known(*x))
+        .min_by(|a, b| a.total_cmp(b))
+}
+
+/// The monitor gain (dB) for a candidate at `lufs` against the common
+/// `reference`: 0 or below.
+pub fn compensation(reference: f32, lufs: f32) -> f32 {
+    if !known(reference) || !known(lufs) {
+        return 0.0;
+    }
+    (reference - lufs).clamp(-24.0, 0.0)
+}
+
+/// One line on a switch: "Loud is 3.1 LU louder than Balanced,
+/// compensated -3.1 dB".
+pub fn level_line(name: &str, lufs: f32, prev: Option<(&str, f32)>, gain: f32) -> String {
+    let comp = if gain.abs() < 0.05 {
+        "played as it is".to_string()
+    } else {
+        format!("compensated {gain:+.1} dB")
+    };
+    match prev {
+        Some((p, l)) if known(l) && known(lufs) && p != name => {
+            let d = lufs - l;
+            if d.abs() < 0.1 {
+                format!("{name} is as loud as {p}, {comp}")
+            } else {
+                format!(
+                    "{name} is {:.1} LU {} than {p}, {comp}",
+                    d.abs(),
+                    if d > 0.0 { "louder" } else { "quieter" }
+                )
+            }
+        }
+        _ if known(lufs) => format!("{name}: {lufs:.1} LUFS on the loop, {comp}"),
+        _ => format!("{name}: measuring the loop..."),
+    }
+}
+
+/// What changed between two settings in a few words: the target, then
+/// the macros that moved most ("Weight +12 %, target -11 -> -9.5 LUFS"),
+/// and how many details besides.
+pub fn describe_change(before: &[f32], after: &[f32]) -> String {
+    let get = |v: &[f32], i: usize| v.get(i).copied().unwrap_or(PARAMS[i].default);
+    let mut parts: Vec<(f32, String)> = Vec::new();
+    for &m in MACROS.iter().skip(1) {
+        let d = get(after, m) - get(before, m);
+        if d.abs() >= 0.5 {
+            parts.push((d.abs(), format!("{} {d:+.0} %", PARAMS[m].name)));
+        }
+    }
+    parts.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut out: Vec<String> = parts.into_iter().take(3).map(|p| p.1).collect();
+    let (l0, l1) = (get(before, LOUDNESS), get(after, LOUDNESS));
+    if (l1 - l0).abs() >= 0.05 {
+        out.push(format!("target {l0:.1} -> {l1:.1} LUFS"));
+    }
+    let details = (0..COUNT)
+        .filter(|&i| !MACROS.contains(&i) && !PARAMS[i].keep)
+        .filter(|&i| (get(after, i) - get(before, i)).abs() > 1e-4)
+        .count();
+    if details > 0 {
+        out.push(format!(
+            "{details} detail{}",
+            if details == 1 { "" } else { "s" }
+        ));
+    }
+    if out.is_empty() {
+        "no change".into()
+    } else {
+        out.join(", ")
+    }
+}
+
+/// A shuffled order of `n` items from `seed` (blind listening).
+pub fn shuffle(n: usize, seed: u64) -> Vec<usize> {
+    let mut v: Vec<usize> = (0..n).collect();
+    let mut x = seed | 1;
+    for i in (1..n).rev() {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        let j = (x % (i as u64 + 1)) as usize;
+        v.swap(i, j);
+    }
+    v
+}
+
+/// The blind label of position `k` ("A", "B", ...).
+pub fn blind_label(k: usize) -> String {
+    let c = (b'A' + (k % 26) as u8) as char;
+    if k < 26 {
+        c.to_string()
+    } else {
+        format!("{c}{}", k / 26)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn tone(n: usize, rate: u32, hz: f32, amp: f32) -> Vec<f32> {
-        (0..n)
-            .map(|i| (i as f32 / rate as f32 * hz * std::f32::consts::TAU).sin() * amp)
-            .collect()
+    #[test]
+    fn the_loop_is_the_loudest_fifteen_seconds() {
+        // 60 s: quiet, a loud part from 30 to 45 s, quiet again. The
+        // short-term value at t covers the 3 s before t: fully loud from
+        // 33 to 45 s.
+        let curve: Vec<f32> = (0..60)
+            .map(|k| {
+                let t = k as f64 + 1.0;
+                if (33.0..=45.0).contains(&t) {
+                    -9.0
+                } else {
+                    -20.0
+                }
+            })
+            .collect();
+        let (a, b) = loudest_window(&curve, 60.0, LOOP_SECS);
+        assert_eq!((a, b), (30.0, 45.0));
+        // Short tracks loop whole; no lane: the start.
+        assert_eq!(loudest_window(&curve, 10.0, LOOP_SECS), (0.0, 10.0));
+        assert_eq!(loudest_window(&[], 100.0, LOOP_SECS), (0.0, 15.0));
+        // Silence (unknown values) never wins over sound.
+        let mut c2 = vec![-100.0f32; 40];
+        c2[35] = -30.0;
+        let (a, _) = loudest_window(&c2, 40.0, LOOP_SECS);
+        assert!(a + 2.0 <= 35.0 && a + 15.0 >= 36.0, "{a}");
     }
 
     #[test]
-    fn regions_stay_in_the_track() {
-        assert_eq!(region(200.0, 50.0, None, 25.0, 30.0), (45.0, 70.0));
-        assert_eq!(region(200.0, 1.0, None, 25.0, 30.0), (0.0, 25.0));
-        assert_eq!(region(200.0, 199.0, None, 25.0, 30.0), (175.0, 200.0));
-        assert_eq!(region(10.0, 5.0, None, 25.0, 30.0), (0.0, 10.0));
-        // A selection, cut to the longest region.
-        assert_eq!(
-            region(200.0, 0.0, Some((20.0, 35.0)), 25.0, 30.0),
-            (20.0, 35.0)
-        );
-        assert_eq!(
-            region(200.0, 0.0, Some((20.0, 90.0)), 25.0, 30.0),
-            (20.0, 50.0)
-        );
-        // Too short a selection: around the playhead.
-        assert_eq!(
-            region(200.0, 50.0, Some((20.0, 20.5)), 25.0, 30.0),
-            (45.0, 70.0)
-        );
+    fn compare_turns_the_louder_down_only() {
+        // A master 6 LU louder than its mix: the master goes down 6 dB.
+        assert_eq!(compare_gains(-20.0, -14.0), Some((-6.0, 0.0)));
+        // A quieter master: the mix goes down.
+        assert_eq!(compare_gains(-12.0, -15.0), Some((0.0, -3.0)));
+        assert_eq!(compare_gains(-80.0, -14.0), None);
+        assert_eq!(compare_gains(-14.0, f32::NAN), None);
+        // Never more than 24 dB.
+        assert_eq!(compare_gains(-60.0, -6.0), Some((-24.0, 0.0)));
+        assert_eq!(delta_gain(-20.0, -14.0), Some(6.0));
     }
 
     #[test]
-    fn without_tools_it_is_an_approximation_that_says_so() {
-        let rate = 48000;
-        let n = rate as usize * 2;
-        let l = tone(n, rate, 440.0, 0.3);
-        let mut hi = tone(n, rate, 19_000.0, 0.3);
-        for (h, a) in hi.iter_mut().zip(&l) {
-            *h += a;
-        }
-        let a = audition(hi.clone(), hi.clone(), rate, Codec::Mp3Cbr128, Tools::NONE);
-        assert!(a.approx);
+    fn auditions_play_at_the_quietest_level() {
+        let set = [-9.5f32, -11.0, -14.0, -100.0];
+        let r = reference(set).unwrap();
+        assert_eq!(r, -14.0);
+        assert!((compensation(r, -9.5) + 4.5).abs() < 1e-6);
+        assert_eq!(compensation(r, -14.0), 0.0);
+        assert_eq!(compensation(r, -100.0), 0.0);
+        // A quieter newcomer becomes the reference; nothing goes up.
+        assert_eq!(compensation(-20.0, -30.0), 0.0);
+        assert_eq!(reference([]), None);
+        let l = level_line("Loud", -9.9, Some(("Balanced", -13.0)), -3.1);
+        assert_eq!(
+            l,
+            "Loud is 3.1 LU louder than Balanced, compensated -3.1 dB"
+        );
+        let l = level_line("Dynamic", -16.0, Some(("Loud", -9.0)), 0.0);
         assert!(
-            a.note.contains("approximation") && a.note.contains("install"),
-            "{}",
-            a.note
+            l.contains("7.0 LU quieter than Loud, played as it is"),
+            "{l}"
         );
-        assert_eq!(a.coded_l.len(), n);
-        // Something changed (the filter also shifts the phase, so the
-        // difference is not small), the length is kept.
-        assert!(a.diff_db > -40.0 && a.diff_db.is_finite(), "{}", a.diff_db);
-        assert!(a.tp_coded.is_finite());
     }
 
     #[test]
-    fn a_real_codec_is_aligned_with_the_master() {
-        let rate = 48000;
-        let tools = Tools::detect();
-        // Music-like (not periodic, so the lag is unambiguous).
-        let (l, r) = crate::presets::test_mix(rate as f32, 3.0);
-        let n = l.len();
-        for c in Codec::LISTEN {
-            if tools.missing(c, rate).is_some() {
-                eprintln!("note: no encoder for {}", c.name());
-                continue;
-            }
-            let a = audition(l.clone(), r.clone(), rate, c, tools);
-            assert!(!a.approx, "{}", a.note);
-            assert_eq!(a.coded_l.len(), n);
-            // Sample aligned: no lag left between them, and the
-            // difference well below the signal.
-            let mid: Vec<f32> = l.iter().zip(&r).map(|(a, b)| a + b).collect();
-            let cmid: Vec<f32> = a
-                .coded_l
-                .iter()
-                .zip(&a.coded_r)
-                .map(|(a, b)| a + b)
-                .collect();
-            assert_eq!(codec::find_lag(&mid, &cmid), 0, "{}", c.name());
-            // Opus and 128 kbit/s MP3 change the waveform more (band
-            // replication, a lower cut-off) without being out of time.
-            let max = match c {
-                Codec::Mp3Cbr128 | Codec::Opus160 => -10.0,
-                _ => -18.0,
-            };
-            assert!(a.diff_db < max, "{}: {}", c.name(), a.diff_db);
-            assert!(
-                (a.tp_coded - a.tp_master).abs() < 3.0,
-                "{}: {} {}",
-                c.name(),
-                a.tp_coded,
-                a.tp_master
-            );
+    fn changes_in_a_few_words() {
+        let a = defaults();
+        let mut b = a.clone();
+        b[WEIGHT] = 12.0;
+        b[LOUDNESS] = -9.5;
+        b[GLUE] = 3.0;
+        b[CEILING] = -1.5;
+        b[PREVIEW] = 2.0;
+        assert_eq!(
+            describe_change(&a, &b),
+            "Weight +12 %, Glue +3 %, target -14.0 -> -9.5 LUFS, 1 detail"
+        );
+        assert_eq!(describe_change(&a, &a), "no change");
+    }
+
+    #[test]
+    fn blind_orders_are_permutations() {
+        for seed in [1u64, 7, 12345] {
+            let mut v = shuffle(4, seed);
+            v.sort_unstable();
+            assert_eq!(v, vec![0, 1, 2, 3]);
         }
-    }
-
-    #[test]
-    fn regions_render_like_the_whole_track() {
-        let rate = 48000;
-        let (l, r) = crate::presets::test_mix(rate as f32, 12.0);
-        let v = crate::params::defaults();
-        let level = Level::Fixed {
-            auto_in: 0.0,
-            drive: 3.0,
-        };
-        let (wl, _, _) = offline::render_track(
-            &v,
-            Profile::Master,
-            &TrackTone::default(),
-            &l,
-            &r,
-            rate,
-            level,
-        );
-        let (from, to) = (rate as usize * 6, rate as usize * 9);
-        let (ml, mr) = render_region(&v, &TrackTone::default(), &l, &r, rate, level, from, to);
-        assert_eq!((ml.len(), mr.len()), (to - from, to - from));
-        // After the pre-roll the region matches the whole render closely.
-        let d: Vec<f32> = ml.iter().zip(&wl[from..to]).map(|(a, b)| a - b).collect();
-        let e = 20.0 * (rms(&d, &[]) / rms(&wl[from..to], &[])).log10();
-        assert!(e < -30.0, "{e}");
-        let mut x = vec![1.0f32; 4800];
-        edge_fades(&mut x, rate);
-        assert!(x[0] < 0.01 && x[4799] < 0.01 && x[2400] == 1.0);
+        assert_ne!(shuffle(8, 3), shuffle(8, 4));
+        assert_eq!(blind_label(0), "A");
+        assert_eq!(blind_label(3), "D");
     }
 }

@@ -623,6 +623,18 @@ Press B for before and after at the same loudness. Every turn of a knob is
 an undo step. Help (F1) has a five step guide and explains the words
 (LUFS, true peak, PLR, dither, DDP...); F1 over a control opens its word.
 
+**Hear it at once.** With songs in, clicking a style or a target (on Start
+or in Assist) plays it straight away from the loudest 15 seconds of the
+track, looped, and every choice plays at the same loudness as the others
+(LEVEL MATCHED), so the louder one never wins by being louder; a line
+says how much was compensated and what changed. `[` and `]` step through
+the styles, 1 2 3 choose Dynamic, Balanced or Loud, P listens through
+every style in turn, F stars what you like and C switches between the
+starred ones (BLIND hides their names until REVEAL). The Variants strip
+keeps up to four versions (Alt+1 to Alt+4); MAKE 3 VARIANTS fills them
+from the mixes. Hold D to hear only what the master changes, or O for the
+original mix. L loops; drag on the position bar to loop another part.
+
 ![NIRUMASTERLAB, the app's album page](docs/screenshots/nirumasterlab-app-album.png)
 
 **Eight macros** do the musical work: **Loudness** (the target; Auto level
@@ -733,8 +745,9 @@ Timeline, Master, Advanced, Tonal, Inserts, Deliver, Disc, Report and Help.
   with a history.
 * **Master:** the macros, Listen, and a panel for presets (save, save as
   new in a style subfolder, rename, delete, star, shared with the plugin),
-  snapshots (named versions of the sound, switched level matched) and
-  templates (everything but the audio).
+  snapshots (named versions of the sound, switched level matched to each
+  other; the first four are the Variants strip) and templates (everything
+  but the audio).
 * **Side A, then side B:** put both sides in one project with a side per
   track, or master side B in its own project and use "Import mastering
   from project" on side A's: the same settings and the same album level,

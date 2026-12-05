@@ -25,6 +25,13 @@ pub const DATA_AUTO_DRIVE: usize = 2;
 pub const DATA_TARGET: usize = 3;
 pub const DATA_LEN: usize = 4;
 
+/// What the app's listening keys ask for, over the Compare setting:
+/// nothing, the original (the mix, level matched, as Bypass), or the
+/// delta (the master minus the level matched mix: what the master did).
+pub const LISTEN_NORMAL: u8 = 0;
+pub const LISTEN_ORIGINAL: u8 = 1;
+pub const LISTEN_DELTA: u8 = 2;
+
 pub struct Engine {
     sr: f32,
     pub chain: Chain,
@@ -60,6 +67,12 @@ pub struct Engine {
     /// Keep the meters to itself (the app's second track slot during a
     /// crossfade: only one engine writes the shared meters).
     pub quiet: bool,
+    /// The integrated loudness of the mix and the master (the app's
+    /// offline measurements) for a constant level match; None: the
+    /// short-term meters decide (the plugin).
+    levels: Option<(f32, f32)>,
+    /// `LISTEN_NORMAL`, `LISTEN_ORIGINAL` or `LISTEN_DELTA` (the app).
+    pub listen: u8,
 }
 
 impl Engine {
@@ -97,6 +110,8 @@ impl Engine {
             stream_gain: 0.0,
             stream_level: None,
             quiet: false,
+            levels: None,
+            listen: LISTEN_NORMAL,
         }
     }
 
@@ -129,6 +144,16 @@ impl Engine {
     /// to the live meter.
     pub fn set_stream_level(&mut self, level: Option<(f32, f32)>) {
         self.stream_level = level;
+    }
+
+    /// The measured loudness of the mix and its master (LUFS): before and
+    /// after, the original and the delta match with a constant gain from
+    /// these instead of following the short-term meters (which pump).
+    /// Unknown values (below -70) fall back to the meters.
+    pub fn set_levels(&mut self, mix: f32, master: f32) {
+        self.levels = nirumasterlab_core::audition::compare_gains(mix, master)
+            .is_some()
+            .then_some((mix, master));
     }
 
     /// Restore learned levels (the plugin's saved data words).
@@ -272,21 +297,45 @@ impl Engine {
         // Compare at equal loudness: Matched (after) and Bypass (before)
         // both play at the quieter of the two, so louder never wins: the
         // louder one is turned down, nothing is turned up (nothing clips).
-        // Both crossfade.
-        let compare = values[COMPARE].round() as usize;
+        // Both crossfade. The app knows both loudnesses (measured): a
+        // constant gain; the plugin follows the short-term meters. The
+        // app's listening keys play the original (as Bypass) or the delta
+        // (3: the master minus the mix brought to the master's level).
+        let compare = match self.listen {
+            LISTEN_ORIGINAL => 2,
+            LISTEN_DELTA => 3,
+            _ => values[COMPARE].round() as usize,
+        };
         let (pw, dw) = match compare {
             2 => (0.0, 1.0),
+            3 => (1.0, -1.0),
             _ => (1.0, 0.0),
         };
         let (mg, dg) = {
+            // The master as heard: a streaming preview turns it down.
+            let fixed = self
+                .levels
+                .map(|(mix, master)| (mix, master + self.stream_gain));
             let a = self.in_meter.short_term();
             let b = self.live.short_term();
             let ok = a > -60.0 && b > -60.0;
-            match compare {
-                1 if ok => (db_to_gain((a - b).clamp(-24.0, 0.0)), 1.0),
-                2 if ok => (1.0, db_to_gain((b - a).clamp(-24.0, 0.0))),
-                1 => (self.match_g.v, 1.0),
-                2 => (1.0, self.dry_g.v),
+            let up = |db: f32| db_to_gain(db.clamp(-24.0, 24.0));
+            match (compare, fixed) {
+                (1 | 2, Some((mix, master))) => {
+                    let (gm, gd) = nirumasterlab_core::audition::compare_gains(mix, master)
+                        .unwrap_or_default();
+                    if compare == 1 {
+                        (db_to_gain(gm), 1.0)
+                    } else {
+                        (1.0, db_to_gain(gd))
+                    }
+                }
+                (3, Some((mix, master))) => (1.0, up(master - mix)),
+                (1, None) if ok => (db_to_gain((a - b).clamp(-24.0, 0.0)), 1.0),
+                (2, None) if ok => (1.0, db_to_gain((b - a).clamp(-24.0, 0.0))),
+                (3, None) if ok => (1.0, up(b - a)),
+                (1, _) => (self.match_g.v, 1.0),
+                (2 | 3, _) => (1.0, self.dry_g.v),
                 _ => (1.0, 1.0),
             }
         };
@@ -388,5 +437,90 @@ impl Engine {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nirumasterlab_core::params::{defaults, PARAMS};
+
+    fn run(listen: u8, values: &[f32], levels: Option<(f32, f32)>) -> (Vec<f32>, Vec<f32>) {
+        let shared = Shared::with_extras(&PARAMS, 0, crate::ui::scope::LEN);
+        let mut e = Engine::new(48000.0);
+        if let Some((a, b)) = levels {
+            e.set_levels(a, b);
+        }
+        e.listen = listen;
+        let (l0, r0) = nirumasterlab_core::presets::test_mix(48000.0, 3.0);
+        let (mut l, mut r) = (
+            l0.iter().map(|x| x * 0.15).collect::<Vec<_>>(),
+            r0.iter().map(|x| x * 0.15).collect::<Vec<_>>(),
+        );
+        let input = l.clone();
+        for (a, b) in l.chunks_mut(512).zip(r.chunks_mut(512)) {
+            e.process(values, &TrackTone::default(), a, b, &shared, true, false);
+        }
+        (input, l)
+    }
+
+    fn rms(v: &[f32]) -> f32 {
+        (v.iter().map(|x| x * x).sum::<f32>() / v.len().max(1) as f32).sqrt()
+    }
+
+    /// At neutral settings the master is the mix delayed: the delta
+    /// (master minus the level matched mix) is silence, the original is
+    /// the mix in time, and the master itself is not silence.
+    #[test]
+    fn delta_cancels_to_silence_at_neutral_settings() {
+        let mut v = defaults();
+        v[LEVEL_MODE] = 1.0;
+        v[DC_BLOCK] = 0.0;
+        let tail = 48000..144000;
+        let (input, out) = run(LISTEN_DELTA, &v, Some((-20.0, -20.0)));
+        let r = rms(&out[tail.clone()]) / rms(&input[tail.clone()]);
+        assert!(r < 1e-3, "the delta leaves {:.1} dB", 20.0 * r.log10());
+        let (_, master) = run(LISTEN_NORMAL, &v, Some((-20.0, -20.0)));
+        assert!(rms(&master[tail.clone()]) > 0.01);
+        let lat = Engine::new(48000.0).latency();
+        let (input, orig) = run(LISTEN_ORIGINAL, &v, Some((-20.0, -20.0)));
+        let d: Vec<f32> = tail.clone().map(|i| orig[i] - input[i - lat]).collect();
+        assert!(rms(&d) < 1e-5, "the original is the mix in time");
+        // The delta of a louder master: the mix is brought up to it, so a
+        // plain gain change leaves next to nothing (the limiter's knee a
+        // trace), where an unmatched delta would leave half the music.
+        v[INPUT] = 6.0;
+        let (input, out) = run(LISTEN_DELTA, &v, Some((-20.0, -14.0)));
+        let r = rms(&out[tail.clone()]) / rms(&input[tail.clone()]);
+        assert!(r < 0.02, "a gain change leaves {:.1} dB", 20.0 * r.log10());
+        let (input, out) = run(LISTEN_DELTA, &v, Some((-20.0, -20.0)));
+        let r = rms(&out[tail.clone()]) / rms(&input[tail]);
+        assert!(r > 0.5, "unmatched: {:.1} dB", 20.0 * r.log10());
+    }
+
+    /// Before/after with measured loudness: a constant gain (the louder
+    /// side down by the difference), not the meters.
+    #[test]
+    fn before_after_uses_the_measured_loudness() {
+        let mut v = defaults();
+        v[LEVEL_MODE] = 1.0;
+        v[DC_BLOCK] = 0.0;
+        v[INPUT] = 6.0;
+        v[COMPARE] = 1.0;
+        let tail = 48000..144000;
+        // Measured: the master 6 LU louder: "after" plays 6 dB down, which
+        // is the mix's level again.
+        let (input, out) = run(LISTEN_NORMAL, &v, Some((-20.0, -14.0)));
+        let g = rms(&out[tail.clone()]) / rms(&input[tail.clone()]);
+        assert!((20.0 * g.log10()).abs() < 0.1, "{:.2} dB", 20.0 * g.log10());
+        // Told the master is only 2 LU louder: 2 dB down, whatever the
+        // meters say (constant).
+        let (input, out) = run(LISTEN_NORMAL, &v, Some((-20.0, -18.0)));
+        let g = rms(&out[tail.clone()]) / rms(&input[tail]);
+        assert!(
+            (20.0 * g.log10() - 4.0).abs() < 0.1,
+            "{:.2} dB",
+            20.0 * g.log10()
+        );
     }
 }

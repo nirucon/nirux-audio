@@ -15,11 +15,18 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 /// What a project and its sound are, as a number (the summary uses it to
-/// know whether the last render still describes them).
+/// know whether the last render still describes them). Listening (the
+/// preview, before/after) and the listening loops are not part of it:
+/// they change nothing a render makes.
 pub fn key_of(p: &Project) -> u64 {
+    let mut q = p.clone();
+    neutral_listening(&mut q.master);
+    for t in q.tracks.iter_mut() {
+        t.listen_loop = None;
+    }
+    q.snapshots.clear();
     let mut h = std::collections::hash_map::DefaultHasher::new();
     // The references are for listening: they never change a render.
-    let mut q = p.clone();
     q.references.clear();
     q.reference_sel = 0;
     q.to_toml().hash(&mut h);

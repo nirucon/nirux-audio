@@ -94,6 +94,9 @@ pub type HelpFn = fn(u32, f32, f32, R, &Shared) -> Option<String>;
 pub type NoteFn = fn(&Shared) -> String;
 /// A key for the plugin's displays (`Plugin::display_key`): true when taken.
 pub type KeyFn = fn(&KeyEvent, &Shared) -> bool;
+/// A key let go (`EditorSpec::key_up`): its unshifted keysym. Auto-repeat
+/// is filtered out: this comes once, when the key is really released.
+pub type KeyUpFn = fn(u32, &Shared);
 /// Lays the editor out for a new logical size (`EditorSpec::layout`):
 /// `spec.width` and `spec.height` are already set to it, the function
 /// moves the widget rects and the page tabs (never adds or removes
@@ -200,6 +203,8 @@ pub struct EditorSpec {
     pub layout: Option<LayoutFn>,
     /// Keys for the plugin's displays (`Plugin::display_key`).
     pub key: Option<KeyFn>,
+    /// Keys let go (for "hold to listen" keys); None: not wanted.
+    pub key_up: Option<KeyUpFn>,
     /// A display's overlay: when only `overlay_look` changes, the kit
     /// restores the overlay's old rectangles from the display's cached
     /// content and draws the overlay again, uploading only those strips
@@ -1464,6 +1469,14 @@ impl Editor {
     /// LCD entries, menus, the file browser and preset stepping take it
     /// as `key` and `nav` always did. A paste goes to the displays, or
     /// into an open LCD entry.
+    /// A key let go (`EditorSpec::key_up`), by its unshifted keysym.
+    pub fn key_up(&mut self, sym: u32) {
+        if let Some(f) = self.spec.key_up {
+            f(sym, &self.shared);
+            self.redraw_displays();
+        }
+    }
+
     pub fn key_event(&mut self, ev: &KeyEvent) -> bool {
         self.set_mods(ev.ctrl, ev.alt);
         let open = self.entry.is_some() || self.menu.is_some() || self.browser.is_some();

@@ -25,7 +25,7 @@ use niruaudio::gui::editor::MouseEvent;
 use niruaudio::gui::keys::KeyEvent;
 use niruaudio::gui::theme::Palette;
 use niruaudio::shared::{Gesture, Shared};
-use nirumasterlab_core::audition;
+use nirumasterlab_core::codec_audition as audition;
 use nirumasterlab_core::codec::{Codec, Tools};
 use nirumasterlab_core::deliver;
 use nirumasterlab_core::offline::Level;

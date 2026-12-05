@@ -19,7 +19,7 @@ use nirumasterlab_core::chain::TrackTone;
 use nirumasterlab_core::filters::Fade;
 use nirumasterlab_core::params::COUNT;
 use nirumasterlab_core::project::Curve;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Audio at the output's rate.
@@ -50,6 +50,10 @@ pub struct Seg {
     /// album's, for the streaming preview (-inf: not measured yet).
     pub level: (f32, f32),
     pub album_level: (f32, f32),
+    /// The measured integrated loudness of the mix and of its master
+    /// (LUFS; below -70: unknown), for a constant before/after match.
+    pub mix_lufs: f32,
+    pub master_lufs: f32,
     /// None until the worker composed it (it plays silence until then).
     pub audio: Option<Arc<Clip>>,
 }
@@ -176,6 +180,13 @@ pub struct Control {
     /// The streaming preview normalises the album as one (where the
     /// platform does), not each track. Listening only, never saved.
     pub album_norm: AtomicBool,
+    /// 0.15: loop the range [loop_a, loop_b) of the timeline (frames)
+    /// while `looping`; `listen` is `engine::LISTEN_*` (a held key: the
+    /// original or the delta).
+    pub looping: AtomicBool,
+    pub loop_a: AtomicU64,
+    pub loop_b: AtomicU64,
+    pub listen: AtomicU8,
 }
 
 impl Control {
@@ -275,6 +286,10 @@ pub struct Player {
     held: Option<Arc<Program>>,
     held_ref: Option<Arc<Clip>>,
     match_g: f32,
+    /// After a loop's jump: frames still muted (the chain's tail of the
+    /// loop's end) and frames into the fade in.
+    loop_mute: u64,
+    loop_in: u64,
     pub monitor: crate::lab::monitor::Live,
     ports: Option<Box<Ports>>,
     held_ports: Option<Box<Ports>>,
@@ -286,6 +301,8 @@ pub struct Player {
 }
 
 const MAX: usize = nirumasterlab_core::output::MAX_BLOCK;
+/// The fades at a loop's ends (frames, about 10 ms).
+const LOOP_FADE: u64 = 480;
 
 impl Player {
     pub fn new(sr: f32, shared: Arc<Shared>, ctl: Arc<Control>) -> Self {
@@ -317,6 +334,8 @@ impl Player {
             held: None,
             held_ref: None,
             match_g: 1.0,
+            loop_mute: 0,
+            loop_in: LOOP_FADE,
             monitor: crate::lab::monitor::Live::new(sr),
             ports: None,
             held_ports: None,
@@ -584,6 +603,7 @@ impl Player {
                     seg.auto_drive,
                     self.values[nirumasterlab_core::params::LOUDNESS],
                 );
+                slot.engine.set_levels(seg.mix_lufs, seg.master_lufs);
                 slot.seg = Some(si);
             }
             {
@@ -594,6 +614,7 @@ impl Player {
                 let lv = if album { seg.album_level } else { seg.level };
                 slot.engine.set_stream_level((lv.0 > -70.0).then_some(lv));
             }
+            slot.engine.listen = self.ctl.listen.load(Ordering::Relaxed);
             let (bl, br) = (&mut slot.l[..n], &mut slot.r[..n]);
             bl.fill(0.0);
             br.fill(0.0);
@@ -696,6 +717,20 @@ impl nirumasterlab_core::output::Source for Player {
         let playing = self.ctl.playing.load(Ordering::Relaxed);
         let want_ref = self.ctl.reference.load(Ordering::Relaxed);
         let n = l.len().min(MAX);
+        // The loop: past its end, jump back to its start without
+        // resetting the chain (a fade out before the end, the chain's
+        // tail muted, a fade in).
+        let (la, lb) = (
+            self.ctl.loop_a.load(Ordering::Relaxed),
+            self.ctl.loop_b.load(Ordering::Relaxed),
+        );
+        let looping =
+            playing && !want_ref && self.ctl.looping.load(Ordering::Relaxed) && la + 4800 < lb;
+        if looping && self.pos >= lb {
+            self.pos = la;
+            self.loop_mute = self.lat;
+            self.loop_in = 0;
+        }
         if !playing && self.run.v <= 0.0 {
             l.fill(0.0);
             r.fill(0.0);
@@ -741,12 +776,35 @@ impl nirumasterlab_core::output::Source for Player {
         } else {
             0.0
         };
-        let mg = niruaudio::dsp::db_to_gain(self.ctl.match_gain.get().clamp(-30.0, 30.0));
+        // The audition's level match (monitor only), not over before/after
+        // or a held listening key: those match levels themselves.
+        let plain = self.values[nirumasterlab_core::params::COMPARE] < 0.5
+            && self.ctl.listen.load(Ordering::Relaxed) == 0;
+        let mg = if plain {
+            niruaudio::dsp::db_to_gain(self.ctl.match_gain.get().clamp(-30.0, 30.0))
+        } else {
+            1.0
+        };
         for i in 0..n {
             let m = self.mix.next(want);
             let run = self.run.next(if playing { 1.0 } else { 0.0 });
             self.match_g += (mg - self.match_g) * 0.002;
-            let g = self.match_g;
+            let mut g = self.match_g;
+            if looping {
+                let x = self.pos + i as u64;
+                if self.loop_mute > 0 {
+                    self.loop_mute -= 1;
+                    g = 0.0;
+                } else if self.loop_in < LOOP_FADE {
+                    self.loop_in += 1;
+                    g *= self.loop_in as f32 / LOOP_FADE as f32;
+                }
+                if x >= lb {
+                    g = 0.0;
+                } else if x + LOOP_FADE > lb {
+                    g *= (lb - x) as f32 / LOOP_FADE as f32;
+                }
+            }
             l[i] = (l[i] * g * (1.0 - m) + xl[i] * m) * run;
             r[i] = (r[i] * g * (1.0 - m) + xr[i] * m) * run;
         }
@@ -809,6 +867,8 @@ mod tests {
             auto_drive: 0.0,
             level: (f32::NEG_INFINITY, f32::NEG_INFINITY),
             album_level: (f32::NEG_INFINITY, f32::NEG_INFINITY),
+            mix_lufs: -100.0,
+            master_lufs: -100.0,
             audio: Some(Arc::new(Clip {
                 l: vec![v; len as usize],
                 r: vec![v; len as usize],
@@ -865,6 +925,83 @@ mod tests {
 }
 
 #[cfg(test)]
+mod loop_tests {
+    use super::*;
+    use nirumasterlab_core::output::Source;
+
+    /// With the loop on the playhead stays in the loop's range and goes
+    /// round (no reset of the chain), with silence only at the jump.
+    #[test]
+    fn the_loop_goes_round() {
+        let shared = crate::lab::new_shared();
+        let ctl = Arc::new(Control::new());
+        let mut p = Player::new(48000.0, shared, ctl.clone());
+        let len = 48000 * 6;
+        // A low tone that is never near zero for long (a square wave).
+        let tone: Vec<f32> = (0..len)
+            .map(|i| if (i / 100) % 2 == 0 { 0.1 } else { -0.1 })
+            .collect();
+        let seg = Seg {
+            track: 0,
+            start: 0,
+            len,
+            fade_in: 0,
+            curve_in: Curve::S,
+            fade_out: 0,
+            curve_out: Curve::S,
+            xin: 0,
+            xout: 0,
+            tone: TrackTone::default(),
+            auto_in: 0.0,
+            auto_drive: 0.0,
+            level: (f32::NEG_INFINITY, f32::NEG_INFINITY),
+            album_level: (f32::NEG_INFINITY, f32::NEG_INFINITY),
+            mix_lufs: -100.0,
+            master_lufs: -100.0,
+            audio: Some(Arc::new(Clip {
+                l: tone.clone(),
+                r: tone,
+            })),
+        };
+        ctl.set_program(Some(Arc::new(Program {
+            segs: vec![seg],
+            total: len,
+        })));
+        let (a, b) = (48000u64, 48000 * 3);
+        ctl.loop_a.store(a, Ordering::Relaxed);
+        ctl.loop_b.store(b, Ordering::Relaxed);
+        ctl.looping.store(true, Ordering::Relaxed);
+        ctl.seek.store(a, Ordering::Relaxed);
+        ctl.playing.store(true, Ordering::Relaxed);
+        let (mut l, mut r) = (vec![0.0f32; 512], vec![0.0f32; 512]);
+        let mut wrapped = 0;
+        let mut last = a;
+        let mut quiet = 0;
+        // 10 s of playing: about four times round a 2 s loop.
+        for _ in 0..(48000 * 10 / 512) {
+            p.render(&mut l, &mut r);
+            let pos = ctl.pos.load(Ordering::Relaxed);
+            assert!(pos >= a && pos <= b + 512, "{pos}");
+            if pos < last {
+                wrapped += 1;
+            }
+            last = pos;
+            quiet += l.iter().filter(|x| x.abs() < 1e-3).count();
+        }
+        assert!(ctl.playing.load(Ordering::Relaxed), "a loop plays on");
+        assert!(wrapped >= 4, "went round {wrapped} times");
+        // Each jump is silent for about the fades and the chain's delay.
+        assert!(quiet < wrapped * 2600, "{quiet} quiet frames");
+        // Off: it plays on to the end.
+        ctl.looping.store(false, Ordering::Relaxed);
+        for _ in 0..(48000 * 8 / 512) {
+            p.render(&mut l, &mut r);
+        }
+        assert!(!ctl.playing.load(Ordering::Relaxed));
+    }
+}
+
+#[cfg(test)]
 mod bench {
     use super::*;
     use nirumasterlab_core::output::Source;
@@ -914,6 +1051,8 @@ mod bench {
             auto_drive: 9.0,
             level: (f32::NEG_INFINITY, f32::NEG_INFINITY),
             album_level: (f32::NEG_INFINITY, f32::NEG_INFINITY),
+            mix_lufs: -100.0,
+            master_lufs: -100.0,
             audio: Some(Arc::new(Clip { l, r })),
         };
         ctl.set_program(Some(Arc::new(Program {

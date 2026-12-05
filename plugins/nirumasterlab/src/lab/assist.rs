@@ -13,7 +13,7 @@ use niruaudio::gui::theme::Palette;
 use niruaudio::shared::Shared;
 use nirumasterlab_core::easy::{Target, STYLES};
 use nirumasterlab_core::params::*;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::lab::sound::ID_SOUND as ID;
 
@@ -28,67 +28,93 @@ const PREVIOUS: u32 = 108;
 const MATCH: u32 = 109;
 const CLEAR: u32 = 110;
 
-/// The PRESETS side is shown.
-static PRESETS: AtomicBool = AtomicBool::new(false);
+const TAB_LISTEN: u32 = 111;
+
+/// The side shown: 0 ASSIST, 1 LISTEN, 2 PRESETS & SNAPSHOTS.
+static SIDE: AtomicUsize = AtomicUsize::new(0);
 
 fn header(c: &mut Canvas, rect: R, pal: &Palette) -> R {
-    let presets = PRESETS.load(Ordering::Relaxed);
-    let w = (rect.w - 6.0) / 2.0;
-    btn(
-        c,
-        ID,
-        R::new(rect.x, rect.y, w, 20.0),
-        pal,
-        "ASSIST",
-        !presets,
-        Act::Cmd(TAB_ASSIST),
-        "Style, target, suggestion, reference match",
-    );
-    btn(
-        c,
-        ID,
-        R::new(rect.x + w + 6.0, rect.y, w, 20.0),
-        pal,
-        "PRESETS & SNAPSHOTS",
-        presets,
-        Act::Cmd(TAB_PRESETS),
-        "Presets, snapshots, templates",
-    );
+    let side = SIDE.load(Ordering::Relaxed);
+    let w = (rect.w - 12.0) / 3.0;
+    for (k, (label, cmd, help)) in [
+        (
+            "ASSIST",
+            TAB_ASSIST,
+            "Style, target, suggestion, reference match",
+        ),
+        (
+            "LISTEN",
+            TAB_LISTEN,
+            "Listen through the styles, stars, blind, the listening log",
+        ),
+        (
+            "PRESETS & SNAPSHOTS",
+            TAB_PRESETS,
+            "Presets, snapshots, templates",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        btn(
+            c,
+            ID,
+            R::new(rect.x + k as f32 * (w + 6.0), rect.y, w, 20.0),
+            pal,
+            label,
+            side == k,
+            Act::Cmd(cmd),
+            help,
+        );
+    }
     R::new(rect.x, rect.y + 24.0, rect.w, rect.h - 24.0)
 }
 
 pub fn draw_panel(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     let body = R::new(rect.x, rect.y + 24.0, rect.w, rect.h - 24.0);
-    if PRESETS.load(Ordering::Relaxed) {
-        crate::lab::sound::draw(c, body, shared, pal);
-    } else {
-        clear_hits(ID);
-        draw(c, body, shared, pal);
+    match SIDE.load(Ordering::Relaxed) {
+        2 => crate::lab::sound::draw(c, body, shared, pal),
+        1 => {
+            clear_hits(ID);
+            crate::lab::listen_view::draw_tab(c, body, shared, pal);
+        }
+        _ => {
+            clear_hits(ID);
+            draw(c, body, shared, pal);
+        }
     }
     header(c, rect, pal);
 }
 
 pub fn mouse_panel(ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
     if let MouseEvent::Down { button: 1, .. } = ev {
-        match find(ID, x, y).map(|h| h.1) {
-            Some(Act::Cmd(TAB_ASSIST)) => {
-                PRESETS.store(false, Ordering::Relaxed);
-                changed();
-                return true;
-            }
-            Some(Act::Cmd(TAB_PRESETS)) => {
-                PRESETS.store(true, Ordering::Relaxed);
-                changed();
-                return true;
-            }
-            _ => {}
+        let side = match find(ID, x, y).map(|h| h.1) {
+            Some(Act::Cmd(TAB_ASSIST)) => Some(0),
+            Some(Act::Cmd(TAB_LISTEN)) => Some(1),
+            Some(Act::Cmd(TAB_PRESETS)) => Some(2),
+            _ => None,
+        };
+        if let Some(k) = side {
+            SIDE.store(k, Ordering::Relaxed);
+            changed();
+            return true;
         }
     }
-    if PRESETS.load(Ordering::Relaxed) {
-        crate::lab::sound::mouse(ev, x, y, rect, shared)
-    } else {
-        mouse(ev, x, y, shared)
+    match SIDE.load(Ordering::Relaxed) {
+        2 => crate::lab::sound::mouse(ev, x, y, rect, shared),
+        1 => {
+            let MouseEvent::Down { button: 1, .. } = ev else {
+                return false;
+            };
+            find(ID, x, y).is_some_and(|h| crate::lab::listen_view::tab_mouse(h.1))
+        }
+        _ => mouse(ev, x, y, shared),
     }
+}
+
+/// Show a side of the panel (tests and the GUI smoke test).
+pub fn show_side(k: usize) {
+    SIDE.store(k.min(2), Ordering::Relaxed);
 }
 
 fn changed() {
@@ -106,7 +132,7 @@ fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     let s = &STYLES[style];
     let lufs = shared.get(LOUDNESS);
     let word = s.word_of(lufs);
-    let top = R::new(rect.x + 2.0, rect.y + 2.0, rect.w - 4.0, 76.0);
+    let top = R::new(rect.x + 2.0, rect.y + 2.0, rect.w - 4.0, 96.0);
     panel(c, top, pal, "STYLE AND TARGET");
     btn(
         c,
@@ -164,10 +190,19 @@ fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             t.help(),
         );
     }
+    // The style's presets: its variants.
+    crate::lab::listen_view::chips(
+        c,
+        ID,
+        R::new(x, top.y + 72.0, w, 18.0),
+        pal,
+        style,
+        &shared.preset_name(),
+    );
     // Between songs (track or album level).
     crate::lab::between::draw_assist(c, ID, R::new(x, top.bottom() + 6.0, w, 36.0), pal);
     // The suggestion.
-    let mid = R::new(top.x, top.bottom() + 46.0, top.w, 66.0);
+    let mid = R::new(top.x, top.bottom() + 46.0, top.w, 54.0);
     panel(c, mid, pal, "SUGGESTED FROM THE MIXES");
     match a.suggestion() {
         Some(sg) => {
@@ -269,7 +304,7 @@ fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         Act::Cmd(CLEAR),
         "Take the match off",
     );
-    let ay = by + 26.0;
+    let ay = by + 23.0;
     let label = if matched.gains.is_empty() {
         match (&src, have_ref) {
             (Some(l), _) => format!("Ready: {l}"),
@@ -284,7 +319,9 @@ fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         format!("{name}: {}", describe(&matched.gains))
     };
     let lines = wrap(c, &label, 9.0, w - 130.0);
-    for (k, l) in lines.iter().take(2).enumerate() {
+    // As many lines as the panel holds (one on a small window).
+    let fits = (((bot.bottom() - ay - 2.0) / 13.0).floor() as usize).clamp(1, 2);
+    for (k, l) in lines.iter().take(fits).enumerate() {
         let y = ay + k as f32 * 13.0;
         c.text(Face::Sans, 9.0, x, y, Align::Left, ink(pal), 0.85, l);
     }
@@ -293,7 +330,7 @@ fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         fields::field(
             c,
             ID,
-            R::new(bot.right() - 68.0, ay, 60.0, 20.0),
+            R::new(bot.right() - 68.0, ay - 2.0, 60.0, 18.0),
             pal,
             "",
             FieldId::MatchAmount,
@@ -315,14 +352,15 @@ fn mouse(ev: MouseEvent, x: f32, y: f32, shared: &Shared) -> bool {
         a.changed();
         return true;
     }
+    if crate::lab::listen_view::chip_click(act) {
+        return true;
+    }
     match act {
-        Act::Cmd(PREV_STYLE) | Act::Cmd(NEXT_STYLE) => {
-            // In the listed order (by group), as on the Start page.
-            let step = if act == Act::Cmd(NEXT_STYLE) { 1 } else { -1 };
-            let k = nirumasterlab_core::easy::step_style(a.style_now(), step);
-            a.apply_style(k, STYLES[k].default);
-        }
-        Act::Pick(TARGET, n) => a.apply_target(Target::ALL[n.min(2)]),
+        // The style before or after (in the listed order), heard at
+        // once, mix adapted, at the same target word.
+        Act::Cmd(PREV_STYLE) => a.step_style(-1),
+        Act::Cmd(NEXT_STYLE) => a.step_style(1),
+        Act::Pick(TARGET, n) => a.audition_target(Target::ALL[n.min(2)], false),
         Act::Cmd(APPLY) => {
             if let Some(s) = a.suggestion() {
                 a.apply_suggestion(&s);

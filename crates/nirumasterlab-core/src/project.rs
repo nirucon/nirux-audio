@@ -84,6 +84,9 @@ pub struct Track {
     pub cover: String,
     /// Plugin inserts before this track's chain.
     pub inserts: Vec<Insert>,
+    /// 0.15: the range the app loops while listening (seconds from the
+    /// track's start); None: the loudest 15 seconds.
+    pub listen_loop: Option<(f64, f64)>,
 }
 
 /// A fade shape. `S` (a raised cosine) is what 0.12 used for every fade.
@@ -278,6 +281,7 @@ impl Default for Track {
             explicit: false,
             cover: String::new(),
             inserts: Vec::new(),
+            listen_loop: None,
         }
     }
 }
@@ -770,6 +774,9 @@ impl Project {
             }
             if t.marker != 0.0 {
                 o.push_str(&format!("marker = {}\n", num(t.marker)));
+            }
+            if let Some((a, b)) = t.listen_loop {
+                o.push_str(&format!("loop = {}\n", toml::nums(&[a, b])));
             }
             if t.gain != 0.0 {
                 o.push_str(&format!("gain = {}\n", num(t.gain as f64)));
@@ -1293,6 +1300,10 @@ fn read_track(t: &toml::Table) -> Track {
         explicit: t.bool("explicit", false),
         cover: t.str("cover"),
         inserts: Vec::new(),
+        listen_loop: match t.nums("loop").as_slice() {
+            [a, b] if b > a && *a >= 0.0 => Some((*a, *b)),
+            _ => None,
+        },
     }
 }
 

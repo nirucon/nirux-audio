@@ -50,6 +50,45 @@
   - **Listening package:** a folder for clients and plants with FLAC or
     Opus files, MD5 sums, the PQ list, ISRC, CD-Text, the loudness and an
     offline HTML player.
+- **NIRUMASTERLAB: hear it immediately (listen).**
+  - Choosing a style or a target on Start or in Assist plays it at once
+    while the music plays (one undo step), as the mix-fitted preset
+    MASTER ALBUM applies. Stepping styles keeps the target word; an
+    active reference match is taken off with a note. Stopped with songs
+    in: it starts on the loop. Keys: `[` `]` step the styles, 1 2 3 are
+    Dynamic, Balanced and Loud.
+  - Level matched auditions by default (LEVEL MATCHED on the Master
+    page): every candidate plays at the level of the quietest one heard,
+    in the monitor only, never in a render, measured on the loop with
+    each candidate. A line says "Loud is 3.1 LU louder than Balanced,
+    compensated -3.1 dB" and what changed ("Weight +12 %, target -11.0 ->
+    -9.5 LUFS").
+  - LOOP (L; Shift+L on the Timeline page): the loudest 15 seconds of the
+    track, or a range dragged on the position bar, kept per track in the
+    project. Switching style, variant, snapshot or before/after keeps the
+    position and the loop.
+  - Variants: a style's presets as chips under it (Start and Assist); a
+    Variants strip on the Master page with four slots (Alt+1 to Alt+4,
+    matched to each other, one undo step) and MAKE 3 VARIANTS from the
+    mixes (the closest style, the next closest, louder or more dynamic).
+  - A LISTEN side in the sound panel: listen through all styles (P, every
+    8 seconds or as set, level matched, named in the LCD), stars (F),
+    compare the starred (C), blind listening with shuffled letters and
+    REVEAL, and a listening log (time listened, LUFS on the loop, click to
+    hear again).
+  - Hold D for the delta (the master minus the level matched mix, in
+    time) or O for the original mix, level matched; or hold the buttons.
+  - Fixed: before/after, a preview or a platform no longer measure every
+    master again (they are left out of what a measurement and a render
+    depend on), and no longer make the Ready bar forget the last render.
+    They are not saved in projects and are not restored from old files.
+  - Before/after (and the delta) match with a constant gain from the
+    measured loudness of the mix and the master, so it no longer pumps;
+    the short-term meters only until they are measured.
+  - Measuring runs on its own low-priority thread, so loading the next
+    tracks never waits for it; the Ready bar shows "MEASURING 3/10" in
+    amber while the lights still show the last measurement. A new target
+    is heard at once (the drive moves with it until measured again).
 
 ## 0.14.2 (2026-12-02)
 

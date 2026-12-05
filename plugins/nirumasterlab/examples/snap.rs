@@ -14,8 +14,10 @@
 //! timeline mid-album), menu (the MORE menu open), guide, glossary,
 //! keys (the Help page's parts), codec (listening through MP3 320 on the
 //! Deliver page), refs (three references on the Tonal page), loudness
-//! (Report, LOUDNESS), stream (the streaming preview on Deezer). Run it
-//! with a temporary HOME: pro writes the app's preferences.
+//! (Report, LOUDNESS), stream (the streaming preview on Deezer), audition
+//! (variants made, two targets heard and level matched), listen (the same
+//! with the LISTEN side shown), measuring (a sound change being measured
+//! again). Run it with a temporary HOME: pro writes the app's preferences.
 use nirumasterlab::lab::{self, app, player};
 use nirumasterlab::ui;
 use std::sync::atomic::Ordering;
@@ -206,6 +208,34 @@ fn snap_app(
         }
         "loudness" => lab::loudness_view::set(true),
         "stream" => lab::codec_view::set_platform(&shared, 6),
+        // 0.15: listening: three variants, two targets heard and level
+        // matched, a star, the loop on; "listen" shows the LISTEN side.
+        "listen" | "audition" => {
+            app.make_variants();
+            let s = app.suggestion().map(|s| s.style).unwrap_or(0);
+            app.audition_style(s, nirumasterlab_core::easy::Target::Dynamic);
+            app.star_current();
+            app.audition_style(s, nirumasterlab_core::easy::Target::Loud);
+            app.star_current();
+            wait(
+                &|| {
+                    let l = app.listen();
+                    l.log.iter().all(|e| l.loudness(&e.key).is_some())
+                },
+                120,
+            );
+            std::thread::sleep(Duration::from_millis(300));
+            if state == "listen" {
+                lab::assist::show_side(1);
+            }
+        }
+        "measuring" => {
+            app.shared.edit(
+                nirumasterlab_core::params::WEIGHT,
+                45.0,
+                niruaudio::shared::Gesture::Single,
+            );
+        }
         "pro" => lab::prefs::update(|p| p.pro = true),
         // 0.15: the MORE menu open; the Help page's parts.
         "menu" => lab::tabs::open_menu(),

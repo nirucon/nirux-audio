@@ -443,6 +443,47 @@ pub fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     if ty + 100.0 < c2.bottom() {
         crate::lab::between::draw_start(c, id, R::new(c2.x, ty + 64.0, c2.w, 36.0), pal, style);
     }
+    // 0.15: the style's presets (its variants), and how to listen.
+    let vy = ty + 108.0;
+    if vy + 36.0 < c2.bottom() {
+        caption(
+            c,
+            c2.x,
+            vy,
+            pal,
+            &format!("VARIANTS OF {}", STYLES[style].name.to_uppercase()),
+        );
+        crate::lab::listen_view::chips(
+            c,
+            ID_START,
+            R::new(c2.x, vy + 12.0, c2.w, 22.0),
+            pal,
+            style,
+            &shared.preset_name(),
+        );
+        for (k, l) in [
+            "A click plays it at once (from the loudest 15 s, looped), level matched.",
+            "[ ] step the styles, 1 2 3 the targets, P listens through them all.",
+        ]
+        .iter()
+        .enumerate()
+        {
+            if vy + 48.0 + k as f32 * 12.0 > c2.bottom() {
+                break;
+            }
+            let t = fit(c, l, 8.0, c2.w);
+            c.text(
+                Face::Sans,
+                8.0,
+                c2.x,
+                vy + 40.0 + k as f32 * 12.0,
+                Align::Left,
+                ink(pal),
+                0.6,
+                &t,
+            );
+        }
+    }
 
     // ---- 3: what you release on; 4: master.
     step(c, c3.x, c3.y, pal, "3", "RELEASE ON");
@@ -514,19 +555,44 @@ pub fn mouse(ev: MouseEvent, x: f32, y: f32, _rect: R, shared: &Shared) -> bool 
         let qs = a.state().qs_style;
         let style = qs.or_else(|| a.suggestion().map(|s| s.style)).unwrap_or(0);
         crate::lab::between::start_click(a, act, style);
+        // Heard at once when the songs are in (one undo step), as the
+        // style and target clicks are.
+        if let Some(v) = crate::lab::between::clicked(act) {
+            if !a.state().project.tracks.is_empty() {
+                a.set_between(v);
+            }
+        }
         a.changed();
+        return true;
+    }
+    if crate::lab::listen_view::chip_click(act) {
         return true;
     }
     match act {
         Act::Cmd(ADD_FILES) => views::command(a, views::Cmd::AddFile, shared),
         Act::Cmd(ADD_FOLDER) => views::command(a, views::Cmd::AddFolder, shared),
         Act::Pick(REMOVE, i) => a.remove_track(i),
+        // 0.15: heard at once (mix adapted, as MASTER ALBUM makes it),
+        // keeping the target word chosen; with no songs only chosen.
         Act::Pick(STYLE, k) => {
-            let mut st = a.state();
-            st.qs_style = Some(k);
-            st.qs_target = None;
+            if a.state().project.tracks.is_empty() {
+                a.state().qs_style = Some(k);
+            } else {
+                let t = a
+                    .state()
+                    .qs_target
+                    .unwrap_or(STYLES[k.min(STYLES.len() - 1)].default);
+                a.audition_style(k, t);
+            }
         }
-        Act::Pick(TARGET, n) => a.state().qs_target = Some(Target::ALL[n.min(2)]),
+        Act::Pick(TARGET, n) => {
+            let t = Target::ALL[n.min(2)];
+            if a.state().project.tracks.is_empty() {
+                a.state().qs_target = Some(t);
+            } else {
+                a.audition_target(t, true);
+            }
+        }
         Act::Pick(BUNDLE, n) => {
             let b = Bundle::ALL[n.min(6)];
             a.state().qs_bundle = Some(b);

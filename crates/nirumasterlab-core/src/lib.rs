@@ -11,6 +11,7 @@ pub mod analysis;
 #[path = "../../../plugins/nirusample/src/audio.rs"]
 pub mod audio;
 pub mod audition;
+pub mod codec_audition;
 pub mod blocks;
 pub mod burn;
 pub mod cd;

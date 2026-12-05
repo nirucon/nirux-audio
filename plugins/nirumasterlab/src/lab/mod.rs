@@ -22,6 +22,10 @@ pub mod help;
 pub mod inserts_view;
 pub mod listen_package;
 pub mod loudness_view;
+pub mod listen;
+#[cfg(test)]
+mod listen_tests;
+pub mod listen_view;
 pub mod monitor;
 pub mod monitor_view;
 pub mod player;
@@ -142,9 +146,11 @@ pub fn widgets_for(w: f32, h: f32) -> (Vec<Widget>, Vec<u8>, R) {
     let track_h = 124.0;
     let listen_h = 50.0;
     let macros_h = 136.0;
-    let meters_h = (p.h - track_h - listen_h - macros_h - 30.0).max(200.0);
+    // 0.15: the Variants strip under the meters.
+    let strip_h = 30.0;
+    let meters_h = (p.h - track_h - listen_h - macros_h - strip_h - 36.0).max(200.0);
     let meters_w = ((p.w - 10.0) * 0.64).round();
-    let my = p.y + meters_h + 10.0;
+    let my = p.y + meters_h + strip_h + 16.0;
     let ly = my + macros_h + 10.0;
     add(
         vec![
@@ -152,6 +158,10 @@ pub fn widgets_for(w: f32, h: f32) -> (Vec<Widget>, Vec<u8>, R) {
             disp(
                 sound::ID_SOUND,
                 R::new(p.x + meters_w + 10.0, p.y, p.w - meters_w - 10.0, meters_h),
+            ),
+            disp(
+                listen_view::ID_VARIANTS,
+                R::new(p.x, p.y + meters_h + 6.0, p.w, strip_h),
             ),
         ],
         PAGE_MASTER as u8,
@@ -270,6 +280,7 @@ pub fn spec() -> EditorSpec {
         page_tabs,
         page_slot: ui::scope::PAGE,
         widget_page,
+        key_up: Some(listen::key_up),
         ..Default::default()
     }
 }
@@ -334,6 +345,7 @@ impl Plugin for LabUi {
             summary::ID_SUMMARY => summary::draw_bar(c, rect, shared, pal),
             summary::ID_READY => summary::draw_ready(c, rect, shared, pal),
             start::ID_START => start::draw(c, rect, shared, pal),
+            listen_view::ID_VARIANTS => listen_view::draw_strip(c, rect, shared, pal),
             tonal_view::ID_TONAL => tonal_view::draw(c, rect, shared, pal),
             codec_view::ID_STREAM => codec_view::draw_stream(c, rect, shared, pal),
             monitor_view::ID_MONITOR => monitor_view::draw(c, rect, shared, pal),
@@ -361,6 +373,7 @@ impl Plugin for LabUi {
             summary::ID_READY | start::ID_START => summary::look(id, shared),
             help::ID_HELP => help::look(),
             codec_view::ID_STREAM => codec_view::look_stream(shared),
+            listen_view::ID_VARIANTS => listen_view::look(shared),
             views::ID_DDP => views::look(id, shared) ^ burn_view::look(),
             _ => views::look(id, shared),
         };
@@ -432,6 +445,7 @@ impl Plugin for LabUi {
             tabs::ID_TABS => tabs::mouse(ev, ax, ay, rect, shared),
             summary::ID_SUMMARY | summary::ID_READY => summary::mouse(id, ev, ax, ay, rect, shared),
             start::ID_START => start::mouse(ev, ax, ay, rect, shared),
+            listen_view::ID_VARIANTS => listen_view::strip_mouse(ev, ax, ay, rect, shared),
             tonal_view::ID_TONAL => tonal_view::mouse(ev, ax, ay, rect, shared),
             codec_view::ID_STREAM => codec_view::mouse_stream(ev, ax, ay, shared),
             monitor_view::ID_MONITOR => monitor_view::mouse(ev, ax, ay, rect, shared),
@@ -487,6 +501,9 @@ impl Plugin for LabUi {
     }
     fn lcd_note(shared: &Shared) -> String {
         let _ = shared;
+        if let Some(n) = app::app().and_then(|a| a.listen_note()) {
+            return n;
+        }
         app::app()
             .map(|a| {
                 let st = a.state();
@@ -540,6 +557,13 @@ pub fn shortcut(ev: &KeyEvent, shared: &Shared) -> bool {
             set_page(shared, PAGE_HELP);
         }
         return true;
+    }
+    // Alt+1 to Alt+4: the variants.
+    if ev.alt && !ev.ctrl {
+        if let Some(d @ '1'..='4') = ev.ch().or_else(|| digit_of(ev.sym)) {
+            a.recall_variant(d as usize - '1' as usize);
+            return true;
+        }
     }
     if ev.ctrl {
         match ch {
@@ -607,6 +631,42 @@ pub fn shortcut(ev: &KeyEvent, shared: &Shared) -> bool {
         }
         _ => {}
     }
+    // Listening (0.15).
+    if !ev.alt {
+        let start = pg == PAGE_START;
+        match ch {
+            Some('[') => a.step_style(-1),
+            Some(']') => a.step_style(1),
+            Some(d @ '1'..='3') => {
+                let t = nirumasterlab_core::easy::Target::ALL[d as usize - '1' as usize];
+                a.audition_target(t, start);
+            }
+            Some('l') if ev.shift || pg != PAGE_TIMELINE => a.toggle_loop(),
+            Some('p') => a.toggle_cycle(),
+            Some('f') => a.star_current(),
+            Some('c') => a.compare_starred(),
+            Some('d') => a.hold(crate::engine::LISTEN_DELTA, true),
+            Some('o') => a.hold(crate::engine::LISTEN_ORIGINAL, true),
+            _ => return shortcut_page(ev, shared, pg),
+        }
+        a.changed();
+        return true;
+    }
+    shortcut_page(ev, shared, pg)
+}
+
+/// The digit of a keypad or number-row keysym (Alt can hide the text).
+fn digit_of(sym: u32) -> Option<char> {
+    match sym {
+        0x31..=0x39 => char::from_u32(sym),
+        0xffb1..=0xffb9 => char::from_u32(sym - 0xffb0 + 0x30),
+        _ => None,
+    }
+}
+
+/// The page's own keys.
+fn shortcut_page(ev: &KeyEvent, shared: &Shared, pg: usize) -> bool {
+    let Some(a) = app::app() else { return false };
     if ev.key == Some(Key::Home) && pg != PAGE_TIMELINE {
         a.seek_time(0.0);
         return true;
@@ -1258,6 +1318,7 @@ fn quick_start_steps(a: &Arc<App>, wid: &str) -> Vec<String> {
     if page(&a.shared) != PAGE_MASTER || !a.ctl.playing.load(Ordering::Relaxed) {
         fail.push("MASTER ALBUM did not go to the Master page and play".into());
     }
+    fail.extend(listen_steps(a));
     a.ctl.playing.store(false, Ordering::Relaxed);
     // A fix: a loud master for MP3 and AAC with a ceiling set too high.
     a.apply_bundle(Bundle::BandcampStreaming);
@@ -1333,6 +1394,56 @@ fn quick_start_steps(a: &Arc<App>, wid: &str) -> Vec<String> {
     let t0 = std::time::Instant::now();
     while !a.measured() && t0.elapsed().as_secs() < 120 {
         sleep_ms(100);
+    }
+    fail
+}
+
+/// Listening through the X server (0.15): `]` steps the style while it
+/// plays, D held plays the delta until let go (the kit's key release),
+/// L loops, Alt+1 recalls the first variant after MAKE 3 VARIANTS.
+fn listen_steps(a: &Arc<App>) -> Vec<String> {
+    let mut fail = Vec::new();
+    let p0 = a.shared.preset_name();
+    let _ = xdo(&["key", "bracketright"]);
+    sleep_ms(400);
+    if a.shared.preset_name() == p0 {
+        fail.push(format!("] did not change the style ({p0})"));
+    }
+    let _ = xdo(&["keydown", "d"]);
+    sleep_ms(300);
+    if a.holding() != crate::engine::LISTEN_DELTA {
+        fail.push("holding D did not play the delta".into());
+    }
+    let _ = xdo(&["keyup", "d"]);
+    sleep_ms(300);
+    if a.holding() != crate::engine::LISTEN_NORMAL {
+        fail.push("letting go of D did not end the delta".into());
+    }
+    let looped = a.looping();
+    let _ = xdo(&["key", "l"]);
+    sleep_ms(300);
+    if a.looping() == looped {
+        fail.push("L did not toggle the loop".into());
+    }
+    a.make_variants();
+    for k in [2usize, 1] {
+        let _ = xdo(&["key", &format!("alt+{k}")]);
+        sleep_ms(400);
+        let want = a
+            .state()
+            .project
+            .snapshots
+            .get(k - 1)
+            .map(|s| s.master.clone());
+        let got = a.shared.snapshot();
+        let same = want.as_ref().is_some_and(|w| {
+            (0..COUNT)
+                .filter(|&i| !PARAMS[i].keep)
+                .all(|i| (PARAMS[i].sanitize(w[i]) - got[i]).abs() < 1e-4)
+        });
+        if !same {
+            fail.push(format!("Alt+{k} did not recall variant {k}"));
+        }
     }
     fail
 }

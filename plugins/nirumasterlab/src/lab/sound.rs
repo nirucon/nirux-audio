@@ -449,7 +449,7 @@ pub fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         "MATCHED",
         matched,
         Act::Cmd(MATCH),
-        "Play snapshots level matched to the first one",
+        "Play snapshots level matched to each other (LEVEL MATCHED)",
     );
     if snaps.is_empty() {
         txt(
@@ -591,14 +591,9 @@ pub fn mouse(ev: MouseEvent, x: f32, y: f32, _rect: R, shared: &Shared) -> bool 
             a.take_snapshot(&name);
             set_scratch(FieldId::SnapshotName, "");
         }
-        Act::Cmd(MATCH) => {
-            {
-                let mut st = a.state();
-                st.snap_match = !st.snap_match;
-            }
-            a.update_match_gain();
-        }
-        Act::Row(SNAP_PICK, k) => a.recall_snapshot(k),
+        Act::Cmd(MATCH) => a.toggle_level_matched(),
+        // 0.15: a variant: one undo step, level matched to the others.
+        Act::Row(SNAP_PICK, k) => a.recall_variant(k),
         Act::Row(SNAP_DEL, k) => {
             if arm(SNAP_DEL, k) {
                 a.delete_snapshot(k);
