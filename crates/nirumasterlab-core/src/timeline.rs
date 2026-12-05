@@ -770,6 +770,18 @@ impl History {
         self.redo.last().map(|x| x.0.as_str())
     }
 
+    /// How many steps an undo can take back.
+    pub fn depth(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// Rename the last step (a gesture that went on: "Weight 40 -> 55").
+    pub fn relabel_last(&mut self, label: &str) {
+        if let Some(l) = self.undo.last_mut() {
+            l.0 = label.to_string();
+        }
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }

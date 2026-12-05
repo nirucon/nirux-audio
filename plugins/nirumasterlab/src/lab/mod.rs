@@ -22,6 +22,7 @@ pub mod player;
 pub mod playhead;
 pub mod prefs;
 pub mod sound;
+pub mod sound_undo;
 pub mod start;
 pub mod summary;
 pub mod tabs;

@@ -858,6 +858,7 @@ impl App {
     }
 
     pub fn undo(&self) {
+        let _sound = crate::lab::sound_undo::Applying::new(self);
         let mut st = self.state();
         let sound = st
             .history
@@ -883,6 +884,7 @@ impl App {
     }
 
     pub fn redo(&self) {
+        let _sound = crate::lab::sound_undo::Applying::new(self);
         let mut st = self.state();
         let sound = st
             .history
@@ -909,6 +911,7 @@ impl App {
 
     /// Go to step `n` of the history list.
     pub fn history_jump(&self, n: usize) {
+        let _sound = crate::lab::sound_undo::Applying::new(self);
         let mut st = self.state();
         let list = st.history.list();
         let done = list.iter().filter(|x| x.1).count();
@@ -973,6 +976,7 @@ impl App {
         preset: Option<&str>,
         f: impl FnOnce(&mut Project, &mut Vec<f32>),
     ) {
+        let _sound = crate::lab::sound_undo::Applying::new(self);
         let mut st = self.state();
         let mut before = st.project.clone();
         before.master = self.shared.snapshot();
@@ -1065,6 +1069,7 @@ impl App {
     }
 
     pub fn set_project(&self, p: Project) {
+        let _sound = crate::lab::sound_undo::Applying::new(self);
         self.ctl.playing.store(false, Ordering::Relaxed);
         self.ctl.seek.store(0, Ordering::Relaxed);
         // The album chain goes to the parameters.
@@ -1408,14 +1413,25 @@ impl App {
     }
 
     /// Switch to snapshot `k` (the sound only; level matched to the first
-    /// snapshot when matching is on).
+    /// snapshot when matching is on), one undoable sound step.
     pub fn recall_snapshot(&self, k: usize) {
         let Some(s) = self.state().project.snapshots.get(k).cloned() else {
             return;
         };
+        let _sound = crate::lab::sound_undo::Applying::new(self);
+        {
+            let mut st = self.state();
+            let mut before = st.project.clone();
+            before.master = self.shared.snapshot();
+            before.preset = self.shared.preset_name();
+            st.history
+                .push(&format!("{SOUND}snapshot {}", s.name), &before);
+        }
         self.shared.apply(&s.master, &s.preset, true);
         {
             let mut st = self.state();
+            st.project.master = self.shared.snapshot();
+            st.project.preset = s.preset.clone();
             for (t, c) in st.project.tracks.iter_mut().zip(&s.tracks) {
                 t.set_chain(*c);
             }
@@ -1775,6 +1791,8 @@ pub fn worker(app: Arc<App>, rx: Receiver<Job>) {
         // What the audio thread let go of is freed here.
         app.ctl.empty_trash();
         app.poll_strings();
+        // Knob turns, preset arrows and A/B slots as undo steps.
+        app.poll_sound();
         // Files dropped on the window.
         app.take_drops();
         // The track under the playhead.
