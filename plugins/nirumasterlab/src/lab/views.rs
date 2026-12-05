@@ -876,26 +876,7 @@ fn album(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             Num::End,
             Num::Marker,
         ];
-        for (k, num) in nums.iter().enumerate() {
-            let col = k % 4;
-            let r = k / 4;
-            let v = num.get(&t);
-            let text = if num.unit() == "s" {
-                format!("{v:.2} s")
-            } else {
-                format!("{v:+.1} {}", num.unit())
-            };
-            fields::field(
-                c,
-                id,
-                R::new(px + col as f32 * (cw + 8.0), y + r as f32 * row, cw, 30.0),
-                pal,
-                num.name(),
-                FieldId::Num(*num),
-                &text,
-                num.help(),
-            );
-        }
+        track_fields(c, id, px, y, cw, row, 4, &nums, &t, pal);
         y += 3.0 * row + 4.0;
         let bw = (pw - 16.0) / 3.0;
         for (k, (label, cmd, help)) in [
@@ -1082,6 +1063,48 @@ fn album(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
 
 // ---------------------------------------------------------------- track panel (master page)
 
+/// The track chain's numbers (before the album chain).
+pub const CHAIN_NUMS: [Num; 5] = [Num::Trim, Num::Offset, Num::Tilt, Num::Low, Num::Air];
+
+/// A value of a track's number as both pages show it.
+pub fn num_text(num: Num, v: f64) -> String {
+    if num.unit() == "s" {
+        format!("{v:.2} s")
+    } else {
+        format!("{v:+.1} {}", num.unit())
+    }
+}
+
+/// A track's number fields in a grid: the one component for the track
+/// chain on the Album page (with the timing) and on the Master page.
+#[allow(clippy::too_many_arguments)]
+fn track_fields(
+    c: &mut Canvas,
+    id: u32,
+    x: f32,
+    y: f32,
+    w: f32,
+    row: f32,
+    cols: usize,
+    nums: &[Num],
+    t: &nirumasterlab_core::project::Track,
+    pal: &Palette,
+) {
+    for (k, num) in nums.iter().enumerate() {
+        let (col, r) = (k % cols, k / cols);
+        fields::field(
+            c,
+            id,
+            R::new(x + col as f32 * (w + 8.0), y + r as f32 * row, w, 30.0),
+            pal,
+            num.name(),
+            FieldId::Num(*num),
+            &num_text(*num, num.get(t)),
+            num.help(),
+        );
+    }
+}
+
 fn track_panel(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     let Some(a) = app() else { return };
     let id = ID_TRACK;
@@ -1137,22 +1160,8 @@ fn track_panel(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     }
     let fx = rect.x + 520.0;
     let w = (rect.right() - fx - 12.0 - 4.0 * 8.0) / 5.0;
-    for (k, num) in [Num::Trim, Num::Offset, Num::Tilt, Num::Low, Num::Air]
-        .iter()
-        .enumerate()
-    {
-        let v = num.get(t);
-        fields::field(
-            c,
-            id,
-            R::new(fx + k as f32 * (w + 8.0), rect.y + 14.0, w, 32.0),
-            pal,
-            num.name(),
-            FieldId::Num(*num),
-            &format!("{v:+.2} {}", num.unit()),
-            num.help(),
-        );
-    }
+    // The same fields as the Album page's (one component, `track_fields`).
+    track_fields(c, id, fx, rect.y + 14.0, w, 0.0, 5, &CHAIN_NUMS, t, pal);
     caption(
         c,
         fx,
