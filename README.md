@@ -642,7 +642,11 @@ clip, ceiling, dither.
 * **Listen:** playback through PipeWire (its JACK, or ALSA), the master
   live as you turn the macros, level matched A/B against the mix and a
   reference track, and previews of the deliverables: CD 16-bit, vinyl,
-  tape, the streaming platforms' levels (approximations) and the codec.
+  tape, the streaming platforms' levels (Spotify Normal and Loud, Apple
+  Music, YouTube, Tidal, Amazon Music, Deezer, SoundCloud; from the
+  measured loudness, per track or per album) and the codec: MP3 320, MP3
+  128, AAC 256 or Opus 160 through the real encoder, in time with the
+  master, with the codec's difference.
 * **Deliver**, all at once, each with automatic checks and a report (text
   and HTML, with MD5 checksums):
   * Digital: WAV (BWF, ISRC, loudness) and FLAC (tags, ISRC, cover) at 44.1,
@@ -727,7 +731,15 @@ Timeline, Master, Advanced, Tonal, Inserts, Deliver, Disc, Report and Help.
   from project" on side A's: the same settings and the same album level,
   locked.
 * **Tonal:** the master's spectrum against a target curve per style and
-  against the reference; the monitor calibration.
+  against the reference; a reference list (switched with Shift+R, each
+  played level matched at the master's place in the song) with the
+  difference in tone, width and punch; the monitor calibration.
+* **Report, LOUDNESS:** each track's loudness over time against its
+  target, its loudness range and punch, and what every streaming
+  platform does to the track and to the album. Reports are also PDF.
+* **Listening package:** a folder for clients and plants with FLAC or
+  Opus files, MD5 sums, the PQ list, ISRC, CD-Text, the loudness and an
+  offline HTML player.
 * **Monitor strip** on every page: stereo, mono, mid, side, L/R swap,
   polarity, dim, mute, volume, pink noise, and the listening level in dB
   SPL.
@@ -748,6 +760,9 @@ Timeline, Master, Advanced, Tonal, Inserts, Deliver, Disc, Report and Help.
 | Keys | |
 | --- | --- |
 | Space, B, R | Play or stop, master or mix, the reference |
+| Shift+R, Alt+R | The next or the previous reference |
+| C, Shift+C | Listen through the next codec, back to the master |
+| X, Shift+X | Codec or master, the codec's difference |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Ctrl+S, Ctrl+O, Ctrl+N, Ctrl+R | Save, open, new, render |
 | Ctrl+1 ... Ctrl+9 | Pages |

@@ -318,3 +318,76 @@ fn the_reference_list_is_kept_switched_and_compared() {
     let _ = w.join();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_listening_package_plays_offline() {
+    let _one = TEST_APP.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("nmlab-pack-app-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut project = demo_project(&dir, 2, 5.0);
+    project.deliver.folder = dir.join("Out").to_string_lossy().to_string();
+    project.deliver.digital = true;
+    project.deliver.wav = true;
+    project.deliver.flac = false;
+    project.deliver.mp3 = false;
+    project.deliver.cd = false;
+    project.deliver.vinyl = false;
+    project.deliver.tape = false;
+    let shared = new_shared();
+    let (a, rx) = App::install(shared.clone(), Default::default(), 48000, String::new());
+    let a2 = a.clone();
+    let w = std::thread::spawn(move || app::worker(a2, rx));
+    a.set_project(project);
+    assert!(wait(|| a.measured(), 180));
+    // Before a render: a clear message.
+    let e =
+        crate::lab::listen_package::make(&a, crate::lab::listen_package::Kind::Flac).unwrap_err();
+    assert!(e.contains("Render first"), "{e}");
+    a.rendering.store(true, Ordering::Relaxed);
+    a.job(app::Job::Render);
+    assert!(wait(|| !a.rendering.load(Ordering::Relaxed), 600));
+    assert!(a.state().outcome.is_some(), "rendered");
+    // FLAC from the WAV masters.
+    let pkg = crate::lab::listen_package::make(&a, crate::lab::listen_package::Kind::Flac).unwrap();
+    let html = std::fs::read_to_string(pkg.join("index.html")).unwrap();
+    let lower = html.to_lowercase();
+    for bad in ["http:", "https:", "//cdn", "@import"] {
+        assert!(!lower.contains(bad), "{bad}");
+    }
+    for addr in nirumasterlab_core::package::addresses(&html) {
+        assert!(!addr.contains(':') && !addr.starts_with('/'), "{addr}");
+        let file = addr.replace("%20", " ");
+        assert!(pkg.join(&file).exists(), "{file} is in the package");
+    }
+    let sums = std::fs::read_to_string(pkg.join("checksums.md5")).unwrap();
+    assert_eq!(sums.lines().count(), 2);
+    for l in sums.lines() {
+        let (sum, name) = l.split_once("  ").unwrap();
+        assert!(name.ends_with(".flac"));
+        let f = pkg.join(name);
+        assert_eq!(nirumasterlab_core::md5::file_hex(&f).unwrap(), sum);
+        let d = nirumasterlab_core::decode::decode_file(&f).unwrap();
+        assert_eq!(d.rate, 48000);
+        assert!(d.channels[0].len() > 48000 * 4);
+    }
+    for want in [
+        "SEABC2600001",
+        "Procession",
+        "Ash Field",
+        "Report.pdf",
+        "LUFS",
+    ] {
+        assert!(html.contains(want), "{want}");
+    }
+    assert!(pkg.join("Report.pdf").exists() && pkg.join("Report.html").exists());
+    // Opus, when ffmpeg can.
+    if nirumasterlab_core::codec::ffmpeg_has_opus() {
+        let pkg =
+            crate::lab::listen_package::make(&a, crate::lab::listen_package::Kind::Opus).unwrap();
+        let sums = std::fs::read_to_string(pkg.join("checksums.md5")).unwrap();
+        assert!(sums.lines().all(|l| l.ends_with(".opus")));
+    }
+    a.quit.store(true, Ordering::Release);
+    let _ = w.join();
+    let _ = std::fs::remove_dir_all(&dir);
+}

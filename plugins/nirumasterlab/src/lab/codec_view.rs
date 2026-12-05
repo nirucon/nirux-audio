@@ -41,6 +41,7 @@ const PICK_CODEC: u32 = 6100;
 const PICK_HEAR: u32 = 6101;
 const PICK_PLATFORM: u32 = 6102;
 const PICK_ALBUM: u32 = 6103;
+const PICK_PACKAGE: u32 = 6104;
 
 /// Seconds around the playhead without a loop, and the most of a loop.
 pub const AROUND: f64 = 25.0;
@@ -460,6 +461,32 @@ pub fn draw_panel(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette, id: u32)
         );
         x += bw + 4.0;
     }
+    // The listening package for clients and plants (from the last render).
+    let pw = ((r.right() - x - 8.0) / 2.0).min(110.0);
+    for (k, (name, help)) in [
+        (
+            "PACKAGE FLAC",
+            "A folder for clients: FLAC, MD5, an offline player, PQ, loudness",
+        ),
+        (
+            "PACKAGE OPUS",
+            "The same with small Opus files (ffmpeg with libopus)",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        btn(
+            c,
+            id,
+            R::new(r.right() - (2 - k) as f32 * (pw + 4.0), y2, pw, 20.0),
+            pal,
+            name,
+            false,
+            Act::Pick(PICK_PACKAGE, k),
+            help,
+        );
+    }
     let mut ty = y2 + 26.0;
     let mut line = |c: &mut Canvas, s: &str, warn: bool| {
         let s = crate::lab::widgets::fit(c, s, 9.5, r.w);
@@ -545,6 +572,14 @@ pub fn mouse_panel(id: u32, ev: MouseEvent, x: f32, y: f32) -> bool {
     match find(id, x, y).map(|h| h.1) {
         Some(Act::Pick(PICK_CODEC, k)) => listen_as(a, Codec::LISTEN.get(k).copied()),
         Some(Act::Pick(PICK_HEAR, m)) => hear(a, m as u64),
+        Some(Act::Pick(PICK_PACKAGE, k)) => crate::lab::listen_package::start(
+            a,
+            if k == 1 {
+                crate::lab::listen_package::Kind::Opus
+            } else {
+                crate::lab::listen_package::Kind::Flac
+            },
+        ),
         _ => return false,
     }
     a.changed();

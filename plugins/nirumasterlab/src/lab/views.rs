@@ -273,7 +273,7 @@ pub fn draw(id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             let right = R::new(left.right() + 10.0, rect.y, rect.w - left.w - 10.0, rect.h);
             crate::lab::burn_view::draw(c, right, shared, pal);
         }
-        ID_REPORT => report_page(c, rect, pal),
+        ID_REPORT => report_page(c, rect, shared, pal),
         ID_TRANSPORT => transport(c, rect, shared, pal),
         _ => {}
     }
@@ -2014,11 +2014,31 @@ fn ddp_page(c: &mut Canvas, rect: R, pal: &Palette) {
 
 // ---------------------------------------------------------------- report
 
-fn report_page(c: &mut Canvas, rect: R, pal: &Palette) {
+fn report_page(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     let Some(a) = app() else { return };
     let id = ID_REPORT;
     let x = rect.x + 10.0;
+    // 0.15: each track's loudness over time, its range, the platforms.
+    let lb = R::new(rect.right() - 376.0, rect.y + 8.0, 120.0, 22.0);
+    crate::lab::loudness_view::draw_toggle(c, lb, pal, id);
+    if crate::lab::loudness_view::on() {
+        crate::lab::loudness_view::draw(
+            c,
+            R::new(rect.x, rect.y + 40.0, rect.w, rect.h - 44.0),
+            shared,
+            pal,
+        );
+        return;
+    }
     let st = a.state();
+    if st.outcome.is_some() {
+        crate::lab::loudness_view::draw_open_pdf(
+            c,
+            R::new(rect.right() - 376.0 - 126.0, rect.y + 8.0, 120.0, 22.0),
+            pal,
+            id,
+        );
+    }
     let Some(o) = &st.outcome else {
         txt(
             c,
@@ -2028,7 +2048,7 @@ fn report_page(c: &mut Canvas, rect: R, pal: &Palette) {
             0.75,
             "Render on the DELIVER page; each deliverable's report (measurements, checks, files",
         );
-        txt(c, x, rect.y + 36.0, pal, 0.75, "and MD5 checksums) shows here and is saved as Report.txt and Report.html next to the files.");
+        txt(c, x, rect.y + 36.0, pal, 0.75, "and MD5 checksums) shows here and is saved as Report.txt, .html and .pdf next to the files. LOUDNESS: each track's loudness now.");
         return;
     };
     let mut bx = x;
@@ -2199,6 +2219,9 @@ pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) 
     if id == ID_DELIVER && crate::lab::codec_view::mouse_panel(id, ev, x, y) {
         return true;
     }
+    if id == ID_REPORT && crate::lab::loudness_view::mouse(id, ev, x, y) {
+        return true;
+    }
     let found = find(id, x, y);
     if std::env::var_os("NIRUMASTERLAB_DEBUG").is_some() {
         eprintln!(
@@ -2267,6 +2290,7 @@ fn click(a: &crate::lab::app::App, act: Act, x: f32, r: R, double: bool, shared:
             }
         }
         Act::Tab(k) => {
+            crate::lab::loudness_view::set(false);
             let mut st = a.state();
             st.report_sel = k;
             st.report_scroll = 0;

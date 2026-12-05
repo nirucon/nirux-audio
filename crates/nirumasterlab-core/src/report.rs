@@ -1,5 +1,5 @@
-//! Reports for each deliverable, as plain text and as a self-contained
-//! HTML page (print it to PDF from a browser when a PDF is wanted): the
+//! Reports for each deliverable, as plain text, as a self-contained HTML
+//! page and (0.15) as a PDF with each track's loudness over time: the
 //! measurements per track or side, every check, the notes, the file list
 //! with sizes and MD5 checksums.
 use crate::analysis::Analysis;
@@ -245,23 +245,250 @@ code{font-size:12px}li{margin:3px 0}@media print{body{margin:0}}
         o
     }
 
+    /// The report as a PDF (our own writer, A4): the same contents as
+    /// the text, plus each track's short-term loudness over time against
+    /// its integrated loudness, with its range.
+    pub fn pdf(&self) -> Vec<u8> {
+        use crate::pdf::{Align, Column, Font, Layout};
+        let album = if self.album.is_empty() {
+            "Untitled"
+        } else {
+            &self.album
+        };
+        let mut l = Layout::new(&format!("NIRUMASTERLAB {} report: {album}", self.kind));
+        l.pdf.set_info(
+            &format!("{} report: {album}", self.kind),
+            &self.artist,
+            "NIRUMASTERLAB deliverable report",
+            &self.created,
+        );
+        l.title(&format!("{} report: {album}", self.kind));
+        let mut meta = Vec::new();
+        if !self.artist.is_empty() {
+            meta.push(("Artist".to_string(), self.artist.clone()));
+        }
+        meta.push((
+            "Made".to_string(),
+            format!(
+                "{}, NIRUMASTERLAB {}",
+                self.created,
+                env!("CARGO_PKG_VERSION")
+            ),
+        ));
+        if !self.preset.is_empty() {
+            meta.push(("Preset".to_string(), self.preset.clone()));
+        }
+        meta.push(("Verdict".to_string(), self.verdict().word().to_string()));
+        l.key_values(&meta, 90.0);
+        if !self.settings.is_empty() {
+            l.heading("Settings");
+            l.key_values(&self.settings, 140.0);
+        }
+        if !self.rows.is_empty() {
+            l.heading("Measurements");
+            let cols = [
+                Column::new("", 130.0, Align::Left),
+                Column::new("Start", 42.0, Align::Right),
+                Column::new("Length", 42.0, Align::Right),
+                Column::new("LUFS", 36.0, Align::Right),
+                Column::new("LRA", 32.0, Align::Right),
+                Column::new("TP", 36.0, Align::Right),
+                Column::new("PLR", 32.0, Align::Right),
+                Column::new("DR", 30.0, Align::Right),
+                Column::new("Max S", 36.0, Align::Right),
+                Column::new("Corr", 34.0, Align::Right),
+                Column::new("Low", 34.0, Align::Right),
+            ];
+            let rows: Vec<Vec<String>> = self
+                .rows
+                .iter()
+                .map(|r| {
+                    vec![
+                        r.name.clone(),
+                        mmss(r.start),
+                        mmss(r.seconds),
+                        db(r.a.integrated),
+                        format!("{:.1}", r.a.lra),
+                        db(r.a.true_peak),
+                        format!("{:.1}", r.a.plr),
+                        format!("{:.1}", r.a.dr),
+                        db(r.a.max_short_term),
+                        format!("{:.2}", r.a.correlation),
+                        format!("{:.2}", r.a.low_correlation),
+                    ]
+                })
+                .collect();
+            l.table(&cols, &rows);
+            l.paragraph(
+                "LUFS: BS.1770-4 integrated. LRA: EBU Tech 3342. TP: 4x true peak. PLR: true peak minus loudness. DR: a DR-style crest figure, not the official meter.",
+                Font::Helvetica,
+                7.5,
+            );
+            if self.rows.iter().any(|r| r.a.short_term_curve.len() >= 2) {
+                l.heading("Loudness over time");
+                l.paragraph(
+                    "Short-term loudness (3 s) each second; the line across is the integrated loudness, the shaded band the loudness range (10th to 95th percentile).",
+                    Font::Helvetica,
+                    8.0,
+                );
+                for r in &self.rows {
+                    lane(&mut l, r);
+                }
+            }
+        }
+        l.heading("Checks");
+        for c in &self.checks {
+            l.paragraph(
+                &format!("[{}] {}", c.level.word(), c.message),
+                Font::Helvetica,
+                9.0,
+            );
+        }
+        if !self.notes.is_empty() {
+            l.heading("Notes");
+            for n in &self.notes {
+                l.paragraph(n, Font::Helvetica, 9.0);
+            }
+        }
+        if !self.files.is_empty() {
+            l.heading("Files");
+            let cols = [
+                Column::new("File", 170.0, Align::Left),
+                Column::new("Format", 90.0, Align::Left),
+                Column::new("Bytes", 60.0, Align::Right),
+                Column::new("MD5", 175.0, Align::Left).mono(),
+            ];
+            let rows: Vec<Vec<String>> = self
+                .files
+                .iter()
+                .map(|f| {
+                    vec![
+                        f.name.clone(),
+                        f.detail.clone(),
+                        f.bytes.to_string(),
+                        f.md5.clone(),
+                    ]
+                })
+                .collect();
+            l.table(&cols, &rows);
+        }
+        l.finish()
+    }
+
     /// Write `<stem>.txt` and `<stem>.html` into `dir` (a report beside
     /// the deliverable's own, such as "ADM check").
     pub fn write_as(&self, dir: &std::path::Path, stem: &str) -> std::io::Result<()> {
         std::fs::write(dir.join(format!("{stem}.txt")), self.text())?;
-        std::fs::write(dir.join(format!("{stem}.html")), self.html())
+        std::fs::write(dir.join(format!("{stem}.html")), self.html())?;
+        std::fs::write(dir.join(format!("{stem}.pdf")), self.pdf())
     }
 
     /// Write `Report.txt`, `Report.html` and `checksums.md5` into `dir`.
     pub fn write(&self, dir: &std::path::Path) -> std::io::Result<()> {
         std::fs::write(dir.join("Report.txt"), self.text())?;
         std::fs::write(dir.join("Report.html"), self.html())?;
+        std::fs::write(dir.join("Report.pdf"), self.pdf())?;
         let mut sums = String::new();
         for f in &self.files {
             sums.push_str(&format!("{}  {}\n", f.md5, f.name));
         }
         std::fs::write(dir.join("checksums.md5"), sums)
     }
+}
+
+/// One track's short-term loudness lane in the PDF.
+fn lane(l: &mut crate::pdf::Layout, r: &Row) {
+    use crate::pdf::{Align, Font};
+    let st = &r.a.short_term_curve;
+    if st.len() < 2 {
+        return;
+    }
+    let h = 54.0;
+    l.need(h + 22.0);
+    l.space(12.0);
+    let m = l.margin;
+    let w = l.width();
+    let y0 = l.y();
+    let lra = crate::loudhist::lra(st, r.a.integrated);
+    l.pdf.text(
+        m,
+        y0,
+        Font::HelveticaBold,
+        8.5,
+        &format!(
+            "{}: {} LUFS, LRA {:.1} LU, PLR {:.1} dB",
+            r.name,
+            db(r.a.integrated),
+            lra,
+            r.a.plr
+        ),
+        Align::Left,
+    );
+    let gx = m + 30.0;
+    let gw = w - 30.0;
+    let top = y0 - 6.0;
+    let bottom = top - h;
+    let finite: Vec<f32> = st
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite() && *v > -70.0)
+        .collect();
+    let hi = finite
+        .iter()
+        .copied()
+        .fold(-70.0f32, f32::max)
+        .max(r.a.integrated)
+        .ceil()
+        + 1.0;
+    let lo = hi - 24.0;
+    let fy = |v: f32| bottom + h * ((v - lo) / (hi - lo)).clamp(0.0, 1.0);
+    let g = crate::loudhist::gated(st, r.a.integrated);
+    if let (Some(a), Some(b)) = (
+        crate::loudhist::percentile(&g, 10.0),
+        crate::loudhist::percentile(&g, 95.0),
+    ) {
+        l.pdf.rect(gx, fy(a), gw, (fy(b) - fy(a)).max(0.5), 0.9);
+    }
+    l.pdf.line(gx, bottom, gx + gw, bottom, 0.4, 0.6);
+    l.pdf.line(gx, top, gx + gw, top, 0.4, 0.8);
+    for v in [hi - 6.0, hi - 12.0, hi - 18.0] {
+        l.pdf.text(
+            gx - 4.0,
+            fy(v) - 2.5,
+            Font::Helvetica,
+            6.5,
+            &format!("{v:.0}"),
+            Align::Right,
+        );
+        l.pdf.line(gx, fy(v), gx + gw, fy(v), 0.2, 0.85);
+    }
+    if r.a.integrated.is_finite() {
+        l.pdf.line(
+            gx,
+            fy(r.a.integrated),
+            gx + gw,
+            fy(r.a.integrated),
+            0.6,
+            0.45,
+        );
+    }
+    let n = st.len();
+    let fx = |i: usize| gx + gw * i as f32 / (n - 1) as f32;
+    for i in 1..n {
+        let (a, b) = (st[i - 1], st[i]);
+        if a.is_finite() && b.is_finite() && a > -70.0 && b > -70.0 {
+            l.pdf.line(fx(i - 1), fy(a), fx(i), fy(b), 0.9, 0.0);
+        }
+    }
+    l.pdf.text(
+        gx + gw,
+        bottom - 8.0,
+        Font::Helvetica,
+        6.5,
+        &mmss(r.seconds),
+        Align::Right,
+    );
+    l.space(h + 14.0);
 }
 
 #[cfg(test)]
@@ -315,5 +542,59 @@ mod tests {
         assert!(h.contains("Grave &lt;Earth&gt; &amp; Ash"));
         assert!(h.contains("class=\"tag WARN\""));
         assert!(h.starts_with("<!doctype html>"));
+    }
+
+    #[test]
+    fn the_pdf_holds_the_report_and_the_loudness_lanes() {
+        let mut a = Analysis {
+            integrated: -12.0,
+            true_peak: -1.0,
+            plr: 11.0,
+            ..Default::default()
+        };
+        a.short_term_curve = (0..200)
+            .map(|i| -14.0 + 4.0 * ((i as f32) / 20.0).sin())
+            .collect();
+        let r = Report {
+            kind: "Digital".into(),
+            album: "Åska".into(),
+            created: "2026-12-05 12:00".into(),
+            rows: (0..30)
+                .map(|k| Row {
+                    name: format!("Track {k}"),
+                    start: k as f64 * 200.0,
+                    seconds: 200.0,
+                    a: a.clone(),
+                })
+                .collect(),
+            checks: vec![Check::pass("tp.ceiling", "fine")],
+            files: vec![FileEntry {
+                name: "01.wav".into(),
+                bytes: 1,
+                md5: "d41d8cd98f00b204e9800998ecf8427e".into(),
+                detail: "WAV".into(),
+            }],
+            ..Default::default()
+        };
+        let mut pdf = r.clone();
+        let b = pdf.pdf();
+        assert!(b.starts_with(b"%PDF-1.4"));
+        assert!(b.ends_with(b"%%EOF\n"));
+        // Thirty lanes take several pages.
+        let pages = String::from_utf8_lossy(&b).matches("/Type /Page ").count();
+        assert!(pages >= 3, "{pages} pages");
+        // Without a curve there is no lane section, and the report is
+        // still made.
+        pdf.rows
+            .iter_mut()
+            .for_each(|r| r.a.short_term_curve.clear());
+        assert!(pdf.pdf().len() < b.len());
+        let d = std::env::temp_dir().join(format!("nmlab-report-pdf-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        r.write(&d).unwrap();
+        assert!(d.join("Report.pdf").exists());
+        r.write_as(&d, "ADM check").unwrap();
+        assert!(d.join("ADM check.pdf").exists());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

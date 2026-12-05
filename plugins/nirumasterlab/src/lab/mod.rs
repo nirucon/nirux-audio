@@ -18,6 +18,8 @@ mod easy_tests;
 pub mod fields;
 pub mod help;
 pub mod inserts_view;
+pub mod listen_package;
+pub mod loudness_view;
 pub mod monitor;
 pub mod monitor_view;
 pub mod player;
