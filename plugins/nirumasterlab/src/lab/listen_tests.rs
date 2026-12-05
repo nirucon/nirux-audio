@@ -297,3 +297,153 @@ fn hearing_it_immediately() {
     let _ = w.join();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 0.15 integration: every listening aid of the four tracks (before/after,
+/// preview, every platform, codec listening, band solo, the loop, held
+/// delta and original, references, variants kept, listening through the
+/// styles) leaves the measurement and render keys alone, and every real
+/// sound setting (the detail layer's new ones too) moves them.
+#[test]
+fn only_real_sound_changes_are_measured() {
+    // Pure: the keys.
+    let dir = std::env::temp_dir().join(format!("nmlab-keys15-{}", std::process::id()));
+    let p = demo_project(&dir, 1, 1.0);
+    let t = &p.tracks[0];
+    let v = p.master.clone();
+    let mk = |vals: &[f32]| master_key(&p, t, &sound_key(vals));
+    let ko = |vals: &[f32]| {
+        let mut q = p.clone();
+        q.master = vals.to_vec();
+        key_of(&q)
+    };
+    let (m0, k0) = (mk(&v), ko(&v));
+    let mut listening = Vec::new();
+    for c in 0..3 {
+        let mut b = v.clone();
+        b[COMPARE] = c as f32;
+        listening.push(b);
+    }
+    for pv in 0..PREVIEWS.len() {
+        let mut b = v.clone();
+        b[PREVIEW] = pv as f32;
+        listening.push(b);
+    }
+    for pl in 0..=(PARAMS[PLATFORM].max as usize) {
+        let mut b = v.clone();
+        b[PREVIEW] = PREVIEW_STREAM as f32;
+        b[PLATFORM] = pl as f32;
+        listening.push(b);
+    }
+    for b in &listening {
+        assert_eq!(mk(b), m0, "a listening setting is measured");
+        assert_eq!(ko(b), k0, "a listening setting is rendered");
+    }
+    let mut q = p.clone();
+    q.references = vec!["/a.wav".into(), "/b.wav".into()];
+    q.reference_sel = 1;
+    q.tracks[0].listen_loop = Some((2.0, 9.0));
+    q.snapshots.push(nirumasterlab_core::project::Snapshot {
+        name: "Variant 1".into(),
+        preset: "x".into(),
+        master: v.clone(),
+        tracks: Vec::new(),
+    });
+    assert_eq!(key_of(&q), k0, "references, loop and variants");
+    assert_eq!(master_key(&q, &q.tracks[0], &sound_key(&v)), m0);
+    for i in (0..COUNT).filter(|&i| !is_listening(i)) {
+        let mut b = v.clone();
+        let info = &PARAMS[i];
+        b[i] = if (b[i] - info.max).abs() > 1e-3 {
+            info.max
+        } else {
+            info.min
+        };
+        assert_ne!(mk(&b), m0, "{} is a sound setting", info.key);
+        assert_ne!(ko(&b), k0, "{} renders", info.key);
+    }
+
+    // Through the app: none of them measures again.
+    let _one = TEST_APP.lock().unwrap_or_else(|e| e.into_inner());
+    let n = 2;
+    let (a, w) = setup(&dir, n, 12.0);
+    let measured = || {
+        let st = a.state();
+        (0..n)
+            .map(|i| st.info(i).map(|x| x.measured.clone()).unwrap_or_default())
+            .collect::<Vec<_>>()
+    };
+    let k0 = measured();
+    let r0 = key_of(&a.project_sound());
+    a.ctl.playing.store(true, std::sync::atomic::Ordering::Relaxed);
+    // Before/after, a preview, a platform with album normalisation.
+    views::command(&a, views::Cmd::Ab, &a.shared);
+    a.shared
+        .edit(PREVIEW, PREVIEW_STREAM as f32, Gesture::Single);
+    a.shared.edit(PLATFORM, 3.0, Gesture::Single);
+    a.ctl
+        .album_norm
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    // A codec heard (the encoder or its approximation).
+    set_page(&a.shared, crate::lab::PAGE_DELIVER);
+    crate::lab::codec_view::cycle(&a, false);
+    a.ctl.codec_hear.store(
+        crate::lab::player::HEAR_DIFFERENCE,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    set_page(&a.shared, PAGE_MASTER);
+    // A band solo, the loop, the held delta and original.
+    crate::detail::set_solo(&a.shared, nirumasterlab_core::solo::MB_LOW);
+    a.toggle_loop();
+    a.hold(crate::engine::LISTEN_DELTA, true);
+    a.hold(crate::engine::LISTEN_DELTA, false);
+    a.hold(crate::engine::LISTEN_ORIGINAL, true);
+    a.hold(crate::engine::LISTEN_ORIGINAL, false);
+    // References: added, switched.
+    let rf = dir.join("Ref.wav");
+    let (l, r) = nirumasterlab_core::presets::test_mix(48000.0, 4.0);
+    let _ = nirumasterlab_core::wav::write_file(
+        &rf,
+        48000,
+        &[&l, &r],
+        nirumasterlab_core::wav::SampleFormat::Int24,
+        &Default::default(),
+    );
+    a.state()
+        .project
+        .references
+        .extend([rf.to_string_lossy().to_string(), rf.to_string_lossy().to_string()]);
+    crate::lab::refs::step(&a, 1);
+    crate::lab::refs::step(&a, -1);
+    std::thread::sleep(Duration::from_millis(2000));
+    assert_eq!(measured(), k0, "nothing measured again");
+    assert_eq!(a.measuring(), (n, n));
+    assert_eq!(key_of(&a.project_sound()), r0, "the render still holds");
+    crate::lab::codec_view::cycle(&a, true);
+    crate::detail::set_solo(&a.shared, nirumasterlab_core::solo::NONE);
+    a.ctl.reference.store(false, std::sync::atomic::Ordering::Relaxed);
+
+    // Listening through the styles: measured once it stops, not per style.
+    a.set_cycle_secs(1.0);
+    a.toggle_cycle();
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_millis(2600) {
+        assert!(a.state().measuring.is_none(), "measuring while cycling");
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    a.toggle_cycle();
+    assert!(wait(|| a.measuring().0 == n, 180), "measured after it");
+
+    // A detail setting is a real sound change: measured again.
+    let k1 = measured();
+    a.shared.edit(PUNCH, 40.0, Gesture::Single);
+    assert!(a.measuring().0 < n, "stale at once");
+    assert!(wait(|| a.measuring().0 == n, 180), "measured again");
+    assert_ne!(measured(), k1);
+
+    a.ctl
+        .playing
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    a.quit.store(true, std::sync::atomic::Ordering::Release);
+    let _ = w.join();
+    let _ = std::fs::remove_dir_all(&dir);
+}

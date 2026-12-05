@@ -2085,7 +2085,11 @@ fn measurer(app: Arc<App>) {
             continue;
         }
         let sound = sound_key(&app.shared.snapshot());
-        if sound != last {
+        // Listening through the styles (P) changes the sound every few
+        // seconds: the album is measured again once it stops, not for
+        // every style heard (the loop's own measurement levels them).
+        let cycling = app.listen().cycle.is_some();
+        if sound != last || cycling {
             last = sound;
             since = Instant::now();
         } else if since.elapsed() > Duration::from_millis(700)

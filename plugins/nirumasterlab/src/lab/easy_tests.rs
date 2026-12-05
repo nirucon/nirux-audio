@@ -341,6 +341,35 @@ fn sound_changes_are_undo_steps() {
     assert!(last().starts_with("Sound: Between songs"), "{}", last());
     a.undo();
     assert_eq!(get(LEVEL_MATCH), lm);
+    // 0.15: the detail layer's settings are steps like any knob.
+    let d1 = depth();
+    a.shared.edit(PUNCH, 10.0, Gesture::Begin);
+    a.shared.edit(PUNCH, 40.0, Gesture::End);
+    assert!(wait(|| depth() == d1 + 1, 5), "a detail knob is a step");
+    assert!(last().starts_with("Sound: Punch"), "{}", last());
+    a.shared.edit(MS_ON, 1.0, Gesture::Single);
+    assert!(wait(|| depth() == d1 + 2, 5), "a stage switch is a step");
+    a.undo();
+    a.undo();
+    assert_eq!((get(PUNCH), get(MS_ON)), (0.0, 0.0));
+    // A band solo is listening: no step.
+    crate::detail::set_solo(&a.shared, nirumasterlab_core::solo::EQ_LOW);
+    std::thread::sleep(Duration::from_millis(300));
+    crate::detail::set_solo(&a.shared, nirumasterlab_core::solo::NONE);
+    assert_eq!(depth(), d1);
+    // Listen's auditions and variant recalls are one step each (the
+    // poll does not record them a second time).
+    a.audition_style(0, nirumasterlab_core::easy::Target::Loud);
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(depth(), d1 + 1, "{:?}", a.state().history.list());
+    a.store_variant(0);
+    a.edit_sound("Weight", None, |_, m| m[WEIGHT] = 12.0);
+    let n = depth();
+    a.recall_variant(0);
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(depth(), n + 1, "{:?}", a.state().history.list());
+    a.undo();
+    assert_eq!(get(WEIGHT), 12.0);
     a.quit.store(true, std::sync::atomic::Ordering::Relaxed);
     let _ = w.join();
     let _ = std::fs::remove_dir_all(&dir);
