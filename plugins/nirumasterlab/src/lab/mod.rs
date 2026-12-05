@@ -62,6 +62,7 @@ pub const PAGES: &[&str] = &[
 pub const PAGE_ALBUM: usize = 0;
 pub const PAGE_TIMELINE: usize = 1;
 pub const PAGE_MASTER: usize = 2;
+pub const PAGE_ADVANCED: usize = 3;
 pub const PAGE_TONAL: usize = 4;
 pub const PAGE_INSERTS: usize = 5;
 pub const PAGE_DELIVER: usize = 6;
@@ -326,6 +327,7 @@ impl Plugin for LabUi {
             timeline_view::ID_TIMELINE => timeline_view::draw(c, rect, shared, pal),
             sound::ID_SOUND => assist::draw_panel(c, rect, shared, pal),
             tabs::ID_TABS => tabs::draw(c, rect, shared, pal),
+            summary::ID_SUMMARY if tabs::menu_open() => tabs::draw_menu(c, rect, shared, pal),
             summary::ID_SUMMARY => summary::draw_bar(c, rect, shared, pal),
             summary::ID_READY => summary::draw_ready(c, rect, shared, pal),
             start::ID_START => start::draw(c, rect, shared, pal),
@@ -351,7 +353,9 @@ impl Plugin for LabUi {
             timeline_view::ID_TIMELINE => timeline_view::look(shared),
             monitor_view::ID_MONITOR => monitor_view::look(shared),
             tabs::ID_TABS => tabs::look(shared),
-            summary::ID_SUMMARY | summary::ID_READY | start::ID_START => summary::look(id, shared),
+            summary::ID_SUMMARY => summary::look(id, shared) ^ tabs::look(shared).rotate_left(7),
+            summary::ID_READY | start::ID_START => summary::look(id, shared),
+            help::ID_HELP => help::look(),
             views::ID_DDP => views::look(id, shared) ^ burn_view::look(),
             _ => views::look(id, shared),
         };
@@ -359,6 +363,9 @@ impl Plugin for LabUi {
     }
     fn display_mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
         let (ax, ay) = (x + rect.x, y + rect.y);
+        if let Ok(mut h) = HOVER.lock() {
+            *h = Some((id, ax, ay));
+        }
         // A press outside the field being edited commits it.
         if let MouseEvent::Down { .. } = ev {
             if let Some(f) = fields::editing() {
@@ -366,6 +373,17 @@ impl Plugin for LabUi {
                     widgets::find(id, ax, ay).is_some_and(|h| h.1 == widgets::Act::Field(f));
                 if !inside {
                     fields::commit(shared);
+                }
+            }
+        }
+        // The MORE menu takes the click on it; one elsewhere closes it.
+        if let MouseEvent::Down { .. } = ev {
+            if tabs::menu_open() {
+                if id == summary::ID_SUMMARY {
+                    return tabs::menu_mouse(ev, ax, ay, shared);
+                }
+                if id != tabs::ID_TABS {
+                    tabs::close_menu();
                 }
             }
         }
@@ -411,7 +429,7 @@ impl Plugin for LabUi {
             start::ID_START => start::mouse(ev, ax, ay, rect, shared),
             tonal_view::ID_TONAL => tonal_view::mouse(ev, ax, ay, rect, shared),
             monitor_view::ID_MONITOR => monitor_view::mouse(ev, ax, ay, rect, shared),
-            help::ID_HELP => false,
+            help::ID_HELP => help::mouse(ev, ax, ay, rect, shared),
             views::ID_INSERTS => inserts_view::mouse(ev, ax, ay, rect, shared),
             views::ID_DDP if burn_view::mouse(ev, ax, ay, rect, shared) => true,
             _ => views::mouse(id, ev, x, y, rect, shared),
@@ -479,13 +497,36 @@ impl Plugin for LabUi {
     }
 }
 
+/// The display and point the mouse was last over (for F1 on a control).
+static HOVER: std::sync::Mutex<Option<(u32, f32, f32)>> = std::sync::Mutex::new(None);
+
+/// The glossary entry of the control under the mouse: a knob or switch
+/// (the kit tells which), else the help line of the app's own control.
+fn hovered_entry(shared: &Shared) -> Option<usize> {
+    let p = shared.hover_param.load(Ordering::Relaxed);
+    if p != usize::MAX {
+        return help::entry_for_param(p);
+    }
+    let (id, x, y) = HOVER.lock().ok().and_then(|h| *h)?;
+    let (_, _, text) = widgets::find(id, x, y)?;
+    help::entry_for_text(text)
+}
+
 /// The keyboard shortcuts (the Help page lists them).
 pub fn shortcut(ev: &KeyEvent, shared: &Shared) -> bool {
     let Some(a) = app::app() else { return false };
     let pg = page(shared);
     let ch = ev.ch().map(|c| c.to_ascii_lowercase());
-    // F1 (0xffbe) or '?' toggles the help page.
+    // F1 (0xffbe) or '?' toggles the help page; over a control whose word
+    // the glossary explains, it opens that entry.
     if ev.sym == 0xffbe || (ch == Some('?') && !ev.ctrl) {
+        if pg != PAGE_HELP {
+            if let Some(e) = hovered_entry(shared) {
+                BEFORE_HELP.store(pg, Ordering::Relaxed);
+                help::show(shared, help::GLOSSARY, Some(e));
+                return true;
+            }
+        }
         if pg == PAGE_HELP {
             set_page(shared, BEFORE_HELP.load(Ordering::Relaxed));
         } else {
@@ -509,14 +550,18 @@ pub fn shortcut(ev: &KeyEvent, shared: &Shared) -> bool {
                 a.paste_settings(Some(sel));
             }
             Some(d @ '1'..='9') => {
-                let k = d as usize - '1' as usize;
-                if k < PAGES.len() {
+                // The n-th page on screen (the tabs, then the MORE menu).
+                if let Some(k) = tabs::page_for_ctrl(d as usize - '0' as usize) {
+                    tabs::close_menu();
                     set_page(shared, k);
                 }
             }
             _ => return false,
         }
         a.changed();
+        return true;
+    }
+    if ev.key == Some(Key::Escape) && tabs::close_menu() {
         return true;
     }
     if ev.key == Some(Key::Escape) && pg == PAGE_HELP {

@@ -1,25 +1,210 @@
-//! The Help page (F1 or ?): every keyboard shortcut and the mouse on the
-//! timeline, in two columns.
-use crate::lab::widgets::{caption, ink, txt};
+//! The Help page (F1 or ?): how to master an album in five steps, the
+//! words explained (a glossary), and every key grouped by task. F1 or ?
+//! over a control whose meaning is in the glossary opens its entry (a
+//! knob through the kit's `hover_param`, a control on the app's own
+//! displays through the help line under the mouse).
+use crate::lab::summary::wrap;
+use crate::lab::widgets::{btn, caption, clear_hits, find, ink, txt, Act};
 use niruaudio::gui::canvas::{Align, Canvas, Face, R};
+use niruaudio::gui::editor::MouseEvent;
 use niruaudio::gui::theme::Palette;
+use niruaudio::shared::Shared;
+use nirumasterlab_core::params::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub const ID_HELP: u32 = 22;
 
+const SECTION: u32 = 1;
+const ENTRY: u32 = 2;
+
+pub const GUIDE: usize = 0;
+pub const GLOSSARY: usize = 1;
+pub const KEYS: usize = 2;
+const SECTIONS: [&str; 3] = [
+    "MASTER AN ALBUM IN 5 STEPS",
+    "WORDS EXPLAINED",
+    "KEYS AND MOUSE",
+];
+
+static SHOWN: AtomicUsize = AtomicUsize::new(GUIDE);
+/// The glossary entry lit (usize::MAX: none).
+static PICKED: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+/// The five steps, each a title and a few plain sentences.
+pub const STEPS: &[(&str, &str)] = &[
+    (
+        "Add your songs",
+        "Drop the mixes (24-bit or 32-bit float WAV, no limiter on the master bus, peaks around -3 dBFS) or their folder on the window, or press ADD on the Start page. Put them in order on the Album page.",
+    ),
+    (
+        "Choose a style and how loud",
+        "On the Start page the style marked * is the one your mixes sound like. Dynamic, Balanced or Loud set the loudness for it. Between songs: Even sets every song to the target; Keep the album's dynamics keeps quiet songs quiet.",
+    ),
+    (
+        "Listen and adjust",
+        "MASTER ALBUM plays the result on the Master page. B compares before and after at equal loudness. Turn Weight, Air, Glue and the other knobs by ear; every change is one undo step (Ctrl+Z, Ctrl+Y).",
+    ),
+    (
+        "Check that it is ready",
+        "The Ready tab lists every check: OK, CHECK (look at it) or FIX (it breaks a rule). A FIX button repairs it in one step that Ctrl+Z takes back.",
+    ),
+    (
+        "Make the files",
+        "Choose what you release on (Start step 3 or the Deliver page) and press RENDER (Ctrl+R). Masters go to ~/Music/Masters/<album>/; the Report page lists what was made and measured.",
+    ),
+];
+
+/// A glossary entry: the term, its explanation, and words in a control's
+/// help line that point at it (lower case).
+pub struct Entry {
+    pub term: &'static str,
+    pub text: &'static str,
+    pub words: &'static [&'static str],
+}
+
+pub const GLOSSARY_ENTRIES: &[Entry] = &[
+    Entry {
+        term: "LUFS",
+        text: "Loudness Units relative to Full Scale: how loud a song sounds on average, measured as streaming services and broadcasters do (ITU BS.1770). -9 LUFS is louder than -14 LUFS. The loudness target and the meters use it.",
+        words: &["lufs", "loudness", "target"],
+    },
+    Entry {
+        term: "LU",
+        text: "Loudness Unit: one step on the LUFS scale, the same size as a decibel. \"3 LU louder\" means 3 dB louder in loudness.",
+        words: &[" lu ", " lu)", " lu,", "spread"],
+    },
+    Entry {
+        term: "True peak",
+        text: "The highest level the waveform reaches between the samples, as a player's converter rebuilds it. Plain sample peaks can miss it, and codecs and cheap players can clip above 0 dBTP.",
+        words: &["true peak", "ceiling"],
+    },
+    Entry {
+        term: "dBTP",
+        text: "Decibels true peak: the true peak against full scale. A ceiling of -1 dBTP keeps the highest true peak 1 dB under clipping, the usual rule for streaming.",
+        words: &["dbtp"],
+    },
+    Entry {
+        term: "PLR (peak to loudness)",
+        text: "Peak to loudness ratio: the true peak minus the loudness, in dB. 12 dB or more keeps the punch; under about 8 dB the master is very dense and squashed.",
+        words: &["plr", "peak to loudness"],
+    },
+    Entry {
+        term: "LRA (loudness range)",
+        text: "How far the loudness moves between the quiet and loud parts of a song, in LU. Ambient and classical often have 10 LU or more, dense metal 3 to 5.",
+        words: &["lra", "loudness range"],
+    },
+    Entry {
+        term: "Crest factor",
+        text: "The peak level minus the average (RMS) level, in dB: how spiky the sound is. Limiting and clipping lower it.",
+        words: &["crest"],
+    },
+    Entry {
+        term: "Dither",
+        text: "Very quiet noise added when the word length is cut (24 to 16 bits for CD), so the quietest details fade away smoothly instead of turning into distortion. Only at the very last step.",
+        words: &["dither"],
+    },
+    Entry {
+        term: "Noise shaping",
+        text: "Dither whose noise is moved up to where the ear hears it least, so it sounds quieter. Used once, at the final 16-bit step.",
+        words: &["noise shaping", "shaped"],
+    },
+    Entry {
+        term: "M/S (mid and side)",
+        text: "Mid is what both speakers share (the centre), side is the difference between them (the width). Width, Side air and Mono below work on mid and side.",
+        words: &["mid/side", "m/s", "side", "width", "mono", "stereo"],
+    },
+    Entry {
+        term: "ISRC",
+        text: "International Standard Recording Code: a 12-character code per recording (CC-XXX-YY-NNNNN) from your national ISRC agency or distributor. It goes into the files, the DDP and the CD.",
+        words: &["isrc"],
+    },
+    Entry {
+        term: "UPC / EAN",
+        text: "The barcode number of the release (12 or 13 digits). Distributors and CD plants ask for it; it goes into the DDP as the disc's catalogue number.",
+        words: &["upc", "ean", "barcode", "catalog"],
+    },
+    Entry {
+        term: "DDP",
+        text: "Disc Description Protocol: the folder a CD plant presses from, an image of the whole disc with its track starts, ISRCs and CD-Text, and a checksum. Safer than a burnt CD-R.",
+        words: &["ddp"],
+    },
+    Entry {
+        term: "CD-Text",
+        text: "The album, artist and song titles written on the CD itself, shown by players that read it.",
+        words: &["cd-text", "cd text"],
+    },
+    Entry {
+        term: "PQ sheet",
+        text: "The list of a CD's track starts, lengths, pauses and ISRCs. The plant checks the disc against it. NIRUMASTERLAB writes it with the plant papers.",
+        words: &["pq sheet", "pq"],
+    },
+    Entry {
+        term: "Pregap",
+        text: "The pause before a track starts on a CD (index 0). Usually 2 seconds before track 1; songs that run into each other have none.",
+        words: &["pregap", "index", "gap"],
+    },
+    Entry {
+        term: "Codec",
+        text: "The method that makes a file smaller (MP3, AAC, Opus). It leaves out what it expects you not to hear and can raise the peaks, so the codec check measures the true peak after encoding.",
+        words: &["codec", "mp3", "aac", "opus"],
+    },
+    Entry {
+        term: "Normalisation",
+        text: "Streaming services turn loud songs down (and some turn quiet ones up) to about the same loudness: Spotify and YouTube about -14 LUFS, Apple Music -16. A master far louder only gets turned down and loses punch.",
+        words: &["normalis", "normaliz", "platform", "streaming"],
+    },
+    Entry {
+        term: "Limiter push (Drive)",
+        text: "How hard the master is pushed into the limiter, on top of what the loudness target already sets. More push is louder and denser; the limiter keeps the ceiling.",
+        words: &["drive", "push", "limiter"],
+    },
+    Entry {
+        term: "Streaming check (ADM style)",
+        text: "An AAC round trip like Apple's Digital Masters check: the master is encoded and decoded again, and the true peak and clipping after it are reported per song.",
+        words: &["adm", "apple digital", "round trip"],
+    },
+    Entry {
+        term: "Between songs (track or album level)",
+        text: "Even (track level): every song is set to the loudness target. Keep the album's dynamics (album level): the loudest song lands on the target and the others keep their distance to it, so a quiet interlude stays quiet.",
+        words: &["between songs", "album level", "track level", "level match", "album's dynamics"],
+    },
+];
+
+/// The keys, grouped by task.
 pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
     (
-        "EVERYWHERE",
+        "PLAY AND COMPARE",
         &[
             ("Space", "Play or stop"),
             ("B", "Before or after, at equal loudness"),
             ("Shift+B", "Leave before/after (the master as it is)"),
             ("R", "The reference track"),
+            ("Home", "To the start of the album"),
+        ],
+    ),
+    (
+        "PAGES",
+        &[
+            ("Ctrl+1", "Start"),
+            ("Ctrl+2", "Album"),
+            ("Ctrl+3", "Timeline"),
+            ("Ctrl+4", "Master"),
+            ("Ctrl+5", "Ready"),
+            ("Ctrl+6", "Deliver"),
+            ("Ctrl+7", "Advanced"),
+            ("Ctrl+8", "Tonal"),
+            ("Ctrl+9", "Inserts"),
+            ("F1 or ?", "Help; over a control: what its word means"),
+            ("Escape", "Close the MORE menu or the help"),
+        ],
+    ),
+    (
+        "PROJECT AND UNDO",
+        &[
             ("Ctrl+Z / Ctrl+Y", "Undo / redo (also Ctrl+Shift+Z)"),
             ("Ctrl+S", "Save the project"),
             ("Ctrl+O / Ctrl+N", "Open / new project"),
             ("Ctrl+R", "Render every deliverable"),
-            ("Ctrl+1 ... Ctrl+9", "Go to a page"),
-            ("F1 or ?", "This page (again: back)"),
             ("Drop files", "Mixes or a folder from a file manager"),
         ],
     ),
@@ -74,37 +259,304 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
     ),
 ];
 
+/// The page keys as listed (for the test that they match the tabs).
+pub fn page_keys() -> Vec<(String, String)> {
+    SHORTCUTS
+        .iter()
+        .filter(|g| g.0 == "PAGES")
+        .flat_map(|g| g.1.iter().map(|(k, w)| (k.to_string(), w.to_string())))
+        .collect()
+}
+
+/// The glossary entry a help line or a parameter points at.
+pub fn entry_for_text(text: &str) -> Option<usize> {
+    let t = format!(" {} ", text.to_lowercase());
+    // The longest matching word wins ("true peak" over "peak").
+    let mut best: Option<(usize, usize)> = None;
+    for (i, e) in GLOSSARY_ENTRIES.iter().enumerate() {
+        for w in e.words {
+            if t.contains(w) && best.is_none_or(|b| w.len() > b.1) {
+                best = Some((i, w.len()));
+            }
+        }
+    }
+    best.map(|b| b.0)
+}
+
+/// The glossary entry of a parameter (a knob or switch).
+pub fn entry_for_param(p: usize) -> Option<usize> {
+    let term = match p {
+        LOUDNESS => "LUFS",
+        CEILING => "dBTP",
+        DRIVE | LIM_RELEASE | CLIP => "Limiter push (Drive)",
+        WIDTH | SIDE_AIR | MONO_BELOW => "M/S (mid and side)",
+        DITHER => "Dither",
+        LEVEL_MATCH => "Between songs (track or album level)",
+        PLATFORM => "Normalisation",
+        PREVIEW => "Codec",
+        _ => {
+            let info = PARAMS.get(p)?;
+            return entry_for_text(&format!("{} {}", info.name, info.help));
+        }
+    };
+    GLOSSARY_ENTRIES.iter().position(|e| e.term == term)
+}
+
+/// Show the Help page at a section (and a glossary entry).
+pub fn show(shared: &Shared, section: usize, entry: Option<usize>) {
+    SHOWN.store(section.min(KEYS), Ordering::Relaxed);
+    PICKED.store(entry.unwrap_or(usize::MAX), Ordering::Relaxed);
+    crate::lab::set_page(shared, crate::lab::PAGE_HELP);
+}
+
+pub fn look() -> u64 {
+    (SHOWN.load(Ordering::Relaxed) as u64) << 40 ^ PICKED.load(Ordering::Relaxed) as u64
+}
+
 pub fn draw(c: &mut Canvas, rect: R, pal: &Palette) {
+    clear_hits(ID_HELP);
+    let shown = SHOWN.load(Ordering::Relaxed);
+    let x0 = rect.x + 16.0;
+    let mut bx = x0;
+    for (i, s) in SECTIONS.iter().enumerate() {
+        let w = c.text_width(Face::Sans, 8.0, s, 0.7) + 34.0;
+        btn(
+            c,
+            ID_HELP,
+            R::new(bx, rect.y + 8.0, w, 22.0),
+            pal,
+            s,
+            i == shown,
+            Act::Pick(SECTION, i),
+            "A part of the help",
+        );
+        bx += w + 6.0;
+    }
+    c.text(
+        Face::Sans,
+        8.5,
+        rect.right() - 16.0,
+        rect.y + 14.0,
+        Align::Right,
+        ink(pal),
+        0.6,
+        "F1 or ? over a control explains its word. F1 again: back to the page",
+    );
+    let body = R::new(rect.x, rect.y + 40.0, rect.w, rect.h - 40.0);
+    match shown {
+        GUIDE => draw_guide(c, body, pal),
+        GLOSSARY => draw_glossary(c, body, pal),
+        _ => draw_keys(c, body, pal),
+    }
+}
+
+fn draw_guide(c: &mut Canvas, rect: R, pal: &Palette) {
+    let x = rect.x + 16.0;
+    let w = (rect.w * 0.62).min(720.0);
+    let mut y = rect.y + 4.0;
+    for (n, (title, text)) in STEPS.iter().enumerate() {
+        c.circle(x + 11.0, y + 11.0, 11.0, pal.accent, 0.9);
+        c.text(
+            Face::Sans,
+            12.0,
+            x + 11.0,
+            y + 3.0,
+            Align::Center,
+            pal.lcd_bg,
+            1.0,
+            &format!("{}", n + 1),
+        );
+        c.text_spaced(
+            Face::Sans,
+            10.0,
+            x + 32.0,
+            y + 4.0,
+            Align::Left,
+            ink(pal),
+            1.0,
+            &title.to_uppercase(),
+            1.0,
+        );
+        y += 22.0;
+        for l in wrap(c, text, 9.5, w) {
+            txt(c, x + 32.0, y, pal, 0.85, &l);
+            y += 14.0;
+        }
+        y += 14.0;
+    }
+    let sx = x + w + 60.0;
+    if sx + 200.0 < rect.right() {
+        caption(c, sx, rect.y + 6.0, pal, "SEE ALSO");
+        let tips = [
+            "Hover over any control: a line explains it.",
+            "F1 over it: the word in WORDS EXPLAINED.",
+            "The Ready tab names what to fix before you release.",
+            "Ctrl+Z takes back any step, knob turns too.",
+            "PRO (top right) shows every page as a tab.",
+        ];
+        for (i, t) in tips.iter().enumerate() {
+            let lines = wrap(c, t, 9.0, rect.right() - sx - 16.0);
+            for (k, l) in lines.iter().enumerate() {
+                c.text(
+                    Face::Sans,
+                    9.0,
+                    sx,
+                    rect.y + 22.0 + i as f32 * 32.0 + k as f32 * 13.0,
+                    Align::Left,
+                    ink(pal),
+                    0.75,
+                    l,
+                );
+            }
+        }
+    }
+}
+
+fn draw_glossary(c: &mut Canvas, rect: R, pal: &Palette) {
+    let picked = PICKED.load(Ordering::Relaxed);
+    let cols = 2;
+    let gap = 24.0;
+    let col_w = (rect.w - 32.0 - gap) / cols as f32;
+    let term_w = 150.0;
+    let mut y = [rect.y + 2.0; 2];
+    // Fill the first column to about half the height, then the second.
+    let half = GLOSSARY_ENTRIES.len().div_ceil(2);
+    for (i, e) in GLOSSARY_ENTRIES.iter().enumerate() {
+        let col = usize::from(i >= half);
+        let x = rect.x + 16.0 + col as f32 * (col_w + gap);
+        let lines = wrap(c, e.text, 8.5, col_w - term_w - 8.0);
+        let h = 12.0 * lines.len().max(1) as f32 + 6.0;
+        let r = R::new(x - 4.0, y[col] - 2.0, col_w + 8.0, h);
+        if i == picked {
+            c.rrect(r, 3.0, pal.accent, 0.3);
+        }
+        c.text(
+            Face::Sans,
+            9.0,
+            x,
+            y[col],
+            Align::Left,
+            ink(pal),
+            1.0,
+            e.term,
+        );
+        for (k, l) in lines.iter().enumerate() {
+            c.text(
+                Face::Sans,
+                8.5,
+                x + term_w,
+                y[col] + k as f32 * 12.0,
+                Align::Left,
+                ink(pal),
+                0.8,
+                l,
+            );
+        }
+        crate::lab::widgets::hit(ID_HELP, r, Act::Pick(ENTRY, i), "");
+        y[col] += h + 2.0;
+    }
+}
+
+fn draw_keys(c: &mut Canvas, rect: R, pal: &Palette) {
     let x0 = rect.x + 16.0;
     let col_w = (rect.w - 48.0) / 2.0;
-    caption(
-        c,
-        x0,
-        rect.y + 10.0,
-        pal,
-        "KEYBOARD AND MOUSE (F1 OR ? AGAIN: BACK TO THE PAGE)",
-    );
     let mut col = 0usize;
-    let mut y = rect.y + 34.0;
-    let rows_per_col = ((rect.h - 50.0) / 15.0) as usize;
+    let mut y = rect.y + 2.0;
+    let rows_per_col = ((rect.h - 10.0) / 14.0) as usize;
     let mut used = 0usize;
     for (title, rows) in SHORTCUTS {
         if used + rows.len() + 2 > rows_per_col && col == 0 {
             col = 1;
-            y = rect.y + 34.0;
+            y = rect.y + 2.0;
             used = 0;
         }
         let x = x0 + col as f32 * (col_w + 16.0);
         caption(c, x, y, pal, title);
-        y += 15.0;
+        y += 14.0;
         used += 1;
         for (k, what) in rows.iter() {
             c.text(Face::Mono, 9.0, x, y, Align::Left, ink(pal), 1.0, k);
             txt(c, x + 170.0, y - 1.0, pal, 0.85, what);
-            y += 15.0;
+            y += 14.0;
             used += 1;
         }
-        y += 8.0;
+        y += 6.0;
         used += 1;
+    }
+}
+
+pub fn mouse(ev: MouseEvent, x: f32, y: f32, _rect: R, shared: &Shared) -> bool {
+    let MouseEvent::Down { button: 1, .. } = ev else {
+        return false;
+    };
+    match find(ID_HELP, x, y).map(|h| h.1) {
+        Some(Act::Pick(SECTION, i)) => {
+            SHOWN.store(i, Ordering::Relaxed);
+            PICKED.store(usize::MAX, Ordering::Relaxed);
+        }
+        Some(Act::Pick(ENTRY, i)) => PICKED.store(i, Ordering::Relaxed),
+        _ => return false,
+    }
+    let _ = shared;
+    if let Some(a) = crate::lab::app::app() {
+        a.changed();
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_glossary_has_the_words_and_controls_point_at_them() {
+        let want = [
+            "LUFS",
+            "LU",
+            "True peak",
+            "dBTP",
+            "PLR",
+            "LRA",
+            "Crest",
+            "Dither",
+            "Noise shaping",
+            "M/S",
+            "ISRC",
+            "UPC",
+            "DDP",
+            "CD-Text",
+            "PQ sheet",
+            "Pregap",
+            "Codec",
+            "Normalisation",
+        ];
+        for w in want {
+            assert!(
+                GLOSSARY_ENTRIES.iter().any(|e| e.term.starts_with(w)),
+                "no {w}"
+            );
+        }
+        let term = |i: Option<usize>| i.map(|i| GLOSSARY_ENTRIES[i].term);
+        assert_eq!(term(entry_for_param(LOUDNESS)), Some("LUFS"));
+        assert_eq!(term(entry_for_param(CEILING)), Some("dBTP"));
+        assert_eq!(term(entry_for_param(DITHER)), Some("Dither"));
+        assert_eq!(term(entry_for_param(WIDTH)), Some("M/S (mid and side)"));
+        assert_eq!(term(entry_for_param(DRIVE)), Some("Limiter push (Drive)"));
+        assert_eq!(
+            term(entry_for_text("The highest true peak after MP3")),
+            Some("True peak")
+        );
+        assert_eq!(
+            term(entry_for_text("PLR 7.2 dB: very dense")),
+            Some("PLR (peak to loudness)")
+        );
+        assert_eq!(
+            term(entry_for_text("A DDP image for the plant")),
+            Some("DDP")
+        );
+        assert_eq!(term(entry_for_text("Play or stop")), None);
+        // Every entry says something and the steps are five.
+        assert!(GLOSSARY_ENTRIES.iter().all(|e| e.text.len() > 40));
+        assert_eq!(STEPS.len(), 5);
     }
 }
