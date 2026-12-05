@@ -533,11 +533,15 @@ impl App {
             .iter()
             .any(|p| p.name == e.preset);
         let label = e.label.clone();
-        self.audition(&label, factory.then_some(e.preset.as_str()), |_, m| {
+        let style = nirumasterlab_core::easy::style_of_preset(&e.preset);
+        self.audition(&label, factory.then_some(e.preset.as_str()), |p, m| {
             for (i, v) in e.values.iter().enumerate().take(COUNT) {
                 if !PARAMS[i].keep {
                     m[i] = *v;
                 }
+            }
+            if let Some(k) = style {
+                p.style = STYLES[k].category.to_string();
             }
         });
     }
@@ -557,11 +561,16 @@ impl App {
         let factory = nirumasterlab_core::presets::factory()
             .iter()
             .any(|p| p.name == s.preset);
+        let style = nirumasterlab_core::easy::style_of_preset(&s.preset);
         self.audition(&s.name, factory.then_some(s.preset.as_str()), |p, m| {
             for (i, v) in s.master.iter().enumerate().take(COUNT) {
                 if !PARAMS[i].keep {
                     m[i] = *v;
                 }
+            }
+            // The style follows the variant (Assist shows it).
+            if let Some(k) = style {
+                p.style = STYLES[k].category.to_string();
             }
             for (t, c) in p.tracks.iter_mut().zip(&s.tracks) {
                 t.set_chain(*c);

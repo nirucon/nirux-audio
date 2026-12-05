@@ -1682,7 +1682,8 @@ fn deliver_page(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         c,
         &folder.to_string_lossy(),
         9.5,
-        (rect.w - 860.0).max(160.0),
+        // Up to COLLECT..., the leftmost of the five buttons on the right.
+        (rect.w - 912.0).max(80.0),
     );
     let qn = a.state().queue.len();
     let has_range = a.state().range.is_some();

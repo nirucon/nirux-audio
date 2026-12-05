@@ -217,6 +217,10 @@ fn hearing_it_immediately() {
     let steps = a.state().history.list().len();
     shortcut(&key("2", true), &a.shared);
     assert!(same_sound(&a, &snaps[1].master), "Alt+2");
+    // The style shown follows the variant.
+    if let Some(k) = nirumasterlab_core::easy::style_of_preset(&snaps[1].preset) {
+        assert_eq!(a.style_now(), k, "{}", snaps[1].preset);
+    }
     assert_eq!(a.state().history.list().len(), steps + 1);
     a.undo();
     assert!(same_sound(&a, &snaps[0].master));
