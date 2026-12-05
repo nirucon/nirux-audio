@@ -1,0 +1,13 @@
+# Classical and orchestral: transparent, the full dynamic range kept, only the peaks caught.
+name = "Concert Hall"
+category = "Jazz and Classical"
+
+[params]
+loudness = -18
+weight = 0
+warmth = 5
+air = 10
+glue = 0
+width = 10
+clarity = 5
+lim_release = 400

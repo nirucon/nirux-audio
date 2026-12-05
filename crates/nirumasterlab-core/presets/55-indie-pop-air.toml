@@ -1,0 +1,14 @@
+# Indie pop: airy and light, gentle glue, a softer low end and more room between the hits.
+name = "Indie Pop Air"
+category = "Pop and Modern"
+
+[params]
+loudness = -11
+weight = -5
+warmth = 20
+air = 35
+glue = 20
+width = 30
+clarity = 25
+side_air = 20
+tape = 10

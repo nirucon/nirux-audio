@@ -1,0 +1,16 @@
+# Hip hop: a heavy, round low end, punchy drums, the vocal clear and centred.
+name = "Hip Hop Boom"
+category = "Hip Hop"
+
+[params]
+loudness = -9.5
+weight = 45
+warmth = 25
+warmth_kind = "Transformer"
+air = 10
+glue = 40
+glue_attack = 30
+width = 5
+clarity = 35
+deess = 25
+mono_below = 150

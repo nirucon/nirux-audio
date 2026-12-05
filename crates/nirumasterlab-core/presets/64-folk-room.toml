@@ -1,0 +1,13 @@
+# Folk band in a room: wide and airy, the room kept, the lows lean and the peaks free.
+name = "Folk Room"
+category = "Acoustic and Folk"
+
+[params]
+loudness = -16
+weight = -20
+warmth = 20
+air = 30
+glue = 5
+width = 25
+clarity = 15
+side_air = 25

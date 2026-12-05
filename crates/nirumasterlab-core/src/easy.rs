@@ -72,7 +72,18 @@ pub struct Style {
     pub mix: MixPrior,
     /// Words in an album's genre that point at this style.
     pub words: &'static [&'static str],
+    /// The group it is listed under (`GROUPS`).
+    pub group: usize,
+    /// Between songs: keep the album's dynamics (album level: the loudest
+    /// song on the target, the others keep their distance) by default,
+    /// rather than every song even on the target (track level).
+    pub album_dynamics: bool,
 }
+
+/// The groups the styles are listed in (Start, Assist, Tonal, docs).
+pub const GROUPS: [&str; 2] = ["Heavy and dark", "General"];
+pub const HEAVY: usize = 0;
+pub const GENERAL: usize = 1;
 
 /// The typical mix of a style (hand voiced; see `suggest`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -94,13 +105,15 @@ const fn prior(low_db: f32, high_db: f32, lra: f32, correlation: f32) -> MixPrio
 
 pub const STYLES: &[Style] = &[
     Style {
-        name: "Dark ambient",
+        name: "Dark Ambient",
         category: "Dark Ambient",
         preset: "Abyssal Space",
         lufs: [-20.0, -17.0, -14.0],
         default: Target::Dynamic,
         mix: prior(0.0, -3.0, 10.0, 0.4),
         words: &["dark ambient", "ambient", "ritual", "soundscape"],
+        group: HEAVY,
+        album_dynamics: true,
     },
     Style {
         name: "Drone",
@@ -110,24 +123,30 @@ pub const STYLES: &[Style] = &[
         default: Target::Dynamic,
         mix: prior(1.0, -3.0, 8.0, 0.5),
         words: &["drone"],
+        group: HEAVY,
+        album_dynamics: true,
     },
     Style {
-        name: "Dungeon synth",
+        name: "Dungeon Synth",
         category: "Dungeon Synth",
         preset: "Dungeon Tape Hiss",
         lufs: [-18.0, -14.0, -12.0],
         default: Target::Balanced,
         mix: prior(-1.0, -3.0, 6.0, 0.6),
         words: &["dungeon", "medieval", "fantasy synth"],
+        group: HEAVY,
+        album_dynamics: false,
     },
     Style {
-        name: "Funeral doom",
+        name: "Funeral Doom",
         category: "Funeral Doom",
         preset: "Funeral Procession",
         lufs: [-18.0, -15.0, -12.0],
         default: Target::Balanced,
         mix: prior(2.0, -2.5, 7.0, 0.6),
         words: &["funeral"],
+        group: HEAVY,
+        album_dynamics: true,
     },
     Style {
         name: "Doom",
@@ -137,54 +156,66 @@ pub const STYLES: &[Style] = &[
         default: Target::Balanced,
         mix: prior(2.0, -2.0, 5.0, 0.7),
         words: &["doom"],
+        group: HEAVY,
+        album_dynamics: false,
     },
     Style {
-        name: "Sludge and stoner",
+        name: "Sludge and Stoner",
         category: "Sludge and Stoner",
         preset: "Sludge Swamp",
         lufs: [-13.0, -11.0, -9.5],
         default: Target::Loud,
         mix: prior(2.5, -1.5, 4.0, 0.75),
         words: &["sludge", "stoner"],
+        group: HEAVY,
+        album_dynamics: false,
     },
     Style {
-        name: "Death metal",
+        name: "Death Metal",
         category: "Death Metal",
         preset: "Death Metal Modern",
         lufs: [-13.0, -10.5, -9.0],
         default: Target::Loud,
         mix: prior(0.5, 1.0, 3.5, 0.75),
         words: &["death metal", "deathgrind", "grind"],
+        group: HEAVY,
+        album_dynamics: false,
     },
     Style {
-        name: "Black metal",
+        name: "Black Metal",
         category: "Black Metal",
         preset: "Second Wave Frost",
         lufs: [-14.0, -11.0, -9.5],
         default: Target::Balanced,
         mix: prior(-2.0, 1.5, 4.0, 0.7),
         words: &["black metal", "black"],
+        group: HEAVY,
+        album_dynamics: false,
     },
     Style {
-        name: "Death industrial",
+        name: "Death Industrial",
         category: "Death Industrial",
         preset: "Rust Furnace",
         lufs: [-14.0, -11.0, -9.0],
         default: Target::Balanced,
         mix: prior(1.5, -1.0, 5.0, 0.65),
         words: &["death industrial", "power electronics", "noise"],
+        group: HEAVY,
+        album_dynamics: false,
     },
     Style {
-        name: "Industrial and EBM",
+        name: "Industrial",
         category: "Industrial",
         preset: "Steel Pulse EBM",
         lufs: [-13.0, -10.5, -9.0],
         default: Target::Loud,
         mix: prior(1.0, 0.5, 4.0, 0.7),
         words: &["industrial", "ebm", "electro"],
+        group: HEAVY,
+        album_dynamics: false,
     },
     Style {
-        name: "Gothic and darkwave",
+        name: "Gothic and Darkwave",
         category: "Gothic and Darkwave",
         preset: "Gothic Rock Velvet",
         lufs: [-14.0, -11.0, -9.5],
@@ -198,24 +229,30 @@ pub const STYLES: &[Style] = &[
             "coldwave",
             "post-punk",
         ],
+        group: HEAVY,
+        album_dynamics: false,
     },
     Style {
-        name: "Pagan and neofolk",
+        name: "Pagan and Neofolk",
         category: "Pagan and Neofolk",
         preset: "Pagan Hearth",
         lufs: [-18.0, -14.0, -12.0],
         default: Target::Balanced,
         mix: prior(-1.0, 0.0, 7.0, 0.65),
         words: &["pagan", "neofolk", "folk", "nordic"],
+        group: HEAVY,
+        album_dynamics: false,
     },
     Style {
-        name: "Vintage tape",
+        name: "Vintage",
         category: "Vintage",
         preset: "70s Tape Warmth",
         lufs: [-16.0, -14.0, -11.0],
         default: Target::Balanced,
         mix: prior(0.0, -2.0, 6.0, 0.7),
         words: &["vintage", "70s", "80s", "retro"],
+        group: HEAVY,
+        album_dynamics: false,
     },
     Style {
         name: "Transparent",
@@ -225,15 +262,178 @@ pub const STYLES: &[Style] = &[
         default: Target::Balanced,
         mix: prior(0.0, 0.0, 6.0, 0.7),
         words: &[],
+        group: GENERAL,
+        album_dynamics: false,
+    },
+    Style {
+        name: "Rock",
+        category: "Rock",
+        preset: "Rock Arena",
+        lufs: [-13.0, -10.5, -9.0],
+        default: Target::Balanced,
+        mix: prior(0.5, 1.5, 6.5, 0.85),
+        words: &[
+            "rock",
+            "punk",
+            "grunge",
+            "alternative",
+            "indie rock",
+            "hard rock",
+        ],
+        group: GENERAL,
+        album_dynamics: false,
+    },
+    Style {
+        name: "Pop and Modern",
+        category: "Pop and Modern",
+        preset: "Modern Pop Sheen",
+        lufs: [-12.0, -10.0, -8.5],
+        default: Target::Balanced,
+        mix: prior(1.5, 3.0, 4.0, 0.8),
+        words: &["pop", "r&b", "rnb", "soul", "dance pop", "k-pop"],
+        group: GENERAL,
+        album_dynamics: false,
+    },
+    Style {
+        name: "Electronic",
+        category: "Electronic",
+        preset: "Club Master",
+        lufs: [-12.0, -10.0, -8.0],
+        default: Target::Balanced,
+        mix: prior(3.0, 2.0, 3.5, 0.6),
+        words: &[
+            "electronic",
+            "electronica",
+            "techno",
+            "house",
+            "trance",
+            "edm",
+            "synthwave",
+            "drum and bass",
+            "dubstep",
+        ],
+        group: GENERAL,
+        album_dynamics: false,
+    },
+    Style {
+        name: "Hip Hop",
+        category: "Hip Hop",
+        preset: "Hip Hop Boom",
+        lufs: [-12.0, -9.5, -8.0],
+        default: Target::Balanced,
+        mix: prior(4.5, 0.0, 4.5, 0.85),
+        words: &[
+            "hip hop", "hip-hop", "hiphop", "rap", "trap", "boom bap", "grime",
+        ],
+        group: GENERAL,
+        album_dynamics: false,
+    },
+    Style {
+        name: "Acoustic and Folk",
+        category: "Acoustic and Folk",
+        preset: "Acoustic Natural",
+        lufs: [-18.0, -15.0, -12.0],
+        default: Target::Balanced,
+        mix: prior(-2.5, 0.5, 9.0, 0.85),
+        words: &[
+            "acoustic",
+            "singer-songwriter",
+            "singer songwriter",
+            "americana",
+            "country",
+            "bluegrass",
+            "folk rock",
+            "indie folk",
+        ],
+        group: GENERAL,
+        album_dynamics: false,
+    },
+    Style {
+        name: "Jazz and Classical",
+        category: "Jazz and Classical",
+        preset: "Concert Hall",
+        lufs: [-23.0, -18.0, -14.0],
+        default: Target::Balanced,
+        mix: prior(-1.0, -1.5, 13.0, 0.6),
+        words: &[
+            "jazz",
+            "classical",
+            "orchestral",
+            "orchestra",
+            "chamber",
+            "opera",
+            "choir",
+            "piano",
+            "soundtrack",
+            "score",
+        ],
+        group: GENERAL,
+        album_dynamics: true,
+    },
+    Style {
+        name: "Spoken Word and Podcast",
+        category: "Spoken Word and Podcast",
+        preset: "Podcast Voice",
+        lufs: [-19.0, -16.0, -14.0],
+        default: Target::Balanced,
+        mix: prior(-3.5, -1.0, 6.0, 0.97),
+        words: &[
+            "spoken word",
+            "spoken",
+            "podcast",
+            "audiobook",
+            "audio book",
+            "poetry",
+            "speech",
+            "radio play",
+        ],
+        group: GENERAL,
+        album_dynamics: false,
     },
 ];
 
-/// The style index by name (or category), case-insensitive.
+/// Names styles had before 0.15 (kept in settings files and projects).
+const OLD_NAMES: [(&str, &str); 2] = [
+    ("Industrial and EBM", "Industrial"),
+    ("Vintage tape", "Vintage"),
+];
+
+/// The style index by name (or category, or a name from before 0.15),
+/// case-insensitive.
 pub fn style_index(name: &str) -> Option<usize> {
-    let n = name.trim();
+    let mut n = name.trim();
+    if let Some(o) = OLD_NAMES.iter().find(|o| o.0.eq_ignore_ascii_case(n)) {
+        n = o.1;
+    }
     STYLES
         .iter()
         .position(|s| s.name.eq_ignore_ascii_case(n) || s.category.eq_ignore_ascii_case(n))
+}
+
+/// The styles in the order they are listed: by group (`GROUPS`), each in
+/// its own order. Every list of styles uses this order.
+pub fn listed() -> Vec<usize> {
+    let mut v: Vec<usize> = (0..STYLES.len()).collect();
+    v.sort_by_key(|&i| STYLES[i].group);
+    v
+}
+
+/// The name a preset category is shown under: its style's name (the
+/// "Start" category is the Transparent style), else the category.
+pub fn style_label(category: &str) -> &str {
+    STYLES
+        .iter()
+        .find(|s| s.category.eq_ignore_ascii_case(category.trim()))
+        .map(|s| s.name)
+        .unwrap_or(category)
+}
+
+/// The next (or previous, `step` -1) style in the listed order.
+pub fn step_style(cur: usize, step: i32) -> usize {
+    let l = listed();
+    let n = l.len() as i32;
+    let at = l.iter().position(|&i| i == cur).unwrap_or(0) as i32;
+    l[((at + step) % n + n) as usize % l.len()]
 }
 
 /// The style a preset belongs to (by its category), when it has one.
@@ -495,16 +695,109 @@ mod tests {
     #[test]
     fn genre_words_pick_the_most_specific_style() {
         let name = |g: &str| style_of_genre(g).map(|i| STYLES[i].name);
-        assert_eq!(name("Funeral Doom"), Some("Funeral doom"));
+        assert_eq!(name("Funeral Doom"), Some("Funeral Doom"));
         assert_eq!(name("Doom"), Some("Doom"));
-        assert_eq!(name("Atmospheric Black Metal"), Some("Black metal"));
-        assert_eq!(name("Dark Ambient"), Some("Dark ambient"));
-        assert_eq!(name("Death Industrial"), Some("Death industrial"));
+        assert_eq!(name("Atmospheric Black Metal"), Some("Black Metal"));
+        assert_eq!(name("Dark Ambient"), Some("Dark Ambient"));
+        assert_eq!(name("Death Industrial"), Some("Death Industrial"));
         assert_eq!(name(""), None);
-        assert_eq!(name("Jazz"), None);
+        assert_eq!(name("Polka"), None);
         assert_eq!(
             style_of_preset("Grave Earth Tape").map(|i| STYLES[i].name),
-            Some("Funeral doom")
+            Some("Funeral Doom")
+        );
+        // The general styles, without taking the dark ones' words.
+        assert_eq!(name("Jazz"), Some("Jazz and Classical"));
+        assert_eq!(name("Indie Rock"), Some("Rock"));
+        assert_eq!(name("Gothic Rock"), Some("Gothic and Darkwave"));
+        assert_eq!(name("Stoner Rock"), Some("Sludge and Stoner"));
+        assert_eq!(name("Neofolk"), Some("Pagan and Neofolk"));
+        assert_eq!(name("Indie Folk"), Some("Acoustic and Folk"));
+        assert_eq!(name("EBM"), Some("Industrial"));
+        assert_eq!(name("Techno"), Some("Electronic"));
+        assert_eq!(name("Hip Hop"), Some("Hip Hop"));
+        assert_eq!(name("Podcast"), Some("Spoken Word and Podcast"));
+        assert_eq!(name("Synth Pop"), Some("Pop and Modern"));
+    }
+
+    /// One name per style everywhere: the style's name is its preset
+    /// category (what the preset menu and the Tonal page show), except
+    /// Transparent, whose presets sit under "Start" and are shown as
+    /// Transparent; old names still find their style.
+    #[test]
+    fn one_name_per_style_everywhere() {
+        let cats: Vec<String> = crate::presets::factory()
+            .into_iter()
+            .map(|p| p.category)
+            .collect();
+        let mut names = std::collections::HashSet::new();
+        for s in STYLES {
+            assert!(names.insert(s.name.to_lowercase()), "{} twice", s.name);
+            if s.name != "Transparent" {
+                assert_eq!(s.name, s.category);
+            }
+            assert!(cats.contains(&s.category.to_string()), "{}", s.name);
+            assert_eq!(style_label(s.category), s.name);
+            assert_eq!(style_index(s.name), style_index(s.category));
+            assert!(!s.name.contains('&') && !s.name.contains('/'), "{}", s.name);
+        }
+        assert_eq!(style_label("Start"), "Transparent");
+        assert_eq!(style_label("Delivery"), "Delivery");
+        assert_eq!(style_index("Industrial and EBM"), style_index("Industrial"));
+        assert_eq!(style_index("Vintage tape"), style_index("Vintage"));
+        assert_eq!(style_index("dark ambient"), style_index("Dark Ambient"));
+        // Every style is listed once, the heavy group first.
+        let l = listed();
+        assert_eq!(l.len(), STYLES.len());
+        let groups: Vec<usize> = l.iter().map(|&i| STYLES[i].group).collect();
+        assert!(groups.windows(2).all(|w| w[0] <= w[1]));
+        assert_eq!(STYLES[l[0]].group, HEAVY);
+        assert!(GROUPS.len() == 2 && STYLES.iter().all(|s| s.group < GROUPS.len()));
+        // The arrows walk the listed order and wrap.
+        let first = l[0];
+        let last = *l.last().unwrap();
+        assert_eq!(step_style(last, 1), first);
+        assert_eq!(step_style(first, -1), last);
+        assert_eq!(step_style(l[3], 1), l[4]);
+    }
+
+    #[test]
+    fn general_styles_and_the_album_dynamics_default() {
+        let general: Vec<&str> = STYLES
+            .iter()
+            .filter(|s| s.group == GENERAL && s.name != "Transparent")
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(
+            general,
+            [
+                "Rock",
+                "Pop and Modern",
+                "Electronic",
+                "Hip Hop",
+                "Acoustic and Folk",
+                "Jazz and Classical",
+                "Spoken Word and Podcast"
+            ]
+        );
+        let ps = crate::presets::factory();
+        for n in &general {
+            let k = ps.iter().filter(|p| &p.category == n).count();
+            assert_eq!(k, 3, "{n}: {k} presets");
+        }
+        let album: Vec<&str> = STYLES
+            .iter()
+            .filter(|s| s.album_dynamics)
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(
+            album,
+            [
+                "Dark Ambient",
+                "Drone",
+                "Funeral Doom",
+                "Jazz and Classical"
+            ]
         );
     }
 

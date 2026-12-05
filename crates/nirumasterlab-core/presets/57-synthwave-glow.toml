@@ -1,0 +1,16 @@
+# Synthwave: warm analogue synths, a soft tape top, wide pads and an eighties glow.
+name = "Synthwave Glow"
+category = "Electronic"
+
+[params]
+loudness = -10.5
+weight = 20
+warmth = 35
+warmth_kind = "Tube"
+air = 10
+glue = 30
+width = 35
+clarity = 20
+tape = 25
+tape_speed = "15 ips"
+tape_formula = "Chrome"

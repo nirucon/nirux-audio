@@ -1,0 +1,15 @@
+# Deep house and ambient techno: a rounded low end, space and width, the groove left breathing.
+name = "Deep House Space"
+category = "Electronic"
+
+[params]
+loudness = -11
+weight = 30
+warmth = 25
+air = 5
+glue = 20
+glue_attack = 30
+width = 40
+clarity = 15
+side_air = 25
+mono_below = 140

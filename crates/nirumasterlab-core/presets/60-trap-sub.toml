@@ -1,0 +1,15 @@
+# Trap: a deep 808 sub held in mono, crisp hats, loud and dense with the clipper working.
+name = "Trap Sub"
+category = "Hip Hop"
+
+[params]
+loudness = -8.5
+weight = 55
+warmth = 10
+air = 30
+glue = 50
+glue_attack = 15
+width = 15
+clarity = 30
+clip = 45
+mono_below = 180

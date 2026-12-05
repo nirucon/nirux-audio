@@ -1,0 +1,16 @@
+# Club: a big, mono sub and kick, a crisp top, loud and punchy for big systems.
+name = "Club Master"
+category = "Electronic"
+
+[params]
+loudness = -9.5
+weight = 40
+warmth = 10
+warmth_kind = "Console"
+air = 25
+glue = 45
+glue_attack = 30
+width = 20
+clarity = 30
+clip = 30
+mono_below = 160

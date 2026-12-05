@@ -1,0 +1,15 @@
+# Garage and punk rock: raw and forward, bright guitars, a lean low end, clipped hard.
+name = "Garage Rock Edge"
+category = "Rock"
+
+[params]
+loudness = -10
+weight = -10
+warmth = 25
+warmth_kind = "Transformer"
+air = 30
+glue = 45
+glue_attack = 15
+width = -10
+clarity = 40
+clip = 40

@@ -1,0 +1,14 @@
+# Acoustic: natural guitars and voice, very light glue, an open top and the dynamics kept.
+name = "Acoustic Natural"
+category = "Acoustic and Folk"
+
+[params]
+loudness = -15
+weight = -20
+warmth = 15
+air = 30
+glue = 10
+width = 20
+clarity = 35
+deess = 20
+mud_freq = 250

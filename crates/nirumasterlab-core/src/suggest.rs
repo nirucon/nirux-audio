@@ -156,6 +156,12 @@ pub fn distance(f: &Features, s: &Style) -> f32 {
     a * a + b * b + c * c + d * d
 }
 
+/// What a general style (rock, pop, jazz...) adds to its distance: it is
+/// suggested only when a mix fits it clearly better than every heavy and
+/// dark style, so the suggestion for dark material stays as it was
+/// before the general styles came (0.15).
+pub const GENERAL_MARGIN: f32 = 0.75;
+
 /// The styles from the closest; a genre that names a style puts it first.
 pub fn ranked(f: &Features, genre: &str) -> Vec<(usize, f32)> {
     let mut v: Vec<(usize, f32)> = STYLES
@@ -163,7 +169,14 @@ pub fn ranked(f: &Features, genre: &str) -> Vec<(usize, f32)> {
         .enumerate()
         // The transparent master is a choice, not a style a mix sounds like.
         .filter(|(_, s)| s.category != "Start")
-        .map(|(i, s)| (i, distance(f, s)))
+        .map(|(i, s)| {
+            let bias = if s.group == crate::easy::GENERAL {
+                GENERAL_MARGIN
+            } else {
+                0.0
+            };
+            (i, distance(f, s) + bias)
+        })
         .collect();
     if let Some(g) = crate::easy::style_of_genre(genre) {
         for p in v.iter_mut() {
@@ -362,20 +375,90 @@ mod tests {
     fn the_closest_style_follows_the_mix() {
         assert_eq!(
             name(ranked(&feat(0.0, -3.0, 11.0, 0.35), "")[0].0),
-            "Dark ambient"
+            "Dark Ambient"
         );
         assert_eq!(
             name(ranked(&feat(-2.0, 1.5, 4.0, 0.7), "")[0].0),
-            "Black metal"
+            "Black Metal"
         );
         assert_eq!(name(ranked(&feat(2.0, -2.0, 5.0, 0.7), "")[0].0), "Doom");
         // The genre wins.
         let r = ranked(&feat(0.0, -3.0, 11.0, 0.35), "Funeral Doom");
-        assert_eq!(name(r[0].0), "Funeral doom");
+        assert_eq!(name(r[0].0), "Funeral Doom");
         // Transparent is never suggested.
         assert!(ranked(&feat(0.0, 0.0, 6.0, 0.7), "")
             .iter()
             .all(|p| STYLES[p.0].category != "Start"));
+    }
+
+    /// The general styles (0.15) are suggested for mixes that sound like
+    /// them, and never take a mix that sounds like a heavy or dark style:
+    /// around every dark style's typical mix the winner is the one the
+    /// ranking without the general styles picks.
+    #[test]
+    fn general_styles_fit_their_mixes_and_leave_dark_ones_alone() {
+        use crate::easy::{GENERAL, HEAVY};
+        for (i, s) in STYLES.iter().enumerate() {
+            if s.group != GENERAL || s.category == "Start" {
+                continue;
+            }
+            let m = s.mix;
+            let r = ranked(&feat(m.low_db, m.high_db, m.lra, m.correlation), "");
+            assert_eq!(r[0].0, i, "{}: {}", s.name, name(r[0].0));
+        }
+        let dark_only = |f: &Features| -> usize {
+            STYLES
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.group == HEAVY)
+                .map(|(i, s)| (i, distance(f, s)))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .unwrap()
+                .0
+        };
+        let mut tried = 0;
+        for s in STYLES.iter().filter(|s| s.group == HEAVY) {
+            let m = s.mix;
+            for dl in [-1.0, 0.0, 1.0] {
+                for dh in [-1.0, 0.0, 1.0] {
+                    for dr in [-1.5, 0.0, 1.5] {
+                        for dc in [-0.08, 0.0, 0.08] {
+                            let f = feat(
+                                m.low_db + dl,
+                                m.high_db + dh,
+                                m.lra + dr,
+                                (m.correlation + dc).min(1.0),
+                            );
+                            let want = dark_only(&f);
+                            let got = ranked(&f, "")[0].0;
+                            assert_eq!(
+                                got,
+                                want,
+                                "near {}: {} instead of {}",
+                                s.name,
+                                name(got),
+                                name(want)
+                            );
+                            tried += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(tried > 1000);
+        // A bright, dense, centred pop mix and a wide, very dynamic
+        // classical one.
+        let pop = ranked(&feat(1.8, 3.2, 4.2, 0.82), "");
+        assert_eq!(name(pop[0].0), "Pop and Modern");
+        let cl = ranked(&feat(-1.2, -1.2, 14.0, 0.58), "");
+        assert_eq!(name(cl[0].0), "Jazz and Classical");
+        let talk = ranked(&feat(-4.0, -1.5, 6.5, 0.98), "");
+        assert_eq!(name(talk[0].0), "Spoken Word and Podcast");
+        // The genre still wins.
+        assert_eq!(
+            name(ranked(&feat(1.8, 3.2, 4.2, 0.82), "Black Metal")[0].0),
+            "Black Metal"
+        );
     }
 
     #[test]
