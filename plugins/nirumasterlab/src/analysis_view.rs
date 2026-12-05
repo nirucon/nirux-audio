@@ -150,11 +150,11 @@ fn update(st: &mut State, shared: &Shared) {
     let p: Vec<f32> = st.buf[..N / 2].iter().map(|c| c.norm_sqr()).collect();
     let db = |e: f32| 10.0 * (e.max(1e-20)).log10();
     let step = 2f32.powf(1.0 / 24.0);
-    for i in 0..FAST {
+    for (i, x) in st.fast.iter_mut().enumerate() {
         let f = fast_freq(i);
         let v = db(band_power(&p, f / step, f * step, hz));
         // Up at once, down at about 20 dB a second.
-        st.fast[i] = v.max(st.fast[i] - 2.0);
+        *x = v.max(*x - 2.0);
     }
     let third = 2f32.powf(1.0 / 6.0);
     for (i, f) in THIRD_OCTAVES.iter().enumerate() {
@@ -466,6 +466,10 @@ fn with_state<T>(shared: &Shared, f: impl FnOnce(&mut State) -> T) -> Option<T> 
     let key = shared as *const Shared as usize;
     let mut all = STATES.lock().ok()?;
     if !all.iter().any(|s| s.key == key) {
+        // Editors come and go (a plugin's window): keep the last few.
+        if all.len() >= 4 {
+            all.remove(0);
+        }
         all.push(State::new(key));
     }
     all.iter_mut().find(|s| s.key == key).map(f)
