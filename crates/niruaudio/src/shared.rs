@@ -129,6 +129,9 @@ pub struct Shared {
     drops: Mutex<Vec<FileDrop>>,
     /// A drag with files is over the window (the drop target can light up).
     pub drag_over: AtomicBool,
+    /// The parameter of the control under the mouse (a knob, switch or
+    /// toggle), `usize::MAX` for none: a plugin's help key can explain it.
+    pub hover_param: std::sync::atomic::AtomicUsize,
 }
 
 /// Files dropped on the window: absolute paths and where (logical pixels).
@@ -205,6 +208,7 @@ impl Shared {
             paste_request: Mutex::new(None),
             drops: Mutex::new(Vec::new()),
             drag_over: AtomicBool::new(false),
+            hover_param: std::sync::atomic::AtomicUsize::new(usize::MAX),
         }
     }
 

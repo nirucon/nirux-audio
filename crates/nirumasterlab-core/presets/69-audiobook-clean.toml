@@ -1,0 +1,15 @@
+# Audiobook: a natural, clean voice for long listening, gentle levelling, quiet room tone left alone.
+name = "Audiobook Clean"
+category = "Spoken Word and Podcast"
+
+[params]
+loudness = -18
+weight = -15
+warmth = 10
+air = 5
+glue = 30
+width = -60
+clarity = 30
+deess = 35
+mono_below = 250
+lowcut = 60

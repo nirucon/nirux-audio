@@ -371,34 +371,45 @@ pub fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     );
     let cols = 2;
     let sw = (c2.w - 6.0) / cols as f32;
-    let shown_styles: Vec<usize> = (0..STYLES.len()).collect();
-    let bh = 22.0;
-    for (n, &k) in shown_styles.iter().enumerate() {
-        let r = R::new(
-            c2.x + (n % cols) as f32 * (sw + 6.0),
-            c2.y + 44.0 + (n / cols) as f32 * (bh + 4.0),
-            sw,
-            bh,
-        );
-        let s = &STYLES[k];
-        let suggested = sugg.as_ref().is_some_and(|x| x.style == k);
-        let label = if suggested {
-            format!("{} *", s.name.to_uppercase())
-        } else {
-            s.name.to_uppercase()
-        };
-        choice(
-            c,
-            r,
-            pal,
-            &label,
-            "",
-            chosen == Some(k),
-            Act::Pick(STYLE, k),
-            "Choose this style (* the mixes suggest it)",
-        );
+    let bh = 20.0;
+    // The styles by group ("Heavy and dark", "General"), each under its
+    // caption, in the order every list uses (`easy::listed`).
+    let mut gy = c2.y + 40.0;
+    for (g, gname) in nirumasterlab_core::easy::GROUPS.iter().enumerate() {
+        let shown_styles: Vec<usize> = nirumasterlab_core::easy::listed()
+            .into_iter()
+            .filter(|&k| STYLES[k].group == g)
+            .collect();
+        caption(c, c2.x, gy, pal, &gname.to_uppercase());
+        gy += 11.0;
+        for (n, &k) in shown_styles.iter().enumerate() {
+            let r = R::new(
+                c2.x + (n % cols) as f32 * (sw + 6.0),
+                gy + (n / cols) as f32 * (bh + 3.0),
+                sw,
+                bh,
+            );
+            let s = &STYLES[k];
+            let suggested = sugg.as_ref().is_some_and(|x| x.style == k);
+            let label = if suggested {
+                format!("{} *", s.name.to_uppercase())
+            } else {
+                s.name.to_uppercase()
+            };
+            choice(
+                c,
+                r,
+                pal,
+                &label,
+                "",
+                chosen == Some(k),
+                Act::Pick(STYLE, k),
+                "Choose this style (* the mixes suggest it)",
+            );
+        }
+        gy += shown_styles.len().div_ceil(cols) as f32 * (bh + 3.0) + 4.0;
     }
-    let ty = c2.y + 44.0 + STYLES.len().div_ceil(cols) as f32 * (bh + 4.0) + 8.0;
+    let ty = gy + 4.0;
     caption(c, c2.x, ty, pal, "HOW LOUD");
     let style = chosen.unwrap_or(0);
     let tgt = qs_target.unwrap_or(STYLES[style].default);
@@ -428,6 +439,9 @@ pub fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             0.6,
             &help,
         );
+    }
+    if ty + 100.0 < c2.bottom() {
+        crate::lab::between::draw_start(c, id, R::new(c2.x, ty + 64.0, c2.w, 36.0), pal, style);
     }
 
     // ---- 3: what you release on; 4: master.
@@ -496,6 +510,13 @@ pub fn mouse(ev: MouseEvent, x: f32, y: f32, _rect: R, shared: &Shared) -> bool 
     let Some((_, act, _)) = find(ID_START, x, y) else {
         return false;
     };
+    if crate::lab::between::clicked(act).is_some() {
+        let qs = a.state().qs_style;
+        let style = qs.or_else(|| a.suggestion().map(|s| s.style)).unwrap_or(0);
+        crate::lab::between::start_click(a, act, style);
+        a.changed();
+        return true;
+    }
     match act {
         Act::Cmd(ADD_FILES) => views::command(a, views::Cmd::AddFile, shared),
         Act::Cmd(ADD_FOLDER) => views::command(a, views::Cmd::AddFolder, shared),

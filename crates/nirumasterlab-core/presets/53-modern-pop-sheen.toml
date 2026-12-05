@@ -1,0 +1,16 @@
+# Modern pop: a polished, bright top, a tight sub, steady loudness and a wide, clean image.
+name = "Modern Pop Sheen"
+category = "Pop and Modern"
+
+[params]
+loudness = -9.5
+weight = 25
+warmth = 10
+air = 40
+glue = 40
+glue_attack = 20
+width = 25
+clarity = 35
+deess = 30
+side_air = 30
+mono_below = 120

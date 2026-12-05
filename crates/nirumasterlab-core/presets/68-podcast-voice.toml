@@ -1,0 +1,16 @@
+# Podcast: clear, even voices, rumble cut, sibilance held and the low end kept in mono.
+name = "Podcast Voice"
+category = "Spoken Word and Podcast"
+
+[params]
+loudness = -16
+weight = -25
+warmth = 15
+air = 15
+glue = 45
+glue_attack = 10
+width = -40
+clarity = 40
+deess = 45
+mono_below = 200
+lowcut = 70

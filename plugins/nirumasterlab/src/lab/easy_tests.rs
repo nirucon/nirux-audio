@@ -254,3 +254,94 @@ fn a_send_list_makes_and_updates_a_project() {
         .ends_with("Premasters/Ash Field v2.wav"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Knob gestures, wheel turns, preset arrows and snapshot recalls are
+/// undo steps with readable labels; a gesture is one step, a wheel's
+/// notches on one knob join, another knob starts a new step; redo works.
+#[test]
+fn sound_changes_are_undo_steps() {
+    use niruaudio::shared::Gesture;
+    let _one = TEST_APP.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("nmlab-undo-{}", std::process::id()));
+    let (a, w) = setup(&dir, 1);
+    let depth = || a.state().history.depth();
+    let last = || a.state().history.undo_label().unwrap_or("").to_string();
+    let get = |i: usize| a.shared.get(i);
+    let w0 = get(WEIGHT);
+    let a0 = get(AIR);
+    let d0 = depth();
+    // A drag: nothing while the knob is held, one step when let go.
+    a.shared.edit(WEIGHT, 10.0, Gesture::Begin);
+    a.shared.edit(WEIGHT, 20.0, Gesture::Drag);
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(depth(), d0, "no step while the knob is held");
+    a.shared.edit(WEIGHT, 33.0, Gesture::End);
+    assert!(wait(|| depth() == d0 + 1, 5), "the drag is a step");
+    assert!(last().starts_with("Sound: Weight"), "{}", last());
+    assert!(last().ends_with("-> +33"), "{}", last());
+    // A wheel: three notches on Air are one step.
+    for v in [5.0, 10.0, 15.0] {
+        a.shared.edit(AIR, v, Gesture::Single);
+        std::thread::sleep(Duration::from_millis(120));
+    }
+    assert!(wait(|| get(AIR) == 15.0 && depth() == d0 + 2, 5));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        depth(),
+        d0 + 2,
+        "the notches joined: {:?}",
+        a.state().history.list()
+    );
+    assert!(last().ends_with("-> +15"), "{}", last());
+    // Listening settings are not steps.
+    a.shared.edit(COMPARE, 1.0, Gesture::Single);
+    a.shared.edit(COMPARE, 0.0, Gesture::Single);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(depth(), d0 + 2);
+    // Undo: Air, then Weight; redo both.
+    a.undo();
+    assert_eq!((get(AIR), get(WEIGHT)), (a0, 33.0));
+    a.undo();
+    assert_eq!((get(AIR), get(WEIGHT)), (a0, w0));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(depth(), d0, "undo itself is no new step");
+    a.redo();
+    a.redo();
+    assert_eq!((get(AIR), get(WEIGHT)), (15.0, 33.0));
+    // A preset from the arrows (the kit loads it like this).
+    let p = nirumasterlab_core::presets::factory()
+        .into_iter()
+        .find(|p| p.name == "Epic Doom Hall")
+        .unwrap();
+    let name0 = a.shared.preset_name();
+    a.shared.apply(&p.values, &p.name, true);
+    assert!(
+        wait(|| last() == "Sound: preset Epic Doom Hall", 5),
+        "{}",
+        last()
+    );
+    a.undo();
+    assert_eq!(a.shared.preset_name(), name0);
+    assert_eq!(get(AIR), 15.0);
+    a.redo();
+    assert_eq!(a.shared.preset_name(), "Epic Doom Hall");
+    // A snapshot recall.
+    a.take_snapshot("A");
+    a.edit_sound("Weight", None, |_, m| m[WEIGHT] = -40.0);
+    let n = depth();
+    a.recall_snapshot(0);
+    assert_eq!(depth(), n + 1);
+    assert!(last().starts_with("Sound: snapshot A"), "{}", last());
+    assert_eq!(get(WEIGHT), p.values[WEIGHT]);
+    a.undo();
+    assert_eq!(get(WEIGHT), -40.0);
+    // Between songs is a step too.
+    let lm = get(LEVEL_MATCH);
+    a.set_between(lm < 0.5);
+    assert!(last().starts_with("Sound: Between songs"), "{}", last());
+    a.undo();
+    assert_eq!(get(LEVEL_MATCH), lm);
+    a.quit.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = w.join();
+    let _ = std::fs::remove_dir_all(&dir);
+}

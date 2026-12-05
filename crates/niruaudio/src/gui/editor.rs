@@ -1081,6 +1081,18 @@ impl Editor {
         let h = self.hit(x, y);
         if h != self.hover {
             self.hover = h;
+            let param = match h {
+                Some(Hit::Widget(i)) | Some(Hit::Segment(i, _)) => match self.spec.widgets.get(i) {
+                    Some(Widget::Knob { param, .. })
+                    | Some(Widget::Switch { param, .. })
+                    | Some(Widget::Toggle { param, .. }) => *param,
+                    _ => usize::MAX,
+                },
+                _ => usize::MAX,
+            };
+            self.shared
+                .hover_param
+                .store(param, std::sync::atomic::Ordering::Relaxed);
             self.hover_since = Instant::now();
             self.help_shown = false;
             if let (Some(m), Some(Hit::Menu(i))) = (self.menu.as_mut(), h) {
@@ -1101,6 +1113,9 @@ impl Editor {
         }
         if self.drag.is_none() {
             self.hover = None;
+            self.shared
+                .hover_param
+                .store(usize::MAX, std::sync::atomic::Ordering::Relaxed);
             if let Some(m) = self.menu.as_mut() {
                 m.hover = None;
                 self.full = true;

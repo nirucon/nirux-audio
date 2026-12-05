@@ -1,0 +1,15 @@
+# Jazz: warm upright bass and a round piano, a soft top, light glue, the swing left alone.
+name = "Jazz Club Warmth"
+category = "Jazz and Classical"
+
+[params]
+loudness = -17
+weight = 15
+warmth = 30
+warmth_kind = "Tube"
+air = -5
+glue = 10
+width = 5
+clarity = 10
+tape = 15
+tape_speed = "30 ips"

@@ -143,7 +143,7 @@ pub static PARAMS: [ParamInfo; COUNT] = [
     ParamInfo::choice("level_mode", "Level", "Level", LEVEL_MODES, 0)
         .help("Auto: input and level follow the target"),
     db("input", "Input", "Input", -24.0, 24.0, 0.0).help("Trim into the chain (on top of Auto)"),
-    db("drive", "Drive", "Drive", -12.0, 24.0, 0.0).help("Into the limiter (on top of Auto)"),
+    db("drive", "Drive", "Drive", -12.0, 24.0, 0.0).help("Push: how hard into the limiter (dB)"),
     db("ceiling", "Ceiling", "Ceiling", -6.0, 0.0, -1.0).help("Highest true peak, dBTP"),
     ParamInfo::float(
         "lim_release",
@@ -225,7 +225,7 @@ pub static PARAMS: [ParamInfo; COUNT] = [
         .help("Matched: the mix at the same loudness")
         .keep(),
     ParamInfo::choice("level_match", "Level match", "Match", LEVEL_MATCHES, 0)
-        .help("Each track on target, or one album level")
+        .help("Between songs: Track even, Album dynamics")
         .keep(),
 ];
 

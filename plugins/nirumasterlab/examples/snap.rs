@@ -11,7 +11,8 @@
 //! snapshots, fixes (a master too loud for its style, a tight codec
 //! ceiling: the Ready page's fixes), match (a generated reference
 //! matched), pro (every tab), sim (the car simulation), playing (the
-//! timeline mid-album). Run it with a temporary HOME: pro writes the
+//! timeline mid-album), menu (the MORE menu open), guide, glossary,
+//! keys (the Help page's parts). Run it with a temporary HOME: pro writes the
 //! app's preferences.
 use nirumasterlab::lab::{self, app, player};
 use nirumasterlab::ui;
@@ -163,6 +164,11 @@ fn snap_app(
             wait(&measured, 300);
         }
         "pro" => lab::prefs::update(|p| p.pro = true),
+        // 0.15: the MORE menu open; the Help page's parts.
+        "menu" => lab::tabs::open_menu(),
+        "guide" => lab::help::show(&shared, lab::help::GUIDE, None),
+        "glossary" => lab::help::show(&shared, lab::help::GLOSSARY, Some(4)),
+        "keys" => lab::help::show(&shared, lab::help::KEYS, None),
         "sim" => lab::monitor::shared()
             .sim
             .store(3, std::sync::atomic::Ordering::Relaxed),

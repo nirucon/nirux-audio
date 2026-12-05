@@ -562,7 +562,7 @@ fn album(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
                 g.bottom() + 16.0,
                 pal,
                 &format!(
-                    "CONSISTENCY: LOUDNESS {lo:.1} TO {hi:.1} LUFS (SPREAD {:.1} LU), HIGHEST TRUE PEAK {tp:.1} DBTP, PLR {plr_lo:.1} TO {plr_hi:.1} DB",
+                    "CONSISTENCY: LOUDNESS {lo:.1} TO {hi:.1} LUFS (SPREAD {:.1} LU), HIGHEST TRUE PEAK {tp:.1} DBTP, PEAK TO LOUDNESS (PLR) {plr_lo:.1} TO {plr_hi:.1} DB",
                     hi - lo
                 ),
             );
@@ -876,26 +876,7 @@ fn album(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             Num::End,
             Num::Marker,
         ];
-        for (k, num) in nums.iter().enumerate() {
-            let col = k % 4;
-            let r = k / 4;
-            let v = num.get(&t);
-            let text = if num.unit() == "s" {
-                format!("{v:.2} s")
-            } else {
-                format!("{v:+.1} {}", num.unit())
-            };
-            fields::field(
-                c,
-                id,
-                R::new(px + col as f32 * (cw + 8.0), y + r as f32 * row, cw, 30.0),
-                pal,
-                num.name(),
-                FieldId::Num(*num),
-                &text,
-                num.help(),
-            );
-        }
+        track_fields(c, id, px, y, cw, row, 4, &nums, &t, pal);
         y += 3.0 * row + 4.0;
         let bw = (pw - 16.0) / 3.0;
         for (k, (label, cmd, help)) in [
@@ -1082,6 +1063,48 @@ fn album(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
 
 // ---------------------------------------------------------------- track panel (master page)
 
+/// The track chain's numbers (before the album chain).
+pub const CHAIN_NUMS: [Num; 5] = [Num::Trim, Num::Offset, Num::Tilt, Num::Low, Num::Air];
+
+/// A value of a track's number as both pages show it.
+pub fn num_text(num: Num, v: f64) -> String {
+    if num.unit() == "s" {
+        format!("{v:.2} s")
+    } else {
+        format!("{v:+.1} {}", num.unit())
+    }
+}
+
+/// A track's number fields in a grid: the one component for the track
+/// chain on the Album page (with the timing) and on the Master page.
+#[allow(clippy::too_many_arguments)]
+fn track_fields(
+    c: &mut Canvas,
+    id: u32,
+    x: f32,
+    y: f32,
+    w: f32,
+    row: f32,
+    cols: usize,
+    nums: &[Num],
+    t: &nirumasterlab_core::project::Track,
+    pal: &Palette,
+) {
+    for (k, num) in nums.iter().enumerate() {
+        let (col, r) = (k % cols, k / cols);
+        fields::field(
+            c,
+            id,
+            R::new(x + col as f32 * (w + 8.0), y + r as f32 * row, w, 30.0),
+            pal,
+            num.name(),
+            FieldId::Num(*num),
+            &num_text(*num, num.get(t)),
+            num.help(),
+        );
+    }
+}
+
 fn track_panel(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     let Some(a) = app() else { return };
     let id = ID_TRACK;
@@ -1137,22 +1160,8 @@ fn track_panel(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     }
     let fx = rect.x + 520.0;
     let w = (rect.right() - fx - 12.0 - 4.0 * 8.0) / 5.0;
-    for (k, num) in [Num::Trim, Num::Offset, Num::Tilt, Num::Low, Num::Air]
-        .iter()
-        .enumerate()
-    {
-        let v = num.get(t);
-        fields::field(
-            c,
-            id,
-            R::new(fx + k as f32 * (w + 8.0), rect.y + 14.0, w, 32.0),
-            pal,
-            num.name(),
-            FieldId::Num(*num),
-            &format!("{v:+.2} {}", num.unit()),
-            num.help(),
-        );
-    }
+    // The same fields as the Album page's (one component, `track_fields`).
+    track_fields(c, id, fx, rect.y + 14.0, w, 0.0, 5, &CHAIN_NUMS, t, pal);
     caption(
         c,
         fx,
@@ -1165,10 +1174,10 @@ fn track_panel(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     caption(c, x, rect.y + 84.0, pal, "LIVE CHECKS");
     for (k, (lvl, text)) in ui::live_checks(shared).into_iter().take(6).enumerate() {
         let (tag, col) = match lvl {
-            0 => ("PASS", ink(pal)),
-            1 => ("WARN", pal.warn),
-            2 => ("FAIL", pal.warn),
-            _ => ("INFO", ink(pal)),
+            0 => ("OK", ink(pal)),
+            1 => ("CHECK", pal.warn),
+            2 => ("FIX", pal.warn),
+            _ => ("NOTE", ink(pal)),
         };
         let cx = x + (k / 3) as f32 * 560.0;
         let y = rect.y + 98.0 + (k % 3) as f32 * 15.0;
@@ -1594,16 +1603,16 @@ fn deliver_page(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             "The whole album as one WAV with track markers, and a CUE",
         ),
         (
-            "ADM-STYLE CHECK",
+            "STREAMING CHECK",
             d.adm_report,
             Opt::Adm,
-            "An approximation of Apple Digital Masters checks (AAC 256 round trip)",
+            "Encodes to AAC and back like Apple's Digital Masters (ADM) check: true peak and clipping after it",
         ),
         (
-            "PLANT DOCS",
+            "CD PLANT PAPERS",
             d.plant_docs,
             Opt::PlantDocs,
-            "PQ sheet, ISRC list and label copy with the CD",
+            "For the pressing plant: the PQ sheet (track starts), ISRC list and label copy",
         ),
     ] {
         let w = 26.0 + c.text_width(Face::Sans, 8.0, name, 0.7);

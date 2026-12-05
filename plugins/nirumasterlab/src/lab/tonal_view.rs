@@ -91,7 +91,7 @@ pub fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             } else {
                 format!("TRACK {} {}", sel + 1, title.to_uppercase())
             },
-            style_name.to_uppercase(),
+            nirumasterlab_core::easy::style_label(&style_name).to_uppercase(),
             if has_ref { " AND THE REFERENCE" } else { "" }
         ),
     );
@@ -197,7 +197,10 @@ pub fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         ly,
         pal,
         0.8,
-        &format!("{style_name} target and tolerance"),
+        &format!(
+            "{} target and tolerance",
+            nirumasterlab_core::easy::style_label(&style_name)
+        ),
     );
     if has_ref {
         c.line(
@@ -286,7 +289,7 @@ pub fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         if *s == style_name {
             c.rrect(r, 2.0, ink(pal), 0.15);
         }
-        let label = fit(c, s, 9.0, cw - 8.0);
+        let label = fit(c, nirumasterlab_core::easy::style_label(s), 9.0, cw - 8.0);
         c.text(
             Face::Sans,
             9.0,

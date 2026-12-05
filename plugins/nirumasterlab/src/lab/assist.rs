@@ -164,8 +164,10 @@ fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             t.help(),
         );
     }
+    // Between songs (track or album level).
+    crate::lab::between::draw_assist(c, ID, R::new(x, top.bottom() + 6.0, w, 36.0), pal);
     // The suggestion.
-    let mid = R::new(top.x, top.bottom() + 6.0, top.w, 84.0);
+    let mid = R::new(top.x, top.bottom() + 46.0, top.w, 66.0);
     panel(c, mid, pal, "SUGGESTED FROM THE MIXES");
     match a.suggestion() {
         Some(sg) => {
@@ -309,15 +311,15 @@ fn mouse(ev: MouseEvent, x: f32, y: f32, shared: &Shared) -> bool {
     let Some((_, act, _)) = find(ID, x, y) else {
         return false;
     };
+    if crate::lab::between::assist_click(a, act) {
+        a.changed();
+        return true;
+    }
     match act {
         Act::Cmd(PREV_STYLE) | Act::Cmd(NEXT_STYLE) => {
-            let n = STYLES.len();
-            let cur = a.style_now();
-            let k = if act == Act::Cmd(NEXT_STYLE) {
-                (cur + 1) % n
-            } else {
-                (cur + n - 1) % n
-            };
+            // In the listed order (by group), as on the Start page.
+            let step = if act == Act::Cmd(NEXT_STYLE) { 1 } else { -1 };
+            let k = nirumasterlab_core::easy::step_style(a.style_now(), step);
             a.apply_style(k, STYLES[k].default);
         }
         Act::Pick(TARGET, n) => a.apply_target(Target::ALL[n.min(2)]),

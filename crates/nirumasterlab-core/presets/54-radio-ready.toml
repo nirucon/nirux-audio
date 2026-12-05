@@ -1,0 +1,18 @@
+# Radio ready: dense and loud for playlists and radio, vocals forward, the low end held in mono.
+name = "Radio Ready"
+category = "Pop and Modern"
+
+[params]
+loudness = -8.5
+weight = -10
+warmth = 30
+air = 40
+glue = 55
+glue_attack = 10
+width = 30
+clarity = 45
+deess = 45
+clip = 35
+mb_amount = 50
+mono_below = 150
+side_air = 25

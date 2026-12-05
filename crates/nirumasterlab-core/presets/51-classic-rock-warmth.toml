@@ -1,0 +1,15 @@
+# Classic rock: warm valve mids, a rounded top and room to breathe, like a seventies record.
+name = "Classic Rock Warmth"
+category = "Rock"
+
+[params]
+loudness = -12
+weight = 10
+warmth = 40
+warmth_kind = "Tube"
+air = -5
+glue = 25
+width = 5
+clarity = 20
+tape = 20
+tape_speed = "15 ips"

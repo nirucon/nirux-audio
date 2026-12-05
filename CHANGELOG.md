@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+
+- **NIRUMASTERLAB: clearer to find your way.**
+  - Ready is a main tab between Master and Deliver. MORE opens a small menu
+    under the tab row instead of replacing it. Ctrl+1 to Ctrl+9 follow the
+    tabs as shown (Start, Album, Timeline, Master, Ready, Deliver, then
+    Advanced, Tonal, Inserts).
+  - A real Help page: how to master an album in five steps, the words
+    explained (LUFS, true peak, PLR, dither, DDP, ISRC and more) and the
+    keys by task. F1 or ? over a control opens its word.
+  - One name per style everywhere, OK / CHECK / FIX for every check, and
+    plain words for Drive (Push), PLR, the ADM-style check (streaming check)
+    and plant docs (CD plant papers).
+  - Undo covers the sound: every knob or switch gesture, preset arrows, A/B
+    slots and snapshot recall are steps with readable names ("Sound: Weight
+    +40 -> +55").
+  - Between songs: Even or Keep the album's dynamics, on the Start page and
+    in Assist, with a default per style (dark ambient, drone, funeral doom,
+    jazz and classical keep the album's dynamics).
+  - Seven general styles with three presets each: Rock, Pop and Modern,
+    Electronic, Hip Hop, Acoustic and Folk, Jazz and Classical, Spoken Word
+    and Podcast. The style list is grouped (Heavy and dark, General). The
+    suggestion reaches them only when the mixes clearly fit; dark and heavy
+    mixes get the same suggestion as before.
+  - `nirumasterlab --batch DIR --style NAME --target WORD --bundle NAME`
+    masters loose files without a window, with a report per file and a
+    summary.
+
 ## 0.14.2 (2026-12-02)
 
 - Every release now carries a prebuilt x86_64 Linux bundle,

@@ -1,0 +1,16 @@
+# Lo-fi beat tape: dusty and warm, a darker top, cassette wobble and room to breathe.
+name = "Lo-fi Beat Tape"
+category = "Hip Hop"
+
+[params]
+loudness = -12
+weight = 30
+warmth = 40
+air = -25
+glue = 25
+width = 0
+clarity = 15
+tape = 45
+tape_speed = "Cassette"
+tape_formula = "Ferric"
+tape_wow = 140

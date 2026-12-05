@@ -1,0 +1,17 @@
+# Radio voice: close and present, a warm chest, dense levelling and a bright edge.
+name = "Radio Voice"
+category = "Spoken Word and Podcast"
+
+[params]
+loudness = -14
+weight = 10
+warmth = 30
+warmth_kind = "Console"
+air = 25
+glue = 60
+glue_attack = 5
+width = -30
+clarity = 45
+deess = 50
+mono_below = 200
+lowcut = 80

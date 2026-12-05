@@ -1,0 +1,14 @@
+# Chamber music and solo piano: clear and detailed, a lean low end, a little air, no glue.
+name = "Chamber Clarity"
+category = "Jazz and Classical"
+
+[params]
+loudness = -20
+weight = -15
+warmth = 0
+air = 20
+glue = 0
+width = 20
+clarity = 20
+side_air = 15
+lim_release = 400

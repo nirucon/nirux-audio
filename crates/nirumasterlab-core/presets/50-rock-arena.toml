@@ -1,0 +1,16 @@
+# Rock: big drums and guitars with punch kept, a firm low end, an open top and a steady glue.
+name = "Rock Arena"
+category = "Rock"
+
+[params]
+loudness = -10.5
+weight = 30
+warmth = 20
+warmth_kind = "Console"
+air = 15
+glue = 40
+glue_attack = 30
+width = 20
+clarity = 40
+clip = 20
+mono_below = 120
