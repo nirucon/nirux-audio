@@ -84,7 +84,18 @@ pub const PREVIEW_VINYL: usize = 2;
 pub const PREVIEW_TAPE: usize = 3;
 pub const PREVIEW_STREAM: usize = 4;
 pub const PREVIEW_CODEC: usize = 5;
-pub const PLATFORMS: &[&str] = &["Spotify", "Apple Music", "YouTube", "Tidal"];
+/// Append only (projects and presets store the name): the streaming
+/// preview's platforms, `deliver::STREAMING` in the same order.
+pub const PLATFORMS: &[&str] = &[
+    "Spotify",
+    "Apple Music",
+    "YouTube",
+    "Tidal",
+    "Spotify Loud",
+    "Amazon Music",
+    "Deezer",
+    "SoundCloud",
+];
 pub const COMPARES: &[&str] = &["Off", "Matched", "Bypass"];
 pub const LEVEL_MATCHES: &[&str] = &["Track", "Album"];
 
@@ -229,12 +240,7 @@ pub static PARAMS: [ParamInfo; COUNT] = [
         .keep(),
 ];
 
-/// Integrated loudness each platform plays at (approximations of their
-/// published reference levels; they change, check before relying on it).
-pub const PLATFORM_LUFS: [f32; 4] = [-14.0, -16.0, -14.0, -14.0];
-/// Whether the platform also turns quiet tracks up (as far as the peaks
-/// allow): Spotify and Apple Music do, YouTube and Tidal only turn down.
-pub const PLATFORM_TURNS_UP: [bool; 4] = [true, true, false, false];
+// The platforms' levels and rules: `deliver::STREAMING`.
 
 pub fn defaults() -> Vec<f32> {
     PARAMS.iter().map(|p| p.default).collect()

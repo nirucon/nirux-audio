@@ -10,6 +10,9 @@ pub mod assist;
 pub mod batch;
 pub mod between;
 pub mod burn_view;
+#[cfg(test)]
+mod codec_tests;
+pub mod codec_view;
 pub mod collect;
 pub mod easy_ops;
 #[cfg(test)]
@@ -17,11 +20,14 @@ mod easy_tests;
 pub mod fields;
 pub mod help;
 pub mod inserts_view;
+pub mod listen_package;
+pub mod loudness_view;
 pub mod monitor;
 pub mod monitor_view;
 pub mod player;
 pub mod playhead;
 pub mod prefs;
+pub mod refs;
 pub mod sound;
 pub mod sound_undo;
 pub mod start;
@@ -173,16 +179,10 @@ pub fn widgets_for(w: f32, h: f32) -> (Vec<Widget>, Vec<u8>, R) {
                 rect: R::new(p.x + 24.0 + sw * 1.4, ly + 20.0, sw * 0.7, 24.0),
                 label: "Before / after (equal loudness, B)",
             },
-            Widget::Switch {
-                param: PLATFORM,
-                rect: R::new(
-                    p.x + 36.0 + sw * 2.1,
-                    ly + 20.0,
-                    p.w - 48.0 - sw * 2.1,
-                    24.0,
-                ),
-                label: "Platform (streaming preview)",
-            },
+            disp(
+                codec_view::ID_STREAM,
+                R::new(p.x + 36.0 + sw * 2.1, ly + 4.0, p.w - 48.0 - sw * 2.1, 42.0),
+            ),
             disp(
                 views::ID_TRACK,
                 R::new(
@@ -335,6 +335,7 @@ impl Plugin for LabUi {
             summary::ID_READY => summary::draw_ready(c, rect, shared, pal),
             start::ID_START => start::draw(c, rect, shared, pal),
             tonal_view::ID_TONAL => tonal_view::draw(c, rect, shared, pal),
+            codec_view::ID_STREAM => codec_view::draw_stream(c, rect, shared, pal),
             monitor_view::ID_MONITOR => monitor_view::draw(c, rect, shared, pal),
             help::ID_HELP => help::draw(c, rect, pal),
             _ => views::draw(id, c, rect, shared, pal),
@@ -345,7 +346,7 @@ impl Plugin for LabUi {
             ui::ID_METERS => ui::meters_background(c, rect, pal),
             ui::ID_CHECKS => ui::checks_background(c, rect, pal),
             // The tabs sit on the faceplate, like the kit's.
-            tabs::ID_TABS => {}
+            tabs::ID_TABS | codec_view::ID_STREAM => {}
             _ => views::background(id, c, rect, pal),
         }
     }
@@ -359,6 +360,7 @@ impl Plugin for LabUi {
             summary::ID_SUMMARY => summary::look(id, shared) ^ tabs::look(shared).rotate_left(7),
             summary::ID_READY | start::ID_START => summary::look(id, shared),
             help::ID_HELP => help::look(),
+            codec_view::ID_STREAM => codec_view::look_stream(shared),
             views::ID_DDP => views::look(id, shared) ^ burn_view::look(),
             _ => views::look(id, shared),
         };
@@ -431,6 +433,7 @@ impl Plugin for LabUi {
             summary::ID_SUMMARY | summary::ID_READY => summary::mouse(id, ev, ax, ay, rect, shared),
             start::ID_START => start::mouse(ev, ax, ay, rect, shared),
             tonal_view::ID_TONAL => tonal_view::mouse(ev, ax, ay, rect, shared),
+            codec_view::ID_STREAM => codec_view::mouse_stream(ev, ax, ay, shared),
             monitor_view::ID_MONITOR => monitor_view::mouse(ev, ax, ay, rect, shared),
             help::ID_HELP => help::mouse(ev, ax, ay, rect, shared),
             views::ID_INSERTS => inserts_view::mouse(ev, ax, ay, rect, shared),
@@ -571,9 +574,22 @@ pub fn shortcut(ev: &KeyEvent, shared: &Shared) -> bool {
         set_page(shared, BEFORE_HELP.load(Ordering::Relaxed));
         return true;
     }
+    // Listening through a codec: C, Shift+C, X, Shift+X.
+    if codec_view::key(ev) {
+        return true;
+    }
     match ch {
         Some(' ') => {
             views::command(a, views::Cmd::Play, shared);
+            return true;
+        }
+        // References: Shift+R the next, Alt+R the one before.
+        Some('r') if ev.shift => {
+            refs::step(a, 1);
+            return true;
+        }
+        Some('r') if ev.alt => {
+            refs::step(a, -1);
             return true;
         }
         Some('r') if !ev.alt => {
@@ -1496,6 +1512,9 @@ mod tests {
                 Widget::Knob { param, .. }
                 | Widget::Switch { param, .. }
                 | Widget::Toggle { param, .. } => *param == i,
+                // The platform has a display of its own (arrows, track
+                // or album, the gain).
+                Widget::Display { id, .. } => i == PLATFORM && *id == codec_view::ID_STREAM,
                 _ => false,
             });
             assert!(used, "{} is not in the app", p.key);

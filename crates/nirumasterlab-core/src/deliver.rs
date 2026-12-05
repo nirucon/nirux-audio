@@ -46,6 +46,189 @@ pub fn platform_gain(integrated: f32, true_peak: f32, reference: f32, turns_up: 
     }
 }
 
+/// How a streaming platform treats tracks quieter than its level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Up {
+    /// Never turned up.
+    Never,
+    /// Turned up only as far as the peaks allow (to -1 dBTP).
+    ToPeak,
+    /// Turned up all the way, with a limiter catching the peaks
+    /// (Spotify Loud).
+    Limiter,
+}
+
+/// A streaming platform's loudness normalisation as the preview models
+/// it. Sources and how sure each figure is: NOTES.md ("Streaming
+/// normalisation"). Order: the Platform parameter's choices.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Platform {
+    pub name: &'static str,
+    /// The level it plays at (LUFS); None: no normalisation.
+    pub lufs: Option<f32>,
+    pub up: Up,
+    /// It plays albums at one gain for the whole album (album
+    /// normalisation) when an album is played.
+    pub album: bool,
+    /// The figures come from secondary sources only.
+    pub uncertain: bool,
+}
+
+pub const STREAMING: [Platform; 8] = [
+    Platform {
+        name: "Spotify",
+        lufs: Some(-14.0),
+        up: Up::ToPeak,
+        album: true,
+        uncertain: false,
+    },
+    Platform {
+        name: "Apple Music",
+        lufs: Some(-16.0),
+        up: Up::ToPeak,
+        album: true,
+        uncertain: true,
+    },
+    Platform {
+        name: "YouTube",
+        lufs: Some(-14.0),
+        up: Up::Never,
+        album: false,
+        uncertain: true,
+    },
+    Platform {
+        name: "Tidal",
+        lufs: Some(-14.0),
+        up: Up::Never,
+        album: true,
+        uncertain: true,
+    },
+    Platform {
+        name: "Spotify Loud",
+        lufs: Some(-11.0),
+        up: Up::Limiter,
+        album: true,
+        uncertain: false,
+    },
+    Platform {
+        name: "Amazon Music",
+        lufs: Some(-14.0),
+        up: Up::Never,
+        album: false,
+        uncertain: true,
+    },
+    Platform {
+        name: "Deezer",
+        lufs: Some(-15.0),
+        up: Up::Never,
+        album: false,
+        uncertain: true,
+    },
+    Platform {
+        name: "SoundCloud",
+        lufs: None,
+        up: Up::Never,
+        album: false,
+        uncertain: true,
+    },
+];
+
+/// The platform for a Platform parameter value.
+pub fn streaming(k: usize) -> &'static Platform {
+    &STREAMING[k.min(STREAMING.len() - 1)]
+}
+
+impl Platform {
+    /// The gain (dB) it gives a track (or an album, with the album's
+    /// loudness and highest true peak). With a limiter (Spotify Loud) the
+    /// gain is the full step up; the limiter takes the peaks.
+    pub fn gain(&self, integrated: f32, true_peak: f32) -> f32 {
+        let Some(lvl) = self.lufs else {
+            return 0.0;
+        };
+        if !integrated.is_finite() || integrated <= -70.0 {
+            return 0.0;
+        }
+        match self.up {
+            Up::Limiter => lvl - integrated,
+            Up::ToPeak => platform_gain(integrated, true_peak, lvl, true),
+            Up::Never => platform_gain(integrated, true_peak, lvl, false),
+        }
+    }
+
+    /// The gain the preview plays: as `gain`, but never so far up that
+    /// the true peak would pass -1 dBTP (the preview has no limiter).
+    pub fn preview_gain(&self, integrated: f32, true_peak: f32) -> f32 {
+        let g = self.gain(integrated, true_peak);
+        if g > 0.0 {
+            g.min((-1.0 - true_peak).max(0.0))
+        } else {
+            g
+        }
+    }
+
+    /// What it does to a master, in a sentence: "Spotify turns this down
+    /// by 4.2 dB." With `album`, for the whole album.
+    pub fn sentence(&self, integrated: f32, true_peak: f32, album: bool) -> String {
+        let what = if album { "the album" } else { "this" };
+        let Some(lvl) = self.lufs else {
+            return format!("{} plays {what} as it is (no normalisation).", self.name);
+        };
+        let g = self.gain(integrated, true_peak);
+        if g < -0.05 {
+            let mut s = format!("{} turns {what} down by {:.1} dB.", self.name, -g);
+            if self.up == Up::Limiter {
+                s.push_str(&format!(
+                    " Louder than {lvl:.0} LUFS gains nothing even in Loud mode."
+                ));
+            } else if integrated > lvl + 0.5 {
+                s.push_str(" The extra loudness gains nothing there.");
+            }
+            s
+        } else if g > 0.05 {
+            match self.up {
+                Up::Limiter => format!(
+                    "{} turns {what} up by {g:.1} dB through its limiter.",
+                    self.name
+                ),
+                _ => format!("{} turns {what} up by {g:.1} dB.", self.name),
+            }
+        } else if integrated < lvl - 0.5 && self.up != Up::Never {
+            format!(
+                "{} cannot turn {what} up: the peaks leave no room.",
+                self.name
+            )
+        } else if integrated < lvl - 0.5 {
+            format!(
+                "{} plays {what} as it is ({:.1} dB below its {lvl:.0} LUFS).",
+                self.name,
+                lvl - integrated
+            )
+        } else {
+            format!("{} plays {what} as it is.", self.name)
+        }
+    }
+}
+
+/// The album's loudness from its tracks' (integrated LUFS, seconds): the
+/// time-weighted power mean (close to measuring the whole album, without
+/// the gating across tracks). -inf for nothing.
+pub fn album_loudness(tracks: &[(f32, f64)]) -> f32 {
+    let mut e = 0.0f64;
+    let mut t = 0.0f64;
+    for &(l, s) in tracks {
+        if l.is_finite() && l > -70.0 && s > 0.0 {
+            e += 10f64.powf(l as f64 / 10.0) * s;
+            t += s;
+        }
+    }
+    if t > 0.0 {
+        (10.0 * (e / t).log10()) as f32
+    } else {
+        f32::NEG_INFINITY
+    }
+}
+
 /// Lines like "Spotify: turned down 2.4 dB" for a report.
 pub fn platform_notes(a: &Analysis) -> Vec<String> {
     PLATFORMS
@@ -466,6 +649,56 @@ pub fn reference_tones(rate: u32, zero_vu: f32) -> (Vec<f32>, Vec<f32>, Vec<(Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streaming_platform_gains() {
+        let sp = streaming(0);
+        assert_eq!(sp.name, "Spotify");
+        assert!((sp.gain(-9.8, -1.0) + 4.2).abs() < 1e-4);
+        assert_eq!(
+            sp.sentence(-9.8, -1.0, false),
+            "Spotify turns this down by 4.2 dB. The extra loudness gains nothing there."
+        );
+        // Up, as far as the peaks allow.
+        assert_eq!(sp.gain(-18.0, -4.0), 3.0);
+        assert_eq!(sp.gain(-18.0, -0.5), 0.0);
+        assert!(sp.sentence(-18.0, -0.5, false).contains("no room"));
+        // Loud: -11 LUFS, up past the peaks through its limiter.
+        let loud = streaming(4);
+        assert_eq!(loud.name, "Spotify Loud");
+        assert_eq!(loud.gain(-14.0, -0.3), 3.0);
+        assert_eq!(loud.preview_gain(-14.0, -0.3), 0.0);
+        assert_eq!(loud.preview_gain(-14.0, -3.0), 2.0);
+        assert!(loud
+            .sentence(-8.0, -1.0, true)
+            .contains("gains nothing even in Loud"));
+        assert!(loud
+            .sentence(-8.0, -1.0, true)
+            .starts_with("Spotify Loud turns the album down by 3.0 dB"));
+        // Down only.
+        for k in [2, 3, 5] {
+            assert_eq!(streaming(k).gain(-18.0, -6.0), 0.0);
+            assert_eq!(streaming(k).gain(-10.0, -1.0), -4.0);
+        }
+        assert_eq!(streaming(6).gain(-10.0, -1.0), -5.0);
+        assert_eq!(streaming(1).gain(-10.0, -1.0), -6.0);
+        // SoundCloud does nothing.
+        assert_eq!(streaming(7).gain(-6.0, 0.0), 0.0);
+        assert!(streaming(7)
+            .sentence(-6.0, 0.0, false)
+            .contains("no normalisation"));
+        // Silence, and the names follow the parameter.
+        assert_eq!(sp.gain(f32::NEG_INFINITY, -100.0), 0.0);
+        for (k, p) in STREAMING.iter().enumerate() {
+            assert_eq!(crate::params::PLATFORMS[k], p.name);
+        }
+        // The album's loudness: two equal halves 6 dB apart.
+        let a = album_loudness(&[(-10.0, 100.0), (-16.0, 100.0)]);
+        assert!((a - (10.0 * ((0.1f32 + 10f32.powf(-1.6)) / 2.0).log10())).abs() < 1e-3);
+        assert!((album_loudness(&[(-12.0, 30.0), (-12.0, 300.0)]) + 12.0).abs() < 1e-4);
+        assert_eq!(album_loudness(&[]), f32::NEG_INFINITY);
+        assert!((album_loudness(&[(-12.0, 30.0), (f32::NEG_INFINITY, 300.0)]) + 12.0).abs() < 1e-4);
+    }
 
     #[test]
     fn ceilings_and_platforms() {

@@ -1100,9 +1100,12 @@ impl App {
         if !self.state().project.tracks.is_empty() {
             self.select(0);
         }
-        let refs = self.state().project.references.len();
+        let (refs, sel) = {
+            let st = self.state();
+            (st.project.references.len(), st.project.reference_sel)
+        };
         if refs > 0 {
-            self.job(Job::LoadRef(0));
+            self.job(Job::LoadRef(sel.min(refs - 1)));
         }
         self.changed();
     }
@@ -1489,6 +1492,16 @@ impl App {
         let manual = self.shared.get(LEVEL_MODE) >= 0.5;
         let mut segs = Vec::with_capacity(lay.tracks.len());
         let n = st.project.tracks.len();
+        // The measured masters for the streaming preview, and the album's.
+        let levels: Vec<(f32, f32, f64)> = (0..n)
+            .map(|i| {
+                st.info(i)
+                    .and_then(|x| x.master.as_ref())
+                    .map(|a| (a.integrated, a.true_peak, a.seconds))
+                    .unwrap_or((f32::NEG_INFINITY, f32::NEG_INFINITY, 0.0))
+            })
+            .collect();
+        let album_level = crate::lab::codec_view::album_level(&levels);
         for (i, span) in lay.tracks.iter().enumerate() {
             let t = &st.project.tracks[i];
             let start = (span.start * rate).round() as u64;
@@ -1524,6 +1537,8 @@ impl App {
                 tone: st.project.tone_of(i),
                 auto_in,
                 auto_drive,
+                level: (levels[i].0, levels[i].1),
+                album_level,
                 audio,
             });
         }
@@ -1795,6 +1810,8 @@ pub fn worker(app: Arc<App>, rx: Receiver<Job>) {
         app.poll_sound();
         // Files dropped on the window.
         app.take_drops();
+        // Preview "Codec": the real encoder when there is one.
+        crate::lab::codec_view::poll(&app);
         // The track under the playhead.
         let cur = app.ctl.current.load(Ordering::Relaxed);
         {
@@ -2076,38 +2093,7 @@ fn run_job(app: &Arc<App>, job: Job) {
             }
             app.state().busy.clear();
         }
-        Job::LoadRef(i) => {
-            let (path, out_rate) = {
-                let st = app.state();
-                let Some(p) = st.project.references.get(i) else {
-                    return;
-                };
-                (st.project.resolve(p), st.out_rate)
-            };
-            match decode::decode_file(&path) {
-                Ok(d) => {
-                    let rate = d.rate;
-                    let mut ch = d.channels;
-                    if ch.len() == 1 {
-                        let c = ch[0].clone();
-                        ch.push(c);
-                    }
-                    let r = ch.pop().unwrap_or_default();
-                    let l = ch.pop().unwrap_or_default();
-                    let lufs = offline::integrated(&l, &r, rate);
-                    let spec = nirumasterlab_core::tonal::long_term_spectrum(&l, &r, rate);
-                    let (pl, pr) = to_rate(l, r, rate, out_rate);
-                    app.ctl.set_reference(Some(Arc::new(Clip { l: pl, r: pr })));
-                    let mut st = app.state();
-                    st.loaded_ref = Some(i);
-                    st.ref_loudness = Some(lufs);
-                    st.ref_spectrum = spec;
-                    drop(st);
-                    app.update_ref_gain();
-                }
-                Err(e) => app.status(&format!("{}: {e}", path.display())),
-            }
-        }
+        Job::LoadRef(i) => crate::lab::refs::load_now(app, i),
         Job::Render => {
             let p = app.project_now();
             crate::lab::easy_ops::mark_render(app, &p);

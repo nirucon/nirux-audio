@@ -83,7 +83,8 @@ CD 16-bit (dither to 16 bits, shaped or TPDF, at the session rate), Vinyl
 (the vinyl profile: mono below 150 Hz, more de-essing, a gentler top, no soft
 clip, at most -13 LUFS), Tape (a ferric cassette after the master: what a
 duplicator's tape does), Streaming (the platform's level: Spotify -14,
-Apple Music -16, YouTube -14, Tidal -14 LUFS, approximations; quiet masters
+Apple Music -16, YouTube -14, Tidal -14 LUFS and, since 0.15, Spotify Loud,
+Amazon Music, Deezer and SoundCloud, see 0.15; quiet masters
 are turned up only where the platform does and only as far as the peaks
 allow) and Codec (the band an encoder keeps; the app's CODEC CHECK and the
 renders measure the real MP3 and AAC). Compare (before and after, B in
@@ -705,6 +706,157 @@ the means; at this light load the CPU stays at a low clock, see 0.13):
   numbers with one component (`views::track_fields`), the same fields and
   number format. The empty right part of Advanced is left for the detail
   work of this release.
+## 0.15: hearing it as the listener will
+
+### Listening through a codec (`audition`, `lab/codec_view`)
+
+On the Deliver page, LISTEN AS A CODEC: OFF, MP3 320, MP3 128, AAC 256,
+OPUS 160 (keys: C the next codec, Shift+C off, X the codec or the master,
+Shift+X the codec's difference).
+
+* The region: the loop or the timeline selection when there is one (at
+  most 30 s; `codec_view::listen_loop` is the one place that decides, so
+  a loop of its own can take over), else 25 s around the playhead (from
+  5 s before it), inside the track under the playhead.
+* On a thread of its own (the GUI, the audio thread and the worker never
+  wait): the region of the master is rendered offline with 4 s of
+  pre-roll (dropped, so the compressors and the limiter have settled),
+  with the same automatic levels the player uses (`Level::Fixed` from the
+  measured auto input and drive; the level lock or Manual as set), 10 ms
+  edge fades, then encoded and decoded with the exports' encoder
+  (`codec::roundtrip_with`: lame or ffmpeg's libmp3lame for MP3, ffmpeg's
+  AAC or libfdk_aac, ffmpeg's libopus at 48 kHz for Opus, converted with
+  our SRC), the encoder delay trimmed and checked by cross-correlation.
+* The player (`player::CodecClip`, `Control::codec_hear`) plays the clip
+  in place of the master in its region, at the timeline frame the master
+  is heard (segment start plus the chain's and the inserts' latency plus
+  the region's start), so it is sample aligned: the test plays the
+  offline master of the region as the "codec" and finds it within -30 dB
+  of the live master, and one sample off is clearly worse. The switch is
+  a 20 ms crossfade; outside the region the master plays. The region
+  loops while the codec (or its difference) is heard: the playhead jumps
+  back without resetting the chain.
+* The difference (codec minus master, both from the same offline render)
+  is what the codec changes; the panel shows how far below the master it
+  is (RMS) and the true peak after decoding against the master's.
+* Without an encoder for the codec the band an encoder keeps is imitated
+  (the old band-limit preview, run offline on the region), labelled "an
+  approximation" with what to install. `NIRUMASTERLAB_CODEC_TOOLS=none`
+  pretends nothing is installed (also `codec_view::NO_TOOLS` in tests).
+* The Preview switch's "Codec" in the app turns into MP3 320 through the
+  real encoder when there is one (the plugin keeps the band limit).
+* Listening only: the clip and what is heard are never saved and are not
+  part of what the masters are measured with.
+
+### Streaming normalisation (`deliver::STREAMING`)
+
+The streaming preview's gain comes from the master's measured integrated
+loudness and true peak (the offline measurement of the track, or of the
+album), not from the live meter that started at full level and drifted
+while it played (the plugin, with no offline measurement, still uses the
+live meter). The Master page shows the platform with arrows (click, the
+wheel), TRACK or ALBUM, and what the platform does ("down 4.2 dB").
+Report, LOUDNESS says it in a sentence per platform for the track and
+for the album played as an album ("Spotify turns this down by 4.2 dB.
+The extra loudness gains nothing there.").
+
+The Platform parameter's choices were appended (projects and presets
+store the name, so old ones load as before): Spotify Loud, Amazon Music,
+Deezer, SoundCloud.
+
+| Platform | Level | Quiet tracks | Album mode | Source |
+| --- | --- | --- | --- | --- |
+| Spotify (Normal) | -14 LUFS | up, until 1 dB of headroom is left (modelled as -1 dBTP) | yes, when an album is played | official [1] |
+| Spotify Loud | -11 LUFS | up regardless of the peaks, a limiter at -1 dB (5 ms, 100 ms) | yes | official [1] |
+| Apple Music (Sound Check) | -16 LUFS | up as far as the peaks allow | yes (Apple says it can set the volume per album) | level secondary [3][4], Apple publishes no number [2] |
+| YouTube | -14 LUFS | never up | no | secondary [4][5][6] |
+| Tidal | -14 LUFS | never up | yes, album normalisation by default, also in playlists | secondary [4][7][8] |
+| Amazon Music | -14 LUFS | never up | no | secondary [4]; other sources say -13 or -9 to -13: uncertain |
+| Deezer | -15 LUFS | never up | no | secondary (a Deezer moderator, 2019) [9][4] |
+| SoundCloud | no normalisation modelled | | | uncertain: SoundCloud's help says it normalises, others say it does not; no level is published [10] |
+
+Platforms marked uncertain show "(approx.)" in the readout. The preview
+has no limiter: Spotify Loud's gain is heard only as far as the peaks
+allow (-1 dBTP), while the readout gives the platform's full step. The
+album's loudness is the time-weighted power mean of the tracks'
+integrated loudness (`deliver::album_loudness`), its peak the highest
+track peak; Spotify does not publish how it computes the album gain, and
+Tidal sets it from the loudest track, so the album figures are
+approximations.
+
+Sources (checked 2026-12-05):
+1. Spotify for Artists, Loudness normalization:
+   https://support.spotify.com/us/artists/article/loudness-normalization/
+2. Apple Digital Masters, Loudness Normalization:
+   https://www.apple.com/apple-music/apple-digital-masters/docs/apple-digital-masters.pdf
+3. MeterPlugs, Apple switch to LUFS (2022):
+   https://www.meterplugs.com/blog/2022/03/23/apple-switch-to-lufs.html
+4. iZotope, How to master for streaming platforms (2025):
+   https://www.izotope.com/en/learn/mastering-for-streaming-platforms.html
+5. MeterPlugs, YouTube changes loudness reference to -14 LUFS (2019):
+   https://www.meterplugs.com/blog/2019/09/18/youtube-changes-loudness-reference-to-14-lufs.html
+6. Production Advice, YouTube "stats for nerds" (2017):
+   https://productionadvice.co.uk/stats-for-nerds/
+7. MeterPlugs, Tidal adds loudness normalization (2016):
+   https://meterplugs.com/blog/2016/10/07/tidal-adds-loudness-normalization.html
+8. AllStudios, TIDAL's solution to loudness normalisation (2017):
+   https://www.allstudios.co.uk/?p=3471
+9. Deezer Community, how the normalise volume option works (2019):
+   https://en.deezercommunity.com/features-feedback-44/how-does-the-normalise-volume-option-work-57025
+10. SoundCloud Help, Will SoundCloud play my track at the level it's
+    mastered: https://help.soundcloud.com/hc/en-us/articles/360053660014
+
+### References (`lab/refs`, `refdiff`)
+
+The Tonal page's right column has STYLE TARGET and REFERENCES. The list:
+ADD, REMOVE, UP, DOWN (undo steps), PLAY (R), a click picks one. The list
+and the one chosen are kept in the project: `[[reference]]` entries as
+before, with `selected = true` on the chosen one when it is not the
+first, so a project without a choice is written exactly as in 0.14 and a
+0.14 project opens with the first chosen. Shift+R plays the next
+reference, Alt+R the one before. A reference starts at the master's place
+in its song (the same fraction of the track, from the loop's start when
+there is a loop) whenever it is switched to, and plays level matched to
+the master under the playhead. Decoded references are kept (the last
+six), so switching is quick.
+
+The master against the chosen reference (under the graph): tone (mean
+difference of the normalised long-term spectra in the lows 30 to 250 Hz,
+mids 250 Hz to 4 kHz and highs 4 to 16.5 kHz), width (stereo correlation,
+lower is wider) and punch (PLR and crest factor), with the loudness. In
+ALBUM view the master is the album's average spectrum and its loudest
+track.
+
+### Loudness over time (`loudhist`, Report, LOUDNESS)
+
+Report, LOUDNESS: the track list (click one); the short-term loudness
+each second against the integrated loudness, the target (dashed) and
+the chosen platform's level, with the loudness range shaded; a histogram
+of the gated short-term loudness (-70 LUFS and 20 LU below the
+integrated, as LRA; the 10th to 95th percentile lit) and one of the peak
+to short-term loudness ratio (the true peak of the same 3 s over the
+short-term loudness: how much punch is left at each moment), with its
+median and the PLR; the platforms for the track and for the album.
+
+Every deliverable report is also written as `Report.pdf` (our PDF
+writer): the settings, the measurements, each track's short-term
+loudness lane with its integrated loudness and range, the checks, the
+notes and the files with their MD5 sums. OPEN PDF beside OPEN HTML.
+
+### The listening package (`package`, `lab/listen_package`)
+
+Deliver, PACKAGE FLAC or PACKAGE OPUS (after a render with digital WAV or
+FLAC masters): the folder `Listening package` (or `Listening package
+(Opus)`) beside the deliverables, with the tracks (FLAC copied, or
+encoded from the WAV masters with our encoder at their bit depth; Opus
+160 with ffmpeg as the Opus export does), `checksums.md5`, the digital
+report (text, HTML, PDF) and `index.html`: a player that works offline
+(previous, next, a click on a track, space; it plays on through the
+album), the tracks with length and loudness, the loudness table, the PQ
+list (index 1 start, pregap, length), ISRC, CD-Text and UPC, and the
+files with their MD5. The page refers to nothing outside the folder (no
+scheme, no absolute address, no web fonts); the test checks every
+address in it is a file in the package.
 
 ## Known limits
 
@@ -739,7 +891,12 @@ the means; at this light load the CPU stays at a low clock, see 0.13):
 * The plugin's linear phase setting applies to app renders; the plugin
   itself always runs the minimum phase EQ (no extra latency).
 * The plugin's codec preview is a band limit; the real codec check is in
-  the app and the renders.
+  the app and the renders, and the app listens through the real codecs.
+* Codec listening renders its region without album inserts (as the
+  measurements do); the master side of the A/B is the live master with
+  them.
+* The streaming platforms' figures change; only Spotify's are published
+  in full (see the table in 0.15).
 * JACK playback was tested without a running server here (the code path
   that finds no server, and ALSA and the silent output); try it on a
   PipeWire machine.

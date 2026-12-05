@@ -46,6 +46,10 @@ pub struct Seg {
     pub tone: TrackTone,
     pub auto_in: f32,
     pub auto_drive: f32,
+    /// The master's measured (integrated LUFS, true peak dBTP), and the
+    /// album's, for the streaming preview (-inf: not measured yet).
+    pub level: (f32, f32),
+    pub album_level: (f32, f32),
     /// None until the worker composed it (it plays silence until then).
     pub audio: Option<Arc<Clip>>,
 }
@@ -96,6 +100,24 @@ impl Program {
     }
 }
 
+/// A region of one track's master and the same through a codec, to play
+/// in place of the master (`codec_view`). Frame 0 is frame `from` of the
+/// track's audio; all at the output's rate.
+#[derive(Default)]
+pub struct CodecClip {
+    pub track: usize,
+    pub from: u64,
+    pub master_l: Vec<f32>,
+    pub master_r: Vec<f32>,
+    pub coded_l: Vec<f32>,
+    pub coded_r: Vec<f32>,
+}
+
+/// What `Control::codec_hear` asks for.
+pub const HEAR_MASTER: u64 = 0;
+pub const HEAR_CODEC: u64 = 1;
+pub const HEAR_DIFFERENCE: u64 = 2;
+
 /// The album's plugin inserts as the audio thread runs them: before the
 /// chain, one instance per engine (a crossfade plays two tracks), and
 /// after it on the sum.
@@ -145,6 +167,15 @@ pub struct Control {
     pub starved: AtomicU64,
     /// Programs the audio thread took (each one a new layout or audio).
     pub programs: AtomicU64,
+    /// Listening through a codec: the clip, and what is heard in its
+    /// region (`HEAR_*`); the region loops while the codec is heard.
+    pub codec: Mutex<Option<Arc<CodecClip>>>,
+    pub new_codec: AtomicBool,
+    pub codec_trash: Mutex<Vec<Arc<CodecClip>>>,
+    pub codec_hear: AtomicU64,
+    /// The streaming preview normalises the album as one (where the
+    /// platform does), not each track. Listening only, never saved.
+    pub album_norm: AtomicBool,
 }
 
 impl Control {
@@ -153,6 +184,7 @@ impl Control {
             trash: Mutex::new(Vec::with_capacity(16)),
             ref_trash: Mutex::new(Vec::with_capacity(16)),
             port_trash: Mutex::new(Vec::with_capacity(16)),
+            codec_trash: Mutex::new(Vec::with_capacity(16)),
             ..Default::default()
         };
         c.seek.store(u64::MAX, Ordering::Relaxed);
@@ -181,8 +213,19 @@ impl Control {
         self.new_ref.store(true, Ordering::Release);
     }
 
+    /// Hand a codec clip to the audio thread (None: none).
+    pub fn set_codec(&self, clip: Option<Arc<CodecClip>>) {
+        if let Ok(mut m) = self.codec.lock() {
+            *m = clip;
+        }
+        self.new_codec.store(true, Ordering::Release);
+    }
+
     /// Free what the audio thread gave back (worker side).
     pub fn empty_trash(&self) {
+        if let Ok(mut t) = self.codec_trash.lock() {
+            t.clear();
+        }
         if let Ok(mut t) = self.trash.lock() {
             t.clear();
         }
@@ -235,6 +278,11 @@ pub struct Player {
     pub monitor: crate::lab::monitor::Live,
     ports: Option<Box<Ports>>,
     held_ports: Option<Box<Ports>>,
+    codec: Option<Arc<CodecClip>>,
+    held_codec: Option<Arc<CodecClip>>,
+    /// Master/codec crossfade, and the last thing heard of the clip.
+    cfade: Fade,
+    last_hear: u64,
 }
 
 const MAX: usize = nirumasterlab_core::output::MAX_BLOCK;
@@ -272,6 +320,10 @@ impl Player {
             monitor: crate::lab::monitor::Live::new(sr),
             ports: None,
             held_ports: None,
+            codec: None,
+            held_codec: None,
+            cfade: Fade::new(0.0, sr, 20.0),
+            last_hear: HEAR_CODEC,
         }
     }
 
@@ -323,7 +375,97 @@ impl Player {
         }
     }
 
+    fn discard_codec(&mut self, old: Arc<CodecClip>) {
+        match self.ctl.codec_trash.try_lock() {
+            Ok(mut t) if t.len() < t.capacity() => t.push(old),
+            _ => {
+                let prev = self.held_codec.replace(old);
+                if let (Some(p), Ok(mut t)) = (prev, self.ctl.codec_trash.try_lock()) {
+                    t.push(p);
+                }
+            }
+        }
+    }
+
+    /// The timeline frame where the codec clip's frame 0 is heard, and
+    /// its length.
+    fn codec_span(&self) -> Option<(u64, u64)> {
+        let c = self.codec.as_ref()?;
+        let prog = self.program.as_ref()?;
+        let seg = prog.segs.iter().find(|s| s.track == c.track)?;
+        let lat = self.lat
+            + self
+                .ports
+                .as_ref()
+                .map(|p| p.pre_latency as u64)
+                .unwrap_or(0);
+        Some((seg.start + lat + c.from, c.coded_l.len() as u64))
+    }
+
+    /// Play the codec clip (or its difference) over the master in its
+    /// region, crossfaded.
+    fn codec_over(&mut self, n: usize, l: &mut [f32], r: &mut [f32]) {
+        let hear = self.ctl.codec_hear.load(Ordering::Relaxed);
+        if hear != HEAR_MASTER {
+            self.last_hear = hear;
+        }
+        if self.cfade.v <= 0.0 && (hear == HEAR_MASTER || self.codec.is_none()) {
+            return;
+        }
+        let span = self.codec_span();
+        let Some(c) = self.codec.as_ref() else {
+            for i in 0..n {
+                let m = self.cfade.next(0.0);
+                l[i] *= 1.0 - m;
+                r[i] *= 1.0 - m;
+            }
+            return;
+        };
+        let diff = self.last_hear == HEAR_DIFFERENCE;
+        let a = self.pos;
+        for i in 0..n {
+            let x = a + i as u64;
+            let (mut cl, mut cr) = (0.0, 0.0);
+            let inside = match span {
+                Some((base, len)) if x >= base && x - base < len => {
+                    let f = (x - base) as usize;
+                    cl = c.coded_l[f];
+                    cr = c.coded_r[f];
+                    if diff {
+                        cl -= c.master_l[f];
+                        cr -= c.master_r[f];
+                    }
+                    true
+                }
+                _ => false,
+            };
+            let want = if hear != HEAR_MASTER && inside {
+                1.0
+            } else {
+                0.0
+            };
+            let m = self.cfade.next(want);
+            l[i] = l[i] * (1.0 - m) + cl * m;
+            r[i] = r[i] * (1.0 - m) + cr * m;
+        }
+    }
+
     fn take_new(&mut self) {
+        if let Some(p) = self.held_codec.take() {
+            self.discard_codec(p);
+        }
+        if self.ctl.new_codec.load(Ordering::Acquire) {
+            let got = match self.ctl.codec.try_lock() {
+                Ok(mut m) => Some(m.take()),
+                Err(_) => None,
+            };
+            if let Some(new) = got {
+                self.ctl.new_codec.store(false, Ordering::Release);
+                if let Some(old) = std::mem::replace(&mut self.codec, new) {
+                    self.discard_codec(old);
+                }
+            }
+        }
         if let Some(p) = self.held_ports.take() {
             self.discard_ports(p);
         }
@@ -443,6 +585,14 @@ impl Player {
                     self.values[nirumasterlab_core::params::LOUDNESS],
                 );
                 slot.seg = Some(si);
+            }
+            {
+                use nirumasterlab_core::params::PLATFORM;
+                let platform = self.values[PLATFORM].round() as usize;
+                let album = self.ctl.album_norm.load(Ordering::Relaxed)
+                    && nirumasterlab_core::deliver::streaming(platform).album;
+                let lv = if album { seg.album_level } else { seg.level };
+                slot.engine.set_stream_level((lv.0 > -70.0).then_some(lv));
             }
             let (bl, br) = (&mut slot.l[..n], &mut slot.r[..n]);
             bl.fill(0.0);
@@ -566,6 +716,7 @@ impl nirumasterlab_core::output::Source for Player {
         }
         let (mut ml, mut mr) = (std::mem::take(&mut self.xl), std::mem::take(&mut self.xr));
         self.master(n, playing, &mut l[..n], &mut r[..n]);
+        self.codec_over(n, &mut l[..n], &mut r[..n]);
         // The reference, level matched, untouched by the chain.
         let (xl, xr) = (&mut ml[..n], &mut mr[..n]);
         xl.fill(0.0);
@@ -608,7 +759,18 @@ impl nirumasterlab_core::output::Source for Player {
         // The monitor section: only what is heard (the meters saw the master).
         self.monitor.process(&mut l[..n], &mut r[..n]);
         if playing && !want_ref {
+            let before = self.pos;
             self.pos += n as u64;
+            // The codec's region loops while the codec is heard (the
+            // chain runs on: no reset, no gap).
+            if self.ctl.codec_hear.load(Ordering::Relaxed) != HEAR_MASTER {
+                if let Some((base, len)) = self.codec_span() {
+                    let end = base + len;
+                    if before >= base && before < end && self.pos >= end {
+                        self.pos = base + (self.pos - end);
+                    }
+                }
+            }
         }
         self.ctl.pos.store(self.pos, Ordering::Relaxed);
         self.ctl.ref_pos.store(self.ref_pos, Ordering::Relaxed);
@@ -645,6 +807,8 @@ mod tests {
             tone: TrackTone::default(),
             auto_in: 0.0,
             auto_drive: 0.0,
+            level: (f32::NEG_INFINITY, f32::NEG_INFINITY),
+            album_level: (f32::NEG_INFINITY, f32::NEG_INFINITY),
             audio: Some(Arc::new(Clip {
                 l: vec![v; len as usize],
                 r: vec![v; len as usize],
@@ -748,6 +912,8 @@ mod bench {
             tone: TrackTone::default(),
             auto_in: -0.1,
             auto_drive: 9.0,
+            level: (f32::NEG_INFINITY, f32::NEG_INFINITY),
+            album_level: (f32::NEG_INFINITY, f32::NEG_INFINITY),
             audio: Some(Arc::new(Clip { l, r })),
         };
         ctl.set_program(Some(Arc::new(Program {

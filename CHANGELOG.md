@@ -27,6 +27,29 @@
   - `nirumasterlab --batch DIR --style NAME --target WORD --bundle NAME`
     masters loose files without a window, with a report per file and a
     summary.
+- NIRUMASTERLAB, hear it as the listener will (codec, streaming, references):
+  - **Listen through a real codec:** MP3 320, MP3 128, AAC 256 or Opus
+    160 of the loop or 25 s around the playhead, encoded with the
+    exports' encoder in the background and played in place of the master,
+    sample aligned and looping. X switches to the master and back at
+    once, Shift+X plays only what the codec changes; the true peak after
+    decoding is shown. Without an encoder it says so and plays an
+    approximation. On the Deliver page; C picks the next codec.
+  - **Streaming preview from the measured loudness:** the platform's gain
+    is steady from the first moment (it followed a drifting live meter).
+    New platforms: Spotify Loud, Amazon Music, Deezer, SoundCloud; track
+    or album normalisation where the platform has it; "Spotify turns this
+    down by 4.2 dB" per track and for the album. Sources in NOTES.md.
+  - **References:** a list on the Tonal page (add, pick, remove, reorder,
+    kept in the project), Shift+R and Alt+R switch, each reference starts
+    at the master's place in the song, level matched, and the difference
+    in tone, width and punch is shown.
+  - **Loudness over time:** Report, LOUDNESS shows each track's
+    short-term loudness against its target, the loudness range and punch
+    histograms and every platform. Reports are also written as PDF.
+  - **Listening package:** a folder for clients and plants with FLAC or
+    Opus files, MD5 sums, the PQ list, ISRC, CD-Text, the loudness and an
+    offline HTML player.
 
 ## 0.14.2 (2026-12-02)
 

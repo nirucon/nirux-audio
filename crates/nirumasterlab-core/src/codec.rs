@@ -338,6 +338,9 @@ pub enum Mp3Mode {
     Cbr320,
     /// Highest quality VBR (about 220 to 260 kbit/s).
     V0,
+    /// 128 kbit/s constant bit rate (only for listening: what a low
+    /// bit rate stream or an old download sounds like).
+    Cbr128,
 }
 
 /// ID3 tags for an MP3. Empty strings and 0 are not written.
@@ -547,6 +550,7 @@ fn lame_encode(input: &Path, out: &Path, mode: Mp3Mode) -> Result<String, String
     match mode {
         Mp3Mode::Cbr320 => cmd.args(["--preset", "insane", "-q", "0"]),
         Mp3Mode::V0 => cmd.args(["-V", "0", "-q", "0"]),
+        Mp3Mode::Cbr128 => cmd.args(["-b", "128", "--cbr", "-q", "0"]),
     };
     cmd.arg(abs(input)).arg(abs(out));
     let r = run_tool(cmd, 1 << 16, ENCODE_TIMEOUT)?;
@@ -575,6 +579,7 @@ fn ffmpeg_mp3(
     match mode {
         Mp3Mode::Cbr320 => cmd.args(["-b:a", "320k"]),
         Mp3Mode::V0 => cmd.args(["-q:a", "0"]),
+        Mp3Mode::Cbr128 => cmd.args(["-b:a", "128k"]),
     };
     cmd.args(["-compression_level", "0"]);
     if mp3_rate(rate) != rate {
@@ -653,6 +658,7 @@ pub fn encode_mp3(wav: &Path, out: &Path, mode: Mp3Mode, tags: &Id3) -> Result<S
     let setting = match mode {
         Mp3Mode::Cbr320 => "320 kbit/s CBR",
         Mp3Mode::V0 => "V0",
+        Mp3Mode::Cbr128 => "128 kbit/s CBR",
     };
     let tag = id3v2_tag(tags, &format!("NIRUMASTERLAB, {tool}, {setting}"))?;
     // Write next to the destination and move into place.
@@ -839,6 +845,101 @@ pub enum Codec {
     Mp3Cbr320,
     Mp3V0,
     Aac256,
+    /// 128 kbit/s MP3 (listening only).
+    Mp3Cbr128,
+    /// Opus at 160 kbit/s (what YouTube and others stream).
+    Opus160,
+}
+
+impl Codec {
+    /// The codecs the app lets you listen through, in menu order.
+    pub const LISTEN: [Codec; 4] = [
+        Codec::Mp3Cbr320,
+        Codec::Mp3Cbr128,
+        Codec::Aac256,
+        Codec::Opus160,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Codec::Mp3Cbr320 => "MP3 320",
+            Codec::Mp3V0 => "MP3 V0",
+            Codec::Aac256 => "AAC 256",
+            Codec::Mp3Cbr128 => "MP3 128",
+            Codec::Opus160 => "Opus 160",
+        }
+    }
+
+    fn mp3_mode(self) -> Option<Mp3Mode> {
+        match self {
+            Codec::Mp3Cbr320 => Some(Mp3Mode::Cbr320),
+            Codec::Mp3V0 => Some(Mp3Mode::V0),
+            Codec::Mp3Cbr128 => Some(Mp3Mode::Cbr128),
+            _ => None,
+        }
+    }
+}
+
+/// The encoders on this machine (or the ones a test pretends to have).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tools {
+    pub lame: bool,
+    pub ffmpeg: bool,
+    pub ffmpeg_mp3: bool,
+    pub ffmpeg_aac: bool,
+    pub ffmpeg_opus: bool,
+}
+
+impl Tools {
+    /// No encoder at all.
+    pub const NONE: Tools = Tools {
+        lame: false,
+        ffmpeg: false,
+        ffmpeg_mp3: false,
+        ffmpeg_aac: false,
+        ffmpeg_opus: false,
+    };
+
+    /// What is installed (cached per tool).
+    /// `NIRUMASTERLAB_CODEC_TOOLS=none` pretends nothing is (tests and
+    /// checking the messages).
+    pub fn detect() -> Tools {
+        if std::env::var("NIRUMASTERLAB_CODEC_TOOLS").is_ok_and(|v| v == "none") {
+            return Tools::NONE;
+        }
+        Tools {
+            lame: have_lame(),
+            ffmpeg: have_ffmpeg(),
+            ffmpeg_mp3: ffmpeg_has_mp3(),
+            ffmpeg_aac: ffmpeg_has_aac(),
+            ffmpeg_opus: ffmpeg_has_opus(),
+        }
+    }
+
+    /// Why `codec` cannot be encoded and decoded at `rate` with these
+    /// tools, in plain words (None: it can).
+    pub fn missing(self, codec: Codec, rate: u32) -> Option<String> {
+        match codec {
+            Codec::Mp3Cbr320 | Codec::Mp3V0 | Codec::Mp3Cbr128 => {
+                let native = mp3_rate(rate) == rate;
+                if (self.lame && (native || self.ffmpeg)) || self.ffmpeg_mp3 {
+                    None
+                } else if self.lame {
+                    Some(format!(
+                        "MP3 at {} kHz needs ffmpeg to convert the rate",
+                        rate as f64 / 1000.0
+                    ))
+                } else {
+                    Some(NO_MP3.into())
+                }
+            }
+            Codec::Aac256 => {
+                (!self.ffmpeg_aac).then(|| "no AAC encoder found: install ffmpeg".to_string())
+            }
+            Codec::Opus160 => (!self.ffmpeg_opus)
+                .then(|| "no Opus encoder found: install ffmpeg built with libopus".to_string()),
+        }
+    }
 }
 
 /// How far the alignment search looks (samples either way).
@@ -847,7 +948,7 @@ const MAX_LAG: usize = 4096;
 /// The offset of `y` against `x` (y[i + lag] matches x[i]) from a
 /// normalised cross-correlation over a window in the middle, when the
 /// match is clear; else 0.
-fn find_lag(x: &[f32], y: &[f32]) -> isize {
+pub(crate) fn find_lag(x: &[f32], y: &[f32]) -> isize {
     let n = x.len().min(y.len());
     let win = 16_384.min(n / 2);
     if win < 1024 {
@@ -899,15 +1000,27 @@ fn fit(y: &[f32], lag: isize, len: usize) -> Vec<f32> {
 }
 
 /// The codec preview: encode the audio to the codec in a private
-/// temporary folder, decode it back (MP3 with nanomp3 or ffmpeg, AAC with
-/// ffmpeg), trim the encoder delay (from the LAME tag or the MP4 edit
-/// list, then checked by cross-correlation), and give it back at the same
-/// rate and length. The temporary files are removed.
+/// temporary folder, decode it back (MP3 with nanomp3 or ffmpeg, AAC and
+/// Opus with ffmpeg), trim the encoder delay (from the LAME tag, the MP4
+/// edit list or the Opus pre-skip, then checked by cross-correlation),
+/// and give it back at the same rate and length. The temporary files are
+/// removed.
 pub fn roundtrip(
     l: &[f32],
     r: &[f32],
     rate: u32,
     codec: Codec,
+) -> Result<(Vec<f32>, Vec<f32>), String> {
+    roundtrip_with(l, r, rate, codec, Tools::detect())
+}
+
+/// `roundtrip` with the encoders `tools` says are there.
+pub fn roundtrip_with(
+    l: &[f32],
+    r: &[f32],
+    rate: u32,
+    codec: Codec,
+    tools: Tools,
 ) -> Result<(Vec<f32>, Vec<f32>), String> {
     if l.len() != r.len() {
         return Err("the channels differ in length".into());
@@ -915,34 +1028,26 @@ pub fn roundtrip(
     if l.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
+    if let Some(why) = tools.missing(codec, rate) {
+        return Err(why);
+    }
     let tmp = TempDir::new()?;
     let (dl, dr) = match codec {
-        Codec::Mp3Cbr320 | Codec::Mp3V0 => {
-            let mode = if codec == Codec::Mp3Cbr320 {
-                Mp3Mode::Cbr320
-            } else {
-                Mp3Mode::V0
-            };
+        Codec::Mp3Cbr320 | Codec::Mp3V0 | Codec::Mp3Cbr128 => {
+            let mode = codec.mp3_mode().unwrap_or(Mp3Mode::V0);
             let native_rate = mp3_rate(rate) == rate;
             let mp3 = tmp.path("preview.mp3");
-            if have_lame() && (native_rate || have_ffmpeg()) {
+            if tools.lame && (native_rate || tools.ffmpeg) {
                 // lame reads integer PCM: 24 bit is far below MP3's noise.
                 let w = tmp.path("preview.wav");
                 wav::write_plain(&w, rate, &[l, r], SampleFormat::Int24)
                     .map_err(|e| format!("cannot write a temporary file: {e}"))?;
                 lame_encode(&w, &mp3, mode)?;
-            } else if ffmpeg_has_mp3() {
+            } else {
                 let w = tmp.path("preview.wav");
                 wav::write_plain(&w, rate, &[l, r], SampleFormat::Float32)
                     .map_err(|e| format!("cannot write a temporary file: {e}"))?;
                 ffmpeg_mp3(&w, &mp3, mode, rate, 2)?;
-            } else if have_lame() {
-                return Err(format!(
-                    "the MP3 preview at {} kHz needs ffmpeg to convert the rate",
-                    rate as f64 / 1000.0
-                ));
-            } else {
-                return Err(NO_MP3.into());
             }
             if native_rate {
                 let bytes = std::fs::read(&mp3).map_err(|e| format!("cannot read: {e}"))?;
@@ -957,9 +1062,6 @@ pub fn roundtrip(
             }
         }
         Codec::Aac256 => {
-            if !ffmpeg_has_aac() {
-                return Err("the AAC preview needs ffmpeg with an AAC encoder".into());
-            }
             let w = tmp.path("preview.wav");
             wav::write_plain(&w, rate, &[l, r], SampleFormat::Float32)
                 .map_err(|e| format!("cannot write a temporary file: {e}"))?;
@@ -989,6 +1091,47 @@ pub fn roundtrip(
                 return Err(tool_error("ffmpeg", &out));
             }
             let c = decode::ffmpeg_pcm(&ffmpeg_input(&m4a), rate, 2)?;
+            let mut it = c.into_iter();
+            (it.next().unwrap_or_default(), it.next().unwrap_or_default())
+        }
+        Codec::Opus160 => {
+            // Opus runs at 48 kHz: our converter there, ffmpeg back.
+            let (a, b) = if rate == 48_000 {
+                (l.to_vec(), r.to_vec())
+            } else {
+                crate::src::convert_stereo(l, r, rate, 48_000)
+            };
+            let w = tmp.path("preview.wav");
+            wav::write_plain(&w, 48_000, &[&a, &b], SampleFormat::Float32)
+                .map_err(|e| format!("cannot write a temporary file: {e}"))?;
+            let ogg = tmp.path("preview.opus");
+            let mut cmd = Command::new("ffmpeg");
+            cmd.args(["-nostdin", "-hide_banner", "-v", "error", "-y", "-i"])
+                .arg(ffmpeg_input(&w))
+                .args([
+                    "-map",
+                    "0:a:0",
+                    "-map_metadata",
+                    "-1",
+                    "-c:a",
+                    "libopus",
+                    "-b:a",
+                    "160k",
+                    "-vbr",
+                    "on",
+                    "-compression_level",
+                    "10",
+                    "-application",
+                    "audio",
+                    "-f",
+                    "opus",
+                ])
+                .arg(out_arg(&ogg));
+            let out = run_tool(cmd, 1 << 16, ENCODE_TIMEOUT)?;
+            if !out.ok {
+                return Err(tool_error("ffmpeg", &out));
+            }
+            let c = decode::ffmpeg_pcm(&ffmpeg_input(&ogg), rate, 2)?;
             let mut it = c.into_iter();
             (it.next().unwrap_or_default(), it.next().unwrap_or_default())
         }
@@ -1250,12 +1393,23 @@ mod tests {
         let b = n * 3 / 4;
         for (x, y) in [(&l, &dl), (&r, &dr)] {
             let lvl = rms(&y[a..b]) / rms(&x[a..b]);
-            assert!((lvl - 1.0).abs() < 0.03, "{codec:?} {rate}: level {lvl}");
+            // 128 kbit/s MP3 loses a little level on two pure tones in
+            // joint stereo.
+            let tol = if codec == Codec::Mp3Cbr128 {
+                0.08
+            } else {
+                0.03
+            };
+            assert!((lvl - 1.0).abs() < tol, "{codec:?} {rate}: level {lvl}");
             let diff: Vec<f32> = x[a..b].iter().zip(&y[a..b]).map(|(p, q)| p - q).collect();
             let snr = 20.0 * (rms(&x[a..b]) / rms(&diff)).log10();
             // ffmpeg's "fast" AAC coder is noisier on pure tones; this
             // only checks level and timing.
-            let min = if codec == Codec::Aac256 { 20.0 } else { 30.0 };
+            let min = match codec {
+                Codec::Mp3Cbr128 => 14.0,
+                Codec::Aac256 | Codec::Opus160 => 20.0,
+                _ => 30.0,
+            };
             assert!(snr > min, "{codec:?} {rate}: {snr:.1} dB");
         }
     }
@@ -1294,6 +1448,55 @@ mod tests {
         } else {
             eprintln!("note: no AAC encoder, skipping the AAC preview");
             assert!(roundtrip(&[0.0; 3], &[0.0; 3], 48000, Codec::Aac256).is_err());
+        }
+    }
+
+    #[test]
+    fn listening_codecs_round_trip_aligned() {
+        let t = Tools::detect();
+        for (codec, rate) in [
+            (Codec::Mp3Cbr128, 48000),
+            (Codec::Mp3Cbr128, 44100),
+            (Codec::Opus160, 48000),
+            (Codec::Opus160, 44100),
+        ] {
+            if t.missing(codec, rate).is_none() {
+                check_roundtrip(codec, rate);
+            } else {
+                eprintln!("note: {} cannot be encoded here", codec.name());
+            }
+        }
+    }
+
+    #[test]
+    fn missing_encoders_say_what_to_install() {
+        let none = Tools::NONE;
+        for c in Codec::LISTEN {
+            let why = none.missing(c, 48000).expect("nothing can encode");
+            assert!(why.contains("install"), "{why}");
+            let e = roundtrip_with(&[0.1; 4000], &[0.1; 4000], 48000, c, none).unwrap_err();
+            assert_eq!(e, why);
+        }
+        // lame alone cannot take 96 kHz (no converter).
+        let lame = Tools {
+            lame: true,
+            ..Tools::NONE
+        };
+        assert!(lame.missing(Codec::Mp3Cbr320, 48000).is_none());
+        assert!(lame
+            .missing(Codec::Mp3Cbr320, 96000)
+            .unwrap()
+            .contains("ffmpeg"));
+        assert!(lame.missing(Codec::Opus160, 48000).is_some());
+        let ff = Tools {
+            ffmpeg: true,
+            ffmpeg_mp3: true,
+            ffmpeg_aac: true,
+            ffmpeg_opus: true,
+            ..Tools::NONE
+        };
+        for c in Codec::LISTEN {
+            assert!(ff.missing(c, 96000).is_none());
         }
     }
 

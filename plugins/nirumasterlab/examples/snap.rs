@@ -12,8 +12,10 @@
 //! ceiling: the Ready page's fixes), match (a generated reference
 //! matched), pro (every tab), sim (the car simulation), playing (the
 //! timeline mid-album), menu (the MORE menu open), guide, glossary,
-//! keys (the Help page's parts). Run it with a temporary HOME: pro writes the
-//! app's preferences.
+//! keys (the Help page's parts), codec (listening through MP3 320 on the
+//! Deliver page), refs (three references on the Tonal page), loudness
+//! (Report, LOUDNESS), stream (the streaming preview on Deezer). Run it
+//! with a temporary HOME: pro writes the app's preferences.
 use nirumasterlab::lab::{self, app, player};
 use nirumasterlab::ui;
 use std::sync::atomic::Ordering;
@@ -163,6 +165,47 @@ fn snap_app(
             std::thread::sleep(Duration::from_millis(900));
             wait(&measured, 300);
         }
+        "refs" => {
+            for (k, (air, weight, target)) in
+                [(90.0, -60.0, -9.0), (20.0, 40.0, -13.0), (50.0, 0.0, -11.0)]
+                    .into_iter()
+                    .enumerate()
+            {
+                let (l, r) = nirumasterlab_core::presets::test_mix(48000.0, 20.0);
+                let mut v = nirumasterlab_core::params::defaults();
+                v[nirumasterlab_core::params::AIR] = air;
+                v[nirumasterlab_core::params::WEIGHT] = weight;
+                let (a, b, _) = nirumasterlab_core::offline::render_track(
+                    &v,
+                    nirumasterlab_core::chain::Profile::Master,
+                    &Default::default(),
+                    &l,
+                    &r,
+                    48000,
+                    nirumasterlab_core::offline::Level::Auto { target },
+                );
+                let f = dir.join(format!(
+                    "{}.wav",
+                    ["Bright and loud", "Dark and open", "Middle ground"][k]
+                ));
+                let _ = nirumasterlab_core::wav::write_file(
+                    &f,
+                    48000,
+                    &[&a, &b],
+                    nirumasterlab_core::wav::SampleFormat::Int24,
+                    &Default::default(),
+                );
+                app.state()
+                    .project
+                    .references
+                    .push(f.to_string_lossy().to_string());
+            }
+            app.job(app::Job::LoadRef(1));
+            wait(&|| app.state().loaded_ref == Some(1), 60);
+            lab::tonal_view::show_references(true);
+        }
+        "loudness" => lab::loudness_view::set(true),
+        "stream" => lab::codec_view::set_platform(&shared, 6),
         "pro" => lab::prefs::update(|p| p.pro = true),
         // 0.15: the MORE menu open; the Help page's parts.
         "menu" => lab::tabs::open_menu(),
@@ -198,6 +241,12 @@ fn snap_app(
                 app.job(app::Job::OpenDdp(d));
                 wait(&|| app.state().ddp.is_some(), 30);
             }
+        }
+        if page_no == lab::PAGE_DELIVER && state == "codec" {
+            app.seek_time(4.0);
+            lab::codec_view::listen_as(&app, Some(nirumasterlab_core::codec::Codec::Mp3Cbr320));
+            wait(&|| lab::codec_view::listening().done.is_some(), 120);
+            app.ctl.playing.store(false, Ordering::Relaxed);
         }
         if page_no == lab::PAGE_DELIVER {
             app.state().codec_lines = vec![
