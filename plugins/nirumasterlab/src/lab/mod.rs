@@ -20,6 +20,7 @@ mod easy_tests;
 pub mod fields;
 pub mod help;
 pub mod inserts_view;
+pub mod keymap;
 pub mod listen_package;
 pub mod loudness_view;
 pub mod listen;
@@ -644,8 +645,10 @@ pub fn shortcut(ev: &KeyEvent, shared: &Shared) -> bool {
         set_page(shared, BEFORE_HELP.load(Ordering::Relaxed));
         return true;
     }
-    // Listening through a codec: C, Shift+C, X, Shift+X.
-    if codec_view::key(ev) {
+    // Listening through a codec: C, Shift+C, X, Shift+X on the Deliver
+    // page, where its panel is (`keymap`); elsewhere C compares the
+    // starred candidates.
+    if pg == PAGE_DELIVER && codec_view::key(ev) {
         return true;
     }
     match ch {

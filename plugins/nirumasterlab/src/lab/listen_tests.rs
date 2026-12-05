@@ -267,6 +267,14 @@ fn hearing_it_immediately() {
     let c0 = a.listen().current;
     shortcut(&key("c", false), &a.shared);
     assert_ne!(a.listen().current, c0, "compare starred switches");
+    // The codec keys belong to the Deliver page (`keymap`): X is free on
+    // Master, on Deliver it asks for a codec first.
+    assert!(!shortcut(&key("x", false), &a.shared), "X on Master");
+    set_page(&a.shared, crate::lab::PAGE_DELIVER);
+    assert!(shortcut(&key("x", false), &a.shared), "X on Deliver");
+    let said = a.shared.status.lock().map(|s| s.clone()).unwrap_or_default();
+    assert!(said.contains("codec"), "{said}");
+    set_page(&a.shared, PAGE_MASTER);
     a.toggle_blind();
     a.audition_style(0, Target::Balanced);
     assert!(a.shared.preset_name().starts_with("Candidate "), "blind");

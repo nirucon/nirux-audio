@@ -304,6 +304,21 @@ mod tests {
             );
             assert_eq!(ORDER.iter().filter(|&&p| p == k).count(), 1, "page {k}");
         }
+        // Bands and Output (0.15) are reached from Advanced's own row,
+        // shown on all three pages, and keep the Advanced tab lit.
+        for k in [PAGE_BANDS, PAGE_OUTPUT] {
+            assert_eq!(crate::detail::tab_page(k), PAGE_ADVANCED);
+            assert!(crate::detail::APP_SUBPAGES.contains(&k));
+        }
+        let (wd, pages, _) = crate::lab::widgets_for(1280.0, 800.0);
+        for k in crate::detail::APP_SUBPAGES {
+            assert!(
+                wd.iter().zip(&pages).any(|(w, &p)| p as usize == k
+                    && matches!(w, niruaudio::gui::editor::Widget::Display { id, .. }
+                        if *id == crate::detail::ID_SUBTABS)),
+                "page {k} has the Advanced row"
+            );
+        }
         let main = shown(false);
         assert_eq!(main, MAIN.to_vec());
         // Ready is an everyday tab, between Master and Deliver.

@@ -4,7 +4,7 @@
 //! knob through the kit's `hover_param`, a control on the app's own
 //! displays through the help line under the mouse).
 use crate::lab::summary::wrap;
-use crate::lab::widgets::{btn, caption, clear_hits, find, ink, txt, Act};
+use crate::lab::widgets::{btn, caption, clear_hits, find, fit, ink, txt, Act};
 use niruaudio::gui::canvas::{Align, Canvas, Face, R};
 use niruaudio::gui::editor::MouseEvent;
 use niruaudio::gui::theme::Palette;
@@ -178,7 +178,8 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Space", "Play or stop"),
             ("B", "Before or after, at equal loudness"),
             ("Shift+B", "Leave before/after (the master as it is)"),
-            ("R", "The reference track"),
+            ("R", "The reference track, level matched"),
+            ("Shift+R / Alt+R", "The next / the reference before"),
             ("Home", "To the start of the album"),
         ],
     ),
@@ -191,7 +192,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl+4", "Master"),
             ("Ctrl+5", "Ready"),
             ("Ctrl+6", "Deliver"),
-            ("Ctrl+7", "Advanced"),
+            ("Ctrl+7", "Advanced (Bands, Output: its row)"),
             ("Ctrl+8", "Tonal"),
             ("Ctrl+9", "Inserts"),
             ("F1 or ?", "Help; over a control: what its word means"),
@@ -217,9 +218,27 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("1 / 2 / 3", "Dynamic / Balanced / Loud"),
             ("Alt+1 ... Alt+4", "Variant 1 to 4"),
             ("P", "Listen through all styles in turn"),
-            ("F / C", "Star what plays / compare the starred"),
+            ("F", "Star what plays"),
+            ("C", "Compare the starred (Deliver: next codec)"),
             ("Hold D", "Delta: only what the master changes"),
             ("Hold O", "The original mix, level matched"),
+        ],
+    ),
+    (
+        "CODEC (ON THE DELIVER PAGE)",
+        &[
+            ("C", "Next codec: MP3 320, MP3 128, AAC, Opus"),
+            ("Shift+C", "Codec off: the master again"),
+            ("X", "The codec or the master, at once"),
+            ("Shift+X", "Only what the codec changes"),
+        ],
+    ),
+    (
+        "DETAIL (MOUSE)",
+        &[
+            ("Click a band's SOLO", "Hear only that band; never rendered"),
+            ("Click BANDS / OUTPUT", "Advanced's row: EQ curve, dither"),
+            ("Click LIVE ANALYSIS", "Master: spectrum, vectorscope, PSR"),
         ],
     ),
     (
@@ -238,6 +257,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Up / Down", "Select a track"),
             ("Enter", "Play from the selected track"),
+            ("Delete", "Remove the selected track"),
             ("Ctrl+C / Ctrl+V", "Copy / paste track settings"),
         ],
     ),
@@ -472,30 +492,45 @@ fn draw_glossary(c: &mut Canvas, rect: R, pal: &Palette) {
 }
 
 fn draw_keys(c: &mut Canvas, rect: R, pal: &Palette) {
+    // The groups flow down the columns; as many columns as they need
+    // (two in a tall window, three in a short one).
+    let line = 14.0;
+    let fits = |cols: usize| {
+        let mut col = 0usize;
+        let mut y = 0.0;
+        for (_, rows) in SHORTCUTS {
+            let h = (rows.len() + 1) as f32 * line + 6.0;
+            if y > 0.0 && y + h > rect.h - 8.0 {
+                col += 1;
+                y = 0.0;
+            }
+            y += h;
+        }
+        col < cols
+    };
+    let cols = (2..=4).find(|&n| fits(n)).unwrap_or(4);
     let x0 = rect.x + 16.0;
-    let col_w = (rect.w - 48.0) / 2.0;
+    let col_w = (rect.w - 32.0 - 16.0 * (cols as f32 - 1.0)) / cols as f32;
+    let key_w = (col_w * 0.42).min(170.0);
     let mut col = 0usize;
     let mut y = rect.y + 2.0;
-    let rows_per_col = ((rect.h - 10.0) / 14.0) as usize;
-    let mut used = 0usize;
     for (title, rows) in SHORTCUTS {
-        if used + rows.len() + 2 > rows_per_col && col == 0 {
-            col = 1;
+        let h = (rows.len() + 1) as f32 * line + 6.0;
+        if y > rect.y + 2.0 && y + h > rect.bottom() - 6.0 {
+            col += 1;
             y = rect.y + 2.0;
-            used = 0;
         }
         let x = x0 + col as f32 * (col_w + 16.0);
         caption(c, x, y, pal, title);
-        y += 14.0;
-        used += 1;
+        y += line;
         for (k, what) in rows.iter() {
-            c.text(Face::Mono, 9.0, x, y, Align::Left, ink(pal), 1.0, k);
-            txt(c, x + 170.0, y - 1.0, pal, 0.85, what);
-            y += 14.0;
-            used += 1;
+            let kt = fit(c, k, 9.0, key_w - 6.0);
+            c.text(Face::Mono, 9.0, x, y, Align::Left, ink(pal), 1.0, &kt);
+            let wt = fit(c, what, 9.0, col_w - key_w);
+            txt(c, x + key_w, y - 1.0, pal, 0.85, &wt);
+            y += line;
         }
         y += 6.0;
-        used += 1;
     }
 }
 
