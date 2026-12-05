@@ -2144,7 +2144,7 @@ fn transport(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     btn(
         c,
         id,
-        R::new(rect.x + 4.0, y, 70.0, 22.0),
+        R::new(rect.x + 4.0, y, 56.0, 22.0),
         pal,
         if playing { "STOP" } else { "PLAY" },
         playing,
@@ -2154,7 +2154,7 @@ fn transport(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     btn(
         c,
         id,
-        R::new(rect.x + 78.0, y, 86.0, 22.0),
+        R::new(rect.x + 64.0, y, 84.0, 22.0),
         pal,
         match compare {
             2 => "BEFORE",
@@ -2168,7 +2168,7 @@ fn transport(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     btn(
         c,
         id,
-        R::new(rect.x + 168.0, y, 50.0, 22.0),
+        R::new(rect.x + 152.0, y, 42.0, 22.0),
         pal,
         "REF",
         reference,
@@ -2178,7 +2178,7 @@ fn transport(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     btn(
         c,
         id,
-        R::new(rect.x + 222.0, y, 52.0, 22.0),
+        R::new(rect.x + 198.0, y, 48.0, 22.0),
         pal,
         "LOOP",
         a.looping(),
@@ -2198,7 +2198,8 @@ fn transport(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             a.ctl.frames.load(Ordering::Relaxed),
         )
     };
-    let bar = R::new(rect.x + 282.0, rect.y + 9.0, rect.w - 394.0, 10.0);
+    // The position bar takes what the buttons and the time leave.
+    let bar = R::new(rect.x + 254.0, rect.y + 9.0, (rect.w - 254.0 - 104.0).max(40.0), 10.0);
     let dev = st.device.clone();
     drop(st);
     crate::lab::listen_view::draw_bar(c, bar, pal);

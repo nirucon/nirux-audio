@@ -17,21 +17,24 @@ pub const BETWEEN: u32 = 140;
 pub const EVEN: &str = "EVEN";
 pub const KEEP: &str = "KEEP THE ALBUM'S DYNAMICS";
 
-/// The control: a caption and two buttons in `r` (about 36 px high).
+/// The control: a caption and two buttons in `r`: about 36 px high with
+/// the caption above, or one row (under 30 px) with it on the left.
 pub fn draw(c: &mut Canvas, id: u32, r: R, pal: &Palette, album: bool, default: bool) {
-    caption(
-        c,
-        r.x,
-        r.y,
-        pal,
-        if default == album {
-            "BETWEEN SONGS (THE STYLE'S CHOICE)"
-        } else {
-            "BETWEEN SONGS"
-        },
-    );
-    let w1 = ((r.w - 6.0) * 0.36).round();
-    let by = r.y + 12.0;
+    let row = r.h < 30.0;
+    let label = match (default == album, row) {
+        (true, false) => "BETWEEN SONGS (THE STYLE'S CHOICE)",
+        (true, true) => "BETWEEN SONGS (STYLE'S)",
+        _ => "BETWEEN SONGS",
+    };
+    let (r, by) = if row {
+        caption(c, r.x, r.y + 6.0, pal, label);
+        let cw = 124.0;
+        (R::new(r.x + cw, r.y, r.w - cw, r.h), r.y)
+    } else {
+        caption(c, r.x, r.y, pal, label);
+        (r, r.y + 12.0)
+    };
+    let w1 = ((r.w - 6.0) * if row { 0.3 } else { 0.36 }).round();
     btn(
         c,
         id,
@@ -47,7 +50,7 @@ pub fn draw(c: &mut Canvas, id: u32, r: R, pal: &Palette, album: bool, default: 
         id,
         R::new(r.x + w1 + 6.0, by, r.w - w1 - 6.0, 22.0),
         pal,
-        KEEP,
+        if row { "KEEP ALBUM DYNAMICS" } else { KEEP },
         album,
         Act::Pick(BETWEEN, 1),
         "Keep the album's dynamics: quiet songs stay quieter (album level)",

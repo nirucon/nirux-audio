@@ -534,38 +534,48 @@ fn draw_guide(c: &mut Canvas, rect: R, pal: &Palette) {
 
 fn draw_glossary(c: &mut Canvas, rect: R, pal: &Palette) {
     let picked = PICKED.load(Ordering::Relaxed);
-    let cols = 2;
     let gap = 24.0;
-    let col_w = (rect.w - 32.0 - gap) / cols as f32;
-    let term_w = 150.0;
-    let mut y = [rect.y + 2.0; 2];
-    // Fill the first column to about half the height, then the second.
-    let half = GLOSSARY_ENTRIES.len().div_ceil(2);
-    for (i, e) in GLOSSARY_ENTRIES.iter().enumerate() {
-        let col = usize::from(i >= half);
+    // Two columns with the term beside its text when they fit; else three
+    // with the term above it. The entries flow down each column in turn.
+    let layout = |c: &mut Canvas, cols: usize| {
+        let col_w = (rect.w - 32.0 - gap * (cols as f32 - 1.0)) / cols as f32;
+        let beside = cols == 2;
+        let term_w = if beside { 150.0 } else { 0.0 };
+        let mut out = Vec::with_capacity(GLOSSARY_ENTRIES.len());
+        let (mut col, mut y) = (0usize, rect.y + 2.0);
+        for e in GLOSSARY_ENTRIES {
+            let lines = wrap(c, e.text, 8.5, col_w - term_w - 8.0);
+            let text_h = 12.0 * lines.len().max(1) as f32;
+            let h = if beside { text_h } else { text_h + 12.0 } + 6.0;
+            if y + h > rect.bottom() - 2.0 && y > rect.y + 2.0 {
+                col += 1;
+                y = rect.y + 2.0;
+            }
+            out.push((col, y, h, lines));
+            y += h + 2.0;
+        }
+        let fits = out.last().is_none_or(|l| l.0 < cols);
+        (fits, col_w, term_w, out)
+    };
+    let mut lay = layout(c, 2);
+    if !lay.0 {
+        lay = layout(c, 3);
+    }
+    let (_, col_w, term_w, placed) = lay;
+    for (i, (e, (col, y, h, lines))) in GLOSSARY_ENTRIES.iter().zip(placed).enumerate() {
         let x = rect.x + 16.0 + col as f32 * (col_w + gap);
-        let lines = wrap(c, e.text, 8.5, col_w - term_w - 8.0);
-        let h = 12.0 * lines.len().max(1) as f32 + 6.0;
-        let r = R::new(x - 4.0, y[col] - 2.0, col_w + 8.0, h);
+        let r = R::new(x - 4.0, y - 2.0, col_w + 8.0, h);
         if i == picked {
             c.rrect(r, 3.0, pal.accent, 0.3);
         }
-        c.text(
-            Face::Sans,
-            9.0,
-            x,
-            y[col],
-            Align::Left,
-            ink(pal),
-            1.0,
-            e.term,
-        );
+        c.text(Face::Sans, 9.0, x, y, Align::Left, ink(pal), 1.0, e.term);
+        let ty = if term_w > 0.0 { y } else { y + 12.0 };
         for (k, l) in lines.iter().enumerate() {
             c.text(
                 Face::Sans,
                 8.5,
                 x + term_w,
-                y[col] + k as f32 * 12.0,
+                ty + k as f32 * 12.0,
                 Align::Left,
                 ink(pal),
                 0.8,
@@ -573,7 +583,6 @@ fn draw_glossary(c: &mut Canvas, rect: R, pal: &Palette) {
             );
         }
         crate::lab::widgets::hit(ID_HELP, r, Act::Pick(ENTRY, i), "");
-        y[col] += h + 2.0;
     }
 }
 

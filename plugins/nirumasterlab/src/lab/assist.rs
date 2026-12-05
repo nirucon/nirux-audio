@@ -199,10 +199,14 @@ fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         style,
         &shared.preset_name(),
     );
-    // Between songs (track or album level).
-    crate::lab::between::draw_assist(c, ID, R::new(x, top.bottom() + 6.0, w, 36.0), pal);
-    // The suggestion.
-    let mid = R::new(top.x, top.bottom() + 46.0, top.w, 54.0);
+    // Between songs (track or album level), one row.
+    crate::lab::between::draw_assist(c, ID, R::new(x, top.bottom() + 4.0, w, 22.0), pal);
+    // The suggestion, then the reference match: the match keeps room for
+    // its buttons (46 px) and the suggestion takes what is left (two
+    // reasons when there is room, one at the least).
+    let mid_y = top.bottom() + 30.0;
+    let mid_h = (rect.bottom() - mid_y - 4.0 - 46.0).clamp(36.0, 54.0);
+    let mid = R::new(top.x, mid_y, top.w, mid_h);
     panel(c, mid, pal, "SUGGESTED FROM THE MIXES");
     match a.suggestion() {
         Some(sg) => {
@@ -249,9 +253,9 @@ fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     // The reference match.
     let bot = R::new(
         top.x,
-        mid.bottom() + 6.0,
+        mid.bottom() + 4.0,
         top.w,
-        (rect.bottom() - mid.bottom() - 8.0).max(60.0),
+        (rect.bottom() - mid.bottom() - 6.0).max(40.0),
     );
     panel(c, bot, pal, "MATCH A REFERENCE");
     let (matched, src) = {
@@ -320,12 +324,13 @@ fn draw(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     };
     let lines = wrap(c, &label, 9.0, w - 130.0);
     // As many lines as the panel holds (one on a small window).
-    let fits = (((bot.bottom() - ay - 2.0) / 13.0).floor() as usize).clamp(1, 2);
+    // (None when the panel only holds its buttons: the buttons say it.)
+    let fits = (((bot.bottom() - ay - 2.0) / 13.0).floor().max(0.0) as usize).min(2);
     for (k, l) in lines.iter().take(fits).enumerate() {
         let y = ay + k as f32 * 13.0;
         c.text(Face::Sans, 9.0, x, y, Align::Left, ink(pal), 0.85, l);
     }
-    if !matched.gains.is_empty() {
+    if !matched.gains.is_empty() && fits > 0 {
         caption(c, bot.right() - 122.0, ay + 4.0, pal, "AMOUNT %");
         fields::field(
             c,
