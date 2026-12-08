@@ -89,10 +89,14 @@ Bells. [Notes](plugins/nirudelay/NOTES.md)
 
 Low cut (up to 48 dB/oct), a vintage low band whose Boost and Atten together
 give the classic passive-EQ low end, two bells, a high shelf or bell with air
-frequencies, and a high cut. Character Clean, Console, Tube or Tape with Drive,
-Stereo, Mid or Side processing, and Auto gain. A large display shows the curve
-over a live spectrum. 25 presets for vocals, drums, guitars, bass and the mix
-bus. [Notes](plugins/nirueq/NOTES.md)
+frequencies, and a high cut. The bells and shelves follow the analog curves
+all the way to the top (no squeezing near Nyquist). Both bells can be
+dynamic: Dynamic sets how far a bell moves (cut or boost) when its band gets
+loud, Dyn thr where it starts, so harshness or mud is only touched when it
+is there. Character Clean, Console, Tube or Tape with Drive, Stereo, Mid or
+Side processing, and Auto gain. A large display shows the curve over a live
+spectrum. 27 presets for vocals, drums, guitars, bass and the mix bus, among
+them Dynamic De-harsh and Dynamic Mud Control. [Notes](plugins/nirueq/NOTES.md)
 
 ## NIRUFX
 
@@ -152,29 +156,34 @@ its own On switch: EQ (tilt, low cut up to 48 dB/oct, low shelf, air; minimum
 or linear phase), a three-band multiband compressor with phase-coherent
 crossovers and solo, a glue compressor (ratio 1.5, 2 or 4, auto release,
 sidechain high-pass, mix), tape or tube saturation, stereo width with mono
-bass below a frequency, a true-peak limiter (default ceiling -1 dBTP) and
-TPDF dither to 24 or 16 bits with optional noise shaping. The display shows
+bass below a frequency, a clipper that can shave the sharpest peaks before
+the limiter (Clip: off by default; at 100 % it clips at the ceiling), a
+true-peak limiter (default ceiling -1 dBTP) and TPDF dither to 24 or 16 bits with optional noise shaping. The display shows
 BS.1770 loudness (momentary, short-term, integrated, LRA), true peak, a 60 s
 history, gain reduction per stage and correlation, against a target
 (Streaming, Loud, Club, Vinyl, Dynamic). Compare plays the input either
 matched in loudness or bypassed, so you judge the sound and not the volume.
-2.6 ms of latency (109 ms with linear phase). 23 presets from Transparent
-Master to Death Industrial Crush. [Notes](plugins/nirumaster/NOTES.md)
+2.7 ms of latency (109 ms with linear phase). 25 presets from Transparent
+Master to Death Industrial Crush, among them Clipped Loud and Punchy Clip
+Stream. [Notes](plugins/nirumaster/NOTES.md)
 
 ## NIRUDARK
 
 ![NIRUDARK](docs/screenshots/nirudark.png)
 
 Obscure effects to make anything dirty, murky, ritual and vast: drums,
-percussion, synths, vocals. Four slots in series, each holding one of ten
+percussion, synths, vocals. Four slots in series, each holding one of eleven
 modules: Grain Cloud (granular cloud and freeze), Smear (fog), Abyss Pitch
 (down to two octaves, with formants and growl), Metal (tuned pipes, chains,
 bells and tanks), Catacomb (stone and iron spaces), Rust (fuzz, a starved
 transistor, bit and rate crushing), Ritual Voice (vowel filter), Reverse
-Swell, Static (wind, crackle, hum, distant radio) and Tremor (throb, sub,
-rumble). Darkness pushes everything darker at once; Mutate rolls new
-settings within musical limits. 29 presets such as Iron Lung Drums,
-Catacomb Chant, Black Mass Choir and Void Drone. No latency.
+Swell, Static (wind, crackle, hum, distant radio), Tremor (throb, sub,
+rumble) and Spectral Freeze (the spectrum held for ever, smeared in time,
+blurred in pitch and scattered in phase; its wet sound comes 43 ms late,
+like a short pre-delay). Darkness pushes everything darker at once; Mutate
+rolls new settings within musical limits. 31 presets such as Iron Lung
+Drums, Catacomb Chant, Black Mass Choir, Void Drone and Endless Moment. No
+latency.
 [Notes](plugins/nirudark/NOTES.md)
 
 ## NIRUSYNTH
@@ -492,9 +501,12 @@ and Smash (crushes rooms and lets them breathe back). Punch lets the start
 of each hit through, Thick keeps the lows uncompressed, a sidechain key with
 high-pass and listen, link, look-ahead, auto release, auto makeup (Static
 from the settings, or Riding, which matches the level as it plays) and a
-Mix for parallel compression. 37 presets such as Fat Kick, Fat Snare, Room
-Smash, Parallel Drum Crush, NIRUBEAT Machine Bus, Kick Pump, Death Growl
-Wall, Goth Bass Pick and Funeral Swell. [Notes](plugins/nirucomp/NOTES.md)
+Mix for parallel compression. Bands switches to multiband: low, mid and
+high split by phase-coherent crossovers (X low, X high), each compressed on
+its own with the same settings and its threshold moved by Low, Mid and High
+thr. 39 presets such as Fat Kick, Fat Snare, Room Smash, Parallel Drum
+Crush, NIRUBEAT Machine Bus, Kick Pump, Death Growl Wall, Goth Bass Pick,
+Funeral Swell, Multiband Mix Bus and Multiband Bass Control. [Notes](plugins/nirucomp/NOTES.md)
 
 ## NIRUSOUNDSCAPES
 

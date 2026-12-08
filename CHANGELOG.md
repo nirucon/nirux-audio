@@ -61,7 +61,9 @@ An audit of every plugin (docs/AUDIT-2026-12.md) and an audio quality gate
     behave);
   - the automatic digital ceiling is -2 dBTP for targets louder than
     -14 LUFS (it was -12 LUFS), as Spotify asks;
-  - the Tape stage and the low cut no longer click when swept.
+  - the Tape stage and the low cut no longer click when swept, and
+    switching the EQ on or off no longer drops the low cut out for a moment
+    in the middle of its glide.
 
 Two new plugins:
 
@@ -84,6 +86,27 @@ New modes in existing plugins:
   Stream. NIRUMASTER reports 4 samples more latency for it (hosts
   compensate; a project without the clipper sounds as before).
   NIRUMASTERLAB already had a soft clip before its limiter (Clip).
+- NIRUCOMP: multiband (Bands: Single or Multiband). Linkwitz-Riley
+  crossovers (X low, X high) split low, mid and high; each band is the
+  whole compressor with the same settings, its threshold moved by Low, Mid
+  and High thr. Switching crosses over in 20 ms. Two presets: Multiband
+  Mix Bus and Multiband Bass Control. The editor is taller for the new row.
+- NIRUEQ: dynamic bells. The low mid and high mid bells move by up to
+  Dynamic (cut or boost, up to 12 dB) as their band rises over Dyn thr
+  (all the way 12 dB above it), measured on the input through a band-pass
+  at the bell. Two presets: Dynamic De-harsh and Dynamic Mud Control. The
+  editor is taller for the new row.
+- NIRUDARK: a Spectral Freeze module (Freeze, Blur, Scatter, Tone): the
+  spectrum held (an endless drone at full Freeze), smeared in time, blurred
+  across frequency and scattered in phase, level matched. Its wet sound
+  comes 2048 samples late (a short pre-delay); NIRUDARK still reports no
+  latency. Two presets: Endless Moment and Spectral Fog. The module list
+  grew at the end: as with NIRUDIST Mode, a VST3 automation lane on a slot
+  Module (stored as a fraction of the list) can point at a neighbouring
+  module; saved projects, CLAP and LV2 are not affected.
+
+All new settings start where the sound is unchanged (Clip 0, Bands Single,
+Dynamic 0 dB), so projects and presets from 0.15 sound as before.
 
 Changed settings (old projects keep their sound):
 
@@ -92,7 +115,8 @@ Changed settings (old projects keep their sound):
   Ratio and Knee, which does not move with the music). Static is the
   default for new instances. Saved projects and presets keep their stored
   value: On loads as Riding, Off as Off (tested). Every factory preset that
-  had Auto Makeup on is Riding.
+  had Auto Makeup on is Riding. Static starts at its level after a reset,
+  so a render is the same however many blocks the host ran before it.
 - NIRUDIST Auto Level is now a list: Static (the calibrated level per
   circuit, what Off was, the default) and Riding (what On was). Saved
   projects keep their sound (tested).

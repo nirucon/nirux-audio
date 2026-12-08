@@ -266,6 +266,9 @@ pub struct Engine {
     mk_count: f32,
     /// The auto makeup gain in use and the colour level correction.
     pub auto_mk: f32,
+    /// Static makeup starts at its level after a reset (no glide up from
+    /// unity, so a render does not depend on how many blocks ran before).
+    mk_fresh: bool,
     colour_mk: f32,
     /// What they glide to (so switching auto makeup or drive never steps).
     auto_mk_t: f32,
@@ -281,6 +284,9 @@ pub struct Engine {
     pub reduction_db: f32,
     /// The loudest detector level of the last block, dBFS.
     pub level_db: f32,
+    /// Multiband (0.16): the whole signal's input and output peaks and the
+    /// other bands' reduction, shown with this band's (0 when single).
+    pub ext: [f32; 3],
 }
 
 impl Engine {
@@ -322,6 +328,7 @@ impl Engine {
             sh_out_ms: 0.0,
             mk_count: 0.0,
             auto_mk: 1.0,
+            mk_fresh: true,
             colour_mk: 1.0,
             auto_mk_t: 1.0,
             colour_mk_t: 1.0,
@@ -333,7 +340,24 @@ impl Engine {
             hist_pos: 0,
             reduction_db: 0.0,
             level_db: FLOOR_DB,
+            ext: [0.0; 3],
         }
+    }
+
+    /// Take over another engine's detector and reduction (multiband
+    /// switches: the incoming path starts where the outgoing one is,
+    /// instead of from no reduction).
+    pub fn take_state(&mut self, o: &Engine) {
+        self.det = o.det;
+        self.gr = o.gr;
+        self.avg = o.avg;
+        self.mem = o.mem;
+        self.auto_mk = o.auto_mk;
+        self.mk_fresh = false;
+        self.auto_mk_t = o.auto_mk_t;
+        self.in_ms = o.in_ms;
+        self.pre_ms = o.pre_ms;
+        self.mk_count = o.mk_count;
     }
 
     pub fn sample_rate(&self) -> f32 {
@@ -381,6 +405,7 @@ impl Engine {
         self.sh_out_ms = 0.0;
         self.mk_count = 0.0;
         self.auto_mk = 1.0;
+        self.mk_fresh = true;
         self.colour_mk = 1.0;
         self.auto_mk_t = 1.0;
         self.colour_mk_t = 1.0;
@@ -713,9 +738,13 @@ impl Engine {
                 }
             } else if let Some(g) = static_mk {
                 self.auto_mk_t = g;
+                if self.mk_fresh {
+                    self.auto_mk = g;
+                }
             } else {
                 self.auto_mk_t = 1.0;
             }
+            self.mk_fresh = false;
             self.auto_mk += glide * (self.auto_mk_t - self.auto_mk);
             let mk = mk_s * self.auto_mk;
             wl *= mk;
@@ -771,9 +800,9 @@ impl Engine {
             l[i] = ol;
             r[i] = or;
 
-            self.col_in = self.col_in.max(xl.abs().max(xr.abs()));
-            self.col_out = self.col_out.max(ol.abs().max(or.abs()));
-            self.col_gr = self.col_gr.max(gra[0].max(gra[1]));
+            self.col_in = self.col_in.max(xl.abs().max(xr.abs())).max(self.ext[0]);
+            self.col_out = self.col_out.max(ol.abs().max(or.abs())).max(self.ext[1]);
+            self.col_gr = self.col_gr.max(gra[0].max(gra[1])).max(self.ext[2]);
             self.col_n += 1;
             if self.col_n >= self.col_len {
                 self.write_column(scope);
@@ -787,7 +816,7 @@ impl Engine {
                 s[scope::FLAGS].set(flags as f32);
                 s[scope::LATENCY_MS].set(self.look as f32 * 1000.0 / sr);
                 s[scope::LEVEL_NOW].set(block_lvl);
-                s[scope::GR_NOW].set(self.reduction_db);
+                s[scope::GR_NOW].set(self.reduction_db.max(self.ext[2]));
                 s[scope::AUTO_MK].set(if auto_mk || static_mk.is_some() {
                     db_fast(self.auto_mk * self.colour_mk)
                 } else {

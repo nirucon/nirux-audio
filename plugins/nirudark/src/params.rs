@@ -45,6 +45,7 @@ pub const MODULES: &[&str] = &[
     "Reverse Swell",
     "Static",
     "Tremor",
+    "Spectral Freeze",
 ];
 
 pub const OFF: usize = 0;
@@ -58,7 +59,9 @@ pub const VOICE: usize = 7;
 pub const REVERSE: usize = 8;
 pub const STATIC: usize = 9;
 pub const TREMOR: usize = 10;
-pub const MODULE_COUNT: usize = 11;
+/// Appended in 0.16 (the list only grows: saved slots keep their module).
+pub const SPECTRAL: usize = 11;
+pub const MODULE_COUNT: usize = 12;
 
 macro_rules! slot {
     ($n:literal, $module:expr) => {
@@ -299,6 +302,7 @@ pub fn knob_names(module: usize) -> [&'static str; 4] {
         REVERSE => ["LENGTH", "REPEATS", "SWELL", "DECAY"],
         STATIC => ["WIND", "CRACKLE", "RADIO", "FOLLOW"],
         TREMOR => ["RATE", "DEPTH", "SUB", "RUMBLE"],
+        SPECTRAL => ["FREEZE", "BLUR", "SCATTER", "TONE"],
         _ => ["A", "B", "C", "D"],
     }
 }
@@ -327,6 +331,10 @@ pub fn module_blurb(module: usize) -> [&'static str; 2] {
         TREMOR => [
             "A slow throb with a sub octave",
             "and rumble that follow the input",
+        ],
+        SPECTRAL => [
+            "The spectrum held, smeared and",
+            "blurred into an endless drone",
         ],
         _ => ["Empty slot: the sound", "passes untouched"],
     }
@@ -413,6 +421,8 @@ pub fn knob_text_synced(module: usize, j: usize, x: f32, sync: bool) -> String {
             }
         }
         (TREMOR, 0) => hz(tremor_rate_hz(x)),
+        (SPECTRAL, 0) if x >= 0.995 => "FROZEN".into(),
+        (SPECTRAL, 3) => format!("{:+.1}DB/OCT", (x - 0.5) * 6.0),
         _ => pct(x),
     }
 }

@@ -1,4 +1,4 @@
-//! The ten modules a slot can hold. Each one turns a sub-block (at most
+//! The eleven modules a slot can hold. Each one turns a sub-block (at most
 //! `util::SUB` samples) of stereo input into its wet output in place; the
 //! slot does the dry/wet mix and the crossfade when the module changes.
 pub mod abyss;
@@ -8,6 +8,7 @@ pub mod metal;
 pub mod reverse;
 pub mod rust;
 pub mod smear;
+pub mod spectral;
 pub mod statics;
 pub mod tremor;
 pub mod voice;
@@ -89,6 +90,7 @@ pub fn all(sr: f32, seed: u32) -> Vec<Box<dyn Module>> {
     v.push(Box::new(reverse::Reverse::new(sr, seed)));
     v.push(Box::new(statics::Static::new(sr, seed)));
     v.push(Box::new(tremor::Tremor::new(sr, seed)));
+    v.push(Box::new(spectral::Spectral::new(sr, seed)));
     debug_assert_eq!(v.len(), MODULE_COUNT);
     v
 }

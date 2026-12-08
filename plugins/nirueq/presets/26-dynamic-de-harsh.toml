@@ -1,0 +1,12 @@
+name = "Dynamic De-harsh"
+category = "Vocals"
+# Loud, edgy vocals: the 3.5 kHz bite is pulled back only when the singer pushes; quiet lines stay open.
+
+[params]
+lowcut_slope = "12 dB/oct"
+lowcut_freq = 80
+hm_freq = 3500
+hm_gain = 0
+hm_q = 1.6
+hm_dyn = -6
+hm_dyn_thr = -32

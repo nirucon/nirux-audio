@@ -158,3 +158,21 @@ overlaps, `display_look` stays still when idle, cost.
   A matched (de-cramped) design is a possible later improvement.
 * Not yet run through clap-validator or `xtask hosttest` from this crate's
   side (the xtask belongs to the lead).
+
+## Matched curves and dynamic bells (0.16)
+
+Bells and shelves are designed by matching the analog prototype's
+magnitude at DC, the corner and Nyquist, with impulse-invariant poles
+(M. Vicanek, "Matched Second Order Digital Filters", 2016); a cut bell is
+the inverse of the boost, so its narrow notch comes from the pole match.
+Within 1 dB of the analog curve up to Nyquist at 44.1, 48 and 96 kHz for
+the tested bells and shelves (the bilinear cookbook was up to 9 dB off at
+the top). Low and middle settings are as before within hundredths of a dB.
+
+Dynamic bells: each middle bell has a detector, the input (mid of left and
+right) through an RBJ band-pass at the bell's frequency and Q, with a peak
+envelope (3 ms attack, 80 ms release). The bell's gain is its static gain
+plus Dynamic times (level - Dyn thr) / 12 dB, limited to 0..1, updated
+every 16 samples (the section is redesigned when the offset moves by more
+than 0.02 dB). Auto gain ignores the dynamic part. Dynamic 0 leaves the
+bell static and the output identical to before (tested).

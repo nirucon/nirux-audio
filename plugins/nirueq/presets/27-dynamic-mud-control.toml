@@ -1,0 +1,14 @@
+name = "Dynamic Mud Control"
+category = "Mix"
+# Buses and dense mixes: the 250 Hz build-up is dipped only when it piles up, the body stays in the quiet parts.
+
+[params]
+lowcut_slope = "12 dB/oct"
+lowcut_freq = 30
+lm_freq = 250
+lm_gain = 0
+lm_q = 1.0
+lm_dyn = -5
+lm_dyn_thr = -26
+high_freq = "12 kHz"
+high_gain = 1

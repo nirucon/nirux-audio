@@ -316,8 +316,57 @@ const LOG_GLIDE: [bool; N_GLIDE] = [
     false, false,
 ];
 
+/// A dynamic bell's detector (0.16): the input through a band-pass at
+/// the bell's frequency and Q, and its level.
+#[derive(Clone, Copy, Default)]
+struct DynDet {
+    c: [f64; 4],
+    s: [f64; 2],
+    for_fq: (f32, f32),
+    env: f32,
+}
+
+impl DynDet {
+    fn design(&mut self, sr: f32, f: f32, q: f32) {
+        if self.for_fq == (f, q) {
+            return;
+        }
+        self.for_fq = (f, q);
+        let w = std::f64::consts::TAU * (f as f64).clamp(10.0, sr as f64 * 0.45) / sr as f64;
+        let (s, c) = w.sin_cos();
+        let alpha = s / (2.0 * (q as f64).max(0.1));
+        let a0 = 1.0 + alpha;
+        // RBJ band-pass, 0 dB at the centre.
+        self.c = [alpha / a0, -alpha / a0, -2.0 * c / a0, (1.0 - alpha) / a0];
+    }
+    #[inline]
+    fn tick(&mut self, x: f32, att: f32, rel: f32) {
+        let x = x as f64;
+        let y = self.c[0] * x + self.s[0];
+        self.s[0] = self.s[1] - self.c[2] * y;
+        self.s[1] = self.c[1] * x - self.c[3] * y;
+        let a = (y as f32).abs();
+        let k = if a > self.env { att } else { rel };
+        self.env += k * (a - self.env);
+    }
+    fn reset(&mut self) {
+        self.s = [0.0; 2];
+        self.env = 0.0;
+    }
+}
+
+/// The level above the threshold where a dynamic bell has moved all the
+/// way (dB).
+const DYN_SPAN_DB: f32 = 12.0;
+
 pub struct Eq {
     sr: f32,
+    /// Dynamic bells: detectors and the offsets in use (dB) for the low
+    /// and the high mid.
+    dyn_det: [DynDet; 2],
+    dyn_db: [f32; 2],
+    dyn_att: f32,
+    dyn_rel: f32,
     eng: Engine,
     old: Engine,
     fade: u32,
@@ -338,6 +387,10 @@ impl Eq {
         let sr = sr.max(8000.0);
         Eq {
             sr,
+            dyn_det: [DynDet::default(); 2],
+            dyn_db: [0.0; 2],
+            dyn_att: 1.0 - (-1.0 / (0.003 * sr)).exp(),
+            dyn_rel: 1.0 - (-1.0 / (0.08 * sr)).exp(),
             eng: Engine::new(sr),
             old: Engine::new(sr),
             fade: 0,
@@ -359,6 +412,10 @@ impl Eq {
         self.fade = 0;
         self.first = true;
         self.analyser.reset();
+        for d in self.dyn_det.iter_mut() {
+            d.reset();
+        }
+        self.dyn_db = [0.0; 2];
     }
 
     fn targets(&mut self, v: &[f32]) {
@@ -422,10 +479,10 @@ impl Eq {
         s.low_boost = g[G_BOOST];
         s.low_atten = g[G_ATTEN];
         s.lm_freq = g[G_LM_FREQ].exp();
-        s.lm_gain = g[G_LM_GAIN];
+        s.lm_gain = g[G_LM_GAIN] + self.dyn_db[0];
         s.lm_q = g[G_LM_Q].exp();
         s.hm_freq = g[G_HM_FREQ].exp();
-        s.hm_gain = g[G_HM_GAIN];
+        s.hm_gain = g[G_HM_GAIN] + self.dyn_db[1];
         s.hm_q = g[G_HM_Q].exp();
         s.high_freq = g[G_HIGH_FREQ].exp();
         s.high_gain = g[G_HIGH_GAIN];
@@ -468,8 +525,43 @@ impl Eq {
         while start < n {
             let end = (start + SLICE).min(n);
             let (out0, ag0) = (self.value[G_OUT], self.value[G_AUTO]);
-            if self.glide() {
+            let mut moved = self.glide();
+            // Dynamic bells: the offset from the band's level (measured up
+            // to the last slice); off (0 dB range) leaves the bell static.
+            let ranges = [v[LM_DYN], v[HM_DYN]];
+            let thrs = [v[LM_DYN_THR], v[HM_DYN_THR]];
+            for b in 0..2 {
+                let want = if ranges[b] != 0.0 {
+                    let lvl = 20.0 * self.dyn_det[b].env.max(1e-9).log10();
+                    ranges[b] * ((lvl - thrs[b]) / DYN_SPAN_DB).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                if (want - self.dyn_db[b]).abs() > 0.02 || (want == 0.0 && self.dyn_db[b] != 0.0) {
+                    self.dyn_db[b] = want;
+                    moved = true;
+                }
+            }
+            if moved {
                 self.redesign(v);
+            }
+            let dyn_on = [ranges[0] != 0.0, ranges[1] != 0.0];
+            if dyn_on[0] || dyn_on[1] {
+                let fq = [
+                    (self.value[G_LM_FREQ].exp(), self.value[G_LM_Q].exp()),
+                    (self.value[G_HM_FREQ].exp(), self.value[G_HM_Q].exp()),
+                ];
+                let (att, rel) = (self.dyn_att, self.dyn_rel);
+                for b in 0..2 {
+                    if !dyn_on[b] {
+                        continue;
+                    }
+                    let d = &mut self.dyn_det[b];
+                    d.design(self.sr, fq[b].0, fq[b].1);
+                    for i in start..end {
+                        d.tick(0.5 * (l[i] + r[i]), att, rel);
+                    }
+                }
             }
             let (out1, ag1) = (self.value[G_OUT], self.value[G_AUTO]);
             let drive = self.value[G_DRIVE];
@@ -540,6 +632,61 @@ mod tests {
         run(&mut eq, v, &mut l, &mut r);
         let skip = n / 2;
         gain_to_db(rms(&l[skip..]) / rms(&x[skip..]))
+    }
+
+    /// The gain (dB) of a sine at `f` and amplitude `amp`, settled.
+    fn sine_gain_at(v: &[f32], sr: f32, f: f32, amp: f32) -> f32 {
+        let n = sr as usize;
+        let x = sine(sr, f, amp, n);
+        let (mut l, mut r) = (x.clone(), x.clone());
+        let mut eq = Eq::new(sr);
+        run(&mut eq, v, &mut l, &mut r);
+        gain_to_db(rms(&l[n / 2..]) / rms(&x[n / 2..]))
+    }
+
+    #[test]
+    fn dynamic_bells_move_only_when_the_band_is_loud() {
+        let sr = 48000.0;
+        let mut v = defaults();
+        v[HM_FREQ] = 3000.0;
+        v[HM_Q] = 2.0;
+        v[HM_DYN] = -9.0;
+        v[HM_DYN_THR] = -30.0;
+        // Quiet (-46 dBFS, well under the threshold): no cut.
+        let quiet = sine_gain_at(&v, sr, 3000.0, 0.005);
+        // Loud (-6 dBFS, over the threshold by more than the span): the
+        // whole range.
+        let loud = sine_gain_at(&v, sr, 3000.0, 0.5);
+        // Loud but far from the band: the bell stays (the detector only
+        // hears its band).
+        let away = sine_gain_at(&v, sr, 300.0, 0.5);
+        assert!(quiet.abs() < 0.1, "quiet {quiet}");
+        assert!((loud + 9.0).abs() < 0.3, "loud {loud}");
+        assert!(away.abs() < 0.3, "away {away}");
+        // A boost works the other way round.
+        v[HM_DYN] = 6.0;
+        let up = sine_gain_at(&v, sr, 3000.0, 0.3);
+        assert!((up - 6.0).abs() < 0.3, "up {up}");
+    }
+
+    #[test]
+    fn no_dynamic_range_is_the_static_eq() {
+        // Projects from before 0.16 (range 0): the thresholds do nothing.
+        let sr = 48000.0;
+        let mut v = defaults();
+        v[LM_FREQ] = 400.0;
+        v[LM_GAIN] = -4.0;
+        let x = sine(sr, 400.0, 0.5, 24000);
+        let go = |v: &[f32]| {
+            let (mut l, mut r) = (x.clone(), x.clone());
+            let mut eq = Eq::new(sr);
+            run(&mut eq, v, &mut l, &mut r);
+            l
+        };
+        let a = go(&v);
+        v[LM_DYN_THR] = -60.0;
+        v[HM_DYN_THR] = -60.0;
+        assert_eq!(a, go(&v));
     }
 
     #[test]

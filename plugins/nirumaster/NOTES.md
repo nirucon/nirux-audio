@@ -197,3 +197,14 @@ in over one partition, so a knob move never costs one long block.
 * The kit's `Reduction` widget shows one value, so gain reduction is drawn
   in the loudness display instead; `reduction_db` returns 0.
 * Not run here: clap-validator and `xtask hosttest`.
+
+## Clipper (0.16)
+
+Limiter Clipper (Clip) runs after the limiter's drive and before its
+detection, at twice the sample rate (the kit's oversampler), linear to
+80 % of its level and then bending smoothly to it. Its level is the
+ceiling plus 6 dB x (1 - Clip): at 100 % it clips at the ceiling and the
+limiter only catches what lies between the samples. The ceiling holds
+with the clipper on (tested at 16x). The oversampler's 4 samples are
+always reported (a plain delay while Clip is 0), so the latency grew from
+2.6 to 2.7 ms at 48 kHz and projects without the clipper sound as before.

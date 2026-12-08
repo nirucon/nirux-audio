@@ -886,7 +886,8 @@ fn the_editor_fits_and_uses_every_parameter() {
         boxes.push(r);
     }
     assert!(used.iter().all(|u| *u), "{used:?}");
-    assert!(spec.width <= 980.0 && spec.height <= 560.0);
+    // 716 since the multiband row (0.16); NIRUSYNTH is 748.
+    assert!(spec.width <= 980.0 && spec.height <= 716.0);
 }
 
 #[test]
@@ -1073,4 +1074,95 @@ fn static_makeup_does_not_ride() {
         before > 1.5,
         "static makeup should lift a quiet part: {before}"
     );
+}
+
+fn tone(f: f32, amp: f32, n: usize) -> Vec<f32> {
+    (0..n)
+        .map(|i| amp * (TAU * f * i as f32 / SR).sin())
+        .collect()
+}
+
+#[test]
+fn multiband_bands_sum_flat_when_idle() {
+    // No compression (ratio 1): the three bands add up to the input's
+    // level at every frequency (an all-pass), within 0.1 dB.
+    let mut v = plain(CLEAN, 0.0, 1.0, 0.0, 10.0, 100.0);
+    v[BANDS] = 1.0;
+    for f in [40.0, 150.0, 400.0, 1000.0, 3000.0, 8000.0, 16000.0] {
+        let x = tone(f, 0.3, 24000);
+        let y = run(&v, &x);
+        let g = db(rms(&y[12000..]) / rms(&x[12000..]));
+        assert!(g.abs() < 0.1, "{f} Hz: {g:+.2} dB");
+    }
+}
+
+#[test]
+fn multiband_keeps_the_highs_from_pumping_with_the_bass() {
+    // A loud 60 Hz pulse and a steady quiet 5 kHz tone: in one band the
+    // bass turns the tone down with it; in three bands the tone stays.
+    let n = 96000;
+    let x: Vec<f32> = (0..n)
+        .map(|i| {
+            let t = i as f32 / SR;
+            let pulse = if (t * 2.0).fract() < 0.5 { 0.8 } else { 0.05 };
+            pulse * (TAU * 60.0 * t).sin() + 0.05 * (TAU * 5000.0 * t).sin()
+        })
+        .collect();
+    let mut v = plain(CLEAN, -30.0, 8.0, 0.0, 1.0, 40.0);
+    let tone_swing = |y: &[f32]| {
+        // The 5 kHz part's level in the loud and the quiet half-seconds.
+        let mut hp = crate::filter::Biquad::default();
+        hp.design(niruaudio::dsp::Shape::HighPass, SR, 2500.0, 0.707, 0.0);
+        let mut hp2 = hp;
+        let h: Vec<f32> = y.iter().map(|&s| hp2.tick(hp.tick(s))).collect();
+        let loud = rms(&h[48000 + 1200..48000 + 10800]);
+        let quiet = rms(&h[48000 + 13200..48000 + 22800]);
+        db(loud / quiet)
+    };
+    let single = tone_swing(&run(&v, &x));
+    v[BANDS] = 1.0;
+    let multi = tone_swing(&run(&v, &x));
+    eprintln!("MB swing single {single:.1} multi {multi:.1}");
+    assert!(single < -6.0, "single band should pump: {single}");
+    assert!(multi.abs() < 1.0, "the highs must stay: {multi}");
+}
+
+#[test]
+fn switching_bands_does_not_click() {
+    let n = 48000;
+    let x = tone(220.0, 0.5, n);
+    let mut v = plain(FET, -20.0, 4.0, 6.0, 5.0, 100.0);
+    let (mut p, s) = plugin(SR, &v);
+    let (a, _) = run_st(&mut p, &s, &v, &x, &x, None, 256);
+    v[BANDS] = 1.0;
+    let (b, _) = run_st(&mut p, &s, &v, &x, &x, None, 256);
+    v[BANDS] = 0.0;
+    let (c, _) = run_st(&mut p, &s, &v, &x, &x, None, 256);
+    let d2 = |y: &[f32]| {
+        y.windows(3)
+            .map(|w| (w[2] - 2.0 * w[1] + w[0]).abs())
+            .fold(0.0f32, f32::max)
+    };
+    // Steady in either mode (the bands compress the 220 Hz tone a little
+    // differently: part of it is in the low band).
+    let steady = d2(&a[24000..]).max(d2(&b[24000..]));
+    let worst = d2(&b).max(d2(&c));
+    assert!(worst < 2.0 * steady, "{worst} against {steady}");
+}
+
+#[test]
+fn single_mode_ignores_the_band_settings() {
+    // Projects from before 0.16 (Bands Single): the band controls do
+    // nothing, the output is the one compressor's, sample for sample.
+    let x: Vec<f32> = {
+        let mut nz = Noise::new(5);
+        (0..24000).map(|_| 0.4 * nz.next()).collect()
+    };
+    let v = plain(OPTO, -24.0, 4.0, 6.0, 10.0, 200.0);
+    let a = run(&v, &x);
+    let mut w = v.clone();
+    w[X_LOW] = 500.0;
+    w[LOW_THR] = -20.0;
+    w[HIGH_THR] = 10.0;
+    assert_eq!(a, run(&w, &x));
 }

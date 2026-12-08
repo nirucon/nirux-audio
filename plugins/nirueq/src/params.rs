@@ -23,7 +23,14 @@ pub const STEREO: usize = 18;
 pub const AUTO_GAIN: usize = 19;
 pub const OUTPUT: usize = 20;
 
-pub const N_PARAMS: usize = 21;
+// Dynamic bells (0.16): how far each middle bell moves when its band is
+// loud, and the level where it starts.
+pub const LM_DYN: usize = 21;
+pub const LM_DYN_THR: usize = 22;
+pub const HM_DYN: usize = 23;
+pub const HM_DYN_THR: usize = 24;
+
+pub const N_PARAMS: usize = 25;
 
 pub const LOWCUT_SLOPES: &[&str] = &[
     "Off",
@@ -174,6 +181,46 @@ pub static PARAMS: [ParamInfo; N_PARAMS] = [
         .help("Keeps the level steady as you boost"),
     ParamInfo::float("output", "Output", "Output", -18.0, 18.0, 0.0, Unit::Db)
         .help("Level after the EQ"),
+    ParamInfo::float(
+        "lm_dyn",
+        "Low Mid Dynamic",
+        "LM dyn",
+        -12.0,
+        12.0,
+        0.0,
+        Unit::Db,
+    )
+    .help("Moves the bell when the band is loud"),
+    ParamInfo::float(
+        "lm_dyn_thr",
+        "Low Mid Dyn Threshold",
+        "LM thr",
+        -60.0,
+        0.0,
+        -24.0,
+        Unit::Db,
+    )
+    .help("Band level where the bell moves"),
+    ParamInfo::float(
+        "hm_dyn",
+        "High Mid Dynamic",
+        "HM dyn",
+        -12.0,
+        12.0,
+        0.0,
+        Unit::Db,
+    )
+    .help("Moves the bell when the band is loud"),
+    ParamInfo::float(
+        "hm_dyn_thr",
+        "High Mid Dyn Threshold",
+        "HM thr",
+        -60.0,
+        0.0,
+        -24.0,
+        Unit::Db,
+    )
+    .help("Band level where the bell moves"),
 ];
 
 #[cfg(test)]

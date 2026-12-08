@@ -1,0 +1,18 @@
+# On the mix bus in three bands: the lows held steady, the mids left to breathe, the highs tamed a touch, each on its own.
+name = "Multiband Mix Bus"
+category = "Beats and buses"
+
+[params]
+character = "Clean"
+threshold = -16
+ratio = 2.5
+attack = 20
+release = 250
+auto_release = 1
+knee = 10
+bands = "Multiband"
+x_low = 140
+x_high = 4000
+low_thr = -3
+mid_thr = 3
+high_thr = 0

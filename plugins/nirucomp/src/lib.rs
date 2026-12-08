@@ -5,6 +5,7 @@
 pub mod display;
 pub mod engine;
 pub mod filter;
+pub mod multiband;
 pub mod params;
 
 use niruaudio::gui::canvas::{Canvas, R};
@@ -35,6 +36,7 @@ pub static FACTORY: &[&str] = &[
     include_str!("../presets/14-beat-glue.toml"),
     include_str!("../presets/15-kick-pump.toml"),
     include_str!("../presets/16-mix-bus-glue.toml"),
+    include_str!("../presets/38-multiband-mix-bus.toml"),
     include_str!("../presets/17-master-gentle.toml"),
     // Vocals
     include_str!("../presets/18-clean-vocal-level.toml"),
@@ -48,6 +50,7 @@ pub static FACTORY: &[&str] = &[
     include_str!("../presets/25-goth-bass-pick.toml"),
     include_str!("../presets/26-sludge-bass.toml"),
     include_str!("../presets/37-bass-under-kick.toml"),
+    include_str!("../presets/39-multiband-bass-control.toml"),
     // Guitars
     include_str!("../presets/27-guitar-wall.toml"),
     include_str!("../presets/28-clean-guitar-sustain.toml"),
@@ -82,7 +85,7 @@ pub const INFO: PluginInfo = PluginInfo {
 };
 
 pub const WIDTH: f32 = 980.0;
-pub const HEIGHT: f32 = 560.0;
+pub const HEIGHT: f32 = 716.0;
 const SMALL: f32 = 40.0;
 const BIG: f32 = 46.0;
 const PITCH: f32 = 66.0;
@@ -121,6 +124,8 @@ pub fn editor_spec() -> EditorSpec {
     let (r2, r3, gh) = (230.0, 382.0, 144.0);
     let (k2, k3) = (r2 + 60.0, r3 + 60.0);
     let (s2, s3) = (r2 + 116.0, r3 + 116.0);
+    let r4 = r3 + gh + 10.0;
+    let (k4, s4) = (r4 + 60.0, r4 + 116.0);
     let mut w = vec![
         Widget::Display {
             rect: display::HISTORY_RECT,
@@ -160,7 +165,24 @@ pub fn editor_spec() -> EditorSpec {
         Widget::Reduction {
             rect: R::new(746.0, k3 + 6.0, 200.0, 7.0),
         },
+        // Multiband (0.16).
+        group(16.0, r4, 948.0, gh, "Multiband"),
+        switch(BANDS, 32.0, s4, 220.0, "Bands"),
     ];
+    w.extend(row(
+        330.0,
+        k4,
+        &[(X_LOW, SMALL, "X low"), (X_HIGH, SMALL, "X high")],
+    ));
+    w.extend(row(
+        560.0,
+        k4,
+        &[
+            (LOW_THR, SMALL, "Low thr"),
+            (MID_THR, SMALL, "Mid thr"),
+            (HIGH_THR, SMALL, "High thr"),
+        ],
+    ));
     w.extend(row(60.0, k2, &[(DRIVE, SMALL, "Drive")]));
     w.extend(row(
         360.0,
@@ -201,6 +223,8 @@ pub fn editor_spec() -> EditorSpec {
 
 pub struct NiruComp {
     engine: engine::Engine,
+    /// Multiband mode (0.16); idle unless Bands is Multiband.
+    mb: multiband::Multiband,
     shared: Arc<Shared>,
 }
 
@@ -249,6 +273,7 @@ impl Plugin for NiruComp {
         shared.scope[engine::scope::LEVEL_NOW].set(engine::FLOOR_DB);
         NiruComp {
             engine: engine::Engine::new(sample_rate, look),
+            mb: multiband::Multiband::new(sample_rate, look),
             shared,
         }
     }
@@ -258,11 +283,19 @@ impl Plugin for NiruComp {
         let look = (self.shared.get(LOOKAHEAD).max(0.0) as usize).min(LOOKAHEAD_MS.len() - 1);
         self.engine.set_look(look);
         self.engine.reset();
+        self.mb.set_look(look);
+        self.mb.reset();
     }
 
     fn process(&mut self, values: &[f32], ctx: &Context, l: &mut [f32], r: &mut [f32]) {
-        self.engine
-            .process(values, ctx.sidechain, l, r, Some(&ctx.shared.scope));
+        self.mb.process(
+            &mut self.engine,
+            values,
+            ctx.sidechain,
+            l,
+            r,
+            Some(&ctx.shared.scope),
+        );
     }
 
     fn scope_len() -> usize {
@@ -286,7 +319,7 @@ impl Plugin for NiruComp {
     }
 
     fn reduction_db(&self) -> f32 {
-        self.engine.reduction_db
+        self.mb.reduction_db
     }
 
     fn latency(&self) -> u32 {

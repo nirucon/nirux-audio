@@ -1,0 +1,12 @@
+# Guitars and pads smeared in time and pitch into a wide, scattered fog that still follows the playing.
+name = "Spectral Fog"
+category = "Atmosphere"
+
+[params]
+output = 4
+s1_module = "Spectral Freeze"
+s1_a = 55
+s1_b = 50
+s1_c = 70
+s1_d = 50
+s1_mix = 60

@@ -23,6 +23,7 @@ pub static FACTORY: &[&str] = &[
     include_str!("../presets/05-whisper-clarity.toml"),
     include_str!("../presets/17-growl-clarity.toml"),
     include_str!("../presets/25-ritual-chant-body.toml"),
+    include_str!("../presets/26-dynamic-de-harsh.toml"),
     include_str!("../presets/06-kick-thump.toml"),
     include_str!("../presets/07-snare-crack.toml"),
     include_str!("../presets/08-ritual-drums.toml"),
@@ -36,6 +37,7 @@ pub static FACTORY: &[&str] = &[
     include_str!("../presets/11-drone-darkener.toml"),
     include_str!("../presets/12-dark-ambient-haze.toml"),
     include_str!("../presets/13-mix-bus-polish.toml"),
+    include_str!("../presets/27-dynamic-mud-control.toml"),
     include_str!("../presets/14-master-air.toml"),
     include_str!("../presets/23-mono-bass-master.toml"),
     include_str!("../presets/15-industrial-grind.toml"),
@@ -74,7 +76,7 @@ pub fn editor_spec() -> EditorSpec {
         label,
     };
     let group = |x, w, label| Widget::Group {
-        rect: R::new(x, 272.0, w, 186.0),
+        rect: R::new(x, 272.0, w, 268.0),
         label,
     };
     // Columns: the cuts are narrow, the four bands wide.
@@ -85,7 +87,7 @@ pub fn editor_spec() -> EditorSpec {
     let hm = lm + band_w + 8.0;
     let hi = hm + band_w + 8.0;
     let hc = hi + band_w + 8.0;
-    let (y1, y2) = (334.0, 416.0);
+    let (y1, y2, y3) = (334.0, 416.0, 498.0);
     let (big, small) = (48.0, 40.0);
     let left = |x: f32| x + 42.0;
     let right = |x: f32| x + 124.0;
@@ -93,7 +95,7 @@ pub fn editor_spec() -> EditorSpec {
     let cut_mid = |x: f32| x + cut_w * 0.5;
     EditorSpec {
         width: 980.0,
-        height: 560.0,
+        height: 642.0,
         tagline: "EQUALISER",
         widgets: vec![
             Widget::Display {
@@ -111,10 +113,14 @@ pub fn editor_spec() -> EditorSpec {
             knob(LM_FREQ, left(lm), y1, big, "Freq"),
             knob(LM_GAIN, right(lm), y1, big, "Gain"),
             knob(LM_Q, mid(lm), y2, small, "Q"),
+            knob(LM_DYN, left(lm), y3, small, "Dynamic"),
+            knob(LM_DYN_THR, right(lm), y3, small, "Dyn thr"),
             group(hm, band_w, "High mid"),
             knob(HM_FREQ, left(hm), y1, big, "Freq"),
             knob(HM_GAIN, right(hm), y1, big, "Gain"),
             knob(HM_Q, mid(hm), y2, small, "Q"),
+            knob(HM_DYN, left(hm), y3, small, "Dynamic"),
+            knob(HM_DYN_THR, right(hm), y3, small, "Dyn thr"),
             group(hi, band_w, "High"),
             knob(HIGH_FREQ, left(hi), y1, big, "Freq"),
             knob(HIGH_GAIN, right(hi), y1, big, "Gain"),
@@ -127,26 +133,26 @@ pub fn editor_spec() -> EditorSpec {
             knob(HIGHCUT_FREQ, cut_mid(hc), y1, big, "Freq"),
             knob(HIGHCUT_SLOPE, cut_mid(hc), y2, small, "Slope"),
             Widget::Group {
-                rect: R::new(16.0, 464.0, 948.0, 78.0),
+                rect: R::new(16.0, 546.0, 948.0, 78.0),
                 label: "",
             },
             Widget::Switch {
                 param: CHARACTER,
-                rect: R::new(40.0, 492.0, 316.0, 26.0),
+                rect: R::new(40.0, 574.0, 316.0, 26.0),
                 label: "Character",
             },
-            knob(DRIVE, 418.0, 504.0, small, "Drive"),
+            knob(DRIVE, 418.0, 586.0, small, "Drive"),
             Widget::Switch {
                 param: STEREO,
-                rect: R::new(486.0, 492.0, 234.0, 26.0),
+                rect: R::new(486.0, 574.0, 234.0, 26.0),
                 label: "Stereo mode",
             },
             Widget::Toggle {
                 param: AUTO_GAIN,
-                rect: R::new(746.0, 494.0, 112.0, 22.0),
+                rect: R::new(746.0, 576.0, 112.0, 22.0),
                 label: "Auto gain",
             },
-            knob(OUTPUT, 910.0, 504.0, small, "Output"),
+            knob(OUTPUT, 910.0, 586.0, small, "Output"),
         ],
         ..Default::default()
     }
@@ -260,7 +266,7 @@ mod tests {
             }
         }
         assert_eq!(parse_preset(&PARAMS, FACTORY[0], true).name, "Init");
-        assert_eq!(FACTORY.len(), 25);
+        assert_eq!(FACTORY.len(), 27);
     }
 
     /// Presets are audibly distinct: their curves differ by at least a

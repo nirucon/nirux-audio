@@ -273,9 +273,9 @@ impl ToneEq {
     fn pack(t: &ToneSettings) -> [f32; PACK] {
         let m = &t.match_db;
         [
-            // Off glides to 1 Hz, so the high-pass leaves (and comes)
-            // far below the music instead of stepping at 10.6 Hz.
-            t.lowcut.max(1.0).ln(),
+            // Off (0 or 10) glides to 1 Hz, so the high-pass leaves (and
+            // comes) far below the music instead of stepping at 10.6 Hz.
+            if t.lowcut > 10.5 { t.lowcut.ln() } else { 0.0 },
             t.low_freq.ln(),
             t.low_db + 0.0,
             t.mid_freq.ln(),
@@ -354,7 +354,14 @@ impl ToneEq {
         let lowcut = c[0].v.exp();
         let g = ToneSettings {
             lowcut: if t.lowcut > 10.5 || lowcut > 1.5 {
-                lowcut.max(1.0)
+                // 10 to 10.5 Hz reads as Off in tone_design: step over it
+                // so the filter never drops out in the middle of a glide.
+                let f = lowcut.max(1.0);
+                if (10.0..=10.5).contains(&f) {
+                    10.51
+                } else {
+                    f
+                }
             } else {
                 0.0
             },

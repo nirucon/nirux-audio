@@ -1,0 +1,19 @@
+# Any sound held for ever: Freeze holds the spectrum as a drone, blurred a little and darkened, under a catacomb.
+name = "Endless Moment"
+category = "Drones"
+
+[params]
+output = 8
+darkness = 30
+s1_module = "Spectral Freeze"
+s1_a = 85
+s1_b = 25
+s1_c = 30
+s1_d = 40
+s1_mix = 80
+s2_module = "Catacomb"
+s2_a = 60
+s2_b = 55
+s2_c = 20
+s2_d = 20
+s2_mix = 35

@@ -160,7 +160,7 @@ fn factory_presets_are_complete_and_unique() {
         }
     }
     assert_eq!(parse_preset(&PARAMS, FACTORY[0], true).name, "Init");
-    assert_eq!(FACTORY.len(), 29);
+    assert_eq!(FACTORY.len(), 31);
     // Categories are contiguous, so the menu shows each heading once.
     let cats: Vec<String> = FACTORY
         .iter()
@@ -980,4 +980,45 @@ fn tremor_syncs_to_the_tempo_and_the_song() {
     for i in grid {
         assert!(out[i] > 0.49, "the peak is on the beat: {} at {i}", out[i]);
     }
+}
+
+#[test]
+fn spectral_freeze_resynthesises_and_holds() {
+    let sr = 48000.0;
+    // At rest (no freeze, blur or scatter, flat tone) it gives the input
+    // back 2048 samples late.
+    let x = noise(24000, 0.3, 5);
+    let mut m = module(sr, SPECTRAL);
+    let c = ctl(0.0, 0.0, 0.0, 0.5);
+    let (mut l, mut r) = (x.clone(), x.clone());
+    run_module(m.as_mut(), &c, &mut l, &mut r);
+    let d = 2048;
+    let err = (8192..24000).fold(0.0f32, |e, i| e.max((l[i] - x[i - d]).abs()));
+    assert!(err < 2e-3, "resynthesis error {err}");
+    // Frozen: a chord held for ever after the input stops, at a steady
+    // level, never silent and never blowing up.
+    let mut m = module(sr, SPECTRAL);
+    let tone: Vec<f32> = sine(sr, 220.0, 0.2, 48000)
+        .iter()
+        .zip(sine(sr, 330.0, 0.15, 48000))
+        .map(|(a, b)| a + b)
+        .collect();
+    let (mut l, mut r) = (tone.clone(), tone.clone());
+    run_module(m.as_mut(), &ctl(0.0, 0.2, 0.3, 0.5), &mut l, &mut r);
+    let mut after = vec![0.0f32; 96000];
+    let mut after_r = after.clone();
+    run_module(
+        m.as_mut(),
+        &ctl(1.0, 0.2, 0.3, 0.5),
+        &mut after,
+        &mut after_r,
+    );
+    assert!(m.tail().is_infinite());
+    let a = rms(&after[24000..48000]);
+    let b = rms(&after[72000..96000]);
+    assert!(
+        a > 0.02 && after.iter().all(|v| v.is_finite()),
+        "frozen level {a}"
+    );
+    assert!((db(b / a)).abs() < 1.0, "the drone drifts: {a} {b}");
 }

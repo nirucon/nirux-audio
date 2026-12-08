@@ -1,0 +1,18 @@
+# Bass in three bands: the boom held firm, the growl in the middle free, the string noise on top kept in check.
+name = "Multiband Bass Control"
+category = "Bass"
+
+[params]
+character = "FET"
+threshold = -20
+ratio = 4
+attack = 8
+release = 120
+knee = 6
+bands = "Multiband"
+x_low = 120
+x_high = 2500
+low_thr = -4
+mid_thr = 6
+high_thr = -2
+makeup = -4

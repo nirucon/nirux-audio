@@ -30,8 +30,18 @@ pub const LOOKAHEAD: usize = 16;
 pub const PUNCH: usize = 17;
 pub const THICK: usize = 18;
 pub const OUTPUT: usize = 19;
+// Multiband mode (0.16).
+pub const BANDS: usize = 20;
+pub const X_LOW: usize = 21;
+pub const X_HIGH: usize = 22;
+/// Threshold offsets of the low, mid and high band (in that order).
+pub const LOW_THR: usize = 23;
+pub const MID_THR: usize = 24;
+pub const HIGH_THR: usize = 25;
 
-pub const COUNT: usize = 20;
+pub const COUNT: usize = 26;
+
+pub const BAND_MODES: &[&str] = &["Single", "Multiband"];
 
 /// The characters.
 pub const CLEAN: usize = 0;
@@ -136,6 +146,60 @@ pub static PARAMS: [ParamInfo; COUNT] = [
     ParamInfo::float("thick", "Thick", "Thick", 0.0, 100.0, 0.0, Unit::Percent)
         .help("Keeps lows under 120 Hz uncompressed"),
     ParamInfo::float("output", "Output", "Output", -24.0, 24.0, 0.0, Unit::Db).help("Output level"),
+    ParamInfo::choice("bands", "Bands", "Bands", BAND_MODES, 0)
+        .help("One band, or low, mid and high apart"),
+    ParamInfo::float(
+        "x_low",
+        "Crossover Low",
+        "X low",
+        40.0,
+        1000.0,
+        150.0,
+        Unit::Hz,
+    )
+    .skewed(0.4)
+    .help("Where the low band ends"),
+    ParamInfo::float(
+        "x_high",
+        "Crossover High",
+        "X high",
+        1000.0,
+        12000.0,
+        3000.0,
+        Unit::Hz,
+    )
+    .skewed(0.4)
+    .help("Where the high band starts"),
+    ParamInfo::float(
+        "low_thr",
+        "Low Threshold",
+        "Low thr",
+        -24.0,
+        24.0,
+        0.0,
+        Unit::Db,
+    )
+    .help("Moves the low band's threshold"),
+    ParamInfo::float(
+        "mid_thr",
+        "Mid Threshold",
+        "Mid thr",
+        -24.0,
+        24.0,
+        0.0,
+        Unit::Db,
+    )
+    .help("Moves the mid band's threshold"),
+    ParamInfo::float(
+        "high_thr",
+        "High Threshold",
+        "High thr",
+        -24.0,
+        24.0,
+        0.0,
+        Unit::Db,
+    )
+    .help("Moves the high band's threshold"),
 ];
 
 pub fn defaults() -> Vec<f32> {

@@ -3,25 +3,25 @@
 2	Width	0	200	0
 3	Mix	0	100	0
 4	Output	-24	24	0
-5	Slot 1 Module	0	10	1
+5	Slot 1 Module	0	11	1
 6	Slot 1 A	0	100	0
 7	Slot 1 B	0	100	0
 8	Slot 1 C	0	100	0
 9	Slot 1 D	0	100	0
 10	Slot 1 Mix	0	100	0
-11	Slot 2 Module	0	10	1
+11	Slot 2 Module	0	11	1
 12	Slot 2 A	0	100	0
 13	Slot 2 B	0	100	0
 14	Slot 2 C	0	100	0
 15	Slot 2 D	0	100	0
 16	Slot 2 Mix	0	100	0
-17	Slot 3 Module	0	10	1
+17	Slot 3 Module	0	11	1
 18	Slot 3 A	0	100	0
 19	Slot 3 B	0	100	0
 20	Slot 3 C	0	100	0
 21	Slot 3 D	0	100	0
 22	Slot 3 Mix	0	100	0
-23	Slot 4 Module	0	10	1
+23	Slot 4 Module	0	11	1
 24	Slot 4 A	0	100	0
 25	Slot 4 B	0	100	0
 26	Slot 4 C	0	100	0

@@ -198,3 +198,18 @@ levels; cost.
 - Not yet run through clap-validator or `xtask hosttest` (workspace-wide
   commands were out of bounds for this job; the slug is already in
   `xtask` and `uninstall.sh`).
+
+## Spectral Freeze (0.16)
+
+A 2048-point FFT with a periodic Hann window at 75 % overlap (hop 512),
+analysis and synthesis windowed, overlap-add scaled by 1/1.5. Per bin the
+magnitude follows the input at a rate of (1 - Freeze)^3 per frame (held
+for ever at full Freeze) and the output phase advances by a blend of the
+input's own advance and the bin's centre frequency plus random scatter
+(the blend is the larger of Freeze and Scatter). Blur runs up to twelve
+passes of a 1-2-1 smoother across bins; Tone tilts by -3 to +3 dB per
+octave. At Freeze, Blur and Scatter 0 it resynthesises the input exactly,
+2048 samples late (tested within 2e-3). A level match keeps the smeared
+and scattered output at the input's power; a held spectrum keeps its gain.
+The delay is not reported as latency: the module is a wet effect, and the
+dry sound and the other slots stay in time.

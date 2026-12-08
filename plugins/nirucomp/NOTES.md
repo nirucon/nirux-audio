@@ -234,3 +234,20 @@ against the kit's.
   (RMS), not perceived loudness weighting.
 - The sidechain needs CLAP or VST3 and a host that routes it (REAPER:
   track channels 3-4 to the plugin's sidechain input).
+
+## Multiband (0.16)
+
+Bands = Multiband splits the input with fourth-order Linkwitz-Riley
+crossovers at X low and X high (the high one kept at least an octave above
+the low one). The low band also passes the upper crossover's all-pass, so
+the three bands sum to an all-pass of the input: flat in level (tested
+within 0.1 dB from 40 Hz to 16 kHz), not in phase, so Single and
+Multiband do not null. Each band is a full copy of the compressor engine
+with the plugin's settings and its threshold moved by Low, Mid or High
+thr: character, ballistics, punch, makeup (Static makeup per band),
+colour and mix all work per band. The display follows the middle band,
+with the other bands' reduction and the whole signal's levels folded in.
+Switching Bands crosses over in 20 ms; the incoming path starts from the
+outgoing one's detector and reduction. Single runs the one engine exactly
+as before 0.16 (tested sample for sample). Cost: up to four engines while
+crossing over, three in Multiband.

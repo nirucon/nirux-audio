@@ -863,6 +863,40 @@ fn picture(c: &mut Canvas, r: R, m: usize, v: [f32; 4], dark: f32, k: usize, pal
                 c.polyline(&sub, on, 0.4 + 0.5 * v[2], 2.0);
             }
         }
+        SPECTRAL => {
+            // A held spectrum: bars that flatten with Blur and tilt with
+            // Tone, brighter the firmer Freeze holds.
+            let bars = 32;
+            for i in 0..bars {
+                let t = i as f32 / (bars - 1) as f32;
+                let base = 0.55 + 0.4 * ((t * 23.0).sin() * (t * 7.0).cos());
+                let flat = base + v[1] * (0.6 - base);
+                let tilt = 1.0 + (v[3] - 0.5) * (t - 0.5) * 1.6;
+                let h = (flat * tilt).clamp(0.05, 1.0) * (r.h - 18.0);
+                let x = r.x + 6.0 + t * (r.w - 12.0);
+                c.line(
+                    x,
+                    r.bottom() - 4.0,
+                    x,
+                    r.bottom() - 4.0 - h,
+                    on,
+                    0.35 + 0.65 * v[0],
+                    2.0,
+                );
+            }
+            if v[0] >= 0.995 {
+                c.text(
+                    Face::Mono,
+                    7.5,
+                    r.cx(),
+                    r.y + 10.0,
+                    Align::Center,
+                    faint,
+                    1.0,
+                    "FROZEN",
+                );
+            }
+        }
         _ => {
             c.line(r.x + 4.0, mid, r.right() - 4.0, mid, faint, 0.8, 1.2);
             c.text(
@@ -1010,6 +1044,7 @@ fn ranges(m: usize) -> [(f32, f32); 4] {
         REVERSE => [(0.3, 0.8), (0.1, 0.6), (0.2, 0.9), (0.0, 0.7)],
         STATIC => [(0.0, 0.6), (0.0, 0.6), (0.0, 0.8), (0.5, 1.0)],
         TREMOR => [(0.1, 0.6), (0.1, 0.7), (0.0, 0.7), (0.0, 0.5)],
+        SPECTRAL => [(0.3, 1.0), (0.0, 0.6), (0.0, 0.6), (0.2, 0.7)],
         _ => [(0.5, 0.5); 4],
     }
 }
@@ -1021,7 +1056,7 @@ fn stage(m: usize) -> u8 {
         ABYSS | TREMOR => 1,
         VOICE | METAL | STATIC => 2,
         GRAIN | REVERSE => 3,
-        SMEAR | CATACOMB => 4,
+        SMEAR | CATACOMB | SPECTRAL => 4,
         _ => 5,
     }
 }
