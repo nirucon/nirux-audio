@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.16.0 (2026-12-08)
 
 New plugins:
 
@@ -87,7 +87,7 @@ An audit of every plugin (docs/AUDIT-2026-12.md) and an audio quality gate
     switching the EQ on or off no longer drops the low cut out for a moment
     in the middle of its glide.
 
-Two new plugins:
+More new plugins:
 
 - NIRUUTIL: gain, trim, polarity per channel, swap, mono, left, right, mid,
   side, M/S encode and decode, width, bass mono, balance, a DC filter and a
