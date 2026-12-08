@@ -861,12 +861,21 @@ fn cost_is_low() {
         .zip(noise(n, 0.05, 2))
         .map(|(a, b)| a + b)
         .collect();
+    // The best of three runs in thread CPU time, each divided by how much
+    // slower the machine runs a fixed reference right then
+    // (niruaudio::cost): load slows both, a slower plugin only itself.
     let measure = |v: &[f32]| -> f64 {
-        let mut e = Engine::new(sr);
-        let (mut l, mut r) = (x.clone(), x.clone());
-        let t = std::time::Instant::now();
-        run(&mut e, v, &mut l, &mut r);
-        t.elapsed().as_secs_f64() / secs as f64 * 100.0
+        let mut best = f64::MAX;
+        for _ in 0..3 {
+            let mut e = Engine::new(sr);
+            let (mut l, mut r) = (x.clone(), x.clone());
+            let slow = niruaudio::cost::slowdown();
+            let t = niruaudio::cost::thread_cpu();
+            run(&mut e, v, &mut l, &mut r);
+            let used = niruaudio::cost::thread_cpu() - t;
+            best = best.min(used / secs as f64 * 100.0 / slow);
+        }
+        best
     };
     for m in 1..MODULE_COUNT {
         let pct = measure(&one(m, [60.0, 60.0, 60.0, 60.0]));

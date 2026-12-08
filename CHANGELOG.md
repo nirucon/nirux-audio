@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.17.1 (2026-12-08)
+
+- No more clicks when these are automated or turned (the audio gate's
+  sweep now passes for every plugin, 0 warnings):
+  - NIRUMASTERLAB Weight: swept through zero it takes away the low cut it
+    adds below zero, and the cut now fades out over 20 ms instead of
+    stepping to flat (that left a click 40 dB over the music). The same
+    holds when Low cut is turned to Off.
+  - NIRUBEAT Tape: the amount glides (20 ms), the head bump and high loss
+    follow it, and below 5 % the tape filters fade in and out with the
+    amount instead of switching at once.
+  - NIRUVERB Swell: a new Swell spread crossfades in over 20 ms instead of
+    gliding the input taps (a fast glide pitched them far off).
+- Saved projects, presets and renders at a steady setting sound exactly
+  as before (the golden renders are unchanged).
+- Tests: the CPU cost checks of NIRUSAMPLE and NIRUDARK hold on a busy
+  machine. They count thread CPU time, take the best of three rounds and
+  divide by how much slower a fixed reference workload runs right then,
+  so a loaded CI runner passes and a plugin that got slower still fails.
+
 ## 0.17.0 (2026-12-08)
 
 - NIRUKEYS: Grand (sampled), a ninth instrument and the new default: the

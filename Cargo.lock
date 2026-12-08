@@ -190,7 +190,7 @@ checksum = "f69bdf7e634dc76798adc292ebd4f6e8e125cde6843a264fe398c52c3f7e8541"
 
 [[package]]
 name = "niruaudio"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "ab_glyph",
  "clap-sys",
@@ -203,49 +203,49 @@ dependencies = [
 
 [[package]]
 name = "nirubeat"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "nirucomp"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "nirudark"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "nirudelay"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "nirudist"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "nirudrone"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "nirudrums"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "claxon",
  "niruaudio",
@@ -253,28 +253,28 @@ dependencies = [
 
 [[package]]
 name = "nirueq"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "nirufx"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "nirugate"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "niruhost"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "clap-sys",
  "libc",
@@ -284,7 +284,7 @@ dependencies = [
 
 [[package]]
 name = "nirukeys"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "claxon",
  "niruaudio",
@@ -292,21 +292,21 @@ dependencies = [
 
 [[package]]
 name = "nirulofi"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "nirumaster"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "nirumasterlab"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "libc",
  "niruaudio",
@@ -316,7 +316,7 @@ dependencies = [
 
 [[package]]
 name = "nirumasterlab-core"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "claxon",
  "lewton",
@@ -328,28 +328,28 @@ dependencies = [
 
 [[package]]
 name = "nirumix"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "nirumood"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "nirunam"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "niruref"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "claxon",
  "lewton",
@@ -359,14 +359,14 @@ dependencies = [
 
 [[package]]
 name = "nirurepair"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "nirusample"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "claxon",
  "lewton",
@@ -376,77 +376,77 @@ dependencies = [
 
 [[package]]
 name = "nirushape"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "nirusoundscapes"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "niruspace"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "nirustrip"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "nirusynth"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "nirutape"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "nirutune"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "nirutuner"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "niruutil"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "niruverb"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "niruaudio",
 ]
 
 [[package]]
 name = "niruvoc"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "niruaudio",
 ]

@@ -722,4 +722,56 @@ mod tests {
         assert!(peak <= db_to_gain(-1.0) * 1.001, "{peak}");
         assert!(l.iter().all(|v| v.is_finite()));
     }
+
+    /// Weight swept through zero takes the low cut out (below zero it
+    /// raises it): the cut fades out instead of stepping to flat, which
+    /// left a click 40 dB over the music (the audio gate's sweep).
+    #[test]
+    fn weight_sweep_through_zero_does_not_click() {
+        let sr = 48000.0f32;
+        let n = 96000usize;
+        let sig: Vec<f32> = (0..n)
+            .map(|i| {
+                let t = i as f64 / sr as f64;
+                (0.25 * (std::f64::consts::TAU * 110.0 * t).sin()
+                    + 0.06 * (std::f64::consts::TAU * 1500.0 * t).sin()) as f32
+            })
+            .collect();
+        let d2 = |x: &[f32]| {
+            x.windows(3)
+                .map(|w| (w[0] as f64 - 2.0 * w[1] as f64 + w[2] as f64).abs())
+                .fold(0.0f64, f64::max)
+        };
+        let (a, b) = (24000usize, 84000usize);
+        let render = |weight: &dyn Fn(usize) -> f32| {
+            let (mut l, mut r) = (sig.clone(), sig.clone());
+            let mut ch = Chain::new(sr);
+            let mut v = crate::params::defaults();
+            let mut t = 0;
+            while t < n {
+                v[WEIGHT] = weight(t);
+                let s = Settings::new(&v, Profile::Master, &TrackTone::default(), 0.0, 0.0);
+                let e = (t + 32).min(n);
+                ch.process(&s, &mut l[t..e], &mut r[t..e]);
+                t = e;
+            }
+            d2(&l[a..b])
+        };
+        let mut reference = 0.0f64;
+        for w in [-100.0, -50.0, 0.0, 50.0, 100.0] {
+            reference = reference.max(render(&|_| w));
+        }
+        let half = (b - a) / 2;
+        let swept = render(&|t| {
+            if t < a || t >= b {
+                -100.0
+            } else if t < a + half {
+                -100.0 + 200.0 * (t - a) as f32 / half as f32
+            } else {
+                100.0 - 200.0 * (t - a - half) as f32 / half as f32
+            }
+        });
+        let over = 20.0 * (swept / reference).log10();
+        assert!(over < 9.0, "{over:.1} dB over the static settings");
+    }
 }

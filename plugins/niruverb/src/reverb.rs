@@ -26,6 +26,9 @@ const MAX_PREDELAY_MS: f32 = 500.0;
 const MAX_SWELL_MS: f32 = 1500.0;
 /// Input taps that spread the way into the tank over the Swell time.
 const SWELL_TAPS: usize = 12;
+/// A new Swell spread crossfades in over this long (ms): the taps never
+/// glide (a glide pitched them far off and clicked when Swell moved).
+const SWELL_FADE_MS: f32 = 20.0;
 /// The pitch shifter's window (s).
 const SHIFT_WINDOW: f32 = 0.06;
 /// The highest loop gain a frozen tank gets (guards against slow growth
@@ -261,6 +264,13 @@ pub struct Reverb {
     swell_t: Smooth,
     swell_g: Smooth,
     swell_norm: f32,
+    /// The spread the taps read now (samples), the one fading in, the
+    /// fade's position (0: none) and its step per sample; the target.
+    sw_a: f32,
+    sw_b: f32,
+    sw_x: f32,
+    sw_step: f32,
+    sw_target: f32,
     taps: [Taps; 2],
     tap_pos: [[f32; MAX_TAPS]; 2],
     er_lp: [f32; 2],
@@ -386,6 +396,11 @@ impl Reverb {
             swell_t: Smooth::new(0.0),
             swell_g: Smooth::new(0.0),
             swell_norm: 1.0,
+            sw_a: 0.0,
+            sw_b: 0.0,
+            sw_x: 0.0,
+            sw_step: 1.0 / (SWELL_FADE_MS * 0.001 * sr).max(1.0),
+            sw_target: 0.0,
             taps: [Taps::default(); 2],
             tap_pos: [[0.0; MAX_TAPS]; 2],
             er_lp: [0.0; 2],
@@ -652,8 +667,11 @@ impl Reverb {
             .copied()
             .unwrap_or(0.0)
             .clamp(0.0, MAX_SWELL_MS);
+        self.sw_target = sw_ms * ms;
         if first {
             self.swell_t.jump(sw_ms * ms);
+            self.sw_a = self.sw_target;
+            self.sw_x = 0.0;
         } else {
             self.swell_t.aim(sw_ms * ms, k(0.08));
         }
@@ -791,20 +809,43 @@ impl Reverb {
             let pd = self.pre_d.next();
             let mut pl = read_lin(&self.pre[0], pmask, w, pd);
             let mut pr = read_lin(&self.pre[1], pmask, w, pd);
-            let st = self.swell_t.next();
+            self.swell_t.next();
             let sg = self.swell_g.next();
             if sg > 0.0 || self.swell_g.inc != 0.0 {
-                let step = st / (SWELL_TAPS - 1) as f32;
-                let (mut sl, mut sr) = (0.0f32, 0.0f32);
-                for kx in 0..SWELL_TAPS {
-                    let d = pd + step * kx as f32;
-                    let g = (kx + 1) as f32;
-                    sl += g * read_lin(&self.pre[0], pmask, w, d);
-                    sr += g * read_lin(&self.pre[1], pmask, w, d);
+                if self.sw_x <= 0.0 && self.sw_target != self.sw_a {
+                    self.sw_b = self.sw_target;
+                    self.sw_x = self.sw_step;
+                }
+                let taps = |st: f32| {
+                    let step = st / (SWELL_TAPS - 1) as f32;
+                    let (mut sl, mut sr) = (0.0f32, 0.0f32);
+                    for kx in 0..SWELL_TAPS {
+                        let d = pd + step * kx as f32;
+                        let g = (kx + 1) as f32;
+                        sl += g * read_lin(&self.pre[0], pmask, w, d);
+                        sr += g * read_lin(&self.pre[1], pmask, w, d);
+                    }
+                    (sl, sr)
+                };
+                let (mut sl, mut sr) = taps(self.sw_a);
+                if self.sw_x > 0.0 {
+                    let (bl, br) = taps(self.sw_b);
+                    let x = self.sw_x;
+                    sl += x * (bl - sl);
+                    sr += x * (br - sr);
+                    self.sw_x += self.sw_step;
+                    if self.sw_x >= 1.0 {
+                        self.sw_a = self.sw_b;
+                        self.sw_x = 0.0;
+                    }
                 }
                 let nrm = self.swell_norm;
                 pl += (sl * nrm - pl) * sg;
                 pr += (sr * nrm - pr) * sg;
+            } else {
+                // Swell is off: the taps take the setting at once.
+                self.sw_a = self.sw_target;
+                self.sw_x = 0.0;
             }
 
             let ig = self.in_gain.next();

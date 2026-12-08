@@ -291,6 +291,9 @@ impl DcBlock {
     }
 }
 
+/// Below this Tape amount the tape filters fade in with the amount.
+const TAPE_FULL: f32 = 0.05;
+
 /// The bus: drive, glue, tape, output.
 pub struct Bus {
     sr: f32,
@@ -302,6 +305,11 @@ pub struct Bus {
     hf: [Biquad; 2],
     dc: [DcBlock; 2],
     tape: f32,
+    /// Tape as it glides (20 ms) and the amount its filters are designed
+    /// for: a swept Tape no longer steps the curve and switches the head
+    /// bump and high loss in and out at once (it clicked).
+    ts: f32,
+    designed: f32,
     out: f32,
     drive: f32,
     glue: f32,
@@ -320,6 +328,8 @@ impl Bus {
             hf: [Biquad::default(); 2],
             dc: [DcBlock::new(sr); 2],
             tape: -1.0,
+            ts: 0.0,
+            designed: -1.0,
             out: 1.0,
             drive: 0.0,
             glue: 0.0,
@@ -361,11 +371,32 @@ impl Bus {
         } else {
             self.idle = 0;
         }
-        if tape != self.tape {
-            self.tape = tape;
+        if self.tape < 0.0 {
+            // The first block starts at the value (no glide in).
+            self.ts = tape;
+        }
+        self.tape = tape;
+        if self.ts <= 0.0 && tape > 0.0 {
+            // Tape comes in from off: its filters start clean (they fade in).
+            for b in self.bump.iter_mut().chain(self.hf.iter_mut()) {
+                b.reset();
+            }
+            self.dc = [DcBlock::new(self.sr); 2];
+        }
+        let k_tape = 1.0 - (-1.0 / (0.02 * self.sr)).exp();
+        // Filters follow the glide per block (32 samples or so when swept).
+        let t_design = if self.ts == tape { tape } else { self.ts };
+        if t_design != self.designed {
+            self.designed = t_design;
             for c in 0..2 {
-                self.bump[c].design(Shape::Peak, self.sr, 72.0, 0.9, 3.0 * tape);
-                self.hf[c].design(Shape::LowPass, self.sr, 20000.0 - 11500.0 * tape, 0.6, 0.0);
+                self.bump[c].design(Shape::Peak, self.sr, 72.0, 0.9, 3.0 * t_design);
+                self.hf[c].design(
+                    Shape::LowPass,
+                    self.sr,
+                    20000.0 - 11500.0 * t_design,
+                    0.6,
+                    0.0,
+                );
             }
         }
         let k_out = 1.0 - (-1.0 / (0.02 * self.sr)).exp();
@@ -408,16 +439,34 @@ impl Bus {
                 a *= 1.0 + mix * (g - 1.0);
                 b *= 1.0 + mix * (g - 1.0);
             }
-            if tape > 0.0 {
+            if self.ts != tape {
+                let d = tape - self.ts;
+                self.ts = if d.abs() < 1e-6 {
+                    tape
+                } else {
+                    self.ts + k_tape * d
+                };
+            }
+            if self.ts > 0.0 {
                 // Asymmetric tape curve, head bump, high loss.
-                let t = tape;
+                let t = self.ts;
                 let bias = 0.12 * t;
                 let pre = 1.0 + 1.5 * t;
                 let off = soft(bias);
                 let ta = (soft(a * pre + bias) - off) / pre;
                 let tb = (soft(b * pre + bias) - off) / pre;
-                a = self.dc[0].tick(self.hf[0].tick(self.bump[0].tick(a + t * (ta - a))));
-                b = self.dc[1].tick(self.hf[1].tick(self.bump[1].tick(b + t * (tb - b))));
+                let ya = self.dc[0].tick(self.hf[0].tick(self.bump[0].tick(a + t * (ta - a))));
+                let yb = self.dc[1].tick(self.hf[1].tick(self.bump[1].tick(b + t * (tb - b))));
+                if t >= TAPE_FULL {
+                    a = ya;
+                    b = yb;
+                } else {
+                    // Low amounts fade the filters in and out with the
+                    // amount (no preset sits below 5 %).
+                    let w = t / TAPE_FULL;
+                    a += w * (ya - a);
+                    b += w * (yb - b);
+                }
             }
             self.out += k_out * (target_out - self.out);
             l[k] = a * self.out;

@@ -7,6 +7,7 @@
 #![allow(clippy::too_many_arguments, clippy::should_implement_trait)]
 
 pub mod browser;
+pub mod cost;
 #[cfg(feature = "snap")]
 pub mod devtools;
 pub mod dsp;

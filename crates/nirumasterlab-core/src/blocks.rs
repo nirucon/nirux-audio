@@ -254,6 +254,13 @@ pub struct ToneEq {
     designed: Option<ToneSettings>,
     /// The sections that run: the match's only while it is not flat.
     active: usize,
+    /// The low cut leaving: it glides down to about 1.5 Hz, then fades
+    /// out over 20 ms instead of stepping to flat (a step left the
+    /// filter's slow ringing as a click when Weight swept past zero).
+    hp_f: f32,
+    hp_target: f32,
+    hp_step: f32,
+    hp_hz: f32,
 }
 
 impl ToneEq {
@@ -265,6 +272,10 @@ impl ToneEq {
             cur: [Glide::new(0.0, sr); PACK],
             designed: None,
             active: TONE_BASE,
+            hp_f: 0.0,
+            hp_target: 0.0,
+            hp_step: 1.0 / (0.02 * sr).max(1.0),
+            hp_hz: 0.0,
         };
         e.jump(&d);
         e
@@ -334,7 +345,31 @@ impl ToneEq {
         for (g, v) in self.cur.iter_mut().zip(p) {
             g.v = v;
         }
+        let on = t.lowcut > 10.5;
+        self.hp_f = if on { 1.0 } else { 0.0 };
+        self.hp_target = self.hp_f;
+        self.hp_hz = if on { t.lowcut } else { 0.0 };
         self.design(*t);
+    }
+
+    /// The low cut in `g`, held at its last frequency while it fades out.
+    fn hold_lowcut(&mut self, mut g: ToneSettings) -> ToneSettings {
+        let on = g.lowcut > 10.5 || (1.0..10.0).contains(&g.lowcut);
+        if on {
+            if self.hp_f <= 0.0 {
+                // Coming in from flat: the sections ran as identity, so
+                // their history is the input; full at once, as before.
+                self.hp_f = 1.0;
+            }
+            self.hp_target = 1.0;
+            self.hp_hz = g.lowcut;
+        } else {
+            self.hp_target = 0.0;
+            if self.hp_f > 0.0 && self.hp_hz >= 1.0 {
+                g.lowcut = self.hp_hz.min(9.9);
+            }
+        }
+        g
     }
 
     /// Glide toward `t`; call once per chunk.
@@ -345,7 +380,8 @@ impl ToneEq {
             moving |= g.step(v);
         }
         if !moving {
-            self.design(*t);
+            let g = self.hold_lowcut(*t);
+            self.design(g);
             return;
         }
         let c = &self.cur;
@@ -378,11 +414,15 @@ impl ToneEq {
             soft_top_db: c[10].v,
             match_db: std::array::from_fn(|k| c[11 + k].v),
         };
+        let g = self.hold_lowcut(g);
         self.design(g);
     }
 
     #[inline]
     pub fn tick(&mut self, l: f64, r: f64) -> (f64, f64) {
+        if self.hp_f != self.hp_target {
+            return self.tick_fading(l, r);
+        }
         if self.active == TONE_BASE {
             (
                 cascade(&mut self.s[0][..TONE_BASE], l),
@@ -391,6 +431,36 @@ impl ToneEq {
         } else {
             (cascade(&mut self.s[0], l), cascade(&mut self.s[1], r))
         }
+    }
+
+    /// One sample while the low cut fades out: its two sections mixed
+    /// with their input.
+    #[cold]
+    fn tick_fading(&mut self, l: f64, r: f64) -> (f64, f64) {
+        let d = (self.hp_target - self.hp_f).clamp(-self.hp_step, self.hp_step);
+        self.hp_f = if (self.hp_target - self.hp_f).abs() <= self.hp_step {
+            self.hp_target
+        } else {
+            self.hp_f + d
+        };
+        let f = self.hp_f as f64;
+        let end = self.active;
+        let mut out = [l, r];
+        for (ch, x) in out.iter_mut().enumerate() {
+            let y = cascade(&mut self.s[ch][..2], *x);
+            *x = cascade(&mut self.s[ch][2..end], *x + (y - *x) * f);
+        }
+        if self.hp_f <= 0.0 {
+            // Faded out: flat from here on (identity sections pass the
+            // input exactly and keep it as their history).
+            self.hp_hz = 0.0;
+            for ch in self.s.iter_mut() {
+                ch[0].c = Coefs::IDENTITY;
+                ch[1].c = Coefs::IDENTITY;
+            }
+            self.designed = None;
+        }
+        (out[0], out[1])
     }
 }
 

@@ -1072,15 +1072,6 @@ fn the_editor_fits_and_uses_every_parameter() {
 
 // ------------------------------------------------------------ cost
 
-/// Seconds this thread has run on a CPU (Linux, in 10 ms ticks).
-fn thread_cpu() -> Option<f64> {
-    let s = std::fs::read_to_string("/proc/thread-self/stat").ok()?;
-    let rest = &s[s.rfind(')')? + 2..];
-    let f: Vec<&str> = rest.split_whitespace().collect();
-    let ticks: u64 = f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?;
-    Some(ticks as f64 / 100.0)
-}
-
 #[test]
 fn cost_is_low() {
     let _s = serial();
@@ -1106,18 +1097,18 @@ fn cost_is_low() {
         let ev: Vec<_> = (0..8u8).map(|k| on(0, 36 + k * 5)).collect();
         run(&mut p, &shared, &v, SR, &ev, 9600);
         assert_eq!(p.engine.active_voices(), 8);
-        // The best of three rounds: other work on the machine only slows
-        // a round down.
+        // The best of three rounds, each in thread CPU time and divided
+        // by how much slower the machine runs a fixed reference right then
+        // (niruaudio::cost): a busy machine or CI runner slows both, a
+        // slower plugin only itself.
         let secs = 3.0;
         let mut pct = f64::MAX;
         for _ in 0..3 {
-            let (wall, cpu) = (std::time::Instant::now(), thread_cpu());
+            let slow = niruaudio::cost::slowdown();
+            let cpu = niruaudio::cost::thread_cpu();
             run(&mut p, &shared, &v, SR, &[], (SR * secs) as usize);
-            let used = match (cpu, thread_cpu()) {
-                (Some(a), Some(b)) if b > a => b - a,
-                _ => wall.elapsed().as_secs_f64(),
-            };
-            pct = pct.min(used / secs as f64 * 100.0);
+            let used = niruaudio::cost::thread_cpu() - cpu;
+            pct = pct.min(used / secs as f64 * 100.0 / slow);
         }
         assert_eq!(p.engine.active_voices(), 8);
         eprintln!("NIRUSAMPLE 8 voices {name}: {pct:.2} % of a core at 48 kHz");
