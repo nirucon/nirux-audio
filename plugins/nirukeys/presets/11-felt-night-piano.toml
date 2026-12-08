@@ -1,0 +1,14 @@
+# A felt-muted grand, soft and close, with the pedal and the dampers audible.
+name = "Felt Night Piano"
+category = "Dark ambient"
+tags = "piano, ambient"
+
+[params]
+felt = 85
+hammer = 25
+decay = 75
+resonance = 70
+tone = -30
+release_noise = 80
+dynamics = 60
+output = -3

@@ -1,0 +1,17 @@
+[package]
+name = "nirukeys"
+description = "NIRUKEYS: Keyboard instruments (modelled pianos, electric pianos, tonewheel organ with rotary, tape choir, strings and flute) for the NIRUX desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+niruaudio.workspace = true
+
+[dev-dependencies]
+niruaudio = { workspace = true, features = ["snap"] }

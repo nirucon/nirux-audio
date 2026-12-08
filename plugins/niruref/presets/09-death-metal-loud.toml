@@ -1,0 +1,11 @@
+# Death and black metal: loud, fast references compared against the whole song.
+name = "Death Metal"
+category = "Genre"
+tags = "death, metal, loud, reference"
+
+[params]
+match = "Integr."
+fade = 25
+average = "Song"
+resolution = "1/3 oct"
+guidance = "Normal"

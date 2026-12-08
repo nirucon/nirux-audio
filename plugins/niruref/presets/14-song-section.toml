@@ -1,0 +1,10 @@
+# One part of a reference against the same part of your song: compare what is played, free running.
+name = "Section Loop"
+category = "Compare"
+tags = "section, loop, compare"
+
+[params]
+match = "Short"
+sync = "Free"
+compare = "As played"
+average = "Fast"

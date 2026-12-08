@@ -1,0 +1,11 @@
+# Tape strings as on the early prog records, eight seconds a note.
+name = "Prog Strings 1972"
+category = "Noir"
+tags = "strings, retro"
+
+[params]
+instrument = "Strings"
+tape_age = 30
+tape_wow = 25
+tape_limit = 1
+output = 2

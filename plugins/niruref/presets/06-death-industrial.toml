@@ -1,0 +1,11 @@
+# Death industrial: dense, noisy masters; relaxed hints so the noise does not trigger every line.
+name = "Death Industrial"
+category = "Genre"
+tags = "industrial, noise, reference"
+
+[params]
+match = "Integr."
+fade = 30
+average = "Slow"
+resolution = "1 oct"
+guidance = "Relaxed"

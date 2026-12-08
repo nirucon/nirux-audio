@@ -1,0 +1,15 @@
+# An old, honky upright with wide detuned strings and a boxy body.
+name = "Bone Upright"
+category = "Ritual"
+tags = "piano, ritual"
+
+[params]
+instrument = "Upright"
+unison = 100
+hammer = 85
+tone = 10
+decay = 35
+body = 85
+tape_age = 25
+stretch = 100
+output = 2

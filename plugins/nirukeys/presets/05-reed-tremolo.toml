@@ -1,0 +1,13 @@
+# A reed electric piano with its own tremolo, gritty when played hard.
+name = "Reed Tremolo"
+category = "Studio"
+tags = "keys, retro"
+
+[params]
+instrument = "Reed EP"
+bark = 55
+bell = 40
+trem_mode = "Tremolo"
+trem_rate = 5.5
+trem_depth = 45
+output = 1

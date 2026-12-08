@@ -1,0 +1,13 @@
+# A worn tape choir through a hot amp, gritty and narrow, for slow doom passages.
+name = "Dirge Choir"
+category = "Doom"
+tags = "choir, doom"
+
+[params]
+instrument = "Choir"
+tape_age = 40
+tape_wow = 25
+drive = 35
+tone = -10
+width = 60
+output = -4.5

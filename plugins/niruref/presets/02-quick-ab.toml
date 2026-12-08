@@ -1,0 +1,10 @@
+# Fast A/B: short crossfade, the reference follows the mix moment by moment, fast analysis.
+name = "Quick A/B"
+category = "Compare"
+tags = "reference, compare, quick"
+
+[params]
+match = "Short"
+fade = 10
+average = "Fast"
+resolution = "1/3 oct"

@@ -1,0 +1,11 @@
+# Tape strings warped and faded, for cold, slow harmony.
+name = "Ghost Strings"
+category = "Dark ambient"
+tags = "strings, ambient"
+
+[params]
+instrument = "Strings"
+tape_age = 60
+tape_wow = 60
+tone = -20
+output = 1

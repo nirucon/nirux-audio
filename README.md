@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.15.0, twenty-eight plugins and the NIRUMASTERLAB app** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.16.0, thirty-one plugins and the NIRUMASTERLAB app** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 
@@ -40,6 +40,9 @@ tracks and mixes.
 | [NIRUMASTERLAB](#nirumasterlab) | Mastering suite: an app for albums (timeline, CD markers, inserts, deliverables for digital, CD/DDP, vinyl and tape, CD burning) and a master bus plugin with eight macros | App, CLAP, VST3 |
 | [NIRUUTIL](#niruutil) | Utility and meters: gain, polarity, channels, M/S, width, bass mono, loudness, true peak, correlation, spectrum and vectorscope | CLAP, VST3, LV2 |
 | [NIRUREPAIR](#nirurepair) | Audio repair: spectral denoise with learn, hum removal, de-click, de-crackle, de-plosive and de-clip | CLAP, VST3 |
+| [NIRUSHAPE](#nirushape) | Drawn volume, filter and pan shapes, trance gate, stutter and envelope follower, tempo synced or restarted by hits | CLAP, VST3 |
+| [NIRUREF](#niruref) | Reference tracks: loudness-matched A/B with your mix, tonal balance, loudness, dynamics, width and plain guidance | CLAP, VST3 |
+| [NIRUKEYS](#nirukeys) | Keyboard instruments: modelled grand and upright piano, tine and reed electric pianos, tonewheel organ with a rotary speaker, and tape choir, strings and flute | CLAP, VST3 (instrument) |
 
 Every plugin has presets grouped by use, A/B compare, your own presets, and
 no latency unless it says so (NIRUVOC's resonance suppressor, NIRUMASTER's
@@ -598,6 +601,59 @@ Besides KITS and BROWSE in the KIT view, PLACES... opens the shared file
 browser to pick a kit file (SFZ, DrumGizmo) or a kit folder (USE THIS
 FOLDER) from your places, favourites or a search.
 [Notes](plugins/nirudrums/NOTES.md)
+
+## NIRUSHAPE
+
+![NIRUSHAPE](docs/screenshots/nirushape.png)
+
+Draw how the volume, a filter's cutoff (low-pass, band-pass or high-pass
+with resonance) and the pan move, in time with the song: four patterns per
+lane, each up to 16 nodes with bendable curves and steps, from 1/64 to 4
+bars, straight, triplet or dotted. A trance gate (8, 16 or 32 steps with
+accents and ties), stutter repeats from a pattern or by chance, an envelope
+follower that adds depth or opens the filter, and shapes restarted by hits
+on the input or a sidechain (one-shot or loop). Smoothing on every edge so
+nothing clicks, no latency. 26 presets from Pump 1/4 and Trance Gate 1/16
+to Machine Press, Corroded Signal, Dying Machine and Procession Swell.
+[Notes](plugins/nirushape/NOTES.md)
+
+## NIRUREF
+
+![NIRUREF](docs/screenshots/niruref.png)
+
+Reference tracks on the master bus. Load up to four finished songs (WAV,
+FLAC, MP3, Ogg, AIFF; more with ffmpeg), click to hear one in place of
+your mix at the same loudness (integrated, short-term, or both at a
+target such as -14 LUFS) with a smooth crossfade, following the song
+position or running free, with a start point and a loop. Side by side:
+tonal balance in 1/6-octave bands with the difference, LUFS momentary,
+short-term and integrated, true peak, PLR, crest, correlation, width and
+the width of the lows, and plain guidance such as "Your mix has 3.1 dB
+less low end (50 to 120 Hz) than the reference". The mix path has no
+latency and passes bit for bit, and offline renders always get the mix
+only. 14 presets for doom, death industrial, dark ambient, ritual
+percussion and loudness targets. [Notes](plugins/niruref/NOTES.md)
+
+## NIRUKEYS
+
+![NIRUKEYS](docs/screenshots/nirukeys.png)
+
+Playable keyboard instruments, where NIRUSYNTH is a synthesizer. A modelled
+Grand and Upright piano (inharmonic, stretched strings with beating and a
+two-stage decay, a hammer that gets harder and brighter with velocity, Felt,
+soundboard Body, sympathetic Resonance that opens with the pedal, damper and
+release noise), a Tine EP and a Reed EP (modal tines and reeds through a
+pickup that barks when played hard), a tonewheel Organ (91 wheels, nine
+drawbars, single-trigger percussion, key click, scanner vibrato and chorus,
+leakage) and tape Choir, Strings and Flute in the spirit of the old tape
+keyboards, synthesized (no tape recordings), with tape age, wow and an
+optional 8-second tape. Every sound can go through the tube Drive, the
+rotary speaker (slow, fast, brake, the mod wheel speeds it up), tremolo or
+autopan (free or synced) and tape. Sustain with half pedal, sostenuto and
+soft pedal, velocity curve, A4 tuning and stretch, 8 to 64 voices with
+click-free stealing. 23 presets for the studio, doom, dark ambient, ritual
+and noir, from Concert Grand and Jazz Organ 888 to Funeral Grand, Doom
+Organ, Abyss Tape Choir and Bone Upright. [Notes](plugins/nirukeys/NOTES.md)
 
 ## NIRUMASTERLAB
 

@@ -1,0 +1,16 @@
+# A dark, endless grand: low strings that ring into each other under the pedal.
+name = "Funeral Grand"
+category = "Doom"
+tags = "piano, doom"
+
+[params]
+tone = -40
+hammer = 30
+decay = 92
+resonance = 85
+unison = 55
+body = 70
+dynamics = 85
+stretch = 70
+width = 95
+output = -3

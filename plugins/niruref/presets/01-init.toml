@@ -1,0 +1,6 @@
+# A neutral start: the reference matched to the mix's integrated loudness, slow averaging.
+name = "Init"
+category = "Start"
+tags = "reference, compare"
+
+[params]

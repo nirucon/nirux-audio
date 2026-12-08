@@ -1,0 +1,13 @@
+# Hard tine bells with a long ring for ritual figures.
+name = "Temple Bells EP"
+category = "Ritual"
+tags = "keys, bell, ritual"
+
+[params]
+instrument = "Tine EP"
+bell = 100
+bark = 30
+decay = 100
+tone = 10
+width = 80
+output = -4.5

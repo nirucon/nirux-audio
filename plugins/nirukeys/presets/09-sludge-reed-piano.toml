@@ -1,0 +1,13 @@
+# A reed piano pushed into the amp: barking, fuzzy chords for sludge.
+name = "Sludge Reed Piano"
+category = "Doom"
+tags = "keys, doom"
+
+[params]
+instrument = "Reed EP"
+bark = 95
+bell = 30
+drive = 65
+tone = -15
+tape_age = 30
+output = -4.5

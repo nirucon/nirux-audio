@@ -1,0 +1,11 @@
+# Doom and sludge masters: heavy lows, slow averaging, 1/3-octave balance, normal hints.
+name = "Doom Master"
+category = "Genre"
+tags = "doom, master, reference"
+
+[params]
+match = "Integr."
+fade = 40
+average = "Slow"
+resolution = "1/3 oct"
+guidance = "Normal"

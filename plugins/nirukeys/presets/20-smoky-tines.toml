@@ -1,0 +1,16 @@
+# A dark tine piano with a slow eighth-note tremolo and a little tape.
+name = "Smoky Tines"
+category = "Noir"
+tags = "keys, noir"
+
+[params]
+instrument = "Tine EP"
+bark = 35
+bell = 30
+trem_mode = "Tremolo"
+trem_sync = "1/8"
+trem_depth = 35
+drive = 15
+tone = -10
+tape_age = 15
+output = -2

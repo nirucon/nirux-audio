@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+New plugins:
+
+- NIRUREF: reference tracks on the master bus. Up to four references
+  (WAV, FLAC, MP3, Ogg, AIFF), played in place of the mix loudness
+  matched (integrated, short-term or a LUFS target) with a click-free
+  crossfade, following the song position or free running with a start
+  and a loop; tonal balance, LUFS (BS.1770-4), true peak, PLR, crest,
+  correlation and width side by side, and guidance on what differs. Zero
+  latency; the mix passes bit for bit and renders never contain the
+  reference. 14 presets.
+- NIRUKEYS (CLAP, VST3 instrument): playable keyboard instruments. A
+  modelled grand and upright piano with pedals (half pedal, sostenuto, soft),
+  tine and reed electric pianos, a tonewheel organ with drawbars,
+  percussion, key click, scanner vibrato and a rotary speaker, and
+  synthesized tape choir, strings and flute with tape age, wow and an
+  8-second tape; drive, tremolo and autopan for every sound; 23 presets.
+- NIRUSHAPE: drawn, tempo-synced shapes for volume, filter cutoff and pan
+  (four patterns per lane, 1/64 to 4 bars), a trance gate with accents and
+  ties, stutter repeats, an envelope follower and shapes restarted by hits
+  on the input or a sidechain; 26 presets for pumping, gating, auto-pan and
+  industrial, death industrial and ritual use. CLAP and VST3, no latency.
+
 An audit of every plugin (docs/AUDIT-2026-12.md) and an audio quality gate
 (`xtask gate`, also in CI), with the bugs it found fixed:
 

@@ -1,0 +1,20 @@
+# Every drawbar out through a driven amp and a slow rotor: the full weight.
+name = "Doom Organ"
+category = "Doom"
+tags = "organ, doom"
+
+[params]
+instrument = "Organ"
+db4 = 8
+db223 = 8
+db2 = 8
+db135 = 8
+db113 = 8
+db1 = 8
+drive = 55
+rotary = "Slow"
+vibrato = "C3"
+click = 60
+leakage = 45
+tone = -10
+output = -5.5
