@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.16.0, thirty-one plugins and the NIRUMASTERLAB app** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.17.0, thirty-one plugins and the NIRUMASTERLAB app** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 
@@ -652,20 +652,23 @@ rotary speaker (slow, fast, brake, the mod wheel speeds it up), tremolo or
 autopan (free or synced) and tape. Sustain with half pedal, sostenuto and
 soft pedal, velocity curve, A4 tuning and stretch, 8 to 64 voices with
 click-free stealing. 25 presets for the studio, doom, dark ambient, ritual,
-noir and the sampled grand, from Concert Grand and Jazz Organ 888 to Funeral
+noir and the sampled grand, from Init (the sampled grand), Concert Grand and Jazz Organ 888 to Funeral
 Grand, Doom Organ, Abyss Tape Choir and Bone Upright.
 [Notes](plugins/nirukeys/NOTES.md)
 
 **Grand (sampled)** plays the Salamander Grand Piano (a Yamaha C5 recorded
 by Alexander Holm, CC BY 3.0) from a sample pack that is not part of the
-plugin download. Install it once with `nirux-audio piano install` (about
+plugin download. It is the default instrument: with the pack installed a
+new NIRUKEYS plays the sampled grand, without it the modelled grand
+(exactly as the Grand instrument), with a quiet hint on the screen. Saved
+projects and presets keep the instrument they name. Install it once with `nirux-audio piano install` (about
 113 MB, checked against its SHA-256, into
 `~/.local/share/nirux-audio/pianos/`); `nirux-audio piano remove` takes it
 away. The pack keeps 8 of the 16 velocity layers in 16 bit. NIRUKEYS
 keeps the first half second of every note in RAM (about 31 MB, shared by
 every instance) and streams the rest from disk on a worker thread, so
 nothing waits on the disk in the audio thread. Without the pack the
-instrument plays the modelled grand and the screen says how to install it.
+instrument plays the modelled grand and the screen hints how to install it.
 Hammer picks a harder or softer layer, Felt and the soft pedal darken,
 Decay shortens the notes, Stretch takes the piano's own stretch out or adds
 more, and the pedals, release noise, sympathetic Resonance and every effect

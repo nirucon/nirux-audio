@@ -4,6 +4,7 @@ category = "Dark ambient"
 tags = "piano, ambient"
 
 [params]
+instrument = "Grand"
 felt = 85
 hammer = 25
 decay = 75

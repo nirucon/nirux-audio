@@ -90,7 +90,7 @@ piano_install() {
   mv -- "$tmp/x/$PIANO_PACK" "$PIANO_DIR/$PIANO_PACK"
   printf '✓ Installed in %s (%s)\n' "$PIANO_DIR/$PIANO_PACK" "$(du -sh "$PIANO_DIR/$PIANO_PACK" | awk '{print $1}')"
   printf '  Salamander Grand Piano V3 by Alexander Holm, CC BY 3.0 (see README.txt there).\n'
-  printf '  Choose Instrument "Grand (sampled)" in NIRUKEYS; open instances find it within seconds.\n'
+  printf '  NIRUKEYS plays it by default (Instrument "Grand (sampled)"); open instances find it within seconds.\n'
 }
 
 piano_remove() {
@@ -108,7 +108,7 @@ piano_status() {
     printf '✓ NIRUKEYS Grand (sampled): the Salamander Grand Piano pack is installed (%s, %s)\n' \
       "$PIANO_DIR/$PIANO_PACK" "$(du -sh "$PIANO_DIR/$PIANO_PACK" | awk '{print $1}')"
   else
-    printf '· NIRUKEYS Grand (sampled) plays the modelled grand: run nirux-audio piano install for the samples (about 113 MB)\n'
+    printf '· NIRUKEYS plays its modelled grand: nirux-audio piano install adds the sampled grand (about 113 MB)\n'
   fi
 }
 

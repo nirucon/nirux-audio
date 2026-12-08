@@ -746,3 +746,60 @@ fn render_sampled_wavs() {
         eprintln!("{file}");
     }
 }
+
+// ------------------------------------------- the default and old states
+
+#[test]
+fn the_default_is_the_sampled_grand_and_falls_back_exactly() {
+    let _c = crate::tests::shared_cores();
+    assert_eq!(defaults()[INSTRUMENT] as usize, SAMPLED);
+    // Without the pack the default plays exactly the modelled grand.
+    let ev = [
+        on(0, 48, 0.7),
+        on(100, 64, 0.5),
+        off(30000, 48),
+        off(30000, 64),
+    ];
+    let mut g = defaults();
+    g[INSTRUMENT] = GRAND as f32;
+    let dir = std::env::temp_dir().join(format!("nirukeys-none-{}", std::process::id()));
+    let link = Arc::new(Link::new(POOL, Some(dir)));
+    let _w = Worker::spawn(link.clone());
+    let mut a = Engine::new(48000.0);
+    a.attach(link);
+    let mut b = Engine::new(48000.0);
+    let (al, ar) = render(&mut a, &defaults(), &ev, 48000, false);
+    let (bl, br) = render(&mut b, &g, &ev, 48000, false);
+    assert!(db(rms(&al)) > -40.0);
+    assert_eq!(al, bl);
+    assert_eq!(ar, br);
+}
+
+#[test]
+fn old_states_and_presets_keep_their_instrument() {
+    let _c = crate::tests::shared_cores();
+    use niruaudio::preset::{parse, parse_preset, write};
+    // Every state and user preset names every parameter: one saved by
+    // 0.16.0 with the old default (Grand) loads as Grand.
+    let mut old = defaults();
+    old[INSTRUMENT] = GRAND as f32;
+    let text = write(&PARAMS, &[("format", "nirux-audio-state 1")], &old);
+    assert!(text.contains("instrument = \"Grand\"\n"));
+    let (_, v) = parse(&PARAMS, &text);
+    assert_eq!(v[INSTRUMENT] as usize, GRAND);
+    // The gate's state from 0.16.0 keeps its instrument.
+    let st = include_str!("../../../gate/states/nirukeys.state");
+    let (_, v) = parse(&PARAMS, st);
+    assert_eq!(v[INSTRUMENT] as usize, STRINGS);
+    // New states name the sampled grand.
+    let text = write(&PARAMS, &[], &defaults());
+    assert!(text.contains("instrument = \"Grand (sampled)\"\n"));
+    // Factory presets: only Init and the Sampled ones follow the default;
+    // the modelled ones name their instrument.
+    for t in crate::FACTORY.iter() {
+        let p = parse_preset(&PARAMS, t, true);
+        if p.values[INSTRUMENT] as usize == SAMPLED {
+            assert!(p.name == "Init" || p.category == "Sampled", "{}", p.name);
+        }
+    }
+}

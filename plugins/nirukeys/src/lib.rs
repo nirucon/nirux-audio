@@ -47,7 +47,7 @@ pub static FACTORY: &[&str] = &[
     include_str!("../presets/21-noir-bar-upright.toml"),
     include_str!("../presets/22-prog-strings-1972.toml"),
     include_str!("../presets/23-rotor-ballad-organ.toml"),
-    include_str!("../presets/24-salamander-grand.toml"),
+    include_str!("../presets/24-salamander-hall.toml"),
     include_str!("../presets/25-salamander-night.toml"),
 ];
 

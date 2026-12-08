@@ -67,12 +67,18 @@ vectorise; 128 oscillators per note at most.
 ## Grand (sampled)
 
 The ninth instrument (appended to the list, so saved projects keep their
-instrument; VST3 automation of Instrument, stored normalised, moves). It
+instrument; VST3 automation of Instrument, stored normalised, moves), and
+the default since 0.17.0 (owner's decision): a new instance and Init play
+the samples when the pack is installed and otherwise the modelled grand,
+sample for sample the same as Grand (the fallback uses Grand's body too,
+tested). Every saved state and user preset names every parameter, so
+projects from 0.16 keep Grand (tested with the gate's 0.16.0 state); the
+factory presets that played the modelled grand by default now name it. It
 plays the Salamander Grand Piano V3 (Yamaha C5, two AKG C414 in AB,
 Alexander Holm, CC BY 3.0) from a pack installed with
 `nirux-audio piano install` into
 `$XDG_DATA_HOME/nirux-audio/pianos/nirukeys-salamander-1/`. Without the
-pack it plays the modelled grand, the screen says how to install, and the
+pack it plays the modelled grand, the screen gives a quiet hint how to install, and the
 worker looks again every 3 s while the instrument is chosen (installing
 needs no restart).
 
@@ -119,8 +125,8 @@ needs no restart).
   other pianos; Resonance (the sympathetic strings) and every effect work;
   Body is neutral at 50 % (the recording has its soundboard).
 - Level: matched to the modelled grand on the level test's phrase (-22.7
-  against -22.2 dB); the two presets (Salamander Grand, Salamander Night)
-  measure -22.3 and -21.6 dB with the samples and are level matched with
+  against -22.2 dB); the two presets (Salamander Hall, Salamander Night)
+  measure -22.7 and -21.6 dB with the samples and are level matched with
   the modelled grand when the pack is missing.
 - Tests (`src/tests_sampled.rs`) use small packs written by the tests: the
   reader and key map, the stream bit-exact against the file across head
@@ -227,7 +233,7 @@ rotary, tape, drive and tremolo all on):
 | Choir | 1.4 % | 3.8 % |
 | Strings | 1.4 % | 3.6 % |
 | Flute | 1.4 % | 4.4 % |
-| Grand (sampled), streaming, effects off (the `salamander` test) | 0.3 % | 1.4 % |
+| Grand (sampled), streaming, effects off (the `salamander` test) | 0.2 % | 0.9 % |
 
 The audio quality gate measures 1.7 % of a core with the default settings
 and 2.0 % for the heaviest preset (Noir Bar Upright) on othala, about 3.4 %

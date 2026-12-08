@@ -51,7 +51,7 @@ pub const CHOIR: usize = 5;
 pub const STRINGS: usize = 6;
 pub const FLUTE: usize = 7;
 /// The Salamander Grand Piano from its sample pack (the modelled grand
-/// when the pack is not installed). Added after 0.16.0; the list is append only.
+/// when the pack is not installed), the default since 0.17.0; the list is append only.
 pub const SAMPLED: usize = 8;
 pub const INSTRUMENTS: &[&str] = &[
     "Grand",
@@ -94,7 +94,10 @@ const fn bar(key: &'static str, name: &'static str, short: &'static str, d: usiz
 }
 
 pub static PARAMS: [ParamInfo; COUNT] = [
-    ParamInfo::choice("instrument", "Instrument", "Instr", INSTRUMENTS, 0)
+    // The default is the sampled grand: the Salamander pack when it is
+    // installed, the modelled grand otherwise (saved states and presets
+    // always name their instrument, so they keep their sound).
+    ParamInfo::choice("instrument", "Instrument", "Instr", INSTRUMENTS, SAMPLED)
         .help("Which keyboard instrument plays"),
     ParamInfo::float("tone", "Tone", "Tone", -100.0, 100.0, 0.0, Unit::Signed)
         .help("Darker to the left, brighter right"),

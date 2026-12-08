@@ -1,21 +1,23 @@
 # Changelog
 
-## Unreleased
+## 0.17.0 (2026-12-08)
 
-- NIRUKEYS: Grand (sampled), a ninth instrument: the Salamander Grand Piano
-  V3 (Yamaha C5, Alexander Holm, CC BY 3.0) in 8 velocity layers with
-  release noises, from a sample pack installed separately with
-  `nirux-audio piano install` (113 MB, SHA-256 checked; `remove` and
-  `status` too; `doctor` reports it). Half a second of every note in RAM
-  (31 MB, shared by every instance), the rest streamed from disk on a
-  worker thread, nothing on the audio thread but atomics; offline renders
-  wait for the samples. Without the pack it plays the modelled grand and
-  the screen says how to install. Hammer, Felt, soft pedal, Decay,
-  Stretch, the pedals, Release noise, Resonance and every effect work on
-  it. Two presets, Salamander Grand and Salamander Night. Instrument gets
-  one choice at the end of its list: saved projects keep their sound, VST3
-  automation of Instrument moves. The pack is made by
-  `tools/piano-pack.sh` and published as its own release asset.
+- NIRUKEYS: Grand (sampled), a ninth instrument and the new default: the
+  Salamander Grand Piano V3 (Yamaha C5, Alexander Holm, CC BY 3.0) in 8
+  velocity layers with release noises. With its pack installed a new
+  NIRUKEYS (and Init) plays the sampled grand, otherwise exactly the
+  modelled grand with a quiet hint on the screen. Saved projects and
+  presets keep the instrument they name.
+- The pack is installed separately with `nirux-audio piano install` (113
+  MB, SHA-256 checked; `remove` and `status` too; `doctor` reports it). It
+  is the release piano-salamander-1, made by `tools/piano-pack.sh`.
+- Half a second of every note in RAM (31 MB, shared by every instance),
+  the rest streamed from disk on a worker thread, nothing on the audio
+  thread but atomics; offline renders wait for the samples. Hammer, Felt,
+  soft pedal, Decay, Stretch, the pedals, Release noise, Resonance and
+  every effect work on it. Two presets, Salamander Hall and Salamander
+  Night. Instrument gets one choice at the end of its list, so VST3
+  automation of Instrument moves.
 
 ## 0.16.0 (2026-12-08)
 

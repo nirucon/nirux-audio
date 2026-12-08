@@ -188,7 +188,9 @@ impl Fx {
     }
 
     /// Control-rate work (every 32 samples).
-    pub fn control(&mut self, v: &[f32], t: &Transport, n: usize, mod_wheel: f32) {
+    /// `sampled`: the sampled grand plays its samples (not the modelled
+    /// grand it falls back to).
+    pub fn control(&mut self, v: &[f32], t: &Transport, n: usize, mod_wheel: f32, sampled: bool) {
         let sync = (v[TREM_SYNC] as usize).min(SYNC_BEATS.len() - 1);
         // Synced tremolo follows the song: the phase is pulled gently
         // toward the song position, never jumped.
@@ -208,10 +210,11 @@ impl Fx {
 
         let inst = v[INSTRUMENT] as usize;
         let body = (v[BODY] * 0.2).round() as i32;
-        // 0 grand, 1 upright, 2 sampled grand.
+        // 0 grand (and the sampled grand's fallback), 1 upright, 2 the
+        // sampled grand playing samples.
         let kind = match inst {
             UPRIGHT => 1,
-            SAMPLED => 2,
+            SAMPLED if sampled => 2,
             _ => 0,
         };
         let key = (kind, body);

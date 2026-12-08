@@ -4,6 +4,7 @@ category = "Doom"
 tags = "piano, doom"
 
 [params]
+instrument = "Grand"
 tone = -40
 hammer = 30
 decay = 92

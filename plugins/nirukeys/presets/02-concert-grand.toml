@@ -4,6 +4,7 @@ category = "Studio"
 tags = "piano, cinematic"
 
 [params]
+instrument = "Grand"
 hammer = 55
 unison = 35
 decay = 60

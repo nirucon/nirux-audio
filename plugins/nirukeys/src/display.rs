@@ -173,7 +173,8 @@ pub fn draw(_id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         ORGAN => "TONEWHEEL ORGAN",
         CHOIR => "TAPE CHOIR",
         STRINGS => "TAPE STRINGS",
-        SAMPLED => "GRAND PIANO, SAMPLED",
+        SAMPLED if slot(shared, PIANO) as u8 == piano::ST_READY => "GRAND PIANO, SAMPLED",
+        SAMPLED => "GRAND PIANO",
         _ => "TAPE FLUTE",
     };
     c.text(
@@ -318,7 +319,8 @@ fn draw_touch(c: &mut Canvas, p: R, shared: &Shared, pal: &Palette) {
         GRAND | UPRIGHT => "HALF PEDAL WORKS: CC64 IN BETWEEN",
         _ => "TREMOLO AND ROTARY WORK ON EVERY SOUND",
     };
-    let a = if inst(shared) == SAMPLED && slot(shared, PIANO) as u8 != piano::ST_READY {
+    // Only a broken pack stands out; a missing one is a quiet hint.
+    let a = if inst(shared) == SAMPLED && slot(shared, PIANO) as u8 == piano::ST_BROKEN {
         0.9
     } else {
         0.5
@@ -332,8 +334,8 @@ fn sample_note(shared: &Shared) -> &'static str {
         piano::ST_READY => "SALAMANDER GRAND, CC BY 3.0 A. HOLM",
         piano::ST_LOADING => "LOADING THE SAMPLES",
         piano::ST_BROKEN => "SAMPLE PACK BROKEN: REINSTALL IT",
-        piano::ST_MISSING => "NO SAMPLES: NIRUX-AUDIO PIANO INSTALL",
-        _ => "SAMPLES LOAD WHEN YOU PLAY",
+        piano::ST_MISSING => "FOR SAMPLES: NIRUX-AUDIO PIANO INSTALL",
+        _ => "HALF PEDAL WORKS: CC64 IN BETWEEN",
     }
 }
 
@@ -530,7 +532,7 @@ pub fn help(x: f32, y: f32, rect: R, shared: &Shared) -> Option<String> {
         _ if left => "Velocity to level: Dynamics, Curve",
         SAMPLED if y > p.y + 62.0 => match slot(shared, PIANO) as u8 {
             piano::ST_READY => "Salamander Grand, A. Holm, CC BY 3.0",
-            piano::ST_MISSING => "Run: nirux-audio piano install",
+            piano::ST_MISSING => "Samples: nirux-audio piano install",
             piano::ST_BROKEN => "Pack broken: nirux-audio piano install",
             _ => "Samples load in the background",
         },

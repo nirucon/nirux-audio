@@ -362,7 +362,8 @@ impl Engine {
                 vo.control(TICK, pitch, limit);
             }
         }
-        self.fx.control(v, t, TICK, self.mod_wheel);
+        let sampled = engine == SAMPLED && self.set.is_some();
+        self.fx.control(v, t, TICK, self.mod_wheel, sampled);
     }
 
     pub fn process(

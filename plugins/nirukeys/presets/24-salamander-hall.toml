@@ -1,0 +1,15 @@
+# The sampled grand opened up: a wide hall of strings ringing under the pedal, a brighter hammer.
+name = "Salamander Hall"
+category = "Sampled"
+tags = "piano, sampled, cinematic"
+
+[params]
+instrument = "Grand (sampled)"
+hammer = 62
+decay = 60
+body = 65
+resonance = 70
+width = 100
+tone = 10
+dynamics = 80
+release_noise = 50
