@@ -1,91 +1,94 @@
 # Bit identity hashes (FNV-1a of the f32 bits). Append only.
-chain Init	b5427f97f7957bc9
-chain Transparent Master	c0995322c22d89e6
-chain Abyssal Space	af88aff2edf526a4
-chain Cold Cavern Drift	3053783c48013673
-chain Ritual Ash Tape	2b3c073e026a1cde
-chain Rust Furnace	cbc9dc2c14ac09b2
-chain Power Electronics Wall	53b62f1d15fea26b
-chain Concrete Bunker	2c979d2c27eddff3
-chain Steel Pulse EBM	989ca8f69410cc6a
-chain Factory Floor	abb692acc83dfd8a
-chain Cold Machine	c2756865aabaed7a
-chain Death Metal Modern	d3fccf508555d35f
-chain Old School Death	3b634026e55ac02b
-chain Brutal Low Tuned	cbb567cae388b14a
-chain Raw Black Metal	ab9bff2c01ffeeb7
-chain Atmospheric Black Metal	200447d33ae7b38d
-chain Second Wave Frost	920caf97d71346d1
-chain Doom Weight	e244927e0da94ff8
-chain Epic Doom Hall	f19db4a53dacecb5
-chain Traditional Doom Valve	ac287f9a68b1c89e
-chain Funeral Procession	ffc5e7b54506c837
-chain Mourning Cathedral	65b6be2e92054817
-chain Grave Earth Tape	df0a77a8e1e828e1
-chain Sludge Swamp	a560083832af94c7
-chain Stoner Fuzz Desert	15eb2a515277126f
-chain Smoke Filled Reel	d876b5b5ca7cda28
-chain Dungeon Tape Hiss	979d0e242b52ced0
-chain Castle Keep	eecb3ad4532122ce
-chain Winter Crypt	d8efe2c23824b9c0
-chain Pagan Hearth	74c0e54e17d0ff1d
-chain Neofolk Acoustic	3e854455860abee5
-chain Forest Ritual	e4dd406efd8379a0
-chain Darkwave Club	ec9e9ae2552940ef
-chain Gothic Rock Velvet	e608c6cefd50168b
-chain Cold Wave Night	ac3cc7471634a234
-chain Drone Monolith	cf1b76fcae5dbb25
-chain Feedback Altar	a8700c0a6c43e6de
-chain Endless Hum	66bafe4e58b77b78
-chain 70s Tape Warmth	7d65376727497de2
-chain 80s Cassette Demo	de3c15dbc090f5d1
-chain 90s CD Era	f4197ce197ea4773
-chain Rehearsal Tape Black Metal	826b0c843a85d277
-chain Warm Reel to Reel	4ed4adc151db38d0
-chain Transformer Warmth	2634ea44223871f5
-chain Vinyl Doom	8ec898a91ab62e34
-chain Vinyl Dark Ambient	dcc0d87faf9d9104
-chain Cassette Duplication Master	9c88cae27362fc6a
-chain Streaming Dynamic	7375b0c8fe580a81
-chain CD Loud Master	df7e761ebe7973fd
-vinyl Doom Weight	e5ad76ecf00b6262
-tape Doom Weight	51cda5ff17f9910d
-track tone Doom Weight	6ac45a3879c0f37a
-chain everything on	916ef94892895064
-chain defaults	b5427f97f7957bc9
-render Doom Weight phase 0	df15c21b6b67a27e
-render Doom Weight phase 1	d804ab7ffd8c3380
-render Transparent Master phase 0	2b29dc388e820e25
-render Transparent Master phase 1	46b63317a69921ed
-preview 1 false	baee481f088f14bf
-preview 1 true	61a1ea34cffaa4fe
-preview 3 false	881af03d80a99cbf
-preview 5 false	dcb74b890772a7ac
-preview 4 false	6c0983b97cc59525
-dither 0 16	b52df227695bfb5e
-dither 0 24	57822f6f073d8763
-dither 1 16	7cd62cb5166baaa2
-dither 1 24	4ce92a0e63c160b2
-dither 2 16	1c2b0ed203cd9959
-dither 2 24	e982b18f4fccf594
-chain Rock Arena	6043f2b37b9f8d6f
-chain Classic Rock Warmth	06fa2494c8a1012c
-chain Garage Rock Edge	07a8aa695add9caf
-chain Modern Pop Sheen	14a762dac09db26e
-chain Radio Ready	4e83d2f98fea7040
-chain Indie Pop Air	8f99087aae15e5c9
-chain Club Master	b469d557368c97c4
-chain Synthwave Glow	f71b4178c4b7b605
-chain Deep House Space	cbe4475fab145cd2
-chain Hip Hop Boom	6ebe8f6c395eca79
-chain Trap Sub	c02da6cd06ce704f
-chain Lo-fi Beat Tape	ceffc2752dc85b4f
-chain Acoustic Natural	91ebbd8a69e6acae
-chain Singer Songwriter Warm	1f0491bb53f85a32
-chain Folk Room	17c0e48b0ff63615
-chain Concert Hall	565669d92bb6531a
-chain Jazz Club Warmth	30b63d3dc87cc2e9
-chain Chamber Clarity	91bd182ac9353f26
-chain Podcast Voice	79b02b3cb0179521
-chain Audiobook Clean	29eceb6c55d01135
-chain Radio Voice	628bd0744f3d0cb3
+# Re-recorded with 0.16.0: the 0.14 hashes matched no build since before
+# 0.15.0 (CI and othala alike). 0.16.0 differs from 0.15.0 in six presets
+# and one preview, after the NIRUEQ curve change in the changelog.
+chain Init	25e900d4df7e84c6
+chain Transparent Master	0e705ce3099c2203
+chain Abyssal Space	e24f1c13fb478edd
+chain Cold Cavern Drift	0a2b192c3dba498b
+chain Ritual Ash Tape	54d6ae1cf56b8bca
+chain Rust Furnace	75b59543557a3b2a
+chain Power Electronics Wall	52ce2db77bb8fdc0
+chain Concrete Bunker	ca3c9754d339e1d0
+chain Steel Pulse EBM	9dca9b667a4c5e66
+chain Factory Floor	fc699ae4ef3c23b2
+chain Cold Machine	008e2e542c2fbd3b
+chain Death Metal Modern	7cc7694af6e96a15
+chain Old School Death	5a790529efe302a2
+chain Brutal Low Tuned	15909f909b83a95c
+chain Raw Black Metal	0f6710b379209bad
+chain Atmospheric Black Metal	30a7f8cbcbb3899b
+chain Second Wave Frost	19d002added59e2a
+chain Doom Weight	7920a1cab9e8c15c
+chain Epic Doom Hall	2f652ead46633b44
+chain Traditional Doom Valve	c352d8eea81fdd45
+chain Funeral Procession	3296626669ef4e34
+chain Mourning Cathedral	b3da93952b18fa1d
+chain Grave Earth Tape	9f4f25e2576b0713
+chain Sludge Swamp	c707d421799a68a8
+chain Stoner Fuzz Desert	d1950b13335dee78
+chain Smoke Filled Reel	58dd5e5369d23e5e
+chain Dungeon Tape Hiss	6f8bc40deda3550f
+chain Castle Keep	493876c83a088054
+chain Winter Crypt	026f840a6865febf
+chain Pagan Hearth	0bee6e72bf3dbc80
+chain Neofolk Acoustic	e88540c08c23b422
+chain Forest Ritual	b727086651517723
+chain Darkwave Club	d470b55ae9204cb7
+chain Gothic Rock Velvet	a9eacce8ce06344b
+chain Cold Wave Night	08802d992c945e5b
+chain Drone Monolith	30ef2c83f79f448e
+chain Feedback Altar	789ac5801bbf8340
+chain Endless Hum	b7f0d28bd4a2a498
+chain 70s Tape Warmth	ff8298bbbfb1c9fd
+chain 80s Cassette Demo	7ea3d43ba15155ca
+chain 90s CD Era	edb5434e1e355894
+chain Rehearsal Tape Black Metal	1e1c599516f8492a
+chain Warm Reel to Reel	bd11e84c6cdd510b
+chain Transformer Warmth	9f4c8a5a786072a1
+chain Vinyl Doom	95b12dfb1d5703d9
+chain Vinyl Dark Ambient	637960c55b2672ad
+chain Cassette Duplication Master	2bab5981eb4c39a8
+chain Streaming Dynamic	ef76af0051604142
+chain CD Loud Master	10d64ecdb1f854ad
+vinyl Doom Weight	94b68cff5973d841
+tape Doom Weight	789908318a9f5e02
+track tone Doom Weight	677fb96b073e322c
+chain everything on	3a10a77945967678
+chain defaults	25e900d4df7e84c6
+render Doom Weight phase 0	0d5512c03c4e5461
+render Doom Weight phase 1	00e68fbaa13363be
+render Transparent Master phase 0	9261d0521822382b
+render Transparent Master phase 1	6701b897e367f90d
+preview 1 false	714d8d6910d6a9f4
+preview 1 true	9b8abdcc0f89955d
+preview 3 false	a17f32b3384c58aa
+preview 5 false	ae136764f798f529
+preview 4 false	136a6edcb51d17de
+dither 0 16	ab49de5f49055a8e
+dither 0 24	ca5146c7397d9cbe
+dither 1 16	9b0fad3801b6b687
+dither 1 24	ab93135f4ccc6148
+dither 2 16	7d8f971356d8dff4
+dither 2 24	e5f42dfb2eefe3b1
+chain Rock Arena	2c15bd6bc383c687
+chain Classic Rock Warmth	524457771be600ca
+chain Garage Rock Edge	0108475a5d3d7097
+chain Modern Pop Sheen	9495e2a9b89300a7
+chain Radio Ready	9583b8e5e2d03731
+chain Indie Pop Air	419191f2dc380f9f
+chain Club Master	6cda3b9ce92856b7
+chain Synthwave Glow	38f22f059801014d
+chain Deep House Space	cb1792620444d209
+chain Hip Hop Boom	28e1f5da2c776a8b
+chain Trap Sub	6af814879853d9a5
+chain Lo-fi Beat Tape	980733cfaf4a584c
+chain Acoustic Natural	3455afdaac0e1638
+chain Singer Songwriter Warm	71253a68fd9839ea
+chain Folk Room	52b99ff5947d10b8
+chain Concert Hall	3e1877e3c2ce914d
+chain Jazz Club Warmth	1eb3ca99db646e4d
+chain Chamber Clarity	665caadb0f5d7c41
+chain Podcast Voice	230960a90946bf01
+chain Audiobook Clean	87ee4274d448cfce
+chain Radio Voice	5374b0041e400222

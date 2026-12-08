@@ -841,12 +841,19 @@ mod tests {
         let m = defaults();
         let a = vec![master(-14.0, -1.0); 4];
         let s = summary(&input(&p, &m, &a, vec![240.0; 4]));
-        // Digital and CD by default.
+        // Digital and CD by default. A machine without lame or ffmpeg (CI)
+        // gets the encoder warnings and nothing else.
         assert_eq!(s.len(), 2);
-        assert!(
-            s.iter().all(|x| x.level == Level::Pass && !x.rendered),
-            "{s:?}"
-        );
+        for x in &s {
+            assert!(!x.rendered, "{s:?}");
+            assert!(
+                x.issues.iter().all(|i| i.code.ends_with(".encoder")),
+                "{s:?}"
+            );
+            if x.issues.is_empty() {
+                assert_eq!(x.level, Level::Pass, "{s:?}");
+            }
+        }
     }
 
     #[test]
