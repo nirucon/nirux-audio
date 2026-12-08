@@ -206,7 +206,7 @@ impl Restorer {
             } else {
                 run.last = i;
             }
-            if run.last - run.first > max as u64 + 2 {
+            if run.last.saturating_sub(run.first) > max as u64 + 2 {
                 // A transient, not a click: wait until it ends.
                 run.first = u64::MAX / 2;
             }
