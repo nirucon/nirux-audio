@@ -1,0 +1,12 @@
+# Tape choir that runs out after eight seconds, as the old machines did.
+name = "Chant Choir 8 s"
+category = "Ritual"
+tags = "choir, ritual"
+
+[params]
+instrument = "Choir"
+tape_limit = 1
+tape_age = 30
+tape_wow = 20
+tone = -10
+output = -2

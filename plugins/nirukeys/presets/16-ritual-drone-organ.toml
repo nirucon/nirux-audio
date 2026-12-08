@@ -1,0 +1,16 @@
+# Sub octave, fifth and twelfth only, no rotor movement: a static, hollow drone.
+name = "Ritual Drone Organ"
+category = "Ritual"
+tags = "organ, ritual, drone"
+
+[params]
+instrument = "Organ"
+db8 = 0
+db223 = 6
+vibrato = "V3"
+rotary = "Brake"
+drive = 30
+leakage = 70
+click = 20
+tone = -5
+output = -3

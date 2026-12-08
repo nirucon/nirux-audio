@@ -283,6 +283,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nirukeys"
+version = "0.15.0"
+dependencies = [
+ "niruaudio",
+]
+
+[[package]]
 name = "nirulofi"
 version = "0.15.0"
 dependencies = [

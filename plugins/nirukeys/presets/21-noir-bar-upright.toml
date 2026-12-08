@@ -1,0 +1,14 @@
+# A tired bar piano, slightly out of tune, on an old recording.
+name = "Noir Bar Upright"
+category = "Noir"
+tags = "piano, noir"
+
+[params]
+instrument = "Upright"
+unison = 70
+hammer = 45
+felt = 20
+tone = -15
+tape_age = 25
+tape_wow = 15
+output = 2

@@ -1,0 +1,16 @@
+# Bell-like tines drifting slowly between the speakers.
+name = "Frozen Tines"
+category = "Dark ambient"
+tags = "keys, ambient, bell"
+
+[params]
+instrument = "Tine EP"
+bell = 85
+bark = 15
+decay = 88
+trem_mode = "Autopan"
+trem_rate = 0.6
+trem_depth = 70
+tape_wow = 20
+width = 100
+output = -1.5

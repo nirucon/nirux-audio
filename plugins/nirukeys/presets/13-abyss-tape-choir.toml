@@ -1,0 +1,15 @@
+# A choir from a tape that has seen better days: dull, hissing, unsteady and slowly drifting in space.
+name = "Abyss Tape Choir"
+category = "Dark ambient"
+tags = "choir, ambient"
+
+[params]
+instrument = "Choir"
+tape_age = 75
+tape_wow = 65
+tone = -55
+width = 100
+trem_mode = "Autopan"
+trem_rate = 0.3
+trem_depth = 40
+output = -1

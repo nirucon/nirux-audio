@@ -1,0 +1,12 @@
+# A breathy tape flute wavering like a far signal.
+name = "Lost Flute"
+category = "Dark ambient"
+tags = "ambient"
+
+[params]
+instrument = "Flute"
+tape_wow = 55
+tape_age = 50
+tone = -15
+width = 80
+output = -1.5

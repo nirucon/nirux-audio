@@ -1,0 +1,16 @@
+# Gospel registration with soft percussion and a fast rotor.
+name = "Rotor Ballad Organ"
+category = "Noir"
+tags = "organ, retro"
+
+[params]
+instrument = "Organ"
+db4 = 8
+db223 = 0
+perc = "2nd"
+perc_soft = 1
+perc_fast = 0
+rotary = "Fast"
+vibrato = "C2"
+click = 40
+output = -2.5

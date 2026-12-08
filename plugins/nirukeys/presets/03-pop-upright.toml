@@ -1,0 +1,15 @@
+# A bright, close upright that cuts through a band.
+name = "Pop Upright"
+category = "Studio"
+tags = "piano"
+
+[params]
+instrument = "Upright"
+hammer = 62
+tone = 20
+unison = 45
+decay = 40
+body = 60
+dynamics = 55
+width = 60
+output = -1

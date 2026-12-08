@@ -1,0 +1,6 @@
+# A clean start: the concert grand with every effect off.
+name = "Init"
+category = "Start"
+tags = "piano"
+
+[params]

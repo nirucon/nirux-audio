@@ -1,0 +1,13 @@
+# A tine electric piano through its stereo autopan, for soul and ballads.
+name = "Suitcase Tines"
+category = "Studio"
+tags = "keys, retro"
+
+[params]
+instrument = "Tine EP"
+bark = 45
+bell = 45
+trem_mode = "Autopan"
+trem_rate = 3.2
+trem_depth = 55
+width = 90

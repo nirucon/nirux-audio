@@ -1,0 +1,14 @@
+# The classic 888000000 with third percussion, chorus and a slow rotor.
+name = "Jazz Organ 888"
+category = "Studio"
+tags = "organ, retro"
+
+[params]
+instrument = "Organ"
+perc = "3rd"
+perc_fast = 1
+click = 55
+vibrato = "C3"
+rotary = "Slow"
+drive = 15
+leakage = 30

@@ -1,0 +1,13 @@
+# A full, open grand for ballads, scores and any mix.
+name = "Concert Grand"
+category = "Studio"
+tags = "piano, cinematic"
+
+[params]
+hammer = 55
+unison = 35
+decay = 60
+body = 55
+resonance = 45
+width = 85
+tone = 5
