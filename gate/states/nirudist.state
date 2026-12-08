@@ -1,0 +1,23 @@
+format = "nirux-audio-state 1"
+plugin = "io.github.nirucon.nirudist"
+version = "0.15.0"
+preset = "Init"
+modified = "1"
+
+[params]
+mode = "Industrial"
+drive = 83.0981
+character = 35.9797
+tone = 64.8514
+tight = 337.8163
+gate = -35.5907
+pre_mid = 4.2728
+pre_freq = 3774.9287
+post_low = -9.064
+high_cut = 16180.4854
+low_keep = 398.9031
+low_level = -20.3758
+mix = 72.1283
+output = 6.5991
+auto_level = 1
+quality = "8x"

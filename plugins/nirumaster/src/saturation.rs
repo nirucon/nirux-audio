@@ -79,13 +79,19 @@ impl Saturation {
     }
 
     pub fn reset(&mut self) {
+        self.delay = [[0.0; OS_DELAY]; 2];
+        self.reset_wet();
+    }
+
+    /// Clear the saturated path only. Switching the section on must not
+    /// clear the dry delay too: that dropped OS_DELAY samples (a click).
+    fn reset_wet(&mut self) {
         for c in 0..2 {
             self.os[c].reset();
             self.pre[c].reset();
             self.de[c].reset();
             self.dc[c].reset();
         }
-        self.delay = [[0.0; OS_DELAY]; 2];
         self.pre_ms = 1e-6;
         self.post_ms = 1e-6;
         self.makeup.v = 1.0;
@@ -119,7 +125,7 @@ impl Saturation {
             return (dl, dr);
         }
         if was_off {
-            self.reset();
+            self.reset_wet();
         }
         let drive = self.drive.next(self.drive_t);
         let inv = 1.0 / drive;

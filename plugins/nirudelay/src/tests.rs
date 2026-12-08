@@ -643,3 +643,53 @@ fn presets_are_level_matched_and_distinct() {
         }
     }
 }
+
+#[test]
+fn synced_times_are_not_cut_at_slow_tempos() {
+    use crate::params::*;
+    let mut v: Vec<f32> = PARAMS.iter().map(|p| p.default).collect();
+    // A whole note at 70 BPM is 3.43 s.
+    let whole = SYNC_BEATS
+        .iter()
+        .position(|b| (*b - 4.0).abs() < 1e-9)
+        .unwrap();
+    v[SYNC] = whole as f32;
+    v[MODE] = MODE_TAPE as f32;
+    let ms = time_ms(&v, 70.0);
+    assert!((ms - 3428.57).abs() < 1.0, "whole note at 70 BPM: {ms}");
+    // Reverse reads twice as far back and keeps the 2 s limit.
+    v[MODE] = MODE_REVERSE as f32;
+    assert_eq!(time_ms(&v, 70.0), MAX_MS);
+}
+
+#[test]
+fn the_block_size_does_not_change_the_sound() {
+    // Wow and drift advance on the sample clock: a render in blocks of 17
+    // and one in blocks of 512 must be the same.
+    use crate::params::*;
+    let sr = 48000.0;
+    let v: Vec<f32> = PARAMS.iter().map(|p| p.default).collect();
+    let render = |block: usize| {
+        let mut e = crate::echo::Echo::new(sr);
+        let n = 48000;
+        let mut l: Vec<f32> = (0..n)
+            .map(|i| ((i as f32 * 0.031).sin() * 0.3) * if i < 12000 { 1.0 } else { 0.0 })
+            .collect();
+        let mut r = l.clone();
+        let mut i = 0;
+        while i < n {
+            let e2 = (i + block).min(n);
+            e.process(&v, 120.0, &mut l[i..e2], &mut r[i..e2]);
+            i = e2;
+        }
+        l
+    };
+    let a = render(17);
+    let b = render(512);
+    let diff = a
+        .iter()
+        .zip(&b)
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0f32, f32::max);
+    assert!(diff < 1e-4, "blocks of 17 and 512 differ by {diff}");
+}

@@ -1,0 +1,92 @@
+0	Loudness	-24	-6	0
+1	Weight	-100	100	0
+2	Warmth	0	100	0
+3	Air	-100	100	0
+4	Glue	0	100	0
+5	Width	-100	100	0
+6	Clarity	0	100	0
+7	Tape	0	100	0
+8	Level	0	1	1
+9	Input	-24	24	0
+10	Drive	-12	24	0
+11	Ceiling	-6	0	0
+12	Release	10	1000	0
+13	Soft clip	0	100	0
+14	EQ phase	0	1	1
+15	Low cut	10	120	0
+16	Low Hz	30	250	0
+17	Low	-6	6	0
+18	Mid Hz	100	8000	0
+19	Mid	-6	6	0
+20	Mid Q	0.30000001192092896	4	0
+21	High Hz	2000	20000	0
+22	High	-6	6	0
+23	Tilt	-3	3	0
+24	Side air	-6	6	0
+25	Mud Hz	150	600	0
+26	Harsh Hz	1500	8000	0
+27	De-ess	0	100	0
+28	De-ess Hz	4000	12000	0
+29	Multiband	0	100	0
+30	X low	60	400	0
+31	X high	1500	8000	0
+32	Glue ratio	0	3	1
+33	Glue attack	0.30000001192092896	50	0
+34	Glue release	0	4	1
+35	Glue mix	0	100	0
+36	Warmth type	0	2	1
+37	Tape speed	0	3	1
+38	Tape	0	4	1
+39	Wow	0	200	0
+40	Hiss	-90	-50	0
+41	Mono below	20	300	0
+42	DC block	0	1	1
+43	Dither	0	3	1
+44	Preview	0	5	1
+45	Platform	0	7	1
+46	Compare	0	2	1
+47	Level match	0	1	1
+48	EQ on	0	1	1
+49	Dynamic EQ on	0	1	1
+50	Multiband on	0	1	1
+51	Glue on	0	1	1
+52	Colour on	0	1	1
+53	Tape on	0	1	1
+54	Width on	0	1	1
+55	Soft clip on	0	1	1
+56	Limiter on	0	1	1
+57	Low band threshold	0	12	0
+58	Low band ratio	1	8	0
+59	Low band attack	0.5	100	0
+60	Low band release	20	2000	0
+61	Low band gain	-12	12	0
+62	Mid band threshold	0	12	0
+63	Mid band ratio	1	8	0
+64	Mid band attack	0.5	100	0
+65	Mid band release	20	2000	0
+66	Mid band gain	-12	12	0
+67	High band threshold	0	12	0
+68	High band ratio	1	8	0
+69	High band attack	0.5	100	0
+70	High band release	20	2000	0
+71	High band gain	-12	12	0
+72	M/S EQ on	0	1	1
+73	Mid low Hz	30	400	0
+74	Mid low	-6	6	0
+75	Mid bell Hz	150	8000	0
+76	Mid bell	-6	6	0
+77	Mid high Hz	2000	20000	0
+78	Mid high	-6	6	0
+79	Side low Hz	30	400	0
+80	Side low	-6	6	0
+81	Side bell Hz	150	8000	0
+82	Side bell	-6	6	0
+83	Side high Hz	2000	20000	0
+84	Side high	-6	6	0
+85	Side low cut	10	300	0
+86	De-ess on	0	2	1
+87	Limiter character	0	3	1
+88	Look-ahead	0.20000000298023224	1.5	0
+89	Noise shaping	0	3	1
+90	Punch	0	100	0
+91	Punch speed	0	2	1

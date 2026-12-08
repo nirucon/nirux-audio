@@ -67,6 +67,9 @@ struct Chorus {
     lp_a: f32,
     cleared: bool,
     sr: f32,
+    /// Chorus (0) to Ensemble (1), crossfaded over 20 ms: switching the
+    /// mode moves every tap, which would jump.
+    ens: Sm,
 }
 
 impl Chorus {
@@ -87,6 +90,7 @@ impl Chorus {
             lp_a: 1.0 - (-std::f32::consts::TAU * 7000.0f32.min(0.45 * sr) / sr).exp(),
             cleared: true,
             sr,
+            ens: Sm::new(0.0, time_coef(sr, 20.0)),
         }
     }
 
@@ -106,12 +110,13 @@ impl Chorus {
             }
             return;
         }
-        self.cleared = false;
         let ms = self.sr * 0.001;
-        let ens = p.chorus == 2;
-        let (rate, fast) = if ens { (0.55, 5.8) } else { (0.42, 0.0) };
-        let inc = rate / self.sr;
-        let inc_fast = fast / self.sr;
+        let ens_to = if p.chorus == 2 { 1.0 } else { 0.0 };
+        if self.cleared {
+            self.ens.v = ens_to;
+        }
+        self.cleared = false;
+        let inc_fast = 5.8 / self.sr;
         let mask = self.mask;
         for i in 0..l.len() {
             let (xl, xr) = (l[i], r[i]);
@@ -123,28 +128,40 @@ impl Chorus {
                 self.buf[c][w & mask] = self.lp[c];
             }
             let m = self.mix.next(target);
-            self.ph = (self.ph + inc).fract();
+            let e = self.ens.next(ens_to);
+            // The sweep rate glides with the mode (0.42 Hz to 0.55 Hz).
+            self.ph = (self.ph + (0.42 + 0.13 * e) / self.sr).fract();
             self.ph_fast = (self.ph_fast + inc_fast).fract();
-            let (wl, wr) = if ens {
+            let ensemble = |this: &Self| {
                 let mut s = [0.0f32; 2];
                 for (c, acc) in s.iter_mut().enumerate() {
                     for j in 0..3 {
                         let o = j as f32 / 3.0 + c as f32 / 6.0;
                         let d =
-                            8.0 + 2.4 * sin_t(self.ph + o) + 0.35 * sin_t(self.ph_fast + o * 1.7);
-                        *acc += tap(&self.buf[c], w, d * ms, mask);
+                            8.0 + 2.4 * sin_t(this.ph + o) + 0.35 * sin_t(this.ph_fast + o * 1.7);
+                        *acc += tap(&this.buf[c], w, d * ms, mask);
                     }
                 }
                 (s[0] * 0.4, s[1] * 0.4)
-            } else {
-                let a = tap(&self.buf[0], w, (7.5 + 3.2 * sin_t(self.ph)) * ms, mask);
+            };
+            let chorus = |this: &Self| {
+                let a = tap(&this.buf[0], w, (7.5 + 3.2 * sin_t(this.ph)) * ms, mask);
                 let b = tap(
-                    &self.buf[1],
+                    &this.buf[1],
                     w,
-                    (7.5 + 3.2 * sin_t(self.ph + 0.5)) * ms,
+                    (7.5 + 3.2 * sin_t(this.ph + 0.5)) * ms,
                     mask,
                 );
                 (a, b)
+            };
+            let (wl, wr) = if e >= 1.0 - 1e-6 {
+                ensemble(self)
+            } else if e <= 1e-6 {
+                chorus(self)
+            } else {
+                let (el, er) = ensemble(self);
+                let (cl, cr) = chorus(self);
+                (cl + e * (el - cl), cr + e * (er - cr))
             };
             self.w = w.wrapping_add(1);
             let k = 0.7 * m;
@@ -171,6 +188,9 @@ struct Delay {
     wow: f32,
     primed: bool,
     cleared: bool,
+    /// What goes into the line fades in after it was cleared, so the
+    /// first echo does not start with a step.
+    wgain: f32,
     sr: f32,
 }
 
@@ -197,6 +217,7 @@ impl Delay {
             wow: 0.0,
             primed: false,
             cleared: true,
+            wgain: 1.0,
             sr,
         }
     }
@@ -237,10 +258,13 @@ impl Delay {
             if !self.cleared {
                 self.reset();
                 self.cleared = true;
+                // The next start fades its input in (no step into the line).
+                self.wgain = 0.0;
             }
             return;
         }
         self.cleared = false;
+        let wg_step = 1.0 / (0.01 * self.sr);
         let wow_inc = 0.7 / self.sr;
         let wow_depth = 0.0006 * self.sr;
         for i in 0..l.len() {
@@ -259,8 +283,9 @@ impl Delay {
                 back[c] = soft((self.lp[c][1] - self.hp[c]) * 1.2) * (fb / 1.2);
             }
             // Cross-fed: the repeats wander from side to side.
-            let wl = l[i] + 0.7 * back[0] + 0.3 * back[1];
-            let wr = r[i] + 0.7 * back[1] + 0.3 * back[0];
+            self.wgain = (self.wgain + wg_step).min(1.0);
+            let wl = l[i] * self.wgain + 0.7 * back[0] + 0.3 * back[1];
+            let wr = r[i] * self.wgain + 0.7 * back[1] + 0.3 * back[0];
             self.buf[0][self.w] = ceiling(wl, 1.5, 0.6);
             self.buf[1][self.w] = ceiling(wr, 1.5, 0.6);
             self.w += 1;

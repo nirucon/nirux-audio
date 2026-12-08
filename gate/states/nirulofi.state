@@ -1,0 +1,28 @@
+format = "nirux-audio-state 1"
+plugin = "io.github.nirucon.nirulofi"
+version = "0.15.0"
+preset = "Init"
+modified = "1"
+
+[params]
+medium = "Film"
+age = 83.0981
+drift = 35.9797
+band = 29.7029
+speaker = "Intercom"
+drive = 77.7276
+rattle = 67.8031
+size = 48.9554
+bits = "16"
+rate = 38551.7266
+aa = "Clean"
+dropout = 12.0805
+stutter = 72.1283
+stretch = 63.7481
+grid = "1/16"
+seed = "26"
+amount = 47.4115
+noise = 18.8178
+mix = 82.387
+output = 21.4529
+noise_mode = "Follow"

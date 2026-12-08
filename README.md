@@ -453,14 +453,16 @@ Industrial and Goth. [Notes](plugins/nirudrone/NOTES.md)
 
 ![NIRUDIST](docs/screenshots/nirudist.png)
 
-Eleven circuits, each with its own Character: Drive, Distort, Chainsaw (the
+Fourteen circuits, each with its own Character: Drive, Distort, Chainsaw (the
 Swedish death metal pedal sound), Muff, Fuzz, Velcro, Octave, Bass, Warm,
-Industrial and Crush. A gate and Tight before the drive, Low Keep that keeps
+Industrial and Crush, and three gentle Mix circuits for tracks and buses:
+Mix Tape (the lows saturate first), Mix Tube (even harmonics) and Mix
+Console (the highs saturate first). A gate and Tight before the drive, Low Keep that keeps
 the clean lows of a bass, oversampling (2, 4 or 8 times) with antiderivative
 anti-aliasing, and Auto Level so louder does not fool you. Put it before
 NIRUNAM for guitar and bass, or on synths, drums, vocals and buses.
-27 presets such as Swedish Chainsaw, Funeral Doom Fuzz, Sludge Bass,
-Industrial Snare Crush and Goth Bass Grit. [Notes](plugins/nirudist/NOTES.md)
+30 presets such as Swedish Chainsaw, Funeral Doom Fuzz, Sludge Bass,
+Industrial Snare Crush, Goth Bass Grit and Mix Tape Glue. [Notes](plugins/nirudist/NOTES.md)
 
 ## NIRULOFI
 
@@ -1006,8 +1008,19 @@ cargo clippy --release --all-targets -- -D warnings
 cargo test --release
 cargo run --release -p xtask -- bundle dist          # every plugin as CLAP, VST3 (and LV2)
 DISPLAY=:99 target/release/xtask hosttest dist      # load them like a DAW (use a private Xvfb)
+AUDIOGATE_DISPLAY=:99 cargo run --release -p xtask -- gate dist --out gate-out   # the audio quality gate
 cargo run --release -p niruverb --example snap -- niru-nord out.png
 ```
+
+`xtask gate` is the release gate for sound: every plugin and every factory
+preset at 44.1 to 192 kHz and block sizes 16 to 4096, NaN and denormal checks,
+silence, reported against measured latency, state and old-state loading,
+golden fingerprints of every preset, clicks on automation and switches, a
+fuzz pass, no allocation or locks on the audio thread, CPU against a
+ThinkPad X240 budget, and clap-validator, pluginval (VST3) and the LV2
+validators when they are installed. `--bless` records new baselines in
+`gate/` after a deliberate change of sound. See
+[docs/AUDIT-2026-12.md](docs/AUDIT-2026-12.md) for what it found.
 
 The tests check every plugin's DSP by measurement (levels, harmonics, decay
 times, notches, latency, stability at every sample rate, cost), its presets

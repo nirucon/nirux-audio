@@ -1,0 +1,24 @@
+format = "nirux-audio-state 1"
+plugin = "io.github.nirucon.niruspace"
+version = "0.15.0"
+preset = "Init"
+modified = "1"
+string.ir = ""
+string.recording = ""
+data = "000000000000000000000000"
+
+[params]
+space = "Cathedral"
+predelay = 415.4908
+trim = 179.8986
+length = 66.6089
+decay = 177.7963
+reverse = 1
+low_cut = 684.4708
+high_cut = 15150.7588
+width = 24.467
+swap = 1
+ducking = 99.7035
+mix = 12.0805
+output = 1.9662
+spread = 63.7481

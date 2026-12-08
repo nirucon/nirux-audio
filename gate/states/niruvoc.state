@@ -1,0 +1,35 @@
+format = "nirux-audio-state 1"
+plugin = "io.github.nirucon.niruvoc"
+version = "0.15.0"
+preset = "Init"
+modified = "1"
+
+[params]
+gate_threshold = -15.8745
+gate_range = 49.8589
+gate_hold = 183.0996
+res_depth = 64.8514
+res_sharpness = 40.7457
+res_selectivity = 77.7276
+res_speed = 67.8031
+res_low = 1499.7625
+res_high = 3324.3667
+res_low_latency = 1
+deess_freq = 11973.3184
+deess_threshold = -52.7517
+deess_range = 17.3108
+consonant = 63.7481
+deess_listen = 1
+level_target = -11.555
+level_range = 5.6894
+level_speed = 98.0296
+comp_threshold = -8.4543
+comp_ratio = 11.4163
+comp_attack = 73.3909
+comp_release = 753.3322
+low_cut = 258.0146
+body = 3.8499
+presence = 0.5198
+air = -9.9916
+warmth = 45.1527
+output = 11.8043

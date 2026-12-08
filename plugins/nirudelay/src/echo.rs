@@ -194,6 +194,11 @@ pub struct Echo {
     drift: f32,
     drift_noise: Noise,
     mod_prev: [[f32; 2]; 2],
+    mod_next: [[f32; 2]; 2],
+    /// Samples left in the current control slice. Slices run on the
+    /// sample clock, not per host block, so the sound does not depend on
+    /// the block size (a render and playback are the same).
+    slice_left: usize,
     // Ducking.
     duck_env: f32,
     duck_att: f32,
@@ -249,6 +254,8 @@ impl Echo {
             drift: 0.0,
             drift_noise: Noise::new(77),
             mod_prev: [[0.0; 2]; 2],
+            mod_next: [[0.0; 2]; 2],
+            slice_left: 0,
             duck_env: 0.0,
             duck_att: time_coef(sr, 2.0),
             duck_rel: time_coef(sr, 300.0),
@@ -285,6 +292,7 @@ impl Echo {
         for c in self.ch.iter_mut() {
             c.clear();
         }
+        self.slice_left = 0;
         self.wpos = 0;
         self.duck_env = 0.0;
         self.design = None;
@@ -464,34 +472,46 @@ impl Echo {
         let mask = self.mask;
         let mut i = 0;
         while i < n {
-            let end = (i + SLICE).min(n);
-            let len = (end - i) as f32;
+            let fresh = self.slice_left == 0;
+            if fresh {
+                self.slice_left = SLICE;
+            }
+            let into = SLICE - self.slice_left;
+            let end = (i + self.slice_left).min(n);
+            self.slice_left -= end - i;
             // Structure changes: fade the echoes out, switch, fade in.
             let s = self.active;
             let mode = s.mode;
             let tape_like = mode == MODE_TAPE || mode == MODE_MULTI;
-            self.lc_s += k_slice * (lc_t - self.lc_s);
-            self.hc_s += k_slice * (hc_t - self.hc_s);
+            if fresh {
+                self.lc_s += k_slice * (lc_t - self.lc_s);
+                self.hc_s += k_slice * (hc_t - self.hc_s);
+            }
             let fclk = if mode == MODE_BBD {
                 (BBD_STAGES * 0.5 * sr / self.d_cur.max(2.0)).clamp(400.0, sr)
             } else {
                 0.0
             };
             let q = |v: f32| (v.ln() * 200.0).round();
-            self.configure(Design {
-                mode,
-                lc: (q(self.lc_s) / 200.0).exp(),
-                hc: (q(self.hc_s) / 200.0).exp(),
-                bbd: if fclk > 0.0 {
-                    (q(fclk) / 200.0).exp()
-                } else {
-                    0.0
-                },
-            });
-            let wow = self.wow.value() * (1.0 - self.freeze.value());
-            let m_end = self.modulation(mode, s.stereo, wow, age);
-            let m_start = self.mod_prev;
-            self.mod_prev = m_end;
+            if fresh {
+                self.configure(Design {
+                    mode,
+                    lc: (q(self.lc_s) / 200.0).exp(),
+                    hc: (q(self.hc_s) / 200.0).exp(),
+                    bbd: if fclk > 0.0 {
+                        (q(fclk) / 200.0).exp()
+                    } else {
+                        0.0
+                    },
+                });
+            }
+            if fresh {
+                let wow = self.wow.value() * (1.0 - self.freeze.value());
+                let m = self.modulation(mode, s.stereo, wow, age);
+                self.mod_prev = self.mod_next;
+                self.mod_next = m;
+            }
+            let (m_start, m_end) = (self.mod_prev, self.mod_next);
             let heads = HEAD_MASK[s.heads];
             let nheads = heads.iter().filter(|h| **h).count().max(1) as f32;
             let (out_scale, fb_scale) = if mode == MODE_MULTI {
@@ -524,7 +544,7 @@ impl Echo {
             let xf_step = 1.0 / (XFADE_MS * 0.001 * sr);
             let ap_g = 0.62;
             for k in i..end {
-                let t = (k - i + 1) as f32 / len;
+                let t = (into + k - i + 1) as f32 / SLICE as f32;
                 // Structure fade.
                 if want != self.active || self.fade < 1.0 {
                     if want != self.active {

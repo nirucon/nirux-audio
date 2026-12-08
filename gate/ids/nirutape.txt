@@ -1,0 +1,13 @@
+0	Input	-18	18	0
+1	Drive	0	100	0
+2	Bias	-100	100	0
+3	Compression	0	100	0
+4	Tape	0	2	1
+5	Speed	0	2	1
+6	Age	0	100	0
+7	Wow & Flutter	0	100	0
+8	Hiss	0	100	0
+9	Mix	0	100	0
+10	Output	-18	18	0
+11	Auto Gain	0	1	1
+12	Quality	0	2	1

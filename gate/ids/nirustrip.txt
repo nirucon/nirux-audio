@@ -1,0 +1,40 @@
+0	Model	0	7	1
+1	Mode	0	2	1
+2	Order	0	1	1
+3	Input	-24	24	0
+4	Drive	0	100	0
+5	Phase	0	1	1
+6	High-pass	20	500	0
+7	Low-pass	3000	22000	0
+8	EQ In	0	1	1
+9	EQ Mode	0	1	1
+10	Stepped	0	1	1
+11	Low	-16	16	0
+12	Low Freq	25	500	0
+13	Low-Mid	-16	16	0
+14	Low-Mid Freq	80	4000	0
+15	Low-Mid Q	0.4000000059604645	4	0
+16	High-Mid	-16	16	0
+17	High-Mid Freq	400	16000	0
+18	High-Mid Q	0.4000000059604645	4	0
+19	High	-16	16	0
+20	High Freq	1500	20000	0
+21	Atten	0	16	0
+22	Comp In	0	1	1
+23	Comp Type	0	5	1
+24	Threshold	-40	0	0
+25	Ratio	1	20	0
+26	Attack	0.10000000149011612	100	0
+27	Release	20	2000	0
+28	Makeup	0	24	0
+29	Mix	0	100	0
+30	SC High-pass	20	500	0
+31	Gate	-80	0	0
+32	Range	3	60	0
+33	Output	-24	24	0
+34	Auto Gain	0	1	1
+35	Tolerance	0	100	0
+36	Unit	0	99	1
+37	Noise	-30	20	0
+38	Noise Mode	0	1	1
+39	Quality	0	1	1

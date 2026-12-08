@@ -112,6 +112,24 @@ impl Note {
     }
 }
 
+/// Sort events by time in place without allocating (the standard stable
+/// sort may take scratch memory). Hosts deliver events in order, so this
+/// is usually one pass over a sorted list.
+pub fn sort_events<T, K: Ord>(v: &mut [T], key: impl Fn(&T) -> K) {
+    for i in 1..v.len() {
+        let mut j = i;
+        while j > 0 && key(&v[j - 1]) > key(&v[j]) {
+            v.swap(j - 1, j);
+            j -= 1;
+        }
+    }
+}
+
+/// Parameter events closer than this to the start of a slice are applied
+/// at its start instead of splitting the block: dense automation (a value
+/// every sample) would otherwise cost a `process` call per sample.
+pub const MIN_SLICE: usize = 16;
+
 /// Effect or instrument.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PluginKind {
@@ -543,7 +561,7 @@ impl<P: Plugin> Instance<P> {
         let mut out_sq = [0.0f32; 2];
         while start < n {
             while let Some(&(at, idx, v)) = pending.peek() {
-                if at > start {
+                if at > start && (at >= start + MIN_SLICE || at >= n) {
                     break;
                 }
                 if idx < self.values.len() {
@@ -649,11 +667,37 @@ impl<P: Plugin> Instance<P> {
                     shared.preview.playing.store(false, Ordering::Release);
                 }
             }
+            // A plugin that produced NaN or infinity (a filter blown up by
+            // extreme settings or bad input) is reset and this slice muted:
+            // never pass it to the host, where it would poison the mix bus.
+            let mut bad = false;
             for (c, buf) in [&*l, &*r].into_iter().enumerate() {
                 for &s in buf.iter() {
+                    bad |= !s.is_finite();
                     out_peak[c] = out_peak[c].max(s.abs());
                     out_sq[c] += s * s;
                 }
+            }
+            for b in self.aux.iter() {
+                bad |= b[..len].iter().any(|s| !s.is_finite());
+            }
+            if bad {
+                l.fill(0.0);
+                r.fill(0.0);
+                for b in self.aux.iter_mut() {
+                    b[..len].fill(0.0);
+                }
+                if !aux_out.is_empty() {
+                    for ptrs in aux_out.iter() {
+                        for p in ptrs.iter().filter(|p| !p.is_null()) {
+                            std::ptr::write_bytes(p.add(start), 0, len);
+                        }
+                    }
+                }
+                out_peak = [0.0; 2];
+                out_sq = [0.0; 2];
+                plugin.reset();
+                shared.meters.activity.fetch_add(1, Ordering::Relaxed);
             }
             if outputs.len() == 1 {
                 let o = std::slice::from_raw_parts_mut(outputs[0].add(start), len);

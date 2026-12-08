@@ -1,0 +1,19 @@
+0	Space	0	6	1
+1	Decay	200	60000	0
+2	Size	0	100	0
+3	Pre-delay	0	500	0
+4	Low Decay	25	300	0
+5	High Decay	10	150	0
+6	Early	0	100	0
+7	Modulation	0	100	0
+8	Pitch	0	3	1
+9	Pitch Amount	0	100	0
+10	Freeze	0	1	1
+11	Ducking	0	100	0
+12	Drive	0	100	0
+13	Width	0	150	0
+14	Low Cut	20	1000	0
+15	High Cut	1000	20000	0
+16	Mix	0	100	0
+17	Output	-18	18	0
+18	Swell	0	1500	0

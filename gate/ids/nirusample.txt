@@ -1,0 +1,50 @@
+0	Play Mode	0	2	1
+1	Root Key	0	127	1
+2	Transpose	-24	24	0
+3	Fine Tune	-100	100	0
+4	Start	0	100	0
+5	End	0	100	0
+6	Loop	0	1	1
+7	Loop Start	0	100	0
+8	Loop End	0	100	0
+9	Loop Crossfade	0	100	0
+10	Reverse	0	1	1
+11	Normalize	0	1	1
+12	Grain Position	0	100	0
+13	Spray	0	2000	0
+14	Grain Size	5	1000	0
+15	Density	1	200	0
+16	Pitch Scatter	0	12	0
+17	Stretch	0.25	64	0
+18	Freeze	0	1	1
+19	Slice By	0	1	1
+20	Slices	0	8	1
+21	Transient Sensitivity	0	100	0
+22	Voices	0	2	1
+23	Voice Mode	0	2	1
+24	Glide	0	2000	0
+25	Bend Range	0	6	1
+26	Velocity	0	100	0
+27	Attack	0	20000	0
+28	Decay	1	20000	0
+29	Sustain	0	100	0
+30	Release	1	30000	0
+31	Filter Type	0	4	1
+32	Cutoff	20	20000	0
+33	Resonance	0	100	0
+34	Filter Env Amount	-100	100	0
+35	Filter Env Attack	0	20000	0
+36	Filter Env Decay	1	20000	0
+37	Key Tracking	0	100	0
+38	LFO Shape	0	3	1
+39	LFO Rate	0.009999999776482582	20	0
+40	LFO to Pitch	0	100	0
+41	LFO to Filter	0	100	0
+42	LFO to Position	0	100	0
+43	Drive	0	100	0
+44	Age	0	100	0
+45	Reverb Send	0	100	0
+46	Reverb Size	0	100	0
+47	Reverb Decay	300	30000	0
+48	Width	0	200	0
+49	Output	-36	12	0

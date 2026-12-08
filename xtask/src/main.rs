@@ -6,7 +6,10 @@
 //!   xtask hosttest DIR [PLUGIN]      load the bundles in DIR as a host does (editors on $DISPLAY)
 //!   xtask snap PLUGIN THEME OUT.png [SCALE] [MENU]
 //!                                    draw an editor without a window (runs the plugin's example)
+//!   xtask gate DIST [PLUGIN..] [--bless] [--quick] [--jobs N] [--out DIR]
+//!                                    the audio quality gate (see gate.rs)
 //!   xtask list                       the plugin slugs
+mod gate;
 mod hosttest;
 
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -229,13 +232,19 @@ fn main() {
             }
             println!("all host tests passed");
         }
+        Some("gate") if args.len() >= 2 => {
+            gate::run(&root(), PLUGINS, &args[1..], |p| {
+                let b = describe(p);
+                (b.name, b.lv2)
+            });
+        }
         Some("list") => {
             for slug in PLUGINS {
                 println!("{slug}");
             }
         }
         _ => {
-            eprintln!("usage: xtask bundle [OUT] | hosttest DIR [PLUGIN] | snap PLUGIN THEME OUT.png [SCALE] [MENU] | list");
+            eprintln!("usage: xtask bundle [OUT] | hosttest DIR [PLUGIN] | gate DIST [PLUGIN..] [--bless] [--quick] | snap PLUGIN THEME OUT.png [SCALE] [MENU] | list");
             std::process::exit(2);
         }
     }

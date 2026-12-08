@@ -1,0 +1,39 @@
+# Settings for `xtask gate` (see xtask/src/gate.rs and xtask/src/bin/audiogate).
+#
+# tolerance DB            how far a golden fingerprint may move (dB per segment)
+# self-noise SLUG...      plugins that make sound from silence with default settings
+# budget SLUG DEF PRESET  CPU budget in percent of one ThinkPad X240 core (i5-4300U,
+#                         Haswell, 2 cores): default settings and heaviest preset.
+#                         Plugins without a line: effects 5 and 15, instruments below.
+# no-click SLUG:Param     parameters that change pitch or time on purpose, or
+#                         switch a route or an algorithm with a short fade by
+#                         design, left out of the click test ("*" matches any text)
+tolerance 1.0
+
+# Mastering plugins sit on one bus and do more: a larger budget.
+budget nirumaster 10 20
+budget nirumasterlab 10 20
+
+# fix SLUG Param VALUE    hold a parameter in every instance the gate makes.
+# NIRUSTRIP gives every new instance its own console unit (its tolerances)
+# on purpose; the gate plays unit 1 so its renders repeat.
+fix nirustrip Unit 1
+
+# wow-delay SLUG...       plugins whose sound rides a modulated delay (tape and
+#                         vinyl wow) around a few samples: not a latency to report.
+wow-delay nirulofi
+
+# Switches that change the route or the whole model with a short crossfade
+# by design (the step they leave is the change itself, not a fault).
+no-click nirubeat:* Output
+no-click nirustrip:Model
+no-click nirustrip:Mode
+no-click nirustrip:Order
+no-click nirustrip:Phase
+no-click nirustrip:EQ Mode
+no-click nirustrip:Stepped
+no-click nirustrip:Quality
+no-click nirumasterlab:Preview
+no-click nirudelay:Stereo
+no-click niruverb:Space
+no-click nirumood:Unison

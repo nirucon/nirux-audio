@@ -173,6 +173,46 @@ pub fn fingerprint(values: &[f32], sr: f32) -> Vec<f32> {
 }
 
 #[cfg(test)]
+mod range_tests {
+    use super::*;
+
+    /// A value outside its range is clamped without a word when a preset
+    /// loads (0.15.0 shipped six presets with Side air 15 to 30 dB, read
+    /// as +6 dB): every written value must be inside its range.
+    #[test]
+    fn every_preset_value_is_in_range() {
+        for text in FACTORY {
+            let mut in_params = false;
+            for line in text.lines() {
+                let line = line.trim();
+                if line.starts_with('[') {
+                    in_params = line == "[params]";
+                    continue;
+                }
+                let Some((k, v)) = line.split_once('=') else {
+                    continue;
+                };
+                if !in_params {
+                    continue;
+                }
+                let (k, v) = (k.trim(), v.trim());
+                let Ok(v) = v.parse::<f32>() else { continue };
+                let p = PARAMS.iter().find(|p| p.key == k).unwrap_or_else(|| {
+                    panic!("unknown key {k} in {}", text.lines().nth(1).unwrap_or(""))
+                });
+                assert!(
+                    v >= p.min && v <= p.max,
+                    "{k} = {v} is outside {}..{} in {}",
+                    p.min,
+                    p.max,
+                    text.lines().nth(1).unwrap_or("")
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

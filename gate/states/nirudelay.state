@@ -1,0 +1,23 @@
+format = "nirux-audio-state 1"
+plugin = "io.github.nirucon.nirudelay"
+version = "0.15.0"
+preset = "Init"
+modified = "1"
+
+[params]
+mode = "Reverse"
+time = 1662.132
+sync = "1/4"
+feedback = 77.8217
+heads = "3"
+stereo = "Ping-pong"
+wow = 67.8031
+age = 74.4777
+drive = 12.2335
+low_cut = 802.9935
+high_cut = 17949.0098
+diffusion = 12.0805
+ducking = 72.1283
+freeze = 1
+mix = 68.6558
+output = 11.334

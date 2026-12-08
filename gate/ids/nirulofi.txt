@@ -1,0 +1,21 @@
+0	Medium	0	7	1
+1	Age	0	100	0
+2	Drift	0	100	0
+3	Band	-100	100	0
+4	Speaker	0	7	1
+5	Drive	0	100	0
+6	Rattle	0	100	0
+7	Size	-100	100	0
+8	Bits	0	10	1
+9	Rate	1000	48000	0
+10	Anti-alias	0	2	1
+11	Dropout	0	100	0
+12	Stutter	0	100	0
+13	Stretch	0	100	0
+14	Grid	0	6	1
+15	Seed	0	31	1
+16	Amount	0	100	0
+17	Noise	-40	20	0
+18	Mix	0	100	0
+19	Output	-24	24	0
+20	Noise Mode	0	1	1

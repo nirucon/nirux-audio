@@ -151,6 +151,11 @@ pub struct Tape {
     old_formula: Formula,
     ffade: f32,
     ffade_step: f32,
+    /// The oversampling factor in use. A change of Quality fades the tape
+    /// to the dry signal (5 ms), switches, and fades back, so the restart
+    /// of the resampling filters is not heard as a click.
+    os_now: usize,
+    os_duck: f32,
     /// Hysteresis width and blend.
     width: f32,
     hyst: f32,
@@ -200,6 +205,8 @@ impl Tape {
             old_formula: formula(0),
             ffade: 1.0,
             ffade_step: 1.0,
+            os_now: 0,
+            os_duck: 1.0,
             width: 0.0,
             hyst: 0.0,
             in_gain: Ramp::new(1.0),
@@ -255,6 +262,8 @@ impl Tape {
         self.hiss_amt.set_len((sr * 0.05) as u32);
         self.glide = 1.0 - (-(SLICE as f32) / (0.03 * sr)).exp();
         self.ffade_step = 1.0 / (0.02 * sr);
+        self.os_now = 0;
+        self.os_duck = 1.0;
         self.voice = None;
         self.reset();
     }
@@ -398,6 +407,9 @@ impl Tape {
         let auto = values[AUTO_GAIN] >= 0.5;
         // The calibration runs a short sine through the curve as it is now
         // (it follows the glide), only when the settings that shape it change.
+        if self.os_now == 0 {
+            self.os_now = oversample;
+        }
         self.configure(
             Voice {
                 age: self.age_s,
@@ -405,7 +417,7 @@ impl Tape {
                 speed: self.speed_s,
                 ..voice
             },
-            oversample,
+            self.os_now,
         );
         let key = (self.voice.unwrap_or(voice), level.to_bits());
         if self.calibrated.map(|(k, _)| k) != Some(key) {
@@ -452,6 +464,9 @@ impl Tape {
             if (voice.speed - self.speed_s).abs() < 1e-3 {
                 self.speed_s = voice.speed;
             }
+            if self.os_now != oversample && self.os_duck <= 0.0 {
+                self.os_now = oversample;
+            }
             self.configure(
                 Voice {
                     age: self.age_s,
@@ -459,8 +474,13 @@ impl Tape {
                     speed: self.speed_s,
                     ..voice
                 },
-                oversample,
+                self.os_now,
             );
+            let duck_step = if self.os_now != oversample {
+                -1.0 / (0.005 * self.sr)
+            } else {
+                1.0 / (0.005 * self.sr)
+            };
             let formula = self.formula;
             let old_formula = self.old_formula;
             let (w1, h1) = (self.width, self.hyst);
@@ -577,6 +597,12 @@ impl Tape {
                         *yc += (w * 0.35 + hp) * hiss_gain;
                     }
                 }
+                let mx = if self.os_duck < 1.0 || duck_step < 0.0 {
+                    self.os_duck = (self.os_duck + duck_step).clamp(0.0, 1.0);
+                    mx * self.os_duck
+                } else {
+                    mx
+                };
                 l[k] = (dry[0] + (y[0] * mk - dry[0]) * mx) * og;
                 r[k] = (dry[1] + (y[1] * mk - dry[1]) * mx) * og;
             }

@@ -1,0 +1,4 @@
+0	Reference A4	415	466	0
+1	Tuning	0	24	1
+2	Mute	0	1	1
+3	Response	0	2	1

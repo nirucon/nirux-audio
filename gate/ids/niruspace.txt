@@ -1,0 +1,14 @@
+0	Space	0	6	1
+1	Pre-delay	0	500	0
+2	IR Start	0	500	0
+3	Length	5	100	0
+4	Decay	25	400	0
+5	Reverse	0	1	1
+6	Low Cut	20	1000	0
+7	High Cut	1000	20000	0
+8	Width	0	200	0
+9	Swap	0	1	1
+10	Ducking	0	100	0
+11	Mix	0	100	0
+12	Output	-24	12	0
+13	Mono Spread	0	100	0

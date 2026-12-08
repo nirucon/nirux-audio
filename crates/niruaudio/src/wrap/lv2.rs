@@ -500,7 +500,7 @@ pub fn lv2_ttl<P: Plugin>(binary: &str) -> Vec<(String, String)> {
     let minor_v = minor * 2 + if major > 0 { 0 } else { 2 };
     let mut t = String::from(prefixes);
     t.push_str(&format!(
-        "<{uri}>\n    a lv2:Plugin, {} ;\n    doap:name {} ;\n    doap:license <https://opensource.org/licenses/MIT> ;\n    doap:maintainer [ foaf:name {} ; foaf:homepage <{}> ] ;\n    rdfs:comment {} ;\n    lv2:minorVersion {minor_v} ;\n    lv2:microVersion {micro} ;\n    lv2:optionalFeature lv2:hardRTCapable ;\n    ui:ui <{uri}#ui> ;\n    lv2:port ",
+        "<{uri}>\n    a lv2:Plugin, doap:Project, {} ;\n    doap:name {} ;\n    doap:license <https://opensource.org/licenses/MIT> ;\n    doap:maintainer [ foaf:name {} ; foaf:homepage <{}> ] ;\n    rdfs:comment {} ;\n    lv2:minorVersion {minor_v} ;\n    lv2:microVersion {micro} ;\n    lv2:optionalFeature lv2:hardRTCapable ;\n    ui:ui <{uri}#ui> ;\n    lv2:port ",
         info.lv2_class,
         ttl_string(info.name),
         ttl_string(info.vendor),

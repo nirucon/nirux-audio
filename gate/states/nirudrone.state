@@ -1,0 +1,37 @@
+format = "nirux-audio-state 1"
+plugin = "io.github.nirucon.nirudrone"
+version = "0.15.0"
+preset = "Init"
+modified = "1"
+
+[params]
+evolution = 91.6079
+darkness = 83.0981
+density = 35.9797
+motion = 64.8514
+width = 61.1185
+seed = "199"
+sync = "4 bars"
+attack = 22345.8555
+release = 7383.9888
+octave = "0"
+hold = 1
+harmonic = 12.0805
+spectrum = "Stretched"
+sub = 63.7481
+sub_oct = "-2"
+air = 81.4832
+air_tune = 47.4115
+metal = 98.0296
+metal_kind = "Plate"
+events = 94.6935
+event_kind = "Swells"
+event_rate = 112940
+cutoff = 11304.2686
+resonance = 66.0412
+drive = 52.166
+age = 8.3685
+space = 45.1527
+size = 82.7898
+decay = 8840.3516
+output = 5.3258

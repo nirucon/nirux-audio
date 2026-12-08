@@ -1,0 +1,28 @@
+format = "nirux-audio-state 1"
+plugin = "io.github.nirucon.nirueq"
+version = "0.15.0"
+preset = "Init"
+modified = "1"
+
+[params]
+lowcut_slope = "48 dB/oct"
+lowcut_freq = 832.6717
+low_freq = "60 Hz"
+low_boost = 6.4851
+low_atten = 4.0746
+lm_freq = 2340.7368
+lm_gain = 6.4091
+lm_q = 6.0348
+hm_freq = 2220.6609
+hm_gain = 10.763
+hm_q = 7.9772
+high_freq = "5 kHz"
+high_shape = "Bell"
+high_gain = 4.9493
+highcut_slope = "18 dB/oct"
+highcut_freq = 18111.4805
+character = "Console"
+drive = 98.0296
+stereo = "Side"
+auto_gain = 1
+output = 15.0147

@@ -1,0 +1,22 @@
+format = "nirux-audio-state 1"
+plugin = "io.github.nirucon.nirunam"
+version = "0.15.0"
+preset = "Init"
+modified = "1"
+string.model = ""
+string.ir = ""
+
+[params]
+input = 19.9718
+gate = -32.8454
+tight = 156.7229
+bass = 3.5643
+mid = -2.221
+treble = 6.6546
+presence = 4.2728
+cab = 1
+high_cut = 4202.0317
+normalize = 1
+output = 23.8577
+mix = 12.0805
+mode = "Stereo"

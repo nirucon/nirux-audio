@@ -1,0 +1,35 @@
+format = "nirux-audio-state 1"
+plugin = "io.github.nirucon.nirugate"
+version = "0.15.0"
+preset = "Init"
+modified = "1"
+
+[params]
+gate_on = 1
+gate_mode = "Exp 1:4"
+threshold = -51.2162
+range = 51.8812
+attack = 20.4025
+hold = 388.638
+release = 1357.6729
+hysteresis = 8.9373
+lookahead = "Off"
+key_hpf = 1601.9664
+key_lpf = 19940.8574
+key_source = "Internal"
+key_listen = 1
+shape_on = 1
+tr_attack = 5.5967
+tr_sustain = 9.445
+tr_speed = 47.4115
+clip_guard = 1
+duck_mode = "Self"
+duck_depth = 37.8774
+duck_threshold = -4.9755
+duck_attack = 188.0399
+duck_hold = 313.1771
+duck_release = 1324.2195
+pump_rate = "1/16"
+pump_shape = 8.3685
+mix = 45.1527
+output = 15.7391

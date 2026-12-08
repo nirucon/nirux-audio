@@ -185,6 +185,9 @@ pub struct Chain {
     ds_red: f32,
     xd: [[f32; DELAY]; 2],
     dpos: usize,
+    /// How much of the de-esser's Listen signal is heard (0..1): Listen
+    /// crossfades over 10 ms instead of switching paths at once.
+    listen_mix: f32,
     // Consonant tamer.
     ct_hp: [Biquad; 2],
     ct_lp: [Biquad; 2],
@@ -243,6 +246,7 @@ impl Chain {
             ds_red: 0.0,
             xd: [[0.0; DELAY]; 2],
             dpos: 0,
+            listen_mix: 0.0,
             ct_hp: [Biquad::default(); 2],
             ct_lp: [Biquad::default(); 2],
             ct_fast: 0.0,
@@ -326,6 +330,7 @@ impl Chain {
         self.ds_ic = [[0.0; 2]; 2];
         self.xd = [[0.0; DELAY]; 2];
         self.dpos = 0;
+        self.listen_mix = 0.0;
         self.os_mix = 0.0;
         self.byp = [[0.0; 8]; 2];
         self.bpos = 0;
@@ -464,7 +469,8 @@ impl Chain {
         let ds_det_rel = coef(sr, 25.0);
         let ds_att = coef(sr, 0.5);
         let ds_rel = coef(sr, 40.0);
-        let listen = v[DEESS_LISTEN] >= 0.5;
+        let listen_to = if v[DEESS_LISTEN] >= 0.5 { 1.0 } else { 0.0 };
+        let listen_step = 1.0 / (0.01 * sr);
         // Consonant tamer.
         let ct_amt = v[CONSONANT] * 0.01;
         let ct_fast_a = coef(sr, 0.25);
@@ -637,6 +643,7 @@ impl Chain {
                 // Delayed path.
                 let p = self.dpos;
                 let q = (p + DELAY - la) % DELAY;
+                let mut heard = [0.0f32; 2];
                 let ctg = gain_fast(-self.ct_red);
                 // Simper's high shelf, A = 10^(-red/40); exactly the input
                 // when nothing is reduced.
@@ -658,19 +665,16 @@ impl Chain {
                     ic[0] = 2.0 * v1 - ic[0];
                     ic[1] = 2.0 * v2 - ic[1];
                     let y = m0 * v0 + m1 * v1 + m2 * v2;
-                    if listen {
-                        x[ch] = v0 - y;
-                    } else {
-                        let bp = 0.5 * (y - self.ct_ap[ch].tick(y));
-                        x[ch] = y - (1.0 - ctg) * bp;
-                    }
+                    heard[ch] = v0 - y;
+                    let bp = 0.5 * (y - self.ct_ap[ch].tick(y));
+                    x[ch] = y - (1.0 - ctg) * bp;
                 }
                 self.dpos = (p + 1) % DELAY;
                 let dsr = self.ds_red.max(self.ct_red);
                 max_ds = max_ds.max(dsr);
                 // Compressor.
                 let mut cr = 0.0;
-                if !listen {
+                {
                     if c_on {
                         let lvl = db_fast(x[0].abs().max(x[1].abs()) + 1e-12);
                         let t = comp_static(lvl - c_thr, c_ratio);
@@ -712,6 +716,19 @@ impl Chain {
                 max_comp = max_comp.max(cr);
                 let total = dsr + cr + (-self.lev_db).max(0.0);
                 max_total = max_total.max(total);
+                // Listen: what the de-esser removes, faded in and out.
+                if self.listen_mix != listen_to {
+                    self.listen_mix = if listen_to > self.listen_mix {
+                        (self.listen_mix + listen_step).min(1.0)
+                    } else {
+                        (self.listen_mix - listen_step).max(0.0)
+                    };
+                }
+                if self.listen_mix > 0.0 {
+                    for (xc, h) in x.iter_mut().zip(heard) {
+                        *xc += self.listen_mix * (h - *xc);
+                    }
+                }
                 let og = out_start + out_step * fi;
                 l[k] = x[0] * og;
                 r[k] = x[1] * og;

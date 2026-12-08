@@ -1248,6 +1248,80 @@ mod tests {
             && c.message.contains("IMAGE.DAT")));
     }
 
+    /// The written fileset read by an independent checker
+    /// (tools/ddp-check.py, Python, no shared code), compared field by field.
+    #[test]
+    fn an_independent_reader_agrees() {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/ddp-check.py");
+        let Ok(st) = std::process::Command::new("python3")
+            .arg("--version")
+            .output()
+        else {
+            eprintln!("python3 not found: independent DDP check skipped");
+            return;
+        };
+        assert!(st.status.success());
+        let tmp = TempDir::new("indep");
+        let disc = sample_disc();
+        let pcm = noise(disc.total_sectors as usize * 588 * 2, 3);
+        let pcm_path = tmp.0.join("in.pcm");
+        std::fs::write(&pcm_path, le(&pcm)).unwrap();
+        let out = tmp.0.join("ddp");
+        write(&disc, &pcm_path, &out).unwrap();
+        let run = std::process::Command::new("python3")
+            .arg("-I")
+            .arg(&script)
+            .arg(&out)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&run.stdout).to_string();
+        assert!(
+            run.status.success(),
+            "{text}\n{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        // A small JSON reading by hand: the values the checker found.
+        let has = |k: &str| text.contains(k);
+        assert!(
+            has(&format!("\"total_sectors\": {}", disc.total_sectors)),
+            "{text}"
+        );
+        assert!(has(&format!("\"upc_ean\": \"{}\"", disc.upc_ean)), "{text}");
+        assert!(has("\"md5_files\": 5"), "{text}");
+        for t in &disc.tracks {
+            if !t.isrc.is_empty() {
+                assert!(has(&format!("\"isrc\": \"{}\"", t.isrc)), "{text}");
+            }
+            assert!(has(&format!("\"1\": {}", t.start)), "{text}");
+            for x in &t.indexes {
+                assert!(has(&format!(": {x}")), "{text}");
+            }
+            if !t.title.is_empty() {
+                assert!(has(&format!("\"title\": \"{}\"", t.title)), "{text}");
+            }
+        }
+        if !disc.title.is_empty() {
+            assert!(has(&format!("\"title\": \"{}\"", disc.title)), "{text}");
+        }
+        assert_eq!(text.matches("\"number\"").count(), disc.tracks.len());
+
+        // The checker is not a rubber stamp: a corrupt CD-Text pack and a
+        // moved lead-out are found.
+        let tx = out.join(CDTEXT_NAME);
+        let mut b = std::fs::read(&tx).unwrap();
+        b[20] ^= 0x40;
+        std::fs::write(&tx, b).unwrap();
+        let bad = std::process::Command::new("python3")
+            .arg("-I")
+            .arg(&script)
+            .arg(&out)
+            .arg("--quiet")
+            .output()
+            .unwrap();
+        assert!(!bad.status.success());
+        assert!(String::from_utf8_lossy(&bad.stderr).contains("CRC mismatch"));
+    }
+
     #[test]
     fn writer_refuses_bad_input() {
         let tmp = TempDir::new("bad");

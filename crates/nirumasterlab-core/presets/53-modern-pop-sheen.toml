@@ -12,5 +12,5 @@ glue_attack = 20
 width = 25
 clarity = 35
 deess = 30
-side_air = 30
+side_air = 3
 mono_below = 120

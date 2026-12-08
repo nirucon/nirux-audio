@@ -1,0 +1,11 @@
+# Gentle tape saturation for a mix bus or a group: the lows thicken first,
+# the top stays clean. Blend lower for less.
+name = "Mix Tape Glue"
+category = "Mix"
+
+[params]
+mode = "Mix Tape"
+drive = 30
+character = 75
+tone = 42
+mix = 100

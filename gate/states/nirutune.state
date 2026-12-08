@@ -1,0 +1,25 @@
+format = "nirux-audio-state 1"
+plugin = "io.github.nirucon.nirutune"
+version = "0.15.0"
+preset = "Init"
+modified = "1"
+string.take = ""
+string.notes = ""
+data = "00000000"
+
+[params]
+style = "Hard"
+key = "A"
+scale = "Dorian"
+auto_key = 1
+range = "Low male"
+amount = 77.7276
+speed = 271.2126
+humanize = 74.4777
+vibrato = 12.2335
+tolerance = 39.9486
+formant = 5.9644
+detect = 12.0805
+glide = 72.1283
+mix = 63.7481
+output = 4.4774

@@ -1,0 +1,12 @@
+# A console channel pushed on a drum bus: the transients and the top edge
+# saturate first, a little weight at the bottom.
+name = "Mix Console Drums"
+category = "Mix"
+
+[params]
+mode = "Mix Console"
+drive = 60
+character = 85
+tone = 62
+tight = 60
+mix = 100

@@ -33,6 +33,9 @@ pub const MODES: &[&str] = &[
     "Warm",
     "Industrial",
     "Crush",
+    "Mix Tape",
+    "Mix Tube",
+    "Mix Console",
 ];
 pub const M_DRIVE: usize = 0;
 pub const M_DISTORT: usize = 1;
@@ -45,6 +48,12 @@ pub const M_BASS: usize = 7;
 pub const M_WARM: usize = 8;
 pub const M_INDUSTRIAL: usize = 9;
 pub const M_CRUSH: usize = 10;
+/// The Mix family: gentle saturation for tracks and buses (0.16).
+pub const M_MIX_TAPE: usize = 11;
+pub const M_MIX_TUBE: usize = 12;
+pub const M_MIX_CONSOLE: usize = 13;
+/// How many circuits there are.
+pub const N_MODES: usize = 14;
 
 /// Oversampling of the non-linear stages.
 pub const QUALITIES: &[&str] = &["2x", "4x", "8x"];
@@ -134,3 +143,4 @@ pub static PARAMS: [ParamInfo; COUNT] = [
 pub fn defaults() -> Vec<f32> {
     PARAMS.iter().map(|p| p.default).collect()
 }
+const _: () = assert!(MODES.len() == N_MODES);

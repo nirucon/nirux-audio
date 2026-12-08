@@ -46,6 +46,9 @@ pub static FACTORY: &[&str] = &[
     include_str!("../presets/25-whisper-grit.toml"),
     include_str!("../presets/26-tape-bus-warmth.toml"),
     include_str!("../presets/27-parallel-bus-crunch.toml"),
+    include_str!("../presets/28-mix-tape-glue.toml"),
+    include_str!("../presets/29-mix-tube-vocal.toml"),
+    include_str!("../presets/30-mix-console-drums.toml"),
 ];
 
 pub const INFO: PluginInfo = PluginInfo {

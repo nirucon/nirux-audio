@@ -1,0 +1,35 @@
+format = "nirux-audio-state 1"
+plugin = "io.github.nirucon.nirumix"
+version = "0.15.0"
+preset = "Init"
+modified = "1"
+string.name = ""
+string.goal = ""
+
+[params]
+role = "Master"
+priority = "4"
+genre = "Goth rock"
+view = "Balance"
+trim = -4.4421
+hpf = 781.7304
+eq1_freq = 13567.0693
+eq1_gain = 7.3433
+eq1_q = 1.242
+eq2_freq = 15983.4795
+eq2_gain = 14.9111
+eq2_q = 1.2302
+eq3_freq = 14431.2285
+eq3_gain = 4.1244
+eq3_q = 5.5865
+eq4_freq = 16300.3516
+eq4_gain = -0.7766
+eq4_q = 7.8483
+eq1_shelf = 1
+eq4_shelf = 1
+width = 183.415
+mono_bass = 377.2644
+unmask = 7.5163
+unmask_freq = 7935.1294
+unmask_q = 2.3258
+fixes = 0

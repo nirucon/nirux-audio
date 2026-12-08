@@ -128,7 +128,8 @@ pub fn clear_some<'a>(
                 return false;
             }
             let start = *pos - base;
-            let end = (start + left).min(n);
+            // `left` may be usize::MAX (clear everything now): no overflow.
+            let end = start + left.min(n - start);
             b[start..end].fill(0.0);
             left -= end - start;
             *pos = base + end;
@@ -311,6 +312,19 @@ mod tests {
             assert!(calls < 10);
         }
         assert!(a.iter().chain(&b).all(|v| *v == 0.0));
+    }
+
+    #[test]
+    fn clearing_everything_at_once_does_not_overflow() {
+        let mut a = [1.0f32; 10];
+        let mut b = [1.0f32; 7];
+        let mut pos = 3;
+        assert!(clear_some(
+            [&mut a[..], &mut b[..]].into_iter(),
+            &mut pos,
+            usize::MAX
+        ));
+        assert!(a[3..].iter().chain(&b).all(|v| *v == 0.0));
     }
 
     #[test]

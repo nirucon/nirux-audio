@@ -1,0 +1,20 @@
+0	Character	0	4	1
+1	Threshold	-60	0	0
+2	Ratio	1	20	0
+3	Attack	0.019999999552965164	200	0
+4	Release	5	3000	0
+5	Auto Release	0	1	1
+6	Knee	0	24	0
+7	Makeup	-12	24	0
+8	Auto Makeup	0	1	1
+9	Mix	0	100	0
+10	Drive	0	100	0
+11	All-in	0	1	1
+12	Key High-pass	20	500	0
+13	Key Source	0	1	1
+14	Key Listen	0	1	1
+15	Stereo Link	0	100	0
+16	Look-ahead	0	3	1
+17	Punch	0	100	0
+18	Thick	0	100	0
+19	Output	-24	24	0

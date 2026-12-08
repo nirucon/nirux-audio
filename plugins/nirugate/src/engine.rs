@@ -520,6 +520,10 @@ impl Engine {
                 };
                 self.duck_amt += declick * (amt - self.duck_amt);
                 g_duck = gain_fast(-depth * self.duck_amt);
+            } else if self.duck_amt > 1e-5 {
+                // Ducker off: let go of the reduction smoothly (no jump).
+                self.duck_amt -= declick * self.duck_amt;
+                g_duck = gain_fast(-depth * self.duck_amt);
             } else {
                 self.duck_amt = 0.0;
             }

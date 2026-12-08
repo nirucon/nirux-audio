@@ -564,19 +564,21 @@ impl NiruBeat {
                 if tone < 49.5 {
                     let f = 250.0 * 2f32.powf(tone / 50.0 * 6.3);
                     s.tone.design(Shape::LowPass, self.sr, f, 0.707, 0.0);
+                    // Near noon the low-pass melts into a wire, so the
+                    // change to the shelf above noon is seamless.
+                    s.tone.toward_wire((tone - 45.0) / 4.5);
                     s.tone_on = true;
-                } else if tone > 50.5 {
-                    s.tone.design(
-                        Shape::HighShelf,
-                        self.sr,
-                        3200.0,
-                        0.707,
-                        (tone - 50.0) * 0.24,
-                    );
+                } else if tone > 50.5 || s.tone_on {
+                    // Once the filter runs it keeps running (a flat shelf at
+                    // noon): switching it out, or in from a cleared state,
+                    // clicked while Tone was swept across the middle.
+                    let db = if tone > 50.5 {
+                        (tone - 50.0) * 0.24
+                    } else {
+                        0.0
+                    };
+                    s.tone.design(Shape::HighShelf, self.sr, 3200.0, 0.707, db);
                     s.tone_on = true;
-                } else {
-                    s.tone_on = false;
-                    s.tone.reset();
                 }
             }
         }

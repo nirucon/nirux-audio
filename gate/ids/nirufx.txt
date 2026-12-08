@@ -1,0 +1,19 @@
+0	Mode	0	9	1
+1	Rate	0.009999999776482582	20	0
+2	Sync	0	15	1
+3	Depth	0	100	0
+4	Feedback	-100	100	0
+5	Voices / Stages	0	2	1
+6	Shape	0	5	1
+7	Spread	0	100	0
+8	Center	0	100	0
+9	Tone	-100	100	0
+10	Character	0	1	1
+11	Drive	0	100	0
+12	Low Keep	20	500	0
+13	Mix	0	100	0
+14	Output	-18	18	0
+15	Sweep Type	0	6	1
+16	Sweep Shape	0	11	1
+17	Trigger	0	1	1
+18	Envelope	-100	100	0

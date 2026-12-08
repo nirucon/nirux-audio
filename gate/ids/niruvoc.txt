@@ -1,0 +1,28 @@
+0	Gate Threshold	-80	-10	0
+1	Gate Range	0	60	0
+2	Gate Hold	5	500	0
+3	Resonance Depth	0	100	0
+4	Resonance Sharpness	0	100	0
+5	Resonance Selectivity	0	100	0
+6	Resonance Speed	0	100	0
+7	Resonance Low Limit	40	2000	0
+8	Resonance High Limit	1000	20000	0
+9	Low Latency	0	1	1
+10	De-ess Frequency	3000	12000	0
+11	De-ess Threshold	-60	0	0
+12	De-ess Range	0	24	0
+13	Consonant Tamer	0	100	0
+14	De-ess Listen	0	1	1
+15	Leveler Target	-36	-6	0
+16	Leveler Range	0	12	0
+17	Leveler Speed	0	100	0
+18	Compressor Threshold	-48	0	0
+19	Compressor Ratio	1	12	0
+20	Compressor Attack	0.30000001192092896	80	0
+21	Compressor Release	20	800	0
+22	Low Cut	20	400	0
+23	Body	-12	12	0
+24	Presence	-12	12	0
+25	Air	-12	12	0
+26	Warmth	0	100	0
+27	Output	-18	18	0

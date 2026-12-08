@@ -151,7 +151,7 @@ pub fn velcro_int(u: f64, d: f64) -> f64 {
 pub const BASS_BIAS: f64 = 0.15;
 
 /// What the Character knob does in each mode (shown in the display).
-pub const CHARACTER_NAMES: [&str; 11] = [
+pub const CHARACTER_NAMES: [&str; N_MODES] = [
     "HUMP",
     "HARDNESS",
     "SAW",
@@ -163,10 +163,13 @@ pub const CHARACTER_NAMES: [&str; 11] = [
     "EVEN",
     "GRIT",
     "RATE",
+    "LOWS FIRST",
+    "EVEN",
+    "BRIGHT FIRST",
 ];
 
 /// The same, as hover help (under 40 characters).
-pub const CHARACTER_HELP: [&str; 11] = [
+pub const CHARACTER_HELP: [&str; N_MODES] = [
     "Character: mid hump, low to high",
     "Character: soft knee to hard square",
     "Character: the chainsaw EQ, flat to max",
@@ -178,10 +181,13 @@ pub const CHARACTER_HELP: [&str; 11] = [
     "Character: even harmonics (asymmetry)",
     "Character: rectify and noise crackle",
     "Character: sample rate reduction",
+    "Character: the lows saturate first",
+    "Character: even harmonics (bias)",
+    "Character: the highs saturate first",
 ];
 
 /// One line about each mode, for the display's hover help.
-pub const MODE_HELP: [&str; 11] = [
+pub const MODE_HELP: [&str; N_MODES] = [
     "Soft overdrive with a mid hump",
     "Op-amp into hard diode clipping",
     "Swedish chainsaw: boosted, high gain",
@@ -193,10 +199,13 @@ pub const MODE_HELP: [&str; 11] = [
     "Tape and tube warmth",
     "Folding, rectifying industrial noise",
     "Bit and sample rate destroyer",
+    "Mix: tape saturation, lows first",
+    "Mix: triode warmth, even harmonics",
+    "Mix: console transformer, bright edge",
 ];
 
 /// Drive gain in dB at 0 % and at 100 %.
-pub const GAIN_RANGE: [(f32, f32); 11] = [
+pub const GAIN_RANGE: [(f32, f32); N_MODES] = [
     (0.0, 40.0),
     (6.0, 54.0),
     (20.0, 56.0),
@@ -208,13 +217,16 @@ pub const GAIN_RANGE: [(f32, f32); 11] = [
     (-6.0, 22.0),
     (0.0, 34.0),
     (0.0, 18.0),
+    (-6.0, 24.0),
+    (-6.0, 24.0),
+    (-6.0, 24.0),
 ];
 
 /// The output makeup with Auto Level off, in dB at Drive 0, 25, 50, 75 and
 /// 100 %: measured so that a guitar-like signal at -18 dBFS RMS comes out
 /// at about the same level (`tests::calibrate_static_makeup` prints the
 /// table). Auto Level then only has to correct what the signal changes.
-pub const MAKEUP: [[f32; 5]; 11] = [
+pub const MAKEUP: [[f32; 5]; N_MODES] = [
     [2.4, -4.1, -11.0, -15.7, -17.0],    // Drive
     [-5.9, -14.3, -16.7, -17.4, -17.5],  // Distort
     [-19.6, -20.0, -20.1, -20.1, -20.1], // Chainsaw
@@ -226,10 +238,13 @@ pub const MAKEUP: [[f32; 5]; 11] = [
     [5.7, -1.2, -7.8, -13.5, -17.2],     // Warm
     [1.8, -6.2, -9.7, -10.9, -11.9],     // Industrial
     [-3.3, -7.5, -11.2, -13.8, -15.5],   // Crush
+    [2.3, -5.1, -12.1, -17.2, -19.8],    // Mix Tape
+    [2.9, -4.4, -10.7, -14.2, -15.8],    // Mix Tube
+    [2.2, -5.2, -12.5, -18.5, -21.8],    // Mix Console
 ];
 
 pub fn gain_db(mode: usize, drive: f32) -> f32 {
-    let (a, b) = GAIN_RANGE[mode.min(10)];
+    let (a, b) = GAIN_RANGE[mode.min(N_MODES - 1)];
     a + (b - a) * (drive * 0.01).clamp(0.0, 1.0)
 }
 
@@ -237,7 +252,7 @@ pub fn makeup_db(mode: usize, drive: f32) -> f32 {
     let t = (drive * 0.04).clamp(0.0, 4.0);
     let i = (t as usize).min(3);
     let f = t - i as f32;
-    let m = &MAKEUP[mode.min(10)];
+    let m = &MAKEUP[mode.min(N_MODES - 1)];
     m[i] + (m[i + 1] - m[i]) * f
 }
 
@@ -337,6 +352,36 @@ pub fn voicing(mode: usize, ch: f32, tone: f32) -> Voicing {
                 None,
             ],
         },
+        // The Mix family: an emphasis before the curve and the same taken
+        // out after it, so Character chooses what saturates first without
+        // changing the clean tone; Tone is a gentle tilt (flat at noon).
+        M_MIX_TAPE => Voicing {
+            pre: [Some((LowShelf, 180.0, 0.6, 9.0 * ch)), None, None],
+            post: [
+                Some((LowShelf, 180.0, 0.6, -9.0 * ch)),
+                Some((HighShelf, 4500.0, 0.6, (tone - 0.5) * 8.0)),
+                Some((LowShelf, 90.0, 0.7, 1.0)),
+                None,
+            ],
+        },
+        M_MIX_TUBE => Voicing {
+            pre: [None; 3],
+            post: [
+                Some((HighShelf, 4500.0, 0.6, (tone - 0.5) * 8.0)),
+                None,
+                None,
+                None,
+            ],
+        },
+        M_MIX_CONSOLE => Voicing {
+            pre: [Some((HighShelf, 3500.0, 0.6, 9.0 * ch)), None, None],
+            post: [
+                Some((HighShelf, 3500.0, 0.6, -9.0 * ch)),
+                Some((HighShelf, 4500.0, 0.6, (tone - 0.5) * 8.0)),
+                Some((Peak, 60.0, 0.8, 0.8)),
+                None,
+            ],
+        },
         M_INDUSTRIAL => Voicing {
             pre: [Some((HighPass, 40.0, 0.6, 0.0)), None, None],
             post: [
@@ -431,6 +476,11 @@ pub fn curve(mode: usize, g: f32, ch: f32, x: f32) -> f32 {
         }
         M_BASS => clip(g * x + BASS_BIAS) - clip(BASS_BIAS),
         M_WARM => warm(g as f32 * x as f32, ch as f32) as f64,
+        M_MIX_TAPE | M_MIX_CONSOLE => mix_soft(g * x),
+        M_MIX_TUBE => {
+            let (b, k) = tube_bias(ch as f32);
+            asym(g * x + b, k) - asym(b, k)
+        }
         M_INDUSTRIAL => {
             let f = fold(g * x);
             f + (f.abs() - f) * 0.5 * ch
@@ -445,6 +495,26 @@ pub fn curve(mode: usize, g: f32, ch: f32, x: f32) -> f32 {
 fn g_to_drive_hint(g: f32) -> f32 {
     let (a, b) = GAIN_RANGE[M_CRUSH];
     ((20.0 * g.max(1e-6).log10() - a) / (b - a)).clamp(0.0, 1.0)
+}
+
+/// The Mix family's curve: a cubic knee reached gently (half the input into
+/// the knee, so the low drive settings stay nearly clean).
+#[inline]
+pub fn mix_soft(x: f64) -> f64 {
+    clip(0.5 * x) * 2.0
+}
+
+#[inline]
+pub fn mix_soft_int(x: f64) -> f64 {
+    clip_int(0.5 * x) * 4.0
+}
+
+/// The triode's bias and negative clip level for Character `ch`: a little
+/// asymmetry at 0, clearly even at 1 (far gentler than the fuzz).
+#[inline]
+pub fn tube_bias(ch: f32) -> (f64, f64) {
+    let ch = ch as f64;
+    (0.05 + 0.25 * ch, 0.9 - 0.3 * ch)
 }
 
 /// The fuzz bias and the negative clip level for Character `ch`: at 0 the

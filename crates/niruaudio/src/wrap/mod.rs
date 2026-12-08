@@ -56,6 +56,35 @@ pub unsafe fn write_lv2<P: Plugin>(dir: *const c_char) -> bool {
         .all(|(file, text)| std::fs::write(dir.join(file), text).is_ok())
 }
 
+/// Factory preset `index` as saved state text, for the test tools (the
+/// quality gate loads every preset through the format's state interface).
+/// Null past the last preset.
+pub fn preset_state<P: Plugin>(index: u32) -> *const c_char {
+    static D: OnceLock<Vec<CString>> = OnceLock::new();
+    let all = D.get_or_init(|| {
+        P::factory_presets()
+            .iter()
+            .map(|text| {
+                let p = crate::preset::parse_preset(P::params(), text, true);
+                let shared = crate::plugin::new_shared::<P>();
+                shared.apply(&p.values, &p.name, false);
+                for &slot in P::preset_strings() {
+                    if let Some(key) = P::strings().get(slot) {
+                        shared.set_string(slot, &p.string_path(key));
+                    }
+                }
+                if let Some(d) = p.data.as_ref().filter(|_| P::presets_load_data()) {
+                    shared.set_data_hex(d);
+                }
+                CString::new(crate::plugin::save_state::<P>(&shared)).unwrap_or_default()
+            })
+            .collect()
+    });
+    all.get(index as usize)
+        .map(|c| c.as_ptr())
+        .unwrap_or(std::ptr::null())
+}
+
 #[macro_export]
 macro_rules! export_plugin {
     ($t:ty) => {
@@ -104,6 +133,12 @@ macro_rules! export_plugin {
             #[no_mangle]
             pub unsafe extern "C" fn niruaudio_write_lv2(dir: *const ::std::ffi::c_char) -> bool {
                 $crate::wrap::write_lv2::<$t>(dir)
+            }
+
+            /// For the test tools: factory preset `index` as state text (null past the end).
+            #[no_mangle]
+            pub extern "C" fn niruaudio_preset_state(index: u32) -> *const ::std::ffi::c_char {
+                $crate::wrap::preset_state::<$t>(index)
             }
 
             #[no_mangle]

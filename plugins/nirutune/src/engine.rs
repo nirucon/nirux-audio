@@ -13,6 +13,8 @@ pub const TRACE: usize = 200;
 
 pub struct Engine {
     sr: f32,
+    /// Samples in a row with both sides identical (mono detection).
+    same_run: usize,
     pub det: Detector,
     pub cor: Corrector,
     pub ps: Psola,
@@ -46,6 +48,7 @@ impl Engine {
         let hop_s = det.hop as f32 / sr;
         let lat = latency_for(range, sr);
         Engine {
+            same_run: 0,
             sr,
             cor: Corrector::new(hop_s),
             ps: Psola::new(lat, sr / lo, sr, true),
@@ -78,6 +81,7 @@ impl Engine {
     }
 
     pub fn reset(&mut self) {
+        self.same_run = 0;
         self.det.reset();
         self.cor.reset();
         self.ps.reset();
@@ -166,9 +170,19 @@ impl Engine {
     /// Process a block in place: Live correction when `live`, else the
     /// input delayed by the latency (Edit mode).
     pub fn process(&mut self, l: &mut [f32], r: &mut [f32], live: bool, shared: &Shared) {
-        let mono = l == r;
-        self.ps.mono = mono;
+        // Mono once both sides have been the same for longer than any
+        // grain reaches back, per sample: never by host block, so the sound
+        // does not depend on the block size and a stereo tail is never
+        // collapsed by a block of digital silence.
+        let mono_after = (0.05 * self.sr) as usize;
         for (a, b) in l.iter_mut().zip(r.iter_mut()) {
+            if a.to_bits() == b.to_bits() {
+                self.same_run = self.same_run.saturating_add(1);
+            } else {
+                self.same_run = 0;
+            }
+            let mono = self.same_run > mono_after;
+            self.ps.mono = mono;
             let x = if mono { *a } else { 0.5 * (*a + *b) };
             if self.det.push(x) {
                 self.hop();

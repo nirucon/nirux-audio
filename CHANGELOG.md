@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+An audit of every plugin (docs/AUDIT-2026-12.md) and an audio quality gate
+(`xtask gate`, also in CI), with the bugs it found fixed:
+
+- State keeps every value exactly (it was rounded to 4 decimals, so a
+  reloaded project could sound slightly different).
+- No allocation or blocking on the audio thread in CLAP parameter flushes;
+  a NaN from a plugin is silenced instead of reaching the host.
+- VST3 reports the bus layout it accepted (pluginval).
+- NIRUDARK: no crash when a long buffer is cleared at once.
+- NIRUDELAY, NIRUDIST, NIRUTUNE: the sound no longer depends on the host's
+  block size. NIRUDELAY synced times reach 4 seconds at slow tempos.
+- NIRUFX: the through-zero flanger reports its latency.
+- NIRUDRUMS: offline renders wait for the kit to load.
+- Click-free switches: NIRUSTRIP Comp In and Gate, NIRUVOC De-ess Listen,
+  NIRUMASTER Saturation On, NIRUGATE Duck Mode, NIRUTAPE Quality, NIRUMOOD
+  Chorus mode and echo, NIRUBEAT voice Tone.
+- NIRUDIST: three Mix circuits for gentle saturation on tracks and buses
+  (Mix Tape, Mix Tube, Mix Console) with three presets.
+- NIRUMASTERLAB: six presets had Side Air beyond its range; corrected.
+  tools/ddp-check.py reads a DDP fileset independently of the writer.
+- `audiogate listen DIST OUT` renders blind, loudness matched listening
+  packs.
+
 ## 0.15.0 (2026-12-05)
 
 NIRUMASTERLAB: you hear a style the moment you click it, the expert detail

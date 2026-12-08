@@ -1,0 +1,11 @@
+# Triode warmth for a vocal or a bass: even harmonics, a rounder body.
+name = "Mix Tube Vocal"
+category = "Mix"
+
+[params]
+mode = "Mix Tube"
+drive = 40
+character = 45
+tone = 55
+tight = 80
+mix = 100

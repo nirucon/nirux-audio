@@ -1,0 +1,51 @@
+0	EQ On	0	1	1
+1	EQ Phase	0	1	1
+2	EQ Tilt	-6	6	0
+3	EQ Low Cut	10	300	0
+4	EQ Low Cut Slope (dB/oct)	0	2	1
+5	EQ Low Shelf Frequency	20	400	0
+6	EQ Low Shelf Gain	-12	12	0
+7	EQ High Shelf Frequency	1000	20000	0
+8	EQ High Shelf Gain	-12	12	0
+9	Multiband On	0	1	1
+10	Multiband Low Crossover	40	500	0
+11	Multiband High Crossover	1000	8000	0
+12	Multiband Attack	0.5	100	0
+13	Multiband Release	20	1000	0
+14	Low Band Threshold	-40	0	0
+15	Low Band Ratio	1	10	0
+16	Low Band Gain	-12	12	0
+17	Low Band Solo	0	1	1
+18	Mid Band Threshold	-40	0	0
+19	Mid Band Ratio	1	10	0
+20	Mid Band Gain	-12	12	0
+21	Mid Band Solo	0	1	1
+22	High Band Threshold	-40	0	0
+23	High Band Ratio	1	10	0
+24	High Band Gain	-12	12	0
+25	High Band Solo	0	1	1
+26	Glue On	0	1	1
+27	Glue Threshold	-40	0	0
+28	Glue Ratio	0	2	1
+29	Glue Attack (ms)	0	5	1
+30	Glue Release (s)	0	4	1
+31	Glue Sidechain High-pass	20	300	0
+32	Glue Mix	0	100	0
+33	Glue Makeup	-6	12	0
+34	Saturation On	0	1	1
+35	Saturation Flavour	0	1	1
+36	Saturation Drive	0	100	0
+37	Saturation Auto Gain	0	1	1
+38	Stereo On	0	1	1
+39	Stereo Width	0	200	0
+40	Mono Below	20	300	0
+41	Balance	-100	100	0
+42	Limiter On	0	1	1
+43	Limiter Gain	0	24	0
+44	Limiter Ceiling (dBTP)	-12	0	0
+45	Limiter Release	1	1000	0
+46	Limiter Auto Release	0	1	1
+47	Dither	0	2	1
+48	Dither Noise Shaping	0	1	1
+49	Loudness Target	0	4	1
+50	Compare	0	2	1

@@ -1,0 +1,213 @@
+0	Output	-24	12	0
+1	Humanize	0	100	0
+2	Timing	0	200	0
+3	Velocity	0	200	0
+4	Feel	0	2	1
+5	Drummer	0	5	1
+6	Variation	0	100	0
+7	Dynamics	0	100	0
+8	Take	0	15	1
+9	Mapping	0	6	1
+10	Look-ahead	0	1	1
+11	Disk streaming	0	2	1
+12	Hi-hat CC4	0	1	1
+13	Accent	0	200	0
+14	Drift	0	200	0
+15	Kick Level	-36	12	0
+16	Kick Tune	-12	12	0
+17	Kick Decay	0	100	0
+18	Kick Overheads	0	200	0
+19	Kick Room	0	200	0
+20	Kick Bleed	0	200	0
+21	Snare Level	-36	12	0
+22	Snare Tune	-12	12	0
+23	Snare Decay	0	100	0
+24	Snare Overheads	0	200	0
+25	Snare Room	0	200	0
+26	Snare Bleed	0	200	0
+27	Tom 1 Level	-36	12	0
+28	Tom 1 Tune	-12	12	0
+29	Tom 1 Decay	0	100	0
+30	Tom 1 Overheads	0	200	0
+31	Tom 1 Room	0	200	0
+32	Tom 1 Bleed	0	200	0
+33	Tom 2 Level	-36	12	0
+34	Tom 2 Tune	-12	12	0
+35	Tom 2 Decay	0	100	0
+36	Tom 2 Overheads	0	200	0
+37	Tom 2 Room	0	200	0
+38	Tom 2 Bleed	0	200	0
+39	Tom 3 Level	-36	12	0
+40	Tom 3 Tune	-12	12	0
+41	Tom 3 Decay	0	100	0
+42	Tom 3 Overheads	0	200	0
+43	Tom 3 Room	0	200	0
+44	Tom 3 Bleed	0	200	0
+45	Tom 4 Level	-36	12	0
+46	Tom 4 Tune	-12	12	0
+47	Tom 4 Decay	0	100	0
+48	Tom 4 Overheads	0	200	0
+49	Tom 4 Room	0	200	0
+50	Tom 4 Bleed	0	200	0
+51	Hi-hat Level	-36	12	0
+52	Hi-hat Tune	-12	12	0
+53	Hi-hat Decay	0	100	0
+54	Hi-hat Overheads	0	200	0
+55	Hi-hat Room	0	200	0
+56	Hi-hat Bleed	0	200	0
+57	Ride Level	-36	12	0
+58	Ride Tune	-12	12	0
+59	Ride Decay	0	100	0
+60	Ride Overheads	0	200	0
+61	Ride Room	0	200	0
+62	Ride Bleed	0	200	0
+63	Crash 1 Level	-36	12	0
+64	Crash 1 Tune	-12	12	0
+65	Crash 1 Decay	0	100	0
+66	Crash 1 Overheads	0	200	0
+67	Crash 1 Room	0	200	0
+68	Crash 1 Bleed	0	200	0
+69	Crash 2 Level	-36	12	0
+70	Crash 2 Tune	-12	12	0
+71	Crash 2 Decay	0	100	0
+72	Crash 2 Overheads	0	200	0
+73	Crash 2 Room	0	200	0
+74	Crash 2 Bleed	0	200	0
+75	China Level	-36	12	0
+76	China Tune	-12	12	0
+77	China Decay	0	100	0
+78	China Overheads	0	200	0
+79	China Room	0	200	0
+80	China Bleed	0	200	0
+81	Splash Level	-36	12	0
+82	Splash Tune	-12	12	0
+83	Splash Decay	0	100	0
+84	Splash Overheads	0	200	0
+85	Splash Room	0	200	0
+86	Splash Bleed	0	200	0
+87	Percussion Level	-36	12	0
+88	Percussion Tune	-12	12	0
+89	Percussion Decay	0	100	0
+90	Percussion Overheads	0	200	0
+91	Percussion Room	0	200	0
+92	Percussion Bleed	0	200	0
+93	Kick Level	-48	12	0
+94	Kick Pan	-100	100	0
+95	Kick Mute	0	1	1
+96	Kick Solo	0	1	1
+97	Kick To Main	0	1	1
+98	Kick High-pass	20	500	0
+99	Kick Punch	-100	100	0
+100	Kick Saturation	0	100	0
+101	Kick Out Level	-48	12	0
+102	Kick Out Pan	-100	100	0
+103	Kick Out Mute	0	1	1
+104	Kick Out Solo	0	1	1
+105	Kick Out To Main	0	1	1
+106	Kick Out High-pass	20	500	0
+107	Kick Out Punch	-100	100	0
+108	Kick Out Saturation	0	100	0
+109	Snare Level	-48	12	0
+110	Snare Pan	-100	100	0
+111	Snare Mute	0	1	1
+112	Snare Solo	0	1	1
+113	Snare To Main	0	1	1
+114	Snare High-pass	20	500	0
+115	Snare Punch	-100	100	0
+116	Snare Saturation	0	100	0
+117	Snare Bottom Level	-48	12	0
+118	Snare Bottom Pan	-100	100	0
+119	Snare Bottom Mute	0	1	1
+120	Snare Bottom Solo	0	1	1
+121	Snare Bottom To Main	0	1	1
+122	Snare Bottom High-pass	20	500	0
+123	Snare Bottom Punch	-100	100	0
+124	Snare Bottom Saturation	0	100	0
+125	Tom 1 Level	-48	12	0
+126	Tom 1 Pan	-100	100	0
+127	Tom 1 Mute	0	1	1
+128	Tom 1 Solo	0	1	1
+129	Tom 1 To Main	0	1	1
+130	Tom 1 High-pass	20	500	0
+131	Tom 1 Punch	-100	100	0
+132	Tom 1 Saturation	0	100	0
+133	Tom 2 Level	-48	12	0
+134	Tom 2 Pan	-100	100	0
+135	Tom 2 Mute	0	1	1
+136	Tom 2 Solo	0	1	1
+137	Tom 2 To Main	0	1	1
+138	Tom 2 High-pass	20	500	0
+139	Tom 2 Punch	-100	100	0
+140	Tom 2 Saturation	0	100	0
+141	Tom 3 Level	-48	12	0
+142	Tom 3 Pan	-100	100	0
+143	Tom 3 Mute	0	1	1
+144	Tom 3 Solo	0	1	1
+145	Tom 3 To Main	0	1	1
+146	Tom 3 High-pass	20	500	0
+147	Tom 3 Punch	-100	100	0
+148	Tom 3 Saturation	0	100	0
+149	Tom 4 Level	-48	12	0
+150	Tom 4 Pan	-100	100	0
+151	Tom 4 Mute	0	1	1
+152	Tom 4 Solo	0	1	1
+153	Tom 4 To Main	0	1	1
+154	Tom 4 High-pass	20	500	0
+155	Tom 4 Punch	-100	100	0
+156	Tom 4 Saturation	0	100	0
+157	Hi-hat Level	-48	12	0
+158	Hi-hat Pan	-100	100	0
+159	Hi-hat Mute	0	1	1
+160	Hi-hat Solo	0	1	1
+161	Hi-hat To Main	0	1	1
+162	Hi-hat High-pass	20	500	0
+163	Hi-hat Punch	-100	100	0
+164	Hi-hat Saturation	0	100	0
+165	Ride Level	-48	12	0
+166	Ride Pan	-100	100	0
+167	Ride Mute	0	1	1
+168	Ride Solo	0	1	1
+169	Ride To Main	0	1	1
+170	Ride High-pass	20	500	0
+171	Ride Punch	-100	100	0
+172	Ride Saturation	0	100	0
+173	Cymbals Level	-48	12	0
+174	Cymbals Pan	-100	100	0
+175	Cymbals Mute	0	1	1
+176	Cymbals Solo	0	1	1
+177	Cymbals To Main	0	1	1
+178	Cymbals High-pass	20	500	0
+179	Cymbals Punch	-100	100	0
+180	Cymbals Saturation	0	100	0
+181	Overheads Level	-48	12	0
+182	Overheads Pan	-100	100	0
+183	Overheads Mute	0	1	1
+184	Overheads Solo	0	1	1
+185	Overheads To Main	0	1	1
+186	Overheads High-pass	20	500	0
+187	Overheads Punch	-100	100	0
+188	Overheads Saturation	0	100	0
+189	Room Level	-48	12	0
+190	Room Pan	-100	100	0
+191	Room Mute	0	1	1
+192	Room Solo	0	1	1
+193	Room To Main	0	1	1
+194	Room High-pass	20	500	0
+195	Room Punch	-100	100	0
+196	Room Saturation	0	100	0
+197	Ambience Level	-48	12	0
+198	Ambience Pan	-100	100	0
+199	Ambience Mute	0	1	1
+200	Ambience Solo	0	1	1
+201	Ambience To Main	0	1	1
+202	Ambience High-pass	20	500	0
+203	Ambience Punch	-100	100	0
+204	Ambience Saturation	0	100	0
+205	Percussion Level	-48	12	0
+206	Percussion Pan	-100	100	0
+207	Percussion Mute	0	1	1
+208	Percussion Solo	0	1	1
+209	Percussion To Main	0	1	1
+210	Percussion High-pass	20	500	0
+211	Percussion Punch	-100	100	0
+212	Percussion Saturation	0	100	0

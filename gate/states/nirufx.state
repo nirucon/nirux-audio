@@ -1,0 +1,26 @@
+format = "nirux-audio-state 1"
+plugin = "io.github.nirucon.nirufx"
+version = "0.15.0"
+preset = "Init"
+modified = "1"
+
+[params]
+mode = "Drift"
+rate = 16.6213
+sync = "1/2"
+depth = 64.8514
+feedback = -18.5086
+order = "III"
+shape = "Saw"
+spread = 74.4777
+center = 12.2335
+tone = 59.7946
+character = "Vintage"
+drive = 12.0805
+low_keep = 366.2157
+mix = 63.7481
+output = 6.7161
+sweep_type = "Phaser"
+sweep_shape = "Steps 4"
+trigger = "Input"
+envelope = 64.7739

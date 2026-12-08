@@ -154,6 +154,9 @@ pub struct Vst3Plugin<P: Plugin> {
     sample_rate: Cell<f32>,
     max_block: Cell<usize>,
     handler: Mutex<Option<Shareable<ComPtr<IComponentHandler>>>>,
+    /// Mono buses the host asked for (bit per bus): inputs, outputs. The
+    /// host must read back what it set (the VST3 validator checks this).
+    mono: [Cell<u64>; 2],
 }
 
 unsafe impl<P: Plugin> Send for Vst3Plugin<P> {}
@@ -183,6 +186,7 @@ impl<P: Plugin> Vst3Plugin<P> {
             sample_rate: Cell::new(48000.0),
             max_block: Cell::new(1024),
             handler: Mutex::new(None),
+            mono: [Cell::new(0), Cell::new(0)],
         }
     }
 
@@ -294,7 +298,16 @@ impl<P: Plugin> IComponentTrait for Vst3Plugin<P> {
             b.flags = BusInfo_::BusFlags_::kDefaultActive as uint32;
             return kResultOk;
         }
-        b.channelCount = 2;
+        let d = if dir == BusDirections_::kInput as BusDirection {
+            0
+        } else {
+            1
+        };
+        b.channelCount = if index < 64 && self.mono[d].get() & (1 << index) != 0 {
+            1
+        } else {
+            2
+        };
         if index == 0 {
             copy_wstring(
                 if dir == BusDirections_::kInput as BusDirection {
@@ -385,6 +398,15 @@ impl<P: Plugin> IAudioProcessorTrait for Vst3Plugin<P> {
             && ok(outs[0])
             && outs[1..].iter().all(|a| *a == SpeakerArr::kStereo)
         {
+            let bits = |v: &[SpeakerArrangement]| {
+                v.iter()
+                    .take(64)
+                    .enumerate()
+                    .filter(|(_, a)| **a == SpeakerArr::kMono)
+                    .fold(0u64, |m, (i, _)| m | 1 << i)
+            };
+            self.mono[0].set(bits(ins));
+            self.mono[1].set(bits(outs));
             kResultTrue
         } else {
             kResultFalse
@@ -393,14 +415,24 @@ impl<P: Plugin> IAudioProcessorTrait for Vst3Plugin<P> {
 
     unsafe fn getBusArrangement(
         &self,
-        _dir: BusDirection,
+        dir: BusDirection,
         index: int32,
         arr: *mut SpeakerArrangement,
     ) -> tresult {
-        if index < 0 || index >= self.getBusCount(MediaTypes_::kAudio as MediaType, _dir) {
+        if index < 0 || index >= self.getBusCount(MediaTypes_::kAudio as MediaType, dir) {
             return kInvalidArgument;
         }
-        *arr = SpeakerArr::kStereo;
+        let d = if dir == BusDirections_::kInput as BusDirection {
+            0
+        } else {
+            1
+        };
+        let mono = index < 64 && self.mono[d].get() & (1 << index) != 0;
+        *arr = if mono {
+            SpeakerArr::kMono
+        } else {
+            SpeakerArr::kStereo
+        };
         kResultOk
     }
 
@@ -463,7 +495,7 @@ impl<P: Plugin> IAudioProcessorTrait for Vst3Plugin<P> {
                     }
                 }
             }
-            audio.events.sort_by_key(|e| e.0);
+            crate::plugin::sort_events(&mut audio.events, |e| e.0);
         }
         let n = d.numSamples.max(0) as usize;
         let mut inputs: [*const f32; 2] = [std::ptr::null(); 2];
@@ -559,7 +591,7 @@ impl<P: Plugin> IAudioProcessorTrait for Vst3Plugin<P> {
                     channel: channel.clamp(0, 15) as u8,
                 });
             }
-            audio.notes.sort_by_key(|n| n.offset);
+            crate::plugin::sort_events(&mut audio.notes, |n| n.offset);
         }
         // Extra outputs: the output buses after the main one.
         let mut aux: [[*mut f32; 2]; 16] = [[std::ptr::null_mut(); 2]; 16];

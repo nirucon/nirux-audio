@@ -1,0 +1,21 @@
+0	Low Cut Slope	0	5	1
+1	Low Cut Frequency	10	1000	0
+2	Low Frequency	0	5	1
+3	Low Boost	0	10	0
+4	Low Atten	0	10	0
+5	Low Mid Frequency	40	3000	0
+6	Low Mid Gain	-18	18	0
+7	Low Mid Q	0.30000001192092896	8	0
+8	High Mid Frequency	300	16000	0
+9	High Mid Gain	-18	18	0
+10	High Mid Q	0.30000001192092896	8	0
+11	High Frequency	0	5	1
+12	High Shape	0	1	1
+13	High Gain	-18	18	0
+14	High Cut Slope	0	4	1
+15	High Cut Frequency	1000	22000	0
+16	Character	0	3	1
+17	Drive	0	100	0
+18	Stereo Mode	0	2	1
+19	Auto Gain	0	1	1
+20	Output	-18	18	0

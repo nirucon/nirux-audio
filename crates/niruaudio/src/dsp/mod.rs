@@ -116,6 +116,19 @@ pub enum Shape {
 }
 
 impl Biquad {
+    /// Move the coefficients toward a plain wire: `t` 0 keeps the filter,
+    /// 1 passes the input through. The poles stay inside the unit circle
+    /// (the stable region is convex and holds the wire), so a filter can
+    /// fade in and out of a bypass without switching.
+    pub fn toward_wire(&mut self, t: f32) {
+        let k = 1.0 - t.clamp(0.0, 1.0);
+        self.b0 = 1.0 + (self.b0 - 1.0) * k;
+        self.b1 *= k;
+        self.b2 *= k;
+        self.a1 *= k;
+        self.a2 *= k;
+    }
+
     /// Design in place, keeping the state (smooth when called per block).
     pub fn design(&mut self, shape: Shape, sr: f32, freq: f32, q: f32, gain_db: f32) {
         let sr = sr as f64;

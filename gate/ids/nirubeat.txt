@@ -1,0 +1,158 @@
+0	Pattern	0	7	1
+1	Play mode	0	2	1
+2	Swing	0	100	0
+3	Velocity	0	100	0
+4	Accent	0	100	0
+5	Drive	0	100	0
+6	Tape	0	100	0
+7	Glue	0	100	0
+8	Room	0	100	0
+9	Room decay	300	12000	0
+10	Room darkness	0	100	0
+11	Output	-24	12	0
+12	Humanize	0	100	0
+13	Kick Type	0	7	1
+14	Kick Tune	-24	24	0
+15	Kick Decay	0	100	0
+16	Kick Tone	0	100	0
+17	Kick Click	0	100	0
+18	Kick Drive	0	100	0
+19	Kick Level	-48	6	0
+20	Kick Pan	-100	100	0
+21	Kick Room	0	100	0
+22	Kick Output	0	7	1
+23	Kick Mute	0	1	1
+24	War Drum Type	0	7	1
+25	War Drum Tune	-24	24	0
+26	War Drum Decay	0	100	0
+27	War Drum Tone	0	100	0
+28	War Drum Mallet	0	100	0
+29	War Drum Drive	0	100	0
+30	War Drum Level	-48	6	0
+31	War Drum Pan	-100	100	0
+32	War Drum Room	0	100	0
+33	War Drum Output	0	7	1
+34	War Drum Mute	0	1	1
+35	Snare Type	0	8	1
+36	Snare Tune	-24	24	0
+37	Snare Decay	0	100	0
+38	Snare Tone	0	100	0
+39	Snare Snares	0	100	0
+40	Snare Drive	0	100	0
+41	Snare Level	-48	6	0
+42	Snare Pan	-100	100	0
+43	Snare Room	0	100	0
+44	Snare Output	0	7	1
+45	Snare Mute	0	1	1
+46	Clap Type	0	4	1
+47	Clap Tune	-24	24	0
+48	Clap Decay	0	100	0
+49	Clap Tone	0	100	0
+50	Clap Spread	0	100	0
+51	Clap Drive	0	100	0
+52	Clap Level	-48	6	0
+53	Clap Pan	-100	100	0
+54	Clap Room	0	100	0
+55	Clap Output	0	7	1
+56	Clap Mute	0	1	1
+57	Tom Low Type	0	7	1
+58	Tom Low Tune	-24	24	0
+59	Tom Low Decay	0	100	0
+60	Tom Low Tone	0	100	0
+61	Tom Low Sweep	0	100	0
+62	Tom Low Drive	0	100	0
+63	Tom Low Level	-48	6	0
+64	Tom Low Pan	-100	100	0
+65	Tom Low Room	0	100	0
+66	Tom Low Output	0	7	1
+67	Tom Low Mute	0	1	1
+68	Tom High Type	0	7	1
+69	Tom High Tune	-24	24	0
+70	Tom High Decay	0	100	0
+71	Tom High Tone	0	100	0
+72	Tom High Sweep	0	100	0
+73	Tom High Drive	0	100	0
+74	Tom High Level	-48	6	0
+75	Tom High Pan	-100	100	0
+76	Tom High Room	0	100	0
+77	Tom High Output	0	7	1
+78	Tom High Mute	0	1	1
+79	Frame Drum Type	0	3	1
+80	Frame Drum Tune	-24	24	0
+81	Frame Drum Decay	0	100	0
+82	Frame Drum Tone	0	100	0
+83	Frame Drum Slap	0	100	0
+84	Frame Drum Drive	0	100	0
+85	Frame Drum Level	-48	6	0
+86	Frame Drum Pan	-100	100	0
+87	Frame Drum Room	0	100	0
+88	Frame Drum Output	0	7	1
+89	Frame Drum Mute	0	1	1
+90	Hat Closed Type	0	4	1
+91	Hat Closed Tune	-24	24	0
+92	Hat Closed Decay	0	100	0
+93	Hat Closed Tone	0	100	0
+94	Hat Closed Ring	0	100	0
+95	Hat Closed Drive	0	100	0
+96	Hat Closed Level	-48	6	0
+97	Hat Closed Pan	-100	100	0
+98	Hat Closed Room	0	100	0
+99	Hat Closed Output	0	7	1
+100	Hat Closed Mute	0	1	1
+101	Hat Open Type	0	4	1
+102	Hat Open Tune	-24	24	0
+103	Hat Open Decay	0	100	0
+104	Hat Open Tone	0	100	0
+105	Hat Open Ring	0	100	0
+106	Hat Open Drive	0	100	0
+107	Hat Open Level	-48	6	0
+108	Hat Open Pan	-100	100	0
+109	Hat Open Room	0	100	0
+110	Hat Open Output	0	7	1
+111	Hat Open Mute	0	1	1
+112	Metal Type	0	5	1
+113	Metal Tune	-24	24	0
+114	Metal Decay	0	100	0
+115	Metal Tone	0	100	0
+116	Metal Strike	0	100	0
+117	Metal Drive	0	100	0
+118	Metal Level	-48	6	0
+119	Metal Pan	-100	100	0
+120	Metal Room	0	100	0
+121	Metal Output	0	7	1
+122	Metal Mute	0	1	1
+123	Chain Type	0	5	1
+124	Chain Tune	-24	24	0
+125	Chain Decay	0	100	0
+126	Chain Tone	0	100	0
+127	Chain Density	0	100	0
+128	Chain Drive	0	100	0
+129	Chain Level	-48	6	0
+130	Chain Pan	-100	100	0
+131	Chain Room	0	100	0
+132	Chain Output	0	7	1
+133	Chain Mute	0	1	1
+134	Gong Type	0	6	1
+135	Gong Tune	-24	24	0
+136	Gong Decay	0	100	0
+137	Gong Tone	0	100	0
+138	Gong Swell	0	100	0
+139	Gong Drive	0	100	0
+140	Gong Level	-48	6	0
+141	Gong Pan	-100	100	0
+142	Gong Room	0	100	0
+143	Gong Output	0	7	1
+144	Gong Mute	0	1	1
+145	Song mode	0	1	1
+146	Kick Solo	0	1	1
+147	War Drum Solo	0	1	1
+148	Snare Solo	0	1	1
+149	Clap Solo	0	1	1
+150	Tom Low Solo	0	1	1
+151	Tom High Solo	0	1	1
+152	Frame Drum Solo	0	1	1
+153	Hat Closed Solo	0	1	1
+154	Hat Open Solo	0	1	1
+155	Metal Solo	0	1	1
+156	Chain Solo	0	1	1
+157	Gong Solo	0	1	1

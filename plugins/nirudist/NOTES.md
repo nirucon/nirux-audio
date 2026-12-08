@@ -59,6 +59,9 @@ hover help says what it does.
 | Warm | -6 to 22 dB | Even | Tape and tube warmth: pre-emphasis, an asymmetric rational soft curve (Even sets the asymmetry, second harmonic), de-emphasis, a small low shelf; Tone is a tilt. The gentlest circuit (THD+N -26 dB on a sine where the others are -6 to -10 dB). |
 | Industrial | 0 to 34 dB | Grit | A triangle wave folder, then rectification and crackle (noise multiplied by the signal) by Grit. No signal, no noise. |
 | Crush | 0 to 18 dB | Rate | A soft clipper, then sample and hold (44.1 kHz down to 690 Hz by Rate) and a quantiser (Drive: 16 bits down to 3). The hold and the steps alias on purpose; Tone is a low-pass after them. |
+| Mix Tape | -6 to 24 dB | Lows first | Gentle saturation for tracks and buses. A low shelf at 180 Hz (up to +9 dB by Character) before a soft cubic knee and the same shelf taken out after it: the lows saturate first and the clean tone is unchanged. A small low shelf after; Tone is a tilt at 4.5 kHz, flat at noon. |
+| Mix Tube | -6 to 24 dB | Even | A biased triode-like curve, shaped around its bias point so silence stays silent: a little even harmonic content at 0, clearly even at 100. Tone is the same tilt. |
+| Mix Console | -6 to 24 dB | Bright first | Like Mix Tape with a high shelf at 3.5 kHz instead: the top and the transients reach the curve first, with a slight weight at 60 Hz after. |
 
 Drive maps linearly in dB over each range. Tone sweeps each circuit's own
 post filter, always darker to brighter.

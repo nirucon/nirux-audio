@@ -433,6 +433,9 @@ struct Swap<T> {
 pub struct Mailbox<T> {
     slot: Mutex<Swap<T>>,
     pending: AtomicBool,
+    /// The text-slot generation the loader has finished with (offline
+    /// renders wait until it reaches `Shared::strings_gen`).
+    pub done_gen: std::sync::atomic::AtomicU64,
 }
 
 impl<T> Default for Mailbox<T> {
@@ -443,6 +446,7 @@ impl<T> Default for Mailbox<T> {
                 old: None,
             }),
             pending: AtomicBool::new(false),
+            done_gen: std::sync::atomic::AtomicU64::new(u64::MAX),
         }
     }
 }
@@ -691,6 +695,7 @@ pub fn spawn(
                     loaded = path.clone();
                     load_into(&shared, &path, mode, &mail, &streamer, &info, &slots, &q);
                 }
+                mail.done_gen.store(g, Ordering::Release);
             }
             if let Some(old) = mail.collect() {
                 drop(old);

@@ -335,7 +335,7 @@ unsafe fn read_events<P: Plugin>(
             out.push(((*h).time as usize, idx, e.value as f32));
         }
     }
-    out.sort_by_key(|e| e.0);
+    crate::plugin::sort_events(out, |e| e.0);
 }
 
 /// Read note and MIDI events into `out`, sorted by time.
@@ -382,7 +382,7 @@ unsafe fn read_notes(list: *const clap_input_events, out: &mut Vec<Note>) {
             out.push(n);
         }
     }
-    out.sort_by_key(|n| n.offset);
+    crate::plugin::sort_events(out, |n| n.offset);
 }
 
 /// Tell the host about editor changes.
@@ -801,15 +801,17 @@ impl<P: Plugin> ParamsExt<P> {
     ) {
         let w = wrapper::<P>(pl);
         // Not processing: apply host changes directly, report editor changes.
-        // Room for every parameter (and a few repeats): not on the audio
-        // thread, so this may allocate.
-        let mut events = Vec::with_capacity(P::params().len() * 4 + 64);
-        read_events::<P>(input, &mut events);
-        for (_, idx, v) in events {
+        // The host may call this on the audio thread while the plugin is
+        // active (CLAP allows it, REAPER does it while the plugin sleeps),
+        // never at the same time as process: use the audio buffers, which
+        // never allocate, and never wait for the editor's lock.
+        let audio = &mut *w.audio.get();
+        read_events::<P>(input, &mut audio.events);
+        for &(_, idx, v) in audio.events.iter() {
             w.shared.set(idx, v);
         }
-        let mut edits = Vec::new();
-        write_edits(&w.shared, &mut edits, output, true);
+        audio.events.clear();
+        write_edits(&w.shared, &mut audio.edits, output, false);
     }
 }
 

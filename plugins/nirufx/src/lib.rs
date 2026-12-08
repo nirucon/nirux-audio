@@ -174,6 +174,14 @@ pub fn editor_spec() -> EditorSpec {
 pub struct NiruFx {
     fx: fx::Fx,
     shared: Arc<Shared>,
+    /// Through-zero flanging (Flanger, order II) plays everything, dry and
+    /// low end included, 3 ms late: reported as latency while it is on.
+    tz_latency: bool,
+}
+
+/// Whether the values ask for the through-zero flanger.
+fn through_zero(values: &[f32]) -> bool {
+    values[MODE].round() as usize == FLANGER && values[ORDER].round() as usize == 1
 }
 
 impl Plugin for NiruFx {
@@ -191,9 +199,11 @@ impl Plugin for NiruFx {
         editor_spec()
     }
     fn new(sample_rate: f32, _max_block: usize, shared: Arc<Shared>) -> Self {
+        let tz_latency = through_zero(&shared.snapshot());
         NiruFx {
             fx: fx::Fx::new(sample_rate),
             shared,
+            tz_latency,
         }
     }
     fn reset(&mut self) {
@@ -213,6 +223,16 @@ impl Plugin for NiruFx {
     }
     fn display_look(_id: u32, shared: &Shared) -> u64 {
         display::look(shared)
+    }
+    fn latency(&self) -> u32 {
+        if self.tz_latency {
+            self.fx.tz_samples() as u32
+        } else {
+            0
+        }
+    }
+    fn needs_restart(&self, values: &[f32]) -> bool {
+        through_zero(values) != self.tz_latency
     }
     fn tail_samples(&self) -> u32 {
         // Flanger and phaser feedback ring out for up to about a second.

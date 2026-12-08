@@ -1,0 +1,11 @@
+format = "nirux-audio-state 1"
+plugin = "io.github.nirucon.nirutuner"
+version = "0.15.0"
+preset = "Init"
+modified = "1"
+
+[params]
+reference = 461.72
+tuning = "Bass C Standard"
+mute = 0
+response = "Medium"

@@ -10,5 +10,5 @@ air = 20
 glue = 0
 width = 20
 clarity = 20
-side_air = 15
+side_air = 1.5
 lim_release = 400

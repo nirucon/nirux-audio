@@ -1,0 +1,37 @@
+format = "nirux-audio-state 1"
+plugin = "io.github.nirucon.nirudark"
+version = "0.15.0"
+preset = "Init"
+modified = "1"
+
+[params]
+input = 19.9718
+darkness = 83.0981
+width = 71.9594
+mix = 64.8514
+output = -4.4421
+s1_module = "Reverse Swell"
+s1_a = 67.8031
+s1_b = 74.4777
+s1_c = 12.2335
+s1_d = 79.8973
+s1_mix = 99.7035
+s2_module = "Grain Cloud"
+s2_a = 72.1283
+s2_b = 63.7481
+s2_c = 68.6558
+s2_d = 81.4832
+s2_mix = 47.4115
+s3_module = "Tremor"
+s3_a = 82.387
+s3_b = 94.6935
+s3_c = 91.7075
+s3_d = 94.017
+s3_mix = 62.6354
+s4_module = "Ritual Voice"
+s4_a = 52.166
+s4_b = 8.3685
+s4_c = 45.1527
+s4_d = 82.7898
+s4_mix = 27.0357
+sync = 1

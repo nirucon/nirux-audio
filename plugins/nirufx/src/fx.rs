@@ -741,6 +741,10 @@ pub struct Fx {
 }
 
 impl Fx {
+    /// The through-zero flanger's fixed delay in samples.
+    pub fn tz_samples(&self) -> usize {
+        self.tz
+    }
     pub fn new(sr: f32) -> Self {
         let sr = sr.clamp(8000.0, 768_000.0);
         let len = (sr * 0.06) as usize + 8;

@@ -434,6 +434,30 @@ impl Engine {
 
     /// One block: notes in, every channel out (`aux` may be shorter
     /// than fifteen buses).
+    /// Rendering faster than real time (a bounce or a freeze): there is no
+    /// deadline, so wait for the kit the project asks for and for every
+    /// streamed chunk instead of playing the built-in kit or silence.
+    /// Bounded, so a stuck disk cannot hang the host forever.
+    fn wait_offline(&mut self, shared: &Shared) {
+        use std::time::{Duration, Instant};
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(120) {
+            let caught_up = self.mail.done_gen.load(Ordering::Acquire)
+                == shared.strings_gen.load(Ordering::Acquire);
+            if caught_up && !self.mail.pending() {
+                break;
+            }
+            if self.mail.pending() && self.active_voices() == 0 {
+                // Swapped below, at the start of this block.
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        if let Some(k) = self.kit.as_ref() {
+            crate::stream::wait_filled(&k.pool, Duration::from_secs(10));
+        }
+    }
+
     pub fn process(
         &mut self,
         values: &[f32],
@@ -444,6 +468,9 @@ impl Engine {
     ) {
         let n = l.len();
         let shared = ctx.shared;
+        if ctx.transport.offline {
+            self.wait_offline(shared);
+        }
         // A new kit: fade what plays, then swap.
         if self.mail.pending() {
             if self.active_voices() > 0 && !self.swapping {

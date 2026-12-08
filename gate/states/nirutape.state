@@ -1,0 +1,20 @@
+format = "nirux-audio-state 1"
+plugin = "io.github.nirucon.nirutape"
+version = "0.15.0"
+preset = "Init"
+modified = "1"
+
+[params]
+input = 14.9788
+drive = 83.0981
+bias = -28.0406
+compression = 64.8514
+tape = "Hot"
+speed = "30 ips"
+age = 67.8031
+wow = 74.4777
+hiss = 12.2335
+mix = 79.8973
+output = 17.8933
+auto_gain = 0
+quality = "Mix"

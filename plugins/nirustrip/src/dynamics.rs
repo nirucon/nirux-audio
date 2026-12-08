@@ -59,6 +59,9 @@ pub struct Dynamics {
     gate_range: f32,
     gate_env: f32,
     gate_gr: f32,
+    /// How fast a section that was switched off lets go of its reduction
+    /// (about 15 ms): no jump when Comp In or the gate is turned off.
+    off_a: f32,
     gate_hold: u32,
     hold_len: u32,
     g_env_a: f32,
@@ -98,6 +101,7 @@ impl Dynamics {
             gate_range: 20.0,
             gate_env: 0.0,
             gate_gr: 0.0,
+            off_a: 0.0,
             gate_hold: 0,
             hold_len: (0.03 * sr) as u32,
             g_env_a: coef(sr, 1.0),
@@ -136,6 +140,7 @@ impl Dynamics {
         }
         self.last = Some(*s);
         let sr = self.sr;
+        self.off_a = coef(sr, 15.0);
         self.sc_on = s.sc_hpf > SC_OFF + 0.01;
         if self.sc_on {
             let c = Coefs::design(Kind::HighPass, sr, s.sc_hpf, 0.707, 0.0);
@@ -143,7 +148,6 @@ impl Dynamics {
         }
         self.comp_on = s.comp_on;
         if !s.comp_on {
-            self.gr = 0.0;
             self.sustain = 0.0;
         }
         let (glue_knee, program) = match s.mode {
@@ -170,9 +174,6 @@ impl Dynamics {
         self.gate_on = s.gate > GATE_OFF + 0.01;
         self.gate_thr = s.gate;
         self.gate_range = s.range;
-        if !self.gate_on {
-            self.gate_gr = 0.0;
-        }
     }
 
     /// The static reduction (dB, positive) for a level in dB.
@@ -207,7 +208,7 @@ impl Dynamics {
     /// gate), both linear.
     #[inline]
     pub fn tick(&mut self, key: [f32; 2]) -> (f32, f32) {
-        if !self.comp_on && !self.gate_on {
+        if !self.comp_on && !self.gate_on && self.gr == 0.0 && self.gate_gr == 0.0 {
             return (1.0, 1.0);
         }
         let (a, b) = if self.sc_on {
@@ -248,6 +249,11 @@ impl Dynamics {
             self.gate_gr += a * (target - self.gate_gr);
             self.gate_peak = self.gate_peak.max(self.gate_gr);
             gate_gain = fast_db(-self.gate_gr);
+        } else if self.gate_gr > 1e-3 {
+            self.gate_gr -= self.off_a * self.gate_gr;
+            gate_gain = fast_db(-self.gate_gr);
+        } else {
+            self.gate_gr = 0.0;
         }
         let mut comp_gain = 1.0;
         if self.comp_on {
@@ -273,6 +279,11 @@ impl Dynamics {
             self.sustain += self.sus_a * (busy - self.sustain);
             self.gr_peak = self.gr_peak.max(self.gr);
             comp_gain = fast_db(-self.gr);
+        } else if self.gr > 1e-3 {
+            self.gr -= self.off_a * self.gr;
+            comp_gain = fast_db(-self.gr);
+        } else {
+            self.gr = 0.0;
         }
         (comp_gain, gate_gain)
     }

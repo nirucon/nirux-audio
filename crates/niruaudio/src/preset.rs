@@ -254,8 +254,10 @@ pub fn write_full(
             Kind::Choice(o) => quote(o[v as usize]),
             Kind::Toggle => if v >= 0.5 { "1" } else { "0" }.to_string(),
             Kind::Float { .. } => {
-                let s = format!("{v:.4}");
-                let s = s.trim_end_matches('0').trim_end_matches('.').to_string();
+                // The shortest text that reads back to exactly this value:
+                // a reopened project must sound exactly as it was saved
+                // (four decimals changed small values by up to 20 %).
+                let s = format!("{v}");
                 if s == "-0" {
                     "0".into()
                 } else {

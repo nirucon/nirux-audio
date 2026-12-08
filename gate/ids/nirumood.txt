@@ -1,0 +1,75 @@
+0	Osc 1 Wave	0	5	1
+1	Osc 1 Range	0	4	1
+2	Osc 1 Tune	-7	7	0
+3	Osc 2 Wave	0	5	1
+4	Osc 2 Range	0	4	1
+5	Osc 2 Tune	-7	7	0
+6	Osc 3 Wave	0	5	1
+7	Osc 3 Range	0	4	1
+8	Osc 3 Tune	-7	7	0
+9	Osc 3 Low	0	1	1
+10	Osc 3 Keyboard	0	1	1
+11	Osc 1 Level	0	100	0
+12	Osc 2 Level	0	100	0
+13	Osc 3 Level	0	100	0
+14	Noise Level	0	100	0
+15	Noise Color	0	1	1
+16	Feedback	0	100	0
+17	Cutoff	20	20000	0
+18	Emphasis	0	100	0
+19	Contour Amount	-100	100	0
+20	Key Tracking	0	3	1
+21	Filter Slope	0	1	1
+22	Filter Drive	0	100	0
+23	Bass Compensation	0	1	1
+24	Filter Attack	0.5	10000	0
+25	Filter Decay	1	10000	0
+26	Filter Sustain	0	100	0
+27	Filter Release	1	10000	0
+28	Amp Attack	0.5	10000	0
+29	Amp Decay	1	10000	0
+30	Amp Sustain	0	100	0
+31	Amp Release	1	10000	0
+32	Decay on Release	0	1	1
+33	Velocity to Amp	0	100	0
+34	Velocity to Filter	0	100	0
+35	LFO Shape	0	5	1
+36	LFO Rate	0.05000000074505806	30	0
+37	LFO Sync	0	16	1
+38	Mod Source	0	2	1
+39	Mod to Pitch	0	100	0
+40	Mod to Filter	0	100	0
+41	Mod to Pulse Width	0	100	0
+42	Mod to Amp	0	100	0
+43	Wheel Control	0	100	0
+44	Sweep Shape	0	7	1
+45	Sweep Rate	0	16	1
+46	Sweep Free Rate	0.019999999552965164	20	0
+47	Sweep Depth	-100	100	0
+48	Sweep to Amp	0	100	0
+49	Sweep Stereo Phase	0	100	0
+50	Sweep Smoothing	0	100	0
+51	Sweep Pattern	0	7	1
+52	Voice Mode	0	3	1
+53	Voices	0	7	1
+54	Unison	0	3	1
+55	Unison Detune	0	100	0
+56	Glide	0	5000	0
+57	Glide Mode	0	1	1
+58	Bend Range	0	7	1
+59	Vintage	0	100	0
+60	Arp Mode	0	5	1
+61	Arp Rate	0	7	1
+62	Arp Octaves	0	2	1
+63	Arp Gate	5	100	0
+64	Arp Latch	0	1	1
+65	Chorus Mode	0	2	1
+66	Chorus Mix	0	100	0
+67	Delay Time	0	9	1
+68	Delay Feedback	0	95	0
+69	Delay Mix	0	100	0
+70	Space Mode	0	1	1
+71	Space Decay	300	12000	0
+72	Space Mix	0	100	0
+73	Output	-24	12	0
+74	Limiter	0	1	1

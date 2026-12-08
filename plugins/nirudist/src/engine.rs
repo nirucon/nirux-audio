@@ -191,6 +191,17 @@ fn core(mode: usize, u: f32, k: &OsK, st: &mut OsState) -> f32 {
             z[0]
         }
         M_WARM => warm(k.g * u, k.ch),
+        M_MIX_TAPE | M_MIX_CONSOLE => st.a0.run(k.g * u, mix_soft_int, mix_soft),
+        M_MIX_TUBE => {
+            let (b, kk) = tube_bias(k.ch);
+            // Shaped around the bias point, so silence stays exactly silent.
+            let rest = asym(b, kk);
+            st.a0.run(
+                k.g * u,
+                |t| asym_int(t + b, kk) - t * rest,
+                |t| asym(t + b, kk) - rest,
+            )
+        }
         M_INDUSTRIAL => {
             let f = st.a0.run(k.g * u, fold_int, fold);
             let r = f + (f.abs() - f) * 0.5 * k.ch;
@@ -275,6 +286,10 @@ pub struct Engine {
     pub gate_open: bool,
     // Auto level: the dry (above Low Keep), the wet, the final mix.
     auto_in: f32,
+    /// Samples left in the current control slice: slices run on the
+    /// sample clock, so the auto level moves the same whatever the host's
+    /// block size (a render sounds like playback).
+    slice_left: usize,
     auto_out: f32,
     auto_dry: f32,
     auto_mix: f32,
@@ -343,6 +358,7 @@ impl Engine {
             gate_hold: 0,
             gate_open: true,
             auto_in: 0.0,
+            slice_left: 0,
             auto_out: 0.0,
             auto_dry: 0.0,
             auto_mix: 0.0,
@@ -384,6 +400,7 @@ impl Engine {
         self.gate_gain = if self.gate_open { 1.0 } else { 0.0 };
         self.gate_hold = 0;
         self.auto_in = 0.0;
+        self.slice_left = 0;
         self.auto_out = 0.0;
         self.auto_dry = 0.0;
         self.auto_mix = 0.0;
@@ -542,7 +559,12 @@ impl Engine {
 
         let mut start = 0;
         while start < n {
-            let end = (start + SLICE).min(n);
+            let fresh = self.slice_left == 0;
+            if fresh {
+                self.slice_left = SLICE;
+            }
+            let end = (start + self.slice_left).min(n);
+            self.slice_left -= end - start;
             // A pending mode or quality change: switch once faded out.
             if (want_mode != self.mode || want_factor != self.factor) && self.fade <= 0.0 {
                 self.mode = want_mode;
@@ -580,7 +602,9 @@ impl Engine {
             // is shut. Two stages: the wet matched to the dry, then the
             // blend matched to the dry (filters shift the phase, so a
             // blend of two equal levels is not always equal).
-            if auto_on {
+            if !fresh {
+                // Mid-slice (the host block ended inside it): keep going.
+            } else if auto_on {
                 let step = |have: &mut f32, num: f32, den: f32, top: f32| {
                     if num > 1e-7 && den > 1e-9 {
                         let target = (10.0 * (num / den).log10()).clamp(-30.0, top);

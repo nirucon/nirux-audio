@@ -69,6 +69,10 @@ pub const STEREOS: &[&str] = &["Mono", "Stereo", "Ping-pong", "Wide"];
 
 pub const MIN_MS: f32 = 1.0;
 pub const MAX_MS: f32 = 2000.0;
+/// The longest synced time (a whole note at 60 BPM): the buffer holds
+/// 4.4 s, enough for it with Wide. Reverse reads twice as far back, so
+/// it keeps MAX_MS.
+pub const SYNC_MAX_MS: f32 = 4000.0;
 
 pub static PARAMS: [ParamInfo; 16] = [
     ParamInfo::choice("mode", "Mode", "Mode", MODES, MODE_TAPE)
@@ -149,12 +153,16 @@ pub static PARAMS: [ParamInfo; 16] = [
 /// The delay time in milliseconds for the current settings and tempo.
 pub fn time_ms(values: &[f32], bpm: f64) -> f32 {
     let sync = (values[SYNC] as usize).min(SYNC_BEATS.len() - 1);
-    let ms = if sync == 0 {
-        values[TIME]
+    if sync == 0 {
+        return values[TIME].clamp(MIN_MS, MAX_MS);
+    }
+    let ms = (SYNC_BEATS[sync] * 60000.0 / bpm.max(1.0)) as f32;
+    let max = if values[MODE] as usize == MODE_REVERSE {
+        MAX_MS
     } else {
-        (SYNC_BEATS[sync] * 60000.0 / bpm.max(1.0)) as f32
+        SYNC_MAX_MS
     };
-    ms.clamp(MIN_MS, MAX_MS)
+    ms.clamp(MIN_MS, max)
 }
 
 #[cfg(test)]
