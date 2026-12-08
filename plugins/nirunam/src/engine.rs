@@ -155,6 +155,23 @@ impl<T> Mailbox<T> {
         self.pending.load(Ordering::Acquire)
     }
 
+    /// Audio thread: hand back an engine for the loader to drop with its
+    /// next delivery, never blocking or freeing. False (and `v` kept)
+    /// when the slot is busy: try again later.
+    pub fn give_back(&self, v: &mut Option<Box<T>>) -> bool {
+        if v.is_none() {
+            return true;
+        }
+        let Ok(mut s) = self.slot.try_lock() else {
+            return false;
+        };
+        if s.old.is_some() {
+            return false;
+        }
+        s.old = v.take();
+        true
+    }
+
     /// Audio thread: swap in a delivery, never blocking or freeing.
     /// Returns whether `cur` changed.
     pub fn take(&self, cur: &mut Option<Box<T>>) -> bool {

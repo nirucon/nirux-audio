@@ -1,0 +1,18 @@
+# Loud masters (about -9 LUFS) where the clipper takes the drum peaks before the limiter: louder with less pumping.
+name = "Clipped Loud"
+category = "Loudness"
+
+[params]
+eq_lowcut = 28
+eq_lowcut_slope = "24"
+glue_on = "On"
+glue_thresh = -18
+glue_ratio = "2"
+glue_attack = "10"
+glue_release = "Auto"
+glue_sc_hpf = 60
+lim_gain = 12
+lim_clip = 60
+lim_ceiling = -1
+lim_release = 80
+target = "Loud"

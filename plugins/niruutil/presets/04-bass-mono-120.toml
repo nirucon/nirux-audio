@@ -1,0 +1,6 @@
+# Lows below 120 Hz in the middle: tight on vinyl, clubs and phones.
+name = "Bass Mono 120"
+category = "Mix bus"
+
+[params]
+bass_mono = 120

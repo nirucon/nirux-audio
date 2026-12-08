@@ -1,0 +1,8 @@
+# Turn Learn on over a second of only noise, then off: 12 dB less noise.
+name = "Learn and Clean"
+category = "Noise"
+
+[params]
+denoise = 12
+threshold = 3
+smoothing = 50

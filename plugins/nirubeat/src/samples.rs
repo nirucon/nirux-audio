@@ -178,6 +178,9 @@ pub fn load(path: &str, host: f32) -> Result<Sample, String> {
 
 pub struct Loader {
     quit: Arc<AtomicBool>,
+    /// The text-slot generation the loader has finished with: every sample
+    /// it names is posted (offline renders wait for it).
+    pub done: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Drop for Loader {
@@ -190,6 +193,8 @@ impl Drop for Loader {
 pub fn spawn(shared: Arc<Shared>, host: f32, boxes: Boxes) -> Loader {
     let quit = Arc::new(AtomicBool::new(false));
     let q = quit.clone();
+    let done = Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX));
+    let done_w = done.clone();
     let run = move || {
         let mut seen = u64::MAX;
         let mut seen_data = u64::MAX;
@@ -274,6 +279,7 @@ pub fn spawn(shared: Arc<Shared>, host: f32, boxes: Boxes) -> Loader {
                     shared.set_status(&format!("{first}{more}"));
                 }
             }
+            done_w.store(seen, Ordering::Release);
             for b in boxes.iter() {
                 b.collect();
             }
@@ -287,5 +293,5 @@ pub fn spawn(shared: Arc<Shared>, host: f32, boxes: Boxes) -> Loader {
     {
         quit.store(true, Ordering::Release);
     }
-    Loader { quit }
+    Loader { quit, done }
 }

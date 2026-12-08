@@ -1,0 +1,11 @@
+# Streaming masters (about -14 LUFS) with a light clipper on the transients: punch kept, the limiter barely works.
+name = "Punchy Clip Stream"
+category = "Loudness"
+
+[params]
+eq_lowcut = 25
+lim_gain = 5
+lim_clip = 35
+lim_ceiling = -1
+lim_release = 120
+target = "Stream"

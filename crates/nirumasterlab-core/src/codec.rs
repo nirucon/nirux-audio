@@ -707,13 +707,16 @@ fn write_atomic(out: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 /// Encode a float master to AAC in an M4A file (ffmpeg, libfdk_aac when
-/// the build has it, else its own encoder with the "fast" coder: see
-/// `roundtrip`) at `kbps`, then write the iTunes metadata (`mp4tag`).
+/// the build has it, else its own encoder with its default "twoloop"
+/// coder, the better sounding one) at `kbps`, then write the iTunes
+/// metadata (`mp4tag`). Should twoloop put the decoded file over
+/// -0.1 dBTP (it can spike on dense, loud masters, see `roundtrip`), the
+/// "fast" coder encodes it again and the lower peak is kept.
 /// The rate must be one AAC players take (up to 48 kHz here: the caller
 /// converts with our SRC, ffmpeg never resamples). Gives the tool used.
 ///
 /// `ffmpeg -nostdin -hide_banner -v error -y -i file:IN.wav -map 0:a:0
-/// -map_metadata -1 -c:a (libfdk_aac | aac -aac_coder fast) -b:a Nk
+/// -map_metadata -1 -c:a (libfdk_aac | aac [-aac_coder fast]) -b:a Nk
 /// -f ipod file:OUT.m4a`
 pub fn encode_aac(
     l: &[f32],
@@ -745,21 +748,38 @@ pub fn encode_aac(
         "aac"
     };
     let kbps = kbps.clamp(64, 320);
-    let mut cmd = Command::new("ffmpeg");
-    cmd.args(["-nostdin", "-hide_banner", "-v", "error", "-y", "-i"])
-        .arg(ffmpeg_input(&w))
-        .args(["-map", "0:a:0", "-map_metadata", "-1", "-c:a", enc])
-        .arg("-b:a")
-        .arg(format!("{kbps}k"));
+    let encode = |fast: bool, to: &Path| -> Result<(), String> {
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args(["-nostdin", "-hide_banner", "-v", "error", "-y", "-i"])
+            .arg(ffmpeg_input(&w))
+            .args(["-map", "0:a:0", "-map_metadata", "-1", "-c:a", enc])
+            .arg("-b:a")
+            .arg(format!("{kbps}k"));
+        if fast {
+            cmd.args(["-aac_coder", "fast"]);
+        }
+        cmd.args(["-f", "ipod"]).arg(out_arg(to));
+        let o = run_tool(cmd, 1 << 16, ENCODE_TIMEOUT)?;
+        if !o.ok {
+            return Err(tool_error("ffmpeg", &o));
+        }
+        Ok(())
+    };
+    encode(false, &m4a)?;
+    let mut chosen = &m4a;
+    let fast = tmp.path("fast.m4a");
     if enc == "aac" {
-        cmd.args(["-aac_coder", "fast"]);
+        let peak = |p: &Path| {
+            decode_delivered(p, rate)
+                .map(|(dl, dr)| crate::truepeak::true_peak_db(&dl, &dr))
+                .unwrap_or(f32::NEG_INFINITY)
+        };
+        let tp = peak(&m4a);
+        if tp > -0.1 && encode(true, &fast).is_ok() && peak(&fast) < tp {
+            chosen = &fast;
+        }
     }
-    cmd.args(["-f", "ipod"]).arg(out_arg(&m4a));
-    let o = run_tool(cmd, 1 << 16, ENCODE_TIMEOUT)?;
-    if !o.ok {
-        return Err(tool_error("ffmpeg", &o));
-    }
-    let bytes = std::fs::read(&m4a).map_err(|e| format!("cannot read the encoded file: {e}"))?;
+    let bytes = std::fs::read(chosen).map_err(|e| format!("cannot read the encoded file: {e}"))?;
     let tagged = crate::mp4tag::retag(&bytes, items)?;
     write_atomic(out, &tagged)?;
     Ok(format!(

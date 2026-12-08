@@ -10,3 +10,4 @@ tone = 40
 tight = 90
 gate = -64
 post_low = -2
+auto_level = "Riding"

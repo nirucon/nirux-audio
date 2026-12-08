@@ -158,6 +158,9 @@ pub fn editor_spec() -> EditorSpec {
     }
 }
 
+/// How long an old response and a new one cross (equal power).
+const XFADE_S: f32 = 1.5;
+
 pub struct NiruSpace {
     shared: Arc<Shared>,
     link: Arc<Link>,
@@ -170,6 +173,8 @@ pub struct NiruSpace {
     retire: Option<Box<Engine>>,
     fade: f32,
     fade_step: f32,
+    /// Swap L/R, 0..1 while it crosses (below 0: not set yet).
+    swap_x: f32,
     capture: Option<Box<Capture>>,
     // Pre-delay.
     line: [Vec<f32>; 2],
@@ -236,8 +241,12 @@ impl NiruSpace {
         }
         if let Some(new) = self.link.fresh.take(false) {
             self.old = self.conv.replace(new);
-            self.fade = 1.0;
-            self.fade_step = 1.0 / (0.5 * self.sr);
+            // The old response keeps hearing the input and the two cross
+            // at equal power over 1.5 s, so a rebuild (Decay, Length,
+            // Start, Reverse, Spread) leaves no hole in the tail. The
+            // first response comes in at once.
+            self.fade = if self.old.is_some() { 1.0 } else { 0.0 };
+            self.fade_step = 1.0 / (XFADE_S * self.sr);
         }
     }
 
@@ -274,6 +283,12 @@ impl NiruSpace {
         }
         let [wl, wr] = &mut self.wet;
         let (wl, wr) = (&mut wl[..n], &mut wr[..n]);
+        let [tl, tr] = &mut self.tmp;
+        let (tl, tr) = (&mut tl[..n], &mut tr[..n]);
+        if self.old.is_some() {
+            tl.copy_from_slice(wl);
+            tr.copy_from_slice(wr);
+        }
         match self.conv.as_mut() {
             Some(e) => e.conv.process(wl, wr),
             None => {
@@ -282,16 +297,12 @@ impl NiruSpace {
             }
         }
         if let Some(o) = self.old.as_mut() {
-            let [tl, tr] = &mut self.tmp;
-            let (tl, tr) = (&mut tl[..n], &mut tr[..n]);
-            tl.fill(0.0);
-            tr.fill(0.0);
             o.conv.process(tl, tr);
             for i in 0..n {
-                let g = self.fade.max(0.0);
-                let g = g * g;
-                wl[i] += g * tl[i];
-                wr[i] += g * tr[i];
+                let t = (1.0 - self.fade).clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2;
+                let (go, gn) = (t.cos(), t.sin());
+                wl[i] = gn * wl[i] + go * tl[i];
+                wr[i] = gn * wr[i] + go * tr[i];
                 self.fade -= self.fade_step;
             }
         }
@@ -334,7 +345,24 @@ impl NiruSpace {
                 }
             }
         }
-        if v[SWAP] >= 0.5 {
+        // Swap L/R crosses over in 10 ms.
+        let target = if v[SWAP] >= 0.5 { 1.0 } else { 0.0 };
+        if self.swap_x < 0.0 {
+            self.swap_x = target;
+        }
+        if self.swap_x != target {
+            let step = 1.0 / (0.01 * sr);
+            for i in 0..n {
+                self.swap_x = if target > self.swap_x {
+                    (self.swap_x + step).min(1.0)
+                } else {
+                    (self.swap_x - step).max(0.0)
+                };
+                let (a, b) = (wl[i], wr[i]);
+                wl[i] = a + self.swap_x * (b - a);
+                wr[i] = b + self.swap_x * (a - b);
+            }
+        } else if target > 0.5 {
             wl.swap_with_slice(wr);
         }
         // Ducking: 0 dB below -36 dBFS, the full depth from -12 dBFS.
@@ -460,6 +488,7 @@ impl Plugin for NiruSpace {
             retire: None,
             fade: 0.0,
             fade_step: 0.0,
+            swap_x: -1.0,
             capture: None,
             line: [vec![0.0; size], vec![0.0; size]],
             wpos: 0,

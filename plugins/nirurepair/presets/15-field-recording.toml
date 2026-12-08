@@ -1,0 +1,9 @@
+# Wind-free outdoor noise and the odd click.
+name = "Field Recording"
+category = "Noise"
+
+[params]
+denoise = 15
+threshold = 3
+smoothing = 70
+declick = 30

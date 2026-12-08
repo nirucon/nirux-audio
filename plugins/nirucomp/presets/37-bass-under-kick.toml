@@ -11,3 +11,4 @@ attack = 0.5
 release = 120
 knee = 2
 thick = 0
+auto_makeup = "Riding"

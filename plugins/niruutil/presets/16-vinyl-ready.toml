@@ -1,0 +1,7 @@
+# DC filter and mono lows below 150 Hz for a lacquer cut.
+name = "Vinyl Ready"
+category = "Mastering"
+
+[params]
+dc = 1
+bass_mono = 150

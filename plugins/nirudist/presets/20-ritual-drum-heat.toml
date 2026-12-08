@@ -8,3 +8,4 @@ drive = 45
 character = 40
 tone = 45
 post_low = 2
+auto_level = "Riding"

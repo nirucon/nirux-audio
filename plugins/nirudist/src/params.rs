@@ -16,6 +16,11 @@ pub const LOW_LEVEL: usize = 11;
 pub const MIX: usize = 12;
 pub const OUTPUT: usize = 13;
 pub const AUTO_LEVEL: usize = 14;
+/// Auto Level: Static (the calibrated makeup per circuit and Drive; the Off
+/// of 0.15 and earlier) or Riding (that plus a slow correction from the
+/// measured level; the On of 0.15). Saved projects keep theirs; new
+/// instances start on Static.
+pub const LEVEL_MODES: &[&str] = &["Static", "Riding"];
 pub const QUALITY: usize = 15;
 
 pub const COUNT: usize = 16;
@@ -134,8 +139,8 @@ pub static PARAMS: [ParamInfo; COUNT] = [
     ParamInfo::float("mix", "Mix", "Mix", 0.0, 100.0, 100.0, Unit::Percent)
         .help("Dry and distorted blend"),
     ParamInfo::float("output", "Output", "Output", -24.0, 24.0, 0.0, Unit::Db).help("Output level"),
-    ParamInfo::toggle("auto_level", "Auto Level", "Auto", true)
-        .help("Keeps the output as loud as the input"),
+    ParamInfo::choice("auto_level", "Auto Level", "Auto", LEVEL_MODES, 0)
+        .help("Static calibration, or riding the level"),
     ParamInfo::choice("quality", "Quality", "Quality", QUALITIES, 1)
         .help("Oversampling: higher is cleaner"),
 ];

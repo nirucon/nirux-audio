@@ -11,3 +11,4 @@ release = 200
 knee = 6
 drive = 90
 mix = 70
+auto_makeup = "Riding"

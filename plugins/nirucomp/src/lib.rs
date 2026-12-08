@@ -156,7 +156,7 @@ pub fn editor_spec() -> EditorSpec {
         switch(KEY_SOURCE, 32.0, s3, 220.0, "Key source"),
         // 5. Output
         group(426.0, r3, 538.0, gh, "Output"),
-        toggle(AUTO_MAKEUP, 442.0, s3, 120.0, "Auto makeup"),
+        switch(AUTO_MAKEUP, 442.0, s3, 170.0, "Auto makeup"),
         Widget::Reduction {
             rect: R::new(746.0, k3 + 6.0, 200.0, 7.0),
         },

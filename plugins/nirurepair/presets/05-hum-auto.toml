@@ -1,0 +1,7 @@
+# Finds 50 or 60 Hz mains hum and notches it with six harmonics.
+name = "Hum Away (Auto)"
+category = "Hum"
+
+[params]
+hum = "Auto"
+harmonics = "6"

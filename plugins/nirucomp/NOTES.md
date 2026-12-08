@@ -89,7 +89,7 @@ for a while), from a one second average of the reduction. Measured with
 | Auto release | on, off | program dependent, see above |
 | Knee | 0 .. 24 dB | quadratic soft knee; each character changes it (table) |
 | Makeup | -12 .. +24 dB | gain after compression; a trim on top of Auto makeup |
-| Auto makeup | on, off | measured level matching, see below |
+| Auto makeup | Off, Riding, Static | Riding: measured level matching; Static: from the curve (default for new instances); see below |
 | Mix | 0 .. 100 % | parallel (New York) compression |
 | Drive | 0 .. 100 % | the character's colour circuit |
 | All-in | on, off | all buttons in |
@@ -124,8 +124,16 @@ smoothing is skipped.
 
 ## Auto makeup
 
-Honest level matching, not the usual guess from the threshold and ratio:
-NIRUCOMP measures the long-term power of the input and of the compressed
+Three choices. **Static** (the default for a new instance since 0.16) is
+worked out from the curve: the reduction the threshold, ratio and knee give
+a loud track's peaks (-10 dBFS on the detector) is made up once. It follows
+the settings and never the music, so quiet passages stay quiet and nothing
+pumps the level. **Riding** (the On of 0.15 and earlier; saved projects and
+the factory presets keep it) is the measured match below. **Off** leaves the
+level to Makeup.
+
+Riding is honest level matching, not the usual guess from the threshold
+and ratio: NIRUCOMP measures the long-term power of the input and of the compressed
 signal (1.5 s averages; at the start a growing window, the last third of
 the time so far, so it is right within a moment) and applies the square
 root of their ratio, up to +30 dB. The colour circuit gets its own
@@ -221,7 +229,7 @@ against the kit's.
 - FET and Smash read the raw peak: with very short attack and release on
   low notes they ride the waveform, which is their sound but not clean.
   Use Clean or Opto for transparent bass control.
-- Auto makeup follows the measured level, so it takes about 1.5 s to
+- Riding auto makeup follows the measured level, so it takes about 1.5 s to
   settle after a big change of threshold or ratio, and it matches power
   (RMS), not perceived loudness weighting.
 - The sidechain needs CLAP or VST3 and a host that routes it (REAPER:

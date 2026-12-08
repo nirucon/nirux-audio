@@ -7,3 +7,4 @@ mode = "Warm"
 drive = 70
 character = 55
 tone = 55
+auto_level = "Riding"

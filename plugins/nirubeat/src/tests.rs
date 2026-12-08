@@ -1123,3 +1123,27 @@ mod v05;
 mod v06;
 #[path = "tests_07.rs"]
 mod v07;
+
+#[test]
+fn an_offline_render_waits_for_the_samples() {
+    let dir = tmp("offline");
+    let tone: Vec<f32> = (0..4410)
+        .map(|i| 0.5 * (std::f32::consts::TAU * 1000.0 * i as f32 / 44100.0).sin())
+        .collect();
+    let path = dir.join("tone.wav");
+    std::fs::write(
+        &path,
+        wav::write(44100, 24, false, std::slice::from_ref(&tone)),
+    )
+    .unwrap();
+    let mut rig = Rig::new(48000.0);
+    rig.shared.set_string(CLAP, path.to_str().unwrap());
+    // The first offline block already plays the sample: no sleeping here.
+    let t = Transport {
+        offline: true,
+        ..Transport::default()
+    };
+    rig.block(256, t, &[], 0);
+    assert!(rig.p.has_sample(CLAP));
+    let _ = std::fs::remove_dir_all(&dir);
+}

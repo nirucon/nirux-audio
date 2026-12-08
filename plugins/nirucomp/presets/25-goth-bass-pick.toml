@@ -11,3 +11,4 @@ release = 90
 knee = 3
 drive = 20
 punch = 30
+auto_makeup = "Riding"

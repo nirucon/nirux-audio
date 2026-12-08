@@ -408,7 +408,22 @@ impl Engine {
         let keyed_sc = v[KEY_SOURCE] >= 0.5 && sc.is_some();
         let listen = v[KEY_LISTEN] >= 0.5;
         let auto_rel = v[AUTO_RELEASE] >= 0.5;
-        let auto_mk = v[AUTO_MAKEUP] >= 0.5;
+        let mk_mode = (v[AUTO_MAKEUP].round().max(0.0) as usize).min(MK_STATIC);
+        let auto_mk = mk_mode == MK_RIDING;
+        // Static: the reduction the curve gives a loud track's peaks, made
+        // up once; it follows the settings, never the music.
+        let static_mk = if mk_mode == MK_STATIC {
+            let gr = static_gr(
+                ch,
+                STATIC_MK_REF_DB - v[THRESHOLD],
+                v[RATIO],
+                v[KNEE],
+                v[ALL_IN] >= 0.5,
+            );
+            Some(db_to_gain(gr.min(AUTO_MK_MAX_DB)))
+        } else {
+            None
+        };
         let all_in = v[ALL_IN] >= 0.5;
 
         // The key high-pass (designed only when it moves).
@@ -696,6 +711,8 @@ impl Engine {
                 if tick && self.pre_ms > 1e-15 && self.in_ms > 1e-14 {
                     self.auto_mk_t = (self.in_ms / self.pre_ms).sqrt().clamp(0.5, mk_max);
                 }
+            } else if let Some(g) = static_mk {
+                self.auto_mk_t = g;
             } else {
                 self.auto_mk_t = 1.0;
             }
@@ -771,7 +788,7 @@ impl Engine {
                 s[scope::LATENCY_MS].set(self.look as f32 * 1000.0 / sr);
                 s[scope::LEVEL_NOW].set(block_lvl);
                 s[scope::GR_NOW].set(self.reduction_db);
-                s[scope::AUTO_MK].set(if auto_mk {
+                s[scope::AUTO_MK].set(if auto_mk || static_mk.is_some() {
                     db_fast(self.auto_mk * self.colour_mk)
                 } else {
                     0.0

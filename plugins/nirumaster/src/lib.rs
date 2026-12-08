@@ -4,6 +4,7 @@
 //! BS.1770 loudness meters with targets and a level matched compare.
 // DSP loops index several arrays in step; ranges read clearer there.
 #![allow(clippy::needless_range_loop)]
+pub mod clipper;
 pub mod display;
 pub mod dither;
 pub mod dynamics;
@@ -33,8 +34,10 @@ pub static FACTORY: &[&str] = &[
     include_str!("../presets/03-gentle-limit.toml"),
     include_str!("../presets/22-pagan-folk-master.toml"),
     include_str!("../presets/04-streaming-ready.toml"),
+    include_str!("../presets/25-punchy-clip-stream.toml"),
     include_str!("../presets/05-loud-and-dense.toml"),
     include_str!("../presets/06-demo-loudness.toml"),
+    include_str!("../presets/24-clipped-loud.toml"),
     include_str!("../presets/21-goth-club-master.toml"),
     include_str!("../presets/07-doom-weight.toml"),
     include_str!("../presets/08-death-industrial-crush.toml"),
@@ -201,11 +204,12 @@ pub fn editor_spec() -> EditorSpec {
     w.push(power(LIM_ON, 824.0, r3, 280.0));
     w.extend([
         knob(LIM_GAIN, 864.0, k3, BIG, "Gain"),
-        knob(LIM_CEILING, 930.0, k3, SMALL, "Ceiling"),
-        knob(LIM_RELEASE, 994.0, k3, SMALL, "Release"),
-        toggle(LIM_AUTO, 1032.0, k3 - 8.0, 62.0, "Auto"),
-        switch(DITHER, 836.0, s3, 160.0, "Dither"),
-        toggle(DITHER_SHAPE, 1004.0, s3 + 2.0, 88.0, "Shaping"),
+        knob(LIM_CLIP, 930.0, k3, SMALL, "Clip"),
+        knob(LIM_CEILING, 994.0, k3, SMALL, "Ceiling"),
+        knob(LIM_RELEASE, 1058.0, k3, SMALL, "Release"),
+        switch(DITHER, 836.0, s3, 124.0, "Dither"),
+        toggle(DITHER_SHAPE, 966.0, s3 + 2.0, 70.0, "Shaping"),
+        toggle(LIM_AUTO, 1042.0, s3 + 2.0, 54.0, "Auto rel"),
     ]);
     EditorSpec {
         width: WIDTH,

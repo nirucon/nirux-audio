@@ -273,8 +273,11 @@ fn draw_history(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     if la > 0.01 {
         parts.push(format!("LOOK {la:.0} MS"));
     }
-    if shared.get(AUTO_MAKEUP) >= 0.5 {
+    let mk = shared.get(AUTO_MAKEUP).round() as usize;
+    if mk == MK_RIDING {
         parts.push(format!("AUTO {:+.1} DB", slot(shared, scope::AUTO_MK)));
+    } else if mk == MK_STATIC {
+        parts.push(format!("STATIC {:+.1} DB", slot(shared, scope::AUTO_MK)));
     }
     caption(
         c,

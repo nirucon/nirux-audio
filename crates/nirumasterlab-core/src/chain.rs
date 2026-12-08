@@ -466,7 +466,10 @@ impl Chain {
             let gt = db_to_gain(s.input_db);
             for i in 0..n {
                 let g = self.in_gain.next(gt) as f64;
-                let (a, b) = self.dc.tick(s.dc, cl[i] as f64 * g, cr[i] as f64 * g);
+                // A NaN or inf coming in is silence (it would poison every
+                // filter state after it).
+                let fin = |v: f32| if v.is_finite() { v as f64 } else { 0.0 };
+                let (a, b) = self.dc.tick(s.dc, fin(cl[i]) * g, fin(cr[i]) * g);
                 self.bl[i] = a;
                 self.br[i] = b;
             }
@@ -488,9 +491,18 @@ impl Chain {
             self.warmth.process(&s.warmth, bl, br);
             self.tape.process(&s.tape, bl, br);
             self.stereo.process(&s.stereo, bl, br);
+            let mut bad = false;
             for i in 0..n {
                 cl[i] = bl[i] as f32;
                 cr[i] = br[i] as f32;
+                bad |= !(cl[i].is_finite() && cr[i].is_finite());
+            }
+            if bad {
+                // A stage blew up (it should never): silence the chunk and
+                // start the stages again rather than ring NaN for ever.
+                cl.fill(0.0);
+                cr.fill(0.0);
+                self.reset();
             }
         }
     }
@@ -505,6 +517,11 @@ impl Chain {
                 let g = self.drive.next(dt);
                 cl[i] *= g;
                 cr[i] *= g;
+            }
+            for v in cl.iter_mut().chain(cr.iter_mut()) {
+                if !v.is_finite() {
+                    *v = 0.0;
+                }
             }
             self.clip.process(s.clip, ceiling, cl, cr);
             self.limiter
@@ -667,6 +684,25 @@ mod tests {
                 |m, (i, v)| if v.abs() > m.1 { (i, v.abs()) } else { m },
             );
         assert_eq!(pos - 1000, c.latency(), "peak {peak}");
+    }
+
+    #[test]
+    fn a_nan_in_the_input_is_silenced_and_the_chain_recovers() {
+        let sr = 48000.0;
+        let mut v = defaults();
+        for m in MACROS {
+            v[m] = if PARAMS[m].min < 0.0 { 40.0 } else { 50.0 };
+        }
+        let s = Settings::new(&v, Profile::Master, &TrackTone::default(), 0.0, 6.0);
+        let mut c = Chain::new(sr);
+        let (mut l, mut r) = noise_mix(sr, 2.0);
+        l[12345] = f32::NAN;
+        r[20000] = f32::INFINITY;
+        c.process(&s, &mut l, &mut r);
+        assert!(l.iter().chain(r.iter()).all(|v| v.is_finite()));
+        // Music still comes out after it.
+        let tail = &l[l.len() - 4800..];
+        assert!(tail.iter().map(|v| v * v).sum::<f32>() > 1e-3);
     }
 
     #[test]

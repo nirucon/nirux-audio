@@ -1,0 +1,6 @@
+# Turns down P and B pops on a close vocal.
+name = "Vocal Plosives"
+category = "Voice"
+
+[params]
+deplosive = 60

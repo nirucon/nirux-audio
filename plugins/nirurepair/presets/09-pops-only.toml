@@ -1,0 +1,6 @@
+# Only the louder clicks and pops.
+name = "Pops Only"
+category = "Restore"
+
+[params]
+declick = 50

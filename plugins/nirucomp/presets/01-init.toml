@@ -1,4 +1,4 @@
-# A clean starting point: Clean character, 4:1 at -18 dB, auto makeup on.
+# A clean starting point: Clean character, 4:1 at -18 dB, static auto makeup.
 name = "Init"
 category = "Start"
 

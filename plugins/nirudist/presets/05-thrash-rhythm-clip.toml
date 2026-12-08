@@ -11,3 +11,4 @@ tight = 130
 gate = -60
 pre_mid = 3
 pre_freq = 900
+auto_level = "Riding"

@@ -1292,8 +1292,15 @@ fn write_digital(c: &Ctx, rep: &mut Report, prog: &Progress) -> Result<(), Strin
     let p = c.p;
     let d = &p.deliver;
     let n = p.tracks.len();
-    let bits = if d.digital_bits <= 16 { 16 } else { 24 };
-    let kind = dither_kind(&p.master, bits);
+    // 16 or 24-bit integer, or 32-bit float (the master as it is: no
+    // dither; FLAC, which has no float, is then 24-bit).
+    let bits = match d.digital_bits {
+        0..=16 => 16,
+        32 => 32,
+        _ => 24,
+    };
+    let int_bits = bits.min(24);
+    let kind = dither_kind(&p.master, int_bits);
     let album_picture = if p.album.cover.is_empty() {
         None
     } else {
@@ -1387,7 +1394,7 @@ fn write_digital(c: &Ctx, rep: &mut Report, prog: &Progress) -> Result<(), Strin
                         for line in deliver::platform_notes(&an) {
                             rp.notes.push(format!("{name}: {line}"));
                         }
-                        let (ql, qr) = quantize(&l, &r, bits, kind, 0x1000 + i as u32);
+                        let (ql, qr) = quantize(&l, &r, int_bits, kind, 0x1000 + i as u32);
                         let artist = tags.artist.clone();
                         let picture = if t.cover.is_empty() {
                             album_picture.clone()
@@ -1420,17 +1427,40 @@ fn write_digital(c: &Ctx, rep: &mut Report, prog: &Progress) -> Result<(), Strin
                                 max_momentary: Some(an.max_momentary),
                                 max_short_term: Some(an.max_short_term),
                             };
-                            let fmt = if bits == 16 {
-                                crate::wav::SampleFormat::Int16
-                            } else {
-                                crate::wav::SampleFormat::Int24
-                            };
                             let wav = c.dir.join(format!("{name}.wav"));
-                            crate::wav::write_file(&wav, c.rate, &[&ql, &qr], fmt, &meta)
+                            if d.wav {
+                                let (fmt, chans) = match bits {
+                                    16 => (crate::wav::SampleFormat::Int16, [&ql, &qr]),
+                                    32 => (crate::wav::SampleFormat::Float32, [&l, &r]),
+                                    _ => (crate::wav::SampleFormat::Int24, [&ql, &qr]),
+                                };
+                                crate::wav::write_file(
+                                    &wav,
+                                    c.rate,
+                                    &[chans[0], chans[1]],
+                                    fmt,
+                                    &meta,
+                                )
                                 .map_err(|e| e.to_string())?;
+                            }
                             if d.mp3 && can_mp3 {
+                                // MP3 starts from the float master (as AAC and
+                                // Opus do), not from the dithered WAV: 24-bit
+                                // undithered is far below MP3's own noise.
                                 let mp3 = c.dir.join(format!("{name}.mp3"));
-                                match crate::codec::encode_mp3(&wav, &mp3, mp3_mode, &tags.id3()) {
+                                let src = c.dir.join(format!(".{name}.mp3-source.wav"));
+                                let res = crate::wav::write_plain(
+                                    &src,
+                                    c.rate,
+                                    &[&l, &r],
+                                    crate::wav::SampleFormat::Int24,
+                                )
+                                .map_err(|e| e.to_string())
+                                .and_then(|_| {
+                                    crate::codec::encode_mp3(&src, &mp3, mp3_mode, &tags.id3())
+                                });
+                                let _ = std::fs::remove_file(&src);
+                                match res {
                                     Ok(tool) => {
                                         rp.files.push(file_entry(
                                             &mp3,
@@ -1477,12 +1507,13 @@ fn write_digital(c: &Ctx, rep: &mut Report, prog: &Progress) -> Result<(), Strin
                                 }
                             }
                             if d.wav {
-                                rp.files.push(file_entry(
-                                    &wav,
-                                    &format!("WAV {bits}-bit {rate_k} BWF"),
-                                )?);
-                            } else {
-                                let _ = std::fs::remove_file(&wav);
+                                let what = if bits == 32 {
+                                    "32-bit float".to_string()
+                                } else {
+                                    format!("{bits}-bit")
+                                };
+                                rp.files
+                                    .push(file_entry(&wav, &format!("WAV {what} {rate_k} BWF"))?);
                             }
                         }
                         if d.flac {
@@ -1492,15 +1523,15 @@ fn write_digital(c: &Ctx, rep: &mut Report, prog: &Progress) -> Result<(), Strin
                                 picture: picture.clone(),
                             };
                             let bytes = crate::flac::encode(
-                                &[to_int(&ql, bits), to_int(&qr, bits)],
+                                &[to_int(&ql, int_bits), to_int(&qr, int_bits)],
                                 c.rate,
-                                bits,
+                                int_bits,
                                 &meta,
                             )?;
                             let f = c.dir.join(format!("{name}.flac"));
                             std::fs::write(&f, bytes).map_err(|e| e.to_string())?;
                             rp.files
-                                .push(file_entry(&f, &format!("FLAC {bits}-bit {rate_k}"))?);
+                                .push(file_entry(&f, &format!("FLAC {int_bits}-bit {rate_k}"))?);
                         }
                         // The lossy formats start from the float master (no
                         // dither: the codec's own noise is far above it).

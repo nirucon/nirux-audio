@@ -139,12 +139,70 @@ pub fn factory<P: Plugin>() -> *mut c_void {
         .unwrap_or(std::ptr::null_mut())
 }
 
+// --------------------------------------------------------- MIDI controllers
+
+// VST3 has no MIDI controller events: a host turns controllers into
+// parameters it asks for through IMidiMapping. Instruments list one hidden
+// parameter per controller after their own (ids from MIDI_BASE, so a
+// plugin's own ids never move), and `process` turns changes of those back
+// into the notes CLAP delivers directly: NoteKind::Cc for CC 0 to 127
+// (AllOff for 120 and 123) and NoteKind::Bend for pitch bend. Effects
+// list none.
+
+/// The id of the first hidden controller parameter.
+const MIDI_BASE: ParamID = 0x0010_0000;
+/// CC 0..127, then channel aftertouch (128, not mapped) and pitch bend.
+const MIDI_SLOTS: usize = 130;
+const MIDI_AFTERTOUCH: usize = 128;
+const MIDI_BEND: usize = 129;
+
+fn midi_slots<P: Plugin>() -> usize {
+    if P::kind() == PluginKind::Instrument {
+        MIDI_SLOTS
+    } else {
+        0
+    }
+}
+
+/// The controller a hidden parameter stands for.
+fn midi_slot<P: Plugin>(id: ParamID) -> Option<usize> {
+    let i = id.checked_sub(MIDI_BASE)? as usize;
+    (i < midi_slots::<P>()).then_some(i)
+}
+
+/// A controller parameter's value as a note event.
+fn midi_note(slot: usize, value: f64, offset: u32) -> Option<Note> {
+    let v = value.clamp(0.0, 1.0) as f32;
+    let kind = match slot {
+        120 | 123 if v > 0.0 => NoteKind::AllOff,
+        120 | 123 => return None,
+        0..=127 => NoteKind::Cc(slot as u8, v),
+        MIDI_BEND => NoteKind::Bend((2.0 * v - 1.0).clamp(-1.0, 1.0)),
+        _ => return None,
+    };
+    Some(Note {
+        offset,
+        kind,
+        channel: 0,
+    })
+}
+
+fn midi_default(slot: usize) -> f64 {
+    if slot == MIDI_BEND {
+        0.5
+    } else {
+        0.0
+    }
+}
+
 // ------------------------------------------------------------------- plugin
 
 struct Audio<P: Plugin> {
     instance: Instance<P>,
     events: Vec<(usize, usize, f32)>,
     notes: Vec<Note>,
+    /// Controller changes of this block (see MIDI_BASE).
+    midi: Vec<Note>,
 }
 
 pub struct Vst3Plugin<P: Plugin> {
@@ -169,6 +227,7 @@ impl<P: Plugin> Class for Vst3Plugin<P> {
         IEditController,
         IProcessContextRequirements,
         ChannelContext::IInfoListener,
+        IMidiMapping,
     );
 }
 
@@ -180,6 +239,7 @@ impl<P: Plugin> Vst3Plugin<P> {
                 instance: Instance::new(shared.clone()),
                 events: Vec::with_capacity(1024),
                 notes: Vec::with_capacity(1024),
+                midi: Vec::with_capacity(256),
             }),
             shared,
             offline: AtomicBool::new(false),
@@ -472,11 +532,26 @@ impl<P: Plugin> IAudioProcessorTrait for Vst3Plugin<P> {
         let d = &*data;
         let audio = &mut *self.audio.get();
         audio.events.clear();
+        audio.midi.clear();
         if let Some(changes) = ComRef::from_raw(d.inputParameterChanges) {
             for qi in 0..changes.getParameterCount() {
                 let Some(q) = ComRef::from_raw(changes.getParameterData(qi)) else {
                     continue;
                 };
+                if let Some(slot) = midi_slot::<P>(q.getParameterId()) {
+                    for pi in 0..q.getPointCount() {
+                        let mut offset = 0;
+                        let mut value = 0.0;
+                        if q.getPoint(pi, &mut offset, &mut value) == kResultOk
+                            && audio.midi.len() < audio.midi.capacity()
+                        {
+                            if let Some(n) = midi_note(slot, value, offset.max(0) as u32) {
+                                audio.midi.push(n);
+                            }
+                        }
+                    }
+                    continue;
+                }
                 let id = q.getParameterId() as usize;
                 let Some(p) = P::params().get(id) else {
                     continue;
@@ -591,8 +666,13 @@ impl<P: Plugin> IAudioProcessorTrait for Vst3Plugin<P> {
                     channel: channel.clamp(0, 15) as u8,
                 });
             }
-            crate::plugin::sort_events(&mut audio.notes, |n| n.offset);
         }
+        for n in audio.midi.drain(..) {
+            if audio.notes.len() < audio.notes.capacity() {
+                audio.notes.push(n);
+            }
+        }
+        crate::plugin::sort_events(&mut audio.notes, |n| n.offset);
         // Extra outputs: the output buses after the main one.
         let mut aux: [[*mut f32; 2]; 16] = [[std::ptr::null_mut(); 2]; 16];
         let n_aux = P::aux_outputs().len().min(16);
@@ -680,6 +760,24 @@ impl<P: Plugin> ChannelContext::IInfoListenerTrait for Vst3Plugin<P> {
     }
 }
 
+impl<P: Plugin> IMidiMappingTrait for Vst3Plugin<P> {
+    unsafe fn getMidiControllerAssignment(
+        &self,
+        bus: int32,
+        _channel: int16,
+        number: CtrlNumber,
+        id: *mut ParamID,
+    ) -> tresult {
+        let n = number as usize;
+        if bus != 0 || number < 0 || n >= midi_slots::<P>() || n == MIDI_AFTERTOUCH || id.is_null()
+        {
+            return kResultFalse;
+        }
+        *id = MIDI_BASE + n as ParamID;
+        kResultTrue
+    }
+}
+
 impl<P: Plugin> IEditControllerTrait for Vst3Plugin<P> {
     unsafe fn setComponentState(&self, state: *mut IBStream) -> tresult {
         if let Some(text) = read_stream(state) {
@@ -697,11 +795,32 @@ impl<P: Plugin> IEditControllerTrait for Vst3Plugin<P> {
     }
 
     unsafe fn getParameterCount(&self) -> int32 {
-        P::params().len() as int32
+        (P::params().len() + midi_slots::<P>()) as int32
     }
 
     unsafe fn getParameterInfo(&self, index: int32, info: *mut ParameterInfo) -> tresult {
-        let Some(p) = P::params().get(index.max(0) as usize) else {
+        let index = index.max(0) as usize;
+        let own = P::params().len();
+        if index >= own && index < own + midi_slots::<P>() {
+            // A hidden MIDI controller parameter.
+            let slot = index - own;
+            let i = &mut *info;
+            i.id = MIDI_BASE + slot as ParamID;
+            let name = match slot {
+                MIDI_AFTERTOUCH => "MIDI Aftertouch".to_string(),
+                MIDI_BEND => "MIDI Pitch Bend".to_string(),
+                n => format!("MIDI CC {n}"),
+            };
+            copy_wstring(&name, &mut i.title);
+            copy_wstring(&name, &mut i.shortTitle);
+            copy_wstring("", &mut i.units);
+            i.stepCount = 0;
+            i.defaultNormalizedValue = midi_default(slot);
+            i.unitId = 0;
+            i.flags = ParameterInfo_::ParameterFlags_::kIsHidden;
+            return kResultOk;
+        }
+        let Some(p) = P::params().get(index) else {
             return kInvalidArgument;
         };
         let i = &mut *info;
@@ -737,6 +856,10 @@ impl<P: Plugin> IEditControllerTrait for Vst3Plugin<P> {
         value: ParamValue,
         string: *mut String128,
     ) -> tresult {
+        if midi_slot::<P>(id).is_some() {
+            copy_wstring(&format!("{value:.3}"), &mut *string);
+            return kResultOk;
+        }
         let Some(p) = P::params().get(id as usize) else {
             return kInvalidArgument;
         };
@@ -750,6 +873,15 @@ impl<P: Plugin> IEditControllerTrait for Vst3Plugin<P> {
         string: *mut TChar,
         value: *mut ParamValue,
     ) -> tresult {
+        if midi_slot::<P>(id).is_some() {
+            return match read_wstring(string).trim().parse::<f64>() {
+                Ok(v) => {
+                    *value = v.clamp(0.0, 1.0);
+                    kResultOk
+                }
+                Err(_) => kResultFalse,
+            };
+        }
         let Some(p) = P::params().get(id as usize) else {
             return kInvalidArgument;
         };
@@ -763,6 +895,9 @@ impl<P: Plugin> IEditControllerTrait for Vst3Plugin<P> {
     }
 
     unsafe fn normalizedParamToPlain(&self, id: ParamID, value: ParamValue) -> ParamValue {
+        if midi_slot::<P>(id).is_some() {
+            return value;
+        }
         P::params()
             .get(id as usize)
             .map(|p| p.from_normalized(value as f32) as f64)
@@ -770,6 +905,9 @@ impl<P: Plugin> IEditControllerTrait for Vst3Plugin<P> {
     }
 
     unsafe fn plainParamToNormalized(&self, id: ParamID, value: ParamValue) -> ParamValue {
+        if midi_slot::<P>(id).is_some() {
+            return value;
+        }
         P::params()
             .get(id as usize)
             .map(|p| p.to_normalized(value as f32) as f64)
@@ -779,6 +917,8 @@ impl<P: Plugin> IEditControllerTrait for Vst3Plugin<P> {
     unsafe fn getParamNormalized(&self, id: ParamID) -> ParamValue {
         if (id as usize) < P::params().len() {
             self.shared.normalized(id as usize) as f64
+        } else if let Some(slot) = midi_slot::<P>(id) {
+            midi_default(slot)
         } else {
             0.0
         }
@@ -787,6 +927,9 @@ impl<P: Plugin> IEditControllerTrait for Vst3Plugin<P> {
     unsafe fn setParamNormalized(&self, id: ParamID, value: ParamValue) -> tresult {
         if (id as usize) < P::params().len() {
             self.shared.set_normalized(id as usize, value as f32);
+            kResultOk
+        } else if midi_slot::<P>(id).is_some() {
+            // Controllers reach the sound through `process` only.
             kResultOk
         } else {
             kInvalidArgument

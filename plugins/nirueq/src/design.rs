@@ -44,23 +44,82 @@ impl Coefs {
         2.0 * PI * f / sr
     }
 
-    /// A bell (RBJ peaking EQ).
+    /// A second-order section matched to an analog prototype
+    /// `(n[0] s^2 + n[1] s + n[2]) / (d[0] s^2 + d[1] s + d[2])`, with s
+    /// in units of the corner `w0` (radians per sample). The poles come
+    /// from impulse invariance and the zeros are chosen so the magnitude
+    /// equals the analog one at DC, at the corner and at Nyquist (after
+    /// M. Vicanek, "Matched Second Order Digital Filters", 2016). Unlike
+    /// the bilinear cookbook it does not squeeze curves towards Nyquist:
+    /// a high bell or shelf keeps its analog width and level at the top.
+    fn matched(w0: f64, n: [f64; 3], d: [f64; 3]) -> Coefs {
+        let h2 = |o: f64| {
+            let (nr, ni) = (n[2] - n[0] * o * o, n[1] * o);
+            let (dr, di) = (d[2] - d[0] * o * o, d[1] * o);
+            (nr * nr + ni * ni) / (dr * dr + di * di).max(1e-300)
+        };
+        let wp = (w0 * (d[2] / d[0]).sqrt()).min(0.98 * PI);
+        let zeta = d[1] / (2.0 * (d[0] * d[2]).sqrt());
+        let e = (-zeta * wp).exp();
+        let a1 = if zeta <= 1.0 {
+            -2.0 * e * ((1.0 - zeta * zeta).sqrt() * wp).cos()
+        } else {
+            -2.0 * e * ((zeta * zeta - 1.0).sqrt() * wp).cosh()
+        };
+        let a2 = (-2.0 * zeta * wp).exp();
+        let big_a0 = (1.0 + a1 + a2).powi(2);
+        let big_a1 = (1.0 - a1 + a2).powi(2);
+        let big_a2 = -4.0 * a2;
+        let p1 = (w0 * 0.5).sin().powi(2);
+        let p0 = 1.0 - p1;
+        let p2 = 4.0 * p0 * p1;
+        let b_0 = big_a0 * h2(0.0);
+        let b_1 = big_a1 * h2(PI / w0);
+        let b_2 = if p2 > 1e-12 {
+            (h2(1.0) * (big_a0 * p0 + big_a1 * p1 + big_a2 * p2) - b_0 * p0 - b_1 * p1) / p2
+        } else {
+            0.0
+        };
+        let (r0, r1) = (b_0.sqrt(), b_1.sqrt());
+        let w = 0.5 * (r0 + r1);
+        let b0 = 0.5 * (w + (w * w + b_2).max(0.0).sqrt());
+        Coefs {
+            b0,
+            b1: 0.5 * (r0 - r1),
+            b2: -b_2 / (4.0 * b0),
+            a1,
+            a2,
+        }
+    }
+
+    /// A bell: the analog peaking EQ (RBJ prototype), matched.
     pub fn peak(sr: f32, f: f32, q: f32, db: f32) -> Coefs {
         if db == 0.0 {
             return Coefs::IDENTITY;
         }
-        let w = Self::omega(sr, f);
-        let (s, c) = w.sin_cos();
-        let alpha = s / (2.0 * (q as f64).max(0.05));
+        if db < 0.0 {
+            // A cut is the inverse of the boost: its narrow feature (the
+            // zeros) then comes from the accurate pole match.
+            return Self::peak(sr, f, q, -db).inverse();
+        }
+        let q = (q as f64).max(0.05);
         let a = 10f64.powf(db as f64 / 40.0);
-        Self::norm(
-            1.0 + alpha * a,
-            -2.0 * c,
-            1.0 - alpha * a,
-            1.0 + alpha / a,
-            -2.0 * c,
-            1.0 - alpha / a,
+        Self::matched(
+            Self::omega(sr, f),
+            [1.0, a / q, 1.0],
+            [1.0, 1.0 / (a * q), 1.0],
         )
+    }
+
+    /// 1 / H (the matched numerators are minimum phase, so it is stable).
+    fn inverse(&self) -> Coefs {
+        Coefs {
+            b0: 1.0 / self.b0,
+            b1: self.a1 / self.b0,
+            b2: self.a2 / self.b0,
+            a1: self.b1 / self.b0,
+            a2: self.b2 / self.b0,
+        }
     }
 
     /// A low shelf: `db` below `f`, half of it (in dB) at `f`.
@@ -68,38 +127,20 @@ impl Coefs {
         if db == 0.0 {
             return Coefs::IDENTITY;
         }
-        let w = Self::omega(sr, f);
-        let (s, c) = w.sin_cos();
-        let alpha = s / (2.0 * (q as f64).max(0.05));
+        let q = (q as f64).max(0.05);
         let a = 10f64.powf(db as f64 / 40.0);
-        let sq = 2.0 * a.sqrt() * alpha;
-        Self::norm(
-            a * ((a + 1.0) - (a - 1.0) * c + sq),
-            2.0 * a * ((a - 1.0) - (a + 1.0) * c),
-            a * ((a + 1.0) - (a - 1.0) * c - sq),
-            (a + 1.0) + (a - 1.0) * c + sq,
-            -2.0 * ((a - 1.0) + (a + 1.0) * c),
-            (a + 1.0) + (a - 1.0) * c - sq,
-        )
+        let k = a.sqrt() / q;
+        Self::matched(Self::omega(sr, f), [a, a * k, a * a], [a, k, 1.0])
     }
 
     pub fn high_shelf(sr: f32, f: f32, q: f32, db: f32) -> Coefs {
         if db == 0.0 {
             return Coefs::IDENTITY;
         }
-        let w = Self::omega(sr, f);
-        let (s, c) = w.sin_cos();
-        let alpha = s / (2.0 * (q as f64).max(0.05));
+        let q = (q as f64).max(0.05);
         let a = 10f64.powf(db as f64 / 40.0);
-        let sq = 2.0 * a.sqrt() * alpha;
-        Self::norm(
-            a * ((a + 1.0) + (a - 1.0) * c + sq),
-            -2.0 * a * ((a - 1.0) + (a + 1.0) * c),
-            a * ((a + 1.0) + (a - 1.0) * c - sq),
-            (a + 1.0) - (a - 1.0) * c + sq,
-            2.0 * ((a - 1.0) - (a + 1.0) * c),
-            (a + 1.0) - (a - 1.0) * c - sq,
-        )
+        let k = a.sqrt() / q;
+        Self::matched(Self::omega(sr, f), [a * a, a * k, a], [1.0, k, a])
     }
 
     pub fn high_pass(sr: f32, f: f32, q: f64) -> Coefs {
@@ -386,6 +427,69 @@ mod tests {
 
     fn defaults() -> Vec<f32> {
         PARAMS.iter().map(|p: &ParamInfo| p.default).collect()
+    }
+
+    /// The analog prototype's magnitude in dB at `f` (corner `f0`).
+    fn analog_db(n: [f64; 3], d: [f64; 3], f0: f64, f: f64) -> f64 {
+        let o = f / f0;
+        let (nr, ni) = (n[2] - n[0] * o * o, n[1] * o);
+        let (dr, di) = (d[2] - d[0] * o * o, d[1] * o);
+        10.0 * ((nr * nr + ni * ni) / (dr * dr + di * di)).log10()
+    }
+
+    #[test]
+    fn high_curves_are_not_cramped_at_nyquist() {
+        // The bilinear cookbook squeezes a 12 kHz bell at 44.1 kHz and
+        // pulls it to 0 dB at Nyquist (about 9 dB off at the top); the
+        // matched sections follow the analog curve within 1 dB.
+        for &sr in &[44100.0f32, 48000.0, 96000.0] {
+            for &(f0, q, db) in &[
+                (12000.0f32, 0.7f32, 9.0f32),
+                (16000.0, 1.5, -8.0),
+                (8000.0, 0.5, 6.0),
+            ] {
+                let a = 10f64.powf(db as f64 / 40.0);
+                let qq = q as f64;
+                let c = Coefs::peak(sr, f0, q, db);
+                for k in 1..=18 {
+                    let f = (sr as f64 * 0.5) * k as f64 / 20.0;
+                    let want =
+                        analog_db([1.0, a / qq, 1.0], [1.0, 1.0 / (a * qq), 1.0], f0 as f64, f);
+                    let got = 10.0 * c.mag2(sr, f as f32).log10();
+                    assert!(
+                        (got - want).abs() < 1.0,
+                        "bell {f0} {db} at {sr}: {f:.0} Hz {got:.2} for {want:.2}"
+                    );
+                }
+            }
+            for &(f0, db) in &[(10000.0f32, 6.0f32), (5000.0, -9.0), (16000.0, 4.0)] {
+                let a = 10f64.powf(db as f64 / 40.0);
+                let k = a.sqrt() / HIGH_SHELF_Q as f64;
+                let c = Coefs::high_shelf(sr, f0, HIGH_SHELF_Q, db);
+                for i in 1..=19 {
+                    let f = (sr as f64 * 0.5) * i as f64 / 20.0;
+                    let want = analog_db([a * a, a * k, a], [1.0, k, a], f0 as f64, f);
+                    let got = 10.0 * c.mag2(sr, f as f32).log10();
+                    assert!(
+                        (got - want).abs() < 1.0,
+                        "shelf {f0} {db} at {sr}: {f:.0} Hz {got:.2} for {want:.2}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn low_curves_are_unchanged_in_shape() {
+        // Far below Nyquist the matched sections are the analog curves.
+        let sr = 48000.0;
+        let c = Coefs::low_shelf(sr, 100.0, 1.0, 6.0);
+        assert!((10.0 * c.mag2(sr, 10.0).log10() - 6.0).abs() < 0.1);
+        assert!((10.0 * c.mag2(sr, 100.0).log10() - 3.0).abs() < 0.05);
+        assert!((10.0 * c.mag2(sr, 5000.0).log10()).abs() < 0.05);
+        let b = Coefs::peak(sr, 1000.0, 2.0, -10.0);
+        assert!((10.0 * b.mag2(sr, 1000.0).log10() + 10.0).abs() < 0.05);
+        assert!((10.0 * b.mag2(sr, 20.0).log10()).abs() < 0.05);
     }
 
     #[test]

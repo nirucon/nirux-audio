@@ -1,0 +1,6 @@
+# Listen to the mix in mono: what disappears was out of phase.
+name = "Mono Check"
+category = "Check"
+
+[params]
+mono_check = 1

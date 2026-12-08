@@ -1,0 +1,9 @@
+# Clicks, crackle and a little surface noise from a record.
+name = "Vinyl"
+category = "Restore"
+
+[params]
+declick = 60
+decrackle = 40
+denoise = 6
+smoothing = 60

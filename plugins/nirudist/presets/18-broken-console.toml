@@ -7,3 +7,4 @@ mode = "Crush"
 drive = 75
 character = 45
 tone = 70
+auto_level = "Riding"

@@ -8,3 +8,4 @@ drive = 55
 character = 60
 tone = 45
 gate = -66
+auto_level = "Riding"

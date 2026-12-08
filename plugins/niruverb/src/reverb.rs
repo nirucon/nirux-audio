@@ -298,6 +298,8 @@ pub struct Reverb {
     // Control state.
     space: usize,
     fade: Smooth,
+    /// Wiping the buffers for a new Space: the next index (MAX: not).
+    wipe: usize,
     scale: f32,
     log_rt: f32,
     low_mult: f32,
@@ -418,6 +420,7 @@ impl Reverb {
             hc_done: 0.0,
             space: usize::MAX,
             fade: Smooth::new(1.0),
+            wipe: usize::MAX,
             scale: 1.0,
             log_rt: 2.5f32.ln(),
             low_mult: 1.0,
@@ -442,6 +445,7 @@ impl Reverb {
 
     pub fn reset(&mut self) {
         self.clear();
+        self.wipe = usize::MAX;
         self.env = 0.0;
         self.first = true;
         self.left = 0;
@@ -450,6 +454,12 @@ impl Reverb {
     fn clear(&mut self) {
         self.tank.fill(0.0);
         self.apbuf.fill(0.0);
+        self.clear_small();
+    }
+
+    /// Everything but the two large buffers (those a Space change wipes a
+    /// slice at a time, see `wipe`).
+    fn clear_small(&mut self) {
         self.interp = [0.0; N];
         self.band_lo = [0.0; N];
         self.band_mid = [0.0; N];
@@ -477,7 +487,8 @@ impl Reverb {
         }
         self.space = s;
         let sp = &TABLE[s];
-        self.clear();
+        // The tank and the allpasses are clean here: new, reset or wiped.
+        self.clear_small();
         self.taps = [spaces::taps(sp, 0), spaces::taps(sp, 1)];
         self.a_lo = 1.0 - (-std::f32::consts::TAU * sp.low_hz / self.sr).exp();
         self.a_hi = 1.0 - (-std::f32::consts::TAU * sp.high_hz / self.sr).exp();
@@ -531,8 +542,28 @@ impl Reverb {
         if first {
             self.set_space(want);
         }
-        if want != self.space && self.fade.v <= 1e-4 {
-            self.set_space(want);
+        if want != self.space && self.fade.v <= 1e-4 && self.wipe == usize::MAX {
+            self.wipe = 0;
+        }
+        if self.wipe != usize::MAX {
+            // The old space's buffers are wiped over about 40 ms while the
+            // wet sound is out and nothing is written into them, instead of
+            // megabytes in one tick (a CPU spike on a Space change).
+            let (nt, na) = (self.tank.len(), self.apbuf.len());
+            let per = ((nt + na) as f32 * TICK as f32 / (0.04 * sr)) as usize + 1;
+            let end = (self.wipe + per).min(nt + na);
+            let (a, b) = (self.wipe, end);
+            if a < nt {
+                self.tank[a..b.min(nt)].fill(0.0);
+            }
+            if b > nt {
+                self.apbuf[a.max(nt) - nt..b - nt].fill(0.0);
+            }
+            self.wipe = end;
+            if end >= nt + na {
+                self.wipe = usize::MAX;
+                self.set_space(want);
+            }
         }
         let fade_step = TICK as f32 / (0.03 * sr);
         let target = if want == self.space {
@@ -834,7 +865,7 @@ impl Reverb {
                 let ab = &mut self.apbuf[i * asize..(i + 1) * asize];
                 let dv = read_lin(ab, amask, w, self.aplen[i]);
                 let vv = y + apg * dv;
-                ab[w & amask] = vv;
+                ab[w & amask] = if self.wipe == usize::MAX { vv } else { 0.0 };
                 z[i] = dv - apg * vv;
             }
             // Stage 3 (vectorises): three-band decay.
@@ -873,9 +904,10 @@ impl Reverb {
                 }
             }
             fwht16(&mut z);
+            let open = if self.wipe == usize::MAX { 1.0 } else { 0.0 };
             for i in 0..N {
                 let x = z[i] + dl * self.inj_l[i] + dr * self.inj_r[i];
-                self.tank[i * lsize + (w & lmask)] = x.clamp(-48.0, 48.0);
+                self.tank[i * lsize + (w & lmask)] = open * x.clamp(-48.0, 48.0);
             }
 
             // The wet sound.
@@ -939,6 +971,37 @@ pub(crate) mod tests {
 
     pub(crate) fn sharing() -> std::sync::RwLockReadGuard<'static, ()> {
         TIMING.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[test]
+    fn a_space_change_wipes_the_tank_over_many_ticks() {
+        // The audit found the whole tank (2.3 MB at 48 kHz) cleared in
+        // one control tick: a CPU spike. It is now wiped a slice per tick
+        // while the wet sound is out, and the new space starts clean.
+        let _g = sharing();
+        let sr = 48000.0;
+        let mut r = Reverb::new(sr);
+        let mut v = values(|_| {});
+        let noise: Vec<f32> = (0..48000)
+            .map(|i| ((i * 7919 % 997) as f32 / 498.0 - 1.0) * 0.3)
+            .collect();
+        let (mut a, mut b) = (noise.clone(), noise.clone());
+        r.process(&v, None, &mut a, &mut b);
+        v[SPACE] = ((v[SPACE] as usize + 3) % TABLE.len()) as f32;
+        let mut ticks_wiping = 0;
+        let mut blocks = 0;
+        while blocks < 400 {
+            let (mut a, mut b) = (vec![0.0f32; TICK], vec![0.0f32; TICK]);
+            r.process(&v, None, &mut a, &mut b);
+            if r.wipe != usize::MAX {
+                ticks_wiping += 1;
+            }
+            assert!(a.iter().chain(&b).all(|x| x.is_finite()));
+            blocks += 1;
+        }
+        assert_eq!(r.space, v[SPACE] as usize);
+        // About 40 ms of 32-sample ticks (60), never one tick.
+        assert!((20..100).contains(&ticks_wiping), "{ticks_wiping}");
     }
 
     fn values(f: impl Fn(&mut Vec<f32>)) -> Vec<f32> {

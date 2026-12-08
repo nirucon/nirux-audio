@@ -1,0 +1,8 @@
+# Strong reduction for dialogue in a noisy room. Learn first.
+name = "Deep Clean"
+category = "Noise"
+
+[params]
+denoise = 24
+threshold = 2
+smoothing = 70

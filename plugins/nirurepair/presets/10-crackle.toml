@@ -1,0 +1,6 @@
+# Dense small crackle (old records, bad cables).
+name = "Crackle"
+category = "Restore"
+
+[params]
+decrackle = 70

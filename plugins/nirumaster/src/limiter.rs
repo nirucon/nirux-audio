@@ -269,6 +269,8 @@ pub struct Limiter {
     pub peak_gr: f32,
     /// Counts samples to recompute the box sum (no drift).
     resum: usize,
+    /// The clipper after the drive, before detection (0.16).
+    clip: crate::clipper::Clipper,
 }
 
 /// Internal safety margin below the ceiling (dB).
@@ -305,12 +307,13 @@ impl Limiter {
             on_t: 1.0,
             peak_gr: 0.0,
             resum: 0,
+            clip: crate::clipper::Clipper::new(sr),
         }
     }
 
-    /// The look-ahead delay in samples.
+    /// The look-ahead delay and the clipper's, in samples.
     pub fn latency(&self) -> usize {
-        self.delay[0].len()
+        self.delay[0].len() + crate::saturation::OS_DELAY
     }
 
     pub fn reset(&mut self) {
@@ -326,6 +329,7 @@ impl Limiter {
         self.delay[0].fill(0.0);
         self.delay[1].fill(0.0);
         self.dpos = 0;
+        self.clip.reset();
     }
 
     pub fn update(&mut self, v: &[f32]) {
@@ -345,6 +349,7 @@ impl Limiter {
             self.release_ms
         };
         self.rel = coef(self.sr, ms.max(1.0));
+        self.clip.update(v);
     }
 
     pub fn jump(&mut self, v: &[f32]) {
@@ -352,6 +357,7 @@ impl Limiter {
         self.drive.v = self.drive_t;
         self.ceiling.v = self.ceiling_t;
         self.on.v = self.on_t;
+        self.clip.jump(v);
     }
 
     #[inline]
@@ -359,7 +365,7 @@ impl Limiter {
         let on = self.on.next(self.on_t);
         let drive = 1.0 + (self.drive.next(self.drive_t) - 1.0) * on;
         let ceiling = self.ceiling.next(self.ceiling_t);
-        let (l, r) = (l * drive, r * drive);
+        let (l, r) = self.clip.tick(l * drive, r * drive, ceiling);
         // Detection, K samples behind the input.
         let iv = self.det[0]
             .push(&self.table, l)

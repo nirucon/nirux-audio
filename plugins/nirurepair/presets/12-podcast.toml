@@ -1,0 +1,10 @@
+# Plosives, a little hum and room noise for a spoken voice.
+name = "Podcast Voice"
+category = "Voice"
+
+[params]
+deplosive = 50
+hum = "Auto"
+harmonics = "4"
+denoise = 10
+smoothing = 60

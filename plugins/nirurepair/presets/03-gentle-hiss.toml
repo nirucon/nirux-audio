@@ -1,0 +1,8 @@
+# A light touch on tape or preamp hiss; follows the floor if nothing was learned.
+name = "Gentle Hiss"
+category = "Noise"
+
+[params]
+denoise = 6
+threshold = 4
+smoothing = 60

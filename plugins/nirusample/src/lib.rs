@@ -363,6 +363,21 @@ impl NiruSample {
         self.engine.sample.is_some()
     }
 
+    /// Rendering faster than real time: wait (at most 30 s) until the
+    /// loader has read the sample the project names, so a bounce right
+    /// after opening a project does not start with the built-in sound.
+    fn wait_offline(&self) {
+        use std::sync::atomic::Ordering;
+        use std::time::{Duration, Instant};
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(30)
+            && self._loader.done.load(Ordering::Acquire)
+                != self.shared.strings_gen.load(Ordering::Acquire)
+        {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     fn take_sample(&mut self) {
         if !self.mail.pending() {
             self.fade = 1.0;
@@ -483,6 +498,9 @@ impl Plugin for NiruSample {
     }
 
     fn process(&mut self, values: &[f32], ctx: &Context, l: &mut [f32], r: &mut [f32]) {
+        if ctx.transport.offline {
+            self.wait_offline();
+        }
         // The track input arrives in l and r: the recorder and the meter
         // take it, then the instrument writes its own sound.
         let n = l.len().min(self.mon[0].len());

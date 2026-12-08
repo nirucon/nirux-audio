@@ -8,3 +8,4 @@ drive = 60
 character = 60
 tone = 50
 mix = 40
+auto_level = "Riding"

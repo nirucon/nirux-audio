@@ -1,0 +1,6 @@
+# Twelve dB down before a plugin that wants a lower level.
+name = "Gain Stage -12"
+category = "Gain"
+
+[params]
+trim = -12

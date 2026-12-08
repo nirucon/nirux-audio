@@ -214,7 +214,9 @@ pub const TONE_SECTIONS: usize = TONE_BASE + MATCH_BANDS;
 /// version from the same curve).
 pub fn tone_design(t: &ToneSettings, sr: f32) -> [Coefs; TONE_SECTIONS] {
     let mut c = [Coefs::IDENTITY; TONE_SECTIONS];
-    if t.lowcut > 10.5 {
+    // On above 10.5 Hz (10 is Off); 1 to 10 Hz only while it glides to
+    // or from Off (see ToneEq::update).
+    if t.lowcut > 10.5 || (1.0..10.0).contains(&t.lowcut) {
         let f = t.lowcut.min(sr * 0.2);
         c[0] = Coefs::high_pass(sr, f, 0.541_196_1);
         c[1] = Coefs::high_pass(sr, f, 1.306_563);
@@ -271,7 +273,9 @@ impl ToneEq {
     fn pack(t: &ToneSettings) -> [f32; PACK] {
         let m = &t.match_db;
         [
-            t.lowcut.max(10.0).ln(),
+            // Off glides to 1 Hz, so the high-pass leaves (and comes)
+            // far below the music instead of stepping at 10.6 Hz.
+            t.lowcut.max(1.0).ln(),
             t.low_freq.ln(),
             t.low_db + 0.0,
             t.mid_freq.ln(),
@@ -349,8 +353,8 @@ impl ToneEq {
         // notice changes); interpolate it with the low gain.
         let lowcut = c[0].v.exp();
         let g = ToneSettings {
-            lowcut: if t.lowcut > 10.5 || lowcut > 10.5 {
-                lowcut.max(10.6)
+            lowcut: if t.lowcut > 10.5 || lowcut > 1.5 {
+                lowcut.max(1.0)
             } else {
                 0.0
             },
@@ -1269,6 +1273,14 @@ pub struct Tape {
     drive: Smooth,
     cur: Option<(usize, usize, i32)>,
     eq_amt: Glide,
+    /// The top's two low-pass sections at 0.45 x the rate, ticking (and
+    /// thrown away) while the corner is above that and the real ones pass
+    /// the signal unchanged: when the corner comes down into the band,
+    /// they take over warm instead of ringing from silence (a click the
+    /// gate found). The output while they shadow is unchanged, bit for bit.
+    shadow: [[Section; 2]; 2],
+    /// The real sections filter (the corner is in the band).
+    lp_live: bool,
 }
 
 impl Tape {
@@ -1297,6 +1309,8 @@ impl Tape {
             drive: Smooth::new(1.0, coef(sr, 30.0)),
             cur: None,
             eq_amt: Glide::new(0.0, sr),
+            shadow: [[Section::default(); 2]; 2],
+            lp_live: false,
         };
         t.design(&TapeSettings::default(), 0.0);
         t
@@ -1317,6 +1331,9 @@ impl Tape {
             self.dc[ch].reset();
             self.hiss_f[ch].reset();
             for s in self.eq[ch].iter_mut() {
+                s.reset();
+            }
+            for s in self.shadow[ch].iter_mut() {
                 s.reset();
             }
             self.line[ch].fill(0.0);
@@ -1358,22 +1375,38 @@ impl Tape {
         // The top: from far above the band at amount 0 to the machine's corner.
         let corner = (sr * 0.49).min(30000.0);
         let f = (corner.ln() + (hf.min(corner).ln() - corner.ln()) * amt.min(1.0)).exp();
-        let (lp1, lp2) = if f >= sr * 0.45 {
-            (Coefs::IDENTITY, Coefs::IDENTITY)
-        } else {
+        let live = f < sr * 0.45;
+        let lp = |f: f32| {
             (
                 Coefs::low_pass(sr, f, 0.54),
                 Coefs::low_pass(sr, (f * 1.3).min(sr * 0.45), 1.2),
             )
         };
+        let (lp1, lp2) = if live {
+            lp(f)
+        } else {
+            (Coefs::IDENTITY, Coefs::IDENTITY)
+        };
+        let (sh1, sh2) = lp(sr * 0.45);
         for ch in 0..2 {
             self.pre[ch].c = pre;
             self.de[ch].c = de;
             self.eq[ch][0].c = bump_c;
             self.eq[ch][1].c = dip_c;
+            if live && !self.lp_live {
+                // The shadows take over with their state.
+                self.eq[ch][2] = self.shadow[ch][0];
+                self.eq[ch][3] = self.shadow[ch][1];
+            } else if !live && self.lp_live {
+                self.shadow[ch][0] = self.eq[ch][2];
+                self.shadow[ch][1] = self.eq[ch][3];
+            }
             self.eq[ch][2].c = lp1;
             self.eq[ch][3].c = lp2;
+            self.shadow[ch][0].c = sh1;
+            self.shadow[ch][1].c = sh2;
         }
+        self.lp_live = live;
     }
 
     pub fn jump(&mut self, s: &TapeSettings) {
@@ -1460,7 +1493,14 @@ impl Tape {
                         u + ((soft_tanh(u * d + b) - soft_tanh(b)) / d - u) * f
                     });
                     let y = self.de[ch].tick(y as f64);
-                    let y = cascade(&mut self.eq[ch], y);
+                    let y = if self.lp_live {
+                        cascade(&mut self.eq[ch], y)
+                    } else {
+                        let y2 = cascade(&mut self.eq[ch][..2], y);
+                        let sh = self.shadow[ch][0].tick(y2);
+                        self.shadow[ch][1].tick(sh);
+                        cascade(&mut self.eq[ch][2..], y2)
+                    };
                     let yd = self.dc[ch].tick(y);
                     v = y + (yd - y) * f as f64;
                     if hiss > 0.0 {

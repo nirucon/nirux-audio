@@ -1,0 +1,8 @@
+# Redraws peaks that were clipped at full scale.
+name = "De-clip"
+category = "Restore"
+
+[params]
+declip = 1
+clip_level = -0.3
+output = -3

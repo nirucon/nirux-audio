@@ -1,0 +1,8 @@
+# A recording clipped below full scale (a limiter or a converter at -3 dB).
+name = "De-clip Hot Recording"
+category = "Restore"
+
+[params]
+declip = 1
+clip_level = -3
+output = -3

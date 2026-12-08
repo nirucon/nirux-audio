@@ -1,0 +1,6 @@
+# A stereo source as mono (left and right summed).
+name = "Fold to Mono"
+category = "Channels"
+
+[params]
+mode = "Mono"

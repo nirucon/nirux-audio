@@ -1,0 +1,7 @@
+# North America and parts of Asia: 60 Hz and eight harmonics.
+name = "Hum 60 Hz"
+category = "Hum"
+
+[params]
+hum = "60 Hz"
+harmonics = "8"

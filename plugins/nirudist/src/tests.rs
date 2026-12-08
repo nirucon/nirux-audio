@@ -1138,3 +1138,30 @@ fn cost_is_low() {
         assert!(worst4 < 4.0, "{worst4} % of a core");
     }
 }
+
+/// Auto Level was a toggle up to 0.15 and is Static / Riding now: a saved
+/// project keeps what it had (Off was the calibrated makeup, now Static; On
+/// is Riding) and a new instance starts on Static.
+#[test]
+fn auto_level_states_from_0_15_keep_their_meaning() {
+    use niruaudio::preset::parse;
+    assert_eq!(
+        parse(&PARAMS, "[params]\nauto_level = 1\n").1[AUTO_LEVEL],
+        1.0
+    );
+    assert_eq!(
+        parse(&PARAMS, "[params]\nauto_level = 0\n").1[AUTO_LEVEL],
+        0.0
+    );
+    assert_eq!(
+        parse(&PARAMS, "[params]\nauto_level = true\n").1[AUTO_LEVEL],
+        1.0
+    );
+    assert_eq!(LEVEL_MODES[PARAMS[AUTO_LEVEL].default as usize], "Static");
+    for m in [0.0, 1.0] {
+        let mut v = defaults();
+        v[AUTO_LEVEL] = m;
+        let t = niruaudio::preset::write(&PARAMS, &[], &v);
+        assert_eq!(parse(&PARAMS, &t).1[AUTO_LEVEL], m, "{t}");
+    }
+}

@@ -1,0 +1,6 @@
+# Less side: a busy stereo part sits further back.
+name = "Narrower"
+category = "Width"
+
+[params]
+width = 60

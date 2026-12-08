@@ -1,0 +1,6 @@
+# Back from mid and side to left and right (after M/S Encode).
+name = "M/S Decode"
+category = "M/S"
+
+[params]
+mode = "M/S Decode"

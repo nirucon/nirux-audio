@@ -7,3 +7,4 @@ mode = "Velcro"
 drive = 70
 character = 75
 tone = 50
+auto_level = "Riding"

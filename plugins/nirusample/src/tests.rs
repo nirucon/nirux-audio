@@ -1248,3 +1248,36 @@ fn classic_is_band_limited_far_above_the_root() {
     let f = peak_hz(&l[2000..10192], SR);
     assert!((f / (4.0 * f0) - 1.0).abs() < 0.01, "{f}");
 }
+
+#[test]
+fn an_offline_render_waits_for_the_sample() {
+    let _s = serial();
+    let dir = std::env::temp_dir().join(format!("nirusample-offline-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("tone.wav");
+    std::fs::write(
+        &path,
+        wav::write(44100, 16, false, &[sine(220.0, 1.0, 44100.0, 0.5)]),
+    )
+    .unwrap();
+    let shared = niruaudio::plugin::new_shared::<NiruSample>();
+    let mut p = NiruSample::new(SR, 512, shared.clone());
+    shared.set_string(0, &path.to_string_lossy());
+    let ctx = Context {
+        transport: Transport {
+            offline: true,
+            ..Transport::default()
+        },
+        shared: &shared,
+        sample_rate: SR,
+        notes: &[],
+        block_offset: 0,
+        sidechain: None,
+    };
+    let mut l = vec![0.0; 512];
+    let mut r = vec![0.0; 512];
+    // The first offline block already has the sample: no sleeping here.
+    p.process(&defaults(), &ctx, &mut l, &mut r);
+    assert!(p.has_sample());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

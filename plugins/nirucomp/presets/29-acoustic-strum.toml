@@ -11,3 +11,4 @@ release = 120
 knee = 6
 key_hpf = 100
 punch = 25
+auto_makeup = "Riding"

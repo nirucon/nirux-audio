@@ -217,7 +217,8 @@ impl Delay {
             wow: 0.0,
             primed: false,
             cleared: true,
-            wgain: 1.0,
+            // The line starts empty: the first echo fades in too.
+            wgain: 0.0,
             sr,
         }
     }

@@ -10,3 +10,4 @@ attack = 3
 release = 500
 auto_release = 1
 knee = 6
+auto_makeup = "Riding"

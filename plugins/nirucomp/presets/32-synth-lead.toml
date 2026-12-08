@@ -10,3 +10,4 @@ attack = 5
 release = 100
 knee = 4
 drive = 15
+auto_makeup = "Riding"

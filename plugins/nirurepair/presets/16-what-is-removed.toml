@@ -1,0 +1,9 @@
+# Vinyl settings with Delta on: hear only what is taken away.
+name = "What Is Removed"
+category = "Check"
+
+[params]
+declick = 60
+decrackle = 40
+denoise = 6
+delta = 1

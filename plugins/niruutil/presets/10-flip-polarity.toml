@@ -1,0 +1,7 @@
+# Both channels inverted: line up a mic with another.
+name = "Flip Polarity"
+category = "Polarity"
+
+[params]
+invert_l = 1
+invert_r = 1

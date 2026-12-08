@@ -177,6 +177,10 @@ pub struct NiruNam {
     fade: Ramp,
     fade_state: Fade,
     cab_live: bool,
+    /// The cabinet a new one crosses over from (30 ms), and the cross.
+    cab_prev: Option<Box<CabEngine>>,
+    cab_xf: Ramp,
+    wet_prev: [Vec<f32>; 2],
     /// Mono in the last block; after a switch to stereo, samples since it
     /// (the right side fades over from the left while its own model,
     /// filters and cabinet, idle in mono, settle).
@@ -240,8 +244,26 @@ impl NiruNam {
                 self.bypass[c].reset();
             }
         }
-        if self.cab_box.take(&mut self.cab) {
-            self.cab_live = false;
+        // A new cabinet (or none) while one sounds crosses over from it in
+        // 30 ms; otherwise it comes in at once.
+        if self.cab_prev.is_some() && !self.cab_xf.is_moving() {
+            // The cross is over: the old one goes back to the loader.
+            self.cab_box.give_back(&mut self.cab_prev);
+        }
+        if self.cab_box.pending() && self.cab_prev.is_none() {
+            let sounding =
+                self.cab.is_some() && (self.cab_mix.is_moving() || self.cab_mix.value() > 0.0);
+            if sounding {
+                let mut incoming = None;
+                if self.cab_box.take(&mut incoming) {
+                    self.cab_prev = std::mem::replace(&mut self.cab, incoming);
+                    self.cab_live = false;
+                    self.cab_xf.reset(0.0);
+                    self.cab_xf.set(1.0);
+                }
+            } else if self.cab_box.take(&mut self.cab) {
+                self.cab_live = false;
+            }
         }
         let latency = self.amp.as_ref().map(|a| a.latency).unwrap_or(self.latency);
         // Smoothed gains.
@@ -292,17 +314,33 @@ impl NiruNam {
         }
         // The cabinet, crossfaded when switched.
         let cab_active = self.cab_mix.is_moving() || self.cab_mix.value() > 0.0;
-        if let (Some(cab), true) = (self.cab.as_mut(), cab_active) {
-            if !self.cab_live {
-                cab.conv.reset();
-                self.cab_live = true;
-            }
+        let crossing = self.cab_prev.is_some() && self.cab_xf.is_moving();
+        if cab_active && (self.cab.is_some() || crossing) {
             let [wl, wr] = &mut self.wet;
             wl[..n].copy_from_slice(l);
             if chans == 2 {
                 wr[..n].copy_from_slice(r);
             }
-            cab.conv.process(&mut wl[..n], &mut wr[..n], mono);
+            if let Some(cab) = self.cab.as_mut() {
+                if !self.cab_live {
+                    cab.conv.reset();
+                    self.cab_live = true;
+                }
+                cab.conv.process(&mut wl[..n], &mut wr[..n], mono);
+            }
+            if let (Some(prev), true) = (self.cab_prev.as_mut(), crossing) {
+                let [pl, pr] = &mut self.wet_prev;
+                pl[..n].copy_from_slice(l);
+                if chans == 2 {
+                    pr[..n].copy_from_slice(r);
+                }
+                prev.conv.process(&mut pl[..n], &mut pr[..n], mono);
+                for k in 0..n {
+                    let w = self.cab_xf.next();
+                    wl[k] = pl[k] + w * (wl[k] - pl[k]);
+                    wr[k] = pr[k] + w * (wr[k] - pr[k]);
+                }
+            }
             for k in 0..n {
                 let m = self.cab_mix.next();
                 l[k] += m * (wl[k] - l[k]);
@@ -410,6 +448,9 @@ impl Plugin for NiruNam {
             fade: Self::ramp(sr, 12.0, 1.0),
             fade_state: Fade::Steady,
             cab_live: false,
+            cab_prev: None,
+            cab_xf: Self::ramp(sr, 30.0, 1.0),
+            wet_prev: [vec![0.0; MAXB], vec![0.0; MAXB]],
             was_mono: false,
             widen: WIDEN_END,
             #[cfg(test)]

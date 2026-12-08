@@ -1,0 +1,6 @@
+# More side, the same mid: a wider image without a delay.
+name = "Wider"
+category = "Width"
+
+[params]
+width = 140

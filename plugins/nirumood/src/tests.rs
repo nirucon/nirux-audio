@@ -1391,3 +1391,77 @@ fn exp2_matches_the_library_for_cutoffs() {
         assert!((exp2(x) / x.exp2() - 1.0).abs() < 1e-5);
     }
 }
+
+#[test]
+/// The gate swept Delay Mix up from 0 and found a step where the first
+/// echo arrived: a new line started at full level (fixed in 0.16).
+fn turning_the_echo_up_does_not_click() {
+    let sr = 48000.0;
+    let n = 96000;
+    let a = 24000;
+    let b = 84000;
+    let half = (b - a) / 2;
+    let d2 = |x: &[f32]| -> (f32, usize) {
+        let mut m = (0.0f32, 0usize);
+        for i in 2..x.len() {
+            let d = (x[i] - 2.0 * x[i - 1] + x[i - 2]).abs();
+            if d > m.0 {
+                m = (d, i);
+            }
+        }
+        m
+    };
+    let mut refmax = 0.0f32;
+    for mix in [0.0f32, 25.0, 50.0, 75.0, 100.0] {
+        let mut v = defaults();
+        v[DELAY_MIX] = mix;
+        let mut s = Engine::new(sr);
+        let ev = vec![on(0, 48), on(0, 55), on(0, 60)];
+        let (l, _) = render_with(&mut s, &v, &ev, n, 256, Transport::default());
+        refmax = refmax.max(d2(&l[a..b]).0);
+    }
+    let mut v = defaults();
+    v[DELAY_MIX] = 0.0;
+    let mut s = Engine::new(sr);
+    let mut l = vec![0.0; n];
+    let mut r = vec![0.0; n];
+    let mut pos = 0;
+    let mut first = true;
+    while pos < n {
+        let end = (pos + 32).min(n);
+        if pos >= a && pos < b {
+            let x = if pos < a + half {
+                (pos - a) as f32 / half as f32
+            } else {
+                1.0 - (pos - a - half) as f32 / half as f32
+            };
+            v[DELAY_MIX] = 100.0 * x;
+        }
+        let notes: Vec<Note> = if first {
+            [48u8, 55, 60]
+                .iter()
+                .map(|k| Note {
+                    offset: 0,
+                    kind: NoteKind::On {
+                        key: *k,
+                        velocity: 0.8,
+                    },
+                    channel: 0,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        first = false;
+        s.process(
+            &v,
+            &Transport::default(),
+            &notes,
+            &mut l[pos..end],
+            &mut r[pos..end],
+        );
+        pos = end;
+    }
+    let (m, _) = d2(&l[a..b]);
+    assert!(m < 2.0 * refmax, "{m} against {refmax}");
+}

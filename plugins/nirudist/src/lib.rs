@@ -136,9 +136,9 @@ pub fn editor_spec() -> EditorSpec {
             group(788.0, gy, 176.0, gh, "Output"),
             knob(MIX, 832.0, r1, SMALL, "Mix"),
             knob(OUTPUT, 920.0, r1, 46.0, "Output"),
-            Widget::Toggle {
+            Widget::Switch {
                 param: AUTO_LEVEL,
-                rect: R::new(812.0, r2 - 11.0, 128.0, 22.0),
+                rect: R::new(800.0, r2 - 11.0, 152.0, 22.0),
                 label: "Auto level",
             },
         ],

@@ -10,6 +10,15 @@ pub const AUTO_RELEASE: usize = 5;
 pub const KNEE: usize = 6;
 pub const MAKEUP: usize = 7;
 pub const AUTO_MAKEUP: usize = 8;
+/// Auto makeup: Off, Riding (the measured level match, the On of 0.15 and
+/// earlier, so saved projects keep it) and Static (from the curve; it never
+/// moves with the music). New instances start on Static.
+pub const MAKEUP_MODES: &[&str] = &["Off", "Riding", "Static"];
+pub const MK_RIDING: usize = 1;
+pub const MK_STATIC: usize = 2;
+/// The detector level Static makeup is worked out for: a loud track's
+/// peaks (dBFS).
+pub const STATIC_MK_REF_DB: f32 = -10.0;
 pub const MIX: usize = 9;
 pub const DRIVE: usize = 10;
 pub const ALL_IN: usize = 11;
@@ -80,8 +89,14 @@ pub static PARAMS: [ParamInfo; COUNT] = [
         .help("Width of the soft bend at threshold"),
     ParamInfo::float("makeup", "Makeup", "Makeup", -12.0, 24.0, 0.0, Unit::Db)
         .help("Gain after compression (or trim)"),
-    ParamInfo::toggle("auto_makeup", "Auto Makeup", "Auto Mk", true)
-        .help("Measured level match, in = out"),
+    ParamInfo::choice(
+        "auto_makeup",
+        "Auto Makeup",
+        "Auto Mk",
+        MAKEUP_MODES,
+        MK_STATIC,
+    )
+    .help("Off, riding level match, or static"),
     ParamInfo::float("mix", "Mix", "Mix", 0.0, 100.0, 100.0, Unit::Percent)
         .help("Dry and compressed blend (parallel)"),
     ParamInfo::float("drive", "Drive", "Drive", 0.0, 100.0, 0.0, Unit::Percent)

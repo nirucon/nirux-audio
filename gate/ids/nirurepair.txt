@@ -1,0 +1,13 @@
+0	Denoise	0	40	0
+1	Learn Noise	0	1	1
+2	Threshold	-12	12	0
+3	Smoothing	0	100	0
+4	Hum	0	3	1
+5	Harmonics	0	11	1
+6	De-click	0	100	0
+7	De-crackle	0	100	0
+8	De-plosive	0	100	0
+9	De-clip	0	1	1
+10	Clip Level	-24	0	0
+11	Listen to Removed	0	1	1
+12	Output	-12	12	0

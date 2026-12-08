@@ -340,6 +340,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nirurepair"
+version = "0.15.0"
+dependencies = [
+ "niruaudio",
+]
+
+[[package]]
 name = "nirusample"
 version = "0.15.0"
 dependencies = [
@@ -393,6 +400,13 @@ dependencies = [
 
 [[package]]
 name = "nirutuner"
+version = "0.15.0"
+dependencies = [
+ "niruaudio",
+]
+
+[[package]]
+name = "niruutil"
 version = "0.15.0"
 dependencies = [
  "niruaudio",

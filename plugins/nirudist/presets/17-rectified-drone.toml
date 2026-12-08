@@ -7,3 +7,4 @@ mode = "Octave"
 drive = 40
 character = 85
 tone = 55
+auto_level = "Riding"

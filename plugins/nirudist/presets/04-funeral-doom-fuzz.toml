@@ -10,3 +10,4 @@ tone = 35
 gate = -66
 post_low = 2
 high_cut = 7000
+auto_level = "Riding"

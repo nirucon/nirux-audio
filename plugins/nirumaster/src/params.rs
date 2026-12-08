@@ -54,8 +54,10 @@ pub const DITHER_SHAPE: usize = 48;
 // 8, 9. Metering and compare
 pub const TARGET: usize = 49;
 pub const COMPARE: usize = 50;
+// 6b. The clipper before the limiter (0.16)
+pub const LIM_CLIP: usize = 51;
 
-pub const N_PARAMS: usize = 51;
+pub const N_PARAMS: usize = 52;
 
 pub const PHASES: &[&str] = &["Minimum", "Linear"];
 pub const LOWCUT_SLOPES: &[&str] = &["12", "24", "48"];
@@ -341,6 +343,16 @@ pub static PARAMS: [ParamInfo; N_PARAMS] = [
         .help("Loudness the meter aims for"),
     ParamInfo::choice("compare", "Compare", "Compare", COMPARES, 0)
         .help("Matched: same loudness, fair compare"),
+    ParamInfo::float(
+        "lim_clip",
+        "Limiter Clipper",
+        "Clip",
+        0.0,
+        100.0,
+        0.0,
+        Unit::Percent,
+    )
+    .help("Shaves peaks before the limiter"),
 ];
 
 /// The default values.

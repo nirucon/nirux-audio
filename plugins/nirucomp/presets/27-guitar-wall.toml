@@ -10,3 +10,4 @@ attack = 25
 release = 150
 knee = 10
 key_hpf = 120
+auto_makeup = "Riding"

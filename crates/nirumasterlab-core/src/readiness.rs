@@ -207,6 +207,73 @@ fn side_fix(sides: &[(String, Vec<usize>)], k: usize, lengths: &[f64], max: f64)
 }
 
 /// The preflight of one deliverable.
+/// The CD's codes and CD-Text, checked before the render by the same
+/// rules the render applies (`cd::red_book_checks`): an invalid UPC/EAN or
+/// ISRC (the DDP writer refuses them), duplicate ISRCs, CD-Text that
+/// ISO-8859-1 cannot carry or that needs more than one block. Before 0.16
+/// these were found only after the whole render.
+fn disc_codes_and_text(p: &Project) -> Vec<Issue> {
+    use crate::cd::{normalize_isrc, normalize_upc, CdTrack, Disc};
+    let d = &p.deliver;
+    let n = p.tracks.len();
+    // Positions stand in (one minute a track): only the code and text
+    // checks are taken.
+    let step = 75 * 60;
+    let mut disc = Disc {
+        upc_ean: normalize_upc(&p.album.upc),
+        total_sectors: (n as u32 + 1) * step,
+        ..Default::default()
+    };
+    if d.cd_text {
+        disc.title = p.album.title.clone();
+        disc.performer = p.album.artist.clone();
+        disc.genre = p.album.genre.clone();
+        disc.message = p.album.comment.clone();
+    }
+    for (i, t) in p.tracks.iter().enumerate() {
+        let start = i as u32 * step + 150;
+        let mut tr = CdTrack {
+            isrc: normalize_isrc(&t.isrc),
+            pregap_start: if i == 0 { 0 } else { start - 150 },
+            start,
+            ..Default::default()
+        };
+        if d.cd_text {
+            tr.title = t.name();
+            tr.performer = if t.artist.is_empty() {
+                p.album.artist.clone()
+            } else {
+                t.artist.clone()
+            };
+            tr.composer = t.composer.clone();
+        }
+        disc.tracks.push(tr);
+    }
+    let taken = [
+        "cd.isrc_syntax",
+        "cd.isrc_duplicate",
+        "cd.upc",
+        "cd.cdtext_charset",
+        "cd.cdtext_size",
+        "cd.cdtext_field_length",
+    ];
+    crate::cd::red_book_checks(&disc)
+        .into_iter()
+        .filter(|c| taken.contains(&c.code) && matches!(c.level, Level::Warn | Level::Fail))
+        .map(|c| {
+            let mut x = Issue::new(c.level, c.code, c.message, None);
+            x.hint = match c.code {
+                "cd.isrc_syntax" | "cd.isrc_duplicate" => {
+                    "Twelve characters, like SEABC2600001, one per track (Album page)".into()
+                }
+                "cd.upc" => "13 digits, or 12 for a UPC-A (Album page)".into(),
+                _ => "Shorten or change the text (Album page)".into(),
+            };
+            x
+        })
+        .collect()
+}
+
 fn preflight(kind: Kind, inp: &Input) -> Vec<Issue> {
     let p = inp.project;
     let d = &p.deliver;
@@ -226,6 +293,32 @@ fn preflight(kind: Kind, inp: &Input) -> Vec<Issue> {
         .fold(f32::NEG_INFINITY, f32::max);
     match kind {
         Kind::Digital => {
+            // Encoders the render would miss (it would warn only at the end).
+            let missing = [
+                (
+                    d.mp3,
+                    crate::codec::have_lame() || crate::codec::ffmpeg_has_mp3(),
+                    "mp3.encoder",
+                    "MP3 is on but there is no encoder: install lame (or ffmpeg)",
+                ),
+                (
+                    d.aac,
+                    crate::codec::ffmpeg_has_aac(),
+                    "aac.encoder",
+                    "AAC is on but there is no encoder: install ffmpeg",
+                ),
+                (
+                    d.opus,
+                    crate::codec::ffmpeg_has_opus(),
+                    "opus.encoder",
+                    "Opus is on but there is no encoder: install ffmpeg with libopus",
+                ),
+            ];
+            for (on, have, code, text) in missing {
+                if on && !have {
+                    v.push(Issue::new(Level::Warn, code, text.into(), None));
+                }
+            }
             let ceiling = deliver::digital_ceiling(d.digital_ceiling, target);
             for (i, a) in &measured {
                 if a.true_peak > -0.1 {
@@ -320,20 +413,7 @@ fn preflight(kind: Kind, inp: &Input) -> Vec<Issue> {
                     ));
                 }
             }
-            for (i, t) in p.tracks.iter().enumerate() {
-                if !t.isrc.trim().is_empty()
-                    && !crate::cd::valid_isrc(&crate::cd::normalize_isrc(&t.isrc))
-                {
-                    let mut x = Issue::new(
-                        Level::Warn,
-                        "cd.isrc_syntax",
-                        format!("{}: the ISRC {:?} is not valid", names[i], t.isrc),
-                        None,
-                    );
-                    x.hint = "Twelve characters, like SEABC2600001 (Album page)".into();
-                    v.push(x);
-                }
-            }
+            v.extend(disc_codes_and_text(p));
             for (i, a) in &measured {
                 if a.true_peak > d.cd_ceiling.min(-0.1) + 1.0 {
                     v.push(Issue::new(
@@ -720,6 +800,39 @@ mod tests {
             lengths: lens,
             reports: None,
         }
+    }
+
+    #[test]
+    fn bad_codes_and_text_show_before_the_render() {
+        let mut p = project(3);
+        p.deliver.cd = true;
+        p.deliver.cd_text = true;
+        p.album.upc = "1234567890123".into();
+        p.tracks[0].isrc = "SEABC2600001".into();
+        p.tracks[1].isrc = "SE-ABC-26-00001".into();
+        p.tracks[2].isrc = "bad".into();
+        p.album.title = "Dubbel \u{4e2d}".into();
+        let codes: Vec<(&str, Level)> = disc_codes_and_text(&p)
+            .iter()
+            .map(|i| (i.code, i.level))
+            .collect();
+        for want in [
+            "cd.upc",
+            "cd.isrc_duplicate",
+            "cd.isrc_syntax",
+            "cd.cdtext_charset",
+        ] {
+            assert!(
+                codes.iter().any(|c| c.0 == want),
+                "{want} missing: {codes:?}"
+            );
+        }
+        let mut ok = project(2);
+        ok.deliver.cd = true;
+        ok.tracks[0].isrc = "SEABC2600001".into();
+        ok.tracks[1].isrc = "SEABC2600002".into();
+        ok.album.upc = "036000291452".into();
+        assert!(disc_codes_and_text(&ok).is_empty());
     }
 
     #[test]

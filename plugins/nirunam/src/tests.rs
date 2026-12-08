@@ -552,3 +552,70 @@ fn switching_mono_to_stereo_does_not_jump() {
     assert!(before > now + 20.0, "{before} {now}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_new_cabinet_crosses_over_without_a_click() {
+    let sr = 48000.0;
+    let (da, db) = (tmp("cab-a"), tmp("cab-b"));
+    // Smooth responses (a noise burst would hide a click in its own).
+    let smooth = |dir: &std::path::Path, f: f32, tau: f32| {
+        let ir: Vec<f32> = (0..2400)
+            .map(|k| {
+                let t = k as f32;
+                0.05 * (-t / tau).exp() * (std::f32::consts::TAU * f * t / 48000.0).cos()
+            })
+            .collect();
+        let p = dir.join("cab.wav");
+        std::fs::write(&p, wav::write(48000, 24, false, &[ir])).unwrap();
+        p.to_string_lossy().into_owned()
+    };
+    let a = smooth(&da, 300.0, 200.0);
+    let b = smooth(&db, 900.0, 90.0);
+    let mut rig = Rig::new(sr);
+    rig.set(params::NORMALIZE, 0.0);
+    rig.load(1, &a);
+    let d2 = |x: &[f32]| {
+        x.windows(3)
+            .map(|w| (w[2] - 2.0 * w[1] + w[0]).abs())
+            .fold(0.0f32, f32::max)
+    };
+    let tone = sine(sr, 220.0, -12.0, 48000);
+    let (mut l, mut r) = (tone.clone(), tone.clone());
+    rig.run(&mut l, &mut r);
+    let steady = d2(&l[24000..]);
+    // Switch while the tone plays.
+    rig.shared.set_string(1, &b);
+    let mut out = Vec::new();
+    let mut k = 0;
+    let start = Instant::now();
+    let addr = |rig: &Rig| rig.p.cab.as_ref().map(|c| &**c as *const _ as usize);
+    let first = addr(&rig);
+    let mut seen = false;
+    let mut after = 0;
+    while after < 24000 {
+        let mut l: Vec<f32> = (0..256).map(|i| tone[(k * 256 + i) % 48000]).collect();
+        // The tone's period divides 48000: the loop is seamless.
+        let mut r = l.clone();
+        rig.run(&mut l, &mut r);
+        out.extend_from_slice(&l);
+        k += 1;
+        seen |= addr(&rig) != first;
+        if seen {
+            after += 256;
+        } else {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "the new cabinet did not arrive"
+        );
+    }
+    let (mut l, mut r) = (tone.clone(), tone.clone());
+    rig.run(&mut l, &mut r);
+    let steady = steady.max(d2(&l[24000..]));
+    let switched = d2(&out);
+    // Before 0.16 the switch stepped: 0.47 against 0.001.
+    assert!(switched < 3.0 * steady, "{switched} against {steady}");
+    std::fs::remove_dir_all(&da).unwrap();
+    std::fs::remove_dir_all(&db).unwrap();
+}

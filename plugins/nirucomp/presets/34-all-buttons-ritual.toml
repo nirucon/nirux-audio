@@ -11,3 +11,4 @@ attack = 0.05
 release = 120
 knee = 0
 drive = 50
+auto_makeup = "Riding"

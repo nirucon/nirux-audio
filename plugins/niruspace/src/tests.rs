@@ -713,3 +713,56 @@ fn mono_spread_widens_a_mono_file() {
     let (s2, _) = side_share(&v);
     assert!(s2 > 2.5 * s1, "{s1} {s2}");
 }
+
+#[test]
+fn a_rebuilt_response_leaves_no_hole_in_the_tail() {
+    // The audit found that changing Decay (any rebuild) started the new
+    // response with an empty history while the old one heard silence:
+    // the tail fell away and built up again.
+    let sr = 48000.0;
+    let mut v = defaults();
+    v[MIX] = 100.0;
+    v[DECAY] = PARAMS[DECAY].max;
+    let (mut p, shared) = plugin_with(sr, &v, None);
+    let mut seed = 1u32;
+    let mut noise = |n: usize| -> Vec<f32> {
+        (0..n)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                0.2 * ((seed as f32 / u32::MAX as f32) * 2.0 - 1.0)
+            })
+            .collect()
+    };
+    let rms = |x: &[f32]| (x.iter().map(|s| s * s).sum::<f32>() / x.len() as f32).sqrt();
+    let block = 512;
+    let mut steady = Vec::new();
+    for _ in 0..(3.0 * sr) as usize / block {
+        let mut l = noise(block);
+        let mut r = l.clone();
+        run(&mut p, &shared, sr, &mut l, &mut r, block);
+        steady.extend_from_slice(&l);
+    }
+    let level = rms(&steady[steady.len() - 24000..]);
+    shared.set(DECAY, PARAMS[DECAY].max * 0.8);
+    let mut after = Vec::new();
+    let mut swapped = false;
+    let t = Instant::now();
+    while after.len() < (4.0 * sr) as usize {
+        let mut l = noise(block);
+        let mut r = l.clone();
+        run(&mut p, &shared, sr, &mut l, &mut r, block);
+        swapped |= p.old.is_some();
+        after.extend_from_slice(&l);
+        if after.len() < (1.0 * sr) as usize {
+            // Give the loader time to rebuild while the music plays.
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(t.elapsed() < Duration::from_secs(60));
+    }
+    let worst = after.chunks(2400).map(rms).fold(f32::MAX, f32::min);
+    let dip = 20.0 * (worst / level).log10();
+    assert!(swapped, "no rebuild happened");
+    assert!(dip > -2.5, "the tail fell by {dip:.1} dB");
+}

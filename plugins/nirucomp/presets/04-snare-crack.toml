@@ -12,3 +12,4 @@ knee = 2
 drive = 25
 punch = 40
 key_hpf = 150
+auto_makeup = "Riding"

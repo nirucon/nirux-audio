@@ -11,3 +11,4 @@ release = 400
 knee = 6
 drive = 60
 thick = 30
+auto_makeup = "Riding"

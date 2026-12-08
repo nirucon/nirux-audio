@@ -10,3 +10,4 @@ tone = 55
 tight = 70
 gate = -62
 high_cut = 9000
+auto_level = "Riding"

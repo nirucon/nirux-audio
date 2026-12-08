@@ -8,3 +8,4 @@ drive = 70
 character = 80
 tone = 40
 high_cut = 8000
+auto_level = "Riding"

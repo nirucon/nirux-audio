@@ -9,3 +9,4 @@ ratio = 20
 attack = 100
 release = 2500
 knee = 6
+auto_makeup = "Riding"

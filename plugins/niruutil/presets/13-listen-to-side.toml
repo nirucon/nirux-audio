@@ -1,0 +1,6 @@
+# Only the side: reverb, wide parts and phase problems.
+name = "Listen to Side"
+category = "Check"
+
+[params]
+mode = "Side"

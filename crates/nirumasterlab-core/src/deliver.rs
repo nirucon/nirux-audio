@@ -9,13 +9,13 @@ use crate::analysis::Analysis;
 use crate::checks::Check;
 
 /// The digital true-peak ceiling: the project's, or automatic (-1 dBTP,
-/// -2 dBTP for masters louder than -12 LUFS: dense masters overshoot
-/// more in lossy codecs, measured up to 1.5 dB on a -10.5 LUFS doom
-/// master in AAC).
+/// -2 dBTP for masters louder than -14 LUFS, as Spotify asks: dense
+/// masters overshoot more in lossy codecs, measured up to 1.5 dB on a
+/// -10.5 LUFS doom master in AAC). Before 0.16 the line was -12 LUFS.
 pub fn digital_ceiling(setting: f32, target: f32) -> f32 {
     if setting < 0.0 {
         setting
-    } else if target > -12.0 {
+    } else if target > -14.0 {
         -2.0
     } else {
         -1.0

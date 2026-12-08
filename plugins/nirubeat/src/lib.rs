@@ -292,6 +292,25 @@ impl NiruBeat {
         self.boxes.iter().any(|b| b.pending())
     }
 
+    /// Rendering faster than real time (a bounce or a freeze): there is no
+    /// deadline, so wait until the loader has read every sample the
+    /// project names instead of playing the synthesised voices at the
+    /// start of the render. Bounded (30 s), so a stuck disk cannot hang
+    /// the host.
+    fn wait_offline(&self) {
+        use std::time::{Duration, Instant};
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(30)
+            && self._loader.done.load(std::sync::atomic::Ordering::Acquire)
+                != self
+                    .shared
+                    .strings_gen
+                    .load(std::sync::atomic::Ordering::Acquire)
+        {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     fn trigger(&mut self, values: &[f32], v: usize, vel: f32, accent: bool) {
         let p = |f| values[voice_param(v, f)];
         let sens = values[VELOCITY] * 0.01;
@@ -883,6 +902,9 @@ impl Plugin for NiruBeat {
                 s.pr = pr;
             }
             self.bus.prime(values[OUTPUT]);
+        }
+        if ctx.transport.offline {
+            self.wait_offline();
         }
         // New samples: wait until the voice's sample hits have ended.
         for v in 0..VOICES {

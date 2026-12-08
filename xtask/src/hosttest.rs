@@ -950,6 +950,92 @@ pub fn vst3(path: &str, gui: bool, params_table: &[HostParam]) {
             (ctrl.getParamNormalized(fp) - drive_norm).abs() < 1e-3,
             "a parameter change took effect",
         );
+        if instrument {
+            // MIDI controllers reach a VST3 instrument as hidden parameters
+            // the host finds through IMidiMapping.
+            let mm = comp.cast::<IMidiMapping>();
+            check(mm.is_some(), "IMidiMapping");
+            let mm = mm.unwrap();
+            let mut wheel: ParamID = 0;
+            let mut bend: ParamID = 0;
+            check(
+                mm.getMidiControllerAssignment(0, 0, 1, &mut wheel) == kResultTrue
+                    && mm.getMidiControllerAssignment(0, 0, 129, &mut bend) == kResultTrue
+                    && wheel != bend
+                    && wheel as usize >= params_table.len(),
+                "the mod wheel and pitch bend are mapped",
+            );
+            let mut info: ParameterInfo = std::mem::zeroed();
+            let hidden = ParameterInfo_::ParameterFlags_::kIsHidden;
+            let listed = (0..count).any(|i| {
+                ctrl.getParameterInfo(i, &mut info) == kResultOk
+                    && info.id == bend
+                    && info.flags & hidden != 0
+            });
+            check(listed, "the controller parameters are listed, hidden");
+            // A held note with pitch bend up sounds different from one
+            // without.
+            let mut render = |bend_value: Option<f64>| -> Vec<f32> {
+                let c = make();
+                let p = c.cast::<IAudioProcessor>().unwrap();
+                p.setupProcessing(&mut setup);
+                p.setBusArrangements(ins_arr.as_mut_ptr(), n_ins, outs_arr.as_mut_ptr(), n_outs);
+                c.setActive(1);
+                p.setProcessing(1);
+                let mut out = Vec::new();
+                for block in 0..40 {
+                    let changes = ComWrapper::new(Changes(match bend_value {
+                        Some(v) if block == 0 => vec![(bend, 0, v)],
+                        _ => Vec::new(),
+                    }));
+                    let cp = changes.as_com_ref::<IParameterChanges>().unwrap().as_ptr();
+                    let notes = ComWrapper::new(NoteList(if block == 0 {
+                        vec![(true, 57, 0)]
+                    } else {
+                        Vec::new()
+                    }));
+                    let ep = notes.as_com_ref::<IEventList>().unwrap().as_ptr();
+                    let mut data = ProcessData {
+                        processMode: ProcessModes_::kRealtime as int32,
+                        symbolicSampleSize: SymbolicSampleSizes_::kSample32 as int32,
+                        numSamples: n as int32,
+                        numInputs: n_ins,
+                        numOutputs: n_outs,
+                        inputs: inbs.as_mut_ptr(),
+                        outputs: outbs.as_mut_ptr(),
+                        inputParameterChanges: cp,
+                        outputParameterChanges: std::ptr::null_mut(),
+                        inputEvents: ep,
+                        outputEvents: std::ptr::null_mut(),
+                        processContext: std::ptr::null_mut(),
+                    };
+                    p.process(&mut data);
+                    out.extend_from_slice(&out_l);
+                }
+                c.setActive(0);
+                out
+            };
+            let plain = render(None);
+            let centre = render(Some(0.5));
+            let bent = render(Some(1.0));
+            let diff = |a: &[f32], b: &[f32]| {
+                a.iter()
+                    .zip(b)
+                    .map(|(x, y)| (x - y).abs())
+                    .fold(0.0f32, f32::max)
+            };
+            let level = plain.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            // Instruments that ignore bend (drums) only have to stay the same.
+            if level > 1e-3 && diff(&plain, &bent) > 1e-3 {
+                check(
+                    diff(&plain, &centre) < 1e-6,
+                    "pitch bend in the centre changes nothing",
+                );
+                println!("  ok   pitch bend reaches the sound");
+            } else {
+                println!("  --   pitch bend does not change this instrument's sound");
+            }
+        }
         let stream = ComWrapper::new(Stream {
             data: RefCell::new(Vec::new()),
             pos: std::cell::Cell::new(0),

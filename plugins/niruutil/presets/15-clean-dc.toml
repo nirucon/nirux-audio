@@ -1,0 +1,6 @@
+# Removes DC and sub-sonic drift from a recording.
+name = "Clean DC"
+category = "Repair"
+
+[params]
+dc = 1

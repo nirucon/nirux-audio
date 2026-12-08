@@ -1,0 +1,7 @@
+# Europe and most of the world: 50 Hz and eight harmonics.
+name = "Hum 50 Hz"
+category = "Hum"
+
+[params]
+hum = "50 Hz"
+harmonics = "8"

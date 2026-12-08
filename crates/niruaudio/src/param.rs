@@ -282,6 +282,12 @@ impl ParamInfo {
                 if let Some(i) = o.iter().position(|s| s.eq_ignore_ascii_case(t)) {
                     return Some(i as f32);
                 }
+                // A toggle that became a list keeps its saved words.
+                match t.to_ascii_lowercase().as_str() {
+                    "on" | "true" | "yes" => return Some(self.sanitize(1.0)),
+                    "off" | "false" | "no" => return Some(0.0),
+                    _ => {}
+                }
                 t.parse::<f32>().ok().map(|v| self.sanitize(v))
             }
             Kind::Toggle => match t.to_ascii_lowercase().as_str() {

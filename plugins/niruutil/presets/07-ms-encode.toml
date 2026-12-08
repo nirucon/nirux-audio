@@ -1,0 +1,6 @@
+# Mid on the left, side on the right, for M/S processing in between.
+name = "M/S Encode"
+category = "M/S"
+
+[params]
+mode = "M/S Encode"

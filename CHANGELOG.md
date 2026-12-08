@@ -24,6 +24,86 @@ An audit of every plugin (docs/AUDIT-2026-12.md) and an audio quality gate
   tools/ddp-check.py reads a DDP fileset independently of the writer.
 - `audiogate listen DIST OUT` renders blind, loudness matched listening
   packs.
+- VST3 instruments (NIRUSYNTH, NIRUMOOD, NIRUBEAT and the others with MIDI
+  in) take MIDI CC 0 to 127 and pitch bend through IMidiMapping, so hosts
+  that send CCs as parameters (Cubase, Bitwig, REAPER in VST3) reach them.
+- NIRUBEAT and NIRUSAMPLE: offline renders wait for their samples to load
+  (a bounce right after loading a kit or a sample was silent at the start).
+- NIRUSPACE: a new or rebuilt response (Decay, Size, a new file) crosses
+  over from the old one in 1.5 s on the live input, so the tail no longer
+  falls away and builds up again; Swap L/R crosses over in 10 ms.
+- NIRUNAM: a new cabinet crosses over from the old one in 30 ms (it was
+  switched at once, a click).
+- NIRUVERB: a Space change wipes the old room over about 40 ms while the
+  wet sound is faded out, instead of clearing megabytes in one go (a CPU
+  spike that could cause a dropout).
+- NIRUEQ: bells and shelves are matched to the analog curves (after
+  Vicanek) instead of the bilinear cookbook, so high bells and the High
+  band keep their width and level up to Nyquist at 44.1 and 48 kHz (a
+  12 kHz bell was squeezed and fell to 0 dB at the top). Low and middle
+  settings are unchanged; settings near the top of the range sound a
+  little brighter and wider, as the curve on the display always showed.
+- NIRUMASTERLAB:
+  - a NaN or inf in the input is silenced and a stage that blows up is
+    restarted, instead of poisoning the filters until the project is
+    reloaded;
+  - the Ready lights show an invalid UPC/EAN or ISRC, duplicate ISRCs,
+    CD-Text that ISO-8859-1 cannot carry or that is too long, and missing
+    MP3, AAC or Opus encoders before the render (they were found only
+    after a full render);
+  - a 32-bit float WAV master (Bits 32F: the master undithered; FLAC stays
+    24-bit);
+  - MP3 is encoded from the float master, not from the dithered (possibly
+    16-bit) WAV;
+  - delivered AAC uses ffmpeg's better sounding default coder, falling
+    back to the fast coder only when that keeps the decoded peaks lower
+    (the codec previews still use the fast coder, as platforms' encoders
+    behave);
+  - the automatic digital ceiling is -2 dBTP for targets louder than
+    -14 LUFS (it was -12 LUFS), as Spotify asks;
+  - the Tape stage and the low cut no longer click when swept.
+
+Two new plugins:
+
+- NIRUUTIL: gain, trim, polarity per channel, swap, mono, left, right, mid,
+  side, M/S encode and decode, width, bass mono, balance, a DC filter and a
+  mono check, with BS.1770 loudness (momentary, short-term, integrated),
+  true peak, correlation, a spectrum and a vectorscope. Zero latency.
+  CLAP, VST3 and LV2.
+- NIRUREPAIR: spectral denoise with a learned (and saved) noise profile,
+  hum removal (Auto, 50 Hz, 60 Hz, up to 12 harmonics), de-click,
+  de-crackle, de-plosive and de-clip, and a delta switch to hear what is
+  removed. A fixed, reported latency of 2304 samples. CLAP and VST3.
+
+New modes in existing plugins:
+
+- NIRUMASTER: a clipper before the limiter (Limiter Clipper, the Clip
+  knob). It shaves the sharpest peaks so the limiter works less: at 100 %
+  it clips at the ceiling, at 50 % 3 dB above it, at 0 it is off. Soft
+  knee, twice oversampled. Two presets: Clipped Loud and Punchy Clip
+  Stream. NIRUMASTER reports 4 samples more latency for it (hosts
+  compensate; a project without the clipper sounds as before).
+  NIRUMASTERLAB already had a soft clip before its limiter (Clip).
+
+Changed settings (old projects keep their sound):
+
+- NIRUCOMP Auto Makeup is now a list: Off, Riding (what On was: it rides the
+  level as it plays) and Static (a fixed makeup worked out from Threshold,
+  Ratio and Knee, which does not move with the music). Static is the
+  default for new instances. Saved projects and presets keep their stored
+  value: On loads as Riding, Off as Off (tested). Every factory preset that
+  had Auto Makeup on is Riding.
+- NIRUDIST Auto Level is now a list: Static (the calibrated level per
+  circuit, what Off was, the default) and Riding (what On was). Saved
+  projects keep their sound (tested).
+- NIRUDIST Mode has three more entries at the end of the list (Mix Tape,
+  Mix Tube and Mix Console). Projects keep their circuit, but a VST3
+  automation lane on Mode (stored as a fraction of the list) points at a
+  different circuit after the list grew: redraw Mode automation in VST3
+  projects. CLAP and LV2 store the circuit itself and are not affected.
+- Choice parameters read saved On, True and Yes as the second entry, and
+  Off, False and No as the first (a switch that became a list keeps its
+  meaning in saved projects).
 
 ## 0.15.0 (2026-12-05)
 

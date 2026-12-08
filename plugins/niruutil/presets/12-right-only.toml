@@ -1,0 +1,6 @@
+# The right channel on both sides.
+name = "Right Only"
+category = "Channels"
+
+[params]
+mode = "Right"

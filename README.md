@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.14.0, twenty-six plugins and the NIRUMASTERLAB app** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.15.0, twenty-eight plugins and the NIRUMASTERLAB app** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 
@@ -38,11 +38,13 @@ tracks and mixes.
 | [NIRUSTRIP](#nirustrip) | Vintage console channel strip: eight desks, preamp, transformers, EQ and dynamics | CLAP, VST3, LV2 |
 | [NIRUDRUMS](#nirudrums) | Sampled acoustic drums with multi-mic kits, a human drummer, 15 outputs and SFZ kits of your drum machines | CLAP, VST3 (instrument) |
 | [NIRUMASTERLAB](#nirumasterlab) | Mastering suite: an app for albums (timeline, CD markers, inserts, deliverables for digital, CD/DDP, vinyl and tape, CD burning) and a master bus plugin with eight macros | App, CLAP, VST3 |
+| [NIRUUTIL](#niruutil) | Utility and meters: gain, polarity, channels, M/S, width, bass mono, loudness, true peak, correlation, spectrum and vectorscope | CLAP, VST3, LV2 |
+| [NIRUREPAIR](#nirurepair) | Audio repair: spectral denoise with learn, hum removal, de-click, de-crackle, de-plosive and de-clip | CLAP, VST3 |
 
 Every plugin has presets grouped by use, A/B compare, your own presets, and
 no latency unless it says so (NIRUVOC's resonance suppressor, NIRUMASTER's
-look-ahead and linear-phase EQ, and NIRUNAM with a model at another sample
-rate). Each one costs a few percent of one
+look-ahead and linear-phase EQ, NIRUNAM with a model at another sample
+rate, and NIRUREPAIR). Each one costs a few percent of one
 CPU core at most; the numbers are in each plugin's notes.
 
 ## NIRUTAPE
@@ -459,7 +461,8 @@ Industrial and Crush, and three gentle Mix circuits for tracks and buses:
 Mix Tape (the lows saturate first), Mix Tube (even harmonics) and Mix
 Console (the highs saturate first). A gate and Tight before the drive, Low Keep that keeps
 the clean lows of a bass, oversampling (2, 4 or 8 times) with antiderivative
-anti-aliasing, and Auto Level so louder does not fool you. Put it before
+anti-aliasing, and Auto Level so louder does not fool you (Static, the
+calibrated level per circuit, or Riding, which follows the input). Put it before
 NIRUNAM for guitar and bass, or on synths, drums, vocals and buses.
 30 presets such as Swedish Chainsaw, Funeral Doom Fuzz, Sludge Bass,
 Industrial Snare Crush, Goth Bass Grit and Mix Tape Glue. [Notes](plugins/nirudist/NOTES.md)
@@ -487,8 +490,9 @@ aggressive, with All-in for the all-buttons smash), Opto (smooth, program
 dependent, for vocals and bass), Tube (vari-mu warmth for masters and pads)
 and Smash (crushes rooms and lets them breathe back). Punch lets the start
 of each hit through, Thick keeps the lows uncompressed, a sidechain key with
-high-pass and listen, link, look-ahead, auto release, honest auto makeup and
-a Mix for parallel compression. 37 presets such as Fat Kick, Fat Snare, Room
+high-pass and listen, link, look-ahead, auto release, auto makeup (Static
+from the settings, or Riding, which matches the level as it plays) and a
+Mix for parallel compression. 37 presets such as Fat Kick, Fat Snare, Room
 Smash, Parallel Drum Crush, NIRUBEAT Machine Bus, Kick Pump, Death Growl
 Wall, Goth Bass Pick and Funeral Swell. [Notes](plugins/nirucomp/NOTES.md)
 
@@ -847,6 +851,34 @@ Black Metal, Warm Reel to Reel, Transformer Warmth) and delivery presets
 such as Vinyl Doom. [Notes](plugins/nirumasterlab/NOTES.md)
 
 ![NIRUMASTERLAB, the deliverables](docs/screenshots/nirumasterlab-app-deliver.png)
+
+## NIRUUTIL
+
+![NIRUUTIL](docs/screenshots/niruutil.png)
+
+The utility for every track and bus, with no latency and next to no CPU:
+input Trim and output Gain, polarity per channel, Swap, a DC filter,
+Channels (Stereo, Mono, Left, Right, Mid, Side, M/S Encode and M/S Decode),
+Width (0 to 200 %), Bass Mono below a frequency, Balance and a Mono Check.
+The meters show loudness to EBU R 128 (momentary, short-term and
+integrated, which starts again when you press play), true peak, the
+correlation, a spectrum and a vectorscope. At its default settings the
+output is the input, bit for bit. 16 presets such as Mono Check, Bass Mono
+120, M/S Encode and Vinyl Ready. [Notes](plugins/niruutil/NOTES.md)
+
+## NIRUREPAIR
+
+![NIRUREPAIR](docs/screenshots/nirurepair.png)
+
+Repair for recordings: spectral Denoise from a learned noise profile (turn
+Learn on over a part with only noise; the profile is saved with the
+project) or by following the noise floor, Hum removal (Auto, 50 or 60 Hz
+with up to 12 harmonics), De-click, De-crackle, De-plosive and De-clip, and
+Delta to hear only what is removed. The latency is fixed at 2304 samples
+(48 ms at 48 kHz) and reported to the host. A first version for tracks and
+stems in real time. 16 presets such as Learn and Clean, Hum Away (Auto),
+Vinyl, Vocal Plosives, Podcast Voice and De-clip.
+[Notes](plugins/nirurepair/NOTES.md)
 
 ## The editor
 

@@ -1337,6 +1337,12 @@ fn deliver_page(c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
                 Opt::Bits(24),
                 "24-bit (streaming, download)",
             ),
+            (
+                "32F",
+                d.digital_bits == 32,
+                Opt::Bits(32),
+                "32-bit float WAV, the master undithered (FLAC stays 24-bit)",
+            ),
         ],
     );
     opt_row(

@@ -9,3 +9,4 @@ character = 60
 tone = 45
 low_keep = 150
 gate = -70
+auto_level = "Riding"

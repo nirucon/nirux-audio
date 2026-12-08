@@ -13,3 +13,4 @@ knee = 6
 drive = 15
 thick = 30
 key_hpf = 40
+auto_makeup = "Riding"

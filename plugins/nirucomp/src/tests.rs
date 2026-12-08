@@ -1019,3 +1019,58 @@ fn fast_math_matches() {
         assert!((engine::fast_exp2(y) / y.exp2() - 1.0).abs() < 1e-3, "{y}");
     }
 }
+
+/// Auto Makeup was a toggle up to 0.15 and is Off / Riding / Static now:
+/// a saved project keeps what it had (On is Riding), a new instance starts
+/// on Static.
+#[test]
+fn auto_makeup_states_from_0_15_keep_their_meaning() {
+    use niruaudio::preset::parse;
+    let on = "[params]\nauto_makeup = 1\n";
+    let off = "[params]\nauto_makeup = 0\n";
+    let word = "[params]\nauto_makeup = true\n";
+    assert_eq!(parse(&PARAMS, on).1[AUTO_MAKEUP], MK_RIDING as f32);
+    assert_eq!(parse(&PARAMS, off).1[AUTO_MAKEUP], 0.0);
+    assert_eq!(parse(&PARAMS, word).1[AUTO_MAKEUP], MK_RIDING as f32);
+    assert_eq!(PARAMS[AUTO_MAKEUP].default, MK_STATIC as f32);
+    // A full state written now reads back to the same choice.
+    let mut v: Vec<f32> = PARAMS.iter().map(|p| p.default).collect();
+    for m in [0.0, 1.0, 2.0] {
+        v[AUTO_MAKEUP] = m;
+        let t = niruaudio::preset::write(&PARAMS, &[], &v);
+        assert_eq!(parse(&PARAMS, &t).1[AUTO_MAKEUP], m, "{t}");
+    }
+}
+
+/// Static makeup follows the settings and not the music: the gain after a
+/// loud passage is the same as before it.
+#[test]
+fn static_makeup_does_not_ride() {
+    let mut v: Vec<f32> = PARAMS.iter().map(|p| p.default).collect();
+    v[AUTO_MAKEUP] = MK_STATIC as f32;
+    v[THRESHOLD] = -24.0;
+    v[RATIO] = 4.0;
+    let quiet = 0.01f32;
+    let mut x = Vec::new();
+    for k in 0..3 * 48000 {
+        let a = if (48000..2 * 48000).contains(&k) {
+            0.5
+        } else {
+            quiet
+        };
+        x.push(a * (k as f32 * 0.05).sin());
+    }
+    let mut e = crate::engine::Engine::new(48000.0, 0);
+    let (mut l, mut r) = (x.clone(), x.clone());
+    for (cl, cr) in l.chunks_mut(512).zip(r.chunks_mut(512)) {
+        e.process(&v, None, cl, cr, None);
+    }
+    let rms = |a: &[f32]| (a.iter().map(|s| s * s).sum::<f32>() / a.len() as f32).sqrt();
+    let before = rms(&l[24000..48000]) / rms(&x[24000..48000]);
+    let after = rms(&l[2 * 48000 + 36000..]) / rms(&x[2 * 48000 + 36000..]);
+    assert!((before / after - 1.0).abs() < 0.02, "{before} {after}");
+    assert!(
+        before > 1.5,
+        "static makeup should lift a quiet part: {before}"
+    );
+}

@@ -1,0 +1,5 @@
+# A clean start: everything passes through untouched.
+name = "Init"
+category = "Start"
+
+[params]

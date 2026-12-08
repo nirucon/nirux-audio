@@ -12,3 +12,4 @@ knee = 0
 drive = 75
 key_hpf = 80
 mix = 85
+auto_makeup = "Riding"

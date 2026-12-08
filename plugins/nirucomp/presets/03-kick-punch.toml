@@ -10,3 +10,4 @@ attack = 15
 release = 60
 knee = 2
 punch = 70
+auto_makeup = "Riding"

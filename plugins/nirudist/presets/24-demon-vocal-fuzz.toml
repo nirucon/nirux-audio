@@ -9,3 +9,4 @@ character = 100
 tone = 40
 mix = 85
 gate = -58
+auto_level = "Riding"

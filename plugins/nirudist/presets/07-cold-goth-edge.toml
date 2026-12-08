@@ -9,3 +9,4 @@ character = 40
 tone = 78
 tight = 150
 mix = 70
+auto_level = "Riding"

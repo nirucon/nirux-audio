@@ -1,0 +1,6 @@
+# Left and right change places.
+name = "Swap Sides"
+category = "Channels"
+
+[params]
+swap = 1

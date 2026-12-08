@@ -11,3 +11,4 @@ release = 90
 knee = 0
 drive = 50
 key_hpf = 100
+auto_makeup = "Riding"

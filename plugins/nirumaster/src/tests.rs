@@ -188,7 +188,7 @@ fn factory_presets_are_complete_and_unique() {
         }
     }
     assert_eq!(parse_preset(&PARAMS, FACTORY[0], true).name, "Init");
-    assert_eq!(FACTORY.len(), 23);
+    assert_eq!(FACTORY.len(), 25);
     // Categories are contiguous, so the menu shows each heading once.
     let cats: Vec<String> = FACTORY
         .iter()
@@ -1141,4 +1141,45 @@ fn reset_button_answers_display_relative_clicks() {
         .map(|s| s.get())
         .unwrap_or(0.0);
     assert!(after > before, "RESET did not bump the reset counter");
+}
+
+#[test]
+fn the_clipper_takes_the_peaks_and_the_ceiling_holds() {
+    let sr = 48000.0;
+    let (l, r) = program(sr, 2.0, 0.3);
+    let mut base = neutral();
+    base[LIM_ON] = 1.0;
+    base[LIM_GAIN] = 10.0;
+    base[LIM_CEILING] = -1.0;
+    let mut gr = Vec::new();
+    for clip in [0.0f32, 50.0, 100.0] {
+        let mut v = base.clone();
+        v[LIM_CLIP] = clip;
+        let mut m = Master::new(sr, false);
+        let (a, b) = run(&mut m, &v, &l, &r);
+        let tp16 = true_peak_16x(&a).max(true_peak_16x(&b));
+        assert!(tp16 <= -1.0 + 0.05, "clip {clip}: {tp16} dBTP");
+        assert!(a.iter().chain(&b).all(|x| x.is_finite()));
+        // How much the limiter itself turned down (the RMS of what came
+        // out against the driven input, loudness alike).
+        gr.push(gain_to_db(rms(&a) / rms(&l)));
+    }
+    eprintln!("CLIP level {gr:?}");
+    // With the clipper the limiter pumps less: the result is louder.
+    assert!(gr[1] > gr[0] + 0.3 && gr[2] > gr[1] + 0.3, "{gr:?}");
+}
+
+#[test]
+fn the_clipper_off_is_a_plain_delay() {
+    // A project without the clipper sounds as before; only the reported
+    // latency grew by OS_DELAY (the clipper's oversampler).
+    let mut c = crate::clipper::Clipper::new(48000.0);
+    let v = neutral();
+    c.jump(&v);
+    let x: Vec<f32> = (0..256)
+        .map(|i| ((i * 37 % 101) as f32 / 50.0) - 1.0)
+        .collect();
+    let y: Vec<f32> = x.iter().map(|&s| c.tick(s, s, 0.5).0).collect();
+    let d = crate::saturation::OS_DELAY;
+    assert_eq!(&y[d..], &x[..x.len() - d]);
 }

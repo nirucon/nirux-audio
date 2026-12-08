@@ -618,6 +618,9 @@ impl<T> Mailbox<T> {
 
 pub struct Loader {
     pub quit: Arc<AtomicBool>,
+    /// The text-slot generation the loader has finished with (offline
+    /// renders wait for it).
+    pub done: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Drop for Loader {
@@ -789,6 +792,8 @@ pub fn spawn(
 ) -> Loader {
     let quit = Arc::new(AtomicBool::new(false));
     let q = quit.clone();
+    let done = Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX));
+    let done_w = done.clone();
     let run = move || {
         let mut seen = u64::MAX;
         // Not a possible path: the first pass always loads (the built-in
@@ -820,6 +825,7 @@ pub fn spawn(
                         load_slot(&shared, &path, host, &mail, studio.as_deref());
                     }
                 }
+                done_w.store(seen, Ordering::Release);
             }
             mail.collect();
             std::thread::sleep(Duration::from_millis(20));
@@ -832,5 +838,5 @@ pub fn spawn(
     {
         quit.store(true, Ordering::Release);
     }
-    Loader { quit }
+    Loader { quit, done }
 }

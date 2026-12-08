@@ -11,3 +11,4 @@ tight = 450
 high_cut = 3800
 pre_mid = 4
 pre_freq = 1500
+auto_level = "Riding"

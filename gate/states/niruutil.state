@@ -1,0 +1,18 @@
+format = "nirux-audio-state 1"
+plugin = "io.github.nirucon.niruutil"
+version = "0.15.0"
+preset = "Init"
+modified = "1"
+
+[params]
+trim = 19.971775
+invert_l = 1
+invert_r = 0
+swap = 1
+dc = 0
+mode = "Side"
+width = 135.6063
+bass_mono = 377.49286
+balance = -75.53298
+gain = 14.3507
+mono_check = 1
