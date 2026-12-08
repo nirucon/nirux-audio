@@ -19,7 +19,7 @@ jobs:
       - name: Test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xdotool lilv-utils sordi lv2-dev lame flac ffmpeg libasound2-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxcomposite-dev libfreetype-dev pkg-config ladspa-sdk
+          sudo apt-get install -y xvfb xdotool lilv-utils sordi lv2-dev lame flac ffmpeg libasound2-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxcomposite-dev libfreetype-dev libfontconfig-dev pkg-config ladspa-sdk
       - name: Format
         run: cargo fmt --all -- --check
       - name: Clippy
@@ -79,7 +79,9 @@ jobs:
             git fetch -q --depth 1 origin 286684f72062250fd2494681b7ebdcb721f09e0d && git checkout -q FETCH_HEAD
             git submodule update -q --init --recursive --depth 1
             cd - >/dev/null
-            cmake -S "$RUNNER_TEMP/pv-src" -B "$RUNNER_TEMP/pv-build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-DJUCE_JACK=0 $(pkg-config --cflags freetype2)"
+            # JUCE builds its juceaide helper at configure time with its own flags.
+            export CPLUS_INCLUDE_PATH=/usr/include/freetype2
+            cmake -S "$RUNNER_TEMP/pv-src" -B "$RUNNER_TEMP/pv-build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-DJUCE_JACK=0"
             cmake --build "$RUNNER_TEMP/pv-build" --config Release -j4
             mkdir -p "$RUNNER_TEMP/pluginval"
             cp "$RUNNER_TEMP/pv-build/pluginval_artefacts/Release/pluginval" "$RUNNER_TEMP/pluginval/"
