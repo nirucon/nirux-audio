@@ -1,0 +1,9 @@
+# Mix and reference in mono: does the low end and the image hold up like the reference?
+name = "Mono Check"
+category = "Compare"
+tags = "reference, mono, phase"
+
+[params]
+match = "Integr."
+mono = 1
+average = "Slow"

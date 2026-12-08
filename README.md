@@ -39,6 +39,7 @@ tracks and mixes.
 | [NIRUDRUMS](#nirudrums) | Sampled acoustic drums with multi-mic kits, a human drummer, 15 outputs and SFZ kits of your drum machines | CLAP, VST3 (instrument) |
 | [NIRUMASTERLAB](#nirumasterlab) | Mastering suite: an app for albums (timeline, CD markers, inserts, deliverables for digital, CD/DDP, vinyl and tape, CD burning) and a master bus plugin with eight macros | App, CLAP, VST3 |
 | [NIRUSHAPE](#nirushape) | Drawn volume, filter and pan shapes, trance gate, stutter and envelope follower, tempo synced or restarted by hits | CLAP, VST3 |
+| [NIRUREF](#niruref) | Reference tracks: loudness-matched A/B with your mix, tonal balance, loudness, dynamics, width and plain guidance | CLAP, VST3 |
 
 Every plugin has presets grouped by use, A/B compare, your own presets, and
 no latency unless it says so (NIRUVOC's resonance suppressor, NIRUMASTER's
@@ -598,6 +599,23 @@ on the input or a sidechain (one-shot or loop). Smoothing on every edge so
 nothing clicks, no latency. 26 presets from Pump 1/4 and Trance Gate 1/16
 to Machine Press, Corroded Signal, Dying Machine and Procession Swell.
 [Notes](plugins/nirushape/NOTES.md)
+
+## NIRUREF
+
+![NIRUREF](docs/screenshots/niruref.png)
+
+Reference tracks on the master bus. Load up to four finished songs (WAV,
+FLAC, MP3, Ogg, AIFF; more with ffmpeg), click to hear one in place of
+your mix at the same loudness (integrated, short-term, or both at a
+target such as -14 LUFS) with a smooth crossfade, following the song
+position or running free, with a start point and a loop. Side by side:
+tonal balance in 1/6-octave bands with the difference, LUFS momentary,
+short-term and integrated, true peak, PLR, crest, correlation, width and
+the width of the lows, and plain guidance such as "Your mix has 3.1 dB
+less low end (50 to 120 Hz) than the reference". The mix path has no
+latency and passes bit for bit, and offline renders always get the mix
+only. 14 presets for doom, death industrial, dark ambient, ritual
+percussion and loudness targets. [Notes](plugins/niruref/NOTES.md)
 
 ## NIRUMASTERLAB
 

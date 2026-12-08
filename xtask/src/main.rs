@@ -46,6 +46,7 @@ const PLUGINS: &[&str] = &[
     "nirudrums",
     "nirumasterlab",
     "nirushape",
+    "niruref",
 ];
 
 fn root() -> PathBuf {

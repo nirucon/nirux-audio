@@ -1,0 +1,11 @@
+# Dark ambient and drones: whole-song averages and fine resolution for slow, wide material.
+name = "Dark Ambient"
+category = "Genre"
+tags = "ambient, drone, reference"
+
+[params]
+match = "Integr."
+fade = 120
+average = "Song"
+resolution = "1/6 oct"
+guidance = "Strict"

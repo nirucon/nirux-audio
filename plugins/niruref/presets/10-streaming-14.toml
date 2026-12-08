@@ -1,0 +1,9 @@
+# Streaming check: mix and reference both played at -14 LUFS, as Spotify and YouTube normalise.
+name = "Streaming -14 LUFS"
+category = "Loudness targets"
+tags = "streaming, loudness, master"
+
+[params]
+match = "Target"
+target = -14
+average = "Song"

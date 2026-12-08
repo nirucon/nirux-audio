@@ -1,0 +1,25 @@
+format = "nirux-audio-state 1"
+plugin = "io.github.nirucon.niruref"
+version = "0.15.0"
+preset = "Init"
+modified = "1"
+string.ref1 = ""
+string.ref2 = ""
+string.ref3 = ""
+string.ref4 = ""
+
+[params]
+listen = "Reference"
+slot = "Ref 3"
+match = "Short"
+target = -14.435653
+ref_trim = -2.2210371
+fade = 388.63797
+sync = "Free"
+offset = 893732.1
+loop = 146802.11
+mono = 1
+resolution = "1 oct"
+average = "Fast"
+compare = "As played"
+guidance = "Normal"

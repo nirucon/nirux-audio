@@ -1,0 +1,11 @@
+# Ritual percussion: fast averaging catches the drums, crest and PLR say how open they are.
+name = "Ritual Percussion"
+category = "Genre"
+tags = "ritual, drums, reference"
+
+[params]
+match = "Short"
+fade = 20
+average = "Fast"
+resolution = "1/3 oct"
+guidance = "Normal"

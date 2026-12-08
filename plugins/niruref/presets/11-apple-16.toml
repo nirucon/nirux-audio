@@ -1,0 +1,9 @@
+# Apple Music and podcasts: both played at -16 LUFS.
+name = "Apple Music -16 LUFS"
+category = "Loudness targets"
+tags = "streaming, loudness, master"
+
+[params]
+match = "Target"
+target = -16
+average = "Song"

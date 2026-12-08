@@ -1,0 +1,14 @@
+0	Listen	0	1	1
+1	Reference Slot	0	3	1
+2	Loudness Match	0	3	1
+3	Target	-30	-6	0
+4	Reference Trim	-12	12	0
+5	Crossfade	5	500	0
+6	Playback	0	1	1
+7	Start	0	1200000	0
+8	Loop Length	0	1200000	0
+9	Mono Check	0	1	1
+10	Resolution	0	2	1
+11	Averaging	0	2	1
+12	Compare With	0	1	1
+13	Guidance	0	2	1

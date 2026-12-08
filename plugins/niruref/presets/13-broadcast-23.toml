@@ -1,0 +1,10 @@
+# Broadcast and film (EBU R 128): both at -23 LUFS with strict hints.
+name = "Broadcast -23 LUFS"
+category = "Loudness targets"
+tags = "broadcast, film, loudness"
+
+[params]
+match = "Target"
+target = -23
+average = "Song"
+guidance = "Strict"

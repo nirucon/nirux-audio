@@ -1,0 +1,10 @@
+# Slow, smooth swaps for judging tone without the level jump giving it away.
+name = "Smooth Swap"
+category = "Compare"
+tags = "reference, compare, smooth"
+
+[params]
+match = "Integr."
+fade = 300
+average = "Slow"
+resolution = "1 oct"

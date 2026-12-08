@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+New plugins:
+
+- NIRUREF: reference tracks on the master bus. Up to four references
+  (WAV, FLAC, MP3, Ogg, AIFF), played in place of the mix loudness
+  matched (integrated, short-term or a LUFS target) with a click-free
+  crossfade, following the song position or free running with a start
+  and a loop; tonal balance, LUFS (BS.1770-4), true peak, PLR, crest,
+  correlation and width side by side, and guidance on what differs. Zero
+  latency; the mix passes bit for bit and renders never contain the
+  reference. 14 presets.
+
 An audit of every plugin (docs/AUDIT-2026-12.md) and an audio quality gate
 (`xtask gate`, also in CI), with the bugs it found fixed:
 

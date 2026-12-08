@@ -1,0 +1,23 @@
+[package]
+name = "niruref"
+description = "NIRUREF: reference tracks on the master bus: loudness-matched A/B, tonal balance, dynamics, width and guidance for the NIRUX desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+niruaudio.workspace = true
+# Decoders for reference tracks (all pure Rust, as in NIRUSAMPLE):
+# FLAC (Apache-2.0), Ogg Vorbis (MIT or Apache-2.0, with ogg: BSD-3-Clause),
+# MP3 (MIT or Apache-2.0, a port of minimp3; 0.2 needs Rust 1.89).
+claxon = "0.4.3"
+lewton = { version = "0.10.2", default-features = false, features = ["ogg"] }
+nanomp3 = ">=0.1.1, <0.2"
+
+[dev-dependencies]
+niruaudio = { workspace = true, features = ["snap"] }

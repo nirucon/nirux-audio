@@ -1,0 +1,10 @@
+# Loud masters (club, metal CDs): both at -9 LUFS to hear what the limiting costs.
+name = "Loud Master -9 LUFS"
+category = "Loudness targets"
+tags = "loud, master, loudness"
+
+[params]
+match = "Target"
+target = -9
+average = "Song"
+guidance = "Relaxed"

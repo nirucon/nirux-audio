@@ -340,6 +340,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "niruref"
+version = "0.15.0"
+dependencies = [
+ "claxon",
+ "lewton",
+ "nanomp3",
+ "niruaudio",
+]
+
+[[package]]
 name = "nirusample"
 version = "0.15.0"
 dependencies = [
