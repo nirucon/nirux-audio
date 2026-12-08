@@ -31,7 +31,8 @@ fn engine_hash(values: &[f32]) -> u64 {
     h
 }
 
-/// Recorded with 0.14.2's engine (before the detail layer).
+/// Recorded with 0.15.0's engine (the 0.14.2 recording matched no build of
+/// 0.15.0 on CI or othala; 0.16.0 is bit-identical to 0.15.0).
 #[test]
 fn engine_is_bit_identical_at_neutral_defaults() {
     let ps = presets::factory();

@@ -1,8 +1,8 @@
-Init	c3cd072728831224
-Init cd matched	701d1f84621b1cd4
-Doom Weight	2ef8855e42591287
-Doom Weight cd matched	4441d7529b2b357c
-Death Metal Modern	b9d22299f409e346
-Death Metal Modern cd matched	10b6a87d0821173f
-Raw Black Metal	6e5bdfd9b2dc80b0
-Raw Black Metal cd matched	ccb61d469a2e1af8
+Init	0cd1e8797a320455
+Init cd matched	d9b1601e89cbdb98
+Doom Weight	1b6d0f293b2d77c2
+Doom Weight cd matched	60dfd9bcf9dd013f
+Death Metal Modern	957a4d1019928f8c
+Death Metal Modern cd matched	f17d3ab4f43fc2d0
+Raw Black Metal	3b900d2e5da11f18
+Raw Black Metal cd matched	016df94a150c584b
