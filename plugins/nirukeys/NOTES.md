@@ -6,7 +6,9 @@ old tape keyboards, played from the keys with pedals. NIRUSYNTH, NIRUMOOD
 and NIRUDRONE are synthesizers (oscillators, filters, envelopes to design a
 sound); NIRUKEYS has no oscillator section: each instrument is a model of
 how the real one makes its sound, with the few controls that instrument
-has. CLAP and VST3 (an instrument; no LV2 build).
+has. CLAP and VST3 (an instrument; no LV2 build). One instrument is
+sampled: Grand (sampled), the Salamander Grand Piano from a pack the user
+downloads (see below).
 
 ## Signal flow
 
@@ -61,6 +63,74 @@ vectorise; 128 oscillators per note at most.
   sustain pedal (measured: +28 dB with the pedal down).
 - Stretch: Railsback-like octave stretch, up to about +14 cents at C7 and
   about -40 cents at A0 at 100 %.
+
+## Grand (sampled)
+
+The ninth instrument (appended to the list, so saved projects keep their
+instrument; VST3 automation of Instrument, stored normalised, moves). It
+plays the Salamander Grand Piano V3 (Yamaha C5, two AKG C414 in AB,
+Alexander Holm, CC BY 3.0) from a pack installed with
+`nirux-audio piano install` into
+`$XDG_DATA_HOME/nirux-audio/pianos/nirukeys-salamander-1/`. Without the
+pack it plays the modelled grand, the screen says how to install, and the
+worker looks again every 3 s while the instrument is chosen (installing
+needs no restart).
+
+- The pack (`tools/piano-pack.sh`, reproducible): 30 notes, every minor
+  third from A0, in 8 of the original 16 velocity layers (1, 3, 5, 7, 9, 11,
+  13, 16) and the 88 release noises, 48 kHz 16 bit stereo FLAC (triangular
+  dither from 24 bit), 108 MB unpacked, a 113 MB tar with a pinned SHA-256
+  in `bin/nirux-audio`. `pack.txt` lists the layers' top velocities, every
+  note (key, layer, tuning in cents, file) and every release noise.
+- Loading (`src/piano.rs`, the worker thread of the instance, up to four
+  decoding threads): each file is decoded once (claxon) for its FLAC frame
+  index; the first 0.5 s of every note stays in RAM as 16 bit, the release
+  noises whole: 31.3 MB, loaded in 0.7 s on othala. One set per process,
+  shared by every instance, never freed (the audio threads hold plain
+  references).
+- Streaming: the rest of a note streams from disk. Each instance has a
+  pool with a slot per voice, three chunks of 4096 frames each, filled by
+  its worker with `pread` and a FLAC decode of only the frames needed. The
+  audio thread and the worker exchange only atomics (the protocol of
+  NIRUDRUMS' `stream.rs`), so the audio thread never allocates, locks,
+  waits or makes a system call (the gate counts futex calls too, so the
+  worker polls: every 2 ms while notes stream, 100 ms otherwise, and the
+  half-second head covers it). A chunk that is late (an underrun, counted)
+  fades the note over 6 ms. Offline renders wait for the disk instead, and
+  for the samples to load before the first note.
+- Playing: each key plays the nearest recorded key of its layer, moved by
+  at most a semitone (further only outside A0 to C8) with 4-point Hermite interpolation (the
+  pack's 48 kHz to any host rate in the same step; the pack's content
+  above 22 kHz is negligible, so 44.1 kHz does not alias audibly). Every
+  layer is matched to the loudness of the note's top layer (RMS of the
+  first 0.4 s), so velocity sets the level through Dynamics and Curve as
+  on every instrument and the layer only the colour. Hammer moves the
+  layer choice up or down at the same level; Felt and the soft pedal pick
+  a softer layer and add a one-pole low-pass (19 kHz down to about 1 kHz).
+  Decay below 50 % shortens notes (1.2 s at 0); above it the recording
+  decays as it does. Stretch at 50 % is the piano's own tuning (A4 440 Hz,
+  the bass up to 24 cents flat and the top 14 cents sharp, measured);
+  less takes the stretch out, more adds to it. A4 and pitch bend work.
+- Dampers: a released key falls with a 60 dB time of 0.6 s in the bass and
+  0.32 s above (half pedal slower, as on the modelled pianos); the top keys
+  from F6 have no dampers. Damping plays the key's release noise (the
+  pack's level is -37 dB, as in the Salamander SFZ; Release noise scales
+  it up to 2.5 times). Sostenuto and the sustain pedal hold notes as on the
+  other pianos; Resonance (the sympathetic strings) and every effect work;
+  Body is neutral at 50 % (the recording has its soundboard).
+- Level: matched to the modelled grand on the level test's phrase (-22.7
+  against -22.2 dB); the two presets (Salamander Grand, Salamander Night)
+  measure -22.3 and -21.6 dB with the samples and are level matched with
+  the modelled grand when the pack is missing.
+- Tests (`src/tests_sampled.rs`) use small packs written by the tests: the
+  reader and key map, the stream bit-exact against the file across head
+  and chunks, pitch at 44.1, 48 and 96 kHz, layers and levels, dampers and
+  pedal, the fallback, and no allocation on the audio thread while notes
+  stream. With the pack installed,
+  `cargo test -p nirukeys --release salamander -- --ignored --nocapture`
+  checks tuning, level, cost and underruns, and
+  `NIRUKEYS_WAV_DIR=DIR cargo test -p nirukeys --release render_sampled_wavs -- --ignored`
+  writes listening files (`NIRUKEYS_PIANO_DIR` points at another pack).
 
 ## Electric pianos (Tine EP, Reed EP)
 
@@ -157,6 +227,7 @@ rotary, tape, drive and tremolo all on):
 | Choir | 1.4 % | 3.8 % |
 | Strings | 1.4 % | 3.6 % |
 | Flute | 1.4 % | 4.4 % |
+| Grand (sampled), streaming, effects off (the `salamander` test) | 0.3 % | 1.4 % |
 
 The audio quality gate measures 1.7 % of a core with the default settings
 and 2.0 % for the heaviest preset (Noir Bar Upright) on othala, about 3.4 %
@@ -180,6 +251,11 @@ uses every parameter; help on the screen; cost.
 
 ## Licences
 
-All sound is synthesized in the plugin's own code (MIT, as the package).
-No samples, no tape recordings. A sampled grand (Salamander Grand Piano,
-CC-BY 3.0) is not included.
+All sound but Grand (sampled) is synthesized in the plugin's own code (MIT,
+as the package); no tape recordings. Grand (sampled) reads the Salamander
+Grand Piano V3 by Alexander Holm (CC BY 3.0,
+https://creativecommons.org/licenses/by/3.0/, via FreePats), changed for
+NIRUKEYS as described above; the pack is downloaded separately and is not
+in the repository or the plugin releases. Its README.txt carries the
+credit, and the screen names it while it plays. FLAC is decoded with
+claxon (Apache-2.0).

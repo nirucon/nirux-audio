@@ -15,7 +15,7 @@ const RELEASE_BUILD: bool = !cfg!(debug_assertions);
 /// Tests share the cores; the cost test runs alone.
 static CORES: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
-fn shared_cores() -> std::sync::RwLockReadGuard<'static, ()> {
+pub(crate) fn shared_cores() -> std::sync::RwLockReadGuard<'static, ()> {
     CORES.read().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -909,7 +909,7 @@ fn the_screen_has_help_everywhere_it_draws() {
 
 // ---------------------------------------------------------------- cost
 
-fn thread_cpu_ns() -> Option<u64> {
+pub(crate) fn thread_cpu_ns() -> Option<u64> {
     let s = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
     s.split_whitespace().next()?.parse().ok()
 }

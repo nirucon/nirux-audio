@@ -208,10 +208,22 @@ impl Fx {
 
         let inst = v[INSTRUMENT] as usize;
         let body = (v[BODY] * 0.2).round() as i32;
-        let key = (inst.min(UPRIGHT), body);
+        // 0 grand, 1 upright, 2 sampled grand.
+        let kind = match inst {
+            UPRIGHT => 1,
+            SAMPLED => 2,
+            _ => 0,
+        };
+        let key = (kind, body);
         if key != self.body_key {
             self.body_key = key;
-            let b = body as f32 / 20.0;
+            // The recording has its soundboard: Body is neutral at 50 %
+            // for the sampled grand (less to the left, more right).
+            let b = if kind == 2 {
+                (body - 10) as f32 / 20.0
+            } else {
+                body as f32 / 20.0
+            };
             let peaks: [(f32, f32, f32); 3] = if inst == UPRIGHT {
                 [(110.0, 1.0, 2.0), (420.0, 1.2, 4.5), (1500.0, 1.4, 2.5)]
             } else {

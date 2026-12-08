@@ -1,14 +1,17 @@
 //! NIRUKEYS: playable keyboard instruments. A modelled grand and upright
 //! piano, tine and reed electric pianos, a tonewheel organ with drawbars,
 //! percussion, key click, scanner vibrato and a rotary speaker, and
-//! synthesized tape choir, strings and flute. CLAP and VST3 (instrument).
+//! synthesized tape choir, strings and flute, and the Salamander Grand
+//! Piano from an optional sample pack. CLAP and VST3 (instrument).
 //! See NOTES.md for the design.
 pub mod display;
 pub mod dsp;
 pub mod engine;
+pub mod flac;
 pub mod fx;
 pub mod organ;
 pub mod params;
+pub mod piano;
 pub mod voice;
 
 use niruaudio::gui::canvas::{Canvas, R};
@@ -44,6 +47,8 @@ pub static FACTORY: &[&str] = &[
     include_str!("../presets/21-noir-bar-upright.toml"),
     include_str!("../presets/22-prog-strings-1972.toml"),
     include_str!("../presets/23-rotor-ballad-organ.toml"),
+    include_str!("../presets/24-salamander-grand.toml"),
+    include_str!("../presets/25-salamander-night.toml"),
 ];
 
 pub const INFO: PluginInfo = PluginInfo {
@@ -52,7 +57,7 @@ pub const INFO: PluginInfo = PluginInfo {
     vendor: "NIRUX",
     url: "https://github.com/nirucon/nirux-audio",
     version: env!("CARGO_PKG_VERSION"),
-    description: "Keyboard instruments: pianos, electric pianos, tonewheel organ and tape choir, strings and flute",
+    description: "Keyboard instruments: modelled and sampled pianos, electric pianos, tonewheel organ and tape choir, strings and flute",
     clap_id: "io.github.nirucon.nirukeys",
     clap_features: &["instrument", "piano", "stereo"],
     vst3_cid: [
@@ -257,6 +262,8 @@ pub fn editor_spec() -> EditorSpec {
 pub struct NiruKeys {
     engine: engine::Engine,
     shared: Arc<Shared>,
+    /// Loads and streams the sampled grand (stopped when dropped).
+    _worker: piano::Worker,
 }
 
 impl NiruKeys {
@@ -283,9 +290,14 @@ impl Plugin for NiruKeys {
         PluginKind::Instrument
     }
     fn new(sr: f32, _max_block: usize, shared: Arc<Shared>) -> Self {
+        let link = Arc::new(piano::Link::new(engine::POOL, piano::default_dir()));
+        let worker = piano::Worker::spawn(link.clone());
+        let mut engine = engine::Engine::new(sr);
+        engine.attach(link);
         NiruKeys {
-            engine: engine::Engine::new(sr),
+            engine,
             shared,
+            _worker: worker,
         }
     }
     fn reset(&mut self) {
@@ -315,6 +327,7 @@ impl Plugin for NiruKeys {
     }
     fn tail_samples(&self) -> u32 {
         // Released piano strings, the rotary and the sympathetic strings.
+        // (A sampled note stays busy while it sounds.)
         (self.shared.sample_rate.get() * 4.0) as u32
     }
 }
@@ -323,3 +336,5 @@ niruaudio::export_plugin!(NiruKeys);
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_sampled;

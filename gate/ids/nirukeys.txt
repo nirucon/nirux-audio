@@ -1,4 +1,4 @@
-0	Instrument	0	7	1
+0	Instrument	0	8	1
 1	Tone	-100	100	0
 2	Dynamics	0	100	0
 3	Velocity Curve	-100	100	0

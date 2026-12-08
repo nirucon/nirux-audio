@@ -286,6 +286,7 @@ dependencies = [
 name = "nirukeys"
 version = "0.16.0"
 dependencies = [
+ "claxon",
  "niruaudio",
 ]
 

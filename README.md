@@ -42,7 +42,7 @@ tracks and mixes.
 | [NIRUREPAIR](#nirurepair) | Audio repair: spectral denoise with learn, hum removal, de-click, de-crackle, de-plosive and de-clip | CLAP, VST3 |
 | [NIRUSHAPE](#nirushape) | Drawn volume, filter and pan shapes, trance gate, stutter and envelope follower, tempo synced or restarted by hits | CLAP, VST3 |
 | [NIRUREF](#niruref) | Reference tracks: loudness-matched A/B with your mix, tonal balance, loudness, dynamics, width and plain guidance | CLAP, VST3 |
-| [NIRUKEYS](#nirukeys) | Keyboard instruments: modelled grand and upright piano, tine and reed electric pianos, tonewheel organ with a rotary speaker, and tape choir, strings and flute | CLAP, VST3 (instrument) |
+| [NIRUKEYS](#nirukeys) | Keyboard instruments: modelled grand and upright piano, a sampled grand (optional download), tine and reed electric pianos, tonewheel organ with a rotary speaker, and tape choir, strings and flute | CLAP, VST3 (instrument) |
 
 Every plugin has presets grouped by use, A/B compare, your own presets, and
 no latency unless it says so (NIRUVOC's resonance suppressor, NIRUMASTER's
@@ -651,9 +651,25 @@ optional 8-second tape. Every sound can go through the tube Drive, the
 rotary speaker (slow, fast, brake, the mod wheel speeds it up), tremolo or
 autopan (free or synced) and tape. Sustain with half pedal, sostenuto and
 soft pedal, velocity curve, A4 tuning and stretch, 8 to 64 voices with
-click-free stealing. 23 presets for the studio, doom, dark ambient, ritual
-and noir, from Concert Grand and Jazz Organ 888 to Funeral Grand, Doom
-Organ, Abyss Tape Choir and Bone Upright. [Notes](plugins/nirukeys/NOTES.md)
+click-free stealing. 25 presets for the studio, doom, dark ambient, ritual,
+noir and the sampled grand, from Concert Grand and Jazz Organ 888 to Funeral
+Grand, Doom Organ, Abyss Tape Choir and Bone Upright.
+[Notes](plugins/nirukeys/NOTES.md)
+
+**Grand (sampled)** plays the Salamander Grand Piano (a Yamaha C5 recorded
+by Alexander Holm, CC BY 3.0) from a sample pack that is not part of the
+plugin download. Install it once with `nirux-audio piano install` (about
+113 MB, checked against its SHA-256, into
+`~/.local/share/nirux-audio/pianos/`); `nirux-audio piano remove` takes it
+away. The pack keeps 8 of the 16 velocity layers in 16 bit. NIRUKEYS
+keeps the first half second of every note in RAM (about 31 MB, shared by
+every instance) and streams the rest from disk on a worker thread, so
+nothing waits on the disk in the audio thread. Without the pack the
+instrument plays the modelled grand and the screen says how to install it.
+Hammer picks a harder or softer layer, Felt and the soft pedal darken,
+Decay shortens the notes, Stretch takes the piano's own stretch out or adds
+more, and the pedals, release noise, sympathetic Resonance and every effect
+work as on the other pianos.
 
 ## NIRUMASTERLAB
 
@@ -1140,5 +1156,14 @@ CLAP, VST3 and LV2 C interfaces, `tiny-skia` and `ab_glyph` for drawing, and
 MIT. See [LICENSE](LICENSE). The embedded fonts are Ubuntu Light (Ubuntu
 Font Licence, `assets/fonts/UFL.txt`) and Hack (MIT and Bitstream Vera
 licence, `assets/fonts/Hack-Regular.txt`). NIRUNAM's model engine follows the
-MIT-licensed NeuralAmpModelerCore. NIRUDRUMS decodes FLAC with claxon (Apache-2.0,
+MIT-licensed NeuralAmpModelerCore. NIRUDRUMS and NIRUKEYS decode FLAC with claxon (Apache-2.0,
 `plugins/nirudrums/licenses/claxon-Apache-2.0.txt`).
+
+The sample pack of NIRUKEYS' Grand (sampled), downloaded separately by
+`nirux-audio piano install`, is the Salamander Grand Piano V3 by Alexander
+Holm, licensed under Creative Commons Attribution 3.0
+(https://creativecommons.org/licenses/by/3.0/), from FreePats
+(https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html). The pack is
+changed: 8 of the 16 velocity layers, converted to 16 bit, renamed and
+listed for NIRUKEYS (`tools/piano-pack.sh` makes it). Its README.txt carries
+the credit. No samples are in this repository or the plugin releases.

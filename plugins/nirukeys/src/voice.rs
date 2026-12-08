@@ -6,11 +6,34 @@
 //! from band-limited saws, formant filters and breath noise.
 use crate::dsp::*;
 use crate::params::*;
+use crate::piano::{self, Pool, SVoice, Set};
 
 pub const LANES: usize = 16;
 
 /// Level of each instrument, so they sit about equally loud.
-const ENGINE_GAIN: [f32; 8] = [1.35, 1.5, 1.27, 1.55, 0.8, 0.5, 0.63, 0.63];
+const ENGINE_GAIN: [f32; 9] = [1.35, 1.5, 1.27, 1.55, 0.8, 0.5, 0.63, 0.63, 1.35];
+/// Level of the sampled grand (matched to the modelled grand on the
+/// level test's phrase).
+pub const SAMPLED_GAIN: f32 = 0.68;
+
+/// What a sampled voice needs while it renders.
+#[derive(Clone, Copy)]
+pub struct SmpCtx<'a> {
+    pub set: Option<&'static Set>,
+    pub pool: Option<&'a Pool>,
+    pub slot: usize,
+    /// Rendering offline: wait for the disk instead of fading.
+    pub offline: bool,
+}
+
+impl SmpCtx<'_> {
+    pub const NONE: SmpCtx<'static> = SmpCtx {
+        set: None,
+        pool: None,
+        slot: 0,
+        offline: false,
+    };
+}
 pub const OSCS: usize = LANES * 8;
 
 /// Everything a note needs to know when it starts.
@@ -246,6 +269,8 @@ pub struct Voice {
     lp: Lp1,
     dt: [f32; 3],
     pub tape_s: f32,
+    /// Grand (sampled) with the samples loaded.
+    pub smp: SVoice,
 }
 
 #[inline]
@@ -317,19 +342,35 @@ impl Voice {
             lp: Lp1::default(),
             dt: [0.0; 3],
             tape_s: 0.0,
+            smp: SVoice::default(),
         }
     }
 
     pub fn is_piano(&self) -> bool {
-        self.engine == GRAND || self.engine == UPRIGHT
+        self.engine == GRAND || self.engine == UPRIGHT || self.engine == SAMPLED
+    }
+
+    /// Playing samples (Grand (sampled) with the pack loaded).
+    pub fn is_sampled(&self) -> bool {
+        self.engine == SAMPLED && self.smp.on
     }
 
     pub fn is_tape(&self) -> bool {
-        self.engine >= CHOIR
+        (CHOIR..=FLUTE).contains(&self.engine)
     }
 
     /// Start a note. `vel` is the curved velocity 0..1, `level` the gain.
-    pub fn start(&mut self, engine: usize, key: u8, vel: f32, level: f32, s: &NoteSetup) {
+    /// Grand (sampled) plays its samples when `ctx` has them, else the
+    /// modelled grand.
+    pub fn start(
+        &mut self,
+        engine: usize,
+        key: u8,
+        vel: f32,
+        level: f32,
+        s: &NoteSetup,
+        ctx: &SmpCtx,
+    ) {
         self.active = true;
         self.key = key;
         self.engine = engine;
@@ -341,7 +382,7 @@ impl Voice {
         self.fading = false;
         self.fade = 1.0;
         self.fade_step = 0.0;
-        self.gain = level * ENGINE_GAIN[engine.min(7)];
+        self.gain = level * ENGINE_GAIN[engine.min(ENGINE_GAIN.len() - 1)];
         self.sr = s.sr;
         self.pitch = s.pitch;
         self.rng = Rng::new(s.seed ^ (key as u32).wrapping_mul(7919));
@@ -352,7 +393,42 @@ impl Voice {
         let p = (key as f32 - 64.0) / 44.0;
         let p = p.clamp(-1.0, 1.0);
         self.pan = (((1.0 - p) * 0.5).sqrt(), ((1.0 + p) * 0.5).sqrt());
+        if let (Some(pool), true) = (ctx.pool, self.smp.is_streaming()) {
+            // The slot's previous note was still streaming.
+            self.smp.stop(pool, ctx.slot);
+        }
+        self.smp.on = false;
         match engine {
+            SAMPLED => {
+                let started = match (ctx.set, ctx.pool) {
+                    (Some(set), Some(pool)) => self.smp.start(
+                        set,
+                        pool,
+                        ctx.slot,
+                        &piano::Start {
+                            sr: s.sr,
+                            key,
+                            vel,
+                            // The recording has its own stretch (50 %);
+                            // Stretch takes it out or adds more.
+                            cents: stretch_cents(key as f32, s.stretch - 0.5),
+                            a4: s.a4,
+                            pitch: s.pitch,
+                            hammer: s.hammer,
+                            felt: s.felt,
+                            soft: s.soft,
+                            decay: s.decay,
+                            release_noise: s.release_noise,
+                        },
+                    ),
+                    _ => false,
+                };
+                if started {
+                    self.gain = level * SAMPLED_GAIN;
+                } else {
+                    self.start_piano(false, s);
+                }
+            }
             GRAND | UPRIGHT => self.start_piano(engine == UPRIGHT, s),
             TINE | REED => self.start_ep(engine == REED, s),
             _ => self.start_tape(engine, s),
@@ -596,7 +672,9 @@ impl Voice {
         let dt = n as f32 / self.sr;
         if (pitch - self.pitch).abs() > 1e-6 {
             self.pitch = pitch;
-            if !self.is_tape() {
+            if self.is_sampled() {
+                self.smp.retune(pitch);
+            } else if !self.is_tape() {
                 self.bank.tune(self.sr, pitch);
             }
         }
@@ -615,6 +693,10 @@ impl Voice {
                 self.fade_out(0.25);
             }
             if self.env_target == 0.0 && self.env < 1e-5 {
+                self.active = false;
+            }
+        } else if self.is_sampled() {
+            if self.smp.finished() {
                 self.active = false;
             }
         } else if self.bank.energy() < 1e-11 && self.thump < 1e-4 && self.rel < 1e-4 {
@@ -660,7 +742,11 @@ impl Voice {
         let low = self.key < 48;
         if pedal >= 0.98 {
             if self.damped {
-                self.bank.undamp(self.sr, self.pitch);
+                if self.is_sampled() {
+                    self.smp.damp(self.sr, None);
+                } else {
+                    self.bank.undamp(self.sr, self.pitch);
+                }
                 self.damped = false;
             }
             return;
@@ -668,6 +754,17 @@ impl Voice {
         let was = self.damped;
         // Half pedal: the dampers only touch the strings.
         let slack = 1.0 + 14.0 * pedal * pedal;
+        if self.is_sampled() {
+            // The recording carries the strings; the damper takes the
+            // whole note down (the bass more slowly).
+            let base = if low { 0.6 } else { 0.32 };
+            self.smp.damp(self.sr, Some(base * slack));
+            self.damped = true;
+            if !was && pedal < 0.5 {
+                self.smp.release_noise();
+            }
+            return;
+        }
         let base = if ep {
             0.12
         } else if low {
@@ -686,10 +783,37 @@ impl Voice {
     }
 
     /// Add `n` samples: pianos to the stereo bus, the rest to the mono bus.
-    pub fn render(&mut self, sl: &mut [f32], sr_: &mut [f32], mono: &mut [f32], n: usize) {
+    pub fn render(
+        &mut self,
+        sl: &mut [f32],
+        sr_: &mut [f32],
+        mono: &mut [f32],
+        n: usize,
+        ctx: &SmpCtx,
+    ) {
         self.age = self.age.saturating_add(n as u32);
+        if self.is_sampled() {
+            let (Some(set), Some(pool)) = (ctx.set, ctx.pool) else {
+                self.active = false;
+                return;
+            };
+            for i in 0..n {
+                let (a, b) = self.smp.tick(set, pool, ctx.slot, ctx.offline);
+                if self.smp.underrun && !self.fading {
+                    // The disk was late: fade out on the last frame.
+                    self.fade_out(0.006);
+                }
+                let g = self.step_fade();
+                sl[i] += a * g;
+                sr_[i] += b * g;
+            }
+            if self.smp.finished() {
+                self.active = false;
+            }
+            return;
+        }
         match self.engine {
-            GRAND | UPRIGHT => {
+            GRAND | UPRIGHT | SAMPLED => {
                 for i in 0..n {
                     let mut x = self.bank.tick();
                     if self.contact < 1.0 {

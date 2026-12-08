@@ -3,6 +3,7 @@
 //! the notes sounding on an 88-key strip.
 use crate::engine::Engine;
 use crate::params::*;
+use crate::piano;
 use niruaudio::gui::canvas::{Align, Canvas, Face, R};
 use niruaudio::gui::theme::{Palette, Rgb};
 use niruaudio::shared::Shared;
@@ -21,7 +22,9 @@ pub const DRUM_RATE: usize = 15;
 pub const VEL: usize = 16;
 pub const TAPES: usize = 17;
 pub const TAPE_N: usize = 12;
-pub const SLOTS: usize = TAPES + TAPE_N;
+/// The sampled grand's worker state (`piano::ST_*`).
+pub const PIANO: usize = TAPES + TAPE_N;
+pub const SLOTS: usize = PIANO + 1;
 
 /// Publish what the screen shows (audio thread, lock-free).
 pub fn publish(e: &Engine, shared: &Shared) {
@@ -59,6 +62,7 @@ pub fn publish(e: &Engine, shared: &Shared) {
     for (i, t) in tapes.iter().enumerate() {
         s[TAPES + i].set(*t);
     }
+    s[PIANO].set(e.sample_status() as f32);
 }
 
 fn slot(shared: &Shared, i: usize) -> f32 {
@@ -169,6 +173,7 @@ pub fn draw(_id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         ORGAN => "TONEWHEEL ORGAN",
         CHOIR => "TAPE CHOIR",
         STRINGS => "TAPE STRINGS",
+        SAMPLED => "GRAND PIANO, SAMPLED",
         _ => "TAPE FLUTE",
     };
     c.text(
@@ -309,10 +314,27 @@ fn draw_touch(c: &mut Canvas, p: R, shared: &Shared, pal: &Palette) {
         );
     }
     let note = match inst(shared) {
+        SAMPLED => sample_note(shared),
         GRAND | UPRIGHT => "HALF PEDAL WORKS: CC64 IN BETWEEN",
         _ => "TREMOLO AND ROTARY WORK ON EVERY SOUND",
     };
-    cap(c, px, p.y + 70.0, Align::Left, pal, 0.5, note);
+    let a = if inst(shared) == SAMPLED && slot(shared, PIANO) as u8 != piano::ST_READY {
+        0.9
+    } else {
+        0.5
+    };
+    cap(c, px, p.y + 70.0, Align::Left, pal, a, note);
+}
+
+/// The sampled grand's state in a line.
+fn sample_note(shared: &Shared) -> &'static str {
+    match slot(shared, PIANO) as u8 {
+        piano::ST_READY => "SALAMANDER GRAND, CC BY 3.0 A. HOLM",
+        piano::ST_LOADING => "LOADING THE SAMPLES",
+        piano::ST_BROKEN => "SAMPLE PACK BROKEN: REINSTALL IT",
+        piano::ST_MISSING => "NO SAMPLES: NIRUX-AUDIO PIANO INSTALL",
+        _ => "SAMPLES LOAD WHEN YOU PLAY",
+    }
 }
 
 /// Drawbars, percussion and vibrato, and the two rotors.
@@ -506,6 +528,12 @@ pub fn help(x: f32, y: f32, rect: R, shared: &Shared) -> Option<String> {
         CHOIR | STRINGS | FLUTE if left => "How far each note's tape has run",
         CHOIR | STRINGS | FLUTE => "Tape age and wow",
         _ if left => "Velocity to level: Dynamics, Curve",
+        SAMPLED if y > p.y + 62.0 => match slot(shared, PIANO) as u8 {
+            piano::ST_READY => "Salamander Grand, A. Holm, CC BY 3.0",
+            piano::ST_MISSING => "Run: nirux-audio piano install",
+            piano::ST_BROKEN => "Pack broken: nirux-audio piano install",
+            _ => "Samples load in the background",
+        },
         _ => "Pedals: CC64, CC66 and CC67",
     };
     Some(s.into())

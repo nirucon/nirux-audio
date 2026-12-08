@@ -2,8 +2,10 @@
 use crate::fx::Fx;
 use crate::organ::Organ;
 use crate::params::*;
-use crate::voice::{NoteSetup, Voice};
+use crate::piano::{self, Link, Set};
+use crate::voice::{NoteSetup, SmpCtx, Voice};
 use niruaudio::plugin::{Note, NoteKind, Transport};
+use std::sync::Arc;
 
 /// Voices in the pool: the polyphony limit plus room for fading ones.
 pub const POOL: usize = 80;
@@ -34,6 +36,12 @@ pub struct Engine {
     bm: [f32; TICK],
     bo: [f32; TICK],
     pub keys_down: [bool; 128],
+    /// The sampled grand's worker link (none in plain tests).
+    link: Option<Arc<Link>>,
+    set: Option<&'static Set>,
+    offline: bool,
+    /// An offline render already waited for the samples (once is enough).
+    waited: bool,
 }
 
 impl Engine {
@@ -60,6 +68,43 @@ impl Engine {
             bm: [0.0; TICK],
             bo: [0.0; TICK],
             keys_down: [false; 128],
+            link: None,
+            set: None,
+            offline: false,
+            waited: false,
+        }
+    }
+
+    /// Connect the sampled grand's worker (its pool has a slot per voice).
+    pub fn attach(&mut self, link: Arc<Link>) {
+        self.set = link.set();
+        self.link = Some(link);
+    }
+
+    pub fn link(&self) -> Option<&Arc<Link>> {
+        self.link.as_ref()
+    }
+
+    /// The sampled grand's set, when loaded.
+    pub fn samples(&self) -> Option<&'static Set> {
+        self.set
+    }
+
+    /// The worker's state for the screen (`piano::ST_*`).
+    pub fn sample_status(&self) -> u8 {
+        self.link
+            .as_ref()
+            .map(|l| l.status())
+            .unwrap_or(piano::ST_MISSING)
+    }
+
+    fn stop_streams(&mut self) {
+        if let Some(l) = &self.link {
+            for (i, vo) in self.voices.iter_mut().enumerate() {
+                if vo.smp.is_streaming() && !vo.active {
+                    vo.smp.stop(&l.pool, i);
+                }
+            }
         }
     }
 
@@ -71,6 +116,7 @@ impl Engine {
         for v in self.voices.iter_mut() {
             v.active = false;
         }
+        self.stop_streams();
         self.organ.reset();
         self.fx.reset();
         self.tick = 0;
@@ -173,8 +219,14 @@ impl Engine {
         };
         let s = self.setup(v);
         self.order += 1;
+        let ctx = SmpCtx {
+            set: self.set,
+            pool: self.link.as_deref().map(|l| &l.pool),
+            slot,
+            offline: self.offline,
+        };
         let vo = &mut self.voices[slot];
-        vo.start(engine, key, c, level, &s);
+        vo.start(engine, key, c, level, &s, &ctx);
         vo.order = self.order;
     }
 
@@ -258,6 +310,24 @@ impl Engine {
 
     fn control(&mut self, v: &[f32], t: &Transport) {
         let engine = (v[INSTRUMENT] as usize).min(INSTRUMENTS.len() - 1);
+        self.offline = t.offline;
+        if let Some(l) = &self.link {
+            l.want(engine == SAMPLED);
+            if self.set.is_none() {
+                if engine == SAMPLED && t.offline && !self.waited {
+                    self.waited = true;
+                    // Rendering faster than real time: the samples first.
+                    let t0 = std::time::Instant::now();
+                    while l.set().is_none()
+                        && matches!(l.status(), piano::ST_IDLE | piano::ST_LOADING)
+                        && t0.elapsed() < std::time::Duration::from_secs(60)
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                }
+                self.set = l.set();
+            }
+        }
         if engine != self.engine {
             if self.engine != usize::MAX {
                 // Switching: what sounds fades out quickly.
@@ -328,9 +398,21 @@ impl Engine {
             self.br[..seg].fill(0.0);
             self.bm[..seg].fill(0.0);
             self.bo[..seg].fill(0.0);
-            for vo in self.voices.iter_mut() {
+            let pool = self.link.as_deref().map(|l| &l.pool);
+            for (i, vo) in self.voices.iter_mut().enumerate() {
                 if vo.active {
-                    vo.render(&mut self.bl, &mut self.br, &mut self.bm, seg);
+                    let ctx = SmpCtx {
+                        set: self.set,
+                        pool,
+                        slot: i,
+                        offline: self.offline,
+                    };
+                    vo.render(&mut self.bl, &mut self.br, &mut self.bm, seg, &ctx);
+                }
+                if !vo.active && vo.smp.is_streaming() {
+                    if let Some(p) = pool {
+                        vo.smp.stop(p, i);
+                    }
                 }
             }
             self.organ.render(v, &mut self.bo, seg);

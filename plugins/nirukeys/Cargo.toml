@@ -1,6 +1,6 @@
 [package]
 name = "nirukeys"
-description = "NIRUKEYS: Keyboard instruments (modelled pianos, electric pianos, tonewheel organ with rotary, tape choir, strings and flute) for the NIRUX desktop"
+description = "NIRUKEYS: Keyboard instruments (modelled pianos, a sampled grand from an optional pack, electric pianos, tonewheel organ with rotary, tape choir, strings and flute) for the NIRUX desktop"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,8 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 niruaudio.workspace = true
+# The sampled grand's FLAC files (Apache-2.0, pure Rust, no dependencies).
+claxon = "0.4.3"
 
 [dev-dependencies]
 niruaudio = { workspace = true, features = ["snap"] }

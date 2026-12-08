@@ -1,0 +1,16 @@
+# The sampled grand under felt, close and dark, its notes fading early; the pedal rings the strings.
+name = "Salamander Night"
+category = "Sampled"
+tags = "piano, sampled, ambient"
+
+[params]
+instrument = "Grand (sampled)"
+felt = 60
+hammer = 30
+decay = 35
+resonance = 75
+tone = -20
+dynamics = 55
+release_noise = 70
+width = 90
+tape_age = 15

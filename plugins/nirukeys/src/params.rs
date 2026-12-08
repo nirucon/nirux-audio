@@ -50,8 +50,19 @@ pub const ORGAN: usize = 4;
 pub const CHOIR: usize = 5;
 pub const STRINGS: usize = 6;
 pub const FLUTE: usize = 7;
+/// The Salamander Grand Piano from its sample pack (the modelled grand
+/// when the pack is not installed). Added after 0.16.0; the list is append only.
+pub const SAMPLED: usize = 8;
 pub const INSTRUMENTS: &[&str] = &[
-    "Grand", "Upright", "Tine EP", "Reed EP", "Organ", "Choir", "Strings", "Flute",
+    "Grand",
+    "Upright",
+    "Tine EP",
+    "Reed EP",
+    "Organ",
+    "Choir",
+    "Strings",
+    "Flute",
+    "Grand (sampled)",
 ];
 pub const POLYPHONIES: &[&str] = &["8", "16", "24", "32", "48", "64"];
 pub const POLY_NUMBERS: [usize; 6] = [8, 16, 24, 32, 48, 64];
