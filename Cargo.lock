@@ -350,6 +350,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nirushape"
+version = "0.15.0"
+dependencies = [
+ "niruaudio",
+]
+
+[[package]]
 name = "nirusoundscapes"
 version = "0.15.0"
 dependencies = [

@@ -25,6 +25,14 @@ An audit of every plugin (docs/AUDIT-2026-12.md) and an audio quality gate
 - `audiogate listen DIST OUT` renders blind, loudness matched listening
   packs.
 
+New plugins:
+
+- NIRUSHAPE: drawn, tempo-synced shapes for volume, filter cutoff and pan
+  (four patterns per lane, 1/64 to 4 bars), a trance gate with accents and
+  ties, stutter repeats, an envelope follower and shapes restarted by hits
+  on the input or a sidechain; 26 presets for pumping, gating, auto-pan and
+  industrial, death industrial and ritual use. CLAP and VST3, no latency.
+
 ## 0.15.0 (2026-12-05)
 
 NIRUMASTERLAB: you hear a style the moment you click it, the expert detail

@@ -38,6 +38,7 @@ tracks and mixes.
 | [NIRUSTRIP](#nirustrip) | Vintage console channel strip: eight desks, preamp, transformers, EQ and dynamics | CLAP, VST3, LV2 |
 | [NIRUDRUMS](#nirudrums) | Sampled acoustic drums with multi-mic kits, a human drummer, 15 outputs and SFZ kits of your drum machines | CLAP, VST3 (instrument) |
 | [NIRUMASTERLAB](#nirumasterlab) | Mastering suite: an app for albums (timeline, CD markers, inserts, deliverables for digital, CD/DDP, vinyl and tape, CD burning) and a master bus plugin with eight macros | App, CLAP, VST3 |
+| [NIRUSHAPE](#nirushape) | Drawn volume, filter and pan shapes, trance gate, stutter and envelope follower, tempo synced or restarted by hits | CLAP, VST3 |
 
 Every plugin has presets grouped by use, A/B compare, your own presets, and
 no latency unless it says so (NIRUVOC's resonance suppressor, NIRUMASTER's
@@ -582,6 +583,21 @@ Besides KITS and BROWSE in the KIT view, PLACES... opens the shared file
 browser to pick a kit file (SFZ, DrumGizmo) or a kit folder (USE THIS
 FOLDER) from your places, favourites or a search.
 [Notes](plugins/nirudrums/NOTES.md)
+
+## NIRUSHAPE
+
+![NIRUSHAPE](docs/screenshots/nirushape.png)
+
+Draw how the volume, a filter's cutoff (low-pass, band-pass or high-pass
+with resonance) and the pan move, in time with the song: four patterns per
+lane, each up to 16 nodes with bendable curves and steps, from 1/64 to 4
+bars, straight, triplet or dotted. A trance gate (8, 16 or 32 steps with
+accents and ties), stutter repeats from a pattern or by chance, an envelope
+follower that adds depth or opens the filter, and shapes restarted by hits
+on the input or a sidechain (one-shot or loop). Smoothing on every edge so
+nothing clicks, no latency. 26 presets from Pump 1/4 and Trance Gate 1/16
+to Machine Press, Corroded Signal, Dying Machine and Procession Swell.
+[Notes](plugins/nirushape/NOTES.md)
 
 ## NIRUMASTERLAB
 
