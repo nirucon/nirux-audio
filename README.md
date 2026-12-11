@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.19.1, thirty-two plugins and the NIRUMASTERLAB and NIRUDAMB apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.20.0, thirty-two plugins and the NIRUMASTERLAB and NIRUDAMB apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 
@@ -732,6 +732,13 @@ you can play with the mouse, the computer keyboard as a keyboard (KEYS),
 a sound picker on each channel, F1 help, undo, routing several keyboards
 and pedal triggers, and 23 new patches. A laptop alone is enough to play
 a set.
+
+0.20 lets scenes hold the 0.19 settings too (effects, Space, Breath,
+PULSE's bus), crosses mutes over a morph, brings the factory patches to
+about the same loudness, follows the host's or the app's time signature,
+gives PULSE its own output, and makes undo cover steps, scenes, routing
+and learn. The app runs once per user, routes keyboards on one MIDI page
+and fits a small window tile.
 
 ![NIRUDAMB, the LIVE page of the app](docs/screenshots/nirudamb-live.png)
 

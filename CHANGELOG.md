@@ -1,5 +1,89 @@
 # Changelog
 
+## 0.20.0 (2026-12-11)
+
+Phase 2 of the NIRUDAMB 0.19.0 audit.
+
+- NIRUDAMB: undo and redo (Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y) now cover PULSE
+  steps (a paint stroke is one step), pattern lengths and resolution, the
+  scene pattern map, stored and cleared scenes, the MIDI routing matrix,
+  pedal triggers, MIDI learn and trigger learn, and removing a learn
+  mapping. Patch loads, program changes and loaded states are not undo
+  steps.
+- Kit: an editor edit of a data word marks the host project changed (CLAP
+  `mark_dirty` on the main thread, VST3 `setDirty`), so the host asks to
+  save it.
+- NIRUDAMB: scenes now also hold Distance, Shimmer, Freeze, Space, Space
+  Mix, Breath, Breath Rate, each channel's FX slot and Stretch, and
+  PULSE's level, mute, sends and bus. Old patches and projects play as
+  before: their scenes leave these to the patch. In a morph an FX type,
+  Freeze, Space room or Breath Rate switches at the start, and a switch to
+  Off waits for the end, without clicks.
+- NIRUDAMB: in a morph a mute crosses over: a channel (or PULSE) a scene
+  brings in is unmuted at the start and one it takes out is muted at the
+  end. It was the other way round, so a channel let in by one scene and
+  muted by the next played only a short burst (Dead Satellite, Reactor
+  Floor).
+- NIRUDAMB: Effects and Pulse patches move FX amounts, Space Mix, Breath,
+  Distance or the PULSE bus per scene; Frozen Hymn's scene 4 freezes the
+  reverb.
+- NIRUDAMB: factory patches play at about the same loudness (-17 LUFS
+  within 3 LU, except Live Opening and Live Input; the spread was -26.9 to
+  -13.2). Ossuary Rite, Smoke and Neon, Smoke Room Shuffle and Procession
+  of Bones are quieter; Pump Station, Iron Lung, Pressure Pump, Folded
+  Dark, Ring of Saturn, Whiteout and a few others are louder. A test keeps
+  it so (CI runs it on its own).
+- NIRUDAMB: a PULSE step set ahead of the play position is heard in the
+  same pass (it waited for the next pass).
+- NIRUDAMB: PULSE and the sampler follow the time signature: the host's
+  (CLAP and VST3, with its bar start) or the app's METER on LIVE (4/4,
+  3/4, 5/4, 6/8, 7/8, 2/4, 12/8). Pattern changes, fills, variations,
+  loop starts and Resample lengths fall on its bar lines.
+- NIRUDAMB: PULSE has its own stereo out ("PULSE", the seventh aux port)
+  with Output Main, Main+Own or Own on the PULSE page.
+- NIRUDAMB: the LIVE page shows PULSE's pattern and bar (with VAR or FILL)
+  or PULSE STOPPED, and the meter.
+- NIRUDAMB: a late swung or ratcheted hit is kept across a change of step
+  size, two editor clicks in one block both play, MIDI ports keep their
+  slots after 64 different names, and note-offs always fit in a full note
+  queue.
+- NIRUDAMB: no more one-sample tick when Evolve lifts a channel's Drive
+  off zero (the shaper fades in; the strip's filters crossfade when they
+  switch).
+- NIRUDAMB: Space rooms are made in the background two seconds after the
+  instance starts (up to 96 kHz), and a room chosen before it is ready no
+  longer leaves Space silent: the room playing goes on until it arrives.
+- Space convolver (NIRUDAMB, NIRUSPACE): the large FFTs are spread evenly
+  over blocks, so p99 at 64-frame blocks drops from about 20 % to 5 % of
+  the block; the output is bit-identical.
+- Audio gate: the fuzz check listens for quiet with the transport stopped
+  and for the plugin's declared tail (8 to 75 s).
+- NIRUDAMB app: only one runs per user; a second start brings the first
+  window up (exit code 3).
+- NIRUDAMB app: no window (no X display) is said on the terminal and as a
+  desktop notification, with exit code 4, instead of playing silently
+  without one; `--no-gui` still plays without a window.
+- NIRUDAMB app: SETUP's XRUNS counts with JACK through PipeWire (process
+  callbacks that overrun their period count; PipeWire's libjack never
+  reported them).
+- NIRUDAMB app: SETUP lists raw hw: and HDMI outputs only with ADVANCED;
+  the output and input lists scroll.
+- NIRUDAMB app: with `--midi none` (or one `--midi` device) the devices
+  not heard show OFF; turning one on keeps the others off.
+- NIRUDAMB app: a fresh start (no session) opens Init with its name and
+  place in the bank.
+- NIRUDAMB app: the MIDI page is one routing view, the devices' table
+  with the MIDI channel each channel, PULSE and Global listen to under its
+  column (the plugin keeps its per-MIDI-channel grid).
+- Kit: a window tile smaller than the editor at 0.75 shrinks it to fit
+  (down to 0.5) instead of cutting it off.
+- NIRUDAMB: the PULSE page draws only the playhead and the voices' names
+  while PULSE plays (8.6 ms to 0.5 ms a step at 980x560); the names'
+  flash falls again; the editor no longer copies its widget list every
+  frame.
+- NIRUDAMB: the F1 sheet names the METER setting and PULSE's Output, and
+  a heading no longer ends a column.
+
 ## 0.19.1 (2026-12-11)
 
 Fixes from the NIRUDAMB 0.19.0 audit.

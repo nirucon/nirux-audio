@@ -945,7 +945,7 @@ pub fn picker_mouse(ev: MouseEvent, x: f32, y: f32, r: R, shared: &Shared) -> bo
 // ------------------------------------------------------------- help
 
 /// What the help sheet says (plain lines, "#" starts a heading).
-fn help_lines(app: bool) -> Vec<String> {
+pub(crate) fn help_lines(app: bool) -> Vec<String> {
     let mut l: Vec<String> = vec![
         "#MOUSE AND TOUCHPAD".into(),
         "Faders and knobs: drag up or down, or scroll".into(),
@@ -975,6 +975,9 @@ fn help_lines(app: bool) -> Vec<String> {
     l.push("KEYS off: the keyboard is the host's again".into());
     l.push("#LIVE PAGE (KEYS OFF)".into());
     l.push("T tap   P panic   F full screen".into());
+    if app {
+        l.push("METER x/y: click for the next time signature".into());
+    }
     l.push("#KEYSWITCHES (ZONE ON THE SCENES PAGE)".into());
     l.push("Zone keys 1 to 8: scene 1 to 8; 9, 10: scene -/+".into());
     l.push("11, 12: patch -/+; 13 to 18: mute ch 1 to 6".into());
@@ -986,6 +989,7 @@ fn help_lines(app: bool) -> Vec<String> {
     l.push("Each scene names its pattern; it changes on the next bar".into());
     l.push("FILL: the fill pattern on the next bar; VAR: variation".into());
     l.push("PULSE Notes: eight keys play the voices live".into());
+    l.push("Output: Main, Main+Own or Own (PULSE's own out)".into());
     l.push("#MIDI".into());
     l.push("CC 1 wheel, CC 64 sustain, CC 120/123 panic".into());
     l.push("Program change: patch or scene (SCENES page)".into());
@@ -1001,6 +1005,23 @@ fn help_lines(app: bool) -> Vec<String> {
     }
     l.push("Pedal triggers: MIDI page, LEARN, press the pedal".into());
     l
+}
+
+/// Where each column of the help sheet after the first starts: the lines
+/// shared evenly, but a heading never ends a column, it moves to the top
+/// of the next.
+pub(crate) fn help_starts(lines: &[String], cols: usize) -> Vec<usize> {
+    let per = lines.len().div_ceil(cols);
+    (1..cols)
+        .map(|k| {
+            let b = (k * per).min(lines.len());
+            if b > 0 && lines[b - 1].starts_with('#') {
+                b - 1
+            } else {
+                b
+            }
+        })
+        .collect()
 }
 
 pub fn draw_help(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
@@ -1027,15 +1048,14 @@ pub fn draw_help(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
     let lines = help_lines(crate::STANDALONE.load(Ordering::Acquire));
     let cols = 3;
     let col_w = (r.w - 56.0) / cols as f32;
-    let per = lines.len().div_ceil(cols);
+    let starts = help_starts(&lines, cols);
     let mut col = 0;
     let mut y = r.y + 56.0;
     for (i, line) in lines.iter().enumerate() {
-        if i > 0 && i % per == 0 {
+        if starts.contains(&i) && i > 0 {
             col += 1;
             y = r.y + 56.0;
         }
-        // A heading never ends a column.
         let x = r.x + 28.0 + col as f32 * col_w;
         if let Some(h) = line.strip_prefix('#') {
             y += 6.0;

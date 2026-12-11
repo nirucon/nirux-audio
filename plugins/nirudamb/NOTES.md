@@ -245,6 +245,13 @@ engine with the LIVE and SETUP pages:
   not when the reader thread woke. A keyboard unplugged with keys or its
   sustain pedal down lets them go (the app remembers what each port
   holds).
+* **One app**: a second `nirudamb` brings the running one's window up and
+  exits (3). Without an X display it says so (stderr and a desktop
+  notification) and exits (4); `--no-gui` plays without a window. A first
+  start (no session) opens Init. SETUP's ADVANCED also lists raw hw: and
+  HDMI outputs, the lists scroll, and XRUNS counts our own late JACK
+  callbacks too (PipeWire's libjack does not report them). With `--midi
+  none` or one `--midi` device the others show OFF until turned on.
 * **LIVE page**: readable at a distance: the patch, its place in the set,
   the next one, the scene and morph, the tempo with a beat light, the six
   channels' levels and mutes, and big buttons for patch back and next,
@@ -285,7 +292,14 @@ nirudamb [--no-gui] [--backend auto|jack|alsa|null] [--device ID]
   loader thread writes the WAV to
   `~/.local/share/nirux-audio/nirudamb/resampled/`, so the patch keeps it.
 * **F1**: a help sheet of every key and mouse action.
-* **Undo and redo** (Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y) of editor edits.
+* **Undo and redo** (Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y) of editor edits,
+  parameters and (from 0.20) the data words too: PULSE steps (a paint
+  stroke is one step), pattern lengths and resolution, the scene pattern
+  map, stored and cleared scenes, the routing matrix, pedal triggers, MIDI
+  and trigger learn and removing a learn mapping. Patch loads, program
+  changes and loaded states are not undo steps. Such an edit also marks
+  the host project changed (CLAP `mark_dirty` on the main thread, VST3
+  `setDirty` from the editor's timer), so a save is asked for.
 * **FX slot** per channel: Grain Cloud, Abyss Pitch, Metal, Ritual Voice,
   Reverse Swell, Spectral Freeze, Ring Mod, Wavefolder, Decay, with
   Amount, Color and Mix. Switching it crossfades.
@@ -311,9 +325,10 @@ nirudamb [--no-gui] [--backend auto|jack|alsa|null] [--device ID]
   spreads its large FFTs in pieces over its slack, so a 64-sample block
   costs about the same every time (the output is the same bit for bit).
 * **Stretch** for the Sample source, 2x to 50x.
-* **Routing**: in the app, the SETUP page routes each MIDI device to
-  channels 1 to 6, PULSE and Global (keyswitches, learn, program change).
-  In a host, the MIDI page picks the MIDI channels each NIRUDAMB channel
+* **Routing**: in the app, the MIDI page (and SETUP) routes each MIDI
+  device to channels 1 to 6, PULSE and Global (keyswitches, learn, program
+  change), and under each column picks the MIDI channel that target
+  listens to (AUTO: the MIDI Ch knob, OMNI or 1 to 16). In a host, the MIDI page picks the MIDI channels each NIRUDAMB channel
   and PULSE hears. In REAPER, give each keyboard its own MIDI channel (or
   map its input to a channel on the track) and route them there.
 * **Pedal triggers** (MIDI page): a pedal or any CC starts a channel (a
@@ -381,7 +396,21 @@ sample from the song position inside each 64-sample chunk, and the chunk
 is split at bar lines so a pattern change is exact. Tested at 60, 97.3,
 128 and 174 BPM with blocks of 64, 256 and odd mixed sizes (the same hits
 at every block size), across a tempo change and a jump backwards.
-PULSE assumes 4/4 bars.
+A step set ahead of the play position is heard in the same pass (the
+bar is read again when the data changes), and a late swung or ratcheted
+hit is kept across a change of resolution.
+
+**Meter** (0.20): bars follow the host's time signature (CLAP tsig and
+bar start, VST3 time signature and bar position) or the app's METER
+setting on LIVE (4/4, 3/4, 5/4, 6/8, 7/8, 2/4, 12/8). Pattern changes,
+variation and fill bars, sampler loop starts and Resample lengths fall on
+those bar lines. A voice's own length still decides its loop, so in 3/4
+a 16-step lane drifts across the bar lines; set 12 steps for one bar.
+
+**Output** (0.20): Main, Main+Own or Own puts PULSE on the main out, its
+own stereo out (the seventh aux port, "PULSE") or both. The LIVE page
+shows the pattern and bar ("PULSE 3  BAR 2/4", VAR or FILL) or PULSE
+STOPPED.
 
 ## Presets
 
@@ -449,6 +478,22 @@ the set's first patch, a keyboard unplugged lets its notes and pedal go,
 KEYS notes end when the window loses the focus, and the key map's text
 is clear of the buttons and readable.
 
+The 0.19.1 audit's phase 2 (`tests_p2_a.rs` to `tests_p2_e.rs`): undo
+and redo of every data edit and the host's dirty flag; scenes holding the
+0.19 rows, their switch rule, mutes crossing over a morph and old scenes
+leaving the rows to the patch; factory loudness within -17 LUFS plus or
+minus 3.5 LU (ignored in the normal run, CI runs it alone); a step set
+ahead heard in the same pass, time signatures and the host's bar start,
+PULSE's own output, the LIVE page's PULSE line, late hits across a
+resolution change, two editor clicks in one block and note-offs on a full
+queue; no tick when Evolve lifts the Drive off zero, a room chosen before
+it is made not leaving Space silent and rooms made in the background, a
+host reset silencing at once; one app per user, own JACK overruns
+counted, ADVANCED outputs, devices not heard shown OFF, a fresh start on
+Init, the app's MIDI page as one routing view, small tiles showing the
+whole editor, knob drags the same at every scale and the PULSE page
+redrawing only what moves.
+
 PULSE (`tests_pulse.rs`): hits on their sample at four tempos and three
 block patterns and the same hits at each, a tempo change and a host
 loop, nothing while the transport or PULSE is stopped, per-voice lengths
@@ -482,11 +527,14 @@ plugged in again (it reconnected), recording to WAV.
 
 ## Limits
 
-* PULSE counts in 4/4 bars. Its patterns are not part of a scene's morph:
-  a scene names a pattern, which starts on the next bar.
-* The 0.19 parameters (FX slot, master stages, Stretch, PULSE's settings)
-  are patch settings, not stored per scene.
-* PULSE has no output of its own; it plays on the main out.
+* PULSE's patterns are not part of a scene's morph: a scene names a
+  pattern, which starts on the next bar.
+* Sources, voices, keys and play modes are patch settings, not stored per
+  scene.
+* Loading an old state into a running instance leaves the scene words
+  beyond its length as they were (a fresh instance is clean).
+* A window tile smaller than half the editor's size is cut off (the editor
+  shrinks to fit down to 0.5).
 
 * The sampler holds one sample per channel; a sample loads on the loader
   thread when it is chosen or when a set list is opened (a patch change
@@ -495,8 +543,13 @@ plugged in again (it reconnected), recording to WAV.
   when they next read the parameter; CLAP hosts get them as events at once.
 * The app's buffer size on PipeWire changes at the next start.
 * Full screen is a request to the window manager (_NET_WM_STATE).
-* The audio gate's fuzz check warns that the plugin is still about -31
-  dBFS 8 seconds after random settings (0.19: a released voice keeps the
-  release it was given, and the fuzz now reaches long releases): the default reverb decays over
-  12 seconds and a source keeps ringing with the release it was given (up
-  to 60 seconds). Both are on purpose for dark ambient.
+* After the audio gate's fuzz, NIRUDAMB rings out with its declared tail
+  (released notes keep up to 60 s of release, the reverb up to about 20 s).
+  The old warning (-31 dBFS 8 s later) was PULSE playing on with the gate's
+  playing transport; the gate now listens with the transport stopped.
+* CC120 (all sound off) is treated like CC123 (all notes off): notes
+  release and tails ring out. The kit maps both to the same event; a host
+  reset is the hard flush.
+* Spectral Freeze (a channel FX) still costs one 2048-point frame every
+  512 samples in one block: at 64-frame blocks p99 is about 25 % in Frozen
+  Hymn.

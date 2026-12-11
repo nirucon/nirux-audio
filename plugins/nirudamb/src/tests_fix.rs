@@ -653,3 +653,26 @@ fn keymap_text_is_clear_of_the_buttons_and_readable() {
         }
     }
 }
+
+/// The F1 sheet never leaves a heading at the bottom of a column (0.20's
+/// new lines put "PULSE" there), in the plugin and in the app.
+#[test]
+fn help_headings_never_end_a_column() {
+    for app in [false, true] {
+        let lines = crate::ui2::help_lines(app);
+        let starts = crate::ui2::help_starts(&lines, 3);
+        for &b in &starts {
+            assert!(
+                b > 0 && !lines[b - 1].starts_with('#'),
+                "app {app}: heading {:?} ends a column",
+                lines[b - 1]
+            );
+        }
+        let per = lines.len().div_ceil(3);
+        let mut from = 0;
+        for &b in starts.iter().chain(std::iter::once(&lines.len())) {
+            assert!(b - from <= per, "app {app}: a column runs over");
+            from = b;
+        }
+    }
+}
