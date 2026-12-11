@@ -1,10 +1,54 @@
 //! Pictures of the editor for checking the layout:
 //!   cargo run -p nirudamb --example snap -- THEME OUT.png [SCALE] [MENU]
+//! NIRUAUDIO_SNAP_PAGE=N picks the page; NIRUDAMB_SNAP_APP=1 draws the
+//! standalone app's editor (with its LIVE and SETUP pages) with an
+//! example audio and MIDI setup.
+use nirudamb::ui::{AppAction, AppHooks, AppState, APP};
+
+struct Example;
+
+impl AppHooks for Example {
+    fn state(&self) -> AppState {
+        AppState {
+            audio: "JACK (PIPEWIRE)  48000 HZ  256 FRAMES  (5.3 MS)".into(),
+            devices: vec![
+                "Default (JACK or PipeWire, else ALSA)".into(),
+                "JACK  Built-in Audio Analog Stereo".into(),
+                "JACK  UMC1820".into(),
+                "ALSA  default".into(),
+                "ALSA  HDA Intel PCH: ALC257 Analog (plughw:0,0)".into(),
+            ],
+            device: 0,
+            buffers: vec![64, 128, 256, 512, 1024, 2048],
+            buffer: 2,
+            midi: vec![
+                ("All inputs".into(), 12, true),
+                ("Arturia KeyStep 37: KeyStep 37 MIDI 1".into(), 12, true),
+                ("nanoKONTROL2: nanoKONTROL2 _ CTRL".into(), 0, false),
+                ("Midi Through Port-0".into(), 0, false),
+            ],
+            midi_sel: 1,
+            midi_channel: "Omni".into(),
+            recording: true,
+            record_info: "REC 12:41  nirudamb-set-2026-12-11-213000.wav".into(),
+            clock_in: false,
+            fullscreen: false,
+            xruns: 0,
+            status: String::new(),
+        }
+    }
+    fn act(&self, _a: AppAction) {}
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let theme = a.first().map(String::as_str).unwrap_or("niru-noir");
     let out = a.get(1).map(String::as_str).unwrap_or("nirudamb.png");
     let scale = a.get(2).and_then(|s| s.parse().ok()).unwrap_or(1.0);
+    if std::env::var("NIRUDAMB_SNAP_APP").as_deref() == Ok("1") {
+        nirudamb::STANDALONE.store(true, std::sync::atomic::Ordering::Release);
+        let _ = APP.set(Box::new(Example));
+    }
     niruaudio::devtools::snap::<nirudamb::NiruDamb>(
         theme,
         std::path::Path::new(out),

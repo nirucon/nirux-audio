@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.17.1, thirty-one plugins and the NIRUMASTERLAB app** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.18.0, thirty-two plugins and the NIRUMASTERLAB and NIRUDAMB apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 
@@ -43,6 +43,7 @@ tracks and mixes.
 | [NIRUSHAPE](#nirushape) | Drawn volume, filter and pan shapes, trance gate, stutter and envelope follower, tempo synced or restarted by hits | CLAP, VST3 |
 | [NIRUREF](#niruref) | Reference tracks: loudness-matched A/B with your mix, tonal balance, loudness, dynamics, width and plain guidance | CLAP, VST3 |
 | [NIRUKEYS](#nirukeys) | Keyboard instruments: modelled grand and upright piano, a sampled grand (optional download), tine and reed electric pianos, tonewheel organ with a rotary speaker, and tape choir, strings and flute | CLAP, VST3 (instrument) |
+| [NIRUDAMB](#nirudamb) | Dark ambient scene console: six layered channels (drones, choirs, strings, brass, metal, sub, textures, your samples), morphing scenes and set lists, played live from a keyboard in a DAW or as a standalone app | App, CLAP, VST3 (instrument) |
 
 Every plugin has presets grouped by use, A/B compare, your own presets, and
 no latency unless it says so (NIRUVOC's resonance suppressor, NIRUMASTER's
@@ -674,6 +675,49 @@ Decay shortens the notes, Stretch takes the piano's own stretch out or adds
 more, and the pedals, release noise, sympathetic Resonance and every effect
 work as on the other pianos.
 
+## NIRUDAMB
+
+![NIRUDAMB, the console](docs/screenshots/nirudamb.png)
+
+A dark ambient piece on one console, built and played live: six channels,
+each a source (a drone, a choir, strings, low brass, bowed metal, sub and
+tremor, a texture such as wind, a cistern, distant machinery, chains,
+rumble or breath, or your own WAV) with its own pitch, filter, drive, tape,
+pan, fader, two sends, mute and solo, a key range, a play mode (gate,
+latch or one-shot) and Evolve, slow seeded walks that keep it alive. A
+master bus with a tempo delay, a large dark reverb, chorus or drift,
+distortion, a filter sweep and tremolo synced from 1/32 to 16 bars, tape
+wow, flutter and optional hiss, and the Darkness macro. Ritual, industrial,
+cosmic and noir in character, all synthesized here (no vinyl crackle).
+The main page shows only what you play live: the channels, faders, mute
+and solo, the scenes and Darkness; each channel's details are on its own
+page.
+
+Every patch has eight **scenes** that morph over a beat to 32 bars. Play a
+whole set with nothing else: **set lists** put patches in order, and
+program change, keyswitches on the lowest octaves (scenes, patches, mutes
+and sources), MIDI learn for any controller or footswitch, or the computer
+keyboard step through them, with click-free changes (the old patch rings
+out while the new one starts, nothing loads during the change). Velocity,
+pitch bend, mod wheel, sustain pedal and aftertouch are mapped to each
+channel. Main stereo out plus one stereo out per channel. 30 patches with
+their scenes in Ritual, Void, Cosmic, Noir, Industrial, Cathedral, Arctic
+and Live sets (an opening, a descent, a ritual peak, an afterglow and a
+coda to play in order). [Notes](plugins/nirudamb/NOTES.md)
+
+![NIRUDAMB, the LIVE page of the app](docs/screenshots/nirudamb-live.png)
+
+**The app** (`nirudamb`, in the menu as NIRUDAMB) is the same instrument
+for the stage, without a DAW: JACK through PipeWire or ALSA with a safe
+256-frame default, a MIDI input picker with your keyboards' own names and
+All inputs (new keyboards show up by themselves, the chosen one reconnects
+and is remembered, a light blinks with each note, an optional MIDI channel
+filter), a LIVE page readable at a distance (the patch, the next one, the
+scene, the tempo), tap tempo or MIDI clock, a panic button, full screen,
+recording the set to WAV in `~/Music/NIRUDAMB`, and the last session back
+when it starts. The same patch and set list files work in the app and in
+REAPER, so you choose on the night.
+
 ## NIRUMASTERLAB
 
 ![NIRUMASTERLAB, the quick start](docs/screenshots/nirumasterlab-app-start.png)
@@ -1077,8 +1121,8 @@ nirux extras install nirux-audio
 From this repository: `./install.sh` builds the plugins with cargo (it offers
 to install cargo when it is missing) and installs them in `~/.clap`,
 `~/.vst3` and `~/.lv2`, plus the `nirux-audio` command and the
-NIRUMASTERLAB app (`~/.local/bin/nirumasterlab`, with a desktop entry and
-an icon). `./uninstall.sh`
+NIRUMASTERLAB and NIRUDAMB apps (`~/.local/bin/nirumasterlab` and
+`~/.local/bin/nirudamb`, each with a desktop entry and an icon). `./uninstall.sh`
 removes them (`--purge` also removes your presets, libraries and settings).
 
 Then let the DAW rescan its plugins (REAPER: Options > Preferences >

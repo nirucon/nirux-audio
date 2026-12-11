@@ -31,7 +31,8 @@ feedback), so switching never clicks; filters that sat idle in the old mode
 Feedback, drive, mix, output, ducking, diffusion, wow and freeze are
 ramped (20 to 30 ms); low and high cut glide per 32 sample slice.
 
-Since 0.6 the loop filters are direct form I sections (`src/filter.rs`,
+Since 0.6 the loop filters are direct form I sections (`crates/niruaudio/src/engines/echo/filter.rs` since 0.18, when the echo
+moved into the kit for NIRUDAMB,
 the kit's RBJ designs, so the same curves): a transposed biquad whose
 coefficients move every slice left a small step each time (a sweep of
 High cut from 18 kHz to 5.5 kHz measured 0.004 in the second difference of

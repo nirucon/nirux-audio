@@ -454,7 +454,7 @@ const MASTER_TABLE: [ParamInfo; MASTER_ROWS] = [
 ];
 
 const S1: [ParamInfo; CH_STRIDE] = strip!(1, SRC_DRONE, 0, false);
-const S2: [ParamInfo; CH_STRIDE] = strip!(2, SRC_CHOIR, 3, false);
+const S2: [ParamInfo; CH_STRIDE] = strip!(2, SRC_CHOIR, 3, true);
 const S3: [ParamInfo; CH_STRIDE] = strip!(3, SRC_SUB, 0, false);
 const S4: [ParamInfo; CH_STRIDE] = strip!(4, SRC_METAL, 0, true);
 const S5: [ParamInfo; CH_STRIDE] = strip!(5, SRC_STRINGS, 0, true);

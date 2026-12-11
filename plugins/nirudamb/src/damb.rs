@@ -21,7 +21,8 @@ use niruaudio::shared::Shared;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-const MAX_EV: usize = 96;
+/// Events for one channel in one chunk: all 128 keys off and on, and more.
+const MAX_EV: usize = 320;
 
 /// Keyswitch actions, by offset in the two-octave zone.
 pub const KS_NAMES: [&str; 24] = [
@@ -83,12 +84,21 @@ pub mod scope {
     pub const LEN: usize = 64;
 }
 
+/// More host changes than this in one block are a bulk set (see `process`).
+const BULK: usize = 8;
+
+/// An old patch's tail plays as it is for TAIL_HOLD seconds, then fades
+/// to -80 dB at TAIL_MAX.
+const TAIL_HOLD: f32 = 3.0;
+const TAIL_MAX: f32 = 7.0;
+
 pub struct Damb {
     sr: f32,
     pub cores: [Box<[Channel; CHANNELS]>; 2],
     pub active: usize,
     /// The core playing out a previous patch, if any.
-    tail: bool,
+    pub tail: bool,
+    tail_age: usize,
     pub master: Master,
     pub vals: Vec<f32>,
     tail_vals: Vec<f32>,
@@ -122,7 +132,7 @@ pub struct Damb {
     sb: [[f32; CHUNK]; 2],
     tmp: [[f32; CHUNK]; 2],
     pub own: [[[f32; CHUNK]; 2]; CHANNELS],
-    any_sound: bool,
+    pub any_sound: bool,
     last_cc: [f32; 128],
     pub notes_seen: u32,
     /// Panic asked from outside a block (the standalone app's button).
@@ -142,6 +152,7 @@ impl Damb {
             ],
             active: 0,
             tail: false,
+            tail_age: 0,
             master: Master::new(sr),
             vals: defaults.clone(),
             tail_vals: defaults.clone(),
@@ -266,6 +277,7 @@ impl Damb {
         }
         self.tail_vals.copy_from_slice(&self.vals);
         self.tail = true;
+        self.tail_age = 0;
         self.active = 1 - old;
         let seed = p.values.get(SEED).map(|s| *s as u32 + 1).unwrap_or(1);
         for (k, c) in self.cores[self.active].iter_mut().enumerate() {
@@ -539,6 +551,11 @@ impl Damb {
     }
 
     fn cc(&mut self, at: u32, num: u8, v: f32, bpm: f64) {
+        // All sound off, all notes off.
+        if num == 120 || num == 123 {
+            self.panic();
+            return;
+        }
         let prev = self.last_cc[num as usize];
         self.last_cc[num as usize] = v;
         self.shared.scope[scope::LAST_CC].set(num as f32 + 1.0);
@@ -622,11 +639,23 @@ impl Damb {
         self.morph_release_taken(values);
         // Take the host's values, except where a morph or a keyswitch has
         // just set one (it reaches the host after this block).
+        let mut moved = 0;
         for i in 0..COUNT {
             if (values[i] - self.seen[i]).abs() > 1e-6 {
                 self.seen[i] = values[i];
+                // Not the engine's own value coming back from the host.
+                if (values[i] - self.vals[i]).abs() > 1e-5 {
+                    moved += 1;
+                }
                 self.vals[i] = values[i];
             }
+        }
+        // Many values at once (a restored state, a host setting every
+        // parameter): they already are the sound, so a patch or scene that
+        // moved with them is taken as it is, not loaded over them.
+        if moved > BULK {
+            self.patch_seen = self.vals[PATCH] as usize;
+            self.scene_seen = self.vals[SCENE] as usize;
         }
         let bpm = if t.tempo > 1.0 {
             t.tempo
@@ -736,6 +765,7 @@ impl Damb {
             seed: self.seed_now,
             any_solo,
             darkness: self.vals[DARKNESS] * 0.01,
+            fade: 1.0,
         };
         let [ml, mr] = &mut self.main;
         let [al, ar] = &mut self.sa;
@@ -757,9 +787,19 @@ impl Damb {
         }
         if self.tail {
             let any_solo_t = (0..CHANNELS).any(|c| self.tail_vals[ch(c, C_SOLO)] > 0.5);
+            // The old patch rings out in its own time, but is gone at most
+            // TAIL_MAX after the change: from TAIL_HOLD on it fades away.
+            self.tail_age += len;
+            let age = self.tail_age as f32 / self.sr;
+            let fade = if age < TAIL_HOLD {
+                1.0
+            } else {
+                10f32.powf(-4.0 * (age - TAIL_HOLD) / (TAIL_MAX - TAIL_HOLD))
+            };
             let cxt = ChCtx {
                 any_solo: any_solo_t,
                 darkness: self.tail_vals[DARKNESS] * 0.01,
+                fade,
                 ..cx
             };
             let mut ringing = false;
@@ -781,6 +821,13 @@ impl Damb {
                     self.own[c][1][i] += chn.own_r[i];
                 }
                 ringing |= !chn.idle();
+            }
+            if age >= TAIL_MAX {
+                // -80 dB: stop it.
+                for chn in self.cores[1 - self.active].iter_mut() {
+                    chn.reset(1);
+                }
+                ringing = false;
             }
             self.tail = ringing;
             sound |= ringing;

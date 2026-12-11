@@ -13,6 +13,8 @@ tolerance 1.0
 # Mastering plugins sit on one bus and do more: a larger budget.
 budget nirumaster 10 20
 budget nirumasterlab 10 20
+# NIRUDAMB is six instruments and a master bus in one plugin.
+budget nirudamb 25 35
 
 # fix SLUG Param VALUE    hold a parameter in every instance the gate makes.
 # NIRUSTRIP gives every new instance its own console unit (its tolerances)
@@ -21,7 +23,7 @@ fix nirustrip Unit 1
 
 # wow-delay SLUG...       plugins whose sound rides a modulated delay (tape and
 #                         vinyl wow) around a few samples: not a latency to report.
-wow-delay nirulofi
+wow-delay nirulofi nirudamb
 
 # Switches that change the route or the whole model with a short crossfade
 # by design (the step they leave is the change itself, not a fault).
@@ -37,3 +39,6 @@ no-click nirumasterlab:Preview
 no-click nirudelay:Stereo
 no-click niruverb:Space
 no-click nirumood:Unison
+# NIRUDAMB patches and scenes are whole new sounds, crossfaded by design.
+no-click nirudamb:Patch
+no-click nirudamb:Scene

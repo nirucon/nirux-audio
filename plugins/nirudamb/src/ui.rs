@@ -254,6 +254,17 @@ fn names(shared: &Shared) -> (Vec<String>, String) {
     }
 }
 
+/// The playing patch's place in the bank: the Patch parameter, or where
+/// the loaded preset's name is when it was chosen from the preset menu.
+fn current(shared: &Shared, nm: &[String]) -> usize {
+    let p = shared.get(PATCH) as usize;
+    let name = shared.preset_name();
+    if nm.get(p).is_some_and(|n| *n == name) {
+        return p;
+    }
+    nm.iter().position(|n| *n == name).unwrap_or(p)
+}
+
 // ---------------------------------------------------------------- MIX layout
 
 struct Strip {
@@ -508,7 +519,7 @@ fn draw_mix(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
     let sc = &shared.scope;
     // The top bar: patch, set position, scene, tempo.
     let (nm, set) = names(shared);
-    let patch = v[PATCH] as usize;
+    let patch = current(shared, &nm);
     let cur = shared.preset_name();
     let next = nm.get(patch + 1).cloned().unwrap_or_default();
     let t = l.top;
@@ -912,7 +923,7 @@ fn draw_scenes(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
     };
     editor::label(c, r.x, l.list.y - 14.0, Align::Left, pal, &title, 9.0);
     c.rrect(l.list, 4.0, pal.lcd_bg, 1.0);
-    let patch = shared.get(PATCH) as usize;
+    let patch = current(shared, &nm);
     let mut top = *LIST_TOP.lock().unwrap_or_else(|e| e.into_inner());
     if patch < top {
         top = patch;
@@ -1087,7 +1098,7 @@ fn draw_live(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
     let v = shared.snapshot();
     let sc = &shared.scope;
     let (nm, set) = names(shared);
-    let patch = v[PATCH] as usize;
+    let patch = current(shared, &nm);
     let cur = shared.preset_name();
     let next = nm
         .get(patch + 1)
@@ -1847,7 +1858,7 @@ fn step_patch(shared: &Shared, dir: i32) {
     if nm.is_empty() {
         return;
     }
-    let p = (shared.get(PATCH) as i32 + dir).rem_euclid(nm.len() as i32);
+    let p = (current(shared, &nm) as i32 + dir).rem_euclid(nm.len() as i32);
     edit(shared, PATCH, p as f32);
 }
 
@@ -1914,7 +1925,7 @@ fn scenes_click(x: f32, y: f32, r: R, shared: &Shared) -> bool {
         }
         return true;
     }
-    let patch = shared.get(PATCH) as usize;
+    let patch = current(shared, &names(shared).0);
     for (i, b) in l.buttons.iter().enumerate() {
         if !b.contains(x, y) {
             continue;

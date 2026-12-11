@@ -761,7 +761,9 @@ fn presets_are_complete_and_unique() {
 fn presets_are_level_matched_and_distinct() {
     let len = if RELEASE_BUILD { 10.0 } else { 4.0 };
     let mut prints: Vec<(String, f32, Vec<f32>)> = Vec::new();
-    for text in FACTORY.iter() {
+    // A debug build checks a few (it is slow); release checks them all.
+    let take = if RELEASE_BUILD { FACTORY.len() } else { 4 };
+    for text in FACTORY.iter().take(take) {
         let pr = niruaudio::preset::parse_preset(&PARAMS, text, true);
         let (mut p, v) = with_preset(&pr.name);
         let ev = chord(0, &[36, 43, 48, 55]);
@@ -905,14 +907,297 @@ fn cost_is_low() {
     v[HISS] = 20.0;
     let ev = chord(0, &[36, 43, 48, 55]);
     render(&mut p, &v, &ev, secs(1.0));
-    let secs_audio = if RELEASE_BUILD { 8.0 } else { 1.0 };
-    let t = std::time::Instant::now();
-    render(&mut p, &v, &[], secs(secs_audio));
-    let pct = t.elapsed().as_secs_f32() / secs_audio * 100.0;
+    let secs_audio = if RELEASE_BUILD { 4.0 } else { 1.0 };
+    // Thread CPU time, divided by how much slower the machine runs a fixed
+    // reference right now (a busy CI runner widens the budget, a slower
+    // NIRUDAMB does not); the best of three rounds.
+    let mut pct = f64::MAX;
+    for _ in 0..3 {
+        let slow = niruaudio::cost::slowdown();
+        let t = niruaudio::cost::thread_cpu();
+        render(&mut p, &v, &[], secs(secs_audio));
+        let used = niruaudio::cost::thread_cpu() - t;
+        pct = pct.min(used / secs_audio as f64 * 100.0 / slow);
+    }
     eprintln!(
         "NIRUDAMB: six channels, four notes, every effect on: {pct:.2} % of a core at 48 kHz"
     );
     if RELEASE_BUILD {
         assert!(pct < 25.0, "{pct}");
+    }
+}
+
+#[test]
+fn the_tail_dies_alike_at_every_rate() {
+    let rates: &[f32] = if RELEASE_BUILD {
+        &[48000.0, 96000.0, 192000.0]
+    } else {
+        &[48000.0]
+    };
+    for &sr in rates {
+        let mut p = instance(sr);
+        let v = defaults();
+        let n = (sr * 12.0) as usize;
+        let mut l = vec![0.0; n];
+        let mut r = vec![0.0; n];
+        let on_: Vec<Note> = [36u8, 48, 60, 72]
+            .iter()
+            .map(|k| Note {
+                offset: 0,
+                kind: on(*k, 0.9),
+                channel: 0,
+            })
+            .collect();
+        let off_: Vec<Note> = [36u8, 48, 60, 72]
+            .iter()
+            .map(|k| Note {
+                offset: 0,
+                kind: off(*k),
+                channel: 0,
+            })
+            .collect();
+        let blk = 512;
+        let mut pos = 0;
+        while pos < n {
+            let end = (pos + blk).min(n);
+            let ns: &[Note] = if pos == 0 {
+                &on_
+            } else if pos == (sr * 2.0) as usize / blk * blk {
+                &off_
+            } else {
+                &[]
+            };
+            p.damb.process(
+                &v,
+                &Transport::default(),
+                ns,
+                &mut l[pos..end],
+                &mut r[pos..end],
+                &mut [],
+            );
+            pos = end;
+        }
+        let at = |s: f32| db(peak(&l[(sr * s) as usize..(sr * (s + 0.5)) as usize]));
+        eprintln!(
+            "{sr}: 3 s {:.1}  6 s {:.1}  9 s {:.1}  11.5 s {:.1}",
+            at(3.0),
+            at(6.0),
+            at(9.0),
+            at(11.5)
+        );
+        // The same release and reverb at every rate.
+        assert!(at(3.0) > -25.0 && at(11.5) < -40.0, "{sr}");
+    }
+}
+
+/// Cost per source (listing only): `cargo test --release cost_per_source -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn cost_per_source() {
+    for src in 0..SRC_SAMPLE {
+        let mut v = solo_values(0, src, 0);
+        v[ch(0, C_SEND_A)] = 0.0;
+        let mut p = instance(SR);
+        render(&mut p, &v, &chord(0, &[36, 43, 48, 55]), secs(1.0));
+        let t = std::time::Instant::now();
+        render(&mut p, &v, &[], secs(5.0));
+        eprintln!(
+            "{:8} {:.2} %",
+            SOURCES[src],
+            t.elapsed().as_secs_f32() / 5.0 * 100.0
+        );
+    }
+    // Nothing playing but the master.
+    let v = solo_values(0, 0, 0);
+    let mut p = instance(SR);
+    render(&mut p, &v, &chord(0, &[36]), secs(0.5));
+    let t = std::time::Instant::now();
+    render(&mut p, &v, &[], secs(5.0));
+    eprintln!(
+        "one drone note: {:.2} %",
+        t.elapsed().as_secs_f32() / 5.0 * 100.0
+    );
+}
+
+#[test]
+#[ignore]
+fn cost_of_the_master() {
+    let base = defaults();
+    let cases: [(&str, &[(usize, f32)]); 6] = [
+        ("defaults", &[]),
+        ("no mod", &[(MOD, 0.0)]),
+        ("no wow/flutter", &[(WOW, 0.0), (FLUTTER, 0.0)]),
+        ("no tape", &[(TAPE, 0.0)]),
+        ("no darkness", &[(DARKNESS, 0.0)]),
+        (
+            "all off",
+            &[
+                (MOD, 0.0),
+                (WOW, 0.0),
+                (FLUTTER, 0.0),
+                (TAPE, 0.0),
+                (DARKNESS, 0.0),
+            ],
+        ),
+    ];
+    for (name, set) in cases {
+        let mut v = base.clone();
+        for (i, x) in set {
+            v[*i] = *x;
+        }
+        let mut m = crate::master::Master::new(SR);
+        let mut rng = 1u32;
+        let n = 64;
+        let mut l = vec![0.0f32; n];
+        let mut r = vec![0.0f32; n];
+        let mut a = vec![0.0f32; n];
+        let mut b = vec![0.0f32; n];
+        let mut c = vec![0.0f32; n];
+        let mut d = vec![0.0f32; n];
+        let t0 = std::time::Instant::now();
+        let blocks = secs(5.0) / n;
+        for _ in 0..blocks {
+            for i in 0..n {
+                rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                let x = (rng >> 9) as f32 / 4194304.0 - 1.0;
+                l[i] = 0.1 * x;
+                r[i] = 0.1 * x;
+                a[i] = 0.01 * x;
+                b[i] = 0.01 * x;
+                c[i] = 0.03 * x;
+                d[i] = 0.03 * x;
+            }
+            m.process(
+                &v,
+                &Transport::default(),
+                0.0,
+                120.0,
+                true,
+                (&mut l, &mut r),
+                (&mut a, &mut b),
+                (&mut c, &mut d),
+            );
+        }
+        eprintln!(
+            "master {name}: {:.2} %",
+            t0.elapsed().as_secs_f32() / 5.0 * 100.0
+        );
+    }
+}
+
+#[test]
+fn a_bulk_set_with_a_patch_keeps_its_values() {
+    // A host or a restored state setting every parameter at once, the
+    // patch among them: the values stay as set (CLAP flush == process).
+    let mut p = instance(SR);
+    let mut v = defaults();
+    render(&mut p, &v, &[], 4096);
+    v[PATCH] = 5.0;
+    v[SCENE] = 2.0;
+    v[MASTER] = -20.0;
+    v[DARKNESS] = 80.0;
+    for c in 0..CHANNELS {
+        v[ch(c, C_LEVEL)] = -7.0;
+    }
+    for _ in 0..40 {
+        render(&mut p, &v, &[], 4096);
+    }
+    assert_eq!(p.damb.vals[MASTER], -20.0);
+    assert_eq!(p.damb.vals[DARKNESS], 80.0);
+    assert_eq!(p.damb.vals[SCENE], 2.0);
+    assert_eq!(p.damb.vals[ch(3, C_LEVEL)], -7.0);
+    // One patch change alone still loads the patch.
+    let mut p = instance(SR);
+    let mut v = defaults();
+    render(&mut p, &v, &[], 4096);
+    v[PATCH] = 5.0;
+    render(&mut p, &v, &[], 4096);
+    let (want, _) = preset_values("Event Horizon");
+    assert_eq!(p.damb.vals[DARKNESS], want[DARKNESS]);
+}
+
+/// Random settings and notes, then the defaults and silence (the audio
+/// gate's fuzz): no note stays stuck. The default reverb (12 s) and a
+/// source's tail that keeps the release it was given (up to 60 s) ring
+/// on by design, so the bar is -30 dB after 8 s, not silence (a stuck
+/// note left -6 dB).
+#[test]
+fn it_calms_down_after_a_fuzz() {
+    for sr in [48000.0f32] {
+        let mut worst = (0.0f32, 0u32);
+        for seed in 1..if RELEASE_BUILD { 6u32 } else { 2 } {
+            let mut p = instance(sr);
+            let mut rng = seed.wrapping_mul(2654435761);
+            let mut f = move || {
+                rng ^= rng << 13;
+                rng ^= rng >> 17;
+                rng ^= rng << 5;
+                (rng >> 8) as f32 / 16777216.0
+            };
+            let n = (sr * 6.0) as usize;
+            let mut l = vec![0.0; n];
+            let mut r = vec![0.0; n];
+            let mut v = defaults();
+            let mut pos = 0;
+            while pos < n {
+                let blk = 512.min(n - pos);
+                for _ in 0..3 {
+                    let id = (f() * COUNT as f32) as usize % COUNT;
+                    let pi = &PARAMS[id];
+                    v[id] = pi.sanitize(pi.min + (pi.max - pi.min) * f());
+                }
+                let k = (f() * 127.0) as u8;
+                let ns = [Note {
+                    offset: 0,
+                    kind: on(k, f()),
+                    channel: 0,
+                }];
+                p.damb.process(
+                    &v,
+                    &Transport::default(),
+                    &ns,
+                    &mut l[pos..pos + blk],
+                    &mut r[pos..pos + blk],
+                    &mut [],
+                );
+                pos += blk;
+            }
+            let v = defaults();
+            let q = (sr * 8.0) as usize;
+            let mut l = vec![0.0; q];
+            let mut r = vec![0.0; q];
+            let mut ns = vec![Note {
+                offset: 0,
+                kind: NoteKind::Cc(123, 0.0),
+                channel: 0,
+            }];
+            for k in 0..128u8 {
+                ns.push(Note {
+                    offset: 0,
+                    kind: off(k),
+                    channel: 0,
+                });
+            }
+            let mut pos = 0;
+            while pos < q {
+                let blk = 512.min(q - pos);
+                let e: &[Note] = if pos == 0 { &ns } else { &[] };
+                p.damb.process(
+                    &v,
+                    &Transport::default(),
+                    e,
+                    &mut l[pos..pos + blk],
+                    &mut r[pos..pos + blk],
+                    &mut [],
+                );
+                pos += blk;
+            }
+            let end = db(peak(&l[q * 15 / 16..]));
+            if end > worst.0 || worst.1 == 0 {
+                worst = (end, seed);
+            }
+        }
+        eprintln!("{sr}: worst tail {:.1} dB (seed {})", worst.0, worst.1);
+        assert!(worst.0 < -30.0, "{sr}: {:.1} dB, seed {}", worst.0, worst.1);
     }
 }

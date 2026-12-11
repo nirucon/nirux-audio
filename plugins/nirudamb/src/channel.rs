@@ -38,7 +38,9 @@ const VOICE_TRIM: [[f32; 6]; 8] = [
 ];
 
 pub const CHUNK: usize = 64;
-const MAX_NOTES: usize = 64;
+/// Room for every key going off and on again in one chunk (a source
+/// change while all 128 sound): a dropped Off would leave a note stuck.
+const MAX_NOTES: usize = 288;
 
 /// Which engine a source runs on.
 pub const ENG_DRONE: usize = 0;
@@ -78,6 +80,8 @@ pub struct ChCtx<'a> {
     pub any_solo: bool,
     /// Master Darkness 0..1 (darkens the sources a little too).
     pub darkness: f32,
+    /// Level of the core: 1, less while an old patch's tail fades away.
+    pub fade: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -141,6 +145,8 @@ pub struct Channel {
     drive: Smooth,
     pan: Smooth,
     gain: Smooth,
+    to_main: Smooth,
+    to_own: Smooth,
     send_a: Smooth,
     send_b: Smooth,
     trem_ph: f64,
@@ -214,6 +220,8 @@ impl Channel {
             drive: Smooth { v: 0.0 },
             pan: Smooth { v: 0.0 },
             gain: Smooth { v: 0.0 },
+            to_main: Smooth { v: 1.0 },
+            to_own: Smooth { v: 0.0 },
             send_a: Smooth { v: 0.0 },
             send_b: Smooth { v: 0.0 },
             trem_ph: 0.0,
@@ -921,7 +929,7 @@ impl Channel {
         } else {
             db_to_gain(level_db)
         };
-        let g_t = if mute { 0.0 } else { level };
+        let g_t = if mute { 0.0 } else { level * cx.fade };
         let gk = 1.0 - (-dt / 0.02).exp();
         let g0 = self.gain.v;
         let g1 = self.gain.to(g_t, gk);
@@ -954,8 +962,12 @@ impl Channel {
                 a.sin() * std::f32::consts::SQRT_2,
             )
         };
+        // Output routing glides (20 ms) so a switch never clicks.
         let out_mode = (c(C_OUT) as usize).min(2);
-        let to_main = if out_mode == 2 { 0.0 } else { 1.0 };
+        let m0 = self.to_main.v;
+        let m1 = self.to_main.to(if out_mode == 2 { 0.0 } else { 1.0 }, gk);
+        let o0 = self.to_own.v;
+        let o1 = self.to_own.to(if out_mode == 0 { 0.0 } else { 1.0 }, gk);
         let mut sq = 0.0f32;
         let mut pk = 0.0f32;
         for i in 0..n {
@@ -999,10 +1011,12 @@ impl Channel {
                 a *= m;
                 b *= m;
             }
-            self.own_l[i] = a;
-            self.own_r[i] = b;
-            main.0[i] += a * to_main;
-            main.1[i] += b * to_main;
+            let gm = m0 + (m1 - m0) * t;
+            let go = o0 + (o1 - o0) * t;
+            self.own_l[i] = a * go;
+            self.own_r[i] = b * go;
+            main.0[i] += a * gm;
+            main.1[i] += b * gm;
             let ga = sa0 + (sa1 - sa0) * t;
             let gb = sb0 + (sb1 - sb0) * t;
             sa.0[i] += a * ga;

@@ -40,7 +40,7 @@ out = (low + dry high) + Mix x DepthFade x (wet - dry high), then Output   <+
 * Vintage noise is about -74 dBFS and follows an envelope of the input:
   silence in gives exactly silence out.
 * Low Keep glides (about 30 ms, in octaves) and its split is a direct form
-  I section (`src/filter.rs`, the kit's design), and the Tone filter's
+  I section (`crates/niruaudio/src/engines/modfx/filter.rs`, the kit's design), and the Tone filter's
   coefficients ramp across each 32 sample update. Before 0.6 a jump of Low
   Keep from 120 to 20 Hz measured 0.0015 in the second difference of a
   150 Hz tone through Lush Chorus and a Tone move from +10 to -30 0.0027
@@ -64,7 +64,7 @@ out = (low + dry high) + Mix x DepthFade x (wet - dry high), then Output   <+
 
 ## Sweep mode (added after 0.7.1)
 
-An auto-filter: `src/sweep.rs` mirrors NIRUSYNTH's `sweep.rs` (copied, not
+An auto-filter: `crates/niruaudio/src/engines/modfx/sweep.rs` mirrors NIRUSYNTH's `sweep.rs` (copied, not
 shared) with the changes an effect needs. The shared controls map onto it:
 
 * **Rate / Sync**: the speed. Synced, the rate is one cycle, or one step for

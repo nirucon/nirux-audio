@@ -355,8 +355,10 @@ impl Master {
                 let d = d.clamp(1.0, (WOW_LEN - 4) as f32);
                 let pos = self.wow_w as f32 - d;
                 let pos = if pos < 0.0 { pos + WOW_LEN as f32 } else { pos };
-                let i0 = pos as usize;
-                let fr = pos - i0 as f32;
+                // `pos` can round up to WOW_LEN itself: wrap the index.
+                let fl = pos.floor();
+                let fr = pos - fl;
+                let i0 = (fl as usize) & (WOW_LEN - 1);
                 let i1 = (i0 + 1) & (WOW_LEN - 1);
                 let mix = (wow.max(flut) * 4.0).min(1.0);
                 for (c, x) in [&mut ml[i], &mut mr[i]].into_iter().enumerate() {
