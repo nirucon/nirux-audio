@@ -175,6 +175,11 @@ impl MasterFx {
         self.space_next = Some(c);
     }
 
+    /// A room is in place.
+    pub fn has_space(&self) -> bool {
+        self.space.is_some()
+    }
+
     /// Something for the loader to collect, or a change still fading.
     pub fn space_busy(&self) -> bool {
         self.space_trash.is_some() || self.space_next.is_some()

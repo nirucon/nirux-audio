@@ -236,7 +236,7 @@ fn release(at: usize, keys: &[u8]) -> Vec<(usize, NoteKind)> {
 }
 
 /// Counts heap allocations per thread, to check the audio path.
-mod alloc_count {
+pub(crate) mod alloc_count {
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::cell::Cell;
 
