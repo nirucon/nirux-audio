@@ -33,7 +33,8 @@ use niruaudio::shared::Shared;
 use params::*;
 use samples::{Boxes, Loader, Sample};
 use std::sync::Arc;
-use voices::{decay_scale, Inst, POLY};
+use voices::{decay_scale, Inst, Recipes, POLY};
+use seq::LaneClock;
 
 pub static FACTORY: &[&str] = &[
     include_str!("../presets/01-init.toml"),
@@ -750,7 +751,7 @@ impl NiruBeat {
                 salt: (gi as u64).wrapping_mul(64),
             };
             self.clock
-                .hits_in(p0 - a, n, dp, &g, &lanes, &mut self.hits[..], &mut count);
+                .lane_hits_in(p0 - a, n, dp, &g, &lanes, &mut self.hits[..], &mut count);
             gi += 1;
         }
         for k in 0..count {

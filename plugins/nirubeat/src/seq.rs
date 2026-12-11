@@ -255,45 +255,8 @@ pub fn parse_lane(text: &str) -> (Lane, usize) {
     (lane, s)
 }
 
-/// A hit the sequencer asks for.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Hit {
-    /// Sample offset in the block.
-    pub offset: usize,
-    pub voice: usize,
-    pub velocity: f32,
-    pub accent: bool,
-    /// The step that fired (for the display).
-    pub step: usize,
-}
-
-/// A small integer hash (for probabilities and humanize).
-pub fn hash(a: u64, b: u64, c: u64) -> u32 {
-    let mut x = a
-        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-        .wrapping_add(b.wrapping_mul(0xC2B2_AE3D_27D4_EB4F))
-        .wrapping_add(c.wrapping_mul(0x1656_67B1_9E37_79F9));
-    x ^= x >> 33;
-    x = x.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
-    x ^= x >> 33;
-    x = x.wrapping_mul(0xC4CE_B9FE_1A85_EC53);
-    x ^= x >> 33;
-    x as u32
-}
-
-fn unit(h: u32) -> f64 {
-    h as f64 / 4_294_967_296.0
-}
-
-/// The clock: turns a stretch of song position into hits.
-pub struct Clock {
-    /// Bumped when the host position jumps backwards (a loop): new
-    /// random draws for probability steps on every pass.
-    pub pass: u64,
-    last_end: Option<f64>,
-    /// Free mode's own position in quarter notes.
-    pub free_pos: f64,
-}
+/// The clock, the hits and the hash live in the kit (shared with PULSE).
+pub use niruaudio::engines::beat::clock::{hash, Clock, Hit, StepHit};
 
 /// What the clock needs to know about a pattern and the groove.
 #[derive(Clone, Copy, Debug)]
@@ -313,44 +276,40 @@ pub struct Groove {
     pub salt: u64,
 }
 
-impl Default for Clock {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Clock {
-    pub fn new() -> Self {
-        Clock {
-            pass: 0,
-            last_end: None,
-            free_pos: 0.0,
-        }
-    }
-
-    /// Forget where the host was (transport stopped).
-    pub fn stop(&mut self) {
-        self.last_end = None;
-    }
-
-    /// Note where the host is: a jump backwards (a loop) starts a new
-    /// pass. Returns false when there is nothing to play.
-    pub fn advance(&mut self, p0: f64, n: usize, dp: f64) -> bool {
-        if let Some(e) = self.last_end {
-            if p0 + 1e-9 < e - dp * 0.5 {
-                self.pass = self.pass.wrapping_add(1);
-            }
-        }
-        let p1 = p0 + n as f64 * dp;
-        self.last_end = Some(p1);
-        !(n == 0 || dp <= 0.0 || !p0.is_finite())
-    }
-
+/// NIRUBEAT's patterns on the kit's clock.
+pub trait LaneClock {
     /// Hits with start time in [p0, p0 + n * dp) quarter notes, where `dp`
     /// is quarter notes per sample. `lanes` are the pattern's voices.
     /// Pushes into `out` (fixed capacity, never grows past it).
     #[allow(clippy::too_many_arguments)]
-    pub fn hits(
+    fn hits(
+        &mut self,
+        p0: f64,
+        n: usize,
+        dp: f64,
+        g: &Groove,
+        lanes: &[Lane; VOICES],
+        out: &mut [Hit],
+        count: &mut usize,
+    );
+
+    /// `hits` without following the host (`advance` was called): `p0` is
+    /// relative to the start of the pattern's step 0.
+    #[allow(clippy::too_many_arguments)]
+    fn lane_hits_in(
+        &self,
+        p0: f64,
+        n: usize,
+        dp: f64,
+        g: &Groove,
+        lanes: &[Lane; VOICES],
+        out: &mut [Hit],
+        count: &mut usize,
+    );
+}
+
+impl LaneClock for Clock {
+    fn hits(
         &mut self,
         p0: f64,
         n: usize,
@@ -361,14 +320,11 @@ impl Clock {
         count: &mut usize,
     ) {
         if self.advance(p0, n, dp) {
-            self.hits_in(p0, n, dp, g, lanes, out, count);
+            self.lane_hits_in(p0, n, dp, g, lanes, out, count);
         }
     }
 
-    /// `hits` without following the host (`advance` was called): `p0` is
-    /// relative to the start of the pattern's step 0.
-    #[allow(clippy::too_many_arguments)]
-    pub fn hits_in(
+    fn lane_hits_in(
         &self,
         p0: f64,
         n: usize,
@@ -378,75 +334,26 @@ impl Clock {
         out: &mut [Hit],
         count: &mut usize,
     ) {
-        let p1 = p0 + n as f64 * dp;
-        let q = RES_BEATS[g.res];
+        let kg = niruaudio::engines::beat::clock::Groove {
+            step_beats: RES_BEATS[g.res],
+            swing: g.swing,
+            humanize: g.humanize,
+            bpm: g.bpm,
+            steps: g.steps,
+            salt: g.salt,
+        };
         let len = g.len.max(1) as i64;
-        let beats_per_ms = g.bpm / 60_000.0;
-        // Hits can sit up to a step plus the humanize delay after their step.
-        let late = q + 12.0 * beats_per_ms + 1e-9;
-        let mut k0 = ((p0 - late) / q).floor() as i64;
-        let mut k1 = (p1 / q).ceil() as i64;
-        if let Some((lo, hi)) = g.steps {
-            k0 = k0.max(lo);
-            k1 = k1.min(hi - 1);
-        }
-        for k in k0..=k1 {
-            let kh = (k as u64).wrapping_add(g.salt);
+        let step = |v: usize, k: i64| {
             let s = k.rem_euclid(len) as usize;
-            let mut base = k as f64 * q;
-            if k.rem_euclid(2) == 1 {
-                base += g.swing.clamp(0.0, 1.0) * 0.5 * q;
-            }
-            for (v, lane) in lanes.iter().enumerate() {
-                let st = lane.get(s);
-                if !st.on {
-                    continue;
-                }
-                let h = hash(kh, v as u64, self.pass);
-                if st.prob != 0 && unit(h) >= st.chance() as f64 {
-                    continue;
-                }
-                let h2 = hash(kh, v as u64 + 100, 7);
-                let delay = g.humanize * 12.0 * beats_per_ms * unit(h2);
-                let spread = (g.humanize * 0.18 * (unit(hash(h2 as u64, 3, 5)) - 0.5)) as f32;
-                let vel = if st.accent { 1.0 } else { 0.82 } + spread;
-                // Sub-hits: (offset in quarter notes, velocity factor).
-                let mut subs = [(0.0f64, 1.0f32); 3];
-                let nsub = match st.ratchet {
-                    1 => {
-                        // A flam: a soft grace note, the main hit 18 ms later.
-                        subs[0] = (0.0, 0.45);
-                        subs[1] = (18.0 * beats_per_ms, 1.0);
-                        2
-                    }
-                    2 => {
-                        subs[1] = (q * 0.5, 0.8);
-                        2
-                    }
-                    3 => {
-                        subs[1] = (q / 3.0, 0.7);
-                        subs[2] = (q * 2.0 / 3.0, 0.85);
-                        3
-                    }
-                    _ => 1,
-                };
-                for &(off, vf) in subs.iter().take(nsub) {
-                    let t = base + delay + off;
-                    // The first sample at or after t (a tiny tolerance keeps
-                    // a hit on a block edge in exactly one block).
-                    let i = ((t - p0) / dp - 1e-6).ceil();
-                    if i >= 0.0 && i < n as f64 && *count < out.len() {
-                        out[*count] = Hit {
-                            offset: i as usize,
-                            voice: v,
-                            velocity: (vel * vf).clamp(0.05, 1.0),
-                            accent: st.accent && vf >= 1.0,
-                            step: s,
-                        };
-                        *count += 1;
-                    }
-                }
-            }
-        }
+            let st = lanes[v].get(s);
+            st.on.then(|| StepHit {
+                velocity: if st.accent { 1.0 } else { 0.82 },
+                accent: st.accent,
+                prob: st.chance(),
+                ratchet: st.ratchet,
+                index: s,
+            })
+        };
+        self.hits_in(p0, n, dp, &kg, VOICES, step, out, count);
     }
 }

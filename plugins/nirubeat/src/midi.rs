@@ -8,7 +8,7 @@
 //! on the first pass) are the same as in playback; humanize is left out.
 //! Accents are velocity 127, plain steps 104.
 use crate::params::VOICES;
-use crate::seq::{self, Clock, Groove, Hit, Lane};
+use crate::seq::{self, Clock, Groove, Hit, Lane, LaneClock};
 use crate::GM_NOTE;
 use niruaudio::shared::Shared;
 use std::path::{Path, PathBuf};
@@ -66,7 +66,7 @@ pub fn pattern_notes(
     let n = ticks as usize + PPQ as usize;
     let mut hits = vec![Hit::default(); len * VOICES * 3 + 8];
     let mut count = 0;
-    Clock::new().hits_in(0.0, n, 1.0 / PPQ as f64, &g, &lanes, &mut hits, &mut count);
+    Clock::new().lane_hits_in(0.0, n, 1.0 / PPQ as f64, &g, &lanes, &mut hits, &mut count);
     for h in &hits[..count] {
         out.push(MidiNote {
             tick: at + h.offset as u32,
