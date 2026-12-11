@@ -132,7 +132,41 @@ fn room_ir(kind: usize, sr: f32) -> Option<std::sync::Arc<Vec<Vec<f32>>>> {
     if let Some(x) = c.iter().find(|x| (x.0, x.1) == key) {
         return Some(x.2.clone());
     }
-    let ir = std::sync::Arc::new(crate::live::space_ir(kind, "", sr)?);
+    // Made once at 48 kHz and resampled for other rates (making a room
+    // at 192 kHz takes seconds; a host may try several rates).
+    const BASE: u32 = 48000;
+    let base = match c.iter().find(|x| (x.0, x.1) == (kind, BASE)) {
+        Some(x) => x.2.clone(),
+        None => {
+            let ir = std::sync::Arc::new(crate::live::space_ir(kind, "", BASE as f32)?);
+            c.push((kind, BASE, ir.clone()));
+            ir
+        }
+    };
+    if key.1 == BASE {
+        return Some(base);
+    }
+    let ratio = BASE as f64 / sr as f64;
+    let n = (base[0].len() as f64 / ratio) as usize;
+    let ir: Vec<Vec<f32>> = base
+        .iter()
+        .map(|b| {
+            (0..n)
+                .map(|i| {
+                    let p = i as f64 * ratio;
+                    let k = p as usize;
+                    let f = (p - k as f64) as f32;
+                    let a = b.get(k).copied().unwrap_or(0.0);
+                    let d = b.get(k + 1).copied().unwrap_or(0.0);
+                    a + (d - a) * f
+                })
+                .collect()
+        })
+        .collect();
+    // As loud as the room made at this rate.
+    let mut ir = niruaudio::engines::space::Ir { ch: ir };
+    ir.normalise(sr);
+    let ir = std::sync::Arc::new(ir.ch);
     c.push((key.0, key.1, ir.clone()));
     Some(ir)
 }

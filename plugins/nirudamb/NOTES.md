@@ -273,7 +273,7 @@ nirudamb [--no-gui] [--backend auto|jack|alsa|null] [--device ID]
   The four built-in rooms are made with the instance, not by the loader,
   so a patch renders the same however busy the machine is (their impulse
   responses once per sample rate in the process: the first instance takes
-  about 0.35 s at 48 kHz, later ones about 0.07 s). A user IR is read by
+  about 0.35 s at 48 kHz, later ones about 0.07 s; made at 48 kHz and resampled for other rates). A user IR is read by
   the loader.
 * **Stretch** for the Sample source, 2x to 50x.
 * **Routing**: in the app, the SETUP page routes each MIDI device to
