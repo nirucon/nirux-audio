@@ -62,6 +62,7 @@ pub struct Master {
     pub meter: [f32; 2],
     pub peak: [f32; 2],
     a: [[f32; SLICE]; 2],
+    pub x: Box<crate::masterfx::MasterFx>,
 }
 
 impl Master {
@@ -108,6 +109,7 @@ impl Master {
             meter: [0.0; 2],
             peak: [0.0; 2],
             a: [[0.0; SLICE]; 2],
+            x: Box::new(crate::masterfx::MasterFx::new(sr)),
         }
     }
 
@@ -137,6 +139,7 @@ impl Master {
         self.gains = [Sm(0.0); 12];
         self.lim_env = 1.0;
         self.meter = [0.0; 2];
+        self.x.reset();
     }
 
     /// The longest tail of the bus (seconds) for these values.
@@ -144,7 +147,7 @@ impl Master {
         let rv = v[REVERB_DECAY] * 0.001 * 1.3;
         let fb = (v[DELAY_FB] * 0.01).min(0.95);
         let dl = 2.0 / (1.0 - fb).max(0.05);
-        rv.max(dl) + 0.5
+        rv.max(dl).max(crate::masterfx::MasterFx::tail_s(v)) + 0.5
     }
 
     /// Process a block in place. `main` is the channels' mix, `sa` and
@@ -204,6 +207,8 @@ impl Master {
         let p = |i: usize| (v[i] * 0.01).clamp(0.0, 1.5);
         let dark = p(DARKNESS).min(1.0);
         let k = 1.0 - (-(n as f32) / (0.03 * sr)).exp();
+        // Distance: the dry mix goes far away, the reverb hears it later.
+        self.x.distance(v, k, ml, mr, bl, br);
         // Send A: the echo, then a little of it into the reverb.
         let beats_d = SYNC_BEATS[(v[DELAY_TIME] as usize).min(SYNC_BEATS.len() - 1)];
         let e = &mut self.echo_v;
@@ -252,15 +257,20 @@ impl Master {
             rv_mix: 1.0,
             ..FxParams::default()
         };
+        self.x.shimmer_in(v, k, bl, br);
         let [ra, rb] = &mut self.a;
         ra[..n].fill(0.0);
         rb[..n].fill(0.0);
         self.reverb
             .process(&fx, (&bl[..n], &br[..n]), &mut ra[..n], &mut rb[..n]);
         for i in 0..n {
-            ml[i] += al[i] * ret_d + ra[i] * ret_r * 1.6;
-            mr[i] += ar[i] * ret_d + rb[i] * ret_r * 1.6;
+            ra[i] *= ret_r * 1.6;
+            rb[i] *= ret_r * 1.6;
+            ml[i] += al[i] * ret_d + ra[i];
+            mr[i] += ar[i] * ret_d + rb[i];
         }
+        self.x.shimmer_out(&ra[..n], &rb[..n], ml, mr);
+        self.x.freeze(v, 1, &ra[..n], &rb[..n], ml, mr);
         // Distortion.
         let dist = self.gains[2].to(p(DIST).min(1.0), k);
         if dist > 1e-4 {
@@ -292,6 +302,14 @@ impl Master {
         if modd > 0.0 || self.gains[3].0 > 1e-4 {
             self.gains[3].0 = modd;
             self.modfx.process(&self.mod_v, t, ml, mr);
+        }
+        // Space: the convolution rooms; then Freeze over the whole mix.
+        self.x.space(v, k, ml, mr);
+        {
+            let [fa, fb] = &mut self.a;
+            fa[..n].copy_from_slice(ml);
+            fb[..n].copy_from_slice(mr);
+            self.x.freeze(v, 2, &fa[..n], &fb[..n], ml, mr);
         }
         // Sweep: a band-tinted low-pass that moves with the song.
         let sweep = self.gains[4].to(p(SWEEP).min(1.0), k);
@@ -330,6 +348,7 @@ impl Master {
                 mr[i] *= g;
             }
         }
+        self.x.breath(v, k, beats, beat_step, ml, mr);
         // Tape: saturation, wow and flutter, hiss.
         let tape = FxParams {
             tape_drive: (p(TAPE).min(1.0) * (0.6 + 0.4 * dark)).min(1.0),

@@ -23,11 +23,12 @@
 //! nothing is freed on it.
 use crate::params::*;
 use crate::sampler::{self, SampleData};
+use niruaudio::engines::space::Convolver;
 use niruaudio::preset::{self, Preset};
 use niruaudio::shared::Shared;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub struct PatchData {
@@ -37,6 +38,8 @@ pub struct PatchData {
     pub data: Option<Vec<u32>>,
     pub samples: [Option<Arc<SampleData>>; CHANNELS],
     pub paths: [String; CHANNELS],
+    /// The patch's own impulse response for Space (User IR), or "".
+    pub ir: String,
 }
 
 pub struct Bank {
@@ -53,6 +56,92 @@ pub struct Inbox {
     pub samples: [Option<Option<Arc<SampleData>>>; CHANNELS],
     /// Banks the audio thread let go of, dropped by the loader.
     pub trash: Vec<Arc<Bank>>,
+    /// Channels whose new sample is a fresh Resample loop: the audio
+    /// thread makes them play it (Sample, Fixed, latched) at the next bar.
+    pub resampled: [bool; CHANNELS],
+    /// A new Space convolver (`Some(None)`: Space off).
+    pub space: Option<Option<Box<Convolver>>>,
+    /// Convolvers the audio thread let go of.
+    pub space_trash: Vec<Box<Convolver>>,
+    /// A recording buffer for Resample (loader to audio thread)...
+    pub rec: Option<Box<RecBuf>>,
+    /// ...and back, filled (or cancelled: `used == 0`).
+    pub rec_done: Option<Box<RecBuf>>,
+}
+
+/// A Resample recording: allocated by the loader, filled on the audio
+/// thread, written to a WAV and loaded into a channel by the loader.
+pub struct RecBuf {
+    pub l: Vec<f32>,
+    pub r: Vec<f32>,
+    /// Frames recorded.
+    pub used: usize,
+    /// Frames wanted (N bars and the loop crossfade).
+    pub want: usize,
+    pub rate: f32,
+    pub dest: usize,
+}
+
+/// Resample's state in the scope slot `scope::RS_STATE`.
+pub const RS_IDLE: f32 = 0.0;
+/// Asked for by the editor: the loader allocates.
+pub const RS_ASK: f32 = 1.0;
+/// The buffer is with the audio thread, waiting for the next bar.
+pub const RS_ARMED: f32 = 2.0;
+pub const RS_RECORDING: f32 = 3.0;
+/// The loader writes the WAV and loads it.
+pub const RS_SAVING: f32 = 4.0;
+/// The editor cancels.
+pub const RS_CANCEL: f32 = 5.0;
+
+/// Notes from the editor (the on-screen and the computer keyboard) to the
+/// audio thread: a lock-free ring with one writer (the window thread) and
+/// one reader. A word is on << 31 | key << 8 | velocity (0..127).
+pub struct NoteQueue {
+    slots: [AtomicU32; 256],
+    head: AtomicUsize,
+    tail: AtomicUsize,
+}
+
+impl NoteQueue {
+    pub fn new() -> Self {
+        NoteQueue {
+            slots: std::array::from_fn(|_| AtomicU32::new(0)),
+            head: AtomicUsize::new(0),
+            tail: AtomicUsize::new(0),
+        }
+    }
+
+    /// Queue a note (false when full).
+    pub fn push(&self, on: bool, key: u8, vel: u8) -> bool {
+        let h = self.head.load(Ordering::Relaxed);
+        let t = self.tail.load(Ordering::Acquire);
+        if h.wrapping_sub(t) >= self.slots.len() {
+            return false;
+        }
+        let w = (on as u32) << 31 | (key as u32 & 0x7f) << 8 | (vel as u32 & 0x7f);
+        self.slots[h % self.slots.len()].store(w, Ordering::Relaxed);
+        self.head.store(h.wrapping_add(1), Ordering::Release);
+        true
+    }
+
+    /// The oldest queued note: (on, key, velocity 0..1). Real-time safe.
+    pub fn pop(&self) -> Option<(bool, u8, f32)> {
+        let t = self.tail.load(Ordering::Relaxed);
+        let h = self.head.load(Ordering::Acquire);
+        if t == h {
+            return None;
+        }
+        let w = self.slots[t % self.slots.len()].load(Ordering::Relaxed);
+        self.tail.store(t.wrapping_add(1), Ordering::Release);
+        Some((w >> 31 == 1, ((w >> 8) & 0x7f) as u8, (w & 0x7f) as f32 / 127.0))
+    }
+}
+
+impl Default for NoteQueue {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 pub struct Handoff {
@@ -70,6 +159,10 @@ pub struct Handoff {
     pub reload: AtomicBool,
     /// The set's name for the editor.
     pub set_name: Mutex<String>,
+    /// Notes played in the editor.
+    pub notes: NoteQueue,
+    /// The editor's undo history.
+    pub undo: Mutex<crate::undo::History>,
 }
 
 impl Handoff {
@@ -77,6 +170,7 @@ impl Handoff {
         Handoff {
             inbox: Mutex::new(Inbox {
                 trash: Vec::with_capacity(16),
+                space_trash: Vec::with_capacity(4),
                 ..Default::default()
             }),
             pending: AtomicBool::new(false),
@@ -87,6 +181,8 @@ impl Handoff {
             names_gen: AtomicU64::new(0),
             reload: AtomicBool::new(false),
             set_name: Mutex::new(String::new()),
+            notes: NoteQueue::new(),
+            undo: Mutex::new(crate::undo::History::default()),
         }
     }
 }
@@ -137,6 +233,7 @@ pub fn write_set(name: &str, refs: &[String]) -> String {
 /// Text slot keys (`Plugin::strings`).
 pub const STRING_KEYS: [&str; STR_COUNT] = [
     "sample1", "sample2", "sample3", "sample4", "sample5", "sample6", "set_list", "entry",
+    "space_ir",
 ];
 
 fn hex_words(text: &str) -> Vec<u32> {
@@ -155,9 +252,13 @@ fn hex_words(text: &str) -> Vec<u32> {
 /// missing).
 fn to_patch(p: &Preset, cache: &mut SampleCache) -> PatchData {
     let mut paths: [String; CHANNELS] = Default::default();
+    let mut ir = String::new();
     for (k, v) in p.strings.iter() {
         if let Some(i) = STRING_KEYS[..CHANNELS].iter().position(|s| s == k) {
             paths[i] = preset::resolve_path(v, p.path.as_deref().and_then(Path::parent));
+        }
+        if k == STRING_KEYS[STR_IR] {
+            ir = preset::resolve_path(v, p.path.as_deref().and_then(Path::parent));
         }
     }
     let samples = std::array::from_fn(|i| cache.get(&paths[i]));
@@ -167,13 +268,14 @@ fn to_patch(p: &Preset, cache: &mut SampleCache) -> PatchData {
         data: p.data.as_deref().map(hex_words),
         samples,
         paths,
+        ir,
     }
 }
 
 /// Decoded samples by path, kept while anything may use them.
 #[derive(Default)]
 pub struct SampleCache {
-    map: HashMap<String, Arc<SampleData>>,
+    pub map: HashMap<String, Arc<SampleData>>,
 }
 
 impl SampleCache {
@@ -272,6 +374,9 @@ pub fn run_loader(shared: Arc<Shared>, hand: Arc<Handoff>, factory: &'static [&'
     let mut last: Vec<String> = vec![String::new(); STR_COUNT];
     let mut seen_patch = 0u64;
     let mut held_banks: Vec<Arc<Bank>> = Vec::new();
+    let mut space = SpaceState {
+        built: (0, String::new(), 0),
+    };
     while !hand.stop.load(Ordering::Acquire) {
         // Drop what the audio thread gave back.
         if let Ok(mut inbox) = hand.inbox.lock() {
@@ -296,6 +401,7 @@ pub fn run_loader(shared: Arc<Shared>, hand: Arc<Handoff>, factory: &'static [&'
                         shared.set_string(STR_SAMPLE + i, path);
                         last[STR_SAMPLE + i] = path.clone();
                     }
+                    shared.set_string(STR_IR, &p.ir);
                     let mut mark = shared.preset.lock().unwrap_or_else(|e| e.into_inner());
                     mark.name = p.name.clone();
                     mark.values = shared.snapshot();
@@ -360,8 +466,182 @@ pub fn run_loader(shared: Arc<Shared>, hand: Arc<Handoff>, factory: &'static [&'
                 hand.pending.store(true, Ordering::Release);
             }
         }
+        space.poll(&shared, &hand);
+        resample_poll(&shared, &hand, &mut cache, &mut last);
         std::thread::sleep(std::time::Duration::from_millis(40));
     }
+}
+
+/// What the Space convolver was built for.
+#[derive(Default)]
+struct SpaceState {
+    built: (usize, String, u32),
+}
+
+impl SpaceState {
+    fn poll(&mut self, shared: &Shared, hand: &Handoff) {
+        if let Ok(mut inbox) = hand.inbox.try_lock() {
+            inbox.space_trash.clear();
+        }
+        let kind = (shared.get(SPACE) as usize).min(SPACES.len() - 1);
+        let path = if kind == SPACES.len() - 1 {
+            shared.string(STR_IR)
+        } else {
+            String::new()
+        };
+        let rate = shared.sample_rate.get().max(8000.0) as u32;
+        let want = (kind, path.clone(), rate);
+        if want == self.built {
+            return;
+        }
+        self.built = want;
+        let conv = space_ir(kind, &path, rate as f32).map(|ir| Box::new(Convolver::new(&ir)));
+        if kind == SPACES.len() - 1 && conv.is_none() && !path.is_empty() {
+            shared.set_status("COULD NOT READ THE IMPULSE RESPONSE");
+        }
+        if let Ok(mut inbox) = hand.inbox.lock() {
+            inbox.space = Some(conv);
+        }
+        hand.pending.store(true, Ordering::Release);
+    }
+}
+
+/// The impulse response of Space choice `kind` at `rate` (stereo), or
+/// None for Off (or a user file that cannot be read).
+pub fn space_ir(kind: usize, path: &str, rate: f32) -> Option<Vec<Vec<f32>>> {
+    use niruaudio::engines::space::{dark_space, DarkSpace};
+    let k = match kind {
+        1 => DarkSpace::Cistern,
+        2 => DarkSpace::Crypt,
+        3 => DarkSpace::IronTank,
+        4 => DarkSpace::Cathedral,
+        5 => {
+            let s = sampler::load(path).ok()?;
+            // At most 12 seconds, resampled to the host rate, normalised
+            // to the loudness of the built-in spaces.
+            let ratio = s.rate as f64 / rate as f64;
+            let n = ((s.len() as f64 / ratio) as usize).min((12.0 * rate) as usize);
+            let rs = |b: &[f32]| -> Vec<f32> {
+                (0..n)
+                    .map(|i| {
+                        let p = i as f64 * ratio;
+                        let k = p as usize;
+                        let f = (p - k as f64) as f32;
+                        let a = b.get(k).copied().unwrap_or(0.0);
+                        let c = b.get(k + 1).copied().unwrap_or(0.0);
+                        a + (c - a) * f
+                    })
+                    .collect()
+            };
+            let mut ir = niruaudio::engines::space::Ir {
+                ch: vec![rs(&s.l), rs(&s.r)],
+            };
+            ir.normalise(rate);
+            return Some(ir.ch);
+        }
+        _ => return None,
+    };
+    Some(dark_space(k, rate).ch)
+}
+
+/// Resample on the loader's side: allocate the buffer when the editor
+/// asks, and turn a finished recording into a WAV and a channel's sample.
+fn resample_poll(
+    shared: &Shared,
+    hand: &Handoff,
+    cache: &mut SampleCache,
+    last: &mut [String],
+) {
+    use crate::damb::scope;
+    let st = shared.scope[scope::RS_STATE].get();
+    if st == RS_ASK {
+        let bpm = shared.scope[scope::BPM].get().clamp(20.0, 400.0);
+        let sr = shared.sample_rate.get().max(8000.0);
+        let bars = RS_BAR_COUNT[(shared.get(RS_BARS) as usize).min(RS_BAR_COUNT.len() - 1)];
+        let want = (bars as f32 * 4.0 * 60.0 / bpm * sr) as usize + (sampler::XFADE_S * sr) as usize;
+        // Room for the tempo slowing down to two thirds while it records.
+        let cap = want + want / 2;
+        let buf = Box::new(RecBuf {
+            l: vec![0.0; cap],
+            r: vec![0.0; cap],
+            used: 0,
+            want,
+            rate: sr,
+            dest: (shared.get(RS_DEST) as usize).min(CHANNELS - 1),
+        });
+        if let Ok(mut inbox) = hand.inbox.lock() {
+            inbox.rec = Some(buf);
+        }
+        shared.scope[scope::RS_STATE].set(RS_ARMED);
+        hand.pending.store(true, Ordering::Release);
+    }
+    let done = hand.inbox.lock().ok().and_then(|mut i| i.rec_done.take());
+    let Some(mut rec) = done else {
+        return;
+    };
+    if rec.used < 64 {
+        // Cancelled.
+        return;
+    }
+    rec.l.truncate(rec.used);
+    rec.r.truncate(rec.used);
+    let dest = rec.dest;
+    let name = format!(
+        "{} ch{} {}.wav",
+        preset::file_stem(&shared.preset_name()),
+        dest + 1,
+        stamp()
+    );
+    let dir = niruaudio::files::library_dir("nirudamb").map(|d| d.join("resampled"));
+    let path = match dir {
+        Some(d) => {
+            let _ = std::fs::create_dir_all(&d);
+            let p = d.join(name);
+            let bytes = niruaudio::wav::write(rec.rate as u32, 32, true, &[rec.l.clone(), rec.r.clone()]);
+            if std::fs::write(&p, bytes).is_err() {
+                shared.set_status("COULD NOT SAVE THE RESAMPLED LOOP");
+            }
+            p.to_string_lossy().to_string()
+        }
+        None => String::new(),
+    };
+    let data = Arc::new(SampleData {
+        l: std::mem::take(&mut rec.l),
+        r: std::mem::take(&mut rec.r),
+        rate: rec.rate,
+        path: path.clone(),
+    });
+    cache.map.insert(path.clone(), data.clone());
+    last[STR_SAMPLE + dest] = path.clone();
+    shared.set_string(STR_SAMPLE + dest, &path);
+    if let Ok(mut inbox) = hand.inbox.lock() {
+        inbox.samples[dest] = Some(Some(data));
+        inbox.resampled[dest] = true;
+    }
+    hand.pending.store(true, Ordering::Release);
+    shared.scope[scope::RS_STATE].set(RS_IDLE);
+    shared.set_status(&format!("RESAMPLED INTO CHANNEL {}", dest + 1));
+}
+
+/// "20261211-213005" in UTC (a file name, not shown).
+fn stamp() -> String {
+    let s = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let days = s / 86400;
+    let (h, m, sec) = ((s / 3600) % 24, (s / 60) % 60, s % 60);
+    // Civil date from days (Howard Hinnant's algorithm).
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let mo = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if mo <= 2 { 1 } else { 0 };
+    format!("{y:04}{mo:02}{d:02}-{h:02}{m:02}{sec:02}")
 }
 
 /// The hand-off of each instance by its `Shared`, for the editor (which

@@ -5,6 +5,7 @@
 //! thread only receives a finished `SampleData` in an `Arc`. The loader keeps
 //! a reference to every sample it handed out while any channel may still use
 //! it, so the audio thread never frees sample memory.
+use crate::stretch::Stretcher;
 use niruaudio::engines::drone::dsp::{Rng, Walk};
 use std::sync::Arc;
 
@@ -54,7 +55,7 @@ pub const FIXED: usize = 5;
 pub const ROOT: f32 = 60.0;
 const NVOICE: usize = 8;
 /// Loop crossfade (seconds).
-const XFADE_S: f32 = 0.08;
+pub const XFADE_S: f32 = 0.08;
 
 #[derive(Clone, Copy, Default)]
 struct Voice {
@@ -82,6 +83,10 @@ pub struct Sampler {
     drift: Walk,
     rng: Rng,
     bend: f32,
+    /// Stretch (1 = off): the voices play through the stretcher.
+    pub stretch: f32,
+    st: Box<Stretcher>,
+    stretching: bool,
 }
 
 impl Sampler {
@@ -100,6 +105,9 @@ impl Sampler {
             drift: Walk::new(&mut rng),
             rng,
             bend: 0.0,
+            stretch: 1.0,
+            st: Box::new(Stretcher::new(sr)),
+            stretching: false,
         }
     }
 
@@ -107,12 +115,17 @@ impl Sampler {
         for v in self.voices.iter_mut() {
             v.active = false;
         }
+        self.st.reset();
         self.rng = Rng::new(0x5a3);
         self.drift = Walk::new(&mut self.rng);
     }
 
     pub fn idle(&self) -> bool {
-        !self.voices.iter().any(|v| v.active)
+        !self.voices.iter().any(|v| v.active) && self.st.idle()
+    }
+
+    fn start_pos(&self, len: f64) -> f64 {
+        self.start as f64 * 0.9 * len
     }
 
     /// Settings: mode (voice), start (character 0..1), drift (motion
@@ -139,6 +152,11 @@ impl Sampler {
             return;
         };
         let len = d.len() as f64;
+        if self.stretching {
+            let p = self.start_pos(len);
+            self.st.note_on(key, vel, p);
+            return;
+        }
         self.order += 1;
         let slot = self
             .voices
@@ -175,13 +193,17 @@ impl Sampler {
                 v.gate = false;
             }
         }
+        self.st.note_off(key);
     }
 
     pub fn all_off(&mut self) {
         for v in self.voices.iter_mut() {
             v.gate = false;
         }
+        self.st.release_all();
     }
+
+
 
     /// Add the voices into `l` and `r` at `gain`.
     pub fn render(&mut self, gain: f32, l: &mut [f32], r: &mut [f32]) {
@@ -195,6 +217,39 @@ impl Sampler {
         }
         let dt = n as f32 / self.sr;
         let drift = (self.drift.step(&mut self.rng, dt, 7.0) - 0.5) * 0.4 * self.drift_amt;
+        // Stretch on or off: the held keys move to the other player (the
+        // old voices release, so it glides rather than clicks).
+        let want = self.stretch > 1.01;
+        if want != self.stretching {
+            self.stretching = want;
+            if want {
+                let p = self.start_pos(len as f64);
+                for i in 0..NVOICE {
+                    let v = self.voices[i];
+                    if v.active && v.gate {
+                        self.voices[i].gate = false;
+                        self.st.note_on(v.key, v.vel, p);
+                    }
+                }
+            } else {
+                let mut held = [(0u8, 0f32); crate::stretch::NVOICE];
+                let mut nh = 0;
+                self.st.held(|k, v| {
+                    held[nh] = (k, v);
+                    nh += 1;
+                });
+                self.st.release_all();
+                for &(k, v) in &held[..nh] {
+                    self.note_on(k, v);
+                }
+            }
+        }
+        if !self.st.idle() {
+            let (att, rel, st) = (self.att, self.rel, self.stretch);
+            let (mode, bend, sr) = (self.mode, self.bend, self.sr);
+            let rate_of = |k: u8| key_rate(&d, sr, mode, bend + drift, k);
+            self.st.render(&d, rate_of, st, gain, att, rel, l, r);
+        }
         let base = d.rate as f64 / self.sr as f64;
         let xf = ((XFADE_S * d.rate) as usize).min(len / 4).max(1) as f64;
         let lenf = len as f64;
@@ -262,6 +317,13 @@ impl Sampler {
             }
         }
     }
+}
+
+/// The playback rate of `key` (sample frames per output frame).
+fn key_rate(d: &SampleData, sr: f32, mode: usize, bend: f32, key: u8) -> f64 {
+    let semis = if mode == FIXED { 0.0 } else { key as f32 - ROOT } + bend;
+    let half = if mode == HALF { 0.5 } else { 1.0 };
+    d.rate as f64 / sr as f64 * half * (semis as f64 / 12.0).exp2()
 }
 
 /// A cubic (Hermite) read at a fractional position.

@@ -6,8 +6,8 @@
 use crate::names::{NOTE_NAMES, NUMBERS, SEMITONES};
 use niruaudio::param::{ParamInfo, Unit};
 
-pub const SOURCES: [&str; 8] = [
-    "Drone", "Choir", "Strings", "Brass", "Metal", "Sub", "Texture", "Sample",
+pub const SOURCES: [&str; 9] = [
+    "Drone", "Choir", "Strings", "Brass", "Metal", "Sub", "Texture", "Sample", "Input",
 ];
 pub const SRC_DRONE: usize = 0;
 pub const SRC_CHOIR: usize = 1;
@@ -17,9 +17,10 @@ pub const SRC_METAL: usize = 4;
 pub const SRC_SUB: usize = 5;
 pub const SRC_TEXTURE: usize = 6;
 pub const SRC_SAMPLE: usize = 7;
+pub const SRC_INPUT: usize = 8;
 
 /// The voice (variant) names of each source, six per source.
-pub const VOICE_NAMES: [[&str; 6]; 8] = [
+pub const VOICE_NAMES: [[&str; 6]; 9] = [
     [
         "Harmonic",
         "Hollow",
@@ -49,6 +50,7 @@ pub const VOICE_NAMES: [[&str; 6]; 8] = [
         "Ping-pong",
         "Fixed",
     ],
+    ["Stereo", "Mono", "Left", "Right", "Keyed", "Keyed mono"],
 ];
 pub const VOICES: [&str; 6] = ["1", "2", "3", "4", "5", "6"];
 pub const PLAY_MODES: [&str; 3] = ["Gate", "Latch", "One-shot"];
@@ -156,7 +158,67 @@ pub const C_WHEEL: usize = 22;
 pub const C_OUT: usize = 23;
 pub const CH_STRIDE: usize = 24;
 pub const CHANNELS: usize = 6;
-pub const COUNT: usize = MASTER_ROWS + CHANNELS * CH_STRIDE;
+/// The rows of 0.18 (master and the six strips).
+pub const BASE_COUNT: usize = MASTER_ROWS + CHANNELS * CH_STRIDE;
+
+// Rows added in 0.19, after the 0.18 table: the new master rows, then
+// `CX_STRIDE` more rows per channel (`cx(c, row)` gives the id).
+pub const DISTANCE: usize = BASE_COUNT;
+pub const SHIMMER: usize = BASE_COUNT + 1;
+pub const FREEZE: usize = BASE_COUNT + 2;
+pub const SPACE: usize = BASE_COUNT + 3;
+pub const SPACE_MIX: usize = BASE_COUNT + 4;
+pub const BREATH: usize = BASE_COUNT + 5;
+pub const BREATH_RATE: usize = BASE_COUNT + 6;
+pub const IN_GAIN: usize = BASE_COUNT + 7;
+pub const IN_GATE: usize = BASE_COUNT + 8;
+pub const RS_SOURCE: usize = BASE_COUNT + 9;
+pub const RS_DEST: usize = BASE_COUNT + 10;
+pub const RS_BARS: usize = BASE_COUNT + 11;
+pub const MASTER2_ROWS: usize = 12;
+pub const CX_BASE: usize = BASE_COUNT + MASTER2_ROWS;
+pub const CX_FX: usize = 0;
+pub const CX_AMOUNT: usize = 1;
+pub const CX_COLOR: usize = 2;
+pub const CX_FX_MIX: usize = 3;
+pub const CX_STRETCH: usize = 4;
+pub const CX_STRIDE: usize = 5;
+pub const COUNT: usize = CX_BASE + CHANNELS * CX_STRIDE;
+
+/// The id of 0.19 row `row` of channel `c`.
+#[inline]
+pub const fn cx(c: usize, row: usize) -> usize {
+    CX_BASE + c * CX_STRIDE + row
+}
+
+pub const FX_NAMES: [&str; 10] = [
+    "Off",
+    "Grain Cloud",
+    "Abyss Pitch",
+    "Metal",
+    "Ritual Voice",
+    "Reverse Swell",
+    "Spectral Freeze",
+    "Ring Mod",
+    "Wavefolder",
+    "Decay",
+];
+pub const FX_OFF: usize = 0;
+pub const FX_GRAIN: usize = 1;
+pub const FX_ABYSS: usize = 2;
+pub const FX_METAL: usize = 3;
+pub const FX_VOICE: usize = 4;
+pub const FX_REVERSE: usize = 5;
+pub const FX_SPECTRAL: usize = 6;
+pub const FX_RING: usize = 7;
+pub const FX_FOLD: usize = 8;
+pub const FX_DECAY: usize = 9;
+pub const FREEZES: [&str; 3] = ["Off", "Reverb", "Mix"];
+pub const SPACES: [&str; 6] = ["Off", "Cistern", "Crypt", "Iron Tank", "Cathedral", "User IR"];
+pub const RS_SOURCES: [&str; 8] = ["Ch 1", "Ch 2", "Ch 3", "Ch 4", "Ch 5", "Ch 6", "Master", "Input"];
+pub const CH_NAMES: [&str; 6] = ["Ch 1", "Ch 2", "Ch 3", "Ch 4", "Ch 5", "Ch 6"];
+pub const RS_BAR_NAMES: [&str; 5] = ["1 bar", "2 bars", "4 bars", "8 bars", "16 bars"];
+pub const RS_BAR_COUNT: [u32; 5] = [1, 2, 4, 8, 16];
 
 /// The id of row `row` of channel `c` (0..6).
 #[inline]
@@ -460,6 +522,86 @@ const S4: [ParamInfo; CH_STRIDE] = strip!(4, SRC_METAL, 0, true);
 const S5: [ParamInfo; CH_STRIDE] = strip!(5, SRC_STRINGS, 0, true);
 const S6: [ParamInfo; CH_STRIDE] = strip!(6, SRC_TEXTURE, 0, true);
 
+const MASTER2_TABLE: [ParamInfo; MASTER2_ROWS] = [
+    pct("distance", "Distance", "Distance", 0.0).help("Push everything far away"),
+    pct("shimmer", "Shimmer Down", "Shimmer", 0.0).help("Reverb falling an octave each time"),
+    ParamInfo::choice("freeze", "Freeze", "Freeze", &FREEZES, 0)
+        .help("Hold the reverb or the mix to play over"),
+    ParamInfo::choice("space", "Space", "Space", &SPACES, 0).help("A convolved room on the master"),
+    pct("space_mix", "Space Mix", "Space", 35.0).help("How much of the room you hear"),
+    pct("breath", "Breath", "Breath", 0.0).help("A slow pump in time, like breathing"),
+    ParamInfo::choice("breath_rate", "Breath Rate", "B.Rate", &SYNCS, 11)
+        .help("One breath, 1/32 to 16 bars"),
+    ParamInfo::float("in_gain", "Input Gain", "In Gain", -24.0, 24.0, 0.0, Unit::Db)
+        .help("Level of the audio input"),
+    ParamInfo::float("in_gate", "Input Gate", "In Gate", -80.0, -20.0, -80.0, Unit::Db)
+        .off_at_min()
+        .help("Silence the input below this level"),
+    ParamInfo::choice("rs_source", "Resample Source", "Rec From", &RS_SOURCES, 6)
+        .keep()
+        .help("What Resample records"),
+    ParamInfo::choice("rs_dest", "Resample Target", "Rec To", &CH_NAMES, 5)
+        .keep()
+        .help("The channel that gets the loop"),
+    ParamInfo::choice("rs_bars", "Resample Length", "Rec Len", &RS_BAR_NAMES, 2)
+        .keep()
+        .help("How many bars Resample records"),
+];
+
+macro_rules! strip2 {
+    ($n:literal) => {
+        [
+            ParamInfo::choice(
+                concat!("c", $n, "_fx"),
+                concat!("Ch ", $n, " FX"),
+                "FX",
+                &FX_NAMES,
+                0,
+            )
+            .help("One effect on this channel"),
+            pct(
+                concat!("c", $n, "_fx_amount"),
+                concat!("Ch ", $n, " FX Amount"),
+                "Amount",
+                50.0,
+            )
+            .help("The effect's main control"),
+            pct(
+                concat!("c", $n, "_fx_color"),
+                concat!("Ch ", $n, " FX Color"),
+                "Color",
+                50.0,
+            )
+            .help("The effect's second control"),
+            pct(
+                concat!("c", $n, "_fx_mix"),
+                concat!("Ch ", $n, " FX Mix"),
+                "FX Mix",
+                50.0,
+            )
+            .help("Dry to effect"),
+            ParamInfo::float(
+                concat!("c", $n, "_stretch"),
+                concat!("Ch ", $n, " Stretch"),
+                "Stretch",
+                1.0,
+                50.0,
+                1.0,
+                Unit::None,
+            )
+            .skewed(0.35)
+            .off_at_min()
+            .help("Sample time stretch, 2x to 50x"),
+        ]
+    };
+}
+const X1: [ParamInfo; CX_STRIDE] = strip2!(1);
+const X2: [ParamInfo; CX_STRIDE] = strip2!(2);
+const X3: [ParamInfo; CX_STRIDE] = strip2!(3);
+const X4: [ParamInfo; CX_STRIDE] = strip2!(4);
+const X5: [ParamInfo; CX_STRIDE] = strip2!(5);
+const X6: [ParamInfo; CX_STRIDE] = strip2!(6);
+
 const fn build() -> [ParamInfo; COUNT] {
     let mut t = [MASTER_TABLE[0]; COUNT];
     let mut i = 0;
@@ -473,6 +615,21 @@ const fn build() -> [ParamInfo; COUNT] {
         let mut r = 0;
         while r < CH_STRIDE {
             t[ch(c, r)] = strips[c][r];
+            r += 1;
+        }
+        c += 1;
+    }
+    let mut i = 0;
+    while i < MASTER2_ROWS {
+        t[BASE_COUNT + i] = MASTER2_TABLE[i];
+        i += 1;
+    }
+    let extra = [X1, X2, X3, X4, X5, X6];
+    let mut c = 0;
+    while c < CHANNELS {
+        let mut r = 0;
+        while r < CX_STRIDE {
+            t[cx(c, r)] = extra[c][r];
             r += 1;
         }
         c += 1;
@@ -548,11 +705,24 @@ pub const SCENE_WORDS: usize = 1 + SCENE_LEN;
 /// MIDI learn: `LEARN_SLOTS` words, each (cc + 1) << 16 | param id, 0 when free.
 pub const LEARN_SLOTS: usize = 32;
 pub const LEARN_BASE: usize = SCENE_COUNT * SCENE_WORDS;
-pub const DATA_LEN: usize = LEARN_BASE + LEARN_SLOTS;
+/// MIDI routing (0.19): one word per target (channels 1 to 6, then the
+/// global controls): 0 = as before (every MIDI channel, through the MIDI
+/// Channel filter), else bit k = MIDI channel k + 1, bit 16 = any channel.
+pub const ROUTE_BASE: usize = LEARN_BASE + LEARN_SLOTS;
+pub const ROUTE_TARGETS: usize = CHANNELS + 1;
+pub const ROUTE_GLOBAL: usize = CHANNELS;
+pub const ROUTE_ANY: u32 = 1 << 16;
+/// Triggers (0.19): two words per channel. Word 0: 0 = none, else
+/// kind << 24 | midi channel mask bits (17) ... see `damb::Trigger`.
+pub const TRIG_BASE: usize = ROUTE_BASE + ROUTE_TARGETS;
+pub const TRIG_WORDS: usize = 2;
+pub const DATA_LEN: usize = TRIG_BASE + CHANNELS * TRIG_WORDS;
 
 /// Text slots: one sample file per channel, the set list file and a
 /// scratch slot for names typed in the LCD.
 pub const STR_SAMPLE: usize = 0;
 pub const STR_SET: usize = 6;
 pub const STR_ENTRY: usize = 7;
-pub const STR_COUNT: usize = 8;
+/// A user impulse response for Space (0.19).
+pub const STR_IR: usize = 8;
+pub const STR_COUNT: usize = 9;

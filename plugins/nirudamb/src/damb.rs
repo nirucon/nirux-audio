@@ -13,9 +13,10 @@
 //! Work is done in chunks of `CHUNK` samples counted from the start of the
 //! sound, never from block borders, so a render repeats exactly.
 use crate::channel::{ChCtx, Channel, Ev, CHUNK};
-use crate::live::{Bank, Handoff};
+use crate::live::{self, Bank, Handoff, RecBuf};
 use crate::master::Master;
 use crate::params::*;
+use niruaudio::dsp::db_to_gain;
 use niruaudio::plugin::{Note, NoteKind, Transport};
 use niruaudio::shared::Shared;
 use std::sync::atomic::Ordering;
@@ -82,6 +83,47 @@ pub mod scope {
     pub const LAST_CC: usize = 58;
     pub const TAIL: usize = 59;
     pub const LEN: usize = 64;
+    // 0.19 (after the editor's page slots, 64..72):
+    /// Resample: `live::RS_*` state and progress 0..1.
+    pub const RS_STATE: usize = 72;
+    pub const RS_PROGRESS: usize = 73;
+    /// Keys held (from any source): eight slots of 16 keys as bits.
+    pub const KEYS: usize = 74;
+    /// The channel waiting to learn a trigger (+1, 0 = none), set by the
+    /// editor.
+    pub const LEARN_TRIG: usize = 82;
+    /// Input level (peak, linear) and the gate's state (1 open).
+    pub const IN_LEVEL: usize = 83;
+    pub const IN_GATE_OPEN: usize = 84;
+    /// Triggers on (a bit per channel).
+    pub const TRIG_ON: usize = 85;
+    /// Master freeze level 0..1 (the hold fading in and out).
+    pub const FREEZE_LEVEL: usize = 86;
+    pub const END: usize = 96;
+}
+
+/// Where a note came from, for routing: `targets` bits (channels 0..6,
+/// bit 6 the global controls) and a source id (device and MIDI channel)
+/// so a note's off reaches the channels its on went to.
+pub const TARGET_ALL: u32 = 0x7f;
+/// The source id of notes played in the editor.
+pub const SRC_EDITOR: u16 = 0xffff;
+/// Notes the app may route in one block.
+pub const MAX_ROUTED: usize = 1024;
+
+/// A trigger (`TRIG_BASE` data words): word 0 is
+/// on << 31 | kind << 28 | number << 16 | (MIDI channel + 1) << 8 | threshold,
+/// word 1 is toggle << 16 | velocity << 8 | key.
+pub const TRIG_CC: u32 = 1;
+pub const TRIG_NOTE: u32 = 2;
+pub const TRIG_PROGRAM: u32 = 3;
+
+pub fn trigger_word(kind: u32, number: u8, chan: Option<u8>, threshold: u8) -> u32 {
+    1 << 31
+        | (kind & 7) << 28
+        | (number as u32) << 16
+        | chan.map(|c| c as u32 + 1).unwrap_or(0) << 8
+        | threshold as u32 & 0x7f
 }
 
 /// More host changes than this in one block are a bulk set (see `process`).
@@ -139,6 +181,27 @@ pub struct Damb {
     pub panic_pending: bool,
     last_beats: f64,
     pub seed_now: u32,
+    /// The source that started each key on each channel (0 = none).
+    note_src: [[u16; 128]; CHANNELS],
+    /// Routing of this block's notes (the app's devices): `targets[i]`
+    /// for `notes[i]`, low 8 bits the targets, the next 16 the source.
+    /// Empty: every note to every target (the plugin).
+    pub routed: [u32; MAX_ROUTED],
+    pub nrouted: usize,
+    // Triggers.
+    trig_on: [bool; CHANNELS],
+    trig_last: [f32; CHANNELS],
+    // The audio input after gain and gate (one chunk).
+    in_l: [f32; CHUNK],
+    in_r: [f32; CHUNK],
+    gate_env: f32,
+    gate_gain: f32,
+    in_peak: f32,
+    // Resample.
+    rec: Option<Box<RecBuf>>,
+    recording: bool,
+    rec_back: Option<Box<RecBuf>>,
+    loop_start: [bool; CHANNELS],
 }
 
 impl Damb {
@@ -187,6 +250,20 @@ impl Damb {
             panic_pending: false,
             last_beats: 0.0,
             seed_now: 1,
+            note_src: [[0; 128]; CHANNELS],
+            routed: [0; MAX_ROUTED],
+            nrouted: 0,
+            trig_on: [false; CHANNELS],
+            trig_last: [0.0; CHANNELS],
+            in_l: [0.0; CHUNK],
+            in_r: [0.0; CHUNK],
+            gate_env: 0.0,
+            gate_gain: 0.0,
+            in_peak: 0.0,
+            rec: None,
+            recording: false,
+            rec_back: None,
+            loop_start: [false; CHANNELS],
         }
     }
 
@@ -201,9 +278,13 @@ impl Damb {
         self.master.reset();
         self.morph_on = false;
         self.down = [false; 128];
+        self.note_src = [[0; 128]; CHANNELS];
+        self.trig_on = [false; CHANNELS];
         self.counter = 0;
         self.free_beats = 0.0;
         self.any_sound = false;
+        self.gate_env = 0.0;
+        self.gate_gain = 0.0;
     }
 
     fn seed(&self) -> u32 {
@@ -239,7 +320,9 @@ impl Damb {
         if !self.hand.pending.load(Ordering::Acquire) {
             return;
         }
-        let Ok(mut inbox) = self.hand.inbox.try_lock() else {
+        // A second handle (no allocation), so the lock does not hold `self`.
+        let hand = self.hand.clone();
+        let Ok(mut inbox) = hand.inbox.try_lock() else {
             return;
         };
         if let Some(b) = inbox.bank.take() {
@@ -258,8 +341,48 @@ impl Damb {
             if let Some(s) = inbox.samples[c].take() {
                 self.cores[self.active][c].smp.data = s;
             }
+            if std::mem::take(&mut inbox.resampled[c]) {
+                // A fresh loop: the channel plays it, latched at its own
+                // pitch, from the next bar.
+                self.perform(ch(c, C_SOURCE), SRC_SAMPLE as f32);
+                self.perform(ch(c, C_VOICE), crate::sampler::FIXED as f32);
+                self.perform(ch(c, C_CHARACTER), 0.0);
+                self.perform(ch(c, C_PLAY), 1.0);
+                self.perform(ch(c, C_MUTE), 0.0);
+                self.perform(cx(c, CX_STRETCH), 1.0);
+                self.loop_start[c] = true;
+            }
         }
-        self.hand.pending.store(false, Ordering::Release);
+        // The Space room: old ones to the bin, a new one when the last
+        // change is done.
+        if let Some(old) = self.master.x.space_trash.take() {
+            if inbox.space_trash.len() < inbox.space_trash.capacity() {
+                inbox.space_trash.push(old);
+            } else {
+                self.master.x.space_trash = Some(old);
+            }
+        }
+        if !self.master.x.space_busy() {
+            if let Some(sp) = inbox.space.take() {
+                self.master.x.set_space(sp);
+            }
+        }
+        if let Some(r) = inbox.rec.take() {
+            if let Some(old) = self.rec.replace(r) {
+                // A second arm: give the first back unused.
+                let mut old = old;
+                old.used = 0;
+                inbox.rec_done = Some(old);
+            }
+            self.recording = false;
+        }
+        if inbox.rec_done.is_none() {
+            if let Some(b) = self.rec_back.take() {
+                inbox.rec_done = Some(b);
+            }
+        }
+        let more = self.rec_back.is_some() || self.master.x.space_busy() || inbox.space.is_some();
+        self.hand.pending.store(more, Ordering::Release);
     }
 
     /// Switch to patch `idx` of the bank: the playing core rings out, the
@@ -276,6 +399,7 @@ impl Damb {
             c.release_all();
         }
         self.tail_vals.copy_from_slice(&self.vals);
+        self.trig_on = [false; CHANNELS];
         self.tail = true;
         self.tail_age = 0;
         self.active = 1 - old;
@@ -463,6 +587,8 @@ impl Damb {
 
     pub fn panic(&mut self) {
         self.down = [false; 128];
+        self.note_src = [[0; 128]; CHANNELS];
+        self.trig_on = [false; CHANNELS];
         for c in 0..CHANNELS {
             self.push_ev(c, 0, Ev::AllOff);
         }
@@ -478,26 +604,45 @@ impl Damb {
         }
     }
 
-    fn send_all(&mut self, at: u32, e: Ev) {
-        for c in 0..CHANNELS {
-            self.push_ev(c, at, e);
+    /// Whether target `t` (a channel, or `ROUTE_GLOBAL`) listens to MIDI
+    /// channel `chan` (the routing words; 0 is the MIDI Channel filter).
+    fn chan_ok(&self, t: usize, chan: u8) -> bool {
+        let w = self.shared.data_get(ROUTE_BASE + t);
+        if w == 0 {
+            let want = self.vals[MIDI_CH] as usize;
+            return want == 0 || chan as usize == want - 1;
         }
+        w & ROUTE_ANY != 0 || w & (1 << (chan & 15)) != 0
     }
 
-    /// One MIDI event at `at` samples into the chunk.
-    fn midi(&mut self, at: u32, n: &Note, bpm: f64) {
-        let want = self.vals[MIDI_CH] as usize;
-        if want > 0 && n.channel as usize != want - 1 {
+    /// One MIDI event at `at` samples into the chunk, from source `src`
+    /// (see `routed`) allowed to reach the targets in `mask`.
+    fn midi(&mut self, at: u32, n: &Note, bpm: f64, mask: u32, src: u16) {
+        let chan = n.channel;
+        let editor = src == SRC_EDITOR;
+        let ok: [bool; ROUTE_TARGETS] = std::array::from_fn(|t| {
+            mask >> t & 1 == 1 && (editor || self.chan_ok(t, chan))
+        });
+        if !editor && self.learn_trigger(n) {
+            return;
+        }
+        if !editor && self.triggers(at, n, mask) {
             return;
         }
         let zone = (self.vals[KS_ZONE] as usize).min(KS_ROOTS.len() - 1);
         let root = KS_ROOTS[zone] as usize;
+        let global = ok[ROUTE_GLOBAL];
         match n.kind {
             NoteKind::On { key, velocity } => {
                 self.notes_seen = self.notes_seen.wrapping_add(1);
                 let k = key as usize;
                 if zone > 0 && k >= root && k < root + 24 {
-                    self.keyswitch(k - root, bpm);
+                    if global {
+                        self.keyswitch(k - root, bpm);
+                    }
+                    return;
+                }
+                if !ok[..CHANNELS].iter().any(|o| *o) {
                     return;
                 }
                 if !self.any_sound && self.idle() {
@@ -513,7 +658,13 @@ impl Damb {
                 for c in 0..CHANNELS {
                     let lo = self.vals[ch(c, C_KEY_LO)] as u8;
                     let hi = self.vals[ch(c, C_KEY_HI)] as u8;
-                    if key >= lo.min(hi) && key <= hi.max(lo) {
+                    if ok[c] && key >= lo.min(hi) && key <= hi.max(lo) {
+                        if self.note_src[c][k] != 0 && self.note_src[c][k] != src {
+                            // Another source holds this key here: it
+                            // starts again, now owned by this source.
+                            self.push_ev(c, at, Ev::Off(key));
+                        }
+                        self.note_src[c][k] = src;
                         self.push_ev(c, at, Ev::On(key, velocity));
                     }
                 }
@@ -523,14 +674,26 @@ impl Damb {
                 if zone > 0 && k >= root && k < root + 24 {
                     return;
                 }
-                self.down[k] = false;
-                self.send_all(at, Ev::Off(key));
+                // The off goes where this source's on went, whatever the
+                // routing says now (a routing changed while a key is held
+                // leaves nothing stuck).
+                for c in 0..CHANNELS {
+                    if self.note_src[c][k] == src {
+                        self.note_src[c][k] = 0;
+                        self.push_ev(c, at, Ev::Off(key));
+                    }
+                }
+                self.down[k] = (0..CHANNELS).any(|c| self.note_src[c][k] != 0);
             }
-            NoteKind::Bend(b) => self.send_all(at, Ev::Bend(b)),
-            NoteKind::Pressure(p) => self.send_all(at, Ev::Pressure(p)),
-            NoteKind::PolyPressure { value, .. } => self.send_all(at, Ev::Pressure(value)),
-            NoteKind::AllOff => self.panic(),
-            NoteKind::Program(p) => match self.vals[PC_MODE] as usize {
+            NoteKind::Bend(b) => self.send_to(&ok, at, Ev::Bend(b)),
+            NoteKind::Pressure(p) => self.send_to(&ok, at, Ev::Pressure(p)),
+            NoteKind::PolyPressure { value, .. } => self.send_to(&ok, at, Ev::Pressure(value)),
+            NoteKind::AllOff => {
+                if global {
+                    self.panic();
+                }
+            }
+            NoteKind::Program(p) if global => match self.vals[PC_MODE] as usize {
                 1 => {
                     let len = self.bank.as_ref().map(|b| b.patches.len()).unwrap_or(0);
                     if (p as usize) < len {
@@ -546,14 +709,115 @@ impl Damb {
                 }
                 _ => {}
             },
-            NoteKind::Cc(num, v) => self.cc(at, num, v, bpm),
+            NoteKind::Program(_) => {}
+            NoteKind::Cc(num, v) => self.cc(at, num, v, bpm, &ok),
         }
     }
 
-    fn cc(&mut self, at: u32, num: u8, v: f32, bpm: f64) {
+    fn send_to(&mut self, ok: &[bool; ROUTE_TARGETS], at: u32, e: Ev) {
+        for (c, _) in ok.iter().enumerate().take(CHANNELS).filter(|(_, o)| **o) {
+            self.push_ev(c, at, e);
+        }
+    }
+
+    /// The editor waits for a trigger for a channel: this event becomes it.
+    fn learn_trigger(&mut self, n: &Note) -> bool {
+        let want = self.shared.scope[scope::LEARN_TRIG].get() as usize;
+        if want == 0 || want > CHANNELS {
+            return false;
+        }
+        let c = want - 1;
+        let w = match n.kind {
+            NoteKind::Cc(num, v) if v > 0.0 && num != 120 && num != 123 => {
+                trigger_word(TRIG_CC, num, Some(n.channel), 64)
+            }
+            NoteKind::On { key, .. } => trigger_word(TRIG_NOTE, key, Some(n.channel), 1),
+            NoteKind::Program(p) => trigger_word(TRIG_PROGRAM, p, Some(n.channel), 0),
+            _ => return false,
+        };
+        self.shared.data_set(TRIG_BASE + c * TRIG_WORDS, w);
+        if self.shared.data_get(TRIG_BASE + c * TRIG_WORDS + 1) == 0 {
+            // C4 at velocity 100, played while held.
+            self.shared
+                .data_set(TRIG_BASE + c * TRIG_WORDS + 1, 100 << 8 | 60);
+        }
+        self.shared.scope[scope::LEARN_TRIG].set(0.0);
+        self.trig_last[c] = 1.0;
+        true
+    }
+
+    /// Fire the triggers this event matches; true when it was one.
+    fn triggers(&mut self, at: u32, n: &Note, mask: u32) -> bool {
+        let mut hit = false;
+        for c in 0..CHANNELS {
+            let w = self.shared.data_get(TRIG_BASE + c * TRIG_WORDS);
+            if w >> 31 == 0 {
+                continue;
+            }
+            // From a device routed to the channel or to the global controls.
+            if mask >> c & 1 == 0 && mask >> ROUTE_GLOBAL & 1 == 0 {
+                continue;
+            }
+            let want_ch = (w >> 8) & 0x1f;
+            if want_ch != 0 && want_ch != n.channel as u32 + 1 {
+                continue;
+            }
+            let kind = (w >> 28) & 7;
+            let num = ((w >> 16) & 0x7f) as u8;
+            let th = (w & 0x7f) as f32 / 127.0;
+            let press = match (kind, n.kind) {
+                (TRIG_CC, NoteKind::Cc(k, v)) if k == num => {
+                    let last = self.trig_last[c];
+                    self.trig_last[c] = v;
+                    let th = th.max(1.0 / 127.0);
+                    if v >= th && last < th {
+                        Some(true)
+                    } else if v < th && last >= th {
+                        Some(false)
+                    } else {
+                        // Moving on the same side: still the trigger's.
+                        hit = true;
+                        None
+                    }
+                }
+                (TRIG_NOTE, NoteKind::On { key, .. }) if key == num => Some(true),
+                (TRIG_NOTE, NoteKind::Off { key, .. }) if key == num => Some(false),
+                (TRIG_PROGRAM, NoteKind::Program(p)) if p == num => Some(true),
+                _ => None,
+            };
+            let Some(press) = press else {
+                continue;
+            };
+            hit = true;
+            let w1 = self.shared.data_get(TRIG_BASE + c * TRIG_WORDS + 1);
+            let key = (w1 & 0x7f) as u8;
+            let vel = ((w1 >> 8) & 0x7f).max(1) as f32 / 127.0;
+            let toggle = w1 >> 16 & 1 == 1 || kind == TRIG_PROGRAM;
+            if press {
+                if self.trig_on[c] {
+                    self.push_ev(c, at, Ev::Off(key));
+                    self.trig_on[c] = false;
+                    if toggle {
+                        continue;
+                    }
+                }
+                self.push_ev(c, at, Ev::On(key, vel));
+                self.trig_on[c] = true;
+            } else if !toggle && self.trig_on[c] {
+                self.push_ev(c, at, Ev::Off(key));
+                self.trig_on[c] = false;
+            }
+        }
+        hit
+    }
+
+    fn cc(&mut self, at: u32, num: u8, v: f32, bpm: f64, ok: &[bool; ROUTE_TARGETS]) {
+        let global = ok[ROUTE_GLOBAL];
         // All sound off, all notes off.
         if num == 120 || num == 123 {
-            self.panic();
+            if global {
+                self.panic();
+            }
             return;
         }
         let prev = self.last_cc[num as usize];
@@ -561,7 +825,7 @@ impl Damb {
         self.shared.scope[scope::LAST_CC].set(num as f32 + 1.0);
         // MIDI learn: the editor named a target, the next controller takes it.
         let learn = self.shared.scope[scope::LEARN].get() as u32;
-        if learn > 0 && num != 64 {
+        if learn > 0 && num != 64 && global {
             let target = learn - 1;
             let base = LEARN_BASE;
             // The slot of this controller or this target, else a free one.
@@ -580,9 +844,12 @@ impl Damb {
             return;
         }
         match num {
-            1 => self.send_all(at, Ev::Wheel(v)),
-            64 => self.send_all(at, Ev::Sustain(v >= 0.5)),
+            1 => self.send_to(ok, at, Ev::Wheel(v)),
+            64 => self.send_to(ok, at, Ev::Sustain(v >= 0.5)),
             _ => {}
+        }
+        if !global {
+            return;
         }
         for k in 0..LEARN_SLOTS {
             let w = self.shared.data_get(LEARN_BASE + k);
@@ -693,23 +960,48 @@ impl Damb {
             }
             if self.retrigger {
                 self.retrigger = false;
+                // The keys still held play on in the new patch, on the
+                // channels they were playing (where its key ranges allow).
                 for k in 0..128u8 {
-                    if self.down[k as usize] {
-                        let vel = self.down_vel[k as usize];
-                        for c in 0..CHANNELS {
-                            let lo = self.vals[ch(c, C_KEY_LO)] as u8;
-                            let hi = self.vals[ch(c, C_KEY_HI)] as u8;
-                            if k >= lo.min(hi) && k <= hi.max(lo) {
-                                self.push_ev(c, 0, Ev::On(k, vel));
-                            }
+                    let vel = self.down_vel[k as usize];
+                    for c in 0..CHANNELS {
+                        if self.note_src[c][k as usize] == 0 {
+                            continue;
+                        }
+                        let lo = self.vals[ch(c, C_KEY_LO)] as u8;
+                        let hi = self.vals[ch(c, C_KEY_HI)] as u8;
+                        if k >= lo.min(hi) && k <= hi.max(lo) {
+                            self.push_ev(c, 0, Ev::On(k, vel));
+                        } else {
+                            self.note_src[c][k as usize] = 0;
                         }
                     }
+                }
+            }
+            if pos == 0 {
+                // Notes played in the editor, at the block's start.
+                while let Some((on, key, vel)) = self.hand.notes.pop() {
+                    let kind = if on {
+                        NoteKind::On {
+                            key,
+                            velocity: vel.max(0.01),
+                        }
+                    } else {
+                        NoteKind::Off { key, velocity: 0.0 }
+                    };
+                    let nt = Note {
+                        offset: 0,
+                        kind,
+                        channel: 0,
+                    };
+                    self.midi(0, &nt, bpm, TARGET_ALL, SRC_EDITOR);
                 }
             }
             while ni < notes.len() && (notes[ni].offset as usize) < pos + len {
                 let at = (notes[ni].offset as usize).saturating_sub(pos) as u32;
                 let nt = notes[ni];
-                self.midi(at, &nt, bpm);
+                let (mask, src) = self.route_of(ni, &nt);
+                self.midi(at, &nt, bpm, mask, src);
                 ni += 1;
             }
             let beats = match t.beats {
@@ -717,6 +1009,24 @@ impl Damb {
                 _ => self.free_beats,
             };
             self.last_beats = beats;
+            // A bar starting in this chunk: where (samples in), if any.
+            let spb = 60.0 / bpm * self.sr as f64;
+            let bar_at = {
+                let next = (beats / 4.0 - 1e-9).ceil() * 4.0;
+                let off = ((next - beats) * spb).round();
+                (off >= 0.0 && off < len as f64).then_some(off as usize)
+            };
+            if let Some(o) = bar_at {
+                for c in 0..CHANNELS {
+                    if std::mem::take(&mut self.loop_start[c]) {
+                        // Latched: the key goes up again at once.
+                        let k = crate::sampler::ROOT as u8;
+                        self.push_ev(c, o as u32, Ev::On(k, 1.0));
+                        self.push_ev(c, o as u32, Ev::Off(k));
+                    }
+                }
+            }
+            self.input(&l[pos..pos + len], &r[pos..pos + len]);
             self.render_chunk(
                 t,
                 beats,
@@ -727,6 +1037,7 @@ impl Damb {
                 aux,
                 pos,
             );
+            self.record(bar_at, &l[pos..pos + len], &r[pos..pos + len]);
             let db = len as f64 * bpm / 60.0 / self.sr as f64;
             self.free_beats += db;
             self.morph_step(db);
@@ -735,10 +1046,120 @@ impl Damb {
         }
         while ni < notes.len() {
             let nt = notes[ni];
-            self.midi(0, &nt, bpm);
+            let (mask, src) = self.route_of(ni, &nt);
+            self.midi(0, &nt, bpm, mask, src);
             ni += 1;
         }
+        self.nrouted = 0;
         self.publish(bpm);
+    }
+
+    /// Waiting for audio: a Resample armed or recording, or a channel
+    /// playing the input.
+    pub fn listening(&self) -> bool {
+        self.rec.is_some()
+            || self.rec_back.is_some()
+            || (0..CHANNELS).any(|c| self.vals[ch(c, C_SOURCE)] as usize == SRC_INPUT)
+    }
+
+    /// The targets and source of note `i` of this block.
+    fn route_of(&self, i: usize, n: &Note) -> (u32, u16) {
+        if i < self.nrouted {
+            let w = self.routed[i];
+            (w & 0xff, (((w >> 8) & 0xff) as u16) << 4 | n.channel as u16 | 0x1000)
+        } else {
+            (TARGET_ALL, n.channel as u16 + 1)
+        }
+    }
+
+    /// The audio input of a chunk through Input Gain and the gate.
+    fn input(&mut self, l: &[f32], r: &[f32]) {
+        let n = l.len().min(CHUNK);
+        let g = db_to_gain(self.vals[IN_GAIN]);
+        let gate_db = self.vals[IN_GATE];
+        let gate_on = gate_db > -79.9;
+        let open_th = db_to_gain(gate_db);
+        let close_th = open_th * 0.7;
+        let sr = self.sr;
+        let env_rel = (-1.0 / (0.05 * sr)).exp();
+        let up = 1.0 - (-1.0 / (0.001 * sr)).exp();
+        let down = 1.0 - (-1.0 / (0.08 * sr)).exp();
+        let mut pk = self.in_peak * (-(n as f32) / (0.3 * sr)).exp();
+        for i in 0..n {
+            let (a, b) = (l[i] * g, r[i] * g);
+            let a = if a.is_finite() { a } else { 0.0 };
+            let b = if b.is_finite() { b } else { 0.0 };
+            let x = a.abs().max(b.abs());
+            pk = pk.max(x);
+            self.gate_env = x.max(self.gate_env * env_rel);
+            // Hysteresis: opens above the threshold, closes 3 dB below.
+            let open = !gate_on
+                || self.gate_env > open_th
+                || (self.gate_env >= close_th && self.gate_gain > 0.5);
+            let want = if open { 1.0 } else { 0.0 };
+            let k = if want > self.gate_gain { up } else { down };
+            self.gate_gain += (want - self.gate_gain) * k;
+            self.in_l[i] = a * self.gate_gain;
+            self.in_r[i] = b * self.gate_gain;
+        }
+        self.in_peak = pk;
+    }
+
+    /// Resample: wait for a bar, then copy the chosen source into the
+    /// buffer until it holds the bars asked for; hand it back.
+    fn record(&mut self, bar_at: Option<usize>, out_l: &[f32], out_r: &[f32]) {
+        let st = self.shared.scope[scope::RS_STATE].get();
+        if st == live::RS_CANCEL {
+            if let Some(mut b) = self.rec.take() {
+                b.used = 0;
+                self.rec_back = Some(b);
+                self.hand.pending.store(true, Ordering::Release);
+            }
+            self.recording = false;
+            self.shared.scope[scope::RS_STATE].set(live::RS_IDLE);
+            return;
+        }
+        let Some(buf) = self.rec.as_mut() else {
+            return;
+        };
+        let n = out_l.len().min(CHUNK);
+        let from = if self.recording {
+            0
+        } else {
+            match bar_at {
+                Some(o) => {
+                    self.recording = true;
+                    buf.used = 0;
+                    self.shared.scope[scope::RS_STATE].set(live::RS_RECORDING);
+                    o
+                }
+                None => return,
+            }
+        };
+        let src = (self.vals[RS_SOURCE] as usize).min(RS_SOURCES.len() - 1);
+        for i in from..n {
+            if buf.used >= buf.want || buf.used >= buf.l.len() {
+                break;
+            }
+            let (a, b) = match src {
+                6 => (out_l[i], out_r[i]),
+                7 => (self.in_l[i], self.in_r[i]),
+                c => {
+                    let chn = &self.cores[self.active][c];
+                    (chn.tap_l[i], chn.tap_r[i])
+                }
+            };
+            buf.l[buf.used] = a;
+            buf.r[buf.used] = b;
+            buf.used += 1;
+        }
+        self.shared.scope[scope::RS_PROGRESS].set(buf.used as f32 / buf.want.max(1) as f32);
+        if buf.used >= buf.want || buf.used >= buf.l.len() {
+            self.rec_back = self.rec.take();
+            self.recording = false;
+            self.shared.scope[scope::RS_STATE].set(live::RS_SAVING);
+            self.hand.pending.store(true, Ordering::Release);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -766,6 +1187,7 @@ impl Damb {
             any_solo,
             darkness: self.vals[DARKNESS] * 0.01,
             fade: 1.0,
+            input: (&self.in_l[..len], &self.in_r[..len]),
         };
         let [ml, mr] = &mut self.main;
         let [al, ar] = &mut self.sa;
@@ -884,5 +1306,27 @@ impl Damb {
         sc[scope::BANK_LEN].set(self.bank.as_ref().map(|b| b.patches.len()).unwrap_or(0) as f32);
         sc[scope::NOTE_ACT].set(self.notes_seen as f32);
         sc[scope::TAIL].set(if self.tail { 1.0 } else { 0.0 });
+        if sc.len() >= scope::END {
+            for w in 0..8 {
+                let mut bits = 0u32;
+                for b in 0..16 {
+                    let k = w * 16 + b;
+                    if (0..CHANNELS).any(|c| self.note_src[c][k] != 0) {
+                        bits |= 1 << b;
+                    }
+                }
+                sc[scope::KEYS + w].set(bits as f32);
+            }
+            sc[scope::IN_LEVEL].set(self.in_peak);
+            sc[scope::IN_GATE_OPEN].set(self.gate_gain);
+            let mut t = 0u32;
+            for (c, on) in self.trig_on.iter().enumerate() {
+                if *on {
+                    t |= 1 << c;
+                }
+            }
+            sc[scope::TRIG_ON].set(t as f32);
+            sc[scope::FREEZE_LEVEL].set(self.master.x.freeze_level);
+        }
     }
 }

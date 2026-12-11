@@ -26,7 +26,7 @@ use niruaudio::plugin::{Note, NoteKind, Transport};
 /// The longest chunk the core hands a channel (samples).
 /// Level matching (dB): every voice about as loud as a drone at the same
 /// fader; textures a little lower, the sparse ones by their peaks.
-const VOICE_TRIM: [[f32; 6]; 8] = [
+const VOICE_TRIM: [[f32; 6]; SOURCES.len()] = [
     [-1.8, -1.2, -1.3, -2.0, -2.1, -1.8],
     [6.2, 11.0, 6.7, 7.6, 9.5, 6.5],
     [6.9, 9.1, 8.3, 0.0, 6.2, 9.9],
@@ -34,6 +34,7 @@ const VOICE_TRIM: [[f32; 6]; 8] = [
     [5.8, 7.0, 5.6, 2.8, 5.7, 4.7],
     [1.0, 1.0, -0.6, -0.4, -2.1, -1.6],
     [-8.2, -10.5, -7.4, -6.0, -19.0, -9.8],
+    [0.0; 6],
     [0.0; 6],
 ];
 
@@ -47,12 +48,15 @@ pub const ENG_DRONE: usize = 0;
 pub const ENG_ENSEMBLE: usize = 1;
 pub const ENG_TEXTURE: usize = 2;
 pub const ENG_SAMPLE: usize = 3;
+pub const ENG_INPUT: usize = 4;
+const ENGINES: usize = 5;
 
 pub fn engine_of(source: usize) -> usize {
     match source {
         SRC_DRONE | SRC_METAL | SRC_SUB => ENG_DRONE,
         SRC_CHOIR | SRC_STRINGS | SRC_BRASS => ENG_ENSEMBLE,
         SRC_TEXTURE => ENG_TEXTURE,
+        SRC_INPUT => ENG_INPUT,
         _ => ENG_SAMPLE,
     }
 }
@@ -82,6 +86,24 @@ pub struct ChCtx<'a> {
     pub darkness: f32,
     /// Level of the core: 1, less while an old patch's tail fades away.
     pub fade: f32,
+    /// The audio input after Input Gain and the gate (the Input source).
+    pub input: (&'a [f32], &'a [f32]),
+}
+
+/// The Input source: the audio input through the channel, always or
+/// (the Keyed voices) while a key is held.
+struct InputSrc {
+    env: f32,
+    target: f32,
+    att: f32,
+    rel: f32,
+    voice: usize,
+}
+
+impl InputSrc {
+    fn idle(&self) -> bool {
+        self.target == 0.0 && self.env < 1e-6
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -110,9 +132,18 @@ pub struct Channel {
     ev: [f32; ep::COUNT],
     /// The engine the source plays on now, and engines still ringing.
     pub eng: usize,
-    ringing: [bool; 4],
-    quiet: [u32; 4],
+    ringing: [bool; ENGINES],
+    quiet: [u32; ENGINES],
+    inp: InputSrc,
+    /// The FX slot.
+    pub fx: Box<crate::fx::FxSlot>,
+    /// The channel after its fader (Resample's source).
+    pub tap_l: [f32; CHUNK],
+    pub tap_r: [f32; CHUNK],
     pub source: usize,
+    last_key: u8,
+    /// Samples the FX slot may still ring after the source went quiet.
+    fx_hold: u32,
     /// Keys physically down (after transposition by the source's octave is
     /// NOT applied: these are played keys).
     down: [bool; 128],
@@ -188,9 +219,21 @@ impl Channel {
             dv: defaults(&dp::PARAMS),
             ev: defaults(&ep::PARAMS),
             eng: ENG_DRONE,
-            ringing: [false; 4],
-            quiet: [0; 4],
+            ringing: [false; ENGINES],
+            quiet: [0; ENGINES],
+            inp: InputSrc {
+                env: 0.0,
+                target: 0.0,
+                att: 1.0,
+                rel: 1.0,
+                voice: 0,
+            },
+            fx: Box::new(crate::fx::FxSlot::new(sr, 0x7f00 + idx as u32 * 131)),
+            tap_l: [0.0; CHUNK],
+            tap_r: [0.0; CHUNK],
             source: usize::MAX,
+            last_key: 48,
+            fx_hold: 0,
             down: [false; 128],
             sounding: [false; 128],
             parked: [false; 128],
@@ -246,8 +289,12 @@ impl Channel {
         self.ens.reset();
         self.tex.reset(seed.wrapping_add(self.idx as u32 * 7919));
         self.smp.reset();
-        self.ringing = [false; 4];
-        self.quiet = [0; 4];
+        self.fx.reset();
+        self.fx_hold = 0;
+        self.inp.env = 0.0;
+        self.inp.target = 0.0;
+        self.ringing = [false; ENGINES];
+        self.quiet = [0; ENGINES];
         self.source = usize::MAX;
         self.down = [false; 128];
         self.sounding = [false; 128];
@@ -284,7 +331,7 @@ impl Channel {
 
     /// Nothing sounds and nothing will until a note.
     pub fn idle(&self) -> bool {
-        !self.ringing.iter().any(|r| *r) && self.silent
+        !self.ringing.iter().any(|r| *r) && self.silent && self.fx_hold == 0
     }
 
     /// Keys held (physically or latched) right now.
@@ -305,7 +352,13 @@ impl Channel {
 
     /// Start a played key in the current engine.
     fn start(&mut self, at: u32, key: u8, vel: f32) {
+        // A key transposed off the keyboard does not play (clamped, two
+        // keys would share a note and one off would leave the other on).
+        if !(0..128).contains(&(key as i32 + self.pitch)) {
+            return;
+        }
         self.sounding[key as usize] = true;
+        self.last_key = key;
         self.vel[key as usize] = vel;
         let k = (key as i32 + self.pitch).clamp(0, 127) as u8;
         self.ringing[self.eng] = true;
@@ -444,6 +497,17 @@ impl Channel {
                 self.parked = [false; 128];
                 self.latched = false;
                 self.stop_all(at);
+                // And the engines themselves, the current one and any
+                // still ringing, whatever they hold (a panic leaves
+                // nothing on).
+                self.push(0, at, NoteKind::AllOff);
+                self.push(1, at, NoteKind::AllOff);
+                if self.eng != ENG_TEXTURE {
+                    self.tex.all_off();
+                }
+                if self.eng != ENG_SAMPLE {
+                    self.smp.all_off();
+                }
                 for s in self.shots.iter_mut() {
                     s.1 = 0;
                 }
@@ -483,7 +547,7 @@ impl Channel {
     fn configure(&mut self, v: &[f32], darkness: f32, seed: u32) {
         let idx = self.idx;
         let c = |r: usize| v[ch(idx, r)];
-        let src = (c(C_SOURCE) as usize).min(SRC_SAMPLE);
+        let src = (c(C_SOURCE) as usize).min(SOURCES.len() - 1);
         let voice = (c(C_VOICE) as usize).min(5);
         let chr = (c(C_CHARACTER) * 0.01).clamp(0.0, 1.0);
         let mot = (c(C_MOTION) * 0.01).clamp(0.0, 1.0);
@@ -653,9 +717,24 @@ impl Channel {
             ENG_TEXTURE => {
                 self.tex.set(voice, chr, mot, att * 0.001, rel * 0.001);
             }
+            ENG_INPUT => {
+                let i = &mut self.inp;
+                i.voice = voice;
+                let keyed = voice >= 4;
+                // Keyed: the keys open it with the channel's attack and
+                // release; else a short glide in and out.
+                let (a, r) = if keyed {
+                    (att.max(2.0) * 0.001, rel.max(10.0) * 0.001)
+                } else {
+                    (0.02, 0.05)
+                };
+                i.att = 1.0 - (-1.0 / (a * self.sr)).exp();
+                i.rel = 1.0 - (-1.0 / (r * self.sr)).exp();
+            }
             _ => {
                 self.smp
                     .set(voice, chr, mot, att * 0.001, rel * 0.001, self.bend * 2.0);
+                self.smp.stretch = v[cx(idx, CX_STRETCH)].max(1.0);
             }
         }
     }
@@ -676,7 +755,7 @@ impl Channel {
         let n = main.0.len().min(CHUNK);
         let idx = self.idx;
         let c = |r: usize| v[ch(idx, r)];
-        let src = (c(C_SOURCE) as usize).min(SRC_SAMPLE);
+        let src = (c(C_SOURCE) as usize).min(SOURCES.len() - 1);
         let play = (c(C_PLAY) as usize).min(2);
         let pitch = c(C_PITCH).round() as i32 - 24;
         let mute = c(C_MUTE) > 0.5 || (cx.any_solo && c(C_SOLO) < 0.5);
@@ -756,13 +835,25 @@ impl Channel {
         // Render the engines.
         self.src_l[..n].fill(0.0);
         self.src_r[..n].fill(0.0);
-        for e in 0..4 {
+        for e in 0..ENGINES {
             let cur = e == self.eng;
+            if e == ENG_INPUT {
+                let keyed = self.inp.voice >= 4;
+                let on = cur && (!keyed || self.sounding.iter().any(|s| *s));
+                self.inp.target = if on { 1.0 } else { 0.0 };
+                if on {
+                    self.ringing[e] = true;
+                }
+            }
             if !cur && !self.ringing[e] {
                 continue;
             }
             let slot = if cur { 0 } else { 1 };
-            self.render_engine(e, slot, cx.transport, n);
+            if e == ENG_INPUT {
+                self.render_input(cx.input, n);
+            } else {
+                self.render_engine(e, slot, cx.transport, n);
+            }
             // An engine that stopped sounding is skipped from then on.
             let loud = self.tmp_l[..n]
                 .iter()
@@ -820,8 +911,48 @@ impl Channel {
             ENG_DRONE => self.drone.idle(),
             ENG_ENSEMBLE => self.ens.sounding() == 0,
             ENG_TEXTURE => self.tex.idle(),
+            ENG_INPUT => self.inp.idle(),
             _ => self.smp.idle(),
         }
+    }
+
+    /// The Input source into `tmp`.
+    fn render_input(&mut self, input: (&[f32], &[f32]), n: usize) {
+        let (il, ir) = input;
+        let i = &mut self.inp;
+        for k in 0..n {
+            let a = il.get(k).copied().unwrap_or(0.0);
+            let b = ir.get(k).copied().unwrap_or(0.0);
+            let (a, b) = match i.voice {
+                1 | 5 => {
+                    let m = 0.5 * (a + b);
+                    (m, m)
+                }
+                2 => (a, a),
+                3 => (b, b),
+                _ => (a, b),
+            };
+            let c = if i.target > i.env { i.att } else { i.rel };
+            i.env += (i.target - i.env) * c;
+            self.tmp_l[k] = a * i.env;
+            self.tmp_r[k] = b * i.env;
+        }
+        if i.target == 0.0 && i.env < 1e-6 {
+            i.env = 0.0;
+        }
+    }
+
+    /// The frequency of the lowest key sounding on the channel (or the
+    /// last one played), for the FX that are tuned.
+    fn key_hz(&self) -> f32 {
+        let k = self
+            .sounding
+            .iter()
+            .position(|s| *s)
+            .map(|k| k as i32)
+            .unwrap_or(self.last_key as i32)
+            + self.pitch;
+        440.0 * ((k as f32 - 69.0) / 12.0).exp2()
     }
 
     fn render_engine(&mut self, e: usize, slot: usize, t: &Transport, n: usize) {
@@ -843,6 +974,7 @@ impl Channel {
                     match nt.kind {
                         NoteKind::On { key, velocity } => self.tex.note_on(key, velocity),
                         NoteKind::Off { key, .. } => self.tex.note_off(key),
+                        NoteKind::AllOff => self.tex.all_off(),
                         _ => {}
                     }
                 }
@@ -863,6 +995,7 @@ impl Channel {
                     match nt.kind {
                         NoteKind::On { key, velocity } => self.smp.note_on(key, velocity),
                         NoteKind::Off { key, .. } => self.smp.note_off(key),
+                        NoteKind::AllOff => self.smp.all_off(),
                         _ => {}
                     }
                 }
@@ -922,7 +1055,7 @@ impl Channel {
         };
         let pan_t = (c(C_PAN) * 0.01 + 0.35 * wb(2)).clamp(-1.0, 1.0);
         let pan = self.pan.to(pan_t, k);
-        let trim = VOICE_TRIM[(c(C_SOURCE) as usize).min(SRC_SAMPLE)][(c(C_VOICE) as usize).min(5)];
+        let trim = VOICE_TRIM[(c(C_SOURCE) as usize).min(SOURCES.len() - 1)][(c(C_VOICE) as usize).min(5)];
         let level_db = c(C_LEVEL) + trim + 3.0 * wb(1) + 3.0 * press;
         let level = if c(C_LEVEL) <= -59.9 {
             0.0
@@ -995,6 +1128,32 @@ impl Channel {
         }
         self.tape
             .process(&tape, &mut self.tmp_l[..n], &mut self.tmp_r[..n]);
+        // The FX slot.
+        let fx = v[crate::params::cx(idx, CX_FX)] as usize;
+        if fx != FX_OFF || !self.fx.off() {
+            let loud = self.tmp_l[..n]
+                .iter()
+                .chain(self.tmp_r[..n].iter())
+                .any(|x| x.abs() > 1e-5);
+            if loud {
+                self.fx_hold = ((self.fx.tail() + 0.1) * sr) as u32;
+            } else {
+                self.fx_hold = self.fx_hold.saturating_sub(n as u32);
+            }
+            let hz = self.key_hz();
+            self.fx.process(
+                fx,
+                v[crate::params::cx(idx, CX_AMOUNT)] * 0.01,
+                v[crate::params::cx(idx, CX_COLOR)] * 0.01,
+                v[crate::params::cx(idx, CX_FX_MIX)] * 0.01,
+                hz,
+                cx.darkness,
+                &mut self.tmp_l[..n],
+                &mut self.tmp_r[..n],
+            );
+        } else {
+            self.fx_hold = 0;
+        }
         let step = 1.0 / n as f32;
         for i in 0..n {
             let t = (i as f32 + 1.0) * step;
@@ -1011,6 +1170,8 @@ impl Channel {
                 a *= m;
                 b *= m;
             }
+            self.tap_l[i] = a;
+            self.tap_r[i] = b;
             let gm = m0 + (m1 - m0) * t;
             let go = o0 + (o1 - o0) * t;
             self.own_l[i] = a * go;

@@ -139,7 +139,15 @@ pub struct Shared {
     /// The parameter of the control under the mouse (a knob, switch or
     /// toggle), `usize::MAX` for none: a plugin's help key can explain it.
     pub hover_param: std::sync::atomic::AtomicUsize,
+    /// Editor edits as (parameter, old value, new value, gesture), kept
+    /// while `user_log_on` is set: a plugin's undo history reads them
+    /// (`take_user_log`). At most `USER_LOG_MAX` wait.
+    user_log: Mutex<Vec<(usize, f32, f32, Gesture)>>,
+    pub user_log_on: AtomicBool,
 }
+
+/// The most editor edits `Shared::user_log` keeps between reads.
+pub const USER_LOG_MAX: usize = 8192;
 
 /// Files dropped on the window: absolute paths and where (logical pixels).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -221,6 +229,8 @@ impl Shared {
             drops: Mutex::new(Vec::new()),
             drag_over: AtomicBool::new(false),
             hover_param: std::sync::atomic::AtomicUsize::new(usize::MAX),
+            user_log: Mutex::new(Vec::new()),
+            user_log_on: AtomicBool::new(false),
         }
     }
 
@@ -297,7 +307,14 @@ impl Shared {
 
     /// The editor changes a value: store it and queue the host notification.
     pub fn edit(&self, i: usize, v: f32, gesture: Gesture) {
+        let old = self.values.get(i).map(AtomicF32::get).unwrap_or(0.0);
         let changed = self.set(i, v);
+        if self.user_log_on.load(Ordering::Relaxed) && i < self.values.len() {
+            let mut log = self.user_log.lock().unwrap_or_else(|e| e.into_inner());
+            if log.len() < USER_LOG_MAX {
+                log.push((i, old, self.get(i), gesture));
+            }
+        }
         let id = i as u32;
         let mut q = self.edits.lock().unwrap_or_else(|e| e.into_inner());
         if matches!(gesture, Gesture::Begin | Gesture::Single) {
@@ -325,6 +342,12 @@ impl Shared {
                 f();
             }
         }
+    }
+
+    /// Take the editor edits logged since the last call (`user_log_on`).
+    pub fn take_user_log(&self, out: &mut Vec<(usize, f32, f32, Gesture)>) {
+        let mut log = self.user_log.lock().unwrap_or_else(|e| e.into_inner());
+        out.append(&mut log);
     }
 
     /// Take the queued editor changes (host thread or audio thread).

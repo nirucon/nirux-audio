@@ -12,15 +12,19 @@
 //! channel. The engines are the suite's own (see `niruaudio::engines`).
 pub mod channel;
 pub mod damb;
+pub mod fx;
 pub mod live;
 pub mod master;
+pub mod masterfx;
 pub mod names;
 pub mod params;
 pub mod sampler;
+pub mod stretch;
 #[cfg(test)]
 mod tests;
 pub mod texture;
 pub mod ui;
+pub mod undo;
 
 use damb::Damb;
 use live::Handoff;
@@ -109,7 +113,7 @@ pub const PAGE_LIVE: u8 = 9;
 pub const PAGE_SETUP: u8 = 10;
 /// The scope slot holding the current page.
 pub const SCOPE_PAGE: usize = damb::scope::LEN;
-pub const SCOPE_LEN: usize = damb::scope::LEN + 8;
+pub const SCOPE_LEN: usize = damb::scope::END;
 
 /// Set by the standalone app before the editor is made: adds the LIVE and
 /// SETUP pages.
@@ -629,7 +633,12 @@ impl Plugin for NiruDamb {
         &live::STRING_KEYS
     }
     fn preset_strings() -> &'static [usize] {
-        &[0, 1, 2, 3, 4, 5]
+        &[0, 1, 2, 3, 4, 5, STR_IR]
+    }
+    fn instrument_input() -> bool {
+        // The Input source and Resample: the track's audio, with no
+        // latency (REAPER feeds an instrument's input like an effect's).
+        true
     }
     fn scope_len() -> usize {
         SCOPE_LEN
@@ -702,8 +711,9 @@ impl Plugin for NiruDamb {
         (self.damb.tail_s() * self.shared.sample_rate.get()).min(u32::MAX as f32 / 2.0) as u32
     }
     fn busy(&self) -> bool {
-        // The hiss fading out, a tail ringing after a patch change.
-        !self.damb.idle()
+        // The hiss fading out, a tail ringing after a patch change, a
+        // Resample waiting for its bar, an Input channel listening.
+        !self.damb.idle() || self.damb.listening()
     }
 }
 
