@@ -1107,3 +1107,15 @@ fn a_preview_plays_through_the_plugin_output() {
     inst.deactivate();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// PULSE (NIRUDAMB) imports NIRUBEAT kits through the kit's list of the
+/// sample slots and voices: it must stay NIRUBEAT's.
+#[test]
+fn the_kit_import_knows_the_sample_slots() {
+    use niruaudio::engines::beat::kitfile::{NIRUBEAT_SAMPLE_KEYS, NIRUBEAT_VOICES};
+    assert_eq!(
+        &crate::samples::STRINGS[..VOICES],
+        &NIRUBEAT_SAMPLE_KEYS[..]
+    );
+    assert_eq!(&VOICE_NAMES[..], &NIRUBEAT_VOICES[..]);
+}

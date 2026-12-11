@@ -148,7 +148,7 @@ impl Header {
     }
 }
 
-fn unquote(v: &str) -> String {
+pub(crate) fn unquote(v: &str) -> String {
     let v = v.trim();
     if let Some(inner) = v.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
         let mut out = String::new();

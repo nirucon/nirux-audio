@@ -244,7 +244,12 @@ mod tests {
                 dp,
                 &g,
                 2,
-                |v, k| (v == 0).then_some(StepHit { index: k as usize, ..Default::default() }),
+                |v, k| {
+                    (v == 0).then_some(StepHit {
+                        index: k as usize,
+                        ..Default::default()
+                    })
+                },
                 &mut out,
                 &mut n,
             );

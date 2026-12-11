@@ -32,9 +32,9 @@ use niruaudio::plugin::{AuxBus, Context, NoteKind, Plugin, PluginInfo, PluginKin
 use niruaudio::shared::Shared;
 use params::*;
 use samples::{Boxes, Loader, Sample};
+use seq::LaneClock;
 use std::sync::Arc;
 use voices::{decay_scale, Inst, Recipes, POLY};
-use seq::LaneClock;
 
 pub static FACTORY: &[&str] = &[
     include_str!("../presets/01-init.toml"),

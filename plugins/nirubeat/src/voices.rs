@@ -24,8 +24,8 @@
 //! the noise layer and the exciter, a sample-and-hold crush, a shaken
 //! rattle for the events and a roll of soft mallet strokes on the modes.
 use crate::params::*;
-pub use niruaudio::engines::beat::inst::*;
 use niruaudio::dsp::Noise;
+pub use niruaudio::engines::beat::inst::*;
 use std::f32::consts::TAU;
 
 /// What a trigger needs to know.
