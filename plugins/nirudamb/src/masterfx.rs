@@ -132,9 +132,11 @@ pub struct MasterFx {
     fz_r: [f32; SUB],
     // Space. The room the patch starts with is made with the instance
     // (off the audio thread), so a patch renders the same however fast
-    // the loader is; other rooms and a user IR come from the loader as
-    // they are chosen, and stay. `space` plays, `space_next`
-    // (with its kind) takes over once it has faded out.
+    // the loader is; the loader makes the other rooms in the background a
+    // little later (or at once when one is chosen first), and a user IR
+    // when it is chosen; they stay. `space` plays, `space_next` (with its
+    // kind) takes over once it has faded out; a room chosen before it is
+    // made waits there while the room playing goes on.
     space: Option<Box<Convolver>>,
     space_kind: usize,
     space_next: Option<(usize, Option<Box<Convolver>>)>,
@@ -362,9 +364,27 @@ impl MasterFx {
         self.space.is_some()
     }
 
-    /// Something for the loader to collect, or a change still fading.
+    /// Space's wet level now (0 while a change fades through silence).
+    #[cfg(test)]
+    pub fn space_level(&self) -> f32 {
+        self.space_g
+    }
+
+    /// Something for the loader to collect, or a change still fading (a
+    /// room still to be made, waiting in `space_next`, is not: it is what
+    /// the loader is about to hand over).
     pub fn space_busy(&self) -> bool {
-        self.space_trash.iter().any(|t| t.is_some()) || self.space_next.is_some()
+        self.space_trash.iter().any(|t| t.is_some())
+            || self
+                .space_next
+                .as_ref()
+                .is_some_and(|n| !self.waiting_for(n))
+    }
+
+    /// A built-in room chosen before it was made, while another room
+    /// plays: that one plays on until the new one arrives.
+    fn waiting_for(&self, next: &(usize, Option<Box<Convolver>>)) -> bool {
+        (1..=4).contains(&next.0) && next.1.is_none() && self.space.is_some()
     }
 
     pub fn tail_s(v: &[f32]) -> f32 {
@@ -557,17 +577,23 @@ impl MasterFx {
         let want = (v[SPACE] as usize).min(SPACES_USER);
         self.choose_space(want);
         let on = want > 0;
-        // A change waits until the old room has faded out (40 ms).
+        // A change waits until the old room has faded out (40 ms); a room
+        // still being made lets the old one play on meanwhile, so a first
+        // choice is never silent.
+        let changing = self
+            .space_next
+            .as_ref()
+            .is_some_and(|nx| !self.waiting_for(nx));
         let fade_k = 1.0 - (-(n as f32) / (0.012 * self.sr)).exp();
-        let target = if self.space_next.is_some() || !on || self.space.is_none() {
+        let target = if changing || !on || self.space.is_none() {
             0.0
         } else {
             mix
         };
-        let kk = if self.space_next.is_some() { fade_k } else { k };
+        let kk = if changing { fade_k } else { k };
         let g0 = self.space_g;
         self.space_g += (target - self.space_g) * kk;
-        if self.space_next.is_some() && self.space_g < 1e-3 {
+        if changing && self.space_g < 1e-3 {
             self.space_g = 0.0;
             // Only when the bin is empty (nothing is freed here).
             if self.space_trash.iter().all(|t| t.is_none()) {

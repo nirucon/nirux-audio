@@ -470,6 +470,7 @@ pub fn run_loader(shared: Arc<Shared>, hand: Arc<Handoff>, factory: &'static [&'
     let mut held_banks: Vec<Arc<Bank>> = Vec::new();
     let mut space = SpaceState {
         built: (0, String::new(), 0),
+        polls: 0,
     };
     while !hand.stop.load(Ordering::Acquire) {
         // Drop what the audio thread gave back.
@@ -586,17 +587,43 @@ pub fn run_loader(shared: Arc<Shared>, hand: Arc<Handoff>, factory: &'static [&'
 #[derive(Default)]
 struct SpaceState {
     built: (usize, String, u32),
+    /// Polls since the loader started (the background rooms wait a while,
+    /// so an instance made and dropped at once, as validators do, never
+    /// builds them).
+    polls: u32,
 }
+
+/// Polls (40 ms each) before the loader makes the rooms nobody chose yet.
+const PREBUILD_AFTER_POLLS: u32 = 50;
+/// Above this rate the rooms are made only when chosen (all four would
+/// hold about 170 MB at 192 kHz, 42 MB at 48 kHz). A room chosen before it
+/// is made does not leave Space silent: the room playing goes on until it
+/// arrives.
+const PREBUILD_MAX_RATE: f32 = 96000.0;
 
 impl SpaceState {
     fn poll(&mut self, shared: &Shared, hand: &Handoff) {
         if let Ok(mut inbox) = hand.inbox.try_lock() {
             inbox.space_trash.clear();
         }
-        // A built-in room is made when it is first chosen, then kept.
-        let room = shared.get(SPACE) as usize;
+        // A built-in room is made at once when it is chosen first; the
+        // others in the background after a while, one at a time (the audio
+        // thread takes each before the next is made). All are then kept.
+        self.polls = self.polls.saturating_add(1);
+        let have = hand.rooms.load(Ordering::Acquire);
+        let chosen = shared.get(SPACE) as usize;
+        let missing = |k: usize| (1..=4).contains(&k) && have & (1 << (k - 1)) == 0;
+        let room = if missing(chosen) {
+            chosen
+        } else if self.polls >= PREBUILD_AFTER_POLLS
+            && shared.sample_rate.get() <= PREBUILD_MAX_RATE
+        {
+            (1..=4).find(|k| missing(*k)).unwrap_or(0)
+        } else {
+            0
+        };
         let bit = 1u32 << room.saturating_sub(1);
-        if (1..=4).contains(&room) && hand.rooms.load(Ordering::Acquire) & bit == 0 {
+        if room > 0 {
             let free = hand.inbox.lock().map(|i| i.room.is_none()).unwrap_or(false);
             if free {
                 let rate = shared.sample_rate.get().max(8000.0);

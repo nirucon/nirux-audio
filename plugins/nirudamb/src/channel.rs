@@ -39,6 +39,8 @@ const VOICE_TRIM: [[f32; 6]; SOURCES.len()] = [
 ];
 
 pub const CHUNK: usize = 64;
+/// The drive over which the strip's shaper fades in (see `strip`).
+const DRIVE_FADE: f32 = 0.01;
 /// Room for every key going off and on again in one chunk (a source
 /// change while all 128 sound): a dropped Off would leave a note stuck.
 const MAX_NOTES: usize = 288;
@@ -170,6 +172,14 @@ pub struct Channel {
     hp_c: [f32; 4],
     lp_c: [f32; 4],
     os: [Oversampler; 2],
+    /// Whether the high- and low-pass were in the last chunk (None: no
+    /// chunk yet). Both filters always run, so their state is current
+    /// and a switch crossfades over one chunk instead of clicking.
+    filt_on: Option<(bool, bool)>,
+    /// The Drive shaper's blend (0 bypassed .. 1 fully in) at the end of
+    /// the last chunk: it fades in over the first `DRIVE_FADE` of drive,
+    /// so Evolve moving the drive off zero never switches it in at once.
+    shape_w: f32,
     tape: Tape,
     cut: Smooth,
     low: Smooth,
@@ -257,6 +267,8 @@ impl Channel {
             hp_c: [0.0; 4],
             lp_c: [0.0; 4],
             os,
+            filt_on: None,
+            shape_w: 0.0,
             tape: Tape::new(sr),
             cut: Smooth { v: 18000.0 },
             low: Smooth { v: 20.0 },
@@ -312,6 +324,8 @@ impl Channel {
         for o in self.os.iter_mut() {
             o.reset();
         }
+        self.filt_on = None;
+        self.shape_w = 0.0;
         self.tape.restart();
         self.restart_life(seed);
         self.gain.v = 0.0;
@@ -1086,7 +1100,28 @@ impl Channel {
         } else {
             (0.0, 0.0)
         };
-        let drive_on = drive > 1e-4;
+        // The shaper is not the identity even at the lowest drive, so it
+        // fades in with the drive instead of switching in (that switch was
+        // a one-sample tick whenever Evolve lifted the drive off zero).
+        let drive_on = drive > 0.0;
+        let shape_w0 = self.shape_w;
+        let x = (drive / DRIVE_FADE).min(1.0);
+        let shape_w1 = if drive_on {
+            x * x * (3.0 - 2.0 * x)
+        } else {
+            0.0
+        };
+        self.shape_w = shape_w1;
+        if drive_on && shape_w0 == 0.0 {
+            // Its state is from the last time it ran: start it clean.
+            for o in self.os.iter_mut() {
+                o.reset();
+            }
+        }
+        let hp_on = low > 20.5;
+        let lp_on = cut < 18900.0;
+        let (hp_was, lp_was) = self.filt_on.unwrap_or((hp_on, lp_on));
+        self.filt_on = Some((hp_on, lp_on));
         let pre = 1.0 + 30.0 * drive * drive;
         let post = 1.0 / (1.0 + 4.0 * drive);
         let (pl, pr) = {
@@ -1104,16 +1139,39 @@ impl Channel {
         let o1 = self.to_own.to(if out_mode == 0 { 0.0 } else { 1.0 }, gk);
         let mut sq = 0.0f32;
         let mut pk = 0.0f32;
+        let inv_n = 1.0 / n as f32;
+        // How much of a filter is in at sample `i` (a switch fades over
+        // the chunk).
+        let blend = |was: bool, on: bool, i: usize| -> f32 {
+            match (was, on) {
+                (true, true) => 1.0,
+                (false, false) => 0.0,
+                (false, true) => (i as f32 + 1.0) * inv_n,
+                (true, false) => 1.0 - (i as f32 + 1.0) * inv_n,
+            }
+        };
         for i in 0..n {
             let (mut a, mut b) = (self.src_l[i], self.src_r[i]);
-            if low > 20.5 {
-                // High-pass: the input minus its low-pass.
-                a -= self.hp[0].tick(a, &self.hp_c).0;
-                b -= self.hp[1].tick(b, &self.hp_c).0;
+            // High-pass: the input minus its low-pass.
+            let (ha, hb) = (
+                a - self.hp[0].tick(a, &self.hp_c).0,
+                b - self.hp[1].tick(b, &self.hp_c).0,
+            );
+            let w = blend(hp_was, hp_on, i);
+            if w >= 1.0 {
+                (a, b) = (ha, hb);
+            } else if w > 0.0 {
+                (a, b) = (a + (ha - a) * w, b + (hb - b) * w);
             }
-            if cut < 18900.0 {
-                a = self.lp[0].tick(a, &self.lp_c).0;
-                b = self.lp[1].tick(b, &self.lp_c).0;
+            let (la, lb) = (
+                self.lp[0].tick(a, &self.lp_c).0,
+                self.lp[1].tick(b, &self.lp_c).0,
+            );
+            let w = blend(lp_was, lp_on, i);
+            if w >= 1.0 {
+                (a, b) = (la, lb);
+            } else if w > 0.0 {
+                (a, b) = (a + (la - a) * w, b + (lb - b) * w);
             }
             if drive_on {
                 let f = |x: f32| {
@@ -1121,8 +1179,14 @@ impl Channel {
                     let y = x + 0.15 * x * x;
                     y / (1.0 + y.abs())
                 };
-                a = self.os[0].process(a * pre, f) * post * (1.0 + 2.0 * drive);
-                b = self.os[1].process(b * pre, f) * post * (1.0 + 2.0 * drive);
+                let sa = self.os[0].process(a * pre, f) * post * (1.0 + 2.0 * drive);
+                let sb = self.os[1].process(b * pre, f) * post * (1.0 + 2.0 * drive);
+                if shape_w0 >= 1.0 && shape_w1 >= 1.0 {
+                    (a, b) = (sa, sb);
+                } else {
+                    let w = shape_w0 + (shape_w1 - shape_w0) * (i as f32 + 1.0) * inv_n;
+                    (a, b) = (a + (sa - a) * w, b + (sb - b) * w);
+                }
             }
             self.tmp_l[i] = a;
             self.tmp_r[i] = b;

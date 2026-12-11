@@ -298,12 +298,18 @@ nirudamb [--no-gui] [--backend auto|jack|alsa|null] [--device ID]
   own impulse response) and Breath
   (a slow pump in time).
   The room a patch starts with is made with the instance, not by the
-  loader, so a patch renders the same however busy the machine is. Other
-  rooms are made by the loader when first chosen (Space is silent for the
-  few tens of ms that takes) and then kept. Room impulse responses are made
-  once per process at 48 kHz and resampled for other rates. Building all
-  four rooms in every instance made activation slow enough that
-  pluginval's VST3 validator timed out. A user IR is read by the loader.
+  loader, so a patch renders the same however busy the machine is. The
+  loader makes the other rooms in the background two seconds later, one
+  at a time (up to 96 kHz; above that, all four would hold about 170 MB,
+  so they are made when chosen), or at once when one is chosen first, and
+  then keeps them. A room chosen before it is made never leaves Space
+  silent: the room playing goes on until the new one arrives, then the
+  usual short change. Room impulse responses are made once per process at
+  48 kHz and resampled for other rates. Building all four rooms in every
+  instance at activation made it slow enough that pluginval's VST3
+  validator timed out. A user IR is read by the loader. The convolver
+  spreads its large FFTs in pieces over its slack, so a 64-sample block
+  costs about the same every time (the output is the same bit for bit).
 * **Stretch** for the Sample source, 2x to 50x.
 * **Routing**: in the app, the SETUP page routes each MIDI device to
   channels 1 to 6, PULSE and Global (keyswitches, learn, program change).

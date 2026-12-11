@@ -131,6 +131,7 @@ fn render(inst: &Inst, l: &[f32], r: &[f32], ev: &[(usize, Ev)], blocks: &[usize
         in_r: r,
         events: ev,
         blocks,
+        stopped: false,
     })
 }
 
@@ -803,6 +804,17 @@ fn check_presets(c: &mut Ctx, lib: &Lib) -> (f64, String, f64) {
     (default_cpu, heaviest.1, heaviest.0)
 }
 
+/// The longest the fuzz check waits for a declared tail (seconds).
+const FUZZ_TAIL_MAX: f64 = 75.0;
+
+/// How long the fuzz check listens for quiet: 8 s, or the longer of the
+/// tails the plugin declared (samples) after the fuzz and with its
+/// defaults, plus 2 s, at most `FUZZ_TAIL_MAX`.
+fn fuzz_quiet_s(after_fuzz: u32, with_defaults: u32, sr: f64) -> f64 {
+    let tail = after_fuzz.max(with_defaults) as f64 / sr;
+    (tail + 2.0).clamp(8.0, FUZZ_TAIL_MAX)
+}
+
 /// Random settings, block sizes and extreme input: never a NaN, never a
 /// crash, and back to quiet afterwards.
 fn check_fuzz(c: &mut Ctx, lib: &Lib) {
@@ -877,9 +889,14 @@ fn check_fuzz(c: &mut Ctx, lib: &Lib) {
                 ),
             );
         }
-        // Back to the defaults and silence: it must calm down.
+        // Back to the defaults and silence: it must calm down within its
+        // own declared tail (an instrument whose notes were given a minute
+        // of release rings that long on purpose), and at least 8 s, at
+        // most `FUZZ_TAIL_MAX` s.
+        let declared = inst.tail();
         inst.defaults();
-        let quiet_n = (sr * 8.0) as usize;
+        let quiet_s = fuzz_quiet_s(declared, inst.tail(), sr);
+        let quiet_n = (sr * quiet_s) as usize;
         let z = vec![0.0f32; quiet_n];
         let mut off = Vec::new();
         if inst.instrument {
@@ -889,7 +906,15 @@ fn check_fuzz(c: &mut Ctx, lib: &Lib) {
                 off.push((0, Ev::NoteOff(k)));
             }
         }
-        let o2 = render(&inst, &z, &z, &off, &[512]);
+        // With the transport stopped: a sequencer that follows a playing
+        // host (NIRUDAMB's PULSE, on by default) is meant to keep playing.
+        let o2 = inst.render(&Job {
+            in_l: &z,
+            in_r: &z,
+            events: &off,
+            blocks: &[512],
+            stopped: true,
+        });
         let (fin2, _, _) = bounded(&o2);
         let end = peak(&o2.l[quiet_n * 15 / 16..]).max(peak(&o2.r[quiet_n * 15 / 16..]));
         if !fin2 {
@@ -903,7 +928,7 @@ fn check_fuzz(c: &mut Ctx, lib: &Lib) {
                 "fuzz",
                 "WARN",
                 &format!(
-                    "{sr} Hz: still {:.0} dBFS 8 s after the fuzz with defaults and silence",
+                    "{sr} Hz: still {:.0} dBFS {quiet_s:.0} s after the fuzz with defaults and silence",
                     db(end as f64)
                 ),
             );
@@ -911,7 +936,9 @@ fn check_fuzz(c: &mut Ctx, lib: &Lib) {
             c.report(
                 "fuzz",
                 "PASS",
-                &format!("{sr} Hz: random settings, blocks 1..4096 and extreme input"),
+                &format!(
+                    "{sr} Hz: random settings, blocks 1..4096 and extreme input, quiet within {quiet_s:.0} s"
+                ),
             );
         }
     }

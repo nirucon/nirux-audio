@@ -37,6 +37,8 @@ mod tests_p2_b;
 #[cfg(test)]
 mod tests_p2_c;
 #[cfg(test)]
+mod tests_p2_d;
+#[cfg(test)]
 mod tests_p2_e;
 #[cfg(test)]
 mod tests_pulse;
