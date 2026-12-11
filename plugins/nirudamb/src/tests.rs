@@ -1223,6 +1223,9 @@ mod mouse {
 
     /// Actions the app pages asked for (the fake app below records them).
     static ACTED: Mutex<Vec<ui::AppAction>> = Mutex::new(Vec::new());
+    /// The editor keeps some state in statics (the last click for double
+    /// clicks, a drag): the tests that click take turns.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
     struct FakeApp;
     impl ui::AppHooks for FakeApp {
@@ -1231,17 +1234,32 @@ mod mouse {
                 devices: vec!["Default".into(), "JACK  system".into(), "ALSA  hw:1".into()],
                 buffers: vec![64, 128, 256, 512, 1024, 2048],
                 buffer: 2,
-                midi: vec![
-                    ("All inputs".into(), 0, true),
-                    ("Keys A".into(), 0, true),
-                    ("Keys B".into(), 0, true),
+                midi_routes: vec![
+                    route_row("Keys A: Port 1", 0x7f, true),
+                    route_row("Pedal: Port 1", 0x40, true),
+                    route_row("Keys B: Port 1", 0x03, false),
                 ],
+                inputs: vec!["No input".into(), "System default input (ALSA)".into()],
+                input: 1,
+                input_level: 0.2,
+                input_alive: true,
+                input_name: "ALSA default".into(),
                 midi_channel: "Omni".into(),
                 ..Default::default()
             }
         }
         fn act(&self, a: ui::AppAction) {
             ACTED.lock().unwrap().push(a);
+        }
+    }
+
+    fn route_row(key: &str, mask: u32, connected: bool) -> crate::routing::RouteRow {
+        crate::routing::RouteRow {
+            label: key.into(),
+            key: key.into(),
+            mask,
+            activity: 0,
+            connected,
         }
     }
 
@@ -1386,6 +1404,7 @@ mod mouse {
 
     #[test]
     fn every_mix_control_answers_the_mouse_at_every_scale_and_size() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let r = display_rect(ui::MIX);
         let l = ui::mix_layout(r);
         for shown in SHOWN {
@@ -1455,6 +1474,50 @@ mod mouse {
                 d.click(p.x + 8.0, p.cy());
                 assert_eq!(d.page(), 1 + i, "plate {i} {what}");
             }
+        }
+    }
+
+    #[test]
+    fn every_setup_control_answers_the_mouse_at_every_scale_and_size() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        // The app's editor has the SETUP page (as `Driver::new` sets).
+        crate::STANDALONE.store(true, Ordering::Release);
+        let r = display_rect(ui::SETUP);
+        let l = ui::setup_layout(r);
+        for shown in SHOWN {
+            let mut d = Driver::new(shown, true);
+            d.go(crate::PAGE_SETUP as usize);
+            ACTED.lock().unwrap().clear();
+            let what = format!("{shown:?} (scale {})", d.ed.scale());
+            let mut want = Vec::new();
+            // Every box of every device row, and the on/off switch.
+            for row in 0..3 {
+                for k in 0..8 {
+                    let c = ui::route_cell(&l, row, k);
+                    d.click(c.cx(), c.cy());
+                    want.push(ui::AppAction::Route {
+                        device: row,
+                        bit: k as u8,
+                    });
+                }
+            }
+            // An empty row below the devices does nothing.
+            let c = ui::route_cell(&l, 5, 2);
+            d.click(c.cx(), c.cy());
+            // The audio input, its modes, an output device, a buffer.
+            d.click(l.inputs.x + 40.0, l.inputs.y + 24.0 + 12.0);
+            want.push(ui::AppAction::Input(1));
+            for (i, _) in ui::INPUT_MODES.iter().enumerate() {
+                let w = l.modes.w / ui::INPUT_MODES.len() as f32;
+                d.click(l.modes.x + w * (i as f32 + 0.5), l.modes.cy());
+                want.push(ui::AppAction::InputMode(i));
+            }
+            d.click(l.devices.x + 40.0, l.devices.y + 24.0 * 2.0 + 12.0);
+            want.push(ui::AppAction::Device(2));
+            d.click(l.clock.cx(), l.clock.cy());
+            want.push(ui::AppAction::ClockIn);
+            let got: Vec<ui::AppAction> = ACTED.lock().unwrap().drain(..).collect();
+            assert_eq!(got, want, "{what}");
         }
     }
 }

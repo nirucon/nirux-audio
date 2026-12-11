@@ -64,9 +64,20 @@ pub struct AppState {
     pub device: usize,
     pub buffers: Vec<u32>,
     pub buffer: usize,
-    /// MIDI inputs: name, activity count, connected. Entry 0 is "All inputs".
-    pub midi: Vec<(String, u32, bool)>,
-    pub midi_sel: usize,
+    /// The MIDI routing table: one row per device (connected ones first,
+    /// then remembered ones that are not plugged in).
+    pub midi_routes: Vec<crate::routing::RouteRow>,
+    /// No ALSA sequencer: no MIDI at all.
+    pub midi_missing: bool,
+    /// Audio inputs: entry 0 is "No input".
+    pub inputs: Vec<String>,
+    pub input: usize,
+    /// An index into `INPUT_MODES`.
+    pub input_mode: usize,
+    /// The input's peak level (linear), whether it delivers, its name.
+    pub input_level: f32,
+    pub input_alive: bool,
+    pub input_name: String,
     pub midi_channel: String,
     pub recording: bool,
     pub record_info: String,
@@ -80,7 +91,16 @@ pub struct AppState {
 pub enum AppAction {
     Device(usize),
     Buffer(usize),
-    Midi(usize),
+    /// Toggle a routing bit of a MIDI device (a row of
+    /// `AppState::midi_routes`): 0..5 channels, 6 global, 7 on/off.
+    Route {
+        device: usize,
+        bit: u8,
+    },
+    /// Pick the audio input (an index into `AppState::inputs`).
+    Input(usize),
+    /// How the input's channels are taken (an index into `INPUT_MODES`).
+    InputMode(usize),
     MidiChannel,
     Record,
     Panic,
@@ -95,6 +115,14 @@ pub trait AppHooks: Send + Sync {
 }
 
 pub static APP: OnceLock<Box<dyn AppHooks>> = OnceLock::new();
+
+/// The capture modes on the SETUP page, in `CaptureMode` order.
+pub const INPUT_MODES: [&str; 4] = ["STEREO", "MONO", "LEFT", "RIGHT"];
+
+#[path = "ui_setup.rs"]
+mod setup;
+#[cfg(test)]
+pub(crate) use setup::{route_cell, setup_layout};
 
 // ---------------------------------------------------------------- helpers
 
@@ -514,7 +542,7 @@ pub fn draw(id: u32, c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         LEARN => draw_learn(c, r, shared, pal),
         MASTER_INFO => draw_master_info(c, r, shared, pal),
         LIVE => draw_live(c, r, shared, pal),
-        SETUP => draw_setup(c, r, shared, pal),
+        SETUP => setup::draw(c, r, pal),
         i if (VOICE..VOICE + 6).contains(&i) => draw_voice(c, r, shared, pal, (i - VOICE) as usize),
         i if (CH_INFO..CH_INFO + 6).contains(&i) => {
             draw_ch_info(c, r, shared, pal, (i - CH_INFO) as usize)
@@ -1330,183 +1358,7 @@ pub(crate) fn live_button_rect(r: R, i: usize) -> R {
     )
 }
 
-pub(crate) struct SetupLayout {
-    pub(crate) devices: R,
-    pub(crate) buffers: R,
-    pub(crate) midi: R,
-    pub(crate) chan: R,
-    pub(crate) clock: R,
-}
-
-pub(crate) fn setup_layout(r: R) -> SetupLayout {
-    SetupLayout {
-        devices: R::new(r.x + 24.0, r.y + 44.0, 430.0, 200.0),
-        buffers: R::new(r.x + 24.0, r.y + 290.0, 430.0, 30.0),
-        midi: R::new(r.x + 480.0, r.y + 44.0, r.w - 504.0, 260.0),
-        chan: R::new(r.x + 480.0, r.y + 340.0, 200.0, 30.0),
-        clock: R::new(r.x + 700.0, r.y + 340.0, r.w - 724.0, 30.0),
-    }
-}
-
 const ROW: f32 = 24.0;
-
-fn draw_setup(c: &mut Canvas, r: R, _shared: &Shared, pal: &Palette) {
-    let st = APP.get().map(|a| a.state()).unwrap_or_default();
-    let l = setup_layout(r);
-    txt(
-        c,
-        l.devices.x,
-        l.devices.y - 12.0,
-        12.0,
-        Align::Left,
-        INK,
-        "AUDIO OUTPUT",
-    );
-    c.rrect(l.devices, 4.0, SLOT, 1.0);
-    for (i, d) in st
-        .devices
-        .iter()
-        .enumerate()
-        .take((l.devices.h / ROW) as usize)
-    {
-        let y = l.devices.y + i as f32 * ROW;
-        if i == st.device {
-            c.rect(
-                R::new(l.devices.x + 2.0, y + 2.0, l.devices.w - 4.0, ROW - 4.0),
-                pal.accent,
-                0.25,
-            );
-        }
-        txt(
-            c,
-            l.devices.x + 10.0,
-            y + 16.0,
-            10.5,
-            Align::Left,
-            if i == st.device { INK } else { INK_DIM },
-            d,
-        );
-    }
-    txt(
-        c,
-        l.buffers.x,
-        l.buffers.y - 12.0,
-        12.0,
-        Align::Left,
-        INK,
-        "BUFFER (FRAMES)",
-    );
-    let n = st.buffers.len().max(1);
-    let bw = l.buffers.w / n as f32;
-    for (i, b) in st.buffers.iter().enumerate() {
-        let br = R::new(
-            l.buffers.x + i as f32 * bw + 2.0,
-            l.buffers.y,
-            bw - 4.0,
-            l.buffers.h,
-        );
-        key_cap(
-            c,
-            br,
-            (i == st.buffer).then_some(pal.accent),
-            &b.to_string(),
-            11.0,
-        );
-    }
-    mono(
-        c,
-        l.buffers.x,
-        l.buffers.bottom() + 22.0,
-        9.5,
-        Align::Left,
-        INK_DIM,
-        &st.audio,
-    );
-    mono(
-        c,
-        l.buffers.x,
-        l.buffers.bottom() + 38.0,
-        9.5,
-        Align::Left,
-        if st.xruns > 0 { AMBER } else { INK_DIM },
-        &format!("XRUNS: {}", st.xruns),
-    );
-    txt(
-        c,
-        l.midi.x,
-        l.midi.y - 12.0,
-        12.0,
-        Align::Left,
-        INK,
-        "MIDI INPUT (KEYBOARDS)",
-    );
-    c.rrect(l.midi, 4.0, SLOT, 1.0);
-    for (i, (name, act, conn)) in st.midi.iter().enumerate().take((l.midi.h / ROW) as usize) {
-        let y = l.midi.y + i as f32 * ROW;
-        if i == st.midi_sel {
-            c.rect(
-                R::new(l.midi.x + 2.0, y + 2.0, l.midi.w - 4.0, ROW - 4.0),
-                pal.accent,
-                0.25,
-            );
-        }
-        // The activity light blinks with notes.
-        let blink = MIDI_SEEN
-            .lock()
-            .map(|g| {
-                g.get(i)
-                    .map(|(a, t)| *a != *act || t.elapsed().as_millis() < 150)
-                    .unwrap_or(false)
-            })
-            .unwrap_or(false);
-        editor::lamp(c, l.midi.x + 14.0, y + 12.0, 4.0, pal, blink);
-        let col = if *conn || i == 0 { INK } else { INK_DIM };
-        txt(c, l.midi.x + 28.0, y + 16.0, 10.5, Align::Left, col, name);
-    }
-    {
-        let mut g = MIDI_SEEN.lock().unwrap_or_else(|e| e.into_inner());
-        g.resize(st.midi.len(), (0, std::time::Instant::now()));
-        for (i, (_, act, _)) in st.midi.iter().enumerate() {
-            if g[i].0 != *act {
-                g[i] = (*act, std::time::Instant::now());
-            }
-        }
-    }
-    key_cap(
-        c,
-        l.chan,
-        None,
-        &format!("MIDI CHANNEL: {}", st.midi_channel),
-        10.0,
-    );
-    key_cap(
-        c,
-        l.clock,
-        st.clock_in.then_some(pal.accent),
-        "FOLLOW MIDI CLOCK",
-        10.0,
-    );
-    if !st.status.is_empty() {
-        mono(
-            c,
-            l.midi.x,
-            l.chan.bottom() + 30.0,
-            9.5,
-            Align::Left,
-            AMBER,
-            &st.status,
-        );
-    }
-    mono(
-        c,
-        l.midi.x,
-        l.chan.bottom() + 50.0,
-        9.0,
-        Align::Left,
-        INK_DIM,
-        "The choice is remembered. A keyboard that is plugged in again reconnects.",
-    );
-}
 
 static MIDI_SEEN: Mutex<Vec<(u32, std::time::Instant)>> = Mutex::new(Vec::new());
 
@@ -1616,21 +1468,8 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
             hash(&parts)
         }
         SETUP => {
-            let st = APP.get().map(|a| a.state()).unwrap_or_default();
-            let mut parts = vec![
-                st.device as u64,
-                st.buffer as u64,
-                st.midi_sel as u64,
-                st.xruns,
-                st.clock_in as u64,
-            ];
-            parts.push(st.devices.len() as u64);
-            for (n, a, cn) in st.midi.iter() {
-                parts.push(n.len() as u64 ^ (*a as u64) << 8 ^ (*cn as u64) << 40);
-            }
-            parts.push(st.status.len() as u64);
-            parts.push(st.audio.len() as u64);
-            parts.push(st.midi_channel.len() as u64);
+            let mut parts = Vec::new();
+            setup::look(&mut parts);
             // Let the activity lights go dark again.
             parts.push(
                 (std::time::SystemTime::now()
@@ -1945,38 +1784,7 @@ fn click(
             }
             false
         }
-        SETUP => {
-            let st = APP.get().map(|a| a.state()).unwrap_or_default();
-            let l = setup_layout(r);
-            if l.devices.contains(x, y) {
-                let i = ((y - l.devices.y) / ROW) as usize;
-                if i < st.devices.len() {
-                    app(AppAction::Device(i));
-                }
-                return true;
-            }
-            if l.buffers.contains(x, y) && !st.buffers.is_empty() {
-                let i = ((x - l.buffers.x) / (l.buffers.w / st.buffers.len() as f32)) as usize;
-                app(AppAction::Buffer(i.min(st.buffers.len() - 1)));
-                return true;
-            }
-            if l.midi.contains(x, y) {
-                let i = ((y - l.midi.y) / ROW) as usize;
-                if i < st.midi.len() {
-                    app(AppAction::Midi(i));
-                }
-                return true;
-            }
-            if l.chan.contains(x, y) {
-                app(AppAction::MidiChannel);
-                return true;
-            }
-            if l.clock.contains(x, y) {
-                app(AppAction::ClockIn);
-                return true;
-            }
-            false
-        }
+        SETUP => setup::click(x, y, r),
         _ => false,
     }
 }
@@ -2322,7 +2130,7 @@ pub fn help(id: u32, x: f32, y: f32, r: R, shared: &Shared) -> Option<String> {
         }
         LEARN => "Pick a target, then move a controller",
         LIVE => "Big live view: patch, scene, tempo",
-        SETUP => "Audio output and MIDI keyboards",
+        SETUP => setup::help(x, y, r),
         i if (VOICE..VOICE + 6).contains(&i) => "The source's six voices",
         i if (CH_INFO..CH_INFO + 6).contains(&i) => "Keys, play mode and Evolve now",
         MASTER_INFO => "Tempo and the limiter",

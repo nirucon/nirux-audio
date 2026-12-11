@@ -18,10 +18,13 @@ pub mod master;
 pub mod masterfx;
 pub mod names;
 pub mod params;
+pub mod routing;
 pub mod sampler;
 pub mod stretch;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_routing;
 pub mod texture;
 pub mod ui;
 pub mod ui2;
