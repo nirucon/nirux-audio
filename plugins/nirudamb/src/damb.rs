@@ -563,15 +563,15 @@ impl Damb {
             let id = SCENE_IDS[k];
             let (a, b) = (self.morph_from[k], self.morph_to[k]);
             let v = if PARAMS[id].is_stepped() {
-                // Mutes: unmute at the start, mute at the end.
-                if b < a {
-                    if t >= 1.0 {
-                        b
-                    } else {
-                        a
-                    }
-                } else {
+                // Mutes (the only stepped rows): unmute at the start, mute
+                // at the end. (Up to 0.19.1 this was the other way round,
+                // so a scene that unmuted a channel let it in only as the
+                // morph ended, and the next scene cut it off at once: a
+                // short burst at the scene change.)
+                if b < a || t >= 1.0 {
                     b
+                } else {
+                    a
                 }
             } else {
                 a + (b - a) * s
