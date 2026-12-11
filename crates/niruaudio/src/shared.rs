@@ -92,6 +92,9 @@ pub struct Shared {
     pub offline: AtomicBool,
     /// The plugin asked the host to restart it (its latency changes).
     pub restart: AtomicBool,
+    /// A standalone app asks its window to go full screen (2) or back to a
+    /// window (1); the window takes the request (0).
+    pub fullscreen_request: std::sync::atomic::AtomicU8,
     pub sample_rate: AtomicF32,
     /// Text slots (`Plugin::strings`), e.g. the path of a loaded model.
     strings: Mutex<Vec<String>>,
@@ -208,6 +211,7 @@ impl Shared {
             }),
             offline: AtomicBool::new(false),
             restart: AtomicBool::new(false),
+            fullscreen_request: std::sync::atomic::AtomicU8::new(0),
             sample_rate: AtomicF32::new(48000.0),
             on_edit: Mutex::new(None),
             on_wake: Mutex::new(None),

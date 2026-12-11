@@ -772,6 +772,46 @@ impl Window {
 
     /// One turn of the loop: wait up to `timeout` ms for events, handle
     /// them, draw and upload what changed. False when the connection is gone.
+    /// A standalone app's full-screen request (`Shared::fullscreen_request`),
+    /// sent to the window manager as _NET_WM_STATE.
+    fn fullscreen(&mut self) {
+        let want = self
+            .editor
+            .shared()
+            .fullscreen_request
+            .swap(0, Ordering::AcqRel);
+        if want == 0 {
+            return;
+        }
+        let atom = |name: &str| -> Option<u32> {
+            Some(
+                self.conn
+                    .intern_atom(false, name.as_bytes())
+                    .ok()?
+                    .reply()
+                    .ok()?
+                    .atom,
+            )
+        };
+        let (Some(state), Some(full)) = (atom("_NET_WM_STATE"), atom("_NET_WM_STATE_FULLSCREEN"))
+        else {
+            return;
+        };
+        let ev = x11rb::protocol::xproto::ClientMessageEvent::new(
+            32,
+            self.win,
+            state,
+            [if want == 2 { 1 } else { 0 }, full, 0, 1, 0],
+        );
+        let _ = self.conn.send_event(
+            false,
+            self.root,
+            EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+            ev,
+        );
+        let _ = self.conn.flush();
+    }
+
     fn step(
         &mut self,
         timeout: i32,
@@ -808,6 +848,9 @@ impl Window {
             }
         }
         self.clipboard();
+        if self.toplevel {
+            self.fullscreen();
+        }
         if self.toplevel {
             let bg = pixel(self.editor.background());
             if bg != self.bg {

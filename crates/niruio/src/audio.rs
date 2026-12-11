@@ -1771,6 +1771,12 @@ mod tests {
     fn jack_without_server_fails_fast() {
         // If a server does run here (a developer machine), opening may
         // succeed; then it must also close cleanly.
+        // A JACK server here may be someone's live desktop: only against
+        // the private one (see the crate docs).
+        if std::env::var("NIRUIO_TEST_JACK").as_deref() != Ok("1") {
+            eprintln!("NIRUIO_TEST_JACK not set: skipped");
+            return;
+        }
         let (c, p) = counter();
         let t = Instant::now();
         let res = Output::open_backend(Backend::Jack, &opts(0), Box::new(c));
@@ -1840,6 +1846,12 @@ mod tests {
 
     #[test]
     fn auto_always_opens_something() {
+        // A JACK server here may be someone's live desktop: only against
+        // the private one (see the crate docs).
+        if std::env::var("NIRUIO_TEST_JACK").as_deref() != Ok("1") {
+            eprintln!("NIRUIO_TEST_JACK not set: skipped");
+            return;
+        }
         let (c, p) = counter();
         let out = Output::open_backend(Backend::Auto, &opts(0), Box::new(c)).unwrap();
         eprintln!("auto chose {}", out.backend_name());

@@ -1,0 +1,841 @@
+//! The instrument: six channels, the master bus, MIDI (keys, keyswitches,
+//! controllers, MIDI learn, program changes), scenes with their morphs and
+//! patch changes.
+//!
+//! Two sets of channels ("cores"): a patch change hands the playing core to
+//! its tail (its notes are released and it rings out with the values it
+//! had) and the other core takes the new patch and the keys still held. The
+//! master bus is shared, so the reverb and the echoes carry across. Both
+//! cores, every engine and every buffer exist from the start: a patch or
+//! scene change allocates nothing, reads no file and takes no lock (the
+//! hand-off from the loader is a `try_lock`).
+//!
+//! Work is done in chunks of `CHUNK` samples counted from the start of the
+//! sound, never from block borders, so a render repeats exactly.
+use crate::channel::{ChCtx, Channel, Ev, CHUNK};
+use crate::live::{Bank, Handoff};
+use crate::master::Master;
+use crate::params::*;
+use niruaudio::plugin::{Note, NoteKind, Transport};
+use niruaudio::shared::Shared;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+
+const MAX_EV: usize = 96;
+
+/// Keyswitch actions, by offset in the two-octave zone.
+pub const KS_NAMES: [&str; 24] = [
+    "Scene 1",
+    "Scene 2",
+    "Scene 3",
+    "Scene 4",
+    "Scene 5",
+    "Scene 6",
+    "Scene 7",
+    "Scene 8",
+    "Scene back",
+    "Scene next",
+    "Patch back",
+    "Patch next",
+    "Mute 1",
+    "Mute 2",
+    "Mute 3",
+    "Mute 4",
+    "Mute 5",
+    "Mute 6",
+    "Source 1",
+    "Source 2",
+    "Source 3",
+    "Source 4",
+    "Source 5",
+    "Source 6",
+];
+
+/// MIDI learn targets beyond the parameters (high ids).
+pub const LEARN_PATCH_NEXT: u32 = 0xfff0;
+pub const LEARN_PATCH_BACK: u32 = 0xfff1;
+pub const LEARN_SCENE_NEXT: u32 = 0xfff2;
+pub const LEARN_SCENE_BACK: u32 = 0xfff3;
+pub const LEARN_PANIC: u32 = 0xfff4;
+
+/// Scope slots the editor reads (meters, state).
+pub mod scope {
+    /// Per channel: level, peak, activity (held keys), evolve 0..4.
+    pub const CH: usize = 0;
+    pub const CH_STRIDE: usize = 8;
+    pub const MASTER_L: usize = 48;
+    pub const MASTER_R: usize = 49;
+    pub const REDUCTION: usize = 50;
+    /// Morph progress 0..1 (1 when done) and its target scene.
+    pub const MORPH: usize = 51;
+    pub const MORPH_TO: usize = 52;
+    pub const BPM: usize = 53;
+    pub const BEATS: usize = 54;
+    /// Patches in the bank, and notes seen (activity counter).
+    pub const BANK_LEN: usize = 55;
+    pub const NOTE_ACT: usize = 56;
+    /// The parameter waiting for MIDI learn (+1, 0 = none), set by the
+    /// editor.
+    pub const LEARN: usize = 57;
+    /// Last controller seen (number + 1) for the learn display.
+    pub const LAST_CC: usize = 58;
+    pub const TAIL: usize = 59;
+    pub const LEN: usize = 64;
+}
+
+pub struct Damb {
+    sr: f32,
+    pub cores: [Box<[Channel; CHANNELS]>; 2],
+    pub active: usize,
+    /// The core playing out a previous patch, if any.
+    tail: bool,
+    pub master: Master,
+    pub vals: Vec<f32>,
+    tail_vals: Vec<f32>,
+    /// The values as last written or seen (to notice the user taking over
+    /// a morphing control).
+    seen: Vec<f32>,
+    morph_on: bool,
+    morph_from: [f32; SCENE_LEN],
+    morph_to: [f32; SCENE_LEN],
+    morph_skip: [bool; SCENE_LEN],
+    morph_pos: f64,
+    morph_len: f64,
+    morph_scene: usize,
+    scene_seen: usize,
+    patch_seen: usize,
+    pub bank: Option<Arc<Bank>>,
+    hand: Arc<Handoff>,
+    shared: Arc<Shared>,
+    /// Played keys down (before key ranges) and their velocities.
+    down: [bool; 128],
+    down_vel: [f32; 128],
+    /// Play the held keys on the new core at the next chunk.
+    retrigger: bool,
+    counter: u64,
+    free_beats: f64,
+    /// Chunk event lists per channel (active core) and for the tail.
+    ev: [[(u32, Ev); MAX_EV]; CHANNELS],
+    nev: [usize; CHANNELS],
+    main: [[f32; CHUNK]; 2],
+    sa: [[f32; CHUNK]; 2],
+    sb: [[f32; CHUNK]; 2],
+    tmp: [[f32; CHUNK]; 2],
+    pub own: [[[f32; CHUNK]; 2]; CHANNELS],
+    any_sound: bool,
+    last_cc: [f32; 128],
+    pub notes_seen: u32,
+    /// Panic asked from outside a block (the standalone app's button).
+    pub panic_pending: bool,
+    last_beats: f64,
+    pub seed_now: u32,
+}
+
+impl Damb {
+    pub fn new(sr: f32, shared: Arc<Shared>, hand: Arc<Handoff>) -> Self {
+        let defaults: Vec<f32> = PARAMS.iter().map(|p| p.default).collect();
+        Damb {
+            sr,
+            cores: [
+                Box::new(std::array::from_fn(|i| Channel::new(sr, i))),
+                Box::new(std::array::from_fn(|i| Channel::new(sr, i))),
+            ],
+            active: 0,
+            tail: false,
+            master: Master::new(sr),
+            vals: defaults.clone(),
+            tail_vals: defaults.clone(),
+            seen: defaults,
+            morph_on: false,
+            morph_from: [0.0; SCENE_LEN],
+            morph_to: [0.0; SCENE_LEN],
+            morph_skip: [false; SCENE_LEN],
+            morph_pos: 0.0,
+            morph_len: 0.0,
+            morph_scene: 0,
+            scene_seen: usize::MAX,
+            patch_seen: usize::MAX,
+            bank: None,
+            hand,
+            shared,
+            down: [false; 128],
+            down_vel: [0.0; 128],
+            retrigger: false,
+            counter: 0,
+            free_beats: 0.0,
+            ev: [[(0, Ev::AllOff); MAX_EV]; CHANNELS],
+            nev: [0; CHANNELS],
+            main: [[0.0; CHUNK]; 2],
+            sa: [[0.0; CHUNK]; 2],
+            sb: [[0.0; CHUNK]; 2],
+            tmp: [[0.0; CHUNK]; 2],
+            own: [[[0.0; CHUNK]; 2]; CHANNELS],
+            any_sound: false,
+            last_cc: [-1.0; 128],
+            notes_seen: 0,
+            panic_pending: false,
+            last_beats: 0.0,
+            seed_now: 1,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        let seed = self.seed();
+        for core in self.cores.iter_mut() {
+            for c in core.iter_mut() {
+                c.reset(seed);
+            }
+        }
+        self.tail = false;
+        self.master.reset();
+        self.morph_on = false;
+        self.down = [false; 128];
+        self.counter = 0;
+        self.free_beats = 0.0;
+        self.any_sound = false;
+    }
+
+    fn seed(&self) -> u32 {
+        self.vals[SEED] as u32 + 1
+    }
+
+    /// Nothing sounds anywhere.
+    pub fn idle(&self) -> bool {
+        self.cores.iter().all(|core| core.iter().all(|c| c.idle()))
+    }
+
+    /// The longest tail (seconds) of what may sound.
+    pub fn tail_s(&self) -> f32 {
+        let mut rel = 0.0f32;
+        for c in 0..CHANNELS {
+            rel = rel.max(self.vals[ch(c, C_RELEASE)] * 0.001);
+        }
+        rel + Master::tail_s(&self.vals) + 1.0
+    }
+
+    /// Set a parameter from inside the instrument (keyswitch, morph,
+    /// learn, patch): the working value now, the host and editor after.
+    /// The engine changes a parameter itself (a morph, a keyswitch, a
+    /// patch). `seen` keeps the host's last value, so a host that hands
+    /// back a stale value (a later slice of the same block) changes nothing.
+    fn perform(&mut self, i: usize, v: f32) {
+        let v = PARAMS[i].sanitize(v);
+        self.vals[i] = v;
+        self.shared.set_from_audio(i, v);
+    }
+
+    fn take_inbox(&mut self) {
+        if !self.hand.pending.load(Ordering::Acquire) {
+            return;
+        }
+        let Ok(mut inbox) = self.hand.inbox.try_lock() else {
+            return;
+        };
+        if let Some(b) = inbox.bank.take() {
+            if inbox.trash.len() < inbox.trash.capacity() {
+                if let Some(old) = self.bank.replace(b) {
+                    inbox.trash.push(old);
+                }
+                self.patch_seen = self.vals[PATCH] as usize;
+            } else {
+                // No room to give the old bank back yet: next time.
+                inbox.bank = Some(b);
+                return;
+            }
+        }
+        for c in 0..CHANNELS {
+            if let Some(s) = inbox.samples[c].take() {
+                self.cores[self.active][c].smp.data = s;
+            }
+        }
+        self.hand.pending.store(false, Ordering::Release);
+    }
+
+    /// Switch to patch `idx` of the bank: the playing core rings out, the
+    /// other takes the patch and the keys still held.
+    fn patch_change(&mut self, idx: usize) {
+        let Some(bank) = self.bank.clone() else {
+            return;
+        };
+        let Some(p) = bank.patches.get(idx) else {
+            return;
+        };
+        let old = self.active;
+        for c in self.cores[old].iter_mut() {
+            c.release_all();
+        }
+        self.tail_vals.copy_from_slice(&self.vals);
+        self.tail = true;
+        self.active = 1 - old;
+        let seed = p.values.get(SEED).map(|s| *s as u32 + 1).unwrap_or(1);
+        for (k, c) in self.cores[self.active].iter_mut().enumerate() {
+            c.reset(seed);
+            c.smp.data = p.samples[k].clone();
+        }
+        for i in 0..COUNT {
+            if PARAMS[i].keep || i == PATCH {
+                continue;
+            }
+            let v = p.values.get(i).copied().unwrap_or(PARAMS[i].default);
+            if PARAMS[i].sanitize(v) != self.vals[i] {
+                self.perform(i, v);
+            }
+        }
+        // The patch's scenes (MIDI learn belongs to the rig and stays).
+        for i in 0..LEARN_BASE {
+            let w = p.data.as_ref().and_then(|d| d.get(i).copied()).unwrap_or(0);
+            self.shared.data_set(i, w);
+        }
+        self.retrigger = true;
+        // The new patch starts on its scene 1 (the patch itself), without
+        // a morph.
+        self.morph_on = false;
+        if self.vals[SCENE] != 0.0 {
+            self.perform(SCENE, 0.0);
+        }
+        self.scene_seen = 0;
+        self.hand.patch_now.store(idx as u32 + 1, Ordering::Release);
+        self.hand.patch_gen.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn scene_word(&self, scene: usize, k: usize) -> u32 {
+        self.shared.data_get(scene * SCENE_WORDS + k)
+    }
+
+    /// Start a morph to `scene` (when it was stored).
+    fn scene_change(&mut self, scene: usize, bpm: f64) {
+        self.scene_seen = scene;
+        if self.scene_word(scene, 0) == 0 {
+            return;
+        }
+        self.morph_scene = scene;
+        for k in 0..SCENE_LEN {
+            self.morph_from[k] = self.vals[SCENE_IDS[k]];
+            self.morph_to[k] = f32::from_bits(self.scene_word(scene, k + 1));
+            self.morph_skip[k] = false;
+            if !self.morph_to[k].is_finite() {
+                self.morph_skip[k] = true;
+            }
+        }
+        let beats = MORPH_BEATS[(self.vals[MORPH] as usize).min(MORPH_BEATS.len() - 1)];
+        self.morph_len = beats;
+        self.morph_pos = 0.0;
+        self.morph_on = true;
+        let _ = bpm;
+        if beats <= 0.0 {
+            self.morph_step(0.0);
+        }
+    }
+
+    /// Advance the morph by `beats`.
+    fn morph_step(&mut self, beats: f64) {
+        if !self.morph_on {
+            return;
+        }
+        self.morph_pos += beats;
+        let t = if self.morph_len <= 0.0 {
+            1.0
+        } else {
+            (self.morph_pos / self.morph_len).min(1.0)
+        } as f32;
+        // An S-curve: gentle at both ends.
+        let s = t * t * (3.0 - 2.0 * t);
+        for k in 0..SCENE_LEN {
+            if self.morph_skip[k] {
+                continue;
+            }
+            let id = SCENE_IDS[k];
+            let (a, b) = (self.morph_from[k], self.morph_to[k]);
+            let v = if PARAMS[id].is_stepped() {
+                // Mutes: unmute at the start, mute at the end.
+                if b < a {
+                    if t >= 1.0 {
+                        b
+                    } else {
+                        a
+                    }
+                } else {
+                    b
+                }
+            } else {
+                a + (b - a) * s
+            };
+            if v != self.vals[id] {
+                self.perform(id, v);
+            }
+        }
+        if t >= 1.0 {
+            self.morph_on = false;
+        }
+    }
+
+    /// The user (or host) moved a control during a morph: it is theirs.
+    /// A parameter set by hand (a keyswitch, a learned controller) while a
+    /// morph runs stays where the hand put it.
+    fn leave_morph(&mut self, id: usize) {
+        if !self.morph_on {
+            return;
+        }
+        if let Some(k) = SCENE_IDS.iter().position(|x| *x == id) {
+            self.morph_skip[k] = true;
+        }
+    }
+
+    fn morph_release_taken(&mut self, values: &[f32]) {
+        if !self.morph_on {
+            return;
+        }
+        for k in 0..SCENE_LEN {
+            let id = SCENE_IDS[k];
+            if (values[id] - self.seen[id]).abs() > 1e-5
+                && (values[id] - self.vals[id]).abs() > 1e-5
+            {
+                self.morph_skip[k] = true;
+            }
+        }
+    }
+
+    /// Store the current values as scene `scene` (editor thread).
+    pub fn store_scene(shared: &Shared, scene: usize) {
+        let base = scene * SCENE_WORDS;
+        for (k, id) in SCENE_IDS.iter().enumerate() {
+            shared.data_set(base + 1 + k, shared.get(*id).to_bits());
+        }
+        shared.data_set(base, 1);
+    }
+
+    fn keyswitch(&mut self, off: usize, bpm: f64) {
+        let bank_len = self.bank.as_ref().map(|b| b.patches.len()).unwrap_or(0);
+        match off {
+            0..=7 => {
+                self.perform(SCENE, off as f32);
+                self.scene_change(off, bpm);
+            }
+            8 | 9 => {
+                let s = self.vals[SCENE] as usize;
+                let n = if off == 8 { (s + 7) % 8 } else { (s + 1) % 8 };
+                self.perform(SCENE, n as f32);
+                self.scene_change(n, bpm);
+            }
+            10 | 11 => self.step_patch(if off == 10 { -1 } else { 1 }, bank_len),
+            12..=17 => {
+                let id = ch(off - 12, C_MUTE);
+                let v = if self.vals[id] > 0.5 { 0.0 } else { 1.0 };
+                self.leave_morph(id);
+                self.perform(id, v);
+            }
+            18..=23 => {
+                let c = off - 18;
+                let id = ch(c, C_SOURCE);
+                let has_sample = self.cores[self.active][c].smp.data.is_some();
+                let mut s = (self.vals[id] as usize + 1) % SOURCES.len();
+                if s == SRC_SAMPLE && !has_sample {
+                    s = 0;
+                }
+                self.perform(id, s as f32);
+            }
+            _ => {}
+        }
+    }
+
+    fn step_patch(&mut self, dir: i32, bank_len: usize) {
+        if bank_len == 0 {
+            return;
+        }
+        let p = self.vals[PATCH] as i32 + dir;
+        let p = p.rem_euclid(bank_len as i32) as usize;
+        self.perform(PATCH, p as f32);
+        self.patch_seen = p;
+        self.patch_change(p);
+    }
+
+    pub fn panic(&mut self) {
+        self.down = [false; 128];
+        for c in 0..CHANNELS {
+            self.push_ev(c, 0, Ev::AllOff);
+        }
+        for c in self.cores[1 - self.active].iter_mut() {
+            c.release_all();
+        }
+    }
+
+    fn push_ev(&mut self, c: usize, at: u32, e: Ev) {
+        if self.nev[c] < MAX_EV {
+            self.ev[c][self.nev[c]] = (at, e);
+            self.nev[c] += 1;
+        }
+    }
+
+    fn send_all(&mut self, at: u32, e: Ev) {
+        for c in 0..CHANNELS {
+            self.push_ev(c, at, e);
+        }
+    }
+
+    /// One MIDI event at `at` samples into the chunk.
+    fn midi(&mut self, at: u32, n: &Note, bpm: f64) {
+        let want = self.vals[MIDI_CH] as usize;
+        if want > 0 && n.channel as usize != want - 1 {
+            return;
+        }
+        let zone = (self.vals[KS_ZONE] as usize).min(KS_ROOTS.len() - 1);
+        let root = KS_ROOTS[zone] as usize;
+        match n.kind {
+            NoteKind::On { key, velocity } => {
+                self.notes_seen = self.notes_seen.wrapping_add(1);
+                let k = key as usize;
+                if zone > 0 && k >= root && k < root + 24 {
+                    self.keyswitch(k - root, bpm);
+                    return;
+                }
+                if !self.any_sound && self.idle() {
+                    // A note out of silence: the evolution starts from the
+                    // top, as in a fresh instance (a bounce repeats).
+                    let seed = self.seed();
+                    for c in self.cores[self.active].iter_mut() {
+                        c.restart_life(seed);
+                    }
+                }
+                self.down[k] = true;
+                self.down_vel[k] = velocity;
+                for c in 0..CHANNELS {
+                    let lo = self.vals[ch(c, C_KEY_LO)] as u8;
+                    let hi = self.vals[ch(c, C_KEY_HI)] as u8;
+                    if key >= lo.min(hi) && key <= hi.max(lo) {
+                        self.push_ev(c, at, Ev::On(key, velocity));
+                    }
+                }
+            }
+            NoteKind::Off { key, .. } | NoteKind::Choke { key } => {
+                let k = key as usize;
+                if zone > 0 && k >= root && k < root + 24 {
+                    return;
+                }
+                self.down[k] = false;
+                self.send_all(at, Ev::Off(key));
+            }
+            NoteKind::Bend(b) => self.send_all(at, Ev::Bend(b)),
+            NoteKind::Pressure(p) => self.send_all(at, Ev::Pressure(p)),
+            NoteKind::PolyPressure { value, .. } => self.send_all(at, Ev::Pressure(value)),
+            NoteKind::AllOff => self.panic(),
+            NoteKind::Program(p) => match self.vals[PC_MODE] as usize {
+                1 => {
+                    let len = self.bank.as_ref().map(|b| b.patches.len()).unwrap_or(0);
+                    if (p as usize) < len {
+                        self.perform(PATCH, p as f32);
+                        self.patch_seen = p as usize;
+                        self.patch_change(p as usize);
+                    }
+                }
+                2 => {
+                    let s = p as usize % 8;
+                    self.perform(SCENE, s as f32);
+                    self.scene_change(s, bpm);
+                }
+                _ => {}
+            },
+            NoteKind::Cc(num, v) => self.cc(at, num, v, bpm),
+        }
+    }
+
+    fn cc(&mut self, at: u32, num: u8, v: f32, bpm: f64) {
+        let prev = self.last_cc[num as usize];
+        self.last_cc[num as usize] = v;
+        self.shared.scope[scope::LAST_CC].set(num as f32 + 1.0);
+        // MIDI learn: the editor named a target, the next controller takes it.
+        let learn = self.shared.scope[scope::LEARN].get() as u32;
+        if learn > 0 && num != 64 {
+            let target = learn - 1;
+            let base = LEARN_BASE;
+            // The slot of this controller or this target, else a free one.
+            let word = |k: usize| self.shared.data_get(base + k);
+            let slot = (0..LEARN_SLOTS)
+                .find(|&k| {
+                    let w = word(k);
+                    w != 0 && ((w >> 16) == num as u32 + 1 || (w & 0xffff) == target)
+                })
+                .or_else(|| (0..LEARN_SLOTS).find(|&k| word(k) == 0));
+            if let Some(k) = slot {
+                self.shared
+                    .data_set(base + k, ((num as u32 + 1) << 16) | (target & 0xffff));
+            }
+            self.shared.scope[scope::LEARN].set(0.0);
+            return;
+        }
+        match num {
+            1 => self.send_all(at, Ev::Wheel(v)),
+            64 => self.send_all(at, Ev::Sustain(v >= 0.5)),
+            _ => {}
+        }
+        for k in 0..LEARN_SLOTS {
+            let w = self.shared.data_get(LEARN_BASE + k);
+            if w == 0 || (w >> 16) != num as u32 + 1 {
+                continue;
+            }
+            let target = w & 0xffff;
+            let rising = v >= 0.5 && prev < 0.5;
+            let bank_len = self.bank.as_ref().map(|b| b.patches.len()).unwrap_or(0);
+            match target {
+                LEARN_PATCH_NEXT if rising => self.step_patch(1, bank_len),
+                LEARN_PATCH_BACK if rising => self.step_patch(-1, bank_len),
+                LEARN_SCENE_NEXT | LEARN_SCENE_BACK if rising => {
+                    let s = self.vals[SCENE] as usize;
+                    let n = if target == LEARN_SCENE_NEXT {
+                        (s + 1) % 8
+                    } else {
+                        (s + 7) % 8
+                    };
+                    self.perform(SCENE, n as f32);
+                    self.scene_change(n, bpm);
+                }
+                LEARN_PANIC if rising => self.panic(),
+                t if (t as usize) < COUNT => {
+                    let id = t as usize;
+                    let p = &PARAMS[id];
+                    self.leave_morph(id);
+                    self.perform(id, p.from_normalized(v));
+                    if id == SCENE {
+                        let s = self.vals[SCENE] as usize;
+                        self.scene_change(s, bpm);
+                    } else if id == PATCH {
+                        let p = self.vals[PATCH] as usize;
+                        self.patch_seen = p;
+                        self.patch_change(p);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Render a block: `l`, `r` the main output, `aux` the channels' own.
+    pub fn process(
+        &mut self,
+        values: &[f32],
+        t: &Transport,
+        notes: &[Note],
+        l: &mut [f32],
+        r: &mut [f32],
+        aux: &mut [(&mut [f32], &mut [f32])],
+    ) {
+        self.take_inbox();
+        self.morph_release_taken(values);
+        // Take the host's values, except where a morph or a keyswitch has
+        // just set one (it reaches the host after this block).
+        for i in 0..COUNT {
+            if (values[i] - self.seen[i]).abs() > 1e-6 {
+                self.seen[i] = values[i];
+                self.vals[i] = values[i];
+            }
+        }
+        let bpm = if t.tempo > 1.0 {
+            t.tempo
+        } else {
+            self.vals[TEMPO].clamp(30.0, 300.0) as f64
+        };
+        // The first block takes the patch and scene as they are (a restored
+        // project or session keeps its own values).
+        if self.patch_seen == usize::MAX {
+            self.patch_seen = self.vals[PATCH] as usize;
+            self.scene_seen = self.vals[SCENE] as usize;
+        }
+        // Patch and scene parameters moved by the host or the editor.
+        let p = self.vals[PATCH] as usize;
+        if p != self.patch_seen {
+            self.patch_seen = p;
+            self.patch_change(p);
+        }
+        let s = self.vals[SCENE] as usize;
+        if s != self.scene_seen {
+            self.scene_change(s, bpm);
+        }
+        self.seed_now = self.seed();
+        let n = l.len().min(r.len());
+        let mut ni = 0;
+        let mut pos = 0;
+        while pos < n {
+            // Chunks end on multiples of CHUNK counted from the start.
+            let into = (self.counter % CHUNK as u64) as usize;
+            let len = (CHUNK - into).min(n - pos);
+            self.nev = [0; CHANNELS];
+            if self.panic_pending {
+                self.panic_pending = false;
+                self.panic();
+            }
+            if self.retrigger {
+                self.retrigger = false;
+                for k in 0..128u8 {
+                    if self.down[k as usize] {
+                        let vel = self.down_vel[k as usize];
+                        for c in 0..CHANNELS {
+                            let lo = self.vals[ch(c, C_KEY_LO)] as u8;
+                            let hi = self.vals[ch(c, C_KEY_HI)] as u8;
+                            if k >= lo.min(hi) && k <= hi.max(lo) {
+                                self.push_ev(c, 0, Ev::On(k, vel));
+                            }
+                        }
+                    }
+                }
+            }
+            while ni < notes.len() && (notes[ni].offset as usize) < pos + len {
+                let at = (notes[ni].offset as usize).saturating_sub(pos) as u32;
+                let nt = notes[ni];
+                self.midi(at, &nt, bpm);
+                ni += 1;
+            }
+            let beats = match t.beats {
+                Some(b) if t.playing => b + pos as f64 * bpm / 60.0 / self.sr as f64,
+                _ => self.free_beats,
+            };
+            self.last_beats = beats;
+            self.render_chunk(
+                t,
+                beats,
+                bpm,
+                len,
+                &mut l[pos..pos + len],
+                &mut r[pos..pos + len],
+                aux,
+                pos,
+            );
+            let db = len as f64 * bpm / 60.0 / self.sr as f64;
+            self.free_beats += db;
+            self.morph_step(db);
+            self.counter += len as u64;
+            pos += len;
+        }
+        while ni < notes.len() {
+            let nt = notes[ni];
+            self.midi(0, &nt, bpm);
+            ni += 1;
+        }
+        self.publish(bpm);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_chunk(
+        &mut self,
+        t: &Transport,
+        beats: f64,
+        bpm: f64,
+        len: usize,
+        l: &mut [f32],
+        r: &mut [f32],
+        aux: &mut [(&mut [f32], &mut [f32])],
+        pos: usize,
+    ) {
+        for b in [&mut self.main, &mut self.sa, &mut self.sb] {
+            b[0][..len].fill(0.0);
+            b[1][..len].fill(0.0);
+        }
+        let any_solo = (0..CHANNELS).any(|c| self.vals[ch(c, C_SOLO)] > 0.5);
+        let cx = ChCtx {
+            transport: t,
+            beats,
+            bpm,
+            seed: self.seed_now,
+            any_solo,
+            darkness: self.vals[DARKNESS] * 0.01,
+        };
+        let [ml, mr] = &mut self.main;
+        let [al, ar] = &mut self.sa;
+        let [bl, br] = &mut self.sb;
+        let mut sound = false;
+        let core = &mut self.cores[self.active];
+        for (c, chn) in core.iter_mut().enumerate() {
+            chn.process(
+                &self.vals,
+                &self.ev[c][..self.nev[c]],
+                &cx,
+                (&mut ml[..len], &mut mr[..len]),
+                (&mut al[..len], &mut ar[..len]),
+                (&mut bl[..len], &mut br[..len]),
+            );
+            self.own[c][0][..len].copy_from_slice(&chn.own_l[..len]);
+            self.own[c][1][..len].copy_from_slice(&chn.own_r[..len]);
+            sound |= !chn.idle();
+        }
+        if self.tail {
+            let any_solo_t = (0..CHANNELS).any(|c| self.tail_vals[ch(c, C_SOLO)] > 0.5);
+            let cxt = ChCtx {
+                any_solo: any_solo_t,
+                darkness: self.tail_vals[DARKNESS] * 0.01,
+                ..cx
+            };
+            let mut ringing = false;
+            let core = &mut self.cores[1 - self.active];
+            for (c, chn) in core.iter_mut().enumerate() {
+                if chn.idle() {
+                    continue;
+                }
+                chn.process(
+                    &self.tail_vals,
+                    &[],
+                    &cxt,
+                    (&mut ml[..len], &mut mr[..len]),
+                    (&mut al[..len], &mut ar[..len]),
+                    (&mut bl[..len], &mut br[..len]),
+                );
+                for i in 0..len {
+                    self.own[c][0][i] += chn.own_l[i];
+                    self.own[c][1][i] += chn.own_r[i];
+                }
+                ringing |= !chn.idle();
+            }
+            self.tail = ringing;
+            sound |= ringing;
+        }
+        self.any_sound = sound;
+        self.master.process(
+            &self.vals,
+            t,
+            beats,
+            bpm,
+            sound,
+            (&mut ml[..len], &mut mr[..len]),
+            (&mut al[..len], &mut ar[..len]),
+            (&mut bl[..len], &mut br[..len]),
+        );
+        l.copy_from_slice(&ml[..len]);
+        r.copy_from_slice(&mr[..len]);
+        let _ = &self.tmp;
+        for (c, (al, ar)) in aux.iter_mut().enumerate().take(CHANNELS) {
+            let own = &self.own[c];
+            al[pos..pos + len].copy_from_slice(&own[0][..len]);
+            ar[pos..pos + len].copy_from_slice(&own[1][..len]);
+        }
+    }
+
+    fn publish(&self, bpm: f64) {
+        let sc = &self.shared.scope;
+        if sc.len() < scope::LEN {
+            return;
+        }
+        let core = &self.cores[self.active];
+        for (c, chn) in core.iter().enumerate() {
+            let b = scope::CH + c * scope::CH_STRIDE;
+            sc[b].set(chn.meter);
+            let pk = sc[b + 1].get().max(chn.peak);
+            sc[b + 1].set(pk);
+            sc[b + 2].set(chn.held_count() as f32);
+            for k in 0..5 {
+                sc[b + 3 + k].set(chn.evolve[k]);
+            }
+        }
+        sc[scope::MASTER_L].set(self.master.meter[0]);
+        sc[scope::MASTER_R].set(self.master.meter[1]);
+        sc[scope::REDUCTION].set(self.master.reduction_db);
+        let prog = if self.morph_on && self.morph_len > 0.0 {
+            (self.morph_pos / self.morph_len).min(1.0) as f32
+        } else {
+            1.0
+        };
+        sc[scope::MORPH].set(prog);
+        sc[scope::MORPH_TO].set(self.morph_scene as f32);
+        sc[scope::BPM].set(bpm as f32);
+        sc[scope::BEATS].set(self.last_beats as f32);
+        sc[scope::BANK_LEN].set(self.bank.as_ref().map(|b| b.patches.len()).unwrap_or(0) as f32);
+        sc[scope::NOTE_ACT].set(self.notes_seen as f32);
+        sc[scope::TAIL].set(if self.tail { 1.0 } else { 0.0 });
+    }
+}

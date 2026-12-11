@@ -21,10 +21,10 @@
 //!
 //! `cargo test -p niruio --release` runs everywhere. The MIDI test makes
 //! its own virtual keyboard (an ALSA sequencer client named
-//! "niruio-test") and skips itself without `/dev/snd/seq`. Tests that open
-//! JACK talk to whatever server `XDG_RUNTIME_DIR` leads to (silence only);
-//! to keep them off a live desktop, run a private PipeWire with a dummy
-//! driver and no sound card (`test-pipewire.conf` in this crate):
+//! "niruio-test") and skips itself without `/dev/snd/seq`. The JACK tests
+//! talk to whatever server `XDG_RUNTIME_DIR` leads to, so run them against
+//! a private PipeWire with a dummy driver and no sound card
+//! (`test-pipewire.conf` in this crate):
 //!
 //! ```text
 //! export XDG_RUNTIME_DIR=$HOME/build/pw-test/run   # an empty 0700 folder
@@ -32,8 +32,10 @@
 //! NIRUIO_TEST_JACK=1 cargo test -p niruio --release
 //! ```
 //!
-//! `NIRUIO_TEST_JACK=1` adds the JACK buffer and device test (a 256-frame
-//! request, connection to a stand-in playback client).
+//! Every test that opens JACK runs only with `NIRUIO_TEST_JACK=1` (the
+//! buffer and device test asks for 256 frames and connects to a stand-in
+//! playback client), so a plain `cargo test` never joins a live desktop's
+//! audio graph.
 
 pub mod audio;
 pub mod midi;
