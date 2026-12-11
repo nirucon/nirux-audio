@@ -144,6 +144,24 @@ pub struct Shared {
     /// (`take_user_log`). At most `USER_LOG_MAX` wait.
     user_log: Mutex<Vec<(usize, f32, f32, Gesture)>>,
     pub user_log_on: AtomicBool,
+    /// Data words the editor changed (`data_edit`), kept like `user_log`.
+    data_log: Mutex<Vec<DataEdit>>,
+    /// The editor changed something the host does not see as a parameter
+    /// (a data word): the project should be marked as changed. The wrapper
+    /// takes it on the host's main thread (`take_dirty`).
+    dirty: AtomicBool,
+    /// Called after `dirty` was set, on the editor's thread (CLAP asks the
+    /// host for a main-thread callback). Never called from the audio thread.
+    pub on_dirty: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+}
+
+/// A data word the editor changed (`Shared::data_edit`), or the start or
+/// end of a gesture that groups several (a paint drag) into one undo step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DataEdit {
+    Set { index: usize, old: u32, new: u32 },
+    Begin,
+    End,
 }
 
 /// The most editor edits `Shared::user_log` keeps between reads.
@@ -231,6 +249,9 @@ impl Shared {
             hover_param: std::sync::atomic::AtomicUsize::new(usize::MAX),
             user_log: Mutex::new(Vec::new()),
             user_log_on: AtomicBool::new(false),
+            data_log: Mutex::new(Vec::new()),
+            dirty: AtomicBool::new(false),
+            on_dirty: Mutex::new(None),
         }
     }
 
@@ -441,14 +462,80 @@ impl Shared {
             .unwrap_or(0)
     }
 
-    /// Set a data word (editor or loader); marks the project changed.
+    /// Set a data word from the plugin itself or a loaded state (any
+    /// thread, lock-free): the editor and the engine see it; it is not an
+    /// undo step and does not mark the project changed. The editor uses
+    /// `data_edit`.
     pub fn data_set(&self, i: usize, v: u32) {
-        if let Some(d) = self.data.get(i) {
-            if d.swap(v, Ordering::Relaxed) != v {
-                self.data_gen.fetch_add(1, Ordering::Release);
-                self.generation.fetch_add(1, Ordering::Relaxed);
+        self.data_swap(i, v);
+    }
+
+    /// Store a word; the old value when it changed.
+    fn data_swap(&self, i: usize, v: u32) -> Option<u32> {
+        let old = self.data.get(i)?.swap(v, Ordering::Relaxed);
+        if old == v {
+            return None;
+        }
+        self.data_gen.fetch_add(1, Ordering::Release);
+        self.generation.fetch_add(1, Ordering::Relaxed);
+        Some(old)
+    }
+
+    /// The editor changes a data word: store it, log it for undo (while
+    /// `user_log_on`) and mark the project changed (`mark_dirty`). Not
+    /// for the audio thread (it locks and may call into the host).
+    pub fn data_edit(&self, i: usize, v: u32) {
+        let Some(old) = self.data_swap(i, v) else {
+            return;
+        };
+        if self.user_log_on.load(Ordering::Relaxed) {
+            let mut log = self.data_log.lock().unwrap_or_else(|e| e.into_inner());
+            if log.len() < USER_LOG_MAX {
+                log.push(DataEdit::Set {
+                    index: i,
+                    old,
+                    new: v,
+                });
             }
         }
+        self.mark_dirty();
+    }
+
+    /// The editor starts (true) or ends (false) a gesture over data words
+    /// (a paint drag): its `data_edit`s become one undo step.
+    pub fn data_gesture(&self, begin: bool) {
+        if self.user_log_on.load(Ordering::Relaxed) {
+            let mut log = self.data_log.lock().unwrap_or_else(|e| e.into_inner());
+            if log.len() < USER_LOG_MAX {
+                log.push(if begin {
+                    DataEdit::Begin
+                } else {
+                    DataEdit::End
+                });
+            }
+        }
+    }
+
+    /// Take the data words the editor changed since the last call.
+    pub fn take_data_log(&self, out: &mut Vec<DataEdit>) {
+        let mut log = self.data_log.lock().unwrap_or_else(|e| e.into_inner());
+        out.append(&mut log);
+    }
+
+    /// Ask the host to mark the project as changed (the editor changed
+    /// saved data it cannot see). Not for the audio thread.
+    pub fn mark_dirty(&self) {
+        self.dirty.store(true, Ordering::Release);
+        if let Ok(f) = self.on_dirty.lock() {
+            if let Some(f) = f.as_ref() {
+                f();
+            }
+        }
+    }
+
+    /// Take the request `mark_dirty` left (the wrapper, main thread).
+    pub fn take_dirty(&self) -> bool {
+        self.dirty.swap(false, Ordering::AcqRel)
     }
 
     /// The data as hex (8 digits per word), for the saved state.
@@ -648,6 +735,50 @@ mod tests {
         s.apply(&[1.0, 2.0], "Init", false);
         assert!(!s.modified());
         assert_eq!(s.preset_name(), "Init");
+    }
+
+    #[test]
+    fn data_edits_log_and_dirty_but_data_set_does_not() {
+        let mut s = Shared::new(&P);
+        s.init_data(4);
+        let calls = std::sync::Arc::new(AtomicU64::new(0));
+        let c = calls.clone();
+        *s.on_dirty.lock().unwrap() = Some(Box::new(move || {
+            c.fetch_add(1, Ordering::Relaxed);
+        }));
+        s.user_log_on.store(true, Ordering::Relaxed);
+        // The plugin itself or a loaded state: no undo, no dirty.
+        s.data_set(0, 5);
+        s.set_data_hex("0000000700000000");
+        assert!(!s.take_dirty());
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        // The editor.
+        s.data_gesture(true);
+        s.data_edit(1, 9);
+        s.data_edit(1, 9);
+        s.data_gesture(false);
+        assert_eq!(s.data_get(1), 9);
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            1,
+            "unchanged words do not dirty"
+        );
+        assert!(s.take_dirty());
+        assert!(!s.take_dirty(), "taken once");
+        let mut log = Vec::new();
+        s.take_data_log(&mut log);
+        assert_eq!(
+            log,
+            vec![
+                DataEdit::Begin,
+                DataEdit::Set {
+                    index: 1,
+                    old: 0,
+                    new: 9
+                },
+                DataEdit::End
+            ]
+        );
     }
 
     #[test]

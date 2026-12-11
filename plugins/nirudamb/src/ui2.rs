@@ -1280,7 +1280,7 @@ fn route_toggle(shared: &Shared, t: usize, row: usize) {
             };
     }
     w ^= if row == 0 { ROUTE_ANY } else { 1 << (row - 1) };
-    shared.data_set(ROUTE_BASE + t, w | ROUTE_SET);
+    shared.data_edit(ROUTE_BASE + t, w | ROUTE_SET);
 }
 
 fn trig_text(w0: u32, w1: u32) -> String {
@@ -1547,7 +1547,7 @@ pub fn routing_mouse(ev: MouseEvent, x: f32, y: f32, r: R, shared: &Shared) -> b
     }
     for t in 0..ROUTE_TARGETS {
         if l.reset[t].contains(x, y) {
-            shared.data_set(ROUTE_BASE + t, 0);
+            shared.data_edit(ROUTE_BASE + t, 0);
             bump();
             return true;
         }
@@ -1557,7 +1557,7 @@ pub fn routing_mouse(ev: MouseEvent, x: f32, y: f32, r: R, shared: &Shared) -> b
         let w1 = shared.data_get(w0i + 1);
         let w1 = if w1 == 0 { 100 << 8 | 60 } else { w1 };
         let set1 = |v: u32| {
-            shared.data_set(w0i + 1, v);
+            shared.data_edit(w0i + 1, v);
         };
         let pulse_row = i >= CHANNELS;
         if pulse_row
@@ -1585,8 +1585,8 @@ pub fn routing_mouse(ev: MouseEvent, x: f32, y: f32, r: R, shared: &Shared) -> b
         } else if tr.latch.contains(x, y) {
             set1(w1 ^ 1 << 16);
         } else if tr.clear.contains(x, y) {
-            shared.data_set(w0i, 0);
-            shared.data_set(w0i + 1, 0);
+            shared.data_edit(w0i, 0);
+            shared.data_edit(w0i + 1, 0);
         } else {
             continue;
         }
@@ -1614,7 +1614,7 @@ pub fn routing_wheel(dy: f32, x: f32, y: f32, r: R, shared: &Shared) -> bool {
         } else {
             w1 & !(0x7f << 8) | ((((w1 >> 8) & 0x7f) as i32 + 5 * d).clamp(1, 127) as u32) << 8
         };
-        shared.data_set(at, v);
+        shared.data_edit(at, v);
         bump();
         return true;
     }

@@ -704,6 +704,7 @@ pub fn mouse(ev: MouseEvent, x: f32, y: f32, r: R, shared: &Shared) -> Option<bo
         MouseEvent::Up => {
             let had = PAINT.lock().unwrap_or_else(|e| e.into_inner()).take();
             if had.is_some() {
+                shared.data_gesture(false);
                 Some(true)
             } else {
                 None
@@ -821,6 +822,8 @@ fn down(l: &PulseLayout, x: f32, y: f32, double: bool, shared: &Shared) -> bool 
             _ => st,
         };
         let frac = (y - (l.grid.y + v as f32 * l.cell_h)) / l.cell_h;
+        // The click and the drag that follows are one undo step.
+        shared.data_gesture(true);
         paint(shared, v, s, tool, val, frac);
         *PAINT.lock().unwrap_or_else(|e| e.into_inner()) = Some((tool, val));
         return true;

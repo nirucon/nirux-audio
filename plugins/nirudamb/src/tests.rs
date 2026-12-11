@@ -1248,7 +1248,7 @@ fn it_calms_down_after_a_fuzz() {
 
 /// Drives the real editor the way a window does: device pixels in,
 /// through the kit's scale and centring, into the displays.
-mod mouse {
+pub(crate) mod mouse {
     use super::*;
     use crate::ui;
     use niruaudio::gui::Editor;
@@ -1259,7 +1259,7 @@ mod mouse {
     static ACTED: Mutex<Vec<ui::AppAction>> = Mutex::new(Vec::new());
     /// The editor keeps some state in statics (the last click for double
     /// clicks, a drag): the tests that click take turns.
-    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    pub(crate) static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
     struct FakeApp;
     impl ui::AppHooks for FakeApp {
@@ -1297,7 +1297,7 @@ mod mouse {
         }
     }
 
-    pub(super) struct Driver {
+    pub(crate) struct Driver {
         pub ed: Editor,
         pub shared: Arc<Shared>,
         _plugin: NiruDamb,
@@ -1306,7 +1306,7 @@ mod mouse {
     /// How the editor is shown: embedded in a host at a scale, or a
     /// top-level window of a given device size (tiled, full screen).
     #[derive(Clone, Copy, Debug)]
-    pub(super) enum Shown {
+    pub(crate) enum Shown {
         Embedded(f32),
         Window(u32, u32),
     }
@@ -1425,7 +1425,7 @@ mod mouse {
     }
 
     /// The MIX display's rect in the spec.
-    pub(super) fn display_rect(id: u32) -> R {
+    pub(crate) fn display_rect(id: u32) -> R {
         let spec = niruaudio::plugin::editor_spec::<NiruDamb>();
         spec.widgets
             .iter()
