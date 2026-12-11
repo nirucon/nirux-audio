@@ -267,28 +267,28 @@ fn current(shared: &Shared, nm: &[String]) -> usize {
 
 // ---------------------------------------------------------------- MIX layout
 
-struct Strip {
-    plate: R,
-    ladder: R,
-    fader: R,
-    mute: R,
-    solo: R,
-    lamp: (f32, f32),
+pub(crate) struct Strip {
+    pub(crate) plate: R,
+    pub(crate) ladder: R,
+    pub(crate) fader: R,
+    pub(crate) mute: R,
+    pub(crate) solo: R,
+    pub(crate) lamp: (f32, f32),
 }
 
-struct MixLayout {
-    top: R,
-    strips: [Strip; CHANNELS],
-    master: R,
-    dark: (f32, f32, f32),
-    mfader: R,
-    mladder: R,
-    scenes: [R; 8],
-    prev: R,
-    next: R,
+pub(crate) struct MixLayout {
+    pub(crate) top: R,
+    pub(crate) strips: [Strip; CHANNELS],
+    pub(crate) master: R,
+    pub(crate) dark: (f32, f32, f32),
+    pub(crate) mfader: R,
+    pub(crate) mladder: R,
+    pub(crate) scenes: [R; 8],
+    pub(crate) prev: R,
+    pub(crate) next: R,
 }
 
-fn mix_layout(r: R) -> MixLayout {
+pub(crate) fn mix_layout(r: R) -> MixLayout {
     let top = R::new(r.x + 10.0, r.y + 8.0, r.w - 20.0, 40.0);
     let sx = r.x + 12.0;
     let sw = 112.0;
@@ -326,7 +326,7 @@ fn mix_layout(r: R) -> MixLayout {
     }
 }
 
-fn fader_cap(f: R, n: f32) -> R {
+pub(crate) fn fader_cap(f: R, n: f32) -> R {
     let travel = f.h - 30.0;
     R::new(f.x + 4.0, f.y + (1.0 - n) * travel, f.w - 8.0, 30.0)
 }
@@ -810,21 +810,21 @@ fn draw_master_info(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
 
 // ---------------------------------------------------------------- scenes, set list
 
-struct ScenesLayout {
-    cards: [R; 8],
-    recall: [R; 8],
-    store: [R; 8],
-    clear: [R; 8],
-    list: R,
-    rows: usize,
-    buttons: [R; 7],
+pub(crate) struct ScenesLayout {
+    pub(crate) cards: [R; 8],
+    pub(crate) recall: [R; 8],
+    pub(crate) store: [R; 8],
+    pub(crate) clear: [R; 8],
+    pub(crate) list: R,
+    pub(crate) rows: usize,
+    pub(crate) buttons: [R; 7],
 }
 
 const SET_BUTTONS: [&str; 7] = [
     "OPEN SET", "NEW SET", "ADD THIS", "REMOVE", "UP", "DOWN", "FACTORY",
 ];
 
-fn scenes_layout(r: R) -> ScenesLayout {
+pub(crate) fn scenes_layout(r: R) -> ScenesLayout {
     let cw = (r.w - 3.0 * 8.0) / 4.0;
     let cards: [R; 8] = std::array::from_fn(|i| {
         R::new(
@@ -997,7 +997,7 @@ fn track_touched(shared: &Shared) {
     g.0 = now;
 }
 
-fn learn_layout(r: R) -> ([R; 6], R) {
+pub(crate) fn learn_layout(r: R) -> ([R; 6], R) {
     let w = (r.w - 2.0 * 4.0) / 3.0;
     let b = std::array::from_fn(|i| {
         R::new(
@@ -1274,7 +1274,7 @@ fn live_buttons(st: &AppState) -> [(String, bool); 6] {
     ]
 }
 
-fn live_button_rect(r: R, i: usize) -> R {
+pub(crate) fn live_button_rect(r: R, i: usize) -> R {
     let w = (r.w - 48.0 - 5.0 * 10.0) / 6.0;
     R::new(
         r.x + 24.0 + i as f32 * (w + 10.0),
@@ -1284,15 +1284,15 @@ fn live_button_rect(r: R, i: usize) -> R {
     )
 }
 
-struct SetupLayout {
-    devices: R,
-    buffers: R,
-    midi: R,
-    chan: R,
-    clock: R,
+pub(crate) struct SetupLayout {
+    pub(crate) devices: R,
+    pub(crate) buffers: R,
+    pub(crate) midi: R,
+    pub(crate) chan: R,
+    pub(crate) clock: R,
 }
 
-fn setup_layout(r: R) -> SetupLayout {
+pub(crate) fn setup_layout(r: R) -> SetupLayout {
     SetupLayout {
         devices: R::new(r.x + 24.0, r.y + 44.0, 430.0, 200.0),
         buffers: R::new(r.x + 24.0, r.y + 290.0, 430.0, 30.0),
@@ -1610,6 +1610,7 @@ pub fn frame_rate(_shared: &Shared) -> u32 {
 /// A drag in progress: (parameter, start value 0..1, start y, travel).
 static DRAG: Mutex<Option<(usize, f32, f32, f32)>> = Mutex::new(None);
 static MOUSE_Y: Mutex<f32> = Mutex::new(0.0);
+static LAST_DOWN: Mutex<Option<(f32, f32, std::time::Instant)>> = Mutex::new(None);
 
 fn begin_drag(shared: &Shared, id: usize, y: f32, travel: f32) {
     let n = PARAMS[id].to_normalized(shared.get(id));
@@ -1618,6 +1619,9 @@ fn begin_drag(shared: &Shared, id: usize, y: f32, travel: f32) {
 }
 
 pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, r: R, shared: &Shared) -> bool {
+    // The kit hands displays the mouse inside their rect (`Plugin::display_mouse`);
+    // the layouts here are in editor coordinates, like the drawing.
+    let (x, y) = (x + r.x, y + r.y);
     match ev {
         MouseEvent::Drag => {
             let d = *DRAG.lock().unwrap_or_else(|e| e.into_inner());
@@ -1669,6 +1673,17 @@ pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, r: R, shared: &Shared) -> 
             double,
         } => {
             *MOUSE_Y.lock().unwrap_or_else(|e| e.into_inner()) = y;
+            // The kit counts a second click anywhere in the same display as
+            // a double-click; here it must be on the same spot (a fader
+            // after a mute is a new click).
+            let double = {
+                let mut last = LAST_DOWN.lock().unwrap_or_else(|e| e.into_inner());
+                let near = last.is_some_and(|(lx, ly, t): (f32, f32, std::time::Instant)| {
+                    (lx - x).hypot(ly - y) < 6.0 && t.elapsed().as_millis() < 400
+                });
+                *last = Some((x, y, std::time::Instant::now()));
+                double && near
+            };
             click(id, button, shift, double, x, y, r, shared)
         }
         MouseEvent::Move => false,
@@ -2081,6 +2096,7 @@ pub fn key(ev: &KeyEvent, shared: &Shared) -> bool {
 // ---------------------------------------------------------------- help
 
 pub fn help(id: u32, x: f32, y: f32, r: R, _shared: &Shared) -> Option<String> {
+    let (x, y) = (x + r.x, y + r.y);
     let s = match id {
         MIX => {
             let l = mix_layout(r);

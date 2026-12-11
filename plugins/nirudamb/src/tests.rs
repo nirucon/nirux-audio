@@ -1204,3 +1204,248 @@ fn it_calms_down_after_a_fuzz() {
         assert!(worst.0 < -30.0, "{sr}: {:.1} dB, seed {}", worst.0, worst.1);
     }
 }
+
+// ------------------------------------------------------------------ mouse
+
+/// Drives the real editor the way a window does: device pixels in,
+/// through the kit's scale and centring, into the displays.
+mod mouse {
+    use super::*;
+    use crate::ui;
+    use niruaudio::gui::Editor;
+    use std::sync::atomic::Ordering;
+    use std::sync::Mutex;
+
+    /// Actions the app pages asked for (the fake app below records them).
+    static ACTED: Mutex<Vec<ui::AppAction>> = Mutex::new(Vec::new());
+
+    struct FakeApp;
+    impl ui::AppHooks for FakeApp {
+        fn state(&self) -> ui::AppState {
+            ui::AppState {
+                devices: vec!["Default".into(), "JACK  system".into(), "ALSA  hw:1".into()],
+                buffers: vec![64, 128, 256, 512, 1024, 2048],
+                buffer: 2,
+                midi: vec![
+                    ("All inputs".into(), 0, true),
+                    ("Keys A".into(), 0, true),
+                    ("Keys B".into(), 0, true),
+                ],
+                midi_channel: "Omni".into(),
+                ..Default::default()
+            }
+        }
+        fn act(&self, a: ui::AppAction) {
+            ACTED.lock().unwrap().push(a);
+        }
+    }
+
+    pub(super) struct Driver {
+        pub ed: Editor,
+        pub shared: Arc<Shared>,
+        _plugin: NiruDamb,
+    }
+
+    /// How the editor is shown: embedded in a host at a scale, or a
+    /// top-level window of a given device size (tiled, full screen).
+    #[derive(Clone, Copy, Debug)]
+    pub(super) enum Shown {
+        Embedded(f32),
+        Window(u32, u32),
+    }
+
+    pub(super) const SHOWN: [Shown; 9] = [
+        Shown::Embedded(1.0),
+        Shown::Embedded(1.25),
+        Shown::Embedded(1.5),
+        Shown::Embedded(2.0),
+        Shown::Window(980, 560),
+        Shown::Window(1366, 700),
+        Shown::Window(1920, 1080),
+        Shown::Window(1100, 1400),
+        Shown::Window(2560, 1080),
+    ];
+
+    fn private_config() {
+        // The user's own config.toml must not pick the scale.
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let d = std::env::temp_dir().join(format!("nirudamb-test-{}", std::process::id()));
+            let _ = std::fs::create_dir_all(&d);
+            std::env::set_var("XDG_CONFIG_HOME", &d);
+        });
+    }
+
+    impl Driver {
+        pub fn new(shown: Shown, app: bool) -> Driver {
+            private_config();
+            if app {
+                crate::STANDALONE.store(true, Ordering::Release);
+                let _ = ui::APP.set(Box::new(FakeApp));
+            }
+            let shared = niruaudio::plugin::new_shared::<NiruDamb>();
+            let plugin = NiruDamb::new(48000.0, 512, shared.clone());
+            let mut spec = niruaudio::plugin::editor_spec::<NiruDamb>();
+            if !app && spec.pages.len() > crate::PAGES_PLUGIN.len() {
+                // Another test made the app's editor: the plugin's has its pages.
+                spec = niruaudio::plugin::editor_spec::<NiruDamb>();
+            }
+            let scale = match shown {
+                Shown::Embedded(s) => s,
+                Shown::Window(..) => 1.0,
+            };
+            let mut ed = Editor::new(
+                spec,
+                NiruDamb::info(),
+                &PARAMS,
+                NiruDamb::factory_presets(),
+                shared.clone(),
+                scale,
+            );
+            if let Shown::Window(w, h) = shown {
+                ed.set_toplevel();
+                ed.fit(w, h);
+            }
+            ed.tick();
+            // The bank's names arrive from the loader thread.
+            let t0 = std::time::Instant::now();
+            while ui_names(&shared) == 0 && t0.elapsed().as_secs() < 5 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Driver {
+                ed,
+                shared,
+                _plugin: plugin,
+            }
+        }
+
+        /// A logical point in the window's device pixels.
+        fn dev(&self, x: f32, y: f32) -> (f32, f32) {
+            let s = self.ed.scale();
+            let (ox, oy) = self.ed.logical_point(0.0, 0.0);
+            ((x - ox) * s, (y - oy) * s)
+        }
+
+        pub fn click_btn(&mut self, button: u8, x: f32, y: f32) {
+            let (dx, dy) = self.dev(x, y);
+            self.ed.mouse_move(dx, dy);
+            self.ed.mouse_down(button, dx, dy, false);
+            self.ed.mouse_up(button);
+            self.ed.tick();
+        }
+
+        pub fn click(&mut self, x: f32, y: f32) {
+            self.click_btn(1, x, y);
+        }
+
+        pub fn drag(&mut self, x: f32, y: f32, dy: f32) {
+            let (ax, ay) = self.dev(x, y);
+            let (_, by) = self.dev(x, y + dy);
+            self.ed.mouse_move(ax, ay);
+            self.ed.mouse_down(1, ax, ay, false);
+            for k in 1..=8 {
+                let t = k as f32 / 8.0;
+                self.ed.mouse_move(ax, ay + (by - ay) * t);
+            }
+            self.ed.mouse_up(1);
+            self.ed.tick();
+        }
+
+        pub fn page(&self) -> usize {
+            self.shared.scope[crate::SCOPE_PAGE].get() as usize
+        }
+
+        pub fn go(&mut self, page: usize) {
+            self.shared.scope[crate::SCOPE_PAGE].set(page as f32);
+            self.ed.tick();
+        }
+    }
+
+    fn ui_names(shared: &Shared) -> usize {
+        crate::live::handoff_for(shared)
+            .map(|h| h.names.lock().map(|n| n.len()).unwrap_or(0))
+            .unwrap_or(0)
+    }
+
+    /// The MIX display's rect in the spec.
+    pub(super) fn display_rect(id: u32) -> R {
+        let spec = niruaudio::plugin::editor_spec::<NiruDamb>();
+        spec.widgets
+            .iter()
+            .find_map(|w| match w {
+                Widget::Display { rect, id: i } if *i == id => Some(*rect),
+                _ => None,
+            })
+            .expect("display")
+    }
+
+    #[test]
+    fn every_mix_control_answers_the_mouse_at_every_scale_and_size() {
+        let r = display_rect(ui::MIX);
+        let l = ui::mix_layout(r);
+        for shown in SHOWN {
+            let mut d = Driver::new(shown, false);
+            let s = d.shared.clone();
+            let what = format!("{shown:?} (scale {})", d.ed.scale());
+            for i in 0..CHANNELS {
+                let st = &l.strips[i];
+                // Mute and solo toggle.
+                let m0 = s.get(ch(i, C_MUTE));
+                d.click(st.mute.cx(), st.mute.cy());
+                assert_ne!(d.shared.get(ch(i, C_MUTE)), m0, "mute {i} {what}");
+                d.click(st.mute.cx(), st.mute.cy());
+                assert_eq!(d.shared.get(ch(i, C_MUTE)), m0, "mute back {i} {what}");
+                d.click(st.solo.cx(), st.solo.cy());
+                assert_eq!(d.shared.get(ch(i, C_SOLO)), 1.0, "solo {i} {what}");
+                d.click(st.solo.cx(), st.solo.cy());
+                assert_eq!(d.shared.get(ch(i, C_SOLO)), 0.0, "solo off {i} {what}");
+                // The fader: drag the cap up, then a double-click is 0 dB.
+                let id = ch(i, C_LEVEL);
+                d.shared.set(id, -20.0);
+                let cap = ui::fader_cap(st.fader, PARAMS[id].to_normalized(-20.0));
+                d.drag(cap.cx(), cap.cy(), -40.0);
+                assert!(d.shared.get(id) > -18.0, "fader {i} {what}: {}", d.shared.get(id));
+                d.click(st.fader.cx(), st.fader.cy());
+                d.click(st.fader.cx(), st.fader.cy());
+                assert_eq!(d.shared.get(id), 0.0, "fader double-click {i} {what}");
+            }
+            // Darkness: drag up, double-click for the default.
+            let (dx, dy, _) = l.dark;
+            let v0 = d.shared.get(DARKNESS);
+            d.drag(dx, dy, -60.0);
+            assert!(d.shared.get(DARKNESS) > v0 + 5.0, "darkness {what}");
+            d.click(dx, dy);
+            d.click(dx, dy);
+            assert_eq!(d.shared.get(DARKNESS), PARAMS[DARKNESS].default, "{what}");
+            // The master fader.
+            d.shared.set(MASTER, -20.0);
+            let cap = ui::fader_cap(l.mfader, PARAMS[MASTER].to_normalized(-20.0));
+            d.drag(cap.cx(), cap.cy(), -30.0);
+            assert!(d.shared.get(MASTER) > -18.0, "master {what}");
+            // Scenes: a click morphs, a right-click stores.
+            for (k, sc) in l.scenes.iter().enumerate().rev() {
+                d.click(sc.cx(), sc.cy());
+                assert_eq!(d.shared.get(SCENE) as usize, k, "scene {k} {what}");
+            }
+            d.shared.data_set(5 * SCENE_WORDS, 0);
+            d.click_btn(3, l.scenes[5].cx(), l.scenes[5].cy());
+            assert_ne!(d.shared.data_get(5 * SCENE_WORDS), 0, "store {what}");
+            // Patch back and next.
+            let p0 = d.shared.get(PATCH);
+            d.click(l.next.cx(), l.next.cy());
+            assert_ne!(d.shared.get(PATCH), p0, "next patch {what}");
+            // (No audio thread here loads the patch, so "back" counts from
+            // the preset still playing.)
+            let p1 = d.shared.get(PATCH);
+            d.click(l.prev.cx(), l.prev.cy());
+            assert_ne!(d.shared.get(PATCH), p1, "previous patch {what}");
+            // The plate opens the channel's page.
+            for i in [0, 5] {
+                d.go(0);
+                let p = l.strips[i].plate;
+                d.click(p.x + 8.0, p.cy());
+                assert_eq!(d.page(), 1 + i, "plate {i} {what}");
+            }
+        }
+    }
+}
