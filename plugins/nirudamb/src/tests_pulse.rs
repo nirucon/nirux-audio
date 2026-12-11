@@ -754,3 +754,18 @@ fn the_pattern_text_and_the_grid_agree() {
     assert_eq!(pulse::scene_pattern(&p.shared, 4), Some(7));
     assert_eq!(pulse::scene_pattern(&p.shared, 0), Some(0));
 }
+
+#[test]
+fn a_new_instance_is_made_quickly_after_the_first() {
+    // The built-in Space rooms are made with the instance (so a patch
+    // renders the same however fast the loader is); their impulse
+    // responses are made once per rate in the process.
+    let _first = instance(44100.0);
+    let t0 = std::time::Instant::now();
+    let _p = instance(44100.0);
+    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+    eprintln!("a second instance: {ms:.0} ms");
+    if RELEASE_BUILD {
+        assert!(ms < 400.0, "{ms:.0} ms");
+    }
+}

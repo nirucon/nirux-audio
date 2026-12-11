@@ -6,7 +6,11 @@ const SR: f32 = 48000.0;
 
 pub(crate) fn instance(sr: f32) -> NiruDamb {
     let shared = new_shared::<NiruDamb>();
-    NiruDamb::new(sr, 1024, shared)
+    let mut p = NiruDamb::new(sr, 1024, shared);
+    // The editor tests switch the app on for a while (a global): the
+    // engine tests are always the plugin.
+    p.damb.standalone = false;
+    p
 }
 
 pub(crate) fn defaults() -> Vec<f32> {

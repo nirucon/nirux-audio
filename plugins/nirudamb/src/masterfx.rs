@@ -4,6 +4,9 @@
 #![allow(clippy::needless_range_loop)]
 use crate::master::SLICE;
 use crate::params::*;
+
+/// Space's last choice, the user's impulse response.
+const SPACES_USER: usize = SPACES.len() - 1;
 use niruaudio::engines::dark::modules::{spectral::Spectral, Ctl, Module};
 use niruaudio::engines::dark::util::SUB;
 use niruaudio::engines::drone::dsp::{svf_coefs, Svf};
@@ -98,16 +101,40 @@ pub struct MasterFx {
     pub freeze_level: f32,
     fz_l: [f32; SUB],
     fz_r: [f32; SUB],
-    // Space.
+    // Space. The four built-in rooms are made with the instance (off the
+    // audio thread), so a patch renders the same however fast the loader
+    // is; a user IR comes from the loader. `space` plays, `space_next`
+    // (with its kind) takes over once it has faded out.
     space: Option<Box<Convolver>>,
-    space_next: Option<Option<Box<Convolver>>>,
-    pub space_trash: Option<Box<Convolver>>,
+    space_kind: usize,
+    space_next: Option<(usize, Option<Box<Convolver>>)>,
+    rooms: [Option<Box<Convolver>>; 4],
+    user: Option<Box<Convolver>>,
+    user_gen: u32,
+    space_gen: u32,
+    /// Convolvers for the loader to free (never freed here).
+    pub space_trash: [Option<Box<Convolver>>; 3],
     space_g: f32,
     space_cold: bool,
     sp_l: [f32; SLICE],
     sp_r: [f32; SLICE],
     // Breath.
     breath_g: f32,
+}
+
+/// The built-in rooms' impulse responses, made once per sample rate in
+/// the process (a new instance then only builds its convolvers).
+fn room_ir(kind: usize, sr: f32) -> Option<std::sync::Arc<Vec<Vec<f32>>>> {
+    type Cache = Vec<(usize, u32, std::sync::Arc<Vec<Vec<f32>>>)>;
+    static CACHE: std::sync::Mutex<Cache> = std::sync::Mutex::new(Vec::new());
+    let key = (kind, sr as u32);
+    let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(x) = c.iter().find(|x| (x.0, x.1) == key) {
+        return Some(x.2.clone());
+    }
+    let ir = std::sync::Arc::new(crate::live::space_ir(kind, "", sr)?);
+    c.push((key.0, key.1, ir.clone()));
+    Some(ir)
 }
 
 impl MasterFx {
@@ -133,8 +160,15 @@ impl MasterFx {
             fz_l: [0.0; SUB],
             fz_r: [0.0; SUB],
             space: None,
+            space_kind: 0,
             space_next: None,
-            space_trash: None,
+            rooms: std::array::from_fn(|i| {
+                room_ir(i + 1, sr).map(|ir| Box::new(Convolver::new(&ir)))
+            }),
+            user: None,
+            user_gen: 0,
+            space_gen: 0,
+            space_trash: [None, None, None],
             space_g: 0.0,
             space_cold: true,
             sp_l: [0.0; SLICE],
@@ -159,20 +193,66 @@ impl MasterFx {
         if let Some(s) = self.space.as_mut() {
             s.reset();
         }
+        self.space_g = 0.0;
         self.dist_g = 0.0;
         self.shim_g = 0.0;
         self.breath_g = 0.0;
     }
 
-    /// A new Space convolver (None: off). It takes over once the old one
-    /// has faded out.
+    /// A new user impulse response from the loader (None: none). The
+    /// caller only hands one over when the bin is empty (`space_busy`).
     pub fn set_space(&mut self, c: Option<Box<Convolver>>) {
-        if let Some(Some(old)) = self.space_next.take() {
-            // Never played: to the bin. The caller only hands a new one
-            // over when the bin is empty (`space_busy`).
-            self.space_trash = Some(old);
+        if let Some(old) = std::mem::replace(&mut self.user, c) {
+            self.bin(old);
         }
-        self.space_next = Some(c);
+        self.user_gen = self.user_gen.wrapping_add(1);
+    }
+
+    /// A convolver of kind `k` goes back where it is kept (a room to its
+    /// shelf, a user IR to the bin unless it is still the current one).
+    fn shelve(&mut self, k: usize, gen: u32, c: Option<Box<Convolver>>) {
+        let Some(mut c) = c else {
+            return;
+        };
+        c.reset();
+        match k {
+            1..=4 => self.rooms[k - 1] = Some(c),
+            _ if gen == self.user_gen && self.user.is_none() => self.user = Some(c),
+            _ => self.bin(c),
+        }
+    }
+
+    fn bin(&mut self, c: Box<Convolver>) {
+        if let Some(slot) = self.space_trash.iter_mut().find(|s| s.is_none()) {
+            *slot = Some(c);
+        } else {
+            // Cannot happen (changes wait for an empty bin); never free
+            // on the audio thread.
+            std::mem::forget(c);
+        }
+    }
+
+    /// Start a change to kind `want` when it is not already playing or
+    /// coming.
+    fn choose_space(&mut self, want: usize) {
+        let coming = self.space_next.as_ref().map(|n| n.0);
+        let current_ok =
+            self.space_kind == want && (want != SPACES_USER || self.space_gen == self.user_gen);
+        if coming == Some(want) || (coming.is_none() && current_ok) {
+            return;
+        }
+        if let Some((k, c)) = self.space_next.take() {
+            self.shelve(k, self.user_gen, c);
+        }
+        if current_ok {
+            return;
+        }
+        let c = match want {
+            1..=4 => self.rooms[want - 1].take(),
+            SPACES_USER => self.user.take(),
+            _ => None,
+        };
+        self.space_next = Some((want, c));
     }
 
     /// A room is in place.
@@ -182,7 +262,7 @@ impl MasterFx {
 
     /// Something for the loader to collect, or a change still fading.
     pub fn space_busy(&self) -> bool {
-        self.space_trash.is_some() || self.space_next.is_some()
+        self.space_trash.iter().any(|t| t.is_some()) || self.space_next.is_some()
     }
 
     pub fn tail_s(v: &[f32]) -> f32 {
@@ -334,7 +414,9 @@ impl MasterFx {
     pub fn space(&mut self, v: &[f32], k: f32, ml: &mut [f32], mr: &mut [f32]) {
         let n = ml.len();
         let mix = (v[SPACE_MIX] * 0.01).clamp(0.0, 1.0);
-        let on = v[SPACE] as usize > 0;
+        let want = (v[SPACE] as usize).min(SPACES_USER);
+        self.choose_space(want);
+        let on = want > 0;
         // A change waits until the old room has faded out (40 ms).
         let fade_k = 1.0 - (-(n as f32) / (0.012 * self.sr)).exp();
         let target = if self.space_next.is_some() || !on || self.space.is_none() {
@@ -348,9 +430,17 @@ impl MasterFx {
         if self.space_next.is_some() && self.space_g < 1e-3 {
             self.space_g = 0.0;
             // Only when the bin is empty (nothing is freed here).
-            if self.space_trash.is_none() {
-                if let Some(next) = self.space_next.take() {
-                    self.space_trash = std::mem::replace(&mut self.space, next);
+            if self.space_trash.iter().all(|t| t.is_none()) {
+                if let Some((k, next)) = self.space_next.take() {
+                    let old = std::mem::replace(&mut self.space, next);
+                    let (ok, og) = (self.space_kind, self.space_gen);
+                    self.space_kind = k;
+                    self.space_gen = self.user_gen;
+                    self.space_cold = true;
+                    if let Some(c) = self.space.as_mut() {
+                        c.reset();
+                    }
+                    self.shelve(ok, og, old);
                 }
             }
         }

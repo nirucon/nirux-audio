@@ -194,7 +194,7 @@ impl Handoff {
         Handoff {
             inbox: Mutex::new(Inbox {
                 trash: Vec::with_capacity(16),
-                space_trash: Vec::with_capacity(4),
+                space_trash: Vec::with_capacity(8),
                 ..Default::default()
             }),
             pending: AtomicBool::new(false),
@@ -574,19 +574,21 @@ impl SpaceState {
         if let Ok(mut inbox) = hand.inbox.try_lock() {
             inbox.space_trash.clear();
         }
-        let kind = (shared.get(SPACE) as usize).min(SPACES.len() - 1);
-        let path = if kind == SPACES.len() - 1 {
-            shared.string(STR_IR)
-        } else {
-            String::new()
-        };
+        // The built-in rooms live in the instance; only a user impulse
+        // response is read here (kept while Space is on another choice).
+        let kind = SPACES.len() - 1;
+        let path = shared.string(STR_IR);
         let rate = shared.sample_rate.get().max(8000.0) as u32;
         let want = (kind, path.clone(), rate);
         if want == self.built {
             return;
         }
         self.built = want;
-        let conv = space_ir(kind, &path, rate as f32).map(|ir| Box::new(Convolver::new(&ir)));
+        let conv = if path.is_empty() {
+            None
+        } else {
+            space_ir(kind, &path, rate as f32).map(|ir| Box::new(Convolver::new(&ir)))
+        };
         if kind == SPACES.len() - 1 && conv.is_none() && !path.is_empty() {
             shared.set_status("COULD NOT READ THE IMPULSE RESPONSE");
         }

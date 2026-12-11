@@ -223,6 +223,8 @@ pub struct Damb {
     loop_start: [bool; CHANNELS],
     /// The rhythm channel.
     pub pulse: Box<Pulse>,
+    /// The standalone app (PULSE runs on its own clock), taken when made.
+    pub standalone: bool,
 }
 
 impl Damb {
@@ -286,6 +288,7 @@ impl Damb {
             rec_back: None,
             loop_start: [false; CHANNELS],
             pulse: Box::new(Pulse::new(sr)),
+            standalone: crate::STANDALONE.load(Ordering::Relaxed),
         }
     }
 
@@ -384,11 +387,11 @@ impl Damb {
         }
         // The Space room: old ones to the bin, a new one when the last
         // change is done.
-        if let Some(old) = self.master.x.space_trash.take() {
-            if inbox.space_trash.len() < inbox.space_trash.capacity() {
-                inbox.space_trash.push(old);
-            } else {
-                self.master.x.space_trash = Some(old);
+        for slot in self.master.x.space_trash.iter_mut() {
+            if slot.is_some() && inbox.space_trash.len() < inbox.space_trash.capacity() {
+                if let Some(old) = slot.take() {
+                    inbox.space_trash.push(old);
+                }
             }
         }
         if !self.master.x.space_busy() {
@@ -1372,7 +1375,7 @@ impl Damb {
             sound |= ringing;
         }
         // PULSE plays with the host's transport, or always in the app.
-        let run = (t.playing && t.beats.is_some()) || crate::STANDALONE.load(Ordering::Relaxed);
+        let run = (t.playing && t.beats.is_some()) || self.standalone;
         self.pulse.process(
             &self.vals,
             &self.shared,
