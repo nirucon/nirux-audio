@@ -726,9 +726,20 @@ fn presets_are_complete_and_unique() {
             .data
             .clone()
             .unwrap_or_else(|| panic!("{}: no scenes", p.name));
-        // Patches with PULSE patterns carry the data up to its end.
-        let want = if text.contains("pulse_scenes") {
+        // Patches whose scenes set 0.19 rows carry the data up to its end
+        // (0.20), patches with PULSE patterns up to those rows.
+        let scene2 = text
+            .lines()
+            .take_while(|l| !l.starts_with('['))
+            .filter(|l| l.starts_with("scene"))
+            .flat_map(|l| l.split('"').nth(1).unwrap_or("").split_whitespace())
+            .filter_map(|item| item.split_once('='))
+            .filter_map(|(k, _)| niruaudio::param::find(&PARAMS, k))
+            .any(|i| SCENE2_IDS.contains(&i));
+        let want = if scene2 {
             DATA_LEN
+        } else if text.contains("pulse_scenes") {
+            SCENE2_BASE
         } else {
             LEARN_BASE
         };

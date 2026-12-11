@@ -1027,7 +1027,112 @@ pub const PAT_PLANES: usize = 7;
 pub const PAT_STEPS: usize = 64;
 pub const PAT_WORDS: usize = PAT_HEADER + PULSE_VOICES * PAT_PLANES * 2;
 pub const PULSE_PAT_BASE: usize = PULSE_MAP + SCENE_COUNT;
-pub const DATA_LEN: usize = PULSE_PAT_BASE + PULSE_PATTERNS * PAT_WORDS;
+
+/// The 0.19 rows a scene stores (0.20), after the 0.18 ones: Distance,
+/// Shimmer, Freeze, Space and Breath, each channel's FX slot and Stretch,
+/// and PULSE's bus. A scene may leave any of them to the patch.
+pub const SCENE2_MASTER_ROWS: [usize; 7] = [
+    DISTANCE,
+    SHIMMER,
+    FREEZE,
+    SPACE,
+    SPACE_MIX,
+    BREATH,
+    BREATH_RATE,
+];
+pub const SCENE2_CH_ROWS: [usize; 5] = [CX_FX, CX_AMOUNT, CX_COLOR, CX_FX_MIX, CX_STRETCH];
+pub const SCENE2_PULSE_ROWS: [usize; 17] = [
+    P_LEVEL,
+    P_MUTE,
+    P_SEND_A,
+    P_SEND_B,
+    P_SAT,
+    P_WEAR,
+    P_PUMP,
+    P_CRUSH,
+    P_CUTOFF,
+    P_RESO,
+    P_SWEEP,
+    P_ROOM,
+    P_SOFTEN,
+    P_FX,
+    P_FX_AMOUNT,
+    P_FX_COLOR,
+    P_FX_MIX,
+];
+pub const SCENE2_LEN: usize =
+    SCENE2_MASTER_ROWS.len() + SCENE2_CH_ROWS.len() * CHANNELS + SCENE2_PULSE_ROWS.len();
+
+pub const fn scene2_ids() -> [usize; SCENE2_LEN] {
+    let mut out = [0; SCENE2_LEN];
+    let mut k = 0;
+    let mut m = 0;
+    while m < SCENE2_MASTER_ROWS.len() {
+        out[k] = SCENE2_MASTER_ROWS[m];
+        k += 1;
+        m += 1;
+    }
+    let mut c = 0;
+    while c < CHANNELS {
+        let mut r = 0;
+        while r < SCENE2_CH_ROWS.len() {
+            out[k] = cx(c, SCENE2_CH_ROWS[r]);
+            k += 1;
+            r += 1;
+        }
+        c += 1;
+    }
+    let mut p = 0;
+    while p < SCENE2_PULSE_ROWS.len() {
+        out[k] = SCENE2_PULSE_ROWS[p];
+        k += 1;
+        p += 1;
+    }
+    out
+}
+pub static SCENE2_IDS: [usize; SCENE2_LEN] = scene2_ids();
+
+/// Every parameter a scene can hold: `SCENE_IDS`, then `SCENE2_IDS`.
+pub const SCENE_ALL: usize = SCENE_LEN + SCENE2_LEN;
+
+/// Per parameter id: 1 + its place in the `SCENE_ALL` order, 0 when no
+/// scene holds it.
+pub const fn scene_slots() -> [u16; COUNT] {
+    let mut out = [0u16; COUNT];
+    let a = scene_ids();
+    let mut k = 0;
+    while k < SCENE_LEN {
+        out[a[k]] = k as u16 + 1;
+        k += 1;
+    }
+    let b = scene2_ids();
+    let mut k = 0;
+    while k < SCENE2_LEN {
+        out[b[k]] = (SCENE_LEN + k) as u16 + 1;
+        k += 1;
+    }
+    out
+}
+pub static SCENE_SLOT: [u16; COUNT] = scene_slots();
+
+/// The scenes' 0.19 rows (0.20), appended after the 0.19 data: per scene
+/// `SCENE2_MASK` words of "the scene holds row k" bits (bit k % 32 of word
+/// k / 32), then the values (f32 bits). No bits (an older patch or state)
+/// leaves every row to the patch.
+pub const SCENE2_BASE: usize = PULSE_PAT_BASE + PULSE_PATTERNS * PAT_WORDS;
+pub const SCENE2_MASK: usize = SCENE2_LEN.div_ceil(32);
+pub const SCENE2_WORDS: usize = SCENE2_MASK + SCENE2_LEN;
+pub const DATA_LEN: usize = SCENE2_BASE + SCENE_COUNT * SCENE2_WORDS;
+
+/// The data word of scene `s`'s mask word `w`.
+pub const fn scene2_mask_word(s: usize, w: usize) -> usize {
+    SCENE2_BASE + s * SCENE2_WORDS + w
+}
+
+/// The data word of scene `s`'s value of `SCENE2_IDS[k]`.
+pub const fn scene2_value_word(s: usize, k: usize) -> usize {
+    SCENE2_BASE + s * SCENE2_WORDS + SCENE2_MASK + k
+}
 
 /// Text slots: one sample file per channel, the set list file and a
 /// scratch slot for names typed in the LCD.

@@ -7,6 +7,7 @@ scene3 = "c6_mute=Off dist=30 darkness=60"
 scene4 = "trem=0 c2_level=-8 sweep=50"
 
 [params]
+master = 3
 darkness = 45
 trem = 30
 trem_rate = "1/16"

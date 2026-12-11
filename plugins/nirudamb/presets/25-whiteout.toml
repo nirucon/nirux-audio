@@ -7,6 +7,7 @@ scene3 = "c1_level=-5 darkness=10"
 scene4 = "c1_mute=On c3_level=-6 darkness=40"
 
 [params]
+master = 5
 darkness = 25
 sweep = 40
 sweep_rate = "4 bars"

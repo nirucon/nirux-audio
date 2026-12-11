@@ -9,6 +9,7 @@ pulse1 = "res=1/16 v5=3.......3....... v7=4..............."
 pulse_scenes = "1 1 1 1 1 1 1 1"
 
 [params]
+master = 2.5
 darkness = 50
 tape = 50
 dist = 20

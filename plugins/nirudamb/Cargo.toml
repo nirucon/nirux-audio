@@ -21,3 +21,5 @@ libc = "0.2"
 
 [dev-dependencies]
 niruaudio = { workspace = true, features = ["snap", "engines"] }
+# Its BS.1770 loudness meter, for the factory loudness test.
+nirumasterlab-core = { path = "../../crates/nirumasterlab-core" }

@@ -26,6 +26,8 @@ jobs:
         run: cargo clippy --locked --release --all-targets -- -D warnings
       - name: Tests
         run: cargo test --locked --release
+      - name: NIRUDAMB factory loudness (alone, it uses every core)
+        run: cargo test --locked --release -p nirudamb --lib factory_patches_sit -- --ignored
       - name: Bundles
         run: cargo run --locked --release -p xtask -- bundle "$RUNNER_TEMP/dist"
       - name: Load the plugins like a host (CLAP, VST3, LV2, editors)
