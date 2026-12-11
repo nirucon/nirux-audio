@@ -608,19 +608,19 @@ pub fn close_picker() {
     bump();
 }
 
-struct PickerLayout {
-    panel: R,
-    close: R,
-    cols: [R; SOURCES.len()],
-    files: R,
-    footer: R,
+pub(crate) struct PickerLayout {
+    pub(crate) panel: R,
+    pub(crate) close: R,
+    pub(crate) cols: [R; SOURCES.len()],
+    pub(crate) files: R,
+    pub(crate) footer: R,
 }
 
-const ROW_H: f32 = 22.0;
+pub(crate) const ROW_H: f32 = 22.0;
 const FILE_COLS: usize = 4;
 const FILE_ROWS: usize = 4;
 
-fn picker_layout(r: R) -> PickerLayout {
+pub(crate) fn picker_layout(r: R) -> PickerLayout {
     let panel = R::new(r.x + 8.0, r.y + 46.0, r.w - 16.0, r.h - 54.0);
     let cw = (panel.w - 24.0) / SOURCES.len() as f32;
     let cols = std::array::from_fn(|i| {
@@ -1028,7 +1028,7 @@ pub fn in_info_look(shared: &Shared) -> u64 {
     h.wrapping_mul(31) ^ shared.generation()
 }
 
-fn rs_button(r: R) -> R {
+pub(crate) fn rs_button(r: R) -> R {
     R::new(r.x + 8.0, r.y + 8.0, 120.0, r.h - 16.0)
 }
 

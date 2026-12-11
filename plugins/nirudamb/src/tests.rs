@@ -1477,6 +1477,268 @@ mod mouse {
         }
     }
 
+    /// Every knob, switch and toggle on a page answers a drag or a click.
+    fn every_widget_on(d: &mut Driver, page: usize, what: &str) {
+        d.go(page);
+        let widgets: Vec<Widget> =
+            d.ed.spec()
+                .widgets
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| d.ed.spec().widget_page.get(*i).copied() == Some(page as u8))
+                .map(|(_, w)| w.clone())
+                .collect();
+        let mut n = 0;
+        for w in widgets {
+            match w {
+                Widget::Knob {
+                    param, x, y, label, ..
+                } => {
+                    let p = &PARAMS[param];
+                    d.shared.set(param, p.from_normalized(0.3));
+                    let v0 = d.shared.get(param);
+                    d.drag(x, y, -50.0);
+                    assert!(
+                        d.shared.get(param) > v0,
+                        "knob {label} on page {page} {what}: {v0} -> {}",
+                        d.shared.get(param)
+                    );
+                    n += 1;
+                }
+                Widget::Switch { param, rect, label } => {
+                    let p = &PARAMS[param];
+                    let segs = (p.max - p.min).round() as usize + 1;
+                    d.shared.set(param, p.min);
+                    d.click(
+                        rect.x + rect.w * (segs as f32 - 0.5) / segs as f32,
+                        rect.cy(),
+                    );
+                    assert_eq!(
+                        d.shared.get(param),
+                        p.max,
+                        "switch {label} on page {page} {what}"
+                    );
+                    d.shared.set(param, p.default);
+                    n += 1;
+                }
+                Widget::Toggle { param, rect, label } => {
+                    let v0 = d.shared.get(param);
+                    d.click(rect.cx(), rect.cy());
+                    assert_ne!(
+                        d.shared.get(param),
+                        v0,
+                        "toggle {label} on page {page} {what}"
+                    );
+                    d.click(rect.cx(), rect.cy());
+                    n += 1;
+                }
+                _ => {}
+            }
+        }
+        // (MIDI and LIVE are displays of their own.)
+        assert!(
+            n > 0 || page == crate::PAGE_MIDI as usize || page == crate::PAGE_LIVE as usize,
+            "page {page} has no controls"
+        );
+    }
+
+    #[test]
+    fn every_page_answers_the_mouse_at_every_scale_and_size() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        crate::STANDALONE.store(false, Ordering::Release);
+        let mix = ui::mix_layout(display_rect(ui::MIX));
+        let rs = display_rect(crate::ui2::RS_INFO);
+        let routing = display_rect(crate::ui2::ROUTING);
+        let rl = crate::ui2::routing_layout(routing);
+        for shown in SHOWN {
+            let mut d = Driver::new(shown, false);
+            let what = format!("{shown:?} (scale {})", d.ed.scale());
+            for page in 1..crate::PAGES_PLUGIN.len() {
+                every_widget_on(&mut d, page, &what);
+            }
+            let hand = crate::live::handoff_for(&d.shared).expect("handoff");
+            while hand.notes.pop().is_some() {}
+            // MIX: KEYS on and off, octave, a key played and let go.
+            d.go(0);
+            let km = crate::ui2::keymap_layout(mix.keymap);
+            let k0 = crate::ui2::keys_on();
+            d.click(km.toggle.cx(), km.toggle.cy());
+            assert_ne!(crate::ui2::keys_on(), k0, "KEYS {what}");
+            d.click(km.toggle.cx(), km.toggle.cy());
+            assert_eq!(crate::ui2::keys_on(), k0, "KEYS back {what}");
+            let g = crate::ui2::gen();
+            d.click(km.up.cx(), km.up.cy());
+            d.click(km.down.cx(), km.down.cy());
+            assert!(crate::ui2::gen() > g, "octave {what}");
+            while hand.notes.pop().is_some() {}
+            d.click(km.keys.x + km.keys.w * 0.5, km.keys.bottom() - 4.0);
+            let on = hand.notes.pop().expect("a note from the key map");
+            let off = hand.notes.pop().expect("its note-off");
+            assert!(on.0 && !off.0 && on.1 == off.1, "{on:?} {off:?} {what}");
+            assert!(on.2 > 0.8, "the bottom of a key is loud: {on:?} {what}");
+            // The sound picker: the plate's name opens it, a voice loads.
+            for c in [0, 4] {
+                let plate = mix.strips[c].plate;
+                d.click(plate.right() - 20.0, plate.cy());
+                assert!(crate::ui2::picker_open(), "picker {c} {what}");
+                let pl = crate::ui2::picker_layout(display_rect(ui::MIX));
+                let col = pl.cols[SRC_METAL];
+                d.click(col.cx(), col.y + 24.0 + 3.5 * crate::ui2::ROW_H);
+                assert!(!crate::ui2::picker_open(), "picker closes {what}");
+                assert_eq!(d.shared.get(ch(c, C_SOURCE)) as usize, SRC_METAL, "{what}");
+                assert_eq!(d.shared.get(ch(c, C_VOICE)) as usize, 3, "{what}");
+                // Its close key and a click outside close it too.
+                d.click(plate.right() - 20.0, plate.cy());
+                d.click(pl.close.cx(), pl.close.cy());
+                assert!(!crate::ui2::picker_open(), "picker close {what}");
+            }
+            // The help sheet closes on a click.
+            crate::ui2::set_help(true);
+            d.ed.tick();
+            d.click(mix.top.cx(), mix.top.cy());
+            assert!(!crate::ui2::help_open(), "help {what}");
+            // INPUT: RECORD asks for a Resample, a second click cancels.
+            d.go(crate::PAGE_INPUT as usize);
+            let b = crate::ui2::rs_button(rs);
+            d.shared.scope[crate::damb::scope::RS_STATE].set(0.0);
+            d.click(b.cx(), b.cy());
+            // (The loader may arm it at once.)
+            let st = d.shared.scope[crate::damb::scope::RS_STATE].get();
+            assert!(
+                st == crate::live::RS_ASK || st == crate::live::RS_ARMED,
+                "{st} {what}"
+            );
+            d.click(b.cx(), b.cy());
+            assert_eq!(
+                d.shared.scope[crate::damb::scope::RS_STATE].get(),
+                crate::live::RS_CANCEL,
+                "{what}"
+            );
+            d.shared.scope[crate::damb::scope::RS_STATE].set(0.0);
+            // SCENES: recall, store, clear on every card; a patch in the
+            // list; the MIDI learn targets.
+            d.go(crate::PAGE_SCENES as usize);
+            let sl = ui::scenes_layout(display_rect(ui::SCENES));
+            for i in (0..8).rev() {
+                d.click(sl.store[i].cx(), sl.store[i].cy());
+                assert_ne!(d.shared.data_get(i * SCENE_WORDS), 0, "store {i} {what}");
+                d.click(sl.recall[i].cx(), sl.recall[i].cy());
+                assert_eq!(d.shared.get(SCENE) as usize, i, "recall {i} {what}");
+                d.click(sl.clear[i].cx(), sl.clear[i].cy());
+                assert_eq!(d.shared.data_get(i * SCENE_WORDS), 0, "clear {i} {what}");
+            }
+            let rh = sl.list.h / sl.rows as f32;
+            d.click(sl.list.cx(), sl.list.y + rh * 2.5);
+            assert_eq!(d.shared.get(PATCH), 2.0, "patch list {what}");
+            let (lb, _) = ui::learn_layout(display_rect(ui::LEARN));
+            for (i, b) in lb.iter().enumerate().take(5) {
+                d.click(b.cx(), b.cy());
+                assert_ne!(
+                    d.shared.scope[crate::damb::scope::LEARN].get(),
+                    0.0,
+                    "learn {i} {what}"
+                );
+                d.click(b.cx(), b.cy());
+                assert_eq!(
+                    d.shared.scope[crate::damb::scope::LEARN].get(),
+                    0.0,
+                    "learn off {i} {what}"
+                );
+            }
+            // MIDI: a routing box, AUTO, a trigger's keys.
+            d.go(crate::PAGE_MIDI as usize);
+            for t in [0, 3, ROUTE_GLOBAL] {
+                d.shared.data_set(ROUTE_BASE + t, 0);
+                let x = rl.grid.x + rl.cell_w * (t as f32 + 0.5);
+                let y = rl.grid.y + rl.cell_h * 2.5; // MIDI 2
+                d.click(x, y);
+                let w = d.shared.data_get(ROUTE_BASE + t);
+                assert!(
+                    w & 2 != 0 && w & crate::ui2::ROUTE_SET != 0,
+                    "route {t} {what}: {w:x}"
+                );
+                d.click(rl.reset[t].cx(), rl.reset[t].cy());
+                assert_eq!(d.shared.data_get(ROUTE_BASE + t), 0, "AUTO {t} {what}");
+            }
+            for c in [0, 5] {
+                let tr = &rl.trig[c];
+                let base = TRIG_BASE + c * TRIG_WORDS;
+                d.click(tr.learn.cx(), tr.learn.cy());
+                assert_eq!(
+                    d.shared.scope[crate::damb::scope::LEARN_TRIG].get(),
+                    (c + 1) as f32,
+                    "{what}"
+                );
+                d.click(tr.learn.cx(), tr.learn.cy());
+                assert_eq!(
+                    d.shared.scope[crate::damb::scope::LEARN_TRIG].get(),
+                    0.0,
+                    "{what}"
+                );
+                d.shared.data_set(base, crate::ui2::trigger_for_cc(64));
+                d.shared.data_set(base + 1, 100 << 8 | 60);
+                d.click(tr.key_up.cx(), tr.key_up.cy());
+                assert_eq!(d.shared.data_get(base + 1) & 0x7f, 61, "{what}");
+                d.click(tr.vel_dn.cx(), tr.vel_dn.cy());
+                assert_eq!(d.shared.data_get(base + 1) >> 8 & 0x7f, 90, "{what}");
+                d.click(tr.latch.cx(), tr.latch.cy());
+                assert_eq!(d.shared.data_get(base + 1) >> 16 & 1, 1, "{what}");
+                d.click(tr.clear.cx(), tr.clear.cy());
+                assert_eq!(d.shared.data_get(base), 0, "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_live_page_answers_the_mouse_at_every_scale_and_size() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        crate::STANDALONE.store(true, Ordering::Release);
+        let live = display_rect(ui::LIVE);
+        let km = crate::ui2::keymap_layout(ui::live_keymap(live));
+        for shown in SHOWN {
+            let mut d = Driver::new(shown, true);
+            let what = format!("{shown:?} (scale {})", d.ed.scale());
+            every_widget_on(&mut d, crate::PAGE_LIVE as usize, &what);
+            d.go(crate::PAGE_LIVE as usize);
+            let k0 = crate::ui2::keys_on();
+            d.click(km.toggle.cx(), km.toggle.cy());
+            assert_ne!(crate::ui2::keys_on(), k0, "KEYS on LIVE {what}");
+            d.click(km.toggle.cx(), km.toggle.cy());
+            // The big buttons: patch back and on, record, tap, panic,
+            // full screen.
+            ACTED.lock().unwrap().clear();
+            let p0 = d.shared.get(PATCH);
+            let b = ui::live_button_rect(live, 1);
+            d.click(b.cx(), b.cy());
+            assert_ne!(d.shared.get(PATCH), p0, "PATCH > {what}");
+            let p1 = d.shared.get(PATCH);
+            let b = ui::live_button_rect(live, 0);
+            d.click(b.cx(), b.cy());
+            assert_ne!(d.shared.get(PATCH), p1, "< PATCH {what}");
+            for i in 2..6 {
+                let b = ui::live_button_rect(live, i);
+                d.click(b.cx(), b.cy());
+            }
+            let got: Vec<ui::AppAction> = ACTED.lock().unwrap().drain(..).collect();
+            assert_eq!(
+                got,
+                vec![
+                    ui::AppAction::Record,
+                    ui::AppAction::Tap,
+                    ui::AppAction::Panic,
+                    ui::AppAction::Fullscreen
+                ],
+                "{what}"
+            );
+            let hand = crate::live::handoff_for(&d.shared).expect("handoff");
+            while hand.notes.pop().is_some() {}
+            d.click(km.keys.x + 30.0, km.keys.bottom() - 4.0);
+            assert!(hand.notes.pop().is_some(), "a key on LIVE {what}");
+            while hand.notes.pop().is_some() {}
+        }
+        crate::STANDALONE.store(false, Ordering::Release);
+    }
+
     #[test]
     fn every_setup_control_answers_the_mouse_at_every_scale_and_size() {
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
