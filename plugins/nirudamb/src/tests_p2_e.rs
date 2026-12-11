@@ -80,6 +80,8 @@ fn pulse_page_cost(frames: usize) -> PulseCost {
                 playing: true,
                 tempo: 120.0,
                 beats: Some(beats),
+                tsig: None,
+                bar_start: None,
             };
             p.damb
                 .process(&v, &t, &[], &mut l[..n], &mut r[..n], &mut []);
