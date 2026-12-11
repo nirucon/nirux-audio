@@ -150,6 +150,49 @@ fn choice_rows_switch_at_the_start_or_the_end() {
     assert!(out.iter().all(|s| s.is_finite()));
 }
 
+/// Mutes cross over a morph: the channel a scene brings in is unmuted at
+/// the start and the one it takes out is muted at the end (0.19 did the
+/// opposite, a gap of the whole morph in which neither played), and PULSE
+/// Mute does the same.
+#[test]
+fn mutes_cross_over_the_morph() {
+    let mut p = instance(SR);
+    let mut v = defaults();
+    v[MORPH] = 3.0; // 1 bar, 2 s at 120 BPM
+    v[ch(0, C_MUTE)] = 0.0;
+    v[ch(1, C_MUTE)] = 1.0;
+    v[P_MUTE] = 1.0;
+    p.shared.apply(&v, "test", false);
+    Damb::store_scene(&p.shared, 0);
+    let mut v2 = v.clone();
+    v2[ch(0, C_MUTE)] = 1.0;
+    v2[ch(1, C_MUTE)] = 0.0;
+    v2[P_MUTE] = 0.0;
+    p.shared.apply(&v2, "test", false);
+    Damb::store_scene(&p.shared, 1);
+    p.shared.apply(&v, "test", false);
+    let mut at = 0;
+    run(&mut p, &v, &[], secs(0.5), &mut at);
+    v[SCENE] = 1.0;
+    run(&mut p, &v, &[], secs(0.2), &mut at);
+    let m = |p: &NiruDamb| {
+        (
+            p.damb.vals[ch(0, C_MUTE)],
+            p.damb.vals[ch(1, C_MUTE)],
+            p.damb.vals[P_MUTE],
+        )
+    };
+    assert_eq!(m(&p), (0.0, 0.0, 0.0), "start: both channels and PULSE play");
+    run(&mut p, &v, &[], secs(2.5), &mut at);
+    assert_eq!(m(&p), (1.0, 0.0, 0.0), "end: channel 1 muted");
+    // And back.
+    v[SCENE] = 0.0;
+    run(&mut p, &v, &[], secs(0.2), &mut at);
+    assert_eq!(m(&p), (0.0, 0.0, 0.0), "back, start: all play");
+    run(&mut p, &v, &[], secs(2.5), &mut at);
+    assert_eq!(m(&p), (0.0, 1.0, 1.0), "back, end: channel 2 and PULSE muted");
+}
+
 /// A scene saved before 0.20 (no 0.19 rows) leaves them to the patch: a
 /// morph to it brings back the patch's value (as last set by hand), not
 /// the value the scene before it had.

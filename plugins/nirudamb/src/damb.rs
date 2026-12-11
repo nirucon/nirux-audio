@@ -615,12 +615,12 @@ impl Damb {
     /// Advance the morph by `beats`.
     ///
     /// Continuous rows glide on an S-curve. Choices switch at one point:
-    /// the 0.18 rows (the mutes) as they always did, and the 0.19 rows
-    /// (FX type, Freeze, Space room, Breath Rate, PULSE mute and FX) at the
-    /// morph's start, except a switch to their first entry ("Off", or
-    /// unmuted for PULSE Mute), which waits for the morph's end, so an
-    /// effect being turned off is heard while its amounts glide down. The
-    /// FX slot, Freeze and Space fade on a switch, so neither clicks.
+    /// a mute (the channels' and PULSE's) unmutes at the morph's start and
+    /// mutes at its end; the other 0.19 choices (FX type, Freeze, Space
+    /// room, Breath Rate, PULSE FX) switch at the start, except a switch to
+    /// their first entry ("Off"), which waits for the end, so an effect
+    /// being turned off is heard while its amounts glide down. The FX slot,
+    /// Freeze and Space fade on a switch, so neither clicks.
     fn morph_step(&mut self, beats: f64) {
         if !self.morph_on {
             return;
@@ -640,9 +640,11 @@ impl Damb {
             let id = Self::scene_id(k);
             let (a, b) = (self.morph_from[k], self.morph_to[k]);
             let v = if PARAMS[id].is_stepped() {
-                let at_end = if k < SCENE_LEN {
-                    // Mutes: mute at the start, unmute at the end.
-                    b < a
+                let at_end = if k < SCENE_LEN || id == P_MUTE {
+                    // Mutes: a channel the scene brings in is unmuted at
+                    // the start, one it takes out is muted at the end, so
+                    // the two cross over the morph.
+                    b > a
                 } else {
                     b == 0.0 && a != 0.0
                 };

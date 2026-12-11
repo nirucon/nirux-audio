@@ -142,12 +142,13 @@ and a morph to a scene that does not hold a row goes back to the patch's
 value (the value the row last had by hand on a scene that does not hold
 it). STORE holds them all. Sources, voices, keys and play modes belong to
 the patch. Choosing a scene morphs to it over Morph (cut, a beat to 32
-bars, an S-curve): a channel the scene unmutes comes in at the start, one
-it mutes goes at the end. A 0.19 choice (FX type, Freeze,
-Space room, Breath Rate, PULSE Mute and FX) switches at the morph's start,
-except a switch to its first entry ("Off", or unmuted), which waits for
-the end, so an effect being turned off is heard while its amounts glide
-down; the FX slot, Freeze and Space fade on a switch, so none clicks. A control
+bars, an S-curve): a channel (or PULSE) the scene unmutes comes in at the
+start, one it mutes goes at the end, so they cross over the morph (before
+0.20 it was the other way round, a gap instead of an overlap). The other
+0.19 choices (FX type, Freeze, Space room, Breath Rate, PULSE FX) switch
+at the morph's start, except a switch to "Off", which waits for the end,
+so an effect being turned off is heard while its amounts glide down; the
+FX slot, Freeze and Space fade on a switch, so none clicks. A control
 moved by hand (or a learned controller, or a keyswitch) during a morph
 stays where the hand put it. Scene 1 is the patch as saved. The scenes
 live in the patch's data words, so they are saved with the project, the
