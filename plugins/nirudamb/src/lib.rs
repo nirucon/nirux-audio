@@ -18,6 +18,7 @@ pub mod master;
 pub mod masterfx;
 pub mod names;
 pub mod params;
+pub mod pulse;
 pub mod routing;
 pub mod sampler;
 pub mod stretch;
@@ -26,10 +27,13 @@ mod tests;
 #[cfg(test)]
 mod tests019;
 #[cfg(test)]
+mod tests_pulse;
+#[cfg(test)]
 mod tests_routing;
 pub mod texture;
 pub mod ui;
 pub mod ui2;
+pub mod ui_pulse;
 pub mod undo;
 
 use damb::Damb;
@@ -91,6 +95,16 @@ pub static FACTORY: &[&str] = &[
     include_str!("../presets/41-rusted-psalter.toml"),
     include_str!("../presets/42-distant-signal.toml"),
     include_str!("../presets/43-cathedral-breath.toml"),
+    include_str!("../presets/44-heartbeat-chamber.toml"),
+    include_str!("../presets/45-ritual-fire.toml"),
+    include_str!("../presets/46-procession-of-bones.toml"),
+    include_str!("../presets/47-foundry-clock.toml"),
+    include_str!("../presets/48-pressure-pump.toml"),
+    include_str!("../presets/49-precinct-tape.toml"),
+    include_str!("../presets/50-smoke-room-shuffle.toml"),
+    include_str!("../presets/51-distant-thunder.toml"),
+    include_str!("../presets/52-orbit-polymeter.toml"),
+    include_str!("../presets/53-ceremony-of-ash.toml"),
 ];
 
 pub const INFO: PluginInfo = PluginInfo {
@@ -121,18 +135,21 @@ pub const CHEEK_W: f32 = 22.0;
 
 pub const PAGES_PLUGIN: &[&str] = &[
     "MIX", "CH 1", "CH 2", "CH 3", "CH 4", "CH 5", "CH 6", "MASTER", "SCENES", "INPUT", "MIDI",
+    "PULSE", "P.FX",
 ];
 pub const PAGES_APP: &[&str] = &[
     "MIX", "CH 1", "CH 2", "CH 3", "CH 4", "CH 5", "CH 6", "MASTER", "SCENES", "INPUT", "MIDI",
-    "LIVE", "SETUP",
+    "PULSE", "P.FX", "LIVE", "SETUP",
 ];
 pub const PAGE_MIX: u8 = 0;
 pub const PAGE_MASTER: u8 = 7;
 pub const PAGE_SCENES: u8 = 8;
 pub const PAGE_INPUT: u8 = 9;
 pub const PAGE_MIDI: u8 = 10;
-pub const PAGE_LIVE: u8 = 11;
-pub const PAGE_SETUP: u8 = 12;
+pub const PAGE_PULSE: u8 = 11;
+pub const PAGE_PULSE_FX: u8 = 12;
+pub const PAGE_LIVE: u8 = 13;
+pub const PAGE_SETUP: u8 = 14;
 /// The scope slot holding the current page.
 pub const SCOPE_PAGE: usize = damb::scope::LEN;
 pub const SCOPE_LEN: usize = damb::scope::END;
@@ -597,6 +614,193 @@ fn input_page(add: Add) {
     );
 }
 
+fn pulse_page(add: Add) {
+    let page = PAGE_PULSE;
+    let x0 = CHEEK_W + 10.0;
+    let wfull = WIDTH_PX - 2.0 * x0;
+    add(
+        Widget::Display {
+            rect: R::new(x0, 96.0, wfull, 326.0),
+            id: ui_pulse::PULSE,
+        },
+        page,
+    );
+    let half = wfull * 0.45 - 4.0;
+    knob_group(
+        add,
+        x0,
+        430.0,
+        half,
+        "RHYTHM",
+        &[
+            (P_LEVEL, "Level"),
+            (P_SWING, "Swing"),
+            (P_HUMAN, "Humanize"),
+            (P_SEND_A, "Delay"),
+            (P_SEND_B, "Reverb"),
+        ],
+        38.0,
+        page,
+    );
+    let x1 = x0 + half + 8.0;
+    let w1 = wfull - half - 8.0;
+    add(
+        Widget::Group {
+            rect: R::new(x1, 430.0, w1, 104.0),
+            label: "LIVE",
+        },
+        page,
+    );
+    // Variation and Auto fill stacked on the left, Notes on the right.
+    let cw = (w1 - 36.0) / 2.0;
+    for (p, l, x, y) in [
+        (P_VAR, "Variation", x1 + 12.0, 462.0),
+        (P_FILL, "Auto fill", x1 + 12.0, 504.0),
+        (P_NOTES, "Notes", x1 + 24.0 + cw, 462.0),
+    ] {
+        add(
+            Widget::Switch {
+                param: p,
+                rect: R::new(x, y, cw, 22.0),
+                label: l,
+            },
+            page,
+        );
+    }
+}
+
+fn pulse_fx_page(add: Add) {
+    let page = PAGE_PULSE_FX;
+    let x0 = CHEEK_W + 10.0;
+    let wfull = WIDTH_PX - 2.0 * x0;
+    let half = wfull * 0.5 - 4.0;
+    let x1 = x0 + wfull * 0.5 + 4.0;
+    // The drum bus: four knobs and the saturation type at the right.
+    add(
+        Widget::Group {
+            rect: R::new(x0, 100.0, half, 104.0),
+            label: "DRUM BUS",
+        },
+        page,
+    );
+    let kw = half - 120.0;
+    for (i, (p, l)) in [
+        (P_SAT, "Saturate"),
+        (P_PUMP, "Pump"),
+        (P_SOFTEN, "Soften"),
+        (P_ROOM, "Room"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        knob(
+            add,
+            *p,
+            x0 + kw / 4.0 * (i as f32 + 0.5),
+            154.0,
+            40.0,
+            l,
+            page,
+        );
+    }
+    add(
+        Widget::Switch {
+            param: P_SAT_KIND,
+            rect: R::new(x0 + kw + 6.0, 146.0, 104.0, 22.0),
+            label: "Saturation",
+        },
+        page,
+    );
+    // Cassette and crush on the left, the old sampler on the right.
+    knob_group(
+        add,
+        x1,
+        100.0,
+        half * 0.5 - 4.0,
+        "CASSETTE AND CRUSH",
+        &[(P_WEAR, "Tape Wear"), (P_CRUSH, "Crush")],
+        40.0,
+        page,
+    );
+    let xs = x1 + half * 0.5 + 4.0;
+    let ws = half * 0.5 - 4.0;
+    add(
+        Widget::Group {
+            rect: R::new(xs, 100.0, ws, 104.0),
+            label: "OLD SAMPLER",
+        },
+        page,
+    );
+    for (p, l, y) in [(P_BITS, "Bits", 132.0), (P_RATE, "Rate", 176.0)] {
+        add(
+            Widget::Switch {
+                param: p,
+                rect: R::new(xs + 10.0, y, ws - 20.0, 20.0),
+                label: l,
+            },
+            page,
+        );
+    }
+    knob_group(
+        add,
+        x0,
+        212.0,
+        half,
+        "FILTER",
+        &[
+            (P_CUTOFF, "Cutoff"),
+            (P_RESO, "Resonance"),
+            (P_SWEEP, "Sweep"),
+            (P_SWEEP_RATE, "Sweep Rate"),
+        ],
+        40.0,
+        page,
+    );
+    knob_group(
+        add,
+        x1,
+        212.0,
+        half,
+        "FX SLOT (EACH VOICE'S FX SEND)",
+        &[
+            (P_FX_AMOUNT, "Amount"),
+            (P_FX_COLOR, "Color"),
+            (P_FX_MIX, "Mix"),
+        ],
+        40.0,
+        page,
+    );
+    add(
+        Widget::Group {
+            rect: R::new(x0, 324.0, wfull, 70.0),
+            label: "EFFECT",
+        },
+        page,
+    );
+    add(
+        Widget::Switch {
+            param: P_FX,
+            rect: R::new(x0 + 12.0, 356.0, wfull - 24.0, 26.0),
+            label: "",
+        },
+        page,
+    );
+    knob_group(
+        add,
+        x0,
+        402.0,
+        wfull,
+        "SENDS",
+        &[
+            (P_SEND_A, "Delay Send"),
+            (P_SEND_B, "Reverb Send"),
+            (P_LEVEL, "PULSE Level"),
+        ],
+        40.0,
+        page,
+    );
+}
+
 fn scenes_page(add: Add) {
     let page = PAGE_SCENES;
     let x0 = CHEEK_W + 10.0;
@@ -698,6 +902,8 @@ pub fn editor_spec() -> EditorSpec {
             },
             PAGE_MIDI,
         );
+        pulse_page(&mut add);
+        pulse_fx_page(&mut add);
         if app {
             add(
                 Widget::Display {
@@ -787,7 +993,23 @@ impl Plugin for NiruDamb {
         &live::STRING_KEYS
     }
     fn preset_strings() -> &'static [usize] {
-        &[0, 1, 2, 3, 4, 5, STR_IR]
+        &[
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            STR_IR,
+            STR_PULSE,
+            STR_PULSE + 1,
+            STR_PULSE + 2,
+            STR_PULSE + 3,
+            STR_PULSE + 4,
+            STR_PULSE + 5,
+            STR_PULSE + 6,
+            STR_PULSE + 7,
+        ]
     }
     fn instrument_input() -> bool {
         // The Input source and Resample: the track's audio, with no

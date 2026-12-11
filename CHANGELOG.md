@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.19.0 (2026-12-11)
+
+- NIRUDAMB: PULSE, a rhythm channel and a seventh strip on MIX. Eight dark
+  drum voices (frame drum, large ritual drum, low tom and taiko, bones and
+  sticks, chains and metal, sub heartbeat, industrial clank, distant hit
+  and thunder), four synthesized sounds each or a WAV (loaded off the
+  audio thread), NIRUBEAT kit import, per voice tune, decay, tone, drive,
+  pan, level, mute, choke group, velocity sensitivity and an FX send. A
+  step sequencer with 16 to 64 steps and a length per voice, four step
+  sizes, velocity, chance and ratchet per step, swing and humanize;
+  patterns per scene that change on the next bar, a fill and a variation.
+  A drum bus with tape or tube saturation, an old 12 or 8-bit sampler at
+  26, 22 or 11 kHz, crush, cassette wear (no crackle), pump, a resonant
+  filter with a tempo sweep, a short room, softened attacks, an FX slot
+  and sends to the master delay and reverb. Sample-accurate with the
+  host's transport and tempo, or the app's tempo, tap and MIDI clock. Run,
+  mute, fill and variation from keyswitches, pedals, the routing and the
+  computer keyboard; eight keys can play the voices live.
+- NIRUDAMB: an FX slot per channel (Grain Cloud, Abyss Pitch, Metal,
+  Ritual Voice, Reverse Swell, Spectral Freeze, Ring Mod, Wavefolder,
+  Decay); Distance, Shimmer Down, Freeze, Space (convolved rooms or your
+  own IR) and Breath on the master; the audio input as a source; Resample
+  of 1 to 16 bars into a looping sample; Stretch for samples.
+- NIRUDAMB: a key map on MIX and LIVE played with the mouse, KEYS (the
+  computer keyboard plays), a sound picker on each channel plate, an F1
+  help sheet, undo and redo, MIDI routing per device (app) or per MIDI
+  channel (plugin), pedal triggers with latch and learn. A laptop alone
+  plays a whole set.
+- NIRUDAMB: the mouse lands where it points at every window size and
+  scale (the editor took display coordinates as editor ones on MIX); every
+  page has a mouse test.
+- NIRUDAMB: 23 new patches: Live Input and Live Resample, eleven Effects
+  patches and ten Pulse patches; three patches got a quiet PULSE layer.
+- Kit: NIRUBEAT's step clock and drum building blocks moved into
+  `niruaudio::engines::beat` (NIRUBEAT renders bit-identical), with the
+  PULSE voices, the PULSE drum bus and NIRUBEAT kit reading. The clock
+  gained four-hit ratchets.
+
 ## 0.18.0 (2026-12-11)
 
 - NIRUDAMB, a new instrument and standalone app: a dark ambient scene

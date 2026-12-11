@@ -44,10 +44,10 @@ pub(crate) const GREEN: Rgb = Rgb(110, 200, 96);
 pub(crate) const AMBER: Rgb = Rgb(236, 170, 60);
 
 /// Key names for the keyswitch zone at its default place (C-1).
-pub static NOTE_NAMES: [(u8, &str); 24] = {
-    let mut t = [(0u8, ""); 24];
+pub static NOTE_NAMES: [(u8, &str); KS_KEYS] = {
+    let mut t = [(0u8, ""); KS_KEYS];
     let mut i = 0;
-    while i < 24 {
+    while i < KS_KEYS {
         t[i] = (i as u8, KS_NAMES[i]);
         i += 1;
     }
@@ -251,7 +251,7 @@ fn source_name(v: &[f32], c: usize) -> (&'static str, &'static str) {
     (SOURCES[s], VOICE_NAMES[s][vo])
 }
 
-fn edit(shared: &Shared, id: usize, v: f32) {
+pub(crate) fn edit(shared: &Shared, id: usize, v: f32) {
     shared.edit(id, v, Gesture::Single);
 }
 
@@ -269,7 +269,7 @@ fn set_page(shared: &Shared, p: u8) {
     }
 }
 
-fn meter_db(rms: f32) -> f32 {
+pub(crate) fn meter_db(rms: f32) -> f32 {
     20.0 * rms.max(1e-6).log10()
 }
 
@@ -310,6 +310,8 @@ pub(crate) struct Strip {
 pub(crate) struct MixLayout {
     pub(crate) top: R,
     pub(crate) strips: [Strip; CHANNELS],
+    /// PULSE, the seventh strip (its solo key is PLAY).
+    pub(crate) pulse: Strip,
     pub(crate) master: R,
     pub(crate) dark: (f32, f32, f32),
     pub(crate) mfader: R,
@@ -322,24 +324,29 @@ pub(crate) struct MixLayout {
     pub(crate) keymap: R,
 }
 
+/// A MIX strip's width (seven strips and the master).
+const STRIP_W: f32 = 98.0;
+
 pub(crate) fn mix_layout(r: R) -> MixLayout {
     let top = R::new(r.x + 10.0, r.y + 6.0, r.w - 20.0, 36.0);
     let sx = r.x + 12.0;
-    let sw = 112.0;
+    let sw = STRIP_W;
     let sy = r.y + 50.0;
-    let strips = std::array::from_fn(|i| {
-        let x = sx + i as f32 * (sw + 6.0);
+    let strip = |i: usize| {
+        let x = sx + i as f32 * (sw + 5.0);
         Strip {
             plate: R::new(x, sy, sw, 42.0),
-            open: R::new(x, sy, 22.0, 42.0),
-            ladder: R::new(x + 16.0, sy + 58.0, 10.0, 170.0),
-            fader: R::new(x + 44.0, sy + 50.0, 40.0, 186.0),
-            mute: R::new(x + 6.0, sy + 252.0, 48.0, 26.0),
-            solo: R::new(x + 58.0, sy + 252.0, 48.0, 26.0),
-            lamp: (x + sw - 10.0, sy + 10.0),
+            open: R::new(x, sy, 20.0, 42.0),
+            ladder: R::new(x + 12.0, sy + 58.0, 10.0, 170.0),
+            fader: R::new(x + 34.0, sy + 50.0, 40.0, 186.0),
+            mute: R::new(x + 4.0, sy + 252.0, 43.0, 26.0),
+            solo: R::new(x + 51.0, sy + 252.0, 43.0, 26.0),
+            lamp: (x + sw - 9.0, sy + 9.0),
         }
-    });
-    let mx = sx + 6.0 * (sw + 6.0) + 4.0;
+    };
+    let strips = std::array::from_fn(strip);
+    let pulse = strip(CHANNELS);
+    let mx = sx + 7.0 * (sw + 5.0) + 3.0;
     let master = R::new(mx, sy, r.right() - 12.0 - mx, 278.0);
     let dark = (master.cx(), sy + 72.0, 62.0);
     let mfader = R::new(master.x + 30.0, sy + 132.0, 40.0, 122.0);
@@ -352,6 +359,7 @@ pub(crate) fn mix_layout(r: R) -> MixLayout {
     MixLayout {
         top,
         strips,
+        pulse,
         master,
         dark,
         mfader,
@@ -392,7 +400,7 @@ fn draw_fader_slot(c: &mut Canvas, f: R, marks: &[(f32, &str)], p: &niruaudio::p
     }
 }
 
-fn draw_cap(c: &mut Canvas, cap: R, hot: bool) {
+pub(crate) fn draw_cap(c: &mut Canvas, cap: R, hot: bool) {
     c.rrect(cap.grow(1.5), 3.0, Rgb::BLACK, 0.7);
     c.gradient(cap, 2.5, Rgb(196, 190, 180), Rgb(110, 104, 96));
     c.rect(
@@ -412,7 +420,7 @@ fn draw_cap(c: &mut Canvas, cap: R, hot: bool) {
     }
 }
 
-fn ladder(c: &mut Canvas, r: R, db: f32, peak_db: f32, pal: &Palette) {
+pub(crate) fn ladder(c: &mut Canvas, r: R, db: f32, peak_db: f32, pal: &Palette) {
     let n = 14;
     let gap = 2.0;
     let h = (r.h - gap * (n - 1) as f32) / n as f32;
@@ -474,6 +482,16 @@ pub fn draw_background(id: u32, c: &mut Canvas, r: R, _pal: &Palette) {
                     c.circle(m.right() - 7.0, y, 2.2, Rgb(80, 78, 74), 1.0);
                 }
                 draw_fader_slot(c, s.fader, &FADER_MARKS, &PARAMS[ch(i, C_LEVEL)]);
+            }
+            {
+                let s = &l.pulse;
+                let m = R::new(s.plate.x - 2.0, s.plate.y - 4.0, s.plate.w + 4.0, 290.0);
+                c.rrect(m, 5.0, Rgb::BLACK, 0.45);
+                c.rrect_stroke(m, 5.0, ui2::PULSE_COLOR, 0.18, 1.0);
+                for y in [m.y + 6.0, m.bottom() - 6.0] {
+                    c.circle(m.right() - 7.0, y, 2.2, Rgb(80, 78, 74), 1.0);
+                }
+                draw_fader_slot(c, s.fader, &FADER_MARKS, &PARAMS[P_LEVEL]);
             }
             let m = l.master;
             c.rrect(m.grow(2.0), 6.0, Rgb::BLACK, 0.35);
@@ -537,6 +555,7 @@ pub fn draw(id: u32, c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         ui2::IN_INFO => ui2::draw_in_info(c, r, shared, pal),
         ui2::RS_INFO => ui2::draw_rs_info(c, r, shared, pal),
         ui2::ROUTING => ui2::draw_routing(c, r, shared, pal),
+        crate::ui_pulse::PULSE => crate::ui_pulse::draw(c, r, shared, pal),
         MIX => draw_mix(c, r, shared, pal),
         SCENES => draw_scenes(c, r, shared, pal),
         LEARN => draw_learn(c, r, shared, pal),
@@ -551,7 +570,7 @@ pub fn draw(id: u32, c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
     }
 }
 
-fn hot() -> Option<usize> {
+pub(crate) fn hot() -> Option<usize> {
     DRAG.lock().ok().and_then(|d| d.map(|d| d.0))
 }
 
@@ -669,16 +688,16 @@ fn draw_mix(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         );
         txt(
             c,
-            p.x + 27.0,
+            p.x + 25.0,
             p.y + 17.0,
-            12.0,
+            11.0,
             Align::Left,
             Rgb(28, 22, 18),
             &src.to_uppercase(),
         );
         txt(
             c,
-            p.x + 27.0,
+            p.x + 25.0,
             p.y + 33.0,
             9.5,
             Align::Left,
@@ -717,6 +736,7 @@ fn draw_mix(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         key_cap(c, s.mute, muted.then_some(RED), "MUTE", 9.0);
         key_cap(c, s.solo, solo.then_some(AMBER), "SOLO", 9.0);
     }
+    crate::ui_pulse::draw_strip(c, &l.pulse, &v, shared, pal, hot_id);
     // Master: Darkness, the master fader, the meters, the limiter lamp.
     let (dx, dy, ds) = l.dark;
     let p = &PARAMS[DARKNESS];
@@ -1402,8 +1422,10 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
         ui2::IN_INFO => ui2::in_info_look(shared),
         ui2::RS_INFO => ui2::rs_info_look(shared),
         ui2::ROUTING => ui2::routing_look(shared) ^ ui2::gen(),
+        crate::ui_pulse::PULSE => crate::ui_pulse::look(shared) ^ drag,
         MIX => {
             let mut parts = vec![gen, names_gen, data, drag];
+            parts.push(crate::ui_pulse::strip_look(shared));
             parts.push(ui2::keymap_look(shared));
             parts.push(ui2::picker_look());
             parts.push(STORE_ARMED.load(Ordering::Relaxed) as u64);
@@ -1514,7 +1536,7 @@ static DRAG: Mutex<Option<(usize, f32, f32, f32)>> = Mutex::new(None);
 static MOUSE_Y: Mutex<f32> = Mutex::new(0.0);
 static LAST_DOWN: Mutex<Option<(f32, f32, std::time::Instant)>> = Mutex::new(None);
 
-fn begin_drag(shared: &Shared, id: usize, y: f32, travel: f32) {
+pub(crate) fn begin_drag(shared: &Shared, id: usize, y: f32, travel: f32) {
     let n = PARAMS[id].to_normalized(shared.get(id));
     *DRAG.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, n, y, travel));
     shared.edit(id, shared.get(id), Gesture::Begin);
@@ -1534,6 +1556,11 @@ pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, r: R, shared: &Shared) -> 
             return ui2::routing_mouse(ev, x, y, r, shared);
         }
         MIX if ui2::picker_open() => return ui2::picker_mouse(ev, x, y, r, shared),
+        crate::ui_pulse::PULSE => {
+            if let Some(b) = crate::ui_pulse::mouse(ev, x, y, r, shared) {
+                return b;
+            }
+        }
         _ => {}
     }
     // The key map (MIX and LIVE).
@@ -1587,6 +1614,10 @@ pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, r: R, shared: &Shared) -> 
                         step(ch(i, C_LEVEL));
                         return true;
                     }
+                }
+                if l.pulse.fader.contains(x, y) || l.pulse.ladder.contains(x, y) {
+                    step(P_LEVEL);
+                    return true;
                 }
                 if (x - l.dark.0).hypot(y - l.dark.1) < l.dark.2 * 0.6 {
                     step(DARKNESS);
@@ -1673,6 +1704,37 @@ fn click(
                         edit(shared, pid, 0.0);
                     } else {
                         begin_drag(shared, pid, y, s.fader.h - 30.0);
+                    }
+                    return true;
+                }
+            }
+            {
+                let s = &l.pulse;
+                if s.plate.contains(x, y) {
+                    set_page(shared, crate::PAGE_PULSE);
+                    return true;
+                }
+                if s.mute.contains(x, y) {
+                    edit(
+                        shared,
+                        P_MUTE,
+                        if shared.get(P_MUTE) > 0.5 { 0.0 } else { 1.0 },
+                    );
+                    return true;
+                }
+                if s.solo.contains(x, y) {
+                    edit(
+                        shared,
+                        P_RUN,
+                        if shared.get(P_RUN) >= 0.5 { 0.0 } else { 1.0 },
+                    );
+                    return true;
+                }
+                if s.fader.contains(x, y) {
+                    if double {
+                        edit(shared, P_LEVEL, PARAMS[P_LEVEL].default);
+                    } else {
+                        begin_drag(shared, P_LEVEL, y, s.fader.h - 30.0);
                     }
                     return true;
                 }
@@ -2000,6 +2062,31 @@ pub fn key(ev: &KeyEvent, shared: &Shared) -> bool {
         edit(shared, pid, if shared.get(pid) > 0.5 { 0.0 } else { 1.0 });
         return true;
     }
+    // Shift+7: mute PULSE, Shift+8: run or stop it, Shift+9: a fill.
+    if ev.shift
+        && !ev.ctrl
+        && (0x37..=0x39).contains(&base)
+        && (keys || p == PAGE_LIVE || p == PAGE_MIX || p == crate::PAGE_PULSE)
+    {
+        match base {
+            0x37 => edit(
+                shared,
+                P_MUTE,
+                if shared.get(P_MUTE) > 0.5 { 0.0 } else { 1.0 },
+            ),
+            0x38 => edit(
+                shared,
+                P_RUN,
+                if shared.get(P_RUN) >= 0.5 { 0.0 } else { 1.0 },
+            ),
+            _ => {
+                shared.scope[scope::PULSE_FILL].set(1.0);
+                shared.wake();
+                shared.set_status("PULSE: FILL ON THE NEXT BAR");
+            }
+        }
+        return true;
+    }
     if keys {
         // The keys the piano leaves free.
         match (ev.key, base) {
@@ -2079,6 +2166,7 @@ pub fn help(id: u32, x: f32, y: f32, r: R, shared: &Shared) -> Option<String> {
     }
     let s = match id {
         ui2::ROUTING => return ui2::routing_help(x, y, r),
+        crate::ui_pulse::PULSE => return crate::ui_pulse::help(x, y, r),
         ui2::RS_INFO => "Resample: record into a channel as a loop",
         ui2::IN_INFO => "The audio input: level and gate",
         MIX if ui2::picker_open() => "Click a sound to load it",
@@ -2086,6 +2174,14 @@ pub fn help(id: u32, x: f32, y: f32, r: R, shared: &Shared) -> Option<String> {
             let l = mix_layout(r);
             if l.top.contains(x, y) {
                 "The patch playing and the next one"
+            } else if l.pulse.plate.contains(x, y) {
+                "PULSE, the rhythm: its pattern and bar; click for its page"
+            } else if l.pulse.solo.contains(x, y) {
+                "PULSE play or stop (with the transport)"
+            } else if l.pulse.mute.contains(x, y) {
+                "Mute PULSE"
+            } else if l.pulse.fader.contains(x, y) || l.pulse.ladder.contains(x, y) {
+                "PULSE level (double-click: -6 dB)"
             } else if l.strips.iter().any(|s| s.open.contains(x, y)) {
                 "This channel's page"
             } else if l.strips.iter().any(|s| s.plate.contains(x, y)) {

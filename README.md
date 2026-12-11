@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.18.0, thirty-two plugins and the NIRUMASTERLAB and NIRUDAMB apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.19.0, thirty-two plugins and the NIRUMASTERLAB and NIRUDAMB apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 
@@ -43,7 +43,7 @@ tracks and mixes.
 | [NIRUSHAPE](#nirushape) | Drawn volume, filter and pan shapes, trance gate, stutter and envelope follower, tempo synced or restarted by hits | CLAP, VST3 |
 | [NIRUREF](#niruref) | Reference tracks: loudness-matched A/B with your mix, tonal balance, loudness, dynamics, width and plain guidance | CLAP, VST3 |
 | [NIRUKEYS](#nirukeys) | Keyboard instruments: modelled grand and upright piano, a sampled grand (optional download), tine and reed electric pianos, tonewheel organ with a rotary speaker, and tape choir, strings and flute | CLAP, VST3 (instrument) |
-| [NIRUDAMB](#nirudamb) | Dark ambient scene console: six layered channels (drones, choirs, strings, brass, metal, sub, textures, your samples), morphing scenes and set lists, played live from a keyboard in a DAW or as a standalone app | App, CLAP, VST3 (instrument) |
+| [NIRUDAMB](#nirudamb) | Dark ambient scene console: six layered channels (drones, choirs, strings, brass, metal, sub, textures, your samples, the input) and PULSE, a dark rhythm channel, morphing scenes and set lists, played live from a keyboard or a laptop in a DAW or as a standalone app | App, CLAP, VST3 (instrument) |
 
 Every plugin has presets grouped by use, A/B compare, your own presets, and
 no latency unless it says so (NIRUVOC's resonance suppressor, NIRUMASTER's
@@ -684,7 +684,8 @@ each a source (a drone, a choir, strings, low brass, bowed metal, sub and
 tremor, a texture such as wind, a cistern, distant machinery, chains,
 rumble or breath, or your own WAV) with its own pitch, filter, drive, tape,
 pan, fader, two sends, mute and solo, a key range, a play mode (gate,
-latch or one-shot) and Evolve, slow seeded walks that keep it alive. A
+latch or one-shot) and Evolve, slow seeded walks that keep it alive, plus
+PULSE, a rhythm channel. A
 master bus with a tempo delay, a large dark reverb, chorus or drift,
 distortion, a filter sweep and tremolo synced from 1/32 to 16 bars, tape
 wow, flutter and optional hiss, and the Darkness macro. Ritual, industrial,
@@ -700,10 +701,37 @@ and sources), MIDI learn for any controller or footswitch, or the computer
 keyboard step through them, with click-free changes (the old patch rings
 out while the new one starts, nothing loads during the change). Velocity,
 pitch bend, mod wheel, sustain pedal and aftertouch are mapped to each
-channel. Main stereo out plus one stereo out per channel. 30 patches with
-their scenes in Ritual, Void, Cosmic, Noir, Industrial, Cathedral, Arctic
-and Live sets (an opening, a descent, a ritual peak, an afterglow and a
+channel. Main stereo out plus one stereo out per channel. 53 patches with
+their scenes in Ritual, Void, Cosmic, Noir, Industrial, Cathedral, Arctic,
+Live sets, Effects and Pulse, the Live sets (an opening, a descent, a ritual peak, an afterglow and a
 coda to play in order). [Notes](plugins/nirudamb/NOTES.md)
+
+**PULSE**, the rhythm channel (0.19), is a seventh strip on MIX: eight dark
+drum voices (frame drum, ritual drum, taiko, bones and sticks, chains,
+a sub heartbeat, industrial clank, distant thunder), each with four
+synthesized sounds or your own WAV, tune, decay, tone, drive, pan, level, a
+choke group and velocity sensitivity, or a NIRUBEAT kit imported. A step
+grid of 16 to 64 steps per voice (polymeter), velocity, chance and ratchet
+per step, swing and humanize; each scene names its pattern and changes it
+on the next bar, with a fill and a variation. Its own drum bus: tape or
+tube saturation, an old 12 or 8-bit sampler at 26, 22 or 11 kHz, crush,
+cassette wear, pump, a filter that sweeps in time, a short room, softened
+attacks, an effect from the FX slot and sends to the master. It follows
+the host's transport sample-accurately, or the app's tempo, tap and MIDI
+clock, and plays live from keys, keyswitches, pedals and the computer
+keyboard.
+
+![NIRUDAMB, the PULSE page](docs/screenshots/nirudamb-pulse.png)
+
+0.19 also brings an effect slot per channel (grain cloud, abyss pitch,
+metal, ritual voice, reverse swell, spectral freeze, ring mod, wavefolder,
+decay), Distance, Shimmer Down, Freeze, convolved Spaces and Breath on the
+master, the audio input as a source, Resample (bars of a channel, the
+master or the input into a looping sample), Stretch for samples, a key map
+you can play with the mouse, the computer keyboard as a keyboard (KEYS),
+a sound picker on each channel, F1 help, undo, routing several keyboards
+and pedal triggers, and 23 new patches. A laptop alone is enough to play
+a set.
 
 ![NIRUDAMB, the LIVE page of the app](docs/screenshots/nirudamb-live.png)
 

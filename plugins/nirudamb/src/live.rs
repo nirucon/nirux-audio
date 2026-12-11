@@ -40,6 +40,9 @@ pub struct PatchData {
     pub paths: [String; CHANNELS],
     /// The patch's own impulse response for Space (User IR), or "".
     pub ir: String,
+    /// PULSE's voice samples (mono) and their files.
+    pub pulse_samples: [Option<Arc<SampleData>>; PULSE_VOICES],
+    pub pulse_paths: [String; PULSE_VOICES],
 }
 
 pub struct Bank {
@@ -54,6 +57,8 @@ pub struct Inbox {
     /// A new sample per channel for the current patch (`Some(None)`:
     /// no sample).
     pub samples: [Option<Option<Arc<SampleData>>>; CHANNELS],
+    /// A new sample per PULSE voice (`Some(None)`: the synthesized sound).
+    pub pulse_samples: [Option<Option<Arc<SampleData>>>; PULSE_VOICES],
     /// Banks the audio thread let go of, dropped by the loader.
     pub trash: Vec<Arc<Bank>>,
     /// Channels whose new sample is a fresh Resample loop: the audio
@@ -251,8 +256,24 @@ pub fn write_set(name: &str, refs: &[String]) -> String {
 
 /// Text slot keys (`Plugin::strings`).
 pub const STRING_KEYS: [&str; STR_COUNT] = [
-    "sample1", "sample2", "sample3", "sample4", "sample5", "sample6", "set_list", "entry",
+    "sample1",
+    "sample2",
+    "sample3",
+    "sample4",
+    "sample5",
+    "sample6",
+    "set_list",
+    "entry",
     "space_ir",
+    "pulse_sample1",
+    "pulse_sample2",
+    "pulse_sample3",
+    "pulse_sample4",
+    "pulse_sample5",
+    "pulse_sample6",
+    "pulse_sample7",
+    "pulse_sample8",
+    "pulse_kit_import",
 ];
 
 fn hex_words(text: &str) -> Vec<u32> {
@@ -271,17 +292,27 @@ fn hex_words(text: &str) -> Vec<u32> {
 /// missing).
 fn to_patch(p: &Preset, cache: &mut SampleCache) -> PatchData {
     let mut paths: [String; CHANNELS] = Default::default();
+    let mut pulse_paths: [String; PULSE_VOICES] = Default::default();
     let mut ir = String::new();
     for (k, v) in p.strings.iter() {
         if let Some(i) = STRING_KEYS[..CHANNELS].iter().position(|s| s == k) {
             paths[i] = preset::resolve_path(v, p.path.as_deref().and_then(Path::parent));
+        }
+        if let Some(i) = STRING_KEYS[STR_PULSE..STR_PULSE + PULSE_VOICES]
+            .iter()
+            .position(|s| s == k)
+        {
+            pulse_paths[i] = preset::resolve_path(v, p.path.as_deref().and_then(Path::parent));
         }
         if k == STRING_KEYS[STR_IR] {
             ir = preset::resolve_path(v, p.path.as_deref().and_then(Path::parent));
         }
     }
     let samples = std::array::from_fn(|i| cache.get(&paths[i]));
+    let pulse_samples = std::array::from_fn(|i| cache.get_mono(&pulse_paths[i]));
     PatchData {
+        pulse_samples,
+        pulse_paths,
         name: p.name.clone(),
         values: p.values.clone(),
         data: p.data.as_deref().map(hex_words),
@@ -316,6 +347,31 @@ impl SampleCache {
                 None
             }
         }
+    }
+
+    /// A sample mixed to mono (PULSE's voices), kept under its own key.
+    pub fn get_mono(&mut self, path: &str) -> Option<Arc<SampleData>> {
+        if path.is_empty() {
+            return None;
+        }
+        let key = format!("{path}\u{0}mono");
+        if let Some(s) = self.map.get(&key) {
+            return Some(s.clone());
+        }
+        let st = self.get(path)?;
+        let l: Vec<f32> = if st.r.len() == st.l.len() {
+            st.l.iter().zip(&st.r).map(|(a, b)| 0.5 * (a + b)).collect()
+        } else {
+            st.l.clone()
+        };
+        let m = Arc::new(SampleData {
+            l,
+            r: Vec::new(),
+            rate: st.rate,
+            path: st.path.clone(),
+        });
+        self.map.insert(key, m.clone());
+        Some(m)
     }
 
     /// Forget samples nothing else holds.
@@ -420,6 +476,10 @@ pub fn run_loader(shared: Arc<Shared>, hand: Arc<Handoff>, factory: &'static [&'
                         shared.set_string(STR_SAMPLE + i, path);
                         last[STR_SAMPLE + i] = path.clone();
                     }
+                    for (i, path) in p.pulse_paths.iter().enumerate() {
+                        shared.set_string(STR_PULSE + i, path);
+                        last[STR_PULSE + i] = path.clone();
+                    }
                     shared.set_string(STR_IR, &p.ir);
                     let mut mark = shared.preset.lock().unwrap_or_else(|e| e.into_inner());
                     mark.name = p.name.clone();
@@ -442,6 +502,18 @@ pub fn run_loader(shared: Arc<Shared>, hand: Arc<Handoff>, factory: &'static [&'
                     }
                     hand.pending.store(true, Ordering::Release);
                     last[STR_SAMPLE + i] = p;
+                }
+            }
+            for v in 0..PULSE_VOICES {
+                let i = STR_PULSE + v;
+                let p = now.get(i).cloned().unwrap_or_default();
+                if p != last[i] {
+                    let s = cache.get_mono(&p);
+                    if let Ok(mut inbox) = hand.inbox.lock() {
+                        inbox.pulse_samples[v] = Some(s);
+                    }
+                    hand.pending.store(true, Ordering::Release);
+                    last[i] = p;
                 }
             }
             let set = now.get(STR_SET).cloned().unwrap_or_default();

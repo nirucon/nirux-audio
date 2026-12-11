@@ -42,6 +42,42 @@ fn main() {
                 words[base_w + 1 + k] = v[*id].to_bits();
             }
         }
+        // PULSE (0.19): `pulse1` .. `pulse8`, `pulse_var`, `pulse_fill`
+        // (patterns as text, see `pulse::pattern_words`) and
+        // `pulse_scenes` (the pattern of each scene, "-" for none).
+        let mut pulse_used = false;
+        let mut pulse_words = vec![0u32; DATA_LEN - PULSE_MAP];
+        for p in 0..PULSE_PATTERNS {
+            let key = match p {
+                PAT_VAR => "pulse_var".to_string(),
+                PAT_FILL => "pulse_fill".to_string(),
+                _ => format!("pulse{}", p + 1),
+            };
+            if let Some(t) = header.get(&key) {
+                let w = nirudamb::pulse::pattern_words(t)
+                    .unwrap_or_else(|e| panic!("{path}: {key}: {e}"));
+                let b = nirudamb::pulse::pattern_base(p) - PULSE_MAP;
+                pulse_words[b..b + PAT_WORDS].copy_from_slice(&w);
+                pulse_used = true;
+            }
+        }
+        if let Some(t) = header.get("pulse_scenes") {
+            for (s, item) in t.split_whitespace().enumerate().take(SCENE_COUNT) {
+                pulse_words[s] = match item {
+                    "-" => nirudamb::pulse::MAP_NONE,
+                    n => n
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|n| (1..=8).contains(n))
+                        .unwrap_or_else(|| panic!("{path}: pulse_scenes {n}?")),
+                };
+            }
+            pulse_used = true;
+        }
+        if pulse_used {
+            words.resize(PULSE_MAP, 0);
+            words.extend_from_slice(&pulse_words);
+        }
         let hex: String = words.iter().map(|w| format!("{w:08x}")).collect();
         let mut out = String::new();
         let mut done = false;

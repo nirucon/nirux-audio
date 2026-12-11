@@ -2,7 +2,8 @@
 
 NIRUDAMB ("niru dark ambient"), "DARK AMBIENT SCENE CONSOLE": an
 instrument for building and playing a whole dark ambient piece from six
-layered channels, in a DAW or as a standalone app on stage. Ritual and
+layered channels and PULSE, a rhythm channel, in a DAW or as a standalone
+app on stage. Ritual and
 industrial dark ambient, cosmic and psychedelic long-form ambient and noir
 dark ambient, by genre character only: every sound is synthesized here (or
 is your own sample), no artist's sounds, names or presets are copied, and
@@ -14,18 +15,29 @@ pixels.
 
 | File | Contents |
 | --- | --- |
-| `src/params.rs` | The parameter table (33 master rows, then 24 per channel; append only, each with a hover help line), the choice lists, what a scene stores and the data word layout |
+| `src/params.rs` | The parameter table (33 master rows, 24 per channel, then the 0.19 rows: the master's new stages, Input, Resample, five per channel for the FX slot and Stretch, PULSE's 27 rows and 11 per PULSE voice; append only, each with a hover help line), the choice lists, what a scene stores and the data word layout |
 | `src/channel.rs` | One channel: its source engines, notes and play modes, Evolve, the strip (filter, drive, tape, pan, level, mute, sends) and its meters |
 | `src/texture.rs` | The six textures: wind, cistern, distant machinery, chains, deep rumble and breath |
 | `src/sampler.rs` | The Sample source: a WAV played from the keys in six ways |
 | `src/master.rs` | The master bus: delay (send A), reverb (send B), modulation, distortion, sweep, tremolo, tape, wow and flutter, hiss, Darkness, width and the limiter |
 | `src/damb.rs` | The whole instrument on the audio thread: two cores of six channels, patches and scenes, keyswitches, MIDI learn, the block loop |
 | `src/live.rs` | Patches, banks and set lists, and the loader thread that reads files and samples |
+| `src/fx.rs` | The FX slot: one effect per channel (and one for PULSE) |
+| `src/masterfx.rs` | The master's 0.19 stages: Distance, Shimmer Down, Freeze, Space and Breath |
+| `src/stretch.rs` | Time stretch for the Sample source |
+| `src/pulse.rs` | PULSE on the audio thread: the pattern data words, the bar-by-bar pattern choice (scene, fill, variation), the step clock, the voices' drive, pan, level, choke and FX send, the drum bus and the sends |
+| `src/routing.rs` | MIDI routing: per device in the app, per MIDI channel in the plugin |
+| `src/undo.rs` | Undo and redo of editor edits |
+| `src/ui2.rs` | The key map, the sound picker, the F1 sheet, the MIDI page (routing and pedal triggers), Input and Resample |
+| `src/ui_pulse.rs` | The PULSE page (step grid and voice panel), its MIX strip, NIRUBEAT kit import |
+| `src/ui_setup.rs` | The app's SETUP page |
 | `src/ui.rs` | The console: the MIX page, the scene and set list page, MIDI learn, the standalone app's LIVE and SETUP pages |
 | `src/lib.rs` | Plugin info, presets, the editor layout, the `Plugin` implementation |
 | `src/bin/nirudamb.rs` | The standalone app |
 | `examples/scenes.rs` | Writes the scenes of the factory presets into their data line |
 | `src/tests.rs` | Engine, live and editor tests and a listening aid |
+| `src/tests019.rs`, `src/tests_routing.rs` | Tests of the 0.19 additions |
+| `src/tests_pulse.rs` | PULSE: timing, patterns, live control, samples, clicks, allocation, cost |
 
 The sources are the suite's own engines, shared through
 `niruaudio::engines` (the `engines` feature) rather than copied: the drone
@@ -38,6 +50,13 @@ stage of their own, since a channel strip and the master bus take over.
 The tape stage and the dark reverb are NIRUDRONE's (originally NIRUTAPE and
 NIRUVERB), the distortion curve is a soft asymmetric shaper in the spirit
 of NIRUDIST's, the textures and the sampler are new.
+
+PULSE runs on NIRUBEAT's drum building blocks and step clock, moved into
+the kit in 0.19 (`niruaudio::engines::beat`: `inst`, `clock`, plus the
+PULSE voices in `pulse`, the drum bus in `pulse_fx` and NIRUBEAT kit
+reading in `kitfile`). NIRUBEAT plays the same code and renders
+bit-identical to 0.18 (316 sounds hashed before and after, its 30 golden
+renders unchanged).
 
 ## The sound
 
@@ -221,6 +240,109 @@ nirudamb [--no-gui] [--backend auto|jack|alsa|null] [--device ID]
          [--set FILE] [--record FILE.wav] [--list-devices] [--list-midi]
 ```
 
+## 0.19: more to play
+
+* **Key map** on MIX and LIVE: the keyboard with each channel's key range
+  as a coloured lane, the keyswitch zone and PULSE's live keys named; click
+  or drag on a key to play (lower on the key is louder).
+* **KEYS**: the computer keyboard plays (A to ' white keys, W to P black
+  keys, Z X octave, C V velocity, Shift+1 to 6 mutes, Shift+7 to 9 PULSE
+  mute, run and fill, Space tap, Esc panic). Off, the keyboard is the
+  host's. A laptop alone is a whole rig: KEYS, the key map, the mouse or
+  touchpad, scenes on 1 to 8, patches on `[` `]`.
+* **Sound picker**: the sound name on a channel plate opens a list of every
+  source and voice.
+* **Input**: the audio input as a channel source (gain and gate on the
+  INPUT page) through the channel's strip and FX: Stereo, Mono, Left or
+  Right always, Keyed and Keyed mono only while the channel's keys are
+  held.
+* **Resample**: records 1 to 16 bars of a channel, the master or the input
+  on the next bar line and loads it as a looping sample on a channel. The
+  loader thread writes the WAV to
+  `~/.local/share/nirux-audio/nirudamb/resampled/`, so the patch keeps it.
+* **F1**: a help sheet of every key and mouse action.
+* **Undo and redo** (Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y) of editor edits.
+* **FX slot** per channel: Grain Cloud, Abyss Pitch, Metal, Ritual Voice,
+  Reverse Swell, Spectral Freeze, Ring Mod, Wavefolder, Decay, with
+  Amount, Color and Mix. Switching it crossfades.
+* **Master**: Distance (far away), Shimmer Down (a reverb falling an octave
+  each time), Freeze (the reverb or the whole mix held to play over),
+  Space (convolved rooms: Cistern, Crypt, Iron Tank, Cathedral or your
+  own impulse response) and Breath
+  (a slow pump in time).
+* **Stretch** for the Sample source, 2x to 50x.
+* **Routing**: in the app, the SETUP page routes each MIDI device to
+  channels 1 to 6, PULSE and Global (keyswitches, learn, program change).
+  In a host, the MIDI page picks the MIDI channels each NIRUDAMB channel
+  and PULSE hears. In REAPER, give each keyboard its own MIDI channel (or
+  map its input to a channel on the track) and route them there.
+* **Pedal triggers** (MIDI page): a pedal or any CC starts a channel (a
+  key and velocity, latch or held) or runs PULSE or a fill; LEARN, then
+  press the pedal.
+
+## PULSE, the rhythm channel
+
+A seventh strip on MIX: a play light, the pattern and the beat in the bar,
+a level fader, MUTE and PLAY. The plate opens the PULSE page.
+
+**Voices**: frame drum, large ritual drum, low tom and taiko, bones and
+sticks, chains and metal, sub heartbeat, industrial clank, and distant hit
+and thunder. Each has four synthesized sounds or its own WAV (from the
+NIRUSAMPLE library or any folder; it loads on the loader thread), and
+tune, decay, tone, drive, pan, level, mute, a choke group (A, B, C: a hit
+cuts the others of its group), velocity sensitivity and an FX send. IMPORT
+KIT takes the samples of a NIRUBEAT kit for the eight voices (a kick goes
+to the heartbeat, a gong to the thunder, and so on).
+
+**Patterns**: eight patterns plus a variation and a fill per patch, 16
+steps by default and up to 64, each voice with its own length
+(polymeter), at 1/16, 1/8, 1/16 triplets or 1/32. A step has a velocity
+(7 levels), a chance (100, 75, 50 or 25 %) and a ratchet (a flam, two or
+three hits). Swing and Humanize (timing up to 12 ms late and velocity
+spread, seeded, so a song plays the same every time). The patterns live
+in the patch's data words (`params::PULSE_PAT_BASE`), not in parameters.
+
+**Scenes**: each scene names its pattern (or none). A scene change takes
+the new pattern at the next bar line; what rings goes on ringing, so
+nothing clicks. Variation plays instead of the scene's pattern always,
+every second or every fourth bar; Auto fill plays the fill on the last
+bar of every 4, 8 or 16; FILL (the button, Shift+9, keyswitch 26 or a
+pedal) plays it on the next bar once.
+
+**The PULSE page**: the grid of 8 voices and 16 steps (four pages for 64).
+Click a step to set or clear it, drag to paint, scroll on a step for its
+velocity. The tools: STEP (on or off), VEL (the height in the cell is the
+velocity, drag across to draw a curve), PROB and RATCHET (a click steps
+through them). The voice names select a voice (and play it); M mutes it,
+`-` and `+` (or the wheel) set its length. Beside the grid, the selected
+voice: its sound, the knobs, the choke group and the sample. Below,
+Level, Swing, Humanize, the sends, Variation, Auto fill and Notes. Every
+action works with a left click, a drag or the wheel.
+
+**PULSE FX** (its own page): drum bus saturation (tape or tube), an old
+sampler (12 or 8 bits, 26, 22 or 11 kHz with the aliasing and its dull
+filter), Crush (bitcrush and decimate), cassette Tape Wear (wow, flutter,
+dropouts and dull highs, no crackle), Pump (lo-fi compressor), a resonant
+filter with a sweep in time (1/32 to 16 bars), a short Room and Soften
+(rounder attacks). One effect from the FX slot list for what the voices
+send to it, and sends to the master delay and reverb (and through them
+Shimmer, Space and Freeze).
+
+**Live**: Play (the button, PLAY on the strip, Shift+8, keyswitch 25 or a
+pedal); PULSE runs while the host's transport plays and follows its tempo
+and song position (loops included). In the app it always runs, on the
+app's own tempo, tap tempo or MIDI clock. Notes (Off, C0, C1, C2 or C3):
+eight keys from there play the voices with velocity (those keys then do
+not reach the channels). The app's routing has a PULSE column, the plugin's
+MIDI page a PULSE row, and the pedal triggers PULSE RUN and PULSE FILL.
+
+**Timing**: hits land on their sample: the clock works out each step's
+sample from the song position inside each 64-sample chunk, and the chunk
+is split at bar lines so a pattern change is exact. Tested at 60, 97.3,
+128 and 174 BPM with blocks of 64, 256 and odd mixed sizes (the same hits
+at every block size), across a tempo change and a jump backwards.
+PULSE assumes 4/4 bars.
+
 ## Presets
 
 30 patches, each with three or four stored scenes (written as changes in
@@ -237,6 +359,21 @@ an arc to play in order, each with scenes that build or fade). The rig
 settings (keyswitch zone, MIDI channel, program change mode, tempo) are
 not part of a patch.
 
+0.19 added Live Input and Live Resample (Live sets), eleven Effects
+patches built on the FX slot and the new master stages (Grain Reliquary,
+Abyssal Psalm, Iron Lung, Throat of the Earth, Backward Liturgy, Frozen
+Hymn, Ring of Saturn, Folded Dark, Rusted Psalter, Distant Signal,
+Cathedral Breath) and ten Pulse patches with rhythm in their scenes:
+Heartbeat Chamber, Ritual Fire, Procession of Bones, Foundry Clock,
+Pressure Pump, Precinct Tape, Smoke Room Shuffle, Distant Thunder, Orbit
+Polymeter and Ceremony of Ash (one drum, then the drums arrive, rise, break
+and leave over eight scenes). Bone Procession, Chain Gang and Live Ritual
+Peak got a quiet PULSE layer. A preset writes PULSE patterns as text
+(`pulse1 = "res=1/16 v6=6..4............"`, one character a step: `.`
+off, `1` to `7` velocity, `a` to `g` at 50 %, `A` to `G` a two-hit
+ratchet) and `pulse_scenes = "- 1 1 2 2 1 - -"`; the scenes example turns
+them into the data line. 53 patches in all.
+
 ## Cost
 
 All six channels playing a four-note chord with every strip and master
@@ -249,6 +386,18 @@ of a second skips its engines. The default patch (three channels) costs
 well under that. No latency.
 
 ## Tests
+
+PULSE (`tests_pulse.rs`): hits on their sample at four tempos and three
+block patterns and the same hits at each, a tempo change and a host
+loop, nothing while the transport or PULSE is stopped, per-voice lengths
+(3, 4 and 5 steps over 60), velocity, chance, ratchets and swing,
+repeatable humanize, a scene change on the next bar and a scene without
+rhythm, fill (asked and automatic), variation, the fill keyswitch, live
+notes at their sample, every voice and sound finite and below full scale,
+a WAV loaded off the audio thread and played without allocating, NIRUBEAT
+kit import, fast pattern, scene, fill, effect and mute changes for 20 s
+(no allocation, no click, everything rings out and goes idle), mute and
+panic fade instead of cutting, the Pulse patches play, and the cost.
 
 `cargo test -p nirudamb --release`: silence without notes, every source
 and voice sounds and stays below full scale, the same sound at any block
@@ -270,6 +419,12 @@ changes and keyswitches from the keyboard, the keyboard unplugged and
 plugged in again (it reconnected), recording to WAV.
 
 ## Limits
+
+* PULSE counts in 4/4 bars. Its patterns are not part of a scene's morph:
+  a scene names a pattern, which starts on the next bar.
+* The 0.19 parameters (FX slot, master stages, Stretch, PULSE's settings)
+  are patch settings, not stored per scene.
+* PULSE has no output of its own; it plays on the main out.
 
 * The sampler holds one sample per channel; a sample loads on the loader
   thread when it is chosen or when a set list is opened (a patch change

@@ -722,7 +722,13 @@ fn presets_are_complete_and_unique() {
             .data
             .clone()
             .unwrap_or_else(|| panic!("{}: no scenes", p.name));
-        assert_eq!(data.len(), LEARN_BASE * 8, "{}", p.name);
+        // Patches with PULSE patterns carry the data up to its end.
+        let want = if text.contains("pulse_scenes") {
+            DATA_LEN
+        } else {
+            LEARN_BASE
+        };
+        assert_eq!(data.len(), want * 8, "{}", p.name);
         let word = |i: usize| u32::from_str_radix(&data[i * 8..i * 8 + 8], 16).unwrap();
         assert_eq!(word(0), 1, "{}: scene 1", p.name);
         for (k, id) in SCENE_IDS.iter().enumerate() {
@@ -745,7 +751,7 @@ fn presets_are_complete_and_unique() {
             cats.push(p.category);
         }
     }
-    assert!((25..=45).contains(&FACTORY.len()));
+    assert!((25..=60).contains(&FACTORY.len()));
     for c in [
         "Ritual",
         "Void",
@@ -756,6 +762,7 @@ fn presets_are_complete_and_unique() {
         "Arctic",
         "Live sets",
         "Effects",
+        "Pulse",
     ] {
         assert!(cats.iter().any(|x| x == c), "{c}");
     }
@@ -771,7 +778,14 @@ fn presets_are_level_matched_and_distinct() {
         let pr = niruaudio::preset::parse_preset(&PARAMS, text, true);
         let (mut p, v) = with_preset(&pr.name);
         let ev = chord(0, &[36, 43, 48, 55]);
-        let (l, r) = render(&mut p, &v, &ev, secs(len));
+        // The transport running, so PULSE plays where a patch has it.
+        let t = Transport {
+            playing: true,
+            tempo: 100.0,
+            beats: Some(0.0),
+            ..Default::default()
+        };
+        let (l, r) = render_blocks(&mut p, &v, &ev, secs(len), &[256], t);
         let from = secs(len * 0.5);
         let both: Vec<f32> = l[from..].iter().chain(&r[from..]).cloned().collect();
         let level = db(rms(&both));
@@ -836,6 +850,14 @@ fn the_editor_fits_and_uses_every_parameter() {
     for c in 0..CHANNELS {
         used[ch(c, C_LEVEL)] = true;
         used[ch(c, C_VOICE)] = true;
+    }
+    // The PULSE page and strip draw run, mute and the voices themselves.
+    used[P_RUN] = true;
+    used[P_MUTE] = true;
+    for v in 0..PULSE_VOICES {
+        for r in 0..PV_STRIDE {
+            used[pv(v, r)] = true;
+        }
     }
     for w in &spec.widgets {
         match w {
@@ -1153,7 +1175,14 @@ fn it_calms_down_after_a_fuzz() {
                 for _ in 0..3 {
                     let id = (f() * COUNT as f32) as usize % COUNT;
                     let pi = &PARAMS[id];
-                    v[id] = pi.sanitize(pi.min + (pi.max - pi.min) * f());
+                    let mut x = pi.sanitize(pi.min + (pi.max - pi.min) * f());
+                    // A release of up to 60 s rings that long by design
+                    // (a released voice keeps the release it was given):
+                    // the fuzz looks for stuck notes, so it keeps them short.
+                    if pi.key.ends_with("_release") {
+                        x = x.min(4000.0);
+                    }
+                    v[id] = x;
                 }
                 let k = (f() * 127.0) as u8;
                 let ns = [Note {
@@ -1344,7 +1373,7 @@ mod mouse {
         }
 
         /// A logical point in the window's device pixels.
-        fn dev(&self, x: f32, y: f32) -> (f32, f32) {
+        pub fn dev(&self, x: f32, y: f32) -> (f32, f32) {
             let s = self.ed.scale();
             let (ox, oy) = self.ed.logical_point(0.0, 0.0);
             ((x - ox) * s, (y - oy) * s)
@@ -1741,6 +1770,113 @@ mod mouse {
     }
 
     #[test]
+    fn the_pulse_page_answers_the_mouse_at_every_scale_and_size() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        use crate::pulse;
+        use crate::ui_pulse as up;
+        let r = display_rect(up::PULSE);
+        let l = up::layout(r);
+        for shown in SHOWN {
+            let mut d = Driver::new(shown, false);
+            let what = format!("{shown:?} (scale {})", d.ed.scale());
+            every_widget_on(&mut d, crate::PAGE_PULSE as usize, &what);
+            every_widget_on(&mut d, crate::PAGE_PULSE_FX as usize, &what);
+            d.go(crate::PAGE_PULSE as usize);
+            up::set_edit_pattern(2);
+            up::set_tool(0);
+            let cell = |v: usize, s: usize| {
+                (
+                    l.grid.x + (s as f32 + 0.5) * l.cell_w,
+                    l.grid.y + (v as f32 + 0.5) * l.cell_h,
+                )
+            };
+            // A click sets a step, a second clears it.
+            let (x, y) = cell(1, 3);
+            d.click(x, y);
+            assert!(pulse::step(&d.shared, 2, 1, 3).vel > 0, "click {what}");
+            d.click(x, y);
+            assert_eq!(pulse::step(&d.shared, 2, 1, 3).vel, 0, "click again {what}");
+            // A drag along a row paints it.
+            let (ax, ay) = cell(4, 0);
+            let (bx, _) = cell(4, 7);
+            let (da, db) = (d.dev(ax, ay), d.dev(bx, ay));
+            d.ed.mouse_move(da.0, da.1);
+            d.ed.mouse_down(1, da.0, da.1, false);
+            for k in 1..=12 {
+                let t = k as f32 / 12.0;
+                d.ed.mouse_move(da.0 + (db.0 - da.0) * t, da.1);
+            }
+            d.ed.mouse_up(1);
+            d.ed.tick();
+            for s in 0..8 {
+                assert!(
+                    pulse::step(&d.shared, 2, 4, s).vel > 0,
+                    "paint step {s} {what}"
+                );
+            }
+            // The wheel on a step sets its velocity.
+            let (x, y) = cell(4, 2);
+            let v0 = pulse::step(&d.shared, 2, 4, 2).vel;
+            let (dx, dy) = d.dev(x, y);
+            d.ed.mouse_move(dx, dy);
+            d.ed.wheel(-1.0, false);
+            d.ed.tick();
+            assert_ne!(pulse::step(&d.shared, 2, 4, 2).vel, v0, "wheel {what}");
+            // VEL: the height in the cell.
+            d.click(l.tools[1].cx(), l.tools[1].cy());
+            let (x, _) = cell(4, 5);
+            d.click(x, l.grid.y + 4.0 * l.cell_h + 3.0);
+            assert_eq!(pulse::step(&d.shared, 2, 4, 5).vel, 7, "VEL top {what}");
+            d.click(l.tools[0].cx(), l.tools[0].cy());
+            // Patterns, voices, run, scene map, step pages and lengths.
+            d.click(l.pats[5].cx(), l.pats[5].cy());
+            assert_eq!(up::edit_pattern(), 5, "pattern {what}");
+            d.click(l.names[6].cx(), l.names[6].cy());
+            assert_eq!(up::selected_voice(), 6, "voice {what}");
+            let run0 = d.shared.get(P_RUN);
+            d.click(l.run.cx(), l.run.cy());
+            assert_ne!(d.shared.get(P_RUN), run0, "run {what}");
+            let m0 = pulse::scene_pattern(&d.shared, 3);
+            d.click(l.scenes[3].cx(), l.scenes[3].cy());
+            assert_ne!(pulse::scene_pattern(&d.shared, 3), m0, "scene map {what}");
+            let (_, lens0) = pulse::header(&d.shared, 5);
+            d.click(l.len_up[2].cx(), l.len_up[2].cy());
+            assert_eq!(
+                pulse::header(&d.shared, 5).1[2],
+                lens0[2] + 1,
+                "length {what}"
+            );
+            d.click(l.pages[1].cx(), l.pages[1].cy());
+            let (x, y) = cell(0, 0);
+            d.click(x, y);
+            assert!(pulse::step(&d.shared, 5, 0, 16).vel > 0, "page 2 {what}");
+            d.click(l.pages[0].cx(), l.pages[0].cy());
+            // The voice panel: a sound, a knob, the choke group.
+            let id = pv(6, PV_VARIANT);
+            let seg = l.variants.w / 4.0;
+            d.click(l.variants.x + seg * 2.5, l.variants.cy());
+            assert_eq!(d.shared.get(id), 2.0, "sound {what}");
+            let (kx, ky, row) = l.knobs[1];
+            let k0 = d.shared.get(pv(6, row));
+            d.drag(kx, ky, -40.0);
+            assert_ne!(d.shared.get(pv(6, row)), k0, "knob {what}");
+            d.click(l.choke.x + l.choke.w * 0.6, l.choke.cy());
+            assert_eq!(d.shared.get(pv(6, PV_CHOKE)), 2.0, "choke {what}");
+            // The MIX strip: PLAY and MUTE.
+            d.go(crate::PAGE_MIX as usize);
+            let ml = ui::mix_layout(display_rect(ui::MIX));
+            let r0 = d.shared.get(P_RUN);
+            d.click(ml.pulse.solo.cx(), ml.pulse.solo.cy());
+            assert_ne!(d.shared.get(P_RUN), r0, "PLAY on MIX {what}");
+            let m0 = d.shared.get(P_MUTE);
+            d.click(ml.pulse.mute.cx(), ml.pulse.mute.cy());
+            assert_ne!(d.shared.get(P_MUTE), m0, "MUTE on MIX {what}");
+            d.click(ml.pulse.plate.cx(), ml.pulse.plate.cy());
+            assert_eq!(d.page(), crate::PAGE_PULSE as usize, "plate {what}");
+        }
+    }
+
+    #[test]
     fn every_setup_control_answers_the_mouse_at_every_scale_and_size() {
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         // The app's editor has the SETUP page (as `Driver::new` sets).
@@ -1755,7 +1891,7 @@ mod mouse {
             let mut want = Vec::new();
             // Every box of every device row, and the on/off switch.
             for row in 0..3 {
-                for k in 0..8 {
+                for k in 0..9 {
                     let c = ui::route_cell(&l, row, k);
                     d.click(c.cx(), c.cy());
                     want.push(ui::AppAction::Route {

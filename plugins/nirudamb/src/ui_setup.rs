@@ -23,9 +23,10 @@ const IN_ROWS: usize = 3;
 pub(crate) const ROUTE_ROWS: usize = 7;
 const ROUTE_ROW_H: f32 = 30.0;
 const HEAD_H: f32 = 24.0;
-const NAME_W: f32 = 140.0;
-const CELL_W: f32 = 34.0;
-const GLOBAL_W: f32 = 54.0;
+const NAME_W: f32 = 124.0;
+const CELL_W: f32 = 30.0;
+const PULSE_W: f32 = 44.0;
+const GLOBAL_W: f32 = 50.0;
 
 pub(crate) fn setup_layout(r: R) -> SetupLayout {
     let left = r.x + 24.0;
@@ -52,17 +53,18 @@ pub(crate) fn setup_layout(r: R) -> SetupLayout {
     }
 }
 
-/// Column `k` of the routing table (0..5 channels, 6 global, 7 the
-/// device's on/off switch) in row `row`.
+/// Column `k` of the routing table (0..5 channels, 6 PULSE, 7 global,
+/// 8 the device's on/off switch) in row `row`.
 pub(crate) fn route_cell(l: &SetupLayout, row: usize, k: usize) -> R {
     let y = l.table.y + HEAD_H + row as f32 * ROUTE_ROW_H;
     let x0 = l.table.x + NAME_W;
     let (x, w) = match k {
         0..=5 => (x0 + k as f32 * CELL_W, CELL_W),
-        6 => (x0 + 6.0 * CELL_W, GLOBAL_W),
+        6 => (x0 + 6.0 * CELL_W, PULSE_W),
+        7 => (x0 + 6.0 * CELL_W + PULSE_W, GLOBAL_W),
         _ => (
-            x0 + 6.0 * CELL_W + GLOBAL_W,
-            l.table.right() - (x0 + 6.0 * CELL_W + GLOBAL_W),
+            x0 + 6.0 * CELL_W + PULSE_W + GLOBAL_W,
+            l.table.right() - (x0 + 6.0 * CELL_W + PULSE_W + GLOBAL_W),
         ),
     };
     R::new(x, y, w, ROUTE_ROW_H)
@@ -247,11 +249,12 @@ pub(crate) fn draw(c: &mut Canvas, r: R, pal: &Palette) {
         INK_DIM,
         "DEVICE",
     );
-    for k in 0..8 {
+    for k in 0..9 {
         let cell = route_cell(&l, 0, k);
         let label = match k {
             0..=5 => format!("{}", k + 1),
-            6 => "GLOBAL".into(),
+            6 => "PULSE".into(),
+            7 => "GLOBAL".into(),
             _ => "ON".into(),
         };
         txt(c, cell.cx(), head_y, 9.5, Align::Center, INK_DIM, &label);
@@ -283,13 +286,13 @@ pub(crate) fn draw(c: &mut Canvas, r: R, pal: &Palette) {
             let name = fit(c, &row.label, 10.0, NAME_W - 30.0);
             let col = if row.connected { INK } else { INK_DIM };
             txt(c, l.table.x + 26.0, y + 19.0, 10.0, Align::Left, col, &name);
-            for k in 0..7 {
+            for k in 0..8 {
                 let cell = route_cell(&l, i, k);
                 let on = row.mask & (1 << k) != 0;
                 let b = R::new(cell.cx() - 9.0, cell.cy() - 9.0, 18.0, 18.0);
                 c.rrect(b.grow(1.0), 3.0, Rgb::BLACK, 0.8);
                 if on {
-                    let lit = if k == 6 { AMBER } else { pal.accent };
+                    let lit = if k == 7 { AMBER } else { pal.accent };
                     c.gradient(
                         b,
                         3.0,
@@ -300,7 +303,7 @@ pub(crate) fn draw(c: &mut Canvas, r: R, pal: &Palette) {
                     c.gradient(b, 3.0, Rgb(52, 50, 48), Rgb(30, 29, 28));
                 }
             }
-            let sw = route_cell(&l, i, 7).shrink(4.0);
+            let sw = route_cell(&l, i, 8).shrink(4.0);
             key_cap(
                 c,
                 sw,
@@ -429,7 +432,7 @@ pub(crate) fn click(x: f32, y: f32, r: R) -> bool {
     }
     if l.table.contains(x, y) {
         for (i, _) in st.midi_routes.iter().enumerate().take(ROUTE_ROWS) {
-            for k in 0..8 {
+            for k in 0..9 {
                 if route_cell(&l, i, k).contains(x, y) {
                     app(AppAction::Route {
                         device: i,

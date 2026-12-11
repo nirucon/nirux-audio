@@ -136,7 +136,9 @@ impl Settings {
             self.input.clone().unwrap_or_else(|| "none".into()),
             self.input_mode.name(),
         );
-        text.push_str("# MIDI devices: targets (bits 0-5 channels 1-6, bit 6 global) and name\n");
+        text.push_str(
+            "# MIDI devices: targets (bits 0-5 channels 1-6, bit 6 PULSE, bit 7 global) and name\n",
+        );
         for (k, m) in &self.routes.saved {
             text.push_str(&format!("route = {}\n", Routes::line(k, *m)));
         }

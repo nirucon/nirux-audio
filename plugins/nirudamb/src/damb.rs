@@ -16,6 +16,7 @@ use crate::channel::{ChCtx, Channel, Ev, CHUNK};
 use crate::live::{self, Bank, Handoff, RecBuf};
 use crate::master::Master;
 use crate::params::*;
+use crate::pulse::Pulse;
 use niruaudio::dsp::db_to_gain;
 use niruaudio::plugin::{Note, NoteKind, Transport};
 use niruaudio::shared::Shared;
@@ -26,7 +27,7 @@ use std::sync::Arc;
 const MAX_EV: usize = 320;
 
 /// Keyswitch actions, by offset in the two-octave zone.
-pub const KS_NAMES: [&str; 24] = [
+pub const KS_NAMES: [&str; KS_KEYS] = [
     "Scene 1",
     "Scene 2",
     "Scene 3",
@@ -51,6 +52,10 @@ pub const KS_NAMES: [&str; 24] = [
     "Source 4",
     "Source 5",
     "Source 6",
+    "PULSE run",
+    "PULSE fill",
+    "PULSE mute",
+    "PULSE variation",
 ];
 
 /// MIDI learn targets beyond the parameters (high ids).
@@ -99,13 +104,27 @@ pub mod scope {
     pub const TRIG_ON: usize = 85;
     /// Master freeze level 0..1 (the hold fading in and out).
     pub const FREEZE_LEVEL: usize = 86;
-    pub const END: usize = 96;
+    /// PULSE: 0 stopped, 1 running; the pattern playing (+1, 0 none); the
+    /// step it is on (from its start); the beat in the bar; its meter;
+    /// per voice the last hit (0..1, falling).
+    pub const PULSE_RUN: usize = 87;
+    pub const PULSE_PAT: usize = 88;
+    pub const PULSE_K: usize = 89;
+    pub const PULSE_BAR: usize = 90;
+    pub const PULSE_METER: usize = 91;
+    pub const PULSE_VLEV: usize = 92;
+    /// The editor asks for a fill (1), PULSE takes it (0).
+    pub const PULSE_FILL: usize = 100;
+    /// The editor plays a PULSE voice: voice + 1 (0 none), its velocity.
+    pub const PULSE_PLAY: usize = 101;
+    pub const PULSE_PLAY_VEL: usize = 102;
+    pub const END: usize = 104;
 }
 
-/// Where a note came from, for routing: `targets` bits (channels 0..6,
-/// bit 6 the global controls) and a source id (device and MIDI channel)
+/// Where a note came from, for routing: `targets` bits (channels 0..5,
+/// bit 6 PULSE, bit 7 the global controls) and a source id (device and MIDI channel)
 /// so a note's off reaches the channels its on went to.
-pub const TARGET_ALL: u32 = 0x7f;
+pub const TARGET_ALL: u32 = 0xff;
 /// The source id of notes played in the editor.
 pub const SRC_EDITOR: u16 = 0xffff;
 /// Notes the app may route in one block.
@@ -190,7 +209,7 @@ pub struct Damb {
     pub nrouted: usize,
     // Triggers.
     trig_on: [bool; CHANNELS],
-    trig_last: [f32; CHANNELS],
+    trig_last: [f32; TRIG_COUNT],
     // The audio input after gain and gate (one chunk).
     in_l: [f32; CHUNK],
     in_r: [f32; CHUNK],
@@ -202,6 +221,8 @@ pub struct Damb {
     recording: bool,
     rec_back: Option<Box<RecBuf>>,
     loop_start: [bool; CHANNELS],
+    /// The rhythm channel.
+    pub pulse: Box<Pulse>,
 }
 
 impl Damb {
@@ -254,7 +275,7 @@ impl Damb {
             routed: [0; MAX_ROUTED],
             nrouted: 0,
             trig_on: [false; CHANNELS],
-            trig_last: [0.0; CHANNELS],
+            trig_last: [0.0; TRIG_COUNT],
             in_l: [0.0; CHUNK],
             in_r: [0.0; CHUNK],
             gate_env: 0.0,
@@ -264,6 +285,7 @@ impl Damb {
             recording: false,
             rec_back: None,
             loop_start: [false; CHANNELS],
+            pulse: Box::new(Pulse::new(sr)),
         }
     }
 
@@ -285,6 +307,7 @@ impl Damb {
         self.any_sound = false;
         self.gate_env = 0.0;
         self.gate_gain = 0.0;
+        self.pulse.reset();
     }
 
     fn seed(&self) -> u32 {
@@ -293,7 +316,7 @@ impl Damb {
 
     /// Nothing sounds anywhere.
     pub fn idle(&self) -> bool {
-        self.cores.iter().all(|core| core.iter().all(|c| c.idle()))
+        self.cores.iter().all(|core| core.iter().all(|c| c.idle())) && self.pulse.idle()
     }
 
     /// The longest tail (seconds) of what may sound.
@@ -302,7 +325,7 @@ impl Damb {
         for c in 0..CHANNELS {
             rel = rel.max(self.vals[ch(c, C_RELEASE)] * 0.001);
         }
-        rel + Master::tail_s(&self.vals) + 1.0
+        (rel + Master::tail_s(&self.vals) + 1.0).max(Pulse::tail_s(&self.vals))
     }
 
     /// Set a parameter from inside the instrument (keyswitch, morph,
@@ -335,6 +358,12 @@ impl Damb {
                 // No room to give the old bank back yet: next time.
                 inbox.bank = Some(b);
                 return;
+            }
+        }
+        for v in 0..PULSE_VOICES {
+            if let Some(s) = inbox.pulse_samples[v].take() {
+                self.pulse.sample_changed(v);
+                self.pulse.samples[v] = s;
             }
         }
         for c in 0..CHANNELS {
@@ -408,6 +437,17 @@ impl Damb {
             c.reset(seed);
             c.smp.data = p.samples[k].clone();
         }
+        for v in 0..PULSE_VOICES {
+            let same = match (&self.pulse.samples[v], &p.pulse_samples[v]) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            };
+            if !same {
+                self.pulse.sample_changed(v);
+                self.pulse.samples[v] = p.pulse_samples[v].clone();
+            }
+        }
         for i in 0..COUNT {
             if PARAMS[i].keep || i == PATCH {
                 continue;
@@ -418,7 +458,7 @@ impl Damb {
             }
         }
         // The patch's scenes (MIDI learn belongs to the rig and stays).
-        for i in 0..LEARN_BASE {
+        for i in (0..LEARN_BASE).chain(PULSE_MAP..DATA_LEN) {
             let w = p.data.as_ref().and_then(|d| d.get(i).copied()).unwrap_or(0);
             self.shared.data_set(i, w);
         }
@@ -560,6 +600,23 @@ impl Damb {
                 self.leave_morph(id);
                 self.perform(id, v);
             }
+            24 => {
+                let v = if self.vals[P_RUN] >= 0.5 { 0.0 } else { 1.0 };
+                self.perform(P_RUN, v);
+            }
+            25 => self.pulse.fill_ask = true,
+            26 => {
+                let v = if self.vals[P_MUTE] > 0.5 { 0.0 } else { 1.0 };
+                self.perform(P_MUTE, v);
+            }
+            27 => {
+                let v = if self.vals[P_VAR] as usize == 1 {
+                    0.0
+                } else {
+                    1.0
+                };
+                self.perform(P_VAR, v);
+            }
             18..=23 => {
                 let c = off - 18;
                 let id = ch(c, C_SOURCE);
@@ -590,6 +647,7 @@ impl Damb {
     }
 
     pub fn panic(&mut self) {
+        self.pulse.all_off();
         self.down = [false; 128];
         self.note_src = [[0; 128]; CHANNELS];
         self.trig_on = [false; CHANNELS];
@@ -639,11 +697,20 @@ impl Damb {
             NoteKind::On { key, velocity } => {
                 self.notes_seen = self.notes_seen.wrapping_add(1);
                 let k = key as usize;
-                if zone > 0 && k >= root && k < root + 24 {
+                if zone > 0 && k >= root && k < root + KS_KEYS {
                     if global {
                         self.keyswitch(k - root, bpm);
                     }
                     return;
+                }
+                // PULSE's eight keys play its voices.
+                if let Some(proot) = self.pulse_root() {
+                    if k >= proot && k < proot + PULSE_VOICES {
+                        if ok[ROUTE_PULSE] {
+                            self.pulse.play(at, k - proot, velocity);
+                        }
+                        return;
+                    }
                 }
                 if !ok[..CHANNELS].iter().any(|o| *o) {
                     return;
@@ -674,8 +741,13 @@ impl Damb {
             }
             NoteKind::Off { key, .. } | NoteKind::Choke { key } => {
                 let k = key as usize;
-                if zone > 0 && k >= root && k < root + 24 {
+                if zone > 0 && k >= root && k < root + KS_KEYS {
                     return;
+                }
+                if let Some(proot) = self.pulse_root() {
+                    if k >= proot && k < proot + PULSE_VOICES {
+                        return;
+                    }
                 }
                 // The off goes where this source's on went, whatever the
                 // routing says now (a routing changed while a key is held
@@ -717,6 +789,12 @@ impl Damb {
         }
     }
 
+    /// The first of PULSE's eight live keys (None: PULSE Notes off).
+    fn pulse_root(&self) -> Option<usize> {
+        let i = self.vals[P_NOTES] as usize;
+        (i > 0).then(|| NOTE_ROOT_KEYS[i.min(NOTE_ROOT_KEYS.len() - 1)] as usize)
+    }
+
     fn send_to(&mut self, ok: &[bool; ROUTE_TARGETS], at: u32, e: Ev) {
         for (c, _) in ok.iter().enumerate().take(CHANNELS).filter(|(_, o)| **o) {
             self.push_ev(c, at, e);
@@ -726,7 +804,7 @@ impl Damb {
     /// The editor waits for a trigger for a channel: this event becomes it.
     fn learn_trigger(&mut self, n: &Note) -> bool {
         let want = self.shared.scope[scope::LEARN_TRIG].get() as usize;
-        if want == 0 || want > CHANNELS {
+        if want == 0 || want > TRIG_COUNT {
             return false;
         }
         let c = want - 1;
@@ -752,13 +830,15 @@ impl Damb {
     /// Fire the triggers this event matches; true when it was one.
     fn triggers(&mut self, at: u32, n: &Note, mask: u32) -> bool {
         let mut hit = false;
-        for c in 0..CHANNELS {
+        for c in 0..TRIG_COUNT {
             let w = self.shared.data_get(TRIG_BASE + c * TRIG_WORDS);
             if w >> 31 == 0 {
                 continue;
             }
-            // From a device routed to the channel or to the global controls.
-            if mask >> c & 1 == 0 && mask >> ROUTE_GLOBAL & 1 == 0 {
+            // From a device routed to the channel (or PULSE) or to the
+            // global controls.
+            let target = c.min(ROUTE_PULSE);
+            if mask >> target & 1 == 0 && mask >> ROUTE_GLOBAL & 1 == 0 {
                 continue;
             }
             let want_ch = (w >> 8) & 0x1f;
@@ -792,6 +872,18 @@ impl Damb {
                 continue;
             };
             hit = true;
+            if c >= CHANNELS {
+                // PULSE: a press starts or stops it, or asks for a fill.
+                if press {
+                    if c == TRIG_PULSE_RUN {
+                        let v = if self.vals[P_RUN] >= 0.5 { 0.0 } else { 1.0 };
+                        self.perform(P_RUN, v);
+                    } else {
+                        self.pulse.fill_ask = true;
+                    }
+                }
+                continue;
+            }
             let w1 = self.shared.data_get(TRIG_BASE + c * TRIG_WORDS + 1);
             let key = (w1 & 0x7f) as u8;
             let vel = ((w1 >> 8) & 0x7f).max(1) as f32 / 127.0;
@@ -981,6 +1073,20 @@ impl Damb {
                     }
                 }
             }
+            if pos == 0 && self.shared.scope.len() >= scope::END {
+                // PULSE from the editor: a fill, a voice played.
+                let sc = &self.shared.scope;
+                if sc[scope::PULSE_FILL].get() > 0.5 {
+                    sc[scope::PULSE_FILL].set(0.0);
+                    self.pulse.fill_ask = true;
+                }
+                let pv = sc[scope::PULSE_PLAY].get() as usize;
+                if pv > 0 {
+                    let vel = sc[scope::PULSE_PLAY_VEL].get();
+                    sc[scope::PULSE_PLAY].set(0.0);
+                    self.pulse.play(0, pv - 1, vel.max(0.05));
+                }
+            }
             if pos == 0 {
                 // Notes played in the editor, at the block's start.
                 while let Some((on, key, vel)) = self.hand.notes.pop() {
@@ -1064,7 +1170,8 @@ impl Damb {
     /// Waiting for audio: a Resample armed or recording, or a channel
     /// playing the input.
     pub fn listening(&self) -> bool {
-        self.rec.is_some()
+        self.pulse.running()
+            || self.rec.is_some()
             || self.rec_back.is_some()
             || (0..CHANNELS).any(|c| self.vals[ch(c, C_SOURCE)] as usize == SRC_INPUT)
     }
@@ -1264,6 +1371,20 @@ impl Damb {
             self.tail = ringing;
             sound |= ringing;
         }
+        // PULSE plays with the host's transport, or always in the app.
+        let run = (t.playing && t.beats.is_some()) || crate::STANDALONE.load(Ordering::Relaxed);
+        self.pulse.process(
+            &self.vals,
+            &self.shared,
+            beats,
+            bpm,
+            run,
+            self.vals[DARKNESS] * 0.01,
+            (&mut ml[..len], &mut mr[..len]),
+            (&mut al[..len], &mut ar[..len]),
+            (&mut bl[..len], &mut br[..len]),
+        );
+        sound |= !self.pulse.idle();
         self.any_sound = sound;
         self.master.process(
             &self.vals,
@@ -1337,6 +1458,17 @@ impl Damb {
             }
             sc[scope::TRIG_ON].set(t as f32);
             sc[scope::FREEZE_LEVEL].set(self.master.x.freeze_level);
+            let pu = &self.pulse;
+            sc[scope::PULSE_RUN].set(if pu.running() { 1.0 } else { 0.0 });
+            sc[scope::PULSE_PAT].set(pu.show_pat);
+            sc[scope::PULSE_K].set(pu.show_k);
+            sc[scope::PULSE_BAR].set(pu.show_bar_pos);
+            let pk = sc[scope::PULSE_METER].get().max(pu.meter);
+            sc[scope::PULSE_METER].set(pk);
+            for v in 0..PULSE_VOICES {
+                let x = sc[scope::PULSE_VLEV + v].get().max(pu.vlev[v]);
+                sc[scope::PULSE_VLEV + v].set(x);
+            }
         }
     }
 }

@@ -10,12 +10,14 @@
 //! `Damb::routed`).
 use std::sync::atomic::{AtomicU32, Ordering};
 
-/// Bits 0..5: channels 1 to 6. Bit 6: the global controls (patch and
-/// scene changes, keyswitches, panic, learned controllers, program change).
+/// Bits 0..5: channels 1 to 6. Bit 6: PULSE (its live notes, when PULSE
+/// Notes is on). Bit 7: the global controls (patch and scene changes,
+/// keyswitches, panic, learned controllers, program change).
 pub const ROUTE_CHANNELS: u32 = 0x3f;
-pub const ROUTE_GLOBAL_BIT: u32 = 1 << 6;
+pub const ROUTE_PULSE_BIT: u32 = 1 << 6;
+pub const ROUTE_GLOBAL_BIT: u32 = 1 << 7;
 /// Everything: a device's routing until it is changed.
-pub const ROUTE_DEFAULT: u32 = 0x7f;
+pub const ROUTE_DEFAULT: u32 = 0xff;
 /// Port slots the audio thread can tell apart.
 pub const SLOTS: usize = 256;
 
@@ -50,11 +52,11 @@ impl Routes {
         }
     }
 
-    /// Toggle one target bit (0..5 channels, 6 global); bit 7 turns the
-    /// whole device on (everything) or off (nothing).
+    /// Toggle one target bit (0..5 channels, 6 PULSE, 7 global); bit 8
+    /// turns the whole device on (everything) or off (nothing).
     pub fn toggle(&mut self, key: &str, bit: u8) {
         let m = self.mask_for(key);
-        let new = if bit >= 7 {
+        let new = if bit >= 8 {
             if m == 0 {
                 ROUTE_DEFAULT
             } else {
@@ -66,7 +68,7 @@ impl Routes {
         self.set(key, new);
     }
 
-    /// The `app.conf` value of one device: "7f Client: Port".
+    /// The `app.conf` value of one device: "ff Client: Port".
     pub fn line(key: &str, mask: u32) -> String {
         format!("{:02x} {}", mask & ROUTE_DEFAULT, key)
     }
@@ -186,9 +188,9 @@ mod tests {
         assert_eq!(r.mask_for("Keys A: Port 1"), ROUTE_DEFAULT);
         r.toggle("Keys A: Port 1", 2);
         assert_eq!(r.mask_for("Keys A: Port 1"), ROUTE_DEFAULT & !(1 << 2));
-        r.toggle("Pedal: Port 1", 7);
+        r.toggle("Pedal: Port 1", 8);
         assert_eq!(r.mask_for("Pedal: Port 1"), 0);
-        r.toggle("Pedal: Port 1", 7);
+        r.toggle("Pedal: Port 1", 8);
         assert_eq!(r.mask_for("Pedal: Port 1"), ROUTE_DEFAULT);
         // Saved and read back, as app.conf does.
         let mut back = Routes::default();

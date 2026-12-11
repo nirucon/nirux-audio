@@ -87,8 +87,10 @@ pub const SYNC_BEATS: [f64; 16] = [
 ];
 pub const MOD_MODES: [&str; 2] = ["Chorus", "Drift"];
 pub const KS_ZONES: [&str; 5] = ["Off", "C-1", "C0", "C1", "C2"];
-/// First key of each `KS_ZONES` entry (the zone is two octaves).
+/// First key of each `KS_ZONES` entry (the zone is two octaves and four
+/// keys: the last four run, fill, mute and vary PULSE).
 pub const KS_ROOTS: [u8; 5] = [0, 0, 12, 24, 36];
+pub const KS_KEYS: usize = 28;
 pub const MIDI_CHANNELS: [&str; 17] = [
     "Omni", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16",
 ];
@@ -183,7 +185,76 @@ pub const CX_COLOR: usize = 2;
 pub const CX_FX_MIX: usize = 3;
 pub const CX_STRETCH: usize = 4;
 pub const CX_STRIDE: usize = 5;
-pub const COUNT: usize = CX_BASE + CHANNELS * CX_STRIDE;
+pub const CX_END: usize = CX_BASE + CHANNELS * CX_STRIDE;
+
+// ------------------------------------------------------------- PULSE (0.19)
+
+pub use niruaudio::engines::beat::pulse::{PULSE_NAMES, PULSE_VARIANT_NAMES, PULSE_VOICES};
+
+/// PULSE's own rows (the rhythm channel and its bus).
+pub const P_RUN: usize = CX_END;
+pub const P_LEVEL: usize = CX_END + 1;
+pub const P_MUTE: usize = CX_END + 2;
+pub const P_SWING: usize = CX_END + 3;
+pub const P_HUMAN: usize = CX_END + 4;
+pub const P_VAR: usize = CX_END + 5;
+pub const P_FILL: usize = CX_END + 6;
+pub const P_NOTES: usize = CX_END + 7;
+pub const P_SEND_A: usize = CX_END + 8;
+pub const P_SEND_B: usize = CX_END + 9;
+pub const P_SAT_KIND: usize = CX_END + 10;
+pub const P_SAT: usize = CX_END + 11;
+pub const P_BITS: usize = CX_END + 12;
+pub const P_RATE: usize = CX_END + 13;
+pub const P_WEAR: usize = CX_END + 14;
+pub const P_PUMP: usize = CX_END + 15;
+pub const P_CRUSH: usize = CX_END + 16;
+pub const P_CUTOFF: usize = CX_END + 17;
+pub const P_RESO: usize = CX_END + 18;
+pub const P_SWEEP: usize = CX_END + 19;
+pub const P_SWEEP_RATE: usize = CX_END + 20;
+pub const P_ROOM: usize = CX_END + 21;
+pub const P_SOFTEN: usize = CX_END + 22;
+pub const P_FX: usize = CX_END + 23;
+pub const P_FX_AMOUNT: usize = CX_END + 24;
+pub const P_FX_COLOR: usize = CX_END + 25;
+pub const P_FX_MIX: usize = CX_END + 26;
+pub const P_ROWS: usize = 27;
+
+/// Per PULSE voice: rows of `pv(v, row)`.
+pub const PV_BASE: usize = CX_END + P_ROWS;
+pub const PV_VARIANT: usize = 0;
+pub const PV_TUNE: usize = 1;
+pub const PV_DECAY: usize = 2;
+pub const PV_TONE: usize = 3;
+pub const PV_DRIVE: usize = 4;
+pub const PV_PAN: usize = 5;
+pub const PV_LEVEL: usize = 6;
+pub const PV_MUTE: usize = 7;
+pub const PV_CHOKE: usize = 8;
+pub const PV_VEL: usize = 9;
+pub const PV_FX: usize = 10;
+pub const PV_STRIDE: usize = 11;
+
+/// The id of row `row` of PULSE voice `v`.
+#[inline]
+pub const fn pv(v: usize, row: usize) -> usize {
+    PV_BASE + v * PV_STRIDE + row
+}
+
+pub const COUNT: usize = PV_BASE + PULSE_VOICES * PV_STRIDE;
+
+pub const RUN_NAMES: [&str; 2] = ["Stop", "Play"];
+pub const VAR_NAMES: [&str; 4] = ["Off", "On", "Every 2nd bar", "Every 4th bar"];
+pub const FILL_NAMES: [&str; 4] = ["Off", "Every 4 bars", "Every 8 bars", "Every 16 bars"];
+pub const FILL_BARS: [i64; 4] = [0, 4, 8, 16];
+pub const NOTE_ROOTS: [&str; 5] = ["Off", "C0", "C1", "C2", "C3"];
+/// First note of each `NOTE_ROOTS` entry (eight notes play the voices).
+pub const NOTE_ROOT_KEYS: [u8; 5] = [0, 12, 24, 36, 48];
+pub const SAT_KINDS: [&str; 2] = ["Tape", "Tube"];
+pub const BITS_NAMES: [&str; 3] = ["Off", "12-bit", "8-bit"];
+pub const RATE_NAMES: [&str; 4] = ["Off", "26 kHz", "22 kHz", "11 kHz"];
+pub const CHOKES: [&str; 4] = ["None", "A", "B", "C"];
 
 /// The id of 0.19 row `row` of channel `c`.
 #[inline]
@@ -627,8 +698,8 @@ const X4: [ParamInfo; CX_STRIDE] = strip2!(4);
 const X5: [ParamInfo; CX_STRIDE] = strip2!(5);
 const X6: [ParamInfo; CX_STRIDE] = strip2!(6);
 
-const fn build() -> [ParamInfo; COUNT] {
-    let mut t = [MASTER_TABLE[0]; COUNT];
+const fn build() -> [ParamInfo; CX_END] {
+    let mut t = [MASTER_TABLE[0]; CX_END];
     let mut i = 0;
     while i < MASTER_ROWS {
         t[i] = MASTER_TABLE[i];
@@ -662,7 +733,201 @@ const fn build() -> [ParamInfo; COUNT] {
     t
 }
 
-pub static PARAMS: [ParamInfo; COUNT] = build();
+const P_TABLE: [ParamInfo; P_ROWS] = [
+    ParamInfo::choice("pulse_run", "PULSE Run", "Run", &RUN_NAMES, 1)
+        .help("Play with the transport, or stop"),
+    ParamInfo::float(
+        "pulse_level",
+        "PULSE Level",
+        "Level",
+        -60.0,
+        6.0,
+        -6.0,
+        Unit::Db,
+    )
+    .skewed(2.2)
+    .off_at_min()
+    .help("The rhythm channel's level"),
+    ParamInfo::toggle("pulse_mute", "PULSE Mute", "Mute", false).help("Mute the rhythm"),
+    pct("pulse_swing", "PULSE Swing", "Swing", 0.0).help("Every second step later"),
+    pct("pulse_human", "PULSE Humanize", "Human", 20.0).help("Timing and velocity drift"),
+    ParamInfo::choice("pulse_var", "PULSE Variation", "Var", &VAR_NAMES, 0)
+        .help("The variation instead of the scene's"),
+    ParamInfo::choice("pulse_fill", "PULSE Auto Fill", "Fill", &FILL_NAMES, 0)
+        .help("The fill on the last of 4, 8, 16 bars"),
+    ParamInfo::choice("pulse_notes", "PULSE Notes", "Notes", &NOTE_ROOTS, 0)
+        .help("Eight keys from here play the voices"),
+    pct("pulse_send_a", "PULSE Delay Send", "Delay", 0.0).help("Send to the master delay"),
+    pct("pulse_send_b", "PULSE Reverb Send", "Reverb", 20.0).help("Send to the master reverb"),
+    ParamInfo::choice(
+        "pulse_sat_kind",
+        "PULSE Saturation Type",
+        "Sat Type",
+        &SAT_KINDS,
+        0,
+    )
+    .help("Tape or tube saturation on the drum bus"),
+    pct("pulse_sat", "PULSE Saturation", "Saturate", 0.0).help("Drum bus saturation"),
+    ParamInfo::choice("pulse_bits", "PULSE Bits", "Bits", &BITS_NAMES, 0)
+        .help("An old sampler's 12 or 8 bits"),
+    ParamInfo::choice("pulse_rate", "PULSE Sample Rate", "S.Rate", &RATE_NAMES, 0)
+        .help("An old sampler's rate and filter"),
+    pct("pulse_wear", "PULSE Tape Wear", "Wear", 0.0).help("Cassette wow, flutter and dropouts"),
+    pct("pulse_pump", "PULSE Pump", "Pump", 0.0).help("Lo-fi compressor, glue to pumping"),
+    pct("pulse_crush", "PULSE Crush", "Crush", 0.0).help("Bitcrush and decimate"),
+    pct("pulse_cutoff", "PULSE Filter", "Filter", 100.0).help("A resonant low-pass on the drums"),
+    pct("pulse_reso", "PULSE Resonance", "Reso", 0.0).help("The filter's resonance"),
+    pct("pulse_sweep", "PULSE Sweep", "Sweep", 0.0).help("The filter sweeps in time"),
+    ParamInfo::choice(
+        "pulse_sweep_rate",
+        "PULSE Sweep Rate",
+        "Sw.Rate",
+        &SYNCS,
+        12,
+    )
+    .help("One sweep, 1/32 to 16 bars"),
+    pct("pulse_room", "PULSE Room", "Room", 0.0).help("A short room around the drums"),
+    pct("pulse_soften", "PULSE Soften", "Soften", 0.0)
+        .help("Rounds the attacks, for drums far away"),
+    ParamInfo::choice("pulse_fx", "PULSE FX", "FX", &FX_NAMES, 0)
+        .help("An effect for each voice's FX send"),
+    pct("pulse_fx_amount", "PULSE FX Amount", "Amount", 50.0).help("The effect's main control"),
+    pct("pulse_fx_color", "PULSE FX Color", "Color", 50.0).help("The effect's second control"),
+    pct("pulse_fx_mix", "PULSE FX Mix", "FX Mix", 100.0).help("Dry to effect, of what is sent"),
+];
+
+macro_rules! pvoice {
+    ($n:literal, $pan:expr, $lvl:expr) => {
+        [
+            ParamInfo::choice(
+                concat!("p", $n, "_variant"),
+                concat!("PULSE ", $n, " Sound"),
+                "Sound",
+                &PULSE_VARIANT_NAMES[$n - 1],
+                0,
+            )
+            .help("The voice's synthesized sound"),
+            ParamInfo::float(
+                concat!("p", $n, "_tune"),
+                concat!("PULSE ", $n, " Tune"),
+                "Tune",
+                -24.0,
+                24.0,
+                0.0,
+                Unit::Signed,
+            )
+            .help("Tune in semitones"),
+            pct(
+                concat!("p", $n, "_decay"),
+                concat!("PULSE ", $n, " Decay"),
+                "Decay",
+                50.0,
+            )
+            .help("Shorter or longer"),
+            pct(
+                concat!("p", $n, "_tone"),
+                concat!("PULSE ", $n, " Tone"),
+                "Tone",
+                50.0,
+            )
+            .help("Darker or brighter"),
+            pct(
+                concat!("p", $n, "_drive"),
+                concat!("PULSE ", $n, " Drive"),
+                "Drive",
+                0.0,
+            )
+            .help("Saturation on this voice"),
+            ParamInfo::float(
+                concat!("p", $n, "_pan"),
+                concat!("PULSE ", $n, " Pan"),
+                "Pan",
+                -100.0,
+                100.0,
+                $pan,
+                Unit::Signed,
+            )
+            .help("Left to right"),
+            ParamInfo::float(
+                concat!("p", $n, "_level"),
+                concat!("PULSE ", $n, " Level"),
+                "Level",
+                -60.0,
+                6.0,
+                $lvl,
+                Unit::Db,
+            )
+            .skewed(2.2)
+            .off_at_min()
+            .help("The voice's level"),
+            ParamInfo::toggle(
+                concat!("p", $n, "_mute"),
+                concat!("PULSE ", $n, " Mute"),
+                "Mute",
+                false,
+            )
+            .help("Mute the voice"),
+            ParamInfo::choice(
+                concat!("p", $n, "_choke"),
+                concat!("PULSE ", $n, " Choke"),
+                "Choke",
+                &CHOKES,
+                0,
+            )
+            .help("Voices in one group cut each other"),
+            pct(
+                concat!("p", $n, "_vel"),
+                concat!("PULSE ", $n, " Velocity"),
+                "Velocity",
+                70.0,
+            )
+            .help("How much velocity changes the level"),
+            pct(
+                concat!("p", $n, "_fx"),
+                concat!("PULSE ", $n, " FX Send"),
+                "FX Send",
+                0.0,
+            )
+            .help("This voice into the PULSE FX"),
+        ]
+    };
+}
+const V1: [ParamInfo; PV_STRIDE] = pvoice!(1, 0.0, -6.0);
+const V2: [ParamInfo; PV_STRIDE] = pvoice!(2, 0.0, -6.0);
+const V3: [ParamInfo; PV_STRIDE] = pvoice!(3, -15.0, -6.0);
+const V4: [ParamInfo; PV_STRIDE] = pvoice!(4, 25.0, -9.0);
+const V5: [ParamInfo; PV_STRIDE] = pvoice!(5, -25.0, -9.0);
+const V6: [ParamInfo; PV_STRIDE] = pvoice!(6, 0.0, -6.0);
+const V7: [ParamInfo; PV_STRIDE] = pvoice!(7, 15.0, -9.0);
+const V8: [ParamInfo; PV_STRIDE] = pvoice!(8, 0.0, -6.0);
+
+const fn build_all() -> [ParamInfo; COUNT] {
+    let base = build();
+    let mut t = [MASTER_TABLE[0]; COUNT];
+    let mut i = 0;
+    while i < CX_END {
+        t[i] = base[i];
+        i += 1;
+    }
+    let mut i = 0;
+    while i < P_ROWS {
+        t[CX_END + i] = P_TABLE[i];
+        i += 1;
+    }
+    let vs = [V1, V2, V3, V4, V5, V6, V7, V8];
+    let mut v = 0;
+    while v < PULSE_VOICES {
+        let mut r = 0;
+        while r < PV_STRIDE {
+            t[pv(v, r)] = vs[v][r];
+            r += 1;
+        }
+        v += 1;
+    }
+    t
+}
+
+pub static PARAMS: [ParamInfo; COUNT] = build_all();
 
 /// Rows a scene stores and morphs (offsets inside a strip), and the
 /// master rows it stores. Sources, voices, keys and play modes belong to
@@ -734,14 +999,35 @@ pub const LEARN_BASE: usize = SCENE_COUNT * SCENE_WORDS;
 /// global controls): 0 = as before (every MIDI channel, through the MIDI
 /// Channel filter), else bit k = MIDI channel k + 1, bit 16 = any channel.
 pub const ROUTE_BASE: usize = LEARN_BASE + LEARN_SLOTS;
-pub const ROUTE_TARGETS: usize = CHANNELS + 1;
-pub const ROUTE_GLOBAL: usize = CHANNELS;
+pub const ROUTE_TARGETS: usize = CHANNELS + 2;
+/// PULSE's routing word (its live notes, run, fill).
+pub const ROUTE_PULSE: usize = CHANNELS;
+pub const ROUTE_GLOBAL: usize = CHANNELS + 1;
 pub const ROUTE_ANY: u32 = 1 << 16;
 /// Triggers (0.19): two words per channel. Word 0: 0 = none, else
 /// kind << 24 | midi channel mask bits (17) ... see `damb::Trigger`.
 pub const TRIG_BASE: usize = ROUTE_BASE + ROUTE_TARGETS;
 pub const TRIG_WORDS: usize = 2;
-pub const DATA_LEN: usize = TRIG_BASE + CHANNELS * TRIG_WORDS;
+/// Triggers: one per channel, then PULSE run/stop and PULSE fill.
+pub const TRIG_COUNT: usize = CHANNELS + 2;
+pub const TRIG_PULSE_RUN: usize = CHANNELS;
+pub const TRIG_PULSE_FILL: usize = CHANNELS + 1;
+
+/// PULSE (0.19): per scene the pattern it plays (`pulse::scene_pattern`),
+/// then the patterns: eight main ones, the variation and the fill. A
+/// pattern is a header (resolution, then the eight voices' lengths) and
+/// per voice seven bit planes of 64 steps (two words each): velocity
+/// (3 bits, 0 = off), probability (2 bits), ratchet (2 bits).
+pub const PULSE_MAP: usize = TRIG_BASE + TRIG_COUNT * TRIG_WORDS;
+pub const PULSE_PATTERNS: usize = 10;
+pub const PAT_VAR: usize = 8;
+pub const PAT_FILL: usize = 9;
+pub const PAT_HEADER: usize = 3;
+pub const PAT_PLANES: usize = 7;
+pub const PAT_STEPS: usize = 64;
+pub const PAT_WORDS: usize = PAT_HEADER + PULSE_VOICES * PAT_PLANES * 2;
+pub const PULSE_PAT_BASE: usize = PULSE_MAP + SCENE_COUNT;
+pub const DATA_LEN: usize = PULSE_PAT_BASE + PULSE_PATTERNS * PAT_WORDS;
 
 /// Text slots: one sample file per channel, the set list file and a
 /// scratch slot for names typed in the LCD.
@@ -750,4 +1036,9 @@ pub const STR_SET: usize = 6;
 pub const STR_ENTRY: usize = 7;
 /// A user impulse response for Space (0.19).
 pub const STR_IR: usize = 8;
-pub const STR_COUNT: usize = 9;
+/// PULSE voice samples (0.19).
+pub const STR_PULSE: usize = 9;
+/// A NIRUBEAT kit to import (the editor's browser fills it, the editor
+/// takes it).
+pub const STR_PULSE_KIT: usize = STR_PULSE + PULSE_VOICES;
+pub const STR_COUNT: usize = STR_PULSE_KIT + 1;

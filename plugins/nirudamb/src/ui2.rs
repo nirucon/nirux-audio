@@ -24,6 +24,20 @@ pub const RS_INFO: u32 = 32;
 pub const ROUTING: u32 = 33;
 
 /// One colour per channel (key map lanes, routing columns).
+/// PULSE's colour (strip, routing, the step grid).
+pub const PULSE_COLOR: Rgb = Rgb(200, 92, 64);
+
+/// The colour of routing target `t`.
+pub fn target_color(t: usize) -> Rgb {
+    if t < CHANNELS {
+        CH_COLORS[t]
+    } else if t == ROUTE_PULSE {
+        PULSE_COLOR
+    } else {
+        AMBER
+    }
+}
+
 pub const CH_COLORS: [Rgb; CHANNELS] = [
     Rgb(206, 98, 66),
     Rgb(222, 172, 78),
@@ -327,12 +341,13 @@ fn ks_root(v: &[f32]) -> Option<u8> {
     (z > 0).then(|| KS_ROOTS[z])
 }
 
-const KS_GROUPS: [(usize, usize, &str); 5] = [
+const KS_GROUPS: [(usize, usize, &str); 6] = [
     (0, 8, "SCENES"),
     (8, 10, "S-/+"),
     (10, 12, "P-/+"),
     (12, 18, "MUTE"),
     (18, 24, "SOURCE"),
+    (24, 28, "PULSE"),
 ];
 
 pub fn draw_keymap(c: &mut Canvas, km: &Keymap, shared: &Shared, pal: &Palette) {
@@ -380,7 +395,7 @@ pub fn draw_keymap(c: &mut Canvas, km: &Keymap, shared: &Shared, pal: &Palette) 
     let held = held_keys(shared);
     for n in (0..128u8).filter(|n| !is_black(*n)) {
         let r = key_rect(k, n);
-        let in_ks = ks.is_some_and(|s| n >= s && n < s + 24);
+        let in_ks = ks.is_some_and(|s| n >= s && (n as usize) < s as usize + KS_KEYS);
         let base_col = if in_ks {
             Rgb(150, 136, 110)
         } else {
@@ -406,7 +421,7 @@ pub fn draw_keymap(c: &mut Canvas, km: &Keymap, shared: &Shared, pal: &Palette) 
     }
     for n in (0..128u8).filter(|n| is_black(*n)) {
         let r = key_rect(k, n);
-        let in_ks = ks.is_some_and(|s| n >= s && n < s + 24);
+        let in_ks = ks.is_some_and(|s| n >= s && (n as usize) < s as usize + KS_KEYS);
         let col = if held[n as usize] {
             pal.accent
         } else if in_ks {
@@ -428,6 +443,16 @@ pub fn draw_keymap(c: &mut Canvas, km: &Keymap, shared: &Shared, pal: &Palette) 
                 txt(c, r.cx(), y, 7.0, Align::Center, col, l);
             }
         }
+    }
+    // PULSE's eight live keys.
+    let pn = v[P_NOTES] as usize;
+    if pn > 0 {
+        let root = NOTE_ROOT_KEYS[pn.min(NOTE_ROOT_KEYS.len() - 1)];
+        let ra = key_rect(k, root);
+        let rb = key_rect(k, root + PULSE_VOICES as u8 - 1);
+        let g = R::new(ra.x, km.lanes.y, rb.right() - ra.x, km.lanes.h);
+        c.rrect(g.grow(-0.5), 2.0, PULSE_COLOR.mix(Rgb::BLACK, 0.55), 0.95);
+        mono(c, g.cx(), g.y + 13.0, 6.5, Align::Center, INK, "PULSE");
     }
     if let Some(s) = ks {
         for (a, b, name) in KS_GROUPS {
@@ -528,7 +553,7 @@ pub fn keymap_help(km: &Keymap, x: f32, y: f32, shared: &Shared) -> Option<Strin
         let n = key_at(km.keys, x, y.max(km.keys.y))?;
         let v = shared.snapshot();
         if let Some(s) = ks_root(&v) {
-            if n >= s && n < s + 24 {
+            if n >= s && (n as usize) < s as usize + KS_KEYS {
                 return Some(format!(
                     "{}: keyswitch {}",
                     NOTE_NAMES[n as usize],
@@ -885,6 +910,7 @@ fn help_lines(app: bool) -> Vec<String> {
         "W E T Y U O P : black keys".into(),
         "Z X: octave down, up    C V: softer, harder".into(),
         "Shift+1 to Shift+6: mute or unmute channel 1 to 6".into(),
+        "Shift+7: mute PULSE  Shift+8: run/stop  Shift+9: fill".into(),
         "Space: tap tempo   Esc: panic".into(),
     ];
     if app {
@@ -897,13 +923,20 @@ fn help_lines(app: bool) -> Vec<String> {
     l.push("Zone keys 1 to 8: scene 1 to 8; 9, 10: scene -/+".into());
     l.push("11, 12: patch -/+; 13 to 18: mute ch 1 to 6".into());
     l.push("19 to 24: next source on ch 1 to 6".into());
+    l.push("25 to 28: PULSE run, fill, mute, variation".into());
+    l.push("#PULSE (THE RHYTHM CHANNEL)".into());
+    l.push("PULSE page: click a step, drag to paint, scroll: velocity".into());
+    l.push("Tools: STEP, VEL (height in the cell), PROB, RATCHET".into());
+    l.push("Each scene names its pattern; it changes on the next bar".into());
+    l.push("FILL: the fill pattern on the next bar; VAR: variation".into());
+    l.push("PULSE Notes: eight keys play the voices live".into());
     l.push("#MIDI".into());
     l.push("CC 1 wheel, CC 64 sustain, CC 120/123 panic".into());
     l.push("Program change: patch or scene (SCENES page)".into());
     l.push("MIDI learn: SCENES page, pick a target, move a control".into());
     if app {
         l.push("Several keyboards: SETUP routes each device".into());
-        l.push("  to channels 1 to 6 and Global".into());
+        l.push("  to channels 1 to 6, PULSE and Global".into());
     } else {
         l.push("Several keyboards in a host: give each its own".into());
         l.push("  MIDI channel (or map inputs in REAPER), then".into());
@@ -1106,7 +1139,7 @@ pub struct RoutingLayout {
     pub cell_w: f32,
     pub cell_h: f32,
     pub reset: [R; ROUTE_TARGETS],
-    pub trig: [TrigRow; CHANNELS],
+    pub trig: [TrigRow; TRIG_COUNT],
 }
 
 pub struct TrigRow {
@@ -1121,7 +1154,7 @@ pub struct TrigRow {
 }
 
 pub fn routing_layout(r: R) -> RoutingLayout {
-    let cell_w = 50.0;
+    let cell_w = 46.0;
     let cell_h = 19.0;
     let grid = R::new(
         r.x + 70.0,
@@ -1140,7 +1173,7 @@ pub fn routing_layout(r: R) -> RoutingLayout {
     let tx = grid.right() + 40.0;
     let tw = r.right() - 12.0 - tx;
     let trig = std::array::from_fn(|c| {
-        let y = r.y + 70.0 + c as f32 * 56.0;
+        let y = r.y + 66.0 + c as f32 * 46.0;
         TrigRow {
             learn: R::new(tx + 40.0, y, 70.0, 26.0),
             key_dn: R::new(tx + 118.0, y, 26.0, 26.0),
@@ -1149,7 +1182,7 @@ pub fn routing_layout(r: R) -> RoutingLayout {
             vel_up: R::new(tx + 216.0, y, 26.0, 26.0),
             latch: R::new(tx + 254.0, y, 62.0, 26.0),
             clear: R::new((tx + tw - 30.0).max(tx + 324.0), y, 30.0, 26.0),
-            text: (tx + 40.0, y + 41.0),
+            text: (tx + 40.0, y + 38.0),
         }
     });
     RoutingLayout {
@@ -1254,6 +1287,8 @@ pub fn draw_routing(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         let x = g.x + t as f32 * l.cell_w;
         let (label, col) = if t < CHANNELS {
             (format!("CH {}", t + 1), CH_COLORS[t])
+        } else if t == ROUTE_PULSE {
+            ("PULSE".to_string(), PULSE_COLOR)
         } else {
             ("GLOBAL".to_string(), AMBER)
         };
@@ -1283,7 +1318,7 @@ pub fn draw_routing(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
                 l.cell_h - 4.0,
             );
             let on = route_on(shared, t, row);
-            let col = if t < CHANNELS { CH_COLORS[t] } else { AMBER };
+            let col = target_color(t);
             c.rrect(
                 cell,
                 2.5,
@@ -1320,21 +1355,11 @@ pub fn draw_routing(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         11.0,
         Align::Left,
         INK,
-        "TRIGGERS (A PEDAL PLAYS A CHANNEL)",
+        "TRIGGERS (A PEDAL PLAYS A CHANNEL OR RUNS PULSE)",
     );
     let learning = shared.scope[scope::LEARN_TRIG].get() as usize;
     let on = shared.scope[scope::TRIG_ON].get() as u32;
     for (i, tr) in l.trig.iter().enumerate() {
-        txt(
-            c,
-            tx,
-            tr.learn.y + 18.0,
-            11.0,
-            Align::Left,
-            CH_COLORS[i],
-            &format!("CH {}", i + 1),
-        );
-        editor::lamp(c, tx + 30.0, tr.learn.cy(), 3.0, pal, on >> i & 1 == 1);
         let w0 = shared.data_get(TRIG_BASE + i * TRIG_WORDS);
         let w1 = shared.data_get(TRIG_BASE + i * TRIG_WORDS + 1);
         let waiting = learning == i + 1;
@@ -1345,6 +1370,60 @@ pub fn draw_routing(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
             if waiting { "PRESS..." } else { "LEARN" },
             9.0,
         );
+        key_cap(c, tr.clear, None, "X", 10.0);
+        if i >= CHANNELS {
+            // PULSE: run/stop and fill (no key, velocity or latch).
+            let name = if i == TRIG_PULSE_RUN { "RUN" } else { "FILL" };
+            txt(
+                c,
+                tx,
+                tr.learn.y + 11.0,
+                9.0,
+                Align::Left,
+                PULSE_COLOR,
+                "PULSE",
+            );
+            txt(
+                c,
+                tx,
+                tr.learn.y + 23.0,
+                9.0,
+                Align::Left,
+                PULSE_COLOR,
+                name,
+            );
+            let what = if w0 >> 31 == 0 {
+                "No trigger".to_string()
+            } else {
+                let t = trig_text(w0, w1);
+                let head = t.split(':').next().unwrap_or("").to_string();
+                if i == TRIG_PULSE_RUN {
+                    format!("{head}: starts or stops PULSE")
+                } else {
+                    format!("{head}: PULSE plays its fill on the next bar")
+                }
+            };
+            mono(
+                c,
+                tr.key_dn.x,
+                tr.learn.cy() + 3.0,
+                8.5,
+                Align::Left,
+                if w0 >> 31 == 1 { INK } else { INK_DIM },
+                &what,
+            );
+            continue;
+        }
+        txt(
+            c,
+            tx,
+            tr.learn.y + 18.0,
+            11.0,
+            Align::Left,
+            CH_COLORS[i],
+            &format!("CH {}", i + 1),
+        );
+        editor::lamp(c, tx + 30.0, tr.learn.cy(), 3.0, pal, on >> i & 1 == 1);
         key_cap(c, tr.key_dn, None, "-", 11.0);
         key_cap(c, tr.key_up, None, "+", 11.0);
         key_cap(c, tr.vel_dn, None, "-", 11.0);
@@ -1374,7 +1453,6 @@ pub fn draw_routing(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
             "LATCH",
             9.0,
         );
-        key_cap(c, tr.clear, None, "X", 10.0);
         mono(
             c,
             tr.text.0,
@@ -1389,7 +1467,7 @@ pub fn draw_routing(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
 
 pub fn routing_look(shared: &Shared) -> u64 {
     let mut h = shared.generation();
-    for i in 0..ROUTE_TARGETS + CHANNELS * TRIG_WORDS {
+    for i in 0..ROUTE_TARGETS + TRIG_COUNT * TRIG_WORDS {
         h = h
             .wrapping_mul(31)
             .wrapping_add(shared.data_get(ROUTE_BASE + i) as u64);
@@ -1425,6 +1503,16 @@ pub fn routing_mouse(ev: MouseEvent, x: f32, y: f32, r: R, shared: &Shared) -> b
         let set1 = |v: u32| {
             shared.data_set(w0i + 1, v);
         };
+        let pulse_row = i >= CHANNELS;
+        if pulse_row
+            && (tr.key_dn.contains(x, y)
+                || tr.key_up.contains(x, y)
+                || tr.vel_dn.contains(x, y)
+                || tr.vel_up.contains(x, y)
+                || tr.latch.contains(x, y))
+        {
+            continue;
+        }
         if tr.learn.contains(x, y) {
             let s = &shared.scope[scope::LEARN_TRIG];
             s.set(if s.get() as usize == i + 1 {
@@ -1455,7 +1543,7 @@ pub fn routing_mouse(ev: MouseEvent, x: f32, y: f32, r: R, shared: &Shared) -> b
 /// Scroll on a trigger's key or velocity buttons steps them.
 pub fn routing_wheel(dy: f32, x: f32, y: f32, r: R, shared: &Shared) -> bool {
     let l = routing_layout(r);
-    for (i, tr) in l.trig.iter().enumerate() {
+    for (i, tr) in l.trig.iter().enumerate().take(CHANNELS) {
         let key = tr.key_dn.contains(x, y) || tr.key_up.contains(x, y);
         let vel = tr.vel_dn.contains(x, y) || tr.vel_up.contains(x, y);
         if !key && !vel {
@@ -1480,12 +1568,21 @@ pub fn routing_wheel(dy: f32, x: f32, y: f32, r: R, shared: &Shared) -> bool {
 pub fn routing_help(x: f32, y: f32, r: R) -> Option<String> {
     let l = routing_layout(r);
     if l.grid.contains(x, y) {
-        return Some("Click: this channel listens to this MIDI channel or not".into());
+        return Some(
+            "Click: this channel (or PULSE's live notes) listens to this MIDI channel or not"
+                .into(),
+        );
     }
     if l.reset.iter().any(|b| b.contains(x, y)) {
         return Some("Back to the MIDI Ch knob (all channels alike)".into());
     }
-    for tr in l.trig.iter() {
+    for (i, tr) in l.trig.iter().enumerate() {
+        if i >= CHANNELS && tr.learn.contains(x, y) {
+            return Some("Learn: press the pedal that runs PULSE or plays its fill".into());
+        }
+        if i >= CHANNELS && !tr.clear.contains(x, y) {
+            continue;
+        }
         if tr.learn.contains(x, y) {
             return Some("Learn: press the pedal (a CC, a note or a program change)".into());
         }
