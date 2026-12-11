@@ -62,7 +62,11 @@ impl OctDown {
             let d = 2.0 + p * self.grain;
             let g = (std::f32::consts::PI * p).sin();
             let pos = self.w as f32 - d;
-            let pos = if pos < 0.0 { pos + SHIFT_LEN as f32 } else { pos };
+            let pos = if pos < 0.0 {
+                pos + SHIFT_LEN as f32
+            } else {
+                pos
+            };
             let i0 = pos as usize & mask;
             let i1 = (i0 + 1) & mask;
             let f = pos - pos.floor();
@@ -184,7 +188,15 @@ impl MasterFx {
 
     /// Distance, before the sends return: `ml`, `mr` the channels' mix,
     /// `bl`, `br` the reverb send (Distance sends more and later).
-    pub fn distance(&mut self, v: &[f32], k: f32, ml: &mut [f32], mr: &mut [f32], bl: &mut [f32], br: &mut [f32]) {
+    pub fn distance(
+        &mut self,
+        v: &[f32],
+        k: f32,
+        ml: &mut [f32],
+        mr: &mut [f32],
+        bl: &mut [f32],
+        br: &mut [f32],
+    ) {
         let d = self.dist_g + ((v[DISTANCE] * 0.01).clamp(0.0, 1.0) - self.dist_g) * k;
         self.dist_g = d;
         let n = ml.len();
@@ -254,7 +266,15 @@ impl MasterFx {
     /// Freeze at `site` (1 after the reverb, `src` its return; 2 after
     /// Space, `src` the mix): when Freeze names this site the spectrum is
     /// learnt for a moment, then held and faded in over the mix.
-    pub fn freeze(&mut self, v: &[f32], site: usize, src_l: &[f32], src_r: &[f32], ml: &mut [f32], mr: &mut [f32]) {
+    pub fn freeze(
+        &mut self,
+        v: &[f32],
+        site: usize,
+        src_l: &[f32],
+        src_r: &[f32],
+        ml: &mut [f32],
+        mr: &mut [f32],
+    ) {
         let sel = v[FREEZE] as usize;
         if self.fz_site == 0 && sel == site {
             self.fz_site = site;
@@ -284,7 +304,8 @@ impl MasterFx {
                 len,
             };
             self.freeze.set(&ctl);
-            self.freeze.process(&mut self.fz_l[..len], &mut self.fz_r[..len]);
+            self.freeze
+                .process(&mut self.fz_l[..len], &mut self.fz_r[..len]);
             self.learn = self.learn.saturating_sub(len as u32);
             let target = if want && !learning { 1.0 } else { 0.0 };
             let k = if target > self.freeze_level { up } else { down };
@@ -356,7 +377,15 @@ impl MasterFx {
 
     /// Breath: the mix ducks on every step of Breath Rate and swells back,
     /// like breathing (a tempo-synced pump).
-    pub fn breath(&mut self, v: &[f32], k: f32, beats: f64, beat_step: f64, ml: &mut [f32], mr: &mut [f32]) {
+    pub fn breath(
+        &mut self,
+        v: &[f32],
+        k: f32,
+        beats: f64,
+        beat_step: f64,
+        ml: &mut [f32],
+        mr: &mut [f32],
+    ) {
         self.breath_g += ((v[BREATH] * 0.01).clamp(0.0, 1.0) - self.breath_g) * k;
         let depth = self.breath_g;
         if depth < 1e-4 {

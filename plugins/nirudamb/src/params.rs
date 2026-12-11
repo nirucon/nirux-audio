@@ -214,8 +214,17 @@ pub const FX_RING: usize = 7;
 pub const FX_FOLD: usize = 8;
 pub const FX_DECAY: usize = 9;
 pub const FREEZES: [&str; 3] = ["Off", "Reverb", "Mix"];
-pub const SPACES: [&str; 6] = ["Off", "Cistern", "Crypt", "Iron Tank", "Cathedral", "User IR"];
-pub const RS_SOURCES: [&str; 8] = ["Ch 1", "Ch 2", "Ch 3", "Ch 4", "Ch 5", "Ch 6", "Master", "Input"];
+pub const SPACES: [&str; 6] = [
+    "Off",
+    "Cistern",
+    "Crypt",
+    "Iron Tank",
+    "Cathedral",
+    "User IR",
+];
+pub const RS_SOURCES: [&str; 8] = [
+    "Ch 1", "Ch 2", "Ch 3", "Ch 4", "Ch 5", "Ch 6", "Master", "Input",
+];
 pub const CH_NAMES: [&str; 6] = ["Ch 1", "Ch 2", "Ch 3", "Ch 4", "Ch 5", "Ch 6"];
 pub const RS_BAR_NAMES: [&str; 5] = ["1 bar", "2 bars", "4 bars", "8 bars", "16 bars"];
 pub const RS_BAR_COUNT: [u32; 5] = [1, 2, 4, 8, 16];
@@ -532,11 +541,27 @@ const MASTER2_TABLE: [ParamInfo; MASTER2_ROWS] = [
     pct("breath", "Breath", "Breath", 0.0).help("A slow pump in time, like breathing"),
     ParamInfo::choice("breath_rate", "Breath Rate", "B.Rate", &SYNCS, 11)
         .help("One breath, 1/32 to 16 bars"),
-    ParamInfo::float("in_gain", "Input Gain", "In Gain", -24.0, 24.0, 0.0, Unit::Db)
-        .help("Level of the audio input"),
-    ParamInfo::float("in_gate", "Input Gate", "In Gate", -80.0, -20.0, -80.0, Unit::Db)
-        .off_at_min()
-        .help("Silence the input below this level"),
+    ParamInfo::float(
+        "in_gain",
+        "Input Gain",
+        "In Gain",
+        -24.0,
+        24.0,
+        0.0,
+        Unit::Db,
+    )
+    .help("Level of the audio input"),
+    ParamInfo::float(
+        "in_gate",
+        "Input Gate",
+        "In Gate",
+        -80.0,
+        -20.0,
+        -80.0,
+        Unit::Db,
+    )
+    .off_at_min()
+    .help("Silence the input below this level"),
     ParamInfo::choice("rs_source", "Resample Source", "Rec From", &RS_SOURCES, 6)
         .keep()
         .help("What Resample records"),

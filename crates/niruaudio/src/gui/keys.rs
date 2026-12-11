@@ -49,6 +49,9 @@ pub struct KeyEvent {
     pub alt: bool,
     /// Text pasted from CLIPBOARD or PRIMARY (`Shared::request_paste`).
     pub paste: Option<String>,
+    /// The key's keysym without modifiers (the same physical key with or
+    /// without Shift: "1" for Shift+1 on any layout); 0 when unknown.
+    pub base: u32,
 }
 
 impl KeyEvent {
@@ -718,7 +721,10 @@ impl KeyDecoder {
     /// modifier.
     pub fn press(&mut self, code: u8, state: u16) -> Option<KeyEvent> {
         let (sym, ch) = self.map.lookup(code, state);
-        self.press_sym(sym, ch, state)
+        let (base, _) = self.map.lookup(code, 0);
+        let mut ev = self.press_sym(sym, ch, state)?;
+        ev.base = base;
+        Some(ev)
     }
 
     /// The same for a keysym already looked up (tests, synthetic keys).
@@ -734,6 +740,7 @@ impl KeyDecoder {
             ctrl: state & CONTROL != 0,
             alt: state & MOD1 != 0,
             paste: None,
+            base: sym,
         };
         if ev.key == Some(Key::Enter) || ev.key == Some(Key::Tab) {
             // KP_Enter and KP_Tab type nothing.

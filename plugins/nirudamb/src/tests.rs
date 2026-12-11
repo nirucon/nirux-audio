@@ -854,6 +854,11 @@ fn the_editor_fits_and_uses_every_parameter() {
     for i in 0..spec.widgets.len() {
         for j in i + 1..spec.widgets.len() {
             let (pi, pj) = (spec.widget_page[i], spec.widget_page[j]);
+            // The F1 sheet lies over everything while open, alone.
+            let modal = niruaudio::gui::editor::MODAL_PAGE;
+            if pi == modal || pj == modal {
+                continue;
+            }
             if pi != pj
                 && pi != niruaudio::gui::editor::ALL_PAGES
                 && pj != niruaudio::gui::editor::ALL_PAGES
@@ -1404,7 +1409,11 @@ mod mouse {
                 d.shared.set(id, -20.0);
                 let cap = ui::fader_cap(st.fader, PARAMS[id].to_normalized(-20.0));
                 d.drag(cap.cx(), cap.cy(), -40.0);
-                assert!(d.shared.get(id) > -18.0, "fader {i} {what}: {}", d.shared.get(id));
+                assert!(
+                    d.shared.get(id) > -18.0,
+                    "fader {i} {what}: {}",
+                    d.shared.get(id)
+                );
                 d.click(st.fader.cx(), st.fader.cy());
                 d.click(st.fader.cx(), st.fader.cy());
                 assert_eq!(d.shared.get(id), 0.0, "fader double-click {i} {what}");

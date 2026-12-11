@@ -1055,7 +1055,8 @@ impl Channel {
         };
         let pan_t = (c(C_PAN) * 0.01 + 0.35 * wb(2)).clamp(-1.0, 1.0);
         let pan = self.pan.to(pan_t, k);
-        let trim = VOICE_TRIM[(c(C_SOURCE) as usize).min(SOURCES.len() - 1)][(c(C_VOICE) as usize).min(5)];
+        let trim =
+            VOICE_TRIM[(c(C_SOURCE) as usize).min(SOURCES.len() - 1)][(c(C_VOICE) as usize).min(5)];
         let level_db = c(C_LEVEL) + trim + 3.0 * wb(1) + 3.0 * press;
         let level = if c(C_LEVEL) <= -59.9 {
             0.0

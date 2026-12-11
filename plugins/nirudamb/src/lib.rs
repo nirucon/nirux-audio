@@ -24,6 +24,7 @@ pub mod stretch;
 mod tests;
 pub mod texture;
 pub mod ui;
+pub mod ui2;
 pub mod undo;
 
 use damb::Damb;
@@ -101,16 +102,19 @@ pub const BODY: R = R::new(0.0, 92.0, 980.0, 468.0);
 pub const CHEEK_W: f32 = 22.0;
 
 pub const PAGES_PLUGIN: &[&str] = &[
-    "MIX", "CH 1", "CH 2", "CH 3", "CH 4", "CH 5", "CH 6", "MASTER", "SCENES",
+    "MIX", "CH 1", "CH 2", "CH 3", "CH 4", "CH 5", "CH 6", "MASTER", "SCENES", "INPUT", "MIDI",
 ];
 pub const PAGES_APP: &[&str] = &[
-    "MIX", "CH 1", "CH 2", "CH 3", "CH 4", "CH 5", "CH 6", "MASTER", "SCENES", "LIVE", "SETUP",
+    "MIX", "CH 1", "CH 2", "CH 3", "CH 4", "CH 5", "CH 6", "MASTER", "SCENES", "INPUT", "MIDI",
+    "LIVE", "SETUP",
 ];
 pub const PAGE_MIX: u8 = 0;
 pub const PAGE_MASTER: u8 = 7;
 pub const PAGE_SCENES: u8 = 8;
-pub const PAGE_LIVE: u8 = 9;
-pub const PAGE_SETUP: u8 = 10;
+pub const PAGE_INPUT: u8 = 9;
+pub const PAGE_MIDI: u8 = 10;
+pub const PAGE_LIVE: u8 = 11;
+pub const PAGE_SETUP: u8 = 12;
 /// The scope slot holding the current page.
 pub const SCOPE_PAGE: usize = damb::scope::LEN;
 pub const SCOPE_LEN: usize = damb::scope::END;
@@ -215,11 +219,12 @@ fn channel_page(add: Add, c: usize) {
         page,
     );
     let y = 200.0;
+    let sound_w = wfull * 0.58 - 4.0;
     knob_group(
         add,
         x0,
         y,
-        wfull * 0.5 - 4.0,
+        sound_w,
         "SOUND",
         &[
             (ch(c, C_PITCH), "Pitch"),
@@ -228,15 +233,16 @@ fn channel_page(add: Add, c: usize) {
             (ch(c, C_EVOLVE), "Evolve"),
             (ch(c, C_ATTACK), "Attack"),
             (ch(c, C_RELEASE), "Release"),
+            (cx(c, CX_STRETCH), "Stretch"),
         ],
-        40.0,
+        38.0,
         page,
     );
     knob_group(
         add,
-        x0 + wfull * 0.5 + 4.0,
+        x0 + sound_w + 8.0,
         y,
-        wfull * 0.5 - 4.0,
+        wfull - sound_w - 8.0,
         "TONE",
         &[
             (ch(c, C_LOWCUT), "Low Cut"),
@@ -244,15 +250,16 @@ fn channel_page(add: Add, c: usize) {
             (ch(c, C_DRIVE), "Drive"),
             (ch(c, C_TAPE), "Tape"),
         ],
-        40.0,
+        38.0,
         page,
     );
     let y = 312.0;
+    let third = (wfull - 16.0) / 3.0;
     knob_group(
         add,
         x0,
         y,
-        wfull * 0.5 - 4.0,
+        third,
         "MIX",
         &[
             (ch(c, C_LEVEL), "Level"),
@@ -260,14 +267,14 @@ fn channel_page(add: Add, c: usize) {
             (ch(c, C_SEND_A), "Delay"),
             (ch(c, C_SEND_B), "Reverb"),
         ],
-        40.0,
+        36.0,
         page,
     );
     knob_group(
         add,
-        x0 + wfull * 0.5 + 4.0,
+        x0 + third + 8.0,
         y,
-        wfull * 0.5 - 4.0,
+        third,
         "KEYS",
         &[
             (ch(c, C_KEY_LO), "Key Low"),
@@ -275,7 +282,22 @@ fn channel_page(add: Add, c: usize) {
             (ch(c, C_VELOCITY), "Velocity"),
             (ch(c, C_WHEEL), "Wheel"),
         ],
-        40.0,
+        36.0,
+        page,
+    );
+    knob_group(
+        add,
+        x0 + 2.0 * (third + 8.0),
+        y,
+        third,
+        "FX",
+        &[
+            (cx(c, CX_FX), "Effect"),
+            (cx(c, CX_AMOUNT), "Amount"),
+            (cx(c, CX_COLOR), "Color"),
+            (cx(c, CX_FX_MIX), "Mix"),
+        ],
+        36.0,
         page,
     );
     let y = 424.0;
@@ -375,8 +397,10 @@ fn master_page(add: Add) {
             (SWEEP_CENTER, "Center"),
             (TREM, "Tremolo"),
             (TREM_RATE, "Rate"),
+            (BREATH, "Breath"),
+            (BREATH_RATE, "Rate"),
         ],
-        36.0,
+        34.0,
         page,
     );
     knob_group(
@@ -399,14 +423,16 @@ fn master_page(add: Add) {
         x0,
         324.0,
         half,
-        "COLOUR",
+        "COLOUR AND OUTPUT",
         &[
             (MOD, "Mod"),
             (DIST, "Distort"),
             (WIDTH, "Width"),
             (SEED, "Seed"),
+            (DARKNESS, "Darkness"),
+            (MASTER, "Master"),
         ],
-        40.0,
+        36.0,
         page,
     );
     knob_group(
@@ -414,9 +440,14 @@ fn master_page(add: Add) {
         x1,
         324.0,
         half,
-        "OUTPUT",
-        &[(DARKNESS, "Darkness"), (MASTER, "Master")],
-        48.0,
+        "SPACE",
+        &[
+            (SPACE, "Room"),
+            (SPACE_MIX, "Room Mix"),
+            (DISTANCE, "Distance"),
+            (SHIMMER, "Shimmer"),
+        ],
+        40.0,
         page,
     );
     add(
@@ -429,7 +460,7 @@ fn master_page(add: Add) {
     add(
         Widget::Switch {
             param: DELAY_MODE,
-            rect: R::new(x0 + 16.0, 470.0, 270.0, 24.0),
+            rect: R::new(x0 + 16.0, 470.0, 250.0, 24.0),
             label: "Delay mode",
         },
         page,
@@ -437,7 +468,7 @@ fn master_page(add: Add) {
     add(
         Widget::Switch {
             param: MOD_MODE,
-            rect: R::new(x0 + 310.0, 470.0, 190.0, 24.0),
+            rect: R::new(x0 + 282.0, 470.0, 170.0, 24.0),
             label: "Mod mode",
         },
         page,
@@ -445,15 +476,104 @@ fn master_page(add: Add) {
     add(
         Widget::Toggle {
             param: LIMITER,
-            rect: R::new(x0 + 524.0, 470.0, 110.0, 24.0),
+            rect: R::new(x0 + 468.0, 470.0, 100.0, 24.0),
             label: "Limiter",
         },
         page,
     );
     add(
+        Widget::Switch {
+            param: FREEZE,
+            rect: R::new(x0 + 584.0, 470.0, wfull - 600.0, 24.0),
+            label: "Freeze",
+        },
+        page,
+    );
+    add(
         Widget::Display {
-            rect: R::new(x0 + 16.0, 506.0, wfull - 32.0, 40.0),
+            rect: R::new(x0 + 16.0, 506.0, wfull * 0.5 - 24.0, 40.0),
             id: ui::MASTER_INFO,
+        },
+        page,
+    );
+    add(
+        Widget::File {
+            slot: STR_IR,
+            rect: R::new(x0 + wfull * 0.5, 512.0, wfull * 0.5 - 16.0, 26.0),
+            label: "Room IR",
+            exts: &["wav"],
+            library: "ir",
+            link: None,
+        },
+        page,
+    );
+}
+
+fn input_page(add: Add) {
+    let page = PAGE_INPUT;
+    let x0 = CHEEK_W + 10.0;
+    let wfull = WIDTH_PX - 2.0 * x0;
+    let half = wfull * 0.5 - 4.0;
+    let x1 = x0 + wfull * 0.5 + 4.0;
+    knob_group(
+        add,
+        x0,
+        100.0,
+        half,
+        "INPUT",
+        &[(IN_GAIN, "Gain"), (IN_GATE, "Gate")],
+        44.0,
+        page,
+    );
+    add(
+        Widget::Group {
+            rect: R::new(x0, 212.0, half, 120.0),
+            label: "LEVEL",
+        },
+        page,
+    );
+    add(
+        Widget::Display {
+            rect: R::new(x0 + 10.0, 236.0, half - 20.0, 88.0),
+            id: ui2::IN_INFO,
+        },
+        page,
+    );
+    add(
+        Widget::Group {
+            rect: R::new(x1, 100.0, half, 232.0),
+            label: "RESAMPLE",
+        },
+        page,
+    );
+    add(
+        Widget::Switch {
+            param: RS_SOURCE,
+            rect: R::new(x1 + 12.0, 134.0, half - 24.0, 24.0),
+            label: "Record from",
+        },
+        page,
+    );
+    add(
+        Widget::Switch {
+            param: RS_DEST,
+            rect: R::new(x1 + 12.0, 184.0, half - 24.0, 24.0),
+            label: "Into channel",
+        },
+        page,
+    );
+    add(
+        Widget::Switch {
+            param: RS_BARS,
+            rect: R::new(x1 + 12.0, 234.0, half - 24.0, 24.0),
+            label: "Length",
+        },
+        page,
+    );
+    add(
+        Widget::Display {
+            rect: R::new(x1 + 12.0, 268.0, half - 24.0, 56.0),
+            id: ui2::RS_INFO,
         },
         page,
     );
@@ -552,6 +672,14 @@ pub fn editor_spec() -> EditorSpec {
         }
         master_page(&mut add);
         scenes_page(&mut add);
+        input_page(&mut add);
+        add(
+            Widget::Display {
+                rect: R::new(CHEEK_W, BODY.y, WIDTH_PX - 2.0 * CHEEK_W, BODY.h),
+                id: ui2::ROUTING,
+            },
+            PAGE_MIDI,
+        );
         if app {
             add(
                 Widget::Display {
@@ -569,10 +697,18 @@ pub fn editor_spec() -> EditorSpec {
             );
         }
     }
+    // The F1 sheet over the whole body, shown only while open.
+    w.push(Widget::Display {
+        rect: BODY,
+        id: ui2::HELP,
+    });
+    pages.push(niruaudio::gui::editor::MODAL_PAGE);
     EditorSpec {
         width: WIDTH_PX,
         height: HEIGHT_PX,
         tagline: "DARK AMBIENT SCENE CONSOLE",
+        modal: Some(ui2::modal),
+        key_up: Some(ui::key_up),
         widgets: w,
         pages: if app { PAGES_APP } else { PAGES_PLUGIN },
         page_tabs: TABS,

@@ -43,7 +43,9 @@ pub struct Stretcher {
 impl Stretcher {
     pub fn new(sr: f32) -> Self {
         // About 170 ms windows: smooth, without washing out the attack.
-        let w = ((0.17 * sr) as usize).next_power_of_two().clamp(2048, 32768);
+        let w = ((0.17 * sr) as usize)
+            .next_power_of_two()
+            .clamp(2048, 32768);
         let voices = std::array::from_fn(|_| Voice {
             active: false,
             key: 0,
@@ -83,15 +85,19 @@ impl Stretcher {
 
     pub fn note_on(&mut self, key: u8, vel: f32, start: f64) {
         self.order += 1;
-        let slot = self.voices.iter().position(|v| !v.active).unwrap_or_else(|| {
-            let mut best = 0;
-            for i in 1..NVOICE {
-                if self.voices[i].order < self.voices[best].order {
-                    best = i;
+        let slot = self
+            .voices
+            .iter()
+            .position(|v| !v.active)
+            .unwrap_or_else(|| {
+                let mut best = 0;
+                for i in 1..NVOICE {
+                    if self.voices[i].order < self.voices[best].order {
+                        best = i;
+                    }
                 }
-            }
-            best
-        });
+                best
+            });
         let half = self.w / 2;
         let v = &mut self.voices[slot];
         v.active = true;

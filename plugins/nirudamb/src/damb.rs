@@ -566,6 +566,10 @@ impl Damb {
                 let has_sample = self.cores[self.active][c].smp.data.is_some();
                 let mut s = (self.vals[id] as usize + 1) % SOURCES.len();
                 if s == SRC_SAMPLE && !has_sample {
+                    s += 1;
+                }
+                // The input is chosen, never stepped into.
+                if s >= SRC_INPUT {
                     s = 0;
                 }
                 self.perform(id, s as f32);
@@ -620,9 +624,8 @@ impl Damb {
     fn midi(&mut self, at: u32, n: &Note, bpm: f64, mask: u32, src: u16) {
         let chan = n.channel;
         let editor = src == SRC_EDITOR;
-        let ok: [bool; ROUTE_TARGETS] = std::array::from_fn(|t| {
-            mask >> t & 1 == 1 && (editor || self.chan_ok(t, chan))
-        });
+        let ok: [bool; ROUTE_TARGETS] =
+            std::array::from_fn(|t| mask >> t & 1 == 1 && (editor || self.chan_ok(t, chan)));
         if !editor && self.learn_trigger(n) {
             return;
         }
@@ -981,6 +984,10 @@ impl Damb {
             if pos == 0 {
                 // Notes played in the editor, at the block's start.
                 while let Some((on, key, vel)) = self.hand.notes.pop() {
+                    if key == 0xff {
+                        self.panic();
+                        continue;
+                    }
                     let kind = if on {
                         NoteKind::On {
                             key,
@@ -1066,7 +1073,10 @@ impl Damb {
     fn route_of(&self, i: usize, n: &Note) -> (u32, u16) {
         if i < self.nrouted {
             let w = self.routed[i];
-            (w & 0xff, (((w >> 8) & 0xff) as u16) << 4 | n.channel as u16 | 0x1000)
+            (
+                w & 0xff,
+                (((w >> 8) & 0xff) as u16) << 4 | n.channel as u16 | 0x1000,
+            )
         } else {
             (TARGET_ALL, n.channel as u16 + 1)
         }

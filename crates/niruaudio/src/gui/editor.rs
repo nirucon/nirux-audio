@@ -213,7 +213,17 @@ pub struct EditorSpec {
     pub overlay_look: Option<LookFn>,
     /// Frames a second wanted now (`Plugin::frame_rate`; 0: the kit's pace).
     pub frame_rate: Option<FrameRateFn>,
+    /// A modal display (a help sheet over the editor): while this returns
+    /// a display id, only that display is drawn and hit (the header still
+    /// works). Displays on `MODAL_PAGE` are shown only then.
+    pub modal: Option<ModalFn>,
 }
+
+/// `EditorSpec::modal`.
+pub type ModalFn = fn(&Shared) -> Option<u32>;
+
+/// `EditorSpec::widget_page`: shown only as the modal display.
+pub const MODAL_PAGE: u8 = 254;
 
 /// `Plugin::frame_rate`.
 pub type FrameRateFn = fn(&Shared) -> u32;
@@ -440,6 +450,8 @@ pub struct Editor {
     /// The page the faceplate was drawn for.
     page: usize,
     full: bool,
+    /// The modal display shown at the last draw.
+    modal_was: Option<u32>,
     // Interaction.
     mouse: (f32, f32),
     hover: Option<Hit>,
@@ -546,6 +558,7 @@ impl Editor {
             tabs_look: Look::None,
             page: 0,
             full: true,
+            modal_was: None,
             mouse: (-1.0, -1.0),
             hover: None,
             drag: None,
@@ -1001,9 +1014,15 @@ impl Editor {
                 return Some(Hit::Page(k));
             }
         }
+        let modal = self.spec.modal.and_then(|f| f(&self.shared));
         for (i, w) in self.spec.widgets.iter().enumerate() {
-            if !on_page(&self.spec, i, self.page) {
+            if !shown(&self.spec, w, i, self.page, modal) {
                 continue;
+            }
+            if let (Some(_), Widget::Display { .. }) = (modal, w) {
+                if self.spec.mouse.is_some() {
+                    return Some(Hit::Display(i));
+                }
             }
             match w {
                 Widget::Knob {
@@ -3112,6 +3131,15 @@ impl Editor {
 
     fn draw(&mut self, now: Instant) -> Vec<(i32, i32, i32, i32)> {
         let mut dirty: Vec<R> = Vec::new();
+        let modal = self.spec.modal.and_then(|f| f(&self.shared));
+        if modal != self.modal_was {
+            // Opened or closed: everything again.
+            self.modal_was = modal;
+            self.full = true;
+            for l in self.looks.iter_mut() {
+                *l = Look::None;
+            }
+        }
         let full = std::mem::take(&mut self.full);
         if full {
             let (w, h) = (self.frame.width() as i32, self.frame.height() as i32);
@@ -3144,7 +3172,7 @@ impl Editor {
         }
         let widgets = self.spec.widgets.clone();
         for (i, w) in widgets.iter().enumerate() {
-            if !on_page(&self.spec, i, self.page) {
+            if !shown(&self.spec, w, i, self.page, modal) {
                 continue;
             }
             let look = self.widget_look(w, i, now);
@@ -3871,7 +3899,16 @@ fn draw_static(c: &mut Canvas, w: &Widget, pal: &Palette, params: &[ParamInfo]) 
 fn on_page(spec: &EditorSpec, i: usize, page: usize) -> bool {
     match spec.widget_page.get(i) {
         None => true,
-        Some(&p) => p == ALL_PAGES || p as usize == page,
+        Some(&p) => p == ALL_PAGES || (p != MODAL_PAGE && p as usize == page),
+    }
+}
+
+/// Whether widget `i` is drawn and hit: with a modal display open only
+/// that display, else the widgets of the page.
+fn shown(spec: &EditorSpec, w: &Widget, i: usize, page: usize, modal: Option<u32>) -> bool {
+    match modal {
+        Some(m) => matches!(w, Widget::Display { id, .. } if *id == m),
+        None => on_page(spec, i, page),
     }
 }
 

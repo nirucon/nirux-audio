@@ -10,10 +10,11 @@
 use crate::damb::{self, scope, Damb, KS_NAMES};
 use crate::live::{self, sets_dir};
 use crate::params::*;
+use crate::ui2;
 use crate::{PAGE_LIVE, PAGE_MIX, PAGE_SCENES, SCOPE_PAGE};
 use niruaudio::gui::canvas::{Align, Canvas, Face, R};
 use niruaudio::gui::editor::{self, MouseEvent};
-use niruaudio::gui::keys::KeyEvent;
+use niruaudio::gui::keys::{Key, KeyEvent};
 use niruaudio::gui::theme::{Palette, Rgb};
 use niruaudio::shared::{BrowseRequest, Gesture, Shared};
 use std::sync::atomic::Ordering;
@@ -33,14 +34,14 @@ pub const CH_INFO: u32 = 20;
 // The console's own colours (the same in every theme).
 const PANEL_TOP: Rgb = Rgb(27, 26, 26);
 const PANEL_BOT: Rgb = Rgb(14, 14, 15);
-const INK: Rgb = Rgb(218, 207, 186);
-const INK_DIM: Rgb = Rgb(132, 124, 110);
-const SLOT: Rgb = Rgb(5, 5, 6);
+pub(crate) const INK: Rgb = Rgb(218, 207, 186);
+pub(crate) const INK_DIM: Rgb = Rgb(132, 124, 110);
+pub(crate) const SLOT: Rgb = Rgb(5, 5, 6);
 const WOOD_A: Rgb = Rgb(70, 42, 24);
 const WOOD_B: Rgb = Rgb(36, 20, 11);
-const RED: Rgb = Rgb(214, 64, 48);
-const GREEN: Rgb = Rgb(110, 200, 96);
-const AMBER: Rgb = Rgb(236, 170, 60);
+pub(crate) const RED: Rgb = Rgb(214, 64, 48);
+pub(crate) const GREEN: Rgb = Rgb(110, 200, 96);
+pub(crate) const AMBER: Rgb = Rgb(236, 170, 60);
 
 /// Key names for the keyswitch zone at its default place (C-1).
 pub static NOTE_NAMES: [(u8, &str); 24] = {
@@ -102,16 +103,16 @@ fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
 }
 
 /// Text on a baseline at `y`.
-fn txt(c: &mut Canvas, x: f32, y: f32, size: f32, align: Align, col: Rgb, text: &str) {
+pub(crate) fn txt(c: &mut Canvas, x: f32, y: f32, size: f32, align: Align, col: Rgb, text: &str) {
     c.text(Face::Sans, size, x, y - size * 0.78, align, col, 1.0, text);
 }
 
-fn mono(c: &mut Canvas, x: f32, y: f32, size: f32, align: Align, col: Rgb, text: &str) {
+pub(crate) fn mono(c: &mut Canvas, x: f32, y: f32, size: f32, align: Align, col: Rgb, text: &str) {
     c.text(Face::Mono, size, x, y - size * 0.78, align, col, 1.0, text);
 }
 
 /// A small console key: dark cap, lit in a colour when on.
-fn key_cap(c: &mut Canvas, r: R, lit: Option<Rgb>, label: &str, size: f32) {
+pub(crate) fn key_cap(c: &mut Canvas, r: R, lit: Option<Rgb>, label: &str, size: f32) {
     c.rrect(r.grow(1.0), 3.5, Rgb::BLACK, 0.8);
     match lit {
         Some(col) => {
@@ -269,6 +270,8 @@ fn current(shared: &Shared, nm: &[String]) -> usize {
 
 pub(crate) struct Strip {
     pub(crate) plate: R,
+    /// The plate's way to the channel page (its number and arrow).
+    pub(crate) open: R,
     pub(crate) ladder: R,
     pub(crate) fader: R,
     pub(crate) mute: R,
@@ -286,33 +289,38 @@ pub(crate) struct MixLayout {
     pub(crate) scenes: [R; 8],
     pub(crate) prev: R,
     pub(crate) next: R,
+    /// STORE: the next scene clicked stores (no right-click needed).
+    pub(crate) store: R,
+    pub(crate) keymap: R,
 }
 
 pub(crate) fn mix_layout(r: R) -> MixLayout {
-    let top = R::new(r.x + 10.0, r.y + 8.0, r.w - 20.0, 40.0);
+    let top = R::new(r.x + 10.0, r.y + 6.0, r.w - 20.0, 36.0);
     let sx = r.x + 12.0;
     let sw = 112.0;
-    let sy = r.y + 58.0;
+    let sy = r.y + 50.0;
     let strips = std::array::from_fn(|i| {
         let x = sx + i as f32 * (sw + 6.0);
         Strip {
-            plate: R::new(x, sy, sw, 46.0),
-            ladder: R::new(x + 16.0, sy + 64.0, 10.0, 202.0),
-            fader: R::new(x + 44.0, sy + 58.0, 40.0, 214.0),
-            mute: R::new(x + 8.0, sy + 296.0, 46.0, 24.0),
-            solo: R::new(x + 58.0, sy + 296.0, 46.0, 24.0),
-            lamp: (x + sw - 12.0, sy + 12.0),
+            plate: R::new(x, sy, sw, 42.0),
+            open: R::new(x, sy, 22.0, 42.0),
+            ladder: R::new(x + 16.0, sy + 58.0, 10.0, 170.0),
+            fader: R::new(x + 44.0, sy + 50.0, 40.0, 186.0),
+            mute: R::new(x + 6.0, sy + 252.0, 48.0, 26.0),
+            solo: R::new(x + 58.0, sy + 252.0, 48.0, 26.0),
+            lamp: (x + sw - 10.0, sy + 10.0),
         }
     });
     let mx = sx + 6.0 * (sw + 6.0) + 4.0;
-    let master = R::new(mx, sy, r.right() - 12.0 - mx, 320.0);
-    let dark = (master.cx(), sy + 78.0, 66.0);
-    let mfader = R::new(master.x + 30.0, sy + 150.0, 40.0, 136.0);
-    let mladder = R::new(master.x + 96.0, sy + 156.0, 24.0, 124.0);
-    let sc_y = r.bottom() - 58.0;
-    let sc_w = (r.w - 2.0 * 82.0 - 7.0 * 8.0) / 8.0;
-    let scenes =
-        std::array::from_fn(|i| R::new(r.x + 82.0 + i as f32 * (sc_w + 8.0), sc_y, sc_w, 40.0));
+    let master = R::new(mx, sy, r.right() - 12.0 - mx, 278.0);
+    let dark = (master.cx(), sy + 72.0, 62.0);
+    let mfader = R::new(master.x + 30.0, sy + 132.0, 40.0, 122.0);
+    let mladder = R::new(master.x + 96.0, sy + 138.0, 24.0, 110.0);
+    let keymap = R::new(r.x + 12.0, sy + 288.0, r.w - 24.0, 70.0);
+    let sc_y = r.bottom() - 48.0;
+    let sc_x = r.x + 146.0;
+    let sc_w = (r.right() - 82.0 - sc_x - 7.0 * 8.0) / 8.0;
+    let scenes = std::array::from_fn(|i| R::new(sc_x + i as f32 * (sc_w + 8.0), sc_y, sc_w, 40.0));
     MixLayout {
         top,
         strips,
@@ -323,6 +331,8 @@ pub(crate) fn mix_layout(r: R) -> MixLayout {
         scenes,
         prev: R::new(r.x + 12.0, sc_y, 60.0, 40.0),
         next: R::new(r.right() - 72.0, sc_y, 60.0, 40.0),
+        store: R::new(r.x + 78.0, sc_y, 60.0, 40.0),
+        keymap,
     }
 }
 
@@ -429,7 +439,7 @@ pub fn draw_background(id: u32, c: &mut Canvas, r: R, _pal: &Palette) {
             c.rrect(l.top, 4.0, SLOT, 0.9);
             for (i, s) in l.strips.iter().enumerate() {
                 // A strip: a slightly raised module with a screw at each end.
-                let m = R::new(s.plate.x - 2.0, s.plate.y - 4.0, s.plate.w + 4.0, 334.0);
+                let m = R::new(s.plate.x - 2.0, s.plate.y - 4.0, s.plate.w + 4.0, 290.0);
                 c.rrect(m, 5.0, Rgb::BLACK, 0.35);
                 c.rrect_stroke(m, 5.0, Rgb::WHITE, 0.05, 1.0);
                 for y in [m.y + 6.0, m.bottom() - 6.0] {
@@ -440,7 +450,7 @@ pub fn draw_background(id: u32, c: &mut Canvas, r: R, _pal: &Palette) {
             let m = l.master;
             c.rrect(m.grow(2.0), 6.0, Rgb::BLACK, 0.35);
             c.rrect_stroke(m.grow(2.0), 6.0, AMBER, 0.12, 1.0);
-            txt(c, m.cx(), m.y + 16.0, 10.0, Align::Center, INK, "DARKNESS");
+            txt(c, m.cx(), m.y + 14.0, 10.0, Align::Center, INK, "DARKNESS");
             draw_fader_slot(c, l.mfader, &FADER_MARKS, &PARAMS[MASTER]);
             txt(
                 c,
@@ -488,13 +498,17 @@ pub fn draw_background(id: u32, c: &mut Canvas, r: R, _pal: &Palette) {
                 "SCENES",
             );
         }
-        LIVE | SETUP => panel(c, r),
+        LIVE | SETUP | ui2::ROUTING => panel(c, r),
         _ => {}
     }
 }
 
 pub fn draw(id: u32, c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
     match id {
+        ui2::HELP => ui2::draw_help(c, r, shared, pal),
+        ui2::IN_INFO => ui2::draw_in_info(c, r, shared, pal),
+        ui2::RS_INFO => ui2::draw_rs_info(c, r, shared, pal),
+        ui2::ROUTING => ui2::draw_routing(c, r, shared, pal),
         MIX => draw_mix(c, r, shared, pal),
         SCENES => draw_scenes(c, r, shared, pal),
         LEARN => draw_learn(c, r, shared, pal),
@@ -550,7 +564,7 @@ fn draw_mix(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
     mono(
         c,
         t.right() - 12.0,
-        t.y + 15.0,
+        t.y + 14.0,
         9.0,
         Align::Right,
         INK,
@@ -560,7 +574,7 @@ fn draw_mix(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         mono(
             c,
             t.right() - 12.0,
-            t.y + 31.0,
+            t.y + 28.0,
             8.5,
             Align::Right,
             INK_DIM,
@@ -605,18 +619,29 @@ fn draw_mix(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         let dim = if v[ch(i, C_MUTE)] > 0.5 { 0.45 } else { 0.0 };
         c.rrect(p, 3.0, mix(Rgb(226, 214, 190), Rgb(40, 38, 36), dim), 1.0);
         c.rrect_stroke(p, 3.0, Rgb(90, 80, 64), 1.0, 1.0);
+        // The number and an arrow: the channel page. The name: the sound
+        // list.
+        c.rrect(s.open.grow(-2.0), 2.0, ui2::CH_COLORS[i], 0.85);
         mono(
             c,
-            p.x + 8.0,
-            p.y + 15.0,
-            9.0,
-            Align::Left,
-            Rgb(60, 50, 40),
+            s.open.cx(),
+            p.y + 16.0,
+            10.0,
+            Align::Center,
+            Rgb(24, 18, 14),
             &format!("{}", i + 1),
+        );
+        let ay = p.y + 28.0;
+        let ax = s.open.cx();
+        c.polyline(
+            &[(ax - 2.0, ay - 4.0), (ax + 2.5, ay), (ax - 2.0, ay + 4.0)],
+            Rgb(24, 18, 14),
+            0.9,
+            1.4,
         );
         txt(
             c,
-            p.x + 22.0,
+            p.x + 27.0,
             p.y + 17.0,
             12.0,
             Align::Left,
@@ -625,12 +650,20 @@ fn draw_mix(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         );
         txt(
             c,
-            p.x + 22.0,
-            p.y + 34.0,
+            p.x + 27.0,
+            p.y + 33.0,
             9.5,
             Align::Left,
             Rgb(96, 80, 62),
             voice,
+        );
+        // A small fold: the name opens a list.
+        let (fx, fy) = (p.right() - 10.0, p.bottom() - 9.0);
+        c.polyline(
+            &[(fx - 3.5, fy - 2.0), (fx, fy + 2.0), (fx + 3.5, fy - 2.0)],
+            Rgb(96, 80, 62),
+            0.9,
+            1.2,
         );
         let b = scope::CH + i * scope::CH_STRIDE;
         let held = sc[b + 2].get() > 0.5;
@@ -645,7 +678,7 @@ fn draw_mix(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         mono(
             c,
             s.fader.cx() - 6.0,
-            s.fader.bottom() + 15.0,
+            s.fader.bottom() + 11.0,
             8.0,
             Align::Center,
             INK,
@@ -730,7 +763,14 @@ fn draw_mix(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
     }
     key_cap(c, l.prev, None, "<", 14.0);
     key_cap(c, l.next, None, ">", 14.0);
+    let armed = STORE_ARMED.load(Ordering::Relaxed);
+    key_cap(c, l.store, armed.then_some(RED), "STORE", 10.0);
+    ui2::draw_keymap(c, &ui2::keymap_layout(l.keymap), shared, pal);
+    ui2::draw_picker(c, r, shared, pal);
 }
+
+/// STORE was clicked: the next scene clicked stores the mix.
+static STORE_ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[allow(clippy::needless_range_loop)]
 fn draw_voice(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette, chn: usize) {
@@ -1238,15 +1278,21 @@ fn draw_live(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
             &st.record_info,
         );
     }
+    ui2::draw_keymap(c, &ui2::keymap_layout(live_keymap(r)), shared, pal);
     mono(
         c,
-        r.x + 24.0,
-        r.bottom() - 70.0,
+        r.right() - 24.0,
+        r.y + 34.0,
         9.5,
-        Align::Left,
+        Align::Right,
         INK_DIM,
-        "KEYS: LEFT/RIGHT PATCH  1-8 SCENE  T TAP  P PANIC  F FULL SCREEN",
+        "F1: KEYS AND HELP",
     );
+}
+
+/// The key map on the LIVE page.
+pub(crate) fn live_keymap(r: R) -> R {
+    R::new(r.x + 24.0, r.y + 340.0, r.w - 48.0, 62.0)
 }
 
 fn live_buttons(st: &AppState) -> [(String, bool); 6] {
@@ -1477,6 +1523,15 @@ fn hash(parts: &[u64]) -> u64 {
 
 pub fn look(id: u32, shared: &Shared) -> u64 {
     poll_entry(shared);
+    if id == CHEEK_L {
+        // Every frame: the edits since the last one into the undo history.
+        if let Some(h) = live::handoff_for(shared) {
+            if let Ok(mut u) = h.undo.try_lock() {
+                u.pull(shared);
+            }
+        }
+        return 0;
+    }
     let sc = &shared.scope;
     let q = |x: f32, s: f32| (x * s).round() as i64 as u64;
     let gen = shared.generation();
@@ -1491,8 +1546,15 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
             .fold(0u64, |a, b| a.wrapping_mul(31).wrapping_add(b));
     let drag = hot().map(|h| h as u64 + 1).unwrap_or(0);
     match id {
+        ui2::HELP => ui2::gen(),
+        ui2::IN_INFO => ui2::in_info_look(shared),
+        ui2::RS_INFO => ui2::rs_info_look(shared),
+        ui2::ROUTING => ui2::routing_look(shared) ^ ui2::gen(),
         MIX => {
             let mut parts = vec![gen, names_gen, data, drag];
+            parts.push(ui2::keymap_look(shared));
+            parts.push(ui2::picker_look());
+            parts.push(STORE_ARMED.load(Ordering::Relaxed) as u64);
             for c in 0..CHANNELS {
                 let b = scope::CH + c * scope::CH_STRIDE;
                 parts.push(q(meter_db(sc[b].get()).max(-60.0), 0.5));
@@ -1538,6 +1600,7 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
                 q(sc[scope::BPM].get(), 1.0),
             ];
             parts.push(q(sc[scope::BEATS].get().fract(), 4.0));
+            parts.push(ui2::keymap_look(shared));
             parts.push(st.recording as u64);
             parts.push(st.fullscreen as u64);
             parts.push(
@@ -1622,6 +1685,38 @@ pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, r: R, shared: &Shared) -> 
     // The kit hands displays the mouse inside their rect (`Plugin::display_mouse`);
     // the layouts here are in editor coordinates, like the drawing.
     let (x, y) = (x + r.x, y + r.y);
+    match id {
+        ui2::HELP => return ui2::help_mouse(ev),
+        ui2::RS_INFO => return ui2::rs_mouse(ev, x, y, r, shared),
+        ui2::ROUTING => {
+            if let MouseEvent::Wheel { dy, .. } = ev {
+                return ui2::routing_wheel(dy, x, y, r, shared);
+            }
+            return ui2::routing_mouse(ev, x, y, r, shared);
+        }
+        MIX if ui2::picker_open() => return ui2::picker_mouse(ev, x, y, r, shared),
+        _ => {}
+    }
+    // The key map (MIX and LIVE).
+    let km = match id {
+        MIX => Some(ui2::keymap_layout(mix_layout(r).keymap)),
+        LIVE => Some(ui2::keymap_layout(live_keymap(r))),
+        _ => None,
+    };
+    if let Some(km) = &km {
+        let inside = km.toggle.contains(x, y)
+            || km.down.contains(x, y)
+            || km.up.contains(x, y)
+            || km.keys.contains(x, y);
+        let take = match ev {
+            MouseEvent::Down { .. } => inside,
+            MouseEvent::Drag | MouseEvent::Up => DRAG.lock().map(|d| d.is_none()).unwrap_or(true),
+            _ => false,
+        };
+        if take && ui2::keymap_mouse(km, ev, x, y, shared) {
+            return true;
+        }
+    }
     match ev {
         MouseEvent::Drag => {
             let d = *DRAG.lock().unwrap_or_else(|e| e.into_inner());
@@ -1643,14 +1738,24 @@ pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, r: R, shared: &Shared) -> 
         MouseEvent::Wheel { dy, .. } => {
             if id == MIX {
                 let l = mix_layout(r);
+                let step = |pid: usize| {
+                    let n = (PARAMS[pid].to_normalized(shared.get(pid)) + dy.signum() * 0.02)
+                        .clamp(0.0, 1.0);
+                    edit(shared, pid, PARAMS[pid].from_normalized(n));
+                };
                 for (i, s) in l.strips.iter().enumerate() {
-                    if s.fader.contains(x, y) {
-                        let pid = ch(i, C_LEVEL);
-                        let n = (PARAMS[pid].to_normalized(shared.get(pid)) + dy.signum() * 0.02)
-                            .clamp(0.0, 1.0);
-                        edit(shared, pid, PARAMS[pid].from_normalized(n));
+                    if s.fader.contains(x, y) || s.ladder.contains(x, y) {
+                        step(ch(i, C_LEVEL));
                         return true;
                     }
+                }
+                if (x - l.dark.0).hypot(y - l.dark.1) < l.dark.2 * 0.6 {
+                    step(DARKNESS);
+                    return true;
+                }
+                if l.mfader.contains(x, y) || l.mladder.contains(x, y) {
+                    step(MASTER);
+                    return true;
                 }
             }
             if id == SCENES {
@@ -1705,8 +1810,12 @@ fn click(
         MIX => {
             let l = mix_layout(r);
             for (i, s) in l.strips.iter().enumerate() {
-                if s.plate.contains(x, y) {
+                if s.open.contains(x, y) {
                     set_page(shared, 1 + i as u8);
+                    return true;
+                }
+                if s.plate.contains(x, y) {
+                    ui2::open_picker(i);
                     return true;
                 }
                 if s.mute.contains(x, y) {
@@ -1748,7 +1857,8 @@ fn click(
             }
             for (i, s) in l.scenes.iter().enumerate() {
                 if s.contains(x, y) {
-                    if button == 3 || shift {
+                    let armed = STORE_ARMED.swap(false, Ordering::Relaxed);
+                    if button == 3 || shift || armed {
                         Damb::store_scene(shared, i);
                         shared.set_status(&format!("SCENE {} STORED", i + 1));
                     } else {
@@ -1756,6 +1866,15 @@ fn click(
                     }
                     return true;
                 }
+            }
+            if l.store.contains(x, y) {
+                let was = STORE_ARMED.fetch_xor(true, Ordering::Relaxed);
+                shared.set_status(if was {
+                    ""
+                } else {
+                    "CLICK A SCENE TO STORE THE MIX THERE"
+                });
+                return true;
             }
             if l.prev.contains(x, y) || l.next.contains(x, y) {
                 step_patch(shared, if l.prev.contains(x, y) { -1 } else { 1 });
@@ -2057,8 +2176,48 @@ fn poll_entry(shared: &Shared) {
 // ---------------------------------------------------------------- keys
 
 pub fn key(ev: &KeyEvent, shared: &Shared) -> bool {
+    if let Some(taken) = ui2::key(ev, shared) {
+        return taken;
+    }
     let p = page(shared);
-    if p != PAGE_LIVE && p != PAGE_MIX && p != PAGE_SCENES {
+    let keys = ui2::keys_on();
+    let base = if ev.base != 0 { ev.base } else { ev.sym };
+    // Shift+1 to Shift+6 (the same keys on any layout): mute channel 1 to 6.
+    if ev.shift
+        && !ev.ctrl
+        && (0x31..=0x36).contains(&base)
+        && (keys || p == PAGE_LIVE || p == PAGE_MIX)
+    {
+        let pid = ch((base - 0x31) as usize, C_MUTE);
+        edit(shared, pid, if shared.get(pid) > 0.5 { 0.0 } else { 1.0 });
+        return true;
+    }
+    if keys {
+        // The keys the piano leaves free.
+        match (ev.key, base) {
+            (Some(Key::Escape), _) => {
+                if let Some(h) = live::handoff_for(shared) {
+                    h.notes.push_panic();
+                    shared.wake();
+                }
+                app(AppAction::Panic);
+                shared.set_status("PANIC");
+                return true;
+            }
+            (_, 0x20) => {
+                app(AppAction::Tap);
+                return true;
+            }
+            (_, 0xffc8) => {
+                app(AppAction::Fullscreen);
+                return true;
+            }
+            _ => {}
+        }
+    } else if p != PAGE_LIVE && p != PAGE_MIX && p != PAGE_SCENES {
+        return false;
+    }
+    if ev.ctrl || ev.alt {
         return false;
     }
     let Some(t) = ev.text.as_deref().and_then(|t| t.chars().next()) else {
@@ -2069,15 +2228,15 @@ pub fn key(ev: &KeyEvent, shared: &Shared) -> bool {
             edit(shared, SCENE, (t as u8 - b'1') as f32);
             true
         }
-        't' | 'T' if p == PAGE_LIVE => {
+        't' | 'T' if p == PAGE_LIVE && !keys => {
             app(AppAction::Tap);
             true
         }
-        'p' | 'P' if p == PAGE_LIVE => {
+        'p' | 'P' if p == PAGE_LIVE && !keys => {
             app(AppAction::Panic);
             true
         }
-        'f' | 'F' if p == PAGE_LIVE => {
+        'f' | 'F' if p == PAGE_LIVE && !keys => {
             app(AppAction::Fullscreen);
             true
         }
@@ -2093,17 +2252,38 @@ pub fn key(ev: &KeyEvent, shared: &Shared) -> bool {
     }
 }
 
+/// A key let go: a computer-keyboard note ends.
+pub fn key_up(sym: u32, shared: &Shared) {
+    ui2::key_up(sym, shared);
+}
+
 // ---------------------------------------------------------------- help
 
-pub fn help(id: u32, x: f32, y: f32, r: R, _shared: &Shared) -> Option<String> {
+pub fn help(id: u32, x: f32, y: f32, r: R, shared: &Shared) -> Option<String> {
     let (x, y) = (x + r.x, y + r.y);
+    let km = match id {
+        MIX => Some(ui2::keymap_layout(mix_layout(r).keymap)),
+        LIVE => Some(ui2::keymap_layout(live_keymap(r))),
+        _ => None,
+    };
+    if let Some(h) = km.and_then(|k| ui2::keymap_help(&k, x, y, shared)) {
+        return Some(h);
+    }
     let s = match id {
+        ui2::ROUTING => return ui2::routing_help(x, y, r),
+        ui2::RS_INFO => "Resample: record into a channel as a loop",
+        ui2::IN_INFO => "The audio input: level and gate",
+        MIX if ui2::picker_open() => "Click a sound to load it",
         MIX => {
             let l = mix_layout(r);
             if l.top.contains(x, y) {
                 "The patch playing and the next one"
+            } else if l.strips.iter().any(|s| s.open.contains(x, y)) {
+                "This channel's page"
             } else if l.strips.iter().any(|s| s.plate.contains(x, y)) {
-                "Click: this channel's page"
+                "Click: choose the channel's sound"
+            } else if l.store.contains(x, y) {
+                "STORE, then click a scene: store the mix there"
             } else if l.strips.iter().any(|s| s.fader.contains(x, y)) {
                 "Channel fader (double-click: 0 dB)"
             } else if l.strips.iter().any(|s| s.mute.contains(x, y)) {
@@ -2113,7 +2293,7 @@ pub fn help(id: u32, x: f32, y: f32, r: R, _shared: &Shared) -> Option<String> {
             } else if l.strips.iter().any(|s| s.ladder.contains(x, y)) {
                 "Channel level"
             } else if l.scenes.iter().any(|s| s.contains(x, y)) {
-                "Click: morph; right-click: store"
+                "Click: morph; right-click, Shift+click or STORE: store"
             } else if l.prev.contains(x, y) || l.next.contains(x, y) {
                 "Previous or next patch of the set"
             } else if l.mfader.contains(x, y) {

@@ -203,8 +203,6 @@ impl Sampler {
         self.st.release_all();
     }
 
-
-
     /// Add the voices into `l` and `r` at `gain`.
     pub fn render(&mut self, gain: f32, l: &mut [f32], r: &mut [f32]) {
         let Some(d) = self.data.clone() else {
@@ -321,7 +319,11 @@ impl Sampler {
 
 /// The playback rate of `key` (sample frames per output frame).
 fn key_rate(d: &SampleData, sr: f32, mode: usize, bend: f32, key: u8) -> f64 {
-    let semis = if mode == FIXED { 0.0 } else { key as f32 - ROOT } + bend;
+    let semis = if mode == FIXED {
+        0.0
+    } else {
+        key as f32 - ROOT
+    } + bend;
     let half = if mode == HALF { 0.5 } else { 1.0 };
     d.rate as f64 / sr as f64 * half * (semis as f64 / 12.0).exp2()
 }

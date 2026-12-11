@@ -125,6 +125,18 @@ impl NoteQueue {
         true
     }
 
+    /// Queue a panic (all sound off): it pops as key 0xff.
+    pub fn push_panic(&self) -> bool {
+        let h = self.head.load(Ordering::Relaxed);
+        let t = self.tail.load(Ordering::Acquire);
+        if h.wrapping_sub(t) >= self.slots.len() {
+            return false;
+        }
+        self.slots[h % self.slots.len()].store(1 << 30, Ordering::Relaxed);
+        self.head.store(h.wrapping_add(1), Ordering::Release);
+        true
+    }
+
     /// The oldest queued note: (on, key, velocity 0..1). Real-time safe.
     pub fn pop(&self) -> Option<(bool, u8, f32)> {
         let t = self.tail.load(Ordering::Relaxed);
@@ -134,7 +146,14 @@ impl NoteQueue {
         }
         let w = self.slots[t % self.slots.len()].load(Ordering::Relaxed);
         self.tail.store(t.wrapping_add(1), Ordering::Release);
-        Some((w >> 31 == 1, ((w >> 8) & 0x7f) as u8, (w & 0x7f) as f32 / 127.0))
+        if w & 1 << 30 != 0 {
+            return Some((false, 0xff, 0.0));
+        }
+        Some((
+            w >> 31 == 1,
+            ((w >> 8) & 0x7f) as u8,
+            (w & 0x7f) as f32 / 127.0,
+        ))
     }
 }
 
@@ -546,19 +565,15 @@ pub fn space_ir(kind: usize, path: &str, rate: f32) -> Option<Vec<Vec<f32>>> {
 
 /// Resample on the loader's side: allocate the buffer when the editor
 /// asks, and turn a finished recording into a WAV and a channel's sample.
-fn resample_poll(
-    shared: &Shared,
-    hand: &Handoff,
-    cache: &mut SampleCache,
-    last: &mut [String],
-) {
+fn resample_poll(shared: &Shared, hand: &Handoff, cache: &mut SampleCache, last: &mut [String]) {
     use crate::damb::scope;
     let st = shared.scope[scope::RS_STATE].get();
     if st == RS_ASK {
         let bpm = shared.scope[scope::BPM].get().clamp(20.0, 400.0);
         let sr = shared.sample_rate.get().max(8000.0);
         let bars = RS_BAR_COUNT[(shared.get(RS_BARS) as usize).min(RS_BAR_COUNT.len() - 1)];
-        let want = (bars as f32 * 4.0 * 60.0 / bpm * sr) as usize + (sampler::XFADE_S * sr) as usize;
+        let want =
+            (bars as f32 * 4.0 * 60.0 / bpm * sr) as usize + (sampler::XFADE_S * sr) as usize;
         // Room for the tempo slowing down to two thirds while it records.
         let cap = want + want / 2;
         let buf = Box::new(RecBuf {
@@ -597,7 +612,8 @@ fn resample_poll(
         Some(d) => {
             let _ = std::fs::create_dir_all(&d);
             let p = d.join(name);
-            let bytes = niruaudio::wav::write(rec.rate as u32, 32, true, &[rec.l.clone(), rec.r.clone()]);
+            let bytes =
+                niruaudio::wav::write(rec.rate as u32, 32, true, &[rec.l.clone(), rec.r.clone()]);
             if std::fs::write(&p, bytes).is_err() {
                 shared.set_status("COULD NOT SAVE THE RESAMPLED LOOP");
             }
