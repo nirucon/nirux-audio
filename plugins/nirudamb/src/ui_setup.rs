@@ -4,9 +4,12 @@
 //! light), a box per NIRUDAMB channel and one for the global controls.
 //! Every action is a plain left click on a big target (touchpads too).
 use super::*;
+use std::sync::atomic::AtomicUsize;
 
 pub(crate) struct SetupLayout {
     pub(crate) devices: R,
+    /// ADVANCED: list raw hw: and HDMI outputs too.
+    pub(crate) advanced: R,
     pub(crate) buffers: R,
     pub(crate) inputs: R,
     pub(crate) modes: R,
@@ -33,6 +36,7 @@ pub(crate) fn setup_layout(r: R) -> SetupLayout {
     let right = r.x + 480.0;
     SetupLayout {
         devices: R::new(left, r.y + 40.0, 430.0, ROW * OUT_ROWS as f32),
+        advanced: R::new(left + 330.0, r.y + 12.0, 100.0, 22.0),
         buffers: R::new(left, r.y + 212.0, 430.0, 30.0),
         inputs: R::new(left, r.y + 312.0, 430.0, ROW * IN_ROWS as f32),
         modes: R::new(left, r.y + 394.0, 430.0, 30.0),
@@ -55,25 +59,46 @@ pub(crate) fn setup_layout(r: R) -> SetupLayout {
 
 /// Column `k` of the routing table (0..5 channels, 6 PULSE, 7 global,
 /// 8 the device's on/off switch) in row `row`.
+#[cfg(test)]
 pub(crate) fn route_cell(l: &SetupLayout, row: usize, k: usize) -> R {
-    let y = l.table.y + HEAD_H + row as f32 * ROUTE_ROW_H;
-    let x0 = l.table.x + NAME_W;
+    table_cell(l.table, row, k)
+}
+
+/// The routing table's height (its header and `ROUTE_ROWS` rows).
+pub(crate) const TABLE_H: f32 = HEAD_H + ROUTE_ROW_H * ROUTE_ROWS as f32;
+
+/// Column `k` in row `row` of a routing table drawn in `table` (SETUP's,
+/// and the app's MIDI page).
+pub(crate) fn table_cell(table: R, row: usize, k: usize) -> R {
+    let y = table.y + HEAD_H + row as f32 * ROUTE_ROW_H;
+    let x0 = table.x + NAME_W;
     let (x, w) = match k {
         0..=5 => (x0 + k as f32 * CELL_W, CELL_W),
         6 => (x0 + 6.0 * CELL_W, PULSE_W),
         7 => (x0 + 6.0 * CELL_W + PULSE_W, GLOBAL_W),
         _ => (
             x0 + 6.0 * CELL_W + PULSE_W + GLOBAL_W,
-            l.table.right() - (x0 + 6.0 * CELL_W + PULSE_W + GLOBAL_W),
+            table.right() - (x0 + 6.0 * CELL_W + PULSE_W + GLOBAL_W),
         ),
     };
     R::new(x, y, w, ROUTE_ROW_H)
 }
 
-fn list(c: &mut Canvas, r: R, rows: &[String], sel: usize, pal: &Palette) {
+/// The first row shown of the output and input lists (they scroll when
+/// there are more devices than rows).
+static DEV_TOP: AtomicUsize = AtomicUsize::new(0);
+static IN_TOP: AtomicUsize = AtomicUsize::new(0);
+
+/// A list's first shown row, kept in range.
+fn top_of(top: &AtomicUsize, len: usize, rows: usize) -> usize {
+    top.load(Ordering::Relaxed).min(len.saturating_sub(rows))
+}
+
+fn list(c: &mut Canvas, r: R, rows: &[String], sel: usize, top: usize, pal: &Palette) {
     c.rrect(r, 4.0, SLOT, 1.0);
-    for (i, d) in rows.iter().enumerate().take((r.h / ROW) as usize) {
-        let y = r.y + i as f32 * ROW;
+    let shown = (r.h / ROW) as usize;
+    for (i, d) in rows.iter().enumerate().skip(top).take(shown) {
+        let y = r.y + (i - top) as f32 * ROW;
         if i == sel {
             c.rect(
                 R::new(r.x + 2.0, y + 2.0, r.w - 4.0, ROW - 4.0),
@@ -91,6 +116,24 @@ fn list(c: &mut Canvas, r: R, rows: &[String], sel: usize, pal: &Palette) {
             d,
         );
     }
+    // More below or above: scroll.
+    if rows.len() > shown {
+        let more = rows.len() - shown;
+        let hint = if top >= more {
+            "SCROLL UP".to_string()
+        } else {
+            format!("SCROLL: {} MORE", rows.len() - top - shown)
+        };
+        mono(
+            c,
+            r.right() - 8.0,
+            r.bottom() - 6.0,
+            8.0,
+            Align::Right,
+            AMBER,
+            &hint,
+        );
+    }
 }
 
 /// Shorten `s` to fit `w` pixels at `size`.
@@ -103,6 +146,124 @@ fn fit(c: &mut Canvas, s: &str, size: f32, w: f32) -> String {
         t.pop();
     }
     format!("{}...", t.trim_end())
+}
+
+/// The routing table in `table`: its title above it, a row per MIDI
+/// device with its activity light, a box per target and the on/off switch.
+pub(crate) fn draw_route_table(c: &mut Canvas, table: R, st: &AppState, pal: &Palette) {
+    txt(
+        c,
+        table.x,
+        table.y - 12.0,
+        12.0,
+        Align::Left,
+        INK,
+        "MIDI DEVICES AND CHANNELS",
+    );
+    if st.midi_off {
+        // Started with --midi none: no device is heard until one is
+        // turned on here.
+        mono(
+            c,
+            table.right(),
+            table.y - 12.0,
+            9.0,
+            Align::Right,
+            AMBER,
+            "MIDI OFF: TURN A DEVICE ON",
+        );
+    }
+    c.rrect(table, 4.0, SLOT, 1.0);
+    let head_y = table.y + 16.0;
+    txt(
+        c,
+        table.x + 28.0,
+        head_y,
+        9.5,
+        Align::Left,
+        INK_DIM,
+        "DEVICE",
+    );
+    for k in 0..9 {
+        let cell = table_cell(table, 0, k);
+        let label = match k {
+            0..=5 => format!("{}", k + 1),
+            6 => "PULSE".into(),
+            7 => "GLOBAL".into(),
+            _ => "ON".into(),
+        };
+        txt(c, cell.cx(), head_y, 9.5, Align::Center, INK_DIM, &label);
+    }
+    {
+        let mut g = MIDI_SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        g.resize(st.midi_routes.len(), (0, std::time::Instant::now()));
+        for (i, row) in st.midi_routes.iter().enumerate().take(ROUTE_ROWS) {
+            let y = table.y + HEAD_H + i as f32 * ROUTE_ROW_H;
+            if i % 2 == 1 {
+                c.rect(
+                    R::new(table.x + 2.0, y, table.w - 4.0, ROUTE_ROW_H),
+                    Rgb::WHITE,
+                    0.03,
+                );
+            }
+            let blink = g[i].0 != row.activity || g[i].1.elapsed().as_millis() < 150;
+            if g[i].0 != row.activity {
+                g[i] = (row.activity, std::time::Instant::now());
+            }
+            editor::lamp(
+                c,
+                table.x + 14.0,
+                y + ROUTE_ROW_H * 0.5,
+                4.0,
+                pal,
+                blink && row.connected,
+            );
+            let name = fit(c, &row.label, 10.0, NAME_W - 30.0);
+            let col = if row.connected { INK } else { INK_DIM };
+            txt(c, table.x + 26.0, y + 19.0, 10.0, Align::Left, col, &name);
+            for k in 0..8 {
+                let cell = table_cell(table, i, k);
+                let on = row.mask & (1 << k) != 0;
+                let b = R::new(cell.cx() - 9.0, cell.cy() - 9.0, 18.0, 18.0);
+                c.rrect(b.grow(1.0), 3.0, Rgb::BLACK, 0.8);
+                if on {
+                    let lit = if k == 7 { AMBER } else { pal.accent };
+                    c.gradient(
+                        b,
+                        3.0,
+                        mix(lit, Rgb::WHITE, 0.15),
+                        mix(lit, Rgb::BLACK, 0.25),
+                    );
+                } else {
+                    c.gradient(b, 3.0, Rgb(52, 50, 48), Rgb(30, 29, 28));
+                }
+            }
+            let sw = table_cell(table, i, 8).shrink(4.0);
+            key_cap(
+                c,
+                sw,
+                (row.mask != 0).then_some(pal.accent),
+                if row.mask == 0 { "OFF" } else { "ON" },
+                9.0,
+            );
+        }
+    }
+    if st.midi_routes.is_empty() {
+        let msg = if st.midi_missing {
+            "No MIDI: the ALSA sequencer is missing"
+        } else {
+            "No MIDI device yet: plug one in, it shows up here"
+        };
+        txt(
+            c,
+            table.x + 14.0,
+            table.y + HEAD_H + 20.0,
+            10.5,
+            Align::Left,
+            INK_DIM,
+            msg,
+        );
+    }
 }
 
 pub(crate) fn draw(c: &mut Canvas, r: R, pal: &Palette) {
@@ -118,7 +279,14 @@ pub(crate) fn draw(c: &mut Canvas, r: R, pal: &Palette) {
         INK,
         "AUDIO OUTPUT",
     );
-    list(c, l.devices, &st.devices, st.device, pal);
+    let dev_top = top_of(&DEV_TOP, st.devices.len(), OUT_ROWS);
+    list(c, l.devices, &st.devices, st.device, dev_top, pal);
+    let adv = if st.advanced || st.devices_hidden == 0 {
+        "ADVANCED".to_string()
+    } else {
+        format!("ADVANCED +{}", st.devices_hidden)
+    };
+    key_cap(c, l.advanced, st.advanced.then_some(pal.accent), &adv, 9.0);
     txt(
         c,
         l.buffers.x,
@@ -217,7 +385,8 @@ pub(crate) fn draw(c: &mut Canvas, r: R, pal: &Palette) {
         },
         &state,
     );
-    list(c, l.inputs, &st.inputs, st.input, pal);
+    let in_top = top_of(&IN_TOP, st.inputs.len(), IN_ROWS);
+    list(c, l.inputs, &st.inputs, st.input, in_top, pal);
     let mw = l.modes.w / INPUT_MODES.len() as f32;
     for (i, m) in INPUT_MODES.iter().enumerate() {
         let br = R::new(
@@ -229,106 +398,7 @@ pub(crate) fn draw(c: &mut Canvas, r: R, pal: &Palette) {
         key_cap(c, br, (i == st.input_mode).then_some(pal.accent), m, 10.5);
     }
     // MIDI routing.
-    txt(
-        c,
-        l.table.x,
-        l.table.y - 12.0,
-        12.0,
-        Align::Left,
-        INK,
-        "MIDI DEVICES AND CHANNELS",
-    );
-    c.rrect(l.table, 4.0, SLOT, 1.0);
-    let head_y = l.table.y + 16.0;
-    txt(
-        c,
-        l.table.x + 28.0,
-        head_y,
-        9.5,
-        Align::Left,
-        INK_DIM,
-        "DEVICE",
-    );
-    for k in 0..9 {
-        let cell = route_cell(&l, 0, k);
-        let label = match k {
-            0..=5 => format!("{}", k + 1),
-            6 => "PULSE".into(),
-            7 => "GLOBAL".into(),
-            _ => "ON".into(),
-        };
-        txt(c, cell.cx(), head_y, 9.5, Align::Center, INK_DIM, &label);
-    }
-    {
-        let mut g = MIDI_SEEN.lock().unwrap_or_else(|e| e.into_inner());
-        g.resize(st.midi_routes.len(), (0, std::time::Instant::now()));
-        for (i, row) in st.midi_routes.iter().enumerate().take(ROUTE_ROWS) {
-            let y = l.table.y + HEAD_H + i as f32 * ROUTE_ROW_H;
-            if i % 2 == 1 {
-                c.rect(
-                    R::new(l.table.x + 2.0, y, l.table.w - 4.0, ROUTE_ROW_H),
-                    Rgb::WHITE,
-                    0.03,
-                );
-            }
-            let blink = g[i].0 != row.activity || g[i].1.elapsed().as_millis() < 150;
-            if g[i].0 != row.activity {
-                g[i] = (row.activity, std::time::Instant::now());
-            }
-            editor::lamp(
-                c,
-                l.table.x + 14.0,
-                y + ROUTE_ROW_H * 0.5,
-                4.0,
-                pal,
-                blink && row.connected,
-            );
-            let name = fit(c, &row.label, 10.0, NAME_W - 30.0);
-            let col = if row.connected { INK } else { INK_DIM };
-            txt(c, l.table.x + 26.0, y + 19.0, 10.0, Align::Left, col, &name);
-            for k in 0..8 {
-                let cell = route_cell(&l, i, k);
-                let on = row.mask & (1 << k) != 0;
-                let b = R::new(cell.cx() - 9.0, cell.cy() - 9.0, 18.0, 18.0);
-                c.rrect(b.grow(1.0), 3.0, Rgb::BLACK, 0.8);
-                if on {
-                    let lit = if k == 7 { AMBER } else { pal.accent };
-                    c.gradient(
-                        b,
-                        3.0,
-                        mix(lit, Rgb::WHITE, 0.15),
-                        mix(lit, Rgb::BLACK, 0.25),
-                    );
-                } else {
-                    c.gradient(b, 3.0, Rgb(52, 50, 48), Rgb(30, 29, 28));
-                }
-            }
-            let sw = route_cell(&l, i, 8).shrink(4.0);
-            key_cap(
-                c,
-                sw,
-                (row.mask != 0).then_some(pal.accent),
-                if row.mask == 0 { "OFF" } else { "ON" },
-                9.0,
-            );
-        }
-    }
-    if st.midi_routes.is_empty() {
-        let msg = if st.midi_missing {
-            "No MIDI: the ALSA sequencer is missing"
-        } else {
-            "No MIDI device yet: plug one in, it shows up here"
-        };
-        txt(
-            c,
-            l.table.x + 14.0,
-            l.table.y + HEAD_H + 20.0,
-            10.5,
-            Align::Left,
-            INK_DIM,
-            msg,
-        );
-    }
+    draw_route_table(c, l.table, &st, pal);
     key_cap(
         c,
         l.chan,
@@ -391,6 +461,11 @@ pub(crate) fn look(parts: &mut Vec<u64>) {
         st.input_alive as u64,
         st.input_name.len() as u64,
         st.midi_missing as u64,
+        st.midi_off as u64,
+        st.advanced as u64,
+        st.devices_hidden as u64,
+        DEV_TOP.load(Ordering::Relaxed) as u64,
+        IN_TOP.load(Ordering::Relaxed) as u64,
         (20.0 * st.input_level.max(1e-6).log10()).round().max(-61.0) as i64 as u64,
     ]);
     for row in st.midi_routes.iter() {
@@ -403,11 +478,64 @@ pub(crate) fn look(parts: &mut Vec<u64>) {
     }
 }
 
+/// A click in a routing table: a device's box or switch.
+pub(crate) fn route_table_click(table: R, st: &AppState, x: f32, y: f32) -> bool {
+    if !table.contains(x, y) {
+        return false;
+    }
+    for (i, _) in st.midi_routes.iter().enumerate().take(ROUTE_ROWS) {
+        for k in 0..9 {
+            if table_cell(table, i, k).contains(x, y) {
+                app(AppAction::Route {
+                    device: i,
+                    bit: k as u8,
+                });
+                return true;
+            }
+        }
+    }
+    true
+}
+
+/// Hover help in a routing table.
+pub(crate) fn route_table_help(table: R, x: f32) -> &'static str {
+    if x >= table_cell(table, 0, 8).x {
+        "Turn the device on or off"
+    } else if x >= table_cell(table, 0, 7).x {
+        "Global: patch, scene, keyswitch, panic, learn"
+    } else if x >= table.x + NAME_W {
+        "Click to let this device play this channel"
+    } else {
+        "MIDI devices; the light blinks with notes"
+    }
+}
+
+/// The wheel scrolls the output and input lists.
+pub(crate) fn wheel(dy: f32, x: f32, y: f32, r: R) -> bool {
+    let st = APP.get().map(|a| a.state()).unwrap_or_default();
+    let l = setup_layout(r);
+    let (top, len, rows) = if l.devices.contains(x, y) {
+        (&DEV_TOP, st.devices.len(), OUT_ROWS)
+    } else if l.inputs.contains(x, y) {
+        (&IN_TOP, st.inputs.len(), IN_ROWS)
+    } else {
+        return false;
+    };
+    let t = top_of(top, len, rows);
+    let t = if dy > 0.0 {
+        t.saturating_sub(1)
+    } else {
+        (t + 1).min(len.saturating_sub(rows))
+    };
+    top.store(t, Ordering::Relaxed);
+    true
+}
+
 pub(crate) fn click(x: f32, y: f32, r: R) -> bool {
     let st = APP.get().map(|a| a.state()).unwrap_or_default();
     let l = setup_layout(r);
     if l.devices.contains(x, y) {
-        let i = ((y - l.devices.y) / ROW) as usize;
+        let i = top_of(&DEV_TOP, st.devices.len(), OUT_ROWS) + ((y - l.devices.y) / ROW) as usize;
         if i < st.devices.len() {
             app(AppAction::Device(i));
         }
@@ -419,7 +547,7 @@ pub(crate) fn click(x: f32, y: f32, r: R) -> bool {
         return true;
     }
     if l.inputs.contains(x, y) {
-        let i = ((y - l.inputs.y) / ROW) as usize;
+        let i = top_of(&IN_TOP, st.inputs.len(), IN_ROWS) + ((y - l.inputs.y) / ROW) as usize;
         if i < st.inputs.len() {
             app(AppAction::Input(i));
         }
@@ -430,18 +558,11 @@ pub(crate) fn click(x: f32, y: f32, r: R) -> bool {
         app(AppAction::InputMode(i.min(INPUT_MODES.len() - 1)));
         return true;
     }
-    if l.table.contains(x, y) {
-        for (i, _) in st.midi_routes.iter().enumerate().take(ROUTE_ROWS) {
-            for k in 0..9 {
-                if route_cell(&l, i, k).contains(x, y) {
-                    app(AppAction::Route {
-                        device: i,
-                        bit: k as u8,
-                    });
-                    return true;
-                }
-            }
-        }
+    if l.advanced.contains(x, y) {
+        app(AppAction::Advanced);
+        return true;
+    }
+    if route_table_click(l.table, &st, x, y) {
         return true;
     }
     if l.chan.contains(x, y) {
@@ -465,17 +586,10 @@ pub(crate) fn help(x: f32, y: f32, r: R) -> &'static str {
         "The audio input for Input channels and Resample"
     } else if l.modes.contains(x, y) {
         "Stereo, both sides summed, or one side only"
+    } else if l.advanced.contains(x, y) {
+        "Also list raw hw: and HDMI outputs"
     } else if l.table.contains(x, y) {
-        let row = route_cell(&l, 0, 7);
-        if x >= row.x {
-            "Turn the device on or off"
-        } else if x >= route_cell(&l, 0, 6).x {
-            "Global: patch, scene, keyswitch, panic, learn"
-        } else if x >= l.table.x + NAME_W {
-            "Click to let this device play this channel"
-        } else {
-            "MIDI devices; the light blinks with notes"
-        }
+        route_table_help(l.table, x)
     } else if l.chan.contains(x, y) {
         "The MIDI channel NIRUDAMB listens to"
     } else if l.clock.contains(x, y) {

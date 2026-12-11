@@ -1248,7 +1248,7 @@ fn it_calms_down_after_a_fuzz() {
 
 /// Drives the real editor the way a window does: device pixels in,
 /// through the kit's scale and centring, into the displays.
-mod mouse {
+pub(crate) mod mouse {
     use super::*;
     use crate::ui;
     use niruaudio::gui::Editor;
@@ -1256,16 +1256,25 @@ mod mouse {
     use std::sync::Mutex;
 
     /// Actions the app pages asked for (the fake app below records them).
-    static ACTED: Mutex<Vec<ui::AppAction>> = Mutex::new(Vec::new());
+    pub(crate) static ACTED: Mutex<Vec<ui::AppAction>> = Mutex::new(Vec::new());
     /// The editor keeps some state in statics (the last click for double
     /// clicks, a drag): the tests that click take turns.
-    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    pub(crate) static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
     struct FakeApp;
     impl ui::AppHooks for FakeApp {
         fn state(&self) -> ui::AppState {
             ui::AppState {
-                devices: vec!["Default".into(), "JACK  system".into(), "ALSA  hw:1".into()],
+                devices: vec![
+                    "Default".into(),
+                    "JACK  system".into(),
+                    "ALSA  hw:1".into(),
+                    "ALSA  HDMI 0".into(),
+                    "ALSA  HDMI 1".into(),
+                    "ALSA  HDMI 2".into(),
+                    "ALSA  HDMI 3".into(),
+                    "ALSA  HDMI 4".into(),
+                ],
                 buffers: vec![64, 128, 256, 512, 1024, 2048],
                 buffer: 2,
                 midi_routes: vec![
@@ -1297,7 +1306,7 @@ mod mouse {
         }
     }
 
-    pub(super) struct Driver {
+    pub(crate) struct Driver {
         pub ed: Editor,
         pub shared: Arc<Shared>,
         _plugin: NiruDamb,
@@ -1306,12 +1315,12 @@ mod mouse {
     /// How the editor is shown: embedded in a host at a scale, or a
     /// top-level window of a given device size (tiled, full screen).
     #[derive(Clone, Copy, Debug)]
-    pub(super) enum Shown {
+    pub(crate) enum Shown {
         Embedded(f32),
         Window(u32, u32),
     }
 
-    pub(super) const SHOWN: [Shown; 9] = [
+    pub(crate) const SHOWN: [Shown; 10] = [
         Shown::Embedded(1.0),
         Shown::Embedded(1.25),
         Shown::Embedded(1.5),
@@ -1321,6 +1330,8 @@ mod mouse {
         Shown::Window(1920, 1080),
         Shown::Window(1100, 1400),
         Shown::Window(2560, 1080),
+        // A small tile of a tiling window manager (shrunk below 0.75).
+        Shown::Window(700, 450),
     ];
 
     fn private_config() {
@@ -1425,7 +1436,7 @@ mod mouse {
     }
 
     /// The MIX display's rect in the spec.
-    pub(super) fn display_rect(id: u32) -> R {
+    pub(crate) fn display_rect(id: u32) -> R {
         let spec = niruaudio::plugin::editor_spec::<NiruDamb>();
         spec.widgets
             .iter()

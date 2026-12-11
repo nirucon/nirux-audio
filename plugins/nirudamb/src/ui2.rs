@@ -991,8 +991,9 @@ fn help_lines(app: bool) -> Vec<String> {
     l.push("Program change: patch or scene (SCENES page)".into());
     l.push("MIDI learn: SCENES page, pick a target, move a control".into());
     if app {
-        l.push("Several keyboards: SETUP routes each device".into());
-        l.push("  to channels 1 to 6, PULSE and Global".into());
+        l.push("Several keyboards: the MIDI page (or SETUP)".into());
+        l.push("  routes each device to channels 1 to 6, PULSE".into());
+        l.push("  and Global, and sets the MIDI channel each takes".into());
     } else {
         l.push("Several keyboards in a host: give each its own".into());
         l.push("  MIDI channel (or map inputs in REAPER), then".into());
@@ -1196,6 +1197,11 @@ pub struct RoutingLayout {
     pub cell_h: f32,
     pub reset: [R; ROUTE_TARGETS],
     pub trig: [TrigRow; TRIG_COUNT],
+    /// The app's one routing view (empty in the plugin): the devices'
+    /// table (as on SETUP) and, under its columns, the MIDI channel each
+    /// target listens to.
+    pub table: R,
+    pub filter: [R; ROUTE_TARGETS],
 }
 
 pub struct TrigRow {
@@ -1209,16 +1215,31 @@ pub struct TrigRow {
     pub text: (f32, f32),
 }
 
+/// The MIDI page's layout: the plugin's per-MIDI-channel grid, or in the
+/// app the devices' table with the channel filter under it (one view of
+/// the routing instead of two).
 pub fn routing_layout(r: R) -> RoutingLayout {
+    routing_layout_for(r, crate::STANDALONE.load(Ordering::Acquire))
+}
+
+pub fn routing_layout_for(r: R, app: bool) -> RoutingLayout {
     let cell_w = 46.0;
     let cell_h = 19.0;
-    let grid = R::new(
-        r.x + 70.0,
-        r.y + 52.0,
-        cell_w * ROUTE_TARGETS as f32,
-        cell_h * 17.0,
-    );
+    let none = R::new(r.x, r.y, 0.0, 0.0);
+    let grid = if app {
+        none
+    } else {
+        R::new(
+            r.x + 70.0,
+            r.y + 52.0,
+            cell_w * ROUTE_TARGETS as f32,
+            cell_h * 17.0,
+        )
+    };
     let reset = std::array::from_fn(|t| {
+        if app {
+            return none;
+        }
         R::new(
             grid.x + t as f32 * cell_w + 3.0,
             grid.bottom() + 6.0,
@@ -1226,7 +1247,20 @@ pub fn routing_layout(r: R) -> RoutingLayout {
             22.0,
         )
     });
-    let tx = grid.right() + 40.0;
+    let table = if app {
+        R::new(r.x + 12.0, r.y + 40.0, 432.0, crate::ui::TABLE_H)
+    } else {
+        none
+    };
+    let filter = std::array::from_fn(|t| {
+        if !app {
+            return none;
+        }
+        let col = crate::ui::table_cell(table, 0, t);
+        R::new(col.x + 1.0, table.bottom() + 10.0, col.w - 2.0, 26.0)
+    });
+    // The triggers start at the same place in both.
+    let tx = r.x + 478.0;
     let tw = r.right() - 12.0 - tx;
     let trig = std::array::from_fn(|c| {
         let y = r.y + 66.0 + c as f32 * 46.0;
@@ -1247,6 +1281,106 @@ pub fn routing_layout(r: R) -> RoutingLayout {
         cell_h,
         reset,
         trig,
+        table,
+        filter,
+    }
+}
+
+/// What target `t` listens to, short: AUTO (the MIDI Ch knob), OMNI, a
+/// channel, or the lowest of several with a "+".
+pub(crate) fn filter_text(shared: &Shared, t: usize) -> String {
+    let w = shared.data_get(ROUTE_BASE + t);
+    if w == 0 {
+        return "AUTO".into();
+    }
+    if w & ROUTE_ANY != 0 {
+        return "OMNI".into();
+    }
+    let chans = w & 0xffff;
+    match chans.count_ones() {
+        0 => "NONE".into(),
+        1 => format!("{}", chans.trailing_zeros() + 1),
+        _ => format!("{}+", chans.trailing_zeros() + 1),
+    }
+}
+
+/// Step target `t`'s channel filter: AUTO, OMNI, 1 .. 16 and around
+/// (several channels from the plugin's grid step from their lowest).
+pub(crate) fn filter_step(shared: &Shared, t: usize, dir: i32) {
+    let w = shared.data_get(ROUTE_BASE + t);
+    let at = if w == 0 {
+        0
+    } else if w & ROUTE_ANY != 0 {
+        1
+    } else if w & 0xffff != 0 {
+        2 + (w & 0xffff).trailing_zeros() as i32
+    } else {
+        0
+    };
+    let next = (at + dir).rem_euclid(18);
+    let word = match next {
+        0 => 0,
+        1 => ROUTE_SET | ROUTE_ANY,
+        n => ROUTE_SET | 1 << (n - 2),
+    };
+    shared.data_set(ROUTE_BASE + t, word);
+}
+
+/// The app's MIDI page: the devices' table, the channel filter, the help.
+fn draw_app_routing(c: &mut Canvas, l: &RoutingLayout, shared: &Shared, pal: &Palette) {
+    let st = crate::ui::APP.get().map(|a| a.state()).unwrap_or_default();
+    crate::ui::draw_route_table(c, l.table, &st, pal);
+    let f0 = l.filter[0];
+    txt(
+        c,
+        l.table.x + 8.0,
+        f0.y + 11.0,
+        9.5,
+        Align::Left,
+        INK,
+        "LISTENS TO",
+    );
+    mono(
+        c,
+        l.table.x + 8.0,
+        f0.y + 22.0,
+        7.5,
+        Align::Left,
+        INK_DIM,
+        "MIDI CHANNEL",
+    );
+    for t in 0..ROUTE_TARGETS {
+        let auto = shared.data_get(ROUTE_BASE + t) == 0;
+        key_cap(
+            c,
+            l.filter[t],
+            (!auto).then_some(target_color(t)),
+            &filter_text(shared, t),
+            if t < CHANNELS { 8.5 } else { 9.0 },
+        );
+    }
+    let ch = MIDI_CHANNELS
+        .get(shared.get(MIDI_CH) as usize)
+        .copied()
+        .unwrap_or("Omni");
+    let y = f0.bottom() + 20.0;
+    for (i, line) in [
+        "Boxes: what each device plays (the same table as on SETUP).".to_string(),
+        format!("LISTENS TO: the MIDI channel each takes. AUTO: the MIDI Ch knob ({ch})."),
+        "Click steps on; right click or scroll steps back.".to_string(),
+    ]
+    .iter()
+    .enumerate()
+    {
+        mono(
+            c,
+            l.table.x,
+            y + i as f32 * 14.0,
+            8.5,
+            Align::Left,
+            INK_DIM,
+            line,
+        );
     }
 }
 
@@ -1315,6 +1449,16 @@ fn trig_text(w0: u32, w1: u32) -> String {
 
 pub fn draw_routing(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
     let l = routing_layout(r);
+    if crate::STANDALONE.load(Ordering::Acquire) {
+        draw_app_routing(c, &l, shared, pal);
+    } else {
+        draw_channel_grid(c, r, &l, shared);
+    }
+    draw_triggers(c, r, &l, shared, pal);
+}
+
+/// The plugin's grid: which MIDI channels each target listens to.
+fn draw_channel_grid(c: &mut Canvas, r: R, l: &RoutingLayout, shared: &Shared) {
     txt(
         c,
         r.x + 12.0,
@@ -1324,7 +1468,6 @@ pub fn draw_routing(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         INK,
         "MIDI CHANNELS PER NIRUDAMB CHANNEL",
     );
-    let app = crate::STANDALONE.load(Ordering::Acquire);
     txt(
         c,
         r.x + 12.0,
@@ -1332,11 +1475,7 @@ pub fn draw_routing(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         9.0,
         Align::Left,
         INK_DIM,
-        if app {
-            "Devices are routed on SETUP; here, the MIDI channels each listens to"
-        } else {
-            "One keyboard per MIDI channel (or REAPER's input mapping), then tick here"
-        },
+        "One keyboard per MIDI channel (or REAPER's input mapping), then tick here",
     );
     let g = l.grid;
     for t in 0..ROUTE_TARGETS {
@@ -1402,7 +1541,10 @@ pub fn draw_routing(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         INK_DIM,
         "AUTO: the MIDI Ch knob on SCENES decides",
     );
-    // Triggers.
+}
+
+/// The triggers (a pedal plays a channel or runs PULSE).
+fn draw_triggers(c: &mut Canvas, r: R, l: &RoutingLayout, shared: &Shared, pal: &Palette) {
     let tx = l.trig[0].learn.x - 40.0;
     txt(
         c,
@@ -1529,14 +1671,37 @@ pub fn routing_look(shared: &Shared) -> u64 {
             .wrapping_add(shared.data_get(ROUTE_BASE + i) as u64);
     }
     h = h.wrapping_mul(31) ^ shared.scope[scope::LEARN_TRIG].get() as u64;
-    h.wrapping_mul(31) ^ shared.scope[scope::TRIG_ON].get() as u64
+    h = h.wrapping_mul(31) ^ shared.scope[scope::TRIG_ON].get() as u64;
+    if crate::STANDALONE.load(Ordering::Acquire) {
+        // The app's devices (their routing, activity, comings and goings).
+        let mut parts = Vec::new();
+        crate::ui::setup_look(&mut parts);
+        for p in parts {
+            h = h.wrapping_mul(31).wrapping_add(p);
+        }
+    }
+    h
 }
 
 pub fn routing_mouse(ev: MouseEvent, x: f32, y: f32, r: R, shared: &Shared) -> bool {
-    let MouseEvent::Down { .. } = ev else {
+    let MouseEvent::Down { button, .. } = ev else {
         return false;
     };
     let l = routing_layout(r);
+    if crate::STANDALONE.load(Ordering::Acquire) {
+        let st = crate::ui::APP.get().map(|a| a.state()).unwrap_or_default();
+        if crate::ui::route_table_click(l.table, &st, x, y) {
+            bump();
+            return true;
+        }
+        for t in 0..ROUTE_TARGETS {
+            if l.filter[t].contains(x, y) {
+                filter_step(shared, t, if button == 3 { -1 } else { 1 });
+                bump();
+                return true;
+            }
+        }
+    }
     let g = l.grid;
     if g.contains(x, y) {
         let t = ((x - g.x) / l.cell_w) as usize;
@@ -1599,6 +1764,13 @@ pub fn routing_mouse(ev: MouseEvent, x: f32, y: f32, r: R, shared: &Shared) -> b
 /// Scroll on a trigger's key or velocity buttons steps them.
 pub fn routing_wheel(dy: f32, x: f32, y: f32, r: R, shared: &Shared) -> bool {
     let l = routing_layout(r);
+    for t in 0..ROUTE_TARGETS {
+        if l.filter[t].contains(x, y) {
+            filter_step(shared, t, if dy > 0.0 { -1 } else { 1 });
+            bump();
+            return true;
+        }
+    }
     for (i, tr) in l.trig.iter().enumerate().take(CHANNELS) {
         let key = tr.key_dn.contains(x, y) || tr.key_up.contains(x, y);
         let vel = tr.vel_dn.contains(x, y) || tr.vel_up.contains(x, y);
@@ -1623,6 +1795,14 @@ pub fn routing_wheel(dy: f32, x: f32, y: f32, r: R, shared: &Shared) -> bool {
 
 pub fn routing_help(x: f32, y: f32, r: R) -> Option<String> {
     let l = routing_layout(r);
+    if l.table.contains(x, y) {
+        return Some(crate::ui::route_table_help(l.table, x).into());
+    }
+    if l.filter.iter().any(|b| b.contains(x, y)) {
+        return Some(
+            "The MIDI channel it listens to: AUTO (the MIDI Ch knob), OMNI, 1 to 16".into(),
+        );
+    }
     if l.grid.contains(x, y) {
         return Some(
             "Click: this channel (or PULSE's live notes) listens to this MIDI channel or not"

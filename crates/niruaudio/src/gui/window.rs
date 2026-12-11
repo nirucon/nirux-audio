@@ -608,7 +608,7 @@ impl Window {
         let (nw, nh) = self.editor.natural_size();
         let (mw, mh) = self.editor.min_size();
         let pref = self.editor.settings.scale;
-        let min_s = super::editor::SCALE_STEPS[0];
+        let min_s = super::editor::MIN_FIT_SCALE;
         let (w, h) = ((nw * pref).round() as u32, (nh * pref).round() as u32);
         // flags: PSize (8) | PMinSize (16) | PBaseSize (256); then x, y,
         // w, h, min w/h, max w/h, inc w/h, aspects, base w/h, gravity.
@@ -784,6 +784,10 @@ impl Window {
         if want == 0 {
             return;
         }
+        if want == 3 {
+            self.raise();
+            return;
+        }
         let atom = |name: &str| -> Option<u32> {
             Some(
                 self.conn
@@ -810,6 +814,39 @@ impl Window {
             EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
             ev,
         );
+        let _ = self.conn.flush();
+    }
+
+    /// Bring the window up (a second start of the app asked): mapped,
+    /// on top and activated through the window manager.
+    fn raise(&mut self) {
+        let _ = self.conn.map_window(self.win);
+        let _ = self.conn.configure_window(
+            self.win,
+            &x11rb::protocol::xproto::ConfigureWindowAux::new()
+                .stack_mode(x11rb::protocol::xproto::StackMode::ABOVE),
+        );
+        if let Some(active) = self
+            .conn
+            .intern_atom(false, b"_NET_ACTIVE_WINDOW")
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map(|r| r.atom)
+        {
+            // Source 1: an application asks.
+            let ev = x11rb::protocol::xproto::ClientMessageEvent::new(
+                32,
+                self.win,
+                active,
+                [1, 0, 0, 0, 0],
+            );
+            let _ = self.conn.send_event(
+                false,
+                self.root,
+                EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+                ev,
+            );
+        }
         let _ = self.conn.flush();
     }
 

@@ -11,15 +11,21 @@
 //!            [--input ID|none] [--input-mode stereo|mono|left|right]
 //!            [--set FILE] [--record FILE.wav] [--list-devices] [--list-midi]
 //!            [--list-inputs]
+//!
+//! One NIRUDAMB runs per user: a second start asks the first one's window
+//! to come up and exits with 3. Without a window (no X display) it says so
+//! on stderr and as a desktop notification and exits with 4; `--no-gui`
+//! plays without a window on purpose.
 use niruaudio::plugin::{new_shared, save_state, Note, Plugin, Transport};
 use niruaudio::shared::{Edit, Gesture, Shared};
+use nirudamb::app::{self as appx, Instance};
 use nirudamb::clockin::ClockIn;
 use nirudamb::params::*;
 use nirudamb::routing::{self, route_block, Routes, SlotMasks, SlotNotes};
 use nirudamb::ui::{AppAction, AppHooks, AppState, APP};
 use nirudamb::NiruDamb;
 use niruio::audio::{self, Backend, Capture, CaptureMode, Device, Options, Output, Source};
-use niruio::midi::{MidiIn, MidiReader, Selection};
+use niruio::midi::{MidiIn, MidiPort, MidiReader, Selection};
 use niruio::recorder::{RecordTap, Recorder};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -340,6 +346,8 @@ struct App {
     taps: Mutex<Vec<Instant>>,
     status: Mutex<(String, Instant)>,
     fullscreen: AtomicBool,
+    /// SETUP lists every output device (raw hw:, HDMI) too.
+    advanced: AtomicBool,
 }
 
 impl App {
@@ -371,7 +379,23 @@ impl App {
             None => Vec::new(),
         };
         let s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
-        routing::rows(&s.routes, &ports)
+        let mut rows = routing::rows(&s.routes, &ports);
+        // Not every device heard (--midi none, or one device): the others
+        // show off, as they are.
+        let sel = Selection::from_text(&s.midi);
+        if sel != Selection::All {
+            let heard: Vec<String> = match &self.midi {
+                Some(m) => m
+                    .ports()
+                    .iter()
+                    .filter(|p| is_heard(&sel, p))
+                    .map(|p| p.key())
+                    .collect(),
+                None => Vec::new(),
+            };
+            appx::mute_unheard(&mut rows, |r| heard.contains(&r.key));
+        }
+        rows
     }
 
     /// Hand the saved routing to the audio thread (port slots change as
@@ -466,34 +490,63 @@ impl App {
         }
     }
 
-    fn device_names(&self) -> Vec<String> {
-        let d = self.devices.lock().unwrap_or_else(|e| e.into_inner());
-        let mut v = vec!["Default (JACK or PipeWire, else ALSA)".to_string()];
-        for x in d.iter() {
-            let tag = match x.backend {
-                Backend::Jack => "JACK",
-                Backend::Alsa => "ALSA",
-                _ => "",
-            };
-            v.push(format!("{tag}  {}", x.name));
-        }
-        v
-    }
-
-    fn selected_device(&self) -> usize {
-        let s = self
-            .settings
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        if s.backend == Backend::Auto && s.device.is_none() {
-            return 0;
+    /// The chosen device's index in `devices` (None: the default).
+    fn chosen_device(&self) -> Option<usize> {
+        let (backend, device) = {
+            let s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+            (s.backend, s.device.clone())
+        };
+        if backend == Backend::Auto && device.is_none() {
+            return None;
         }
         let d = self.devices.lock().unwrap_or_else(|e| e.into_inner());
         d.iter()
-            .position(|x| x.backend == s.backend && Some(&x.id) == s.device.as_ref())
-            .map(|i| i + 1)
-            .unwrap_or(0)
+            .position(|x| x.backend == backend && Some(&x.id) == device.as_ref())
+    }
+
+    /// The SETUP list's rows: None for the default, else an index into
+    /// `devices`. Raw hw: and HDMI devices only with ADVANCED (the chosen
+    /// one always). Also how many are hidden.
+    fn shown_devices(&self) -> (Vec<Option<usize>>, usize) {
+        let all = self.advanced.load(Ordering::Relaxed);
+        let chosen = self.chosen_device();
+        let d = self.devices.lock().unwrap_or_else(|e| e.into_inner());
+        let mut v = vec![None];
+        let mut hidden = 0;
+        for (i, x) in d.iter().enumerate() {
+            if all || chosen == Some(i) || !appx::advanced_device(&x.id, &x.name) {
+                v.push(Some(i));
+            } else {
+                hidden += 1;
+            }
+        }
+        (v, hidden)
+    }
+
+    fn device_names(&self) -> (Vec<String>, usize, usize) {
+        let (rows, hidden) = self.shown_devices();
+        let chosen = self.chosen_device();
+        let d = self.devices.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sel = 0;
+        let v = rows
+            .iter()
+            .enumerate()
+            .map(|(k, r)| match r.and_then(|i| d.get(i).map(|x| (i, x))) {
+                Some((i, x)) => {
+                    if chosen == Some(i) {
+                        sel = k;
+                    }
+                    let tag = match x.backend {
+                        Backend::Jack => "JACK",
+                        Backend::Alsa => "ALSA",
+                        _ => "",
+                    };
+                    format!("{tag}  {}", x.name)
+                }
+                None => "Default (JACK or PipeWire, else ALSA)".to_string(),
+            })
+            .collect();
+        (v, sel, hidden)
     }
 
     fn tap(&self) {
@@ -543,6 +596,7 @@ impl AppHooks for App {
             None => ("NO AUDIO OUTPUT".into(), 0),
         };
         let midi_routes = self.route_rows();
+        let (devices, device, devices_hidden) = self.device_names();
         let (inputs, input) = self.input_names();
         let (input_alive, input_name) = match self
             .output
@@ -584,12 +638,15 @@ impl AppHooks for App {
             } else {
                 audio
             },
-            devices: self.device_names(),
-            device: self.selected_device(),
+            devices,
+            device,
+            devices_hidden,
+            advanced: self.advanced.load(Ordering::Relaxed),
             buffers: BUFFERS.to_vec(),
             buffer: BUFFERS.iter().position(|b| *b == s.buffer).unwrap_or(2),
             midi_routes,
             midi_missing: self.midi.is_none(),
+            midi_off: Selection::from_text(&s.midi) == Selection::None,
             inputs,
             input,
             input_mode: CAPTURE_MODES
@@ -613,18 +670,28 @@ impl AppHooks for App {
         match a {
             AppAction::Device(i) => {
                 {
+                    let (rows, _) = self.shown_devices();
+                    let Some(row) = rows.get(i).copied() else {
+                        return;
+                    };
                     let d = self.devices.lock().unwrap_or_else(|e| e.into_inner());
                     let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
-                    if i == 0 {
-                        s.backend = Backend::Auto;
-                        s.device = None;
-                    } else if let Some(x) = d.get(i - 1) {
-                        s.backend = x.backend;
-                        s.device = Some(x.id.clone());
+                    match row.and_then(|k| d.get(k)) {
+                        Some(x) => {
+                            s.backend = x.backend;
+                            s.device = Some(x.id.clone());
+                        }
+                        None => {
+                            s.backend = Backend::Auto;
+                            s.device = None;
+                        }
                     }
                     s.save();
                 }
                 self.open_output();
+            }
+            AppAction::Advanced => {
+                self.advanced.fetch_xor(true, Ordering::Relaxed);
             }
             AppAction::Buffer(i) => {
                 {
@@ -641,11 +708,23 @@ impl AppHooks for App {
                 };
                 {
                     let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+                    // Not every device heard (--midi): the table showed the
+                    // others off; they stay off when every device is heard
+                    // from now on, as the table says.
+                    let sel = Selection::from_text(&s.midi);
+                    if sel != Selection::All {
+                        if let Some(m) = &self.midi {
+                            for p in m.ports().iter().filter(|p| !is_heard(&sel, p)) {
+                                s.routes.set(&p.key(), 0);
+                            }
+                        }
+                        if row.mask == 0 {
+                            s.routes.set(&row.key, 0);
+                        }
+                    }
                     s.routes.toggle(&row.key, bit);
                     s.save();
                 }
-                // Heard alone by --midi: from now on every device is
-                // heard, as the table says.
                 if let Some(m) = &self.midi {
                     let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
                     if s.midi != "all" {
@@ -761,9 +840,31 @@ fn local_stamp(secs: u64) -> String {
 }
 
 static STOP: AtomicBool = AtomicBool::new(false);
+/// A second start asked this one's window to come up (SIGUSR1).
+static RAISE: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn on_signal(_: libc::c_int) {
     STOP.store(true, Ordering::Release);
+}
+
+extern "C" fn on_raise(_: libc::c_int) {
+    RAISE.store(true, Ordering::Release);
+}
+
+/// Whether the MIDI input hears port `p` with selection `sel`.
+fn is_heard(sel: &Selection, p: &MidiPort) -> bool {
+    match sel {
+        Selection::All => true,
+        Selection::None => false,
+        Selection::Port(w) => &p.key() == w || &p.name == w,
+    }
+}
+
+/// No window: said on stderr and as a desktop notification.
+fn no_window(err: &str) {
+    let text = appx::no_window_text(err);
+    eprintln!("{text}");
+    appx::notify("NIRUDAMB cannot open its window", &text);
 }
 
 fn session_path() -> Option<PathBuf> {
@@ -872,10 +973,44 @@ fn main() {
         }
         return;
     }
-    // SAFETY: plain signal handlers that only store an atomic.
+    // SAFETY: plain signal handlers that only store an atomic. SIGUSR1
+    // (a second start) is caught before the lock is taken: its default
+    // would end the app.
     unsafe {
         libc::signal(libc::SIGINT, on_signal as *const () as libc::sighandler_t);
         libc::signal(libc::SIGTERM, on_signal as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGUSR1, on_raise as *const () as libc::sighandler_t);
+    }
+    // One NIRUDAMB per user (two would fight over MIDI and the session).
+    let lock = appx::lock_path();
+    let _instance = match appx::claim(&lock) {
+        Ok(Instance::First(f)) => Some(f),
+        Ok(Instance::Running(pid)) => {
+            // SAFETY: kill with a process id the running app wrote.
+            let raised = pid.is_some_and(|p| p > 0 && unsafe { libc::kill(p, libc::SIGUSR1) } == 0);
+            let who = pid.map(|p| format!(" (process {p})")).unwrap_or_default();
+            if raised && gui {
+                eprintln!("nirudamb: already running{who}: its window was brought up");
+            } else {
+                eprintln!("nirudamb: already running{who}");
+                if gui {
+                    appx::notify(
+                        "NIRUDAMB is already running",
+                        "Only one NIRUDAMB plays at a time: use its window.",
+                    );
+                }
+            }
+            std::process::exit(appx::EXIT_RUNNING);
+        }
+        Err(e) => {
+            eprintln!("nirudamb: cannot take {}: {e}; going on", lock.display());
+            None
+        }
+    };
+    // No display at all: say so now, before the audio opens.
+    if gui && std::env::var_os("DISPLAY").is_none_or(|d| d.is_empty()) {
+        no_window("DISPLAY is not set");
+        std::process::exit(appx::EXIT_NO_WINDOW);
     }
     nirudamb::STANDALONE.store(true, Ordering::Release);
     let shared = new_shared::<NiruDamb>();
@@ -959,6 +1094,7 @@ fn main() {
         taps: Mutex::new(Vec::new()),
         status: Mutex::new((String::new(), Instant::now())),
         fullscreen: AtomicBool::new(false),
+        advanced: AtomicBool::new(false),
     });
     // Open the output before listing devices: PipeWire's libjack takes the
     // buffer request from the first client.
@@ -1025,6 +1161,10 @@ fn main() {
             let mut last_capture = Instant::now();
             while !STOP.load(Ordering::Acquire) {
                 std::thread::sleep(Duration::from_millis(50));
+                if RAISE.swap(false, Ordering::AcqRel) {
+                    app.shared.fullscreen_request.store(3, Ordering::Release);
+                    app.shared.wake();
+                }
                 edits.clear();
                 app.shared.take_edits(&mut edits, true);
                 app.shared.take_performed(|_, _| {});
@@ -1086,6 +1226,7 @@ fn main() {
             save_session(&app.shared, &mut last_saved);
         })
     };
+    let mut code = 0;
     if gui {
         let spec = niruaudio::plugin::editor_spec::<NiruDamb>();
         let icon = None;
@@ -1099,10 +1240,10 @@ fn main() {
             icon,
             &STOP,
         ) {
-            eprintln!("nirudamb: no window ({e}); playing without one, Ctrl+C stops");
-            while !STOP.load(Ordering::Acquire) {
-                std::thread::sleep(Duration::from_millis(100));
-            }
+            // Not a silent player without a window: say so and stop
+            // (--no-gui plays without one on purpose).
+            no_window(&e);
+            code = appx::EXIT_NO_WINDOW;
         }
         STOP.store(true, Ordering::Release);
     } else {
@@ -1118,4 +1259,7 @@ fn main() {
         }
     }
     *app.output.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    if code != 0 {
+        std::process::exit(code);
+    }
 }

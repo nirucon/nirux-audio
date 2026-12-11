@@ -30,6 +30,8 @@ static STEP_PAGE: AtomicUsize = AtomicUsize::new(0);
 static SEL_VOICE: AtomicUsize = AtomicUsize::new(0);
 static TOOL: AtomicUsize = AtomicUsize::new(0);
 static GEN: AtomicU64 = AtomicU64::new(0);
+/// Times the whole page was drawn (for the drawing cost tests).
+pub(crate) static DRAWN: AtomicU64 = AtomicU64::new(0);
 /// A drag painting steps: (tool, the value it paints).
 static PAINT: Mutex<Option<(usize, Step)>> = Mutex::new(None);
 static LAST_DOWN: Mutex<Option<(f32, f32, std::time::Instant)>> = Mutex::new(None);
@@ -211,7 +213,100 @@ fn playhead(shared: &Shared, v: usize, len: usize) -> Option<usize> {
 
 // ------------------------------------------------------------- drawing
 
+/// A voice's name on the left of the grid, lit by `flash` (0..1) when it
+/// plays.
+fn name_tile(c: &mut Canvas, nm: R, v: usize, selected: bool, flash: f32) {
+    c.rrect(
+        nm,
+        3.0,
+        if selected {
+            PULSE_COLOR.mix(Rgb::BLACK, 0.35)
+        } else {
+            Rgb(40, 38, 36)
+        },
+        1.0,
+    );
+    if flash > 0.05 {
+        c.rrect(nm, 3.0, PULSE_COLOR, 0.35 * flash.min(1.0));
+    }
+    txt(
+        c,
+        nm.x + 6.0,
+        nm.y + 17.0,
+        9.5,
+        Align::Left,
+        if selected { INK } else { INK_DIM },
+        PULSE_NAMES[v],
+    );
+}
+
+/// The cell of step `s` of voice `v` on the shown step page, if shown.
+fn step_cell(l: &PulseLayout, v: usize, s: usize) -> Option<R> {
+    let col = s.checked_sub(STEP_PAGE.load(Ordering::Relaxed) * 16)?;
+    (col < 16).then(|| {
+        R::new(
+            l.grid.x + col as f32 * l.cell_w + 1.5,
+            l.grid.y + v as f32 * l.cell_h + 1.5,
+            l.cell_w - 3.0,
+            l.cell_h - 3.0,
+        )
+    })
+}
+
+/// A voice's flash, as the overlay's look counts it.
+fn flash_step(shared: &Shared, v: usize) -> u32 {
+    let f = shared.scope[scope::PULSE_VLEV + v].get().min(1.0);
+    if f > 0.05 {
+        (f * 8.0).ceil() as u32
+    } else {
+        0
+    }
+}
+
+/// What moves while PULSE plays, drawn over the page's cached picture:
+/// the playhead and the voices' names flashing with their hits. Only
+/// these strips are drawn again on every step (`overlay_look`).
+pub fn overlay(c: &mut Canvas, r: R, shared: &Shared) -> Vec<R> {
+    let l = layout(r);
+    let ep = edit_pattern();
+    let sel = selected_voice();
+    let (_, lens) = pulse::header(shared, ep);
+    let mut out = Vec::new();
+    for v in 0..PULSE_VOICES {
+        let fl = flash_step(shared, v);
+        if fl > 0 {
+            name_tile(c, l.names[v], v, v == sel, fl as f32 / 8.0);
+            out.push(l.names[v]);
+        }
+        if let Some(cell) = playhead(shared, v, lens[v]).and_then(|s| step_cell(&l, v, s)) {
+            c.rrect_stroke(cell, 2.5, AMBER, 0.95, 1.5);
+            out.push(cell.grow(2.0));
+        }
+    }
+    out
+}
+
+/// The overlay's look (never 0: the page always has its overlay).
+pub fn overlay_look(shared: &Shared) -> u64 {
+    let sc = &shared.scope;
+    let mut h = 1u64;
+    let ep = edit_pattern();
+    let shown = sc[scope::PULSE_RUN].get() >= 0.5 && sc[scope::PULSE_PAT].get() as usize == ep + 1;
+    if shown {
+        h = h
+            .wrapping_mul(31)
+            .wrapping_add(sc[scope::PULSE_K].get() as i64 as u64 + 2);
+    }
+    for v in 0..PULSE_VOICES {
+        h = h
+            .wrapping_mul(31)
+            .wrapping_add(flash_step(shared, v) as u64);
+    }
+    h.max(1)
+}
+
 pub fn draw(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
+    DRAWN.fetch_add(1, Ordering::Relaxed);
     let l = layout(r);
     let v = shared.snapshot();
     let sc = &shared.scope;
@@ -300,31 +395,8 @@ pub fn draw(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
     c.rrect(l.grid.grow(3.0), 4.0, SLOT, 1.0);
     for vi in 0..PULSE_VOICES {
         let y = l.grid.y + vi as f32 * l.cell_h;
-        let nm = l.names[vi];
-        let selected = vi == sel;
-        c.rrect(
-            nm,
-            3.0,
-            if selected {
-                PULSE_COLOR.mix(Rgb::BLACK, 0.35)
-            } else {
-                Rgb(40, 38, 36)
-            },
-            1.0,
-        );
-        let flash = sc[scope::PULSE_VLEV + vi].get();
-        if flash > 0.05 {
-            c.rrect(nm, 3.0, PULSE_COLOR, 0.35 * flash.min(1.0));
-        }
-        txt(
-            c,
-            nm.x + 6.0,
-            nm.y + 17.0,
-            9.5,
-            Align::Left,
-            if selected { INK } else { INK_DIM },
-            PULSE_NAMES[vi],
-        );
+        // The name (its flash is the overlay's).
+        name_tile(c, l.names[vi], vi, vi == sel, 0.0);
         let muted = v[pv(vi, PV_MUTE)] > 0.5;
         key_cap(c, l.mutes[vi], muted.then_some(RED), "M", 8.0);
         key_cap(c, l.len_dn[vi], None, "", 6.0);
@@ -349,7 +421,6 @@ pub fn draw(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         );
         let len = lens[vi];
         let lane = pulse::read_lane(shared, ep, vi);
-        let head = playhead(shared, vi, len);
         for col in 0..16 {
             let s = page * 16 + col;
             let cell = R::new(
@@ -399,9 +470,6 @@ pub fn draw(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
                         &format!("{}", [100, 75, 50, 25][st.prob as usize & 3]),
                     );
                 }
-            }
-            if head == Some(s) {
-                c.rrect_stroke(cell, 2.5, AMBER, 0.95, 1.5);
             }
         }
         mono(
@@ -618,14 +686,10 @@ pub fn look(shared: &Shared) -> u64 {
             .wrapping_mul(31)
             .wrapping_add(shared.data_get(PULSE_MAP + s) as u64);
     }
+    // The playhead and the flashing names are the overlay's.
     let sc = &shared.scope;
-    for i in [scope::PULSE_RUN, scope::PULSE_PAT, scope::PULSE_K] {
+    for i in [scope::PULSE_RUN, scope::PULSE_PAT] {
         h = h.wrapping_mul(31).wrapping_add(sc[i].get() as u64);
-    }
-    for v in 0..PULSE_VOICES {
-        h = h
-            .wrapping_mul(31)
-            .wrapping_add((sc[scope::PULSE_VLEV + v].get() * 8.0) as u64);
     }
     h ^ shared.strings_gen.load(Ordering::Acquire).wrapping_mul(7)
 }
