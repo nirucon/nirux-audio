@@ -252,6 +252,52 @@ const MAX_HITS: usize = 192;
 /// Live hits (notes, the editor) in one chunk.
 const MAX_LIVE: usize = 32;
 
+/// The bar grid: a bar's length in quarter notes (4.0 in 4/4, 3.0 in 3/4
+/// and in 6/8) and where bar 0 starts (quarter notes; bars are counted
+/// from there, the host's bar start when it gives one).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Meter {
+    pub len: f64,
+    pub origin: f64,
+}
+
+impl Default for Meter {
+    fn default() -> Self {
+        Meter {
+            len: 4.0,
+            origin: 0.0,
+        }
+    }
+}
+
+impl Meter {
+    /// The bar (from the origin) song position `beats` is in.
+    pub fn bar_of(&self, beats: f64) -> i64 {
+        ((beats - self.origin) / self.len + 1e-9).floor() as i64
+    }
+
+    /// Where bar `bar` starts (quarter notes).
+    pub fn start(&self, bar: i64) -> f64 {
+        self.origin + bar as f64 * self.len
+    }
+}
+
+/// Least common multiple (small numbers, for the pass length).
+fn lcm(a: i64, b: i64) -> i64 {
+    fn gcd(a: i64, b: i64) -> i64 {
+        if b == 0 {
+            a
+        } else {
+            gcd(b, a % b)
+        }
+    }
+    if a <= 0 || b <= 0 {
+        a.max(b).max(1)
+    } else {
+        a / gcd(a, b) * b
+    }
+}
+
 /// A pattern as the audio thread plays it for one bar.
 #[derive(Clone, Copy)]
 struct BarPat {
@@ -317,6 +363,19 @@ pub struct Pulse {
     pub show_pat: f32,
     pub show_k: f32,
     pub show_bar_pos: f32,
+    /// The bar in the pass (1-based, 0 when stopped) and the pass's
+    /// length in bars (the pattern, Variation and Auto fill cycles).
+    pub show_bar: f32,
+    pub show_bars: f32,
+    /// The bar grid this chunk plays on.
+    grid: Meter,
+    /// PULSE's own output (the PULSE aux port), one chunk, and the
+    /// gliding gains to the main mix and to it.
+    pub own: [Vec<f32>; 2],
+    to_main: f32,
+    to_own: f32,
+    /// `Shared::data_gen` when the current bar's pattern was read.
+    data_gen: u64,
 }
 
 impl Pulse {
@@ -355,6 +414,13 @@ impl Pulse {
             show_pat: 0.0,
             show_k: 0.0,
             show_bar_pos: 0.0,
+            show_bar: 0.0,
+            show_bars: 0.0,
+            grid: Meter::default(),
+            own: [vec![0.0; CHUNK], vec![0.0; CHUNK]],
+            to_main: 1.0,
+            to_own: 0.0,
+            data_gen: 0,
         }
     }
 
@@ -436,8 +502,10 @@ impl Pulse {
     }
 
     fn load_bar(&mut self, vals: &[f32], shared: &Shared, bar: i64) {
+        self.data_gen = shared.data_gen.load(std::sync::atomic::Ordering::Acquire);
         let pat = self.choose(vals, shared, bar);
         std::mem::swap(&mut self.cur, &mut self.prev);
+        let m = self.grid;
         let c = &mut *self.cur;
         c.bar = bar;
         c.pat = pat;
@@ -448,26 +516,71 @@ impl Pulse {
             for (v, lane) in c.lanes.iter_mut().enumerate() {
                 *lane = read_lane(shared, p, v);
             }
-            // The fill starts on its bar; the rest count from the song's
-            // start (their own lengths line up the same on every pass).
+            // The fill starts on its bar; the rest count from bar 0 (the
+            // song's start, or the host's bar grid): their own lengths
+            // line up the same on every pass.
             let q = RES_BEATS[res];
             c.anchor = if p == PAT_FILL {
-                (bar as f64 * 4.0 / q).ceil() as i64
+                (m.start(bar) / q).ceil() as i64
             } else {
-                0
+                (m.origin / q).round() as i64
             };
+        }
+        // The pass: the scene pattern's length in bars with the
+        // Variation and Auto fill cycles.
+        let base = scene_pattern(shared, (vals[SCENE] as usize).min(SCENE_COUNT - 1));
+        let mut bars = 1;
+        if let Some(b) = base {
+            let (res, lens) = header(shared, b);
+            let longest = (0..PULSE_VOICES)
+                .filter(|v| read_lane(shared, b, *v)[..6].iter().any(|w| *w != 0))
+                .map(|v| lens[v])
+                .max()
+                .unwrap_or(0);
+            bars = (longest as f64 * RES_BEATS[res] / m.len - 1e-6)
+                .ceil()
+                .max(1.0) as i64;
+        }
+        let fill = FILL_BARS[(vals[P_FILL] as usize).min(FILL_BARS.len() - 1)];
+        let var = match vals[P_VAR] as usize {
+            2 => 2,
+            3 => 4,
+            _ => 1,
+        };
+        let pass = lcm(lcm(bars, fill.max(1)), var).min(64);
+        self.show_bars = pass as f32;
+        self.show_bar = (bar.rem_euclid(pass) + 1) as f32;
+    }
+
+    /// The pattern data moved (an edit while it plays): the current bar
+    /// reads its steps and lengths again, so a step set ahead of the play
+    /// position is heard in this pass. No allocation.
+    fn reread(&mut self, shared: &Shared) {
+        let g = shared.data_gen.load(std::sync::atomic::Ordering::Acquire);
+        if g == self.data_gen {
+            return;
+        }
+        self.data_gen = g;
+        let c = &mut *self.cur;
+        if let Some(p) = c.pat {
+            let (_, lens) = header(shared, p);
+            c.lens = lens;
+            for (v, lane) in c.lanes.iter_mut().enumerate() {
+                *lane = read_lane(shared, p, v);
+            }
         }
     }
 
     /// One chunk: `beats` is the song position at its start (quarter
-    /// notes), `run` whether the transport lets PULSE play. Adds into the
-    /// main bus and the two sends.
+    /// notes) on the bar grid `meter`, `run` whether the transport lets
+    /// PULSE play. Adds into the main bus and the two sends.
     #[allow(clippy::too_many_arguments)]
     pub fn process(
         &mut self,
         vals: &[f32],
         shared: &Shared,
         beats: f64,
+        meter: Meter,
         bpm: f64,
         run: bool,
         darkness: f32,
@@ -476,6 +589,8 @@ impl Pulse {
         sb: (&mut [f32], &mut [f32]),
     ) {
         let n = main.0.len().min(CHUNK);
+        self.own[0][..n].fill(0.0);
+        self.own[1][..n].fill(0.0);
         let pos0 = self.pos;
         self.pos += n as u64;
         let was = self.running;
@@ -491,29 +606,41 @@ impl Pulse {
             self.vlev = [0.0; PULSE_VOICES];
             self.meter = 0.0;
             self.show_pat = 0.0;
+            self.show_bar = 0.0;
             return;
         }
+        if meter != self.grid {
+            // A new time signature: the bar grid starts again.
+            self.grid = meter;
+            self.cur.bar = i64::MIN;
+            self.prev.bar = i64::MIN;
+        }
+        let m = self.grid;
         let dp = bpm / 60.0 / self.sr as f64;
         let mut nh = 0usize;
         if self.running {
             // Split at a bar line, so each part reads one bar's pattern.
-            let bar0 = (beats / 4.0 + 1e-9).floor() as i64;
-            let next_bar = (bar0 + 1) as f64 * 4.0;
-            let split = (((next_bar - beats) / dp).ceil().max(0.0) as usize).min(n);
+            let bar0 = m.bar_of(beats);
+            let next_bar = m.start(bar0 + 1);
+            // (The clock's own tolerance: a hit on the bar line is in the
+            // new bar's part, even when the line falls inside a block.)
+            let split = (((next_bar - beats) / dp - 1e-6).ceil().max(0.0) as usize).min(n);
             for (from, len) in [(0usize, split), (split, n - split)] {
                 if len == 0 {
                     continue;
                 }
                 let p0 = beats + from as f64 * dp;
-                let bar = (p0 / 4.0 + 1e-9).floor() as i64;
+                let bar = m.bar_of(p0);
                 if bar != self.cur.bar {
                     self.load_bar(vals, shared, bar);
+                } else {
+                    self.reread(shared);
                 }
                 if !self.clock.advance(p0, len, dp) {
                     continue;
                 }
-                let g = Groove {
-                    step_beats: RES_BEATS[self.cur.res],
+                let groove = |res: usize| Groove {
+                    step_beats: RES_BEATS[res],
                     swing: (vals[P_SWING] * 0.01).clamp(0.0, 1.0) as f64,
                     humanize: (vals[P_HUMAN] * 0.01).clamp(0.0, 1.0) as f64,
                     bpm,
@@ -521,19 +648,7 @@ impl Pulse {
                     salt: self.seed as u64,
                 };
                 let (cur, prev) = (&*self.cur, &*self.prev);
-                let q = g.step_beats;
-                let step_of = |v: usize, k: i64| -> Option<StepHit> {
-                    // The bar this step belongs to picks its pattern.
-                    let b = ((k as f64 * q) / 4.0 + 1e-9).floor() as i64;
-                    let bp = if b < cur.bar && prev.bar == b {
-                        prev
-                    } else {
-                        cur
-                    };
-                    bp.pat?;
-                    if bp.res != cur.res {
-                        return None;
-                    }
+                let play = |bp: &BarPat, v: usize, k: i64| -> Option<StepHit> {
                     let len = bp.lens[v].max(1) as i64;
                     let s = (k - bp.anchor).rem_euclid(len) as usize;
                     let st = lane_step(&bp.lanes[v], s);
@@ -549,16 +664,63 @@ impl Pulse {
                     })
                 };
                 let mut count = 0;
-                self.clock.hits_in(
-                    p0,
-                    len,
-                    dp,
-                    &g,
-                    PULSE_VOICES,
-                    step_of,
-                    &mut self.hits[nh..],
-                    &mut count,
-                );
+                if cur.pat.is_some() {
+                    let g = groove(cur.res);
+                    let q = g.step_beats;
+                    let step_of = |v: usize, k: i64| -> Option<StepHit> {
+                        // The bar this step belongs to picks its pattern.
+                        let b = m.bar_of(k as f64 * q);
+                        let bp = if b < cur.bar && prev.bar == b {
+                            prev
+                        } else {
+                            cur
+                        };
+                        bp.pat?;
+                        if bp.res != cur.res {
+                            // Its own grid (below).
+                            return None;
+                        }
+                        play(bp, v, k)
+                    };
+                    self.clock.hits_in(
+                        p0,
+                        len,
+                        dp,
+                        &g,
+                        PULSE_VOICES,
+                        step_of,
+                        &mut self.hits[nh..],
+                        &mut count,
+                    );
+                }
+                if prev.pat.is_some()
+                    && prev.bar == cur.bar - 1
+                    && (cur.pat.is_none() || prev.res != cur.res)
+                {
+                    // The last bar's hits that land after the bar line
+                    // (swing, humanize, ratchets), on the last bar's own
+                    // step grid.
+                    let g = groove(prev.res);
+                    let q = g.step_beats;
+                    let step_of = |v: usize, k: i64| -> Option<StepHit> {
+                        if m.bar_of(k as f64 * q) != prev.bar {
+                            return None;
+                        }
+                        play(prev, v, k)
+                    };
+                    let mut more = 0;
+                    self.clock.hits_in(
+                        p0,
+                        len,
+                        dp,
+                        &g,
+                        PULSE_VOICES,
+                        step_of,
+                        &mut self.hits[nh + count..],
+                        &mut more,
+                    );
+                    count += more;
+                }
                 for h in self.hits[nh..nh + count].iter_mut() {
                     h.offset += from;
                 }
@@ -567,10 +729,11 @@ impl Pulse {
             let q = RES_BEATS[self.cur.res];
             self.show_pat = self.cur.pat.map(|p| p as f32 + 1.0).unwrap_or(0.0);
             self.show_k = ((beats / q).floor() as i64 - self.cur.anchor) as f32;
-            self.show_bar_pos = (beats.rem_euclid(4.0)) as f32;
+            self.show_bar_pos = (beats - m.start(m.bar_of(beats))).max(0.0) as f32;
         } else {
             self.clock.stop();
             self.show_pat = 0.0;
+            self.show_bar = 0.0;
         }
         // Live hits join the sequencer's.
         for i in 0..self.nlive {
@@ -786,6 +949,22 @@ impl Pulse {
         let l0 = self.level;
         self.level += (want - self.level) * k;
         let l1 = self.level;
+        // The output routing glides, so a switch never clicks.
+        let out = (vals[P_OUT] as usize).min(2);
+        let (m0, o0) = (self.to_main, self.to_own);
+        let km = 1.0 - (-(n as f32) / (0.02 * self.sr)).exp();
+        let mw = if out == 2 { 0.0 } else { 1.0 };
+        let ow = if out == 0 { 0.0 } else { 1.0 };
+        self.to_main += (mw - self.to_main) * km;
+        self.to_own += (ow - self.to_own) * km;
+        if !self.started || (self.to_main - mw).abs() < 1e-4 {
+            self.to_main = mw;
+        }
+        if !self.started || (self.to_own - ow).abs() < 1e-4 {
+            self.to_own = ow;
+        }
+        let (m1, o1) = (self.to_main, self.to_own);
+        let [ol, or] = &mut self.own;
         let (sa_amt, sb_amt) = (vals[P_SEND_A] * 0.01, vals[P_SEND_B] * 0.01);
         let (ml, mr) = main;
         let (al, ar) = sa;
@@ -796,8 +975,12 @@ impl Pulse {
             let g = l0 + (l1 - l0) * t;
             let (l, r) = (bl[i] * g, br[i] * g);
             pk = pk.max(l.abs()).max(r.abs());
-            ml[i] += l;
-            mr[i] += r;
+            let gm = m0 + (m1 - m0) * t;
+            let go = o0 + (o1 - o0) * t;
+            ml[i] += l * gm;
+            mr[i] += r * gm;
+            ol[i] = l * go;
+            or[i] = r * go;
             al[i] += l * sa_amt;
             ar[i] += r * sa_amt;
             xl[i] += l * sb_amt;

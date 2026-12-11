@@ -82,6 +82,8 @@ pub struct AppState {
     pub recording: bool,
     pub record_info: String,
     pub clock_in: bool,
+    /// The time signature the app plays in, e.g. "4/4" (`METERS`).
+    pub meter: String,
     pub fullscreen: bool,
     pub xruns: u64,
     pub status: String,
@@ -107,6 +109,24 @@ pub enum AppAction {
     Tap,
     ClockIn,
     Fullscreen,
+    /// The next time signature in `METERS` (the LIVE page).
+    Meter,
+}
+
+/// The time signatures the app offers, in the order a click steps them.
+pub const METERS: [(u32, u32); 7] = [(4, 4), (3, 4), (5, 4), (6, 8), (7, 8), (2, 4), (12, 8)];
+
+/// "3/4" as (3, 4), when it is one of `METERS`.
+pub fn parse_meter(text: &str) -> Option<(u32, u32)> {
+    let (a, b) = text.trim().split_once('/')?;
+    let m = (a.trim().parse().ok()?, b.trim().parse().ok()?);
+    METERS.contains(&m).then_some(m)
+}
+
+/// The time signature after `m` in `METERS`.
+pub fn next_meter(m: (u32, u32)) -> (u32, u32) {
+    let i = METERS.iter().position(|x| *x == m).map_or(0, |i| i + 1);
+    METERS[i % METERS.len()]
 }
 
 pub trait AppHooks: Send + Sync {
@@ -1274,6 +1294,27 @@ fn draw_live(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         &format!("{bpm:.0} BPM"),
     );
     editor::lamp(c, r.right() - 260.0, r.y + 206.0, 8.0, pal, on);
+    // PULSE: running or stopped, its pattern, the bar in its pass.
+    let (pulse, lit) = live_pulse_text(sc);
+    txt(
+        c,
+        r.x + r.w * 0.5,
+        r.y + 214.0,
+        26.0,
+        Align::Center,
+        if lit { pal.accent } else { INK_DIM },
+        &pulse,
+    );
+    let meter = live_meter_rect(r);
+    mono(
+        c,
+        meter.right(),
+        meter.bottom() - 3.0,
+        12.0,
+        Align::Right,
+        INK_DIM,
+        &format!("METER {}", live_meter_text(sc)),
+    );
     // Channel activity.
     for i in 0..CHANNELS {
         let x = r.x + 24.0 + i as f32 * 150.0;
@@ -1336,6 +1377,40 @@ fn draw_live(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         INK_DIM,
         "F1: KEYS AND HELP",
     );
+}
+
+/// PULSE on the LIVE page: "PULSE 3   BAR 2/4" while it runs (lit),
+/// "PULSE STOPPED" when not.
+pub(crate) fn live_pulse_text(sc: &[niruaudio::shared::AtomicF32]) -> (String, bool) {
+    if sc.len() < scope::END || sc[scope::PULSE_RUN].get() < 0.5 {
+        return ("PULSE STOPPED".into(), false);
+    }
+    let pat = match sc[scope::PULSE_PAT].get() as usize {
+        0 => "--".to_string(),
+        p if p - 1 == PAT_VAR => "VAR".into(),
+        p if p - 1 == PAT_FILL => "FILL".into(),
+        p => p.to_string(),
+    };
+    let bar = sc[scope::PULSE_BAR_NO].get() as u32;
+    let bars = sc[scope::PULSE_BARS].get() as u32;
+    (format!("PULSE {pat}   BAR {bar}/{bars}"), true)
+}
+
+/// The time signature the engine plays in, e.g. "4/4".
+fn live_meter_text(sc: &[niruaudio::shared::AtomicF32]) -> String {
+    if sc.len() < scope::END || sc[scope::METER_DEN].get() < 1.0 {
+        return "4/4".into();
+    }
+    format!(
+        "{}/{}",
+        sc[scope::METER_NUM].get() as u32,
+        sc[scope::METER_DEN].get() as u32
+    )
+}
+
+/// The METER label under the tempo (the app: a click steps it).
+pub(crate) fn live_meter_rect(r: R) -> R {
+    R::new(r.right() - 144.0, r.y + 232.0, 120.0, 18.0)
 }
 
 /// The key map on the LIVE page.
@@ -1475,6 +1550,13 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
             ];
             parts.push(q(sc[scope::BEATS].get().fract(), 4.0));
             parts.push(ui2::keymap_look(shared));
+            let (pulse, lit) = live_pulse_text(sc);
+            parts.push(
+                pulse
+                    .bytes()
+                    .chain(live_meter_text(sc).bytes())
+                    .fold(lit as u64, |a, b| a.wrapping_mul(31).wrapping_add(b as u64)),
+            );
             parts.push(st.recording as u64);
             parts.push(st.fullscreen as u64);
             parts.push(
@@ -1831,6 +1913,10 @@ fn click(
             false
         }
         LIVE => {
+            if live_meter_rect(r).contains(x, y) {
+                app(AppAction::Meter);
+                return true;
+            }
             for i in 0..6 {
                 if live_button_rect(r, i).contains(x, y) {
                     match i {

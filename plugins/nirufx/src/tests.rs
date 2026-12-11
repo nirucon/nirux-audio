@@ -314,6 +314,7 @@ fn synced_rate_follows_the_tempo_and_locks_to_the_beat() {
                 tempo: bpm,
                 beats: Some(beats),
                 offline: false,
+                ..Default::default()
             };
             fx.process(&v, &t, a, b);
             let want = ((beats + 256.0 / sr as f64 * bpm / 60.0) / beats_per_cycle).rem_euclid(1.0);
@@ -762,6 +763,7 @@ fn sweep_locks_to_the_song_and_follows_the_tempo() {
                 tempo: bpm,
                 beats: Some(beats),
                 offline: false,
+                ..Default::default()
             };
             fx.process(&v, &t, a, b);
             if playing {
@@ -808,6 +810,7 @@ fn sweep_steps_do_not_click() {
         tempo: 180.0,
         beats: None,
         offline: false,
+        ..Default::default()
     };
     let run = |kind: usize, shape: &str, sync: &str| {
         let mut v = sweep_values();

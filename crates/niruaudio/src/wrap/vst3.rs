@@ -628,6 +628,8 @@ impl<P: Plugin> IAudioProcessorTrait for Vst3Plugin<P> {
             playing: true,
             tempo: 0.0,
             beats: None,
+            tsig: None,
+            bar_start: None,
         };
         if !d.processContext.is_null() {
             let c = &*d.processContext;
@@ -638,6 +640,15 @@ impl<P: Plugin> IAudioProcessorTrait for Vst3Plugin<P> {
             }
             if c.state & F::kProjectTimeMusicValid as uint32 != 0 {
                 transport.beats = Some(c.projectTimeMusic);
+            }
+            if c.state & F::kBarPositionValid as uint32 != 0 {
+                transport.bar_start = Some(c.barPositionMusic);
+            }
+            if c.state & F::kTimeSigValid as uint32 != 0
+                && c.timeSigNumerator > 0
+                && c.timeSigDenominator > 0
+            {
+                transport.tsig = Some((c.timeSigNumerator as u32, c.timeSigDenominator as u32));
             }
         }
         // Notes from the event bus.
@@ -752,7 +763,11 @@ impl<P: Plugin> IAudioProcessorTrait for Vst3Plugin<P> {
 impl<P: Plugin> IProcessContextRequirementsTrait for Vst3Plugin<P> {
     unsafe fn getProcessContextRequirements(&self) -> uint32 {
         use IProcessContextRequirements_::Flags_ as F;
-        (F::kNeedTransportState | F::kNeedTempo | F::kNeedProjectTimeMusic) as uint32
+        (F::kNeedTransportState
+            | F::kNeedTempo
+            | F::kNeedProjectTimeMusic
+            | F::kNeedBarPositionMusic
+            | F::kNeedTimeSignature) as uint32
     }
 }
 

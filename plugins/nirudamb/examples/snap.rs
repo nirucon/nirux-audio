@@ -52,6 +52,7 @@ impl AppHooks for Example {
             recording: true,
             record_info: "REC 12:41  nirudamb-set-2026-12-11-213000.wav".into(),
             clock_in: false,
+            meter: "4/4".into(),
             fullscreen: false,
             xruns: 0,
             status: String::new(),

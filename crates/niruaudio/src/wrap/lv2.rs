@@ -225,6 +225,7 @@ unsafe extern "C" fn run<P: Plugin>(h: *mut c_void, n: u32) {
                 playing: true,
                 tempo: 0.0,
                 beats: None,
+                ..Default::default()
             },
             &mut evs,
         );

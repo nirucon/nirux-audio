@@ -104,11 +104,16 @@ pub const RS_CANCEL: f32 = 5.0;
 /// Notes from the editor (the on-screen and the computer keyboard) to the
 /// audio thread: a lock-free ring with one writer (the window thread) and
 /// one reader. A word is on << 31 | key << 8 | velocity (0..127).
+/// Note-ons leave `OFF_ROOM` slots free, so a note-off (or a panic) always
+/// has room: a key is never left hanging because the queue was full.
 pub struct NoteQueue {
     slots: [AtomicU32; 256],
     head: AtomicUsize,
     tail: AtomicUsize,
 }
+
+/// Slots only note-offs and panics may take.
+pub const OFF_ROOM: usize = 128;
 
 impl NoteQueue {
     pub fn new() -> Self {
@@ -123,7 +128,12 @@ impl NoteQueue {
     pub fn push(&self, on: bool, key: u8, vel: u8) -> bool {
         let h = self.head.load(Ordering::Relaxed);
         let t = self.tail.load(Ordering::Acquire);
-        if h.wrapping_sub(t) >= self.slots.len() {
+        let room = if on {
+            self.slots.len() - OFF_ROOM
+        } else {
+            self.slots.len()
+        };
+        if h.wrapping_sub(t) >= room {
             return false;
         }
         let w = (on as u32) << 31 | (key as u32 & 0x7f) << 8 | (vel as u32 & 0x7f);
@@ -187,6 +197,9 @@ pub struct Handoff {
     pub set_name: Mutex<String>,
     /// Notes played in the editor.
     pub notes: NoteQueue,
+    /// PULSE voices played in the editor (key = voice, on): every click
+    /// is heard, however many come in one block.
+    pub pulse_play: NoteQueue,
     /// The editor's undo history.
     pub undo: Mutex<crate::undo::History>,
     /// Built-in Space rooms the instance has or has been sent (bit k-1).
@@ -210,6 +223,7 @@ impl Handoff {
             reload: AtomicBool::new(false),
             set_name: Mutex::new(String::new()),
             notes: NoteQueue::new(),
+            pulse_play: NoteQueue::new(),
             undo: Mutex::new(crate::undo::History::default()),
             rooms: AtomicU32::new(0),
         }
@@ -669,8 +683,16 @@ fn resample_poll(shared: &Shared, hand: &Handoff, cache: &mut SampleCache, last:
         let bpm = shared.scope[scope::BPM].get().clamp(20.0, 400.0);
         let sr = shared.sample_rate.get().max(8000.0);
         let bars = RS_BAR_COUNT[(shared.get(RS_BARS) as usize).min(RS_BAR_COUNT.len() - 1)];
+        // A bar in the time signature the engine plays (4/4 before it says).
+        let bar = match shared.scope[scope::METER_DEN].get() as u32 {
+            0 => 4.0,
+            den => {
+                niruaudio::plugin::meter_beats((shared.scope[scope::METER_NUM].get() as u32, den))
+                    as f32
+            }
+        };
         let want =
-            (bars as f32 * 4.0 * 60.0 / bpm * sr) as usize + (sampler::XFADE_S * sr) as usize;
+            (bars as f32 * bar * 60.0 / bpm * sr) as usize + (sampler::XFADE_S * sr) as usize;
         // Room for the tempo slowing down to two thirds while it records.
         let cap = want + want / 2;
         let buf = Box::new(RecBuf {
@@ -772,6 +794,23 @@ pub fn forget(shared: &Arc<Shared>) {
     let key = Arc::as_ptr(shared) as usize;
     let mut r = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
     r.retain(|(k, w)| *k != key && w.strong_count() > 0);
+}
+
+/// The editor plays PULSE voice `v` (velocity 0..1): queued for the audio
+/// thread (the scope slot when the instance has no hand-off).
+pub fn play_pulse(shared: &Shared, v: usize, vel: f32) {
+    use crate::damb::scope;
+    let q = (vel.clamp(0.0, 1.0) * 127.0).round() as u8;
+    match handoff_for(shared) {
+        Some(h) => {
+            h.pulse_play.push(true, v as u8, q);
+        }
+        None if shared.scope.len() >= scope::END => {
+            shared.scope[scope::PULSE_PLAY_VEL].set(vel);
+            shared.scope[scope::PULSE_PLAY].set((v + 1) as f32);
+        }
+        None => {}
+    }
 }
 
 /// The hand-off of the instance that owns `shared`.

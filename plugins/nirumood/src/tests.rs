@@ -567,6 +567,7 @@ fn sweep_locks_to_the_song_position() {
             tempo: bpm,
             beats: Some(start),
             offline: false,
+            ..Default::default()
         };
         let n = 96000;
         let (l, _) = render_with(&mut s, &v, &[on(0, 57)], n, 300, t);
@@ -602,6 +603,7 @@ fn sweep_runs_free_at_the_tempo_from_the_note() {
             tempo: bpm,
             beats: None,
             offline: false,
+            ..Default::default()
         };
         let start = 7000;
         let (l, _) = render_with(&mut s, &v, &[on(start, 57)], 96000, 256, t);
@@ -859,6 +861,7 @@ fn arp_follows_the_song_and_ends_its_notes() {
         tempo: 100.0,
         beats: Some(0.2),
         offline: false,
+        ..Default::default()
     };
     let mut s = Engine::new(48000.0);
     let ev = [on(0, 60), on(0, 63), off(60000, 60), off(60000, 63)];

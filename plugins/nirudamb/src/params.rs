@@ -242,7 +242,14 @@ pub const fn pv(v: usize, row: usize) -> usize {
     PV_BASE + v * PV_STRIDE + row
 }
 
-pub const COUNT: usize = PV_BASE + PULSE_VOICES * PV_STRIDE;
+/// 0.20 rows, appended after the PULSE voices.
+pub const P2_BASE: usize = PV_BASE + PULSE_VOICES * PV_STRIDE;
+/// PULSE's output (`OUT_MODES`): the main mix, its own (the 7th aux
+/// output, "PULSE") or both.
+pub const P_OUT: usize = P2_BASE;
+pub const P2_ROWS: usize = 1;
+
+pub const COUNT: usize = P2_BASE + P2_ROWS;
 
 pub const RUN_NAMES: [&str; 2] = ["Stop", "Play"];
 pub const VAR_NAMES: [&str; 4] = ["Off", "On", "Every 2nd bar", "Every 4th bar"];
@@ -924,8 +931,20 @@ const fn build_all() -> [ParamInfo; COUNT] {
         }
         v += 1;
     }
+    let mut i = 0;
+    while i < P2_ROWS {
+        t[P2_BASE + i] = P2_TABLE[i];
+        i += 1;
+    }
     t
 }
+
+/// The 0.20 rows (`P2_BASE`), in id order.
+const P2_TABLE: [ParamInfo; P2_ROWS] =
+    [
+        ParamInfo::choice("pulse_out", "PULSE Output", "Output", &OUT_MODES, 0)
+            .help("Main mix, the PULSE output, or both"),
+    ];
 
 pub static PARAMS: [ParamInfo; COUNT] = build_all();
 
