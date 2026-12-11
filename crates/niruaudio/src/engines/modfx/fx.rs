@@ -1,5 +1,5 @@
 //! The NIRUFX engine: one LFO family, nine modulation modes and the Sweep
-//! filter (`crate::sweep`, which runs on its own clock).
+//! filter (`super::sweep`, which runs on its own clock).
 //!
 //! Signal flow (per channel):
 //!
@@ -15,8 +15,8 @@
 //! Depth, so every mode is transparent at 0. Mode and Order changes
 //! crossfade between two banks of state; the new bank's delay lines are
 //! prefilled from the input history, so nothing starts from silence.
-use crate::params::*;
-use niruaudio::dsp::{Biquad, DenormalGuard, Noise, Shape};
+use super::params::*;
+use crate::dsp::{Biquad, DenormalGuard, Noise, Shape};
 
 /// The fractional part (0..1) without a libm call.
 #[inline]
@@ -246,7 +246,7 @@ struct Bank {
     ring2: f64,
     /// Sweep mode's filter and clock (each bank has one, so a type change
     /// crossfades like a mode change).
-    sw: crate::sweep::Sweep,
+    sw: super::sweep::Sweep,
 }
 
 /// The largest delay change per sample (pitch stays within 0.7..1.3).
@@ -276,7 +276,7 @@ impl Bank {
             drum: 0.0,
             ring: 0.0,
             ring2: 0.0,
-            sw: crate::sweep::Sweep::new(sr),
+            sw: super::sweep::Sweep::new(sr),
         };
         b.design(
             sr,
@@ -714,7 +714,7 @@ pub struct Fx {
     hist_low: [Delay; 2],
     hist_hi: [Delay; 2],
     tz: usize,
-    low_keep: [crate::filter::Biquad; 2],
+    low_keep: [super::filter::Biquad; 2],
     low_keep_hz: f32,
     /// Tone: a 12 dB one-pole pair low-pass and a 6 dB high-pass, both
     /// exactly transparent at 0.
@@ -793,7 +793,7 @@ impl Fx {
             hist_low: [Delay::new(len), Delay::new(len)],
             hist_hi: [Delay::new(len), Delay::new(len)],
             tz: (TZ_MS * sr / 1000.0).round() as usize,
-            low_keep: [crate::filter::Biquad::default(); 2],
+            low_keep: [super::filter::Biquad::default(); 2],
             low_keep_hz: 0.0,
             tone_lp: [[0.0; 2]; 2],
             tone_hp: [0.0; 2],
@@ -913,7 +913,7 @@ impl Fx {
     pub fn process(
         &mut self,
         values: &[f32],
-        transport: &niruaudio::plugin::Transport,
+        transport: &crate::plugin::Transport,
         l: &mut [f32],
         r: &mut [f32],
     ) {
@@ -928,7 +928,7 @@ impl Fx {
             mode,
             order: (values[ORDER] as usize).min(2),
             kind: if mode == SWEEP {
-                (values[SWEEP_TYPE] as usize).min(crate::sweep::TYPES.len() - 1)
+                (values[SWEEP_TYPE] as usize).min(super::sweep::TYPES.len() - 1)
             } else {
                 0
             },
@@ -947,7 +947,7 @@ impl Fx {
             self.vint.v = values[CHARACTER];
             self.drive.v = values[DRIVE] * 0.01;
             self.mix.v = values[MIX] * 0.01;
-            self.gain.v = niruaudio::dsp::db_to_gain(values[OUTPUT]);
+            self.gain.v = crate::dsp::db_to_gain(values[OUTPUT]);
             self.rate.v = values[RATE];
         }
         let shape = (values[SHAPE] as usize).min(SHAPES.len() - 1);
@@ -960,7 +960,7 @@ impl Fx {
         self.vint.t = values[CHARACTER].clamp(0.0, 1.0);
         self.drive.t = values[DRIVE] * 0.01;
         self.mix.t = values[MIX] * 0.01;
-        self.gain.t = niruaudio::dsp::db_to_gain(values[OUTPUT]);
+        self.gain.t = crate::dsp::db_to_gain(values[OUTPUT]);
         self.rate.t = values[RATE];
 
         // The LFO rate: free, or a note value locked to the song position.
@@ -1018,7 +1018,7 @@ impl Fx {
             level: 0.0,
         };
         let sweep_set = sweep_settings(values, sync);
-        let clock = crate::sweep::Clock {
+        let clock = super::sweep::Clock {
             bpm,
             song_beats: if transport.playing {
                 transport.beats
@@ -1033,7 +1033,7 @@ impl Fx {
             } else {
                 sweep_set.kind
             };
-            b.sw.begin(&crate::sweep::Settings { kind, ..sweep_set }, clock);
+            b.sw.begin(&super::sweep::Settings { kind, ..sweep_set }, clock);
         }
         let low_keep = values[LOW_KEEP].clamp(20.0, 500.0);
         let inv_sr = 1.0 / sr as f64;
@@ -1261,18 +1261,18 @@ pub const SWEEP_SMOOTH: [f32; 3] = [0.0, 0.35, 0.7];
 /// The shared controls mapped onto the sweep filter: Rate and Sync, Center
 /// and Depth (the range), Feedback (resonance), Spread (the right
 /// channel's lead, up to half a cycle) and Order (smoothing).
-fn sweep_settings(values: &[f32], sync: usize) -> crate::sweep::Settings {
+fn sweep_settings(values: &[f32], sync: usize) -> super::sweep::Settings {
     let (low_hz, high_hz) = sweep_range(values[CENTER] * 0.01, values[DEPTH] * 0.01);
-    crate::sweep::Settings {
-        kind: (values[SWEEP_TYPE] as usize).min(crate::sweep::TYPES.len() - 1),
-        shape: (values[SWEEP_SHAPE] as usize).min(crate::sweep::SHAPES.len() - 1),
+    super::sweep::Settings {
+        kind: (values[SWEEP_TYPE] as usize).min(super::sweep::TYPES.len() - 1),
+        shape: (values[SWEEP_SHAPE] as usize).min(super::sweep::SHAPES.len() - 1),
         beats: SYNC_BEATS[sync],
         hz: values[RATE],
         low_hz,
         high_hz,
         reso: (values[FEEDBACK] * 0.01).abs().min(1.0),
         stereo_deg: (values[SPREAD] * 1.8).clamp(0.0, 180.0),
-        trigger: (values[TRIGGER] as usize).min(crate::sweep::TRIGGERS.len() - 1),
+        trigger: (values[TRIGGER] as usize).min(super::sweep::TRIGGERS.len() - 1),
         smooth: SWEEP_SMOOTH[(values[ORDER] as usize).min(2)],
         env_oct: values[ENVELOPE] * 0.05,
     }

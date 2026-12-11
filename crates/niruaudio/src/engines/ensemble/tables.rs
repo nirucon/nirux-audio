@@ -6,7 +6,7 @@
 //! OO, OH, AH, EH, EE, so the Vowel control morphs from closed and dark to
 //! open and bright. The bodies are simplified mode sets of the violin
 //! family (air mode, the main wood modes and the bridge hill).
-use crate::dsp::Band;
+use super::dsp::Band;
 
 /// One vowel: five formants (Hz, dB, bandwidth Hz).
 pub type Vowel = [(f32, f32, f32); 5];

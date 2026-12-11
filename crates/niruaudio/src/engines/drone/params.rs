@@ -1,6 +1,6 @@
 //! The parameter table. A row's position is its id in CLAP and VST3:
 //! append only, never reorder or remove a row after a release.
-use niruaudio::param::{ParamInfo, Unit};
+use crate::param::{ParamInfo, Unit};
 
 pub const SPECTRA: [&str; 5] = ["Harmonic", "Hollow", "Organum", "Stretched", "Choir"];
 pub const SUB_OCTAVES: [&str; 2] = ["-1", "-2"];

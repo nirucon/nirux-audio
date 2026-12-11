@@ -530,6 +530,31 @@ unsafe extern "C" fn plugin_process<P: Plugin>(
     if n_out > 0 && !pr.audio_outputs.is_null() {
         (*pr.audio_outputs).constant_mask = 0;
     }
+    // Values the plugin changed itself (scene morphs, patch changes).
+    if !pr.out_events.is_null() {
+        if let Some(push) = (*pr.out_events).try_push {
+            let list = pr.out_events;
+            w.shared.take_performed(|id, v| {
+                let ev = clap_event_param_value {
+                    header: clap_event_header {
+                        size: std::mem::size_of::<clap_event_param_value>() as u32,
+                        time: 0,
+                        space_id: CLAP_CORE_EVENT_SPACE_ID,
+                        type_: CLAP_EVENT_PARAM_VALUE,
+                        flags: 0,
+                    },
+                    param_id: id as clap_id,
+                    cookie: std::ptr::null_mut(),
+                    note_id: -1,
+                    port_index: -1,
+                    channel: -1,
+                    key: -1,
+                    value: v as f64,
+                };
+                push(list, &ev.header);
+            });
+        }
+    }
     // A latency change: the host restarts the plugin (thread-safe call).
     if w.shared.restart.swap(false, Ordering::AcqRel) {
         if let Some(f) = (*w.host).request_restart {

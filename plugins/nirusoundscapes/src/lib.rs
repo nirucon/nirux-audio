@@ -9,11 +9,11 @@
 //! voice of its own with its own detune, vibrato and timing, so a chord
 //! sounds like people, not like an oscillator. CLAP and VST3.
 pub mod display;
-pub mod dsp;
-pub mod engine;
-pub mod fx;
-pub mod params;
-pub mod tables;
+pub use niruaudio::engines::ensemble::dsp;
+pub use niruaudio::engines::ensemble::engine;
+pub use niruaudio::engines::ensemble::fx;
+pub use niruaudio::engines::ensemble::params;
+pub use niruaudio::engines::ensemble::tables;
 #[cfg(test)]
 mod tests;
 

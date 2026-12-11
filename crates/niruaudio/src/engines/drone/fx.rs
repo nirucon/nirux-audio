@@ -1,16 +1,16 @@
-//! The effects after the sections: tape drive, tape age, stereo width and
-//! the instrument's own hall. Copied from NIRUDRONE
-//! (plugins/nirudrone/src/fx.rs), which took them from NIRUSAMPLE and
-//! NIRUSYNTH: NIRUTAPE's warm transfer curve for the drive, its tape wear
-//! for Age, and NIRUVERB's Hadamard feedback network for the hall.
-//! Changes for NIRUSOUNDSCAPES: no separate "far" send (the whole sound
-//! goes to the hall), and the hall keeps more of its side signal, since
-//! a choir and an orchestra sit wide.
+//! The effects after the layers: drive, tape age, stereo width and the
+//! drone's own space. Copied from NIRUSAMPLE (plugins/nirusample/src/fx.rs,
+//! itself from NIRUSYNTH): NIRUTAPE's warm transfer curve for the drive,
+//! its tape wear for Age, and NIRUVERB's Hadamard feedback network for the
+//! reverb. Changes for NIRUDRONE: the reverb takes its own send input
+//! (events are sent harder than they are heard dry, so they sound
+//! distant), and the tape wear's tone follows a sample counter rather
+//! than the block start, so any block size renders the same samples.
 // The network walks small parallel arrays by line index.
 #![allow(clippy::needless_range_loop)]
-use crate::dsp::{sin_t, soft, Rng};
-use niruaudio::dsp::oversample::Oversampler;
-use niruaudio::dsp::time_coef;
+use super::dsp::{sin_t, soft, Rng};
+use crate::dsp::oversample::Oversampler;
+use crate::dsp::time_coef;
 
 /// A one-pole smoother for a value read per sample.
 #[derive(Clone, Copy, Debug)]
@@ -60,7 +60,7 @@ fn tape_curve(x: f32) -> f32 {
     c(x + ASYM) - c(ASYM)
 }
 
-struct Tape {
+pub struct Tape {
     os: [Oversampler; 2],
     lp: [f32; 2],
     dc: [f32; 2],
@@ -74,7 +74,7 @@ struct Tape {
 }
 
 impl Tape {
-    fn new(sr: f32) -> Self {
+    pub fn new(sr: f32) -> Self {
         let mut os = [Oversampler::new(), Oversampler::new()];
         for o in os.iter_mut() {
             o.set_factor(2);
@@ -93,7 +93,7 @@ impl Tape {
         }
     }
 
-    fn reset(&mut self) {
+    pub fn reset(&mut self) {
         for o in self.os.iter_mut() {
             o.reset();
         }
@@ -102,7 +102,7 @@ impl Tape {
     }
 
     /// Back to the state `new` gives (no allocation).
-    fn restart(&mut self) {
+    pub fn restart(&mut self) {
         self.reset();
         self.drive.v = 0.0;
         self.mix.v = 1.0;
@@ -111,7 +111,7 @@ impl Tape {
         self.post = 1.0;
     }
 
-    fn process(&mut self, p: &FxParams, l: &mut [f32], r: &mut [f32]) {
+    pub fn process(&mut self, p: &FxParams, l: &mut [f32], r: &mut [f32]) {
         if p.tape_drive <= 0.0 && self.drive.v <= 1e-5 {
             self.drive.v = 0.0;
             return;
@@ -448,7 +448,7 @@ fn fwht8(x: &mut [f32; LINES]) {
     }
 }
 
-struct Reverb {
+pub struct Reverb {
     pre: [Box<[f32]>; 2],
     pre_w: usize,
     ap: [[Allpass; 4]; 2],
@@ -466,7 +466,7 @@ struct Reverb {
 }
 
 impl Reverb {
-    fn new(sr: f32) -> Self {
+    pub fn new(sr: f32) -> Self {
         let max = (0.22 * sr) as usize + 64;
         let n = max.next_power_of_two();
         let pre_len = (0.08 * sr) as usize + 4;
@@ -501,7 +501,7 @@ impl Reverb {
         }
     }
 
-    fn reset(&mut self) {
+    pub fn reset(&mut self) {
         for b in self.pre.iter_mut() {
             b.fill(0.0);
         }
@@ -518,7 +518,7 @@ impl Reverb {
     }
 
     /// Back to the state `new` gives (no allocation).
-    fn restart(&mut self) {
+    pub fn restart(&mut self) {
         self.reset();
         self.pre_w = 0;
         for side in self.ap.iter_mut() {
@@ -535,7 +535,7 @@ impl Reverb {
     }
 
     /// Add the reverb of `send` to `l` and `r`.
-    fn process(&mut self, p: &FxParams, send: (&[f32], &[f32]), l: &mut [f32], r: &mut [f32]) {
+    pub fn process(&mut self, p: &FxParams, send: (&[f32], &[f32]), l: &mut [f32], r: &mut [f32]) {
         let sr = self.sr;
         let scale = 0.5 + 1.6 * p.rv_size;
         let mut target = [0.0f32; LINES];
@@ -607,10 +607,10 @@ impl Reverb {
                 self.lines[i][self.w & self.mask] = v[i] + 0.5 * x;
             }
             self.w = self.w.wrapping_add(1);
-            // Held chords fill a long space up: keep the wet level from
-            // growing with the decay, and narrow the side a little (the
-            // network makes it louder than the middle on low notes).
-            let (wm, ws) = (0.5 * (ol + or) * wet, 0.5 * (ol - or) * wet * 0.75);
+            // A held drone fills a long space up: keep the wet level from
+            // growing with the decay, and narrow the side, which this
+            // network makes louder than the middle on low, held notes.
+            let (wm, ws) = (0.5 * (ol + or) * wet, 0.5 * (ol - or) * wet * 0.55);
             l[s] += (wm + ws) * m;
             r[s] += (wm - ws) * m;
         }
@@ -661,13 +661,18 @@ impl Effects {
     }
 
     /// Process a slice (at most `MAX_SLICE` samples) in place: drive, age,
-    /// width, then the hall. `width` 0..1.5, `dry` and `out` linear.
+    /// width, then the space. `far` is heard mostly through the space
+    /// (distant events): it is sent at full level and added dry at
+    /// `far_dry`. `width` 0..1.5, `dry` and `out` linear.
+    #[allow(clippy::too_many_arguments)]
     pub fn process(
         &mut self,
         p: &FxParams,
         width: f32,
         dry: f32,
         out: f32,
+        far: (&[f32], &[f32]),
+        far_dry: f32,
         l: &mut [f32],
         r: &mut [f32],
     ) {
@@ -692,11 +697,11 @@ impl Effects {
             let s = 0.5 * (l[i] - r[i]) * w;
             l[i] = m + s;
             r[i] = m - s;
-            self.send[0][i] = l[i];
-            self.send[1][i] = r[i];
+            self.send[0][i] = l[i] + far.0[i];
+            self.send[1][i] = r[i] + far.1[i];
             let d = self.dry.next(dry);
-            l[i] *= d;
-            r[i] *= d;
+            l[i] = l[i] * d + far.0[i] * far_dry;
+            r[i] = r[i] * d + far.1[i] * far_dry;
         }
         let [sl, sr] = &self.send;
         self.reverb

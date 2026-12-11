@@ -80,6 +80,15 @@ pub enum NoteKind {
     Cc(u8, f32),
     /// All notes off / all sound off.
     AllOff,
+    /// Channel aftertouch (pressure), 0..1.
+    Pressure(f32),
+    /// Polyphonic aftertouch on one key, 0..1.
+    PolyPressure {
+        key: u8,
+        value: f32,
+    },
+    /// Program change 0..127.
+    Program(u8),
 }
 
 impl Note {
@@ -102,6 +111,12 @@ impl Note {
             }
             0xb0 if data[1] == 120 || data[1] == 123 => NoteKind::AllOff,
             0xb0 => NoteKind::Cc(data[1] & 0x7f, data[2] as f32 / 127.0),
+            0xd0 => NoteKind::Pressure((data[1] & 0x7f) as f32 / 127.0),
+            0xa0 => NoteKind::PolyPressure {
+                key: data[1] & 0x7f,
+                value: (data[2] & 0x7f) as f32 / 127.0,
+            },
+            0xc0 => NoteKind::Program(data[1] & 0x7f),
             _ => return None,
         };
         Some(Note {

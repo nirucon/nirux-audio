@@ -11,9 +11,9 @@
 //!
 //! Everything runs per sample without allocation; filters and modulation
 //! are updated per 32-sample slice.
-use crate::filter::Biquad;
-use crate::params::*;
-use niruaudio::dsp::{db_to_gain, time_coef, Noise, Ramp, Shape};
+use super::filter::Biquad;
+use super::params::*;
+use crate::dsp::{db_to_gain, time_coef, Noise, Ramp, Shape};
 
 const SLICE: usize = 32;
 const AP_LEN: usize = 8192;

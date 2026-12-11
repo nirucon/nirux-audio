@@ -151,10 +151,12 @@ pub fn factory<P: Plugin>() -> *mut c_void {
 
 /// The id of the first hidden controller parameter.
 const MIDI_BASE: ParamID = 0x0010_0000;
-/// CC 0..127, then channel aftertouch (128, not mapped) and pitch bend.
-const MIDI_SLOTS: usize = 130;
+/// CC 0..127, then channel aftertouch (128), pitch bend (129) and program
+/// change (130), as VST3's ControllerNumbers number them.
+const MIDI_SLOTS: usize = 131;
 const MIDI_AFTERTOUCH: usize = 128;
 const MIDI_BEND: usize = 129;
+const MIDI_PROGRAM: usize = 130;
 
 fn midi_slots<P: Plugin>() -> usize {
     if P::kind() == PluginKind::Instrument {
@@ -178,6 +180,8 @@ fn midi_note(slot: usize, value: f64, offset: u32) -> Option<Note> {
         120 | 123 => return None,
         0..=127 => NoteKind::Cc(slot as u8, v),
         MIDI_BEND => NoteKind::Bend((2.0 * v - 1.0).clamp(-1.0, 1.0)),
+        MIDI_AFTERTOUCH => NoteKind::Pressure(v),
+        MIDI_PROGRAM => NoteKind::Program((v * 127.0).round() as u8),
         _ => return None,
     };
     Some(Note {
@@ -769,8 +773,7 @@ impl<P: Plugin> IMidiMappingTrait for Vst3Plugin<P> {
         id: *mut ParamID,
     ) -> tresult {
         let n = number as usize;
-        if bus != 0 || number < 0 || n >= midi_slots::<P>() || n == MIDI_AFTERTOUCH || id.is_null()
-        {
+        if bus != 0 || number < 0 || n >= midi_slots::<P>() || id.is_null() {
             return kResultFalse;
         }
         *id = MIDI_BASE + n as ParamID;
@@ -809,6 +812,7 @@ impl<P: Plugin> IEditControllerTrait for Vst3Plugin<P> {
             let name = match slot {
                 MIDI_AFTERTOUCH => "MIDI Aftertouch".to_string(),
                 MIDI_BEND => "MIDI Pitch Bend".to_string(),
+                MIDI_PROGRAM => "MIDI Program Change".to_string(),
                 n => format!("MIDI CC {n}"),
             };
             copy_wstring(&name, &mut i.title);

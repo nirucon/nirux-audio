@@ -11,6 +11,8 @@ pub mod cost;
 #[cfg(feature = "snap")]
 pub mod devtools;
 pub mod dsp;
+#[cfg(feature = "engines")]
+pub mod engines;
 pub mod filebrowse;
 pub mod files;
 pub mod gui;

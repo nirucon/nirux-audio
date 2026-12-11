@@ -9,10 +9,10 @@
 //! every time. Then a filter, tape drive and age, width and its own space.
 //! CLAP and VST3.
 pub mod display;
-pub mod dsp;
-pub mod engine;
-pub mod fx;
-pub mod params;
+pub use niruaudio::engines::drone::dsp;
+pub use niruaudio::engines::drone::engine;
+pub use niruaudio::engines::drone::fx;
+pub use niruaudio::engines::drone::params;
 #[cfg(test)]
 mod tests;
 

@@ -10,11 +10,11 @@
 //! size, live or offline, renders the same samples.
 // The layers walk small parallel arrays by partial and mode index.
 #![allow(clippy::needless_range_loop)]
-use crate::dsp::*;
-use crate::fx::{Effects, FxParams, MAX_SLICE};
-use crate::params::*;
-use niruaudio::dsp::db_to_gain;
-use niruaudio::plugin::{Note, NoteKind, Transport};
+use super::dsp::*;
+use super::fx::{Effects, FxParams, MAX_SLICE};
+use super::params::*;
+use crate::dsp::db_to_gain;
+use crate::plugin::{Note, NoteKind, Transport};
 
 /// Samples between control updates.
 pub const CTL: u32 = 32;
@@ -483,6 +483,13 @@ impl Engine {
         Engine::new_inner(sr, Some(Effects::new(sr)))
     }
 
+    /// An engine without its own effects (no tape, age, width or space):
+    /// for a host instrument that has its own. The output level still
+    /// applies, and distant events are mixed in dry at half level.
+    pub fn new_dry(sr: f32) -> Self {
+        Engine::new_inner(sr, None)
+    }
+
     pub fn sample_rate(&self) -> f32 {
         self.sr
     }
@@ -653,6 +660,7 @@ impl Engine {
                 }
             }
             NoteKind::Bend(b) => self.bend_target = 2.0 * b.clamp(-1.0, 1.0),
+            NoteKind::Pressure(_) | NoteKind::PolyPressure { .. } | NoteKind::Program(_) => {}
             NoteKind::Cc(1, x) => self.wheel = x.clamp(0.0, 1.0),
             NoteKind::Cc(64, x) => {
                 let on = x >= 0.5;
@@ -704,7 +712,7 @@ impl Engine {
         self.ctl_left = 0;
     }
 
-    fn idle(&self) -> bool {
+    pub fn idle(&self) -> bool {
         !self.voices.iter().any(|v| v.active) && !self.hit_on && self.counter >= self.silent_at
     }
 
@@ -1172,6 +1180,11 @@ impl Engine {
                     sl,
                     sr,
                 );
+            } else {
+                for i in 0..len {
+                    sl[i] = (sl[i] + 0.5 * fl[i]) * out;
+                    sr[i] = (sr[i] + 0.5 * fr[i]) * out;
+                }
             }
             for (a, b) in sl.iter_mut().zip(sr.iter_mut()) {
                 *a = ceiling(if a.is_finite() { *a } else { 0.0 }, 0.98, 0.85);

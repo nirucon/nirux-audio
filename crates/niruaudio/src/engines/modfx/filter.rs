@@ -1,9 +1,9 @@
-//! The echo's filters: the kit's RBJ designs (the same curves), run as a
+//! The Low keep split: the kit's RBJ designs (the same curves), run as a
 //! direct form I section. Its state is the signal itself, so the
-//! coefficients can move every slice (High cut, Age and the BBD clock
-//! glide) without the small steps a transposed form makes when its
-//! coefficients change. (A copy of NIRUTAPE's.)
-use niruaudio::dsp::Shape;
+//! coefficients can move while Low keep glides without the small steps a
+//! transposed form makes when its coefficients change. (A copy of
+//! NIRUTAPE's.)
+use crate::dsp::Shape;
 use std::f64::consts::PI;
 
 #[derive(Clone, Copy, Debug)]
@@ -111,7 +111,7 @@ impl Biquad {
 mod tests {
     use super::*;
 
-    /// The same curves as the kit's biquad (the echo keeps its sound).
+    /// The same curves as the kit's biquad.
     #[test]
     fn matches_the_kit_designs() {
         for (shape, f, q, g) in [
@@ -121,10 +121,10 @@ mod tests {
             (Shape::LowPass, 12000.0, 0.62, 0.0),
         ] {
             let mut a = Biquad::default();
-            let mut b = niruaudio::dsp::Biquad::default();
+            let mut b = crate::dsp::Biquad::default();
             a.design(shape, 48000.0, f, q, g);
             b.design(shape, 48000.0, f, q, g);
-            let mut n = niruaudio::dsp::Noise::new(3);
+            let mut n = crate::dsp::Noise::new(3);
             for _ in 0..4800 {
                 let x = n.next();
                 let (ya, yb) = (a.tick(x), b.tick(x));

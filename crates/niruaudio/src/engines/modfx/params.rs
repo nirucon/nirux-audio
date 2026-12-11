@@ -1,5 +1,5 @@
 //! NIRUFX's parameters. The order is the id in every format: append only.
-use niruaudio::param::{ParamInfo, Unit};
+use crate::param::{ParamInfo, Unit};
 
 pub const MODE: usize = 0;
 pub const RATE: usize = 1;
@@ -134,7 +134,7 @@ pub static PARAMS: [ParamInfo; 19] = [
         "sweep_type",
         "Sweep Type",
         "SwType",
-        &crate::sweep::TYPES,
+        &super::sweep::TYPES,
         0,
     )
     .help("Sweep mode: the filter that moves"),
@@ -142,11 +142,11 @@ pub static PARAMS: [ParamInfo; 19] = [
         "sweep_shape",
         "Sweep Shape",
         "SwShape",
-        &crate::sweep::SHAPES,
+        &super::sweep::SHAPES,
         0,
     )
     .help("Sweep mode: how the filter moves"),
-    ParamInfo::choice("trigger", "Trigger", "Trigger", &crate::sweep::TRIGGERS, 0)
+    ParamInfo::choice("trigger", "Trigger", "Trigger", &super::sweep::TRIGGERS, 0)
         .help("Sweep: lock to song or restart on hits"),
     ParamInfo::float(
         "envelope",

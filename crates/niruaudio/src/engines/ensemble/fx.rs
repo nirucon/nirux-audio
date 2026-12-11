@@ -1,16 +1,16 @@
-//! The effects after the layers: drive, tape age, stereo width and the
-//! drone's own space. Copied from NIRUSAMPLE (plugins/nirusample/src/fx.rs,
-//! itself from NIRUSYNTH): NIRUTAPE's warm transfer curve for the drive,
-//! its tape wear for Age, and NIRUVERB's Hadamard feedback network for the
-//! reverb. Changes for NIRUDRONE: the reverb takes its own send input
-//! (events are sent harder than they are heard dry, so they sound
-//! distant), and the tape wear's tone follows a sample counter rather
-//! than the block start, so any block size renders the same samples.
+//! The effects after the sections: tape drive, tape age, stereo width and
+//! the instrument's own hall. Copied from NIRUDRONE
+//! (plugins/nirudrone/src/fx.rs), which took them from NIRUSAMPLE and
+//! NIRUSYNTH: NIRUTAPE's warm transfer curve for the drive, its tape wear
+//! for Age, and NIRUVERB's Hadamard feedback network for the hall.
+//! Changes for NIRUSOUNDSCAPES: no separate "far" send (the whole sound
+//! goes to the hall), and the hall keeps more of its side signal, since
+//! a choir and an orchestra sit wide.
 // The network walks small parallel arrays by line index.
 #![allow(clippy::needless_range_loop)]
-use crate::dsp::{sin_t, soft, Rng};
-use niruaudio::dsp::oversample::Oversampler;
-use niruaudio::dsp::time_coef;
+use super::dsp::{sin_t, soft, Rng};
+use crate::dsp::oversample::Oversampler;
+use crate::dsp::time_coef;
 
 /// A one-pole smoother for a value read per sample.
 #[derive(Clone, Copy, Debug)]
@@ -607,10 +607,10 @@ impl Reverb {
                 self.lines[i][self.w & self.mask] = v[i] + 0.5 * x;
             }
             self.w = self.w.wrapping_add(1);
-            // A held drone fills a long space up: keep the wet level from
-            // growing with the decay, and narrow the side, which this
-            // network makes louder than the middle on low, held notes.
-            let (wm, ws) = (0.5 * (ol + or) * wet, 0.5 * (ol - or) * wet * 0.55);
+            // Held chords fill a long space up: keep the wet level from
+            // growing with the decay, and narrow the side a little (the
+            // network makes it louder than the middle on low notes).
+            let (wm, ws) = (0.5 * (ol + or) * wet, 0.5 * (ol - or) * wet * 0.75);
             l[s] += (wm + ws) * m;
             r[s] += (wm - ws) * m;
         }
@@ -661,18 +661,13 @@ impl Effects {
     }
 
     /// Process a slice (at most `MAX_SLICE` samples) in place: drive, age,
-    /// width, then the space. `far` is heard mostly through the space
-    /// (distant events): it is sent at full level and added dry at
-    /// `far_dry`. `width` 0..1.5, `dry` and `out` linear.
-    #[allow(clippy::too_many_arguments)]
+    /// width, then the hall. `width` 0..1.5, `dry` and `out` linear.
     pub fn process(
         &mut self,
         p: &FxParams,
         width: f32,
         dry: f32,
         out: f32,
-        far: (&[f32], &[f32]),
-        far_dry: f32,
         l: &mut [f32],
         r: &mut [f32],
     ) {
@@ -697,11 +692,11 @@ impl Effects {
             let s = 0.5 * (l[i] - r[i]) * w;
             l[i] = m + s;
             r[i] = m - s;
-            self.send[0][i] = l[i] + far.0[i];
-            self.send[1][i] = r[i] + far.1[i];
+            self.send[0][i] = l[i];
+            self.send[1][i] = r[i];
             let d = self.dry.next(dry);
-            l[i] = l[i] * d + far.0[i] * far_dry;
-            r[i] = r[i] * d + far.1[i] * far_dry;
+            l[i] *= d;
+            r[i] *= d;
         }
         let [sl, sr] = &self.send;
         self.reverb

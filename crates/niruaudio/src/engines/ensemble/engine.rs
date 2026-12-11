@@ -13,12 +13,12 @@
 //! master darkness filter and the effects follow.
 // The voices are small parallel arrays walked by index.
 #![allow(clippy::needless_range_loop)]
-use crate::dsp::*;
-use crate::fx::{Effects, FxParams, MAX_SLICE};
-use crate::params::*;
-use crate::tables::*;
-use niruaudio::dsp::db_to_gain;
-use niruaudio::plugin::{Note, NoteKind};
+use super::dsp::*;
+use super::fx::{Effects, FxParams, MAX_SLICE};
+use super::params::*;
+use super::tables::*;
+use crate::dsp::db_to_gain;
+use crate::plugin::{Note, NoteKind};
 
 /// Samples per control update (1.3 ms at 48 kHz).
 pub const CTL: usize = 64;
@@ -961,7 +961,7 @@ pub struct Engine {
     dark: [Svf; 2],
     dark_c: [f32; 4],
     dark_on: bool,
-    fx: Effects,
+    fx: Option<Effects>,
     rng: Rng,
     vowel_walk: [Walk; NB],
     scale_walk: [Walk; NB],
@@ -1026,7 +1026,7 @@ impl Engine {
             dark: [Svf::default(); 2],
             dark_c: [0.0; 4],
             dark_on: false,
-            fx: Effects::new(sr),
+            fx: Some(Effects::new(sr)),
             rng: Rng::new(0x77),
             vowel_walk,
             scale_walk,
@@ -1047,6 +1047,15 @@ impl Engine {
             dark_key: -1.0,
             vowel_s: -1.0,
             choir_step: 0,
+        }
+    }
+
+    /// An engine without its own effects (no tape, age or hall): for a
+    /// host instrument that has its own. The output level still applies.
+    pub fn new_dry(sr: f32) -> Self {
+        Engine {
+            fx: None,
+            ..Engine::new(sr)
         }
     }
 
@@ -1075,7 +1084,9 @@ impl Engine {
         for d in self.dark.iter_mut() {
             d.reset();
         }
-        self.fx.reset();
+        if let Some(f) = self.fx.as_mut() {
+            f.reset();
+        }
         self.hold = false;
         self.sustain = false;
         self.wheel = None;
@@ -1109,6 +1120,7 @@ impl Engine {
                     }
                 }
             }
+            NoteKind::Pressure(_) | NoteKind::PolyPressure { .. } | NoteKind::Program(_) => {}
             NoteKind::AllOff => {
                 self.stack_len = 0;
                 for s in self.slots.iter_mut() {
@@ -1857,7 +1869,15 @@ impl Engine {
             // The width is set by the seating; the effect's width stays 1
             // except below 100 %, where it narrows the whole picture too.
             let dry_sq: f32 = sl.iter().zip(sr.iter()).map(|(a, b)| a * a + b * b).sum();
-            self.fx.process(&fx, width.min(1.0), dry, out, sl, sr);
+            match self.fx.as_mut() {
+                Some(f) => f.process(&fx, width.min(1.0), dry, out, sl, sr),
+                None => {
+                    for (a, b) in sl.iter_mut().zip(sr.iter_mut()) {
+                        *a *= out;
+                        *b *= out;
+                    }
+                }
+            }
             let wet_sq: f32 = sl.iter().zip(sr.iter()).map(|(a, b)| a * a + b * b).sum();
             hall_sq += (wet_sq - dry_sq * out * out * dry * dry).max(0.0) * space.min(1.0);
             for (a, b) in sl.iter_mut().zip(sr.iter_mut()) {

@@ -1,9 +1,9 @@
 //! NIRUDELAY: vintage tape, multi-head and bucket brigade echoes for the
 //! NIRUX desktop, as CLAP, VST3 and LV2 from one library.
 pub mod display;
-pub mod echo;
-pub mod filter;
-pub mod params;
+pub use niruaudio::engines::echo::echo;
+pub use niruaudio::engines::echo::filter;
+pub use niruaudio::engines::echo::params;
 
 use niruaudio::gui::canvas::{Canvas, R};
 use niruaudio::gui::theme::Palette;

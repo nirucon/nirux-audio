@@ -1,5 +1,5 @@
 //! NIRUDELAY's parameters. The order is the id in every format: append only.
-use niruaudio::param::{ParamInfo, Unit};
+use crate::param::{ParamInfo, Unit};
 
 pub const MODE: usize = 0;
 pub const TIME: usize = 1;
