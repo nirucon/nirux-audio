@@ -19,6 +19,8 @@ fn host(bpm: f64, beats: f64) -> Transport {
         playing: true,
         tempo: bpm,
         beats: Some(beats),
+        tsig: None,
+        bar_start: None,
     }
 }
 
@@ -28,6 +30,8 @@ fn stopped() -> Transport {
         playing: false,
         tempo: 120.0,
         beats: Some(0.0),
+        tsig: None,
+        bar_start: None,
     }
 }
 

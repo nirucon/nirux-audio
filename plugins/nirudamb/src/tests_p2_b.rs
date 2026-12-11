@@ -182,7 +182,11 @@ fn mutes_cross_over_the_morph() {
             p.damb.vals[P_MUTE],
         )
     };
-    assert_eq!(m(&p), (0.0, 0.0, 0.0), "start: both channels and PULSE play");
+    assert_eq!(
+        m(&p),
+        (0.0, 0.0, 0.0),
+        "start: both channels and PULSE play"
+    );
     run(&mut p, &v, &[], secs(2.5), &mut at);
     assert_eq!(m(&p), (1.0, 0.0, 0.0), "end: channel 1 muted");
     // And back.
@@ -190,7 +194,11 @@ fn mutes_cross_over_the_morph() {
     run(&mut p, &v, &[], secs(0.2), &mut at);
     assert_eq!(m(&p), (0.0, 0.0, 0.0), "back, start: all play");
     run(&mut p, &v, &[], secs(2.5), &mut at);
-    assert_eq!(m(&p), (0.0, 1.0, 1.0), "back, end: channel 2 and PULSE muted");
+    assert_eq!(
+        m(&p),
+        (0.0, 1.0, 1.0),
+        "back, end: channel 2 and PULSE muted"
+    );
 }
 
 /// A scene saved before 0.20 (no 0.19 rows) leaves them to the patch: a
