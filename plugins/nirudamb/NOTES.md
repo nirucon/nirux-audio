@@ -381,7 +381,9 @@ effect on: about 15 % of one othala core at 48 kHz (thread CPU time scaled
 by the kit's reference workload; the test's ceiling is 25 %). One source
 playing costs about 5 to 6 %, the master bus about 2.5 %. The audio gate
 puts the default patch at about 9 % of an othala core (x240 about 19 %;
-NIRUDAMB has its own budget, 25 % and 35 %, as six instruments in one). A channel that is muted or silent for a quarter
+the heaviest patch, Ceremony of Ash with PULSE, about 14 %, x240 about 28 %;
+NIRUDAMB has its own budget, 25 % and 35 %, as six instruments in one). PULSE adds about 1 % of a core while it plays (8 voices and its bus;
+the budget line was not changed). A channel that is muted or silent for a quarter
 of a second skips its engines. The default patch (three channels) costs
 well under that. No latency.
 
@@ -433,7 +435,8 @@ plugged in again (it reconnected), recording to WAV.
   when they next read the parameter; CLAP hosts get them as events at once.
 * The app's buffer size on PipeWire changes at the next start.
 * Full screen is a request to the window manager (_NET_WM_STATE).
-* The audio gate's fuzz check warns that the plugin is still about -50
-  dBFS 8 seconds after random settings: the default reverb decays over
+* The audio gate's fuzz check warns that the plugin is still about -31
+  dBFS 8 seconds after random settings (0.19: a released voice keeps the
+  release it was given, and the fuzz now reaches long releases): the default reverb decays over
   12 seconds and a source keeps ringing with the release it was given (up
   to 60 seconds). Both are on purpose for dark ambient.

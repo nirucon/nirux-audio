@@ -1,0 +1,334 @@
+0	Patch	0	127	1
+1	Scene	0	7	1
+2	Morph	0	8	1
+3	Darkness	0	100	0
+4	Master	-60	6	0
+5	Tape Saturation	0	100	0
+6	Wow	0	100	0
+7	Flutter	0	100	0
+8	Hiss	0	100	0
+9	Sweep	0	100	0
+10	Sweep Rate	0	15	1
+11	Sweep Center	100	8000	0
+12	Tremolo	0	100	0
+13	Tremolo Rate	0	15	1
+14	Delay Time	0	15	1
+15	Delay Feedback	0	100	0
+16	Delay Tone	0	100	0
+17	Delay Return	0	100	0
+18	Reverb Size	0	100	0
+19	Reverb Decay	1000	30000	0
+20	Reverb Tone	0	100	0
+21	Reverb Return	0	100	0
+22	Modulation	0	100	0
+23	Mod Mode	0	1	1
+24	Distortion	0	100	0
+25	Width	0	150	0
+26	Limiter	0	1	1
+27	Keyswitch Zone	0	4	1
+28	MIDI Channel	0	16	1
+29	Program Change	0	2	1
+30	Seed	0	127	1
+31	Tempo	30	240	0
+32	Delay Mode	0	2	1
+33	Ch 1 Source	0	8	1
+34	Ch 1 Voice	0	5	1
+35	Ch 1 Pitch	0	48	1
+36	Ch 1 Character	0	100	0
+37	Ch 1 Motion	0	100	0
+38	Ch 1 Evolve	0	100	0
+39	Ch 1 Filter	60	18000	0
+40	Ch 1 Low Cut	20	1000	0
+41	Ch 1 Drive	0	100	0
+42	Ch 1 Tape	0	100	0
+43	Ch 1 Pan	-100	100	0
+44	Ch 1 Level	-60	6	0
+45	Ch 1 Send A	0	100	0
+46	Ch 1 Send B	0	100	0
+47	Ch 1 Mute	0	1	1
+48	Ch 1 Solo	0	1	1
+49	Ch 1 Key Low	0	127	1
+50	Ch 1 Key High	0	127	1
+51	Ch 1 Play Mode	0	2	1
+52	Ch 1 Attack	5	30000	0
+53	Ch 1 Release	20	60000	0
+54	Ch 1 Velocity	0	100	0
+55	Ch 1 Wheel	0	100	0
+56	Ch 1 Output	0	2	1
+57	Ch 2 Source	0	8	1
+58	Ch 2 Voice	0	5	1
+59	Ch 2 Pitch	0	48	1
+60	Ch 2 Character	0	100	0
+61	Ch 2 Motion	0	100	0
+62	Ch 2 Evolve	0	100	0
+63	Ch 2 Filter	60	18000	0
+64	Ch 2 Low Cut	20	1000	0
+65	Ch 2 Drive	0	100	0
+66	Ch 2 Tape	0	100	0
+67	Ch 2 Pan	-100	100	0
+68	Ch 2 Level	-60	6	0
+69	Ch 2 Send A	0	100	0
+70	Ch 2 Send B	0	100	0
+71	Ch 2 Mute	0	1	1
+72	Ch 2 Solo	0	1	1
+73	Ch 2 Key Low	0	127	1
+74	Ch 2 Key High	0	127	1
+75	Ch 2 Play Mode	0	2	1
+76	Ch 2 Attack	5	30000	0
+77	Ch 2 Release	20	60000	0
+78	Ch 2 Velocity	0	100	0
+79	Ch 2 Wheel	0	100	0
+80	Ch 2 Output	0	2	1
+81	Ch 3 Source	0	8	1
+82	Ch 3 Voice	0	5	1
+83	Ch 3 Pitch	0	48	1
+84	Ch 3 Character	0	100	0
+85	Ch 3 Motion	0	100	0
+86	Ch 3 Evolve	0	100	0
+87	Ch 3 Filter	60	18000	0
+88	Ch 3 Low Cut	20	1000	0
+89	Ch 3 Drive	0	100	0
+90	Ch 3 Tape	0	100	0
+91	Ch 3 Pan	-100	100	0
+92	Ch 3 Level	-60	6	0
+93	Ch 3 Send A	0	100	0
+94	Ch 3 Send B	0	100	0
+95	Ch 3 Mute	0	1	1
+96	Ch 3 Solo	0	1	1
+97	Ch 3 Key Low	0	127	1
+98	Ch 3 Key High	0	127	1
+99	Ch 3 Play Mode	0	2	1
+100	Ch 3 Attack	5	30000	0
+101	Ch 3 Release	20	60000	0
+102	Ch 3 Velocity	0	100	0
+103	Ch 3 Wheel	0	100	0
+104	Ch 3 Output	0	2	1
+105	Ch 4 Source	0	8	1
+106	Ch 4 Voice	0	5	1
+107	Ch 4 Pitch	0	48	1
+108	Ch 4 Character	0	100	0
+109	Ch 4 Motion	0	100	0
+110	Ch 4 Evolve	0	100	0
+111	Ch 4 Filter	60	18000	0
+112	Ch 4 Low Cut	20	1000	0
+113	Ch 4 Drive	0	100	0
+114	Ch 4 Tape	0	100	0
+115	Ch 4 Pan	-100	100	0
+116	Ch 4 Level	-60	6	0
+117	Ch 4 Send A	0	100	0
+118	Ch 4 Send B	0	100	0
+119	Ch 4 Mute	0	1	1
+120	Ch 4 Solo	0	1	1
+121	Ch 4 Key Low	0	127	1
+122	Ch 4 Key High	0	127	1
+123	Ch 4 Play Mode	0	2	1
+124	Ch 4 Attack	5	30000	0
+125	Ch 4 Release	20	60000	0
+126	Ch 4 Velocity	0	100	0
+127	Ch 4 Wheel	0	100	0
+128	Ch 4 Output	0	2	1
+129	Ch 5 Source	0	8	1
+130	Ch 5 Voice	0	5	1
+131	Ch 5 Pitch	0	48	1
+132	Ch 5 Character	0	100	0
+133	Ch 5 Motion	0	100	0
+134	Ch 5 Evolve	0	100	0
+135	Ch 5 Filter	60	18000	0
+136	Ch 5 Low Cut	20	1000	0
+137	Ch 5 Drive	0	100	0
+138	Ch 5 Tape	0	100	0
+139	Ch 5 Pan	-100	100	0
+140	Ch 5 Level	-60	6	0
+141	Ch 5 Send A	0	100	0
+142	Ch 5 Send B	0	100	0
+143	Ch 5 Mute	0	1	1
+144	Ch 5 Solo	0	1	1
+145	Ch 5 Key Low	0	127	1
+146	Ch 5 Key High	0	127	1
+147	Ch 5 Play Mode	0	2	1
+148	Ch 5 Attack	5	30000	0
+149	Ch 5 Release	20	60000	0
+150	Ch 5 Velocity	0	100	0
+151	Ch 5 Wheel	0	100	0
+152	Ch 5 Output	0	2	1
+153	Ch 6 Source	0	8	1
+154	Ch 6 Voice	0	5	1
+155	Ch 6 Pitch	0	48	1
+156	Ch 6 Character	0	100	0
+157	Ch 6 Motion	0	100	0
+158	Ch 6 Evolve	0	100	0
+159	Ch 6 Filter	60	18000	0
+160	Ch 6 Low Cut	20	1000	0
+161	Ch 6 Drive	0	100	0
+162	Ch 6 Tape	0	100	0
+163	Ch 6 Pan	-100	100	0
+164	Ch 6 Level	-60	6	0
+165	Ch 6 Send A	0	100	0
+166	Ch 6 Send B	0	100	0
+167	Ch 6 Mute	0	1	1
+168	Ch 6 Solo	0	1	1
+169	Ch 6 Key Low	0	127	1
+170	Ch 6 Key High	0	127	1
+171	Ch 6 Play Mode	0	2	1
+172	Ch 6 Attack	5	30000	0
+173	Ch 6 Release	20	60000	0
+174	Ch 6 Velocity	0	100	0
+175	Ch 6 Wheel	0	100	0
+176	Ch 6 Output	0	2	1
+177	Distance	0	100	0
+178	Shimmer Down	0	100	0
+179	Freeze	0	2	1
+180	Space	0	5	1
+181	Space Mix	0	100	0
+182	Breath	0	100	0
+183	Breath Rate	0	15	1
+184	Input Gain	-24	24	0
+185	Input Gate	-80	-20	0
+186	Resample Source	0	7	1
+187	Resample Target	0	5	1
+188	Resample Length	0	4	1
+189	Ch 1 FX	0	9	1
+190	Ch 1 FX Amount	0	100	0
+191	Ch 1 FX Color	0	100	0
+192	Ch 1 FX Mix	0	100	0
+193	Ch 1 Stretch	1	50	0
+194	Ch 2 FX	0	9	1
+195	Ch 2 FX Amount	0	100	0
+196	Ch 2 FX Color	0	100	0
+197	Ch 2 FX Mix	0	100	0
+198	Ch 2 Stretch	1	50	0
+199	Ch 3 FX	0	9	1
+200	Ch 3 FX Amount	0	100	0
+201	Ch 3 FX Color	0	100	0
+202	Ch 3 FX Mix	0	100	0
+203	Ch 3 Stretch	1	50	0
+204	Ch 4 FX	0	9	1
+205	Ch 4 FX Amount	0	100	0
+206	Ch 4 FX Color	0	100	0
+207	Ch 4 FX Mix	0	100	0
+208	Ch 4 Stretch	1	50	0
+209	Ch 5 FX	0	9	1
+210	Ch 5 FX Amount	0	100	0
+211	Ch 5 FX Color	0	100	0
+212	Ch 5 FX Mix	0	100	0
+213	Ch 5 Stretch	1	50	0
+214	Ch 6 FX	0	9	1
+215	Ch 6 FX Amount	0	100	0
+216	Ch 6 FX Color	0	100	0
+217	Ch 6 FX Mix	0	100	0
+218	Ch 6 Stretch	1	50	0
+219	PULSE Run	0	1	1
+220	PULSE Level	-60	6	0
+221	PULSE Mute	0	1	1
+222	PULSE Swing	0	100	0
+223	PULSE Humanize	0	100	0
+224	PULSE Variation	0	3	1
+225	PULSE Auto Fill	0	3	1
+226	PULSE Notes	0	4	1
+227	PULSE Delay Send	0	100	0
+228	PULSE Reverb Send	0	100	0
+229	PULSE Saturation Type	0	1	1
+230	PULSE Saturation	0	100	0
+231	PULSE Bits	0	2	1
+232	PULSE Sample Rate	0	3	1
+233	PULSE Tape Wear	0	100	0
+234	PULSE Pump	0	100	0
+235	PULSE Crush	0	100	0
+236	PULSE Filter	0	100	0
+237	PULSE Resonance	0	100	0
+238	PULSE Sweep	0	100	0
+239	PULSE Sweep Rate	0	15	1
+240	PULSE Room	0	100	0
+241	PULSE Soften	0	100	0
+242	PULSE FX	0	9	1
+243	PULSE FX Amount	0	100	0
+244	PULSE FX Color	0	100	0
+245	PULSE FX Mix	0	100	0
+246	PULSE 1 Sound	0	3	1
+247	PULSE 1 Tune	-24	24	0
+248	PULSE 1 Decay	0	100	0
+249	PULSE 1 Tone	0	100	0
+250	PULSE 1 Drive	0	100	0
+251	PULSE 1 Pan	-100	100	0
+252	PULSE 1 Level	-60	6	0
+253	PULSE 1 Mute	0	1	1
+254	PULSE 1 Choke	0	3	1
+255	PULSE 1 Velocity	0	100	0
+256	PULSE 1 FX Send	0	100	0
+257	PULSE 2 Sound	0	3	1
+258	PULSE 2 Tune	-24	24	0
+259	PULSE 2 Decay	0	100	0
+260	PULSE 2 Tone	0	100	0
+261	PULSE 2 Drive	0	100	0
+262	PULSE 2 Pan	-100	100	0
+263	PULSE 2 Level	-60	6	0
+264	PULSE 2 Mute	0	1	1
+265	PULSE 2 Choke	0	3	1
+266	PULSE 2 Velocity	0	100	0
+267	PULSE 2 FX Send	0	100	0
+268	PULSE 3 Sound	0	3	1
+269	PULSE 3 Tune	-24	24	0
+270	PULSE 3 Decay	0	100	0
+271	PULSE 3 Tone	0	100	0
+272	PULSE 3 Drive	0	100	0
+273	PULSE 3 Pan	-100	100	0
+274	PULSE 3 Level	-60	6	0
+275	PULSE 3 Mute	0	1	1
+276	PULSE 3 Choke	0	3	1
+277	PULSE 3 Velocity	0	100	0
+278	PULSE 3 FX Send	0	100	0
+279	PULSE 4 Sound	0	3	1
+280	PULSE 4 Tune	-24	24	0
+281	PULSE 4 Decay	0	100	0
+282	PULSE 4 Tone	0	100	0
+283	PULSE 4 Drive	0	100	0
+284	PULSE 4 Pan	-100	100	0
+285	PULSE 4 Level	-60	6	0
+286	PULSE 4 Mute	0	1	1
+287	PULSE 4 Choke	0	3	1
+288	PULSE 4 Velocity	0	100	0
+289	PULSE 4 FX Send	0	100	0
+290	PULSE 5 Sound	0	3	1
+291	PULSE 5 Tune	-24	24	0
+292	PULSE 5 Decay	0	100	0
+293	PULSE 5 Tone	0	100	0
+294	PULSE 5 Drive	0	100	0
+295	PULSE 5 Pan	-100	100	0
+296	PULSE 5 Level	-60	6	0
+297	PULSE 5 Mute	0	1	1
+298	PULSE 5 Choke	0	3	1
+299	PULSE 5 Velocity	0	100	0
+300	PULSE 5 FX Send	0	100	0
+301	PULSE 6 Sound	0	3	1
+302	PULSE 6 Tune	-24	24	0
+303	PULSE 6 Decay	0	100	0
+304	PULSE 6 Tone	0	100	0
+305	PULSE 6 Drive	0	100	0
+306	PULSE 6 Pan	-100	100	0
+307	PULSE 6 Level	-60	6	0
+308	PULSE 6 Mute	0	1	1
+309	PULSE 6 Choke	0	3	1
+310	PULSE 6 Velocity	0	100	0
+311	PULSE 6 FX Send	0	100	0
+312	PULSE 7 Sound	0	3	1
+313	PULSE 7 Tune	-24	24	0
+314	PULSE 7 Decay	0	100	0
+315	PULSE 7 Tone	0	100	0
+316	PULSE 7 Drive	0	100	0
+317	PULSE 7 Pan	-100	100	0
+318	PULSE 7 Level	-60	6	0
+319	PULSE 7 Mute	0	1	1
+320	PULSE 7 Choke	0	3	1
+321	PULSE 7 Velocity	0	100	0
+322	PULSE 7 FX Send	0	100	0
+323	PULSE 8 Sound	0	3	1
+324	PULSE 8 Tune	-24	24	0
+325	PULSE 8 Decay	0	100	0
+326	PULSE 8 Tone	0	100	0
+327	PULSE 8 Drive	0	100	0
+328	PULSE 8 Pan	-100	100	0
+329	PULSE 8 Level	-60	6	0
+330	PULSE 8 Mute	0	1	1
+331	PULSE 8 Choke	0	3	1
+332	PULSE 8 Velocity	0	100	0
+333	PULSE 8 FX Send	0	100	0
