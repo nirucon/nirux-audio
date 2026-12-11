@@ -219,6 +219,7 @@ impl Rig {
                     tempo: 120.0,
                     beats: Some(beat + at as f64 * bps),
                     offline: false,
+                    ..Default::default()
                 },
             );
             out.extend_from_slice(&l);

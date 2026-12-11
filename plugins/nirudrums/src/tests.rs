@@ -143,6 +143,7 @@ impl Rig {
                     playing: true,
                     tempo: 120.0,
                     beats: Some(beats),
+                    ..Default::default()
                 },
                 shared: &self.shared,
                 sample_rate: self.sr,
@@ -1090,6 +1091,7 @@ fn process_does_not_allocate() {
                 playing: true,
                 tempo: 120.0,
                 beats: Some(blk as f64 * 0.02),
+                ..Default::default()
             },
             shared: &rig.shared,
             sample_rate: 48000.0,

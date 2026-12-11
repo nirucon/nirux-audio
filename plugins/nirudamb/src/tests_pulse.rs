@@ -52,6 +52,7 @@ fn playing(bpm: f64, beats: f64) -> Transport {
         playing: true,
         tempo: bpm,
         beats: Some(beats),
+        ..Default::default()
     }
 }
 

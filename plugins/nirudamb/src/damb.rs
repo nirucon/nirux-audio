@@ -16,7 +16,7 @@ use crate::channel::{ChCtx, Channel, Ev, CHUNK};
 use crate::live::{self, Bank, Handoff, RecBuf};
 use crate::master::Master;
 use crate::params::*;
-use crate::pulse::Pulse;
+use crate::pulse::{Meter, Pulse};
 use niruaudio::dsp::db_to_gain;
 use niruaudio::plugin::{Note, NoteKind, Transport};
 use niruaudio::shared::Shared;
@@ -118,7 +118,14 @@ pub mod scope {
     /// The editor plays a PULSE voice: voice + 1 (0 none), its velocity.
     pub const PULSE_PLAY: usize = 101;
     pub const PULSE_PLAY_VEL: usize = 102;
-    pub const END: usize = 104;
+    /// 0.20: the time signature PULSE and the bar lines follow
+    /// (numerator, denominator), and PULSE's bar in its pass (1-based, 0
+    /// stopped) and the pass's length in bars.
+    pub const METER_NUM: usize = 104;
+    pub const METER_DEN: usize = 105;
+    pub const PULSE_BAR_NO: usize = 106;
+    pub const PULSE_BARS: usize = 107;
+    pub const END: usize = 108;
 }
 
 /// Where a note came from, for routing: `targets` bits (channels 0..5,
@@ -185,6 +192,9 @@ pub struct Damb {
     retrigger: bool,
     counter: u64,
     free_beats: f64,
+    /// This block's bar grid and time signature (the host's, else 4/4).
+    meter: Meter,
+    tsig: (u32, u32),
     /// Chunk event lists per channel (active core) and for the tail.
     ev: [[(u32, Ev); MAX_EV]; CHANNELS],
     nev: [usize; CHANNELS],
@@ -269,6 +279,8 @@ impl Damb {
             retrigger: false,
             counter: 0,
             free_beats: 0.0,
+            meter: Meter::default(),
+            tsig: (4, 4),
             ev: [[(0, Ev::AllOff); MAX_EV]; CHANNELS],
             nev: [0; CHANNELS],
             main: [[0.0; CHUNK]; 2],
@@ -1064,6 +1076,20 @@ impl Damb {
         } else {
             self.vals[TEMPO].clamp(30.0, 300.0) as f64
         };
+        // The bar grid: the host's time signature and bar start, else 4/4
+        // from the song's start (the app sends its own setting).
+        self.tsig = match t.tsig {
+            Some(ts) if (1..=64).contains(&ts.0) && matches!(ts.1, 1 | 2 | 4 | 8 | 16 | 32) => ts,
+            _ => (4, 4),
+        };
+        let bar_len = t.bar_beats();
+        self.meter = Meter {
+            len: bar_len,
+            origin: match (t.bar_start, t.beats) {
+                (Some(b), Some(_)) if t.playing && b.is_finite() => b.rem_euclid(bar_len),
+                _ => 0.0,
+            },
+        };
         // The first block takes the patch and scene as they are (a restored
         // project or session keeps its own values).
         if self.patch_seen == usize::MAX {
@@ -1126,6 +1152,12 @@ impl Damb {
                     sc[scope::PULSE_PLAY].set(0.0);
                     self.pulse.play(0, pv - 1, vel.max(0.05));
                 }
+                // Voices played in the editor, every click (a queue).
+                while let Some((_, v, vel)) = self.hand.pulse_play.pop() {
+                    if v != 0xff {
+                        self.pulse.play(0, v as usize, vel.max(0.05));
+                    }
+                }
             }
             if pos == 0 {
                 // Notes played in the editor, at the block's start.
@@ -1165,7 +1197,8 @@ impl Damb {
             // A bar starting in this chunk: where (samples in), if any.
             let spb = 60.0 / bpm * self.sr as f64;
             let bar_at = {
-                let next = (beats / 4.0 - 1e-9).ceil() * 4.0;
+                let m = self.meter;
+                let next = m.origin + ((beats - m.origin) / m.len - 1e-9).ceil() * m.len;
                 let off = ((next - beats) * spb).round();
                 (off >= 0.0 && off < len as f64).then_some(off as usize)
             };
@@ -1417,6 +1450,7 @@ impl Damb {
             &self.vals,
             &self.shared,
             beats,
+            self.meter,
             bpm,
             run,
             self.vals[DARKNESS] * 0.01,
@@ -1443,6 +1477,11 @@ impl Damb {
             let own = &self.own[c];
             al[pos..pos + len].copy_from_slice(&own[0][..len]);
             ar[pos..pos + len].copy_from_slice(&own[1][..len]);
+        }
+        if let Some((al, ar)) = aux.get_mut(CHANNELS) {
+            // PULSE's own output.
+            al[pos..pos + len].copy_from_slice(&self.pulse.own[0][..len]);
+            ar[pos..pos + len].copy_from_slice(&self.pulse.own[1][..len]);
         }
     }
 
@@ -1503,6 +1542,10 @@ impl Damb {
             sc[scope::PULSE_PAT].set(pu.show_pat);
             sc[scope::PULSE_K].set(pu.show_k);
             sc[scope::PULSE_BAR].set(pu.show_bar_pos);
+            sc[scope::PULSE_BAR_NO].set(pu.show_bar);
+            sc[scope::PULSE_BARS].set(pu.show_bars);
+            sc[scope::METER_NUM].set(self.tsig.0 as f32);
+            sc[scope::METER_DEN].set(self.tsig.1 as f32);
             let pk = sc[scope::PULSE_METER].get().max(pu.meter);
             sc[scope::PULSE_METER].set(pk);
             for v in 0..PULSE_VOICES {

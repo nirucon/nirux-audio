@@ -36,6 +36,11 @@ pub struct Transport {
     pub tempo: f64,
     /// Song position in quarter notes, when the host says (for synced LFOs).
     pub beats: Option<f64>,
+    /// The time signature (numerator, denominator), when the host says.
+    pub tsig: Option<(u32, u32)>,
+    /// Where the current bar started (quarter notes, on the `beats`
+    /// scale), when the host says.
+    pub bar_start: Option<f64>,
 }
 
 impl Transport {
@@ -46,6 +51,25 @@ impl Transport {
         } else {
             120.0
         }
+    }
+
+    /// A bar's length in quarter notes: the host's time signature, else
+    /// 4/4.
+    pub fn bar_beats(&self) -> f64 {
+        match self.tsig {
+            Some(t) => meter_beats(t),
+            None => 4.0,
+        }
+    }
+}
+
+/// A time signature's bar length in quarter notes (4.0 for 4/4; nonsense
+/// gives 4/4).
+pub fn meter_beats((num, den): (u32, u32)) -> f64 {
+    if (1..=64).contains(&num) && matches!(den, 1 | 2 | 4 | 8 | 16 | 32) {
+        num as f64 * 4.0 / den as f64
+    } else {
+        4.0
     }
 }
 

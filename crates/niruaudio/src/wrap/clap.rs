@@ -479,6 +479,8 @@ unsafe extern "C" fn plugin_process<P: Plugin>(
         playing: true,
         tempo: 0.0,
         beats: None,
+        tsig: None,
+        bar_start: None,
     };
     if !pr.transport.is_null() {
         let t = &*pr.transport;
@@ -489,6 +491,11 @@ unsafe extern "C" fn plugin_process<P: Plugin>(
         if t.flags & CLAP_TRANSPORT_HAS_BEATS_TIMELINE != 0 {
             transport.beats =
                 Some(t.song_pos_beats as f64 / clap_sys::fixedpoint::CLAP_BEATTIME_FACTOR as f64);
+            transport.bar_start =
+                Some(t.bar_start as f64 / clap_sys::fixedpoint::CLAP_BEATTIME_FACTOR as f64);
+        }
+        if t.flags & CLAP_TRANSPORT_HAS_TIME_SIGNATURE != 0 && t.tsig_num > 0 && t.tsig_denom > 0 {
+            transport.tsig = Some((t.tsig_num as u32, t.tsig_denom as u32));
         }
     }
     read_notes(pr.in_events, &mut audio.notes);

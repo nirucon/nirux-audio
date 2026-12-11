@@ -37,6 +37,7 @@ fn host(bpm: f64, beats: f64) -> Transport {
         playing: true,
         tempo: bpm,
         beats: Some(beats),
+        ..Default::default()
     }
 }
 
@@ -319,6 +320,7 @@ fn clock_run(bpm: f64, block: usize, jit_ms: f64, old: bool, secs_: f64) -> (Vec
                 playing: bpm_m > 0.0,
                 tempo: bpm_m,
                 beats: (bpm_m > 0.0).then_some(oldf.ticks.saturating_sub(1) as f64 / 24.0),
+                ..Default::default()
             }
         } else {
             match follow.block((now - block_ns) as u64, block, SR, v[TEMPO] as f64) {
@@ -327,12 +329,14 @@ fn clock_run(bpm: f64, block: usize, jit_ms: f64, old: bool, secs_: f64) -> (Vec
                     playing: true,
                     tempo,
                     beats: Some(b),
+                    ..Default::default()
                 },
                 None => Transport {
                     offline: false,
                     playing: false,
                     tempo: 0.0,
                     beats: None,
+                    ..Default::default()
                 },
             }
         };
@@ -345,6 +349,7 @@ fn clock_run(bpm: f64, block: usize, jit_ms: f64, old: bool, secs_: f64) -> (Vec
                 playing: false,
                 tempo: bpm,
                 beats: Some(0.0),
+                ..Default::default()
             };
             let mut q = v.clone();
             q[P_RUN] = 0.0;

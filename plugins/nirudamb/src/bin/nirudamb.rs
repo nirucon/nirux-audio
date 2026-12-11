@@ -63,6 +63,8 @@ struct Settings {
     input_mode: CaptureMode,
     /// Each MIDI device's channels, by name.
     routes: Routes,
+    /// The time signature PULSE and the bar lines follow (`ui::METERS`).
+    meter: (u32, u32),
 }
 
 /// The SETUP page's input modes (`ui::INPUT_MODES`), in order.
@@ -84,6 +86,7 @@ impl Default for Settings {
             input: None,
             input_mode: CaptureMode::Stereo,
             routes: Routes::default(),
+            meter: (4, 4),
         }
     }
 }
@@ -110,6 +113,7 @@ impl Settings {
                 "input" => s.input = (!v.is_empty() && v != "none").then_some(v),
                 "input_mode" => s.input_mode = CaptureMode::parse(&v).unwrap_or_default(),
                 "route" => s.routes.read_line(&v),
+                "meter" => s.meter = nirudamb::ui::parse_meter(&v).unwrap_or((4, 4)),
                 _ => {}
             }
         }
@@ -128,13 +132,15 @@ impl Settings {
             Backend::Null => "null",
         };
         let mut text = format!(
-            "# NIRUDAMB standalone settings\nbackend = {backend}\ndevice = {}\nbuffer = {}\nmidi = {}\nclock_in = {}\ninput = {}\ninput_mode = {}\n",
+            "# NIRUDAMB standalone settings\nbackend = {backend}\ndevice = {}\nbuffer = {}\nmidi = {}\nclock_in = {}\ninput = {}\ninput_mode = {}\nmeter = {}/{}\n",
             self.device.clone().unwrap_or_default(),
             self.buffer,
             self.midi,
             self.clock_in as u8,
             self.input.clone().unwrap_or_else(|| "none".into()),
             self.input_mode.name(),
+            self.meter.0,
+            self.meter.1,
         );
         text.push_str(
             "# MIDI devices: targets (bits 0-5 channels 1-6, bit 6 PULSE, bit 7 global) and name\n",
@@ -153,6 +159,8 @@ impl Settings {
 struct Live {
     panic: AtomicBool,
     clock_in: AtomicBool,
+    /// The time signature: numerator << 8 | denominator.
+    meter: AtomicU32,
     /// MIDI clock tempo (BPM × 1000), 0 when no clock runs.
     clock_bpm: AtomicU32,
     blocks: AtomicU64,
@@ -266,12 +274,14 @@ impl Rt {
                     playing: true,
                     tempo,
                     beats: Some(beats),
+                    ..Default::default()
                 },
                 None => Transport {
                     offline: false,
                     playing: false,
                     tempo: bpm,
                     beats: None,
+                    ..Default::default()
                 },
             }
         } else {
@@ -281,7 +291,13 @@ impl Rt {
                 playing: true,
                 tempo: 0.0,
                 beats: None,
+                ..Default::default()
             }
+        };
+        let m = self.live.meter.load(Ordering::Relaxed);
+        let t = Transport {
+            tsig: Some((m >> 8, m & 0xff)),
+            ..t
         };
         self.plugin.damb.process(
             &self.values,
@@ -603,6 +619,7 @@ impl AppHooks for App {
             recording: rec.recording(),
             record_info,
             clock_in: s.clock_in,
+            meter: format!("{}/{}", s.meter.0, s.meter.1),
             fullscreen: self.fullscreen.load(Ordering::Relaxed),
             xruns,
             status,
@@ -722,6 +739,14 @@ impl AppHooks for App {
                 self.say("PANIC: ALL NOTES OFF");
             }
             AppAction::Tap => self.tap(),
+            AppAction::Meter => {
+                let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+                s.meter = nirudamb::ui::next_meter(s.meter);
+                self.live
+                    .meter
+                    .store(s.meter.0 << 8 | s.meter.1, Ordering::Release);
+                s.save();
+            }
             AppAction::ClockIn => {
                 let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
                 s.clock_in = !s.clock_in;
@@ -925,6 +950,7 @@ fn main() {
     let live = Arc::new(Live {
         panic: AtomicBool::new(false),
         clock_in: AtomicBool::new(settings.clock_in),
+        meter: AtomicU32::new(settings.meter.0 << 8 | settings.meter.1),
         clock_bpm: AtomicU32::new(0),
         blocks: AtomicU64::new(0),
     });

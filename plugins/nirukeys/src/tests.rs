@@ -270,6 +270,7 @@ fn any_block_size_renders_the_same() {
             tempo: 97.0,
             beats: Some(3.25),
             offline: false,
+            ..Default::default()
         };
         let a = render_sr(SR, &v, &ev, secs(1.2), 7, t);
         let b = render_sr(SR, &v, &ev, secs(1.2), 512, t);

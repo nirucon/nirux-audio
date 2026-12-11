@@ -38,7 +38,10 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-/// Ports that get their own activity counter; later ones share the last.
+/// Ports that get their own activity counter (and slot). When every slot
+/// has been given out, a new port takes the slot of the port that has been
+/// gone the longest; only with more ports present at once do they share
+/// the last one.
 pub const MAX_SLOTS: usize = 64;
 /// Events the ring holds before new ones are dropped (and counted).
 const RING: usize = 4096;
@@ -500,7 +503,7 @@ impl MidiIn {
             port,
             state: state.clone(),
             prod,
-            slots: HashMap::new(),
+            slots: SlotTable::default(),
             addr_slot: HashMap::new(),
             connected: Vec::new(),
             queue,
@@ -598,6 +601,58 @@ impl Drop for MidiIn {
     }
 }
 
+/// Port names to slots. A name keeps its slot while the input lives; when
+/// all `MAX_SLOTS` are given out, a new name takes the slot of the name
+/// not present for the longest time (never a present port's slot).
+#[derive(Default)]
+struct SlotTable {
+    /// Name to (slot, the scan it was last present in).
+    map: HashMap<String, (u16, u64)>,
+    scan: u64,
+}
+
+impl SlotTable {
+    /// The slots of the ports present now (`keys`, one scan), in order.
+    fn assign(&mut self, keys: &[String]) -> Vec<u16> {
+        self.scan += 1;
+        let now = self.scan;
+        // The known ones first: present now, so their slots are kept.
+        for k in keys {
+            if let Some(e) = self.map.get_mut(k) {
+                e.1 = now;
+            }
+        }
+        keys.iter()
+            .map(|k| {
+                if let Some(e) = self.map.get(k) {
+                    return e.0;
+                }
+                let slot = if self.map.len() < MAX_SLOTS {
+                    self.map.len() as u16
+                } else {
+                    // The slot of the name gone the longest (not present).
+                    let old = self
+                        .map
+                        .iter()
+                        .filter(|(_, e)| e.1 < now)
+                        .min_by_key(|(_, e)| (e.1, e.0))
+                        .map(|(n, e)| (n.clone(), e.0));
+                    match old {
+                        Some((n, s)) => {
+                            self.map.remove(&n);
+                            s
+                        }
+                        // Every slot is a present port's: share the last.
+                        None => return (MAX_SLOTS - 1) as u16,
+                    }
+                };
+                self.map.insert(k.clone(), (slot, now));
+                slot
+            })
+            .collect()
+    }
+}
+
 struct Reader {
     api: SeqApi,
     seq: *mut Seq,
@@ -605,8 +660,8 @@ struct Reader {
     port: i32,
     state: Arc<State>,
     prod: Producer<MidiEvent>,
-    /// Port key to slot, kept while the input lives.
-    slots: HashMap<String, u16>,
+    /// Port key to slot, kept while the input lives (recycled when full).
+    slots: SlotTable,
     addr_slot: HashMap<(u8, u8), u16>,
     /// Ports subscribed now.
     connected: Vec<(i32, i32)>,
@@ -797,11 +852,6 @@ impl Reader {
         ((qt + o).max(0) as u64).min(now)
     }
 
-    fn slot_for(&mut self, key: &str) -> u16 {
-        let next = self.slots.len().min(MAX_SLOTS - 1) as u16;
-        *self.slots.entry(key.to_string()).or_insert(next)
-    }
-
     /// Lists the ports, connects what the selection wants and disconnects
     /// the rest; bumps the generation when anything changed.
     fn rescan(&mut self) {
@@ -816,16 +866,18 @@ impl Reader {
             if !is_source(self.client, client, &cname, caps) {
                 continue;
             }
-            let mut p = MidiPort {
+            ports.push(MidiPort {
                 client,
                 port,
                 name: pname,
                 client_name: cname,
                 slot: 0,
                 connected: false,
-            };
-            p.slot = self.slot_for(&p.key());
-            ports.push(p);
+            });
+        }
+        let keys: Vec<String> = ports.iter().map(|p| p.key()).collect();
+        for (p, s) in ports.iter_mut().zip(self.slots.assign(&keys)) {
+            p.slot = s;
         }
         self.addr_slot = ports
             .iter()
@@ -875,6 +927,46 @@ impl Reader {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn slots_are_recycled_from_ports_gone_longest() {
+        let mut t = SlotTable::default();
+        let name = |i: usize| format!("Dev {i}: Port");
+        // 64 devices, each plugged in and out in turn.
+        let mut seen = std::collections::HashSet::new();
+        for i in 0..MAX_SLOTS {
+            let s = t.assign(&[name(i)])[0];
+            assert!(seen.insert(s), "slot {s} given twice");
+        }
+        // A keyboard stays plugged in (device 5) while new ones come.
+        let mut held = t.assign(&[name(5)]);
+        for i in MAX_SLOTS..MAX_SLOTS + 200 {
+            let got = t.assign(&[name(5), name(i)]);
+            assert_eq!(got[0], held[0], "a present port keeps its slot");
+            assert_ne!(
+                got[1], got[0],
+                "a new port never takes a present one's slot"
+            );
+            assert_ne!(got[1] as usize, usize::MAX);
+            held = got;
+        }
+        // Two new devices at once get two different slots (not one shared).
+        let got = t.assign(&[name(5), name(1000), name(1001)]);
+        assert_ne!(got[1], got[2]);
+        assert!(got.iter().all(|s| (*s as usize) < MAX_SLOTS));
+        // The oldest gone name loses its slot first: after 64 present
+        // ports every one of them has its own slot.
+        let all: Vec<String> = (2000..2000 + MAX_SLOTS).map(name).collect();
+        let got = t.assign(&all);
+        let distinct: std::collections::HashSet<u16> = got.iter().copied().collect();
+        assert_eq!(distinct.len(), MAX_SLOTS);
+        // One more present at once than there are slots: it shares the last.
+        let mut more = all.clone();
+        more.push(name(5000));
+        let got = t.assign(&more);
+        assert_eq!(got[..MAX_SLOTS], t.assign(&all)[..]);
+        assert_eq!(got[MAX_SLOTS] as usize, MAX_SLOTS - 1);
+    }
 
     #[test]
     fn decodes_events() {

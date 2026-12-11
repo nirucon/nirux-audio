@@ -777,8 +777,7 @@ fn down(l: &PulseLayout, x: f32, y: f32, double: bool, shared: &Shared) -> bool 
         if l.names[v].contains(x, y) {
             set_selected_voice(v);
             // Hear it.
-            shared.scope[scope::PULSE_PLAY_VEL].set(0.85);
-            shared.scope[scope::PULSE_PLAY].set((v + 1) as f32);
+            crate::live::play_pulse(shared, v, 0.85);
             shared.wake();
             return true;
         }
@@ -831,8 +830,7 @@ fn down(l: &PulseLayout, x: f32, y: f32, double: bool, shared: &Shared) -> bool 
     if l.variants.contains(x, y) {
         let i = ((x - l.variants.x) / seg) as usize;
         ui::edit(shared, pv(sel, PV_VARIANT), i.min(3) as f32);
-        shared.scope[scope::PULSE_PLAY_VEL].set(0.85);
-        shared.scope[scope::PULSE_PLAY].set((sel + 1) as f32);
+        crate::live::play_pulse(shared, sel, 0.85);
         shared.wake();
         return true;
     }

@@ -28,6 +28,7 @@ fn playing() -> Transport {
         tempo: 120.0,
         beats: None,
         offline: false,
+        ..Default::default()
     }
 }
 
@@ -700,6 +701,7 @@ fn stable_at_every_rate_with_extreme_settings() {
                         tempo: 60.0,
                         beats: Some(at as f64 / sr as f64),
                         offline: false,
+                        ..Default::default()
                     },
                     shared: &shared,
                     sample_rate: sr,

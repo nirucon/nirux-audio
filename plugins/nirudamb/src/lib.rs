@@ -30,6 +30,8 @@ mod tests019;
 #[cfg(test)]
 mod tests_fix;
 #[cfg(test)]
+mod tests_p2_c;
+#[cfg(test)]
 mod tests_pulse;
 #[cfg(test)]
 mod tests_routing;
@@ -686,6 +688,7 @@ fn pulse_page(add: Add) {
         (P_VAR, "Variation", x1 + 12.0, 462.0),
         (P_FILL, "Auto fill", x1 + 12.0, 504.0),
         (P_NOTES, "Notes", x1 + 24.0 + cw, 462.0),
+        (P_OUT, "Output", x1 + 24.0 + cw, 504.0),
     ] {
         add(
             Widget::Switch {
@@ -1013,7 +1016,7 @@ impl Plugin for NiruDamb {
         PluginKind::Instrument
     }
     fn aux_outputs() -> &'static [&'static str] {
-        &["Ch 1", "Ch 2", "Ch 3", "Ch 4", "Ch 5", "Ch 6"]
+        &["Ch 1", "Ch 2", "Ch 3", "Ch 4", "Ch 5", "Ch 6", "PULSE"]
     }
     fn data_len() -> usize {
         DATA_LEN
