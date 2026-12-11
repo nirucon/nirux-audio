@@ -66,6 +66,8 @@ pub struct Inbox {
     pub resampled: [bool; CHANNELS],
     /// A new Space convolver (`Some(None)`: Space off).
     pub space: Option<Option<Box<Convolver>>>,
+    /// A built-in Space room made for this instance (kind 1 to 4).
+    pub room: Option<(usize, Box<Convolver>)>,
     /// Convolvers the audio thread let go of.
     pub space_trash: Vec<Box<Convolver>>,
     /// A recording buffer for Resample (loader to audio thread)...
@@ -187,6 +189,8 @@ pub struct Handoff {
     pub notes: NoteQueue,
     /// The editor's undo history.
     pub undo: Mutex<crate::undo::History>,
+    /// Built-in Space rooms the instance has or has been sent (bit k-1).
+    pub rooms: AtomicU32,
 }
 
 impl Handoff {
@@ -207,6 +211,7 @@ impl Handoff {
             set_name: Mutex::new(String::new()),
             notes: NoteQueue::new(),
             undo: Mutex::new(crate::undo::History::default()),
+            rooms: AtomicU32::new(0),
         }
     }
 }
@@ -573,6 +578,24 @@ impl SpaceState {
     fn poll(&mut self, shared: &Shared, hand: &Handoff) {
         if let Ok(mut inbox) = hand.inbox.try_lock() {
             inbox.space_trash.clear();
+        }
+        // A built-in room is made when it is first chosen, then kept.
+        let room = shared.get(SPACE) as usize;
+        let bit = 1u32 << room.saturating_sub(1);
+        if (1..=4).contains(&room) && hand.rooms.load(Ordering::Acquire) & bit == 0 {
+            let free = hand.inbox.lock().map(|i| i.room.is_none()).unwrap_or(false);
+            if free {
+                let rate = shared.sample_rate.get().max(8000.0);
+                let c =
+                    crate::masterfx::room_ir(room, rate).map(|ir| Box::new(Convolver::new(&ir)));
+                if let Some(c) = c {
+                    if let Ok(mut inbox) = hand.inbox.lock() {
+                        inbox.room = Some((room, c));
+                    }
+                    hand.rooms.fetch_or(bit, Ordering::AcqRel);
+                    hand.pending.store(true, Ordering::Release);
+                }
+            }
         }
         // The built-in rooms live in the instance; only a user impulse
         // response is read here (kept while Space is on another choice).

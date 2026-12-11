@@ -228,9 +228,15 @@ pub struct Damb {
 }
 
 impl Damb {
+    #[cfg(test)]
+    pub fn hand_rooms(&self) -> u32 {
+        self.hand.rooms.load(Ordering::Acquire)
+    }
+
     pub fn new(sr: f32, shared: Arc<Shared>, hand: Arc<Handoff>) -> Self {
         let defaults: Vec<f32> = PARAMS.iter().map(|p| p.default).collect();
-        Damb {
+        let space = shared.get(SPACE) as usize;
+        let mut d = Damb {
             sr,
             cores: [
                 Box::new(std::array::from_fn(|i| Channel::new(sr, i))),
@@ -289,7 +295,13 @@ impl Damb {
             loop_start: [false; CHANNELS],
             pulse: Box::new(Pulse::new(sr)),
             standalone: crate::STANDALONE.load(Ordering::Relaxed),
+        };
+        // The room the patch starts with, here: a patch then renders the
+        // same from the first block, and other rooms wait to be chosen.
+        if d.master.x.prebuild_room(space) {
+            d.hand.rooms.fetch_or(1 << (space - 1), Ordering::AcqRel);
         }
+        d
     }
 
     pub fn reset(&mut self) {
@@ -399,6 +411,11 @@ impl Damb {
                 self.master.x.set_space(sp);
             }
         }
+        if !self.master.x.space_busy() {
+            if let Some((k, c)) = inbox.room.take() {
+                self.master.x.add_room(k, c);
+            }
+        }
         if let Some(r) = inbox.rec.take() {
             if let Some(old) = self.rec.replace(r) {
                 // A second arm: give the first back unused.
@@ -413,7 +430,10 @@ impl Damb {
                 inbox.rec_done = Some(b);
             }
         }
-        let more = self.rec_back.is_some() || self.master.x.space_busy() || inbox.space.is_some();
+        let more = self.rec_back.is_some()
+            || self.master.x.space_busy()
+            || inbox.space.is_some()
+            || inbox.room.is_some();
         self.hand.pending.store(more, Ordering::Release);
     }
 

@@ -270,11 +270,13 @@ nirudamb [--no-gui] [--backend auto|jack|alsa|null] [--device ID]
   Space (convolved rooms: Cistern, Crypt, Iron Tank, Cathedral or your
   own impulse response) and Breath
   (a slow pump in time).
-  The four built-in rooms are made with the instance, not by the loader,
-  so a patch renders the same however busy the machine is (their impulse
-  responses once per sample rate in the process: the first instance takes
-  about 0.35 s at 48 kHz, later ones about 0.07 s; made at 48 kHz and resampled for other rates). A user IR is read by
-  the loader.
+  The room a patch starts with is made with the instance, not by the
+  loader, so a patch renders the same however busy the machine is. Other
+  rooms are made by the loader when first chosen (Space is silent for the
+  few tens of ms that takes) and then kept. Room impulse responses are made
+  once per process at 48 kHz and resampled for other rates. Building all
+  four rooms in every instance made activation slow enough that
+  pluginval's VST3 validator timed out. A user IR is read by the loader.
 * **Stretch** for the Sample source, 2x to 50x.
 * **Routing**: in the app, the SETUP page routes each MIDI device to
   channels 1 to 6, PULSE and Global (keyswitches, learn, program change).

@@ -101,9 +101,10 @@ pub struct MasterFx {
     pub freeze_level: f32,
     fz_l: [f32; SUB],
     fz_r: [f32; SUB],
-    // Space. The four built-in rooms are made with the instance (off the
-    // audio thread), so a patch renders the same however fast the loader
-    // is; a user IR comes from the loader. `space` plays, `space_next`
+    // Space. The room the patch starts with is made with the instance
+    // (off the audio thread), so a patch renders the same however fast
+    // the loader is; other rooms and a user IR come from the loader as
+    // they are chosen, and stay. `space` plays, `space_next`
     // (with its kind) takes over once it has faded out.
     space: Option<Box<Convolver>>,
     space_kind: usize,
@@ -124,7 +125,7 @@ pub struct MasterFx {
 
 /// The built-in rooms' impulse responses, made once per sample rate in
 /// the process (a new instance then only builds its convolvers).
-fn room_ir(kind: usize, sr: f32) -> Option<std::sync::Arc<Vec<Vec<f32>>>> {
+pub(crate) fn room_ir(kind: usize, sr: f32) -> Option<std::sync::Arc<Vec<Vec<f32>>>> {
     type Cache = Vec<(usize, u32, std::sync::Arc<Vec<Vec<f32>>>)>;
     static CACHE: std::sync::Mutex<Cache> = std::sync::Mutex::new(Vec::new());
     let key = (kind, sr as u32);
@@ -196,9 +197,7 @@ impl MasterFx {
             space: None,
             space_kind: 0,
             space_next: None,
-            rooms: std::array::from_fn(|i| {
-                room_ir(i + 1, sr).map(|ir| Box::new(Convolver::new(&ir)))
-            }),
+            rooms: [None, None, None, None],
             user: None,
             user_gen: 0,
             space_gen: 0,
@@ -231,6 +230,29 @@ impl MasterFx {
         self.dist_g = 0.0;
         self.shim_g = 0.0;
         self.breath_g = 0.0;
+    }
+
+    /// Make built-in room `kind` now (not on the audio thread: when the
+    /// instance is made, for the Space it starts with). True if made.
+    pub fn prebuild_room(&mut self, kind: usize) -> bool {
+        if !(1..=4).contains(&kind) || self.rooms[kind - 1].is_some() {
+            return false;
+        }
+        self.rooms[kind - 1] = room_ir(kind, self.sr).map(|ir| Box::new(Convolver::new(&ir)));
+        self.rooms[kind - 1].is_some()
+    }
+
+    /// Built-in room `k` from the loader. The caller only hands one over
+    /// when the bin is empty (`space_busy`).
+    pub fn add_room(&mut self, k: usize, mut c: Box<Convolver>) {
+        let playing = self.space_kind == k && self.space.is_some();
+        let coming = matches!(&self.space_next, Some((n, Some(_))) if *n == k);
+        if !(1..=4).contains(&k) || self.rooms[k - 1].is_some() || playing || coming {
+            self.bin(c);
+            return;
+        }
+        c.reset();
+        self.rooms[k - 1] = Some(c);
     }
 
     /// A new user impulse response from the loader (None: none). The
@@ -269,9 +291,20 @@ impl MasterFx {
     /// Start a change to kind `want` when it is not already playing or
     /// coming.
     fn choose_space(&mut self, want: usize) {
+        let room = (1..=4).contains(&want);
+        // A room that was not made yet when chosen joins once it is.
+        if room && self.rooms[want - 1].is_some() {
+            if let Some((k, c @ None)) = self.space_next.as_mut() {
+                if *k == want {
+                    *c = self.rooms[want - 1].take();
+                }
+            }
+        }
         let coming = self.space_next.as_ref().map(|n| n.0);
-        let current_ok =
-            self.space_kind == want && (want != SPACES_USER || self.space_gen == self.user_gen);
+        let late_room = room && self.space.is_none() && self.rooms[want - 1].is_some();
+        let current_ok = self.space_kind == want
+            && (want != SPACES_USER || self.space_gen == self.user_gen)
+            && !late_room;
         if coming == Some(want) || (coming.is_none() && current_ok) {
             return;
         }

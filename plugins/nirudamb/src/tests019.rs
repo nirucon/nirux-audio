@@ -831,3 +831,30 @@ fn rapid_switching_with_input_and_resample_stays_clean() {
         assert_eq!(held(&p, c), 0.0, "channel {} holds a note", c + 1);
     }
 }
+
+#[test]
+fn the_starting_room_is_made_with_the_instance() {
+    for (i, text) in FACTORY.iter().enumerate() {
+        let pr = niruaudio::preset::parse_preset(&PARAMS, text, true);
+        let room = pr.values[SPACE] as usize;
+        if !(1..=4).contains(&room) {
+            continue;
+        }
+        let shared = niruaudio::plugin::new_shared::<NiruDamb>();
+        shared.apply(&pr.values, &pr.name, false);
+        let mut p = NiruDamb::new(SR, 1024, shared);
+        p.damb.standalone = false;
+        assert!(
+            p.damb.hand_rooms() & (1 << (room - 1)) != 0,
+            "{i} {}",
+            pr.name
+        );
+        let v = pr.values.clone();
+        render(&mut p, &v, &[], 512);
+        assert!(
+            p.damb.master.x.has_space() || p.damb.master.x.space_busy(),
+            "{}",
+            pr.name
+        );
+    }
+}
