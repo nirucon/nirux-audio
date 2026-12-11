@@ -965,6 +965,7 @@ pub fn main() {
         },
         rate: 48000,
         client_name: "NIRUMASTERLAB".into(),
+        ..Default::default()
     };
     // The player needs the control block of the app; make the app first
     // with a provisional rate, then open the output and fix the rate.

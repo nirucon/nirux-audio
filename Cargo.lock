@@ -283,6 +283,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "niruio"
+version = "0.17.1"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "nirukeys"
 version = "0.17.1"
 dependencies = [
@@ -324,6 +331,7 @@ dependencies = [
  "nanomp3",
  "niruaudio",
  "niruhost",
+ "niruio",
 ]
 
 [[package]]

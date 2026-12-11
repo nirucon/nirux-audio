@@ -1,0 +1,11 @@
+[package]
+name = "niruio"
+description = "Audio and MIDI I/O for the NIRUX audio standalone apps: JACK (PipeWire) and ALSA output, ALSA sequencer MIDI input with hot-plug, and a WAV recorder. Libraries are loaded at run time."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+libc = "0.2"

@@ -1,4 +1,7 @@
-//! Audio output (playback) for the NIRUMASTERLAB app on Linux.
+//! Audio output (playback) for the NIRUX audio standalone apps on Linux
+//! (NIRUMASTERLAB, NIRUDAMB). Moved here from `nirumasterlab-core`, which
+//! re-exports it as `output`; the `NIRUMASTERLAB_*` variables keep their
+//! names and apply to every app.
 //!
 //! Nothing here links against a sound library at build time: libjack and
 //! libasound are loaded at run time with `dlopen`, so the build needs no
@@ -32,6 +35,18 @@
 //!    tests, Xvfb smoke tests) on a machine without sound.
 //!
 //! `NIRUMASTERLAB_AUDIO=auto|jack|alsa|null` overrides `Options::backend`.
+//! `Options::device` picks the ALSA PCM (else `NIRUMASTERLAB_ALSA_DEVICE`,
+//! else `default`) or the JACK playback client to connect to (a port name
+//! prefix; else the first physical playback ports). `Options::buffer_frames`
+//! asks for a buffer size: under PipeWire's JACK it sets `PIPEWIRE_LATENCY`
+//! before the first client opens (PipeWire honours the smallest request of
+//! the running clients, so the graph quantum may be smaller still). PipeWire's
+//! libjack reads it once per process, at its first client: a size chosen
+//! later applies when the app starts again (tested). A real JACK2 server
+//! keeps its own size (changing it would change it for every client). ALSA
+//! gets a buffer of three such periods and takes a new size at every open.
+//! The size that was granted is `Output::buffer_frames`; `Output::connections`
+//! names the JACK ports it was connected to.
 //! `NIRUMASTERLAB_LIBJACK=/path/to/libjack.so.0` puts that library first in
 //! the JACK list. `NIRUMASTERLAB_JACK_AUTOCONNECT=0` leaves the JACK ports
 //! unconnected (for routing by hand in qpwgraph or Carla).
@@ -108,6 +123,13 @@ pub struct Options {
     pub rate: u32,
     /// The JACK client name (empty = "NIRUMASTERLAB").
     pub client_name: String,
+    /// Wanted buffer (period) size in frames; `None` keeps the backend's
+    /// own choice (the JACK graph's quantum, about 50 ms for ALSA).
+    pub buffer_frames: Option<u32>,
+    /// The output device: an ALSA PCM name ("default", "plughw:1,0") for
+    /// ALSA, or a JACK port name prefix ("system:") for JACK. `None`: the
+    /// default device, or the first physical JACK playback ports.
+    pub device: Option<String>,
 }
 
 impl Default for Options {
@@ -116,8 +138,36 @@ impl Default for Options {
             backend: Backend::Auto,
             rate: 0,
             client_name: "NIRUMASTERLAB".to_string(),
+            buffer_frames: None,
+            device: None,
         }
     }
+}
+
+impl Options {
+    /// Safe low-latency defaults for a played instrument: Auto (JACK through
+    /// PipeWire first), 48 kHz for ALSA, 256-frame periods (5.3 ms; ALSA
+    /// gets three of them).
+    pub fn instrument(client_name: &str) -> Options {
+        Options {
+            backend: Backend::Auto,
+            rate: 48_000,
+            client_name: client_name.to_string(),
+            buffer_frames: Some(256),
+            device: None,
+        }
+    }
+}
+
+/// One output device an app can offer in a picker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Device {
+    /// `Jack` or `Alsa`.
+    pub backend: Backend,
+    /// What goes into `Options::device`.
+    pub id: String,
+    /// A readable name for the picker.
+    pub name: String,
 }
 
 /// Counters shared between the real-time side and the `Output`.
@@ -126,6 +176,8 @@ struct Stats {
     xruns: AtomicU64,
     latency: AtomicU32,
     rate: AtomicU32,
+    /// The block (period) size the backend runs with.
+    period: AtomicU32,
     /// The source panicked once; it is not called again (output is silent).
     poisoned: AtomicBool,
 }
@@ -137,6 +189,7 @@ impl Stats {
             xruns: AtomicU64::new(0),
             latency: AtomicU32::new(latency),
             rate: AtomicU32::new(rate),
+            period: AtomicU32::new(latency),
             poisoned: AtomicBool::new(false),
         })
     }
@@ -176,7 +229,7 @@ type Failed = (String, BoxedSource);
 
 /// A library handle from `dlopen`. Never closed (see the module docs).
 #[derive(Clone, Copy)]
-struct Lib(*mut c_void);
+pub(crate) struct Lib(*mut c_void);
 
 fn dl_error() -> String {
     // SAFETY: dlerror returns a thread-local C string or null.
@@ -191,7 +244,7 @@ fn dl_error() -> String {
 }
 
 impl Lib {
-    fn open(name: &str) -> Result<Lib, String> {
+    pub(crate) fn open(name: &str) -> Result<Lib, String> {
         let c = CString::new(name).map_err(|_| format!("bad library name {name:?}"))?;
         // SAFETY: plain dlopen with a valid C string. RTLD_LOCAL keeps two
         // different libjack builds (PipeWire and JACK2) from clashing.
@@ -214,7 +267,7 @@ impl Lib {
     }
 
     /// Looks up a function. `T` must be the matching `extern "C"` fn type.
-    unsafe fn sym<T: Copy>(self, name: &CStr) -> Option<T> {
+    pub(crate) unsafe fn sym<T: Copy>(self, name: &CStr) -> Option<T> {
         assert_eq!(std::mem::size_of::<T>(), std::mem::size_of::<*mut c_void>());
         let p = libc::dlsym(self.0, name.as_ptr());
         if p.is_null() {
@@ -224,7 +277,7 @@ impl Lib {
         }
     }
 
-    unsafe fn need<T: Copy>(self, name: &CStr, lib: &str) -> Result<T, String> {
+    pub(crate) unsafe fn need<T: Copy>(self, name: &CStr, lib: &str) -> Result<T, String> {
         self.sym(name)
             .ok_or_else(|| format!("{lib}: symbol {} missing", name.to_string_lossy()))
     }
@@ -396,6 +449,8 @@ struct JackShared {
     port_r: *mut JackPort,
     port_get_buffer: unsafe extern "C" fn(*mut JackPort, u32) -> *mut c_void,
     buffer: AtomicU32,
+    /// The playback ports connected at open (not touched by callbacks).
+    connected: std::sync::Mutex<Vec<String>>,
 }
 
 extern "C" fn jack_process(nframes: u32, arg: *mut c_void) -> c_int {
@@ -428,6 +483,7 @@ extern "C" fn jack_buffer_size(nframes: u32, arg: *mut c_void) -> c_int {
     let sh = unsafe { &*(arg as *const JackShared) };
     sh.buffer.store(nframes, Ordering::Relaxed);
     sh.stats.latency.store(nframes, Ordering::Relaxed);
+    sh.stats.period.store(nframes, Ordering::Relaxed);
     0
 }
 
@@ -550,6 +606,9 @@ fn open_jack_with(
     source: Box<dyn Source>,
 ) -> Result<(JackOut, Arc<Stats>), Failed> {
     let name = jack_client_name(&opts.client_name);
+    if api.pipewire {
+        request_pipewire_latency(opts);
+    }
     let client = match jack_open_client(api, &name) {
         Ok(c) => c,
         Err(e) => return Err((e, source)),
@@ -588,6 +647,7 @@ fn open_jack_with(
             port_r,
             port_get_buffer: api.port_get_buffer,
             buffer: AtomicU32::new(buffer),
+            connected: std::sync::Mutex::new(Vec::new()),
         }));
         let arg = shared as *mut c_void;
         let take_back = |shared: *mut JackShared| Box::from_raw(shared).source.into_inner();
@@ -614,38 +674,109 @@ fn open_jack_with(
             .map(|v| v != "0")
             .unwrap_or(true);
         if autoconnect {
-            jack_connect_physical(&api, client, port_l, port_r);
+            let done = jack_connect_playback(&api, client, port_l, port_r, opts.device.as_deref());
+            *(*shared)
+                .connected
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = done;
         }
         Ok((out, stats))
     }
 }
 
-/// Connects out_l and out_r to the first two physical playback ports (a
-/// mono device gets both). Failing to connect is not an error: the user
-/// can route by hand.
-unsafe fn jack_connect_physical(
-    api: &JackApi,
-    client: *mut JackClient,
-    port_l: *mut JackPort,
-    port_r: *mut JackPort,
-) {
+/// Asks PipeWire's JACK for `opts.buffer_frames` through
+/// `PIPEWIRE_LATENCY` ("frames/rate"), read when the client opens. A value
+/// the user set in the environment wins.
+fn request_pipewire_latency(opts: &Options) {
+    let Some(frames) = opts.buffer_frames else {
+        return;
+    };
+    // Whether the user set it before we ever did (then it wins).
+    static USER_SET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *USER_SET.get_or_init(|| std::env::var_os("PIPEWIRE_LATENCY").is_some()) {
+        return;
+    }
+    let frames = frames.clamp(16, 8192);
+    // The rate in the fraction only scales the request; PipeWire converts
+    // it to the graph rate.
+    std::env::set_var("PIPEWIRE_LATENCY", format!("{frames}/{}", want_rate(opts)));
+}
+
+/// The playback port names of a JACK client list (`jack_get_ports`), freed.
+unsafe fn jack_port_list(api: &JackApi, client: *mut JackClient, flags: c_ulong) -> Vec<String> {
     let list = (api.get_ports)(
         client,
         std::ptr::null(),
         JACK_DEFAULT_AUDIO_TYPE.as_ptr(),
-        JACK_PORT_IS_PHYSICAL | JACK_PORT_IS_INPUT,
+        flags,
     );
+    let mut v = Vec::new();
     if list.is_null() {
-        return;
+        return v;
     }
-    let first = *list;
-    let second = if first.is_null() { first } else { *list.add(1) };
-    if !first.is_null() {
-        let dst_r = if second.is_null() { first } else { second };
-        (api.connect)(client, (api.port_name)(port_l), first);
-        (api.connect)(client, (api.port_name)(port_r), dst_r);
+    let mut i = 0;
+    loop {
+        let p = *list.add(i);
+        if p.is_null() {
+            break;
+        }
+        v.push(CStr::from_ptr(p).to_string_lossy().into_owned());
+        i += 1;
     }
     (api.free)(list as *mut c_void);
+    v
+}
+
+/// The ports to play into: those starting with `device` when it is given
+/// and matches any playback port, else the physical playback ports.
+fn pick_playback(all: &[String], physical: &[String], device: Option<&str>) -> Vec<String> {
+    if let Some(prefix) = device.filter(|d| !d.is_empty()) {
+        let hit: Vec<String> = all
+            .iter()
+            .filter(|p| p.starts_with(prefix))
+            .cloned()
+            .collect();
+        if !hit.is_empty() {
+            return hit;
+        }
+    }
+    physical.to_vec()
+}
+
+/// Connects out_l and out_r to the first two playback ports of the chosen
+/// device (or the first two physical playback ports; a mono device gets
+/// both). Failing to connect is not an error: the user can route by hand.
+/// Returns the ports that were connected.
+unsafe fn jack_connect_playback(
+    api: &JackApi,
+    client: *mut JackClient,
+    port_l: *mut JackPort,
+    port_r: *mut JackPort,
+    device: Option<&str>,
+) -> Vec<String> {
+    let physical = jack_port_list(api, client, JACK_PORT_IS_PHYSICAL | JACK_PORT_IS_INPUT);
+    let all = if device.is_some() {
+        jack_port_list(api, client, JACK_PORT_IS_INPUT)
+    } else {
+        Vec::new()
+    };
+    let ports = pick_playback(&all, &physical, device);
+    let mut done = Vec::new();
+    let Some(first) = ports.first() else {
+        return done;
+    };
+    let second = ports.get(1).unwrap_or(first);
+    for (port, dst) in [(port_l, first), (port_r, second)] {
+        let Ok(c) = CString::new(dst.as_str()) else {
+            continue;
+        };
+        let rc = (api.connect)(client, (api.port_name)(port), c.as_ptr());
+        // EEXIST: already connected.
+        if rc == 0 || rc == libc::EEXIST {
+            done.push(dst.clone());
+        }
+    }
+    done
 }
 
 // ---------------------------------------------------------------------------
@@ -727,6 +858,7 @@ impl AlsaApi {
 struct AlsaReady {
     rate: u32,
     buffer: u32,
+    period: u32,
 }
 
 struct AlsaOut {
@@ -762,6 +894,7 @@ fn try_realtime(priority: c_int) {
 fn open_alsa_with(
     device: &str,
     rate: u32,
+    buffer_frames: Option<u32>,
     source: Box<dyn Source>,
 ) -> Result<(AlsaOut, Arc<Stats>), (String, Option<BoxedSource>)> {
     let api = match AlsaApi::load() {
@@ -773,11 +906,18 @@ fn open_alsa_with(
     };
     let stop = Arc::new(AtomicBool::new(false));
     let stats = Stats::new(rate, 0);
+    // Three periods of the wanted size, else about 50 ms.
+    let latency_us = match buffer_frames {
+        Some(f) => {
+            ((f.clamp(16, 8192) as u64 * 3 * 1_000_000) / rate.max(1) as u64).max(1000) as c_uint
+        }
+        None => ALSA_LATENCY_US,
+    };
     let (tx, rx) = mpsc::channel::<Result<AlsaReady, String>>();
     let (stop2, stats2) = (stop.clone(), stats.clone());
     let thread = match std::thread::Builder::new()
         .name("nirumasterlab-alsa".into())
-        .spawn(move || alsa_thread(api, dev, rate, source, stop2, stats2, tx))
+        .spawn(move || alsa_thread(api, dev, rate, latency_us, source, stop2, stats2, tx))
     {
         Ok(t) => t,
         // The closure (and the source in it) is dropped by a failed spawn.
@@ -791,6 +931,7 @@ fn open_alsa_with(
         Ok(Ok(ready)) => {
             stats.rate.store(ready.rate, Ordering::Relaxed);
             stats.latency.store(ready.buffer, Ordering::Relaxed);
+            stats.period.store(ready.period, Ordering::Relaxed);
             Ok((out, stats))
         }
         Ok(Err(e)) => {
@@ -811,10 +952,12 @@ fn open_alsa_with(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn alsa_thread(
     api: AlsaApi,
     dev: CString,
     rate: u32,
+    latency_us: c_uint,
     mut source: Box<dyn Source>,
     stop: Arc<AtomicBool>,
     stats: Arc<Stats>,
@@ -849,7 +992,7 @@ fn alsa_thread(
                 2,
                 rate,
                 1,
-                ALSA_LATENCY_US,
+                latency_us,
             )
         };
         if rc == 0 {
@@ -877,7 +1020,11 @@ fn alsa_thread(
         unsafe { (api.close)(pcm) };
         return source;
     }
-    let _ = tx.send(Ok(AlsaReady { rate, buffer }));
+    let _ = tx.send(Ok(AlsaReady {
+        rate,
+        buffer,
+        period: period as u32,
+    }));
     try_realtime(10);
 
     // All buffers are allocated here, once.
@@ -1099,13 +1246,7 @@ impl Output {
         opts: &Options,
         source: Box<dyn Source>,
     ) -> Result<Output, String> {
-        let device =
-            std::env::var("NIRUMASTERLAB_ALSA_DEVICE").unwrap_or_else(|_| "default".to_string());
-        let device = if device.trim().is_empty() {
-            "default".to_string()
-        } else {
-            device
-        };
+        let device = alsa_device(opts);
         match backend {
             Backend::Jack => Output::open_jack(opts, source).map_err(|(e, _)| e),
             Backend::Alsa => Output::open_alsa_device(opts, &device, source),
@@ -1115,7 +1256,7 @@ impl Output {
                     Ok(o) => return Ok(o),
                     Err((_, s)) => s,
                 };
-                match open_alsa_with(&device, want_rate(opts), source) {
+                match open_alsa_with(&device, want_rate(opts), opts.buffer_frames, source) {
                     Ok(parts) => Ok(Output::from_alsa(parts, &device)),
                     Err((_, source)) => {
                         // A device that hung keeps its source; play silence.
@@ -1142,7 +1283,7 @@ impl Output {
         device: &str,
         source: Box<dyn Source>,
     ) -> Result<Output, String> {
-        open_alsa_with(device, want_rate(opts), source)
+        open_alsa_with(device, want_rate(opts), opts.buffer_frames, source)
             .map(|parts| Output::from_alsa(parts, device))
             .map_err(|(e, _)| e)
     }
@@ -1216,6 +1357,29 @@ impl Output {
         }
     }
 
+    /// The block size the backend runs with: the JACK buffer (it follows
+    /// changes of the graph quantum), the ALSA period or the null block.
+    pub fn buffer_frames(&self) -> u32 {
+        self.stats.period.load(Ordering::Relaxed)
+    }
+
+    /// JACK: the playback ports this output was connected to when it
+    /// opened (empty: nothing found to connect to, route by hand). ALSA and
+    /// Null: the device name.
+    pub fn connections(&self) -> Vec<String> {
+        match &self.inner {
+            // SAFETY: shared lives until the JackOut is dropped.
+            Inner::Jack(j) => unsafe {
+                (*j.shared)
+                    .connected
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+            },
+            _ => vec![self.name.clone()],
+        }
+    }
+
     pub fn xruns(&self) -> u64 {
         self.stats.xruns.load(Ordering::Relaxed)
     }
@@ -1238,6 +1402,159 @@ impl Drop for Output {
         // closes, ALSA and Null stop and join their thread. The Source is
         // dropped on this thread after that.
     }
+}
+
+/// The ALSA PCM for these options: `device`, else `NIRUMASTERLAB_ALSA_DEVICE`,
+/// else "default". A JACK port prefix (it has a ':' but no PCM form such as
+/// "hw:1") is not an ALSA name and falls back to the default.
+fn alsa_device(opts: &Options) -> String {
+    if let Some(d) = opts
+        .device
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+    {
+        if looks_like_alsa(d) {
+            return d.to_string();
+        }
+    }
+    let env = std::env::var("NIRUMASTERLAB_ALSA_DEVICE").unwrap_or_default();
+    if env.trim().is_empty() {
+        "default".to_string()
+    } else {
+        env
+    }
+}
+
+/// True for ALSA PCM names: no ':' ("default", "pipewire") or a known PCM
+/// plugin before it ("hw:", "plughw:", "sysdefault:", "front:", ...).
+fn looks_like_alsa(d: &str) -> bool {
+    match d.split_once(':') {
+        None => true,
+        Some((head, _)) => matches!(
+            head,
+            "hw" | "plughw"
+                | "sysdefault"
+                | "front"
+                | "surround40"
+                | "surround51"
+                | "iec958"
+                | "dmix"
+                | "dsnoop"
+                | "default"
+                | "pulse"
+                | "pipewire"
+                | "null"
+        ),
+    }
+}
+
+/// Output devices for a picker: the JACK playback clients (one entry per
+/// client with physical playback ports, when a JACK server answers), then
+/// ALSA "default" and every playback PCM of every card (as `plughw`, so any
+/// rate and format works). Takes up to a few seconds when a JACK server
+/// does not answer; call it off the GUI thread or once. Pass the options
+/// the output will open with (see `Options::buffer_frames`).
+pub fn list_devices(opts: &Options) -> Vec<Device> {
+    // The probe client is this process's first JACK client when the app
+    // lists devices before it opens its output: PipeWire's libjack takes
+    // the buffer request from the first client, so make it now.
+    if opts.backend != Backend::Alsa && opts.backend != Backend::Null {
+        request_pipewire_latency(opts);
+    }
+    let mut v = Vec::new();
+    for (path, pw) in jack_candidates() {
+        let Ok(api) = JackApi::load(path, pw) else {
+            continue;
+        };
+        let Ok(client) = jack_open_client(api, &jack_client_name("niruio-probe")) else {
+            continue;
+        };
+        // SAFETY: a freshly opened client, closed once below.
+        let ports =
+            unsafe { jack_port_list(&api, client, JACK_PORT_IS_PHYSICAL | JACK_PORT_IS_INPUT) };
+        unsafe { (api.client_close)(client) };
+        for prefix in jack_clients(&ports) {
+            v.push(Device {
+                backend: Backend::Jack,
+                name: format!("{} (JACK)", prefix.trim_end_matches(':')),
+                id: prefix,
+            });
+        }
+        break;
+    }
+    v.push(Device {
+        backend: Backend::Alsa,
+        id: "default".into(),
+        name: "System default (ALSA)".into(),
+    });
+    let cards = std::fs::read_to_string("/proc/asound/cards").unwrap_or_default();
+    let pcm = std::fs::read_to_string("/proc/asound/pcm").unwrap_or_default();
+    v.extend(alsa_devices(&cards, &pcm));
+    v
+}
+
+/// The client parts ("name:") of JACK port names, in order, once each.
+fn jack_clients(ports: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for p in ports {
+        if let Some(i) = p.find(':') {
+            let prefix = p[..=i].to_string();
+            if !out.contains(&prefix) {
+                out.push(prefix);
+            }
+        }
+    }
+    out
+}
+
+/// ALSA playback PCMs from the text of /proc/asound/cards and
+/// /proc/asound/pcm.
+fn alsa_devices(cards: &str, pcm: &str) -> Vec<Device> {
+    // Card lines: " 0 [PCH            ]: HDA-Intel - HDA Intel PCH".
+    let mut names: Vec<(u32, String)> = Vec::new();
+    for line in cards.lines() {
+        let t = line.trim_start();
+        let Some((num, rest)) = t.split_once(' ') else {
+            continue;
+        };
+        let Ok(num) = num.parse::<u32>() else {
+            continue;
+        };
+        let long = rest
+            .split_once(" - ")
+            .map(|(_, l)| l.trim().to_string())
+            .unwrap_or_else(|| rest.trim().to_string());
+        names.push((num, long));
+    }
+    let mut v = Vec::new();
+    // PCM lines: "00-03: HDMI 0 : HDMI 0 : playback 1".
+    for line in pcm.lines() {
+        if !line.contains("playback") {
+            continue;
+        }
+        let Some((ids, rest)) = line.split_once(':') else {
+            continue;
+        };
+        let Some((c, d)) = ids.trim().split_once('-') else {
+            continue;
+        };
+        let (Ok(c), Ok(d)) = (c.parse::<u32>(), d.parse::<u32>()) else {
+            continue;
+        };
+        let pcm_name = rest.split(" : ").next().unwrap_or("").trim();
+        let card = names
+            .iter()
+            .find(|(n, _)| *n == c)
+            .map(|(_, s)| s.as_str())
+            .unwrap_or("Card");
+        v.push(Device {
+            backend: Backend::Alsa,
+            id: format!("plughw:{c},{d}"),
+            name: format!("{card}: {pcm_name} (ALSA)"),
+        });
+    }
+    v
 }
 
 fn want_rate(opts: &Options) -> u32 {
@@ -1371,6 +1688,7 @@ mod tests {
             backend: Backend::Auto,
             rate,
             client_name: "nirumasterlab-test".into(),
+            ..Default::default()
         }
     }
 
@@ -1540,6 +1858,162 @@ mod tests {
         assert!(lines.iter().any(|l| l.starts_with("Null")));
         assert!(lines.iter().any(|l| l.starts_with("ALSA")));
         assert!(lines.iter().any(|l| l.starts_with("JACK")));
+    }
+
+    #[test]
+    fn device_lists_parse() {
+        let cards = " 0 [PCH            ]: HDA-Intel - HDA Intel PCH\n                      HDA Intel PCH at 0xf7f10000 irq 31\n 1 [U192k          ]: USB-Audio - UMC1820\n                      BEHRINGER UMC1820 at usb-0000:00:14.0-2\n";
+        let pcm = "00-00: ALC892 Analog : ALC892 Analog : playback 1 : capture 1\n00-02: ALC892 Alt Analog : ALC892 Alt Analog : capture 1\n01-00: USB Audio : USB Audio : playback 1 : capture 1\n";
+        let d = alsa_devices(cards, pcm);
+        assert_eq!(d.len(), 2);
+        assert_eq!(d[0].id, "plughw:0,0");
+        assert_eq!(d[0].name, "HDA Intel PCH: ALC892 Analog (ALSA)");
+        assert_eq!(d[1].id, "plughw:1,0");
+        assert_eq!(d[1].name, "UMC1820: USB Audio (ALSA)");
+        let ports: Vec<String> = [
+            "system:playback_1",
+            "system:playback_2",
+            "Built-in Audio:playback_FL",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(jack_clients(&ports), vec!["system:", "Built-in Audio:"]);
+        let phys = ports[..2].to_vec();
+        assert_eq!(
+            pick_playback(&ports, &phys, Some("Built-in Audio:")),
+            vec!["Built-in Audio:playback_FL"]
+        );
+        assert_eq!(pick_playback(&ports, &phys, Some("gone:")), phys);
+        assert_eq!(pick_playback(&ports, &phys, None), phys);
+        assert!(looks_like_alsa("default"));
+        assert!(looks_like_alsa("plughw:1,0"));
+        assert!(!looks_like_alsa("system:"));
+        let o = Options {
+            device: Some("system:".into()),
+            ..Options::instrument("x")
+        };
+        let env = std::env::var("NIRUMASTERLAB_ALSA_DEVICE").unwrap_or_default();
+        if env.trim().is_empty() {
+            assert_eq!(alsa_device(&o), "default");
+        }
+        let o = Options {
+            device: Some("plughw:2,0".into()),
+            ..Options::instrument("x")
+        };
+        assert_eq!(alsa_device(&o), "plughw:2,0");
+        assert_eq!(Options::instrument("x").buffer_frames, Some(256));
+        assert_eq!(Options::default().buffer_frames, None);
+    }
+
+    #[test]
+    fn null_reports_buffer() {
+        let (c, _p) = counter();
+        let out = Output::open_backend(Backend::Null, &opts(48_000), Box::new(c)).unwrap();
+        assert_eq!(out.buffer_frames(), 480);
+    }
+
+    #[test]
+    fn alsa_null_device_small_buffer() {
+        if AlsaApi::load().is_err() {
+            return;
+        }
+        let (c, p) = counter();
+        let o = Options {
+            buffer_frames: Some(256),
+            ..opts(48_000)
+        };
+        let Ok(out) = Output::open_alsa_device(&o, "null", Box::new(c)) else {
+            return;
+        };
+        eprintln!(
+            "ALSA null: period {} buffer {}",
+            out.buffer_frames(),
+            out.latency_frames()
+        );
+        assert!(out.buffer_frames() >= 32 && out.buffer_frames() <= 1024);
+        std::thread::sleep(Duration::from_millis(100));
+        drop(out);
+        assert!(p.max_block.load(Ordering::Relaxed) <= 1024);
+    }
+
+    /// Only against a private PipeWire (see the crate docs): set
+    /// NIRUIO_TEST_JACK=1 with XDG_RUNTIME_DIR pointing at it. Asks for 256
+    /// frames and the "niruio-null:" client.
+    #[test]
+    fn jack_private_buffer_and_device() {
+        if std::env::var("NIRUIO_TEST_JACK").as_deref() != Ok("1") {
+            eprintln!("NIRUIO_TEST_JACK not set: skipped");
+            return;
+        }
+        let devices = list_devices(&Options::instrument("niruio-test"));
+        for d in &devices {
+            eprintln!("device {:?} {} = {}", d.backend, d.id, d.name);
+        }
+        // PipeWire's libjack reads PIPEWIRE_LATENCY per process, at its
+        // first client: request it before the stand-in sink opens.
+        request_pipewire_latency(&Options::instrument("niruio-test"));
+        // A stand-in playback device: a JACK client with two inputs.
+        let (path, pw) = jack_candidates()[0];
+        let api = JackApi::load(path, pw).unwrap();
+        let sink = jack_open_client(api, &jack_client_name("niruio-sink")).unwrap();
+        // SAFETY: a fresh client; closed at the end of the test.
+        unsafe {
+            for name in [c"in_1", c"in_2"] {
+                let port = (api.port_register)(
+                    sink,
+                    name.as_ptr(),
+                    JACK_DEFAULT_AUDIO_TYPE.as_ptr(),
+                    JACK_PORT_IS_INPUT,
+                    0,
+                );
+                assert!(!port.is_null());
+            }
+            assert_eq!((api.activate)(sink), 0);
+        }
+        let (c, p) = counter();
+        let o = Options {
+            backend: Backend::Jack,
+            device: Some("niruio-sink:".into()),
+            ..Options::instrument("niruio-test")
+        };
+        let out = Output::open(&o, Box::new(c)).unwrap();
+        assert_eq!(out.backend_name(), "JACK (PipeWire)");
+        std::thread::sleep(Duration::from_millis(
+            std::env::var("NIRUIO_TEST_HOLD_MS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(400),
+        ));
+        eprintln!(
+            "JACK: rate {} buffer {} latency {}",
+            out.rate(),
+            out.buffer_frames(),
+            out.latency_frames()
+        );
+        eprintln!("connected to {:?}", out.connections());
+        assert_eq!(out.buffer_frames(), 256, "PIPEWIRE_LATENCY honoured");
+        assert!(
+            out.connections() == vec!["niruio-sink:in_1", "niruio-sink:in_2"],
+            "connected to the chosen device"
+        );
+        assert!(p.frames.load(Ordering::Relaxed) > 0, "the graph runs us");
+        drop(out);
+        // A second output in the same process asking for another size.
+        let (c2, _p2) = counter();
+        let o2 = Options {
+            buffer_frames: Some(128),
+            ..o.clone()
+        };
+        let out2 = Output::open(&o2, Box::new(c2)).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        eprintln!("reopened asking 128: buffer {}", out2.buffer_frames());
+        drop(out2);
+        // SAFETY: the sink client opened above, closed once.
+        unsafe {
+            (api.deactivate)(sink);
+            (api.client_close)(sink);
+        }
     }
 
     #[test]
