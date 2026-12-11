@@ -9,6 +9,7 @@ use clap_sys::ext::latency::*;
 use clap_sys::ext::note_ports::*;
 use clap_sys::ext::params::*;
 use clap_sys::ext::state::*;
+use clap_sys::ext::tail::*;
 use clap_sys::factory::plugin_factory::*;
 use clap_sys::fixedpoint::CLAP_BEATTIME_FACTOR;
 use clap_sys::host::clap_host;
@@ -106,6 +107,7 @@ impl Lib {
             let params = ext(CLAP_EXT_PARAMS) as *const clap_plugin_params;
             let state = ext(CLAP_EXT_STATE) as *const clap_plugin_state;
             let latency = ext(CLAP_EXT_LATENCY) as *const clap_plugin_latency;
+            let tail = ext(CLAP_EXT_TAIL) as *const clap_plugin_tail;
             let ap = ext(CLAP_EXT_AUDIO_PORTS) as *const clap_plugin_audio_ports;
             let np = ext(CLAP_EXT_NOTE_PORTS) as *const clap_plugin_note_ports;
             let n_ins = ((*ap).count.unwrap())(p, true) as usize;
@@ -138,6 +140,7 @@ impl Lib {
                 params,
                 state,
                 latency,
+                tail,
                 n_ins,
                 n_outs,
                 instrument,
@@ -186,6 +189,7 @@ pub struct Inst {
     params: *const clap_plugin_params,
     state: *const clap_plugin_state,
     latency: *const clap_plugin_latency,
+    tail: *const clap_plugin_tail,
     pub n_ins: usize,
     pub n_outs: usize,
     pub instrument: bool,
@@ -210,6 +214,8 @@ pub struct Job<'a> {
     pub events: &'a [(usize, Ev)],
     /// Block sizes, cycled.
     pub blocks: &'a [usize],
+    /// The host's transport is stopped (else it plays at 120 BPM).
+    pub stopped: bool,
 }
 
 #[derive(Default)]
@@ -364,6 +370,16 @@ impl Inst {
         }
     }
 
+    /// The tail the plugin declares now, in samples (0 without the
+    /// extension; `u32::MAX` means an infinite tail).
+    pub fn tail(&self) -> u32 {
+        if self.tail.is_null() {
+            0
+        } else {
+            unsafe { ((*self.tail).get.unwrap())(self.p) }
+        }
+    }
+
     pub fn value(&self, id: u32) -> f64 {
         let mut v = 0.0;
         unsafe { ((*self.params).get_value.unwrap())(self.p, id, &mut v) };
@@ -496,8 +512,10 @@ impl Inst {
             tr.flags = CLAP_TRANSPORT_HAS_TEMPO
                 | CLAP_TRANSPORT_HAS_BEATS_TIMELINE
                 | CLAP_TRANSPORT_HAS_SECONDS_TIMELINE
-                | CLAP_TRANSPORT_HAS_TIME_SIGNATURE
-                | CLAP_TRANSPORT_IS_PLAYING;
+                | CLAP_TRANSPORT_HAS_TIME_SIGNATURE;
+            if !job.stopped {
+                tr.flags |= CLAP_TRANSPORT_IS_PLAYING;
+            }
             let beats = pos as f64 / self.sr * tempo / 60.0;
             tr.song_pos_beats = (beats * CLAP_BEATTIME_FACTOR as f64) as i64;
             tr.tempo = tempo;

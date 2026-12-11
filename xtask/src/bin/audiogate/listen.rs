@@ -155,6 +155,7 @@ fn run(
         in_r: &ir,
         events,
         blocks: &[512],
+        stopped: false,
     });
     let l = out.l[lat..lat + total()].to_vec();
     let r = out.r[lat..lat + total()].to_vec();
