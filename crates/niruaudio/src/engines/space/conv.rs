@@ -23,8 +23,8 @@
 //!
 //! The structure follows NIRUNAM's cabinet convolver
 //! (plugins/nirunam/src/cab.rs), which has a direct head and one level.
-use crate::fft::Fft;
-use niruaudio::dsp::fft::Complex;
+use crate::dsp::fft::Complex;
+use crate::engines::space::fft::Fft;
 
 /// The directly convolved head, in samples.
 pub const HEAD: usize = 128;
@@ -542,7 +542,7 @@ impl Convolver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use niruaudio::dsp::Noise;
+    use crate::dsp::Noise;
 
     fn direct(h: &[f32], x: &[f32]) -> Vec<f64> {
         (0..x.len())
@@ -655,7 +655,7 @@ mod bench {
     #[test]
     #[ignore]
     fn cost_by_length() {
-        let mut g = niruaudio::dsp::Noise::new(3);
+        let mut g = crate::dsp::Noise::new(3);
         for len in [128usize, 2048, 16384, 100_000, 288_000, 960_000] {
             let f: Vec<Vec<f32>> = (0..2)
                 .map(|_| (0..len).map(|_| g.next()).collect())
@@ -677,7 +677,7 @@ mod bench {
                 worst
             );
         }
-        let fft = crate::fft::Fft::new(16384);
+        let fft = crate::engines::space::fft::Fft::new(16384);
         let mut x = vec![Complex::new(1.0, 0.5); 16384];
         let t = std::time::Instant::now();
         for _ in 0..100 {

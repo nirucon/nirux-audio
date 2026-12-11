@@ -6,10 +6,10 @@
 //! C: bits (Off, then 16 down to 2 bits), D: rate (Off, then 20 kHz down to
 //! 400 Hz, held samples with no anti-alias filter).
 use super::{Ctl, Module};
-use crate::params::{rust_bits, rust_fuzz_db, rust_rate_hz};
-use crate::util::{rand01, tanh_fast, Env, Lp1};
-use niruaudio::dsp::oversample::Oversampler;
-use niruaudio::dsp::{db_to_gain, Noise};
+use crate::dsp::oversample::Oversampler;
+use crate::dsp::{db_to_gain, Noise};
+use crate::engines::dark::params::{rust_bits, rust_fuzz_db, rust_rate_hz};
+use crate::engines::dark::util::{rand01, tanh_fast, Env, Lp1};
 
 struct Side {
     os: Oversampler,
@@ -63,7 +63,7 @@ impl Rust {
             starve: 0.0,
             step: None,
             rate: None,
-            gate_k: niruaudio::dsp::time_coef(sr, 2.0),
+            gate_k: crate::dsp::time_coef(sr, 2.0),
         }
     }
 

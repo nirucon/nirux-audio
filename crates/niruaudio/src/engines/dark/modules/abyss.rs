@@ -9,9 +9,9 @@
 //! stay where the input had them), C: abyss (the second voice, one octave
 //! below the first), D: growl (rough, throaty amplitude flutter and drive).
 use super::{Ctl, Module};
-use crate::params::abyss_semitones;
-use crate::util::{tanh_fast, Line, Lp1, Svf};
-use niruaudio::dsp::Noise;
+use crate::dsp::Noise;
+use crate::engines::dark::params::abyss_semitones;
+use crate::engines::dark::util::{tanh_fast, Line, Lp1, Svf};
 
 const BANDS: usize = 16;
 
@@ -102,7 +102,7 @@ impl Abyss {
             formant: 0.0,
             abyss: 0.0,
             growl: 0.0,
-            env_k: niruaudio::dsp::time_coef(sr, 6.0),
+            env_k: crate::dsp::time_coef(sr, 6.0),
             fresh: true,
         }
     }

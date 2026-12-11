@@ -2,8 +2,8 @@
 //! the twiddles of each stage are stored one after the other (contiguous
 //! loads), the first two stages need no multiplications, and the inverse
 //! has its own table instead of conjugating in the loop. Same interface as
-//! `niruaudio::dsp::fft::Fft` (forward unscaled, inverse scaled by 1/n).
-use niruaudio::dsp::fft::Complex;
+//! `crate::dsp::fft::Fft` (forward unscaled, inverse scaled by 1/n).
+use crate::dsp::fft::Complex;
 use std::f64::consts::PI;
 
 pub struct Fft {
@@ -109,9 +109,9 @@ mod tests {
     #[test]
     fn matches_the_kit_fft() {
         for n in [4usize, 8, 256, 2048] {
-            let kit = niruaudio::dsp::fft::Fft::new(n);
+            let kit = crate::dsp::fft::Fft::new(n);
             let ours = Fft::new(n);
-            let mut g = niruaudio::dsp::Noise::new(7);
+            let mut g = crate::dsp::Noise::new(7);
             let x: Vec<Complex> = (0..n).map(|_| Complex::new(g.next(), g.next())).collect();
             let (mut a, mut b) = (x.clone(), x.clone());
             kit.forward(&mut a);

@@ -6,8 +6,8 @@
 //! the LFO and the loudness move the vowel), D: throat (a bigger, lower,
 //! narrower and hoarser throat).
 use super::{Ctl, Module};
-use crate::params::{sync_note, voice_rate_hz};
-use crate::util::{tanh_fast, Env, Svf};
+use crate::engines::dark::params::{sync_note, voice_rate_hz};
+use crate::engines::dark::util::{tanh_fast, Env, Svf};
 
 /// (frequency Hz, bandwidth Hz, gain dB) of four formants per vowel.
 pub const FORMANTS: [[(f32, f32, f32); 4]; 5] = [
@@ -114,7 +114,7 @@ impl Voice {
                 let (f, bw, g) = formant(v, k);
                 let f = f * scale;
                 self.f[ch][k].set(self.sr, f, (f / bw * 0.5 * qmul).clamp(0.7, 40.0));
-                self.gains[ch][k] = niruaudio::dsp::db_to_gain(g);
+                self.gains[ch][k] = crate::dsp::db_to_gain(g);
             }
         }
     }

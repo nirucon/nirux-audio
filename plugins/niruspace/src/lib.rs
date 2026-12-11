@@ -2,11 +2,11 @@
 //! (churches, tunnels, shelters, tanks, stairwells), recorded with its own
 //! capture tool or loaded from any WAV file, plus built-in spaces made
 //! from seeds. CLAP and VST3 (it loads files, so no LV2).
-pub mod conv;
+// The convolver and the IR tools live in the kit so other plugins
+// (NIRUDAMB) use them too; NIRUSPACE uses them unchanged.
+pub use niruaudio::engines::space::{conv, fft, ir};
 pub mod display;
 pub mod engine;
-pub mod fft;
-pub mod ir;
 pub mod params;
 pub mod resample;
 pub mod sweep;

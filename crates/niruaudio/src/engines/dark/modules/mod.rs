@@ -13,7 +13,7 @@ pub mod statics;
 pub mod tremor;
 pub mod voice;
 
-use crate::params::*;
+use crate::engines::dark::params::*;
 
 /// The host tempo for synced rates.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

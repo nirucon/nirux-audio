@@ -7,8 +7,8 @@
 //! C: tone (a low-pass in the loop, 600 Hz .. 15 kHz), D: drift (how much
 //! the loop's all-passes wander, from still to seasick).
 use super::{Ctl, Module};
-use crate::params::{smear_blur_ms, smear_fog_s, smear_tone_hz};
-use crate::util::{allpass, clear_some, soft_limit, Drift, Line, Lp1};
+use crate::engines::dark::params::{smear_blur_ms, smear_fog_s, smear_tone_hz};
+use crate::engines::dark::util::{allpass, clear_some, soft_limit, Drift, Line, Lp1};
 
 const DISP: usize = 8;
 const DIFF: [f32; 4] = [0.13, 0.19, 0.29, 0.39];
