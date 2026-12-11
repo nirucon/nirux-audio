@@ -7,6 +7,16 @@ use nirudamb::ui::{AppAction, AppHooks, AppState, APP};
 
 struct Example;
 
+fn row(key: &str, mask: u32, activity: u32, connected: bool) -> nirudamb::routing::RouteRow {
+    nirudamb::routing::RouteRow {
+        label: key.into(),
+        key: key.into(),
+        mask,
+        activity,
+        connected,
+    }
+}
+
 impl AppHooks for Example {
     fn state(&self) -> AppState {
         AppState {
@@ -21,13 +31,23 @@ impl AppHooks for Example {
             device: 0,
             buffers: vec![64, 128, 256, 512, 1024, 2048],
             buffer: 2,
-            midi: vec![
-                ("All inputs".into(), 12, true),
-                ("Arturia KeyStep 37: KeyStep 37 MIDI 1".into(), 12, true),
-                ("nanoKONTROL2: nanoKONTROL2 _ CTRL".into(), 0, false),
-                ("Midi Through Port-0".into(), 0, false),
+            midi_routes: vec![
+                row("Arturia KeyStep 37: KeyStep 37 MIDI 1", 0b1000011, 12, true),
+                row("Roland FS: Foot Pedal", 0b1000000, 3, true),
+                row("nanoKONTROL2: nanoKONTROL2 _ CTRL", 0b1111111, 0, true),
+                row("Novation Launchkey 49: MIDI 1", 0b0001100, 0, false),
             ],
-            midi_sel: 1,
+            midi_missing: false,
+            inputs: vec![
+                "No input".into(),
+                "system (2 inputs, JACK)".into(),
+                "UMC1820 (8 inputs, JACK)".into(),
+            ],
+            input: 2,
+            input_mode: 2,
+            input_level: 0.12,
+            input_alive: true,
+            input_name: "JACK system:capture_1, system:capture_2".into(),
             midi_channel: "Omni".into(),
             recording: true,
             record_info: "REC 12:41  nirudamb-set-2026-12-11-213000.wav".into(),

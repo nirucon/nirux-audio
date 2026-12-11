@@ -2,16 +2,23 @@
 //! lists as the plugin, played from MIDI keyboards through JACK (PipeWire)
 //! or ALSA, with a live view, tap tempo, MIDI clock in, a panic button,
 //! full screen, recording the set to WAV and the last session restored.
+//! Every MIDI device is heard; the SETUP page routes each one to the
+//! channels (and the global controls) it plays, remembered by name. An
+//! audio input (capture device) feeds the Input source and Resample.
 //!
 //!   nirudamb [--no-gui] [--backend auto|jack|alsa|null] [--device ID]
 //!            [--buffer FRAMES] [--midi all|none|"Client: Port"]
+//!            [--input ID|none] [--input-mode stereo|mono|left|right]
 //!            [--set FILE] [--record FILE.wav] [--list-devices] [--list-midi]
+//!            [--list-inputs]
 use niruaudio::plugin::{load_state, new_shared, save_state, Note, Plugin, Transport};
 use niruaudio::shared::{Edit, Gesture, Shared};
+use nirudamb::damb::MAX_ROUTED;
 use nirudamb::params::*;
+use nirudamb::routing::{self, route_word, Routes, SlotMasks};
 use nirudamb::ui::{AppAction, AppHooks, AppState, APP};
 use nirudamb::NiruDamb;
-use niruio::audio::{self, Backend, Device, Options, Output, Source};
+use niruio::audio::{self, Backend, Capture, CaptureMode, Device, Options, Output, Source};
 use niruio::midi::{MidiIn, MidiReader, Selection};
 use niruio::recorder::{RecordTap, Recorder};
 use std::path::PathBuf;
@@ -48,9 +55,23 @@ struct Settings {
     backend: Backend,
     device: Option<String>,
     buffer: u32,
+    /// "all", "none" or (before 0.19, or from --midi) one port's name.
     midi: String,
     clock_in: bool,
+    /// The capture device's id (None: no audio input).
+    input: Option<String>,
+    input_mode: CaptureMode,
+    /// Each MIDI device's channels, by name.
+    routes: Routes,
 }
+
+/// The SETUP page's input modes (`ui::INPUT_MODES`), in order.
+const CAPTURE_MODES: [CaptureMode; 4] = [
+    CaptureMode::Stereo,
+    CaptureMode::Mono,
+    CaptureMode::Left,
+    CaptureMode::Right,
+];
 
 impl Default for Settings {
     fn default() -> Self {
@@ -60,6 +81,9 @@ impl Default for Settings {
             buffer: 256,
             midi: "all".into(),
             clock_in: false,
+            input: None,
+            input_mode: CaptureMode::Stereo,
+            routes: Routes::default(),
         }
     }
 }
@@ -83,6 +107,9 @@ impl Settings {
                 "buffer" => s.buffer = v.parse().unwrap_or(256),
                 "midi" => s.midi = v,
                 "clock_in" => s.clock_in = v == "1",
+                "input" => s.input = (!v.is_empty() && v != "none").then_some(v),
+                "input_mode" => s.input_mode = CaptureMode::parse(&v).unwrap_or_default(),
+                "route" => s.routes.read_line(&v),
                 _ => {}
             }
         }
@@ -100,13 +127,19 @@ impl Settings {
             Backend::Alsa => "alsa",
             Backend::Null => "null",
         };
-        let text = format!(
-            "# NIRUDAMB standalone settings\nbackend = {backend}\ndevice = {}\nbuffer = {}\nmidi = {}\nclock_in = {}\n",
+        let mut text = format!(
+            "# NIRUDAMB standalone settings\nbackend = {backend}\ndevice = {}\nbuffer = {}\nmidi = {}\nclock_in = {}\ninput = {}\ninput_mode = {}\n",
             self.device.clone().unwrap_or_default(),
             self.buffer,
             self.midi,
-            self.clock_in as u8
+            self.clock_in as u8,
+            self.input.clone().unwrap_or_else(|| "none".into()),
+            self.input_mode.name(),
         );
+        text.push_str("# MIDI devices: targets (bits 0-5 channels 1-6, bit 6 global) and name\n");
+        for (k, m) in &self.routes.saved {
+            text.push_str(&format!("route = {}\n", Routes::line(k, *m)));
+        }
         let tmp = d.join("app.conf.tmp");
         if std::fs::write(&tmp, text).is_ok() {
             let _ = std::fs::rename(&tmp, d.join("app.conf"));
@@ -179,6 +212,9 @@ struct Rt {
     gen: u64,
     reader: Option<MidiReader>,
     notes: Vec<Note>,
+    /// This block's notes with their port slots, before sorting.
+    pending: Vec<(Note, u16)>,
+    masks: Arc<SlotMasks>,
     tap: Option<RecordTap>,
     clock: Clock,
     live: Arc<Live>,
@@ -186,10 +222,15 @@ struct Rt {
 }
 
 impl Rt {
-    fn render(&mut self, l: &mut [f32], r: &mut [f32]) {
-        l.fill(0.0);
-        r.fill(0.0);
+    /// One block. `input` is the audio input (silence without one): the
+    /// engine reads it from `l`, `r` before it writes its output there.
+    fn render(&mut self, input: (&[f32], &[f32]), l: &mut [f32], r: &mut [f32]) {
         let n = l.len().min(r.len());
+        for (o, i) in [(&mut *l, input.0), (&mut *r, input.1)] {
+            let k = i.len().min(o.len());
+            o[..k].copy_from_slice(&i[..k]);
+            o[k..].fill(0.0);
+        }
         if n == 0 {
             return;
         }
@@ -203,6 +244,7 @@ impl Rt {
         // MIDI that arrived during the last block lands at its place in
         // this one (one block of latency, no jitter).
         self.notes.clear();
+        self.pending.clear();
         let now = now_ns();
         let block_ns = n as f64 * 1e9 / self.sr as f64;
         if let Some(rd) = self.reader.as_mut() {
@@ -231,13 +273,18 @@ impl Rt {
                 let age = now.saturating_sub(ev.time_ns) as f64;
                 let off = (n as f64 - age / block_ns * n as f64).clamp(0.0, (n - 1) as f64) as u32;
                 if let Some(note) = Note::from_midi(off, ev.data) {
-                    if self.notes.len() < MAX_NOTES {
-                        self.notes.push(note);
+                    if self.pending.len() < MAX_NOTES {
+                        self.pending.push((note, ev.port_index));
                     }
                 }
             }
         }
-        self.notes.sort_by_key(|n| n.offset);
+        route_block(
+            &mut self.pending,
+            &self.masks,
+            &mut self.notes,
+            &mut self.plugin.damb,
+        );
         if self.live.panic.swap(false, Ordering::AcqRel) {
             self.plugin.damb.panic_pending = true;
         }
@@ -279,6 +326,33 @@ impl Rt {
     }
 }
 
+/// Put a block's notes in time order (keeping the order of notes at the
+/// same place: an insertion sort, no allocation on the audio thread) and
+/// tell the engine where each one may go: the channels its device is
+/// routed to (`Damb::routed`).
+fn route_block(
+    pending: &mut [(Note, u16)],
+    masks: &SlotMasks,
+    notes: &mut Vec<Note>,
+    damb: &mut nirudamb::damb::Damb,
+) {
+    for i in 1..pending.len() {
+        let mut j = i;
+        while j > 0 && pending[j - 1].0.offset > pending[j].0.offset {
+            pending.swap(j - 1, j);
+            j -= 1;
+        }
+    }
+    notes.clear();
+    for (i, (note, slot)) in pending.iter().enumerate() {
+        notes.push(*note);
+        if i < MAX_ROUTED {
+            damb.routed[i] = route_word(masks.get(*slot), *slot);
+        }
+    }
+    damb.nrouted = pending.len().min(MAX_ROUTED);
+}
+
 /// The source handed to the output: the engine behind a mutex the audio
 /// thread only try-locks (the app locks it only while no output runs or
 /// for a moment when the sample rate changes).
@@ -286,8 +360,12 @@ struct RtSource(Arc<Mutex<Rt>>);
 
 impl Source for RtSource {
     fn render(&mut self, l: &mut [f32], r: &mut [f32]) {
+        self.render_duplex((&[], &[]), l, r);
+    }
+
+    fn render_duplex(&mut self, input: (&[f32], &[f32]), l: &mut [f32], r: &mut [f32]) {
         match self.0.try_lock() {
-            Ok(mut rt) => rt.render(l, r),
+            Ok(mut rt) => rt.render(input, l, r),
             Err(_) => {
                 l.fill(0.0);
                 r.fill(0.0);
@@ -302,8 +380,17 @@ struct App {
     live: Arc<Live>,
     output: Mutex<Option<Output>>,
     devices: Mutex<Vec<Device>>,
+    /// Capture devices (listed on a worker thread).
+    inputs: Mutex<Vec<Device>>,
+    /// The input's peak, held and falling for the meter (f32 bits).
+    in_level: AtomicU32,
     settings: Mutex<Settings>,
     midi: Option<MidiIn>,
+    masks: Arc<SlotMasks>,
+    /// A single port chosen before 0.19 (or with --midi): turned into
+    /// routing (that device everything, the others nothing) once the ports
+    /// are known.
+    migrate: Mutex<Option<String>>,
     recorder: Mutex<Recorder>,
     taps: Mutex<Vec<Instant>>,
     status: Mutex<(String, Instant)>,
@@ -321,7 +408,75 @@ impl App {
         o.backend = s.backend;
         o.device = s.device.clone();
         o.buffer_frames = Some(s.buffer);
+        o.capture = s.input.as_ref().map(|id| Capture {
+            device: Some(id.clone()),
+            mode: s.input_mode,
+        });
         o
+    }
+
+    /// The routing table's rows as the page shows them.
+    fn route_rows(&self) -> Vec<routing::RouteRow> {
+        let ports: Vec<(String, String, u32, bool)> = match &self.midi {
+            Some(m) => m
+                .ports()
+                .iter()
+                .map(|p| (p.key(), p.label(), m.activity(p.slot), true))
+                .collect(),
+            None => Vec::new(),
+        };
+        let s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+        routing::rows(&s.routes, &ports)
+    }
+
+    /// Hand the saved routing to the audio thread (port slots change as
+    /// devices come and go). Also turns a single-port choice into routing
+    /// once that port is known.
+    fn refresh_masks(&self) {
+        let Some(m) = &self.midi else {
+            return;
+        };
+        let ports = m.ports();
+        let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+        let mut mig = self.migrate.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(want) = mig.as_ref() {
+            if ports.iter().any(|p| &p.key() == want || &p.name == want) {
+                for p in &ports {
+                    let on = &p.key() == want || &p.name == want;
+                    s.routes
+                        .set(&p.key(), if on { routing::ROUTE_DEFAULT } else { 0 });
+                }
+                *mig = None;
+                s.midi = "all".into();
+                s.save();
+                m.select(Selection::All);
+            }
+        }
+        let keys: Vec<(u16, String)> = ports.iter().map(|p| (p.slot, p.key())).collect();
+        self.masks
+            .refresh(&s.routes, keys.iter().map(|(sl, k)| (*sl, k.as_str())));
+    }
+
+    fn input_names(&self) -> (Vec<String>, usize) {
+        let s = self
+            .settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let d = self.inputs.lock().unwrap_or_else(|e| e.into_inner());
+        let mut v = vec!["No input".to_string()];
+        let mut sel = 0;
+        for x in d.iter() {
+            if s.input.as_ref() == Some(&x.id) {
+                sel = v.len();
+            }
+            v.push(x.name.clone());
+        }
+        if let (Some(id), 0) = (&s.input, sel) {
+            v.push(format!("{id} (not found)"));
+            sel = v.len() - 1;
+        }
+        (v, sel)
     }
 
     fn say(&self, text: &str) {
@@ -441,26 +596,17 @@ impl AppHooks for App {
             ),
             None => ("NO AUDIO OUTPUT".into(), 0),
         };
-        let mut midi = vec![(
-            "All inputs".to_string(),
-            self.midi.as_ref().map(|m| m.activity_total()).unwrap_or(0),
-            true,
-        )];
-        let mut midi_sel = 0;
-        if let Some(m) = &self.midi {
-            for p in m.ports() {
-                if s.midi == p.key() {
-                    midi_sel = midi.len();
-                }
-                midi.push((p.label(), m.activity(p.slot), p.connected));
-            }
-            if s.midi != "all" && midi_sel == 0 {
-                midi.push((format!("{} (not connected)", s.midi), 0, false));
-                midi_sel = midi.len() - 1;
-            }
-        } else {
-            midi[0].0 = "No MIDI (the ALSA sequencer is missing)".into();
-        }
+        let midi_routes = self.route_rows();
+        let (inputs, input) = self.input_names();
+        let (input_alive, input_name) = match self
+            .output
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            Some(o) if o.has_capture() => (o.capture_alive(), o.capture_name()),
+            _ => (false, String::new()),
+        };
         let rec = self.recorder.lock().unwrap_or_else(|e| e.into_inner());
         let record_info = if rec.recording() {
             let secs = rec.frames() / rec.rate().max(1) as u64;
@@ -496,8 +642,17 @@ impl AppHooks for App {
             device: self.selected_device(),
             buffers: BUFFERS.to_vec(),
             buffer: BUFFERS.iter().position(|b| *b == s.buffer).unwrap_or(2),
-            midi,
-            midi_sel,
+            midi_routes,
+            midi_missing: self.midi.is_none(),
+            inputs,
+            input,
+            input_mode: CAPTURE_MODES
+                .iter()
+                .position(|m| *m == s.input_mode)
+                .unwrap_or(0),
+            input_level: f32::from_bits(self.in_level.load(Ordering::Relaxed)),
+            input_alive,
+            input_name,
             midi_channel: MIDI_CHANNELS.get(ch).copied().unwrap_or("Omni").to_string(),
             recording: rec.recording(),
             record_info,
@@ -533,22 +688,64 @@ impl AppHooks for App {
                 }
                 self.open_output();
             }
-            AppAction::Midi(i) => {
-                let Some(m) = &self.midi else {
+            AppAction::Route { device, bit } => {
+                let rows = self.route_rows();
+                let Some(row) = rows.get(device) else {
                     return;
                 };
-                let sel = if i == 0 {
-                    Selection::All
-                } else {
-                    match m.ports().get(i - 1) {
-                        Some(p) => Selection::Port(p.key()),
-                        None => return,
+                {
+                    let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+                    s.routes.toggle(&row.key, bit);
+                    s.save();
+                }
+                // Heard alone by --midi: from now on every device is
+                // heard, as the table says.
+                if let Some(m) = &self.midi {
+                    let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+                    if s.midi != "all" {
+                        s.midi = "all".into();
+                        s.save();
+                        m.select(Selection::All);
                     }
+                }
+                *self.migrate.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                self.refresh_masks();
+            }
+            AppAction::Input(i) => {
+                {
+                    let d = self.inputs.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+                    let want = if i == 0 {
+                        None
+                    } else {
+                        match d.get(i - 1) {
+                            Some(x) => Some(x.id.clone()),
+                            // The remembered one that is missing: keep it.
+                            None => s.input.clone(),
+                        }
+                    };
+                    if want == s.input {
+                        return;
+                    }
+                    s.input = want;
+                    s.save();
+                }
+                self.open_output();
+            }
+            AppAction::InputMode(i) => {
+                let reopen = {
+                    let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+                    let m = CAPTURE_MODES[i.min(CAPTURE_MODES.len() - 1)];
+                    if m == s.input_mode {
+                        return;
+                    }
+                    s.input_mode = m;
+                    s.save();
+                    s.input.is_some()
                 };
-                let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
-                s.midi = sel.to_text();
-                s.save();
-                m.select(sel);
+                if reopen {
+                    self.open_output();
+                }
             }
             AppAction::MidiChannel => {
                 let c = (self.shared.get(MIDI_CH) as usize + 1) % MIDI_CHANNELS.len();
@@ -646,7 +843,7 @@ fn save_session(shared: &Shared, last: &mut String) {
 
 fn usage() -> ! {
     eprintln!(
-        "usage: nirudamb [--no-gui] [--backend auto|jack|alsa|null] [--device ID] [--buffer FRAMES]\n                [--midi all|none|\"Client: Port\"] [--set FILE] [--record FILE.wav] [--list-devices] [--list-midi]"
+        "usage: nirudamb [--no-gui] [--backend auto|jack|alsa|null] [--device ID] [--buffer FRAMES]\n                [--midi all|none|\"Client: Port\"] [--input ID|none] [--input-mode stereo|mono|left|right]\n                [--set FILE] [--record FILE.wav] [--list-devices] [--list-midi] [--list-inputs]"
     );
     std::process::exit(2);
 }
@@ -660,6 +857,7 @@ fn main() {
     let mut it = args.iter();
     let mut list_devices = false;
     let mut list_midi = false;
+    let mut list_inputs = false;
     while let Some(a) = it.next() {
         match a.as_str() {
             "--no-gui" => gui = false,
@@ -681,6 +879,17 @@ fn main() {
             "--record" => record = Some(it.next().cloned().unwrap_or_else(|| usage())),
             "--list-devices" => list_devices = true,
             "--list-midi" => list_midi = true,
+            "--list-inputs" => list_inputs = true,
+            "--input" => {
+                let v = it.next().cloned().unwrap_or_else(|| usage());
+                settings.input = (v != "none").then_some(v);
+            }
+            "--input-mode" => {
+                settings.input_mode = it
+                    .next()
+                    .and_then(|v| CaptureMode::parse(v))
+                    .unwrap_or_else(|| usage())
+            }
             "-h" | "--help" => usage(),
             "--version" => {
                 println!("nirudamb {}", env!("CARGO_PKG_VERSION"));
@@ -693,6 +902,14 @@ fn main() {
         let mut o = Options::instrument("NIRUDAMB");
         o.backend = settings.backend;
         for d in audio::list_devices(&o) {
+            println!("{:?}\t{}\t{}", d.backend, d.id, d.name);
+        }
+        return;
+    }
+    if list_inputs {
+        let mut o = Options::instrument("NIRUDAMB");
+        o.backend = settings.backend;
+        for d in audio::list_capture_devices(&o) {
             println!("{:?}\t{}\t{}", d.backend, d.id, d.name);
         }
         return;
@@ -745,9 +962,17 @@ fn main() {
         }
     };
     let reader = midi.as_mut().and_then(|m| m.take_reader());
+    // Every device is heard; the routing table decides what each plays.
+    // "none" (from --midi) hears nothing. A single port chosen before 0.19
+    // (or with --midi) is heard alone until it is turned into routing.
+    let migrate = match Selection::from_text(&settings.midi) {
+        Selection::Port(p) if settings.routes.saved.is_empty() => Some(p),
+        _ => None,
+    };
     if let Some(m) = &midi {
         m.select(Selection::from_text(&settings.midi));
     }
+    let masks = Arc::new(SlotMasks::new());
     let (recorder, tap) = Recorder::new(sr as u32);
     let live = Arc::new(Live {
         panic: AtomicBool::new(false),
@@ -762,6 +987,8 @@ fn main() {
         gen: 0,
         reader,
         notes: Vec::with_capacity(MAX_NOTES),
+        pending: Vec::with_capacity(MAX_NOTES),
+        masks: masks.clone(),
         tap: Some(tap),
         clock: Clock {
             ticks: 0,
@@ -778,8 +1005,12 @@ fn main() {
         live: live.clone(),
         output: Mutex::new(None),
         devices: Mutex::new(Vec::new()),
+        inputs: Mutex::new(Vec::new()),
+        in_level: AtomicU32::new(0),
         settings: Mutex::new(settings.clone()),
         midi,
+        masks,
+        migrate: Mutex::new(migrate),
         recorder: Mutex::new(recorder),
         taps: Mutex::new(Vec::new()),
         status: Mutex::new((String::new(), Instant::now())),
@@ -788,6 +1019,7 @@ fn main() {
     // Open the output before listing devices: PipeWire's libjack takes the
     // buffer request from the first client.
     app.open_output();
+    app.refresh_masks();
     {
         let app = app.clone();
         std::thread::spawn(move || {
@@ -795,6 +1027,29 @@ fn main() {
             let list = audio::list_devices(&opts);
             *app.devices.lock().unwrap_or_else(|e| e.into_inner()) = list;
             app.shared.wake();
+            // Capture devices come and go: list them now and every few
+            // seconds (this probes JACK, so never on the window's thread).
+            while !STOP.load(Ordering::Acquire) {
+                let list = audio::list_capture_devices(&app.options());
+                let changed = {
+                    let mut d = app.inputs.lock().unwrap_or_else(|e| e.into_inner());
+                    let ch = d.len() != list.len()
+                        || d.iter()
+                            .zip(&list)
+                            .any(|(a, b)| a.id != b.id || a.name != b.name);
+                    *d = list;
+                    ch
+                };
+                if changed {
+                    app.shared.wake();
+                }
+                for _ in 0..40 {
+                    if STOP.load(Ordering::Acquire) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
         });
     }
     struct Hooks(Arc<App>);
@@ -822,11 +1077,45 @@ fn main() {
             let mut last_save = Instant::now();
             let mut last_blocks = 0;
             let mut stalled = 0;
+            let mut midi_gen = u64::MAX;
+            let mut last_capture = Instant::now();
             while !STOP.load(Ordering::Acquire) {
                 std::thread::sleep(Duration::from_millis(50));
                 edits.clear();
                 app.shared.take_edits(&mut edits, true);
                 app.shared.take_performed(|_, _| {});
+                // Devices came or went: their slots get their routing.
+                if let Some(m) = &app.midi {
+                    let g = m.generation();
+                    if g != midi_gen {
+                        midi_gen = g;
+                        app.refresh_masks();
+                        app.shared.wake();
+                    }
+                }
+                // The input meter (held, falling about 20 dB a second), and
+                // a capture device that went away is asked back.
+                {
+                    let out = app.output.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut lvl = f32::from_bits(app.in_level.load(Ordering::Relaxed)) * 0.9;
+                    if let Some(o) = out.as_ref().filter(|o| o.has_capture()) {
+                        lvl = lvl.max(o.capture_peak());
+                        if last_capture.elapsed() > Duration::from_millis(1500) {
+                            last_capture = Instant::now();
+                            if !o.capture_alive() {
+                                let id =
+                                    app.settings.lock().map(|s| s.input.clone()).unwrap_or(None);
+                                o.reconnect_capture(id.as_deref());
+                            }
+                        }
+                    } else {
+                        lvl = 0.0;
+                    }
+                    let old = f32::from_bits(app.in_level.swap(lvl.to_bits(), Ordering::Relaxed));
+                    if (old > 1e-4) != (lvl > 1e-4) || (old - lvl).abs() > 0.01 {
+                        app.shared.wake();
+                    }
+                }
                 if last_save.elapsed() > Duration::from_secs(5) {
                     last_save = Instant::now();
                     save_session(&app.shared, &mut last_saved);
