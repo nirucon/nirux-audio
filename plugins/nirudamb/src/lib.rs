@@ -30,6 +30,8 @@ mod tests019;
 #[cfg(test)]
 mod tests_fix;
 #[cfg(test)]
+mod tests_p2_d;
+#[cfg(test)]
 mod tests_pulse;
 #[cfg(test)]
 mod tests_routing;
