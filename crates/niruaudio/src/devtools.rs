@@ -120,6 +120,15 @@ pub fn snap<P: Plugin>(theme: &str, out: &Path, scale: f32, menu: Option<&str>) 
         scale,
     );
     ed.preview_theme(theme, scale);
+    // NIRUAUDIO_SNAP_WINDOW=WxH draws a standalone app's window of that
+    // many device pixels (a tile of a tiling window manager).
+    if let Some((w, h)) = std::env::var("NIRUAUDIO_SNAP_WINDOW").ok().and_then(|v| {
+        let (a, b) = v.split_once('x')?;
+        Some((a.trim().parse::<u32>().ok()?, b.trim().parse::<u32>().ok()?))
+    }) {
+        ed.set_toplevel();
+        ed.fit(w, h);
+    }
     // Let the needles settle and the reels turn a little.
     let mut spent = std::time::Duration::ZERO;
     for k in 0..40 {

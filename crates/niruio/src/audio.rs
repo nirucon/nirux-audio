@@ -281,6 +281,10 @@ struct Stats {
     cap_active: AtomicU64,
     /// Capture: ALSA underruns and drift corrections.
     cap_xruns: AtomicU64,
+    /// JACK: process callbacks that took longer than their period (our
+    /// own overruns; PipeWire's libjack does not report them through the
+    /// xrun callback).
+    late: AtomicU64,
 }
 
 impl Stats {
@@ -296,6 +300,7 @@ impl Stats {
             cap_peak: AtomicU32::new(0),
             cap_active: AtomicU64::new(0),
             cap_xruns: AtomicU64::new(0),
+            late: AtomicU64::new(0),
         })
     }
 }
@@ -667,6 +672,7 @@ extern "C" fn jack_process(nframes: u32, arg: *mut c_void) -> c_int {
         }
         let l = std::slice::from_raw_parts_mut(pl, n);
         let r = std::slice::from_raw_parts_mut(pr, n);
+        let t0 = mono_ns();
         let src: &mut Box<dyn Source> = &mut *sh.source.get();
         let dup: &mut Option<Duplex> = &mut *sh.dup.get();
         // Our input ports read other clients' (or the mixdown) buffers,
@@ -689,8 +695,27 @@ extern "C" fn jack_process(nframes: u32, arg: *mut c_void) -> c_int {
             Some(inp) => render_chunked(&mut **src, &sh.stats, Some(inp), dup.as_mut(), l, r),
             None => render_chunked(&mut **src, &sh.stats, None, None, l, r),
         }
+        // Longer than the period: the graph waited for us (an xrun the
+        // server counts against this client).
+        let rate = sh.stats.rate.load(Ordering::Relaxed).max(1) as u64;
+        if mono_ns().saturating_sub(t0) > nframes as u64 * 1_000_000_000 / rate {
+            sh.stats.late.fetch_add(1, Ordering::Relaxed);
+        }
     }
     0
+}
+
+/// CLOCK_MONOTONIC in nanoseconds (real-time safe: a vDSO call).
+fn mono_ns() -> u64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: a valid timespec out-pointer.
+    unsafe {
+        libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts);
+    }
+    ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
 }
 
 extern "C" fn jack_shutdown(arg: *mut c_void) {
@@ -2105,8 +2130,15 @@ impl Output {
         }
     }
 
+    /// Xruns: the backend's own count (ALSA recoveries, JACK's xrun
+    /// callback) or, with JACK, the process callbacks that overran their
+    /// period, whichever is larger (PipeWire's libjack does not call the
+    /// xrun callback for a client that is late; both may see one event).
     pub fn xruns(&self) -> u64 {
-        self.stats.xruns.load(Ordering::Relaxed)
+        self.stats
+            .xruns
+            .load(Ordering::Relaxed)
+            .max(self.stats.late.load(Ordering::Relaxed))
     }
 
     /// False after the JACK server shut down or ALSA failed for good. The
@@ -2927,6 +2959,61 @@ mod tests {
             (api.deactivate)(sink);
             (api.client_close)(sink);
         }
+    }
+
+    /// A source that overruns its period now and then (a heavy patch).
+    struct Late {
+        calls: u64,
+        every: u64,
+        sleep: Duration,
+        late: Arc<AtomicU64>,
+    }
+
+    impl Source for Late {
+        fn render(&mut self, l: &mut [f32], r: &mut [f32]) {
+            l.fill(0.0);
+            r.fill(0.0);
+            self.calls += 1;
+            if self.calls > 20 && self.calls % self.every == 0 {
+                self.late.fetch_add(1, Ordering::Relaxed);
+                std::thread::sleep(self.sleep);
+            }
+        }
+    }
+
+    /// Only against a private PipeWire (see the crate docs). PipeWire's
+    /// libjack did not report our own overruns through the xrun callback:
+    /// the app showed 0 xruns while pw-top counted 54 errors. A callback
+    /// that takes longer than its period counts now.
+    #[test]
+    fn jack_private_counts_our_own_overruns() {
+        if std::env::var("NIRUIO_TEST_JACK").as_deref() != Ok("1") {
+            eprintln!("NIRUIO_TEST_JACK not set: skipped");
+            return;
+        }
+        let late = Arc::new(AtomicU64::new(0));
+        let src = Late {
+            calls: 0,
+            every: 25,
+            sleep: Duration::from_millis(30),
+            late: late.clone(),
+        };
+        let o = Options {
+            backend: Backend::Jack,
+            buffer_frames: Some(256),
+            ..Options::instrument("niruio-xrun")
+        };
+        let out = Output::open(&o, Box::new(src)).unwrap();
+        std::thread::sleep(Duration::from_millis(2500));
+        let (n, x) = (late.load(Ordering::Relaxed), out.xruns());
+        eprintln!(
+            "{} at {} frames: {n} late callbacks, {x} xruns counted",
+            out.backend_name(),
+            out.buffer_frames()
+        );
+        assert!(n >= 5, "{n} late callbacks");
+        assert!(x >= n / 2 && x <= 3 * n, "{x} xruns for {n} late callbacks");
+        drop(out);
     }
 
     /// Keeps the largest input value seen on each side and the frames.

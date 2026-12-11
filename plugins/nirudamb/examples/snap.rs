@@ -19,6 +19,9 @@ fn row(key: &str, mask: u32, activity: u32, connected: bool) -> nirudamb::routin
 
 impl AppHooks for Example {
     fn state(&self) -> AppState {
+        // NIRUDAMB_SNAP_MIDI_OFF: as started with --midi none.
+        let off = std::env::var("NIRUDAMB_SNAP_MIDI_OFF").is_ok();
+        let row = |k: &str, m: u32, a: u32, c: bool| row(k, if off { 0 } else { m }, a, c);
         AppState {
             audio: "JACK (PIPEWIRE)  48000 HZ  256 FRAMES  (5.3 MS)".into(),
             devices: vec![
@@ -29,6 +32,8 @@ impl AppHooks for Example {
                 "ALSA  HDA Intel PCH: ALC257 Analog (plughw:0,0)".into(),
             ],
             device: 0,
+            devices_hidden: 3,
+            advanced: false,
             buffers: vec![64, 128, 256, 512, 1024, 2048],
             buffer: 2,
             midi_routes: vec![
@@ -38,6 +43,7 @@ impl AppHooks for Example {
                 row("Novation Launchkey 49: MIDI 1", 0b0001100, 0, false),
             ],
             midi_missing: false,
+            midi_off: off,
             inputs: vec![
                 "No input".into(),
                 "system (2 inputs, JACK)".into(),

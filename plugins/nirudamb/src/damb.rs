@@ -1638,9 +1638,10 @@ impl Damb {
             sc[scope::METER_DEN].set(self.tsig.1 as f32);
             let pk = sc[scope::PULSE_METER].get().max(pu.meter);
             sc[scope::PULSE_METER].set(pk);
+            // The voices' levels fall by themselves (a quarter second):
+            // a max with the shown value held the first hit for good.
             for v in 0..PULSE_VOICES {
-                let x = sc[scope::PULSE_VLEV + v].get().max(pu.vlev[v]);
-                sc[scope::PULSE_VLEV + v].set(x);
+                sc[scope::PULSE_VLEV + v].set(pu.vlev[v]);
             }
         }
     }

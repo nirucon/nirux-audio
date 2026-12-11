@@ -110,10 +110,15 @@ pub type LayoutFn = fn(&mut EditorSpec, f32, f32);
 /// The sizes the editor is drawn at (the gear menu offers the first six).
 pub const SCALE_STEPS: [f32; 9] = [0.75, 0.9, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
 
+/// The smallest scale a top-level window shrinks the editor to when not
+/// even the smallest step fits (a small tile of a tiling window manager).
+pub const MIN_FIT_SCALE: f32 = 0.5;
+
 /// The scale step for a top-level window of `device` pixels: the largest
 /// step at which the natural size fits, else the largest at which the
-/// minimum size fits, else the smallest step; never above `cap` (a scale
-/// the user chose in config.toml).
+/// minimum size fits, else the scale (in 0.05 steps, down to
+/// `MIN_FIT_SCALE`) at which the minimum size fits; never above `cap` (a
+/// scale the user chose in config.toml).
 pub fn choose_scale(
     natural: (f32, f32),
     min: (f32, f32),
@@ -131,7 +136,12 @@ pub fn choose_scale(
     steps()
         .rfind(|&s| fits(natural, s))
         .or_else(|| steps().rfind(|&s| fits(min, s)))
-        .unwrap_or(SCALE_STEPS[0])
+        .unwrap_or_else(|| {
+            // A tile smaller than the editor at its smallest step: shrink
+            // it to fit rather than cut it off.
+            let f = (w / min.0).min(h / min.1);
+            ((f * 20.0).floor() / 20.0).clamp(MIN_FIT_SCALE, SCALE_STEPS[0])
+        })
 }
 
 /// The logical size for `device` pixels at scale `s` (whole pixels, at
@@ -410,6 +420,8 @@ enum Look {
     Reels(i32),
     Header(String),
     Display(u64),
+    /// The page tabs: the page and what the mouse is over.
+    Tabs(usize, Option<Hit>),
 }
 
 pub struct Editor {
@@ -3171,7 +3183,7 @@ impl Editor {
         }
         // A zero-width tab row: the plugin draws its own tabs.
         if !self.spec.pages.is_empty() && self.spec.page_tabs.w > 0.0 {
-            let tl = Look::Header(format!("{}|{:?}", self.page, self.hover));
+            let tl = Look::Tabs(self.page, self.hover);
             if full || tl != self.tabs_look {
                 let r = self.spec.page_tabs.grow(1.0);
                 self.begin_region(r);
@@ -3181,8 +3193,11 @@ impl Editor {
                 dirty.push(r);
             }
         }
-        let widgets = self.spec.widgets.clone();
-        for (i, w) in widgets.iter().enumerate() {
+        // One widget at a time (a small copy, no allocation): the list
+        // itself is not cloned every frame.
+        for i in 0..self.spec.widgets.len() {
+            let wi = self.spec.widgets[i].clone();
+            let w = &wi;
             if !shown(&self.spec, w, i, self.page, modal) {
                 continue;
             }
@@ -4942,11 +4957,18 @@ mod tests {
         // The natural size does not fit at all: the minimum decides.
         assert_eq!(choose_scale(nat, min, (640, 420), None), 1.0);
         assert_eq!(choose_scale(nat, min, (640, 420), Some(0.9)), 0.9);
-        // Not even the minimum fits: the smallest step.
-        assert_eq!(choose_scale(nat, min, (300, 200), None), 0.75);
+        // Not even the minimum fits: shrunk to fit, in 0.05 steps, down
+        // to MIN_FIT_SCALE.
+        assert_eq!(choose_scale(nat, min, (430, 300), None), 0.7);
+        assert_eq!(choose_scale(nat, min, (300, 200), None), 0.5);
+        assert_eq!(choose_scale(nat, min, (100, 100), None), MIN_FIT_SCALE);
+        // A 700 x 450 tile and a 980 x 560 editor without a layout.
+        let s = choose_scale((980.0, 560.0), (980.0, 560.0), (700, 450), None);
+        assert_eq!(s, 0.7);
+        assert!(980.0 * s <= 700.0 && 560.0 * s <= 450.0);
         assert_eq!(logical_size((1900, 1040), 1.5, min), (1266.0, 693.0));
         assert_eq!(logical_size((640, 420), 1.0, min), (640.0, 420.0));
-        assert_eq!(logical_size((300, 200), 0.75, min), (600.0, 400.0));
+        assert_eq!(logical_size((300, 200), 0.5, min), (600.0, 400.0));
     }
 
     static LAYOUTS: std::sync::Mutex<Vec<(f32, f32)>> = std::sync::Mutex::new(Vec::new());

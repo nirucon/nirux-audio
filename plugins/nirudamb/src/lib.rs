@@ -10,6 +10,7 @@
 //! for playing a whole set live, in a DAW or as the standalone app.
 //! CLAP and VST3 instrument; main stereo out plus one stereo out per
 //! channel. The engines are the suite's own (see `niruaudio::engines`).
+pub mod app;
 pub mod channel;
 pub mod clockin;
 pub mod damb;
@@ -35,6 +36,8 @@ mod tests_p2_a;
 mod tests_p2_b;
 #[cfg(test)]
 mod tests_p2_c;
+#[cfg(test)]
+mod tests_p2_e;
 #[cfg(test)]
 mod tests_pulse;
 #[cfg(test)]
@@ -169,9 +172,11 @@ pub static STANDALONE: AtomicBool = AtomicBool::new(false);
 
 /// The app's first sound: a set list (`set`, a path) asked for on the
 /// command line plays its first patch (the last session is not loaded);
-/// otherwise the last session (`session`, its saved state), or the factory
-/// patch the app opens on. True when the engine should load the set's
-/// first patch as the set arrives (`Damb::load_on_bank`).
+/// otherwise the last session (`session`, its saved state); without one
+/// (a fresh start) the factory bank's first patch, Init ("the plain
+/// starting point"), with the Patch parameter on it so the LCD, LIVE and
+/// the patch arrows agree. True when the engine should load the bank's
+/// first patch as the bank arrives (`Damb::load_on_bank`).
 pub fn app_start(shared: &Shared, session: Option<&str>, set: Option<&str>) -> bool {
     if let Some(set) = set {
         shared.set_string(params::STR_SET, set);
@@ -183,14 +188,15 @@ pub fn app_start(shared: &Shared, session: Option<&str>, set: Option<&str>) -> b
             return false;
         }
     }
-    if let Some(t) = NiruDamb::factory_presets().get(1) {
+    if let Some(t) = NiruDamb::factory_presets().first() {
         let p = niruaudio::preset::parse_preset(&params::PARAMS, t, true);
         shared.apply(&p.values, &p.name, false);
         if let Some(d) = &p.data {
             shared.set_data_hex(d);
         }
     }
-    false
+    shared.set(params::PATCH, 0.0);
+    true
 }
 
 type Add<'a> = &'a mut dyn FnMut(Widget, u8);
@@ -1106,6 +1112,24 @@ impl Plugin for NiruDamb {
     }
     fn display_look(id: u32, shared: &Shared) -> u64 {
         ui::look(id, shared)
+    }
+    fn draw_display_overlay(
+        id: u32,
+        c: &mut Canvas,
+        rect: R,
+        shared: &Shared,
+        _pal: &Palette,
+    ) -> Vec<R> {
+        match id {
+            ui_pulse::PULSE => ui_pulse::overlay(c, rect, shared),
+            _ => Vec::new(),
+        }
+    }
+    fn display_overlay_look(id: u32, shared: &Shared) -> u64 {
+        match id {
+            ui_pulse::PULSE => ui_pulse::overlay_look(shared),
+            _ => 0,
+        }
     }
     fn display_mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
         ui::mouse(id, ev, x, y, rect, shared)

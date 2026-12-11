@@ -62,6 +62,10 @@ pub struct AppState {
     pub audio: String,
     pub devices: Vec<String>,
     pub device: usize,
+    /// Output devices left out of `devices` (raw hw: and HDMI) until
+    /// ADVANCED is on.
+    pub devices_hidden: usize,
+    pub advanced: bool,
     pub buffers: Vec<u32>,
     pub buffer: usize,
     /// The MIDI routing table: one row per device (connected ones first,
@@ -69,6 +73,8 @@ pub struct AppState {
     pub midi_routes: Vec<crate::routing::RouteRow>,
     /// No ALSA sequencer: no MIDI at all.
     pub midi_missing: bool,
+    /// Started with `--midi none`: no device is heard (each row shows off).
+    pub midi_off: bool,
     /// Audio inputs: entry 0 is "No input".
     pub inputs: Vec<String>,
     pub input: usize,
@@ -92,6 +98,8 @@ pub struct AppState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AppAction {
     Device(usize),
+    /// SETUP's ADVANCED: list every output device.
+    Advanced,
     Buffer(usize),
     /// Toggle a routing bit of a MIDI device (a row of
     /// `AppState::midi_routes`): 0..5 channels, 6 global, 7 on/off.
@@ -141,6 +149,9 @@ pub const INPUT_MODES: [&str; 4] = ["STEREO", "MONO", "LEFT", "RIGHT"];
 
 #[path = "ui_setup.rs"]
 mod setup;
+pub(crate) use setup::{
+    draw_route_table, look as setup_look, route_table_click, route_table_help, table_cell, TABLE_H,
+};
 #[cfg(test)]
 pub(crate) use setup::{route_cell, setup_layout};
 
@@ -1709,6 +1720,9 @@ pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, r: R, shared: &Shared) -> 
                     step(MASTER);
                     return true;
                 }
+            }
+            if id == SETUP {
+                return setup::wheel(dy, x, y, r);
             }
             if id == SCENES {
                 let l = scenes_layout(r);
