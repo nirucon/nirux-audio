@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 niruaudio.workspace = true
+niruio = { path = "../niruio" }
 libc = "0.2"
 # Decoders for importing mixes (all pure Rust), as NIRUSAMPLE uses them:
 # FLAC (Apache-2.0), Ogg Vorbis (MIT or Apache-2.0), MP3 (MIT or Apache-2.0).

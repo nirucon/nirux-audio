@@ -261,6 +261,7 @@ impl Engine {
 
     fn handle(&mut self, v: &[f32], note: &Note) {
         match note.kind {
+            NoteKind::Pressure(_) | NoteKind::PolyPressure { .. } | NoteKind::Program(_) => {}
             NoteKind::On { key, velocity } => self.note_on(v, key, velocity),
             NoteKind::Off { key, .. } => self.note_off(v, key),
             NoteKind::Choke { key } => {

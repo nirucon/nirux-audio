@@ -100,6 +100,28 @@ offline rendering). Parameters have units (dB, %, Hz, ms), skew, and can show
 | `dsp` | Ramps, biquads, one-poles, noise, denormal protection, 2x/4x oversampling |
 | `gui` | The NIRUX editor: theme, drawing, controls, menus, the X11 window |
 | `wrap` | CLAP, VST3 (single component) and LV2 (with an X11 UI and generated Turtle) |
+| `engines` | (feature `engines`) Sound engines shared by several plugins: `drone` (NIRUDRONE), `ensemble` (NIRUSOUNDSCAPES' choir, strings, brass and textures), `echo` (NIRUDELAY) and `modfx` (NIRUFX). The drone and the ensemble have `new_dry` for use inside a larger instrument (NIRUDAMB) |
+
+Standalone apps get their audio and MIDI from `crates/niruio`: JACK
+(PipeWire) or ALSA output with device and buffer choice, ALSA sequencer
+MIDI input with real port names, hot-plug, reconnection and activity
+counters, a lock-free event ring for the audio thread and a WAV recorder.
+Libraries are opened at run time.
+
+### The engine changing its own parameters
+
+A plugin whose audio thread moves a parameter itself (a scene morph, a
+keyswitch, a program change) calls `Shared::set_from_audio(i, v)`: it is
+lock-free, stores the value and marks it, and the CLAP wrapper sends the
+marked values to the host as parameter events after the block (VST3 hosts
+read the new value when they next ask). Keep the host's last value apart
+from the engine's own, so a stale value in a later slice of the same block
+changes nothing (see NIRUDAMB's `damb.rs`).
+
+Instruments also get `NoteKind::Pressure` (channel aftertouch),
+`NoteKind::PolyPressure` and `NoteKind::Program` (program change), from
+CLAP MIDI and the VST3 controller slots. A standalone app asks its window
+for full screen with `Shared::fullscreen_request` (2 on, 1 off).
 
 ## The preset browser
 

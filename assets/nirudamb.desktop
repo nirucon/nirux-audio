@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=NIRUDAMB
+GenericName=Dark Ambient Console
+Comment=Play dark ambient live: six layered channels, scenes and set lists
+Exec=@BIN@/nirudamb
+Icon=nirudamb
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+Keywords=ambient;drone;synthesizer;instrument;live;MIDI;dark;
+StartupWMClass=nirudamb

@@ -1,0 +1,710 @@
+//! NIRUDAMB ("niru dark ambient"): a dark ambient scene console.
+//!
+//! Six channels, each a source (a drone, a choir, strings, low brass, bowed
+//! metal, sub and tremor, six textures or your own sample) with its own
+//! strip (filter, drive, tape, pan, fader, two sends, mute and solo), a key
+//! range and a play mode, wandering slowly with Evolve. A master bus with a
+//! tempo delay, a large dark reverb, modulation, distortion, a synced sweep
+//! and tremolo, tape and the Darkness macro. Eight scenes per patch that
+//! morph over bars, keyswitches, MIDI learn, program changes and set lists
+//! for playing a whole set live, in a DAW or as the standalone app.
+//! CLAP and VST3 instrument; main stereo out plus one stereo out per
+//! channel. The engines are the suite's own (see `niruaudio::engines`).
+pub mod channel;
+pub mod damb;
+pub mod live;
+pub mod master;
+pub mod names;
+pub mod params;
+pub mod sampler;
+#[cfg(test)]
+mod tests;
+pub mod texture;
+pub mod ui;
+
+use damb::Damb;
+use live::Handoff;
+use niruaudio::gui::canvas::{Canvas, R};
+use niruaudio::gui::editor::{MouseEvent, ALL_PAGES};
+use niruaudio::gui::theme::Palette;
+use niruaudio::gui::{EditorSpec, Widget};
+use niruaudio::param::ParamInfo;
+use niruaudio::plugin::{AuxBus, Context, Plugin, PluginInfo, PluginKind};
+use niruaudio::shared::Shared;
+use params::*;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+pub use params::PARAMS;
+
+pub static FACTORY: &[&str] = &[
+    include_str!("../presets/01-init.toml"),
+    include_str!("../presets/02-blood-altar.toml"),
+    include_str!("../presets/03-bone-procession.toml"),
+    include_str!("../presets/04-ossuary-rite.toml"),
+    include_str!("../presets/05-black-mass-drone.toml"),
+    include_str!("../presets/06-event-horizon.toml"),
+    include_str!("../presets/07-sunless-void.toml"),
+    include_str!("../presets/08-dead-satellite.toml"),
+    include_str!("../presets/09-nebula-prayer.toml"),
+    include_str!("../presets/10-solar-wind.toml"),
+    include_str!("../presets/11-astral-tide.toml"),
+    include_str!("../presets/12-hall-of-mirrors.toml"),
+    include_str!("../presets/13-rain-on-the-precinct.toml"),
+    include_str!("../presets/14-night-shift.toml"),
+    include_str!("../presets/15-smoke-and-neon.toml"),
+    include_str!("../presets/16-foundry-hymn.toml"),
+    include_str!("../presets/17-chain-gang.toml"),
+    include_str!("../presets/18-reactor-floor.toml"),
+    include_str!("../presets/19-pump-station.toml"),
+    include_str!("../presets/20-cistern-mass.toml"),
+    include_str!("../presets/21-vaulted-dark.toml"),
+    include_str!("../presets/22-crypt-choir.toml"),
+    include_str!("../presets/23-polar-station.toml"),
+    include_str!("../presets/24-ice-shelf.toml"),
+    include_str!("../presets/25-whiteout.toml"),
+    include_str!("../presets/26-live-opening.toml"),
+    include_str!("../presets/27-live-descent.toml"),
+    include_str!("../presets/28-live-ritual-peak.toml"),
+    include_str!("../presets/29-live-afterglow.toml"),
+    include_str!("../presets/30-live-coda.toml"),
+];
+
+pub const INFO: PluginInfo = PluginInfo {
+    name: "NIRUDAMB",
+    slug: "nirudamb",
+    vendor: "NIRUX",
+    url: "https://github.com/nirucon/nirux-audio",
+    version: env!("CARGO_PKG_VERSION"),
+    description: "Dark ambient scene console: six layered channels, scenes and live sets",
+    clap_id: "io.github.nirucon.nirudamb",
+    clap_features: &["instrument", "synthesizer", "ambient", "stereo"],
+    vst3_cid: [
+        0x4e, 0x9d, 0x2a, 0x71, 0xb3, 0x5c, 0x48, 0x0f, 0x96, 0xe2, 0x17, 0xac, 0x5b, 0x83, 0xd4,
+        0x6a,
+    ],
+    vst3_category: "Instrument|Synth",
+    lv2_uri: "https://github.com/nirucon/nirux-audio/nirudamb",
+    lv2_class: "lv2:InstrumentPlugin",
+};
+
+pub const WIDTH_PX: f32 = 980.0;
+pub const HEIGHT_PX: f32 = 560.0;
+pub const TABS: R = R::new(28.0, 62.0, 924.0, 24.0);
+/// The body under the tabs.
+pub const BODY: R = R::new(0.0, 92.0, 980.0, 468.0);
+/// The wooden cheeks either side of the panel.
+pub const CHEEK_W: f32 = 22.0;
+
+pub const PAGES_PLUGIN: &[&str] = &[
+    "MIX", "CH 1", "CH 2", "CH 3", "CH 4", "CH 5", "CH 6", "MASTER", "SCENES",
+];
+pub const PAGES_APP: &[&str] = &[
+    "MIX", "CH 1", "CH 2", "CH 3", "CH 4", "CH 5", "CH 6", "MASTER", "SCENES", "LIVE", "SETUP",
+];
+pub const PAGE_MIX: u8 = 0;
+pub const PAGE_MASTER: u8 = 7;
+pub const PAGE_SCENES: u8 = 8;
+pub const PAGE_LIVE: u8 = 9;
+pub const PAGE_SETUP: u8 = 10;
+/// The scope slot holding the current page.
+pub const SCOPE_PAGE: usize = damb::scope::LEN;
+pub const SCOPE_LEN: usize = damb::scope::LEN + 8;
+
+/// Set by the standalone app before the editor is made: adds the LIVE and
+/// SETUP pages.
+pub static STANDALONE: AtomicBool = AtomicBool::new(false);
+
+type Add<'a> = &'a mut dyn FnMut(Widget, u8);
+
+fn knob(add: Add, p: usize, x: f32, y: f32, size: f32, label: &'static str, page: u8) {
+    add(
+        Widget::Knob {
+            param: p,
+            x,
+            y,
+            size,
+            label,
+        },
+        page,
+    );
+}
+
+/// A row of knobs in a group frame.
+#[allow(clippy::too_many_arguments)]
+fn knob_group(
+    add: Add,
+    x: f32,
+    y: f32,
+    w: f32,
+    label: &'static str,
+    items: &[(usize, &'static str)],
+    size: f32,
+    page: u8,
+) {
+    add(
+        Widget::Group {
+            rect: R::new(x, y, w, 104.0),
+            label,
+        },
+        page,
+    );
+    let pitch = w / items.len() as f32;
+    for (i, (p, l)) in items.iter().enumerate() {
+        knob(
+            add,
+            *p,
+            x + pitch * (i as f32 + 0.5),
+            y + 54.0,
+            size,
+            l,
+            page,
+        );
+    }
+}
+
+const CH_TITLES: [&str; CHANNELS] = [
+    "CHANNEL 1",
+    "CHANNEL 2",
+    "CHANNEL 3",
+    "CHANNEL 4",
+    "CHANNEL 5",
+    "CHANNEL 6",
+];
+
+fn channel_page(add: Add, c: usize) {
+    let page = 1 + c as u8;
+    let x0 = CHEEK_W + 10.0;
+    let wfull = WIDTH_PX - 2.0 * x0;
+    // Source row: the source, the voice (named per source), the sample.
+    add(
+        Widget::Group {
+            rect: R::new(x0, 100.0, wfull, 92.0),
+            label: CH_TITLES[c],
+        },
+        page,
+    );
+    add(
+        Widget::Switch {
+            param: ch(c, C_SOURCE),
+            rect: R::new(x0 + 12.0, 126.0, 560.0, 24.0),
+            label: "",
+        },
+        page,
+    );
+    add(
+        Widget::Display {
+            rect: R::new(x0 + 12.0, 158.0, 560.0, 26.0),
+            id: ui::VOICE + c as u32,
+        },
+        page,
+    );
+    add(
+        Widget::File {
+            slot: STR_SAMPLE + c,
+            rect: R::new(x0 + 588.0, 126.0, wfull - 600.0, 26.0),
+            label: "Sample",
+            exts: &["wav"],
+            library: "samples",
+            link: None,
+        },
+        page,
+    );
+    let y = 200.0;
+    knob_group(
+        add,
+        x0,
+        y,
+        wfull * 0.5 - 4.0,
+        "SOUND",
+        &[
+            (ch(c, C_PITCH), "Pitch"),
+            (ch(c, C_CHARACTER), "Character"),
+            (ch(c, C_MOTION), "Motion"),
+            (ch(c, C_EVOLVE), "Evolve"),
+            (ch(c, C_ATTACK), "Attack"),
+            (ch(c, C_RELEASE), "Release"),
+        ],
+        40.0,
+        page,
+    );
+    knob_group(
+        add,
+        x0 + wfull * 0.5 + 4.0,
+        y,
+        wfull * 0.5 - 4.0,
+        "TONE",
+        &[
+            (ch(c, C_LOWCUT), "Low Cut"),
+            (ch(c, C_CUTOFF), "Filter"),
+            (ch(c, C_DRIVE), "Drive"),
+            (ch(c, C_TAPE), "Tape"),
+        ],
+        40.0,
+        page,
+    );
+    let y = 312.0;
+    knob_group(
+        add,
+        x0,
+        y,
+        wfull * 0.5 - 4.0,
+        "MIX",
+        &[
+            (ch(c, C_LEVEL), "Level"),
+            (ch(c, C_PAN), "Pan"),
+            (ch(c, C_SEND_A), "Delay"),
+            (ch(c, C_SEND_B), "Reverb"),
+        ],
+        40.0,
+        page,
+    );
+    knob_group(
+        add,
+        x0 + wfull * 0.5 + 4.0,
+        y,
+        wfull * 0.5 - 4.0,
+        "KEYS",
+        &[
+            (ch(c, C_KEY_LO), "Key Low"),
+            (ch(c, C_KEY_HI), "Key High"),
+            (ch(c, C_VELOCITY), "Velocity"),
+            (ch(c, C_WHEEL), "Wheel"),
+        ],
+        40.0,
+        page,
+    );
+    let y = 424.0;
+    add(
+        Widget::Group {
+            rect: R::new(x0, y, wfull, 128.0),
+            label: "PLAY",
+        },
+        page,
+    );
+    add(
+        Widget::Switch {
+            param: ch(c, C_PLAY),
+            rect: R::new(x0 + 16.0, y + 34.0, 260.0, 24.0),
+            label: "Play mode",
+        },
+        page,
+    );
+    add(
+        Widget::Switch {
+            param: ch(c, C_OUT),
+            rect: R::new(x0 + 300.0, y + 34.0, 260.0, 24.0),
+            label: "Output",
+        },
+        page,
+    );
+    add(
+        Widget::Toggle {
+            param: ch(c, C_MUTE),
+            rect: R::new(x0 + 590.0, y + 34.0, 90.0, 24.0),
+            label: "Mute",
+        },
+        page,
+    );
+    add(
+        Widget::Toggle {
+            param: ch(c, C_SOLO),
+            rect: R::new(x0 + 696.0, y + 34.0, 90.0, 24.0),
+            label: "Solo",
+        },
+        page,
+    );
+    add(
+        Widget::Display {
+            rect: R::new(x0 + 16.0, y + 72.0, wfull - 32.0, 46.0),
+            id: ui::CH_INFO + c as u32,
+        },
+        page,
+    );
+}
+
+fn master_page(add: Add) {
+    let page = PAGE_MASTER;
+    let x0 = CHEEK_W + 10.0;
+    let wfull = WIDTH_PX - 2.0 * x0;
+    let half = wfull * 0.5 - 4.0;
+    let x1 = x0 + wfull * 0.5 + 4.0;
+    knob_group(
+        add,
+        x0,
+        100.0,
+        half,
+        "DELAY (SEND A)",
+        &[
+            (DELAY_TIME, "Time"),
+            (DELAY_FB, "Feedback"),
+            (DELAY_TONE, "Tone"),
+            (DELAY_RETURN, "Return"),
+        ],
+        40.0,
+        page,
+    );
+    knob_group(
+        add,
+        x1,
+        100.0,
+        half,
+        "REVERB (SEND B)",
+        &[
+            (REVERB_SIZE, "Size"),
+            (REVERB_DECAY, "Decay"),
+            (REVERB_TONE, "Tone"),
+            (REVERB_RETURN, "Return"),
+        ],
+        40.0,
+        page,
+    );
+    knob_group(
+        add,
+        x0,
+        212.0,
+        half,
+        "MOVEMENT",
+        &[
+            (SWEEP, "Sweep"),
+            (SWEEP_RATE, "Rate"),
+            (SWEEP_CENTER, "Center"),
+            (TREM, "Tremolo"),
+            (TREM_RATE, "Rate"),
+        ],
+        36.0,
+        page,
+    );
+    knob_group(
+        add,
+        x1,
+        212.0,
+        half,
+        "TAPE",
+        &[
+            (TAPE, "Saturate"),
+            (WOW, "Wow"),
+            (FLUTTER, "Flutter"),
+            (HISS, "Hiss"),
+        ],
+        40.0,
+        page,
+    );
+    knob_group(
+        add,
+        x0,
+        324.0,
+        half,
+        "COLOUR",
+        &[
+            (MOD, "Mod"),
+            (DIST, "Distort"),
+            (WIDTH, "Width"),
+            (SEED, "Seed"),
+        ],
+        40.0,
+        page,
+    );
+    knob_group(
+        add,
+        x1,
+        324.0,
+        half,
+        "OUTPUT",
+        &[(DARKNESS, "Darkness"), (MASTER, "Master")],
+        48.0,
+        page,
+    );
+    add(
+        Widget::Group {
+            rect: R::new(x0, 436.0, wfull, 116.0),
+            label: "MODES",
+        },
+        page,
+    );
+    add(
+        Widget::Switch {
+            param: DELAY_MODE,
+            rect: R::new(x0 + 16.0, 470.0, 270.0, 24.0),
+            label: "Delay mode",
+        },
+        page,
+    );
+    add(
+        Widget::Switch {
+            param: MOD_MODE,
+            rect: R::new(x0 + 310.0, 470.0, 190.0, 24.0),
+            label: "Mod mode",
+        },
+        page,
+    );
+    add(
+        Widget::Toggle {
+            param: LIMITER,
+            rect: R::new(x0 + 524.0, 470.0, 110.0, 24.0),
+            label: "Limiter",
+        },
+        page,
+    );
+    add(
+        Widget::Display {
+            rect: R::new(x0 + 16.0, 506.0, wfull - 32.0, 40.0),
+            id: ui::MASTER_INFO,
+        },
+        page,
+    );
+}
+
+fn scenes_page(add: Add) {
+    let page = PAGE_SCENES;
+    let x0 = CHEEK_W + 10.0;
+    let wfull = WIDTH_PX - 2.0 * x0;
+    add(
+        Widget::Display {
+            rect: R::new(x0, 100.0, 560.0, 452.0),
+            id: ui::SCENES,
+        },
+        page,
+    );
+    let xr = x0 + 572.0;
+    let wr = wfull - 572.0;
+    add(
+        Widget::Group {
+            rect: R::new(xr, 100.0, wr, 120.0),
+            label: "PERFORM",
+        },
+        page,
+    );
+    knob(add, PATCH, xr + wr * 0.17, 156.0, 40.0, "Patch", page);
+    knob(add, SCENE, xr + wr * 0.5, 156.0, 40.0, "Scene", page);
+    knob(add, MORPH, xr + wr * 0.83, 156.0, 40.0, "Morph", page);
+    add(
+        Widget::Group {
+            rect: R::new(xr, 228.0, wr, 324.0),
+            label: "MIDI",
+        },
+        page,
+    );
+    add(
+        Widget::Switch {
+            param: KS_ZONE,
+            rect: R::new(xr + 12.0, 262.0, wr - 24.0, 24.0),
+            label: "Keyswitch zone",
+        },
+        page,
+    );
+    add(
+        Widget::Switch {
+            param: PC_MODE,
+            rect: R::new(xr + 12.0, 312.0, wr - 24.0, 24.0),
+            label: "Program change",
+        },
+        page,
+    );
+    knob(add, MIDI_CH, xr + wr * 0.25, 392.0, 40.0, "MIDI Ch", page);
+    knob(add, TEMPO, xr + wr * 0.75, 392.0, 40.0, "Tempo", page);
+    add(
+        Widget::Display {
+            rect: R::new(xr + 12.0, 448.0, wr - 24.0, 96.0),
+            id: ui::LEARN,
+        },
+        page,
+    );
+}
+
+/// The editor layout (logical pixels).
+pub fn editor_spec() -> EditorSpec {
+    let app = STANDALONE.load(Ordering::Acquire);
+    let mut w: Vec<Widget> = Vec::new();
+    let mut pages: Vec<u8> = Vec::new();
+    {
+        let mut add = |wd: Widget, page: u8| {
+            w.push(wd);
+            pages.push(page);
+        };
+        add(
+            Widget::Display {
+                rect: R::new(0.0, BODY.y, CHEEK_W, BODY.h),
+                id: ui::CHEEK_L,
+            },
+            ALL_PAGES,
+        );
+        add(
+            Widget::Display {
+                rect: R::new(WIDTH_PX - CHEEK_W, BODY.y, CHEEK_W, BODY.h),
+                id: ui::CHEEK_R,
+            },
+            ALL_PAGES,
+        );
+        add(
+            Widget::Display {
+                rect: R::new(CHEEK_W, BODY.y, WIDTH_PX - 2.0 * CHEEK_W, BODY.h),
+                id: ui::MIX,
+            },
+            PAGE_MIX,
+        );
+        for c in 0..CHANNELS {
+            channel_page(&mut add, c);
+        }
+        master_page(&mut add);
+        scenes_page(&mut add);
+        if app {
+            add(
+                Widget::Display {
+                    rect: R::new(CHEEK_W, BODY.y, WIDTH_PX - 2.0 * CHEEK_W, BODY.h),
+                    id: ui::LIVE,
+                },
+                PAGE_LIVE,
+            );
+            add(
+                Widget::Display {
+                    rect: R::new(CHEEK_W, BODY.y, WIDTH_PX - 2.0 * CHEEK_W, BODY.h),
+                    id: ui::SETUP,
+                },
+                PAGE_SETUP,
+            );
+        }
+    }
+    EditorSpec {
+        width: WIDTH_PX,
+        height: HEIGHT_PX,
+        tagline: "DARK AMBIENT SCENE CONSOLE",
+        widgets: w,
+        pages: if app { PAGES_APP } else { PAGES_PLUGIN },
+        page_tabs: TABS,
+        page_slot: SCOPE_PAGE,
+        widget_page: pages,
+        ..Default::default()
+    }
+}
+
+pub struct NiruDamb {
+    pub damb: Damb,
+    pub shared: Arc<Shared>,
+    hand: Arc<Handoff>,
+    loader: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for NiruDamb {
+    fn drop(&mut self) {
+        self.hand.stop.store(true, Ordering::Release);
+        if let Some(t) = self.loader.take() {
+            let _ = t.join();
+        }
+        live::forget(&self.shared);
+    }
+}
+
+impl NiruDamb {
+    /// The loader thread's hand-off (for tests and the app).
+    pub fn handoff(&self) -> &Arc<Handoff> {
+        &self.hand
+    }
+}
+
+impl Plugin for NiruDamb {
+    fn info() -> &'static PluginInfo {
+        static I: PluginInfo = INFO;
+        &I
+    }
+    fn params() -> &'static [ParamInfo] {
+        &PARAMS
+    }
+    fn factory_presets() -> &'static [&'static str] {
+        FACTORY
+    }
+    fn editor() -> EditorSpec {
+        editor_spec()
+    }
+    fn kind() -> PluginKind {
+        PluginKind::Instrument
+    }
+    fn aux_outputs() -> &'static [&'static str] {
+        &["Ch 1", "Ch 2", "Ch 3", "Ch 4", "Ch 5", "Ch 6"]
+    }
+    fn data_len() -> usize {
+        DATA_LEN
+    }
+    fn strings() -> &'static [&'static str] {
+        &live::STRING_KEYS
+    }
+    fn preset_strings() -> &'static [usize] {
+        &[0, 1, 2, 3, 4, 5]
+    }
+    fn scope_len() -> usize {
+        SCOPE_LEN
+    }
+    fn note_names() -> &'static [(u8, &'static str)] {
+        &ui::NOTE_NAMES
+    }
+    fn new(sr: f32, _max_block: usize, shared: Arc<Shared>) -> Self {
+        let sr = sr.max(8000.0);
+        let hand = Arc::new(Handoff::new());
+        live::register(&shared, &hand);
+        let mut damb = Damb::new(sr, shared.clone(), hand.clone());
+        // The factory bank at once, so program changes work before the
+        // loader has looked at anything.
+        damb.bank = Some(Arc::new(live::factory_bank(FACTORY)));
+        let loader = {
+            let (s, h) = (shared.clone(), hand.clone());
+            std::thread::Builder::new()
+                .name("nirudamb-loader".into())
+                .spawn(move || live::run_loader(s, h, FACTORY))
+                .ok()
+        };
+        NiruDamb {
+            damb,
+            shared,
+            hand,
+            loader,
+        }
+    }
+    fn reset(&mut self) {
+        self.damb.reset();
+    }
+    fn process(&mut self, values: &[f32], ctx: &Context, l: &mut [f32], r: &mut [f32]) {
+        self.damb
+            .process(values, &ctx.transport, ctx.notes, l, r, &mut []);
+    }
+    fn process_aux(
+        &mut self,
+        values: &[f32],
+        ctx: &Context,
+        l: &mut [f32],
+        r: &mut [f32],
+        aux: &mut [AuxBus],
+    ) {
+        self.damb
+            .process(values, &ctx.transport, ctx.notes, l, r, aux);
+    }
+    fn draw_display(id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
+        ui::draw(id, c, rect, shared, pal);
+    }
+    fn draw_display_background(id: u32, c: &mut Canvas, rect: R, pal: &Palette) {
+        ui::draw_background(id, c, rect, pal);
+    }
+    fn display_look(id: u32, shared: &Shared) -> u64 {
+        ui::look(id, shared)
+    }
+    fn display_mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
+        ui::mouse(id, ev, x, y, rect, shared)
+    }
+    fn display_key(ev: &niruaudio::gui::keys::KeyEvent, shared: &Shared) -> bool {
+        ui::key(ev, shared)
+    }
+    fn display_help(id: u32, x: f32, y: f32, rect: R, shared: &Shared) -> Option<String> {
+        ui::help(id, x, y, rect, shared)
+    }
+    fn frame_rate(shared: &Shared) -> u32 {
+        ui::frame_rate(shared)
+    }
+    fn tail_samples(&self) -> u32 {
+        (self.damb.tail_s() * self.shared.sample_rate.get()).min(u32::MAX as f32 / 2.0) as u32
+    }
+    fn busy(&self) -> bool {
+        // The hiss fading out, a tail ringing after a patch change.
+        !self.damb.idle()
+    }
+}
+
+niruaudio::export_plugin!(NiruDamb);

@@ -19,3 +19,5 @@ miniz_oxide = "0.8"
 [features]
 # Editor pictures without a window (development only).
 snap = ["tiny-skia/png-format"]
+# Sound engines shared by several plugins (src/engines).
+engines = []

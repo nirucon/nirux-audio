@@ -9,12 +9,15 @@ logical pixels.
 
 ## Architecture
 
+Since 0.18 the engine lives in the kit (`niruaudio::engines::drone`, feature
+`engines`) so NIRUDAMB plays it too; the plugin re-exports it unchanged.
+
 | File | Contents |
 | --- | --- |
-| `src/params.rs` | The parameter table (30 rows, append only, each with a hover help line) and the choice lists |
-| `src/engine.rs` | Notes and voices, the four layers per note, the global wind, walks, tide and events, the filter, the block loop |
-| `src/dsp.rs` | Small parts: soft clip, fast sine, hash and random generator, the slow random walk, the SVF, the modal resonator |
-| `src/fx.rs` | Tape drive, tape age and wow, width and the drone's own space (copied from NIRUSAMPLE, see below) |
+| `crates/niruaudio/src/engines/drone/params.rs` | The parameter table (30 rows, append only, each with a hover help line) and the choice lists |
+| `crates/niruaudio/src/engines/drone/engine.rs` | Notes and voices, the four layers per note, the global wind, walks, tide and events, the filter, the block loop |
+| `crates/niruaudio/src/engines/drone/dsp.rs` | Small parts: soft clip, fast sine, hash and random generator, the slow random walk, the SVF, the modal resonator |
+| `crates/niruaudio/src/engines/drone/fx.rs` | Tape drive, tape age and wow, width and the drone's own space (copied from NIRUSAMPLE, see below) |
 | `src/display.rs` | The life screen: what the audio thread publishes, the still background, the moving picture, hover help |
 | `src/lib.rs` | Plugin info, presets, the editor layout, the `Plugin` implementation |
 | `src/tests.rs` | Engine tests (see below) and a listening aid that writes the presets as WAV files |

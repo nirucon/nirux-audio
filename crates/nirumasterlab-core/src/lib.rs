@@ -43,7 +43,8 @@ pub mod mp4tag;
 pub mod offline;
 pub mod opustag;
 pub mod os;
-pub mod output;
+/// Audio output, now in the shared `niruio` crate (NIRUDAMB uses it too).
+pub use niruio::audio as output;
 pub mod package;
 pub mod params;
 pub mod pdf;

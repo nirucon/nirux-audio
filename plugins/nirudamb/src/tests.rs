@@ -1,0 +1,1203 @@
+#![allow(clippy::needless_range_loop)]
+use super::*;
+use niruaudio::plugin::{new_shared, Note, NoteKind, Transport};
+
+const SR: f32 = 48000.0;
+
+pub(crate) fn instance(sr: f32) -> NiruDamb {
+    let shared = new_shared::<NiruDamb>();
+    NiruDamb::new(sr, 1024, shared)
+}
+
+pub(crate) fn defaults() -> Vec<f32> {
+    PARAMS.iter().map(|p| p.default).collect()
+}
+
+fn on(key: u8, vel: f32) -> NoteKind {
+    NoteKind::On { key, velocity: vel }
+}
+
+fn off(key: u8) -> NoteKind {
+    NoteKind::Off { key, velocity: 0.0 }
+}
+
+/// Render `n` samples in blocks, with notes at sample positions.
+pub(crate) fn render_blocks(
+    p: &mut NiruDamb,
+    v: &[f32],
+    events: &[(usize, NoteKind)],
+    n: usize,
+    blocks: &[usize],
+    t: Transport,
+) -> (Vec<f32>, Vec<f32>) {
+    let mut l = vec![0.0; n];
+    let mut r = vec![0.0; n];
+    let mut pos = 0;
+    let mut bi = 0;
+    let mut notes: Vec<Note> = Vec::new();
+    while pos < n {
+        let len = blocks[bi % blocks.len()].min(n - pos);
+        bi += 1;
+        let end = pos + len;
+        notes.clear();
+        for (at, kind) in events {
+            if *at >= pos && *at < end {
+                notes.push(Note {
+                    offset: (at - pos) as u32,
+                    kind: *kind,
+                    channel: 0,
+                });
+            }
+        }
+        let mut tt = t;
+        if let Some(b) = t.beats {
+            tt.beats = Some(b + pos as f64 / SR as f64 * t.bpm() / 60.0);
+        }
+        p.damb
+            .process(v, &tt, &notes, &mut l[pos..end], &mut r[pos..end], &mut []);
+        pos = end;
+    }
+    (l, r)
+}
+
+pub(crate) fn render(
+    p: &mut NiruDamb,
+    v: &[f32],
+    events: &[(usize, NoteKind)],
+    n: usize,
+) -> (Vec<f32>, Vec<f32>) {
+    render_blocks(p, v, events, n, &[256], Transport::default())
+}
+
+pub(crate) fn rms(x: &[f32]) -> f32 {
+    (x.iter().map(|s| (*s as f64) * (*s as f64)).sum::<f64>() / x.len().max(1) as f64).sqrt() as f32
+}
+
+fn db(x: f32) -> f32 {
+    20.0 * x.max(1e-9).log10()
+}
+
+fn peak(x: &[f32]) -> f32 {
+    x.iter().fold(0.0f32, |a, s| a.max(s.abs()))
+}
+
+/// Only channel `c` playing, as source `src` voice `voice`.
+fn solo_values(c: usize, src: usize, voice: usize) -> Vec<f32> {
+    let mut v = defaults();
+    for k in 0..CHANNELS {
+        v[ch(k, C_MUTE)] = if k == c { 0.0 } else { 1.0 };
+    }
+    v[ch(c, C_SOURCE)] = src as f32;
+    v[ch(c, C_VOICE)] = voice as f32;
+    v[ch(c, C_ATTACK)] = 200.0;
+    v
+}
+
+#[test]
+fn silence_without_notes() {
+    let mut p = instance(SR);
+    let v = defaults();
+    let (l, r) = render(&mut p, &v, &[], 48000);
+    assert!(
+        peak(&l) < 1e-4 && peak(&r) < 1e-4,
+        "{} {}",
+        peak(&l),
+        peak(&r)
+    );
+}
+
+#[test]
+fn every_source_and_voice_sounds() {
+    let mut report = String::new();
+    let mut bad = Vec::new();
+    for src in 0..SRC_SAMPLE {
+        for voice in 0..6 {
+            let mut p = instance(SR);
+            let v = solo_values(0, src, voice);
+            let n = (SR * 4.0) as usize;
+            let (l, r) = render(&mut p, &v, &[(0, on(48, 0.8)), (n / 2, off(48))], n);
+            assert!(l.iter().chain(r.iter()).all(|s| s.is_finite()));
+            let body = rms(&l[n / 4..n / 2]);
+            let pk = peak(&l).max(peak(&r));
+            report += &format!(
+                "{:8} {:12} rms {:6.1} dB peak {:6.1} dB\n",
+                SOURCES[src],
+                VOICE_NAMES[src][voice],
+                db(body),
+                db(pk)
+            );
+            let sparse = src == SRC_TEXTURE && voice == 3;
+            if (!sparse && db(body) < -45.0) || db(pk) < -40.0 || pk > 1.01 {
+                bad.push(format!("{} {}", SOURCES[src], VOICE_NAMES[src][voice]));
+            }
+        }
+    }
+    eprintln!("{report}");
+    assert!(bad.is_empty(), "silent or clipping: {bad:?}");
+}
+
+/// Writes WAVs to listen to (NIRUDAMB_LISTEN=dir).
+#[test]
+fn listen() {
+    let Ok(dir) = std::env::var("NIRUDAMB_LISTEN") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for src in 0..SRC_SAMPLE {
+        for voice in 0..6 {
+            let mut p = instance(SR);
+            let mut v = solo_values(0, src, voice);
+            v[ch(0, C_ATTACK)] = 1500.0;
+            let n = (SR * 10.0) as usize;
+            let ev = [
+                (0, on(43, 0.8)),
+                (SR as usize * 3, on(50, 0.7)),
+                (SR as usize * 6, off(43)),
+                (SR as usize * 6, off(50)),
+            ];
+            let (l, r) = render(&mut p, &v, &ev, n);
+            let name = format!("{}-{}-{}.wav", src, SOURCES[src], VOICE_NAMES[src][voice])
+                .replace(' ', "_");
+            std::fs::write(
+                dir.join(name),
+                niruaudio::wav::write(SR as u32, 16, false, &[l, r]),
+            )
+            .unwrap();
+        }
+    }
+    for (i, t) in FACTORY.iter().enumerate() {
+        let pr = niruaudio::preset::parse_preset(&PARAMS, t, true);
+        let mut p = instance(SR);
+        if let Some(d) = &pr.data {
+            p.shared.set_data_hex(d);
+        }
+        let n = (SR * 20.0) as usize;
+        let ev = [
+            (0, on(36, 0.8)),
+            (0, on(43, 0.7)),
+            (SR as usize * 4, on(48, 0.7)),
+            (SR as usize * 12, off(36)),
+            (SR as usize * 12, off(43)),
+            (SR as usize * 12, off(48)),
+        ];
+        let (l, r) = render(&mut p, &pr.values, &ev, n);
+        let name = format!("preset-{:02}-{}.wav", i + 1, pr.name).replace(' ', "_");
+        std::fs::write(
+            dir.join(name),
+            niruaudio::wav::write(SR as u32, 16, false, &[l, r]),
+        )
+        .unwrap();
+    }
+}
+
+// ------------------------------------------------------------------ helpers
+
+const RELEASE_BUILD: bool = !cfg!(debug_assertions);
+
+fn secs(s: f32) -> usize {
+    (s * SR) as usize
+}
+
+fn max_jump(x: &[f32]) -> f32 {
+    x.windows(2).fold(0.0f32, |a, w| a.max((w[1] - w[0]).abs()))
+}
+
+fn preset_values(name: &str) -> (Vec<f32>, Option<String>) {
+    for t in FACTORY.iter() {
+        let p = niruaudio::preset::parse_preset(&PARAMS, t, true);
+        if p.name == name {
+            return (p.values, p.data);
+        }
+    }
+    panic!("no preset {name}");
+}
+
+fn with_preset(name: &str) -> (NiruDamb, Vec<f32>) {
+    let (v, d) = preset_values(name);
+    let p = instance(SR);
+    p.shared.apply(&v, name, false);
+    if let Some(d) = d {
+        p.shared.set_data_hex(&d);
+    }
+    (p, v)
+}
+
+fn held(p: &NiruDamb, c: usize) -> f32 {
+    p.shared.scope[damb::scope::CH + c * damb::scope::CH_STRIDE + 2].get()
+}
+
+fn chord(at: usize, keys: &[u8]) -> Vec<(usize, NoteKind)> {
+    keys.iter().map(|k| (at, on(*k, 0.8))).collect()
+}
+
+fn release(at: usize, keys: &[u8]) -> Vec<(usize, NoteKind)> {
+    keys.iter().map(|k| (at, off(*k))).collect()
+}
+
+/// Counts heap allocations per thread, to check the audio path.
+mod alloc_count {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    thread_local! {
+        static COUNT: Cell<u64> = const { Cell::new(0) };
+    }
+
+    struct Counting;
+
+    // SAFETY: forwards to the system allocator; the counter is a
+    // const-initialised thread-local Cell.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+            let _ = COUNT.try_with(|c| c.set(c.get() + 1));
+            System.alloc(l)
+        }
+        unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+            let _ = COUNT.try_with(|c| c.set(c.get() + 1));
+            System.dealloc(p, l)
+        }
+        unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
+            let _ = COUNT.try_with(|c| c.set(c.get() + 1));
+            System.realloc(p, l, n)
+        }
+    }
+
+    #[global_allocator]
+    static A: Counting = Counting;
+
+    pub fn this_thread() -> u64 {
+        COUNT.with(|c| c.get())
+    }
+}
+
+// ------------------------------------------------------------------ playing
+
+#[test]
+fn any_block_size_renders_the_same_samples() {
+    let (mut a, v) = with_preset("Blood Altar");
+    let (mut b, _) = with_preset("Blood Altar");
+    let mut ev = chord(100, &[36, 43, 48]);
+    ev.push((secs(0.5), on(2, 0.9))); // keyswitch: scene 3
+    ev.extend(release(secs(1.5), &[36, 43, 48]));
+    let t = Transport {
+        playing: true,
+        tempo: 90.0,
+        beats: Some(0.0),
+        ..Default::default()
+    };
+    let (la, ra) = render_blocks(&mut a, &v, &ev, secs(2.5), &[256], t);
+    let (lb, rb) = render_blocks(&mut b, &v, &ev, secs(2.5), &[17, 64, 333, 1, 1024], t);
+    assert!(la.iter().any(|s| s.abs() > 1e-3));
+    // The same sound (control changes land on the same 64-sample grid;
+    // only rounding inside a split chunk differs).
+    let diff: Vec<f32> = la
+        .iter()
+        .zip(&lb)
+        .chain(ra.iter().zip(&rb))
+        .map(|(a, b)| a - b)
+        .collect();
+    let sig: Vec<f32> = la.iter().chain(&ra).cloned().collect();
+    let d = db(rms(&diff)) - db(rms(&sig));
+    eprintln!("block sizes differ {d:.1} dB below the signal");
+    assert!(d < -80.0, "{d}");
+}
+
+#[test]
+fn every_sample_rate_stays_finite_and_below_full_scale() {
+    for sr in [44100.0, 48000.0, 88200.0, 96000.0, 192000.0] {
+        let (v, d) = preset_values("Black Mass Drone");
+        let mut p = instance(sr);
+        p.shared.apply(&v, "x", false);
+        if let Some(d) = d {
+            p.shared.set_data_hex(&d);
+        }
+        let n = (sr * 3.0) as usize;
+        let ev: Vec<_> = [24u8, 31, 36, 43, 48, 60, 72, 84]
+            .iter()
+            .map(|k| (0, on(*k, 1.0)))
+            .collect();
+        let mut v2 = v.clone();
+        for c in 0..CHANNELS {
+            v2[ch(c, C_MUTE)] = 0.0;
+            v2[ch(c, C_LEVEL)] = 6.0;
+            v2[ch(c, C_DRIVE)] = 100.0;
+        }
+        v2[DIST] = 100.0;
+        v2[MASTER] = 6.0;
+        let mut l = vec![0.0; n];
+        let mut r = vec![0.0; n];
+        let notes: Vec<Note> = ev
+            .iter()
+            .map(|(at, k)| Note {
+                offset: *at as u32,
+                kind: *k,
+                channel: 0,
+            })
+            .collect();
+        let mut pos = 0;
+        let mut first = true;
+        while pos < n {
+            let end = (pos + 512).min(n);
+            let ns: &[Note] = if first { &notes } else { &[] };
+            first = false;
+            p.damb.process(
+                &v2,
+                &Transport::default(),
+                ns,
+                &mut l[pos..end],
+                &mut r[pos..end],
+                &mut [],
+            );
+            pos = end;
+        }
+        assert!(l.iter().chain(&r).all(|s| s.is_finite()), "{sr}");
+        let pk = peak(&l).max(peak(&r));
+        assert!(pk <= 0.98, "{sr}: peak {pk}");
+        assert!(pk > 0.1, "{sr}: peak {pk}");
+    }
+}
+
+#[test]
+fn key_ranges_split_the_keyboard() {
+    let mut v = solo_values(0, SRC_DRONE, 0);
+    v[ch(0, C_KEY_HI)] = 47.0; // B2
+    let mut p = instance(SR);
+    let (l, _) = render(&mut p, &v, &[(0, on(60, 0.8))], secs(1.5));
+    assert!(
+        peak(&l) < 1e-4,
+        "a key above the range sounds: {}",
+        peak(&l)
+    );
+    let mut p = instance(SR);
+    let (l, _) = render(&mut p, &v, &[(0, on(40, 0.8))], secs(1.5));
+    assert!(peak(&l) > 1e-3);
+}
+
+fn level_after(v: &[f32], ev: &[(usize, NoteKind)], at: f32) -> f32 {
+    let mut p = instance(SR);
+    let (l, _) = render(&mut p, v, ev, secs(at + 0.5));
+    db(rms(&l[secs(at)..]))
+}
+
+#[test]
+fn gate_latch_and_one_shot_play_as_named() {
+    let mut v = solo_values(0, SRC_DRONE, 0);
+    v[ch(0, C_ATTACK)] = 50.0;
+    v[ch(0, C_RELEASE)] = 300.0;
+    v[ch(0, C_SEND_A)] = 0.0;
+    v[ch(0, C_SEND_B)] = 0.0;
+    let ev = [(0, on(48, 0.8)), (secs(1.0), off(48))];
+    // Gate: gone after the release.
+    assert!(level_after(&v, &ev, 3.0) < -70.0);
+    // Latch: still playing after the key is up; the next press stops it.
+    v[ch(0, C_PLAY)] = 1.0;
+    assert!(level_after(&v, &ev, 3.0) > -40.0);
+    let ev2 = [
+        (0, on(48, 0.8)),
+        (secs(1.0), off(48)),
+        (secs(1.5), on(48, 0.8)),
+        (secs(1.6), off(48)),
+    ];
+    assert!(level_after(&v, &ev2, 4.0) < -70.0);
+    // One-shot: plays its attack and releases by itself.
+    v[ch(0, C_PLAY)] = 2.0;
+    let ev3 = [(0, on(48, 0.8)), (secs(0.01), off(48))];
+    let mut p = instance(SR);
+    let (l, _) = render(&mut p, &v, &ev3, secs(3.0));
+    assert!(peak(&l[..secs(0.5)]) > 1e-3);
+    assert!(db(rms(&l[secs(2.5)..])) < -70.0);
+}
+
+#[test]
+fn the_sustain_pedal_holds_until_it_lifts() {
+    let mut v = solo_values(0, SRC_DRONE, 0);
+    v[ch(0, C_ATTACK)] = 50.0;
+    v[ch(0, C_RELEASE)] = 300.0;
+    v[ch(0, C_SEND_A)] = 0.0;
+    v[ch(0, C_SEND_B)] = 0.0;
+    let ped = |on_: bool| NoteKind::Cc(64, if on_ { 1.0 } else { 0.0 });
+    let ev = [(0, ped(true)), (10, on(48, 0.8)), (secs(0.5), off(48))];
+    assert!(level_after(&v, &ev, 2.0) > -40.0);
+    let ev2 = [
+        (0, ped(true)),
+        (10, on(48, 0.8)),
+        (secs(0.5), off(48)),
+        (secs(1.0), ped(false)),
+    ];
+    assert!(level_after(&v, &ev2, 3.0) < -70.0);
+}
+
+#[test]
+fn keyswitches_pick_scenes_and_mute_channels() {
+    let (mut p, v) = with_preset("Blood Altar");
+    // C-1 + 2: scene 3. C-1 + 12: mute channel 1.
+    let ev = [
+        (0, on(2, 0.9)),
+        (100, off(2)),
+        (200, on(12, 0.9)),
+        (300, off(12)),
+    ];
+    render(&mut p, &v, &ev, 4096);
+    assert_eq!(p.shared.get(SCENE), 2.0);
+    assert_eq!(p.shared.get(ch(0, C_MUTE)), 1.0);
+    // Keyswitches make no sound of their own.
+    let (mut p, v) = with_preset("Blood Altar");
+    let (l, _) = render(&mut p, &v, &ev, secs(1.0));
+    assert!(peak(&l) < 1e-4);
+}
+
+#[test]
+fn a_scene_morphs_over_its_bars() {
+    let (mut p, mut v) = with_preset("Blood Altar");
+    v[MORPH] = 3.0; // 1 bar
+    let t = Transport {
+        playing: true,
+        tempo: 120.0,
+        beats: Some(0.0),
+        ..Default::default()
+    };
+    // Scene 3 raises Darkness from 55 to 70 over one bar (2 s).
+    let mut v2 = v.clone();
+    v2[SCENE] = 2.0;
+    render_blocks(&mut p, &v, &[], 4800, &[480], t);
+    render_blocks(&mut p, &v2, &[], secs(1.0), &[480], t);
+    let mid = p.shared.get(DARKNESS);
+    assert!(mid > 56.0 && mid < 69.0, "halfway {mid}");
+    render_blocks(&mut p, &v2, &[], secs(1.5), &[480], t);
+    assert!((p.shared.get(DARKNESS) - 70.0).abs() < 0.01);
+    assert_eq!(
+        p.shared.get(ch(4, C_MUTE)),
+        0.0,
+        "scene 3 unmutes channel 5"
+    );
+}
+
+#[test]
+fn a_program_change_switches_the_patch() {
+    let (mut p, v) = with_preset("Blood Altar");
+    render(&mut p, &v, &[(0, NoteKind::Program(5))], 4096);
+    assert_eq!(p.shared.get(PATCH), 5.0);
+    let (want, _) = preset_values("Event Horizon");
+    assert_eq!(p.shared.get(ch(0, C_SOURCE)), want[ch(0, C_SOURCE)]);
+    assert_eq!(p.shared.get(DARKNESS), want[DARKNESS]);
+}
+
+/// Patch and scene changes as fast as a player can make them, while
+/// notes play: no clicks, no gaps, no stuck notes, nothing allocated.
+#[test]
+fn rapid_patch_and_scene_changes_stay_clean() {
+    let len = if RELEASE_BUILD { 24.0 } else { 6.0 };
+    let (mut p, v) = with_preset("Init");
+    let mut ev = Vec::new();
+    let mut t = 0.3;
+    let mut k = 0usize;
+    while t < len - 2.0 {
+        let at = secs(t);
+        let key = 36 + (k % 24) as u8;
+        ev.push((at, on(key, 0.8)));
+        ev.push((at + secs(0.4), off(key)));
+        match k % 4 {
+            0 => ev.push((at + secs(0.05), NoteKind::Program((k / 4 % 6) as u8 + 1))),
+            1 => ev.push((at + secs(0.05), on((k % 8) as u8, 0.9))),
+            2 => ev.push((at + secs(0.05), on(10 + (k % 2) as u8, 0.9))),
+            _ => ev.push((at + secs(0.05), on(8 + (k % 2) as u8, 0.9))),
+        }
+        t += 0.17;
+        k += 1;
+    }
+    // A chord held all the way through.
+    ev.extend(chord(secs(0.1), &[48, 55]));
+    ev.extend(release(secs(len - 2.0), &[48, 55]));
+    ev.sort_by_key(|e| e.0);
+    let tr = Transport {
+        playing: true,
+        tempo: 100.0,
+        beats: Some(0.0),
+        ..Default::default()
+    };
+    // Warm up so the first allocations (none expected) are out of the way.
+    render_blocks(&mut p, &v, &[], 4096, &[256], tr);
+    let mut l = vec![0.0; secs(len)];
+    let mut r = vec![0.0; secs(len)];
+    let mut notes: Vec<Note> = Vec::with_capacity(256);
+    let before = alloc_count::this_thread();
+    let mut pos = 0;
+    let mut ei = 0;
+    let n = l.len();
+    while pos < n {
+        let end = (pos + 256).min(n);
+        notes.clear();
+        while ei < ev.len() && ev[ei].0 < end {
+            notes.push(Note {
+                offset: (ev[ei].0.max(pos) - pos) as u32,
+                kind: ev[ei].1,
+                channel: 0,
+            });
+            ei += 1;
+        }
+        let mut tt = tr;
+        tt.beats = Some(pos as f64 / SR as f64 * 100.0 / 60.0);
+        let a0 = alloc_count::this_thread();
+        p.damb
+            .process(&v, &tt, &notes, &mut l[pos..end], &mut r[pos..end], &mut []);
+        if alloc_count::this_thread() != a0 {
+            eprintln!(
+                "allocation in the block at {pos}: {:?}",
+                notes.iter().map(|n| n.kind).collect::<Vec<_>>()
+            );
+        }
+        pos = end;
+    }
+    let allocs = alloc_count::this_thread() - before;
+    assert_eq!(allocs, 0, "the audio path allocated {allocs} times");
+    assert!(l.iter().chain(&r).all(|s| s.is_finite()));
+    assert!(peak(&l).max(peak(&r)) < 0.99);
+    // Gaps: every 50 ms window while the chord is held has sound.
+    let quiet = l[secs(2.0)..secs(len - 2.0)]
+        .chunks(secs(0.05))
+        .map(|w| db(rms(w)))
+        .fold(0.0f32, f32::min);
+    assert!(quiet > -50.0, "a gap: {quiet} dB");
+    // Clicks: no step steeper than what the patches make when held still.
+    let mut natural = 0.0f32;
+    for name in [
+        "Init",
+        "Blood Altar",
+        "Bone Procession",
+        "Ossuary Rite",
+        "Black Mass Drone",
+        "Event Horizon",
+        "Sunless Void",
+    ] {
+        let (mut q, v) = with_preset(name);
+        let mut ev = chord(0, &[48, 55]);
+        ev.extend(chord(secs(0.5), &[36, 43, 60]));
+        let (a, b) = render(&mut q, &v, &ev, secs(4.0));
+        natural = natural
+            .max(max_jump(&a[secs(2.0)..]))
+            .max(max_jump(&b[secs(2.0)..]));
+    }
+    let jump = max_jump(&l).max(max_jump(&r));
+    eprintln!("rapid changes: steepest step {jump:.4}, held patches {natural:.4}, quietest window {quiet:.1} dB");
+    assert!(jump < 1.5 * natural + 0.002, "a click: {jump} vs {natural}");
+    // Stuck notes: everything released and silent at last.
+    let mut tail = 0.0f32;
+    for _ in 0..((if RELEASE_BUILD { 75.0 } else { 40.0 }) * SR / 4096.0) as usize {
+        let mut a = vec![0.0; 4096];
+        let mut b = vec![0.0; 4096];
+        p.damb
+            .process(&v, &Transport::default(), &[], &mut a, &mut b, &mut []);
+        tail = peak(&a).max(peak(&b));
+    }
+    for c in 0..CHANNELS {
+        assert_eq!(held(&p, c), 0.0, "channel {} holds notes", c + 1);
+    }
+    assert!(tail < 1e-4, "still sounding: {tail}");
+}
+
+#[test]
+fn panic_stops_everything() {
+    let (mut p, v) = with_preset("Blood Altar");
+    render(&mut p, &v, &chord(0, &[36, 48, 55]), secs(2.0));
+    p.damb.panic_pending = true;
+    render(&mut p, &v, &[], secs(0.1));
+    for c in 0..CHANNELS {
+        assert_eq!(held(&p, c), 0.0);
+    }
+}
+
+#[test]
+fn midi_learn_maps_a_controller() {
+    let (mut p, v) = with_preset("Init");
+    // Learn CC 20 for Darkness: the editor arms it, the next CC takes it.
+    p.shared.scope[damb::scope::LEARN].set((DARKNESS + 1) as f32);
+    let cc = |n: u8, x: f32| NoteKind::Cc(n, x);
+    render(&mut p, &v, &[(0, cc(20, 0.5))], 1024);
+    assert_eq!(p.shared.scope[damb::scope::LEARN].get(), 0.0);
+    render(&mut p, &v, &[(0, cc(20, 1.0))], 1024);
+    assert!(
+        (p.shared.get(DARKNESS) - 100.0).abs() < 0.5,
+        "{}",
+        p.shared.get(DARKNESS)
+    );
+    // A patch change keeps the learned controller.
+    render(&mut p, &v, &[(0, NoteKind::Program(3))], 1024);
+    render(&mut p, &v, &[(0, cc(20, 0.0))], 1024);
+    assert!(p.shared.get(DARKNESS) < 0.5);
+}
+
+#[test]
+fn the_midi_channel_filter_ignores_other_channels() {
+    let mut v = solo_values(0, SRC_DRONE, 0);
+    v[MIDI_CH] = 3.0; // channel 3
+    let mut p = instance(SR);
+    let notes = [Note {
+        offset: 0,
+        kind: on(48, 0.8),
+        channel: 0,
+    }];
+    let mut l = vec![0.0; secs(1.0)];
+    let mut r = vec![0.0; secs(1.0)];
+    p.damb
+        .process(&v, &Transport::default(), &notes, &mut l, &mut r, &mut []);
+    assert!(peak(&l) < 1e-4);
+    let notes = [Note {
+        offset: 0,
+        kind: on(48, 0.8),
+        channel: 2,
+    }];
+    p.damb
+        .process(&v, &Transport::default(), &notes, &mut l, &mut r, &mut []);
+    assert!(peak(&l) > 1e-3);
+}
+
+#[test]
+fn own_outputs_carry_their_channel() {
+    let mut v = solo_values(1, SRC_CHOIR, 0);
+    v[ch(1, C_OUT)] = 2.0; // own output only
+    let mut p = instance(SR);
+    let n = secs(1.0);
+    let mut l = vec![0.0; n];
+    let mut r = vec![0.0; n];
+    let mut aux: Vec<Vec<f32>> = vec![vec![0.0; n]; 12];
+    let notes = [Note {
+        offset: 0,
+        kind: on(48, 0.8),
+        channel: 0,
+    }];
+    {
+        let mut it = aux.iter_mut();
+        let mut buses: Vec<(&mut [f32], &mut [f32])> = Vec::new();
+        while let (Some(a), Some(b)) = (it.next(), it.next()) {
+            buses.push((&mut a[..], &mut b[..]));
+        }
+        p.damb.process(
+            &v,
+            &Transport::default(),
+            &notes,
+            &mut l,
+            &mut r,
+            &mut buses,
+        );
+    }
+    assert!(peak(&aux[2]) > 1e-3, "channel 2's own output is silent");
+    assert!(peak(&aux[0]) < 1e-6);
+    // The main mix has no dry choir (only what the sends return).
+    assert!(rms(&l) < 0.5 * rms(&aux[2]), "{} {}", rms(&l), rms(&aux[2]));
+}
+
+// ------------------------------------------------------------------ presets
+
+#[test]
+fn presets_are_complete_and_unique() {
+    let mut names = Vec::new();
+    let mut cats: Vec<String> = Vec::new();
+    for text in FACTORY.iter() {
+        assert!(text.starts_with("# "), "a preset starts with a comment");
+        let p = niruaudio::preset::parse_preset(&PARAMS, text, true);
+        let mut in_params = false;
+        for line in text.lines() {
+            let line = line.trim();
+            if line.starts_with('[') {
+                in_params = line == "[params]";
+                continue;
+            }
+            if !in_params || line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (k, val) = line.split_once('=').unwrap();
+            let k = k.trim();
+            let i = niruaudio::param::find(&PARAMS, k).unwrap_or_else(|| panic!("{}: {k}", p.name));
+            assert!(!PARAMS[i].keep, "{}: {k} belongs to the rig", p.name);
+            let val = val.trim().trim_matches('"');
+            assert!(PARAMS[i].parse(val).is_some(), "{}: {k} = {val}", p.name);
+        }
+        // Scene 1 is stored (the data line from examples/scenes.rs) and
+        // matches the patch.
+        let data = p
+            .data
+            .clone()
+            .unwrap_or_else(|| panic!("{}: no scenes", p.name));
+        assert_eq!(data.len(), LEARN_BASE * 8, "{}", p.name);
+        let word = |i: usize| u32::from_str_radix(&data[i * 8..i * 8 + 8], 16).unwrap();
+        assert_eq!(word(0), 1, "{}: scene 1", p.name);
+        for (k, id) in SCENE_IDS.iter().enumerate() {
+            assert_eq!(
+                f32::from_bits(word(1 + k)),
+                p.values[*id],
+                "{}: {}",
+                p.name,
+                PARAMS[*id].key
+            );
+        }
+        assert!(!p.category.is_empty());
+        assert!(!names.contains(&p.name), "{}", p.name);
+        if cats.last() != Some(&p.category) {
+            assert!(!cats.contains(&p.category), "{} is split", p.category);
+        }
+        assert!(!text.contains('\u{2014}') && !text.contains('\u{2013}'));
+        names.push(p.name);
+        if !cats.contains(&p.category) {
+            cats.push(p.category);
+        }
+    }
+    assert!((25..=35).contains(&FACTORY.len()));
+    for c in [
+        "Ritual",
+        "Void",
+        "Cosmic",
+        "Noir",
+        "Industrial",
+        "Cathedral",
+        "Arctic",
+        "Live sets",
+    ] {
+        assert!(cats.iter().any(|x| x == c), "{c}");
+    }
+}
+
+#[test]
+fn presets_are_level_matched_and_distinct() {
+    let len = if RELEASE_BUILD { 10.0 } else { 4.0 };
+    let mut prints: Vec<(String, f32, Vec<f32>)> = Vec::new();
+    // A debug build checks a few (it is slow); release checks them all.
+    let take = if RELEASE_BUILD { FACTORY.len() } else { 4 };
+    for text in FACTORY.iter().take(take) {
+        let pr = niruaudio::preset::parse_preset(&PARAMS, text, true);
+        let (mut p, v) = with_preset(&pr.name);
+        let ev = chord(0, &[36, 43, 48, 55]);
+        let (l, r) = render(&mut p, &v, &ev, secs(len));
+        let from = secs(len * 0.5);
+        let both: Vec<f32> = l[from..].iter().chain(&r[from..]).cloned().collect();
+        let level = db(rms(&both));
+        // A coarse spectrum print: energy in octave bands.
+        let mut bands = Vec::new();
+        let mut lp = 0.0f32;
+        let mut prev = 0.0f32;
+        for cut in [60.0f32, 120.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0] {
+            let a = 1.0 - (-std::f32::consts::TAU * cut / SR).exp();
+            let mut e = 0.0f64;
+            lp = 0.0;
+            for s in &l[from..] {
+                lp += a * (s - lp);
+                e += (lp as f64) * (lp as f64);
+            }
+            let e = (e / (l.len() - from) as f64).sqrt() as f32;
+            bands.push(db((e - prev).abs().max(1e-6)));
+            prev = e;
+        }
+        let _ = lp;
+        eprintln!(
+            "{:24} level {:6.1} dB  peak {:5.2}",
+            pr.name,
+            level,
+            peak(&l).max(peak(&r))
+        );
+        assert!(peak(&l).max(peak(&r)) < 0.99, "{} clips", pr.name);
+        prints.push((pr.name, level, bands));
+    }
+    if RELEASE_BUILD {
+        for (name, level, _) in &prints {
+            assert!(*level > -28.0 && *level < -12.0, "{name} level {level}");
+        }
+    }
+    for i in 0..prints.len() {
+        for j in i + 1..prints.len() {
+            let d: f32 = prints[i]
+                .2
+                .iter()
+                .zip(&prints[j].2)
+                .map(|(a, b)| (a - b).abs())
+                .sum::<f32>()
+                / 8.0;
+            assert!(
+                d > 0.5,
+                "{} and {} sound alike ({d:.2})",
+                prints[i].0,
+                prints[j].0
+            );
+        }
+    }
+}
+
+// ------------------------------------------------------------------ editor
+
+#[test]
+fn the_editor_fits_and_uses_every_parameter() {
+    let spec = editor_spec();
+    assert!(spec.width <= 980.0 && spec.height <= 560.0);
+    let mut used = vec![false; PARAMS.len()];
+    // The MIX page draws the faders, mute, solo, scenes and Darkness itself.
+    for c in 0..CHANNELS {
+        used[ch(c, C_LEVEL)] = true;
+        used[ch(c, C_VOICE)] = true;
+    }
+    for w in &spec.widgets {
+        match w {
+            Widget::Knob { param, .. } => used[*param] = true,
+            Widget::Switch { param, .. } | Widget::Toggle { param, .. } => used[*param] = true,
+            _ => {}
+        }
+    }
+    let missing: Vec<&str> = used
+        .iter()
+        .enumerate()
+        .filter(|(_, u)| !**u)
+        .map(|(i, _)| PARAMS[i].key)
+        .collect();
+    assert!(missing.is_empty(), "{missing:?}");
+    // Widgets on one page never overlap.
+    for i in 0..spec.widgets.len() {
+        for j in i + 1..spec.widgets.len() {
+            let (pi, pj) = (spec.widget_page[i], spec.widget_page[j]);
+            if pi != pj
+                && pi != niruaudio::gui::editor::ALL_PAGES
+                && pj != niruaudio::gui::editor::ALL_PAGES
+            {
+                continue;
+            }
+            let b = |w: &Widget| -> Option<R> {
+                match w {
+                    Widget::Knob { x, y, size, .. } => {
+                        let r = size * 0.5;
+                        let hw = 20.0f32.max(r);
+                        Some(R::new(x - hw, y - r - 17.0, 2.0 * hw, 2.0 * r + 33.0))
+                    }
+                    Widget::Switch { rect, .. }
+                    | Widget::Toggle { rect, .. }
+                    | Widget::Display { rect, .. }
+                    | Widget::File { rect, .. } => Some(*rect),
+                    _ => None,
+                }
+            };
+            if let (Some(a), Some(c)) = (b(&spec.widgets[i]), b(&spec.widgets[j])) {
+                assert!(
+                    !(a.x < c.right() && c.x < a.right() && a.y < c.bottom() && c.y < a.bottom()),
+                    "widgets {i} and {j} overlap on page {pi}"
+                );
+                assert!(a.right() <= WIDTH_PX + 0.5 && a.bottom() <= HEIGHT_PX + 0.5);
+            }
+        }
+    }
+    for p in PARAMS.iter() {
+        assert!(p.short.len() <= 8, "{}", p.key);
+        assert!(
+            !p.help.is_empty() && p.help.len() < 40,
+            "{}: {}",
+            p.key,
+            p.help
+        );
+    }
+}
+
+#[test]
+fn cost_is_low() {
+    // Every channel playing a held chord, every master effect on.
+    let (mut p, mut v) = with_preset("Blood Altar");
+    for c in 0..CHANNELS {
+        v[ch(c, C_MUTE)] = 0.0;
+        v[ch(c, C_DRIVE)] = 40.0;
+        v[ch(c, C_TAPE)] = 40.0;
+    }
+    v[SWEEP] = 50.0;
+    v[TREM] = 50.0;
+    v[MOD] = 50.0;
+    v[DIST] = 30.0;
+    v[HISS] = 20.0;
+    let ev = chord(0, &[36, 43, 48, 55]);
+    render(&mut p, &v, &ev, secs(1.0));
+    let secs_audio = if RELEASE_BUILD { 4.0 } else { 1.0 };
+    // Thread CPU time, divided by how much slower the machine runs a fixed
+    // reference right now (a busy CI runner widens the budget, a slower
+    // NIRUDAMB does not); the best of three rounds.
+    let mut pct = f64::MAX;
+    for _ in 0..3 {
+        let slow = niruaudio::cost::slowdown();
+        let t = niruaudio::cost::thread_cpu();
+        render(&mut p, &v, &[], secs(secs_audio));
+        let used = niruaudio::cost::thread_cpu() - t;
+        pct = pct.min(used / secs_audio as f64 * 100.0 / slow);
+    }
+    eprintln!(
+        "NIRUDAMB: six channels, four notes, every effect on: {pct:.2} % of a core at 48 kHz"
+    );
+    if RELEASE_BUILD {
+        assert!(pct < 25.0, "{pct}");
+    }
+}
+
+#[test]
+fn the_tail_dies_alike_at_every_rate() {
+    let rates: &[f32] = if RELEASE_BUILD {
+        &[48000.0, 96000.0, 192000.0]
+    } else {
+        &[48000.0]
+    };
+    for &sr in rates {
+        let mut p = instance(sr);
+        let v = defaults();
+        let n = (sr * 12.0) as usize;
+        let mut l = vec![0.0; n];
+        let mut r = vec![0.0; n];
+        let on_: Vec<Note> = [36u8, 48, 60, 72]
+            .iter()
+            .map(|k| Note {
+                offset: 0,
+                kind: on(*k, 0.9),
+                channel: 0,
+            })
+            .collect();
+        let off_: Vec<Note> = [36u8, 48, 60, 72]
+            .iter()
+            .map(|k| Note {
+                offset: 0,
+                kind: off(*k),
+                channel: 0,
+            })
+            .collect();
+        let blk = 512;
+        let mut pos = 0;
+        while pos < n {
+            let end = (pos + blk).min(n);
+            let ns: &[Note] = if pos == 0 {
+                &on_
+            } else if pos == (sr * 2.0) as usize / blk * blk {
+                &off_
+            } else {
+                &[]
+            };
+            p.damb.process(
+                &v,
+                &Transport::default(),
+                ns,
+                &mut l[pos..end],
+                &mut r[pos..end],
+                &mut [],
+            );
+            pos = end;
+        }
+        let at = |s: f32| db(peak(&l[(sr * s) as usize..(sr * (s + 0.5)) as usize]));
+        eprintln!(
+            "{sr}: 3 s {:.1}  6 s {:.1}  9 s {:.1}  11.5 s {:.1}",
+            at(3.0),
+            at(6.0),
+            at(9.0),
+            at(11.5)
+        );
+        // The same release and reverb at every rate.
+        assert!(at(3.0) > -25.0 && at(11.5) < -40.0, "{sr}");
+    }
+}
+
+/// Cost per source (listing only): `cargo test --release cost_per_source -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn cost_per_source() {
+    for src in 0..SRC_SAMPLE {
+        let mut v = solo_values(0, src, 0);
+        v[ch(0, C_SEND_A)] = 0.0;
+        let mut p = instance(SR);
+        render(&mut p, &v, &chord(0, &[36, 43, 48, 55]), secs(1.0));
+        let t = std::time::Instant::now();
+        render(&mut p, &v, &[], secs(5.0));
+        eprintln!(
+            "{:8} {:.2} %",
+            SOURCES[src],
+            t.elapsed().as_secs_f32() / 5.0 * 100.0
+        );
+    }
+    // Nothing playing but the master.
+    let v = solo_values(0, 0, 0);
+    let mut p = instance(SR);
+    render(&mut p, &v, &chord(0, &[36]), secs(0.5));
+    let t = std::time::Instant::now();
+    render(&mut p, &v, &[], secs(5.0));
+    eprintln!(
+        "one drone note: {:.2} %",
+        t.elapsed().as_secs_f32() / 5.0 * 100.0
+    );
+}
+
+#[test]
+#[ignore]
+fn cost_of_the_master() {
+    let base = defaults();
+    let cases: [(&str, &[(usize, f32)]); 6] = [
+        ("defaults", &[]),
+        ("no mod", &[(MOD, 0.0)]),
+        ("no wow/flutter", &[(WOW, 0.0), (FLUTTER, 0.0)]),
+        ("no tape", &[(TAPE, 0.0)]),
+        ("no darkness", &[(DARKNESS, 0.0)]),
+        (
+            "all off",
+            &[
+                (MOD, 0.0),
+                (WOW, 0.0),
+                (FLUTTER, 0.0),
+                (TAPE, 0.0),
+                (DARKNESS, 0.0),
+            ],
+        ),
+    ];
+    for (name, set) in cases {
+        let mut v = base.clone();
+        for (i, x) in set {
+            v[*i] = *x;
+        }
+        let mut m = crate::master::Master::new(SR);
+        let mut rng = 1u32;
+        let n = 64;
+        let mut l = vec![0.0f32; n];
+        let mut r = vec![0.0f32; n];
+        let mut a = vec![0.0f32; n];
+        let mut b = vec![0.0f32; n];
+        let mut c = vec![0.0f32; n];
+        let mut d = vec![0.0f32; n];
+        let t0 = std::time::Instant::now();
+        let blocks = secs(5.0) / n;
+        for _ in 0..blocks {
+            for i in 0..n {
+                rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                let x = (rng >> 9) as f32 / 4194304.0 - 1.0;
+                l[i] = 0.1 * x;
+                r[i] = 0.1 * x;
+                a[i] = 0.01 * x;
+                b[i] = 0.01 * x;
+                c[i] = 0.03 * x;
+                d[i] = 0.03 * x;
+            }
+            m.process(
+                &v,
+                &Transport::default(),
+                0.0,
+                120.0,
+                true,
+                (&mut l, &mut r),
+                (&mut a, &mut b),
+                (&mut c, &mut d),
+            );
+        }
+        eprintln!(
+            "master {name}: {:.2} %",
+            t0.elapsed().as_secs_f32() / 5.0 * 100.0
+        );
+    }
+}
+
+#[test]
+fn a_bulk_set_with_a_patch_keeps_its_values() {
+    // A host or a restored state setting every parameter at once, the
+    // patch among them: the values stay as set (CLAP flush == process).
+    let mut p = instance(SR);
+    let mut v = defaults();
+    render(&mut p, &v, &[], 4096);
+    v[PATCH] = 5.0;
+    v[SCENE] = 2.0;
+    v[MASTER] = -20.0;
+    v[DARKNESS] = 80.0;
+    for c in 0..CHANNELS {
+        v[ch(c, C_LEVEL)] = -7.0;
+    }
+    for _ in 0..40 {
+        render(&mut p, &v, &[], 4096);
+    }
+    assert_eq!(p.damb.vals[MASTER], -20.0);
+    assert_eq!(p.damb.vals[DARKNESS], 80.0);
+    assert_eq!(p.damb.vals[SCENE], 2.0);
+    assert_eq!(p.damb.vals[ch(3, C_LEVEL)], -7.0);
+    // One patch change alone still loads the patch.
+    let mut p = instance(SR);
+    let mut v = defaults();
+    render(&mut p, &v, &[], 4096);
+    v[PATCH] = 5.0;
+    render(&mut p, &v, &[], 4096);
+    let (want, _) = preset_values("Event Horizon");
+    assert_eq!(p.damb.vals[DARKNESS], want[DARKNESS]);
+}
+
+/// Random settings and notes, then the defaults and silence (the audio
+/// gate's fuzz): no note stays stuck. The default reverb (12 s) and a
+/// source's tail that keeps the release it was given (up to 60 s) ring
+/// on by design, so the bar is -30 dB after 8 s, not silence (a stuck
+/// note left -6 dB).
+#[test]
+fn it_calms_down_after_a_fuzz() {
+    for sr in [48000.0f32] {
+        let mut worst = (0.0f32, 0u32);
+        for seed in 1..if RELEASE_BUILD { 6u32 } else { 2 } {
+            let mut p = instance(sr);
+            let mut rng = seed.wrapping_mul(2654435761);
+            let mut f = move || {
+                rng ^= rng << 13;
+                rng ^= rng >> 17;
+                rng ^= rng << 5;
+                (rng >> 8) as f32 / 16777216.0
+            };
+            let n = (sr * 6.0) as usize;
+            let mut l = vec![0.0; n];
+            let mut r = vec![0.0; n];
+            let mut v = defaults();
+            let mut pos = 0;
+            while pos < n {
+                let blk = 512.min(n - pos);
+                for _ in 0..3 {
+                    let id = (f() * COUNT as f32) as usize % COUNT;
+                    let pi = &PARAMS[id];
+                    v[id] = pi.sanitize(pi.min + (pi.max - pi.min) * f());
+                }
+                let k = (f() * 127.0) as u8;
+                let ns = [Note {
+                    offset: 0,
+                    kind: on(k, f()),
+                    channel: 0,
+                }];
+                p.damb.process(
+                    &v,
+                    &Transport::default(),
+                    &ns,
+                    &mut l[pos..pos + blk],
+                    &mut r[pos..pos + blk],
+                    &mut [],
+                );
+                pos += blk;
+            }
+            let v = defaults();
+            let q = (sr * 8.0) as usize;
+            let mut l = vec![0.0; q];
+            let mut r = vec![0.0; q];
+            let mut ns = vec![Note {
+                offset: 0,
+                kind: NoteKind::Cc(123, 0.0),
+                channel: 0,
+            }];
+            for k in 0..128u8 {
+                ns.push(Note {
+                    offset: 0,
+                    kind: off(k),
+                    channel: 0,
+                });
+            }
+            let mut pos = 0;
+            while pos < q {
+                let blk = 512.min(q - pos);
+                let e: &[Note] = if pos == 0 { &ns } else { &[] };
+                p.damb.process(
+                    &v,
+                    &Transport::default(),
+                    e,
+                    &mut l[pos..pos + blk],
+                    &mut r[pos..pos + blk],
+                    &mut [],
+                );
+                pos += blk;
+            }
+            let end = db(peak(&l[q * 15 / 16..]));
+            if end > worst.0 || worst.1 == 0 {
+                worst = (end, seed);
+            }
+        }
+        eprintln!("{sr}: worst tail {:.1} dB (seed {})", worst.0, worst.1);
+        assert!(worst.0 < -30.0, "{sr}: {:.1} dB, seed {}", worst.0, worst.1);
+    }
+}

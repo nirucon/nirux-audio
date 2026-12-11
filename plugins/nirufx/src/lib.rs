@@ -2,10 +2,10 @@
 //! modulation and drift in one plugin, vintage and modern, for the NIRUX
 //! desktop as CLAP, VST3 and LV2.
 pub mod display;
-pub mod filter;
-pub mod fx;
-pub mod params;
-pub mod sweep;
+pub use niruaudio::engines::modfx::filter;
+pub use niruaudio::engines::modfx::fx;
+pub use niruaudio::engines::modfx::params;
+pub use niruaudio::engines::modfx::sweep;
 #[cfg(test)]
 mod tests;
 

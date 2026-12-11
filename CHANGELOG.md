@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.18.0 (2026-12-11)
+
+- NIRUDAMB, a new instrument and standalone app: a dark ambient scene
+  console. Six channels, each a source (drone, choir, strings, low brass,
+  bowed metal, sub and tremor, six textures or your own WAV) with pitch,
+  filter, drive, tape, pan, fader, two sends, mute and solo, a key range,
+  gate, latch or one-shot, and Evolve (seeded walks). A master bus with a
+  tempo delay, a large dark reverb, chorus or drift, distortion, a synced
+  sweep and tremolo (1/32 to 16 bars), tape wow, flutter and hiss, and the
+  Darkness macro. Eight morphing scenes per patch, set lists, program
+  change, keyswitches, MIDI learn, click-free patch changes, main plus six
+  channel outputs, 30 patches with scenes. The app plays it through
+  JACK/PipeWire or ALSA with a MIDI keyboard picker (real names, hot-plug,
+  remembered), a LIVE page, tap tempo, MIDI clock, panic, full screen,
+  recording and the last session restored.
+- The engines of NIRUDRONE, NIRUSOUNDSCAPES, NIRUDELAY and NIRUFX moved
+  into the kit (`niruaudio::engines`) so NIRUDAMB shares them; the four
+  plugins sound exactly as before (golden renders unchanged).
+- Kit: parameters changed by the audio thread reach CLAP hosts as events;
+  instruments receive aftertouch, poly aftertouch and program change.
+- NIRUIO (the apps' audio and MIDI) is its own crate; NIRUMASTERLAB uses
+  it unchanged. Its tests that open JACK need `NIRUIO_TEST_JACK=1`, so a
+  plain `cargo test` never joins a desktop's live audio graph.
+
 ## 0.17.1 (2026-12-08)
 
 - No more clicks when these are automated or turned (the audio gate's

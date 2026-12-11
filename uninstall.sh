@@ -15,14 +15,14 @@ DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
 CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}"
 
 # Every plugin this package has ever shipped (name:slug).
-PLUGINS=(NIRUTAPE:nirutape NIRUVERB:niruverb NIRUDELAY:nirudelay NIRUEQ:nirueq NIRUFX:nirufx NIRUVOC:niruvoc NIRUNAM:nirunam NIRUMASTER:nirumaster NIRUDARK:nirudark NIRUSYNTH:nirusynth NIRUBEAT:nirubeat NIRUTUNE:nirutune NIRUMIX:nirumix NIRUSAMPLE:nirusample NIRUSPACE:niruspace NIRUGATE:nirugate NIRUTUNER:nirutuner NIRUDRONE:nirudrone NIRUDIST:nirudist NIRULOFI:nirulofi NIRUCOMP:nirucomp NIRUSOUNDSCAPES:nirusoundscapes NIRUMOOD:nirumood NIRUSTRIP:nirustrip NIRUDRUMS:nirudrums NIRUMASTERLAB:nirumasterlab NIRUUTIL:niruutil NIRUREPAIR:nirurepair NIRUSHAPE:nirushape NIRUREF:niruref NIRUKEYS:nirukeys)
+PLUGINS=(NIRUTAPE:nirutape NIRUVERB:niruverb NIRUDELAY:nirudelay NIRUEQ:nirueq NIRUFX:nirufx NIRUVOC:niruvoc NIRUNAM:nirunam NIRUMASTER:nirumaster NIRUDARK:nirudark NIRUSYNTH:nirusynth NIRUBEAT:nirubeat NIRUTUNE:nirutune NIRUMIX:nirumix NIRUSAMPLE:nirusample NIRUSPACE:niruspace NIRUGATE:nirugate NIRUTUNER:nirutuner NIRUDRONE:nirudrone NIRUDIST:nirudist NIRULOFI:nirulofi NIRUCOMP:nirucomp NIRUSOUNDSCAPES:nirusoundscapes NIRUMOOD:nirumood NIRUSTRIP:nirustrip NIRUDRUMS:nirudrums NIRUMASTERLAB:nirumasterlab NIRUUTIL:niruutil NIRUREPAIR:nirurepair NIRUSHAPE:nirushape NIRUREF:niruref NIRUKEYS:nirukeys NIRUDAMB:nirudamb)
 for p in "${PLUGINS[@]}"; do
   name=${p%%:*}
   rm -rf "$HOME/.clap/$name.clap" "$HOME/.vst3/$name.vst3" "$HOME/.lv2/$name.lv2"
 done
 rm -f "$HOME/.local/bin/nirux-audio"
 # Apps: the program, its desktop entry and its icon.
-for app in nirumasterlab; do
+for app in nirumasterlab nirudamb; do
   rm -f "$HOME/.local/bin/$app" "$DATA/applications/$app.desktop" "$DATA/icons/hicolor/scalable/apps/$app.svg"
 done
 # Helpers the apps start.

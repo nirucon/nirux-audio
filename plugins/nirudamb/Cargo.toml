@@ -1,0 +1,23 @@
+[package]
+name = "nirudamb"
+description = "NIRUDAMB: Dark ambient scene console: six layered channels, scenes, live sets and a standalone app for the NIRUX desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "nirudamb"
+path = "src/bin/nirudamb.rs"
+
+[dependencies]
+niruaudio = { workspace = true, features = ["engines"] }
+niruio = { path = "../../crates/niruio" }
+libc = "0.2"
+
+[dev-dependencies]
+niruaudio = { workspace = true, features = ["snap", "engines"] }

@@ -14,13 +14,17 @@ the sections have vowels and wooden bodies.
 
 ## Architecture
 
+Since 0.18 the engine lives in the kit (`niruaudio::engines::ensemble`,
+feature `engines`) so NIRUDAMB plays it too; the plugin re-exports it
+unchanged.
+
 | File | Contents |
 | --- | --- |
-| `src/params.rs` | The parameter table (45 rows, append only, each with a hover help line) and the choice lists |
-| `src/engine.rs` | Notes and slots, the ensembles (`Unison`), brass, texture, the banks per section, control and audio |
-| `src/dsp.rs` | Curves, random sources, walks, the SVF, PolyBLEP, the resonator bank (`Bank`) |
-| `src/tables.rs` | Sung vowel formants (bass, tenor, alto, soprano), string bodies, seating, cluster and spread patterns |
-| `src/fx.rs` | Tape drive, tape age and wow, width and the hall (copied from NIRUDRONE, see below) |
+| `crates/niruaudio/src/engines/ensemble/params.rs` | The parameter table (45 rows, append only, each with a hover help line) and the choice lists |
+| `crates/niruaudio/src/engines/ensemble/engine.rs` | Notes and slots, the ensembles (`Unison`), brass, texture, the banks per section, control and audio |
+| `crates/niruaudio/src/engines/ensemble/dsp.rs` | Curves, random sources, walks, the SVF, PolyBLEP, the resonator bank (`Bank`) |
+| `crates/niruaudio/src/engines/ensemble/tables.rs` | Sung vowel formants (bass, tenor, alto, soprano), string bodies, seating, cluster and spread patterns |
+| `crates/niruaudio/src/engines/ensemble/fx.rs` | Tape drive, tape age and wow, width and the hall (copied from NIRUDRONE, see below) |
 | `src/display.rs` | The section screen: what the audio thread publishes, the still background, the moving picture, hover help |
 | `src/lib.rs` | Plugin info, presets, the editor layout, the `Plugin` implementation |
 | `src/tests.rs` | Tests (see below), a cost breakdown and a listening aid that writes the presets as WAV files |

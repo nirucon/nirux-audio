@@ -74,6 +74,10 @@ impl Meters {
 pub struct Shared {
     pub params: &'static [ParamInfo],
     values: Box<[AtomicF32]>,
+    /// Parameters the audio thread changed itself (`set_from_audio`), one
+    /// bit each, for the wrapper to report to the host.
+    performed: Box<[AtomicU64]>,
+    performed_any: AtomicBool,
     /// Bumped on every value change from any side; the editor redraws and
     /// the host side resyncs when it moves.
     generation: AtomicU64,
@@ -88,6 +92,9 @@ pub struct Shared {
     pub offline: AtomicBool,
     /// The plugin asked the host to restart it (its latency changes).
     pub restart: AtomicBool,
+    /// A standalone app asks its window to go full screen (2) or back to a
+    /// window (1); the window takes the request (0).
+    pub fullscreen_request: std::sync::atomic::AtomicU8,
     pub sample_rate: AtomicF32,
     /// Text slots (`Plugin::strings`), e.g. the path of a loaded model.
     strings: Mutex<Vec<String>>,
@@ -190,6 +197,10 @@ impl Shared {
             data_gen: AtomicU64::new(0),
             params,
             values: params.iter().map(|p| AtomicF32::new(p.default)).collect(),
+            performed: (0..params.len().div_ceil(64))
+                .map(|_| AtomicU64::new(0))
+                .collect(),
+            performed_any: AtomicBool::new(false),
             generation: AtomicU64::new(1),
             meters: Meters::default(),
             edits: Mutex::new(Vec::new()),
@@ -200,6 +211,7 @@ impl Shared {
             }),
             offline: AtomicBool::new(false),
             restart: AtomicBool::new(false),
+            fullscreen_request: std::sync::atomic::AtomicU8::new(0),
             sample_rate: AtomicF32::new(48000.0),
             on_edit: Mutex::new(None),
             on_wake: Mutex::new(None),
@@ -248,6 +260,39 @@ impl Shared {
 
     pub fn snapshot(&self) -> Vec<f32> {
         self.values.iter().map(AtomicF32::get).collect()
+    }
+
+    /// The audio thread changes a parameter itself (a scene morph, a patch
+    /// change from a program change): store it and mark it for the host.
+    /// Lock-free and allocation-free; the CLAP wrapper reports the marked
+    /// values as parameter events after the block, other formats see the
+    /// value the next time the host reads it.
+    pub fn set_from_audio(&self, i: usize, v: f32) {
+        if self.set(i, v) {
+            if let Some(w) = self.performed.get(i / 64) {
+                w.fetch_or(1 << (i % 64), Ordering::Relaxed);
+                self.performed_any.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    /// Take the parameters `set_from_audio` changed (lock-free): calls `f`
+    /// with each id and its current value.
+    pub fn take_performed(&self, mut f: impl FnMut(usize, f32)) {
+        if !self.performed_any.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        for (k, w) in self.performed.iter().enumerate() {
+            let mut bits = w.swap(0, Ordering::AcqRel);
+            while bits != 0 {
+                let b = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let i = k * 64 + b;
+                if i < self.values.len() {
+                    f(i, self.get(i));
+                }
+            }
+        }
     }
 
     /// The editor changes a value: store it and queue the host notification.
