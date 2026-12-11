@@ -150,7 +150,7 @@ unsafe extern "C" fn factory_create<P: Plugin>(
             reset: Some(plugin_reset::<P>),
             process: Some(plugin_process::<P>),
             get_extension: Some(plugin_extension::<P>),
-            on_main_thread: Some(plugin_main_thread),
+            on_main_thread: Some(plugin_main_thread::<P>),
         },
         host,
         audio: UnsafeCell::new(Audio {
@@ -249,6 +249,15 @@ unsafe extern "C" fn plugin_init<P: Plugin>(p: *const clap_plugin) -> bool {
             }
         }));
     }
+    // Editor changes to data words mark the project changed: the editor
+    // asks for a main-thread callback, which calls the host's mark_dirty.
+    let host = HostPtr(w.host);
+    *w.shared.on_dirty.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
+        let h = host.get();
+        if let Some(f) = (*h).request_callback {
+            f(h);
+        }
+    }));
     let host = HostPtr(w.host);
     *w.shared.on_wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
         let h = host.get();
@@ -271,6 +280,11 @@ unsafe extern "C" fn plugin_destroy<P: Plugin>(p: *const clap_plugin) {
             .take();
         w.shared
             .on_wake
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        w.shared
+            .on_dirty
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
@@ -307,7 +321,17 @@ unsafe extern "C" fn plugin_reset<P: Plugin>(p: *const clap_plugin) {
     (*w.audio.get()).instance.reset();
 }
 
-unsafe extern "C" fn plugin_main_thread(_: *const clap_plugin) {}
+unsafe extern "C" fn plugin_main_thread<P: Plugin>(p: *const clap_plugin) {
+    let w = wrapper::<P>(p);
+    if w.shared.take_dirty() {
+        let st = host_ext::<clap_host_state>(w.host, CLAP_EXT_STATE);
+        if !st.is_null() {
+            if let Some(f) = (*st).mark_dirty {
+                f(w.host);
+            }
+        }
+    }
+}
 
 /// Read parameter events from the host into `out` (sample offset, index, plain value).
 unsafe fn read_events<P: Plugin>(
@@ -1081,5 +1105,125 @@ impl<P: Plugin> GuiExt<P> {
     }
     unsafe extern "C" fn hide(_: *const clap_plugin) -> bool {
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::param::{ParamInfo, Unit};
+    use crate::plugin::{Context, PluginInfo};
+    use std::sync::atomic::AtomicU32;
+
+    struct Words;
+    static PARAMS: [ParamInfo; 1] = [ParamInfo::float(
+        "gain",
+        "Gain",
+        "Gain",
+        0.0,
+        1.0,
+        0.5,
+        Unit::None,
+    )];
+    static INFO: PluginInfo = PluginInfo {
+        name: "Words",
+        slug: "words",
+        vendor: "test",
+        url: "",
+        version: "0.0.0",
+        description: "",
+        clap_id: "test.words",
+        clap_features: &[],
+        vst3_cid: [0; 16],
+        vst3_category: "Fx",
+        lv2_uri: "",
+        lv2_class: "",
+    };
+    impl Plugin for Words {
+        fn info() -> &'static PluginInfo {
+            &INFO
+        }
+        fn params() -> &'static [ParamInfo] {
+            &PARAMS
+        }
+        fn factory_presets() -> &'static [&'static str] {
+            &[]
+        }
+        fn editor() -> crate::gui::EditorSpec {
+            Default::default()
+        }
+        fn new(_: f32, _: usize, _: Arc<Shared>) -> Self {
+            Words
+        }
+        fn reset(&mut self) {}
+        fn process(&mut self, _: &[f32], _: &Context, _: &mut [f32], _: &mut [f32]) {}
+        fn data_len() -> usize {
+            4
+        }
+    }
+
+    /// A host that counts callback requests and mark_dirty calls.
+    static CALLBACKS: AtomicU32 = AtomicU32::new(0);
+    static DIRTY: AtomicU32 = AtomicU32::new(0);
+    unsafe extern "C" fn request_callback(_: *const clap_host) {
+        CALLBACKS.fetch_add(1, Ordering::SeqCst);
+    }
+    unsafe extern "C" fn mark_dirty(_: *const clap_host) {
+        DIRTY.fetch_add(1, Ordering::SeqCst);
+    }
+    unsafe extern "C" fn no_op(_: *const clap_host) {}
+    static HOST_STATE: clap_host_state = clap_host_state {
+        mark_dirty: Some(mark_dirty),
+    };
+    unsafe extern "C" fn get_ext(_: *const clap_host, id: *const c_char) -> *const c_void {
+        if CStr::from_ptr(id) == CLAP_EXT_STATE {
+            &HOST_STATE as *const _ as *const c_void
+        } else {
+            std::ptr::null()
+        }
+    }
+
+    #[test]
+    fn editor_data_edits_mark_the_project_dirty_on_the_main_thread() {
+        let host = clap_host {
+            clap_version: CLAP_VERSION,
+            host_data: std::ptr::null_mut(),
+            name: c"mock".as_ptr(),
+            vendor: c"".as_ptr(),
+            url: c"".as_ptr(),
+            version: c"".as_ptr(),
+            get_extension: Some(get_ext),
+            request_restart: Some(no_op),
+            request_process: Some(no_op),
+            request_callback: Some(request_callback),
+        };
+        unsafe {
+            let id = CString::new(INFO.clap_id).unwrap();
+            let p = factory_create::<Words>(std::ptr::null(), &host, id.as_ptr());
+            assert!(!p.is_null());
+            assert!(((*p).init.unwrap())(p));
+            let w = wrapper::<Words>(p);
+            let main = (*p).on_main_thread.unwrap();
+            // A loaded state or the plugin itself: nothing.
+            w.shared.data_set(0, 3);
+            w.shared.set_data_hex("00000001");
+            main(p);
+            assert_eq!(CALLBACKS.load(Ordering::SeqCst), 0);
+            assert_eq!(DIRTY.load(Ordering::SeqCst), 0);
+            // The editor: a callback is asked for, and mark_dirty is
+            // called from on_main_thread, once.
+            w.shared.data_edit(2, 7);
+            assert_eq!(CALLBACKS.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                DIRTY.load(Ordering::SeqCst),
+                0,
+                "not from the editor thread"
+            );
+            main(p);
+            assert_eq!(DIRTY.load(Ordering::SeqCst), 1);
+            main(p);
+            assert_eq!(DIRTY.load(Ordering::SeqCst), 1);
+            ((*p).destroy.unwrap())(p);
+        }
     }
 }

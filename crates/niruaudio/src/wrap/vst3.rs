@@ -285,6 +285,21 @@ impl<P: Plugin> Vst3Plugin<P> {
     }
 }
 
+/// The editor changed data words (`Shared::mark_dirty`): tell the host
+/// the project changed (IComponentHandler2::setDirty, UI thread).
+unsafe fn flush_dirty(
+    shared: &Shared,
+    handler: &Mutex<Option<Shareable<ComPtr<IComponentHandler>>>>,
+) {
+    if !shared.take_dirty() {
+        return;
+    }
+    let h = handler.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(h2) = h.as_ref().and_then(|h| h.0.cast::<IComponentHandler2>()) {
+        h2.setDirty(1);
+    }
+}
+
 impl<P: Plugin> IPluginBaseTrait for Vst3Plugin<P> {
     unsafe fn initialize(&self, _context: *mut FUnknown) -> tresult {
         kResultOk
@@ -1013,6 +1028,7 @@ impl<P: Plugin> Class for Timer<P> {
 impl<P: Plugin> ITimerHandlerTrait for Timer<P> {
     unsafe fn onTimer(&self) {
         Vst3Plugin::<P>::flush_edits(&self.shared, &self.handler);
+        flush_dirty(&self.shared, &self.handler);
         // A latency change: the host re-reads it and restarts processing.
         if self
             .shared
@@ -1137,6 +1153,7 @@ impl<P: Plugin> IPlugViewTrait for View<P> {
         self.editor.lock().unwrap_or_else(|e| e.into_inner()).take();
         // Last changes from the editor.
         Vst3Plugin::<P>::flush_edits(&self.shared, &self.handler);
+        flush_dirty(&self.shared, &self.handler);
         kResultOk
     }
 
@@ -1192,5 +1209,73 @@ impl<P: Plugin> IPlugViewTrait for View<P> {
         (*rect).right = (*rect).left + w as int32;
         (*rect).bottom = (*rect).top + h as int32;
         kResultTrue
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicU32;
+
+    /// A host component handler that counts setDirty calls.
+    struct MockHandler {
+        dirty: Arc<AtomicU32>,
+    }
+    impl Class for MockHandler {
+        type Interfaces = (IComponentHandler, IComponentHandler2);
+    }
+    impl IComponentHandlerTrait for MockHandler {
+        unsafe fn beginEdit(&self, _: ParamID) -> tresult {
+            kResultOk
+        }
+        unsafe fn performEdit(&self, _: ParamID, _: ParamValue) -> tresult {
+            kResultOk
+        }
+        unsafe fn endEdit(&self, _: ParamID) -> tresult {
+            kResultOk
+        }
+        unsafe fn restartComponent(&self, _: int32) -> tresult {
+            kResultOk
+        }
+    }
+    impl IComponentHandler2Trait for MockHandler {
+        unsafe fn setDirty(&self, state: TBool) -> tresult {
+            if state != 0 {
+                self.dirty.fetch_add(1, Ordering::SeqCst);
+            }
+            kResultOk
+        }
+        unsafe fn requestOpenEditor(&self, _: FIDString) -> tresult {
+            kResultOk
+        }
+        unsafe fn startGroupEdit(&self) -> tresult {
+            kResultOk
+        }
+        unsafe fn finishGroupEdit(&self) -> tresult {
+            kResultOk
+        }
+    }
+
+    #[test]
+    fn editor_data_edits_set_the_host_dirty() {
+        let mut shared = Shared::new(&[]);
+        shared.init_data(2);
+        let dirty = Arc::new(AtomicU32::new(0));
+        let h = ComWrapper::new(MockHandler {
+            dirty: dirty.clone(),
+        });
+        let handler = Mutex::new(h.to_com_ptr::<IComponentHandler>().map(Shareable));
+        unsafe {
+            // A loaded state: nothing.
+            shared.data_set(0, 4);
+            flush_dirty(&shared, &handler);
+            assert_eq!(dirty.load(Ordering::SeqCst), 0);
+            // The editor: the next timer tick sets the host dirty, once.
+            shared.data_edit(1, 4);
+            flush_dirty(&shared, &handler);
+            assert_eq!(dirty.load(Ordering::SeqCst), 1);
+            flush_dirty(&shared, &handler);
+            assert_eq!(dirty.load(Ordering::SeqCst), 1);
+        }
     }
 }

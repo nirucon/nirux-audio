@@ -611,13 +611,14 @@ impl Damb {
         }
     }
 
-    /// Store the current values as scene `scene` (editor thread).
+    /// Store the current values as scene `scene` (editor thread; an undo
+    /// step that marks the project changed).
     pub fn store_scene(shared: &Shared, scene: usize) {
         let base = scene * SCENE_WORDS;
         for (k, id) in SCENE_IDS.iter().enumerate() {
-            shared.data_set(base + 1 + k, shared.get(*id).to_bits());
+            shared.data_edit(base + 1 + k, shared.get(*id).to_bits());
         }
-        shared.data_set(base, 1);
+        shared.data_edit(base, 1);
     }
 
     fn keyswitch(&mut self, off: usize, bpm: f64) {

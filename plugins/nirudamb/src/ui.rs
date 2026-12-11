@@ -1822,7 +1822,7 @@ fn click(
                         continue;
                     }
                     if shown == row {
-                        shared.data_set(LEARN_BASE + k, 0);
+                        shared.data_edit(LEARN_BASE + k, 0);
                         return true;
                     }
                     shown += 1;
@@ -1915,7 +1915,7 @@ fn scenes_click(x: f32, y: f32, r: R, shared: &Shared) -> bool {
             return true;
         }
         if l.clear[i].contains(x, y) {
-            shared.data_set(i * SCENE_WORDS, 0);
+            shared.data_edit(i * SCENE_WORDS, 0);
             return true;
         }
     }

@@ -92,10 +92,12 @@ pub fn read_lane(shared: &Shared, p: usize, v: usize) -> Lane {
     std::array::from_fn(|i| shared.data_get(b + i))
 }
 
+/// An editor edit (undo step, marks the project changed); not for the
+/// audio thread.
 pub fn write_lane(shared: &Shared, p: usize, v: usize, lane: &Lane) {
     let b = lane_base(p, v);
     for (i, w) in lane.iter().enumerate() {
-        shared.data_set(b + i, *w);
+        shared.data_edit(b + i, *w);
     }
 }
 
@@ -141,10 +143,11 @@ pub fn header(shared: &Shared, p: usize) -> (usize, [usize; PULSE_VOICES]) {
     decode_header(std::array::from_fn(|i| shared.data_get(b + i)))
 }
 
+/// An editor edit, like `write_lane`.
 pub fn set_header(shared: &Shared, p: usize, res: usize, lens: &[usize; PULSE_VOICES]) {
     let b = pattern_base(p);
     for (i, w) in encode_header(res, lens).iter().enumerate() {
-        shared.data_set(b + i, *w);
+        shared.data_edit(b + i, *w);
     }
 }
 
@@ -161,12 +164,13 @@ pub fn decode_map(w: u32) -> Option<usize> {
     }
 }
 
+/// An editor edit, like `write_lane`.
 pub fn set_scene_pattern(shared: &Shared, s: usize, p: Option<usize>) {
     let w = match p {
         Some(p) => p.min(7) as u32 + 1,
         None => MAP_NONE,
     };
-    shared.data_set(PULSE_MAP + s.min(SCENE_COUNT - 1), w);
+    shared.data_edit(PULSE_MAP + s.min(SCENE_COUNT - 1), w);
 }
 
 /// Whether a pattern has any step on.
