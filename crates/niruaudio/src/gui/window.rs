@@ -30,8 +30,8 @@ use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::shm::ConnectionExt as _;
 use x11rb::protocol::xproto::{
     AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, CreateGCAux, CreateWindowAux,
-    EventMask, ImageFormat, InputFocus, KeyButMask, PropMode, SelectionNotifyEvent, WindowClass,
-    SELECTION_NOTIFY_EVENT,
+    EventMask, ImageFormat, InputFocus, KeyButMask, NotifyDetail, PropMode, SelectionNotifyEvent,
+    WindowClass, SELECTION_NOTIFY_EVENT,
 };
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
@@ -413,6 +413,7 @@ impl Window {
             | EventMask::KEY_PRESS
             | EventMask::KEY_RELEASE
             | EventMask::LEAVE_WINDOW
+            | EventMask::FOCUS_CHANGE
             | EventMask::STRUCTURE_NOTIFY
             | EventMask::VISIBILITY_CHANGE;
         let bg = pixel(editor.background());
@@ -1220,6 +1221,15 @@ impl Window {
                 self.editor.mouse_up(e.detail)
             }
             Event::LeaveNotify(_) => self.editor.leave(),
+            // The keyboard went elsewhere (another window, a grab, or the
+            // pointer left with the focus following it): keys held here
+            // will be let go there, so they are let go now.
+            Event::FocusOut(e) if e.detail != NotifyDetail::INFERIOR => {
+                if let Some((_, s, _)) = self.released.take() {
+                    self.editor.key_up(s);
+                }
+                self.editor.focus_lost();
+            }
             Event::KeyRelease(e) => {
                 self.last_time = e.time;
                 let (sym, _) = self.keys.map.lookup(e.detail, 0);

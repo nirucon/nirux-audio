@@ -11,6 +11,7 @@
 //! CLAP and VST3 instrument; main stereo out plus one stereo out per
 //! channel. The engines are the suite's own (see `niruaudio::engines`).
 pub mod channel;
+pub mod clockin;
 pub mod damb;
 pub mod fx;
 pub mod live;
@@ -26,6 +27,8 @@ pub mod stretch;
 mod tests;
 #[cfg(test)]
 mod tests019;
+#[cfg(test)]
+mod tests_fix;
 #[cfg(test)]
 mod tests_pulse;
 #[cfg(test)]
@@ -157,6 +160,32 @@ pub const SCOPE_LEN: usize = damb::scope::END;
 /// Set by the standalone app before the editor is made: adds the LIVE and
 /// SETUP pages.
 pub static STANDALONE: AtomicBool = AtomicBool::new(false);
+
+/// The app's first sound: a set list (`set`, a path) asked for on the
+/// command line plays its first patch (the last session is not loaded);
+/// otherwise the last session (`session`, its saved state), or the factory
+/// patch the app opens on. True when the engine should load the set's
+/// first patch as the set arrives (`Damb::load_on_bank`).
+pub fn app_start(shared: &Shared, session: Option<&str>, set: Option<&str>) -> bool {
+    if let Some(set) = set {
+        shared.set_string(params::STR_SET, set);
+        shared.set(params::PATCH, 0.0);
+        return true;
+    }
+    if let Some(text) = session {
+        if niruaudio::plugin::load_state::<NiruDamb>(shared, text) {
+            return false;
+        }
+    }
+    if let Some(t) = NiruDamb::factory_presets().get(1) {
+        let p = niruaudio::preset::parse_preset(&params::PARAMS, t, true);
+        shared.apply(&p.values, &p.name, false);
+        if let Some(d) = &p.data {
+            shared.set_data_hex(d);
+        }
+    }
+    false
+}
 
 type Add<'a> = &'a mut dyn FnMut(Widget, u8);
 

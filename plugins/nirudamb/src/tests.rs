@@ -1923,4 +1923,44 @@ mod mouse {
             assert_eq!(got, want, "{what}");
         }
     }
+
+    /// Audit 4: a computer key held while the window lost the keyboard
+    /// focus (Alt+Tab, a dialog) never got its release, and its note
+    /// stuck. Losing the focus lets every key go.
+    #[test]
+    fn keys_notes_end_when_the_window_loses_focus() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let mut d = Driver::new(Shown::Window(1366, 700), false);
+        let hand = crate::live::handoff_for(&d.shared).expect("handoff");
+        while hand.notes.pop().is_some() {}
+        let was = crate::ui2::keys_on();
+        crate::ui2::set_keys(true, &d.shared);
+        while hand.notes.pop().is_some() {}
+        for sym in [0x61u32, 0x64] {
+            let ev = niruaudio::gui::keys::KeyEvent {
+                sym,
+                base: sym,
+                text: Some(char::from_u32(sym).unwrap().to_string()),
+                ..Default::default()
+            };
+            d.ed.key_event(&ev);
+        }
+        let mut on = Vec::new();
+        while let Some(n) = hand.notes.pop() {
+            on.push(n);
+        }
+        assert_eq!(on.iter().filter(|n| n.0).count(), 2, "{on:?}");
+        d.ed.focus_lost();
+        let mut off = Vec::new();
+        while let Some(n) = hand.notes.pop() {
+            off.push(n);
+        }
+        let keys: Vec<u8> = on.iter().map(|n| n.1).collect();
+        assert_eq!(off.len(), 2, "{off:?}");
+        assert!(off.iter().all(|n| !n.0 && keys.contains(&n.1)), "{off:?}");
+        // Nothing left to let go.
+        d.ed.focus_lost();
+        assert!(hand.notes.pop().is_none());
+        crate::ui2::set_keys(was, &d.shared);
+    }
 }

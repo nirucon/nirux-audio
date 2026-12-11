@@ -96,7 +96,11 @@ pub type NoteFn = fn(&Shared) -> String;
 pub type KeyFn = fn(&KeyEvent, &Shared) -> bool;
 /// A key let go (`EditorSpec::key_up`): its unshifted keysym. Auto-repeat
 /// is filtered out: this comes once, when the key is really released.
+/// `KEYS_ALL_UP` when the window lost the keyboard focus: every key counts
+/// as let go (their releases go to another window).
 pub type KeyUpFn = fn(u32, &Shared);
+/// `KeyUpFn`'s keysym when the window lost the keyboard focus.
+pub const KEYS_ALL_UP: u32 = u32::MAX;
 /// Lays the editor out for a new logical size (`EditorSpec::layout`):
 /// `spec.width` and `spec.height` are already set to it, the function
 /// moves the widget rects and the page tabs (never adds or removes
@@ -1494,6 +1498,13 @@ impl Editor {
             f(sym, &self.shared);
             self.redraw_displays();
         }
+    }
+
+    /// The window lost the keyboard focus: every key held counts as let
+    /// go (`KEYS_ALL_UP`), so nothing they hold sticks.
+    pub fn focus_lost(&mut self) {
+        self.set_mods(false, false);
+        self.key_up(KEYS_ALL_UP);
     }
 
     pub fn key_event(&mut self, ev: &KeyEvent) -> bool {
@@ -3332,9 +3343,30 @@ impl Editor {
                 c.polyline(&ring, col, if on { 0.9 } else { 0.7 }, 1.1);
             }
         }
-        // Text: fit the retro font, shrink when long.
+        // Text: fit the retro font, shrink when long. Text too long for
+        // the smallest retro size (a help line) is set in the small font
+        // on up to two lines between the arrows and the star.
         let max_w = lcd.w - 56.0 - 2.0 * STAR;
         let n = text.chars().count().max(1) as f32;
+        if n * 8.0 > max_w {
+            let (size, lines) = lcd_wrap(&mut c, &text, max_w);
+            let lh = size * 1.25;
+            let top = lcd.cy() - lh * lines.len() as f32 * 0.5;
+            for (i, line) in lines.iter().enumerate() {
+                c.text_spaced(
+                    Face::Mono,
+                    size,
+                    lcd.cx(),
+                    top + i as f32 * lh,
+                    Align::Center,
+                    pal.lcd_on,
+                    1.0,
+                    line,
+                    1.1,
+                );
+            }
+        }
+        let wrapped = n * 8.0 > max_w;
         let px = (max_w / (n * 8.0)).clamp(1.0, 2.0);
         let tw = n * 8.0 * px;
         let ty = if category.is_empty() || editing {
@@ -3342,16 +3374,18 @@ impl Editor {
         } else {
             lcd.cy() - 3.5 * px - 4.0
         };
-        c.retro(
-            lcd.cx() - tw * 0.5 + 1.0,
-            ty + 1.0,
-            px,
-            pal.lcd_on.mix(pal.lcd_bg, 0.75),
-            None,
-            &text,
-        );
-        c.retro(lcd.cx() - tw * 0.5, ty, px, pal.lcd_on, None, &text);
-        if !category.is_empty() && !editing {
+        if !wrapped {
+            c.retro(
+                lcd.cx() - tw * 0.5 + 1.0,
+                ty + 1.0,
+                px,
+                pal.lcd_on.mix(pal.lcd_bg, 0.75),
+                None,
+                &text,
+            );
+            c.retro(lcd.cx() - tw * 0.5, ty, px, pal.lcd_on, None, &text);
+        }
+        if !category.is_empty() && !editing && !wrapped {
             // The category and the list the arrows step through; only the
             // category when that does not fit.
             let room = lcd.w - 56.0 - 2.0 * STAR;
@@ -3676,6 +3710,51 @@ fn restore(src: &Pixmap, x: i32, y: i32, frame: &mut Pixmap, d: (i32, i32, i32, 
         let b = ((yy * fw + x0) * 4) as usize;
         f[b..b + n].copy_from_slice(&s[a..a + n]);
     }
+}
+
+/// A long LCD line (a help text) in the small font: the largest size from
+/// 10 down to 7 at which it wraps into two lines of `max_w`, the second
+/// cut short with ".." if it still does not fit.
+fn lcd_wrap(c: &mut Canvas, text: &str, max_w: f32) -> (f32, Vec<String>) {
+    let wrap = |c: &mut Canvas, size: f32| -> Vec<String> {
+        let mut lines: Vec<String> = Vec::new();
+        let mut cur = String::new();
+        for word in text.split_whitespace() {
+            let next = if cur.is_empty() {
+                word.to_string()
+            } else {
+                format!("{cur} {word}")
+            };
+            if !cur.is_empty() && c.text_width(Face::Mono, size, &next, 1.1) > max_w {
+                lines.push(std::mem::replace(&mut cur, word.to_string()));
+            } else {
+                cur = next;
+            }
+        }
+        if !cur.is_empty() {
+            lines.push(cur);
+        }
+        lines
+    };
+    for size in [10.0, 9.0, 8.0, 7.5, 7.0] {
+        let lines = wrap(c, size);
+        let wide = lines
+            .iter()
+            .any(|l| c.text_width(Face::Mono, size, l, 1.1) > max_w);
+        if lines.len() <= 2 && !wide {
+            return (size, lines);
+        }
+    }
+    let size = 7.0;
+    let mut lines = wrap(c, size);
+    lines.truncate(2);
+    for l in lines.iter_mut() {
+        while c.text_width(Face::Mono, size, &format!("{l}.."), 1.1) > max_w && l.pop().is_some() {}
+    }
+    if let Some(l) = lines.last_mut() {
+        l.push_str("..");
+    }
+    (size, lines)
 }
 
 pub fn lcd_rect(width: f32) -> R {
@@ -4397,6 +4476,38 @@ fn reels_dynamic(c: &mut Canvas, rect: R, angle: f32, sprites: &[Pixmap]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A help line too long for the LCD's retro font (it used to run over
+    /// the arrows and the star): wrapped into at most two lines that fit
+    /// between them, and cut short with ".." only when it cannot.
+    #[test]
+    fn long_lcd_text_wraps_inside_the_lcd() {
+        let mut pm = tiny_skia::Pixmap::new(8, 8).unwrap();
+        let mut fonts = Fonts::new();
+        let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+        for w in [640.0f32, 980.0, 1600.0] {
+            let lcd = lcd_rect(w);
+            let max_w = lcd.w - 56.0 - 2.0 * STAR;
+            let short = "F1: CHANNELS 1 2 3 4 5 6 (CLICK TO PLAY, LOWER IS LOUDER)";
+            let long = "CHANNEL 1 FILTER: OPENS AND CLOSES THE CHANNEL'S LOW-PASS, MOVED BY EVOLVE, THE MOD WHEEL AND AFTERTOUCH; THE LOW CUT SITS BELOW IT AND KEEPS THE BOTTOM CLEAN";
+            assert!(short.len() as f32 * 8.0 > max_w);
+            for t in [short, long] {
+                let (size, lines) = lcd_wrap(&mut c, t, max_w);
+                assert!((1..=2).contains(&lines.len()), "{lines:?}");
+                assert!(size >= 7.0);
+                for l in &lines {
+                    let tw = c.text_width(Face::Mono, size, l, 1.1);
+                    assert!(tw <= max_w + 0.5, "{w}: {l:?} is {tw} wide, room {max_w}");
+                }
+                if t == short {
+                    assert_eq!(lines.join(" "), t, "nothing cut");
+                } else {
+                    assert!(lines[1].ends_with(".."));
+                }
+            }
+        }
+    }
+
     #[test]
     fn vu_scale() {
         assert!((vu_position(crate::dsp::db_to_gain(-18.0)) - 0.8).abs() < 1e-4);

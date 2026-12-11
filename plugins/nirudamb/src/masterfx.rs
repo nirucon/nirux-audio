@@ -17,8 +17,27 @@ const PRE_MAX_S: f32 = 0.09;
 /// Shimmer's pitch shifter: grain length (seconds) and buffer.
 const SHIFT_S: f32 = 0.06;
 const SHIFT_LEN: usize = 16384;
+/// Shimmer's return: high-passed here (Hz) and held below this peak
+/// level (a limiter in the loop, then a soft clip).
+const SHIM_HP_HZ: f32 = 35.0;
+const SHIM_CEIL: f32 = 0.5;
 /// Freeze: samples fed to the spectrum before it holds.
 const FREEZE_LEARN: u32 = 4096;
+
+/// A soft clip that leaves the level alone below about 0.7 x SHIM_CEIL
+/// and never passes 1.5 x SHIM_CEIL.
+#[inline]
+fn soft(x: f32) -> f32 {
+    let t = 0.7 * SHIM_CEIL;
+    let a = x.abs();
+    if a <= t {
+        x
+    } else {
+        let room = 0.8 * SHIM_CEIL;
+        let y = t + room * (a - t) / (room + (a - t));
+        y.copysign(x)
+    }
+}
 
 /// An octave-down shifter: two read heads sweep through a delay line at
 /// half speed, crossfaded with a sine window.
@@ -94,6 +113,16 @@ pub struct MasterFx {
     shim_l: [f32; SLICE],
     shim_r: [f32; SLICE],
     shim_g: f32,
+    /// The return's high-pass (each pass shifts down an octave: without
+    /// it the loop piles up energy below hearing).
+    shim_hp: [Svf; 2],
+    shim_hpc: [f32; 4],
+    /// The loop's level follower (a limiter in the feedback path).
+    shim_env: f32,
+    shim_rel: f32,
+    /// Set when the reverb's or the shimmer's state went non-finite: the
+    /// bus resets them (`Master` checks it after each slice).
+    pub blown: bool,
     // Freeze.
     freeze: Box<Spectral>,
     fz_site: usize,
@@ -188,6 +217,11 @@ impl MasterFx {
             shim_l: [0.0; SLICE],
             shim_r: [0.0; SLICE],
             shim_g: 0.0,
+            shim_hp: [Svf::default(); 2],
+            shim_hpc: svf_coefs(sr, SHIM_HP_HZ, std::f32::consts::SQRT_2),
+            shim_env: 0.0,
+            shim_rel: (-1.0 / (0.25 * sr)).exp(),
+            blown: false,
             freeze: Box::new(Spectral::new(sr, 0xf2ee)),
             fz_site: 0,
             learn: 0,
@@ -220,6 +254,7 @@ impl MasterFx {
         self.shift.reset();
         self.shim_l.fill(0.0);
         self.shim_r.fill(0.0);
+        self.shim_reset();
         self.freeze.reset();
         self.fz_site = 0;
         self.freeze_level = 0.0;
@@ -398,7 +433,10 @@ impl MasterFx {
     }
 
     /// After the reverb: shift its output down an octave for the next
-    /// slice, and add some of it to the mix.
+    /// slice, and add some of it to the mix. The return is high-passed
+    /// and limited, so the loop (send, reverb, octave down, send) can
+    /// never run away however long a chord is held; a non-finite value
+    /// resets the loop (and asks the bus to reset the reverb).
     pub fn shimmer_out(&mut self, ra: &[f32], rb: &[f32], ml: &mut [f32], mr: &mut [f32]) {
         let n = ra.len();
         if self.shim_g < 1e-4 {
@@ -406,13 +444,48 @@ impl MasterFx {
             self.shim_r[..n].fill(0.0);
             return;
         }
+        let c = self.shim_hpc;
+        let k = c[3];
         for i in 0..n {
             let (a, b) = self.shift.tick(ra[i], rb[i]);
+            let (la, ba) = self.shim_hp[0].tick(a, &c);
+            let (lb, bb) = self.shim_hp[1].tick(b, &c);
+            let a = a - k * ba - la;
+            let b = b - k * bb - lb;
+            // The limiter: instant attack, 250 ms release.
+            let x = a.abs().max(b.abs());
+            self.shim_env = if x > self.shim_env {
+                x
+            } else {
+                x + (self.shim_env - x) * self.shim_rel
+            };
+            let g = if self.shim_env > SHIM_CEIL {
+                SHIM_CEIL / self.shim_env
+            } else {
+                1.0
+            };
+            let a = soft(a * g);
+            let b = soft(b * g);
             self.shim_l[i] = a;
             self.shim_r[i] = b;
             ml[i] += a * 0.5 * self.shim_g;
             mr[i] += b * 0.5 * self.shim_g;
         }
+        if !(self.shim_env.is_finite() && self.shim_l[n - 1].is_finite()) {
+            self.shim_reset();
+            self.blown = true;
+        }
+    }
+
+    /// The shimmer loop back to silence.
+    pub fn shim_reset(&mut self) {
+        self.shift.reset();
+        for s in self.shim_hp.iter_mut() {
+            s.reset();
+        }
+        self.shim_l.fill(0.0);
+        self.shim_r.fill(0.0);
+        self.shim_env = 0.0;
     }
 
     /// Freeze at `site` (1 after the reverb, `src` its return; 2 after

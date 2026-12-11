@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.19.1 (2026-12-11)
+
+Fixes from the NIRUDAMB 0.19.0 audit.
+
+- NIRUDAMB: Shimmer Down no longer runs away. Its octave-down return is
+  high-passed at 35 Hz and held by a limiter and a soft clip inside the
+  loop, and a non-finite reverb or shimmer state starts both afresh. Grain
+  Reliquary and Backward Liturgy with a chord held used to fall to -100 dB
+  after about 12 seconds and then to silence; every patch now holds a chord
+  for 60 seconds without going quiet, and the shimmer tail still dies away
+  after the keys are let go.
+- NIRUDAMB app: MIDI clock is followed between ticks. The song position
+  runs on from block to block along the clock's smoothed tempo instead of
+  standing still between ticks, so PULSE plays every step once and on time
+  (it doubled or lost hits and was up to 21 ms off at 1024 frames). Song
+  Position Pointer is honoured, so Continue resumes from the right place.
+  MIDI input is time stamped by the ALSA sequencer when it arrives.
+- NIRUDAMB app: `--set FILE` opens the set list on its first patch (it
+  kept the last session's sound).
+- NIRUDAMB: notes played on the computer keyboard (KEYS) end when the
+  window loses the keyboard focus (they stuck after Alt+Tab).
+- NIRUDAMB app: a MIDI keyboard unplugged while keys or the sustain pedal
+  are down lets them go.
+- NIRUDAMB: the octave and velocity under KEYS are no longer hidden by the
+  - and + buttons, and the key map's lane names and octave names are larger.
+- Kit: a help text too long for the LCD wraps onto two lines in a smaller
+  font between the arrows and the star instead of running over them.
+
 ## 0.19.0 (2026-12-11)
 
 - NIRUDAMB: PULSE, a rhythm channel and a seventh strip on MIX. Eight dark

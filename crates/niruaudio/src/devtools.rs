@@ -140,6 +140,20 @@ pub fn snap<P: Plugin>(theme: &str, out: &Path, scale: f32, menu: Option<&str>) 
         spent.as_secs_f64() * 1000.0 / 40.0,
         spent.as_secs_f64() / 40.0 * 30.0 * 100.0
     );
+    // NIRUAUDIO_SNAP_HOVER=X,Y rests the mouse on a logical point until
+    // its help shows in the LCD.
+    if let Some((x, y)) = std::env::var("NIRUAUDIO_SNAP_HOVER").ok().and_then(|v| {
+        let (a, b) = v.split_once(',')?;
+        Some((a.trim().parse::<f32>().ok()?, b.trim().parse::<f32>().ok()?))
+    }) {
+        let s = ed.scale();
+        let (ox, oy) = ed.logical_point(0.0, 0.0);
+        ed.mouse_move((x - ox) * s, (y - oy) * s);
+        for _ in 0..25 {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            ed.tick();
+        }
+    }
     if let Some(menu) = menu {
         ed.preview_menu(menu);
         for _ in 0..12 {

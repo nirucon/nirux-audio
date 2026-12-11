@@ -52,7 +52,9 @@ pub struct MidiEvent {
     pub data: [u8; 3],
     /// Bytes used in `data` (1 to 3).
     pub len: u8,
-    /// CLOCK_MONOTONIC in nanoseconds when the reader received it.
+    /// When it reached the sequencer: CLOCK_MONOTONIC in nanoseconds
+    /// (the kernel's time stamp where the port has one, else when the
+    /// reader received it).
     pub time_ns: u64,
     /// The source port's slot (`MidiPort::slot`), `u16::MAX` if unknown.
     pub port_index: u16,
@@ -141,6 +143,9 @@ const CAP_SUBS_WRITE: c_uint = 1 << 6;
 const CAP_NO_EXPORT: c_uint = 1 << 7;
 const TYPE_MIDI_GENERIC: c_uint = 1 << 1;
 const TYPE_APPLICATION: c_uint = 1 << 20;
+/// `snd_seq_event_t.flags`: the time stamp is real time (seconds and
+/// nanoseconds), not ticks.
+const TIME_STAMP_REAL: u8 = 1;
 
 const EV_NOTEON: u8 = 6;
 const EV_NOTEOFF: u8 = 7;
@@ -150,6 +155,7 @@ const EV_PGMCHANGE: u8 = 11;
 const EV_CHANPRESS: u8 = 12;
 const EV_PITCHBEND: u8 = 13;
 const EV_CONTROL14: u8 = 14;
+const EV_SONGPOS: u8 = 20;
 const EV_START: u8 = 30;
 const EV_CONTINUE: u8 = 31;
 const EV_STOP: u8 = 32;
@@ -185,6 +191,9 @@ pub(crate) struct SeqApi {
     pub poll_descriptors:
         unsafe extern "C" fn(*mut Seq, *mut libc::pollfd, c_uint, c_short) -> c_int,
     pub event_input: unsafe extern "C" fn(*mut Seq, *mut *mut SeqEvent) -> c_int,
+    /// What time stamps incoming events (all optional: without them the
+    /// reader's own receive time is used).
+    ts: Option<TsApi>,
     #[cfg_attr(not(test), allow(dead_code))]
     pub output_direct: Option<unsafe extern "C" fn(*mut Seq, *mut SeqEvent) -> c_int>,
     cinfo_malloc: unsafe extern "C" fn(*mut *mut ClientInfo) -> c_int,
@@ -201,6 +210,22 @@ pub(crate) struct SeqApi {
     pinfo_get_name: unsafe extern "C" fn(*const PortInfo) -> *const c_char,
     pinfo_get_capability: unsafe extern "C" fn(*const PortInfo) -> c_uint,
     query_next_port: unsafe extern "C" fn(*mut Seq, *mut PortInfo) -> c_int,
+}
+
+/// The calls that make a port whose incoming events the kernel time
+/// stamps on a queue of ours (real time).
+#[derive(Clone, Copy)]
+pub(crate) struct TsApi {
+    alloc_named_queue: unsafe extern "C" fn(*mut Seq, *const c_char) -> c_int,
+    control_queue: unsafe extern "C" fn(*mut Seq, c_int, c_int, c_int, *mut SeqEvent) -> c_int,
+    drain_output: unsafe extern "C" fn(*mut Seq) -> c_int,
+    create_port: unsafe extern "C" fn(*mut Seq, *mut PortInfo) -> c_int,
+    set_name: unsafe extern "C" fn(*mut PortInfo, *const c_char),
+    set_capability: unsafe extern "C" fn(*mut PortInfo, c_uint),
+    set_type: unsafe extern "C" fn(*mut PortInfo, c_uint),
+    set_timestamping: unsafe extern "C" fn(*mut PortInfo, c_int),
+    set_timestamp_real: unsafe extern "C" fn(*mut PortInfo, c_int),
+    set_timestamp_queue: unsafe extern "C" fn(*mut PortInfo, c_int),
 }
 
 impl SeqApi {
@@ -220,6 +245,20 @@ impl SeqApi {
                 poll_count: lib.need(c"snd_seq_poll_descriptors_count", n)?,
                 poll_descriptors: lib.need(c"snd_seq_poll_descriptors", n)?,
                 event_input: lib.need(c"snd_seq_event_input", n)?,
+                ts: (|| {
+                    Some(TsApi {
+                        alloc_named_queue: lib.sym(c"snd_seq_alloc_named_queue")?,
+                        control_queue: lib.sym(c"snd_seq_control_queue")?,
+                        drain_output: lib.sym(c"snd_seq_drain_output")?,
+                        create_port: lib.sym(c"snd_seq_create_port")?,
+                        set_name: lib.sym(c"snd_seq_port_info_set_name")?,
+                        set_capability: lib.sym(c"snd_seq_port_info_set_capability")?,
+                        set_type: lib.sym(c"snd_seq_port_info_set_type")?,
+                        set_timestamping: lib.sym(c"snd_seq_port_info_set_timestamping")?,
+                        set_timestamp_real: lib.sym(c"snd_seq_port_info_set_timestamp_real")?,
+                        set_timestamp_queue: lib.sym(c"snd_seq_port_info_set_timestamp_queue")?,
+                    })
+                })(),
                 output_direct: lib.sym(c"snd_seq_event_output_direct"),
                 cinfo_malloc: lib.need(c"snd_seq_client_info_malloc", n)?,
                 cinfo_free: lib.need(c"snd_seq_client_info_free", n)?,
@@ -325,6 +364,10 @@ pub(crate) fn decode(ev: &SeqEvent) -> Option<([u8; 3], u8)> {
             let v = (value + 8192).clamp(0, 16383) as u16;
             ([0xE0 | ch, (v & 0x7F) as u8, (v >> 7) as u8], 3)
         }
+        EV_SONGPOS => {
+            let v = value.clamp(0, 16383) as u16;
+            ([0xF2, (v & 0x7F) as u8, (v >> 7) as u8], 3)
+        }
         EV_CLOCK => ([0xF8, 0, 0], 1),
         EV_START => ([0xFA, 0, 0], 1),
         EV_CONTINUE => ([0xFB, 0, 0], 1),
@@ -398,6 +441,7 @@ pub struct MidiIn {
     reader: Option<MidiReader>,
     thread: Option<JoinHandle<()>>,
     client: i32,
+    timestamped: bool,
 }
 
 impl MidiIn {
@@ -408,22 +452,28 @@ impl MidiIn {
         let api = SeqApi::load().map_err(|e| format!("ALSA sequencer: {e}"))?;
         let seq = api.open_client(client_name)?;
         // SAFETY: seq is open; on any failure below it is closed once.
-        let (client, port) = unsafe {
+        let (client, port, queue) = unsafe {
             let client = (api.client_id)(seq);
-            let pname = CString::new("MIDI in").unwrap_or_default();
-            let port = (api.create_simple_port)(
-                seq,
-                pname.as_ptr(),
-                CAP_WRITE | CAP_SUBS_WRITE,
-                TYPE_MIDI_GENERIC | TYPE_APPLICATION,
-            );
+            let (port, queue) = match api.ts.and_then(|ts| timestamped_port(&api, ts, seq)) {
+                Some((p, q)) => (p, q),
+                None => {
+                    let pname = CString::new("MIDI in").unwrap_or_default();
+                    let p = (api.create_simple_port)(
+                        seq,
+                        pname.as_ptr(),
+                        CAP_WRITE | CAP_SUBS_WRITE,
+                        TYPE_MIDI_GENERIC | TYPE_APPLICATION,
+                    );
+                    (p, None)
+                }
+            };
             if port < 0 {
                 (api.close)(seq);
                 return Err(format!("ALSA sequencer: cannot create a port ({port})"));
             }
             // Client and port announcements (hot-plug).
             (api.connect_from)(seq, port, 0, 1);
-            (client, port)
+            (client, port, queue)
         };
         // SAFETY: plain eventfd.
         let wake = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
@@ -453,6 +503,8 @@ impl MidiIn {
             slots: HashMap::new(),
             addr_slot: HashMap::new(),
             connected: Vec::new(),
+            queue,
+            ts_off: None,
         };
         // The first list before open returns, so `ports` is useful at once.
         reader.rescan();
@@ -468,7 +520,14 @@ impl MidiIn {
             state,
             thread: Some(thread),
             client,
+            timestamped: queue.is_some(),
         })
+    }
+
+    /// Events carry the kernel's time stamps (else the reader's receive
+    /// time).
+    pub fn timestamped(&self) -> bool {
+        self.timestamped
     }
 
     /// The consumer end for the audio thread (once; later calls get None).
@@ -551,11 +610,60 @@ struct Reader {
     addr_slot: HashMap<(u8, u8), u16>,
     /// Ports subscribed now.
     connected: Vec<(i32, i32)>,
+    /// Our time stamping queue, when the port has one.
+    queue: Option<i32>,
+    /// CLOCK_MONOTONIC minus the queue's time (ns), the smallest seen
+    /// (the least delayed event), creeping up slowly for drift.
+    ts_off: Option<i64>,
 }
 
 // SAFETY: the sequencer handle is used by one thread at a time: by `open`
 // until the reader is moved to its thread, then only by that thread.
 unsafe impl Send for Reader {}
+
+/// Our input port with kernel time stamps (real time, on a queue of our
+/// own, started here). None when any step fails (the caller then makes a
+/// plain port).
+///
+/// # Safety
+/// `seq` must be open.
+unsafe fn timestamped_port(
+    api: &SeqApi,
+    ts: TsApi,
+    seq: *mut Seq,
+) -> Option<(c_int, Option<c_int>)> {
+    let q = (ts.alloc_named_queue)(seq, c"niruio".as_ptr());
+    if q < 0 {
+        return None;
+    }
+    let mut pi: *mut PortInfo = std::ptr::null_mut();
+    if (api.pinfo_malloc)(&mut pi) < 0 || pi.is_null() {
+        return None;
+    }
+    (ts.set_name)(pi, c"MIDI in".as_ptr());
+    (ts.set_capability)(pi, CAP_WRITE | CAP_SUBS_WRITE);
+    (ts.set_type)(pi, TYPE_MIDI_GENERIC | TYPE_APPLICATION);
+    (ts.set_timestamping)(pi, 1);
+    (ts.set_timestamp_real)(pi, 1);
+    (ts.set_timestamp_queue)(pi, q);
+    let rc = (ts.create_port)(seq, pi);
+    let port = if rc >= 0 {
+        (api.pinfo_get_port)(pi)
+    } else {
+        -1
+    };
+    (api.pinfo_free)(pi);
+    if port < 0 {
+        return None;
+    }
+    // SND_SEQ_EVENT_START on the queue, sent at once (if it cannot
+    // start, the port stays and the reader's receive time is used).
+    if (ts.control_queue)(seq, q, EV_START as c_int, 0, std::ptr::null_mut()) < 0 {
+        return Some((port, None));
+    }
+    (ts.drain_output)(seq);
+    Some((port, Some(q)))
+}
 
 /// Whether a scanned port is a MIDI source a user would pick.
 fn is_source(own: i32, client: i32, cname: &str, caps: u32) -> bool {
@@ -658,7 +766,7 @@ impl Reader {
             let m = MidiEvent {
                 data,
                 len,
-                time_ns: now_ns(),
+                time_ns: self.event_time(&e),
                 port_index: slot,
             };
             if !self.prod.push(m) {
@@ -666,6 +774,27 @@ impl Reader {
             }
         }
         announce
+    }
+
+    /// When an event came in: the kernel's time stamp on our queue (taken
+    /// as the event reached the sequencer, so the reader thread's wake-up
+    /// adds no jitter) on the CLOCK_MONOTONIC scale, else now.
+    fn event_time(&mut self, e: &SeqEvent) -> u64 {
+        let now = now_ns();
+        let Some(q) = self.queue else {
+            return now;
+        };
+        if e.flags & TIME_STAMP_REAL == 0 || e.queue as i32 != q {
+            return now;
+        }
+        let qt = e.time[0] as i64 * 1_000_000_000 + e.time[1] as i64;
+        let off = now as i64 - qt;
+        let o = match self.ts_off {
+            Some(o) if off >= o => o + ((off - o) / 1000).min(1000),
+            _ => off,
+        };
+        self.ts_off = Some(o);
+        ((qt + o).max(0) as u64).min(now)
     }
 
     fn slot_for(&mut self, key: &str) -> u16 {
@@ -777,6 +906,8 @@ mod tests {
         assert_eq!(ctrl(EV_PGMCHANGE, 15, 0, 7), Some(([0xCF, 7, 0], 2)));
         assert_eq!(ctrl(EV_CLOCK, 0, 0, 0), Some(([0xF8, 0, 0], 1)));
         assert_eq!(ctrl(EV_START, 0, 0, 0), Some(([0xFA, 0, 0], 1)));
+        // Song position pointer: 14 bits, low seven first.
+        assert_eq!(ctrl(EV_SONGPOS, 0, 0, 200), Some(([0xF2, 72, 1], 3)));
         assert_eq!(ctrl(EV_CLIENT_START, 0, 0, 0), None);
         assert_eq!(std::mem::size_of::<SeqEvent>(), 28);
         assert_eq!(Selection::from_text("all"), Selection::All);
@@ -824,7 +955,7 @@ mod tests {
             e.data[2] = d[2];
             if matches!(
                 type_,
-                EV_CONTROLLER | EV_PITCHBEND | EV_CHANPRESS | EV_PGMCHANGE
+                EV_CONTROLLER | EV_PITCHBEND | EV_CHANPRESS | EV_PGMCHANGE | EV_SONGPOS
             ) {
                 e.data[4..8].copy_from_slice(&param.to_ne_bytes());
                 e.data[8..12].copy_from_slice(&value.to_ne_bytes());
@@ -917,6 +1048,36 @@ mod tests {
         assert!(ev.iter().all(|e| e.port_index == port.slot));
         assert!(ev.windows(2).all(|w| w[0].time_ns <= w[1].time_ns));
         assert_eq!(input.activity(port.slot), act + 1);
+
+        // Time stamps: when the events were sent (the kernel's stamp
+        // when the port has one), whenever the reader drains them.
+        let mut sent = Vec::new();
+        for i in 0..5u8 {
+            sent.push(now_ns());
+            keys.send(EV_CLOCK, [0, 0, 0], 0, 0);
+            if i == 2 {
+                keys.send(EV_SONGPOS, [0, 0, 0], 0, 32);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(input.timestamped(), "the input port has no time stamps");
+        let ev = collect(&mut reader, 6);
+        let now = now_ns();
+        let clocks: Vec<u64> = ev
+            .iter()
+            .filter(|e| e.data[0] == 0xF8)
+            .map(|e| e.time_ns)
+            .collect();
+        assert_eq!(clocks.len(), 5);
+        assert!(ev.iter().any(|e| e.data == [0xF2, 32, 0]));
+        for (t, s) in clocks.iter().zip(&sent) {
+            assert!(*t <= now);
+            let late = *t as i64 - *s as i64;
+            assert!(
+                (-1_000_000..5_000_000).contains(&late),
+                "stamp {late} ns after sending"
+            );
+        }
 
         // Unplugged: it leaves the list.
         let gen = input.generation();

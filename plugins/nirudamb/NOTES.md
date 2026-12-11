@@ -220,7 +220,16 @@ engine with the LIVE and SETUP pages:
   the list as they are plugged in, the chosen one reconnects by itself,
   the choice is remembered, and each input has an activity light. A MIDI
   channel filter (Omni by default). MIDI clock in, when chosen, drives the
-  tempo and the song position.
+  tempo and the song position (`src/clockin.rs`): the position runs on
+  from one block to the next along a line through the last tick at the
+  smoothed tick period, nudging the block's tempo by a few percent to stay
+  on the line, so it never stands still between ticks, never steps back
+  and PULSE hears each step once. Start, Stop, Continue and Song Position
+  Pointer are followed. The input port is time stamped by the ALSA
+  sequencer (a queue of its own), so a tick's time is when it arrived,
+  not when the reader thread woke. A keyboard unplugged with keys or its
+  sustain pedal down lets them go (the app remembers what each port
+  holds).
 * **LIVE page**: readable at a distance: the patch, its place in the set,
   the next one, the scene and morph, the tempo with a beat light, the six
   channels' levels and mutes, and big buttons for patch back and next,
@@ -266,7 +275,10 @@ nirudamb [--no-gui] [--backend auto|jack|alsa|null] [--device ID]
   Reverse Swell, Spectral Freeze, Ring Mod, Wavefolder, Decay, with
   Amount, Color and Mix. Switching it crossfades.
 * **Master**: Distance (far away), Shimmer Down (a reverb falling an octave
-  each time), Freeze (the reverb or the whole mix held to play over),
+  each time; the octave-down return is high-passed at 35 Hz and held under
+  a limiter and a soft clip inside the loop, so a held chord can never
+  pile up into a runaway, and a non-finite state resets the reverb and the
+  loop), Freeze (the reverb or the whole mix held to play over),
   Space (convolved rooms: Cistern, Crypt, Iron Tank, Cathedral or your
   own impulse response) and Breath
   (a slow pump in time).
@@ -395,6 +407,15 @@ of a second skips its engines. The default patch (three channels) costs
 well under that. No latency.
 
 ## Tests
+
+The 0.19.0 audit's findings (`tests_fix.rs`): every patch holds a chord
+for 60 s without going quiet or non-finite, the shimmer loop pushed to 100
+stays bounded and dies away, MIDI clock with jitter at buffers of 64, 256
+and 1024 gives every step once within a millisecond (the 0.19.0 follow
+fails the same check), Song Position Pointer and Continue, `--set` opens
+the set's first patch, a keyboard unplugged lets its notes and pedal go,
+KEYS notes end when the window loses the focus, and the key map's text
+is clear of the buttons and readable.
 
 PULSE (`tests_pulse.rs`): hits on their sample at four tempos and three
 block patterns and the same hits at each, a tempo change and a host

@@ -225,6 +225,9 @@ pub struct Damb {
     pub pulse: Box<Pulse>,
     /// The standalone app (PULSE runs on its own clock), taken when made.
     pub standalone: bool,
+    /// Load this patch of the next bank that arrives (the app opened with
+    /// a set list plays its first patch).
+    pub load_on_bank: Option<usize>,
 }
 
 impl Damb {
@@ -295,6 +298,7 @@ impl Damb {
             loop_start: [false; CHANNELS],
             pulse: Box::new(Pulse::new(sr)),
             standalone: crate::STANDALONE.load(Ordering::Relaxed),
+            load_on_bank: None,
         };
         // The room the patch starts with, here: a patch then renders the
         // same from the first block, and other rooms wait to be chosen.
@@ -354,6 +358,11 @@ impl Damb {
         self.shared.set_from_audio(i, v);
     }
 
+    /// Key `k` plays on some channel (a note on that has not ended).
+    pub fn key_held(&self, k: u8) -> bool {
+        self.down[k as usize & 127]
+    }
+
     fn take_inbox(&mut self) {
         if !self.hand.pending.load(Ordering::Acquire) {
             return;
@@ -369,6 +378,14 @@ impl Damb {
                     inbox.trash.push(old);
                 }
                 self.patch_seen = self.vals[PATCH] as usize;
+                if let Some(i) = self.load_on_bank.take() {
+                    let n = self.bank.as_ref().map_or(0, |b| b.patches.len());
+                    if i < n {
+                        self.perform(PATCH, i as f32);
+                        self.patch_seen = i;
+                        self.patch_change(i);
+                    }
+                }
             } else {
                 // No room to give the old bank back yet: next time.
                 inbox.bank = Some(b);

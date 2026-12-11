@@ -8,7 +8,8 @@
 //! The audio thread reads one mask per port slot (`SlotMasks`, atomics)
 //! and hands the engine a word per note (`route_word`, see
 //! `Damb::routed`).
-use std::sync::atomic::{AtomicU32, Ordering};
+use niruaudio::plugin::{Note, NoteKind};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 /// Bits 0..5: channels 1 to 6. Bit 6: PULSE (its live notes, when PULSE
 /// Notes is on). Bit 7: the global controls (patch and scene changes,
@@ -92,6 +93,8 @@ impl Routes {
 /// nobody filled in (a port that appeared a moment ago) plays everything.
 pub struct SlotMasks {
     m: [AtomicU32; SLOTS],
+    /// Bit n: the port in slot n is plugged in (all set until known).
+    present: AtomicU64,
 }
 
 /// Marks a slot as filled in (the mask is in the low bits).
@@ -101,7 +104,21 @@ impl SlotMasks {
     pub fn new() -> Self {
         SlotMasks {
             m: std::array::from_fn(|_| AtomicU32::new(0)),
+            present: AtomicU64::new(u64::MAX),
         }
+    }
+
+    /// The slots plugged in now (bit n: slot n; from the port list).
+    pub fn set_present(&self, slots: impl Iterator<Item = u16>) {
+        let bits = slots
+            .filter(|s| (*s as usize) < HELD_SLOTS)
+            .fold(0u64, |b, s| b | 1 << s);
+        self.present.store(bits, Ordering::Relaxed);
+    }
+
+    /// Real-time safe.
+    pub fn present(&self) -> u64 {
+        self.present.load(Ordering::Relaxed)
     }
 
     pub fn set(&self, slot: u16, mask: u32) {
@@ -176,6 +193,126 @@ pub fn rows(routes: &Routes, ports: &[(String, String, u32, bool)]) -> Vec<Route
         }
     }
     out
+}
+
+/// Slots whose held notes are followed (the MIDI input's own slots).
+pub const HELD_SLOTS: usize = 64;
+
+/// The notes and sustain pedals each port slot holds down (audio thread,
+/// no allocation): when a device is unplugged its notes are let go and its
+/// pedal lifted, since their note-offs will never come.
+pub struct SlotNotes {
+    keys: Box<[[u128; 16]; HELD_SLOTS]>,
+    pedal: [u16; HELD_SLOTS],
+    busy: u64,
+}
+
+impl Default for SlotNotes {
+    fn default() -> Self {
+        SlotNotes {
+            keys: Box::new([[0; 16]; HELD_SLOTS]),
+            pedal: [0; HELD_SLOTS],
+            busy: 0,
+        }
+    }
+}
+
+impl SlotNotes {
+    /// A MIDI message from `slot`.
+    pub fn message(&mut self, slot: u16, data: [u8; 3]) {
+        let s = slot as usize;
+        if s >= HELD_SLOTS {
+            return;
+        }
+        let ch = (data[0] & 0x0f) as usize;
+        let bit = 1u128 << (data[1] & 0x7f);
+        match data[0] & 0xf0 {
+            0x90 if data[2] > 0 => self.keys[s][ch] |= bit,
+            0x80 | 0x90 => self.keys[s][ch] &= !bit,
+            0xb0 if data[1] == 64 => {
+                if data[2] >= 64 {
+                    self.pedal[s] |= 1 << ch;
+                } else {
+                    self.pedal[s] &= !(1 << ch);
+                }
+            }
+            // All notes off, all sound off.
+            0xb0 if data[1] == 123 || data[1] == 120 => self.keys[s][ch] = 0,
+            _ => {}
+        }
+        let held = self.pedal[s] != 0 || self.keys[s].iter().any(|k| *k != 0);
+        if held {
+            self.busy |= 1 << s;
+        } else {
+            self.busy &= !(1 << s);
+        }
+    }
+
+    /// For every slot holding something that is not in `present`: a
+    /// note-off for each key it holds and a pedal lift on each channel it
+    /// held the pedal on, through `out(note, slot)` (at offset 0).
+    pub fn release_gone(&mut self, present: u64, mut out: impl FnMut(Note, u16)) {
+        let mut gone = self.busy & !present;
+        while gone != 0 {
+            let s = gone.trailing_zeros() as usize;
+            gone &= gone - 1;
+            for ch in 0..16u8 {
+                let mut k = self.keys[s][ch as usize];
+                while k != 0 {
+                    let key = k.trailing_zeros() as u8;
+                    k &= k - 1;
+                    out(
+                        Note {
+                            offset: 0,
+                            kind: NoteKind::Off { key, velocity: 0.0 },
+                            channel: ch,
+                        },
+                        s as u16,
+                    );
+                }
+                if self.pedal[s] >> ch & 1 == 1 {
+                    out(
+                        Note {
+                            offset: 0,
+                            kind: NoteKind::Cc(64, 0.0),
+                            channel: ch,
+                        },
+                        s as u16,
+                    );
+                }
+                self.keys[s][ch as usize] = 0;
+            }
+            self.pedal[s] = 0;
+            self.busy &= !(1 << s);
+        }
+    }
+}
+
+/// Put a block's notes in time order (keeping the order of notes at the
+/// same place: an insertion sort, no allocation on the audio thread) and
+/// tell the engine where each one may go: the channels its device is
+/// routed to (`Damb::routed`).
+pub fn route_block(
+    pending: &mut [(Note, u16)],
+    masks: &SlotMasks,
+    notes: &mut Vec<Note>,
+    damb: &mut crate::damb::Damb,
+) {
+    for i in 1..pending.len() {
+        let mut j = i;
+        while j > 0 && pending[j - 1].0.offset > pending[j].0.offset {
+            pending.swap(j - 1, j);
+            j -= 1;
+        }
+    }
+    notes.clear();
+    for (i, (note, slot)) in pending.iter().enumerate() {
+        notes.push(*note);
+        if i < crate::damb::MAX_ROUTED {
+            damb.routed[i] = route_word(masks.get(*slot), *slot);
+        }
+    }
+    damb.nrouted = pending.len().min(crate::damb::MAX_ROUTED);
 }
 
 #[cfg(test)]

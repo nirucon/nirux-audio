@@ -270,6 +270,19 @@ impl Master {
             mr[i] += ar[i] * ret_d + rb[i];
         }
         self.x.shimmer_out(&ra[..n], &rb[..n], ml, mr);
+        // A non-finite reverb or shimmer state would silence the bus for
+        // good (the output guard turns it into zeros): start them afresh.
+        if self.x.blown || !(ra[n - 1].is_finite() && rb[n - 1].is_finite()) {
+            self.x.blown = false;
+            self.x.shim_reset();
+            self.reverb.restart();
+            for i in 0..n {
+                if !(ml[i].is_finite() && mr[i].is_finite()) {
+                    ml[i] = 0.0;
+                    mr[i] = 0.0;
+                }
+            }
+        }
         self.x.freeze(v, 1, &ra[..n], &rb[..n], ml, mr);
         // Distortion.
         let dist = self.gains[2].to(p(DIST).min(1.0), k);

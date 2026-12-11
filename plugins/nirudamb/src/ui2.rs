@@ -8,7 +8,7 @@ use crate::live;
 use crate::names::NOTE_NAMES;
 use crate::params::*;
 use crate::ui::{key_cap, mono, txt, AMBER, GREEN, INK, INK_DIM, RED, SLOT};
-use niruaudio::gui::canvas::{Align, Canvas, R};
+use niruaudio::gui::canvas::{Align, Canvas, Face, R};
 use niruaudio::gui::editor::{self, MouseEvent};
 use niruaudio::gui::keys::{Key, KeyEvent};
 use niruaudio::gui::theme::{Palette, Rgb};
@@ -243,8 +243,14 @@ pub fn key(ev: &KeyEvent, shared: &Shared) -> Option<bool> {
     Some(true)
 }
 
-/// A key let go (unshifted keysym).
+/// A key let go (unshifted keysym; `KEYS_ALL_UP`: the window lost the
+/// keyboard focus, every key and the mouse's note let go).
 pub fn key_up(sym: u32, shared: &Shared) {
+    if sym == niruaudio::gui::editor::KEYS_ALL_UP {
+        release_all(shared);
+        bump();
+        return;
+    }
     let sym = lower(sym);
     let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(i) = held.iter().position(|h| h.0 == sym) {
@@ -266,13 +272,25 @@ pub struct Keymap {
     pub keys: R,
 }
 
+/// The channel lanes over the keys (tall enough for their labels).
+const KEYMAP_LANES_H: f32 = 24.0;
+/// The keymap's smallest text: group names, octave names, key letters.
+const KEYMAP_TEXT: f32 = 8.0;
+
 pub fn keymap_layout(r: R) -> Keymap {
-    let toggle = R::new(r.x, r.y + 4.0, 64.0, 30.0);
-    let down = R::new(r.x, r.y + 38.0, 30.0, r.h - 40.0);
-    let up = R::new(r.x + 34.0, r.y + 38.0, 30.0, r.h - 40.0);
+    // KEYS, then its octave and velocity on a line of their own, then
+    // the octave buttons.
+    let toggle = R::new(r.x, r.y + 1.0, 64.0, 22.0);
+    let down = R::new(r.x, r.y + 38.0, 30.0, r.h - 38.0);
+    let up = R::new(r.x + 34.0, r.y + 38.0, 30.0, r.h - 38.0);
     let kx = r.x + 72.0;
-    let lanes = R::new(kx, r.y, r.right() - kx, 20.0);
-    let keys = R::new(kx, r.y + 22.0, r.right() - kx, r.h - 22.0);
+    let lanes = R::new(kx, r.y, r.right() - kx, KEYMAP_LANES_H);
+    let keys = R::new(
+        kx,
+        r.y + KEYMAP_LANES_H + 2.0,
+        r.right() - kx,
+        r.h - KEYMAP_LANES_H - 2.0,
+    );
     Keymap {
         toggle,
         down,
@@ -341,10 +359,10 @@ fn ks_root(v: &[f32]) -> Option<u8> {
     (z > 0).then(|| KS_ROOTS[z])
 }
 
-const KS_GROUPS: [(usize, usize, &str); 6] = [
+const KS_GROUPS: [(usize, usize, &str); 5] = [
     (0, 8, "SCENES"),
-    (8, 10, "S-/+"),
-    (10, 12, "P-/+"),
+    // Scene and patch down and up (the hover help names each key).
+    (8, 12, "S/P"),
     (12, 18, "MUTE"),
     (18, 24, "SOURCE"),
     (24, 28, "PULSE"),
@@ -360,8 +378,8 @@ pub fn draw_keymap(c: &mut Canvas, km: &Keymap, shared: &Shared, pal: &Palette) 
     mono(
         c,
         km.toggle.cx(),
-        km.down.y - 1.0,
-        7.0,
+        km.down.y - 4.0,
+        9.0,
         Align::Center,
         INK_DIM,
         &format!(
@@ -407,14 +425,14 @@ pub fn draw_keymap(c: &mut Canvas, km: &Keymap, shared: &Shared, pal: &Palette) 
             base_col
         };
         c.rect(R::new(r.x + 0.5, r.y, r.w - 1.0, r.h), col, 1.0);
-        if n % 12 == 0 {
+        if n % 12 == 0 && n > 0 {
             mono(
                 c,
                 r.x + 1.5,
                 r.bottom() - 2.0,
-                6.0,
+                KEYMAP_TEXT,
                 Align::Left,
-                Rgb(70, 60, 50),
+                Rgb(36, 28, 20),
                 &format!("C{}", n as i32 / 12 - 1),
             );
         }
@@ -438,9 +456,9 @@ pub fn draw_keymap(c: &mut Canvas, km: &Keymap, shared: &Shared, pal: &Palette) 
                 let (y, col) = if is_black(n) {
                     (r.bottom() - 3.0, INK)
                 } else {
-                    (r.bottom() - 10.0, Rgb(40, 30, 20))
+                    (r.bottom() - 12.0, Rgb(40, 30, 20))
                 };
-                txt(c, r.cx(), y, 7.0, Align::Center, col, l);
+                txt(c, r.cx(), y, KEYMAP_TEXT, Align::Center, col, l);
             }
         }
     }
@@ -452,7 +470,7 @@ pub fn draw_keymap(c: &mut Canvas, km: &Keymap, shared: &Shared, pal: &Palette) 
         let rb = key_rect(k, root + PULSE_VOICES as u8 - 1);
         let g = R::new(ra.x, km.lanes.y, rb.right() - ra.x, km.lanes.h);
         c.rrect(g.grow(-0.5), 2.0, PULSE_COLOR.mix(Rgb::BLACK, 0.55), 0.95);
-        mono(c, g.cx(), g.y + 13.0, 6.5, Align::Center, INK, "PULSE");
+        lane_label(c, g, INK, "PULSE");
     }
     if let Some(s) = ks {
         for (a, b, name) in KS_GROUPS {
@@ -460,9 +478,47 @@ pub fn draw_keymap(c: &mut Canvas, km: &Keymap, shared: &Shared, pal: &Palette) 
             let rb = key_rect(k, s + b as u8 - 1);
             let g = R::new(ra.x, km.lanes.y, rb.right() - ra.x, km.lanes.h);
             c.rrect(g.grow(-0.5), 2.0, Rgb(40, 34, 26), 0.95);
-            mono(c, g.cx(), g.y + 13.0, 6.5, Align::Center, AMBER, name);
+            lane_label(c, g, AMBER, name);
         }
     }
+}
+
+/// The key map's lane groups (the keyswitch zone at its lowest place, and
+/// PULSE's keys): (name, width).
+pub fn lane_groups(km: &Keymap) -> Vec<(&'static str, f32)> {
+    let k = km.keys;
+    let s = KS_ROOTS[1];
+    let mut v: Vec<(&'static str, f32)> = KS_GROUPS
+        .iter()
+        .map(|(a, b, name)| {
+            let ra = key_rect(k, s + *a as u8);
+            let rb = key_rect(k, s + *b as u8 - 1);
+            (*name, rb.right() - ra.x)
+        })
+        .collect();
+    let root = NOTE_ROOT_KEYS[1];
+    let ra = key_rect(k, root);
+    let rb = key_rect(k, root + PULSE_VOICES as u8 - 1);
+    v.push(("PULSE", rb.right() - ra.x));
+    v
+}
+
+/// A group's name in the lanes, as large as its width allows (7 to 9
+/// px), centred.
+fn lane_label(c: &mut Canvas, g: R, col: Rgb, name: &str) {
+    let mut size = 9.0;
+    while size > 7.0 && c.text_width(Face::Mono, size, name, 0.0) > g.w - 2.0 {
+        size -= 0.5;
+    }
+    mono(
+        c,
+        g.cx(),
+        g.cy() + size * 0.39,
+        size,
+        Align::Center,
+        col,
+        name,
+    );
 }
 
 pub fn keymap_look(shared: &Shared) -> u64 {

@@ -11,11 +11,11 @@
 //!            [--input ID|none] [--input-mode stereo|mono|left|right]
 //!            [--set FILE] [--record FILE.wav] [--list-devices] [--list-midi]
 //!            [--list-inputs]
-use niruaudio::plugin::{load_state, new_shared, save_state, Note, Plugin, Transport};
+use niruaudio::plugin::{new_shared, save_state, Note, Plugin, Transport};
 use niruaudio::shared::{Edit, Gesture, Shared};
-use nirudamb::damb::MAX_ROUTED;
+use nirudamb::clockin::ClockIn;
 use nirudamb::params::*;
-use nirudamb::routing::{self, route_word, Routes, SlotMasks};
+use nirudamb::routing::{self, route_block, Routes, SlotMasks, SlotNotes};
 use nirudamb::ui::{AppAction, AppHooks, AppState, APP};
 use nirudamb::NiruDamb;
 use niruio::audio::{self, Backend, Capture, CaptureMode, Device, Options, Output, Source};
@@ -158,42 +158,6 @@ struct Live {
     blocks: AtomicU64,
 }
 
-/// MIDI clock following (audio thread).
-struct Clock {
-    ticks: u64,
-    last_ns: u64,
-    period_ns: f64,
-    running: bool,
-}
-
-impl Clock {
-    fn tick(&mut self, t: u64) {
-        if self.last_ns > 0 && t > self.last_ns {
-            let d = (t - self.last_ns) as f64;
-            // 24 ticks a quarter note; smooth over about a beat.
-            if d < 2e8 {
-                self.period_ns = if self.period_ns <= 0.0 {
-                    d
-                } else {
-                    self.period_ns + (d - self.period_ns) * 0.08
-                };
-            }
-        }
-        self.last_ns = t;
-        if self.running {
-            self.ticks += 1;
-        }
-    }
-
-    fn bpm(&self) -> f64 {
-        if self.period_ns > 0.0 {
-            60e9 / (24.0 * self.period_ns)
-        } else {
-            0.0
-        }
-    }
-}
-
 fn now_ns() -> u64 {
     let mut ts = libc::timespec {
         tv_sec: 0,
@@ -217,8 +181,10 @@ struct Rt {
     /// This block's notes with their port slots, before sorting.
     pending: Vec<(Note, u16)>,
     masks: Arc<SlotMasks>,
+    /// What each port holds down (let go when it is unplugged).
+    held: SlotNotes,
     tap: Option<RecordTap>,
-    clock: Clock,
+    clock: ClockIn,
     live: Arc<Live>,
     sr: f32,
 }
@@ -251,27 +217,10 @@ impl Rt {
         let block_ns = n as f64 * 1e9 / self.sr as f64;
         if let Some(rd) = self.reader.as_mut() {
             while let Some(ev) = rd.pop() {
-                let st = ev.data[0];
-                match st {
-                    0xf8 => {
-                        self.clock.tick(ev.time_ns);
-                        continue;
-                    }
-                    0xfa => {
-                        self.clock.running = true;
-                        self.clock.ticks = 0;
-                        continue;
-                    }
-                    0xfb => {
-                        self.clock.running = true;
-                        continue;
-                    }
-                    0xfc => {
-                        self.clock.running = false;
-                        continue;
-                    }
-                    _ => {}
+                if self.clock.message(ev.data, ev.time_ns) {
+                    continue;
                 }
+                self.held.message(ev.port_index, ev.data);
                 let age = now.saturating_sub(ev.time_ns) as f64;
                 let off = (n as f64 - age / block_ns * n as f64).clamp(0.0, (n - 1) as f64) as u32;
                 if let Some(note) = Note::from_midi(off, ev.data) {
@@ -281,6 +230,13 @@ impl Rt {
                 }
             }
         }
+        // A device unplugged with keys or its pedal down: let them go.
+        let pending = &mut self.pending;
+        self.held.release_gone(self.masks.present(), |note, slot| {
+            if pending.len() < MAX_NOTES {
+                pending.push((note, slot));
+            }
+        });
         route_block(
             &mut self.pending,
             &self.masks,
@@ -292,17 +248,31 @@ impl Rt {
         }
         // The tempo: MIDI clock when asked and running, else the patch's own.
         let follow = self.live.clock_in.load(Ordering::Relaxed);
-        let clock_alive = now.saturating_sub(self.clock.last_ns) < 500_000_000;
-        let t = if follow && clock_alive && self.clock.bpm() > 20.0 {
-            let bpm = self.clock.bpm();
+        let clock_alive = now.saturating_sub(self.clock.last_ns()) < 500_000_000;
+        let t = if follow && clock_alive && (self.clock.bpm() > 20.0 || self.clock.running()) {
+            let bpm = match self.clock.bpm() {
+                b if b > 20.0 => b,
+                _ => self.values[TEMPO].clamp(30.0, 300.0) as f64,
+            };
             self.live
                 .clock_bpm
                 .store((bpm * 1000.0) as u32, Ordering::Relaxed);
-            Transport {
-                offline: false,
-                playing: self.clock.running,
-                tempo: bpm,
-                beats: self.clock.running.then_some(self.clock.ticks as f64 / 24.0),
+            // The block plays what came in during the last one: it starts
+            // a block's time ago on the clock.
+            let t0 = now.saturating_sub(block_ns as u64);
+            match self.clock.block(t0, n, self.sr, bpm) {
+                Some((beats, tempo)) => Transport {
+                    offline: false,
+                    playing: true,
+                    tempo,
+                    beats: Some(beats),
+                },
+                None => Transport {
+                    offline: false,
+                    playing: false,
+                    tempo: bpm,
+                    beats: None,
+                },
             }
         } else {
             self.live.clock_bpm.store(0, Ordering::Relaxed);
@@ -326,33 +296,6 @@ impl Rt {
         }
         self.live.blocks.fetch_add(1, Ordering::Relaxed);
     }
-}
-
-/// Put a block's notes in time order (keeping the order of notes at the
-/// same place: an insertion sort, no allocation on the audio thread) and
-/// tell the engine where each one may go: the channels its device is
-/// routed to (`Damb::routed`).
-fn route_block(
-    pending: &mut [(Note, u16)],
-    masks: &SlotMasks,
-    notes: &mut Vec<Note>,
-    damb: &mut nirudamb::damb::Damb,
-) {
-    for i in 1..pending.len() {
-        let mut j = i;
-        while j > 0 && pending[j - 1].0.offset > pending[j].0.offset {
-            pending.swap(j - 1, j);
-            j -= 1;
-        }
-    }
-    notes.clear();
-    for (i, (note, slot)) in pending.iter().enumerate() {
-        notes.push(*note);
-        if i < MAX_ROUTED {
-            damb.routed[i] = route_word(masks.get(*slot), *slot);
-        }
-    }
-    damb.nrouted = pending.len().min(MAX_ROUTED);
 }
 
 /// The source handed to the output: the engine behind a mutex the audio
@@ -457,6 +400,7 @@ impl App {
         let keys: Vec<(u16, String)> = ports.iter().map(|p| (p.slot, p.key())).collect();
         self.masks
             .refresh(&s.routes, keys.iter().map(|(sl, k)| (*sl, k.as_str())));
+        self.masks.set_present(keys.iter().map(|(sl, _)| *sl));
     }
 
     fn input_names(&self) -> (Vec<String>, usize) {
@@ -935,27 +879,29 @@ fn main() {
     }
     nirudamb::STANDALONE.store(true, Ordering::Release);
     let shared = new_shared::<NiruDamb>();
-    // The last session, unless a set list was asked for.
+    // The last session, unless a set list was asked for: then its first
+    // patch.
     let mut last_saved = String::new();
-    if let Some(text) = session_path().and_then(|p| std::fs::read_to_string(p).ok()) {
-        if load_state::<NiruDamb>(&shared, &text) {
+    let session = session_path().and_then(|p| std::fs::read_to_string(p).ok());
+    let set = set_file.and_then(|f| match std::fs::canonicalize(&f) {
+        Ok(abs) if abs.is_file() => Some(abs.to_string_lossy().into_owned()),
+        _ => {
+            eprintln!("nirudamb: set list {f} not found; opening the last session");
+            None
+        }
+    });
+    let load_first = nirudamb::app_start(&shared, session.as_deref(), set.as_deref());
+    if set.is_none() {
+        if let Some(text) = session {
             last_saved = text;
         }
-    } else if let Some(t) = NiruDamb::factory_presets().get(1) {
-        let p = niruaudio::preset::parse_preset(&PARAMS, t, true);
-        shared.apply(&p.values, &p.name, false);
-        if let Some(d) = &p.data {
-            shared.set_data_hex(d);
-        }
-    }
-    if let Some(f) = set_file {
-        let abs = std::fs::canonicalize(&f).unwrap_or_else(|_| PathBuf::from(&f));
-        shared.set_string(STR_SET, &abs.to_string_lossy());
-        shared.set(PATCH, 0.0);
     }
     let sr = 48000.0;
     shared.sample_rate.set(sr);
-    let plugin = NiruDamb::new(sr, 4096, shared.clone());
+    let mut plugin = NiruDamb::new(sr, 4096, shared.clone());
+    if load_first {
+        plugin.damb.load_on_bank = Some(0);
+    }
     let mut midi = match MidiIn::open("NIRUDAMB") {
         Ok(m) => Some(m),
         Err(e) => {
@@ -991,13 +937,9 @@ fn main() {
         notes: Vec::with_capacity(MAX_NOTES),
         pending: Vec::with_capacity(MAX_NOTES),
         masks: masks.clone(),
+        held: SlotNotes::default(),
         tap: Some(tap),
-        clock: Clock {
-            ticks: 0,
-            last_ns: 0,
-            period_ns: 0.0,
-            running: false,
-        },
+        clock: ClockIn::new(),
         live: live.clone(),
         sr,
     };
