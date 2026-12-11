@@ -78,6 +78,19 @@ pub static FACTORY: &[&str] = &[
     include_str!("../presets/28-live-ritual-peak.toml"),
     include_str!("../presets/29-live-afterglow.toml"),
     include_str!("../presets/30-live-coda.toml"),
+    include_str!("../presets/31-live-input.toml"),
+    include_str!("../presets/32-live-resample.toml"),
+    include_str!("../presets/33-grain-reliquary.toml"),
+    include_str!("../presets/34-abyssal-psalm.toml"),
+    include_str!("../presets/35-iron-lung.toml"),
+    include_str!("../presets/36-throat-of-the-earth.toml"),
+    include_str!("../presets/37-backward-liturgy.toml"),
+    include_str!("../presets/38-frozen-hymn.toml"),
+    include_str!("../presets/39-ring-of-saturn.toml"),
+    include_str!("../presets/40-folded-dark.toml"),
+    include_str!("../presets/41-rusted-psalter.toml"),
+    include_str!("../presets/42-distant-signal.toml"),
+    include_str!("../presets/43-cathedral-breath.toml"),
 ];
 
 pub const INFO: PluginInfo = PluginInfo {

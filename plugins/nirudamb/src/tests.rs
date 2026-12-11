@@ -745,7 +745,7 @@ fn presets_are_complete_and_unique() {
             cats.push(p.category);
         }
     }
-    assert!((25..=35).contains(&FACTORY.len()));
+    assert!((25..=45).contains(&FACTORY.len()));
     for c in [
         "Ritual",
         "Void",
@@ -755,6 +755,7 @@ fn presets_are_complete_and_unique() {
         "Cathedral",
         "Arctic",
         "Live sets",
+        "Effects",
     ] {
         assert!(cats.iter().any(|x| x == c), "{c}");
     }
