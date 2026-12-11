@@ -13,8 +13,14 @@
 //! A level whose partitions start two of its blocks into the response has
 //! one block of slack: the output it computes from an input block is first
 //! needed a whole block later, so its FFTs and multiply-adds are spread in
-//! small steps over that block instead of landing on one sample. Nothing
-//! is delayed, so the reported latency is 0.
+//! small steps over that block instead of landing on one sample. The FFTs
+//! themselves are cut into pieces (a stage or part of one) and every step
+//! has an estimated cost, so each stretch of the block does about the same
+//! work: a host block of 64 samples costs about the same every time, not a
+//! whole 16384-point FFT now and then. The pieces do exactly the arithmetic
+//! of the whole transforms, in the same order per value, so the output is
+//! the same bit for bit however the work is spread. Nothing is delayed, so
+//! the reported latency is 0.
 //!
 //! Both input channels share one complex FFT (left in the real part, right
 //! in the imaginary part), and so do both outputs. Routes say which input
@@ -24,7 +30,7 @@
 //! The structure follows NIRUNAM's cabinet convolver
 //! (plugins/nirunam/src/cab.rs), which has a direct head and one level.
 use crate::dsp::fft::Complex;
-use crate::engines::space::fft::Fft;
+use crate::engines::space::fft::{Fft, Piece};
 
 /// The directly convolved head, in samples.
 pub const HEAD: usize = 128;
@@ -37,6 +43,36 @@ const LEVELS: [(usize, usize, usize); 3] = [
 /// The largest FFT block (silence must last this long, plus the response,
 /// before the convolver may skip work).
 const MAX_BLOCK: usize = 8192;
+/// The size of an FFT piece, in butterflies (a level's job is spread over
+/// its block in steps of about this much work, or one partition's
+/// multiply-adds).
+const GRAIN: usize = 2048;
+
+/// One step of a level's job.
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    /// A piece of the forward transform of the input window.
+    Forward(Piece),
+    /// Bins `from..to` of the input's spectra into the delay line, their
+    /// sums cleared.
+    Spectra(usize, usize),
+    /// Bins `from..to` of partition `p` times the input `p` blocks before
+    /// the newest.
+    Mac(usize, usize, usize),
+    /// Bins `from..to` of the sums into one complex spectrum (both
+    /// outputs).
+    Pack(usize, usize),
+    /// A piece of the inverse transform.
+    Inverse(Piece),
+    /// Samples `from..to` of the new output block, scaled by 1/n.
+    Output(usize, usize),
+}
+
+/// `0..n` in runs of at most `step`.
+fn runs(n: usize, step: usize) -> impl Iterator<Item = (usize, usize)> {
+    let step = step.max(1);
+    (0..n.div_ceil(step)).map(move |i| (i * step, ((i + 1) * step).min(n)))
+}
 
 /// One input channel to one output channel through one filter.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -67,8 +103,15 @@ struct Level {
     /// The output playing now and the one being computed.
     out_cur: [Vec<f32>; 2],
     out_next: [Vec<f32>; 2],
-    /// The next step of the job (`parts + 2` steps; idle when done).
+    /// The job's steps and the cost of all steps before each (one more
+    /// entry: the whole job's cost).
+    plan: Vec<Step>,
+    cost_before: Vec<usize>,
+    /// The next step of the job (`plan.len()` when done).
     step: usize,
+    /// The cost of the steps run so far (for the tests).
+    #[cfg(test)]
+    done: usize,
 }
 
 /// A zeroed buffer with every page written, so the audio thread never
@@ -121,6 +164,46 @@ impl Level {
             }
             f += 2;
         }
+        // The job: forward FFT, spectra, a multiply-add per partition,
+        // pack, inverse FFT, output. Costs in butterflies (a complex
+        // multiply-add per bin and route is about one).
+        let mut plan = Vec::new();
+        let mut costs = Vec::new();
+        for (pc, c) in fft.pieces(GRAIN) {
+            plan.push(Step::Forward(pc));
+            costs.push(c);
+        }
+        for (a, b) in runs(bins, GRAIN / 2) {
+            plan.push(Step::Spectra(a, b));
+            costs.push(2 * (b - a));
+        }
+        let nroutes = filters.len().max(2);
+        for p in 0..parts {
+            for (a, b) in runs(bins, GRAIN / nroutes) {
+                plan.push(Step::Mac(p, a, b));
+                costs.push(nroutes * (b - a));
+            }
+        }
+        for (a, b) in runs(bins, GRAIN) {
+            plan.push(Step::Pack(a, b));
+            costs.push(b - a);
+        }
+        for (pc, c) in fft.pieces(GRAIN) {
+            plan.push(Step::Inverse(pc));
+            costs.push(c);
+        }
+        for (a, b) in runs(l, 2 * GRAIN) {
+            plan.push(Step::Output(a, b));
+            costs.push((b - a) / 2);
+        }
+        let mut cost_before = Vec::with_capacity(costs.len() + 1);
+        let mut sum = 0;
+        for c in costs {
+            cost_before.push(sum);
+            sum += c;
+        }
+        cost_before.push(sum);
+        let steps = plan.len();
         Level {
             l,
             bins,
@@ -136,12 +219,21 @@ impl Level {
             acc: [pair(bins), pair(bins)],
             out_cur: pair(l),
             out_next: pair(l),
-            step: parts + 2,
+            plan,
+            cost_before,
+            step: steps,
+            #[cfg(test)]
+            done: 0,
         }
     }
 
     fn steps(&self) -> usize {
-        self.parts + 2
+        self.plan.len()
+    }
+
+    /// The whole job's cost.
+    fn cost(&self) -> usize {
+        self.cost_before[self.plan.len()]
     }
 
     fn reset(&mut self) {
@@ -187,10 +279,10 @@ impl Level {
         }
     }
 
-    /// Run steps until `target` of them are done.
+    /// Run steps until work worth `target` is done (or started: a step
+    /// runs once the work before it is below the target).
     fn advance(&mut self, target: usize, routes: &[Route]) {
-        let target = target.min(self.steps());
-        while self.step < target {
+        while self.step < self.steps() && self.cost_before[self.step] < target {
             self.run_step(routes);
         }
     }
@@ -198,14 +290,16 @@ impl Level {
     fn run_step(&mut self, routes: &[Route]) {
         let (l, bins, parts) = (self.l, self.bins, self.parts);
         let n = 2 * l;
-        match self.step {
-            0 => {
-                self.fft.forward(&mut self.work);
-                self.fdl_pos = (self.fdl_pos + parts - 1) % parts;
+        match self.plan[self.step] {
+            Step::Forward(pc) => self.fft.run_piece(&mut self.work, pc, false),
+            Step::Spectra(from, to) => {
+                if from == 0 {
+                    self.fdl_pos = (self.fdl_pos + parts - 1) % parts;
+                }
                 let at = self.fdl_pos * bins;
                 let w = &self.work;
                 let [f0, f1] = &mut self.fdl;
-                for k in 0..bins {
+                for k in from..to {
                     let z = w[k];
                     let zn = w[(n - k) % n];
                     f0[0][at + k] = 0.5 * (z.re + zn.re);
@@ -214,22 +308,21 @@ impl Level {
                     f1[1][at + k] = -0.5 * (z.re - zn.re);
                 }
                 for a in self.acc.iter_mut().flatten() {
-                    a.fill(0.0);
+                    a[from..to].fill(0.0);
                 }
             }
-            s if s <= parts => {
+            Step::Mac(p, from, to) => {
                 // Partition p meets the input p blocks before the newest.
-                let p = s - 1;
                 let slot = (self.fdl_pos + p) % parts;
-                let xs = slot * bins..(slot + 1) * bins;
-                let hs = p * bins..(p + 1) * bins;
+                let xs = slot * bins + from..slot * bins + to;
+                let hs = p * bins + from..p * bins + to;
                 for r in routes {
                     let x = &self.fdl[r.input];
                     let h = &self.spec[r.filter];
                     let [ar, ai] = &mut self.acc[r.output];
                     cmac(
-                        ar,
-                        ai,
+                        &mut ar[from..to],
+                        &mut ai[from..to],
                         &x[0][xs.clone()],
                         &x[1][xs.clone()],
                         &h[0][hs.clone()],
@@ -237,21 +330,30 @@ impl Level {
                     );
                 }
             }
-            _ => {
+            Step::Pack(from, to) => {
                 let ([ar, ai], [br, bi]) = (&self.acc[0], &self.acc[1]);
                 let w = &mut self.work;
-                for k in 0..bins {
+                for k in from..to {
                     w[k] = Complex::new(ar[k] - bi[k], ai[k] + br[k]);
                     if k > 0 && k < l {
                         w[n - k] = Complex::new(ar[k] + bi[k], -ai[k] + br[k]);
                     }
                 }
-                self.fft.inverse(w);
-                for k in 0..l {
-                    self.out_next[0][k] = w[l + k].re;
-                    self.out_next[1][k] = w[l + k].im;
+            }
+            Step::Inverse(pc) => self.fft.run_piece(&mut self.work, pc, true),
+            Step::Output(from, to) => {
+                // The scaling `Fft::inverse` does, on the half kept.
+                let k = 1.0 / n as f32;
+                let w = &self.work;
+                for i in from..to {
+                    self.out_next[0][i] = w[l + i].re * k;
+                    self.out_next[1][i] = w[l + i].im * k;
                 }
             }
+        }
+        #[cfg(test)]
+        {
+            self.done += self.cost_before[self.step + 1] - self.cost_before[self.step];
         }
         self.step += 1;
     }
@@ -530,9 +632,10 @@ impl Convolver {
             if phase == 0 {
                 lv.boundary(routes);
             } else if !lv.sync {
-                // Spread the job evenly, done a little before it is needed.
+                // Spread the job's cost evenly, done a little before it is
+                // needed.
                 let span = lv.l - HEAD;
-                let target = (lv.steps() * phase.min(span)).div_ceil(span);
+                let target = (lv.cost() * phase.min(span)).div_ceil(span);
                 lv.advance(target, routes);
             }
         }
@@ -618,6 +721,49 @@ mod tests {
                 .fold(0.0f64, |m, (a, b)| m.max((*a as f64 - b).abs()));
             eprintln!("len {len} layout {layout}: error {:.1e} of {peak:.1}", err);
             assert!(err < 2e-5 * peak.max(1.0), "{len} {layout}: {err}");
+        }
+    }
+
+    /// The work is spread: however the host cuts the blocks, the output
+    /// is the same bit for bit, and no block of 64 samples does much more
+    /// than its share of the large levels' work (0.19 ran a whole FFT of
+    /// up to 16384 points in one step: a block now and then cost ten to
+    /// twenty times the average).
+    #[test]
+    fn the_work_is_spread_evenly_and_the_output_does_not_depend_on_it() {
+        let filters: Vec<Vec<f32>> = (0..2).map(|c| noise(20 + c, 120_000, 30_000.0)).collect();
+        let n = 48_000;
+        let xl = noise(3, n, 1e9);
+        let xr = noise(4, n, 1e9);
+        let mut outs = Vec::new();
+        for block in [1usize, 64, 4096] {
+            let mut conv = Convolver::new(&filters);
+            let (mut l, mut r) = (xl.clone(), xr.clone());
+            let mut worst = 0usize;
+            let mut total = 0usize;
+            let mut blocks = 0usize;
+            for (a, b) in l.chunks_mut(block).zip(r.chunks_mut(block)) {
+                let before: usize = conv.levels.iter().filter(|v| !v.sync).map(|v| v.done).sum();
+                conv.process(a, b);
+                let after: usize = conv.levels.iter().filter(|v| !v.sync).map(|v| v.done).sum();
+                worst = worst.max(after - before);
+                total += after - before;
+                blocks += 1;
+            }
+            if block == 64 {
+                let avg = total as f64 / blocks as f64;
+                eprintln!("64-sample blocks: average work {avg:.0}, worst {worst}");
+                assert!(worst as f64 <= 3.0 * avg, "worst {worst} against {avg:.0}");
+            }
+            outs.push((l, r));
+        }
+        for o in &outs[1..] {
+            assert!(o
+                .0
+                .iter()
+                .chain(&o.1)
+                .zip(outs[0].0.iter().chain(&outs[0].1))
+                .all(|(a, b)| a.to_bits() == b.to_bits()));
         }
     }
 
