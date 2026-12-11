@@ -658,6 +658,7 @@ fn the_pulse_presets_play_rhythm() {
 
 #[test]
 fn cost_with_pulse_playing() {
+    let _alone = crate::tests::alone();
     // Ceremony of Ash at its busiest scene with every bus effect on.
     let t = FACTORY
         .iter()
@@ -695,6 +696,7 @@ fn cost_with_pulse_playing() {
 
 #[test]
 fn pulse_alone_costs_little() {
+    let _alone = crate::tests::alone();
     // Against the same console with PULSE stopped (the master's own cost),
     // so a busy machine running other tests moves both.
     let mut cost = [0.0f64; 2];

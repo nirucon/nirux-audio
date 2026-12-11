@@ -4,6 +4,14 @@ use niruaudio::plugin::{new_shared, Note, NoteKind, Transport};
 
 const SR: f32 = 48000.0;
 
+/// Tests that time themselves by the clock (the cost tests) and tests that
+/// keep every core busy take turns, so one never measures the other.
+static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub(crate) fn alone() -> std::sync::MutexGuard<'static, ()> {
+    ALONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub(crate) fn instance(sr: f32) -> NiruDamb {
     let shared = new_shared::<NiruDamb>();
     let mut p = NiruDamb::new(sr, 1024, shared);
@@ -939,6 +947,7 @@ fn the_editor_fits_and_uses_every_parameter() {
 
 #[test]
 fn cost_is_low() {
+    let _alone = crate::tests::alone();
     // Every channel playing a held chord, every master effect on.
     let (mut p, mut v) = with_preset("Blood Altar");
     for c in 0..CHANNELS {

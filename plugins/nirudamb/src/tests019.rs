@@ -651,6 +651,7 @@ fn undo_and_redo_editor_edits() {
 
 #[test]
 fn cost_with_the_new_effects() {
+    let _alone = crate::tests::alone();
     // Every channel playing with an effect in its slot, the master's new
     // stages on and a Space room: the heaviest NIRUDAMB can be.
     let (v0, _) = {

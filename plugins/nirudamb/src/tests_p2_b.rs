@@ -375,6 +375,7 @@ pub(crate) const LUFS_SPREAD: f32 = 3.5;
 #[test]
 #[ignore]
 fn factory_patches_sit_near_minus_17_lufs() {
+    let _alone = crate::tests::alone();
     let all = factory_lufs();
     let mut bad = Vec::new();
     for (i, (name, lufs)) in all.iter().enumerate() {

@@ -49,6 +49,7 @@ fn host(bpm: f64, beats: f64) -> Transport {
 /// notes are let go.
 #[test]
 fn every_patch_held_60s_stays_alive() {
+    let _alone = crate::tests::alone();
     let names: Vec<String> = patch_names()
         .into_iter()
         .filter(|n| n != "Live Input")
