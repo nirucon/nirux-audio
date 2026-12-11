@@ -51,6 +51,38 @@
 //! the JACK list. `NIRUMASTERLAB_JACK_AUTOCONNECT=0` leaves the JACK ports
 //! unconnected (for routing by hand in qpwgraph or Carla).
 //!
+//! # Capture (audio input)
+//!
+//! `Options::capture` makes the output duplex: the `Source` gets each
+//! block's input in `Source::render_duplex` (sources that only implement
+//! `render` ignore it). `CaptureMode` picks stereo, a mono sum, or the
+//! left or right channel on both sides. Without `capture` nothing is
+//! opened for input and the backends behave exactly as before.
+//!
+//! * **JACK**: two input ports (`in_l`, `in_r`) in the same client,
+//!   connected to the capture ports that start with `Capture::device` (a
+//!   prefix from `list_capture_devices`, e.g. "system:"), else to the
+//!   first physical capture ports; a mono device feeds both. They are read
+//!   in the same process callback: no added latency. Capture is connected
+//!   even with `NIRUMASTERLAB_JACK_AUTOCONNECT=0` (the app chose it). A
+//!   device that is unplugged leaves the ports unconnected (the input is
+//!   silence); `Output::reconnect_capture` connects it again.
+//! * **ALSA**: the capture PCM (`Capture::device` when it is an ALSA name,
+//!   else `NIRUIO_ALSA_CAPTURE_DEVICE`, else "default") is read on its own
+//!   thread into a lock-free ring; the writer thread takes one period from
+//!   it per block. It starts once a little is queued (two periods and 10
+//!   ms), starts again after an underrun (that block is padded with
+//!   silence) and drops back when the capture clock runs ahead. A capture
+//!   device that fails or is missing never stops the output: the input is
+//!   silence and the thread tries to open it again every second.
+//! * **Null**: silence, or with `NIRUIO_TEST_INPUT=sine` a quiet test tone
+//!   (220 Hz left, 330 Hz right, -20 dBFS) for trying an app without
+//!   devices.
+//!
+//! `Output::capture_alive`, `capture_name`, `capture_peak` (an input
+//! meter) and `capture_activity` (a counter for an activity light) report
+//! on it. The input reaching the source is never NaN or infinite.
+//!
 //! # Real-time contract
 //!
 //! The `Source` is owned by the real-time side (the JACK process thread, the
@@ -86,6 +118,62 @@ const ALSA_LATENCY_US: c_uint = 50_000;
 /// implementations must not allocate, lock (except try_lock) or do I/O.
 pub trait Source: Send + 'static {
     fn render(&mut self, l: &mut [f32], r: &mut [f32]);
+    /// Like `render`, with the captured input of the same block (already
+    /// in the `CaptureMode` of the options: for a mono pick both sides are
+    /// the same signal). Every backend calls this; without capture, or
+    /// while the capture device is gone, `input` is silence. The default
+    /// ignores the input and calls `render`.
+    fn render_duplex(&mut self, input: (&[f32], &[f32]), l: &mut [f32], r: &mut [f32]) {
+        let _ = input;
+        self.render(l, r);
+    }
+}
+
+/// Which capture channels become the input `Source::render_duplex` sees.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CaptureMode {
+    /// Left and right as they come.
+    #[default]
+    Stereo,
+    /// Left and right summed (half each), on both sides.
+    Mono,
+    /// The left (first) channel on both sides: a microphone on input 1.
+    Left,
+    /// The right (second) channel on both sides.
+    Right,
+}
+
+impl CaptureMode {
+    /// "stereo", "mono", "left" or "right" (any case).
+    pub fn parse(s: &str) -> Option<CaptureMode> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "stereo" => Some(CaptureMode::Stereo),
+            "mono" => Some(CaptureMode::Mono),
+            "left" | "l" => Some(CaptureMode::Left),
+            "right" | "r" => Some(CaptureMode::Right),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            CaptureMode::Stereo => "stereo",
+            CaptureMode::Mono => "mono",
+            CaptureMode::Left => "left",
+            CaptureMode::Right => "right",
+        }
+    }
+}
+
+/// Audio input for a duplex `Output` (`Options::capture`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Capture {
+    /// JACK: a capture port name prefix ("system:", "Built-in Audio:"),
+    /// else the first physical capture ports. ALSA: a capture PCM
+    /// ("default", "plughw:1,0"), else `NIRUIO_ALSA_CAPTURE_DEVICE`, else
+    /// "default". An id from `list_capture_devices` fits either.
+    pub device: Option<String>,
+    pub mode: CaptureMode,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,6 +218,8 @@ pub struct Options {
     /// ALSA, or a JACK port name prefix ("system:") for JACK. `None`: the
     /// default device, or the first physical JACK playback ports.
     pub device: Option<String>,
+    /// Also capture audio (a duplex stream); `None` opens playback only.
+    pub capture: Option<Capture>,
 }
 
 impl Default for Options {
@@ -140,6 +230,7 @@ impl Default for Options {
             client_name: "NIRUMASTERLAB".to_string(),
             buffer_frames: None,
             device: None,
+            capture: None,
         }
     }
 }
@@ -155,6 +246,7 @@ impl Options {
             client_name: client_name.to_string(),
             buffer_frames: Some(256),
             device: None,
+            capture: None,
         }
     }
 }
@@ -180,6 +272,15 @@ struct Stats {
     period: AtomicU32,
     /// The source panicked once; it is not called again (output is silent).
     poisoned: AtomicBool,
+    /// Capture: the device delivers (ALSA open and reading, JACK inputs
+    /// connected, the null test signal).
+    cap_alive: AtomicBool,
+    /// Capture: the input peak since the app last read it (f32 bits).
+    cap_peak: AtomicU32,
+    /// Capture: blocks with a signal above -60 dBFS (an activity counter).
+    cap_active: AtomicU64,
+    /// Capture: ALSA underruns and drift corrections.
+    cap_xruns: AtomicU64,
 }
 
 impl Stats {
@@ -191,15 +292,94 @@ impl Stats {
             rate: AtomicU32::new(rate),
             period: AtomicU32::new(latency),
             poisoned: AtomicBool::new(false),
+            cap_alive: AtomicBool::new(false),
+            cap_peak: AtomicU32::new(0),
+            cap_active: AtomicU64::new(0),
+            cap_xruns: AtomicU64::new(0),
         })
     }
 }
 
-/// Calls the source in chunks of at most `MAX_BLOCK` frames. A panic in the
-/// source is caught (unwinding out of an `extern "C"` callback would abort
-/// the process); the block is then silenced and the source is not called
-/// again. `catch_unwind` allocates nothing unless a panic happens.
-fn render_chunked(source: &mut dyn Source, stats: &Stats, l: &mut [f32], r: &mut [f32]) {
+/// Silence for sources without capture.
+static ZEROS: [f32; MAX_BLOCK] = [0.0; MAX_BLOCK];
+
+/// The capture side of a real-time thread: the mode and two buffers of
+/// `MAX_BLOCK` frames, allocated at open.
+struct Duplex {
+    mode: CaptureMode,
+    l: Box<[f32]>,
+    r: Box<[f32]>,
+}
+
+impl Duplex {
+    fn new(mode: CaptureMode) -> Duplex {
+        Duplex {
+            mode,
+            l: vec![0.0; MAX_BLOCK].into_boxed_slice(),
+            r: vec![0.0; MAX_BLOCK].into_boxed_slice(),
+        }
+    }
+
+    /// The raw input `a`, `b` (at most `MAX_BLOCK` frames) in the mode,
+    /// metered into `stats`.
+    fn prepare(&mut self, a: &[f32], b: &[f32], stats: &Stats) -> (&[f32], &[f32]) {
+        let n = a.len().min(b.len()).min(MAX_BLOCK);
+        let (l, r) = (&mut self.l[..n], &mut self.r[..n]);
+        match self.mode {
+            CaptureMode::Stereo => {
+                l.copy_from_slice(&a[..n]);
+                r.copy_from_slice(&b[..n]);
+            }
+            CaptureMode::Mono => {
+                for i in 0..n {
+                    let m = 0.5 * (a[i] + b[i]);
+                    l[i] = m;
+                    r[i] = m;
+                }
+            }
+            CaptureMode::Left => {
+                l.copy_from_slice(&a[..n]);
+                r.copy_from_slice(&a[..n]);
+            }
+            CaptureMode::Right => {
+                l.copy_from_slice(&b[..n]);
+                r.copy_from_slice(&b[..n]);
+            }
+        }
+        let mut peak = 0.0f32;
+        for (x, y) in l.iter_mut().zip(r.iter_mut()) {
+            // Never hand on NaN or infinity from a broken driver.
+            if !x.is_finite() {
+                *x = 0.0;
+            }
+            if !y.is_finite() {
+                *y = 0.0;
+            }
+            peak = peak.max(x.abs()).max(y.abs());
+        }
+        // Positive floats order like their bits.
+        stats.cap_peak.fetch_max(peak.to_bits(), Ordering::Relaxed);
+        if peak > 0.001 {
+            stats.cap_active.fetch_add(1, Ordering::Relaxed);
+        }
+        (&self.l[..n], &self.r[..n])
+    }
+}
+
+/// Calls the source in chunks of at most `MAX_BLOCK` frames, with the
+/// captured input `input` (same length as the output) when there is a
+/// capture side `dup`, else with silence. A panic in the source is caught
+/// (unwinding out of an `extern "C"` callback would abort the process);
+/// the block is then silenced and the source is not called again.
+/// `catch_unwind` allocates nothing unless a panic happens.
+fn render_chunked(
+    source: &mut dyn Source,
+    stats: &Stats,
+    input: Option<(&[f32], &[f32])>,
+    mut dup: Option<&mut Duplex>,
+    l: &mut [f32],
+    r: &mut [f32],
+) {
     let n = l.len().min(r.len());
     if stats.poisoned.load(Ordering::Relaxed) {
         l.fill(0.0);
@@ -209,8 +389,19 @@ fn render_chunked(source: &mut dyn Source, stats: &Stats, l: &mut [f32], r: &mut
     let mut at = 0;
     while at < n {
         let end = (at + MAX_BLOCK).min(n);
+        let len = end - at;
         let (bl, br) = (&mut l[at..end], &mut r[at..end]);
-        if catch_unwind(AssertUnwindSafe(|| source.render(bl, br))).is_err() {
+        let ok = match (input, dup.as_deref_mut()) {
+            (Some((a, b)), Some(d)) if a.len() >= end && b.len() >= end => {
+                let inp = d.prepare(&a[at..end], &b[at..end], stats);
+                catch_unwind(AssertUnwindSafe(|| source.render_duplex(inp, bl, br))).is_ok()
+            }
+            _ => catch_unwind(AssertUnwindSafe(|| {
+                source.render_duplex((&ZEROS[..len], &ZEROS[..len]), bl, br)
+            }))
+            .is_ok(),
+        };
+        if !ok {
             stats.poisoned.store(true, Ordering::Relaxed);
             l.fill(0.0);
             r.fill(0.0);
@@ -343,6 +534,7 @@ struct JackApi {
     connect: unsafe extern "C" fn(*mut JackClient, *const c_char, *const c_char) -> c_int,
     port_get_latency_range:
         Option<unsafe extern "C" fn(*mut JackPort, c_int, *mut JackLatencyRange)>,
+    port_connected: Option<unsafe extern "C" fn(*const JackPort) -> c_int>,
     /// True when this libjack is PipeWire's.
     pipewire: bool,
     path: &'static str,
@@ -384,6 +576,7 @@ impl JackApi {
                 free: lib.need(c"jack_free", n)?,
                 connect: lib.need(c"jack_connect", n)?,
                 port_get_latency_range: lib.sym(c"jack_port_get_latency_range"),
+                port_connected: lib.sym(c"jack_port_connected"),
                 // PipeWire's libjack links libpipewire-0.3, JACK2's does not.
                 pipewire: known_pipewire || Lib::is_loaded("libpipewire-0.3.so.0"),
                 path,
@@ -451,6 +644,14 @@ struct JackShared {
     buffer: AtomicU32,
     /// The playback ports connected at open (not touched by callbacks).
     connected: std::sync::Mutex<Vec<String>>,
+    /// Capture: the input ports (null without capture) and the capture
+    /// side the process thread uses.
+    in_l: *mut JackPort,
+    in_r: *mut JackPort,
+    dup: UnsafeCell<Option<Duplex>>,
+    /// The capture ports connected to in_l and in_r (not touched by
+    /// callbacks).
+    connected_in: std::sync::Mutex<Vec<String>>,
 }
 
 extern "C" fn jack_process(nframes: u32, arg: *mut c_void) -> c_int {
@@ -467,7 +668,27 @@ extern "C" fn jack_process(nframes: u32, arg: *mut c_void) -> c_int {
         let l = std::slice::from_raw_parts_mut(pl, n);
         let r = std::slice::from_raw_parts_mut(pr, n);
         let src: &mut Box<dyn Source> = &mut *sh.source.get();
-        render_chunked(&mut **src, &sh.stats, l, r);
+        let dup: &mut Option<Duplex> = &mut *sh.dup.get();
+        // Our input ports read other clients' (or the mixdown) buffers,
+        // never our own output ports': the slices do not overlap.
+        let input = if sh.in_l.is_null() || sh.in_r.is_null() {
+            None
+        } else {
+            let il = (sh.port_get_buffer)(sh.in_l, nframes) as *const f32;
+            let ir = (sh.port_get_buffer)(sh.in_r, nframes) as *const f32;
+            if il.is_null() || ir.is_null() {
+                None
+            } else {
+                Some((
+                    std::slice::from_raw_parts(il, n),
+                    std::slice::from_raw_parts(ir, n),
+                ))
+            }
+        };
+        match input {
+            Some(inp) => render_chunked(&mut **src, &sh.stats, Some(inp), dup.as_mut(), l, r),
+            None => render_chunked(&mut **src, &sh.stats, None, None, l, r),
+        }
     }
     0
 }
@@ -637,6 +858,29 @@ fn open_jack_with(
         if port_l.is_null() || port_r.is_null() {
             return fail("cannot register ports".into(), source);
         }
+        // Capture: two input ports in the same client (zero added latency).
+        let (in_l, in_r) = if opts.capture.is_some() {
+            let a = (api.port_register)(
+                client,
+                c"in_l".as_ptr(),
+                JACK_DEFAULT_AUDIO_TYPE.as_ptr(),
+                JACK_PORT_IS_INPUT,
+                0,
+            );
+            let b = (api.port_register)(
+                client,
+                c"in_r".as_ptr(),
+                JACK_DEFAULT_AUDIO_TYPE.as_ptr(),
+                JACK_PORT_IS_INPUT,
+                0,
+            );
+            if a.is_null() || b.is_null() {
+                return fail("cannot register input ports".into(), source);
+            }
+            (a, b)
+        } else {
+            (std::ptr::null_mut(), std::ptr::null_mut())
+        };
         let rate = (api.get_sample_rate)(client);
         let buffer = (api.get_buffer_size)(client);
         let stats = Stats::new(rate, buffer);
@@ -648,6 +892,10 @@ fn open_jack_with(
             port_get_buffer: api.port_get_buffer,
             buffer: AtomicU32::new(buffer),
             connected: std::sync::Mutex::new(Vec::new()),
+            in_l,
+            in_r,
+            dup: UnsafeCell::new(opts.capture.as_ref().map(|c| Duplex::new(c.mode))),
+            connected_in: std::sync::Mutex::new(Vec::new()),
         }));
         let arg = shared as *mut c_void;
         let take_back = |shared: *mut JackShared| Box::from_raw(shared).source.into_inner();
@@ -677,6 +925,15 @@ fn open_jack_with(
             let done = jack_connect_playback(&api, client, port_l, port_r, opts.device.as_deref());
             *(*shared)
                 .connected
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = done;
+        }
+        if let Some(cap) = &opts.capture {
+            // Capture is connected even without autoconnect: the app chose
+            // its input explicitly.
+            let done = jack_connect_capture(&api, client, in_l, in_r, cap.device.as_deref());
+            *(*shared)
+                .connected_in
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = done;
         }
@@ -728,7 +985,8 @@ unsafe fn jack_port_list(api: &JackApi, client: *mut JackClient, flags: c_ulong)
 }
 
 /// The ports to play into: those starting with `device` when it is given
-/// and matches any playback port, else the physical playback ports.
+/// and matches any playback port, else the physical playback ports. The
+/// same rule picks capture ports (`jack_connect_capture`).
 fn pick_playback(all: &[String], physical: &[String], device: Option<&str>) -> Vec<String> {
     if let Some(prefix) = device.filter(|d| !d.is_empty()) {
         let hit: Vec<String> = all
@@ -779,12 +1037,50 @@ unsafe fn jack_connect_playback(
     done
 }
 
+/// Connects the capture ports of the chosen device (a port name prefix;
+/// else the first physical capture ports) to in_l and in_r. A mono device
+/// feeds both. A device prefix that matches nothing connects nothing (the
+/// chosen device is gone; `Output::reconnect_capture` tries again).
+/// Returns the capture ports that are connected.
+unsafe fn jack_connect_capture(
+    api: &JackApi,
+    client: *mut JackClient,
+    in_l: *mut JackPort,
+    in_r: *mut JackPort,
+    device: Option<&str>,
+) -> Vec<String> {
+    let device = device.filter(|d| !d.trim().is_empty());
+    let ports = match device {
+        Some(d) => {
+            let all = jack_port_list(api, client, JACK_PORT_IS_OUTPUT);
+            pick_playback(&all, &[], Some(d))
+        }
+        None => jack_port_list(api, client, JACK_PORT_IS_PHYSICAL | JACK_PORT_IS_OUTPUT),
+    };
+    let mut done = Vec::new();
+    let Some(first) = ports.first() else {
+        return done;
+    };
+    let second = ports.get(1).unwrap_or(first);
+    for (port, src) in [(in_l, first), (in_r, second)] {
+        let Ok(c) = CString::new(src.as_str()) else {
+            continue;
+        };
+        let rc = (api.connect)(client, c.as_ptr(), (api.port_name)(port));
+        if rc == 0 || rc == libc::EEXIST {
+            done.push(src.clone());
+        }
+    }
+    done
+}
+
 // ---------------------------------------------------------------------------
 // ALSA
 
 type Pcm = c_void;
 
 const SND_PCM_STREAM_PLAYBACK: c_int = 0;
+const SND_PCM_STREAM_CAPTURE: c_int = 1;
 const SND_PCM_NONBLOCK: c_int = 1;
 const SND_PCM_ACCESS_RW_INTERLEAVED: c_int = 3;
 #[cfg(target_endian = "little")]
@@ -815,6 +1111,8 @@ struct AlsaApi {
         unsafe extern "C" fn(*mut Pcm, c_int, c_int, c_uint, c_uint, c_int, c_uint) -> c_int,
     get_params: unsafe extern "C" fn(*mut Pcm, *mut c_ulong, *mut c_ulong) -> c_int,
     writei: unsafe extern "C" fn(*mut Pcm, *const c_void, c_ulong) -> c_long,
+    readi: unsafe extern "C" fn(*mut Pcm, *mut c_void, c_ulong) -> c_long,
+    start: unsafe extern "C" fn(*mut Pcm) -> c_int,
     recover: unsafe extern "C" fn(*mut Pcm, c_int, c_int) -> c_int,
     wait: unsafe extern "C" fn(*mut Pcm, c_int) -> c_int,
     drop: unsafe extern "C" fn(*mut Pcm) -> c_int,
@@ -833,6 +1131,8 @@ impl AlsaApi {
                 set_params: lib.need(c"snd_pcm_set_params", n)?,
                 get_params: lib.need(c"snd_pcm_get_params", n)?,
                 writei: lib.need(c"snd_pcm_writei", n)?,
+                readi: lib.need(c"snd_pcm_readi", n)?,
+                start: lib.need(c"snd_pcm_start", n)?,
                 recover: lib.need(c"snd_pcm_recover", n)?,
                 wait: lib.need(c"snd_pcm_wait", n)?,
                 drop: lib.need(c"snd_pcm_drop", n)?,
@@ -864,6 +1164,9 @@ struct AlsaReady {
 struct AlsaOut {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<Box<dyn Source>>>,
+    /// The capture thread, stopped after the writer (Drop order).
+    #[allow(dead_code)]
+    capture: Option<AlsaCapture>,
 }
 
 impl Drop for AlsaOut {
@@ -891,10 +1194,371 @@ fn try_realtime(priority: c_int) {
     }
 }
 
+/// One captured stereo frame in the ring between the capture thread and
+/// the real-time thread.
+type Frame = [f32; 2];
+
+/// The ALSA capture thread: reads the capture PCM into a ring, and opens
+/// it again (every second) when it fails or is not there, so a device
+/// plugged in later or again starts delivering by itself.
+struct AlsaCapture {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for AlsaCapture {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// The capture PCM for these options: the capture device when it is an
+/// ALSA name, else `NIRUIO_ALSA_CAPTURE_DEVICE`, else "default".
+fn alsa_capture_device(cap: &Capture) -> String {
+    if let Some(d) = cap
+        .device
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+    {
+        if looks_like_alsa(d) {
+            return d.to_string();
+        }
+    }
+    let env = std::env::var("NIRUIO_ALSA_CAPTURE_DEVICE").unwrap_or_default();
+    if env.trim().is_empty() {
+        "default".to_string()
+    } else {
+        env
+    }
+}
+
+/// Starts the capture thread for `device`; the consumer goes to the
+/// real-time thread. Never fails for a missing device (the thread keeps
+/// trying), only when ALSA itself cannot be loaded.
+fn start_alsa_capture(
+    device: &str,
+    rate: u32,
+    latency_us: c_uint,
+    stats: Arc<Stats>,
+) -> Result<(AlsaCapture, crate::ring::Consumer<Frame>), String> {
+    let api = AlsaApi::load().map_err(|e| format!("ALSA: {e}"))?;
+    let dev = CString::new(device).map_err(|_| format!("bad ALSA device name {device:?}"))?;
+    // Half a second of room: far more than the capture and output periods.
+    let (prod, cons) = crate::ring::ring::<Frame>((rate / 2).max(4096) as usize);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop2 = stop.clone();
+    let thread = std::thread::Builder::new()
+        .name("niruio-alsa-capture".into())
+        .spawn(move || alsa_capture_thread(api, dev, rate, latency_us, prod, stop2, stats))
+        .map_err(|e| format!("ALSA: cannot start capture thread: {e}"))?;
+    Ok((
+        AlsaCapture {
+            stop,
+            thread: Some(thread),
+        },
+        cons,
+    ))
+}
+
+/// Opens and configures a capture PCM: (pcm, format, channels, period).
+fn alsa_open_capture(
+    api: &AlsaApi,
+    dev: &CStr,
+    rate: u32,
+    latency_us: c_uint,
+) -> Result<(*mut Pcm, SampleFmt, usize, usize), String> {
+    let name = dev.to_string_lossy();
+    let mut pcm: *mut Pcm = std::ptr::null_mut();
+    // SAFETY: valid pointers; NONBLOCK as for playback.
+    let rc = unsafe {
+        (api.open)(
+            &mut pcm,
+            dev.as_ptr(),
+            SND_PCM_STREAM_CAPTURE,
+            SND_PCM_NONBLOCK,
+        )
+    };
+    if rc < 0 || pcm.is_null() {
+        return Err(format!("ALSA capture {name}: cannot open: {}", api.err(rc)));
+    }
+    let mut last = 0;
+    // Two channels first; a mono-only hw device takes one.
+    for channels in [2u32, 1] {
+        for (code, fmt) in SND_PCM_FORMATS {
+            // SAFETY: pcm is open.
+            let rc = unsafe {
+                (api.set_params)(
+                    pcm,
+                    code,
+                    SND_PCM_ACCESS_RW_INTERLEAVED,
+                    channels,
+                    rate,
+                    1,
+                    latency_us,
+                )
+            };
+            if rc == 0 {
+                let (mut buffer, mut period): (c_ulong, c_ulong) = (0, 0);
+                // SAFETY: pcm is configured.
+                unsafe {
+                    (api.get_params)(pcm, &mut buffer, &mut period);
+                    // Capture may need an explicit start; an error here
+                    // (already running) is harmless.
+                    (api.start)(pcm);
+                }
+                let period = (period as usize).clamp(32, MAX_BLOCK);
+                return Ok((pcm, fmt, channels as usize, period));
+            }
+            last = rc;
+        }
+    }
+    // SAFETY: pcm is open and closed once.
+    unsafe { (api.close)(pcm) };
+    Err(format!(
+        "ALSA capture {name}: no usable format: {}",
+        api.err(last)
+    ))
+}
+
+fn alsa_capture_thread(
+    api: AlsaApi,
+    dev: CString,
+    rate: u32,
+    latency_us: c_uint,
+    mut prod: crate::ring::Producer<Frame>,
+    stop: Arc<AtomicBool>,
+    stats: Arc<Stats>,
+) {
+    try_realtime(9);
+    while !stop.load(Ordering::Acquire) {
+        if let Ok((pcm, fmt, channels, period)) = alsa_open_capture(&api, &dev, rate, latency_us) {
+            stats.cap_alive.store(true, Ordering::Release);
+            // Buffers for this open (this is not the real-time thread).
+            let mut f32buf = vec![0.0f32; period * channels];
+            let mut s32buf = vec![0i32; period * channels];
+            let mut s16buf = vec![0i16; period * channels];
+            'read: while !stop.load(Ordering::Acquire) {
+                let ptr: *mut c_void = match fmt {
+                    SampleFmt::F32 => f32buf.as_mut_ptr() as *mut c_void,
+                    SampleFmt::S32 => s32buf.as_mut_ptr() as *mut c_void,
+                    SampleFmt::S16 => s16buf.as_mut_ptr() as *mut c_void,
+                };
+                // SAFETY: ptr has room for `period` frames of `channels`.
+                let n = unsafe { (api.readi)(pcm, ptr, period as c_ulong) };
+                if n > 0 {
+                    let n = n as usize;
+                    let at = |i: usize, c: usize| -> f32 {
+                        let k = i * channels + c.min(channels - 1);
+                        match fmt {
+                            SampleFmt::F32 => f32buf[k],
+                            SampleFmt::S32 => (s32buf[k] as f64 / 2_147_483_648.0) as f32,
+                            SampleFmt::S16 => s16buf[k] as f32 / 32768.0,
+                        }
+                    };
+                    if !prod.push_with(n, |i| [at(i, 0), at(i, 1)]) {
+                        // The real-time side is not taking frames (it
+                        // stalled or the output stopped): drop them.
+                        stats.cap_xruns.fetch_add(1, Ordering::Relaxed);
+                    }
+                    continue;
+                }
+                let err = if n == 0 { -libc::EAGAIN } else { n as c_int };
+                if err == -libc::EAGAIN {
+                    // SAFETY: pcm is open.
+                    let w = unsafe { (api.wait)(pcm, 100) };
+                    if w < 0 && !alsa_capture_recover(&api, pcm, w, &stats) {
+                        break 'read;
+                    }
+                    continue;
+                }
+                if !alsa_capture_recover(&api, pcm, err, &stats) {
+                    break 'read;
+                }
+            }
+            stats.cap_alive.store(false, Ordering::Release);
+            // SAFETY: pcm is open; closed once.
+            unsafe {
+                (api.drop)(pcm);
+                (api.close)(pcm);
+            }
+        } else {
+            stats.cap_alive.store(false, Ordering::Release);
+        }
+        // The device is missing or failed: look again in a second.
+        for _ in 0..20 {
+            if stop.load(Ordering::Acquire) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+/// An overrun or suspend on the capture PCM; false when it failed for
+/// good (unplugged).
+fn alsa_capture_recover(api: &AlsaApi, pcm: *mut Pcm, err: c_int, stats: &Stats) -> bool {
+    if err == -libc::EPIPE || err == -libc::ESTRPIPE {
+        stats.cap_xruns.fetch_add(1, Ordering::Relaxed);
+    }
+    // SAFETY: pcm is open. silent = 1.
+    let rc = unsafe { (api.recover)(pcm, err, 1) };
+    if rc < 0 {
+        return false;
+    }
+    // A recovered capture stream must be started again.
+    // SAFETY: pcm is open.
+    unsafe { (api.start)(pcm) };
+    true
+}
+
+/// The real-time end of an ALSA capture: pops the ring into the block's
+/// input, waiting until a little is queued before it starts (and again
+/// after an underrun), and drops frames when the capture runs ahead (the
+/// two clocks drift).
+struct CaptureIn {
+    cons: crate::ring::Consumer<Frame>,
+    a: Box<[f32]>,
+    b: Box<[f32]>,
+    dup: Duplex,
+    /// Frames queued before reading starts.
+    target: usize,
+    primed: bool,
+}
+
+impl CaptureIn {
+    fn new(
+        cons: crate::ring::Consumer<Frame>,
+        mode: CaptureMode,
+        period: usize,
+        rate: u32,
+    ) -> Self {
+        CaptureIn {
+            cons,
+            a: vec![0.0; period.max(1)].into_boxed_slice(),
+            b: vec![0.0; period.max(1)].into_boxed_slice(),
+            dup: Duplex::new(mode),
+            target: 2 * period + (rate / 100) as usize,
+            primed: false,
+        }
+    }
+
+    /// Fills `a` and `b` with the next `n` frames (at most the period).
+    fn fill(&mut self, n: usize, stats: &Stats) {
+        let n = n.min(self.a.len());
+        let avail = self.cons.len();
+        if !self.primed {
+            if avail >= self.target {
+                self.primed = true;
+            } else {
+                self.a[..n].fill(0.0);
+                self.b[..n].fill(0.0);
+                return;
+            }
+        }
+        // Too far ahead (the capture clock is faster): drop back.
+        if avail > 3 * self.target + n {
+            for _ in 0..avail - self.target {
+                self.cons.pop();
+            }
+            stats.cap_xruns.fetch_add(1, Ordering::Relaxed);
+        }
+        for i in 0..n {
+            match self.cons.pop() {
+                Some(f) => {
+                    self.a[i] = f[0];
+                    self.b[i] = f[1];
+                }
+                None => {
+                    self.a[i..n].fill(0.0);
+                    self.b[i..n].fill(0.0);
+                    self.primed = false;
+                    if stats.cap_alive.load(Ordering::Relaxed) {
+                        stats.cap_xruns.fetch_add(1, Ordering::Relaxed);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Render one period of `source` with this input.
+    fn render(&mut self, source: &mut dyn Source, stats: &Stats, l: &mut [f32], r: &mut [f32]) {
+        let n = l.len().min(r.len()).min(self.a.len());
+        self.fill(n, stats);
+        let CaptureIn { a, b, dup, .. } = self;
+        render_chunked(
+            source,
+            stats,
+            Some((&a[..n], &b[..n])),
+            Some(dup),
+            &mut l[..n],
+            &mut r[..n],
+        );
+    }
+}
+
+/// The null backend's capture: silence, or with `NIRUIO_TEST_INPUT=sine`
+/// a quiet test tone (220 Hz left, 330 Hz right, -20 dBFS) so an app can
+/// be tried without any device.
+struct NullCapture {
+    sine: bool,
+    phase: [f64; 2],
+    rate: f64,
+    a: Box<[f32]>,
+    b: Box<[f32]>,
+    dup: Duplex,
+}
+
+impl NullCapture {
+    fn new(mode: CaptureMode, block: usize, rate: u32) -> Self {
+        let sine = std::env::var("NIRUIO_TEST_INPUT").as_deref() == Ok("sine");
+        NullCapture {
+            sine,
+            phase: [0.0; 2],
+            rate: rate.max(1) as f64,
+            a: vec![0.0; block.max(1)].into_boxed_slice(),
+            b: vec![0.0; block.max(1)].into_boxed_slice(),
+            dup: Duplex::new(mode),
+        }
+    }
+
+    fn render(&mut self, source: &mut dyn Source, stats: &Stats, l: &mut [f32], r: &mut [f32]) {
+        let n = l.len().min(r.len()).min(self.a.len());
+        if self.sine {
+            for (c, (buf, hz)) in [(&mut self.a, 220.0), (&mut self.b, 330.0)]
+                .into_iter()
+                .enumerate()
+            {
+                for x in buf[..n].iter_mut() {
+                    *x = 0.1 * (std::f64::consts::TAU * self.phase[c]).sin() as f32;
+                    self.phase[c] = (self.phase[c] + hz / self.rate).fract();
+                }
+            }
+        } else {
+            self.a[..n].fill(0.0);
+            self.b[..n].fill(0.0);
+        }
+        let NullCapture { a, b, dup, .. } = self;
+        render_chunked(
+            source,
+            stats,
+            Some((&a[..n], &b[..n])),
+            Some(dup),
+            &mut l[..n],
+            &mut r[..n],
+        );
+    }
+}
+
 fn open_alsa_with(
     device: &str,
     rate: u32,
     buffer_frames: Option<u32>,
+    capture: Option<&Capture>,
     source: Box<dyn Source>,
 ) -> Result<(AlsaOut, Arc<Stats>), (String, Option<BoxedSource>)> {
     let api = match AlsaApi::load() {
@@ -913,12 +1577,26 @@ fn open_alsa_with(
         }
         None => ALSA_LATENCY_US,
     };
+    // Capture runs on its own thread; a capture device that is missing
+    // never stops the output (the input is silence until it appears).
+    let (cap_thread, cap_in) = match capture {
+        Some(c) => {
+            match start_alsa_capture(&alsa_capture_device(c), rate, latency_us, stats.clone()) {
+                Ok((t, cons)) => (Some(t), Some((cons, c.mode))),
+                Err(_) => (None, None),
+            }
+        }
+        None => (None, None),
+    };
     let (tx, rx) = mpsc::channel::<Result<AlsaReady, String>>();
     let (stop2, stats2) = (stop.clone(), stats.clone());
     let thread = match std::thread::Builder::new()
         .name("nirumasterlab-alsa".into())
-        .spawn(move || alsa_thread(api, dev, rate, latency_us, source, stop2, stats2, tx))
-    {
+        .spawn(move || {
+            alsa_thread(
+                api, dev, rate, latency_us, source, cap_in, stop2, stats2, tx,
+            )
+        }) {
         Ok(t) => t,
         // The closure (and the source in it) is dropped by a failed spawn.
         Err(e) => return Err((format!("ALSA: cannot start thread: {e}"), None)),
@@ -926,6 +1604,7 @@ fn open_alsa_with(
     let out = AlsaOut {
         stop,
         thread: Some(thread),
+        capture: cap_thread,
     };
     match rx.recv_timeout(OPEN_TIMEOUT) {
         Ok(Ok(ready)) => {
@@ -959,6 +1638,7 @@ fn alsa_thread(
     rate: u32,
     latency_us: c_uint,
     mut source: Box<dyn Source>,
+    cap_in: Option<(crate::ring::Consumer<Frame>, CaptureMode)>,
     stop: Arc<AtomicBool>,
     stats: Arc<Stats>,
     tx: mpsc::Sender<Result<AlsaReady, String>>,
@@ -1033,6 +1713,7 @@ fn alsa_thread(
     let mut f32buf = vec![0.0f32; if fmt == SampleFmt::F32 { period * 2 } else { 0 }];
     let mut s32buf = vec![0i32; if fmt == SampleFmt::S32 { period * 2 } else { 0 }];
     let mut s16buf = vec![0i16; if fmt == SampleFmt::S16 { period * 2 } else { 0 }];
+    let mut cap_in = cap_in.map(|(cons, mode)| CaptureIn::new(cons, mode, period, rate));
 
     // A guard against devices that take data without pacing (alsa-lib's
     // "null" PCM, broken plugins): if far more than real time has been
@@ -1043,7 +1724,10 @@ fn alsa_thread(
     let slack = buffer as u64 + rate as u64 / 4;
 
     'outer: while !stop.load(Ordering::Acquire) {
-        render_chunked(&mut *source, &stats, &mut l, &mut r);
+        match cap_in.as_mut() {
+            Some(c) => c.render(&mut *source, &stats, &mut l, &mut r),
+            None => render_chunked(&mut *source, &stats, None, None, &mut l, &mut r),
+        }
         let ptr: *const c_void = match fmt {
             SampleFmt::F32 => {
                 for i in 0..period {
@@ -1177,9 +1861,17 @@ fn null_block(rate: u32) -> usize {
     ((rate / 100) as usize).clamp(32, MAX_BLOCK)
 }
 
-fn open_null(rate: u32, mut source: Box<dyn Source>) -> Result<(NullOut, Arc<Stats>), String> {
+fn open_null(
+    rate: u32,
+    capture: Option<&Capture>,
+    mut source: Box<dyn Source>,
+) -> Result<(NullOut, Arc<Stats>), String> {
     let block = null_block(rate);
     let stats = Stats::new(rate, block as u32);
+    let mut cap = capture.map(|c| NullCapture::new(c.mode, block, rate));
+    if cap.as_ref().is_some_and(|c| c.sine) {
+        stats.cap_alive.store(true, Ordering::Release);
+    }
     let stop = Arc::new(AtomicBool::new(false));
     let (stop2, stats2) = (stop.clone(), stats.clone());
     let thread = std::thread::Builder::new()
@@ -1190,7 +1882,10 @@ fn open_null(rate: u32, mut source: Box<dyn Source>) -> Result<(NullOut, Arc<Sta
             let period = Duration::from_secs_f64(block as f64 / rate as f64);
             let mut next = Instant::now();
             while !stop2.load(Ordering::Acquire) {
-                render_chunked(&mut *source, &stats2, &mut l, &mut r);
+                match cap.as_mut() {
+                    Some(c) => c.render(&mut *source, &stats2, &mut l, &mut r),
+                    None => render_chunked(&mut *source, &stats2, None, None, &mut l, &mut r),
+                }
                 next += period;
                 let now = Instant::now();
                 if next > now {
@@ -1230,6 +1925,9 @@ pub struct Output {
     stats: Arc<Stats>,
     name: String,
     backend: Backend,
+    /// The capture's name (`None`: opened without capture). JACK names
+    /// its connected ports instead (`capture_name`).
+    capture: Option<String>,
 }
 
 impl Output {
@@ -1256,8 +1954,14 @@ impl Output {
                     Ok(o) => return Ok(o),
                     Err((_, s)) => s,
                 };
-                match open_alsa_with(&device, want_rate(opts), opts.buffer_frames, source) {
-                    Ok(parts) => Ok(Output::from_alsa(parts, &device)),
+                match open_alsa_with(
+                    &device,
+                    want_rate(opts),
+                    opts.buffer_frames,
+                    opts.capture.as_ref(),
+                    source,
+                ) {
+                    Ok(parts) => Ok(Output::from_alsa(parts, &device, opts)),
                     Err((_, source)) => {
                         // A device that hung keeps its source; play silence.
                         let source = source.unwrap_or_else(|| Box::new(Silence));
@@ -1268,12 +1972,16 @@ impl Output {
         }
     }
 
-    fn from_alsa(parts: (AlsaOut, Arc<Stats>), device: &str) -> Output {
+    fn from_alsa(parts: (AlsaOut, Arc<Stats>), device: &str, opts: &Options) -> Output {
         Output {
             inner: Inner::Alsa(parts.0),
             stats: parts.1,
             name: format!("ALSA {device}"),
             backend: Backend::Alsa,
+            capture: opts
+                .capture
+                .as_ref()
+                .map(|c| format!("ALSA {}", alsa_capture_device(c))),
         }
     }
 
@@ -1283,9 +1991,15 @@ impl Output {
         device: &str,
         source: Box<dyn Source>,
     ) -> Result<Output, String> {
-        open_alsa_with(device, want_rate(opts), opts.buffer_frames, source)
-            .map(|parts| Output::from_alsa(parts, device))
-            .map_err(|(e, _)| e)
+        open_alsa_with(
+            device,
+            want_rate(opts),
+            opts.buffer_frames,
+            opts.capture.as_ref(),
+            source,
+        )
+        .map(|parts| Output::from_alsa(parts, device, opts))
+        .map_err(|(e, _)| e)
     }
 
     fn open_jack(
@@ -1308,12 +2022,15 @@ impl Output {
                     } else {
                         "JACK"
                     };
-                    return Ok(Output {
+                    let o = Output {
                         inner: Inner::Jack(out),
                         stats,
                         name: name.to_string(),
                         backend: Backend::Jack,
-                    });
+                        capture: opts.capture.as_ref().map(|_| String::new()),
+                    };
+                    o.update_jack_capture();
+                    return Ok(o);
                 }
                 Err((e, s)) => {
                     errors.push(e);
@@ -1325,12 +2042,20 @@ impl Output {
     }
 
     fn open_null(opts: &Options, source: Box<dyn Source>) -> Result<Output, String> {
-        let (out, stats) = open_null(want_rate(opts), source)?;
+        let (out, stats) = open_null(want_rate(opts), opts.capture.as_ref(), source)?;
+        let sine = stats.cap_alive.load(Ordering::Acquire);
         Ok(Output {
             inner: Inner::Null(out),
             stats,
             name: "Null".to_string(),
             backend: Backend::Null,
+            capture: opts.capture.as_ref().map(|_| {
+                if sine {
+                    "Test tone".to_string()
+                } else {
+                    "None (null device)".to_string()
+                }
+            }),
         })
     }
 
@@ -1393,6 +2118,125 @@ impl Output {
     /// True if the source panicked; output has been silent since then.
     pub fn source_failed(&self) -> bool {
         self.stats.poisoned.load(Ordering::Relaxed)
+    }
+
+    /// Opened with capture (`Options::capture`).
+    pub fn has_capture(&self) -> bool {
+        self.capture.is_some()
+    }
+
+    /// Whether the capture delivers now: ALSA has the device open and
+    /// reading, JACK has a capture port connected to an input, the null
+    /// device plays its test tone. False without capture.
+    pub fn capture_alive(&self) -> bool {
+        if self.capture.is_none() {
+            return false;
+        }
+        if let Inner::Jack(_) = &self.inner {
+            self.update_jack_capture();
+        }
+        self.stats.cap_alive.load(Ordering::Acquire)
+    }
+
+    /// What the input comes from: "ALSA plughw:1,0", the JACK capture
+    /// ports ("system:capture_1, system:capture_2", or "JACK: not
+    /// connected"), "Test tone"; empty without capture.
+    pub fn capture_name(&self) -> String {
+        match (&self.inner, &self.capture) {
+            (_, None) => String::new(),
+            (Inner::Jack(_), Some(_)) => {
+                let c = self.capture_connections();
+                if c.is_empty() {
+                    "JACK: not connected".to_string()
+                } else {
+                    format!("JACK {}", c.join(", "))
+                }
+            }
+            (_, Some(n)) => n.clone(),
+        }
+    }
+
+    /// JACK: the capture ports connected to the inputs when they were
+    /// last connected. Others: empty.
+    pub fn capture_connections(&self) -> Vec<String> {
+        match &self.inner {
+            // SAFETY: shared lives until the JackOut is dropped.
+            Inner::Jack(j) => unsafe {
+                (*j.shared)
+                    .connected_in
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+            },
+            _ => Vec::new(),
+        }
+    }
+
+    /// The input's peak (0..1, after the capture mode) since the last
+    /// call: an input meter or activity light.
+    pub fn capture_peak(&self) -> f32 {
+        f32::from_bits(self.stats.cap_peak.swap(0, Ordering::Relaxed))
+    }
+
+    /// Blocks so far whose input was above -60 dBFS (an activity counter
+    /// like the MIDI ports': a light is on while it moves).
+    pub fn capture_activity(&self) -> u64 {
+        self.stats.cap_active.load(Ordering::Relaxed)
+    }
+
+    /// ALSA capture overruns, underruns and drift corrections so far.
+    pub fn capture_xruns(&self) -> u64 {
+        self.stats.cap_xruns.load(Ordering::Relaxed)
+    }
+
+    /// Try the capture device again when it is not delivering. JACK:
+    /// connects the chosen capture ports (a device plugged in again, or
+    /// one that appeared after the open); cheap, call it every second or
+    /// two while `capture_alive` is false. ALSA reopens by itself (its
+    /// capture thread retries every second). Returns `capture_alive`.
+    pub fn reconnect_capture(&self, device: Option<&str>) -> bool {
+        if self.capture.is_none() {
+            return false;
+        }
+        if let Inner::Jack(j) = &self.inner {
+            // SAFETY: client and shared live until Drop; connecting is
+            // allowed from any non-real-time thread.
+            unsafe {
+                let sh = &*j.shared;
+                if sh.stats.alive.load(Ordering::Acquire) && !sh.in_l.is_null() {
+                    let done = jack_connect_capture(&j.api, j.client, sh.in_l, sh.in_r, device);
+                    if !done.is_empty() {
+                        *sh.connected_in.lock().unwrap_or_else(|e| e.into_inner()) = done;
+                    }
+                }
+            }
+        }
+        self.capture_alive()
+    }
+
+    /// JACK: capture is alive while an input port has a connection.
+    fn update_jack_capture(&self) {
+        let Inner::Jack(j) = &self.inner else {
+            return;
+        };
+        // SAFETY: shared and the ports live until the JackOut is dropped.
+        unsafe {
+            let sh = &*j.shared;
+            if sh.in_l.is_null() {
+                return;
+            }
+            let alive = match j.api.port_connected {
+                Some(f) => {
+                    sh.stats.alive.load(Ordering::Acquire) && (f(sh.in_l) > 0 || f(sh.in_r) > 0)
+                }
+                None => !sh
+                    .connected_in
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_empty(),
+            };
+            sh.stats.cap_alive.store(alive, Ordering::Release);
+        }
     }
 }
 
@@ -1494,6 +2338,58 @@ pub fn list_devices(opts: &Options) -> Vec<Device> {
     v
 }
 
+/// Capture devices for a picker, like `list_devices`: the JACK clients
+/// with physical capture ports (when a JACK server answers; ids are port
+/// prefixes such as "system:"), then ALSA "default" and every capture PCM
+/// of every card (as `plughw`). The id goes into `Capture::device`. Takes
+/// up to a few seconds when a JACK server does not answer: call it off the
+/// GUI thread. Call it again to see devices plugged in since.
+pub fn list_capture_devices(opts: &Options) -> Vec<Device> {
+    if opts.backend != Backend::Alsa && opts.backend != Backend::Null {
+        request_pipewire_latency(opts);
+    }
+    let mut v = Vec::new();
+    if opts.backend != Backend::Alsa && opts.backend != Backend::Null {
+        for (path, pw) in jack_candidates() {
+            let Ok(api) = JackApi::load(path, pw) else {
+                continue;
+            };
+            let Ok(client) = jack_open_client(api, &jack_client_name("niruio-probe")) else {
+                continue;
+            };
+            // SAFETY: a freshly opened client, closed once below.
+            let ports = unsafe {
+                jack_port_list(&api, client, JACK_PORT_IS_PHYSICAL | JACK_PORT_IS_OUTPUT)
+            };
+            unsafe { (api.client_close)(client) };
+            for prefix in jack_clients(&ports) {
+                let n = ports.iter().filter(|p| p.starts_with(&prefix)).count();
+                v.push(Device {
+                    backend: Backend::Jack,
+                    name: format!(
+                        "{} ({n} {}, JACK)",
+                        prefix.trim_end_matches(':'),
+                        if n == 1 { "input" } else { "inputs" }
+                    ),
+                    id: prefix,
+                });
+            }
+            break;
+        }
+    }
+    if opts.backend != Backend::Jack && opts.backend != Backend::Null {
+        v.push(Device {
+            backend: Backend::Alsa,
+            id: "default".into(),
+            name: "System default input (ALSA)".into(),
+        });
+        let cards = std::fs::read_to_string("/proc/asound/cards").unwrap_or_default();
+        let pcm = std::fs::read_to_string("/proc/asound/pcm").unwrap_or_default();
+        v.extend(alsa_pcms(&cards, &pcm, "capture"));
+    }
+    v
+}
+
 /// The client parts ("name:") of JACK port names, in order, once each.
 fn jack_clients(ports: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -1511,6 +2407,11 @@ fn jack_clients(ports: &[String]) -> Vec<String> {
 /// ALSA playback PCMs from the text of /proc/asound/cards and
 /// /proc/asound/pcm.
 fn alsa_devices(cards: &str, pcm: &str) -> Vec<Device> {
+    alsa_pcms(cards, pcm, "playback")
+}
+
+/// ALSA PCMs of one direction ("playback" or "capture").
+fn alsa_pcms(cards: &str, pcm: &str, kind: &str) -> Vec<Device> {
     // Card lines: " 0 [PCH            ]: HDA-Intel - HDA Intel PCH".
     let mut names: Vec<(u32, String)> = Vec::new();
     for line in cards.lines() {
@@ -1530,7 +2431,7 @@ fn alsa_devices(cards: &str, pcm: &str) -> Vec<Device> {
     let mut v = Vec::new();
     // PCM lines: "00-03: HDMI 0 : HDMI 0 : playback 1".
     for line in pcm.lines() {
-        if !line.contains("playback") {
+        if !line.contains(kind) {
             continue;
         }
         let Some((ids, rest)) = line.split_once(':') else {
@@ -1737,7 +2638,7 @@ mod tests {
         let stats = Stats::new(48_000, 0);
         let mut l = vec![1.0f32; MAX_BLOCK * 2 + 100];
         let mut r = l.clone();
-        render_chunked(&mut c, &stats, &mut l, &mut r);
+        render_chunked(&mut c, &stats, None, None, &mut l, &mut r);
         assert_eq!(p.calls.load(Ordering::Relaxed), 3);
         assert_eq!(p.max_block.load(Ordering::Relaxed), MAX_BLOCK);
         assert_eq!(p.min_block.load(Ordering::Relaxed), 100);
@@ -1761,7 +2662,7 @@ mod tests {
         let stats = Stats::new(48_000, 0);
         let mut l = vec![0.5f32; 64];
         let mut r = vec![0.5f32; 64];
-        render_chunked(&mut Boom, &stats, &mut l, &mut r);
+        render_chunked(&mut Boom, &stats, None, None, &mut l, &mut r);
         std::panic::set_hook(prev);
         assert!(stats.poisoned.load(Ordering::Relaxed));
         assert!(l.iter().chain(r.iter()).all(|&x| x == 0.0));
@@ -2026,6 +2927,299 @@ mod tests {
             (api.deactivate)(sink);
             (api.client_close)(sink);
         }
+    }
+
+    /// Keeps the largest input value seen on each side and the frames.
+    struct InputProbe {
+        peak: [Arc<AtomicU32>; 2],
+        frames: Arc<AtomicU64>,
+        out: [f32; 2],
+    }
+
+    impl Source for InputProbe {
+        fn render(&mut self, l: &mut [f32], r: &mut [f32]) {
+            l.fill(self.out[0]);
+            r.fill(self.out[1]);
+        }
+        fn render_duplex(&mut self, input: (&[f32], &[f32]), l: &mut [f32], r: &mut [f32]) {
+            assert_eq!(input.0.len(), l.len());
+            assert_eq!(input.1.len(), r.len());
+            for (k, side) in [input.0, input.1].into_iter().enumerate() {
+                let p = side.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+                self.peak[k].fetch_max(p.to_bits(), Ordering::Relaxed);
+            }
+            self.frames.fetch_add(l.len() as u64, Ordering::Relaxed);
+            self.render(l, r);
+        }
+    }
+
+    fn input_probe(out: [f32; 2]) -> (InputProbe, [Arc<AtomicU32>; 2], Arc<AtomicU64>) {
+        let peak = [Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0))];
+        let frames = Arc::new(AtomicU64::new(0));
+        (
+            InputProbe {
+                peak: peak.clone(),
+                frames: frames.clone(),
+                out,
+            },
+            peak,
+            frames,
+        )
+    }
+
+    fn peak_of(p: &Arc<AtomicU32>) -> f32 {
+        f32::from_bits(p.load(Ordering::Relaxed))
+    }
+
+    #[test]
+    fn capture_modes_and_meter() {
+        let a: Vec<f32> = vec![0.5; 300];
+        let b: Vec<f32> = vec![-0.25; 300];
+        for (mode, want) in [
+            (CaptureMode::Stereo, [0.5, 0.25]),
+            (CaptureMode::Mono, [0.125, 0.125]),
+            (CaptureMode::Left, [0.5, 0.5]),
+            (CaptureMode::Right, [0.25, 0.25]),
+        ] {
+            let stats = Stats::new(48_000, 0);
+            let mut d = Duplex::new(mode);
+            let (mut src, peak, frames) = input_probe([0.0; 2]);
+            let mut l = vec![0.0f32; 300];
+            let mut r = vec![0.0f32; 300];
+            render_chunked(
+                &mut src,
+                &stats,
+                Some((&a, &b)),
+                Some(&mut d),
+                &mut l,
+                &mut r,
+            );
+            assert_eq!(frames.load(Ordering::Relaxed), 300);
+            assert_eq!([peak_of(&peak[0]), peak_of(&peak[1])], want, "{mode:?}");
+            let meter = f32::from_bits(stats.cap_peak.load(Ordering::Relaxed));
+            assert_eq!(meter, want[0].max(want[1]));
+            assert_eq!(stats.cap_active.load(Ordering::Relaxed), 1);
+        }
+        // Without capture the input is silence of the right length.
+        let stats = Stats::new(48_000, 0);
+        let (mut src, peak, frames) = input_probe([0.0; 2]);
+        let mut l = vec![0.0f32; MAX_BLOCK + 10];
+        let mut r = l.clone();
+        render_chunked(&mut src, &stats, None, None, &mut l, &mut r);
+        assert_eq!(frames.load(Ordering::Relaxed), (MAX_BLOCK + 10) as u64);
+        assert_eq!(peak_of(&peak[0]), 0.0);
+        assert_eq!(CaptureMode::parse(" Mono"), Some(CaptureMode::Mono));
+        assert_eq!(CaptureMode::parse("r"), Some(CaptureMode::Right));
+        assert_eq!(CaptureMode::Left.name(), "left");
+        assert_eq!(CaptureMode::parse("x"), None);
+    }
+
+    #[test]
+    fn capture_ring_primes_drops_and_recovers() {
+        let stats = Stats::new(48_000, 0);
+        stats.cap_alive.store(true, Ordering::Relaxed);
+        let (mut prod, cons) = crate::ring::ring::<Frame>(1 << 15);
+        let mut c = CaptureIn::new(cons, CaptureMode::Stereo, 256, 48_000);
+        let target = c.target;
+        assert_eq!(target, 2 * 256 + 480);
+        let (mut src, peak, _) = input_probe([0.0; 2]);
+        let mut l = vec![0.0f32; 256];
+        let mut r = vec![0.0f32; 256];
+        // Not enough queued: silence, nothing taken.
+        assert!(prod.push_with(100, |_| [0.3, 0.3]));
+        let before = crate::alloc_count::this_thread();
+        c.render(&mut src, &stats, &mut l, &mut r);
+        assert_eq!(crate::alloc_count::this_thread(), before, "no allocation");
+        assert_eq!(peak_of(&peak[0]), 0.0);
+        assert_eq!(c.cons.len(), 100);
+        // Enough: it starts and reads in order.
+        assert!(prod.push_with(target, |i| [i as f32 * 1e-4, 0.2]));
+        c.render(&mut src, &stats, &mut l, &mut r);
+        assert!(c.primed);
+        // The 100 frames queued first come first.
+        assert_eq!(peak_of(&peak[1]), 0.3);
+        assert_eq!(c.cons.len(), 100 + target - 256);
+        // Far ahead (a faster capture clock): drops back to the target.
+        assert!(prod.push_with(4 * target, |_| [0.1, 0.1]));
+        let xr = stats.cap_xruns.load(Ordering::Relaxed);
+        c.render(&mut src, &stats, &mut l, &mut r);
+        assert_eq!(stats.cap_xruns.load(Ordering::Relaxed), xr + 1);
+        assert_eq!(c.cons.len(), target - 256);
+        // Running dry: the rest is silence and it primes again.
+        while !c.cons.is_empty() {
+            c.render(&mut src, &stats, &mut l, &mut r);
+        }
+        assert!(!c.primed);
+    }
+
+    #[test]
+    fn null_capture_test_tone() {
+        std::env::set_var("NIRUIO_TEST_INPUT", "sine");
+        let (src, peak, frames) = input_probe([0.0; 2]);
+        let o = Options {
+            capture: Some(Capture {
+                device: None,
+                mode: CaptureMode::Right,
+            }),
+            ..opts(48_000)
+        };
+        let out = Output::open_backend(Backend::Null, &o, Box::new(src)).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(out.has_capture());
+        assert!(out.capture_alive());
+        assert_eq!(out.capture_name(), "Test tone");
+        let p = out.capture_peak();
+        assert!(p > 0.09 && p <= 0.1001, "meter {p}");
+        assert!(out.capture_activity() > 0);
+        drop(out);
+        assert!(frames.load(Ordering::Relaxed) > 0);
+        assert!(peak_of(&peak[0]) > 0.09, "the tone arrives");
+        // Without capture nothing changes.
+        let (c, _p) = counter();
+        let out = Output::open_backend(Backend::Null, &opts(48_000), Box::new(c)).unwrap();
+        assert!(!out.has_capture());
+        assert!(!out.capture_alive());
+        assert_eq!(out.capture_name(), "");
+    }
+
+    #[test]
+    fn alsa_null_capture() {
+        if AlsaApi::load().is_err() {
+            return;
+        }
+        let (src, _peak, frames) = input_probe([0.0; 2]);
+        let o = Options {
+            capture: Some(Capture {
+                device: Some("null".into()),
+                mode: CaptureMode::Stereo,
+            }),
+            ..opts(48_000)
+        };
+        let Ok(out) = Output::open_alsa_device(&o, "null", Box::new(src)) else {
+            eprintln!("ALSA null device not usable: skipped");
+            return;
+        };
+        let t = Instant::now();
+        while !out.capture_alive() && t.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        eprintln!(
+            "ALSA null capture: alive {} name {}",
+            out.capture_alive(),
+            out.capture_name()
+        );
+        assert_eq!(out.capture_name(), "ALSA null");
+        std::thread::sleep(Duration::from_millis(200));
+        let t = Instant::now();
+        drop(out);
+        assert!(t.elapsed() < Duration::from_secs(2), "close was slow");
+        assert!(frames.load(Ordering::Relaxed) > 0);
+        // A capture device that is not there never stops the output.
+        let (src, _p, frames) = input_probe([0.0; 2]);
+        let o = Options {
+            capture: Some(Capture {
+                device: Some("niruio_no_such_capture".into()),
+                mode: CaptureMode::Stereo,
+            }),
+            ..opts(48_000)
+        };
+        let out = Output::open_alsa_device(&o, "null", Box::new(src)).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!out.capture_alive());
+        assert!(out.alive());
+        drop(out);
+        assert!(frames.load(Ordering::Relaxed) > 0, "output kept running");
+    }
+
+    #[test]
+    fn capture_device_lists_parse() {
+        let cards = " 0 [PCH            ]: HDA-Intel - HDA Intel PCH\n 1 [U192k          ]: USB-Audio - UMC1820\n";
+        let pcm = "00-00: ALC892 Analog : ALC892 Analog : playback 1 : capture 1\n00-02: ALC892 Alt Analog : ALC892 Alt Analog : capture 1\n00-03: HDMI 0 : HDMI 0 : playback 1\n01-00: USB Audio : USB Audio : playback 1 : capture 1\n";
+        let d = alsa_pcms(cards, pcm, "capture");
+        let ids: Vec<&str> = d.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(ids, vec!["plughw:0,0", "plughw:0,2", "plughw:1,0"]);
+        assert_eq!(d[1].name, "HDA Intel PCH: ALC892 Alt Analog (ALSA)");
+        assert_eq!(alsa_devices(cards, pcm).len(), 3);
+        let c = Capture {
+            device: Some("system:".into()),
+            mode: CaptureMode::Stereo,
+        };
+        let env = std::env::var("NIRUIO_ALSA_CAPTURE_DEVICE").unwrap_or_default();
+        if env.trim().is_empty() {
+            assert_eq!(alsa_capture_device(&c), "default");
+            assert_eq!(alsa_capture_device(&Capture::default()), "default");
+        }
+        let c = Capture {
+            device: Some("plughw:1,0".into()),
+            mode: CaptureMode::Left,
+        };
+        assert_eq!(alsa_capture_device(&c), "plughw:1,0");
+        // Null lists no capture device.
+        let o = Options {
+            backend: Backend::Null,
+            ..Options::default()
+        };
+        assert!(list_capture_devices(&o).is_empty());
+    }
+
+    /// Only against a private PipeWire (see the crate docs). A feeder
+    /// client plays a known signal; a duplex output captures it from the
+    /// feeder's ports, loses it when the feeder goes, and gets it back
+    /// with `reconnect_capture` when the feeder returns.
+    #[test]
+    fn jack_private_duplex() {
+        if std::env::var("NIRUIO_TEST_JACK").as_deref() != Ok("1") {
+            eprintln!("NIRUIO_TEST_JACK not set: skipped");
+            return;
+        }
+        let feeder_opts = Options {
+            backend: Backend::Jack,
+            ..Options::instrument("niruio-feeder")
+        };
+        let (feed, _, _) = input_probe([0.25, 0.5]);
+        let feeder = Output::open(&feeder_opts, Box::new(feed)).unwrap();
+        let devices = list_capture_devices(&Options::instrument("niruio-test"));
+        for d in &devices {
+            eprintln!("capture device {:?} {} = {}", d.backend, d.id, d.name);
+        }
+        let (src, peak, frames) = input_probe([0.0; 2]);
+        let o = Options {
+            backend: Backend::Jack,
+            capture: Some(Capture {
+                device: Some("niruio-feeder:".into()),
+                mode: CaptureMode::Stereo,
+            }),
+            ..Options::instrument("niruio-duplex")
+        };
+        let out = Output::open(&o, Box::new(src)).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        eprintln!("duplex capture: {}", out.capture_name());
+        assert_eq!(
+            out.capture_connections(),
+            vec!["niruio-feeder:out_l", "niruio-feeder:out_r"]
+        );
+        assert!(out.capture_alive());
+        assert!(frames.load(Ordering::Relaxed) > 0);
+        assert_eq!(peak_of(&peak[0]), 0.25, "left arrives");
+        assert_eq!(peak_of(&peak[1]), 0.5, "right arrives");
+        assert!((out.capture_peak() - 0.5).abs() < 1e-6);
+        // The feeder goes away: the input is silence, the output runs on.
+        drop(feeder);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!out.capture_alive(), "no connection left");
+        assert!(out.alive());
+        peak[0].store(0, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(peak_of(&peak[0]), 0.0);
+        // It comes back: reconnect.
+        let (feed, _, _) = input_probe([0.125, 0.5]);
+        let feeder = Output::open(&feeder_opts, Box::new(feed)).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(out.reconnect_capture(Some("niruio-feeder:")));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(peak_of(&peak[0]), 0.125, "the input is back");
+        drop(out);
+        drop(feeder);
     }
 
     #[test]

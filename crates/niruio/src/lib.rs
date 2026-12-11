@@ -2,7 +2,9 @@
 //!
 //! * [`audio`]: playback through JACK (PipeWire's JACK first), ALSA or a
 //!   null device, with device and buffer size choice ([`audio::Output`],
-//!   [`audio::list_devices`]). NIRUMASTERLAB uses it as
+//!   [`audio::list_devices`]), and optionally audio input in the same
+//!   stream ([`audio::Capture`], [`audio::list_capture_devices`],
+//!   `Source::render_duplex`). NIRUMASTERLAB uses it as
 //!   `nirumasterlab_core::output`.
 //! * [`midi`]: MIDI input through the ALSA sequencer with real port names,
 //!   "all inputs", hot-plug and automatic reconnection, per-port activity
@@ -34,8 +36,10 @@
 //!
 //! Every test that opens JACK runs only with `NIRUIO_TEST_JACK=1` (the
 //! buffer and device test asks for 256 frames and connects to a stand-in
-//! playback client), so a plain `cargo test` never joins a live desktop's
-//! audio graph.
+//! playback client; the duplex test captures a feeder client's ports, loses
+//! them and reconnects), so a plain `cargo test` never joins a live
+//! desktop's audio graph. The capture tests without JACK use alsa-lib's
+//! `null` PCM and the null backend's test tone, never a sound card.
 
 pub mod audio;
 pub mod midi;
