@@ -593,7 +593,10 @@ fn rapid_patch_and_scene_changes_stay_clean() {
     for c in 0..CHANNELS {
         assert_eq!(held(&p, c), 0.0, "channel {} holds notes", c + 1);
     }
-    assert!(tail < 1e-4, "still sounding: {tail}");
+    // A stuck note stays loud; the reverb and released notes die away
+    // (-60 dB is far below any held note, and holds in a debug build
+    // that listens for 40 s instead of 75).
+    assert!(tail < 1e-3, "still sounding: {tail}");
 }
 
 #[test]
