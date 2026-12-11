@@ -7,8 +7,8 @@
 //! water tower in iron), B: decay (T60 0.3 .. 12 s), C: material (stone to
 //! iron), D: distance (pre-delay up to 180 ms and a duller, farther source).
 use super::{Ctl, Module};
-use crate::params::{catacomb_decay_s, catacomb_predelay_ms};
-use crate::util::{allpass, clear_some, soft_limit, Line, Lp1};
+use crate::engines::dark::params::{catacomb_decay_s, catacomb_predelay_ms};
+use crate::engines::dark::util::{allpass, clear_some, soft_limit, Line, Lp1};
 
 const N: usize = 8;
 /// Stone line lengths in ms at size 1 (mutually prime-ish).

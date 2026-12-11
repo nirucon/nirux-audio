@@ -7,9 +7,9 @@
 //! D: freeze (below 100 % the buffer keeps part of what it had, so hits
 //! sustain into drones; at 100 % recording stops).
 use super::{Ctl, Module};
-use crate::params::{grain_overlap, grain_size_ms};
-use crate::util::{clear_some, rand01, soft_limit};
-use niruaudio::dsp::Noise;
+use crate::dsp::Noise;
+use crate::engines::dark::params::{grain_overlap, grain_size_ms};
+use crate::engines::dark::util::{clear_some, rand01, soft_limit};
 
 const MAX_GRAINS: usize = 24;
 const BUFFER_S: f32 = 3.0;

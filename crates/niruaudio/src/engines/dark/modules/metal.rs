@@ -7,8 +7,8 @@
 //! chain, bell, tank), D: tone (dark: high partials die fast; bright: they
 //! ring as long as the root).
 use super::{Ctl, Module};
-use crate::params::{metal_decay_s, metal_root_hz};
-use crate::util::{soft_limit, Lp1};
+use crate::engines::dark::params::{metal_decay_s, metal_root_hz};
+use crate::engines::dark::util::{soft_limit, Lp1};
 
 pub const MODES: usize = 12;
 
@@ -142,7 +142,7 @@ impl Module for Metal {
             self.fresh = false;
         } else {
             // Glide the tuning per sub-block (about 30 ms).
-            let k = 1.0 - (-(crate::util::SUB as f32) / (0.03 * self.sr)).exp();
+            let k = 1.0 - (-(crate::engines::dark::util::SUB as f32) / (0.03 * self.sr)).exp();
             let q = self.root_target / self.root;
             if (q - 1.0).abs() < 1e-4 {
                 self.root = self.root_target;

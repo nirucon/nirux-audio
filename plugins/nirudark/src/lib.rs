@@ -6,11 +6,13 @@
 //! settings within musical bounds.
 pub mod display;
 pub mod engine;
-pub mod modules;
+// The modules and their small DSP pieces live in the kit so other plugins
+// (NIRUDAMB) run them too; NIRUDARK uses them unchanged.
+pub use niruaudio::engines::dark::modules;
 pub mod params;
 #[cfg(test)]
 mod tests;
-pub mod util;
+pub use niruaudio::engines::dark::util;
 
 use niruaudio::gui::canvas::{Canvas, R};
 use niruaudio::gui::editor::MouseEvent;

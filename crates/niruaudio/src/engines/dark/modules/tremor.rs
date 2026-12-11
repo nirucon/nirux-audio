@@ -5,9 +5,9 @@
 //! A: rate (0.1 .. 12 Hz), B: depth (of the throb), C: sub (the octave
 //! below), D: rumble (low noise following the input's envelope).
 use super::{Ctl, Module};
-use crate::params::{sync_note, tremor_rate_hz};
-use crate::util::{Env, Lp1, Svf};
-use niruaudio::dsp::Noise;
+use crate::dsp::Noise;
+use crate::engines::dark::params::{sync_note, tremor_rate_hz};
+use crate::engines::dark::util::{Env, Lp1, Svf};
 
 pub struct Tremor {
     sr: f32,

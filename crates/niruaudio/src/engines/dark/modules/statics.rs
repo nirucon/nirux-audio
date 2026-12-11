@@ -8,8 +8,8 @@
 //! (0 % the layers play constantly, the plugin makes sound from silence;
 //! 100 % they only sound as loud as the input).
 use super::{Ctl, Module};
-use crate::util::{rand01, tanh_fast, Drift, Env, Lp1, Svf};
-use niruaudio::dsp::Noise;
+use crate::dsp::Noise;
+use crate::engines::dark::util::{rand01, tanh_fast, Drift, Env, Lp1, Svf};
 
 struct Side {
     noise: Noise,

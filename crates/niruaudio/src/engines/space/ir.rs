@@ -1,7 +1,7 @@
 //! Impulse responses: shaping (start trim, decay, length, reverse),
 //! loudness, analysis for the display (waveform, energy decay, RT60) and
 //! the built-in spaces, generated from seeds.
-use niruaudio::dsp::{Biquad, Noise, Shape as Filter};
+use crate::dsp::{Biquad, Noise, Shape as Filter};
 
 /// The longest response kept, in seconds.
 pub const MAX_SECONDS: f32 = 20.0;
@@ -625,7 +625,82 @@ fn warm(seed: u32) -> Noise {
 
 /// Built-in space `index` (0-based) at `rate`, stereo.
 pub fn builtin(index: usize, rate: f32) -> Ir {
-    let r = &RECIPES[index.min(RECIPES.len() - 1)];
+    generate(&RECIPES[index.min(RECIPES.len() - 1)], rate)
+}
+
+/// The dark spaces NIRUDAMB's master offers (`dark_space`). Two are
+/// NIRUSPACE's own built-ins, two are made only for it (NIRUSPACE's Space
+/// list is unchanged).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DarkSpace {
+    /// A large underground water cistern: a slow build, sparse early
+    /// reflections off water and stone, low watery modes, a long dark tail.
+    Cistern,
+    /// A small, low stone crypt: close, dense and dark.
+    Crypt,
+    /// NIRUSPACE's Iron Tank.
+    IronTank,
+    /// NIRUSPACE's Cathedral.
+    Cathedral,
+}
+
+impl DarkSpace {
+    pub const ALL: [DarkSpace; 4] = [
+        DarkSpace::Cistern,
+        DarkSpace::Crypt,
+        DarkSpace::IronTank,
+        DarkSpace::Cathedral,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            DarkSpace::Cistern => "Cistern",
+            DarkSpace::Crypt => "Crypt",
+            DarkSpace::IronTank => "Iron Tank",
+            DarkSpace::Cathedral => "Cathedral",
+        }
+    }
+}
+
+const CISTERN: Recipe = Recipe {
+    seed: 707,
+    rt: [8.6, 6.4, 2.2],
+    band: [3.6, 1.0, 0.16],
+    build_ms: 90.0,
+    early: (7, 30.0, 260.0, 0.28),
+    flutter: (0.0, 0.0),
+    modes: &[
+        (38.0, 7.5, 0.2),
+        (51.0, 6.8, 0.18),
+        (67.0, 6.0, 0.15),
+        (89.0, 5.0, 0.12),
+    ],
+    seconds: 9.0,
+};
+
+const CRYPT: Recipe = Recipe {
+    seed: 808,
+    rt: [2.6, 2.0, 0.7],
+    band: [3.2, 1.0, 0.18],
+    build_ms: 6.0,
+    early: (34, 1.5, 28.0, 0.5),
+    flutter: (0.0, 0.0),
+    modes: &[(62.0, 2.4, 0.18), (88.0, 2.1, 0.14), (131.0, 1.8, 0.1)],
+    seconds: 3.2,
+};
+
+/// A dark space at `rate`: stereo and normalised to unit loudness, ready
+/// for `Convolver::new(&ir.ch)`. Made on a loader thread (it allocates).
+pub fn dark_space(kind: DarkSpace, rate: f32) -> Ir {
+    match kind {
+        DarkSpace::Cistern => generate(&CISTERN, rate),
+        DarkSpace::Crypt => generate(&CRYPT, rate),
+        DarkSpace::IronTank => builtin(1, rate),
+        DarkSpace::Cathedral => builtin(4, rate),
+    }
+}
+
+fn generate(r: &Recipe, rate: f32) -> Ir {
     let n = (r.seconds * rate) as usize;
     let mut ch = Vec::with_capacity(2);
     for c in 0..2u32 {
@@ -940,6 +1015,40 @@ mod tests {
             for j in i + 1..rts.len() {
                 assert!((rts[i] - rts[j]).abs() > 0.05, "{i} {j}");
             }
+        }
+    }
+
+    #[test]
+    fn dark_spaces_are_sane() {
+        let rate = 48000.0;
+        for kind in DarkSpace::ALL {
+            let ir = dark_space(kind, rate);
+            assert_eq!(ir.ch.len(), 2, "{kind:?}: stereo");
+            assert!(ir.ch.iter().flatten().all(|v| v.is_finite()));
+            let peak = ir.ch.iter().flatten().fold(0.0f32, |m, v| m.max(v.abs()));
+            assert!(peak > 1e-4, "{kind:?}: not silent");
+            let t = rt60(&ir, rate);
+            let len = ir.len() as f32 / rate;
+            eprintln!("{}: {len:.2} s, RT60 {t:.2} s", kind.name());
+            let (lo, hi) = match kind {
+                DarkSpace::Crypt => (1.0, 4.0),
+                DarkSpace::Cistern => (4.0, 11.0),
+                _ => (2.0, 11.0),
+            };
+            assert!(t > lo && t < hi, "{kind:?}: RT60 {t}");
+            // It decays: the last tenth is far below the first.
+            let e = |a: usize, b: usize| -> f32 {
+                ir.ch
+                    .iter()
+                    .map(|c| c[a..b].iter().map(|v| v * v).sum::<f32>())
+                    .sum()
+            };
+            let n = ir.len();
+            assert!(e(n * 9 / 10, n) < 1e-3 * e(0, n / 10), "{kind:?}: decays");
+            assert!(
+                (loudness(&ir, rate) - 1.0).abs() < 0.05,
+                "{kind:?}: normalised"
+            );
         }
     }
 }

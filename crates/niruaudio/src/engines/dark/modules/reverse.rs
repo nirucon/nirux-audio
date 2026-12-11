@@ -7,9 +7,9 @@
 //! (from smooth reversed audio to rising swells that cut off), D: decay
 //! (tape age: dropouts, wow and dullness in the repeats).
 use super::{Ctl, Module};
-use crate::params::{reverse_feedback, reverse_len_ms};
-use crate::util::{clear_some, rand01, soft_limit, Line, Lp1};
-use niruaudio::dsp::Noise;
+use crate::dsp::Noise;
+use crate::engines::dark::params::{reverse_feedback, reverse_len_ms};
+use crate::engines::dark::util::{clear_some, rand01, soft_limit, Line, Lp1};
 
 #[derive(Clone, Copy)]
 struct Head {

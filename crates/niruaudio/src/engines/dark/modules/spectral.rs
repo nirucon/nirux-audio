@@ -13,9 +13,9 @@
 //! does not report that as latency, so the dry sound and every other
 //! module stay where they are.
 use super::{Ctl, Module};
-use crate::util::clear_some;
-use niruaudio::dsp::fft::{hann, Complex, Fft};
-use niruaudio::dsp::Noise;
+use crate::dsp::fft::{hann, Complex, Fft};
+use crate::dsp::Noise;
+use crate::engines::dark::util::clear_some;
 use std::f32::consts::{PI, TAU};
 
 const N: usize = 2048;

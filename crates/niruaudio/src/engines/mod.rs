@@ -6,7 +6,9 @@
 //! modulation on its channels and master bus). An engine reads its plugin's
 //! parameter table (`params`), so a host plugin builds a values array from
 //! that table's defaults and sets what it needs.
+pub mod dark;
 pub mod drone;
 pub mod echo;
 pub mod ensemble;
 pub mod modfx;
+pub mod space;

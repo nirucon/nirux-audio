@@ -26,7 +26,7 @@ pub fn soft_limit(x: f32, knee: f32) -> f32 {
 
 /// A uniform random number in 0..1 from the kit's noise.
 #[inline]
-pub fn rand01(n: &mut niruaudio::dsp::Noise) -> f32 {
+pub fn rand01(n: &mut crate::dsp::Noise) -> f32 {
     0.5 + 0.5 * n.next()
 }
 
@@ -236,8 +236,8 @@ pub struct Env {
 impl Env {
     pub fn new(sr: f32, attack_ms: f32, release_ms: f32) -> Self {
         Env {
-            att: niruaudio::dsp::time_coef(sr, attack_ms),
-            rel: niruaudio::dsp::time_coef(sr, release_ms),
+            att: crate::dsp::time_coef(sr, attack_ms),
+            rel: crate::dsp::time_coef(sr, release_ms),
             v: 0.0,
         }
     }
@@ -256,7 +256,7 @@ impl Env {
 /// A slow random value (smoothed sample and hold) in -1..1.
 #[derive(Clone, Copy, Debug)]
 pub struct Drift {
-    noise: niruaudio::dsp::Noise,
+    noise: crate::dsp::Noise,
     target: f32,
     pub v: f32,
     count: u32,
@@ -265,7 +265,7 @@ pub struct Drift {
 impl Drift {
     pub fn new(seed: u32) -> Self {
         Drift {
-            noise: niruaudio::dsp::Noise::new(seed),
+            noise: crate::dsp::Noise::new(seed),
             target: 0.0,
             v: 0.0,
             count: 0,
