@@ -180,6 +180,26 @@ impl Default for NoteQueue {
     }
 }
 
+impl Handoff {
+    /// The inbox for a thread other than the audio thread, without ever
+    /// waiting in the kernel: it tries again after 100 us while the audio
+    /// thread has it. Were this thread to block in `lock()`, the audio
+    /// thread's unlock would have to wake it (a futex call on the audio
+    /// thread, which the audio gate caught once the loader also polled the
+    /// inbox for the background rooms). None if a thread panicked with it.
+    pub fn lock_inbox(&self) -> Option<std::sync::MutexGuard<'_, Inbox>> {
+        loop {
+            match self.inbox.try_lock() {
+                Ok(g) => return Some(g),
+                Err(std::sync::TryLockError::Poisoned(_)) => return None,
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    std::thread::sleep(std::time::Duration::from_micros(100))
+                }
+            }
+        }
+    }
+}
+
 pub struct Handoff {
     pub inbox: Mutex<Inbox>,
     pub pending: AtomicBool,
@@ -474,7 +494,7 @@ pub fn run_loader(shared: Arc<Shared>, hand: Arc<Handoff>, factory: &'static [&'
     };
     while !hand.stop.load(Ordering::Acquire) {
         // Drop what the audio thread gave back.
-        if let Ok(mut inbox) = hand.inbox.lock() {
+        if let Some(mut inbox) = hand.lock_inbox() {
             // A fresh list with room, so the audio thread can always give back.
             let trash = std::mem::replace(&mut inbox.trash, Vec::with_capacity(16));
             drop(inbox);
@@ -517,7 +537,7 @@ pub fn run_loader(shared: Arc<Shared>, hand: Arc<Handoff>, factory: &'static [&'
                 let p = now.get(STR_SAMPLE + i).cloned().unwrap_or_default();
                 if p != last[STR_SAMPLE + i] {
                     let s = cache.get(&p);
-                    if let Ok(mut inbox) = hand.inbox.lock() {
+                    if let Some(mut inbox) = hand.lock_inbox() {
                         inbox.samples[i] = Some(s);
                     }
                     hand.pending.store(true, Ordering::Release);
@@ -529,7 +549,7 @@ pub fn run_loader(shared: Arc<Shared>, hand: Arc<Handoff>, factory: &'static [&'
                 let p = now.get(i).cloned().unwrap_or_default();
                 if p != last[i] {
                     let s = cache.get_mono(&p);
-                    if let Ok(mut inbox) = hand.inbox.lock() {
+                    if let Some(mut inbox) = hand.lock_inbox() {
                         inbox.pulse_samples[v] = Some(s);
                     }
                     hand.pending.store(true, Ordering::Release);
@@ -571,7 +591,7 @@ pub fn run_loader(shared: Arc<Shared>, hand: Arc<Handoff>, factory: &'static [&'
                 }
                 hand.names_gen.fetch_add(1, Ordering::AcqRel);
                 held_banks.push(bank.clone());
-                if let Ok(mut inbox) = hand.inbox.lock() {
+                if let Some(mut inbox) = hand.lock_inbox() {
                     inbox.bank = Some(bank);
                 }
                 hand.pending.store(true, Ordering::Release);
@@ -624,13 +644,13 @@ impl SpaceState {
         };
         let bit = 1u32 << room.saturating_sub(1);
         if room > 0 {
-            let free = hand.inbox.lock().map(|i| i.room.is_none()).unwrap_or(false);
+            let free = hand.lock_inbox().map(|i| i.room.is_none()).unwrap_or(false);
             if free {
                 let rate = shared.sample_rate.get().max(8000.0);
                 let c =
                     crate::masterfx::room_ir(room, rate).map(|ir| Box::new(Convolver::new(&ir)));
                 if let Some(c) = c {
-                    if let Ok(mut inbox) = hand.inbox.lock() {
+                    if let Some(mut inbox) = hand.lock_inbox() {
                         inbox.room = Some((room, c));
                     }
                     hand.rooms.fetch_or(bit, Ordering::AcqRel);
@@ -656,7 +676,7 @@ impl SpaceState {
         if kind == SPACES.len() - 1 && conv.is_none() && !path.is_empty() {
             shared.set_status("COULD NOT READ THE IMPULSE RESPONSE");
         }
-        if let Ok(mut inbox) = hand.inbox.lock() {
+        if let Some(mut inbox) = hand.lock_inbox() {
             inbox.space = Some(conv);
         }
         hand.pending.store(true, Ordering::Release);
@@ -730,13 +750,13 @@ fn resample_poll(shared: &Shared, hand: &Handoff, cache: &mut SampleCache, last:
             rate: sr,
             dest: (shared.get(RS_DEST) as usize).min(CHANNELS - 1),
         });
-        if let Ok(mut inbox) = hand.inbox.lock() {
+        if let Some(mut inbox) = hand.lock_inbox() {
             inbox.rec = Some(buf);
         }
         shared.scope[scope::RS_STATE].set(RS_ARMED);
         hand.pending.store(true, Ordering::Release);
     }
-    let done = hand.inbox.lock().ok().and_then(|mut i| i.rec_done.take());
+    let done = hand.lock_inbox().and_then(|mut i| i.rec_done.take());
     let Some(mut rec) = done else {
         return;
     };
@@ -776,7 +796,7 @@ fn resample_poll(shared: &Shared, hand: &Handoff, cache: &mut SampleCache, last:
     cache.map.insert(path.clone(), data.clone());
     last[STR_SAMPLE + dest] = path.clone();
     shared.set_string(STR_SAMPLE + dest, &path);
-    if let Ok(mut inbox) = hand.inbox.lock() {
+    if let Some(mut inbox) = hand.lock_inbox() {
         inbox.samples[dest] = Some(Some(data));
         inbox.resampled[dest] = true;
     }
