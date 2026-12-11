@@ -167,9 +167,14 @@ pub struct Damb {
     /// a morphing control).
     seen: Vec<f32>,
     morph_on: bool,
-    morph_from: [f32; SCENE_LEN],
-    morph_to: [f32; SCENE_LEN],
-    morph_skip: [bool; SCENE_LEN],
+    morph_from: [f32; SCENE_ALL],
+    morph_to: [f32; SCENE_ALL],
+    morph_skip: [bool; SCENE_ALL],
+    /// The patch's own values of the 0.19 scene rows (`SCENE2_IDS`): where
+    /// a scene leaves a row to the patch, a morph goes back to this. It
+    /// follows the patch, a restored state and every hand or host move of
+    /// a row the current scene does not hold.
+    scene2_base: [f32; SCENE2_LEN],
     morph_pos: f64,
     morph_len: f64,
     morph_scene: usize,
@@ -253,9 +258,10 @@ impl Damb {
             tail_vals: defaults.clone(),
             seen: defaults,
             morph_on: false,
-            morph_from: [0.0; SCENE_LEN],
-            morph_to: [0.0; SCENE_LEN],
-            morph_skip: [false; SCENE_LEN],
+            morph_from: [0.0; SCENE_ALL],
+            morph_to: [0.0; SCENE_ALL],
+            morph_skip: [false; SCENE_ALL],
+            scene2_base: std::array::from_fn(|k| PARAMS[SCENE2_IDS[k]].default),
             morph_pos: 0.0,
             morph_len: 0.0,
             morph_scene: 0,
@@ -498,10 +504,13 @@ impl Damb {
             }
         }
         // The patch's scenes (MIDI learn belongs to the rig and stays).
+        // An older patch has no 0.19 scene rows: its scenes leave them all
+        // to the patch.
         for i in (0..LEARN_BASE).chain(PULSE_MAP..DATA_LEN) {
             let w = p.data.as_ref().and_then(|d| d.get(i).copied()).unwrap_or(0);
             self.shared.data_set(i, w);
         }
+        self.scene2_base_all();
         self.retrigger = true;
         // The new patch starts on its scene 1 (the patch itself), without
         // a morph.
@@ -518,6 +527,44 @@ impl Damb {
         self.shared.data_get(scene * SCENE_WORDS + k)
     }
 
+    /// Scene `scene` holds its own value of `SCENE2_IDS[k]` (else the
+    /// patch's value is used).
+    fn scene2_holds(&self, scene: usize, k: usize) -> bool {
+        scene < SCENE_COUNT
+            && self.scene_word(scene, 0) != 0
+            && self.shared.data_get(scene2_mask_word(scene, k / 32)) & (1 << (k % 32)) != 0
+    }
+
+    /// Every 0.19 scene row's patch value is the value it has now.
+    fn scene2_base_all(&mut self) {
+        for (k, id) in SCENE2_IDS.iter().enumerate() {
+            self.scene2_base[k] = self.vals[*id];
+        }
+    }
+
+    /// Parameter `id` was moved by hand or by the host: when it is a 0.19
+    /// scene row the current scene does not hold, the move is the patch's.
+    fn scene2_take(&mut self, id: usize) {
+        let slot = SCENE_SLOT[id] as usize;
+        if slot <= SCENE_LEN {
+            return;
+        }
+        let k = slot - 1 - SCENE_LEN;
+        if !self.scene2_holds(self.scene_seen, k) {
+            self.scene2_base[k] = self.vals[id];
+        }
+    }
+
+    /// The id of entry `k` of the `SCENE_ALL` order.
+    #[inline]
+    fn scene_id(k: usize) -> usize {
+        if k < SCENE_LEN {
+            SCENE_IDS[k]
+        } else {
+            SCENE2_IDS[k - SCENE_LEN]
+        }
+    }
+
     /// Start a morph to `scene` (when it was stored).
     fn scene_change(&mut self, scene: usize, bpm: f64) {
         self.scene_seen = scene;
@@ -525,9 +572,19 @@ impl Damb {
             return;
         }
         self.morph_scene = scene;
-        for k in 0..SCENE_LEN {
-            self.morph_from[k] = self.vals[SCENE_IDS[k]];
-            self.morph_to[k] = f32::from_bits(self.scene_word(scene, k + 1));
+        for k in 0..SCENE_ALL {
+            let id = Self::scene_id(k);
+            self.morph_from[k] = self.vals[id];
+            self.morph_to[k] = if k < SCENE_LEN {
+                f32::from_bits(self.scene_word(scene, k + 1))
+            } else {
+                let k2 = k - SCENE_LEN;
+                if self.scene2_holds(scene, k2) {
+                    f32::from_bits(self.shared.data_get(scene2_value_word(scene, k2)))
+                } else {
+                    self.scene2_base[k2]
+                }
+            };
             self.morph_skip[k] = false;
             if !self.morph_to[k].is_finite() {
                 self.morph_skip[k] = true;
@@ -544,6 +601,14 @@ impl Damb {
     }
 
     /// Advance the morph by `beats`.
+    ///
+    /// Continuous rows glide on an S-curve. Choices switch at one point:
+    /// the 0.18 rows (the mutes) as they always did, and the 0.19 rows
+    /// (FX type, Freeze, Space room, Breath Rate, PULSE mute and FX) at the
+    /// morph's start, except a switch to their first entry ("Off", or
+    /// unmuted for PULSE Mute), which waits for the morph's end, so an
+    /// effect being turned off is heard while its amounts glide down. The
+    /// FX slot, Freeze and Space fade on a switch, so neither clicks.
     fn morph_step(&mut self, beats: f64) {
         if !self.morph_on {
             return;
@@ -556,20 +621,21 @@ impl Damb {
         } as f32;
         // An S-curve: gentle at both ends.
         let s = t * t * (3.0 - 2.0 * t);
-        for k in 0..SCENE_LEN {
+        for k in 0..SCENE_ALL {
             if self.morph_skip[k] {
                 continue;
             }
-            let id = SCENE_IDS[k];
+            let id = Self::scene_id(k);
             let (a, b) = (self.morph_from[k], self.morph_to[k]);
             let v = if PARAMS[id].is_stepped() {
-                // Mutes: unmute at the start, mute at the end.
-                if b < a {
-                    if t >= 1.0 {
-                        b
-                    } else {
-                        a
-                    }
+                let at_end = if k < SCENE_LEN {
+                    // Mutes: mute at the start, unmute at the end.
+                    b < a
+                } else {
+                    b == 0.0 && a != 0.0
+                };
+                if at_end && t < 1.0 {
+                    a
                 } else {
                     b
                 }
@@ -592,8 +658,9 @@ impl Damb {
         if !self.morph_on {
             return;
         }
-        if let Some(k) = SCENE_IDS.iter().position(|x| *x == id) {
-            self.morph_skip[k] = true;
+        let slot = SCENE_SLOT[id] as usize;
+        if slot > 0 {
+            self.morph_skip[slot - 1] = true;
         }
     }
 
@@ -601,8 +668,8 @@ impl Damb {
         if !self.morph_on {
             return;
         }
-        for k in 0..SCENE_LEN {
-            let id = SCENE_IDS[k];
+        for k in 0..SCENE_ALL {
+            let id = Self::scene_id(k);
             if (values[id] - self.seen[id]).abs() > 1e-5
                 && (values[id] - self.vals[id]).abs() > 1e-5
             {
@@ -612,11 +679,24 @@ impl Damb {
     }
 
     /// Store the current values as scene `scene` (editor thread; an undo
-    /// step that marks the project changed).
+    /// step that marks the project changed): the 0.18 rows and every 0.19
+    /// row (the scene then holds them all).
     pub fn store_scene(shared: &Shared, scene: usize) {
         let base = scene * SCENE_WORDS;
         for (k, id) in SCENE_IDS.iter().enumerate() {
             shared.data_edit(base + 1 + k, shared.get(*id).to_bits());
+        }
+        for (k, id) in SCENE2_IDS.iter().enumerate() {
+            shared.data_edit(scene2_value_word(scene, k), shared.get(*id).to_bits());
+        }
+        for w in 0..SCENE2_MASK {
+            let bits = SCENE2_LEN - w * 32;
+            let m = if bits >= 32 {
+                u32::MAX
+            } else {
+                (1 << bits) - 1
+            };
+            shared.data_edit(scene2_mask_word(scene, w), m);
         }
         shared.data_edit(base, 1);
     }
@@ -648,7 +728,9 @@ impl Damb {
             25 => self.pulse.fill_ask = true,
             26 => {
                 let v = if self.vals[P_MUTE] > 0.5 { 0.0 } else { 1.0 };
+                self.leave_morph(P_MUTE);
                 self.perform(P_MUTE, v);
+                self.scene2_take(P_MUTE);
             }
             27 => {
                 let v = if self.vals[P_VAR] as usize == 1 {
@@ -1014,6 +1096,7 @@ impl Damb {
                     let p = &PARAMS[id];
                     self.leave_morph(id);
                     self.perform(id, p.from_normalized(v));
+                    self.scene2_take(id);
                     if id == SCENE {
                         let s = self.vals[SCENE] as usize;
                         self.scene_change(s, bpm);
@@ -1047,10 +1130,14 @@ impl Damb {
             if (values[i] - self.seen[i]).abs() > 1e-6 {
                 self.seen[i] = values[i];
                 // Not the engine's own value coming back from the host.
-                if (values[i] - self.vals[i]).abs() > 1e-5 {
+                let theirs = (values[i] - self.vals[i]).abs() > 1e-5;
+                if theirs {
                     moved += 1;
                 }
                 self.vals[i] = values[i];
+                if theirs {
+                    self.scene2_take(i);
+                }
             }
         }
         // Many values at once (a restored state, a host setting every
@@ -1059,6 +1146,7 @@ impl Damb {
         if moved > BULK {
             self.patch_seen = self.vals[PATCH] as usize;
             self.scene_seen = self.vals[SCENE] as usize;
+            self.scene2_base_all();
         }
         let bpm = if t.tempo > 1.0 {
             t.tempo
@@ -1070,6 +1158,7 @@ impl Damb {
         if self.patch_seen == usize::MAX {
             self.patch_seen = self.vals[PATCH] as usize;
             self.scene_seen = self.vals[SCENE] as usize;
+            self.scene2_base_all();
         }
         // Patch and scene parameters moved by the host or the editor.
         let p = self.vals[PATCH] as usize;

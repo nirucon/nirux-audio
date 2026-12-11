@@ -130,10 +130,24 @@ A **patch** is a preset: the six channels, the master and eight
 **scenes**. A scene stores the mix: each channel's character, motion,
 evolve, filter, low cut, drive, tape, pan, level, sends and mute, and the
 master's Darkness, tape, wow, flutter, hiss, sweep, centre, tremolo, delay
-feedback and return, reverb size and return, mod and distortion. Sources,
-voices, keys and play modes belong to the patch. Choosing a scene morphs
-to it over Morph (cut, a beat to 32 bars, an S-curve): a channel the scene
-unmutes comes in at the start, one it mutes goes at the end. A control
+feedback and return, reverb size and return, mod and distortion. Since
+0.20 it also holds the 0.19 rows: Distance, Shimmer, Freeze, Space, Space
+Mix, Breath and Breath Rate, each channel's FX type, amount, colour, mix
+and Stretch, and PULSE's level, mute, sends and bus (saturation, wear,
+pump, crush, filter, resonance, sweep, room, soften, FX type, amount,
+colour and mix). A scene may leave any of these to the patch (a "held"
+bit per row, in data words appended after the PULSE patterns): scenes
+saved before 0.20 hold none, so old patches and projects play as before,
+and a morph to a scene that does not hold a row goes back to the patch's
+value (the value the row last had by hand on a scene that does not hold
+it). STORE holds them all. Sources, voices, keys and play modes belong to
+the patch. Choosing a scene morphs to it over Morph (cut, a beat to 32
+bars, an S-curve): a channel the scene unmutes comes in at the start, one
+it mutes goes at the end. A 0.19 choice (FX type, Freeze,
+Space room, Breath Rate, PULSE Mute and FX) switches at the morph's start,
+except a switch to its first entry ("Off", or unmuted), which waits for
+the end, so an effect being turned off is heard while its amounts glide
+down; the FX slot, Freeze and Space fade on a switch, so none clicks. A control
 moved by hand (or a learned controller, or a keyswitch) during a morph
 stays where the hand put it. Scene 1 is the patch as saved. The scenes
 live in the patch's data words, so they are saved with the project, the
@@ -392,6 +406,17 @@ Peak got a quiet PULSE layer. A preset writes PULSE patterns as text
 off, `1` to `7` velocity, `a` to `g` at 50 %, `A` to `G` a two-hit
 ratchet) and `pulse_scenes = "- 1 1 2 2 1 - -"`; the scenes example turns
 them into the data line. 53 patches in all.
+
+Since 0.20 a preset's scenes may set the 0.19 rows too
+(`scene3 = "space_mix=50 c1_fx_amount=70"`): the Effects and Pulse
+patches move FX amounts, Space Mix, Breath, Distance or the PULSE bus per
+scene, modestly, and Frozen Hymn's scene 4 freezes the reverb. The
+patches play at about the same loudness: the audit's render (a five note
+chord for 30 s, scenes 1 to 4 every 7.5 s, PULSE playing, then the
+release) measures -17 LUFS within 3.5 LU for every patch but Live Opening
+and Live Input (meant to start quiet); the test
+`factory_patches_sit_near_minus_17_lufs` (ignored in the normal run, CI
+runs it alone) holds it there.
 
 ## Cost
 

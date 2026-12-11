@@ -32,6 +32,8 @@ mod tests_fix;
 #[cfg(test)]
 mod tests_p2_a;
 #[cfg(test)]
+mod tests_p2_b;
+#[cfg(test)]
 mod tests_pulse;
 #[cfg(test)]
 mod tests_routing;

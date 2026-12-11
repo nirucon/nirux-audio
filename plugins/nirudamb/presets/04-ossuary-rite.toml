@@ -7,6 +7,7 @@ scene3 = "c6_mute=Off c5_mute=Off c1_drive=35 dist=15"
 scene4 = "c1_level=-14 c3_level=-10 c2_level=-7 darkness=50"
 
 [params]
+master = -3.5
 darkness = 60
 tape = 25
 wow = 25

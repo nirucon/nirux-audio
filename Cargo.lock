@@ -222,6 +222,7 @@ dependencies = [
  "libc",
  "niruaudio",
  "niruio",
+ "nirumasterlab-core",
 ]
 
 [[package]]
