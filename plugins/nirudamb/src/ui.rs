@@ -93,6 +93,10 @@ pub struct AppState {
     pub fullscreen: bool,
     pub xruns: u64,
     pub status: String,
+    /// 0.21 stems: RECORD records every channel, PULSE and the FX return
+    /// too (SETUP), as 32-bit float (else 24-bit).
+    pub stems: bool,
+    pub stem_float: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -119,6 +123,9 @@ pub enum AppAction {
     Fullscreen,
     /// The next time signature in `METERS` (the LIVE page).
     Meter,
+    /// SETUP: record stems on or off, and their format.
+    Stems,
+    StemFormat,
 }
 
 /// The time signatures the app offers, in the order a click steps them.
@@ -1371,8 +1378,9 @@ fn draw_live(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         mono(
             c,
             r.right() - 24.0,
-            r.bottom() - 70.0,
-            11.0,
+            // On the NEXT line: the keyboard strip covers the old spot.
+            r.y + 150.0,
+            13.0,
             Align::Right,
             RED,
             &st.record_info,
@@ -1436,6 +1444,8 @@ fn live_buttons(st: &AppState) -> [(String, bool); 6] {
         (
             if st.recording {
                 "STOP REC".into()
+            } else if st.stems {
+                "RECORD STEMS".into()
             } else {
                 "RECORD".into()
             },

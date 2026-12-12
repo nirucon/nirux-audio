@@ -977,6 +977,8 @@ pub(crate) fn help_lines(app: bool) -> Vec<String> {
     l.push("T tap   P panic   F full screen".into());
     if app {
         l.push("METER x/y: click for the next time signature".into());
+        l.push("RECORD: the mix, or with STEMS on (SETUP) every".into());
+        l.push("  channel, PULSE and FX return from the next bar".into());
     }
     l.push("#KEYSWITCHES (ZONE ON THE SCENES PAGE)".into());
     l.push("Zone keys 1 to 8: scene 1 to 8; 9, 10: scene -/+".into());

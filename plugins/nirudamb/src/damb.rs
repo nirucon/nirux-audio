@@ -264,6 +264,12 @@ pub struct Damb {
     /// Load this patch of the next bank that arrives (the app opened with
     /// a set list plays its first patch).
     pub load_on_bank: Option<usize>,
+    // 0.21 stems (the standalone app's stem recorder, `crate::stems`).
+    /// The stem buffers of the last block (None: no stem recorder; filled
+    /// only while `on`).
+    pub stems: Option<Box<crate::stems::StemBufs>>,
+    /// The first bar line in the last block (samples in), if any.
+    pub bar_in_block: Option<usize>,
 }
 
 impl Damb {
@@ -338,6 +344,8 @@ impl Damb {
             pulse: Box::new(Pulse::new(sr)),
             standalone: crate::STANDALONE.load(Ordering::Relaxed),
             load_on_bank: None,
+            stems: None,
+            bar_in_block: None,
         };
         // The room the patch starts with, here: a patch then renders the
         // same from the first block, and other rooms wait to be chosen.
@@ -1223,6 +1231,7 @@ impl Damb {
         let n = l.len().min(r.len());
         let mut ni = 0;
         let mut pos = 0;
+        self.bar_in_block = None;
         while pos < n {
             // Chunks end on multiples of CHUNK counted from the start.
             let into = (self.counter % CHUNK as u64) as usize;
@@ -1315,6 +1324,9 @@ impl Damb {
                 let off = ((next - beats) * spb).round();
                 (off >= 0.0 && off < len as f64).then_some(off as usize)
             };
+            if let (None, Some(o)) = (self.bar_in_block, bar_at) {
+                self.bar_in_block = Some(pos + o);
+            }
             if let Some(o) = bar_at {
                 for c in 0..CHANNELS {
                     if std::mem::take(&mut self.loop_start[c]) {
@@ -1510,6 +1522,18 @@ impl Damb {
             self.own[c][1][..len].copy_from_slice(&chn.own_r[..len]);
             sound |= !chn.idle();
         }
+        // Stems (the app): each channel post fader, the tail added below.
+        let stems_on = self
+            .stems
+            .as_ref()
+            .is_some_and(|s| s.on && pos + len <= s.cap());
+        self.master.stem_on = stems_on;
+        if let Some(s) = self.stems.as_mut().filter(|_| stems_on) {
+            for (c, chn) in core.iter().enumerate() {
+                s.l[c][pos..pos + len].copy_from_slice(&chn.tap_l[..len]);
+                s.r[c][pos..pos + len].copy_from_slice(&chn.tap_r[..len]);
+            }
+        }
         if self.tail {
             let any_solo_t = (0..CHANNELS).any(|c| self.tail_vals[ch(c, C_SOLO)] > 0.5);
             // The old patch rings out in its own time, but is gone at most
@@ -1544,6 +1568,12 @@ impl Damb {
                 for i in 0..len {
                     self.own[c][0][i] += chn.own_l[i];
                     self.own[c][1][i] += chn.own_r[i];
+                }
+                if let Some(s) = self.stems.as_mut().filter(|_| stems_on) {
+                    for i in 0..len {
+                        s.l[c][pos + i] += chn.tap_l[i];
+                        s.r[c][pos + i] += chn.tap_r[i];
+                    }
                 }
                 ringing |= !chn.idle();
             }
@@ -1595,6 +1625,14 @@ impl Damb {
             // PULSE's own output.
             al[pos..pos + len].copy_from_slice(&self.pulse.own[0][..len]);
             ar[pos..pos + len].copy_from_slice(&self.pulse.own[1][..len]);
+        }
+        // Stems (the app): PULSE post fader and the master's FX return.
+        if let Some(s) = self.stems.as_mut().filter(|_| stems_on) {
+            use crate::stems::{FX_STEM, PULSE_STEM};
+            s.l[PULSE_STEM][pos..pos + len].copy_from_slice(&self.pulse.tap[0][..len]);
+            s.r[PULSE_STEM][pos..pos + len].copy_from_slice(&self.pulse.tap[1][..len]);
+            s.l[FX_STEM][pos..pos + len].copy_from_slice(&self.master.fx_tap[0][..len]);
+            s.r[FX_STEM][pos..pos + len].copy_from_slice(&self.master.fx_tap[1][..len]);
         }
     }
 

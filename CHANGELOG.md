@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.21.0 (unreleased)
+
+- NIRUDAMB app: stem recording. With RECORD STEMS on (SETUP; 24-bit or
+  32-bit float, remembered), RECORD writes `~/Music/NIRUDAMB/<time>
+  <patch>/` with the mix, channels 1 to 6, PULSE and the FX return as
+  stereo WAV files that all start on the first bar line after RECORD, and
+  a `session.txt` (tempo and whether it changed, time signature, key,
+  patch, set, rate, format, files). One lock-free ring from the audio
+  thread, a writer thread for the disk, lost frames counted, a full disk
+  ends the take cleanly; `--stems` records from the start. Tests: each
+  stem nulls against the channel's (and PULSE's) own output, stems sum to
+  the mix within -120 dB with a flat master bus, the take starts on the
+  bar with every file the same length, both formats are valid WAV,
+  `session.txt`, and no allocation on the audio thread while recording.
+
 ## 0.20.0 (2026-12-11)
 
 Phase 2 of the NIRUDAMB 0.19.0 audit.

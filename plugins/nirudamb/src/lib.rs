@@ -24,11 +24,14 @@ pub mod params;
 pub mod pulse;
 pub mod routing;
 pub mod sampler;
+pub mod stems;
 pub mod stretch;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests019;
+#[cfg(test)]
+mod tests_021_stems;
 #[cfg(test)]
 mod tests_fix;
 #[cfg(test)]

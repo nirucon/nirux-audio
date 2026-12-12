@@ -259,6 +259,27 @@ engine with the LIVE and SETUP pages:
   8 scene, T tap, P panic, F full screen.
 * **Record**: the master out to a 32-bit float WAV in `~/Music/NIRUDAMB/`
   from a lock-free ring (a writer thread does the file I/O).
+* **Stems** (0.21, SETUP: RECORD STEMS ON, 24-bit or 32-bit float):
+  RECORD then writes a session folder `~/Music/NIRUDAMB/<time> <patch>/`:
+  `00 Mix.wav`, `01 Ch1 <source>.wav` to `06 ...`, `07 PULSE.wav` and
+  `08 FX Return.wav`, all stereo, all starting on the same sample: the
+  first bar line after RECORD on the app's clock, so they drop onto a bar
+  in REAPER at the session's tempo. `session.txt` holds the tempo (and
+  says when it changed during the take), the time signature, the key
+  (KEY's root and mode, or "free"), the patch and set, the rate, the
+  format and the files. A channel stem is the channel post fader (its old
+  patch's tail included) whatever its Output says, PULSE post fader
+  likewise, and FX Return the master's delay and reverb returns with
+  Shimmer Down and a reverb Freeze. The master bus (distortion,
+  modulation, Space, sweep, tremolo, tape, wow and flutter, hiss,
+  Darkness, width, limiter) is in the mix only, so the stems do not sum
+  to the mix exactly (with a flat master bus they do, to -120 dB). The
+  engine fills its stem buffers only while a take is armed; the audio
+  thread copies each block into one preallocated lock-free ring (18
+  samples a frame, about ten seconds) and never blocks or allocates; a
+  writer thread converts and writes, fixes the headers on stop, and a
+  full disk ends the take cleanly (LIVE says so). Lost frames are counted
+  on LIVE and in `session.txt`. `--stems` starts a take at launch.
 * **Session**: everything (patch, edits, scenes, set list, learned
   controllers) is saved every few seconds and on exit to
   `~/.config/nirux-audio/nirudamb/session.state` and restored at start;
@@ -268,7 +289,7 @@ engine with the LIVE and SETUP pages:
 ```text
 nirudamb [--no-gui] [--backend auto|jack|alsa|null] [--device ID]
          [--buffer FRAMES] [--midi all|none|"Client: Port"]
-         [--set FILE] [--record FILE.wav] [--list-devices] [--list-midi]
+         [--set FILE] [--record FILE.wav] [--stems] [--list-devices] [--list-midi]
 ```
 
 ## 0.19: more to play

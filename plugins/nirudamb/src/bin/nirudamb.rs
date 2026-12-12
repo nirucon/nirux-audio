@@ -9,8 +9,13 @@
 //!   nirudamb [--no-gui] [--backend auto|jack|alsa|null] [--device ID]
 //!            [--buffer FRAMES] [--midi all|none|"Client: Port"]
 //!            [--input ID|none] [--input-mode stereo|mono|left|right]
-//!            [--set FILE] [--record FILE.wav] [--list-devices] [--list-midi]
-//!            [--list-inputs]
+//!            [--set FILE] [--record FILE.wav] [--stems] [--list-devices]
+//!            [--list-midi] [--list-inputs]
+//!
+//! RECORD writes the mix to ~/Music/NIRUDAMB; with STEMS on (SETUP, or
+//! `--stems`) it writes a session folder there instead: the mix, each
+//! channel, PULSE and the FX return, all from the next bar line
+//! (`nirudamb::stems`).
 //!
 //! One NIRUDAMB runs per user: a second start asks the first one's window
 //! to come up and exits with 3. Without a window (no X display) it says so
@@ -22,6 +27,7 @@ use nirudamb::app::{self as appx, Instance};
 use nirudamb::clockin::ClockIn;
 use nirudamb::params::*;
 use nirudamb::routing::{self, route_block, Routes, SlotMasks, SlotNotes};
+use nirudamb::stems::{StemBufs, StemFormat, StemRecorder, StemTap};
 use nirudamb::ui::{AppAction, AppHooks, AppState, APP};
 use nirudamb::NiruDamb;
 use niruio::audio::{self, Backend, Capture, CaptureMode, Device, Options, Output, Source};
@@ -71,6 +77,9 @@ struct Settings {
     routes: Routes,
     /// The time signature PULSE and the bar lines follow (`ui::METERS`).
     meter: (u32, u32),
+    /// RECORD writes stems too, as 32-bit float (else 24-bit).
+    stems: bool,
+    stem_float: bool,
 }
 
 /// The SETUP page's input modes (`ui::INPUT_MODES`), in order.
@@ -93,6 +102,8 @@ impl Default for Settings {
             input_mode: CaptureMode::Stereo,
             routes: Routes::default(),
             meter: (4, 4),
+            stems: false,
+            stem_float: false,
         }
     }
 }
@@ -120,6 +131,8 @@ impl Settings {
                 "input_mode" => s.input_mode = CaptureMode::parse(&v).unwrap_or_default(),
                 "route" => s.routes.read_line(&v),
                 "meter" => s.meter = nirudamb::ui::parse_meter(&v).unwrap_or((4, 4)),
+                "stems" => s.stems = v == "1",
+                "stem_format" => s.stem_float = v == "float",
                 _ => {}
             }
         }
@@ -138,7 +151,7 @@ impl Settings {
             Backend::Null => "null",
         };
         let mut text = format!(
-            "# NIRUDAMB standalone settings\nbackend = {backend}\ndevice = {}\nbuffer = {}\nmidi = {}\nclock_in = {}\ninput = {}\ninput_mode = {}\nmeter = {}/{}\n",
+            "# NIRUDAMB standalone settings\nbackend = {backend}\ndevice = {}\nbuffer = {}\nmidi = {}\nclock_in = {}\ninput = {}\ninput_mode = {}\nmeter = {}/{}\nstems = {}\nstem_format = {}\n",
             self.device.clone().unwrap_or_default(),
             self.buffer,
             self.midi,
@@ -147,6 +160,8 @@ impl Settings {
             self.input_mode.name(),
             self.meter.0,
             self.meter.1,
+            self.stems as u8,
+            if self.stem_float { "float" } else { "24" },
         );
         text.push_str(
             "# MIDI devices: targets (bits 0-5 channels 1-6, bit 6 PULSE, bit 7 global) and name\n",
@@ -198,6 +213,9 @@ struct Rt {
     /// What each port holds down (let go when it is unplugged).
     held: SlotNotes,
     tap: Option<RecordTap>,
+    /// The stem recorder's audio half (the engine fills its stem buffers
+    /// while it is armed).
+    stem_tap: Option<StemTap>,
     clock: ClockIn,
     live: Arc<Live>,
     sr: f32,
@@ -305,6 +323,10 @@ impl Rt {
             tsig: Some((m >> 8, m & 0xff)),
             ..t
         };
+        let stems_on = self.stem_tap.as_ref().is_some_and(|s| s.armed());
+        if let Some(s) = self.plugin.damb.stems.as_mut() {
+            s.on = stems_on;
+        }
         self.plugin.damb.process(
             &self.values,
             &t,
@@ -315,6 +337,10 @@ impl Rt {
         );
         if let Some(tap) = self.tap.as_mut() {
             tap.push(&l[..n], &r[..n]);
+        }
+        if let (Some(tap), Some(s)) = (self.stem_tap.as_mut(), self.plugin.damb.stems.as_ref()) {
+            let bpm = self.shared.scope[nirudamb::damb::scope::BPM].get();
+            tap.push(&l[..n], &r[..n], s, self.plugin.damb.bar_in_block, bpm);
         }
         self.live.blocks.fetch_add(1, Ordering::Relaxed);
     }
@@ -359,6 +385,7 @@ struct App {
     /// are known.
     migrate: Mutex<Option<String>>,
     recorder: Mutex<Recorder>,
+    stems: Mutex<StemRecorder>,
     taps: Mutex<Vec<Instant>>,
     status: Mutex<(String, Instant)>,
     fullscreen: AtomicBool,
@@ -485,12 +512,20 @@ impl App {
                     rt.plugin = NiruDamb::new(rate, 4096, self.shared.clone());
                     rt.sr = rate;
                     self.shared.sample_rate.set(rate);
+                    rt.plugin.damb.stems = Some(Box::new(StemBufs::new()));
                     let mut rec = self.recorder.lock().unwrap_or_else(|e| e.into_inner());
                     if !rec.recording() {
                         let (r2, tap) = Recorder::new(rate as u32);
                         *rec = r2;
                         rt.tap = Some(tap);
                     }
+                    let mut st = self.stems.lock().unwrap_or_else(|e| e.into_inner());
+                    if st.recording() {
+                        let _ = st.stop();
+                    }
+                    let (s2, tap) = StemRecorder::new(rate as u32);
+                    *st = s2;
+                    rt.stem_tap = Some(tap);
                 }
                 drop(rt);
                 let wanted = opts.buffer_frames.unwrap_or(0);
@@ -565,6 +600,69 @@ impl App {
         (v, sel, hidden)
     }
 
+    /// Starts a stem take: a session folder named after the time and the
+    /// patch, the take from the next bar line.
+    fn start_stems(&self, st: &mut StemRecorder) {
+        let sh = &self.shared;
+        let (meter, float) = {
+            let s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+            (s.meter, s.stem_float)
+        };
+        let v = sh.snapshot();
+        let sources: [&str; CHANNELS] =
+            std::array::from_fn(|c| SOURCES[(v[ch(c, C_SOURCE)] as usize).min(SOURCES.len() - 1)]);
+        let patch = sh.preset_name();
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let stamp = local_stamp(secs);
+        let dir = music_dir().join(format!("{stamp} {}", nirudamb::stems::clean_name(&patch)));
+        let key = if v[K_ON] as usize != 0 {
+            format!(
+                "{} {}",
+                ROOTS[(v[K_ROOT] as usize).min(11)],
+                MODES[(v[K_MODE] as usize).min(MODES.len() - 1)]
+            )
+        } else {
+            "free".to_string()
+        };
+        let set = sh.string(STR_SET);
+        let set = std::path::Path::new(&set)
+            .file_stem()
+            .map(|f| f.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let info = nirudamb::stems::SessionInfo {
+            patch,
+            set,
+            tempo: sh.scope[nirudamb::damb::scope::BPM].get(),
+            meter,
+            key,
+            rate: st.rate(),
+            started: stamp,
+        };
+        let names = nirudamb::stems::file_names(&sources);
+        let format = if float {
+            StemFormat::Float32
+        } else {
+            StemFormat::Pcm24
+        };
+        match st.start(&dir, &names, format, info) {
+            Ok(()) => self.say("STEMS: RECORDING FROM THE NEXT BAR"),
+            Err(e) => self.say(&format!("CANNOT RECORD STEMS: {e}")),
+        }
+    }
+
+    fn stop_stems(&self, st: &mut StemRecorder) {
+        match st.stop() {
+            Ok(t) => match &t.error {
+                Some(e) => self.say(&format!("STEMS STOPPED: {}", e.to_uppercase())),
+                None => self.say(&format!("SAVED STEMS IN {}", t.dir.display())),
+            },
+            Err(e) => self.say(&format!("STEM RECORDING FAILED: {e}")),
+        }
+    }
+
     fn tap(&self) {
         let mut taps = self.taps.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
@@ -624,7 +722,26 @@ impl AppHooks for App {
             _ => (false, String::new()),
         };
         let rec = self.recorder.lock().unwrap_or_else(|e| e.into_inner());
-        let record_info = if rec.recording() {
+        let stems = self.stems.lock().unwrap_or_else(|e| e.into_inner());
+        let record_info = if stems.recording() {
+            if stems.waiting() {
+                "REC STEMS: WAITING FOR THE BAR".to_string()
+            } else {
+                let secs = stems.frames() / stems.rate().max(1) as u64;
+                let lost = stems.dropped();
+                format!(
+                    "REC STEMS {:02}:{:02}  {} FILES{}",
+                    secs / 60,
+                    secs % 60,
+                    stems.file_count(),
+                    if lost > 0 {
+                        format!("  {lost} FRAMES LOST")
+                    } else {
+                        String::new()
+                    }
+                )
+            }
+        } else if rec.recording() {
             let secs = rec.frames() / rec.rate().max(1) as u64;
             format!(
                 "REC {:02}:{:02}  {}",
@@ -673,13 +790,15 @@ impl AppHooks for App {
             input_alive,
             input_name,
             midi_channel: MIDI_CHANNELS.get(ch).copied().unwrap_or("Omni").to_string(),
-            recording: rec.recording(),
+            recording: rec.recording() || stems.recording(),
             record_info,
             clock_in: s.clock_in,
             meter: format!("{}/{}", s.meter.0, s.meter.1),
             fullscreen: self.fullscreen.load(Ordering::Relaxed),
             xruns,
             status,
+            stems: s.stems,
+            stem_float: s.stem_float,
         }
     }
 
@@ -794,8 +913,16 @@ impl AppHooks for App {
                 self.shared.edit(MIDI_CH, c as f32, Gesture::Single);
             }
             AppAction::Record => {
+                let stems_on = self.settings.lock().map(|s| s.stems).unwrap_or(false);
+                let mut st = self.stems.lock().unwrap_or_else(|e| e.into_inner());
                 let mut rec = self.recorder.lock().unwrap_or_else(|e| e.into_inner());
-                if rec.recording() {
+                if st.recording() {
+                    drop(rec);
+                    self.stop_stems(&mut st);
+                } else if stems_on && !rec.recording() {
+                    drop(rec);
+                    self.start_stems(&mut st);
+                } else if rec.recording() {
                     match rec.stop() {
                         Ok(r) => self.say(&format!("SAVED {}", r.path.display())),
                         Err(e) => self.say(&format!("RECORDING FAILED: {e}")),
@@ -830,6 +957,16 @@ impl AppHooks for App {
                 let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
                 s.clock_in = !s.clock_in;
                 self.live.clock_in.store(s.clock_in, Ordering::Release);
+                s.save();
+            }
+            AppAction::Stems => {
+                let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+                s.stems = !s.stems;
+                s.save();
+            }
+            AppAction::StemFormat => {
+                let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+                s.stem_float = !s.stem_float;
                 s.save();
             }
             AppAction::Fullscreen => {
@@ -915,7 +1052,7 @@ fn save_session(shared: &Shared, last: &mut String) {
 
 fn usage() -> ! {
     eprintln!(
-        "usage: nirudamb [--no-gui] [--backend auto|jack|alsa|null] [--device ID] [--buffer FRAMES]\n                [--midi all|none|\"Client: Port\"] [--input ID|none] [--input-mode stereo|mono|left|right]\n                [--set FILE] [--record FILE.wav] [--list-devices] [--list-midi] [--list-inputs]"
+        "usage: nirudamb [--no-gui] [--backend auto|jack|alsa|null] [--device ID] [--buffer FRAMES]\n                [--midi all|none|\"Client: Port\"] [--input ID|none] [--input-mode stereo|mono|left|right]\n                [--set FILE] [--record FILE.wav] [--stems] [--list-devices] [--list-midi] [--list-inputs]"
     );
     std::process::exit(2);
 }
@@ -926,6 +1063,7 @@ fn main() {
     let mut gui = true;
     let mut set_file: Option<String> = None;
     let mut record: Option<String> = None;
+    let mut record_stems = false;
     let mut it = args.iter();
     let mut list_devices = false;
     let mut list_midi = false;
@@ -949,6 +1087,7 @@ fn main() {
             "--midi" => settings.midi = it.next().cloned().unwrap_or_else(|| usage()),
             "--set" => set_file = Some(it.next().cloned().unwrap_or_else(|| usage())),
             "--record" => record = Some(it.next().cloned().unwrap_or_else(|| usage())),
+            "--stems" => record_stems = true,
             "--list-devices" => list_devices = true,
             "--list-midi" => list_midi = true,
             "--list-inputs" => list_inputs = true,
@@ -1059,6 +1198,7 @@ fn main() {
     let sr = 48000.0;
     shared.sample_rate.set(sr);
     let mut plugin = NiruDamb::new(sr, 4096, shared.clone());
+    plugin.damb.stems = Some(Box::new(StemBufs::new()));
     if load_first {
         plugin.damb.load_on_bank = Some(0);
     }
@@ -1082,6 +1222,7 @@ fn main() {
     }
     let masks = Arc::new(SlotMasks::new());
     let (recorder, tap) = Recorder::new(sr as u32);
+    let (stem_rec, stem_tap) = StemRecorder::new(sr as u32);
     let live = Arc::new(Live {
         panic: AtomicBool::new(false),
         clock_in: AtomicBool::new(settings.clock_in),
@@ -1100,6 +1241,7 @@ fn main() {
         masks: masks.clone(),
         held: SlotNotes::default(),
         tap: Some(tap),
+        stem_tap: Some(stem_tap),
         clock: ClockIn::new(),
         live: live.clone(),
         sr,
@@ -1117,6 +1259,7 @@ fn main() {
         masks,
         migrate: Mutex::new(migrate),
         recorder: Mutex::new(recorder),
+        stems: Mutex::new(stem_rec),
         taps: Mutex::new(Vec::new()),
         status: Mutex::new((String::new(), Instant::now())),
         fullscreen: AtomicBool::new(false),
@@ -1174,6 +1317,18 @@ fn main() {
             eprintln!("nirudamb: cannot record to {path}: {e}");
         }
     }
+    if record_stems {
+        // After the set's first patch (or the session) has arrived, so
+        // the folder and session.txt name the patch that plays.
+        let app = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            let mut st = app.stems.lock().unwrap_or_else(|e| e.into_inner());
+            if !st.recording() {
+                app.start_stems(&mut st);
+            }
+        });
+    }
     // Housekeeping: drain the editor's host queue, save the session now
     // and then, notice a dead output and reopen it.
     let house = {
@@ -1224,6 +1379,13 @@ fn main() {
                     let old = f32::from_bits(app.in_level.swap(lvl.to_bits(), Ordering::Relaxed));
                     if (old > 1e-4) != (lvl > 1e-4) || (old - lvl).abs() > 0.01 {
                         app.shared.wake();
+                    }
+                }
+                // A stem take that stopped by itself (a full disk): close it.
+                {
+                    let mut st = app.stems.lock().unwrap_or_else(|e| e.into_inner());
+                    if st.recording() && st.failed() {
+                        app.stop_stems(&mut st);
                     }
                 }
                 if last_save.elapsed() > Duration::from_secs(5) {
@@ -1282,6 +1444,23 @@ fn main() {
     if let Ok(mut rec) = app.recorder.lock() {
         if rec.recording() {
             let _ = rec.stop();
+        }
+    }
+    if let Ok(mut st) = app.stems.lock() {
+        if st.recording() {
+            if let Ok(t) = st.stop() {
+                let xruns = app
+                    .output
+                    .lock()
+                    .map(|o| o.as_ref().map_or(0, |o| o.xruns()))
+                    .unwrap_or(0);
+                eprintln!(
+                    "nirudamb: stems saved in {} ({} frames, {} lost, {xruns} xruns)",
+                    t.dir.display(),
+                    t.frames,
+                    t.dropped
+                );
+            }
         }
     }
     *app.output.lock().unwrap_or_else(|e| e.into_inner()) = None;

@@ -753,6 +753,13 @@ recording the set to WAV in `~/Music/NIRUDAMB`, and the last session back
 when it starts. The same patch and set list files work in the app and in
 REAPER, so you choose on the night.
 
+With RECORD STEMS on (SETUP), RECORD writes a session folder instead: the
+mix, each channel, PULSE and the FX return as stereo WAV files (24-bit or
+32-bit float), all starting on the same bar line, and a `session.txt` with
+the tempo, time signature, key and patch, ready to drop onto a bar in
+REAPER. The master bus stages are in the mix only, so the stems do not sum
+to it exactly.
+
 ## NIRUMASTERLAB
 
 ![NIRUMASTERLAB, the quick start](docs/screenshots/nirumasterlab-app-start.png)
