@@ -303,7 +303,7 @@ fn factory_scene_rows_match_their_text() {
 /// The audit's render of a patch (damb-audit tests_audit.rs
 /// audit_i_patch_renders): a five note chord for 30 s, scenes 1 to 4
 /// every 7.5 s, the host playing (PULSE runs), then 10 s of release.
-fn audit_render(text: &str) -> (String, Vec<f32>, Vec<f32>) {
+pub(crate) fn audit_render(text: &str) -> (String, Vec<f32>, Vec<f32>) {
     let pr = niruaudio::preset::parse_preset(&PARAMS, text, true);
     let mut p = instance(SR);
     p.shared.apply(&pr.values, &pr.name, false);

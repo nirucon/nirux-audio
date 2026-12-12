@@ -996,6 +996,7 @@ pub(crate) fn help_lines(app: bool) -> Vec<String> {
     l.push("A: assign (turn knobs, A again), F: factory".into());
     l.push("1..4: gesture record, play, stop".into());
     l.push("Shift+1..4: clear the gesture".into());
+    crate::ambience::help_lines(&mut l);
     l.push("#KEYSWITCHES (ZONE ON THE SCENES PAGE)".into());
     l.push("Zone keys 1 to 8: scene 1 to 8; 9, 10: scene -/+".into());
     l.push("11, 12: patch -/+; 13 to 18: mute ch 1 to 6".into());

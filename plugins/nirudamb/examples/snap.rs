@@ -83,6 +83,13 @@ fn main() {
         nirudamb::STANDALONE.store(true, std::sync::atomic::Ordering::Release);
         let _ = APP.set(Box::new(Example));
     }
+    // NIRUDAMB_SNAP_PICKER=N: the sound list of channel N (0..5) open.
+    if let Some(c) = std::env::var("NIRUDAMB_SNAP_PICKER")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+    {
+        nirudamb::ui2::open_picker(c.min(5));
+    }
     niruaudio::devtools::snap::<nirudamb::NiruDamb>(
         theme,
         std::path::Path::new(out),

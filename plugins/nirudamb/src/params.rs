@@ -6,8 +6,8 @@
 use crate::names::{NOTE_NAMES, NUMBERS, SEMITONES};
 use niruaudio::param::{ParamInfo, Unit};
 
-pub const SOURCES: [&str; 9] = [
-    "Drone", "Choir", "Strings", "Brass", "Metal", "Sub", "Texture", "Sample", "Input",
+pub const SOURCES: [&str; 10] = [
+    "Drone", "Choir", "Strings", "Brass", "Metal", "Sub", "Texture", "Sample", "Input", "Ambience",
 ];
 pub const SRC_DRONE: usize = 0;
 pub const SRC_CHOIR: usize = 1;
@@ -18,9 +18,11 @@ pub const SRC_SUB: usize = 5;
 pub const SRC_TEXTURE: usize = 6;
 pub const SRC_SAMPLE: usize = 7;
 pub const SRC_INPUT: usize = 8;
+/// The ambience layers (0.23), appended after Input.
+pub const SRC_AMBIENCE: usize = 9;
 
 /// The voice (variant) names of each source, six per source.
-pub const VOICE_NAMES: [[&str; 6]; 9] = [
+pub const VOICE_NAMES: [[&str; 6]; 10] = [
     [
         "Harmonic",
         "Hollow",
@@ -51,6 +53,7 @@ pub const VOICE_NAMES: [[&str; 6]; 9] = [
         "Fixed",
     ],
     ["Stereo", "Mono", "Left", "Right", "Keyed", "Keyed mono"],
+    crate::ambience::LAYERS,
 ];
 pub const VOICES: [&str; 6] = ["1", "2", "3", "4", "5", "6"];
 pub const PLAY_MODES: [&str; 3] = ["Gate", "Latch", "One-shot"];

@@ -973,8 +973,11 @@ impl Damb {
                 if s == SRC_SAMPLE && !has_sample {
                     s += 1;
                 }
-                // The input is chosen, never stepped into.
-                if s >= SRC_INPUT {
+                // The input is chosen, never stepped into: past it come
+                // the ambience layers (0.23), then the drone again.
+                if s == SRC_INPUT {
+                    s = SRC_AMBIENCE;
+                } else if s > SRC_AMBIENCE {
                     s = 0;
                 }
                 self.perform(id, s as f32);
