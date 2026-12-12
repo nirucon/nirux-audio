@@ -51,7 +51,14 @@ pub struct Memory {
     pub gest: [GestRun; GEST_SLOTS],
     /// The beat of the block's start (for the hands on gestures).
     pub beats: f64,
+    /// 0.23: copies of the loops on their way to the loader (a plugin's
+    /// state, CHOP TO PULSE), filled `SNAP_CHUNK` frames a block.
+    pub snap: [Option<Box<crate::live::SnapBuf>>; CHANNELS],
 }
+
+/// Frames of a loop copied out per block (a 32 s loop at 48 kHz takes
+/// about 94 blocks).
+pub const SNAP_CHUNK: usize = 16384;
 
 impl Memory {
     pub fn new(sr: f32) -> Box<Self> {
@@ -65,6 +72,7 @@ impl Memory {
             desc: DescRun::new(),
             gest: [GestRun::default(); GEST_SLOTS],
             beats: 0.0,
+            snap: Default::default(),
         })
     }
 }
@@ -172,6 +180,32 @@ impl Damb {
     /// Buffers from the loader.
     pub(super) fn loops_inbox(&mut self, inbox: &mut crate::live::Inbox) {
         for c in 0..CHANNELS {
+            // 0.23: a copy to fill, and a loop from the plugin's state.
+            if self.mem.snap[c].is_none() {
+                self.mem.snap[c] = inbox.snap[c].take();
+            }
+            if inbox.restore_trash[c].is_none() {
+                if let Some((b, n)) = inbox.restore[c].take() {
+                    inbox.restore_trash[c] = self.mem.loops[c].restore_buf(b, n);
+                    self.mem.waiting &= !(1 << c);
+                    let st = self.vals[lp(c, LP_STATE)] as usize;
+                    let has = self.mem.loops[c].has_loop();
+                    // As saved: a loop that played plays again from the
+                    // next bar line, else it waits stopped.
+                    let next = if !has {
+                        looper::L_EMPTY
+                    } else if st == looper::L_PLAY || st == looper::L_DUB {
+                        self.mem.loops[c].play();
+                        looper::L_PLAY
+                    } else {
+                        looper::L_STOP
+                    };
+                    self.mem.seen[c] = next;
+                    if st != next {
+                        self.perform(lp(c, LP_STATE), next as f32);
+                    }
+                }
+            }
             if let Some(b) = inbox.loops[c].take() {
                 let m = &mut *self.mem;
                 if m.loops[c].buf.is_none() {
@@ -186,6 +220,52 @@ impl Damb {
                     // Not asked for twice; give it back.
                     inbox.loops[c] = Some(b);
                 }
+            }
+        }
+    }
+
+    /// 0.23: copy a piece of each loop the loader asked for; a finished
+    /// copy goes back through the inbox (`try_lock`: never waits).
+    pub(super) fn loops_snap(&mut self) {
+        let m = &mut *self.mem;
+        let mut finished = 0u32;
+        for c in 0..CHANNELS {
+            let Some(job) = m.snap[c].as_mut() else {
+                continue;
+            };
+            let lp = &m.loops[c];
+            let src = lp.buf.as_ref().filter(|_| lp.has_loop() && lp.len > 0);
+            let Some(src) = src else {
+                job.len = 0;
+                job.filled = 0;
+                finished |= 1 << c;
+                continue;
+            };
+            if !job.started || job.len != lp.len.min(job.l.len()) {
+                job.started = true;
+                job.len = lp.len.min(job.l.len()).min(src.l.len());
+                job.filled = 0;
+                job.gen = lp.gen;
+            }
+            let a = job.filled;
+            let b = (a + SNAP_CHUNK).min(job.len);
+            job.l[a..b].copy_from_slice(&src.l[a..b]);
+            job.r[a..b].copy_from_slice(&src.r[a..b]);
+            job.filled = b;
+            if b >= job.len {
+                finished |= 1 << c;
+            }
+        }
+        if finished == 0 {
+            return;
+        }
+        let hand = self.hand.clone();
+        let Ok(mut inbox) = hand.inbox.try_lock() else {
+            return;
+        };
+        for c in 0..CHANNELS {
+            if finished >> c & 1 == 1 && inbox.snap_done[c].is_none() {
+                inbox.snap_done[c] = self.mem.snap[c].take();
             }
         }
     }
@@ -579,6 +659,7 @@ impl Damb {
             sc[scope::LOOP_PASS + c].set(l.passes.min(9999) as f32);
             sc[scope::LOOP_PEAK + c].set(l.peak);
             sc[scope::LOOP_LEN + c].set(l.len as f32 / self.sr);
+            sc[scope::LOOP_GEN + c].set((l.gen & 0xff_ffff) as f32);
         }
         sc[scope::DESC_AMOUNT].set(self.mem.desc.amount);
         sc[scope::DESC_USER].set(if self.mem.desc.map.user { 1.0 } else { 0.0 });

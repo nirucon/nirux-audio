@@ -220,6 +220,7 @@ name = "nirudamb"
 version = "0.22.0"
 dependencies = [
  "libc",
+ "miniz_oxide 0.8.9",
  "niruaudio",
  "niruio",
  "nirumasterlab-core",

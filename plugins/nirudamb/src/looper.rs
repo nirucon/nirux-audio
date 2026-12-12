@@ -159,6 +159,10 @@ pub struct Looper {
     rate: f32,
     /// Peak of the last block (for the meters).
     pub peak: f32,
+    /// Bumped whenever the loop's audio changed (recorded, a pass that
+    /// wore or overdubbed it, cleared, restored): the loader copies it
+    /// out for a plugin's state when it moved (0.23).
+    pub gen: u32,
 }
 
 impl Looper {
@@ -184,6 +188,7 @@ impl Looper {
             gain_to: 0.0,
             rate,
             peak: 0.0,
+            gen: 0,
         }
     }
 
@@ -243,6 +248,9 @@ impl Looper {
 
     /// Forget the loop (fades out).
     pub fn clear(&mut self) {
+        if self.phase != Phase::Empty {
+            self.gen = self.gen.wrapping_add(1);
+        }
         self.phase = Phase::Empty;
         self.gain_to = 0.0;
         self.rec = 0;
@@ -280,7 +288,33 @@ impl Looper {
         self.gain = 0.0;
         self.gain_to = 0.0;
         self.phase = Phase::Stopped;
+        self.gen = self.gen.wrapping_add(1);
         true
+    }
+
+    /// A loop the loader filled into `buf` (`len` frames, at this rate):
+    /// it takes the buffer's place and is kept stopped. The old buffer is
+    /// returned to be freed elsewhere. On the audio thread: no allocation.
+    pub fn restore_buf(&mut self, buf: Box<LoopBuf>, len: usize) -> Option<Box<LoopBuf>> {
+        let old = self.buf.replace(buf);
+        let cap = self.capacity();
+        let n = len.min(cap);
+        self.len = n;
+        self.rec_len = n;
+        self.rec = 0;
+        self.end_at_bar = false;
+        self.pos = 0;
+        self.passes = 0;
+        self.gain = 0.0;
+        self.gain_to = 0.0;
+        self.lp = [0.0; 2];
+        self.phase = if n >= 64 {
+            Phase::Stopped
+        } else {
+            Phase::Empty
+        };
+        self.gen = self.gen.wrapping_add(1);
+        old
     }
 
     /// Progress through the loop (or the recording) 0..1.
@@ -391,6 +425,7 @@ impl Looper {
                     self.gain = 0.0;
                     self.gain_to = 1.0;
                     self.lp = [0.0; 2];
+                    self.gen = self.gen.wrapping_add(1);
                     continue;
                 }
             }
@@ -468,6 +503,9 @@ impl Looper {
                     self.passes = self.passes.saturating_add(1);
                     // The drift takes a new aim each pass.
                     self.drift_to = noise(&mut self.rng);
+                    if wearing || s.dub {
+                        self.gen = self.gen.wrapping_add(1);
+                    }
                 }
             }
         }

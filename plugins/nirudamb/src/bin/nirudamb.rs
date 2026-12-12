@@ -510,6 +510,11 @@ impl App {
                 if (rate - rt.sr).abs() > 0.5 && rate > 0.0 {
                     // A new rate: a new engine (the loader thread restarts).
                     rt.plugin = NiruDamb::new(rate, 4096, self.shared.clone());
+                    // The app keeps its loops as WAV files, not in its state.
+                    rt.plugin
+                        .handoff()
+                        .keep_loops
+                        .store(false, std::sync::atomic::Ordering::Release);
                     rt.sr = rate;
                     self.shared.sample_rate.set(rate);
                     rt.plugin.damb.stems = Some(Box::new(StemBufs::new()));
@@ -1255,6 +1260,11 @@ fn main() {
     let sr = 48000.0;
     shared.sample_rate.set(sr);
     let mut plugin = NiruDamb::new(sr, 4096, shared.clone());
+    // The app keeps its loops as WAV files, not in its state.
+    plugin
+        .handoff()
+        .keep_loops
+        .store(false, std::sync::atomic::Ordering::Release);
     load_loops(&mut plugin, &shared, sr);
     plugin.damb.stems = Some(Box::new(StemBufs::new()));
     if load_first {

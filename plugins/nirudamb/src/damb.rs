@@ -1977,6 +1977,7 @@ impl Damb {
         }
         self.seed_now = self.seed();
         self.loops_block(bpm);
+        self.loops_snap();
         self.desc_block();
         let n = l.len().min(r.len());
         let mut ni = 0;

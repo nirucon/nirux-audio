@@ -1343,8 +1343,7 @@ pub const DESC_BASE: usize = DATA_021_LEN;
 /// Gestures (0.22): per slot a header (`descent::Gest`) and the points.
 pub const GEST_BASE: usize = DESC_BASE + crate::descent::DESC_SLOTS;
 /// The end of the 0.22 data words.
-pub const DATA_022_LEN: usize =
-    GEST_BASE + crate::descent::GEST_SLOTS * crate::descent::GEST_WORDS;
+pub const DATA_022_LEN: usize = GEST_BASE + crate::descent::GEST_SLOTS * crate::descent::GEST_WORDS;
 /// PULSE pads (0.23), `PAD_WORDS` per voice (`pad_word(v, w)`): the
 /// player's own name (`PAD_NAME_WORDS` words of UTF-8, zero padded; all
 /// zero: the name comes from the file), the sample edit (two words, see
