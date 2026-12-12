@@ -947,6 +947,18 @@ comparison per block, one that plays about a stereo filter and an
 interpolated read per sample, and DESCENT a pass over at most eight
 values per 64 samples while it is above 0.
 
+0.23 (gate on othala, the same check as before): the default patch 9.52 %
+of a core (9.15 % in 0.22), Ceremony of Ash 13.67 % (14.25 %), both within
+the noise of a shared build host. An Ambience layer's engine costs 0.13 to
+0.77 % of an othala core (Iron Wind 0.24, Far Engine 0.17, Tin Rain 0.77,
+Shortwave 0.13, Deep Earth 0.13, Cave Drip 0.17 %), a channel playing one
+with its strip and the master about 3.5 to 5.7 %, like the other sources.
+REGISTER is a few integer steps per note, done when a note starts or the
+register moves, never per sample. Pad edits, round robin layers and chops
+are made by the loader; the engine picks a layer with one table lookup per
+hit. A plugin keeping its loops copies 16384 frames per block at most into
+a buffer the loader made, only every 20 seconds and while a loop changed.
+
 ## Tests
 
 The 0.19.0 audit's findings (`tests_fix.rs`): every patch holds a chord

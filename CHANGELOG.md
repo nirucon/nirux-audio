@@ -72,6 +72,9 @@
   goes down. Each costs under 1 % of an othala core. Four new patches:
   Rust Gale Vigil, Drowned Relay, Tin Roof Requiem and Grotto of Echoes
   (57 patches).
+  Ambience is added at the end of each channel's Source list, so saved
+  patches and CLAP automation keep their meaning; VST3 automation of a
+  Source (stored normalised) moves.
 - NIRUDAMB: a plugin now keeps its loops in the project (REAPER and every
   host): each loop is stored compressed in the plugin's state, up to about
   32 seconds of stereo; a loop that was playing plays again from the next
