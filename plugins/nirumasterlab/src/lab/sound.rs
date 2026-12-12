@@ -118,9 +118,7 @@ fn write_preset(
         },
     )
     .map_err(|e| e.to_string())?;
-    let mut mark = shared.preset.lock().unwrap_or_else(|e| e.into_inner());
-    mark.name = name.to_string();
-    mark.values = shared.snapshot();
+    shared.mark_preset(name);
     Ok(())
 }
 

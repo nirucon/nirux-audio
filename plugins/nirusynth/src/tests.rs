@@ -1458,7 +1458,7 @@ fn arp_leaves_no_stuck_notes() {
     let mut s = Synth::new(sr);
     s.pattern = pattern;
     render(&mut s, &v, &held(0, &[48, 55]), 20000);
-    render(&mut s, &v, &[(0, NoteKind::AllOff)], 100);
+    render(&mut s, &v, &[(0, NoteKind::AllOff { sound: true })], 100);
     assert_all_ended(&s, "all notes off");
     let (l, _) = render(&mut s, &v, &[], 24000);
     assert!(l[12000..].iter().all(|x| x.abs() < 1e-6));

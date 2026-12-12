@@ -586,6 +586,13 @@ unsafe extern "C" fn plugin_process<P: Plugin>(
             });
         }
     }
+    // The plugin changed saved data itself (a MIDI learn): ask for a
+    // main-thread call (thread-safe), which marks the project dirty.
+    if w.shared.take_rt_request() {
+        if let Some(f) = (*w.host).request_callback {
+            f(w.host);
+        }
+    }
     // A latency change: the host restarts the plugin (thread-safe call).
     if w.shared.restart.swap(false, Ordering::AcqRel) {
         if let Some(f) = (*w.host).request_restart {
@@ -1230,6 +1237,14 @@ mod tests {
             assert_eq!(DIRTY.load(Ordering::SeqCst), 1);
             main(p);
             assert_eq!(DIRTY.load(Ordering::SeqCst), 1);
+            // The audio thread (a MIDI learn): process asks for one
+            // callback (take_rt_request), the main thread marks it dirty.
+            w.shared.mark_dirty_rt();
+            assert!(w.shared.take_rt_request());
+            assert!(!w.shared.take_rt_request(), "asked once");
+            main(p);
+            assert_eq!(DIRTY.load(Ordering::SeqCst), 2);
+            assert!(!w.shared.take_rt_request(), "taken");
             ((*p).destroy.unwrap())(p);
         }
     }

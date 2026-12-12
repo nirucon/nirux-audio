@@ -209,7 +209,10 @@ fn a_learn_the_audio_thread_finishes_is_one_undo_step_and_dirties() {
     );
     let w1 = (s.data_get(base), s.data_get(base + 1));
     assert_ne!(w1, w0);
-    assert!(!s.take_dirty(), "the audio thread does not dirty");
+    // 0.21: the audio thread raises the lock-free flag itself (the
+    // editor may be closed by now); no host call from there.
+    assert!(s.take_rt_request(), "the wrapper is asked to tell the host");
+    assert!(s.take_dirty(), "the learn is a change");
     h.pull(&s);
     assert_eq!(h.len(), (1, 0));
     assert!(s.take_dirty(), "the editor marks the learn as a change");

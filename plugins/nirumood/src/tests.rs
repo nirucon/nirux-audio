@@ -913,7 +913,7 @@ fn arp_off_and_all_notes_off_leave_nothing_on() {
     assert_eq!(s.active_voices(), 0);
     set(&mut v, "arp_mode", "Up");
     render(&mut s, &v, &[on(0, 60)], 10000);
-    render(&mut s, &v, &[(0, NoteKind::AllOff)], 48000);
+    render(&mut s, &v, &[(0, NoteKind::AllOff { sound: true })], 48000);
     assert_eq!(s.active_voices(), 0);
 }
 

@@ -594,7 +594,7 @@ impl Engine {
                 }
                 NoteKind::Cc(4, v) => self.push(at + lat, Ev::Cc4(v)),
                 NoteKind::Choke { key } => self.push(at + lat, Ev::ChokeKey(key)),
-                NoteKind::AllOff => {
+                NoteKind::AllOff { .. } => {
                     self.queue.clear();
                     let step = 1.0 / (0.005 * self.sr);
                     for v in self.voices.iter_mut().filter(|v| v.active) {

@@ -255,7 +255,7 @@ impl Channel {
             pitch: 0,
             notes: [[Note {
                 offset: 0,
-                kind: NoteKind::AllOff,
+                kind: NoteKind::AllOff { sound: true },
                 channel: 0,
             }; MAX_NOTES]; 2],
             nnotes: [0; 2],
@@ -514,8 +514,8 @@ impl Channel {
                 // And the engines themselves, the current one and any
                 // still ringing, whatever they hold (a panic leaves
                 // nothing on).
-                self.push(0, at, NoteKind::AllOff);
-                self.push(1, at, NoteKind::AllOff);
+                self.push(0, at, NoteKind::AllOff { sound: true });
+                self.push(1, at, NoteKind::AllOff { sound: true });
                 if self.eng != ENG_TEXTURE {
                     self.tex.all_off();
                 }
@@ -988,7 +988,7 @@ impl Channel {
                     match nt.kind {
                         NoteKind::On { key, velocity } => self.tex.note_on(key, velocity),
                         NoteKind::Off { key, .. } => self.tex.note_off(key),
-                        NoteKind::AllOff => self.tex.all_off(),
+                        NoteKind::AllOff { .. } => self.tex.all_off(),
                         _ => {}
                     }
                 }
@@ -1009,7 +1009,7 @@ impl Channel {
                     match nt.kind {
                         NoteKind::On { key, velocity } => self.smp.note_on(key, velocity),
                         NoteKind::Off { key, .. } => self.smp.note_off(key),
-                        NoteKind::AllOff => self.smp.all_off(),
+                        NoteKind::AllOff { .. } => self.smp.all_off(),
                         _ => {}
                     }
                 }

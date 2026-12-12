@@ -231,6 +231,9 @@ pub struct EditorSpec {
     /// a display id, only that display is drawn and hit (the header still
     /// works). Displays on `MODAL_PAGE` are shown only then.
     pub modal: Option<ModalFn>,
+    /// A standalone app's window title ends in " *" while the sound
+    /// differs from its saved preset (`Shared::modified`).
+    pub title_modified: bool,
 }
 
 /// `EditorSpec::modal`.
@@ -690,6 +693,12 @@ impl Editor {
     }
 
     /// A display edits a text field (`Shared::text_focus`).
+    /// For a window title: `Some(modified)` when the spec asks for the
+    /// unsaved mark (`EditorSpec::title_modified`).
+    pub fn title_mark(&self) -> Option<bool> {
+        self.spec.title_modified.then(|| self.shared.modified())
+    }
+
     pub fn shared_text_focus(&self) -> bool {
         self.shared.text_focused()
     }
@@ -1857,10 +1866,7 @@ impl Editor {
         ) {
             Ok(_) => {
                 self.reload_user();
-                let mut mark = self.shared.preset.lock().unwrap_or_else(|e| e.into_inner());
-                mark.name = name.to_string();
-                mark.values = self.shared.snapshot();
-                drop(mark);
+                self.shared.mark_preset(name);
                 self.flash("SAVED");
             }
             Err(_) => self.flash("COULD NOT SAVE"),
