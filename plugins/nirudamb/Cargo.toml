@@ -18,6 +18,8 @@ path = "src/bin/nirudamb.rs"
 niruaudio = { workspace = true, features = ["engines"] }
 niruio = { path = "../../crates/niruio" }
 libc = "0.2"
+# Loops kept in a plugin's state (0.23) are deflated (the kit uses it too).
+miniz_oxide = "0.8"
 
 [dev-dependencies]
 niruaudio = { workspace = true, features = ["snap", "engines"] }

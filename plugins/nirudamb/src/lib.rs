@@ -10,13 +10,16 @@
 //! for playing a whole set live, in a DAW or as the standalone app.
 //! CLAP and VST3 instrument; main stereo out plus one stereo out per
 //! channel. The engines are the suite's own (see `niruaudio::engines`).
+pub mod ambience;
 pub mod app;
 pub mod channel;
+pub mod chop;
 pub mod clockin;
 pub mod damb;
 pub mod descent;
 pub mod fx;
 pub mod harmony;
+pub mod kit;
 pub mod live;
 pub mod looper;
 pub mod master;
@@ -24,6 +27,7 @@ pub mod masterfx;
 pub mod names;
 pub mod params;
 pub mod pulse;
+pub mod register;
 pub mod ritual;
 pub mod routing;
 pub mod sampler;
@@ -44,6 +48,14 @@ mod tests_021_stems;
 #[cfg(test)]
 mod tests_022;
 #[cfg(test)]
+mod tests_023_amb;
+#[cfg(test)]
+mod tests_023_kit;
+#[cfg(test)]
+mod tests_023_loop;
+#[cfg(test)]
+mod tests_023_reg;
+#[cfg(test)]
 mod tests_fix;
 #[cfg(test)]
 mod tests_p2_a;
@@ -62,6 +74,7 @@ mod tests_routing;
 pub mod texture;
 pub mod ui;
 pub mod ui2;
+pub mod ui_kit;
 pub mod ui_memory;
 pub mod ui_pulse;
 pub mod ui_ritual;
@@ -166,11 +179,11 @@ pub const CHEEK_W: f32 = 22.0;
 
 pub const PAGES_PLUGIN: &[&str] = &[
     "MIX", "CH 1", "CH 2", "CH 3", "CH 4", "CH 5", "CH 6", "MASTER", "SCENES", "INPUT", "MIDI",
-    "PULSE", "P.FX", "RITUAL", "LOOPS", "DESCENT",
+    "PULSE", "P.FX", "KIT", "RITUAL", "LOOPS", "DESCENT",
 ];
 pub const PAGES_APP: &[&str] = &[
     "MIX", "CH 1", "CH 2", "CH 3", "CH 4", "CH 5", "CH 6", "MASTER", "SCENES", "INPUT", "MIDI",
-    "PULSE", "P.FX", "RITUAL", "LOOPS", "DESCENT", "LIVE", "SETUP",
+    "PULSE", "P.FX", "KIT", "RITUAL", "LOOPS", "DESCENT", "LIVE", "SETUP",
 ];
 pub const PAGE_MIX: u8 = 0;
 pub const PAGE_MASTER: u8 = 7;
@@ -179,11 +192,13 @@ pub const PAGE_INPUT: u8 = 9;
 pub const PAGE_MIDI: u8 = 10;
 pub const PAGE_PULSE: u8 = 11;
 pub const PAGE_PULSE_FX: u8 = 12;
-pub const PAGE_RITUAL: u8 = 13;
-pub const PAGE_LOOPS: u8 = 14;
-pub const PAGE_DESCENT: u8 = 15;
-pub const PAGE_LIVE: u8 = 16;
-pub const PAGE_SETUP: u8 = 17;
+/// 0.23: the PULSE kit's pads (names, samples, edits, kits, chop).
+pub const PAGE_KIT: u8 = 13;
+pub const PAGE_RITUAL: u8 = 14;
+pub const PAGE_LOOPS: u8 = 15;
+pub const PAGE_DESCENT: u8 = 16;
+pub const PAGE_LIVE: u8 = 17;
+pub const PAGE_SETUP: u8 = 18;
 /// The scope slot holding the current page.
 pub const SCOPE_PAGE: usize = damb::scope::LEN;
 pub const SCOPE_LEN: usize = damb::scope::END;
@@ -1022,6 +1037,11 @@ fn ritual_page(add: Add) {
     );
 }
 
+/// KIT (0.23): the PULSE kit's pads (`ui_kit`).
+fn kit_page(add: Add) {
+    let _ = add;
+}
+
 /// LOOPS: a row per looper, its display (state, where it is, the
 /// buttons) and its settings.
 fn loops_page(add: Add) {
@@ -1144,6 +1164,7 @@ pub fn editor_spec() -> EditorSpec {
         );
         pulse_page(&mut add);
         pulse_fx_page(&mut add);
+        kit_page(&mut add);
         ritual_page(&mut add);
         loops_page(&mut add);
         descent_page(&mut add);

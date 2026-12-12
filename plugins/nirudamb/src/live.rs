@@ -316,6 +316,18 @@ pub const STRING_KEYS: [&str; STR_COUNT] = [
     "pulse_sample7",
     "pulse_sample8",
     "pulse_kit_import",
+    "loop1",
+    "loop2",
+    "loop3",
+    "loop4",
+    "loop5",
+    "loop6",
+    "kit_folder",
+    "kit_file",
+    "kit_name",
+    "collect_to",
+    "chop_file",
+    "find_in",
 ];
 
 fn hex_words(text: &str) -> Vec<u32> {
@@ -894,4 +906,11 @@ pub fn handoff_for(shared: &Shared) -> Option<Arc<Handoff>> {
     r.iter()
         .find(|(k, _)| *k == key)
         .and_then(|(_, w)| w.upgrade())
+}
+
+/// Looper `c`'s loop as it last was copied out of the engine (0.23), for
+/// CHOP TO PULSE; None when it has none (or no copy was made yet).
+pub fn loop_audio(shared: &Shared, c: usize) -> Option<Arc<crate::looper::LoopAudio>> {
+    let _ = (shared, c);
+    None
 }

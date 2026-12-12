@@ -174,7 +174,32 @@ pub mod scope {
     pub const GEST_CMD: usize = 184;
     pub const GEST_STATE: usize = 188;
     pub const GEST_POS: usize = 192;
-    pub const END: usize = 196;
+    /// 0.23 REGISTER: the app's default register (semitones or steps as
+    /// its unit says), its unit, ceiling and floor (MIDI notes), set by
+    /// the loader from the app's settings; the register in force now
+    /// (semitones, after RITUAL's sink and DESCENT) and the sink now.
+    pub const REG_DEF_AMOUNT: usize = 196;
+    pub const REG_DEF_UNIT: usize = 197;
+    pub const REG_DEF_CEIL: usize = 198;
+    pub const REG_DEF_FLOOR: usize = 199;
+    pub const REG_NOW: usize = 200;
+    pub const REG_SINK_NOW: usize = 201;
+    /// 0.23 kits: samples that are missing (bits 0..7 PULSE pads, 8..13
+    /// channels), the layers each pad's round robin has (8 slots) and the
+    /// layer each pad played last (8 slots).
+    pub const PAD_MISSING: usize = 202;
+    pub const PAD_LAYERS: usize = 203;
+    pub const PAD_LAYER_NOW: usize = 211;
+    /// 0.23 loops kept in the plugin's state: per looper a counter the
+    /// engine bumps when its loop changed (recorded, overdubbed, worn by
+    /// a pass, cleared); the loopers whose snapshot the loader wants
+    /// (bits), and the snapshot copy's progress.
+    pub const LOOP_GEN: usize = 219;
+    pub const LOOP_SNAP_WANT: usize = 225;
+    pub const LOOP_SNAP_POS: usize = 226;
+    /// 0.23 ambience: a spare slot per channel for the layer's display.
+    pub const AMB_SHOW: usize = 227;
+    pub const END: usize = 236;
 }
 
 /// Where a note came from, for routing: `targets` bits (channels 0..5,

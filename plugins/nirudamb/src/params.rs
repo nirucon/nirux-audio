@@ -1342,7 +1342,38 @@ pub const DATA_021_LEN: usize = SCENE2_BASE + SCENE_COUNT * SCENE2_WORDS;
 pub const DESC_BASE: usize = DATA_021_LEN;
 /// Gestures (0.22): per slot a header (`descent::Gest`) and the points.
 pub const GEST_BASE: usize = DESC_BASE + crate::descent::DESC_SLOTS;
-pub const DATA_LEN: usize = GEST_BASE + crate::descent::GEST_SLOTS * crate::descent::GEST_WORDS;
+/// The end of the 0.22 data words.
+pub const DATA_022_LEN: usize =
+    GEST_BASE + crate::descent::GEST_SLOTS * crate::descent::GEST_WORDS;
+/// PULSE pads (0.23), `PAD_WORDS` per voice (`pad_word(v, w)`): the
+/// player's own name (`PAD_NAME_WORDS` words of UTF-8, zero padded; all
+/// zero: the name comes from the file), the sample edit (two words, see
+/// `kit::PadEdit`), the file's size and a hash of it (to find it again
+/// when it moved). All zero is the 0.22 pad: the file as it is, named
+/// after it.
+pub const PAD_BASE: usize = DATA_022_LEN;
+pub const PAD_NAME: usize = 0;
+pub const PAD_NAME_WORDS: usize = 6;
+pub const PAD_EDIT: usize = PAD_NAME_WORDS;
+pub const PAD_SIZE: usize = PAD_EDIT + 2;
+pub const PAD_HASH: usize = PAD_SIZE + 1;
+pub const PAD_WORDS: usize = PAD_HASH + 1;
+/// The channels' samples (0.23): their size and hash (`chs_word(c, w)`).
+pub const CHS_BASE: usize = PAD_BASE + PULSE_VOICES * PAD_WORDS;
+pub const CHS_SIZE: usize = 0;
+pub const CHS_HASH: usize = 1;
+pub const CHS_WORDS: usize = 2;
+pub const DATA_LEN: usize = CHS_BASE + CHANNELS * CHS_WORDS;
+
+/// Pad `v`'s word `w` (`PAD_*`).
+pub const fn pad_word(v: usize, w: usize) -> usize {
+    PAD_BASE + v * PAD_WORDS + w
+}
+
+/// Channel `c`'s sample word `w` (`CHS_*`).
+pub const fn chs_word(c: usize, w: usize) -> usize {
+    CHS_BASE + c * CHS_WORDS + w
+}
 
 /// The data word of scene `s`'s mask word `w`.
 pub const fn scene2_mask_word(s: usize, w: usize) -> usize {
@@ -1366,4 +1397,19 @@ pub const STR_PULSE: usize = 9;
 /// A NIRUBEAT kit to import (the editor's browser fills it, the editor
 /// takes it).
 pub const STR_PULSE_KIT: usize = STR_PULSE + PULSE_VOICES;
-pub const STR_COUNT: usize = STR_PULSE_KIT + 1;
+/// The loopers' loops kept in a plugin's state (0.23): one encoded loop
+/// per looper (`looper::encode`), written by the loader, empty: none.
+/// Not part of a patch.
+pub const STR_LOOP: usize = STR_PULSE_KIT + 1;
+/// 0.23 kits: a folder chosen to load as a kit, a kit file to load, a
+/// kit name typed to save the pads as, a folder chosen to collect the
+/// samples into, a file to chop to PULSE and a folder to look in for
+/// missing samples (the editor's browser fills them, the editor takes
+/// them).
+pub const STR_KIT_FOLDER: usize = STR_LOOP + CHANNELS;
+pub const STR_KIT_FILE: usize = STR_KIT_FOLDER + 1;
+pub const STR_KIT_NAME: usize = STR_KIT_FOLDER + 2;
+pub const STR_COLLECT: usize = STR_KIT_FOLDER + 3;
+pub const STR_CHOP: usize = STR_KIT_FOLDER + 4;
+pub const STR_FIND: usize = STR_KIT_FOLDER + 5;
+pub const STR_COUNT: usize = STR_KIT_FOLDER + 6;
