@@ -79,6 +79,8 @@
   host): each loop is stored compressed in the plugin's state, up to about
   32 seconds of stereo; a loop that was playing plays again from the next
   bar line when the project opens. The app keeps them as before.
+- NIRUDAMB: Darkness no longer clicks when it is turned up from 0 (its
+  filters fade in over the first 2 %).
 - NIRUDAMB: the F1 sheet fills its columns in turn and tightens its lines
   a little when it is full.
 - Kit (PULSE engine): a pad can play a part of its sample (round robin
