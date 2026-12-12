@@ -68,7 +68,7 @@ impl Map {
 fn sounding(v: &[f32]) -> impl Iterator<Item = usize> + '_ {
     (0..CHANNELS).filter(move |&c| {
         let src = v[ch(c, C_SOURCE)] as usize;
-        v[ch(c, C_MUTE)] < 0.5 && src != SRC_SUB && src != SRC_INPUT
+        v[ch(c, C_MUTE)] < 0.5 && src != SRC_SUB && src != SRC_INPUT && src != SRC_AMBIENCE
     })
 }
 
@@ -88,6 +88,13 @@ pub fn factory_map(v: &[f32]) -> Map {
     }
     if let Some(c) = s.next() {
         m.push(ch(c, C_CUTOFF), -0.30);
+    }
+    // 0.23: an ambience layer comes forward as the music goes down (the
+    // place is what is left), its first channel only.
+    if let Some(c) = (0..CHANNELS)
+        .find(|&c| v[ch(c, C_MUTE)] < 0.5 && v[ch(c, C_SOURCE)] as usize == SRC_AMBIENCE)
+    {
+        m.push(ch(c, C_LEVEL), 0.12);
     }
     if let Some(c) = sounding(v).last() {
         m.push(ch(c, C_LEVEL), -0.15);

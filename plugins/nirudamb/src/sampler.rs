@@ -10,12 +10,18 @@ use niruaudio::engines::drone::dsp::{Rng, Walk};
 use std::sync::Arc;
 
 /// A decoded sample, stereo (mono files are copied to both sides).
+#[derive(Default)]
 pub struct SampleData {
     pub l: Vec<f32>,
     pub r: Vec<f32>,
     pub rate: f32,
     /// The file it came from.
     pub path: String,
+    /// A PULSE pad's round robin layers (0.23): each layer's frames in
+    /// `l`, one after the other; empty: one layer, the whole sample.
+    pub layers: Vec<(usize, usize)>,
+    /// Round robin order: random (seeded) instead of in turn.
+    pub rr_random: bool,
 }
 
 impl SampleData {
@@ -27,20 +33,30 @@ impl SampleData {
     }
 }
 
-/// Decode a WAV file (the kit's reader: 8 to 32 bit integer and float).
+/// Decode an audio file (WAV, and since 0.23 AIFF, FLAC, Ogg Vorbis and
+/// MP3: `audiofile`).
 pub fn load(path: &str) -> Result<SampleData, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-    let w = niruaudio::wav::parse(&bytes)?;
-    let l = w.channels.first().cloned().unwrap_or_default();
-    let r = w.channels.get(1).cloned().unwrap_or_else(|| l.clone());
+    let (mut ch, rate) =
+        crate::audiofile::decode(std::path::Path::new(path)).map_err(|e| format!("{path}: {e}"))?;
+    let l = if ch.is_empty() {
+        Vec::new()
+    } else {
+        ch.remove(0)
+    };
+    let r = if ch.is_empty() {
+        l.clone()
+    } else {
+        ch.remove(0)
+    };
     if l.is_empty() {
         return Err("empty file".into());
     }
     Ok(SampleData {
         l,
         r,
-        rate: w.sample_rate.max(1) as f32,
+        rate: rate.max(1) as f32,
         path: path.to_string(),
+        ..Default::default()
     })
 }
 

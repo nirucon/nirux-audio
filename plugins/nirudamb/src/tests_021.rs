@@ -3,7 +3,15 @@
 use super::*;
 use crate::damb::{scope, Damb};
 use crate::harmony::Scale;
-use crate::tests::{alloc_count, defaults, instance};
+use crate::tests::{alloc_count, defaults};
+
+/// An instance with 0.22's register (none): these tests pin KEY and
+/// RITUAL as 0.21 made them (REGISTER has its own, tests_023_reg.rs).
+fn instance(sr: f32) -> NiruDamb {
+    let p = crate::tests::instance(sr);
+    crate::register::Defaults::NEUTRAL.to_scope(&p.shared.scope);
+    p
+}
 use crate::tests_fix::patch;
 use niruaudio::plugin::{Note, NoteKind, Transport};
 

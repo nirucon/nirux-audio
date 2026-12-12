@@ -77,6 +77,46 @@ pub struct Inbox {
     /// A looper's buffer (0.22), made when it first records; the engine
     /// keeps it.
     pub loops: [Option<Box<crate::looper::LoopBuf>>; CHANNELS],
+    /// 0.23: a buffer the engine copies looper `c`'s loop into, a few
+    /// thousand frames a block (loader to engine)...
+    pub snap: [Option<Box<SnapBuf>>; CHANNELS],
+    /// ...and back, filled (`len == 0`: the looper had no loop).
+    pub snap_done: [Option<Box<SnapBuf>>; CHANNELS],
+    /// A loop from a plugin's state (filled at the engine's rate, its
+    /// length): the looper takes it, stopped...
+    pub restore: [Option<(Box<crate::looper::LoopBuf>, usize)>; CHANNELS],
+    /// ...and gives its old buffer back here.
+    pub restore_trash: [Option<Box<crate::looper::LoopBuf>>; CHANNELS],
+}
+
+/// A copy of a looper's loop on its way out of the engine (0.23): made by
+/// the loader as large as any loop, filled by the engine in pieces.
+pub struct SnapBuf {
+    pub l: Vec<f32>,
+    pub r: Vec<f32>,
+    /// Frames to copy (the loop's length when the copy started) and
+    /// copied so far.
+    pub len: usize,
+    pub filled: usize,
+    pub started: bool,
+    /// The loop's generation when the copy started.
+    pub gen: u32,
+    pub rate: f32,
+}
+
+impl SnapBuf {
+    pub fn new(rate: f32) -> Box<Self> {
+        let n = crate::looper::LoopBuf::frames_for(rate);
+        Box::new(Self {
+            l: vec![0.0; n],
+            r: vec![0.0; n],
+            len: 0,
+            filled: 0,
+            started: false,
+            gen: 0,
+            rate,
+        })
+    }
 }
 
 /// A Resample recording: allocated by the loader, filled on the audio
@@ -90,6 +130,11 @@ pub struct RecBuf {
     pub want: usize,
     pub rate: f32,
     pub dest: usize,
+    /// 0.23: what to record instead of Resample's source (`RS_SOURCES`
+    /// index), and whether to start at once instead of at the bar line
+    /// (a field recording for CHOP TO PULSE).
+    pub src: Option<usize>,
+    pub now: bool,
 }
 
 /// Resample's state in the scope slot `scope::RS_STATE`.
@@ -227,6 +272,13 @@ pub struct Handoff {
     pub undo: Mutex<crate::undo::History>,
     /// Built-in Space rooms the instance has or has been sent (bit k-1).
     pub rooms: AtomicU32,
+    /// 0.23: keep the loopers' loops in the plugin's state (text slots
+    /// `STR_LOOP`). The app keeps them as WAV files instead.
+    pub keep_loops: AtomicBool,
+    /// The loopers' loops as last copied out (for CHOP TO PULSE).
+    pub loop_audio: [Mutex<Option<Arc<crate::looper::LoopAudio>>>; CHANNELS],
+    /// 0.23 kits: waveforms, field recordings (`kit::KitJobs`).
+    pub kit: crate::kit::KitJobs,
 }
 
 impl Handoff {
@@ -249,6 +301,9 @@ impl Handoff {
             pulse_play: NoteQueue::new(),
             undo: Mutex::new(crate::undo::History::default()),
             rooms: AtomicU32::new(0),
+            keep_loops: AtomicBool::new(true),
+            loop_audio: std::array::from_fn(|_| Mutex::new(None)),
+            kit: Default::default(),
         }
     }
 }
@@ -316,6 +371,18 @@ pub const STRING_KEYS: [&str; STR_COUNT] = [
     "pulse_sample7",
     "pulse_sample8",
     "pulse_kit_import",
+    "loop1",
+    "loop2",
+    "loop3",
+    "loop4",
+    "loop5",
+    "loop6",
+    "kit_folder",
+    "kit_file",
+    "kit_name",
+    "collect_to",
+    "chop_file",
+    "find_in",
 ];
 
 fn hex_words(text: &str) -> Vec<u32> {
@@ -351,13 +418,21 @@ fn to_patch(p: &Preset, cache: &mut SampleCache) -> PatchData {
         }
     }
     let samples = std::array::from_fn(|i| cache.get(&paths[i]));
-    let pulse_samples = std::array::from_fn(|i| cache.get_mono(&pulse_paths[i]));
+    let data = p.data.as_deref().map(hex_words);
+    // 0.23: each pad with its edit and round robin.
+    let pulse_samples = std::array::from_fn(|i| {
+        crate::kit::pad_sample(
+            cache,
+            &pulse_paths[i],
+            &crate::kit::edit_of(data.as_deref(), i),
+        )
+    });
     PatchData {
         pulse_samples,
         pulse_paths,
         name: p.name.clone(),
         values: p.values.clone(),
-        data: p.data.as_deref().map(hex_words),
+        data,
         samples,
         paths,
         ir,
@@ -411,6 +486,7 @@ impl SampleCache {
             r: Vec::new(),
             rate: st.rate,
             path: st.path.clone(),
+            ..Default::default()
         });
         self.map.insert(key, m.clone());
         Some(m)
@@ -490,8 +566,11 @@ pub fn run_loader(shared: Arc<Shared>, hand: Arc<Handoff>, factory: &'static [&'
     let mut seen_strings = u64::MAX;
     let mut last: Vec<String> = vec![String::new(); STR_COUNT];
     let mut loops_given = 0u32;
+    let mut keep = LoopKeep::default();
     let mut seen_patch = 0u64;
     let mut held_banks: Vec<Arc<Bank>> = Vec::new();
+    let mut pads = crate::kit::PadLoader::default();
+    let mut reg_watch = crate::register::DefaultsWatch::default();
     let mut space = SpaceState {
         built: (0, String::new(), 0),
         polls: 0,
@@ -525,6 +604,7 @@ pub fn run_loader(shared: Arc<Shared>, hand: Arc<Handoff>, factory: &'static [&'
                         last[STR_PULSE + i] = path.clone();
                     }
                     shared.set_string(STR_IR, &p.ir);
+                    pads.synced(&shared);
                     shared.mark_preset(&p.name);
                     seen_strings = shared.strings_gen.load(Ordering::Acquire);
                 }
@@ -545,18 +625,7 @@ pub fn run_loader(shared: Arc<Shared>, hand: Arc<Handoff>, factory: &'static [&'
                     last[STR_SAMPLE + i] = p;
                 }
             }
-            for v in 0..PULSE_VOICES {
-                let i = STR_PULSE + v;
-                let p = now.get(i).cloned().unwrap_or_default();
-                if p != last[i] {
-                    let s = cache.get_mono(&p);
-                    if let Some(mut inbox) = hand.lock_inbox() {
-                        inbox.pulse_samples[v] = Some(s);
-                    }
-                    hand.pending.store(true, Ordering::Release);
-                    last[i] = p;
-                }
-            }
+            // PULSE's pads: `kit::loader_poll` (0.23).
             let set = now.get(STR_SET).cloned().unwrap_or_default();
             if set != last[STR_SET]
                 || held_banks.is_empty()
@@ -570,6 +639,7 @@ pub fn run_loader(shared: Arc<Shared>, hand: Arc<Handoff>, factory: &'static [&'
                     match std::fs::read_to_string(&path) {
                         Ok(t) => {
                             let (name, refs) = parse_set(&t);
+                            let refs = crate::kit::set_refs(refs, Path::new(&path).parent());
                             let known = known_patches(factory);
                             let (b, missing) = bank_from_set(&name, &refs, &known, &mut cache);
                             if !missing.is_empty() {
@@ -598,9 +668,13 @@ pub fn run_loader(shared: Arc<Shared>, hand: Arc<Handoff>, factory: &'static [&'
                 hand.pending.store(true, Ordering::Release);
             }
         }
+        crate::kit::loader_poll(&shared, &hand, &mut cache, &mut pads);
+        crate::kit::field_poll(&shared, &hand);
+        crate::register::poll_defaults(&shared, &mut reg_watch);
         space.poll(&shared, &hand);
         resample_poll(&shared, &hand, &mut cache, &mut last);
         loops_poll(&shared, &hand, &mut loops_given);
+        keep.poll(&shared, &hand);
         std::thread::sleep(std::time::Duration::from_millis(40));
     }
 }
@@ -776,6 +850,8 @@ fn resample_poll(shared: &Shared, hand: &Handoff, cache: &mut SampleCache, last:
             want,
             rate: sr,
             dest: (shared.get(RS_DEST) as usize).min(CHANNELS - 1),
+            src: None,
+            now: false,
         });
         if let Some(mut inbox) = hand.lock_inbox() {
             inbox.rec = Some(buf);
@@ -789,6 +865,10 @@ fn resample_poll(shared: &Shared, hand: &Handoff, cache: &mut SampleCache, last:
     };
     if rec.used < 64 {
         // Cancelled.
+        return;
+    }
+    if rec.dest == crate::kit::FIELD_DEST {
+        crate::kit::field_done(shared, hand, &rec);
         return;
     }
     rec.l.truncate(rec.used);
@@ -819,6 +899,7 @@ fn resample_poll(shared: &Shared, hand: &Handoff, cache: &mut SampleCache, last:
         r: std::mem::take(&mut rec.r),
         rate: rec.rate,
         path: path.clone(),
+        ..Default::default()
     });
     cache.map.insert(path.clone(), data.clone());
     last[STR_SAMPLE + dest] = path.clone();
@@ -894,4 +975,198 @@ pub fn handoff_for(shared: &Shared) -> Option<Arc<Handoff>> {
     r.iter()
         .find(|(k, _)| *k == key)
         .and_then(|(_, w)| w.upgrade())
+}
+
+/// Looper `c`'s loop as it last was copied out of the engine (0.23), for
+/// CHOP TO PULSE; None when it has none (or no copy was made yet). When
+/// the loop changed since, a fresh copy is asked for (it follows within
+/// a second or so; call again).
+pub fn loop_audio(shared: &Shared, c: usize) -> Option<Arc<crate::looper::LoopAudio>> {
+    use crate::damb::scope;
+    if c >= CHANNELS {
+        return None;
+    }
+    if let Some(w) = shared.scope.get(scope::LOOP_SNAP_WANT) {
+        w.set((w.get() as u32 | 1 << c) as f32);
+    }
+    let h = handoff_for(shared)?;
+    let a = h.loop_audio[c].lock().unwrap_or_else(|e| e.into_inner());
+    a.clone()
+}
+
+/// Seconds between two copies of a loop that keeps changing (a decaying
+/// or overdubbed loop) for the plugin's state.
+pub const KEEP_EVERY_S: f32 = 20.0;
+
+/// The loader's side of keeping the loops in a plugin's state (0.23).
+#[derive(Default)]
+struct LoopKeep {
+    /// The generation of the last copy taken, per looper.
+    got: [Option<u32>; CHANNELS],
+    /// A copy is on its way.
+    asked: [bool; CHANNELS],
+    /// When the last copy was asked for.
+    at: [Option<std::time::Instant>; CHANNELS],
+    /// The text this loader last wrote or restored, per looper.
+    mine: [String; CHANNELS],
+    seen_strings: u64,
+}
+
+impl LoopKeep {
+    fn poll(&mut self, shared: &Shared, hand: &Handoff) {
+        use crate::damb::scope;
+        use crate::looper::{self, LoopAudio, LoopBuf};
+        let sc = &shared.scope;
+        if sc.len() < scope::END {
+            return;
+        }
+        let keep = hand.keep_loops.load(Ordering::Acquire);
+        let sr = shared.sample_rate.get();
+        if sr < 8000.0 {
+            return;
+        }
+        // Copies back from the engine, and old buffers to free.
+        let mut done: [Option<Box<SnapBuf>>; CHANNELS] = Default::default();
+        let mut trash: [Option<Box<LoopBuf>>; CHANNELS] = Default::default();
+        if let Some(mut inbox) = hand.lock_inbox() {
+            for c in 0..CHANNELS {
+                done[c] = inbox.snap_done[c].take();
+                trash[c] = inbox.restore_trash[c].take();
+            }
+        }
+        drop(trash);
+        for (c, d) in done.into_iter().enumerate() {
+            let Some(b) = d else {
+                continue;
+            };
+            self.asked[c] = false;
+            self.got[c] = Some(b.gen);
+            let want = sc[scope::LOOP_SNAP_WANT].get() as u32;
+            sc[scope::LOOP_SNAP_WANT].set((want & !(1 << c)) as f32);
+            let audio = (b.len >= 64).then(|| LoopAudio {
+                l: b.l[..b.len].to_vec(),
+                r: b.r[..b.len].to_vec(),
+                rate: b.rate,
+            });
+            let text = match (&audio, keep) {
+                (Some(a), true) => {
+                    let t = looper::encode(a);
+                    if t.len() > looper::KEEP_MAX_CHARS {
+                        shared.set_status(&format!(
+                            "LOOP {} IS TOO LONG TO KEEP IN THE PROJECT",
+                            c + 1
+                        ));
+                        String::new()
+                    } else {
+                        t
+                    }
+                }
+                _ => String::new(),
+            };
+            *hand.loop_audio[c].lock().unwrap_or_else(|e| e.into_inner()) = audio.map(Arc::new);
+            if keep && text != self.mine[c] {
+                shared.set_string(STR_LOOP + c, &text);
+                self.mine[c] = text;
+            }
+        }
+        // A loop from a state (a project opened, an undo of the whole
+        // state): back into its looper, stopped.
+        let g = shared.strings_gen.load(Ordering::Acquire);
+        if g != self.seen_strings {
+            self.seen_strings = g;
+            for c in 0..CHANNELS {
+                let t = shared.string(STR_LOOP + c);
+                if t == self.mine[c] {
+                    continue;
+                }
+                self.mine[c] = t;
+                let Some(a) = looper::decode(&self.mine[c]) else {
+                    continue;
+                };
+                let (l, r) = if (a.rate - sr).abs() > 0.5 {
+                    (
+                        resample_lin(&a.l, a.rate, sr),
+                        resample_lin(&a.r, a.rate, sr),
+                    )
+                } else {
+                    (a.l.clone(), a.r.clone())
+                };
+                let mut buf = LoopBuf::new(sr);
+                let n = l.len().min(r.len()).min(buf.l.len().saturating_sub(64));
+                buf.l[..n].copy_from_slice(&l[..n]);
+                buf.r[..n].copy_from_slice(&r[..n]);
+                *hand.loop_audio[c].lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(a));
+                if let Some(mut inbox) = hand.lock_inbox() {
+                    inbox.restore[c] = Some((buf, n));
+                }
+                // The copy this makes in the engine is the loop itself.
+                self.got[c] = None;
+                hand.pending.store(true, Ordering::Release);
+            }
+        }
+        // Ask for copies: a loop that changed (at most every
+        // `KEEP_EVERY_S`, at once after it was recorded), or one CHOP
+        // wants now; an emptied looper drops its text.
+        let want = sc[scope::LOOP_SNAP_WANT].get() as u32;
+        let now = std::time::Instant::now();
+        for c in 0..CHANNELS {
+            let phase = sc[scope::LOOP_PHASE + c].get() as u32;
+            let gen = sc[scope::LOOP_GEN + c].get() as u32;
+            if phase == 0 {
+                if keep && !self.mine[c].is_empty() {
+                    shared.set_string(STR_LOOP + c, "");
+                    self.mine[c].clear();
+                }
+                *hand.loop_audio[c].lock().unwrap_or_else(|e| e.into_inner()) = None;
+                self.got[c] = None;
+                if want >> c & 1 == 1 {
+                    sc[scope::LOOP_SNAP_WANT].set((want & !(1 << c)) as f32);
+                }
+                continue;
+            }
+            // Playing, cued or stopped: the loop is whole.
+            if !(3..=5).contains(&phase) || self.asked[c] || self.got[c] == Some(gen) {
+                continue;
+            }
+            let asked_now = want >> c & 1 == 1;
+            let due = match (self.got[c], self.at[c]) {
+                (None, _) | (_, None) => true,
+                (Some(_), Some(t)) => now.duration_since(t).as_secs_f32() >= KEEP_EVERY_S,
+            };
+            if !(asked_now || (keep && due)) {
+                continue;
+            }
+            let b = SnapBuf::new(sr);
+            if let Some(mut inbox) = hand.lock_inbox() {
+                if inbox.snap[c].is_none() {
+                    inbox.snap[c] = Some(b);
+                    self.asked[c] = true;
+                    self.at[c] = Some(now);
+                }
+            }
+            hand.pending.store(true, Ordering::Release);
+        }
+    }
+}
+
+/// Linear resampling of a loop made at another rate (a project opened at
+/// another rate).
+fn resample_lin(x: &[f32], from: f32, to: f32) -> Vec<f32> {
+    if x.is_empty() {
+        return Vec::new();
+    }
+    let n = ((x.len() as f64) * to as f64 / from as f64)
+        .round()
+        .max(1.0) as usize;
+    let step = from as f64 / to as f64;
+    (0..n)
+        .map(|i| {
+            let p = i as f64 * step;
+            let k = p.floor() as usize;
+            let f = (p - k as f64) as f32;
+            let a = x[k.min(x.len() - 1)];
+            let b = x[(k + 1).min(x.len() - 1)];
+            a + (b - a) * f
+        })
+        .collect()
 }

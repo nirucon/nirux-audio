@@ -174,7 +174,32 @@ pub mod scope {
     pub const GEST_CMD: usize = 184;
     pub const GEST_STATE: usize = 188;
     pub const GEST_POS: usize = 192;
-    pub const END: usize = 196;
+    /// 0.23 REGISTER: the app's default register (semitones or steps as
+    /// its unit says), its unit, ceiling and floor (MIDI notes), set by
+    /// the loader from the app's settings; the register in force now
+    /// (semitones, after RITUAL's sink and DESCENT) and the sink now.
+    pub const REG_DEF_AMOUNT: usize = 196;
+    pub const REG_DEF_UNIT: usize = 197;
+    pub const REG_DEF_CEIL: usize = 198;
+    pub const REG_DEF_FLOOR: usize = 199;
+    pub const REG_NOW: usize = 200;
+    pub const REG_SINK_NOW: usize = 201;
+    /// 0.23 kits: samples that are missing (bits 0..7 PULSE pads, 8..13
+    /// channels), the layers each pad's round robin has (8 slots) and the
+    /// layer each pad played last (8 slots).
+    pub const PAD_MISSING: usize = 202;
+    pub const PAD_LAYERS: usize = 203;
+    pub const PAD_LAYER_NOW: usize = 211;
+    /// 0.23 loops kept in the plugin's state: per looper a counter the
+    /// engine bumps when its loop changed (recorded, overdubbed, worn by
+    /// a pass, cleared); the loopers whose snapshot the loader wants
+    /// (bits), and the snapshot copy's progress.
+    pub const LOOP_GEN: usize = 219;
+    pub const LOOP_SNAP_WANT: usize = 225;
+    pub const LOOP_SNAP_POS: usize = 226;
+    /// 0.23 ambience: a spare slot per channel for the layer's display.
+    pub const AMB_SHOW: usize = 227;
+    pub const END: usize = 236;
 }
 
 /// Where a note came from, for routing: `targets` bits (channels 0..5,
@@ -300,6 +325,8 @@ pub struct Damb {
     pub load_on_bank: Option<usize>,
     /// KEY: the notes each held key plays per channel and their owners.
     pub nmap: Box<NoteMap>,
+    /// REGISTER's live state (0.23): RITUAL's sink, DESCENT's steps.
+    pub reg: crate::register::Live,
     /// The rule the held notes were mapped with.
     rule: KeyRule,
     /// A scene change asked to take this many beats (RITUAL's morphs).
@@ -403,6 +430,11 @@ impl Damb {
     }
 
     pub fn new(sr: f32, shared: Arc<Shared>, hand: Arc<Handoff>) -> Self {
+        // REGISTER: the shipped default until the loader reads the app's
+        // (a ceiling of 0 is never set: the slots are fresh).
+        if shared.scope.len() >= scope::END && shared.scope[scope::REG_DEF_CEIL].get() == 0.0 {
+            crate::register::Defaults::BUILTIN.to_scope(&shared.scope);
+        }
         let defaults: Vec<f32> = PARAMS.iter().map(|p| p.default).collect();
         let space = shared.get(SPACE) as usize;
         let mut d = Damb {
@@ -469,6 +501,7 @@ impl Damb {
             standalone: crate::STANDALONE.load(Ordering::Relaxed),
             load_on_bank: None,
             nmap: Box::new(NoteMap::new()),
+            reg: crate::register::Live::default(),
             rule: KeyRule::OFF,
             morph_override: None,
             rit: Box::new(Rit::new()),
@@ -948,8 +981,11 @@ impl Damb {
                 if s == SRC_SAMPLE && !has_sample {
                     s += 1;
                 }
-                // The input is chosen, never stepped into.
-                if s >= SRC_INPUT {
+                // The input is chosen, never stepped into: past it come
+                // the ambience layers (0.23), then the drone again.
+                if s == SRC_INPUT {
+                    s = SRC_AMBIENCE;
+                } else if s > SRC_AMBIENCE {
                     s = 0;
                 }
                 self.perform(id, s as f32);
@@ -973,11 +1009,28 @@ impl Damb {
 
     /// KEY as the parameters set it now, with the drift.
     fn key_rule(&self) -> KeyRule {
+        self.key_rule_on((self.vals[K_ON] as u8).min(2))
+    }
+
+    /// KEY as `key_rule`, with KEY's mode `on` (RITUAL's own notes use the
+    /// key even with KEY off), and REGISTER (0.23): the patch's or the
+    /// app's register, RITUAL's sink and DESCENT's steps.
+    fn key_rule_on(&self, on: u8) -> KeyRule {
+        let scale = Scale::new(self.vals[K_ROOT] as usize, self.vals[K_MODE] as usize);
+        let d = crate::register::base(
+            &self.vals,
+            crate::register::Defaults::from_scope(&self.shared.scope),
+        );
+        let sh = crate::register::shift(d, self.reg.sink + self.reg.desc, on > 0, scale.len());
         KeyRule {
-            on: (self.vals[K_ON] as u8).min(2),
-            scale: Scale::new(self.vals[K_ROOT] as usize, self.vals[K_MODE] as usize),
+            on,
+            scale,
             chord: (self.vals[K_CHORD] as usize).min(harmony::CHORDS.len() - 1),
             shift: self.shift_now(),
+            reg_semis: sh.semis,
+            reg_steps: sh.steps,
+            floor: d.floor,
+            ceil: d.ceil,
         }
     }
 
@@ -1052,8 +1105,18 @@ impl Damb {
     /// the mode or the chord), the held keys move to their new notes (the
     /// notes both have keep sounding) and PULSE's pitched voices follow.
     fn key_chunk(&mut self, _beats: f64) {
+        // REGISTER (0.23): DESCENT's steps, then the rule.
+        let depth = REG_DESC_STEPS[(self.vals[REG_DESC] as usize).min(REG_DESC_STEPS.len() - 1)];
+        self.reg.desc = crate::register::descent_steps(self.mem.desc.amount, depth, self.reg.desc);
         let rule = self.key_rule();
         self.pulse.key = (rule.on > 0).then_some(rule.scale);
+        self.pulse.reg = (rule.reg_semis as i32, rule.reg_steps as i32);
+        let down =
+            rule.reg_semis as i32 + rule.reg_steps as i32 * 12 / rule.scale.len().max(1) as i32;
+        if self.shared.scope.len() >= scope::END {
+            self.shared.scope[scope::REG_NOW].set(down as f32);
+            self.shared.scope[scope::REG_SINK_NOW].set((self.reg.sink + self.reg.desc) as f32);
+        }
         if rule == self.rule {
             return;
         }
@@ -1264,6 +1327,16 @@ impl Damb {
                 self.rit.pos += db;
             }
         }
+        // REGISTER: RITUAL's sink, from where the phrase is in the arc.
+        self.reg.sink = match (self.rit.active, self.rit.setup) {
+            (true, Some(setup)) if self.rit.k != u64::MAX => crate::register::sink_steps(
+                R_SINK_STEPS[(self.vals[R_SINK] as usize).min(R_SINK_STEPS.len() - 1)],
+                self.vals[R_SINK_ARCS] >= 0.5,
+                setup.arc,
+                setup.u_of(self.rit.k),
+            ),
+            _ => 0,
+        };
         // The fade gains over this chunk.
         let c0 = self.rit.clock;
         let c1 = c0 + db;
@@ -1345,7 +1418,7 @@ impl Damb {
         let sc = rule.scale;
         let root = (mid - sc.root as i32).div_euclid(12) * 12 + sc.root as i32;
         let root = if mid - root > 6 { root + 12 } else { root };
-        let d0 = sc.degree(root) + rule.shift as i32;
+        let d0 = sc.degree(root) + rule.shift as i32 + rule.reg_steps as i32;
         let steps: &[i32] = match (play, rule.chord) {
             (1, _) => &[0],
             (_, 1) => &[0, 4],
@@ -1366,7 +1439,12 @@ impl Damb {
             } else {
                 k
             };
-            if (lo..=hi).contains(&k) && (0..=127).contains(&k) && !out[..n].contains(&(k as u8)) {
+            if !(lo..=hi).contains(&k) {
+                continue;
+            }
+            // REGISTER: the register's semitones and the fold, as heard.
+            let k = rule.place(k + pitch) - pitch;
+            if (0..=127).contains(&k) && !out[..n].contains(&(k as u8)) {
                 out[n] = k as u8;
                 n += 1;
             }
@@ -1380,11 +1458,13 @@ impl Damb {
         let on = self.rit.active && !self.rit.hushed && self.vals[R_PLAY] as usize > 0;
         // The rule its own notes use: the key's root and mode even with
         // KEY off (the player's keys stay free then).
-        let rule = KeyRule {
-            on: 1,
-            ..self.key_rule()
-        };
+        let rule = self.key_rule_on(1);
         let mut sig = harmony::hash(on as u32, self.vals[R_PLAY] as u64) as u64;
+        sig ^= (harmony::hash(
+            rule.reg_semis as u8 as u32 | (rule.reg_steps as u8 as u32) << 8,
+            rule.floor as u64 | (rule.ceil as u64) << 8,
+        ) as u64)
+            << 21;
         sig = sig << 1
             ^ harmony::hash(
                 rule.scale.root as u32 | (rule.scale.mode as u32) << 8 | (rule.chord as u32) << 16,
@@ -1952,7 +2032,14 @@ impl Damb {
         }
         self.seed_now = self.seed();
         self.loops_block(bpm);
+        self.loops_snap();
         self.desc_block();
+        // REGISTER (0.23): with no key held, the rule is taken as it is
+        // now, so a note in this block plays it at once (rather than its
+        // old note moved a chunk later).
+        if self.note_src.iter().all(|c| c.iter().all(|k| *k == 0)) {
+            self.rule = self.key_rule();
+        }
         let n = l.len().min(r.len());
         let mut ni = 0;
         let mut pos = 0;
@@ -2178,6 +2265,12 @@ impl Damb {
         let n = out_l.len().min(CHUNK);
         let from = if self.recording {
             0
+        } else if buf.now {
+            // A field recording (0.23) starts at once.
+            self.recording = true;
+            buf.used = 0;
+            self.shared.scope[scope::RS_STATE].set(live::RS_RECORDING);
+            0
         } else {
             match bar_at {
                 Some(o) => {
@@ -2189,7 +2282,10 @@ impl Damb {
                 None => return,
             }
         };
-        let src = (self.vals[RS_SOURCE] as usize).min(RS_SOURCES.len() - 1);
+        let src = buf
+            .src
+            .unwrap_or(self.vals[RS_SOURCE] as usize)
+            .min(RS_SOURCES.len() - 1);
         for i in from..n {
             if buf.used >= buf.want || buf.used >= buf.l.len() {
                 break;

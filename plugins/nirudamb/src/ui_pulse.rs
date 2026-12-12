@@ -215,7 +215,14 @@ fn playhead(shared: &Shared, v: usize, len: usize) -> Option<usize> {
 
 /// A voice's name on the left of the grid, lit by `flash` (0..1) when it
 /// plays.
-fn name_tile(c: &mut Canvas, nm: R, v: usize, selected: bool, flash: f32) {
+/// The name is the pad's (0.23, `kit::pad_name`), shortened to fit; a
+/// missing sample marks the tile in red.
+fn name_tile(c: &mut Canvas, nm: R, shared: &Shared, v: usize, selected: bool, flash: f32) {
+    let name = crate::kit::short_name(&crate::kit::pad_name(shared, v), 11);
+    let missing = shared
+        .scope
+        .get(scope::PAD_MISSING)
+        .is_some_and(|m| (m.get() as u32) >> v & 1 == 1);
     c.rrect(
         nm,
         3.0,
@@ -235,9 +242,18 @@ fn name_tile(c: &mut Canvas, nm: R, v: usize, selected: bool, flash: f32) {
         nm.y + 17.0,
         9.5,
         Align::Left,
-        if selected { INK } else { INK_DIM },
-        PULSE_NAMES[v],
+        if missing {
+            RED
+        } else if selected {
+            INK
+        } else {
+            INK_DIM
+        },
+        &name,
     );
+    if missing {
+        c.rrect_stroke(nm, 3.0, RED, 0.9, 1.2);
+    }
 }
 
 /// The cell of step `s` of voice `v` on the shown step page, if shown.
@@ -274,8 +290,8 @@ pub fn overlay(c: &mut Canvas, r: R, shared: &Shared) -> Vec<R> {
     let mut out = Vec::new();
     for v in 0..PULSE_VOICES {
         let fl = flash_step(shared, v);
-        if fl > 0 {
-            name_tile(c, l.names[v], v, v == sel, fl as f32 / 8.0);
+        if fl > 0 && crate::ui_kit::renaming(crate::ui_kit::Place::Pulse) != Some(v) {
+            name_tile(c, l.names[v], shared, v, v == sel, fl as f32 / 8.0);
             out.push(l.names[v]);
         }
         if let Some(cell) = playhead(shared, v, lens[v]).and_then(|s| step_cell(&l, v, s)) {
@@ -396,7 +412,9 @@ pub fn draw(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
     for vi in 0..PULSE_VOICES {
         let y = l.grid.y + vi as f32 * l.cell_h;
         // The name (its flash is the overlay's).
-        name_tile(c, l.names[vi], vi, vi == sel, 0.0);
+        if !crate::ui_kit::draw_rename(c, l.names[vi], vi, crate::ui_kit::Place::Pulse, pal) {
+            name_tile(c, l.names[vi], shared, vi, vi == sel, 0.0);
+        }
         let muted = v[pv(vi, PV_MUTE)] > 0.5;
         key_cap(c, l.mutes[vi], muted.then_some(RED), "M", 8.0);
         key_cap(c, l.len_dn[vi], None, "", 6.0);
@@ -493,7 +511,11 @@ pub fn draw(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         11.0,
         Align::Left,
         PULSE_COLOR,
-        &format!("{}  {}", sel + 1, PULSE_NAMES[sel].to_uppercase()),
+        &format!(
+            "{}  {}",
+            sel + 1,
+            crate::kit::short_name(&crate::kit::pad_name(shared, sel), 26).to_uppercase()
+        ),
     );
     let var = (v[pv(sel, PV_VARIANT)] as usize).min(3);
     let seg = l.variants.w / 4.0;
@@ -691,6 +713,18 @@ pub fn look(shared: &Shared) -> u64 {
     for i in [scope::PULSE_RUN, scope::PULSE_PAT] {
         h = h.wrapping_mul(31).wrapping_add(sc[i].get() as u64);
     }
+    // 0.23: the pads' names and missing samples, a rename being typed.
+    for v in 0..PULSE_VOICES {
+        for k in 0..PAD_NAME_WORDS + 2 {
+            h = h
+                .wrapping_mul(31)
+                .wrapping_add(shared.data_get(pad_word(v, k)) as u64);
+        }
+    }
+    h = h
+        .wrapping_mul(31)
+        .wrapping_add(sc[scope::PAD_MISSING].get() as u64);
+    h ^= crate::ui_kit::typing_look();
     h ^ shared.strings_gen.load(Ordering::Acquire).wrapping_mul(7)
 }
 
@@ -752,6 +786,13 @@ pub fn mouse(ev: MouseEvent, x: f32, y: f32, r: R, shared: &Shared) -> Option<bo
                 *last = Some((x, y, std::time::Instant::now()));
                 double && near
             };
+            // A rename on a lane: a press in its field moves the caret,
+            // anywhere else keeps the name (0.23).
+            if let Some(rv) = crate::ui_kit::renaming(crate::ui_kit::Place::Pulse) {
+                if crate::ui_kit::rename_press(shared, x, y, l.names[rv]) {
+                    return Some(true);
+                }
+            }
             Some(down(&l, x, y, double, shared))
         }
         MouseEvent::Drag => {
@@ -841,6 +882,11 @@ fn down(l: &PulseLayout, x: f32, y: f32, double: bool, shared: &Shared) -> bool 
     for v in 0..PULSE_VOICES {
         if l.names[v].contains(x, y) {
             set_selected_voice(v);
+            if double {
+                // Rename the pad (0.23).
+                crate::ui_kit::start_rename(shared, v, crate::ui_kit::Place::Pulse);
+                return true;
+            }
             // Hear it.
             crate::live::play_pulse(shared, v, 0.85);
             shared.wake();
@@ -922,15 +968,18 @@ fn down(l: &PulseLayout, x: f32, y: f32, double: bool, shared: &Shared) -> bool 
         shared.request_browse(BrowseRequest {
             slot: STR_PULSE + sel,
             start,
-            exts: vec!["wav".into()],
+            exts: crate::audiofile::EXTS
+                .iter()
+                .map(|e| e.to_string())
+                .collect(),
             folders: false,
-            title: format!("A SAMPLE FOR {}", PULSE_NAMES[sel].to_uppercase()),
+            title: format!("A SAMPLE FOR PAD {}", sel + 1),
             key: "nirudamb-pulse".into(),
         });
         return true;
     }
     if l.clear.contains(x, y) {
-        shared.set_string(STR_PULSE + sel, "");
+        crate::ui_kit::clear_sample(shared, sel);
         return true;
     }
     if l.import.contains(x, y) {
@@ -985,8 +1034,24 @@ fn wheel(l: &PulseLayout, dy: f32, x: f32, y: f32, shared: &Shared) -> bool {
     false
 }
 
-pub fn help(x: f32, y: f32, r: R) -> Option<String> {
+pub fn help(x: f32, y: f32, r: R, shared: &Shared) -> Option<String> {
     let l = layout(r);
+    // A lane's full name and file (0.23).
+    if let Some(v) = l.names.iter().position(|b| b.contains(x, y)) {
+        let path = shared.string(STR_PULSE + v);
+        let file = if path.is_empty() {
+            "synthesized".to_string()
+        } else {
+            std::path::Path::new(&path)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or(path)
+        };
+        return Some(format!(
+            "{} ({file}): click hears it, double-click or F2 renames, scroll: its length",
+            crate::kit::pad_name(shared, v)
+        ));
+    }
     let s = if l.run.contains(x, y) {
         "Play or stop PULSE (it follows the host's transport)"
     } else if l.fill.contains(x, y) {
@@ -1014,7 +1079,7 @@ pub fn help(x: f32, y: f32, r: R) -> Option<String> {
     } else if l.choke.contains(x, y) {
         "Voices in one choke group cut each other"
     } else if l.load.contains(x, y) {
-        "Load a WAV for this voice (the NIRUSAMPLE library or any folder)"
+        "Load a sample for this voice: WAV, AIFF, FLAC, OGG or MP3"
     } else if l.clear.contains(x, y) {
         "Back to the synthesized sound"
     } else if l.import.contains(x, y) {
@@ -1042,7 +1107,7 @@ pub fn kit_samples(text: &str, dir: Option<&std::path::Path>) -> [String; PULSE_
 }
 
 /// A kit the browser picked: its samples into the voices.
-fn take_kit(shared: &Shared) {
+pub fn take_kit(shared: &Shared) {
     let path = shared.string(STR_PULSE_KIT);
     if path.is_empty() {
         return;

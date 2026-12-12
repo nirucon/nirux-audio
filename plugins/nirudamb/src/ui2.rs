@@ -617,6 +617,20 @@ pub fn keymap_help(km: &Keymap, x: f32, y: f32, shared: &Shared) -> Option<Strin
                 ));
             }
         }
+        // 0.23: PULSE's live keys name their pads.
+        let pn = v[P_NOTES] as usize;
+        if pn > 0 {
+            let root = NOTE_ROOT_KEYS[pn.min(NOTE_ROOT_KEYS.len() - 1)];
+            if n >= root && ((n - root) as usize) < PULSE_VOICES {
+                let p = (n - root) as usize;
+                return Some(format!(
+                    "{}: PULSE pad {} {}",
+                    NOTE_NAMES[n as usize],
+                    p + 1,
+                    crate::kit::pad_name(shared, p)
+                ));
+            }
+        }
         let chans: Vec<String> = (0..CHANNELS)
             .filter(|c| {
                 let lo = v[ch(*c, C_KEY_LO)] as u8;
@@ -986,6 +1000,7 @@ pub(crate) fn help_lines(app: bool) -> Vec<String> {
     l.push("- and =: activity down, up (Shift: back a step)".into());
     l.push("K key, O root, M mode, C chord, D drift".into());
     l.push("A hand on a fader, mute or scene comes first".into());
+    crate::register::help_lines(&mut l);
     l.push("#LOOPS (A LOOPER PER CHANNEL)".into());
     l.push("Ctrl+1..6: record, play, overdub, play".into());
     l.push("Ctrl+Shift+1..6: clear that loop".into());
@@ -996,6 +1011,7 @@ pub(crate) fn help_lines(app: bool) -> Vec<String> {
     l.push("A: assign (turn knobs, A again), F: factory".into());
     l.push("1..4: gesture record, play, stop".into());
     l.push("Shift+1..4: clear the gesture".into());
+    crate::ambience::help_lines(&mut l);
     l.push("#KEYSWITCHES (ZONE ON THE SCENES PAGE)".into());
     l.push("Zone keys 1 to 8: scene 1 to 8; 9, 10: scene -/+".into());
     l.push("11, 12: patch -/+; 13 to 18: mute ch 1 to 6".into());
@@ -1008,6 +1024,7 @@ pub(crate) fn help_lines(app: bool) -> Vec<String> {
     l.push("FILL: the fill pattern on the next bar; VAR: variation".into());
     l.push("PULSE Notes: eight keys play the voices live".into());
     l.push("Output: Main, Main+Own or Own (PULSE's own out)".into());
+    crate::kit::help_lines(&mut l);
     l.push("#MIDI".into());
     l.push("CC 1 wheel, CC 64 sustain, CC 120/123 panic".into());
     l.push("Program change: patch or scene (SCENES page)".into());
@@ -1029,17 +1046,51 @@ pub(crate) fn help_lines(app: bool) -> Vec<String> {
 /// shared evenly, but a heading never ends a column, it moves to the top
 /// of the next.
 pub(crate) fn help_starts(lines: &[String], cols: usize) -> Vec<usize> {
-    let per = lines.len().div_ceil(cols);
-    (1..cols)
-        .map(|k| {
-            let b = (k * per).min(lines.len());
-            if b > 0 && lines[b - 1].starts_with('#') {
-                b - 1
-            } else {
-                b
+    // Fill the columns in turn, `per` lines each, never leaving a heading
+    // at the bottom of one (it moves to the next); when that pushes the
+    // last column over, every column takes one line more.
+    let len = lines.len();
+    let mut per = len.div_ceil(cols.max(1)).max(1);
+    loop {
+        let mut starts = Vec::with_capacity(cols.saturating_sub(1));
+        let mut s = 0;
+        for _ in 1..cols {
+            let mut b = (s + per).min(len);
+            while b > s + 1 && b < len && lines[b - 1].starts_with('#') {
+                b -= 1;
             }
-        })
-        .collect()
+            starts.push(b);
+            s = b;
+        }
+        if len - s <= per || per >= len {
+            return starts;
+        }
+        per += 1;
+    }
+}
+
+/// The room for a column of the F1 sheet (under its title).
+pub(crate) const HELP_ROOM: f32 = crate::BODY.h - 56.0 - 8.0;
+
+/// How much the F1 sheet tightens its line spacing (1: not at all) so
+/// the tallest column fits.
+pub(crate) fn help_scale(lines: &[String], starts: &[usize]) -> f32 {
+    let mut from = 0;
+    let mut tallest = 0.0f32;
+    for &b in starts.iter().chain(std::iter::once(&lines.len())) {
+        tallest = tallest.max(help_column_h(&lines[from..b]));
+        from = b;
+    }
+    (HELP_ROOM / tallest.max(1.0)).min(1.0)
+}
+
+/// The height (logical pixels) a column of the F1 sheet takes at full
+/// spacing.
+pub(crate) fn help_column_h(lines: &[String]) -> f32 {
+    lines
+        .iter()
+        .map(|l| if l.starts_with('#') { 24.0 } else { 16.0 })
+        .sum()
 }
 
 pub fn draw_help(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
@@ -1067,6 +1118,8 @@ pub fn draw_help(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
     let cols = 3;
     let col_w = (r.w - 56.0) / cols as f32;
     let starts = help_starts(&lines, cols);
+    // The sheet tightens its lines when a column would run off the page.
+    let k = help_scale(&lines, &starts);
     let mut col = 0;
     let mut y = r.y + 56.0;
     for (i, line) in lines.iter().enumerate() {
@@ -1076,12 +1129,20 @@ pub fn draw_help(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         }
         let x = r.x + 28.0 + col as f32 * col_w;
         if let Some(h) = line.strip_prefix('#') {
-            y += 6.0;
-            txt(c, x, y + 10.0, 10.5, Align::Left, AMBER, h);
-            y += 18.0;
+            y += 6.0 * k;
+            txt(c, x, y + 10.0 * k, 10.5 * k.max(0.9), Align::Left, AMBER, h);
+            y += 18.0 * k;
         } else {
-            txt(c, x, y + 10.0, 10.0, Align::Left, INK, line);
-            y += 16.0;
+            txt(
+                c,
+                x,
+                y + 10.0 * k,
+                10.0 * k.max(0.9),
+                Align::Left,
+                INK,
+                line,
+            );
+            y += 16.0 * k;
         }
     }
 }
@@ -1713,7 +1774,7 @@ pub fn routing_look(shared: &Shared) -> u64 {
     if crate::STANDALONE.load(Ordering::Acquire) {
         // The app's devices (their routing, activity, comings and goings).
         let mut parts = Vec::new();
-        crate::ui::setup_look(&mut parts);
+        crate::ui::setup_look(&mut parts, shared);
         for p in parts {
             h = h.wrapping_mul(31).wrapping_add(p);
         }

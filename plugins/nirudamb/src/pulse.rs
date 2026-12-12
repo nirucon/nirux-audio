@@ -383,6 +383,10 @@ pub struct Pulse {
     pub ext: [f32; 2],
     /// KEY: the voices with a pitch land on this scale.
     pub key: Option<crate::harmony::Scale>,
+    /// 0.23 round robin: the layer each pad played last.
+    pub rr_last: [u8; PULSE_VOICES],
+    /// REGISTER (0.23): semitones and scale steps the pitched voices move.
+    pub reg: (i32, i32),
 }
 
 impl Pulse {
@@ -431,6 +435,8 @@ impl Pulse {
             data_gen: 0,
             ext: [1.0, 1.0],
             key: None,
+            rr_last: [u8::MAX; PULSE_VOICES],
+            reg: (0, 0),
         }
     }
 
@@ -496,6 +502,9 @@ impl Pulse {
     pub fn sample_changed(&mut self, v: usize) {
         if let Some(x) = self.voices.get_mut(v) {
             x.choke(4.0);
+        }
+        if let Some(l) = self.rr_last.get_mut(v) {
+            *l = u8::MAX;
         }
     }
 
@@ -843,9 +852,17 @@ impl Pulse {
                 self.hit_count = self.hit_count.wrapping_add(1);
                 let seed = hash(self.seed as u64, v as u64, self.hit_count) | 1;
                 let variant = vv(PV_VARIANT) as usize;
-                let tune = match (&self.key, sample.is_some()) {
-                    (Some(sc), false) => crate::harmony::pulse_tune(sc, v, variant, vv(PV_TUNE)),
-                    _ => vv(PV_TUNE),
+                let tune = if sample.is_some() {
+                    vv(PV_TUNE)
+                } else {
+                    crate::harmony::pulse_tune_reg(
+                        self.key.as_ref(),
+                        v,
+                        variant,
+                        vv(PV_TUNE),
+                        self.reg.0,
+                        self.reg.1,
+                    )
                 };
                 let hit = PulseHit {
                     voice: v,
@@ -857,7 +874,29 @@ impl Pulse {
                     seed,
                     sample: sample.is_some(),
                 };
-                self.voices[v].trigger(&hit, ratio);
+                // 0.23: a round robin pad plays its next layer.
+                let (lo, hi) = match sample {
+                    Some(sd) if sd.layers.len() > 1 => {
+                        let n = sd.layers.len();
+                        let last = match self.rr_last[v] as usize {
+                            l if l < n => l,
+                            _ => n - 1,
+                        };
+                        let k = if sd.rr_random {
+                            let r = (hash(self.seed as u64 ^ 0x7272, v as u64, self.hit_count)
+                                as usize)
+                                % (n - 1);
+                            // Never the same layer twice in a row.
+                            (last + 1 + r) % n
+                        } else {
+                            (last + 1) % n
+                        };
+                        self.rr_last[v] = k as u8;
+                        sd.layers[k]
+                    }
+                    _ => (0, 0),
+                };
+                self.voices[v].trigger_range(&hit, ratio, lo, hi);
                 self.played[v] += 1;
                 #[cfg(test)]
                 if self.log.len() < self.log.capacity() {

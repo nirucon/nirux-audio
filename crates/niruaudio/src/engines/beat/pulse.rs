@@ -105,6 +105,11 @@ impl PulseVoice {
     /// Start a hit (allocation-free). `sample_rate_ratio` is the sample's
     /// rate over the host's (for sample hits).
     pub fn trigger(&mut self, h: &PulseHit, sample_rate_ratio: f64) {
+        self.start(h, sample_rate_ratio);
+    }
+
+    /// `trigger`, giving the slot the hit took.
+    fn start(&mut self, h: &PulseHit, sample_rate_ratio: f64) -> usize {
         self.voice = h.voice % PULSE_VOICES;
         if !rings_on(self.voice) {
             let ms = if self.voice == HEART { 25.0 } else { 30.0 };
@@ -125,6 +130,17 @@ impl PulseVoice {
             });
         let seed = (0.5 + 0.5 * self.rng.next()).to_bits() ^ h.seed;
         recipe(&mut self.insts[slot], h, seed, sample_rate_ratio, self.sr);
+        slot
+    }
+
+    /// Start a hit that plays only `lo..hi` of the voice's sample (a
+    /// round robin layer); `lo == hi`: the whole sample, as `trigger`.
+    pub fn trigger_range(&mut self, h: &PulseHit, sample_rate_ratio: f64, lo: usize, hi: usize) {
+        let slot = self.start(h, sample_rate_ratio);
+        if h.sample && hi > lo {
+            self.insts[slot].smp_lo = lo;
+            self.insts[slot].smp_hi = hi;
+        }
     }
 
     /// Fade every hit out over `ms` (a choke group).

@@ -18,6 +18,13 @@ path = "src/bin/nirudamb.rs"
 niruaudio = { workspace = true, features = ["engines"] }
 niruio = { path = "../../crates/niruio" }
 libc = "0.2"
+# 0.23: samples and kits in FLAC, Ogg Vorbis and MP3 too (the decoders
+# NIRUSAMPLE uses, all pure Rust).
+claxon = "0.4.3"
+lewton = { version = "0.10.2", default-features = false, features = ["ogg"] }
+nanomp3 = ">=0.1.1, <0.2"
+# Loops kept in a plugin's state (0.23) are deflated (the kit uses it too).
+miniz_oxide = "0.8"
 
 [dev-dependencies]
 niruaudio = { workspace = true, features = ["snap", "engines"] }

@@ -31,7 +31,7 @@
 30	Seed	0	127	1
 31	Tempo	30	240	0
 32	Delay Mode	0	2	1
-33	Ch 1 Source	0	8	1
+33	Ch 1 Source	0	9	1
 34	Ch 1 Voice	0	5	1
 35	Ch 1 Pitch	0	48	1
 36	Ch 1 Character	0	100	0
@@ -55,7 +55,7 @@
 54	Ch 1 Velocity	0	100	0
 55	Ch 1 Wheel	0	100	0
 56	Ch 1 Output	0	2	1
-57	Ch 2 Source	0	8	1
+57	Ch 2 Source	0	9	1
 58	Ch 2 Voice	0	5	1
 59	Ch 2 Pitch	0	48	1
 60	Ch 2 Character	0	100	0
@@ -79,7 +79,7 @@
 78	Ch 2 Velocity	0	100	0
 79	Ch 2 Wheel	0	100	0
 80	Ch 2 Output	0	2	1
-81	Ch 3 Source	0	8	1
+81	Ch 3 Source	0	9	1
 82	Ch 3 Voice	0	5	1
 83	Ch 3 Pitch	0	48	1
 84	Ch 3 Character	0	100	0
@@ -103,7 +103,7 @@
 102	Ch 3 Velocity	0	100	0
 103	Ch 3 Wheel	0	100	0
 104	Ch 3 Output	0	2	1
-105	Ch 4 Source	0	8	1
+105	Ch 4 Source	0	9	1
 106	Ch 4 Voice	0	5	1
 107	Ch 4 Pitch	0	48	1
 108	Ch 4 Character	0	100	0
@@ -127,7 +127,7 @@
 126	Ch 4 Velocity	0	100	0
 127	Ch 4 Wheel	0	100	0
 128	Ch 4 Output	0	2	1
-129	Ch 5 Source	0	8	1
+129	Ch 5 Source	0	9	1
 130	Ch 5 Voice	0	5	1
 131	Ch 5 Pitch	0	48	1
 132	Ch 5 Character	0	100	0
@@ -151,7 +151,7 @@
 150	Ch 5 Velocity	0	100	0
 151	Ch 5 Wheel	0	100	0
 152	Ch 5 Output	0	2	1
-153	Ch 6 Source	0	8	1
+153	Ch 6 Source	0	9	1
 154	Ch 6 Voice	0	5	1
 155	Ch 6 Pitch	0	48	1
 156	Ch 6 Character	0	100	0
@@ -388,3 +388,11 @@
 387	Loop 6 Character	0	3	1
 388	Loop 6 Hold	0	1	1
 389	Loop 6 Level	-60	6	0
+390	Own Register	0	1	1
+391	Register	0	48	1
+392	Register Unit	0	2	1
+393	Ceiling	0	72	1
+394	Floor	0	60	1
+395	Ritual Sink	0	6	1
+396	Sink Arcs	0	1	1
+397	Descent Register	0	5	1

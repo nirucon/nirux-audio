@@ -669,10 +669,17 @@ fn help_headings_never_end_a_column() {
                 lines[b - 1]
             );
         }
-        let per = lines.len().div_ceil(3);
+        // Every column fits in the sheet (the body under its title): the
+        // lines tighten a little when needed, never below 85 %.
+        let k = crate::ui2::help_scale(&lines, &starts);
+        assert!(k >= 0.85, "app {app}: the sheet is too full ({k})");
         let mut from = 0;
         for &b in starts.iter().chain(std::iter::once(&lines.len())) {
-            assert!(b - from <= per, "app {app}: a column runs over");
+            let h = crate::ui2::help_column_h(&lines[from..b]) * k;
+            assert!(
+                h <= crate::ui2::HELP_ROOM + 0.01,
+                "app {app}: a column runs over"
+            );
             from = b;
         }
     }

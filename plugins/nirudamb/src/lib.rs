@@ -10,13 +10,17 @@
 //! for playing a whole set live, in a DAW or as the standalone app.
 //! CLAP and VST3 instrument; main stereo out plus one stereo out per
 //! channel. The engines are the suite's own (see `niruaudio::engines`).
+pub mod ambience;
 pub mod app;
+pub mod audiofile;
 pub mod channel;
+pub mod chop;
 pub mod clockin;
 pub mod damb;
 pub mod descent;
 pub mod fx;
 pub mod harmony;
+pub mod kit;
 pub mod live;
 pub mod looper;
 pub mod master;
@@ -24,6 +28,7 @@ pub mod masterfx;
 pub mod names;
 pub mod params;
 pub mod pulse;
+pub mod register;
 pub mod ritual;
 pub mod routing;
 pub mod sampler;
@@ -44,6 +49,16 @@ mod tests_021_stems;
 #[cfg(test)]
 mod tests_022;
 #[cfg(test)]
+mod tests_023_amb;
+#[cfg(test)]
+mod tests_023_dark;
+#[cfg(test)]
+mod tests_023_kit;
+#[cfg(test)]
+mod tests_023_loop;
+#[cfg(test)]
+mod tests_023_reg;
+#[cfg(test)]
 mod tests_fix;
 #[cfg(test)]
 mod tests_p2_a;
@@ -62,6 +77,7 @@ mod tests_routing;
 pub mod texture;
 pub mod ui;
 pub mod ui2;
+pub mod ui_kit;
 pub mod ui_memory;
 pub mod ui_pulse;
 pub mod ui_ritual;
@@ -136,6 +152,10 @@ pub static FACTORY: &[&str] = &[
     include_str!("../presets/51-distant-thunder.toml"),
     include_str!("../presets/52-orbit-polymeter.toml"),
     include_str!("../presets/53-ceremony-of-ash.toml"),
+    include_str!("../presets/54-rust-gale-vigil.toml"),
+    include_str!("../presets/55-drowned-relay.toml"),
+    include_str!("../presets/56-tin-roof-requiem.toml"),
+    include_str!("../presets/57-grotto-of-echoes.toml"),
 ];
 
 pub const INFO: PluginInfo = PluginInfo {
@@ -166,11 +186,11 @@ pub const CHEEK_W: f32 = 22.0;
 
 pub const PAGES_PLUGIN: &[&str] = &[
     "MIX", "CH 1", "CH 2", "CH 3", "CH 4", "CH 5", "CH 6", "MASTER", "SCENES", "INPUT", "MIDI",
-    "PULSE", "P.FX", "RITUAL", "LOOPS", "DESCENT",
+    "PULSE", "P.FX", "KIT", "RITUAL", "LOOPS", "DESCENT",
 ];
 pub const PAGES_APP: &[&str] = &[
     "MIX", "CH 1", "CH 2", "CH 3", "CH 4", "CH 5", "CH 6", "MASTER", "SCENES", "INPUT", "MIDI",
-    "PULSE", "P.FX", "RITUAL", "LOOPS", "DESCENT", "LIVE", "SETUP",
+    "PULSE", "P.FX", "KIT", "RITUAL", "LOOPS", "DESCENT", "LIVE", "SETUP",
 ];
 pub const PAGE_MIX: u8 = 0;
 pub const PAGE_MASTER: u8 = 7;
@@ -179,11 +199,13 @@ pub const PAGE_INPUT: u8 = 9;
 pub const PAGE_MIDI: u8 = 10;
 pub const PAGE_PULSE: u8 = 11;
 pub const PAGE_PULSE_FX: u8 = 12;
-pub const PAGE_RITUAL: u8 = 13;
-pub const PAGE_LOOPS: u8 = 14;
-pub const PAGE_DESCENT: u8 = 15;
-pub const PAGE_LIVE: u8 = 16;
-pub const PAGE_SETUP: u8 = 17;
+/// 0.23: the PULSE kit's pads (names, samples, edits, kits, chop).
+pub const PAGE_KIT: u8 = 13;
+pub const PAGE_RITUAL: u8 = 14;
+pub const PAGE_LOOPS: u8 = 15;
+pub const PAGE_DESCENT: u8 = 16;
+pub const PAGE_LIVE: u8 = 17;
+pub const PAGE_SETUP: u8 = 18;
 /// The scope slot holding the current page.
 pub const SCOPE_PAGE: usize = damb::scope::LEN;
 pub const SCOPE_LEN: usize = damb::scope::END;
@@ -964,6 +986,7 @@ fn ritual_page(add: Add) {
         (R_LENGTH, "Length"),
         (R_ACTIVITY, "Activity"),
         (R_SEED, "Seed"),
+        (R_SINK, "Sink"),
     ]
     .iter()
     .enumerate()
@@ -971,17 +994,18 @@ fn ritual_page(add: Add) {
         knob(
             add,
             *p,
-            xr + wr / 3.0 * (i as f32 + 0.5),
+            xr + wr / 4.0 * (i as f32 + 0.5),
             240.0,
-            30.0,
+            28.0,
             l,
             page,
         );
     }
+    let half = (wr - 36.0) / 2.0;
     add(
         Widget::Switch {
             param: R_PLAY,
-            rect: R::new(xr + 12.0, 318.0, wr - 24.0, 22.0),
+            rect: R::new(xr + 12.0, 318.0, half, 22.0),
             label: "Ritual plays",
         },
         page,
@@ -989,14 +1013,22 @@ fn ritual_page(add: Add) {
     add(
         Widget::Switch {
             param: R_END,
-            rect: R::new(xr + 12.0, 366.0, wr - 24.0, 22.0),
+            rect: R::new(xr + 24.0 + half, 318.0, half, 22.0),
             label: "At the end",
         },
         page,
     );
     add(
+        Widget::Switch {
+            param: R_SINK_ARCS,
+            rect: R::new(xr + 12.0, 366.0, wr - 24.0, 22.0),
+            label: "Sink on",
+        },
+        page,
+    );
+    add(
         Widget::Group {
-            rect: R::new(x0, 408.0, wfull, 144.0),
+            rect: R::new(x0, 408.0, 566.0, 144.0),
             label: "KEY",
         },
         page,
@@ -1009,16 +1041,75 @@ fn ritual_page(add: Add) {
         },
         page,
     );
-    knob(add, K_ROOT, x0 + 44.0, 506.0, 34.0, "Root", page);
-    knob(add, K_MODE, x0 + 120.0, 506.0, 34.0, "Mode", page);
-    knob(add, K_CHORD, x0 + 196.0, 506.0, 34.0, "Chord", page);
-    knob(add, K_DRIFT, x0 + 272.0, 506.0, 34.0, "Drift", page);
+    knob(add, K_ROOT, x0 + 40.0, 506.0, 28.0, "Root", page);
+    knob(add, K_MODE, x0 + 104.0, 506.0, 28.0, "Mode", page);
+    knob(add, K_CHORD, x0 + 168.0, 506.0, 28.0, "Chord", page);
+    knob(add, K_DRIFT, x0 + 232.0, 506.0, 28.0, "Drift", page);
     add(
         Widget::Display {
-            rect: R::new(x0 + 324.0, 424.0, wfull - 336.0, 120.0),
+            rect: R::new(x0 + 270.0, 424.0, 288.0, 120.0),
             id: ui_ritual::KEY_INFO,
         },
         page,
+    );
+    // REGISTER (0.23): the patch's own register or the app's.
+    let xg = x0 + 572.0;
+    let wg = wfull - 572.0;
+    add(
+        Widget::Group {
+            rect: R::new(xg, 408.0, wg, 144.0),
+            label: "REGISTER",
+        },
+        page,
+    );
+    add(
+        Widget::Toggle {
+            param: REG_OWN,
+            rect: R::new(xg + 12.0, 430.0, 92.0, 24.0),
+            label: "Own",
+        },
+        page,
+    );
+    add(
+        Widget::Switch {
+            param: REG_UNIT,
+            rect: R::new(xg + 112.0, 432.0, wg - 124.0, 20.0),
+            label: "Unit",
+        },
+        page,
+    );
+    for (i, (p, l)) in [
+        (REG_AMOUNT, "Register"),
+        (REG_CEIL, "Ceiling"),
+        (REG_FLOOR, "Floor"),
+        (REG_DESC, "Descent"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        knob(
+            add,
+            *p,
+            xg + wg / 4.0 * (i as f32 + 0.5),
+            506.0,
+            24.0,
+            l,
+            page,
+        );
+    }
+}
+
+/// KIT (0.23): the PULSE kit's pads (`ui_kit`).
+/// KIT (0.23): PULSE's pads, their names, samples and edits, and the kit
+/// tools (`ui_kit`).
+fn kit_page(add: Add) {
+    let x0 = CHEEK_W + 10.0;
+    add(
+        Widget::Display {
+            rect: R::new(x0, 96.0, WIDTH_PX - 2.0 * x0, 456.0),
+            id: ui_kit::KIT,
+        },
+        PAGE_KIT,
     );
 }
 
@@ -1144,6 +1235,7 @@ pub fn editor_spec() -> EditorSpec {
         );
         pulse_page(&mut add);
         pulse_fx_page(&mut add);
+        kit_page(&mut add);
         ritual_page(&mut add);
         loops_page(&mut add);
         descent_page(&mut add);
@@ -1260,6 +1352,10 @@ impl Plugin for NiruDamb {
         // The Input source and Resample: the track's audio, with no
         // latency (REAPER feeds an instrument's input like an effect's).
         true
+    }
+    /// 0.23: the preview hears every format a pad loads.
+    fn decode_preview(path: &std::path::Path) -> Option<(Vec<Vec<f32>>, u32)> {
+        audiofile::decode(path).ok()
     }
     fn scope_len() -> usize {
         SCOPE_LEN
