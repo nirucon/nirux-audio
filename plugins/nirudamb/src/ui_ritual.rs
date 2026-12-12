@@ -119,8 +119,25 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
         h = h.wrapping_mul(1099511628211);
     };
     for id in [
-        R_ON, R_LENGTH, R_ACTIVITY, R_ARC, R_SEED, R_PLAY, R_END, K_ON, K_ROOT, K_MODE, K_CHORD,
+        R_ON,
+        R_LENGTH,
+        R_ACTIVITY,
+        R_ARC,
+        R_SEED,
+        R_PLAY,
+        R_END,
+        K_ON,
+        K_ROOT,
+        K_MODE,
+        K_CHORD,
         K_DRIFT,
+        REG_OWN,
+        REG_AMOUNT,
+        REG_UNIT,
+        REG_CEIL,
+        REG_FLOOR,
+        R_SINK,
+        R_SINK_ARCS,
     ] {
         add(shared.get(id).to_bits() as u64);
     }
@@ -136,6 +153,11 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
         scope::KEY_SHIFT,
         scope::RIT_NEXT_SHIFT,
         scope::RIT_ROOT,
+        scope::REG_DEF_AMOUNT,
+        scope::REG_DEF_UNIT,
+        scope::REG_DEF_CEIL,
+        scope::REG_DEF_FLOOR,
+        scope::REG_SINK_NOW,
     ] {
         add(sc[s].get() as u64);
     }
@@ -355,7 +377,7 @@ pub fn draw_key(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
     txt(
         c,
         r.x + 10.0,
-        r.y + 22.0,
+        r.y + 20.0,
         16.0,
         Align::Left,
         if lit { pal.accent } else { INK_DIM },
@@ -367,26 +389,18 @@ pub fn draw_key(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         _ if lit => "KEY OFF: ONLY RITUAL'S NOTES USE IT",
         _ => "KEY OFF: EVERY KEY PLAYS AS IT IS",
     };
-    mono(
-        c,
-        r.right() - 10.0,
-        r.y + 20.0,
-        9.0,
-        Align::Right,
-        INK,
-        state,
-    );
+    mono(c, r.x + 10.0, r.y + 34.0, 9.0, Align::Left, INK_DIM, state);
     mono(
         c,
         r.x + 10.0,
-        r.y + 40.0,
+        r.y + 48.0,
         10.0,
         Align::Left,
         INK,
         &scale_names(&s),
     );
     // Two octaves from the root, scale notes lit, the root brighter.
-    let strip = R::new(r.x + 10.0, r.y + 50.0, r.w - 20.0, 30.0);
+    let strip = R::new(r.x + 10.0, r.y + 54.0, r.w - 20.0, 22.0);
     let n = 25;
     let w = strip.w / n as f32;
     let shift = sc
@@ -415,6 +429,17 @@ pub fn draw_key(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
             );
         }
     }
+    // REGISTER (0.23): the register in force, its range, whose it is,
+    // and what RITUAL's sink and DESCENT take off it now.
+    mono(
+        c,
+        r.x + 10.0,
+        r.y + 92.0,
+        9.5,
+        Align::Left,
+        if v[REG_OWN] > 0.5 { pal.accent } else { INK },
+        &register_line(sc, &v),
+    );
     let drift = v[K_DRIFT];
     let chord = (v[K_CHORD] as usize).min(CHORDS.len() - 1);
     let line = format!(
@@ -438,12 +463,34 @@ pub fn draw_key(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
     );
 }
 
+/// "REGISTER -3 ST  C1 TO E4  APP" and, while they act, RITUAL's sink and
+/// DESCENT's steps ("NOW -2 STEPS").
+pub fn register_line(sc: &[AtomicF32], v: &[f32]) -> String {
+    let d = crate::register::base(v, crate::register::Defaults::from_scope(sc));
+    let names = &crate::names::NOTE_NAMES;
+    let mut t = format!(
+        "REGISTER {}  {} TO {}  {}",
+        crate::register::amount_text(d.amount, d.unit),
+        names[d.floor as usize],
+        names[d.ceil as usize],
+        if v[REG_OWN] > 0.5 { "OWN" } else { "APP" }
+    );
+    let extra = sc
+        .get(scope::REG_SINK_NOW)
+        .map(|x| x.get() as i32)
+        .unwrap_or(0);
+    if extra != 0 {
+        t.push_str(&format!("  NOW {extra:+} STEPS"));
+    }
+    t
+}
+
 pub fn help(id: u32, x: f32, y: f32, r: R) -> Option<String> {
     let _ = (x, y, r);
     Some(
         match id {
             RITUAL => "RITUAL: the arc, where it is, what changes next and each channel's fade",
-            _ => "KEY: the scale every channel, PULSE and the keyboard follow",
+            _ => "KEY: the scale every channel, PULSE and the keyboard follow; REGISTER: the notes' move and range in force",
         }
         .into(),
     )
@@ -464,7 +511,8 @@ fn nudge(shared: &Shared, id: usize, by: f32) {
 
 /// Keys of the RITUAL page (KEYS off): R on/off, A arc, L length, - and
 /// = activity, S seed, Y plays, E end; K key, O root (Shift: down), M mode
-/// (Shift: back), C chord, D drift (Shift: less).
+/// (Shift: back), C chord, D drift (Shift: less); G register down (Shift:
+/// up; takes the app's default as the patch's own first), U unit.
 pub fn key(ev: &KeyEvent, shared: &Shared, page_ritual: bool) -> bool {
     if ev.ctrl || ev.alt {
         return false;
@@ -514,6 +562,27 @@ pub fn key(ev: &KeyEvent, shared: &Shared, page_ritual: bool) -> bool {
         }
         'c' if page_ritual => {
             step(shared, K_CHORD, back);
+            true
+        }
+        'g' if page_ritual => {
+            // The register down (Shift: up); the patch's own from now on.
+            if shared.get(REG_OWN) < 0.5 {
+                let d = crate::register::Defaults::from_scope(&shared.scope);
+                edit(shared, REG_AMOUNT, (d.amount + 24).clamp(0, 48) as f32);
+                edit(shared, REG_UNIT, d.unit as f32);
+                edit(
+                    shared,
+                    REG_CEIL,
+                    (d.ceil.saturating_sub(REG_CEIL_LO)) as f32,
+                );
+                edit(shared, REG_FLOOR, d.floor as f32);
+                edit(shared, REG_OWN, 1.0);
+            }
+            nudge(shared, REG_AMOUNT, -(back as f32));
+            true
+        }
+        'u' if page_ritual => {
+            step(shared, REG_UNIT, back);
             true
         }
         'd' if page_ritual => {

@@ -307,7 +307,62 @@ pub const LP_LEVEL: usize = 6;
 pub const LP_STRIDE: usize = 7;
 pub const P4_ROWS: usize = 1 + CHANNELS * LP_STRIDE;
 
-pub const COUNT: usize = P4_BASE + P4_ROWS;
+/// 0.23 rows, appended after the 0.22 rows: REGISTER (a global
+/// transpose at note level with a ceiling and a floor), RITUAL's sink and
+/// DESCENT's register depth. Patch settings. A patch without them (every
+/// patch, set and state from before 0.23) follows the app's default
+/// register (`register::Defaults`).
+pub const P5_BASE: usize = P4_BASE + P4_ROWS;
+/// Off: the app's default register, ceiling and floor; on: the patch's
+/// own (the next four rows).
+pub const REG_OWN: usize = P5_BASE;
+/// The register in `REG_UNIT`s (`SEMITONES` -24..+24, index 24 is 0).
+pub const REG_AMOUNT: usize = P5_BASE + 1;
+/// `REG_UNITS`: semitones, octaves or scale steps.
+pub const REG_UNIT: usize = P5_BASE + 2;
+/// The ceiling (`REG_CEILS`, C2 to C8) and the floor (`REG_FLOORS`, C-1
+/// to C4): notes fold by octaves into this range.
+pub const REG_CEIL: usize = P5_BASE + 3;
+pub const REG_FLOOR: usize = P5_BASE + 4;
+/// RITUAL lowers the register through the arc by this many scale steps
+/// (`R_SINKS`), on the arcs `R_SINK_ARCS` says.
+pub const R_SINK: usize = P5_BASE + 5;
+pub const R_SINK_ARCS: usize = P5_BASE + 6;
+/// DESCENT at 100 % lowers the register by this many scale steps
+/// (`REG_DESCS`).
+pub const REG_DESC: usize = P5_BASE + 7;
+pub const P5_ROWS: usize = 8;
+
+pub const COUNT: usize = P5_BASE + P5_ROWS;
+
+pub const REG_UNITS: [&str; 3] = ["Semitones", "Octaves", "Scale steps"];
+/// The first note of `REG_CEILS` and `REG_FLOORS`.
+pub const REG_CEIL_LO: u8 = 36;
+pub const REG_FLOOR_LO: u8 = 0;
+pub const REG_CEILS: &[&str] = NOTE_NAMES.split_at(36).1.split_at(73).0;
+pub const REG_FLOORS: &[&str] = NOTE_NAMES.split_at(61).0;
+pub const R_SINKS: [&str; 7] = [
+    "Off",
+    "2 steps",
+    "3 steps",
+    "5 steps",
+    "An octave",
+    "10 steps",
+    "2 octaves",
+];
+/// Scale steps of each `R_SINKS` choice (an octave is 7 steps of a
+/// seven-note mode).
+pub const R_SINK_STEPS: [i32; 7] = [0, 2, 3, 5, 7, 10, 14];
+pub const R_SINK_ARC_NAMES: [&str; 2] = ["Fall and Tide", "Every arc"];
+pub const REG_DESCS: [&str; 6] = [
+    "Off",
+    "1 step",
+    "2 steps",
+    "3 steps",
+    "5 steps",
+    "An octave",
+];
+pub const REG_DESC_STEPS: [i32; 6] = [0, 1, 2, 3, 5, 7];
 
 /// Looper `c`'s row.
 pub const fn lp(c: usize, row: usize) -> usize {
@@ -1020,6 +1075,11 @@ const fn build_all() -> [ParamInfo; COUNT] {
     }
     t[DESCENT] =
         pct("descent", "Descent", "Descent", 0.0).help("Takes the patch down, all at once");
+    let mut i = 0;
+    while i < P5_ROWS {
+        t[P5_BASE + i] = P5_TABLE[i];
+        i += 1;
+    }
     let loops = [L1, L2, L3, L4, L5, L6];
     let mut c = 0;
     while c < CHANNELS {
@@ -1135,6 +1195,39 @@ const P3_TABLE: [ParamInfo; P3_ROWS] = [
     ParamInfo::choice("key_chord", "Chord", "Chord", &CHORDS, 0)
         .help("One key plays a dark voicing"),
     pct("key_drift", "Harmonic Drift", "Drift", 0.0).help("The chord wanders in the mode"),
+];
+
+/// The 0.23 rows (`P5_BASE`), in id order. Their defaults follow the
+/// app's default register; sink and DESCENT's register are off.
+const P5_TABLE: [ParamInfo; P5_ROWS] = [
+    ParamInfo::toggle("register_own", "Own Register", "Own", false)
+        .help("Own register, or the app default"),
+    ParamInfo::choice("register", "Register", "Register", &SEMITONES, 24)
+        .help("Moves every note up or down, in key"),
+    ParamInfo::choice("register_unit", "Register Unit", "Unit", &REG_UNITS, 0)
+        .help("Semitones, octaves or scale steps"),
+    ParamInfo::choice("register_ceiling", "Ceiling", "Ceiling", REG_CEILS, 24)
+        .help("Notes above it fold down an octave"),
+    ParamInfo::choice("register_floor", "Floor", "Floor", REG_FLOORS, 24)
+        .help("Notes below it fold up an octave"),
+    ParamInfo::choice("ritual_sink", "Ritual Sink", "Sink", &R_SINKS, 0)
+        .help("RITUAL lowers notes through the arc"),
+    ParamInfo::choice(
+        "ritual_sink_arcs",
+        "Sink Arcs",
+        "Sinks",
+        &R_SINK_ARC_NAMES,
+        0,
+    )
+    .help("The arcs that sink"),
+    ParamInfo::choice(
+        "descent_register",
+        "Descent Register",
+        "D.Reg",
+        &REG_DESCS,
+        0,
+    )
+    .help("DESCENT lowers the notes in steps"),
 ];
 
 /// The 0.20 rows (`P2_BASE`), in id order.

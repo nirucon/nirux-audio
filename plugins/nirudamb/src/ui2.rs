@@ -1000,6 +1000,7 @@ pub(crate) fn help_lines(app: bool) -> Vec<String> {
     l.push("- and =: activity down, up (Shift: back a step)".into());
     l.push("K key, O root, M mode, C chord, D drift".into());
     l.push("A hand on a fader, mute or scene comes first".into());
+    crate::register::help_lines(&mut l);
     l.push("#LOOPS (A LOOPER PER CHANNEL)".into());
     l.push("Ctrl+1..6: record, play, overdub, play".into());
     l.push("Ctrl+Shift+1..6: clear that loop".into());
@@ -1765,7 +1766,7 @@ pub fn routing_look(shared: &Shared) -> u64 {
     if crate::STANDALONE.load(Ordering::Acquire) {
         // The app's devices (their routing, activity, comings and goings).
         let mut parts = Vec::new();
-        crate::ui::setup_look(&mut parts);
+        crate::ui::setup_look(&mut parts, shared);
         for p in parts {
             h = h.wrapping_mul(31).wrapping_add(p);
         }

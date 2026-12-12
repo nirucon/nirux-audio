@@ -603,7 +603,7 @@ pub fn draw(id: u32, c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         LEARN => draw_learn(c, r, shared, pal),
         MASTER_INFO => draw_master_info(c, r, shared, pal),
         LIVE => draw_live(c, r, shared, pal),
-        SETUP => setup::draw(c, r, pal),
+        SETUP => setup::draw(c, r, shared, pal),
         i if (VOICE..VOICE + 6).contains(&i) => draw_voice(c, r, shared, pal, (i - VOICE) as usize),
         i if (CH_INFO..CH_INFO + 6).contains(&i) => {
             draw_ch_info(c, r, shared, pal, (i - CH_INFO) as usize)
@@ -1406,6 +1406,16 @@ fn draw_live(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         INK_DIM,
         &format!("METER {}", live_meter_text(sc)),
     );
+    // REGISTER (0.23): the register in force, under the meter.
+    mono(
+        c,
+        meter.right(),
+        meter.bottom() + 16.0,
+        11.0,
+        Align::Right,
+        INK_DIM,
+        &crate::ui_ritual::register_line(sc, &v),
+    );
     // Channel activity.
     for i in 0..CHANNELS {
         let x = r.x + 24.0 + i as f32 * 150.0;
@@ -1675,7 +1685,9 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
             parts.push(ui2::keymap_look(shared));
             let (pulse, lit) = live_pulse_text(sc);
             let (rit, _) = crate::ui_ritual::live_text(sc, &shared.snapshot(), true);
-            let rit = rit + &crate::ui_memory::loops_line(sc, &shared.snapshot());
+            let rit = rit
+                + &crate::ui_memory::loops_line(sc, &shared.snapshot())
+                + &crate::ui_ritual::register_line(sc, &shared.snapshot());
             parts.push(
                 pulse
                     .bytes()
@@ -1699,7 +1711,7 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
         }
         SETUP => {
             let mut parts = Vec::new();
-            setup::look(&mut parts);
+            setup::look(&mut parts, shared);
             // Let the activity lights go dark again.
             parts.push(
                 (std::time::SystemTime::now()
@@ -1842,7 +1854,7 @@ pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, r: R, shared: &Shared) -> 
                 }
             }
             if id == SETUP {
-                return setup::wheel(dy, x, y, r);
+                return setup::wheel(dy, x, y, r, shared);
             }
             if id == SCENES {
                 let l = scenes_layout(r);
@@ -2071,7 +2083,7 @@ fn click(
             }
             false
         }
-        SETUP => setup::click(x, y, r),
+        SETUP => setup::click(x, y, r, shared),
         _ => false,
     }
 }

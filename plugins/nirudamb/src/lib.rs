@@ -984,6 +984,7 @@ fn ritual_page(add: Add) {
         (R_LENGTH, "Length"),
         (R_ACTIVITY, "Activity"),
         (R_SEED, "Seed"),
+        (R_SINK, "Sink"),
     ]
     .iter()
     .enumerate()
@@ -991,17 +992,18 @@ fn ritual_page(add: Add) {
         knob(
             add,
             *p,
-            xr + wr / 3.0 * (i as f32 + 0.5),
+            xr + wr / 4.0 * (i as f32 + 0.5),
             240.0,
-            30.0,
+            28.0,
             l,
             page,
         );
     }
+    let half = (wr - 36.0) / 2.0;
     add(
         Widget::Switch {
             param: R_PLAY,
-            rect: R::new(xr + 12.0, 318.0, wr - 24.0, 22.0),
+            rect: R::new(xr + 12.0, 318.0, half, 22.0),
             label: "Ritual plays",
         },
         page,
@@ -1009,14 +1011,22 @@ fn ritual_page(add: Add) {
     add(
         Widget::Switch {
             param: R_END,
-            rect: R::new(xr + 12.0, 366.0, wr - 24.0, 22.0),
+            rect: R::new(xr + 24.0 + half, 318.0, half, 22.0),
             label: "At the end",
         },
         page,
     );
     add(
+        Widget::Switch {
+            param: R_SINK_ARCS,
+            rect: R::new(xr + 12.0, 366.0, wr - 24.0, 22.0),
+            label: "Sink on",
+        },
+        page,
+    );
+    add(
         Widget::Group {
-            rect: R::new(x0, 408.0, wfull, 144.0),
+            rect: R::new(x0, 408.0, 566.0, 144.0),
             label: "KEY",
         },
         page,
@@ -1029,17 +1039,62 @@ fn ritual_page(add: Add) {
         },
         page,
     );
-    knob(add, K_ROOT, x0 + 44.0, 506.0, 34.0, "Root", page);
-    knob(add, K_MODE, x0 + 120.0, 506.0, 34.0, "Mode", page);
-    knob(add, K_CHORD, x0 + 196.0, 506.0, 34.0, "Chord", page);
-    knob(add, K_DRIFT, x0 + 272.0, 506.0, 34.0, "Drift", page);
+    knob(add, K_ROOT, x0 + 40.0, 506.0, 28.0, "Root", page);
+    knob(add, K_MODE, x0 + 104.0, 506.0, 28.0, "Mode", page);
+    knob(add, K_CHORD, x0 + 168.0, 506.0, 28.0, "Chord", page);
+    knob(add, K_DRIFT, x0 + 232.0, 506.0, 28.0, "Drift", page);
     add(
         Widget::Display {
-            rect: R::new(x0 + 324.0, 424.0, wfull - 336.0, 120.0),
+            rect: R::new(x0 + 270.0, 424.0, 288.0, 120.0),
             id: ui_ritual::KEY_INFO,
         },
         page,
     );
+    // REGISTER (0.23): the patch's own register or the app's.
+    let xg = x0 + 572.0;
+    let wg = wfull - 572.0;
+    add(
+        Widget::Group {
+            rect: R::new(xg, 408.0, wg, 144.0),
+            label: "REGISTER",
+        },
+        page,
+    );
+    add(
+        Widget::Toggle {
+            param: REG_OWN,
+            rect: R::new(xg + 12.0, 430.0, 92.0, 24.0),
+            label: "Own",
+        },
+        page,
+    );
+    add(
+        Widget::Switch {
+            param: REG_UNIT,
+            rect: R::new(xg + 112.0, 432.0, wg - 124.0, 20.0),
+            label: "Unit",
+        },
+        page,
+    );
+    for (i, (p, l)) in [
+        (REG_AMOUNT, "Register"),
+        (REG_CEIL, "Ceiling"),
+        (REG_FLOOR, "Floor"),
+        (REG_DESC, "Descent"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        knob(
+            add,
+            *p,
+            xg + wg / 4.0 * (i as f32 + 0.5),
+            506.0,
+            24.0,
+            l,
+            page,
+        );
+    }
 }
 
 /// KIT (0.23): the PULSE kit's pads (`ui_kit`).

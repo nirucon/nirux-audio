@@ -570,6 +570,7 @@ pub fn run_loader(shared: Arc<Shared>, hand: Arc<Handoff>, factory: &'static [&'
     let mut seen_patch = 0u64;
     let mut held_banks: Vec<Arc<Bank>> = Vec::new();
     let mut pads = crate::kit::PadLoader::default();
+    let mut reg_watch = crate::register::DefaultsWatch::default();
     let mut space = SpaceState {
         built: (0, String::new(), 0),
         polls: 0,
@@ -669,6 +670,7 @@ pub fn run_loader(shared: Arc<Shared>, hand: Arc<Handoff>, factory: &'static [&'
         }
         crate::kit::loader_poll(&shared, &hand, &mut cache, &mut pads);
         crate::kit::field_poll(&shared, &hand);
+        crate::register::poll_defaults(&shared, &mut reg_watch);
         space.poll(&shared, &hand);
         resample_poll(&shared, &hand, &mut cache, &mut last);
         loops_poll(&shared, &hand, &mut loops_given);
