@@ -506,7 +506,7 @@ impl Synth {
                 self.pedal = down;
             }
             NoteKind::Cc(..) => {}
-            NoteKind::AllOff => {
+            NoteKind::AllOff { .. } => {
                 self.kill_all();
                 self.held = [false; 128];
                 self.stack_len = 0;
@@ -544,7 +544,7 @@ impl Synth {
                 self.handle(n);
             }
             NoteKind::Cc(64, x) => self.arp.set_pedal(x >= 0.5, &mut outs),
-            NoteKind::AllOff => {
+            NoteKind::AllOff { .. } => {
                 self.arp.silence(&mut outs);
                 self.play(&outs, pos);
                 outs = Outs::default();

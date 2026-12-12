@@ -102,8 +102,13 @@ pub enum NoteKind {
     Bend(f32),
     /// Controller number and value 0..1 (1 = mod wheel, 64 = sustain).
     Cc(u8, f32),
-    /// All notes off / all sound off.
-    AllOff,
+    /// All notes off (CC 123, `sound: false`: notes release and tails
+    /// ring out) or all sound off (CC 120, `sound: true`: everything stops
+    /// at once, tails too, as fast as the plugin can without a click).
+    /// A plugin with no hard stop treats both alike (`AllOff { .. }`).
+    AllOff {
+        sound: bool,
+    },
     /// Channel aftertouch (pressure), 0..1.
     Pressure(f32),
     /// Polyphonic aftertouch on one key, 0..1.
@@ -133,7 +138,8 @@ impl Note {
                 let v = ((data[2] as i32) << 7 | data[1] as i32) - 8192;
                 NoteKind::Bend(v as f32 / 8192.0)
             }
-            0xb0 if data[1] == 120 || data[1] == 123 => NoteKind::AllOff,
+            0xb0 if data[1] == 120 => NoteKind::AllOff { sound: true },
+            0xb0 if data[1] == 123 => NoteKind::AllOff { sound: false },
             0xb0 => NoteKind::Cc(data[1] & 0x7f, data[2] as f32 / 127.0),
             0xd0 => NoteKind::Pressure((data[1] & 0x7f) as f32 / 127.0),
             0xa0 => NoteKind::PolyPressure {
@@ -850,4 +856,23 @@ pub fn load_state<P: Plugin>(shared: &Shared, text: &str) -> bool {
         }
     }
     true
+}
+
+#[cfg(test)]
+mod note_tests {
+    use super::*;
+
+    #[test]
+    fn all_sound_off_and_all_notes_off_differ() {
+        let k = |d: [u8; 3]| Note::from_midi(0, d).map(|n| (n.kind, n.channel));
+        assert_eq!(
+            k([0xb3, 120, 0]),
+            Some((NoteKind::AllOff { sound: true }, 3))
+        );
+        assert_eq!(
+            k([0xb0, 123, 0]),
+            Some((NoteKind::AllOff { sound: false }, 0))
+        );
+        assert_eq!(k([0xb0, 121, 0]), Some((NoteKind::Cc(121, 0.0), 0)));
+    }
 }

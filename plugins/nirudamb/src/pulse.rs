@@ -458,6 +458,18 @@ impl Pulse {
         self.vlev = [0.0; PULSE_VOICES];
     }
 
+    /// All sound off: every voice and the drum bus's tails start afresh
+    /// (the output was faded to silence first). The pattern clock goes on.
+    pub fn flush(&mut self) {
+        for v in self.voices.iter_mut() {
+            v.reset();
+        }
+        self.fx.reset();
+        self.slot.reset();
+        self.nlive = 0;
+        self.vlev = [0.0; PULSE_VOICES];
+    }
+
     /// Stop every voice at once (panic), quickly faded.
     pub fn all_off(&mut self) {
         for v in self.voices.iter_mut() {

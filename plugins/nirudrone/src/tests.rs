@@ -708,7 +708,7 @@ fn stealing_and_chokes_do_not_click() {
         ev.push(on(secs(0.2) * k as usize + 5, 40 + k * 3));
     }
     ev.push((secs(3.2), NoteKind::Choke { key: 79 }));
-    ev.push((secs(3.5), NoteKind::AllOff));
+    ev.push((secs(3.5), NoteKind::AllOff { sound: true }));
     // Before the choke: never more than eight held notes.
     let (mut l, _) = render(&mut e, &v, &ev, secs(3.0));
     let held = e.voices.iter().filter(|v| v.active && v.gate).count();

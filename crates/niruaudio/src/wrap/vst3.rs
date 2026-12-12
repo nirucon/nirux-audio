@@ -146,7 +146,7 @@ pub fn factory<P: Plugin>() -> *mut c_void {
 // parameter per controller after their own (ids from MIDI_BASE, so a
 // plugin's own ids never move), and `process` turns changes of those back
 // into the notes CLAP delivers directly: NoteKind::Cc for CC 0 to 127
-// (AllOff for 120 and 123) and NoteKind::Bend for pitch bend. Effects
+// (AllOff for 120, sound off, and 123, notes off) and NoteKind::Bend for pitch bend. Effects
 // list none.
 
 /// The id of the first hidden controller parameter.
@@ -176,7 +176,7 @@ fn midi_slot<P: Plugin>(id: ParamID) -> Option<usize> {
 fn midi_note(slot: usize, value: f64, offset: u32) -> Option<Note> {
     let v = value.clamp(0.0, 1.0) as f32;
     let kind = match slot {
-        120 | 123 if v > 0.0 => NoteKind::AllOff,
+        120 | 123 if v > 0.0 => NoteKind::AllOff { sound: slot == 120 },
         120 | 123 => return None,
         0..=127 => NoteKind::Cc(slot as u8, v),
         MIDI_BEND => NoteKind::Bend((2.0 * v - 1.0).clamp(-1.0, 1.0)),
@@ -949,6 +949,9 @@ impl<P: Plugin> IEditControllerTrait for Vst3Plugin<P> {
     }
 
     unsafe fn getParamNormalized(&self, id: ParamID) -> ParamValue {
+        // A main-thread call the host makes with the editor closed too: a
+        // learn completed on the audio thread reaches the host here.
+        flush_dirty(&self.shared, &self.handler);
         if (id as usize) < P::params().len() {
             self.shared.normalized(id as usize) as f64
         } else if let Some(slot) = midi_slot::<P>(id) {
@@ -959,6 +962,7 @@ impl<P: Plugin> IEditControllerTrait for Vst3Plugin<P> {
     }
 
     unsafe fn setParamNormalized(&self, id: ParamID, value: ParamValue) -> tresult {
+        flush_dirty(&self.shared, &self.handler);
         if (id as usize) < P::params().len() {
             self.shared.set_normalized(id as usize, value as f32);
             kResultOk
@@ -973,6 +977,7 @@ impl<P: Plugin> IEditControllerTrait for Vst3Plugin<P> {
     unsafe fn setComponentHandler(&self, handler: *mut IComponentHandler) -> tresult {
         let h = ComRef::from_raw(handler).map(|r| Shareable(r.to_com_ptr()));
         *self.handler.lock().unwrap_or_else(|e| e.into_inner()) = h;
+        flush_dirty(&self.shared, &self.handler);
         kResultOk
     }
 
@@ -1291,6 +1296,23 @@ mod tests {
             assert_eq!(dirty.load(Ordering::SeqCst), 1);
             flush_dirty(&shared, &handler);
             assert_eq!(dirty.load(Ordering::SeqCst), 1);
+            // The audio thread (a MIDI learn): lock-free, passed on by the
+            // next main-thread call, once.
+            shared.mark_dirty_rt();
+            assert_eq!(dirty.load(Ordering::SeqCst), 1);
+            flush_dirty(&shared, &handler);
+            assert_eq!(dirty.load(Ordering::SeqCst), 2);
+            flush_dirty(&shared, &handler);
+            assert_eq!(dirty.load(Ordering::SeqCst), 2);
         }
+    }
+
+    #[test]
+    fn controller_numbers_120_and_123_differ() {
+        let off = |slot| midi_note(slot, 1.0, 0).map(|n| n.kind);
+        assert_eq!(off(120), Some(NoteKind::AllOff { sound: true }));
+        assert_eq!(off(123), Some(NoteKind::AllOff { sound: false }));
+        assert_eq!(midi_note(120, 0.0, 0), None);
+        assert_eq!(off(7), Some(NoteKind::Cc(7, 1.0)));
     }
 }

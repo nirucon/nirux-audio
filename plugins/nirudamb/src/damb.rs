@@ -186,6 +186,8 @@ const BULK: usize = 8;
 /// to -80 dB at TAIL_MAX.
 const TAIL_HOLD: f32 = 3.0;
 const TAIL_MAX: f32 = 7.0;
+/// All sound off fades the output to silence over this (seconds).
+const HUSH_S: f32 = 0.005;
 
 pub struct Damb {
     sr: f32,
@@ -284,6 +286,9 @@ pub struct Damb {
     pub stems: Option<Box<crate::stems::StemBufs>>,
     /// The first bar line in the last block (samples in), if any.
     pub bar_in_block: Option<usize>,
+    /// All sound off (CC 120): samples left of the fade to silence (0:
+    /// none), after which every voice and tail starts afresh.
+    hush: u32,
 }
 
 /// RITUAL while it runs (the decisions are in `ritual.rs`).
@@ -441,6 +446,7 @@ impl Damb {
             rit: Box::new(Rit::new()),
             stems: None,
             bar_in_block: None,
+            hush: 0,
         };
         // The room the patch starts with, here: a patch then renders the
         // same from the first block, and other rooms wait to be chosen.
@@ -1398,6 +1404,50 @@ impl Damb {
         }
     }
 
+    /// All sound off (CC 120): the notes end as in a panic, and the whole
+    /// output fades to silence in `HUSH_S`; then every channel (both
+    /// cores), PULSE and the master's delay, reverb, shimmer, freeze and
+    /// Space start afresh, so no tail rings on. Click free.
+    pub fn sound_off(&mut self) {
+        self.panic();
+        self.hush = ((HUSH_S * self.sr) as u32).max(1);
+    }
+
+    /// The fade of `sound_off` over one chunk of the output (main and
+    /// aux), and the flush when it reaches silence.
+    fn hush_chunk(
+        &mut self,
+        l: &mut [f32],
+        r: &mut [f32],
+        aux: &mut [(&mut [f32], &mut [f32])],
+        pos: usize,
+    ) {
+        let total = ((HUSH_S * self.sr) as u32).max(1) as f32;
+        let len = l.len().min(r.len());
+        for i in 0..len {
+            let left = self.hush.saturating_sub(i as u32 + 1) as f32;
+            let g = left / total;
+            l[i] *= g;
+            r[i] *= g;
+            for (al, ar) in aux.iter_mut() {
+                al[pos + i] *= g;
+                ar[pos + i] *= g;
+            }
+        }
+        self.hush = self.hush.saturating_sub(len as u32);
+        if self.hush == 0 {
+            let seed = self.seed();
+            for core in self.cores.iter_mut() {
+                for c in core.iter_mut() {
+                    c.reset(seed);
+                }
+            }
+            self.tail = false;
+            self.master.reset();
+            self.pulse.flush();
+        }
+    }
+
     fn push_ev(&mut self, c: usize, at: u32, e: Ev) {
         if self.nev[c] < MAX_EV {
             self.ev[c][self.nev[c]] = (at, e);
@@ -1512,9 +1562,13 @@ impl Damb {
             NoteKind::Bend(b) => self.send_to(&ok, at, Ev::Bend(b)),
             NoteKind::Pressure(p) => self.send_to(&ok, at, Ev::Pressure(p)),
             NoteKind::PolyPressure { value, .. } => self.send_to(&ok, at, Ev::Pressure(value)),
-            NoteKind::AllOff => {
+            NoteKind::AllOff { sound } => {
                 if global {
-                    self.panic();
+                    if sound {
+                        self.sound_off();
+                    } else {
+                        self.panic();
+                    }
                 }
             }
             NoteKind::Program(p) if global => match self.vals[PC_MODE] as usize {
@@ -1572,6 +1626,8 @@ impl Damb {
                 .data_set(TRIG_BASE + c * TRIG_WORDS + 1, 100 << 8 | 60);
         }
         self.shared.scope[scope::LEARN_TRIG].set(0.0);
+        // A learned trigger is saved data the host cannot see (lock-free).
+        self.shared.mark_dirty_rt();
         self.trig_last[c] = 1.0;
         true
     }
@@ -1657,10 +1713,14 @@ impl Damb {
 
     fn cc(&mut self, at: u32, num: u8, v: f32, bpm: f64, ok: &[bool; ROUTE_TARGETS]) {
         let global = ok[ROUTE_GLOBAL];
-        // All sound off, all notes off.
+        // All sound off (a hard stop), all notes off (tails ring).
         if num == 120 || num == 123 {
             if global {
-                self.panic();
+                if num == 120 {
+                    self.sound_off();
+                } else {
+                    self.panic();
+                }
             }
             return;
         }
@@ -1683,6 +1743,7 @@ impl Damb {
             if let Some(k) = slot {
                 self.shared
                     .data_set(base + k, ((num as u32 + 1) << 16) | (target & 0xffff));
+                self.shared.mark_dirty_rt();
             }
             self.shared.scope[scope::LEARN].set(0.0);
             return;
@@ -1947,6 +2008,9 @@ impl Damb {
                 aux,
                 pos,
             );
+            if self.hush > 0 {
+                self.hush_chunk(&mut l[pos..pos + len], &mut r[pos..pos + len], aux, pos);
+            }
             self.record(bar_at, &l[pos..pos + len], &r[pos..pos + len]);
             let db = len as f64 * bpm / 60.0 / self.sr as f64;
             self.free_beats += db;

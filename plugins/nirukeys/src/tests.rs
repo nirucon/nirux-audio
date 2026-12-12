@@ -708,7 +708,7 @@ fn all_notes_off_silences() {
             cc(0, 64, 1.0),
             on(0, 100, 1.0),
             on(0, 40, 1.0),
-            (secs(0.5), NoteKind::AllOff),
+            (secs(0.5), NoteKind::AllOff { sound: true }),
         ];
         let x = mono(&v, &ev, secs(1.5));
         assert!(db(peak(&x[secs(1.2)..])) < -90.0, "{}", INSTRUMENTS[i]);

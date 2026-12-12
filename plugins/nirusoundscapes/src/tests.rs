@@ -617,7 +617,7 @@ fn no_stuck_notes_in_any_mode() {
     let v = defaults();
     let mut e = Engine::new(SR);
     let mut ev = chord(0, &[40, 47, 52, 55]);
-    ev.push((secs(1.0), NoteKind::AllOff));
+    ev.push((secs(1.0), NoteKind::AllOff { sound: true }));
     render(&mut e, &v, &ev, secs(1.2));
     assert_eq!(e.sounding(), 0);
 }

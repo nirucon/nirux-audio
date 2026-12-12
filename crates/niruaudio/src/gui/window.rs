@@ -320,6 +320,10 @@ struct Window {
     pending_size: Option<(u32, u32)>,
     /// The background pixel set on the window.
     bg: u32,
+    /// A top-level window's title, and whether it shows the unsaved
+    /// mark now (`Editor::title_mark`).
+    title: String,
+    title_marked: bool,
     atoms: Atoms,
     /// The text this window offers as PRIMARY [0] and CLIPBOARD [1].
     selections: [Option<String>; 2],
@@ -468,6 +472,8 @@ impl Window {
             toplevel,
             pending_size: None,
             bg: if toplevel { bg } else { 0 },
+            title: String::new(),
+            title_marked: false,
             atoms,
             selections: [None, None],
             pasting: None,
@@ -525,6 +531,7 @@ impl Window {
             "_NET_WM_WINDOW_TYPE_NORMAL"
         });
         let win = w.win;
+        w.title = title.to_string();
         let _ = w.conn.change_property8(
             PropMode::REPLACE,
             win,
@@ -888,6 +895,7 @@ impl Window {
         self.clipboard();
         if self.toplevel {
             self.fullscreen();
+            self.title_mark();
         }
         if self.toplevel {
             let bg = pixel(self.editor.background());
@@ -943,6 +951,41 @@ impl Window {
         }
         let _ = self.conn.flush();
         true
+    }
+
+    /// A top-level window whose spec asks for it: " *" after the title
+    /// while the sound is not saved.
+    fn title_mark(&mut self) {
+        let Some(on) = self.editor.title_mark() else {
+            return;
+        };
+        if on == self.title_marked {
+            return;
+        }
+        self.title_marked = on;
+        let text = if on {
+            format!("{} *", self.title)
+        } else {
+            self.title.clone()
+        };
+        let _ = self.conn.change_property8(
+            PropMode::REPLACE,
+            self.win,
+            AtomEnum::WM_NAME,
+            AtomEnum::STRING,
+            text.as_bytes(),
+        );
+        let utf8 = self.conn.intern_atom(false, b"UTF8_STRING");
+        let name = self.conn.intern_atom(false, b"_NET_WM_NAME");
+        if let (Ok(Ok(u)), Ok(Ok(n))) = (utf8.map(|c| c.reply()), name.map(|c| c.reply())) {
+            let _ = self.conn.change_property8(
+                PropMode::REPLACE,
+                self.win,
+                n.atom,
+                u.atom,
+                text.as_bytes(),
+            );
+        }
     }
 
     // ------------------------------------------------------- selections

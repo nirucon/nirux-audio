@@ -361,7 +361,7 @@ fn after_random_settings_it_rings_out_within_its_declared_tail() {
             },
             Note {
                 offset: 0,
-                kind: NoteKind::AllOff,
+                kind: NoteKind::AllOff { sound: false },
                 channel: 0,
             },
         ];

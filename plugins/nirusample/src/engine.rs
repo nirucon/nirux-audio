@@ -950,7 +950,7 @@ impl Engine {
                 }
                 self.pedal = down;
             }
-            NoteKind::AllOff => self.all_off(),
+            NoteKind::AllOff { .. } => self.all_off(),
             _ => {}
         }
     }

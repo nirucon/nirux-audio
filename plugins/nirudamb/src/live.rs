@@ -521,10 +521,7 @@ pub fn run_loader(shared: Arc<Shared>, hand: Arc<Handoff>, factory: &'static [&'
                         last[STR_PULSE + i] = path.clone();
                     }
                     shared.set_string(STR_IR, &p.ir);
-                    let mut mark = shared.preset.lock().unwrap_or_else(|e| e.into_inner());
-                    mark.name = p.name.clone();
-                    mark.values = shared.snapshot();
-                    drop(mark);
+                    shared.mark_preset(&p.name);
                     seen_strings = shared.strings_gen.load(Ordering::Acquire);
                 }
             }

@@ -36,6 +36,8 @@ mod tests_021;
 #[cfg(test)]
 mod tests_021_fx;
 #[cfg(test)]
+mod tests_021_kit;
+#[cfg(test)]
 mod tests_021_stems;
 #[cfg(test)]
 mod tests_fix;
@@ -1093,6 +1095,8 @@ pub fn editor_spec() -> EditorSpec {
         pages: if app { PAGES_APP } else { PAGES_PLUGIN },
         page_tabs: TABS,
         page_slot: SCOPE_PAGE,
+        // The app's title shows " *" while the patch is not saved.
+        title_modified: app,
         widget_page: pages,
         ..Default::default()
     }

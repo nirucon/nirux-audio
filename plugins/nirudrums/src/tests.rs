@@ -969,7 +969,7 @@ fn every_map_plays_with_the_builtin_kit() {
             rig.run(&[(0, on(*key, 0.8))], 2400);
             assert_eq!(rig.e.hits, h + 1, "{} key {key}", map.name);
         }
-        rig.run(&[(0, NoteKind::AllOff)], 4800);
+        rig.run(&[(0, NoteKind::AllOff { sound: true })], 4800);
     }
 }
 

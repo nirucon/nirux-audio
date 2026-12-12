@@ -672,7 +672,7 @@ fn no_note_gets_stuck() {
                 on(0, 40),
                 on(0, 45),
                 (100, NoteKind::Choke { key: 40 }),
-                (200, NoteKind::AllOff),
+                (200, NoteKind::AllOff { sound: true }),
             ];
             render(&mut e, &v, &ev, 1000);
             assert_eq!(e.busy_voices(), 0, "{mode} {vm} all off");

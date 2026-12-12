@@ -154,6 +154,16 @@ pub struct Shared {
     /// Called after `dirty` was set, on the editor's thread (CLAP asks the
     /// host for a main-thread callback). Never called from the audio thread.
     pub on_dirty: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    /// The audio thread changed saved data itself (a MIDI learn completed):
+    /// set lock-free by `mark_dirty_rt`, taken with `dirty` by
+    /// `take_dirty` on the main thread.
+    dirty_rt: AtomicBool,
+    /// The wrapper already asked the host for a main-thread call for
+    /// `dirty_rt` (`take_rt_request`).
+    rt_asked: AtomicBool,
+    /// Data words changed since the preset was loaded or saved
+    /// (`mark_preset` clears it): `modified` shows it.
+    data_modified: AtomicBool,
 }
 
 /// A data word the editor changed (`Shared::data_edit`), or the start or
@@ -253,6 +263,9 @@ impl Shared {
             data_log: Mutex::new(Vec::new()),
             dirty: AtomicBool::new(false),
             on_dirty: Mutex::new(None),
+            dirty_rt: AtomicBool::new(false),
+            rt_asked: AtomicBool::new(false),
+            data_modified: AtomicBool::new(false),
         }
     }
 
@@ -404,14 +417,25 @@ impl Shared {
                 self.set(i, *v);
             }
         }
-        let mut p = self.preset.lock().unwrap_or_else(|e| e.into_inner());
-        p.name = name.to_string();
-        p.values = self.snapshot();
+        self.mark_preset(name);
         self.generation.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Whether the values differ from the loaded preset.
+    /// The sound now is the preset `name` (loaded or just saved): the
+    /// "modified" mark starts again from here.
+    pub fn mark_preset(&self, name: &str) {
+        let mut p = self.preset.lock().unwrap_or_else(|e| e.into_inner());
+        p.name = name.to_string();
+        p.values = self.snapshot();
+        self.data_modified.store(false, Ordering::Release);
+    }
+
+    /// Whether the sound differs from the loaded preset: a value, or a
+    /// data word changed by the editor or a learn since (`mark_dirty`).
     pub fn modified(&self) -> bool {
+        if self.data_modified.load(Ordering::Acquire) {
+            return true;
+        }
         let p = self.preset.lock().unwrap_or_else(|e| e.into_inner());
         // Kept params (`ParamInfo::keep`) belong to the session, not the
         // preset: a plugin may set them itself without marking it modified.
@@ -526,6 +550,7 @@ impl Shared {
     /// Ask the host to mark the project as changed (the editor changed
     /// saved data it cannot see). Not for the audio thread.
     pub fn mark_dirty(&self) {
+        self.data_modified.store(true, Ordering::Release);
         self.dirty.store(true, Ordering::Release);
         if let Ok(f) = self.on_dirty.lock() {
             if let Some(f) = f.as_ref() {
@@ -534,9 +559,30 @@ impl Shared {
         }
     }
 
-    /// Take the request `mark_dirty` left (the wrapper, main thread).
+    /// The audio thread changed saved data itself (a MIDI learn
+    /// completed): lock-free, no host call. The wrapper passes it on from
+    /// the main thread (`take_dirty`; CLAP asks for that call with
+    /// `take_rt_request` after the block).
+    pub fn mark_dirty_rt(&self) {
+        self.data_modified.store(true, Ordering::Release);
+        self.dirty_rt.store(true, Ordering::Release);
+    }
+
+    /// True once after `mark_dirty_rt` (until `take_dirty`): the wrapper
+    /// should ask the host for a main-thread call. Lock-free.
+    pub fn take_rt_request(&self) -> bool {
+        self.dirty_rt.load(Ordering::Acquire) && !self.rt_asked.swap(true, Ordering::AcqRel)
+    }
+
+    /// Take the request `mark_dirty` or `mark_dirty_rt` left (the wrapper,
+    /// main thread).
     pub fn take_dirty(&self) -> bool {
-        self.dirty.swap(false, Ordering::AcqRel)
+        let a = self.dirty.swap(false, Ordering::AcqRel);
+        let b = self.dirty_rt.swap(false, Ordering::AcqRel);
+        if b {
+            self.rt_asked.store(false, Ordering::Release);
+        }
+        a || b
     }
 
     /// The data as hex (8 digits per word), for the saved state.
@@ -780,6 +826,32 @@ mod tests {
                 DataEdit::End
             ]
         );
+    }
+
+    #[test]
+    fn data_edits_show_modified_until_a_preset_is_loaded_or_saved() {
+        let mut s = Shared::new(&P);
+        s.init_data(4);
+        s.apply(&[1.0, 2.0], "Init", false);
+        assert!(!s.modified());
+        // The plugin itself or a loaded state: not modified.
+        s.data_set(0, 5);
+        assert!(!s.modified());
+        // The editor changed a word: modified until saved or loaded.
+        s.data_edit(1, 9);
+        assert!(s.modified());
+        s.mark_preset("Mine");
+        assert!(!s.modified());
+        assert_eq!(s.preset_name(), "Mine");
+        // A learn on the audio thread: modified, dirty, lock-free.
+        s.mark_dirty_rt();
+        assert!(s.modified());
+        assert!(s.take_rt_request());
+        assert!(!s.take_rt_request());
+        assert!(s.take_dirty());
+        assert!(!s.take_dirty());
+        s.apply(&[1.0, 2.0], "Init", false);
+        assert!(!s.modified());
     }
 
     #[test]
