@@ -2,7 +2,8 @@
 //!   cargo run -p nirudamb --example snap -- THEME OUT.png [SCALE] [MENU]
 //! NIRUAUDIO_SNAP_PAGE=N picks the page; NIRUDAMB_SNAP_APP=1 draws the
 //! standalone app's editor (with its LIVE and SETUP pages) with an
-//! example audio and MIDI setup.
+//! example audio and MIDI setup (NIRUDAMB_SNAP_STEMS=1: stems on and
+//! a stem take running).
 use nirudamb::ui::{AppAction, AppHooks, AppState, APP};
 
 struct Example;
@@ -56,12 +57,18 @@ impl AppHooks for Example {
             input_name: "JACK system:capture_1, system:capture_2".into(),
             midi_channel: "Omni".into(),
             recording: true,
-            record_info: "REC 12:41  nirudamb-set-2026-12-11-213000.wav".into(),
+            record_info: if std::env::var_os("NIRUDAMB_SNAP_STEMS").is_some() {
+                "REC STEMS 12:41  9 FILES".into()
+            } else {
+                "REC 12:41  nirudamb-set-2026-12-11-213000.wav".into()
+            },
             clock_in: false,
             meter: "4/4".into(),
             fullscreen: false,
             xruns: 0,
             status: String::new(),
+            stems: std::env::var_os("NIRUDAMB_SNAP_STEMS").is_some(),
+            stem_float: false,
         }
     }
     fn act(&self, _a: AppAction) {}

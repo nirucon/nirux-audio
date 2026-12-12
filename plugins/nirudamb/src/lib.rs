@@ -25,6 +25,7 @@ pub mod pulse;
 pub mod ritual;
 pub mod routing;
 pub mod sampler;
+pub mod stems;
 pub mod stretch;
 #[cfg(test)]
 mod tests;
@@ -34,6 +35,8 @@ mod tests019;
 mod tests_021;
 #[cfg(test)]
 mod tests_021_fx;
+#[cfg(test)]
+mod tests_021_stems;
 #[cfg(test)]
 mod tests_fix;
 #[cfg(test)]

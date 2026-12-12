@@ -977,6 +977,8 @@ pub(crate) fn help_lines(app: bool) -> Vec<String> {
     l.push("T tap   P panic   F full screen   R ritual".into());
     if app {
         l.push("METER x/y: click for the next time signature".into());
+        l.push("RECORD: the mix, or with STEMS on (SETUP) every".into());
+        l.push("  channel, PULSE and FX return from the next bar".into());
     }
     l.push("#RITUAL AND KEY (RITUAL PAGE, KEYS OFF)".into());
     l.push("R: ritual on or off (also on LIVE, or its line)".into());
