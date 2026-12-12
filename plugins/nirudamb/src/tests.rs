@@ -1606,9 +1606,12 @@ pub(crate) mod mouse {
                 _ => {}
             }
         }
-        // (MIDI and LIVE are displays of their own.)
+        // (MIDI, LIVE and KIT are displays of their own.)
         assert!(
-            n > 0 || page == crate::PAGE_MIDI as usize || page == crate::PAGE_LIVE as usize,
+            n > 0
+                || page == crate::PAGE_MIDI as usize
+                || page == crate::PAGE_LIVE as usize
+                || page == crate::PAGE_KIT as usize,
             "page {page} has no controls"
         );
     }

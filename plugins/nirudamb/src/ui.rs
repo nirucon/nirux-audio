@@ -594,6 +594,7 @@ pub fn draw(id: u32, c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         ui2::RS_INFO => ui2::draw_rs_info(c, r, shared, pal),
         ui2::ROUTING => ui2::draw_routing(c, r, shared, pal),
         crate::ui_pulse::PULSE => crate::ui_pulse::draw(c, r, shared, pal),
+        crate::ui_kit::KIT => crate::ui_kit::draw(c, r, shared, pal),
         crate::ui_ritual::RITUAL => crate::ui_ritual::draw(c, r, shared, pal),
         i if crate::ui_memory::draw(i, c, r, shared, pal) => {}
         crate::ui_ritual::KEY_INFO => crate::ui_ritual::draw_key(c, r, shared, pal),
@@ -915,7 +916,20 @@ fn draw_ch_info(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette, chn: usize
     if (v[ch(chn, C_SOURCE)] as usize) == SRC_SAMPLE && shared.string(STR_SAMPLE + chn).is_empty() {
         line += "  Choose a WAV file for the Sample source.";
     }
-    txt(c, r.x + 4.0, r.y + 16.0, 10.0, Align::Left, pal.text, &line);
+    // 0.23: the channel's sample is not where it was.
+    let missing = (sc[scope::PAD_MISSING].get() as u32) >> (8 + chn) & 1 == 1;
+    if missing {
+        line += "  SAMPLE MISSING: G on the KIT page finds it again.";
+    }
+    txt(
+        c,
+        r.x + 4.0,
+        r.y + 16.0,
+        10.0,
+        Align::Left,
+        if missing { RED } else { pal.text },
+        &line,
+    );
     // Evolve: where the five walks are now.
     let labels = ["filter", "level", "pan", "drive", "tremor"];
     for k in 0..5 {
@@ -1595,6 +1609,7 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
         ui2::RS_INFO => ui2::rs_info_look(shared),
         ui2::ROUTING => ui2::routing_look(shared) ^ ui2::gen(),
         crate::ui_pulse::PULSE => crate::ui_pulse::look(shared) ^ drag,
+        crate::ui_kit::KIT => crate::ui_kit::look(shared),
         crate::ui_ritual::RITUAL | crate::ui_ritual::KEY_INFO => {
             crate::ui_ritual::look(id, shared) ^ gen
         }
@@ -1708,6 +1723,7 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
                 gen,
                 shared.strings_gen.load(Ordering::Acquire),
                 q(sc[b + 2].get(), 1.0),
+                sc[scope::PAD_MISSING].get() as u64,
             ];
             for k in 0..5 {
                 parts.push(q(sc[b + 3 + k].get(), 80.0));
@@ -1754,6 +1770,7 @@ pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, r: R, shared: &Shared) -> 
                 return b;
             }
         }
+        crate::ui_kit::KIT => return crate::ui_kit::mouse(ev, x, y, r, shared),
         i if crate::ui_memory::look(i, shared).is_some() => {
             return crate::ui_memory::mouse(i, ev, x, y, r, shared).unwrap_or(false);
         }
@@ -2254,12 +2271,19 @@ fn poll_entry(shared: &Shared) {
 // ---------------------------------------------------------------- keys
 
 pub fn key(ev: &KeyEvent, shared: &Shared) -> bool {
+    // A pad's name being typed (0.23) takes every key.
+    if crate::ui_kit::typing() {
+        return crate::ui_kit::key(ev, shared, page(shared), ui2::keys_on());
+    }
     if let Some(taken) = ui2::key(ev, shared) {
         return taken;
     }
     let p = page(shared);
     let keys = ui2::keys_on();
     if crate::ui_memory::key(ev, shared, p, keys) {
+        return true;
+    }
+    if crate::ui_kit::key(ev, shared, p, keys) {
         return true;
     }
     let base = if ev.base != 0 { ev.base } else { ev.sym };
@@ -2390,7 +2414,8 @@ pub fn help(id: u32, x: f32, y: f32, r: R, shared: &Shared) -> Option<String> {
             return crate::ui_memory::help(i, x, y, r)
         }
         ui2::ROUTING => return ui2::routing_help(x, y, r),
-        crate::ui_pulse::PULSE => return crate::ui_pulse::help(x, y, r),
+        crate::ui_pulse::PULSE => return crate::ui_pulse::help(x, y, r, shared),
+        crate::ui_kit::KIT => return crate::ui_kit::help(x, y, r, shared),
         ui2::RS_INFO => "Resample: record into a channel as a loop",
         ui2::IN_INFO => "The audio input: level and gate",
         MIX if ui2::picker_open() => "Click a sound to load it",

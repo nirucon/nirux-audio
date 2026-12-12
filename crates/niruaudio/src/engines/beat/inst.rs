@@ -287,6 +287,10 @@ pub struct Inst {
     pub rate: f64,
     pub smp_env: f32,
     pub smp_k: f32,
+    /// The part of the sample slice this hit plays (`smp_lo..smp_hi`);
+    /// equal (the default): the whole slice. A round robin layer.
+    pub smp_lo: usize,
+    pub smp_hi: usize,
     /// Output trim of the voice type.
     pub trim: f32,
     // Add-on blocks (all off for the 0.3.0 types).
@@ -477,6 +481,8 @@ impl Inst {
             rate: 1.0,
             smp_env: 1.0,
             smp_k: 1.0,
+            smp_lo: 0,
+            smp_hi: 0,
             trim: 0.5,
             post_f: Filt::default(),
             crk: 0.0,
@@ -784,6 +790,11 @@ impl Inst {
         if !self.active {
             return;
         }
+        let sample = if self.smp_hi > self.smp_lo {
+            &sample[self.smp_lo.min(sample.len())..self.smp_hi.min(sample.len())]
+        } else {
+            sample
+        };
         let g_all = self.gain * self.trim;
         for o in out.iter_mut() {
             if self.tick == 0 {

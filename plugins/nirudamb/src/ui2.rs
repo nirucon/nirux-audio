@@ -617,6 +617,20 @@ pub fn keymap_help(km: &Keymap, x: f32, y: f32, shared: &Shared) -> Option<Strin
                 ));
             }
         }
+        // 0.23: PULSE's live keys name their pads.
+        let pn = v[P_NOTES] as usize;
+        if pn > 0 {
+            let root = NOTE_ROOT_KEYS[pn.min(NOTE_ROOT_KEYS.len() - 1)];
+            if n >= root && ((n - root) as usize) < PULSE_VOICES {
+                let p = (n - root) as usize;
+                return Some(format!(
+                    "{}: PULSE pad {} {}",
+                    NOTE_NAMES[n as usize],
+                    p + 1,
+                    crate::kit::pad_name(shared, p)
+                ));
+            }
+        }
         let chans: Vec<String> = (0..CHANNELS)
             .filter(|c| {
                 let lo = v[ch(*c, C_KEY_LO)] as u8;
@@ -1009,6 +1023,7 @@ pub(crate) fn help_lines(app: bool) -> Vec<String> {
     l.push("FILL: the fill pattern on the next bar; VAR: variation".into());
     l.push("PULSE Notes: eight keys play the voices live".into());
     l.push("Output: Main, Main+Own or Own (PULSE's own out)".into());
+    crate::kit::help_lines(&mut l);
     l.push("#MIDI".into());
     l.push("CC 1 wheel, CC 64 sustain, CC 120/123 panic".into());
     l.push("Program change: patch or scene (SCENES page)".into());

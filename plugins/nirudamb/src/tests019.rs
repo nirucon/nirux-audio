@@ -480,6 +480,7 @@ fn stretch_moves_through_the_sample_slower() {
         r: sweep,
         rate: SR,
         path: "sweep".into(),
+        ..Default::default()
     });
     let crossings = |x: &[f32]| x.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
     let mut counts = Vec::new();

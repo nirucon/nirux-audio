@@ -2207,6 +2207,12 @@ impl Damb {
         let n = out_l.len().min(CHUNK);
         let from = if self.recording {
             0
+        } else if buf.now {
+            // A field recording (0.23) starts at once.
+            self.recording = true;
+            buf.used = 0;
+            self.shared.scope[scope::RS_STATE].set(live::RS_RECORDING);
+            0
         } else {
             match bar_at {
                 Some(o) => {
@@ -2218,7 +2224,10 @@ impl Damb {
                 None => return,
             }
         };
-        let src = (self.vals[RS_SOURCE] as usize).min(RS_SOURCES.len() - 1);
+        let src = buf
+            .src
+            .unwrap_or(self.vals[RS_SOURCE] as usize)
+            .min(RS_SOURCES.len() - 1);
         for i in from..n {
             if buf.used >= buf.want || buf.used >= buf.l.len() {
                 break;

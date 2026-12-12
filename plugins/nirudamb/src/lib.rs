@@ -12,6 +12,7 @@
 //! channel. The engines are the suite's own (see `niruaudio::engines`).
 pub mod ambience;
 pub mod app;
+pub mod audiofile;
 pub mod channel;
 pub mod chop;
 pub mod clockin;
@@ -1042,8 +1043,17 @@ fn ritual_page(add: Add) {
 }
 
 /// KIT (0.23): the PULSE kit's pads (`ui_kit`).
+/// KIT (0.23): PULSE's pads, their names, samples and edits, and the kit
+/// tools (`ui_kit`).
 fn kit_page(add: Add) {
-    let _ = add;
+    let x0 = CHEEK_W + 10.0;
+    add(
+        Widget::Display {
+            rect: R::new(x0, 96.0, WIDTH_PX - 2.0 * x0, 456.0),
+            id: ui_kit::KIT,
+        },
+        PAGE_KIT,
+    );
 }
 
 /// LOOPS: a row per looper, its display (state, where it is, the
@@ -1285,6 +1295,10 @@ impl Plugin for NiruDamb {
         // The Input source and Resample: the track's audio, with no
         // latency (REAPER feeds an instrument's input like an effect's).
         true
+    }
+    /// 0.23: the preview hears every format a pad loads.
+    fn decode_preview(path: &std::path::Path) -> Option<(Vec<Vec<f32>>, u32)> {
+        audiofile::decode(path).ok()
     }
     fn scope_len() -> usize {
         SCOPE_LEN
