@@ -24,6 +24,13 @@
   write over it, and without DUB a hand comes first. Stored in the patch.
 - NIRUDAMB: the LOOPS and DESCENT pages, with F1 help for both. A channel's
   stem (0.21) includes its looper.
+- Kit: a page tab's name too wide for its tab (NIRUDAMB's DESCENT) is set
+  tighter and smaller instead of running under the lamp.
+- Gate: pluginval's per-test watchdog is 3 minutes instead of 30 seconds.
+  On the shared CI runner, with every plugin gated at once, NIRUSAMPLE's
+  processing at 192 kHz and 16-sample blocks sometimes went past 30
+  seconds and failed the run. Real-time safety is still checked by the
+  gate's own realtime and cpu checks.
 
 ## 0.21.0 (2026-12-12)
 

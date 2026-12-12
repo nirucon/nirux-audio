@@ -176,6 +176,13 @@ fn run_pluginval(tool: &Path, dist: &Path, slug: &str, name: &str, out: &Path, o
             "--strictness-level",
             "10",
             "--skip-gui-tests",
+            // pluginval's watchdog: a test with no word for 30 s (its
+            // default) fails. A shared CI runner gating every plugin at
+            // once took longer on NIRUSAMPLE at 192 kHz with 16-sample
+            // blocks; real-time safety is the gate's own realtime and cpu
+            // checks, not this.
+            "--timeout-ms",
+            "180000",
             "--sample-rates",
             "44100,48000,96000,192000",
             "--block-sizes",
