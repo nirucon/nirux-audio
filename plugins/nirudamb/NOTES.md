@@ -474,7 +474,7 @@ and dust creep in, the pitch wanders and the level sinks.
   both sides are the same), each side as differences from the sample
   before, deflated and written as base64 text in the state's slot
   `loopN`. A loop of noise at the longest (32 s stereo at 48 kHz) takes
-  about 8.5 MB of text, a quiet or mono loop much less; a loop whose text
+  about 8 MB of text, a quiet or mono loop much less; a loop whose text
   would pass 12 MB is not kept and the LCD says so. The loader asks the
   engine for a copy when a loop changed (at once after it was recorded,
   then at most every 20 seconds while it wears or is overdubbed, so a
