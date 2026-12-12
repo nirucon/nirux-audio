@@ -1017,3 +1017,55 @@ fn factory_brightness_at_the_default() {
     }
     assert!(bad.is_empty(), "outside the brightness window: {bad:?}");
 }
+
+/// A patch change while a key is held, to a patch whose rule differs (its
+/// key's root): the held key is played again once in the new patch, and
+/// let go, nothing is left sounding (0.23: the rule's move and the
+/// patch's retrigger both voiced it, one note hung).
+#[test]
+fn a_patch_change_under_a_held_key_leaves_nothing_hung() {
+    let _alone = crate::tests::alone();
+    for prog in 1..12u8 {
+        let mut p = instance(SR);
+        let v = defaults();
+        let mut l = vec![0.0; 256];
+        let mut r = vec![0.0; 256];
+        let ev = |kind| Note {
+            offset: 37,
+            kind,
+            channel: 0,
+        };
+        let mut run = |p: &mut NiruDamb, notes: &[Note]| {
+            p.damb
+                .process(&v, &Transport::default(), notes, &mut l, &mut r, &mut []);
+        };
+        run(
+            &mut p,
+            &[ev(NoteKind::On {
+                key: 48,
+                velocity: 0.8,
+            })],
+        );
+        for _ in 0..8 {
+            run(&mut p, &[]);
+        }
+        run(&mut p, &[ev(NoteKind::Program(prog))]);
+        for _ in 0..40 {
+            run(&mut p, &[]);
+        }
+        run(
+            &mut p,
+            &[ev(NoteKind::Off {
+                key: 48,
+                velocity: 0.0,
+            })],
+        );
+        for _ in 0..((SR * 30.0) as usize / 256) {
+            run(&mut p, &[]);
+        }
+        for c in 0..CHANNELS {
+            let n = p.shared.scope[scope::CH + c * scope::CH_STRIDE + 2].get();
+            assert_eq!(n, 0.0, "program {prog}: channel {} holds {n} notes", c + 1);
+        }
+    }
+}

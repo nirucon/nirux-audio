@@ -1120,6 +1120,12 @@ impl Damb {
         if rule == self.rule {
             return;
         }
+        if self.retrigger {
+            // A patch change in this chunk cleared the note map: the next
+            // chunk plays the held keys again with the new rule (moving
+            // them here as well would start them twice and leave one hung).
+            return;
+        }
         let old = self.rule;
         self.rule = rule;
         if old.identity() && rule.identity() {
