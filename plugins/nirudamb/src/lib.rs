@@ -14,11 +14,11 @@ pub mod app;
 pub mod channel;
 pub mod clockin;
 pub mod damb;
-pub mod fx;
 pub mod descent;
+pub mod fx;
 pub mod harmony;
-pub mod looper;
 pub mod live;
+pub mod looper;
 pub mod master;
 pub mod masterfx;
 pub mod names;
@@ -27,6 +27,7 @@ pub mod pulse;
 pub mod ritual;
 pub mod routing;
 pub mod sampler;
+pub mod stems;
 pub mod stretch;
 #[cfg(test)]
 mod tests;
@@ -36,6 +37,10 @@ mod tests019;
 mod tests_021;
 #[cfg(test)]
 mod tests_021_fx;
+#[cfg(test)]
+mod tests_021_kit;
+#[cfg(test)]
+mod tests_021_stems;
 #[cfg(test)]
 mod tests_022;
 #[cfg(test)]
@@ -1175,6 +1180,8 @@ pub fn editor_spec() -> EditorSpec {
         pages: if app { PAGES_APP } else { PAGES_PLUGIN },
         page_tabs: TABS,
         page_slot: SCOPE_PAGE,
+        // The app's title shows " *" while the patch is not saved.
+        title_modified: app,
         widget_page: pages,
         ..Default::default()
     }

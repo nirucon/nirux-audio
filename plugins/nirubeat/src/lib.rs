@@ -412,7 +412,7 @@ impl NiruBeat {
                         });
                     }
                 }
-                NoteKind::AllOff => {
+                NoteKind::AllOff { .. } => {
                     for v in 0..VOICES {
                         self.push(Ev {
                             off,

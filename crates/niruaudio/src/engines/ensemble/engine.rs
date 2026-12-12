@@ -1121,7 +1121,7 @@ impl Engine {
                 }
             }
             NoteKind::Pressure(_) | NoteKind::PolyPressure { .. } | NoteKind::Program(_) => {}
-            NoteKind::AllOff => {
+            NoteKind::AllOff { .. } => {
                 self.stack_len = 0;
                 for s in self.slots.iter_mut() {
                     s.down = false;

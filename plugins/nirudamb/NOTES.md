@@ -206,7 +206,9 @@ Patch change (automation, the editor) loads the patch as usual.
   any parameter (the last one moved). Learned controllers belong to the rig,
   not the patch: a patch change keeps them.
 * **MIDI channel**: Omni or 1 to 16.
-* **All Sound Off / All Notes Off** (CC 120, 123) work as panic.
+* **All Notes Off** (CC 123) works as panic: the notes end and the
+  tails ring out. **All Sound Off** (CC 120) also fades everything to
+  silence within 5 ms and clears every tail.
 * **R**: RITUAL on or off (LIVE and RITUAL pages, KEYS off).
 * **Keyboard**: velocity (per channel sensitivity), pitch bend (two
   semitones, all channels), mod wheel (opens each channel's filter by up
@@ -260,6 +262,27 @@ engine with the LIVE and SETUP pages:
   8 scene, T tap, P panic, F full screen.
 * **Record**: the master out to a 32-bit float WAV in `~/Music/NIRUDAMB/`
   from a lock-free ring (a writer thread does the file I/O).
+* **Stems** (0.21, SETUP: RECORD STEMS ON, 24-bit or 32-bit float):
+  RECORD then writes a session folder `~/Music/NIRUDAMB/<time> <patch>/`:
+  `00 Mix.wav`, `01 Ch1 <source>.wav` to `06 ...`, `07 PULSE.wav` and
+  `08 FX Return.wav`, all stereo, all starting on the same sample: the
+  first bar line after RECORD on the app's clock, so they drop onto a bar
+  in REAPER at the session's tempo. `session.txt` holds the tempo (and
+  says when it changed during the take), the time signature, the key
+  (KEY's root and mode, or "free"), the patch and set, the rate, the
+  format and the files. A channel stem is the channel post fader (its old
+  patch's tail included) whatever its Output says, PULSE post fader
+  likewise, and FX Return the master's delay and reverb returns with
+  Shimmer Down and a reverb Freeze. The master bus (distortion,
+  modulation, Space, sweep, tremolo, tape, wow and flutter, hiss,
+  Darkness, width, limiter) is in the mix only, so the stems do not sum
+  to the mix exactly (with a flat master bus they do, to -120 dB). The
+  engine fills its stem buffers only while a take is armed; the audio
+  thread copies each block into one preallocated lock-free ring (18
+  samples a frame, about ten seconds) and never blocks or allocates; a
+  writer thread converts and writes, fixes the headers on stop, and a
+  full disk ends the take cleanly (LIVE says so). Lost frames are counted
+  on LIVE and in `session.txt`. `--stems` starts a take at launch.
 * **Session**: everything (patch, edits, scenes, set list, learned
   controllers) is saved every few seconds and on exit to
   `~/.config/nirux-audio/nirudamb/session.state` and restored at start;
@@ -269,7 +292,7 @@ engine with the LIVE and SETUP pages:
 ```text
 nirudamb [--no-gui] [--backend auto|jack|alsa|null] [--device ID]
          [--buffer FRAMES] [--midi all|none|"Client: Port"]
-         [--set FILE] [--record FILE.wav] [--list-devices] [--list-midi]
+         [--set FILE] [--record FILE.wav] [--stems] [--list-devices] [--list-midi]
 ```
 
 ## 0.19: more to play
@@ -443,6 +466,7 @@ and dust creep in, the pitch wanders and the level sinks.
   Panic stops them (they keep the loop: PLAY plays it again).
 * MIX shows a looper in use under its channel's fader, LIVE next to its
   channel.
+* A channel's stem (the app's RECORD STEMS) includes its looper.
 * The app keeps the loops with its session (`loop-N.wav` in its config
   folder) and brings them back stopped. In a plugin the loops are not kept
   in the project: the host's state would grow by about 12 MB per loop.
@@ -616,6 +640,21 @@ the budget line was not changed). A channel that is muted or silent for a quarte
 of a second skips its engines. The default patch (three channels) costs
 well under that. No latency.
 
+The channel FX slot's Spectral Freeze (0.21) spreads each 2048-point frame
+over the 512 samples after it, 10.7 ms later than before (the wet signal
+already came 43 ms late): at 64-frame blocks Frozen Hymn's p99 block cost
+went from about 24 to 42 % to 14.5 to 20 % of a block, the slot alone from
+15.5 to 24 % to 3.6 to 5.2 %. RITUAL and KEY cost nothing measurable: a
+few comparisons per 64 samples, and the fades are one multiply in the
+channel's output loop.
+
+The loopers, DESCENT and the gestures (0.22) leave the gate's numbers
+where they were (default 9.15 %, Ceremony of Ash 14.25 % of an othala
+core, against 9.24 % and 14.20 % in 0.21): a looper that is empty costs a
+comparison per block, one that plays about a stereo filter and an
+interpolated read per sample, and DESCENT a pass over at most eight
+values per 64 samples while it is above 0.
+
 ## Tests
 
 The 0.19.0 audit's findings (`tests_fix.rs`): every patch holds a chord
@@ -696,9 +735,17 @@ plugged in again (it reconnected), recording to WAV.
   (released notes keep up to 60 s of release, the reverb up to about 20 s).
   The old warning (-31 dBFS 8 s later) was PULSE playing on with the gate's
   playing transport; the gate now listens with the transport stopped.
-* CC120 (all sound off) is treated like CC123 (all notes off): notes
-  release and tails ring out. The kit maps both to the same event; a host
-  reset is the hard flush.
-* Spectral Freeze (a channel FX) still costs one 2048-point frame every
-  512 samples in one block: at 64-frame blocks p99 is about 25 % in Frozen
-  Hymn.
+* A learn made on the audio thread reaches a VST3 host as a changed
+  project when the host next calls in (with the editor closed there is no
+  timer of our own); CLAP hosts get it at once.
+* LV2 builds keep no data words (the wrapper has no state extension), so
+  there is no dirty flag to raise there.
+* The master Freeze still works its spectral frame in one block (the
+  channel FX slot's Spectral Freeze spreads it).
+* The loops are not stored in a plugin's project (about 12 MB each); the
+  app keeps them. A host that sets a looper to Play or Overdub while it
+  holds no loop gets that value back, and the looper stays silent and
+  shows EMPTY until it records.
+* A gesture moves its knob through the parameter, as a hand would: the
+  host records it when it writes automation. The host's own automation
+  of that knob counts as a hand: the gesture waits while it moves.

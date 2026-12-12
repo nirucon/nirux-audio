@@ -20,6 +20,8 @@ use niruaudio::plugin::Transport;
 
 /// The longest slice the bus takes at once (the reverb's limit).
 pub const SLICE: usize = 256;
+/// Samples of FX return `fx_tap` holds (a `process` call is one chunk).
+const FX_TAP: usize = 4096;
 /// Wow and flutter read around this many milliseconds back.
 const WOW_MS: f32 = 3.0;
 const WOW_LEN: usize = 4096;
@@ -63,6 +65,13 @@ pub struct Master {
     pub peak: [f32; 2],
     a: [[f32; SLICE]; 2],
     pub x: Box<crate::masterfx::MasterFx>,
+    /// 0.21: the app records stems: `fx_tap` gets the FX return (the
+    /// delay and reverb returns with Shimmer Down and a reverb Freeze) of
+    /// the last `process`.
+    pub stem_on: bool,
+    pub fx_tap: [Vec<f32>; 2],
+    fx_dry: Box<[[f32; SLICE]; 2]>,
+    fx_at: usize,
 }
 
 impl Master {
@@ -109,6 +118,10 @@ impl Master {
             meter: [0.0; 2],
             peak: [0.0; 2],
             a: [[0.0; SLICE]; 2],
+            stem_on: false,
+            fx_tap: [vec![0.0; FX_TAP], vec![0.0; FX_TAP]],
+            fx_dry: Box::new([[0.0; SLICE]; 2]),
+            fx_at: 0,
             x: Box::new(crate::masterfx::MasterFx::new(sr)),
         }
     }
@@ -170,6 +183,7 @@ impl Master {
         while start < n {
             let len = (n - start).min(SLICE);
             let beat0 = beats + start as f64 * bpm / 60.0 / self.sr as f64;
+            self.fx_at = start;
             self.slice(
                 v,
                 t,
@@ -258,6 +272,11 @@ impl Master {
             ..FxParams::default()
         };
         self.x.shimmer_in(v, k, bl, br);
+        if self.stem_on {
+            // The FX return (stems): what the returns add from here on.
+            self.fx_dry[0][..n].copy_from_slice(ml);
+            self.fx_dry[1][..n].copy_from_slice(mr);
+        }
         let [ra, rb] = &mut self.a;
         ra[..n].fill(0.0);
         rb[..n].fill(0.0);
@@ -284,6 +303,13 @@ impl Master {
             }
         }
         self.x.freeze(v, 1, &ra[..n], &rb[..n], ml, mr);
+        if self.stem_on && self.fx_at + n <= FX_TAP {
+            let at = self.fx_at;
+            for i in 0..n {
+                self.fx_tap[0][at + i] = ml[i] - self.fx_dry[0][i];
+                self.fx_tap[1][at + i] = mr[i] - self.fx_dry[1][i];
+            }
+        }
         // Distortion.
         let dist = self.gains[2].to(p(DIST).min(1.0), k);
         if dist > 1e-4 {

@@ -2,7 +2,9 @@
 //! loopers, DESCENT and the gestures. A child of `damb`, so it reaches the
 //! engine's own state; nothing here allocates or locks.
 use super::*;
-use crate::descent::{self, GestPhase, GestRun, Map, DESC_SLOTS, GEST_POINTS, GEST_SLOTS, GEST_WORDS};
+use crate::descent::{
+    self, GestPhase, GestRun, Map, DESC_SLOTS, GEST_POINTS, GEST_SLOTS, GEST_WORDS,
+};
 use crate::looper::{self, Looper, Phase, Settings};
 
 /// Learned controllers: looper `c` pressed (`LEARN_LOOP + c`) or cleared
@@ -126,11 +128,10 @@ impl Damb {
                     Phase::Stopped => self.mem.loops[c].play(),
                     Phase::Recording => self.mem.loops[c].close(),
                     Phase::Empty | Phase::Armed => {
-                        // Nothing to play yet.
+                        // Nothing to play yet: it stays silent (and shows
+                        // EMPTY). The value stands as set: a host that
+                        // sets it gets it back, with or without audio.
                         self.mem.loops[c].clear();
-                        self.mem.seen[c] = looper::L_EMPTY;
-                        self.perform(lp(c, LP_STATE), looper::L_EMPTY as f32);
-                        continue;
                     }
                     _ => {}
                 },
@@ -152,7 +153,9 @@ impl Damb {
     pub(super) fn loop_press(&mut self, c: usize) {
         let st = self.vals[lp(c, LP_STATE)] as usize;
         let ph = self.mem.loops[c].phase;
+        let empty = !self.mem.loops[c].has_loop() && st != looper::L_RECORD;
         let next = match st {
+            _ if empty => looper::L_RECORD,
             looper::L_EMPTY => looper::L_RECORD,
             looper::L_RECORD if ph == Phase::Recording => {
                 self.mem.loops[c].close();
@@ -198,7 +201,7 @@ impl Damb {
     /// The loopers for one chunk: their sources are the channel (its
     /// post-fader output), the input, or the mix before the master bus;
     /// they play into the mix and the channel's sends and own output.
-    pub(super) fn loops_chunk(&mut self, len: usize) -> bool {
+    pub(super) fn loops_chunk(&mut self, len: usize, pos: usize, stems_on: bool) -> bool {
         if !self.loops_live() {
             return false;
         }
@@ -251,6 +254,13 @@ impl Damb {
                 self.own[c][0][i] += a;
                 self.own[c][1][i] += b;
             }
+            // The app's stems: a loop is part of its channel's stem.
+            if let Some(st) = self.stems.as_mut().filter(|_| stems_on) {
+                for i in 0..len {
+                    st.l[c][pos + i] += ol[i];
+                    st.r[c][pos + i] += or[i];
+                }
+            }
         }
         sound
     }
@@ -278,10 +288,10 @@ impl Damb {
     pub(super) fn desc_block(&mut self) {
         let d = &mut self.mem.desc;
         let mut changed = false;
-        for k in 0..DESC_SLOTS {
+        for (k, word) in d.words.iter_mut().enumerate().take(DESC_SLOTS) {
             let w = self.shared.data_get(DESC_BASE + k);
-            changed |= w != d.words[k];
-            d.words[k] = w;
+            changed |= w != *word;
+            *word = w;
         }
         if changed || !d.map.user {
             d.map = descent::mapping(&d.words, &self.vals);
@@ -336,7 +346,8 @@ impl Damb {
             let at = gest_header(k) + 1 + j / 4;
             let sh = (j % 4) * 8;
             let w = self.shared.data_get(at);
-            self.shared.data_set(at, (w & !(0xff << sh)) | (v as u32) << sh);
+            self.shared
+                .data_set(at, (w & !(0xff << sh)) | (v as u32) << sh);
         };
         match from {
             Some(l) if l != i => {
@@ -558,7 +569,11 @@ impl Damb {
                 Phase::Cued => 4.0,
                 Phase::Stopped => 5.0,
             };
-            let wait = if self.mem.waiting >> c & 1 == 1 { 1.0 } else { ph };
+            let wait = if self.mem.waiting >> c & 1 == 1 {
+                1.0
+            } else {
+                ph
+            };
             sc[scope::LOOP_PHASE + c].set(wait);
             sc[scope::LOOP_POS + c].set(l.progress());
             sc[scope::LOOP_PASS + c].set(l.passes.min(9999) as f32);

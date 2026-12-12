@@ -608,7 +608,7 @@ impl Engine {
                 }
                 self.sustain = down;
             }
-            NoteKind::AllOff => {
+            NoteKind::AllOff { .. } => {
                 self.arp.reset();
                 self.keys_down = [false; 128];
                 self.sustain = false;

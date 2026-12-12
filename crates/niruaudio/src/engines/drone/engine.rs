@@ -653,7 +653,7 @@ impl Engine {
                     }
                 }
             }
-            NoteKind::AllOff => {
+            NoteKind::AllOff { .. } => {
                 for v in self.voices.iter_mut() {
                     v.down = false;
                     v.steal();

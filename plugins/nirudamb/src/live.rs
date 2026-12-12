@@ -525,10 +525,7 @@ pub fn run_loader(shared: Arc<Shared>, hand: Arc<Handoff>, factory: &'static [&'
                         last[STR_PULSE + i] = path.clone();
                     }
                     shared.set_string(STR_IR, &p.ir);
-                    let mut mark = shared.preset.lock().unwrap_or_else(|e| e.into_inner());
-                    mark.name = p.name.clone();
-                    mark.values = shared.snapshot();
-                    drop(mark);
+                    shared.mark_preset(&p.name);
                     seen_strings = shared.strings_gen.load(Ordering::Acquire);
                 }
             }
@@ -623,9 +620,9 @@ fn loops_poll(shared: &Shared, hand: &Handoff, given: &mut u32) {
     let Some(mut inbox) = hand.lock_inbox() else {
         return;
     };
-    for c in 0..CHANNELS {
-        if want >> c & 1 == 1 && inbox.loops[c].is_none() {
-            inbox.loops[c] = Some(crate::looper::LoopBuf::new(sr));
+    for (c, slot) in inbox.loops.iter_mut().enumerate() {
+        if want >> c & 1 == 1 && slot.is_none() {
+            *slot = Some(crate::looper::LoopBuf::new(sr));
             *given |= 1 << c;
         }
     }

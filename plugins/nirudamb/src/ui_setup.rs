@@ -18,6 +18,9 @@ pub(crate) struct SetupLayout {
     pub(crate) table: R,
     pub(crate) chan: R,
     pub(crate) clock: R,
+    /// 0.21: RECORD STEMS on or off, and the stems' format.
+    pub(crate) stems: R,
+    pub(crate) stem_format: R,
 }
 
 /// Rows in each list and table.
@@ -51,6 +54,13 @@ pub(crate) fn setup_layout(r: R) -> SetupLayout {
         clock: R::new(
             right + 220.0,
             r.y + 326.0,
+            r.right() - 24.0 - right - 220.0,
+            30.0,
+        ),
+        stems: R::new(right, r.y + 366.0, 200.0, 30.0),
+        stem_format: R::new(
+            right + 220.0,
+            r.y + 366.0,
             r.right() - 24.0 - right - 220.0,
             30.0,
         ),
@@ -413,11 +423,33 @@ pub(crate) fn draw(c: &mut Canvas, r: R, pal: &Palette) {
         "FOLLOW MIDI CLOCK",
         10.0,
     );
+    key_cap(
+        c,
+        l.stems,
+        st.stems.then_some(pal.accent),
+        if st.stems {
+            "RECORD STEMS: ON"
+        } else {
+            "RECORD STEMS: OFF"
+        },
+        10.0,
+    );
+    key_cap(
+        c,
+        l.stem_format,
+        None,
+        if st.stem_float {
+            "STEMS: 32-BIT FLOAT"
+        } else {
+            "STEMS: 24-BIT"
+        },
+        10.0,
+    );
     if !st.status.is_empty() {
         mono(
             c,
             l.table.x,
-            l.chan.bottom() + 24.0,
+            l.stems.bottom() + 18.0,
             9.5,
             Align::Left,
             AMBER,
@@ -427,7 +459,7 @@ pub(crate) fn draw(c: &mut Canvas, r: R, pal: &Palette) {
     mono(
         c,
         l.table.x,
-        l.chan.bottom() + 42.0,
+        l.stems.bottom() + 34.0,
         9.0,
         Align::Left,
         INK_DIM,
@@ -436,7 +468,7 @@ pub(crate) fn draw(c: &mut Canvas, r: R, pal: &Palette) {
     mono(
         c,
         l.table.x,
-        l.chan.bottom() + 56.0,
+        l.stems.bottom() + 48.0,
         9.0,
         Align::Left,
         INK_DIM,
@@ -451,6 +483,8 @@ pub(crate) fn look(parts: &mut Vec<u64>) {
         st.buffer as u64,
         st.xruns,
         st.clock_in as u64,
+        st.stems as u64,
+        st.stem_float as u64,
         st.devices.len() as u64,
         st.status.len() as u64,
         st.audio.len() as u64,
@@ -573,6 +607,14 @@ pub(crate) fn click(x: f32, y: f32, r: R) -> bool {
         app(AppAction::ClockIn);
         return true;
     }
+    if l.stems.contains(x, y) {
+        app(AppAction::Stems);
+        return true;
+    }
+    if l.stem_format.contains(x, y) {
+        app(AppAction::StemFormat);
+        return true;
+    }
     false
 }
 
@@ -594,6 +636,10 @@ pub(crate) fn help(x: f32, y: f32, r: R) -> &'static str {
         "The MIDI channel NIRUDAMB listens to"
     } else if l.clock.contains(x, y) {
         "Take the tempo from incoming MIDI clock"
+    } else if l.stems.contains(x, y) {
+        "RECORD also writes each channel, PULSE and the FX return"
+    } else if l.stem_format.contains(x, y) {
+        "The stems' sample format: 24-bit or 32-bit float"
     } else {
         "Audio output, audio input and MIDI devices"
     }

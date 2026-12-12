@@ -340,3 +340,55 @@ fn a_learned_pedal_presses_a_looper_and_no_longer_sustains() {
     // The keys held do not sustain with this pedal down.
     assert!(!p.damb.cores[p.damb.active][0].sustain);
 }
+
+#[test]
+fn a_playing_loop_is_in_its_channels_stem() {
+    let mut p = instance(SR);
+    let mut v = one_channel();
+    let mut b = 0.3;
+    buffer(&mut p, 0);
+    play(&mut p, &v, &[on(50)], secs(1.0), 120.0, &mut b);
+    v[lp(0, LP_STATE)] = looper::L_RECORD as f32;
+    v[lp(0, LP_BARS)] = 0.0;
+    play(&mut p, &v, &[], secs(5.0), 120.0, &mut b);
+    assert_eq!(p.damb.mem.loops[0].phase, Phase::Playing);
+    // The channel muted: what is left in its stem is the loop.
+    v[ch(0, C_MUTE)] = 1.0;
+    play(&mut p, &v, &[], secs(1.0), 120.0, &mut b);
+    p.damb.stems = Some(Box::new(crate::stems::StemBufs::new()));
+    p.damb.stems.as_mut().unwrap().on = true;
+    let (mut l, mut r) = ([0.0f32; 256], [0.0f32; 256]);
+    let (mut stem, mut other) = (0.0f32, 0.0f32);
+    for _ in 0..200 {
+        p.damb
+            .process(&v, &host(120.0, b), &[], &mut l, &mut r, &mut []);
+        b += 256.0 * 120.0 / 60.0 / SR as f64;
+        let s = p.damb.stems.as_ref().unwrap();
+        stem = stem.max(s.l[0][..256].iter().fold(0.0f32, |m, x| m.max(x.abs())));
+        for k in 1..CHANNELS {
+            other = other.max(s.l[k][..256].iter().fold(0.0f32, |m, x| m.max(x.abs())));
+        }
+    }
+    assert!(stem > 0.01, "{stem}");
+    assert_eq!(other, 0.0);
+}
+
+#[test]
+fn play_set_on_an_empty_looper_stands_silent_and_a_press_records() {
+    // (A host's value comes back as set, with or without audio: CLAP's
+    // flush and process agree.)
+    let mut p = instance(SR);
+    let mut v = one_channel();
+    let mut b = 0.0;
+    buffer(&mut p, 1);
+    v[lp(1, LP_STATE)] = looper::L_PLAY as f32;
+    play(&mut p, &v, &[], secs(0.5), 120.0, &mut b);
+    assert_eq!(p.damb.vals[lp(1, LP_STATE)] as usize, looper::L_PLAY);
+    assert_eq!(p.damb.mem.loops[1].phase, Phase::Empty);
+    assert_eq!(p.damb.shared.scope[scope::LOOP_PHASE + 1].get(), 0.0);
+    assert_eq!(p.damb.mem.loops[1].peak, 0.0);
+    let s = &p.damb.shared.scope[scope::LOOP_PRESS];
+    s.set((1u32 << 1) as f32);
+    play(&mut p, &v, &[], 256, 120.0, &mut b);
+    assert_eq!(p.damb.vals[lp(1, LP_STATE)] as usize, looper::L_RECORD);
+}

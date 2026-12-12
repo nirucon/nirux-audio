@@ -347,7 +347,10 @@ mod tests {
         let mut out = [(0u16, 0.0f32); DESC_SLOTS];
         let n = target(&v, &m, 0.0, &mut out);
         for &(id, x) in &out[..n] {
-            assert!((x - v[id as usize]).abs() < 1e-3 * (PARAMS[id as usize].max - PARAMS[id as usize].min).max(1.0));
+            assert!(
+                (x - v[id as usize]).abs()
+                    < 1e-3 * (PARAMS[id as usize].max - PARAMS[id as usize].min).max(1.0)
+            );
         }
         target(&v, &m, 1.0, &mut out);
         for (k, (id, d)) in m.iter().enumerate() {

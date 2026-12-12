@@ -294,7 +294,6 @@ impl Looper {
         }
     }
 
-
     /// Fold the recording's tail over its head, so the seam does not click.
     fn seal(&mut self) {
         let (len, seam) = (self.rec_len, self.seam);
@@ -675,7 +674,10 @@ mod tests {
         // A fade (FADE_S), no click, then silence.
         let f = (FADE_S * SR) as usize + 2;
         assert!(o[f..].iter().all(|v| *v == 0.0));
-        let steps = o.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        let steps = o
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max);
         assert!(steps < 0.1, "{steps}");
         assert_eq!(lp.phase, Phase::Stopped);
         lp.play();

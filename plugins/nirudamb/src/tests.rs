@@ -744,8 +744,10 @@ fn presets_are_complete_and_unique() {
             .filter_map(|item| item.split_once('='))
             .filter_map(|(k, _)| niruaudio::param::find(&PARAMS, k))
             .any(|i| SCENE2_IDS.contains(&i));
+        // (0.22's DESCENT and gesture words are left out: a patch
+        // without them has the factory mapping and no gestures.)
         let want = if scene2 {
-            DATA_LEN
+            DATA_021_LEN
         } else if text.contains("pulse_scenes") {
             SCENE2_BASE
         } else {

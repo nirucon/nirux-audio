@@ -93,6 +93,10 @@ pub struct AppState {
     pub fullscreen: bool,
     pub xruns: u64,
     pub status: String,
+    /// 0.21 stems: RECORD records every channel, PULSE and the FX return
+    /// too (SETUP), as 32-bit float (else 24-bit).
+    pub stems: bool,
+    pub stem_float: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -119,6 +123,9 @@ pub enum AppAction {
     Fullscreen,
     /// The next time signature in `METERS` (the LIVE page).
     Meter,
+    /// SETUP: record stems on or off, and their format.
+    Stems,
+    StemFormat,
 }
 
 /// The time signatures the app offers, in the order a click steps them.
@@ -612,14 +619,15 @@ fn draw_mix(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
     let v = shared.snapshot();
     let l = mix_layout(r);
     let sc = &shared.scope;
-    // A looper in use: its state under the channel's fader.
+    // A looper in use: its state between the channel's plate and its
+    // fader.
     for (i, s) in l.strips.iter().enumerate() {
         let (w, col) = crate::ui_memory::loop_word(sc, &v, i);
         if w != "EMPTY" && !w.is_empty() {
             mono(
                 c,
-                s.fader.cx(),
-                s.fader.bottom() + 12.0,
+                s.plate.cx(),
+                s.plate.bottom() + 6.0,
                 8.0,
                 Align::Center,
                 col.unwrap_or(INK_DIM),
@@ -1168,7 +1176,11 @@ const LEARN_EXTRA: [(&str, u32); 16] = [
 ];
 
 fn target_name(t: u32) -> String {
-    if let Some((n, _)) = LEARN_TARGETS.iter().chain(LEARN_EXTRA.iter()).find(|(_, id)| *id == t) {
+    if let Some((n, _)) = LEARN_TARGETS
+        .iter()
+        .chain(LEARN_EXTRA.iter())
+        .find(|(_, id)| *id == t)
+    {
         return n.to_string();
     }
     PARAMS
@@ -1437,8 +1449,9 @@ fn draw_live(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         mono(
             c,
             r.right() - 24.0,
-            r.bottom() - 70.0,
-            11.0,
+            // On the NEXT line: the keyboard strip covers the old spot.
+            r.y + 150.0,
+            13.0,
             Align::Right,
             RED,
             &st.record_info,
@@ -1507,6 +1520,8 @@ fn live_buttons(st: &AppState) -> [(String, bool); 6] {
         (
             if st.recording {
                 "STOP REC".into()
+            } else if st.stems {
+                "RECORD STEMS".into()
             } else {
                 "RECORD".into()
             },

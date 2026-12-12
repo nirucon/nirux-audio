@@ -1015,8 +1015,8 @@ const fn build_all() -> [ParamInfo; COUNT] {
         t[P3_BASE + i] = P3_TABLE[i];
         i += 1;
     }
-    t[DESCENT] = pct("descent", "Descent", "Descent", 0.0)
-        .help("Takes the patch down, all at once");
+    t[DESCENT] =
+        pct("descent", "Descent", "Descent", 0.0).help("Takes the patch down, all at once");
     let loops = [L1, L2, L3, L4, L5, L6];
     let mut c = 0;
     while c < CHANNELS {

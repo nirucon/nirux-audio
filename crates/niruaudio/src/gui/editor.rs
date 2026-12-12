@@ -231,6 +231,9 @@ pub struct EditorSpec {
     /// a display id, only that display is drawn and hit (the header still
     /// works). Displays on `MODAL_PAGE` are shown only then.
     pub modal: Option<ModalFn>,
+    /// A standalone app's window title ends in " *" while the sound
+    /// differs from its saved preset (`Shared::modified`).
+    pub title_modified: bool,
 }
 
 /// `EditorSpec::modal`.
@@ -690,6 +693,12 @@ impl Editor {
     }
 
     /// A display edits a text field (`Shared::text_focus`).
+    /// For a window title: `Some(modified)` when the spec asks for the
+    /// unsaved mark (`EditorSpec::title_modified`).
+    pub fn title_mark(&self) -> Option<bool> {
+        self.spec.title_modified.then(|| self.shared.modified())
+    }
+
     pub fn shared_text_focus(&self) -> bool {
         self.shared.text_focused()
     }
@@ -1857,10 +1866,7 @@ impl Editor {
         ) {
             Ok(_) => {
                 self.reload_user();
-                let mut mark = self.shared.preset.lock().unwrap_or_else(|e| e.into_inner());
-                mark.name = name.to_string();
-                mark.values = self.shared.snapshot();
-                drop(mark);
+                self.shared.mark_preset(name);
                 self.flash("SAVED");
             }
             Err(_) => self.flash("COULD NOT SAVE"),
@@ -3605,16 +3611,27 @@ impl Editor {
             let on = k == page;
             button(&mut c, br, &pal, hover == Some(k), on);
             lamp(&mut c, br.x + 10.0, br.cy(), 2.8, &pal, on);
+            // A name too wide for its tab (many pages): tighter, then
+            // smaller, clear of the lamp. One that fits draws as always.
+            let label = name.to_uppercase();
+            let room = br.w - 20.0;
+            let (mut size, mut sp) = (9.5f32, 0.8f32);
+            if c.text_width(Face::Sans, size, &label, sp) > room {
+                sp = 0.0;
+                while size > 7.0 && c.text_width(Face::Sans, size, &label, sp) > room {
+                    size -= 0.5;
+                }
+            }
             c.text_spaced(
                 Face::Sans,
-                9.5,
+                size,
                 br.cx() + 6.0,
-                br.cy() - 6.0,
+                br.cy() - size * 0.63,
                 Align::Center,
                 if on { pal.text } else { pal.label },
                 1.0,
-                &name.to_uppercase(),
-                0.8,
+                &label,
+                sp,
             );
         }
     }

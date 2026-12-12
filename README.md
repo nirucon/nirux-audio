@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.20.0, thirty-two plugins and the NIRUMASTERLAB and NIRUDAMB apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.22.0, thirty-two plugins and the NIRUMASTERLAB and NIRUDAMB apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 
@@ -740,6 +740,31 @@ gives PULSE its own output, and makes undo cover steps, scenes, routing
 and learn. The app runs once per user, routes keyboards on one MIDI page
 and fits a small window tile.
 
+0.21 brings RITUAL: switched on, the patch plays itself for 10 to 40
+minutes, moving between its scenes, fading channels and PULSE in and out
+and moving the harmony over a long arc (rise, arc, plateau, fall or
+tide), the same every time with the same seed, and you play on top: a
+hand on a fader, mute or scene comes first. KEY puts every channel, PULSE
+and the keyboard in a root and mode (aeolian, phrygian, locrian, harmonic
+minor, phrygian dominant, hungarian minor, double harmonic and more),
+with dark chord voicings from one key and a slow harmonic drift. The app
+records stems, and Spectral Freeze costs far less at small buffers.
+
+0.22 gives every channel a decaying memory looper (LOOPS): it records the
+channel, the input or the mix from the bar line and plays it in step,
+and every pass wears the loop a little more, like tape (the highs go,
+wow, flutter, hiss and dust creep in, the pitch wanders), unless Hold
+keeps it. DESCENT is one knob, or an expression pedal, that takes a patch
+down: darker, further away, thinner and more worn, with a mapping made
+from each patch or your own. Gestures record DESCENT or any knob over 1
+to 8 bars and play it back as a loop.
+
+![NIRUDAMB, the RITUAL page](docs/screenshots/nirudamb-ritual.png)
+
+![NIRUDAMB, the LOOPS page](docs/screenshots/nirudamb-loops.png)
+
+![NIRUDAMB, the DESCENT page](docs/screenshots/nirudamb-descent.png)
+
 ![NIRUDAMB, the LIVE page of the app](docs/screenshots/nirudamb-live.png)
 
 **The app** (`nirudamb`, in the menu as NIRUDAMB) is the same instrument
@@ -752,6 +777,13 @@ scene, the tempo), tap tempo or MIDI clock, a panic button, full screen,
 recording the set to WAV in `~/Music/NIRUDAMB`, and the last session back
 when it starts. The same patch and set list files work in the app and in
 REAPER, so you choose on the night.
+
+With RECORD STEMS on (SETUP), RECORD writes a session folder instead: the
+mix, each channel, PULSE and the FX return as stereo WAV files (24-bit or
+32-bit float), all starting on the same bar line, and a `session.txt` with
+the tempo, time signature, key and patch, ready to drop onto a bar in
+REAPER. The master bus stages are in the mix only, so the stems do not sum
+to it exactly.
 
 ## NIRUMASTERLAB
 

@@ -1,5 +1,80 @@
 # Changelog
 
+## 0.22.0 (2026-12-12)
+
+- NIRUDAMB: decaying memory loopers, one per channel (the new LOOPS page).
+  A looper records its channel, the audio input or the mix from the next
+  bar line for 1 to 8 bars and plays it in step with the bars; every pass
+  wears it a little more (Decay, and the Wear: Tape, Dust, Drown or Ghost:
+  the highs go, wow and flutter grow, hiss and dust creep in, the pitch
+  wanders, the level sinks), unless Hold is on. Record, overdub, play,
+  stop and clear on the page, with Ctrl+1 to 6 (Ctrl+Shift clears), or
+  from a pedal or controller learned with a right-click (the sustain pedal
+  too). The loopers belong to the rig and play on through patch changes;
+  MIX and LIVE show them. The app keeps the loops with its session; in a
+  plugin they are not stored (see NOTES). Buffers are made by the loader
+  when a looper first records; the audio thread never allocates.
+- NIRUDAMB: DESCENT, one macro that takes the patch down: darker, further
+  away, thinner and more worn. Each patch gets a mapping made from itself,
+  or its own (ASSIGN, turn the knobs, DONE). DESCENT never edits a
+  parameter, and at 0 a patch sounds exactly as before. Learnable for an
+  expression pedal.
+- NIRUDAMB: gestures. Four per patch record DESCENT, or any knob, over 1
+  to 8 bars and play it as a loop in step with the bars; DUB lets a hand
+  write over it, and without DUB a hand comes first. Stored in the patch.
+- NIRUDAMB: the LOOPS and DESCENT pages, with F1 help for both. A channel's
+  stem (0.21) includes its looper.
+
+## 0.21.0 (2026-12-12)
+
+- NIRUDAMB: RITUAL. One switch (on the new RITUAL page, or R on the
+  RITUAL and LIVE pages) lets the patch play on its own for 10 to 40
+  minutes: in four-bar phrases it moves between the patch's scenes,
+  fades channels and PULSE in and out over two to eight bars and moves
+  the harmony within the key, following an arc (Rise, Arc, Plateau,
+  Fall, Tide) and an Activity amount. The same seed gives the same
+  ritual; a jump in the host's timeline lands on it. It can hold a root
+  or a chord in the key itself, and at the end hold, repeat or go to the
+  next patch. A fader, mute or scene moved by hand (on screen, learned
+  MIDI or keyswitch) comes first for two phrases. In a host it follows
+  the transport; in the app its own clock. The page shows the arc, the
+  playhead, the next change and each fade; LIVE has a RITUAL line. Every
+  factory patch has a ritual setup; it is off until switched on.
+- NIRUDAMB: KEY. Root, mode (Aeolian, Dorian, Phrygian, Locrian, Harmonic
+  minor, Phrygian dominant, Hungarian minor, Double harmonic, Octatonic,
+  Dark five), Snap or Ignore for keys off the scale, dark chord voicings
+  from the mode (Fifth, Triad, Sus, Seventh, Cluster, Open, Abyss) and a
+  slow harmonic Drift that RITUAL drives when it runs. Channels, PULSE's
+  tuned voices and the keyboard follow. Off by default: old patches and
+  projects play exactly as before. All of it can be MIDI learned.
+- NIRUDAMB: the Spectral Freeze FX slot spreads each frame's FFT work
+  over the following blocks instead of doing it in one. The sound is the
+  same, 10.7 ms later (the wet signal already came 43 ms late); at 64
+  frame blocks Frozen Hymn's p99 block cost fell from about 24 to 42 %
+  to 14.5 to 20 %, the slot alone from 15.5 to 24 % to 3.6 to 5.2 %.
+- Kit: CC 120 (All Sound Off) is now its own message, apart from CC 123
+  (All Notes Off). In NIRUDAMB, CC 123 lets the notes go and the tails
+  ring as before; CC 120 fades everything to silence in 5 ms and clears
+  every tail (reverb, delay, Space, Freeze, PULSE's bus). The other
+  instruments stop at once on both, as before.
+- Kit: the unsaved mark (`*` in the LCD, and in the app's title) now also
+  follows data edits (PULSE steps, scenes, routing) and MIDI learn, and a
+  learn made on the audio thread reaches the host as a changed project
+  (CLAP through a main-thread callback, VST3 when the host next calls in,
+  also with the editor closed).
+- NIRUDAMB app: stem recording. With RECORD STEMS on (SETUP; 24-bit or
+  32-bit float, remembered), RECORD writes `~/Music/NIRUDAMB/<time>
+  <patch>/` with the mix, channels 1 to 6, PULSE and the FX return as
+  stereo WAV files that all start on the first bar line after RECORD, and
+  a `session.txt` (tempo and whether it changed, time signature, key,
+  patch, set, rate, format, files). One lock-free ring from the audio
+  thread, a writer thread for the disk, lost frames counted, a full disk
+  ends the take cleanly; `--stems` records from the start. Tests: each
+  stem nulls against the channel's (and PULSE's) own output, stems sum to
+  the mix within -120 dB with a flat master bus, the take starts on the
+  bar with every file the same length, both formats are valid WAV,
+  `session.txt`, and no allocation on the audio thread while recording.
+
 ## 0.20.0 (2026-12-11)
 
 Phase 2 of the NIRUDAMB 0.19.0 audit.

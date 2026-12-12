@@ -309,6 +309,22 @@ A plugin whose presets carry data words it does not want replaced when a
 preset is chosen (NIRUBEAT: a kit is sounds, patterns load from their own
 menu) returns false from `Plugin::presets_load_data()`.
 
+Data words the editor changes go through `Shared::data_edit`: an undo
+step and the host's "project changed" (CLAP `mark_dirty`, VST3
+`setDirty`), and `Shared::modified` (the LCD's `*`) stays true until a
+preset is loaded or saved (`Shared::mark_preset`). A word the plugin sets
+itself on the audio thread that the user would want saved (a MIDI learn)
+calls `Shared::mark_dirty_rt`: lock-free; CLAP asks for a main-thread call
+after the block, VST3 passes it on from the controller's next main-thread
+call (the editor's timer, `getParamNormalized`, `setParamNormalized`).
+LV2 builds carry no data words (the wrapper has no state extension: only
+control ports, which the host tracks itself), so there is nothing to mark.
+
+MIDI: CC 120 (All Sound Off) arrives as `NoteKind::AllOff { sound: true }`
+and CC 123 (All Notes Off) as `NoteKind::AllOff { sound: false }`. A
+plugin that can stop its tails at once does so for `sound: true`; others
+match `AllOff { .. }` and treat both alike.
+
 More in 0.14: a top-level window takes files dropped from a file
 manager (XDND version 5, `text/uri-list`): `Shared::take_drops` gives
 the absolute paths and where they were dropped (logical pixels), and

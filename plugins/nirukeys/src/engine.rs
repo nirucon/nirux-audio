@@ -305,7 +305,7 @@ impl Engine {
             NoteKind::Cc(67, x) => self.soft = x,
             NoteKind::Cc(1, x) => self.mod_wheel = x,
             NoteKind::Cc(..) => {}
-            NoteKind::AllOff => self.all_off(v),
+            NoteKind::AllOff { .. } => self.all_off(v),
         }
     }
 

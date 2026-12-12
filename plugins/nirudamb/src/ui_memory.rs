@@ -129,7 +129,11 @@ pub fn draw_loop(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette, k: usize)
     if pk > 0.0 {
         let db = (20.0 * pk.max(1e-6).log10()).max(-60.0);
         let n = (db + 60.0) / 60.0;
-        c.rect(R::new(bar.x, bar.bottom() + 2.0, bar.w * n, 2.0), GREEN, 0.7);
+        c.rect(
+            R::new(bar.x, bar.bottom() + 2.0, bar.w * n, 2.0),
+            GREEN,
+            0.7,
+        );
     }
     let st = v[lp(k, LP_STATE)] as usize;
     for (i, b) in loop_buttons(r).iter().enumerate() {
@@ -267,7 +271,13 @@ pub fn draw_desc(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
     txt(c, r.x + 12.0, r.y + 26.0, 13.0, Align::Left, INK, title);
     let asg = assigning();
     let [b0, b1] = desc_buttons(r);
-    key_cap(c, b0, asg.then_some(RED), if asg { "DONE" } else { "ASSIGN" }, 9.0);
+    key_cap(
+        c,
+        b0,
+        asg.then_some(RED),
+        if asg { "DONE" } else { "ASSIGN" },
+        9.0,
+    );
     key_cap(c, b1, None, "FACTORY", 9.0);
     if asg {
         txt(
@@ -292,7 +302,11 @@ pub fn draw_desc(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         c.rect(R::new(bx, y + 7.0, bw, 6.0), Rgb(20, 19, 18), 1.0);
         c.rect(R::new(bx + bw * 0.5, y + 4.0, 1.0, 12.0), INK_DIM, 0.8);
         let w = bw * 0.5 * d.abs();
-        let x = if d >= 0.0 { bx + bw * 0.5 } else { bx + bw * 0.5 - w };
+        let x = if d >= 0.0 {
+            bx + bw * 0.5
+        } else {
+            bx + bw * 0.5 - w
+        };
         c.rect(R::new(x, y + 7.0, w, 6.0), pal.accent, 0.9);
         mono(
             c,
@@ -324,7 +338,9 @@ pub fn desc_look(shared: &Shared) -> u64 {
     }
     let mut h = (sc[scope::DESC_AMOUNT].get() * 1000.0) as u64;
     for k in 0..DESC_SLOTS {
-        h = h.wrapping_mul(31).wrapping_add(shared.data_get(DESC_BASE + k) as u64);
+        h = h
+            .wrapping_mul(31)
+            .wrapping_add(shared.data_get(DESC_BASE + k) as u64);
     }
     h = h.wrapping_mul(31).wrapping_add(shared.generation());
     h ^ (assigning() as u64) << 40
@@ -359,7 +375,9 @@ fn lanes(r: R) -> [Lane; GEST_SLOTS] {
             target: R::new(r.x + 10.0, y + 6.0, 190.0, h - 12.0),
             bars: R::new(r.x + 206.0, y + 6.0, 60.0, h - 12.0),
             curve: R::new(r.x + 274.0, y + 4.0, bx - r.x - 284.0, h - 8.0),
-            buttons: std::array::from_fn(|i| R::new(bx + i as f32 * (bw + 4.0), y + 8.0, bw, h - 16.0)),
+            buttons: std::array::from_fn(|i| {
+                R::new(bx + i as f32 * (bw + 4.0), y + 8.0, bw, h - 16.0)
+            }),
         }
     })
 }
@@ -387,7 +405,11 @@ fn gest_learn_poll(shared: &Shared) {
         }
         g.target = Some(id);
         gest_set(shared, k, g);
-        shared.set_status(&format!("GESTURE {}: {}", k + 1, PARAMS[id].name.to_uppercase()));
+        shared.set_status(&format!(
+            "GESTURE {}: {}",
+            k + 1,
+            PARAMS[id].name.to_uppercase()
+        ));
         *l = None;
     }
 }
@@ -432,7 +454,9 @@ pub fn draw_gest(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         c.rrect(l.curve, 3.0, Rgb(8, 8, 9), 1.0);
         if g.recorded || state == 2 {
             let base = GEST_BASE + k * GEST_WORDS + 1;
-            let words: Vec<u32> = (0..GEST_WORDS - 1).map(|w| shared.data_get(base + w)).collect();
+            let words: Vec<u32> = (0..GEST_WORDS - 1)
+                .map(|w| shared.data_get(base + w))
+                .collect();
             let pts: Vec<(f32, f32)> = (0..descent::GEST_POINTS)
                 .map(|i| {
                     let y = descent::point(&words, i) as f32 / 255.0;
@@ -451,7 +475,11 @@ pub fn draw_gest(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         }
         let labels = [
             "REC",
-            if state == 3 || state == 4 { "STOP" } else { "PLAY" },
+            if state == 3 || state == 4 {
+                "STOP"
+            } else {
+                "PLAY"
+            },
             "DUB",
             "CLEAR",
         ];
@@ -476,7 +504,9 @@ pub fn gest_look(shared: &Shared) -> u64 {
     gest_learn_poll(shared);
     let mut h = shared.generation();
     for k in 0..GEST_SLOTS {
-        h = h.wrapping_mul(31).wrapping_add(sc[scope::GEST_STATE + k].get() as u64);
+        h = h
+            .wrapping_mul(31)
+            .wrapping_add(sc[scope::GEST_STATE + k].get() as u64);
         h = h
             .wrapping_mul(31)
             .wrapping_add((sc[scope::GEST_POS + k].get() * 300.0) as u64);

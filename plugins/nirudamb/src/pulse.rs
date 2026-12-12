@@ -372,6 +372,9 @@ pub struct Pulse {
     /// PULSE's own output (the PULSE aux port), one chunk, and the
     /// gliding gains to the main mix and to it.
     pub own: [Vec<f32>; 2],
+    /// PULSE post fader whatever its Output (the app's PULSE stem), one
+    /// chunk.
+    pub tap: [Vec<f32>; 2],
     to_main: f32,
     to_own: f32,
     /// `Shared::data_gen` when the current bar's pattern was read.
@@ -422,6 +425,7 @@ impl Pulse {
             show_bars: 0.0,
             grid: Meter::default(),
             own: [vec![0.0; CHUNK], vec![0.0; CHUNK]],
+            tap: [vec![0.0; CHUNK], vec![0.0; CHUNK]],
             to_main: 1.0,
             to_own: 0.0,
             data_gen: 0,
@@ -451,6 +455,18 @@ impl Pulse {
         *self.prev = BarPat::none(i64::MIN);
         self.nlive = 0;
         self.quiet = u32::MAX;
+        self.vlev = [0.0; PULSE_VOICES];
+    }
+
+    /// All sound off: every voice and the drum bus's tails start afresh
+    /// (the output was faded to silence first). The pattern clock goes on.
+    pub fn flush(&mut self) {
+        for v in self.voices.iter_mut() {
+            v.reset();
+        }
+        self.fx.reset();
+        self.slot.reset();
+        self.nlive = 0;
         self.vlev = [0.0; PULSE_VOICES];
     }
 
@@ -597,6 +613,8 @@ impl Pulse {
         let n = main.0.len().min(CHUNK);
         self.own[0][..n].fill(0.0);
         self.own[1][..n].fill(0.0);
+        self.tap[0][..n].fill(0.0);
+        self.tap[1][..n].fill(0.0);
         let pos0 = self.pos;
         self.pos += n as u64;
         let was = self.running;
@@ -976,6 +994,7 @@ impl Pulse {
         }
         let (m1, o1) = (self.to_main, self.to_own);
         let [ol, or] = &mut self.own;
+        let [tl, tr] = &mut self.tap;
         let (sa_amt, sb_amt) = (vals[P_SEND_A] * 0.01, vals[P_SEND_B] * 0.01);
         let (ml, mr) = main;
         let (al, ar) = sa;
@@ -994,6 +1013,8 @@ impl Pulse {
             mr[i] += r * gm;
             ol[i] = l * go;
             or[i] = r * go;
+            tl[i] = l;
+            tr[i] = r;
             al[i] += l * sa_amt;
             ar[i] += r * sa_amt;
             xl[i] += l * sb_amt;
