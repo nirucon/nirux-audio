@@ -156,7 +156,7 @@ pub struct Channel {
     muted: bool,
     vel: [f32; 128],
     latched: bool,
-    sustain: bool,
+    pub(crate) sustain: bool,
     /// One-shot releases: (key, samples left).
     shots: [(u8, u32); 16],
     pitch: i32,

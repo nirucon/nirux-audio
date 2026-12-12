@@ -408,6 +408,82 @@ Heart, Clank) follow the key unless they play a sample. Held keys are
 voiced again when the key, chord or drift changes, so nothing hangs. All
 KEY rows can be MIDI learned.
 
+## Loops, DESCENT and gestures (0.22)
+
+### Decaying loopers
+
+Every channel has a looper (the LOOPS page, a row each). It records the
+channel (after its fader), the audio input or the whole mix, from the next
+bar line, for 1, 2, 4 or 8 bars (halved until it fits in 32 seconds), then
+plays it in step with the bars. On every pass the loop is written back a
+little worn, like a tape loop: the highs go, wow and flutter grow, hiss
+and dust creep in, the pitch wanders and the level sinks.
+
+* **Decay** (0 to 100 %): how much each pass wears it (0: the loop stays
+  as recorded). **Wear**: Tape (highs, wow and a little hiss), Dust
+  (crackle and hiss), Drown (dark fast, the pitch sinks) or Ghost (the
+  level fades, the highs stay longer). **Hold** stops the wear where it
+  is.
+* **Records**: Channel, Input or Mix (the mix before the master bus, the
+  loops themselves left out). **Level**, and the loop plays through the
+  channel's two sends, so it sits in the same space.
+* The buttons: REC (from the next bar; a second press while it records
+  ends the loop at the next bar line), PLAY, DUB (what the source plays is
+  added as the loop goes round, held below clipping), STOP and CLEAR (with
+  a short fade). A click elsewhere on the row presses it: record, then
+  play, overdub, play.
+* **Keys**: Ctrl+1 to Ctrl+6 press looper 1 to 6 on any page,
+  Ctrl+Shift+1 to 6 clear it; on the LOOPS page (KEYS off) 1 to 6 and
+  Shift+1 to 6.
+* **Pedals and MIDI**: right-click a row, then press a pedal or move a
+  controller: it presses that looper (right-click CLEAR: it clears it).
+  The sustain pedal can be learned this way; it then no longer holds
+  notes.
+* The loopers belong to the rig: a patch change keeps them playing.
+  Panic stops them (they keep the loop: PLAY plays it again).
+* MIX shows a looper in use under its channel's fader, LIVE next to its
+  channel.
+* The app keeps the loops with its session (`loop-N.wav` in its config
+  folder) and brings them back stopped. In a plugin the loops are not kept
+  in the project: the host's state would grow by about 12 MB per loop.
+  To keep one, Resample the master (it hears the loops) into a channel:
+  a channel's sample is kept with the patch.
+* A loop's buffer is made by the loader the first time its looper
+  records (12 MB at 48 kHz), so an instance that never loops costs no
+  memory; the audio thread never allocates.
+
+### DESCENT
+
+One knob (the DESCENT page; learnable like any knob, for an expression
+pedal) that takes the patch down: at 100 % every parameter of its mapping
+moves by its depth (a share of the knob's travel). The factory mapping is
+made from the patch: Darkness, Distance, the reverb return, tape and wow
+up, the two lowest sounding channels' filters closing and the highest one
+thinning out. A patch can have its own: ASSIGN, turn the knobs to where
+DESCENT at 100 % should take them, DONE (the knobs go back; up to eight,
+the largest moves first). FACTORY goes back to the made mapping. Keys on
+the page (KEYS off): - and = DESCENT down and up, A assign or done, F
+factory.
+
+DESCENT never edits a parameter: its offsets are laid over the values the
+sound engines read and taken off again, so the patch, its scenes, undo and
+the host's automation keep their own values, and DESCENT at 0 sounds
+exactly as before.
+
+### Gestures
+
+Four gestures per patch record a knob's movement over 1, 2, 4 or 8 bars
+from the next bar line (128 points) and play it as a loop in step with the
+bars, by moving the knob (the host sees it). A gesture plays DESCENT
+unless another knob is chosen (click its name, then move the knob). REC,
+PLAY or STOP, DUB (while it plays, a hand on the knob writes over the
+points it passes) and CLEAR; without DUB a hand on the knob comes first
+and the gesture waits a bar after it lets go. Right-click a lane to learn
+a pedal or controller for it (record, then play and stop). Keys on the
+page (KEYS off): 1 to 4 (record, play, stop), Shift+1 to 4 clear. Gestures
+are stored in the patch; one left playing plays again when the patch
+loads.
+
 ## PULSE, the rhythm channel
 
 A seventh strip on MIX: a play light, the pattern and the beat in the bar,

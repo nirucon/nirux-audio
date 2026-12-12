@@ -68,6 +68,10 @@ pub const LEARN_SCENE_BACK: u32 = 0xfff3;
 pub const LEARN_PANIC: u32 = 0xfff4;
 
 /// Scope slots the editor reads (meters, state).
+#[path = "damb_memory.rs"]
+mod memory;
+pub use memory::{LEARN_GEST, LEARN_LOOP, LEARN_LOOP_CLEAR};
+
 pub mod scope {
     /// Per channel: level, peak, activity (held keys), evolve 0..4.
     pub const CH: usize = 0;
@@ -148,7 +152,29 @@ pub mod scope {
     pub const KEY_SHIFT: usize = 124;
     pub const RIT_NEXT_SHIFT: usize = 125;
     pub const RIT_ROOT: usize = 126;
-    pub const END: usize = 128;
+    /// 0.22 loopers: per looper its phase (0 empty, 1 waiting for its
+    /// buffer or the bar line, 2 recording, 3 playing, 4 cued, 5
+    /// stopped), progress through the loop 0..1, passes, peak and length
+    /// (seconds); the editor's presses (bit c: press looper c, bit c + 8:
+    /// clear it); the loopers asking the loader for a buffer (bits).
+    pub const LOOP_PHASE: usize = 150;
+    pub const LOOP_POS: usize = 156;
+    pub const LOOP_PASS: usize = 162;
+    pub const LOOP_PEAK: usize = 168;
+    pub const LOOP_LEN: usize = 174;
+    pub const LOOP_PRESS: usize = 180;
+    pub const LOOP_WANT: usize = 181;
+    /// DESCENT: the amount laid over now, and whether the patch has its
+    /// own mapping (1) or the factory one.
+    pub const DESC_AMOUNT: usize = 182;
+    pub const DESC_USER: usize = 183;
+    /// Gestures: the editor's commands (`descent::G_*`), each gesture's
+    /// state (0 idle, 1 armed, 2 recording, 3 playing, 4 overdub) and
+    /// where it is in its loop 0..1.
+    pub const GEST_CMD: usize = 184;
+    pub const GEST_STATE: usize = 188;
+    pub const GEST_POS: usize = 192;
+    pub const END: usize = 196;
 }
 
 /// Where a note came from, for routing: `targets` bits (channels 0..5,
@@ -216,7 +242,7 @@ pub struct Damb {
     patch_seen: usize,
     pub bank: Option<Arc<Bank>>,
     hand: Arc<Handoff>,
-    shared: Arc<Shared>,
+    pub(crate) shared: Arc<Shared>,
     /// Played keys down (before key ranges) and their velocities.
     down: [bool; 128],
     down_vel: [f32; 128],
@@ -278,6 +304,8 @@ pub struct Damb {
     morph_override: Option<f64>,
     /// RITUAL's running state.
     pub rit: Box<Rit>,
+    /// The loopers, DESCENT and the gestures (0.22).
+    pub mem: Box<memory::Memory>,
 }
 
 /// RITUAL while it runs (the decisions are in `ritual.rs`).
@@ -433,6 +461,7 @@ impl Damb {
             rule: KeyRule::OFF,
             morph_override: None,
             rit: Box::new(Rit::new()),
+            mem: memory::Memory::new(sr),
         };
         // The room the patch starts with, here: a patch then renders the
         // same from the first block, and other rooms wait to be chosen.
@@ -463,6 +492,11 @@ impl Damb {
         self.pulse.reset();
         self.nmap.clear();
         *self.rit = Rit::new();
+        for c in 0..CHANNELS {
+            self.mem.loops[c].clear();
+            self.mem.seen[c] = crate::looper::L_EMPTY;
+        }
+        self.mem.gest = Default::default();
     }
 
     fn seed(&self) -> u32 {
@@ -528,6 +562,7 @@ impl Damb {
                 return;
             }
         }
+        self.loops_inbox(&mut inbox);
         for v in 0..PULSE_VOICES {
             if let Some(s) = inbox.pulse_samples[v].take() {
                 self.pulse.sample_changed(v);
@@ -649,6 +684,8 @@ impl Damb {
             self.shared.data_set(i, w);
         }
         self.scene2_base_all();
+        let b = self.mem.beats;
+        self.gest_patch(b);
         self.retrigger = true;
         // The new patch starts on its scene 1 (the patch itself), without
         // a morph.
@@ -1062,6 +1099,7 @@ impl Damb {
     /// A hand moved a strip: RITUAL lets it be heard and keeps off it for
     /// a while.
     fn hand_touch(&mut self, id: usize) {
+        self.gest_hand(id);
         if !self.rit.active {
             return;
         }
@@ -1375,6 +1413,7 @@ impl Damb {
 
     pub fn panic(&mut self) {
         self.pulse.all_off();
+        self.loops_stop();
         self.down = [false; 128];
         self.note_src = [[0; 128]; CHANNELS];
         self.nmap.clear();
@@ -1661,7 +1700,10 @@ impl Damb {
         self.shared.scope[scope::LAST_CC].set(num as f32 + 1.0);
         // MIDI learn: the editor named a target, the next controller takes it.
         let learn = self.shared.scope[scope::LEARN].get() as u32;
-        if learn > 0 && num != 64 && global {
+        // The sustain pedal can be learned for a looper or a gesture (it
+        // then no longer holds notes).
+        let action = |t: u32| (memory::LEARN_GEST..=memory::LEARN_LOOP_CLEAR + 5).contains(&t);
+        if learn > 0 && (num != 64 || action(learn - 1)) && global {
             let target = learn - 1;
             let base = LEARN_BASE;
             // The slot of this controller or this target, else a free one.
@@ -1679,9 +1721,14 @@ impl Damb {
             self.shared.scope[scope::LEARN].set(0.0);
             return;
         }
+        let pedal_learned = num == 64
+            && (0..LEARN_SLOTS).any(|k| {
+                let w = self.shared.data_get(LEARN_BASE + k);
+                w >> 16 == 65 && action(w & 0xffff)
+            });
         match num {
             1 => self.send_to(ok, at, Ev::Wheel(v)),
-            64 => self.send_to(ok, at, Ev::Sustain(v >= 0.5)),
+            64 if !pedal_learned => self.send_to(ok, at, Ev::Sustain(v >= 0.5)),
             _ => {}
         }
         if !global {
@@ -1709,6 +1756,17 @@ impl Damb {
                     self.scene_change(n, bpm);
                 }
                 LEARN_PANIC if rising => self.panic(),
+                t @ memory::LEARN_LOOP..=0xffe5 if rising => {
+                    self.loop_press((t - memory::LEARN_LOOP) as usize)
+                }
+                t @ memory::LEARN_LOOP_CLEAR..=0xffed if rising => self.perform(
+                    lp((t - memory::LEARN_LOOP_CLEAR) as usize, LP_STATE),
+                    crate::looper::L_EMPTY as f32,
+                ),
+                t @ memory::LEARN_GEST..=0xffd3 if rising => {
+                    let beats = self.mem.beats;
+                    self.gest_cmd((t - memory::LEARN_GEST) as usize, crate::descent::G_PRESS, beats)
+                }
                 t if (t as usize) < COUNT => {
                     let id = t as usize;
                     let p = &PARAMS[id];
@@ -1758,7 +1816,8 @@ impl Damb {
                 self.vals[i] = values[i];
                 if theirs {
                     self.scene2_take(i);
-                    if nt < touched.len() && Self::hand_target(i).is_some() {
+                    // A hand's move: RITUAL's strips and the gestures.
+                    if nt < touched.len() {
                         touched[nt] = i as u16;
                         nt += 1;
                     }
@@ -1777,6 +1836,8 @@ impl Damb {
             self.patch_seen = self.vals[PATCH] as usize;
             self.scene_seen = self.vals[SCENE] as usize;
             self.scene2_base_all();
+            let b = self.free_beats;
+            self.gest_patch(b);
         }
         let bpm = if t.tempo > 1.0 {
             t.tempo
@@ -1803,6 +1864,8 @@ impl Damb {
             self.patch_seen = self.vals[PATCH] as usize;
             self.scene_seen = self.vals[SCENE] as usize;
             self.scene2_base_all();
+            let b = self.free_beats;
+            self.gest_patch(b);
         }
         // Patch and scene parameters moved by the host or the editor.
         let p = self.vals[PATCH] as usize;
@@ -1815,6 +1878,8 @@ impl Damb {
             self.scene_change(s, bpm);
         }
         self.seed_now = self.seed();
+        self.loops_block(bpm);
+        self.desc_block();
         let n = l.len().min(r.len());
         let mut ni = 0;
         let mut pos = 0;
@@ -1924,7 +1989,10 @@ impl Damb {
             self.ritual_chunk(t, beats, bpm, len);
             self.key_chunk(beats);
             self.ritual_voice(t, beats, bpm);
+            self.mem.bar_at = bar_at;
+            self.gest_chunk(beats, bar_at, bpm);
             self.input(&l[pos..pos + len], &r[pos..pos + len]);
+            self.desc_on(len);
             self.render_chunk(
                 t,
                 beats,
@@ -1935,6 +2003,7 @@ impl Damb {
                 aux,
                 pos,
             );
+            self.desc_off();
             self.record(bar_at, &l[pos..pos + len], &r[pos..pos + len]);
             let db = len as f64 * bpm / 60.0 / self.sr as f64;
             self.free_beats += db;
@@ -1950,6 +2019,7 @@ impl Damb {
         }
         self.nrouted = 0;
         self.publish(bpm);
+        self.memory_publish();
     }
 
     /// Waiting for audio: a Resample armed or recording, or a channel
@@ -1958,6 +2028,7 @@ impl Damb {
         self.pulse.running()
             || self.rec.is_some()
             || self.rec_back.is_some()
+            || self.loops_live()
             || (0..CHANNELS).any(|c| self.vals[ch(c, C_SOURCE)] as usize == SRC_INPUT)
     }
 
@@ -2171,6 +2242,12 @@ impl Damb {
             (&mut bl[..len], &mut br[..len]),
         );
         sound |= !self.pulse.idle();
+        // The loopers play into the mix, the sends and their channel's
+        // own output, before the master bus.
+        sound |= self.loops_chunk(len);
+        let [ml, mr] = &mut self.main;
+        let [al, ar] = &mut self.sa;
+        let [bl, br] = &mut self.sb;
         self.any_sound = sound;
         self.master.process(
             &self.vals,

@@ -984,6 +984,16 @@ pub(crate) fn help_lines(app: bool) -> Vec<String> {
     l.push("- and =: activity down, up (Shift: back a step)".into());
     l.push("K key, O root, M mode, C chord, D drift".into());
     l.push("A hand on a fader, mute or scene comes first".into());
+    l.push("#LOOPS (A LOOPER PER CHANNEL)".into());
+    l.push("Ctrl+1..6: record, play, overdub, play".into());
+    l.push("Ctrl+Shift+1..6: clear that loop".into());
+    l.push("LOOPS page (KEYS off): 1..6, Shift: clear".into());
+    l.push("Right-click a row: learn a pedal for it".into());
+    l.push("#DESCENT (DESCENT PAGE, KEYS OFF)".into());
+    l.push("- and =: DESCENT down, up".into());
+    l.push("A: assign (turn knobs, A again), F: factory".into());
+    l.push("1..4: gesture record, play, stop".into());
+    l.push("Shift+1..4: clear the gesture".into());
     l.push("#KEYSWITCHES (ZONE ON THE SCENES PAGE)".into());
     l.push("Zone keys 1 to 8: scene 1 to 8; 9, 10: scene -/+".into());
     l.push("11, 12: patch -/+; 13 to 18: mute ch 1 to 6".into());

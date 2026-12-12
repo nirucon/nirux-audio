@@ -15,7 +15,9 @@ pub mod channel;
 pub mod clockin;
 pub mod damb;
 pub mod fx;
+pub mod descent;
 pub mod harmony;
+pub mod looper;
 pub mod live;
 pub mod master;
 pub mod masterfx;
@@ -35,6 +37,8 @@ mod tests_021;
 #[cfg(test)]
 mod tests_021_fx;
 #[cfg(test)]
+mod tests_022;
+#[cfg(test)]
 mod tests_fix;
 #[cfg(test)]
 mod tests_p2_a;
@@ -53,6 +57,7 @@ mod tests_routing;
 pub mod texture;
 pub mod ui;
 pub mod ui2;
+pub mod ui_memory;
 pub mod ui_pulse;
 pub mod ui_ritual;
 pub mod undo;
@@ -156,11 +161,11 @@ pub const CHEEK_W: f32 = 22.0;
 
 pub const PAGES_PLUGIN: &[&str] = &[
     "MIX", "CH 1", "CH 2", "CH 3", "CH 4", "CH 5", "CH 6", "MASTER", "SCENES", "INPUT", "MIDI",
-    "PULSE", "P.FX", "RITUAL",
+    "PULSE", "P.FX", "RITUAL", "LOOPS", "DESCENT",
 ];
 pub const PAGES_APP: &[&str] = &[
     "MIX", "CH 1", "CH 2", "CH 3", "CH 4", "CH 5", "CH 6", "MASTER", "SCENES", "INPUT", "MIDI",
-    "PULSE", "P.FX", "RITUAL", "LIVE", "SETUP",
+    "PULSE", "P.FX", "RITUAL", "LOOPS", "DESCENT", "LIVE", "SETUP",
 ];
 pub const PAGE_MIX: u8 = 0;
 pub const PAGE_MASTER: u8 = 7;
@@ -170,8 +175,10 @@ pub const PAGE_MIDI: u8 = 10;
 pub const PAGE_PULSE: u8 = 11;
 pub const PAGE_PULSE_FX: u8 = 12;
 pub const PAGE_RITUAL: u8 = 13;
-pub const PAGE_LIVE: u8 = 14;
-pub const PAGE_SETUP: u8 = 15;
+pub const PAGE_LOOPS: u8 = 14;
+pub const PAGE_DESCENT: u8 = 15;
+pub const PAGE_LIVE: u8 = 16;
+pub const PAGE_SETUP: u8 = 17;
 /// The scope slot holding the current page.
 pub const SCOPE_PAGE: usize = damb::scope::LEN;
 pub const SCOPE_LEN: usize = damb::scope::END;
@@ -1010,6 +1017,82 @@ fn ritual_page(add: Add) {
     );
 }
 
+/// LOOPS: a row per looper, its display (state, where it is, the
+/// buttons) and its settings.
+fn loops_page(add: Add) {
+    let page = PAGE_LOOPS;
+    let x0 = CHEEK_W + 10.0;
+    let wfull = WIDTH_PX - 2.0 * x0;
+    let rh = 75.0;
+    for c in 0..CHANNELS {
+        let y = 98.0 + c as f32 * rh;
+        add(
+            Widget::Display {
+                rect: R::new(x0, y + 4.0, 400.0, rh - 10.0),
+                id: ui_memory::LOOP_ROW + c as u32,
+            },
+            page,
+        );
+        let ky = y + 28.0;
+        knob(add, lp(c, LP_BARS), x0 + 440.0, ky, 20.0, "Bars", page);
+        knob(add, lp(c, LP_DECAY), x0 + 504.0, ky, 20.0, "Decay", page);
+        knob(add, lp(c, LP_CHAR), x0 + 568.0, ky, 20.0, "Wear", page);
+        knob(add, lp(c, LP_LEVEL), x0 + 632.0, ky, 20.0, "Level", page);
+        add(
+            Widget::Switch {
+                param: lp(c, LP_SOURCE),
+                rect: R::new(x0 + 680.0, y + 22.0, 170.0, 20.0),
+                label: "Records",
+            },
+            page,
+        );
+        add(
+            Widget::Toggle {
+                param: lp(c, LP_HOLD),
+                rect: R::new(x0 + 860.0, y + 18.0, wfull - 860.0, 26.0),
+                label: "Hold",
+            },
+            page,
+        );
+    }
+}
+
+/// DESCENT: the macro, its mapping and the gestures.
+fn descent_page(add: Add) {
+    let page = PAGE_DESCENT;
+    let x0 = CHEEK_W + 10.0;
+    let wfull = WIDTH_PX - 2.0 * x0;
+    add(
+        Widget::Group {
+            rect: R::new(x0, 100.0, 220.0, 250.0),
+            label: "DESCENT",
+        },
+        page,
+    );
+    knob(add, DESCENT, x0 + 110.0, 210.0, 62.0, "Descent", page);
+    add(
+        Widget::Display {
+            rect: R::new(x0 + 232.0, 100.0, wfull - 232.0, 250.0),
+            id: ui_memory::DESC_INFO,
+        },
+        page,
+    );
+    add(
+        Widget::Group {
+            rect: R::new(x0, 360.0, wfull, 192.0),
+            label: "GESTURES",
+        },
+        page,
+    );
+    add(
+        Widget::Display {
+            rect: R::new(x0 + 8.0, 380.0, wfull - 16.0, 166.0),
+            id: ui_memory::GESTURES,
+        },
+        page,
+    );
+}
+
 /// The editor layout (logical pixels).
 pub fn editor_spec() -> EditorSpec {
     let app = STANDALONE.load(Ordering::Acquire);
@@ -1057,6 +1140,8 @@ pub fn editor_spec() -> EditorSpec {
         pulse_page(&mut add);
         pulse_fx_page(&mut add);
         ritual_page(&mut add);
+        loops_page(&mut add);
+        descent_page(&mut add);
         if app {
             add(
                 Widget::Display {

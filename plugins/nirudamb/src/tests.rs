@@ -874,6 +874,10 @@ fn the_editor_fits_and_uses_every_parameter() {
         used[ch(c, C_LEVEL)] = true;
         used[ch(c, C_VOICE)] = true;
     }
+    // The LOOPS rows' buttons set each looper's state.
+    for c in 0..CHANNELS {
+        used[lp(c, LP_STATE)] = true;
+    }
     // The PULSE page and strip draw run, mute and the voices themselves.
     used[P_RUN] = true;
     used[P_MUTE] = true;

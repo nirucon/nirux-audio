@@ -588,6 +588,7 @@ pub fn draw(id: u32, c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         ui2::ROUTING => ui2::draw_routing(c, r, shared, pal),
         crate::ui_pulse::PULSE => crate::ui_pulse::draw(c, r, shared, pal),
         crate::ui_ritual::RITUAL => crate::ui_ritual::draw(c, r, shared, pal),
+        i if crate::ui_memory::draw(i, c, r, shared, pal) => {}
         crate::ui_ritual::KEY_INFO => crate::ui_ritual::draw_key(c, r, shared, pal),
         MIX => draw_mix(c, r, shared, pal),
         SCENES => draw_scenes(c, r, shared, pal),
@@ -611,6 +612,21 @@ fn draw_mix(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
     let v = shared.snapshot();
     let l = mix_layout(r);
     let sc = &shared.scope;
+    // A looper in use: its state under the channel's fader.
+    for (i, s) in l.strips.iter().enumerate() {
+        let (w, col) = crate::ui_memory::loop_word(sc, &v, i);
+        if w != "EMPTY" && !w.is_empty() {
+            mono(
+                c,
+                s.fader.cx(),
+                s.fader.bottom() + 12.0,
+                8.0,
+                Align::Center,
+                col.unwrap_or(INK_DIM),
+                &format!("LOOP {w}"),
+            );
+        }
+    }
     // The top bar: patch, set position, scene, tempo.
     let (nm, set) = names(shared);
     let patch = current(shared, &nm);
@@ -1131,8 +1147,28 @@ pub(crate) fn learn_layout(r: R) -> ([R; 6], R) {
     (b, R::new(r.x, r.y + 50.0, r.w, r.h - 50.0))
 }
 
+/// Actions learned on the LOOPS and DESCENT pages (a right-click).
+const LEARN_EXTRA: [(&str, u32); 16] = [
+    ("LOOP 1", damb::LEARN_LOOP),
+    ("LOOP 2", damb::LEARN_LOOP + 1),
+    ("LOOP 3", damb::LEARN_LOOP + 2),
+    ("LOOP 4", damb::LEARN_LOOP + 3),
+    ("LOOP 5", damb::LEARN_LOOP + 4),
+    ("LOOP 6", damb::LEARN_LOOP + 5),
+    ("CLEAR LOOP 1", damb::LEARN_LOOP_CLEAR),
+    ("CLEAR LOOP 2", damb::LEARN_LOOP_CLEAR + 1),
+    ("CLEAR LOOP 3", damb::LEARN_LOOP_CLEAR + 2),
+    ("CLEAR LOOP 4", damb::LEARN_LOOP_CLEAR + 3),
+    ("CLEAR LOOP 5", damb::LEARN_LOOP_CLEAR + 4),
+    ("CLEAR LOOP 6", damb::LEARN_LOOP_CLEAR + 5),
+    ("GESTURE 1", damb::LEARN_GEST),
+    ("GESTURE 2", damb::LEARN_GEST + 1),
+    ("GESTURE 3", damb::LEARN_GEST + 2),
+    ("GESTURE 4", damb::LEARN_GEST + 3),
+];
+
 fn target_name(t: u32) -> String {
-    if let Some((n, _)) = LEARN_TARGETS.iter().find(|(_, id)| *id == t) {
+    if let Some((n, _)) = LEARN_TARGETS.iter().chain(LEARN_EXTRA.iter()).find(|(_, id)| *id == t) {
         return n.to_string();
     }
     PARAMS
@@ -1372,6 +1408,18 @@ fn draw_live(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         if muted {
             mono(c, x, y + 36.0, 11.0, Align::Left, RED, "MUTED");
         }
+        let (w, col) = crate::ui_memory::loop_word(sc, &v, i);
+        if w != "EMPTY" && !w.is_empty() {
+            mono(
+                c,
+                x + 56.0,
+                y + 36.0,
+                11.0,
+                Align::Left,
+                col.unwrap_or(INK_DIM),
+                &format!("LOOP {w}"),
+            );
+        }
     }
     // The app's buttons.
     let st = APP.get().map(|a| a.state()).unwrap_or_default();
@@ -1535,12 +1583,20 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
         crate::ui_ritual::RITUAL | crate::ui_ritual::KEY_INFO => {
             crate::ui_ritual::look(id, shared) ^ gen
         }
+        i if crate::ui_memory::look(i, shared).is_some() => {
+            crate::ui_memory::look(i, shared).unwrap_or(0) ^ gen
+        }
         MIX => {
             let mut parts = vec![gen, names_gen, data, drag];
             parts.push(crate::ui_pulse::strip_look(shared));
             parts.push(ui2::keymap_look(shared));
             parts.push(ui2::picker_look());
             parts.push(STORE_ARMED.load(Ordering::Relaxed) as u64);
+            parts.push(
+                crate::ui_memory::loops_line(sc, &shared.snapshot())
+                    .bytes()
+                    .fold(0u64, |a, b| a.wrapping_mul(31).wrapping_add(b as u64)),
+            );
             for c in 0..CHANNELS {
                 let b = scope::CH + c * scope::CH_STRIDE;
                 parts.push(q(meter_db(sc[b].get()).max(-60.0), 0.5));
@@ -1589,6 +1645,7 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
             parts.push(ui2::keymap_look(shared));
             let (pulse, lit) = live_pulse_text(sc);
             let (rit, _) = crate::ui_ritual::live_text(sc, &shared.snapshot(), true);
+            let rit = rit + &crate::ui_memory::loops_line(sc, &shared.snapshot());
             parts.push(
                 pulse
                     .bytes()
@@ -1681,6 +1738,9 @@ pub fn mouse(id: u32, ev: MouseEvent, x: f32, y: f32, r: R, shared: &Shared) -> 
             if let Some(b) = crate::ui_pulse::mouse(ev, x, y, r, shared) {
                 return b;
             }
+        }
+        i if crate::ui_memory::look(i, shared).is_some() => {
+            return crate::ui_memory::mouse(i, ev, x, y, r, shared).unwrap_or(false);
         }
         _ => {}
     }
@@ -2184,6 +2244,9 @@ pub fn key(ev: &KeyEvent, shared: &Shared) -> bool {
     }
     let p = page(shared);
     let keys = ui2::keys_on();
+    if crate::ui_memory::key(ev, shared, p, keys) {
+        return true;
+    }
     let base = if ev.base != 0 { ev.base } else { ev.sym };
     // Shift+1 to Shift+6 (the same keys on any layout): mute channel 1 to 6.
     if ev.shift
@@ -2307,6 +2370,9 @@ pub fn help(id: u32, x: f32, y: f32, r: R, shared: &Shared) -> Option<String> {
     let s = match id {
         crate::ui_ritual::RITUAL | crate::ui_ritual::KEY_INFO => {
             return crate::ui_ritual::help(id, x, y, r)
+        }
+        i if crate::ui_memory::help(i, x, y, r).is_some() => {
+            return crate::ui_memory::help(i, x, y, r)
         }
         ui2::ROUTING => return ui2::routing_help(x, y, r),
         crate::ui_pulse::PULSE => return crate::ui_pulse::help(x, y, r),

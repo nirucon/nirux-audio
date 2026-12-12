@@ -279,7 +279,37 @@ pub const K_CHORD: usize = P3_BASE + 10;
 pub const K_DRIFT: usize = P3_BASE + 11;
 pub const P3_ROWS: usize = 12;
 
-pub const COUNT: usize = P3_BASE + P3_ROWS;
+/// 0.22 rows, appended after the 0.21 rows: DESCENT (the macro) and the
+/// six decaying loopers (rig settings: a patch change keeps them and the
+/// loops play on).
+pub const P4_BASE: usize = P3_BASE + P3_ROWS;
+/// DESCENT 0..100 %: the patch's mapping (`descent::Map`) at that depth.
+pub const DESCENT: usize = P4_BASE;
+/// Per looper: rows of `lp(c, row)`.
+pub const LP_BASE: usize = P4_BASE + 1;
+/// The loop's state (`looper::LOOP_STATES`): Empty clears it.
+pub const LP_STATE: usize = 0;
+/// Bars to record (`looper::LOOP_BARS`).
+pub const LP_BARS: usize = 1;
+/// What it records (`looper::LOOP_SOURCES`): the channel, the input or the
+/// mix.
+pub const LP_SOURCE: usize = 2;
+/// How much each pass wears the loop.
+pub const LP_DECAY: usize = 3;
+/// How it wears (`looper::LOOP_CHARS`).
+pub const LP_CHAR: usize = 4;
+/// Hold: the loop stops wearing.
+pub const LP_HOLD: usize = 5;
+pub const LP_LEVEL: usize = 6;
+pub const LP_STRIDE: usize = 7;
+pub const P4_ROWS: usize = 1 + CHANNELS * LP_STRIDE;
+
+pub const COUNT: usize = P4_BASE + P4_ROWS;
+
+/// Looper `c`'s row.
+pub const fn lp(c: usize, row: usize) -> usize {
+    LP_BASE + c * LP_STRIDE + row
+}
 
 pub const R_LENGTHS: [&str; 7] = [
     "10 min", "15 min", "20 min", "25 min", "30 min", "35 min", "40 min",
@@ -985,8 +1015,99 @@ const fn build_all() -> [ParamInfo; COUNT] {
         t[P3_BASE + i] = P3_TABLE[i];
         i += 1;
     }
+    t[DESCENT] = pct("descent", "Descent", "Descent", 0.0)
+        .help("Takes the patch down, all at once");
+    let loops = [L1, L2, L3, L4, L5, L6];
+    let mut c = 0;
+    while c < CHANNELS {
+        let mut r = 0;
+        while r < LP_STRIDE {
+            t[lp(c, r)] = loops[c][r];
+            r += 1;
+        }
+        c += 1;
+    }
     t
 }
+
+/// One looper's rows (`LP_*`), all rig settings.
+macro_rules! looper_rows {
+    ($n:literal) => {
+        [
+            ParamInfo::choice(
+                concat!("l", $n, "_state"),
+                concat!("Loop ", $n),
+                "Loop",
+                &crate::looper::LOOP_STATES,
+                0,
+            )
+            .keep()
+            .help("Record, play, overdub, stop"),
+            ParamInfo::choice(
+                concat!("l", $n, "_bars"),
+                concat!("Loop ", $n, " Bars"),
+                "Bars",
+                &crate::looper::LOOP_BARS,
+                2,
+            )
+            .keep()
+            .help("How many bars it records"),
+            ParamInfo::choice(
+                concat!("l", $n, "_source"),
+                concat!("Loop ", $n, " Source"),
+                "Source",
+                &crate::looper::LOOP_SOURCES,
+                0,
+            )
+            .keep()
+            .help("Records the channel, input or mix"),
+            pct(
+                concat!("l", $n, "_decay"),
+                concat!("Loop ", $n, " Decay"),
+                "Decay",
+                35.0,
+            )
+            .keep()
+            .help("How much each pass wears it"),
+            ParamInfo::choice(
+                concat!("l", $n, "_char"),
+                concat!("Loop ", $n, " Character"),
+                "Wear",
+                &crate::looper::LOOP_CHARS,
+                0,
+            )
+            .keep()
+            .help("How it wears: tape, dust..."),
+            ParamInfo::toggle(
+                concat!("l", $n, "_hold"),
+                concat!("Loop ", $n, " Hold"),
+                "Hold",
+                false,
+            )
+            .keep()
+            .help("The loop stops wearing"),
+            ParamInfo::float(
+                concat!("l", $n, "_level"),
+                concat!("Loop ", $n, " Level"),
+                "Level",
+                -60.0,
+                6.0,
+                0.0,
+                Unit::Db,
+            )
+            .skewed(2.2)
+            .off_at_min()
+            .keep()
+            .help("The loop's level"),
+        ]
+    };
+}
+const L1: [ParamInfo; LP_STRIDE] = looper_rows!(1);
+const L2: [ParamInfo; LP_STRIDE] = looper_rows!(2);
+const L3: [ParamInfo; LP_STRIDE] = looper_rows!(3);
+const L4: [ParamInfo; LP_STRIDE] = looper_rows!(4);
+const L5: [ParamInfo; LP_STRIDE] = looper_rows!(5);
+const L6: [ParamInfo; LP_STRIDE] = looper_rows!(6);
 
 /// The 0.21 rows (`P3_BASE`), in id order. Their defaults leave a patch
 /// as it was: RITUAL off, KEY off.
@@ -1215,7 +1336,13 @@ pub static SCENE_SLOT: [u16; COUNT] = scene_slots();
 pub const SCENE2_BASE: usize = PULSE_PAT_BASE + PULSE_PATTERNS * PAT_WORDS;
 pub const SCENE2_MASK: usize = SCENE2_LEN.div_ceil(32);
 pub const SCENE2_WORDS: usize = SCENE2_MASK + SCENE2_LEN;
-pub const DATA_LEN: usize = SCENE2_BASE + SCENE_COUNT * SCENE2_WORDS;
+pub const DATA_021_LEN: usize = SCENE2_BASE + SCENE_COUNT * SCENE2_WORDS;
+/// DESCENT's mapping (0.22): `descent::DESC_SLOTS` words, each
+/// (id + 1) << 16 | depth % + 128; none: the factory mapping.
+pub const DESC_BASE: usize = DATA_021_LEN;
+/// Gestures (0.22): per slot a header (`descent::Gest`) and the points.
+pub const GEST_BASE: usize = DESC_BASE + crate::descent::DESC_SLOTS;
+pub const DATA_LEN: usize = GEST_BASE + crate::descent::GEST_SLOTS * crate::descent::GEST_WORDS;
 
 /// The data word of scene `s`'s mask word `w`.
 pub const fn scene2_mask_word(s: usize, w: usize) -> usize {

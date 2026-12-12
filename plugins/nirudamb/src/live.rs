@@ -74,6 +74,9 @@ pub struct Inbox {
     pub rec: Option<Box<RecBuf>>,
     /// ...and back, filled (or cancelled: `used == 0`).
     pub rec_done: Option<Box<RecBuf>>,
+    /// A looper's buffer (0.22), made when it first records; the engine
+    /// keeps it.
+    pub loops: [Option<Box<crate::looper::LoopBuf>>; CHANNELS],
 }
 
 /// A Resample recording: allocated by the loader, filled on the audio
@@ -486,6 +489,7 @@ pub fn run_loader(shared: Arc<Shared>, hand: Arc<Handoff>, factory: &'static [&'
     let mut cache = SampleCache::default();
     let mut seen_strings = u64::MAX;
     let mut last: Vec<String> = vec![String::new(); STR_COUNT];
+    let mut loops_given = 0u32;
     let mut seen_patch = 0u64;
     let mut held_banks: Vec<Arc<Bank>> = Vec::new();
     let mut space = SpaceState {
@@ -599,8 +603,34 @@ pub fn run_loader(shared: Arc<Shared>, hand: Arc<Handoff>, factory: &'static [&'
         }
         space.poll(&shared, &hand);
         resample_poll(&shared, &hand, &mut cache, &mut last);
+        loops_poll(&shared, &hand, &mut loops_given);
         std::thread::sleep(std::time::Duration::from_millis(40));
     }
+}
+
+/// A looper asks for its buffer (`scope::LOOP_WANT`): made here, once per
+/// looper, at the engine's rate.
+fn loops_poll(shared: &Shared, hand: &Handoff, given: &mut u32) {
+    use crate::damb::scope;
+    let Some(want) = shared.scope.get(scope::LOOP_WANT) else {
+        return;
+    };
+    let want = want.get() as u32 & !*given & ((1 << CHANNELS) - 1);
+    if want == 0 {
+        return;
+    }
+    let sr = shared.sample_rate.get().max(8000.0);
+    let Some(mut inbox) = hand.lock_inbox() else {
+        return;
+    };
+    for c in 0..CHANNELS {
+        if want >> c & 1 == 1 && inbox.loops[c].is_none() {
+            inbox.loops[c] = Some(crate::looper::LoopBuf::new(sr));
+            *given |= 1 << c;
+        }
+    }
+    drop(inbox);
+    hand.pending.store(true, Ordering::Release);
 }
 
 /// What the Space convolver was built for.

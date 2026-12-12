@@ -913,6 +913,63 @@ fn save_session(shared: &Shared, last: &mut String) {
     }
 }
 
+/// The loopers' loops of the last session (0.22): `loop-N.wav`.
+fn loops_dir() -> Option<PathBuf> {
+    config_dir().map(|d| d.join("loops"))
+}
+
+/// Keep the loops (the audio stopped): one float WAV per looper with a
+/// loop; the others' files go.
+fn save_loops(plugin: &NiruDamb, rate: f32) {
+    let Some(dir) = loops_dir() else {
+        return;
+    };
+    for c in 0..nirudamb::params::CHANNELS {
+        let path = dir.join(format!("loop-{}.wav", c + 1));
+        match plugin.damb.mem.loops[c].held() {
+            Some((l, r)) => {
+                let _ = std::fs::create_dir_all(&dir);
+                let bytes = niruaudio::wav::write(rate as u32, 32, true, &[l.to_vec(), r.to_vec()]);
+                let tmp = path.with_extension("tmp");
+                if std::fs::write(&tmp, bytes).is_ok() {
+                    let _ = std::fs::rename(&tmp, &path);
+                }
+            }
+            None => {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+}
+
+/// The last session's loops, stopped (press PLAY): only at the rate they
+/// were made at.
+fn load_loops(plugin: &mut NiruDamb, shared: &Shared, rate: f32) {
+    let Some(dir) = loops_dir() else {
+        return;
+    };
+    for c in 0..nirudamb::params::CHANNELS {
+        let path = dir.join(format!("loop-{}.wav", c + 1));
+        let Ok(d) = std::fs::read(&path) else {
+            continue;
+        };
+        let Ok(w) = niruaudio::wav::parse(&d) else {
+            continue;
+        };
+        if (w.sample_rate as f32 - rate).abs() > 0.5 || w.channels.is_empty() {
+            continue;
+        }
+        let l = &w.channels[0];
+        let r = w.channels.get(1).unwrap_or(l);
+        if plugin.damb.mem.loops[c].restore(l, r) {
+            let id = nirudamb::params::lp(c, nirudamb::params::LP_STATE);
+            shared.set(id, nirudamb::looper::L_STOP as f32);
+            plugin.damb.vals[id] = nirudamb::looper::L_STOP as f32;
+            plugin.damb.mem.seen[c] = nirudamb::looper::L_STOP;
+        }
+    }
+}
+
 fn usage() -> ! {
     eprintln!(
         "usage: nirudamb [--no-gui] [--backend auto|jack|alsa|null] [--device ID] [--buffer FRAMES]\n                [--midi all|none|\"Client: Port\"] [--input ID|none] [--input-mode stereo|mono|left|right]\n                [--set FILE] [--record FILE.wav] [--list-devices] [--list-midi] [--list-inputs]"
@@ -1059,6 +1116,7 @@ fn main() {
     let sr = 48000.0;
     shared.sample_rate.set(sr);
     let mut plugin = NiruDamb::new(sr, 4096, shared.clone());
+    load_loops(&mut plugin, &shared, sr);
     if load_first {
         plugin.damb.load_on_bank = Some(0);
     }
@@ -1285,6 +1343,10 @@ fn main() {
         }
     }
     *app.output.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    // The audio stopped: the loops to the session.
+    if let Ok(rt) = app.rt.lock() {
+        save_loops(&rt.plugin, rt.sr);
+    }
     if code != 0 {
         std::process::exit(code);
     }
