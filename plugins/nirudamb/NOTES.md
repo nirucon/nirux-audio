@@ -468,10 +468,25 @@ and dust creep in, the pitch wanders and the level sinks.
   channel.
 * A channel's stem (the app's RECORD STEMS) includes its looper.
 * The app keeps the loops with its session (`loop-N.wav` in its config
-  folder) and brings them back stopped. In a plugin the loops are not kept
-  in the project: the host's state would grow by about 12 MB per loop.
-  To keep one, Resample the master (it hears the loops) into a channel:
-  a channel's sample is kept with the patch.
+  folder) and brings them back stopped.
+* A plugin keeps them in its state (0.23), so a REAPER project opens with
+  its loops: each loop is stored as 16-bit samples (dithered; mono when
+  both sides are the same), each side as differences from the sample
+  before, deflated and written as base64 text in the state's slot
+  `loopN`. A loop of noise at the longest (32 s stereo at 48 kHz) takes
+  about 8.5 MB of text, a quiet or mono loop much less; a loop whose text
+  would pass 12 MB is not kept and the LCD says so. The loader asks the
+  engine for a copy when a loop changed (at once after it was recorded,
+  then at most every 20 seconds while it wears or is overdubbed, so a
+  project saved during a decaying pass keeps the loop as it was up to 20
+  seconds before); the engine copies 16384 frames a block into a buffer
+  the loader made and hands it back through the inbox (`try_lock`, no
+  allocation), and the loader encodes it. On opening, the loader decodes
+  the text (resampled when the project now runs at another rate) into a
+  buffer of the engine's rate that the looper takes in place of its own;
+  a loop saved playing plays again from the next bar line, any other
+  comes back stopped. Patches do not carry loops (a loop belongs to the
+  rig). The same copies feed CHOP TO PULSE.
 * A loop's buffer is made by the loader the first time its looper
   records (12 MB at 48 kHz), so an instance that never loops costs no
   memory; the audio thread never allocates.
@@ -742,8 +757,10 @@ plugged in again (it reconnected), recording to WAV.
   there is no dirty flag to raise there.
 * The master Freeze still works its spectral frame in one block (the
   channel FX slot's Spectral Freeze spreads it).
-* The loops are not stored in a plugin's project (about 12 MB each); the
-  app keeps them. A host that sets a looper to Play or Overdub while it
+* A plugin's project keeps a loop up to 12 MB of text (about 32 s of
+  stereo noise); a loop that changes keeps changing after its last copy,
+  so the project holds it as it was up to 20 s before the save. A host
+  that sets a looper to Play or Overdub while it
   holds no loop gets that value back, and the looper stays silent and
   shows EMPTY until it records.
 * A gesture moves its knob through the parameter, as a hand would: the
