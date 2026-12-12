@@ -15,6 +15,7 @@ pub mod channel;
 pub mod clockin;
 pub mod damb;
 pub mod fx;
+pub mod harmony;
 pub mod live;
 pub mod master;
 pub mod masterfx;

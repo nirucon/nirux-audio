@@ -249,7 +249,51 @@ pub const P2_BASE: usize = PV_BASE + PULSE_VOICES * PV_STRIDE;
 pub const P_OUT: usize = P2_BASE;
 pub const P2_ROWS: usize = 1;
 
-pub const COUNT: usize = P2_BASE + P2_ROWS;
+/// 0.21 rows, appended after the 0.20 rows: RITUAL (the self-evolving
+/// performance) and KEY (global harmony).
+pub const P3_BASE: usize = P2_BASE + P2_ROWS;
+/// RITUAL on or off (a rig setting, like the keyswitch zone: a patch
+/// change keeps it).
+pub const R_ON: usize = P3_BASE;
+/// The arc's length (`R_LENGTHS`, minutes).
+pub const R_LENGTH: usize = P3_BASE + 1;
+/// How much happens: how often a phrase brings a change, how many
+/// channels move at once and how short the fades and morphs are.
+pub const R_ACTIVITY: usize = P3_BASE + 2;
+/// The arc's shape (`R_ARCS`).
+pub const R_ARC: usize = P3_BASE + 3;
+/// The ritual's own seed: the same seed, the same performance.
+pub const R_SEED: usize = P3_BASE + 4;
+/// What RITUAL plays itself (`R_PLAYS`): nothing, the root, or a chord
+/// from the mode.
+pub const R_PLAY: usize = P3_BASE + 5;
+/// What happens at the end of the arc (`R_ENDS`).
+pub const R_END: usize = P3_BASE + 6;
+/// KEY (`KEY_MODES`): Off, or what to do with a key off the scale.
+pub const K_ON: usize = P3_BASE + 7;
+pub const K_ROOT: usize = P3_BASE + 8;
+pub const K_MODE: usize = P3_BASE + 9;
+/// Chord mode (`CHORDS`): one key plays a voicing from the mode.
+pub const K_CHORD: usize = P3_BASE + 10;
+/// Slow harmonic drift: the chord wanders within the mode.
+pub const K_DRIFT: usize = P3_BASE + 11;
+pub const P3_ROWS: usize = 12;
+
+pub const COUNT: usize = P3_BASE + P3_ROWS;
+
+pub const R_LENGTHS: [&str; 7] = [
+    "10 min", "15 min", "20 min", "25 min", "30 min", "35 min", "40 min",
+];
+/// Minutes per `R_LENGTHS` entry.
+pub const R_LENGTH_MIN: [f64; 7] = [10.0, 15.0, 20.0, 25.0, 30.0, 35.0, 40.0];
+pub const R_ARCS: [&str; 5] = ["Rise", "Arc", "Plateau", "Fall", "Tide"];
+pub const R_PLAYS: [&str; 3] = ["Off", "Root", "Chord"];
+pub const R_ENDS: [&str; 3] = ["Hold", "Repeat", "Next patch"];
+pub const KEY_MODES: [&str; 3] = ["Off", "Snap", "Ignore"];
+pub const ROOTS: [&str; 12] = [
+    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+];
+pub use crate::harmony::{CHORDS, MODES};
 
 pub const RUN_NAMES: [&str; 2] = ["Stop", "Play"];
 pub const VAR_NAMES: [&str; 4] = ["Off", "On", "Every 2nd bar", "Every 4th bar"];
@@ -936,8 +980,41 @@ const fn build_all() -> [ParamInfo; COUNT] {
         t[P2_BASE + i] = P2_TABLE[i];
         i += 1;
     }
+    let mut i = 0;
+    while i < P3_ROWS {
+        t[P3_BASE + i] = P3_TABLE[i];
+        i += 1;
+    }
     t
 }
+
+/// The 0.21 rows (`P3_BASE`), in id order. Their defaults leave a patch
+/// as it was: RITUAL off, KEY off.
+const P3_TABLE: [ParamInfo; P3_ROWS] = [
+    ParamInfo::toggle("ritual", "Ritual", "Ritual", false)
+        .keep()
+        .help("NIRUDAMB plays the patch's scenes on its own over a long arc"),
+    ParamInfo::choice("ritual_length", "Ritual Length", "Length", &R_LENGTHS, 2)
+        .help("How long the ritual's arc lasts"),
+    pct("ritual_activity", "Ritual Activity", "Activity", 40.0)
+        .help("How much happens: changes per phrase, fade and morph speed"),
+    ParamInfo::choice("ritual_arc", "Ritual Arc", "Arc", &R_ARCS, 1)
+        .help("The shape of the ritual: rise, arc, plateau, fall or tide"),
+    ParamInfo::choice("ritual_seed", "Ritual Seed", "R.Seed", &NUMBERS, 0)
+        .help("Same seed, same ritual"),
+    ParamInfo::choice("ritual_play", "Ritual Play", "R.Play", &R_PLAYS, 2)
+        .help("What the ritual holds itself: nothing, the root or a chord"),
+    ParamInfo::choice("ritual_end", "Ritual End", "R.End", &R_ENDS, 0)
+        .help("At the end of the arc: hold, start again or go to the next patch"),
+    ParamInfo::choice("key", "Key", "Key", &KEY_MODES, 0)
+        .help("Every note in the key: off, snap off-scale keys, or ignore them"),
+    ParamInfo::choice("key_root", "Key Root", "Root", &ROOTS, 2).help("The key's root note"),
+    ParamInfo::choice("key_mode", "Key Mode", "Mode", &MODES, 0).help("The scale of the key"),
+    ParamInfo::choice("key_chord", "Chord", "Chord", &CHORDS, 0)
+        .help("One key plays a dark voicing from the mode"),
+    pct("key_drift", "Harmonic Drift", "Drift", 0.0)
+        .help("The chord wanders slowly within the mode"),
+];
 
 /// The 0.20 rows (`P2_BASE`), in id order.
 const P2_TABLE: [ParamInfo; P2_ROWS] =

@@ -125,7 +125,28 @@ pub mod scope {
     pub const METER_DEN: usize = 105;
     pub const PULSE_BAR_NO: usize = 106;
     pub const PULSE_BARS: usize = 107;
-    pub const END: usize = 108;
+    /// 0.21 RITUAL: on (1) or off; seconds into the arc and the arc's
+    /// length; the arc's level 0..1; seconds to the next change (-1: none
+    /// planned); the scene it morphs to then (+1, 0 none); the channels
+    /// (bits 0..5, PULSE bit 6) it fades in and out then; the fade gain
+    /// it holds on each channel and PULSE now (7 slots); seconds left of
+    /// a hand's hold (a scene or a strip moved by hand).
+    pub const RIT_ON: usize = 108;
+    pub const RIT_POS: usize = 109;
+    pub const RIT_LEN: usize = 110;
+    pub const RIT_LEVEL: usize = 111;
+    pub const RIT_NEXT: usize = 112;
+    pub const RIT_NEXT_SCENE: usize = 113;
+    pub const RIT_NEXT_IN: usize = 114;
+    pub const RIT_NEXT_OUT: usize = 115;
+    pub const RIT_GAIN: usize = 116;
+    pub const RIT_HOLD: usize = 123;
+    /// KEY: the harmonic drift now and next (scale steps + 16), the
+    /// ritual's own chord root (MIDI note + 1, 0 none).
+    pub const KEY_SHIFT: usize = 124;
+    pub const RIT_NEXT_SHIFT: usize = 125;
+    pub const RIT_ROOT: usize = 126;
+    pub const END: usize = 128;
 }
 
 /// Where a note came from, for routing: `targets` bits (channels 0..5,
