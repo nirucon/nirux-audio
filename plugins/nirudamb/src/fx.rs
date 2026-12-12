@@ -154,7 +154,7 @@ impl FxSlot {
             Box::new(Metal::new(sr)),
             Box::new(Voice::new(sr)),
             Box::new(Reverse::new(sr, seed ^ 0x77)),
-            Box::new(Spectral::new(sr, seed ^ 0x3d)),
+            Box::new(Spectral::new_spread(sr, seed ^ 0x3d)),
             Box::new(Ring::new(sr)),
             Box::new(Fold::new()),
             Box::new(Rust::new(sr, seed ^ 0x19)),
