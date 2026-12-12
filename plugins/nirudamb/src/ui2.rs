@@ -1045,17 +1045,51 @@ pub(crate) fn help_lines(app: bool) -> Vec<String> {
 /// shared evenly, but a heading never ends a column, it moves to the top
 /// of the next.
 pub(crate) fn help_starts(lines: &[String], cols: usize) -> Vec<usize> {
-    let per = lines.len().div_ceil(cols);
-    (1..cols)
-        .map(|k| {
-            let b = (k * per).min(lines.len());
-            if b > 0 && lines[b - 1].starts_with('#') {
-                b - 1
-            } else {
-                b
+    // Fill the columns in turn, `per` lines each, never leaving a heading
+    // at the bottom of one (it moves to the next); when that pushes the
+    // last column over, every column takes one line more.
+    let len = lines.len();
+    let mut per = len.div_ceil(cols.max(1)).max(1);
+    loop {
+        let mut starts = Vec::with_capacity(cols.saturating_sub(1));
+        let mut s = 0;
+        for _ in 1..cols {
+            let mut b = (s + per).min(len);
+            while b > s + 1 && b < len && lines[b - 1].starts_with('#') {
+                b -= 1;
             }
-        })
-        .collect()
+            starts.push(b);
+            s = b;
+        }
+        if len - s <= per || per >= len {
+            return starts;
+        }
+        per += 1;
+    }
+}
+
+/// The room for a column of the F1 sheet (under its title).
+pub(crate) const HELP_ROOM: f32 = crate::BODY.h - 56.0 - 8.0;
+
+/// How much the F1 sheet tightens its line spacing (1: not at all) so
+/// the tallest column fits.
+pub(crate) fn help_scale(lines: &[String], starts: &[usize]) -> f32 {
+    let mut from = 0;
+    let mut tallest = 0.0f32;
+    for &b in starts.iter().chain(std::iter::once(&lines.len())) {
+        tallest = tallest.max(help_column_h(&lines[from..b]));
+        from = b;
+    }
+    (HELP_ROOM / tallest.max(1.0)).min(1.0)
+}
+
+/// The height (logical pixels) a column of the F1 sheet takes at full
+/// spacing.
+pub(crate) fn help_column_h(lines: &[String]) -> f32 {
+    lines
+        .iter()
+        .map(|l| if l.starts_with('#') { 24.0 } else { 16.0 })
+        .sum()
 }
 
 pub fn draw_help(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
@@ -1083,6 +1117,8 @@ pub fn draw_help(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
     let cols = 3;
     let col_w = (r.w - 56.0) / cols as f32;
     let starts = help_starts(&lines, cols);
+    // The sheet tightens its lines when a column would run off the page.
+    let k = help_scale(&lines, &starts);
     let mut col = 0;
     let mut y = r.y + 56.0;
     for (i, line) in lines.iter().enumerate() {
@@ -1092,12 +1128,12 @@ pub fn draw_help(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         }
         let x = r.x + 28.0 + col as f32 * col_w;
         if let Some(h) = line.strip_prefix('#') {
-            y += 6.0;
-            txt(c, x, y + 10.0, 10.5, Align::Left, AMBER, h);
-            y += 18.0;
+            y += 6.0 * k;
+            txt(c, x, y + 10.0 * k, 10.5 * k.max(0.9), Align::Left, AMBER, h);
+            y += 18.0 * k;
         } else {
-            txt(c, x, y + 10.0, 10.0, Align::Left, INK, line);
-            y += 16.0;
+            txt(c, x, y + 10.0 * k, 10.0 * k.max(0.9), Align::Left, INK, line);
+            y += 16.0 * k;
         }
     }
 }
