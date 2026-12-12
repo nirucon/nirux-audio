@@ -947,8 +947,8 @@ comparison per block, one that plays about a stereo filter and an
 interpolated read per sample, and DESCENT a pass over at most eight
 values per 64 samples while it is above 0.
 
-0.23 (gate on othala, the same check as before): the default patch 9.52 %
-of a core (9.15 % in 0.22), Ceremony of Ash 13.67 % (14.25 %), both within
+0.23 (gate on othala, the same check as before): the default patch 9.10 %
+of a core (9.15 % in 0.22), Ceremony of Ash 13.58 % (14.25 %), both within
 the noise of a shared build host. An Ambience layer's engine costs 0.13 to
 0.77 % of an othala core (Iron Wind 0.24, Far Engine 0.17, Tin Rain 0.77,
 Shortwave 0.13, Deep Earth 0.13, Cave Drip 0.17 %), a channel playing one
