@@ -383,6 +383,8 @@ pub struct Pulse {
     pub ext: [f32; 2],
     /// KEY: the voices with a pitch land on this scale.
     pub key: Option<crate::harmony::Scale>,
+    /// REGISTER (0.23): semitones and scale steps the pitched voices move.
+    pub reg: (i32, i32),
 }
 
 impl Pulse {
@@ -431,6 +433,7 @@ impl Pulse {
             data_gen: 0,
             ext: [1.0, 1.0],
             key: None,
+            reg: (0, 0),
         }
     }
 
@@ -843,9 +846,17 @@ impl Pulse {
                 self.hit_count = self.hit_count.wrapping_add(1);
                 let seed = hash(self.seed as u64, v as u64, self.hit_count) | 1;
                 let variant = vv(PV_VARIANT) as usize;
-                let tune = match (&self.key, sample.is_some()) {
-                    (Some(sc), false) => crate::harmony::pulse_tune(sc, v, variant, vv(PV_TUNE)),
-                    _ => vv(PV_TUNE),
+                let tune = if sample.is_some() {
+                    vv(PV_TUNE)
+                } else {
+                    crate::harmony::pulse_tune_reg(
+                        self.key.as_ref(),
+                        v,
+                        variant,
+                        vv(PV_TUNE),
+                        self.reg.0,
+                        self.reg.1,
+                    )
                 };
                 let hit = PulseHit {
                     voice: v,

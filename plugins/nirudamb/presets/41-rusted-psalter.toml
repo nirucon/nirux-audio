@@ -7,6 +7,7 @@ scene3 = "c1_send_a=45 darkness=60"
 scene4 = "c2_mute=On c3_mute=Off darkness=70 c1_fx_amount=70"
 
 [params]
+master = -0.5
 # RITUAL (off until switched on) and the key its own notes use (KEY stays off).
 ritual_length = "20 min"
 ritual_activity = 40

@@ -14,6 +14,7 @@ ritual_arc = "Fall"
 ritual_seed = "6"
 ritual_play = "Root"
 ritual_end = "Hold"
+ritual_sink = "An octave"
 key_root = "C"
 key_mode = "Locrian"
 key_drift = 15

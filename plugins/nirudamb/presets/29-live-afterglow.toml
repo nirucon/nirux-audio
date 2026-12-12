@@ -14,6 +14,7 @@ ritual_arc = "Fall"
 ritual_seed = "29"
 ritual_play = "Chord"
 ritual_end = "Next patch"
+ritual_sink = "3 steps"
 key_root = "D"
 key_mode = "Dorian"
 key_drift = 20

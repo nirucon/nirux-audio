@@ -21,6 +21,9 @@ pub(crate) struct SetupLayout {
     /// 0.21: RECORD STEMS on or off, and the stems' format.
     pub(crate) stems: R,
     pub(crate) stem_format: R,
+    /// 0.23: the app's default register, ceiling and floor (every patch
+    /// without its own plays in it).
+    pub(crate) register: R,
 }
 
 /// Rows in each list and table.
@@ -50,20 +53,46 @@ pub(crate) fn setup_layout(r: R) -> SetupLayout {
             r.right() - 24.0 - right,
             HEAD_H + ROUTE_ROW_H * ROUTE_ROWS as f32,
         ),
-        chan: R::new(right, r.y + 326.0, 200.0, 30.0),
+        chan: R::new(right, r.y + 300.0, 200.0, 30.0),
         clock: R::new(
             right + 220.0,
-            r.y + 326.0,
+            r.y + 300.0,
             r.right() - 24.0 - right - 220.0,
             30.0,
         ),
-        stems: R::new(right, r.y + 366.0, 200.0, 30.0),
+        stems: R::new(right, r.y + 340.0, 200.0, 30.0),
         stem_format: R::new(
             right + 220.0,
-            r.y + 366.0,
+            r.y + 340.0,
             r.right() - 24.0 - right - 220.0,
             30.0,
         ),
+        register: R::new(right, r.y + 392.0, r.right() - 24.0 - right, 26.0),
+    }
+}
+
+/// The default register's three caps: register, ceiling, floor.
+pub(crate) fn register_cap(l: &SetupLayout, k: usize) -> R {
+    let w = (l.register.w - 8.0) / 3.0;
+    R::new(
+        l.register.x + k as f32 * (w + 4.0),
+        l.register.y,
+        w,
+        l.register.h,
+    )
+}
+
+/// Move the default register's cap `k` by `dir` steps: written to the
+/// app's register.conf (the plugin reads the same file).
+fn register_step(shared: &Shared, k: usize, dir: i32) {
+    let mut d = crate::register::Defaults::from_scope(&shared.scope);
+    match k {
+        0 => d.amount += dir,
+        1 => d.ceil = (d.ceil as i32 + dir).clamp(36, 108) as u8,
+        _ => d.floor = (d.floor as i32 + dir).clamp(0, 60) as u8,
+    }
+    if !crate::register::save_defaults(shared, d) {
+        shared.set_status("DEFAULT REGISTER NOT SAVED");
     }
 }
 
@@ -276,7 +305,7 @@ pub(crate) fn draw_route_table(c: &mut Canvas, table: R, st: &AppState, pal: &Pa
     }
 }
 
-pub(crate) fn draw(c: &mut Canvas, r: R, pal: &Palette) {
+pub(crate) fn draw(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
     let st = APP.get().map(|a| a.state()).unwrap_or_default();
     let l = setup_layout(r);
     // Audio output.
@@ -445,11 +474,55 @@ pub(crate) fn draw(c: &mut Canvas, r: R, pal: &Palette) {
         },
         10.0,
     );
+    // The default register (0.23).
+    let d = crate::register::Defaults::from_scope(&shared.scope);
+    let names = &crate::names::NOTE_NAMES;
+    for (k, label) in [
+        format!(
+            "REGISTER {}",
+            crate::register::amount_text(d.amount, d.unit)
+        ),
+        format!("CEILING {}", names[d.ceil as usize]),
+        format!("FLOOR {}", names[d.floor as usize]),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let cap = register_cap(&l, k);
+        key_cap(c, cap, None, label, 10.0);
+        mono(
+            c,
+            cap.x + 6.0,
+            cap.bottom() - 7.0,
+            9.0,
+            Align::Left,
+            INK_DIM,
+            "-",
+        );
+        mono(
+            c,
+            cap.right() - 6.0,
+            cap.bottom() - 7.0,
+            9.0,
+            Align::Right,
+            INK_DIM,
+            "+",
+        );
+    }
+    mono(
+        c,
+        l.register.x,
+        l.register.y - 6.0,
+        9.0,
+        Align::Left,
+        INK_DIM,
+        "DEFAULT REGISTER: EVERY PATCH WITHOUT ITS OWN",
+    );
     if !st.status.is_empty() {
         mono(
             c,
             l.table.x,
-            l.stems.bottom() + 18.0,
+            l.register.bottom() + 16.0,
             9.5,
             Align::Left,
             AMBER,
@@ -459,25 +532,23 @@ pub(crate) fn draw(c: &mut Canvas, r: R, pal: &Palette) {
     mono(
         c,
         l.table.x,
-        l.stems.bottom() + 34.0,
+        l.register.bottom() + 30.0,
         9.0,
         Align::Left,
         INK_DIM,
-        "Remembered by device name: plugged in again, it plays where it did.",
-    );
-    mono(
-        c,
-        l.table.x,
-        l.stems.bottom() + 48.0,
-        9.0,
-        Align::Left,
-        INK_DIM,
-        "GLOBAL: patch and scene changes, keyswitches, panic, learned controls.",
+        "Devices are remembered by name. GLOBAL: patches, scenes, panic, learn.",
     );
 }
 
-pub(crate) fn look(parts: &mut Vec<u64>) {
+pub(crate) fn look(parts: &mut Vec<u64>, shared: &Shared) {
     let st = APP.get().map(|a| a.state()).unwrap_or_default();
+    let d = crate::register::Defaults::from_scope(&shared.scope);
+    parts.push(
+        (d.amount + 100) as u64
+            | (d.unit as u64) << 8
+            | (d.ceil as u64) << 16
+            | (d.floor as u64) << 24,
+    );
     parts.extend([
         st.device as u64,
         st.buffer as u64,
@@ -545,9 +616,15 @@ pub(crate) fn route_table_help(table: R, x: f32) -> &'static str {
 }
 
 /// The wheel scrolls the output and input lists.
-pub(crate) fn wheel(dy: f32, x: f32, y: f32, r: R) -> bool {
+pub(crate) fn wheel(dy: f32, x: f32, y: f32, r: R, shared: &Shared) -> bool {
     let st = APP.get().map(|a| a.state()).unwrap_or_default();
     let l = setup_layout(r);
+    for k in 0..3 {
+        if register_cap(&l, k).contains(x, y) {
+            register_step(shared, k, if dy > 0.0 { 1 } else { -1 });
+            return true;
+        }
+    }
     let (top, len, rows) = if l.devices.contains(x, y) {
         (&DEV_TOP, st.devices.len(), OUT_ROWS)
     } else if l.inputs.contains(x, y) {
@@ -565,9 +642,17 @@ pub(crate) fn wheel(dy: f32, x: f32, y: f32, r: R) -> bool {
     true
 }
 
-pub(crate) fn click(x: f32, y: f32, r: R) -> bool {
+pub(crate) fn click(x: f32, y: f32, r: R, shared: &Shared) -> bool {
     let st = APP.get().map(|a| a.state()).unwrap_or_default();
     let l = setup_layout(r);
+    for k in 0..3 {
+        let cap = register_cap(&l, k);
+        if cap.contains(x, y) {
+            // The left half lowers, the right half raises.
+            register_step(shared, k, if x < cap.x + cap.w * 0.5 { -1 } else { 1 });
+            return true;
+        }
+    }
     if l.devices.contains(x, y) {
         let i = top_of(&DEV_TOP, st.devices.len(), OUT_ROWS) + ((y - l.devices.y) / ROW) as usize;
         if i < st.devices.len() {
@@ -640,6 +725,8 @@ pub(crate) fn help(x: f32, y: f32, r: R) -> &'static str {
         "RECORD also writes each channel, PULSE and the FX return"
     } else if l.stem_format.contains(x, y) {
         "The stems' sample format: 24-bit or 32-bit float"
+    } else if l.register.contains(x, y) {
+        "Default register for patches without their own: left lower, right higher"
     } else {
         "Audio output, audio input and MIDI devices"
     }

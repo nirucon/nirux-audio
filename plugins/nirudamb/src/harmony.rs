@@ -139,6 +139,15 @@ pub struct KeyRule {
     pub chord: usize,
     /// Harmonic drift in scale steps (RITUAL or the drift clock).
     pub shift: i8,
+    /// REGISTER (0.23): semitones (snapped back into the key with KEY on)
+    /// and scale steps (KEY on only; `register::shift` turns them into
+    /// semitones with KEY off).
+    pub reg_semis: i8,
+    pub reg_steps: i8,
+    /// Every note folds by octaves into `floor..=ceil` (as heard, after
+    /// the channel's Pitch).
+    pub floor: u8,
+    pub ceil: u8,
 }
 
 impl KeyRule {
@@ -147,11 +156,25 @@ impl KeyRule {
         scale: Scale { root: 0, mode: 0 },
         chord: 0,
         shift: 0,
+        reg_semis: 0,
+        reg_steps: 0,
+        floor: 0,
+        ceil: 127,
     };
 
     /// Every key maps onto itself.
     pub fn identity(&self) -> bool {
-        self.on == 0
+        self.on == 0 && self.reg_semis == 0 && self.floor == 0 && self.ceil >= 127
+    }
+
+    /// A heard note after the register's semitones (back in the key with
+    /// KEY on) and the fold into the range.
+    pub fn place(&self, n: i32) -> i32 {
+        let mut n = n + self.reg_semis as i32;
+        if self.on > 0 && self.reg_semis % 12 != 0 {
+            n = self.scale.snap(n);
+        }
+        crate::register::fold(n, self.floor, self.ceil)
     }
 
     /// The notes key `key` plays on a channel transposed by `pitch`
@@ -164,6 +187,15 @@ impl KeyRule {
             return 1;
         }
         let heard = key as i32 + pitch;
+        if self.on == 0 {
+            // KEY off: only the register and the range.
+            let note = self.place(heard) - pitch;
+            if !(0..=127).contains(&note) {
+                return 0;
+            }
+            out[0] = note as u8;
+            return 1;
+        }
         let base = if self.scale.contains(heard) {
             heard
         } else if self.on == 2 {
@@ -171,10 +203,10 @@ impl KeyRule {
         } else {
             self.scale.snap(heard)
         };
-        let d0 = self.scale.degree(base) + self.shift as i32;
+        let d0 = self.scale.degree(base) + self.shift as i32 + self.reg_steps as i32;
         let mut n = 0;
         for st in CHORD_STEPS[self.chord.min(CHORDS.len() - 1)] {
-            let note = self.scale.note(d0 + *st as i32) - pitch;
+            let note = self.place(self.scale.note(d0 + *st as i32)) - pitch;
             if (0..=127).contains(&note) && n < MAX_MAP && !out[..n].contains(&(note as u8)) {
                 out[n] = note as u8;
                 n += 1;
@@ -264,6 +296,39 @@ pub fn pulse_tune(scale: &Scale, voice: usize, variant: usize, tune: f32) -> f32
     let near = pitch.round() as i32;
     let target = scale.snap(near) as f32;
     tune + (target - pitch)
+}
+
+/// A PULSE voice's tune with the register (0.23): KEY on, the voice
+/// lands on the scale moved by `steps` degrees and `semis` (snapped);
+/// KEY off, `semis` only. The move is held within an octave either way
+/// (a drum two octaves down is gone); ceiling and floor do not apply to
+/// PULSE. Voices without a pitch and sample voices keep their tune.
+pub fn pulse_tune_reg(
+    scale: Option<&Scale>,
+    voice: usize,
+    variant: usize,
+    tune: f32,
+    semis: i32,
+    steps: i32,
+) -> f32 {
+    let Some(f0) = pulse_f0(voice, variant) else {
+        return tune;
+    };
+    let pitch = 69.0 + 12.0 * (f0 / 440.0).log2() + tune;
+    let target = match scale {
+        Some(sc) => {
+            let near = sc.snap(pitch.round() as i32);
+            let d = sc.degree(near) + steps;
+            let mut t = sc.note(d) + semis;
+            if semis % 12 != 0 {
+                t = sc.snap(t);
+            }
+            t as f32
+        }
+        None => pitch + semis as f32,
+    };
+    let moved = (target - pitch).clamp(-12.5, 12.5);
+    tune + moved
 }
 
 /// Per channel: the notes each key maps to and how many owners each note
@@ -372,6 +437,7 @@ mod tests {
             scale: Scale::new(2, 0), // D aeolian: D E F G A Bb C
             chord: 0,
             shift: 0,
+            ..KeyRule::OFF
         };
         assert_eq!(snap.map(63, 0, &mut out), 1); // Eb -> D (tie down)
         assert_eq!(out[0], 62);

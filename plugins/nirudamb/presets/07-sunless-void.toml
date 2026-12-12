@@ -14,6 +14,7 @@ ritual_arc = "Fall"
 ritual_seed = "7"
 ritual_play = "Root"
 ritual_end = "Hold"
+descent_register = "2 steps"
 key_root = "C"
 key_mode = "Locrian"
 key_drift = 15
