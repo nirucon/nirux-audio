@@ -676,7 +676,10 @@ fn help_headings_never_end_a_column() {
         let mut from = 0;
         for &b in starts.iter().chain(std::iter::once(&lines.len())) {
             let h = crate::ui2::help_column_h(&lines[from..b]) * k;
-            assert!(h <= crate::ui2::HELP_ROOM + 0.01, "app {app}: a column runs over");
+            assert!(
+                h <= crate::ui2::HELP_ROOM + 0.01,
+                "app {app}: a column runs over"
+            );
             from = b;
         }
     }

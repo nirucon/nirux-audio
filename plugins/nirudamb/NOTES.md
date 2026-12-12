@@ -18,6 +18,11 @@ pixels.
 | `src/params.rs` | The parameter table (33 master rows, 24 per channel, then the 0.19 rows: the master's new stages, Input, Resample, five per channel for the FX slot and Stretch, PULSE's 27 rows and 11 per PULSE voice; append only, each with a hover help line), the choice lists, what a scene stores and the data word layout |
 | `src/channel.rs` | One channel: its source engines, notes and play modes, Evolve, the strip (filter, drive, tape, pan, level, mute, sends) and its meters |
 | `src/texture.rs` | The six textures: wind, cistern, distant machinery, chains, deep rumble and breath |
+| `src/ambience.rs` | The Ambience source (0.23): six synthesized places that never repeat |
+| `src/register.rs` | REGISTER (0.23): the app default, its file, the fold and the help |
+| `src/kit.rs`, `src/ui_kit.rs` | PULSE kits (0.23): pad names, folder as kit, kit files, missing samples, collect, pad edits, round robin, the KIT page |
+| `src/chop.rs` | CHOP TO PULSE and field recording (0.23) |
+| `src/audiofile.rs` | Reading WAV, AIFF, FLAC, Ogg and MP3 (0.23) |
 | `src/sampler.rs` | The Sample source: a WAV played from the keys in six ways |
 | `src/master.rs` | The master bus: delay (send A), reverb (send B), modulation, distortion, sweep, tremolo, tape, wow and flutter, hiss, Darkness, width and the limiter |
 | `src/damb.rs` | The whole instrument on the audio thread: two cores of six channels, patches and scenes, keyswitches, MIDI learn, the block loop |
@@ -81,6 +86,7 @@ Each channel plays one source with six voices:
   clank), chains (irregular metallic rattles through tuned resonators),
   deep rumble and breath. A key starts a texture; its pitch tunes the
   resonances.
+* **Ambience** (0.23): see below.
 * **Sample**: your WAV (NIRUSAMPLE's library through the shared file
   browser), played as a loop (with an 80 ms crossfade), once, reversed, at
   half speed, ping-pong, or at a fixed pitch whatever the key.
@@ -523,6 +529,275 @@ page (KEYS off): 1 to 4 (record, play, stop), Shift+1 to 4 clear. Gestures
 are stored in the patch; one left playing plays again when the patch
 loads.
 
+## Kits, Ambience and REGISTER (0.23)
+
+### PULSE kits (the KIT page)
+
+**Pad names.** A pad shows its own name when it has one, else its file's
+name tidied, else the built-in voice name. The tidy-up removes leading
+bracket tags (`[Kit 3]`), leading numbers (`01_`, `001 - `), a `Kit N`, a
+pack code at the start (two to five capitals with digits, such as `BD-`,
+only when the rest has lower-case letters) and trailing takes (final,
+copy, edit, new, mono, stereo, norm, bounce, processed, a sample rate or
+bit depth); `_ - . + ~ , =` become spaces and a name in one case is
+capitalized. A lane shows up to 11 characters, the full name and file on
+hover and on the KIT page. F2 or a double-click renames (Enter keeps, Esc
+cancels; an empty name or the file's own name typed back returns to the
+automatic name). An own name stays when the sample changes; an automatic
+one follows the file. Own names are 24 bytes of UTF-8 in the patch's data
+words (`PAD_NAME`), so they are in patches, set lists and projects, undo
+like any data edit and mark the project changed.
+
+**Folder as kit** (F). The files of a folder go to the lanes by this
+table, first matching rule first. A rule word matches the start of a
+word (a word under four letters only itself or with `s` or `es`); a short
+form must be the whole word.
+
+| Kind | Words | Short forms | Lanes, first choice first |
+| --- | --- | --- | --- |
+| Kick | kick kik bassdrum boom thump | bd kd bdr | 6 Heartbeat, 2 Ritual, 3 Taiko |
+| Snare | snare snr | sd sn sna | 1 Frame, 4 Bones, 2 Ritual |
+| Hat | hat hihat closedhat openhat | hh ch oh chh ohh phh cl op | 5 Chains, 4 Bones |
+| Tom | tom floortom taiko conga bongo timpani drum | lt mt ht ft tm | 3 Taiko, 2 Ritual, 1 Frame |
+| Clap or rim | clap rim rimshot snap sidestick crosstick | cp clp rs rm xs | 4 Bones, 1 Frame |
+| Percussion | perc percussion wood block clave stick click knock bone tick cowbell tabla | prc pc wb cb | 4 Bones, 1 Frame, 7 Clank |
+| Shaker | shaker shake tamb tambourine maraca rattle cabasa | shk sh tb | 4 Bones, 5 Chains |
+| Cymbal | crash ride cymbal china splash gong bell | cy cym cr rd | 8 Thunder, 5 Chains |
+| Metal | metal clank anvil chain pipe scrape hammer iron steel tin spring | | 7 Clank, 5 Chains |
+| Noise and FX | noise fx sfx impact hit riser thunder rumble sweep texture atmo drone fall | nz imp | 8 Thunder, 7 Clank |
+
+Files without a match, or whose lanes were taken, fill the free lanes
+from 1; the rest wait in a spare list. The preview plays a file on a
+click, moves it to another lane, or sends it back (X); a lane given
+nothing keeps its pad. Read: WAV, AIFF, FLAC, Ogg and MP3, mono or
+stereo, up to 600 s at 96 kHz.
+
+**Kit files** (K load, Shift+K save) in
+`~/.config/nirux-audio/nirudamb/kits/NAME.kit`, usable by any patch:
+
+```text
+# NIRUDAMB kit: eight PULSE pads (samples, names, edits)
+name = "Night Kit"
+pad1 = "/abs/path.wav"
+pad1_rel = "relative/path.wav"      only when inside the kit's folder
+pad1_name = "Own name"              only when set
+pad1_edit = "40004000 001e0a05"     the two edit words, only when edited
+pad1_file = "0000c350 9a3b11f2"     size and hash, when known
+```
+
+A kit whose absolute paths are gone uses the relative ones beside it.
+
+**Missing samples.** A sample that does not load is named on the LCD and
+marked red on its PULSE lane, the KIT page, FIND AGAIN and the channel's
+info line. Each file is signed with its size and a hash of its first and
+last 64 KiB (`PAD_SIZE`, `PAD_HASH`, `CHS_*`). FIND AGAIN (G; Shift+G
+picks a folder to start in) looks, nearest first, in the old folder and
+up to three above it, ~/Music, ~/Samples, ~/Audio, ~/Sounds, ~/Documents,
+the NIRUSAMPLE library, NIRUDAMB's own folders and the home folder, at
+most 60000 entries six folders deep, hidden folders left out: a file of
+the same name (and size and hash when known) first, then any file with
+the same size and hash. It runs on a worker thread.
+
+**Collect** (Shift+C) copies every channel sample, pad (with its round
+robin layers) and the Space IR into `FOLDER/samples/` (each file once; a
+different file of the same name becomes `name 2.ext`) and points the
+patch at them. With a set list open, each user patch it names is written
+as `FOLDER/NAME.toml` with relative sample paths, and the set list is
+rewritten with `./NAME.toml`, so the folder moves to another machine. Set
+lists resolve relative references from their own folder.
+
+**Audition.** A click on a pad (or 1 to 8, Space, Enter on KIT) plays it
+at once through PULSE, transport stopped or not (the editor's note queue
+to the audio thread).
+
+**Pad edit.** START and END (0 to 100 %), REVERSE, FADE IN (0 to 510 ms)
+and FADE OUT (0 to 1275 ms) on a waveform with markers to drag
+(double-click: the whole file). Two data words per pad (`PAD_EDIT`):
+start and one minus end as 16-bit fractions, then reverse, round robin
+mode and the fades in 2 and 5 ms steps; all zero is the file as it is. The
+loader bakes the edit into the sample the engine plays (and into every
+patch of a set when it is built), so nothing is computed on the audio
+thread; a cut inside a sound gets a 0.8 ms or 3 ms fade if none is set.
+
+**Round robin.** Files named `kick_1`, `Kick-2`, `kick 03`, `snare_rr2`
+or `hat-a` to `-h` in one folder are layers of one pad, up to eight, kept
+in one buffer with a table of where each starts. Off, IN TURN, or RANDOM
+(never the same layer twice running, the same order every time from the
+seed). The engine picks the layer per hit (a slice of the pad's sample in
+the kit's PULSE voice) without allocating.
+
+**CHOP TO PULSE** (C). A looper's loop (its latest copy out of the
+engine, see the loopers), any file or a recording of the input is cut at
+its hits: about 5 ms frames, a hit where the level jumps at least
+max(mean + (3 - 2.5 x sensitivity) x spread, 3 dB) over the frames
+before, no quieter than 46 dB under the loudest and 60 ms after the last.
+The start is always slice 1, the strongest hits fill the rest up to the
+slice count (1 to 8). A slice ends at the next one, after 100 ms of quiet
+or at 6 s, with 1 ms and 8 ms fades. Each can be heard in the dialog;
+APPLY writes them to `~/.local/share/nirux-audio/nirudamb/chops/NAME
+STAMP/NAME N.wav` and puts them on pads 1 to N. **FIELD** records the
+input for 2, 4, 8, 15, 30 or 60 s at once (not while Resample records),
+writes `chops/Field STAMP.wav` and opens it in the same dialog.
+
+Keys on the KIT page (KEYS off): 1 to 8 pick and play, Up and Down pick,
+Space or Enter play, F2 rename, A automatic name, R reverse, O round
+robin, Tab and Shift+Tab pick an edit field, Left and Right change it
+(Shift: fine), S sample, X or Delete clear, F folder as kit, K and Shift+K
+load and save a kit, B NIRUBEAT kit, C chop, Shift+C collect, G and
+Shift+G find.
+
+### Ambience
+
+A source (the tenth, after Input, so older values keep their meaning)
+with its own engine slot, so it gets the whole channel for free: strip,
+sends, FX slot, Evolve, scenes, RITUAL fades and notes, loopers, stems, a
+crossfade on a source change and idle skipping; a texture is not
+changed. Six layers, all synthesized from seeded slow random walks and
+randomly timed events, never a loop, the same at any block size and for
+the same seed. A key starts a layer; its tuned parts take the channel's
+note (gliding about 0.3 s to a new one), so KEY, chords and REGISTER move
+them.
+
+| Layer | What it is | Character | Motion |
+| --- | --- | --- | --- |
+| Iron Wind | wind bands driving eight iron resonances | wind brightness and how much the metal sings | gusts |
+| Far Engine | a hum on the note with a slightly detuned twin, its 2nd and 3rd, a far throbbing motor | overtones and brightness | how fast load and rotation wander |
+| Tin Rain | drops striking eight tin resonances, hiss and a low roar | ring length and brightness | squalls |
+| Shortwave | band noise that fades and flutters, a drifting whistle, faint tones on the note (octaves, fifth, twelfth), static | band brightness and how present the tones are | fade and drift speed |
+| Deep Earth | rumble from 25 to 95 Hz, a sub an octave down, rare far cracks | weight and the cracks' edge | swell speed and crack rate |
+| Cave Drip | plinks near the note's octaves, the cave answering on the note, low air | cave size (1 to 5.5 s ring) | drip rate |
+
+Each sits 6 dB above the textures' median level (Cave Drip by its peaks).
+DESCENT's factory mapping leaves ambience channels out of the closing
+filters and brings the first one forward (+12 % of its fader's travel),
+so the place comes up as the music goes down.
+
+### REGISTER
+
+A global transpose at note level, in `harmony::KeyRule::map`: with KEY
+on, the key is put in the key first, then the register moves it (Octaves
+exactly, Semitones snapped into the key again, Scale steps by degrees);
+with KEY off a scale step counts as twelve semitones over the mode's
+length. Then a note above CEILING folds down an octave until it is under
+it and one below FLOOR folds up (the ceiling stays an octave above the
+floor). Held keys and RITUAL's notes are voiced again when the register
+moves, the notes both have keep sounding. PULSE's pitched voices take
+the shift only (within 12.5 semitones), not the fold. The Input source,
+the loopers, Resample and a Sample channel in Fixed mode are recorded
+audio and are not moved.
+
+Eight patch rows (MIDI learnable): Own (off: the app default), Register,
+Unit, Ceiling, Floor, Ritual Sink, Sink On and Descent Register. RITUAL's
+Sink lowers the register over the second half of a Fall or Tide arc (or
+every arc), in key, by up to two octaves at the end; DESCENT Register
+takes notes down in scale steps as DESCENT rises (with a little
+hysteresis, so a note never flickers at a step). The RITUAL page shows
+the register in force ("REGISTER -3 ST  C1 TO C4  APP", and NOW while
+RITUAL or DESCENT moved it), LIVE the same line. G and Shift+G move it
+on the RITUAL page (the first press with Own off copies the default into
+the patch), U changes the unit.
+
+**The app default** (SETUP: DEFAULT REGISTER) is kept in
+`~/.config/nirux-audio/nirudamb/register.conf`, which the plugin reads
+too (about once a second), so REAPER and the app play alike.
+`NIRUDAMB_DEFAULTS=builtin` ignores the file (the gate and the tests use
+the built-in default). A patch without its own register (every patch,
+set list and project made before 0.23, and every factory patch) follows
+it.
+
+**Darker by default, from measurement.** An ignored test
+(`tests_023_reg::factory_brightness_at_the_default`) renders every
+factory patch with the loudness audit's chord and scenes and with a held
+high hand (C4 E4 G4 C5 G5) and measures the notes played, the spectral
+centroid above 150 Hz, the share above 2 kHz, below 120 Hz and from 120
+to 400 Hz, and the loudness. Candidates for the default:
+
+| Default | Chord centroid (median) | Hand centroid (median) | Hand above 2 kHz | Below 120 Hz | 120 to 400 Hz |
+| --- | --- | --- | --- | --- | --- |
+| 0.22 (none) | 551 Hz | 631 Hz | 4.2 % | 48 % | 29 % |
+| -5 st, C4 and C1 | 499 Hz | 461 Hz | 2.4 % | 60 % | 23 % |
+| -12 st, C4 and C1 | 487 Hz | 480 Hz | 2.5 % | 65 % | 22 % |
+| -3 st, E4 and C1 | 492 Hz | 469 Hz | 2.8 % | 52 % | 27 % |
+| **-3 st, C4 and C1, with the factory changes** | **492 Hz** | **449 Hz** | **1.1 %** | **52 %** | **27 %** |
+| The same, all 57 patches of 0.23 | 493 Hz | 467 Hz | 1.1 % | 53 % | 26 % |
+
+Lower than three semitones added only sub weight, not darkness, and the
+low-mid share went down rather than up, so no low-mid tidy-up was
+needed. The target window the test holds: chord centroid at most 900 Hz,
+hand centroid at most 950 Hz and at most 12 % above 2 kHz, at most 86 %
+below 120 Hz and 70 % from 120 to 400 Hz (Iron Lung and Live Input, made
+for the low end, aside). Distant Signal, Whiteout and Live Opening were
+over it and were darkened with Character and their filters; Iron Lung,
+Pump Station, Night Shift, Rusted Psalter, Smoke Room Shuffle and
+Precinct Tape were re-trimmed for loudness at the new default. Per patch:
+
+Each cell is 0.22, then 0.23 at the default (the four Ambience patches,
+marked *, are new: their first value is the same patch without a
+register). Notes are the chord's median note, the other columns the
+high hand and the loudness audit's render. Rust Gale Vigil, Drowned Relay
+and Tin Roof Requiem were darkened with Character and their filters to
+fit the window.
+
+| Patch | Notes (median) | High hand centroid | Hand above 2 kHz | Below 120 Hz | 120 to 400 Hz | LUFS |
+| --- | --- | --- | --- | --- | --- | --- |
+| Init | C3 to A2 | 623 to 357 Hz | 3.0 % to 0.1 % | 74 % to 75 % | 21 % to 21 % | -19.1 to -18.8 |
+| Blood Altar | G2 to E2 | 533 to 489 Hz | 1.8 % to 1.0 % | 52 % to 68 % | 19 % to 11 % | -15.2 to -16.0 |
+| Bone Procession | C2 to A1 | 608 to 498 Hz | 3.1 % to 0.6 % | 60 % to 50 % | 12 % to 16 % | -19.1 to -19.6 |
+| Ossuary Rite | G2 to E2 | 1031 to 783 Hz | 8.5 % to 2.2 % | 14 % to 26 % | 42 % to 39 % | -16.7 to -18.2 |
+| Black Mass Drone | C2 to A1 | 485 to 467 Hz | 0.4 % to 0.2 % | 72 % to 83 % | 17 % to 10 % | -16.8 to -17.3 |
+| Event Horizon | G2 to E2 | 361 to 293 Hz | 0.1 % to 0.0 % | 49 % to 65 % | 40 % to 24 % | -16.8 to -16.9 |
+| Sunless Void | G2 to E2 | 259 to 267 Hz | 0.1 % to 0.2 % | 74 % to 72 % | 17 % to 19 % | -14.4 to -15.5 |
+| Dead Satellite | G2 to E2 | 1038 to 514 Hz | 13.8 % to 0.1 % | 36 % to 33 % | 35 % to 37 % | -14.5 to -15.1 |
+| Nebula Prayer | C3 to A2 | 805 to 686 Hz | 1.3 % to 0.1 % | 45 % to 56 % | 21 % to 15 % | -15.4 to -17.2 |
+| Solar Wind | C3 to A2 | 630 to 420 Hz | 5.7 % to 1.3 % | 60 % to 59 % | 24 % to 28 % | -17.6 to -17.4 |
+| Astral Tide | C3 to A2 | 873 to 489 Hz | 10.9 % to 2.6 % | 39 % to 46 % | 38 % to 31 % | -17.3 to -18.6 |
+| Hall of Mirrors | C3 to A2 | 775 to 365 Hz | 3.4 % to 0.1 % | 55 % to 41 % | 31 % to 41 % | -16.1 to -16.2 |
+| Rain on the Precinct | C3 to A2 | 380 to 378 Hz | 0.6 % to 0.6 % | 29 % to 58 % | 60 % to 26 % | -14.2 to -16.5 |
+| Night Shift | C3 to A2 | 606 to 333 Hz | 5.6 % to 0.5 % | 44 % to 32 % | 43 % to 55 % | -15.7 to -15.4 |
+| Smoke and Neon | C3 to A2 | 595 to 331 Hz | 3.4 % to 0.3 % | 42 % to 36 % | 47 % to 50 % | -15.2 to -14.9 |
+| Foundry Hymn | G2 to E2 | 1305 to 804 Hz | 18.8 % to 2.1 % | 17 % to 41 % | 28 % to 26 % | -17.0 to -17.6 |
+| Chain Gang | G2 to E2 | 399 to 347 Hz | 0.3 % to 0.1 % | 66 % to 68 % | 16 % to 14 % | -16.3 to -16.0 |
+| Reactor Floor | G2 to E2 | 671 to 420 Hz | 4.5 % to 0.1 % | 57 % to 71 % | 26 % to 19 % | -17.1 to -17.0 |
+| Pump Station | G2 to E2 | 323 to 297 Hz | 0.0 % to 0.0 % | 75 % to 83 % | 14 % to 11 % | -18.4 to -19.0 |
+| Cistern Mass | C3 to A2 | 729 to 570 Hz | 4.7 % to 1.4 % | 22 % to 28 % | 29 % to 23 % | -16.7 to -17.0 |
+| Vaulted Dark | C2 to E2 | 583 to 393 Hz | 5.3 % to 0.8 % | 52 % to 48 % | 38 % to 40 % | -15.4 to -15.2 |
+| Crypt Choir | G2 to E2 | 794 to 612 Hz | 1.8 % to 1.9 % | 9 % to 25 % | 24 % to 16 % | -14.6 to -15.6 |
+| Polar Station | C3 to A2 | 1025 to 622 Hz | 13.6 % to 4.1 % | 36 % to 53 % | 37 % to 27 % | -17.8 to -18.9 |
+| Ice Shelf | C3 to A2 | 1341 to 510 Hz | 18.3 % to 4.3 % | 10 % to 12 % | 48 % to 49 % | -15.8 to -16.0 |
+| Whiteout | C3 to A2 | 708 to 816 Hz | 6.0 % to 9.4 % | 33 % to 62 % | 32 % to 16 % | -15.5 to -15.0 |
+| Live Opening | C3 to A2 | 1081 to 926 Hz | 2.8 % to 2.2 % | 54 % to 57 % | 15 % to 11 % | -20.1 to -20.6 |
+| Live Descent | G2 to E2 | 631 to 402 Hz | 6.6 % to 1.1 % | 61 % to 44 % | 30 % to 45 % | -16.5 to -16.4 |
+| Live Ritual Peak | G2 to E2 | 631 to 543 Hz | 2.5 % to 1.2 % | 59 % to 51 % | 15 % to 22 % | -16.5 to -17.4 |
+| Live Afterglow | C3 to A2 | 765 to 629 Hz | 1.3 % to 0.1 % | 37 % to 46 % | 27 % to 30 % | -17.4 to -17.3 |
+| Live Coda | C3 to A2 | 763 to 679 Hz | 1.4 % to 1.4 % | 18 % to 38 % | 15 % to 11 % | -17.6 to -18.0 |
+| Live Input | G1 to A1 | 381 to 388 Hz | 0.5 % to 0.3 % | 63 % to 84 % | 9 % to 2 % | -22.1 to -21.7 |
+| Live Resample | G2 to A2 | 643 to 401 Hz | 7.0 % to 1.2 % | 57 % to 38 % | 33 % to 49 % | -15.6 to -15.4 |
+| Grain Reliquary | G2 to A2 | 701 to 593 Hz | 0.5 % to 0.6 % | 44 % to 59 % | 18 % to 10 % | -18.9 to -19.4 |
+| Abyssal Psalm | G2 to E2 | 474 to 390 Hz | 1.1 % to 0.3 % | 19 % to 18 % | 67 % to 69 % | -16.1 to -15.8 |
+| Iron Lung | G2 to E2 | 720 to 536 Hz | 0.1 % to 0.0 % | 93 % to 99 % | 6 % to 1 % | -21.0 to -17.0 |
+| Throat of the Earth | G1 to A1 | 374 to 340 Hz | 0.1 % to 0.0 % | 22 % to 27 % | 67 % to 55 % | -16.5 to -16.7 |
+| Backward Liturgy | G2 to E2 | 581 to 356 Hz | 5.5 % to 0.9 % | 53 % to 45 % | 29 % to 42 % | -16.9 to -16.1 |
+| Frozen Hymn | G2 to E2 | 798 to 766 Hz | 0.2 % to 0.1 % | 51 % to 41 % | 11 % to 14 % | -16.4 to -19.5 |
+| Ring of Saturn | G2 to E2 | 437 to 318 Hz | 0.8 % to 0.0 % | 70 % to 64 % | 28 % to 33 % | -17.2 to -18.3 |
+| Folded Dark | G1 to A1 | 526 to 401 Hz | 1.8 % to 0.3 % | 72 % to 78 % | 18 % to 13 % | -17.4 to -17.5 |
+| Rusted Psalter | G2 to E2 | 891 to 430 Hz | 6.3 % to 1.8 % | 52 % to 34 % | 35 % to 52 % | -15.5 to -15.1 |
+| Distant Signal | C3 to A2 | 1160 to 797 Hz | 12.9 % to 5.4 % | 48 % to 24 % | 16 % to 30 % | -15.8 to -17.1 |
+| Cathedral Breath | G2 to E2 | 586 to 449 Hz | 2.3 % to 0.9 % | 61 % to 52 % | 25 % to 31 % | -17.8 to -18.4 |
+| Heartbeat Chamber | G2 to E2 | 225 to 220 Hz | 0.0 % to 0.0 % | 76 % to 74 % | 17 % to 18 % | -14.2 to -15.5 |
+| Ritual Fire | G2 to E2 | 365 to 356 Hz | 0.5 % to 0.2 % | 69 % to 80 % | 18 % to 11 % | -16.6 to -17.4 |
+| Procession of Bones | G2 to E2 | 758 to 574 Hz | 0.9 % to 0.8 % | 18 % to 30 % | 53 % to 46 % | -16.5 to -17.9 |
+| Foundry Clock | G2 to E2 | 1670 to 904 Hz | 24.0 % to 2.7 % | 31 % to 51 % | 25 % to 23 % | -17.8 to -18.3 |
+| Pressure Pump | G2 to E2 | 318 to 293 Hz | 0.0 % to 0.0 % | 77 % to 81 % | 15 % to 13 % | -17.7 to -18.3 |
+| Precinct Tape | C3 to A2 | 333 to 368 Hz | 0.3 % to 0.7 % | 24 % to 53 % | 64 % to 29 % | -15.1 to -17.6 |
+| Smoke Room Shuffle | C3 to A2 | 445 to 274 Hz | 0.2 % to 0.0 % | 44 % to 37 % | 49 % to 52 % | -15.5 to -15.1 |
+| Distant Thunder | C3 to A2 | 763 to 569 Hz | 1.2 % to 0.0 % | 58 % to 60 % | 19 % to 17 % | -16.3 to -19.0 |
+| Orbit Polymeter | C3 to A2 | 783 to 497 Hz | 8.0 % to 3.0 % | 40 % to 49 % | 38 % to 27 % | -14.8 to -16.5 |
+| Ceremony of Ash | C2 to A1 | 511 to 484 Hz | 0.2 % to 0.1 % | 70 % to 76 % | 16 % to 13 % | -17.9 to -18.8 |
+| Rust Gale Vigil * | C3 to A2 | 744 to 744 Hz | 0.9 % to 0.9 % | 49 % to 57 % | 15 % to 11 % | -17.3 to -17.4 |
+| Drowned Relay * | C3 to A2 | 758 to 768 Hz | 0.4 % to 0.4 % | 63 % to 78 % | 13 % to 6 % | -18.1 to -18.0 |
+| Tin Roof Requiem * | C3 to A2 | 996 to 883 Hz | 4.8 % to 3.3 % | 20 % to 17 % | 32 % to 31 % | -16.8 to -17.2 |
+| Grotto of Echoes * | C3 to A2 | 476 to 350 Hz | 0.2 % to 0.0 % | 68 % to 71 % | 23 % to 21 % | -17.7 to -17.7 |
+
 ## PULSE, the rhythm channel
 
 A seventh strip on MIX: a play light, the pattern and the beat in the bar,
@@ -629,7 +904,9 @@ Peak got a quiet PULSE layer. A preset writes PULSE patterns as text
 (`pulse1 = "res=1/16 v6=6..4............"`, one character a step: `.`
 off, `1` to `7` velocity, `a` to `g` at 50 %, `A` to `G` a two-hit
 ratchet) and `pulse_scenes = "- 1 1 2 2 1 - -"`; the scenes example turns
-them into the data line. 53 patches in all.
+them into the data line. 53 patches in all, 57 with the four Ambience
+patches of 0.23 (Rust Gale Vigil, Drowned Relay, Tin Roof Requiem and
+Grotto of Echoes).
 
 Since 0.20 a preset's scenes may set the 0.19 rows too
 (`scene3 = "space_mix=50 c1_fx_amount=70"`): the Effects and Pulse

@@ -1133,7 +1133,15 @@ pub fn draw_help(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
             txt(c, x, y + 10.0 * k, 10.5 * k.max(0.9), Align::Left, AMBER, h);
             y += 18.0 * k;
         } else {
-            txt(c, x, y + 10.0 * k, 10.0 * k.max(0.9), Align::Left, INK, line);
+            txt(
+                c,
+                x,
+                y + 10.0 * k,
+                10.0 * k.max(0.9),
+                Align::Left,
+                INK,
+                line,
+            );
             y += 16.0 * k;
         }
     }

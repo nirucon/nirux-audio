@@ -682,7 +682,7 @@ work as on the other pianos.
 A dark ambient piece on one console, built and played live: six channels,
 each a source (a drone, a choir, strings, low brass, bowed metal, sub and
 tremor, a texture such as wind, a cistern, distant machinery, chains,
-rumble or breath, or your own WAV) with its own pitch, filter, drive, tape,
+rumble or breath, an Ambience place, or your own WAV) with its own pitch, filter, drive, tape,
 pan, fader, two sends, mute and solo, a key range, a play mode (gate,
 latch or one-shot) and Evolve, slow seeded walks that keep it alive, plus
 PULSE, a rhythm channel. A
@@ -701,9 +701,9 @@ and sources), MIDI learn for any controller or footswitch, or the computer
 keyboard step through them, with click-free changes (the old patch rings
 out while the new one starts, nothing loads during the change). Velocity,
 pitch bend, mod wheel, sustain pedal and aftertouch are mapped to each
-channel. Main stereo out plus one stereo out per channel. 53 patches with
+channel. Main stereo out plus one stereo out per channel. 57 patches with
 their scenes in Ritual, Void, Cosmic, Noir, Industrial, Cathedral, Arctic,
-Live sets, Effects and Pulse, the Live sets (an opening, a descent, a ritual peak, an afterglow and a
+Live sets, Effects, Pulse and Ambience, the Live sets (an opening, a descent, a ritual peak, an afterglow and a
 coda to play in order). [Notes](plugins/nirudamb/NOTES.md)
 
 **PULSE**, the rhythm channel (0.19), is a seventh strip on MIX: eight dark
@@ -759,7 +759,25 @@ down: darker, further away, thinner and more worn, with a mapping made
 from each patch or your own. Gestures record DESCENT or any knob over 1
 to 8 bars and play it back as a loop.
 
-![NIRUDAMB, the RITUAL page](docs/screenshots/nirudamb-ritual.png)
+0.23 is darker from the first note. REGISTER moves every note (in
+semitones, octaves or steps of the key) and folds anything above a
+CEILING or below a FLOOR back by octaves; the app's default, which the
+plugin follows too, now sits three semitones lower under a ceiling of C4,
+chosen by measuring every patch, and RITUAL can sink the register over a
+falling arc while DESCENT can take it down step by step. Custom PULSE
+kits are done right on the new KIT page: pads named after their files
+(rename with F2), a folder becomes a kit by a drum-word table with a
+preview, kits saved and loaded on their own, missing samples marked and
+found again, COLLECT for moving a set to another machine, a waveform
+editor per pad, round robin from numbered files, and CHOP TO PULSE, which
+cuts a loop or a field recording at its hits into a new kit. Ambience is
+a new source of six endless, synthesized places (iron wind, a far engine,
+rain on tin, shortwave with faint tones, deep earth, a cave drip) whose
+tones follow the key. And a REAPER project now keeps its loops.
+
+![NIRUDAMB, the KIT page](docs/screenshots/nirudamb-kit.png)
+
+![NIRUDAMB, the RITUAL page with KEY and REGISTER](docs/screenshots/nirudamb-ritual.png)
 
 ![NIRUDAMB, the LOOPS page](docs/screenshots/nirudamb-loops.png)
 

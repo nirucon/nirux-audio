@@ -1,5 +1,86 @@
 # Changelog
 
+## 0.23.0 (2026-12-12)
+
+- NIRUDAMB: REGISTER, darker by default. A global transpose at note
+  level (no audio pitch-shifting) in semitones, octaves or, with KEY on,
+  scale steps, so notes stay in key. It moves every channel's notes, the
+  keyboard, RITUAL's own notes and PULSE's pitched voices (PULSE takes the
+  shift only, within 12 semitones, without ceiling and floor). CEILING and
+  FLOOR fold notes above or below by octaves until they are inside; chords
+  and RITUAL respect them. The Input source, the loopers, Resample and a
+  Sample channel in Fixed mode are recorded audio and are not moved.
+  RITUAL can sink: over the Fall and Tide arcs (or every arc) the register
+  goes down in key towards the end, up to two octaves. DESCENT can drive
+  it: notes go down in scale steps as DESCENT rises. On the RITUAL page
+  (KEY and RITUAL) and on LIVE; MIDI learnable like every knob.
+- NIRUDAMB: an app-wide default register on the SETUP page, used by the
+  plugin too (`~/.config/nirux-audio/nirudamb/register.conf`). It ships
+  darker than before: 3 semitones down, ceiling C4, floor C1, chosen by
+  measuring every factory patch (see NOTES: the high-hand centroid went
+  from a median 631 Hz to 449 Hz, the share above 2 kHz from 4.2 % to
+  1.1 %, and the 120 to 400 Hz share went down, not up). **Patches, set
+  lists and projects without a register of their own (every one made
+  before 0.23) follow this default, so they now play 3 semitones lower
+  and under C4.** Turn Own on in a patch to give it its own register, or
+  set the default back to 0 and the ceiling to the top in SETUP for the
+  0.22 sound. `NIRUDAMB_DEFAULTS=builtin` ignores the file.
+- NIRUDAMB factory patches: Distant Signal, Whiteout and Live Opening
+  made less bright (Character and filter); RITUAL sink in Event Horizon,
+  Astral Tide, Live Afterglow and Live Coda; DESCENT register in Live
+  Descent, Sunless Void, Live Coda and Distant Thunder; Iron Lung, Pump
+  Station, Night Shift, Rusted Psalter, Smoke Room Shuffle and Precinct
+  Tape re-trimmed for loudness at the new default. Golden renders
+  re-blessed for the new default register.
+- NIRUDAMB: custom PULSE kits done right, on the new KIT page.
+  - A pad is named after its file, tidied (numbering, pack codes,
+    brackets and take suffixes go; underscores and dashes become spaces;
+    shortened to fit, the full name on hover); clearing the sample brings
+    the built-in name back. Rename with F2 or a double-click (an empty name
+    goes back to the file's); an own name stays when the sample changes.
+    Names are stored in the patch, set and project, are undoable and mark
+    the project changed. They show on the PULSE lanes, the voice panel,
+    KIT, the key map and the help.
+  - FOLDER AS KIT: files go to the lanes by a rule table of drum words and
+    short forms (kick, snare, hat, tom, clap or rim, percussion, shaker,
+    cymbal, metal, noise and FX); the rest fill free lanes. A preview lets
+    you move files between lanes and hear them first. WAV, AIFF, FLAC, Ogg
+    and MP3.
+  - Kits are saved and loaded on their own (`~/.config/nirux-audio/
+    nirudamb/kits/NAME.kit`), with names, edits and a path relative to the
+    kit.
+  - Missing samples are marked in red (lanes, KIT, channel pages) and
+    named on the LCD; FIND AGAIN looks nearby and in moved folders by file
+    name, then size and content.
+  - COLLECT copies every sample of the patch (and the open set's patches
+    and the Space IR) into a folder and rewrites the paths, relative to the
+    set, so the set moves to another machine. Set lists resolve relative
+    paths from their own folder.
+  - A click on a pad plays it at once, transport stopped or not.
+  - Per pad: start, end, reverse, fade in and out on a waveform, baked off
+    the audio thread.
+  - Round robin from names (kick_1, kick_2 or kick-a, kick-b): up to 8
+    layers in one pad, in turn or random.
+  - CHOP TO PULSE: a looper's loop, a file or a recording of the input is
+    cut at its hits (sensitivity, 1 to 8 slices, each auditioned) into a
+    new kit. FIELD records the input for 2 to 60 seconds and chops it.
+- NIRUDAMB: Ambience, a new source with six synthesized places that never
+  repeat: Iron Wind, Far Engine, Tin Rain, Shortwave, Deep Earth and Cave
+  Drip. Their tuned parts follow the channel's note, so KEY and REGISTER
+  move them; Character and Motion shape each one; RITUAL fades and morphs
+  them like any channel and DESCENT brings an ambience layer forward as it
+  goes down. Each costs under 1 % of an othala core. Four new patches:
+  Rust Gale Vigil, Drowned Relay, Tin Roof Requiem and Grotto of Echoes
+  (57 patches).
+- NIRUDAMB: a plugin now keeps its loops in the project (REAPER and every
+  host): each loop is stored compressed in the plugin's state, up to about
+  32 seconds of stereo; a loop that was playing plays again from the next
+  bar line when the project opens. The app keeps them as before.
+- NIRUDAMB: the F1 sheet fills its columns in turn and tightens its lines
+  a little when it is full.
+- Kit (PULSE engine): a pad can play a part of its sample (round robin
+  layers); NIRUBEAT renders as before.
+
 ## 0.22.0 (2026-12-12)
 
 - NIRUDAMB: decaying memory loopers, one per channel (the new LOOPS page).
