@@ -463,11 +463,15 @@ impl Master {
                     b.design(Shape::LowShelf, sr, 120.0, 0.7, shelf);
                 }
             }
+            // Faded in over the first 2 %: the filters start from rest when
+            // Darkness leaves 0, and their first samples must not click.
+            let w = (dk * 50.0).min(1.0);
             for i in 0..n {
                 let a = self.dark_lp[0].tick(ml[i], &c).0;
                 let b = self.dark_lp[1].tick(mr[i], &c).0;
-                ml[i] = self.shelf[0].tick(a);
-                mr[i] = self.shelf[1].tick(b);
+                let (a, b) = (self.shelf[0].tick(a), self.shelf[1].tick(b));
+                ml[i] += (a - ml[i]) * w;
+                mr[i] += (b - mr[i]) * w;
             }
         }
         // Width, master level and the limiter.

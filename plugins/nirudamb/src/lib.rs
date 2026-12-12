@@ -51,6 +51,8 @@ mod tests_022;
 #[cfg(test)]
 mod tests_023_amb;
 #[cfg(test)]
+mod tests_023_dark;
+#[cfg(test)]
 mod tests_023_kit;
 #[cfg(test)]
 mod tests_023_loop;
