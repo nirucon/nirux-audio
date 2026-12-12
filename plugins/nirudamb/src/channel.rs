@@ -10,6 +10,7 @@
 //! the held keys again when it comes back.
 // The strip walks small parallel arrays by index.
 #![allow(clippy::needless_range_loop)]
+use crate::ambience::Ambience;
 use crate::params::*;
 use crate::sampler::Sampler;
 use crate::texture::Texture;
@@ -36,6 +37,8 @@ const VOICE_TRIM: [[f32; 6]; SOURCES.len()] = [
     [-8.2, -10.5, -7.4, -6.0, -19.0, -9.8],
     [0.0; 6],
     [0.0; 6],
+    // Ambience (0.23): measured by `tests_023_amb::layers_are_level_matched`.
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
 ];
 
 pub const CHUNK: usize = 64;
@@ -51,7 +54,8 @@ pub const ENG_ENSEMBLE: usize = 1;
 pub const ENG_TEXTURE: usize = 2;
 pub const ENG_SAMPLE: usize = 3;
 pub const ENG_INPUT: usize = 4;
-const ENGINES: usize = 5;
+pub const ENG_AMBIENCE: usize = 5;
+const ENGINES: usize = 6;
 
 pub fn engine_of(source: usize) -> usize {
     match source {
@@ -59,6 +63,7 @@ pub fn engine_of(source: usize) -> usize {
         SRC_CHOIR | SRC_STRINGS | SRC_BRASS => ENG_ENSEMBLE,
         SRC_TEXTURE => ENG_TEXTURE,
         SRC_INPUT => ENG_INPUT,
+        SRC_AMBIENCE => ENG_AMBIENCE,
         _ => ENG_SAMPLE,
     }
 }
@@ -129,6 +134,8 @@ pub struct Channel {
     pub drone: Box<Drone>,
     pub ens: Box<Ensemble>,
     pub tex: Box<Texture>,
+    /// The ambience layers (0.23).
+    pub amb: Box<Ambience>,
     pub smp: Box<Sampler>,
     dv: [f32; dp::COUNT],
     ev: [f32; ep::COUNT],
@@ -228,6 +235,7 @@ impl Channel {
             drone: Box::new(Drone::new_dry(sr)),
             ens: Box::new(Ensemble::new_dry(sr)),
             tex: Box::new(Texture::new(sr)),
+            amb: Box::new(Ambience::new(sr)),
             smp: Box::new(Sampler::new(sr)),
             dv: defaults(&dp::PARAMS),
             ev: defaults(&ep::PARAMS),
@@ -304,6 +312,7 @@ impl Channel {
         self.drone.reset();
         self.ens.reset();
         self.tex.reset(seed.wrapping_add(self.idx as u32 * 7919));
+        self.amb.reset(seed.wrapping_add(self.idx as u32 * 6151));
         self.smp.reset();
         self.fx.reset();
         self.fx_hold = 0;
@@ -523,6 +532,9 @@ impl Channel {
                 if self.eng != ENG_TEXTURE {
                     self.tex.all_off();
                 }
+                if self.eng != ENG_AMBIENCE {
+                    self.amb.all_off();
+                }
                 if self.eng != ENG_SAMPLE {
                     self.smp.all_off();
                 }
@@ -549,6 +561,11 @@ impl Channel {
                 ENG_SAMPLE => match nt.kind {
                     NoteKind::On { key, velocity } => self.smp.note_on(key, velocity),
                     NoteKind::Off { key, .. } => self.smp.note_off(key),
+                    _ => {}
+                },
+                ENG_AMBIENCE => match nt.kind {
+                    NoteKind::On { key, velocity } => self.amb.note_on(key, velocity),
+                    NoteKind::Off { key, .. } => self.amb.note_off(key),
                     _ => {}
                 },
                 _ => {}
@@ -735,6 +752,9 @@ impl Channel {
             ENG_TEXTURE => {
                 self.tex.set(voice, chr, mot, att * 0.001, rel * 0.001);
             }
+            ENG_AMBIENCE => {
+                self.amb.set(voice, chr, mot, att * 0.001, rel * 0.001);
+            }
             ENG_INPUT => {
                 let i = &mut self.inp;
                 i.voice = voice;
@@ -914,6 +934,13 @@ impl Channel {
                     }
                 }
             }
+            ENG_AMBIENCE => {
+                for i in 0..n {
+                    if let NoteKind::Off { key, .. } = self.notes[0][i].kind {
+                        self.amb.note_off(key);
+                    }
+                }
+            }
             _ => {
                 for i in 0..n {
                     let nt = self.notes[0][i];
@@ -930,6 +957,7 @@ impl Channel {
             ENG_ENSEMBLE => self.ens.sounding() == 0,
             ENG_TEXTURE => self.tex.idle(),
             ENG_INPUT => self.inp.idle(),
+            ENG_AMBIENCE => self.amb.idle(),
             _ => self.smp.idle(),
         }
     }
@@ -998,6 +1026,27 @@ impl Channel {
                 }
                 if pos < n {
                     self.tex.render(1.0, &mut l[pos..], &mut r[pos..]);
+                }
+            }
+            ENG_AMBIENCE => {
+                l.fill(0.0);
+                r.fill(0.0);
+                let mut pos = 0usize;
+                for nt in notes {
+                    let at = (nt.offset as usize).min(n);
+                    if at > pos {
+                        self.amb.render(1.0, &mut l[pos..at], &mut r[pos..at]);
+                        pos = at;
+                    }
+                    match nt.kind {
+                        NoteKind::On { key, velocity } => self.amb.note_on(key, velocity),
+                        NoteKind::Off { key, .. } => self.amb.note_off(key),
+                        NoteKind::AllOff { .. } => self.amb.all_off(),
+                        _ => {}
+                    }
+                }
+                if pos < n {
+                    self.amb.render(1.0, &mut l[pos..], &mut r[pos..]);
                 }
             }
             _ => {

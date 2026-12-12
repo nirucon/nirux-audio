@@ -149,6 +149,10 @@ pub static FACTORY: &[&str] = &[
     include_str!("../presets/51-distant-thunder.toml"),
     include_str!("../presets/52-orbit-polymeter.toml"),
     include_str!("../presets/53-ceremony-of-ash.toml"),
+    include_str!("../presets/54-rust-gale-vigil.toml"),
+    include_str!("../presets/55-drowned-relay.toml"),
+    include_str!("../presets/56-tin-roof-requiem.toml"),
+    include_str!("../presets/57-grotto-of-echoes.toml"),
 ];
 
 pub const INFO: PluginInfo = PluginInfo {
