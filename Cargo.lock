@@ -219,7 +219,11 @@ dependencies = [
 name = "nirudamb"
 version = "0.22.0"
 dependencies = [
+ "claxon",
+ "lewton",
  "libc",
+ "miniz_oxide 0.8.9",
+ "nanomp3",
  "niruaudio",
  "niruio",
  "nirumasterlab-core",

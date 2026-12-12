@@ -90,6 +90,11 @@ pub struct RecBuf {
     pub want: usize,
     pub rate: f32,
     pub dest: usize,
+    /// 0.23: what to record instead of Resample's source (`RS_SOURCES`
+    /// index), and whether to start at once instead of at the bar line
+    /// (a field recording for CHOP TO PULSE).
+    pub src: Option<usize>,
+    pub now: bool,
 }
 
 /// Resample's state in the scope slot `scope::RS_STATE`.
@@ -227,6 +232,8 @@ pub struct Handoff {
     pub undo: Mutex<crate::undo::History>,
     /// Built-in Space rooms the instance has or has been sent (bit k-1).
     pub rooms: AtomicU32,
+    /// 0.23 kits: waveforms, field recordings (`kit::KitJobs`).
+    pub kit: crate::kit::KitJobs,
 }
 
 impl Handoff {
@@ -249,6 +256,7 @@ impl Handoff {
             pulse_play: NoteQueue::new(),
             undo: Mutex::new(crate::undo::History::default()),
             rooms: AtomicU32::new(0),
+            kit: Default::default(),
         }
     }
 }
@@ -363,13 +371,21 @@ fn to_patch(p: &Preset, cache: &mut SampleCache) -> PatchData {
         }
     }
     let samples = std::array::from_fn(|i| cache.get(&paths[i]));
-    let pulse_samples = std::array::from_fn(|i| cache.get_mono(&pulse_paths[i]));
+    let data = p.data.as_deref().map(hex_words);
+    // 0.23: each pad with its edit and round robin.
+    let pulse_samples = std::array::from_fn(|i| {
+        crate::kit::pad_sample(
+            cache,
+            &pulse_paths[i],
+            &crate::kit::edit_of(data.as_deref(), i),
+        )
+    });
     PatchData {
         pulse_samples,
         pulse_paths,
         name: p.name.clone(),
         values: p.values.clone(),
-        data: p.data.as_deref().map(hex_words),
+        data,
         samples,
         paths,
         ir,
@@ -423,6 +439,7 @@ impl SampleCache {
             r: Vec::new(),
             rate: st.rate,
             path: st.path.clone(),
+            ..Default::default()
         });
         self.map.insert(key, m.clone());
         Some(m)
@@ -504,6 +521,7 @@ pub fn run_loader(shared: Arc<Shared>, hand: Arc<Handoff>, factory: &'static [&'
     let mut loops_given = 0u32;
     let mut seen_patch = 0u64;
     let mut held_banks: Vec<Arc<Bank>> = Vec::new();
+    let mut pads = crate::kit::PadLoader::default();
     let mut space = SpaceState {
         built: (0, String::new(), 0),
         polls: 0,
@@ -537,6 +555,7 @@ pub fn run_loader(shared: Arc<Shared>, hand: Arc<Handoff>, factory: &'static [&'
                         last[STR_PULSE + i] = path.clone();
                     }
                     shared.set_string(STR_IR, &p.ir);
+                    pads.synced(&shared);
                     shared.mark_preset(&p.name);
                     seen_strings = shared.strings_gen.load(Ordering::Acquire);
                 }
@@ -557,18 +576,7 @@ pub fn run_loader(shared: Arc<Shared>, hand: Arc<Handoff>, factory: &'static [&'
                     last[STR_SAMPLE + i] = p;
                 }
             }
-            for v in 0..PULSE_VOICES {
-                let i = STR_PULSE + v;
-                let p = now.get(i).cloned().unwrap_or_default();
-                if p != last[i] {
-                    let s = cache.get_mono(&p);
-                    if let Some(mut inbox) = hand.lock_inbox() {
-                        inbox.pulse_samples[v] = Some(s);
-                    }
-                    hand.pending.store(true, Ordering::Release);
-                    last[i] = p;
-                }
-            }
+            // PULSE's pads: `kit::loader_poll` (0.23).
             let set = now.get(STR_SET).cloned().unwrap_or_default();
             if set != last[STR_SET]
                 || held_banks.is_empty()
@@ -582,6 +590,7 @@ pub fn run_loader(shared: Arc<Shared>, hand: Arc<Handoff>, factory: &'static [&'
                     match std::fs::read_to_string(&path) {
                         Ok(t) => {
                             let (name, refs) = parse_set(&t);
+                            let refs = crate::kit::set_refs(refs, Path::new(&path).parent());
                             let known = known_patches(factory);
                             let (b, missing) = bank_from_set(&name, &refs, &known, &mut cache);
                             if !missing.is_empty() {
@@ -610,6 +619,8 @@ pub fn run_loader(shared: Arc<Shared>, hand: Arc<Handoff>, factory: &'static [&'
                 hand.pending.store(true, Ordering::Release);
             }
         }
+        crate::kit::loader_poll(&shared, &hand, &mut cache, &mut pads);
+        crate::kit::field_poll(&shared, &hand);
         space.poll(&shared, &hand);
         resample_poll(&shared, &hand, &mut cache, &mut last);
         loops_poll(&shared, &hand, &mut loops_given);
@@ -788,6 +799,8 @@ fn resample_poll(shared: &Shared, hand: &Handoff, cache: &mut SampleCache, last:
             want,
             rate: sr,
             dest: (shared.get(RS_DEST) as usize).min(CHANNELS - 1),
+            src: None,
+            now: false,
         });
         if let Some(mut inbox) = hand.lock_inbox() {
             inbox.rec = Some(buf);
@@ -801,6 +814,10 @@ fn resample_poll(shared: &Shared, hand: &Handoff, cache: &mut SampleCache, last:
     };
     if rec.used < 64 {
         // Cancelled.
+        return;
+    }
+    if rec.dest == crate::kit::FIELD_DEST {
+        crate::kit::field_done(shared, hand, &rec);
         return;
     }
     rec.l.truncate(rec.used);
@@ -831,6 +848,7 @@ fn resample_poll(shared: &Shared, hand: &Handoff, cache: &mut SampleCache, last:
         r: std::mem::take(&mut rec.r),
         rate: rec.rate,
         path: path.clone(),
+        ..Default::default()
     });
     cache.map.insert(path.clone(), data.clone());
     last[STR_SAMPLE + dest] = path.clone();
