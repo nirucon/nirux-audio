@@ -777,6 +777,8 @@ tones follow the key. And a REAPER project now keeps its loops.
 
 ![NIRUDAMB, the KIT page](docs/screenshots/nirudamb-kit.png)
 
+![NIRUDAMB, a channel playing Ambience (Tin Rain)](docs/screenshots/nirudamb-ambience.png)
+
 ![NIRUDAMB, the RITUAL page with KEY and REGISTER](docs/screenshots/nirudamb-ritual.png)
 
 ![NIRUDAMB, the LOOPS page](docs/screenshots/nirudamb-loops.png)
