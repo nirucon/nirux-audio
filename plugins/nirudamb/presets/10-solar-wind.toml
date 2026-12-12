@@ -7,6 +7,16 @@ scene3 = "c6_mute=Off c5_mute=Off darkness=15 mod=50"
 scene4 = "c2_mute=On c3_level=-9 sweep=25 darkness=40"
 
 [params]
+# RITUAL (off until switched on) and the key its own notes use (KEY stays off).
+ritual_length = "30 min"
+ritual_activity = 30
+ritual_arc = "Tide"
+ritual_seed = "10"
+ritual_play = "Chord"
+ritual_end = "Hold"
+key_root = "E"
+key_mode = "Dorian"
+key_drift = 35
 darkness = 25
 sweep = 45
 sweep_rate = "16 bars"

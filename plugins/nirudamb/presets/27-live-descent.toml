@@ -7,6 +7,16 @@ scene3 = "c3_mute=Off c6_mute=Off c1_level=-14 darkness=65"
 scene4 = "c1_mute=On c3_mute=Off c5_mute=Off c6_mute=Off darkness=85 c2_cutoff=600"
 
 [params]
+# RITUAL (off until switched on) and the key its own notes use (KEY stays off).
+ritual_length = "15 min"
+ritual_activity = 40
+ritual_arc = "Fall"
+ritual_seed = "27"
+ritual_play = "Chord"
+ritual_end = "Next patch"
+key_root = "D"
+key_mode = "Phrygian"
+key_drift = 20
 darkness = 35
 morph = "8 bars"
 reverb_return = 60

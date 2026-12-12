@@ -207,6 +207,7 @@ Patch change (automation, the editor) loads the patch as usual.
   not the patch: a patch change keeps them.
 * **MIDI channel**: Omni or 1 to 16.
 * **All Sound Off / All Notes Off** (CC 120, 123) work as panic.
+* **R**: RITUAL on or off (LIVE and RITUAL pages, KEYS off).
 * **Keyboard**: velocity (per channel sensitivity), pitch bend (two
   semitones, all channels), mod wheel (opens each channel's filter by up
   to three octaves times its Wheel depth and deepens Evolve), sustain
@@ -334,6 +335,78 @@ nirudamb [--no-gui] [--backend auto|jack|alsa|null] [--device ID]
 * **Pedal triggers** (MIDI page): a pedal or any CC starts a channel (a
   key and velocity, latch or held) or runs PULSE or a fill; LEARN, then
   press the pedal.
+
+## RITUAL and KEY (0.21)
+
+The RITUAL page (between P.FX and LIVE) holds both.
+
+### RITUAL
+
+One switch (Ritual, or R on the RITUAL and LIVE pages with KEYS off)
+lets NIRUDAMB play the patch on its own for 10 to 40 minutes (Length).
+It works in four-bar phrases: at each phrase it may move to another of
+the patch's stored scenes (with that scene's morph, longer when calm,
+shorter when busy), bring a channel or PULSE in or take one out with a
+fade of two to eight bars, and move the harmony a step within the key.
+Nothing is a parameter edit: the fades are a gain on top of each
+channel's fader, so the patch, its scenes and the undo history are left
+as they were, and switching RITUAL off brings every channel back.
+
+* **Arc**: Rise, Arc, Plateau, Fall or Tide (two swells). The arc sets
+  how many channels are in and which scenes are likely (the later scenes
+  at the height), and Activity (0 to 100 %) how much changes per phrase
+  and how fast the fades and morphs are.
+* **Seed** (1 to 128): the same seed, patch and settings give the same
+  ritual every time. Decisions depend only on the seed and the phrase
+  number, so a jump in the host's timeline lands on the same ritual.
+* **Ritual plays**: Off, Root or Chord. With Root or Chord RITUAL holds a
+  note or a chord of the key on each channel that plays notes (not on
+  input, resample or one-shot channels; one-shot samples are struck again
+  at each phrase), near the middle of the channel's range. The notes end
+  when RITUAL is switched off, the patch changes, the transport stops or
+  on panic.
+* **At the end**: Hold (the last state stays), Repeat (the arc starts
+  again) or Next patch (the next patch of the set list, as a live set
+  would go; the last patch holds).
+* **Your hand comes first**: a fader, mute or scene you move (on screen,
+  by MIDI learn or by keyswitch) is held for two phrases, and RITUAL works
+  around it. A scene you pick becomes RITUAL's scene.
+* **Clock**: in a host RITUAL follows the transport and the song
+  position (it waits while the host is stopped); in the app it runs on
+  the app's tempo from when it was switched on.
+
+The page shows the arc with the playhead, the phase (rising, at the
+height, falling), what the next phrase will change and when, and each
+channel's fade. The LIVE page has a RITUAL line with the same (a click
+on it switches RITUAL on or off).
+
+Every factory patch has a ritual setup (length, activity, arc, seed and a
+root and mode for its notes); RITUAL is off until it is switched on, so
+the patches sound as before. The live set patches end on Next patch.
+RITUAL and the KEY rows are stored in patches, sets and the plugin state;
+the Ritual switch itself belongs to the rig (a patch change keeps it).
+
+### KEY
+
+* **Key**: Off (every key plays as it is, as before 0.21), Snap (a key
+  off the scale plays the nearest scale note, the lower one on a tie) or
+  Ignore (a key off the scale plays nothing).
+* **Root** C to B and **Mode**: Aeolian, Dorian, Phrygian, Locrian,
+  Harmonic minor, Phrygian dominant, Hungarian minor, Double harmonic,
+  Octatonic (half, whole) and Dark five (a five-note scale of root, minor
+  second, fourth, fifth and minor sixth).
+* **Chord**: one key plays a voicing built from the mode: Fifth, Triad,
+  Sus, Seventh, Cluster, Open (spread over two octaves) or Abyss (an
+  octave below with the root and fifth).
+* **Drift** (0 to 100 %): the chord moves slowly to other degrees of the
+  mode (every 8 to 32 bars, mostly back home); RITUAL moves it itself
+  when it runs.
+
+A channel's Pitch is applied after the key, so a channel tuned a fifth
+up still plays in the key. PULSE's tuned voices (Frame, Ritual, Taiko,
+Heart, Clank) follow the key unless they play a sample. Held keys are
+voiced again when the key, chord or drift changes, so nothing hangs. All
+KEY rows can be MIDI learned.
 
 ## PULSE, the rhythm channel
 

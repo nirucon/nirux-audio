@@ -20,6 +20,24 @@ pub fn snap<P: Plugin>(theme: &str, out: &Path, scale: f32, menu: Option<&str>) 
         let p = crate::preset::parse_preset(P::params(), text, true);
         shared.apply(&p.values, &p.name, false);
     }
+    // NIRUAUDIO_SNAP_SET="key=value key=value" sets parameters (as a
+    // preset writes them) before the DSP runs.
+    if let Ok(set) = std::env::var("NIRUAUDIO_SNAP_SET") {
+        for kv in set.split_whitespace() {
+            if let Some((k, v)) = kv.split_once('=') {
+                if let Some(i) = crate::param::find(P::params(), k) {
+                    if let Some(x) = P::params()[i].parse(&v.replace('_', " ")) {
+                        shared.set(i, x);
+                    }
+                }
+            }
+        }
+    }
+    // NIRUAUDIO_SNAP_BEAT=N: the test transport starts at beat N.
+    let beat0 = std::env::var("NIRUAUDIO_SNAP_BEAT")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(0.0);
     // Run the DSP on a test signal so displays that show live data have some.
     let mut dsp = P::new(48000.0, 512, shared.clone());
     if let Some(text) = P::factory_presets().get(which) {
@@ -62,7 +80,7 @@ pub fn snap<P: Plugin>(theme: &str, out: &Path, scale: f32, menu: Option<&str>) 
             transport: crate::plugin::Transport {
                 playing: true,
                 tempo: 120.0,
-                beats: Some(k as f64 * 512.0 / 48000.0 * 2.0),
+                beats: Some(beat0 + k as f64 * 512.0 / 48000.0 * 2.0),
                 ..Default::default()
             },
             shared: &shared,

@@ -376,6 +376,10 @@ pub struct Pulse {
     to_own: f32,
     /// `Shared::data_gen` when the current bar's pattern was read.
     data_gen: u64,
+    /// RITUAL's fade gain over this chunk (start, end).
+    pub ext: [f32; 2],
+    /// KEY: the voices with a pitch land on this scale.
+    pub key: Option<crate::harmony::Scale>,
 }
 
 impl Pulse {
@@ -421,6 +425,8 @@ impl Pulse {
             to_main: 1.0,
             to_own: 0.0,
             data_gen: 0,
+            ext: [1.0, 1.0],
+            key: None,
         }
     }
 
@@ -818,10 +824,15 @@ impl Pulse {
                 let vel = 1.0 - sens * (1.0 - h.velocity.clamp(0.0, 1.0));
                 self.hit_count = self.hit_count.wrapping_add(1);
                 let seed = hash(self.seed as u64, v as u64, self.hit_count) | 1;
+                let variant = vv(PV_VARIANT) as usize;
+                let tune = match (&self.key, sample.is_some()) {
+                    (Some(sc), false) => crate::harmony::pulse_tune(sc, v, variant, vv(PV_TUNE)),
+                    _ => vv(PV_TUNE),
+                };
                 let hit = PulseHit {
                     voice: v,
-                    variant: vv(PV_VARIANT) as usize,
-                    tune: vv(PV_TUNE),
+                    variant,
+                    tune,
                     decay: vv(PV_DECAY),
                     tone: vv(PV_TONE) * 0.01,
                     velocity: vel,
@@ -970,9 +981,11 @@ impl Pulse {
         let (al, ar) = sa;
         let (xl, xr) = sb;
         let mut pk = 0.0f32;
+        let [e0, e1] = self.ext;
+        self.ext[0] = e1;
         for i in 0..n {
             let t = (i + 1) as f32 / n as f32;
-            let g = l0 + (l1 - l0) * t;
+            let g = (l0 + (l1 - l0) * t) * (e0 + (e1 - e0) * t);
             let (l, r) = (bl[i] * g, br[i] * g);
             pk = pk.max(l.abs()).max(r.abs());
             let gm = m0 + (m1 - m0) * t;

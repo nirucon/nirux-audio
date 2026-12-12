@@ -587,6 +587,8 @@ pub fn draw(id: u32, c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         ui2::RS_INFO => ui2::draw_rs_info(c, r, shared, pal),
         ui2::ROUTING => ui2::draw_routing(c, r, shared, pal),
         crate::ui_pulse::PULSE => crate::ui_pulse::draw(c, r, shared, pal),
+        crate::ui_ritual::RITUAL => crate::ui_ritual::draw(c, r, shared, pal),
+        crate::ui_ritual::KEY_INFO => crate::ui_ritual::draw_key(c, r, shared, pal),
         MIX => draw_mix(c, r, shared, pal),
         SCENES => draw_scenes(c, r, shared, pal),
         LEARN => draw_learn(c, r, shared, pal),
@@ -1259,6 +1261,22 @@ fn draw_live(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         INK_DIM,
         &format!("NEXT: {}", next.to_uppercase()),
     );
+    // RITUAL: where it is in its arc and what comes next (a click turns
+    // it on or off).
+    let (rit, rit_lit) = crate::ui_ritual::live_text(sc, &v, true);
+    let rr = live_ritual_rect(r);
+    if rit_lit {
+        c.rrect(R::new(rr.x - 4.0, rr.y, 6.0, rr.h), 1.5, pal.accent, 0.9);
+    }
+    mono(
+        c,
+        rr.x + 8.0,
+        rr.bottom() - 4.0,
+        11.0,
+        Align::Left,
+        if rit_lit { pal.accent } else { INK_DIM },
+        &rit,
+    );
     // Scene and morph.
     let scene = v[SCENE] as usize + 1;
     let morph = sc[scope::MORPH].get();
@@ -1424,6 +1442,11 @@ pub(crate) fn live_meter_rect(r: R) -> R {
     R::new(r.right() - 144.0, r.y + 232.0, 120.0, 18.0)
 }
 
+/// The RITUAL line on the LIVE page (a click turns RITUAL on or off).
+pub(crate) fn live_ritual_rect(r: R) -> R {
+    R::new(r.x + 24.0, r.y + 160.0, r.w - 48.0, 16.0)
+}
+
 /// The key map on the LIVE page.
 pub(crate) fn live_keymap(r: R) -> R {
     R::new(r.x + 24.0, r.y + 340.0, r.w - 48.0, 62.0)
@@ -1509,6 +1532,9 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
         ui2::RS_INFO => ui2::rs_info_look(shared),
         ui2::ROUTING => ui2::routing_look(shared) ^ ui2::gen(),
         crate::ui_pulse::PULSE => crate::ui_pulse::look(shared) ^ drag,
+        crate::ui_ritual::RITUAL | crate::ui_ritual::KEY_INFO => {
+            crate::ui_ritual::look(id, shared) ^ gen
+        }
         MIX => {
             let mut parts = vec![gen, names_gen, data, drag];
             parts.push(crate::ui_pulse::strip_look(shared));
@@ -1562,10 +1588,12 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
             parts.push(q(sc[scope::BEATS].get().fract(), 4.0));
             parts.push(ui2::keymap_look(shared));
             let (pulse, lit) = live_pulse_text(sc);
+            let (rit, _) = crate::ui_ritual::live_text(sc, &shared.snapshot(), true);
             parts.push(
                 pulse
                     .bytes()
                     .chain(live_meter_text(sc).bytes())
+                    .chain(rit.bytes())
                     .fold(lit as u64, |a, b| a.wrapping_mul(31).wrapping_add(b as u64)),
             );
             parts.push(st.recording as u64);
@@ -1931,6 +1959,11 @@ fn click(
                 app(AppAction::Meter);
                 return true;
             }
+            if live_ritual_rect(r).contains(x, y) {
+                let on = shared.get(R_ON) < 0.5;
+                edit(shared, R_ON, if on { 1.0 } else { 0.0 });
+                return true;
+            }
             for i in 0..6 {
                 if live_button_rect(r, i).contains(x, y) {
                     match i {
@@ -2209,6 +2242,13 @@ pub fn key(ev: &KeyEvent, shared: &Shared) -> bool {
             }
             _ => {}
         }
+    } else if p == crate::PAGE_RITUAL || p == PAGE_LIVE {
+        if crate::ui_ritual::key(ev, shared, p == crate::PAGE_RITUAL) {
+            return true;
+        }
+        if p == crate::PAGE_RITUAL {
+            return false;
+        }
     } else if p != PAGE_LIVE && p != PAGE_MIX && p != PAGE_SCENES {
         return false;
     }
@@ -2265,6 +2305,9 @@ pub fn help(id: u32, x: f32, y: f32, r: R, shared: &Shared) -> Option<String> {
         return Some(h);
     }
     let s = match id {
+        crate::ui_ritual::RITUAL | crate::ui_ritual::KEY_INFO => {
+            return crate::ui_ritual::help(id, x, y, r)
+        }
         ui2::ROUTING => return ui2::routing_help(x, y, r),
         crate::ui_pulse::PULSE => return crate::ui_pulse::help(x, y, r),
         ui2::RS_INFO => "Resample: record into a channel as a loop",

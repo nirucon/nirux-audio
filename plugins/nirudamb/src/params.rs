@@ -993,27 +993,24 @@ const fn build_all() -> [ParamInfo; COUNT] {
 const P3_TABLE: [ParamInfo; P3_ROWS] = [
     ParamInfo::toggle("ritual", "Ritual", "Ritual", false)
         .keep()
-        .help("NIRUDAMB plays the patch's scenes on its own over a long arc"),
+        .help("Plays the scenes on its own"),
     ParamInfo::choice("ritual_length", "Ritual Length", "Length", &R_LENGTHS, 2)
         .help("How long the ritual's arc lasts"),
-    pct("ritual_activity", "Ritual Activity", "Activity", 40.0)
-        .help("How much happens: changes per phrase, fade and morph speed"),
+    pct("ritual_activity", "Ritual Activity", "Activity", 40.0).help("How much changes, how fast"),
     ParamInfo::choice("ritual_arc", "Ritual Arc", "Arc", &R_ARCS, 1)
-        .help("The shape of the ritual: rise, arc, plateau, fall or tide"),
+        .help("The shape of the ritual's arc"),
     ParamInfo::choice("ritual_seed", "Ritual Seed", "R.Seed", &NUMBERS, 0)
         .help("Same seed, same ritual"),
     ParamInfo::choice("ritual_play", "Ritual Play", "R.Play", &R_PLAYS, 2)
-        .help("What the ritual holds itself: nothing, the root or a chord"),
+        .help("What the ritual plays itself"),
     ParamInfo::choice("ritual_end", "Ritual End", "R.End", &R_ENDS, 0)
-        .help("At the end of the arc: hold, start again or go to the next patch"),
-    ParamInfo::choice("key", "Key", "Key", &KEY_MODES, 0)
-        .help("Every note in the key: off, snap off-scale keys, or ignore them"),
+        .help("At the end: hold, repeat or next"),
+    ParamInfo::choice("key", "Key", "Key", &KEY_MODES, 0).help("Keys in the key: snap or ignore"),
     ParamInfo::choice("key_root", "Key Root", "Root", &ROOTS, 2).help("The key's root note"),
     ParamInfo::choice("key_mode", "Key Mode", "Mode", &MODES, 0).help("The scale of the key"),
     ParamInfo::choice("key_chord", "Chord", "Chord", &CHORDS, 0)
-        .help("One key plays a dark voicing from the mode"),
-    pct("key_drift", "Harmonic Drift", "Drift", 0.0)
-        .help("The chord wanders slowly within the mode"),
+        .help("One key plays a dark voicing"),
+    pct("key_drift", "Harmonic Drift", "Drift", 0.0).help("The chord wanders in the mode"),
 ];
 
 /// The 0.20 rows (`P2_BASE`), in id order.

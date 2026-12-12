@@ -7,6 +7,16 @@ scene3 = "c5_mute=Off c6_mute=Off darkness=20"
 scene4 = "c1_mute=On c4_level=-9 trem=15 darkness=45"
 
 [params]
+# RITUAL (off until switched on) and the key its own notes use (KEY stays off).
+ritual_length = "30 min"
+ritual_activity = 30
+ritual_arc = "Tide"
+ritual_seed = "11"
+ritual_play = "Chord"
+ritual_end = "Hold"
+key_root = "E"
+key_mode = "Dorian"
+key_drift = 35
 darkness = 30
 trem = 30
 trem_rate = "2 bars"

@@ -150,7 +150,7 @@ pub struct Channel {
     /// NOT applied: these are played keys).
     down: [bool; 128],
     /// Keys sounding in the current engine (played keys).
-    sounding: [bool; 128],
+    pub(crate) sounding: [bool; 128],
     /// Keys a mute released, played again at the unmute.
     parked: [bool; 128],
     muted: bool,
@@ -205,6 +205,9 @@ pub struct Channel {
     tmp_r: [f32; CHUNK],
     pub own_l: [f32; CHUNK],
     pub own_r: [f32; CHUNK],
+    /// RITUAL's fade gain over this chunk (start, end); 1, 1 leaves the
+    /// strip as it was.
+    pub ext: [f32; 2],
 }
 
 fn defaults<const N: usize>(t: &[niruaudio::param::ParamInfo; N]) -> [f32; N] {
@@ -292,6 +295,7 @@ impl Channel {
             tmp_r: [0.0; CHUNK],
             own_l: [0.0; CHUNK],
             own_r: [0.0; CHUNK],
+            ext: [1.0, 1.0],
         }
     }
 
@@ -1220,9 +1224,11 @@ impl Channel {
             self.fx_hold = 0;
         }
         let step = 1.0 / n as f32;
+        let [e0, e1] = self.ext;
+        self.ext[0] = e1;
         for i in 0..n {
             let t = (i as f32 + 1.0) * step;
-            let g = g0 + (g1 - g0) * t;
+            let g = (g0 + (g1 - g0) * t) * (e0 + (e1 - e0) * t);
             let mut a = self.tmp_l[i] * pl * g;
             let mut b = self.tmp_r[i] * pr * g;
             if trem_depth > 0.0 {

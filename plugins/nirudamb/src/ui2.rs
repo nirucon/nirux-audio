@@ -974,10 +974,16 @@ pub(crate) fn help_lines(app: bool) -> Vec<String> {
     }
     l.push("KEYS off: the keyboard is the host's again".into());
     l.push("#LIVE PAGE (KEYS OFF)".into());
-    l.push("T tap   P panic   F full screen".into());
+    l.push("T tap   P panic   F full screen   R ritual".into());
     if app {
         l.push("METER x/y: click for the next time signature".into());
     }
+    l.push("#RITUAL AND KEY (RITUAL PAGE, KEYS OFF)".into());
+    l.push("R: ritual on or off (also on LIVE, or its line)".into());
+    l.push("A arc, L length, S seed, Y plays, E end".into());
+    l.push("- and =: activity down, up (Shift: back a step)".into());
+    l.push("K key, O root, M mode, C chord, D drift".into());
+    l.push("A hand on a fader, mute or scene comes first".into());
     l.push("#KEYSWITCHES (ZONE ON THE SCENES PAGE)".into());
     l.push("Zone keys 1 to 8: scene 1 to 8; 9, 10: scene -/+".into());
     l.push("11, 12: patch -/+; 13 to 18: mute ch 1 to 6".into());

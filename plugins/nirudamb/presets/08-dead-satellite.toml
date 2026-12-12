@@ -7,6 +7,16 @@ scene3 = "c1_mute=On c3_level=-6 darkness=70"
 scene4 = "c2_level=-6 c5_mute=Off delay_fb=75 delay_return=70"
 
 [params]
+# RITUAL (off until switched on) and the key its own notes use (KEY stays off).
+ritual_length = "30 min"
+ritual_activity = 20
+ritual_arc = "Fall"
+ritual_seed = "8"
+ritual_play = "Root"
+ritual_end = "Hold"
+key_root = "C"
+key_mode = "Locrian"
+key_drift = 15
 darkness = 55
 delay_mode = "Ping-pong"
 delay_time = "1/4 D"

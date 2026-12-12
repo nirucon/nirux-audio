@@ -7,6 +7,16 @@ scene3 = "c5_mute=Off c6_mute=Off dist=40 darkness=55"
 scene4 = "c2_mute=On c1_level=-7 dist=10 darkness=65"
 
 [params]
+# RITUAL (off until switched on) and the key its own notes use (KEY stays off).
+ritual_length = "20 min"
+ritual_activity = 55
+ritual_arc = "Rise"
+ritual_seed = "16"
+ritual_play = "Root"
+ritual_end = "Hold"
+key_root = "F#"
+key_mode = "Phrygian dominant"
+key_drift = 20
 darkness = 45
 tape = 45
 dist = 15

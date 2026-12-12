@@ -7,6 +7,16 @@ scene3 = "c1_send_b=70 darkness=60 distance=50"
 scene4 = "c2_mute=On c3_mute=Off darkness=70"
 
 [params]
+# RITUAL (off until switched on) and the key its own notes use (KEY stays off).
+ritual_length = "20 min"
+ritual_activity = 40
+ritual_arc = "Arc"
+ritual_seed = "39"
+ritual_play = "Chord"
+ritual_end = "Hold"
+key_root = "G"
+key_mode = "Phrygian"
+key_drift = 25
 master = 5
 darkness = 45
 distance = 35

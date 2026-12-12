@@ -7,6 +7,16 @@ scene3 = "c1_cutoff=1500 darkness=60"
 scene4 = "c2_mute=On c3_mute=Off reverb_return=80 freeze=Reverb"
 
 [params]
+# RITUAL (off until switched on) and the key its own notes use (KEY stays off).
+ritual_length = "20 min"
+ritual_activity = 40
+ritual_arc = "Arc"
+ritual_seed = "38"
+ritual_play = "Chord"
+ritual_end = "Hold"
+key_root = "G"
+key_mode = "Phrygian"
+key_drift = 25
 master = 3
 darkness = 40
 reverb_size = 90

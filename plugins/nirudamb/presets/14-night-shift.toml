@@ -7,6 +7,16 @@ scene3 = "trem=40 darkness=60"
 scene4 = "c1_mute=On c4_level=-7 trem=0"
 
 [params]
+# RITUAL (off until switched on) and the key its own notes use (KEY stays off).
+ritual_length = "20 min"
+ritual_activity = 45
+ritual_arc = "Plateau"
+ritual_seed = "14"
+ritual_play = "Chord"
+ritual_end = "Hold"
+key_root = "A"
+key_mode = "Harmonic minor"
+key_drift = 30
 darkness = 50
 tape = 40
 wow = 30

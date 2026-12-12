@@ -13,10 +13,12 @@
 //! Work is done in chunks of `CHUNK` samples counted from the start of the
 //! sound, never from block borders, so a render repeats exactly.
 use crate::channel::{ChCtx, Channel, Ev, CHUNK};
+use crate::harmony::{self, KeyRule, NoteMap, Scale, MAX_MAP};
 use crate::live::{self, Bank, Handoff, RecBuf};
 use crate::master::Master;
 use crate::params::*;
 use crate::pulse::{Meter, Pulse};
+use crate::ritual::{self, Ramp, Setup, Shape, State as RState, PULSE_T, TARGETS};
 use niruaudio::dsp::db_to_gain;
 use niruaudio::plugin::{Note, NoteKind, Transport};
 use niruaudio::shared::Shared;
@@ -155,6 +157,10 @@ pub mod scope {
 pub const TARGET_ALL: u32 = 0xff;
 /// The source id of notes played in the editor.
 pub const SRC_EDITOR: u16 = 0xffff;
+/// Velocity of the notes RITUAL holds.
+const RIT_VEL: f32 = 0.7;
+/// Phrases a hand's move holds RITUAL off a strip or the scene.
+const HAND_PHRASES: f64 = 2.0;
 /// Notes the app may route in one block.
 pub const MAX_ROUTED: usize = 1024;
 
@@ -264,6 +270,91 @@ pub struct Damb {
     /// Load this patch of the next bank that arrives (the app opened with
     /// a set list plays its first patch).
     pub load_on_bank: Option<usize>,
+    /// KEY: the notes each held key plays per channel and their owners.
+    pub nmap: Box<NoteMap>,
+    /// The rule the held notes were mapped with.
+    rule: KeyRule,
+    /// A scene change asked to take this many beats (RITUAL's morphs).
+    morph_override: Option<f64>,
+    /// RITUAL's running state.
+    pub rit: Box<Rit>,
+}
+
+/// RITUAL while it runs (the decisions are in `ritual.rs`).
+pub struct Rit {
+    /// Running now (switched on and the clock moving).
+    pub active: bool,
+    /// Switched on at the last chunk.
+    was_on: bool,
+    /// The host's transport was playing at the last chunk.
+    was_playing: bool,
+    /// Beats into the arc (the app counts; a host's song position minus
+    /// `origin`).
+    pub pos: f64,
+    origin: f64,
+    /// Beats that always run (the fades glide on them).
+    pub(crate) clock: f64,
+    /// The phrase it is in (u64::MAX: none yet).
+    pub k: u64,
+    pub st: RState,
+    pub next: RState,
+    setup: Option<Setup>,
+    pub shape: Shape,
+    pub ramps: [Ramp; TARGETS],
+    /// `clock` until which a hand's move keeps RITUAL off a strip.
+    hand: [f64; TARGETS],
+    hand_scene: f64,
+    /// RITUAL is changing the scene itself.
+    acting: bool,
+    /// The arc ended and moved to the next patch.
+    ended: bool,
+    /// Its notes are off until the next phrase (a panic).
+    hushed: bool,
+    /// The notes it holds per channel.
+    pub notes: [[u8; MAX_MAP]; CHANNELS],
+    pub nnotes: [u8; CHANNELS],
+    /// What the held notes were worked out from.
+    voiced: u64,
+    /// Seconds to the next phrase (for the displays).
+    next_s: f32,
+}
+
+impl Rit {
+    fn new() -> Rit {
+        Rit {
+            active: false,
+            was_on: false,
+            was_playing: false,
+            pos: 0.0,
+            origin: 0.0,
+            clock: 0.0,
+            k: u64::MAX,
+            st: RState {
+                scene: 0,
+                on: 0x7f,
+                shift: 0,
+                since: 0,
+            },
+            next: RState {
+                scene: 0,
+                on: 0x7f,
+                shift: 0,
+                since: 0,
+            },
+            setup: None,
+            shape: Shape::default(),
+            ramps: [Ramp::ONE; TARGETS],
+            hand: [0.0; TARGETS],
+            hand_scene: 0.0,
+            acting: false,
+            ended: false,
+            hushed: false,
+            notes: [[0; MAX_MAP]; CHANNELS],
+            nnotes: [0; CHANNELS],
+            voiced: 0,
+            next_s: -1.0,
+        }
+    }
 }
 
 impl Damb {
@@ -338,6 +429,10 @@ impl Damb {
             pulse: Box::new(Pulse::new(sr)),
             standalone: crate::STANDALONE.load(Ordering::Relaxed),
             load_on_bank: None,
+            nmap: Box::new(NoteMap::new()),
+            rule: KeyRule::OFF,
+            morph_override: None,
+            rit: Box::new(Rit::new()),
         };
         // The room the patch starts with, here: a patch then renders the
         // same from the first block, and other rooms wait to be chosen.
@@ -366,6 +461,8 @@ impl Damb {
         self.gate_env = 0.0;
         self.gate_gain = 0.0;
         self.pulse.reset();
+        self.nmap.clear();
+        *self.rit = Rit::new();
     }
 
     fn seed(&self) -> u32 {
@@ -506,6 +603,14 @@ impl Damb {
         for c in self.cores[old].iter_mut() {
             c.release_all();
         }
+        // The new core starts empty: the held keys and RITUAL's notes are
+        // played on it again (`retrigger`, `ritual_voice`).
+        self.nmap.clear();
+        self.rit.nnotes = [0; CHANNELS];
+        self.rit.voiced = 0;
+        // RITUAL looks at the new patch's scenes from where it is.
+        self.rit.k = u64::MAX;
+        self.rit.setup = None;
         self.tail_vals.copy_from_slice(&self.vals);
         self.trig_on = [false; CHANNELS];
         self.tail = true;
@@ -601,6 +706,12 @@ impl Damb {
     /// Start a morph to `scene` (when it was stored).
     fn scene_change(&mut self, scene: usize, bpm: f64) {
         self.scene_seen = scene;
+        let over = self.morph_override.take();
+        if !self.rit.acting && self.rit.active {
+            // A scene chosen by hand: RITUAL takes it and waits.
+            self.rit.st.scene = scene as u8;
+            self.rit.hand_scene = self.rit.clock + self.hold_beats();
+        }
         if self.scene_word(scene, 0) == 0 {
             return;
         }
@@ -623,7 +734,8 @@ impl Damb {
                 self.morph_skip[k] = true;
             }
         }
-        let beats = MORPH_BEATS[(self.vals[MORPH] as usize).min(MORPH_BEATS.len() - 1)];
+        let beats = over
+            .unwrap_or_else(|| MORPH_BEATS[(self.vals[MORPH] as usize).min(MORPH_BEATS.len() - 1)]);
         self.morph_len = beats;
         self.morph_pos = 0.0;
         self.morph_on = true;
@@ -755,6 +867,7 @@ impl Damb {
                 let v = if self.vals[id] > 0.5 { 0.0 } else { 1.0 };
                 self.leave_morph(id);
                 self.perform(id, v);
+                self.hand_touch(id);
             }
             24 => {
                 let v = if self.vals[P_RUN] >= 0.5 { 0.0 } else { 1.0 };
@@ -766,6 +879,7 @@ impl Damb {
                 self.leave_morph(P_MUTE);
                 self.perform(P_MUTE, v);
                 self.scene2_take(P_MUTE);
+                self.hand_touch(P_MUTE);
             }
             27 => {
                 let v = if self.vals[P_VAR] as usize == 1 {
@@ -804,10 +918,469 @@ impl Damb {
         self.patch_change(p);
     }
 
+    // ------------------------------------------------------------ KEY
+
+    /// KEY as the parameters set it now, with the drift.
+    fn key_rule(&self) -> KeyRule {
+        KeyRule {
+            on: (self.vals[K_ON] as u8).min(2),
+            scale: Scale::new(self.vals[K_ROOT] as usize, self.vals[K_MODE] as usize),
+            chord: (self.vals[K_CHORD] as usize).min(harmony::CHORDS.len() - 1),
+            shift: self.shift_now(),
+        }
+    }
+
+    /// The harmonic drift now: RITUAL's while it runs, else the drift
+    /// clock's (a move every few bars, from the seed and the bar number).
+    fn shift_now(&self) -> i8 {
+        let amount = self.vals[K_DRIFT] * 0.01;
+        if amount <= 0.0 {
+            return 0;
+        }
+        if self.rit.active {
+            return self.rit.st.shift;
+        }
+        if self.vals[K_ON] < 0.5 {
+            return 0;
+        }
+        let m = self.meter;
+        let bar = ((self.last_beats - m.origin) / m.len.max(0.25))
+            .floor()
+            .max(0.0) as u64;
+        harmony::drift_step(self.seed(), bar / harmony::drift_bars(amount), amount)
+    }
+
+    fn pitch_of(&self, c: usize) -> i32 {
+        self.vals[ch(c, C_PITCH)] as i32 - 24
+    }
+
+    /// One more owner of note `o` on channel `c`: it starts with the first.
+    fn note_up(&mut self, c: usize, at: u32, o: u8, vel: f32) {
+        let n = &mut self.nmap.count[c][o as usize & 127];
+        let start = *n == 0;
+        *n = n.saturating_add(1);
+        if start {
+            self.push_ev(c, at, Ev::On(o, vel));
+        }
+    }
+
+    /// One owner less: the note ends with the last.
+    fn note_down(&mut self, c: usize, at: u32, o: u8) {
+        let n = &mut self.nmap.count[c][o as usize & 127];
+        if *n == 0 {
+            return;
+        }
+        *n -= 1;
+        if *n == 0 {
+            self.push_ev(c, at, Ev::Off(o));
+        }
+    }
+
+    /// Key `k` goes down on channel `c`: the notes KEY makes of it start.
+    fn key_on(&mut self, c: usize, at: u32, k: u8, vel: f32) {
+        let mut out = [0u8; MAX_MAP];
+        let n = self.rule.map(k, self.pitch_of(c), &mut out);
+        self.nmap.map[c][k as usize] = out;
+        self.nmap.len[c][k as usize] = n as u8;
+        for &o in &out[..n] {
+            self.note_up(c, at, o, vel);
+        }
+    }
+
+    /// Key `k` goes up on channel `c`.
+    fn key_off(&mut self, c: usize, at: u32, k: u8) {
+        let n = self.nmap.len[c][k as usize] as usize;
+        let notes = self.nmap.map[c][k as usize];
+        self.nmap.len[c][k as usize] = 0;
+        for &o in &notes[..n] {
+            self.note_down(c, at, o);
+        }
+    }
+
+    /// Once a chunk: KEY's rule; when it changed (a drift move, the root,
+    /// the mode or the chord), the held keys move to their new notes (the
+    /// notes both have keep sounding) and PULSE's pitched voices follow.
+    fn key_chunk(&mut self, _beats: f64) {
+        let rule = self.key_rule();
+        self.pulse.key = (rule.on > 0).then_some(rule.scale);
+        if rule == self.rule {
+            return;
+        }
+        let old = self.rule;
+        self.rule = rule;
+        if old.identity() && rule.identity() {
+            return;
+        }
+        for c in 0..CHANNELS {
+            let pitch = self.pitch_of(c);
+            for k in 0..128usize {
+                if self.note_src[c][k] == 0 {
+                    continue;
+                }
+                let mut out = [0u8; MAX_MAP];
+                let n = rule.map(k as u8, pitch, &mut out);
+                let was_n = self.nmap.len[c][k] as usize;
+                let was = self.nmap.map[c][k];
+                if was[..was_n] == out[..n] {
+                    continue;
+                }
+                let vel = self.down_vel[k].max(0.05);
+                for &o in &out[..n] {
+                    if !was[..was_n].contains(&o) {
+                        self.note_up(c, 0, o, vel);
+                    }
+                }
+                for &o in &was[..was_n] {
+                    if !out[..n].contains(&o) {
+                        self.note_down(c, 0, o);
+                    }
+                }
+                self.nmap.map[c][k] = out;
+                self.nmap.len[c][k] = n as u8;
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ RITUAL
+
+    /// A hand's hold in beats (two phrases).
+    fn hold_beats(&self) -> f64 {
+        HAND_PHRASES * ritual::PHRASE_BARS * self.meter.len.max(0.5)
+    }
+
+    /// The RITUAL target a parameter belongs to (a strip's level, mute and
+    /// solo; PULSE's level and mute).
+    fn hand_target(id: usize) -> Option<usize> {
+        if (MASTER_ROWS..MASTER_ROWS + CHANNELS * CH_STRIDE).contains(&id) {
+            let c = (id - MASTER_ROWS) / CH_STRIDE;
+            let row = (id - MASTER_ROWS) % CH_STRIDE;
+            return matches!(row, C_LEVEL | C_MUTE | C_SOLO).then_some(c);
+        }
+        (id == P_LEVEL || id == P_MUTE).then_some(PULSE_T)
+    }
+
+    /// A hand moved a strip: RITUAL lets it be heard and keeps off it for
+    /// a while.
+    fn hand_touch(&mut self, id: usize) {
+        if !self.rit.active {
+            return;
+        }
+        let Some(i) = Self::hand_target(id) else {
+            return;
+        };
+        let hold = self.hold_beats();
+        let quick = self.meter.len.max(0.5) * 0.5;
+        let r = &mut *self.rit;
+        r.hand[i] = r.clock + hold;
+        r.ramps[i].go(1.0, r.clock, quick);
+    }
+
+    /// What the patch's scenes offer RITUAL: which are stored, which
+    /// channels each lets play and how full it is (its channels' levels,
+    /// blended with its place in the patch's order).
+    fn ritual_shape(&self) -> Shape {
+        let mut sh = Shape::default();
+        let mut raw = [0f32; 8];
+        for s in 0..SCENE_COUNT {
+            if self.scene_word(s, 0) == 0 {
+                continue;
+            }
+            sh.stored |= 1 << s;
+            let mut av = 0u8;
+            let mut sum = 0.0;
+            for c in 0..CHANNELS {
+                let km = SCENE_SLOT[ch(c, C_MUTE)] as usize;
+                let kl = SCENE_SLOT[ch(c, C_LEVEL)] as usize;
+                let mute = f32::from_bits(self.scene_word(s, km));
+                let level = f32::from_bits(self.scene_word(s, kl));
+                if mute < 0.5 && level.is_finite() && level > -59.9 {
+                    av |= 1 << c;
+                    sum += db_to_gain(level.min(6.0));
+                }
+            }
+            sh.avail[s] = av;
+            raw[s] = sum;
+        }
+        let n = sh.count();
+        let max = raw.iter().cloned().fold(0.0f32, f32::max).max(1e-6);
+        let mut rank = 0;
+        for s in 0..SCENE_COUNT {
+            if sh.stored >> s & 1 == 1 {
+                let order = if n > 1 {
+                    rank as f32 / (n - 1) as f32
+                } else {
+                    0.5
+                };
+                sh.intensity[s] = 0.6 * raw[s] / max + 0.4 * order;
+                rank += 1;
+            }
+        }
+        sh
+    }
+
+    /// Once a chunk: where RITUAL is in its arc, the decisions of a new
+    /// phrase, and its fade gains on the strips and PULSE.
+    fn ritual_chunk(&mut self, t: &Transport, beats: f64, bpm: f64, len: usize) {
+        let want = self.vals[R_ON] >= 0.5;
+        let db = len as f64 * bpm / 60.0 / self.sr as f64;
+        let host = !self.standalone;
+        let running = if host {
+            t.playing && t.beats.is_some()
+        } else {
+            true
+        };
+        let bar = self.meter.len.max(0.5);
+        let phrase_b = ritual::PHRASE_BARS * bar;
+        let was_playing = std::mem::replace(&mut self.rit.was_playing, running);
+        if !want || !running {
+            if self.rit.active {
+                // Off (or the host stopped): everything back in, its
+                // notes go (`ritual_voice`).
+                self.rit.active = false;
+                let clock = self.rit.clock;
+                for r in self.rit.ramps.iter_mut() {
+                    r.go(1.0, clock, 2.0 * bar);
+                }
+            }
+            if !want {
+                self.rit.was_on = false;
+                self.rit.k = u64::MAX;
+            }
+        } else {
+            if !self.rit.was_on {
+                // Switched on: the arc starts here (the app), or at the
+                // song's start when the transport starts with it on, or
+                // at this bar when it is switched on while playing.
+                self.rit.was_on = true;
+                self.rit.ended = false;
+                self.rit.k = u64::MAX;
+                self.rit.pos = 0.0;
+                self.rit.origin = if host && was_playing {
+                    (beats / bar).floor() * bar
+                } else {
+                    0.0
+                };
+            }
+            self.rit.active = true;
+            if host {
+                if beats < self.rit.origin - 1e-6 {
+                    self.rit.origin = 0.0;
+                }
+                self.rit.pos = beats - self.rit.origin;
+            }
+            let k = (self.rit.pos / phrase_b + 1e-9).floor().max(0.0) as u64;
+            let setup = Setup::from_vals(&self.vals, phrase_b * 60.0 / bpm.max(1.0));
+            if k != self.rit.k || self.rit.setup.is_none() {
+                let shape = self.ritual_shape();
+                let same = self.rit.setup == Some(setup) && shape == self.rit.shape;
+                let fresh = self.rit.k == u64::MAX;
+                let new = if same && !fresh && k == self.rit.k.wrapping_add(1) {
+                    self.rit.next
+                } else {
+                    ritual::state_at(k, &setup, &shape)
+                };
+                // A jump in the host: a quick change; otherwise the
+                // ritual's own timing.
+                let jump = !fresh && k != self.rit.k.wrapping_add(1);
+                self.rit.setup = Some(setup);
+                self.rit.shape = shape;
+                self.ritual_apply(new, &setup, jump, bpm);
+                self.rit.k = k;
+                self.rit.next = ritual::step(new, k + 1, &setup, &shape);
+                self.rit.hushed = false;
+                self.ritual_strike(&setup, k);
+            } else if self.rit.setup != Some(setup) {
+                // A setting moved: the next phrase is worked out again.
+                self.rit.setup = Some(setup);
+                self.rit.next = ritual::step(self.rit.st, k + 1, &setup, &self.rit.shape);
+            }
+            self.rit.next_s =
+                (((k + 1) as f64 * phrase_b - self.rit.pos) * 60.0 / bpm.max(1.0)) as f32;
+            // The end of the arc: on to the next patch, once.
+            if setup.end == 2 && setup.u_of(k) >= 1.0 && !self.rit.ended {
+                self.rit.ended = true;
+                let n = self.bank.as_ref().map(|b| b.patches.len()).unwrap_or(0);
+                if self.vals[PATCH] as usize + 1 < n {
+                    self.step_patch(1, n);
+                    self.rit.ended = false;
+                    self.rit.pos = 0.0;
+                    self.rit.origin = if host { beats } else { 0.0 };
+                    self.rit.k = u64::MAX;
+                }
+            }
+            if !host {
+                self.rit.pos += db;
+            }
+        }
+        // The fade gains over this chunk.
+        let c0 = self.rit.clock;
+        let c1 = c0 + db;
+        self.rit.clock = c1;
+        let active = self.active;
+        for c in 0..CHANNELS {
+            let r = self.rit.ramps[c];
+            self.cores[active][c].ext = [r.at(c0), r.at(c1)];
+        }
+        let r = self.rit.ramps[PULSE_T];
+        self.pulse.ext = [r.at(c0), r.at(c1)];
+    }
+
+    /// Carry out a phrase's state: the scene, the fades, the harmony.
+    fn ritual_apply(&mut self, new: RState, setup: &Setup, jump: bool, bpm: f64) {
+        let _ = bpm;
+        let bar = self.meter.len.max(0.5);
+        let clock = self.rit.clock;
+        // The scene: unless a hand chose one a moment ago.
+        let scene = new.scene as usize;
+        if clock >= self.rit.hand_scene
+            && self.vals[SCENE] as usize != scene
+            && self.scene_word(scene, 0) != 0
+        {
+            let beats = if jump {
+                bar
+            } else {
+                ritual::morph_bars(setup.activity) * bar
+            };
+            self.rit.acting = true;
+            self.morph_override = Some(beats);
+            self.perform(SCENE, scene as f32);
+            self.scene_change(scene, 0.0);
+            self.morph_override = None;
+            self.rit.acting = false;
+        }
+        let fade = if jump {
+            0.25 * bar
+        } else {
+            ritual::fade_bars(setup.activity) * bar
+        };
+        for i in 0..TARGETS {
+            let on = new.on >> i & 1 == 1 || clock < self.rit.hand[i];
+            self.rit.ramps[i].go(if on { 1.0 } else { 0.0 }, clock, fade);
+        }
+        self.rit.st = new;
+    }
+
+    /// One-shot channels: RITUAL strikes their notes again on some phrase
+    /// lines.
+    fn ritual_strike(&mut self, setup: &Setup, k: u64) {
+        for c in 0..CHANNELS {
+            if self.vals[ch(c, C_PLAY)] as usize != 2 || self.rit.nnotes[c] == 0 {
+                continue;
+            }
+            let p = (harmony::hash(setup.seed ^ 0x5157, k * 8 + c as u64) >> 8) as f32
+                / (1u32 << 24) as f32;
+            if p < 0.3 + 0.5 * setup.activity {
+                let o = self.rit.notes[c][0];
+                self.push_ev(c, 0, Ev::On(o, RIT_VEL));
+            }
+        }
+    }
+
+    /// The notes RITUAL holds on channel `c` (Root or Chord): the key's
+    /// root (moved by the drift) near the channel's middle, in its key
+    /// range, as heard after its Pitch.
+    fn ritual_notes(&self, c: usize, rule: &KeyRule, out: &mut [u8; MAX_MAP]) -> usize {
+        let play = self.vals[R_PLAY] as usize;
+        if play == 0 {
+            return 0;
+        }
+        let lo = self.vals[ch(c, C_KEY_LO)] as i32;
+        let hi = self.vals[ch(c, C_KEY_HI)] as i32;
+        let (lo, hi) = (lo.min(hi), lo.max(hi));
+        let pitch = self.pitch_of(c);
+        // Heard notes around the channel's middle, in a low register.
+        let mid = ((lo + hi) / 2 + pitch).clamp(38, 55);
+        let sc = rule.scale;
+        let root = (mid - sc.root as i32).div_euclid(12) * 12 + sc.root as i32;
+        let root = if mid - root > 6 { root + 12 } else { root };
+        let d0 = sc.degree(root) + rule.shift as i32;
+        let steps: &[i32] = match (play, rule.chord) {
+            (1, _) => &[0],
+            (_, 1) => &[0, 4],
+            (_, 2) => &[0, 2, 4],
+            (_, 3) => &[0, 3, 4],
+            (_, 4) => &[0, 2, 4, 6],
+            (_, 5) => &[0, 1, 2],
+            (_, 7) => &[-7, 0, 4],
+            _ => &[0, 4, 9],
+        };
+        let mut n = 0;
+        for st in steps {
+            let k = sc.note(d0 + st) - pitch;
+            let k = if k < lo && k + 12 <= hi {
+                k + 12
+            } else if k > hi && k - 12 >= lo {
+                k - 12
+            } else {
+                k
+            };
+            if (lo..=hi).contains(&k) && (0..=127).contains(&k) && !out[..n].contains(&(k as u8)) {
+                out[n] = k as u8;
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// Once a chunk: the notes RITUAL holds follow its state (on, the
+    /// patch, the key, the drift, Play).
+    fn ritual_voice(&mut self, _t: &Transport, _beats: f64, _bpm: f64) {
+        let on = self.rit.active && !self.rit.hushed && self.vals[R_PLAY] as usize > 0;
+        // The rule its own notes use: the key's root and mode even with
+        // KEY off (the player's keys stay free then).
+        let rule = KeyRule {
+            on: 1,
+            ..self.key_rule()
+        };
+        let mut sig = harmony::hash(on as u32, self.vals[R_PLAY] as u64) as u64;
+        sig = sig << 1
+            ^ harmony::hash(
+                rule.scale.root as u32 | (rule.scale.mode as u32) << 8 | (rule.chord as u32) << 16,
+                (rule.shift as i64 + 64) as u64,
+            ) as u64;
+        for c in 0..CHANNELS {
+            let w = self.vals[ch(c, C_KEY_LO)] as u64
+                | (self.vals[ch(c, C_KEY_HI)] as u64) << 8
+                | (self.vals[ch(c, C_PITCH)] as u64) << 16;
+            sig = sig.rotate_left(7) ^ harmony::hash(c as u32, w) as u64;
+        }
+        let sig = sig | 1;
+        if sig == self.rit.voiced {
+            return;
+        }
+        self.rit.voiced = sig;
+        for c in 0..CHANNELS {
+            let mut want = [0u8; MAX_MAP];
+            let n = if on {
+                self.ritual_notes(c, &rule, &mut want)
+            } else {
+                0
+            };
+            let had_n = self.rit.nnotes[c] as usize;
+            let had = self.rit.notes[c];
+            for &o in &want[..n] {
+                if !had[..had_n].contains(&o) {
+                    self.note_up(c, 0, o, RIT_VEL);
+                }
+            }
+            for &o in &had[..had_n] {
+                if !want[..n].contains(&o) {
+                    self.note_down(c, 0, o);
+                }
+            }
+            self.rit.notes[c] = want;
+            self.rit.nnotes[c] = n as u8;
+        }
+    }
+
     pub fn panic(&mut self) {
         self.pulse.all_off();
         self.down = [false; 128];
         self.note_src = [[0; 128]; CHANNELS];
+        self.nmap.clear();
+        self.rit.nnotes = [0; CHANNELS];
+        self.rit.voiced = 0;
+        self.rit.hushed = true;
         self.trig_on = [false; CHANNELS];
         for c in 0..CHANNELS {
             self.push_ev(c, 0, Ev::AllOff);
@@ -887,13 +1460,23 @@ impl Damb {
                     let lo = self.vals[ch(c, C_KEY_LO)] as u8;
                     let hi = self.vals[ch(c, C_KEY_HI)] as u8;
                     if ok[c] && key >= lo.min(hi) && key <= hi.max(lo) {
-                        if self.note_src[c][k] != 0 && self.note_src[c][k] != src {
-                            // Another source holds this key here: it
-                            // starts again, now owned by this source.
-                            self.push_ev(c, at, Ev::Off(key));
-                        }
+                        let was = self.note_src[c][k];
                         self.note_src[c][k] = src;
-                        self.push_ev(c, at, Ev::On(key, velocity));
+                        if was == 0 {
+                            self.key_on(c, at, key, velocity);
+                        } else {
+                            // Held already. Another source: it starts
+                            // again, now owned by this source; the same
+                            // source again: struck again.
+                            let n = self.nmap.len[c][k] as usize;
+                            let notes = self.nmap.map[c][k];
+                            for &o in &notes[..n] {
+                                if was != src && self.nmap.count[c][o as usize] <= 1 {
+                                    self.push_ev(c, at, Ev::Off(o));
+                                }
+                                self.push_ev(c, at, Ev::On(o, velocity));
+                            }
+                        }
                     }
                 }
             }
@@ -913,7 +1496,7 @@ impl Damb {
                 for c in 0..CHANNELS {
                     if self.note_src[c][k] == src {
                         self.note_src[c][k] = 0;
-                        self.push_ev(c, at, Ev::Off(key));
+                        self.key_off(c, at, key);
                     }
                 }
                 self.down[k] = (0..CHANNELS).any(|c| self.note_src[c][k] != 0);
@@ -1132,6 +1715,7 @@ impl Damb {
                     self.leave_morph(id);
                     self.perform(id, p.from_normalized(v));
                     self.scene2_take(id);
+                    self.hand_touch(id);
                     if id == SCENE {
                         let s = self.vals[SCENE] as usize;
                         self.scene_change(s, bpm);
@@ -1161,6 +1745,8 @@ impl Damb {
         // Take the host's values, except where a morph or a keyswitch has
         // just set one (it reaches the host after this block).
         let mut moved = 0;
+        let mut touched = [0u16; 8];
+        let mut nt = 0;
         for i in 0..COUNT {
             if (values[i] - self.seen[i]).abs() > 1e-6 {
                 self.seen[i] = values[i];
@@ -1172,7 +1758,16 @@ impl Damb {
                 self.vals[i] = values[i];
                 if theirs {
                     self.scene2_take(i);
+                    if nt < touched.len() && Self::hand_target(i).is_some() {
+                        touched[nt] = i as u16;
+                        nt += 1;
+                    }
                 }
+            }
+        }
+        if moved <= BULK {
+            for id in touched[..nt].iter() {
+                self.hand_touch(*id as usize);
             }
         }
         // Many values at once (a restored state, a host setting every
@@ -1245,7 +1840,8 @@ impl Damb {
                         let lo = self.vals[ch(c, C_KEY_LO)] as u8;
                         let hi = self.vals[ch(c, C_KEY_HI)] as u8;
                         if k >= lo.min(hi) && k <= hi.max(lo) {
-                            self.push_ev(c, 0, Ev::On(k, vel));
+                            self.rule = self.key_rule();
+                            self.key_on(c, 0, k, vel);
                         } else {
                             self.note_src[c][k as usize] = 0;
                         }
@@ -1325,6 +1921,9 @@ impl Damb {
                     }
                 }
             }
+            self.ritual_chunk(t, beats, bpm, len);
+            self.key_chunk(beats);
+            self.ritual_voice(t, beats, bpm);
             self.input(&l[pos..pos + len], &r[pos..pos + len]);
             self.render_chunk(
                 t,
@@ -1661,6 +2260,50 @@ impl Damb {
             sc[scope::METER_DEN].set(self.tsig.1 as f32);
             let pk = sc[scope::PULSE_METER].get().max(pu.meter);
             sc[scope::PULSE_METER].set(pk);
+            let r = &self.rit;
+            sc[scope::RIT_ON].set(if r.active { 1.0 } else { 0.0 });
+            let setup = r.setup;
+            sc[scope::RIT_POS].set(match setup {
+                Some(st) if r.active => {
+                    (r.pos * st.phrase_s / (ritual::PHRASE_BARS * self.meter.len.max(0.5))) as f32
+                }
+                _ => 0.0,
+            });
+            sc[scope::RIT_LEN].set(setup.map_or(0.0, |s| s.length_s as f32));
+            sc[scope::RIT_LEVEL].set(match setup {
+                Some(st) if r.active && r.k != u64::MAX => st.level(r.k),
+                _ => 0.0,
+            });
+            let changes = r.active && !r.next.sounds_as(&r.st);
+            sc[scope::RIT_NEXT].set(if r.active { r.next_s } else { -1.0 });
+            sc[scope::RIT_NEXT_SCENE].set(if changes && r.next.scene != r.st.scene {
+                r.next.scene as f32 + 1.0
+            } else {
+                0.0
+            });
+            sc[scope::RIT_NEXT_IN].set(if changes {
+                (r.next.on & !r.st.on) as f32
+            } else {
+                0.0
+            });
+            sc[scope::RIT_NEXT_OUT].set(if changes {
+                (r.st.on & !r.next.on) as f32
+            } else {
+                0.0
+            });
+            for i in 0..TARGETS {
+                sc[scope::RIT_GAIN + i].set(r.ramps[i].at(r.clock));
+            }
+            let hold = r.hand.iter().cloned().fold(r.hand_scene, f64::max) - r.clock;
+            sc[scope::RIT_HOLD].set((hold.max(0.0) * 60.0 / bpm.max(1.0)) as f32);
+            sc[scope::KEY_SHIFT].set(self.rule.shift as f32 + 16.0);
+            sc[scope::RIT_NEXT_SHIFT].set(r.next.shift as f32 + 16.0);
+            sc[scope::RIT_ROOT].set(if r.nnotes.iter().any(|n| *n > 0) {
+                let first = (0..CHANNELS).find(|c| r.nnotes[*c] > 0).unwrap_or(0);
+                r.notes[first][0] as f32 + 1.0
+            } else {
+                0.0
+            });
             // The voices' levels fall by themselves (a quarter second):
             // a max with the shown value held the first hit for good.
             for v in 0..PULSE_VOICES {

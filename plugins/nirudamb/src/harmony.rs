@@ -121,6 +121,10 @@ impl Scale {
     }
 
     /// Scale steps in an octave.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     pub fn len(&self) -> usize {
         self.steps().len()
     }
@@ -305,7 +309,11 @@ mod tests {
     fn modes_are_ascending_and_start_on_the_root() {
         for (m, st) in MODE_STEPS.iter().enumerate() {
             assert_eq!(st[0], 0, "{}", MODES[m]);
-            assert!(st.windows(2).all(|w| w[0] < w[1] && w[1] < 12), "{}", MODES[m]);
+            assert!(
+                st.windows(2).all(|w| w[0] < w[1] && w[1] < 12),
+                "{}",
+                MODES[m]
+            );
         }
         assert_eq!(MODES.len(), MODE_STEPS.len());
         assert_eq!(CHORDS.len(), CHORD_STEPS.len());
@@ -320,29 +328,29 @@ mod tests {
         assert_eq!(s.snap(66), 65); // F# -> F (G is 1 away too: down)
         assert_eq!(s.snap(71), 70); // B -> Bb (C 1 away: down)
         assert_eq!(s.snap(61), 60); // C# -> C (D 1 away: down)
-        // C major-free Dark five on C: C Db F G Ab. D (62): Db 1, F 3 -> Db.
+                                    // C major-free Dark five on C: C Db F G Ab. D (62): Db 1, F 3 -> Db.
         let s = Scale::new(0, 9);
         assert_eq!(s.snap(62), 61);
         // E (64): F is 1 up, Db 3 down -> F.
         assert_eq!(s.snap(64), 65);
-        for m in 0..MODES.len() {
+        for (m, name) in MODES.iter().enumerate() {
             let s = Scale::new(5, m);
             for n in 0..128 {
                 let t = s.snap(n);
-                assert!(s.contains(t), "{} {n}", MODES[m]);
-                assert!((t - n).abs() <= 2, "{} {n} -> {t}", MODES[m]);
+                assert!(s.contains(t), "{name} {n}");
+                assert!((t - n).abs() <= 2, "{name} {n} -> {t}");
             }
         }
     }
 
     #[test]
     fn degrees_and_notes_round_trip() {
-        for m in 0..MODES.len() {
+        for (m, name) in MODES.iter().enumerate() {
             let s = Scale::new(9, m);
             for d in -30..30 {
                 let n = s.note(d);
                 assert!(s.contains(n));
-                assert_eq!(s.degree(n), d, "{} {d}", MODES[m]);
+                assert_eq!(s.degree(n), d, "{name} {d}");
             }
         }
     }

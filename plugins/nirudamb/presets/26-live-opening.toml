@@ -7,6 +7,16 @@ scene3 = "c2_mute=Off c3_mute=Off"
 scene4 = "c2_mute=Off c3_mute=Off c4_mute=Off c5_mute=Off darkness=40"
 
 [params]
+# RITUAL (off until switched on) and the key its own notes use (KEY stays off).
+ritual_length = "15 min"
+ritual_activity = 35
+ritual_arc = "Rise"
+ritual_seed = "26"
+ritual_play = "Chord"
+ritual_end = "Next patch"
+key_root = "D"
+key_mode = "Aeolian"
+key_drift = 20
 darkness = 50
 morph = "4 bars"
 reverb_return = 65

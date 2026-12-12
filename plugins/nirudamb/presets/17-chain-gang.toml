@@ -9,6 +9,16 @@ pulse1 = "res=1/16 v5=3.......3....... v7=4..............."
 pulse_scenes = "1 1 1 1 1 1 1 1"
 
 [params]
+# RITUAL (off until switched on) and the key its own notes use (KEY stays off).
+ritual_length = "20 min"
+ritual_activity = 55
+ritual_arc = "Rise"
+ritual_seed = "17"
+ritual_play = "Root"
+ritual_end = "Hold"
+key_root = "F#"
+key_mode = "Phrygian dominant"
+key_drift = 20
 master = 2.5
 darkness = 50
 tape = 50

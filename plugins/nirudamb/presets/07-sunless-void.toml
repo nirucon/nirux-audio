@@ -7,6 +7,16 @@ scene3 = "c4_mute=Off c5_mute=Off darkness=60"
 scene4 = "c2_mute=On c1_level=-10 darkness=90"
 
 [params]
+# RITUAL (off until switched on) and the key its own notes use (KEY stays off).
+ritual_length = "30 min"
+ritual_activity = 20
+ritual_arc = "Fall"
+ritual_seed = "7"
+ritual_play = "Root"
+ritual_end = "Hold"
+key_root = "C"
+key_mode = "Locrian"
+key_drift = 15
 darkness = 75
 hiss = 20
 wow = 25

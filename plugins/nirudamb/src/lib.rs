@@ -22,6 +22,7 @@ pub mod masterfx;
 pub mod names;
 pub mod params;
 pub mod pulse;
+pub mod ritual;
 pub mod routing;
 pub mod sampler;
 pub mod stretch;
@@ -29,6 +30,8 @@ pub mod stretch;
 mod tests;
 #[cfg(test)]
 mod tests019;
+#[cfg(test)]
+mod tests_021;
 #[cfg(test)]
 mod tests_fix;
 #[cfg(test)]
@@ -49,6 +52,7 @@ pub mod texture;
 pub mod ui;
 pub mod ui2;
 pub mod ui_pulse;
+pub mod ui_ritual;
 pub mod undo;
 
 use damb::Damb;
@@ -150,11 +154,11 @@ pub const CHEEK_W: f32 = 22.0;
 
 pub const PAGES_PLUGIN: &[&str] = &[
     "MIX", "CH 1", "CH 2", "CH 3", "CH 4", "CH 5", "CH 6", "MASTER", "SCENES", "INPUT", "MIDI",
-    "PULSE", "P.FX",
+    "PULSE", "P.FX", "RITUAL",
 ];
 pub const PAGES_APP: &[&str] = &[
     "MIX", "CH 1", "CH 2", "CH 3", "CH 4", "CH 5", "CH 6", "MASTER", "SCENES", "INPUT", "MIDI",
-    "PULSE", "P.FX", "LIVE", "SETUP",
+    "PULSE", "P.FX", "RITUAL", "LIVE", "SETUP",
 ];
 pub const PAGE_MIX: u8 = 0;
 pub const PAGE_MASTER: u8 = 7;
@@ -163,8 +167,9 @@ pub const PAGE_INPUT: u8 = 9;
 pub const PAGE_MIDI: u8 = 10;
 pub const PAGE_PULSE: u8 = 11;
 pub const PAGE_PULSE_FX: u8 = 12;
-pub const PAGE_LIVE: u8 = 13;
-pub const PAGE_SETUP: u8 = 14;
+pub const PAGE_RITUAL: u8 = 13;
+pub const PAGE_LIVE: u8 = 14;
+pub const PAGE_SETUP: u8 = 15;
 /// The scope slot holding the current page.
 pub const SCOPE_PAGE: usize = damb::scope::LEN;
 pub const SCOPE_LEN: usize = damb::scope::END;
@@ -903,6 +908,106 @@ fn scenes_page(add: Add) {
     );
 }
 
+/// RITUAL and KEY: the arc on the left, RITUAL's controls on the right,
+/// KEY below.
+fn ritual_page(add: Add) {
+    let page = PAGE_RITUAL;
+    let x0 = CHEEK_W + 10.0;
+    let wfull = WIDTH_PX - 2.0 * x0;
+    add(
+        Widget::Display {
+            rect: R::new(x0, 100.0, 560.0, 300.0),
+            id: ui_ritual::RITUAL,
+        },
+        page,
+    );
+    let xr = x0 + 572.0;
+    let wr = wfull - 572.0;
+    add(
+        Widget::Group {
+            rect: R::new(xr, 100.0, wr, 300.0),
+            label: "RITUAL",
+        },
+        page,
+    );
+    add(
+        Widget::Toggle {
+            param: R_ON,
+            rect: R::new(xr + 12.0, 126.0, wr - 24.0, 30.0),
+            label: "Ritual",
+        },
+        page,
+    );
+    add(
+        Widget::Switch {
+            param: R_ARC,
+            rect: R::new(xr + 12.0, 178.0, wr - 24.0, 22.0),
+            label: "Arc",
+        },
+        page,
+    );
+    for (i, (p, l)) in [
+        (R_LENGTH, "Length"),
+        (R_ACTIVITY, "Activity"),
+        (R_SEED, "Seed"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        knob(
+            add,
+            *p,
+            xr + wr / 3.0 * (i as f32 + 0.5),
+            240.0,
+            30.0,
+            l,
+            page,
+        );
+    }
+    add(
+        Widget::Switch {
+            param: R_PLAY,
+            rect: R::new(xr + 12.0, 318.0, wr - 24.0, 22.0),
+            label: "Ritual plays",
+        },
+        page,
+    );
+    add(
+        Widget::Switch {
+            param: R_END,
+            rect: R::new(xr + 12.0, 366.0, wr - 24.0, 22.0),
+            label: "At the end",
+        },
+        page,
+    );
+    add(
+        Widget::Group {
+            rect: R::new(x0, 408.0, wfull, 144.0),
+            label: "KEY",
+        },
+        page,
+    );
+    add(
+        Widget::Switch {
+            param: K_ON,
+            rect: R::new(x0 + 12.0, 440.0, 196.0, 22.0),
+            label: "Key",
+        },
+        page,
+    );
+    knob(add, K_ROOT, x0 + 44.0, 506.0, 34.0, "Root", page);
+    knob(add, K_MODE, x0 + 120.0, 506.0, 34.0, "Mode", page);
+    knob(add, K_CHORD, x0 + 196.0, 506.0, 34.0, "Chord", page);
+    knob(add, K_DRIFT, x0 + 272.0, 506.0, 34.0, "Drift", page);
+    add(
+        Widget::Display {
+            rect: R::new(x0 + 324.0, 424.0, wfull - 336.0, 120.0),
+            id: ui_ritual::KEY_INFO,
+        },
+        page,
+    );
+}
+
 /// The editor layout (logical pixels).
 pub fn editor_spec() -> EditorSpec {
     let app = STANDALONE.load(Ordering::Acquire);
@@ -949,6 +1054,7 @@ pub fn editor_spec() -> EditorSpec {
         );
         pulse_page(&mut add);
         pulse_fx_page(&mut add);
+        ritual_page(&mut add);
         if app {
             add(
                 Widget::Display {
