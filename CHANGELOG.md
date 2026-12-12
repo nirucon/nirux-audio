@@ -1,7 +1,42 @@
 # Changelog
 
-## 0.21.0 (unreleased)
+## 0.21.0 (2026-12-12)
 
+- NIRUDAMB: RITUAL. One switch (on the new RITUAL page, or R on the
+  RITUAL and LIVE pages) lets the patch play on its own for 10 to 40
+  minutes: in four-bar phrases it moves between the patch's scenes,
+  fades channels and PULSE in and out over two to eight bars and moves
+  the harmony within the key, following an arc (Rise, Arc, Plateau,
+  Fall, Tide) and an Activity amount. The same seed gives the same
+  ritual; a jump in the host's timeline lands on it. It can hold a root
+  or a chord in the key itself, and at the end hold, repeat or go to the
+  next patch. A fader, mute or scene moved by hand (on screen, learned
+  MIDI or keyswitch) comes first for two phrases. In a host it follows
+  the transport; in the app its own clock. The page shows the arc, the
+  playhead, the next change and each fade; LIVE has a RITUAL line. Every
+  factory patch has a ritual setup; it is off until switched on.
+- NIRUDAMB: KEY. Root, mode (Aeolian, Dorian, Phrygian, Locrian, Harmonic
+  minor, Phrygian dominant, Hungarian minor, Double harmonic, Octatonic,
+  Dark five), Snap or Ignore for keys off the scale, dark chord voicings
+  from the mode (Fifth, Triad, Sus, Seventh, Cluster, Open, Abyss) and a
+  slow harmonic Drift that RITUAL drives when it runs. Channels, PULSE's
+  tuned voices and the keyboard follow. Off by default: old patches and
+  projects play exactly as before. All of it can be MIDI learned.
+- NIRUDAMB: the Spectral Freeze FX slot spreads each frame's FFT work
+  over the following blocks instead of doing it in one. The sound is the
+  same, 10.7 ms later (the wet signal already came 43 ms late); at 64
+  frame blocks Frozen Hymn's p99 block cost fell from about 24 to 42 %
+  to 14.5 to 20 %, the slot alone from 15.5 to 24 % to 3.6 to 5.2 %.
+- Kit: CC 120 (All Sound Off) is now its own message, apart from CC 123
+  (All Notes Off). In NIRUDAMB, CC 123 lets the notes go and the tails
+  ring as before; CC 120 fades everything to silence in 5 ms and clears
+  every tail (reverb, delay, Space, Freeze, PULSE's bus). The other
+  instruments stop at once on both, as before.
+- Kit: the unsaved mark (`*` in the LCD, and in the app's title) now also
+  follows data edits (PULSE steps, scenes, routing) and MIDI learn, and a
+  learn made on the audio thread reaches the host as a changed project
+  (CLAP through a main-thread callback, VST3 when the host next calls in,
+  also with the editor closed).
 - NIRUDAMB app: stem recording. With RECORD STEMS on (SETUP; 24-bit or
   32-bit float, remembered), RECORD writes `~/Music/NIRUDAMB/<time>
   <patch>/` with the mix, channels 1 to 6, PULSE and the FX return as

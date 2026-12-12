@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.20.0, thirty-two plugins and the NIRUMASTERLAB and NIRUDAMB apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.21.0, thirty-two plugins and the NIRUMASTERLAB and NIRUDAMB apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 
@@ -739,6 +739,18 @@ about the same loudness, follows the host's or the app's time signature,
 gives PULSE its own output, and makes undo cover steps, scenes, routing
 and learn. The app runs once per user, routes keyboards on one MIDI page
 and fits a small window tile.
+
+0.21 brings RITUAL: switched on, the patch plays itself for 10 to 40
+minutes, moving between its scenes, fading channels and PULSE in and out
+and moving the harmony over a long arc (rise, arc, plateau, fall or
+tide), the same every time with the same seed, and you play on top: a
+hand on a fader, mute or scene comes first. KEY puts every channel, PULSE
+and the keyboard in a root and mode (aeolian, phrygian, locrian, harmonic
+minor, phrygian dominant, hungarian minor, double harmonic and more),
+with dark chord voicings from one key and a slow harmonic drift. The app
+records stems, and Spectral Freeze costs far less at small buffers.
+
+![NIRUDAMB, the RITUAL page](docs/screenshots/nirudamb-ritual.png)
 
 ![NIRUDAMB, the LIVE page of the app](docs/screenshots/nirudamb-live.png)
 

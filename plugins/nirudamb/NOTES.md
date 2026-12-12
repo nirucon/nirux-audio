@@ -206,7 +206,9 @@ Patch change (automation, the editor) loads the patch as usual.
   any parameter (the last one moved). Learned controllers belong to the rig,
   not the patch: a patch change keeps them.
 * **MIDI channel**: Omni or 1 to 16.
-* **All Sound Off / All Notes Off** (CC 120, 123) work as panic.
+* **All Notes Off** (CC 123) works as panic: the notes end and the
+  tails ring out. **All Sound Off** (CC 120) also fades everything to
+  silence within 5 ms and clears every tail.
 * **R**: RITUAL on or off (LIVE and RITUAL pages, KEYS off).
 * **Keyboard**: velocity (per channel sensitivity), pitch bend (two
   semitones, all channels), mod wheel (opens each channel's filter by up
@@ -561,6 +563,14 @@ the budget line was not changed). A channel that is muted or silent for a quarte
 of a second skips its engines. The default patch (three channels) costs
 well under that. No latency.
 
+The channel FX slot's Spectral Freeze (0.21) spreads each 2048-point frame
+over the 512 samples after it, 10.7 ms later than before (the wet signal
+already came 43 ms late): at 64-frame blocks Frozen Hymn's p99 block cost
+went from about 24 to 42 % to 14.5 to 20 % of a block, the slot alone from
+15.5 to 24 % to 3.6 to 5.2 %. RITUAL and KEY cost nothing measurable: a
+few comparisons per 64 samples, and the fades are one multiply in the
+channel's output loop.
+
 ## Tests
 
 The 0.19.0 audit's findings (`tests_fix.rs`): every patch holds a chord
@@ -641,9 +651,10 @@ plugged in again (it reconnected), recording to WAV.
   (released notes keep up to 60 s of release, the reverb up to about 20 s).
   The old warning (-31 dBFS 8 s later) was PULSE playing on with the gate's
   playing transport; the gate now listens with the transport stopped.
-* CC120 (all sound off) is treated like CC123 (all notes off): notes
-  release and tails ring out. The kit maps both to the same event; a host
-  reset is the hard flush.
-* Spectral Freeze (a channel FX) still costs one 2048-point frame every
-  512 samples in one block: at 64-frame blocks p99 is about 25 % in Frozen
-  Hymn.
+* A learn made on the audio thread reaches a VST3 host as a changed
+  project when the host next calls in (with the editor closed there is no
+  timer of our own); CLAP hosts get it at once.
+* LV2 builds keep no data words (the wrapper has no state extension), so
+  there is no dirty flag to raise there.
+* The master Freeze still works its spectral frame in one block (the
+  channel FX slot's Spectral Freeze spreads it).
