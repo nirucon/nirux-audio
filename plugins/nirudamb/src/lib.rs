@@ -33,6 +33,8 @@ mod tests019;
 #[cfg(test)]
 mod tests_021;
 #[cfg(test)]
+mod tests_021_fx;
+#[cfg(test)]
 mod tests_fix;
 #[cfg(test)]
 mod tests_p2_a;
