@@ -59,6 +59,8 @@ mod tests_023_loop;
 #[cfg(test)]
 mod tests_023_reg;
 #[cfg(test)]
+mod tests_024_notes;
+#[cfg(test)]
 mod tests_fix;
 #[cfg(test)]
 mod tests_p2_a;

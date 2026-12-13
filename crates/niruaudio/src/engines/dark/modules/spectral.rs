@@ -78,10 +78,17 @@ pub struct Spectral {
     ffts: u32,
 }
 
-/// Stages of one spread frame after the snapshot: per side, the forward
-/// FFT, the analysis, the resynthesis, the inverse FFT and the
-/// overlap-add.
-const STAGES: usize = 10;
+/// Stages of one side of a spread frame after the snapshot: the forward
+/// FFT in two halves, the analysis in two halves of the bins, the shaping,
+/// the resynthesis in two halves, the inverse FFT in two halves and the
+/// overlap-add in two halves. Each piece is about the same work, so a
+/// small block never carries more than a sliver of a frame (0.24; 0.21 had
+/// five pieces a side, the FFTs and the analysis whole).
+const SIDE_STAGES: usize = 11;
+/// Stages of one spread frame (both sides).
+const STAGES: usize = 2 * SIDE_STAGES;
+/// The analysis and resynthesis halves split the bins here.
+const MID_BIN: usize = BINS / 2 + 1;
 /// Hop samples between stages (all are done well before the next hop).
 const STAGE_EVERY: usize = HOP / (STAGES + 1);
 /// The spread mode's own delay: one hop more than the plain module.
@@ -114,12 +121,24 @@ struct Spread {
 /// The analysis of one frame of side `ch` (the spectrum in `buf`): the
 /// held magnitudes and the phases. Returns the frame's power.
 fn analyse(ch: &mut Channel, buf: &[Complex], hold: f32, scatter: f32) -> f32 {
+    analyse_bins(ch, buf, hold, scatter, 0..BINS, 0.0)
+}
+
+/// `analyse` over the bins in `bins`, the power added to `p_in` in bin
+/// order (so two halves give the whole analysis bit for bit).
+fn analyse_bins(
+    ch: &mut Channel,
+    buf: &[Complex],
+    hold: f32,
+    scatter: f32,
+    bins: std::ops::Range<usize>,
+    mut p_in: f32,
+) -> f32 {
     // Freeze: the held magnitudes follow the input at a rate that falls
     // to nothing as A rises (per frame).
     let follow = (1.0 - hold).powi(3);
     let synth = hold.max(scatter);
-    let mut p_in = 0.0f32;
-    for k in 0..BINS {
+    for k in bins {
         let z = buf[k];
         p_in += z.norm_sqr();
         let m = z.norm_sqr().sqrt();
@@ -167,13 +186,48 @@ fn shape(ch: &Channel, tmp: &mut [f32], blur: f32, tilt: &[f32]) -> f32 {
 /// The spectrum to resynthesise from side `ch`'s phases and the shaped
 /// magnitudes in `tmp`, into `buf` (both halves).
 fn resynth(ch: &Channel, tmp: &[f32], gain: f32, buf: &mut [Complex]) {
-    for k in 0..BINS {
+    resynth_bins(ch, tmp, gain, buf, 0..BINS);
+}
+
+/// `resynth` of the bins in `bins` (and their mirror images).
+fn resynth_bins(
+    ch: &Channel,
+    tmp: &[f32],
+    gain: f32,
+    buf: &mut [Complex],
+    bins: std::ops::Range<usize>,
+) {
+    for k in bins.clone() {
         let m = tmp[k] * gain;
         let (s, co) = ch.phase_out[k].sin_cos();
-        buf[k] = Complex::new(m * co, m * s);
+        let z = Complex::new(m * co, m * s);
+        buf[k] = z;
+        if (1..N / 2).contains(&k) {
+            buf[N - k] = z.conj();
+        }
     }
-    for k in 1..N / 2 {
-        buf[N - k] = buf[k].conj();
+}
+
+/// Overlap-add of samples `part` of a resynthesised frame `buf` into
+/// `out` from `base`.
+fn overlap_add(
+    out: &mut [f32],
+    base: usize,
+    buf: &[Complex],
+    win: &[f32],
+    part: std::ops::Range<usize>,
+) {
+    // The rings are powers of two (N or RING): a mask, not a division.
+    debug_assert!(out.len().is_power_of_two());
+    let mask = out.len() - 1;
+    for i in part {
+        let j = (base + i) & mask;
+        let y = buf[i].re * win[i] * OLA;
+        if i < N - HOP {
+            out[j] += y;
+        } else {
+            out[j] = y;
+        }
     }
 }
 
@@ -273,15 +327,7 @@ impl Spectral {
         self.ffts += 1;
         // Overlap-add into the output ring (from `pos`, the oldest).
         let ch = &mut self.ch[c];
-        for i in 0..N {
-            let j = (ch.pos + i) % N;
-            let y = self.buf[i].re * self.win[i] * OLA;
-            if i < N - HOP {
-                ch.out[j] += y;
-            } else {
-                ch.out[j] = y;
-            }
-        }
+        overlap_add(&mut ch.out, ch.pos, &self.buf, &self.win, 0..N);
     }
 
     /// The spread mode at a hop: the rest of the last frame (never left
@@ -315,35 +361,38 @@ impl Spectral {
             return;
         };
         let st = sp.stage;
-        let c = (st - 1) / 5;
+        let c = (st - 1) / SIDE_STAGES;
         let buf = &mut sp.bufs[c];
-        match (st - 1) % 5 {
-            0 => {
-                self.fft.forward(buf);
+        match (st - 1) % SIDE_STAGES {
+            0 => self.fft.run_half(buf, false, false),
+            1 => {
+                self.fft.run_half(buf, false, true);
                 self.ffts += 1;
             }
-            1 => sp.p_in = analyse(&mut self.ch[c], buf, sp.hold, sp.scatter),
-            2 => {
+            2 => sp.p_in = analyse_bins(&mut self.ch[c], buf, sp.hold, sp.scatter, 0..MID_BIN, 0.0),
+            3 => {
+                sp.p_in = analyse_bins(
+                    &mut self.ch[c],
+                    buf,
+                    sp.hold,
+                    sp.scatter,
+                    MID_BIN..BINS,
+                    sp.p_in,
+                )
+            }
+            4 => {
                 let p_out = shape(&self.ch[c], &mut self.tmp, sp.blur, &sp.tilt);
                 self.level(sp.p_in, p_out, sp.hold, sp.scatter);
-                resynth(&self.ch[c], &self.tmp, self.gain, buf);
             }
-            3 => {
-                self.fft.inverse(buf);
+            5 => resynth_bins(&self.ch[c], &self.tmp, self.gain, buf, 0..MID_BIN),
+            6 => resynth_bins(&self.ch[c], &self.tmp, self.gain, buf, MID_BIN..BINS),
+            7 => self.fft.run_half(buf, true, false),
+            8 => {
+                self.fft.run_half(buf, true, true);
                 self.ffts += 1;
             }
-            _ => {
-                let out = &mut sp.out[c];
-                for i in 0..N {
-                    let j = (sp.base + i) % RING;
-                    let y = buf[i].re * self.win[i] * OLA;
-                    if i < N - HOP {
-                        out[j] += y;
-                    } else {
-                        out[j] = y;
-                    }
-                }
-            }
+            9 => overlap_add(&mut sp.out[c], sp.base, buf, &self.win, 0..N / 2),
+            _ => overlap_add(&mut sp.out[c], sp.base, buf, &self.win, N / 2..N),
         }
         sp.stage += 1;
         self.spread = Some(sp);

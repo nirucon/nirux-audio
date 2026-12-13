@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.24.0 (2026-12-13)
+
+- NIRUDAMB: All Notes Off (CC 123) is now a note-off for every note. Held,
+  sustained, latched and RITUAL notes, and the old patch's tail, end with
+  their normal release and the effect tails ring out (the loopers stop,
+  as before).
+  Until now CC 123 worked as the panic and stopped the voices at once.
+  All Sound Off (CC 120) stays the hard stop: every voice and every tail
+  (delay, reverb, shimmer, freeze, Space, PULSE, the loopers) fades to
+  silence within 5 ms, without a click, and starts afresh. The same on
+  the controller path and on the kit's `NoteKind::AllOff`. The MIDI help
+  line says so. Tests compare CC 123 with letting the keys go, the pedal
+  coming up and latched notes, and CC 120 with CC 123.
+- NIRUDAMB: a hung-note fix. Changing a channel's Pitch, or its source
+  within one engine (Drone to Metal, Choir to Strings), while keys were
+  held sent the old notes' releases to a slot that engine never plays, so
+  those notes hung after the keys came up (only a panic stopped them).
+  Found because the audio gate's fuzz, which ends with All Notes Off, now
+  relies on the normal releases. Test added.
+- Spectral Freeze (NIRUDAMB's FX slot, spread mode): a frame's work is cut
+  into 22 even pieces instead of 10 (the FFTs in two halves, the analysis,
+  resynthesis and overlap-add in two halves of the bins or samples), and
+  the overlap-add masks instead of dividing. The output is bit for bit the
+  same (goldens unchanged). On othala at 64-sample blocks the module's own
+  p99 went from 3.45 to 4.15 % of the block's time to 3.00 to 3.15 %
+  (three rounds each); Frozen Hymn as a whole measured p99 12.9 to 17.7 %
+  before and 12.7 to 13.8 % after.
+- Kit: `Fft::run_half` does half of a transform (both halves are the whole
+  transform bit for bit, tested).
+
 ## 0.23.0 (2026-12-12)
 
 - NIRUDAMB: REGISTER, darker by default. A global transpose at note

@@ -1529,6 +1529,30 @@ impl Damb {
         }
     }
 
+    /// All notes off (CC 123): every note of every channel (keys, latched
+    /// and sustained notes, RITUAL's, the old patch's tail) gets its
+    /// note-off at `at` and ends with its normal release; the effect tails
+    /// ring on and PULSE hits already sounding play out. The loopers stop
+    /// as in a panic (a host sends All Notes Off when its transport stops,
+    /// and a looper would otherwise play on for ever). Unlike `panic`, no
+    /// engine is stopped.
+    pub fn notes_off(&mut self, at: u32) {
+        self.loops_stop();
+        self.down = [false; 128];
+        self.note_src = [[0; 128]; CHANNELS];
+        self.nmap.clear();
+        self.rit.nnotes = [0; CHANNELS];
+        self.rit.voiced = 0;
+        self.rit.hushed = true;
+        self.trig_on = [false; CHANNELS];
+        for c in 0..CHANNELS {
+            self.push_ev(c, at, Ev::NotesOff);
+        }
+        for c in self.cores[1 - self.active].iter_mut() {
+            c.release_all();
+        }
+    }
+
     /// All sound off (CC 120): the notes end as in a panic, and the whole
     /// output fades to silence in `HUSH_S`; then every channel (both
     /// cores), PULSE and the master's delay, reverb, shimmer, freeze and
@@ -1692,7 +1716,7 @@ impl Damb {
                     if sound {
                         self.sound_off();
                     } else {
-                        self.panic();
+                        self.notes_off(at);
                     }
                 }
             }
@@ -1838,13 +1862,14 @@ impl Damb {
 
     fn cc(&mut self, at: u32, num: u8, v: f32, bpm: f64, ok: &[bool; ROUTE_TARGETS]) {
         let global = ok[ROUTE_GLOBAL];
-        // All sound off (a hard stop), all notes off (tails ring).
+        // All sound off (a hard stop of voices and tails), all notes off
+        // (note-offs with the normal release, tails ring).
         if num == 120 || num == 123 {
             if global {
                 if num == 120 {
                     self.sound_off();
                 } else {
-                    self.panic();
+                    self.notes_off(at);
                 }
             }
             return;

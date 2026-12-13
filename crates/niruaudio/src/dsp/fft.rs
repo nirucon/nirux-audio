@@ -87,17 +87,49 @@ impl Fft {
         }
     }
 
-    fn run(&self, x: &mut [Complex], inverse: bool) {
+    /// Half of a transform, for work spread over audio blocks: `second`
+    /// false does the bit reversal and the first half of the butterfly
+    /// passes, true the rest (and the 1/n scaling of an inverse). Both
+    /// halves in order are exactly `forward` or `inverse`, bit for bit.
+    pub fn run_half(&self, x: &mut [Complex], inverse: bool, second: bool) {
         let n = self.n;
         assert_eq!(x.len(), n);
+        let split = 1usize << (n.trailing_zeros() / 2 + 1);
+        if second {
+            self.passes(x, inverse, split, n);
+            if inverse {
+                let k = 1.0 / self.n as f32;
+                for v in x.iter_mut() {
+                    v.re *= k;
+                    v.im *= k;
+                }
+            }
+        } else {
+            self.bit_reverse(x);
+            self.passes(x, inverse, 2, split / 2);
+        }
+    }
+
+    fn bit_reverse(&self, x: &mut [Complex]) {
         for (i, &r) in self.rev.iter().enumerate() {
             let j = r as usize;
             if j > i {
                 x.swap(i, j);
             }
         }
-        let mut len = 2;
-        while len <= n {
+    }
+
+    fn run(&self, x: &mut [Complex], inverse: bool) {
+        assert_eq!(x.len(), self.n);
+        self.bit_reverse(x);
+        self.passes(x, inverse, 2, self.n);
+    }
+
+    /// The butterfly passes of lengths `from` to `to` (powers of two).
+    fn passes(&self, x: &mut [Complex], inverse: bool, from: usize, to: usize) {
+        let n = self.n;
+        let mut len = from;
+        while len <= to {
             let half = len / 2;
             let step = n / len;
             for start in (0..n).step_by(len) {
@@ -154,6 +186,34 @@ mod tests {
         fft.inverse(&mut x);
         for (a, b) in x.iter().zip(&orig) {
             assert!((a.re - b.re).abs() < 1e-4 && a.im.abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn halves_are_the_whole_transform_bit_for_bit() {
+        for n in [2usize, 4, 8, 64, 256, 2048] {
+            let fft = Fft::new(n);
+            let x: Vec<Complex> = (0..n)
+                .map(|i| Complex::new((i as f32 * 0.37).sin(), (i as f32 * 0.11).cos()))
+                .collect();
+            for inverse in [false, true] {
+                let mut whole = x.clone();
+                if inverse {
+                    fft.inverse(&mut whole);
+                } else {
+                    fft.forward(&mut whole);
+                }
+                let mut halves = x.clone();
+                fft.run_half(&mut halves, inverse, false);
+                fft.run_half(&mut halves, inverse, true);
+                for (a, b) in whole.iter().zip(&halves) {
+                    assert_eq!(
+                        (a.re.to_bits(), a.im.to_bits()),
+                        (b.re.to_bits(), b.im.to_bits()),
+                        "n {n} inverse {inverse}"
+                    );
+                }
+            }
         }
     }
 }

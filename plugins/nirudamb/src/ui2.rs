@@ -1026,7 +1026,7 @@ pub(crate) fn help_lines(app: bool) -> Vec<String> {
     l.push("Output: Main, Main+Own or Own (PULSE's own out)".into());
     crate::kit::help_lines(&mut l);
     l.push("#MIDI".into());
-    l.push("CC 1 wheel, CC 64 sustain, CC 120/123 panic".into());
+    l.push("CC 1 wheel, CC 64 sustain, CC 120 sound off, CC 123 notes off".into());
     l.push("Program change: patch or scene (SCENES page)".into());
     l.push("MIDI learn: SCENES page, pick a target, move a control".into());
     if app {

@@ -212,9 +212,13 @@ Patch change (automation, the editor) loads the patch as usual.
   any parameter (the last one moved). Learned controllers belong to the rig,
   not the patch: a patch change keeps them.
 * **MIDI channel**: Omni or 1 to 16.
-* **All Notes Off** (CC 123) works as panic: the notes end and the
-  tails ring out. **All Sound Off** (CC 120) also fades everything to
-  silence within 5 ms and clears every tail.
+* **All Notes Off** (CC 123): every note (held, latched, sustained,
+  RITUAL's) gets its note-off and ends with its normal release; the
+  effect tails ring out; the loopers stop as before. **All Sound Off** (CC 120)
+  is a hard stop: every voice and every tail (delay, reverb, shimmer,
+  freeze, Space, PULSE, the loopers) fades to silence within 5 ms (no
+  click) and starts afresh. The panic (MIDI learn) still stops the voices
+  at once and lets the tails ring.
 * **R**: RITUAL on or off (LIVE and RITUAL pages, KEYS off).
 * **Keyboard**: velocity (per channel sensitivity), pitch bend (two
   semitones, all channels), mod wheel (opens each channel's filter by up

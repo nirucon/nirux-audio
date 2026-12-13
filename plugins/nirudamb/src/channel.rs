@@ -77,7 +77,11 @@ pub enum Ev {
     Wheel(f32),
     Pressure(f32),
     Sustain(bool),
+    /// Panic and All Sound Off: the engines stop whatever they hold.
     AllOff,
+    /// All Notes Off (CC 123): every note on the channel gets its note-off
+    /// and ends with its normal release; latched and sustained notes too.
+    NotesOff,
 }
 
 /// What the whole instrument tells every channel for a chunk.
@@ -519,6 +523,13 @@ impl Channel {
             }
             Ev::Wheel(w) => self.wheel = w,
             Ev::Pressure(p) => self.pressure = p,
+            Ev::NotesOff => {
+                self.down = [false; 128];
+                self.parked = [false; 128];
+                self.latched = false;
+                self.sustain = false;
+                self.stop_all(at);
+            }
             Ev::AllOff => {
                 self.down = [false; 128];
                 self.parked = [false; 128];
@@ -806,10 +817,16 @@ impl Channel {
             let first = self.source == usize::MAX;
             let prev = self.sounding;
             self.stop_all(0);
-            if !first {
-                self.flush_to(old_eng, 1);
+            // The releases go to the old engine's slot. Within one engine
+            // (a new pitch, or drone to metal) they stay in slot 0: slot 1
+            // is only played by an engine no longer in use, so the
+            // note-offs were lost there and the old notes hung (0.24).
+            if first || old_eng != new_eng {
+                if !first {
+                    self.flush_to(old_eng, 1);
+                }
+                self.nnotes[0] = 0;
             }
-            self.nnotes[0] = 0;
             self.source = src;
             self.pitch = pitch;
             self.eng = new_eng;
