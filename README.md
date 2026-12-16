@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.23.0, thirty-two plugins and the NIRUMASTERLAB and NIRUDAMB apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.26.0, thirty-three plugins and the NIRUMASTERLAB, NIRUDAMB and NIRU 4T DARKNESS apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 
@@ -44,6 +44,7 @@ tracks and mixes.
 | [NIRUREF](#niruref) | Reference tracks: loudness-matched A/B with your mix, tonal balance, loudness, dynamics, width and plain guidance | CLAP, VST3 |
 | [NIRUKEYS](#nirukeys) | Keyboard instruments: modelled grand and upright piano, a sampled grand (optional download), tine and reed electric pianos, tonewheel organ with a rotary speaker, and tape choir, strings and flute | CLAP, VST3 (instrument) |
 | [NIRUDAMB](#nirudamb) | Dark ambient scene console: six layered channels (drones, choirs, strings, brass, metal, sub, textures, your samples, the input) and PULSE, a dark rhythm channel, morphing scenes and set lists, played live from a keyboard or a laptop in a DAW or as a standalone app | App, CLAP, VST3 (instrument) |
+| [NIRU 4T DARKNESS](#niru-4t-darkness) | Four-track composing instrument: eleven deep sources (abyss, choir, bowed metal, felt piano, vibraphone, strings, muted brass, upright bass, wavetables, tape loops, atmospheres), a cassette console with a huge reverb and tape delay, morphing snapshots and four-track bounce, in a DAW or as a standalone app | App, CLAP, VST3 (instrument) |
 
 Every plugin has presets grouped by use, A/B compare, your own presets, and
 no latency unless it says so (NIRUVOC's resonance suppressor, NIRUMASTER's
@@ -805,6 +806,75 @@ the tempo, time signature, key and patch, ready to drop onto a bar in
 REAPER. The master bus stages are in the mix only, so the stems do not sum
 to it exactly.
 
+## NIRU 4T DARKNESS
+
+![NIRU 4T DARKNESS, the deck](docs/screenshots/niru4tdarkness.png)
+
+A four-track instrument for composing and designing dark sounds: slow
+melodies, drones, noir and slow death industrial, whole songs made with
+nothing else. Where NIRUDAMB is a live console whose layers move by
+themselves, NIRU 4T DARKNESS is a quiet room with a cassette four-track:
+you pick four deep sources, shape them, play them in layers, split or
+on their own MIDI channels, and bounce them down like tape.
+
+**Sources**, one per track, all synthesized here (or your own samples):
+Abyss (deep oscillators, slow FM and sub, for drones and basses), Choir
+(dark vowels), Bowed Metal (modal synthesis of a bowed cymbal, a gong, a
+scraped sheet, water rods and struck plates, velocity sensitive), Felt
+Piano, Vibraphone (long noir rings), Strings (a low section and cello),
+Muted Brass, Upright Bass, Wavetable (NIRUSYNTH's dark tables), Tape Loop
+(your WAV, FLAC, Ogg or MP3, or a bounce, looped in step, pitched,
+stretched or as a grain cloud) and Atmosphere (night wind, rain on glass,
+a distant radio, deep earth, a far engine, a cave drip, filtered so they
+stay music). Each has six variants.
+
+**Each track** has four macros (Darkness, Motion, Length, Texture), a
+filter with resonance, an envelope up to a minute, octave and tune,
+voices, glide and legato, two effect slots (tape, BBD chorus, lo-fi, soft
+drive, spring reverb, freeze, granular), and the strip of a small
+cassette console: trim, a three-band EQ, send A (reverb), send B (tape
+delay), pan, a fader, mute, solo and arm. The mod wheel and aftertouch
+move a macro or the filter, the sustain pedal holds.
+
+**The master** has a huge reverb (a room to the abyss, up to a minute,
+freeze, a tail that sinks an octave), a tape delay (one to three heads,
+synced to the tempo, wow, flutter and age), a tape machine (cassette or
+reel, saturation, squash, an optional faint hiss), glue and a soft limiter
+under a ceiling, so it never clips and never turns into noise.
+
+**Composing.** Arm the tracks the keyboard plays (layered, or split by
+key ranges), or give each track its own MIDI channel. A scale lock keeps
+every key in one of eight dark scales. Eight **snapshots** hold the whole
+sound and morph over up to a minute (program changes 0 to 7 recall
+them). **Mutate** moves the sound a little in a musical direction.
+**Bounce** records chosen tracks for 1 to 32 bars from the next bar line
+into one track, which then plays the recording as its Tape Loop in step
+with the song, and frees the others for new parts, like a real
+four-track; the bounce is saved with the project (up to 32 seconds).
+
+![NIRU 4T DARKNESS, a track page](docs/screenshots/niru4tdarkness-track.png)
+
+![NIRU 4T DARKNESS, the SNAPSHOTS page](docs/screenshots/niru4tdarkness-snapshots.png)
+
+Main stereo out plus one stereo out per track, no latency, host tempo
+and time signature. CLAP and VST3 instrument. [Notes](plugins/niru4tdarkness/NOTES.md)
+
+![NIRU 4T DARKNESS, the LIVE page of the app](docs/screenshots/niru4tdarkness-live.png)
+
+**The app** (`niru4tdarkness`, NIRU 4T DARKNESS in the menu) is the same
+instrument without a DAW: JACK through PipeWire or ALSA, a MIDI input
+picker with your keyboards' own names and All inputs (hot-plug), MIDI
+clock in, a LIVE page readable at a distance (snapshots, presets, panic,
+full screen), RECORD of the master as a 32-bit float WAV in
+`~/Music/NIRU4TDARKNESS/`, and the last session back at the next start.
+
+In REAPER: insert it as an instrument, arm track 1 and play. For the
+track outputs give the REAPER track 10 channels and add sends from
+channels 3/4 to 9/10 (tracks 1 to 4) to their own tracks. Keys in the
+editor: D the deck, 1 to 4 the tracks, M master, S snapshots, P play,
+F1 to F8 recall a snapshot (Shift stores), X mutate, Escape panic.
+
+
 ## NIRUMASTERLAB
 
 ![NIRUMASTERLAB, the quick start](docs/screenshots/nirumasterlab-app-start.png)
@@ -1225,8 +1295,9 @@ nirux extras install nirux-audio
 From this repository: `./install.sh` builds the plugins with cargo (it offers
 to install cargo when it is missing) and installs them in `~/.clap`,
 `~/.vst3` and `~/.lv2`, plus the `nirux-audio` command and the
-NIRUMASTERLAB and NIRUDAMB apps (`~/.local/bin/nirumasterlab` and
-`~/.local/bin/nirudamb`, each with a desktop entry and an icon). `./uninstall.sh`
+NIRUMASTERLAB, NIRUDAMB and NIRU 4T DARKNESS apps
+(`~/.local/bin/nirumasterlab`, `~/.local/bin/nirudamb` and
+`~/.local/bin/niru4tdarkness`, each with a desktop entry and an icon). `./uninstall.sh`
 removes them (`--purge` also removes your presets, libraries and settings).
 
 Then let the DAW rescan its plugins (REAPER: Options > Preferences >

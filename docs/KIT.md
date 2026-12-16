@@ -336,7 +336,10 @@ tests. `Plugin::frame_rate` asks for frames at a rate (a smooth playhead);
 the window paces them, capped at the display's refresh rate from RandR
 (`NIRUAUDIO_FPS` overrides it), and goes back to its own pace at 0. An
 `EditorSpec::page_tabs` of zero width hides the kit's tab row for a plugin
-that draws its own tabs in a display.
+that draws its own tabs in a display. `EditorSpec::logo` (0.26) is the
+name the header shows when it differs from `PluginInfo::name`, which also
+names the bundles and so has no spaces (NIRU4TDARKNESS shows "NIRU 4T
+DARKNESS").
 
 A display can have an overlay (a playhead): `Plugin::draw_display_overlay`
 draws it over the display's cached content and returns the rectangles it

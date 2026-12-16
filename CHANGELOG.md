@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.26.0 (2026-12-16)
+
+- New instrument and app NIRU 4T DARKNESS (`niru4tdarkness`, CLAP and
+  VST3, instrument): a four-track composing and sound-design instrument
+  for dark ambient, noir and slow death industrial. Eleven sources in six
+  variants each (Abyss, Choir, Bowed Metal, Felt Piano, Vibraphone,
+  Strings, Muted Brass, Upright Bass, Wavetable, Tape Loop, Atmosphere),
+  four macros, filter, envelopes up to 60 s, two effect slots per track
+  (tape, BBD chorus, lo-fi, soft drive, spring, freeze, granular), a
+  cassette console (trim, three-band EQ, reverb and delay sends, pan,
+  fader, mute, solo, arm), a master with reverb to 60 s with freeze and a
+  falling shimmer, tape delay, tape machine, glue and soft limiter. Eight
+  morphing snapshots, Mutate, Bounce like a four-track (kept in the
+  project), scale lock, layered, split or per-channel MIDI. Main out plus
+  one stereo out per track. The app: JACK or ALSA, MIDI picker and
+  hot-plug, MIDI clock in, LIVE page, recording to 32-bit WAV in
+  `~/Music/NIRU4TDARKNESS/`, the session back at the next start.
+- New modal engine for bowed, scraped and struck metal and the upright bass.
+- Shared engines: NIRUVERB's reverb, NIRUTAPE's tape, NIRUKEYS' and
+  NIRUSYNTH's engines, NIRUDAMB's Ambience, sampler, stretcher, audio
+  decoders and loop text codec moved into `niruaudio` (feature `engines`,
+  `decoders`), the app lock and MIDI clock in into `niruio`. The plugins
+  that own them re-export them; their golden fingerprints are unchanged.
+- The editor kit has an optional header logo (`EditorSpec::logo`), so a
+  plugin can show a name with spaces while its bundle name has none.
+
 ## 0.25.0 (2026-12-16)
 
 - Wood cheeks on every plugin: a narrow walnut cheek (13 logical pixels,
