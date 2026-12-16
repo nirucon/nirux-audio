@@ -2,6 +2,8 @@
 //!
 //! PLACEHOLDER: a plain polyphonic voice so the instrument sounds while the
 //! real sources are built. The API below is the contract the track uses.
+pub mod modal;
+
 pub use crate::loader::SampleRef;
 
 /// What a source needs for one slice: the track's settings with the mod
