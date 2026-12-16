@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=NIRU 4T DARKNESS
+GenericName=Four-Track Dark Composer
+Comment=Compose dark ambient on four tracks: deep sources, a cassette console, snapshots and bounce
+Exec=@BIN@/niru4tdarkness
+Icon=niru4tdarkness
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+Keywords=ambient;drone;synthesizer;instrument;four-track;cassette;MIDI;dark;
+StartupWMClass=niru4tdarkness

@@ -51,6 +51,7 @@ const PLUGINS: &[&str] = &[
     "niruref",
     "nirukeys",
     "nirudamb",
+    "niru4tdarkness",
 ];
 
 fn root() -> PathBuf {
@@ -182,7 +183,7 @@ const TOOLS: &[&str] = &["nirux-audio-kits"];
 
 /// Apps built with the plugins (bin targets of plugin crates), installed
 /// to ~/.local/bin with a desktop entry and an icon from assets/.
-const APPS: &[&str] = &["nirumasterlab", "nirudamb"];
+const APPS: &[&str] = &["nirumasterlab", "nirudamb", "niru4tdarkness"];
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
