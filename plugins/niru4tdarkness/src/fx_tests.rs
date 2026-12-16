@@ -209,7 +209,19 @@ fn freeze_holds_at_full_amount() {
     assert!(peak(&l[(sr * 0.1) as usize..]) < 1e-6);
 }
 
-/// Cost per kind in a release build: percent of one core at 48 kHz in
+/// This thread's own CPU time in seconds: other tests running beside it
+/// on the same machine do not count.
+fn thread_cpu() -> f64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: a valid timespec to fill.
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+    ts.tv_sec as f64 + ts.tv_nsec as f64 * 1e-9
+}
+
+/// Cost per kind in a release build: percent of one core (this thread's CPU time) at 48 kHz in
 /// slices of 64. Printed with `--nocapture`.
 #[test]
 fn cost_is_low() {
@@ -229,7 +241,7 @@ fn cost_is_low() {
         // Warm up, then the best of four timings (other tests share the CPU).
         let mut best = f64::MAX;
         for pass in 0..5 {
-            let t0 = std::time::Instant::now();
+            let t0 = thread_cpu();
             let mut worst = 0.0f64;
             let mut i = 0;
             while i + 64 <= n {
@@ -242,7 +254,7 @@ fn cost_is_low() {
                 i += 64;
             }
             if pass >= 1 {
-                best = best.min(t0.elapsed().as_secs_f64() / secs as f64 * 100.0);
+                best = best.min((thread_cpu() - t0) / secs as f64 * 100.0);
             }
             if pass == 4 {
                 let pct = best;
