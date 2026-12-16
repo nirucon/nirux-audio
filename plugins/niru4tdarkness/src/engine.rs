@@ -305,6 +305,9 @@ impl Four {
         r: &mut [f32],
         aux: &mut [AuxBus],
     ) {
+        // Flush denormals here too: the app calls this without the kit's
+        // host wrapper (the reverb and the pianos' tails would crawl).
+        let _guard = niruaudio::dsp::DenormalGuard::new();
         let n = l.len().min(r.len());
         // The values the sound uses this block.
         self.eff.copy_from_slice(&values[..PARAM_COUNT]);
