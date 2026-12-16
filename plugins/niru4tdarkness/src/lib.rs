@@ -14,6 +14,9 @@
 pub mod audiofile;
 pub mod bounce;
 pub mod engine;
+pub mod fx_kinds;
+#[cfg(test)]
+mod fx_tests;
 pub mod fxslot;
 pub mod layout;
 pub mod loader;
