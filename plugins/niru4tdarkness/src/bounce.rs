@@ -11,6 +11,7 @@
 use crate::engine::{scope, sget, sset, Global};
 use crate::loader::{Audio, Hand};
 use crate::params::*;
+use niruaudio::engines::sampler::SampleData;
 use niruaudio::shared::Shared;
 use std::sync::atomic::Ordering;
 
@@ -192,7 +193,7 @@ pub fn fit_bars(bars: f64, bar_beats: f64, bpm: f64) -> f64 {
 
 /// Text for a track's bounce slot: a header line and the audio.
 pub fn encode(c: &Capture) -> Result<String, String> {
-    let body = codec_encode(&c.l[..c.pos], &c.r[..c.pos])?;
+    let body = codec_encode(&c.l[..c.pos], &c.r[..c.pos], c.rate)?;
     Ok(format!(
         "4TB1 {} {} {}\n{}",
         c.rate, c.loop_beats, c.start_beat, body
@@ -213,23 +214,32 @@ pub fn decode(text: &str) -> Result<Audio, String> {
     let rate = num()? as f32;
     let loop_beats = num()?;
     let start_beat = num()?;
-    let (l, r) = codec_decode(body)?;
+    let a = niruaudio::audiotext::decode(body).ok_or("a damaged bounce")?;
+    let _ = rate;
     Ok(Audio {
-        l,
-        r,
-        rate,
+        data: SampleData {
+            l: a.l,
+            r: a.r,
+            rate: a.rate,
+            path: String::new(),
+            ..Default::default()
+        },
         loop_beats,
         start_beat,
         name: "BOUNCE".into(),
     })
 }
 
-/// PLACEHOLDER until the kit's audio text codec is shared.
-fn codec_encode(_l: &[f32], _r: &[f32]) -> Result<String, String> {
-    Err("bouncing is not ready yet".into())
-}
-fn codec_decode(_t: &str) -> Result<(Vec<f32>, Vec<f32>), String> {
-    Err("bouncing is not ready yet".into())
+fn codec_encode(l: &[f32], r: &[f32], rate: f32) -> Result<String, String> {
+    let t = niruaudio::audiotext::encode(&niruaudio::audiotext::LoopAudio {
+        l: l.to_vec(),
+        r: r.to_vec(),
+        rate,
+    });
+    if t.len() > niruaudio::audiotext::KEEP_MAX_CHARS {
+        return Err("too long to keep".into());
+    }
+    Ok(t)
 }
 
 /// The loader's part, every pass: make a buffer when asked, cancel,

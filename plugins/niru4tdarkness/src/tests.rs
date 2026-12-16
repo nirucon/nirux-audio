@@ -1,0 +1,220 @@
+//! The instrument as a whole: routing, the pedal, panic, stability,
+//! snapshots from program changes, bounce, state.
+use crate::engine::{scope, sget, sset, Four};
+use crate::loader::Hand;
+use crate::params::*;
+use niruaudio::plugin::{Note, NoteKind, Transport};
+use niruaudio::shared::Shared;
+use std::sync::Arc;
+
+pub fn shared() -> Arc<Shared> {
+    let mut s = Shared::with_extras(&PARAMS, STR_COUNT, scope::END);
+    s.init_data(DATA_LEN);
+    Arc::new(s)
+}
+
+pub fn four(sr: f32) -> (Four, Arc<Shared>, Arc<Hand>) {
+    let s = shared();
+    let h = Arc::new(Hand::new());
+    (Four::new(sr, s.clone(), h.clone()), s, h)
+}
+
+pub fn on(offset: u32, key: u8, vel: f32, ch: u8) -> Note {
+    Note {
+        offset,
+        kind: NoteKind::On { key, velocity: vel },
+        channel: ch,
+    }
+}
+
+pub fn off(offset: u32, key: u8, ch: u8) -> Note {
+    Note {
+        offset,
+        kind: NoteKind::Off { key, velocity: 0.0 },
+        channel: ch,
+    }
+}
+
+pub fn cc(offset: u32, n: u8, v: f32) -> Note {
+    Note {
+        offset,
+        kind: NoteKind::Cc(n, v),
+        channel: 0,
+    }
+}
+
+/// Render `secs` of sound in 256-frame blocks with `notes` at block 0;
+/// returns the master and the four track outputs' peaks.
+pub fn render(
+    f: &mut Four,
+    s: &Shared,
+    secs: f32,
+    notes: &[Note],
+    tr: &Transport,
+) -> (Vec<f32>, Vec<f32>, [f32; TRACKS]) {
+    let sr = f.sample_rate();
+    let n = (secs * sr) as usize;
+    let mut outl = Vec::with_capacity(n);
+    let mut outr = Vec::with_capacity(n);
+    let mut peaks = [0.0f32; TRACKS];
+    let mut done = 0;
+    let mut first = true;
+    let mut aux_l = vec![vec![0.0f32; 256]; TRACKS];
+    let mut aux_r = vec![vec![0.0f32; 256]; TRACKS];
+    while done < n {
+        let b = 256.min(n - done);
+        let mut l = vec![0.0f32; b];
+        let mut r = vec![0.0f32; b];
+        let vals = s.snapshot();
+        for a in aux_l.iter_mut().chain(aux_r.iter_mut()) {
+            a.iter_mut().for_each(|x| *x = 0.0);
+        }
+        {
+            let mut aux: Vec<(&mut [f32], &mut [f32])> = aux_l
+                .iter_mut()
+                .zip(aux_r.iter_mut())
+                .map(|(a, b2)| (&mut a[..b], &mut b2[..b]))
+                .collect();
+            let ns: &[Note] = if first { notes } else { &[] };
+            f.process(&vals, tr, ns, &mut l, &mut r, &mut aux);
+        }
+        for t in 0..TRACKS {
+            for i in 0..b {
+                peaks[t] = peaks[t].max(aux_l[t][i].abs()).max(aux_r[t][i].abs());
+            }
+        }
+        first = false;
+        outl.extend_from_slice(&l);
+        outr.extend_from_slice(&r);
+        done += b;
+    }
+    (outl, outr, peaks)
+}
+
+fn peak(x: &[f32]) -> f32 {
+    x.iter().fold(0.0f32, |a, v| a.max(v.abs()))
+}
+
+fn stopped() -> Transport {
+    Transport {
+        playing: false,
+        tempo: 90.0,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn silence_until_a_note_and_then_sound() {
+    let (mut f, s, _h) = four(48000.0);
+    let (l, _, _) = render(&mut f, &s, 0.5, &[], &stopped());
+    assert!(peak(&l) < 1e-6, "silent without notes");
+    let (l, r, _) = render(&mut f, &s, 1.0, &[on(0, 57, 0.8, 0)], &stopped());
+    assert!(peak(&l) > 1e-3 && peak(&r) > 1e-3);
+    assert!(l.iter().chain(r.iter()).all(|x| x.is_finite()));
+}
+
+#[test]
+fn armed_tracks_hear_the_keyboard_within_their_ranges() {
+    let (mut f, s, _h) = four(48000.0);
+    for t in 0..TRACKS {
+        s.set(tp(t, T_ARM), if t == 1 || t == 2 { 1.0 } else { 0.0 });
+    }
+    s.set(tp(2, T_KEY_LO), 60.0);
+    let (_, _, p) = render(&mut f, &s, 0.6, &[on(0, 48, 0.9, 0)], &stopped());
+    assert!(
+        p[0] < 1e-6 && p[3] < 1e-6,
+        "unarmed tracks stay silent {p:?}"
+    );
+    assert!(p[1] > 1e-4, "armed track plays {p:?}");
+    assert!(p[2] < 1e-6, "key below the range {p:?}");
+}
+
+#[test]
+fn one_channel_per_track() {
+    let (mut f, s, _h) = four(48000.0);
+    s.set(MIDI_MODE, 1.0);
+    let (_, _, p) = render(&mut f, &s, 0.6, &[on(0, 50, 0.9, 2)], &stopped());
+    assert!(p[2] > 1e-4, "{p:?}");
+    assert!(p[0] < 1e-6 && p[1] < 1e-6 && p[3] < 1e-6, "{p:?}");
+}
+
+#[test]
+fn the_pedal_holds_and_all_notes_off_releases() {
+    let (mut f, s, _h) = four(48000.0);
+    s.set(tp(0, T_ARM), 1.0);
+    s.set(tp(0, T_RELEASE), 50.0);
+    let tr = stopped();
+    render(&mut f, &s, 0.3, &[cc(0, 64, 1.0), on(0, 55, 0.8, 0)], &tr);
+    let (_, _, p) = render(&mut f, &s, 0.5, &[off(0, 55, 0)], &tr);
+    assert!(p[0] > 1e-4, "held by the pedal");
+    render(&mut f, &s, 0.1, &[cc(0, 64, 0.0)], &tr);
+    let (_, _, p) = render(&mut f, &s, 1.5, &[], &tr);
+    let (_, _, p2) = render(&mut f, &s, 0.2, &[], &tr);
+    assert!(
+        p2[0] < p[0] * 0.01 + 1e-6,
+        "released after the pedal {p:?} {p2:?}"
+    );
+}
+
+#[test]
+fn stable_at_every_rate() {
+    for sr in [44100.0, 48000.0, 96000.0, 192000.0] {
+        let (mut f, s, _h) = four(sr);
+        for t in 0..TRACKS {
+            s.set(tp(t, T_ARM), 1.0);
+            s.set(tp(t, T_SOURCE), t as f32 * 2.0);
+            s.set(tp(t, T_RESO), 100.0);
+            s.set(tp(t, T_CUTOFF), 18000.0);
+        }
+        s.set(REV_DECAY, 60000.0);
+        s.set(DLY_FEEDBACK, 100.0);
+        let notes: Vec<Note> = (0..12).map(|i| on(i, 36 + i as u8 * 5, 1.0, 0)).collect();
+        let (l, r, _) = render(&mut f, &s, 1.5, &notes, &stopped());
+        let c = niruaudio::dsp::db_to_gain(s.get(CEILING));
+        assert!(
+            l.iter()
+                .chain(r.iter())
+                .all(|x| x.is_finite() && x.abs() <= c + 1e-5),
+            "{sr}"
+        );
+    }
+}
+
+#[test]
+fn a_program_change_recalls_a_snapshot() {
+    let (mut f, s, _h) = four(48000.0);
+    s.set(tp(0, T_DARKNESS), 90.0);
+    crate::snap::store(&s, 3);
+    s.set(tp(0, T_DARKNESS), 10.0);
+    s.set(MORPH_TIME, 0.0);
+    let tr = stopped();
+    render(&mut f, &s, 0.05, &[], &tr);
+    render(
+        &mut f,
+        &s,
+        0.1,
+        &[Note {
+            offset: 0,
+            kind: NoteKind::Program(3),
+            channel: 0,
+        }],
+        &tr,
+    );
+    render(&mut f, &s, 0.1, &[], &tr);
+    assert_eq!(s.get(SNAPSHOT), 3.0);
+    assert_eq!(f.effective()[tp(0, T_DARKNESS)], 90.0);
+}
+
+#[test]
+fn panic_stops_everything() {
+    let (mut f, s, _h) = four(48000.0);
+    s.set(tp(0, T_ARM), 1.0);
+    s.set(tp(0, T_RELEASE), 30000.0);
+    let tr = stopped();
+    render(&mut f, &s, 0.5, &[on(0, 60, 1.0, 0)], &tr);
+    sset(&s, scope::PANIC_REQ, 1.0);
+    render(&mut f, &s, 0.05, &[], &tr);
+    assert_eq!(sget(&s, scope::PANIC_REQ), 0.0);
+    let (_, _, p) = render(&mut f, &s, 0.3, &[], &tr);
+    assert!(p[0] < 1e-6, "{p:?}");
+}

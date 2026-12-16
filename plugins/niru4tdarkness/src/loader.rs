@@ -8,17 +8,17 @@
 use crate::bounce::{self, Capture};
 use crate::engine::{sget, sset};
 use crate::params::*;
+use niruaudio::engines::sampler::SampleData;
 use niruaudio::shared::Shared;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Audio a track plays as its Tape Loop: a user's file or a bounce.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Audio {
-    pub l: Vec<f32>,
-    pub r: Vec<f32>,
-    /// Its sample rate.
-    pub rate: f32,
+    /// The samples (NIRUDAMB's sample data, so the shared sampler and
+    /// stretcher play it).
+    pub data: SampleData,
     /// A bounce: its length in quarter notes and where in the song it
     /// started (quarter notes), so it plays in step. 0 for a file.
     pub loop_beats: f64,
@@ -29,10 +29,13 @@ pub struct Audio {
 
 impl Audio {
     pub fn len(&self) -> usize {
-        self.l.len().min(self.r.len())
+        self.data.len()
     }
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.data.is_empty()
+    }
+    pub fn rate(&self) -> f32 {
+        self.data.rate
     }
 }
 

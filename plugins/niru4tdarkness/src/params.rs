@@ -185,11 +185,10 @@ pub const SPACES: [&str; 7] = [
     "Cave",
     "Abyss",
 ];
-pub const DELAY_SYNCS: [&str; 10] = [
-    "Free", "1/8", "1/8 D", "1/4", "1/4 D", "1/2", "1/2 D", "1 bar", "2 bars", "4 bars",
+/// Echo times in notes of the tempo (the delay holds up to 4 s).
+pub const DELAY_SYNCS: [&str; 8] = [
+    "Free", "1/8", "1/8 D", "1/4", "1/4 D", "1/2", "1/2 D", "1 bar",
 ];
-/// Quarter notes per `DELAY_SYNCS` entry (0: free, the Time knob).
-pub const DELAY_SYNC_BEATS: [f64; 10] = [0.0, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 8.0, 16.0];
 pub const HEADS: [&str; 7] = ["1", "2", "3", "1+2", "1+3", "2+3", "1+2+3"];
 pub const MACHINES: [&str; 4] = ["Off", "Cassette", "Reel 15", "Reel 30"];
 pub const BOUNCE_BARS: [&str; 6] = ["1 bar", "2 bars", "4 bars", "8 bars", "16 bars", "32 bars"];
@@ -706,7 +705,7 @@ const fn global_rows() -> [ParamInfo; G_COUNT] {
             "Delay Time",
             "DlyTime",
             40.0,
-            4000.0,
+            2000.0,
             700.0,
             Unit::Ms,
         )

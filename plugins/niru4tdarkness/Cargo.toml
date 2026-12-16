@@ -15,11 +15,11 @@ name = "niru4tdarkness"
 path = "src/bin/niru4tdarkness.rs"
 
 [dependencies]
-niruaudio = { workspace = true, features = ["engines"] }
+niruaudio = { workspace = true, features = ["engines", "decoders"] }
 niruio = { path = "../../crates/niruio" }
 libc = "0.2"
 
 [dev-dependencies]
-niruaudio = { workspace = true, features = ["snap", "engines"] }
+niruaudio = { workspace = true, features = ["snap", "engines", "decoders"] }
 # Its BS.1770 loudness meter, for the factory loudness test.
 nirumasterlab-core = { path = "../../crates/nirumasterlab-core" }

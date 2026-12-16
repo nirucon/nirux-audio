@@ -470,8 +470,8 @@ impl Four {
         sset(s, scope::SNAP_NOW, self.morph.current() as f32);
         sset(s, scope::MORPH, self.morph.progress());
         sset(s, scope::NOTE_ACT, (self.note_act % 1_000_000) as f32);
-        for i in 0..8 {
-            sset(s, scope::KEYS + i, self.keys[i] as f32);
+        for (i, k) in self.keys.iter().enumerate() {
+            sset(s, scope::KEYS + i, *k as f32);
         }
         sset(s, scope::FREEZE, self.master.freeze_level());
         sset(s, scope::SR, self.sr);

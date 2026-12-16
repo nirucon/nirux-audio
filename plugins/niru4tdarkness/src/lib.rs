@@ -24,6 +24,8 @@ pub mod master;
 pub mod params;
 pub mod snap;
 pub mod sources;
+#[cfg(test)]
+mod tests;
 pub mod track;
 pub mod ui;
 pub mod ui_app;
@@ -47,7 +49,7 @@ pub use params::PARAMS;
 pub static FACTORY: &[&str] = &[include_str!("../presets/01-init.toml")];
 
 pub const INFO: PluginInfo = PluginInfo {
-    name: "NIRU 4T DARKNESS",
+    name: "NIRU4TDARKNESS",
     slug: "niru4tdarkness",
     vendor: "NIRUX",
     url: "https://github.com/nirucon/nirux-audio",
