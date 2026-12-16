@@ -12,6 +12,8 @@
 //! app_window = "fill" # a standalone app (NIRUMASTERLAB): "fill" the tile
 //!                     # a tiling window manager gives it, or "float" at
 //!                     # its own size (a dialog window)
+//! cheeks = "walnut"   # wood cheeks beside each plugin's panel: "walnut",
+//!                     # "ebony" or "off" (the panel itself never changes)
 //! ```
 use super::theme::{config_home, flat_toml};
 use std::fs;
@@ -35,6 +37,9 @@ pub struct Settings {
     pub sort_desc: bool,
     /// A standalone app's window: "fill" (default) or "float".
     pub app_window: String,
+    /// Wood cheeks beside a plugin's panel: "walnut" (default), "ebony"
+    /// or "off" (`super::cheeks`).
+    pub cheeks: String,
     stamp: Option<SystemTime>,
 }
 
@@ -50,6 +55,7 @@ impl Default for Settings {
             sort: "name".into(),
             sort_desc: false,
             app_window: "fill".into(),
+            cheeks: "walnut".into(),
             stamp: None,
         }
     }
@@ -95,6 +101,12 @@ impl Settings {
                     "app_window" => {
                         s.app_window = if v == "float" { "float" } else { "fill" }.into()
                     }
+                    "cheeks" => {
+                        s.cheeks = match v.as_str() {
+                            "ebony" | "off" => v,
+                            _ => "walnut".into(),
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -105,7 +117,7 @@ impl Settings {
 
     pub fn save(&mut self) {
         let text = format!(
-            "# NIRUX audio plugin editors (all plugins share this file)\nscale = {}\ntheme = \"{}\"\nanimate = {}\nauto_preview = {}\nshow_hidden = {}\nsort = \"{}\"\nsort_desc = {}\napp_window = \"{}\"\n",
+            "# NIRUX audio plugin editors (all plugins share this file)\nscale = {}\ntheme = \"{}\"\nanimate = {}\nauto_preview = {}\nshow_hidden = {}\nsort = \"{}\"\nsort_desc = {}\napp_window = \"{}\"\ncheeks = \"{}\"\n",
             self.scale,
             self.theme,
             self.animate,
@@ -113,7 +125,8 @@ impl Settings {
             self.show_hidden,
             self.sort,
             self.sort_desc,
-            self.app_window
+            self.app_window,
+            self.cheeks
         );
         let p = path();
         if let Some(dir) = p.parent() {
@@ -136,7 +149,8 @@ impl Settings {
         let changed = fresh.scale != self.scale
             || fresh.theme != self.theme
             || fresh.animate != self.animate
-            || fresh.auto_preview != self.auto_preview;
+            || fresh.auto_preview != self.auto_preview
+            || fresh.cheeks != self.cheeks;
         let keep_scale = !fresh.scale_set;
         let old_scale = self.scale;
         *self = fresh;

@@ -1,5 +1,6 @@
 //! The NIRUX deck editor: theme, drawing, controls and the X11 window.
 pub mod canvas;
+pub mod cheeks;
 pub mod editor;
 pub mod filebrowser;
 pub mod keys;

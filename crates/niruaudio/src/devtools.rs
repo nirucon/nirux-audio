@@ -190,7 +190,15 @@ pub fn snap<P: Plugin>(theme: &str, out: &Path, scale: f32, menu: Option<&str>) 
             ed.tick();
         }
     }
-    ed.pixmap().save_png(out).expect("png");
+    // NIRUAUDIO_SNAP_CHEEKS=walnut|ebony draws the wood cheeks beside the
+    // panel as an embedded editor shows them.
+    let wood = std::env::var("NIRUAUDIO_SNAP_CHEEKS")
+        .ok()
+        .and_then(|v| crate::gui::cheeks::wood_for(P::info().slug, &v));
+    match wood.and_then(|w| crate::gui::cheeks::compose(ed.pixmap(), w, P::info().slug, scale)) {
+        Some(pm) => pm.save_png(out).expect("png"),
+        None => ed.pixmap().save_png(out).expect("png"),
+    }
     println!("{}", out.display());
 }
 

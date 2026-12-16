@@ -687,6 +687,11 @@ impl Editor {
         self.pal.chassis_lo
     }
 
+    /// The plugin's short name ("nirutape").
+    pub fn slug(&self) -> &'static str {
+        self.info.slug
+    }
+
     /// What the editor shares with the plugin.
     pub fn shared(&self) -> &Arc<Shared> {
         &self.shared

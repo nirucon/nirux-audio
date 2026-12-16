@@ -561,12 +561,101 @@ fn close_by_window_manager(win: u32) {
         .unwrap();
 }
 
+/// The editor tests look for windows by title: one at a time.
+static EDITORS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The size of the top-level window titled `name` and of the plugin's
+/// window inside it.
+fn editor_sizes(name: &str) -> Option<((u16, u16), (u16, u16))> {
+    use x11rb::protocol::xproto::ConnectionExt;
+    let (top, _) = *top_windows_named(name).first()?;
+    let (conn, _) = x11rb::connect(None).ok()?;
+    let g = conn.get_geometry(top).ok()?.reply().ok()?;
+    let kid = *conn.query_tree(top).ok()?.reply().ok()?.children.first()?;
+    let k = conn.get_geometry(kid).ok()?.reply().ok()?;
+    Some(((g.width, g.height), (k.width, k.height)))
+}
+
+/// The NIRUX audio editors' shared settings file (the plugins read
+/// `$XDG_CONFIG_HOME`, as set by the test run).
+fn write_cheeks(value: &str) {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from(std::env::var("HOME").unwrap()).join(".config")
+        });
+    let dir = base.join("nirux-audio");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("config.toml"), format!("cheeks = \"{value}\"\n")).unwrap();
+}
+
+/// Wood cheeks (nirux-audio 0.25) widen the plugin's window by two
+/// cheeks; the host's window follows when the setting changes, in CLAP
+/// (request_resize) and VST3 (resizeView), and the panel keeps its size.
+#[test]
+fn editors_follow_the_wood_cheeks_setting() {
+    if std::env::var_os("DISPLAY").is_none() {
+        eprintln!("skip: no DISPLAY (run on a private Xvfb)");
+        return;
+    }
+    if std::env::var_os("XDG_CONFIG_HOME").is_none() {
+        eprintln!("skip: XDG_CONFIG_HOME is not a test folder");
+        return;
+    }
+    let Some(list) = subjects() else { return };
+    let _one = EDITORS.lock().unwrap_or_else(|e| e.into_inner());
+    for (name, f) in [("NIRUEQ", Format::Clap), ("NIRUTAPE", Format::Vst3)] {
+        let d = list
+            .iter()
+            .find(|d| d.name == name && d.format == f)
+            .unwrap();
+        write_cheeks("walnut");
+        let mut remote = Remote::spawn(d, 48000.0, 256).unwrap();
+        remote.show_editor().unwrap();
+        assert!(
+            wait_until(|| editor_sizes(name).is_some()),
+            "{name} {f:?} opened"
+        );
+        let mut wood = None;
+        assert!(wait_until(|| {
+            wood = editor_sizes(name);
+            wood.is_some_and(|(t, k)| t == k && t.0 > 26)
+        }));
+        let (wt, _) = wood.unwrap();
+        write_cheeks("off");
+        let want = (wt.0 - 26, wt.1);
+        let mut seen = None;
+        let ok = wait_until(|| {
+            seen = editor_sizes(name);
+            seen.is_some_and(|(t, k)| t == want && k == want)
+        });
+        assert!(
+            ok,
+            "{name} {f:?}: without cheeks {want:?}, saw {seen:?} (with: {wt:?})"
+        );
+        write_cheeks("ebony");
+        let ok = wait_until(|| {
+            seen = editor_sizes(name);
+            seen.is_some_and(|(t, k)| t == wt && k == wt)
+        });
+        assert!(ok, "{name} {f:?}: ebony back to {wt:?}, saw {seen:?}");
+        remote.hide_editor();
+        assert!(wait_until(|| top_windows_named(name).is_empty()), "closed");
+        println!(
+            "{name} {f:?}: {}x{} with cheeks, {}x{} without, the host followed both ways",
+            wt.0, wt.1, want.0, want.1
+        );
+    }
+    write_cheeks("walnut");
+}
+
 #[test]
 fn editors_open_in_their_own_window() {
     if std::env::var_os("DISPLAY").is_none() {
         eprintln!("skip: no DISPLAY (run on a private Xvfb)");
         return;
     }
+    let _one = EDITORS.lock().unwrap_or_else(|e| e.into_inner());
     let Some(list) = subjects() else { return };
     let picks = [("NIRUEQ", Format::Clap), ("NIRUTAPE", Format::Vst3)];
     for (name, f) in picks {

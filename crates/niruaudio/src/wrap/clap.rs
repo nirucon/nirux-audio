@@ -1046,7 +1046,7 @@ impl<P: Plugin> GuiExt<P> {
                 .ok()
                 .and_then(|r| *r)
                 .unwrap_or(e.size),
-            None => preferred_size(&crate::plugin::editor_spec::<P>()),
+            None => preferred_size(&crate::plugin::editor_spec::<P>(), P::info().slug),
         };
         *width = size.0;
         *height = size.1;

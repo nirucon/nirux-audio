@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.25.0 (2026-12-16)
+
+- Wood cheeks on every plugin: a narrow walnut cheek (13 logical pixels,
+  scaled with the editor) on each side, outside the panel. The window is
+  wider by the two cheeks; the panel is drawn and placed exactly as
+  before, and the mouse is moved by the cheek width before the editor
+  sees it, so every control is hit where it always was. The wood is drawn
+  once per size and scale and kept as ready X11 pixels (sent on Expose
+  and resize only, nothing per frame). The grain, knot and screws come
+  from a seed made of the plugin's name, so each plugin has its own piece.
+- New shared setting `cheeks = "walnut" | "ebony" | "off"` in
+  `~/.config/nirux-audio/config.toml` (default walnut; the plugins keep it
+  when they rewrite the file). "off" gives the old window size and
+  pixels. Open windows follow a change at once and report the new size
+  to the host (CLAP `request_resize`, VST3 `resizeView`, LV2 `ui:resize`),
+  as a scale change does; `get_size`/`getSize` include the cheeks.
+  NIRUDAMB (its own cheeks) and NIRUMASTERLAB are left out.
+- Snapshots: `NIRUAUDIO_SNAP_CHEEKS=walnut|ebony` draws the cheeks around
+  the `examples/snap` pictures.
+- Tests: an embedded editor sits between its cheeks (window size, panel
+  pixels one cheek in, the cached wood on both sides, turning them off
+  shrinks the window and tells the host); niruhost opens NIRUEQ (CLAP)
+  and NIRUTAPE (VST3), switches walnut, off and ebony and checks that the
+  host's window and the plugin's window follow (1006 to 980 pixels wide
+  for NIRUEQ at 100 %); hosttest clicks move by the cheek width.
+
 ## 0.24.0 (2026-12-13)
 
 - NIRUDAMB: All Notes Off (CC 123) is now a note-off for every note. Held,

@@ -1127,6 +1127,23 @@ your desktop theme.
 The settings live in `~/.config/nirux-audio/config.toml` and are shared by all
 NIRUX audio plugins.
 
+### Wood cheeks
+
+Every plugin window sits between two narrow wooden cheeks, 13 pixels each
+at 100 % (scaled with the editor), placed outside the panel: the window
+gets wider, and the panel, its controls and where you click stay exactly
+where they were. Each plugin's grain comes from its own name, so no two
+are the same piece of wood. The cheeks are drawn once per size and kept,
+so they cost nothing while the editor runs.
+
+```toml
+cheeks = "walnut"   # the default; "ebony" for nearly black wood, "off" for none
+```
+
+Open plugin windows follow a change at once and ask the host for their new
+width. NIRUSETTINGS offers the same choice under Studio. NIRUDAMB keeps its
+own cheeks, and NIRUMASTERLAB (an app) has none.
+
 ## Browsing your sounds
 
 Every plugin that loads files (NIRUSAMPLE, NIRUBEAT's voice samples and

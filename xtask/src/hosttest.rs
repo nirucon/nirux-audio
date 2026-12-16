@@ -46,6 +46,10 @@ unsafe fn sym(h: *mut c_void, name: &str) -> *mut c_void {
 }
 
 /// A parent window on the X display, like a DAW's plugin window.
+/// The wood cheek left of the panel at scale 1 (the default "walnut"
+/// setting): clicks aim at the panel, which starts this far in.
+const CHEEK: i32 = 13;
+
 fn parent_window() -> Option<(x11rb::rust_connection::RustConnection, u32)> {
     let (conn, screen) = x11rb::connect(None).ok()?;
     let root = conn.setup().roots[screen].root;
@@ -502,7 +506,7 @@ unsafe fn browse_and_load(p: *const clap_plugin, xdo: &dyn Fn(&str) -> bool) {
     test_wav(&box_one.join("Snare B.wav"), 200.0);
     let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
     // The sample field.
-    xdo("mousemove 166 124 click 1");
+    xdo(&format!("mousemove {} 124 click 1", 166 + CHEEK));
     wait(400);
     // Ctrl+L, clear, type the folder, Enter.
     xdo("key ctrl+l");
@@ -530,9 +534,9 @@ unsafe fn browse_and_load(p: *const clap_plugin, xdo: &dyn Fn(&str) -> bool) {
     );
     // Open again: the same folder; the first row is Kick A.wav. One
     // click plays it, a second loads it.
-    xdo("mousemove 166 124 click 1");
+    xdo(&format!("mousemove {} 124 click 1", 166 + CHEEK));
     wait(400);
-    xdo("mousemove 300 160 click 1");
+    xdo(&format!("mousemove {} 160 click 1", 300 + CHEEK));
     wait(250);
     xdo("click 1");
     wait(400);
@@ -604,10 +608,10 @@ unsafe fn clap_gui(p: *const clap_plugin, play: &mut dyn FnMut(), slug: &str) {
         browse_and_load(p, &xdo);
     } else if slug == "nirutape" && xdo("version") {
         let before = get(1);
-        xdo("mousemove 206 290 mousedown 1");
+        xdo(&format!("mousemove {} 290 mousedown 1", 206 + CHEEK));
         std::thread::sleep(Duration::from_millis(80));
         for k in 1..=6 {
-            xdo(&format!("mousemove 206 {}", 290 - k * 10));
+            xdo(&format!("mousemove {} {}", 206 + CHEEK, 290 - k * 10));
             std::thread::sleep(Duration::from_millis(40));
         }
         xdo("mouseup 1");
@@ -617,10 +621,13 @@ unsafe fn clap_gui(p: *const clap_plugin, play: &mut dyn FnMut(), slug: &str) {
             after > before + 10.0,
             &format!("dragging DRIVE up raised it ({before:.0} -> {after:.0} %)"),
         );
-        xdo("mousemove 129 433 click 1");
+        xdo(&format!("mousemove {} 433 click 1", 129 + CHEEK));
         std::thread::sleep(Duration::from_millis(150));
         check(get(4) == 1.0, "clicking HOT chose the Hot tape");
-        xdo("mousemove 206 290 click --repeat 2 --delay 80 1");
+        xdo(&format!(
+            "mousemove {} 290 click --repeat 2 --delay 80 1",
+            206 + CHEEK
+        ));
         std::thread::sleep(Duration::from_millis(200));
         check(
             (get(1) - 35.0).abs() < 1e-3,

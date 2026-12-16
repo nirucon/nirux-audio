@@ -89,12 +89,14 @@ pub fn auto_scale() -> f32 {
     })
 }
 
-/// The size the editor will open at (device pixels).
-pub fn preferred_size(spec: &EditorSpec) -> (u32, u32) {
+/// The size the editor will open at (device pixels): the panel plus the
+/// wood cheeks beside it (`super::cheeks`), for the plugin `slug`.
+pub fn preferred_size(spec: &EditorSpec, slug: &str) -> (u32, u32) {
     let s = super::settings::Settings::load();
     let scale = if s.scale_set { s.scale } else { auto_scale() };
+    let wood = super::cheeks::wood_for(slug, &s.cheeks);
     (
-        (spec.width * scale).round() as u32,
+        (spec.width * scale).round() as u32 + super::cheeks::extra(wood, scale),
         (spec.height * scale).round() as u32,
     )
 }
@@ -112,7 +114,7 @@ impl EditorWindow {
     ) -> Result<EditorWindow, String> {
         let stop = Arc::new(AtomicBool::new(false));
         let requests = Arc::new(Requests::default());
-        let size = preferred_size(&spec);
+        let size = preferred_size(&spec, info.slug);
         let (tx, rx) = std::sync::mpsc::channel::<Result<u32, String>>();
         let st = stop.clone();
         let rq = requests.clone();
@@ -344,6 +346,12 @@ struct Window {
     /// The display's refresh rate (Hz) and when the next paced frame is due.
     refresh: u32,
     next_frame: std::time::Instant,
+    /// Wood cheeks beside the panel (embedded editors only): the wood,
+    /// one cheek's width (device pixels; the panel starts there) and the
+    /// cheeks as drawn, kept until the size or scale changes.
+    wood: Option<super::cheeks::Wood>,
+    cheek: u32,
+    cheek_cache: Option<super::cheeks::Cache>,
 }
 
 /// A shared memory segment the size of the window, attached to the server.
@@ -409,6 +417,17 @@ impl Window {
             .map_err(|e| format!("parent window: {e}"))?;
         let _ = geo;
         let (w, h) = editor.size();
+        let wood = if toplevel {
+            None
+        } else {
+            super::cheeks::wood_for(editor.slug(), &editor.settings.cheeks)
+        };
+        let cheek = if wood.is_some() {
+            super::cheeks::width(editor.scale())
+        } else {
+            0
+        };
+        let w = w + 2 * cheek;
         let win = conn.generate_id().map_err(|e| e.to_string())?;
         let mask = EventMask::EXPOSURE
             | EventMask::BUTTON_PRESS
@@ -486,6 +505,9 @@ impl Window {
             root: 0,
             refresh: 60,
             next_frame: std::time::Instant::now(),
+            wood,
+            cheek,
+            cheek_cache: None,
         })
     }
 
@@ -695,7 +717,7 @@ impl Window {
                     y0 as u16,
                     (x1 - x0) as u16,
                     (y1 - y0) as u16,
-                    x0 as i16,
+                    (x0 + self.cheek as i32) as i16,
                     y0 as i16,
                     self.depth,
                     ImageFormat::Z_PIXMAP.into(),
@@ -727,7 +749,7 @@ impl Window {
                 self.gc,
                 rw as u16,
                 rows as u16,
-                x0 as i16,
+                (x0 + self.cheek as i32) as i16,
                 yy as i16,
                 0,
                 self.depth,
@@ -735,6 +757,112 @@ impl Window {
             );
             yy += rows as i32;
         }
+    }
+
+    /// Send the wood cheeks (drawn once per size and scale, then kept).
+    fn upload_cheeks(&mut self) {
+        let Some(wood) = self.wood else {
+            self.cheek_cache = None;
+            return;
+        };
+        let cw = self.cheek;
+        let (pw, h) = {
+            let pm = self.editor.pixmap();
+            (pm.width(), pm.height())
+        };
+        let scale = self.editor.scale();
+        let key = (wood, cw, h, scale.to_bits());
+        if self.cheek_cache.as_ref().map(|c| c.key) != Some(key) {
+            self.cheek_cache = super::cheeks::Cache::build(wood, self.editor.slug(), scale, cw, h);
+        }
+        let Some(cache) = &self.cheek_cache else {
+            return;
+        };
+        let rows_per = (self.max_bytes / (cw as usize * 4)).max(1);
+        for (data, x) in [(&cache.left, 0u32), (&cache.right, cw + pw)] {
+            let mut y = 0usize;
+            while y < h as usize {
+                let rows = (h as usize - y).min(rows_per);
+                let a = y * cw as usize * 4;
+                let b = (y + rows) * cw as usize * 4;
+                let _ = self.conn.put_image(
+                    ImageFormat::Z_PIXMAP,
+                    self.win,
+                    self.gc,
+                    cw as u16,
+                    rows as u16,
+                    x as i16,
+                    y as i16,
+                    0,
+                    self.depth,
+                    &data[a..b],
+                );
+                y += rows;
+            }
+        }
+        self.sent = true;
+    }
+
+    /// An Expose of the window (window pixels): the panel's part and the
+    /// cheeks when they are touched.
+    fn expose(&mut self, x: i32, y: i32, w: i32, h: i32) {
+        let c = self.cheek as i32;
+        if c > 0 {
+            let pw = self.editor.pixmap().width() as i32;
+            if x < c || x + w > c + pw {
+                self.upload_cheeks();
+            }
+        }
+        self.upload(x - c, y, w, h);
+    }
+
+    /// The editor or the cheeks changed size: resize the window to the
+    /// panel plus the cheeks, tell the host, and send everything.
+    fn resized(
+        &mut self,
+        size: (u32, u32),
+        requests: &Requests,
+        on_resize: Option<&(dyn Fn(u32, u32) + Send)>,
+    ) {
+        let outer = (size.0 + 2 * self.cheek, size.1);
+        let _ = self.conn.configure_window(
+            self.win,
+            &x11rb::protocol::xproto::ConfigureWindowAux::new()
+                .width(outer.0)
+                .height(outer.1),
+        );
+        if !self.toplevel {
+            if let Ok(mut r) = requests.resize.lock() {
+                *r = Some(outer);
+            }
+            if let Some(f) = on_resize {
+                f(outer.0, outer.1);
+            }
+            let (w, h) = size;
+            self.upload(0, 0, w as i32, h as i32);
+            self.upload_cheeks();
+        }
+        self.size_hints();
+    }
+
+    /// The cheeks setting changed (another plugin window or NIRUSETTINGS
+    /// wrote the shared file): true when the window must change.
+    fn cheeks_changed(&mut self) -> bool {
+        if self.toplevel {
+            return false;
+        }
+        let wood = super::cheeks::wood_for(self.editor.slug(), &self.editor.settings.cheeks);
+        let cheek = if wood.is_some() {
+            super::cheeks::width(self.editor.scale())
+        } else {
+            0
+        };
+        if wood == self.wood && cheek == self.cheek {
+            return false;
+        }
+        self.wood = wood;
+        self.cheek = cheek;
+        true
     }
 
     fn run(
@@ -747,6 +875,7 @@ impl Window {
         for (x, y, w, h) in self.editor.tick() {
             self.upload(x, y, w, h);
         }
+        self.upload_cheeks();
         let _ = self.conn.flush();
         while !stop.load(Ordering::Acquire) && !self.closed {
             let busy = self.editor.busy();
@@ -915,24 +1044,13 @@ impl Window {
         }
         let _ = self.conn.flush();
         self.sync();
+        let cheeks = self.cheeks_changed();
         if let Some(size) = self.editor.resize_to.take() {
-            let _ = self.conn.configure_window(
-                self.win,
-                &x11rb::protocol::xproto::ConfigureWindowAux::new()
-                    .width(size.0)
-                    .height(size.1),
-            );
-            if !self.toplevel {
-                if let Ok(mut r) = requests.resize.lock() {
-                    *r = Some(size);
-                }
-                if let Some(f) = on_resize {
-                    f(size.0, size.1);
-                }
-                let (w, h) = size;
-                self.upload(0, 0, w as i32, h as i32);
-            }
-            self.size_hints();
+            self.cheeks_changed();
+            self.resized(size, requests, on_resize);
+        } else if cheeks {
+            let size = self.editor.size();
+            self.resized(size, requests, on_resize);
         }
         let focus = self.editor.shared_text_focus();
         if std::mem::take(&mut self.editor.want_focus) || (focus && !self.text_focus) {
@@ -1273,7 +1391,7 @@ impl Window {
     fn event(&mut self, ev: Event) {
         match ev {
             Event::Expose(e) => {
-                self.upload(e.x as i32, e.y as i32, e.width as i32, e.height as i32);
+                self.expose(e.x as i32, e.y as i32, e.width as i32, e.height as i32);
             }
             Event::ConfigureNotify(e) if self.toplevel && e.window == self.win => {
                 if e.width > 0 && e.height > 0 {
@@ -1282,7 +1400,8 @@ impl Window {
             }
             Event::MotionNotify(e) => {
                 self.last_time = e.time;
-                self.editor.mouse_move(e.event_x as f32, e.event_y as f32)
+                let x = e.event_x as f32 - self.cheek as f32;
+                self.editor.mouse_move(x, e.event_y as f32)
             }
             Event::ButtonPress(e) => {
                 self.last_time = e.time;
@@ -1291,9 +1410,10 @@ impl Window {
                     4 => self.editor.wheel(1.0, shift),
                     5 => self.editor.wheel(-1.0, shift),
                     6 | 7 => {}
-                    b => self
-                        .editor
-                        .mouse_down(b, e.event_x as f32, e.event_y as f32, shift),
+                    b => {
+                        let x = e.event_x as f32 - self.cheek as f32;
+                        self.editor.mouse_down(b, x, e.event_y as f32, shift)
+                    }
                 }
             }
             Event::ButtonRelease(e) => {
@@ -1469,6 +1589,130 @@ mod tests {
             .reply()
             .expect("image");
         [r.data[2], r.data[1], r.data[0]]
+    }
+
+    /// A plain window the test editors are embedded in (a host's), at
+    /// `x` below the top-level test's window, so tests running at the
+    /// same time never cover each other.
+    fn host_parent(conn: &RustConnection, x: i16) -> u32 {
+        let root = conn.setup().roots[0].root;
+        let win = conn.generate_id().expect("id");
+        conn.create_window(
+            0,
+            win,
+            root,
+            x,
+            1100,
+            1200,
+            480,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &CreateWindowAux::new(),
+        )
+        .expect("parent");
+        conn.map_window(win).expect("map");
+        conn.flush().expect("flush");
+        win
+    }
+
+    fn embedded(parent: u32, cheeks: &str) -> Window {
+        let spec = EditorSpec {
+            width: NAT.0,
+            height: NAT.1,
+            ..Default::default()
+        };
+        let shared = Arc::new(Shared::new(&P));
+        let mut editor = Editor::new(spec, &INFO, &P, &[], shared, 1.0);
+        editor.settings.cheeks = cheeks.into();
+        Window::create(parent, editor, false).expect("an embedded window")
+    }
+
+    #[test]
+    fn an_embedded_editor_sits_between_its_wood_cheeks() {
+        if !have_display() {
+            return;
+        }
+        let (c2, _) = RustConnection::connect(None).expect("second connection");
+        let parent = host_parent(&c2, 0);
+        let mut w = embedded(parent, "walnut");
+        let rq = Requests::default();
+        // Until the server has shown the first frame (an Expose may come
+        // after it and is answered in a later turn).
+        let start = std::time::Instant::now();
+        loop {
+            assert!(w.step(10, &rq, None));
+            let want = w.editor.pixmap().pixel(0, 0).expect("pixel");
+            let cheek = super::super::cheeks::width(w.editor.scale());
+            if pixel_at(&c2, w.win, cheek, 0) == [want.red(), want.green(), want.blue()]
+                || start.elapsed() > Duration::from_secs(3)
+            {
+                break;
+            }
+        }
+        for _ in 0..5 {
+            assert!(w.step(10, &rq, None));
+        }
+        let (cw, ch) = w.editor.size();
+        let cheek = super::super::cheeks::width(w.editor.scale());
+        assert_eq!(cheek, 13);
+        let geo = c2.get_geometry(w.win).unwrap().reply().unwrap();
+        assert_eq!(
+            (geo.width as u32, geo.height as u32),
+            (cw + 2 * cheek, ch),
+            "the window is the panel plus two cheeks"
+        );
+        // The panel is drawn unchanged, one cheek in.
+        for (x, y) in [
+            (0, 0),
+            (cw - 1, 0),
+            (cw / 2, ch / 2),
+            (0, ch - 1),
+            (cw - 1, ch - 1),
+        ] {
+            let px = pixel_at(&c2, w.win, x + cheek, y);
+            let want = w.editor.pixmap().pixel(x, y).expect("pixel");
+            assert_eq!(px, [want.red(), want.green(), want.blue()], "{x},{y}");
+        }
+        // The cheeks are wood (the cached picture), on both sides.
+        let cache = w.cheek_cache.as_ref().expect("cheeks drawn");
+        let y = ch / 2;
+        for (data, x0) in [(&cache.left, 0), (&cache.right, cw + cheek)] {
+            let i = ((y * cheek + cheek / 2) * 4) as usize;
+            let px = pixel_at(&c2, w.win, x0 + cheek / 2, y);
+            assert_eq!(px, [data[i + 2], data[i + 1], data[i]]);
+        }
+        // Turning them off (the shared setting) shrinks the window to the
+        // panel and tells the host.
+        w.editor.settings.cheeks = "off".into();
+        assert!(w.step(10, &rq, None));
+        assert_eq!(*rq.resize.lock().unwrap(), Some((cw, ch)));
+        assert!(w.step(10, &rq, None));
+        let geo = c2.get_geometry(w.win).unwrap().reply().unwrap();
+        assert_eq!((geo.width as u32, geo.height as u32), (cw, ch));
+        let px = pixel_at(&c2, w.win, 0, 0);
+        let want = w.editor.pixmap().pixel(0, 0).expect("pixel");
+        assert_eq!(px, [want.red(), want.green(), want.blue()]);
+        w.close();
+        let _ = c2.destroy_window(parent);
+        let _ = c2.flush();
+    }
+
+    #[test]
+    fn without_cheeks_the_window_is_the_panel() {
+        if !have_display() {
+            return;
+        }
+        let (c2, _) = RustConnection::connect(None).expect("second connection");
+        let parent = host_parent(&c2, 1300);
+        let mut w = embedded(parent, "off");
+        assert!(w.step(10, &Requests::default(), None));
+        let (cw, ch) = w.editor.size();
+        let geo = c2.get_geometry(w.win).unwrap().reply().unwrap();
+        assert_eq!((geo.width as u32, geo.height as u32), (cw, ch));
+        w.close();
+        let _ = c2.destroy_window(parent);
+        let _ = c2.flush();
     }
 
     #[test]
