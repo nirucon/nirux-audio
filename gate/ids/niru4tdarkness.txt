@@ -1,0 +1,192 @@
+0	MIDI Mode	0	1	1
+1	Scale	0	8	1
+2	Root	0	11	1
+3	Bend Range	0	6	1
+4	Snapshot	0	7	1
+5	Morph Time	0	60000	0
+6	Reverb Space	0	6	1
+7	Reverb Decay	200	60000	0
+8	Reverb Size	0	100	0
+9	Reverb Tone	0	100	0
+10	Reverb Shimmer	0	100	0
+11	Reverb Freeze	0	1	1
+12	Reverb Return	-60	6	0
+13	Delay Time	40	2000	0
+14	Delay Sync	0	7	1
+15	Delay Feedback	0	100	0
+16	Delay Heads	0	6	1
+17	Delay Wear	0	100	0
+18	Delay Tone	0	100	0
+19	Delay Return	-60	6	0
+20	Tape Machine	0	3	1
+21	Tape Drive	0	100	0
+22	Tape Hiss	0	100	0
+23	Glue	0	100	0
+24	Ceiling	-12	0	0
+25	Master	-36	6	0
+26	Tempo	30	240	0
+27	Bounce To	0	3	1
+28	Bounce Length	0	5	1
+29	Bounce Track 1	0	1	1
+30	Bounce Track 2	0	1	1
+31	Bounce Track 3	0	1	1
+32	Bounce Track 4	0	1	1
+33	Mutate Amount	0	100	0
+34	Reverb Pre-delay	0	500	0
+35	Delay Ping-pong	0	1	1
+36	Track 1 Source	0	10	1
+37	Track 1 Variant	0	5	1
+38	Track 1 Darkness	0	100	0
+39	Track 1 Motion	0	100	0
+40	Track 1 Length	0	100	0
+41	Track 1 Texture	0	100	0
+42	Track 1 Filter	40	18000	0
+43	Track 1 Resonance	0	100	0
+44	Track 1 Attack	1	60000	0
+45	Track 1 Decay	10	60000	0
+46	Track 1 Sustain	0	100	0
+47	Track 1 Release	10	60000	0
+48	Track 1 Octave	0	6	1
+49	Track 1 Tune	-100	100	0
+50	Track 1 Voices	0	6	1
+51	Track 1 Glide	0	5000	0
+52	Track 1 Legato	0	1	1
+53	Track 1 FX 1	0	7	1
+54	Track 1 FX 1 Amount	0	100	0
+55	Track 1 FX 2	0	7	1
+56	Track 1 FX 2 Amount	0	100	0
+57	Track 1 Trim	-24	24	0
+58	Track 1 EQ Low	-15	15	0
+59	Track 1 EQ Mid	-15	15	0
+60	Track 1 EQ High	-15	15	0
+61	Track 1 Send A	0	100	0
+62	Track 1 Send B	0	100	0
+63	Track 1 Pan	-100	100	0
+64	Track 1 Fader	-60	6	0
+65	Track 1 Mute	0	1	1
+66	Track 1 Solo	0	1	1
+67	Track 1 Arm	0	1	1
+68	Track 1 Key Low	0	127	0
+69	Track 1 Key High	0	127	0
+70	Track 1 MIDI Channel	0	16	1
+71	Track 1 Velocity	0	100	0
+72	Track 1 Wheel To	0	5	1
+73	Track 1 Pressure To	0	5	1
+74	Track 1 Mid Freq	150	6000	0
+75	Track 2 Source	0	10	1
+76	Track 2 Variant	0	5	1
+77	Track 2 Darkness	0	100	0
+78	Track 2 Motion	0	100	0
+79	Track 2 Length	0	100	0
+80	Track 2 Texture	0	100	0
+81	Track 2 Filter	40	18000	0
+82	Track 2 Resonance	0	100	0
+83	Track 2 Attack	1	60000	0
+84	Track 2 Decay	10	60000	0
+85	Track 2 Sustain	0	100	0
+86	Track 2 Release	10	60000	0
+87	Track 2 Octave	0	6	1
+88	Track 2 Tune	-100	100	0
+89	Track 2 Voices	0	6	1
+90	Track 2 Glide	0	5000	0
+91	Track 2 Legato	0	1	1
+92	Track 2 FX 1	0	7	1
+93	Track 2 FX 1 Amount	0	100	0
+94	Track 2 FX 2	0	7	1
+95	Track 2 FX 2 Amount	0	100	0
+96	Track 2 Trim	-24	24	0
+97	Track 2 EQ Low	-15	15	0
+98	Track 2 EQ Mid	-15	15	0
+99	Track 2 EQ High	-15	15	0
+100	Track 2 Send A	0	100	0
+101	Track 2 Send B	0	100	0
+102	Track 2 Pan	-100	100	0
+103	Track 2 Fader	-60	6	0
+104	Track 2 Mute	0	1	1
+105	Track 2 Solo	0	1	1
+106	Track 2 Arm	0	1	1
+107	Track 2 Key Low	0	127	0
+108	Track 2 Key High	0	127	0
+109	Track 2 MIDI Channel	0	16	1
+110	Track 2 Velocity	0	100	0
+111	Track 2 Wheel To	0	5	1
+112	Track 2 Pressure To	0	5	1
+113	Track 2 Mid Freq	150	6000	0
+114	Track 3 Source	0	10	1
+115	Track 3 Variant	0	5	1
+116	Track 3 Darkness	0	100	0
+117	Track 3 Motion	0	100	0
+118	Track 3 Length	0	100	0
+119	Track 3 Texture	0	100	0
+120	Track 3 Filter	40	18000	0
+121	Track 3 Resonance	0	100	0
+122	Track 3 Attack	1	60000	0
+123	Track 3 Decay	10	60000	0
+124	Track 3 Sustain	0	100	0
+125	Track 3 Release	10	60000	0
+126	Track 3 Octave	0	6	1
+127	Track 3 Tune	-100	100	0
+128	Track 3 Voices	0	6	1
+129	Track 3 Glide	0	5000	0
+130	Track 3 Legato	0	1	1
+131	Track 3 FX 1	0	7	1
+132	Track 3 FX 1 Amount	0	100	0
+133	Track 3 FX 2	0	7	1
+134	Track 3 FX 2 Amount	0	100	0
+135	Track 3 Trim	-24	24	0
+136	Track 3 EQ Low	-15	15	0
+137	Track 3 EQ Mid	-15	15	0
+138	Track 3 EQ High	-15	15	0
+139	Track 3 Send A	0	100	0
+140	Track 3 Send B	0	100	0
+141	Track 3 Pan	-100	100	0
+142	Track 3 Fader	-60	6	0
+143	Track 3 Mute	0	1	1
+144	Track 3 Solo	0	1	1
+145	Track 3 Arm	0	1	1
+146	Track 3 Key Low	0	127	0
+147	Track 3 Key High	0	127	0
+148	Track 3 MIDI Channel	0	16	1
+149	Track 3 Velocity	0	100	0
+150	Track 3 Wheel To	0	5	1
+151	Track 3 Pressure To	0	5	1
+152	Track 3 Mid Freq	150	6000	0
+153	Track 4 Source	0	10	1
+154	Track 4 Variant	0	5	1
+155	Track 4 Darkness	0	100	0
+156	Track 4 Motion	0	100	0
+157	Track 4 Length	0	100	0
+158	Track 4 Texture	0	100	0
+159	Track 4 Filter	40	18000	0
+160	Track 4 Resonance	0	100	0
+161	Track 4 Attack	1	60000	0
+162	Track 4 Decay	10	60000	0
+163	Track 4 Sustain	0	100	0
+164	Track 4 Release	10	60000	0
+165	Track 4 Octave	0	6	1
+166	Track 4 Tune	-100	100	0
+167	Track 4 Voices	0	6	1
+168	Track 4 Glide	0	5000	0
+169	Track 4 Legato	0	1	1
+170	Track 4 FX 1	0	7	1
+171	Track 4 FX 1 Amount	0	100	0
+172	Track 4 FX 2	0	7	1
+173	Track 4 FX 2 Amount	0	100	0
+174	Track 4 Trim	-24	24	0
+175	Track 4 EQ Low	-15	15	0
+176	Track 4 EQ Mid	-15	15	0
+177	Track 4 EQ High	-15	15	0
+178	Track 4 Send A	0	100	0
+179	Track 4 Send B	0	100	0
+180	Track 4 Pan	-100	100	0
+181	Track 4 Fader	-60	6	0
+182	Track 4 Mute	0	1	1
+183	Track 4 Solo	0	1	1
+184	Track 4 Arm	0	1	1
+185	Track 4 Key Low	0	127	0
+186	Track 4 Key High	0	127	0
+187	Track 4 MIDI Channel	0	16	1
+188	Track 4 Velocity	0	100	0
+189	Track 4 Wheel To	0	5	1
+190	Track 4 Pressure To	0	5	1
+191	Track 4 Mid Freq	150	6000	0

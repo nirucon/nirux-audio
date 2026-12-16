@@ -857,7 +857,9 @@ four-track; the bounce is saved with the project (up to 32 seconds).
 ![NIRU 4T DARKNESS, the SNAPSHOTS page](docs/screenshots/niru4tdarkness-snapshots.png)
 
 Main stereo out plus one stereo out per track, no latency, host tempo
-and time signature. CLAP and VST3 instrument. [Notes](plugins/niru4tdarkness/NOTES.md)
+and time signature. 62 presets in twelve categories, from drones and noir
+to ritual, industrial and song kits (one MIDI channel per track), 15 of
+them with morphing snapshots. CLAP and VST3 instrument. [Notes](plugins/niru4tdarkness/NOTES.md)
 
 ![NIRU 4T DARKNESS, the LIVE page of the app](docs/screenshots/niru4tdarkness-live.png)
 

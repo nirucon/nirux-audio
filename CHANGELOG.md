@@ -14,7 +14,10 @@
   falling shimmer, tape delay, tape machine, glue and soft limiter. Eight
   morphing snapshots, Mutate, Bounce like a four-track (kept in the
   project), scale lock, layered, split or per-channel MIDI. Main out plus
-  one stereo out per track. The app: JACK or ALSA, MIDI picker and
+  one stereo out per track. 62 presets in twelve categories (drone, noir,
+  ritual, industrial, choir, metal, keys, strings, bass, atmosphere, tape
+  and song kits), 15 of them with morphing snapshots, all at about the
+  same loudness. The app: JACK or ALSA, MIDI picker and
   hot-plug, MIDI clock in, LIVE page, recording to 32-bit WAV in
   `~/Music/NIRU4TDARKNESS/`, the session back at the next start.
 - New modal engine for bowed, scraped and struck metal and the upright bass.
