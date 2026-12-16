@@ -27,6 +27,8 @@ pub mod sources;
 pub mod track;
 pub mod ui;
 pub mod ui_app;
+pub mod ui_deck;
+pub mod ui_pages;
 
 use engine::Four;
 use loader::Hand;

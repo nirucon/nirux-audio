@@ -180,6 +180,9 @@ pub struct EditorSpec {
     pub height: f32,
     /// A short line under the logo ("VINTAGE TAPE MACHINE").
     pub tagline: &'static str,
+    /// The name the header logo shows instead of the plugin's name
+    /// (a name with spaces where the plugin name has none); None: the name.
+    pub logo: Option<&'static str>,
     pub widgets: Vec<Widget>,
     /// Draws `Widget::Display` (filled in from the plugin by the wrappers).
     pub draw: Option<DrawFn>,
@@ -3862,11 +3865,12 @@ fn draw_faceplate(c: &mut Canvas, spec: &EditorSpec, pal: &Palette, info: &Plugi
     // Logo in the retro font with an accent bar (the NIRUX stripes).
     // A long name gets smaller dots so it ends before the preset LCD.
     let room = lcd_rect(w).x - 15.0 - 10.0;
-    let chars = info.name.chars().count().max(1) as f32;
+    let name = spec.logo.unwrap_or(info.name);
+    let chars = name.chars().count().max(1) as f32;
     let px = (room / (8.0 * chars)).clamp(1.6, 2.6);
     let top = 9.0 + (2.6 - px) * 3.5;
-    c.retro_dots(16.0, top + 1.0, px, 1.0, Rgb::BLACK, None, info.name);
-    c.retro_dots(15.0, top, px, 1.0, pal.text, None, info.name);
+    c.retro_dots(16.0, top + 1.0, px, 1.0, Rgb::BLACK, None, name);
+    c.retro_dots(15.0, top, px, 1.0, pal.text, None, name);
     for (k, a) in [1.0f32, 0.7, 0.45].iter().enumerate() {
         c.rect(
             R::new(16.0 + k as f32 * 9.0, 32.0, 7.0, 3.0),
