@@ -3,8 +3,8 @@
 //! tempo: locked to the song position while the host plays, free running
 //! at the host tempo otherwise. The optional pattern (16 steps saved with
 //! the project) can rest, accent, tie and transpose each step.
-use crate::params::*;
-use niruaudio::plugin::Transport;
+use super::params::*;
+use crate::plugin::Transport;
 
 /// Steps in a pattern (data words).
 pub const STEPS: usize = 16;

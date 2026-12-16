@@ -100,12 +100,14 @@ offline rendering). Parameters have units (dB, %, Hz, ms), skew, and can show
 | `dsp` | Ramps, biquads, one-poles, noise, denormal protection, 2x/4x oversampling |
 | `gui` | The NIRUX editor: theme, drawing, controls, menus, the X11 window |
 | `wrap` | CLAP, VST3 (single component) and LV2 (with an X11 UI and generated Turtle) |
-| `engines` | (feature `engines`) Sound engines shared by several plugins: `drone` (NIRUDRONE), `ensemble` (NIRUSOUNDSCAPES' choir, strings, brass and textures), `echo` (NIRUDELAY) and `modfx` (NIRUFX). The drone and the ensemble have `new_dry` for use inside a larger instrument (NIRUDAMB) |
+| `engines` | (feature `engines`) Sound engines shared by several plugins: `drone` (NIRUDRONE), `ensemble` (NIRUSOUNDSCAPES' choir, strings, brass and textures), `echo` (NIRUDELAY) and `modfx` (NIRUFX). The drone and the ensemble have `new_dry` for use inside a larger instrument (NIRUDAMB). Since 0.26 also `verb` (NIRUVERB), `tape` (NIRUTAPE), `keys` (NIRUKEYS), `synth` (NIRUSYNTH), and from NIRUDAMB `ambience`, `sampler` and `stretch`; the owners re-export them under their old module names |
+
+`audiotext` keeps audio in a plugin's state as text (deflated 16-bit, base64), and the feature `decoders` adds `audiofile` (WAV, AIFF, FLAC, Ogg Vorbis and MP3, pure Rust).
 
 Standalone apps get their audio and MIDI from `crates/niruio`: JACK
 (PipeWire) or ALSA output with device and buffer choice, ALSA sequencer
 MIDI input with real port names, hot-plug, reconnection and activity
-counters, a lock-free event ring for the audio thread and a WAV recorder.
+counters, a lock-free event ring for the audio thread and a WAV recorder, plus `app` (one running app per user, messages) and `clockin` (following MIDI clock).
 Libraries are opened at run time.
 
 ### The engine changing its own parameters

@@ -1,9 +1,7 @@
 //! NIRUTAPE: warm vintage tape saturation and compression for the NIRUX
 //! desktop, as CLAP, VST3 and LV2 from one library.
-pub mod filter;
-pub mod params;
-pub mod tape;
 
+pub use niruaudio::engines::tape::{filter, params, tape};
 use niruaudio::gui::canvas::R;
 use niruaudio::gui::{EditorSpec, MeterSource, Widget};
 use niruaudio::param::ParamInfo;

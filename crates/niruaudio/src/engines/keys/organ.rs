@@ -2,8 +2,8 @@
 //! sounds), nine drawbars per key through key contacts that close one by
 //! one (the click), single-trigger percussion, leakage, and the scanner
 //! vibrato and chorus.
-use crate::dsp::*;
-use crate::params::*;
+use super::dsp::*;
+use super::params::*;
 
 pub const WHEELS: usize = 91;
 /// MIDI key of wheel 0 (C1, 32.7 Hz).

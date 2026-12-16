@@ -4,9 +4,9 @@
 //! complex rotation (four multiplies a sample), eight in a lane so the
 //! compiler vectorises them. Tape (Mellotron-style) voices are synthesized
 //! from band-limited saws, formant filters and breath noise.
-use crate::dsp::*;
-use crate::params::*;
-use crate::piano::{self, Pool, SVoice, Set};
+use super::dsp::*;
+use super::params::*;
+use super::piano::{self, Pool, SVoice, Set};
 
 pub const LANES: usize = 16;
 

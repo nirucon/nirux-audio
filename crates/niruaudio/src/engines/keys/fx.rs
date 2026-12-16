@@ -2,10 +2,10 @@
 //! strings (pianos), tone tilt, tube drive, the rotary speaker, tremolo
 //! and autopan, tape (age, wow and flutter, hiss), width and output.
 //! Every control is smoothed per sample, so nothing clicks.
-use crate::dsp::*;
-use crate::params::*;
-use niruaudio::dsp::{Biquad, Shape};
-use niruaudio::plugin::Transport;
+use super::dsp::*;
+use super::params::*;
+use crate::dsp::{Biquad, Shape};
+use crate::plugin::Transport;
 
 /// Pitch classes of the sympathetic strings (an open low octave).
 const SYMP: usize = 12;

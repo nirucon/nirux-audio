@@ -1,5 +1,5 @@
 //! NIRUVERB's parameters. The order is the id in every format: append only.
-use niruaudio::param::{ParamInfo, Unit};
+use crate::param::{ParamInfo, Unit};
 
 pub const SPACE: usize = 0;
 pub const DECAY: usize = 1;

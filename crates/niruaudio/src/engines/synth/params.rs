@@ -1,7 +1,7 @@
 //! The parameter table. A row's position is its id in CLAP and VST3:
 //! append only, never reorder or remove a row.
-use crate::sweep;
-use niruaudio::param::{ParamInfo, Unit};
+use super::sweep;
+use crate::param::{ParamInfo, Unit};
 
 /// Append only: a wave's index is its stored value (presets and projects
 /// save the name, hosts may automate the index).

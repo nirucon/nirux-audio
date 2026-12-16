@@ -213,14 +213,14 @@ pub fn read_frames(
 // block size, one FIXED order-2 subframe per channel with Rice-coded
 // residuals in one partition. It writes valid FLAC that any decoder reads.
 
-#[cfg(test)]
+#[cfg(any(test, feature = "engine-tests"))]
 struct Bits {
     out: Vec<u8>,
     acc: u64,
     n: u32,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "engine-tests"))]
 impl Bits {
     fn new() -> Bits {
         Bits {
@@ -247,7 +247,7 @@ impl Bits {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "engine-tests"))]
 fn crc8(d: &[u8]) -> u8 {
     let mut c = 0u8;
     for &b in d {
@@ -259,7 +259,7 @@ fn crc8(d: &[u8]) -> u8 {
     c
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "engine-tests"))]
 fn crc16(d: &[u8]) -> u16 {
     let mut c = 0u16;
     for &b in d {
@@ -275,7 +275,7 @@ fn crc16(d: &[u8]) -> u16 {
     c
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "engine-tests"))]
 fn utf8_num(v: u64, out: &mut Vec<u8>) {
     if v < 0x80 {
         out.push(v as u8);
@@ -292,7 +292,7 @@ fn utf8_num(v: u64, out: &mut Vec<u8>) {
 }
 
 /// Encode channels of samples in -1..1 as 16 bit FLAC.
-#[cfg(test)]
+#[cfg(any(test, feature = "engine-tests"))]
 pub fn encode(rate: u32, channels: &[Vec<f32>], block: usize) -> Vec<u8> {
     let bits = 16u32;
     let nch = channels.len();

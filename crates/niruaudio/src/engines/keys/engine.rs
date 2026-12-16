@@ -1,10 +1,10 @@
 //! The engine: notes and pedals to voices and the organ, then the effects.
-use crate::fx::Fx;
-use crate::organ::Organ;
-use crate::params::*;
-use crate::piano::{self, Link, Set};
-use crate::voice::{NoteSetup, SmpCtx, Voice};
-use niruaudio::plugin::{Note, NoteKind, Transport};
+use super::fx::Fx;
+use super::organ::Organ;
+use super::params::*;
+use super::piano::{self, Link, Set};
+use super::voice::{NoteSetup, SmpCtx, Voice};
+use crate::plugin::{Note, NoteKind, Transport};
 use std::sync::Arc;
 
 /// Voices in the pool: the polyphony limit plus room for fading ones.

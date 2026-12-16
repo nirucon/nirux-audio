@@ -1,10 +1,8 @@
 //! NIRUVERB: dark reverb, from rooms and plates to cathedrals, caves and the
 //! abyss, as CLAP, VST3 and LV2 from one library.
 pub mod display;
-pub mod params;
-pub mod reverb;
-pub mod spaces;
 
+pub use niruaudio::engines::verb::{params, reverb, spaces};
 use niruaudio::gui::canvas::{Canvas, R};
 use niruaudio::gui::theme::Palette;
 use niruaudio::gui::{EditorSpec, MeterSource, Widget};
@@ -269,7 +267,8 @@ mod tests {
     /// the brightness of its tail. They must be sane and differ.
     #[test]
     fn presets_are_level_matched_and_distinct() {
-        let _shared = reverb::tests::sharing();
+        // (The cost test it kept out of the way runs in niruaudio's
+        // engines::verb tests now, in another test binary.)
         let sr = 48000.0;
         let mut feats: Vec<(String, f32, f32, f32)> = Vec::new();
         for text in FACTORY {

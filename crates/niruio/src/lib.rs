@@ -11,6 +11,8 @@
 //!   counters and a lock-free event ring for the audio thread.
 //! * [`recorder`]: recording the output to a 32-bit float WAV file from the
 //!   audio thread without blocking it.
+//! * [`app`]: one running app per user, messages; [`clockin`]: following
+//!   MIDI clock (both from NIRUDAMB, shared since 0.26).
 //! * [`ring`]: the lock-free single-producer, single-consumer ring under
 //!   both.
 //!
@@ -41,7 +43,9 @@
 //! desktop's audio graph. The capture tests without JACK use alsa-lib's
 //! `null` PCM and the null backend's test tone, never a sound card.
 
+pub mod app;
 pub mod audio;
+pub mod clockin;
 pub mod midi;
 pub mod recorder;
 pub mod ring;

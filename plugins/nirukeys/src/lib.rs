@@ -5,15 +5,8 @@
 //! Piano from an optional sample pack. CLAP and VST3 (instrument).
 //! See NOTES.md for the design.
 pub mod display;
-pub mod dsp;
-pub mod engine;
-pub mod flac;
-pub mod fx;
-pub mod organ;
-pub mod params;
-pub mod piano;
-pub mod voice;
 
+pub use niruaudio::engines::keys::{dsp, engine, flac, fx, organ, params, piano, voice};
 use niruaudio::gui::canvas::{Canvas, R};
 use niruaudio::gui::theme::Palette;
 use niruaudio::gui::{EditorSpec, Widget};
