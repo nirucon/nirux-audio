@@ -6,6 +6,9 @@
 // Drawing calls take coordinates and colours; DSP types have `next`.
 #![allow(clippy::too_many_arguments, clippy::should_implement_trait)]
 
+#[cfg(feature = "decoders")]
+pub mod audiofile;
+pub mod audiotext;
 pub mod browser;
 pub mod cost;
 #[cfg(feature = "snap")]

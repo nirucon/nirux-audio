@@ -10,12 +10,12 @@
 //! for playing a whole set live, in a DAW or as the standalone app.
 //! CLAP and VST3 instrument; main stereo out plus one stereo out per
 //! channel. The engines are the suite's own (see `niruaudio::engines`).
-pub mod ambience;
+pub use niruaudio::audiofile;
+pub use niruaudio::engines::{ambience, sampler, stretch};
+pub use niruio::clockin;
 pub mod app;
-pub mod audiofile;
 pub mod channel;
 pub mod chop;
-pub mod clockin;
 pub mod damb;
 pub mod descent;
 pub mod fx;
@@ -31,9 +31,7 @@ pub mod pulse;
 pub mod register;
 pub mod ritual;
 pub mod routing;
-pub mod sampler;
 pub mod stems;
-pub mod stretch;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

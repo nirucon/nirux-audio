@@ -27,7 +27,7 @@
 //! No locks, no allocation, no system calls on the audio thread: the
 //! worker polls (every 2 ms while notes stream, 100 ms otherwise; the
 //! head covers 0.5 s).
-use crate::flac;
+use super::flac;
 use std::cell::UnsafeCell;
 use std::fs::File;
 use std::path::{Path, PathBuf};

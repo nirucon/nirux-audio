@@ -5,18 +5,11 @@
 //! two filters (ladder, state variable, formant, comb), three envelopes,
 //! three LFOs, an eight-slot modulation matrix, poly, mono, legato and drone
 //! hold, and tape, chorus, delay and reverb at the end. CLAP and VST3.
-pub mod arp;
 pub mod display;
-pub mod dsp;
-pub mod fx;
-pub mod params;
-pub mod sweep;
-pub mod synth;
-pub mod tables;
 #[cfg(test)]
 mod tests;
-pub mod voice;
 
+pub use niruaudio::engines::synth::{arp, dsp, fx, params, sweep, synth, tables, voice};
 use niruaudio::gui::canvas::{Canvas, R};
 use niruaudio::gui::theme::Palette;
 use niruaudio::gui::{EditorSpec, Widget};

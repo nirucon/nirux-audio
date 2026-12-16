@@ -15,7 +15,7 @@ name = "nirudamb"
 path = "src/bin/nirudamb.rs"
 
 [dependencies]
-niruaudio = { workspace = true, features = ["engines"] }
+niruaudio = { workspace = true, features = ["engines", "decoders"] }
 niruio = { path = "../../crates/niruio" }
 libc = "0.2"
 # 0.23: samples and kits in FLAC, Ogg Vorbis and MP3 too (the decoders
@@ -27,6 +27,6 @@ nanomp3 = ">=0.1.1, <0.2"
 miniz_oxide = "0.8"
 
 [dev-dependencies]
-niruaudio = { workspace = true, features = ["snap", "engines"] }
+niruaudio = { workspace = true, features = ["snap", "engines", "decoders"] }
 # Its BS.1770 loudness meter, for the factory loudness test.
 nirumasterlab-core = { path = "../../crates/nirumasterlab-core" }

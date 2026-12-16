@@ -7,9 +7,9 @@
 //!
 //! The windows are read straight from the sample, so a note starts at
 //! once: nothing waits for input and the plugin reports no latency.
-use crate::sampler::SampleData;
-use niruaudio::dsp::fft::{hann, Complex, Fft};
-use niruaudio::engines::drone::dsp::Rng;
+use super::sampler::SampleData;
+use crate::dsp::fft::{hann, Complex, Fft};
+use crate::engines::drone::dsp::Rng;
 
 /// Voices that can stretch at once (the oldest is stolen).
 pub const NVOICE: usize = 4;

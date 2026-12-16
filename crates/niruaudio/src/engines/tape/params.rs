@@ -1,5 +1,5 @@
 //! NIRUTAPE's parameters. The order is the id in every format: append only.
-use niruaudio::param::{ParamInfo, Unit};
+use crate::param::{ParamInfo, Unit};
 
 pub const INPUT: usize = 0;
 pub const DRIVE: usize = 1;

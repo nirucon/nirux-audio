@@ -3,15 +3,15 @@
 //! fade, click-free structural changes and the effects.
 // Parallel per-slot arrays read best with an index.
 #![allow(clippy::needless_range_loop)]
-use crate::arp::{self, Arp, Out, Outs};
-use crate::dsp::{lfo_hz, EnvCoefs, Lfo};
-use crate::fx::{Effects, FxParams};
-use crate::params::*;
-use crate::sweep::{self, Sweep};
-use crate::tables::Tables;
-use crate::voice::*;
-use niruaudio::dsp::db_to_gain;
-use niruaudio::plugin::{Note, NoteKind, Transport};
+use super::arp::{self, Arp, Out, Outs};
+use super::dsp::{lfo_hz, EnvCoefs, Lfo};
+use super::fx::{Effects, FxParams};
+use super::params::*;
+use super::sweep::{self, Sweep};
+use super::tables::Tables;
+use super::voice::*;
+use crate::dsp::db_to_gain;
+use crate::plugin::{Note, NoteKind, Transport};
 
 /// Physical voices: the most a patch can play plus a few that may still be
 /// fading out after being stolen.
@@ -83,7 +83,7 @@ pub struct Synth {
     /// Samples rendered before this block.
     clock: u64,
     /// Tests: every note the arpeggiator played, with its sample.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "engine-tests"))]
     pub arp_log: Vec<(u64, Out)>,
 }
 
@@ -127,7 +127,7 @@ impl Synth {
             arp_mode: arp::OFF,
             pattern: [0; arp::STEPS],
             clock: 0,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "engine-tests"))]
             arp_log: Vec::new(),
         }
     }
@@ -518,7 +518,7 @@ impl Synth {
     /// Play the arpeggiator's notes through the voices.
     fn play(&mut self, outs: &Outs, _pos: usize) {
         for o in outs.as_slice() {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "engine-tests"))]
             self.arp_log.push((self.clock + _pos as u64, *o));
             match *o {
                 Out::On { key, vel } => self.note_on(key, vel),

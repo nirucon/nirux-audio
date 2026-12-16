@@ -4,9 +4,9 @@
 //! that moves (pitch, levels, cutoff, pan) is interpolated across a slice.
 // The oscillator kernels walk several small parallel arrays by index.
 #![allow(clippy::needless_range_loop)]
-use crate::dsp::*;
-use crate::tables::{mip_size, Table, Tables, FRAMES, MIPS, TOP, WAVE_TABLES};
-use niruaudio::dsp::Noise;
+use super::dsp::*;
+use super::tables::{mip_size, Table, Tables, FRAMES, MIPS, TOP, WAVE_TABLES};
+use crate::dsp::Noise;
 
 /// Samples per control tick.
 pub const CTRL: usize = 16;

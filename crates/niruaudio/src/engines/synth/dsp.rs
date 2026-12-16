@@ -1,6 +1,6 @@
 //! Small building blocks: curves, envelopes, LFOs and the filters.
-use crate::params::SYNC_BEATS;
-use crate::tables::VOWELS;
+use super::params::SYNC_BEATS;
+use super::tables::VOWELS;
 
 /// A soft clipper with slope 1 at zero, limited to +-1 (from NIRUTAPE).
 #[inline]

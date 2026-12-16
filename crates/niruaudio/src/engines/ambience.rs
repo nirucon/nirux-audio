@@ -32,7 +32,7 @@
 //! | Cave Drip | the cave's size (how long it answers) | how often it drips |
 // The layers walk small parallel arrays by index.
 #![allow(clippy::needless_range_loop)]
-use niruaudio::engines::drone::dsp::{sin01, soft, svf_coefs, Mode, Rng, Svf, Walk};
+use crate::engines::drone::dsp::{sin01, soft, svf_coefs, Mode, Rng, Svf, Walk};
 
 pub const IRON_WIND: usize = 0;
 pub const FAR_ENGINE: usize = 1;
@@ -677,7 +677,7 @@ impl Ambience {
 }
 
 /// The F1 sheet's lines on the layers.
-pub(crate) fn help_lines(l: &mut Vec<String>) {
+pub fn help_lines(l: &mut Vec<String>) {
     l.push("#AMBIENCE (A SOURCE IN THE SOUND LIST)".into());
     l.push("Iron Wind, Far Engine, Tin Rain, Shortwave,".into());
     l.push("  Deep Earth, Cave Drip: endless, never the same".into());

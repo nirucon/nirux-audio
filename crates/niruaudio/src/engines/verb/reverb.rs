@@ -3,10 +3,10 @@
 //! line, three-band decay, drive and a pitch layer inside the loop.
 // The tank walks 16 parallel arrays by line index; that reads best as is.
 #![allow(clippy::needless_range_loop)]
-use crate::params::*;
-use crate::spaces::{self, Space, Taps, MAX_TAPS, TABLE};
-use niruaudio::dsp::{db_to_gain, gain_to_db, Biquad, Noise, Shape};
-use niruaudio::shared::Shared;
+use super::params::*;
+use super::spaces::{self, Space, Taps, MAX_TAPS, TABLE};
+use crate::dsp::{db_to_gain, gain_to_db, Biquad, Noise, Shape};
+use crate::shared::Shared;
 
 pub const N: usize = 16;
 /// Control rate: coefficients are updated every `TICK` samples.
@@ -777,7 +777,7 @@ impl Reverb {
 
     /// Process a stereo block in place.
     pub fn process(&mut self, v: &[f32], shared: Option<&Shared>, l: &mut [f32], r: &mut [f32]) {
-        let _guard = niruaudio::dsp::DenormalGuard::new();
+        let _guard = crate::dsp::DenormalGuard::new();
         let n = l.len().min(r.len());
         let (lsize, lmask, asize, amask, pmask) =
             (self.lsize, self.lmask, self.asize, self.amask, self.pmask);
@@ -1191,7 +1191,7 @@ pub(crate) mod tests {
     #[test]
     fn the_tail_does_not_ring() {
         let _shared = sharing();
-        use niruaudio::dsp::fft::{hann, Complex, Fft};
+        use crate::dsp::fft::{hann, Complex, Fft};
         let sr = 48000.0;
         let n = 4096;
         let fft = Fft::new(n);

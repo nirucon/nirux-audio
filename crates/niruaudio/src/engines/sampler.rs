@@ -5,8 +5,8 @@
 //! thread only receives a finished `SampleData` in an `Arc`. The loader keeps
 //! a reference to every sample it handed out while any channel may still use
 //! it, so the audio thread never frees sample memory.
-use crate::stretch::Stretcher;
-use niruaudio::engines::drone::dsp::{Rng, Walk};
+use super::stretch::Stretcher;
+use crate::engines::drone::dsp::{Rng, Walk};
 use std::sync::Arc;
 
 /// A decoded sample, stereo (mono files are copied to both sides).
@@ -35,6 +35,7 @@ impl SampleData {
 
 /// Decode an audio file (WAV, and since 0.23 AIFF, FLAC, Ogg Vorbis and
 /// MP3: `audiofile`).
+#[cfg(feature = "decoders")]
 pub fn load(path: &str) -> Result<SampleData, String> {
     let (mut ch, rate) =
         crate::audiofile::decode(std::path::Path::new(path)).map_err(|e| format!("{path}: {e}"))?;
@@ -246,7 +247,7 @@ impl Sampler {
                     }
                 }
             } else {
-                let mut held = [(0u8, 0f32); crate::stretch::NVOICE];
+                let mut held = [(0u8, 0f32); super::stretch::NVOICE];
                 let mut nh = 0;
                 self.st.held(|k, v| {
                     held[nh] = (k, v);

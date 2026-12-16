@@ -9,7 +9,7 @@
 //! Built once per process from harmonic spectra with an inverse FFT.
 // Parallel per-slot arrays read best with an index.
 #![allow(clippy::needless_range_loop)]
-use niruaudio::dsp::fft::{Complex, Fft};
+use crate::dsp::fft::{Complex, Fft};
 use std::f64::consts::PI;
 use std::sync::OnceLock;
 

@@ -86,7 +86,7 @@ fn finish((mut ch, rate): (Vec<Vec<f32>>, u32)) -> Result<(Vec<Vec<f32>>, u32), 
 }
 
 fn wav(d: &[u8]) -> Result<(Vec<Vec<f32>>, u32), String> {
-    let w = niruaudio::wav::parse(d)?;
+    let w = crate::wav::parse(d)?;
     Ok((w.channels, w.sample_rate))
 }
 

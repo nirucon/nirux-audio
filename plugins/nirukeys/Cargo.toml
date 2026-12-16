@@ -11,9 +11,9 @@ repository.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-niruaudio.workspace = true
+niruaudio = { workspace = true, features = ["engines"] }
 # The sampled grand's FLAC files (Apache-2.0, pure Rust, no dependencies).
 claxon = "0.4.3"
 
 [dev-dependencies]
-niruaudio = { workspace = true, features = ["snap"] }
+niruaudio = { workspace = true, features = ["snap", "engines", "engine-tests"] }

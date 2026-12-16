@@ -5,9 +5,9 @@
 //! NIRUDELAY's dark feedback loop, NIRUVERB's Hadamard feedback network).
 // The network walks small parallel arrays by line index.
 #![allow(clippy::needless_range_loop)]
-use crate::dsp::{ceiling, sin_t, soft};
-use niruaudio::dsp::oversample::Oversampler;
-use niruaudio::dsp::time_coef;
+use super::dsp::{ceiling, sin_t, soft};
+use crate::dsp::oversample::Oversampler;
+use crate::dsp::time_coef;
 
 /// A one-pole smoother for a value read per sample.
 #[derive(Clone, Copy, Debug)]

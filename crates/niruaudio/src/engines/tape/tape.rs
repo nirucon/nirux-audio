@@ -18,10 +18,10 @@
 //! preset change clicks: going from every factory preset to the next with
 //! a tone playing measured up to 57 times the tone's own second difference
 //! in 0.5 (Mastering Kiss to Parallel Grit), 1.0 now.
-use crate::filter::Biquad;
-use crate::params::*;
-use niruaudio::dsp::oversample::Oversampler;
-use niruaudio::dsp::{db_to_gain, gain_to_db, time_coef, Noise, Ramp, Shape};
+use super::filter::Biquad;
+use super::params::*;
+use crate::dsp::oversample::Oversampler;
+use crate::dsp::{db_to_gain, gain_to_db, time_coef, Noise, Ramp, Shape};
 
 const SLICE: usize = 32;
 /// Wow delay buffer, a power of two (holds over 20 ms at 192 kHz).
@@ -686,7 +686,7 @@ fn read_delay(buf: &[f32; DELAY], pos: usize, d: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use niruaudio::param::ParamInfo;
+    use crate::param::ParamInfo;
 
     fn defaults() -> Vec<f32> {
         PARAMS.iter().map(|p: &ParamInfo| p.default).collect()
