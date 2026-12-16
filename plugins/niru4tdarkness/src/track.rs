@@ -10,6 +10,11 @@ use crate::sources::{Play, SampleRef, SourceBank};
 use niruaudio::dsp::{db_to_gain, Biquad, Shape};
 use niruaudio::engines::drone::dsp::{svf_coefs, Svf};
 
+/// What a synthesized source gains at the trim, after its effects (dB):
+/// a chord at the default macros then sits near -12 LUFS before the
+/// fader, so Init plays near -18 LUFS and the presets need little trim.
+pub const SOURCE_GAIN_DB: f32 = 8.0;
+
 pub struct TrackCtx<'a> {
     pub g: &'a Global,
 }
@@ -360,7 +365,14 @@ impl Track {
         );
 
         // Trim and EQ.
-        let (t0, t1) = self.trim.step(db_to_gain(v[tp(t, T_TRIM)]), k);
+        // The synthesized sources gain SOURCE_GAIN_DB after their effects;
+        // a Tape Loop stays at unity, so a bounce plays back as recorded.
+        let gain = if v[tp(t, T_SOURCE)] as usize == SRC_TAPE {
+            0.0
+        } else {
+            SOURCE_GAIN_DB
+        };
+        let (t0, t1) = self.trim.step(db_to_gain(v[tp(t, T_TRIM)] + gain), k);
         let key = [
             v[tp(t, T_EQ_LOW)],
             v[tp(t, T_EQ_MID)],
