@@ -1,0 +1,543 @@
+// The factory presets of NIRU 4T DARKNESS (see presets.rs for the format).
+// Order is the file order; the first is Init.
+
+== init | Init | Init
+# The plain starting point: one deep source on track 1, armed. Build from here.
+@1 arm=On
+
+// ------------------------------------------------------------------ Drone
+== abyssal-floor | Abyssal Floor | Drone
+# A deep Fathom drone under slow FM and buried monks. Hold one low key and let it breathe; snapshots 2 and 3 open and sink it.
+@1 src=Abyss var=Fathom dark=55 mot=35 len=70 att=2500 rel=8000 cut=2200 a=35 b=0 arm=On fader=-4
+@2 src=Abyss var=Slow_FM oct=+1 dark=50 mot=50 att=4000 rel=9000 cut=3000 a=50 b=15 pan=-25 arm=On fader=-12
+@3 src=Choir var=Low_Monks att=3500 rel=7000 a=60 pan=25 arm=On fader=-15 fx1=BBD_Chorus fx1a=30
+@4 src=Atmosphere var=Deep_Earth a=40 arm=On fader=-18
+rev_space=Abyss rev_decay=22000 rev_size=85 rev_tone=25 rev_return=-4 dly_return=-60 morph_time=12000
+snap: @2 mot=80 cut=5000 @3 fader=-9 rev_shimmer=40
+snap: @1 dark=85 cut=700 @2 fader=-60 @3 fader=-22 rev_decay=40000 rev_shimmer=70
+
+== leviathan-breath | Leviathan Breath | Drone
+# A driven Leviathan stack breathing through a resonant filter, Pressure throbbing above. Low and slow; the wheel opens it.
+@1 src=Abyss var=Leviathan dark=60 mot=40 cut=900 reso=35 att=1500 rel=6000 a=30 b=0 arm=On fader=-5 wheel=Filter
+@2 src=Abyss var=Pressure oct=+1 mot=55 cut=2500 att=3000 rel=8000 a=45 pan=20 arm=On fader=-12
+@3 src=Bowed_Metal var=Bowed_Gong dark=60 len=80 a=60 pan=-30 arm=On fader=-18 lo=C3
+@4 src=Atmosphere var=Far_Engine dark=70 a=30 arm=On fader=-20
+rev_space=Cave rev_decay=14000 rev_tone=20 tape_drive=45 glue=40 dly_return=-60 morph_time=20000
+snap: @1 cut=2400 reso=20 @3 fader=-10 rev_shimmer=35
+snap: @1 cut=500 dark=80 @2 fader=-20 @4 fader=-12 rev_decay=30000
+
+== black-glass-hymn | Black Glass Hymn | Drone
+# Two glass tables an octave apart over a deep sine, a choir of whispers far behind. Cold and still.
+@1 src=Abyss var=Black_Glass dark=45 mot=25 len=75 att=3000 rel=10000 cut=4000 a=55 b=10 arm=On fader=-6
+@2 src=Wavetable var=Glass dark=50 mot=45 att=5000 rel=12000 a=60 b=20 pan=-35 arm=On fader=-14 fx1=Freeze fx1a=25
+@3 src=Choir var=Whisper att=4000 rel=9000 a=70 pan=35 arm=On fader=-17 lo=C4
+@4 src=Abyss var=Sub_Drone oct=-1 dark=70 att=2000 rel=6000 a=10 arm=On fader=-14 hi=B2
+rev_space=Cathedral rev_decay=18000 rev_size=90 rev_tone=40 rev_predelay=80 dly_sync=1/2 dly_feedback=40 dly_return=-12
+
+== pressure-front | Pressure Front | Drone
+# Plenum and Throat tables pushed by a slow level throb: weather arriving over a dead plain.
+@1 src=Abyss var=Pressure dark=50 mot=60 len=60 att=2000 rel=7000 cut=3000 a=35 arm=On fader=-6
+@2 src=Wavetable var=Plenum mot=55 tex=40 att=3500 rel=9000 a=50 pan=-25 arm=On fader=-12
+@3 src=Wavetable var=Throat oct=-1 dark=60 att=3000 rel=8000 a=40 pan=25 arm=On fader=-14
+@4 src=Atmosphere var=Night_Wind dark=55 a=40 arm=On fader=-18
+rev_space=Hall rev_decay=12000 tape_machine=Reel_15 tape_drive=40 glue=35 dly_return=-60
+
+== sub-cathedral | Sub Cathedral | Drone
+# An organ sub two octaves down holding up a cathedral of slow strings. Play one note per minute.
+@1 src=Abyss var=Sub_Drone dark=60 len=80 att=2500 rel=9000 cut=1800 a=40 b=0 arm=On fader=-6
+@2 src=Strings var=Dark_Divisi att=4000 rel=8000 a=60 pan=-20 arm=On fader=-13
+@3 src=Choir var=Dirge att=5000 rel=9000 a=65 pan=20 arm=On fader=-16
+@4 src=Bowed_Metal var=Bowed_Cymbal dark=65 len=85 a=75 arm=On fader=-22 lo=E4
+rev_space=Cathedral rev_decay=26000 rev_size=95 rev_tone=30 rev_shimmer=25 dly_return=-60
+
+== fathom-lines | Fathom Lines | Drone
+# Fathom and Slow FM split: the left hand drones, the right hand draws thin lines through a tape delay.
+@1 src=Abyss var=Fathom dark=60 att=1500 rel=6000 cut=2000 a=30 b=0 arm=On fader=-6 hi=B3
+@2 src=Abyss var=Slow_FM mot=40 att=400 rel=4000 poly=Mono glide=300 cut=4000 a=40 b=45 pan=15 arm=On fader=-10 lo=C4 fx1=Tape fx1a=50
+@3 src=Atmosphere var=Deep_Earth dark=60 a=30 arm=On fader=-20 hi=B3
+@4 src=Wavetable var=Tape_Voice att=3000 rel=8000 a=60 pan=-30 arm=On fader=-18 lo=C4
+rev_space=Hall rev_decay=10000 dly_sync=1/4_D dly_feedback=55 dly_heads=1+3 dly_return=-5 tempo=66
+
+// ------------------------------------------------------------------ Noir
+== wet-asphalt | Wet Asphalt | Noir
+# Noir vibes over an upright walking in the dark, a harmon horn under a streetlight and rain on the glass. Snapshot 2 is the chase, 3 the morning after.
+@1 src=Vibraphone var=Noir_Vibes len=65 a=40 b=25 pan=-20 arm=On fader=-8 lo=C4
+@2 src=Upright_Bass var=Night_Walk a=10 b=0 arm=On fader=-6 hi=B2
+@3 src=Muted_Brass var=Harmon att=200 rel=1500 a=45 b=30 pan=25 arm=On fader=-14 lo=C3 hi=B4
+@4 src=Atmosphere var=Rain_on_Glass a=20 b=0 arm=On fader=-22
+scale=Dorian root=D rev_space=Plate rev_decay=3500 rev_tone=45 dly_sync=1/4_D dly_feedback=35 dly_return=-10 tape_hiss=8 tempo=78 morph_time=6000
+snap: @1 mot=60 fx1=BBD_Chorus fx1a=40 @3 fader=-10 b=50 dly_feedback=55
+snap: @1 fader=-14 dark=70 @2 fader=-10 @3 fader=-60 @4 fader=-14 rev_decay=6000
+
+== last-train-home | Last Train Home | Noir
+# A muffled felt piano and a cello solo in an empty carriage, the engine far away under the floor.
+@1 src=Felt_Piano var=Muffled len=70 a=35 b=15 arm=On fader=-6
+@2 src=Strings var=Cello_Solo att=500 rel=3000 poly=Mono glide=150 a=45 pan=-25 arm=On fader=-12 lo=C3 hi=C5
+@3 src=Atmosphere var=Far_Engine dark=65 a=20 arm=On fader=-20
+@4 src=Upright_Bass var=Arco att=300 rel=2500 a=20 arm=On fader=-12 hi=B2
+scale=Aeolian root=E rev_space=Chamber rev_decay=4500 dly_sync=1/2 dly_feedback=30 dly_return=-14 tempo=70
+
+== smoke-above-the-bar | Smoke Above the Bar | Noir
+# Soft tines with a slow motor, a fingered bass and distant horns: two in the morning, one customer left.
+@1 src=Vibraphone var=Slow_Motor mot=55 a=35 b=25 pan=-15 arm=On fader=-8 lo=C4
+@2 src=Upright_Bass var=Fingered a=10 b=0 arm=On fader=-7 hi=B2
+@3 src=Muted_Brass var=Distant att=400 a=55 b=20 pan=30 arm=On fader=-15 lo=C3 hi=B4
+@4 src=Felt_Piano var=Distant a=50 pan=-35 arm=On fader=-18 lo=C3 hi=B4
+scale=Dorian root=G rev_space=Plate rev_decay=3000 dly_sync=1/4_D dly_return=-14 tape_hiss=10 tempo=72
+
+== harmon-at-midnight | Harmon at Midnight | Noir
+# A lone harmon trumpet line, legato and gliding, over a bowed bass and dark vibes. Play it like a smoke ring.
+@1 src=Muted_Brass var=Harmon att=150 rel=1800 poly=Mono legato=On glide=120 a=40 b=40 arm=On fader=-7 lo=C4
+@2 src=Upright_Bass var=Deep_Arco att=400 rel=3000 a=15 arm=On fader=-8 hi=B2
+@3 src=Vibraphone var=Dark_Bars a=45 b=10 pan=-30 arm=On fader=-14 lo=C3 hi=B3
+@4 src=Atmosphere var=Distant_Radio dark=70 a=30 pan=40 arm=On fader=-24
+scale=Phrygian root=C rev_space=Chamber rev_decay=3800 dly_sync=1/4_D dly_feedback=40 dly_pingpong=On dly_return=-8 tempo=64
+
+== velvet-alibi | Velvet Alibi | Noir
+# Night felt, a cello section and a soft upright: the slow scene before the confession.
+@1 src=Felt_Piano var=Night_Felt len=70 a=40 b=20 arm=On fader=-7 lo=C3
+@2 src=Strings var=Cello att=900 rel=4000 a=50 pan=-25 arm=On fader=-13 lo=C3 hi=B4
+@3 src=Upright_Bass var=Pizzicato a=10 arm=On fader=-8 hi=B2
+@4 src=Vibraphone var=Still a=55 pan=30 arm=On fader=-18 lo=C5
+scale=Harmonic_Minor root=A rev_space=Hall rev_decay=4500 rev_tone=40 dly_sync=1/2 dly_feedback=30 dly_return=-14
+
+== neon-undertow | Neon Undertow | Noir
+# Radio and rosin tables pulsing under glass bars: a city reflected in black water.
+@1 src=Wavetable var=Radio mot=50 att=1200 rel=5000 a=45 b=30 arm=On fader=-9
+@2 src=Vibraphone var=Glass_Bars len=60 a=45 b=40 pan=25 arm=On fader=-12 lo=C4
+@3 src=Upright_Bass var=Night_Walk a=10 arm=On fader=-7 hi=B2
+@4 src=Wavetable var=Rosin oct=-1 dark=60 att=2500 rel=6000 a=40 pan=-30 arm=On fader=-16 fx1=BBD_Chorus fx1a=45
+scale=Dorian root=F rev_space=Plate rev_decay=5000 dly_sync=1/8_D dly_feedback=45 dly_pingpong=On dly_return=-9 tempo=84
+
+== detective-hour | Detective Hour | Noir
+# Worn upright piano and muted horns in a smoky office, a spring reverb rattling on the radiator.
+@1 src=Felt_Piano var=Worn tex=50 a=25 b=15 arm=On fader=-6 fx1=Spring fx1a=35
+@2 src=Muted_Brass var=Muted_Horns att=300 a=40 b=25 pan=25 arm=On fader=-13 lo=C3 hi=B4
+@3 src=Upright_Bass var=Fingered arm=On a=8 fader=-7 hi=B2
+@4 src=Atmosphere var=Distant_Radio dark=60 a=30 pan=-40 arm=On fader=-22
+scale=Harmonic_Minor root=D rev_space=Room rev_decay=1800 dly_sync=1/4 dly_feedback=25 dly_return=-16 tape_machine=Cassette tape_hiss=12 tempo=76
+
+// ------------------------------------------------------------------ Ritual
+== bone-lantern | Bone Lantern | Ritual
+# A struck gong and low monks around a fire of sub drone. Snapshot 2 brings the throat singers, 3 lets the fire die.
+@1 src=Bowed_Metal var=Struck_Gong dark=50 len=75 a=55 b=10 arm=On fader=-8
+@2 src=Choir var=Low_Monks att=2500 rel=6000 a=55 pan=-25 arm=On fader=-12
+@3 src=Abyss var=Sub_Drone dark=65 att=2000 rel=7000 a=25 arm=On fader=-12 hi=B2
+@4 src=Choir var=Throat att=3000 rel=6000 a=60 pan=25 arm=On fader=-60
+scale=Phrygian root=D rev_space=Cave rev_decay=12000 rev_tone=25 dly_return=-60 morph_time=15000
+snap: @4 fader=-12 @2 fader=-16 rev_decay=16000
+snap: @1 fader=-14 dark=75 @2 fader=-60 @4 fader=-60 @3 fader=-9 rev_shimmer=50 rev_decay=30000
+
+== ash-procession | Ash Procession | Ritual
+# Dirge choir, tuba choir and a bowed gong, walking slowly downhill.
+@1 src=Choir var=Dirge att=2000 rel=5000 a=55 arm=On fader=-9
+@2 src=Muted_Brass var=Tuba_Choir att=1200 rel=4000 a=40 pan=-20 arm=On fader=-11 hi=B3
+@3 src=Bowed_Metal var=Bowed_Gong len=70 a=65 pan=25 arm=On fader=-16
+@4 src=Abyss var=Fathom oct=-1 dark=65 att=3000 rel=8000 a=20 arm=On fader=-15 hi=B2
+scale=Harmonic_Minor root=C rev_space=Cathedral rev_decay=14000 dly_return=-60 tape_drive=40
+
+== gong-of-the-drowned | Gong of the Drowned | Ritual
+# Struck and bowed gongs under water rods, with a deep arco bass. Snapshot 2 freezes the room, 3 sinks it an octave.
+@1 src=Bowed_Metal var=Struck_Gong dark=45 len=85 a=60 arm=On fader=-9
+@2 src=Bowed_Metal var=Water_Rods mot=60 len=70 a=65 pan=-30 arm=On fader=-14 lo=C4
+@3 src=Upright_Bass var=Deep_Arco att=800 rel=4000 a=25 arm=On fader=-10 hi=B2
+@4 src=Bowed_Metal var=Bowed_Gong dark=60 a=70 pan=30 arm=On fader=-16 lo=C3
+rev_space=Abyss rev_decay=20000 rev_tone=30 dly_sync=1/2_D dly_feedback=35 dly_return=-14 morph_time=10000
+snap: rev_freeze=On @2 fader=-10 @1 fader=-14
+snap: rev_freeze=Off rev_shimmer=80 rev_decay=40000 @3 fader=-7 @1 dark=80
+
+== seventh-circle-vigil | Seventh Circle Vigil | Ritual
+# Ghost choir and a scraped sheet circling a low Leviathan: the long hour before dawn.
+@1 src=Choir var=Ghost_Choir att=3000 rel=8000 a=60 arm=On fader=-9
+@2 src=Bowed_Metal var=Scraped_Sheet dark=65 tex=40 len=70 a=65 pan=-35 arm=On fader=-18
+@3 src=Abyss var=Leviathan dark=70 cut=700 att=2500 rel=7000 a=25 arm=On fader=-11 hi=B2
+@4 src=Atmosphere var=Cave_Drip a=50 pan=35 arm=On fader=-20
+scale=Locrian root=B rev_space=Cave rev_decay=16000 rev_tone=20 dly_return=-60 tape_drive=40
+
+== candle-throat | Candle Throat | Ritual
+# Throat choir and the Throat table side by side, a struck plate marking time. Low, close, flickering.
+@1 src=Choir var=Throat att=1500 rel=4000 a=45 arm=On fader=-8
+@2 src=Wavetable var=Throat dark=55 mot=40 att=2000 rel=5000 a=45 pan=-25 arm=On fader=-13
+@3 src=Bowed_Metal var=Struck_Plate dark=55 a=60 pan=25 arm=On fader=-15 lo=C4
+@4 src=Abyss var=Sub_Drone dark=70 att=2000 rel=5000 a=15 arm=On fader=-14 hi=B2
+scale=Phrygian_Dominant root=E rev_space=Chamber rev_decay=6000 dly_sync=1/4 dly_feedback=30 dly_return=-14 tempo=60
+
+// ------------------------------------------------------------------ Industrial
+== foundry-at-dusk | Foundry at Dusk | Industrial
+# A far engine, a driven Leviathan and a bowed sheet of iron: the last shift leaving. Slow death industrial, never harsh.
+@1 src=Abyss var=Leviathan dark=55 cut=1200 reso=25 att=1200 rel=5000 a=25 arm=On fader=-7 fx1=Soft_Drive fx1a=35
+@2 src=Bowed_Metal var=Scraped_Sheet dark=60 tex=50 a=55 pan=-30 arm=On fader=-14
+@3 src=Atmosphere var=Far_Engine a=35 pan=30 arm=On fader=-14
+@4 src=Choir var=Dirge oct=-1 att=3000 rel=6000 a=55 arm=On fader=-18
+scale=Locrian root=C rev_space=Cave rev_decay=9000 rev_tone=25 tape_machine=Reel_15 tape_drive=55 glue=45 dly_return=-60
+
+== rust-liturgy | Rust Liturgy | Industrial
+# Lo-fi monks and a struck gong over a sub drone with soft drive. Snapshot 2 grinds the drive up, 3 empties the hall.
+@1 src=Choir var=Low_Monks att=1500 rel=5000 a=45 arm=On fader=-8 fx1=Lo-fi fx1a=40
+@2 src=Bowed_Metal var=Struck_Gong dark=55 len=70 a=55 pan=-25 arm=On fader=-13
+@3 src=Abyss var=Sub_Drone dark=65 att=1500 rel=5000 a=20 arm=On fader=-11 hi=B2 fx1=Soft_Drive fx1a=30
+@4 src=Atmosphere var=Far_Engine dark=60 a=30 pan=30 arm=On fader=-18
+scale=Phrygian root=F rev_space=Hall rev_decay=8000 tape_drive=50 glue=45 dly_return=-60 morph_time=8000
+snap: @3 fx1a=65 @1 fx1a=60 tape_drive=70
+snap: @1 fader=-60 @3 fader=-60 @2 fader=-10 @4 fader=-12 rev_decay=25000
+
+== slow-machine-psalm | Slow Machine Psalm | Industrial
+# A Pressure throb and a tape-voiced table on reel tape, a bowed cymbal hissing over the machinery.
+@1 src=Abyss var=Pressure dark=55 mot=60 att=1500 rel=5000 a=30 arm=On fader=-7
+@2 src=Wavetable var=Tape_Voice mot=45 tex=50 att=2000 rel=6000 a=45 pan=-25 arm=On fader=-13 fx1=Tape fx1a=60
+@3 src=Bowed_Metal var=Bowed_Cymbal dark=60 a=65 pan=30 arm=On fader=-18 lo=C4
+@4 src=Atmosphere var=Far_Engine a=30 arm=On fader=-16
+rev_space=Hall rev_decay=10000 tape_machine=Reel_15 tape_drive=55 glue=40 dly_sync=1/2 dly_feedback=40 dly_return=-12 tempo=60
+
+== pressure-vessel | Pressure Vessel | Industrial
+# Low brass and Leviathan pushed into the tape, with a granular wavetable leaking steam.
+@1 src=Muted_Brass var=Low_Trombone att=600 rel=3000 a=35 arm=On fader=-8 fx1=Soft_Drive fx1a=30
+@2 src=Abyss var=Leviathan oct=-1 dark=60 cut=900 att=1200 rel=4000 a=20 arm=On fader=-10 hi=B2
+@3 src=Wavetable var=Plenum tex=55 att=2500 rel=6000 a=45 pan=-30 arm=On fader=-16 fx1=Granular fx1a=45
+@4 src=Atmosphere var=Deep_Earth a=30 pan=30 arm=On fader=-18
+scale=Locrian root=G rev_space=Cave rev_decay=8000 tape_drive=60 glue=50 dly_return=-60
+
+== dead-factory-choir | Dead Factory Choir | Industrial
+# A ghost choir in the empty hall of a factory, chorus and lo-fi on the voices, a scraped sheet for a roof.
+@1 src=Choir var=Ghost_Choir att=2500 rel=7000 a=55 arm=On fader=-9 fx1=BBD_Chorus fx1a=35 fx2=Lo-fi fx2a=30
+@2 src=Choir var=Dark_Vowels oct=-1 att=3000 rel=7000 a=55 pan=-25 arm=On fader=-14
+@3 src=Bowed_Metal var=Scraped_Sheet dark=65 a=60 pan=30 arm=On fader=-18
+@4 src=Abyss var=Sub_Drone dark=65 att=2000 rel=6000 a=20 arm=On fader=-14 hi=B2
+scale=Aeolian root=D rev_space=Hall rev_decay=12000 tape_machine=Cassette tape_drive=45 dly_return=-60
+
+// ------------------------------------------------------------------ Choir
+== monks-in-the-well | Monks in the Well | Choir
+# Low monks, an octave of dark vowels and a sub drone at the bottom of a stone well. Snapshot 2 opens the vowels, 3 whispers.
+@1 src=Choir var=Low_Monks att=1500 rel=5000 a=50 arm=On fader=-8
+@2 src=Choir var=Dark_Vowels att=2500 rel=6000 a=55 pan=-25 arm=On fader=-13
+@3 src=Abyss var=Sub_Drone dark=60 att=2000 rel=6000 a=20 arm=On fader=-14 hi=B2
+@4 src=Choir var=Whisper att=3000 rel=7000 a=65 pan=25 arm=On fader=-60
+scale=Aeolian root=A rev_space=Cave rev_decay=10000 rev_tone=30 dly_return=-60 morph_time=9000
+snap: @2 dark=15 tex=50 fader=-10
+snap: @1 fader=-60 @2 fader=-60 @4 fader=-10 rev_decay=20000
+
+== ghost-choir-loft | Ghost Choir Loft | Choir
+# A ghost choir high in the loft, a whisper choir answering, slow strings below.
+@1 src=Choir var=Ghost_Choir att=2500 rel=6000 a=60 arm=On fader=-9
+@2 src=Choir var=Whisper att=3000 rel=6000 a=65 pan=35 arm=On fader=-14 lo=C4
+@3 src=Strings var=Low_Section att=2000 rel=5000 a=50 pan=-25 arm=On fader=-14 hi=B3
+@4 src=Abyss var=Black_Glass oct=+1 att=4000 rel=8000 a=70 pan=-35 arm=On fader=-22
+scale=Dorian root=E rev_space=Cathedral rev_decay=12000 rev_shimmer=20 dly_return=-60
+
+== dirge-for-iron | Dirge for Iron | Choir
+# A dirge choir doubled by a bowed gong and tuba choir: a funeral for something enormous.
+@1 src=Choir var=Dirge att=2000 rel=5500 a=55 arm=On fader=-8
+@2 src=Bowed_Metal var=Bowed_Gong dark=55 a=60 pan=-30 arm=On fader=-15
+@3 src=Muted_Brass var=Tuba_Choir att=1500 rel=4000 a=40 pan=25 arm=On fader=-13 hi=B3
+@4 src=Abyss var=Fathom oct=-1 dark=65 att=2500 rel=7000 a=20 arm=On fader=-15 hi=B2
+scale=Harmonic_Minor root=E rev_space=Cathedral rev_decay=15000 tape_drive=40 dly_return=-60
+
+== whispering-nave | Whispering Nave | Choir
+# Whisper and ghost choirs in a long nave, vibraphone stillness and a frozen tail.
+@1 src=Choir var=Whisper att=2000 rel=6000 a=65 arm=On fader=-9
+@2 src=Choir var=Ghost_Choir oct=-1 att=3000 rel=7000 a=60 pan=-25 arm=On fader=-14
+@3 src=Vibraphone var=Still a=60 pan=30 arm=On fader=-17 lo=C4 fx1=Freeze fx1a=30
+@4 src=Abyss var=Black_Glass dark=60 att=3000 rel=8000 a=45 arm=On fader=-18 hi=B2
+scale=Aeolian root=C rev_space=Cathedral rev_decay=16000 rev_size=95 rev_predelay=120 dly_return=-60
+
+== throat-of-the-mountain | Throat of the Mountain | Choir
+# Throat singers, low monks and the Throat table stacked into one huge low voice.
+@1 src=Choir var=Throat att=1500 rel=5000 a=45 arm=On fader=-8
+@2 src=Choir var=Low_Monks oct=-1 att=2000 rel=5000 a=45 pan=-20 arm=On fader=-13
+@3 src=Wavetable var=Throat dark=60 att=2500 rel=6000 a=45 pan=20 arm=On fader=-15
+@4 src=Atmosphere var=Night_Wind dark=60 a=40 arm=On fader=-20
+scale=Phrygian root=A rev_space=Cave rev_decay=11000 dly_return=-60 tape_drive=40
+
+// ------------------------------------------------------------------ Metal
+== bowed-cymbal-fog | Bowed Cymbal Fog | Metal
+# Bowed cymbals swelling out of fog, a Fathom drone under them. Velocity bows faster.
+@1 src=Bowed_Metal var=Bowed_Cymbal dark=55 tex=45 len=75 a=60 arm=On fader=-8
+@2 src=Bowed_Metal var=Bowed_Cymbal oct=-1 dark=65 mot=55 len=80 a=65 pan=-35 arm=On fader=-14
+@3 src=Abyss var=Fathom dark=65 att=2500 rel=7000 a=25 arm=On fader=-14 hi=B2
+@4 src=Atmosphere var=Night_Wind dark=60 a=40 pan=35 arm=On fader=-20
+rev_space=Abyss rev_decay=18000 rev_tone=30 dly_return=-60
+
+== water-rod-garden | Water Rod Garden | Metal
+# Water rods wobbling in a slow garden of glass bars, a spring rattling softly.
+@1 src=Bowed_Metal var=Water_Rods mot=60 len=70 a=55 b=20 arm=On fader=-8
+@2 src=Vibraphone var=Glass_Bars len=65 a=55 b=30 pan=30 arm=On fader=-14 lo=C4 fx1=Spring fx1a=30
+@3 src=Abyss var=Black_Glass dark=55 att=3000 rel=8000 a=50 pan=-30 arm=On fader=-16
+@4 src=Atmosphere var=Cave_Drip a=50 arm=On fader=-20
+scale=Minor_Pentatonic root=D rev_space=Hall rev_decay=9000 dly_sync=1/4_D dly_feedback=40 dly_return=-12 tempo=60
+
+== struck-gong-tide | Struck Gong Tide | Metal
+# Struck gongs rolling in like a tide over a deep arco bass. Snapshot 2 lengthens the rings, 3 lets the shimmer sink.
+@1 src=Bowed_Metal var=Struck_Gong dark=45 len=70 a=55 arm=On fader=-9
+@2 src=Bowed_Metal var=Struck_Plate dark=55 len=60 a=55 pan=-30 arm=On fader=-14 lo=C4
+@3 src=Upright_Bass var=Deep_Arco att=600 rel=4000 a=20 arm=On fader=-10 hi=B2
+@4 src=Bowed_Metal var=Bowed_Gong dark=60 a=65 pan=30 arm=On fader=-60
+rev_space=Cathedral rev_decay=14000 dly_sync=1/2 dly_feedback=35 dly_return=-14 morph_time=10000
+snap: @1 len=95 @2 len=90 @4 fader=-14
+snap: rev_shimmer=75 rev_decay=35000 @3 fader=-16 @1 dark=70
+
+== scraped-horizon | Scraped Horizon | Metal
+# A scraped sheet stretched across the horizon, grains drifting off it, a low wavetable for ground.
+@1 src=Bowed_Metal var=Scraped_Sheet dark=55 tex=50 len=70 a=55 arm=On fader=-8 fx1=Granular fx1a=35
+@2 src=Bowed_Metal var=Bowed_Cymbal dark=60 a=65 pan=-30 arm=On fader=-15
+@3 src=Wavetable var=Rosin oct=-1 dark=60 att=2500 rel=6000 a=35 arm=On fader=-14 hi=B2
+@4 src=Atmosphere var=Night_Wind a=45 pan=30 arm=On fader=-19
+rev_space=Abyss rev_decay=16000 dly_return=-60 tape_drive=40
+
+== plate-bell-elegy | Plate Bell Elegy | Metal
+# Struck plates as funeral bells, felt piano below and dark divisi strings for the mourners.
+@1 src=Bowed_Metal var=Struck_Plate dark=50 len=70 a=55 b=20 arm=On fader=-9 lo=C4
+@2 src=Felt_Piano var=Felt_Grand len=65 a=40 arm=On fader=-9 hi=B3
+@3 src=Strings var=Dark_Divisi att=2500 rel=6000 a=55 pan=-25 arm=On fader=-15
+@4 src=Bowed_Metal var=Struck_Gong dark=65 a=60 pan=30 arm=On fader=-17 hi=B2
+scale=Aeolian root=G rev_space=Cathedral rev_decay=11000 dly_sync=1/2 dly_feedback=30 dly_return=-14
+
+// ------------------------------------------------------------------ Keys
+== felt-and-ashes | Felt and Ashes | Keys
+# A felt grand in a cold room, a bowed cymbal behind the wall and a whisper of tape.
+@1 src=Felt_Piano var=Felt_Grand len=65 a=35 b=15 arm=On fader=-5
+@2 src=Bowed_Metal var=Bowed_Cymbal dark=65 a=65 pan=-35 arm=On fader=-20
+@3 src=Strings var=Low_Section att=2500 rel=5000 a=50 pan=30 arm=On fader=-18
+@4 src=Atmosphere var=Rain_on_Glass a=20 arm=On fader=-24
+rev_space=Hall rev_decay=6000 dly_sync=1/2 dly_feedback=30 dly_return=-16 tape_hiss=8
+
+== night-felt-lullaby | Night Felt Lullaby | Keys
+# Night felt piano with soft tines and a still choir: a lullaby nobody should hear.
+@1 src=Felt_Piano var=Night_Felt len=70 a=40 b=20 arm=On fader=-5
+@2 src=Vibraphone var=Soft_Tines a=50 b=30 pan=25 arm=On fader=-15 lo=C4
+@3 src=Choir var=Whisper att=3000 rel=7000 a=65 pan=-25 arm=On fader=-19
+@4 src=Abyss var=Sub_Drone dark=70 att=2000 rel=6000 a=15 arm=On fader=-18 hi=B2
+scale=Aeolian root=F rev_space=Chamber rev_decay=5000 dly_sync=1/4_D dly_feedback=35 dly_return=-12 tempo=62
+
+== worn-upright-room | Worn Upright Room | Keys
+# A worn upright through a cassette deck and a spring, the room hum left in. Close and tired.
+@1 src=Felt_Piano var=Worn tex=55 len=60 a=25 b=10 arm=On fader=-5 fx1=Tape fx1a=40 fx2=Spring fx2a=25
+@2 src=Felt_Piano var=Felt_Upright oct=-1 dark=60 a=20 arm=On fader=-14 hi=B2
+@3 src=Atmosphere var=Distant_Radio dark=70 a=20 pan=35 arm=On fader=-24
+@4 src=Strings var=Cello att=1200 rel=4000 a=40 pan=-30 arm=On fader=-60
+rev_space=Room rev_decay=1500 tape_machine=Cassette tape_drive=40 tape_hiss=15 dly_return=-60
+
+== vibes-after-hours | Vibes After Hours | Keys
+# Noir vibes with a slow motor and a fingered bass in the left hand. The club is closed, the band plays on.
+@1 src=Vibraphone var=Noir_Vibes mot=45 len=65 a=35 b=25 arm=On fader=-6 lo=C3
+@2 src=Upright_Bass var=Fingered a=8 arm=On fader=-6 hi=B2
+@3 src=Vibraphone var=Dark_Bars oct=-1 a=40 pan=-30 arm=On fader=-17 lo=C4
+@4 src=Muted_Brass var=Distant att=500 a=55 pan=30 arm=On fader=-20 lo=C3 hi=B4
+scale=Dorian root=A rev_space=Plate rev_decay=3500 dly_sync=1/4_D dly_feedback=35 dly_return=-12 tempo=80
+
+== glass-bars-at-dawn | Glass Bars at Dawn | Keys
+# Glass bars and black glass over a still choir, the first grey light through the blinds.
+@1 src=Vibraphone var=Glass_Bars len=70 a=45 b=30 arm=On fader=-7
+@2 src=Abyss var=Black_Glass dark=50 att=3000 rel=8000 a=55 pan=-30 arm=On fader=-14
+@3 src=Choir var=Ghost_Choir att=3000 rel=7000 a=65 pan=30 arm=On fader=-18
+@4 src=Vibraphone var=Still oct=-1 a=50 arm=On fader=-16 hi=B3
+scale=Dorian root=D rev_space=Hall rev_decay=9000 rev_shimmer=15 dly_sync=1/2_D dly_feedback=40 dly_return=-12 tempo=58
+
+== muffled-letters | Muffled Letters | Keys
+# A muffled piano read like old letters, a cello solo answering, the rain outside.
+@1 src=Felt_Piano var=Muffled len=70 a=35 b=20 arm=On fader=-5
+@2 src=Strings var=Cello_Solo att=600 rel=3500 poly=Mono glide=120 a=45 pan=-25 arm=On fader=-13 lo=C3 hi=C5
+@3 src=Atmosphere var=Rain_on_Glass a=15 arm=On fader=-22
+@4 src=Felt_Piano var=Distant a=60 pan=30 arm=On fader=-18 lo=C5
+scale=Aeolian root=B rev_space=Chamber rev_decay=4000 dly_return=-60 tape_hiss=6
+
+// ------------------------------------------------------------------ Strings
+== low-section-lament | Low Section Lament | Strings
+# A low string section, a cello section and a deep arco bass in one slow lament. Snapshot 2 tremolo, 3 sul pont frost.
+@1 src=Strings var=Low_Section att=1200 rel=4500 a=45 arm=On fader=-8
+@2 src=Strings var=Cello att=900 rel=4000 a=45 pan=-25 arm=On fader=-12 lo=C3
+@3 src=Upright_Bass var=Deep_Arco att=600 rel=3500 a=20 arm=On fader=-10 hi=B2
+@4 src=Strings var=Tremolo att=1500 rel=4000 a=55 pan=25 arm=On fader=-60
+scale=Aeolian root=D rev_space=Hall rev_decay=7000 dly_return=-60 morph_time=8000
+snap: @4 fader=-12 @1 fader=-12
+snap: @4 var=Sul_Pont fader=-12 dark=60 @2 fader=-18 rev_decay=12000
+
+== cello-in-the-cellar | Cello in the Cellar | Strings
+# A cello solo with long legato slides, a low section below and a struck plate far off.
+@1 src=Strings var=Cello_Solo att=500 rel=3500 poly=Mono legato=On glide=200 a=40 b=25 arm=On fader=-7 lo=C3
+@2 src=Strings var=Low_Section att=2000 rel=5000 a=45 pan=-25 arm=On fader=-13 hi=B2
+@3 src=Bowed_Metal var=Struck_Plate dark=65 a=65 pan=30 arm=On fader=-60
+@4 src=Atmosphere var=Cave_Drip a=40 arm=On fader=-22
+scale=Harmonic_Minor root=G rev_space=Chamber rev_decay=4500 dly_sync=1/4_D dly_feedback=30 dly_return=-14 tempo=66
+
+== tremolo-storm-far-off | Tremolo Storm Far Off | Strings
+# Tremolo strings on the horizon, a low section rolling closer, wind in the grass.
+@1 src=Strings var=Tremolo att=1500 rel=4000 a=50 arm=On fader=-9
+@2 src=Strings var=Low_Section oct=-1 att=2500 rel=5000 a=45 pan=-25 arm=On fader=-12
+@3 src=Atmosphere var=Night_Wind a=40 pan=30 arm=On fader=-18
+@4 src=Abyss var=Sub_Drone dark=65 att=2000 rel=6000 a=20 arm=On fader=-15 hi=B2
+scale=Phrygian root=E rev_space=Cathedral rev_decay=9000 dly_return=-60
+
+== sul-pont-frost | Sul Pont Frost | Strings
+# Glassy sul ponticello strings, frozen in the tail, over a dark divisi bed.
+@1 src=Strings var=Sul_Pont att=1500 rel=5000 a=55 arm=On fader=-10 fx1=Freeze fx1a=25
+@2 src=Strings var=Dark_Divisi att=2500 rel=6000 a=50 pan=-25 arm=On fader=-11
+@3 src=Bowed_Metal var=Bowed_Cymbal dark=60 a=65 pan=30 arm=On fader=-19
+@4 src=Abyss var=Black_Glass dark=55 att=3000 rel=8000 a=50 arm=On fader=-17 hi=B2
+scale=Locrian root=F rev_space=Cathedral rev_decay=13000 rev_tone=45 dly_return=-60
+
+== dark-divisi-requiem | Dark Divisi Requiem | Strings
+# Divided dark strings with a dirge choir and muted horns: a requiem in slow motion.
+@1 src=Strings var=Dark_Divisi att=1800 rel=5500 a=50 arm=On fader=-8
+@2 src=Choir var=Dirge att=2500 rel=6000 a=55 pan=-25 arm=On fader=-14
+@3 src=Muted_Brass var=Swell att=800 rel=4000 a=45 pan=25 arm=On fader=-15
+@4 src=Upright_Bass var=Arco att=500 rel=3000 a=20 arm=On fader=-11 hi=B2
+scale=Harmonic_Minor root=B rev_space=Cathedral rev_decay=12000 dly_return=-60
+
+// ------------------------------------------------------------------ Bass
+== night-walk-bass | Night Walk Bass | Bass
+# A night walk upright on its own channel of the keyboard, vibes and harmon on the right. The noir rhythm section.
+@1 src=Upright_Bass var=Night_Walk a=8 arm=On fader=-5 hi=B2
+@2 src=Vibraphone var=Noir_Vibes a=40 b=25 pan=-20 arm=On fader=-12 lo=C3
+@3 src=Muted_Brass var=Harmon att=200 a=40 b=30 pan=25 arm=On fader=-16 lo=C4
+@4 src=Atmosphere var=Rain_on_Glass a=15 arm=On fader=-24
+scale=Dorian root=C rev_space=Plate rev_decay=2800 dly_sync=1/4_D dly_return=-16 tempo=82
+
+== deep-arco-floor | Deep Arco Floor | Bass
+# Deep arco bass doubled an octave down by Fathom, a cello solo floating on top.
+@1 src=Upright_Bass var=Deep_Arco att=500 rel=3500 a=15 arm=On fader=-6 hi=B3
+@2 src=Abyss var=Fathom oct=-1 dark=65 att=800 rel=4000 a=10 arm=On fader=-14 hi=B3
+@3 src=Strings var=Cello_Solo att=600 rel=3000 poly=Mono glide=150 a=45 pan=-25 arm=On fader=-12 lo=C4
+@4 src=Choir var=Low_Monks att=2500 rel=6000 a=55 pan=25 arm=On fader=-18 lo=C4
+scale=Aeolian root=E rev_space=Hall rev_decay=6000 dly_return=-60
+
+== pizzicato-shadows | Pizzicato Shadows | Bass
+# Pizzicato bass and pizzicato-short vibes chasing each other through a ping-pong tape delay.
+@1 src=Upright_Bass var=Pizzicato a=10 b=25 arm=On fader=-6 hi=B2
+@2 src=Vibraphone var=Dark_Bars len=40 a=35 b=40 pan=-25 arm=On fader=-12 lo=C3
+@3 src=Felt_Piano var=Night_Felt len=50 a=40 b=30 pan=25 arm=On fader=-15 lo=C4
+@4 src=Atmosphere var=Cave_Drip a=40 arm=On fader=-22
+scale=Harmonic_Minor root=A rev_space=Chamber rev_decay=3000 dly_sync=1/8_D dly_feedback=45 dly_pingpong=On dly_return=-9 tempo=90
+
+== fingered-fog | Fingered Fog | Bass
+# A fingered upright under tuba choir and fog: low, round and patient.
+@1 src=Upright_Bass var=Fingered a=10 arm=On fader=-5 hi=B2
+@2 src=Muted_Brass var=Tuba_Choir att=1000 rel=4000 a=40 pan=-20 arm=On fader=-14 lo=C3
+@3 src=Abyss var=Black_Glass oct=+1 att=3000 rel=8000 a=60 pan=25 arm=On fader=-18 lo=C4
+@4 src=Atmosphere var=Night_Wind dark=65 a=40 arm=On fader=-20
+scale=Dorian root=E rev_space=Hall rev_decay=5000 dly_return=-60 tempo=70
+
+// ------------------------------------------------------------------ Atmosphere
+== rain-on-glass | Rain on Glass | Atmosphere
+# Rain on the window, a felt piano inside and a distant cello. Keys play the rain's tone.
+@1 src=Atmosphere var=Rain_on_Glass a=20 arm=On fader=-9
+@2 src=Felt_Piano var=Night_Felt len=70 a=40 b=20 arm=On fader=-8 lo=C3
+@3 src=Strings var=Cello att=1200 rel=4000 a=50 pan=-30 arm=On fader=-16 lo=C3
+@4 src=Abyss var=Sub_Drone dark=70 att=2500 rel=6000 a=15 arm=On fader=-16 hi=B2
+scale=Aeolian root=C rev_space=Chamber rev_decay=4500 dly_sync=1/2 dly_feedback=30 dly_return=-14 tempo=64
+
+== distant-radio-tower | Distant Radio Tower | Atmosphere
+# A distant radio drifting between stations, the radio table and lo-fi tines tuning in and out.
+@1 src=Atmosphere var=Distant_Radio dark=50 mot=55 a=35 arm=On fader=-10
+@2 src=Wavetable var=Radio mot=50 att=2000 rel=6000 a=45 b=30 pan=-25 arm=On fader=-13 fx1=Lo-fi fx1a=45
+@3 src=Vibraphone var=Soft_Tines a=50 b=40 pan=25 arm=On fader=-15 lo=C4 fx1=Tape fx1a=50
+@4 src=Abyss var=Fathom dark=65 att=2500 rel=6000 a=20 arm=On fader=-15 hi=B2
+scale=Dorian root=G rev_space=Hall rev_decay=7000 dly_sync=1/4_D dly_feedback=45 dly_return=-10 tempo=68
+
+== far-engine-night | Far Engine Night | Atmosphere
+# A far engine idling all night, deep earth under it and a bowed gong passing by. Snapshot 2 brings the rain, 3 the silence after.
+@1 src=Atmosphere var=Far_Engine a=30 arm=On fader=-9
+@2 src=Atmosphere var=Deep_Earth a=30 pan=-25 arm=On fader=-12
+@3 src=Bowed_Metal var=Bowed_Gong dark=60 a=65 pan=25 arm=On fader=-16
+@4 src=Atmosphere var=Rain_on_Glass a=20 arm=On fader=-60
+rev_space=Cave rev_decay=10000 dly_return=-60 morph_time=15000
+snap: @4 fader=-12 @1 fader=-14
+snap: @1 fader=-60 @2 fader=-16 @4 fader=-60 @3 fader=-12 rev_decay=25000
+
+== cave-drip-vespers | Cave Drip Vespers | Atmosphere
+# Water dripping in a cave chapel, whisper choir at vespers and water rods for candles.
+@1 src=Atmosphere var=Cave_Drip a=50 arm=On fader=-10
+@2 src=Choir var=Whisper att=3000 rel=7000 a=65 pan=-25 arm=On fader=-14
+@3 src=Bowed_Metal var=Water_Rods mot=55 a=60 pan=30 arm=On fader=-16 lo=C4
+@4 src=Abyss var=Fathom dark=65 att=2500 rel=7000 a=20 arm=On fader=-15 hi=B2
+scale=Minor_Pentatonic root=E rev_space=Cave rev_decay=12000 dly_sync=1/2 dly_feedback=35 dly_return=-14 tempo=56
+
+== night-wind-fields | Night Wind Fields | Atmosphere
+# Night wind over empty fields, Rosin and Glass tables breathing with it, a low section far away.
+@1 src=Atmosphere var=Night_Wind mot=55 a=40 arm=On fader=-10
+@2 src=Wavetable var=Rosin mot=50 att=3000 rel=7000 a=50 pan=-25 arm=On fader=-14
+@3 src=Wavetable var=Glass oct=+1 att=4000 rel=8000 a=60 pan=25 arm=On fader=-18
+@4 src=Strings var=Low_Section att=2500 rel=6000 a=50 arm=On fader=-15 hi=B3
+scale=Aeolian root=F rev_space=Hall rev_decay=9000 dly_return=-60
+
+// ------------------------------------------------------------------ Tape
+== cassette-ghosts | Cassette Ghosts | Tape
+# Tape-voiced tables and worn piano through a tired cassette. Track 4 waits for your sample or a bounce as a Tape Loop.
+@1 src=Wavetable var=Tape_Voice mot=45 tex=50 att=1500 rel=5000 a=40 b=30 arm=On fader=-9 fx1=Tape fx1a=60
+@2 src=Felt_Piano var=Worn tex=60 a=30 b=25 pan=-25 arm=On fader=-11 fx1=Lo-fi fx1a=35
+@3 src=Choir var=Ghost_Choir att=2500 rel=6000 a=55 pan=25 arm=On fader=-16 fx1=Tape fx1a=50
+@4 src=Tape_Loop var=Synced_Loop tex=40 mot=35 a=30 fader=-10
+rev_space=Chamber rev_decay=5000 tape_machine=Cassette tape_drive=50 tape_hiss=18 dly_sync=1/4_D dly_wow=60 dly_return=-10 tempo=72
+
+== reel-memory | Reel Memory | Tape
+# Slow strings and Black Glass on a fast reel machine, a granular cloud of the past behind them. Track 4 is a Grain Cloud for your own sample.
+@1 src=Strings var=Low_Section att=2000 rel=5000 a=45 arm=On fader=-9 fx1=Tape fx1a=35
+@2 src=Abyss var=Black_Glass att=3000 rel=8000 a=55 pan=-25 arm=On fader=-14
+@3 src=Felt_Piano var=Distant a=50 b=20 pan=25 arm=On fader=-13 lo=C4
+@4 src=Tape_Loop var=Grain_Cloud len=60 a=50 fader=-10
+rev_space=Hall rev_decay=8000 tape_machine=Reel_30 tape_drive=40 dly_sync=1/2 dly_wow=40 dly_return=-14
+
+== bounce-bench | Bounce Bench | Tape
+# A workbench for bouncing: three simple voices to record into track 4 (BOUNCE on the SNAPSHOTS page), then play new parts over the loop.
+@1 src=Abyss var=Fathom dark=55 att=1500 rel=5000 a=30 arm=On fader=-7 hi=B2
+@2 src=Strings var=Low_Section att=1500 rel=4000 a=45 arm=On fader=-11 lo=C3 hi=B4
+@3 src=Felt_Piano var=Night_Felt a=40 b=20 arm=On fader=-10 lo=C5
+@4 src=Tape_Loop var=Synced_Loop a=30 fader=-6
+rev_space=Hall rev_decay=6000 dly_return=-14 bounce_len=4_bars tempo=72
+
+// ------------------------------------------------------------------ Songs
+== song-kit-noir | Song Kit Noir | Songs
+# A noir song kit, one MIDI channel per track: 1 vibes, 2 upright bass, 3 harmon horn, 4 felt piano. For sequencing in a DAW.
+midi_mode=Channel_per_track
+@1 src=Vibraphone var=Noir_Vibes a=40 b=25 pan=-20 fader=-8
+@2 src=Upright_Bass var=Night_Walk a=10 fader=-6 oct=-1
+@3 src=Muted_Brass var=Harmon att=200 poly=Mono glide=80 a=40 b=35 pan=25 fader=-12
+@4 src=Felt_Piano var=Night_Felt a=40 b=15 pan=10 fader=-11
+scale=Dorian root=D rev_space=Plate rev_decay=3500 dly_sync=1/4_D dly_feedback=35 dly_return=-12 tape_hiss=8 tempo=78 morph_time=4000
+snap: @1 fader=-60 @3 fader=-9 b=50
+snap: @2 fader=-60 @4 fader=-8 rev_decay=7000
+
+== song-kit-ritual | Song Kit Ritual | Songs
+# A ritual song kit on four MIDI channels: 1 struck gong, 2 sub drone, 3 throat choir, 4 water rods. Snapshots build and empty the rite.
+midi_mode=Channel_per_track
+@1 src=Bowed_Metal var=Struck_Gong dark=50 len=70 a=55 fader=-9
+@2 src=Abyss var=Sub_Drone dark=60 att=2000 rel=6000 a=20 oct=-1 fader=-9
+@3 src=Choir var=Throat att=1500 rel=5000 a=50 pan=-20 fader=-11
+@4 src=Bowed_Metal var=Water_Rods mot=55 a=60 pan=25 fader=-14
+scale=Phrygian root=D rev_space=Cave rev_decay=12000 dly_return=-60 tempo=60 morph_time=16000
+snap: @3 fader=-60 @4 fader=-60 @1 fader=-12
+snap: @3 fader=-8 @4 fader=-10 rev_decay=20000 rev_shimmer=30
+snap: @1 fader=-60 @2 fader=-60 @3 fader=-60 @4 fader=-12 rev_decay=40000 rev_shimmer=70
+
+== song-kit-drift | Song Kit Drift | Songs
+# An ambient song kit on four MIDI channels: 1 Black Glass pad, 2 glass bars, 3 dark divisi, 4 night wind.
+midi_mode=Channel_per_track
+@1 src=Abyss var=Black_Glass att=3000 rel=8000 a=50 fader=-9
+@2 src=Vibraphone var=Glass_Bars a=50 b=35 pan=25 fader=-11
+@3 src=Strings var=Dark_Divisi att=2500 rel=6000 a=50 pan=-25 fader=-12
+@4 src=Atmosphere var=Night_Wind a=40 fader=-16
+scale=Aeolian root=C rev_space=Hall rev_decay=10000 rev_shimmer=15 dly_sync=1/2_D dly_feedback=40 dly_return=-12 tempo=64 morph_time=12000
+snap: @1 fader=-60 @3 fader=-9
+snap: @2 fader=-60 @1 fader=-9 rev_shimmer=50 rev_decay=25000
+
+== descent-in-four | Descent in Four | Songs
+# A whole slow song on one keyboard in four snapshots: felt piano alone, the strings join, the choir and gong arrive, all sinks into the reverb.
+@1 src=Felt_Piano var=Night_Felt len=70 a=40 b=20 arm=On fader=-6 lo=C3
+@2 src=Strings var=Low_Section att=2500 rel=5000 a=50 pan=-25 arm=On fader=-60
+@3 src=Choir var=Ghost_Choir att=3000 rel=6000 a=60 pan=25 arm=On fader=-60
+@4 src=Bowed_Metal var=Bowed_Gong dark=60 a=65 arm=On fader=-60 hi=B2
+scale=Aeolian root=A rev_space=Hall rev_decay=8000 dly_sync=1/2 dly_feedback=30 dly_return=-14 tempo=66 morph_time=20000
+snap: @2 fader=-12
+snap: @2 fader=-12 @3 fader=-14 @4 fader=-14 rev_decay=14000
+snap: @1 fader=-16 @2 fader=-20 @3 fader=-12 @4 fader=-12 rev_decay=40000 rev_shimmer=70 dark=75
+
+== funeral-tape-suite | Funeral Tape Suite | Songs
+# A suite for a cassette funeral: monks, a tuba choir and struck plates over a sub drone, five snapshots from the procession to the empty grave.
+@1 src=Choir var=Low_Monks att=2000 rel=5000 a=50 arm=On fader=-9
+@2 src=Muted_Brass var=Tuba_Choir att=1200 rel=4000 a=40 pan=-20 arm=On fader=-60 hi=B3
+@3 src=Bowed_Metal var=Struck_Plate dark=55 a=55 pan=25 arm=On fader=-60 lo=C4
+@4 src=Abyss var=Sub_Drone dark=65 att=2000 rel=6000 a=20 arm=On fader=-12 hi=B2
+scale=Harmonic_Minor root=E rev_space=Cathedral rev_decay=12000 tape_machine=Cassette tape_drive=45 tape_hiss=10 dly_return=-60 tempo=60 morph_time=15000
+snap: @2 fader=-12
+snap: @2 fader=-12 @3 fader=-15
+snap: @1 fx1=Lo-fi fx1a=45 @2 fader=-14 @3 fader=-12 tape_drive=65
+snap: @1 fader=-60 @2 fader=-60 @3 fader=-16 @4 fader=-14 rev_decay=35000 rev_shimmer=60

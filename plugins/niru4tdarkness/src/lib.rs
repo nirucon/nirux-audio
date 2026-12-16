@@ -22,6 +22,8 @@ pub mod layout;
 pub mod loader;
 pub mod master;
 pub mod params;
+#[cfg(test)]
+mod preset_tests;
 pub mod snap;
 pub mod sources;
 #[cfg(test)]
@@ -46,7 +48,70 @@ use std::sync::Arc;
 
 pub use params::PARAMS;
 
-pub static FACTORY: &[&str] = &[include_str!("../presets/01-init.toml")];
+pub static FACTORY: &[&str] = &[
+    include_str!("../presets/01-init.toml"),
+    include_str!("../presets/02-abyssal-floor.toml"),
+    include_str!("../presets/03-leviathan-breath.toml"),
+    include_str!("../presets/04-black-glass-hymn.toml"),
+    include_str!("../presets/05-pressure-front.toml"),
+    include_str!("../presets/06-sub-cathedral.toml"),
+    include_str!("../presets/07-fathom-lines.toml"),
+    include_str!("../presets/08-wet-asphalt.toml"),
+    include_str!("../presets/09-last-train-home.toml"),
+    include_str!("../presets/10-smoke-above-the-bar.toml"),
+    include_str!("../presets/11-harmon-at-midnight.toml"),
+    include_str!("../presets/12-velvet-alibi.toml"),
+    include_str!("../presets/13-neon-undertow.toml"),
+    include_str!("../presets/14-detective-hour.toml"),
+    include_str!("../presets/15-bone-lantern.toml"),
+    include_str!("../presets/16-ash-procession.toml"),
+    include_str!("../presets/17-gong-of-the-drowned.toml"),
+    include_str!("../presets/18-seventh-circle-vigil.toml"),
+    include_str!("../presets/19-candle-throat.toml"),
+    include_str!("../presets/20-foundry-at-dusk.toml"),
+    include_str!("../presets/21-rust-liturgy.toml"),
+    include_str!("../presets/22-slow-machine-psalm.toml"),
+    include_str!("../presets/23-pressure-vessel.toml"),
+    include_str!("../presets/24-dead-factory-choir.toml"),
+    include_str!("../presets/25-monks-in-the-well.toml"),
+    include_str!("../presets/26-ghost-choir-loft.toml"),
+    include_str!("../presets/27-dirge-for-iron.toml"),
+    include_str!("../presets/28-whispering-nave.toml"),
+    include_str!("../presets/29-throat-of-the-mountain.toml"),
+    include_str!("../presets/30-bowed-cymbal-fog.toml"),
+    include_str!("../presets/31-water-rod-garden.toml"),
+    include_str!("../presets/32-struck-gong-tide.toml"),
+    include_str!("../presets/33-scraped-horizon.toml"),
+    include_str!("../presets/34-plate-bell-elegy.toml"),
+    include_str!("../presets/35-felt-and-ashes.toml"),
+    include_str!("../presets/36-night-felt-lullaby.toml"),
+    include_str!("../presets/37-worn-upright-room.toml"),
+    include_str!("../presets/38-vibes-after-hours.toml"),
+    include_str!("../presets/39-glass-bars-at-dawn.toml"),
+    include_str!("../presets/40-muffled-letters.toml"),
+    include_str!("../presets/41-low-section-lament.toml"),
+    include_str!("../presets/42-cello-in-the-cellar.toml"),
+    include_str!("../presets/43-tremolo-storm-far-off.toml"),
+    include_str!("../presets/44-sul-pont-frost.toml"),
+    include_str!("../presets/45-dark-divisi-requiem.toml"),
+    include_str!("../presets/46-night-walk-bass.toml"),
+    include_str!("../presets/47-deep-arco-floor.toml"),
+    include_str!("../presets/48-pizzicato-shadows.toml"),
+    include_str!("../presets/49-fingered-fog.toml"),
+    include_str!("../presets/50-rain-on-glass.toml"),
+    include_str!("../presets/51-distant-radio-tower.toml"),
+    include_str!("../presets/52-far-engine-night.toml"),
+    include_str!("../presets/53-cave-drip-vespers.toml"),
+    include_str!("../presets/54-night-wind-fields.toml"),
+    include_str!("../presets/55-cassette-ghosts.toml"),
+    include_str!("../presets/56-reel-memory.toml"),
+    include_str!("../presets/57-bounce-bench.toml"),
+    include_str!("../presets/58-song-kit-noir.toml"),
+    include_str!("../presets/59-song-kit-ritual.toml"),
+    include_str!("../presets/60-song-kit-drift.toml"),
+    include_str!("../presets/61-descent-in-four.toml"),
+    include_str!("../presets/62-funeral-tape-suite.toml"),
+];
 
 pub const INFO: PluginInfo = PluginInfo {
     name: "NIRU4TDARKNESS",
