@@ -724,6 +724,10 @@ pub fn key(ev: &KeyEvent, shared: &Shared) -> bool {
     if ev.ctrl || ev.alt {
         return false;
     }
+    // The standalone app's keys first (its LIVE page reuses 1-4 and P).
+    if crate::STANDALONE.load(Ordering::Acquire) && crate::ui_app::key(ev, shared) {
+        return true;
+    }
     // F1..F8 recall a snapshot, Shift stores (keysyms 0xffbe..0xffc5).
     if (0xffbe..=0xffc5).contains(&ev.sym) {
         act(Act::Snap((ev.sym - 0xffbe) as usize), ev.shift, shared);
