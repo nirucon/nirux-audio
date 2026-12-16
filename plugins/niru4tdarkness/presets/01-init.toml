@@ -1,0 +1,6 @@
+# The plain starting point: one armed track of Abyss, the others waiting.
+name = "Init"
+category = "Init"
+
+[params]
+t1_arm = "On"

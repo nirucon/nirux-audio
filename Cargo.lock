@@ -189,6 +189,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f69bdf7e634dc76798adc292ebd4f6e8e125cde6843a264fe398c52c3f7e8541"
 
 [[package]]
+name = "niru4tdarkness"
+version = "0.25.0"
+dependencies = [
+ "libc",
+ "niruaudio",
+ "niruio",
+ "nirumasterlab-core",
+]
+
+[[package]]
 name = "niruaudio"
 version = "0.25.0"
 dependencies = [

@@ -1,0 +1,25 @@
+[package]
+name = "niru4tdarkness"
+description = "NIRU 4T DARKNESS: a four-track dark composing instrument (deep sources, a cassette four-track console, snapshots and bounce) and a standalone app for the NIRUX desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "niru4tdarkness"
+path = "src/bin/niru4tdarkness.rs"
+
+[dependencies]
+niruaudio = { workspace = true, features = ["engines"] }
+niruio = { path = "../../crates/niruio" }
+libc = "0.2"
+
+[dev-dependencies]
+niruaudio = { workspace = true, features = ["snap", "engines"] }
+# Its BS.1770 loudness meter, for the factory loudness test.
+nirumasterlab-core = { path = "../../crates/nirumasterlab-core" }
