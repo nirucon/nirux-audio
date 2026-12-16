@@ -15,6 +15,8 @@ budget nirumaster 10 20
 budget nirumasterlab 10 20
 # NIRUDAMB is six instruments and a master bus in one plugin.
 budget nirudamb 25 35
+# NIRU 4T DARKNESS is four instruments and a master bus in one plugin.
+budget niru4tdarkness 25 35
 
 # fix SLUG Param VALUE    hold a parameter in every instance the gate makes.
 # NIRUSTRIP gives every new instance its own console unit (its tolerances)
@@ -23,7 +25,7 @@ fix nirustrip Unit 1
 
 # wow-delay SLUG...       plugins whose sound rides a modulated delay (tape and
 #                         vinyl wow) around a few samples: not a latency to report.
-wow-delay nirulofi nirudamb
+wow-delay nirulofi nirudamb niru4tdarkness
 
 # Switches that change the route or the whole model with a short crossfade
 # by design (the step they leave is the change itself, not a fault).
@@ -42,3 +44,16 @@ no-click nirumood:Unison
 # NIRUDAMB patches and scenes are whole new sounds, crossfaded by design.
 no-click nirudamb:Patch
 no-click nirudamb:Scene
+# NIRU 4T DARKNESS: snapshots, sources, variants, octaves, effect kinds, the
+# tape machine and the reverb space are new sounds or pitches, crossfaded by design.
+no-click niru4tdarkness:Snapshot
+no-click niru4tdarkness:Track * Source
+no-click niru4tdarkness:Track * Variant
+no-click niru4tdarkness:Track * Octave
+no-click niru4tdarkness:Track * Tune
+no-click niru4tdarkness:Track * FX 1
+no-click niru4tdarkness:Track * FX 2
+no-click niru4tdarkness:Tape Machine
+no-click niru4tdarkness:Reverb Space
+no-click niru4tdarkness:Scale
+no-click niru4tdarkness:Root

@@ -172,6 +172,12 @@ case "${1:-list}" in
     else
       printf '· ffmpeg not found: NIRUSAMPLE loads WAV, FLAC, Ogg, MP3 and AIFF\n'
     fi
+    # NIRU 4T DARKNESS: the standalone app.
+    if [[ -x "$HOME/.local/bin/niru4tdarkness" ]]; then
+      printf '✓ NIRU 4T DARKNESS app installed (%s)\n' "$HOME/.local/bin/niru4tdarkness"
+    else
+      printf '✗ NIRU 4T DARKNESS app missing from ~/.local/bin; run nirux extras install nirux-audio again\n'; ok=0
+    fi
     # NIRUMASTERLAB: the app, MP3 encoding and playback.
     if [[ -x "$HOME/.local/bin/nirumasterlab" ]]; then
       printf '✓ NIRUMASTERLAB app installed (%s)\n' "$HOME/.local/bin/nirumasterlab"

@@ -218,3 +218,63 @@ fn panic_stops_everything() {
     let (_, _, p) = render(&mut f, &s, 0.3, &[], &tr);
     assert!(p[0] < 1e-6, "{p:?}");
 }
+
+#[test]
+fn bounce_records_the_chosen_tracks_into_one_and_frees_the_others() {
+    let (mut f, s, h) = four(48000.0);
+    for t in 0..2 {
+        s.set(tp(t, T_ARM), 1.0);
+    }
+    s.set(BOUNCE_LEN, 0.0); // one bar
+    s.set(BOUNCE_TO, 3.0);
+    s.set(BOUNCE_FROM, 1.0);
+    s.set(BOUNCE_FROM + 1, 1.0);
+    s.set(BOUNCE_FROM + 2, 0.0);
+    s.set(BOUNCE_FROM + 3, 0.0);
+    let tr = Transport {
+        playing: true,
+        tempo: 120.0,
+        beats: Some(0.5),
+        tsig: Some((4, 4)),
+        ..Default::default()
+    };
+    // The meters give the loader the tempo and the rate.
+    render(&mut f, &s, 0.1, &[], &tr);
+    sset(&s, scope::BOUNCE_REQ, 1.0);
+    crate::bounce::service(&s, &h);
+    assert_eq!(sget(&s, scope::BOUNCE_STATE), crate::bounce::ST_PREPARE);
+    // A note held through the bar (2 s at 120 BPM), the host moving on.
+    let mut pos = 0.5;
+    for i in 0..((4.2 * 48000.0) as usize / 256) {
+        let t = Transport {
+            beats: Some(pos),
+            ..tr
+        };
+        let first = [on(0, 57, 0.9, 0)];
+        let notes: &[Note] = if i == 0 { &first } else { &[] };
+        render(&mut f, &s, 256.0 / 48000.0, notes, &t);
+        pos += 256.0 / 48000.0 * 2.0;
+    }
+    crate::bounce::service(&s, &h);
+    assert_eq!(
+        sget(&s, scope::BOUNCE_STATE),
+        crate::bounce::ST_DONE,
+        "{}",
+        s.status.lock().unwrap()
+    );
+    let text = s.string(STR_BOUNCE + 3);
+    let a = crate::bounce::decode(&text).expect("a bounce");
+    assert_eq!(a.loop_beats, 4.0);
+    assert_eq!(a.start_beat, 4.0, "from the next bar line");
+    assert!((a.len() as f32 - 96000.0).abs() < 2.0, "{}", a.len());
+    assert!(a.data.l.iter().any(|x| x.abs() > 1e-3), "it holds sound");
+    assert_eq!(s.get(tp(3, T_SOURCE)), SRC_TAPE as f32);
+    assert_eq!(s.get(tp(0, T_MUTE)), 1.0);
+    assert_eq!(s.get(tp(1, T_MUTE)), 1.0);
+    assert_eq!(s.get(tp(0, T_ARM)), 0.0);
+    // Kept in the state and back after loading it.
+    let st = niruaudio::plugin::save_state::<crate::Niru4T>(&s);
+    let s2 = shared();
+    assert!(niruaudio::plugin::load_state::<crate::Niru4T>(&s2, &st));
+    assert_eq!(s2.string(STR_BOUNCE + 3), text);
+}

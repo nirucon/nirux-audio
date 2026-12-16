@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="case" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a2827"/>
+      <stop offset="1" stop-color="#121213"/>
+    </linearGradient>
+    <linearGradient id="window" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2b1d10"/>
+      <stop offset="1" stop-color="#140d07"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="44" fill="url(#case)"/>
+  <rect x="8.5" y="8.5" width="239" height="239" rx="43.5" fill="none" stroke="#ffffff" stroke-opacity="0.08"/>
+  <!-- the tape window with two reels -->
+  <rect x="40" y="34" width="176" height="64" rx="10" fill="url(#window)" stroke="#000" stroke-opacity="0.6" stroke-width="2"/>
+  <g fill="none" stroke="#d6ccb8" stroke-width="5">
+    <circle cx="86" cy="66" r="19"/>
+    <circle cx="170" cy="66" r="19"/>
+  </g>
+  <g fill="#d6ccb8">
+    <circle cx="86" cy="66" r="5"/>
+    <circle cx="170" cy="66" r="5"/>
+  </g>
+  <path d="M86 85 C110 92 146 92 170 85" fill="none" stroke="#6b4a2a" stroke-width="3"/>
+  <!-- four fader slots, four caps at different levels -->
+  <g fill="#050506">
+    <rect x="58" y="118" width="8" height="104" rx="4"/>
+    <rect x="102" y="118" width="8" height="104" rx="4"/>
+    <rect x="146" y="118" width="8" height="104" rx="4"/>
+    <rect x="190" y="118" width="8" height="104" rx="4"/>
+  </g>
+  <g fill="#c4beb4">
+    <rect x="48" y="180" width="28" height="16" rx="3"/>
+    <rect x="92" y="140" width="28" height="16" rx="3"/>
+    <rect x="136" y="196" width="28" height="16" rx="3"/>
+    <rect x="180" y="156" width="28" height="16" rx="3"/>
+  </g>
+  <circle cx="44" cy="224" r="6" fill="#d43e2e"/>
+</svg>

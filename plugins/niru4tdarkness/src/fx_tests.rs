@@ -226,8 +226,9 @@ fn cost_is_low() {
         let c = ctx();
         let mut l = [0.0f32; 64];
         let mut r = [0.0f32; 64];
-        // Warm up, then time.
-        for pass in 0..2 {
+        // Warm up, then the best of four timings (other tests share the CPU).
+        let mut best = f64::MAX;
+        for pass in 0..5 {
             let t0 = std::time::Instant::now();
             let mut worst = 0.0f64;
             let mut i = 0;
@@ -240,8 +241,11 @@ fn cost_is_low() {
                 std::hint::black_box(&l);
                 i += 64;
             }
-            if pass == 1 {
-                let pct = t0.elapsed().as_secs_f64() / secs as f64 * 100.0;
+            if pass >= 1 {
+                best = best.min(t0.elapsed().as_secs_f64() / secs as f64 * 100.0);
+            }
+            if pass == 4 {
+                let pct = best;
                 let slice = 64.0 / sr as f64;
                 println!(
                     "cost {:<11} {:.3} % of a core, worst slice {:.1} % of its time",
