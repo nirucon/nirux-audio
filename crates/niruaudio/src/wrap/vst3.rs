@@ -146,8 +146,8 @@ pub fn factory<P: Plugin>() -> *mut c_void {
 // parameter per controller after their own (ids from MIDI_BASE, so a
 // plugin's own ids never move), and `process` turns changes of those back
 // into the notes CLAP delivers directly: NoteKind::Cc for CC 0 to 127
-// (AllOff for 120, sound off, and 123, notes off) and NoteKind::Bend for pitch bend. Effects
-// list none.
+// (AllOff for 120, sound off, and 123, notes off) and NoteKind::Bend for pitch bend. Note
+// effects (`Plugin::note_output`) list them too; other effects list none.
 
 /// The id of the first hidden controller parameter.
 const MIDI_BASE: ParamID = 0x0010_0000;
@@ -159,7 +159,7 @@ const MIDI_BEND: usize = 129;
 const MIDI_PROGRAM: usize = 130;
 
 fn midi_slots<P: Plugin>() -> usize {
-    if P::kind() == PluginKind::Instrument {
+    if P::kind() == PluginKind::Instrument || P::note_output() {
         MIDI_SLOTS
     } else {
         0

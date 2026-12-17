@@ -201,7 +201,11 @@ impl Engine {
                 NoteKind::Off { key, .. } | NoteKind::Choke { key } => {
                     self.held[key as usize & 127] = false;
                 }
-                NoteKind::AllOff { .. } => self.held = [false; 128],
+                NoteKind::AllOff { .. } => {
+                    // The host's panic ends what NIRUOMEN plays too.
+                    self.held = [false; 128];
+                    self.all_off(nt.offset);
+                }
                 _ => {}
             }
             if thru && self.out.len() < OUT_MAX {

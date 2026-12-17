@@ -13,6 +13,11 @@ use std::sync::Arc;
 
 pub const BLOCK: usize = 256;
 
+/// Stereo audio, left and right.
+pub type Stereo = (Vec<f32>, Vec<f32>);
+/// Notes at sample times.
+pub type Timed = Vec<(u64, Note)>;
+
 pub struct Unit<P: Plugin> {
     pub p: P,
     pub s: Arc<Shared>,
@@ -36,11 +41,11 @@ impl<P: Plugin> Unit<P> {
             data = p.data.clone();
         }
         for kv in set {
-            let (k, v) = kv.split_once('=').unwrap_or_else(|| panic!("{kv}: key=value"));
+            let (k, v) = kv
+                .split_once('=')
+                .unwrap_or_else(|| panic!("{kv}: key=value"));
             let i = find(params, k).unwrap_or_else(|| panic!("no parameter {k}"));
-            values[i] = params[i]
-                .parse(v)
-                .unwrap_or_else(|| panic!("{k} = {v}"));
+            values[i] = params[i].parse(v).unwrap_or_else(|| panic!("{k} = {v}"));
         }
         s.apply(&values, "rack", false);
         if let (Some(d), true) = (data, P::presets_load_data()) {
@@ -82,13 +87,13 @@ impl<P: Plugin> Unit<P> {
     /// audio and the notes the plugin sent (at sample times).
     pub fn render(
         &mut self,
-        input: Option<&(Vec<f32>, Vec<f32>)>,
+        input: Option<&Stereo>,
         events: &[(u64, Note)],
         secs: f32,
         play_secs: f32,
         bpm: f64,
         mut hook: impl FnMut(usize, &Self),
-    ) -> ((Vec<f32>, Vec<f32>), Vec<(u64, Note)>) {
+    ) -> (Stereo, Timed) {
         let n = (secs * self.sr) as usize;
         let play = (play_secs * self.sr) as usize;
         let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
@@ -163,10 +168,7 @@ pub fn read_events(path: &Path) -> Vec<(u64, Note)> {
         let key: u8 = f[3].parse().unwrap();
         let vel: f32 = f[4].parse().unwrap();
         let kind = if f[2] == "on" {
-            NoteKind::On {
-                key,
-                velocity: vel,
-            }
+            NoteKind::On { key, velocity: vel }
         } else {
             NoteKind::Off { key, velocity: 0.0 }
         };
@@ -201,9 +203,11 @@ pub fn write_midi(path: &Path, ev: &[(u64, Note)], bpm: f64, sr: f32) {
     let mut last = 0u32;
     for (t, n) in ev {
         let (st, a, b) = match n.kind {
-            NoteKind::On { key, velocity } => {
-                (0x90, key, (velocity * 127.0).round().clamp(1.0, 127.0) as u8)
-            }
+            NoteKind::On { key, velocity } => (
+                0x90,
+                key,
+                (velocity * 127.0).round().clamp(1.0, 127.0) as u8,
+            ),
             NoteKind::Off { key, .. } => (0x80, key, 0),
             _ => continue,
         };
@@ -298,8 +302,11 @@ pub fn cli<P: Plugin>() {
     }
     let preset = if preset == "-" { "" } else { preset.as_str() };
     let mut u = Unit::<P>::new(sr, preset, &values);
-    let (secs, play, bpm): (f32, f32, f64) =
-        (secs.parse().unwrap(), play.parse().unwrap(), bpm.parse().unwrap());
+    let (secs, play, bpm): (f32, f32, f64) = (
+        secs.parse().unwrap(),
+        play.parse().unwrap(),
+        bpm.parse().unwrap(),
+    );
     let mut todo: Vec<(usize, String)> = at
         .into_iter()
         .map(|(t, kv)| ((t * sr) as usize, kv))

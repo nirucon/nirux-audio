@@ -23,7 +23,11 @@ fn main() {
         }
         let after = nirumasterlab_core::offline::integrated(&l, &r, sr as u32);
         let secs = l.len() as f32 / sr;
-        let name = Path::new(f).file_name().unwrap().to_string_lossy().to_string();
+        let name = Path::new(f)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
         let line = format!(
             "{name:54} {:>2}:{:02}  {after:6.1} LUFS  peak {:6.1} dBFS\n",
             secs as u32 / 60,
