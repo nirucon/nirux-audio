@@ -1,0 +1,37 @@
+format = "nirux-audio-state 1"
+plugin = "io.github.nirucon.nirudecay"
+version = "0.27.0"
+preset = "Init"
+modified = "1"
+string.loop = ""
+string.origin = ""
+data = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[params]
+capture = 1
+auto = "Every start"
+length_mode = "Bars"
+bars = "4 bars"
+seconds = 13334.889
+decay = 77.72759
+erosion = "Minutes"
+minutes = "20 min"
+passes = "4"
+freeze = 1
+reset = 1
+rewind = 0
+character = "Wax Acetate"
+flaking = 127.4962
+wobble = 137.31163
+hiss = 162.96648
+fade = 94.822975
+sag = 196.05925
+collapse = 164.77391
+grit = 189.38702
+print = 91.70749
+overdub = 94.01695
+dry = -18.660618
+loop = -16.41282
+play = "Always"
+output = -20.987352
+keep = 0

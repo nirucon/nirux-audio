@@ -1,0 +1,15 @@
+name = "Vigil in Aeolian"
+category = "Ambient"
+# D minor, very slow: long melody notes over two-bar chords and a held tonic.
+
+[params]
+root = "D"
+mel_rate = "2 bars"
+mel_rest = 35
+tie = 40
+chd_rate = "4 bars"
+bas_rate = "2 bars"
+ped_on = "On"
+ped_rate = "8 bars"
+silence = 25
+cycle = "32 bars"

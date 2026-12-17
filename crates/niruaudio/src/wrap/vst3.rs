@@ -191,6 +191,63 @@ fn midi_note(slot: usize, value: f64, offset: u32) -> Option<Note> {
     })
 }
 
+/// An outgoing note as a VST3 event: note on and off, and controllers
+/// (all notes off) as legacy MIDI CC output events.
+fn note_event(n: &Note) -> Option<Event> {
+    // SAFETY: Event is plain data; every field the host reads is set.
+    let mut e: Event = unsafe { std::mem::zeroed() };
+    e.busIndex = 0;
+    e.sampleOffset = n.offset as int32;
+    e.flags = 0;
+    let ch = (n.channel & 15) as int16;
+    let cc = |e: &mut Event, number: u8, value: u8| {
+        e.r#type = Event_::EventTypes_::kLegacyMIDICCOutEvent as uint16;
+        e.__field0.midiCCOut = LegacyMIDICCOutEvent {
+            controlNumber: number & 127,
+            channel: ch as i8,
+            value: (value & 127) as i8,
+            value2: 0,
+        };
+    };
+    match n.kind {
+        NoteKind::On { key, velocity } => {
+            e.r#type = Event_::EventTypes_::kNoteOnEvent as uint16;
+            e.__field0.noteOn = NoteOnEvent {
+                channel: ch,
+                pitch: (key & 127) as int16,
+                tuning: 0.0,
+                velocity: velocity.clamp(0.0, 1.0),
+                length: 0,
+                noteId: -1,
+            };
+        }
+        NoteKind::Off { key, velocity } => {
+            e.r#type = Event_::EventTypes_::kNoteOffEvent as uint16;
+            e.__field0.noteOff = NoteOffEvent {
+                channel: ch,
+                pitch: (key & 127) as int16,
+                velocity: velocity.clamp(0.0, 1.0),
+                noteId: -1,
+                tuning: 0.0,
+            };
+        }
+        NoteKind::Choke { key } => {
+            e.r#type = Event_::EventTypes_::kNoteOffEvent as uint16;
+            e.__field0.noteOff = NoteOffEvent {
+                channel: ch,
+                pitch: (key & 127) as int16,
+                velocity: 0.0,
+                noteId: -1,
+                tuning: 0.0,
+            };
+        }
+        NoteKind::AllOff { sound } => cc(&mut e, if sound { 120 } else { 123 }, 0),
+        NoteKind::Cc(number, v) => cc(&mut e, number, (v.clamp(0.0, 1.0) * 127.0).round() as u8),
+        _ => return None,
+    }
+    Some(e)
+}
+
 fn midi_default(slot: usize) -> f64 {
     if slot == MIDI_BEND {
         0.5
@@ -350,8 +407,14 @@ impl<P: Plugin> IComponentTrait for Vst3Plugin<P> {
             } else {
                 1 + P::aux_outputs().len() as int32
             }
-        } else if media_type == MediaTypes_::kEvent as MediaType && input && instrument {
-            1
+        } else if media_type == MediaTypes_::kEvent as MediaType {
+            // Notes in for instruments and note generators, notes out for
+            // note generators (`Plugin::note_output`).
+            if input {
+                (instrument || P::note_output()) as int32
+            } else {
+                P::note_output() as int32
+            }
         } else {
             0
         }
@@ -372,7 +435,14 @@ impl<P: Plugin> IComponentTrait for Vst3Plugin<P> {
         b.direction = dir;
         if media_type == MediaTypes_::kEvent as MediaType {
             b.channelCount = 16;
-            copy_wstring("Notes", &mut b.name);
+            copy_wstring(
+                if dir == BusDirections_::kInput as BusDirection {
+                    "Notes"
+                } else {
+                    "Notes out"
+                },
+                &mut b.name,
+            );
             b.busType = BusTypes_::kMain as BusType;
             b.flags = BusInfo_::BusFlags_::kDefaultActive as uint32;
             return kResultOk;
@@ -543,7 +613,10 @@ impl<P: Plugin> IAudioProcessorTrait for Vst3Plugin<P> {
         kResultOk
     }
 
-    unsafe fn setProcessing(&self, _state: TBool) -> tresult {
+    unsafe fn setProcessing(&self, state: TBool) -> tresult {
+        if state == 0 {
+            (*self.audio.get()).instance.stop_processing();
+        }
         kResultOk
     }
 
@@ -740,6 +813,16 @@ impl<P: Plugin> IAudioProcessorTrait for Vst3Plugin<P> {
             transport,
             &mut evs,
         );
+        // Notes the plugin made (a MIDI generator).
+        if P::note_output() {
+            if let Some(list) = ComRef::from_raw(d.outputEvents) {
+                for n in audio.instance.out_notes.iter() {
+                    if let Some(mut e) = note_event(n) {
+                        list.addEvent(&mut e);
+                    }
+                }
+            }
+        }
         if !d.outputs.is_null() {
             (*d.outputs).silenceFlags = if status == Status::Silent {
                 (1 << n_out) - 1

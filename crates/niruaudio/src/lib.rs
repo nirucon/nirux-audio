@@ -19,10 +19,13 @@ pub mod engines;
 pub mod filebrowse;
 pub mod files;
 pub mod gui;
+pub mod music;
 pub mod param;
 pub mod plugin;
 pub mod preset;
 pub mod preview;
+#[cfg(feature = "snap")]
+pub mod rack;
 pub mod shared;
 pub mod wav;
 pub mod wrap;

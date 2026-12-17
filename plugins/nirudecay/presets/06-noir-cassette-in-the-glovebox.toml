@@ -1,0 +1,10 @@
+name = "Noir Cassette in the Glovebox"
+category = "Cassette"
+# A cassette left in a hot car: flutter, hiss and a narrow, dull middle.
+
+[params]
+character = "Worn Cassette"
+bars = "2 bars"
+minutes = "5 min"
+wobble = 120
+hiss = 110

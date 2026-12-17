@@ -1,0 +1,9 @@
+name = "Follow My Hand"
+category = "Live"
+# Hold a chord on the input: chords and bass take it, the melody follows.
+
+[params]
+follow = "Chord"
+thru = "Off"
+chd_rate = "1 bar"
+bas_rate = "1/2"

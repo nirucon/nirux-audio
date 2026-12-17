@@ -1,0 +1,13 @@
+name = "Rite of the Iron Choir"
+category = "Industrial"
+# Octatonic chords changing often over a fixed drone: for a choir pad.
+
+[params]
+root = "D#"
+scale = "Octatonic"
+mel_on = "Off"
+chd_rate = "1 bar"
+change = 85
+size = "4 notes"
+ped_on = "On"
+drone = "Tonic and fifth"

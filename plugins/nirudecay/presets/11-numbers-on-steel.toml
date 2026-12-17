@@ -1,0 +1,13 @@
+name = "Numbers on Steel"
+category = "Wire"
+# Only the loop: five seconds on wire, gritty, falling apart over 32 passes.
+
+[params]
+character = "Steel Wire"
+length_mode = "Seconds"
+seconds = 5000
+erosion = "Passes"
+passes = "32"
+grit = 160
+flaking = 140
+dry = -60

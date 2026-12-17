@@ -1,0 +1,8 @@
+name = "Ash Sermon"
+category = "Song tools"
+# A fixed, worn state for a voice or a lead: Manual at 35 percent.
+
+[params]
+bars = "4 bars"
+erosion = "Manual"
+decay = 35

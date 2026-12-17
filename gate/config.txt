@@ -57,3 +57,6 @@ no-click niru4tdarkness:Tape Machine
 no-click niru4tdarkness:Reverb Space
 no-click niru4tdarkness:Scale
 no-click niru4tdarkness:Root
+# NIRUDECAY: a new medium glides in over 0.3 s, but its flake map is
+# another one (a new place for the gaps) by design.
+no-click nirudecay:Character

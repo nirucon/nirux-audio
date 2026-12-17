@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.26.0, thirty-three plugins and the NIRUMASTERLAB, NIRUDAMB and NIRU 4T DARKNESS apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.27.0, thirty-five plugins and the NIRUMASTERLAB, NIRUDAMB and NIRU 4T DARKNESS apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 
@@ -45,6 +45,8 @@ tracks and mixes.
 | [NIRUKEYS](#nirukeys) | Keyboard instruments: modelled grand and upright piano, a sampled grand (optional download), tine and reed electric pianos, tonewheel organ with a rotary speaker, and tape choir, strings and flute | CLAP, VST3 (instrument) |
 | [NIRUDAMB](#nirudamb) | Dark ambient scene console: six layered channels (drones, choirs, strings, brass, metal, sub, textures, your samples, the input) and PULSE, a dark rhythm channel, morphing scenes and set lists, played live from a keyboard or a laptop in a DAW or as a standalone app | App, CLAP, VST3 (instrument) |
 | [NIRU 4T DARKNESS](#niru-4t-darkness) | Four-track composing instrument: eleven deep sources (abyss, choir, bowed metal, felt piano, vibraphone, strings, muted brass, upright bass, wavetables, tape loops, atmospheres), a cassette console with a huge reverb and tape delay, morphing snapshots and four-track bounce, in a DAW or as a standalone app | App, CLAP, VST3 (instrument) |
+| [NIRUDECAY](#nirudecay) | A captured loop that wears out pass by pass, like an old tape loop, until only a ghost remains: four media, minutes or passes, generation loss, kept in the project | CLAP, VST3 |
+| [NIRUOMEN](#niruomen) | Slow generative composer: dark melodies, voice-led chords, a bass line and a pedal tone in a key, as MIDI on four channels, seeded and reproducible | CLAP, VST3 (MIDI effect) |
 
 Every plugin has presets grouped by use, A/B compare, your own presets, and
 no latency unless it says so (NIRUVOC's resonance suppressor, NIRUMASTER's
@@ -876,6 +878,49 @@ channels 3/4 to 9/10 (tracks 1 to 4) to their own tracks. Keys in the
 editor: D the deck, 1 to 4 the tracks, M master, S snapshots, P play,
 F1 to F8 recall a snapshot (Shift stores), X mutate, Escape panic.
 
+
+## NIRUDECAY
+
+![NIRUDECAY](docs/screenshots/nirudecay.png)
+
+A loop that wears out. NIRUDECAY captures a few bars (or up to 32 free
+seconds) of its input and plays them again and again, and every pass is
+more worn than the last: the highs go first, then the level, the oxide
+flakes off in gaps that grow, the speed wavers and sags, hiss rises from
+under it, the stereo folds to one tired channel and the medium starts to
+grit, until a ghost is left. Capture by hand or when the transport
+starts; let it wear over 1 to 60 minutes of playing or 2 to 256 passes, or
+set and automate the Decay yourself. Freeze, Rewind and Reset (back to the
+loop as captured). Four media of its own: Ferric Loop, Worn Cassette, Wax
+Acetate and Steel Wire. Print writes each worn pass back onto the loop for
+true generation loss; Overdub records what you play onto it. The loop and
+its wear are saved with the project. The screen shows the loop as a ring
+and unrolled, as captured and as it plays now, with the worn spots, the
+pass count and the time left. 18 presets such as The Last Hymn on Tape,
+Noir Cassette in the Glovebox, Confession on Wax, Wire from the Front,
+Generation Loss and Furnace Loop.
+[Notes](plugins/nirudecay/NOTES.md)
+
+## NIRUOMEN
+
+![NIRUOMEN](docs/screenshots/niruomen.png)
+
+A composer for slow, dark music, as MIDI for the instruments after it.
+NIRUOMEN writes a melody, chords, a bass line and a pedal tone in a key
+(18 scales, most of them dark: Aeolian, Phrygian, Locrian, harmonic and
+Hungarian minor, Double harmonic, Octatonic, Whole-tone and more), each on
+its own MIDI channel. Notes last bars; there are rests and long silences;
+phrases return and change (Memory and Vary); chords are voice-led. Degree
+weights, Leap, Range, Tie and Humanize shape it. It follows the song
+(host clock) or runs at its own tempo, and the same seed always plays the
+same music, so a locate lands in the same phrase; Lock repeats one cycle.
+Follow lets the notes you play set the root or the whole chord, Hold
+freezes it, and it never leaves a note hanging. The screen shows four bars
+played and four to come. A CLAP note effect and a VST3 MIDI effect; how to
+route it to four instruments in REAPER is in the notes. 16 presets such as
+Vigil in Aeolian, Procession of the Hooded, Rain on the Detective, Rite of
+the Iron Choir and Follow My Hand.
+[Notes](plugins/niruomen/NOTES.md)
 
 ## NIRUMASTERLAB
 

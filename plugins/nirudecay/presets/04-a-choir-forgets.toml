@@ -1,0 +1,11 @@
+name = "A Choir Forgets"
+category = "Tape loops"
+# Eight bars of voices slowly folding to one dull channel over fifteen minutes.
+
+[params]
+bars = "8 bars"
+minutes = "15 min"
+wobble = 80
+collapse = 140
+fade = 120
+hiss = 70

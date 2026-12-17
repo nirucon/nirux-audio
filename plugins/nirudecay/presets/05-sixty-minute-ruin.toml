@@ -1,0 +1,7 @@
+name = "Sixty-Minute Ruin"
+category = "Tape loops"
+# One loop for a whole side: an hour from fresh to a ghost.
+
+[params]
+bars = "4 bars"
+minutes = "60 min"

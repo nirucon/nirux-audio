@@ -1,0 +1,11 @@
+name = "Machine Hall Memory"
+category = "Generation"
+# One bar of machinery printed over and over on a cassette until it is rust.
+
+[params]
+character = "Worn Cassette"
+bars = "1 bar"
+erosion = "Passes"
+passes = "48"
+print = 40
+grit = 150

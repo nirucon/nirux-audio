@@ -1,0 +1,13 @@
+name = "Sermon in a Dead Tongue"
+category = "Industrial"
+# Dark five, low melody in half notes, nothing but the root below.
+
+[params]
+root = "F"
+scale = "Dark five"
+mel_oct = "3"
+mel_rate = "1/2"
+chd_on = "Off"
+ped_on = "On"
+humanize = 50
+silence = 40

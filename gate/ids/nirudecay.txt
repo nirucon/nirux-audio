@@ -1,0 +1,27 @@
+0	Capture	0	1	1
+1	Auto Capture	0	2	1
+2	Length Mode	0	1	1
+3	Bars	0	5	1
+4	Seconds	500	32000	0
+5	Decay	0	100	0
+6	Erosion	0	2	1
+7	Minutes	0	10	1
+8	Passes	0	14	1
+9	Freeze	0	1	1
+10	Reset	0	1	1
+11	Rewind	0	1	1
+12	Character	0	3	1
+13	Flaking	0	200	0
+14	Wobble	0	200	0
+15	Hiss	0	200	0
+16	Fade	0	200	0
+17	Sag	0	200	0
+18	Collapse	0	200	0
+19	Grit	0	200	0
+20	Print	0	100	0
+21	Overdub	0	100	0
+22	Dry	-60	6	0
+23	Loop	-60	6	0
+24	Play	0	1	1
+25	Output	-24	12	0
+26	Keep Loop	0	1	1

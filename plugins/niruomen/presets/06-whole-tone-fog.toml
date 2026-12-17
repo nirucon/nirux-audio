@@ -1,0 +1,14 @@
+name = "Whole-Tone Fog"
+category = "Ambient"
+# Whole-tone drift with no home: soft velocities, wide range.
+
+[params]
+root = "F#"
+scale = "Whole-tone"
+range = "12"
+mel_vel = 43
+chd_vel = 35
+bas_on = "Off"
+ped_on = "On"
+drone = "Octaves"
+humanize = 45

@@ -1,0 +1,12 @@
+name = "Pedal and Ash"
+category = "Drone"
+# Only a pedal and a bass: the root held for eight bars, bass on two.
+
+[params]
+mel_on = "Off"
+chd_on = "Off"
+bas_rate = "2 bars"
+bas_rest = 40
+ped_on = "On"
+ped_rate = "8 bars"
+drone = "Octaves"

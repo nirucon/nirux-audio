@@ -1,0 +1,11 @@
+name = "Rust on the Capstan"
+category = "Tape loops"
+# A worn machine: the pitch sags and wobbles more on every one of 24 passes.
+
+[params]
+bars = "2 bars"
+erosion = "Passes"
+passes = "24"
+wobble = 150
+sag = 160
+grit = 140

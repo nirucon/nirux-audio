@@ -1,0 +1,11 @@
+name = "The Tape in the Flooded Cellar"
+category = "Cassette"
+# Water damage: the oxide comes off in sheets within three minutes.
+
+[params]
+character = "Worn Cassette"
+bars = "4 bars"
+minutes = "3 min"
+flaking = 170
+sag = 130
+fade = 140

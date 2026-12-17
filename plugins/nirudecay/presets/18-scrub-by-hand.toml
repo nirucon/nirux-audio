@@ -1,0 +1,7 @@
+name = "Scrub by Hand"
+category = "Song tools"
+# Manual: automate Decay in the song to wear the loop and bring it back.
+
+[params]
+erosion = "Manual"
+decay = 0

@@ -146,7 +146,7 @@ unsafe extern "C" fn factory_create<P: Plugin>(
             activate: Some(plugin_activate::<P>),
             deactivate: Some(plugin_deactivate::<P>),
             start_processing: Some(plugin_start),
-            stop_processing: Some(plugin_stop),
+            stop_processing: Some(plugin_stop::<P>),
             reset: Some(plugin_reset::<P>),
             process: Some(plugin_process::<P>),
             get_extension: Some(plugin_extension::<P>),
@@ -314,7 +314,10 @@ unsafe extern "C" fn plugin_start(_: *const clap_plugin) -> bool {
     true
 }
 
-unsafe extern "C" fn plugin_stop(_: *const clap_plugin) {}
+unsafe extern "C" fn plugin_stop<P: Plugin>(p: *const clap_plugin) {
+    let w = wrapper::<P>(p);
+    (*w.audio.get()).instance.stop_processing();
+}
 
 unsafe extern "C" fn plugin_reset<P: Plugin>(p: *const clap_plugin) {
     let w = wrapper::<P>(p);
@@ -466,6 +469,63 @@ unsafe fn write_edits(
     }
 }
 
+/// One outgoing note as a CLAP note event (or a MIDI event for
+/// controllers and all notes off).
+unsafe fn push_note(
+    list: *const clap_output_events,
+    push: unsafe extern "C" fn(*const clap_output_events, *const clap_event_header) -> bool,
+    n: &Note,
+) {
+    let header = |size: usize, type_: u16| clap_event_header {
+        size: size as u32,
+        time: n.offset,
+        space_id: CLAP_CORE_EVENT_SPACE_ID,
+        type_,
+        flags: 0,
+    };
+    let note = |type_: u16, key: u8, velocity: f32| clap_event_note {
+        header: header(std::mem::size_of::<clap_event_note>(), type_),
+        note_id: -1,
+        port_index: 0,
+        channel: (n.channel & 15) as i16,
+        key: (key & 127) as i16,
+        velocity: velocity.clamp(0.0, 1.0) as f64,
+    };
+    let midi = |data: [u8; 3]| clap_event_midi {
+        header: header(std::mem::size_of::<clap_event_midi>(), CLAP_EVENT_MIDI),
+        port_index: 0,
+        data,
+    };
+    let ch = n.channel & 15;
+    match n.kind {
+        NoteKind::On { key, velocity } => {
+            let e = note(CLAP_EVENT_NOTE_ON, key, velocity);
+            push(list, &e.header);
+        }
+        NoteKind::Off { key, velocity } => {
+            let e = note(CLAP_EVENT_NOTE_OFF, key, velocity);
+            push(list, &e.header);
+        }
+        NoteKind::Choke { key } => {
+            let e = note(CLAP_EVENT_NOTE_OFF, key, 0.0);
+            push(list, &e.header);
+        }
+        NoteKind::AllOff { sound } => {
+            let e = midi([0xb0 | ch, if sound { 120 } else { 123 }, 0]);
+            push(list, &e.header);
+        }
+        NoteKind::Cc(cc, v) => {
+            let e = midi([
+                0xb0 | ch,
+                cc & 127,
+                (v.clamp(0.0, 1.0) * 127.0).round() as u8,
+            ]);
+            push(list, &e.header);
+        }
+        _ => {}
+    }
+}
+
 unsafe extern "C" fn plugin_process<P: Plugin>(
     p: *const clap_plugin,
     process: *const clap_process,
@@ -584,6 +644,15 @@ unsafe extern "C" fn plugin_process<P: Plugin>(
                 };
                 push(list, &ev.header);
             });
+        }
+    }
+    // Notes the plugin made (a MIDI generator), after the values above:
+    // the host wants its output events in time order.
+    if P::note_output() && !pr.out_events.is_null() {
+        if let Some(push) = (*pr.out_events).try_push {
+            for n in audio.instance.out_notes.iter() {
+                push_note(pr.out_events, push, n);
+            }
         }
     }
     // The plugin changed saved data itself (a MIDI learn): ask for a
@@ -749,7 +818,11 @@ impl<P: Plugin> NotePortsExt<P> {
             get: Some(Self::get),
         };
     unsafe extern "C" fn count(_: *const clap_plugin, is_input: bool) -> u32 {
-        (is_input && P::kind() == PluginKind::Instrument) as u32
+        if is_input {
+            (P::kind() == PluginKind::Instrument || P::note_output()) as u32
+        } else {
+            P::note_output() as u32
+        }
     }
     unsafe extern "C" fn get(
         p: *const clap_plugin,
@@ -765,7 +838,7 @@ impl<P: Plugin> NotePortsExt<P> {
         i.id = 0;
         i.supported_dialects = CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI;
         i.preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
-        copy_str(&mut i.name, "Notes");
+        copy_str(&mut i.name, if is_input { "Notes" } else { "Notes out" });
         true
     }
 }

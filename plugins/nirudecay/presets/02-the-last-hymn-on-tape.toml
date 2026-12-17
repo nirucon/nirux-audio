@@ -1,0 +1,9 @@
+name = "The Last Hymn on Tape"
+category = "Tape loops"
+# A splice loop of four bars wearing out over eight minutes: highs, then level, then the oxide.
+
+[params]
+bars = "4 bars"
+minutes = "8 min"
+wobble = 110
+hiss = 90

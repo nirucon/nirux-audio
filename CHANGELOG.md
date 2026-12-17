@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.27.0 (2026-12-17)
+
+- New effect NIRUDECAY (`nirudecay`, CLAP and VST3): time-based
+  disintegration. A captured loop (by hand, or when the transport starts;
+  1/2 to 16 bars on the grid or 0.5 to 32 free seconds) plays on and
+  wears a little on every pass, like a tape loop eroding, until only a
+  ghost remains: high loss, level loss, oxide flakes that grow into gaps,
+  wow, flutter and drift, pitch sag, a rising noise floor, stereo
+  collapse and saturation. Four media of its own (Ferric Loop, Worn
+  Cassette, Wax Acetate, Steel Wire). The wear runs over 1 to 60 minutes
+  of playing or 2 to 256 passes, or is set by hand and automated; Freeze,
+  Rewind and Reset. Print writes each worn pass back onto the loop
+  (generation loss), Overdub records the input onto it. Seamless loop
+  seams, a DC blocker, soft ceilings on every write and a safety limiter.
+  The loop audio and its wear are kept in the project (up to 32 s of
+  stereo, written by a helper thread). 18 presets.
+- New MIDI effect NIRUOMEN (`niruomen`, CLAP note effect and VST3 MIDI
+  effect): a slow generative composer. Melody, voice-led chords, bass and
+  a pedal tone in a key (18 scales), each on its own MIDI channel; notes
+  in bars, rests and long silences, phrases that return and change
+  (Memory, Vary), degree weights, Leap, Range, Tie, Humanize. Host or free
+  clock, seeded and reproducible (a locate lands in the same phrase,
+  Lock repeats a cycle, a New Seed button), Follow root or chord from the
+  input, Thru, Hold. It ends every note it started when the transport
+  stops or jumps, on Run off, on a change that moves what plays and on
+  bypass. The screen shows four bars played and four to come. 16 presets.
+- The plugin kit can send notes: `Plugin::note_output` and
+  `Plugin::take_notes`, a note output port in CLAP and an event output
+  bus in VST3. The kit tracks every note a plugin sent and ends those
+  still sounding when processing stops, the plugin is reset or
+  deactivated.
+- Shared music helpers (`niruaudio::music`): scales, note names, seeds and
+  the seeded hash, used by NIRUDAMB (its golden fingerprints are
+  unchanged), NIRUDRONE's engine and NIRUOMEN.
+- Listening renders: `niruaudio::rack` (feature `snap`) runs one plugin
+  offline with a preset, settings, notes in and out as text or MIDI
+  files; `rack_*` examples for NIRUOMEN, NIRUDECAY, NIRUKEYS and NIRU 4T
+  DARKNESS chain them in steps, and NIRUMASTERLAB's `level` example
+  levels the results to one loudness.
+
 ## 0.26.0 (2026-12-16)
 
 - New instrument and app NIRU 4T DARKNESS (`niru4tdarkness`, CLAP and

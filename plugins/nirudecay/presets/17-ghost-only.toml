@@ -1,0 +1,8 @@
+name = "Ghost Only"
+category = "Song tools"
+# What remains: the loop alone at 85 percent, held there.
+
+[params]
+erosion = "Manual"
+decay = 85
+dry = -60

@@ -1,0 +1,13 @@
+name = "Bass and Bones"
+category = "Live"
+# A walking bass and a sparse high melody for a drum machine to sit on.
+
+[params]
+scale = "Aeolian"
+chd_on = "Off"
+bas_rate = "1/4"
+walk = "Walking"
+bas_rest = 30
+mel_oct = "5"
+mel_rest = 55
+cycle = "8 bars"

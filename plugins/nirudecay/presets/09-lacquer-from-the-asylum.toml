@@ -1,0 +1,11 @@
+name = "Lacquer from the Asylum"
+category = "Wax"
+# A disc played sixteen times too often: eccentric wobble, skips that grow.
+
+[params]
+character = "Wax Acetate"
+bars = "2 bars"
+erosion = "Passes"
+passes = "16"
+flaking = 160
+wobble = 140

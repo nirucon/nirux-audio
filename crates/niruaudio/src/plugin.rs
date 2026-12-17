@@ -376,11 +376,28 @@ pub trait Plugin: Send + 'static {
     fn frame_rate(_shared: &Shared) -> u32 {
         0
     }
+    /// Whether the plugin sends notes (a MIDI generator, since 0.27): it
+    /// gets a note input and a note output (a CLAP note port, a VST3 event
+    /// bus) and hands its notes over in `take_notes`. Its audio still
+    /// passes through `process`. The kit keeps track of the notes it sent
+    /// and ends every one still sounding when the host resets, stops or
+    /// deactivates the plugin, so a generator never leaves a note hanging.
+    fn note_output() -> bool {
+        false
+    }
+    /// The notes the last `process` call made, in time order, with
+    /// offsets into that call's slice. Called right after every `process`
+    /// (plugins with `note_output` only). Never allocate here.
+    fn take_notes(&mut self, _out: &mut dyn FnMut(Note)) {}
     /// Whether this plugin is also built as LV2 (plugins that load files
     /// are CLAP and VST3 only: LV2 keeps the editor and the sound apart).
     fn lv2() -> bool {
-        // Instruments and plugins with extra outputs are CLAP and VST3.
-        Self::kind() == PluginKind::Effect && Self::aux_outputs().is_empty() && !Self::sidechain()
+        // Instruments, note generators and plugins with extra outputs are
+        // CLAP and VST3.
+        Self::kind() == PluginKind::Effect
+            && Self::aux_outputs().is_empty()
+            && !Self::sidechain()
+            && !Self::note_output()
     }
     /// How long the plugin sounds after its input stops, in samples
     /// (u32::MAX: forever, e.g. a frozen reverb).
@@ -473,6 +490,86 @@ pub struct Instance<P: Plugin> {
     pv: Option<Box<crate::preview::Clip>>,
     pv_pos: usize,
     pv_quit: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// The notes of the last `process_full` (`Plugin::note_output`), with
+    /// offsets into the host's block, for the wrapper to send.
+    pub out_notes: Vec<Note>,
+    /// Keys sent on and not yet off, one bit per key and channel.
+    sounding: [u128; 16],
+    /// End every sounding note at the start of the next block (the host
+    /// reset, stopped or deactivated the plugin).
+    flush: bool,
+}
+
+/// The capacity of `Instance::out_notes`: more notes in one block are
+/// dropped (never note-offs for sounding keys: see `push_out`).
+pub const OUT_NOTES_MAX: usize = 4096;
+
+/// Add a note to the outgoing list, keeping `sounding` right: a key that
+/// sounds is ended before it starts again, an off for a key that does not
+/// sound is dropped, all notes off ends each sounding key of its channel
+/// first. Allocation-free (the list keeps its capacity).
+fn push_out(out: &mut Vec<Note>, sounding: &mut [u128; 16], n: Note) {
+    let ch = (n.channel & 15) as usize;
+    let room = |out: &Vec<Note>| out.len() < out.capacity();
+    match n.kind {
+        NoteKind::On { key, .. } => {
+            let bit = 1u128 << (key & 127);
+            if sounding[ch] & bit != 0 {
+                if !room(out) {
+                    return;
+                }
+                out.push(Note {
+                    offset: n.offset,
+                    kind: NoteKind::Off { key, velocity: 0.0 },
+                    channel: n.channel,
+                });
+                sounding[ch] &= !bit;
+            }
+            // Keep room for this note's off.
+            if out.len() + 2 <= out.capacity() {
+                out.push(n);
+                sounding[ch] |= bit;
+            }
+        }
+        NoteKind::Off { key, .. } | NoteKind::Choke { key } => {
+            let bit = 1u128 << (key & 127);
+            if sounding[ch] & bit != 0 && room(out) {
+                out.push(n);
+                sounding[ch] &= !bit;
+            }
+        }
+        NoteKind::AllOff { .. } => {
+            end_channel(out, sounding, ch, n.offset);
+            if room(out) {
+                out.push(n);
+            }
+        }
+        _ => {
+            if room(out) {
+                out.push(n);
+            }
+        }
+    }
+}
+
+/// Note-offs for every key of channel `ch` that sounds.
+fn end_channel(out: &mut Vec<Note>, sounding: &mut [u128; 16], ch: usize, offset: u32) {
+    let mut bits = sounding[ch];
+    while bits != 0 {
+        let key = bits.trailing_zeros() as u8;
+        bits &= bits - 1;
+        if out.len() >= out.capacity() {
+            // Keep the rest marked: they end in the next block.
+            sounding[ch] = bits | (1u128 << key);
+            return;
+        }
+        out.push(Note {
+            offset,
+            kind: NoteKind::Off { key, velocity: 0.0 },
+            channel: ch as u8,
+        });
+    }
+    sounding[ch] = 0;
 }
 
 impl<P: Plugin> Drop for Instance<P> {
@@ -507,6 +604,22 @@ impl<P: Plugin> Instance<P> {
             pv: None,
             pv_pos: 0,
             pv_quit: None,
+            out_notes: Vec::with_capacity(if P::note_output() { OUT_NOTES_MAX } else { 0 }),
+            sounding: [0; 16],
+            flush: false,
+        }
+    }
+
+    /// Whether notes sent by the plugin still sound.
+    pub fn notes_sounding(&self) -> bool {
+        self.sounding.iter().any(|b| *b != 0)
+    }
+
+    /// The host stopped processing (CLAP `stop_processing`, VST3
+    /// `setProcessing(false)`): sounding notes end in the next block.
+    pub fn stop_processing(&mut self) {
+        if self.notes_sounding() {
+            self.flush = true;
         }
     }
 
@@ -539,6 +652,7 @@ impl<P: Plugin> Instance<P> {
     pub fn deactivate(&mut self) {
         self.plugin = None;
         self.stop_worker();
+        self.stop_processing();
     }
 
     pub fn reset(&mut self) {
@@ -546,6 +660,7 @@ impl<P: Plugin> Instance<P> {
             p.reset();
         }
         self.silent_for = 0;
+        self.stop_processing();
     }
 
     /// Process `n` samples from `inputs` to `outputs` (1 or 2 channels each;
@@ -588,6 +703,13 @@ impl<P: Plugin> Instance<P> {
         // Current values (editor changes land in the atomics).
         for (i, v) in self.values.iter_mut().enumerate() {
             *v = shared.get(i);
+        }
+        self.out_notes.clear();
+        if self.flush {
+            self.flush = false;
+            for ch in 0..16 {
+                end_channel(&mut self.out_notes, &mut self.sounding, ch, 0);
+            }
         }
         let Some(plugin) = self.plugin.as_mut() else {
             for o in outputs {
@@ -677,6 +799,13 @@ impl<P: Plugin> Instance<P> {
             };
             if self.aux.is_empty() {
                 plugin.process(&self.values, &ctx, l, r);
+                if P::note_output() {
+                    let (out, sounding) = (&mut self.out_notes, &mut self.sounding);
+                    plugin.take_notes(&mut |mut nt: Note| {
+                        nt.offset = (nt.offset as usize).min(len - 1) as u32 + start as u32;
+                        push_out(out, sounding, nt);
+                    });
+                }
             } else {
                 // A fixed array: no allocation on the audio thread.
                 let count = (self.aux.len() / 2).min(16);
@@ -782,7 +911,7 @@ impl<P: Plugin> Instance<P> {
             shared.restart.store(true, Ordering::Release);
         }
         let loud = in_peak[0].max(in_peak[1]).max(out_peak[0]).max(out_peak[1]);
-        if loud > 1e-6 || !notes.is_empty() {
+        if loud > 1e-6 || !notes.is_empty() || !self.out_notes.is_empty() {
             m.activity.fetch_add(1, Ordering::Relaxed);
             self.silent_for = 0;
         } else {
@@ -792,6 +921,7 @@ impl<P: Plugin> Instance<P> {
         if self.silent_for > (self.sample_rate * 2.0) as usize
             && !P::self_noise(&self.values)
             && !plugin.busy()
+            && !self.sounding.iter().any(|b| *b != 0)
             && !shared.preview.playing.load(Ordering::Acquire)
         {
             Status::Silent

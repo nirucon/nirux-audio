@@ -1,0 +1,13 @@
+name = "Procession of the Hooded"
+category = "Ambient"
+# Phrygian, a walking bass in half bars under slow chords.
+
+[params]
+root = "E"
+scale = "Phrygian"
+mel_rate = "1 bar"
+bas_rate = "1/2"
+walk = "Walking"
+chd_rate = "2 bars"
+change = 70
+memory = 70

@@ -28,19 +28,9 @@ pub const MODES: [&str; 10] = [
     "Dark five",
 ];
 
-/// Semitones of each mode from its root (ascending, first 0).
-pub const MODE_STEPS: [&[u8]; 10] = [
-    &[0, 2, 3, 5, 7, 8, 10],
-    &[0, 2, 3, 5, 7, 9, 10],
-    &[0, 1, 3, 5, 7, 8, 10],
-    &[0, 1, 3, 5, 6, 8, 10],
-    &[0, 2, 3, 5, 7, 8, 11],
-    &[0, 1, 4, 5, 7, 8, 10],
-    &[0, 2, 3, 6, 7, 8, 11],
-    &[0, 1, 4, 5, 7, 8, 11],
-    &[0, 1, 3, 4, 6, 7, 9, 10],
-    &[0, 1, 5, 7, 8],
-];
+/// Semitones of each mode from its root: the shared table (since 0.27
+/// in `niruaudio::music`, whose first ten scales are these modes).
+pub use niruaudio::music::SCALE_STEPS as MODE_STEPS;
 
 /// Chord voicings, in scale steps above (and below) the key's own note.
 pub const CHORDS: [&str; 8] = [
@@ -64,71 +54,8 @@ pub const MAX_MAP: usize = 4;
 /// darker neighbours).
 const DRIFT_STEPS: [(i8, u32); 6] = [(0, 8), (3, 4), (-2, 4), (-3, 2), (1, 2), (-1, 2)];
 
-/// A root and a mode.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Scale {
-    pub root: u8,
-    pub mode: usize,
-}
-
-impl Scale {
-    pub fn new(root: usize, mode: usize) -> Scale {
-        Scale {
-            root: (root % 12) as u8,
-            mode: mode.min(MODES.len() - 1),
-        }
-    }
-
-    fn steps(&self) -> &'static [u8] {
-        MODE_STEPS[self.mode]
-    }
-
-    /// Whether note `n` (any octave) is in the scale.
-    pub fn contains(&self, n: i32) -> bool {
-        let pc = (n - self.root as i32).rem_euclid(12) as u8;
-        self.steps().contains(&pc)
-    }
-
-    /// The scale note nearest `n` (a tie goes down: darker).
-    pub fn snap(&self, n: i32) -> i32 {
-        for d in 0..12 {
-            if self.contains(n - d) {
-                return n - d;
-            }
-            if self.contains(n + d) {
-                return n + d;
-            }
-        }
-        n
-    }
-
-    /// Scale degree (index into the mode, counted across octaves) of a
-    /// scale note `n`.
-    pub fn degree(&self, n: i32) -> i32 {
-        let rel = n - self.root as i32;
-        let oct = rel.div_euclid(12);
-        let pc = rel.rem_euclid(12) as u8;
-        let st = self.steps();
-        let i = st.iter().position(|s| *s == pc).unwrap_or(0) as i32;
-        oct * st.len() as i32 + i
-    }
-
-    /// The note of scale degree `d`.
-    pub fn note(&self, d: i32) -> i32 {
-        let st = self.steps();
-        let len = st.len() as i32;
-        self.root as i32 + d.div_euclid(len) * 12 + st[d.rem_euclid(len) as usize] as i32
-    }
-
-    /// Scale steps in an octave.
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    pub fn len(&self) -> usize {
-        self.steps().len()
-    }
-}
+/// A root and a mode (shared since 0.27).
+pub use niruaudio::music::Scale;
 
 /// What KEY does to a key (from the parameters, once a block).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -246,13 +173,8 @@ pub fn drift_bars(amount: f32) -> u64 {
     (32.0 - 24.0 * amount.clamp(0.0, 1.0)).round().max(8.0) as u64
 }
 
-/// A 32-bit hash of a seed and a counter (splitmix).
-pub fn hash(seed: u32, j: u64) -> u32 {
-    let mut z = (seed as u64) << 32 ^ j.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    (z ^ (z >> 31)) as u32
-}
+/// A 32-bit hash of a seed and a counter (shared since 0.27).
+pub use niruaudio::music::hash;
 
 /// Roman numeral of a drift move for the displays ("i", "iv", "VI"...).
 pub fn degree_name(shift: i8) -> &'static str {
@@ -371,8 +293,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_modes_are_the_first_shared_scales() {
+        assert_eq!(&MODES[..], &niruaudio::music::SCALE_NAMES[..MODES.len()]);
+    }
+
+    #[test]
     fn modes_are_ascending_and_start_on_the_root() {
-        for (m, st) in MODE_STEPS.iter().enumerate() {
+        for (m, st) in MODE_STEPS.iter().take(MODES.len()).enumerate() {
             assert_eq!(st[0], 0, "{}", MODES[m]);
             assert!(
                 st.windows(2).all(|w| w[0] < w[1] && w[1] < 12),
@@ -380,7 +307,7 @@ mod tests {
                 MODES[m]
             );
         }
-        assert_eq!(MODES.len(), MODE_STEPS.len());
+        assert!(MODES.len() <= MODE_STEPS.len());
         assert_eq!(CHORDS.len(), CHORD_STEPS.len());
     }
 

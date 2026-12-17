@@ -1,0 +1,10 @@
+name = "Generation Loss"
+category = "Generation"
+# Every pass is printed back onto the loop: the wear compounds, copy of a copy.
+
+[params]
+bars = "2 bars"
+erosion = "Passes"
+passes = "32"
+print = 60
+decay = 10

@@ -1,0 +1,12 @@
+name = "Smoke and Minor Sixths"
+category = "Noir"
+# Dorian with five-note chords, gentle steps and a lot of memory.
+
+[params]
+root = "A"
+scale = "Dorian"
+size = "5 notes"
+leap = 15
+memory = 80
+vary = 20
+chd_len = 120

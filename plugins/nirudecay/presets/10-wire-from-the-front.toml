@@ -1,0 +1,8 @@
+name = "Wire from the Front"
+category = "Wire"
+# A wire spool: thin, honking, kinked and stretched over eight minutes.
+
+[params]
+character = "Steel Wire"
+bars = "4 bars"
+minutes = "8 min"

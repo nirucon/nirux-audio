@@ -1,0 +1,17 @@
+[package]
+name = "niruomen"
+description = "NIRUOMEN: a slow generative MIDI composer of dark melodies, chords, bass and pedal tones in a key, for the NIRUX desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+niruaudio.workspace = true
+
+[dev-dependencies]
+niruaudio = { workspace = true, features = ["snap"] }

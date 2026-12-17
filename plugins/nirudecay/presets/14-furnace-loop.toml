@@ -1,0 +1,11 @@
+name = "Furnace Loop"
+category = "Generation"
+# Death industrial: a bar on wire, printed hard and driven, sixteen passes to ash.
+
+[params]
+character = "Steel Wire"
+bars = "1 bar"
+erosion = "Passes"
+passes = "16"
+print = 70
+grit = 180

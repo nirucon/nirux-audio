@@ -1,0 +1,15 @@
+name = "Rain on the Detective"
+category = "Noir"
+# Harmonic minor in quarter-note steps for a lonely lead, chords on the bar.
+
+[params]
+root = "G"
+scale = "Harmonic minor"
+mel_rate = "1/4"
+mel_rest = 45
+mel_len = 70
+tie = 30
+chd_rate = "1 bar"
+bas_rate = "1/2"
+walk = "Root and fifth"
+cycle = "8 bars"

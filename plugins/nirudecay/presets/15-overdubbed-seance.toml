@@ -1,0 +1,10 @@
+name = "Overdubbed Seance"
+category = "Generation"
+# Keep playing into it: the input is recorded onto the loop as it wears.
+
+[params]
+character = "Worn Cassette"
+bars = "4 bars"
+minutes = "10 min"
+overdub = 45
+print = 30

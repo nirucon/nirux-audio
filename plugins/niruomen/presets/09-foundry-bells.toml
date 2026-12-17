@@ -1,0 +1,16 @@
+name = "Foundry Bells"
+category = "Industrial"
+# Double harmonic, eighth notes on the melody for a struck-metal pattern.
+
+[params]
+root = "C#"
+scale = "Double harmonic"
+mel_rate = "1/8"
+mel_len = 40
+mel_rest = 55
+tie = 0
+mel_oct = "5"
+chd_on = "Off"
+bas_rate = "1 bar"
+cycle = "8 bars"
+lock = "On"

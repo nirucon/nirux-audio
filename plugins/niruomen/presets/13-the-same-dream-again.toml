@@ -1,0 +1,10 @@
+name = "The Same Dream Again"
+category = "Drone"
+# Locked: the same eight bars on every cycle, a loop you can write over.
+
+[params]
+root = "E"
+lock = "On"
+cycle = "8 bars"
+memory = 60
+silence = 0

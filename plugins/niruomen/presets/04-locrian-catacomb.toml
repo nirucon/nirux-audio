@@ -1,0 +1,15 @@
+name = "Locrian Catacomb"
+category = "Ambient"
+# Locrian and low: sparse melody, four-note chords, a fifth pedal.
+
+[params]
+root = "B"
+scale = "Locrian"
+mel_oct = "3"
+mel_rest = 50
+chd_oct = "2"
+size = "4 notes"
+bas_oct = "1"
+ped_on = "On"
+drone = "Fifth"
+silence = 35

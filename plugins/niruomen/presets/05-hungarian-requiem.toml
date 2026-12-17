@@ -1,0 +1,13 @@
+name = "Hungarian Requiem"
+category = "Ambient"
+# Hungarian minor: leaps that ache, long ties, chords that rarely move.
+
+[params]
+root = "C"
+scale = "Hungarian minor"
+leap = 45
+tie = 35
+change = 35
+chd_rate = "4 bars"
+w4 = 80
+w7 = 60

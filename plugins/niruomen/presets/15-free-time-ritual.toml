@@ -1,0 +1,9 @@
+name = "Free-Time Ritual"
+category = "Live"
+# Its own clock at 40 BPM: runs with the transport stopped.
+
+[params]
+clock = "Free"
+tempo = "40 BPM"
+scale = "Phrygian dominant"
+ped_on = "On"

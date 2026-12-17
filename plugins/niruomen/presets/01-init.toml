@@ -1,0 +1,5 @@
+name = "Init"
+category = "Start"
+
+[params]
+# A minor, melody on channel 1, chords on 2, bass on 3; pedal off.

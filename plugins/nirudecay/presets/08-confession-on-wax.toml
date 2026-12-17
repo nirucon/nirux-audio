@@ -1,0 +1,10 @@
+name = "Confession on Wax"
+category = "Wax"
+# Eight free seconds cut to lacquer: a horn in the mids, crackle and long skips.
+
+[params]
+character = "Wax Acetate"
+length_mode = "Seconds"
+seconds = 8000
+minutes = "10 min"
+hiss = 120
