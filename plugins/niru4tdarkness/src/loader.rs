@@ -77,7 +77,7 @@ impl Hand {
 
     /// The loader puts new audio for track `t`.
     pub fn put(&self, t: usize, s: SampleRef) {
-        if let Ok(mut ib) = self.inbox.lock() {
+        if let Some(mut ib) = lock_soft(&self.inbox) {
             ib[t] = Some(s);
         }
     }
@@ -119,9 +119,27 @@ impl Hand {
 
     /// The loader frees what the audio thread gave back.
     fn empty_trash(&self) {
-        if let Ok(mut tr) = self.trash.lock() {
+        if let Some(mut tr) = lock_soft(&self.trash) {
             for x in tr.iter_mut() {
                 *x = None;
+            }
+        }
+    }
+}
+
+/// Lock a mutex the audio thread shares, for a thread other than the
+/// audio thread, without ever waiting in the kernel: it tries again after
+/// 100 us while the audio thread has it. Were this thread to block in
+/// `lock()`, the audio thread's unlock would have to wake it (a futex call
+/// on the audio thread, which the audio gate caught). None if a thread
+/// panicked with it.
+pub fn lock_soft<T>(m: &Mutex<T>) -> Option<std::sync::MutexGuard<'_, T>> {
+    loop {
+        match m.try_lock() {
+            Ok(g) => return Some(g),
+            Err(std::sync::TryLockError::Poisoned(_)) => return None,
+            Err(std::sync::TryLockError::WouldBlock) => {
+                std::thread::sleep(std::time::Duration::from_micros(100))
             }
         }
     }

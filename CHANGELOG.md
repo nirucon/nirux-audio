@@ -39,6 +39,10 @@
   files; `rack_*` examples for NIRUOMEN, NIRUDECAY, NIRUKEYS and NIRU 4T
   DARKNESS chain them in steps, and NIRUMASTERLAB's `level` example
   levels the results to one loudness.
+- NIRU 4T DARKNESS: the loader thread never waits in the kernel for the
+  hand-offs it shares with the audio thread (samples, old audio, bounce
+  buffers); it tries again after 100 us instead, so the audio thread
+  never has to wake it (a rare futex call the audio gate caught).
 
 ## 0.26.0 (2026-12-16)
 

@@ -249,7 +249,7 @@ pub fn service(shared: &Shared, hand: &Hand) {
     if req >= 0.5 {
         sset(shared, scope::BOUNCE_REQ, 0.0);
         if req >= 1.5 {
-            if let Ok(mut inb) = hand.bounce_in.lock() {
+            if let Some(mut inb) = crate::loader::lock_soft(&hand.bounce_in) {
                 inb.take();
             }
             hand.cancel.store(true, Ordering::Release);
@@ -259,7 +259,7 @@ pub fn service(shared: &Shared, hand: &Hand) {
             prepare(shared, hand);
         }
     }
-    let done = hand.bounce_out.lock().ok().and_then(|mut o| o.take());
+    let done = crate::loader::lock_soft(&hand.bounce_out).and_then(|mut o| o.take());
     if let Some(c) = done {
         if c.cancelled || c.pos == 0 {
             sset(shared, scope::BOUNCE_STATE, ST_IDLE);
@@ -307,7 +307,7 @@ fn prepare(shared: &Shared, hand: &Hand) {
         cancelled: false,
     });
     hand.cancel.store(false, Ordering::Release);
-    if let Ok(mut inb) = hand.bounce_in.lock() {
+    if let Some(mut inb) = crate::loader::lock_soft(&hand.bounce_in) {
         *inb = Some(c);
     }
     sset(shared, scope::BOUNCE_STATE, ST_PREPARE);
