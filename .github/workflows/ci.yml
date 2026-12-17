@@ -111,7 +111,7 @@ jobs:
           T=$(mktemp -d)
           R=$HOME
           HOME="$T" CARGO_HOME="$R/.cargo" RUSTUP_HOME="$R/.rustup" \
-            CARGO_TARGET_DIR="$PWD/target" bash ./install.sh --no-deps
+            CARGO_TARGET_DIR="$PWD/target" NIRUX_AUDIO_EXTERNAL=off bash ./install.sh --no-deps
           HOME="$T" "$T/.local/bin/nirux-audio" doctor
           HOME="$T" "$T/.local/bin/nirumasterlab" --version | grep -q NIRUMASTERLAB
           test -f "$T/.local/share/applications/nirumasterlab.desktop"
@@ -124,7 +124,9 @@ jobs:
           test ! -e "$T/.local/bin/nirumasterlab"
           test ! -e "$T/.local/share/applications/nirumasterlab.desktop"
       - name: Shell scripts
-        run: bash -n install.sh && bash -n uninstall.sh && bash -n tools/bundle.sh && bash -n bin/nirux-audio
+        run: |
+          bash -n install.sh && bash -n uninstall.sh && bash -n tools/bundle.sh && bash -n bin/nirux-audio
+          bash tests/external.sh
 
   msrv:
     # Cargo.toml declares rust-version 1.85, which is also Debian 13's rustc.

@@ -32,7 +32,7 @@ jobs:
           useradd -m tester
           D=$(ls -d "$PWD"/dist/*-x86_64-linux)
           chmod -R a+rX dist
-          runuser -u tester -- env HOME=/home/tester bash "$D/install.sh" --prebuilt "$D" --no-deps
+          runuser -u tester -- env HOME=/home/tester NIRUX_AUDIO_EXTERNAL=off bash "$D/install.sh" --prebuilt "$D" --no-deps
           runuser -u tester -- env HOME=/home/tester /home/tester/.local/bin/nirux-audio --version
           runuser -u tester -- env HOME=/home/tester /home/tester/.local/bin/nirumasterlab --version
           test -f /home/tester/.clap/NIRUTAPE.clap

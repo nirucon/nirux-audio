@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.27.0, thirty-five plugins and the NIRUMASTERLAB, NIRUDAMB and NIRU 4T DARKNESS apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.27.1, thirty-five plugins and the NIRUMASTERLAB, NIRUDAMB and NIRU 4T DARKNESS apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 
@@ -1324,6 +1324,46 @@ folder of each plugin are kept in `~/.config/nirux-audio/browser/`. Dragging
 files from a file manager onto the plugin window is not supported (the
 plugin window lives inside the DAW's window, which handles drops itself).
 
+## External plugins
+
+NIRUX AUDIO also installs a few free plugins by other authors and keeps
+them at a pinned version. They are third-party software, not NIRUX code:
+each comes unchanged from its authors' own Linux release, keeps its own
+name, look and license, and is not themed. Today there is one:
+
+| Plugin | What | License | Upstream |
+| --- | --- | --- | --- |
+| TONE3000 | NAM guitar and bass amp captures and IRs, browsed and downloaded from tone3000.com, as CLAP, VST3, LV2 and a standalone app | MIT | [tone-3000/tone3000-plugin](https://github.com/tone-3000/tone3000-plugin) |
+
+The installer (and so `nirux extras install nirux-audio` and every update)
+downloads the pinned release, checks its SHA-256 and that the archive holds
+only plain files in its own folder, and copies it to the places TONE3000's
+own installer uses: `~/.clap/TONE3000.clap`, `~/.vst3/TONE3000.vst3`,
+`~/.lv2/TONE3000.lv2`, the app `~/.local/bin/TONE3000` with a desktop entry
+and icon, and the factory presets in `~/.config/TONE3000/Presets/Factory`.
+A copy you installed by hand in the same places is taken over. A download
+that fails or does not match its checksum changes nothing and never stops
+the NIRUX AUDIO install; the next update tries again. Upstream's
+`install.sh` is not run (it may ask questions and install packages): the
+installer only warns when libcurl, ALSA or FreeType, which TONE3000 opens
+at run time, are missing.
+
+```text
+nirux-audio external list                the external plugins and their state
+nirux-audio external status [NAME]       installed, off, or installed by hand
+nirux-audio external install tone3000    install (or repair) it and turn it on
+nirux-audio external update              bring every one that is on to its pin
+nirux-audio external remove tone3000     remove it and turn it off
+```
+
+`remove` deletes only what NIRUX AUDIO installed: the plugin files, the app
+and its desktop entry, and the factory presets it copied. Your own TONE3000
+presets, its settings and its log in `~/.config/TONE3000` stay. A plugin
+you removed stays off on later updates (`~/.config/nirux-audio/external.conf`
+says `tone3000 off`) until `nirux-audio external install tone3000`. To skip
+all external plugins in one install, run it with `NIRUX_AUDIO_EXTERNAL=off`.
+`./uninstall.sh` removes them too, but leaves the choice as it was.
+
 ## Install
 
 NIRUX installs the prebuilt bundle from the GitHub release
@@ -1355,6 +1395,7 @@ nirux-audio list       the installed plugins and their formats
 nirux-audio doctor     check that a DAW will find them
 nirux-audio presets    open the folder with your own presets
 nirux-audio kits       NIRUBEAT and NIRUDRUMS kits from ~/Music/Drum-machines
+nirux-audio external   the third-party plugins it installs (TONE3000)
 nirux-audio --version
 ```
 
@@ -1436,3 +1477,8 @@ Holm, licensed under Creative Commons Attribution 3.0
 changed: 8 of the 16 velocity layers, converted to 16 bit, renamed and
 listed for NIRUKEYS (`tools/piano-pack.sh` makes it). Its README.txt carries
 the credit. No samples are in this repository or the plugin releases.
+
+TONE3000, installed by `nirux-audio external`, is third-party software by
+TONE3000 under the MIT license (https://github.com/tone-3000/tone3000-plugin).
+It is downloaded from its own releases and is not part of this repository
+or the NIRUX AUDIO releases.

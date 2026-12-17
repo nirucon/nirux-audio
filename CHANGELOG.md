@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.27.1 (2026-12-17)
+
+- External plugins: NIRUX AUDIO installs TONE3000 0.0.14 (third-party,
+  MIT, https://github.com/tone-3000/tone3000-plugin), a NAM guitar and bass
+  amp plugin (CLAP, VST3, LV2) and standalone app, from its authors'
+  release at a pinned version and SHA-256, for x86_64 and aarch64. It is
+  not NIRUX code and is installed unchanged. The installer downloads and
+  checks it, refuses archives with links or paths outside their folder,
+  takes over a copy installed by hand and never fails the NIRUX AUDIO
+  install over it (it warns and the next update tries again).
+- `nirux-audio external [list|status|install|update|remove]`. `remove`
+  deletes only what it installed (never your own TONE3000 presets, its
+  settings or log) and turns the plugin off, so updates leave it out;
+  `install` turns it on again. `NIRUX_AUDIO_EXTERNAL=off` skips all
+  external plugins in one install. `list` and `doctor` show them, and
+  warn when libcurl, ALSA or FreeType are missing.
+- `./uninstall.sh` also removes the external plugins it installed.
+- tests/external.sh tests the external plugin commands against a fake
+  release (in CI).
+
 ## 0.27.0 (2026-12-17)
 
 - New effect NIRUDECAY (`nirudecay`, CLAP and VST3): time-based

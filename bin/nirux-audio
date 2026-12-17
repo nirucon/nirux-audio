@@ -10,6 +10,9 @@
 #   nirux-audio piano [install|remove|status]
 #                             the samples of NIRUKEYS' Grand (sampled): the
 #                             Salamander Grand Piano, about 113 MB
+#   nirux-audio external [list|status|install NAME|update|remove NAME]
+#                             third-party plugins NIRUX AUDIO installs and
+#                             keeps up to date (TONE3000); remove turns one off
 set -euo pipefail
 VERSION="@VERSION@"
 PLUGINS=(@PLUGINS@)
@@ -112,6 +115,395 @@ piano_status() {
   fi
 }
 
+# External plugins: free third-party plugins that NIRUX AUDIO installs and
+# keeps at a pinned version for you, from their authors' own Linux release.
+# They are not NIRUX code and are not changed, rebranded or themed: each
+# keeps its own name, license and look. Each one is on by default;
+# `nirux-audio external remove NAME` turns it off (remembered in
+# external.conf, so updates leave it out) and `external install NAME` turns
+# it on again. NIRUX_AUDIO_EXTERNAL=off in the environment makes the
+# installer skip them all. Change a plugin's rows together.
+#
+# NAME VERSION ARCH SHA256 URL (the release archive for that architecture)
+EXTERNAL_PINS=(
+  "tone3000 0.0.14 x86_64 a498c699f5ad49574c9edd3654f91543d3735cdee40ffb05b201b00abb0adfae https://github.com/tone-3000/tone3000-plugin/releases/download/v0.0.14/TONE3000-v0.0.14-linux-x64.tar.gz"
+  "tone3000 0.0.14 aarch64 7f86fdfd2a7fdddda3d11de996f12702669911296a4ad41d411fb5227097dd4d https://github.com/tone-3000/tone3000-plugin/releases/download/v0.0.14/TONE3000-v0.0.14-linux-aarch64.tar.gz"
+)
+# NAME|TITLE|LICENSE|HOMEPAGE|WHAT
+EXTERNAL_INFO=(
+  "tone3000|TONE3000|MIT|https://github.com/tone-3000/tone3000-plugin|NAM guitar and bass amp captures and IRs from tone3000.com (CLAP, VST3, LV2 and a standalone app)"
+)
+EXTERNAL_STATE="$DATA/nirux-audio/external"
+EXTERNAL_CONF="$CONFIG/nirux-audio/external.conf"
+
+ext_names() {
+  local row
+  for row in "${EXTERNAL_INFO[@]}"; do printf '%s\n' "${row%%|*}"; done
+}
+# ext_info NAME FIELD (2 title, 3 license, 4 homepage, 5 what)
+ext_info() {
+  local row
+  for row in "${EXTERNAL_INFO[@]}"; do
+    [[ ${row%%|*} == "$1" ]] && { printf '%s' "$row" | cut -d'|' -f"$2"; return 0; }
+  done
+  return 1
+}
+ext_known() { ext_info "$1" 1 >/dev/null; }
+# ext_pin NAME: "VERSION SHA256 URL" for this computer's architecture.
+ext_pin() {
+  local row n v a s u arch
+  arch=$(uname -m)
+  for row in "${EXTERNAL_PINS[@]}"; do
+    read -r n v a s u <<<"$row"
+    [[ $n == "$1" && $a == "$arch" ]] && { printf '%s %s %s\n' "$v" "$s" "$u"; return 0; }
+  done
+  return 1
+}
+# on or off: off only after `external remove NAME` (or by hand in the file).
+ext_choice() {
+  local c
+  c=$(awk -v n="$1" '$1 == n {v = $2} END {print v}' "$EXTERNAL_CONF" 2>/dev/null || true)
+  [[ $c == off ]] && printf 'off\n' || printf 'on\n'
+}
+ext_set_choice() {
+  local name=$1 value=$2 tmp
+  mkdir -p "$(dirname "$EXTERNAL_CONF")"
+  tmp="$EXTERNAL_CONF.new.$$"
+  {
+    printf '# NIRUX AUDIO external plugins: NAME on|off. nirux-audio external remove NAME\n'
+    printf '# writes off (updates then leave it out); external install NAME writes on.\n'
+    awk -v n="$name" '!/^#/ && NF && $1 != n' "$EXTERNAL_CONF" 2>/dev/null || true
+    printf '%s %s\n' "$name" "$value"
+  } > "$tmp"
+  mv -f "$tmp" "$EXTERNAL_CONF"
+}
+# The record of what NIRUX AUDIO installed for NAME: version, sha256 and the
+# factory presets (by file name); the other paths are fixed per plugin.
+ext_record() { printf '%s/%s.installed' "$EXTERNAL_STATE" "$1"; }
+ext_recorded() { awk -v k="$2" '$1 == k {sub(/^[^ ]+ /, ""); print}' "$(ext_record "$1")" 2>/dev/null || true; }
+
+# Per plugin: the fixed places it is installed in (ext_NAME_targets), its
+# check that an unpacked release is complete (ext_NAME_check DIR) and the
+# copy (ext_NAME_copy DIR). Factory presets are handled apart, by name.
+ext_tone3000_targets() {
+  printf '%s\n' "$HOME/.clap/TONE3000.clap" "$HOME/.vst3/TONE3000.vst3" "$HOME/.lv2/TONE3000.lv2" \
+    "$HOME/.local/bin/TONE3000" "$DATA/applications/tone3000.desktop" "$DATA/icons/hicolor/512x512/apps/tone3000.png"
+}
+ext_tone3000_app() { printf '%s' "$HOME/.local/bin/TONE3000"; }
+ext_tone3000_presets() { printf '%s' "$CONFIG/TONE3000/Presets/Factory"; }
+ext_tone3000_check() {
+  [[ -f $1/TONE3000.clap && -f $1/TONE3000.vst3/Contents/$(uname -m)-linux/TONE3000.so &&
+    -f $1/TONE3000.lv2/manifest.ttl && -f $1/TONE3000 && -f $1/tone3000.png ]]
+}
+ext_tone3000_copy() {
+  local d=$1
+  ext_replace "$d/TONE3000.clap" "$HOME/.clap/TONE3000.clap" 0644 &&
+    ext_replace "$d/TONE3000.vst3" "$HOME/.vst3/TONE3000.vst3" &&
+    ext_replace "$d/TONE3000.lv2" "$HOME/.lv2/TONE3000.lv2" &&
+    ext_replace "$d/TONE3000" "$HOME/.local/bin/TONE3000" 0755 &&
+    ext_replace "$d/tone3000.png" "$DATA/icons/hicolor/512x512/apps/tone3000.png" 0644 || return 1
+  # The same desktop entry as TONE3000's own installer (Exec must be the
+  # absolute path: launchers do not search ~/.local/bin).
+  cat > "$d/tone3000.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=TONE3000
+Comment=Play NAM captures and IRs straight from TONE3000
+Exec=$HOME/.local/bin/TONE3000
+Icon=tone3000
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+StartupWMClass=TONE3000
+EOF
+  ext_replace "$d/tone3000.desktop" "$DATA/applications/tone3000.desktop" 0644
+}
+
+# Replace a file or folder in one step (a DAW that has the old plugin loaded
+# keeps it until it rescans), like install.sh does for the NIRUX plugins.
+ext_replace() {
+  local src=$1 dst=$2 mode=${3:-} dir new old
+  dir=$(dirname "$dst")
+  mkdir -p "$dir"
+  new="$dir/.$(basename "$dst").new.$$"
+  old="$dir/.$(basename "$dst").old.$$"
+  rm -rf -- "$new" "$old"
+  cp -r -- "$src" "$new" || return 1
+  if [[ -n $mode ]]; then chmod "$mode" "$new" || return 1; fi
+  if [[ -e $dst || -L $dst ]]; then mv -- "$dst" "$old" || return 1; fi
+  mv -- "$new" "$dst" || return 1
+  rm -rf -- "$old"
+}
+
+# Runtime libraries the plugin opens itself (TONE3000: libcurl for the tone
+# downloads, ALSA, FreeType) and libraries its app links to. Only warns.
+ext_libcheck() {
+  local name=$1 bin=$2 ldc="" cache="" c missing=() unresolved
+  for c in ldconfig /sbin/ldconfig /usr/sbin/ldconfig; do
+    if command -v "$c" >/dev/null 2>&1; then ldc=$c; break; fi
+  done
+  [[ -z $ldc ]] || cache=$("$ldc" -p 2>/dev/null || true)
+  if [[ -n $cache ]]; then
+    [[ $cache == *libcurl.so* || $cache == *libcurl-gnutls.so* ]] || missing+=("libcurl (tone downloads)")
+    [[ $cache == *libasound.so* ]] || missing+=("ALSA (libasound)")
+    [[ $cache == *libfreetype.so* ]] || missing+=("FreeType")
+  fi
+  if (( ${#missing[@]} )); then
+    printf '! %s: missing runtime libraries: %s (Debian: libcurl4 libasound2 libfreetype6; Arch: curl alsa-lib freetype2; Void: libcurl alsa-lib freetype)\n' \
+      "$(ext_info "$name" 2)" "$(IFS=,; printf '%s' "${missing[*]}" | sed 's/,/, /g')"
+  fi
+  if [[ -f $bin ]] && command -v ldd >/dev/null 2>&1; then
+    unresolved=$(ldd "$bin" 2>/dev/null | awk '/not found/ {print $1}' | paste -sd' ' || true)
+    [[ -z $unresolved ]] || printf '! %s: the app cannot find %s; it may not start until they are installed\n' "$(ext_info "$name" 2)" "$unresolved"
+  fi
+  return 0
+}
+
+# Is NAME installed by NIRUX AUDIO at the pinned version, with every file?
+ext_current() {
+  local name=$1 pin t
+  pin=$(ext_pin "$name") || return 1
+  [[ $(ext_recorded "$name" sha256) == "$(awk '{print $2}' <<<"$pin")" ]] || return 1
+  while IFS= read -r t; do [[ -e $t ]] || return 1; done < <("ext_${name}_targets")
+  return 0
+}
+
+# nirux-audio external install NAME [--from FILE]: download the pinned
+# release (or take FILE), check its SHA-256, check that the archive holds
+# only plain files and folders inside its one top folder, then copy it into
+# place over what is there (a copy installed by hand is taken over). Nothing
+# is copied on any failure.
+ext_install() {
+  local name=$1 from="" pin version sha url tmp top got avail list types p
+  shift
+  while [[ $# -gt 0 ]]; do
+    case $1 in
+      --from) from=${2:?--from needs a file}; shift 2 ;;
+      *) printf 'nirux-audio external install: unknown option %s\n' "$1" >&2; return 2 ;;
+    esac
+  done
+  local title
+  title=$(ext_info "$name" 2)
+  if ! pin=$(ext_pin "$name"); then
+    printf 'nirux-audio external: %s has no release for %s\n' "$title" "$(uname -m)" >&2
+    return 1
+  fi
+  read -r version sha url <<<"$pin"
+  if [[ -z $from ]] && ext_current "$name"; then
+    printf '✓ %s %s is installed and up to date\n' "$title" "$version"
+    return 0
+  fi
+  mkdir -p "$EXTERNAL_STATE"
+  avail=$(df -Pk "$EXTERNAL_STATE" | awk 'NR == 2 {print $4}')
+  if [[ -n $avail ]] && (( avail < 400000 )); then
+    printf 'nirux-audio external: %s needs about 400 MB free to install %s\n' "$EXTERNAL_STATE" "$title" >&2
+    return 1
+  fi
+  tmp=$(mktemp -d "$EXTERNAL_STATE/.install.XXXXXX")
+  EXT_TMP=$tmp
+  if [[ -n $from ]]; then
+    [[ -f $from ]] || { printf 'nirux-audio external: %s is not a file\n' "$from" >&2; return 1; }
+    cp -- "$from" "$tmp/release.tar.gz"
+  else
+    printf 'Downloading %s %s (third-party, %s)...\n' "$title" "$version" "$(ext_info "$name" 4)"
+    if command -v curl >/dev/null; then
+      local quiet=(-sS)
+      [[ -t 2 ]] && quiet=(--progress-bar)
+      curl -fL --retry 3 --connect-timeout 20 --max-time 900 "${quiet[@]}" -o "$tmp/release.tar.gz" "$url" || {
+        printf 'nirux-audio external: %s could not be downloaded; nothing changed\n' "$title" >&2; return 1; }
+    elif command -v wget >/dev/null; then
+      wget -q -T 60 -O "$tmp/release.tar.gz" "$url" || {
+        printf 'nirux-audio external: %s could not be downloaded; nothing changed\n' "$title" >&2; return 1; }
+    else
+      printf 'nirux-audio external: curl or wget is needed to download\n' >&2
+      return 1
+    fi
+  fi
+  got=$(sha256sum "$tmp/release.tar.gz" | awk '{print $1}')
+  if [[ $got != "$sha" ]]; then
+    printf 'nirux-audio external: %s checksum mismatch (got %s, pinned %s); nothing changed\n' "$title" "$got" "$sha" >&2
+    return 1
+  fi
+  # One top folder, plain files and folders only, no absolute paths or "..".
+  top=$(basename "$url" .tar.gz)
+  list=$(tar -tzf "$tmp/release.tar.gz" 2>/dev/null) || { printf 'nirux-audio external: %s is not a readable archive; nothing changed\n' "$title" >&2; return 1; }
+  # (Captured first: grep -q ending a pipe early would make pipefail lie.)
+  types=$(tar -tvzf "$tmp/release.tar.gz" | awk '{print substr($1, 1, 1)}' | sort -u)
+  if grep -qv '^[-d]$' <<<"$types" ||
+    awk -v t="$top/" 'index($0, t) != 1 {bad = 1} END {exit !bad}' <<<"$list" ||
+    grep -qE '(^|/)\.\.(/|$)' <<<"$list"; then
+    printf 'nirux-audio external: the %s archive holds unexpected files; nothing changed\n' "$title" >&2
+    return 1
+  fi
+  mkdir "$tmp/x"
+  tar -xzf "$tmp/release.tar.gz" -C "$tmp/x" --no-same-owner --no-same-permissions
+  if ! "ext_${name}_check" "$tmp/x/$top"; then
+    printf 'nirux-audio external: the %s release is incomplete for %s; nothing changed\n' "$title" "$(uname -m)" >&2
+    return 1
+  fi
+  if ! "ext_${name}_copy" "$tmp/x/$top"; then
+    printf 'nirux-audio external: %s could not be copied into place (see above); run nirux-audio external install %s again\n' "$title" "$name" >&2
+    return 1
+  fi
+  # Factory presets: the ones installed before (and any of the same names,
+  # from a copy installed by hand) are replaced; the user's own presets live
+  # beside the Factory folder and are never touched.
+  local pdir newrec
+  pdir=$("ext_${name}_presets")
+  newrec="$tmp/record"
+  {
+    printf 'version %s\n' "$version"
+    printf 'sha256 %s\n' "$sha"
+    printf 'license %s\n' "$(ext_info "$name" 3)"
+    printf 'homepage %s\n' "$(ext_info "$name" 4)"
+  } > "$newrec"
+  while IFS= read -r p; do
+    [[ -n $p && $p != */* ]] && rm -f -- "$pdir/$p"
+  done < <(ext_recorded "$name" preset)
+  if compgen -G "$tmp/x/$top/factory-presets/*" >/dev/null; then
+    mkdir -p "$pdir"
+    for p in "$tmp/x/$top"/factory-presets/*; do
+      [[ -f $p ]] || continue
+      cp -- "$p" "$pdir/"
+      printf 'preset %s\n' "$(basename "$p")" >> "$newrec"
+    done
+  fi
+  mkdir -p "$EXTERNAL_STATE"
+  mv -f -- "$newrec" "$(ext_record "$name")"
+  command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$DATA/applications" >/dev/null 2>&1 || true
+  command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t "$DATA/icons/hicolor" >/dev/null 2>&1 || true
+  printf '✓ %s %s installed (third-party, %s license, %s): CLAP, VST3, LV2 and the app %s\n' \
+    "$title" "$version" "$(ext_info "$name" 3)" "$(ext_info "$name" 4)" "$("ext_${name}_app")"
+  ext_libcheck "$name" "$("ext_${name}_app")"
+}
+
+# Remove what NIRUX AUDIO installed for NAME: its fixed files and the
+# factory presets it recorded. The plugin's own settings, logs and the
+# user's presets stay.
+ext_remove_files() {
+  local name=$1 t p pdir
+  while IFS= read -r t; do rm -rf -- "$t"; done < <("ext_${name}_targets")
+  pdir=$("ext_${name}_presets")
+  while IFS= read -r p; do
+    [[ -n $p && $p != */* ]] && rm -f -- "$pdir/$p"
+  done < <(ext_recorded "$name" preset)
+  rmdir -- "$pdir" 2>/dev/null || true
+  rm -f -- "$(ext_record "$name")"
+  rmdir -- "$EXTERNAL_STATE" 2>/dev/null || true
+  command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$DATA/applications" >/dev/null 2>&1 || true
+}
+
+ext_status_one() {
+  local name=$1 title pin version t missing=() rec
+  title=$(ext_info "$name" 2)
+  pin=$(ext_pin "$name") || { printf '· %s: no release for %s\n' "$title" "$(uname -m)"; return 0; }
+  version=${pin%% *}
+  rec=$(ext_record "$name")
+  if [[ -f $rec ]]; then
+    while IFS= read -r t; do [[ -e $t ]] || missing+=("$t"); done < <("ext_${name}_targets")
+    if (( ${#missing[@]} )); then
+      printf '! %s %s: managed, but %s is missing; nirux-audio external install %s repairs it\n' "$title" "$(ext_recorded "$name" version)" "${missing[0]}" "$name"
+    elif ! ext_current "$name"; then
+      printf '· %s %s: managed, %s is pinned; nirux-audio external update brings it\n' "$title" "$(ext_recorded "$name" version)" "$version"
+    else
+      printf '✓ %s %s: managed by NIRUX AUDIO (third-party, %s, %s)\n' "$title" "$version" "$(ext_info "$name" 3)" "$(ext_info "$name" 4)"
+    fi
+  elif [[ $(ext_choice "$name") == off ]]; then
+    printf '· %s %s: off (nirux-audio external install %s turns it on)\n' "$title" "$version" "$name"
+  elif [[ -e $("ext_${name}_targets" | head -1) ]]; then
+    printf '· %s: installed by hand, not managed; nirux-audio external install %s takes it over\n' "$title" "$name"
+  else
+    printf '· %s %s: not installed yet; nirux-audio external install %s\n' "$title" "$version" "$name"
+  fi
+}
+
+ext_usage() {
+  printf 'usage: nirux-audio external [list|status [NAME]|install NAME [--from FILE]|update [NAME] [--auto]|remove NAME|--all]\n' >&2
+}
+
+ext_command() {
+  local action=${1:-list} name rc=0 auto=0 names=() n
+  [[ $# -eq 0 ]] || shift
+  case $action in
+    list)
+      printf 'External plugins (third-party, not NIRUX code; installed from their own releases at a pinned version):\n'
+      while IFS= read -r n; do
+        printf '  %-10s %s, %s license, %s\n' "$(ext_info "$n" 2)" "$(ext_info "$n" 5)" "$(ext_info "$n" 3)" "$(ext_info "$n" 4)"
+        printf '             '; ext_status_one "$n"
+      done < <(ext_names)
+      ;;
+    status)
+      if [[ $# -gt 0 ]]; then
+        ext_known "$1" || { printf 'nirux-audio external: unknown plugin %s (nirux-audio external list)\n' "$1" >&2; return 2; }
+        ext_status_one "$1"
+      else
+        while IFS= read -r n; do ext_status_one "$n"; done < <(ext_names)
+      fi
+      ;;
+    install)
+      name=${1:-}; [[ -n $name ]] || { ext_usage; return 2; }
+      shift
+      ext_known "$name" || { printf 'nirux-audio external: unknown plugin %s (nirux-audio external list)\n' "$name" >&2; return 2; }
+      ext_install "$name" "$@" || rc=$?
+      ext_cleanup
+      [[ $rc != 0 ]] || ext_set_choice "$name" on
+      return "$rc"
+      ;;
+    update)
+      for n in "$@"; do
+        case $n in
+          --auto) auto=1 ;;
+          *) ext_known "$n" || { printf 'nirux-audio external: unknown plugin %s\n' "$n" >&2; return 2; }; names+=("$n") ;;
+        esac
+      done
+      if [[ $auto == 1 && ${NIRUX_AUDIO_EXTERNAL:-on} == off ]]; then
+        printf '· External plugins skipped (NIRUX_AUDIO_EXTERNAL=off)\n'
+        return 0
+      fi
+      (( ${#names[@]} )) || mapfile -t names < <(ext_names)
+      for n in "${names[@]}"; do
+        if [[ $(ext_choice "$n") == off ]]; then
+          printf '· %s is off (nirux-audio external install %s turns it on)\n' "$(ext_info "$n" 2)" "$n"
+          continue
+        fi
+        if ! ext_install "$n"; then
+          rc=1
+          printf '! %s was not installed or updated; NIRUX AUDIO itself is fine. Try again later: nirux-audio external install %s\n' "$(ext_info "$n" 2)" "$n" >&2
+        fi
+        ext_cleanup
+      done
+      [[ $auto == 1 ]] && return 0
+      return "$rc"
+      ;;
+    remove|uninstall)
+      local keep=0
+      for n in "$@"; do
+        case $n in
+          --all) mapfile -t names < <(ext_names) ;;
+          --keep-choice) keep=1 ;;
+          *) ext_known "$n" || { printf 'nirux-audio external: unknown plugin %s\n' "$n" >&2; return 2; }; names+=("$n") ;;
+        esac
+      done
+      (( ${#names[@]} )) || { ext_usage; return 2; }
+      for n in "${names[@]}"; do
+        if [[ -f $(ext_record "$n") ]]; then
+          ext_remove_files "$n"
+          printf '✓ Removed %s (your own presets and its settings were kept)\n' "$(ext_info "$n" 2)"
+        else
+          printf '· %s was not installed by NIRUX AUDIO; nothing removed\n' "$(ext_info "$n" 2)"
+        fi
+        if [[ $keep == 0 ]]; then
+          ext_set_choice "$n" off
+          printf '  Updates leave it out now; nirux-audio external install %s brings it back\n' "$n"
+        fi
+      done
+      ;;
+    *) ext_usage; return 2 ;;
+  esac
+}
+EXT_TMP=""
+ext_cleanup() { [[ -z $EXT_TMP ]] || rm -rf -- "$EXT_TMP"; EXT_TMP=""; }
+trap ext_cleanup EXIT
+
 where() {
   local name=$1 slug=$2 out=""
   [[ -f "$HOME/.clap/$name.clap" ]] && out+=" CLAP"
@@ -131,6 +523,8 @@ case "${1:-list}" in
       formats=$(where "$name" "$slug")
       printf '  %-12s %s\n' "$name" "${formats:-not installed}"
     done
+    printf 'External plugins (third-party, nirux-audio external list):\n'
+    while IFS= read -r n; do printf '  '; ext_status_one "$n"; done < <(ext_names)
     ;;
   doctor)
     ok=1
@@ -240,6 +634,11 @@ case "${1:-list}" in
       printf '· File browser places: the defaults (Drum machines, Music, Downloads, Home); %s is written when you change them\n' "$places"
     fi
     piano_status
+    # External plugins are not NIRUX code: reported, never a doctor failure.
+    while IFS= read -r n; do
+      ext_status_one "$n"
+      [[ ! -f $(ext_record "$n") ]] || ext_libcheck "$n" "$("ext_${n}_app")"
+    done < <(ext_names)
     printf '· New plugins appear after the host rescans (REAPER: Preferences > Plug-ins > Re-scan).\n'
     [[ $ok == 1 ]]
     ;;
@@ -263,8 +662,12 @@ case "${1:-list}" in
       *) printf 'usage: nirux-audio piano [install [--from FILE|URL]|remove|status]\n' >&2; exit 2 ;;
     esac
     ;;
+  external)
+    shift
+    ext_command "$@"
+    ;;
   -h|--help|help)
-    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
     ;;
   *)
     printf 'unknown command: %s (try --help)\n' "$1" >&2

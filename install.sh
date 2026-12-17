@@ -5,6 +5,9 @@
 # `nirux-audio` command and the apps (NIRUMASTERLAB, NIRUDAMB and
 # NIRU 4T DARKNESS) in ~/.local/bin (each with a desktop entry and an icon).
 #
+# It also installs the external plugins (third-party, not NIRUX code; see
+# nirux-audio external list): NIRUX_AUDIO_EXTERNAL=off skips them.
+#
 # Optional at run time (not needed to build): lame (or ffmpeg) for MP3,
 # cdrdao and cdparanoia for CD burning and verify, ffmpeg for AAC and Opus
 # files from NIRUMASTERLAB, PipeWire's JACK library (pipewire-jack) or
@@ -60,7 +63,7 @@ while [[ $# -gt 0 ]]; do
     --no-deps) DEPS=0 ;;
     --prebuilt) PREBUILT=${1:?--prebuilt needs the unpacked bundle folder}; shift ;;
     --prebuilt=*) PREBUILT=${arg#--prebuilt=} ;;
-    -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) printf "%sERROR%s unknown option: %s (try --help)\n" "$R" "$N" "$arg"; exit 2 ;;
   esac
 done
@@ -265,4 +268,12 @@ chmod 0755 "$BIN/.nirux-audio.new.$$"
 mv -f "$BIN/.nirux-audio.new.$$" "$BIN/nirux-audio"
 "$BIN/nirux-audio" --version | grep -qx "NIRUX AUDIO $VERSION" || { printf "%sERROR%s the nirux-audio command does not run.\n" "$R" "$N"; exit 1; }
 printf "%s✓%s Installed %s\n" "$G" "$N" "$BIN/nirux-audio"
+
+# External plugins: free third-party plugins pinned in bin/nirux-audio
+# (TONE3000), downloaded from their authors' release, checked and installed
+# or brought up to date. One that is turned off (nirux-audio external remove
+# NAME) stays off; NIRUX_AUDIO_EXTERNAL=off skips them all. A failure here
+# only warns: NIRUX AUDIO itself is installed either way.
+"$BIN/nirux-audio" external update --auto ||
+  printf "%sNote:%s the external plugins were not updated (nirux-audio external status).\n" "$Y" "$N"
 printf "\nOpen your DAW and let it rescan its plugins (REAPER: Options > Preferences >\nPlug-ins > Re-scan). The plugins are listed under NIRUX.\n"

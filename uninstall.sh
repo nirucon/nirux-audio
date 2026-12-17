@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Remove the NIRUX audio plugins (CLAP, VST3, LV2), the NIRUMASTERLAB app and
-# the nirux-audio command.
+# Remove the NIRUX audio plugins (CLAP, VST3, LV2), the apps, the
+# nirux-audio command and the external plugins it installed (TONE3000).
 #
 #   ./uninstall.sh           keep your own presets and the editor settings
 #   ./uninstall.sh --purge   also remove ~/.local/share/nirux-audio (your
@@ -20,6 +20,11 @@ for p in "${PLUGINS[@]}"; do
   name=${p%%:*}
   rm -rf "$HOME/.clap/$name.clap" "$HOME/.vst3/$name.vst3" "$HOME/.lv2/$name.lv2"
 done
+# The external plugins NIRUX AUDIO installed (TONE3000), with the command
+# that knows their files; their own settings and your presets stay.
+if [[ -x "$HOME/.local/bin/nirux-audio" ]]; then
+  "$HOME/.local/bin/nirux-audio" external remove --all --keep-choice >/dev/null 2>&1 || true
+fi
 rm -f "$HOME/.local/bin/nirux-audio"
 # Apps: the program, its desktop entry and its icon.
 for app in nirumasterlab nirudamb niru4tdarkness; do
