@@ -393,11 +393,7 @@ dependencies = [
 name = "niruomen"
 version = "0.27.0"
 dependencies = [
- "niru4tdarkness",
  "niruaudio",
- "nirudecay",
- "nirukeys",
- "nirumasterlab-core",
 ]
 
 [[package]]
