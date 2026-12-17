@@ -124,6 +124,9 @@ impl EditorWindow {
                 let editor = Editor::new(spec, info, params, factory, shared, auto_scale());
                 match Window::create(parent, editor, false) {
                     Ok(mut w) => {
+                        if w.editor.spec().accept_drops {
+                            w.enable_drops();
+                        }
                         let _ = tx.send(Ok(w.win));
                         w.run(&st, &rq, on_resize.as_deref());
                         w.close();
@@ -1221,6 +1224,32 @@ impl Window {
 
     // ------------------------------------------------------- drag and drop
 
+    /// Take dropped files in an embedded window too (`EditorSpec::accept_drops`):
+    /// XdndAware on the editor's own window.
+    fn enable_drops(&mut self) {
+        let Some(root) = self.conn.setup().roots.first().map(|r| r.root) else {
+            return;
+        };
+        self.dnd = super::xdnd::Atoms::new(&self.conn);
+        self.root = root;
+        if self.dnd.aware != 0 {
+            let _ = self.conn.change_property32(
+                PropMode::REPLACE,
+                self.win,
+                self.dnd.aware,
+                AtomEnum::ATOM,
+                &[super::xdnd::VERSION],
+            );
+            let _ = self.conn.flush();
+        }
+    }
+
+    /// Whether this window takes XDND drops (top-level, or embedded with
+    /// `accept_drops`).
+    fn takes_drops(&self) -> bool {
+        self.toplevel || self.dnd.aware != 0
+    }
+
     fn xdnd_send(&self, to: u32, type_: u32, data: [u32; 5]) {
         let ev = super::xdnd::message(to, type_, data);
         let _ = self.conn.send_event(false, to, EventMask::NO_EVENT, ev);
@@ -1340,7 +1369,7 @@ impl Window {
 
     /// The answer to a paste: read the text and give it to the displays.
     fn selection_notify(&mut self, e: SelectionNotifyEvent) {
-        if self.toplevel && e.selection == self.dnd.selection && e.selection != 0 {
+        if self.takes_drops() && e.selection == self.dnd.selection && e.selection != 0 {
             self.xdnd_data(e);
             return;
         }
@@ -1466,7 +1495,7 @@ impl Window {
                 self.visible = e.state != x11rb::protocol::xproto::Visibility::FULLY_OBSCURED;
             }
             Event::UnmapNotify(_) => self.visible = false,
-            Event::ClientMessage(e) if self.toplevel && self.dnd.is_xdnd(e.type_) => {
+            Event::ClientMessage(e) if self.takes_drops() && self.dnd.is_xdnd(e.type_) => {
                 self.xdnd_event(e);
             }
             Event::ClientMessage(e) => {

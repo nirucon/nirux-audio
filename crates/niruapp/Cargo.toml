@@ -1,0 +1,13 @@
+[package]
+name = "niruapp"
+description = "The host of the NIRUX audio standalone instrument apps (NIRU 4T DARKNESS, NIRUPULSE): a plugin played from MIDI keyboards through JACK or ALSA, MIDI clock in, its own clock, recording to WAV, the session kept, one instance per user"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+niruaudio.workspace = true
+niruio = { path = "../niruio" }
+libc = "0.2"

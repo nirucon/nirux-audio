@@ -1,0 +1,194 @@
+0	Distance	0	100	0
+1	Size	0	100	0
+2	Darkness	0	100	0
+3	Decay	0	100	0
+4	Master	-24	6	0
+5	Repeat	0	4	1
+6	Tempo	30	200	0
+7	Note Map	0	2	1
+8	Bend Range	0	12	0
+9	Aftertouch	0	1	1
+10	Drive On	0	1	1
+11	Drive Type	0	2	1
+12	Drive Amount	0	100	0
+13	Drive Tone	0	100	0
+14	Sweep On	0	1	1
+15	Sweep Rate	0	6	1
+16	Sweep Depth	0	100	0
+17	Sweep Cutoff	0	100	0
+18	Delay On	0	1	1
+19	Delay Time	0	6	1
+20	Delay Feedback	0	95	0
+21	Delay Wear	0	100	0
+22	Reverb On	0	1	1
+23	Reverb Size	0	100	0
+24	Reverb Darkness	0	100	0
+25	Reverb Freeze	0	1	1
+26	Degrade On	0	1	1
+27	Degrade Bits	0	100	0
+28	Degrade Rate	0	100	0
+29	Degrade Noise	0	100	0
+30	Glue On	0	1	1
+31	Glue Compress	0	100	0
+32	Glue Width	0	200	0
+33	Glue Limit	0	100	0
+34	Pad 1 Source	0	31	1
+35	Pad 1 Level	-60	6	0
+36	Pad 1 Reverb	0	100	0
+37	Pad 1 Delay	0	100	0
+38	Pad 1 Pitch	-24	24	0
+39	Pad 1 Decay	0	100	0
+40	Pad 1 Tone	0	100	0
+41	Pad 1 Reverse	0	1	1
+42	Pad 1 Distance	0	100	0
+43	Pad 1 Ensemble	0	11	1
+44	Pad 1 Swell	0	4	1
+45	Pad 1 Pan	-100	100	0
+46	Pad 1 Drive	0	100	0
+47	Pad 1 Filter Sweep	-100	100	0
+48	Pad 1 Choke	0	4	1
+49	Pad 1 Velocity	0	100	0
+50	Pad 1 Vary	0	100	0
+51	Pad 1 Learned Note	0	127	0
+52	Pad 1 Layers	0	2	1
+53	Pad 1 Output	0	1	1
+54	Pad 2 Source	0	31	1
+55	Pad 2 Level	-60	6	0
+56	Pad 2 Reverb	0	100	0
+57	Pad 2 Delay	0	100	0
+58	Pad 2 Pitch	-24	24	0
+59	Pad 2 Decay	0	100	0
+60	Pad 2 Tone	0	100	0
+61	Pad 2 Reverse	0	1	1
+62	Pad 2 Distance	0	100	0
+63	Pad 2 Ensemble	0	11	1
+64	Pad 2 Swell	0	4	1
+65	Pad 2 Pan	-100	100	0
+66	Pad 2 Drive	0	100	0
+67	Pad 2 Filter Sweep	-100	100	0
+68	Pad 2 Choke	0	4	1
+69	Pad 2 Velocity	0	100	0
+70	Pad 2 Vary	0	100	0
+71	Pad 2 Learned Note	0	127	0
+72	Pad 2 Layers	0	2	1
+73	Pad 2 Output	0	1	1
+74	Pad 3 Source	0	31	1
+75	Pad 3 Level	-60	6	0
+76	Pad 3 Reverb	0	100	0
+77	Pad 3 Delay	0	100	0
+78	Pad 3 Pitch	-24	24	0
+79	Pad 3 Decay	0	100	0
+80	Pad 3 Tone	0	100	0
+81	Pad 3 Reverse	0	1	1
+82	Pad 3 Distance	0	100	0
+83	Pad 3 Ensemble	0	11	1
+84	Pad 3 Swell	0	4	1
+85	Pad 3 Pan	-100	100	0
+86	Pad 3 Drive	0	100	0
+87	Pad 3 Filter Sweep	-100	100	0
+88	Pad 3 Choke	0	4	1
+89	Pad 3 Velocity	0	100	0
+90	Pad 3 Vary	0	100	0
+91	Pad 3 Learned Note	0	127	0
+92	Pad 3 Layers	0	2	1
+93	Pad 3 Output	0	1	1
+94	Pad 4 Source	0	31	1
+95	Pad 4 Level	-60	6	0
+96	Pad 4 Reverb	0	100	0
+97	Pad 4 Delay	0	100	0
+98	Pad 4 Pitch	-24	24	0
+99	Pad 4 Decay	0	100	0
+100	Pad 4 Tone	0	100	0
+101	Pad 4 Reverse	0	1	1
+102	Pad 4 Distance	0	100	0
+103	Pad 4 Ensemble	0	11	1
+104	Pad 4 Swell	0	4	1
+105	Pad 4 Pan	-100	100	0
+106	Pad 4 Drive	0	100	0
+107	Pad 4 Filter Sweep	-100	100	0
+108	Pad 4 Choke	0	4	1
+109	Pad 4 Velocity	0	100	0
+110	Pad 4 Vary	0	100	0
+111	Pad 4 Learned Note	0	127	0
+112	Pad 4 Layers	0	2	1
+113	Pad 4 Output	0	1	1
+114	Pad 5 Source	0	31	1
+115	Pad 5 Level	-60	6	0
+116	Pad 5 Reverb	0	100	0
+117	Pad 5 Delay	0	100	0
+118	Pad 5 Pitch	-24	24	0
+119	Pad 5 Decay	0	100	0
+120	Pad 5 Tone	0	100	0
+121	Pad 5 Reverse	0	1	1
+122	Pad 5 Distance	0	100	0
+123	Pad 5 Ensemble	0	11	1
+124	Pad 5 Swell	0	4	1
+125	Pad 5 Pan	-100	100	0
+126	Pad 5 Drive	0	100	0
+127	Pad 5 Filter Sweep	-100	100	0
+128	Pad 5 Choke	0	4	1
+129	Pad 5 Velocity	0	100	0
+130	Pad 5 Vary	0	100	0
+131	Pad 5 Learned Note	0	127	0
+132	Pad 5 Layers	0	2	1
+133	Pad 5 Output	0	1	1
+134	Pad 6 Source	0	31	1
+135	Pad 6 Level	-60	6	0
+136	Pad 6 Reverb	0	100	0
+137	Pad 6 Delay	0	100	0
+138	Pad 6 Pitch	-24	24	0
+139	Pad 6 Decay	0	100	0
+140	Pad 6 Tone	0	100	0
+141	Pad 6 Reverse	0	1	1
+142	Pad 6 Distance	0	100	0
+143	Pad 6 Ensemble	0	11	1
+144	Pad 6 Swell	0	4	1
+145	Pad 6 Pan	-100	100	0
+146	Pad 6 Drive	0	100	0
+147	Pad 6 Filter Sweep	-100	100	0
+148	Pad 6 Choke	0	4	1
+149	Pad 6 Velocity	0	100	0
+150	Pad 6 Vary	0	100	0
+151	Pad 6 Learned Note	0	127	0
+152	Pad 6 Layers	0	2	1
+153	Pad 6 Output	0	1	1
+154	Pad 7 Source	0	31	1
+155	Pad 7 Level	-60	6	0
+156	Pad 7 Reverb	0	100	0
+157	Pad 7 Delay	0	100	0
+158	Pad 7 Pitch	-24	24	0
+159	Pad 7 Decay	0	100	0
+160	Pad 7 Tone	0	100	0
+161	Pad 7 Reverse	0	1	1
+162	Pad 7 Distance	0	100	0
+163	Pad 7 Ensemble	0	11	1
+164	Pad 7 Swell	0	4	1
+165	Pad 7 Pan	-100	100	0
+166	Pad 7 Drive	0	100	0
+167	Pad 7 Filter Sweep	-100	100	0
+168	Pad 7 Choke	0	4	1
+169	Pad 7 Velocity	0	100	0
+170	Pad 7 Vary	0	100	0
+171	Pad 7 Learned Note	0	127	0
+172	Pad 7 Layers	0	2	1
+173	Pad 7 Output	0	1	1
+174	Pad 8 Source	0	31	1
+175	Pad 8 Level	-60	6	0
+176	Pad 8 Reverb	0	100	0
+177	Pad 8 Delay	0	100	0
+178	Pad 8 Pitch	-24	24	0
+179	Pad 8 Decay	0	100	0
+180	Pad 8 Tone	0	100	0
+181	Pad 8 Reverse	0	1	1
+182	Pad 8 Distance	0	100	0
+183	Pad 8 Ensemble	0	11	1
+184	Pad 8 Swell	0	4	1
+185	Pad 8 Pan	-100	100	0
+186	Pad 8 Drive	0	100	0
+187	Pad 8 Filter Sweep	-100	100	0
+188	Pad 8 Choke	0	4	1
+189	Pad 8 Velocity	0	100	0
+190	Pad 8 Vary	0	100	0
+191	Pad 8 Learned Note	0	127	0
+192	Pad 8 Layers	0	2	1
+193	Pad 8 Output	0	1	1

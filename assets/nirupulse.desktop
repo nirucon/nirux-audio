@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=NIRUPULSE
+GenericName=Ambient Percussion
+Comment=Play big ambient percussion: each hit a small soundscape, synthesized or from your own samples
+Exec=@BIN@/nirupulse
+Icon=nirupulse
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+Keywords=drums;percussion;ambient;ritual;instrument;sampler;MIDI;dark;
+StartupWMClass=nirupulse

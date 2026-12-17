@@ -256,4 +256,30 @@ impl Plugin for Niru4T {
     }
 }
 
+/// The standalone app (`niruapp`): the engine played directly.
+impl niruapp::AppPlugin for Niru4T {
+    fn app_render(
+        &mut self,
+        values: &[f32],
+        transport: &niruaudio::plugin::Transport,
+        notes: &[niruaudio::plugin::Note],
+        l: &mut [f32],
+        r: &mut [f32],
+    ) {
+        self.four.process(values, transport, notes, l, r, &mut []);
+    }
+    fn app_tempo(values: &[f32]) -> f64 {
+        values[params::TEMPO] as f64
+    }
+    fn standalone() {
+        STANDALONE.store(true, Ordering::Release);
+    }
+    fn session_text(shared: &Shared) -> String {
+        ui_app::session_text(shared)
+    }
+    fn restore_session(shared: &Shared, text: Option<&str>) -> bool {
+        ui_app::restore_session(shared, text)
+    }
+}
+
 niruaudio::export_plugin!(Niru4T);

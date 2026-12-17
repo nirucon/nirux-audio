@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="case" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a2827"/>
+      <stop offset="1" stop-color="#121213"/>
+    </linearGradient>
+    <radialGradient id="skin" cx="0.5" cy="0.45" r="0.55">
+      <stop offset="0" stop-color="#3a2a1a"/>
+      <stop offset="1" stop-color="#150e08"/>
+    </radialGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="44" fill="url(#case)"/>
+  <rect x="8.5" y="8.5" width="239" height="239" rx="43.5" fill="none" stroke="#3c3936" stroke-width="1"/>
+  <!-- Rings of a hit spreading out over the valley. -->
+  <circle cx="128" cy="128" r="96" fill="none" stroke="#e8a848" stroke-opacity="0.16" stroke-width="3"/>
+  <circle cx="128" cy="128" r="78" fill="none" stroke="#e8a848" stroke-opacity="0.3" stroke-width="4"/>
+  <circle cx="128" cy="128" r="60" fill="none" stroke="#e8a848" stroke-opacity="0.5" stroke-width="5"/>
+  <!-- The drum skin. -->
+  <circle cx="128" cy="128" r="42" fill="url(#skin)" stroke="#e8a848" stroke-width="6"/>
+  <circle cx="128" cy="128" r="10" fill="#e8a848"/>
+</svg>

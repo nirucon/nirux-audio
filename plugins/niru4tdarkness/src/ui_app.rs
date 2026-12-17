@@ -23,7 +23,7 @@ use niruaudio::gui::theme::{Palette, Rgb};
 use niruaudio::plugin::{load_state, save_state};
 use niruaudio::preset::{self, Preset};
 use niruaudio::shared::{Gesture, Shared};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 pub const BASE: u32 = 1000;
 pub const LIVE: u32 = BASE;
@@ -31,72 +31,9 @@ pub const SETUP: u32 = BASE + 1;
 
 // ---------------------------------------------------------------- the app
 
-/// What the app shows on LIVE and SETUP.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct AppState {
-    /// "JACK  48000 HZ  256 FRAMES  (5.3 MS)", or why there is no audio.
-    pub audio: String,
-    /// Output devices; entry 0 is the default.
-    pub devices: Vec<String>,
-    pub device: usize,
-    /// Devices left out of `devices` (raw hw: and HDMI) until ADVANCED.
-    pub devices_hidden: usize,
-    pub advanced: bool,
-    pub buffers: Vec<u32>,
-    pub buffer: usize,
-    /// MIDI inputs: entry 0 is every input, 1 none, then each port by its
-    /// name (a remembered one that is not plugged in comes last).
-    pub midi_inputs: Vec<String>,
-    pub midi_input: usize,
-    /// Per entry of `midi_inputs`: plugged in (the first two always).
-    pub midi_present: Vec<bool>,
-    /// No ALSA sequencer: no MIDI at all.
-    pub midi_missing: bool,
-    /// Notes heard so far (wraps): the activity light.
-    pub midi_activity: u32,
-    /// The channel filter: 0 every channel, else 1..=16.
-    pub midi_channel: usize,
-    pub clock_in: bool,
-    /// The MIDI clock's tempo while one is heard (0: none).
-    pub clock_bpm: f32,
-    /// Follows a running MIDI clock now.
-    pub clock_running: bool,
-    /// The app's own clock plays (without MIDI clock).
-    pub playing: bool,
-    pub recording: bool,
-    pub record_info: String,
-    /// Where RECORD writes.
-    pub record_dir: String,
-    pub fullscreen: bool,
-    pub xruns: u64,
-    /// A message from the app (shown for a few seconds).
-    pub status: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum AppAction {
-    /// An entry of `AppState::devices`.
-    Device(usize),
-    Advanced,
-    /// An entry of `AppState::buffers`.
-    Buffer(usize),
-    /// An entry of `AppState::midi_inputs`.
-    MidiInput(usize),
-    /// The channel filter one step up (1) or down (-1).
-    MidiChannel(i32),
-    ClockIn,
-    /// The own clock: play or stop.
-    Play,
-    Record,
-    Fullscreen,
-}
-
-pub trait AppHooks: Send + Sync {
-    fn state(&self) -> AppState;
-    fn act(&self, a: AppAction);
-}
-
-pub static APP: OnceLock<Box<dyn AppHooks>> = OnceLock::new();
+// The app's state, its actions and the hooks live in the shared app host
+// (`niruapp`, since 0.28).
+pub use niruapp::{AppAction, AppHooks, AppState, APP};
 
 fn app_state() -> AppState {
     APP.get().map(|a| a.state()).unwrap_or_default()

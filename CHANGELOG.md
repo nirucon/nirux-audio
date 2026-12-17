@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.28.0 (2026-12-17)
+
+- New instrument NIRUPULSE (`nirupulse`, CLAP and VST3 instrument, and
+  the standalone app `nirupulse` with a desktop entry): big ambient
+  percussion played from MIDI, every hit a small soundscape. Eight pads,
+  each one of thirty original synthesized models in seven groups (skins,
+  metal, wood and bone, earth and weather, industrial, body, noir) or the
+  player's own samples (WAV, FLAC, OGG, MP3; dropped on a pad or browsed;
+  trimmed and levelled; up to four layers by velocity, round robin or at
+  random). Per pad: pitch, decay, tone, reverse (synthesized pads are
+  baked backwards off the beat), distance (pre-delay, darkening, far
+  echoes, reverb), 1 to 12 players, a tempo swell that lands the hit on
+  the beat, pan, drive, filter sweep, choke groups A to D, velocity and
+  vary; level and sends to the master's delay and reverb. Four macros
+  (Distance, Size, Darkness, Decay). Master: Drive (tape, tube, rust),
+  Sweep, Tape Delay, Abyss Reverb (up to 60 s, freeze), Degrade and Glue,
+  a 28 Hz low cut and a ceiling at -0.3 dBFS. Hold to repeat every 1/4,
+  1/2, 1 or 2 bars in time with the host. Mod wheel and aftertouch push
+  the hits away, pitch bend bends them while they ring. Note map C1 to G1
+  (36 to 43, middle C 60 called C3), white keys C3 to C4, or learned per
+  pad. Main out plus eight stereo pad outputs. Save kit as a folder with
+  copies of its sounds, Load kit, Find missing by name, size and content,
+  relink. 41 factory kits in eight worlds, all at -20 LUFS with the level
+  phrase. Pages KIT, PAD and FX (the app adds SETUP), hover help on
+  every control.
+- Shared app host `crates/niruapp`: the standalone host NIRU 4T DARKNESS
+  had (JACK or ALSA, MIDI inputs, clock in, recording, the session, one
+  instance per user) is now generic over `AppPlugin`; NIRU 4T DARKNESS
+  and NIRUPULSE use it.
+- Shared sample kit helpers `niruaudio::samplekit` (names, layers, file
+  signatures, Find again, copying into a kit folder), moved out of
+  NIRUDAMB, which re-exports them (its golden fingerprints are unchanged).
+- The editor kit: more pages than tabs (`page_count`, `page_tab`,
+  `tab_page`: one page per pad under one PAD tab), and files dropped on
+  an embedded editor (`accept_drops`, XDND in the host's window).
+- `Inst::retune` (pitch bend for NIRUBEAT's drum building block) and
+  `Reverb::silence` (all sound off clears the pre-delay too): additive.
+
 ## 0.27.1 (2026-12-17)
 
 - External plugins: NIRUX AUDIO installs TONE3000 0.0.14 (third-party,

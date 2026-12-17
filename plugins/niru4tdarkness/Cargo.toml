@@ -17,6 +17,7 @@ path = "src/bin/niru4tdarkness.rs"
 [dependencies]
 niruaudio = { workspace = true, features = ["engines", "decoders"] }
 niruio = { path = "../../crates/niruio" }
+niruapp = { path = "../../crates/niruapp" }
 libc = "0.2"
 
 [dev-dependencies]

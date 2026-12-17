@@ -17,6 +17,8 @@ budget nirumasterlab 10 20
 budget nirudamb 25 35
 # NIRU 4T DARKNESS is four instruments and a master bus in one plugin.
 budget niru4tdarkness 25 35
+# NIRUPULSE is eight pads of up to twelve players with their spaces and a master bus.
+budget nirupulse 20 35
 
 # fix SLUG Param VALUE    hold a parameter in every instance the gate makes.
 # NIRUSTRIP gives every new instance its own console unit (its tolerances)
@@ -25,7 +27,7 @@ fix nirustrip Unit 1
 
 # wow-delay SLUG...       plugins whose sound rides a modulated delay (tape and
 #                         vinyl wow) around a few samples: not a latency to report.
-wow-delay nirulofi nirudamb niru4tdarkness
+wow-delay nirulofi nirudamb niru4tdarkness nirupulse
 
 # Switches that change the route or the whole model with a short crossfade
 # by design (the step they leave is the change itself, not a fault).
@@ -60,3 +62,19 @@ no-click niru4tdarkness:Root
 # NIRUDECAY: a new medium glides in over 0.3 s, but its flake map is
 # another one (a new place for the gaps) by design.
 no-click nirudecay:Character
+# NIRUPULSE: a pad's source, pitch and reverse are new sounds or pitches; the
+# note map and learned keys move which keys play; its swell, ensemble and
+# choke change what a hit is. Hits start new by design.
+no-click nirupulse:Pad * Source
+no-click nirupulse:Pad * Pitch
+no-click nirupulse:Pad * Reverse
+no-click nirupulse:Pad * Swell
+no-click nirupulse:Pad * Ensemble
+no-click nirupulse:Pad * Choke
+no-click nirupulse:Pad * Learned Note
+no-click nirupulse:Pad * Layers
+no-click nirupulse:Pad * Output
+no-click nirupulse:Note Map
+no-click nirupulse:Drive Type
+no-click nirupulse:Delay Time
+no-click nirupulse:Repeat

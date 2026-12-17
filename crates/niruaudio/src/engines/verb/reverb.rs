@@ -466,6 +466,16 @@ impl Reverb {
         self.left = 0;
     }
 
+    /// `reset` and the input's pre-delay too: nothing of what played is
+    /// left (an instrument's all sound off). Allocation-free.
+    pub fn silence(&mut self) {
+        self.reset();
+        for p in self.pre.iter_mut() {
+            p.fill(0.0);
+        }
+        self.in_hp = [0.0; 2];
+    }
+
     fn clear(&mut self) {
         self.tank.fill(0.0);
         self.apbuf.fill(0.0);

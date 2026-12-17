@@ -1,0 +1,24 @@
+[package]
+name = "nirupulse"
+description = "NIRUPULSE: big ambient percussion played from MIDI, each hit a small soundscape (synthesized or your own samples), and a standalone app for the NIRUX desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "nirupulse"
+path = "src/bin/nirupulse.rs"
+
+[dependencies]
+niruaudio = { workspace = true, features = ["engines", "decoders"] }
+niruapp = { path = "../../crates/niruapp" }
+
+[dev-dependencies]
+niruaudio = { workspace = true, features = ["snap", "engines", "decoders"] }
+# Its BS.1770 loudness meter, for the factory loudness test.
+nirumasterlab-core = { path = "../../crates/nirumasterlab-core" }

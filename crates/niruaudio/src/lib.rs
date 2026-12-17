@@ -26,6 +26,8 @@ pub mod preset;
 pub mod preview;
 #[cfg(feature = "snap")]
 pub mod rack;
+#[cfg(all(feature = "decoders", feature = "engines"))]
+pub mod samplekit;
 pub mod shared;
 pub mod wav;
 pub mod wrap;

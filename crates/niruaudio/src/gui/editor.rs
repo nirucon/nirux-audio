@@ -210,6 +210,17 @@ pub struct EditorSpec {
     /// The page of each widget, by index (missing or `ALL_PAGES`: shown on
     /// every page).
     pub widget_page: Vec<u8>,
+    /// More pages than tabs (0: one page per tab): pages past the tabs
+    /// belong to a tab (`page_tab`), such as one page per pad that all
+    /// light a PAD tab.
+    pub page_count: usize,
+    /// The tab page `p` lights (None: tab `p`).
+    pub page_tab: Option<PageTabFn>,
+    /// The page a click on tab `t` shows (None: page `t`).
+    pub tab_page: Option<TabPageFn>,
+    /// Files may be dropped on the editor also when it is embedded in a
+    /// host's window (XDND; a top-level window always takes them).
+    pub accept_drops: bool,
     /// The smallest logical size a top-level window may get (0: the
     /// natural size `width` x `height` is also the minimum).
     pub min_width: f32,
@@ -241,6 +252,11 @@ pub struct EditorSpec {
 
 /// `EditorSpec::modal`.
 pub type ModalFn = fn(&Shared) -> Option<u32>;
+
+/// `EditorSpec::page_tab`: the tab a page lights.
+pub type PageTabFn = fn(usize) -> usize;
+/// `EditorSpec::tab_page`: the page a tab shows when clicked.
+pub type TabPageFn = fn(usize, &Shared) -> usize;
 
 /// `EditorSpec::widget_page`: shown only as the modal display.
 pub const MODAL_PAGE: u8 = 254;
@@ -957,7 +973,12 @@ impl Editor {
             .scope
             .get(self.spec.page_slot)
             .map_or(0.0, |s| s.get());
-        (v.max(0.0) as usize).min(self.spec.pages.len() - 1)
+        (v.max(0.0) as usize).min(self.spec.page_count.max(self.spec.pages.len()) - 1)
+    }
+
+    /// The tab page `p` lights.
+    fn tab_of(&self, p: usize) -> usize {
+        self.spec.page_tab.map_or(p, |f| f(p))
     }
 
     /// The tab of page `k`.
@@ -1277,7 +1298,8 @@ impl Editor {
                     self.show_value(param);
                 }
             }
-            Hit::Page(k) => {
+            Hit::Page(t) => {
+                let k = self.spec.tab_page.map_or(t, |f| f(t, &self.shared));
                 if let Some(s) = self.shared.scope.get(self.spec.page_slot) {
                     s.set(k as f32);
                 }
@@ -3614,9 +3636,10 @@ impl Editor {
             .map(|k| self.tab_rect(k))
             .collect();
         let pages = self.spec.pages;
+        let lit = self.tab_of(page);
         let mut c = self.canvas(None);
         for (k, (name, br)) in pages.iter().zip(rects).enumerate() {
-            let on = k == page;
+            let on = k == lit;
             button(&mut c, br, &pal, hover == Some(k), on);
             lamp(&mut c, br.x + 10.0, br.cy(), 2.8, &pal, on);
             // A name too wide for its tab (many pages): tighter, then

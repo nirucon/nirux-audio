@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.27.1, thirty-five plugins and the NIRUMASTERLAB, NIRUDAMB and NIRU 4T DARKNESS apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.28.0, thirty-six plugins and the NIRUMASTERLAB, NIRUDAMB, NIRU 4T DARKNESS and NIRUPULSE apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 
@@ -47,6 +47,7 @@ tracks and mixes.
 | [NIRU 4T DARKNESS](#niru-4t-darkness) | Four-track composing instrument: eleven deep sources (abyss, choir, bowed metal, felt piano, vibraphone, strings, muted brass, upright bass, wavetables, tape loops, atmospheres), a cassette console with a huge reverb and tape delay, morphing snapshots and four-track bounce, in a DAW or as a standalone app | App, CLAP, VST3 (instrument) |
 | [NIRUDECAY](#nirudecay) | A captured loop that wears out pass by pass, like an old tape loop, until only a ghost remains: four media, minutes or passes, generation loss, kept in the project | CLAP, VST3 |
 | [NIRUOMEN](#niruomen) | Slow generative composer: dark melodies, voice-led chords, a bass line and a pedal tone in a key, as MIDI on four channels, seeded and reproducible | CLAP, VST3 (MIDI effect) |
+| [NIRUPULSE](#nirupulse) | Big ambient percussion: every hit a small soundscape (up to twelve players, near or far across a valley, a swell that lands on the beat), eight pads of synthesized skins, metal, wood, bone, earth, weather and noir or your own samples, in a DAW or as a standalone app | App, CLAP, VST3 (instrument) |
 
 Every plugin has presets grouped by use, A/B compare, your own presets, and
 no latency unless it says so (NIRUVOC's resonance suppressor, NIRUMASTER's
@@ -921,6 +922,82 @@ route it to four instruments in REAPER is in the notes. 16 presets such as
 Vigil in Aeolian, Procession of the Hooded, Rain on the Detective, Rite of
 the Iron Choir and Follow My Hand.
 [Notes](plugins/niruomen/NOTES.md)
+
+## NIRUPULSE
+
+![NIRUPULSE, the KIT page](docs/screenshots/nirupulse.png)
+
+Big ambient percussion played from MIDI. One key gives one huge hit, and
+every hit is a small soundscape: a war drum struck by six players at
+once, a bell from the next valley, thunder rolling in, a heartbeat in a
+small dark room. Where NIRUBEAT and NIRUDRUMS play drum parts and
+NIRUDAMB's PULSE is a rhythm layer of a scene, NIRUPULSE plays one big
+event per key and makes its space: slow music at 40 to 70 BPM.
+
+**Three pages.** KIT shows the eight pads: click one to hear it (lower on
+the pad is softer), drop a sound file on it, set its level and its sends
+to the reverb and the delay. PAD edits one pad: its sound (source, pitch,
+decay, tone, reverse), its space (distance, players, swell, pan) and its
+character (drive, filter sweep, choke group, velocity, vary), with its
+waveform. FX is the master: Drive (tape, tube or rust), Sweep (a slow or
+synced low-pass), Tape Delay, Abyss Reverb (up to a minute, darkness,
+freeze), Degrade (bits, rate, noise) and Glue (compression, width,
+limiter), each on or off with two or three knobs. Four macros at the top
+move the whole kit: Distance, Size, Darkness and Decay.
+
+**Sounds.** Thirty synthesized models of our own in seven groups: skins
+(frame drum, war drum, great drum, heartbeat, floor stomp, tomb drum),
+metal (anvil, chains, dark bell, gong, rust sheet, iron pipe), wood and
+bone, earth and weather (thunder, sub drop, rockfall, wind, mine drip),
+industrial, body (breath, chest thump) and noir (felt kick, brushes, rim,
+upright thud). Or your own: drop a WAV, FLAC, OGG or MP3 on a pad (or
+browse for one); it is trimmed and levelled. Up to four files make a
+pad's layers, played by velocity, in turn (round robin) or at random.
+
+**Space.** Distance moves a hit away: later, darker, quieter, with far
+echoes and more reverb. Players (1 to 12) strike together a few
+milliseconds apart across the stereo field. Swell (1/8 to 1 bar, on the
+host's tempo) rises before the hit so the hit lands on the beat you
+played. Velocity sets how big and how near a hit is; the mod wheel (and
+aftertouch, when on) pushes the hits further away, pitch bend bends them
+while they ring. Hold a key with Repeat set to 1/4, 1/2, 1 or 2 bars and
+the hit repeats in time with the host (the app's own tempo without one).
+
+**Playing it.** Pads 1 to 8 play on keys 36 to 43, which NIRUPULSE calls
+C1 to G1: here middle C (key 60) is C3, as in many drum machines and
+REAPER's drum view (some hosts call key 60 C4; the key numbers are the
+same). The note map can be "White keys" instead (C3 to C4, keys 60 to 72),
+or Learned: press Learn key on the PAD page and play any key. Every pad
+shows its key, the strip at the bottom lights the keys that play, and
+the host's MIDI editor gets the pad names.
+
+![NIRUPULSE, the PAD page](docs/screenshots/nirupulse-pad.png)
+
+**Kits.** Presets carry their samples. Save kit writes a folder with the
+kit file and a copy of every sound, so it moves to another computer
+whole; Load kit opens one. A sample that moved shows as missing on its
+pad, and Find missing looks for it by name, size and content (or relink
+it on the PAD page). 41 factory kits in eight worlds (procession, ritual,
+forge, cavern, bells, weather, body, noir) such as Burial Procession,
+Cold Cathedral Floor, Iron Lung Forge, Chainyard, Frost Ritual, Heart of
+the Barrow, Bonfire Circle, Cavern Drips, Mine Shaft Echo, Anvil Below,
+Bell Tower in Fog, Distant Thunder Line, Landslide, Heartbeat Chamber,
+Breath and Bone, Rain Alley Pulse and Smoke Room, all at the same
+loudness.
+
+![NIRUPULSE, the FX page](docs/screenshots/nirupulse-fx.png)
+
+Main stereo out plus eight stereo pad outputs (a pad set to Own out plays
+there; its sends still reach the master's reverb and delay), no latency,
+host tempo and time signature. CLAP and VST3 instrument.
+[Notes](plugins/nirupulse/NOTES.md)
+
+**The app** (`nirupulse`, NIRUPULSE in the menu) is the same instrument
+without a DAW: JACK through PipeWire or ALSA, a MIDI input picker, MIDI
+clock in, the computer keys A S D F G H J K for the pads (Shift plays
+harder), RECORD to `~/Music/NIRUPULSE/` and the last session back at the
+next start. The SETUP page chooses the output, the buffer and the MIDI
+input.
 
 ## NIRUMASTERLAB
 

@@ -544,6 +544,32 @@ impl Inst {
         }
     }
 
+    /// Bend a sounding hit by `ratio` (a pitch bend, since 0.28 for
+    /// NIRUPULSE): the body, the sub, the modes, the squares, the events'
+    /// range and a sample's rate move together. Called only by players
+    /// that bend; nothing else changes.
+    pub fn retune(&mut self, ratio: f32) {
+        if ratio.is_nan() || ratio <= 0.0 || (ratio - 1.0).abs() < 1e-7 {
+            return;
+        }
+        self.f *= ratio;
+        self.f_end *= ratio;
+        self.sub_f *= ratio;
+        self.sub_f_end *= ratio;
+        let g = self.glide;
+        for m in self.modes[..self.nm].iter_mut() {
+            m.w = (m.w * ratio).min(3.0);
+            let w = m.w * g;
+            m.tune(w);
+        }
+        for inc in self.sq_inc.iter_mut() {
+            *inc = (*inc * ratio).min(0.45);
+        }
+        self.ev_lo *= ratio;
+        self.ev_hi *= ratio;
+        self.rate *= ratio as f64;
+    }
+
     /// The level the hit is fading at (for stealing the quietest).
     pub fn loudness(&self) -> f32 {
         self.peak.max(self.body) * self.fade
