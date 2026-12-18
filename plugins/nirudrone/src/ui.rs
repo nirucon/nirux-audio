@@ -603,6 +603,7 @@ fn draw_bar(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
             "MOD WHEEL   DARKNESS",
             "AFTERTOUCH  MOTION",
             "PEDAL       HOLD AND FREEZE",
+            "PADS 44-51  ARC EVENTS",
         ]
         .iter()
         .enumerate()
@@ -611,7 +612,7 @@ fn draw_bar(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
                 Face::Mono,
                 8.0,
                 r.x + 10.0,
-                r.y + 12.0 + 20.0 * k as f32,
+                r.y + 10.0 + 17.0 * k as f32,
                 Align::Left,
                 pal.lcd_on,
                 0.85,
@@ -657,7 +658,7 @@ fn draw_bar(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
                         .midi_inputs
                         .get(st.midi_input)
                         .cloned()
-                        .unwrap_or_else(|| "ALL INPUTS".into());
+                        .unwrap_or_else(|| "AUTO (HARDWARE)".into());
                     format!("MIDI  {}", name.to_uppercase())
                 };
                 let line = fit(c, 8.0, &line, s.w - 16.0);

@@ -22,6 +22,7 @@ use engine::Engine;
 use niruaudio::gui::canvas::{Canvas, R};
 use niruaudio::gui::theme::Palette;
 use niruaudio::gui::{EditorSpec, Widget};
+use niruaudio::hw::{knob, HwKnob};
 use niruaudio::param::ParamInfo;
 use niruaudio::plugin::{Context, Plugin, PluginInfo, PluginKind};
 use niruaudio::shared::Shared;
@@ -454,7 +455,24 @@ pub struct NiruMood {
     shared: Arc<Shared>,
 }
 
+/// The eight hardware knobs (CC 70 to 77, `niruaudio::hw`): the filter
+/// (cutoff, emphasis, contour, its decay), the amp's release, glide, the
+/// space and the output.
+pub static HW_KNOBS: [HwKnob; 8] = [
+    knob(CUTOFF, "Cutoff"),
+    knob(EMPHASIS, "Emphasis"),
+    knob(CONTOUR, "Contour"),
+    knob(F_DECAY, "Flt decay"),
+    knob(A_RELEASE, "Release"),
+    knob(GLIDE, "Glide"),
+    knob(SPACE_MIX, "Space"),
+    knob(OUTPUT, "Output"),
+];
+
 impl Plugin for NiruMood {
+    fn hw_knobs() -> &'static [HwKnob] {
+        &HW_KNOBS
+    }
     fn info() -> &'static PluginInfo {
         static I: PluginInfo = INFO;
         &I

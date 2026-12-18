@@ -15,8 +15,10 @@
 //!   by their real names ("KeyStep 37 MIDI 1" of the client "Arturia
 //!   KeyStep 37"), leaving out the System client, Midi Through, PipeWire's
 //!   own bridge clients and this client.
-//! * **Choice.** [`MidiIn::select`] takes [`Selection::All`] (every keyboard,
-//!   new ones join by themselves) or [`Selection::Port`] with a port's
+//! * **Choice.** [`MidiIn::select`] takes [`Selection::Auto`] (every
+//!   hardware keyboard or controller, joining when plugged in, never
+//!   another program's or a virtual port), [`Selection::All`] (every
+//!   port, new ones join by themselves) or [`Selection::Port`] with a port's
 //!   [`MidiPort::key`] (or its bare name). The choice is kept by name, so
 //!   it survives unplugging: the reader subscribes to System:Announce and
 //!   rescans when a client or port comes or goes, and connects the chosen
@@ -76,6 +78,10 @@ pub struct MidiPort {
     pub slot: u16,
     /// This client is subscribed to it now.
     pub connected: bool,
+    /// A hardware device (a USB keyboard, a pad controller, an interface's
+    /// MIDI port: a kernel client's hardware port), not another program's
+    /// or a virtual port. True when the ALSA library cannot tell.
+    pub hardware: bool,
 }
 
 impl MidiPort {
@@ -102,6 +108,10 @@ impl MidiPort {
 /// Which ports to listen to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Selection {
+    /// Every hardware port (keyboards and controllers, joining when they
+    /// are plugged in), never another program's or a virtual port (since
+    /// 0.30, the apps' default).
+    Auto,
     /// Every port (new keyboards join by themselves).
     All,
     /// The port with this `MidiPort::key` (or bare name). It is connected
@@ -115,6 +125,7 @@ impl Selection {
     /// "all", "none" or a port key: the text form an app can save.
     pub fn to_text(&self) -> String {
         match self {
+            Selection::Auto => "auto".into(),
             Selection::All => "all".into(),
             Selection::None => "none".into(),
             Selection::Port(p) => p.clone(),
@@ -123,7 +134,8 @@ impl Selection {
 
     pub fn from_text(s: &str) -> Selection {
         match s.trim() {
-            "" | "all" => Selection::All,
+            "" | "auto" => Selection::Auto,
+            "all" => Selection::All,
             "none" => Selection::None,
             p => Selection::Port(p.to_string()),
         }
@@ -204,6 +216,10 @@ pub(crate) struct SeqApi {
     cinfo_set_client: unsafe extern "C" fn(*mut ClientInfo, c_int),
     cinfo_get_client: unsafe extern "C" fn(*const ClientInfo) -> c_int,
     cinfo_get_name: unsafe extern "C" fn(*const ClientInfo) -> *const c_char,
+    /// The client's type (kernel or user) and a port's type bits, to tell
+    /// hardware from programs (optional).
+    cinfo_get_type: Option<unsafe extern "C" fn(*const ClientInfo) -> c_int>,
+    pinfo_get_type: Option<unsafe extern "C" fn(*const PortInfo) -> c_uint>,
     query_next_client: unsafe extern "C" fn(*mut Seq, *mut ClientInfo) -> c_int,
     pinfo_malloc: unsafe extern "C" fn(*mut *mut PortInfo) -> c_int,
     pinfo_free: unsafe extern "C" fn(*mut PortInfo),
@@ -268,6 +284,8 @@ impl SeqApi {
                 cinfo_set_client: lib.need(c"snd_seq_client_info_set_client", n)?,
                 cinfo_get_client: lib.need(c"snd_seq_client_info_get_client", n)?,
                 cinfo_get_name: lib.need(c"snd_seq_client_info_get_name", n)?,
+                cinfo_get_type: lib.sym(c"snd_seq_client_info_get_type"),
+                pinfo_get_type: lib.sym(c"snd_seq_port_info_get_type"),
                 query_next_client: lib.need(c"snd_seq_query_next_client", n)?,
                 pinfo_malloc: lib.need(c"snd_seq_port_info_malloc", n)?,
                 pinfo_free: lib.need(c"snd_seq_port_info_free", n)?,
@@ -306,7 +324,7 @@ impl SeqApi {
 
     /// The readable ports of every client: (client, port, client name,
     /// port name, capabilities).
-    fn scan(&self, seq: *mut Seq) -> Vec<(i32, i32, String, String, u32)> {
+    fn scan(&self, seq: *mut Seq) -> Vec<(i32, i32, String, String, u32, bool)> {
         let mut out = Vec::new();
         // SAFETY: info objects are allocated and freed here; the getters
         // return strings owned by them, copied before the next query.
@@ -320,15 +338,18 @@ impl SeqApi {
             while (self.query_next_client)(seq, ci) >= 0 {
                 let client = (self.cinfo_get_client)(ci);
                 let cname = cstr((self.cinfo_get_name)(ci));
+                let kernel = self.cinfo_get_type.map(|f| f(ci) == SND_SEQ_KERNEL_CLIENT);
                 (self.pinfo_set_client)(pi, client);
                 (self.pinfo_set_port)(pi, -1);
                 while (self.query_next_port)(seq, pi) >= 0 {
+                    let ptype = self.pinfo_get_type.map(|f| f(pi));
                     out.push((
                         client,
                         (self.pinfo_get_port)(pi),
                         cname.clone(),
                         cstr((self.pinfo_get_name)(pi)),
                         (self.pinfo_get_capability)(pi),
+                        is_hardware(kernel, ptype, &cname),
                     ));
                 }
             }
@@ -720,6 +741,36 @@ unsafe fn timestamped_port(
     Some((port, Some(q)))
 }
 
+/// `snd_seq_client_type_t`: a kernel client (hardware, Midi Through).
+const SND_SEQ_KERNEL_CLIENT: c_int = 2;
+/// `SND_SEQ_PORT_TYPE_HARDWARE` and `_SOFTWARE`.
+const PORT_TYPE_HARDWARE: c_uint = 1 << 16;
+const PORT_TYPE_SOFTWARE: c_uint = 1 << 17;
+
+/// Whether a port is a hardware device: a kernel client's port (USB MIDI,
+/// an interface's MIDI port), not a program's (user clients: PipeWire's
+/// bridge, a DAW, a virtual keyboard) and not the kernel's virtual raw
+/// MIDI. Unknown (an old ALSA library): yes, as before.
+fn is_hardware(kernel: Option<bool>, ptype: Option<c_uint>, cname: &str) -> bool {
+    if kernel == Some(false) || cname.starts_with("Virtual Raw MIDI") {
+        return false;
+    }
+    match ptype {
+        Some(t) => t & PORT_TYPE_SOFTWARE == 0 || t & PORT_TYPE_HARDWARE != 0,
+        None => true,
+    }
+}
+
+/// Whether the selection listens to port `p`.
+fn wants(sel: &Selection, p: &MidiPort) -> bool {
+    match sel {
+        Selection::Auto => p.hardware,
+        Selection::All => true,
+        Selection::None => false,
+        Selection::Port(k) => p.matches(k),
+    }
+}
+
 /// Whether a scanned port is a MIDI source a user would pick.
 fn is_source(own: i32, client: i32, cname: &str, caps: u32) -> bool {
     client != own
@@ -862,7 +913,7 @@ impl Reader {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let mut ports = Vec::new();
-        for (client, port, cname, pname, caps) in self.api.scan(self.seq) {
+        for (client, port, cname, pname, caps, hardware) in self.api.scan(self.seq) {
             if !is_source(self.client, client, &cname, caps) {
                 continue;
             }
@@ -873,6 +924,7 @@ impl Reader {
                 client_name: cname,
                 slot: 0,
                 connected: false,
+                hardware,
             });
         }
         let keys: Vec<String> = ports.iter().map(|p| p.key()).collect();
@@ -885,11 +937,7 @@ impl Reader {
             .collect();
         let want: Vec<(i32, i32)> = ports
             .iter()
-            .filter(|p| match &sel {
-                Selection::All => true,
-                Selection::None => false,
-                Selection::Port(k) => p.matches(k),
-            })
+            .filter(|p| wants(&sel, p))
             .map(|p| (p.client, p.port))
             .collect();
         // Ports that are gone took their subscription with them.
@@ -1003,10 +1051,48 @@ mod tests {
         assert_eq!(ctrl(EV_CLIENT_START, 0, 0, 0), None);
         assert_eq!(std::mem::size_of::<SeqEvent>(), 28);
         assert_eq!(Selection::from_text("all"), Selection::All);
+        assert_eq!(Selection::from_text("auto"), Selection::Auto);
+        assert_eq!(Selection::from_text(""), Selection::Auto);
+        assert_eq!(Selection::Auto.to_text(), "auto");
         assert_eq!(
             Selection::from_text(&Selection::Port("A: b".into()).to_text()),
             Selection::Port("A: b".into())
         );
+    }
+
+    #[test]
+    fn auto_hears_hardware_only() {
+        let port = |hardware: bool| MidiPort {
+            client: 24,
+            port: 0,
+            name: "MPK mini 3 MIDI 1".into(),
+            client_name: "MPK mini 3".into(),
+            slot: 0,
+            connected: false,
+            hardware,
+        };
+        assert!(wants(&Selection::Auto, &port(true)));
+        assert!(!wants(&Selection::Auto, &port(false)));
+        assert!(wants(&Selection::All, &port(false)));
+        assert!(!wants(&Selection::None, &port(true)));
+        assert!(wants(
+            &Selection::Port("MPK mini 3 MIDI 1".into()),
+            &port(false)
+        ));
+        // A kernel client's hardware port (USB MIDI) is hardware; a
+        // program (a user client), the kernel's virtual raw MIDI and a
+        // software port are not.
+        let hw = PORT_TYPE_HARDWARE | 2; // | MIDI_GENERIC
+        assert!(is_hardware(Some(true), Some(hw), "MPK mini 3"));
+        assert!(!is_hardware(Some(false), Some(hw), "VMPK Output"));
+        assert!(!is_hardware(Some(true), Some(hw), "Virtual Raw MIDI 2-0"));
+        assert!(!is_hardware(
+            Some(true),
+            Some(PORT_TYPE_SOFTWARE | 2),
+            "Some Synth"
+        ));
+        // An ALSA library that cannot tell: as before 0.30.
+        assert!(is_hardware(None, None, "Old"));
     }
 
     /// A virtual keyboard: our own sequencer client with an output port.
@@ -1111,6 +1197,8 @@ mod tests {
             find(&input).is_some_and(|p| p.connected)
         });
         let port = find(&input).unwrap();
+        // Another program's port: not hardware, so Auto leaves it alone.
+        assert!(!port.hardware);
         assert_eq!(port.name, "niruio-test-keys");
         assert_eq!(port.client_name, "niruio-test");
         assert!(!input

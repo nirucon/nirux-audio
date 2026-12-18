@@ -389,12 +389,28 @@ pub trait Plugin: Send + 'static {
     /// offsets into that call's slice. Called right after every `process`
     /// (plugins with `note_output` only). Never allocate here.
     fn take_notes(&mut self, _out: &mut dyn FnMut(Note)) {}
+    /// The eight hardware knobs (`crate::hw`, since 0.30): the plugin's
+    /// most important controls, K1 to K8, moved by CC 70 to 77 on any
+    /// channel with soft takeover. Empty: the plugin leaves those
+    /// controllers alone. An effect that names knobs gets a note input
+    /// (CLAP and VST3) to receive them.
+    fn hw_knobs() -> &'static [crate::hw::HwKnob] {
+        &[]
+    }
+    /// Whether the plugin's own MIDI learn owns controller `cc` right now
+    /// (it learned it, or it is waiting to learn one): the kit then passes
+    /// the controller on in `Context::notes` instead of moving the
+    /// standard's knob. Audio thread: lock-free, no allocation.
+    fn hw_knob_taken(_shared: &Shared, _cc: u8) -> bool {
+        false
+    }
     /// Whether this plugin is also built as LV2 (plugins that load files
     /// are CLAP and VST3 only: LV2 keeps the editor and the sound apart).
     fn lv2() -> bool {
         // Instruments, note generators and plugins with extra outputs are
         // CLAP and VST3.
         Self::kind() == PluginKind::Effect
+            && Self::hw_knobs().is_empty()
             && Self::aux_outputs().is_empty()
             && !Self::sidechain()
             && !Self::note_output()
@@ -430,6 +446,12 @@ pub trait Plugin: Send + 'static {
     }
 }
 
+/// Whether `P` takes notes (and controllers): instruments, note generators
+/// and effects with hardware knobs.
+pub fn note_input<P: Plugin>() -> bool {
+    P::kind() == PluginKind::Instrument || P::note_output() || !P::hw_knobs().is_empty()
+}
+
 /// The editor layout of `P` with its display callbacks filled in.
 pub fn editor_spec<P: Plugin>() -> crate::gui::EditorSpec {
     let mut spec = P::editor();
@@ -448,6 +470,7 @@ pub fn editor_spec<P: Plugin>() -> crate::gui::EditorSpec {
         .filter_map(|&i| P::strings().get(i).map(|k| (i, *k)))
         .collect();
     spec.note = Some(P::lcd_note);
+    spec.hw_knobs = P::hw_knobs();
     spec
 }
 
@@ -498,6 +521,13 @@ pub struct Instance<P: Plugin> {
     /// End every sounding note at the start of the next block (the host
     /// reset, stopped or deactivated the plugin).
     flush: bool,
+    /// The hardware knobs (`crate::hw`): soft takeover per knob, samples
+    /// left before a knob's state shows idle again, this block's knob
+    /// moves (offset, knob, position) and its notes without them.
+    hw_pick: [crate::hw::Pickup; crate::hw::KNOBS],
+    hw_hold: [u32; crate::hw::KNOBS],
+    hw_moves: Vec<(usize, u8, f32)>,
+    hw_notes: Vec<Note>,
 }
 
 /// The capacity of `Instance::out_notes`: more notes in one block are
@@ -607,6 +637,10 @@ impl<P: Plugin> Instance<P> {
             out_notes: Vec::with_capacity(if P::note_output() { OUT_NOTES_MAX } else { 0 }),
             sounding: [0; 16],
             flush: false,
+            hw_pick: [crate::hw::Pickup::default(); crate::hw::KNOBS],
+            hw_hold: [0; crate::hw::KNOBS],
+            hw_moves: Vec::with_capacity(if P::hw_knobs().is_empty() { 0 } else { 256 }),
+            hw_notes: Vec::with_capacity(if P::hw_knobs().is_empty() { 0 } else { 1024 }),
         }
     }
 
@@ -720,6 +754,37 @@ impl<P: Plugin> Instance<P> {
         if outputs.is_empty() {
             return Status::Silent;
         }
+        // Hardware knobs: CC 70 to 77 become parameter moves (`crate::hw`)
+        // unless the plugin's own learn owns the controller.
+        let knobs = P::hw_knobs();
+        let mut hw_moves = std::mem::take(&mut self.hw_moves);
+        let mut hw_notes = std::mem::take(&mut self.hw_notes);
+        hw_moves.clear();
+        hw_notes.clear();
+        let is_knob = |nt: &Note| match nt.kind {
+            NoteKind::Cc(c, _) => crate::hw::knob_of_cc(c).is_some_and(|k| k < knobs.len()),
+            _ => false,
+        };
+        let notes: &[Note] = if !knobs.is_empty() && notes.iter().any(is_knob) {
+            for nt in notes {
+                if let NoteKind::Cc(c, v) = nt.kind {
+                    if is_knob(nt) && !P::hw_knob_taken(&shared, c) {
+                        if hw_moves.len() < hw_moves.capacity() {
+                            let at = (nt.offset as usize).min(n.saturating_sub(1));
+                            hw_moves.push((at, c - crate::hw::KNOB_CC, v));
+                        }
+                        continue;
+                    }
+                }
+                if hw_notes.len() < hw_notes.capacity() {
+                    hw_notes.push(*nt);
+                }
+            }
+            &hw_notes
+        } else {
+            notes
+        };
+        let mut hi = 0;
         let mut pending = events.peekable();
         let mut start = 0;
         let mut in_peak = [0.0f32; 2];
@@ -737,7 +802,26 @@ impl<P: Plugin> Instance<P> {
                 }
                 pending.next();
             }
+            while let Some(&(at, k, pos)) = hw_moves.get(hi) {
+                if at > start && (at >= start + MIN_SLICE || at >= n) {
+                    break;
+                }
+                let k = k as usize;
+                crate::hw::move_param(
+                    &knobs[k],
+                    k,
+                    pos,
+                    &mut self.hw_pick[k],
+                    &shared,
+                    &mut self.values,
+                );
+                self.hw_hold[k] = (crate::hw::STATE_HOLD_S * self.sample_rate) as u32;
+                hi += 1;
+            }
             let mut end = pending.peek().map(|e| e.0.min(n)).unwrap_or(n);
+            if let Some(&(at, _, _)) = hw_moves.get(hi) {
+                end = end.min(at);
+            }
             end = end.min(start + self.max_block);
             if end <= start {
                 end = (start + 1).min(n);
@@ -892,6 +976,16 @@ impl<P: Plugin> Instance<P> {
                 shared.set(idx, v);
             }
         }
+        // A knob's state (moving, or which way to turn) shows a moment
+        // after its last move.
+        for (k, h) in self.hw_hold.iter_mut().enumerate() {
+            if *h > 0 {
+                *h = h.saturating_sub(n as u32);
+                if *h == 0 {
+                    shared.hw.set(k, crate::hw::STATE_IDLE);
+                }
+            }
+        }
         // Meters: peaks are held until the editor reads them, the VU level
         // is a 300 ms average like a real needle.
         let m: &Meters = &shared.meters;
@@ -918,7 +1012,7 @@ impl<P: Plugin> Instance<P> {
             self.silent_for += n;
         }
         // Silent for two seconds and nothing of its own: sleep.
-        if self.silent_for > (self.sample_rate * 2.0) as usize
+        let status = if self.silent_for > (self.sample_rate * 2.0) as usize
             && !P::self_noise(&self.values)
             && !plugin.busy()
             && !self.sounding.iter().any(|b| *b != 0)
@@ -927,7 +1021,10 @@ impl<P: Plugin> Instance<P> {
             Status::Silent
         } else {
             Status::Sound
-        }
+        };
+        self.hw_moves = hw_moves;
+        self.hw_notes = hw_notes;
+        status
     }
 }
 
@@ -958,9 +1055,32 @@ pub fn save_state<P: Plugin>(shared: &Shared) -> String {
 
 /// Load saved state; returns false when the text is not ours.
 pub fn load_state<P: Plugin>(shared: &Shared, text: &str) -> bool {
-    let (h, values) = crate::preset::parse(P::params(), text);
+    load_state_with::<P>(shared, text, true)
+}
+
+/// Load a standalone app's last session: like `load_state`, but
+/// parameters newer than the session get their new defaults (an app is
+/// not a project that must replay as it was).
+pub fn load_session<P: Plugin>(shared: &Shared, text: &str) -> bool {
+    load_state_with::<P>(shared, text, false)
+}
+
+fn load_state_with<P: Plugin>(shared: &Shared, text: &str, legacy: bool) -> bool {
+    let (h, mut values) = crate::preset::parse(P::params(), text);
     if h.get("plugin") != Some(P::info().clap_id) {
         return false;
+    }
+    // Parameters newer than the project: their legacy value, so the
+    // project keeps behaving as it did (`ParamInfo::legacy`).
+    if legacy && P::params().iter().any(|p| p.legacy.is_some()) {
+        let present = crate::preset::param_keys(text);
+        for (i, p) in P::params().iter().enumerate() {
+            if let Some(v) = p.legacy {
+                if !present.iter().any(|k| k == p.key) {
+                    values[i] = p.sanitize(v);
+                }
+            }
+        }
     }
     let name = h.get("preset").unwrap_or("Init").to_string();
     shared.apply(&values, &name, false);

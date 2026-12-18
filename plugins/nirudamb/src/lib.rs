@@ -89,6 +89,7 @@ use niruaudio::gui::canvas::{Canvas, R};
 use niruaudio::gui::editor::{MouseEvent, ALL_PAGES};
 use niruaudio::gui::theme::Palette;
 use niruaudio::gui::{EditorSpec, Widget};
+use niruaudio::hw::{self as hw, HwKnob};
 use niruaudio::param::ParamInfo;
 use niruaudio::plugin::{AuxBus, Context, Plugin, PluginInfo, PluginKind};
 use niruaudio::shared::Shared;
@@ -1303,7 +1304,27 @@ impl NiruDamb {
     }
 }
 
+/// The eight hardware knobs (CC 70 to 77, `niruaudio::hw`): the six
+/// channels' levels, Darkness and the master. A controller learned in
+/// NIRUDAMB's own MIDI learn or as a trigger keeps its own job.
+pub static HW_KNOBS: [HwKnob; 8] = [
+    hw::knob(ch(0, C_LEVEL), "Ch 1"),
+    hw::knob(ch(1, C_LEVEL), "Ch 2"),
+    hw::knob(ch(2, C_LEVEL), "Ch 3"),
+    hw::knob(ch(3, C_LEVEL), "Ch 4"),
+    hw::knob(ch(4, C_LEVEL), "Ch 5"),
+    hw::knob(ch(5, C_LEVEL), "Ch 6"),
+    hw::knob(DARKNESS, "Darkness"),
+    hw::knob(MASTER, "Master"),
+];
+
 impl Plugin for NiruDamb {
+    fn hw_knobs() -> &'static [HwKnob] {
+        &HW_KNOBS
+    }
+    fn hw_knob_taken(shared: &Shared, cc: u8) -> bool {
+        damb::learn_owns(shared, cc)
+    }
     fn info() -> &'static PluginInfo {
         static I: PluginInfo = INFO;
         &I

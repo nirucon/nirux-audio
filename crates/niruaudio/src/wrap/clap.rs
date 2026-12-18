@@ -819,7 +819,7 @@ impl<P: Plugin> NotePortsExt<P> {
         };
     unsafe extern "C" fn count(_: *const clap_plugin, is_input: bool) -> u32 {
         if is_input {
-            (P::kind() == PluginKind::Instrument || P::note_output()) as u32
+            crate::plugin::note_input::<P>() as u32
         } else {
             P::note_output() as u32
         }

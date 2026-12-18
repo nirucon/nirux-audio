@@ -224,6 +224,26 @@ pub fn parse(params: &[ParamInfo], text: &str) -> (Header, Vec<f32>) {
     (header, values)
 }
 
+/// The parameter keys a preset or state text has lines for.
+pub fn param_keys(text: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    let mut in_params = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_params = line == "[params]";
+            continue;
+        }
+        if !in_params || line.starts_with('#') {
+            continue;
+        }
+        if let Some((k, _)) = line.split_once('=') {
+            keys.push(k.trim().to_string());
+        }
+    }
+    keys
+}
+
 /// Write values (and header fields) in the preset format.
 pub fn write(params: &[ParamInfo], header: &[(&str, &str)], values: &[f32]) -> String {
     write_full(params, header, &[], values)

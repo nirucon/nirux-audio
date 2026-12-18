@@ -1307,3 +1307,12 @@ fn cost_breakdown() {
         eprintln!("{name:20} {:.2} %", cost_of(&v, 4.0));
     }
 }
+
+#[test]
+fn the_hardware_knobs_are_shown_in_the_editor() {
+    use niruaudio::plugin::Plugin;
+    let spec = niruaudio::plugin::editor_spec::<crate::NiruSoundscapes>();
+    let knobs = crate::NiruSoundscapes::hw_knobs();
+    assert_eq!(knobs.len(), 8);
+    niruaudio::hw::check(knobs, crate::NiruSoundscapes::params(), &spec).unwrap();
+}

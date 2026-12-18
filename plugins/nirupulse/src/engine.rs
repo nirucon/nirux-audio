@@ -161,6 +161,28 @@ struct Pending {
     /// Samples until it fires.
     wait: u32,
     vel: f32,
+    ghost: bool,
+}
+
+/// Bank B's ghost: 0.4 of the gain, an octave and a half darker and a
+/// whole tone down.
+pub const GHOST_GAIN: f32 = 0.4;
+pub const GHOST_DARK: f32 = 0.354;
+pub const GHOST_TUNE: f32 = 0.890_899_5;
+
+/// The pad whose ghost key `key` is (bank B of a pad controller, 44 to 51,
+/// pads 1 to 8), when no pad is mapped to it.
+pub fn ghost_pad(key: u8) -> Option<usize> {
+    niruaudio::hw::BANK_B
+        .contains(&key)
+        .then(|| (key - niruaudio::hw::BANK_B.start()) as usize)
+}
+
+/// Whether notes on MIDI channel `channel` (0 to 15) play ghosts: the
+/// Ghost Channel (Off, 1 to 16).
+fn ghost_on(v: &[f32], channel: u8) -> bool {
+    let ch = v.get(GHOST_CH).map_or(0.0, |x| x.round());
+    ch >= 1.0 && ch as u8 == channel + 1
 }
 
 /// A reversed synthesized sound being baked (a little each slice).
@@ -202,8 +224,19 @@ struct Pad {
     // Hold and repeat.
     midi_held: u8,
     ui_held: bool,
+    /// Let go while the sustain pedal was down: held until it lifts.
+    pedal_held: bool,
     rep_left: f64,
     rep_vel: f32,
+    /// The repeats play the bank B ghost (see `GHOST_*`).
+    rep_ghost: bool,
+}
+
+impl Pad {
+    /// Held by a key, the editor or the sustain pedal.
+    fn held(&self) -> bool {
+        self.midi_held > 0 || self.ui_held || self.pedal_held
+    }
 }
 
 /// The values a pad renders with this block (the macros applied).
@@ -257,6 +290,8 @@ pub struct Engine {
     wpos: usize,
     // Live controls.
     mod_wheel: f32,
+    /// The sustain pedal is down.
+    pedal: bool,
     pressure: f32,
     push: f32,
     bend: f32,
@@ -326,6 +361,8 @@ impl Engine {
                 rng: Noise::new(0x9e37_79b9 ^ (p as u32 * 7919)),
                 midi_held: 0,
                 ui_held: false,
+                pedal_held: false,
+                rep_ghost: false,
                 rep_left: 0.0,
                 rep_vel: 0.0,
             })
@@ -340,6 +377,7 @@ impl Engine {
             line_mask: line_len - 1,
             wpos: 0,
             mod_wheel: 0.0,
+            pedal: false,
             pressure: 0.0,
             push: 0.0,
             bend: 0.0,
@@ -378,10 +416,12 @@ impl Engine {
             p.rr = 0;
             p.midi_held = 0;
             p.ui_held = false;
+            p.pedal_held = false;
             p.rep_left = 0.0;
         }
         self.master.reset();
         self.mod_wheel = 0.0;
+        self.pedal = false;
         self.pressure = 0.0;
         self.push = 0.0;
         self.bend = 0.0;
@@ -552,7 +592,7 @@ impl Engine {
     }
 
     /// A hit on pad `p` now, or after its swell.
-    fn press(&mut self, p: usize, vel: f32, swell: bool) {
+    fn press(&mut self, p: usize, vel: f32, swell: bool, ghost: bool) {
         let now = self.now[p];
         if now.src == SRC_EMPTY {
             return;
@@ -592,17 +632,17 @@ impl Engine {
             pad.swell.f0 = f0.clamp(30.0, 900.0);
             pad.swell.top = 900.0 + 3500.0 * now.tone;
             pad.swell.svf.clear();
-            self.queue(p, len, vel);
+            self.queue(p, len, vel, ghost);
             return;
         }
         if now.reverse && now.src >= SRC_FIRST_MODEL && !self.pads[p].bake.ready {
-            self.queue(p, 0, vel);
+            self.queue(p, 0, vel, ghost);
             return;
         }
-        self.strike(p, vel);
+        self.strike(p, vel, ghost);
     }
 
-    fn queue(&mut self, p: usize, wait: u32, vel: f32) {
+    fn queue(&mut self, p: usize, wait: u32, vel: f32, ghost: bool) {
         let pad = &mut self.pads[p];
         let slot = pad.pending.iter().position(|x| !x.on).unwrap_or_else(|| {
             // Full: the one waiting longest makes room.
@@ -612,11 +652,12 @@ impl Engine {
             on: true,
             wait,
             vel,
+            ghost,
         };
     }
 
     /// Start a hit on pad `p` at once.
-    fn strike(&mut self, p: usize, vel: f32) {
+    fn strike(&mut self, p: usize, vel: f32, ghost: bool) {
         let now = self.now[p];
         let sr = self.sr;
         self.hit_count = self.hit_count.wrapping_add(1);
@@ -654,12 +695,19 @@ impl Engine {
         let v_decay = 1.0 + r(&mut pad.rng) * vary * 0.15;
         let vel = vel.clamp(0.0, 1.0);
         let sens = now.sens;
-        let gain = ((1.0 - sens) + sens * vel.powf(1.6)) * v_gain;
+        let mut gain = ((1.0 - sens) + sens * vel.powf(1.6)) * v_gain;
         let hard = (1.0 - sens) * 0.75 + sens * vel;
         // A soft hit sounds further away: darker.
-        let fc0 = 18000.0 * 2f32.powf(-(1.0 - vel) * sens * 3.2 - (1.0 - now.tone) * 0.6);
+        let mut fc0 = 18000.0 * 2f32.powf(-(1.0 - vel) * sens * 3.2 - (1.0 - now.tone) * 0.6);
         let n = now.players.min(REAL);
         let bend = 2f32.powf(self.bend / 12.0);
+        // Bank B: the ghost of the pad (softer, darker, a whole tone down).
+        let mut ghost_tune = 1.0;
+        if ghost {
+            gain *= GHOST_GAIN;
+            fc0 *= GHOST_DARK;
+            ghost_tune = GHOST_TUNE;
+        }
         // Pick a layer (samples).
         let (lo, hi, rate_ratio) = match (&sample, src) {
             (Some(s), Src::Sample) => {
@@ -692,7 +740,7 @@ impl Engine {
             } else {
                 0.0
             };
-            let tune = now.tune * v_tune * 2f32.powf(cents / 1200.0) * bend;
+            let tune = now.tune * v_tune * 2f32.powf(cents / 1200.0) * bend * ghost_tune;
             let g = gain * PLAYER_GAIN[k] / (n as f32).sqrt();
             let seed = count.wrapping_mul(0x9e37_79b9) ^ (p as u32 * 131 + k as u32 * 7);
             let i = &mut h.inst[k];
@@ -766,11 +814,16 @@ impl Engine {
 
     /// Let go of pad `p` (a key or the editor): its repeat stops.
     fn release(&mut self, p: usize, ui: bool) {
+        let pedal = self.pedal;
         let pad = &mut self.pads[p];
         if ui {
             pad.ui_held = false;
         } else {
             pad.midi_held = pad.midi_held.saturating_sub(1);
+            // The sustain pedal holds it (its repeat goes on).
+            if pedal {
+                pad.pedal_held = true;
+            }
         }
     }
 
@@ -787,10 +840,10 @@ impl Engine {
     }
 
     /// Pad `p` pressed (a key or the editor) at velocity `vel`.
-    fn down(&mut self, v: &[f32], p: usize, vel: f32, ui: bool) {
+    fn down(&mut self, v: &[f32], p: usize, vel: f32, ui: bool, ghost: bool) {
         let rep = self.repeat_samples(v);
         let pad = &mut self.pads[p];
-        let was_held = pad.midi_held > 0 || pad.ui_held;
+        let was_held = pad.held();
         if ui {
             pad.ui_held = true;
         } else {
@@ -799,14 +852,16 @@ impl Engine {
         if !was_held || rep <= 0.0 {
             pad.rep_left = rep;
             pad.rep_vel = vel;
+            pad.rep_ghost = ghost;
         }
-        self.press(p, vel, true);
+        self.press(p, vel, true, ghost);
     }
 
     fn all_off(&mut self, hard: bool) {
         for pad in self.pads.iter_mut() {
             pad.midi_held = 0;
             pad.ui_held = false;
+            pad.pedal_held = false;
             if hard {
                 for h in pad.hits.iter_mut() {
                     h.active = false;
@@ -857,17 +912,29 @@ impl Engine {
                     let p = (learning as usize - 1).min(PADS - 1);
                     self.learn(v, p, key);
                 }
+                let mut mapped = false;
                 for p in 0..PADS {
                     if self.now[p].key == key {
-                        self.down(v, p, velocity, false);
+                        self.down(v, p, velocity, false, false);
+                        mapped = true;
                     }
+                }
+                // Bank B of a pad controller (44 to 51, on the Ghost
+                // Channel) where no pad sits: the eight pads' ghosts.
+                if let Some(p) = ghost_pad(key).filter(|_| !mapped && ghost_on(v, n.channel)) {
+                    self.down(v, p, velocity, false, true);
                 }
             }
             NoteKind::On { key, .. } | NoteKind::Off { key, .. } => {
+                let mut mapped = false;
                 for p in 0..PADS {
                     if self.now[p].key == key {
                         self.release(p, false);
+                        mapped = true;
                     }
+                }
+                if let Some(p) = ghost_pad(key).filter(|_| !mapped && ghost_on(v, n.channel)) {
+                    self.release(p, false);
                 }
             }
             NoteKind::Choke { key } => {
@@ -883,6 +950,17 @@ impl Engine {
             }
             NoteKind::Bend(b) => self.bend_target = b * v[BEND],
             NoteKind::Cc(1, x) => self.mod_wheel = x,
+            // The sustain pedal holds the pads let go (their repeats go
+            // on) until it lifts.
+            NoteKind::Cc(64, x) => {
+                let on = x >= 0.5;
+                if self.pedal && !on {
+                    for pad in self.pads.iter_mut() {
+                        pad.pedal_held = false;
+                    }
+                }
+                self.pedal = on;
+            }
             NoteKind::Pressure(x) => self.pressure = x,
             NoteKind::PolyPressure { value, .. } => self.pressure = value,
             NoteKind::AllOff { sound } => self.all_off(sound),
@@ -939,7 +1017,7 @@ impl Engine {
             let was = self.ui_seen[p];
             self.ui_seen[p] = h;
             if h > 0.0 && was <= 0.0 {
-                self.down(v, p, h.min(1.0), true);
+                self.down(v, p, h.min(1.0), true, false);
             } else if h <= 0.0 && was > 0.0 {
                 self.release(p, true);
             }
@@ -963,7 +1041,7 @@ impl Engine {
                 end = end.min((notes[ni].offset as usize).max(at + 1));
             }
             for pad in self.pads.iter() {
-                if (pad.midi_held > 0 || pad.ui_held) && pad.rep_left > 0.0 {
+                if pad.held() && pad.rep_left > 0.0 {
                     let due = at + (pad.rep_left.ceil() as usize).max(1);
                     end = end.min(due);
                 }
@@ -988,7 +1066,7 @@ impl Engine {
             self.render(v, at, m, l, r, aux);
             // Time passes for the repeats and the waiting hits.
             for pad in self.pads.iter_mut() {
-                if pad.midi_held > 0 || pad.ui_held {
+                if pad.held() {
                     pad.rep_left -= m as f64;
                 }
                 for x in pad.pending.iter_mut() {
@@ -1023,18 +1101,19 @@ impl Engine {
     fn fire_due(&mut self, v: &[f32]) {
         let rep = self.repeat_samples(v);
         for p in 0..PADS {
-            let held = self.pads[p].midi_held > 0 || self.pads[p].ui_held;
+            let held = self.pads[p].held();
             if held && rep > 0.0 && self.pads[p].rep_left <= 0.0 {
                 if self.pads[p].rep_left == 0.0 && rep <= 0.0 {
                     continue;
                 }
                 let vel = self.pads[p].rep_vel;
+                let ghost = self.pads[p].rep_ghost;
                 self.pads[p].rep_left += rep;
                 if self.pads[p].rep_left <= 0.0 {
                     self.pads[p].rep_left = rep;
                 }
                 // Repeats play without their swell.
-                self.press(p, vel, false);
+                self.press(p, vel, false, ghost);
             }
             for k in 0..PEND {
                 let x = self.pads[p].pending[k];
@@ -1046,7 +1125,7 @@ impl Engine {
                     continue;
                 }
                 self.pads[p].pending[k].on = false;
-                self.strike(p, x.vel);
+                self.strike(p, x.vel, x.ghost);
             }
         }
     }

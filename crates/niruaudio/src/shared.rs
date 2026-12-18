@@ -117,6 +117,8 @@ pub struct Shared {
     pub data: Box<[AtomicU32]>,
     /// Bumped when `data` changes from the editor or a loaded state.
     pub data_gen: AtomicU64,
+    /// The hardware knobs' states for the editor (`crate::hw`).
+    pub hw: crate::hw::HwStates,
     /// A short status line from the plugin (e.g. "model loaded"), and its generation.
     pub status: Mutex<String>,
     pub status_gen: AtomicU64,
@@ -225,6 +227,7 @@ impl Shared {
             scope: (0..scope).map(|_| AtomicF32::new(0.0)).collect(),
             status: Mutex::new(String::new()),
             status_gen: AtomicU64::new(0),
+            hw: Default::default(),
             data: Box::new([]),
             track_name: Mutex::new(String::new()),
             text_request: Mutex::new(None),

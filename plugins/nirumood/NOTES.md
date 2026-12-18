@@ -310,3 +310,13 @@ controls or groups overlap; the scope has hover help; the cost. The ignored
 `preset_levels` test prints the measurements for tuning presets.
 `cargo clippy -p nirumood --release --all-targets -- -D warnings` and
 `cargo fmt` are clean.
+
+## Hardware controllers (0.30)
+
+CC 70 to 77 on any channel move K1 to K8 (`niruaudio::hw`) with soft
+takeover; the K tag sits on each of these controls in the editor, lit
+while the knob moves it, with an arrow while the knob has to catch up. The
+moves are parameter changes the host records.
+
+K1 to K8: Cutoff, Emphasis, Contour, Flt decay (the filter envelope's
+decay), Release (the amp envelope's), Glide, Space (its mix), Output.

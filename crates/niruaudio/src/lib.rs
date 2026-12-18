@@ -19,6 +19,7 @@ pub mod engines;
 pub mod filebrowse;
 pub mod files;
 pub mod gui;
+pub mod hw;
 pub mod music;
 pub mod param;
 pub mod plugin;

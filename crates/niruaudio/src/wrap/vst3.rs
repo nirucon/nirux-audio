@@ -4,9 +4,7 @@
 //! host on its UI thread.
 use crate::gui::window::{preferred_size, EditorWindow};
 use crate::param::Kind;
-use crate::plugin::{
-    load_state, save_state, Instance, Note, NoteKind, Plugin, PluginKind, Status, Transport,
-};
+use crate::plugin::{load_state, save_state, Instance, Note, NoteKind, Plugin, Status, Transport};
 use crate::shared::{Edit, Shared};
 use std::cell::{Cell, UnsafeCell};
 use std::ffi::{c_char, c_void, CStr};
@@ -159,7 +157,7 @@ const MIDI_BEND: usize = 129;
 const MIDI_PROGRAM: usize = 130;
 
 fn midi_slots<P: Plugin>() -> usize {
-    if P::kind() == PluginKind::Instrument || P::note_output() {
+    if crate::plugin::note_input::<P>() {
         MIDI_SLOTS
     } else {
         0
@@ -400,7 +398,6 @@ impl<P: Plugin> IComponentTrait for Vst3Plugin<P> {
 
     unsafe fn getBusCount(&self, media_type: MediaType, dir: BusDirection) -> int32 {
         let input = dir == BusDirections_::kInput as BusDirection;
-        let instrument = P::kind() == PluginKind::Instrument;
         if media_type == MediaTypes_::kAudio as MediaType {
             if input {
                 crate::plugin::audio_inputs::<P>() as int32
@@ -411,7 +408,7 @@ impl<P: Plugin> IComponentTrait for Vst3Plugin<P> {
             // Notes in for instruments and note generators, notes out for
             // note generators (`Plugin::note_output`).
             if input {
-                (instrument || P::note_output()) as int32
+                crate::plugin::note_input::<P>() as int32
             } else {
                 P::note_output() as int32
             }

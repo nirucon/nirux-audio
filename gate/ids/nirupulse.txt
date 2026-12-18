@@ -192,3 +192,4 @@
 191	Pad 8 Learned Note	0	127	0
 192	Pad 8 Layers	0	2	1
 193	Pad 8 Output	0	1	1
+194	Ghost Channel	0	16	1

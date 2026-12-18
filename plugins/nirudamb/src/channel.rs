@@ -225,6 +225,15 @@ fn defaults<const N: usize>(t: &[niruaudio::param::ParamInfo; N]) -> [f32; N] {
     std::array::from_fn(|i| t[i].default)
 }
 
+/// The drone engine's defaults inside NIRUDAMB: as NIRUDRONE 2.0 had them
+/// (no pad channel, the quick bend), so NIRUDAMB sounds as before.
+fn drone_defaults() -> [f32; dp::COUNT] {
+    let mut d = defaults(&dp::PARAMS);
+    d[dp::PAD_CH] = 0.0;
+    d[dp::BEND_GLIDE] = 0.0;
+    d
+}
+
 impl Channel {
     pub fn new(sr: f32, idx: usize) -> Self {
         let mut wrng = Rng::new(0xc0 + idx as u32);
@@ -241,7 +250,7 @@ impl Channel {
             tex: Box::new(Texture::new(sr)),
             amb: Box::new(Ambience::new(sr)),
             smp: Box::new(Sampler::new(sr)),
-            dv: defaults(&dp::PARAMS),
+            dv: drone_defaults(),
             ev: defaults(&ep::PARAMS),
             eng: ENG_DRONE,
             ringing: [false; ENGINES],
@@ -603,7 +612,7 @@ impl Channel {
         match engine_of(src) {
             ENG_DRONE => {
                 let d = &mut self.dv;
-                *d = defaults(&dp::PARAMS);
+                *d = drone_defaults();
                 d[dp::ATTACK] = att.clamp(10.0, 30000.0);
                 d[dp::RELEASE] = rel.clamp(50.0, 60000.0);
                 d[dp::OCTAVE] = 2.0;

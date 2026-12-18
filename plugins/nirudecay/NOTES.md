@@ -140,3 +140,14 @@ preset (x240: about 0.2 % and 0.5 %).
 18 presets in five groups: Start, Tape loops, Cassette, Wax, Wire,
 Generation (Print and Overdub) and Song tools (fixed wear, Manual for
 automation).
+
+## Hardware controllers (0.30)
+
+CC 70 to 77 on any channel move K1 to K8 (`niruaudio::hw`) with soft
+takeover; the K tag sits on each of these controls in the editor, lit
+while the knob moves it, with an arrow while the knob has to catch up. The
+moves are parameter changes the host records.
+
+K1 to K8: Decay, Flaking, Wobble, Hiss, Fade, Grit, Loop, Output.
+NIRUDECAY is an effect: since 0.30 it has a MIDI (note) input in CLAP
+and VST3 for the knobs (route the controller to its track).

@@ -138,6 +138,7 @@ fn top(add: Add) {
             (REPEAT, "Repeat"),
             (TEMPO, "Tempo"),
             (BEND, "Bend"),
+            (GHOST_CH, "Ghosts"),
             (MASTER, "Master"),
         ],
         ALL_PAGES,

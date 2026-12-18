@@ -51,3 +51,6 @@
 50	Strings On	0	1	1
 51	Weather On	0	1	1
 52	Freeze	0	1	1
+53	Arc Depth	0	100	0
+54	Bend Glide	0	20000	0
+55	Pad Channel	0	16	1

@@ -1468,3 +1468,12 @@ fn turning_the_echo_up_does_not_click() {
     let (m, _) = d2(&l[a..b]);
     assert!(m < 2.0 * refmax, "{m} against {refmax}");
 }
+
+#[test]
+fn the_hardware_knobs_are_shown_in_the_editor() {
+    use niruaudio::plugin::Plugin;
+    let spec = niruaudio::plugin::editor_spec::<crate::NiruMood>();
+    let knobs = crate::NiruMood::hw_knobs();
+    assert_eq!(knobs.len(), 8);
+    niruaudio::hw::check(knobs, crate::NiruMood::params(), &spec).unwrap();
+}

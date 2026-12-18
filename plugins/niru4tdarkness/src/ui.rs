@@ -306,6 +306,23 @@ pub(crate) fn key_cap(c: &mut Canvas, r: R, lit: Option<Rgb>, label: &str, size:
 
 /// A console knob in the rect's centre (the rect is the hit area): the
 /// label above, the value under it while touched.
+/// The hardware knob tag ("K1", `niruaudio::hw`) of parameter `p`, if it
+/// has one, at the top left of knob `r` (`cknob`'s rectangle).
+pub(crate) fn hw_knob_tag(c: &mut Canvas, r: R, p: usize, shared: &Shared, pal: &Palette) {
+    if let Some(k) = crate::HW_KNOBS.iter().position(|k| k.param == p) {
+        let rad = (r.w.min(r.h - 22.0) * 0.5 - 2.0).clamp(7.0, 30.0);
+        let (x, y) = (r.cx(), r.y + 12.0 + rad + 1.0);
+        niruaudio::hw::draw_tag(c, x - rad - 12.0, y - rad, k, shared.hw.get(k), pal);
+    }
+}
+
+/// The tag of a fader's hardware knob, above the fader `f`.
+pub(crate) fn hw_fader_tag(c: &mut Canvas, f: R, p: usize, shared: &Shared, pal: &Palette) {
+    if let Some(k) = crate::HW_KNOBS.iter().position(|k| k.param == p) {
+        niruaudio::hw::draw_tag(c, f.x - 22.0, f.y + 4.0, k, shared.hw.get(k), pal);
+    }
+}
+
 pub(crate) fn cknob(c: &mut Canvas, r: R, p: usize, v: f32, label: &str, pal: &Palette, hot: bool) {
     let info = &PARAMS[p];
     let rad = (r.w.min(r.h - 22.0) * 0.5 - 2.0).clamp(7.0, 30.0);
@@ -521,7 +538,8 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
         return crate::ui_app::look(id, shared);
     }
     let q = |slot: usize, k: f32| (sget(shared, slot) * k).floor() as i64 as u64;
-    let gen = shared.generation();
+    // The hardware knobs' tags light and point while they move.
+    let gen = shared.generation() ^ (shared.hw.look() as u64) << 40;
     let hov = hover_of(id).map(|i| i as u64 + 1).unwrap_or(0);
     let drag = DRAG
         .lock()

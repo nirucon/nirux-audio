@@ -40,6 +40,7 @@ use niruaudio::gui::canvas::{Canvas, R};
 use niruaudio::gui::editor::MouseEvent;
 use niruaudio::gui::theme::Palette;
 use niruaudio::gui::EditorSpec;
+use niruaudio::hw::{knob, HwKnob};
 use niruaudio::param::ParamInfo;
 use niruaudio::plugin::{AuxBus, Context, Plugin, PluginInfo, PluginKind};
 use niruaudio::shared::Shared;
@@ -158,7 +159,24 @@ impl Niru4T {
     }
 }
 
+/// The eight hardware knobs (CC 70 to 77, `niruaudio::hw`): the four
+/// tracks' faders, then the reverb and delay returns, the tape drive and
+/// the master.
+pub static HW_KNOBS: [HwKnob; 8] = [
+    knob(params::tp(0, params::T_FADER), "Track 1"),
+    knob(params::tp(1, params::T_FADER), "Track 2"),
+    knob(params::tp(2, params::T_FADER), "Track 3"),
+    knob(params::tp(3, params::T_FADER), "Track 4"),
+    knob(params::REV_RETURN, "Reverb"),
+    knob(params::DLY_RETURN, "Delay"),
+    knob(params::TAPE_DRIVE, "Tape"),
+    knob(params::MASTER, "Master"),
+];
+
 impl Plugin for Niru4T {
+    fn hw_knobs() -> &'static [HwKnob] {
+        &HW_KNOBS
+    }
     fn info() -> &'static PluginInfo {
         static I: PluginInfo = INFO;
         &I

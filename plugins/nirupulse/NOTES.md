@@ -104,3 +104,27 @@ pads and a quiet master are skipped.
 No allocation, lock or free on the audio thread (the gate's realtime
 check): everything is allocated in `Engine::new` (8 pads, 4 hits each,
 3 players each, 3 delay lines of 1 s and a 6 s reverse buffer per pad).
+
+## Hardware controllers (0.30)
+
+CC 70 to 77 on any channel move K1 to K8 (`niruaudio::hw`) with soft
+takeover; the K tag sits on each of these controls in the editor, lit
+while the knob moves it, with an arrow while the knob has to catch up. The
+moves are parameter changes the host records.
+
+K1 to K8: Distance, Size, Darkness, Decay (the macros), Reverb (its size),
+Delay (its feedback), Sweep (its depth), Master.
+
+**Bank B.** Notes 44 to 51 on the Ghost Channel (`ghost_channel`,
+appended in 0.30: Off or 1 to 16, 10 by default, kept across presets, the
+Ghosts knob under PLAY) play pads 1 to 8 as ghosts when no pad is set to
+that note: 0.4 of the gain, a darker tone (0.354 of the filter), a whole
+step lower (x0.891); measured about 4.4 dB lower in RMS on a dry Wood Log.
+The pad's own player plays them, so choke groups and round robin work as
+for the pad. On other channels these notes stay nothing, as before. A
+project saved before 0.30 gets Off (`legacy`), so it plays as it did; the
+gate's golden program (notes 36 to 51 on channel 1) is unchanged.
+
+**Pedal.** CC 64 holds: a pad let go while the pedal is down stays held (a
+repeat or a roll goes on) until the pedal comes up. All notes off and a
+reset let the pedal go.

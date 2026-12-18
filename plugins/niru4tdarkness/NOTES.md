@@ -64,3 +64,17 @@ No allocation or locks in `process`: buffers are made in `new`, samples
 arrive through `try_lock` mailboxes, old samples go back to the loader to
 be freed. The tail is reported from the reverb decay, the delay feedback
 and the sources' releases.
+
+## Hardware controllers (0.30)
+
+CC 70 to 77 on any channel move K1 to K8 (`niruaudio::hw`) with soft
+takeover; the K tag sits on each of these controls in the editor, lit
+while the knob moves it, with an arrow while the knob has to catch up. The
+moves are parameter changes the host records.
+
+K1 to K4 are the four track faders, K5 the reverb return, K6 the delay
+return, K7 the tape drive and K8 the master fader. The deck draws its own
+controls, so it draws the tags itself (beside the faders and on the master
+knobs) and redraws them as they change. Pitch bend is not turned into a
+glide here: the tracks are melodic and a slow glide would leave them out
+of tune with each other, so the bend stays as it was.

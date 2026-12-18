@@ -453,3 +453,109 @@ fn all_sound_off_stops_everything_at_once() {
     );
     assert!(e.idle() || late < 1e-4);
 }
+
+// ------------------------------------------------------------ controllers
+
+fn rms(x: &[f32]) -> f32 {
+    (x.iter().map(|s| s * s).sum::<f32>() / x.len().max(1) as f32).sqrt()
+}
+
+#[test]
+fn bank_b_plays_the_pads_ghosts_on_the_ghost_channel() {
+    let v = dry();
+    let (mut e, _s, _h) = engine();
+    let (full, _) = run(&mut e, &v, 24000, 512, &[on(0, 36, 1.0)], 60.0);
+    let (mut e, _s, _h) = engine();
+    let mut ghost_note = on(0, 44, 1.0);
+    ghost_note.channel = 9;
+    let (ghost, _) = run(&mut e, &v, 24000, 512, &[ghost_note], 60.0);
+    // It sounds, softer and darker (0.4 of the gain before the pad's
+    // tone and the output stage: measured about 4.4 dB lower in RMS).
+    let (a, b) = (rms(&full), rms(&ghost));
+    assert!(b > 0.0 && b < a * 0.7, "{a} {b}");
+    // On another channel (the keys), or with the Ghost Channel off (a
+    // project from before 0.30), note 44 is nothing, as before.
+    let (mut e, _s, _h) = engine();
+    let (keys, _) = run(&mut e, &v, 24000, 512, &[on(0, 44, 1.0)], 60.0);
+    assert_eq!(rms(&keys), 0.0);
+    let mut off = v.clone();
+    off[GHOST_CH] = 0.0;
+    let (mut e, _s, _h) = engine();
+    let (old, _) = run(&mut e, &off, 24000, 512, &[ghost_note], 60.0);
+    assert_eq!(rms(&old), 0.0);
+    assert_eq!(PARAMS[GHOST_CH].legacy, Some(0.0));
+    assert_eq!(crate::engine::ghost_pad(44), Some(0));
+    assert_eq!(crate::engine::ghost_pad(51), Some(7));
+    assert_eq!(crate::engine::ghost_pad(43), None);
+    // A pad learned to 44 plays itself there, not a ghost.
+    let mut lv = dry();
+    lv[NOTE_MAP] = MAP_LEARNED as f32;
+    for p in 0..PADS {
+        lv[pp(p, P_NOTE)] = 60.0 + p as f32;
+    }
+    lv[pp(0, P_NOTE)] = 44.0;
+    let (mut e, _s, _h) = engine();
+    let (learned, _) = run(&mut e, &lv, 24000, 512, &[on(0, 44, 1.0)], 60.0);
+    assert!(
+        (rms(&learned) - a).abs() < a * 0.05,
+        "{} {a}",
+        rms(&learned)
+    );
+}
+
+#[test]
+fn the_sustain_pedal_holds_a_repeating_pad() {
+    let mut v = dry();
+    v[REPEAT] = 1.0; // 1/4
+    let bpm = 120.0;
+    let count = |pedal: bool| {
+        let (mut e, _s, _h) = engine();
+        let n = (SR * 2.2) as usize;
+        let mut done = 0;
+        let mut hits = 0;
+        let mut seen = 0;
+        while done < n {
+            let mut notes: Vec<Note> = Vec::new();
+            if done == 0 {
+                if pedal {
+                    notes.push(Note {
+                        offset: 0,
+                        kind: NoteKind::Cc(64, 1.0),
+                        channel: 0,
+                    });
+                }
+                notes.push(on(0, 36, 0.9));
+            } else if done == (SR * 0.2) as usize / CHUNK * CHUNK {
+                notes.push(off(0, 36));
+            }
+            let mut l = vec![0.0; CHUNK];
+            let mut r = vec![0.0; CHUNK];
+            e.process(
+                &v,
+                &transport(bpm, Some(done as f64 / SR as f64 * 2.0)),
+                &notes,
+                &mut l,
+                &mut r,
+                &mut [],
+            );
+            if e.hit_count() != seen {
+                seen = e.hit_count();
+                hits += 1;
+            }
+            done += CHUNK;
+        }
+        hits
+    };
+    // Let go at once: one hit. With the pedal down it repeats on.
+    assert_eq!(count(false), 1);
+    assert_eq!(count(true), 5);
+}
+
+#[test]
+fn the_hardware_knobs_are_shown_in_the_editor() {
+    use niruaudio::plugin::Plugin;
+    let spec = niruaudio::plugin::editor_spec::<crate::NiruPulse>();
+    let knobs = crate::NiruPulse::hw_knobs();
+    assert_eq!(knobs.len(), 8);
+    niruaudio::hw::check(knobs, crate::NiruPulse::params(), &spec).unwrap();
+}

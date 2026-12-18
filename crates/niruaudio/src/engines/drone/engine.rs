@@ -438,6 +438,70 @@ pub struct Life {
     pub freeze: f32,
 }
 
+/// One hand-played Arc event (a pad on the pad channel, since 0.30): its
+/// envelope (0..1), how deep it goes, and the time since it was hit.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Hand {
+    pub env: f32,
+    depth: f32,
+    /// Seconds since the hit (negative: idle).
+    t: f32,
+    held: bool,
+}
+
+/// Each hand event's attack, hold and release (seconds). Freeze holds
+/// while the pad is held instead.
+const HAND_SHAPE: [(f32, f32, f32); 8] = [
+    (0.4, 4.0, 0.6),
+    (0.8, 3.0, 1.2),
+    (2.0, 20.0, 3.0),
+    (3.0, 20.0, 4.0),
+    (0.3, 0.0, 0.8),
+    (3.0, 2.0, 5.0),
+    (4.0, 6.0, 6.0),
+    (1.0, 8.0, 4.0),
+];
+
+impl Hand {
+    fn hit(&mut self, k: usize, vel: f32) {
+        let (a, _, _) = HAND_SHAPE[k];
+        // Hit again while it sounds: on from where it is, no jump.
+        self.t = if self.t >= 0.0 { self.env * a } else { 0.0 };
+        self.depth = 0.5 + 0.5 * vel.clamp(0.0, 1.0);
+        self.held = true;
+    }
+
+    fn step(&mut self, k: usize, dt: f32) {
+        if self.t < 0.0 {
+            return;
+        }
+        let (a, h, r) = HAND_SHAPE[k];
+        let hold = if k == 4 && self.held { f32::MAX } else { h };
+        self.t += dt;
+        let t = self.t;
+        let x = if t < a {
+            t / a
+        } else if t < a + hold {
+            1.0
+        } else if t < a + hold + r {
+            1.0 - (t - a - hold) / r
+        } else {
+            self.t = -1.0;
+            0.0
+        };
+        let x = x.clamp(0.0, 1.0);
+        self.env = x * x * (3.0 - 2.0 * x);
+        if k == 4 && self.held {
+            // Freeze holds: keep the clock at the end of the attack.
+            self.t = self.t.min(a);
+        }
+    }
+
+    fn active(&self) -> bool {
+        self.t >= 0.0
+    }
+}
+
 pub struct Engine {
     sr: f32,
     inv_sr: f32,
@@ -516,6 +580,17 @@ pub struct Engine {
     dry_s: f32,
     erode: Walk,
     gap_left: f32,
+    // ---- 0.30: hardware controllers
+    /// The pad channel (1..16, 0 off): notes 44 to 51 there play the
+    /// hand-played Arc events instead of drone notes.
+    pad_ch: u8,
+    /// The hand-played Arc events (`HAND_EVENTS`).
+    hand: [Hand; 8],
+    /// Whether the Arc's lanes act now (a form, or a hand-played event).
+    arc_live: bool,
+    /// How far a Bend Glide has taken the drone from its key (0..1): it
+    /// darkens on the way.
+    dark_bend: f32,
     follow_root: u8,
     follow_scale: usize,
     held_seen: u128,
@@ -664,6 +739,13 @@ impl Engine {
             dry_s: 1.0,
             erode: w,
             gap_left: 0.0,
+            pad_ch: 0,
+            hand: [Hand {
+                t: -1.0,
+                ..Default::default()
+            }; 8],
+            arc_live: false,
+            dark_bend: 0.0,
             follow_root: 2,
             follow_scale: 0,
             held_seen: 0,
@@ -739,6 +821,24 @@ impl Engine {
     // ---------------------------------------------------------- notes
 
     fn note(&mut self, n: &Note) {
+        // The pads' bank B on the pad channel: the hand-played Arc events
+        // (keys 44 to 51 on any other channel stay drone notes).
+        if self.pad_ch > 0 && n.channel + 1 == self.pad_ch {
+            match n.kind {
+                NoteKind::On { key, velocity } if crate::hw::BANK_B.contains(&key) => {
+                    let k = (key - crate::hw::BANK_B.start()) as usize;
+                    self.hand[k].hit(k, velocity);
+                    return;
+                }
+                NoteKind::Off { key, .. } | NoteKind::Choke { key }
+                    if crate::hw::BANK_B.contains(&key) =>
+                {
+                    self.hand[(key - crate::hw::BANK_B.start()) as usize].held = false;
+                    return;
+                }
+                _ => {}
+            }
+        }
         match n.kind {
             NoteKind::On { key, velocity } => self.note_on(key, velocity),
             NoteKind::Off { key, .. } => {
@@ -784,6 +884,30 @@ impl Engine {
         }
     }
 
+    /// The hand-played events onto the Arc's lanes (`HAND_EVENTS`).
+    fn apply_hand(&mut self) {
+        let e = |k: usize| self.hand[k].env * self.hand[k].depth;
+        let (brk, sil, drop, fifth, frz, swell, sink, storm) =
+            (e(0), e(1), e(2), e(3), e(4), e(5), e(6), e(7));
+        let a = &mut self.arc_now;
+        let l = &mut a.lanes;
+        a.breath = a.breath.min(1.0 - brk);
+        a.voice = a.voice.min(1.0 - sil);
+        l[arc::L_DROP] = l[arc::L_DROP].max(drop);
+        l[arc::L_FIFTH] = l[arc::L_FIFTH].max(0.8 * fifth);
+        l[arc::L_FREEZE] = l[arc::L_FREEZE].max(frz);
+        l[arc::L_BRIGHT] += 0.6 * swell - 1.4 * sink;
+        l[arc::L_LEVEL] += 3.0 * swell - 2.0 * sink;
+        l[arc::L_MOTION] += 0.2 * storm;
+        l[arc::L_EVENTS] *= 1.0 + 3.0 * storm;
+        l[arc::L_WEATHER] *= 1.0 + storm;
+    }
+
+    /// The hand-played events' envelopes (0..1), for the editor.
+    pub fn hand_levels(&self) -> [f32; 8] {
+        std::array::from_fn(|k| self.hand[k].env)
+    }
+
     /// Release every voice whose key is up (Hold or the pedal let go).
     fn release_unheld(&mut self) {
         if self.hold || self.sustain {
@@ -809,7 +933,9 @@ impl Engine {
             self.want_seed,
             self.pressure,
         );
+        let (pad_ch, hand) = (self.pad_ch, self.hand);
         self.reset();
+        (self.pad_ch, self.hand) = (pad_ch, hand);
         (
             self.sustain,
             self.hold,
@@ -965,7 +1091,12 @@ impl Engine {
         if v[GRAIN_ON] >= 0.5 && tex > 0.0 {
             v[GRAIN] = (v[GRAIN] + 55.0 * tex).min(100.0);
         }
-        if self.arc_form > 0 {
+        // 0.30: a glide away from the key darkens.
+        if self.dark_bend > 0.0 {
+            v[DARKNESS] = (v[DARKNESS] + 25.0 * self.dark_bend).min(100.0);
+            v[CUTOFF] = (v[CUTOFF] * (-1.5 * self.dark_bend).exp2()).max(80.0);
+        }
+        if self.arc_live {
             let a = &self.arc_now;
             let l = &a.lanes;
             let b = l[arc::L_BRIGHT];
@@ -1072,6 +1203,10 @@ impl Engine {
         if form > 0 {
             let (secs, len) = self.arc_time(raw, t, at, dt);
             self.arc_now = arc::at(form - 1, self.seed, secs, len);
+            let depth = raw.get(ARC_DEPTH).copied().unwrap_or(100.0);
+            if depth < 100.0 {
+                self.arc_now.scaled(depth * 0.01);
+            }
             let l = &mut self.life;
             l.arc_secs = secs;
             l.arc_len = len;
@@ -1082,10 +1217,25 @@ impl Engine {
             self.life.arc_next = -1;
         }
         self.life.arc_form = form;
+        // 0.30: the hand-played events, on top of the form (or of a
+        // neutral one while the Arc is Off).
+        let mut hand_on = false;
+        for (k, h) in self.hand.iter_mut().enumerate() {
+            h.step(k, dt);
+            hand_on |= h.active();
+        }
+        if hand_on {
+            if form == 0 {
+                self.arc_now = ArcNow::neutral();
+            }
+            self.apply_hand();
+        }
+        self.arc_live = form > 0 || hand_on;
+        let arc_on = self.arc_live;
         self.follow_key(raw);
         let freeze_t = if raw[FREEZE] >= 0.5 || self.sustain {
             1.0
-        } else if form > 0 {
+        } else if arc_on {
             self.arc_now.lanes[arc::L_FREEZE].clamp(0.0, 1.0)
         } else {
             0.0
@@ -1116,7 +1266,22 @@ impl Engine {
         }
         self.hold = hold;
         let sr = self.sr;
-        self.bend += (self.bend_target - self.bend) * 0.15;
+        // 0.30: with Bend Glide the drone glides to the bend slowly (down
+        // as far as a fifth), else it follows at once as in 1.x.
+        let glide_ms = raw.get(BEND_GLIDE).copied().unwrap_or(0.0);
+        if glide_ms > 0.0 {
+            let target = if self.bend_target < 0.0 {
+                self.bend_target * 3.5
+            } else {
+                self.bend_target
+            };
+            let tau = glide_ms * 0.001 / 4.0;
+            self.bend += (target - self.bend) * (1.0 - (-dt / tau.max(1e-3)).exp());
+            self.dark_bend = (self.bend.abs() / 7.0).min(1.0);
+        } else {
+            self.bend += (self.bend_target - self.bend) * 0.15;
+            self.dark_bend = 0.0;
+        }
 
         // ---- global walks
         let e = fr.evo;
@@ -1219,7 +1384,7 @@ impl Engine {
                     .min()
             });
         // ---- 2.0: the sub's step down and the generated voice.
-        if form > 0 {
+        if arc_on {
             let l = &self.arc_now.lanes;
             let drop = l[arc::L_DROP].clamp(0.0, 1.0);
             self.sub_shift = match lowest {
@@ -1307,7 +1472,7 @@ impl Engine {
         // Decay's erosion and tape gaps)
         let wear = values[WEAR] * 0.01;
         let mut target = 1.0f32;
-        if form > 0 {
+        if arc_on {
             target = db_to_gain(self.arc_now.lanes[arc::L_LEVEL]) * self.arc_now.voice;
         }
         if wear > 0.0 {
@@ -1444,7 +1609,7 @@ impl Engine {
 
     fn fire_event(&mut self, fr: &Frame, raw: &[f32]) {
         // 2.0: with an Arc or a set key or scale, chimes ring on the scale.
-        let scaled = self.arc_form > 0 || raw[KEY] >= 0.5 || raw[SCALE] >= 0.5;
+        let scaled = self.arc_live || raw[KEY] >= 0.5 || raw[SCALE] >= 0.5;
         let kind = match fr.event_kind {
             1 => 1,
             2 => 2,
@@ -1632,6 +1797,9 @@ impl Engine {
         r: &mut [f32],
     ) {
         let n = l.len().min(r.len());
+        self.pad_ch = values
+            .get(PAD_CH)
+            .map_or(0, |v| v.round().clamp(0.0, 16.0) as u8);
         let seed = values[SEED].round() as u32 + 1;
         self.want_seed = seed;
         if seed != self.seed {

@@ -168,7 +168,12 @@ fn main_page(add: Add) {
         284.0,
         452.0,
         34.0,
-        &[(ARC_LEN, "Length"), (ARC_BARS, "In bars"), (SEED, "Seed")],
+        &[
+            (ARC_DEPTH, "Depth"),
+            (ARC_LEN, "Length"),
+            (ARC_BARS, "In bars"),
+            (SEED, "Seed"),
+        ],
         p,
     );
 }
@@ -293,14 +298,24 @@ fn shape_page(add: Add) {
         ],
         p,
     );
-    group(add, R::new(16.0, 346.0, 420.0, 154.0), "KEY", p);
+    group(
+        add,
+        R::new(16.0, 346.0, 420.0, 154.0),
+        "KEY AND CONTROLLER",
+        p,
+    );
     row(
         add,
         16.0,
         420.0,
         420.0,
         40.0,
-        &[(KEY, "Key"), (SCALE, "Scale")],
+        &[
+            (KEY, "Key"),
+            (SCALE, "Scale"),
+            (BEND_GLIDE, "Glide"),
+            (PAD_CH, "Pads"),
+        ],
         p,
     );
     add(

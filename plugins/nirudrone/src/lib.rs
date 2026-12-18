@@ -28,6 +28,7 @@ use niruaudio::gui::canvas::{Canvas, R};
 use niruaudio::gui::editor::MouseEvent;
 use niruaudio::gui::theme::Palette;
 use niruaudio::gui::EditorSpec;
+use niruaudio::hw::{knob, HwKnob};
 use niruaudio::param::ParamInfo;
 use niruaudio::plugin::{Context, Note, NoteKind, Plugin, PluginInfo, PluginKind, Transport};
 use niruaudio::shared::Shared;
@@ -61,6 +62,19 @@ pub const INFO: PluginInfo = PluginInfo {
 /// Set by the standalone app before the editor is made: adds SETUP, PLAY,
 /// RECORD, the MIDI input and the computer keys.
 pub static STANDALONE: AtomicBool = AtomicBool::new(false);
+
+/// The eight hardware knobs (CC 70 to 77, `niruaudio::hw`): the five
+/// macros, the Arc's depth, the space and the output.
+pub static HW_KNOBS: [HwKnob; 8] = [
+    knob(DARKNESS, "Darkness"),
+    knob(TEXTURE, "Texture"),
+    knob(MOTION, "Motion"),
+    knob(DISTANCE, "Distance"),
+    knob(WEAR, "Decay"),
+    knob(ARC_DEPTH, "Arc depth"),
+    knob(SPACE, "Space"),
+    knob(OUTPUT, "Output"),
+];
 
 /// Notes a block may carry (host notes plus the editor's).
 const NOTE_ROOM: usize = 1024;
@@ -203,6 +217,9 @@ impl Plugin for NiruDrone {
     fn kind() -> PluginKind {
         PluginKind::Instrument
     }
+    fn hw_knobs() -> &'static [HwKnob] {
+        &HW_KNOBS
+    }
     fn scope_len() -> usize {
         display::SLOTS
     }
@@ -283,7 +300,7 @@ impl niruapp::AppPlugin for NiruDrone {
     }
     fn restore_session(shared: &Shared, text: Option<&str>) -> bool {
         if let Some(t) = text {
-            if niruaudio::plugin::load_state::<NiruDrone>(shared, t) {
+            if niruaudio::plugin::load_session::<NiruDrone>(shared, t) {
                 return true;
             }
         }

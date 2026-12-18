@@ -208,6 +208,41 @@ drone still rings (then the life simply continues).
 | Layers (2.0) | Grain, Choir, Abyss, Strings, Weather | 0 to 100 % | The new sources (1.5 power curve) |
 | | Harmonic On ... Weather On | Off, On | Each layer on or off |
 | | Freeze | Off, On | Stop all movement where it is |
+| Controller (0.30) | Arc Depth | 0 to 100 % | How strongly the Arc shapes the piece: the Arc's lanes are pulled toward neutral (100 = the full Arc, K6) |
+| | Bend Glide | Off, up to 20 s | Pitch bend as a slow glide (the time constant is a quarter of it) down to a fifth below; the bend also darkens (+25 Darkness) and lowers the cutoff (1.5 octaves) at full bend. Off: the 1.x quick bend of two semitones |
+| | Pad Channel | Off, 1 to 16 (10) | Notes 44 to 51 there play Arc events; kept across presets |
+
+### Hardware controllers (0.30)
+
+K1 to K8 (CC 70 to 77, any channel, `niruaudio::hw`): Darkness, Texture,
+Motion, Distance, Decay, Arc depth, Space, Output. Soft takeover, tags on
+the knobs; the mod wheel stays Darkness and the pedal hold and freeze.
+
+**Pads (bank B).** Notes 44 to 51 on the Pad Channel are not notes but
+events by hand, each an envelope (attack, hold, release in seconds) that
+bends the Arc's lanes the same way the Arc does, on top of it, and works
+without an Arc too (on the neutral lanes):
+
+| Note | Event | Shape | What it does |
+| --- | --- | --- | --- |
+| 44 | Break | 0.4 / 4 / 0.6 | The breath drops out (a gap) |
+| 45 | Silence | 0.8 / 3 / 1.2 | The voices fall silent |
+| 46 | Sub drop | 2 / 20 / 3 | The sub drops a step on the scale |
+| 47 | Fifth | 3 / 20 / 4 | A fifth glides in |
+| 48 | Freeze | 0.3 / held / 0.8 | Freezes while the pad is held |
+| 49 | Swell | 3 / 2 / 5 | Brighter and up to 3 dB louder |
+| 50 | Sink | 4 / 6 / 6 | Darker and down to 2 dB lower |
+| 51 | Storm | 1 / 8 / 4 | More motion, events and weather |
+
+Velocity sets the depth (half to full). A retrigger does not jump. On
+any other channel these notes are notes (so a keyboard's own range is
+untouched); with the Pad Channel Off every note is a note.
+
+**Compatibility.** Bend Glide and Pad Channel have a legacy value (Off)
+for project and preset states saved before 0.30: those keep the 1.x
+quick bend and no pad channel. A new instance, a 0.30 preset and the
+app's session get the defaults (4 s, channel 10). NIRUDAMB's drone
+channels keep both off.
 
 ## Display
 

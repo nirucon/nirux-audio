@@ -278,3 +278,29 @@ fn bounce_records_the_chosen_tracks_into_one_and_frees_the_others() {
     assert!(niruaudio::plugin::load_state::<crate::Niru4T>(&s2, &st));
     assert_eq!(s2.string(STR_BOUNCE + 3), text);
 }
+
+#[test]
+fn the_hardware_knobs_are_shown_in_the_editor() {
+    use niruaudio::plugin::Plugin;
+    let spec = niruaudio::plugin::editor_spec::<crate::Niru4T>();
+    let knobs = crate::Niru4T::hw_knobs();
+    assert_eq!(knobs.len(), 8);
+    // The deck draws its own controls: each K is a control of the deck,
+    // where it shows its tag.
+    let _ = spec;
+    let r = niruaudio::gui::canvas::R::new(0.0, 0.0, 200.0, 400.0);
+    let mut on_deck: Vec<usize> = crate::ui_deck::master_controls(r)
+        .iter()
+        .filter_map(|c| c.param())
+        .collect();
+    for t in 0..4 {
+        on_deck.extend(
+            crate::ui_deck::strip_controls(r, t)
+                .iter()
+                .filter_map(|c| c.param()),
+        );
+    }
+    for k in knobs {
+        assert!(on_deck.contains(&k.param), "{} is not on the deck", k.label);
+    }
+}

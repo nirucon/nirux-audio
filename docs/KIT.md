@@ -125,6 +125,27 @@ Instruments also get `NoteKind::Pressure` (channel aftertouch),
 CLAP MIDI and the VST3 controller slots. A standalone app asks its window
 for full screen with `Shared::fullscreen_request` (2 on, 1 off).
 
+### Hardware knobs K1 to K8
+
+`Plugin::hw_knobs()` names up to eight parameters (`hw::knob(param,
+"Label")`, labels of at most ten characters) that CC 70 to 77 move on any
+channel, with no MIDI learn (`niruaudio::hw`). `Instance::process_full`
+takes those CCs out of the notes and moves the parameter at its sample
+with soft takeover (a knob catches the value before it moves it; a change
+from elsewhere lets go of it), through `set_from_audio`, so the host
+records it. A standalone app built on `niruapp` gets the same through
+`hw::BlockKnobs`. The editor draws the K tag on each such `Widget::Knob`
+(lit while it moves, an arrow while it waits); a plugin that draws its
+controls in its own displays draws `hw::draw_tag` itself and adds
+`shared.hw.look()` to its display look. `hw::check` (a test in each
+plugin) makes sure every K is shown. A plugin with its own MIDI learn
+returns true from `hw_knob_taken` for the CCs learn holds. A plugin with
+knobs has a note input (`plugin::note_input`) and no LV2 build.
+
+`ParamInfo::legacy(v)`: the value a project state saved before the
+parameter existed gets (where the new default would change how an old
+project sounds); presets and `load_session` take the default.
+
 ## The preset browser
 
 Every plugin gets the same preset browser in the LCD; a plugin does nothing

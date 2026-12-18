@@ -550,6 +550,31 @@ pub struct ArcNow {
     pub next: Option<usize>,
 }
 
+impl ArcNow {
+    /// No form: every lane neutral, nothing holding its breath (the base
+    /// the hand-played events act on when the Arc is Off).
+    pub fn neutral() -> ArcNow {
+        ArcNow {
+            lanes: NEUTRAL,
+            breath: 1.0,
+            voice: 1.0,
+            next: None,
+        }
+    }
+
+    /// Only `depth` (0..1) of the form: lanes toward neutral, breaks and
+    /// silences shallower (Arc Depth, since 0.30).
+    pub fn scaled(&mut self, depth: f32) {
+        let d = depth.clamp(0.0, 1.0);
+        for (x, n) in self.lanes.iter_mut().zip(NEUTRAL.iter()) {
+            *x = n + (*x - n) * d;
+        }
+        self.lanes[L_GEN] = NEUTRAL[L_GEN] + (self.lanes[L_GEN] - NEUTRAL[L_GEN]).round();
+        self.breath = 1.0 - (1.0 - self.breath) * d;
+        self.voice = 1.0 - (1.0 - self.voice) * d;
+    }
+}
+
 #[inline]
 fn smooth(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);

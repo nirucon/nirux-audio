@@ -1334,6 +1334,63 @@ stems in real time. 16 presets such as Learn and Clean, Hum Away (Auto),
 Vinyl, Vocal Plosives, Podcast Voice and De-clip.
 [Notes](plugins/nirurepair/NOTES.md)
 
+## Hardware controllers
+
+Seven instruments and effects answer a small MIDI controller without any
+MIDI learn: eight knobs sending CC 70 to 77 (on any channel) move the eight
+main controls, called K1 to K8. Each of those controls shows its tag (K1
+to K8) in the editor; the tag lights while the knob moves it.
+
+**Soft takeover.** A hardware knob takes a control over only when it
+reaches the control's current value, so a preset or automation never
+jumps. Until then the tag shows an arrow up or down: turn the knob that
+way until it catches. Moves from the knobs are written like any other
+parameter change, so the host records them as automation.
+
+**MIDI learn wins.** Where a plugin has its own MIDI learn (NIRUDAMB), a
+CC learned there is left to it and the knob standard steps aside for that
+CC.
+
+| Instrument | K1 | K2 | K3 | K4 | K5 | K6 | K7 | K8 |
+|---|---|---|---|---|---|---|---|---|
+| NIRUDRONE | Darkness | Texture | Motion | Distance | Decay | Arc depth | Space | Output |
+| NIRUPULSE | Distance | Size | Darkness | Decay | Reverb | Delay | Sweep | Master |
+| NIRUSOUNDSCAPES | Choir | Strings | Brass | Texture | Motion | Space | Darkness | Output |
+| NIRUMOOD | Cutoff | Emphasis | Contour | Flt decay | Release | Glide | Space | Output |
+| NIRU 4T DARKNESS | Track 1 | Track 2 | Track 3 | Track 4 | Reverb | Delay | Tape | Master |
+| NIRUDAMB | Ch 1 | Ch 2 | Ch 3 | Ch 4 | Ch 5 | Ch 6 | Darkness | Master |
+| NIRUDECAY | Decay | Flaking | Wobble | Hiss | Fade | Grit | Loop | Output |
+
+NIRUDECAY is an effect: since 0.30 it has a MIDI input for the knobs (in
+REAPER, send the controller's MIDI to its track).
+
+### AKAI MPK mini 3
+
+The factory setup of the MPK mini 3 fits as it is:
+
+| Control | Sends | What it does |
+|---|---|---|
+| Knobs K1 to K8 | CC 70 to 77, channel 1 | The table above |
+| Keys | Notes, channel 1 | Notes |
+| Joystick up | CC 1 (mod wheel) | NIRUDRONE: Darkness |
+| Joystick left and right | Pitch bend | NIRUDRONE: a slow, dark glide down to a fifth below (Bend Glide) |
+| Sustain pedal | CC 64 | NIRUDRONE: hold and freeze; NIRUPULSE: hold (a held pad keeps repeating) |
+| Pads, bank A | Notes 36 to 43, channel 10 | NIRUPULSE: pads 1 to 8 |
+| Pads, bank B | Notes 44 to 51, channel 10 | NIRUPULSE: pads 1 to 8 as ghosts (softer, darker, a step lower); NIRUDRONE: Arc events |
+
+NIRUDRONE's bank B plays eight events on the Pad Channel (10 by default,
+SHAPE page): Break, Silence, Sub drop, Fifth, Freeze (held), Swell, Sink
+and Storm. NIRUPULSE's ghosts come on its Ghost Channel (10 by default,
+the Ghosts knob under PLAY). Notes 44 to 51 on any other channel (the
+keys) stay notes. Projects saved before 0.30 keep both off.
+
+**The apps** NIRUDRONE, NIRUPULSE and NIRU 4T DARKNESS listen to every
+hardware keyboard and controller by default (AUTO in the MIDI list): plug one in and it plays, also when
+it is plugged in after the start. Other programs' and virtual ports are
+never connected by themselves; pick them in the list. A port chosen in
+the list stays chosen. (The NIRUDAMB app hears every input and routes each
+one in its own table, as before; the knobs work there too.)
+
 ## The editor
 
 Every plugin shares the same editor: the logo, a retro LCD with the preset

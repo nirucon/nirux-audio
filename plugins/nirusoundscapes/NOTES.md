@@ -310,3 +310,12 @@ render_wavs -- --ignored` writes every preset as a WAV file;
 * The overtone whistle follows the lowest held note.
 * The 15-letter name is wider than the kit's header leaves room for at
   980 pixels: the logo's last letter runs under the preset display.
+
+## Hardware controllers (0.30)
+
+CC 70 to 77 on any channel move K1 to K8 (`niruaudio::hw`) with soft
+takeover; the K tag sits on each of these controls in the editor, lit
+while the knob moves it, with an arrow while the knob has to catch up. The
+moves are parameter changes the host records.
+
+K1 to K8: Choir, Strings, Brass, Texture, Motion, Space, Darkness, Output.

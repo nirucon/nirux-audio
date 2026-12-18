@@ -2004,3 +2004,12 @@ pub(crate) mod mouse {
         crate::ui2::set_keys(was, &d.shared);
     }
 }
+
+#[test]
+fn the_hardware_knobs_are_shown_in_the_editor() {
+    use niruaudio::plugin::Plugin;
+    let spec = niruaudio::plugin::editor_spec::<crate::NiruDamb>();
+    let knobs = crate::NiruDamb::hw_knobs();
+    assert_eq!(knobs.len(), 8);
+    niruaudio::hw::check(knobs, crate::NiruDamb::params(), &spec).unwrap();
+}

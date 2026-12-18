@@ -11,7 +11,7 @@
 //! `app.conf`.
 //!
 //!   <slug> [--no-gui] [--backend auto|jack|alsa|null] [--device ID]
-//!          [--buffer FRAMES] [--midi all|none|"Client: Port"]
+//!          [--buffer FRAMES] [--midi auto|all|none|"Client: Port"]
 //!          [--record FILE.wav] [--list-devices] [--list-midi] [--version]
 //!
 //! One runs per user: a second start asks the first one's window to come
@@ -110,7 +110,7 @@ pub struct AppState {
     /// name (a remembered one that is not plugged in comes last).
     pub midi_inputs: Vec<String>,
     pub midi_input: usize,
-    /// Per entry of `midi_inputs`: plugged in (the first two always).
+    /// Per entry of `midi_inputs`: plugged in (the first three always).
     pub midi_present: Vec<bool>,
     /// No ALSA sequencer: no MIDI at all.
     pub midi_missing: bool,
@@ -197,7 +197,8 @@ struct Settings {
     backend: Backend,
     device: Option<String>,
     buffer: u32,
-    /// "all", "none" or one port's key ("Client: Port").
+    /// "auto" (every hardware keyboard or controller, the default since
+    /// 0.30), "all", "none" or one port's key ("Client: Port").
     midi: String,
     /// 0 every channel, else 1..=16.
     channel: usize,
@@ -210,7 +211,7 @@ impl Default for Settings {
             backend: Backend::Auto,
             device: None,
             buffer: 256,
-            midi: "all".into(),
+            midi: "auto".into(),
             channel: 0,
             clock_in: false,
         }
@@ -220,6 +221,12 @@ impl Default for Settings {
 impl Settings {
     fn parse(text: &str) -> Settings {
         let mut s = Settings::default();
+        // Before 0.30 every app saved "midi = all" whether or not anyone
+        // chose it: such a file gets the new default (hardware only); a
+        // port or "none" someone picked stays.
+        let v2 = text
+            .lines()
+            .any(|l| l.split_once('=').is_some_and(|(k, _)| k.trim() == "midi_v"));
         for line in text.lines() {
             let Some((k, v)) = line.split_once('=') else {
                 continue;
@@ -229,7 +236,13 @@ impl Settings {
                 "backend" => s.backend = Backend::parse(&v).unwrap_or(Backend::Auto),
                 "device" => s.device = (!v.is_empty()).then_some(v),
                 "buffer" => s.buffer = v.parse().unwrap_or(256),
-                "midi" => s.midi = if v.is_empty() { "all".into() } else { v },
+                "midi" => {
+                    s.midi = if v.is_empty() || (v == "all" && !v2) {
+                        "auto".into()
+                    } else {
+                        v
+                    }
+                }
                 "channel" => s.channel = v.parse::<usize>().unwrap_or(0).min(16),
                 "clock_in" => s.clock_in = v == "1",
                 _ => {}
@@ -246,7 +259,7 @@ impl Settings {
             Backend::Null => "null",
         };
         format!(
-            "# {} standalone settings\nbackend = {backend}\ndevice = {}\nbuffer = {}\nmidi = {}\nchannel = {}\nclock_in = {}\n",
+            "# {} standalone settings\nbackend = {backend}\ndevice = {}\nbuffer = {}\nmidi = {}\nmidi_v = 2\nchannel = {}\nclock_in = {}\n",
             spec().name,
             self.device.clone().unwrap_or_default(),
             self.buffer,
@@ -317,6 +330,8 @@ struct Rt<P: AppPlugin> {
     clock: ClockIn,
     live: Arc<Live>,
     sr: f32,
+    /// The hardware knobs (CC 70 to 77, `niruaudio::hw`).
+    knobs: niruaudio::hw::BlockKnobs,
 }
 
 impl<P: AppPlugin> Rt<P> {
@@ -402,6 +417,9 @@ impl<P: AppPlugin> Rt<P> {
                 ..Default::default()
             }
         };
+        // The hardware knobs move their parameters (soft takeover).
+        self.knobs
+            .apply::<P>(&self.shared, &mut self.notes, &mut self.values, n, self.sr);
         self.plugin
             .app_render(&self.values, &t, &self.notes, &mut l[..n], &mut r[..n]);
         if let Some(tap) = self.tap.as_mut() {
@@ -563,14 +581,19 @@ impl<P: AppPlugin> App<P> {
         (v, sel, hidden)
     }
 
-    /// The MIDI list: every input, none, then the ports (the remembered
-    /// one last when it is not plugged in): names, which is chosen, which
-    /// are there, and each row's key ("all", "none" or the port's).
+    /// The MIDI list: automatic (hardware), every input, none, then the
+    /// ports (the remembered one last when it is not plugged in): names,
+    /// which is chosen, which are there, and each row's key ("auto",
+    /// "all", "none" or the port's).
     fn midi_rows(&self) -> (Vec<String>, usize, Vec<bool>, Vec<String>) {
         let s = self.settings();
-        let mut names = vec!["ALL INPUTS".to_string(), "NO MIDI".to_string()];
-        let mut keys = vec!["all".to_string(), "none".to_string()];
-        let mut present = vec![true, true];
+        let mut names = vec![
+            "AUTO (HARDWARE)".to_string(),
+            "ALL INPUTS".to_string(),
+            "NO MIDI".to_string(),
+        ];
+        let mut keys = vec!["auto".to_string(), "all".to_string(), "none".to_string()];
+        let mut present = vec![true, true, true];
         if let Some(m) = &self.midi {
             for p in m.ports() {
                 names.push(p.label());
@@ -580,10 +603,11 @@ impl<P: AppPlugin> App<P> {
         }
         let want = Selection::from_text(&s.midi);
         let sel = match &want {
-            Selection::All => 0,
-            Selection::None => 1,
-            Selection::Port(k) => match keys.iter().skip(2).position(|x| x == k) {
-                Some(i) => i + 2,
+            Selection::Auto => 0,
+            Selection::All => 1,
+            Selection::None => 2,
+            Selection::Port(k) => match keys.iter().skip(3).position(|x| x == k) {
+                Some(i) => i + 3,
                 None => {
                     names.push(k.clone());
                     keys.push(k.clone());
@@ -1000,6 +1024,7 @@ pub fn run<P: AppPlugin>(app_spec: AppSpec) {
         clock: ClockIn::new(),
         live: live.clone(),
         sr,
+        knobs: Default::default(),
     };
     let app = Arc::new(App {
         shared: shared.clone(),
@@ -1175,6 +1200,22 @@ mod tests {
         assert_eq!(Settings::parse(&s.text()), s);
         assert_eq!(Settings::parse(""), Settings::default());
         assert_eq!(Settings::parse("channel = 99\n").channel, 16);
+    }
+
+    #[test]
+    fn midi_defaults_to_hardware_and_old_files_follow() {
+        assert_eq!(Settings::default().midi, "auto");
+        // A file from before 0.30 always said "all": it gets the new
+        // default; a port or "none" someone chose stays.
+        assert_eq!(Settings::parse("midi = all\n").midi, "auto");
+        assert_eq!(Settings::parse("midi = none\n").midi, "none");
+        assert_eq!(Settings::parse("midi = A: b\n").midi, "A: b");
+        // "All inputs" picked since 0.30 stays.
+        let s = Settings {
+            midi: "all".into(),
+            ..Default::default()
+        };
+        assert_eq!(Settings::parse(&s.text()).midi, "all");
     }
 
     #[test]

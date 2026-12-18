@@ -21,6 +21,7 @@ use engine::Engine;
 use niruaudio::gui::canvas::{Canvas, R};
 use niruaudio::gui::theme::Palette;
 use niruaudio::gui::{EditorSpec, MeterSource, Widget};
+use niruaudio::hw::{knob, HwKnob};
 use niruaudio::param::ParamInfo;
 use niruaudio::plugin::{Context, Plugin, PluginInfo, PluginKind};
 use niruaudio::shared::Shared;
@@ -314,7 +315,23 @@ pub struct NiruSoundscapes {
     shared: Arc<Shared>,
 }
 
+/// The eight hardware knobs (CC 70 to 77, `niruaudio::hw`): the four
+/// sections' levels, Motion, Space, Darkness and the output.
+pub static HW_KNOBS: [HwKnob; 8] = [
+    knob(CHOIR, "Choir"),
+    knob(STRINGS, "Strings"),
+    knob(BRASS, "Brass"),
+    knob(TEXTURE, "Texture"),
+    knob(MOTION, "Motion"),
+    knob(SPACE, "Space"),
+    knob(DARKNESS, "Darkness"),
+    knob(OUTPUT, "Output"),
+];
+
 impl Plugin for NiruSoundscapes {
+    fn hw_knobs() -> &'static [HwKnob] {
+        &HW_KNOBS
+    }
     fn info() -> &'static PluginInfo {
         static I: PluginInfo = INFO;
         &I

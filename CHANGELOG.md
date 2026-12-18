@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.30.0 (2026-12-18)
+
+- Hardware controllers without MIDI learn: eight knobs sending CC 70 to
+  77 (on any channel, as an AKAI MPK mini 3 does out of the box) move the
+  eight main controls K1 to K8 of NIRUDRONE, NIRUPULSE, NIRUSOUNDSCAPES,
+  NIRUMOOD, NIRU 4T DARKNESS, NIRUDAMB and NIRUDECAY. Soft takeover: a
+  knob takes a control over only when it reaches its value, so nothing
+  jumps; the editor shows the K tag on each of these controls, lit while
+  it moves and with an arrow up or down while the knob has to catch up.
+  The moves reach the host as parameter changes (automation). A CC that
+  NIRUDAMB's own MIDI learn holds stays with it. NIRUDECAY (an effect)
+  gets a MIDI input for this.
+- NIRUDRONE: pitch bend is now a slow, dark glide (Bend Glide, 4 s by
+  default, down to a fifth below, darker and lower in cutoff the further
+  it bends). Pads 44 to 51 on the Pad Channel (10 by default) play eight
+  Arc events by hand: Break, Silence, Sub drop, Fifth, Freeze (held),
+  Swell, Sink and Storm; the keys on other channels still play those
+  notes. Arc Depth sets how strongly the Arc shapes the piece (K6).
+- NIRUPULSE: notes 44 to 51 (pad bank B) on the Ghost Channel (10 by
+  default, the Ghosts knob) play the eight pads as ghosts (softer, darker,
+  a step lower), where no pad is set to those notes. The
+  sustain pedal holds: a pad let go while the pedal is down keeps
+  repeating until the pedal comes up.
+- The apps NIRUDRONE, NIRUPULSE and NIRU 4T DARKNESS listen to every
+  hardware keyboard and controller by default (AUTO in the MIDI list),
+  also one plugged in after the start, and never connect other programs'
+  or virtual ports by themselves. A port picked in the list stays picked;
+  a settings file from before 0.30 (which always said "all inputs") moves
+  to AUTO. The NIRUDAMB app takes the knobs too.
+- Compatibility: the three new NIRUDRONE parameters and NIRUPULSE's
+  Ghost Channel are appended. A project saved before 0.30 keeps the quick
+  bend and no pad or ghost channel, so it sounds as before; golden
+  fingerprints are unchanged.
+
 ## 0.29.0 (2026-12-18)
 
 - NIRUDRONE 2.0 (CLAP and VST3 instrument, and new: the standalone app

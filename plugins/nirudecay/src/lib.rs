@@ -15,6 +15,7 @@ use keep::Link;
 use niruaudio::gui::canvas::{Canvas, R};
 use niruaudio::gui::theme::Palette;
 use niruaudio::gui::{EditorSpec, Widget};
+use niruaudio::hw::{knob, HwKnob};
 use niruaudio::param::ParamInfo;
 use niruaudio::plugin::{Context, Plugin, PluginInfo};
 use niruaudio::shared::Shared;
@@ -151,7 +152,23 @@ impl Drop for NiruDecay {
     }
 }
 
+/// The eight hardware knobs (CC 70 to 77, `niruaudio::hw`): how fast it
+/// decays, five kinds of wear, the loop's level and the output.
+pub static HW_KNOBS: [HwKnob; 8] = [
+    knob(DECAY, "Decay"),
+    knob(FLAKING, "Flaking"),
+    knob(WOBBLE, "Wobble"),
+    knob(HISS, "Hiss"),
+    knob(FADE, "Fade"),
+    knob(GRIT, "Grit"),
+    knob(LOOP, "Loop"),
+    knob(OUTPUT, "Output"),
+];
+
 impl Plugin for NiruDecay {
+    fn hw_knobs() -> &'static [HwKnob] {
+        &HW_KNOBS
+    }
     fn info() -> &'static PluginInfo {
         static I: PluginInfo = INFO;
         &I

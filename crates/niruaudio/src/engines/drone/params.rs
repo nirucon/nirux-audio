@@ -70,7 +70,24 @@ pub const STRINGS_ON: usize = 50;
 pub const WEATHER_ON: usize = 51;
 pub const FREEZE: usize = 52;
 
-pub const COUNT: usize = 53;
+// Added in nirux-audio 0.30 (hardware controllers). A project saved before
+// gets the legacy values (`ParamInfo::legacy`): the quick bend and no pad
+// channel, so it plays as it did.
+pub const ARC_DEPTH: usize = 53;
+pub const BEND_GLIDE: usize = 54;
+pub const PAD_CH: usize = 55;
+
+pub const COUNT: usize = 56;
+
+/// The pad channel's choices: Off or a MIDI channel 1 to 16.
+pub const PAD_CHANNELS: [&str; 17] = [
+    "Off", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16",
+];
+
+/// The hand-played Arc events, by pad (notes 44 to 51 on the pad channel).
+pub const HAND_EVENTS: [&str; 8] = [
+    "Break", "Silence", "Sub drop", "Fifth", "Freeze", "Swell", "Sink", "Storm",
+];
 
 /// The parameters of NIRUDRONE 1.x (before 2.0).
 pub const COUNT_1X: usize = 30;
@@ -232,4 +249,23 @@ pub static PARAMS: [ParamInfo; COUNT] = [
     ParamInfo::toggle("strings_on", "Strings On", "StrOn", true).help("Strings on or off"),
     ParamInfo::toggle("weather_on", "Weather On", "Wthr On", true).help("Weather on or off"),
     ParamInfo::toggle("freeze", "Freeze", "Freeze", false).help("Stop all movement where it is"),
+    // ---- 0.30
+    pct("arc_depth", "Arc Depth", "Depth", 100.0).help("How strongly the Arc shapes the piece"),
+    ParamInfo::float(
+        "bend_glide",
+        "Bend Glide",
+        "Glide",
+        0.0,
+        20000.0,
+        4000.0,
+        Unit::Ms,
+    )
+    .skewed(0.5)
+    .off_at_min()
+    .legacy(0.0)
+    .help("Pitch bend as a slow, dark glide"),
+    ParamInfo::choice("pad_channel", "Pad Channel", "Pads", &PAD_CHANNELS, 10)
+        .keep()
+        .legacy(0.0)
+        .help("Pads 44-51 there play Arc events"),
 ];

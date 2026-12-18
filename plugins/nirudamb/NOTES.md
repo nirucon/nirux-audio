@@ -1059,3 +1059,17 @@ plugged in again (it reconnected), recording to WAV.
 * A gesture moves its knob through the parameter, as a hand would: the
   host records it when it writes automation. The host's own automation
   of that knob counts as a hand: the gesture waits while it moves.
+
+## Hardware controllers (0.30)
+
+CC 70 to 77 on any channel move K1 to K8 (`niruaudio::hw`) with soft
+takeover; the K tag sits on each of these controls in the editor, lit
+while the knob moves it, with an arrow while the knob has to catch up. The
+moves are parameter changes the host records.
+
+K1 to K6 are the six channel levels, K7 Darkness and K8 Master. NIRUDAMB
+has its own MIDI learn: a CC that learn holds (a learned slot, a learn in
+progress, or a trigger word) stays with learn and the knob standard steps
+aside for it (`hw_knob_taken`). The drone channels keep Bend Glide and the
+Pad Channel off, so they sound as before. The app applies the knobs too,
+after its routing table.

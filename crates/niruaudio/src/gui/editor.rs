@@ -248,6 +248,13 @@ pub struct EditorSpec {
     /// A standalone app's window title ends in " *" while the sound
     /// differs from its saved preset (`Shared::modified`).
     pub title_modified: bool,
+    /// The hardware knobs (`Plugin::hw_knobs`, filled in by the kit): a
+    /// knob control of a K parameter shows its small "K1" tag.
+    pub hw_knobs: &'static [crate::hw::HwKnob],
+    /// Where the kit draws a compact strip of the eight knobs ("K1
+    /// DARKNESS ..."), for plugins whose K controls are drawn in their
+    /// own displays or spread over pages (zero width: no strip).
+    pub hw_strip: R,
 }
 
 /// `EditorSpec::modal`.
@@ -436,7 +443,8 @@ struct Drag {
 #[derive(Clone, Debug, PartialEq)]
 enum Look {
     None,
-    Value(u32, bool, bool),
+    /// A control's value, hover, drag and its hardware knob's state.
+    Value(u32, bool, bool, u8),
     Needle(i32, bool),
     Lamps(u32),
     Reels(i32),
@@ -490,6 +498,8 @@ pub struct Editor {
     full: bool,
     /// The modal display shown at the last draw.
     modal_was: Option<u32>,
+    /// The hardware knobs' strip as last drawn (`EditorSpec::hw_strip`).
+    hw_strip_look: Option<u32>,
     // Interaction.
     mouse: (f32, f32),
     hover: Option<Hit>,
@@ -597,6 +607,7 @@ impl Editor {
             page: 0,
             full: true,
             modal_was: None,
+            hw_strip_look: None,
             mouse: (-1.0, -1.0),
             hover: None,
             drag: None,
@@ -3156,9 +3167,12 @@ impl Editor {
         let hover = matches!(self.hover, Some(Hit::Widget(h)) | Some(Hit::Segment(h, _)) if h == i);
         let dragging = self.drag.as_ref().is_some_and(|d| d.widget == i);
         match w {
-            Widget::Knob { param, .. } | Widget::Toggle { param, .. } => {
-                Look::Value(self.shared.get(*param).to_bits(), hover, dragging)
-            }
+            Widget::Knob { param, .. } | Widget::Toggle { param, .. } => Look::Value(
+                self.shared.get(*param).to_bits(),
+                hover,
+                dragging,
+                self.hw_state(*param),
+            ),
             Widget::Switch { param, .. } => {
                 let seg = match self.hover {
                     Some(Hit::Segment(h, s)) if h == i => s as u32 + 1,
@@ -3168,6 +3182,7 @@ impl Editor {
                     self.shared.get(*param).to_bits() ^ (seg << 24),
                     hover,
                     false,
+                    0,
                 )
             }
             Widget::Vu { meter, .. } => {
@@ -3185,6 +3200,45 @@ impl Editor {
             Widget::File { slot, .. } => {
                 Look::Header(format!("{}|{hover}", self.shared.string(*slot)))
             }
+        }
+    }
+
+    /// The hardware knob of parameter `param`: its state + 1 (0: none).
+    fn hw_state(&self, param: usize) -> u8 {
+        match self.spec.hw_knobs.iter().position(|k| k.param == param) {
+            Some(k) => self.shared.hw.get(k) + 1,
+            None => 0,
+        }
+    }
+
+    /// The compact strip of the hardware knobs (`EditorSpec::hw_strip`).
+    fn draw_hw_strip(&mut self, r: R) {
+        let pal = self.pal;
+        let knobs = self.spec.hw_knobs;
+        let shared = self.shared.clone();
+        let mut c = self.canvas(Some(r));
+        let rows = if r.h >= 24.0 { 2 } else { 1 };
+        let cols = knobs.len().div_ceil(rows).max(1);
+        let cw = r.w / cols as f32;
+        let rh = r.h / rows as f32;
+        for (k, kn) in knobs.iter().enumerate() {
+            let (col, row) = (k % cols, k / cols);
+            let x = r.x + col as f32 * cw + 2.0;
+            let y = r.y + row as f32 * rh + rh * 0.5;
+            let state = shared.hw.get(k);
+            let w = crate::hw::draw_tag(&mut c, x, y, k, state, &pal);
+            let lit = state == crate::hw::STATE_ACTIVE;
+            c.text_spaced(
+                Face::Sans,
+                7.0,
+                x + w + 4.0,
+                y - 7.0 * 0.63,
+                Align::Left,
+                if lit { pal.text } else { pal.label },
+                if lit { 1.0 } else { 0.8 },
+                &kn.label.to_uppercase(),
+                0.4,
+            );
         }
     }
 
@@ -3277,6 +3331,18 @@ impl Editor {
             }
             self.looks[i] = look;
             dirty.push(r);
+        }
+        // The hardware knobs' strip.
+        let strip = self.spec.hw_strip;
+        if strip.w > 0.0 && !self.spec.hw_knobs.is_empty() && modal.is_none() {
+            let look = self.shared.hw.look();
+            if full || Some(look) != self.hw_strip_look {
+                self.begin_region(strip);
+                self.draw_hw_strip(strip);
+                self.end_region();
+                self.hw_strip_look = Some(look);
+                dirty.push(strip);
+            }
         }
         // An open menu lies over everything: whatever moved under it (the
         // reels, a needle) was just drawn, so draw the menu again on top.
@@ -3512,6 +3578,7 @@ impl Editor {
         let peaks = [now < self.peak_hold[0], now < self.peak_hold[1]];
         let reel = self.reel_angle;
         let draw_fn = self.spec.draw;
+        let hw_knobs = self.spec.hw_knobs;
         let sprites = std::mem::take(&mut self.sprites);
         let mut c = self.canvas(Some(r));
         match w {
@@ -3521,6 +3588,18 @@ impl Editor {
                 let p = &params[*param];
                 let v = shared.get(*param);
                 knob_dynamic(&mut c, *x, *y, *size, p, v, &pal, hover || dragging);
+                // Its hardware knob's tag in the top left corner.
+                if let Some(k) = hw_knobs.iter().position(|k| k.param == *param) {
+                    let r = size * 0.5;
+                    crate::hw::draw_tag(
+                        &mut c,
+                        x - r - 7.0,
+                        y - r - 3.0,
+                        k,
+                        shared.hw.get(k),
+                        &pal,
+                    );
+                }
             }
             Widget::Switch { param, rect, .. } => {
                 let p = &params[*param];

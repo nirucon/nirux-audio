@@ -289,6 +289,8 @@ fn pitch_bend_moves_the_drone() {
     set(&mut v, "density", "0");
     set(&mut v, "darkness", "100");
     set(&mut v, "motion", "0");
+    // The quick bend of 1.x (Bend Glide off).
+    set(&mut v, "bend_glide", "0");
     let mut e = Engine::new(SR);
     let ev = [on(0, 57), (100, NoteKind::Bend(1.0))];
     let (l, _) = render(&mut e, &v, &ev, secs(1.5));
@@ -1444,4 +1446,158 @@ fn render_wavs() {
         );
         std::fs::write(dir.join(name), w).unwrap();
     }
+}
+
+// ------------------------------------------------------------ controllers
+
+fn peak_hz(x: &[f32]) -> f32 {
+    let p = power(x);
+    let k = (1..p.len())
+        .max_by(|a, b| p[*a].partial_cmp(&p[*b]).unwrap())
+        .unwrap();
+    bin_hz(k)
+}
+
+#[test]
+fn bend_glide_is_slow_and_goes_down_a_fifth() {
+    let _cores = shared_cores();
+    let mut v = solo("harmonic");
+    set(&mut v, "density", "0");
+    set(&mut v, "darkness", "100");
+    set(&mut v, "motion", "0");
+    set(&mut v, "bend_glide", "2 s");
+    let mut e = Engine::new(SR);
+    let ev = [on(0, 57), (secs(1.0), NoteKind::Bend(-1.0))];
+    let (l, _) = render(&mut e, &v, &ev, secs(5.0));
+    // Still near A3 a moment after the bend, a fifth down (D3) later.
+    let early = peak_hz(&l[secs(1.0)..secs(1.0) + (1 << 14)]);
+    let late = peak_hz(&l[secs(4.5)..secs(4.5) + (1 << 14)]);
+    let fifth_down = 220.0 * 2f32.powf(-7.0 / 12.0);
+    assert!(early > fifth_down * 1.15, "{early}");
+    assert!((late / fifth_down - 1.0).abs() < 0.03, "{late}");
+}
+
+/// Render with notes on given channels: (time, kind, channel).
+fn render_ch(e: &mut Engine, v: &[f32], events: &[(usize, NoteKind, u8)], n: usize) -> Vec<f32> {
+    let mut l = vec![0.0; n];
+    let mut r = vec![0.0; n];
+    let mut pos = 0;
+    while pos < n {
+        let end = (pos + 256).min(n);
+        let notes: Vec<Note> = events
+            .iter()
+            .filter(|(at, _, _)| *at >= pos && *at < end)
+            .map(|&(at, kind, channel)| Note {
+                offset: (at - pos) as u32,
+                kind,
+                channel,
+            })
+            .collect();
+        e.process(
+            v,
+            &Transport::default(),
+            &notes,
+            &mut l[pos..end],
+            &mut r[pos..end],
+        );
+        pos = end;
+    }
+    mid(&l, &r)
+}
+
+#[test]
+fn bank_b_on_the_pad_channel_plays_arc_events_and_keys_stay_notes() {
+    let _cores = shared_cores();
+    let v = defaults();
+    let pad = |key| NoteKind::On { key, velocity: 1.0 };
+    // Key 44 on channel 1 is a drone note; on channel 10 (the pads) it
+    // is no note at all.
+    let mut e = Engine::new(SR);
+    let keys = render_ch(&mut e, &v, &[(0, pad(44), 0)], secs(3.0));
+    assert!(rms(&keys[secs(2.0)..]) > 1e-3);
+    let mut e = Engine::new(SR);
+    let pads = render_ch(&mut e, &v, &[(0, pad(44), 9)], secs(3.0));
+    assert!(rms(&pads) < 1e-6);
+    // Pad Channel Off: every channel plays notes again.
+    let mut off = defaults();
+    set(&mut off, "pad_channel", "Off");
+    let mut e = Engine::new(SR);
+    let pads = render_ch(&mut e, &off, &[(0, pad(44), 9)], secs(3.0));
+    assert!(rms(&pads[secs(2.0)..]) > 1e-3);
+    // Silence (pad 2, note 45) stops the dry drone for a moment.
+    let mut v = defaults();
+    set(&mut v, "attack", "100");
+    set(&mut v, "space", "0");
+    set(&mut v, "distance", "0");
+    let chord = [(0, pad(48), 0), (0, pad(55), 0)];
+    let mut e = Engine::new(SR);
+    let plain = render_ch(&mut e, &v, &chord, secs(9.0));
+    let mut ev = chord.to_vec();
+    ev.push((secs(2.0), pad(45), 9));
+    let mut e = Engine::new(SR);
+    let hushed = render_ch(&mut e, &v, &ev, secs(9.0));
+    let at = |x: &[f32]| db(rms(&x[secs(3.5)..secs(4.5)]));
+    assert!(
+        at(&hushed) < at(&plain) - 15.0,
+        "{} {}",
+        at(&hushed),
+        at(&plain)
+    );
+    // ... and it comes back.
+    let tail = |x: &[f32]| db(rms(&x[secs(8.0)..]));
+    assert!((tail(&hushed) - tail(&plain)).abs() < 3.0);
+    // Sink (pad 7, note 50) darkens while it lasts.
+    let mut ev = chord.to_vec();
+    ev.push((secs(1.0), pad(50), 9));
+    let mut e = Engine::new(SR);
+    let sunk = render_ch(&mut e, &v, &ev, secs(6.0));
+    let c = |x: &[f32]| log_centroid(&x[secs(4.5)..secs(6.0)]);
+    assert!(c(&sunk) < c(&plain) - 0.2, "{} {}", c(&sunk), c(&plain));
+}
+
+#[test]
+fn old_projects_keep_the_quick_bend_and_no_pad_channel() {
+    let _cores = shared_cores();
+    // A 0.29 project: no line for the new parameters.
+    let shared = niruaudio::plugin::new_shared::<crate::NiruDrone>();
+    let mut text = niruaudio::plugin::save_state::<crate::NiruDrone>(&shared);
+    text = text
+        .lines()
+        .filter(|l| {
+            !l.starts_with("bend_glide")
+                && !l.starts_with("pad_channel")
+                && !l.starts_with("arc_depth")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(niruaudio::plugin::load_state::<crate::NiruDrone>(
+        &shared, &text
+    ));
+    assert_eq!(shared.get(BEND_GLIDE), 0.0);
+    assert_eq!(shared.get(PAD_CH), 0.0);
+    assert_eq!(shared.get(ARC_DEPTH), 100.0);
+    // A new instance: the slow glide and the pads on channel 10.
+    let fresh = niruaudio::plugin::new_shared::<crate::NiruDrone>();
+    assert!(fresh.get(BEND_GLIDE) > 0.0);
+    assert_eq!(PAD_CHANNELS[fresh.get(PAD_CH) as usize], "10");
+}
+
+#[test]
+fn the_knobs_are_the_main_controls() {
+    let k = crate::NiruDrone::hw_knobs();
+    assert_eq!(k.len(), 8);
+    let params: Vec<usize> = k.iter().map(|k| k.param).collect();
+    assert_eq!(
+        params,
+        vec![DARKNESS, TEXTURE, MOTION, DISTANCE, WEAR, ARC_DEPTH, SPACE, OUTPUT]
+    );
+}
+
+#[test]
+fn the_hardware_knobs_are_shown_in_the_editor() {
+    use niruaudio::plugin::Plugin;
+    let spec = niruaudio::plugin::editor_spec::<crate::NiruDrone>();
+    let knobs = crate::NiruDrone::hw_knobs();
+    assert_eq!(knobs.len(), 8);
+    niruaudio::hw::check(knobs, crate::NiruDrone::params(), &spec).unwrap();
 }

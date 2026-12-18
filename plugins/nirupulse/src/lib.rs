@@ -29,6 +29,7 @@ use niruaudio::gui::canvas::{Canvas, R};
 use niruaudio::gui::editor::MouseEvent;
 use niruaudio::gui::theme::Palette;
 use niruaudio::gui::EditorSpec;
+use niruaudio::hw::{knob, HwKnob};
 use niruaudio::param::ParamInfo;
 use niruaudio::plugin::{AuxBus, Context, Plugin, PluginInfo, PluginKind};
 use niruaudio::shared::Shared;
@@ -87,7 +88,7 @@ impl NiruPulse {
 }
 
 /// The default map's keys, named for the host's MIDI editor.
-static NOTE_NAMES: [(u8, &str); PADS] = [
+static NOTE_NAMES: [(u8, &str); 2 * PADS] = [
     (36, "Pad 1"),
     (37, "Pad 2"),
     (38, "Pad 3"),
@@ -96,6 +97,29 @@ static NOTE_NAMES: [(u8, &str); PADS] = [
     (41, "Pad 6"),
     (42, "Pad 7"),
     (43, "Pad 8"),
+    // Bank B of a pad controller: the pads' ghosts.
+    (44, "Pad 1 ghost"),
+    (45, "Pad 2 ghost"),
+    (46, "Pad 3 ghost"),
+    (47, "Pad 4 ghost"),
+    (48, "Pad 5 ghost"),
+    (49, "Pad 6 ghost"),
+    (50, "Pad 7 ghost"),
+    (51, "Pad 8 ghost"),
+];
+
+/// The eight hardware knobs (CC 70 to 77, `niruaudio::hw`): the four
+/// macros, the master reverb's size, the tape delay's feedback, the
+/// sweep's depth and the master level.
+pub static HW_KNOBS: [HwKnob; 8] = [
+    knob(params::MACRO_DISTANCE, "Distance"),
+    knob(params::MACRO_SIZE, "Size"),
+    knob(params::MACRO_DARKNESS, "Darkness"),
+    knob(params::MACRO_DECAY, "Decay"),
+    knob(params::REV_SIZE, "Reverb"),
+    knob(params::DLY_FEEDBACK, "Delay"),
+    knob(params::SWP_DEPTH, "Sweep"),
+    knob(params::MASTER, "Master"),
 ];
 use params::PADS;
 
@@ -115,6 +139,9 @@ impl Plugin for NiruPulse {
     }
     fn kind() -> PluginKind {
         PluginKind::Instrument
+    }
+    fn hw_knobs() -> &'static [HwKnob] {
+        &HW_KNOBS
     }
     fn aux_outputs() -> &'static [&'static str] {
         &[

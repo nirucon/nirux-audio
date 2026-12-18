@@ -55,6 +55,11 @@ pub struct ParamInfo {
     /// Kept when a preset is chosen in the editor (a setting about the
     /// project, such as NIRUMIX's genre, not about the sound).
     pub keep: bool,
+    /// The value a saved project from before this parameter existed gets
+    /// (its state has no line for it), when that differs from the default
+    /// a new instance gets: an old project keeps behaving as it did while
+    /// new instances and presets get the new default (since 0.30).
+    pub legacy: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,6 +94,7 @@ impl ParamInfo {
             off: Off::Never,
             help: "",
             keep: false,
+            legacy: None,
         }
     }
 
@@ -96,6 +102,12 @@ impl ParamInfo {
     /// Keep this parameter's value when a preset is chosen in the editor.
     pub const fn keep(mut self) -> Self {
         self.keep = true;
+        self
+    }
+    /// The value for saved projects from before this parameter existed
+    /// (see `legacy`).
+    pub const fn legacy(mut self, v: f32) -> Self {
+        self.legacy = Some(v);
         self
     }
     pub const fn help(mut self, text: &'static str) -> Self {
@@ -146,6 +158,7 @@ impl ParamInfo {
             off: Off::Never,
             help: "",
             keep: false,
+            legacy: None,
         }
     }
 
@@ -168,6 +181,7 @@ impl ParamInfo {
             off: Off::Never,
             help: "",
             keep: false,
+            legacy: None,
         }
     }
 

@@ -124,7 +124,13 @@ pub const P_COUNT: usize = 20;
 /// Where a pad plays: the main mix or its own output.
 pub const OUTPUTS: [&str; 2] = ["Main", "Own out"];
 
-pub const PARAM_COUNT: usize = G_COUNT + PADS * P_COUNT;
+/// The globals and the pads (the parameters up to 0.29).
+pub const BASE_COUNT: usize = G_COUNT + PADS * P_COUNT;
+/// Since 0.30 (appended): the channel whose notes 44 to 51 (a pad
+/// controller's bank B) play the pads' ghosts. Off for projects saved
+/// before (`legacy`), so they play as they did.
+pub const GHOST_CH: usize = BASE_COUNT;
+pub const PARAM_COUNT: usize = BASE_COUNT + 1;
 
 /// The id of row `row` of pad `pad`.
 pub const fn pp(pad: usize, row: usize) -> usize {
@@ -133,7 +139,7 @@ pub const fn pp(pad: usize, row: usize) -> usize {
 
 /// (pad, row) of a pad parameter.
 pub const fn pad_of(id: usize) -> Option<(usize, usize)> {
-    if id < G_COUNT || id >= PARAM_COUNT {
+    if id < G_COUNT || id >= BASE_COUNT {
         None
     } else {
         Some(((id - G_COUNT) / P_COUNT, (id - G_COUNT) % P_COUNT))
@@ -418,6 +424,16 @@ const fn build() -> [ParamInfo; PARAM_COUNT] {
         out[pp(7, r)] = P8[r];
         r += 1;
     }
+    out[GHOST_CH] = ParamInfo::choice(
+        "ghost_channel",
+        "Ghost Channel",
+        "Ghosts",
+        &niruaudio::engines::drone::params::PAD_CHANNELS,
+        10,
+    )
+    .keep()
+    .legacy(0.0)
+    .help("Notes 44-51 there play the pads' ghosts (a pad controller's bank B)");
     out
 }
 

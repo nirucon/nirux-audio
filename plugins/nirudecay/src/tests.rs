@@ -587,3 +587,12 @@ fn sweeping_capture_like_the_gate() {
         0.5 + i as f32 / SR
     );
 }
+
+#[test]
+fn the_hardware_knobs_are_shown_in_the_editor() {
+    use niruaudio::plugin::Plugin;
+    let spec = niruaudio::plugin::editor_spec::<crate::NiruDecay>();
+    let knobs = crate::NiruDecay::hw_knobs();
+    assert_eq!(knobs.len(), 8);
+    niruaudio::hw::check(knobs, crate::NiruDecay::params(), &spec).unwrap();
+}

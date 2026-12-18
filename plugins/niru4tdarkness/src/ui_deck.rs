@@ -425,6 +425,7 @@ pub fn draw_strip(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette, t: usize
     ladder(c, s.lad[1], m[2 * t + 1], pal);
     let fp = tp(t, T_FADER);
     fader_cap(c, s.fader, fp, v[fp], pal, hot(8));
+    hw_fader_tag(c, s.fader, fp, shared, pal);
     mono(
         c,
         s.fader.cx(),
@@ -617,10 +618,12 @@ pub fn draw_master(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
     let mut i = 0;
     for (k, (p, label)) in M_ROW1.iter().enumerate() {
         cknob(c, l.row1[k], *p, v[*p], label, pal, hot(i));
+        hw_knob_tag(c, l.row1[k], *p, shared, pal);
         i += 1;
     }
     for (k, (p, label)) in M_ROW2.iter().enumerate() {
         cknob(c, l.row2[k], *p, v[*p], label, pal, hot(i));
+        hw_knob_tag(c, l.row2[k], *p, shared, pal);
         i += 1;
     }
     let fz = sget(shared, scope::FREEZE);
@@ -637,6 +640,7 @@ pub fn draw_master(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
     ladder(c, l.lad[0], m[2 * TRACKS], pal);
     ladder(c, l.lad[1], m[2 * TRACKS + 1], pal);
     fader_cap(c, l.fader, MASTER, v[MASTER], pal, hot(i));
+    hw_fader_tag(c, l.fader, MASTER, shared, pal);
     mono(
         c,
         l.fader.cx(),

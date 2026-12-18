@@ -125,7 +125,7 @@ impl Settings {
                 "backend" => s.backend = Backend::parse(&v).unwrap_or(Backend::Auto),
                 "device" => s.device = (!v.is_empty()).then_some(v),
                 "buffer" => s.buffer = v.parse().unwrap_or(256),
-                "midi" => s.midi = v,
+                "midi" => s.midi = if v.is_empty() { "all".into() } else { v },
                 "clock_in" => s.clock_in = v == "1",
                 "input" => s.input = (!v.is_empty() && v != "none").then_some(v),
                 "input_mode" => s.input_mode = CaptureMode::parse(&v).unwrap_or_default(),
@@ -219,6 +219,8 @@ struct Rt {
     clock: ClockIn,
     live: Arc<Live>,
     sr: f32,
+    /// The hardware knobs K1 to K8 (CC 70 to 77, `niruaudio::hw`).
+    knobs: niruaudio::hw::BlockKnobs,
 }
 
 impl Rt {
@@ -275,6 +277,8 @@ impl Rt {
             &mut self.notes,
             &mut self.plugin.damb,
         );
+        self.knobs
+            .apply::<NiruDamb>(&self.shared, &mut self.notes, &mut self.values, n, self.sr);
         if self.live.panic.swap(false, Ordering::AcqRel) {
             self.plugin.damb.panic_pending = true;
         }
@@ -1021,6 +1025,7 @@ extern "C" fn on_raise(_: libc::c_int) {
 /// Whether the MIDI input hears port `p` with selection `sel`.
 fn is_heard(sel: &Selection, p: &MidiPort) -> bool {
     match sel {
+        Selection::Auto => p.hardware,
         Selection::All => true,
         Selection::None => false,
         Selection::Port(w) => &p.key() == w || &p.name == w,
@@ -1313,6 +1318,7 @@ fn main() {
         clock: ClockIn::new(),
         live: live.clone(),
         sr,
+        knobs: Default::default(),
     };
     let app = Arc::new(App {
         shared: shared.clone(),

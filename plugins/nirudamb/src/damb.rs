@@ -219,6 +219,25 @@ pub const MAX_ROUTED: usize = 1024;
 /// on << 31 | kind << 28 | number << 16 | (MIDI channel + 1) << 8 | threshold,
 /// word 1 is toggle << 16 | velocity << 8 | key.
 pub const TRIG_CC: u32 = 1;
+
+/// Whether NIRUDAMB's own MIDI learn owns controller `cc` (it waits to
+/// learn one, learned it, or a trigger listens to it): then a hardware
+/// knob's controller (`niruaudio::hw`) keeps that job. Lock-free.
+pub fn learn_owns(shared: &Shared, cc: u8) -> bool {
+    let sc = |i: usize| shared.scope.get(i).map_or(0.0, |x| x.get());
+    if sc(scope::LEARN) > 0.0 || sc(scope::LEARN_TRIG) > 0.0 {
+        return true;
+    }
+    let learned = (0..LEARN_SLOTS).any(|k| {
+        let w = shared.data_get(LEARN_BASE + k);
+        w != 0 && w >> 16 == cc as u32 + 1
+    });
+    learned
+        || (0..TRIG_COUNT).any(|c| {
+            let w = shared.data_get(TRIG_BASE + c * TRIG_WORDS);
+            w >> 31 != 0 && (w >> 28) & 7 == TRIG_CC && ((w >> 16) & 0x7f) as u8 == cc
+        })
+}
 pub const TRIG_NOTE: u32 = 2;
 pub const TRIG_PROGRAM: u32 = 3;
 
