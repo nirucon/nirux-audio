@@ -19,6 +19,11 @@
 - NIRUPULSE: Repeat Grid (Key, Beat). On Beat (the default) the repeats
   of a held pad land on the song's grid lines while the host plays (in
   the app with NIRU SYNC, always). Projects saved before 0.31 load on Key.
+- NIRU 4T DARKNESS uses less CPU (about 6 to 10% on the heaviest
+  presets) with the same sound to the bit: the shared engines run their
+  stereo oversampling and tape filters side by side, the piano bank
+  renders in runs, and the synth skips work whose inputs did not change.
+  Every plugin's golden fingerprint is unchanged.
 - Tests: the nirubeat kit test keeps the user's own presets out, and the
   nirusample PipeWire capture tests use fake tools without changing PATH
   (both were flaky under a parallel run).
