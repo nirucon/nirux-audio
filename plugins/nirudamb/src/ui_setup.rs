@@ -24,6 +24,10 @@ pub(crate) struct SetupLayout {
     /// 0.23: the app's default register, ceiling and floor (every patch
     /// without its own plays in it).
     pub(crate) register: R,
+    /// 0.31: NIRU SYNC on or off, over the LAN, MIDI clock out.
+    pub(crate) sync: R,
+    pub(crate) sync_lan: R,
+    pub(crate) clock_out: R,
 }
 
 /// Rows in each list and table.
@@ -53,21 +57,29 @@ pub(crate) fn setup_layout(r: R) -> SetupLayout {
             r.right() - 24.0 - right,
             HEAD_H + ROUTE_ROW_H * ROUTE_ROWS as f32,
         ),
-        chan: R::new(right, r.y + 300.0, 200.0, 30.0),
+        chan: R::new(right, r.y + 282.0, 200.0, 28.0),
         clock: R::new(
             right + 220.0,
-            r.y + 300.0,
+            r.y + 282.0,
             r.right() - 24.0 - right - 220.0,
-            30.0,
+            28.0,
         ),
-        stems: R::new(right, r.y + 340.0, 200.0, 30.0),
+        stems: R::new(right, r.y + 316.0, 200.0, 28.0),
         stem_format: R::new(
             right + 220.0,
-            r.y + 340.0,
+            r.y + 316.0,
             r.right() - 24.0 - right - 220.0,
-            30.0,
+            28.0,
         ),
-        register: R::new(right, r.y + 392.0, r.right() - 24.0 - right, 26.0),
+        register: R::new(right, r.y + 364.0, r.right() - 24.0 - right, 26.0),
+        sync: R::new(right, r.y + 398.0, 140.0, 28.0),
+        sync_lan: R::new(right + 148.0, r.y + 398.0, 64.0, 28.0),
+        clock_out: R::new(
+            right + 220.0,
+            r.y + 398.0,
+            r.right() - 24.0 - right - 220.0,
+            28.0,
+        ),
     }
 }
 
@@ -474,6 +486,22 @@ pub(crate) fn draw(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         },
         10.0,
     );
+    // NIRU SYNC (0.31).
+    key_cap(
+        c,
+        l.sync,
+        st.sync.then_some(pal.accent),
+        if st.sync { "SYNC: AUTO" } else { "SYNC: OFF" },
+        10.0,
+    );
+    key_cap(c, l.sync_lan, st.sync_lan.then_some(pal.accent), "LAN", 10.0);
+    key_cap(
+        c,
+        l.clock_out,
+        st.clock_sending.then_some(pal.accent),
+        &format!("CLOCK OUT: {}", st.clock_out),
+        10.0,
+    );
     // The default register (0.23).
     let d = crate::register::Defaults::from_scope(&shared.scope);
     let names = &crate::names::NOTE_NAMES;
@@ -522,7 +550,7 @@ pub(crate) fn draw(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         mono(
             c,
             l.table.x,
-            l.register.bottom() + 16.0,
+            l.sync.bottom() + 14.0,
             9.5,
             Align::Left,
             AMBER,
@@ -532,7 +560,7 @@ pub(crate) fn draw(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
     mono(
         c,
         l.table.x,
-        l.register.bottom() + 30.0,
+        l.sync.bottom() + 28.0,
         9.0,
         Align::Left,
         INK_DIM,
@@ -554,6 +582,10 @@ pub(crate) fn look(parts: &mut Vec<u64>, shared: &Shared) {
         st.buffer as u64,
         st.xruns,
         st.clock_in as u64,
+        st.sync as u64,
+        st.sync_lan as u64,
+        st.clock_sending as u64,
+        st.clock_out.len() as u64,
         st.stems as u64,
         st.stem_float as u64,
         st.devices.len() as u64,
@@ -700,6 +732,16 @@ pub(crate) fn click(x: f32, y: f32, r: R, shared: &Shared) -> bool {
         app(AppAction::StemFormat);
         return true;
     }
+    for (rr, a) in [
+        (l.sync, AppAction::Sync),
+        (l.sync_lan, AppAction::SyncLan),
+        (l.clock_out, AppAction::ClockOut),
+    ] {
+        if rr.contains(x, y) {
+            app(a);
+            return true;
+        }
+    }
     false
 }
 
@@ -725,6 +767,12 @@ pub(crate) fn help(x: f32, y: f32, r: R) -> &'static str {
         "RECORD also writes each channel, PULSE and the FX return"
     } else if l.stem_format.contains(x, y) {
         "The stems' sample format: 24-bit or 32-bit float"
+    } else if l.sync.contains(x, y) {
+        "NIRU SYNC: one tempo, beat and play with the other NIRUX audio apps"
+    } else if l.sync_lan.contains(x, y) {
+        "Also sync with the apps on other computers in the local network"
+    } else if l.clock_out.contains(x, y) {
+        "MIDI clock to hardware outputs: off, while this app leads, or always"
     } else if l.register.contains(x, y) {
         "Default register for patches without their own: left lower, right higher"
     } else {

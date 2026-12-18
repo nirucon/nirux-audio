@@ -57,6 +57,10 @@ pub enum Hit {
     Play,
     Record,
     Fullscreen,
+    /// NIRU SYNC (the app): on or off, over the LAN, MIDI clock out.
+    Sync,
+    SyncLan,
+    ClockOut,
 }
 
 static HOVER: Mutex<Option<(u32, Hit)>> = Mutex::new(None);
@@ -221,11 +225,26 @@ fn wave(c: &mut Canvas, r: R, w: &[f32], col: Rgb, a: f32) {
 // ---------------------------------------------------------------- spots
 
 fn kit_bar_spots(r: R) -> Vec<(R, Hit)> {
-    vec![
+    let mut v = vec![
         (R::new(r.x, r.y, 108.0, r.h), Hit::LoadKit),
         (R::new(r.x + 116.0, r.y, 108.0, r.h), Hit::SaveKit),
         (R::new(r.x + 232.0, r.y, 128.0, r.h), Hit::FindMissing),
-    ]
+    ];
+    // The app: PLAY and NIRU SYNC in the bottom bar.
+    if crate::STANDALONE.load(Ordering::Relaxed) {
+        v.push((R::new(r.x + 380.0, r.y, 92.0, r.h), Hit::Play));
+        v.push((R::new(r.x + 480.0, r.y, 112.0, r.h), Hit::Sync));
+    }
+    v
+}
+
+/// "Sync: Auto" or "Sync: Off".
+fn sync_label(st: &niruapp::AppState) -> &'static str {
+    if st.sync {
+        "Sync: Auto"
+    } else {
+        "Sync: Off"
+    }
 }
 
 fn head_spots(r: R, info: &PadInfo, src: usize) -> Vec<(R, Hit)> {
@@ -352,6 +371,9 @@ fn setup_spots(r: R, st: &niruapp::AppState) -> Vec<(R, Hit)> {
     v.push((R::new(rc.x, y, 30.0, 26.0), Hit::ChannelDown));
     v.push((R::new(rc.x + 156.0, y, 30.0, 26.0), Hit::ChannelUp));
     v.push((R::new(rc.x, y + 56.0, 150.0, 26.0), Hit::Clock));
+    v.push((R::new(rc.x + 158.0, y + 56.0, 110.0, 26.0), Hit::Sync));
+    v.push((R::new(rc.x + 276.0, y + 56.0, 90.0, 26.0), Hit::SyncLan));
+    v.push((R::new(rc.x + 216.0, y, 186.0, 26.0), Hit::ClockOut));
     let by = r.bottom() - 46.0;
     v.push((R::new(lc.x, by, 120.0, 30.0), Hit::Play));
     v.push((R::new(lc.x + 128.0, by, 120.0, 30.0), Hit::Record));
@@ -545,10 +567,31 @@ fn draw_cell(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette, p: usize) {
 fn draw_kit_bar(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
     let hov = hovered(KIT_BAR);
     let miss = !kit::missing(shared).is_empty();
+    let app = crate::STANDALONE.load(Ordering::Relaxed);
+    let st = if app {
+        niruapp::app_state()
+    } else {
+        Default::default()
+    };
     for (s, h) in kit_bar_spots(r) {
         let label = match h {
             Hit::LoadKit => "Load kit",
             Hit::SaveKit => "Save kit",
+            Hit::Play => {
+                button(
+                    c,
+                    s,
+                    pal,
+                    if st.playing { "Stop" } else { "Play" },
+                    hov == Some(h),
+                    st.playing,
+                );
+                continue;
+            }
+            Hit::Sync => {
+                button(c, s, pal, sync_label(&st), hov == Some(h), st.sync);
+                continue;
+            }
             _ => "Find missing",
         };
         if h == Hit::FindMissing && !miss {
@@ -577,6 +620,9 @@ fn draw_kit_bar(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
     let busy = BUSY.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let note = if !busy.is_empty() {
         busy
+    } else if app {
+        // The app: NIRU SYNC's line ("LEAD 60 BPM · BAR 3.2").
+        st.sync_line.clone()
     } else {
         "Drop sounds on a pad. Middle C (60) is C3 here.".into()
     };
@@ -1018,6 +1064,16 @@ fn draw_setup(c: &mut Canvas, r: R, pal: &Palette) {
                 );
             }
             Hit::Clock => button(c, s, pal, "MIDI clock in", hot, st.clock_in),
+            Hit::Sync => button(c, s, pal, sync_label(&st), hot, st.sync),
+            Hit::SyncLan => button(c, s, pal, "LAN", hot, st.sync_lan),
+            Hit::ClockOut => button(
+                c,
+                s,
+                pal,
+                &format!("Clock out: {}", title_case(&st.clock_out)),
+                hot,
+                st.clock_sending,
+            ),
             Hit::Play => button(
                 c,
                 s,
@@ -1119,6 +1175,13 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
                 BUSY.lock().unwrap_or_else(|e| e.into_inner()).len() as u64,
             );
             mix(&mut h, shared.strings_gen.load(Ordering::Acquire));
+            if crate::STANDALONE.load(Ordering::Relaxed) {
+                let st = niruapp::app_state();
+                mix(
+                    &mut h,
+                    hash_str(&format!("{}{}{}", st.sync_line, st.sync, st.playing)),
+                );
+            }
         }
         PAD_HEAD => {
             let p = current_pad(shared);
@@ -1140,7 +1203,11 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
             mix(
                 &mut h,
                 hash_str(&format!(
-                    "{}{}{}{}{}{}{}{}{}",
+                    "{}{}{}{}{}{}{}{}{}{}{}{}{}",
+                    st.sync,
+                    st.sync_lan,
+                    st.clock_out,
+                    st.sync_line,
                     st.audio,
                     st.device,
                     st.buffer,
@@ -1160,6 +1227,15 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
         _ => {}
     }
     h
+}
+
+/// "LEADER" as "Leader".
+fn title_case(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c.flat_map(|x| x.to_lowercase())).collect(),
+        None => String::new(),
+    }
 }
 
 fn hash_hit(h: Hit) -> u64 {
@@ -1358,6 +1434,9 @@ fn click(id: u32, h: Hit, button: u8, double: bool, y: f32, r: R, shared: &Share
         Hit::ChannelDown => niruapp::act(niruapp::AppAction::MidiChannel(-1)),
         Hit::ChannelUp => niruapp::act(niruapp::AppAction::MidiChannel(1)),
         Hit::Clock => niruapp::act(niruapp::AppAction::ClockIn),
+        Hit::Sync => niruapp::act(niruapp::AppAction::Sync),
+        Hit::SyncLan => niruapp::act(niruapp::AppAction::SyncLan),
+        Hit::ClockOut => niruapp::act(niruapp::AppAction::ClockOut),
         Hit::Play => niruapp::act(niruapp::AppAction::Play),
         Hit::Record => niruapp::act(niruapp::AppAction::Record),
         Hit::Fullscreen => niruapp::act(niruapp::AppAction::Fullscreen),
@@ -1632,7 +1711,10 @@ pub fn help(id: u32, x: f32, y: f32, r: R, shared: &Shared) -> Option<String> {
         Hit::Advanced => "Show every audio device".into(),
         Hit::ChannelDown | Hit::ChannelUp => "Listen to one MIDI channel, or all".into(),
         Hit::Clock => "Follow a MIDI clock's tempo for the repeats".into(),
-        Hit::Play => "Run the app's own clock (repeats and the delay follow it)".into(),
+        Hit::Play => "Play or stop: with Sync on, every app together".into(),
+        Hit::Sync => "NIRU SYNC: one tempo and beat with the other apps".into(),
+        Hit::SyncLan => "Also sync with apps on the local network".into(),
+        Hit::ClockOut => "MIDI clock to hardware: off, while leading, always".into(),
         Hit::Record => "Record what you play to a WAV file".into(),
         Hit::Fullscreen => "Full screen or a window".into(),
     })

@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.28.0, thirty-six plugins and the NIRUMASTERLAB, NIRUDAMB, NIRU 4T DARKNESS and NIRUPULSE apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.31.0, thirty-six plugins and the NIRUMASTERLAB, NIRUDAMB, NIRU 4T DARKNESS and NIRUPULSE apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 
@@ -1004,6 +1004,11 @@ played. Velocity sets how big and how near a hit is; the mod wheel (and
 aftertouch, when on) pushes the hits further away, pitch bend bends them
 while they ring. Hold a key with Repeat set to 1/4, 1/2, 1 or 2 bars and
 the hit repeats in time with the host (the app's own tempo without one).
+Repeat Grid (since 0.31) chooses where the repeats land: on Beat (the
+default) they fall on the song's grid lines, every beat, every second
+beat, every bar or every second bar, while the host plays (and in the app
+with NIRU SYNC, always); on Key they count from the press as before.
+Projects saved before 0.31 load on Key.
 
 **Playing it.** Pads 1 to 8 play on keys 36 to 43, which NIRUPULSE calls
 C1 to G1: here middle C (key 60) is C3, as in many drum machines and
@@ -1390,6 +1395,82 @@ it is plugged in after the start. Other programs' and virtual ports are
 never connected by themselves; pick them in the list. A port chosen in
 the list stays chosen. (The NIRUDAMB app hears every input and routes each
 one in its own table, as before; the knobs work there too.)
+
+## NIRU SYNC
+
+The standalone apps (NIRUDRONE, NIRUPULSE, NIRU 4T DARKNESS and NIRUDAMB)
+keep one tempo, one beat and one PLAY between them, without REAPER or any
+other host. Start two apps and they play together: the first one leads,
+the next ones follow its tempo and its bar.
+
+- **SYNC: AUTO** (the default) or **SYNC: OFF**: the button in each app's
+  bottom bar (and on SETUP). The line next to it says what the app does:
+  `LEAD 72 BPM`, `FOLLOW 72 BPM · BAR 3.2` or `SYNC OFF`.
+- **Tempo.** Change the tempo in any app and every app takes it (the last
+  change wins). A tempo change starts 50 ms after it is made, at the same
+  moment in every app, so the beat never jumps.
+- **Play and stop.** PLAY or STOP in any app starts or stops them all;
+  PLAY starts bar 1 in every app at the same moment.
+- **The leader.** The first app started leads. When it quits, the next
+  oldest takes over where the beat was, without a jump. An app following
+  a MIDI clock (MIDI clock in) leads the group.
+- **Accuracy.** Measured on a Linux PC with two apps: the beat of the two
+  differs by 2 to 11 microseconds (median) and at most 26 microseconds,
+  about one sample at 48 kHz.
+- **Per app.** NIRUPULSE: the repeats of held pads (Repeat Grid on Beat)
+  and the delay follow the group's tempo and grid. NIRUDRONE: the Arc
+  counts its bars and its tempo-synced parts on the group's beat; a piece
+  that ends stops NIRUDRONE alone, not the group. NIRU 4T DARKNESS: its
+  tempo is the group's tempo, its LIVE page shows SYNC LEAD or SYNC FOLLOW.
+  NIRUDAMB: its tempo, PULSE and loops follow the group. Apps without a
+  tempo show the line and nothing more.
+- **LAN.** Off by default. Turn LAN on (SETUP) in the apps on two
+  computers on the same network and they sync with each other too (UDP
+  multicast 239.255.73.77, port 47677, on the local network only). Any
+  app on the network can then change the tempo: use it at home or in the
+  studio, not on a shared network.
+- **The plugins** in a DAW are not touched: there they follow the host.
+- `NIRUAPP_SYNC=off` starts an app with sync off for that run.
+
+The apps find each other through small files in
+`$XDG_RUNTIME_DIR/nirux-audio-sync/` (your user only) and talk over UDP on
+127.0.0.1. Nothing else is installed or needed; the protocol is the suite's
+own (no Ableton Link).
+
+### MIDI clock out
+
+**CLOCK OUT** on SETUP sends MIDI clock (24 ticks per beat) and Start and
+Stop to every hardware MIDI output, so a drum machine, an arpeggiator or a
+sequencer plays in time with the apps:
+
+- **LEADER** (the default): only the app that leads sends, so the clock
+  comes from one place. When the leader quits, the next one carries on
+  without a Start.
+- **ALWAYS**: this app sends whether it leads or follows (for a second
+  MIDI output with other gear).
+- **OFF**: no clock.
+
+The clock is sent ahead by the audio latency, so the hardware hears its
+ticks together with the apps' sound. MIDI clock in (SETUP) still works the
+other way: the app follows a clock from the hardware, and then the whole
+group follows it.
+
+### AKAI MPK mini 3 with NIRU SYNC
+
+The MPK mini 3's arpeggiator follows its own tempo until it is set to
+an external clock:
+
+1. Open the **MPK mini MK3 Program Editor** (from Akai's download page).
+2. In the arpeggiator settings, set **Clock** to **External**.
+3. Send it to the MPK: **File > Send Program > RAM** (or to one of the
+   programs, which then keeps it).
+4. In the app that leads, set **CLOCK OUT** to LEADER (the default) or
+   ALWAYS, and press PLAY.
+
+The arpeggiator now runs at the apps' tempo and starts and stops with
+them. Tap Tempo stops working while the clock is external; that shows
+the setting took. The MPK only follows while clock is arriving: press PLAY
+in the apps before playing the arpeggiator.
 
 ## The editor
 

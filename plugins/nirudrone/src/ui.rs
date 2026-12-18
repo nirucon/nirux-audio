@@ -53,6 +53,11 @@ pub enum Hit {
     ChannelUp,
     Clock,
     Fullscreen,
+    /// NIRU SYNC: on or off (the bar and SETUP), over the LAN, MIDI
+    /// clock out (SETUP).
+    Sync,
+    SyncLan,
+    ClockOut,
 }
 
 static HOVER: Mutex<Option<(u32, Hit)>> = Mutex::new(None);
@@ -261,9 +266,12 @@ fn bar_spots(r: R) -> Vec<(R, Hit)> {
     if !app() {
         return vec![(r, Hit::Wheel)];
     }
+    // Play, Record and NIRU SYNC side by side, the line under them.
+    let w = (r.w - 8.0) / 3.0;
     vec![
-        (R::new(r.x, r.y + 6.0, 92.0, 30.0), Hit::Play),
-        (R::new(r.x + 102.0, r.y + 6.0, 92.0, 30.0), Hit::Record),
+        (R::new(r.x, r.y + 6.0, w, 30.0), Hit::Play),
+        (R::new(r.x + w + 4.0, r.y + 6.0, w, 30.0), Hit::Record),
+        (R::new(r.x + 2.0 * (w + 4.0), r.y + 6.0, w, 30.0), Hit::Sync),
         (R::new(r.x, r.y + 44.0, r.w, 30.0), Hit::MidiIn),
     ]
 }
@@ -306,7 +314,28 @@ fn setup_spots(r: R, st: &niruapp::AppState) -> Vec<(R, Hit)> {
     v.push((R::new(rc.x + 156.0, y, 30.0, 26.0), Hit::ChannelUp));
     v.push((R::new(rc.x, y + 56.0, 150.0, 26.0), Hit::Clock));
     v.push((R::new(rc.x + 160.0, y + 56.0, 140.0, 26.0), Hit::Fullscreen));
+    v.push((R::new(rc.x, y + 90.0, 110.0, 26.0), Hit::Sync));
+    v.push((R::new(rc.x + 118.0, y + 90.0, 64.0, 26.0), Hit::SyncLan));
+    v.push((R::new(rc.x + 190.0, y + 90.0, 170.0, 26.0), Hit::ClockOut));
     v
+}
+
+/// "Sync" lit when on, "Sync off".
+fn sync_label(st: &niruapp::AppState) -> &'static str {
+    if st.sync {
+        "Sync"
+    } else {
+        "Sync off"
+    }
+}
+
+/// "LEADER" as "Leader".
+fn title_case(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c.flat_map(|x| x.to_lowercase())).collect(),
+        None => String::new(),
+    }
 }
 
 fn macro_spots(r: R) -> Vec<(R, Hit)> {
@@ -642,6 +671,7 @@ fn draw_bar(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
                 hot,
                 st.recording,
             ),
+            Hit::Sync => button(c, s, pal, sync_label(&st), hot, st.sync),
             Hit::MidiIn => {
                 lcd(c, s, pal);
                 if hot {
@@ -662,16 +692,31 @@ fn draw_bar(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
                     format!("MIDI  {}", name.to_uppercase())
                 };
                 let line = fit(c, 8.0, &line, s.w - 16.0);
+                // NIRU SYNC's line under it ("LEAD 120 BPM · BAR 3.2").
+                let two = st.sync;
                 c.text(
                     Face::Mono,
                     8.0,
                     s.x + 8.0,
-                    s.cy() - 4.5,
+                    if two { s.y + 4.0 } else { s.cy() - 4.5 },
                     Align::Left,
                     pal.lcd_on,
                     0.9,
                     &line,
                 );
+                if two {
+                    let sl = fit(c, 8.0, &st.sync_line, s.w - 16.0);
+                    c.text(
+                        Face::Mono,
+                        8.0,
+                        s.x + 8.0,
+                        s.y + 16.0,
+                        Align::Left,
+                        pal.lcd_on,
+                        0.65,
+                        &sl,
+                    );
+                }
             }
             _ => {}
         }
@@ -802,6 +847,16 @@ fn draw_setup(c: &mut Canvas, r: R, pal: &Palette) {
                 );
             }
             Hit::Clock => button(c, s, pal, "MIDI clock in", hot, st.clock_in),
+            Hit::Sync => button(c, s, pal, sync_label(&st), hot, st.sync),
+            Hit::SyncLan => button(c, s, pal, "LAN", hot, st.sync_lan),
+            Hit::ClockOut => button(
+                c,
+                s,
+                pal,
+                &format!("Clock out: {}", title_case(&st.clock_out)),
+                hot,
+                st.clock_sending,
+            ),
             Hit::Fullscreen => button(
                 c,
                 s,
@@ -899,12 +954,15 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
         BAR => {
             if app() {
                 let st = niruapp::app_state();
-                // The piece is over: stop the app's clock.
-                if sget(shared, S_PIECE) >= 2.0 && st.playing {
+                // The piece is over: stop the app's clock (not the NIRU
+                // SYNC group: the other apps play on).
+                if sget(shared, S_PIECE) >= 2.0 && st.playing && !st.sync {
                     sset(shared, S_PIECE, 0.0);
                     niruapp::act(niruapp::AppAction::Play);
                 }
                 mix(&mut h, st.playing as u64);
+                mix(&mut h, hash_str(&st.sync_line));
+                mix(&mut h, st.sync as u64);
                 mix(&mut h, st.recording as u64);
                 mix(&mut h, hash_str(&st.record_info));
                 mix(&mut h, hash_str(&st.status));
@@ -1032,6 +1090,9 @@ fn click(h: Hit, button: u8, y: f32, r: R, shared: &Shared) {
         Hit::ChannelDown => niruapp::act(niruapp::AppAction::MidiChannel(-1)),
         Hit::ChannelUp => niruapp::act(niruapp::AppAction::MidiChannel(1)),
         Hit::Clock => niruapp::act(niruapp::AppAction::ClockIn),
+        Hit::Sync => niruapp::act(niruapp::AppAction::Sync),
+        Hit::SyncLan => niruapp::act(niruapp::AppAction::SyncLan),
+        Hit::ClockOut => niruapp::act(niruapp::AppAction::ClockOut),
         Hit::Fullscreen => niruapp::act(niruapp::AppAction::Fullscreen),
         Hit::Macro(_) | Hit::Timeline | Hit::Mark(_) | Hit::Wheel => {}
     }
@@ -1128,7 +1189,10 @@ pub fn help(id: u32, x: f32, y: f32, r: R, shared: &Shared) -> Option<String> {
         ),
         Hit::OctDown => "The keyboard an octave lower".into(),
         Hit::OctUp => "The keyboard an octave higher".into(),
-        Hit::Play => "Play a whole piece from the key's root".into(),
+        Hit::Play => "Play a whole piece from the key's root (with Sync: every app)".into(),
+        Hit::Sync => "NIRU SYNC: one tempo and beat with the other apps".into(),
+        Hit::SyncLan => "Also sync with apps on the local network".into(),
+        Hit::ClockOut => "MIDI clock to hardware: off, while leading, always".into(),
         Hit::Record => "Record what you hear to ~/Music/NIRUDRONE".into(),
         Hit::MidiIn => "MIDI input: click for the next one".into(),
         Hit::Wheel => "How a MIDI keyboard's controls play it".into(),

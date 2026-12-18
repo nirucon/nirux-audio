@@ -97,6 +97,15 @@ pub struct AppState {
     /// too (SETUP), as 32-bit float (else 24-bit).
     pub stems: bool,
     pub stem_float: bool,
+    /// NIRU SYNC (0.31): on (AUTO), over the LAN, the line ("LEAD 72
+    /// BPM", "FOLLOW 72 BPM · BAR 3.2", "SYNC OFF"), MIDI clock out
+    /// ("OFF", "LEADER", "ALWAYS") and whether this app sends it now.
+    pub sync: bool,
+    pub sync_lan: bool,
+    pub sync_line: String,
+    pub sync_lead: bool,
+    pub clock_out: String,
+    pub clock_sending: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -126,6 +135,10 @@ pub enum AppAction {
     /// SETUP: record stems on or off, and their format.
     Stems,
     StemFormat,
+    /// NIRU SYNC on or off, over the LAN on or off, MIDI clock out mode.
+    Sync,
+    SyncLan,
+    ClockOut,
 }
 
 /// The time signatures the app offers, in the order a click steps them.
@@ -1396,6 +1409,21 @@ fn draw_live(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         if lit { pal.accent } else { INK_DIM },
         &pulse,
     );
+    // NIRU SYNC (the app): "LEAD 72 BPM · BAR 3.2" under PULSE.
+    if let Some(a) = APP.get() {
+        let st = a.state();
+        if st.sync {
+            mono(
+                c,
+                r.x + r.w * 0.5,
+                r.y + 240.0,
+                11.0,
+                Align::Center,
+                if st.sync_lead { INK } else { INK_DIM },
+                &st.sync_line,
+            );
+        }
+    }
     let meter = live_meter_rect(r);
     mono(
         c,
@@ -1537,7 +1565,10 @@ pub(crate) fn live_keymap(r: R) -> R {
     R::new(r.x + 24.0, r.y + 340.0, r.w - 48.0, 62.0)
 }
 
-fn live_buttons(st: &AppState) -> [(String, bool); 6] {
+/// The LIVE page's buttons (the seventh, SYNC, since 0.31).
+pub(crate) const LIVE_BUTTONS: usize = 7;
+
+fn live_buttons(st: &AppState) -> [(String, bool); LIVE_BUTTONS] {
     [
         ("< PATCH".into(), false),
         ("PATCH >".into(), false),
@@ -1561,11 +1592,20 @@ fn live_buttons(st: &AppState) -> [(String, bool); 6] {
             },
             st.fullscreen,
         ),
+        (
+            if st.sync {
+                "SYNC: AUTO".into()
+            } else {
+                "SYNC: OFF".into()
+            },
+            st.sync,
+        ),
     ]
 }
 
 pub(crate) fn live_button_rect(r: R, i: usize) -> R {
-    let w = (r.w - 48.0 - 5.0 * 10.0) / 6.0;
+    let n = LIVE_BUTTONS as f32;
+    let w = (r.w - 48.0 - (n - 1.0) * 10.0) / n;
     R::new(
         r.x + 24.0 + i as f32 * (w + 10.0),
         r.bottom() - 54.0,
@@ -1697,6 +1737,12 @@ pub fn look(id: u32, shared: &Shared) -> u64 {
             );
             parts.push(st.recording as u64);
             parts.push(st.fullscreen as u64);
+            parts.push(st.sync as u64);
+            parts.push(
+                st.sync_line
+                    .bytes()
+                    .fold(0u64, |a, b| a.wrapping_mul(31).wrapping_add(b as u64)),
+            );
             parts.push(
                 st.record_info.len() as u64
                     ^ st.record_info
@@ -2068,7 +2114,7 @@ fn click(
                 edit(shared, R_ON, if on { 1.0 } else { 0.0 });
                 return true;
             }
-            for i in 0..6 {
+            for i in 0..LIVE_BUTTONS {
                 if live_button_rect(r, i).contains(x, y) {
                     match i {
                         0 => step_patch(shared, -1),
@@ -2076,7 +2122,8 @@ fn click(
                         2 => app(AppAction::Record),
                         3 => app(AppAction::Tap),
                         4 => app(AppAction::Panic),
-                        _ => app(AppAction::Fullscreen),
+                        5 => app(AppAction::Fullscreen),
+                        _ => app(AppAction::Sync),
                     }
                     return true;
                 }

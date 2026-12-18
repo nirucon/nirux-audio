@@ -69,6 +69,12 @@ impl AppHooks for Example {
             status: String::new(),
             stems: std::env::var_os("NIRUDAMB_SNAP_STEMS").is_some(),
             stem_float: false,
+            sync: true,
+            sync_lan: false,
+            sync_line: "LEAD 96 BPM · BAR 12.3".into(),
+            sync_lead: true,
+            clock_out: "LEADER".into(),
+            clock_sending: true,
         }
     }
     fn act(&self, _a: AppAction) {}

@@ -201,6 +201,10 @@ pub enum Hit {
     ChannelUp,
     Clock,
     Record,
+    /// NIRU SYNC (SETUP): on or off, over the LAN, MIDI clock out.
+    Sync,
+    SyncLan,
+    ClockOut,
 }
 
 const ROW: f32 = 24.0;
@@ -225,8 +229,12 @@ fn track_rect(r: R, t: usize) -> R {
     R::new(r.x + 24.0 + t as f32 * (w + 12.0), r.y + 196.0, w, 136.0)
 }
 
+/// The LIVE page's buttons (the seventh, SYNC, since 0.31).
+pub const LIVE_BUTTONS: usize = 7;
+
 pub fn live_button_rect(r: R, i: usize) -> R {
-    let w = (r.w - 48.0 - 5.0 * 10.0) / 6.0;
+    let n = LIVE_BUTTONS as f32;
+    let w = (r.w - 48.0 - (n - 1.0) * 10.0) / n;
     R::new(
         r.x + 24.0 + i as f32 * (w + 10.0),
         r.bottom() - 56.0,
@@ -237,11 +245,11 @@ pub fn live_button_rect(r: R, i: usize) -> R {
 
 pub fn live_hits(r: R) -> Vec<(R, Hit)> {
     let mut v: Vec<(R, Hit)> = (0..8).map(|s| (snap_rect(r, s), Hit::Snap(s))).collect();
-    v.extend((0..6).map(|i| (live_button_rect(r, i), Hit::Button(i))));
+    v.extend((0..LIVE_BUTTONS).map(|i| (live_button_rect(r, i), Hit::Button(i))));
     v
 }
 
-fn live_buttons(st: &AppState) -> [(&'static str, bool); 6] {
+fn live_buttons(st: &AppState) -> [(&'static str, bool); LIVE_BUTTONS] {
     [
         ("< PRESET", false),
         ("PRESET >", false),
@@ -268,6 +276,7 @@ fn live_buttons(st: &AppState) -> [(&'static str, bool); 6] {
             },
             st.fullscreen,
         ),
+        (if st.sync { "SYNC: AUTO" } else { "SYNC: OFF" }, st.sync),
     ]
 }
 
@@ -328,6 +337,16 @@ fn clock_rect(col: R) -> R {
     R::new(col.x, col.y + 336.0, 200.0, 28.0)
 }
 
+/// NIRU SYNC's row on SETUP: SYNC, LAN, CLOCK OUT.
+fn sync_rects(col: R) -> (R, R, R) {
+    let y = col.y + 376.0;
+    (
+        R::new(col.x, y, 130.0, 28.0),
+        R::new(col.x + 138.0, y, 70.0, 28.0),
+        R::new(col.x + 216.0, y, 200.0, 28.0),
+    )
+}
+
 fn record_rect(col: R) -> R {
     R::new(col.x, col.bottom() - 30.0, 150.0, 28.0)
 }
@@ -359,6 +378,10 @@ pub fn setup_hits(r: R, st: &AppState) -> Vec<(R, Hit)> {
     v.push((down, Hit::ChannelDown));
     v.push((up, Hit::ChannelUp));
     v.push((clock_rect(rc), Hit::Clock));
+    let (sy, lan, co) = sync_rects(rc);
+    v.push((sy, Hit::Sync));
+    v.push((lan, Hit::SyncLan));
+    v.push((co, Hit::ClockOut));
     v.push((record_rect(lc), Hit::Record));
     v
 }
@@ -460,6 +483,11 @@ fn tempo_line(shared: &Shared, st: &AppState) -> (f32, String) {
     } else {
         "STOPPED"
     };
+    // NIRU SYNC: who leads, with the play state.
+    if st.sync && !(st.clock_in && st.clock_bpm > 0.0) && st.sync_line != "SYNC OFF" {
+        let role = if st.sync_lead { "SYNC LEAD" } else { "SYNC FOLLOW" };
+        return (bpm, format!("{role} · {src}"));
+    }
     (bpm, src.to_string())
 }
 
@@ -941,6 +969,41 @@ fn draw_setup(c: &mut Canvas, r: R, pal: &Palette, st: &AppState) {
         INK_DIM,
         &clock,
     );
+    // NIRU SYNC.
+    let (sy, lan, co) = sync_rects(rc);
+    key_cap(
+        c,
+        sy,
+        st.sync.then_some(pal.accent),
+        if st.sync { "SYNC: AUTO" } else { "SYNC: OFF" },
+        11.0,
+        hot == Some(Hit::Sync),
+    );
+    key_cap(
+        c,
+        lan,
+        st.sync_lan.then_some(pal.accent),
+        "LAN",
+        11.0,
+        hot == Some(Hit::SyncLan),
+    );
+    key_cap(
+        c,
+        co,
+        st.clock_sending.then_some(pal.accent),
+        &format!("CLOCK OUT: {}", st.clock_out),
+        11.0,
+        hot == Some(Hit::ClockOut),
+    );
+    mono(
+        c,
+        sy.x,
+        sy.bottom() + 18.0,
+        11.0,
+        Align::Left,
+        INK_DIM,
+        &st.sync_line,
+    );
     if !st.status.is_empty() {
         mono(
             c,
@@ -1074,7 +1137,10 @@ fn click(h: Hit, shared: &Shared) {
         Hit::Button(2) => app(AppAction::Play),
         Hit::Button(3) | Hit::Record => app(AppAction::Record),
         Hit::Button(4) => panic(shared),
-        Hit::Button(_) => app(AppAction::Fullscreen),
+        Hit::Button(5) => app(AppAction::Fullscreen),
+        Hit::Button(_) | Hit::Sync => app(AppAction::Sync),
+        Hit::SyncLan => app(AppAction::SyncLan),
+        Hit::ClockOut => app(AppAction::ClockOut),
         Hit::Device(i) => app(AppAction::Device(i)),
         Hit::Advanced => app(AppAction::Advanced),
         Hit::Buffer(i) => app(AppAction::Buffer(i)),
@@ -1093,14 +1159,21 @@ pub fn help(id: u32, x: f32, y: f32, r: R, _shared: &Shared) -> Option<String> {
         Hit::Button(0) => "The previous preset (key [)".into(),
         Hit::Button(1) => "The next preset (key ])".into(),
         Hit::Button(2) => {
-            "Play or stop the app's own clock at the tempo (Space); a running MIDI clock leads instead when FOLLOW CLOCK is on".into()
+            "Play or stop (Space): with SYNC on every app together; a running MIDI clock leads instead when FOLLOW CLOCK is on".into()
         }
         Hit::Button(3) | Hit::Record => format!(
             "Record the master as a 32-bit float WAV in {} (key R)",
             if st.record_dir.is_empty() { "~/Music/NIRU4TDARKNESS" } else { &st.record_dir }
         ),
         Hit::Button(4) => "Stop every sound now (key P)".into(),
-        Hit::Button(_) => "Full screen or back to the window (key F)".into(),
+        Hit::Button(5) => "Full screen or back to the window (key F)".into(),
+        Hit::Button(_) | Hit::Sync => {
+            "NIRU SYNC: one tempo, beat and PLAY with the other NIRUX audio apps".into()
+        }
+        Hit::SyncLan => "Also sync with the apps on other computers in the local network".into(),
+        Hit::ClockOut => {
+            "MIDI clock to the hardware MIDI outputs: off, while this app leads, or always".into()
+        }
         Hit::Device(_) => "Play through this output; the choice is remembered".into(),
         Hit::Advanced => "List every output, raw hardware and HDMI too".into(),
         Hit::Buffer(_) => "Frames per block: smaller plays sooner, larger is safer".into(),

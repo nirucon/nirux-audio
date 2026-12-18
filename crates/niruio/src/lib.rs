@@ -54,6 +54,7 @@ pub mod midi;
 pub mod recorder;
 pub mod ring;
 pub mod sync;
+pub mod syncapp;
 
 /// Counts heap allocations per thread in this crate's tests, to check
 /// that the real-time paths allocate nothing.

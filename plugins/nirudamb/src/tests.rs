@@ -1789,7 +1789,7 @@ pub(crate) mod mouse {
             let b = ui::live_button_rect(live, 0);
             d.click(b.cx(), b.cy());
             assert_ne!(d.shared.get(PATCH), p1, "< PATCH {what}");
-            for i in 2..6 {
+            for i in 2..ui::LIVE_BUTTONS {
                 let b = ui::live_button_rect(live, i);
                 d.click(b.cx(), b.cy());
             }
@@ -1800,7 +1800,8 @@ pub(crate) mod mouse {
                     ui::AppAction::Record,
                     ui::AppAction::Tap,
                     ui::AppAction::Panic,
-                    ui::AppAction::Fullscreen
+                    ui::AppAction::Fullscreen,
+                    ui::AppAction::Sync
                 ],
                 "{what}"
             );
@@ -1959,6 +1960,14 @@ pub(crate) mod mouse {
             want.push(ui::AppAction::Device(2));
             d.click(l.clock.cx(), l.clock.cy());
             want.push(ui::AppAction::ClockIn);
+            for (rr, a) in [
+                (l.sync, ui::AppAction::Sync),
+                (l.sync_lan, ui::AppAction::SyncLan),
+                (l.clock_out, ui::AppAction::ClockOut),
+            ] {
+                d.click(rr.cx(), rr.cy());
+                want.push(a);
+            }
             let got: Vec<ui::AppAction> = ACTED.lock().unwrap().drain(..).collect();
             assert_eq!(got, want, "{what}");
         }

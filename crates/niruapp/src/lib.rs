@@ -37,10 +37,11 @@ use niruaudio::shared::{Edit, Shared};
 use niruio::app::{self as appx, Instance};
 use niruio::audio::{self, Backend, Device, Options, Output, Source};
 use niruio::clockin::ClockIn;
-use niruio::clockout::{ClockMode, ClockOut};
+use niruio::clockout::ClockMode;
 use niruio::midi::{MidiIn, MidiReader, Selection};
 use niruio::recorder::{RecordTap, Recorder};
-use niruio::sync::{self as nsync, Follower, Timeline};
+use niruio::sync::{self as nsync, Follower};
+use niruio::syncapp::{AppSync, ExtInfo};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -561,10 +562,8 @@ struct App<P: AppPlugin> {
     fullscreen: AtomicBool,
     advanced: AtomicBool,
     /// NIRU SYNC: the timeline (shared with the audio thread), the running
-    /// sync (None: off) and the MIDI clock out (None: no MIDI).
-    sync_shared: Arc<nsync::Shared>,
-    sync: Mutex<Option<nsync::Sync>>,
-    clock_out: Option<ClockOut>,
+    /// sync and the MIDI clock out.
+    sync: AppSync,
 }
 
 impl<P: AppPlugin> App<P> {
@@ -734,60 +733,29 @@ impl<P: AppPlugin> App<P> {
     /// again; the timeline carries on).
     fn apply_sync(&self) {
         let s = self.settings();
-        let mut cur = self.sync.lock().unwrap_or_else(|e| e.into_inner());
-        *cur = None;
-        if !s.sync || sync_env_off() {
-            return;
-        }
-        let mut cfg = nsync::Config::new(spec().name, P::app_tempo(&self.shared.snapshot()));
-        cfg.lan = s.sync_lan;
-        match nsync::Sync::start(&cfg, self.sync_shared.clone()) {
-            Ok(x) => *cur = Some(x),
-            Err(e) => {
-                drop(cur);
-                self.say(&format!("NO SYNC: {e}"));
-            }
+        let tempo = P::app_tempo(&self.shared.snapshot());
+        if let Err(e) = self.sync.apply(s.sync, s.sync_lan, tempo) {
+            self.say(&format!("NO SYNC: {e}"));
         }
     }
 
-    fn with_sync(&self, f: impl FnOnce(&nsync::Sync)) -> bool {
-        match self.sync.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-            Some(x) => {
-                f(x);
-                true
-            }
-            None => false,
+    /// A followed MIDI clock, from the audio thread.
+    fn ext(&self) -> ExtInfo {
+        let l = &self.live;
+        ExtInfo {
+            running: l.clock_running.load(Ordering::Relaxed),
+            t_ns: l.ext_ns.load(Ordering::Relaxed),
+            beats: f64::from_bits(l.ext_beats.load(Ordering::Relaxed)),
+            bpm: f64::from_bits(l.ext_bpm.load(Ordering::Relaxed)),
         }
     }
 
-    /// The sync line and its parts.
-    fn sync_view(&self) -> (String, f32, bool, u32, Option<(u32, u32)>) {
-        let sh = &self.sync_shared;
-        let Some(tl) = sh.timeline().filter(|_| sh.active()) else {
-            return ("SYNC OFF".into(), 0.0, false, 0, None);
-        };
-        let lead = sh.leader();
-        let peers = sh.peers();
-        let bar = self.live.pos_playing.load(Ordering::Relaxed).then(|| {
-            let b = f64::from_bits(self.live.pos.load(Ordering::Relaxed)).max(0.0);
-            ((b / 4.0).floor() as u32 + 1, (b % 4.0).floor() as u32 + 1)
-        });
-        let bpm = if self.live.clock_running.load(Ordering::Relaxed) {
-            self.live.clock_bpm.load(Ordering::Relaxed) as f64 / 1000.0
-        } else {
-            tl.tempo
-        };
-        let mut line = if self.live.clock_running.load(Ordering::Relaxed) {
-            format!("CLOCK {}", fmt_bpm(bpm))
-        } else if lead {
-            format!("LEAD {}", fmt_bpm(bpm))
-        } else {
-            format!("FOLLOW {}", fmt_bpm(bpm))
-        };
-        if let Some((b, q)) = bar {
-            line.push_str(&format!(" · BAR {b}.{q}"));
-        }
-        (line, bpm as f32, lead, peers, bar)
+    /// The last block's song position and whether it played.
+    fn pos(&self) -> (f64, bool) {
+        (
+            f64::from_bits(self.live.pos.load(Ordering::Relaxed)),
+            self.live.pos_playing.load(Ordering::Relaxed),
+        )
     }
 
     fn record(&self) {
@@ -869,12 +837,7 @@ impl<P: AppPlugin> AppHooks for App<P> {
         };
         let home = std::env::var("HOME").unwrap_or_default();
         let dir = music_dir().to_string_lossy().into_owned();
-        let (sync_line, sync_bpm, sync_lead, sync_peers, sync_bar) = self.sync_view();
-        let group_playing = self
-            .sync_shared
-            .timeline()
-            .filter(|_| self.sync_shared.active())
-            .map(|t| t.playing);
+        let sv = self.sync.view(self.pos(), self.ext());
         AppState {
             audio,
             devices,
@@ -892,7 +855,9 @@ impl<P: AppPlugin> AppHooks for App<P> {
             clock_in: s.clock_in,
             clock_bpm: self.live.clock_bpm.load(Ordering::Relaxed) as f32 / 1000.0,
             clock_running: self.live.clock_running.load(Ordering::Relaxed),
-            playing: group_playing.unwrap_or_else(|| self.live.playing.load(Ordering::Relaxed)),
+            playing: sv
+                .playing
+                .unwrap_or_else(|| self.live.playing.load(Ordering::Relaxed)),
             recording: rec.recording(),
             record_info,
             record_dir: match dir.strip_prefix(&home) {
@@ -902,15 +867,15 @@ impl<P: AppPlugin> AppHooks for App<P> {
             fullscreen: self.fullscreen.load(Ordering::Relaxed),
             xruns,
             status,
-            sync: s.sync && !sync_env_off(),
+            sync: s.sync && !niruio::syncapp::env_off(),
             sync_lan: s.sync_lan,
-            sync_line,
-            sync_bpm,
-            sync_lead,
-            sync_peers,
-            sync_bar,
+            sync_line: sv.line,
+            sync_bpm: sv.bpm,
+            sync_lead: sv.lead,
+            sync_peers: sv.peers,
+            sync_bar: sv.bar,
             clock_out: s.clock_out.key().to_uppercase(),
-            clock_sending: self.clock_out.as_ref().is_some_and(|c| c.sending()),
+            clock_sending: self.sync.clock_sending(),
         }
     }
 
@@ -976,7 +941,7 @@ impl<P: AppPlugin> AppHooks for App<P> {
                     self.say("FOLLOWING MIDI CLOCK: THE CLOCK STARTS AND STOPS");
                 } else {
                     let on = !self.state().playing;
-                    if !self.with_sync(|x| x.set_playing(on)) {
+                    if !self.sync.set_playing(on) {
                         self.live.playing.store(on, Ordering::Release);
                     }
                 }
@@ -987,7 +952,7 @@ impl<P: AppPlugin> AppHooks for App<P> {
                 self.change(|s| s.sync = !s.sync);
                 self.live.playing.store(playing, Ordering::Release);
                 self.apply_sync();
-                if sync_env_off() {
+                if niruio::syncapp::env_off() {
                     self.say("NIRUAPP_SYNC=off IS SET: SYNC STAYS OFF");
                 }
             }
@@ -1001,9 +966,7 @@ impl<P: AppPlugin> AppHooks for App<P> {
                     s.clock_out = s.clock_out.next();
                     m = s.clock_out;
                 });
-                if let Some(c) = &self.clock_out {
-                    c.set_mode(m);
-                } else {
+                if !self.sync.set_clock_mode(m) {
                     self.say("NO MIDI: NO CLOCK OUT");
                 }
             }
@@ -1017,20 +980,6 @@ impl<P: AppPlugin> AppHooks for App<P> {
             }
         }
         self.shared.wake();
-    }
-}
-
-/// `NIRUAPP_SYNC=off` turns NIRU SYNC off for this run.
-fn sync_env_off() -> bool {
-    std::env::var("NIRUAPP_SYNC").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off"))
-}
-
-/// "72 BPM", "72.5 BPM".
-fn fmt_bpm(b: f64) -> String {
-    if (b - b.round()).abs() < 0.05 {
-        format!("{} BPM", b.round() as i64)
-    } else {
-        format!("{b:.1} BPM")
     }
 }
 
@@ -1247,24 +1196,8 @@ pub fn run<P: AppPlugin>(app_spec: AppSpec) {
         ext_beats: AtomicU64::new(0),
         ext_bpm: AtomicU64::new(0),
     });
-    let sync_shared = nsync::Shared::new();
-    // MIDI clock out on the sync timeline (its own sequencer client).
-    let clock_out = if midi.is_some() {
-        match ClockOut::open(
-            &format!("{name} clock"),
-            sync_shared.clone(),
-            settings.clock_out,
-            true,
-        ) {
-            Ok(c) => Some(c),
-            Err(e) => {
-                eprintln!("{slug}: no MIDI clock out: {e}");
-                None
-            }
-        }
-    } else {
-        None
-    };
+    // NIRU SYNC and the MIDI clock out on its timeline.
+    let sync = AppSync::new(name, midi.is_some(), settings.clock_out);
     let rt = Rt {
         plugin,
         shared: shared.clone(),
@@ -1277,7 +1210,7 @@ pub fn run<P: AppPlugin>(app_spec: AppSpec) {
         live: live.clone(),
         sr,
         knobs: Default::default(),
-        sync: sync_shared.clone(),
+        sync: sync.shared(),
         follower: Follower::new(),
     };
     let app = Arc::new(App {
@@ -1292,9 +1225,7 @@ pub fn run<P: AppPlugin>(app_spec: AppSpec) {
         status: Mutex::new((String::new(), Instant::now())),
         fullscreen: AtomicBool::new(false),
         advanced: AtomicBool::new(false),
-        sync_shared,
-        sync: Mutex::new(None),
-        clock_out,
+        sync,
     });
     app.apply_sync();
     // Open the output before listing devices: PipeWire's libjack takes the
@@ -1326,9 +1257,6 @@ pub fn run<P: AppPlugin>(app_spec: AppSpec) {
             let mut stalled = 0;
             let mut midi_gen = u64::MAX;
             let mut midi_act = 0;
-            let mut tempo_link = TempoLink::default();
-            let mut ext = ExtClock::default();
-            let mut last_line = String::new();
             while !STOP.load(Ordering::Acquire) {
                 std::thread::sleep(Duration::from_millis(50));
                 if RAISE.swap(false, Ordering::AcqRel) {
@@ -1338,38 +1266,19 @@ pub fn run<P: AppPlugin>(app_spec: AppSpec) {
                 // NIRU SYNC: the tempo parameter and the group's tempo,
                 // a followed MIDI clock onto the timeline, the clock
                 // out's lead, the line shown.
-                if let Some(i) = P::app_tempo_param() {
-                    if let Some(tl) = app.sync_shared.timeline().filter(|_| app.sync_shared.active()) {
-                        match tempo_link.step(app.shared.get(i), tl.tempo) {
-                            Link::Publish(b) => {
-                                app.with_sync(|x| x.set_tempo(b));
-                            }
-                            Link::Adopt(b) => {
-                                app.shared.set(i, b as f32);
-                                tempo_link.param = app.shared.get(i);
-                                app.shared.wake();
-                            }
-                            Link::None => {}
-                        }
-                    } else {
-                        tempo_link = TempoLink::default();
-                    }
-                }
-                ext.step(&app.live, |e| {
-                    app.with_sync(|x| match e {
-                        ExtEvent::Lead(on) => x.set_external(on),
-                        ExtEvent::Place(tl) => x.set_timeline(tl),
-                        ExtEvent::Stop => x.set_playing(false),
-                    });
-                });
-                if let Some(c) = &app.clock_out {
+                {
+                    let set = |b: f64| {
+                        let i = P::app_tempo_param().unwrap_or(0);
+                        app.shared.set(i, b as f32);
+                        app.shared.wake();
+                        app.shared.get(i)
+                    };
+                    let tempo = P::app_tempo_param().map(|i| (app.shared.get(i), &set as &dyn Fn(f64) -> f32));
                     let block = app.settings().buffer as i64 * 1_000_000_000 / 48_000;
-                    c.set_lead_ns(app.live.latency_ns.load(Ordering::Relaxed) + block);
-                }
-                let line = app.sync_view().0;
-                if line != last_line {
-                    last_line = line;
-                    app.shared.wake();
+                    let lead = app.live.latency_ns.load(Ordering::Relaxed) + block;
+                    if app.sync.house(tempo, app.ext(), lead, app.pos()) {
+                        app.shared.wake();
+                    }
                 }
                 edits.clear();
                 app.shared.take_edits(&mut edits, true);
@@ -1451,11 +1360,7 @@ pub fn run<P: AppPlugin>(app_spec: AppSpec) {
     }
     let _ = house.join();
     // Say goodbye to the group (the next oldest app leads).
-    *app.sync.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    if app.clock_out.as_ref().is_some_and(|c| c.sending()) {
-        // The clock out sees sync gone and sends Stop.
-        std::thread::sleep(Duration::from_millis(40));
-    }
+    app.sync.stop();
     if let Ok(mut rec) = app.recorder.lock() {
         if rec.recording() {
             match rec.stop() {
@@ -1472,104 +1377,6 @@ pub fn run<P: AppPlugin>(app_spec: AppSpec) {
     *app.output.lock().unwrap_or_else(|e| e.into_inner()) = None;
     if code != 0 {
         std::process::exit(code);
-    }
-}
-
-/// What to do about the tempo parameter and the group's tempo.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Link {
-    None,
-    /// The parameter was moved here: the group takes it.
-    Publish(f64),
-    /// The group's tempo changed: the parameter takes it.
-    Adopt(f64),
-}
-
-/// Keeps the app's tempo parameter and the group's tempo together without
-/// an echo: a change on one side goes to the other once.
-#[derive(Clone, Copy, Debug, Default)]
-struct TempoLink {
-    /// The parameter and the group's tempo as last seen (NaN: not yet).
-    param: f32,
-    group: f64,
-    started: bool,
-}
-
-impl TempoLink {
-    fn step(&mut self, param: f32, group: f64) -> Link {
-        if !self.started {
-            // Joining: the group's tempo wins (the app's own counted when
-            // it was the first: then they are the same).
-            self.started = true;
-            self.param = param;
-            self.group = group;
-            return if (param as f64 - group).abs() > 1e-3 {
-                Link::Adopt(group)
-            } else {
-                Link::None
-            };
-        }
-        if (param - self.param).abs() > 1e-4 {
-            self.param = param;
-            self.group = param as f64;
-            return Link::Publish(param as f64);
-        }
-        if (group - self.group).abs() > 1e-6 {
-            self.group = group;
-            return Link::Adopt(group);
-        }
-        Link::None
-    }
-}
-
-enum ExtEvent {
-    Lead(bool),
-    Place(Timeline),
-    Stop,
-}
-
-/// Puts a followed MIDI clock on the sync timeline: its tempo, its start
-/// and stop, and its beat now and then (every two seconds and on a tempo
-/// change), so the other apps follow the clock through the group.
-#[derive(Default)]
-struct ExtClock {
-    running: bool,
-    last_bpm: f64,
-    last_place: i64,
-}
-
-impl ExtClock {
-    fn step(&mut self, live: &Live, mut f: impl FnMut(ExtEvent)) {
-        let running = live.clock_running.load(Ordering::Relaxed);
-        let now = nsync::now_ns();
-        if running != self.running {
-            self.running = running;
-            f(ExtEvent::Lead(running));
-            if !running {
-                f(ExtEvent::Stop);
-                return;
-            }
-            self.last_place = 0;
-        }
-        if !running {
-            return;
-        }
-        let bpm = f64::from_bits(live.ext_bpm.load(Ordering::Relaxed));
-        let t = live.ext_ns.load(Ordering::Relaxed);
-        let beats = f64::from_bits(live.ext_beats.load(Ordering::Relaxed));
-        if bpm < 20.0 || t == 0 {
-            return;
-        }
-        if (bpm - self.last_bpm).abs() > 0.2 || now - self.last_place > 2_000_000_000 {
-            self.last_bpm = bpm;
-            self.last_place = now;
-            f(ExtEvent::Place(Timeline {
-                tempo: bpm,
-                anchor_ns: t,
-                anchor_beat: beats,
-                playing: true,
-            }));
-        }
     }
 }
 
@@ -1631,28 +1438,6 @@ mod tests {
         assert!(!channel_passes([0x93, 60, 100], 5));
         // Clock and other system messages always pass.
         assert!(channel_passes([0xf8, 0, 0], 5));
-    }
-
-    #[test]
-    fn the_tempo_parameter_and_the_group_follow_each_other_once() {
-        let mut l = TempoLink::default();
-        // Joining a group at 72 with the parameter at 90: the app takes 72.
-        assert_eq!(l.step(90.0, 72.0), Link::Adopt(72.0));
-        l.param = 72.0;
-        assert_eq!(l.step(72.0, 72.0), Link::None);
-        // The knob moves: the group takes it, once.
-        assert_eq!(l.step(80.0, 72.0), Link::Publish(80.0));
-        assert_eq!(l.step(80.0, 80.0), Link::None);
-        // Another app moves the group: the knob follows, once.
-        assert_eq!(l.step(80.0, 95.0), Link::Adopt(95.0));
-        l.param = 95.0;
-        assert_eq!(l.step(95.0, 95.0), Link::None);
-        // A tempo the parameter cannot reach (clamped): no echo.
-        assert_eq!(l.step(95.0, 250.0), Link::Adopt(250.0));
-        l.param = 200.0;
-        assert_eq!(l.step(200.0, 250.0), Link::None);
-        assert_eq!(fmt_bpm(72.0), "72 BPM");
-        assert_eq!(fmt_bpm(72.5), "72.5 BPM");
     }
 
     #[test]

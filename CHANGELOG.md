@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.31.0 (2026-12-18)
+
+- NIRU SYNC: the standalone apps (NIRUDRONE, NIRUPULSE, NIRU 4T DARKNESS,
+  NIRUDAMB) share one tempo, one beat and one PLAY without a host. SYNC:
+  AUTO (the default) or OFF in each app's bottom bar and on SETUP, with a
+  line such as `LEAD 72 BPM` or `FOLLOW 72 BPM · BAR 3.2`. The first app
+  leads, the last tempo change wins, PLAY and STOP reach every app, and
+  when the leader quits the next one carries on without a jump. Two apps
+  measured 2 to 11 µs apart (median), 26 µs at worst. Own protocol over
+  UDP on 127.0.0.1 (no Ableton Link); LAN mode (multicast, off by
+  default) on SETUP. `NIRUAPP_SYNC=off` turns it off for a run.
+- MIDI clock out: CLOCK OUT on SETUP (LEADER by default, ALWAYS or OFF)
+  sends MIDI clock, Start and Stop to the hardware MIDI outputs, ahead by
+  the audio latency, so an AKAI MPK mini 3's arpeggiator (Clock set to
+  External) or other gear plays in time with the apps. MIDI clock in
+  still works and then leads the whole group.
+- NIRUPULSE: Repeat Grid (Key, Beat). On Beat (the default) the repeats
+  of a held pad land on the song's grid lines while the host plays (in
+  the app with NIRU SYNC, always). Projects saved before 0.31 load on Key.
+- Tests: the nirubeat kit test keeps the user's own presets out, and the
+  nirusample PipeWire capture tests use fake tools without changing PATH
+  (both were flaky under a parallel run).
+
 ## 0.30.0 (2026-12-18)
 
 - Hardware controllers without MIDI learn: eight knobs sending CC 70 to

@@ -274,6 +274,48 @@ FOLDER uses the first, NIRUDRUMS' PLACES... the second. For pictures,
 `snap` takes the menu `browser` (the first file field) or `folder` (the
 folder picker) and shows a made-up collection of generated sounds.
 
+## NIRU SYNC (the apps)
+
+`niruio::sync` keeps one shared timeline between the standalone apps:
+`beat(t) = anchor_beat + (t - anchor_ns) * tempo / 60e9` on
+CLOCK_MONOTONIC, with the play state. Every app computes its beat from
+that formula, so nothing is streamed: only changes and heartbeats travel.
+
+- **Messages.** 112-byte UDP datagrams (`NSY1`, Hello, Bye, Ping, Pong)
+  carry the timeline, a version (a Lamport counter, the writer's id on a
+  tie) and the sender's age. The newest version wins everywhere, so the
+  last tempo or PLAY made in any app wins.
+- **Finding each other.** Locally: a `<port>.peer` file per app in
+  `$XDG_RUNTIME_DIR/nirux-audio-sync/` (0700) and a random token file that
+  every local packet must carry; sockets bind to 127.0.0.1. LAN (opt-in):
+  multicast 239.255.73.77:47677, TTL 1, with ping and pong for the clock
+  offset between the machines (the lowest round trip of eight).
+- **Leader.** An app following MIDI clock leads, else the oldest, else
+  the lowest id. Heartbeat 100 ms, a peer is gone after 700 ms; a new app
+  listens 300 ms before it may lead.
+- **No jumps.** PLAY anchors beat 0 and tempo changes anchor the new
+  tempo 50 ms ahead (`START_LEAD_NS`), so every app switches at the same
+  instant. The audio thread reads the timeline through a seqlock
+  (`sync::Shared`) and a `Follower`: a DLL (0.5 Hz) on the audio
+  callback's clock gives the time each block is heard (plus the output
+  latency); the follower slews at most 3 % over 0.5 s to stay on the
+  timeline and jumps only past 80 ms.
+- **MIDI clock out** (`niruio::clockout`): a thread with absolute
+  `clock_nanosleep` sends 24 ticks per beat, Start before tick 0,
+  Continue when it starts mid-song, Stop, early by the audio latency plus
+  one block. A new leader takes over the ticks without a Start.
+- **In an app.** `niruio::syncapp::AppSync` holds the sync, the clock out
+  and the status line; `niruapp` and the NIRUDAMB host use it. Under sync
+  the block's `Transport` always has `beats` (the timeline runs while
+  stopped), `playing` is the group's play state and the tempo is the
+  group's. `AppPlugin::app_tempo_param` names the parameter that sets the
+  group's tempo (NIRUPULSE, NIRU 4T DARKNESS); without it the app follows
+  only.
+- **Tests.** `crates/niruio/tests/sync_two_apps.rs` runs two child
+  processes with a private sync directory: following, the last tempo
+  winning, PLAY at beat 0, the phase between them (median 2 to 11 µs,
+  worst 26 µs on othala) and the leader quitting without a jump.
+
 ## Rules
 
 - The audio thread never allocates or locks (the editor queue is `try_lock`).

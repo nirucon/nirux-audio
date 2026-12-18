@@ -39,6 +39,9 @@ impl AppHooks for Demo {
             recording: true,
             record_info: "REC 03:12  niru4tdarkness-2026-12-16-213005.wav".into(),
             record_dir: "~/Music/NIRU4TDARKNESS".into(),
+            sync: true,
+            sync_line: "FOLLOW 96 BPM · BAR 12.3".into(),
+            clock_out: "LEADER".into(),
             ..Default::default()
         }
     }

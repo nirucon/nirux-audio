@@ -31,10 +31,13 @@ use nirudamb::stems::{StemBufs, StemFormat, StemRecorder, StemTap};
 use nirudamb::ui::{AppAction, AppHooks, AppState, APP};
 use nirudamb::NiruDamb;
 use niruio::audio::{self, Backend, Capture, CaptureMode, Device, Options, Output, Source};
+use niruio::clockout::ClockMode;
 use niruio::midi::{MidiIn, MidiPort, MidiReader, Selection};
+use niruio::sync::Follower;
+use niruio::syncapp::{AppSync, ExtInfo};
 use niruio::recorder::{RecordTap, Recorder};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -80,6 +83,10 @@ struct Settings {
     /// RECORD writes stems too, as 32-bit float (else 24-bit).
     stems: bool,
     stem_float: bool,
+    /// NIRU SYNC on (AUTO, the default), over the LAN, MIDI clock out.
+    sync: bool,
+    sync_lan: bool,
+    clock_out: ClockMode,
 }
 
 /// The SETUP page's input modes (`ui::INPUT_MODES`), in order.
@@ -104,6 +111,9 @@ impl Default for Settings {
             meter: (4, 4),
             stems: false,
             stem_float: false,
+            sync: true,
+            sync_lan: false,
+            clock_out: ClockMode::Leader,
         }
     }
 }
@@ -133,6 +143,9 @@ impl Settings {
                 "meter" => s.meter = nirudamb::ui::parse_meter(&v).unwrap_or((4, 4)),
                 "stems" => s.stems = v == "1",
                 "stem_format" => s.stem_float = v == "float",
+                "sync" => s.sync = v != "off",
+                "sync_lan" => s.sync_lan = v == "1",
+                "clock_out" => s.clock_out = ClockMode::parse(&v).unwrap_or_default(),
                 _ => {}
             }
         }
@@ -151,7 +164,7 @@ impl Settings {
             Backend::Null => "null",
         };
         let mut text = format!(
-            "# NIRUDAMB standalone settings\nbackend = {backend}\ndevice = {}\nbuffer = {}\nmidi = {}\nclock_in = {}\ninput = {}\ninput_mode = {}\nmeter = {}/{}\nstems = {}\nstem_format = {}\n",
+            "# NIRUDAMB standalone settings\nbackend = {backend}\ndevice = {}\nbuffer = {}\nmidi = {}\nclock_in = {}\ninput = {}\ninput_mode = {}\nmeter = {}/{}\nstems = {}\nstem_format = {}\nsync = {}\nsync_lan = {}\nclock_out = {}\n",
             self.device.clone().unwrap_or_default(),
             self.buffer,
             self.midi,
@@ -162,6 +175,9 @@ impl Settings {
             self.meter.1,
             self.stems as u8,
             if self.stem_float { "float" } else { "24" },
+            if self.sync { "auto" } else { "off" },
+            self.sync_lan as u8,
+            self.clock_out.key(),
         );
         text.push_str(
             "# MIDI devices: targets (bits 0-5 channels 1-6, bit 6 PULSE, bit 7 global) and name\n",
@@ -185,6 +201,16 @@ struct Live {
     /// MIDI clock tempo (BPM × 1000), 0 when no clock runs.
     clock_bpm: AtomicU32,
     blocks: AtomicU64,
+    /// NIRU SYNC: the output latency (ns), the last block's song position
+    /// (f64 bits) and whether the group played, a followed MIDI clock's
+    /// last block (time, beats, tempo) and whether it runs.
+    latency_ns: AtomicI64,
+    pos: AtomicU64,
+    pos_playing: AtomicBool,
+    ext_running: AtomicBool,
+    ext_ns: AtomicI64,
+    ext_beats: AtomicU64,
+    ext_bpm: AtomicU64,
 }
 
 fn now_ns() -> u64 {
@@ -221,6 +247,9 @@ struct Rt {
     sr: f32,
     /// The hardware knobs K1 to K8 (CC 70 to 77, `niruaudio::hw`).
     knobs: niruaudio::hw::BlockKnobs,
+    /// NIRU SYNC's timeline and the block placer.
+    sync: Arc<niruio::sync::Shared>,
+    follower: Follower,
 }
 
 impl Rt {
@@ -282,10 +311,13 @@ impl Rt {
         if self.live.panic.swap(false, Ordering::AcqRel) {
             self.plugin.damb.panic_pending = true;
         }
-        // The tempo: MIDI clock when asked and running, else the patch's own.
+        // The tempo: MIDI clock when asked and running, else the NIRU SYNC
+        // group's (PULSE and the bar lines on its beat), else the patch's
+        // own. The app always plays.
         let follow = self.live.clock_in.load(Ordering::Relaxed);
         let clock_alive = now.saturating_sub(self.clock.last_ns()) < 500_000_000;
         let t = if follow && clock_alive && (self.clock.bpm() > 20.0 || self.clock.running()) {
+            self.follower.reset();
             let bpm = match self.clock.bpm() {
                 b if b > 20.0 => b,
                 _ => self.values[TEMPO].clamp(30.0, 300.0) as f64,
@@ -297,23 +329,55 @@ impl Rt {
             // a block's time ago on the clock.
             let t0 = now.saturating_sub(block_ns as u64);
             match self.clock.block(t0, n, self.sr, bpm) {
-                Some((beats, tempo)) => Transport {
-                    offline: false,
-                    playing: true,
-                    tempo,
-                    beats: Some(beats),
-                    ..Default::default()
-                },
-                None => Transport {
-                    offline: false,
-                    playing: false,
-                    tempo: bpm,
-                    beats: None,
-                    ..Default::default()
-                },
+                Some((beats, tempo)) => {
+                    let l = &self.live;
+                    l.ext_running.store(true, Ordering::Relaxed);
+                    l.ext_ns.store(t0 as i64, Ordering::Relaxed);
+                    l.ext_beats.store(beats.to_bits(), Ordering::Relaxed);
+                    l.ext_bpm.store(bpm.to_bits(), Ordering::Relaxed);
+                    l.pos.store(beats.to_bits(), Ordering::Relaxed);
+                    l.pos_playing.store(true, Ordering::Relaxed);
+                    Transport {
+                        offline: false,
+                        playing: true,
+                        tempo,
+                        beats: Some(beats),
+                        ..Default::default()
+                    }
+                }
+                None => {
+                    self.live.ext_running.store(false, Ordering::Relaxed);
+                    self.live.pos_playing.store(false, Ordering::Relaxed);
+                    Transport {
+                        offline: false,
+                        playing: false,
+                        tempo: bpm,
+                        beats: None,
+                        ..Default::default()
+                    }
+                }
+            }
+        } else if let Some(tl) = self.sync.timeline().filter(|_| self.sync.active()) {
+            self.live.clock_bpm.store(0, Ordering::Relaxed);
+            self.live.ext_running.store(false, Ordering::Relaxed);
+            let lat = self.live.latency_ns.load(Ordering::Relaxed);
+            let b = self
+                .follower
+                .block(&tl, now as i64, n, self.sr as f64, lat);
+            self.live.pos.store(b.beats.to_bits(), Ordering::Relaxed);
+            self.live.pos_playing.store(b.playing, Ordering::Relaxed);
+            Transport {
+                offline: false,
+                playing: true,
+                tempo: b.group_tempo,
+                beats: Some(b.beats.max(0.0)),
+                ..Default::default()
             }
         } else {
+            self.follower.reset();
             self.live.clock_bpm.store(0, Ordering::Relaxed);
+            self.live.ext_running.store(false, Ordering::Relaxed);
+            self.live.pos_playing.store(false, Ordering::Relaxed);
             Transport {
                 offline: false,
                 playing: true,
@@ -395,6 +459,8 @@ struct App {
     fullscreen: AtomicBool,
     /// SETUP lists every output device (raw hw:, HDMI) too.
     advanced: AtomicBool,
+    /// NIRU SYNC and the MIDI clock out.
+    sync: AppSync,
 }
 
 impl App {
@@ -537,6 +603,10 @@ impl App {
                     rt.stem_tap = Some(tap);
                 }
                 drop(rt);
+                self.live.latency_ns.store(
+                    o.latency_frames() as i64 * 1_000_000_000 / o.rate().max(1) as i64,
+                    Ordering::Relaxed,
+                );
                 let wanted = opts.buffer_frames.unwrap_or(0);
                 let got = o.buffer_frames();
                 if o.backend() == Backend::Jack && wanted > 0 && got != wanted {
@@ -548,6 +618,36 @@ impl App {
             }
             Err(e) => self.say(&format!("NO AUDIO: {e}")),
         }
+    }
+
+    /// Start or stop NIRU SYNC as the settings say.
+    fn apply_sync(&self) {
+        let (on, lan) = self
+            .settings
+            .lock()
+            .map(|s| (s.sync, s.sync_lan))
+            .unwrap_or((true, false));
+        let tempo = self.shared.get(TEMPO) as f64;
+        if let Err(e) = self.sync.apply(on, lan, tempo) {
+            self.say(&format!("NO SYNC: {e}"));
+        }
+    }
+
+    fn ext(&self) -> ExtInfo {
+        let l = &self.live;
+        ExtInfo {
+            running: l.ext_running.load(Ordering::Relaxed),
+            t_ns: l.ext_ns.load(Ordering::Relaxed),
+            beats: f64::from_bits(l.ext_beats.load(Ordering::Relaxed)),
+            bpm: f64::from_bits(l.ext_bpm.load(Ordering::Relaxed)),
+        }
+    }
+
+    fn pos(&self) -> (f64, bool) {
+        (
+            f64::from_bits(self.live.pos.load(Ordering::Relaxed)),
+            self.live.pos_playing.load(Ordering::Relaxed),
+        )
     }
 
     /// The chosen device's index in `devices` (None: the default).
@@ -695,6 +795,7 @@ impl App {
 
 impl AppHooks for App {
     fn state(&self) -> AppState {
+        let view = self.sync.view(self.pos(), self.ext());
         let s = self
             .settings
             .lock()
@@ -808,6 +909,12 @@ impl AppHooks for App {
             status,
             stems: s.stems,
             stem_float: s.stem_float,
+            sync: s.sync && !niruio::syncapp::env_off(),
+            sync_lan: s.sync_lan,
+            sync_line: view.line,
+            sync_lead: view.lead,
+            clock_out: s.clock_out.key().to_uppercase(),
+            clock_sending: self.sync.clock_sending(),
         }
     }
 
@@ -972,6 +1079,36 @@ impl AppHooks for App {
                 let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
                 s.stems = !s.stems;
                 s.save();
+            }
+            AppAction::Sync => {
+                {
+                    let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+                    s.sync = !s.sync;
+                    s.save();
+                }
+                self.apply_sync();
+                if niruio::syncapp::env_off() {
+                    self.say("NIRUAPP_SYNC=off IS SET: SYNC STAYS OFF");
+                }
+            }
+            AppAction::SyncLan => {
+                {
+                    let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+                    s.sync_lan = !s.sync_lan;
+                    s.save();
+                }
+                self.apply_sync();
+            }
+            AppAction::ClockOut => {
+                let m = {
+                    let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+                    s.clock_out = s.clock_out.next();
+                    s.save();
+                    s.clock_out
+                };
+                if !self.sync.set_clock_mode(m) {
+                    self.say("NO MIDI: NO CLOCK OUT");
+                }
             }
             AppAction::StemFormat => {
                 let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
@@ -1302,7 +1439,16 @@ fn main() {
         meter: AtomicU32::new(settings.meter.0 << 8 | settings.meter.1),
         clock_bpm: AtomicU32::new(0),
         blocks: AtomicU64::new(0),
+        latency_ns: AtomicI64::new(0),
+        pos: AtomicU64::new(0),
+        pos_playing: AtomicBool::new(false),
+        ext_running: AtomicBool::new(false),
+        ext_ns: AtomicI64::new(0),
+        ext_beats: AtomicU64::new(0),
+        ext_bpm: AtomicU64::new(0),
     });
+    // NIRU SYNC and the MIDI clock out on its timeline.
+    let sync = AppSync::new("NIRUDAMB", midi.is_some(), settings.clock_out);
     let rt = Rt {
         plugin,
         shared: shared.clone(),
@@ -1319,6 +1465,8 @@ fn main() {
         live: live.clone(),
         sr,
         knobs: Default::default(),
+        sync: sync.shared(),
+        follower: Follower::new(),
     };
     let app = Arc::new(App {
         shared: shared.clone(),
@@ -1338,7 +1486,9 @@ fn main() {
         status: Mutex::new((String::new(), Instant::now())),
         fullscreen: AtomicBool::new(false),
         advanced: AtomicBool::new(false),
+        sync,
     });
+    app.apply_sync();
     // Open the output before listing devices: PipeWire's libjack takes the
     // buffer request from the first client.
     app.open_output();
@@ -1419,6 +1569,27 @@ fn main() {
                 if RAISE.swap(false, Ordering::AcqRel) {
                     app.shared.fullscreen_request.store(3, Ordering::Release);
                     app.shared.wake();
+                }
+                // NIRU SYNC: the patch's tempo and the group's, a followed
+                // MIDI clock onto the timeline, the clock out's lead.
+                {
+                    let set = |b: f64| {
+                        app.shared.set(TEMPO, b as f32);
+                        app.shared.wake();
+                        app.shared.get(TEMPO)
+                    };
+                    let block = app.settings.lock().map(|s| s.buffer).unwrap_or(256) as i64
+                        * 1_000_000_000
+                        / 48_000;
+                    let lead = app.live.latency_ns.load(Ordering::Relaxed) + block;
+                    if app.sync.house(
+                        Some((app.shared.get(TEMPO), &set)),
+                        app.ext(),
+                        lead,
+                        app.pos(),
+                    ) {
+                        app.shared.wake();
+                    }
                 }
                 edits.clear();
                 app.shared.take_edits(&mut edits, true);
@@ -1515,6 +1686,8 @@ fn main() {
         }
     }
     let _ = house.join();
+    // Say goodbye to the group (the next oldest app leads).
+    app.sync.stop();
     if let Ok(mut rec) = app.recorder.lock() {
         if rec.recording() {
             let _ = rec.stop();

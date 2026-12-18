@@ -30,6 +30,9 @@ impl AppHooks for Demo {
             clock_in: false,
             playing: true,
             record_dir: "~/Music/NIRUPULSE".into(),
+            sync: true,
+            sync_line: "FOLLOW 96 BPM · BAR 12.3".into(),
+            clock_out: "LEADER".into(),
             ..Default::default()
         }
     }
