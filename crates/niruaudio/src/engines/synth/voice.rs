@@ -180,8 +180,9 @@ fn read(t: &[f32], size: f32, q: f32) -> f32 {
 /// Read a cycle at a fixed-point phase: the top bits index, the rest
 /// interpolate.
 #[inline(always)]
-fn read_fixed(t: &[f32], shift: u32, mask: u32, scale: f32, q: u32) -> f32 {
-    let i = (q >> shift) as usize;
+fn read_fixed(t: &[f32], shift: u32, mask: u32, scale: f32, top: usize, q: u32) -> f32 {
+    // `q >> shift` never exceeds `top`: the mask changes nothing.
+    let i = (q >> shift) as usize & top;
     let fr = (q & mask) as i32 as f32 * scale;
     let a = t[i];
     let b = t[i + 1];
@@ -222,7 +223,13 @@ fn kernel<const TWO: bool, const PM: bool>(
     let mask = (1u32 << shift) - 1;
     let scale = 1.0 / (1u64 << shift) as f32;
     let off = (off * CYCLE) as u64 as u32;
-    for j in 0..uni {
+    // The index of a phase is below `size` (its top bits), so the reads
+    // below can be masked by `size - 1` without changing them; with the
+    // cycles cut to `size + 1` the compiler then drops the index checks.
+    let top = size - 1;
+    let (a, b) = (&a[..top + 2], &b[..top + 2]);
+    let n = n.min(CTRL);
+    for j in 0..uni.min(MAX_UNI) {
         let mut p = ph[j];
         let r = ratio[j];
         let mut inc = (inc0 * r * CYCLE) as u32;
@@ -236,9 +243,9 @@ fn kernel<const TWO: bool, const PM: bool>(
             } else {
                 p
             };
-            let mut v = rp.c1[s] * read_fixed(a, shift, mask, scale, q);
+            let mut v = rp.c1[s] * read_fixed(a, shift, mask, scale, top, q);
             if TWO {
-                v += rp.c2[s] * read_fixed(b, shift, mask, scale, q.wrapping_add(off));
+                v += rp.c2[s] * read_fixed(b, shift, mask, scale, top, q.wrapping_add(off));
             }
             mono[s] += v * inv;
             let lv = v * rp.lev[s];
@@ -278,6 +285,9 @@ pub struct Voice {
     fc_prev: [FilterCoefs; 2],
     /// A filter slot that changed type starts its ramp from its new value.
     fc_fresh: [bool; 2],
+    /// Each filter's drive and its gains (`drive_gains`), kept while the
+    /// drive stands still.
+    drive_memo: [(u32, (f32, f32)); 2],
     amp_prev: f32,
     pan_prev: (f32, f32),
     base_pan: f32,
@@ -330,6 +340,7 @@ impl Voice {
             ],
             fc_prev: [FilterCoefs::default(); 2],
             fc_fresh: [true; 2],
+            drive_memo: [(0.0f32.to_bits(), drive_gains(0.0)); 2],
             amp_prev: 0.0,
             pan_prev: (0.0, 0.0),
             base_pan: 0.0,
@@ -719,12 +730,16 @@ impl Voice {
                 + f.fenv[k] * 8.0 * fenv
                 + 6.0 * (d[D_CUTOFF] + d[D_CUTOFF1 + k]);
             let fc = oct.clamp(3.0, 15.0).exp2();
-            coefs[k] = design(
+            let drive = f.drive[k] + d[D_DRIVE];
+            if self.drive_memo[k].0 != drive.to_bits() {
+                self.drive_memo[k] = (drive.to_bits(), drive_gains(drive));
+            }
+            coefs[k] = design_driven(
                 ty,
                 f.sr,
                 fc,
                 f.reso[k] + d[D_RESO],
-                f.drive[k] + d[D_DRIVE],
+                self.drive_memo[k].1,
                 f.vowel + d[D_VOWEL],
             );
             if self.fresh || self.fc_fresh[k] {
@@ -745,10 +760,15 @@ impl Voice {
                 d2[i] = (coefs[1].v[i] - c2.v[i]) / nf;
             }
             let par = f.parallel && active[0] && active[1];
+            // Only the coefficients the filters read ramp (the others are
+            // never looked at; the next slice starts from `coefs`).
+            let (u1, u2) = (coefs_used(f1), coefs_used(f2));
             let [fa, fb] = &mut self.filt;
             for s in 0..n {
-                for i in 0..NC {
+                for i in 0..u1 {
                     c1.v[i] += d1[i];
+                }
+                for i in 0..u2 {
                     c2.v[i] += d2[i];
                 }
                 for (c, x) in [&mut bl[s], &mut br[s]].into_iter().enumerate() {

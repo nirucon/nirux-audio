@@ -340,6 +340,17 @@ impl Default for FilterCoefs {
     }
 }
 
+/// How many of the coefficients (from the first) `FilterState::tick`
+/// reads for filter `ty`: the rest need no per-sample ramp.
+pub fn coefs_used(ty: usize) -> usize {
+    match ty {
+        F_LADDER | F_LOW | F_BAND | F_HIGH | F_NOTCH => 6,
+        F_FORMANT => 17,
+        F_COMB => 5,
+        _ => 0,
+    }
+}
+
 #[inline]
 fn tan_g(fc: f32, sr: f32) -> f32 {
     (std::f32::consts::PI * fc.clamp(5.0, 0.45 * sr) / sr).tan()
@@ -353,14 +364,33 @@ fn svf_coefs(g: f32, k: f32) -> [f32; 4] {
 
 /// The coefficients for filter `ty` at cutoff `fc`, resonance and drive 0..1.
 pub fn design(ty: usize, sr: f32, fc: f32, reso: f32, drive: f32, vowel: f32) -> FilterCoefs {
-    let reso = reso.clamp(0.0, 1.0);
+    design_driven(ty, sr, fc, reso, drive_gains(drive), vowel)
+}
+
+/// The drive's gains into and after the saturating stage (`design`'s
+/// first two coefficients), for a caller that keeps them while the drive
+/// stands still.
+pub fn drive_gains(drive: f32) -> (f32, f32) {
     let drive = drive.clamp(0.0, 1.0);
     // Drive: 0..+24 dB into the saturating stage, partly made up after.
     let dg = (drive * 24.0 * 0.115_129_25).exp();
+    (dg, 1.0 / dg.powf(0.6))
+}
+
+/// `design` with the drive's gains from `drive_gains`.
+pub fn design_driven(
+    ty: usize,
+    sr: f32,
+    fc: f32,
+    reso: f32,
+    gains: (f32, f32),
+    vowel: f32,
+) -> FilterCoefs {
+    let reso = reso.clamp(0.0, 1.0);
     let mut c = FilterCoefs::default();
     let v = &mut c.v;
-    v[0] = dg;
-    v[1] = 1.0 / dg.powf(0.6);
+    v[0] = gains.0;
+    v[1] = gains.1;
     match ty {
         F_LADDER => {
             let g = tan_g(fc, sr);

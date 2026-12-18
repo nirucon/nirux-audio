@@ -22,6 +22,9 @@ pub const SCOPE_LEN: usize = HIST + 2;
 pub const HOP_SECONDS: f32 = 0.0625;
 /// The longest pre-delay (ms).
 const MAX_PREDELAY_MS: f32 = 500.0;
+/// Floats between the end of one tank line (or allpass) and the next:
+/// five cache lines, so the 16 lines start in 16 different cache sets.
+const STRIDE_PAD: usize = 80;
 /// The longest Swell (the build-up of the tail).
 const MAX_SWELL_MS: f32 = 1500.0;
 /// Input taps that spread the way into the tank over the Swell time.
@@ -101,6 +104,8 @@ fn soft(x: f32) -> f32 {
 /// Linear-interpolated read `d` samples behind write position `w`.
 #[inline]
 fn read_lin(buf: &[f32], mask: usize, w: usize, d: f32) -> f32 {
+    // One length check here lets the two masked reads go unchecked.
+    let buf = &buf[..=mask];
     let di = d as usize;
     let f = d - di as f32;
     let a = buf[w.wrapping_sub(di) & mask];
@@ -232,6 +237,12 @@ pub struct Reverb {
     // The tank: 16 lines in one buffer, and their allpasses.
     tank: Vec<f32>,
     lsize: usize,
+    /// The distance from one line (or allpass) to the next in its buffer:
+    /// the size and a few cache lines more. Lines a power of two apart
+    /// would put every line's sample `w` in the same cache set, so the 16
+    /// writes of a sample would keep pushing each other out.
+    lstride: usize,
+    astride: usize,
     lmask: usize,
     apbuf: Vec<f32>,
     asize: usize,
@@ -273,6 +284,10 @@ pub struct Reverb {
     sw_target: f32,
     taps: [Taps; 2],
     tap_pos: [[f32; MAX_TAPS]; 2],
+    /// `tap_pos` split once per tick: the whole samples and the fraction
+    /// (what `read_lin` takes apart on every read).
+    tap_int: [[usize; MAX_TAPS]; 2],
+    tap_frac: [[f32; MAX_TAPS]; 2],
     er_lp: [f32; 2],
     er_a: f32,
     diff: [[Diffuser; 4]; 2],
@@ -365,10 +380,12 @@ impl Reverb {
         let hop = (HOP_SECONDS * sr) as usize;
         let mut r = Reverb {
             sr,
-            tank: vec![0.0; lsize * N],
+            tank: vec![0.0; (lsize + STRIDE_PAD) * N],
             lsize,
+            lstride: lsize + STRIDE_PAD,
+            astride: asize + STRIDE_PAD,
             lmask: lsize - 1,
-            apbuf: vec![0.0; asize * N],
+            apbuf: vec![0.0; (asize + STRIDE_PAD) * N],
             asize,
             amask: asize - 1,
             w: 0,
@@ -403,6 +420,8 @@ impl Reverb {
             sw_target: 0.0,
             taps: [Taps::default(); 2],
             tap_pos: [[0.0; MAX_TAPS]; 2],
+            tap_int: [[0; MAX_TAPS]; 2],
+            tap_frac: [[0.0; MAX_TAPS]; 2],
             er_lp: [0.0; 2],
             er_a: 1.0,
             diff: [mk(), mk()],
@@ -699,7 +718,11 @@ impl Reverb {
         for ch in 0..2 {
             let t = &self.taps[ch];
             for kx in 0..t.n {
-                self.tap_pos[ch][kx] = pd_end + t.ms[kx] * tscale;
+                let d = pd_end + t.ms[kx] * tscale;
+                self.tap_pos[ch][kx] = d;
+                let di = d as usize;
+                self.tap_int[ch][kx] = di;
+                self.tap_frac[ch][kx] = d - di as f32;
             }
         }
 
@@ -789,8 +812,13 @@ impl Reverb {
     pub fn process(&mut self, v: &[f32], shared: Option<&Shared>, l: &mut [f32], r: &mut [f32]) {
         let _guard = crate::dsp::DenormalGuard::new();
         let n = l.len().min(r.len());
-        let (lsize, lmask, asize, amask, pmask) =
-            (self.lsize, self.lmask, self.asize, self.amask, self.pmask);
+        let (lstride, lmask, astride, amask, pmask) = (
+            self.lstride,
+            self.lmask,
+            self.astride,
+            self.amask,
+            self.pmask,
+        );
         for s in 0..n {
             if self.left == 0 {
                 self.control(v);
@@ -863,10 +891,15 @@ impl Reverb {
             let mut er = [0.0f32; 2];
             for (ch, out) in er.iter_mut().enumerate() {
                 let t = &self.taps[ch];
-                let buf = &self.pre[ch];
+                let buf = &self.pre[ch][..=pmask];
+                let (ti, tf) = (&self.tap_int[ch], &self.tap_frac[ch]);
                 let mut acc = 0.0;
-                for k in 0..t.n {
-                    acc += t.gain[k] * read_lin(buf, pmask, w, self.tap_pos[ch][k]);
+                for k in 0..t.n.min(MAX_TAPS) {
+                    // `read_lin` with the split made at the tick.
+                    let di = ti[k];
+                    let a = buf[w.wrapping_sub(di) & pmask];
+                    let b = buf[w.wrapping_sub(di + 1) & pmask];
+                    acc += t.gain[k] * (a + tf[k] * (b - a));
                 }
                 self.er_lp[ch] += self.er_a * (acc * ig - self.er_lp[ch]);
                 *out = self.er_lp[ch];
@@ -908,12 +941,12 @@ impl Reverb {
             // every fraction) and run the allpass inside each line.
             let mut z = [0.0f32; N];
             for i in 0..N {
-                let line = &self.tank[i * lsize..(i + 1) * lsize];
+                let line = &self.tank[i * lstride..][..=lmask];
                 let x0 = line[w.wrapping_sub(m[i]) & lmask];
                 let x1 = line[w.wrapping_sub(m[i] + 1) & lmask];
                 let y = eta[i] * (x0 - self.interp[i]) + x1;
                 self.interp[i] = y;
-                let ab = &mut self.apbuf[i * asize..(i + 1) * asize];
+                let ab = &mut self.apbuf[i * astride..][..=amask];
                 let dv = read_lin(ab, amask, w, self.aplen[i]);
                 let vv = y + apg * dv;
                 ab[w & amask] = if self.wipe == usize::MAX { vv } else { 0.0 };
@@ -958,7 +991,7 @@ impl Reverb {
             let open = if self.wipe == usize::MAX { 1.0 } else { 0.0 };
             for i in 0..N {
                 let x = z[i] + dl * self.inj_l[i] + dr * self.inj_r[i];
-                self.tank[i * lsize + (w & lmask)] = open * x.clamp(-48.0, 48.0);
+                self.tank[i * lstride + (w & lmask)] = open * x.clamp(-48.0, 48.0);
             }
 
             // The wet sound.

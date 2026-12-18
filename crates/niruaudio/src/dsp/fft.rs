@@ -127,21 +127,35 @@ impl Fft {
 
     /// The butterfly passes of lengths `from` to `to` (powers of two).
     fn passes(&self, x: &mut [Complex], inverse: bool, from: usize, to: usize) {
+        if inverse {
+            self.passes_dir::<true>(x, from, to);
+        } else {
+            self.passes_dir::<false>(x, from, to);
+        }
+    }
+
+    /// `passes` for one direction: each block split into its two halves,
+    /// so the butterflies run without index checks (the same arithmetic in
+    /// the same order: bit for bit the plain loop).
+    #[inline(always)]
+    fn passes_dir<const INV: bool>(&self, x: &mut [Complex], from: usize, to: usize) {
         let n = self.n;
+        let tw = &self.twiddles[..];
         let mut len = from;
         while len <= to {
             let half = len / 2;
             let step = n / len;
-            for start in (0..n).step_by(len) {
-                for k in 0..half {
-                    let mut w = self.twiddles[k * step];
-                    if inverse {
+            for block in x[..n].chunks_exact_mut(len) {
+                let (lo, hi) = block.split_at_mut(half);
+                for (k, (a, b)) in lo.iter_mut().zip(hi.iter_mut()).enumerate() {
+                    let mut w = tw[k * step];
+                    if INV {
                         w = w.conj();
                     }
-                    let a = x[start + k];
-                    let b = x[start + k + half].mul(w);
-                    x[start + k] = Complex::new(a.re + b.re, a.im + b.im);
-                    x[start + k + half] = Complex::new(a.re - b.re, a.im - b.im);
+                    let av = *a;
+                    let bv = b.mul(w);
+                    *a = Complex::new(av.re + bv.re, av.im + bv.im);
+                    *b = Complex::new(av.re - bv.re, av.im - bv.im);
                 }
             }
             len *= 2;

@@ -106,6 +106,23 @@ impl Biquad {
     }
 }
 
+/// `tick` of two sections at once (`a` takes `x[0]`, `b` takes `x[1]`):
+/// the same sums as two calls, in a pair of SIMD lanes.
+#[inline]
+pub fn tick_pair(a: &mut Biquad, b: &mut Biquad, x: [f32; 2]) -> [f32; 2] {
+    let x = [x[0] as f64, x[1] as f64];
+    let mut y = [0.0f64; 2];
+    for (k, s) in [&*a, &*b].into_iter().enumerate() {
+        y[k] =
+            s.b[0] * x[k] + s.b[1] * s.x[0] + s.b[2] * s.x[1] - s.a[0] * s.y[0] - s.a[1] * s.y[1];
+    }
+    a.x = [x[0], a.x[0]];
+    a.y = [y[0], a.y[0]];
+    b.x = [x[1], b.x[0]];
+    b.y = [y[1], b.y[0]];
+    [y[0] as f32, y[1] as f32]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

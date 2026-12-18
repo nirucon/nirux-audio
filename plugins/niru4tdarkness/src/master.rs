@@ -317,18 +317,27 @@ impl Master {
         let thr = -6.0 - 18.0 * glue;
         let att = 1.0 - (-1.0 / (0.03 * self.sr)).exp();
         let rel = 1.0 - (-1.0 / (0.35 * self.sr)).exp();
+        // A level clearly under the threshold needs no logarithm (it is
+        // not over it); no reduction needs no gain (1 exactly).
+        let below = db_to_gain(thr - 0.01);
         let mut gr_max = 0.0f32;
         for i in 0..n {
             let p = l[i].abs().max(r[i].abs());
-            let db = if p > 1e-6 { 20.0 * p.log10() } else { -120.0 };
-            let over = (db - thr).max(0.0);
+            let over = if p <= below {
+                0.0
+            } else {
+                let db = if p > 1e-6 { 20.0 * p.log10() } else { -120.0 };
+                (db - thr).max(0.0)
+            };
             let c = if over > self.env { att } else { rel };
             self.env += (over - self.env) * c;
             let gr = if glue > 0.0 { self.env * 0.5 } else { 0.0 };
-            let g = db_to_gain(-gr + gr * 0.5);
-            gr_max = gr_max.max(gr);
-            l[i] *= g;
-            r[i] *= g;
+            if gr != 0.0 {
+                let g = db_to_gain(-gr + gr * 0.5);
+                gr_max = gr_max.max(gr);
+                l[i] *= g;
+                r[i] *= g;
+            }
         }
         self.glue_gr = gr_max;
 
@@ -339,7 +348,8 @@ impl Master {
         let ceil = db_to_gain(v[CEILING]);
         let lrel = 1.0 - (-1.0 / (0.15 * self.sr)).exp();
         let latt = 1.0 - (-1.0 / (0.0008 * self.sr)).exp();
-        let mut lgr = 0.0f32;
+        // The meter's reduction: the lowest gain of the slice.
+        let mut lmin = 1.0f32;
         for i in 0..n {
             let g = m0 + (self.master - m0) * i as f32 * inv;
             let (x, y) = (l[i] * g, r[i] * g);
@@ -351,11 +361,11 @@ impl Master {
             };
             let c = if want < self.lim { latt } else { lrel };
             self.lim += (want - self.lim) * c;
-            lgr = lgr.max(-20.0 * self.lim.max(1e-6).log10());
+            lmin = lmin.min(self.lim);
             l[i] = soft_ceiling(x * self.lim, ceil);
             r[i] = soft_ceiling(y * self.lim, ceil);
         }
-        self.limit_gr = lgr;
+        self.limit_gr = 0.0f32.max(-20.0 * lmin.max(1e-6).log10());
     }
 }
 

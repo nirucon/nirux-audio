@@ -75,9 +75,31 @@ impl Chain {
         }
     }
 
+    /// The sections in order. The oversampler's lengths (5 in the first
+    /// stage, 2 in the second) run unrolled: the same sums, no loop.
     #[inline]
-    fn tick(&mut self, mut v: f32) -> f32 {
-        for i in 0..self.n {
+    fn tick(&mut self, v: f32) -> f32 {
+        match self.n {
+            5 => self.tick_n::<5>(v),
+            2 => self.tick_n::<2>(v),
+            _ => self.tick_any(v),
+        }
+    }
+
+    #[inline(always)]
+    fn tick_n<const N: usize>(&mut self, mut v: f32) -> f32 {
+        for i in 0..N {
+            let y = (v - self.y[i]) * self.c[i] + self.x[i];
+            self.x[i] = v;
+            self.y[i] = y;
+            v = y;
+        }
+        v
+    }
+
+    #[inline]
+    fn tick_any(&mut self, mut v: f32) -> f32 {
+        for i in 0..self.n.min(MAX_COEFS / 2) {
             let y = (v - self.y[i]) * self.c[i] + self.x[i];
             self.x[i] = v;
             self.y[i] = y;
@@ -194,6 +216,184 @@ impl Oversampler {
     }
 }
 
+/// Four all-pass chains run side by side (one SIMD lane each): the two
+/// chains of a half-band stage for the left and the right channel.
+#[derive(Clone, Copy, Debug)]
+struct Quad {
+    c: [[f32; 4]; MAX_COEFS / 2],
+    x: [[f32; 4]; MAX_COEFS / 2],
+    y: [[f32; 4]; MAX_COEFS / 2],
+    n: usize,
+}
+
+impl Quad {
+    /// Lanes `a, b, a, b` (the chains must be the same length).
+    fn new(a: &Chain, b: &Chain) -> Self {
+        debug_assert_eq!(a.n, b.n);
+        let mut c = [[0.0; 4]; MAX_COEFS / 2];
+        for (i, ci) in c.iter_mut().enumerate() {
+            *ci = [a.c[i], b.c[i], a.c[i], b.c[i]];
+        }
+        Quad {
+            c,
+            x: [[0.0; 4]; MAX_COEFS / 2],
+            y: [[0.0; 4]; MAX_COEFS / 2],
+            n: a.n.min(b.n),
+        }
+    }
+
+    /// `Chain::tick` in every lane: the same sums lane by lane.
+    #[inline]
+    fn tick(&mut self, v: [f32; 4]) -> [f32; 4] {
+        match self.n {
+            5 => self.tick_n::<5>(v),
+            2 => self.tick_n::<2>(v),
+            _ => self.tick_any(v),
+        }
+    }
+
+    #[inline(always)]
+    fn tick_n<const N: usize>(&mut self, mut v: [f32; 4]) -> [f32; 4] {
+        for i in 0..N {
+            let mut y = [0.0f32; 4];
+            for k in 0..4 {
+                y[k] = (v[k] - self.y[i][k]) * self.c[i][k] + self.x[i][k];
+            }
+            self.x[i] = v;
+            self.y[i] = y;
+            v = y;
+        }
+        v
+    }
+
+    #[inline]
+    fn tick_any(&mut self, mut v: [f32; 4]) -> [f32; 4] {
+        for i in 0..self.n.min(MAX_COEFS / 2) {
+            let mut y = [0.0f32; 4];
+            for k in 0..4 {
+                y[k] = (v[k] - self.y[i][k]) * self.c[i][k] + self.x[i][k];
+            }
+            self.x[i] = v;
+            self.y[i] = y;
+            v = y;
+        }
+        v
+    }
+
+    fn reset(&mut self) {
+        self.x = [[0.0; 4]; MAX_COEFS / 2];
+        self.y = [[0.0; 4]; MAX_COEFS / 2];
+    }
+}
+
+/// A `HalfBand` for both channels at once.
+#[derive(Clone, Copy, Debug)]
+struct HalfBand2 {
+    up: Quad,
+    dn: Quad,
+}
+
+impl HalfBand2 {
+    fn new(n: usize, transition: f64) -> Self {
+        let h = HalfBand::new(n, transition);
+        HalfBand2 {
+            up: Quad::new(&h.up_a, &h.up_b),
+            dn: Quad::new(&h.dn_a, &h.dn_b),
+        }
+    }
+
+    /// Left's two samples, then right's.
+    #[inline]
+    fn up(&mut self, x: [f32; 2]) -> [f32; 4] {
+        self.up.tick([x[0], x[0], x[1], x[1]])
+    }
+
+    #[inline]
+    fn down(&mut self, s: [f32; 4]) -> [f32; 2] {
+        let y = self.dn.tick([s[1], s[0], s[3], s[2]]);
+        [0.5 * (y[0] + y[1]), 0.5 * (y[2] + y[3])]
+    }
+
+    fn reset(&mut self) {
+        self.up.reset();
+        self.dn.reset();
+    }
+}
+
+/// Two `Oversampler`s (left and right) run as one: the same samples to
+/// the bit, with the two channels' filters in SIMD lanes side by side
+/// instead of one long chain after another.
+#[derive(Clone, Copy, Debug)]
+pub struct Oversampler2 {
+    factor: usize,
+    s1: HalfBand2,
+    s2: HalfBand2,
+}
+
+impl Oversampler2 {
+    pub fn new() -> Self {
+        Oversampler2 {
+            factor: 1,
+            s1: HalfBand2::new(10, 0.04),
+            s2: HalfBand2::new(4, 0.25),
+        }
+    }
+
+    pub fn set_factor(&mut self, f: usize) {
+        let f = match f {
+            0 | 1 => 1,
+            2 | 3 => 2,
+            _ => 4,
+        };
+        if f != self.factor {
+            self.factor = f;
+            self.reset();
+        }
+    }
+
+    pub fn factor(&self) -> usize {
+        self.factor
+    }
+
+    pub fn reset(&mut self) {
+        self.s1.reset();
+        self.s2.reset();
+    }
+
+    /// `Oversampler::process` for both channels: `f(channel, v)` is called
+    /// in the order each channel's own oversampler would call it.
+    #[inline]
+    pub fn process(&mut self, x: [f32; 2], mut f: impl FnMut(usize, f32) -> f32) -> [f32; 2] {
+        match self.factor {
+            1 => [f(0, x[0]), f(1, x[1])],
+            2 => {
+                let u = self.s1.up(x);
+                let y = [f(0, u[0]), f(0, u[1]), f(1, u[2]), f(1, u[3])];
+                self.s1.down(y)
+            }
+            _ => {
+                // u = [a, b] of the left, then of the right.
+                let u = self.s1.up(x);
+                let ua = self.s2.up([u[0], u[2]]);
+                let ub = self.s2.up([u[1], u[3]]);
+                let fa = [f(0, ua[0]), f(0, ua[1])];
+                let fb = [f(0, ub[0]), f(0, ub[1])];
+                let ga = [f(1, ua[2]), f(1, ua[3])];
+                let gb = [f(1, ub[2]), f(1, ub[3])];
+                let ya = self.s2.down([fa[0], fa[1], ga[0], ga[1]]);
+                let yb = self.s2.down([fb[0], fb[1], gb[0], gb[1]]);
+                self.s1.down([ya[0], yb[0], ya[1], yb[1]])
+            }
+        }
+    }
+}
+
+impl Default for Oversampler2 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Default for Oversampler {
     fn default() -> Self {
         Self::new()
@@ -233,6 +433,45 @@ mod tests {
                 let out: Vec<f32> = input.iter().map(|&x| os.process(x, |v| v)).collect();
                 let g = rms(&out[4800..]) / rms(&input[4800..]);
                 assert!((g - 1.0).abs() < 0.03, "{factor}x {freq} Hz gain {g}");
+            }
+        }
+    }
+
+    /// The stereo oversampler gives each channel's own samples to the bit.
+    #[test]
+    fn stereo_matches_two_monos() {
+        let curve = |v: f32| (v * 1.7).clamp(-1.0, 1.0) - 0.1 * v * v;
+        for factor in [1, 2, 4] {
+            let mut m = [Oversampler::new(), Oversampler::new()];
+            let mut st = Oversampler2::new();
+            for o in m.iter_mut() {
+                o.set_factor(factor);
+            }
+            st.set_factor(factor);
+            // A stateful f: its calls must come in each channel's order.
+            let mut acc = [0.0f32; 2];
+            let mut acc2 = [0.0f32; 2];
+            for i in 0..5000 {
+                let x = [(i as f32 * 0.37).sin(), (i as f32 * 0.051).cos() * 1.3];
+                let want = [
+                    m[0].process(x[0], |v| {
+                        acc[0] = 0.9 * acc[0] + v;
+                        curve(v + 0.01 * acc[0])
+                    }),
+                    m[1].process(x[1], |v| {
+                        acc[1] = 0.9 * acc[1] + v;
+                        curve(v + 0.01 * acc[1])
+                    }),
+                ];
+                let got = st.process(x, |c, v| {
+                    acc2[c] = 0.9 * acc2[c] + v;
+                    curve(v + 0.01 * acc2[c])
+                });
+                assert_eq!(
+                    want.map(f32::to_bits),
+                    got.map(f32::to_bits),
+                    "{factor}x at {i}"
+                );
             }
         }
     }

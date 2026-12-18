@@ -47,6 +47,11 @@ pub struct Synth {
     pub frame: Frame,
     /// The values of `STRUCTURE` the voices run with.
     applied: [f32; STRUCTURE.len()],
+    /// What `update` last ran from (the values' bits, the structure, the
+    /// tempo and the rate): the same inputs give the same settings, so it
+    /// runs again only when one of them moved.
+    upd_v: Vec<u32>,
+    upd_key: Option<([f32; STRUCTURE.len()], f64, f32)>,
     primed: bool,
     dip: f32,
     dip_dir: f32,
@@ -98,6 +103,8 @@ impl Synth {
                 .collect(),
             frame: Frame::default(),
             applied: [0.0; STRUCTURE.len()],
+            upd_v: Vec::with_capacity(COUNT),
+            upd_key: None,
             primed: false,
             dip: 1.0,
             dip_dir: 0.0,
@@ -170,6 +177,26 @@ impl Synth {
 
     /// Fill the frame with everything that only changes with the values.
     fn update(&mut self, v: &[f32], t: &Transport) {
+        // Bitwise the same inputs: everything below would come out the same.
+        let key = (self.applied, t.bpm(), self.sr);
+        let same_key = self.upd_key.is_some_and(|k| {
+            k.0.map(f32::to_bits) == key.0.map(f32::to_bits)
+                && k.1.to_bits() == key.1.to_bits()
+                && k.2.to_bits() == key.2.to_bits()
+        });
+        if same_key
+            && self.upd_v.len() == v.len()
+            && self.upd_v.iter().zip(v).all(|(a, b)| *a == b.to_bits())
+        {
+            return;
+        }
+        self.upd_key = Some(key);
+        self.upd_v.clear();
+        self.upd_v.extend(v.iter().map(|x| x.to_bits()));
+        self.update_now(v, t);
+    }
+
+    fn update_now(&mut self, v: &[f32], t: &Transport) {
         let sr = self.sr;
         let f = &mut self.frame;
         f.sr = sr;

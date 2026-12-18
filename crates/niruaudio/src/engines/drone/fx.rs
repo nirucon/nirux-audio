@@ -9,7 +9,7 @@
 // The network walks small parallel arrays by line index.
 #![allow(clippy::needless_range_loop)]
 use super::dsp::{sin_t, soft, Rng};
-use crate::dsp::oversample::Oversampler;
+use crate::dsp::oversample::Oversampler2;
 use crate::dsp::time_coef;
 
 /// A one-pole smoother for a value read per sample.
@@ -61,7 +61,8 @@ fn tape_curve(x: f32) -> f32 {
 }
 
 pub struct Tape {
-    os: [Oversampler; 2],
+    /// Left and right side by side (the same samples as two).
+    os: Oversampler2,
     lp: [f32; 2],
     dc: [f32; 2],
     drive: Sm,
@@ -75,10 +76,8 @@ pub struct Tape {
 
 impl Tape {
     pub fn new(sr: f32) -> Self {
-        let mut os = [Oversampler::new(), Oversampler::new()];
-        for o in os.iter_mut() {
-            o.set_factor(2);
-        }
+        let mut os = Oversampler2::new();
+        os.set_factor(2);
         Tape {
             os,
             lp: [0.0; 2],
@@ -94,9 +93,7 @@ impl Tape {
     }
 
     pub fn reset(&mut self) {
-        for o in self.os.iter_mut() {
-            o.reset();
-        }
+        self.os.reset();
         self.lp = [0.0; 2];
         self.dc = [0.0; 2];
     }
@@ -129,9 +126,12 @@ impl Tape {
                 self.post = 1.0 / self.pre.powf(0.75);
             }
             let (pre, post) = (self.pre, self.post);
+            let ys = self
+                .os
+                .process([l[i] * pre, r[i] * pre], |_, v| tape_curve(v));
             for (c, x) in [&mut l[i], &mut r[i]].into_iter().enumerate() {
                 let dry = *x;
-                let y = self.os[c].process(dry * pre, tape_curve) * post;
+                let y = ys[c] * post;
                 self.lp[c] += a * (y - self.lp[c]);
                 self.dc[c] += self.dc_a * (self.lp[c] - self.dc[c]);
                 let wet = self.lp[c] - self.dc[c];

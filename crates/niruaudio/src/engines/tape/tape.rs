@@ -18,9 +18,9 @@
 //! preset change clicks: going from every factory preset to the next with
 //! a tone playing measured up to 57 times the tone's own second difference
 //! in 0.5 (Mastering Kiss to Parallel Grit), 1.0 now.
-use super::filter::Biquad;
+use super::filter::{tick_pair, Biquad};
 use super::params::*;
-use crate::dsp::oversample::Oversampler;
+use crate::dsp::oversample::Oversampler2;
 use crate::dsp::{db_to_gain, gain_to_db, time_coef, Noise, Ramp, Shape};
 
 const SLICE: usize = 32;
@@ -111,7 +111,6 @@ struct Chan {
     lowcut: Biquad,
     hf: Biquad,
     tone: Biquad,
-    os: Oversampler,
     /// The hysteresis (play operator) state.
     mag: f32,
     delay: [f32; DELAY],
@@ -130,7 +129,6 @@ impl Chan {
             lowcut: Biquad::default(),
             hf: Biquad::default(),
             tone: Biquad::default(),
-            os: Oversampler::new(),
             mag: 0.0,
             delay: [0.0; DELAY],
             hiss_lp: 0.0,
@@ -176,6 +174,8 @@ pub struct Tape {
     ratio: f32,
     // Wow & flutter.
     wpos: usize,
+    /// The play head's oversampling, both channels side by side.
+    os: Oversampler2,
     phase_w: f32,
     phase_f: f32,
     drift: f32,
@@ -224,6 +224,7 @@ impl Tape {
             threshold: 0.0,
             ratio: 1.0,
             wpos: 0,
+            os: Oversampler2::new(),
             phase_w: 0.0,
             phase_f: 0.0,
             drift: 0.0,
@@ -281,7 +282,6 @@ impl Tape {
             ] {
                 b.reset();
             }
-            c.os.reset();
             c.mag = 0.0;
             c.delay = [0.0; DELAY];
             c.hiss_lp = 0.0;
@@ -291,6 +291,7 @@ impl Tape {
         self.gr_db = 0.0;
         self.slow_db = 0.0;
         self.wpos = 0;
+        self.os.reset();
         self.wow_amt.reset(0.0);
         self.hiss_amt.reset(0.0);
         // The next block starts at its settings (no glide from the past).
@@ -299,9 +300,7 @@ impl Tape {
 
     /// Redesign the filters and curves when the static settings change.
     fn configure(&mut self, v: Voice, oversample: usize) {
-        for c in self.ch.iter_mut() {
-            c.os.set_factor(oversample);
-        }
+        self.os.set_factor(oversample);
         if self.voice == Some(v) {
             return;
         }
@@ -499,31 +498,32 @@ impl Tape {
                 let og = self.out_gain.next();
                 let mx = self.mix.next();
                 let dry = [l[k] * ig, r[k] * ig];
-                let mut y = [0.0f32; 2];
-                for c in 0..2 {
-                    let ch = &mut self.ch[c];
-                    let x = ch.pre.tick(dry[c] * lv);
-                    let mut mag = ch.mag;
-                    let ff = self.ffade;
-                    let s = ch.os.process(x, |v| {
-                        mag = mag.clamp(v - width, v + width);
-                        let h = v + (mag - v) * hyst;
-                        if ff < 1.0 {
-                            let a = old_formula.shape(h);
-                            a + (formula.shape(h) - a) * ff
-                        } else {
-                            formula.shape(h)
-                        }
-                    });
-                    ch.mag = mag;
-                    let mut v = ch.de.tick(s);
-                    v = ch.bump.tick(v);
-                    v = ch.dip.tick(v);
-                    v = ch.lowcut.tick(v);
-                    v = ch.hf.tick(v);
-                    v = ch.tone.tick(v);
-                    y[c] = v;
-                }
+                let [c0, c1] = &mut *self.ch;
+                let x = tick_pair(&mut c0.pre, &mut c1.pre, [dry[0] * lv, dry[1] * lv]);
+                let mut mag = [self.ch[0].mag, self.ch[1].mag];
+                let ff = self.ffade;
+                let s = self.os.process(x, |c, v| {
+                    let m = mag[c].clamp(v - width, v + width);
+                    mag[c] = m;
+                    let h = v + (m - v) * hyst;
+                    if ff < 1.0 {
+                        let a = old_formula.shape(h);
+                        a + (formula.shape(h) - a) * ff
+                    } else {
+                        formula.shape(h)
+                    }
+                });
+                let [c0, c1] = &mut *self.ch;
+                c0.mag = mag[0];
+                c1.mag = mag[1];
+                // The channels' sections in pairs (the same sums as one
+                // channel after the other).
+                let mut v = tick_pair(&mut c0.de, &mut c1.de, s);
+                v = tick_pair(&mut c0.bump, &mut c1.bump, v);
+                v = tick_pair(&mut c0.dip, &mut c1.dip, v);
+                v = tick_pair(&mut c0.lowcut, &mut c1.lowcut, v);
+                v = tick_pair(&mut c0.hf, &mut c1.hf, v);
+                let mut y = tick_pair(&mut c0.tone, &mut c1.tone, v);
                 if comp_on {
                     // Stereo linked RMS detector, soft knee, two-stage release.
                     let p = 0.5 * (y[0] * y[0] + y[1] * y[1]);

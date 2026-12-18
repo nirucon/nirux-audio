@@ -35,6 +35,8 @@ impl SmpCtx<'_> {
     };
 }
 pub const OSCS: usize = LANES * 8;
+/// Samples `Bank::render` runs a lane through at a time.
+const BANK_RUN: usize = 32;
 
 /// Everything a note needs to know when it starts.
 #[derive(Clone, Copy, Debug)]
@@ -159,7 +161,8 @@ impl Bank {
         self.tune(sr, factor);
     }
 
-    #[inline]
+    /// One sample (what `render` makes per sample; kept for its test).
+    #[cfg(test)]
     fn tick(&mut self) -> f32 {
         let mut acc = [0.0f32; 8];
         for lane in self.lanes[..self.used].iter_mut() {
@@ -172,6 +175,36 @@ impl Bank {
             }
         }
         acc.iter().sum()
+    }
+
+    /// `tick` for every sample of `out`, a lane at a time: each lane's
+    /// state stays in registers through the run instead of a load and a
+    /// store per sample. Every sum is made in the same order as `tick`'s
+    /// (lanes in turn into each slot, then the slots), so the samples are
+    /// the same to the bit.
+    fn render(&mut self, out: &mut [f32]) {
+        for chunk in out.chunks_mut(BANK_RUN) {
+            let m = chunk.len();
+            let mut acc = [[0.0f32; 8]; BANK_RUN];
+            for lane in self.lanes[..self.used].iter_mut() {
+                let (mut re, mut im) = (lane.re, lane.im);
+                let (cr, ci) = (lane.cr, lane.ci);
+                for a in acc[..m].iter_mut() {
+                    for j in 0..8 {
+                        let r = re[j] * cr[j] - im[j] * ci[j];
+                        let i = re[j] * ci[j] + im[j] * cr[j];
+                        re[j] = r;
+                        im[j] = i;
+                        a[j] += i;
+                    }
+                }
+                lane.re = re;
+                lane.im = im;
+            }
+            for (o, a) in chunk.iter_mut().zip(acc.iter()) {
+                *o = a.iter().sum();
+            }
+        }
     }
 
     /// The amplitude of the loudest partial, squared.
@@ -814,8 +847,13 @@ impl Voice {
         }
         match self.engine {
             GRAND | UPRIGHT | SAMPLED => {
+                let mut xs = [0.0f32; BANK_RUN];
                 for i in 0..n {
-                    let mut x = self.bank.tick();
+                    let k = i % BANK_RUN;
+                    if k == 0 {
+                        self.bank.render(&mut xs[..BANK_RUN.min(n - i)]);
+                    }
+                    let mut x = xs[k];
                     if self.contact < 1.0 {
                         self.contact = (self.contact + self.contact_step).min(1.0);
                         let c = self.contact;
@@ -832,8 +870,14 @@ impl Voice {
                 let (k, o) = (self.drive, self.offset);
                 let norm = 0.32 / (k * (1.0 - soft(o) * soft(o)).max(0.2));
                 let base = soft(o);
-                for m in mono.iter_mut().take(n) {
-                    let x = self.bank.tick();
+                let mut xs = [0.0f32; BANK_RUN];
+                let n = n.min(mono.len());
+                for (i, m) in mono.iter_mut().take(n).enumerate() {
+                    let j = i % BANK_RUN;
+                    if j == 0 {
+                        self.bank.render(&mut xs[..BANK_RUN.min(n - i)]);
+                    }
+                    let x = xs[j];
                     let y = (soft(k * x + o) - base) * norm + self.noises();
                     let g = self.step_fade();
                     *m += y * g;
@@ -842,8 +886,14 @@ impl Voice {
             REED => {
                 let (k, c) = (self.drive, self.offset);
                 let lim = 0.8 / c;
-                for m in mono.iter_mut().take(n) {
-                    let x = (self.bank.tick() * k).clamp(-lim, lim);
+                let mut xs = [0.0f32; BANK_RUN];
+                let n = n.min(mono.len());
+                for (i, m) in mono.iter_mut().take(n).enumerate() {
+                    let j = i % BANK_RUN;
+                    if j == 0 {
+                        self.bank.render(&mut xs[..BANK_RUN.min(n - i)]);
+                    }
+                    let x = (xs[j] * k).clamp(-lim, lim);
                     let y = x / (1.0 - c * x);
                     let (_, bp) = self.form.tick(y);
                     let y = soft((y + 0.9 * bp) * 0.8) * 0.4 + self.noises();
@@ -930,5 +980,37 @@ impl Voice {
             self.rel *= self.rel_k;
         }
         y
+    }
+}
+
+#[cfg(test)]
+mod bank_tests {
+    use super::*;
+
+    /// A run through `render` gives `tick`'s samples, to the bit.
+    #[test]
+    fn render_matches_tick() {
+        let make = || {
+            let mut b = Bank::new();
+            for k in 0..61 {
+                let w = 0.003 + 0.0137 * k as f32;
+                b.add_at(
+                    w,
+                    1.0 / (1.0 + k as f32),
+                    0.5 + 0.03 * k as f32,
+                    0.1 * k as f32,
+                );
+            }
+            b.tune(48_000.0, 1.0);
+            b
+        };
+        let (mut a, mut b) = (make(), make());
+        let want: Vec<u32> = (0..1000).map(|_| a.tick().to_bits()).collect();
+        let mut got = vec![0.0f32; 1000];
+        for part in got.chunks_mut(77) {
+            b.render(part);
+        }
+        let got: Vec<u32> = got.iter().map(|x| x.to_bits()).collect();
+        assert_eq!(want, got);
     }
 }
