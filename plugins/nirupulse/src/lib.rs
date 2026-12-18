@@ -244,6 +244,9 @@ impl niruapp::AppPlugin for NiruPulse {
     fn app_tempo(values: &[f32]) -> f64 {
         values[params::TEMPO] as f64
     }
+    fn app_tempo_param() -> Option<usize> {
+        Some(params::TEMPO)
+    }
     fn standalone() {
         STANDALONE.store(true, Ordering::Release);
     }

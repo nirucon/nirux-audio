@@ -151,13 +151,13 @@ type PortInfo = c_void;
 
 const SND_SEQ_OPEN_DUPLEX: c_int = 3;
 const SND_SEQ_NONBLOCK: c_int = 1;
-const CAP_READ: c_uint = 1 << 0;
-const CAP_WRITE: c_uint = 1 << 1;
-const CAP_SUBS_READ: c_uint = 1 << 5;
-const CAP_SUBS_WRITE: c_uint = 1 << 6;
-const CAP_NO_EXPORT: c_uint = 1 << 7;
-const TYPE_MIDI_GENERIC: c_uint = 1 << 1;
-const TYPE_APPLICATION: c_uint = 1 << 20;
+pub(crate) const CAP_READ: c_uint = 1 << 0;
+pub(crate) const CAP_WRITE: c_uint = 1 << 1;
+pub(crate) const CAP_SUBS_READ: c_uint = 1 << 5;
+pub(crate) const CAP_SUBS_WRITE: c_uint = 1 << 6;
+pub(crate) const CAP_NO_EXPORT: c_uint = 1 << 7;
+pub(crate) const TYPE_MIDI_GENERIC: c_uint = 1 << 1;
+pub(crate) const TYPE_APPLICATION: c_uint = 1 << 20;
 /// `snd_seq_event_t.flags`: the time stamp is real time (seconds and
 /// nanoseconds), not ticks.
 const TIME_STAMP_REAL: u8 = 1;
@@ -171,10 +171,10 @@ const EV_CHANPRESS: u8 = 12;
 const EV_PITCHBEND: u8 = 13;
 const EV_CONTROL14: u8 = 14;
 const EV_SONGPOS: u8 = 20;
-const EV_START: u8 = 30;
-const EV_CONTINUE: u8 = 31;
-const EV_STOP: u8 = 32;
-const EV_CLOCK: u8 = 36;
+pub(crate) const EV_START: u8 = 30;
+pub(crate) const EV_CONTINUE: u8 = 31;
+pub(crate) const EV_STOP: u8 = 32;
+pub(crate) const EV_CLOCK: u8 = 36;
 const EV_CLIENT_START: u8 = 60;
 const EV_PORT_CHANGE: u8 = 65;
 
@@ -202,6 +202,9 @@ pub(crate) struct SeqApi {
     pub create_simple_port: unsafe extern "C" fn(*mut Seq, *const c_char, c_uint, c_uint) -> c_int,
     pub connect_from: unsafe extern "C" fn(*mut Seq, c_int, c_int, c_int) -> c_int,
     pub disconnect_from: unsafe extern "C" fn(*mut Seq, c_int, c_int, c_int) -> c_int,
+    /// Subscribe one of our ports to another client's port (MIDI clock
+    /// out; optional).
+    pub connect_to: Option<unsafe extern "C" fn(*mut Seq, c_int, c_int, c_int) -> c_int>,
     pub poll_count: unsafe extern "C" fn(*mut Seq, c_short) -> c_int,
     pub poll_descriptors:
         unsafe extern "C" fn(*mut Seq, *mut libc::pollfd, c_uint, c_short) -> c_int,
@@ -209,7 +212,6 @@ pub(crate) struct SeqApi {
     /// What time stamps incoming events (all optional: without them the
     /// reader's own receive time is used).
     ts: Option<TsApi>,
-    #[cfg_attr(not(test), allow(dead_code))]
     pub output_direct: Option<unsafe extern "C" fn(*mut Seq, *mut SeqEvent) -> c_int>,
     cinfo_malloc: unsafe extern "C" fn(*mut *mut ClientInfo) -> c_int,
     cinfo_free: unsafe extern "C" fn(*mut ClientInfo),
@@ -261,6 +263,7 @@ impl SeqApi {
                 create_simple_port: lib.need(c"snd_seq_create_simple_port", n)?,
                 connect_from: lib.need(c"snd_seq_connect_from", n)?,
                 disconnect_from: lib.need(c"snd_seq_disconnect_from", n)?,
+                connect_to: lib.sym(c"snd_seq_connect_to"),
                 poll_count: lib.need(c"snd_seq_poll_descriptors_count", n)?,
                 poll_descriptors: lib.need(c"snd_seq_poll_descriptors", n)?,
                 event_input: lib.need(c"snd_seq_event_input", n)?,
@@ -324,7 +327,7 @@ impl SeqApi {
 
     /// The readable ports of every client: (client, port, client name,
     /// port name, capabilities).
-    fn scan(&self, seq: *mut Seq) -> Vec<(i32, i32, String, String, u32, bool)> {
+    pub(crate) fn scan(&self, seq: *mut Seq) -> Vec<(i32, i32, String, String, u32, bool)> {
         let mut out = Vec::new();
         // SAFETY: info objects are allocated and freed here; the getters
         // return strings owned by them, copied before the next query.
@@ -751,7 +754,7 @@ const PORT_TYPE_SOFTWARE: c_uint = 1 << 17;
 /// an interface's MIDI port), not a program's (user clients: PipeWire's
 /// bridge, a DAW, a virtual keyboard) and not the kernel's virtual raw
 /// MIDI. Unknown (an old ALSA library): yes, as before.
-fn is_hardware(kernel: Option<bool>, ptype: Option<c_uint>, cname: &str) -> bool {
+pub(crate) fn is_hardware(kernel: Option<bool>, ptype: Option<c_uint>, cname: &str) -> bool {
     if kernel == Some(false) || cname.starts_with("Virtual Raw MIDI") {
         return false;
     }

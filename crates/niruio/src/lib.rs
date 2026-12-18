@@ -13,6 +13,9 @@
 //!   audio thread without blocking it.
 //! * [`app`]: one running app per user, messages; [`clockin`]: following
 //!   MIDI clock (both from NIRUDAMB, shared since 0.26).
+//! * [`sync`]: NIRU SYNC, one tempo, beat and PLAY shared by the apps on
+//!   this computer (and the local network); [`clockout`]: MIDI clock out
+//!   on that timeline (since 0.31).
 //! * [`ring`]: the lock-free single-producer, single-consumer ring under
 //!   both.
 //!
@@ -46,9 +49,11 @@
 pub mod app;
 pub mod audio;
 pub mod clockin;
+pub mod clockout;
 pub mod midi;
 pub mod recorder;
 pub mod ring;
+pub mod sync;
 
 /// Counts heap allocations per thread in this crate's tests, to check
 /// that the real-time paths allocate nothing.
