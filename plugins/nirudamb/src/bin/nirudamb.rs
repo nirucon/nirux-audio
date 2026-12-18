@@ -33,9 +33,9 @@ use nirudamb::NiruDamb;
 use niruio::audio::{self, Backend, Capture, CaptureMode, Device, Options, Output, Source};
 use niruio::clockout::ClockMode;
 use niruio::midi::{MidiIn, MidiPort, MidiReader, Selection};
+use niruio::recorder::{RecordTap, Recorder};
 use niruio::sync::Follower;
 use niruio::syncapp::{AppSync, ExtInfo};
-use niruio::recorder::{RecordTap, Recorder};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -361,9 +361,7 @@ impl Rt {
             self.live.clock_bpm.store(0, Ordering::Relaxed);
             self.live.ext_running.store(false, Ordering::Relaxed);
             let lat = self.live.latency_ns.load(Ordering::Relaxed);
-            let b = self
-                .follower
-                .block(&tl, now as i64, n, self.sr as f64, lat);
+            let b = self.follower.block(&tl, now as i64, n, self.sr as f64, lat);
             self.live.pos.store(b.beats.to_bits(), Ordering::Relaxed);
             self.live.pos_playing.store(b.playing, Ordering::Relaxed);
             Transport {

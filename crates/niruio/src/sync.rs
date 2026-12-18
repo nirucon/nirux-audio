@@ -473,10 +473,18 @@ impl Node {
     /// The leading app's id: one following an external clock first, then
     /// the one that has run longest, then the lowest id.
     pub fn leader(&self) -> u64 {
-        let mut best = (self.external, std::cmp::Reverse(self.started), std::cmp::Reverse(self.id));
+        let mut best = (
+            self.external,
+            std::cmp::Reverse(self.started),
+            std::cmp::Reverse(self.id),
+        );
         let mut id = self.id;
         for (pid, p) in self.peers.iter() {
-            let k = (p.external, std::cmp::Reverse(p.started), std::cmp::Reverse(*pid));
+            let k = (
+                p.external,
+                std::cmp::Reverse(p.started),
+                std::cmp::Reverse(*pid),
+            );
             if k > best {
                 best = k;
                 id = *pid;
@@ -492,7 +500,10 @@ impl Node {
     /// The leading app's name ("" when it is this one).
     pub fn leader_name(&self) -> String {
         let l = self.leader();
-        self.peers.get(&l).map(|p| p.name.clone()).unwrap_or_default()
+        self.peers
+            .get(&l)
+            .map(|p| p.name.clone())
+            .unwrap_or_default()
     }
 
     /// This app follows an external MIDI clock (it leads then).
@@ -743,7 +754,9 @@ pub fn default_dir() -> PathBuf {
     {
         Some(d) => d.join("nirux-audio-sync"),
         // SAFETY: getuid cannot fail.
-        None => std::env::temp_dir().join(format!("nirux-audio-sync-{}", unsafe { libc::getuid() })),
+        None => {
+            std::env::temp_dir().join(format!("nirux-audio-sync-{}", unsafe { libc::getuid() }))
+        }
     }
 }
 
@@ -783,7 +796,9 @@ fn prepare_dir(dir: &Path) -> std::io::Result<[u8; 16]> {
     // SAFETY: getuid cannot fail.
     let uid = unsafe { libc::getuid() };
     if std::os::unix::fs::MetadataExt::uid(&meta) != uid {
-        return Err(std::io::Error::other("the sync folder belongs to another user"));
+        return Err(std::io::Error::other(
+            "the sync folder belongs to another user",
+        ));
     }
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     let path = dir.join("token");
@@ -818,7 +833,9 @@ fn prepare_dir(dir: &Path) -> std::io::Result<[u8; 16]> {
 
 fn pid_alive(pid: i32) -> bool {
     // SAFETY: signal 0 only checks.
-    pid > 0 && (unsafe { libc::kill(pid, 0) } == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH))
+    pid > 0
+        && (unsafe { libc::kill(pid, 0) } == 0
+            || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH))
 }
 
 /// The other apps' ports (stale files of dead apps are removed).
@@ -841,7 +858,11 @@ fn scan_ports(dir: &Path, own: u16) -> Vec<u16> {
         }
         let pid = std::fs::read_to_string(e.path())
             .ok()
-            .and_then(|t| t.split_whitespace().next().and_then(|p| p.parse::<i32>().ok()))
+            .and_then(|t| {
+                t.split_whitespace()
+                    .next()
+                    .and_then(|p| p.parse::<i32>().ok())
+            })
             .unwrap_or(0);
         if pid_alive(pid) {
             v.push(port);
@@ -931,7 +952,9 @@ impl Io {
 
     fn publish(&self, shared: &Shared) {
         shared.store(&self.node.timeline());
-        shared.leader.store(self.node.is_leader(), Ordering::Relaxed);
+        shared
+            .leader
+            .store(self.node.is_leader(), Ordering::Relaxed);
         shared
             .peers
             .store(self.node.peer_count() as u32, Ordering::Relaxed);
@@ -1314,14 +1337,25 @@ impl Follower {
         let (beats, step) = match self.next {
             Some(p) if (target - p).abs() < JUMP_S * bps => {
                 let nudge = ((target - p) / (bps * CHASE_S)).clamp(-MAX_NUDGE, MAX_NUDGE);
-                (p, if crosses { end - p } else { (end - target) * (1.0 + nudge) })
+                (
+                    p,
+                    if crosses {
+                        end - p
+                    } else {
+                        (end - target) * (1.0 + nudge)
+                    },
+                )
             }
             _ => (target, end - target),
         };
         self.next = Some(beats + step);
         Block {
             beats,
-            tempo: if crosses { seg.tempo } else { step / dur * 60e9 },
+            tempo: if crosses {
+                seg.tempo
+            } else {
+                step / dur * 60e9
+            },
             playing: seg.playing && beats >= 0.0,
             group_tempo: seg.tempo,
             heard_ns: t_heard,
@@ -1546,9 +1580,17 @@ mod tests {
         // Ping, pong (1 ms each way).
         let pings = a.tick(t + PING_NS);
         let ping = pings.iter().find(|x| x.1.kind == Kind::Ping).unwrap().1;
-        let pong = b.receive(&ping.encode(), From::Lan(addr), t + PING_NS + 1_000_000 + skew);
+        let pong = b.receive(
+            &ping.encode(),
+            From::Lan(addr),
+            t + PING_NS + 1_000_000 + skew,
+        );
         assert_eq!(pong.len(), 1);
-        let _ = a.receive(&pong[0].1.encode(), From::Lan(addr), t + PING_NS + 2_000_000);
+        let _ = a.receive(
+            &pong[0].1.encode(),
+            From::Lan(addr),
+            t + PING_NS + 2_000_000,
+        );
         let ob = b.tick(skew + t + 2 * HEARTBEAT_NS + PING_NS);
         for (_, m) in ob.iter() {
             let _ = a.receive(&m.encode(), From::Lan(addr), t + 2 * HEARTBEAT_NS + PING_NS);
@@ -1570,7 +1612,9 @@ mod tests {
         let mut rng = 1u64;
         let mut worst: f64 = 0.0;
         for k in 0..4000 {
-            rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            rng = rng
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             let jitter = ((rng >> 33) as f64 / (1u64 << 31) as f64 - 0.5) * 400_000.0; // +-200 us
             let ideal = 1e12 + k as f64 * period;
             let t0 = d.update((ideal + jitter) as i64, n, sr);
@@ -1604,7 +1648,11 @@ mod tests {
         };
         let t = 3000.0 * n as f64 / sr * 1e9;
         let b = f.place(&moved, t, n, sr);
-        assert!(b.tempo > tl.tempo && b.tempo <= tl.tempo * 1.03 + 1e-6, "{}", b.tempo);
+        assert!(
+            b.tempo > tl.tempo && b.tempo <= tl.tempo * 1.03 + 1e-6,
+            "{}",
+            b.tempo
+        );
         let far = Timeline {
             anchor_beat: 2.0,
             ..tl
@@ -1634,7 +1682,13 @@ mod tests {
             let b2 = f2.place(&tl2, t2, 256, sr);
             // Compare at t2 (f1's position carried on at its tempo).
             let b1_at_t2 = b1.beats + (t2 - t1) * b1.tempo / 60e9;
-            let truth = |t: f64| if t < 1e9 { tl.beat_at(t as i64) } else { new.beat_at(t as i64) };
+            let truth = |t: f64| {
+                if t < 1e9 {
+                    tl.beat_at(t as i64)
+                } else {
+                    new.beat_at(t as i64)
+                }
+            };
             assert!((b2.beats - truth(t2)).abs() < 1e-7, "f2 off at {k}");
             assert!((b1.beats - truth(t1)).abs() < 1e-7, "f1 off at {k}");
             if t1 > 1.1e9 {

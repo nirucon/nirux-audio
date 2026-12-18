@@ -40,7 +40,12 @@ fn child(role: &str) {
     let shared = Shared::new();
     let sync = Sync::start(&Config::new(&format!("APP {role}"), tempo), shared.clone()).unwrap();
     let start = now_ns();
-    let end = start + if role == "A" { 4_500_000_000 } else { 5_500_000_000 };
+    let end = start
+        + if role == "A" {
+            4_500_000_000
+        } else {
+            5_500_000_000
+        };
     let period = (N as f64 / SR * 1e9) as i64;
     let mut f = Follower::new();
     let mut next = start;
@@ -127,7 +132,13 @@ fn two_apps_share_tempo_phase_play_and_hand_over() {
     let exe = std::env::current_exe().unwrap();
     let spawn = |role: &str| {
         Command::new(&exe)
-            .args(["--exact", "two_apps_share_tempo_phase_play_and_hand_over", "--nocapture", "--test-threads", "1"])
+            .args([
+                "--exact",
+                "two_apps_share_tempo_phase_play_and_hand_over",
+                "--nocapture",
+                "--test-threads",
+                "1",
+            ])
             .env("NIRUSYNC_TEST_CHILD", role)
             .env("NIRUAPP_SYNC_DIR", &dir)
             .stdout(Stdio::piped())
@@ -150,22 +161,41 @@ fn two_apps_share_tempo_phase_play_and_hand_over() {
     let va = read(a);
     let vb = read(b);
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(va.len() > 300 && vb.len() > 300, "{} {}", va.len(), vb.len());
+    assert!(
+        va.len() > 300 && vb.len() > 300,
+        "{} {}",
+        va.len(),
+        vb.len()
+    );
     let a_end = va.last().unwrap().t;
     let b0 = vb[0].t;
 
     // B joined A's group: A's tempo (72), A leads, B follows.
-    let early: Vec<&S> = vb.iter().filter(|s| s.t > b0 + 500_000_000 && s.t < b0 + 2_000_000_000).collect();
-    assert!(early.iter().all(|s| s.tempo == 72.0 && !s.lead), "B did not follow A");
+    let early: Vec<&S> = vb
+        .iter()
+        .filter(|s| s.t > b0 + 500_000_000 && s.t < b0 + 2_000_000_000)
+        .collect();
+    assert!(
+        early.iter().all(|s| s.tempo == 72.0 && !s.lead),
+        "B did not follow A"
+    );
     assert!(va.iter().filter(|s| s.t > b0 + 500_000_000).all(|s| s.lead));
 
     // The tempo B set (100) reached A.
-    assert!(va.iter().rev().take(20).all(|s| s.tempo == 100.0), "A did not take B's tempo");
+    assert!(
+        va.iter().rev().take(20).all(|s| s.tempo == 100.0),
+        "A did not take B's tempo"
+    );
 
     // PLAY in A started both at beat 0 at the same moment.
     let pa = va.iter().find(|s| s.playing).expect("A plays");
     let pb = vb.iter().find(|s| s.playing).expect("B plays");
-    assert!(pa.beats < 0.05 && pb.beats < 0.05, "{} {}", pa.beats, pb.beats);
+    assert!(
+        pa.beats < 0.05 && pb.beats < 0.05,
+        "{} {}",
+        pa.beats,
+        pb.beats
+    );
 
     // Phase: B's beat at A's sample times, away from the moments the
     // timeline was placed anew (start and tempo change: both jump).
@@ -203,10 +233,16 @@ fn two_apps_share_tempo_phase_play_and_hand_over() {
 
     // A quit: B leads and its beat goes on without a jump.
     let after: Vec<&S> = vb.iter().filter(|s| s.t > a_end + 1_000_000_000).collect();
-    assert!(!after.is_empty() && after.iter().all(|s| s.lead), "B did not take over");
+    assert!(
+        !after.is_empty() && after.iter().all(|s| s.lead),
+        "B did not take over"
+    );
     for w in vb.windows(2).filter(|w| w[0].t > a_end - 200_000_000) {
         let expect = (w[1].t - w[0].t) as f64 * w[0].tempo / 60e9;
         let got = w[1].beats - w[0].beats;
-        assert!((got - expect).abs() < 0.003, "jump at handover: {got} vs {expect}");
+        assert!(
+            (got - expect).abs() < 0.003,
+            "jump at handover: {got} vs {expect}"
+        );
     }
 }

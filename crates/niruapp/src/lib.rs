@@ -470,7 +470,9 @@ impl<P: AppPlugin> Rt<P> {
                 Some((beats, tempo)) => {
                     self.live.clock_running.store(true, Ordering::Relaxed);
                     self.live.ext_ns.store(t0 as i64, Ordering::Relaxed);
-                    self.live.ext_beats.store(beats.to_bits(), Ordering::Relaxed);
+                    self.live
+                        .ext_beats
+                        .store(beats.to_bits(), Ordering::Relaxed);
                     self.live.ext_bpm.store(bpm.to_bits(), Ordering::Relaxed);
                     self.live.pos.store(beats.to_bits(), Ordering::Relaxed);
                     self.live.pos_playing.store(true, Ordering::Relaxed);
@@ -495,9 +497,7 @@ impl<P: AppPlugin> Rt<P> {
             self.live.clock_bpm.store(0, Ordering::Relaxed);
             self.live.clock_running.store(false, Ordering::Relaxed);
             let lat = self.live.latency_ns.load(Ordering::Relaxed);
-            let b = self
-                .follower
-                .block(&tl, now as i64, n, self.sr as f64, lat);
+            let b = self.follower.block(&tl, now as i64, n, self.sr as f64, lat);
             self.live.pos.store(b.beats.to_bits(), Ordering::Relaxed);
             self.live.pos_playing.store(b.playing, Ordering::Relaxed);
             // The song position runs also while stopped (a beat grid for
@@ -1273,7 +1273,8 @@ pub fn run<P: AppPlugin>(app_spec: AppSpec) {
                         app.shared.wake();
                         app.shared.get(i)
                     };
-                    let tempo = P::app_tempo_param().map(|i| (app.shared.get(i), &set as &dyn Fn(f64) -> f32));
+                    let tempo = P::app_tempo_param()
+                        .map(|i| (app.shared.get(i), &set as &dyn Fn(f64) -> f32));
                     let block = app.settings().buffer as i64 * 1_000_000_000 / 48_000;
                     let lead = app.live.latency_ns.load(Ordering::Relaxed) + block;
                     if app.sync.house(tempo, app.ext(), lead, app.pos()) {

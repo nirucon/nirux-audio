@@ -485,7 +485,11 @@ fn tempo_line(shared: &Shared, st: &AppState) -> (f32, String) {
     };
     // NIRU SYNC: who leads, with the play state.
     if st.sync && !(st.clock_in && st.clock_bpm > 0.0) && st.sync_line != "SYNC OFF" {
-        let role = if st.sync_lead { "SYNC LEAD" } else { "SYNC FOLLOW" };
+        let role = if st.sync_lead {
+            "SYNC LEAD"
+        } else {
+            "SYNC FOLLOW"
+        };
         return (bpm, format!("{role} · {src}"));
     }
     (bpm, src.to_string())

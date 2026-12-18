@@ -494,7 +494,13 @@ pub(crate) fn draw(c: &mut Canvas, r: R, shared: &Shared, pal: &Palette) {
         if st.sync { "SYNC: AUTO" } else { "SYNC: OFF" },
         10.0,
     );
-    key_cap(c, l.sync_lan, st.sync_lan.then_some(pal.accent), "LAN", 10.0);
+    key_cap(
+        c,
+        l.sync_lan,
+        st.sync_lan.then_some(pal.accent),
+        "LAN",
+        10.0,
+    );
     key_cap(
         c,
         l.clock_out,

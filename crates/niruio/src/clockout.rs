@@ -424,7 +424,10 @@ mod tests {
         // 120 BPM: 48 ticks a second, one every 20.8333 ms.
         assert_eq!(ticks.len(), 96, "{}", ticks.len());
         for (k, t) in ticks.iter().enumerate() {
-            assert!((t - tl.time_at(k as f64 / PPQ)).abs() <= 1, "tick {k} at {t}");
+            assert!(
+                (t - tl.time_at(k as f64 / PPQ)).abs() <= 1,
+                "tick {k} at {t}"
+            );
         }
         // Stopped: no Start.
         assert!(!out.iter().any(|x| x.0 == 0xFA));
@@ -491,7 +494,11 @@ mod tests {
         let t0 = now_ns();
         shared.test_set(&Timeline::new(120.0, t0), true, true);
         let got = Arc::new(Mutex::new(Vec::new()));
-        let out = ClockOut::start(Box::new(Collect(got.clone())), shared.clone(), ClockMode::Leader);
+        let out = ClockOut::start(
+            Box::new(Collect(got.clone())),
+            shared.clone(),
+            ClockMode::Leader,
+        );
         std::thread::sleep(Duration::from_millis(1000));
         // Another app leads: Leader mode goes quiet.
         shared.test_set(&Timeline::new(120.0, t0), true, false);
@@ -511,7 +518,11 @@ mod tests {
             .filter(|x| x.0 == 0xF8)
             .map(|x| x.1)
             .collect();
-        assert!((44..=52).contains(&ticks.len()), "{} ticks in ~1 s", ticks.len());
+        assert!(
+            (44..=52).contains(&ticks.len()),
+            "{} ticks in ~1 s",
+            ticks.len()
+        );
         // Each tick against its ideal time.
         let mut errs: Vec<i64> = ticks
             .iter()
