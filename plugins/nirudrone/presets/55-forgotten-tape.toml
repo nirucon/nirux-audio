@@ -1,0 +1,23 @@
+# A choir on a cassette found in an attic, eroding as it plays.
+name = "Forgotten Tape"
+category = "Ruins"
+
+[params]
+spectrum = "Choir"
+darkness = 55
+density = 50
+evolution = 45
+motion = 30
+harmonic = 50
+sub = 25
+air = 15
+choir = 60
+wear = 70
+cutoff = 4200
+space = 50
+size = 65
+decay = "10 s"
+distance = 40
+attack = "4 s"
+release = "10 s"
+output = 5.0

@@ -1,0 +1,24 @@
+# A blizzard closes in: snow noise, a buried drone and nothing to see.
+name = "Whiteout"
+category = "Arctic"
+
+[params]
+spectrum = "Stretched"
+darkness = 45
+density = 40
+evolution = 60
+motion = 60
+harmonic = 45
+sub = 25
+air = 50
+weather = 70
+texture = 30
+metal = 0
+cutoff = 5000
+space = 70
+size = 80
+decay = "16 s"
+distance = 65
+attack = "8 s"
+release = "14 s"
+output = -1.0

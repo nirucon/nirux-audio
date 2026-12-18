@@ -1,0 +1,25 @@
+# Inside a vast concrete shell: rushing air and a low tone that fills it.
+name = "Cooling Tower"
+category = "Industrial"
+
+[params]
+spectrum = "Harmonic"
+darkness = 65
+density = 50
+evolution = 35
+motion = 30
+harmonic = 55
+sub = 45
+air = 60
+air_tune = 20
+abyss = 35
+metal = 10
+metal_kind = "Plate"
+cutoff = 2000
+space = 90
+size = 100
+decay = "26 s"
+distance = 75
+attack = "6 s"
+release = "14 s"
+output = 0.0

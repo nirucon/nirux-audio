@@ -1,0 +1,26 @@
+# A house falling apart: a worn tape of an old organ in a damp hall.
+name = "Crumbling Manor"
+category = "Goth"
+
+[params]
+spectrum = "Organum"
+darkness = 65
+density = 55
+evolution = 55
+motion = 35
+harmonic = 75
+sub = 35
+air = 25
+wear = 75
+metal = 10
+metal_kind = "Bell"
+events = 25
+event_kind = "Swells"
+event_rate = "35 s"
+cutoff = 3000
+space = 65
+size = 80
+decay = "15 s"
+attack = "5 s"
+release = "12 s"
+output = -0.4

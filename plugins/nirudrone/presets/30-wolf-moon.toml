@@ -1,0 +1,24 @@
+# A cold moon over the forest: a howling wind, far voices and a slow Ebb.
+name = "Wolf Moon"
+category = "Pagan"
+
+[params]
+spectrum = "Choir"
+darkness = 60
+density = 45
+evolution = 55
+motion = 50
+harmonic = 55
+sub = 25
+air = 35
+choir = 40
+weather = 40
+arc = "Ebb"
+arc_len = "8 min"
+cutoff = 4200
+space = 75
+size = 85
+decay = "20 s"
+attack = "6 s"
+release = "14 s"
+output = 1.5

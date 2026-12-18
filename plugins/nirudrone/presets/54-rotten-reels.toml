@@ -1,0 +1,23 @@
+# A drone recorded long ago, played from a tape that is falling apart.
+name = "Rotten Reels"
+category = "Ruins"
+
+[params]
+spectrum = "Harmonic"
+darkness = 60
+density = 60
+evolution = 50
+motion = 35
+harmonic = 80
+sub = 35
+air = 20
+wear = 90
+texture = 25
+metal = 10
+cutoff = 3500
+space = 55
+size = 70
+decay = "12 s"
+attack = "4 s"
+release = "10 s"
+output = -2.6

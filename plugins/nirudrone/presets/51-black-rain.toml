@@ -1,0 +1,24 @@
+# Rain on a dead city and a sooty drone beneath it.
+name = "Black Rain"
+category = "Storm"
+
+[params]
+spectrum = "Harmonic"
+darkness = 75
+density = 55
+evolution = 50
+motion = 40
+harmonic = 60
+sub = 40
+air = 20
+weather = 60
+texture = 35
+metal = 10
+metal_kind = "Rust"
+cutoff = 2200
+space = 60
+size = 75
+decay = "14 s"
+attack = "5 s"
+release = "12 s"
+output = 0.7

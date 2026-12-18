@@ -1,0 +1,23 @@
+# A gale tearing across a graveyard; voices in the wind, nothing else.
+name = "Gale Over Graves"
+category = "Storm"
+
+[params]
+spectrum = "Choir"
+darkness = 55
+density = 40
+evolution = 65
+motion = 70
+harmonic = 40
+sub = 20
+air = 60
+air_tune = 0
+choir = 40
+weather = 55
+cutoff = 4500
+space = 60
+size = 70
+decay = "12 s"
+attack = "5 s"
+release = "10 s"
+output = -0.3

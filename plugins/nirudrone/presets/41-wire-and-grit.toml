@@ -1,0 +1,26 @@
+# Taut wires in feedback, driven hard, with grit in every gap.
+name = "Wire and Grit"
+category = "Industrial"
+
+[params]
+spectrum = "Stretched"
+darkness = 55
+density = 55
+evolution = 55
+motion = 45
+harmonic = 50
+sub = 35
+air = 20
+strings = 65
+grain = 30
+texture = 70
+metal = 20
+metal_kind = "Rust"
+cutoff = 3500
+resonance = 30
+space = 45
+size = 60
+decay = "9 s"
+attack = "3 s"
+release = "8 s"
+output = -2.7

@@ -1,0 +1,23 @@
+# The deep sea floor: the abyss tone drifting under a dim, wide drone.
+name = "Abyssal Plain"
+category = "Abyss"
+
+[params]
+spectrum = "Harmonic"
+darkness = 90
+density = 40
+evolution = 45
+motion = 25
+harmonic = 60
+sub = 30
+air = 20
+abyss = 80
+metal = 0
+cutoff = 1200
+space = 70
+size = 95
+decay = "26 s"
+distance = 70
+attack = "8 s"
+release = "18 s"
+output = -4.0

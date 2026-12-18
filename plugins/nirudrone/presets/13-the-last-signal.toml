@@ -1,0 +1,28 @@
+# Long Night: a faint carrier, the dark between, and a chime far off now and then.
+name = "The Last Signal"
+category = "Void"
+
+[params]
+spectrum = "Stretched"
+darkness = 70
+density = 30
+evolution = 45
+motion = 25
+harmonic = 60
+sub = 30
+air = 25
+air_tune = 100
+metal = 20
+metal_kind = "Bell"
+events = 40
+event_kind = "Chimes"
+event_rate = "35 s"
+arc = "Long Night"
+arc_len = "20 min"
+cutoff = 3000
+space = 85
+size = 100
+decay = "28 s"
+attack = "9 s"
+release = "20 s"
+output = -0.2

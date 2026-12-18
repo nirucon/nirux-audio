@@ -1,0 +1,25 @@
+# A heavy calm before the storm, thunder rolling somewhere behind the hills.
+name = "Thunder Far Off"
+category = "Storm"
+
+[params]
+spectrum = "Organum"
+darkness = 70
+density = 45
+evolution = 45
+motion = 35
+harmonic = 65
+sub = 35
+air = 25
+weather = 45
+events = 45
+event_kind = "Hits"
+event_rate = "30 s"
+cutoff = 2600
+space = 80
+size = 95
+decay = "25 s"
+distance = 80
+attack = "7 s"
+release = "16 s"
+output = -3.9

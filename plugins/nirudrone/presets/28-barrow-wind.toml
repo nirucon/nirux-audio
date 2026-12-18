@@ -1,0 +1,23 @@
+# Wind over the burial mounds and a lur's fifth that comes and goes.
+name = "Barrow Wind"
+category = "Pagan"
+
+[params]
+spectrum = "Hollow"
+darkness = 65
+density = 40
+evolution = 55
+motion = 55
+harmonic = 65
+sub = 30
+air = 55
+air_tune = 10
+weather = 35
+metal = 0
+cutoff = 3200
+space = 55
+size = 70
+decay = "12 s"
+attack = "6 s"
+release = "12 s"
+output = -2.8

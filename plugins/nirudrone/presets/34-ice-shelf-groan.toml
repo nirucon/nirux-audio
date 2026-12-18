@@ -1,0 +1,26 @@
+# Ice under strain: deep groans, bowed plates and cracks far away.
+name = "Ice Shelf Groan"
+category = "Arctic"
+
+[params]
+spectrum = "Stretched"
+darkness = 75
+density = 55
+evolution = 50
+motion = 30
+harmonic = 55
+sub = 50
+air = 20
+metal = 45
+metal_kind = "Plate"
+abyss = 40
+events = 40
+event_kind = "Hits"
+event_rate = "25 s"
+cutoff = 1800
+space = 75
+size = 95
+decay = "24 s"
+attack = "6 s"
+release = "15 s"
+output = 0.0

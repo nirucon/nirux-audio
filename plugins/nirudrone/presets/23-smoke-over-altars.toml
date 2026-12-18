@@ -1,0 +1,25 @@
+# Thick smoke: grit and grains around bowed bowls and a steady low chant.
+name = "Smoke Over Altars"
+category = "Ritual"
+
+[params]
+spectrum = "Choir"
+darkness = 75
+density = 55
+evolution = 50
+motion = 45
+harmonic = 60
+sub = 40
+air = 35
+metal = 30
+metal_kind = "Bowl"
+grain = 40
+texture = 45
+choir = 30
+cutoff = 2400
+space = 60
+size = 75
+decay = "14 s"
+attack = "4 s"
+release = "10 s"
+output = -1.1

@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="case" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a2827"/>
+      <stop offset="1" stop-color="#121213"/>
+    </linearGradient>
+    <linearGradient id="deep" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#e8a848" stop-opacity="0"/>
+      <stop offset="1" stop-color="#e8a848" stop-opacity="0.22"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="44" fill="url(#case)"/>
+  <rect x="8.5" y="8.5" width="239" height="239" rx="43.5" fill="none" stroke="#3c3936" stroke-width="1"/>
+  <!-- Long, slow waves: a drone that never repeats. -->
+  <path d="M40 92 C 72 74, 100 110, 128 92 S 184 74, 216 92" fill="none" stroke="#e8a848" stroke-opacity="0.3" stroke-width="4" stroke-linecap="round"/>
+  <path d="M40 120 C 72 98, 100 142, 128 120 S 184 98, 216 120" fill="none" stroke="#e8a848" stroke-opacity="0.55" stroke-width="5" stroke-linecap="round"/>
+  <path d="M40 150 C 72 124, 100 176, 128 150 S 184 124, 216 150" fill="none" stroke="#e8a848" stroke-width="7" stroke-linecap="round"/>
+  <!-- The dark below. -->
+  <path d="M40 176 C 72 164, 100 188, 128 176 S 184 164, 216 176 L 216 212 L 40 212 Z" fill="url(#deep)"/>
+</svg>

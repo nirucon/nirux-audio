@@ -1,0 +1,25 @@
+# Close and low: a dry, heavy hum under a street that never sleeps.
+name = "Below the Lamps"
+category = "Dark Ambient"
+
+[params]
+spectrum = "Stretched"
+darkness = 85
+density = 70
+evolution = 35
+motion = 15
+harmonic = 80
+sub = 70
+air = 15
+metal = 5
+metal_kind = "Rust"
+abyss = 30
+cutoff = 1400
+resonance = 35
+space = 30
+size = 50
+distance = 20
+drive = 30
+attack = "3 s"
+release = "8 s"
+output = -0.7

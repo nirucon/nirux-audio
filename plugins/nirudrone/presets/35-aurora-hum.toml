@@ -1,0 +1,25 @@
+# A high cold shimmer over a low hum, moving slowly across the sky.
+name = "Aurora Hum"
+category = "Arctic"
+
+[params]
+spectrum = "Hollow"
+darkness = 35
+density = 50
+evolution = 45
+motion = 65
+harmonic = 75
+sub = 20
+air = 30
+air_tune = 100
+choir = 25
+metal = 15
+metal_kind = "Bell"
+cutoff = 8000
+space = 80
+size = 90
+decay = "22 s"
+width = 150
+attack = "10 s"
+release = "18 s"
+output = -2.3

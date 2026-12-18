@@ -1,0 +1,26 @@
+# Strings and a far choir, eaten slowly by time; Long Night over half an hour.
+name = "Memory Erosion"
+category = "Ruins"
+
+[params]
+spectrum = "Hollow"
+darkness = 70
+density = 45
+evolution = 50
+motion = 40
+harmonic = 55
+sub = 30
+air = 20
+strings = 40
+choir = 35
+wear = 60
+arc = "Long Night"
+arc_len = "30 min"
+cutoff = 2600
+space = 75
+size = 90
+decay = "22 s"
+distance = 65
+attack = "8 s"
+release = "18 s"
+output = 3.3

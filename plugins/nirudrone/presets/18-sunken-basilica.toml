@@ -1,0 +1,28 @@
+# A church under the sea: drowned bells and a choir heard through water.
+name = "Sunken Basilica"
+category = "Cathedral"
+
+[params]
+spectrum = "Organum"
+darkness = 85
+density = 50
+evolution = 50
+motion = 40
+harmonic = 70
+sub = 40
+air = 20
+choir = 45
+metal = 35
+metal_kind = "Bell"
+abyss = 30
+events = 30
+event_kind = "Chimes"
+event_rate = "30 s"
+cutoff = 1600
+space = 85
+size = 95
+decay = "25 s"
+distance = 70
+attack = "7 s"
+release = "15 s"
+output = -1.2

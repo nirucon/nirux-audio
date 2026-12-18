@@ -1,0 +1,25 @@
+# An organ hymn ground to dust: grains, gaps and a long Descent.
+name = "Dust of Hymns"
+category = "Ruins"
+
+[params]
+spectrum = "Organum"
+darkness = 65
+density = 60
+evolution = 55
+motion = 35
+harmonic = 70
+sub = 35
+air = 25
+grain = 45
+wear = 55
+texture = 30
+arc = "Descent"
+arc_len = "10 min"
+cutoff = 2800
+space = 70
+size = 85
+decay = "18 s"
+attack = "5 s"
+release = "14 s"
+output = -1.3

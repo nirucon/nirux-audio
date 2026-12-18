@@ -29,7 +29,7 @@ tracks and mixes.
 | [NIRUSPACE](#niruspace) | Convolution reverb with your own impulse responses, and a tool to record them | CLAP, VST3 |
 | [NIRUGATE](#nirugate) | Gate, transient shaper and ducker with a sidechain input and a tempo pump | CLAP, VST3 |
 | [NIRUTUNER](#nirutuner) | Strobe tuner for guitar and bass with 25 tunings | CLAP, VST3, LV2 |
-| [NIRUDRONE](#nirudrone) | Generative drone instrument: living drones from one key or a chord | CLAP, VST3 (instrument) |
+| [NIRUDRONE](#nirudrone) | Generative drone instrument: living drones from one key or a chord, five macros, and the Arc that turns a held chord into a whole piece over minutes, in a DAW or as a standalone app | App, CLAP, VST3 (instrument) |
 | [NIRUDIST](#nirudist) | Eleven oversampled distortion, fuzz and overdrive circuits | CLAP, VST3, LV2 |
 | [NIRULOFI](#nirulofi) | Lo-fi media and devices: radio, phone, vinyl, sampler, broken media | CLAP, VST3, LV2 |
 | [NIRUCOMP](#nirucomp) | Compressor with Clean, FET, Opto, Tube and Smash characters, sidechain and parallel mix | CLAP, VST3 |
@@ -456,17 +456,59 @@ baritone, bass 4 and 5 strings). Reference 415 to 466 Hz, and a mute.
 
 ## NIRUDRONE
 
-![NIRUDRONE](docs/screenshots/nirudrone.png)
+![NIRUDRONE, the MAIN page](docs/screenshots/nirudrone.png)
 
-Hold one key or a chord and the drone lives on its own: 16 partials that
-breathe and drift (Harmonic, Hollow, Organum, Stretched or Choir), a sub
-under the lowest note, wind and air tuned to the note, and bowed metal
-resonators (bowl, bell, plate, rust). Slow walks move its brightness and
-balance over minutes; a Tide swells it, free or over 1 to 16 bars; optional
-events add distant hits, chimes and swells. Its own tape, width and space.
-A Seed makes every life repeatable, so a bounce sounds like the playback.
-20 presets in Dark Ambient, Void, Cathedral, Ritual, Pagan, Arctic,
-Industrial and Goth. [Notes](plugins/nirudrone/NOTES.md)
+Pick a preset, hold a key, and it sounds finished. Hold one key or a chord
+and the drone lives on its own: 16 partials that breathe and drift
+(Harmonic, Hollow, Organum, Stretched or Choir), a sub under the lowest
+note, wind and air tuned to the note, bowed metal (bowl, bell, plate,
+rust), and since 2.0 a cloud of grains, a decaying choir, an abyss tone
+drifting far below, strings singing in feedback and weather (rain, a
+howling wind, thunder far off). Slow walks move it over minutes, a Tide
+swells it, optional events add distant hits, chimes and swells.
+
+**Five macros** are the main controls, each with a line of text under it:
+Darkness, Texture, Motion, Distance and Decay (worn tape, gaps and slow
+ruin).
+
+**The Arc** turns the drone into a piece: Descent, Ritual Rising, Storm
+and Void, Ebb or Long Night, 3 to 30 minutes or 16 to 256 bars at the
+host's tempo. It moves the filter, brings layers in and out, glides a
+fifth in, drops the sub a step, thickens the events, freezes, breathes and
+falls silent at set moments, which the timeline names ("Descent  04:12 /
+12:00  next: the sub drops a step"). It follows the song position, so a
+bounce sounds like the playback, and the Seed makes every life
+repeatable.
+
+**Key and Scale**: Follow (the default) guesses them from the held notes,
+or set them (minor, phrygian, locrian, harmonic minor, double harmonic,
+Drone). Played notes always set the pitch; the key only steers what the
+drone adds itself (chimes, the Arc's fifth and its moves, the sub's step).
+
+**From a keyboard**: a held chord is a chord drone, the sustain pedal holds
+and freezes it, the mod wheel adds Darkness and aftertouch adds Motion.
+Every parameter is automatable under a plain name.
+
+Pages MAIN (the life screen, the key, the macros and the Arc), SOUND (each
+layer on or off with its level, and the events) and SHAPE (life,
+envelope, tone, space, key); a keyboard row at the bottom on every page;
+hover help on everything. 57 presets in twelve worlds (Start, Dark
+Ambient, Void, Cathedral, Ritual, Pagan, Arctic, Industrial, Goth, Abyss,
+Storm, Ruins), all at the same loudness. Projects and presets from 1.x
+sound as before. [Notes](plugins/nirudrone/NOTES.md)
+
+![NIRUDRONE, the SOUND page](docs/screenshots/nirudrone-sound.png)
+
+**The app** (`nirudrone`, NIRUDRONE in the menu) is the same instrument
+without a DAW: PLAY plays a whole Arc from the key's root with no MIDI at
+all, HOLD keeps notes sounding, RECORD writes to `~/Music/NIRUDRONE/`, and
+a MIDI input picker sits beside them. The computer keys play notes (Z S X
+D C V G B H N J M and comma are C to C, Shift an octave up, the arrow keys
+move the octave), printed on the keyboard row. The SETUP page chooses the
+output, the buffer and the MIDI input; the last session comes back at the
+next start (the first start opens Ashen Procession, ready for PLAY).
+
+![NIRUDRONE, the app](docs/screenshots/nirudrone-app.png)
 
 ## NIRUDIST
 

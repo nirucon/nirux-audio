@@ -24,13 +24,37 @@ pub const S_LAST_EVENT: usize = S_HEAD + 1;
 pub const S_EVENT_AGE: usize = S_HEAD + 2;
 pub const S_SWELL: usize = S_HEAD + 3;
 pub const S_TIDE: usize = S_HEAD + 4;
-pub const SLOTS: usize = S_HEAD + 5;
+// 2.0: the new sources' meters, the Arc, the key, the freeze.
+pub const S_XLAYERS: usize = S_HEAD + 5;
+pub const S_ARC_FORM: usize = S_XLAYERS + 5;
+pub const S_ARC_SECS: usize = S_ARC_FORM + 1;
+pub const S_ARC_LEN: usize = S_ARC_FORM + 2;
+pub const S_ARC_NEXT: usize = S_ARC_FORM + 3;
+pub const S_ARC_DONE: usize = S_ARC_FORM + 4;
+pub const S_KEY_ROOT: usize = S_ARC_FORM + 5;
+pub const S_KEY_SCALE: usize = S_ARC_FORM + 6;
+pub const S_KEY_FOLLOW: usize = S_ARC_FORM + 7;
+pub const S_SCALE_FOLLOW: usize = S_ARC_FORM + 8;
+pub const S_FREEZE: usize = S_ARC_FORM + 9;
+/// The editor's page.
+pub const S_PAGE: usize = S_ARC_FORM + 10;
+/// Notes held in the editor (mouse or computer keys): velocity per key.
+pub const S_UI_KEYS: usize = S_PAGE + 1;
+/// The app plays a piece (PLAY).
+pub const S_PIECE: usize = S_UI_KEYS + 128;
+/// Keys sounding (bit masks of 32 keys, four slots), for the keyboard.
+pub const S_SOUNDING: usize = S_PIECE + 1;
+/// The computer keys' octave shift (-2..2).
+pub const S_KEY_OCT: usize = S_SOUNDING + 4;
+pub const SLOTS: usize = S_KEY_OCT + 1;
 
 pub const MAIN: u32 = 0;
 
 const F_LO: f32 = 25.0;
 const F_HI: f32 = 12000.0;
-const LAYER_NAMES: [&str; 5] = ["HARM", "SUB", "AIR", "METAL", "EVENT"];
+const LAYER_NAMES: [&str; 10] = [
+    "HARM", "SUB", "AIR", "METAL", "EVENT", "GRAIN", "CHOIR", "ABYSS", "STR", "WTHR",
+];
 const EVENT_NAMES: [&str; 4] = ["", "HIT", "CHIME", "SWELL"];
 const NOTE_NAMES: [&str; 12] = [
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
@@ -75,6 +99,26 @@ pub fn publish(e: &Engine, shared: &Shared) {
     sc[S_EVENT_AGE].set(l.last_event_age);
     sc[S_SWELL].set(l.swell);
     sc[S_TIDE].set(l.tide);
+    for k in 0..5 {
+        sc[S_XLAYERS + k].set(l.xlayers[k]);
+    }
+    sc[S_ARC_FORM].set(l.arc_form as f32);
+    sc[S_ARC_SECS].set(l.arc_secs);
+    sc[S_ARC_LEN].set(l.arc_len);
+    sc[S_ARC_NEXT].set(l.arc_next as f32);
+    sc[S_ARC_DONE].set(if l.arc_done { 1.0 } else { 0.0 });
+    sc[S_KEY_ROOT].set(l.key_root as f32);
+    sc[S_KEY_SCALE].set(l.key_scale as f32);
+    sc[S_KEY_FOLLOW].set(if l.key_follow { 1.0 } else { 0.0 });
+    sc[S_SCALE_FOLLOW].set(if l.scale_follow { 1.0 } else { 0.0 });
+    sc[S_FREEZE].set(l.freeze);
+    let mut bits = [0u32; 4];
+    for v in e.voices.iter().filter(|v| v.active && v.gate) {
+        bits[(v.key / 32) as usize] |= 1 << (v.key % 32);
+    }
+    for (k, b) in bits.iter().enumerate() {
+        sc[S_SOUNDING + k].set(f32::from_bits(*b));
+    }
 }
 
 /// The three areas of the screen.
@@ -87,7 +131,7 @@ struct Areas {
 fn areas(rect: R) -> Areas {
     let top = rect.y + 20.0;
     let h = rect.h - 38.0;
-    let lw = 120.0;
+    let lw = 200.0;
     let fw = 150.0;
     let sw = rect.w - lw - fw - 40.0;
     Areas {
@@ -137,7 +181,9 @@ pub fn look(_id: u32, shared: &Shared) -> u64 {
     }
     for k in 0..5 {
         h = mix(h, q(sc[S_LAYERS + k].get()));
+        h = mix(h, q(sc[S_XLAYERS + k].get()));
     }
+    h = mix(h, (sc[S_FREEZE].get() > 0.5) as u64);
     for slot in [S_HEAD, S_LAST_EVENT] {
         h = mix(h, sc[slot].get() as u64);
     }
@@ -196,14 +242,14 @@ pub fn draw_background(_id: u32, c: &mut Canvas, rect: R, pal: &Palette) {
         1.0,
     );
     // Layer meter wells and names.
-    let lw = a.layers.w / 5.0;
+    let lw = a.layers.w / 10.0;
     for (k, name) in LAYER_NAMES.iter().enumerate() {
         let cx = a.layers.x + lw * (k as f32 + 0.5);
         let well = R::new(cx - 5.0, a.layers.y, 10.0, a.layers.h);
         c.rrect(well, 2.0, pal.lcd_on, 0.07);
         c.text(
             Face::Mono,
-            7.0,
+            6.0,
             cx,
             a.layers.bottom() + 3.0,
             Align::Center,
@@ -334,9 +380,13 @@ pub fn draw(_id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         );
     }
     // ---- layer meters
-    let lw = a.layers.w / 5.0;
-    for k in 0..5 {
-        let v = sc[S_LAYERS + k].get();
+    let lw = a.layers.w / 10.0;
+    for k in 0..10 {
+        let v = if k < 5 {
+            sc[S_LAYERS + k].get()
+        } else {
+            sc[S_XLAYERS + k - 5].get()
+        };
         let db = 20.0 * v.max(1e-6).log10();
         let t = ((db + 60.0) / 54.0).clamp(0.0, 1.0);
         if t <= 0.0 {
@@ -345,8 +395,8 @@ pub fn draw(_id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
         let cx = a.layers.x + lw * (k as f32 + 0.5);
         let hgt = t * a.layers.h;
         let col = match k {
-            3 => pal.accent,
-            4 => pal.warn,
+            3 | 8 => pal.accent,
+            4 | 9 => pal.warn,
             _ => pal.lcd_on,
         };
         c.rrect(
@@ -395,6 +445,18 @@ pub fn draw(_id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
             EVENT_NAMES[last],
         );
     }
+    if sc[S_FREEZE].get() > 0.5 {
+        c.text(
+            Face::Mono,
+            8.0,
+            a.layers.right(),
+            rect.y + 5.0,
+            Align::Right,
+            pal.accent,
+            1.0,
+            "FROZEN",
+        );
+    }
     let swell = sc[S_SWELL].get();
     if swell > 0.02 {
         let w = (a.life.w - 6.0) * swell.min(1.0);
@@ -416,14 +478,19 @@ pub fn help(x: f32, y: f32, rect: R) -> Option<String> {
     if a.layers.grow(4.0).contains(x, y)
         || (y > a.layers.bottom() && x >= a.layers.x) && x < a.life.x
     {
-        let lw = a.layers.w / 5.0;
-        let k = (((x - a.layers.x) / lw) as usize).min(4);
+        let lw = a.layers.w / 10.0;
+        let k = (((x - a.layers.x) / lw).max(0.0) as usize).min(9);
         return t(match k {
-            0 => "Level of the overtone layer now",
-            1 => "Level of the sub layer now",
-            2 => "Level of the air layer now",
-            3 => "Level of the metal layer now",
-            _ => "Level of the events now",
+            0 => "Level of the overtones now",
+            1 => "Level of the sub tone now",
+            2 => "Level of the air now",
+            3 => "Level of the metal now",
+            4 => "Level of the events now",
+            5 => "Level of the grains now",
+            6 => "Level of the choir now",
+            7 => "Level of the abyss tone now",
+            8 => "Level of the strings now",
+            _ => "Level of the weather now",
         });
     }
     if a.life.grow(4.0).contains(x, y) {

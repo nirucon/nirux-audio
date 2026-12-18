@@ -1,0 +1,29 @@
+# Storm and Void: the weather builds to a peak, then drops into an empty calm.
+name = "Eye of the Storm"
+category = "Storm"
+
+[params]
+spectrum = "Stretched"
+darkness = 60
+density = 65
+evolution = 60
+motion = 55
+harmonic = 65
+sub = 45
+air = 35
+weather = 70
+strings = 30
+grain = 25
+abyss = 30
+events = 40
+event_kind = "Hits"
+event_rate = "20 s"
+arc = "Storm and Void"
+arc_len = "10 min"
+cutoff = 3000
+space = 70
+size = 85
+decay = "18 s"
+attack = "4 s"
+release = "12 s"
+output = -0.8

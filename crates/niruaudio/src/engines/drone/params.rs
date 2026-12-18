@@ -44,7 +44,73 @@ pub const SIZE: usize = 27;
 pub const DECAY: usize = 28;
 pub const OUTPUT: usize = 29;
 
-pub const COUNT: usize = 30;
+// Added in 2.0 (nirux-audio 0.29): every default leaves the 1.x sound
+// exactly as it was, so old projects, presets and NIRUDAMB are unchanged.
+pub const TEXTURE: usize = 30;
+pub const DISTANCE: usize = 31;
+pub const WEAR: usize = 32;
+pub const ARC: usize = 33;
+pub const ARC_LEN: usize = 34;
+pub const ARC_BARS: usize = 35;
+pub const KEY: usize = 36;
+pub const SCALE: usize = 37;
+pub const GRAIN: usize = 38;
+pub const CHOIR: usize = 39;
+pub const ABYSS: usize = 40;
+pub const STRINGS: usize = 41;
+pub const WEATHER: usize = 42;
+pub const HARMONIC_ON: usize = 43;
+pub const SUB_ON: usize = 44;
+pub const AIR_ON: usize = 45;
+pub const METAL_ON: usize = 46;
+pub const GRAIN_ON: usize = 47;
+pub const CHOIR_ON: usize = 48;
+pub const ABYSS_ON: usize = 49;
+pub const STRINGS_ON: usize = 50;
+pub const WEATHER_ON: usize = 51;
+pub const FREEZE: usize = 52;
+
+pub const COUNT: usize = 53;
+
+/// The parameters of NIRUDRONE 1.x (before 2.0).
+pub const COUNT_1X: usize = 30;
+
+/// The Arc's forms (0 is Off: the free life of 1.x).
+pub const ARCS: [&str; 6] = [
+    "Off",
+    "Descent",
+    "Ritual Rising",
+    "Storm and Void",
+    "Ebb",
+    "Long Night",
+];
+/// The Arc's length in minutes.
+pub const ARC_MINUTES: [&str; 11] = [
+    "3 min", "4 min", "5 min", "6 min", "8 min", "10 min", "12 min", "15 min", "20 min", "25 min",
+    "30 min",
+];
+pub const ARC_MINUTES_VAL: [f32; 11] =
+    [3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 15.0, 20.0, 25.0, 30.0];
+/// The Arc's length in bars at the host's tempo (0: in minutes).
+pub const ARC_BAR_CHOICES: [&str; 10] = [
+    "Minutes", "16 bars", "24 bars", "32 bars", "48 bars", "64 bars", "96 bars", "128 bars",
+    "192 bars", "256 bars",
+];
+pub const ARC_BAR_VAL: [f64; 10] = [0.0, 16.0, 24.0, 32.0, 48.0, 64.0, 96.0, 128.0, 192.0, 256.0];
+/// The key: Follow (guessed from the held notes) or a root.
+pub const KEYS: [&str; 13] = [
+    "Follow", "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+];
+/// The scales (Follow: guessed from the held notes).
+pub const SCALES: [&str; 7] = [
+    "Follow",
+    "Minor",
+    "Phrygian",
+    "Locrian",
+    "Harmonic Minor",
+    "Double Harmonic",
+    "Drone",
+];
 
 const fn pct(key: &'static str, name: &'static str, short: &'static str, def: f32) -> ParamInfo {
     ParamInfo::float(key, name, short, 0.0, 100.0, def, Unit::Percent)
@@ -140,4 +206,30 @@ pub static PARAMS: [ParamInfo; COUNT] = [
     .skewed(0.4)
     .help("Reverb decay time"),
     ParamInfo::float("output", "Output", "Output", -24.0, 12.0, 0.0, Unit::Db).help("Output level"),
+    // ---- 2.0
+    pct("texture", "Texture", "Texture", 0.0).help("Grit, grain and noise in the sound"),
+    pct("distance", "Distance", "Distance", 50.0).help("Near and dry, or far away in the space"),
+    pct("wear", "Decay", "Decay", 0.0).help("Worn tape, gaps and slow ruin"),
+    ParamInfo::choice("arc", "Arc", "Arc", &ARCS, 0).help("A form over minutes: a whole piece"),
+    ParamInfo::choice("arc_len", "Arc Length", "Length", &ARC_MINUTES, 4)
+        .help("How long the piece takes"),
+    ParamInfo::choice("arc_bars", "Arc in Bars", "Bars", &ARC_BAR_CHOICES, 0)
+        .help("Length in bars at the song's tempo"),
+    ParamInfo::choice("key", "Key", "Key", &KEYS, 0).help("Root for what the drone adds itself"),
+    ParamInfo::choice("scale", "Scale", "Scale", &SCALES, 0).help("Notes the drone may add itself"),
+    pct("grain", "Grain Level", "Grain", 0.0).help("A cloud of tiny noise grains"),
+    pct("choir", "Choir Level", "Choir", 0.0).help("A distant choir that slowly decays"),
+    pct("abyss", "Abyss Level", "Abyss", 0.0).help("A very deep tone that drifts"),
+    pct("strings", "Strings Level", "Strings", 0.0).help("Strings singing in feedback"),
+    pct("weather", "Weather Level", "Weather", 0.0).help("Rain, howling wind and far thunder"),
+    ParamInfo::toggle("harmonic_on", "Harmonic On", "Harm On", true).help("Overtones on or off"),
+    ParamInfo::toggle("sub_on", "Sub On", "Sub On", true).help("Sub tone on or off"),
+    ParamInfo::toggle("air_on", "Air On", "Air On", true).help("Air on or off"),
+    ParamInfo::toggle("metal_on", "Metal On", "Metal On", true).help("Metal on or off"),
+    ParamInfo::toggle("grain_on", "Grain On", "Grain On", true).help("Grains on or off"),
+    ParamInfo::toggle("choir_on", "Choir On", "Choir On", true).help("Choir on or off"),
+    ParamInfo::toggle("abyss_on", "Abyss On", "Abyss On", true).help("Abyss tone on or off"),
+    ParamInfo::toggle("strings_on", "Strings On", "StrOn", true).help("Strings on or off"),
+    ParamInfo::toggle("weather_on", "Weather On", "Wthr On", true).help("Weather on or off"),
+    ParamInfo::toggle("freeze", "Freeze", "Freeze", false).help("Stop all movement where it is"),
 ];

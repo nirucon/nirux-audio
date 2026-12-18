@@ -1,0 +1,28 @@
+# A twelve minute Descent: the earth closes slowly over a full chord.
+name = "Slow Burial"
+category = "Dark Ambient"
+
+[params]
+spectrum = "Harmonic"
+darkness = 75
+density = 60
+evolution = 55
+motion = 30
+sub = 50
+air = 30
+choir = 30
+strings = 25
+abyss = 35
+metal = 10
+events = 20
+event_kind = "Hits"
+event_rate = "40 s"
+arc = "Descent"
+arc_len = "12 min"
+cutoff = 2200
+space = 70
+size = 90
+decay = "22 s"
+attack = "6 s"
+release = "16 s"
+output = -1.8

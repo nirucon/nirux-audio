@@ -1,0 +1,29 @@
+# A 128 bar Ritual Rising locked to the song: drums of thunder and chanting strings.
+name = "Night Rite"
+category = "Ritual"
+
+[params]
+spectrum = "Harmonic"
+darkness = 80
+density = 70
+evolution = 60
+motion = 50
+harmonic = 70
+sub = 55
+air = 30
+strings = 45
+choir = 25
+weather = 20
+events = 45
+event_kind = "Hits"
+event_rate = "20 s"
+arc = "Ritual Rising"
+arc_bars = "128 bars"
+cutoff = 2000
+drive = 30
+space = 65
+size = 80
+decay = "15 s"
+attack = "3 s"
+release = "10 s"
+output = -3.1

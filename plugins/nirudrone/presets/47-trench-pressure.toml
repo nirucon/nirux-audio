@@ -1,0 +1,25 @@
+# The weight of eleven kilometres of water: groans, pressure and dark grain.
+name = "Trench Pressure"
+category = "Abyss"
+
+[params]
+spectrum = "Stretched"
+darkness = 95
+density = 60
+evolution = 50
+motion = 30
+harmonic = 55
+sub = 55
+air = 25
+abyss = 70
+metal = 40
+metal_kind = "Plate"
+grain = 25
+cutoff = 900
+resonance = 35
+space = 75
+size = 95
+decay = "24 s"
+attack = "6 s"
+release = "15 s"
+output = -0.4

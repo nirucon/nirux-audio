@@ -10,8 +10,15 @@ repository.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[[bin]]
+name = "nirudrone"
+path = "src/bin/nirudrone.rs"
+
 [dependencies]
 niruaudio = { workspace = true, features = ["engines"] }
+niruapp = { path = "../../crates/niruapp" }
 
 [dev-dependencies]
 niruaudio = { workspace = true, features = ["snap", "engines"] }
+# Its BS.1770 loudness meter, for levelling the factory presets.
+nirumasterlab-core = { path = "../../crates/nirumasterlab-core" }

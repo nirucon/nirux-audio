@@ -1,0 +1,23 @@
+# Strings that will not stop singing, in a cold room hung with black.
+name = "Widow Strings"
+category = "Goth"
+
+[params]
+spectrum = "Harmonic"
+darkness = 60
+density = 50
+evolution = 45
+motion = 40
+harmonic = 45
+sub = 30
+air = 15
+strings = 75
+choir = 20
+metal = 0
+cutoff = 3800
+space = 65
+size = 80
+decay = "16 s"
+attack = "4 s"
+release = "10 s"
+output = -0.2

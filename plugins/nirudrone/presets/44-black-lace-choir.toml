@@ -1,0 +1,26 @@
+# A slow choir in a minor key, close and intimate, with a little lace of metal.
+name = "Black Lace Choir"
+category = "Goth"
+
+[params]
+spectrum = "Choir"
+darkness = 50
+density = 60
+evolution = 40
+motion = 35
+harmonic = 55
+sub = 30
+air = 15
+choir = 80
+metal = 15
+metal_kind = "Bowl"
+key = "Follow"
+scale = "Harmonic Minor"
+cutoff = 5000
+space = 55
+size = 70
+decay = "12 s"
+distance = 35
+attack = "4 s"
+release = "10 s"
+output = 0.0

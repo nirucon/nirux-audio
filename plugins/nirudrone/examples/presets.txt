@@ -1,0 +1,148 @@
+// The factory presets, in menu order (one run per world). A header line is
+// `== stem | Name | World`; `keep` after the world keeps the 1.x preset
+// file as it is (its sound must not change). Then a `#` comment and the
+// settings as key=value on top of the defaults (`_` for a space). Output
+// is set by the levelling (examples/presets.rs).
+
+== init | Init | Start | keep
+== first-light-below | First Light Below | Start
+# A plain dark drone with a faint choir and a slow Descent to learn the Arc on.
+darkness=70 sub=40 air=20 choir=25 space=60 arc=Descent arc_len=6_min attack=5_s release=10_s
+
+== sunless-deep | Sunless Deep | Dark Ambient | keep
+== the-long-dark | The Long Dark | Dark Ambient | keep
+== ashes-on-black-water | Ashes on Black Water | Dark Ambient
+# Slow grey overtones over still water; grains of ash drift down and settle.
+spectrum=Hollow darkness=80 density=45 evolution=50 motion=35 harmonic=70 sub=45 air=30 air_tune=60 metal=0 grain=35 texture=20 cutoff=2400 space=75 size=85 decay=20_s distance=60 attack=7_s release=14_s
+== below-the-lamps | Below the Lamps | Dark Ambient
+# Close and low: a dry, heavy hum under a street that never sleeps.
+spectrum=Stretched darkness=85 density=70 evolution=35 motion=15 harmonic=80 sub=70 air=15 metal=5 metal_kind=Rust abyss=30 cutoff=1400 resonance=35 space=30 size=50 distance=20 drive=30 attack=3_s release=8_s
+== slow-burial | Slow Burial | Dark Ambient
+# A twelve minute Descent: the earth closes slowly over a full chord.
+spectrum=Harmonic darkness=75 density=60 evolution=55 motion=30 sub=50 air=30 choir=30 strings=25 abyss=35 metal=10 events=20 event_kind=Hits event_rate=40_s arc=Descent arc_len=12_min cutoff=2200 space=70 size=90 decay=22_s attack=6_s release=16_s
+
+== void-hymn | Void Hymn | Void | keep
+== event-horizon | Event Horizon | Void | keep
+== dead-star | Dead Star | Void | keep
+== hollow-orbit | Hollow Orbit | Void
+# Hollow odd overtones circling far away, cold and almost still.
+spectrum=Hollow darkness=55 density=35 evolution=30 motion=55 harmonic=85 sub=20 air=10 air_tune=90 metal=0 distance=85 space=85 size=100 decay=30_s cutoff=5000 width=140 attack=10_s release=20_s
+== null-choir | Null Choir | Void
+# Voices worn to nothing in empty space; they fade and come back changed.
+spectrum=Choir darkness=60 density=40 evolution=60 motion=40 harmonic=40 sub=25 air=20 choir=70 wear=35 metal=0 cutoff=4000 space=80 size=95 decay=26_s distance=70 attack=8_s release=18_s
+== the-last-signal | The Last Signal | Void
+# Long Night: a faint carrier, the dark between, and a chime far off now and then.
+spectrum=Stretched darkness=70 density=30 evolution=45 motion=25 harmonic=60 sub=30 air=25 air_tune=100 metal=20 metal_kind=Bell events=40 event_kind=Chimes event_rate=35_s arc=Long_Night arc_len=20_min cutoff=3000 space=85 size=100 decay=28_s attack=9_s release=20_s
+
+== cathedral-of-ash | Cathedral of Ash | Cathedral | keep
+== nave-of-bells | Nave of Bells | Cathedral | keep
+== crypt-organum | Crypt Organum | Cathedral | keep
+== requiem-vault | Requiem Vault | Cathedral
+# A choir of the dead under a stone vault, with the organ's fifths below.
+spectrum=Organum darkness=55 density=65 evolution=45 motion=30 harmonic=60 sub=30 air=15 air_tune=80 choir=75 metal=10 metal_kind=Bell cutoff=5500 space=80 size=100 decay=24_s attack=6_s release=14_s
+== sunken-basilica | Sunken Basilica | Cathedral
+# A church under the sea: drowned bells and a choir heard through water.
+spectrum=Organum darkness=85 density=50 evolution=50 motion=40 harmonic=70 sub=40 air=20 choir=45 metal=35 metal_kind=Bell abyss=30 events=30 event_kind=Chimes event_rate=30_s cutoff=1600 space=85 size=95 decay=25_s distance=70 attack=7_s release=15_s
+== candles-gutter | Candles Gutter | Cathedral
+# Ebb: the vigil swells and sinks like breath as the candles burn down.
+spectrum=Choir darkness=50 density=55 evolution=40 motion=35 harmonic=65 sub=25 air=20 choir=50 strings=30 metal=10 metal_kind=Bowl arc=Ebb arc_len=10_min key=Follow cutoff=6000 space=75 size=90 decay=20_s attack=5_s release=12_s
+
+== blood-offering | Blood Offering | Ritual | keep
+== bone-circle | Bone Circle | Ritual | keep
+== ashen-procession | Ashen Procession | Ritual
+# Ritual Rising: a low hum gathers voices, strings and a fifth into a full rite.
+spectrum=Organum darkness=70 density=60 evolution=55 motion=40 harmonic=75 sub=45 air=25 choir=45 strings=35 abyss=25 metal=15 metal_kind=Bowl events=30 event_kind=Hits event_rate=30_s arc=Ritual_Rising arc_len=8_min cutoff=2600 space=70 size=85 decay=18_s attack=5_s release=12_s
+== smoke-over-altars | Smoke Over Altars | Ritual
+# Thick smoke: grit and grains around bowed bowls and a steady low chant.
+spectrum=Choir darkness=75 density=55 evolution=50 motion=45 harmonic=60 sub=40 air=35 metal=30 metal_kind=Bowl grain=40 texture=45 choir=30 cutoff=2400 space=60 size=75 decay=14_s attack=4_s release=10_s
+== night-rite | Night Rite | Ritual
+# A 128 bar Ritual Rising locked to the song: drums of thunder and chanting strings.
+spectrum=Harmonic darkness=80 density=70 evolution=60 motion=50 harmonic=70 sub=55 air=30 strings=45 choir=25 weather=20 events=45 event_kind=Hits event_rate=20_s arc=Ritual_Rising arc_bars=128_bars cutoff=2000 drive=30 space=65 size=80 decay=15_s attack=3_s release=10_s
+
+== runestone | Runestone | Pagan | keep
+== birch-and-frost | Birch and Frost | Pagan | keep
+== mead-hall-ghosts | Mead Hall Ghosts | Pagan | keep
+== barrow-wind | Barrow Wind | Pagan
+# Wind over the burial mounds and a lur's fifth that comes and goes.
+spectrum=Hollow darkness=65 density=40 evolution=55 motion=55 harmonic=65 sub=30 air=55 air_tune=10 weather=35 metal=0 cutoff=3200 space=55 size=70 decay=12_s attack=6_s release=12_s
+== ninth-night | Ninth Night | Pagan
+# Nine nights on the tree: strings in feedback and a deep drone that will not end.
+spectrum=Harmonic darkness=70 density=65 evolution=50 motion=35 harmonic=70 sub=45 air=25 strings=60 metal=10 metal_kind=Rust abyss=20 cutoff=2800 space=60 size=80 decay=16_s attack=5_s release=12_s
+== wolf-moon | Wolf Moon | Pagan
+# A cold moon over the forest: a howling wind, far voices and a slow Ebb.
+spectrum=Choir darkness=60 density=45 evolution=55 motion=50 harmonic=55 sub=25 air=35 choir=40 weather=40 arc=Ebb arc_len=8_min cutoff=4200 space=75 size=85 decay=20_s attack=6_s release=14_s
+
+== polar-night | Polar Night | Arctic | keep
+== glacier-voice | Glacier Voice | Arctic | keep
+== whiteout | Whiteout | Arctic
+# A blizzard closes in: snow noise, a buried drone and nothing to see.
+spectrum=Stretched darkness=45 density=40 evolution=60 motion=60 harmonic=45 sub=25 air=50 weather=70 texture=30 metal=0 cutoff=5000 space=70 size=80 decay=16_s distance=65 attack=8_s release=14_s
+== ice-shelf-groan | Ice Shelf Groan | Arctic
+# Ice under strain: deep groans, bowed plates and cracks far away.
+spectrum=Stretched darkness=75 density=55 evolution=50 motion=30 harmonic=55 sub=50 air=20 metal=45 metal_kind=Plate abyss=40 events=40 event_kind=Hits event_rate=25_s cutoff=1800 space=75 size=95 decay=24_s attack=6_s release=15_s
+== aurora-hum | Aurora Hum | Arctic
+# A high cold shimmer over a low hum, moving slowly across the sky.
+spectrum=Hollow darkness=35 density=50 evolution=45 motion=65 harmonic=75 sub=20 air=30 air_tune=100 choir=25 metal=15 metal_kind=Bell cutoff=8000 space=80 size=90 decay=22_s width=150 attack=10_s release=18_s
+
+== iron-lung | Iron Lung | Industrial | keep
+== furnace-hymn | Furnace Hymn | Industrial | keep
+== rust-choir | Rust Choir | Industrial | keep
+== dead-factory | Dead Factory | Industrial
+# A closed plant at night: machine hum, rusted metal and gaps in the power.
+spectrum=Stretched darkness=70 density=70 evolution=40 motion=20 harmonic=75 sub=50 air=20 metal=40 metal_kind=Rust wear=40 events=35 event_kind=Hits event_rate=20_s cutoff=2400 resonance=40 drive=40 space=50 size=70 decay=10_s attack=3_s release=8_s
+== cooling-tower | Cooling Tower | Industrial
+# Inside a vast concrete shell: rushing air and a low tone that fills it.
+spectrum=Harmonic darkness=65 density=50 evolution=35 motion=30 harmonic=55 sub=45 air=60 air_tune=20 abyss=35 metal=10 metal_kind=Plate cutoff=2000 space=90 size=100 decay=26_s distance=75 attack=6_s release=14_s
+== wire-and-grit | Wire and Grit | Industrial
+# Taut wires in feedback, driven hard, with grit in every gap.
+spectrum=Stretched darkness=55 density=55 evolution=55 motion=45 harmonic=50 sub=35 air=20 strings=65 grain=30 texture=70 metal=20 metal_kind=Rust cutoff=3500 resonance=30 space=45 size=60 decay=9_s attack=3_s release=8_s
+
+== veil-of-mourning | Veil of Mourning | Goth | keep
+== widow-strings | Widow Strings | Goth
+# Strings that will not stop singing, in a cold room hung with black.
+spectrum=Harmonic darkness=60 density=50 evolution=45 motion=40 harmonic=45 sub=30 air=15 strings=75 choir=20 metal=0 cutoff=3800 space=65 size=80 decay=16_s attack=4_s release=10_s
+== black-lace-choir | Black Lace Choir | Goth
+# A slow choir in a minor key, close and intimate, with a little lace of metal.
+spectrum=Choir darkness=50 density=60 evolution=40 motion=35 harmonic=55 sub=30 air=15 choir=80 metal=15 metal_kind=Bowl key=Follow scale=Harmonic_Minor cutoff=5000 space=55 size=70 decay=12_s distance=35 attack=4_s release=10_s
+== crumbling-manor | Crumbling Manor | Goth
+# A house falling apart: a worn tape of an old organ in a damp hall.
+spectrum=Organum darkness=65 density=55 evolution=55 motion=35 harmonic=75 sub=35 air=25 wear=75 metal=10 metal_kind=Bell events=25 event_kind=Swells event_rate=35_s cutoff=3000 space=65 size=80 decay=15_s attack=5_s release=12_s
+
+== abyssal-plain | Abyssal Plain | Abyss
+# The deep sea floor: the abyss tone drifting under a dim, wide drone.
+spectrum=Harmonic darkness=90 density=40 evolution=45 motion=25 harmonic=60 sub=30 air=20 abyss=80 metal=0 cutoff=1200 space=70 size=95 decay=26_s distance=70 attack=8_s release=18_s
+== trench-pressure | Trench Pressure | Abyss
+# The weight of eleven kilometres of water: groans, pressure and dark grain.
+spectrum=Stretched darkness=95 density=60 evolution=50 motion=30 harmonic=55 sub=55 air=25 abyss=70 metal=40 metal_kind=Plate grain=25 cutoff=900 resonance=35 space=75 size=95 decay=24_s attack=6_s release=15_s
+== leviathan-sleep | Leviathan Sleep | Abyss
+# Something enormous breathing in its sleep, slow swells far below.
+spectrum=Organum darkness=85 density=45 evolution=35 motion=50 harmonic=50 sub=60 air=30 abyss=60 events=40 event_kind=Swells event_rate=30_s cutoff=1400 space=80 size=100 decay=28_s attack=10_s release=20_s
+== the-drowned-bell | The Drowned Bell | Abyss
+# A bell at the bottom of the sea, rung by the current, in a dark key.
+spectrum=Hollow darkness=80 density=35 evolution=40 motion=35 harmonic=55 sub=30 air=15 abyss=45 metal=55 metal_kind=Bell events=50 event_kind=Chimes event_rate=20_s key=D scale=Phrygian cutoff=1800 space=85 size=100 decay=28_s attack=7_s release=18_s
+
+== eye-of-the-storm | Eye of the Storm | Storm
+# Storm and Void: the weather builds to a peak, then drops into an empty calm.
+spectrum=Stretched darkness=60 density=65 evolution=60 motion=55 harmonic=65 sub=45 air=35 weather=70 strings=30 grain=25 abyss=30 events=40 event_kind=Hits event_rate=20_s arc=Storm_and_Void arc_len=10_min cutoff=3000 space=70 size=85 decay=18_s attack=4_s release=12_s
+== black-rain | Black Rain | Storm
+# Rain on a dead city and a sooty drone beneath it.
+spectrum=Harmonic darkness=75 density=55 evolution=50 motion=40 harmonic=60 sub=40 air=20 weather=60 texture=35 metal=10 metal_kind=Rust cutoff=2200 space=60 size=75 decay=14_s attack=5_s release=12_s
+== thunder-far-off | Thunder Far Off | Storm
+# A heavy calm before the storm, thunder rolling somewhere behind the hills.
+spectrum=Organum darkness=70 density=45 evolution=45 motion=35 harmonic=65 sub=35 air=25 weather=45 events=45 event_kind=Hits event_rate=30_s cutoff=2600 space=80 size=95 decay=25_s distance=80 attack=7_s release=16_s
+== gale-over-graves | Gale Over Graves | Storm
+# A gale tearing across a graveyard; voices in the wind, nothing else.
+spectrum=Choir darkness=55 density=40 evolution=65 motion=70 harmonic=40 sub=20 air=60 air_tune=0 choir=40 weather=55 cutoff=4500 space=60 size=70 decay=12_s attack=5_s release=10_s
+
+== rotten-reels | Rotten Reels | Ruins
+# A drone recorded long ago, played from a tape that is falling apart.
+spectrum=Harmonic darkness=60 density=60 evolution=50 motion=35 harmonic=80 sub=35 air=20 wear=90 texture=25 metal=10 cutoff=3500 space=55 size=70 decay=12_s attack=4_s release=10_s
+== forgotten-tape | Forgotten Tape | Ruins
+# A choir on a cassette found in an attic, eroding as it plays.
+spectrum=Choir darkness=55 density=50 evolution=45 motion=30 harmonic=50 sub=25 air=15 choir=60 wear=70 cutoff=4200 space=50 size=65 decay=10_s distance=40 attack=4_s release=10_s
+== dust-of-hymns | Dust of Hymns | Ruins
+# An organ hymn ground to dust: grains, gaps and a long Descent.
+spectrum=Organum darkness=65 density=60 evolution=55 motion=35 harmonic=70 sub=35 air=25 grain=45 wear=55 texture=30 arc=Descent arc_len=10_min cutoff=2800 space=70 size=85 decay=18_s attack=5_s release=14_s
+== memory-erosion | Memory Erosion | Ruins
+# Strings and a far choir, eaten slowly by time; Long Night over half an hour.
+spectrum=Hollow darkness=70 density=45 evolution=50 motion=40 harmonic=55 sub=30 air=20 strings=40 choir=35 wear=60 arc=Long_Night arc_len=30_min cutoff=2600 space=75 size=90 decay=22_s distance=65 attack=8_s release=18_s

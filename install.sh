@@ -3,7 +3,8 @@
 # tree with cargo and installs them for the current user, in the folders
 # every Linux DAW scans: ~/.clap, ~/.vst3 and ~/.lv2, plus the
 # `nirux-audio` command and the apps (NIRUMASTERLAB, NIRUDAMB,
-# NIRU 4T DARKNESS and NIRUPULSE) in ~/.local/bin (each with a desktop entry and an icon).
+# NIRU 4T DARKNESS, NIRUPULSE and NIRUDRONE) in ~/.local/bin (each with a
+# desktop entry and an icon).
 #
 # It also installs the external plugins (third-party, not NIRUX code; see
 # nirux-audio external list): NIRUX_AUDIO_EXTERNAL=off skips them.
@@ -234,7 +235,7 @@ if [[ -d "$STAGE/bin" ]]; then
   done
 fi
 
-# Apps (NIRUMASTERLAB, NIRUDAMB, NIRU 4T DARKNESS, NIRUPULSE): the program in ~/.local/bin, a desktop entry and
+# Apps (NIRUMASTERLAB, NIRUDAMB, NIRU 4T DARKNESS, NIRUPULSE, NIRUDRONE): the program in ~/.local/bin, a desktop entry and
 # an icon, so it is in the application menu and the NIRUX launcher.
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
 mkdir -p "$BIN"

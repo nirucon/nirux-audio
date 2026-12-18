@@ -1,0 +1,28 @@
+# A bell at the bottom of the sea, rung by the current, in a dark key.
+name = "The Drowned Bell"
+category = "Abyss"
+
+[params]
+spectrum = "Hollow"
+darkness = 80
+density = 35
+evolution = 40
+motion = 35
+harmonic = 55
+sub = 30
+air = 15
+abyss = 45
+metal = 55
+metal_kind = "Bell"
+events = 50
+event_kind = "Chimes"
+event_rate = "20 s"
+key = "D"
+scale = "Phrygian"
+cutoff = 1800
+space = 85
+size = 100
+decay = "28 s"
+attack = "7 s"
+release = "18 s"
+output = -0.4

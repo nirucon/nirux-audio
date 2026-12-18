@@ -1,0 +1,28 @@
+# A closed plant at night: machine hum, rusted metal and gaps in the power.
+name = "Dead Factory"
+category = "Industrial"
+
+[params]
+spectrum = "Stretched"
+darkness = 70
+density = 70
+evolution = 40
+motion = 20
+harmonic = 75
+sub = 50
+air = 20
+metal = 40
+metal_kind = "Rust"
+wear = 40
+events = 35
+event_kind = "Hits"
+event_rate = "20 s"
+cutoff = 2400
+resonance = 40
+drive = 40
+space = 50
+size = 70
+decay = "10 s"
+attack = "3 s"
+release = "8 s"
+output = -6.0

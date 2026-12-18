@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=NIRUDRONE
+GenericName=Generative Drones
+Comment=Hold a key and a dark drone lives on its own, or press PLAY for a whole piece
+Exec=@BIN@/nirudrone
+Icon=nirudrone
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+Keywords=drone;ambient;dark;generative;instrument;synthesizer;MIDI;
+StartupWMClass=nirudrone

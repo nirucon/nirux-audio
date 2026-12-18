@@ -1,0 +1,24 @@
+# A choir of the dead under a stone vault, with the organ's fifths below.
+name = "Requiem Vault"
+category = "Cathedral"
+
+[params]
+spectrum = "Organum"
+darkness = 55
+density = 65
+evolution = 45
+motion = 30
+harmonic = 60
+sub = 30
+air = 15
+air_tune = 80
+choir = 75
+metal = 10
+metal_kind = "Bell"
+cutoff = 5500
+space = 80
+size = 100
+decay = "24 s"
+attack = "6 s"
+release = "14 s"
+output = -0.3

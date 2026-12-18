@@ -10,9 +10,12 @@
 //! size, live or offline, renders the same samples.
 // The layers walk small parallel arrays by partial and mode index.
 #![allow(clippy::needless_range_loop)]
+use super::arc::{self, ArcNow};
 use super::dsp::*;
 use super::fx::{Effects, FxParams, MAX_SLICE};
 use super::params::*;
+use super::scale;
+use super::sources::{Sources, SrcCtl};
 use crate::dsp::db_to_gain;
 use crate::plugin::{Note, NoteKind, Transport};
 
@@ -107,7 +110,7 @@ static SPECTRA_TABLE: [Spectrum; 5] = [
         cents: [0.0; NP],
     },
 ];
-const CHOIR: usize = 4;
+const CHOIR_SPECTRUM: usize = 4;
 
 /// Metal mode ratios (to twice the note) and ring time (seconds).
 const METAL_RATIOS: [[f32; NM]; 3] = [
@@ -183,6 +186,12 @@ pub struct Voice {
     nmodes: usize,
     tuned: (f32, usize, u32),
     pub f0: f32,
+    /// 2.0: an extra gain (the Arc's generated voice fades by it; 1 for
+    /// played notes), a pitch offset in semitones that glides to 0, and
+    /// whether the engine made the note itself (no sub under it).
+    pub ext: f32,
+    pub pitch_off: f32,
+    pub generated: bool,
 }
 
 impl Voice {
@@ -238,6 +247,9 @@ impl Voice {
             nmodes: 0,
             tuned: (0.0, usize::MAX, 0),
             f0: 0.0,
+            ext: 1.0,
+            pitch_off: 0.0,
+            generated: false,
         }
     }
 
@@ -404,6 +416,26 @@ pub struct Life {
     pub swell: f32,
     pub tide: f32,
     pub bright: f32,
+    // ---- 2.0
+    /// Recent level of the new sources (grain, choir, abyss, strings,
+    /// weather), RMS.
+    pub xlayers: [f32; 5],
+    xsq: [f32; 5],
+    /// The Arc: form (0 off), where it is and how long (seconds), the next
+    /// named moment (-1 none) and whether the piece is over.
+    pub arc_form: usize,
+    pub arc_secs: f32,
+    pub arc_len: f32,
+    pub arc_next: i32,
+    pub arc_done: bool,
+    /// The key and scale in use (root 0..11, index into `scale::STEPS`)
+    /// and whether each follows the held notes.
+    pub key_root: u8,
+    pub key_scale: usize,
+    pub key_follow: bool,
+    pub scale_follow: bool,
+    /// How frozen the life is (0..1).
+    pub freeze: f32,
 }
 
 pub struct Engine {
@@ -463,6 +495,33 @@ pub struct Engine {
     fx: Option<Effects>,
     far: [[f32; MAX_SLICE]; 2],
     pub tail_s: f32,
+    /// The output stage's settings, set at each control update (so they
+    /// move at the same samples whatever the block size).
+    out_now: OutStage,
+    // ---- 2.0 (all neutral with the 1.x settings)
+    /// The Arc's generated voice (a fifth that glides in and moves).
+    pub gen: Voice,
+    src: Option<Sources>,
+    /// Random choices of the 2.0 parts (never the 1.x life's).
+    xrng: Rng,
+    pressure: f32,
+    freeze_v: f32,
+    arc_clock: f64,
+    arc_now: ArcNow,
+    arc_form: usize,
+    /// Gain on the dry drone (the Arc's level and silences, Decay's gaps):
+    /// now, per sample step, and the smoothed target.
+    dry_g: f32,
+    dry_d: f32,
+    dry_s: f32,
+    erode: Walk,
+    gap_left: f32,
+    follow_root: u8,
+    follow_scale: usize,
+    held_seen: u128,
+    mask: u16,
+    root: u8,
+    sub_shift: f32,
 }
 
 #[inline]
@@ -480,14 +539,14 @@ fn note_hz(semis: f32) -> f32 {
 
 impl Engine {
     pub fn new(sr: f32) -> Self {
-        Engine::new_inner(sr, Some(Effects::new(sr)))
+        Engine::new_inner(sr, Some(Effects::new(sr)), Some(Sources::new(sr)))
     }
 
     /// An engine without its own effects (no tape, age, width or space):
     /// for a host instrument that has its own. The output level still
     /// applies, and distant events are mixed in dry at half level.
     pub fn new_dry(sr: f32) -> Self {
-        Engine::new_inner(sr, None)
+        Engine::new_inner(sr, None, Some(Sources::new(sr)))
     }
 
     pub fn sample_rate(&self) -> f32 {
@@ -501,10 +560,14 @@ impl Engine {
         if let Some(f) = fx.as_mut() {
             f.reset();
         }
-        *self = Engine::new_inner(self.sr, fx);
+        let mut src = self.src.take();
+        if let Some(s) = src.as_mut() {
+            s.reset(1);
+        }
+        *self = Engine::new_inner(self.sr, fx, src);
     }
 
-    fn new_inner(sr: f32, fx: Option<Effects>) -> Self {
+    fn new_inner(sr: f32, fx: Option<Effects>, src: Option<Sources>) -> Self {
         let mut rng = Rng::new(1);
         let w = Walk::new(&mut rng);
         Engine {
@@ -567,10 +630,46 @@ impl Engine {
                 swell: 0.0,
                 tide: 0.0,
                 bright: 0.0,
+                xlayers: [0.0; 5],
+                xsq: [0.0; 5],
+                arc_form: 0,
+                arc_secs: 0.0,
+                arc_len: 0.0,
+                arc_next: -1,
+                arc_done: false,
+                key_root: 2,
+                key_scale: 0,
+                key_follow: true,
+                scale_follow: true,
+                freeze: 0.0,
             },
             fx,
             far: [[0.0; MAX_SLICE]; 2],
+            out_now: OutStage::default(),
             tail_s: 0.0,
+            gen: {
+                let mut v = Voice::new();
+                v.generated = true;
+                v
+            },
+            src,
+            xrng: Rng::new(3),
+            pressure: 0.0,
+            freeze_v: 0.0,
+            arc_clock: 0.0,
+            arc_now: ArcNow::default(),
+            arc_form: 0,
+            dry_g: 1.0,
+            dry_d: 0.0,
+            dry_s: 1.0,
+            erode: w,
+            gap_left: 0.0,
+            follow_root: 2,
+            follow_scale: 0,
+            held_seen: 0,
+            mask: scale::mask(2, 0),
+            root: 2,
+            sub_shift: 1.0,
         }
     }
 
@@ -603,6 +702,13 @@ impl Engine {
             *x = 1.0 + k as f32 * 0.9 + 0.8 * rng.unit();
         }
         self.rust = r;
+        // The 2.0 parts have their own generators: the 1.x life above is
+        // untouched.
+        self.xrng = Rng::new(seed.wrapping_mul(0x27d4_eb2f) ^ 0x1656_67b1);
+        self.erode = Walk::new(&mut self.xrng);
+        if let Some(s) = self.src.as_mut() {
+            s.reset(seed);
+        }
     }
 
     fn frame(v: &[f32]) -> Frame {
@@ -660,7 +766,11 @@ impl Engine {
                 }
             }
             NoteKind::Bend(b) => self.bend_target = 2.0 * b.clamp(-1.0, 1.0),
-            NoteKind::Pressure(_) | NoteKind::PolyPressure { .. } | NoteKind::Program(_) => {}
+            // 2.0: aftertouch adds Motion, the mod wheel Darkness.
+            NoteKind::Pressure(x) | NoteKind::PolyPressure { value: x, .. } => {
+                self.pressure = x.clamp(0.0, 1.0)
+            }
+            NoteKind::Program(_) => {}
             NoteKind::Cc(1, x) => self.wheel = x.clamp(0.0, 1.0),
             NoteKind::Cc(64, x) => {
                 let on = x >= 0.5;
@@ -697,6 +807,7 @@ impl Engine {
             self.bend,
             self.bend_target,
             self.want_seed,
+            self.pressure,
         );
         self.reset();
         (
@@ -706,6 +817,7 @@ impl Engine {
             self.bend,
             self.bend_target,
             self.want_seed,
+            self.pressure,
         ) = keep;
         self.bend = self.bend_target;
         self.reseed(self.want_seed);
@@ -713,7 +825,17 @@ impl Engine {
     }
 
     pub fn idle(&self) -> bool {
-        !self.voices.iter().any(|v| v.active) && !self.hit_on && self.counter >= self.silent_at
+        !self.voices.iter().any(|v| v.active)
+            && !self.hit_on
+            && self.counter >= self.silent_at
+            && !self.gen.active
+            && !self.src.as_ref().is_some_and(|s| s.busy())
+    }
+
+    /// Start the Arc from its beginning (the standalone app's PLAY).
+    pub fn arc_restart(&mut self) {
+        self.arc_clock = 0.0;
+        self.life.arc_done = false;
     }
 
     fn note_on(&mut self, key: u8, vel: f32) {
@@ -785,8 +907,206 @@ impl Engine {
 
     // ---------------------------------------------------------- control
 
+    /// The parameters as the 1.x engine reads them: the 2.0 macros, the
+    /// Arc, the layer switches, the mod wheel and aftertouch folded into
+    /// the 1.x values. With the 2.0 parameters at their defaults (and no
+    /// wheel, aftertouch or Arc) this is the values unchanged, bit for bit.
+    pub fn resolve(&self, values: &[f32]) -> [f32; COUNT] {
+        let mut v = [0.0f32; COUNT];
+        for (i, x) in v.iter_mut().enumerate() {
+            *x = values.get(i).copied().unwrap_or(PARAMS[i].default);
+        }
+        let up = |v: &mut [f32; COUNT], i: usize, amount: f32| {
+            v[i] += (PARAMS[i].max - v[i]) * amount.clamp(0.0, 1.0);
+        };
+        if self.wheel > 0.0 {
+            up(&mut v, DARKNESS, self.wheel);
+        }
+        if self.pressure > 0.0 {
+            up(&mut v, MOTION, self.pressure);
+        }
+        let tex = v[TEXTURE] * 0.01;
+        if tex > 0.0 {
+            up(&mut v, DRIVE, 0.5 * tex);
+            v[AIR] = (v[AIR] * (1.0 + 0.6 * tex)).min(100.0);
+        }
+        let wear = v[WEAR] * 0.01;
+        if wear > 0.0 {
+            up(&mut v, AGE, 0.85 * wear);
+        }
+        if v[DISTANCE] != 50.0 {
+            let x = (v[DISTANCE] - 50.0) / 50.0;
+            if x > 0.0 {
+                up(&mut v, SPACE, 0.85 * x);
+                up(&mut v, SIZE, 0.7 * x);
+                v[DECAY] = (v[DECAY] * (1.0 + 0.8 * x)).min(30000.0);
+                v[CUTOFF] = (v[CUTOFF] * (-0.8 * x).exp2()).max(80.0);
+            } else {
+                v[SPACE] *= 1.0 + x;
+                v[SIZE] *= 1.0 + 0.5 * x;
+                v[CUTOFF] = (v[CUTOFF] * (-0.3 * x).exp2()).min(18000.0);
+            }
+        }
+        for (on, lvl) in [
+            (HARMONIC_ON, HARMONIC),
+            (SUB_ON, SUB),
+            (AIR_ON, AIR),
+            (METAL_ON, METAL),
+            (GRAIN_ON, GRAIN),
+            (CHOIR_ON, CHOIR),
+            (ABYSS_ON, ABYSS),
+            (STRINGS_ON, STRINGS),
+            (WEATHER_ON, WEATHER),
+        ] {
+            if v[on] < 0.5 {
+                v[lvl] = 0.0;
+            }
+        }
+        if v[GRAIN_ON] >= 0.5 && tex > 0.0 {
+            v[GRAIN] = (v[GRAIN] + 55.0 * tex).min(100.0);
+        }
+        if self.arc_form > 0 {
+            let a = &self.arc_now;
+            let l = &a.lanes;
+            let b = l[arc::L_BRIGHT];
+            v[CUTOFF] = (v[CUTOFF] * b.exp2()).clamp(80.0, 18000.0);
+            v[DARKNESS] = (v[DARKNESS] - 22.0 * b).clamp(0.0, 100.0);
+            v[MOTION] = (v[MOTION] + 100.0 * l[arc::L_MOTION]).clamp(0.0, 100.0);
+            v[SPACE] = (v[SPACE] + 100.0 * l[arc::L_SPACE]).clamp(0.0, 100.0);
+            let ev = l[arc::L_EVENTS].max(0.05);
+            v[EVENT_RATE] = (v[EVENT_RATE] / ev).clamp(2000.0, 120000.0);
+            let br = a.breath;
+            for (lvl, lane, breathes) in [
+                (HARMONIC, arc::L_HARM, true),
+                (SUB, arc::L_SUB, false),
+                (AIR, arc::L_AIR, true),
+                (METAL, arc::L_METAL, true),
+                (GRAIN, arc::L_GRAIN, true),
+                (CHOIR, arc::L_CHOIR, true),
+                (ABYSS, arc::L_ABYSS, false),
+                (STRINGS, arc::L_STRINGS, true),
+                (WEATHER, arc::L_WEATHER, false),
+            ] {
+                let g = l[lane] * if breathes { br } else { 1.0 };
+                v[lvl] = (v[lvl] * g).clamp(0.0, 100.0);
+            }
+        }
+        v
+    }
+
+    /// The Arc's position (seconds) and length at `at` samples into the
+    /// block: the host's song position while it plays, else the time
+    /// since the drone started.
+    fn arc_time(&mut self, values: &[f32], t: &Transport, at: usize, dt: f32) -> (f32, f32) {
+        let bars =
+            ARC_BAR_VAL[(values[ARC_BARS].round().max(0.0) as usize).min(ARC_BAR_VAL.len() - 1)];
+        let bpm = t.bpm();
+        let len = if bars > 0.0 {
+            (bars * t.bar_beats() * 60.0 / bpm) as f32
+        } else {
+            60.0 * ARC_MINUTES_VAL
+                [(values[ARC_LEN].round().max(0.0) as usize).min(ARC_MINUTES_VAL.len() - 1)]
+        };
+        match t.beats {
+            Some(b) if t.playing => {
+                let beat = b + at as f64 / self.sr as f64 * bpm / 60.0;
+                // On the sample (so any block size gives the same Arc).
+                let s = (beat * 60.0 / bpm * self.sr as f64).round().max(0.0);
+                self.arc_clock = s / self.sr as f64;
+            }
+            _ => self.arc_clock += dt as f64,
+        }
+        (self.arc_clock as f32, len)
+    }
+
+    /// The key: the set one, else followed from the held notes.
+    fn follow_key(&mut self, values: &[f32]) {
+        let mut held: u128 = 0;
+        let mut low: Option<u8> = None;
+        for v in self.voices.iter().filter(|v| v.active && v.gate) {
+            held |= 1u128 << (v.key & 127);
+            low = Some(low.map_or(v.key, |l: u8| l.min(v.key)));
+        }
+        if held != self.held_seen {
+            self.held_seen = held;
+            if let Some(lo) = low {
+                self.follow_root = lo % 12;
+                let mut rel = 0u16;
+                for k in 0..128u32 {
+                    if held & (1u128 << k) != 0 {
+                        rel |= 1 << ((k + 12 - lo as u32 % 12) % 12);
+                    }
+                }
+                if let Some(s) = scale::guess(rel) {
+                    self.follow_scale = s;
+                }
+            }
+        }
+        let key = values[KEY].round() as usize;
+        let sc = values[SCALE].round() as usize;
+        self.root = if key > 0 {
+            (key - 1).min(11) as u8
+        } else {
+            self.follow_root
+        };
+        let scale = if sc > 0 {
+            (sc - 1).min(scale::STEPS.len() - 1)
+        } else {
+            self.follow_scale
+        };
+        self.mask = scale::mask(self.root, scale);
+        let l = &mut self.life;
+        l.key_root = self.root;
+        l.key_scale = scale;
+        l.key_follow = key == 0;
+        l.scale_follow = sc == 0;
+    }
+
     /// The control update at `at` samples into the block.
-    fn control(&mut self, values: &[f32], t: &Transport, at: usize) {
+    fn control(&mut self, raw: &[f32], t: &Transport, at: usize) {
+        let dt = CTL as f32 * self.inv_sr;
+        // ---- 2.0: the Arc, the key, the freeze; then the values the
+        // 1.x engine reads.
+        let form = (raw[ARC].round().max(0.0) as usize).min(arc::FORMS.len());
+        self.arc_form = form;
+        if form > 0 {
+            let (secs, len) = self.arc_time(raw, t, at, dt);
+            self.arc_now = arc::at(form - 1, self.seed, secs, len);
+            let l = &mut self.life;
+            l.arc_secs = secs;
+            l.arc_len = len;
+            l.arc_next = self.arc_now.next.map_or(-1, |n| n as i32);
+            l.arc_done = secs >= len;
+        } else {
+            self.arc_now = ArcNow::default();
+            self.life.arc_next = -1;
+        }
+        self.life.arc_form = form;
+        self.follow_key(raw);
+        let freeze_t = if raw[FREEZE] >= 0.5 || self.sustain {
+            1.0
+        } else if form > 0 {
+            self.arc_now.lanes[arc::L_FREEZE].clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if freeze_t > 0.0 || self.freeze_v > 0.0 {
+            self.freeze_v += (freeze_t - self.freeze_v) * (1.0 - (-dt / 0.4).exp());
+            if freeze_t == 0.0 && self.freeze_v < 1e-3 {
+                self.freeze_v = 0.0;
+            }
+        }
+        self.life.freeze = self.freeze_v;
+        // The walks' time step: still while frozen.
+        let wdt = if self.freeze_v > 0.0 {
+            dt * (1.0 - self.freeze_v)
+        } else {
+            dt
+        };
+        let resolved = self.resolve(raw);
+        let values = &resolved[..];
+        self.out_now = OutStage::of(values);
+
         let fr = Engine::frame(values);
         self.fr = fr;
         let hold = values[HOLD] >= 0.5;
@@ -796,22 +1116,21 @@ impl Engine {
         }
         self.hold = hold;
         let sr = self.sr;
-        let dt = CTL as f32 * self.inv_sr;
         self.bend += (self.bend_target - self.bend) * 0.15;
 
         // ---- global walks
         let e = fr.evo;
         let slow = 120.0 - 100.0 * e;
         let rng = &mut self.rng;
-        let bright = self.bright.step(rng, dt, slow) * 2.0 - 1.0;
+        let bright = self.bright.step(rng, wdt, slow) * 2.0 - 1.0;
         for k in 0..4 {
-            let w = self.layer_walk[k].step(rng, dt, slow * (0.8 + 0.15 * k as f32));
+            let w = self.layer_walk[k].step(rng, wdt, slow * (0.8 + 0.15 * k as f32));
             self.layer_g[k] = db_to_gain(e * 6.0 * (2.0 * w - 1.0));
         }
-        let wind_w = self.wind_walk.step(rng, dt, 14.0 - 8.0 * e);
-        let gust = self.gust.step(rng, dt, 5.0 - 3.0 * e);
-        let fa = self.formant[0].step(rng, dt, 9.0 - 6.0 * e);
-        let fb = self.formant[1].step(rng, dt, 11.0 - 7.0 * e);
+        let wind_w = self.wind_walk.step(rng, wdt, 14.0 - 8.0 * e);
+        let gust = self.gust.step(rng, wdt, 5.0 - 3.0 * e);
+        let fa = self.formant[0].step(rng, wdt, 9.0 - 6.0 * e);
+        let fb = self.formant[1].step(rng, wdt, 11.0 - 7.0 * e);
         self.f1 = 280.0 * (fa * 1.6).exp2();
         self.f2 = 800.0 * (fb * 1.6).exp2();
 
@@ -828,7 +1147,7 @@ impl Engine {
                 } else {
                     self.tide_period
                 };
-                self.tide_ph += (dt / period.max(0.5)) as f64;
+                self.tide_ph += (wdt / period.max(0.5)) as f64;
                 if self.tide_ph >= 1.0 {
                     self.tide_ph -= 1.0;
                     // A new length each cycle, so the tide never repeats.
@@ -845,14 +1164,14 @@ impl Engine {
             if self.next_event < 0.0 {
                 self.next_event = 1.0 + self.rng.exp_time(fr.event_mean * 0.6);
             }
-            self.next_event -= dt;
+            self.next_event -= wdt;
             if self.next_event <= 0.0 {
-                self.fire_event(&fr);
+                self.fire_event(&fr, raw);
                 self.next_event = (self.rng.exp_time(fr.event_mean)).max(0.3 * fr.event_mean);
             }
         }
         self.swell.step(dt);
-        let swell = (self.swell.v + self.wheel).min(1.0);
+        let swell = self.swell.v.min(1.0);
         self.life.last_event_age += dt;
 
         // ---- the voices (those that went quiet are done)
@@ -862,9 +1181,28 @@ impl Engine {
                 v.stolen = false;
             }
         }
+        if self.gen.active && self.gen.quiet() {
+            self.gen.active = false;
+            self.gen.stolen = false;
+        }
         let fx = fx_params(values);
         self.tail_s = fr.release_s + Effects::tail_s(&fx) + METAL_RING[fr.metal_kind] + 3.0;
-        if self.hit_on || self.voices.iter().any(|v| v.active) {
+        let x_levels = [
+            values[GRAIN],
+            values[CHOIR],
+            values[ABYSS],
+            values[STRINGS],
+            values[WEATHER],
+        ];
+        if values[WEATHER] > 0.0 {
+            // Far thunder and the scale chimes ring longer.
+            self.tail_s = self.tail_s.max(fr.release_s + Effects::tail_s(&fx) + 12.0);
+        }
+        if self.hit_on
+            || self.voices.iter().any(|v| v.active)
+            || self.gen.active
+            || self.src.as_ref().is_some_and(|s| s.busy())
+        {
             self.silent_at = self.counter + (self.tail_s * sr) as u64;
         }
         let lowest = self
@@ -880,6 +1218,24 @@ impl Engine {
                     .map(|v| v.key)
                     .min()
             });
+        // ---- 2.0: the sub's step down and the generated voice.
+        if form > 0 {
+            let l = &self.arc_now.lanes;
+            let drop = l[arc::L_DROP].clamp(0.0, 1.0);
+            self.sub_shift = match lowest {
+                Some(lo) if drop > 0.0 => {
+                    let below = scale::step_below(lo as i32, self.mask) - lo as i32;
+                    (drop * below as f32 / 12.0).exp2()
+                }
+                _ => 1.0,
+            };
+            self.arc_voice(lowest, dt);
+        } else {
+            self.sub_shift = 1.0;
+            if self.gen.active && self.gen.gate {
+                self.gen.release();
+            }
+        }
         let g = GlobalCtl {
             fr,
             bend: self.bend,
@@ -892,6 +1248,8 @@ impl Engine {
             rust: self.rust,
             lowest,
             dt,
+            wdt,
+            sub_shift: self.sub_shift,
             sr,
         };
         let mut act = 0.0f32;
@@ -900,6 +1258,81 @@ impl Engine {
             act += v.gain * (0.55 + 0.45 * v.vel);
         }
         self.activity = act.min(1.0);
+        if self.gen.active {
+            self.gen.control(&g);
+        }
+
+        // ---- 2.0: the new sources
+        let lvl = |x: f32| (x * 0.01).max(0.0).powf(1.5);
+        let live = x_levels.iter().any(|x| *x > 0.0) || self.src.as_ref().is_some_and(|s| s.busy());
+        if live {
+            let mut vs = [(false, false, 0.0f32, 0.0f32, 0u64); NV];
+            for (k, v) in self.voices.iter().enumerate() {
+                vs[k] = (
+                    v.active,
+                    v.gate,
+                    v.f0,
+                    v.gain * (0.55 + 0.45 * v.vel),
+                    v.order,
+                );
+            }
+            let low = lowest.and_then(|lo| {
+                self.voices
+                    .iter()
+                    .find(|v| v.active && v.key == lo)
+                    .map(|v| (v.f0 * self.sub_shift, v.gain))
+            });
+            let sc = SrcCtl {
+                grain: lvl(x_levels[0]),
+                choir: lvl(x_levels[1]),
+                abyss: lvl(x_levels[2]),
+                strings: lvl(x_levels[3]),
+                weather: lvl(x_levels[4]),
+                dark: fr.dark,
+                motion: fr.motion,
+                evo: fr.evo,
+                wear: values[WEAR] * 0.01,
+                wdt,
+                f1: self.f1,
+                f2: self.f2,
+                voices: &vs,
+                low,
+            };
+            if let Some(s) = self.src.as_mut() {
+                s.control(&sc, CTL as f32);
+            }
+        }
+
+        // ---- 2.0: the dry drone's gain (the Arc's level and silences,
+        // Decay's erosion and tape gaps)
+        let wear = values[WEAR] * 0.01;
+        let mut target = 1.0f32;
+        if form > 0 {
+            target = db_to_gain(self.arc_now.lanes[arc::L_LEVEL]) * self.arc_now.voice;
+        }
+        if wear > 0.0 {
+            let e = self.erode.step(&mut self.xrng, wdt, 14.0 - 8.0 * fr.evo);
+            let dip = ((e - 0.6) / 0.3).clamp(0.0, 1.0);
+            target *= 1.0 - 0.85 * wear * dip * dip * (3.0 - 2.0 * dip);
+            if self.gap_left > 0.0 {
+                self.gap_left -= dt;
+                target *= 1.0 - 0.95 * wear;
+            } else if self.xrng.unit() < wear * wear * dt / 3.0 {
+                self.gap_left = 0.06 + 0.34 * self.xrng.unit();
+            }
+        }
+        if target != 1.0 || self.dry_s != 1.0 || self.dry_g != 1.0 {
+            self.dry_s += (target - self.dry_s) * 0.18;
+            if (self.dry_s - 1.0).abs() < 1e-5 && target == 1.0 {
+                self.dry_s = 1.0;
+                if (self.dry_g - 1.0).abs() < 1e-4 {
+                    self.dry_g = 1.0;
+                }
+            }
+            self.dry_d = (self.dry_s - self.dry_g) / CTL as f32;
+        } else {
+            self.dry_d = 0.0;
+        }
 
         // ---- filter
         let oct = bright * e * 0.8 + tide * 0.8 + swell * 1.5 - (fr.dark - 0.5) * 0.6;
@@ -939,6 +1372,51 @@ impl Engine {
         }
     }
 
+    /// The Arc's generated voice: a note on the scale over the lowest held
+    /// note (a fifth, or where the form moves it) that fades in and out
+    /// with the form and glides when it moves.
+    fn arc_voice(&mut self, lowest: Option<u8>, dt: f32) {
+        let l = &self.arc_now.lanes;
+        let amount = l[arc::L_FIFTH].clamp(0.0, 1.0);
+        let held = self.voices.iter().any(|v| v.active && v.gate && !v.stolen);
+        match lowest {
+            Some(lo) if amount > 0.005 && held => {
+                let want = scale::snap(lo as i32 + l[arc::L_GEN].round() as i32, self.mask)
+                    .clamp(0, 127) as u8;
+                let g = &mut self.gen;
+                let seed = self.seed.wrapping_mul(0x9e37_79b9) ^ 0x0bad_5eed;
+                if !g.active {
+                    g.pitch_off = 0.0;
+                    g.start(want, 0.8, seed, 1);
+                } else if !g.gate {
+                    // Fading: take it again (gliding when it moved).
+                    if want != g.key {
+                        g.pitch_off += g.key as f32 - want as f32;
+                        g.key = want;
+                    }
+                    g.start(want, 0.8, seed, 1);
+                } else if want != g.key {
+                    g.pitch_off += g.key as f32 - want as f32;
+                    g.key = want;
+                }
+                g.ext = amount * 0.8;
+            }
+            _ => {
+                if self.gen.active && self.gen.gate {
+                    self.gen.release();
+                }
+            }
+        }
+        // Glide over about three seconds.
+        let g = &mut self.gen;
+        if g.pitch_off != 0.0 {
+            g.pitch_off *= (-dt / 1.0).exp();
+            if g.pitch_off.abs() < 1e-3 {
+                g.pitch_off = 0.0;
+            }
+        }
+    }
+
     fn push_history(&mut self) {
         let l = &mut self.life;
         let h = (l.head + 1) % 64;
@@ -964,7 +1442,9 @@ impl Engine {
         l.head = h;
     }
 
-    fn fire_event(&mut self, fr: &Frame) {
+    fn fire_event(&mut self, fr: &Frame, raw: &[f32]) {
+        // 2.0: with an Arc or a set key or scale, chimes ring on the scale.
+        let scaled = self.arc_form > 0 || raw[KEY] >= 0.5 || raw[SCALE] >= 0.5;
         let kind = match fr.event_kind {
             1 => 1,
             2 => 2,
@@ -1007,6 +1487,19 @@ impl Engine {
                 h.ndec = 10f32.powf(-3.0 / (0.25 * self.sr));
                 h.pan = rng.bi() * 0.6;
                 self.hit_on = true;
+            }
+            2 if scaled => {
+                let steps = scale::STEPS[self.life.key_scale.min(scale::STEPS.len() - 1)];
+                let strikes = 1 + (rng.unit() * 2.99) as usize;
+                for _ in 0..strikes {
+                    let k = ((rng.unit() * steps.len() as f32) as usize).min(steps.len() - 1);
+                    let oct = if rng.unit() < 0.4 { 84 } else { 72 };
+                    let note = oct + self.root as i32 + steps[k] as i32;
+                    let amp = fr.events * (0.4 + 0.6 * rng.unit());
+                    if let Some(s) = self.src.as_mut() {
+                        s.chime(note_hz(note as f32), amp);
+                    }
+                }
             }
             2 => {
                 let n = self.voices.iter().filter(|v| v.active && v.gate).count();
@@ -1054,6 +1547,9 @@ impl Engine {
         for v in self.voices.iter_mut().filter(|v| v.active) {
             v.render(l, r, &mut sq);
         }
+        if self.gen.active {
+            self.gen.render(l, r, &mut sq);
+        }
         // The global wind.
         if self.wind_on {
             let c = self.wind_c;
@@ -1069,6 +1565,17 @@ impl Engine {
                 l[i] += y[0] + BLEND * y[1];
                 r[i] += y[1] + BLEND * y[0];
                 sq[2] += 0.5 * (y[0] * y[0] + y[1] * y[1]);
+            }
+        }
+        // 2.0: grains, choir, abyss, strings, weather and the chimes.
+        if let Some(s) = self.src.as_mut() {
+            if s.busy() {
+                let [fl, fr] = &mut self.far;
+                s.render(l, r, &mut fl[pos..pos + n], &mut fr[pos..pos + n]);
+                for k in 0..5 {
+                    self.life.xsq[k] += s.sq[k];
+                    s.sq[k] = 0.0;
+                }
             }
         }
         // The filter.
@@ -1096,6 +1603,20 @@ impl Engine {
                 sq[4] += y * y;
             }
         }
+        // 2.0: the dry drone's gain (the Arc's level and silences, gaps).
+        if self.dry_d != 0.0 || self.dry_g != 1.0 {
+            for i in 0..n {
+                self.dry_g += self.dry_d;
+                let g = self.dry_g.max(0.0);
+                l[i] *= g;
+                r[i] *= g;
+                self.far[0][pos + i] *= g;
+                self.far[1][pos + i] *= g;
+            }
+            if self.dry_d == 0.0 && (self.dry_g - 1.0).abs() < 1e-6 {
+                self.dry_g = 1.0;
+            }
+        }
         for k in 0..5 {
             self.life.sq[k] += sq[k];
         }
@@ -1111,12 +1632,6 @@ impl Engine {
         r: &mut [f32],
     ) {
         let n = l.len().min(r.len());
-        let fx = fx_params(values);
-        let space = values[SPACE] * 0.01;
-        let width = values[WIDTH] * 0.01;
-        let out = db_to_gain(values[OUTPUT] + OUT_TRIM_DB);
-        let dry = 1.0 - 0.35 * space;
-        let far_dry = 0.3 + 0.7 * (1.0 - space);
         let seed = values[SEED].round() as u32 + 1;
         self.want_seed = seed;
         if seed != self.seed {
@@ -1134,6 +1649,10 @@ impl Engine {
             sl.fill(0.0);
             sr.fill(0.0);
             let mut pos = 0;
+            // The output stage runs on the part rendered since its settings
+            // last changed.
+            let mut cur = self.out_now;
+            let mut done = 0;
             while pos < len {
                 // A note out of silence starts a new slice, so the effects
                 // restart exactly on its sample.
@@ -1153,6 +1672,19 @@ impl Engine {
                 if self.ctl_left == 0 {
                     self.control(values, t, start + pos);
                     self.ctl_left = CTL;
+                    if self.out_now != cur {
+                        if pos > done {
+                            let [fl, fr] = &self.far;
+                            cur.apply(
+                                self.fx.as_mut(),
+                                (&fl[done..pos], &fr[done..pos]),
+                                &mut sl[done..pos],
+                                &mut sr[done..pos],
+                            );
+                            done = pos;
+                        }
+                        cur = self.out_now;
+                    }
                 }
                 let next = notes
                     .get(ni)
@@ -1167,28 +1699,14 @@ impl Engine {
                 self.ctl_left -= seg as u32;
                 self.counter += seg as u64;
             }
-            let (sl, sr) = (&mut sl[..len], &mut sr[..len]);
-            let [fl, fr] = &self.far;
-            if let Some(f) = self.fx.as_mut() {
-                f.process(
-                    &fx,
-                    width,
-                    dry,
-                    out,
-                    (&fl[..len], &fr[..len]),
-                    far_dry,
-                    sl,
-                    sr,
+            if len > done {
+                let [fl, fr] = &self.far;
+                cur.apply(
+                    self.fx.as_mut(),
+                    (&fl[done..len], &fr[done..len]),
+                    &mut sl[done..len],
+                    &mut sr[done..len],
                 );
-            } else {
-                for i in 0..len {
-                    sl[i] = (sl[i] + 0.5 * fl[i]) * out;
-                    sr[i] = (sr[i] + 0.5 * fr[i]) * out;
-                }
-            }
-            for (a, b) in sl.iter_mut().zip(sr.iter_mut()) {
-                *a = ceiling(if a.is_finite() { *a } else { 0.0 }, 0.98, 0.85);
-                *b = ceiling(if b.is_finite() { *b } else { 0.0 }, 0.98, 0.85);
             }
             start += len;
         }
@@ -1204,6 +1722,70 @@ impl Engine {
             let cur = self.life.layers[c];
             self.life.layers[c] = (cur * cur + (ms - cur * cur) * k).max(0.0).sqrt();
             self.life.sq[c] = 0.0;
+            let ms = self.life.xsq[c] / n.max(1) as f32;
+            let cur = self.life.xlayers[c];
+            self.life.xlayers[c] = (cur * cur + (ms - cur * cur) * k).max(0.0).sqrt();
+            self.life.xsq[c] = 0.0;
+        }
+    }
+}
+
+/// The output stage's settings: the effects, the width, the dry and far
+/// levels and the output gain.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct OutStage {
+    fx: FxParams,
+    width: f32,
+    dry: f32,
+    far_dry: f32,
+    out: f32,
+}
+
+impl OutStage {
+    /// From the resolved values (the macros and the Arc applied).
+    fn of(pv: &[f32]) -> OutStage {
+        let space = pv[SPACE] * 0.01;
+        let mut dry = 1.0 - 0.35 * space;
+        let mut far_dry = 0.3 + 0.7 * (1.0 - space);
+        if pv[DISTANCE] > 50.0 {
+            // Far away: less of the drone itself, more of the room.
+            let x = (pv[DISTANCE] - 50.0) / 50.0;
+            dry *= 1.0 - 0.45 * x;
+            far_dry *= 1.0 - 0.3 * x;
+        }
+        OutStage {
+            fx: fx_params(pv),
+            width: pv[WIDTH] * 0.01,
+            dry,
+            far_dry,
+            out: db_to_gain(pv[OUTPUT] + OUT_TRIM_DB),
+        }
+    }
+
+    /// Effects, width, levels and the ceiling over `l`/`r` with the far
+    /// send `far`.
+    fn apply(&self, fx: Option<&mut Effects>, far: (&[f32], &[f32]), l: &mut [f32], r: &mut [f32]) {
+        let (fl, fr) = far;
+        if let Some(f) = fx {
+            f.process(
+                &self.fx,
+                self.width,
+                self.dry,
+                self.out,
+                (fl, fr),
+                self.far_dry,
+                l,
+                r,
+            );
+        } else {
+            for i in 0..l.len() {
+                l[i] = (l[i] + 0.5 * fl[i]) * self.out;
+                r[i] = (r[i] + 0.5 * fr[i]) * self.out;
+            }
+        }
+        for (a, b) in l.iter_mut().zip(r.iter_mut()) {
+            *a = ceiling(if a.is_finite() { *a } else { 0.0 }, 0.98, 0.85);
+            *b = ceiling(if b.is_finite() { *b } else { 0.0 }, 0.98, 0.85);
         }
     }
 }
@@ -1221,6 +1803,10 @@ struct GlobalCtl {
     rust: [f32; NM],
     lowest: Option<u8>,
     dt: f32,
+    /// The walks' step (`dt`, 0 while frozen).
+    wdt: f32,
+    /// The sub's step down (1: none).
+    sub_shift: f32,
     sr: f32,
 }
 
@@ -1250,12 +1836,17 @@ impl Voice {
             self.gain *= 10f32.powf(-3.0 * ctl / (t * sr));
         }
         let env = if self.quiet() { 0.0 } else { self.gain };
+        let env = if self.ext != 1.0 { env * self.ext } else { env };
         let vel = 0.55 + 0.45 * self.vel;
         let e = fr.evo;
         let m = fr.motion;
         let rng = &mut self.rng;
-        let dt = g.dt;
-        self.f0 = note_hz(self.key as f32 + fr.octave + g.bend);
+        let dt = g.wdt;
+        self.f0 = if self.pitch_off != 0.0 {
+            note_hz(self.key as f32 + fr.octave + g.bend + self.pitch_off)
+        } else {
+            note_hz(self.key as f32 + fr.octave + g.bend)
+        };
         let f0 = self.f0;
 
         // ---- overtones
@@ -1265,7 +1856,7 @@ impl Voice {
         let count = 2.0 + fr.density * 14.0;
         let depth = 0.08 + 0.92 * e;
         let breath_p = 26.0 - 23.0 * e;
-        let choir = fr.spectrum == CHOIR;
+        let choir = fr.spectrum == CHOIR_SPECTRUM;
         let mut weights = [0.0f32; NP];
         let mut norm = 0.0f32;
         for k in 0..NP {
@@ -1307,11 +1898,14 @@ impl Voice {
         }
 
         // ---- sub: only under the lowest note
-        let is_low = g.lowest == Some(self.key);
-        let k_sub = 1.0 - (-dt / 1.2).exp();
+        let is_low = g.lowest == Some(self.key) && !self.generated;
+        let k_sub = 1.0 - (-g.dt / 1.2).exp();
         self.sub_w += ((if is_low { 1.0 } else { 0.0 }) - self.sub_w) * k_sub;
         let sb = 0.5 + (self.sub_walk.step(rng, dt, 12.0 - 6.0 * e) - 0.5) * depth;
         self.sub_freq = f0 * fr.sub_ratio;
+        if g.sub_shift != 1.0 {
+            self.sub_freq *= g.sub_shift;
+        }
         self.sub_inc = (self.sub_freq / sr).min(0.49);
         let sub_t = fr.sub
             * g.layer[1]

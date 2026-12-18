@@ -846,13 +846,14 @@ fn presets_are_complete_and_unique() {
             cats.push(p.category);
         }
     }
-    assert!((16..=24).contains(&FACTORY.len()));
-    assert!(cats.len() >= 6, "{cats:?}");
+    assert!((48..=64).contains(&FACTORY.len()));
+    assert!(cats.len() >= 10, "{cats:?}");
 }
 
 /// What a preset does with a chord held for a while.
 struct Print {
     level: f32,
+    lufs: f32,
     centre: f32,
     low: f32,
     width: f32,
@@ -862,8 +863,11 @@ struct Print {
 
 fn fingerprint(values: &[f32]) -> Print {
     let len = if RELEASE_BUILD { 40.0 } else { 16.0 };
+    // The Arc off: the sound itself (the Arc shapes a piece around it).
+    let mut values = values.to_vec();
+    values[ARC] = 0.0;
     let mut e = Engine::new(SR);
-    let (l, r) = render(&mut e, values, &chord(0, &[41, 48, 53]), secs(len));
+    let (l, r) = render(&mut e, &values, &chord(0, &[41, 48, 53]), secs(len));
     let from = secs(len - 12.0);
     let m = mid(&l[from..], &r[from..]);
     let s: Vec<f32> = l[from..]
@@ -882,6 +886,7 @@ fn fingerprint(values: &[f32]) -> Print {
         / (frames.len() - 1) as f32;
     Print {
         level: db(rms(&both)),
+        lufs: nirumasterlab_core::offline::integrated(&l[from..], &r[from..], SR as u32),
         centre: log_centroid(&m),
         low: share_below(&m, 120.0),
         width: db(rms(&s)) - db(rms(&m)),
@@ -898,8 +903,9 @@ fn presets_are_level_matched_and_distinct() {
         let p = parse_preset(&PARAMS, text, true);
         let f = fingerprint(&p.values);
         eprintln!(
-            "{:20} level {:6.1} dB  centre {:6.0} Hz  low {:5.1}  width {:+5.1}  flat {:.3}  change {:.2}",
+            "{:20} {:6.1} LUFS  level {:6.1} dB  centre {:6.0} Hz  low {:5.1}  width {:+5.1}  flat {:.3}  change {:.2}",
             p.name,
+            f.lufs,
             f.level,
             f.centre.exp2(),
             f.low,
@@ -910,12 +916,19 @@ fn presets_are_level_matched_and_distinct() {
         prints.push((p.name, f));
     }
     if RELEASE_BUILD {
+        // Loudness as the presets were levelled (BS.1770, as NIRUPULSE's
+        // kits): all within a few LU of each other over these 12 s (the
+        // 1.x Event Horizon swells widely and sits lowest here).
+        let mut ls: Vec<f32> = prints.iter().map(|p| p.1.lufs).collect();
+        ls.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let median = ls[ls.len() / 2];
         for (name, f) in &prints {
             assert!(
-                f.level > -16.5 && f.level < -11.5,
-                "{name} level {}",
-                f.level
+                (f.lufs - median).abs() < 3.5,
+                "{name} {} LUFS (median {median})",
+                f.lufs
             );
+            assert!(f.level < -9.0, "{name} level {}", f.level);
         }
     }
     for i in 0..prints.len() {
@@ -942,10 +955,13 @@ fn presets_are_level_matched_and_distinct() {
 fn the_editor_fits_and_uses_every_parameter() {
     let _cores = shared_cores();
     let spec = editor_spec();
-    assert!(spec.width <= 820.0 && spec.height <= 480.0);
+    assert!(spec.width <= 900.0 && spec.height <= 600.0);
+    assert_eq!(spec.widgets.len(), spec.widget_page.len());
     let mut used = vec![false; PARAMS.len()];
     let mut boxes: Vec<(f32, f32, f32, f32, String)> = Vec::new();
-    for w in &spec.widgets {
+    let mut on_page: Vec<u8> = Vec::new();
+    for (w, page) in spec.widgets.iter().zip(&spec.widget_page) {
+        let before = boxes.len();
         match w {
             Widget::Knob {
                 param, x, y, size, ..
@@ -976,9 +992,11 @@ fn the_editor_fits_and_uses_every_parameter() {
             }
             Widget::Display { rect, .. } | Widget::Vu { rect, .. } => {
                 boxes.push((rect.x, rect.y, rect.right(), rect.bottom(), "screen".into()));
+                assert!(rect.right() <= WIDTH_PX && rect.bottom() <= HEIGHT_PX);
             }
             _ => {}
         }
+        on_page.resize(boxes.len().max(before), *page);
     }
     let missing: Vec<&str> = used
         .iter()
@@ -990,8 +1008,11 @@ fn the_editor_fits_and_uses_every_parameter() {
     for i in 0..boxes.len() {
         for j in i + 1..boxes.len() {
             let (a, b) = (&boxes[i], &boxes[j]);
+            let shared_page = on_page[i] == on_page[j]
+                || on_page[i] == niruaudio::gui::editor::ALL_PAGES
+                || on_page[j] == niruaudio::gui::editor::ALL_PAGES;
             let overlap = a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3;
-            assert!(!overlap, "{} overlaps {}", a.4, b.4);
+            assert!(!shared_page || !overlap, "{} overlaps {}", a.4, b.4);
         }
     }
     for p in PARAMS.iter() {
@@ -1137,6 +1158,243 @@ fn cost_is_low() {
     if RELEASE_BUILD {
         assert!(pct < 5.0, "{pct}");
     }
+}
+
+// ------------------------------------------------------------------ 2.0
+
+#[test]
+fn the_new_sources_sound_like_themselves() {
+    let _cores = shared_cores();
+    let run = |layer: &str| {
+        let mut v = solo("harmonic");
+        set(&mut v, "harmonic", "0");
+        set(&mut v, layer, "100");
+        let mut e = Engine::new(SR);
+        let (l, r) = render(&mut e, &v, &chord(0, &[41, 48]), secs(6.0));
+        mid(&l, &r)[secs(2.0)..].to_vec()
+    };
+    let grain = run("grain");
+    let choir = run("choir");
+    let abyss = run("abyss");
+    let strings = run("strings");
+    let weather = run("weather");
+    for (name, x) in [
+        ("grain", &grain),
+        ("choir", &choir),
+        ("abyss", &abyss),
+        ("strings", &strings),
+        ("weather", &weather),
+    ] {
+        eprintln!(
+            "{name:8} level {:6.1} dB  centre {:6.0} Hz  flat {:.3}  below 80 Hz {:5.1} dB",
+            db(rms(x)),
+            log_centroid(x).exp2(),
+            flatness(x),
+            share_below(x, 80.0)
+        );
+        assert!(db(rms(x)) > -45.0, "{name} is silent");
+        assert!(peak(x) < 1.0, "{name} clips");
+    }
+    // The abyss sits under the notes, the choir and strings are tones,
+    // grain and weather are noise.
+    assert!(
+        share_below(&abyss, 80.0) > -1.5,
+        "{}",
+        share_below(&abyss, 80.0)
+    );
+    assert!(flatness(&grain) > flatness(&choir));
+    assert!(flatness(&weather) > flatness(&strings));
+}
+
+#[test]
+fn the_new_parameters_at_their_defaults_change_nothing() {
+    let _cores = shared_cores();
+    let e = Engine::new(SR);
+    let v = defaults();
+    let r = e.resolve(&v);
+    for (i, (a, b)) in v.iter().zip(r.iter()).enumerate() {
+        assert!(a.to_bits() == b.to_bits(), "{} moved", PARAMS[i].key);
+    }
+}
+
+fn arc_patch(form: &str) -> Vec<f32> {
+    with(&[
+        ("arc", form),
+        ("arc_len", "3 min"),
+        ("choir", "40"),
+        ("strings", "30"),
+        ("abyss", "40"),
+        ("grain", "20"),
+    ])
+}
+
+/// Loudness (dB RMS) per `step` seconds.
+fn level_curve(l: &[f32], r: &[f32], step: f32) -> Vec<f32> {
+    mid(l, r).chunks(secs(step)).map(|c| db(rms(c))).collect()
+}
+
+#[test]
+fn the_arc_shapes_a_piece_and_repeats() {
+    let _cores = shared_cores();
+    let v = arc_patch("Descent");
+    let n = secs(if RELEASE_BUILD { 190.0 } else { 40.0 });
+    let mut a = Engine::new(SR);
+    let (al, ar) = render(&mut a, &v, &chord(0, &[38, 45, 50]), n);
+    let mut b = Engine::new(SR);
+    let (bl, br) = render(&mut b, &v, &chord(0, &[38, 45, 50]), n);
+    assert!(al == bl && ar == br, "the Arc does not repeat");
+    assert_eq!(a.life.arc_form, 1);
+    if !RELEASE_BUILD {
+        return;
+    }
+    let c = level_curve(&al, &ar, 10.0);
+    eprintln!("{c:?}");
+    // It rises out of silence, holds, and ends in silence.
+    assert!(c[6] > c[0] + 3.0, "{c:?}");
+    assert!(c[18] < c[12] - 15.0, "{c:?}");
+    assert!(a.life.arc_done);
+    // Off: the same patch holds its level.
+    let mut off = v.clone();
+    set(&mut off, "arc", "Off");
+    let mut e = Engine::new(SR);
+    let (ol, or) = render(&mut e, &off, &chord(0, &[38, 45, 50]), n);
+    let c = level_curve(&ol, &or, 10.0);
+    assert!((c[18] - c[12]).abs() < 6.0, "{c:?}");
+}
+
+#[test]
+fn the_arc_follows_the_song_position() {
+    let _cores = shared_cores();
+    let v = arc_patch("Storm and Void");
+    let t = Transport {
+        playing: true,
+        tempo: 90.0,
+        beats: Some(0.0),
+        ..Default::default()
+    };
+    // Starting at 60 s into the song: the Arc is a minute in.
+    let mut at = t;
+    at.beats = Some(90.0);
+    let mut e = Engine::new(SR);
+    let _ = render_blocks(&mut e, &v, &chord(0, &[40, 47]), secs(1.0), &[512], at);
+    assert!((e.life.arc_secs - 61.0).abs() < 0.2, "{}", e.life.arc_secs);
+    // Any block size, the same samples (the Arc moves the effects too).
+    let n = secs(6.0);
+    let mut a = Engine::new(SR);
+    let (al, ar) = render_blocks(&mut a, &v, &chord(37, &[40, 47]), n, &[512], at);
+    let mut b = Engine::new(SR);
+    let (bl, br) = render_blocks(
+        &mut b,
+        &v,
+        &chord(37, &[40, 47]),
+        n,
+        &[1, 77, 4096, 300],
+        at,
+    );
+    assert!(al == bl && ar == br);
+}
+
+#[test]
+fn the_key_follows_the_held_notes_or_is_set() {
+    let _cores = shared_cores();
+    let mut v = defaults();
+    let mut e = Engine::new(SR);
+    // D, F, A: D minor.
+    let _ = render(&mut e, &v, &chord(0, &[50, 53, 57]), secs(0.5));
+    assert_eq!(e.life.key_root, 2);
+    assert_eq!(crate::scale::NAMES[e.life.key_scale], "minor");
+    assert!(e.life.key_follow && e.life.scale_follow);
+    set(&mut v, "key", "E");
+    set(&mut v, "scale", "Phrygian");
+    let _ = render(&mut e, &v, &[], secs(0.1));
+    assert_eq!(e.life.key_root, 4);
+    assert_eq!(crate::scale::NAMES[e.life.key_scale], "phrygian");
+    assert!(!e.life.key_follow);
+}
+
+#[test]
+fn played_notes_keep_their_pitch_with_a_set_key() {
+    let _cores = shared_cores();
+    let mut v = solo("harmonic");
+    set(&mut v, "density", "0");
+    set(&mut v, "key", "C#");
+    set(&mut v, "scale", "Locrian");
+    let mut e = Engine::new(SR);
+    let (l, _) = render(&mut e, &v, &[on(0, 45)], secs(3.0));
+    let p = power(&l[secs(2.0)..]);
+    let k = (1..p.len() / 8)
+        .max_by(|a, b| p[*a].partial_cmp(&p[*b]).unwrap())
+        .unwrap();
+    assert!((bin_hz(k) / 110.0 - 1.0).abs() < 0.02, "{}", bin_hz(k));
+}
+
+#[test]
+fn the_wheel_darkens_and_freeze_stops_the_drift() {
+    let _cores = shared_cores();
+    let v = with(&[("darkness", "20"), ("cutoff", "6000")]);
+    let run = |extra: &[(usize, NoteKind)]| {
+        let mut ev = chord(0, &[45, 52]);
+        ev.extend_from_slice(extra);
+        let mut e = Engine::new(SR);
+        let (l, r) = render(&mut e, &v, &ev, secs(4.0));
+        log_centroid(&mid(&l, &r)[secs(2.5)..])
+    };
+    let open = run(&[]);
+    let dark = run(&[(secs(0.5), NoteKind::Cc(1, 1.0))]);
+    assert!(dark < open - 0.3, "{open} {dark}");
+    // Freeze: the life stops moving.
+    let frames = |frozen: bool| {
+        let mut f = with(&[("evolution", "100"), ("motion", "100")]);
+        if frozen {
+            set(&mut f, "freeze", "On");
+        }
+        life_frames(&f, 30.0)
+    };
+    let moving = change(&frames(false));
+    let still = change(&frames(true));
+    let calm = change(&life_frames(
+        &with(&[("evolution", "0"), ("motion", "0")]),
+        30.0,
+    ));
+    eprintln!("change: moving {moving} frozen {still} calm {calm}");
+    assert!(
+        still < moving - 1.5 && still < calm + 1.5,
+        "{moving} {still} {calm}"
+    );
+}
+
+#[test]
+fn the_macros_move_the_sound() {
+    let _cores = shared_cores();
+    let base = with(&[("air", "30")]);
+    let run = |v: &[f32]| {
+        let mut e = Engine::new(SR);
+        let (l, r) = render(&mut e, v, &chord(0, &[45, 52]), secs(5.0));
+        let m = mid(&l, &r)[secs(3.0)..].to_vec();
+        (log_centroid(&m), flatness(&m), db(rms(&l[secs(3.0)..])))
+    };
+    let (c0, f0, _) = run(&base);
+    let mut t = base.clone();
+    set(&mut t, "texture", "100");
+    let (_, f1, _) = run(&t);
+    assert!(f1 > f0, "texture {f0} {f1}");
+    let mut d = base.clone();
+    set(&mut d, "distance", "100");
+    let (c2, _, _) = run(&d);
+    assert!(c2 < c0, "distance {c0} {c2}");
+    // Decay wears the drone: its level sags and drops out now and then.
+    let dips = |v: &[f32]| {
+        let mut e = Engine::new(SR);
+        let (l, r) = render(&mut e, v, &chord(0, &[45, 52]), secs(40.0));
+        let c = level_curve(&l[secs(8.0)..], &r[secs(8.0)..], 0.25);
+        let mean = c.iter().sum::<f32>() / c.len() as f32;
+        mean - c.iter().cloned().fold(f32::MAX, f32::min)
+    };
+    let mut w = base.clone();
+    set(&mut w, "wear", "100");
+    let (d0, d1) = (dips(&base), dips(&w));
+    eprintln!("decay dips {d0} {d1}");
+    assert!(d1 > d0 + 3.0, "decay {d0} {d1}");
 }
 
 /// Listening aid: `NIRUDRONE_WAV_DIR=/tmp/x cargo test -p nirudrone

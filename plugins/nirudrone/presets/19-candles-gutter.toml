@@ -1,0 +1,27 @@
+# Ebb: the vigil swells and sinks like breath as the candles burn down.
+name = "Candles Gutter"
+category = "Cathedral"
+
+[params]
+spectrum = "Choir"
+darkness = 50
+density = 55
+evolution = 40
+motion = 35
+harmonic = 65
+sub = 25
+air = 20
+choir = 50
+strings = 30
+metal = 10
+metal_kind = "Bowl"
+arc = "Ebb"
+arc_len = "10 min"
+key = "Follow"
+cutoff = 6000
+space = 75
+size = 90
+decay = "20 s"
+attack = "5 s"
+release = "12 s"
+output = -0.8

@@ -1,55 +1,44 @@
 //! NIRUDRONE: a generative drone instrument that evolves and never repeats.
 //!
-//! Hold one key or a chord and each note grows four layers that live on
-//! their own: sixteen breathing, drifting overtones, a sub tone under the
-//! lowest note, air tuned to the notes (with a free wind across them) and
-//! bowed metal resonances. A slow tide, wandering walks over minutes and
-//! optional rare events (distant hits, chimes, swells) keep it moving;
-//! everything random follows the Seed, so a project plays the same way
-//! every time. Then a filter, tape drive and age, width and its own space.
-//! CLAP and VST3.
+//! Hold one key or a chord and each note grows layers that live on their
+//! own: sixteen breathing, drifting overtones, a sub tone under the lowest
+//! note, air tuned to the notes (with a free wind across them) and bowed
+//! metal resonances; since 2.0 also a cloud of grains, a decaying choir, an
+//! abyss tone, strings in feedback and weather. A slow tide, wandering
+//! walks over minutes and optional rare events keep it moving; the Arc
+//! turns it into a piece over minutes (Descent, Ritual Rising, Storm and
+//! Void, Ebb, Long Night). Five macros (Darkness, Texture, Motion,
+//! Distance, Decay) are the main controls. Everything random follows the
+//! Seed, so a project plays the same way every time. CLAP and VST3, and
+//! the standalone app `nirudrone`.
 pub mod display;
+pub mod layout;
+pub use niruaudio::engines::drone::arc;
 pub use niruaudio::engines::drone::dsp;
 pub use niruaudio::engines::drone::engine;
 pub use niruaudio::engines::drone::fx;
 pub use niruaudio::engines::drone::params;
+pub use niruaudio::engines::drone::scale;
 #[cfg(test)]
 mod tests;
+pub mod ui;
 
 use engine::Engine;
 use niruaudio::gui::canvas::{Canvas, R};
+use niruaudio::gui::editor::MouseEvent;
 use niruaudio::gui::theme::Palette;
-use niruaudio::gui::{EditorSpec, MeterSource, Widget};
+use niruaudio::gui::EditorSpec;
 use niruaudio::param::ParamInfo;
-use niruaudio::plugin::{Context, Plugin, PluginInfo, PluginKind};
+use niruaudio::plugin::{Context, Note, NoteKind, Plugin, PluginInfo, PluginKind, Transport};
 use niruaudio::shared::Shared;
 use params::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+pub use layout::{editor_spec, HEIGHT_PX, SCREEN, WIDTH_PX};
 pub use params::PARAMS;
 
-pub static FACTORY: &[&str] = &[
-    include_str!("../presets/01-init.toml"),
-    include_str!("../presets/02-sunless-deep.toml"),
-    include_str!("../presets/03-the-long-dark.toml"),
-    include_str!("../presets/04-void-hymn.toml"),
-    include_str!("../presets/05-event-horizon.toml"),
-    include_str!("../presets/06-dead-star.toml"),
-    include_str!("../presets/07-cathedral-of-ash.toml"),
-    include_str!("../presets/08-nave-of-bells.toml"),
-    include_str!("../presets/09-crypt-organum.toml"),
-    include_str!("../presets/10-blood-offering.toml"),
-    include_str!("../presets/11-bone-circle.toml"),
-    include_str!("../presets/12-runestone.toml"),
-    include_str!("../presets/13-birch-and-frost.toml"),
-    include_str!("../presets/14-mead-hall-ghosts.toml"),
-    include_str!("../presets/15-polar-night.toml"),
-    include_str!("../presets/16-glacier-voice.toml"),
-    include_str!("../presets/17-iron-lung.toml"),
-    include_str!("../presets/18-furnace-hymn.toml"),
-    include_str!("../presets/19-rust-choir.toml"),
-    include_str!("../presets/20-veil-of-mourning.toml"),
-];
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/presets/factory.rs"));
 
 pub const INFO: PluginInfo = PluginInfo {
     name: "NIRUDRONE",
@@ -69,159 +58,132 @@ pub const INFO: PluginInfo = PluginInfo {
     lv2_class: "lv2:InstrumentPlugin",
 };
 
-pub const WIDTH_PX: f32 = 820.0;
-pub const HEIGHT_PX: f32 = 480.0;
-/// The life screen.
-pub const SCREEN: R = R::new(16.0, 62.0, 600.0, 134.0);
+/// Set by the standalone app before the editor is made: adds SETUP, PLAY,
+/// RECORD, the MIDI input and the computer keys.
+pub static STANDALONE: AtomicBool = AtomicBool::new(false);
 
-type Column = (usize, &'static str, Option<(usize, &'static str)>);
-
-/// A group of small knobs in two rows.
-fn small_group(w: &mut Vec<Widget>, x: f32, label: &'static str, cols: &[Column]) -> f32 {
-    const Y: f32 = 324.0;
-    const PITCH: f32 = 56.0;
-    let width = 16.0 + PITCH * cols.len() as f32;
-    w.push(Widget::Group {
-        rect: R::new(x, Y, width, 148.0),
-        label,
-    });
-    for (c, (p, l, below)) in cols.iter().enumerate() {
-        let cx = x + 8.0 + PITCH * (c as f32 + 0.5);
-        w.push(Widget::Knob {
-            param: *p,
-            x: cx,
-            y: Y + 52.0,
-            size: 30.0,
-            label: l,
-        });
-        if let Some((p2, l2)) = below {
-            w.push(Widget::Knob {
-                param: *p2,
-                x: cx,
-                y: Y + 116.0,
-                size: 30.0,
-                label: l2,
-            });
-        }
-    }
-    x + width
-}
-
-/// The editor layout (logical pixels).
-pub fn editor_spec() -> EditorSpec {
-    let mut w = vec![
-        Widget::Display {
-            rect: SCREEN,
-            id: display::MAIN,
-        },
-        Widget::Vu {
-            meter: MeterSource::Output,
-            rect: R::new(628.0, 62.0, 176.0, 134.0),
-            label: "Output",
-        },
-        Widget::Group {
-            rect: R::new(16.0, 206.0, 476.0, 110.0),
-            label: "DRONE",
-        },
-        Widget::Group {
-            rect: R::new(500.0, 206.0, 304.0, 110.0),
-            label: "ENVELOPE",
-        },
-    ];
-    let row = 270.0;
-    for (k, (p, l)) in [
-        (EVOLUTION, "Evolution"),
-        (DARKNESS, "Darkness"),
-        (DENSITY, "Density"),
-        (MOTION, "Motion"),
-        (WIDTH, "Width"),
-        (SEED, "Seed"),
-        (SYNC, "Tide"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        w.push(Widget::Knob {
-            param: p,
-            x: 57.0 + 66.0 * k as f32,
-            y: row,
-            size: 44.0,
-            label: l,
-        });
-    }
-    for (k, (p, l)) in [(ATTACK, "Attack"), (RELEASE, "Release"), (OCTAVE, "Octave")]
-        .into_iter()
-        .enumerate()
-    {
-        w.push(Widget::Knob {
-            param: p,
-            x: 544.0 + 70.0 * k as f32,
-            y: row,
-            size: 44.0,
-            label: l,
-        });
-    }
-    w.push(Widget::Toggle {
-        param: HOLD,
-        rect: R::new(726.0, row - 12.0, 64.0, 24.0),
-        label: "Hold",
-    });
-    let x = small_group(
-        &mut w,
-        16.0,
-        "LAYERS",
-        &[
-            (HARMONIC, "Harmonic", Some((SPECTRUM, "Spectrum"))),
-            (SUB, "Sub", Some((SUB_OCT, "Sub Oct"))),
-            (AIR, "Air", Some((AIR_TUNE, "Tuned"))),
-            (METAL, "Metal", Some((METAL_KIND, "Kind"))),
-            (EVENTS, "Events", Some((EVENT_KIND, "Type"))),
-            (EVENT_RATE, "Spacing", None),
-        ],
-    );
-    let x = small_group(
-        &mut w,
-        x + 8.0,
-        "TONE",
-        &[
-            (CUTOFF, "Cutoff", Some((RESONANCE, "Reso"))),
-            (DRIVE, "Drive", Some((AGE, "Age"))),
-        ],
-    );
-    let x = small_group(
-        &mut w,
-        x + 8.0,
-        "SPACE",
-        &[
-            (SPACE, "Space", Some((SIZE, "Size"))),
-            (DECAY, "Decay", None),
-        ],
-    );
-    let ox = x + 8.0;
-    let ow = WIDTH_PX - 16.0 - ox;
-    w.push(Widget::Group {
-        rect: R::new(ox, 324.0, ow, 148.0),
-        label: "OUTPUT",
-    });
-    w.push(Widget::Knob {
-        param: OUTPUT,
-        x: ox + ow * 0.5,
-        y: 404.0,
-        size: 56.0,
-        label: "Level",
-    });
-    EditorSpec {
-        width: WIDTH_PX,
-        height: HEIGHT_PX,
-        tagline: "GENERATIVE DRONES",
-        widgets: w,
-        ..Default::default()
-    }
-}
+/// Notes a block may carry (host notes plus the editor's).
+const NOTE_ROOM: usize = 1024;
 
 pub struct NiruDrone {
     pub engine: Engine,
     shared: Arc<Shared>,
+    /// The editor's held keys as last seen.
+    ui_seen: [f32; 128],
+    notes: Vec<Note>,
+    /// The app's PLAY: the note it holds (None: not playing a piece).
+    piece: Option<u8>,
+    was_playing: bool,
+}
+
+impl NiruDrone {
+    /// The note PLAY holds: the key's root in the second octave (F#1 to
+    /// F2, so every root sits low).
+    fn piece_key(&self, values: &[f32]) -> u8 {
+        let root = if values[KEY] >= 0.5 {
+            (values[KEY].round() as u8 - 1).min(11)
+        } else {
+            self.engine.life.key_root
+        };
+        if root >= 6 {
+            24 + root
+        } else {
+            36 + root
+        }
+    }
+
+    /// One block: the host's (or the app's) notes plus the editor's held
+    /// keys and the app's PLAY.
+    fn render(
+        &mut self,
+        values: &[f32],
+        t: &Transport,
+        notes: &[Note],
+        l: &mut [f32],
+        r: &mut [f32],
+    ) {
+        let sc = &self.shared.scope;
+        let mut extra: [Option<NoteKind>; 4] = [None; 4];
+        let mut ne = 0;
+        // PLAY in the app: the piece from the key's root.
+        if STANDALONE.load(Ordering::Relaxed) {
+            if t.playing && !self.was_playing {
+                self.engine.arc_restart();
+                let key = self.piece_key(values);
+                self.piece = Some(key);
+                extra[ne] = Some(NoteKind::On { key, velocity: 0.8 });
+                ne += 1;
+                set(sc, display::S_PIECE, 1.0);
+            } else if !t.playing && self.was_playing {
+                if let Some(key) = self.piece.take() {
+                    extra[ne] = Some(NoteKind::Off { key, velocity: 0.0 });
+                    ne += 1;
+                }
+                set(sc, display::S_PIECE, 0.0);
+            } else if t.playing && self.piece.is_some() && self.engine.life.arc_done {
+                // The piece is over: let it ring out and stop.
+                if let Some(key) = self.piece.take() {
+                    extra[ne] = Some(NoteKind::Off { key, velocity: 0.0 });
+                    ne += 1;
+                }
+                set(sc, display::S_PIECE, 2.0);
+            }
+            self.was_playing = t.playing;
+        }
+        let ui_changed = sc.len() >= display::SLOTS
+            && (0..128).any(|k| sc[display::S_UI_KEYS + k].get() != self.ui_seen[k]);
+        if ne == 0 && !ui_changed {
+            self.engine.process(values, t, notes, l, r);
+            return;
+        }
+        if notes.len() + 128 + ne > self.notes.capacity() {
+            // Never allocate here: a flood of notes skips the editor's.
+            self.engine.process(values, t, notes, l, r);
+            return;
+        }
+        self.notes.clear();
+        for k in extra.iter().take(ne).flatten() {
+            self.notes.push(Note {
+                offset: 0,
+                kind: *k,
+                channel: 0,
+            });
+        }
+        if ui_changed {
+            for k in 0..128 {
+                let v = sc[display::S_UI_KEYS + k].get();
+                let was = self.ui_seen[k];
+                if v == was {
+                    continue;
+                }
+                self.ui_seen[k] = v;
+                let key = k as u8;
+                let kind = if v > 0.0 {
+                    NoteKind::On {
+                        key,
+                        velocity: v.min(1.0),
+                    }
+                } else {
+                    NoteKind::Off { key, velocity: 0.0 }
+                };
+                self.notes.push(Note {
+                    offset: 0,
+                    kind,
+                    channel: 0,
+                });
+            }
+        }
+        self.notes.extend_from_slice(notes);
+        let list = std::mem::take(&mut self.notes);
+        self.engine.process(values, t, &list, l, r);
+        self.notes = list;
+    }
+}
+
+fn set(sc: &[niruaudio::shared::AtomicF32], slot: usize, v: f32) {
+    if let Some(s) = sc.get(slot) {
+        s.set(v);
+    }
 }
 
 impl Plugin for NiruDrone {
@@ -248,30 +210,96 @@ impl Plugin for NiruDrone {
         NiruDrone {
             engine: Engine::new(sr.max(8000.0)),
             shared,
+            ui_seen: [0.0; 128],
+            notes: Vec::with_capacity(NOTE_ROOM),
+            piece: None,
+            was_playing: false,
         }
     }
     fn reset(&mut self) {
         self.engine.reset();
     }
     fn process(&mut self, values: &[f32], ctx: &Context, l: &mut [f32], r: &mut [f32]) {
-        self.engine.process(values, &ctx.transport, ctx.notes, l, r);
+        self.render(values, &ctx.transport, ctx.notes, l, r);
         display::publish(&self.engine, &self.shared);
     }
     fn draw_display(id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
-        display::draw(id, c, rect, shared, pal);
+        if id == display::MAIN {
+            display::draw(id, c, rect, shared, pal);
+        } else {
+            ui::draw(id, c, rect, shared, pal);
+        }
     }
     fn draw_display_background(id: u32, c: &mut Canvas, rect: R, pal: &Palette) {
-        display::draw_background(id, c, rect, pal);
+        if id == display::MAIN {
+            display::draw_background(id, c, rect, pal);
+        }
     }
     fn display_look(id: u32, shared: &Shared) -> u64 {
-        display::look(id, shared)
+        if id == display::MAIN {
+            display::look(id, shared)
+        } else {
+            ui::look(id, shared)
+        }
     }
-    fn display_help(_id: u32, x: f32, y: f32, rect: R, _shared: &Shared) -> Option<String> {
-        display::help(x, y, rect)
+    fn display_mouse(id: u32, ev: MouseEvent, x: f32, y: f32, rect: R, shared: &Shared) -> bool {
+        ui::mouse(id, ev, x, y, rect, shared)
+    }
+    fn display_key(ev: &niruaudio::gui::keys::KeyEvent, shared: &Shared) -> bool {
+        ui::key(ev, shared)
+    }
+    fn display_help(id: u32, x: f32, y: f32, rect: R, shared: &Shared) -> Option<String> {
+        if id == display::MAIN {
+            display::help(x, y, rect)
+        } else {
+            ui::help(id, x, y, rect, shared)
+        }
     }
     fn tail_samples(&self) -> u32 {
         (self.engine.tail_s * self.engine.sample_rate()).min(u32::MAX as f32 / 2.0) as u32
     }
 }
+
+/// The standalone app (`niruapp`): the engine played directly.
+impl niruapp::AppPlugin for NiruDrone {
+    fn app_render(
+        &mut self,
+        values: &[f32],
+        transport: &Transport,
+        notes: &[Note],
+        l: &mut [f32],
+        r: &mut [f32],
+    ) {
+        self.render(values, transport, notes, l, r);
+        display::publish(&self.engine, &self.shared);
+    }
+    fn app_tempo(_values: &[f32]) -> f64 {
+        // Bars of the Arc and the tide's bars count at 120 BPM without a
+        // MIDI clock.
+        120.0
+    }
+    fn standalone() {
+        STANDALONE.store(true, Ordering::Release);
+    }
+    fn restore_session(shared: &Shared, text: Option<&str>) -> bool {
+        if let Some(t) = text {
+            if niruaudio::plugin::load_state::<NiruDrone>(shared, t) {
+                return true;
+            }
+        }
+        // A first start: a finished sound, ready for PLAY.
+        let first = FACTORY
+            .iter()
+            .map(|t| niruaudio::preset::parse_preset(&PARAMS, t, true))
+            .find(|p| p.name == APP_FIRST_PRESET);
+        if let Some(p) = first {
+            shared.apply(&p.values, &p.name, false);
+        }
+        false
+    }
+}
+
+/// The preset a first start of the app opens with.
+pub const APP_FIRST_PRESET: &str = "Ashen Procession";
 
 niruaudio::export_plugin!(NiruDrone);

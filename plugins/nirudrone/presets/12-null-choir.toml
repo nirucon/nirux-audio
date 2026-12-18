@@ -1,0 +1,24 @@
+# Voices worn to nothing in empty space; they fade and come back changed.
+name = "Null Choir"
+category = "Void"
+
+[params]
+spectrum = "Choir"
+darkness = 60
+density = 40
+evolution = 60
+motion = 40
+harmonic = 40
+sub = 25
+air = 20
+choir = 70
+wear = 35
+metal = 0
+cutoff = 4000
+space = 80
+size = 95
+decay = "26 s"
+distance = 70
+attack = "8 s"
+release = "18 s"
+output = 2.5

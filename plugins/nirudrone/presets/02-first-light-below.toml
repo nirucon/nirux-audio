@@ -1,0 +1,15 @@
+# A plain dark drone with a faint choir and a slow Descent to learn the Arc on.
+name = "First Light Below"
+category = "Start"
+
+[params]
+darkness = 70
+sub = 40
+air = 20
+choir = 25
+space = 60
+arc = "Descent"
+arc_len = "6 min"
+attack = "5 s"
+release = "10 s"
+output = -0.4

@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.29.0 (2026-12-18)
+
+- NIRUDRONE 2.0 (CLAP and VST3 instrument, and new: the standalone app
+  `nirudrone` with a desktop entry). Pick a preset, hold a key, and it
+  sounds finished.
+- Five macros as the main controls, each with a line of text: Darkness,
+  Texture (grit, grain and noise), Motion, Distance (near and dry to far
+  in the space) and Decay (worn tape, sagging level and short gaps).
+- The Arc: a form over 3 to 30 minutes, or 16 to 256 bars at the host's
+  tempo: Descent, Ritual Rising, Storm and Void, Ebb, Long Night. It moves
+  the filter and the darkness, brings layers in and out, glides a fifth
+  in, drops the sub a step on the scale, thickens the events, freezes,
+  breathes and falls silent at set moments. It follows the song position
+  while the host plays (a bounce equals the playback) and the Seed (the
+  same piece every time). A timeline shows where it is and what comes
+  next.
+- Five new sources: grains (a cloud of tiny tuned noise grains), choir
+  (voices through wandering vowels that erode and sag), abyss (a sine
+  folded down to 27 to 55 Hz with drift), strings (bowed strings that
+  sing into feedback) and weather (rain, a howling wind, thunder far off).
+  Every layer can be switched off and on.
+- Key and Scale: Follow (the default, guessed from the held notes) or set
+  (minor, phrygian, locrian, harmonic minor, double harmonic, Drone).
+  Played notes always set the pitch; the key only steers what the drone
+  adds itself (scale chimes, the Arc's fifth and its moves, the sub's
+  step down).
+- MIDI: the mod wheel now adds Darkness (in 1.x it added a swell),
+  aftertouch adds Motion, the sustain pedal holds and now also freezes
+  the drift. Freeze is also a switch.
+- The editor is 900 x 600 in three levels: MAIN (the life screen with
+  meters for all ten layers, the key, the five macros, the Arc), SOUND
+  (layers and events) and SHAPE (life, envelope, tone, space, key), a
+  keyboard row on every page and hover help everywhere.
+- The app: PLAY plays a whole Arc from the key's root without MIDI, HOLD,
+  RECORD to ~/Music/NIRUDRONE/, a MIDI input picker, computer keys (Z to
+  M and comma one octave, Shift an octave up, arrows move the octave,
+  printed on the keys), a SETUP page, the last session restored.
+- 57 presets in twelve worlds (new: Abyss, Storm, Ruins), the 37 new ones
+  levelled with BS.1770 loudness to the 1.x presets' median. The twenty
+  1.x presets are unchanged.
+- Compatibility: the parameters are appended with neutral defaults, so
+  1.x projects and presets render the same samples as before (checked
+  bit for bit on 48 random settings and every 1.x preset). NIRUDAMB, which
+  plays the same engine, is unchanged (golden fingerprints).
+- The output stage now takes its settings at the 32-sample control steps,
+  so the Arc and the controllers move it at the same samples whatever the
+  block size.
+
 ## 0.28.0 (2026-12-17)
 
 - New instrument NIRUPULSE (`nirupulse`, CLAP and VST3 instrument, and

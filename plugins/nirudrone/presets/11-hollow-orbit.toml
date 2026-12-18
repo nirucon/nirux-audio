@@ -1,0 +1,24 @@
+# Hollow odd overtones circling far away, cold and almost still.
+name = "Hollow Orbit"
+category = "Void"
+
+[params]
+spectrum = "Hollow"
+darkness = 55
+density = 35
+evolution = 30
+motion = 55
+harmonic = 85
+sub = 20
+air = 10
+air_tune = 90
+metal = 0
+distance = 85
+space = 85
+size = 100
+decay = "30 s"
+cutoff = 5000
+width = 140
+attack = "10 s"
+release = "20 s"
+output = -2.1

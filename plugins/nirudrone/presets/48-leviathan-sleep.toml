@@ -1,0 +1,24 @@
+# Something enormous breathing in its sleep, slow swells far below.
+name = "Leviathan Sleep"
+category = "Abyss"
+
+[params]
+spectrum = "Organum"
+darkness = 85
+density = 45
+evolution = 35
+motion = 50
+harmonic = 50
+sub = 60
+air = 30
+abyss = 60
+events = 40
+event_kind = "Swells"
+event_rate = "30 s"
+cutoff = 1400
+space = 80
+size = 100
+decay = "28 s"
+attack = "10 s"
+release = "20 s"
+output = 1.3

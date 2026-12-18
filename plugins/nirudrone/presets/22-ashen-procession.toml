@@ -1,0 +1,30 @@
+# Ritual Rising: a low hum gathers voices, strings and a fifth into a full rite.
+name = "Ashen Procession"
+category = "Ritual"
+
+[params]
+spectrum = "Organum"
+darkness = 70
+density = 60
+evolution = 55
+motion = 40
+harmonic = 75
+sub = 45
+air = 25
+choir = 45
+strings = 35
+abyss = 25
+metal = 15
+metal_kind = "Bowl"
+events = 30
+event_kind = "Hits"
+event_rate = "30 s"
+arc = "Ritual Rising"
+arc_len = "8 min"
+cutoff = 2600
+space = 70
+size = 85
+decay = "18 s"
+attack = "5 s"
+release = "12 s"
+output = -1.4
