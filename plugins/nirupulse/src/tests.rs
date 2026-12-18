@@ -559,3 +559,283 @@ fn the_hardware_knobs_are_shown_in_the_editor() {
     assert_eq!(knobs.len(), 8);
     niruaudio::hw::check(knobs, crate::NiruPulse::params(), &spec).unwrap();
 }
+
+// ------------------------------------------------ Repeat Grid (0.31)
+
+/// Hold pad 1 from `press_at` for the rest of `n` samples in blocks of
+/// `block`, with the song position `beats(done)` and `playing`; the
+/// samples at which a hit started (to within a block).
+fn grid_hits(
+    v: &[f32],
+    bpm: f64,
+    block: usize,
+    n: usize,
+    playing: bool,
+    press_at: usize,
+    beats: impl Fn(usize) -> Option<f64>,
+) -> Vec<usize> {
+    let (mut e, _s, _h) = engine();
+    let mut done = 0;
+    let mut at = Vec::new();
+    let mut seen = 0;
+    let mut l = vec![0.0; block];
+    let mut r = vec![0.0; block];
+    while done < n {
+        let m = block.min(n - done);
+        let notes: Vec<Note> = if done <= press_at && press_at < done + m {
+            vec![on((press_at - done) as u32, 36, 0.9)]
+        } else {
+            vec![]
+        };
+        let t = Transport {
+            playing,
+            tempo: bpm,
+            beats: beats(done),
+            ..Default::default()
+        };
+        e.process(v, &t, &notes, &mut l[..m], &mut r[..m], &mut []);
+        if e.hit_count() != seen {
+            seen = e.hit_count();
+            at.push(done);
+        }
+        done += m;
+    }
+    at
+}
+
+fn grid_kit(repeat: f32) -> Vec<f32> {
+    let mut v = dry();
+    v[REPEAT] = repeat;
+    v[REPEAT_GRID] = GRID_BEAT as f32;
+    v
+}
+
+fn assert_near(at: &[usize], want: &[usize], tol: usize, what: &str) {
+    assert_eq!(at.len(), want.len(), "{what}: {at:?} wanted {want:?}");
+    for (a, w) in at.iter().zip(want) {
+        assert!(a.abs_diff(*w) <= tol, "{what}: hit at {a}, wanted {w}");
+    }
+}
+
+/// Pressed off the grid, the press sounds at once and the repeats land
+/// on the song's beats (any tempo, any block size).
+#[test]
+fn grid_repeats_land_on_the_song_beats() {
+    let v = grid_kit(1.0); // 1/4
+    for bpm in [60.0, 97.3, 133.0] {
+        let spb = SR as f64 * 60.0 / bpm;
+        for (block, beats_long) in [(1usize, 2.5f64), (64, 4.5), (256, 4.5), (1000, 4.5)] {
+            let b0 = 10.3;
+            let n = (beats_long * spb) as usize;
+            let at = grid_hits(&v, bpm, block, n, true, 0, |d| Some(b0 + d as f64 / spb));
+            let mut want = vec![0usize];
+            let mut k = 11.0;
+            while (k - b0) * spb < n as f64 {
+                want.push(((k - b0) * spb) as usize);
+                k += 1.0;
+            }
+            assert_near(&at, &want, block, &format!("{bpm} BPM, block {block}"));
+        }
+    }
+    // Bars of the host's meter, from its bar start (3/4 bars from 0.5).
+    let v = grid_kit(3.0); // 1 bar
+    let spb = SR as f64 * 60.0 / 120.0;
+    let (mut e, _s, _h) = engine();
+    let mut seen = 0;
+    let mut at = Vec::new();
+    let n = (13.0 * spb) as usize;
+    let mut done = 0;
+    let mut l = vec![0.0; 128];
+    let mut r = vec![0.0; 128];
+    while done < n {
+        let b = 0.5 + done as f64 / spb;
+        let t = Transport {
+            playing: true,
+            tempo: 120.0,
+            beats: Some(b),
+            tsig: Some((3, 4)),
+            bar_start: Some(0.5 + ((b - 0.5) / 3.0).floor() * 3.0),
+            ..Default::default()
+        };
+        let notes = if done == 0 {
+            vec![on(0, 36, 0.9)]
+        } else {
+            vec![]
+        };
+        e.process(&v, &t, &notes, &mut l, &mut r, &mut []);
+        if e.hit_count() != seen {
+            seen = e.hit_count();
+            at.push(done);
+        }
+        done += 128;
+    }
+    // Pressed on a bar line: the next lines 3, 6, 9 and 12 beats later.
+    let want: Vec<usize> = [0.0, 3.0, 6.0, 9.0, 12.0]
+        .iter()
+        .map(|b| (b * spb) as usize)
+        .collect();
+    assert_near(&at, &want, 128, "3/4 bars");
+}
+
+/// A press just before a line is that line's hit: no second hit right
+/// after it.
+#[test]
+fn a_press_just_before_a_line_is_not_doubled() {
+    let v = grid_kit(1.0);
+    let spb = SR as f64;
+    let at = grid_hits(&v, 60.0, 64, (2.5 * spb) as usize, true, 0, |d| {
+        Some(10.98 + d as f64 / spb)
+    });
+    // The press, then beats 12 and 13 (11 was the press).
+    let want = [0usize, (1.02 * spb) as usize, (2.02 * spb) as usize];
+    assert_near(&at, &want, 64, "just before a line");
+}
+
+/// A loop back in the song: the repeats go on from the new place on its
+/// grid, without a burst of hits.
+#[test]
+fn a_loop_back_keeps_the_grid() {
+    let v = grid_kit(1.0);
+    let spb = SR as f64 * 60.0 / 120.0;
+    // Beats 0 to 3.6, then back to 0.7.
+    let jump = (3.6 * spb) as usize / 64 * 64;
+    let pos = move |d: usize| {
+        if d < jump {
+            d as f64 / spb
+        } else {
+            0.7 + (d - jump) as f64 / spb
+        }
+    };
+    let at = grid_hits(&v, 120.0, 64, jump + (2.5 * spb) as usize, true, 0, |d| {
+        Some(pos(d))
+    });
+    let jb = pos(jump);
+    let want = [
+        0usize,
+        spb as usize,
+        (2.0 * spb) as usize,
+        (3.0 * spb) as usize,
+        jump + ((1.0 - jb) * spb) as usize,
+        jump + ((2.0 - jb) * spb) as usize,
+        jump + ((3.0 - jb) * spb) as usize,
+    ];
+    assert_near(&at, &want, 64, "loop back");
+}
+
+/// The app's beat grid runs while its transport is stopped: the repeats
+/// follow it. A stopped host's standing position does not: they count
+/// from the press, as Key does.
+#[test]
+fn a_running_position_counts_while_stopped_a_standing_one_does_not() {
+    let v = grid_kit(1.0);
+    let spb = SR as f64;
+    let press = 4 * 256 + 17;
+    let n = press + (3.5 * spb) as usize;
+    let running = grid_hits(&v, 60.0, 256, n, false, press, |d| {
+        Some(7.25 + d as f64 / spb)
+    });
+    let p0 = 7.25 + press as f64 / spb;
+    let first = ((p0.floor() + 1.0 - 7.25) * spb) as usize;
+    let mut want = vec![press];
+    for k in 0..3 {
+        want.push(first + k * spb as usize);
+    }
+    assert_near(&running, &want, 256, "running while stopped");
+    let standing = grid_hits(&v, 60.0, 256, n, false, press, |_| Some(5.5));
+    let none = grid_hits(&v, 60.0, 256, n, false, press, |_| None);
+    assert_eq!(standing, none);
+    let want: Vec<usize> = (0..4).map(|k| press + k * spb as usize).collect();
+    assert_near(&standing, &want, 256, "standing");
+}
+
+/// Key (a project from before 0.31) counts from the press exactly as
+/// 0.30 did, also with the song playing off the grid; a saved project
+/// without the parameter loads as Key, a new instance is on Beat.
+#[test]
+fn key_and_old_projects_count_from_the_press() {
+    let mut key = grid_kit(1.0);
+    key[REPEAT_GRID] = GRID_KEY as f32;
+    let spb = SR as f64;
+    let render = |v: &[f32], song: bool| {
+        let (mut e, _s, _h) = engine();
+        let mut out = Vec::new();
+        let mut done = 0;
+        while done < (3.5 * spb) as usize {
+            let notes = if done == 0 {
+                vec![on(5, 36, 0.9)]
+            } else {
+                vec![]
+            };
+            let mut l = vec![0.0; 256];
+            let mut r = vec![0.0; 256];
+            let beats = song.then_some(10.3 + done as f64 / spb);
+            e.process(v, &transport(60.0, beats), &notes, &mut l, &mut r, &mut []);
+            out.extend(l);
+            done += 256;
+        }
+        out
+    };
+    // Key with an off-grid song is the count from the press, sample for
+    // sample (what 0.30 played).
+    let a = render(&key, true);
+    assert_eq!(a, render(&key, false));
+    // On Beat the same press repeats elsewhere.
+    assert_ne!(render(&grid_kit(1.0), true), a);
+    // Projects and defaults.
+    use niruaudio::plugin::{load_state, new_shared, save_state};
+    assert_eq!(PARAMS[REPEAT_GRID].default, GRID_BEAT as f32);
+    assert_eq!(PARAMS[REPEAT_GRID].legacy, Some(GRID_KEY as f32));
+    let s = new_shared::<crate::NiruPulse>();
+    let text = save_state::<crate::NiruPulse>(&s);
+    assert!(text.contains("repeat_grid"), "{text}");
+    let old: String = text
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("repeat_grid"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let s2 = new_shared::<crate::NiruPulse>();
+    assert!(load_state::<crate::NiruPulse>(&s2, &old));
+    assert_eq!(s2.get(REPEAT_GRID), GRID_KEY as f32);
+    let s3 = new_shared::<crate::NiruPulse>();
+    assert!(load_state::<crate::NiruPulse>(&s3, &text));
+    assert_eq!(s3.get(REPEAT_GRID), GRID_BEAT as f32);
+}
+
+/// The sustain pedal keeps a pad repeating on the grid.
+#[test]
+fn the_pedal_holds_a_pad_on_the_grid() {
+    let v = grid_kit(1.0);
+    let spb = SR as f64 * 60.0 / 120.0;
+    let (mut e, _s, _h) = engine();
+    let mut seen = 0;
+    let mut at = Vec::new();
+    let mut done = 0;
+    let n = (4.5 * spb) as usize;
+    while done < n {
+        let mut notes = Vec::new();
+        if done == 0 {
+            notes.push(Note {
+                offset: 0,
+                kind: NoteKind::Cc(64, 1.0),
+                channel: 0,
+            });
+            notes.push(on(0, 36, 0.9));
+        } else if done == 64 * 20 {
+            notes.push(off(0, 36));
+        }
+        let mut l = vec![0.0; 64];
+        let mut r = vec![0.0; 64];
+        let t = transport(120.0, Some(2.6 + done as f64 / spb));
+        e.process(&v, &t, &notes, &mut l, &mut r, &mut []);
+        if e.hit_count() != seen {
+            seen = e.hit_count();
+            at.push(done);
+        }
+        done += 64;
+    }
+    let want: Vec<usize> = [0.0, 0.4, 1.4, 2.4, 3.4, 4.4]
+        .iter()
+        .map(|b| (b * spb) as usize)
+        .collect();
+    assert_near(&at, &want, 64, "pedal");
+}

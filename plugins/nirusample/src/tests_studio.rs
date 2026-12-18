@@ -521,10 +521,10 @@ fn one_application_is_recorded_through_fake_pipewire_tools() {
             "echo \"$@\" > '{d}/args.txt'\ncase \"$*\" in *'--target 777'*) ;; *) echo 'bad target' >&2; exit 1;; esac\ncat '{d}/frames.raw'\nsleep 30"
         ),
     );
-    let old_path = std::env::var("PATH").unwrap_or_default();
-    std::env::set_var("PATH", format!("{d}:{old_path}"));
     let (mut p, shared) = plugin();
     let s = p.studio.clone();
+    // The fakes, without touching PATH (other tests start programs).
+    *s.tools.lock().unwrap() = Some(bin.clone());
     {
         let mut st = s.state();
         st.src = studio::SRC_APP;
@@ -553,7 +553,6 @@ fn one_application_is_recorded_through_fake_pipewire_tools() {
         std::thread::sleep(Duration::from_millis(5));
     }
     s.rec_stop();
-    std::env::set_var("PATH", old_path);
     let args = std::fs::read_to_string(bin.join("args.txt")).unwrap();
     assert!(
         args.contains("--raw") && args.contains("--format f32"),
@@ -570,14 +569,12 @@ fn one_application_is_recorded_through_fake_pipewire_tools() {
 fn missing_pipewire_tools_give_a_clear_message() {
     let _g = serial();
     let h = Home::new("nopw");
-    let old_path = std::env::var("PATH").unwrap_or_default();
-    std::env::set_var("PATH", h.0.join("empty"));
     let (mut p, shared) = plugin();
     let s = p.studio.clone();
+    *s.tools.lock().unwrap() = Some(h.0.join("empty"));
     s.state().src = studio::SRC_DESKTOP;
     s.src_track.store(false, Ordering::Release);
     s.rec_start();
-    std::env::set_var("PATH", old_path);
     until(&mut p, &shared, |p| idle(&p.studio));
     assert_eq!(s.rec.load(Ordering::Acquire), REC_IDLE);
     let note = s.state().note.clone();

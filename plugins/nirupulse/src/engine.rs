@@ -227,6 +227,9 @@ struct Pad {
     /// Let go while the sustain pedal was down: held until it lifts.
     pedal_held: bool,
     rep_left: f64,
+    /// Repeat Grid on Beat: the grid line (beats) the next repeat lands
+    /// on (NaN: not placed yet).
+    rep_next: f64,
     rep_vel: f32,
     /// The repeats play the bank B ghost (see `GHOST_*`).
     rep_ghost: bool,
@@ -316,6 +319,16 @@ pub struct Engine {
     bar_beats: f64,
     /// Song position at the start of the current slice (host playing).
     beats: Option<f64>,
+    /// The last block's song position and length (beats): tells a
+    /// running position (the app's beat grid while stopped) from a
+    /// stopped host's standing one.
+    grid_prev: Option<(f64, f64)>,
+    /// Repeat Grid on Beat with a running song position: the position at
+    /// the current slice (beats), where the bar lines start, and the
+    /// samples per beat.
+    grid_at: Option<f64>,
+    grid_origin: f64,
+    grid_spb: f64,
 }
 
 impl Engine {
@@ -364,6 +377,7 @@ impl Engine {
                 pedal_held: false,
                 rep_ghost: false,
                 rep_left: 0.0,
+                rep_next: f64::NAN,
                 rep_vel: 0.0,
             })
             .collect();
@@ -397,6 +411,10 @@ impl Engine {
             bpm: 60.0,
             bar_beats: 4.0,
             beats: None,
+            grid_prev: None,
+            grid_at: None,
+            grid_origin: 0.0,
+            grid_spb: 0.0,
         }
     }
 
@@ -839,9 +857,65 @@ impl Engine {
         beats * 60.0 / self.bpm.max(1.0) * self.sr as f64
     }
 
+    /// Repeat Grid on Beat with a running song position: the repeat
+    /// interval in beats (None: off, or counted from the press).
+    fn grid_interval(&self, v: &[f32]) -> Option<f64> {
+        self.grid_at?;
+        if v.get(REPEAT_GRID).map_or(GRID_KEY, |x| x.round() as usize) != GRID_BEAT {
+            return None;
+        }
+        match v[REPEAT] as usize {
+            1 => Some(1.0),
+            2 => Some(2.0),
+            3 => Some(self.bar_beats),
+            4 => Some(2.0 * self.bar_beats),
+            _ => None,
+        }
+    }
+
+    /// The song position for the repeats' grid this block: the host's
+    /// while it plays, or one that runs on by the block's length while
+    /// stopped (the app's beat grid); None for a standing or missing one.
+    fn grid_source(&mut self, t: &Transport, n: usize) -> Option<f64> {
+        let Some(b) = t.beats.filter(|b| b.is_finite()) else {
+            self.grid_prev = None;
+            return None;
+        };
+        let len = n as f64 * self.bpm / 60.0 / self.sr as f64;
+        let running = t.playing
+            || self
+                .grid_prev
+                .is_some_and(|(pb, pl)| pl > 0.0 && (b - (pb + pl)).abs() < 0.25 * pl);
+        self.grid_prev = Some((b, len));
+        running.then_some(b)
+    }
+
+    /// Held pads on the grid: their next line placed again after a jump
+    /// (a loop back, a skip ahead, a shorter interval), and the samples
+    /// until it.
+    fn grid_follow(&mut self, v: &[f32]) {
+        let (Some(g), Some(int)) = (self.grid_at, self.grid_interval(v)) else {
+            return;
+        };
+        let spb = self.grid_spb;
+        let slack = 2.0 / spb.max(1e-9);
+        for pad in self.pads.iter_mut().filter(|p| p.held()) {
+            let n = pad.rep_next;
+            // (A press may place its first line up to 1.05 intervals ahead.)
+            if !n.is_finite() || n - g > 1.06 * int + slack || g - n > slack {
+                pad.rep_next = line_after(self.grid_origin, int, g);
+            }
+            let left = (pad.rep_next - g) * spb;
+            pad.rep_left = if left < 0.5 { 0.0 } else { left };
+        }
+    }
+
     /// Pad `p` pressed (a key or the editor) at velocity `vel`.
     fn down(&mut self, v: &[f32], p: usize, vel: f32, ui: bool, ghost: bool) {
         let rep = self.repeat_samples(v);
+        let grid = self.grid_at.zip(self.grid_interval(v));
+        let origin = self.grid_origin;
+        let spb = self.grid_spb;
         let pad = &mut self.pads[p];
         let was_held = pad.held();
         if ui {
@@ -853,6 +927,14 @@ impl Engine {
             pad.rep_left = rep;
             pad.rep_vel = vel;
             pad.rep_ghost = ghost;
+            pad.rep_next = f64::NAN;
+            // On the grid: the first repeat on the next line, skipping
+            // one the press lands on or just before (it sounds already).
+            if let Some((g, int)) = grid {
+                let next = line_after(origin, int, g + 0.05 * int);
+                pad.rep_next = next;
+                pad.rep_left = (next - g) * spb;
+            }
         }
         self.press(p, vel, true, ghost);
     }
@@ -1026,7 +1108,17 @@ impl Engine {
         let mut at = 0;
         let beats0 = if t.playing { t.beats } else { None };
         let spb = self.bpm / 60.0 / self.sr as f64;
+        // The repeats' grid (Repeat Grid on Beat).
+        let grid0 = if v.get(REPEAT_GRID).map_or(GRID_KEY, |x| x.round() as usize) == GRID_BEAT {
+            self.grid_source(t, n)
+        } else {
+            self.grid_prev = None;
+            None
+        };
+        self.grid_origin = t.bar_start.filter(|b| b.is_finite()).unwrap_or(0.0);
+        self.grid_spb = 1.0 / spb.max(1e-12);
         while at < n {
+            self.grid_at = grid0.map(|b| b + at as f64 * spb);
             // Events at this point.
             while ni < notes.len() && (notes[ni].offset as usize) <= at {
                 let note = notes[ni];
@@ -1034,6 +1126,7 @@ impl Engine {
                 ni += 1;
             }
             // Due repeats and waiting hits.
+            self.grid_follow(v);
             self.fire_due(v);
             // The slice ends at the next event, repeat or waiting hit.
             let mut end = (at + CHUNK).min(n);
@@ -1077,6 +1170,7 @@ impl Engine {
             }
             at = end;
         }
+        self.grid_at = grid0.map(|b| b + n as f64 * spb);
         while ni < notes.len() {
             let note = notes[ni];
             self.note(v, &note);
@@ -1108,9 +1202,16 @@ impl Engine {
                 }
                 let vel = self.pads[p].rep_vel;
                 let ghost = self.pads[p].rep_ghost;
-                self.pads[p].rep_left += rep;
-                if self.pads[p].rep_left <= 0.0 {
-                    self.pads[p].rep_left = rep;
+                if let (Some(g), Some(int)) = (self.grid_at, self.grid_interval(v)) {
+                    // The next line of the grid (this one is due now).
+                    let next = line_after(self.grid_origin, int, g + 0.25 * int);
+                    self.pads[p].rep_next = next;
+                    self.pads[p].rep_left = (next - g) * self.grid_spb;
+                } else {
+                    self.pads[p].rep_left += rep;
+                    if self.pads[p].rep_left <= 0.0 {
+                        self.pads[p].rep_left = rep;
+                    }
                 }
                 // Repeats play without their swell.
                 self.press(p, vel, false, ghost);
@@ -1464,4 +1565,9 @@ impl Engine {
         l[at..at + m].copy_from_slice(&self.mix[0][..m]);
         r[at..at + m].copy_from_slice(&self.mix[1][..m]);
     }
+}
+
+/// The first line of the grid `origin + k * int` after `x` (beats).
+fn line_after(origin: f64, int: f64, x: f64) -> f64 {
+    origin + (((x - origin) / int).floor() + 1.0) * int
 }

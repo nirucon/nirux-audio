@@ -193,3 +193,4 @@
 192	Pad 8 Layers	0	2	1
 193	Pad 8 Output	0	1	1
 194	Ghost Channel	0	16	1
+195	Repeat Grid	0	1	1

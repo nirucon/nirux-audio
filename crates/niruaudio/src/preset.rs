@@ -340,8 +340,22 @@ pub fn parse_preset(params: &[ParamInfo], text: &str, factory: bool) -> Preset {
     }
 }
 
+static USER_ROOT: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Tests: user presets are kept in `root/<plugin>/` instead of the user's
+/// data folder, for the whole process (no environment variable is
+/// changed, so tests running beside it are not disturbed). The plugins
+/// never call this.
+#[doc(hidden)]
+pub fn set_user_root(root: Option<PathBuf>) {
+    *USER_ROOT.lock().unwrap_or_else(|e| e.into_inner()) = root;
+}
+
 /// `$XDG_DATA_HOME/nirux-audio/presets/<plugin>/`.
 pub fn user_dir(plugin: &str) -> Option<PathBuf> {
+    if let Some(r) = &*USER_ROOT.lock().unwrap_or_else(|e| e.into_inner()) {
+        return Some(r.join(plugin));
+    }
     let base = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())

@@ -120,6 +120,12 @@ fn press(ed: &mut niruaudio::gui::Editor, x: f32, y: f32) {
 /// sounds and leaves the patterns, the chain and the groove settings.
 #[test]
 fn a_new_instance_is_empty_and_kits_leave_the_patterns() {
+    // The preset arrows walk the factory kits only: the user's own
+    // presets (a real home has some) stay out of it.
+    let root = std::env::temp_dir().join(format!("nirubeat-presets-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    niruaudio::preset::set_user_root(Some(root.clone()));
     let shared = new_shared::<NiruBeat>();
     let mut p = NiruBeat::new(48000.0, 512, shared.clone());
     assert!((0..seq::DATA_LEN).all(|i| shared.data_get(i) == 0));
@@ -209,6 +215,7 @@ fn a_new_instance_is_empty_and_kits_leave_the_patterns() {
     let mut rig = Rig::new(48000.0);
     let x = rig.play_notes(&[(36, 1.0)], 0.3);
     assert!(peak(&x) > 0.1);
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 // ------------------------------------------------------ the library

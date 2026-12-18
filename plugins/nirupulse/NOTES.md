@@ -76,9 +76,33 @@ faded.
 
 Swell lengths are beats of the host's tempo (the Tempo knob without a
 host, or the app's own clock): the swell starts at the key and the hit
-lands one swell later. Repeat counts from the key press; with the host
-playing it keeps the interval in samples, so repeats stay in time with
-the song (a test checks five repeats at 120 BPM within one slice).
+lands one swell later.
+
+**Repeat Grid (0.31).** On Beat (the default) the repeats of a held pad
+land on the lines of the song's grid: every beat (1/4), every second beat
+(1/2), every bar or every second bar, bar lines counted from the host's
+bar start (else from beat 0) in its meter. The press itself sounds at
+once; a press on a line or up to 5 % of an interval before it is that
+line's hit, so the first repeat comes on the line after (no double hit).
+The grid is the block's song position while the transport plays, and
+also while it is stopped when the position runs on by the block's length
+(the standalone apps' NIRU SYNC timeline); a stopped host's standing
+position, or none at all, falls back to counting from the press. Each
+held pad keeps the next line in beats (`rep_next`), so tempo changes move
+it with the song; a jump back (a loop), a skip ahead or a shorter interval
+places it again on the next line after the new position, never a burst of
+catch-up hits. The slice ends on the sample of the line, as for the other
+events (tests check every block size from 1 sample to 1000 at 60, 97.3
+and 133 BPM, 3/4 bars from an odd bar start, a loop back, the pedal, and a
+running versus a standing position while stopped).
+
+Key counts from the press as before 0.31: with the host playing it keeps
+the interval in samples, so repeats stay in time with the song if the
+press was. Projects saved before 0.31 get Key (`legacy`), so they play
+as they did, sample for sample (a test compares Key with and without a
+song position); new instances and the factory kits get Beat. The
+parameter has no control of its own in the editor (the host's parameter
+list shows it as Repeat Grid).
 
 ## Samples
 

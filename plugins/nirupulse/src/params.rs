@@ -130,7 +130,19 @@ pub const BASE_COUNT: usize = G_COUNT + PADS * P_COUNT;
 /// controller's bank B) play the pads' ghosts. Off for projects saved
 /// before (`legacy`), so they play as they did.
 pub const GHOST_CH: usize = BASE_COUNT;
-pub const PARAM_COUNT: usize = BASE_COUNT + 1;
+/// Since 0.31 (appended): where the repeats of a held pad land. Beat:
+/// on the lines of the bar and beat grid of the song position (the
+/// host's while it plays, NIRU SYNC's in the app), the press itself at
+/// once. Key: counted from the press, as before 0.31 (projects saved
+/// before keep it, `legacy`). Without a running song position Beat
+/// counts from the press too.
+pub const REPEAT_GRID: usize = BASE_COUNT + 1;
+pub const PARAM_COUNT: usize = BASE_COUNT + 2;
+
+/// The values of `REPEAT_GRID`.
+pub const REPEAT_GRIDS: [&str; 2] = ["Key", "Beat"];
+pub const GRID_KEY: usize = 0;
+pub const GRID_BEAT: usize = 1;
 
 /// The id of row `row` of pad `pad`.
 pub const fn pp(pad: usize, row: usize) -> usize {
@@ -434,6 +446,15 @@ const fn build() -> [ParamInfo; PARAM_COUNT] {
     .keep()
     .legacy(0.0)
     .help("Notes 44-51 there play the pads' ghosts (a pad controller's bank B)");
+    out[REPEAT_GRID] = ParamInfo::choice(
+        "repeat_grid",
+        "Repeat Grid",
+        "Grid",
+        &REPEAT_GRIDS,
+        GRID_BEAT,
+    )
+    .legacy(GRID_KEY as f32)
+    .help("Repeats on the song's beats, or counted from the press");
     out
 }
 

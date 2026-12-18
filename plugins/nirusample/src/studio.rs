@@ -444,6 +444,10 @@ pub struct Studio {
     strings_seen: AtomicU64,
     /// Root note metadata waiting for a load of this path.
     pub meta_for: Mutex<Option<(String, Meta)>>,
+    /// The folder pw-dump and pw-record are run from (None: found on
+    /// PATH). The tests point it at fakes instead of changing PATH, which
+    /// every other test that starts a program would see.
+    pub tools: Mutex<Option<PathBuf>>,
 }
 
 impl Studio {
@@ -472,6 +476,15 @@ impl Studio {
             born: Instant::now(),
             strings_seen: AtomicU64::new(u64::MAX),
             meta_for: Mutex::new(None),
+            tools: Mutex::new(None),
+        }
+    }
+
+    /// The program `name` (pw-dump, pw-record): from `tools` when set.
+    pub fn tool(&self, name: &str) -> PathBuf {
+        match &*self.tools.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some(d) => d.join(name),
+            None => PathBuf::from(name),
         }
     }
 
@@ -1061,7 +1074,7 @@ impl Studio {
                 self.note("Pick an application first (REFRESH)");
                 return;
             };
-            let graph = match capture::query() {
+            let graph = match capture::query_with(&self.tool("pw-dump")) {
                 Ok(g) => g,
                 Err(e) => {
                     let mut st = self.state();
@@ -1072,7 +1085,10 @@ impl Studio {
                     return;
                 }
             };
-            match capture::Capture::start(&target, &graph, self.sr.round() as u32) {
+            match capture::Capture::start_with(
+                &self.tool("pw-record"),
+                capture::args(&target, &graph, self.sr.round() as u32),
+            ) {
                 Ok(c) => {
                     let mut st = self.state();
                     st.capture = Some(c);
@@ -1254,7 +1270,7 @@ impl Studio {
     /// Refresh the application list (RECORD page).
     pub fn refresh_apps(&self) {
         self.run("Refresh", |s| {
-            let r = capture::query();
+            let r = capture::query_with(&s.tool("pw-dump"));
             let mut st = s.state();
             match r {
                 Ok(g) => {
