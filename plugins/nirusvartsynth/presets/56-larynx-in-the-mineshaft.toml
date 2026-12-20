@@ -1,0 +1,10 @@
+# The basalt throat inside the mine shaft.
+name = "Larynx in the Mineshaft"
+category = "Morphs"
+
+[params]
+veil_object = "Basalt Larynx"
+veil_morph_to = "Lamplost Shaft"
+veil_morph = 45
+veil_excite = "Breath"
+wraith_object = "Corroded Firmament"

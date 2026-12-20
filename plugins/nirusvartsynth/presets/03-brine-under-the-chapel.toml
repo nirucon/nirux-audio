@@ -1,0 +1,15 @@
+# Breath into the cistern; the shadow leans on the root.
+name = "Brine Under the Chapel"
+category = "Beds"
+
+[params]
+veil_object = "Salt Cistern"
+veil_excite = "Breath"
+veil_pressure = 60
+shadow = 40
+shadow_tone = 500
+space = 60
+veil_evolve = 70
+wraith_object = "Harp Over the Well"
+wraith_excite = "Strike"
+output = -3.6

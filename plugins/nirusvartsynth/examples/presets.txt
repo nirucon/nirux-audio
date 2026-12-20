@@ -1,0 +1,205 @@
+// NIRUSVARTSYNTH factory presets: `== stem | Name | Category`, a `#`
+// comment line, then key=value pairs on top of the defaults (`_` for a
+// space). `examples/presets.rs` writes presets/NN-stem.toml and sets each
+// Output so the preset sits at the suite's level (common/audition.rs).
+
+== init | Init | Init
+# The defaults: a salt cistern bed under a bell of ice.
+
+== lanternless-descent | Lanternless Descent | Beds
+# The first sound of the app: a bowed cistern, a ghost, a deep hall.
+veil_object=Salt_Cistern veil_morph_to=Lamplost_Shaft veil_morph=25 veil_excite=Bow veil_pressure=45 phantom=50 ghost=40 space=65 darker=60 wraith_object=Icebound_Knell
+== brine-under-the-chapel | Brine Under the Chapel | Beds
+# Breath into the cistern; the shadow leans on the root.
+veil_object=Salt_Cistern veil_excite=Breath veil_pressure=60 shadow=40 shadow_tone=500 space=60 veil_evolve=70 wraith_object=Harp_Over_the_Well wraith_excite=Strike
+== a-floor-of-iron-dust | A Floor of Iron Dust | Beds
+# Ribs of iron bowed slowly; the transformer warms it.
+veil_object=Iron_Sternum veil_excite=Bow veil_pressure=55 drive=25 drive_type=Transformer darker=65 phantom=35 wraith_object=Marrow_Flute wraith_excite=Breath
+== the-shaft-hums-back | The Shaft Hums Back | Beds
+# The mine shaft's odd modes, breathed; long and dark.
+veil_object=Lamplost_Shaft veil_excite=Breath veil_pressure=70 veil_decay=20000 phantom=55 space=55 darker=70 wraith_object=Iron_Sternum
+== gravel-psalter | Gravel Psalter | Beds
+# The basalt throat scraped under a struck harp.
+veil_object=Basalt_Larynx veil_excite=Scrape veil_pressure=40 veil_evolve=60 sympathy=60 wraith_object=Harp_Over_the_Well space=50 darker=55
+== tarred-keel | Tarred Keel | Beds
+# A heavy, slow bed: two octaves of phantom under the sky plate.
+veil_object=Corroded_Firmament veil_excite=Bow veil_pressure=35 phantom=60 phantom_depth=2_octaves veil_depth=75 darker=75 space=45 wraith_object=Basalt_Larynx
+
+== wick-and-wormwood | Wick and Wormwood | Laments
+# A bowed melody on the bone flutes, slow glide, mono.
+wraith_object=Marrow_Flute wraith_excite=Bow wraith_pressure=50 wraith_mono=on wraith_glide=240 wraith_attack=120 wraith_body=70 veil_object=Salt_Cistern
+== a-psalm-for-no-one | A Psalm for No One | Laments
+# Bowed ice over a breathing shaft; the hall ducks under it.
+wraith_object=Icebound_Knell wraith_excite=Bow wraith_pressure=40 duck=70 veil_object=Lamplost_Shaft veil_excite=Breath space=70 wraith_space=55
+== threnody-in-rust | Threnody in Rust | Laments
+# The corroded plate bowed as a voice; the echo drags.
+wraith_object=Corroded_Firmament wraith_excite=Bow wraith_pressure=55 wraith_delay=50 bbd_drag=60 bbd_mix=45 veil_object=Iron_Sternum darker=60
+== hollow-cantor | Hollow Cantor | Laments
+# A breathing basalt throat sings above a still bed.
+wraith_object=Basalt_Larynx wraith_excite=Breath wraith_pressure=60 wraith_attack=200 wraith_mono=on wraith_glide=180 veil_object=Salt_Cistern veil_evolve=30
+== candle-at-the-gallows | Candle at the Gallows | Laments
+# A struck harp melody with long rings; the ghost listens.
+wraith_object=Harp_Over_the_Well wraith_excite=Strike wraith_decay=9000 ghost=45 veil_object=Corroded_Firmament veil_excite=Bow
+== the-last-lamplighter | The Last Lamplighter | Laments
+# A scraped flute melody, slow and close.
+wraith_object=Marrow_Flute wraith_excite=Scrape wraith_pressure=45 space=35 space_size=35 veil_object=Basalt_Larynx darker=50
+
+== rivets-in-the-fog | Rivets in the Fog | Iron and Plate
+# The iron ribs struck as a melody over the bowed sky plate.
+wraith_object=Iron_Sternum wraith_excite=Strike wraith_decay=7000 veil_object=Corroded_Firmament veil_excite=Bow veil_pressure=40 space=60
+== verdigris-canopy | Verdigris Canopy | Iron and Plate
+# The corroded plate everywhere, scraped bed, struck melody.
+veil_object=Corroded_Firmament veil_excite=Scrape veil_pressure=35 wraith_object=Corroded_Firmament wraith_excite=Strike darker=50 space=65
+== anvil-sleep | Anvil Sleep | Iron and Plate
+# Iron bowed low and slow, transistor fuzz on the edges.
+veil_object=Iron_Sternum veil_excite=Bow veil_pressure=60 drive=35 drive_type=Transistor darker=70 wraith_object=Iron_Sternum wraith_excite=Bow
+== girders-of-a-drowned-pier | Girders of a Drowned Pier | Iron and Plate
+# The plate sinking into the hall.
+veil_object=Corroded_Firmament veil_excite=Bow sink=on sink_rate=25 space=70 space_size=85 wraith_object=Iron_Sternum
+== hammered-solace | Hammered Solace | Iron and Plate
+# Short iron strikes with a dark analog echo.
+wraith_object=Iron_Sternum wraith_excite=Strike wraith_decay=3000 wraith_delay=55 bbd_feedback=55 bbd_mix=50 bbd_time=620 veil_object=Lamplost_Shaft
+
+== rime-on-the-bell-rope | Rime on the Bell Rope | Ice and Bells
+# The ice bell struck high over the cistern; crackles in the tail.
+wraith_object=Icebound_Knell wraith_excite=Strike wraith_octave=+1 wraith_decay=11000 veil_object=Salt_Cistern space=70 darker=45
+== frozen-carillon | Frozen Carillon | Ice and Bells
+# Bells for bed and melody, both struck, the sympathy wide open.
+veil_object=Icebound_Knell veil_excite=Strike veil_evolve=80 sympathy=80 wraith_object=Icebound_Knell space=65
+== whiteout-vigil | Whiteout Vigil | Ice and Bells
+# Bowed ice, a pale shadow, slow motion.
+veil_object=Icebound_Knell veil_excite=Bow veil_pressure=40 shadow=45 shadow_tone=1600 shadow_motion=25 wraith_object=Harp_Over_the_Well
+== knell-beneath-the-floe | Knell Beneath the Floe | Ice and Bells
+# Low bells morphing into the shaft, long hall.
+veil_object=Icebound_Knell veil_morph_to=Lamplost_Shaft veil_morph=50 veil_excite=Strike veil_evolve=70 space_decay=20000 wraith_object=Icebound_Knell
+== thaw-that-never-came | Thaw That Never Came | Ice and Bells
+# A bell melody that comes back as a ghost, lower and worn, over breath.
+wraith_object=Icebound_Knell wraith_excite=Strike ghost=70 ghost_wait=20000 ghost_forget=50 veil_object=Lamplost_Shaft veil_excite=Breath darker=70 width=130
+
+== reed-of-the-ossuary | Reed of the Ossuary | Breath and Bone
+# The bone flutes breathed as bed and melody.
+veil_object=Marrow_Flute veil_excite=Breath veil_pressure=55 wraith_object=Marrow_Flute wraith_excite=Breath wraith_pressure=55 darker=50
+== jawbone-wind | Jawbone Wind | Breath and Bone
+# Basalt throat breathing with a fuzzed flute on top.
+veil_object=Basalt_Larynx veil_excite=Breath veil_pressure=65 wraith_object=Marrow_Flute wraith_excite=Breath drive=30 drive_type=Fuzz
+== sigh-of-the-catacomb-wall | Sigh of the Catacomb Wall | Breath and Bone
+# Close and dry: a small room, breath and shadow.
+veil_object=Lamplost_Shaft veil_excite=Breath space=25 space_size=20 shadow=50 wraith_object=Basalt_Larynx wraith_excite=Breath
+== lung-of-the-mountain | Lung of the Mountain | Breath and Bone
+# A huge breathing shaft with the phantom two octaves down.
+veil_object=Lamplost_Shaft veil_excite=Breath veil_pressure=80 phantom=65 phantom_depth=2_octaves veil_depth=80 wraith_object=Marrow_Flute space=60 wraith_body=80 wraith_excite=Bow wraith_pressure=45
+== whistling-through-marrow | Whistling Through Marrow | Breath and Bone
+# The flute scraped and breathed, glide between notes.
+wraith_object=Marrow_Flute wraith_excite=Breath wraith_mono=on wraith_glide=400 wraith_pressure=65 veil_object=Salt_Cistern veil_excite=Breath
+
+== carved-in-pitch | Carved in Pitch | Shadow Fields
+# Deep shadow with deep holes: you hear the notes as absence.
+shadow=75 shadow_carve=95 shadow_tone=700 veil_depth=35 wraith_body=55 wraith_object=Harp_Over_the_Well
+== moth-swarm-dusk | Moth Swarm Dusk | Shadow Fields
+# A moving shadow, brighter, restless.
+shadow=60 shadow_tone=2200 shadow_motion=85 veil_object=Corroded_Firmament wraith_object=Icebound_Knell darker=40
+== under-wet-soil | Under Wet Soil | Shadow Fields
+# A low, still shadow under a dark bed.
+shadow=65 shadow_tone=200 shadow_motion=15 darker=80 veil_object=Lamplost_Shaft wraith_object=Basalt_Larynx
+== negative-psalm | Negative Psalm | Shadow Fields
+# Almost only shadow: the melody is the hole it leaves.
+shadow=85 shadow_carve=100 veil_depth=20 wraith_body=45 wraith_excite=Bow wraith_object=Marrow_Flute
+== the-blind-orchard | The Blind Orchard | Shadow Fields
+# Shadow and harp in a mid-size hall.
+shadow=55 shadow_tone=1100 veil_object=Harp_Over_the_Well veil_excite=Strike veil_evolve=75 wraith_object=Harp_Over_the_Well space=55
+
+== it-remembers-your-hands | It Remembers Your Hands | Ghost Pieces
+# The ghost returns often and remembers much.
+ghost=85 ghost_wait=15000 ghost_forget=25 ghost_drift=20 wraith_object=Harp_Over_the_Well veil_object=Salt_Cistern
+== half-recalled-hymn | Half-Recalled Hymn | Ghost Pieces
+# The ghost forgets most of it and plays it lower.
+ghost=75 ghost_wait=25000 ghost_forget=70 ghost_drift=45 wraith_object=Icebound_Knell wraith_excite=Bow
+== echo-from-the-next-room | Echo from the Next Room | Ghost Pieces
+# A ghost far away in the hall, slowly coming back.
+ghost=70 ghost_wait=45000 space=75 wraith_space=70 wraith_object=Marrow_Flute wraith_excite=Breath
+== nobody-plays-the-organ | Nobody Plays the Organ | Ghost Pieces
+# The basalt throat as an organ and a ghost that answers it.
+ghost=80 ghost_wait=20000 veil_object=Basalt_Larynx veil_excite=Bow wraith_object=Basalt_Larynx wraith_excite=Bow
+== waltz-for-the-absent | Waltz for the Absent | Ghost Pieces
+# Detuned memories over an iron bed.
+ghost=70 ghost_drift=70 ghost_forget=40 wraith_object=Iron_Sternum veil_object=Iron_Sternum veil_excite=Bow
+
+== chasm-cantata | Chasm Cantata | Abyss Halls
+# The biggest hall, tail sinking.
+space=95 space_size=100 space_decay=30000 sink=on wraith_object=Icebound_Knell veil_object=Lamplost_Shaft
+== pressure-at-depth | Pressure at Depth | Abyss Halls
+# A dark abyss with heavy damping.
+space=85 space_size=95 space_damp=85 darker=80 veil_object=Salt_Cistern wraith_object=Basalt_Larynx
+== a-coffin-for-two | A Coffin for Two | Abyss Halls
+# The smallest room there is.
+space=55 space_size=5 space_decay=900 veil_object=Iron_Sternum wraith_object=Marrow_Flute wraith_body=75
+== sunken-nave-pulse | Sunken Nave Pulse | Abyss Halls
+# Hall and echo tuned to the root, long and ringing.
+space=80 tuning=90 space_size=80 bbd_mix=40 veil_object=Corroded_Firmament wraith_object=Harp_Over_the_Well
+== the-floor-gives-way | The Floor Gives Way | Abyss Halls
+# The hall sinks fast; everything falls.
+space=85 sink=on sink_rate=80 space_decay=20000 wraith_object=Corroded_Firmament veil_object=Icebound_Knell
+
+== mildew-tape-hymn | Mildew Tape Hymn | Rot
+# Bits and dropouts; the crumbling echo at half.
+rot=60 crumble_mix=45 veil_object=Salt_Cistern wraith_object=Harp_Over_the_Well
+== corrupted-baptism | Corrupted Baptism | Rot
+# Heavy rot on the bells.
+rot=85 wraith_object=Icebound_Knell veil_object=Icebound_Knell crumble_mix=55 crumble_feedback=60
+== the-archive-is-flooding | The Archive Is Flooding | Rot
+# A crumbling echo that repeats long.
+rot=45 crumble_mix=65 crumble_feedback=75 crumble_time=520 wraith_object=Marrow_Flute wraith_delay=15 veil_delay=50 wraith_body=75 duck=70
+== worm-eaten-score | Worm-Eaten Score | Rot
+# Rot with a ghost that forgets.
+rot=55 ghost=60 ghost_forget=65 wraith_object=Harp_Over_the_Well veil_object=Basalt_Larynx
+== static-reliquary | Static Reliquary | Rot
+# Rot and shadow together.
+rot=70 shadow=45 veil_object=Corroded_Firmament wraith_object=Iron_Sternum
+
+== smoldering-transformer | Smoldering Transformer | Burnt Wires
+# The transformer pushed on a bowed plate.
+drive=60 drive_type=Transformer veil_object=Corroded_Firmament veil_excite=Bow wraith_object=Iron_Sternum
+== fuzz-in-the-crypt | Fuzz in the Crypt | Burnt Wires
+# Fuzz on a struck melody over a breathing bed.
+drive=55 drive_type=Fuzz wraith_object=Harp_Over_the_Well wraith_excite=Strike veil_object=Lamplost_Shaft veil_excite=Breath wraith_body=75
+== germanium-elegy | Germanium Elegy | Burnt Wires
+# The transistor fuzz on a bowed flute melody.
+drive=65 drive_type=Transistor wraith_object=Marrow_Flute wraith_excite=Bow wraith_mono=on veil_object=Salt_Cistern
+== cinders-on-the-plate | Cinders on the Plate | Burnt Wires
+# Drive and rot, dark and gritty.
+drive=50 rot=40 drive_type=Fuzz darker=75 veil_object=Iron_Sternum wraith_object=Corroded_Firmament
+== scorched-larynx | Scorched Larynx | Burnt Wires
+# A driven basalt throat, bowed.
+drive=70 drive_type=Transformer veil_object=Basalt_Larynx veil_excite=Bow wraith_object=Basalt_Larynx wraith_excite=Breath
+
+== cistern-becomes-bell | Cistern Becomes Bell | Morphs
+# Halfway between the cistern and the ice bell.
+veil_object=Salt_Cistern veil_morph_to=Icebound_Knell veil_morph=50 veil_excite=Bow wraith_object=Marrow_Flute
+== harp-into-iron | Harp into Iron | Morphs
+# The harp's strings turning to iron.
+veil_object=Harp_Over_the_Well veil_morph_to=Iron_Sternum veil_morph=60 veil_excite=Strike veil_evolve=70 wraith_object=Icebound_Knell
+== larynx-in-the-mineshaft | Larynx in the Mineshaft | Morphs
+# The basalt throat inside the mine shaft.
+veil_object=Basalt_Larynx veil_morph_to=Lamplost_Shaft veil_morph=45 veil_excite=Breath wraith_object=Corroded_Firmament
+== bone-in-the-sky-plate | Bone in the Sky Plate | Morphs
+# Flutes and the corroded plate, bowed.
+veil_object=Marrow_Flute veil_morph_to=Corroded_Firmament veil_morph=55 veil_excite=Bow wraith_object=Harp_Over_the_Well
+== salt-to-iron | Salt to Iron | Morphs
+# Almost all iron, a little salt left.
+veil_object=Salt_Cistern veil_morph_to=Iron_Sternum veil_morph=80 veil_excite=Scrape wraith_object=Icebound_Knell
+
+== latch-the-mourners | Latch the Mourners | Rigs
+# Latch: play a chord, press Hold, then play over it.
+veil_source=Latch wraith_object=Harp_Over_the_Well veil_object=Salt_Cistern veil_excite=Bow
+== two-hands-one-grave | Two Hands One Grave | Rigs
+# The bed on its own MIDI channel (2), the melody on the rest.
+veil_source=Channel veil_channel=2 veil_object=Lamplost_Shaft veil_excite=Breath wraith_object=Marrow_Flute wraith_excite=Bow
+== low-split-litany | Low Split Litany | Rigs
+# The split at C3: a wide melody range, a narrow bed.
+split=C3 veil_object=Iron_Sternum veil_excite=Bow wraith_object=Icebound_Knell wraith_mono=on wraith_glide=150
+== mono-revenant | Mono Revenant | Rigs
+# One melody note at a time with a long glide and wide bend.
+wraith_mono=on wraith_glide=600 bend_range=5_st wraith_object=Corroded_Firmament wraith_excite=Bow veil_object=Basalt_Larynx
+== vigil-without-hands | Vigil Without Hands | Rigs
+# Hold on from the start: the bed stays after the keys are lifted.
+hold=on veil_evolve=80 veil_object=Icebound_Knell veil_excite=Bow wraith_object=Harp_Over_the_Well

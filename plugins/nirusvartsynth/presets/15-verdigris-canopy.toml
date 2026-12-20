@@ -1,0 +1,13 @@
+# The corroded plate everywhere, scraped bed, struck melody.
+name = "Verdigris Canopy"
+category = "Iron and Plate"
+
+[params]
+veil_object = "Corroded Firmament"
+veil_excite = "Scrape"
+veil_pressure = 35
+wraith_object = "Corroded Firmament"
+wraith_excite = "Strike"
+darker = 50
+space = 65
+output = 0.7

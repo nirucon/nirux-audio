@@ -1,0 +1,16 @@
+# The first sound of the app: a bowed cistern, a ghost, a deep hall.
+name = "Lanternless Descent"
+category = "Beds"
+
+[params]
+veil_object = "Salt Cistern"
+veil_morph_to = "Lamplost Shaft"
+veil_morph = 25
+veil_excite = "Bow"
+veil_pressure = 45
+phantom = 50
+ghost = 40
+space = 65
+darker = 60
+wraith_object = "Icebound Knell"
+output = -1.3

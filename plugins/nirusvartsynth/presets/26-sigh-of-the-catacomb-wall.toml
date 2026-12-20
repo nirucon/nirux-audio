@@ -1,0 +1,13 @@
+# Close and dry: a small room, breath and shadow.
+name = "Sigh of the Catacomb Wall"
+category = "Breath and Bone"
+
+[params]
+veil_object = "Lamplost Shaft"
+veil_excite = "Breath"
+space = 25
+space_size = 20
+shadow = 50
+wraith_object = "Basalt Larynx"
+wraith_excite = "Breath"
+output = -1.2

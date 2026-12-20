@@ -1,0 +1,14 @@
+# The corroded plate bowed as a voice; the echo drags.
+name = "Threnody in Rust"
+category = "Laments"
+
+[params]
+wraith_object = "Corroded Firmament"
+wraith_excite = "Bow"
+wraith_pressure = 55
+wraith_delay = 50
+bbd_drag = 60
+bbd_mix = 45
+veil_object = "Iron Sternum"
+darker = 60
+output = -7.0

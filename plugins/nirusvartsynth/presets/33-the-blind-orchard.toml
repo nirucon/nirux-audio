@@ -1,0 +1,13 @@
+# Shadow and harp in a mid-size hall.
+name = "The Blind Orchard"
+category = "Shadow Fields"
+
+[params]
+shadow = 55
+shadow_tone = 1100
+veil_object = "Harp Over the Well"
+veil_excite = "Strike"
+veil_evolve = 75
+wraith_object = "Harp Over the Well"
+space = 55
+output = 2.9

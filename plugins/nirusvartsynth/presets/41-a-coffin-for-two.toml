@@ -1,0 +1,12 @@
+# The smallest room there is.
+name = "A Coffin for Two"
+category = "Abyss Halls"
+
+[params]
+space = 55
+space_size = 5
+space_decay = 900
+veil_object = "Iron Sternum"
+wraith_object = "Marrow Flute"
+wraith_body = 75
+output = -1.0

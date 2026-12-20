@@ -1,0 +1,12 @@
+# The transistor fuzz on a bowed flute melody.
+name = "Germanium Elegy"
+category = "Burnt Wires"
+
+[params]
+drive = 65
+drive_type = "Transistor"
+wraith_object = "Marrow Flute"
+wraith_excite = "Bow"
+wraith_mono = "on"
+veil_object = "Salt Cistern"
+output = -6.8

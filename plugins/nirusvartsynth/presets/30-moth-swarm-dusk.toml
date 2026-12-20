@@ -1,0 +1,11 @@
+# A moving shadow, brighter, restless.
+name = "Moth Swarm Dusk"
+category = "Shadow Fields"
+
+[params]
+shadow = 60
+shadow_tone = 2200
+shadow_motion = 85
+veil_object = "Corroded Firmament"
+wraith_object = "Icebound Knell"
+darker = 40

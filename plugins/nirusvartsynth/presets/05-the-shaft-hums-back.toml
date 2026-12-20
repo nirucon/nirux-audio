@@ -1,0 +1,14 @@
+# The mine shaft's odd modes, breathed; long and dark.
+name = "The Shaft Hums Back"
+category = "Beds"
+
+[params]
+veil_object = "Lamplost Shaft"
+veil_excite = "Breath"
+veil_pressure = 70
+veil_decay = 20000
+phantom = 55
+space = 55
+darker = 70
+wraith_object = "Iron Sternum"
+output = -4.0

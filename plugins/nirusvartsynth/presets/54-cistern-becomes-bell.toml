@@ -1,0 +1,11 @@
+# Halfway between the cistern and the ice bell.
+name = "Cistern Becomes Bell"
+category = "Morphs"
+
+[params]
+veil_object = "Salt Cistern"
+veil_morph_to = "Icebound Knell"
+veil_morph = 50
+veil_excite = "Bow"
+wraith_object = "Marrow Flute"
+output = 0.7

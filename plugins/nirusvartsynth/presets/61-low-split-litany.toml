@@ -1,0 +1,12 @@
+# The split at C3: a wide melody range, a narrow bed.
+name = "Low Split Litany"
+category = "Rigs"
+
+[params]
+split = "C3"
+veil_object = "Iron Sternum"
+veil_excite = "Bow"
+wraith_object = "Icebound Knell"
+wraith_mono = "on"
+wraith_glide = 150
+output = -3.6

@@ -1,0 +1,12 @@
+# Deep shadow with deep holes: you hear the notes as absence.
+name = "Carved in Pitch"
+category = "Shadow Fields"
+
+[params]
+shadow = 75
+shadow_carve = 95
+shadow_tone = 700
+veil_depth = 35
+wraith_body = 55
+wraith_object = "Harp Over the Well"
+output = 3.3

@@ -1,0 +1,11 @@
+# Rot with a ghost that forgets.
+name = "Worm-Eaten Score"
+category = "Rot"
+
+[params]
+rot = 55
+ghost = 60
+ghost_forget = 65
+wraith_object = "Harp Over the Well"
+veil_object = "Basalt Larynx"
+output = -0.3

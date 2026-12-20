@@ -1,0 +1,12 @@
+# A struck harp melody with long rings; the ghost listens.
+name = "Candle at the Gallows"
+category = "Laments"
+
+[params]
+wraith_object = "Harp Over the Well"
+wraith_excite = "Strike"
+wraith_decay = 9000
+ghost = 45
+veil_object = "Corroded Firmament"
+veil_excite = "Bow"
+output = -2.9

@@ -1,0 +1,6 @@
+# The defaults: a salt cistern bed under a bell of ice.
+name = "Init"
+category = "Init"
+
+[params]
+output = -2.4

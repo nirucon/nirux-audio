@@ -1,0 +1,10 @@
+# Bits and dropouts; the crumbling echo at half.
+name = "Mildew Tape Hymn"
+category = "Rot"
+
+[params]
+rot = 60
+crumble_mix = 45
+veil_object = "Salt Cistern"
+wraith_object = "Harp Over the Well"
+output = -1.5

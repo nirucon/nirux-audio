@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=NIRUSVARTSYNTH
+GenericName=Dark Resonance Instrument
+Comment=Impossible resonating objects, a carved shadow and a ghost that plays your phrases back
+Exec=@BIN@/nirusvartsynth
+Icon=nirusvartsynth
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+Keywords=dark;ambient;resonator;modal;drone;instrument;synthesizer;MIDI;
+StartupWMClass=nirusvartsynth

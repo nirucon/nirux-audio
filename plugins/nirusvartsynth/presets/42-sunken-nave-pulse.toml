@@ -1,0 +1,12 @@
+# Hall and echo tuned to the root, long and ringing.
+name = "Sunken Nave Pulse"
+category = "Abyss Halls"
+
+[params]
+space = 80
+tuning = 90
+space_size = 80
+bbd_mix = 40
+veil_object = "Corroded Firmament"
+wraith_object = "Harp Over the Well"
+output = -1.7

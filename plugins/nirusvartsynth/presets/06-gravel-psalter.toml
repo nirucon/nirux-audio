@@ -1,0 +1,14 @@
+# The basalt throat scraped under a struck harp.
+name = "Gravel Psalter"
+category = "Beds"
+
+[params]
+veil_object = "Basalt Larynx"
+veil_excite = "Scrape"
+veil_pressure = 40
+veil_evolve = 60
+sympathy = 60
+wraith_object = "Harp Over the Well"
+space = 50
+darker = 55
+output = 0.3

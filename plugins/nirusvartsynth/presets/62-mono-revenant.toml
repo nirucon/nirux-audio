@@ -1,0 +1,12 @@
+# One melody note at a time with a long glide and wide bend.
+name = "Mono Revenant"
+category = "Rigs"
+
+[params]
+wraith_mono = "on"
+wraith_glide = 600
+bend_range = "5 st"
+wraith_object = "Corroded Firmament"
+wraith_excite = "Bow"
+veil_object = "Basalt Larynx"
+output = -0.4

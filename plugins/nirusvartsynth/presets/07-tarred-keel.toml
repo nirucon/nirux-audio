@@ -1,0 +1,15 @@
+# A heavy, slow bed: two octaves of phantom under the sky plate.
+name = "Tarred Keel"
+category = "Beds"
+
+[params]
+veil_object = "Corroded Firmament"
+veil_excite = "Bow"
+veil_pressure = 35
+phantom = 60
+phantom_depth = "2 octaves"
+veil_depth = 75
+darker = 75
+space = 45
+wraith_object = "Basalt Larynx"
+output = -1.0

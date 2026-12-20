@@ -1,0 +1,15 @@
+# A bell melody that comes back as a ghost, lower and worn, over breath.
+name = "Thaw That Never Came"
+category = "Ice and Bells"
+
+[params]
+wraith_object = "Icebound Knell"
+wraith_excite = "Strike"
+ghost = 70
+ghost_wait = 20000
+ghost_forget = 50
+veil_object = "Lamplost Shaft"
+veil_excite = "Breath"
+darker = 70
+width = 130
+output = -2.7

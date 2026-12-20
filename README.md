@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.31.0, thirty-six plugins and the NIRUMASTERLAB, NIRUDAMB, NIRU 4T DARKNESS and NIRUPULSE apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.32.0, thirty-seven plugins and the NIRUMASTERLAB, NIRUDAMB, NIRU 4T DARKNESS, NIRUPULSE, NIRUDRONE and NIRUSVARTSYNTH apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 
@@ -48,6 +48,7 @@ tracks and mixes.
 | [NIRUDECAY](#nirudecay) | A captured loop that wears out pass by pass, like an old tape loop, until only a ghost remains: four media, minutes or passes, generation loss, kept in the project | CLAP, VST3 |
 | [NIRUOMEN](#niruomen) | Slow generative composer: dark melodies, voice-led chords, a bass line and a pedal tone in a key, as MIDI on four channels, seeded and reproducible | CLAP, VST3 (MIDI effect) |
 | [NIRUPULSE](#nirupulse) | Big ambient percussion: every hit a small soundscape (up to twelve players, near or far across a valley, a swell that lands on the beat), eight pads of synthesized skins, metal, wood, bone, earth, weather and noir or your own samples, in a DAW or as a standalone app | App, CLAP, VST3 (instrument) |
+| [NIRUSVARTSYNTH](#nirusvartsynth) | Dark instrument where the room is the instrument: eight impossible resonating objects struck, bowed, scraped or breathed, a bed and a melody part, a shadow of noise with the notes carved out of it, a ghost that plays your phrases back half forgotten, in a DAW or as a standalone app | App, CLAP, VST3 (instrument) |
 
 Every plugin has presets grouped by use, A/B compare, your own presets, and
 no latency unless it says so (NIRUVOC's resonance suppressor, NIRUMASTER's
@@ -1046,6 +1047,69 @@ harder), RECORD to `~/Music/NIRUPULSE/` and the last session back at the
 next start. The SETUP page chooses the output, the buffer and the MIDI
 input.
 
+## NIRUSVARTSYNTH
+
+![NIRUSVARTSYNTH, the MAIN page](docs/screenshots/nirusvartsynth.png)
+
+The room is the instrument. Eight objects that cannot exist ring under
+your hands: a **Salt Cistern**, a **Corroded Firmament** (a sky of
+corroded plate), a **Lamplost Shaft** (a mine shaft and its galleries),
+an **Iron Sternum** (ribs of iron), an **Icebound Knell** (a bell of ice
+that crackles), a **Harp Over the Well**, a **Marrow Flute** (two bone
+flutes) and a **Basalt Larynx** (a throat of stone with its formants).
+Each is a set of modal resonances; you strike it (velocity), bow it,
+scrape it or breathe into it, and the mod wheel (the MPK's joystick up)
+and aftertouch press harder. The bed morphs between two objects.
+
+**Two parts.** VEIL is the bed: the keys below the split (C4 by
+default), its own MIDI channel, or Latch, where the chord you play on
+the melody becomes the bed when you press Hold. Hold (or the sustain
+pedal) keeps it forever; it evolves slowly, touched again now and then.
+PHANTOM adds a sub you feel rather than hear: the overtones of a root an
+octave or two below the bed, never the root itself. WRAITH is the
+melody: glide, legato, mono and pitch bend. Where a melody note relates
+to the bed (octaves, fifths, fourths), the bed's object answers it like
+sympathetic strings.
+
+**The shadow.** A field of dark noise under both parts with every
+sounding note carved out of it as a hole: you hear the notes also as
+absence. Under the melody the bed darkens and the shadow and the hall
+step back (Duck), so the melody stays on top; the tests measure it.
+
+**The ghost.** GHOST remembers the melody's phrases and, after the wait
+(seconds to minutes), plays some back: slower, softer, notes lost, out of
+tune and sometimes a step lower. A ghost can come back again, more worn.
+
+**Effects.** Drive (transformer, fuzz or transistor fuzz), Rot (bits,
+rate, dropouts and crackle), an analog bucket-brigade echo whose repeats
+smear, darken and sink in pitch (Drag), a crumbling digital echo, and a
+hall from a coffin to an abyss with Freeze and Sink (the tail falls in
+pitch). Everything is tuned to one root and scale: the root follows the
+bed's lowest note or is set; Tuning makes the echoes and the hall ring
+on it.
+
+**Eight macros** (K1 to K8 on a controller, and MIDI learn under each):
+Veil Depth, Shadow, Rot, Space, Wraith Body, Ghost, Drive and Darker.
+**Pads** on channel 10: bank A is Hold, Strike (the bed's object), Freeze,
+Ghost (call the last phrase back now), Omen (a new dark sound from the
+Seed), Next object, Sink and Hush; bank B picks the bed's object.
+
+Pages MAIN (the screen, the macros, MIDI learn, the pads), VEIL, WRAITH
+(with the ghost) and SPACE (shadow, drive, key, echoes, hall, master);
+the keyboard row with Hold and Freeze on every page. 63 presets in
+thirteen categories (Beds, Laments, Iron and Plate, Ice and Bells,
+Breath and Bone, Shadow Fields, Ghost Pieces, Abyss Halls, Rot, Burnt
+Wires, Morphs, Rigs), all at -18 LUFS. Latency 0.
+[Notes](plugins/nirusvartsynth/NOTES.md)
+
+**The app** (`nirusvartsynth`, NIRUSVARTSYNTH in the menu): PLAY holds the
+bed on the root with no MIDI at all, RECORD writes to
+`~/Music/NIRUSVARTSYNTH/`, NIRU SYNC and the computer keys (Z to M) as in
+the other apps, SETUP for the output, buffer and MIDI input. The first
+start opens Lanternless Descent.
+
+![NIRUSVARTSYNTH, the app](docs/screenshots/nirusvartsynth-app.png)
+
 ## NIRUMASTERLAB
 
 ![NIRUMASTERLAB, the quick start](docs/screenshots/nirumasterlab-app-start.png)
@@ -1341,7 +1405,7 @@ Vinyl, Vocal Plosives, Podcast Voice and De-clip.
 
 ## Hardware controllers
 
-Seven instruments and effects answer a small MIDI controller without any
+Eight instruments and effects answer a small MIDI controller without any
 MIDI learn: eight knobs sending CC 70 to 77 (on any channel) move the eight
 main controls, called K1 to K8. Each of those controls shows its tag (K1
 to K8) in the editor; the tag lights while the knob moves it.
@@ -1352,7 +1416,8 @@ jumps. Until then the tag shows an arrow up or down: turn the knob that
 way until it catches. Moves from the knobs are written like any other
 parameter change, so the host records them as automation.
 
-**MIDI learn wins.** Where a plugin has its own MIDI learn (NIRUDAMB), a
+**MIDI learn wins.** Where a plugin has its own MIDI learn (NIRUDAMB,
+NIRUSVARTSYNTH), a
 CC learned there is left to it and the knob standard steps aside for that
 CC.
 
@@ -1365,6 +1430,7 @@ CC.
 | NIRU 4T DARKNESS | Track 1 | Track 2 | Track 3 | Track 4 | Reverb | Delay | Tape | Master |
 | NIRUDAMB | Ch 1 | Ch 2 | Ch 3 | Ch 4 | Ch 5 | Ch 6 | Darkness | Master |
 | NIRUDECAY | Decay | Flaking | Wobble | Hiss | Fade | Grit | Loop | Output |
+| NIRUSVARTSYNTH | Veil depth | Shadow | Rot | Space | Wraith | Ghost | Drive | Darker |
 
 NIRUDECAY is an effect: since 0.30 it has a MIDI input for the knobs (in
 REAPER, send the controller's MIDI to its track).
@@ -1377,11 +1443,11 @@ The factory setup of the MPK mini 3 fits as it is:
 |---|---|---|
 | Knobs K1 to K8 | CC 70 to 77, channel 1 | The table above |
 | Keys | Notes, channel 1 | Notes |
-| Joystick up | CC 1 (mod wheel) | NIRUDRONE: Darkness |
-| Joystick left and right | Pitch bend | NIRUDRONE: a slow, dark glide down to a fifth below (Bend Glide) |
+| Joystick up | CC 1 (mod wheel) | NIRUDRONE: Darkness; NIRUSVARTSYNTH: bow and scrape pressure |
+| Joystick left and right | Pitch bend | NIRUDRONE: a slow, dark glide down to a fifth below (Bend Glide); NIRUSVARTSYNTH: bends the melody |
 | Sustain pedal | CC 64 | NIRUDRONE: hold and freeze; NIRUPULSE: hold (a held pad keeps repeating) |
-| Pads, bank A | Notes 36 to 43, channel 10 | NIRUPULSE: pads 1 to 8 |
-| Pads, bank B | Notes 44 to 51, channel 10 | NIRUPULSE: pads 1 to 8 as ghosts (softer, darker, a step lower); NIRUDRONE: Arc events |
+| Pads, bank A | Notes 36 to 43, channel 10 | NIRUPULSE: pads 1 to 8; NIRUSVARTSYNTH: Hold, Strike, Freeze, Ghost, Omen, Next, Sink, Hush |
+| Pads, bank B | Notes 44 to 51, channel 10 | NIRUPULSE: pads 1 to 8 as ghosts (softer, darker, a step lower); NIRUDRONE: Arc events; NIRUSVARTSYNTH: the bed's eight objects |
 
 NIRUDRONE's bank B plays eight events on the Pad Channel (10 by default,
 SHAPE page): Break, Silence, Sub drop, Fifth, Freeze (held), Swell, Sink
@@ -1389,7 +1455,7 @@ and Storm. NIRUPULSE's ghosts come on its Ghost Channel (10 by default,
 the Ghosts knob under PLAY). Notes 44 to 51 on any other channel (the
 keys) stay notes. Projects saved before 0.30 keep both off.
 
-**The apps** NIRUDRONE, NIRUPULSE and NIRU 4T DARKNESS listen to every
+**The apps** NIRUDRONE, NIRUPULSE, NIRU 4T DARKNESS and NIRUSVARTSYNTH listen to every
 hardware keyboard and controller by default (AUTO in the MIDI list): plug one in and it plays, also when
 it is plugged in after the start. Other programs' and virtual ports are
 never connected by themselves; pick them in the list. A port chosen in

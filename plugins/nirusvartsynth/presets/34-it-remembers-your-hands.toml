@@ -1,0 +1,12 @@
+# The ghost returns often and remembers much.
+name = "It Remembers Your Hands"
+category = "Ghost Pieces"
+
+[params]
+ghost = 85
+ghost_wait = 15000
+ghost_forget = 25
+ghost_drift = 20
+wraith_object = "Harp Over the Well"
+veil_object = "Salt Cistern"
+output = -1.5

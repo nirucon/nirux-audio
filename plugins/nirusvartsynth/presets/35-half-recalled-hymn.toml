@@ -1,0 +1,12 @@
+# The ghost forgets most of it and plays it lower.
+name = "Half-Recalled Hymn"
+category = "Ghost Pieces"
+
+[params]
+ghost = 75
+ghost_wait = 25000
+ghost_forget = 70
+ghost_drift = 45
+wraith_object = "Icebound Knell"
+wraith_excite = "Bow"
+output = -2.9

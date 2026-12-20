@@ -1,0 +1,12 @@
+# Almost only shadow: the melody is the hole it leaves.
+name = "Negative Psalm"
+category = "Shadow Fields"
+
+[params]
+shadow = 85
+shadow_carve = 100
+veil_depth = 20
+wraith_body = 45
+wraith_excite = "Bow"
+wraith_object = "Marrow Flute"
+output = 0.6

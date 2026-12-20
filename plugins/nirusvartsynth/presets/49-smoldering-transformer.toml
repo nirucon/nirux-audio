@@ -1,0 +1,11 @@
+# The transformer pushed on a bowed plate.
+name = "Smoldering Transformer"
+category = "Burnt Wires"
+
+[params]
+drive = 60
+drive_type = "Transformer"
+veil_object = "Corroded Firmament"
+veil_excite = "Bow"
+wraith_object = "Iron Sternum"
+output = -5.4

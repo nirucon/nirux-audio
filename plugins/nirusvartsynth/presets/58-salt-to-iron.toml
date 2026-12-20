@@ -1,0 +1,11 @@
+# Almost all iron, a little salt left.
+name = "Salt to Iron"
+category = "Morphs"
+
+[params]
+veil_object = "Salt Cistern"
+veil_morph_to = "Iron Sternum"
+veil_morph = 80
+veil_excite = "Scrape"
+wraith_object = "Icebound Knell"
+output = -2.7

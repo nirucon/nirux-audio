@@ -1,0 +1,27 @@
+[package]
+name = "nirusvartsynth"
+description = "NIRUSVARTSYNTH: the room is the instrument; impossible resonating objects, a shadow field with the notes carved out, and a ghost that plays your phrases back half forgotten"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "nirusvartsynth"
+path = "src/bin/nirusvartsynth.rs"
+
+[dependencies]
+niruaudio = { workspace = true }
+niruapp = { path = "../../crates/niruapp" }
+
+[dev-dependencies]
+# "engines": NIRUSYNTH's and NIRUSOUNDSCAPES' engines, for the darkness
+# comparison with the suite's other dark pads.
+niruaudio = { workspace = true, features = ["snap", "engines"] }
+# Its BS.1770 loudness meter, for levelling the factory presets.
+nirumasterlab-core = { path = "../../crates/nirumasterlab-core" }
+

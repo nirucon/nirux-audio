@@ -1,0 +1,10 @@
+# Rot and shadow together.
+name = "Static Reliquary"
+category = "Rot"
+
+[params]
+rot = 70
+shadow = 45
+veil_object = "Corroded Firmament"
+wraith_object = "Iron Sternum"
+output = -0.8

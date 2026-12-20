@@ -1,0 +1,15 @@
+# A crumbling echo that repeats long.
+name = "The Archive Is Flooding"
+category = "Rot"
+
+[params]
+rot = 45
+crumble_mix = 65
+crumble_feedback = 75
+crumble_time = 520
+wraith_object = "Marrow Flute"
+wraith_delay = 15
+veil_delay = 50
+wraith_body = 75
+duck = 70
+output = -0.9

@@ -1,0 +1,12 @@
+# Low bells morphing into the shaft, long hall.
+name = "Knell Beneath the Floe"
+category = "Ice and Bells"
+
+[params]
+veil_object = "Icebound Knell"
+veil_morph_to = "Lamplost Shaft"
+veil_morph = 50
+veil_excite = "Strike"
+veil_evolve = 70
+space_decay = 20000
+wraith_object = "Icebound Knell"

@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="case" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#232122"/>
+      <stop offset="1" stop-color="#0c0c0d"/>
+    </linearGradient>
+    <linearGradient id="field" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#e8a848" stop-opacity="0.06"/>
+      <stop offset="0.5" stop-color="#e8a848" stop-opacity="0.24"/>
+      <stop offset="1" stop-color="#e8a848" stop-opacity="0.06"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="44" fill="url(#case)"/>
+  <rect x="8.5" y="8.5" width="239" height="239" rx="43.5" fill="none" stroke="#38353a" stroke-width="1"/>
+  <!-- The shadow: a dark field across the spectrum. -->
+  <rect x="36" y="92" width="184" height="88" rx="6" fill="url(#field)"/>
+  <!-- Its holes, carved where the notes are. -->
+  <rect x="86" y="92" width="10" height="88" fill="#121112"/>
+  <rect x="150" y="92" width="7" height="88" fill="#121112"/>
+  <!-- The bed (dim, wide) and the melody (bright, with a head). -->
+  <line x1="91" y1="208" x2="91" y2="112" stroke="#e8a848" stroke-opacity="0.55" stroke-width="7" stroke-linecap="round"/>
+  <line x1="153.5" y1="208" x2="153.5" y2="64" stroke="#e8a848" stroke-width="4" stroke-linecap="round"/>
+  <circle cx="153.5" cy="60" r="8" fill="#e8a848"/>
+  <!-- The ghost: a broken line. -->
+  <path d="M190 208 L190 196 M190 186 L190 174 M190 164 L190 152 M190 142 L190 132" stroke="#e8a848" stroke-opacity="0.45" stroke-width="3" stroke-linecap="round"/>
+</svg>

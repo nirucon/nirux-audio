@@ -1,0 +1,12 @@
+# The iron ribs struck as a melody over the bowed sky plate.
+name = "Rivets in the Fog"
+category = "Iron and Plate"
+
+[params]
+wraith_object = "Iron Sternum"
+wraith_excite = "Strike"
+wraith_decay = 7000
+veil_object = "Corroded Firmament"
+veil_excite = "Bow"
+veil_pressure = 40
+space = 60

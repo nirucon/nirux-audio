@@ -1,0 +1,11 @@
+# Hold on from the start: the bed stays after the keys are lifted.
+name = "Vigil Without Hands"
+category = "Rigs"
+
+[params]
+hold = "on"
+veil_evolve = 80
+veil_object = "Icebound Knell"
+veil_excite = "Bow"
+wraith_object = "Harp Over the Well"
+output = -1.5

@@ -1,0 +1,15 @@
+# Ribs of iron bowed slowly; the transformer warms it.
+name = "A Floor of Iron Dust"
+category = "Beds"
+
+[params]
+veil_object = "Iron Sternum"
+veil_excite = "Bow"
+veil_pressure = 55
+drive = 25
+drive_type = "Transformer"
+darker = 65
+phantom = 35
+wraith_object = "Marrow Flute"
+wraith_excite = "Breath"
+output = -3.3

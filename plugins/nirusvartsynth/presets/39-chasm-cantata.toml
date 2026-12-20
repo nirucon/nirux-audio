@@ -1,0 +1,12 @@
+# The biggest hall, tail sinking.
+name = "Chasm Cantata"
+category = "Abyss Halls"
+
+[params]
+space = 95
+space_size = 100
+space_decay = 30000
+sink = "on"
+wraith_object = "Icebound Knell"
+veil_object = "Lamplost Shaft"
+output = -2.7

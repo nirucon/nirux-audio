@@ -1,0 +1,11 @@
+# The harp's strings turning to iron.
+name = "Harp into Iron"
+category = "Morphs"
+
+[params]
+veil_object = "Harp Over the Well"
+veil_morph_to = "Iron Sternum"
+veil_morph = 60
+veil_excite = "Strike"
+veil_evolve = 70
+wraith_object = "Icebound Knell"

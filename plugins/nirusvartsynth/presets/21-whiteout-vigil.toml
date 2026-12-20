@@ -1,0 +1,13 @@
+# Bowed ice, a pale shadow, slow motion.
+name = "Whiteout Vigil"
+category = "Ice and Bells"
+
+[params]
+veil_object = "Icebound Knell"
+veil_excite = "Bow"
+veil_pressure = 40
+shadow = 45
+shadow_tone = 1600
+shadow_motion = 25
+wraith_object = "Harp Over the Well"
+output = 0.3

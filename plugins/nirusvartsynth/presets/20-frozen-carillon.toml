@@ -1,0 +1,12 @@
+# Bells for bed and melody, both struck, the sympathy wide open.
+name = "Frozen Carillon"
+category = "Ice and Bells"
+
+[params]
+veil_object = "Icebound Knell"
+veil_excite = "Strike"
+veil_evolve = 80
+sympathy = 80
+wraith_object = "Icebound Knell"
+space = 65
+output = -0.7

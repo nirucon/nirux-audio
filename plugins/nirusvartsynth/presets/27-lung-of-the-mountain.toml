@@ -1,0 +1,17 @@
+# A huge breathing shaft with the phantom two octaves down.
+name = "Lung of the Mountain"
+category = "Breath and Bone"
+
+[params]
+veil_object = "Lamplost Shaft"
+veil_excite = "Breath"
+veil_pressure = 80
+phantom = 65
+phantom_depth = "2 octaves"
+veil_depth = 80
+wraith_object = "Marrow Flute"
+space = 60
+wraith_body = 80
+wraith_excite = "Bow"
+wraith_pressure = 45
+output = -12.1

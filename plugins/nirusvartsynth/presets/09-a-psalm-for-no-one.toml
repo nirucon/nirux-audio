@@ -1,0 +1,14 @@
+# Bowed ice over a breathing shaft; the hall ducks under it.
+name = "A Psalm for No One"
+category = "Laments"
+
+[params]
+wraith_object = "Icebound Knell"
+wraith_excite = "Bow"
+wraith_pressure = 40
+duck = 70
+veil_object = "Lamplost Shaft"
+veil_excite = "Breath"
+space = 70
+wraith_space = 55
+output = -5.3

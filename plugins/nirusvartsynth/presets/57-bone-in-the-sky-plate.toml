@@ -1,0 +1,11 @@
+# Flutes and the corroded plate, bowed.
+name = "Bone in the Sky Plate"
+category = "Morphs"
+
+[params]
+veil_object = "Marrow Flute"
+veil_morph_to = "Corroded Firmament"
+veil_morph = 55
+veil_excite = "Bow"
+wraith_object = "Harp Over the Well"
+output = -1.4

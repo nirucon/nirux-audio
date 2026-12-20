@@ -1,0 +1,12 @@
+# Drive and rot, dark and gritty.
+name = "Cinders on the Plate"
+category = "Burnt Wires"
+
+[params]
+drive = 50
+rot = 40
+drive_type = "Fuzz"
+darker = 75
+veil_object = "Iron Sternum"
+wraith_object = "Corroded Firmament"
+output = -11.2

@@ -1,0 +1,13 @@
+# The plate sinking into the hall.
+name = "Girders of a Drowned Pier"
+category = "Iron and Plate"
+
+[params]
+veil_object = "Corroded Firmament"
+veil_excite = "Bow"
+sink = "on"
+sink_rate = 25
+space = 70
+space_size = 85
+wraith_object = "Iron Sternum"
+output = -1.6

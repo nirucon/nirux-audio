@@ -1,0 +1,12 @@
+# A ghost far away in the hall, slowly coming back.
+name = "Echo from the Next Room"
+category = "Ghost Pieces"
+
+[params]
+ghost = 70
+ghost_wait = 45000
+space = 75
+wraith_space = 70
+wraith_object = "Marrow Flute"
+wraith_excite = "Breath"
+output = -2.2

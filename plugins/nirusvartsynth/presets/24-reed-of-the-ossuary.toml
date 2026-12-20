@@ -1,0 +1,13 @@
+# The bone flutes breathed as bed and melody.
+name = "Reed of the Ossuary"
+category = "Breath and Bone"
+
+[params]
+veil_object = "Marrow Flute"
+veil_excite = "Breath"
+veil_pressure = 55
+wraith_object = "Marrow Flute"
+wraith_excite = "Breath"
+wraith_pressure = 55
+darker = 50
+output = -6.9

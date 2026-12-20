@@ -1,0 +1,12 @@
+# Detuned memories over an iron bed.
+name = "Waltz for the Absent"
+category = "Ghost Pieces"
+
+[params]
+ghost = 70
+ghost_drift = 70
+ghost_forget = 40
+wraith_object = "Iron Sternum"
+veil_object = "Iron Sternum"
+veil_excite = "Bow"
+output = -2.2

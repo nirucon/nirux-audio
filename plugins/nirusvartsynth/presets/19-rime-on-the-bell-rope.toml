@@ -1,0 +1,13 @@
+# The ice bell struck high over the cistern; crackles in the tail.
+name = "Rime on the Bell Rope"
+category = "Ice and Bells"
+
+[params]
+wraith_object = "Icebound Knell"
+wraith_excite = "Strike"
+wraith_octave = +1
+wraith_decay = 11000
+veil_object = "Salt Cistern"
+space = 70
+darker = 45
+output = -2.3

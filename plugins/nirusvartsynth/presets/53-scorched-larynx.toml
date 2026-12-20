@@ -1,0 +1,12 @@
+# A driven basalt throat, bowed.
+name = "Scorched Larynx"
+category = "Burnt Wires"
+
+[params]
+drive = 70
+drive_type = "Transformer"
+veil_object = "Basalt Larynx"
+veil_excite = "Bow"
+wraith_object = "Basalt Larynx"
+wraith_excite = "Breath"
+output = -4.2

@@ -1,0 +1,13 @@
+# Basalt throat breathing with a fuzzed flute on top.
+name = "Jawbone Wind"
+category = "Breath and Bone"
+
+[params]
+veil_object = "Basalt Larynx"
+veil_excite = "Breath"
+veil_pressure = 65
+wraith_object = "Marrow Flute"
+wraith_excite = "Breath"
+drive = 30
+drive_type = "Fuzz"
+output = -4.8

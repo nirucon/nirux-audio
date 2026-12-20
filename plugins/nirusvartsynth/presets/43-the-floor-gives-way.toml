@@ -1,0 +1,12 @@
+# The hall sinks fast; everything falls.
+name = "The Floor Gives Way"
+category = "Abyss Halls"
+
+[params]
+space = 85
+sink = "on"
+sink_rate = 80
+space_decay = 20000
+wraith_object = "Corroded Firmament"
+veil_object = "Icebound Knell"
+output = -1.2

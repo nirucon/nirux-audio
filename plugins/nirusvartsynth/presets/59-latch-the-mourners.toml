@@ -1,0 +1,10 @@
+# Latch: play a chord, press Hold, then play over it.
+name = "Latch the Mourners"
+category = "Rigs"
+
+[params]
+veil_source = "Latch"
+wraith_object = "Harp Over the Well"
+veil_object = "Salt Cistern"
+veil_excite = "Bow"
+output = 1.2

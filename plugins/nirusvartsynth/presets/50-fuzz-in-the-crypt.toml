@@ -1,0 +1,13 @@
+# Fuzz on a struck melody over a breathing bed.
+name = "Fuzz in the Crypt"
+category = "Burnt Wires"
+
+[params]
+drive = 55
+drive_type = "Fuzz"
+wraith_object = "Harp Over the Well"
+wraith_excite = "Strike"
+veil_object = "Lamplost Shaft"
+veil_excite = "Breath"
+wraith_body = 75
+output = -11.4

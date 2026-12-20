@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.32.0 (2026-12-20)
+
+- NIRUSVARTSYNTH, a new instrument (CLAP, VST3 and the app
+  `nirusvartsynth`): the room is the instrument. Eight impossible
+  resonating objects (Salt Cistern, Corroded Firmament, Lamplost Shaft,
+  Iron Sternum, Icebound Knell, Harp Over the Well, Marrow Flute, Basalt
+  Larynx) are struck, bowed, scraped or breathed into by velocity, the mod
+  wheel (joystick up) and aftertouch; the bed morphs between two of them.
+  Two parts: VEIL, the bed (below the split, on its own MIDI channel, or
+  latched from the melody with Hold; it lives on and slowly evolves, with
+  a PHANTOM sub that implies a root an octave or two below) and WRAITH,
+  the melody (glide, legato, mono, pitch bend), which makes the bed's
+  object sing along where the pitches relate (sympathetic strings). A
+  SHADOW field of dark noise lies under both with every played note
+  carved out of it; the bed darkens, the shadow and the hall step back
+  under the melody (Duck). GHOST remembers the melody's phrases and plays
+  some back minutes later, slower, softer, detuned and half forgotten.
+  Drive (transformer, fuzz, transistor fuzz), bit rot, an analog
+  bucket-brigade echo with pitch drag, a crumbling digital echo and a
+  hall from a coffin to an abyss with freeze and a sinking tail.
+  Everything is tuned to one root (set, or following the bed's lowest
+  note) and scale. Eight macros on the hardware standard (K1 to K8: Veil
+  Depth, Shadow, Rot, Space, Wraith Body, Ghost, Drive, Darker), MIDI
+  learn for each macro, and pads (channel 10): Hold, Strike, Freeze,
+  Ghost, Omen (a new dark sound), Next object, Sink, Hush on bank A, the
+  eight objects on bank B. 63 presets in thirteen categories, all at -18
+  LUFS, every name new to the suite (a test compares them with every
+  preset and patch name in the repository).
+
 ## 0.31.0 (2026-12-18)
 
 - NIRU SYNC: the standalone apps (NIRUDRONE, NIRUPULSE, NIRU 4T DARKNESS,

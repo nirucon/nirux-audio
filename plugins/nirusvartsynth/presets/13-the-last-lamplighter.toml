@@ -1,0 +1,13 @@
+# A scraped flute melody, slow and close.
+name = "The Last Lamplighter"
+category = "Laments"
+
+[params]
+wraith_object = "Marrow Flute"
+wraith_excite = "Scrape"
+wraith_pressure = 45
+space = 35
+space_size = 35
+veil_object = "Basalt Larynx"
+darker = 50
+output = -6.7

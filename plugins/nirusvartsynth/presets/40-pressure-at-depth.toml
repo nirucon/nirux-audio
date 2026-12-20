@@ -1,0 +1,12 @@
+# A dark abyss with heavy damping.
+name = "Pressure at Depth"
+category = "Abyss Halls"
+
+[params]
+space = 85
+space_size = 95
+space_damp = 85
+darker = 80
+veil_object = "Salt Cistern"
+wraith_object = "Basalt Larynx"
+output = -1.6

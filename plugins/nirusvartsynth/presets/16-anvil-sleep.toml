@@ -1,0 +1,14 @@
+# Iron bowed low and slow, transistor fuzz on the edges.
+name = "Anvil Sleep"
+category = "Iron and Plate"
+
+[params]
+veil_object = "Iron Sternum"
+veil_excite = "Bow"
+veil_pressure = 60
+drive = 35
+drive_type = "Transistor"
+darker = 70
+wraith_object = "Iron Sternum"
+wraith_excite = "Bow"
+output = -4.3

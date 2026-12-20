@@ -1,0 +1,12 @@
+# The bed on its own MIDI channel (2), the melody on the rest.
+name = "Two Hands One Grave"
+category = "Rigs"
+
+[params]
+veil_source = "Channel"
+veil_channel = 2
+veil_object = "Lamplost Shaft"
+veil_excite = "Breath"
+wraith_object = "Marrow Flute"
+wraith_excite = "Bow"
+output = -8.0

@@ -1,0 +1,14 @@
+# A breathing basalt throat sings above a still bed.
+name = "Hollow Cantor"
+category = "Laments"
+
+[params]
+wraith_object = "Basalt Larynx"
+wraith_excite = "Breath"
+wraith_pressure = 60
+wraith_attack = 200
+wraith_mono = "on"
+wraith_glide = 180
+veil_object = "Salt Cistern"
+veil_evolve = 30
+output = -4.3

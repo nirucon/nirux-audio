@@ -1,0 +1,14 @@
+# A bowed melody on the bone flutes, slow glide, mono.
+name = "Wick and Wormwood"
+category = "Laments"
+
+[params]
+wraith_object = "Marrow Flute"
+wraith_excite = "Bow"
+wraith_pressure = 50
+wraith_mono = "on"
+wraith_glide = 240
+wraith_attack = 120
+wraith_body = 70
+veil_object = "Salt Cistern"
+output = -10.3

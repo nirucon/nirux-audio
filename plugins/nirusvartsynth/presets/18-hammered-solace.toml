@@ -1,0 +1,14 @@
+# Short iron strikes with a dark analog echo.
+name = "Hammered Solace"
+category = "Iron and Plate"
+
+[params]
+wraith_object = "Iron Sternum"
+wraith_excite = "Strike"
+wraith_decay = 3000
+wraith_delay = 55
+bbd_feedback = 55
+bbd_mix = 50
+bbd_time = 620
+veil_object = "Lamplost Shaft"
+output = -1.7

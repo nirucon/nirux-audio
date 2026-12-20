@@ -1,0 +1,67 @@
+0	Veil Depth	0	100	0
+1	Shadow	0	100	0
+2	Rot	0	100	0
+3	Space	0	100	0
+4	Wraith Body	0	100	0
+5	Ghost	0	100	0
+6	Drive	0	100	0
+7	Darker	0	100	0
+8	Veil Object	0	7	1
+9	Veil Morph To	0	7	1
+10	Veil Morph	0	100	0
+11	Veil Excite	0	3	1
+12	Veil Pressure	0	100	0
+13	Veil Decay	300	60000	0
+14	Veil Attack	5	20000	0
+15	Veil Release	50	40000	0
+16	Veil Octave	0	3	1
+17	Veil Evolve	0	100	0
+18	Phantom	0	100	0
+19	Phantom Depth	0	1	1
+20	Sympathy	0	100	0
+21	Veil Space Send	0	100	0
+22	Veil Delay Send	0	100	0
+23	Veil Source	0	2	1
+24	Veil Channel	0	15	1
+25	Split	0	60	1
+26	Hold	0	1	1
+27	Wraith Object	0	7	1
+28	Wraith Excite	0	3	1
+29	Wraith Pressure	0	100	0
+30	Wraith Decay	200	30000	0
+31	Wraith Attack	1	8000	0
+32	Wraith Release	30	20000	0
+33	Wraith Octave	0	3	1
+34	Wraith Mono	0	1	1
+35	Wraith Glide	0	2000	0
+36	Wraith Space Send	0	100	0
+37	Wraith Delay Send	0	100	0
+38	Bend Range	0	5	1
+39	Duck	0	100	0
+40	Shadow Tone	60	6000	0
+41	Shadow Carve	0	100	0
+42	Shadow Motion	0	100	0
+43	Root	0	12	1
+44	Scale	0	7	1
+45	Ghost Wait	5000	300000	0
+46	Ghost Forget	0	100	0
+47	Ghost Drift	0	100	0
+48	Drive Type	0	2	1
+49	Echo Time	40	1500	0
+50	Echo Feedback	0	95	0
+51	Echo Drag	0	100	0
+52	Echo Level	0	100	0
+53	Crumble Time	30	1500	0
+54	Crumble Feedback	0	95	0
+55	Crumble Level	0	100	0
+56	Tuning	0	100	0
+57	Space Size	0	100	0
+58	Space Decay	400	60000	0
+59	Space Damping	0	100	0
+60	Freeze	0	1	1
+61	Sink	0	1	1
+62	Sink Rate	0	100	0
+63	Width	0	150	0
+64	Seed	0	255	1
+65	Pad Channel	0	16	1
+66	Output	-24	12	0

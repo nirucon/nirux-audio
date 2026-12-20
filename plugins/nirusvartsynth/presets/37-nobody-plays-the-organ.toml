@@ -1,0 +1,12 @@
+# The basalt throat as an organ and a ghost that answers it.
+name = "Nobody Plays the Organ"
+category = "Ghost Pieces"
+
+[params]
+ghost = 80
+ghost_wait = 20000
+veil_object = "Basalt Larynx"
+veil_excite = "Bow"
+wraith_object = "Basalt Larynx"
+wraith_excite = "Bow"
+output = -3.4

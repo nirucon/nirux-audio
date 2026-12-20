@@ -1,0 +1,13 @@
+# The flute scraped and breathed, glide between notes.
+name = "Whistling Through Marrow"
+category = "Breath and Bone"
+
+[params]
+wraith_object = "Marrow Flute"
+wraith_excite = "Breath"
+wraith_mono = "on"
+wraith_glide = 400
+wraith_pressure = 65
+veil_object = "Salt Cistern"
+veil_excite = "Breath"
+output = -7.3

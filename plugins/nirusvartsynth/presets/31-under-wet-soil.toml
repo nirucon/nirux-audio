@@ -1,0 +1,12 @@
+# A low, still shadow under a dark bed.
+name = "Under Wet Soil"
+category = "Shadow Fields"
+
+[params]
+shadow = 65
+shadow_tone = 200
+shadow_motion = 15
+darker = 80
+veil_object = "Lamplost Shaft"
+wraith_object = "Basalt Larynx"
+output = -0.7

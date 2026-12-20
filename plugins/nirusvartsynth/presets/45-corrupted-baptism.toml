@@ -1,0 +1,11 @@
+# Heavy rot on the bells.
+name = "Corrupted Baptism"
+category = "Rot"
+
+[params]
+rot = 85
+wraith_object = "Icebound Knell"
+veil_object = "Icebound Knell"
+crumble_mix = 55
+crumble_feedback = 60
+output = -2.2
