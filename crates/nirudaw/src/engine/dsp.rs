@@ -343,6 +343,7 @@ impl Click {
 
     /// The click's next sample.
     #[inline]
+    #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> f32 {
         if self.env < 1e-4 {
             return 0.0;
