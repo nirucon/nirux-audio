@@ -191,4 +191,10 @@ pub trait View {
     fn hint(&self, _ctx: &Ctx) -> String {
         String::new()
     }
+    /// The view became visible (true) or hidden (false).
+    fn shown(&mut self, _on: bool, _ctx: &Ctx, _out: &mut Vec<Action>) {}
+    /// Asked on each overlay tick: true when a full `draw` is needed.
+    fn needs_draw(&self) -> bool {
+        false
+    }
 }

@@ -1,0 +1,1524 @@
+//! The Mix view (F3): a strip per track (trim, instrument and effect
+//! slots, sends with pre and post, pan, fader, meter, mute, solo, phase),
+//! the busses after the tracks, and the master with loudness, true peak,
+//! the limiter and Export. See docs/NIRUDAW-DESIGN.md, 8.
+use super::app::{PanelKind, Req, Reqs};
+use super::view::*;
+use super::widgets::{self as w, Glyph};
+use crate::ipc::ToEngine;
+use crate::model::*;
+use crate::ops::{MasterField, Op, TrackField};
+use niruaudio::gui::canvas::{Align, Canvas, Face, R};
+use niruaudio::gui::keys::{Key, KeyEvent};
+use niruaudio::gui::theme::Rgb;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::time::Instant;
+
+const SLOT_H: f32 = 19.0;
+const SLOTS: usize = 5;
+const SEND_H: f32 = 21.0;
+const SENDS: usize = 3;
+const MASTER_W: f32 = 168.0;
+
+/// Where a strip's controls are.
+#[derive(Clone, Copy, Debug, Default)]
+struct StripG {
+    all: R,
+    name: R,
+    trim: R,
+    slots: R,
+    sends: R,
+    pan: R,
+    fader: R,
+    meter: R,
+    db: R,
+    mute: R,
+    solo: R,
+    phase: R,
+}
+
+fn strip_geo(x: f32, wd: f32, r: R) -> StripG {
+    let all = R::new(x, r.y + 4.0, wd - 4.0, r.h - 8.0);
+    let ix = all.x + 6.0;
+    let iw = all.w - 12.0;
+    let mut y = all.y + 4.0;
+    let name = R::new(all.x, all.y, all.w, 24.0);
+    y += 26.0;
+    let trim = R::new(ix, y, iw, 34.0);
+    y += 38.0;
+    let slots = R::new(ix, y, iw, SLOT_H * (SLOTS as f32 + 1.0));
+    y += slots.h + 6.0;
+    let sends = R::new(ix, y, iw, 12.0 + SEND_H * (SENDS as f32 + 1.0));
+    y += sends.h + 4.0;
+    let pan = R::new(ix, y, iw, 36.0);
+    y += 40.0;
+    let bottom = all.bottom() - 4.0;
+    let buttons_y = bottom - 20.0;
+    let db = R::new(ix, buttons_y - 18.0, iw, 14.0);
+    let fh = (db.y - 4.0 - y).max(60.0);
+    let fader = R::new(ix + 2.0, y, iw * 0.55, fh);
+    let meter = R::new(fader.right() + 6.0, y + 8.0, 12.0, fh - 16.0);
+    let bw = (iw - 8.0) / 3.0;
+    let mute = R::new(ix, buttons_y, bw, 18.0);
+    let solo = R::new(ix + bw + 4.0, buttons_y, bw, 18.0);
+    let phase = R::new(ix + 2.0 * (bw + 4.0), buttons_y, bw, 18.0);
+    StripG {
+        all,
+        name,
+        trim,
+        slots,
+        sends,
+        pan,
+        fader,
+        meter,
+        db,
+        mute,
+        solo,
+        phase,
+    }
+}
+
+/// The master strip's extra places.
+#[derive(Clone, Copy, Debug, Default)]
+struct MasterG {
+    all: R,
+    lcd: R,
+    limiter: R,
+    ceiling: R,
+    slots: R,
+    fader: R,
+    meter: R,
+    db: R,
+    export: R,
+}
+
+fn master_geo(x: f32, r: R) -> MasterG {
+    let all = R::new(x, r.y + 4.0, MASTER_W - 6.0, r.h - 8.0);
+    let ix = all.x + 8.0;
+    let iw = all.w - 16.0;
+    let mut y = all.y + 30.0;
+    let lcd = R::new(ix, y, iw, 78.0);
+    y += 84.0;
+    let limiter = R::new(ix, y, 58.0, 22.0);
+    let ceiling = R::new(ix + 64.0, y - 4.0, iw - 64.0, 34.0);
+    y += 38.0;
+    let slots = R::new(ix, y, iw, SLOT_H * 4.0);
+    y += slots.h + 8.0;
+    let export = R::new(ix, all.bottom() - 30.0, iw, 24.0);
+    let db = R::new(ix, export.y - 20.0, iw, 14.0);
+    let fh = (db.y - 4.0 - y).max(60.0);
+    let fader = R::new(ix + 4.0, y, iw * 0.45, fh);
+    let meter = R::new(fader.right() + 10.0, y + 8.0, 22.0, fh - 16.0);
+    MasterG {
+        all,
+        lcd,
+        limiter,
+        ceiling,
+        slots,
+        fader,
+        meter,
+        db,
+        export,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum KnobWhat {
+    Trim,
+    Pan,
+    Send(usize),
+    Ceiling,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum MixDrag {
+    Knob {
+        track: u32,
+        what: KnobWhat,
+        y0: f32,
+        v0: f32,
+    },
+    /// Track 0: the master.
+    Fader {
+        track: u32,
+        y0: f32,
+        p0: f32,
+    },
+    Slot {
+        id: u32,
+        from: usize,
+        to: usize,
+        y0: f32,
+    },
+    Bar {
+        x0: f32,
+        s0: f32,
+    },
+}
+
+/// A short list (bus for a new send).
+struct Menu {
+    track: u32,
+    items: Vec<(String, u32)>,
+    at: R,
+    hover: Option<usize>,
+}
+
+#[derive(Default, Clone, Copy)]
+struct Hold {
+    l: f32,
+    r: f32,
+    hl: f32,
+    hr: f32,
+    at: Option<Instant>,
+}
+
+pub struct MixView {
+    reqs: Reqs,
+    scroll: f32,
+    drag: Option<MixDrag>,
+    menu: Option<Menu>,
+    /// The slot clicked last (Delete removes it).
+    slot_sel: Option<u32>,
+    hover_slot: Option<u32>,
+    meters: RefCell<HashMap<u32, Hold>>,
+    last_r: std::cell::Cell<R>,
+}
+
+impl MixView {
+    pub fn new(reqs: Reqs) -> MixView {
+        MixView {
+            reqs,
+            scroll: 0.0,
+            drag: None,
+            menu: None,
+            slot_sel: None,
+            hover_slot: None,
+            meters: RefCell::new(HashMap::new()),
+            last_r: std::cell::Cell::new(R::default()),
+        }
+    }
+
+    pub fn animating(&self) -> bool {
+        self.meters
+            .borrow()
+            .values()
+            .any(|h| h.l > 0.001 || h.r > 0.001 || h.hl > 0.001 || h.hr > 0.001)
+    }
+
+    fn strip_w(r: R) -> f32 {
+        if r.w >= 1600.0 {
+            122.0
+        } else {
+            106.0
+        }
+    }
+
+    /// The strips' area (left of the master) and the content width.
+    fn area(r: R, n: usize) -> (R, f32) {
+        let a = R::new(r.x, r.y, r.w - MASTER_W, r.h);
+        (a, n as f32 * Self::strip_w(r) + 8.0)
+    }
+
+    fn overflow(r: R, n: usize) -> bool {
+        let (a, content) = Self::area(r, n);
+        content > a.w
+    }
+
+    fn strips(&self, r: R, ctx: &Ctx) -> Vec<(usize, StripG)> {
+        let n = ctx.project.tracks.len();
+        let (a, _) = Self::area(r, n);
+        let sw = Self::strip_w(r);
+        let bar = if Self::overflow(r, n) { 12.0 } else { 0.0 };
+        let sr = R::new(a.x, a.y, a.w, a.h - bar);
+        (0..n)
+            .map(|i| {
+                (
+                    i,
+                    strip_geo(a.x + 6.0 + i as f32 * sw - self.scroll, sw, sr),
+                )
+            })
+            .filter(|(_, g)| g.all.right() > a.x && g.all.x < a.right())
+            .collect()
+    }
+
+    fn master(&self, r: R) -> MasterG {
+        master_geo(r.right() - MASTER_W + 2.0, r)
+    }
+
+    fn slot_rows(t: &Track) -> Vec<Option<&Slot>> {
+        let mut v: Vec<Option<&Slot>> = Vec::new();
+        if t.kind == TrackKind::Instrument {
+            v.push(t.instrument.as_ref());
+        }
+        for s in &t.fx {
+            v.push(Some(s));
+        }
+        v
+    }
+
+    fn draw_slot(
+        &self,
+        c: &mut Canvas,
+        r: R,
+        s: Option<&Slot>,
+        instrument: bool,
+        pal: &niruaudio::gui::theme::Palette,
+    ) {
+        match s {
+            Some(s) => {
+                let e = crate::plugins::find(&s.plugin);
+                let sel = self.slot_sel == Some(s.id);
+                c.rrect(
+                    r,
+                    3.0,
+                    if instrument {
+                        pal.accent.mix(pal.inset, 0.7)
+                    } else {
+                        pal.inset
+                    },
+                    1.0,
+                );
+                if sel {
+                    c.rrect_stroke(r, 3.0, pal.accent, 1.0, 1.2);
+                }
+                w::lamp(c, r.x + 7.0, r.cy(), 3.0, pal, !s.bypass);
+                let name = e.map(|e| e.name).unwrap_or(s.plugin.as_str()).to_string();
+                let tw = r.w
+                    - 18.0
+                    - if self.hover_slot == Some(s.id) {
+                        12.0
+                    } else {
+                        0.0
+                    };
+                w::text_in(
+                    c,
+                    R::new(r.x + 14.0, r.y, tw, r.h),
+                    Face::Sans,
+                    8.5,
+                    Align::Left,
+                    if s.bypass { pal.label } else { pal.text },
+                    1.0,
+                    &name,
+                );
+                if self.hover_slot == Some(s.id) {
+                    w::glyph(c, Glyph::Close, r.right() - 7.0, r.cy(), 8.0, pal.label);
+                }
+            }
+            None => {
+                c.rrect_stroke(r.shrink(0.5), 3.0, pal.label, 0.35, 1.0);
+                let t = if instrument { "+ INSTRUMENT" } else { "+ FX" };
+                c.text_spaced(
+                    Face::Sans,
+                    7.5,
+                    r.cx(),
+                    r.y + 4.5,
+                    Align::Center,
+                    pal.label,
+                    1.0,
+                    t,
+                    0.8,
+                );
+            }
+        }
+    }
+
+    fn draw_strip(&mut self, c: &mut Canvas, g: &StripG, t: &Track, ctx: &Ctx) {
+        let pal = ctx.pal;
+        let sel = ctx.ui.track == Some(t.id);
+        let a = g.all;
+        let bus = t.kind == TrackKind::Bus;
+        c.gradient(
+            a,
+            4.0,
+            pal.chassis_hi.mix(pal.accent, if sel { 0.08 } else { 0.0 }),
+            pal.chassis_lo,
+        );
+        c.rrect_stroke(a, 4.0, Rgb::BLACK, 0.5, 1.0);
+        if bus {
+            c.rect(
+                R::new(a.x + 1.0, a.y + 24.0, a.w - 2.0, 1.0),
+                pal.accent,
+                0.35,
+            );
+        }
+        // Name plate.
+        let col = w::track_color(t.color, pal);
+        c.rrect(
+            R::new(g.name.x + 3.0, g.name.y + 3.0, g.name.w - 6.0, 4.0),
+            2.0,
+            col,
+            1.0,
+        );
+        w::text_in(
+            c,
+            R::new(g.name.x + 6.0, g.name.y + 8.0, g.name.w - 12.0, 14.0),
+            Face::Sans,
+            10.0,
+            Align::Center,
+            if sel { pal.accent } else { pal.text },
+            1.0,
+            &t.name,
+        );
+        // Trim.
+        let kn = |db: f32| (db + 24.0) / 48.0;
+        w::small_knob(
+            c,
+            g.trim.x + 14.0,
+            g.trim.cy(),
+            24.0,
+            kn(t.gain_db),
+            true,
+            pal,
+            self.hot(t.id, KnobWhat::Trim),
+        );
+        c.text_spaced(
+            Face::Sans,
+            7.0,
+            g.trim.x + 32.0,
+            g.trim.y + 6.0,
+            Align::Left,
+            pal.label,
+            1.0,
+            "TRIM",
+            1.0,
+        );
+        c.text(
+            Face::Mono,
+            8.0,
+            g.trim.x + 32.0,
+            g.trim.y + 17.0,
+            Align::Left,
+            pal.text,
+            1.0,
+            &format!("{} dB", w::db_text(t.gain_db)),
+        );
+        // Slots.
+        let rows = Self::slot_rows(t);
+        let inst = t.kind == TrackKind::Instrument;
+        for k in 0..=SLOTS {
+            let rr = R::new(
+                g.slots.x,
+                g.slots.y + k as f32 * SLOT_H,
+                g.slots.w,
+                SLOT_H - 2.0,
+            );
+            if k < rows.len() {
+                if k == SLOTS && rows.len() > SLOTS + 1 {
+                    c.text(
+                        Face::Sans,
+                        8.0,
+                        rr.cx(),
+                        rr.y + 3.0,
+                        Align::Center,
+                        pal.label,
+                        1.0,
+                        &format!("+{} more", rows.len() - SLOTS),
+                    );
+                    break;
+                }
+                self.draw_slot(c, rr, rows[k], inst && k == 0, pal);
+            } else {
+                if k == rows.len() {
+                    self.draw_slot(c, rr, None, false, pal);
+                }
+                break;
+            }
+        }
+        if let Some(MixDrag::Slot { id, to, .. }) = &self.drag {
+            if t.slots().any(|s| s.id == *id) {
+                let off = if inst { 1 } else { 0 };
+                let y = g.slots.y + (*to + off) as f32 * SLOT_H - 1.5;
+                c.rect(R::new(g.slots.x, y, g.slots.w, 2.0), pal.accent, 1.0);
+            }
+        }
+        // Sends.
+        if !bus
+            || !t.sends.is_empty()
+            || ctx
+                .project
+                .tracks
+                .iter()
+                .filter(|b| b.kind == TrackKind::Bus)
+                .count()
+                > 1
+        {
+            c.text_spaced(
+                Face::Sans,
+                7.0,
+                g.sends.x,
+                g.sends.y,
+                Align::Left,
+                pal.label,
+                1.0,
+                "SENDS",
+                1.0,
+            );
+            for (i, s) in t.sends.iter().take(SENDS).enumerate() {
+                let rr = R::new(
+                    g.sends.x,
+                    g.sends.y + 12.0 + i as f32 * SEND_H,
+                    g.sends.w,
+                    SEND_H - 2.0,
+                );
+                let to = ctx
+                    .project
+                    .track(s.to)
+                    .map(|b| b.name.clone())
+                    .unwrap_or_else(|| "?".into());
+                w::small_knob(
+                    c,
+                    rr.x + 8.0,
+                    rr.cy(),
+                    16.0,
+                    w::fader_pos(s.level_db),
+                    false,
+                    pal,
+                    self.hot(t.id, KnobWhat::Send(i)),
+                );
+                w::text_in(
+                    c,
+                    R::new(rr.x + 19.0, rr.y, rr.w - 46.0, rr.h),
+                    Face::Sans,
+                    8.5,
+                    Align::Left,
+                    pal.text,
+                    1.0,
+                    &to,
+                );
+                let pr = R::new(rr.right() - 26.0, rr.y + 3.0, 26.0, rr.h - 6.0);
+                w::toggle(
+                    c,
+                    pr,
+                    pal,
+                    if s.pre { "PRE" } else { "POST" },
+                    s.pre,
+                    pal.accent,
+                );
+            }
+            let k = t.sends.len().min(SENDS);
+            if t.sends.len() < SENDS || k < SENDS {
+                let rr = R::new(
+                    g.sends.x,
+                    g.sends.y + 12.0 + k as f32 * SEND_H,
+                    g.sends.w,
+                    SEND_H - 4.0,
+                );
+                c.rrect_stroke(rr.shrink(0.5), 3.0, pal.label, 0.35, 1.0);
+                c.text_spaced(
+                    Face::Sans,
+                    7.5,
+                    rr.cx(),
+                    rr.y + 4.0,
+                    Align::Center,
+                    pal.label,
+                    1.0,
+                    "+ SEND",
+                    0.8,
+                );
+            }
+            if t.sends.len() > SENDS {
+                c.text(
+                    Face::Sans,
+                    7.5,
+                    g.sends.right(),
+                    g.sends.y,
+                    Align::Right,
+                    pal.label,
+                    1.0,
+                    &format!("{} more", t.sends.len() - SENDS),
+                );
+            }
+        }
+        // Pan.
+        w::small_knob(
+            c,
+            g.pan.cx(),
+            g.pan.y + 14.0,
+            26.0,
+            (t.pan + 1.0) * 0.5,
+            true,
+            pal,
+            self.hot(t.id, KnobWhat::Pan),
+        );
+        let pt = if t.pan.abs() < 0.005 {
+            "C".to_string()
+        } else if t.pan < 0.0 {
+            format!("L{:.0}", -t.pan * 100.0)
+        } else {
+            format!("R{:.0}", t.pan * 100.0)
+        };
+        c.text(
+            Face::Mono,
+            7.5,
+            g.pan.cx(),
+            g.pan.y + 28.0,
+            Align::Center,
+            pal.label,
+            1.0,
+            &pt,
+        );
+        c.text_spaced(
+            Face::Sans,
+            7.0,
+            g.pan.x,
+            g.pan.y + 2.0,
+            Align::Left,
+            pal.label,
+            1.0,
+            "PAN",
+            1.0,
+        );
+        // Fader, meter, readout, buttons.
+        let fh = matches!(&self.drag, Some(MixDrag::Fader { track, .. }) if *track == t.id);
+        w::fader(c, g.fader, t.volume_db, pal, fh);
+        w::meter(c, g.meter, &[0.0, 0.0], &[], pal);
+        c.text(
+            Face::Mono,
+            8.5,
+            g.db.cx(),
+            g.db.y,
+            Align::Center,
+            pal.text,
+            1.0,
+            &format!("{} dB", w::db_text(t.volume_db)),
+        );
+        w::toggle(c, g.mute, pal, "M", t.mute, Rgb(226, 170, 60));
+        w::toggle(c, g.solo, pal, "S", t.solo, Rgb(120, 190, 120));
+        w::toggle(c, g.phase, pal, "Ø", t.phase, pal.accent);
+    }
+
+    fn hot(&self, track: u32, what: KnobWhat) -> bool {
+        matches!(&self.drag, Some(MixDrag::Knob { track: t, what: w, .. }) if *t == track && *w == what)
+    }
+
+    fn draw_master(&mut self, c: &mut Canvas, g: &MasterG, ctx: &Ctx) {
+        let pal = ctx.pal;
+        let m = &ctx.project.master;
+        let a = g.all;
+        c.gradient(a, 4.0, pal.chassis_hi.mix(pal.accent, 0.05), pal.chassis_lo);
+        c.rrect_stroke(a, 4.0, Rgb::BLACK, 0.55, 1.0);
+        c.retro_dots(a.x + 10.0, a.y + 8.0, 1.5, 1.0, pal.text, None, "MASTER");
+        w::lcd(c, g.lcd, pal);
+        // The limiter.
+        w::toggle(c, g.limiter, pal, "LIMIT", m.limiter, pal.accent);
+        let n = (m.ceiling_db + 6.0) / 6.0;
+        w::small_knob(
+            c,
+            g.ceiling.x + 14.0,
+            g.ceiling.cy(),
+            24.0,
+            n,
+            false,
+            pal,
+            self.hot(0, KnobWhat::Ceiling),
+        );
+        c.text_spaced(
+            Face::Sans,
+            7.0,
+            g.ceiling.x + 30.0,
+            g.ceiling.y + 6.0,
+            Align::Left,
+            pal.label,
+            1.0,
+            "CEILING",
+            0.8,
+        );
+        c.text(
+            Face::Mono,
+            8.0,
+            g.ceiling.x + 30.0,
+            g.ceiling.y + 17.0,
+            Align::Left,
+            pal.text,
+            1.0,
+            &format!("{:.1} dB", m.ceiling_db),
+        );
+        // Master effects.
+        for k in 0..4 {
+            let rr = R::new(
+                g.slots.x,
+                g.slots.y + k as f32 * SLOT_H,
+                g.slots.w,
+                SLOT_H - 2.0,
+            );
+            match m.fx.get(k) {
+                Some(s) if k < 3 || m.fx.len() == 4 => self.draw_slot(c, rr, Some(s), false, pal),
+                Some(_) => {
+                    c.text(
+                        Face::Sans,
+                        8.0,
+                        rr.cx(),
+                        rr.y + 3.0,
+                        Align::Center,
+                        pal.label,
+                        1.0,
+                        &format!("+{} more", m.fx.len() - 3),
+                    );
+                }
+                None => {
+                    self.draw_slot(c, rr, None, false, pal);
+                    break;
+                }
+            }
+        }
+        let fh = matches!(&self.drag, Some(MixDrag::Fader { track: 0, .. }));
+        w::fader(c, g.fader, m.volume_db, pal, fh);
+        w::meter(c, g.meter, &[0.0, 0.0], &[], pal);
+        c.text(
+            Face::Mono,
+            8.5,
+            g.db.cx(),
+            g.db.y,
+            Align::Center,
+            pal.text,
+            1.0,
+            &format!("{} dB", w::db_text(m.volume_db)),
+        );
+        w::button(c, g.export, pal, "EXPORT", false, false);
+    }
+
+    fn draw_menu(&self, c: &mut Canvas, pal: &niruaudio::gui::theme::Palette) {
+        let Some(m) = &self.menu else { return };
+        c.rrect(m.at.grow(2.0), 5.0, Rgb::BLACK, 0.45);
+        c.rrect(m.at, 4.0, pal.chassis_hi, 1.0);
+        c.rrect_stroke(m.at, 4.0, pal.edge, 1.0, 1.0);
+        for (k, (name, _)) in m.items.iter().enumerate() {
+            let ir = R::new(
+                m.at.x + 3.0,
+                m.at.y + 3.0 + k as f32 * 20.0,
+                m.at.w - 6.0,
+                20.0,
+            );
+            if m.hover == Some(k) {
+                c.rrect(ir, 3.0, pal.accent, 0.25);
+            }
+            w::text_in(
+                c,
+                R::new(ir.x + 6.0, ir.y, ir.w - 10.0, ir.h),
+                Face::Sans,
+                9.5,
+                Align::Left,
+                pal.text,
+                1.0,
+                name,
+            );
+        }
+    }
+}
+
+impl View for MixView {
+    fn draw(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) {
+        self.last_r.set(r);
+        let pal = ctx.pal;
+        let n = ctx.project.tracks.len();
+        let (a, content) = Self::area(r, n);
+        self.scroll = self.scroll.clamp(0.0, (content - a.w).max(0.0));
+        c.rect(r, pal.chassis_lo.mix(Rgb::BLACK, 0.15), 1.0);
+        for (i, g) in self.strips(r, ctx) {
+            let t = ctx.project.tracks[i].clone();
+            // Strips cut at the master's edge are drawn whole underneath it.
+            self.draw_strip(c, &g, &t, ctx);
+        }
+        if n == 0 {
+            c.text(
+                Face::Sans,
+                13.0,
+                a.cx(),
+                a.cy(),
+                Align::Center,
+                pal.label,
+                1.0,
+                "No tracks yet: N adds one, Ctrl+B a bus.",
+            );
+        }
+        // The scroll bar.
+        if Self::overflow(r, n) {
+            let br = R::new(a.x + 4.0, a.bottom() - 10.0, a.w - 8.0, 6.0);
+            c.rrect(br, 3.0, Rgb::BLACK, 0.4);
+            let k = a.w / content;
+            let tw = (br.w * k).max(30.0);
+            let tx = br.x + (br.w - tw) * (self.scroll / (content - a.w).max(1.0));
+            c.rrect(R::new(tx, br.y, tw, br.h), 3.0, pal.label, 0.8);
+        }
+        // The master.
+        let mr = R::new(r.right() - MASTER_W, r.y, MASTER_W, r.h);
+        c.rect(mr, pal.chassis_lo, 1.0);
+        c.rect(R::new(mr.x, r.y, 1.0, r.h), Rgb::BLACK, 0.5);
+        let g = self.master(r);
+        self.draw_master(c, &g, ctx);
+        self.draw_menu(c, pal);
+    }
+
+    fn overlay(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) -> Vec<R> {
+        let pal = ctx.pal;
+        let mut out = Vec::new();
+        let now = Instant::now();
+        let mut meters = self.meters.borrow_mut();
+        let mut upd = |id: u32, l: f32, rr: f32| -> Hold {
+            let h = meters.entry(id).or_default();
+            h.l = l.max(h.l * 0.7);
+            h.r = rr.max(h.r * 0.7);
+            if h.l < 0.001 {
+                h.l = 0.0;
+            }
+            if h.r < 0.001 {
+                h.r = 0.0;
+            }
+            if l >= h.hl || rr >= h.hr {
+                h.hl = h.hl.max(l);
+                h.hr = h.hr.max(rr);
+                h.at = Some(now);
+            } else if h
+                .at
+                .is_none_or(|t| now.duration_since(t).as_millis() > 1500)
+            {
+                h.hl *= 0.85;
+                h.hr *= 0.85;
+                if h.hl < 0.001 {
+                    h.hl = 0.0;
+                }
+                if h.hr < 0.001 {
+                    h.hr = 0.0;
+                }
+            }
+            *h
+        };
+        let master_x = r.right() - MASTER_W;
+        for (i, g) in self.strips(r, ctx) {
+            let t = &ctx.project.tracks[i];
+            let m = ctx.status.meters.iter().find(|m| m.id == t.id);
+            let (l, rr) = m
+                .map(|m| (m.l.max(m.input), m.r.max(m.input)))
+                .unwrap_or((0.0, 0.0));
+            let h = upd(t.id, l, rr);
+            if (h.l > 0.0 || h.r > 0.0 || h.hl > 0.0 || h.hr > 0.0)
+                && g.meter.right() < master_x
+                && g.meter.x > r.x
+            {
+                w::meter(c, g.meter, &[h.l, h.r], &[h.hl, h.hr], pal);
+                out.push(g.meter.grow(1.0));
+            }
+        }
+        let g = self.master(r);
+        let st = ctx.status;
+        let h = upd(0, st.master[0], st.master[1]);
+        if h.l > 0.0 || h.r > 0.0 || h.hl > 0.0 || h.hr > 0.0 {
+            w::meter(c, g.meter, &[h.l, h.r], &[h.hl, h.hr], pal);
+            out.push(g.meter.grow(1.0));
+        }
+        // Loudness in the master's LCD.
+        let lr = g.lcd.shrink(3.0);
+        c.rect(lr, pal.lcd_bg, 1.0);
+        let fmt = |v: f32| {
+            if v <= -69.0 || !v.is_finite() {
+                " --.-".to_string()
+            } else {
+                format!("{v:5.1}")
+            }
+        };
+        let tp = crate::model::gain_to_db(st.true_peak);
+        let rows = [
+            ("M", fmt(st.lufs_m)),
+            ("S", fmt(st.lufs_s)),
+            ("I", fmt(st.lufs_i)),
+            ("TP", fmt(tp)),
+        ];
+        for (k, (lab, v)) in rows.iter().enumerate() {
+            let y = lr.y + 3.0 + k as f32 * 18.0;
+            c.text_spaced(
+                Face::Sans,
+                7.0,
+                lr.x + 4.0,
+                y + 3.0,
+                Align::Left,
+                pal.lcd_on,
+                0.6,
+                lab,
+                0.8,
+            );
+            let warn = *lab == "TP" && tp > -1.0 && st.true_peak > 0.0;
+            c.retro(
+                lr.x + 24.0,
+                y + 2.0,
+                1.3,
+                if warn { pal.warn } else { pal.lcd_on },
+                Some(pal.lcd_dim),
+                v,
+            );
+            c.text_spaced(
+                Face::Sans,
+                6.5,
+                lr.right() - 3.0,
+                y + 4.0,
+                Align::Right,
+                pal.lcd_on,
+                0.5,
+                if *lab == "TP" { "dBTP" } else { "LUFS" },
+                0.5,
+            );
+        }
+        if st.reduction > 0.1 {
+            c.text(
+                Face::Mono,
+                7.5,
+                lr.right() - 3.0,
+                lr.bottom() - 10.0,
+                Align::Right,
+                pal.warn,
+                1.0,
+                &format!("GR {:.1}", st.reduction),
+            );
+        }
+        out.push(lr);
+        out
+    }
+
+    fn overlay_look(&self, _r: R, ctx: &Ctx) -> u64 {
+        let st = ctx.status;
+        let mut h: u64 = 7;
+        let mut mix = |v: f32| h = h.wrapping_mul(31).wrapping_add((v * 300.0) as u64);
+        for m in &st.meters {
+            mix(m.l);
+            mix(m.r);
+            mix(m.input);
+        }
+        mix(st.master[0]);
+        mix(st.master[1]);
+        mix(st.lufs_m);
+        mix(st.lufs_s);
+        mix(st.lufs_i);
+        mix(st.true_peak);
+        for v in self.meters.borrow().values() {
+            mix(v.l + v.r * 3.0 + v.hl * 7.0 + v.hr * 11.0);
+        }
+        h
+    }
+
+    fn mouse(&mut self, m: &Mouse, r: R, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+        self.last_r.set(r);
+        match m.ev {
+            MouseEv::Down { button, double } => self.down(m, button, double, r, ctx, out),
+            MouseEv::Drag => self.dragged(m, r, ctx, out),
+            MouseEv::Up { .. } => {
+                if let Some(MixDrag::Slot { id, from, to, .. }) = self.drag.take() {
+                    if from != to {
+                        let index = if to > from { to - 1 } else { to };
+                        out.push(Action::Op(Op::MoveSlot { id, index }));
+                    }
+                    out.push(Action::Redraw);
+                } else if self.drag.take().is_some() {
+                    out.push(Action::Redraw);
+                }
+                true
+            }
+            MouseEv::Wheel { dx, dy } => {
+                // Over a fader or knob: change it; elsewhere scroll.
+                if dy != 0.0 && !m.mods.shift {
+                    if let Some(a) = self.wheel_control(m, dy, r, ctx) {
+                        out.push(a);
+                        return true;
+                    }
+                }
+                let d = if dx != 0.0 { dx } else { -dy };
+                self.scroll += d * 60.0;
+                out.push(Action::Redraw);
+                true
+            }
+            MouseEv::Move => {
+                let mut hs = None;
+                if let Some(menu) = &mut self.menu {
+                    let k = if menu.at.contains(m.x, m.y) {
+                        let i = ((m.y - menu.at.y - 3.0) / 20.0).floor();
+                        (i >= 0.0 && (i as usize) < menu.items.len()).then_some(i as usize)
+                    } else {
+                        None
+                    };
+                    if k != menu.hover {
+                        menu.hover = k;
+                        out.push(Action::Redraw);
+                    }
+                    return false;
+                }
+                for (i, g) in self.strips(r, ctx) {
+                    if g.slots.contains(m.x, m.y) {
+                        let t = &ctx.project.tracks[i];
+                        let k = ((m.y - g.slots.y) / SLOT_H).floor() as usize;
+                        hs = Self::slot_rows(t).get(k).copied().flatten().map(|s| s.id);
+                    }
+                }
+                let mg = self.master(r);
+                if mg.slots.contains(m.x, m.y) {
+                    let k = ((m.y - mg.slots.y) / SLOT_H).floor() as usize;
+                    hs = ctx.project.master.fx.get(k).map(|s| s.id);
+                }
+                if hs != self.hover_slot {
+                    self.hover_slot = hs;
+                    out.push(Action::Redraw);
+                }
+                false
+            }
+            MouseEv::Leave => {
+                if self.hover_slot.take().is_some() {
+                    out.push(Action::Redraw);
+                }
+                false
+            }
+        }
+    }
+
+    fn key(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+        if self.menu.is_some() && k.key == Some(Key::Escape) {
+            self.menu = None;
+            out.push(Action::Redraw);
+            return true;
+        }
+        match k.key {
+            Some(Key::Delete) | Some(Key::Backspace) => {
+                if let Some(id) = self.slot_sel.take() {
+                    if ctx.project.slot(id).is_some() {
+                        out.push(Action::Op(Op::RemoveSlot { id }));
+                        return true;
+                    }
+                }
+                false
+            }
+            Some(Key::Enter) => {
+                if let Some(id) = self.slot_sel {
+                    out.push(Action::Send(ToEngine::OpenEditor { slot: id }));
+                    return true;
+                }
+                false
+            }
+            Some(Key::Left) | Some(Key::Right) if !k.ctrl && !k.alt => {
+                let n = ctx.project.tracks.len();
+                if n == 0 {
+                    return false;
+                }
+                let cur = ctx.ui.track.and_then(|id| ctx.project.track_index(id));
+                let i = match (cur, k.key == Some(Key::Left)) {
+                    (None, _) => 0,
+                    (Some(i), true) => i.saturating_sub(1),
+                    (Some(i), false) => (i + 1).min(n - 1),
+                };
+                // Keep it in sight.
+                let r = self.last_r.get();
+                let (a, _) = Self::area(r, n);
+                let sw = Self::strip_w(r);
+                let x = 6.0 + i as f32 * sw;
+                if x - self.scroll < 0.0 {
+                    self.scroll = x - 6.0;
+                } else if x + sw - self.scroll > a.w {
+                    self.scroll = x + sw - a.w + 6.0;
+                }
+                out.push(Action::SelectTrack(Some(ctx.project.tracks[i].id)));
+                true
+            }
+            Some(Key::Up) | Some(Key::Down) if !k.alt => {
+                // The selected track's fader by 1 dB (Shift 0.1, Ctrl 6).
+                let Some(t) = ctx.ui.track.and_then(|id| ctx.project.track(id)) else {
+                    return false;
+                };
+                let step = if k.shift {
+                    0.1
+                } else if k.ctrl {
+                    6.0
+                } else {
+                    1.0
+                };
+                let d = if k.key == Some(Key::Up) { step } else { -step };
+                let v = if t.volume_db <= -100.0 {
+                    -60.0
+                } else {
+                    (t.volume_db + d).clamp(-144.0, 6.0)
+                };
+                out.push(Action::Op(Op::SetTrack {
+                    id: t.id,
+                    field: TrackField::Volume(v),
+                }));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn hint(&self, _ctx: &Ctx) -> String {
+        "Drag faders and knobs (Shift fine, double click resets) · double click a plugin to open it · drag plugins to reorder · Up/Down fader, Left/Right track".into()
+    }
+}
+
+impl MixView {
+    fn knob_value(t: &Track, what: KnobWhat, p: &Project) -> f32 {
+        match what {
+            KnobWhat::Trim => t.gain_db,
+            KnobWhat::Pan => t.pan,
+            KnobWhat::Send(i) => t
+                .sends
+                .get(i)
+                .map(|s| w::fader_pos(s.level_db))
+                .unwrap_or(0.0),
+            KnobWhat::Ceiling => p.master.ceiling_db,
+        }
+    }
+
+    fn knob_op(track: u32, what: KnobWhat, v: f32, t: Option<&Track>) -> Option<Op> {
+        Some(match what {
+            KnobWhat::Trim => Op::SetTrack {
+                id: track,
+                field: TrackField::Gain(v.clamp(-24.0, 24.0)),
+            },
+            KnobWhat::Pan => Op::SetTrack {
+                id: track,
+                field: TrackField::Pan(v.clamp(-1.0, 1.0)),
+            },
+            KnobWhat::Send(i) => {
+                let s = t?.sends.get(i)?;
+                Op::SetSend {
+                    track,
+                    index: i,
+                    level_db: w::fader_db(v.clamp(0.0, 1.0)),
+                    pre: s.pre,
+                }
+            }
+            KnobWhat::Ceiling => Op::SetMaster {
+                field: MasterField::Ceiling(v.clamp(-6.0, 0.0)),
+            },
+        })
+    }
+
+    /// Value change per pixel of a knob drag.
+    fn knob_rate(what: KnobWhat) -> f32 {
+        match what {
+            KnobWhat::Trim => 0.2,
+            KnobWhat::Pan => 0.01,
+            KnobWhat::Send(_) => 0.005,
+            KnobWhat::Ceiling => 0.05,
+        }
+    }
+
+    fn knob_default(what: KnobWhat) -> f32 {
+        match what {
+            KnobWhat::Trim | KnobWhat::Pan => 0.0,
+            KnobWhat::Send(_) => w::fader_pos(-12.0),
+            KnobWhat::Ceiling => -1.0,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn down(
+        &mut self,
+        m: &Mouse,
+        button: u8,
+        double: bool,
+        r: R,
+        ctx: &Ctx,
+        out: &mut Vec<Action>,
+    ) -> bool {
+        let (x, y) = (m.x, m.y);
+        if let Some(menu) = self.menu.take() {
+            if let Some(i) = menu.hover {
+                if let Some((_, to)) = menu.items.get(i) {
+                    out.push(Action::Op(Op::AddSend {
+                        track: menu.track,
+                        to: *to,
+                        level_db: -12.0,
+                        pre: false,
+                    }));
+                }
+            }
+            out.push(Action::Redraw);
+            return true;
+        }
+        let n = ctx.project.tracks.len();
+        // Scroll bar.
+        let (a, content) = Self::area(r, n);
+        if Self::overflow(r, n) && y > a.bottom() - 12.0 && x < a.right() {
+            let _ = content;
+            self.drag = Some(MixDrag::Bar {
+                x0: x,
+                s0: self.scroll,
+            });
+            return true;
+        }
+        let mg = self.master(r);
+        if x >= r.right() - MASTER_W {
+            return self.master_down(m, button, double, &mg, ctx, out);
+        }
+        for (i, g) in self.strips(r, ctx) {
+            if !g.all.contains(x, y) {
+                continue;
+            }
+            let t = &ctx.project.tracks[i];
+            let id = t.id;
+            if ctx.ui.track != Some(id) {
+                out.push(Action::SelectTrack(Some(id)));
+            }
+            let set = |f: TrackField| Action::Op(Op::SetTrack { id, field: f });
+            if g.mute.contains(x, y) {
+                out.push(set(TrackField::Mute(!t.mute)));
+            } else if g.solo.contains(x, y) {
+                out.push(set(TrackField::Solo(!t.solo)));
+            } else if g.phase.contains(x, y) {
+                out.push(set(TrackField::Phase(!t.phase)));
+            } else if g.fader.grow(6.0).contains(x, y) {
+                if double {
+                    out.push(set(TrackField::Volume(0.0)));
+                } else {
+                    self.drag = Some(MixDrag::Fader {
+                        track: id,
+                        y0: y,
+                        p0: w::fader_pos(t.volume_db),
+                    });
+                }
+            } else if g.trim.contains(x, y) {
+                self.knob_down(id, KnobWhat::Trim, double, y, ctx, out);
+            } else if g.pan.contains(x, y) {
+                self.knob_down(id, KnobWhat::Pan, double, y, ctx, out);
+            } else if g.slots.contains(x, y) {
+                let rows = Self::slot_rows(t);
+                let k = ((y - g.slots.y) / SLOT_H).floor() as usize;
+                let inst = t.kind == TrackKind::Instrument;
+                match rows.get(k) {
+                    Some(Some(s)) => {
+                        let rr = R::new(
+                            g.slots.x,
+                            g.slots.y + k as f32 * SLOT_H,
+                            g.slots.w,
+                            SLOT_H - 2.0,
+                        );
+                        self.slot_down(
+                            m,
+                            button,
+                            double,
+                            s,
+                            rr,
+                            t.id,
+                            inst && k == 0,
+                            k - usize::from(inst),
+                            out,
+                        );
+                    }
+                    Some(None) => self.reqs.borrow_mut().push(Req::Open(PanelKind::Picker {
+                        track: id,
+                        instrument: true,
+                        index: None,
+                    })),
+                    None if k == rows.len() => {
+                        self.reqs.borrow_mut().push(Req::Open(PanelKind::Picker {
+                            track: id,
+                            instrument: false,
+                            index: None,
+                        }))
+                    }
+                    None => {}
+                }
+            } else if g.sends.contains(x, y) && y > g.sends.y + 12.0 {
+                let k = ((y - g.sends.y - 12.0) / SEND_H).floor() as usize;
+                if k < t.sends.len().min(SENDS) {
+                    let s = &t.sends[k];
+                    let rr = R::new(
+                        g.sends.x,
+                        g.sends.y + 12.0 + k as f32 * SEND_H,
+                        g.sends.w,
+                        SEND_H - 2.0,
+                    );
+                    if button == 3 {
+                        out.push(Action::Op(Op::RemoveSend {
+                            track: id,
+                            index: k,
+                        }));
+                    } else if x > rr.right() - 28.0 {
+                        out.push(Action::Op(Op::SetSend {
+                            track: id,
+                            index: k,
+                            level_db: s.level_db,
+                            pre: !s.pre,
+                        }));
+                    } else {
+                        self.knob_down(id, KnobWhat::Send(k), double, y, ctx, out);
+                    }
+                } else if k == t.sends.len().min(SENDS) {
+                    let items: Vec<(String, u32)> = ctx
+                        .project
+                        .tracks
+                        .iter()
+                        .filter(|b| {
+                            b.kind == TrackKind::Bus
+                                && b.id != id
+                                && !t.sends.iter().any(|s| s.to == b.id)
+                        })
+                        .map(|b| (b.name.clone(), b.id))
+                        .collect();
+                    if items.is_empty() {
+                        out.push(Action::Say("no bus to send to: Ctrl+B adds one".into()));
+                    } else {
+                        let h = items.len() as f32 * 20.0 + 6.0;
+                        let top = (y + 8.0).min(r.bottom() - h - 4.0);
+                        self.menu = Some(Menu {
+                            track: id,
+                            items,
+                            at: R::new(g.sends.x, top, g.sends.w.max(120.0), h),
+                            hover: None,
+                        });
+                        out.push(Action::Redraw);
+                    }
+                }
+            } else if double && g.name.contains(x, y) {
+                out.push(Action::Show(ViewId::Record));
+            }
+            return true;
+        }
+        false
+    }
+
+    fn knob_down(
+        &mut self,
+        track: u32,
+        what: KnobWhat,
+        double: bool,
+        y: f32,
+        ctx: &Ctx,
+        out: &mut Vec<Action>,
+    ) {
+        let t = ctx.project.track(track).map(|t| &**t);
+        if double {
+            let v = Self::knob_default(what);
+            if let Some(op) = Self::knob_op(track, what, v, t) {
+                out.push(Action::Op(op));
+            }
+            return;
+        }
+        let v0 = match t {
+            Some(t) => Self::knob_value(t, what, ctx.project),
+            None => ctx.project.master.ceiling_db,
+        };
+        self.drag = Some(MixDrag::Knob {
+            track,
+            what,
+            y0: y,
+            v0,
+        });
+        out.push(Action::Redraw);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn slot_down(
+        &mut self,
+        m: &Mouse,
+        button: u8,
+        double: bool,
+        s: &Slot,
+        rr: R,
+        track: u32,
+        instrument: bool,
+        fx_index: usize,
+        out: &mut Vec<Action>,
+    ) {
+        self.slot_sel = Some(s.id);
+        if double {
+            out.push(Action::Send(ToEngine::OpenEditor { slot: s.id }));
+        } else if m.x < rr.x + 13.0 {
+            out.push(Action::Op(Op::BypassSlot {
+                id: s.id,
+                on: !s.bypass,
+            }));
+        } else if m.x > rr.right() - 13.0 {
+            out.push(Action::Op(Op::RemoveSlot { id: s.id }));
+        } else if button == 3 {
+            self.reqs.borrow_mut().push(Req::Open(PanelKind::Picker {
+                track,
+                instrument,
+                index: if instrument { None } else { Some(fx_index) },
+            }));
+        } else if !instrument {
+            self.drag = Some(MixDrag::Slot {
+                id: s.id,
+                from: fx_index,
+                to: fx_index,
+                y0: m.y,
+            });
+        }
+        out.push(Action::Redraw);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn master_down(
+        &mut self,
+        m: &Mouse,
+        button: u8,
+        double: bool,
+        g: &MasterG,
+        ctx: &Ctx,
+        out: &mut Vec<Action>,
+    ) -> bool {
+        let (x, y) = (m.x, m.y);
+        let ms = &ctx.project.master;
+        if g.export.contains(x, y) {
+            self.reqs.borrow_mut().push(Req::Open(PanelKind::Export));
+        } else if g.limiter.contains(x, y) {
+            out.push(Action::Op(Op::SetMaster {
+                field: MasterField::Limiter(!ms.limiter),
+            }));
+        } else if g.ceiling.contains(x, y) {
+            self.knob_down(0, KnobWhat::Ceiling, double, y, ctx, out);
+        } else if g.fader.grow(6.0).contains(x, y) {
+            if double {
+                out.push(Action::Op(Op::SetMaster {
+                    field: MasterField::Volume(0.0),
+                }));
+            } else {
+                self.drag = Some(MixDrag::Fader {
+                    track: 0,
+                    y0: y,
+                    p0: w::fader_pos(ms.volume_db),
+                });
+            }
+        } else if g.slots.contains(x, y) {
+            let k = ((y - g.slots.y) / SLOT_H).floor() as usize;
+            match ms.fx.get(k) {
+                Some(s) => {
+                    let rr = R::new(
+                        g.slots.x,
+                        g.slots.y + k as f32 * SLOT_H,
+                        g.slots.w,
+                        SLOT_H - 2.0,
+                    );
+                    let s = s.clone();
+                    self.slot_down(m, button, double, &s, rr, 0, false, k, out);
+                }
+                None if k == ms.fx.len() => {
+                    self.reqs.borrow_mut().push(Req::Open(PanelKind::Picker {
+                        track: 0,
+                        instrument: false,
+                        index: None,
+                    }))
+                }
+                None => {}
+            }
+        }
+        true
+    }
+
+    fn dragged(&mut self, m: &Mouse, r: R, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+        let Some(d) = self.drag.clone() else {
+            return false;
+        };
+        let fine = if m.mods.shift { 0.1 } else { 1.0 };
+        match d {
+            MixDrag::Knob {
+                track,
+                what,
+                y0,
+                v0,
+            } => {
+                let v = v0 + (y0 - m.y) * Self::knob_rate(what) * fine;
+                let t = ctx.project.track(track).map(|t| &**t);
+                if let Some(op) = Self::knob_op(track, what, v, t) {
+                    out.push(Action::Op(op));
+                }
+            }
+            MixDrag::Fader { track, y0, p0 } => {
+                let h = if track == 0 {
+                    self.master(r).fader.h
+                } else {
+                    self.strips(r, ctx)
+                        .first()
+                        .map(|(_, g)| g.fader.h)
+                        .unwrap_or(200.0)
+                };
+                let p = (p0 + (y0 - m.y) / (h - 16.0).max(20.0) * fine).clamp(0.0, 1.0);
+                let mut db = w::fader_db(p);
+                if !m.mods.shift {
+                    db = (db * 10.0).round() / 10.0;
+                }
+                if track == 0 {
+                    out.push(Action::Op(Op::SetMaster {
+                        field: MasterField::Volume(db),
+                    }));
+                } else {
+                    out.push(Action::Op(Op::SetTrack {
+                        id: track,
+                        field: TrackField::Volume(db),
+                    }));
+                }
+            }
+            MixDrag::Slot { id, from, y0, .. } => {
+                let n = ctx
+                    .project
+                    .slot_track(id)
+                    .map(|t| t.fx.len())
+                    .unwrap_or(ctx.project.master.fx.len());
+                let moved = ((m.y - y0) / SLOT_H).round() as i64;
+                let to = (from as i64 + moved + if moved > 0 { 1 } else { 0 }).clamp(0, n as i64)
+                    as usize;
+                self.drag = Some(MixDrag::Slot { id, from, to, y0 });
+                out.push(Action::Redraw);
+            }
+            MixDrag::Bar { x0, s0 } => {
+                let n = ctx.project.tracks.len();
+                let (a, content) = Self::area(r, n);
+                self.scroll =
+                    (s0 + (m.x - x0) * content / a.w.max(1.0)).clamp(0.0, (content - a.w).max(0.0));
+                out.push(Action::Redraw);
+            }
+        }
+        true
+    }
+
+    fn wheel_control(&self, m: &Mouse, dy: f32, r: R, ctx: &Ctx) -> Option<Action> {
+        let step = if m.mods.ctrl { 0.1 } else { 0.5 };
+        let mg = self.master(r);
+        if mg.fader.grow(6.0).contains(m.x, m.y) {
+            let db = (ctx.project.master.volume_db + dy * step).clamp(-60.0, 6.0);
+            return Some(Action::Op(Op::SetMaster {
+                field: MasterField::Volume(db),
+            }));
+        }
+        for (i, g) in self.strips(r, ctx) {
+            let t = &ctx.project.tracks[i];
+            if g.fader.grow(6.0).contains(m.x, m.y) {
+                let db = (t.volume_db.max(-60.0) + dy * step).clamp(-60.0, 6.0);
+                return Some(Action::Op(Op::SetTrack {
+                    id: t.id,
+                    field: TrackField::Volume(db),
+                }));
+            }
+            if g.pan.contains(m.x, m.y) {
+                return Some(Action::Op(Op::SetTrack {
+                    id: t.id,
+                    field: TrackField::Pan((t.pan + dy * 0.05).clamp(-1.0, 1.0)),
+                }));
+            }
+            if g.trim.contains(m.x, m.y) {
+                return Some(Action::Op(Op::SetTrack {
+                    id: t.id,
+                    field: TrackField::Gain((t.gain_db + dy * step).clamp(-24.0, 24.0)),
+                }));
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_strip_fits_a_small_laptop() {
+        // 768 high, minus the top bar and the status line.
+        let r = R::new(0.0, 50.0, 1366.0, 768.0 - 72.0);
+        let g = strip_geo(6.0, MixView::strip_w(r), r);
+        assert!(g.fader.h >= 150.0, "fader {}", g.fader.h);
+        assert!(g.pan.bottom() <= g.fader.y);
+        assert!(g.db.bottom() <= g.mute.y);
+        assert!(g.mute.bottom() <= g.all.bottom());
+        let m = master_geo(1200.0, r);
+        assert!(m.fader.h >= 150.0, "master fader {}", m.fader.h);
+        assert!(m.db.bottom() <= m.export.y);
+        // Eleven strips need a scroll at 1366 but not at 1920 wide.
+        assert!(MixView::overflow(r, 12));
+        assert!(!MixView::overflow(R::new(0.0, 0.0, 1920.0, 1000.0), 8));
+    }
+}

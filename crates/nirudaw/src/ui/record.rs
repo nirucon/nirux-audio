@@ -1,0 +1,2830 @@
+//! The Record view (F1): track headers at the left, the timeline at the
+//! right with the ruler (loop, punch, markers), the parts lane and the
+//! clips (notes in MIDI clips, waveforms in audio clips), automation lanes
+//! under their tracks. See docs/NIRUDAW-DESIGN.md, 8.
+use super::app::{PanelKind, Req, Reqs};
+use super::peaks::{self, PeakCache};
+use super::view::*;
+use super::widgets::{self as w, Glyph};
+use crate::ipc::{ToEngine, TransportCmd};
+use crate::model::*;
+use crate::ops::{Op, TrackField};
+use crate::tempo::TempoMap;
+use niruaudio::gui::canvas::{Align, Canvas, Face, R};
+use niruaudio::gui::keys::{Key, KeyEvent};
+use niruaudio::gui::textfield::TextEdit;
+use niruaudio::gui::theme::{Palette, Rgb};
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Instant;
+
+/// Heights of the rows above the tracks.
+const RULER: f32 = 26.0;
+const PARTS: f32 = 20.0;
+/// An automation lane and the row that adds one.
+const LANE: f32 = 46.0;
+const ADD_LANE: f32 = 22.0;
+/// The grid values the grid button steps through (beats).
+const GRIDS: [(f64, &str); 6] = [
+    (4.0, "1/1"),
+    (2.0, "1/2"),
+    (1.0, "1/4"),
+    (0.5, "1/8"),
+    (0.25, "1/16"),
+    (1.0 / 3.0, "1/4T"),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RowKind {
+    Track(usize),
+    /// Track index, lane index.
+    Lane(usize, usize),
+    AddLane(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Row {
+    kind: RowKind,
+    y: f32,
+    h: f32,
+}
+
+/// The view's layout for one rectangle.
+struct Geo {
+    hw: f32,
+    tool: R,
+    ruler: R,
+    parts: R,
+    /// The area of the rows (headers and lanes), clipped.
+    body: R,
+    rows: Vec<Row>,
+    /// The height of every row together.
+    total: f32,
+}
+
+impl Geo {
+    fn tl(&self) -> R {
+        R::new(
+            self.body.x + self.hw,
+            self.body.y,
+            self.body.w - self.hw,
+            self.body.h,
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Drag {
+    /// Clips moving: the clip under the mouse, where it started, the beat
+    /// offset and track offset now.
+    Move {
+        start: (f32, f32),
+        beats: f64,
+        tracks: i32,
+        moved: bool,
+    },
+    Trim {
+        clip: u32,
+        left: bool,
+        beat: f64,
+    },
+    Fade {
+        clip: u32,
+        left: bool,
+        frames: u64,
+    },
+    Gain {
+        clip: u32,
+        db: f32,
+    },
+    Band {
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+    },
+    Locate,
+    Loop {
+        a: f64,
+        b: f64,
+        punch: bool,
+    },
+    Marker {
+        id: u32,
+        beat: f64,
+    },
+    Part {
+        id: u32,
+        mode: u8,
+        d: f64,
+        grab: f64,
+    },
+    Point {
+        track: u32,
+        lane: usize,
+        index: usize,
+    },
+    TrackHeight {
+        id: u32,
+        h: f32,
+        y0: f32,
+    },
+    TrackMove {
+        id: u32,
+        to: usize,
+    },
+    Scroll,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Rename {
+    Track(u32),
+    Part(u32),
+    Marker(u32),
+}
+
+/// A list to pick an automation target from.
+struct Menu {
+    track: u32,
+    items: Vec<(String, Target)>,
+    at: R,
+    scroll: usize,
+    hover: Option<usize>,
+}
+
+#[derive(Default)]
+struct MeterHold {
+    level: f32,
+    hold: f32,
+    at: Option<Instant>,
+}
+
+pub struct RecordView {
+    reqs: Reqs,
+    pub peaks: Rc<RefCell<PeakCache>>,
+    /// The beat at the timeline's left edge, and pixels per beat.
+    scroll_x: f64,
+    ppb: f32,
+    scroll_y: f32,
+    drag: Option<Drag>,
+    hover: Option<(f32, f32)>,
+    lanes_open: HashSet<u32>,
+    menu: Option<Menu>,
+    rename: Option<(Rename, TextEdit, R)>,
+    meters: RefCell<HashMap<u32, MeterHold>>,
+    /// The playhead left the picture: the next draw pages.
+    follow: Cell<bool>,
+    clipboard: Vec<(u32, Clip)>,
+    last_r: Cell<R>,
+    ruler_time: bool,
+}
+
+/// The beat snapped to the grid when snapping (never in free time).
+fn snap(b: f64, ctx: &Ctx, free: bool) -> f64 {
+    if ctx.ui.snap && !free && ctx.ui.grid > 0.0 {
+        (b / ctx.ui.grid).round() * ctx.ui.grid
+    } else {
+        b
+    }
+}
+
+/// The label of a grid value.
+pub fn grid_label(g: f64) -> &'static str {
+    GRIDS
+        .iter()
+        .find(|(v, _)| (v - g).abs() < 1e-6)
+        .map(|x| x.1)
+        .unwrap_or("1/16")
+}
+
+/// The name of an automation target on a track.
+pub fn target_name(t: &Track, target: &Target, p: &Project) -> String {
+    match target {
+        Target::Volume => "VOLUME".into(),
+        Target::Pan => "PAN".into(),
+        Target::Send(i) => {
+            let to = t
+                .sends
+                .get(*i)
+                .and_then(|s| p.track(s.to))
+                .map(|b| b.name.clone())
+                .unwrap_or_else(|| format!("{}", i + 1));
+            format!("SEND {to}")
+        }
+        Target::Param(slot, key) => {
+            let s = p.slot(*slot);
+            let e = s.and_then(|s| crate::plugins::find(&s.plugin));
+            let pname = e
+                .and_then(|e| e.params.iter().find(|q| q.key == key.as_str()))
+                .map(|q| q.name.to_string())
+                .unwrap_or_else(|| key.clone());
+            let plug = e.map(|e| e.name).unwrap_or("?");
+            format!("{plug}: {pname}")
+        }
+    }
+}
+
+/// A lane value to 0..1 (the lane's height) and back.
+pub fn lane_norm(target: &Target, v: f32, p: &Project) -> f32 {
+    match target {
+        Target::Volume | Target::Send(_) => w::fader_pos(v),
+        Target::Pan => (v + 1.0) * 0.5,
+        Target::Param(slot, key) => param_info(p, *slot, key)
+            .map(|q| q.to_normalized(v))
+            .unwrap_or(v),
+    }
+}
+
+pub fn lane_value(target: &Target, n: f32, p: &Project) -> f32 {
+    let n = n.clamp(0.0, 1.0);
+    match target {
+        Target::Volume | Target::Send(_) => w::fader_db(n),
+        Target::Pan => n * 2.0 - 1.0,
+        Target::Param(slot, key) => param_info(p, *slot, key)
+            .map(|q| q.from_normalized(n))
+            .unwrap_or(n),
+    }
+}
+
+fn param_info<'a>(p: &Project, slot: u32, key: &str) -> Option<&'a niruaudio::param::ParamInfo> {
+    let s = p.slot(slot)?;
+    let e = crate::plugins::find(&s.plugin)?;
+    e.params.iter().find(|q| q.key == key)
+}
+
+fn lane_text(target: &Target, v: f32, p: &Project) -> String {
+    match target {
+        Target::Volume | Target::Send(_) => format!("{} dB", w::db_text(v)),
+        Target::Pan => {
+            if v.abs() < 0.01 {
+                "C".into()
+            } else if v < 0.0 {
+                format!("L{:.0}", -v * 100.0)
+            } else {
+                format!("R{:.0}", v * 100.0)
+            }
+        }
+        Target::Param(slot, key) => param_info(p, *slot, key)
+            .map(|q| q.format(v))
+            .unwrap_or_else(|| format!("{v:.2}")),
+    }
+}
+
+/// A clip trimmed at one edge to `beat` (absolute).
+pub fn trim_clip(c: &Clip, left: bool, beat: f64, tm: &TempoMap) -> Option<Clip> {
+    let end = clip_end(c, tm);
+    let mut n = c.clone();
+    match &mut n.data {
+        ClipData::Midi { len, takes } => {
+            if left {
+                let b = beat.min(end - 1e-3);
+                let d = b - c.start;
+                for t in takes.iter_mut() {
+                    for note in t.notes.iter_mut() {
+                        note.0 -= d;
+                    }
+                    t.notes.retain(|x| x.end() > 0.0);
+                    for l in t.cc.iter_mut() {
+                        for p in l.points.iter_mut() {
+                            p.0 -= d;
+                        }
+                    }
+                }
+                n.start = b;
+                *len = end - b;
+            } else {
+                *len = (beat - c.start).max(1e-3);
+            }
+        }
+        ClipData::Audio {
+            frames,
+            takes,
+            fade_in,
+            fade_out,
+            ..
+        } => {
+            let s0 = tm.beat_to_sample(c.start);
+            if left {
+                let s1 = tm.beat_to_sample(beat);
+                let mut d = (s1 - s0).round() as i64;
+                // Not before the start of the shortest source.
+                let min_src = takes.iter().map(|t| t.src).min().unwrap_or(0) as i64;
+                d = d.max(-min_src).min(*frames as i64 - 64);
+                for t in takes.iter_mut() {
+                    t.src = (t.src as i64 + d).max(0) as u64;
+                }
+                *frames = (*frames as i64 - d) as u64;
+                n.start = tm.sample_to_beat(s0 + d as f64);
+            } else {
+                let s1 = tm.beat_to_sample(beat);
+                *frames = ((s1 - s0).round() as i64).max(64) as u64;
+            }
+            *fade_in = (*fade_in).min(*frames);
+            *fade_out = (*fade_out).min(*frames - *fade_in);
+        }
+    }
+    Some(n)
+}
+
+impl RecordView {
+    pub fn new(reqs: Reqs, peaks: Rc<RefCell<PeakCache>>) -> RecordView {
+        RecordView {
+            reqs,
+            peaks,
+            scroll_x: 0.0,
+            ppb: 24.0,
+            scroll_y: 0.0,
+            drag: None,
+            hover: None,
+            lanes_open: HashSet::new(),
+            menu: None,
+            rename: None,
+            meters: RefCell::new(HashMap::new()),
+            follow: Cell::new(false),
+            clipboard: Vec::new(),
+            last_r: Cell::new(R::default()),
+            ruler_time: false,
+        }
+    }
+
+    /// Whether the meters are still moving (peak holds falling).
+    pub fn animating(&self) -> bool {
+        self.meters
+            .borrow()
+            .values()
+            .any(|m| m.level > 0.001 || m.hold > 0.001)
+    }
+
+    /// A text field has the keyboard (the frame's keys wait).
+    pub fn editing(&self) -> bool {
+        self.rename.is_some()
+    }
+
+    fn geo(&self, r: R, ctx: &Ctx) -> Geo {
+        let hw = if r.w < 900.0 { 186.0 } else { 232.0 };
+        let tool = R::new(r.x, r.y, hw, RULER + PARTS);
+        let ruler = R::new(r.x + hw, r.y, r.w - hw, RULER);
+        let parts = R::new(r.x + hw, r.y + RULER, r.w - hw, PARTS);
+        let body = R::new(r.x, r.y + RULER + PARTS, r.w, r.h - RULER - PARTS);
+        let mut rows = Vec::new();
+        let mut y = body.y - self.scroll_y;
+        for (i, t) in ctx.project.tracks.iter().enumerate() {
+            let h = t.height.clamp(36, 240) as f32;
+            rows.push(Row {
+                kind: RowKind::Track(i),
+                y,
+                h,
+            });
+            y += h;
+            if self.lanes_open.contains(&t.id) {
+                for li in 0..t.automation.len() {
+                    rows.push(Row {
+                        kind: RowKind::Lane(i, li),
+                        y,
+                        h: LANE,
+                    });
+                    y += LANE;
+                }
+                rows.push(Row {
+                    kind: RowKind::AddLane(i),
+                    y,
+                    h: ADD_LANE,
+                });
+                y += ADD_LANE;
+            }
+        }
+        let total = y + self.scroll_y - body.y;
+        Geo {
+            hw,
+            tool,
+            ruler,
+            parts,
+            body,
+            rows,
+            total,
+        }
+    }
+
+    fn x_of(&self, g: &Geo, beat: f64) -> f32 {
+        g.ruler.x + ((beat - self.scroll_x) * self.ppb as f64) as f32
+    }
+
+    fn beat_of(&self, g: &Geo, x: f32) -> f64 {
+        self.scroll_x + ((x - g.ruler.x) / self.ppb) as f64
+    }
+
+    /// The track and beat at a point of the timeline (file drops).
+    pub fn drop_at(&self, x: f32, y: f32, ctx: &Ctx) -> Option<(u32, f64)> {
+        let r = self.last_r.get();
+        let g = self.geo(r, ctx);
+        if !g.tl().contains(x, y) {
+            return None;
+        }
+        let beat = snap(self.beat_of(&g, x).max(0.0), ctx, ctx.project.free_time());
+        let row = g.rows.iter().find(|row| y >= row.y && y < row.y + row.h)?;
+        let ti = match row.kind {
+            RowKind::Track(i) | RowKind::Lane(i, _) | RowKind::AddLane(i) => i,
+        };
+        let t = ctx.project.tracks.get(ti)?;
+        Some((t.id, beat))
+    }
+
+    fn clip_rect(&self, g: &Geo, row: &Row, c: &Clip, tm: &TempoMap) -> R {
+        let x0 = self.x_of(g, c.start);
+        let x1 = self.x_of(g, clip_end(c, tm));
+        R::new(x0, row.y + 1.0, (x1 - x0).max(2.0), row.h - 2.0)
+    }
+
+    fn track_row<'a>(&self, g: &'a Geo, ti: usize) -> Option<&'a Row> {
+        g.rows.iter().find(|r| r.kind == RowKind::Track(ti))
+    }
+
+    /// The clip under a point: (track index, clip).
+    fn clip_at<'a>(
+        &self,
+        g: &Geo,
+        x: f32,
+        y: f32,
+        ctx: &'a Ctx,
+    ) -> Option<(usize, &'a Arc<Clip>, R)> {
+        for row in &g.rows {
+            if let RowKind::Track(ti) = row.kind {
+                if y < row.y || y >= row.y + row.h {
+                    continue;
+                }
+                let t = &ctx.project.tracks[ti];
+                for c in t.clips.iter().rev() {
+                    let cr = self.clip_rect(g, row, c, ctx.tm);
+                    if cr.contains(x, y) {
+                        return Some((ti, c, cr));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn ensure_visible(&mut self, g: &Geo, beat: f64) {
+        let x = self.x_of(g, beat);
+        if x < g.ruler.x || x > g.ruler.right() - 8.0 {
+            let span = (g.ruler.w / self.ppb) as f64;
+            self.scroll_x = (beat - span * 0.1).max(0.0);
+        }
+    }
+
+    fn zoom(&mut self, g: &Geo, factor: f32, at_x: f32) {
+        let b = self.beat_of(g, at_x);
+        self.ppb = (self.ppb * factor).clamp(1.5, 480.0);
+        self.scroll_x = (b - ((at_x - g.ruler.x) / self.ppb) as f64).max(0.0);
+    }
+
+    fn zoom_fit(&mut self, g: &Geo, ctx: &Ctx) {
+        let end = ctx.project.end_beat(ctx.tm).max(16.0);
+        self.ppb = ((g.ruler.w - 20.0) / end as f32).clamp(1.5, 480.0);
+        self.scroll_x = 0.0;
+    }
+
+    // ------------------------------------------------------------ drawing
+
+    fn draw_ruler(&mut self, c: &mut Canvas, g: &Geo, ctx: &Ctx) {
+        let pal = ctx.pal;
+        let r = g.ruler;
+        c.gradient(
+            r,
+            0.0,
+            pal.panel.mix(Rgb::WHITE, 0.04),
+            pal.panel.mix(Rgb::BLACK, 0.12),
+        );
+        c.rect(R::new(r.x, r.bottom() - 1.0, r.w, 1.0), Rgb::BLACK, 0.5);
+        let free = ctx.project.free_time() || self.ruler_time;
+        let tm = ctx.tm;
+        let b0 = self.scroll_x.max(0.0);
+        let b1 = self.beat_of(g, r.right());
+        if free {
+            // Seconds: a label every 1, 5, 10, 30 or 60 s.
+            let s0 = tm.beat_to_secs(b0);
+            let s1 = tm.beat_to_secs(b1);
+            let px_per_s = (g.ruler.w as f64 / (s1 - s0).max(1e-6)) as f32;
+            let step = [1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0]
+                .into_iter()
+                .find(|s| *s as f32 * px_per_s >= 60.0)
+                .unwrap_or(300.0);
+            let mut s = (s0 / step).floor() * step;
+            while s <= s1 {
+                let x = self.x_of(g, tm.secs_to_beat(s));
+                if x >= r.x {
+                    c.rect(R::new(x, r.y + 12.0, 1.0, r.h - 12.0), pal.label, 0.6);
+                    c.text(
+                        Face::Mono,
+                        8.5,
+                        x + 3.0,
+                        r.y + 11.0,
+                        Align::Left,
+                        pal.label,
+                        1.0,
+                        &crate::tempo::format_secs(s).replace(".000", ""),
+                    );
+                }
+                s += step;
+            }
+        } else {
+            let (bar0, _, _) = tm.bar_of(b0);
+            let bar_px = (tm.bar_len(b0) * self.ppb as f64) as f32;
+            let every = [1i64, 2, 4, 8, 16, 32, 64]
+                .into_iter()
+                .find(|n| *n as f32 * bar_px >= 34.0)
+                .unwrap_or(128);
+            let mut bar = bar0;
+            loop {
+                let b = tm.bar_start(bar);
+                if b > b1 {
+                    break;
+                }
+                let x = self.x_of(g, b);
+                if x >= r.x - 1.0 {
+                    let major = bar % every == 0;
+                    let top = if major { r.y + 11.0 } else { r.y + 18.0 };
+                    c.rect(
+                        R::new(x, top, 1.0, r.bottom() - top),
+                        pal.label,
+                        if major { 0.7 } else { 0.35 },
+                    );
+                    if major {
+                        c.text(
+                            Face::Mono,
+                            8.5,
+                            x + 3.0,
+                            r.y + 11.0,
+                            Align::Left,
+                            pal.text,
+                            0.9,
+                            &format!("{}", bar + 1),
+                        );
+                    }
+                }
+                bar += 1;
+            }
+        }
+        // Loop and punch ranges along the top.
+        let lp = ctx.project.looping;
+        if lp.end > lp.start {
+            let (x0, x1) = (self.x_of(g, lp.start), self.x_of(g, lp.end));
+            let lr = R::new(
+                x0.max(r.x),
+                r.y + 1.0,
+                (x1.min(r.right()) - x0.max(r.x)).max(0.0),
+                5.0,
+            );
+            if lr.w > 0.0 {
+                c.rrect(lr, 2.0, pal.accent, if lp.on { 0.9 } else { 0.3 });
+            }
+        }
+        let pu = ctx.project.punch;
+        if pu.end > pu.start {
+            let (x0, x1) = (self.x_of(g, pu.start), self.x_of(g, pu.end));
+            let pr = R::new(
+                x0.max(r.x),
+                r.y + 7.0,
+                (x1.min(r.right()) - x0.max(r.x)).max(0.0),
+                3.0,
+            );
+            if pr.w > 0.0 {
+                c.rect(pr, pal.warn, if pu.on { 0.9 } else { 0.3 });
+            }
+        }
+        // Markers: a flag with the name.
+        for m in &ctx.project.markers {
+            let x = self.x_of(g, m.beat);
+            if x < r.x - 60.0 || x > r.right() {
+                continue;
+            }
+            c.polygon(
+                &[
+                    (x, r.bottom() - 9.0),
+                    (x + 7.0, r.bottom() - 9.0),
+                    (x, r.bottom() - 1.0),
+                ],
+                pal.lcd_on,
+                1.0,
+            );
+            let name = m.name.clone();
+            c.text(
+                Face::Sans,
+                8.0,
+                x + 8.0,
+                r.bottom() - 11.0,
+                Align::Left,
+                pal.lcd_on,
+                1.0,
+                &name,
+            );
+        }
+    }
+
+    fn draw_parts(&mut self, c: &mut Canvas, g: &Geo, ctx: &Ctx) {
+        let pal = ctx.pal;
+        let r = g.parts;
+        c.rect(r, pal.inset, 1.0);
+        c.rect(R::new(r.x, r.bottom() - 1.0, r.w, 1.0), Rgb::BLACK, 0.4);
+        for (i, p) in ctx.project.parts.iter().enumerate() {
+            let (x0, x1) = (self.x_of(g, p.start), self.x_of(g, p.end));
+            if x1 < r.x || x0 > r.right() {
+                continue;
+            }
+            let col = w::track_color(p.color, pal);
+            let pr = R::new(
+                x0.max(r.x),
+                r.y + 2.0,
+                x1.min(r.right()) - x0.max(r.x) - 1.0,
+                r.h - 4.0,
+            );
+            if pr.w <= 1.0 {
+                continue;
+            }
+            let live = ctx.status.part == i as i64;
+            c.rrect(pr, 3.0, col, if live { 0.95 } else { 0.7 });
+            let ink = if col.luma() > 0.5 {
+                Rgb(24, 22, 20)
+            } else {
+                Rgb::WHITE
+            };
+            let hold_w = if p.hold { 16.0 } else { 0.0 };
+            let name = w::fit(c, Face::Sans, 9.0, (pr.w - 8.0 - hold_w).max(0.0), &p.name);
+            c.text_spaced(
+                Face::Sans,
+                9.0,
+                pr.x + 5.0,
+                pr.y + 2.5,
+                Align::Left,
+                ink,
+                1.0,
+                &name,
+                0.5,
+            );
+            if p.hold && pr.w > 30.0 {
+                let hx = pr.right() - 10.0;
+                c.rrect(
+                    R::new(hx - 6.0, pr.y + 2.0, 12.0, pr.h - 4.0),
+                    2.0,
+                    Rgb::BLACK,
+                    0.3,
+                );
+                c.text(
+                    Face::Sans,
+                    8.0,
+                    hx,
+                    pr.y + 2.5,
+                    Align::Center,
+                    ink,
+                    1.0,
+                    "H",
+                );
+            }
+        }
+    }
+
+    fn draw_tool(&mut self, c: &mut Canvas, g: &Geo, ctx: &Ctx) {
+        let pal = ctx.pal;
+        let r = g.tool;
+        w::plate(c, r, pal);
+        c.rect(R::new(r.right() - 1.0, r.y, 1.0, r.h), Rgb::BLACK, 0.5);
+        for (i, rr) in self.tool_buttons(g).iter().enumerate() {
+            let (label, lit) = match i {
+                0 => ("SNAP", ctx.ui.snap && !ctx.project.free_time()),
+                1 => (grid_label(ctx.ui.grid), false),
+                2 => ("AUTO", ctx.status.auto_write),
+                _ => ("+ TRACK", false),
+            };
+            w::button(c, *rr, pal, label, false, lit);
+        }
+        c.text_spaced(
+            Face::Sans,
+            7.5,
+            r.x + 8.0,
+            r.y + RULER + 5.0,
+            Align::Left,
+            pal.label,
+            1.0,
+            "PARTS",
+            1.2,
+        );
+        if ctx.status.auto_write {
+            w::red_lamp(c, r.x + 52.0, r.y + RULER + 10.0, 3.0, true);
+        }
+    }
+
+    fn tool_buttons(&self, g: &Geo) -> [R; 4] {
+        let r = g.tool;
+        let y = r.y + 3.0;
+        let h = RULER - 6.0;
+        let ws = [40.0, 38.0, 40.0];
+        let mut x = r.x + 6.0;
+        let mut out = [R::default(); 4];
+        for (i, wd) in ws.iter().enumerate() {
+            out[i] = R::new(x, y, *wd, h);
+            x += wd + 4.0;
+        }
+        out[3] = R::new(x, y, (r.right() - 6.0 - x).max(20.0), h);
+        out
+    }
+
+    /// Header controls of a track row: arm, monitor, mute, solo, lanes,
+    /// input.
+    fn header_buttons(&self, g: &Geo, row: &Row) -> [R; 6] {
+        let x = g.body.x + 10.0;
+        let y = row.y + 25.0;
+        let s = 18.0;
+        let mut out = [R::default(); 6];
+        for (i, o) in out.iter_mut().enumerate().take(5) {
+            *o = R::new(x + i as f32 * (s + 3.0), y, s, s - 2.0);
+        }
+        out[5] = R::new(x + 5.0 * (s + 3.0) + 4.0, y, 52.0, s - 2.0);
+        out
+    }
+
+    fn meter_rect(&self, g: &Geo, row: &Row) -> R {
+        R::new(g.body.x + g.hw - 12.0, row.y + 5.0, 6.0, row.h - 10.0)
+    }
+
+    fn draw_header(&mut self, c: &mut Canvas, g: &Geo, row: &Row, t: &Track, ctx: &Ctx) {
+        let pal = ctx.pal;
+        let hr = R::new(g.body.x, row.y, g.hw, row.h);
+        let sel = ctx.ui.track == Some(t.id);
+        c.gradient(
+            hr,
+            0.0,
+            pal.chassis_hi.mix(pal.accent, if sel { 0.10 } else { 0.0 }),
+            pal.chassis.mix(pal.accent, if sel { 0.06 } else { 0.0 }),
+        );
+        c.rect(R::new(hr.x, hr.bottom() - 1.0, hr.w, 1.0), Rgb::BLACK, 0.45);
+        c.rect(R::new(hr.right() - 1.0, hr.y, 1.0, hr.h), Rgb::BLACK, 0.5);
+        let col = w::track_color(t.color, pal);
+        c.rect(R::new(hr.x, hr.y, 5.0, hr.h - 1.0), col, 1.0);
+        // The name (or its field while renaming).
+        let name_r = R::new(hr.x + 10.0, hr.y + 4.0, hr.w - 30.0, 17.0);
+        let renaming = matches!(&self.rename, Some((Rename::Track(id), _, _)) if *id == t.id);
+        if renaming {
+            if let Some((_, ed, rr)) = &mut self.rename {
+                *rr = name_r;
+                niruaudio::gui::textfield::draw_text_field(
+                    c,
+                    name_r,
+                    Some(ed),
+                    "",
+                    true,
+                    true,
+                    Default::default(),
+                    pal,
+                );
+            }
+        } else {
+            let kind = match t.kind {
+                TrackKind::Instrument => "",
+                TrackKind::Audio => "",
+                TrackKind::Bus => "BUS  ",
+            };
+            w::text_in(
+                c,
+                name_r,
+                Face::Sans,
+                11.5,
+                Align::Left,
+                if sel { pal.accent } else { pal.text },
+                1.0,
+                &format!("{kind}{}", t.name),
+            );
+        }
+        let b = self.header_buttons(g, row);
+        if t.kind != TrackKind::Bus {
+            w::toggle(c, b[0], pal, "R", t.arm, Rgb(214, 64, 52));
+            let (ml, mon) = match t.monitor {
+                Monitor::Auto => ("A", false),
+                Monitor::On => ("I", true),
+                Monitor::Off => ("-", false),
+            };
+            w::toggle(c, b[1], pal, ml, mon, pal.led);
+        }
+        w::toggle(c, b[2], pal, "M", t.mute, Rgb(226, 170, 60));
+        w::toggle(c, b[3], pal, "S", t.solo, Rgb(120, 190, 120));
+        w::toggle(
+            c,
+            b[4],
+            pal,
+            "A",
+            self.lanes_open.contains(&t.id),
+            pal.accent,
+        );
+        if t.kind != TrackKind::Bus {
+            let inp = match t.input.audio.as_slice() {
+                [] => "IN -".to_string(),
+                [a] => format!("IN {}", a + 1),
+                [a, b, ..] => format!("IN {}/{}", a + 1, b + 1),
+            };
+            let label = if t.kind == TrackKind::Instrument {
+                "MIDI".to_string()
+            } else {
+                inp
+            };
+            w::button(c, b[5], pal, &label, false, false);
+        }
+        // Instrument and effects.
+        if row.h >= 52.0 {
+            let mut parts = Vec::new();
+            if let Some(i) = &t.instrument {
+                parts.push(
+                    crate::plugins::find(&i.plugin)
+                        .map(|e| e.name.to_string())
+                        .unwrap_or_else(|| i.plugin.to_uppercase()),
+                );
+            }
+            if !t.fx.is_empty() {
+                let names: Vec<String> =
+                    t.fx.iter()
+                        .map(|s| {
+                            crate::plugins::find(&s.plugin)
+                                .map(|e| e.name.to_string())
+                                .unwrap_or_else(|| s.plugin.to_uppercase())
+                        })
+                        .collect();
+                parts.push(names.join(" · "));
+            }
+            let text = if parts.is_empty() {
+                "no plugins".to_string()
+            } else {
+                parts.join(" | ")
+            };
+            let sr = R::new(hr.x + 10.0, row.y + 45.0, hr.w - 28.0, 12.0);
+            w::text_in(c, sr, Face::Sans, 8.5, Align::Left, pal.label, 1.0, &text);
+        }
+        let mr = self.meter_rect(g, row);
+        w::meter(c, mr, &[0.0], &[], pal);
+    }
+
+    fn draw_clip(
+        &mut self,
+        c: &mut Canvas,
+        cr: R,
+        clip: &Clip,
+        t: &Track,
+        tl: R,
+        ctx: &Ctx,
+        ghost: bool,
+    ) {
+        let pal = ctx.pal;
+        if cr.right() < tl.x || cr.x > tl.right() {
+            return;
+        }
+        // Clip to the timeline by hand (a canvas clip costs a mask per fill).
+        let vx0 = cr.x.max(tl.x);
+        let vx1 = cr.right().min(tl.right());
+        let vr = R::new(vx0, cr.y, vx1 - vx0, cr.h);
+        let col = w::track_color(t.color, pal);
+        let sel = ctx.ui.clips.contains(&clip.id);
+        let body_a = if clip.mute {
+            0.18
+        } else if ghost {
+            0.25
+        } else {
+            0.42
+        };
+        c.rrect(vr, 3.0, col.mix(pal.inset, 0.35), body_a + 0.3);
+        let head = R::new(vr.x, vr.y, vr.w, 13.0);
+        c.rrect(head, 3.0, col, if clip.mute { 0.4 } else { 0.95 });
+        let ink = if col.luma() > 0.5 {
+            Rgb(24, 22, 20)
+        } else {
+            Rgb::WHITE
+        };
+        let takes = clip.takes();
+        let badge_w = if takes > 1 { 34.0 } else { 0.0 };
+        if vr.w > 14.0 {
+            let nm = if clip.name.is_empty() {
+                t.name.clone()
+            } else {
+                clip.name.clone()
+            };
+            let nm = w::fit(c, Face::Sans, 8.5, vr.w - 8.0 - badge_w, &nm);
+            c.text(
+                Face::Sans,
+                8.5,
+                vr.x + 4.0,
+                vr.y + 1.5,
+                Align::Left,
+                ink,
+                1.0,
+                &nm,
+            );
+        }
+        if takes > 1 && cr.right() <= tl.right() && cr.w > 40.0 {
+            let br = self.badge_rect(cr);
+            c.rrect(br, 2.0, Rgb::BLACK, 0.45);
+            c.text(
+                Face::Mono,
+                8.0,
+                br.cx(),
+                br.y + 1.0,
+                Align::Center,
+                Rgb::WHITE,
+                1.0,
+                &format!("T{}/{}", clip.take + 1, takes),
+            );
+        }
+        let inner = R::new(cr.x, cr.y + 14.0, cr.w, cr.h - 15.0);
+        match &clip.data {
+            ClipData::Midi { len, .. } => {
+                if let Some(m) = clip.midi() {
+                    if !m.notes.is_empty() && inner.h > 6.0 {
+                        let lo = m.notes.iter().map(|n| n.key()).min().unwrap_or(60) as f32;
+                        let hi = m.notes.iter().map(|n| n.key()).max().unwrap_or(60) as f32;
+                        let range = (hi - lo).max(11.0);
+                        let nh = (inner.h / (range + 1.0)).clamp(1.5, 5.0);
+                        for n in &m.notes {
+                            if n.start() >= *len {
+                                continue;
+                            }
+                            let x0 = cr.x + (n.start() * self.ppb as f64) as f32;
+                            let x1 = cr.x + (n.end().min(*len) * self.ppb as f64) as f32;
+                            let (x0, x1) = (x0.max(vx0), x1.min(vx1));
+                            if x1 <= x0 {
+                                continue;
+                            }
+                            let y = inner.bottom()
+                                - 2.0
+                                - (n.key() as f32 - lo + 0.5) / (range + 1.0) * (inner.h - 4.0)
+                                - nh * 0.5;
+                            c.rect(
+                                R::new(x0, y, (x1 - x0).max(1.0), nh),
+                                ink.mix(col, 0.2),
+                                0.9,
+                            );
+                        }
+                    }
+                }
+            }
+            ClipData::Audio {
+                frames,
+                fade_in,
+                fade_out,
+                gain_db,
+                ..
+            } => {
+                let take = clip.audio().cloned();
+                let peaks = take
+                    .as_ref()
+                    .and_then(|tk| self.peaks.borrow_mut().get(ctx.dir, &tk.file));
+                let s0 = ctx.tm.beat_to_sample(clip.start);
+                let mid = inner.cy();
+                let amp = inner.h * 0.48 * crate::model::db_to_gain(*gain_db).min(2.0);
+                if let (Some(p), Some(tk)) = (peaks, take) {
+                    let mut top = Vec::new();
+                    let mut bot = Vec::new();
+                    let mut x = vx0.floor();
+                    while x < vx1 {
+                        let a = ctx.tm.sample_to_beat(s0) + ((x - cr.x) / self.ppb) as f64;
+                        let b = a + (1.0 / self.ppb) as f64;
+                        let fa = (ctx.tm.beat_to_sample(a) - s0).max(0.0) as u64;
+                        let fb = ((ctx.tm.beat_to_sample(b) - s0).max(0.0) as u64).min(*frames);
+                        if fa >= *frames {
+                            break;
+                        }
+                        let (lo, hi) = peaks::span(&p, tk.src + fa, tk.src + fb.max(fa + 1));
+                        top.push((x, mid - hi.max(0.0) * amp - 0.5));
+                        bot.push((x, mid - lo.min(0.0) * amp + 0.5));
+                        x += 1.0;
+                    }
+                    if top.len() >= 2 {
+                        bot.reverse();
+                        top.extend(bot);
+                        c.polygon(&top, ink.mix(col, 0.35), if clip.mute { 0.4 } else { 0.85 });
+                    }
+                } else {
+                    c.rect(R::new(vx0, mid, vx1 - vx0, 1.0), ink, 0.4);
+                }
+                // Fades and the gain line.
+                let spb = ctx.tm.samples_per_beat(clip.start) as f32;
+                let fi = cr.x + *fade_in as f32 / spb * self.ppb;
+                let fo = cr.right() - *fade_out as f32 / spb * self.ppb;
+                if *fade_in > 0 {
+                    c.line(cr.x, inner.bottom(), fi, inner.y, ink, 0.8, 1.2);
+                }
+                if *fade_out > 0 {
+                    c.line(fo, inner.y, cr.right(), inner.bottom(), ink, 0.8, 1.2);
+                }
+                for x in [fi, fo] {
+                    if x >= vx0 && x <= vx1 {
+                        c.rect(R::new(x - 3.0, inner.y - 1.0, 6.0, 6.0), ink, 0.9);
+                    }
+                }
+                let gy = self.gain_y(cr, *gain_db);
+                c.rect(R::new(vx0, gy, vx1 - vx0, 1.0), ink, 0.35);
+                if gain_db.abs() > 0.05 && vr.w > 60.0 {
+                    c.text(
+                        Face::Mono,
+                        7.5,
+                        vx1 - 4.0,
+                        gy + 2.0,
+                        Align::Right,
+                        ink,
+                        0.9,
+                        &format!("{} dB", w::db_text(*gain_db)),
+                    );
+                }
+            }
+        }
+        if sel {
+            c.rrect_stroke(vr, 3.0, pal.accent, 1.0, 1.6);
+        } else {
+            c.rrect_stroke(vr, 3.0, Rgb::BLACK, 0.5, 1.0);
+        }
+    }
+
+    fn badge_rect(&self, cr: R) -> R {
+        R::new(cr.right() - 34.0, cr.y + 1.0, 32.0, 11.0)
+    }
+
+    fn gain_y(&self, cr: R, db: f32) -> f32 {
+        // 0 dB a quarter down the body, -24 at the bottom, +12 at the top.
+        let inner_top = cr.y + 15.0;
+        let h = cr.h - 17.0;
+        let n = if db >= 0.0 {
+            0.25 - db / 12.0 * 0.25
+        } else {
+            0.25 + (-db / 24.0) * 0.75
+        };
+        inner_top + n.clamp(0.0, 1.0) * h
+    }
+
+    fn gain_from_y(&self, cr: R, y: f32) -> f32 {
+        let inner_top = cr.y + 15.0;
+        let h = (cr.h - 17.0).max(1.0);
+        let n = ((y - inner_top) / h).clamp(0.0, 1.0);
+        if n <= 0.25 {
+            (0.25 - n) / 0.25 * 12.0
+        } else {
+            -(n - 0.25) / 0.75 * 24.0
+        }
+    }
+
+    fn draw_lane(&mut self, c: &mut Canvas, g: &Geo, row: &Row, t: &Track, li: usize, ctx: &Ctx) {
+        let pal = ctx.pal;
+        let Some(lane) = t.automation.get(li) else {
+            return;
+        };
+        let hr = R::new(g.body.x, row.y, g.hw, row.h);
+        c.rect(hr, pal.panel, 1.0);
+        c.rect(R::new(hr.x, hr.bottom() - 1.0, hr.w, 1.0), Rgb::BLACK, 0.35);
+        c.rect(R::new(hr.right() - 1.0, hr.y, 1.0, hr.h), Rgb::BLACK, 0.5);
+        let col = w::track_color(t.color, pal);
+        c.rect(R::new(hr.x, hr.y, 5.0, hr.h - 1.0), col, 0.5);
+        let name = target_name(t, &lane.target, ctx.project);
+        w::text_in(
+            c,
+            R::new(hr.x + 26.0, hr.y + 4.0, hr.w - 52.0, 14.0),
+            Face::Sans,
+            9.5,
+            Align::Left,
+            pal.text,
+            1.0,
+            &name,
+        );
+        w::lamp(c, hr.x + 16.0, hr.y + 11.0, 3.5, pal, lane.on);
+        let xr = R::new(hr.right() - 22.0, hr.y + 4.0, 14.0, 14.0);
+        w::glyph(c, Glyph::Close, xr.cx(), xr.cy(), 10.0, pal.label);
+        let v = lane.value_at(ctx.status.beat).unwrap_or(0.0);
+        c.text(
+            Face::Mono,
+            8.5,
+            hr.x + 26.0,
+            hr.y + 22.0,
+            Align::Left,
+            pal.label,
+            1.0,
+            &lane_text(&lane.target, v, ctx.project),
+        );
+        // The lane.
+        let tl = g.tl();
+        let lr = R::new(tl.x, row.y, tl.w, row.h);
+        c.rect(lr, pal.inset, 0.85);
+        c.rect(R::new(lr.x, lr.bottom() - 1.0, lr.w, 1.0), Rgb::BLACK, 0.35);
+        let inner = lr.shrink(4.0);
+        let pts: Vec<(f32, f32)> = lane
+            .points
+            .iter()
+            .map(|(b, v)| {
+                (
+                    self.x_of(g, *b),
+                    inner.bottom() - lane_norm(&lane.target, *v, ctx.project) * inner.h,
+                )
+            })
+            .collect();
+        if pts.is_empty() {
+            c.text(
+                Face::Sans,
+                8.5,
+                inner.x + 6.0,
+                inner.y + 2.0,
+                Align::Left,
+                pal.label,
+                0.8,
+                "click to add a point",
+            );
+            return;
+        }
+        let mut line = Vec::with_capacity(pts.len() + 2);
+        line.push((tl.x, pts[0].1));
+        for p in &pts {
+            line.push((p.0.clamp(tl.x - 2.0, tl.right() + 2.0), p.1));
+        }
+        line.push((tl.right(), pts[pts.len() - 1].1));
+        let a = if lane.on { 1.0 } else { 0.35 };
+        c.polyline(&line, col, a, 1.6);
+        for p in &pts {
+            if p.0 >= tl.x && p.0 <= tl.right() {
+                c.circle(p.0, p.1, 3.2, col.mix(Rgb::WHITE, 0.3), a);
+            }
+        }
+    }
+
+    fn draw_add_lane(&mut self, c: &mut Canvas, g: &Geo, row: &Row, ctx: &Ctx) {
+        let pal = ctx.pal;
+        let hr = R::new(g.body.x, row.y, g.hw, row.h);
+        c.rect(hr, pal.panel, 1.0);
+        c.rect(R::new(hr.right() - 1.0, hr.y, 1.0, hr.h), Rgb::BLACK, 0.5);
+        let br = R::new(hr.x + 24.0, hr.y + 3.0, 92.0, row.h - 6.0);
+        w::button(c, br, pal, "+ LANE", false, false);
+        let tl = g.tl();
+        c.rect(R::new(tl.x, row.y, tl.w, row.h), pal.inset, 0.6);
+        c.rect(
+            R::new(g.body.x, row.y + row.h - 1.0, g.body.w, 1.0),
+            Rgb::BLACK,
+            0.4,
+        );
+    }
+
+    fn draw_menu(&mut self, c: &mut Canvas, pal: &Palette) {
+        let Some(m) = &self.menu else { return };
+        let r = m.at;
+        c.rrect(r.grow(2.0), 5.0, Rgb::BLACK, 0.45);
+        c.rrect(r, 4.0, pal.chassis_hi, 1.0);
+        c.rrect_stroke(r, 4.0, pal.edge, 1.0, 1.0);
+        let rows = ((r.h - 8.0) / 20.0).floor() as usize;
+        for (k, (name, _)) in m.items.iter().skip(m.scroll).take(rows).enumerate() {
+            let ir = R::new(r.x + 4.0, r.y + 4.0 + k as f32 * 20.0, r.w - 8.0, 20.0);
+            if m.hover == Some(k + m.scroll) {
+                c.rrect(ir, 3.0, pal.accent, 0.25);
+            }
+            w::text_in(
+                c,
+                R::new(ir.x + 6.0, ir.y, ir.w - 12.0, ir.h),
+                Face::Sans,
+                10.0,
+                Align::Left,
+                pal.text,
+                1.0,
+                name,
+            );
+        }
+    }
+
+    /// The targets a track's lane can take (not yet used).
+    fn lane_targets(t: &Track, p: &Project) -> Vec<(String, Target)> {
+        let mut v = vec![Target::Volume, Target::Pan];
+        for i in 0..t.sends.len() {
+            v.push(Target::Send(i));
+        }
+        for s in t.slots() {
+            if let Some(e) = crate::plugins::find(&s.plugin) {
+                for q in e.params.iter().filter(|q| q.automatable) {
+                    v.push(Target::Param(s.id, q.key.to_string()));
+                }
+            }
+        }
+        v.into_iter()
+            .filter(|tg| t.lane(tg).is_none())
+            .map(|tg| (target_name(t, &tg, p), tg))
+            .collect()
+    }
+}
+
+impl View for RecordView {
+    fn draw(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) {
+        self.last_r.set(r);
+        let pal = ctx.pal;
+        let mut g = self.geo(r, ctx);
+        // Follow the playhead by pages while playing.
+        if self.follow.replace(false)
+            || (ctx.status.playing && {
+                let x = self.x_of(&g, ctx.status.beat);
+                x < g.ruler.x || x > g.ruler.right()
+            })
+        {
+            self.ensure_visible(&g, ctx.status.beat);
+        }
+        // Keep the vertical scroll in range.
+        let max_y = (g.total - g.body.h + 40.0).max(0.0);
+        if self.scroll_y > max_y {
+            self.scroll_y = max_y;
+            g = self.geo(r, ctx);
+        }
+        c.rect(r, pal.chassis_lo, 1.0);
+        let tl = g.tl();
+        // Lanes and their grid.
+        c.rect(tl, pal.inset.mix(pal.chassis_lo, 0.5), 1.0);
+        let free = ctx.project.free_time();
+        if !free {
+            let b0 = self.scroll_x.max(0.0);
+            let b1 = self.beat_of(&g, tl.right());
+            let beat_px = self.ppb;
+            let mut b = b0.floor();
+            while b <= b1 {
+                let x = self.x_of(&g, b);
+                let (_, cnt, frac) = ctx.tm.bar_of(b);
+                let bar_line = cnt == 0 && frac < 1e-6;
+                if x >= tl.x && (bar_line || beat_px >= 10.0) {
+                    c.rect(
+                        R::new(x, tl.y, 1.0, tl.h),
+                        Rgb::BLACK,
+                        if bar_line { 0.38 } else { 0.16 },
+                    );
+                }
+                b += 1.0;
+            }
+        }
+        // Loop range shading.
+        let lp = ctx.project.looping;
+        if lp.on && lp.end > lp.start {
+            let (x0, x1) = (
+                self.x_of(&g, lp.start).max(tl.x),
+                self.x_of(&g, lp.end).min(tl.right()),
+            );
+            if x1 > x0 {
+                c.rect(R::new(x0, tl.y, x1 - x0, tl.h), pal.accent, 0.05);
+            }
+        }
+        let rows = g.rows.clone();
+        for row in &rows {
+            if row.y + row.h < g.body.y || row.y > g.body.bottom() {
+                continue;
+            }
+            match row.kind {
+                RowKind::Track(ti) => {
+                    let t = ctx.project.tracks[ti].clone();
+                    c.rect(
+                        R::new(tl.x, row.y + row.h - 1.0, tl.w, 1.0),
+                        Rgb::BLACK,
+                        0.3,
+                    );
+                    for clip in &t.clips {
+                        let cr = self.clip_rect(&g, row, clip, ctx.tm);
+                        self.draw_clip(c, cr, clip, &t, tl, ctx, false);
+                    }
+                    self.draw_header(c, &g, row, &t, ctx);
+                }
+                RowKind::Lane(ti, li) => {
+                    let t = ctx.project.tracks[ti].clone();
+                    self.draw_lane(c, &g, row, &t, li, ctx);
+                }
+                RowKind::AddLane(_) => self.draw_add_lane(c, &g, row, ctx),
+            }
+        }
+        // A move in progress: the clips where they would land.
+        if let Some(Drag::Move {
+            beats,
+            tracks,
+            moved: true,
+            ..
+        }) = &self.drag
+        {
+            let (beats, tracks) = (*beats, *tracks);
+            for (ti, t) in ctx.project.tracks.iter().enumerate() {
+                let to = ti as i32 + tracks;
+                let Some(row) = (to >= 0)
+                    .then(|| self.track_row(&g, to as usize))
+                    .flatten()
+                    .copied()
+                else {
+                    continue;
+                };
+                for clip in t.clips.iter().filter(|c| ctx.ui.clips.contains(&c.id)) {
+                    let mut moved = (**clip).clone();
+                    moved.start += beats;
+                    let cr = self.clip_rect(&g, &row, &moved, ctx.tm);
+                    self.draw_clip(c, cr, &moved, t, tl, ctx, true);
+                }
+            }
+        }
+        // A trim or fade in progress.
+        if let Some(Drag::Band { x0, y0, x1, y1 }) = &self.drag {
+            let br = R::new(x0.min(*x1), y0.min(*y1), (x1 - x0).abs(), (y1 - y0).abs());
+            c.rect(br, pal.accent, 0.12);
+            c.rrect_stroke(br, 1.0, pal.accent, 0.8, 1.0);
+        }
+        if let Some(Drag::TrackMove { to, .. }) = &self.drag {
+            let y = rows
+                .iter()
+                .filter(|r| matches!(r.kind, RowKind::Track(i) if i == *to))
+                .map(|r| r.y)
+                .next()
+                .unwrap_or(g.body.y + g.total - self.scroll_y);
+            c.rect(R::new(g.body.x, y - 1.0, g.body.w, 2.0), pal.accent, 1.0);
+        }
+        // An empty project says what to do.
+        if ctx.project.tracks.is_empty() {
+            c.text(
+                Face::Sans,
+                13.0,
+                tl.cx(),
+                tl.y + 40.0,
+                Align::Center,
+                pal.label,
+                1.0,
+                "No tracks yet. Press N for a new track, Ctrl+B for a bus,",
+            );
+            c.text(
+                Face::Sans,
+                13.0,
+                tl.cx(),
+                tl.y + 60.0,
+                Align::Center,
+                pal.label,
+                1.0,
+                "or drop audio files here.",
+            );
+        }
+        // Header column below the last track.
+        let below = g.body.y + g.total - self.scroll_y;
+        if below < g.body.bottom() {
+            let hr = R::new(
+                g.body.x,
+                below.max(g.body.y),
+                g.hw,
+                g.body.bottom() - below.max(g.body.y),
+            );
+            c.rect(hr, pal.chassis_lo, 1.0);
+            c.rect(R::new(hr.right() - 1.0, hr.y, 1.0, hr.h), Rgb::BLACK, 0.5);
+        }
+        // The rows above.
+        self.draw_ruler(c, &g, ctx);
+        self.draw_parts(c, &g, ctx);
+        self.draw_tool(c, &g, ctx);
+        // Part, marker or track rename field on top.
+        if let Some((what, ed, rr)) = &mut self.rename {
+            match what {
+                Rename::Part(id) => {
+                    if let Some(p) = ctx.project.parts.iter().find(|p| p.id == *id) {
+                        let x0 = (g.ruler.x + ((p.start - self.scroll_x) * self.ppb as f64) as f32)
+                            .max(g.parts.x);
+                        *rr = R::new(x0, g.parts.y + 1.0, 140.0, g.parts.h - 2.0);
+                    }
+                }
+                Rename::Marker(id) => {
+                    if let Some(m) = ctx.project.markers.iter().find(|m| m.id == *id) {
+                        let x0 = (g.ruler.x + ((m.beat - self.scroll_x) * self.ppb as f64) as f32)
+                            .max(g.ruler.x);
+                        *rr = R::new(x0, g.ruler.y + 6.0, 140.0, g.ruler.h - 7.0);
+                    }
+                }
+                Rename::Track(_) => {}
+            }
+            if !matches!(what, Rename::Track(_)) {
+                niruaudio::gui::textfield::draw_text_field(
+                    c,
+                    *rr,
+                    Some(ed),
+                    "",
+                    true,
+                    true,
+                    Default::default(),
+                    pal,
+                );
+            }
+        }
+        self.draw_menu(c, pal);
+    }
+
+    fn overlay(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) -> Vec<R> {
+        let g = self.geo(r, ctx);
+        let pal = ctx.pal;
+        let mut out = Vec::new();
+        let x = self.x_of(&g, ctx.status.beat);
+        let tl = g.tl();
+        if x >= tl.x && x <= tl.right() {
+            let pr = R::new(x - 1.0, g.ruler.y, 3.0, r.bottom() - g.ruler.y);
+            let col = if ctx.status.recording {
+                pal.warn
+            } else {
+                pal.text
+            };
+            c.rect(R::new(x, g.ruler.y, 1.0, r.bottom() - g.ruler.y), col, 0.9);
+            c.polygon(
+                &[
+                    (x - 5.0, g.ruler.y),
+                    (x + 6.0, g.ruler.y),
+                    (x + 0.5, g.ruler.y + 7.0),
+                ],
+                col,
+                1.0,
+            );
+            out.push(R::new(pr.x - 5.0, pr.y, pr.w + 10.0, pr.h));
+        }
+        // Meters in the headers.
+        let mut meters = self.meters.borrow_mut();
+        for row in &g.rows {
+            let RowKind::Track(ti) = row.kind else {
+                continue;
+            };
+            if row.y + row.h < g.body.y || row.y > g.body.bottom() {
+                continue;
+            }
+            let t = &ctx.project.tracks[ti];
+            let m = ctx.status.meters.iter().find(|m| m.id == t.id);
+            let v = m.map(|m| m.l.max(m.r).max(m.input)).unwrap_or(0.0);
+            let e = meters.entry(t.id).or_default();
+            let now = Instant::now();
+            e.level = v.max(e.level * 0.7);
+            if e.level < 0.001 {
+                e.level = 0.0;
+            }
+            if v >= e.hold {
+                e.hold = v;
+                e.at = Some(now);
+            } else if e
+                .at
+                .is_none_or(|t| now.duration_since(t).as_millis() > 1500)
+            {
+                e.hold *= 0.85;
+                if e.hold < 0.001 {
+                    e.hold = 0.0;
+                }
+            }
+            if e.level > 0.0 || e.hold > 0.0 {
+                let mr = self.meter_rect(&g, row);
+                if mr.y >= g.body.y {
+                    w::meter(c, mr, &[e.level], &[e.hold], pal);
+                    out.push(mr.grow(1.0));
+                }
+            }
+        }
+        out
+    }
+
+    fn overlay_look(&self, r: R, ctx: &Ctx) -> u64 {
+        let g = self.geo(r, ctx);
+        let x = self.x_of(&g, ctx.status.beat);
+        if ctx.status.playing && (x > g.ruler.right() || x < g.ruler.x) {
+            self.follow.set(true);
+        }
+        let mut h = x.round() as i64 as u64;
+        let meters = self.meters.borrow();
+        for m in &ctx.status.meters {
+            let held = meters
+                .get(&m.id)
+                .map(|e| (e.level * 200.0) as u64 ^ ((e.hold * 200.0) as u64) << 9)
+                .unwrap_or(0);
+            h = h
+                .wrapping_mul(31)
+                .wrapping_add((m.l.max(m.r) * 200.0) as u64 ^ held);
+        }
+        for e in meters.values() {
+            h = h
+                .wrapping_mul(31)
+                .wrapping_add((e.level * 200.0) as u64 + ((e.hold * 200.0) as u64) * 7);
+        }
+        h ^ (ctx.status.recording as u64) << 40
+    }
+
+    fn needs_draw(&self) -> bool {
+        self.follow.get()
+    }
+
+    fn mouse(&mut self, m: &Mouse, r: R, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+        self.last_r.set(r);
+        let g = self.geo(r, ctx);
+        let free = ctx.project.free_time();
+        match m.ev {
+            MouseEv::Wheel { dx, dy } => {
+                if let Some(menu) = &mut self.menu {
+                    if menu.at.contains(m.x, m.y) {
+                        let rows = ((menu.at.h - 8.0) / 20.0).floor() as usize;
+                        let max = menu.items.len().saturating_sub(rows);
+                        menu.scroll = if dy > 0.0 {
+                            menu.scroll.saturating_sub(3)
+                        } else {
+                            (menu.scroll + 3).min(max)
+                        };
+                        out.push(Action::Redraw);
+                        return true;
+                    }
+                }
+                if m.mods.ctrl {
+                    let at = if g.tl().contains(m.x, m.y) || g.ruler.contains(m.x, m.y) {
+                        m.x
+                    } else {
+                        g.ruler.x
+                    };
+                    self.zoom(&g, if dy > 0.0 { 1.25 } else { 0.8 }, at);
+                } else if dx != 0.0 {
+                    let span = (g.ruler.w / self.ppb) as f64;
+                    self.scroll_x = (self.scroll_x + dx as f64 * span * 0.08).max(0.0);
+                } else {
+                    let max_y = (g.total - g.body.h + 40.0).max(0.0);
+                    self.scroll_y = (self.scroll_y - dy * 40.0).clamp(0.0, max_y);
+                }
+                out.push(Action::Redraw);
+                true
+            }
+            MouseEv::Down { button, double } => self.down(m, button, double, &g, ctx, free, out),
+            MouseEv::Drag => self.dragged(m, &g, ctx, free, out),
+            MouseEv::Up { .. } => self.up(m, &g, ctx, out),
+            MouseEv::Move => {
+                if let Some(menu) = &mut self.menu {
+                    let k = if menu.at.contains(m.x, m.y) {
+                        let i = ((m.y - menu.at.y - 4.0) / 20.0).floor();
+                        (i >= 0.0)
+                            .then(|| i as usize + menu.scroll)
+                            .filter(|i| *i < menu.items.len())
+                    } else {
+                        None
+                    };
+                    if k != menu.hover {
+                        menu.hover = k;
+                        out.push(Action::Redraw);
+                    }
+                }
+                self.hover = Some((m.x, m.y));
+                false
+            }
+            MouseEv::Leave => {
+                self.hover = None;
+                false
+            }
+        }
+    }
+
+    fn key(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+        if let Some((what, ed, _)) = &mut self.rename {
+            return rename_key(what.clone(), ed, k, ctx, out)
+                .map(|done| {
+                    if done {
+                        self.rename = None;
+                    }
+                    out.push(Action::Redraw);
+                })
+                .is_some();
+        }
+        if self.menu.is_some() && k.key == Some(Key::Escape) {
+            self.menu = None;
+            out.push(Action::Redraw);
+            return true;
+        }
+        let r = self.last_r.get();
+        let g = self.geo(r, ctx);
+        let sel = ctx.ui.clips.clone();
+        let plain = !k.ctrl && !k.alt;
+        match (k.key, k.ch().map(|c| c.to_ascii_lowercase())) {
+            (Some(Key::Delete), _) | (Some(Key::Backspace), _) if !sel.is_empty() => {
+                out.push(Action::Op(Op::RemoveClips { ids: sel }));
+                out.push(Action::SelectClips(Vec::new()));
+            }
+            (Some(Key::Escape), _) if !sel.is_empty() => out.push(Action::SelectClips(Vec::new())),
+            (Some(Key::Left), _) | (Some(Key::Right), _) if !sel.is_empty() && !k.alt => {
+                let step = if ctx.project.free_time() {
+                    1.0
+                } else {
+                    ctx.ui.grid.max(1.0 / 64.0)
+                };
+                let d = if k.key == Some(Key::Left) {
+                    -step
+                } else {
+                    step
+                };
+                out.push(Action::Op(Op::MoveClips {
+                    ids: sel,
+                    beats: d,
+                    tracks: 0,
+                }));
+            }
+            (Some(Key::Up), _) | (Some(Key::Down), _) if plain => {
+                let n = ctx.project.tracks.len();
+                if n == 0 {
+                    return true;
+                }
+                let cur = ctx.ui.track.and_then(|id| ctx.project.track_index(id));
+                let i = match (cur, k.key == Some(Key::Up)) {
+                    (None, _) => 0,
+                    (Some(i), true) => i.saturating_sub(1),
+                    (Some(i), false) => (i + 1).min(n - 1),
+                };
+                out.push(Action::SelectTrack(Some(ctx.project.tracks[i].id)));
+            }
+            (_, Some('s')) if plain && !k.shift => {
+                let at = ctx.status.beat;
+                let ids: Vec<u32> = if sel.is_empty() {
+                    ctx.ui
+                        .track
+                        .and_then(|t| ctx.project.track(t))
+                        .map(|t| {
+                            t.clips
+                                .iter()
+                                .filter(|c| c.start < at && clip_end(c, ctx.tm) > at)
+                                .map(|c| c.id)
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                } else {
+                    sel
+                };
+                if ids.is_empty() {
+                    out.push(Action::Say("nothing to split at the play position".into()));
+                } else {
+                    out.push(Action::Op(Op::SplitClips { ids, at }));
+                }
+            }
+            (_, Some('j')) if plain && sel.len() >= 2 => {
+                out.push(Action::Op(Op::JoinClips { ids: sel }))
+            }
+            (_, Some('d')) if k.ctrl && !sel.is_empty() => {
+                out.push(Action::Op(Op::DuplicateClips { ids: sel }))
+            }
+            (_, Some('a')) if k.ctrl => {
+                let all: Vec<u32> = ctx
+                    .project
+                    .tracks
+                    .iter()
+                    .flat_map(|t| t.clips.iter().map(|c| c.id))
+                    .collect();
+                out.push(Action::SelectClips(all));
+            }
+            (_, Some('c')) | (_, Some('x')) if k.ctrl && !k.shift && !sel.is_empty() => {
+                self.clipboard = ctx
+                    .project
+                    .tracks
+                    .iter()
+                    .flat_map(|t| {
+                        t.clips
+                            .iter()
+                            .filter(|c| sel.contains(&c.id))
+                            .map(move |c| (t.id, (**c).clone()))
+                    })
+                    .collect();
+                if k.ch().is_some_and(|c| c.eq_ignore_ascii_case(&'x')) {
+                    out.push(Action::Op(Op::RemoveClips { ids: sel }));
+                    out.push(Action::SelectClips(Vec::new()));
+                }
+                out.push(Action::Say(format!(
+                    "{} clip(s) copied",
+                    self.clipboard.len()
+                )));
+            }
+            (_, Some('v')) if k.ctrl && !self.clipboard.is_empty() => {
+                let first = self
+                    .clipboard
+                    .iter()
+                    .map(|(_, c)| c.start)
+                    .fold(f64::MAX, f64::min);
+                let at = ctx.status.beat;
+                let to = ctx.ui.track;
+                let ops: Vec<Op> = self
+                    .clipboard
+                    .iter()
+                    .map(|(t, c)| {
+                        let mut c = c.clone();
+                        c.start = c.start - first + at;
+                        // One source track pastes onto the selected track.
+                        let track = match to {
+                            Some(sel_t) if self.clipboard.iter().all(|(x, _)| x == t) => sel_t,
+                            _ => *t,
+                        };
+                        Op::AddClip { track, clip: c }
+                    })
+                    .collect();
+                out.push(Action::Op(Op::Batch { ops }));
+            }
+            (_, Some('e')) if plain && !k.shift => {
+                if let Some(id) = sel.first() {
+                    out.push(Action::EditClip(Some(*id)));
+                } else {
+                    out.push(Action::Say("select a clip to edit".into()));
+                }
+            }
+            (_, Some('+')) | (_, Some('=')) if !k.ctrl => self.zoom(&g, 1.25, g.ruler.x),
+            (_, Some('-')) if !k.ctrl => self.zoom(&g, 0.8, g.ruler.x),
+            (_, Some('z')) if plain => self.zoom_fit(&g, ctx),
+            (_, Some('t')) if plain && !k.shift => {
+                // Next take of the selected clips.
+                let mut ops = Vec::new();
+                for id in &sel {
+                    if let Some((_, c)) = ctx.project.find_clip(*id) {
+                        if c.takes() > 1 {
+                            let mut n = (**c).clone();
+                            n.take = (c.take + 1) % c.takes();
+                            ops.push(Op::SetClip { clip: n });
+                        }
+                    }
+                }
+                if ops.is_empty() {
+                    return false;
+                }
+                out.push(Action::Op(Op::Batch { ops }));
+            }
+            _ => return false,
+        }
+        out.push(Action::Redraw);
+        true
+    }
+
+    fn hint(&self, _ctx: &Ctx) -> String {
+        "Click a clip to select, drag to move · S split · J join · Ctrl+D duplicate · E edit · Ctrl+wheel zoom · Z fit".into()
+    }
+}
+
+/// Keys for a rename field: Some(true) when done, Some(false) when the
+/// key was taken.
+fn rename_key(
+    what: Rename,
+    ed: &mut TextEdit,
+    k: &KeyEvent,
+    ctx: &Ctx,
+    out: &mut Vec<Action>,
+) -> Option<bool> {
+    match k.key {
+        Some(Key::Escape) => return Some(true),
+        Some(Key::Enter) => {
+            let name = ed.text().trim().to_string();
+            if !name.is_empty() {
+                match what {
+                    Rename::Track(id) => out.push(Action::Op(Op::SetTrack {
+                        id,
+                        field: TrackField::Name(name),
+                    })),
+                    Rename::Part(id) => {
+                        let mut parts = ctx.project.parts.clone();
+                        if let Some(p) = parts.iter_mut().find(|p| p.id == id) {
+                            p.name = name;
+                        }
+                        out.push(Action::Op(Op::SetParts { parts }));
+                    }
+                    Rename::Marker(id) => {
+                        let mut markers = ctx.project.markers.clone();
+                        if let Some(m) = markers.iter_mut().find(|m| m.id == id) {
+                            m.name = name;
+                        }
+                        out.push(Action::Op(Op::SetMarkers { markers }));
+                    }
+                }
+            }
+            return Some(true);
+        }
+        _ => {}
+    }
+    edit_key(ed, k);
+    Some(false)
+}
+
+/// The editing keys of a one-line field (without the X selections).
+pub fn edit_key(ed: &mut TextEdit, k: &KeyEvent) -> bool {
+    if let Some(p) = &k.paste {
+        return ed.insert(p);
+    }
+    match k.key {
+        Some(Key::Left) => ed.left(k.ctrl, k.shift),
+        Some(Key::Right) => ed.right(k.ctrl, k.shift),
+        Some(Key::Home) => ed.home(k.shift),
+        Some(Key::End) => ed.end(k.shift),
+        Some(Key::Backspace) => {
+            ed.backspace(k.ctrl);
+        }
+        Some(Key::Delete) => {
+            ed.delete(k.ctrl);
+        }
+        Some(_) => return false,
+        None => {
+            if k.ctrl_letter('a') {
+                ed.select_all();
+            } else if k.ctrl || k.alt {
+                return false;
+            } else if let Some(t) = &k.text {
+                ed.insert(t);
+            } else {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+impl RecordView {
+    #[allow(clippy::too_many_arguments)]
+    fn down(
+        &mut self,
+        m: &Mouse,
+        button: u8,
+        double: bool,
+        g: &Geo,
+        ctx: &Ctx,
+        free: bool,
+        out: &mut Vec<Action>,
+    ) -> bool {
+        let (x, y) = (m.x, m.y);
+        // A field being renamed: a click elsewhere ends it.
+        if let Some((_, ed, rr)) = &mut self.rename {
+            if rr.contains(x, y) {
+                ed.press(x, m.mods.shift, double);
+                out.push(Action::Redraw);
+                return true;
+            }
+            self.rename = None;
+            out.push(Action::Redraw);
+        }
+        // The target menu.
+        if let Some(menu) = self.menu.take() {
+            if menu.at.contains(x, y) {
+                if let Some(i) = menu.hover {
+                    if let Some((_, tg)) = menu.items.get(i) {
+                        let v = match tg {
+                            Target::Volume | Target::Send(_) => 0.0,
+                            Target::Pan => 0.0,
+                            Target::Param(slot, key) => param_info(ctx.project, *slot, key)
+                                .map(|q| q.default)
+                                .unwrap_or(0.0),
+                        };
+                        out.push(Action::Op(Op::SetLane {
+                            track: menu.track,
+                            lane: Lane {
+                                target: tg.clone(),
+                                points: vec![(snap(ctx.status.beat, ctx, free), v)],
+                                on: true,
+                            },
+                        }));
+                    }
+                }
+            }
+            out.push(Action::Redraw);
+            return true;
+        }
+        // Toolbar.
+        if g.tool.contains(x, y) {
+            let b = self.tool_buttons(g);
+            if b[0].contains(x, y) {
+                out.push(Action::Ui(UiChange::Snap(!ctx.ui.snap)));
+            } else if b[1].contains(x, y) {
+                let i = GRIDS
+                    .iter()
+                    .position(|(v, _)| (v - ctx.ui.grid).abs() < 1e-6)
+                    .unwrap_or(4);
+                let n = if button == 3 {
+                    (i + GRIDS.len() - 1) % GRIDS.len()
+                } else {
+                    (i + 1) % GRIDS.len()
+                };
+                out.push(Action::Ui(UiChange::Grid(GRIDS[n].0)));
+            } else if b[2].contains(x, y) {
+                out.push(Action::Send(ToEngine::AutoWrite {
+                    on: !ctx.status.auto_write,
+                }));
+            } else if b[3].contains(x, y) {
+                self.reqs.borrow_mut().push(Req::Open(PanelKind::NewTrack));
+                out.push(Action::Redraw);
+            }
+            return true;
+        }
+        // Ruler.
+        if g.ruler.contains(x, y) {
+            let beat = self.beat_of(g, x).max(0.0);
+            let sb = snap(beat, ctx, free);
+            // A marker flag?
+            let mk = ctx.project.markers.iter().find(|mk| {
+                let mx = self.x_of(g, mk.beat);
+                x >= mx - 2.0 && x <= mx + 9.0 && y >= g.ruler.bottom() - 11.0
+            });
+            if let Some(mk) = mk {
+                if button == 3 {
+                    let markers: Vec<Marker> = ctx
+                        .project
+                        .markers
+                        .iter()
+                        .filter(|q| q.id != mk.id)
+                        .cloned()
+                        .collect();
+                    out.push(Action::Op(Op::SetMarkers { markers }));
+                } else if double {
+                    self.rename = Some((
+                        Rename::Marker(mk.id),
+                        TextEdit::new(&mk.name).with_max_len(40),
+                        R::default(),
+                    ));
+                    out.push(Action::Redraw);
+                } else {
+                    self.drag = Some(Drag::Marker {
+                        id: mk.id,
+                        beat: mk.beat,
+                    });
+                }
+                return true;
+            }
+            if double {
+                let mut markers = ctx.project.markers.clone();
+                let id = ctx.project.next_id + 1000 + markers.len() as u32;
+                markers.push(Marker {
+                    id,
+                    name: format!("M{}", markers.len() + 1),
+                    beat: sb,
+                });
+                markers.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+                out.push(Action::Op(Op::SetMarkers { markers }));
+                return true;
+            }
+            if m.mods.ctrl || m.mods.alt || y < g.ruler.y + 7.0 {
+                self.drag = Some(Drag::Loop {
+                    a: sb,
+                    b: sb,
+                    punch: m.mods.alt,
+                });
+                return true;
+            }
+            if button == 3 {
+                self.ruler_time = !self.ruler_time;
+                out.push(Action::Redraw);
+                return true;
+            }
+            out.push(Action::Send(ToEngine::Transport {
+                cmd: TransportCmd::Locate { beat: sb },
+            }));
+            self.drag = Some(Drag::Locate);
+            return true;
+        }
+        // Parts lane.
+        if g.parts.contains(x, y) {
+            let beat = self.beat_of(g, x).max(0.0);
+            let hit = ctx.project.parts.iter().find(|p| {
+                let (x0, x1) = (self.x_of(g, p.start), self.x_of(g, p.end));
+                x >= x0 && x < x1
+            });
+            match hit {
+                Some(p) => {
+                    let (x0, x1) = (self.x_of(g, p.start), self.x_of(g, p.end));
+                    if button == 3 {
+                        let parts: Vec<Part> = ctx
+                            .project
+                            .parts
+                            .iter()
+                            .filter(|q| q.id != p.id)
+                            .cloned()
+                            .collect();
+                        out.push(Action::Op(Op::SetParts { parts }));
+                    } else if p.hold && x > x1 - 17.0 && x1 - x0 > 30.0 || (!p.hold && m.mods.shift)
+                    {
+                        let mut parts = ctx.project.parts.clone();
+                        if let Some(q) = parts.iter_mut().find(|q| q.id == p.id) {
+                            q.hold = !q.hold;
+                        }
+                        out.push(Action::Op(Op::SetParts { parts }));
+                    } else if double {
+                        self.rename = Some((
+                            Rename::Part(p.id),
+                            TextEdit::new(&p.name).with_max_len(24),
+                            R::default(),
+                        ));
+                        out.push(Action::Redraw);
+                    } else {
+                        let mode = if x - x0 < 6.0 {
+                            1
+                        } else if x1 - x > 6.0 {
+                            0
+                        } else {
+                            2
+                        };
+                        self.drag = Some(Drag::Part {
+                            id: p.id,
+                            mode,
+                            d: 0.0,
+                            grab: beat,
+                        });
+                    }
+                }
+                None if double => {
+                    let start = if free {
+                        beat.floor()
+                    } else {
+                        ctx.tm.bar_start(ctx.tm.bar_of(beat).0)
+                    };
+                    let len = if free {
+                        30.0
+                    } else {
+                        ctx.tm.bar_len(start) * 4.0
+                    };
+                    let mut parts = ctx.project.parts.clone();
+                    let next = parts
+                        .iter()
+                        .map(|p| p.start)
+                        .filter(|s| *s > start)
+                        .fold(f64::MAX, f64::min);
+                    let id = ctx.project.next_id + 2000 + parts.len() as u32;
+                    parts.push(Part {
+                        id,
+                        name: format!("PART {}", parts.len() + 1),
+                        start,
+                        end: (start + len).min(next),
+                        hold: false,
+                        change: Change::Bar,
+                        fade_ms: 0,
+                        color: parts.len() as u8,
+                    });
+                    parts.sort_by(|a, b| a.start.total_cmp(&b.start));
+                    out.push(Action::Op(Op::SetParts { parts }));
+                }
+                None => {}
+            }
+            return true;
+        }
+        if !g.body.contains(x, y) {
+            return false;
+        }
+        let row = g.rows.iter().find(|r| y >= r.y && y < r.y + r.h).copied();
+        // Headers.
+        if x < g.body.x + g.hw {
+            let Some(row) = row else {
+                out.push(Action::SelectTrack(None));
+                return true;
+            };
+            return self.header_down(m, button, double, g, &row, ctx, out);
+        }
+        // Timeline.
+        match row.map(|r| r.kind) {
+            Some(RowKind::Lane(ti, li)) => {
+                let row = row.unwrap_or(Row {
+                    kind: RowKind::Lane(ti, li),
+                    y,
+                    h: LANE,
+                });
+                return self.lane_down(m, double, g, &row, ti, li, ctx, free, out);
+            }
+            Some(RowKind::AddLane(_)) | None => {
+                if button == 1 {
+                    self.drag = Some(Drag::Band {
+                        x0: x,
+                        y0: y,
+                        x1: x,
+                        y1: y,
+                    });
+                    if !m.mods.shift {
+                        out.push(Action::SelectClips(Vec::new()));
+                    }
+                }
+                return true;
+            }
+            Some(RowKind::Track(_)) => {}
+        }
+        if button == 2 {
+            self.drag = Some(Drag::Scroll);
+            return true;
+        }
+        match self.clip_at(g, x, y, ctx) {
+            Some((ti, clip, cr)) => {
+                let t = &ctx.project.tracks[ti];
+                if ctx.ui.track != Some(t.id) {
+                    out.push(Action::SelectTrack(Some(t.id)));
+                }
+                if double {
+                    out.push(Action::SelectClips(vec![clip.id]));
+                    out.push(Action::EditClip(Some(clip.id)));
+                    return true;
+                }
+                if button == 3 {
+                    let mut n = (**clip).clone();
+                    n.mute = !n.mute;
+                    out.push(Action::Op(Op::SetClip { clip: n }));
+                    return true;
+                }
+                // Take badge.
+                if clip.takes() > 1 && self.badge_rect(cr).contains(x, y) {
+                    let mut n = (**clip).clone();
+                    n.take = if m.mods.shift {
+                        (clip.take + clip.takes() - 1) % clip.takes()
+                    } else {
+                        (clip.take + 1) % clip.takes()
+                    };
+                    let say = format!("take {} of {}", n.take + 1, clip.takes());
+                    out.push(Action::Op(Op::SetClip { clip: n }));
+                    out.push(Action::Say(say));
+                    return true;
+                }
+                if let ClipData::Audio {
+                    fade_in,
+                    fade_out,
+                    gain_db,
+                    ..
+                } = &clip.data
+                {
+                    let spb = ctx.tm.samples_per_beat(clip.start) as f32;
+                    let fi = cr.x + *fade_in as f32 / spb * self.ppb;
+                    let fo = cr.right() - *fade_out as f32 / spb * self.ppb;
+                    if y < cr.y + 22.0 && y > cr.y + 12.0 {
+                        if (x - fi).abs() < 5.0 {
+                            self.drag = Some(Drag::Fade {
+                                clip: clip.id,
+                                left: true,
+                                frames: *fade_in,
+                            });
+                            return true;
+                        }
+                        if (x - fo).abs() < 5.0 {
+                            self.drag = Some(Drag::Fade {
+                                clip: clip.id,
+                                left: false,
+                                frames: *fade_out,
+                            });
+                            return true;
+                        }
+                    }
+                    if (y - self.gain_y(cr, *gain_db)).abs() < 4.0
+                        && x > cr.x + 8.0
+                        && x < cr.right() - 8.0
+                    {
+                        self.drag = Some(Drag::Gain {
+                            clip: clip.id,
+                            db: *gain_db,
+                        });
+                        return true;
+                    }
+                }
+                if y > cr.y + 13.0 && (x - cr.x < 6.0 || cr.right() - x < 6.0) {
+                    let left = x - cr.x < 6.0;
+                    let beat = if left {
+                        clip.start
+                    } else {
+                        clip_end(clip, ctx.tm)
+                    };
+                    self.drag = Some(Drag::Trim {
+                        clip: clip.id,
+                        left,
+                        beat,
+                    });
+                    if !ctx.ui.clips.contains(&clip.id) {
+                        out.push(Action::SelectClips(vec![clip.id]));
+                    }
+                    return true;
+                }
+                let mut sel = ctx.ui.clips.clone();
+                if m.mods.shift {
+                    if let Some(i) = sel.iter().position(|c| *c == clip.id) {
+                        sel.remove(i);
+                    } else {
+                        sel.push(clip.id);
+                    }
+                    out.push(Action::SelectClips(sel));
+                    return true;
+                }
+                if !sel.contains(&clip.id) {
+                    out.push(Action::SelectClips(vec![clip.id]));
+                }
+                self.drag = Some(Drag::Move {
+                    start: (x, y),
+                    beats: 0.0,
+                    tracks: 0,
+                    moved: false,
+                });
+                true
+            }
+            None => {
+                if let Some(Row {
+                    kind: RowKind::Track(ti),
+                    ..
+                }) = row
+                {
+                    let id = ctx.project.tracks[ti].id;
+                    if ctx.ui.track != Some(id) {
+                        out.push(Action::SelectTrack(Some(id)));
+                    }
+                }
+                if double {
+                    let beat = snap(self.beat_of(g, x).max(0.0), ctx, free);
+                    out.push(Action::Send(ToEngine::Transport {
+                        cmd: TransportCmd::Locate { beat },
+                    }));
+                    return true;
+                }
+                if !m.mods.shift {
+                    out.push(Action::SelectClips(Vec::new()));
+                }
+                self.drag = Some(Drag::Band {
+                    x0: x,
+                    y0: y,
+                    x1: x,
+                    y1: y,
+                });
+                true
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn header_down(
+        &mut self,
+        m: &Mouse,
+        button: u8,
+        double: bool,
+        g: &Geo,
+        row: &Row,
+        ctx: &Ctx,
+        out: &mut Vec<Action>,
+    ) -> bool {
+        let (x, y) = (m.x, m.y);
+        match row.kind {
+            RowKind::Track(ti) => {
+                let t = &ctx.project.tracks[ti];
+                let id = t.id;
+                if y > row.y + row.h - 4.0 {
+                    self.drag = Some(Drag::TrackHeight {
+                        id,
+                        h: row.h,
+                        y0: y,
+                    });
+                    return true;
+                }
+                if x < g.body.x + 6.0 {
+                    out.push(Action::Op(Op::SetTrack {
+                        id,
+                        field: TrackField::Color((t.color + 1) % 8),
+                    }));
+                    return true;
+                }
+                let b = self.header_buttons(g, row);
+                let set = |f: TrackField| Action::Op(Op::SetTrack { id, field: f });
+                if t.kind != TrackKind::Bus && b[0].contains(x, y) {
+                    out.push(set(TrackField::Arm(!t.arm)));
+                } else if t.kind != TrackKind::Bus && b[1].contains(x, y) {
+                    let n = match t.monitor {
+                        Monitor::Auto => Monitor::On,
+                        Monitor::On => Monitor::Off,
+                        Monitor::Off => Monitor::Auto,
+                    };
+                    out.push(set(TrackField::Monitor(n)));
+                } else if b[2].contains(x, y) {
+                    out.push(set(TrackField::Mute(!t.mute)));
+                } else if b[3].contains(x, y) {
+                    out.push(set(TrackField::Solo(!t.solo)));
+                } else if b[4].contains(x, y) {
+                    if !self.lanes_open.remove(&id) {
+                        self.lanes_open.insert(id);
+                    }
+                    out.push(Action::Redraw);
+                } else if t.kind == TrackKind::Audio && b[5].contains(x, y) {
+                    let inputs = ctx_inputs(ctx);
+                    let choices: Vec<Vec<u16>> = (0..inputs)
+                        .map(|i| vec![i])
+                        .chain(
+                            (0..inputs.saturating_sub(1))
+                                .step_by(2)
+                                .map(|i| vec![i, i + 1]),
+                        )
+                        .collect();
+                    let cur = choices
+                        .iter()
+                        .position(|c| *c == t.input.audio)
+                        .unwrap_or(0);
+                    let next = if button == 3 {
+                        (cur + choices.len() - 1) % choices.len()
+                    } else {
+                        (cur + 1) % choices.len()
+                    };
+                    if let Some(c) = choices.get(next) {
+                        out.push(set(TrackField::Input(crate::model::Input {
+                            audio: c.clone(),
+                        })));
+                    }
+                } else if double && y < row.y + 22.0 {
+                    self.rename = Some((
+                        Rename::Track(id),
+                        TextEdit::new(&t.name).with_max_len(32),
+                        R::default(),
+                    ));
+                    out.push(Action::Redraw);
+                } else {
+                    out.push(Action::SelectTrack(Some(id)));
+                    if button == 1 {
+                        self.drag = Some(Drag::TrackMove { id, to: ti });
+                    }
+                }
+                true
+            }
+            RowKind::Lane(ti, li) => {
+                let t = &ctx.project.tracks[ti];
+                let Some(lane) = t.automation.get(li) else {
+                    return true;
+                };
+                let hr = R::new(g.body.x, row.y, g.hw, row.h);
+                if x > hr.right() - 24.0 && y < row.y + 20.0 {
+                    out.push(Action::Op(Op::RemoveLane {
+                        track: t.id,
+                        target: lane.target.clone(),
+                    }));
+                } else if x < hr.x + 24.0 && y < row.y + 20.0 {
+                    let mut l = lane.clone();
+                    l.on = !l.on;
+                    out.push(Action::Op(Op::SetLane {
+                        track: t.id,
+                        lane: l,
+                    }));
+                }
+                true
+            }
+            RowKind::AddLane(ti) => {
+                let t = &ctx.project.tracks[ti];
+                let items = Self::lane_targets(t, ctx.project);
+                if items.is_empty() {
+                    out.push(Action::Say("every target has a lane".into()));
+                    return true;
+                }
+                let r = self.last_r.get();
+                let h = (items.len() as f32 * 20.0 + 8.0)
+                    .min((r.bottom() - row.y - 4.0).max(200.0))
+                    .min(r.h - 20.0);
+                let top = (row.y + row.h).min(r.bottom() - h);
+                self.menu = Some(Menu {
+                    track: t.id,
+                    items,
+                    at: R::new(g.body.x + 24.0, top, 260.0, h),
+                    scroll: 0,
+                    hover: None,
+                });
+                out.push(Action::Redraw);
+                true
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lane_down(
+        &mut self,
+        m: &Mouse,
+        double: bool,
+        g: &Geo,
+        row: &Row,
+        ti: usize,
+        li: usize,
+        ctx: &Ctx,
+        free: bool,
+        out: &mut Vec<Action>,
+    ) -> bool {
+        let t = &ctx.project.tracks[ti];
+        let Some(lane) = t.automation.get(li) else {
+            return true;
+        };
+        let inner = R::new(g.tl().x, row.y, g.tl().w, row.h).shrink(4.0);
+        let hit = lane.points.iter().position(|(b, v)| {
+            let px = self.x_of(g, *b);
+            let py = inner.bottom() - lane_norm(&lane.target, *v, ctx.project) * inner.h;
+            (px - m.x).abs() < 6.0 && (py - m.y).abs() < 6.0
+        });
+        let mut l = lane.clone();
+        match hit {
+            Some(i) if double => {
+                l.points.remove(i);
+                out.push(Action::Op(Op::SetLane {
+                    track: t.id,
+                    lane: l,
+                }));
+            }
+            Some(i) => {
+                self.drag = Some(Drag::Point {
+                    track: t.id,
+                    lane: li,
+                    index: i,
+                })
+            }
+            None => {
+                let b = snap(self.beat_of(g, m.x).max(0.0), ctx, free);
+                let v = lane_value(&lane.target, (inner.bottom() - m.y) / inner.h, ctx.project);
+                l.points.push((b, v));
+                l.points.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let index = l
+                    .points
+                    .iter()
+                    .position(|p| p.0 == b && p.1 == v)
+                    .unwrap_or(0);
+                out.push(Action::Op(Op::SetLane {
+                    track: t.id,
+                    lane: l,
+                }));
+                self.drag = Some(Drag::Point {
+                    track: t.id,
+                    lane: li,
+                    index,
+                });
+            }
+        }
+        true
+    }
+
+    fn dragged(
+        &mut self,
+        m: &Mouse,
+        g: &Geo,
+        ctx: &Ctx,
+        free: bool,
+        out: &mut Vec<Action>,
+    ) -> bool {
+        if let Some((_, ed, _)) = &mut self.rename {
+            ed.drag(m.x);
+            out.push(Action::Redraw);
+            return true;
+        }
+        let Some(drag) = self.drag.clone() else {
+            return false;
+        };
+        let beat = self.beat_of(g, m.x).max(0.0);
+        let sb = snap(beat, ctx, free);
+        match drag {
+            Drag::Move { start, .. } => {
+                let moved = (m.x - start.0).abs() > 3.0 || (m.y - start.1).abs() > 3.0;
+                let raw = ((m.x - start.0) / self.ppb) as f64;
+                let first = ctx
+                    .project
+                    .tracks
+                    .iter()
+                    .flat_map(|t| t.clips.iter())
+                    .filter(|c| ctx.ui.clips.contains(&c.id))
+                    .map(|c| c.start)
+                    .fold(f64::MAX, f64::min);
+                let first = if first == f64::MAX { 0.0 } else { first };
+                // Snap the first clip's new start, never before zero.
+                let beats = (snap(first + raw, ctx, free).max(0.0)) - first;
+                let row_of = |y: f32| {
+                    g.rows.iter().position(|r| {
+                        y >= r.y && y < r.y + r.h && matches!(r.kind, RowKind::Track(_))
+                    })
+                };
+                let tracks = match (row_of(start.1), row_of(m.y)) {
+                    (Some(a), Some(b)) => {
+                        let ta = match g.rows[a].kind {
+                            RowKind::Track(i) => i as i32,
+                            _ => 0,
+                        };
+                        let tb = match g.rows[b].kind {
+                            RowKind::Track(i) => i as i32,
+                            _ => 0,
+                        };
+                        tb - ta
+                    }
+                    _ => match &self.drag {
+                        Some(Drag::Move { tracks, .. }) => *tracks,
+                        _ => 0,
+                    },
+                };
+                self.drag = Some(Drag::Move {
+                    start,
+                    beats,
+                    tracks,
+                    moved,
+                });
+            }
+            Drag::Trim { clip, left, .. } => {
+                self.drag = Some(Drag::Trim {
+                    clip,
+                    left,
+                    beat: sb,
+                })
+            }
+            Drag::Fade { clip, left, .. } => {
+                if let Some((_, c)) = ctx.project.find_clip(clip) {
+                    if let ClipData::Audio { frames, .. } = &c.data {
+                        let s0 = ctx.tm.beat_to_sample(c.start);
+                        let s = ctx.tm.beat_to_sample(beat);
+                        let f = if left {
+                            s - s0
+                        } else {
+                            s0 + *frames as f64 - s
+                        };
+                        self.drag = Some(Drag::Fade {
+                            clip,
+                            left,
+                            frames: (f.max(0.0) as u64).min(*frames),
+                        });
+                    }
+                }
+            }
+            Drag::Gain { clip, .. } => {
+                if let Some((t, c)) = ctx.project.find_clip(clip) {
+                    if let Some(ti) = ctx.project.track_index(t.id) {
+                        if let Some(row) = self.track_row(g, ti) {
+                            let cr = self.clip_rect(g, row, c, ctx.tm);
+                            let mut db = self.gain_from_y(cr, m.y);
+                            if m.mods.shift {
+                                db = (db * 2.0).round() / 2.0;
+                            }
+                            self.drag = Some(Drag::Gain { clip, db });
+                        }
+                    }
+                }
+            }
+            Drag::Band { x0, y0, .. } => {
+                self.drag = Some(Drag::Band {
+                    x0,
+                    y0,
+                    x1: m.x,
+                    y1: m.y,
+                })
+            }
+            Drag::Locate => {
+                out.push(Action::Send(ToEngine::Transport {
+                    cmd: TransportCmd::Locate { beat: sb },
+                }));
+                return true;
+            }
+            Drag::Loop { a, punch, .. } => self.drag = Some(Drag::Loop { a, b: sb, punch }),
+            Drag::Marker { id, .. } => self.drag = Some(Drag::Marker { id, beat: sb }),
+            Drag::Part { id, mode, grab, .. } => {
+                let d = snap(beat - grab, ctx, free);
+                let d = if free {
+                    d
+                } else {
+                    (d / ctx.tm.bar_len(grab)).round() * ctx.tm.bar_len(grab)
+                };
+                self.drag = Some(Drag::Part { id, mode, d, grab });
+            }
+            Drag::Point { track, lane, index } => {
+                if let Some(t) = ctx.project.track(track) {
+                    if let Some(l) = t.automation.get(lane) {
+                        let row = g.rows.iter().find(|r| matches!(r.kind, RowKind::Lane(ti, li) if li == lane && ctx.project.tracks[ti].id == track));
+                        if let Some(row) = row {
+                            let inner = R::new(g.tl().x, row.y, g.tl().w, row.h).shrink(4.0);
+                            let mut l = l.clone();
+                            if index < l.points.len() {
+                                let lo = if index > 0 {
+                                    l.points[index - 1].0
+                                } else {
+                                    0.0
+                                };
+                                let hi = l.points.get(index + 1).map(|p| p.0).unwrap_or(f64::MAX);
+                                let v = lane_value(
+                                    &l.target,
+                                    (inner.bottom() - m.y) / inner.h,
+                                    ctx.project,
+                                );
+                                l.points[index] = (sb.clamp(lo, hi), v);
+                                out.push(Action::Op(Op::SetLane { track, lane: l }));
+                            }
+                        }
+                    }
+                }
+                return true;
+            }
+            Drag::TrackHeight { id, h, y0 } => {
+                let nh = (h + m.y - y0).clamp(36.0, 240.0);
+                if ctx.project.track(id).is_some_and(|t| t.height != nh as u16) {
+                    out.push(Action::Op(Op::SetTrack {
+                        id,
+                        field: TrackField::Height(nh as u16),
+                    }));
+                }
+                return true;
+            }
+            Drag::TrackMove { id, .. } => {
+                let mut to = ctx.project.tracks.len();
+                for row in &g.rows {
+                    if let RowKind::Track(i) = row.kind {
+                        if m.y < row.y + row.h * 0.5 {
+                            to = i;
+                            break;
+                        }
+                    }
+                }
+                self.drag = Some(Drag::TrackMove { id, to });
+            }
+            Drag::Scroll => {}
+        }
+        out.push(Action::Redraw);
+        true
+    }
+
+    fn up(&mut self, _m: &Mouse, g: &Geo, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+        if self.rename.is_some() {
+            return true;
+        }
+        let Some(drag) = self.drag.take() else {
+            return false;
+        };
+        match drag {
+            Drag::Move {
+                beats,
+                tracks,
+                moved,
+                ..
+            } => {
+                if moved && (beats.abs() > 1e-9 || tracks != 0) {
+                    out.push(Action::Op(Op::MoveClips {
+                        ids: ctx.ui.clips.clone(),
+                        beats,
+                        tracks,
+                    }));
+                }
+            }
+            Drag::Trim { clip, left, beat } => {
+                if let Some((_, c)) = ctx.project.find_clip(clip) {
+                    if let Some(n) = trim_clip(c, left, beat, ctx.tm) {
+                        if n != **c {
+                            out.push(Action::Op(Op::SetClip { clip: n }));
+                        }
+                    }
+                }
+            }
+            Drag::Fade { clip, left, frames } => {
+                if let Some((_, c)) = ctx.project.find_clip(clip) {
+                    let mut n = (**c).clone();
+                    if let ClipData::Audio {
+                        fade_in,
+                        fade_out,
+                        frames: len,
+                        ..
+                    } = &mut n.data
+                    {
+                        if left {
+                            *fade_in = frames.min(*len - *fade_out);
+                        } else {
+                            *fade_out = frames.min(*len - *fade_in);
+                        }
+                    }
+                    out.push(Action::Op(Op::SetClip { clip: n }));
+                }
+            }
+            Drag::Gain { clip, db } => {
+                if let Some((_, c)) = ctx.project.find_clip(clip) {
+                    let mut n = (**c).clone();
+                    if let ClipData::Audio { gain_db, .. } = &mut n.data {
+                        *gain_db = db;
+                    }
+                    out.push(Action::Op(Op::SetClip { clip: n }));
+                }
+            }
+            Drag::Band { x0, y0, x1, y1 } => {
+                let br = R::new(x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs());
+                if br.w > 3.0 || br.h > 3.0 {
+                    let mut sel = ctx.ui.clips.clone();
+                    for row in &g.rows {
+                        if let RowKind::Track(ti) = row.kind {
+                            for c in &ctx.project.tracks[ti].clips {
+                                if self.clip_rect(g, row, c, ctx.tm).intersects(&br)
+                                    && !sel.contains(&c.id)
+                                {
+                                    sel.push(c.id);
+                                }
+                            }
+                        }
+                    }
+                    out.push(Action::SelectClips(sel));
+                }
+            }
+            Drag::Loop { a, b, punch } => {
+                let (s, e) = if a <= b { (a, b) } else { (b, a) };
+                if e - s > 1e-6 {
+                    let range = Range {
+                        on: true,
+                        start: s,
+                        end: e,
+                    };
+                    out.push(Action::Op(if punch {
+                        Op::SetPunch { range }
+                    } else {
+                        Op::SetLoop { range }
+                    }));
+                }
+            }
+            Drag::Marker { id, beat } => {
+                let mut markers = ctx.project.markers.clone();
+                if let Some(m) = markers.iter_mut().find(|m| m.id == id) {
+                    if (m.beat - beat).abs() > 1e-9 {
+                        m.beat = beat;
+                        markers.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+                        out.push(Action::Op(Op::SetMarkers { markers }));
+                    }
+                }
+            }
+            Drag::Part { id, mode, d, .. } => {
+                if d.abs() > 1e-9 {
+                    let mut parts = ctx.project.parts.clone();
+                    if let Some(p) = parts.iter_mut().find(|p| p.id == id) {
+                        match mode {
+                            1 => p.start = (p.start + d).min(p.end - 0.25).max(0.0),
+                            2 => p.end = (p.end + d).max(p.start + 0.25),
+                            _ => {
+                                let len = p.end - p.start;
+                                p.start = (p.start + d).max(0.0);
+                                p.end = p.start + len;
+                            }
+                        }
+                    }
+                    parts.sort_by(|a, b| a.start.total_cmp(&b.start));
+                    out.push(Action::Op(Op::SetParts { parts }));
+                }
+            }
+            Drag::TrackMove { id, to } => {
+                if let Some(from) = ctx.project.track_index(id) {
+                    let index = if to > from { to - 1 } else { to };
+                    if index != from {
+                        out.push(Action::Op(Op::MoveTrack { id, index }));
+                    }
+                }
+            }
+            Drag::Point { .. } | Drag::TrackHeight { .. } | Drag::Locate | Drag::Scroll => {}
+        }
+        out.push(Action::Redraw);
+        true
+    }
+}
+
+/// The device's input channels (2 when unknown).
+fn ctx_inputs(_ctx: &Ctx) -> u16 {
+    INPUTS.with(|c| c.get()).max(1)
+}
+
+thread_local! {
+    /// The current device's input count, set by the frame.
+    pub static INPUTS: Cell<u16> = const { Cell::new(2) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tm() -> TempoMap {
+        TempoMap::new(&Time::default(), 48000)
+    }
+
+    #[test]
+    fn trimming_a_midi_clip_keeps_the_notes_in_place() {
+        let c = Clip {
+            id: 1,
+            start: 4.0,
+            name: String::new(),
+            mute: false,
+            take: 0,
+            data: ClipData::Midi {
+                len: 8.0,
+                takes: vec![MidiTake {
+                    notes: vec![Note(0.5, 0.5, 60, 100, 0), Note(3.0, 1.0, 62, 100, 0)],
+                    cc: vec![],
+                }],
+            },
+        };
+        let n = trim_clip(&c, true, 6.0, &tm()).unwrap();
+        assert_eq!(n.start, 6.0);
+        let m = n.midi().unwrap();
+        // The first note ended before the new start and is gone; the
+        // second still plays at beat 7.
+        assert_eq!(m.notes.len(), 1);
+        assert_eq!(n.start + m.notes[0].start(), 7.0);
+        assert_eq!(clip_end(&n, &tm()), 12.0);
+        let r = trim_clip(&c, false, 10.0, &tm()).unwrap();
+        assert_eq!(clip_end(&r, &tm()), 10.0);
+    }
+
+    #[test]
+    fn trimming_an_audio_clip_moves_its_source() {
+        let c = Clip {
+            id: 1,
+            start: 2.0,
+            name: String::new(),
+            mute: false,
+            take: 0,
+            data: ClipData::Audio {
+                frames: 96000,
+                takes: vec![AudioTake {
+                    file: "a.wav".into(),
+                    src: 0,
+                }],
+                fade_in: 0,
+                fade_out: 0,
+                gain_db: 0.0,
+            },
+        };
+        // 120 BPM: a beat is 24000 frames.
+        let n = trim_clip(&c, true, 3.0, &tm()).unwrap();
+        assert_eq!(n.start, 3.0);
+        match &n.data {
+            ClipData::Audio { frames, takes, .. } => {
+                assert_eq!(*frames, 72000);
+                assert_eq!(takes[0].src, 24000);
+            }
+            _ => unreachable!(),
+        }
+        // Not before the start of the file.
+        let e = trim_clip(&c, true, 0.0, &tm()).unwrap();
+        assert_eq!(e.start, 2.0);
+    }
+
+    #[test]
+    fn lane_values_round_trip() {
+        let p = Project::new("t");
+        for (t, v) in [
+            (Target::Volume, -6.0f32),
+            (Target::Pan, 0.5),
+            (Target::Send(0), -20.0),
+        ] {
+            let n = lane_norm(&t, v, &p);
+            assert!((lane_value(&t, n, &p) - v).abs() < 0.01);
+        }
+    }
+}
