@@ -649,7 +649,11 @@ mod tests {
         let d = dir();
         let src = d.join("in.wav");
         let x: Vec<f32> = (0..4410).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
-        std::fs::write(&src, niruaudio::wav::write(44100, 16, false, &[x.clone()])).unwrap();
+        std::fs::write(
+            &src,
+            niruaudio::wav::write(44100, 16, false, std::slice::from_ref(&x)),
+        )
+        .unwrap();
         let rel = import(&d, &src, 48000).unwrap();
         assert_eq!(rel, "media/in.wav");
         let m = Media::open(&d.join(&rel)).unwrap();
