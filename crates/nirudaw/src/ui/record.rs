@@ -862,6 +862,7 @@ impl RecordView {
         w::meter(c, mr, &[0.0], &[], pal);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_clip(
         &mut self,
         c: &mut Canvas,

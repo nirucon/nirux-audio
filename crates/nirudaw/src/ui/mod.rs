@@ -15,7 +15,6 @@ pub mod live;
 pub mod mix;
 pub mod panels;
 pub mod peaks;
-pub mod placeholder;
 pub mod record;
 pub mod view;
 pub mod widgets;

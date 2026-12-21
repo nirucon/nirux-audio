@@ -842,11 +842,7 @@ impl Panels {
                 }
                 let acts = learn_actions();
                 let rows = ((b.bottom() - y) / 24.0).floor().max(1.0) as usize;
-                let cols = if rows * 2 >= acts.len() || b.w < 420.0 {
-                    2
-                } else {
-                    2
-                };
+                let cols = 2;
                 let cw = (b.w - 8.0) / cols as f32;
                 for (k, (name, label)) in acts.iter().enumerate() {
                     let col = k / rows;

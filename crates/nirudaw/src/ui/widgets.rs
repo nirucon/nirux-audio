@@ -4,26 +4,9 @@ use niruaudio::gui::canvas::{Align, Canvas, Face, R};
 use niruaudio::gui::editor;
 use niruaudio::gui::theme::{Palette, Rgb};
 
-/// The eight track colours (muted, so the clips stay calm on the deck).
-const TRACK_COLORS: [Rgb; 8] = [
-    Rgb(214, 160, 74),
-    Rgb(92, 160, 156),
-    Rgb(196, 104, 104),
-    Rgb(140, 160, 92),
-    Rgb(104, 136, 196),
-    Rgb(156, 116, 180),
-    Rgb(192, 172, 128),
-    Rgb(200, 120, 72),
-];
-
 /// A track's colour from its colour index.
 pub fn track_color(i: u8, pal: &Palette) -> Rgb {
-    let c = TRACK_COLORS[i as usize % TRACK_COLORS.len()];
-    if pal.light {
-        c.mix(Rgb::BLACK, 0.12)
-    } else {
-        c
-    }
+    super::edit::track_color(i, pal)
 }
 
 /// Text cut to `w` logical pixels with an ellipsis.
@@ -210,6 +193,7 @@ pub fn group(c: &mut Canvas, r: R, pal: &Palette, title: &str) {
 }
 
 /// A small knob without label: `n` 0..1, `bipolar` lights from the centre.
+#[allow(clippy::too_many_arguments)]
 pub fn small_knob(
     c: &mut Canvas,
     cx: f32,

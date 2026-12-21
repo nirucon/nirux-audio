@@ -336,9 +336,9 @@ impl App {
         let peaks = Rc::new(RefCell::new(PeakCache::new()));
         let views = Views {
             record: RecordView::new(reqs.clone(), peaks.clone()),
-            edit: Box::new(super::placeholder::Placeholder::new(ViewId::Edit)),
+            edit: Box::new(super::edit::EditView::new()),
             mix: MixView::new(reqs.clone()),
-            live: Box::new(super::placeholder::Placeholder::new(ViewId::Live)),
+            live: Box::new(super::live::LiveView::new()),
         };
         let pal = palette();
         let scale = scale();
@@ -812,7 +812,7 @@ impl App {
             }
             Kind::View(v) => draw_dock(&mut c, R::new(0.0, 0.0, size.0, DOCK), v, &pal),
         }
-        drop(c);
+        let _ = c;
         win.keep_base();
         win.dirty_all();
         self.slots[i].ov_rects.clear();
@@ -1020,7 +1020,8 @@ impl App {
             None => None,
         };
         if let Some(v) = v {
-            if !fkey {
+            // Live takes F3 as panic (the design's Live keys).
+            if !fkey || (v == ViewId::Live && k.sym == F1 + 2) {
                 let mut out = Vec::new();
                 let taken = {
                     let ctx = ctx!(self);

@@ -871,10 +871,8 @@ impl Display {
                     out.push(WinEv::Close(e.window));
                 }
             }
-            Event::SelectionNotify(e) => {
-                if e.selection == self.dnd.selection && e.selection != 0 {
-                    self.xdnd_data(e, out);
-                }
+            Event::SelectionNotify(e) if e.selection == self.dnd.selection && e.selection != 0 => {
+                self.xdnd_data(e, out);
             }
             _ => {}
         }
