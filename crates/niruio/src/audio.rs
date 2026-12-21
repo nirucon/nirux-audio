@@ -104,6 +104,11 @@ use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+/// Multi-channel duplex streams for a DAW (`niruio::multi`); a child of
+/// this module to share the JACK and ALSA loading.
+#[path = "multi.rs"]
+pub mod multi;
+
 /// The largest block a `Source` is ever asked to render.
 pub const MAX_BLOCK: usize = 4096;
 

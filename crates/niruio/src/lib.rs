@@ -16,6 +16,8 @@
 //! * [`sync`]: NIRU SYNC, one tempo, beat and PLAY shared by the apps on
 //!   this computer (and the local network); [`clockout`]: MIDI clock out
 //!   on that timeline (since 0.31).
+//! * [`multi`]: a multi-channel duplex stream (N inputs, main and cue
+//!   outputs) for NIRUDAW, through JACK or the stereo `audio::Output`.
 //! * [`ring`]: the lock-free single-producer, single-consumer ring under
 //!   both.
 //!
@@ -51,6 +53,7 @@ pub mod audio;
 pub mod clockin;
 pub mod clockout;
 pub mod midi;
+pub use audio::multi;
 pub mod recorder;
 pub mod ring;
 pub mod sync;
