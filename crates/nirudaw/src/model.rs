@@ -480,6 +480,10 @@ pub struct Click {
     /// Loop recording makes a take per pass (else the last pass replaces).
     #[serde(default)]
     pub loop_takes: bool,
+    /// Pre-roll: the count-in bars play the project too (not only the
+    /// click), so you hear where the recording comes in.
+    #[serde(default)]
+    pub pre_roll: bool,
 }
 
 impl Default for Click {
@@ -490,6 +494,7 @@ impl Default for Click {
             out: ClickOut::Main,
             volume_db: -12.0,
             loop_takes: true,
+            pre_roll: false,
         }
     }
 }

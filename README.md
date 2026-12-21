@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.32.0, thirty-seven plugins and the NIRUMASTERLAB, NIRUDAMB, NIRU 4T DARKNESS, NIRUPULSE, NIRUDRONE and NIRUSVARTSYNTH apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.33.0, thirty-seven plugins, the NIRUDAW app and the NIRUMASTERLAB, NIRUDAMB, NIRU 4T DARKNESS, NIRUPULSE, NIRUDRONE and NIRUSVARTSYNTH apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 
@@ -49,6 +49,7 @@ tracks and mixes.
 | [NIRUOMEN](#niruomen) | Slow generative composer: dark melodies, voice-led chords, a bass line and a pedal tone in a key, as MIDI on four channels, seeded and reproducible | CLAP, VST3 (MIDI effect) |
 | [NIRUPULSE](#nirupulse) | Big ambient percussion: every hit a small soundscape (up to twelve players, near or far across a valley, a swell that lands on the beat), eight pads of synthesized skins, metal, wood, bone, earth, weather and noir or your own samples, in a DAW or as a standalone app | App, CLAP, VST3 (instrument) |
 | [NIRUSVARTSYNTH](#nirusvartsynth) | Dark instrument where the room is the instrument: eight impossible resonating objects struck, bowed, scraped or breathed, a bed and a melody part, a shadow of noise with the notes carved out of it, a ghost that plays your phrases back half forgotten, in a DAW or as a standalone app | App, CLAP, VST3 (instrument) |
+| [NIRUDAW](#nirudaw) | The lean DAW of the suite: record, edit, mix and play live with every plugin above hosted inside it; piano roll, mixer, automation, stems, REAPER export, and a Live view for the stage | App |
 
 Every plugin has presets grouped by use, A/B compare, your own presets, and
 no latency unless it says so (NIRUVOC's resonance suppressor, NIRUMASTER's
@@ -1110,6 +1111,26 @@ start opens Lanternless Descent.
 
 ![NIRUSVARTSYNTH, the app](docs/screenshots/nirusvartsynth-app.png)
 
+## NIRUDAW
+
+![NIRUDAW, the Record view](docs/screenshots/nirudaw-record.png)
+
+The lean DAW of NIRUX AUDIO (`nirudaw`, NIRUDAW in the launcher): it
+records, edits, mixes and plays live with the plugins of this package,
+each one hosted inside NIRUDAW. Four views on F1 to F4 (RECORD, EDIT, MIX
+and LIVE), undo for everything, automation written by hand or drawn,
+export of mixes and stems (WAV, FLAC) and of a REAPER project, the AKAI MPK
+mini 3, KORG nanoKONTROL2 and Behringer FCB1010 without setup, and a backup
+laptop that follows the main one on stage. The engine and the window are
+separate programs, so the sound goes on if the window crashes. The full
+guide: [docs/NIRUDAW.md](docs/NIRUDAW.md).
+
+![NIRUDAW, the piano roll](docs/screenshots/nirudaw-edit.png)
+
+![NIRUDAW, the mixer](docs/screenshots/nirudaw-mix.png)
+
+![NIRUDAW, the Live view](docs/screenshots/nirudaw-live.png)
+
 ## NIRUMASTERLAB
 
 ![NIRUMASTERLAB, the quick start](docs/screenshots/nirumasterlab-app-start.png)
@@ -1705,9 +1726,9 @@ nirux extras install nirux-audio
 From this repository: `./install.sh` builds the plugins with cargo (it offers
 to install cargo when it is missing) and installs them in `~/.clap`,
 `~/.vst3` and `~/.lv2`, plus the `nirux-audio` command and the
-NIRUMASTERLAB, NIRUDAMB and NIRU 4T DARKNESS apps
-(`~/.local/bin/nirumasterlab`, `~/.local/bin/nirudamb` and
-`~/.local/bin/niru4tdarkness`, each with a desktop entry and an icon). `./uninstall.sh`
+apps NIRUDAW, NIRUMASTERLAB, NIRUDAMB, NIRU 4T DARKNESS, NIRUPULSE,
+NIRUDRONE and NIRUSVARTSYNTH (`~/.local/bin/nirudaw` and so on, each with
+a desktop entry and an icon). `./uninstall.sh`
 removes them (`--purge` also removes your presets, libraries and settings).
 
 Then let the DAW rescan its plugins (REAPER: Options > Preferences >

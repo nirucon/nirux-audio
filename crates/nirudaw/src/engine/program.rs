@@ -152,6 +152,8 @@ pub struct Program {
     pub click_on: bool,
     pub click_out: ClickOut,
     pub click_gain: f32,
+    /// The count-in plays the project too (`Click::pre_roll`).
+    pub pre_roll: bool,
     pub count_in: u32,
     pub parts: Vec<PPart>,
     /// Armed instrument tracks get the MIDI input (their rt indices).
@@ -468,6 +470,7 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         click_out: p.click.out,
         click_gain: db_to_gain(p.click.volume_db),
         count_in: p.click.count_in,
+        pre_roll: p.click.pre_roll,
         parts,
         armed_instruments,
         end,
