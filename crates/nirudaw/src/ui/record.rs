@@ -725,9 +725,6 @@ impl RecordView {
             "PARTS",
             1.2,
         );
-        if ctx.status.auto_write {
-            w::red_lamp(c, r.x + 52.0, r.y + RULER + 10.0, 3.0, true);
-        }
     }
 
     fn tool_buttons(&self, g: &Geo) -> [R; 4] {

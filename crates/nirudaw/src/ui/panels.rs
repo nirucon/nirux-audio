@@ -84,6 +84,8 @@ pub struct Panels {
     opened: Instant,
     /// The panel was drawn where it stops (the slide is over).
     settled: bool,
+    /// Height the first-start chooser needs (from its last draw).
+    modal_h: std::cell::Cell<f32>,
     hits: Vec<(R, Hit)>,
     focus: Option<Field>,
     save_as: TextEdit,
@@ -140,6 +142,9 @@ fn learn_actions() -> Vec<(String, String)> {
     }
     v.into_iter()
         .map(|a| {
+            if let A::TrackVolume(i) = a {
+                return (a.name(), format!("TRACK {} VOLUME", i + 1));
+            }
             let n = a.name();
             let label = n.replace(['_', ':'], " ").to_uppercase();
             (n, label)
@@ -160,6 +165,7 @@ impl Panels {
             first_start: false,
             opened: Instant::now(),
             settled: true,
+            modal_h: std::cell::Cell::new(220.0),
             hits: Vec::new(),
             focus: None,
             save_as: TextEdit::new("").with_max_len(60),
@@ -234,7 +240,7 @@ impl Panels {
     pub fn rect(&self, area: R) -> R {
         if self.modal() {
             let wd = area.w.min(620.0);
-            let ht = area.h.min(340.0);
+            let ht = area.h.min(self.modal_h.get());
             return R::new(area.cx() - wd * 0.5, area.cy() - ht * 0.5, wd, ht);
         }
         let wd = (area.w * 0.42).clamp(400.0, 560.0).min(area.w);
@@ -531,7 +537,15 @@ impl Panels {
             y += 26.0;
         }
         y = self.device_list(c, R::new(b.x, y, b.w, b.bottom() - y), st, pal);
-        let _ = y;
+        if self.first_start {
+            // The chooser is as tall as what it shows.
+            let want = ((y - b.y) + 46.0 + 24.0).max(200.0);
+            if (want - self.modal_h.get()).abs() > 1.0 {
+                self.modal_h.set(want);
+                // Drawn again at the new size.
+                self.settled = false;
+            }
+        }
     }
 
     /// The device list; returns the y below it.
