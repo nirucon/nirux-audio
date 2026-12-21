@@ -27,6 +27,9 @@ snap = ["tiny-skia/png-format"]
 engines = ["dep:claxon"]
 # WAV, AIFF, FLAC, Ogg Vorbis and MP3 decoding (`audiofile`), pure Rust.
 decoders = ["dep:claxon", "dep:lewton", "dep:nanomp3"]
+# Exports no plugin entry points (`export_plugin!` is empty): for NIRUDAW,
+# which links every plugin into one program. Never in a plugin build.
+embed = []
 # Test helpers of the engines' plugins (NIRUSYNTH's arpeggiator log,
 # NIRUKEYS' FLAC writer); never in a release build.
 engine-tests = []

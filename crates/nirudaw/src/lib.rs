@@ -1,0 +1,49 @@
+//! NIRUDAW: the lean DAW of the NIRUX audio suite. See docs/NIRUDAW-DESIGN.md.
+pub mod engine;
+pub mod model;
+pub mod ops;
+pub mod plugins;
+pub mod tempo;
+
+/// Counts heap allocations per thread in tests, to prove the audio
+/// thread allocates nothing.
+#[cfg(test)]
+pub(crate) mod alloc_count {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    thread_local! {
+        static COUNT: Cell<u64> = const { Cell::new(0) };
+    }
+
+    struct Counting;
+
+    // SAFETY: forwards to the system allocator; the counter is a
+    // const-initialised thread-local Cell (it never allocates).
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+            let _ = COUNT.try_with(|c| c.set(c.get() + 1));
+            System.alloc(l)
+        }
+        unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+            let _ = COUNT.try_with(|c| c.set(c.get() + 1));
+            System.dealloc(p, l)
+        }
+        unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
+            let _ = COUNT.try_with(|c| c.set(c.get() + 1));
+            System.realloc(p, l, n)
+        }
+        unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
+            let _ = COUNT.try_with(|c| c.set(c.get() + 1));
+            System.alloc_zeroed(l)
+        }
+    }
+
+    #[global_allocator]
+    static A: Counting = Counting;
+
+    /// Allocations, frees and reallocations on this thread so far.
+    pub fn this_thread() -> u64 {
+        COUNT.with(|c| c.get())
+    }
+}

@@ -1,0 +1,11 @@
+//! The sound: the compiled program, the audio thread, media, recording
+//! and the engine's own DSP. See docs/NIRUDAW-DESIGN.md, 4.
+pub mod dsp;
+pub mod host;
+pub mod media;
+pub mod program;
+pub mod queue;
+pub mod rt;
+
+#[cfg(test)]
+mod tests;

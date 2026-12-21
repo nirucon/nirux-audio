@@ -85,6 +85,16 @@ pub fn preset_state<P: Plugin>(index: u32) -> *const c_char {
         .unwrap_or(std::ptr::null())
 }
 
+/// Exports the plugin's CLAP, VST3 and LV2 entry points. With the
+/// feature `embed` (NIRUDAW, which links every plugin into one program) it
+/// exports nothing: the entry points of 37 plugins would collide.
+#[cfg(feature = "embed")]
+#[macro_export]
+macro_rules! export_plugin {
+    ($t:ty) => {};
+}
+
+#[cfg(not(feature = "embed"))]
 #[macro_export]
 macro_rules! export_plugin {
     ($t:ty) => {

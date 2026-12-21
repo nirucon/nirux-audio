@@ -1,0 +1,305 @@
+//! The control thread's side of an engine: it keeps the audio thread's
+//! slots and tracks in step with a project, compiles programs and drops
+//! what comes back. `pair` makes the two halves; the `Rt` goes to the
+//! audio thread (or stays here for offline rendering).
+use super::media::Media;
+use super::program::{compile, Resolve, BLOCK};
+use super::queue::{queue, Rx, Tx};
+use super::rt::{Back, Cmd, Event, Rt, Status, TrackRt, MAX_SLOTS, MAX_TRACKS};
+use crate::model::Project;
+use crate::plugins::Entry;
+use niruaudio::shared::Shared;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+pub struct SlotInfo {
+    pub idx: usize,
+    pub entry: &'static Entry,
+    pub shared: Arc<Shared>,
+    pub latency: u32,
+    /// The state text last loaded or read (to see real changes).
+    pub state: String,
+    /// The track (id, 0 for the master).
+    pub track: u32,
+}
+
+pub struct Host {
+    pub rate: f32,
+    tx: Tx<Cmd>,
+    back: Rx<Back>,
+    pub events: Rx<Event>,
+    pub status: Arc<Status>,
+    pub tracks: HashMap<u32, usize>,
+    pub slots: HashMap<u32, SlotInfo>,
+    pub media: HashMap<String, Arc<Media>>,
+    pub dir: PathBuf,
+    free_tracks: Vec<usize>,
+    free_slots: Vec<usize>,
+    serial: u64,
+    /// Commands that did not fit (sent again by `flush`).
+    pending: Vec<Cmd>,
+}
+
+pub fn pair(rate: f32, midi: Option<niruio::midi::MidiReader>) -> (Host, Rt) {
+    let (tx, cmds) = queue::<Cmd>(4096);
+    let (back_tx, back) = queue::<Back>(4096);
+    let (ev_tx, events) = queue::<Event>(16384);
+    let status = Status::new();
+    let rt = Rt::new(rate, cmds, back_tx, ev_tx, status.clone(), midi);
+    (
+        Host {
+            rate,
+            tx,
+            back,
+            events,
+            status,
+            tracks: HashMap::new(),
+            slots: HashMap::new(),
+            media: HashMap::new(),
+            dir: PathBuf::new(),
+            free_tracks: (0..MAX_TRACKS).rev().collect(),
+            free_slots: (0..MAX_SLOTS).rev().collect(),
+            serial: 0,
+            pending: Vec::new(),
+        },
+        rt,
+    )
+}
+
+struct Resolver<'a> {
+    host: &'a mut Host,
+}
+
+impl Resolve for Resolver<'_> {
+    fn track_rt(&mut self, id: u32) -> Option<usize> {
+        self.host.tracks.get(&id).copied()
+    }
+    fn slot_rt(&mut self, id: u32) -> Option<usize> {
+        self.host.slots.get(&id).map(|s| s.idx)
+    }
+    fn param(&mut self, slot: u32, key: &str) -> Option<usize> {
+        self.host.slots.get(&slot).and_then(|s| s.entry.param(key))
+    }
+    fn latency(&mut self, slot: u32) -> u32 {
+        self.host.slots.get(&slot).map(|s| s.latency).unwrap_or(0)
+    }
+    fn media(&mut self, file: &str) -> Option<Arc<Media>> {
+        if let Some(m) = self.host.media.get(file) {
+            return Some(m.clone());
+        }
+        let m = Arc::new(Media::open(&self.host.dir.join(file)).ok()?);
+        self.host.media.insert(file.to_string(), m.clone());
+        Some(m)
+    }
+}
+
+impl Host {
+    pub fn send(&mut self, c: Cmd) {
+        self.flush();
+        if let Err(c) = self.tx.push(c) {
+            self.pending.push(c);
+        }
+    }
+
+    /// Send what did not fit before.
+    pub fn flush(&mut self) {
+        while !self.pending.is_empty() {
+            let c = self.pending.remove(0);
+            if let Err(c) = self.tx.push(c) {
+                self.pending.insert(0, c);
+                break;
+            }
+        }
+    }
+
+    /// Drop what the audio thread gave back; recordings come back to the
+    /// caller.
+    pub fn collect(&mut self) -> Vec<Box<super::rt::RecordSet>> {
+        let mut recs = Vec::new();
+        while let Some(b) = self.back.pop() {
+            match b {
+                Back::Record(r) => recs.push(r),
+                other => drop(other),
+            }
+        }
+        recs
+    }
+
+    /// Make the engine play `p` (folder `dir`): new slots and tracks are
+    /// created, removed ones dropped, changed plugin states loaded, and a
+    /// new program sent. Returns the program's serial.
+    pub fn sync(&mut self, p: &Project, dir: &Path) -> u64 {
+        if self.dir != dir {
+            self.dir = dir.to_path_buf();
+            self.media.clear();
+        }
+        // Tracks.
+        let ids: Vec<u32> = p.tracks.iter().map(|t| t.id).collect();
+        for id in &ids {
+            if !self.tracks.contains_key(id) {
+                if let Some(i) = self.free_tracks.pop() {
+                    self.tracks.insert(*id, i);
+                    self.send(Cmd::Track(i, TrackRt::new()));
+                }
+            }
+        }
+        let gone: Vec<u32> = self
+            .tracks
+            .keys()
+            .copied()
+            .filter(|id| !ids.contains(id))
+            .collect();
+        // Slots.
+        let mut want: Vec<(u32, u32, &crate::model::Slot)> = Vec::new();
+        for t in &p.tracks {
+            for s in t.slots() {
+                want.push((t.id, s.id, s));
+            }
+        }
+        for s in &p.master.fx {
+            want.push((0, s.id, s));
+        }
+        for (track, id, s) in &want {
+            match self.slots.get_mut(id) {
+                Some(info) if info.entry.slug == s.plugin => {
+                    if !s.state.is_empty() && s.state != info.state {
+                        info.entry.load(&info.shared, &s.state);
+                        info.state = s.state.clone();
+                    }
+                    info.track = *track;
+                }
+                _ => {
+                    let Some(entry) = crate::plugins::find(&s.plugin) else {
+                        continue;
+                    };
+                    let Some(idx) = self
+                        .slots
+                        .remove(id)
+                        .map(|old| old.idx)
+                        .or_else(|| self.free_slots.pop())
+                    else {
+                        continue;
+                    };
+                    let slot = entry.instantiate(&s.state, self.rate, BLOCK);
+                    let shared = slot.shared().clone();
+                    let latency = slot.latency();
+                    let state = if s.state.is_empty() {
+                        entry.save(&shared)
+                    } else {
+                        s.state.clone()
+                    };
+                    self.send(Cmd::Slot(idx, slot));
+                    self.slots.insert(
+                        *id,
+                        SlotInfo {
+                            idx,
+                            entry,
+                            shared,
+                            latency,
+                            state,
+                            track: *track,
+                        },
+                    );
+                }
+            }
+        }
+        let gone_slots: Vec<u32> = self
+            .slots
+            .keys()
+            .copied()
+            .filter(|id| !want.iter().any(|w| w.1 == *id))
+            .collect();
+        self.serial += 1;
+        let serial = self.serial;
+        let prog = compile(p, self.rate, serial, &mut Resolver { host: self });
+        self.send(Cmd::Program(Box::new(prog)));
+        for id in gone {
+            if let Some(i) = self.tracks.remove(&id) {
+                self.send(Cmd::DropTrack(i));
+                self.free_tracks.push(i);
+            }
+        }
+        for id in gone_slots {
+            if let Some(s) = self.slots.remove(&id) {
+                self.send(Cmd::DropSlot(s.idx));
+                self.free_slots.push(s.idx);
+            }
+        }
+        // Media nothing refers to any more is unmapped.
+        let used: Vec<String> = p
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .filter_map(|c| c.audio().map(|a| a.file.clone()))
+            .collect();
+        self.media.retain(|k, _| used.contains(k));
+        serial
+    }
+
+    /// The plugin states that changed since they were last read: (slot id,
+    /// new state). Cheap for plugins that did not change.
+    pub fn changed_states(&mut self) -> Vec<(u32, String)> {
+        let mut out = Vec::new();
+        for (id, s) in self.slots.iter_mut() {
+            let now = s.entry.save(&s.shared);
+            if now != s.state {
+                s.state = now.clone();
+                out.push((*id, now));
+            }
+        }
+        out
+    }
+
+    /// Whether the audio thread runs program `serial` (or a newer one).
+    pub fn running(&self, serial: u64) -> bool {
+        self.status
+            .program
+            .load(std::sync::atomic::Ordering::Acquire)
+            >= serial
+    }
+}
+
+/// Render `p` offline from `from` (samples) for `frames`, in blocks of
+/// `block`: (main left, main right). A fresh engine with its own plugin
+/// instances; the transport plays from the start.
+pub fn render(
+    p: &Project,
+    dir: &Path,
+    rate: f32,
+    from: i64,
+    frames: usize,
+    block: usize,
+) -> (Vec<f32>, Vec<f32>) {
+    let (mut host, mut rt) = pair(rate, None);
+    rt.offline = true;
+    host.sync(p, dir);
+    host.send(Cmd::Locate(from));
+    host.send(Cmd::Play);
+    // The output is late by the limiter's look-ahead: render that much
+    // more and drop it from the front.
+    let lat = rt.latency();
+    let total = frames + lat;
+    let mut l = vec![0.0f32; total];
+    let mut r = vec![0.0f32; total];
+    let mut cl = vec![0.0f32; block];
+    let mut cr = vec![0.0f32; block];
+    let mut at = 0;
+    while at < total {
+        let n = block.min(total - at);
+        rt.process(
+            &[],
+            [
+                &mut l[at..at + n],
+                &mut r[at..at + n],
+                &mut cl[..n],
+                &mut cr[..n],
+            ],
+        );
+        host.collect();
+        at += n;
+    }
+    l.drain(..lat);
+    r.drain(..lat);
+    (l, r)
+}

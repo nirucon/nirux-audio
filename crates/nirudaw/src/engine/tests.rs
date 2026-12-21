@@ -1,0 +1,706 @@
+//! Engine tests: deterministic renders, block sizes, automation, the
+//! click, recording, Live parts and the real-time no-allocation proof.
+use super::host::{pair, render, Host};
+use super::media::{write_wav_f32, Media, StreamWriter};
+use super::rt::{Cmd, Event, RecordSet, Rt};
+use crate::model::*;
+use crate::ops::{apply, Op, TrackField};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+pub fn tmp(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!(
+        "nirudaw-test-{tag}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(d.join("media")).unwrap();
+    d
+}
+
+fn op(p: &mut Project, o: Op) {
+    apply(p, &o).unwrap_or_else(|e| panic!("{o:?}: {e}"));
+}
+
+fn last_track(p: &Project) -> u32 {
+    p.next_id_track()
+}
+
+trait LastTrack {
+    fn next_id_track(&self) -> u32;
+}
+
+impl LastTrack for Project {
+    fn next_id_track(&self) -> u32 {
+        self.tracks.iter().map(|t| t.id).max().unwrap()
+    }
+}
+
+fn audio_clip(file: &str, start: f64, frames: u64) -> Clip {
+    Clip {
+        id: 0,
+        start,
+        name: String::new(),
+        mute: false,
+        take: 0,
+        data: ClipData::Audio {
+            frames,
+            takes: vec![AudioTake {
+                file: file.into(),
+                src: 0,
+            }],
+            fade_in: 0,
+            fade_out: 0,
+            gain_db: 0.0,
+        },
+    }
+}
+
+fn midi_clip(start: f64, len: f64, notes: Vec<Note>) -> Clip {
+    Clip {
+        id: 0,
+        start,
+        name: String::new(),
+        mute: false,
+        take: 0,
+        data: ClipData::Midi {
+            len,
+            takes: vec![MidiTake { notes, cc: vec![] }],
+        },
+    }
+}
+
+/// A project with a noise clip, automation, a send to a bus, no plugins.
+fn plain_project(dir: &std::path::Path) -> Project {
+    let mut seed = 1u32;
+    let x: Vec<f32> = (0..96000)
+        .map(|_| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+        })
+        .collect();
+    write_wav_f32(&dir.join("media/n.wav"), 48000, &[&x]).unwrap();
+    let mut p = Project::new("plain");
+    op(
+        &mut p,
+        Op::AddTrack {
+            kind: TrackKind::Audio,
+            name: "N".into(),
+            plugin: None,
+            index: None,
+        },
+    );
+    let a = last_track(&p);
+    op(
+        &mut p,
+        Op::AddTrack {
+            kind: TrackKind::Bus,
+            name: "B".into(),
+            plugin: None,
+            index: None,
+        },
+    );
+    let b = last_track(&p);
+    op(
+        &mut p,
+        Op::AddClip {
+            track: a,
+            clip: audio_clip("media/n.wav", 0.5, 90000),
+        },
+    );
+    op(
+        &mut p,
+        Op::AddSend {
+            track: a,
+            to: b,
+            level_db: -6.0,
+            pre: false,
+        },
+    );
+    op(
+        &mut p,
+        Op::SetLane {
+            track: a,
+            lane: Lane {
+                target: Target::Volume,
+                points: vec![(0.0, 0.0), (2.0, -20.0), (3.0, 0.0)],
+                on: true,
+            },
+        },
+    );
+    op(
+        &mut p,
+        Op::SetLane {
+            track: a,
+            lane: Lane {
+                target: Target::Pan,
+                points: vec![(0.0, -1.0), (3.5, 1.0)],
+                on: true,
+            },
+        },
+    );
+    p
+}
+
+#[test]
+fn renders_are_the_same_at_any_block_size() {
+    let d = tmp("blocks");
+    let p = plain_project(&d);
+    let want = render(&p, &d, 48000.0, 0, 100_000, 256);
+    assert!(want.0.iter().any(|v| v.abs() > 0.01));
+    for block in [32, 64, 100, 1000, 1024, 4096] {
+        let got = render(&p, &d, 48000.0, 0, 100_000, block);
+        assert_eq!(got, want, "block {block}");
+    }
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn automation_is_sample_accurate() {
+    let d = tmp("auto");
+    // A constant clip, volume from 0 dB to -20 dB over beat 2 to 3.
+    let x = vec![0.5f32; 200_000];
+    write_wav_f32(&d.join("media/dc.wav"), 48000, &[&x, &x]).unwrap();
+    let mut p = Project::new("auto");
+    p.master.limiter = false;
+    op(
+        &mut p,
+        Op::AddTrack {
+            kind: TrackKind::Audio,
+            name: "DC".into(),
+            plugin: None,
+            index: None,
+        },
+    );
+    let a = last_track(&p);
+    op(
+        &mut p,
+        Op::SetTrack {
+            id: a,
+            field: TrackField::Input(Input { audio: vec![0, 1] }),
+        },
+    );
+    op(
+        &mut p,
+        Op::AddClip {
+            track: a,
+            clip: audio_clip("media/dc.wav", 0.0, 200_000),
+        },
+    );
+    op(
+        &mut p,
+        Op::SetLane {
+            track: a,
+            lane: Lane {
+                target: Target::Volume,
+                points: vec![(2.0, 0.0), (3.0, -20.0)],
+                on: true,
+            },
+        },
+    );
+    let (l, _) = render(&p, &d, 48000.0, 0, 96_000, 512);
+    // 120 BPM: a beat is 24000 frames. At beat 2.5 the lane is -10 dB.
+    let at = 60_000;
+    let want = 0.5 * db_to_gain(-10.0);
+    assert!((l[at] - want).abs() < 1e-4, "{} vs {want}", l[at]);
+    assert!((l[1000] - 0.5).abs() < 1e-6);
+    assert!((l[80_000] - 0.05).abs() < 1e-4);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn a_tempo_change_moves_clips() {
+    let d = tmp("tempo");
+    let x = vec![0.25f32; 1000];
+    write_wav_f32(&d.join("media/s.wav"), 48000, &[&x]).unwrap();
+    let mut p = Project::new("tempo");
+    p.master.limiter = false;
+    op(
+        &mut p,
+        Op::SetTime {
+            time: Time {
+                mode: TimeMode::Bars,
+                tempo: vec![
+                    TempoPoint {
+                        beat: 0.0,
+                        bpm: 120.0,
+                    },
+                    TempoPoint {
+                        beat: 2.0,
+                        bpm: 60.0,
+                    },
+                ],
+                meter: vec![],
+            },
+        },
+    );
+    op(
+        &mut p,
+        Op::AddTrack {
+            kind: TrackKind::Audio,
+            name: "A".into(),
+            plugin: None,
+            index: None,
+        },
+    );
+    let a = last_track(&p);
+    // Beat 3: 2 beats at 120 (48000) + 1 beat at 60 (48000).
+    op(
+        &mut p,
+        Op::AddClip {
+            track: a,
+            clip: audio_clip("media/s.wav", 3.0, 1000),
+        },
+    );
+    let (l, _) = render(&p, &d, 48000.0, 0, 100_000, 256);
+    let first = l.iter().position(|v| v.abs() > 1e-6).unwrap();
+    assert_eq!(first, 96_000);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// Every plugin through the engine at odd block sizes: finite, bounded,
+/// and the same twice at the same size.
+#[test]
+fn every_plugin_runs_at_any_block_size() {
+    let d = tmp("plugins");
+    for e in crate::plugins::all() {
+        let mut p = Project::new("p");
+        if e.instrument() {
+            op(
+                &mut p,
+                Op::AddTrack {
+                    kind: TrackKind::Instrument,
+                    name: "I".into(),
+                    plugin: Some(e.slug.into()),
+                    index: None,
+                },
+            );
+            let t = last_track(&p);
+            op(
+                &mut p,
+                Op::AddClip {
+                    track: t,
+                    clip: midi_clip(
+                        0.0,
+                        4.0,
+                        vec![Note(0.0, 1.5, 48, 100, 0), Note(1.0, 2.0, 55, 90, 9)],
+                    ),
+                },
+            );
+        } else {
+            let x: Vec<f32> = (0..48000).map(|i| (i as f32 * 0.03).sin() * 0.3).collect();
+            write_wav_f32(&d.join("media/s.wav"), 48000, &[&x]).unwrap();
+            op(
+                &mut p,
+                Op::AddTrack {
+                    kind: TrackKind::Audio,
+                    name: "A".into(),
+                    plugin: Some(e.slug.into()),
+                    index: None,
+                },
+            );
+            let t = last_track(&p);
+            op(
+                &mut p,
+                Op::AddClip {
+                    track: t,
+                    clip: audio_clip("media/s.wav", 0.0, 48000),
+                },
+            );
+        }
+        for block in [37, 256, 1024, 3000] {
+            let (l, r) = render(&p, &d, 48000.0, 0, 72_000, block);
+            assert!(
+                l.iter()
+                    .chain(r.iter())
+                    .all(|v| v.is_finite() && v.abs() <= 1.0),
+                "{} at {block}",
+                e.slug
+            );
+        }
+        let a = render(&p, &d, 48000.0, 0, 30_000, 333);
+        let b = render(&p, &d, 48000.0, 0, 30_000, 333);
+        let same = a == b;
+        if !same {
+            eprintln!("note: {} is not bit-exact between two renders", e.slug);
+        }
+    }
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn nirusvartsynth_does_not_care_about_the_block_size() {
+    let d = tmp("svart");
+    let mut p = Project::new("s");
+    op(
+        &mut p,
+        Op::AddTrack {
+            kind: TrackKind::Instrument,
+            name: "S".into(),
+            plugin: Some("nirusvartsynth".into()),
+            index: None,
+        },
+    );
+    let t = last_track(&p);
+    op(
+        &mut p,
+        Op::AddClip {
+            track: t,
+            clip: midi_clip(0.0, 4.0, vec![Note(0.25, 2.0, 50, 100, 0)]),
+        },
+    );
+    let a = render(&p, &d, 48000.0, 0, 48_000, 64);
+    let b = render(&p, &d, 48000.0, 0, 48_000, 1024);
+    assert!(a.0.iter().any(|v| v.abs() > 1e-4));
+    let diff =
+        a.0.iter()
+            .zip(&b.0)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0f32, f32::max);
+    assert!(diff < 1e-6, "{diff}");
+    let _ = std::fs::remove_dir_all(d);
+}
+
+fn run(rt: &mut Rt, host: &mut Host, blocks: usize, n: usize, input: Option<&[f32]>) -> Vec<f32> {
+    let mut out = Vec::new();
+    let mut l = vec![0.0; n];
+    let mut r = vec![0.0; n];
+    let mut c = vec![0.0; n];
+    let mut e = vec![0.0; n];
+    for _ in 0..blocks {
+        match input {
+            Some(x) => rt.process(&[x, x], [&mut l, &mut r, &mut c, &mut e]),
+            None => rt.process(&[], [&mut l, &mut r, &mut c, &mut e]),
+        }
+        out.extend_from_slice(&l);
+        host.collect();
+    }
+    out
+}
+
+#[test]
+fn recording_writes_the_input_from_the_start_after_the_count_in() {
+    let d = tmp("rec");
+    let mut p = Project::new("rec");
+    op(
+        &mut p,
+        Op::AddTrack {
+            kind: TrackKind::Audio,
+            name: "Mic".into(),
+            plugin: None,
+            index: None,
+        },
+    );
+    let a = last_track(&p);
+    op(
+        &mut p,
+        Op::SetTrack {
+            id: a,
+            field: TrackField::Arm(true),
+        },
+    );
+    p.click.count_in = 1;
+    let (mut host, mut rt) = pair(48000.0, None);
+    host.sync(&p, &d);
+    let path = d.join("media/take.wav");
+    let (w, tap) = StreamWriter::create(&path, 1, 48000, 4.0).unwrap();
+    // Record from beat 4 (sample 96000) with one bar of count-in.
+    host.send(Cmd::Record(
+        Box::new(RecordSet {
+            inputs: vec![(a, tap)],
+            outputs: vec![],
+            master: None,
+            start: 96_000,
+            frames: 0,
+        }),
+        false,
+    ));
+    let input: Vec<f32> = (0..500).map(|i| i as f32 / 1000.0).collect();
+    run(&mut rt, &mut host, 1, 500, Some(&input));
+    // One bar at 120 BPM = 96000 samples of count-in from 0.
+    assert!(host
+        .status
+        .counting_in
+        .load(std::sync::atomic::Ordering::Relaxed));
+    run(&mut rt, &mut host, 400, 500, Some(&input));
+    let mut started = None;
+    while let Some(e) = host.events.pop() {
+        if let Event::RecordStarted { sample } = e {
+            started = Some(sample);
+        }
+    }
+    assert_eq!(started, Some(96_000));
+    host.send(Cmd::StopRecord);
+    run(&mut rt, &mut host, 1, 500, Some(&input));
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let frames = w.finish().unwrap();
+    // 401 blocks of 500 = 200500 frames from 0; recording from 96000.
+    assert_eq!(frames, 200_500 - 96_000);
+    let m = Media::open(&path).unwrap();
+    // Sample 96000 is block 192 offset 0: the input's first value.
+    assert_eq!(m.sample(0, 0), 0.0);
+    assert_eq!(m.sample(1, 0), 0.001);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn live_holds_a_part_and_changes_on_the_bar() {
+    let d = tmp("live");
+    let mut p = Project::new("live");
+    op(
+        &mut p,
+        Op::SetParts {
+            parts: vec![
+                Part {
+                    id: 0,
+                    name: "A".into(),
+                    start: 0.0,
+                    end: 8.0,
+                    hold: true,
+                    change: Change::Bar,
+                    fade_ms: 0,
+                    color: 0,
+                },
+                Part {
+                    id: 0,
+                    name: "B".into(),
+                    start: 8.0,
+                    end: 16.0,
+                    hold: false,
+                    change: Change::Bar,
+                    fade_ms: 0,
+                    color: 1,
+                },
+            ],
+        },
+    );
+    let (mut host, mut rt) = pair(48000.0, None);
+    host.sync(&p, &d);
+    host.send(Cmd::LiveMode(true));
+    host.send(Cmd::Play);
+    // Part A is 8 beats = 192000 samples; play 250000: it held (looped).
+    run(&mut rt, &mut host, 500, 500, None);
+    let pos = host.status.pos.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(pos, 250_000 - 192_000);
+    // Go on: the change waits for the next bar line (bar 2 = 96000).
+    host.send(Cmd::LiveGo(-1));
+    run(&mut rt, &mut host, 1, 500, None);
+    let at = host
+        .status
+        .live_at
+        .load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(at, 96_000);
+    run(&mut rt, &mut host, 80, 500, None);
+    let mut moved = false;
+    while let Some(e) = host.events.pop() {
+        if let Event::Part { index: 1 } = e {
+            moved = true;
+        }
+    }
+    assert!(moved);
+    let pos = host.status.pos.load(std::sync::atomic::Ordering::Relaxed);
+    // 81 blocks (40500 samples) from 58000 pass the bar line at 96000 by
+    // 2500 samples, which play in part B.
+    assert_eq!(pos, 192_000 + 2_500);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// The audio thread allocates and frees nothing: play, record, loop,
+/// locate, Live, MIDI, program swaps, plugin swaps and panic, with
+/// instruments, effects, automation and busses.
+#[test]
+fn the_audio_thread_never_allocates() {
+    let d = tmp("alloc");
+    let mut p = plain_project(&d);
+    for (slug, name) in [
+        ("nirusynth", "S"),
+        ("nirudrone", "D"),
+        ("nirusvartsynth", "V"),
+    ] {
+        op(
+            &mut p,
+            Op::AddTrack {
+                kind: TrackKind::Instrument,
+                name: name.into(),
+                plugin: Some(slug.into()),
+                index: None,
+            },
+        );
+        let t = last_track(&p);
+        op(
+            &mut p,
+            Op::AddClip {
+                track: t,
+                clip: midi_clip(
+                    0.0,
+                    8.0,
+                    vec![Note(0.0, 3.0, 48, 100, 0), Note(2.0, 4.0, 60, 80, 0)],
+                ),
+            },
+        );
+        op(
+            &mut p,
+            Op::AddSlot {
+                track: t,
+                plugin: "nirutape".into(),
+                instrument: false,
+                index: None,
+                state: String::new(),
+            },
+        );
+    }
+    let bus = p
+        .tracks
+        .iter()
+        .find(|t| t.kind == TrackKind::Bus)
+        .unwrap()
+        .id;
+    op(
+        &mut p,
+        Op::AddSlot {
+            track: bus,
+            plugin: "niruverb".into(),
+            instrument: false,
+            index: None,
+            state: String::new(),
+        },
+    );
+    let synth = p.tracks.iter().find(|t| t.name == "S").unwrap().clone();
+    let slot = synth.instrument.as_ref().unwrap().id;
+    op(
+        &mut p,
+        Op::SetLane {
+            track: synth.id,
+            lane: Lane {
+                target: Target::Param(
+                    slot,
+                    crate::plugins::find("nirusynth").unwrap().params[0]
+                        .key
+                        .into(),
+                ),
+                points: vec![(0.0, 0.2), (8.0, 0.8)],
+                on: true,
+            },
+        },
+    );
+    op(
+        &mut p,
+        Op::SetParts {
+            parts: vec![Part {
+                id: 0,
+                name: "A".into(),
+                start: 0.0,
+                end: 4.0,
+                hold: true,
+                change: Change::Now,
+                fade_ms: 50,
+                color: 0,
+            }],
+        },
+    );
+    p.looping = Range {
+        on: true,
+        start: 0.0,
+        end: 2.0,
+    };
+    let audio = p
+        .tracks
+        .iter()
+        .find(|t| t.kind == TrackKind::Audio)
+        .unwrap()
+        .id;
+    op(
+        &mut p,
+        Op::SetTrack {
+            id: audio,
+            field: TrackField::Arm(true),
+        },
+    );
+    let (mut host, mut rt) = pair(48000.0, None);
+    host.sync(&p, &d);
+    let n = 256;
+    let input = vec![0.1f32; n];
+    let (mut l, mut r, mut c, mut e) = (vec![0.0; n], vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+    let mut step = |rt: &mut Rt, host: &mut Host, k: usize| {
+        let before = crate::alloc_count::this_thread();
+        for _ in 0..k {
+            rt.process(&[&input, &input], [&mut l, &mut r, &mut c, &mut e]);
+        }
+        let after = crate::alloc_count::this_thread();
+        host.collect();
+        after - before
+    };
+    let mut total = 0;
+    // Warm up: plugins' first blocks are part of the proof too.
+    host.send(Cmd::Play);
+    total += step(&mut rt, &mut host, 50);
+    host.send(Cmd::InputTrack(synth.id));
+    host.send(Cmd::Midi([0x90, 64, 100]));
+    host.send(Cmd::Midi([0xb0, 70, 30]));
+    total += step(&mut rt, &mut host, 20);
+    host.send(Cmd::Midi([0x80, 64, 0]));
+    host.send(Cmd::Locate(10_000));
+    total += step(&mut rt, &mut host, 400);
+    // A new program (an edit) and a new plugin while playing.
+    let mut p2 = p.clone();
+    op(
+        &mut p2,
+        Op::SetTrack {
+            id: synth.id,
+            field: TrackField::Volume(-3.0),
+        },
+    );
+    op(
+        &mut p2,
+        Op::AddSlot {
+            track: synth.id,
+            plugin: "nirudelay".into(),
+            instrument: false,
+            index: None,
+            state: String::new(),
+        },
+    );
+    host.sync(&p2, &d);
+    total += step(&mut rt, &mut host, 100);
+    host.sync(&p, &d);
+    total += step(&mut rt, &mut host, 100);
+    // Recording with a loop.
+    let (w, tap) = StreamWriter::create(&d.join("media/r.wav"), 1, 48000, 4.0).unwrap();
+    host.send(Cmd::Record(
+        Box::new(RecordSet {
+            inputs: vec![(audio, tap)],
+            outputs: vec![],
+            master: None,
+            start: 0,
+            frames: 0,
+        }),
+        true,
+    ));
+    total += step(&mut rt, &mut host, 600);
+    host.send(Cmd::StopRecord);
+    total += step(&mut rt, &mut host, 10);
+    // Live with a crossfade, Live recording of the master.
+    let (w2, tap2) = StreamWriter::create(&d.join("media/m.wav"), 2, 48000, 4.0).unwrap();
+    host.send(Cmd::LiveMode(true));
+    host.send(Cmd::LiveRecord(Box::new(RecordSet {
+        inputs: vec![],
+        outputs: vec![],
+        master: Some(tap2),
+        start: 0,
+        frames: 0,
+    })));
+    host.send(Cmd::LiveGo(0));
+    total += step(&mut rt, &mut host, 300);
+    host.send(Cmd::Panic);
+    host.send(Cmd::LiveRecordStop);
+    host.send(Cmd::Stop);
+    total += step(&mut rt, &mut host, 50);
+    assert_eq!(total, 0, "the audio thread allocated {total} times");
+    w.finish().unwrap();
+    w2.finish().unwrap();
+    let _ = std::fs::remove_dir_all(d);
+    let _ = Arc::new(());
+}

@@ -1,0 +1,370 @@
+//! Every nirux-audio plugin, hosted in this process through the kit's
+//! `Plugin` trait and `Instance` (the same code path the CLAP and VST3
+//! wrappers use). A `Slot` is one running plugin behind a trait object so
+//! the engine can keep instruments and effects of every type in one list.
+use niruaudio::param::ParamInfo;
+use niruaudio::plugin::{
+    editor_spec, load_state, new_shared, save_state, Instance, Note, Plugin, PluginKind, Transport,
+};
+use niruaudio::shared::Shared;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+
+/// One plugin instance, activated, ready for the audio thread.
+pub trait Slot: Send {
+    fn entry(&self) -> &'static Entry;
+    fn shared(&self) -> &Arc<Shared>;
+    /// Process `n` frames in place in `l`, `r` (an instrument writes its
+    /// sound there; instruments with an audio input read it first).
+    /// `events` are (offset, parameter, plain value) sorted by offset.
+    /// Real time: no allocation.
+    fn process(
+        &mut self,
+        l: &mut [f32],
+        r: &mut [f32],
+        notes: &[Note],
+        transport: Transport,
+        events: &[(usize, usize, f32)],
+    );
+    /// The notes a note generator sent in the last `process` (offsets in
+    /// that block).
+    fn out_notes(&self) -> &[Note];
+    fn reset(&mut self);
+    fn latency(&self) -> u32;
+    fn tail(&self) -> u32;
+    /// Whether the plugin had sound in its last block.
+    fn sounding(&self) -> bool;
+}
+
+struct SlotImpl<P: Plugin> {
+    inst: Instance<P>,
+    entry: &'static Entry,
+    sounding: bool,
+}
+
+impl<P: Plugin> Slot for SlotImpl<P> {
+    fn entry(&self) -> &'static Entry {
+        self.entry
+    }
+    fn shared(&self) -> &Arc<Shared> {
+        &self.inst.shared
+    }
+    fn process(
+        &mut self,
+        l: &mut [f32],
+        r: &mut [f32],
+        notes: &[Note],
+        transport: Transport,
+        events: &[(usize, usize, f32)],
+    ) {
+        let n = l.len().min(r.len());
+        if n == 0 {
+            return;
+        }
+        let (pl, pr) = (l.as_mut_ptr(), r.as_mut_ptr());
+        let mut ev = events.iter().copied();
+        // SAFETY: input and output alias the same two buffers of `n`
+        // frames, which `process_full` allows (it copies the input first).
+        let status = unsafe {
+            self.inst.process_full(
+                &[pl as *const f32, pr as *const f32],
+                &[pl, pr],
+                notes,
+                &[],
+                &[],
+                n,
+                transport,
+                &mut ev,
+            )
+        };
+        self.sounding = status == niruaudio::plugin::Status::Sound;
+    }
+    fn out_notes(&self) -> &[Note] {
+        &self.inst.out_notes
+    }
+    fn reset(&mut self) {
+        self.inst.reset();
+    }
+    fn latency(&self) -> u32 {
+        self.inst.plugin.as_ref().map(|p| p.latency()).unwrap_or(0)
+    }
+    fn tail(&self) -> u32 {
+        self.inst
+            .plugin
+            .as_ref()
+            .map(|p| p.tail_samples())
+            .unwrap_or(0)
+    }
+    fn sounding(&self) -> bool {
+        self.sounding
+    }
+}
+
+/// A plugin NIRUDAW knows.
+pub struct Entry {
+    pub slug: &'static str,
+    /// The name as the suite writes it ("NIRU 4T DARKNESS").
+    pub name: &'static str,
+    pub kind: PluginKind,
+    /// A note generator (NIRUOMEN): its notes feed the track's instrument.
+    pub note_output: bool,
+    /// Takes notes and controllers (instruments, generators, effects with
+    /// hardware knobs).
+    pub note_input: bool,
+    pub params: &'static [ParamInfo],
+    pub description: &'static str,
+    new_shared: fn() -> Arc<Shared>,
+    make: fn(&'static Entry, Arc<Shared>, f32, usize) -> Box<dyn Slot>,
+    save: fn(&Shared) -> String,
+    load: fn(&Shared, &str) -> bool,
+    editor: fn(Arc<Shared>, String, Arc<AtomicBool>) -> Result<(), String>,
+}
+
+impl Entry {
+    /// A new instance with `state` (the kit's state text; empty for the
+    /// defaults), activated for `rate` and blocks of at most `max_block`.
+    pub fn instantiate(&'static self, state: &str, rate: f32, max_block: usize) -> Box<dyn Slot> {
+        let shared = (self.new_shared)();
+        if !state.is_empty() {
+            (self.load)(&shared, state);
+        }
+        (self.make)(self, shared, rate, max_block)
+    }
+
+    pub fn save(&self, shared: &Shared) -> String {
+        (self.save)(shared)
+    }
+
+    pub fn load(&self, shared: &Shared, state: &str) -> bool {
+        (self.load)(shared, state)
+    }
+
+    /// The default state text.
+    pub fn default_state(&self) -> String {
+        (self.save)(&(self.new_shared)())
+    }
+
+    pub fn instrument(&self) -> bool {
+        self.kind == PluginKind::Instrument
+    }
+
+    /// Run the plugin's own editor window on this thread until it is
+    /// closed or `stop` is set.
+    pub fn run_editor(
+        &self,
+        shared: Arc<Shared>,
+        title: String,
+        stop: Arc<AtomicBool>,
+    ) -> Result<(), String> {
+        (self.editor)(shared, title, stop)
+    }
+
+    /// The index of parameter `key`.
+    pub fn param(&self, key: &str) -> Option<usize> {
+        self.params.iter().position(|p| p.key == key)
+    }
+}
+
+fn make<P: Plugin>(
+    entry: &'static Entry,
+    shared: Arc<Shared>,
+    rate: f32,
+    max_block: usize,
+) -> Box<dyn Slot> {
+    let mut inst = Instance::<P>::new(shared);
+    inst.activate(rate, max_block);
+    Box::new(SlotImpl {
+        inst,
+        entry,
+        sounding: false,
+    })
+}
+
+fn editor<P: Plugin>(
+    shared: Arc<Shared>,
+    title: String,
+    stop: Arc<AtomicBool>,
+) -> Result<(), String> {
+    niruaudio::gui::window::run_app(
+        editor_spec::<P>(),
+        P::info(),
+        P::params(),
+        P::factory_presets(),
+        shared,
+        &title,
+        None,
+        &stop,
+    )
+}
+
+fn entry<P: Plugin>() -> Entry {
+    let spec_logo = P::editor().logo;
+    Entry {
+        slug: P::info().slug,
+        name: spec_logo.unwrap_or(P::info().name),
+        kind: P::kind(),
+        note_output: P::note_output(),
+        note_input: niruaudio::plugin::note_input::<P>(),
+        params: P::params(),
+        description: P::info().description,
+        new_shared: new_shared::<P>,
+        make: make::<P>,
+        save: |s| save_state::<P>(s),
+        load: |s, t| load_state::<P>(s, t),
+        editor: editor::<P>,
+    }
+}
+
+macro_rules! registry {
+    ($($krate:ident :: $ty:ident),* $(,)?) => {
+        fn build() -> Vec<Entry> {
+            vec![$(entry::<$krate::$ty>()),*]
+        }
+    };
+}
+
+registry!(
+    nirudrone::NiruDrone,
+    nirusvartsynth::NiruSvartSynth,
+    nirupulse::NiruPulse,
+    nirusoundscapes::NiruSoundscapes,
+    nirusynth::NiruSynth,
+    niru4tdarkness::Niru4T,
+    nirudamb::NiruDamb,
+    nirukeys::NiruKeys,
+    nirumood::NiruMood,
+    nirubeat::NiruBeat,
+    nirudrums::NiruDrums,
+    nirusample::NiruSample,
+    niruspace::NiruSpace,
+    niruverb::NiruVerb,
+    nirudelay::NiruDelay,
+    nirutape::NiruTape,
+    nirudist::NiruDist,
+    nirudark::NiruDark,
+    nirudecay::NiruDecay,
+    nirufx::NiruFx,
+    nirulofi::NiruLofi,
+    nirushape::NiruShape,
+    nirueq::NiruEq,
+    nirucomp::NiruComp,
+    nirugate::NiruGate,
+    nirustrip::NiruStrip,
+    nirumix::NiruMix,
+    niruvoc::NiruVoc,
+    nirunam::NiruNam,
+    nirutune::NiruTune,
+    nirutuner::NiruTuner,
+    nirurepair::NiruRepair,
+    niruutil::NiruUtil,
+    niruref::NiruRef,
+    nirumaster::NiruMaster,
+    nirumasterlab::NiruMasterLab,
+    niruomen::NiruOmen,
+);
+
+/// Every plugin, instruments first (in the order of the list above).
+pub fn all() -> &'static [Entry] {
+    static ALL: OnceLock<Vec<Entry>> = OnceLock::new();
+    ALL.get_or_init(build)
+}
+
+pub fn find(slug: &str) -> Option<&'static Entry> {
+    all().iter().find(|e| e.slug == slug)
+}
+
+pub fn instruments() -> impl Iterator<Item = &'static Entry> {
+    all().iter().filter(|e| e.instrument())
+}
+
+pub fn effects() -> impl Iterator<Item = &'static Entry> {
+    all().iter().filter(|e| !e.instrument())
+}
+
+/// An open plugin editor window (closed when dropped).
+pub struct EditorHandle {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl EditorHandle {
+    pub fn open(entry: &'static Entry, shared: Arc<Shared>, title: String) -> EditorHandle {
+        let stop = Arc::new(AtomicBool::new(false));
+        let s2 = stop.clone();
+        let thread = std::thread::Builder::new()
+            .name(format!("editor-{}", entry.slug))
+            .spawn(move || {
+                if let Err(e) = entry.run_editor(shared, title, s2.clone()) {
+                    eprintln!("nirudaw: {} editor: {e}", entry.slug);
+                }
+                s2.store(true, Ordering::Release);
+            })
+            .ok();
+        EditorHandle { stop, thread }
+    }
+
+    /// The window was closed.
+    pub fn closed(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for EditorHandle {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_plugin_is_there_once() {
+        let all = all();
+        assert_eq!(all.len(), 37);
+        let mut slugs: Vec<&str> = all.iter().map(|e| e.slug).collect();
+        slugs.sort();
+        slugs.dedup();
+        assert_eq!(slugs.len(), 37);
+        assert!(instruments().count() >= 12);
+        assert!(find("niruomen").unwrap().note_output);
+    }
+
+    #[test]
+    fn every_plugin_runs_and_keeps_its_state() {
+        for e in all() {
+            let mut s = e.instantiate("", 48000.0, 512);
+            let (mut l, mut r) = (vec![0.0f32; 300], vec![0.0f32; 300]);
+            let notes = [Note {
+                offset: 3,
+                kind: niruaudio::plugin::NoteKind::On {
+                    key: 48,
+                    velocity: 0.8,
+                },
+                channel: 0,
+            }];
+            let tr = Transport {
+                playing: true,
+                tempo: 120.0,
+                beats: Some(0.0),
+                tsig: Some((4, 4)),
+                ..Transport::default()
+            };
+            for _ in 0..20 {
+                s.process(&mut l, &mut r, &notes, tr, &[]);
+            }
+            assert!(
+                l.iter().chain(r.iter()).all(|v| v.is_finite()),
+                "{}",
+                e.slug
+            );
+            let st = e.save(s.shared());
+            let t = e.instantiate(&st, 48000.0, 512);
+            assert_eq!(e.save(t.shared()), st, "{}", e.slug);
+        }
+    }
+}

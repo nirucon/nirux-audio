@@ -1,0 +1,1194 @@
+//! Every change to a project is an `Op`. The engine applies it, keeps the
+//! project from before for undo and tells every client; clients apply the
+//! same Op to their copy. Applying is deterministic (new ids come from the
+//! project's counter), so every copy stays the same.
+use crate::model::*;
+use crate::tempo::TempoMap;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackField {
+    Name(String),
+    Color(u8),
+    Gain(f32),
+    Volume(f32),
+    Pan(f32),
+    Mute(bool),
+    Solo(bool),
+    Phase(bool),
+    Arm(bool),
+    Monitor(Monitor),
+    Input(Input),
+    Output(Option<u32>),
+    Height(u16),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MasterField {
+    Volume(f32),
+    Limiter(bool),
+    Ceiling(f32),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Op {
+    /// A new track at `index` (None: the end; busses go after the other
+    /// tracks), with an instrument for instrument tracks.
+    AddTrack {
+        kind: TrackKind,
+        name: String,
+        #[serde(default)]
+        plugin: Option<String>,
+        #[serde(default)]
+        index: Option<usize>,
+    },
+    RemoveTrack {
+        id: u32,
+    },
+    MoveTrack {
+        id: u32,
+        index: usize,
+    },
+    SetTrack {
+        id: u32,
+        field: TrackField,
+    },
+    /// A plugin into track `track` (0: the master) at `index` of the
+    /// effects (None: the end), or as the instrument.
+    AddSlot {
+        track: u32,
+        plugin: String,
+        #[serde(default)]
+        instrument: bool,
+        #[serde(default)]
+        index: Option<usize>,
+        #[serde(default)]
+        state: String,
+    },
+    RemoveSlot {
+        id: u32,
+    },
+    MoveSlot {
+        id: u32,
+        index: usize,
+    },
+    SetSlotState {
+        id: u32,
+        state: String,
+    },
+    BypassSlot {
+        id: u32,
+        on: bool,
+    },
+    AddSend {
+        track: u32,
+        to: u32,
+        level_db: f32,
+        #[serde(default)]
+        pre: bool,
+    },
+    SetSend {
+        track: u32,
+        index: usize,
+        level_db: f32,
+        pre: bool,
+    },
+    RemoveSend {
+        track: u32,
+        index: usize,
+    },
+    /// A new clip (its id is given out here).
+    AddClip {
+        track: u32,
+        clip: Clip,
+    },
+    RemoveClips {
+        ids: Vec<u32>,
+    },
+    /// Move clips by `beats` and by `tracks` places in the track list
+    /// (to a track of the same kind).
+    MoveClips {
+        ids: Vec<u32>,
+        beats: f64,
+        #[serde(default)]
+        tracks: i32,
+    },
+    /// Replace a clip (same id) with new contents.
+    SetClip {
+        clip: Clip,
+    },
+    SplitClips {
+        ids: Vec<u32>,
+        at: f64,
+    },
+    JoinClips {
+        ids: Vec<u32>,
+    },
+    /// Copies right after the selection (by its length).
+    DuplicateClips {
+        ids: Vec<u32>,
+    },
+    /// Add or replace the lane with this target on track `track` (0: the
+    /// master).
+    SetLane {
+        track: u32,
+        lane: Lane,
+    },
+    RemoveLane {
+        track: u32,
+        target: Target,
+    },
+    SetTime {
+        time: Time,
+    },
+    SetParts {
+        parts: Vec<Part>,
+    },
+    SetMarkers {
+        markers: Vec<Marker>,
+    },
+    SetLoop {
+        range: Range,
+    },
+    SetPunch {
+        range: Range,
+    },
+    SetClick {
+        click: Click,
+    },
+    SetMaster {
+        field: MasterField,
+    },
+    SetName {
+        name: String,
+    },
+    SetNotes {
+        notes: String,
+    },
+    /// Several Ops as one undo step.
+    Batch {
+        ops: Vec<Op>,
+    },
+}
+
+impl Op {
+    /// Whether the Op goes on the undo stack (arming, monitoring and
+    /// track heights do not).
+    pub fn undoable(&self) -> bool {
+        !matches!(
+            self,
+            Op::SetTrack {
+                field: TrackField::Arm(_) | TrackField::Monitor(_) | TrackField::Height(_),
+                ..
+            }
+        )
+    }
+
+    /// Ops with the same key in a row (a fader drag) make one undo step.
+    pub fn merge_key(&self) -> Option<String> {
+        match self {
+            Op::SetTrack { id, field } => Some(format!(
+                "track:{id}:{}",
+                match field {
+                    TrackField::Volume(_) => "vol",
+                    TrackField::Pan(_) => "pan",
+                    TrackField::Gain(_) => "gain",
+                    _ => return None,
+                }
+            )),
+            Op::SetSend { track, index, .. } => Some(format!("send:{track}:{index}")),
+            Op::SetSlotState { id, .. } => Some(format!("slot:{id}")),
+            Op::SetMaster {
+                field: MasterField::Volume(_),
+            } => Some("master:vol".into()),
+            Op::SetLane { track, lane } => Some(format!("lane:{track}:{:?}", lane.target)),
+            _ => None,
+        }
+    }
+
+    /// A few words for the status line and the undo history.
+    pub fn describe(&self) -> String {
+        match self {
+            Op::AddTrack { kind, .. } => format!("Add {kind:?} track").to_lowercase(),
+            Op::RemoveTrack { .. } => "Delete track".into(),
+            Op::MoveTrack { .. } => "Move track".into(),
+            Op::SetTrack { field, .. } => match field {
+                TrackField::Name(_) => "Rename track".into(),
+                TrackField::Volume(_) => "Volume".into(),
+                TrackField::Pan(_) => "Pan".into(),
+                TrackField::Mute(_) => "Mute".into(),
+                TrackField::Solo(_) => "Solo".into(),
+                _ => "Track setting".into(),
+            },
+            Op::AddSlot { plugin, .. } => format!("Add {}", plugin.to_uppercase()),
+            Op::RemoveSlot { .. } => "Remove plugin".into(),
+            Op::MoveSlot { .. } => "Move plugin".into(),
+            Op::SetSlotState { .. } => "Plugin settings".into(),
+            Op::BypassSlot { .. } => "Bypass".into(),
+            Op::AddSend { .. } | Op::SetSend { .. } | Op::RemoveSend { .. } => "Send".into(),
+            Op::AddClip { .. } => "Add clip".into(),
+            Op::RemoveClips { .. } => "Delete clips".into(),
+            Op::MoveClips { .. } => "Move clips".into(),
+            Op::SetClip { .. } => "Edit clip".into(),
+            Op::SplitClips { .. } => "Split".into(),
+            Op::JoinClips { .. } => "Join".into(),
+            Op::DuplicateClips { .. } => "Duplicate".into(),
+            Op::SetLane { .. } | Op::RemoveLane { .. } => "Automation".into(),
+            Op::SetTime { .. } => "Tempo and meter".into(),
+            Op::SetParts { .. } => "Parts".into(),
+            Op::SetMarkers { .. } => "Markers".into(),
+            Op::SetLoop { .. } => "Loop".into(),
+            Op::SetPunch { .. } => "Punch".into(),
+            Op::SetClick { .. } => "Click".into(),
+            Op::SetMaster { .. } => "Master".into(),
+            Op::SetName { .. } => "Rename project".into(),
+            Op::SetNotes { .. } => "Project notes".into(),
+            Op::Batch { ops } => ops.first().map(|o| o.describe()).unwrap_or_default(),
+        }
+    }
+}
+
+fn track_mut(p: &mut Project, id: u32) -> Result<&mut Track, String> {
+    p.track_mut(id).ok_or_else(|| format!("no track {id}"))
+}
+
+/// Apply `op` to `p`. On an error `p` may be partly changed: callers keep
+/// the project from before (the engine applies to a copy).
+pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
+    match op {
+        Op::AddTrack {
+            kind,
+            name,
+            plugin,
+            index,
+        } => {
+            let id = p.new_id();
+            let mut t = Track::new(id, name, *kind);
+            if *kind == TrackKind::Instrument {
+                let plugin = plugin.clone().unwrap_or_else(|| "nirusynth".into());
+                t.instrument = Some(Slot {
+                    id: p.new_id(),
+                    plugin,
+                    state: String::new(),
+                    bypass: false,
+                });
+            } else if let Some(fx) = plugin {
+                t.fx.push(Slot {
+                    id: p.new_id(),
+                    plugin: fx.clone(),
+                    state: String::new(),
+                    bypass: false,
+                });
+            }
+            let at = match index {
+                Some(i) => (*i).min(p.tracks.len()),
+                None if *kind == TrackKind::Bus => p.tracks.len(),
+                None => p
+                    .tracks
+                    .iter()
+                    .position(|t| t.kind == TrackKind::Bus)
+                    .unwrap_or(p.tracks.len()),
+            };
+            p.tracks.insert(at, Arc::new(t));
+        }
+        Op::RemoveTrack { id } => {
+            let i = p.track_index(*id).ok_or("no such track")?;
+            p.tracks.remove(i);
+            // Nothing may send or play into a bus that is gone.
+            for t in p.tracks.iter_mut() {
+                if t.sends.iter().any(|s| s.to == *id) || t.output == Some(*id) {
+                    let t = Arc::make_mut(t);
+                    t.sends.retain(|s| s.to != *id);
+                    if t.output == Some(*id) {
+                        t.output = None;
+                    }
+                }
+            }
+        }
+        Op::MoveTrack { id, index } => {
+            let i = p.track_index(*id).ok_or("no such track")?;
+            let t = p.tracks.remove(i);
+            let at = (*index).min(p.tracks.len());
+            p.tracks.insert(at, t);
+        }
+        Op::SetTrack { id, field } => {
+            let bus_ok = |p: &Project, to: u32| {
+                p.track(to).is_some_and(|b| b.kind == TrackKind::Bus) && to != *id
+            };
+            if let TrackField::Output(Some(to)) = field {
+                if !bus_ok(p, *to) {
+                    return Err("the output must be another bus".into());
+                }
+            }
+            let t = track_mut(p, *id)?;
+            match field.clone() {
+                TrackField::Name(v) => t.name = v,
+                TrackField::Color(v) => t.color = v,
+                TrackField::Gain(v) => t.gain_db = v.clamp(-24.0, 24.0),
+                TrackField::Volume(v) => t.volume_db = v.clamp(-144.0, 12.0),
+                TrackField::Pan(v) => t.pan = v.clamp(-1.0, 1.0),
+                TrackField::Mute(v) => t.mute = v,
+                TrackField::Solo(v) => t.solo = v,
+                TrackField::Phase(v) => t.phase = v,
+                TrackField::Arm(v) => t.arm = v && t.kind != TrackKind::Bus,
+                TrackField::Monitor(v) => t.monitor = v,
+                TrackField::Input(v) => t.input = v,
+                TrackField::Output(v) => t.output = v,
+                TrackField::Height(v) => t.height = v.clamp(24, 400),
+            }
+            if matches!(field, TrackField::Output(_)) && has_cycle(p) {
+                return Err("that would make a loop of busses".into());
+            }
+        }
+        Op::AddSlot {
+            track,
+            plugin,
+            instrument,
+            index,
+            state,
+        } => {
+            if crate::plugins::find(plugin).is_none() {
+                return Err(format!("no plugin {plugin}"));
+            }
+            let id = p.new_id();
+            let slot = Slot {
+                id,
+                plugin: plugin.clone(),
+                state: state.clone(),
+                bypass: false,
+            };
+            if *track == 0 {
+                let at = index.unwrap_or(p.master.fx.len()).min(p.master.fx.len());
+                p.master.fx.insert(at, slot);
+            } else {
+                let t = track_mut(p, *track)?;
+                if *instrument {
+                    if t.kind != TrackKind::Instrument {
+                        return Err("only instrument tracks have an instrument".into());
+                    }
+                    t.instrument = Some(slot);
+                } else {
+                    let at = index.unwrap_or(t.fx.len()).min(t.fx.len());
+                    t.fx.insert(at, slot);
+                }
+            }
+        }
+        Op::RemoveSlot { id } => {
+            if let Some(i) = p.master.fx.iter().position(|s| s.id == *id) {
+                p.master.fx.remove(i);
+            } else {
+                let tid = p.slot_track(*id).ok_or("no such plugin")?.id;
+                let t = track_mut(p, tid)?;
+                if t.instrument.as_ref().is_some_and(|s| s.id == *id) {
+                    t.instrument = None;
+                }
+                t.fx.retain(|s| s.id != *id);
+                t.automation
+                    .retain(|l| !matches!(&l.target, Target::Param(s, _) if s == id));
+            }
+            p.master
+                .automation
+                .retain(|l| !matches!(&l.target, Target::Param(s, _) if s == id));
+        }
+        Op::MoveSlot { id, index } => {
+            let list: &mut Vec<Slot> = if p.master.fx.iter().any(|s| s.id == *id) {
+                &mut p.master.fx
+            } else {
+                let tid = p.slot_track(*id).ok_or("no such plugin")?.id;
+                &mut track_mut(p, tid)?.fx
+            };
+            let i = list
+                .iter()
+                .position(|s| s.id == *id)
+                .ok_or("an instrument does not move")?;
+            let s = list.remove(i);
+            let at = (*index).min(list.len());
+            list.insert(at, s);
+        }
+        Op::SetSlotState { id, state } => {
+            p.slot_mut(*id).ok_or("no such plugin")?.state = state.clone();
+        }
+        Op::BypassSlot { id, on } => {
+            p.slot_mut(*id).ok_or("no such plugin")?.bypass = *on;
+        }
+        Op::AddSend {
+            track,
+            to,
+            level_db,
+            pre,
+        } => {
+            if !p
+                .track(*to)
+                .is_some_and(|b| b.kind == TrackKind::Bus && b.id != *track)
+            {
+                return Err("a send goes to another bus".into());
+            }
+            let t = track_mut(p, *track)?;
+            if t.sends.iter().any(|s| s.to == *to) {
+                return Err("that send is there already".into());
+            }
+            t.sends.push(Send {
+                to: *to,
+                level_db: *level_db,
+                pre: *pre,
+            });
+            if has_cycle(p) {
+                return Err("that would make a loop of busses".into());
+            }
+        }
+        Op::SetSend {
+            track,
+            index,
+            level_db,
+            pre,
+        } => {
+            let t = track_mut(p, *track)?;
+            let s = t.sends.get_mut(*index).ok_or("no such send")?;
+            s.level_db = level_db.clamp(-144.0, 6.0);
+            s.pre = *pre;
+        }
+        Op::RemoveSend { track, index } => {
+            let t = track_mut(p, *track)?;
+            if *index >= t.sends.len() {
+                return Err("no such send".into());
+            }
+            t.sends.remove(*index);
+            t.automation.retain(|l| l.target != Target::Send(*index));
+            for l in t.automation.iter_mut() {
+                if let Target::Send(i) = &mut l.target {
+                    if *i > *index {
+                        *i -= 1;
+                    }
+                }
+            }
+        }
+        Op::AddClip { track, clip } => {
+            let id = p.new_id();
+            let t = track_mut(p, *track)?;
+            if t.kind == TrackKind::Bus {
+                return Err("busses have no clips".into());
+            }
+            let mut c = clip.clone();
+            c.id = id;
+            insert_sorted(t, c);
+        }
+        Op::RemoveClips { ids } => {
+            for t in p.tracks.iter_mut() {
+                if t.clips.iter().any(|c| ids.contains(&c.id)) {
+                    Arc::make_mut(t).clips.retain(|c| !ids.contains(&c.id));
+                }
+            }
+        }
+        Op::MoveClips { ids, beats, tracks } => {
+            let mut moved: Vec<(usize, Clip)> = Vec::new();
+            for (ti, t) in p.tracks.iter_mut().enumerate() {
+                if t.clips.iter().any(|c| ids.contains(&c.id)) {
+                    let t = Arc::make_mut(t);
+                    let mut keep = Vec::with_capacity(t.clips.len());
+                    for c in t.clips.drain(..) {
+                        if ids.contains(&c.id) {
+                            moved.push((ti, (*c).clone()));
+                        } else {
+                            keep.push(c);
+                        }
+                    }
+                    t.clips = keep;
+                }
+            }
+            for (ti, mut c) in moved {
+                c.start = (c.start + beats).max(0.0);
+                let from_kind = p.tracks[ti].kind;
+                let want = ti as i64 + *tracks as i64;
+                // The nearest track of a fitting kind in that direction.
+                let to = if want >= 0 && (want as usize) < p.tracks.len() {
+                    let w = want as usize;
+                    let fits = |k: TrackKind| {
+                        k != TrackKind::Bus
+                            && (k == from_kind || (c.is_midi() == (k == TrackKind::Instrument)))
+                    };
+                    if fits(p.tracks[w].kind) {
+                        w
+                    } else {
+                        ti
+                    }
+                } else {
+                    ti
+                };
+                insert_sorted(Arc::make_mut(&mut p.tracks[to]), c);
+            }
+        }
+        Op::SetClip { clip } => {
+            let tid = p.find_clip(clip.id).ok_or("no such clip")?.0.id;
+            let t = track_mut(p, tid)?;
+            t.clips.retain(|c| c.id != clip.id);
+            let mut c = clip.clone();
+            c.start = c.start.max(0.0);
+            if let Some(m) = c.midi_mut() {
+                m.sort();
+            }
+            insert_sorted(t, c);
+        }
+        Op::SplitClips { ids, at } => {
+            let tm = TempoMap::new(&p.time, p.sample_rate);
+            let mut new_ids: Vec<u32> = Vec::new();
+            for t in 0..p.tracks.len() {
+                let hits: Vec<Arc<Clip>> = p.tracks[t]
+                    .clips
+                    .iter()
+                    .filter(|c| ids.contains(&c.id) && c.start < *at && clip_end(c, &tm) > *at)
+                    .cloned()
+                    .collect();
+                for c in hits {
+                    let rid = p.new_id();
+                    new_ids.push(rid);
+                    let (l, r) = split_clip(&c, *at, rid, &tm);
+                    let tr = Arc::make_mut(&mut p.tracks[t]);
+                    tr.clips.retain(|x| x.id != c.id);
+                    insert_sorted(tr, l);
+                    insert_sorted(tr, r);
+                }
+            }
+        }
+        Op::JoinClips { ids } => {
+            for t in p.tracks.iter_mut() {
+                let mut sel: Vec<Arc<Clip>> = t
+                    .clips
+                    .iter()
+                    .filter(|c| ids.contains(&c.id) && c.is_midi())
+                    .cloned()
+                    .collect();
+                if sel.len() < 2 {
+                    continue;
+                }
+                sel.sort_by(|a, b| a.start.total_cmp(&b.start));
+                let start = sel[0].start;
+                let mut end = start;
+                let mut take = MidiTake::default();
+                for c in &sel {
+                    if let ClipData::Midi { len, .. } = &c.data {
+                        end = end.max(c.start + len);
+                    }
+                    if let Some(m) = c.midi() {
+                        let off = c.start - start;
+                        take.notes
+                            .extend(m.notes.iter().map(|n| Note(n.0 + off, n.1, n.2, n.3, n.4)));
+                        for l in &m.cc {
+                            let dst = take.lane_mut(l.cc);
+                            dst.points
+                                .extend(l.points.iter().map(|&(b, v)| (b + off, v)));
+                        }
+                    }
+                }
+                take.sort();
+                let joined = Clip {
+                    id: sel[0].id,
+                    start,
+                    name: sel[0].name.clone(),
+                    mute: false,
+                    take: 0,
+                    data: ClipData::Midi {
+                        len: end - start,
+                        takes: vec![take],
+                    },
+                };
+                let t = Arc::make_mut(t);
+                t.clips.retain(|c| !sel.iter().any(|s| s.id == c.id));
+                insert_sorted(t, joined);
+            }
+        }
+        Op::DuplicateClips { ids } => {
+            let tm = TempoMap::new(&p.time, p.sample_rate);
+            let all: Vec<(u32, Arc<Clip>)> = p
+                .tracks
+                .iter()
+                .flat_map(|t| {
+                    t.clips
+                        .iter()
+                        .filter(|c| ids.contains(&c.id))
+                        .map(move |c| (t.id, c.clone()))
+                })
+                .collect();
+            if all.is_empty() {
+                return Ok(());
+            }
+            let start = all.iter().map(|(_, c)| c.start).fold(f64::MAX, f64::min);
+            let end = all
+                .iter()
+                .map(|(_, c)| clip_end(c, &tm))
+                .fold(f64::MIN, f64::max);
+            // Whole bars in bar mode, so copies stay on the grid.
+            let mut len = end - start;
+            if !tm.free {
+                let bl = tm.bar_len(start);
+                len = (len / bl).ceil().max(1.0) * bl;
+            }
+            for (tid, c) in all {
+                let mut d = (*c).clone();
+                d.id = p.new_id();
+                d.start += len;
+                insert_sorted(track_mut(p, tid)?, d);
+            }
+        }
+        Op::SetLane { track, lane } => {
+            let mut lane = lane.clone();
+            lane.points.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let list = if *track == 0 {
+                &mut p.master.automation
+            } else {
+                &mut track_mut(p, *track)?.automation
+            };
+            match list.iter_mut().find(|l| l.target == lane.target) {
+                Some(l) => *l = lane,
+                None => list.push(lane),
+            }
+        }
+        Op::RemoveLane { track, target } => {
+            let list = if *track == 0 {
+                &mut p.master.automation
+            } else {
+                &mut track_mut(p, *track)?.automation
+            };
+            list.retain(|l| &l.target != target);
+        }
+        Op::SetTime { time } => {
+            if time.tempo.is_empty() {
+                return Err("a tempo is needed".into());
+            }
+            p.time = time.clone();
+        }
+        Op::SetParts { parts } => {
+            let mut parts = parts.clone();
+            for part in parts.iter_mut() {
+                if part.id == 0 {
+                    part.id = p.new_id();
+                }
+                if part.end < part.start {
+                    std::mem::swap(&mut part.start, &mut part.end);
+                }
+            }
+            parts.sort_by(|a, b| a.start.total_cmp(&b.start));
+            p.parts = parts;
+        }
+        Op::SetMarkers { markers } => {
+            let mut markers = markers.clone();
+            for m in markers.iter_mut() {
+                if m.id == 0 {
+                    m.id = p.new_id();
+                }
+            }
+            markers.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+            p.markers = markers;
+        }
+        Op::SetLoop { range } => p.looping = *range,
+        Op::SetPunch { range } => p.punch = *range,
+        Op::SetClick { click } => p.click = click.clone(),
+        Op::SetMaster { field } => match field {
+            MasterField::Volume(v) => p.master.volume_db = v.clamp(-144.0, 12.0),
+            MasterField::Limiter(v) => p.master.limiter = *v,
+            MasterField::Ceiling(v) => p.master.ceiling_db = v.clamp(-12.0, 0.0),
+        },
+        Op::SetName { name } => p.name = name.clone(),
+        Op::SetNotes { notes } => p.notes = notes.clone(),
+        Op::Batch { ops } => {
+            for o in ops {
+                apply(p, o)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn insert_sorted(t: &mut Track, c: Clip) {
+    let at = t.clips.partition_point(|x| x.start <= c.start);
+    t.clips.insert(at, Arc::new(c));
+}
+
+/// A clip cut in two at `at` (absolute beats); the right half gets `rid`.
+pub fn split_clip(c: &Clip, at: f64, rid: u32, tm: &TempoMap) -> (Clip, Clip) {
+    let mut l = c.clone();
+    let mut r = c.clone();
+    r.id = rid;
+    r.start = at;
+    let off = at - c.start;
+    match (&mut l.data, &mut r.data) {
+        (ClipData::Midi { len: ll, takes: lt }, ClipData::Midi { len: rl, takes: rt }) => {
+            *rl = (*ll - off).max(0.0);
+            *ll = off;
+            for t in lt.iter_mut() {
+                t.notes.retain(|n| n.0 < off);
+                for n in t.notes.iter_mut() {
+                    n.1 = n.1.min(off - n.0);
+                }
+                for lane in t.cc.iter_mut() {
+                    lane.points.retain(|p| p.0 < off);
+                }
+            }
+            for t in rt.iter_mut() {
+                // The value a controller had at the cut carries on.
+                for lane in t.cc.iter_mut() {
+                    let before = lane.points.iter().rev().find(|p| p.0 < off).map(|p| p.1);
+                    lane.points.retain(|p| p.0 >= off);
+                    for p in lane.points.iter_mut() {
+                        p.0 -= off;
+                    }
+                    if let Some(v) = before {
+                        if lane.points.first().is_none_or(|p| p.0 > 0.0) {
+                            lane.points.insert(0, (0.0, v));
+                        }
+                    }
+                }
+                t.notes.retain(|n| n.0 >= off);
+                for n in t.notes.iter_mut() {
+                    n.0 -= off;
+                }
+            }
+        }
+        (
+            ClipData::Audio {
+                frames: lf,
+                takes: lt,
+                fade_out: lfo,
+                ..
+            },
+            ClipData::Audio {
+                frames: rf,
+                takes: rt,
+                fade_in: rfi,
+                ..
+            },
+        ) => {
+            let cut = (tm.beat_to_sample(at) - tm.beat_to_sample(c.start))
+                .round()
+                .max(0.0) as u64;
+            let cut = cut.min(*lf);
+            *rf = *lf - cut;
+            *lf = cut;
+            *lfo = 0;
+            *rfi = 0;
+            let _ = lt;
+            for t in rt.iter_mut() {
+                t.src += cut;
+            }
+        }
+        _ => {}
+    }
+    (l, r)
+}
+
+/// Whether busses play into each other in a circle.
+pub fn has_cycle(p: &Project) -> bool {
+    let n = p.tracks.len();
+    let idx = |id: u32| p.tracks.iter().position(|t| t.id == id);
+    let edges: Vec<Vec<usize>> = p
+        .tracks
+        .iter()
+        .map(|t| {
+            t.sends
+                .iter()
+                .filter_map(|s| idx(s.to))
+                .chain(t.output.and_then(idx))
+                .collect()
+        })
+        .collect();
+    // 0 new, 1 on the path, 2 done.
+    let mut state = vec![0u8; n];
+    fn visit(i: usize, e: &[Vec<usize>], s: &mut [u8]) -> bool {
+        if s[i] == 1 {
+            return true;
+        }
+        if s[i] == 2 {
+            return false;
+        }
+        s[i] = 1;
+        for &j in &e[i] {
+            if visit(j, e, s) {
+                return true;
+            }
+        }
+        s[i] = 2;
+        false
+    }
+    (0..n).any(|i| visit(i, &edges, &mut state))
+}
+
+/// The undo history: whole projects (cheap, see `model`).
+pub struct History {
+    undo: Vec<(Project, String, Option<String>, std::time::Instant)>,
+    redo: Vec<(Project, String)>,
+    pub limit: usize,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        History {
+            undo: Vec::new(),
+            redo: Vec::new(),
+            limit: 500,
+        }
+    }
+}
+
+impl History {
+    /// Apply `op` to `p`, keeping the project from before. On an error
+    /// `p` is unchanged.
+    pub fn apply(&mut self, p: &mut Project, op: &Op) -> Result<(), String> {
+        let before = p.clone();
+        if let Err(e) = apply(p, op) {
+            *p = before;
+            return Err(e);
+        }
+        if !op.undoable() {
+            return Ok(());
+        }
+        let key = op.merge_key();
+        let now = std::time::Instant::now();
+        let merges = key.is_some()
+            && self.undo.last().is_some_and(|(_, _, k, t)| {
+                *k == key && now.duration_since(*t) < std::time::Duration::from_millis(1500)
+            });
+        if merges {
+            if let Some(last) = self.undo.last_mut() {
+                last.3 = now;
+            }
+        } else {
+            self.undo.push((before, op.describe(), key, now));
+            if self.undo.len() > self.limit {
+                self.undo.remove(0);
+            }
+        }
+        self.redo.clear();
+        Ok(())
+    }
+
+    /// Undo one step; returns what was undone.
+    pub fn undo(&mut self, p: &mut Project) -> Option<String> {
+        let (before, what, _, _) = self.undo.pop()?;
+        let now = std::mem::replace(p, before);
+        self.redo.push((now, what.clone()));
+        Some(what)
+    }
+
+    pub fn redo(&mut self, p: &mut Project) -> Option<String> {
+        let (after, what) = self.redo.pop()?;
+        let now = std::mem::replace(p, after);
+        self.undo
+            .push((now, what.clone(), None, std::time::Instant::now()));
+        Some(what)
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// Break merging: the next Op is a step of its own.
+    pub fn seal(&mut self) {
+        if let Some(last) = self.undo.last_mut() {
+            last.2 = None;
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn midi_clip(start: f64, len: f64, notes: Vec<Note>) -> Clip {
+        Clip {
+            id: 0,
+            start,
+            name: String::new(),
+            mute: false,
+            take: 0,
+            data: ClipData::Midi {
+                len,
+                takes: vec![MidiTake { notes, cc: vec![] }],
+            },
+        }
+    }
+
+    fn project() -> Project {
+        let mut p = Project::new("t");
+        let mut h = History::default();
+        for op in [
+            Op::AddTrack {
+                kind: TrackKind::Instrument,
+                name: "A".into(),
+                plugin: Some("nirusynth".into()),
+                index: None,
+            },
+            Op::AddTrack {
+                kind: TrackKind::Bus,
+                name: "ROOM".into(),
+                plugin: Some("niruverb".into()),
+                index: None,
+            },
+        ] {
+            h.apply(&mut p, &op).unwrap();
+        }
+        p
+    }
+
+    /// One example of every Op kind, applied, undone and redone.
+    #[test]
+    fn every_op_undoes_and_redoes() {
+        let mut p = project();
+        let a = p.tracks[0].id;
+        let bus = p.tracks[1].id;
+        let ops = vec![
+            Op::AddTrack {
+                kind: TrackKind::Audio,
+                name: "Mic".into(),
+                plugin: None,
+                index: Some(1),
+            },
+            Op::SetTrack {
+                id: a,
+                field: TrackField::Volume(-6.0),
+            },
+            Op::SetTrack {
+                id: a,
+                field: TrackField::Name("Lead".into()),
+            },
+            Op::AddSlot {
+                track: a,
+                plugin: "nirutape".into(),
+                instrument: false,
+                index: None,
+                state: String::new(),
+            },
+            Op::AddSend {
+                track: a,
+                to: bus,
+                level_db: -10.0,
+                pre: false,
+            },
+            Op::SetSend {
+                track: a,
+                index: 0,
+                level_db: -3.0,
+                pre: true,
+            },
+            Op::AddClip {
+                track: a,
+                clip: midi_clip(0.0, 8.0, vec![Note(0.0, 6.0, 60, 100, 0)]),
+            },
+            Op::SetLane {
+                track: a,
+                lane: Lane {
+                    target: Target::Volume,
+                    points: vec![(4.0, -3.0), (0.0, 0.0)],
+                    on: true,
+                },
+            },
+            Op::SetTime {
+                time: Time {
+                    mode: TimeMode::Bars,
+                    tempo: vec![TempoPoint {
+                        beat: 0.0,
+                        bpm: 90.0,
+                    }],
+                    meter: vec![],
+                },
+            },
+            Op::SetParts {
+                parts: vec![Part {
+                    id: 0,
+                    name: "INTRO".into(),
+                    start: 0.0,
+                    end: 16.0,
+                    hold: true,
+                    change: Change::Bar,
+                    fade_ms: 0,
+                    color: 0,
+                }],
+            },
+            Op::SetLoop {
+                range: Range {
+                    on: true,
+                    start: 0.0,
+                    end: 8.0,
+                },
+            },
+            Op::SetClick {
+                click: Click {
+                    on: true,
+                    ..Click::default()
+                },
+            },
+            Op::SetMaster {
+                field: MasterField::Ceiling(-2.0),
+            },
+            Op::SetName { name: "x".into() },
+        ];
+        let mut h = History::default();
+        let mut states = vec![p.clone()];
+        for op in &ops {
+            h.apply(&mut p, op)
+                .unwrap_or_else(|e| panic!("{op:?}: {e}"));
+            h.seal();
+            states.push(p.clone());
+        }
+        // Clip ops on the clip just made.
+        let clip = p.tracks.iter().find(|t| t.id == a).unwrap().clips[0].id;
+        for op in [
+            Op::SplitClips {
+                ids: vec![clip],
+                at: 4.0,
+            },
+            Op::MoveClips {
+                ids: vec![clip],
+                beats: 1.0,
+                tracks: 0,
+            },
+            Op::DuplicateClips { ids: vec![clip] },
+            Op::RemoveClips { ids: vec![clip] },
+        ] {
+            h.apply(&mut p, &op).unwrap();
+            states.push(p.clone());
+        }
+        let slot = p.track(a).unwrap().fx[0].id;
+        for op in [
+            Op::SetSlotState {
+                id: slot,
+                state: "x".into(),
+            },
+            Op::BypassSlot { id: slot, on: true },
+            Op::RemoveSlot { id: slot },
+            Op::RemoveSend { track: a, index: 0 },
+            Op::RemoveLane {
+                track: a,
+                target: Target::Volume,
+            },
+            Op::MoveTrack { id: a, index: 2 },
+            Op::RemoveTrack { id: bus },
+        ] {
+            h.apply(&mut p, &op).unwrap();
+            h.seal();
+            states.push(p.clone());
+        }
+        let n = states.len();
+        for i in (0..n - 1).rev() {
+            assert!(h.undo(&mut p).is_some());
+            assert_eq!(p, states[i], "undo to step {i}");
+        }
+        assert!(h.undo(&mut p).is_none());
+        for (i, s) in states.iter().enumerate().skip(1) {
+            assert!(h.redo(&mut p).is_some());
+            assert_eq!(&p, s, "redo to step {i}");
+        }
+    }
+
+    #[test]
+    fn a_fader_drag_is_one_step() {
+        let mut p = project();
+        let a = p.tracks[0].id;
+        let mut h = History::default();
+        for v in 0..20 {
+            h.apply(
+                &mut p,
+                &Op::SetTrack {
+                    id: a,
+                    field: TrackField::Volume(-(v as f32)),
+                },
+            )
+            .unwrap();
+        }
+        h.undo(&mut p);
+        assert_eq!(p.track(a).unwrap().volume_db, 0.0);
+        assert!(!h.can_undo());
+    }
+
+    #[test]
+    fn split_keeps_notes_and_controllers() {
+        let tm = TempoMap::new(&Time::default(), 48000);
+        let mut c = midi_clip(
+            2.0,
+            8.0,
+            vec![Note(0.0, 3.0, 60, 100, 0), Note(4.0, 1.0, 62, 90, 0)],
+        );
+        c.midi_mut().unwrap().cc.push(CcLane {
+            cc: 1,
+            points: vec![(0.0, 0.1), (3.0, 0.5), (6.0, 0.9)],
+        });
+        let (l, r) = split_clip(&c, 5.0, 99, &tm);
+        assert_eq!(l.midi().unwrap().notes, vec![Note(0.0, 3.0, 60, 100, 0)]);
+        assert_eq!(r.start, 5.0);
+        assert_eq!(r.midi().unwrap().notes, vec![Note(1.0, 1.0, 62, 90, 0)]);
+        assert_eq!(r.midi().unwrap().cc[0].points, vec![(0.0, 0.5), (3.0, 0.9)]);
+        // An audio clip at 120 BPM: a beat is 24000 frames.
+        let a = Clip {
+            id: 1,
+            start: 0.0,
+            name: String::new(),
+            mute: false,
+            take: 0,
+            data: ClipData::Audio {
+                frames: 96000,
+                takes: vec![AudioTake {
+                    file: "media/a.wav".into(),
+                    src: 10,
+                }],
+                fade_in: 0,
+                fade_out: 0,
+                gain_db: 0.0,
+            },
+        };
+        let (l, r) = split_clip(&a, 1.0, 2, &tm);
+        assert!(matches!(l.data, ClipData::Audio { frames: 24000, .. }));
+        assert!(matches!(r.data, ClipData::Audio { frames: 72000, .. }));
+        assert_eq!(r.audio().unwrap().src, 24010);
+    }
+
+    #[test]
+    fn busses_never_loop() {
+        let mut p = project();
+        let mut h = History::default();
+        h.apply(
+            &mut p,
+            &Op::AddTrack {
+                kind: TrackKind::Bus,
+                name: "B2".into(),
+                plugin: None,
+                index: None,
+            },
+        )
+        .unwrap();
+        let (b1, b2) = (p.tracks[1].id, p.tracks[2].id);
+        h.apply(
+            &mut p,
+            &Op::AddSend {
+                track: b1,
+                to: b2,
+                level_db: 0.0,
+                pre: false,
+            },
+        )
+        .unwrap();
+        let before = p.clone();
+        assert!(h
+            .apply(
+                &mut p,
+                &Op::AddSend {
+                    track: b2,
+                    to: b1,
+                    level_db: 0.0,
+                    pre: false
+                }
+            )
+            .is_err());
+        assert_eq!(p, before);
+    }
+}

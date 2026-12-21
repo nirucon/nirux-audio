@@ -1,0 +1,761 @@
+//! The project: everything NIRUDAW saves. Time is in beats (quarter
+//! notes) everywhere; see `tempo` for bars and samples. Tracks and clips
+//! sit behind `Arc` so that keeping old versions for undo costs pointers,
+//! not copies (`Arc::make_mut` clones only what an edit touches).
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+pub const FORMAT: &str = "nirudaw-project 1";
+
+/// A note: start (beats from the clip start), length (beats), key,
+/// velocity 1..127, channel 0..15.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Note(pub f64, pub f64, pub u8, pub u8, #[serde(default)] pub u8);
+
+impl Note {
+    pub fn start(&self) -> f64 {
+        self.0
+    }
+    pub fn len(&self) -> f64 {
+        self.1
+    }
+    pub fn end(&self) -> f64 {
+        self.0 + self.1
+    }
+    pub fn key(&self) -> u8 {
+        self.2
+    }
+    pub fn vel(&self) -> u8 {
+        self.3
+    }
+    pub fn ch(&self) -> u8 {
+        self.4
+    }
+}
+
+/// A controller lane of a MIDI clip: `cc` is 0..127, 128 pitch bend
+/// (values -1..1), 129 channel pressure. Points are (beat from the clip
+/// start, value 0..1) in time order; the value holds until the next point
+/// (MIDI controllers are steps; lines drawn in the editor become many
+/// points).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CcLane {
+    pub cc: u8,
+    pub points: Vec<(f64, f32)>,
+}
+
+pub const CC_PITCHBEND: u8 = 128;
+pub const CC_PRESSURE: u8 = 129;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MidiTake {
+    pub notes: Vec<Note>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cc: Vec<CcLane>,
+}
+
+impl MidiTake {
+    pub fn sort(&mut self) {
+        self.notes
+            .sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
+        for l in &mut self.cc {
+            l.points.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
+    }
+    pub fn lane(&self, cc: u8) -> Option<&CcLane> {
+        self.cc.iter().find(|l| l.cc == cc)
+    }
+    pub fn lane_mut(&mut self, cc: u8) -> &mut CcLane {
+        if let Some(i) = self.cc.iter().position(|l| l.cc == cc) {
+            &mut self.cc[i]
+        } else {
+            self.cc.push(CcLane {
+                cc,
+                points: Vec::new(),
+            });
+            self.cc.last_mut().unwrap()
+        }
+    }
+}
+
+/// An audio source: a file in the project's media folder and the first
+/// frame used.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AudioTake {
+    /// Relative to the project folder ("media/rec-001.wav").
+    pub file: String,
+    /// First frame in the file.
+    pub src: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ClipData {
+    Midi {
+        /// Length in beats.
+        len: f64,
+        takes: Vec<MidiTake>,
+    },
+    Audio {
+        /// Length in frames (audio keeps its length in time).
+        frames: u64,
+        takes: Vec<AudioTake>,
+        #[serde(default)]
+        fade_in: u64,
+        #[serde(default)]
+        fade_out: u64,
+        #[serde(default)]
+        gain_db: f32,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Clip {
+    pub id: u32,
+    /// Start in beats.
+    pub start: f64,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub mute: bool,
+    /// The take that plays.
+    #[serde(default)]
+    pub take: usize,
+    pub data: ClipData,
+}
+
+impl Clip {
+    pub fn is_midi(&self) -> bool {
+        matches!(self.data, ClipData::Midi { .. })
+    }
+    pub fn takes(&self) -> usize {
+        match &self.data {
+            ClipData::Midi { takes, .. } => takes.len(),
+            ClipData::Audio { takes, .. } => takes.len(),
+        }
+    }
+    pub fn midi(&self) -> Option<&MidiTake> {
+        match &self.data {
+            ClipData::Midi { takes, .. } => takes.get(self.take).or(takes.first()),
+            _ => None,
+        }
+    }
+    pub fn midi_mut(&mut self) -> Option<&mut MidiTake> {
+        let t = self.take;
+        match &mut self.data {
+            ClipData::Midi { takes, .. } => {
+                if takes.is_empty() {
+                    takes.push(MidiTake::default());
+                }
+                let i = t.min(takes.len() - 1);
+                takes.get_mut(i)
+            }
+            _ => None,
+        }
+    }
+    pub fn audio(&self) -> Option<&AudioTake> {
+        match &self.data {
+            ClipData::Audio { takes, .. } => takes.get(self.take).or(takes.first()),
+            _ => None,
+        }
+    }
+}
+
+/// A plugin in a track: an instrument or an effect.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Slot {
+    pub id: u32,
+    /// The plugin's slug ("nirudrone").
+    pub plugin: String,
+    /// The kit's state text (`niruaudio::plugin::save_state`); empty for
+    /// the plugin's defaults.
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub bypass: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TrackKind {
+    Instrument,
+    Audio,
+    Bus,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Monitor {
+    /// On while the track is armed.
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Send {
+    /// The bus track's id.
+    pub to: u32,
+    pub level_db: f32,
+    #[serde(default)]
+    pub pre: bool,
+}
+
+/// What an automation lane moves.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Target {
+    /// The fader, in dB.
+    Volume,
+    /// -1..1.
+    Pan,
+    /// The level of send `i`, in dB.
+    Send(usize),
+    /// A plugin parameter: the slot id and the parameter key; the value
+    /// is the parameter's plain value.
+    Param(u32, String),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Lane {
+    pub target: Target,
+    /// (beat, value) in time order, joined by straight lines.
+    pub points: Vec<(f64, f32)>,
+    /// A lane that is off keeps its points and moves nothing.
+    #[serde(default = "yes")]
+    pub on: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Lane {
+    /// The value at `beat` (None without points).
+    pub fn value_at(&self, beat: f64) -> Option<f32> {
+        value_at(&self.points, beat)
+    }
+}
+
+/// Linear interpolation over (beat, value) points; before the first and
+/// after the last point the end values hold.
+pub fn value_at(points: &[(f64, f32)], beat: f64) -> Option<f32> {
+    let first = points.first()?;
+    if beat <= first.0 {
+        return Some(first.1);
+    }
+    let i = points.partition_point(|p| p.0 <= beat);
+    if i >= points.len() {
+        return Some(points[points.len() - 1].1);
+    }
+    let (a, b) = (points[i - 1], points[i]);
+    let span = b.0 - a.0;
+    if span <= 0.0 {
+        return Some(b.1);
+    }
+    let t = ((beat - a.0) / span) as f32;
+    Some(a.1 + (b.1 - a.1) * t)
+}
+
+/// Where a track's audio input comes from: device input channels (one for
+/// mono, two for stereo).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Input {
+    #[serde(default)]
+    pub audio: Vec<u16>,
+}
+
+impl Default for Input {
+    fn default() -> Self {
+        Input { audio: vec![0] }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Track {
+    pub id: u32,
+    pub name: String,
+    pub kind: TrackKind,
+    #[serde(default)]
+    pub color: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instrument: Option<Slot>,
+    #[serde(default)]
+    pub fx: Vec<Slot>,
+    #[serde(default)]
+    pub input: Input,
+    #[serde(default)]
+    pub gain_db: f32,
+    #[serde(default)]
+    pub volume_db: f32,
+    #[serde(default)]
+    pub pan: f32,
+    #[serde(default)]
+    pub mute: bool,
+    #[serde(default)]
+    pub solo: bool,
+    #[serde(default)]
+    pub phase: bool,
+    #[serde(default)]
+    pub sends: Vec<Send>,
+    /// A bus to play into instead of the master.
+    #[serde(default)]
+    pub output: Option<u32>,
+    #[serde(default)]
+    pub arm: bool,
+    #[serde(default)]
+    pub monitor: Monitor,
+    #[serde(default)]
+    pub clips: Vec<Arc<Clip>>,
+    #[serde(default)]
+    pub automation: Vec<Lane>,
+    /// The track header's height in the Record view (logical pixels).
+    #[serde(default = "default_height")]
+    pub height: u16,
+}
+
+fn default_height() -> u16 {
+    64
+}
+
+impl Track {
+    pub fn new(id: u32, name: &str, kind: TrackKind) -> Track {
+        Track {
+            id,
+            name: name.to_string(),
+            kind,
+            color: (id % 8) as u8,
+            instrument: None,
+            fx: Vec::new(),
+            input: Input::default(),
+            gain_db: 0.0,
+            volume_db: 0.0,
+            pan: 0.0,
+            mute: false,
+            solo: false,
+            phase: false,
+            sends: Vec::new(),
+            output: None,
+            arm: false,
+            monitor: Monitor::Auto,
+            clips: Vec::new(),
+            automation: Vec::new(),
+            height: default_height(),
+        }
+    }
+
+    /// Every slot of the track: the instrument first, then the effects.
+    pub fn slots(&self) -> impl Iterator<Item = &Slot> {
+        self.instrument.iter().chain(self.fx.iter())
+    }
+
+    pub fn slots_mut(&mut self) -> impl Iterator<Item = &mut Slot> {
+        self.instrument.iter_mut().chain(self.fx.iter_mut())
+    }
+
+    pub fn lane(&self, t: &Target) -> Option<&Lane> {
+        self.automation.iter().find(|l| &l.target == t)
+    }
+
+    pub fn clip(&self, id: u32) -> Option<&Arc<Clip>> {
+        self.clips.iter().find(|c| c.id == id)
+    }
+
+    /// Stereo input (two channels).
+    pub fn stereo(&self) -> bool {
+        self.input.audio.len() >= 2
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TimeMode {
+    /// Bars and beats, tempo and meter.
+    Bars,
+    /// Minutes and seconds; one beat is one second, no grid.
+    Free,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TempoPoint {
+    pub beat: f64,
+    pub bpm: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MeterPoint {
+    /// Where the meter starts (beats, on a bar line).
+    pub beat: f64,
+    pub num: u32,
+    pub den: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Time {
+    pub mode: TimeMode,
+    pub tempo: Vec<TempoPoint>,
+    pub meter: Vec<MeterPoint>,
+}
+
+impl Default for Time {
+    fn default() -> Self {
+        Time {
+            mode: TimeMode::Bars,
+            tempo: vec![TempoPoint {
+                beat: 0.0,
+                bpm: 120.0,
+            }],
+            meter: vec![MeterPoint {
+                beat: 0.0,
+                num: 4,
+                den: 4,
+            }],
+        }
+    }
+}
+
+/// How Live leaves a part when it is told to go on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Change {
+    /// At the next bar line.
+    #[default]
+    Bar,
+    /// At the end of the part.
+    End,
+    /// At once (with the part's crossfade).
+    Now,
+}
+
+/// A song part (a region): Live plays the parts in order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Part {
+    pub id: u32,
+    pub name: String,
+    pub start: f64,
+    pub end: f64,
+    /// Loop the part until told to go on.
+    #[serde(default)]
+    pub hold: bool,
+    #[serde(default)]
+    pub change: Change,
+    /// Crossfade at a change, milliseconds (0: a cut on the beat).
+    #[serde(default)]
+    pub fade_ms: u32,
+    #[serde(default)]
+    pub color: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Marker {
+    pub id: u32,
+    pub name: String,
+    pub beat: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Range {
+    pub on: bool,
+    pub start: f64,
+    pub end: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ClickOut {
+    #[default]
+    Main,
+    Cue,
+    Both,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Click {
+    pub on: bool,
+    /// Bars of count-in before recording (0: none).
+    pub count_in: u32,
+    pub out: ClickOut,
+    pub volume_db: f32,
+    /// Loop recording makes a take per pass (else the last pass replaces).
+    #[serde(default)]
+    pub loop_takes: bool,
+}
+
+impl Default for Click {
+    fn default() -> Self {
+        Click {
+            on: false,
+            count_in: 1,
+            out: ClickOut::Main,
+            volume_db: -12.0,
+            loop_takes: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Master {
+    #[serde(default)]
+    pub fx: Vec<Slot>,
+    #[serde(default)]
+    pub volume_db: f32,
+    #[serde(default = "yes")]
+    pub limiter: bool,
+    #[serde(default = "default_ceiling")]
+    pub ceiling_db: f32,
+    #[serde(default)]
+    pub automation: Vec<Lane>,
+}
+
+fn default_ceiling() -> f32 {
+    -1.0
+}
+
+impl Default for Master {
+    fn default() -> Self {
+        Master {
+            fx: Vec::new(),
+            volume_db: 0.0,
+            limiter: true,
+            ceiling_db: -1.0,
+            automation: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Project {
+    pub format: String,
+    pub name: String,
+    pub sample_rate: u32,
+    pub time: Time,
+    #[serde(default)]
+    pub tracks: Vec<Arc<Track>>,
+    #[serde(default)]
+    pub master: Master,
+    #[serde(default)]
+    pub parts: Vec<Part>,
+    #[serde(default)]
+    pub markers: Vec<Marker>,
+    #[serde(default, rename = "loop")]
+    pub looping: Range,
+    #[serde(default)]
+    pub punch: Range,
+    #[serde(default)]
+    pub click: Click,
+    /// The highest id handed out (tracks, clips, slots, parts, markers).
+    #[serde(default)]
+    pub next_id: u32,
+    /// Notes for the project (free text).
+    #[serde(default)]
+    pub notes: String,
+}
+
+impl Project {
+    pub fn new(name: &str) -> Project {
+        Project {
+            format: FORMAT.to_string(),
+            name: name.to_string(),
+            sample_rate: 48000,
+            time: Time::default(),
+            tracks: Vec::new(),
+            master: Master::default(),
+            parts: Vec::new(),
+            markers: Vec::new(),
+            looping: Range {
+                on: false,
+                start: 0.0,
+                end: 16.0,
+            },
+            punch: Range::default(),
+            click: Click::default(),
+            next_id: 0,
+            notes: String::new(),
+        }
+    }
+
+    pub fn new_id(&mut self) -> u32 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    pub fn track(&self, id: u32) -> Option<&Arc<Track>> {
+        self.tracks.iter().find(|t| t.id == id)
+    }
+
+    pub fn track_index(&self, id: u32) -> Option<usize> {
+        self.tracks.iter().position(|t| t.id == id)
+    }
+
+    pub fn track_mut(&mut self, id: u32) -> Option<&mut Track> {
+        self.tracks
+            .iter_mut()
+            .find(|t| t.id == id)
+            .map(Arc::make_mut)
+    }
+
+    /// The track and clip with this clip id.
+    pub fn find_clip(&self, clip: u32) -> Option<(&Arc<Track>, &Arc<Clip>)> {
+        self.tracks
+            .iter()
+            .find_map(|t| t.clip(clip).map(|c| (t, c)))
+    }
+
+    /// The track that holds slot `id` (None: the master or nowhere).
+    pub fn slot_track(&self, id: u32) -> Option<&Arc<Track>> {
+        self.tracks.iter().find(|t| t.slots().any(|s| s.id == id))
+    }
+
+    pub fn slot(&self, id: u32) -> Option<&Slot> {
+        self.tracks
+            .iter()
+            .flat_map(|t| t.slots())
+            .chain(self.master.fx.iter())
+            .find(|s| s.id == id)
+    }
+
+    pub fn slot_mut(&mut self, id: u32) -> Option<&mut Slot> {
+        if let Some(i) = self.master.fx.iter().position(|s| s.id == id) {
+            return self.master.fx.get_mut(i);
+        }
+        let t = self
+            .tracks
+            .iter()
+            .position(|t| t.slots().any(|s| s.id == id))?;
+        Arc::make_mut(&mut self.tracks[t])
+            .slots_mut()
+            .find(|s| s.id == id)
+    }
+
+    /// Every slot in the project with its track id (0 for the master).
+    pub fn all_slots(&self) -> Vec<(u32, &Slot)> {
+        let mut v: Vec<(u32, &Slot)> = Vec::new();
+        for t in &self.tracks {
+            for s in t.slots() {
+                v.push((t.id, s));
+            }
+        }
+        for s in &self.master.fx {
+            v.push((0, s));
+        }
+        v
+    }
+
+    pub fn free_time(&self) -> bool {
+        self.time.mode == TimeMode::Free
+    }
+
+    /// The last beat anything happens (clips, parts, markers).
+    pub fn end_beat(&self, tm: &crate::tempo::TempoMap) -> f64 {
+        let mut end: f64 = 0.0;
+        for t in &self.tracks {
+            for c in &t.clips {
+                end = end.max(clip_end(c, tm));
+            }
+        }
+        for p in &self.parts {
+            end = end.max(p.end);
+        }
+        end
+    }
+
+    /// Make every id unique and `next_id` above them all (after a load).
+    pub fn repair_ids(&mut self) {
+        let mut max = self.next_id;
+        for t in &self.tracks {
+            max = max.max(t.id);
+            for c in &t.clips {
+                max = max.max(c.id);
+            }
+            for s in t.slots() {
+                max = max.max(s.id);
+            }
+        }
+        for s in &self.master.fx {
+            max = max.max(s.id);
+        }
+        for p in &self.parts {
+            max = max.max(p.id);
+        }
+        for m in &self.markers {
+            max = max.max(m.id);
+        }
+        self.next_id = max;
+    }
+}
+
+/// The beat a clip ends at.
+pub fn clip_end(c: &Clip, tm: &crate::tempo::TempoMap) -> f64 {
+    match &c.data {
+        ClipData::Midi { len, .. } => c.start + len,
+        ClipData::Audio { frames, .. } => {
+            let s = tm.beat_to_sample(c.start);
+            tm.sample_to_beat(s + *frames as f64)
+        }
+    }
+}
+
+/// Decibels to gain (-inf below -144).
+pub fn db_to_gain(db: f32) -> f32 {
+    if db <= -144.0 {
+        0.0
+    } else {
+        10f32.powf(db / 20.0)
+    }
+}
+
+pub fn gain_to_db(g: f32) -> f32 {
+    if g <= 1e-8 {
+        -144.0
+    } else {
+        20.0 * g.log10()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interpolation_holds_the_ends() {
+        let p = vec![(0.0, 0.0), (4.0, 1.0)];
+        assert_eq!(value_at(&p, -1.0), Some(0.0));
+        assert_eq!(value_at(&p, 2.0), Some(0.5));
+        assert_eq!(value_at(&p, 9.0), Some(1.0));
+        assert_eq!(value_at(&[], 1.0), None);
+    }
+
+    #[test]
+    fn a_project_survives_json() {
+        let mut p = Project::new("t");
+        let id = p.new_id();
+        let mut t = Track::new(id, "A", TrackKind::Instrument);
+        t.clips.push(Arc::new(Clip {
+            id: p.new_id(),
+            start: 4.0,
+            name: "c".into(),
+            mute: false,
+            take: 0,
+            data: ClipData::Midi {
+                len: 4.0,
+                takes: vec![MidiTake {
+                    notes: vec![Note(0.0, 1.0, 60, 100, 0)],
+                    cc: vec![CcLane {
+                        cc: 1,
+                        points: vec![(0.0, 0.5)],
+                    }],
+                }],
+            },
+        }));
+        t.automation.push(Lane {
+            target: Target::Param(3, "drive".into()),
+            points: vec![(0.0, 0.2)],
+            on: true,
+        });
+        p.tracks.push(Arc::new(t));
+        let text = serde_json::to_string_pretty(&p).unwrap();
+        let q: Project = serde_json::from_str(&text).unwrap();
+        assert_eq!(p, q);
+    }
+}

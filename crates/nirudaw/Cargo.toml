@@ -1,0 +1,80 @@
+[package]
+name = "nirudaw"
+description = "NIRUDAW: the lean DAW of the NIRUX audio suite. Records, edits, mixes and plays live with the nirux-audio instruments and effects"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+repository = "https://github.com/nirucon/nirux-audio"
+
+# Its own workspace: every plugin is linked in with niruaudio's `embed`
+# feature (no entry points), which must never reach the plugin builds of
+# the main workspace. See docs/NIRUDAW-DESIGN.md.
+[workspace]
+
+[[bin]]
+name = "nirudaw"
+path = "src/main.rs"
+
+[dependencies]
+niruaudio = { path = "../niruaudio", features = ["embed", "engines", "decoders"] }
+niruio = { path = "../niruio" }
+nirumasterlab-core = { path = "../nirumasterlab-core" }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+libc = "0.2"
+x11rb = { version = "0.13", features = ["shm", "randr"] }
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+niru4tdarkness = { path = "../../plugins/niru4tdarkness" }
+nirubeat = { path = "../../plugins/nirubeat" }
+nirucomp = { path = "../../plugins/nirucomp" }
+nirudamb = { path = "../../plugins/nirudamb" }
+nirudark = { path = "../../plugins/nirudark" }
+nirudecay = { path = "../../plugins/nirudecay" }
+nirudelay = { path = "../../plugins/nirudelay" }
+nirudist = { path = "../../plugins/nirudist" }
+nirudrone = { path = "../../plugins/nirudrone" }
+nirudrums = { path = "../../plugins/nirudrums" }
+nirueq = { path = "../../plugins/nirueq" }
+nirufx = { path = "../../plugins/nirufx" }
+nirugate = { path = "../../plugins/nirugate" }
+nirukeys = { path = "../../plugins/nirukeys" }
+nirulofi = { path = "../../plugins/nirulofi" }
+nirumaster = { path = "../../plugins/nirumaster" }
+nirumasterlab = { path = "../../plugins/nirumasterlab" }
+nirumix = { path = "../../plugins/nirumix" }
+nirumood = { path = "../../plugins/nirumood" }
+nirunam = { path = "../../plugins/nirunam" }
+niruomen = { path = "../../plugins/niruomen" }
+nirupulse = { path = "../../plugins/nirupulse" }
+niruref = { path = "../../plugins/niruref" }
+nirurepair = { path = "../../plugins/nirurepair" }
+nirusample = { path = "../../plugins/nirusample" }
+nirushape = { path = "../../plugins/nirushape" }
+nirusoundscapes = { path = "../../plugins/nirusoundscapes" }
+niruspace = { path = "../../plugins/niruspace" }
+nirustrip = { path = "../../plugins/nirustrip" }
+nirusvartsynth = { path = "../../plugins/nirusvartsynth" }
+nirusynth = { path = "../../plugins/nirusynth" }
+nirutape = { path = "../../plugins/nirutape" }
+nirutune = { path = "../../plugins/nirutune" }
+nirutuner = { path = "../../plugins/nirutuner" }
+niruutil = { path = "../../plugins/niruutil" }
+niruverb = { path = "../../plugins/niruverb" }
+niruvoc = { path = "../../plugins/niruvoc" }
+
+[dev-dependencies]
+niruaudio = { path = "../niruaudio", features = ["embed", "engines", "decoders", "snap"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "unwind"
+
+[profile.dev]
+opt-level = 1
+
+[profile.test]
+opt-level = 2
