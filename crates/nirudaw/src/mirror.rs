@@ -1955,7 +1955,7 @@ impl FCtx {
     }
 }
 
-/// The follower's folder for a project: "<name> (mirror)", made safe.
+/// The follower's folder for a project: `<name> (mirror)`, made safe.
 pub fn folder_name(project: &str) -> String {
     let clean: String = project
         .chars()
