@@ -177,7 +177,7 @@ written in one play is one undo step.
 Files go to the project's `export/` folder. MP3 is not offered: there is
 no MP3 encoder of good enough quality that NIRUX AUDIO can build in.
 
-**REAPER**: Export > REAPER writes `<name>.RPP` into the project folder:
+**REAPER**: Export > REAPER PROJECT (.RPP) writes `<name>.RPP` into the project folder:
 tracks, busses and sends, volume, pan, mute and solo, the audio and MIDI
 items, tempo and meter, markers, the parts as regions, and each plugin as
 the same NIRUX AUDIO CLAP plugin. Automation and the master limiter are
@@ -257,7 +257,7 @@ They work without setting anything up:
 Learned controls are kept in `~/.config/nirudaw/controllers.json` and win
 over the defaults. Plugging a controller in while NIRUDAW runs is fine.
 
-**MIDI clock out** (Settings, MIDI): NIRUDAW can send MIDI clock and
+**MIDI clock out** (Settings, Controllers): NIRUDAW can send MIDI clock and
 start/stop, for example to an AKAI MPC One. Choose when (off, while
 NIRUDAW leads NIRU SYNC, always) and where (every hardware output, or one
 by name).
