@@ -402,26 +402,152 @@ fn ensamverk(p: &mut Project) {
     );
     for t in [drone, melody, pulse, texture] {
         send(p, t, room, -12.0);
+        if let Some(tr) = p.track_mut(t) {
+            tr.height = 84;
+        }
     }
     send(p, melody, tape, -14.0);
     send(p, pulse, grid, -18.0);
     send(p, drone, dirt, -20.0);
-    // One long low D on the drone, so the template sounds at once.
-    let clip = Clip {
+    // A sketch to start from (and to hear at once): one long low D on the
+    // drone, a slow chord texture from bar 5, a procession on the pulse
+    // through BUILD and CORE, a melody in CORE, and two lanes that shape
+    // the arc (the drone swells in and dies away, the texture fades up).
+    let midi = |name: &str, start: f64, len: f64, notes: Vec<Note>, cc: Vec<CcLane>| Clip {
         id: 0,
-        start: 0.0,
-        name: "drone".into(),
+        start,
+        name: name.into(),
         mute: false,
         take: 0,
         data: ClipData::Midi {
-            len: 128.0,
-            takes: vec![MidiTake {
-                notes: vec![Note(0.0, 128.0, 38, 90, 0)],
-                cc: Vec::new(),
-            }],
+            len,
+            takes: vec![MidiTake { notes, cc }],
         },
     };
-    op(p, Op::AddClip { track: drone, clip });
+    // The drone breathes: the mod wheel opens and closes it slowly.
+    let wheel = CcLane {
+        cc: 1,
+        points: (0..=512)
+            .map(|i| {
+                let b = i as f64 * 0.25;
+                let v = 0.35 + 0.3 * (b / 128.0 * std::f64::consts::TAU * 2.0).sin() as f32;
+                (b, v)
+            })
+            .collect(),
+    };
+    op(
+        p,
+        Op::AddClip {
+            track: drone,
+            clip: midi(
+                "drone",
+                0.0,
+                128.0,
+                vec![Note(0.0, 128.0, 38, 90, 0)],
+                vec![wheel],
+            ),
+        },
+    );
+    // Texture: D minor, B flat, G minor, A minor, D minor, B flat, F.
+    let chords: [[u8; 3]; 7] = [
+        [50, 53, 57],
+        [46, 50, 53],
+        [43, 46, 50],
+        [45, 48, 52],
+        [50, 53, 57],
+        [46, 50, 53],
+        [41, 45, 48],
+    ];
+    let mut tex = Vec::new();
+    for (i, ch) in chords.iter().enumerate() {
+        for (k, key) in ch.iter().enumerate() {
+            tex.push(Note(i as f64 * 16.0, 16.0, *key, 64 + k as u8 * 6, 0));
+        }
+    }
+    op(
+        p,
+        Op::AddClip {
+            track: texture,
+            clip: midi("texture", 16.0, 112.0, tex, Vec::new()),
+        },
+    );
+    // Pulse: a slow procession on the first pads (C1 to G1).
+    let mut hits = Vec::new();
+    for bar in 0..16 {
+        let b = bar as f64 * 4.0;
+        hits.push(Note(b, 0.5, 36, if bar % 4 == 0 { 118 } else { 100 }, 0));
+        hits.push(Note(b + 2.5, 0.5, 36, 72, 0));
+        if bar % 2 == 1 {
+            hits.push(Note(b + 3.0, 0.5, 38, 92, 0));
+        }
+        if bar >= 8 {
+            hits.push(Note(b + 1.5, 0.25, 40, 48, 0));
+        }
+    }
+    op(
+        p,
+        Op::AddClip {
+            track: pulse,
+            clip: midi("procession", 32.0, 64.0, hits, Vec::new()),
+        },
+    );
+    // Melody: a slow phrase in D minor through CORE.
+    let phrase: [(f64, u8); 14] = [
+        (4.0, 69),
+        (2.0, 65),
+        (2.0, 67),
+        (4.0, 64),
+        (6.0, 62),
+        (2.0, 0),
+        (3.0, 72),
+        (1.0, 70),
+        (4.0, 69),
+        (2.0, 67),
+        (2.0, 65),
+        (4.0, 64),
+        (2.0, 62),
+        (6.0, 62),
+    ];
+    let mut mel = Vec::new();
+    let mut at = 0.0;
+    for (len, key) in phrase {
+        if key > 0 {
+            mel.push(Note(at, len * 0.94, key, 84, 0));
+        }
+        at += len;
+    }
+    op(
+        p,
+        Op::AddClip {
+            track: melody,
+            clip: midi("lament", 64.0, 48.0, mel, Vec::new()),
+        },
+    );
+    let lane = |target: Target, points: Vec<(f64, f32)>| Lane {
+        target,
+        points,
+        on: true,
+    };
+    op(
+        p,
+        Op::SetLane {
+            track: drone,
+            lane: lane(
+                Target::Volume,
+                vec![(0.0, -18.0), (24.0, -4.0), (100.0, -4.0), (128.0, -22.0)],
+            ),
+        },
+    );
+    op(
+        p,
+        Op::SetLane {
+            track: texture,
+            lane: lane(
+                Target::Volume,
+                vec![(16.0, -30.0), (40.0, -8.0), (96.0, -6.0), (128.0, -36.0)],
+            ),
+        },
+    );
     let names = ["INTRO", "BUILD", "CORE", "DECAY"];
     let mut parts = Vec::new();
     for (i, n) in names.iter().enumerate() {

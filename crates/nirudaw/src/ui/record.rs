@@ -170,6 +170,8 @@ pub struct RecordView {
     scroll_y: f32,
     drag: Option<Drag>,
     hover: Option<(f32, f32)>,
+    /// The tooltip shown: its text and the control it explains.
+    tip: Option<(String, R)>,
     lanes_open: HashSet<u32>,
     menu: Option<Menu>,
     rename: Option<(Rename, TextEdit, R)>,
@@ -338,6 +340,7 @@ impl RecordView {
             scroll_y: 0.0,
             drag: None,
             hover: None,
+            tip: None,
             lanes_open: HashSet::new(),
             menu: None,
             rename: None,
@@ -513,7 +516,7 @@ impl RecordView {
                 .unwrap_or(300.0);
             let mut s = (s0 / step).floor() * step;
             while s <= s1 {
-                let x = self.x_of(g, tm.secs_to_beat(s));
+                let x = self.x_of(g, tm.secs_to_beat(s)).floor();
                 if x >= r.x {
                     c.rect(R::new(x, r.y + 12.0, 1.0, r.h - 12.0), pal.label, 0.6);
                     c.text(
@@ -542,7 +545,7 @@ impl RecordView {
                 if b > b1 {
                     break;
                 }
-                let x = self.x_of(g, b);
+                let x = self.x_of(g, b).floor();
                 if x >= r.x - 1.0 {
                     let major = bar % every == 0;
                     let top = if major { r.y + 11.0 } else { r.y + 18.0 };
@@ -634,12 +637,8 @@ impl RecordView {
                 continue;
             }
             let col = w::track_color(p.color, pal);
-            let pr = R::new(
-                x0.max(r.x),
-                r.y + 2.0,
-                x1.min(r.right()) - x0.max(r.x) - 1.0,
-                r.h - 4.0,
-            );
+            let (px0, px1) = (x0.max(r.x).round(), x1.min(r.right()).round());
+            let pr = R::new(px0, r.y + 2.0, px1 - px0 - 1.0, r.h - 4.0);
             if pr.w <= 1.0 {
                 continue;
             }
@@ -746,14 +745,52 @@ impl RecordView {
     /// input.
     fn header_buttons(&self, g: &Geo, row: &Row) -> [R; 6] {
         let x = g.body.x + 10.0;
-        let y = row.y + 25.0;
-        let s = 18.0;
+        let y = row.y + 24.0;
+        let (s, h) = (21.0, 18.0);
         let mut out = [R::default(); 6];
         for (i, o) in out.iter_mut().enumerate().take(5) {
-            *o = R::new(x + i as f32 * (s + 3.0), y, s, s - 2.0);
+            *o = R::new(x + i as f32 * (s + 3.0), y, s, h);
         }
-        out[5] = R::new(x + 5.0 * (s + 3.0) + 4.0, y, 52.0, s - 2.0);
+        out[5] = R::new(x + 5.0 * (s + 3.0) + 4.0, y, 52.0, h);
         out
+    }
+
+    /// The tooltip for a point over a track header's controls.
+    fn header_tip(&self, g: &Geo, ctx: &Ctx, x: f32, y: f32) -> Option<(String, R)> {
+        if x > g.body.x + g.hw || y < g.body.y {
+            return None;
+        }
+        let row = g.rows.iter().find(|r| y >= r.y && y < r.y + r.h)?;
+        let RowKind::Track(ti) = row.kind else {
+            return None;
+        };
+        let t = &ctx.project.tracks[ti];
+        let b = self.header_buttons(g, row);
+        let i = b.iter().position(|r| r.contains(x, y))?;
+        let bus = t.kind == TrackKind::Bus;
+        let text = match i {
+            0 if !bus => format!("Record arm: {} (R)", if t.arm { "armed" } else { "off" }),
+            1 if !bus => match t.monitor {
+                Monitor::Auto => "Monitor input: auto, while armed (I)".to_string(),
+                Monitor::On => "Monitor input: always on (I)".to_string(),
+                Monitor::Off => "Monitor input: off (I)".to_string(),
+            },
+            2 => format!("Mute{} (M)", if t.mute { ": muted" } else { "" }),
+            3 => format!("Solo{} (Alt+S)", if t.solo { ": soloed" } else { "" }),
+            4 => {
+                if self.lanes_open.contains(&t.id) {
+                    "Hide the automation lanes".to_string()
+                } else {
+                    "Show the automation lanes".to_string()
+                }
+            }
+            5 if t.kind == TrackKind::Audio => {
+                "Audio input: click for the next, right click for the previous".to_string()
+            }
+            5 if t.kind == TrackKind::Instrument => "Plays from every MIDI input".to_string(),
+            _ => return None,
+        };
+        Some((text, b[i]))
     }
 
     fn meter_rect(&self, g: &Geo, row: &Row) -> R {
@@ -809,24 +846,48 @@ impl RecordView {
             );
         }
         let b = self.header_buttons(g, row);
+        let hov = |r: R| self.tip.as_ref().is_some_and(|(_, tr)| *tr == r);
         if t.kind != TrackKind::Bus {
-            w::toggle(c, b[0], pal, "R", t.arm, Rgb(214, 64, 52));
-            let (ml, mon) = match t.monitor {
-                Monitor::Auto => ("A", false),
-                Monitor::On => ("I", true),
-                Monitor::Off => ("-", false),
+            w::icon_toggle(
+                c,
+                b[0],
+                pal,
+                Glyph::Arm,
+                t.arm,
+                Rgb(214, 64, 52),
+                hov(b[0]),
+                false,
+                "",
+            );
+            let (on, slash, badge) = match t.monitor {
+                Monitor::Auto => (false, false, "A"),
+                Monitor::On => (true, false, ""),
+                Monitor::Off => (false, true, ""),
             };
-            w::toggle(c, b[1], pal, ml, mon, pal.led);
+            w::icon_toggle(
+                c,
+                b[1],
+                pal,
+                Glyph::Speaker,
+                on,
+                pal.led,
+                hov(b[1]),
+                slash,
+                badge,
+            );
         }
         w::toggle(c, b[2], pal, "M", t.mute, Rgb(226, 170, 60));
         w::toggle(c, b[3], pal, "S", t.solo, Rgb(120, 190, 120));
-        w::toggle(
+        w::icon_toggle(
             c,
             b[4],
             pal,
-            "A",
+            Glyph::Curve,
             self.lanes_open.contains(&t.id),
             pal.accent,
+            hov(b[4]),
+            false,
+            "",
         );
         if t.kind != TrackKind::Bus {
             let inp = match t.input.audio.as_slice() {
@@ -889,23 +950,49 @@ impl RecordView {
         if cr.right() < tl.x || cr.x > tl.right() {
             return;
         }
-        // Clip to the timeline by hand (a canvas clip costs a mask per fill).
-        let vx0 = cr.x.max(tl.x);
-        let vx1 = cr.right().min(tl.right());
-        let vr = R::new(vx0, cr.y, vx1 - vx0, cr.h);
+        // Clip to the timeline by hand, on whole pixels (crisp edges).
+        let vx0 = cr.x.max(tl.x).round();
+        let vx1 = cr.right().min(tl.right()).round();
+        if vx1 - vx0 < 1.0 {
+            return;
+        }
+        let vr = R::new(vx0, cr.y.round(), vx1 - vx0, cr.h.round());
         let col = w::track_color(t.color, pal);
         let sel = ctx.ui.clips.contains(&clip.id);
+        let lane_bg = pal.inset.mix(pal.chassis_lo, 0.5);
         let body_a = if clip.mute {
-            0.18
+            0.35
         } else if ghost {
-            0.25
+            0.5
         } else {
-            0.42
+            0.78
         };
-        c.rrect(vr, 3.0, col.mix(pal.inset, 0.35), body_a + 0.3);
-        let head = R::new(vr.x, vr.y, vr.w, 13.0);
-        c.rrect(head, 3.0, col, if clip.mute { 0.4 } else { 0.95 });
-        let ink = if col.luma() > 0.5 {
+        let body = col.mix(lane_bg, 0.62);
+        c.rrect(vr, 4.0, body, body_a);
+        // A soft light from the top of the body.
+        c.rect(
+            R::new(vr.x + 1.0, vr.y + 15.0, vr.w - 2.0, 1.0),
+            Rgb::WHITE,
+            if pal.light { 0.25 } else { 0.06 },
+        );
+        // The header band: rounded at the top, square where it meets the
+        // body (opaque, so the two shapes do not show their overlap).
+        let head_col = if clip.mute {
+            col.mix(lane_bg, 0.6)
+        } else if ghost {
+            col.mix(lane_bg, 0.35)
+        } else {
+            col
+        };
+        let head = R::new(vr.x, vr.y, vr.w, 15.0);
+        c.rrect(head, 4.0, head_col, 1.0);
+        c.rect(R::new(vr.x, vr.y + 8.0, vr.w, 7.0), head_col, 1.0);
+        c.rect(
+            R::new(vr.x + 3.0, vr.y + 1.0, (vr.w - 6.0).max(0.0), 1.0),
+            Rgb::WHITE,
+            0.22,
+        );
+        let ink = if head_col.luma() > 0.5 {
             Rgb(24, 22, 20)
         } else {
             Rgb::WHITE
@@ -918,15 +1005,15 @@ impl RecordView {
             } else {
                 clip.name.clone()
             };
-            let nm = w::fit(c, Face::Sans, 8.5, vr.w - 8.0 - badge_w, &nm);
+            let nm = w::fit(c, Face::Sans, 9.0, vr.w - 10.0 - badge_w, &nm);
             c.text(
                 Face::Sans,
-                8.5,
-                vr.x + 4.0,
+                9.0,
+                vr.x + 5.0,
                 vr.y + 1.5,
                 Align::Left,
                 ink,
-                1.0,
+                if clip.mute { 0.6 } else { 1.0 },
                 &nm,
             );
         }
@@ -944,34 +1031,65 @@ impl RecordView {
                 &format!("T{}/{}", clip.take + 1, takes),
             );
         }
-        let inner = R::new(cr.x, cr.y + 14.0, cr.w, cr.h - 15.0);
+        let inner = R::new(cr.x, cr.y + 16.0, cr.w, cr.h - 17.0);
+        // Notes and waves in the track's colour, lighter than the body.
+        let fg = if pal.light {
+            col.mix(Rgb::BLACK, 0.35)
+        } else {
+            col.mix(Rgb::WHITE, 0.45)
+        };
+        let fg_a = if clip.mute { 0.45 } else { 1.0 };
         match &clip.data {
             ClipData::Midi { len, .. } => {
                 if let Some(m) = clip.midi() {
+                    // The first controller lane as a faint line behind the
+                    // notes (a drone's slow mod wheel shows).
+                    if let Some(l) = m.cc.iter().find(|l| l.points.len() >= 2 && l.cc < 128) {
+                        let ih = inner.h - 6.0;
+                        let pts: Vec<(f32, f32)> = l
+                            .points
+                            .iter()
+                            .filter(|p| p.0 <= *len)
+                            .map(|p| {
+                                (
+                                    cr.x + (p.0 * self.ppb as f64) as f32,
+                                    inner.bottom() - 3.0 - p.1.clamp(0.0, 1.0) * ih,
+                                )
+                            })
+                            .filter(|p| p.0 >= vx0 - 0.5 && p.0 <= vx1 + 0.5)
+                            .map(|(x, y)| (x.clamp(vx0 + 1.0, vx1 - 1.0), y))
+                            .collect();
+                        c.polyline(&pts, fg, 0.3 * fg_a, 1.2);
+                    }
                     if !m.notes.is_empty() && inner.h > 6.0 {
                         let lo = m.notes.iter().map(|n| n.key()).min().unwrap_or(60) as f32;
                         let hi = m.notes.iter().map(|n| n.key()).max().unwrap_or(60) as f32;
-                        let range = (hi - lo).max(11.0);
-                        let nh = (inner.h / (range + 1.0)).clamp(1.5, 5.0);
+                        // At least an octave, centred on what is played.
+                        let range = (hi - lo).max(12.0);
+                        let lo = (lo + hi) * 0.5 - range * 0.5;
+                        let ih = inner.h - 6.0;
+                        let nh = (ih / (range + 1.0)).clamp(2.0, 6.0);
                         for n in &m.notes {
                             if n.start() >= *len {
                                 continue;
                             }
                             let x0 = cr.x + (n.start() * self.ppb as f64) as f32;
                             let x1 = cr.x + (n.end().min(*len) * self.ppb as f64) as f32;
-                            let (x0, x1) = (x0.max(vx0), x1.min(vx1));
+                            let (x0, x1) = (x0.max(vx0 + 1.0), x1.min(vx1 - 1.0));
                             if x1 <= x0 {
                                 continue;
                             }
                             let y = inner.bottom()
-                                - 2.0
-                                - (n.key() as f32 - lo + 0.5) / (range + 1.0) * (inner.h - 4.0)
+                                - 3.0
+                                - (n.key() as f32 - lo + 0.5) / (range + 1.0) * ih
                                 - nh * 0.5;
-                            c.rect(
-                                R::new(x0, y, (x1 - x0).max(1.0), nh),
-                                ink.mix(col, 0.2),
-                                0.9,
-                            );
+                            let vel = 0.55 + 0.45 * n.vel() as f32 / 127.0;
+                            let nr = R::new(x0, y, (x1 - x0 - 0.5).max(1.5), nh);
+                            if nr.w >= 4.0 {
+                                c.rrect(nr, (nh * 0.4).min(1.5), fg, fg_a * vel);
+                            } else {
+                                c.rect(nr, fg, fg_a * vel);
+                            }
                         }
                     }
                 }
@@ -989,29 +1107,41 @@ impl RecordView {
                     .and_then(|tk| self.peaks.borrow_mut().get(ctx.dir, &tk.file));
                 let s0 = ctx.tm.beat_to_sample(clip.start);
                 let mid = inner.cy();
-                let amp = inner.h * 0.48 * crate::model::db_to_gain(*gain_db).min(2.0);
+                let amp = inner.h * 0.46 * crate::model::db_to_gain(*gain_db).min(2.0);
                 if let (Some(p), Some(tk)) = (peaks, take) {
-                    let mut top = Vec::new();
-                    let mut bot = Vec::new();
-                    let mut x = vx0.floor();
-                    while x < vx1 {
-                        let a = ctx.tm.sample_to_beat(s0) + ((x - cr.x) / self.ppb) as f64;
-                        let b = a + (1.0 / self.ppb) as f64;
-                        let fa = (ctx.tm.beat_to_sample(a) - s0).max(0.0) as u64;
-                        let fb = ((ctx.tm.beat_to_sample(b) - s0).max(0.0) as u64).min(*frames);
-                        if fa >= *frames {
-                            break;
-                        }
-                        let (lo, hi) = peaks::span(&p, tk.src + fa, tk.src + fb.max(fa + 1));
-                        top.push((x, mid - hi.max(0.0) * amp - 0.5));
-                        bot.push((x, mid - lo.min(0.0) * amp + 0.5));
-                        x += 1.0;
+                    let dx = 1.0 / c.scale.clamp(1.0, 2.0);
+                    let b_start = ctx.tm.sample_to_beat(s0);
+                    let fpp = ctx.tm.samples_per_beat(clip.start) / self.ppb as f64;
+                    let fine = fpp * (dx as f64) < p.step as f64;
+                    let mut cols = Vec::new();
+                    let mut x = vx0 + 1.0;
+                    while x < vx1 - 1.0 {
+                        let xm = x + dx * 0.5;
+                        let (lo, hi) = if fine {
+                            let b = b_start + ((xm - cr.x) / self.ppb) as f64;
+                            let f = ctx.tm.beat_to_sample(b) - s0;
+                            if f >= *frames as f64 {
+                                break;
+                            }
+                            peaks::at(&p, None, tk.src as f64 + f.max(0.0))
+                        } else {
+                            let a = b_start + ((x - cr.x) / self.ppb) as f64;
+                            let b = a + (dx / self.ppb) as f64;
+                            let fa = (ctx.tm.beat_to_sample(a) - s0).max(0.0) as u64;
+                            let fb = ((ctx.tm.beat_to_sample(b) - s0).max(0.0) as u64).min(*frames);
+                            if fa >= *frames {
+                                break;
+                            }
+                            peaks::span(&p, tk.src + fa, tk.src + fb.max(fa + 1))
+                        };
+                        cols.push((
+                            xm,
+                            mid - hi.max(0.0) * amp - 0.5,
+                            mid - lo.min(0.0) * amp + 0.5,
+                        ));
+                        x += dx;
                     }
-                    if top.len() >= 2 {
-                        bot.reverse();
-                        top.extend(bot);
-                        c.polygon(&top, ink.mix(col, 0.35), if clip.mute { 0.4 } else { 0.85 });
-                    }
+                    w::envelope(c, &cols, fg, 0.7 * fg_a, 0.85 * fg_a);
                 } else {
                     c.rect(R::new(vx0, mid, vx1 - vx0, 1.0), ink, 0.4);
                 }
@@ -1047,9 +1177,9 @@ impl RecordView {
             }
         }
         if sel {
-            c.rrect_stroke(vr, 3.0, pal.accent, 1.0, 1.6);
+            c.rrect_stroke(vr.shrink(1.0), 3.5, pal.accent, 1.0, 2.0);
         } else {
-            c.rrect_stroke(vr, 3.0, Rgb::BLACK, 0.5, 1.0);
+            c.rrect_stroke(vr.shrink(0.5), 4.0, Rgb::BLACK, 0.45, 1.0);
         }
     }
 
@@ -1252,7 +1382,7 @@ impl View for RecordView {
             let beat_px = self.ppb;
             let mut b = b0.floor();
             while b <= b1 {
-                let x = self.x_of(&g, b);
+                let x = self.x_of(&g, b).floor();
                 let (_, cnt, frac) = ctx.tm.bar_of(b);
                 let bar_line = cnt == 0 && frac < 1e-6;
                 if x >= tl.x && (bar_line || beat_px >= 10.0) {
@@ -1415,6 +1545,11 @@ impl View for RecordView {
             }
         }
         self.draw_menu(c, pal);
+        if self.menu.is_none() && self.drag.is_none() {
+            if let Some((text, at)) = &self.tip {
+                w::tooltip(c, *at, r, pal, text);
+            }
+        }
     }
 
     fn overlay(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) -> Vec<R> {
@@ -1430,6 +1565,8 @@ impl View for RecordView {
             } else {
                 pal.text
             };
+            // On whole pixels: a crisp line, the marker centred on it.
+            let x = x.floor();
             c.rect(R::new(x, g.ruler.y, 1.0, r.bottom() - g.ruler.y), col, 0.9);
             c.polygon(
                 &[
@@ -1548,7 +1685,10 @@ impl View for RecordView {
                 out.push(Action::Redraw);
                 true
             }
-            MouseEv::Down { button, double } => self.down(m, button, double, &g, ctx, free, out),
+            MouseEv::Down { button, double } => {
+                self.tip = None;
+                self.down(m, button, double, &g, ctx, free, out)
+            }
             MouseEv::Drag => self.dragged(m, &g, ctx, free, out),
             MouseEv::Up { .. } => self.up(m, &g, ctx, out),
             MouseEv::Move => {
@@ -1567,10 +1707,22 @@ impl View for RecordView {
                     }
                 }
                 self.hover = Some((m.x, m.y));
+                let tip = if self.drag.is_none() {
+                    self.header_tip(&g, ctx, m.x, m.y)
+                } else {
+                    None
+                };
+                if tip != self.tip {
+                    self.tip = tip;
+                    out.push(Action::Redraw);
+                }
                 false
             }
             MouseEv::Leave => {
                 self.hover = None;
+                if self.tip.take().is_some() {
+                    out.push(Action::Redraw);
+                }
                 false
             }
         }
@@ -1749,7 +1901,27 @@ impl View for RecordView {
     }
 
     fn hint(&self, _ctx: &Ctx) -> String {
-        "Click a clip to select, drag to move · S split · J join · Ctrl+D duplicate · E edit · Ctrl+wheel zoom · Z fit".into()
+        "Drag clips to move  ·  E edit  ·  S split  ·  Ctrl+wheel zoom  ·  ? all keys".into()
+    }
+
+    fn keys(&self, _ctx: &Ctx) -> Vec<(&'static str, &'static str)> {
+        vec![
+            ("Click, drag", "Select and move clips"),
+            ("Drag clip edges", "Trim"),
+            ("E", "Edit the selected clip"),
+            ("S", "Split at the playhead"),
+            ("J", "Join the selected clips"),
+            ("T", "Next take"),
+            ("Ctrl+D", "Duplicate"),
+            ("Ctrl+C / X / V", "Copy, cut, paste"),
+            ("Ctrl+A", "Select all"),
+            ("Delete", "Delete the selected clips"),
+            ("Left / Right", "Move the selected clips"),
+            ("Up / Down", "Select a track"),
+            ("Double-click a name", "Rename"),
+            ("+ / -, Ctrl+wheel", "Zoom"),
+            ("Z", "Fit the song"),
+        ]
     }
 }
 

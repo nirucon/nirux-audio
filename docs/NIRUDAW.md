@@ -49,7 +49,11 @@ New projects start from a template:
   NIRUSVARTSYNTH, PULSE with NIRUPULSE, TEXTURE with NIRUSOUNDSCAPES), four
   send busses (ROOM, a big dark reverb; TAPE, a tape echo; GRID, a digital
   echo; DIRT, distortion), and the parts INTRO, BUILD, CORE and DECAY, ready
-  for the Live view.
+  for the Live view. It starts as a sketch you can play at once: a long
+  low D on the drone with a slowly breathing mod wheel, a chord texture
+  from bar 5, a slow procession on the pulse through BUILD and CORE, a
+  melody in CORE, and two lanes that swell the drone in and fade the
+  texture up and away.
 
 ## The four views
 
@@ -57,9 +61,12 @@ New projects start from a template:
 top bar always has the transport, the position (bars and beats, or minutes
 and seconds in free time), the tempo and meter, and the device; the line at
 the bottom shows hints for what you are doing, messages, and errors in red.
+Press `?` in any view for a card with every key of that view and the keys
+that work everywhere; any key or click closes it.
 
 - **Record (F1)**: tracks at the left (name, arm, input monitoring, mute,
-  solo, input, meter), the timeline at the right with the ruler, the song
+  solo, the automation lanes, input, meter; rest the mouse on a button and
+  it says what it does and its key), the timeline at the right with the ruler, the song
   parts, markers, loop and punch, and the clips: notes in MIDI clips,
   waveforms in audio clips. Select, move (also to another track), trim the
   edges, fade, change a clip's gain with its top line, split (`S`), join,
@@ -68,7 +75,9 @@ the bottom shows hints for what you are doing, messages, and errors in red.
   Automation lanes open under each track: volume, pan, sends and any plugin
   parameter.
 - **Edit (F2)**: the piano roll of the MIDI clip, or the audio clip editor.
-  In Record it is the bottom half; `F2` gives it the whole window.
+  In Record it is the bottom half; `F2` gives it the whole window. With no
+  clip chosen, `F2` opens the selected clip, else the selected track's clip
+  under the play position, else the song's.
 - **Mix (F3)**: a strip per track: input gain, the instrument and the
   effects (double-click a slot for the plugin's own window), sends (before
   or after the fader), pan, fader, mute, solo, phase and meters; the busses
@@ -106,6 +115,11 @@ MIDI from every keyboard goes to the armed instrument tracks, or to the
 selected instrument track. **Always capture**: NIRUDAW keeps what you
 played even when nothing records; `Shift+R` makes a clip of the last
 phrase on that track, where you played it.
+
+Starting to play in the middle of a clip starts the notes that are held
+there, with the controllers and pitch bend they had (a drone note that
+began bars earlier sounds at once). The same goes for loops, jumps,
+Live part changes and exports of a range.
 
 ## Editing notes
 
@@ -278,6 +292,7 @@ by name).
 | `Home`, `End` | start, end | | `,` `.` | move the play position a bar |
 | `Ctrl+E` | export | | `Ctrl+Shift+D` | the view in its own window |
 | `Ctrl+Escape` | panic | | `Escape` | close a panel, clear the selection |
+| `?` | every key of the view | | | |
 
 ## For scripts
 

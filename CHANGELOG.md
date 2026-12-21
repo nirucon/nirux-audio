@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.34.0 (2026-12-21)
+
+- NIRUDAW 1.0.1, a polish release. Everything is drawn smooth
+  (anti-aliased) at any zoom and at scale 2: waveforms are filled min/max
+  envelopes (interpolated when zoomed in past the peaks), controller and
+  automation lines are smooth curves, and grid lines, the playhead and the
+  part edges sit on whole pixels so they stay sharp.
+- The position, tempo, meter and loudness figures use clean
+  seven-segment digits (a 0 no longer reads as an 8: ENSAMVERK's 70 BPM
+  showed as "78"). The Live clock is in large smooth type. The small
+  labels of the top bar, the meter scales and the mixer are bigger, for a
+  1366x768 laptop.
+- Track headers have clear icons (arm, input monitoring with AUTO and
+  OFF marks, mute, solo, automation lanes); rest the mouse on one and a
+  tooltip says what it does and its key. The piano roll header says KEY C
+  and TRIPLET. The piano keys are a real keyboard (seams, black keys,
+  C labels) and light up for the hovered and the played key.
+- Record clips: MIDI clips show their notes (and a drone's mod wheel),
+  audio clips their waveform, under a clean header.
+- Mix: the strips share the width, so there is no gap before the master,
+  and while playing the window sends only what changed (the meters and
+  the clock). Measured while playing at 1920x1080, the window uses about
+  40 % less CPU than 1.0.0 in Mix and Record, 30 % less in Live and half
+  in Edit.
+- `?` in any view shows every key of that view and the keys that work
+  everywhere. The status line no longer repeats the CPU and dropouts of
+  the top bar, and each view's hint line is short.
+- F2 with no clip chosen opens the selected clip, the selected track's
+  clip under the play position, or the song's.
+- Playing from the middle of a clip starts the notes held there, with
+  their controllers and pitch bend (chase), so a long drone sounds at
+  once after a jump, a loop or a Live part change.
+- ENSAMVERK starts as a sketch you can play: a drone with a breathing mod
+  wheel, a chord texture, a slow procession on the pulse, a melody in
+  CORE and two volume lanes.
+
 ## 0.33.0 (2026-12-21)
 
 - NIRUDAW 1.0.0, a new app (`nirudaw`, NIRUDAW in the launcher): the

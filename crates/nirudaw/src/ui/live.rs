@@ -260,7 +260,7 @@ impl LiveView {
             );
         }
         // The side: bar.beat, bar in part, time, tempo, CPU, xruns.
-        self.draw_side(c, g.side, ctx, part, fg, dim, bg);
+        self.draw_side(c, g.side, ctx, part, fg, dim);
         // Progress through the part.
         let pr = g.progress;
         c.rrect(pr, 4.0, fg, 0.12);
@@ -363,7 +363,6 @@ impl LiveView {
         part: Option<&Part>,
         fg: Rgb,
         dim: Rgb,
-        bg: Rgb,
     ) {
         let st = ctx.status;
         let tm = ctx.tm;
@@ -377,12 +376,22 @@ impl LiveView {
         } else {
             format!("{}.{}", bar + 1, count + 1)
         };
-        // The LCD font: one font pixel is an eighth of the line.
-        let px = ((side.h * 0.34) / 7.0)
-            .min(w / (pos.len().max(4) as f32 * 8.0))
-            .clamp(3.0, 24.0);
-        c.retro_dots(x, side.y + 30.0, px, 0.9, fg, Some(fg.mix(bg, 0.95)), &pos);
-        let mut y = side.y + 30.0 + px * 7.0 + 18.0;
+        // The big clock in the stage's own light face: figures about a
+        // third of the side tall, narrower when the side is.
+        let want = side.h * 0.34 / 0.72;
+        let at1 = c.text_width(Face::Sans, 100.0, &pos, 0.0) / 100.0;
+        let size = want.min(w / at1.max(0.1)).clamp(20.0, 220.0);
+        c.text(
+            Face::Sans,
+            size,
+            x - size * 0.04,
+            side.y + 24.0,
+            Align::Left,
+            fg,
+            1.0,
+            &pos,
+        );
+        let mut y = side.y + 24.0 + size * 1.02 + 8.0;
         let row = |c: &mut Canvas, y: f32, k: &str, v: &str, s: f32| {
             c.text_spaced(
                 Face::Sans,
@@ -732,7 +741,20 @@ impl View for LiveView {
     }
 
     fn hint(&self, _ctx: &Ctx) -> String {
-        "Space play/stop  Right/PgDn next  Left/PgUp previous  Enter go  1-9 part  H hold  R record  F3 panic".into()
+        "Space play  ·  Right next  ·  Left previous  ·  1-9 part  ·  H hold  ·  R record  ·  F3 panic  ·  ? all keys".into()
+    }
+
+    fn keys(&self, _ctx: &Ctx) -> Vec<(&'static str, &'static str)> {
+        vec![
+            ("Space", "Play or stop"),
+            ("Right, Page Down", "Next part"),
+            ("Left, Page Up", "Previous part"),
+            ("Enter", "Go to the next part now"),
+            ("1 to 9", "That part"),
+            ("H", "Hold the part"),
+            ("R", "Record on or off"),
+            ("F3, Ctrl+Esc", "Panic: all notes off"),
+        ]
     }
 
     fn shown(&mut self, on: bool, _ctx: &Ctx, out: &mut Vec<Action>) {

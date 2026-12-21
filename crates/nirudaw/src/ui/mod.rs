@@ -16,6 +16,7 @@ pub mod mix;
 pub mod panels;
 pub mod peaks;
 pub mod record;
+pub mod seg;
 pub mod view;
 pub mod widgets;
 pub mod win;

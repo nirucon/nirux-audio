@@ -835,3 +835,42 @@ fn the_audio_thread_never_allocates() {
     let _ = std::fs::remove_dir_all(d);
     let _ = Arc::new(());
 }
+
+#[test]
+fn playing_from_the_middle_of_a_long_note_sounds_at_once() {
+    let d = tmp("chase");
+    let mut p = Project::new("chase");
+    op(
+        &mut p,
+        Op::AddTrack {
+            kind: TrackKind::Instrument,
+            name: "SYNTH".into(),
+            plugin: Some("nirusynth".into()),
+            index: None,
+        },
+    );
+    let t = last_track(&p);
+    let clip = Clip {
+        id: 0,
+        start: 0.0,
+        name: "held".into(),
+        mute: false,
+        take: 0,
+        data: ClipData::Midi {
+            len: 64.0,
+            takes: vec![MidiTake {
+                notes: vec![Note(0.0, 64.0, 57, 100, 0)],
+                cc: vec![CcLane {
+                    cc: 1,
+                    points: vec![(0.0, 0.5)],
+                }],
+            }],
+        },
+    };
+    op(&mut p, Op::AddClip { track: t, clip });
+    // 120 BPM: beat 16 is 8 s in, well inside the note.
+    let (l, r) = render(&p, &d, 48000.0, 16 * 24_000, 24_000, 512);
+    let peak = l.iter().chain(r.iter()).fold(0.0f32, |m, x| m.max(x.abs()));
+    assert!(peak > 1e-3, "silent from the middle of the note ({peak})");
+    let _ = std::fs::remove_dir_all(d);
+}

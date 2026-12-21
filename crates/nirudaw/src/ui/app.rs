@@ -173,21 +173,11 @@ fn top_layout(wd: f32) -> TopL {
     let loop_ = b(&mut x);
     let click = b(&mut x);
     x += 8.0;
-    let lcd = R::new(x, y - 1.0, if compact { 300.0 } else { 340.0 }, h + 2.0);
-    // Inside the LCD: position, then tempo, meter and count-in.
-    let tempo = R::new(
-        lcd.right() - if compact { 160.0 } else { 176.0 },
-        lcd.y,
-        58.0,
-        lcd.h,
-    );
-    let meter = R::new(tempo.right(), lcd.y, 38.0, lcd.h);
-    let count = R::new(
-        meter.right(),
-        lcd.y,
-        if compact { 30.0 } else { 36.0 },
-        lcd.h,
-    );
+    let lcd = R::new(x, y - 1.0, if compact { 330.0 } else { 356.0 }, h + 2.0);
+    // Inside the LCD: position, then tempo, meter, count-in and pre-roll.
+    let tempo = R::new(lcd.right() - 186.0, lcd.y, 54.0, lcd.h);
+    let meter = R::new(tempo.right(), lcd.y, 44.0, lcd.h);
+    let count = R::new(meter.right(), lcd.y, 44.0, lcd.h);
     let pre = R::new(count.right(), lcd.y, lcd.right() - count.right(), lcd.h);
     x = lcd.right() + 10.0;
     let undo = R::new(x, y + 4.0, 26.0, h - 8.0);
@@ -282,6 +272,8 @@ pub struct App {
     /// The last message shown and when it came.
     msg_at: Option<Instant>,
     msg_seen: u64,
+    /// The keys card (?) is shown.
+    help: bool,
     pending: Vec<WinEv>,
     quit: bool,
     devices_shown: bool,
@@ -377,6 +369,7 @@ impl App {
             setup: String::new(),
             msg_at: None,
             msg_seen: 0,
+            help: false,
             pending: Vec::new(),
             quit: false,
             devices_shown: false,
@@ -878,6 +871,23 @@ impl App {
                     let ctx = ctx!(self);
                     self.panels.draw(&mut c, panel_r, &self.conn.st, &ctx);
                 }
+                if self.help {
+                    let v = regions.last().map(|(v, _)| *v).or(self.main_view);
+                    let keys = match v {
+                        Some(v) => {
+                            let ctx = ctx!(self);
+                            self.views.get(v).keys(&ctx)
+                        }
+                        None => Vec::new(),
+                    };
+                    draw_keys_card(
+                        &mut c,
+                        R::new(0.0, TOP, size.0, size.1 - TOP - STATUS),
+                        &pal,
+                        v.map(|v| v.name()).unwrap_or(""),
+                        &keys,
+                    );
+                }
             }
             Kind::View(v) => draw_dock(&mut c, R::new(0.0, 0.0, size.0, DOCK), v, &pal),
         }
@@ -916,7 +926,7 @@ impl App {
             0
         };
         // Under the first-start chooser's shade nothing moves.
-        let modal = kind == Kind::Main && self.panels.modal();
+        let modal = kind == Kind::Main && (self.panels.modal() || self.help);
         let views = !modal && (force || look != self.slots[i].ov_look);
         let frame = kind == Kind::Main && (force || flook != self.slots[i].ov_frame_look);
         if !views && !frame {
@@ -1090,6 +1100,14 @@ impl App {
             self.slots[0].full = true;
             return;
         }
+        // Any key closes the keys card; Escape and ? only close it.
+        if is_main && self.help {
+            self.help = false;
+            self.all_full();
+            if k.key == Some(Key::Escape) || k.ch() == Some('?') {
+                return;
+            }
+        }
         let fkey = (F1..F1 + 4).contains(&k.sym);
         // A panel takes the keys first (except the views' F keys and panic).
         if is_main && self.panels.is_open() && !fkey && !(k.ctrl && k.key == Some(Key::Escape)) {
@@ -1173,6 +1191,10 @@ impl App {
                 } else if !self.ui.clips.is_empty() {
                     self.ui.clips.clear();
                 }
+                self.all_full();
+            }
+            (_, Some('?')) if !k.ctrl && !k.alt => {
+                self.help = true;
                 self.all_full();
             }
             (Some(Key::Home), _) => self.transport(TransportCmd::Start),
@@ -1307,6 +1329,10 @@ impl App {
         if old == Some(v) {
             return;
         }
+        if v == ViewId::Edit && self.ui.edit_clip.is_none() {
+            let st = &self.conn.st;
+            self.ui.edit_clip = pick_clip(&st.project, &st.tm, &self.ui, st.status.beat);
+        }
         let mut out = Vec::new();
         {
             let ctx = ctx!(self);
@@ -1329,6 +1355,11 @@ impl App {
             return;
         };
         let kind = self.slots[slot].kind;
+        if self.help && matches!(m.ev, MouseEv::Down { .. }) {
+            self.help = false;
+            self.all_full();
+            return;
+        }
         match m.ev {
             MouseEv::Down { .. } => {
                 let t = self.target_at(slot, size, m.x, m.y);
@@ -2133,21 +2164,21 @@ fn draw_top(
     let small = |c: &mut Canvas, r: R, top: &str, val: &str| {
         c.text_spaced(
             Face::Sans,
-            6.5,
+            8.0,
             r.cx(),
-            r.y + 3.0,
+            r.y + 3.5,
             Align::Center,
             pal.lcd_on,
-            0.55,
+            0.72,
             top,
-            0.8,
+            0.7,
         );
-        c.retro(
-            r.cx() - val.chars().count() as f32 * 4.0 * 1.4,
-            r.y + 15.0,
-            1.4,
-            pal.lcd_on,
-            Some(pal.lcd_dim),
+        w::lcd_text(
+            c,
+            R::new(r.x + 2.0, r.y + 16.0, r.w - 4.0, 13.0),
+            13.0 / 7.0,
+            pal,
+            Align::Center,
             val,
         );
     };
@@ -2331,13 +2362,16 @@ fn draw_lcd(
     } else {
         tm.format(st.beat)
     };
-    let px = ((pos_r.w - 8.0) / (11.0 * 8.0)).clamp(1.4, 2.4);
-    w::lcd_text(
+    let h = (pos_r.h - 11.0)
+        .min((pos_r.w - 16.0) / (super::seg::width("88.8.888", 1.0) + 0.5))
+        .clamp(10.0, 22.0);
+    super::seg::text(
         c,
-        R::new(pos_r.x + 6.0, pos_r.y + 1.0, pos_r.w - 12.0, pos_r.h - 2.0),
-        px,
-        pal,
-        Align::Left,
+        pos_r.x + 8.0,
+        pos_r.cy() - h * 0.5 + 1.0,
+        h,
+        pal.lcd_on,
+        Some((pal.lcd_on, 0.09)),
         &text,
     );
     let tag = if st.counting_in {
@@ -2351,18 +2385,18 @@ fn draw_lcd(
     };
     c.text_spaced(
         Face::Sans,
-        6.5,
-        pos_r.right() - 2.0,
-        pos_r.y + 1.0,
+        8.0,
+        pos_r.right() - 3.0,
+        pos_r.y + 1.5,
         Align::Right,
         if st.recording || st.counting_in {
             pal.warn
         } else {
             pal.lcd_on
         },
-        0.6,
+        0.72,
         tag,
-        0.8,
+        0.7,
     );
     // CPU lamp and number.
     let cr = l.cpu;
@@ -2405,6 +2439,128 @@ fn draw_lcd(
         &bottom,
     );
     vec![pos_r, cr]
+}
+
+/// The clip F2 opens when none was chosen: a selected clip, else the
+/// selected track's clip under the playhead (or its first), else the
+/// first clip of the song under or after the playhead.
+fn pick_clip(
+    p: &crate::model::Project,
+    tm: &crate::tempo::TempoMap,
+    ui: &UiState,
+    beat: f64,
+) -> Option<u32> {
+    if let Some(&c) = ui.clips.first() {
+        return Some(c);
+    }
+    let under = |c: &crate::model::Clip| c.start <= beat && crate::model::clip_end(c, tm) > beat;
+    if let Some(t) = ui.track.and_then(|id| p.track(id)) {
+        if let Some(c) = t.clips.iter().find(|c| under(c)).or(t.clips.first()) {
+            return Some(c.id);
+        }
+    }
+    let all = || p.tracks.iter().flat_map(|t| t.clips.iter());
+    all()
+        .find(|c| under(c))
+        .or_else(|| {
+            all()
+                .filter(|c| c.start >= beat)
+                .min_by(|a, b| a.start.total_cmp(&b.start))
+        })
+        .or_else(|| all().next())
+        .map(|c| c.id)
+}
+
+/// The keys that work everywhere (the frame's), for the keys card.
+const GLOBAL_KEYS: &[(&str, &str)] = &[
+    ("Space", "Play or stop"),
+    ("Ctrl+R", "Record"),
+    ("Shift+R", "Capture the MIDI just played"),
+    ("R", "Arm the selected track"),
+    ("I", "Input monitoring"),
+    ("M / Alt+S", "Mute, solo"),
+    ("C / Shift+C", "Click, count-in bars"),
+    ("Ctrl+Alt+C", "Pre-roll"),
+    ("L", "Loop"),
+    ("Home / End", "To the start, to the end"),
+    (", / .", "Back or on a bar"),
+    ("Ctrl+Z / Ctrl+Y", "Undo, redo"),
+    ("Ctrl+S", "Save"),
+    ("Ctrl+O", "Projects"),
+    ("Ctrl+E", "Export"),
+    ("N / Ctrl+B", "New track, new bus"),
+    ("F1 to F4", "Record, Edit, Mix, Live"),
+    ("Ctrl+Shift+D", "This view in its own window"),
+    ("Ctrl+Esc", "Panic: all notes off"),
+    ("?", "These keys"),
+];
+
+/// The keys card: the view's keys at the left, the frame's at the right.
+fn draw_keys_card(c: &mut Canvas, area: R, pal: &Palette, view: &str, keys: &[(&str, &str)]) {
+    c.rect(area, Rgb::BLACK, 0.45);
+    let rows = keys.len().max(GLOBAL_KEYS.len()) as f32;
+    let row_h = ((area.h - 110.0) / rows).clamp(15.0, 21.0);
+    let w = (area.w - 60.0).min(900.0);
+    let h = (rows * row_h + 84.0).min(area.h - 20.0);
+    let r = R::new(
+        (area.cx() - w * 0.5).round(),
+        (area.cy() - h * 0.5).round(),
+        w.round(),
+        h.round(),
+    );
+    c.rrect(r.grow(2.0), 10.0, Rgb::BLACK, 0.35);
+    c.gradient(r, 8.0, pal.chassis_hi, pal.chassis);
+    c.rrect_stroke(r, 8.0, pal.edge, 1.0, 1.0);
+    let col_w = (r.w - 60.0) * 0.5;
+    let size = (row_h * 0.55).clamp(9.0, 11.5);
+    for (k, (title, list)) in [(view, keys), ("EVERYWHERE", GLOBAL_KEYS)]
+        .iter()
+        .enumerate()
+    {
+        let x = r.x + 24.0 + k as f32 * (col_w + 12.0);
+        w::caps(c, x, r.y + 18.0, Align::Left, pal, title, 9.0);
+        let mut y = r.y + 44.0;
+        for (key, what) in list.iter() {
+            if y + row_h > r.bottom() - 12.0 {
+                break;
+            }
+            let kw = c.text_width(Face::Sans, size, key, 0.0) + 12.0;
+            let kr = R::new(x, y, kw, row_h - 4.0);
+            c.rrect(kr, 3.0, pal.inset, 1.0);
+            c.rrect_stroke(kr, 3.0, pal.edge, 0.8, 1.0);
+            c.text(
+                Face::Sans,
+                size,
+                kr.x + 6.0,
+                kr.cy() - size * 0.62,
+                Align::Left,
+                pal.accent,
+                1.0,
+                key,
+            );
+            w::text_in(
+                c,
+                R::new(x + 150.0, y, col_w - 150.0, row_h - 4.0),
+                Face::Sans,
+                size,
+                Align::Left,
+                pal.text,
+                1.0,
+                what,
+            );
+            y += row_h;
+        }
+    }
+    c.text(
+        Face::Sans,
+        9.0,
+        r.right() - 16.0,
+        r.bottom() - 18.0,
+        Align::Right,
+        pal.label,
+        1.0,
+        "Any key or click closes this",
+    );
 }
 
 fn draw_divider(c: &mut Canvas, r: R, conn: &Conn, pal: &Palette, ui: &UiState) {
@@ -2510,11 +2666,8 @@ fn draw_status_right(c: &mut Canvas, r: R, conn: &Conn, pal: &Palette) {
     if !st.learning.is_empty() {
         parts.push(format!("LEARN {}", st.learning));
     }
-    parts.push(format!("CPU {:.0}%", st.cpu * 100.0));
-    parts.push(format!("XRUN {}", st.xruns));
-    if st.rate > 0 {
-        parts.push(format!("{}k/{}", st.rate / 1000, st.buffer));
-    }
+    // CPU and xruns are in the top bar's corner; here only what is
+    // happening now.
     let text = parts.join("   ");
     c.text(
         Face::Mono,
@@ -2522,7 +2675,7 @@ fn draw_status_right(c: &mut Canvas, r: R, conn: &Conn, pal: &Palette) {
         r.right() - 10.0,
         r.y + 5.0,
         Align::Right,
-        if st.xruns > 0 { pal.warn } else { pal.label },
+        if st.recording { pal.warn } else { pal.label },
         1.0,
         &text,
     );

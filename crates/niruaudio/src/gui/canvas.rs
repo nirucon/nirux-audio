@@ -199,6 +199,9 @@ pub struct Canvas<'a> {
     /// The logical point at the pixmap's top left (a pixmap that holds only
     /// part of the window).
     pub origin: (f32, f32),
+    /// The clip mask made for `clip` last (a mask is as large as the
+    /// pixmap: making one per fill cost more than the fill).
+    mask_cache: Option<(R, (f32, f32), f32, tiny_skia::Mask)>,
 }
 
 impl<'a> Canvas<'a> {
@@ -209,6 +212,7 @@ impl<'a> Canvas<'a> {
             fonts,
             clip: None,
             origin: (0.0, 0.0),
+            mask_cache: None,
         }
     }
 
@@ -217,40 +221,61 @@ impl<'a> Canvas<'a> {
         Transform::from_row(s, 0.0, 0.0, s, -self.origin.0 * s, -self.origin.1 * s)
     }
 
-    fn mask(&self) -> Option<tiny_skia::Mask> {
+    /// The mask for `clip`, made once per clip rectangle.
+    fn mask(&mut self) -> Option<&tiny_skia::Mask> {
         let c = self.clip?;
-        let mut m = tiny_skia::Mask::new(self.pm.width(), self.pm.height())?;
-        let r = Rect::from_xywh(
-            (c.x - self.origin.0) * self.scale,
-            (c.y - self.origin.1) * self.scale,
-            c.w * self.scale,
-            c.h * self.scale,
-        )?;
-        m.fill_path(
-            &PathBuilder::from_rect(r),
-            FillRule::Winding,
-            false,
-            Transform::identity(),
-        );
-        Some(m)
+        let fresh = matches!(&self.mask_cache, Some((r, o, s, m))
+            if *r == c && *o == self.origin && *s == self.scale
+                && m.width() == self.pm.width() && m.height() == self.pm.height());
+        if !fresh {
+            let mut m = tiny_skia::Mask::new(self.pm.width(), self.pm.height())?;
+            let r = Rect::from_xywh(
+                (c.x - self.origin.0) * self.scale,
+                (c.y - self.origin.1) * self.scale,
+                c.w * self.scale,
+                c.h * self.scale,
+            )?;
+            m.fill_path(
+                &PathBuilder::from_rect(r),
+                FillRule::Winding,
+                false,
+                Transform::identity(),
+            );
+            self.mask_cache = Some((c, self.origin, self.scale, m));
+        }
+        self.mask_cache.as_ref().map(|(_, _, _, m)| m)
     }
 
     fn fill(&mut self, path: &tiny_skia::Path, p: &Paint) {
-        let m = self.mask();
         let tf = self.tf();
-        self.pm
-            .fill_path(path, p, FillRule::Winding, tf, m.as_ref());
+        if self.clip.is_none() {
+            self.pm.fill_path(path, p, FillRule::Winding, tf, None);
+            return;
+        }
+        if self.mask().is_none() {
+            return;
+        }
+        let m = self.mask_cache.as_ref().map(|(_, _, _, m)| m);
+        self.pm.fill_path(path, p, FillRule::Winding, tf, m);
     }
 
     fn stroke(&mut self, path: &tiny_skia::Path, p: &Paint, width: f32) {
-        let m = self.mask();
         let tf = self.tf();
         let s = Stroke {
             width,
             line_cap: tiny_skia::LineCap::Round,
+            line_join: tiny_skia::LineJoin::Round,
             ..Stroke::default()
         };
-        self.pm.stroke_path(path, p, &s, tf, m.as_ref());
+        if self.clip.is_none() {
+            self.pm.stroke_path(path, p, &s, tf, None);
+            return;
+        }
+        if self.mask().is_none() {
+            return;
+        }
+        let m = self.mask_cache.as_ref().map(|(_, _, _, m)| m);
+        self.pm.stroke_path(path, p, &s, tf, m);
     }
 
     pub fn rect(&mut self, r: R, c: Rgb, a: f32) {

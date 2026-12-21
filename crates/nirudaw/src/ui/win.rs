@@ -1006,21 +1006,48 @@ impl Display {
 
 /// Dirty rectangles as a few: all of them in one box when they are close
 /// enough, else as they are.
+/// Fewer, larger rectangles to send: the same rectangle twice once,
+/// rectangles that overlap or nearly touch as one (when their union is
+/// not much larger), and everything as one box only when that costs
+/// little more or the list stays long. (A single bounding box for every
+/// change sent the whole Mix view for eight meters and the clock.)
 fn merge(mut v: Vec<(i32, i32, i32, i32)>) -> Vec<(i32, i32, i32, i32)> {
     if v.len() <= 1 {
         return v;
     }
-    let area: i64 = v.iter().map(|r| r.2 as i64 * r.3 as i64).sum();
-    let x0 = v.iter().map(|r| r.0).min().unwrap_or(0);
-    let y0 = v.iter().map(|r| r.1).min().unwrap_or(0);
-    let x1 = v.iter().map(|r| r.0 + r.2).max().unwrap_or(0);
-    let y1 = v.iter().map(|r| r.1 + r.3).max().unwrap_or(0);
-    let boxed = (x1 - x0) as i64 * (y1 - y0) as i64;
-    if boxed <= area * 2 || v.len() > 24 {
-        return vec![(x0, y0, x1 - x0, y1 - y0)];
-    }
     v.sort();
     v.dedup();
+    let area = |r: &(i32, i32, i32, i32)| r.2 as i64 * r.3 as i64;
+    let union = |a: &(i32, i32, i32, i32), b: &(i32, i32, i32, i32)| {
+        let x0 = a.0.min(b.0);
+        let y0 = a.1.min(b.1);
+        let x1 = (a.0 + a.2).max(b.0 + b.2);
+        let y1 = (a.1 + a.3).max(b.1 + b.3);
+        (x0, y0, x1 - x0, y1 - y0)
+    };
+    // Pairwise, while a pair's union costs at most a little more.
+    loop {
+        let mut joined = false;
+        'outer: for i in 0..v.len() {
+            for j in i + 1..v.len() {
+                let u = union(&v[i], &v[j]);
+                if area(&u) * 4 <= (area(&v[i]) + area(&v[j])) * 5 {
+                    v[i] = u;
+                    v.swap_remove(j);
+                    joined = true;
+                    break 'outer;
+                }
+            }
+        }
+        if !joined {
+            break;
+        }
+    }
+    let total: i64 = v.iter().map(area).sum();
+    let all = v[1..].iter().fold(v[0], |a, b| union(&a, b));
+    if area(&all) <= total * 2 || v.len() > 64 {
+        return vec![all];
+    }
     v
 }
 
@@ -1062,5 +1089,15 @@ mod tests {
         assert_eq!(m, vec![(0, 0, 15, 15)]);
         let far = merge(vec![(0, 0, 4, 4), (1000, 1000, 4, 4)]);
         assert_eq!(far.len(), 2);
+        // Meters across a wide Mix view, each drawn and restored (twice
+        // the same rectangle), and the clock: sent apart, not as one box.
+        let mut v = Vec::new();
+        for i in 0..14 {
+            v.push((10 + i * 130, 390, 20, 610));
+            v.push((10 + i * 130, 390, 20, 610));
+        }
+        v.push((700, 10, 160, 30));
+        let m = merge(v);
+        assert_eq!(m.len(), 15);
     }
 }

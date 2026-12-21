@@ -57,8 +57,13 @@ fn strip_geo(x: f32, wd: f32, r: R) -> StripG {
     let buttons_y = bottom - 20.0;
     let db = R::new(ix, buttons_y - 18.0, iw, 14.0);
     let fh = (db.y - 4.0 - y).max(60.0);
-    let fader = R::new(ix + 2.0, y, iw * 0.55, fh);
-    let meter = R::new(fader.right() + 6.0, y + 8.0, 12.0, fh - 16.0);
+    let fw = (iw * 0.55).min(80.0);
+    let mw = (iw * 0.1).clamp(12.0, 18.0).round();
+    let fx = (ix + 2.0)
+        .max(ix + (iw - fw - 6.0 - mw) * 0.5 - 6.0)
+        .round();
+    let fader = R::new(fx, y, fw, fh);
+    let meter = R::new(fader.right() + 6.0, y + 8.0, mw, fh - 16.0);
     let bw = (iw - 8.0) / 3.0;
     let mute = R::new(ix, buttons_y, bw, 18.0);
     let solo = R::new(ix + bw + 4.0, buttons_y, bw, 18.0);
@@ -226,18 +231,19 @@ impl MixView {
             .any(|h| h.l > 0.001 || h.r > 0.001 || h.hl > 0.001 || h.hr > 0.001)
     }
 
-    fn strip_w(r: R) -> f32 {
-        if r.w >= 1600.0 {
-            122.0
-        } else {
-            106.0
-        }
+    /// A strip's width: the narrowest that holds everything, wider when
+    /// there is room (up to 210), so a few tracks fill the view and
+    /// do not leave a hole before the master.
+    fn strip_w(r: R, n: usize) -> f32 {
+        let min = if r.w >= 1600.0 { 122.0 } else { 106.0 };
+        let room = (r.w - MASTER_W - 8.0) / n.max(1) as f32;
+        room.floor().clamp(min, 210.0)
     }
 
     /// The strips' area (left of the master) and the content width.
     fn area(r: R, n: usize) -> (R, f32) {
         let a = R::new(r.x, r.y, r.w - MASTER_W, r.h);
-        (a, n as f32 * Self::strip_w(r) + 8.0)
+        (a, n as f32 * Self::strip_w(r, n) + 8.0)
     }
 
     fn overflow(r: R, n: usize) -> bool {
@@ -248,7 +254,7 @@ impl MixView {
     fn strips(&self, r: R, ctx: &Ctx) -> Vec<(usize, StripG)> {
         let n = ctx.project.tracks.len();
         let (a, _) = Self::area(r, n);
-        let sw = Self::strip_w(r);
+        let sw = Self::strip_w(r, n);
         let bar = if Self::overflow(r, n) { 12.0 } else { 0.0 };
         let sr = R::new(a.x, a.y, a.w, a.h - bar);
         (0..n)
@@ -330,9 +336,9 @@ impl MixView {
                 let t = if instrument { "+ INSTRUMENT" } else { "+ FX" };
                 c.text_spaced(
                     Face::Sans,
-                    7.5,
+                    8.0,
                     r.cx(),
-                    r.y + 4.5,
+                    r.y + 4.0,
                     Align::Center,
                     pal.label,
                     1.0,
@@ -394,7 +400,7 @@ impl MixView {
         );
         c.text_spaced(
             Face::Sans,
-            7.0,
+            8.0,
             g.trim.x + 32.0,
             g.trim.y + 6.0,
             Align::Left,
@@ -465,7 +471,7 @@ impl MixView {
         {
             c.text_spaced(
                 Face::Sans,
-                7.0,
+                8.0,
                 g.sends.x,
                 g.sends.y,
                 Align::Left,
@@ -527,9 +533,9 @@ impl MixView {
                 c.rrect_stroke(rr.shrink(0.5), 3.0, pal.label, 0.35, 1.0);
                 c.text_spaced(
                     Face::Sans,
-                    7.5,
+                    8.0,
                     rr.cx(),
-                    rr.y + 4.0,
+                    rr.y + 3.5,
                     Align::Center,
                     pal.label,
                     1.0,
@@ -580,7 +586,7 @@ impl MixView {
         );
         c.text_spaced(
             Face::Sans,
-            7.0,
+            8.0,
             g.pan.x,
             g.pan.y + 2.0,
             Align::Left,
@@ -635,7 +641,7 @@ impl MixView {
         );
         c.text_spaced(
             Face::Sans,
-            7.0,
+            8.0,
             g.ceiling.x + 30.0,
             g.ceiling.y + 6.0,
             Align::Left,
@@ -848,34 +854,37 @@ impl View for MixView {
             let y = lr.y + 3.0 + k as f32 * 18.0;
             c.text_spaced(
                 Face::Sans,
-                7.0,
+                8.0,
                 lr.x + 4.0,
-                y + 3.0,
+                y + 2.5,
                 Align::Left,
                 pal.lcd_on,
-                0.6,
+                0.75,
                 lab,
-                0.8,
+                0.6,
             );
             let warn = *lab == "TP" && tp > -1.0 && st.true_peak > 0.0;
-            c.retro(
-                lr.x + 24.0,
-                y + 2.0,
-                1.3,
+            let vh = 12.0;
+            let vx = lr.right() - 34.0 - super::seg::width(" -88.8", vh);
+            super::seg::text(
+                c,
+                vx + super::seg::width(" -88.8", vh) - super::seg::width(v, vh),
+                y + 1.5,
+                vh,
                 if warn { pal.warn } else { pal.lcd_on },
-                Some(pal.lcd_dim),
+                Some((pal.lcd_on, 0.06)),
                 v,
             );
             c.text_spaced(
                 Face::Sans,
-                6.5,
+                7.5,
                 lr.right() - 3.0,
-                y + 4.0,
+                y + 3.5,
                 Align::Right,
                 pal.lcd_on,
-                0.5,
+                0.6,
                 if *lab == "TP" { "dBTP" } else { "LUFS" },
-                0.5,
+                0.3,
             );
         }
         if st.reduction > 0.1 {
@@ -1042,7 +1051,7 @@ impl View for MixView {
                 // Keep it in sight.
                 let r = self.last_r.get();
                 let (a, _) = Self::area(r, n);
-                let sw = Self::strip_w(r);
+                let sw = Self::strip_w(r, n);
                 let x = 6.0 + i as f32 * sw;
                 if x - self.scroll < 0.0 {
                     self.scroll = x - 6.0;
@@ -1081,7 +1090,21 @@ impl View for MixView {
     }
 
     fn hint(&self, _ctx: &Ctx) -> String {
-        "Drag faders and knobs (Shift fine, double click resets) · double click a plugin to open it · drag plugins to reorder · Up/Down fader, Left/Right track".into()
+        "Drag faders and knobs (Shift fine)  ·  double-click a plugin to open it  ·  ? all keys"
+            .into()
+    }
+
+    fn keys(&self, _ctx: &Ctx) -> Vec<(&'static str, &'static str)> {
+        vec![
+            ("Drag, wheel", "Faders and knobs"),
+            ("Shift+drag", "Fine"),
+            ("Double-click a control", "Back to its default"),
+            ("Double-click a plugin", "Open its editor"),
+            ("Drag a plugin", "Reorder"),
+            ("Up / Down", "The selected track's fader"),
+            ("Left / Right", "Select a track"),
+            ("Delete", "Remove the selected plugin"),
+        ]
     }
 }
 
@@ -1546,7 +1569,12 @@ mod tests {
     fn a_strip_fits_a_small_laptop() {
         // 768 high, minus the top bar and the status line.
         let r = R::new(0.0, 50.0, 1366.0, 768.0 - 72.0);
-        let g = strip_geo(6.0, MixView::strip_w(r), r);
+        let g = strip_geo(6.0, MixView::strip_w(r, 12), r);
+        assert_eq!(MixView::strip_w(r, 12), 106.0);
+        // Eight tracks at 1920 fill the width.
+        let wide = R::new(0.0, 50.0, 1920.0, 1008.0);
+        let sw = MixView::strip_w(wide, 8);
+        assert!(sw * 8.0 + MASTER_W + 8.0 > 1920.0 - 90.0, "{sw}");
         assert!(g.fader.h >= 150.0, "fader {}", g.fader.h);
         assert!(g.pan.bottom() <= g.fader.y);
         assert!(g.db.bottom() <= g.mute.y);

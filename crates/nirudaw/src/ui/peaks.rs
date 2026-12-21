@@ -134,3 +134,26 @@ pub fn span(p: &Peaks, a: u64, b: u64) -> (f32, f32) {
     }
     (lo as f32 / 127.0, hi as f32 / 127.0)
 }
+
+/// (min, max) at frame `f` of channel `ch` (None: all channels mixed),
+/// interpolated between overview points: for views zoomed in closer than
+/// one point per pixel, so the outline is a smooth line and not steps.
+pub fn at(p: &Peaks, ch: Option<usize>, f: f64) -> (f32, f32) {
+    let step = p.step.max(1) as f64;
+    let pos = (f / step - 0.5).max(0.0);
+    let i = pos.floor() as usize;
+    let t = (pos - i as f64) as f32;
+    let (mut lo, mut hi) = (0.0f32, 0.0f32);
+    for (k, data) in p.data.iter().enumerate() {
+        if ch.is_some_and(|c| c != k) || data.is_empty() {
+            continue;
+        }
+        let a = data[i.min(data.len() - 1)];
+        let b = data[(i + 1).min(data.len() - 1)];
+        let l = a.0 as f32 + (b.0 as f32 - a.0 as f32) * t;
+        let h = a.1 as f32 + (b.1 as f32 - a.1 as f32) * t;
+        lo = lo.min(l);
+        hi = hi.max(h);
+    }
+    (lo / 127.0, hi / 127.0)
+}

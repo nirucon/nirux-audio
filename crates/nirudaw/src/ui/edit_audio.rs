@@ -5,6 +5,7 @@
 use super::edit::{track_color, AudioGrab, Drag, EditView, Hw};
 use super::edit_draw::{cut, fast_rect, grid_lines};
 use super::view::{Action, Ctx, Mouse, MouseEv, UiChange};
+use super::widgets as w;
 use crate::engine::media::Peaks;
 use crate::ipc::{ToEngine, TransportCmd};
 use crate::model::{clip_end, db_to_gain, Clip, ClipData};
@@ -589,14 +590,19 @@ impl EditView {
         let chans = p.channels.min(2);
         let ch_h = (roll.h - 16.0) / chans as f32;
         let g = db_to_gain(gain);
-        // One column per logical pixel (half a pixel at HiDPI scale 2 is
-        // not worth the time: the overview has one point per 256 frames).
         let x_file0 = self.x_of_frame(ctx, clip, -src).max(roll.x);
         let x_file1 = self.x_of_frame(ctx, clip, file_len - src).min(roll.right());
         if x_file1 <= x_file0 {
             return;
         }
         let dim = pal.label;
+        // Columns half a pixel apart at HiDPI; closer than one overview
+        // point per column the outline is interpolated (a smooth line).
+        let dx = 1.0 / c.scale.clamp(1.0, 2.0);
+        let fpp = (self.frame_at(ctx, clip, x_file0 + 1.0) - self.frame_at(ctx, clip, x_file0))
+            .abs()
+            .max(1e-9);
+        let fine = fpp * (dx as f64) < step;
         for (ch, data) in p.data.iter().enumerate().take(chans) {
             let cy = roll.y + 8.0 + ch_h * (ch as f32 + 0.5);
             let amp = ch_h * 0.48;
@@ -608,21 +614,30 @@ impl EditView {
             );
             // Segments: 0 before the clip, 1 in it, 2 after it.
             let mut segs: [Vec<(f32, f32, f32)>; 3] = [Vec::new(), Vec::new(), Vec::new()];
-            let mut x = x_file0.floor();
-            while x < x_file1 {
-                let f0 = self.frame_at(ctx, clip, x);
-                let f1 = self.frame_at(ctx, clip, x + 1.0);
-                let i0 = ((src + f0) / step).floor().max(0.0) as usize;
-                let i1 = (((src + f1) / step).ceil() as usize).clamp(i0 + 1, n);
-                if i0 >= n {
-                    break;
-                }
-                let (mut lo, mut hi) = (0i8, 0i8);
-                for &(a, b) in &data[i0..i1] {
-                    lo = lo.min(a);
-                    hi = hi.max(b);
-                }
-                let mid = (f0 + f1) * 0.5;
+            let mut last_seg = usize::MAX;
+            let mut x = x_file0;
+            loop {
+                let xe = (x + dx).min(x_file1);
+                let xm = (x + xe) * 0.5;
+                let (lo, hi, mid) = if fine {
+                    let f = self.frame_at(ctx, clip, xm);
+                    let (lo, hi) = super::peaks::at(p, Some(ch), src + f);
+                    (lo, hi, f)
+                } else {
+                    let f0 = self.frame_at(ctx, clip, x);
+                    let f1 = self.frame_at(ctx, clip, xe);
+                    let i0 = ((src + f0) / step).floor().max(0.0) as usize;
+                    let i1 = (((src + f1) / step).ceil() as usize).clamp(i0 + 1, n);
+                    if i0 >= n {
+                        break;
+                    }
+                    let (mut lo, mut hi) = (0i8, 0i8);
+                    for &(a, b) in &data[i0..i1] {
+                        lo = lo.min(a);
+                        hi = hi.max(b);
+                    }
+                    (lo as f32 / 127.0, hi as f32 / 127.0, (f0 + f1) * 0.5)
+                };
                 let seg = if mid < 0.0 {
                     0
                 } else if mid < frames as f64 {
@@ -641,23 +656,28 @@ impl EditView {
                         k *= (left / fo as f64) as f32;
                     }
                 }
-                let (top, bot) = (hi as f32 / 127.0 * k, lo as f32 / 127.0 * k);
-                segs[seg].push((x, cy - top.min(1.0) * amp, cy - bot.max(-1.0) * amp));
-                x += 1.0;
+                let top = cy - (hi * k).clamp(0.0, 1.0) * amp - 0.5;
+                let bot = cy - (lo * k).clamp(-1.0, 0.0) * amp + 0.5;
+                // The segments meet: a point on the border is in both.
+                if seg != last_seg && last_seg != usize::MAX {
+                    if let Some(&p) = segs[last_seg].last() {
+                        segs[seg].push(p);
+                    }
+                }
+                last_seg = seg;
+                segs[seg].push((xm, top, bot));
+                if xe >= x_file1 {
+                    break;
+                }
+                x = xe;
             }
             for (i, s) in segs.iter().enumerate() {
-                if s.len() < 2 {
-                    continue;
-                }
-                let mut poly: Vec<(f32, f32)> = Vec::with_capacity(s.len() * 2);
-                for &(x, t, _) in s {
-                    poly.push((x, t.min(cy - 0.5)));
-                }
-                for &(x, _, b) in s.iter().rev() {
-                    poly.push((x + 1.0, b.max(cy + 0.5)));
-                }
-                let (col, a) = if i == 1 { (tcol, 0.95) } else { (dim, 0.35) };
-                c.polygon(&poly, col, a);
+                let (col, a, e) = if i == 1 {
+                    (tcol, 0.78, 0.9)
+                } else {
+                    (dim, 0.3, 0.0)
+                };
+                w::envelope(c, s, col, a, e);
             }
         }
     }

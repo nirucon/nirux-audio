@@ -539,12 +539,12 @@ impl EditView {
             put(&mut v, &mut x, Hw::Follow, 64.0);
             return v;
         }
-        put(&mut v, &mut x, Hw::Root, 40.0);
-        put(&mut v, &mut x, Hw::Scale, 132.0);
+        put(&mut v, &mut x, Hw::Root, 66.0);
+        put(&mut v, &mut x, Hw::Scale, 120.0);
         put(&mut v, &mut x, Hw::Lock, 48.0);
         x += 8.0;
         put(&mut v, &mut x, Hw::Grid, 54.0);
-        put(&mut v, &mut x, Hw::Triplet, 26.0);
+        put(&mut v, &mut x, Hw::Triplet, 70.0);
         put(&mut v, &mut x, Hw::Snap, 52.0);
         x += 8.0;
         put(&mut v, &mut x, Hw::Draw, 52.0);
@@ -907,6 +907,9 @@ impl View for EditView {
         if self.geo.r != r {
             self.sync(r, ctx);
         }
+        if self.clip(ctx).is_none() {
+            return Vec::new();
+        }
         let beat = ctx.status.beat;
         if self.follow && ctx.status.playing && self.drag.is_none() {
             let roll = self.geo.roll;
@@ -966,10 +969,46 @@ impl View for EditView {
 
     fn hint(&self, ctx: &Ctx) -> String {
         if self.clip(ctx).is_some_and(|c| !c.is_midi()) {
-            return "Drag edges: trim  Top corners: fades  Line: gain  S split  Up/Down gain  [ ] take  Z fit"
+            return "Drag the edges to trim  ·  the top corners for fades  ·  the line for gain  ·  ? all keys"
                 .into();
         }
-        "Dbl-click/D draw  Arrows move  Up/Down transpose  Alt+Left/Right length  Q quantize  H humanize  G legato  S split  J join  1-7 grid  T triplet  Tab next note".into()
+        "Double-click or D to draw  ·  Q quantize  ·  H humanize  ·  ? all keys".into()
+    }
+
+    fn keys(&self, ctx: &Ctx) -> Vec<(&'static str, &'static str)> {
+        if self.clip(ctx).is_some_and(|c| !c.is_midi()) {
+            return vec![
+                ("Drag the edges", "Trim"),
+                ("Drag the top corners", "Fade in and out"),
+                ("Drag the line", "Gain"),
+                ("Up / Down", "Gain in steps"),
+                ("S", "Split at the playhead"),
+                ("[ / ]", "Previous and next take"),
+                ("F", "Follow the playhead"),
+                ("Z", "Fit the clip"),
+            ];
+        }
+        vec![
+            ("Double-click, D", "Draw notes (D: draw mode)"),
+            ("Arrows", "Move by the grid and semitones"),
+            ("Shift+arrows", "By a bar, by an octave"),
+            ("Alt+Left / Right", "Shorter, longer"),
+            ("Ctrl+Up / Down", "Velocity"),
+            ("Tab", "The next note (you hear it)"),
+            ("Q / Shift+Q", "Quantize, the quantize strip"),
+            ("H", "Humanize"),
+            ("G", "Legato"),
+            ("S / J", "Split, join"),
+            ("1 to 7", "Grid"),
+            ("T", "Triplet grid"),
+            ("K", "Lock notes to the scale"),
+            ("Ctrl+D", "Duplicate"),
+            ("Ctrl+C / X / V", "Copy, cut, paste"),
+            ("Delete", "Delete the selected notes"),
+            ("[ / ]", "Previous and next take"),
+            ("F", "Follow the playhead"),
+            ("Z", "Fit the clip"),
+        ]
     }
 }
 
@@ -1000,15 +1039,27 @@ impl EditView {
                             .map(|i| i.0)
                     })
                 };
+                let keys = self.geo.keys;
+                let key = |v: &Self, h: Option<(f32, f32)>| {
+                    h.filter(|&(x, y)| keys.contains(x, y))
+                        .map(|(_, y)| v.key_at(y))
+                };
                 let old = item(self.hover);
+                let old_key = key(self, self.hover);
                 self.hover = Some((x, y));
-                if item(self.hover) != old {
+                if item(self.hover) != old || key(self, self.hover) != old_key {
                     out.push(Action::Redraw);
                 }
                 true
             }
             MouseEv::Leave => {
-                self.hover = None;
+                if self
+                    .hover
+                    .take()
+                    .is_some_and(|(x, y)| self.geo.keys.contains(x, y))
+                {
+                    out.push(Action::Redraw);
+                }
                 false
             }
             MouseEv::Wheel { dx, dy } => {

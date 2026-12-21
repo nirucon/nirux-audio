@@ -145,24 +145,47 @@ pub fn lcd(c: &mut Canvas, r: R, pal: &Palette) {
     );
 }
 
-/// LCD text in the retro font, centred in `r` (dots `px` logical pixels);
-/// returns the width drawn.
+/// LCD text, vertically centred in `r`, figures `px * 7` tall: smooth
+/// seven-segment figures, or capitals in the LCD's colour for words the
+/// segments cannot spell. Returns the width drawn.
 pub fn lcd_text(c: &mut Canvas, r: R, px: f32, pal: &Palette, align: Align, text: &str) -> f32 {
-    let w = text.chars().count() as f32 * 8.0 * px;
+    let h = px * 7.0;
+    if super::seg::can_draw(text) {
+        let w = super::seg::width(text, h);
+        let x = match align {
+            Align::Left => r.x,
+            Align::Center => r.cx() - w * 0.5,
+            Align::Right => r.right() - w,
+        };
+        super::seg::text(
+            c,
+            x,
+            r.cy() - h * 0.5,
+            h,
+            pal.lcd_on,
+            Some((pal.lcd_on, 0.09)),
+            text,
+        );
+        return w;
+    }
+    let size = h * 0.95;
+    let t = fit(c, Face::Sans, size, r.w, text);
     let x = match align {
         Align::Left => r.x,
-        Align::Center => r.cx() - w * 0.5,
-        Align::Right => r.right() - w,
+        Align::Center => r.cx(),
+        Align::Right => r.right(),
     };
-    c.retro(
+    c.text_spaced(
+        Face::Sans,
+        size,
         x,
-        r.cy() - 4.0 * px,
-        px,
+        r.cy() - size * 0.62,
+        align,
         pal.lcd_on,
-        Some(pal.lcd_dim),
-        text,
-    );
-    w
+        1.0,
+        &t,
+        0.6,
+    )
 }
 
 /// The faceplate of an area: a soft vertical light.
@@ -312,15 +335,16 @@ pub fn fader(c: &mut Canvas, r: R, db: f32, pal: &Palette, hot: bool) {
         (-60.0, "60"),
     ] {
         let y = slot.bottom() - fader_pos(d) * slot.h;
-        c.rect(R::new(r.x + 2.0, y, 6.0, 1.0), pal.label, 0.6);
+        let y = y.round();
+        c.rect(R::new(r.x + 2.0, y, 6.0, 1.0), pal.label, 0.7);
         c.text(
             Face::Sans,
-            6.5,
+            8.0,
             r.x + 1.0,
-            y - 8.5,
+            y - 10.0,
             Align::Left,
             pal.label,
-            0.8,
+            0.95,
             t,
         );
     }
@@ -424,6 +448,25 @@ pub fn meter(c: &mut Canvas, r: R, levels: &[f32], holds: &[f32], pal: &Palette)
     }
 }
 
+/// A waveform as one smooth shape: `cols` are (x, top, bottom) from left
+/// to right (logical pixels), filled in `col` with a crisp lighter edge.
+pub fn envelope(c: &mut Canvas, cols: &[(f32, f32, f32)], col: Rgb, a: f32, edge: f32) {
+    if cols.len() < 2 {
+        return;
+    }
+    let mut poly: Vec<(f32, f32)> = Vec::with_capacity(cols.len() * 2);
+    poly.extend(cols.iter().map(|&(x, t, _)| (x, t)));
+    poly.extend(cols.iter().rev().map(|&(x, _, b)| (x, b)));
+    c.polygon(&poly, col, a);
+    if edge > 0.0 {
+        let top: Vec<(f32, f32)> = cols.iter().map(|&(x, t, _)| (x, t)).collect();
+        let bot: Vec<(f32, f32)> = cols.iter().map(|&(x, _, b)| (x, b)).collect();
+        let ec = col.mix(Rgb::WHITE, 0.25);
+        c.polyline(&top, ec, edge, 1.0);
+        c.polyline(&bot, ec, edge, 1.0);
+    }
+}
+
 /// A transport glyph: play, stop, record, loop, click, panic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Glyph {
@@ -437,6 +480,12 @@ pub enum Glyph {
     Detach,
     Close,
     Plus,
+    /// Record arm: a dot in a ring.
+    Arm,
+    /// Input monitoring: a speaker.
+    Speaker,
+    /// Automation lanes: an envelope with its points.
+    Curve,
 }
 
 pub fn glyph(c: &mut Canvas, g: Glyph, cx: f32, cy: f32, s: f32, col: Rgb) {
@@ -580,7 +629,129 @@ pub fn glyph(c: &mut Canvas, g: Glyph, cx: f32, cy: f32, s: f32, col: Rgb) {
             c.line(cx - s * 0.4, cy, cx + s * 0.4, cy, col, 1.0, 1.6);
             c.line(cx, cy - s * 0.4, cx, cy + s * 0.4, col, 1.0, 1.6);
         }
+        Glyph::Arm => {
+            c.ring(cx, cy, s * 0.42, col, 1.0, 1.2);
+            c.circle(cx, cy, s * 0.24, col, 1.0);
+        }
+        Glyph::Speaker => {
+            c.polygon(
+                &[
+                    (cx - s * 0.48, cy - s * 0.16),
+                    (cx - s * 0.26, cy - s * 0.16),
+                    (cx + s * 0.02, cy - s * 0.42),
+                    (cx + s * 0.02, cy + s * 0.42),
+                    (cx - s * 0.26, cy + s * 0.16),
+                    (cx - s * 0.48, cy + s * 0.16),
+                ],
+                col,
+                1.0,
+            );
+            c.arc(cx + s * 0.02, cy, s * 0.22, 0.75, 2.4, col, 1.0, 1.1);
+            c.arc(cx + s * 0.02, cy, s * 0.42, 0.8, 2.35, col, 0.8, 1.1);
+        }
+        Glyph::Curve => {
+            let pts = [
+                (cx - s * 0.5, cy + s * 0.32),
+                (cx - s * 0.14, cy - s * 0.3),
+                (cx + s * 0.18, cy + s * 0.08),
+                (cx + s * 0.5, cy + s * 0.08),
+            ];
+            c.polyline(&pts, col, 1.0, 1.2);
+            for (x, y) in &pts[1..3] {
+                c.circle(*x, *y, s * 0.1 + 0.7, col, 1.0);
+            }
+        }
     }
+}
+
+/// A small square toggle with a glyph, lit in `on_col`; `slash` crosses
+/// it out (monitoring off) and `badge` puts a tiny letter in its corner.
+#[allow(clippy::too_many_arguments)]
+pub fn icon_toggle(
+    c: &mut Canvas,
+    r: R,
+    pal: &Palette,
+    g: Glyph,
+    on: bool,
+    on_col: Rgb,
+    hover: bool,
+    slash: bool,
+    badge: &str,
+) {
+    let ink = if on {
+        c.rrect(r, 3.0, on_col, 1.0);
+        c.rect(
+            R::new(r.x + 2.0, r.y + 1.0, r.w - 4.0, 1.0),
+            Rgb::WHITE,
+            0.22,
+        );
+        if on_col.luma() > 0.5 {
+            Rgb(20, 18, 16)
+        } else {
+            Rgb::WHITE
+        }
+    } else {
+        editor::button(c, r, pal, hover, false);
+        if hover {
+            pal.text
+        } else {
+            pal.label
+        }
+    };
+    let s = r.h.min(r.w) * 0.66;
+    let dx = if badge.is_empty() { 0.0 } else { -1.5 };
+    glyph(c, g, r.cx() + dx, r.cy(), s, ink);
+    if slash {
+        c.line(
+            r.x + 4.0,
+            r.bottom() - 4.0,
+            r.right() - 4.0,
+            r.y + 4.0,
+            ink,
+            0.9,
+            1.2,
+        );
+    }
+    if !badge.is_empty() {
+        c.text(
+            Face::Sans,
+            7.0,
+            r.right() - 2.0,
+            r.bottom() - 9.5,
+            Align::Right,
+            ink,
+            0.9,
+            badge,
+        );
+    }
+}
+
+/// A tooltip under `anchor` (above it when the bottom of `bounds` is
+/// near), kept inside `bounds`.
+pub fn tooltip(c: &mut Canvas, anchor: R, bounds: R, pal: &Palette, text: &str) {
+    let size = 10.0;
+    let tw = c.text_width(Face::Sans, size, text, 0.0) + 16.0;
+    let th = 22.0;
+    let mut x = (anchor.cx() - tw * 0.5).max(bounds.x + 4.0);
+    x = x.min(bounds.right() - tw - 4.0);
+    let mut y = anchor.bottom() + 5.0;
+    if y + th > bounds.bottom() - 2.0 {
+        y = anchor.y - th - 5.0;
+    }
+    let r = R::new(x.round(), y.round(), tw.round(), th);
+    c.rrect(r.grow(1.5), 5.0, Rgb::BLACK, 0.3);
+    c.rrect(r, 4.0, pal.chassis_hi.mix(Rgb::BLACK, 0.25), 0.97);
+    c.rrect_stroke(r, 4.0, pal.edge, 1.0, 1.0);
+    c.text(
+        Face::Sans,
+        size,
+        r.x + 8.0,
+        r.y + 4.5,
+        Align::Left,
+        pal.text,
+        1.0,
+        text,
+    );
 }
 
 /// A button with a glyph.

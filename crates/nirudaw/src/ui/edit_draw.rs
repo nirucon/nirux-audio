@@ -236,11 +236,13 @@ impl EditView {
         match hw {
             Hw::TakePrev | Hw::TakeNext => (String::new(), false),
             Hw::Root => (
-                ui.scale
-                    .as_ref()
-                    .map(|s| ROOTS[(s.0 % 12) as usize])
-                    .unwrap_or("C")
-                    .to_string(),
+                format!(
+                    "KEY {}",
+                    ui.scale
+                        .as_ref()
+                        .map(|s| ROOTS[(s.0 % 12) as usize])
+                        .unwrap_or("C")
+                ),
                 ui.scale.is_some(),
             ),
             Hw::Scale => (
@@ -256,7 +258,7 @@ impl EditView {
                 grid_name(self.grid(ctx)).trim_end_matches('T').to_string(),
                 false,
             ),
-            Hw::Triplet => ("T".into(), is_triplet(self.grid(ctx))),
+            Hw::Triplet => ("TRIPLET".into(), is_triplet(self.grid(ctx))),
             Hw::Snap => ("SNAP".into(), ui.snap),
             Hw::Draw => ("DRAW".into(), self.draw_mode),
             Hw::Follow => ("FOLLOW".into(), self.follow),
@@ -521,44 +523,94 @@ impl EditView {
         let piano_w = if names.is_empty() { kr.w } else { 46.0 };
         let px = kr.right() - piano_w;
         let (top, bottom) = (self.key_at(kr.y), self.key_at(kr.bottom() - 0.5));
+        let hovered = self
+            .hover
+            .filter(|&(x, y)| kr.contains(x, y))
+            .map(|(_, y)| self.key_at(y));
         let ivory = if pal.light {
             Rgb(250, 248, 242)
         } else {
-            Rgb(222, 220, 214)
+            Rgb(226, 224, 218)
         };
-        let ebony = Rgb(26, 26, 28);
-        for k in bottom..=top {
-            let y = self.y_of(k);
-            let row = R::new(px, y, piano_w, self.row_h);
-            fill(c, row, kr, ivory, 1.0);
-            if black(k) {
-                fill(
-                    c,
-                    R::new(px, y + 0.5, piano_w * 0.6, self.row_h - 1.0),
-                    kr,
-                    ebony,
-                    1.0,
-                );
-            } else if k % 12 == 0 || k % 12 == 5 {
-                // The line under C and F (between white keys).
-                fill(
-                    c,
-                    R::new(px, y + self.row_h - 1.0, piano_w, 1.0),
-                    kr,
-                    Rgb(150, 148, 142),
-                    1.0,
-                );
+        let seam = Rgb(150, 147, 140);
+        let rh = self.row_h;
+        let piano = R::new(px, kr.y, piano_w, kr.h);
+        let keep = c.clip.replace(kr);
+        // The ivory, a little darker towards the player (left).
+        fast_rect(c, piano, ivory, 1.0);
+        fast_rect(c, R::new(px, kr.y, 3.0, kr.h), Rgb::BLACK, 0.10);
+        fast_rect(c, R::new(px + 3.0, kr.y, 3.0, kr.h), Rgb::BLACK, 0.05);
+        // White keys: an octave of twelve rows holds seven, with seams
+        // between all of them (C at the bottom: 0, 1.5, 3.5, 5, 6.5, 8.5,
+        // 10.5 rows up, like a real keyboard seen from above).
+        const WHITE: [(u8, f32, f32); 7] = [
+            (0, 0.0, 1.5),
+            (2, 1.5, 3.5),
+            (4, 3.5, 5.0),
+            (5, 5.0, 6.5),
+            (7, 6.5, 8.5),
+            (9, 8.5, 10.5),
+            (11, 10.5, 12.0),
+        ];
+        let lit_of = |k: u8| {
+            if pressed == Some(k) || sel_keys.contains(&k) {
+                Some(0.6)
+            } else if hovered == Some(k) {
+                Some(0.3)
+            } else {
+                None
             }
-            let lit = pressed == Some(k) || sel_keys.contains(&k);
-            if lit {
-                fill(
-                    c,
-                    R::new(px + 1.0, y + 1.0, piano_w - 2.0, self.row_h - 2.0),
-                    kr,
-                    pal.accent,
+        };
+        let oct_lo = bottom / 12;
+        let oct_hi = top / 12;
+        for o in oct_lo..=oct_hi {
+            let c_bottom = self.y_of(o.saturating_mul(12)) + rh;
+            for &(semi, u0, u1) in &WHITE {
+                let k = o as u16 * 12 + semi as u16;
+                if k > 127 {
+                    continue;
+                }
+                let (y1, y0) = (c_bottom - u0 * rh, c_bottom - u1 * rh);
+                if let Some(a) = lit_of(k as u8) {
+                    fast_rect(
+                        c,
+                        R::new(px + 1.0, y0, piano_w - 1.0, y1 - y0),
+                        pal.accent,
+                        a,
+                    );
+                }
+                if rh >= 2.5 {
+                    fast_rect(c, R::new(px, y1.round() - 1.0, piano_w, 1.0), seam, 0.9);
+                }
+            }
+        }
+        // Black keys: rounded at the front, with a soft light on top.
+        let ebony = Rgb(22, 22, 24);
+        for k in bottom..=top {
+            if !black(k) {
+                continue;
+            }
+            let y = self.y_of(k);
+            let br = R::new(px - 2.0, y + rh * 0.08, piano_w * 0.62 + 2.0, rh * 0.84);
+            if rh >= 5.0 {
+                c.rrect(br.grow(0.5), 2.0, Rgb::BLACK, 0.35);
+                c.rrect(br, 1.8, ebony, 1.0);
+                c.rrect(
+                    R::new(br.x + 2.0, br.y + 1.0, br.w - 5.0, (br.h * 0.38).max(1.0)),
+                    1.2,
+                    Rgb(78, 78, 84),
                     0.55,
                 );
+            } else {
+                fast_rect(c, br, ebony, 1.0);
             }
+            if let Some(a) = lit_of(k) {
+                c.rrect(br, 1.8, pal.accent, a + 0.2);
+            }
+        }
+        c.clip = keep;
+        for k in bottom..=top {
+            let y = self.y_of(k);
             if let Some((root, s)) = scale {
                 if k % 12 == root {
                     fill(
@@ -583,14 +635,14 @@ impl EditView {
                 && y >= kr.y - 1.0
                 && y + self.row_h <= kr.bottom() + 1.0
             {
-                let s = (self.row_h * 0.78).clamp(7.0, 10.0);
+                let s = (self.row_h * 0.78).clamp(7.5, 10.0);
                 c.text(
                     Face::Sans,
                     s,
-                    kr.right() - 6.0,
-                    y + (self.row_h - s * 1.2) * 0.5,
+                    kr.right() - 7.0,
+                    y + (self.row_h - s * 1.2) * 0.5 + 0.5,
                     Align::Right,
-                    Rgb(40, 38, 36),
+                    Rgb(70, 66, 60),
                     1.0,
                     &key_name(k),
                 );
@@ -946,8 +998,11 @@ impl EditView {
                     } else {
                         note_color(tcol, n.3, pal).mix(tcol, 0.5)
                     };
+                    let x = x.round();
                     fill(c, R::new(x, y, 2.0, area.bottom() - y), area, col, 0.9);
-                    fill(c, R::new(x - 1.5, y - 1.5, 5.0, 3.0), area, col, 1.0);
+                    if x >= area.x && x <= area.right() - 2.0 {
+                        c.circle(x + 1.0, y, 2.6, col, 1.0);
+                    }
                 }
                 continue;
             }
@@ -957,17 +1012,19 @@ impl EditView {
             if l.points.is_empty() {
                 continue;
             }
-            // Steps: a value holds until the next point. Drawn as
-            // rectangles (crisp, and far cheaper than paths for long
-            // freehand drawings): a shaded column and a line per step.
+            // A value holds until the next point: steps where they are
+            // far apart, one smooth line where a hand drew them close
+            // together (a freehand sweep is not a staircase), filled
+            // down to the base, all antialiased and cut to the lane.
             let base_y = if cc == CC_PITCHBEND {
                 lane_y(cc, area, 0.0)
             } else {
                 area.bottom()
             };
-            let end_x = xe.min(area.right());
+            let end_x = xe.min(area.right() + 2.0);
             let n = l.points.len();
-            let mut prev_y: Option<f32> = None;
+            let mut line: Vec<(f32, f32)> = Vec::with_capacity(n * 2 + 2);
+            let mut prev: Option<(f32, f32)> = None;
             let mut i = 0;
             while i < n {
                 let p = l.points[i];
@@ -977,48 +1034,61 @@ impl EditView {
                 while j < n && self.x_of(clip.start + l.points[j].0) - x0 < 1.0 {
                     j += 1;
                 }
-                let v = l.points[j - 1].1;
-                let x1 = if j < n {
+                let y = lane_y(cc, area, l.points[j - 1].1);
+                let next_x = if j < n {
                     self.x_of(clip.start + l.points[j].0)
                 } else {
                     end_x
                 };
-                let y = lane_y(cc, area, v);
-                if x1 >= area.x && x0 <= area.right() {
-                    let (top, bot) = (y.min(base_y), y.max(base_y));
-                    fill(
-                        c,
-                        R::new(x0, top, (x1 - x0).max(1.0), bot - top),
-                        area,
-                        tcol,
-                        0.18,
-                    );
-                    fill(
-                        c,
-                        R::new(x0, y - 0.75, (x1 - x0).max(1.0), 1.5),
-                        area,
-                        tcol,
-                        1.0,
-                    );
-                    if let Some(py) = prev_y {
-                        let (a, b) = (py.min(y), py.max(y));
-                        fill(
-                            c,
-                            R::new(x0 - 0.75, a - 0.75, 1.5, b - a + 1.5),
-                            area,
-                            tcol,
-                            1.0,
-                        );
+                if next_x >= area.x - 2.0 && x0 <= area.right() + 2.0 {
+                    if line.is_empty() {
+                        if let Some((_, py)) = prev {
+                            line.push((area.x - 2.0, py));
+                        }
                     }
+                    match prev {
+                        // A small step close to the last point: part of a
+                        // drawn curve, a straight segment.
+                        Some((px, py)) if x0 - px <= 16.0 && (y - py).abs() <= 8.0 => {
+                            line.push((x0, y))
+                        }
+                        Some((_, py)) => {
+                            line.push((x0, py));
+                            line.push((x0, y));
+                        }
+                        None => line.push((x0, y)),
+                    }
+                } else if x0 > area.right() + 2.0 {
+                    if let Some((_, py)) = prev {
+                        line.push((x0, py));
+                    }
+                    prev = Some((x0, y));
+                    break;
                 }
-                prev_y = Some(y);
+                prev = Some((x0, y));
                 i = j;
+            }
+            if let Some((px, py)) = prev {
+                if px < end_x {
+                    line.push((end_x, py));
+                }
+            }
+            if line.len() >= 2 {
+                let keep = c.clip.replace(area);
+                let mut fill_pts = line.clone();
+                fill_pts.push((line[line.len() - 1].0, base_y));
+                fill_pts.push((line[0].0, base_y));
+                c.polygon(&fill_pts, tcol, 0.18);
+                c.polyline(&line, tcol, 1.0, 1.5);
+                c.clip = keep;
             }
             if (l.points.len() as f32) < area.w / 24.0 {
                 for p in &l.points {
                     let x = self.x_of(clip.start + p.0);
                     if x >= area.x && x <= area.right() {
-                        c.circle(x, lane_y(cc, area, p.1), 2.2, tcol, 1.0);
+                        let y = lane_y(cc, area, p.1);
+                        c.circle(x, y, 3.0, pal.inset, 1.0);
+                        c.circle(x, y, 2.3, tcol, 1.0);
                     }
                 }
             }
@@ -1045,8 +1115,11 @@ impl EditView {
         } else {
             ctx.pal.accent
         };
-        fast_rect(c, R::new(x - 0.75, top, 1.5, bottom - top), col, 0.95);
-        c.polygon(&[(x - 5.0, top), (x + 5.0, top), (x, top + 7.0)], col, 1.0);
+        // On whole pixels: a crisp line, the marker centred on it.
+        let x = x.floor();
+        fast_rect(c, R::new(x, top, 1.0, bottom - top), col, 0.95);
+        let m = x + 0.5;
+        c.polygon(&[(m - 5.0, top), (m + 5.0, top), (m, top + 7.0)], col, 1.0);
         self.last_head = Some(x.round() as i32);
         vec![R::new((x - 6.0).floor(), top, 13.0, bottom - top)]
     }

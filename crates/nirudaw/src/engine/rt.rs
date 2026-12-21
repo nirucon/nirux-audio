@@ -151,6 +151,10 @@ pub struct TrackRt {
     gr: f32,
     /// End sounding notes at the next block.
     flush: bool,
+    /// At the next rolling block, start the notes the clips hold at that
+    /// point (begun before it) and set their controllers: playing from the
+    /// middle of a long drone sounds at once.
+    chase: bool,
     /// Keys the clips have on (per channel), for clean stops.
     held: [u128; 16],
 }
@@ -166,6 +170,7 @@ impl TrackRt {
             gl: -1.0,
             gr: -1.0,
             flush: false,
+            chase: true,
             held: [0; 16],
         })
     }
@@ -361,6 +366,7 @@ impl Rt {
     fn flush_notes(&mut self) {
         for t in self.tracks.iter_mut().flatten() {
             t.flush = true;
+            t.chase = true;
         }
     }
 
@@ -775,6 +781,10 @@ impl Rt {
                     }
                     trt.held = [0; 16];
                     trt.flush = false;
+                }
+                if rolling && trt.chase {
+                    trt.chase = false;
+                    chase(&t.midi, pos, &mut trt.held, notes);
                 }
                 if rolling {
                     let from = t.midi.partition_point(|e| e.0 < pos);
@@ -1270,6 +1280,62 @@ fn read_clips(
             let x = c.media.sample(src, 0);
             l[k] += x * e;
             r[k] += if stereo { c.media.sample(src, 1) } else { x } * e;
+        }
+    }
+}
+
+/// The notes and controllers the clip events before `pos` leave on, as
+/// events at offset 0 into `notes` (controllers first); `held` learns the
+/// keys. Allocation-free (state on the stack).
+fn chase(midi: &[(i64, [u8; 3])], pos: i64, held: &mut [u128; 16], notes: &mut Vec<Note>) {
+    let upto = midi.partition_point(|e| e.0 < pos);
+    if upto == 0 {
+        return;
+    }
+    let mut on = [0u128; 16];
+    let mut vel = [[0u8; 128]; 16];
+    let mut cc = [0u128; 16];
+    let mut cc_val = [[0u8; 128]; 16];
+    let mut bend = [None::<[u8; 2]>; 16];
+    for &(_, d) in &midi[..upto] {
+        let ch = (d[0] & 15) as usize;
+        let k = (d[1] & 127) as usize;
+        match d[0] & 0xf0 {
+            0x90 if d[2] > 0 => {
+                on[ch] |= 1u128 << k;
+                vel[ch][k] = d[2];
+            }
+            0x80 | 0x90 => on[ch] &= !(1u128 << k),
+            0xb0 if k < 120 => {
+                cc[ch] |= 1u128 << k;
+                cc_val[ch][k] = d[2];
+            }
+            0xe0 => bend[ch] = Some([d[1], d[2]]),
+            _ => {}
+        }
+    }
+    let mut push = |d: [u8; 3]| {
+        if let Some(n) = Note::from_midi(0, d) {
+            if notes.len() < notes.capacity() {
+                notes.push(n);
+            }
+        }
+    };
+    for ch in 0..16u8 {
+        let c = ch as usize;
+        for k in 0..128u8 {
+            if cc[c] >> k & 1 == 1 {
+                push([0xb0 | ch, k, cc_val[c][k as usize]]);
+            }
+        }
+        if let Some([a, b]) = bend[c] {
+            push([0xe0 | ch, a, b]);
+        }
+        for k in 0..128u8 {
+            if on[c] >> k & 1 == 1 {
+                push([0x90 | ch, k, vel[c][k as usize]]);
+                held[c] |= 1u128 << k;
+            }
         }
     }
 }
