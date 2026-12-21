@@ -163,6 +163,20 @@ pub struct MirrorPeer {
     pub version: String,
 }
 
+/// Automation writing while the transport rolls (`autowrite`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoMode {
+    /// Automation plays; nothing is written.
+    #[default]
+    Off,
+    /// A control writes while a hand holds it (a still hardware knob
+    /// lets go after half a second); the old automation comes back after.
+    Touch,
+    /// A control writes from its first move until the transport stops.
+    Latch,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ToEngine {
@@ -205,6 +219,11 @@ pub enum ToEngine {
     /// Automation recording (latch) on or off.
     AutoWrite {
         on: bool,
+    },
+    /// Automation writing: off, touch or latch (`AutoWrite{on}` is
+    /// latch or off).
+    AutoMode {
+        mode: AutoMode,
     },
     Save,
     SaveAs {
@@ -260,6 +279,13 @@ pub enum ToEngine {
     },
     /// Send a Status now (to this client), changed or not (`ctl status`).
     GetStatus,
+    /// Send MIDI clock only to hardware outputs whose name contains
+    /// `port` ("" = every hardware output).
+    SetClockPort {
+        port: String,
+    },
+    /// The hardware MIDI outputs clock can go to: `FromEngine::ClockPorts`.
+    ClockPorts,
     /// The UI leaves; `quit`: the engine saves its autosave and stops.
     Bye {
         quit: bool,
@@ -291,6 +317,9 @@ pub struct Status {
     pub live: bool,
     pub live_recording: bool,
     pub auto_write: bool,
+    /// How automation is written (`auto_write` is `auto_mode != Off`).
+    #[serde(default)]
+    pub auto_mode: AutoMode,
     /// DSP load 0..1 and xruns since the device opened.
     pub cpu: f32,
     pub xruns: u64,
@@ -362,6 +391,15 @@ pub enum FromEngine {
     /// A media file changed (recorded, imported): its overview is new.
     Media {
         file: String,
+    },
+    /// The hardware MIDI outputs (`ToEngine::ClockPorts`) and the
+    /// clock settings in use.
+    ClockPorts {
+        list: Vec<String>,
+        /// "" = every hardware output.
+        current: String,
+        /// "off", "leader" or "always".
+        mode: String,
     },
     /// The mirror leaders found (`MirrorCmd::Discover`).
     Peers {

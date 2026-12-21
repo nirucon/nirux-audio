@@ -1,6 +1,6 @@
 //! Engine tests: deterministic renders, block sizes, automation, the
 //! click, recording, Live parts and the real-time no-allocation proof.
-use super::host::{pair, render, Host};
+use super::host::{pair, render, render_with, Host};
 use super::media::{write_wav_f32, Media, StreamWriter};
 use super::rt::{Cmd, Event, RecordSet, Rt};
 use crate::model::*;
@@ -208,6 +208,58 @@ fn automation_is_sample_accurate() {
     assert!((l[at] - want).abs() < 1e-4, "{} vs {want}", l[at]);
     assert!((l[1000] - 0.5).abs() < 1e-6);
     assert!((l[80_000] - 0.05).abs() < 1e-4);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn automation_held_by_a_hand_does_not_play() {
+    let d = tmp("held");
+    let x = vec![0.5f32; 100_000];
+    write_wav_f32(&d.join("media/dc.wav"), 48000, &[&x, &x]).unwrap();
+    let mut p = Project::new("held");
+    p.master.limiter = false;
+    op(
+        &mut p,
+        Op::AddTrack {
+            kind: TrackKind::Audio,
+            name: "DC".into(),
+            plugin: None,
+            index: None,
+        },
+    );
+    let a = last_track(&p);
+    op(
+        &mut p,
+        Op::SetTrack {
+            id: a,
+            field: TrackField::Input(Input { audio: vec![0, 1] }),
+        },
+    );
+    op(
+        &mut p,
+        Op::AddClip {
+            track: a,
+            clip: audio_clip("media/dc.wav", 0.0, 100_000),
+        },
+    );
+    op(
+        &mut p,
+        Op::SetLane {
+            track: a,
+            lane: Lane {
+                target: Target::Volume,
+                points: vec![(0.0, -20.0)],
+                on: true,
+            },
+        },
+    );
+    let (l, _) = render(&p, &d, 48000.0, 0, 4800, 512);
+    assert!((l[2000] - 0.05).abs() < 1e-4, "the lane plays: {}", l[2000]);
+    // Held: the fader (0 dB) is heard instead.
+    let (l, _) = render_with(&p, &d, 48000.0, 0, 4800, 512, |h| {
+        h.held = vec![(a, Target::Volume)];
+    });
+    assert!((l[2000] - 0.5).abs() < 1e-4, "held: {}", l[2000]);
     let _ = std::fs::remove_dir_all(d);
 }
 

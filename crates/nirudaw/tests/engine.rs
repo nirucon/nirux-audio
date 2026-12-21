@@ -560,6 +560,150 @@ fn a_second_engine_follows_the_first() {
 }
 
 /// CPU seconds (user + system) of a process.
+/// Wait for the automation commit (a Batch) and return it.
+fn written(c: &mut Conn, p: &mut Project) -> Op {
+    c.wait(10.0, |m| match m {
+        FromEngine::Applied { op, .. } => {
+            follow(p, op);
+            matches!(op, Op::Batch { .. }).then(|| op.clone())
+        }
+        _ => None,
+    })
+}
+
+#[test]
+fn automation_is_written_while_playing() {
+    let e = Engine::start("auto", &[]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "AUTO".into(),
+        template: Template::SynthAndAudio,
+    });
+    let (mut p, _) = c.project();
+    let synth = track(&p, "SYNTH");
+    let slot = p.track(synth).unwrap().instrument.as_ref().unwrap().clone();
+    let entry = nirudaw::plugins::find(&slot.plugin).unwrap();
+    let param = entry.params.iter().find(|x| x.automatable).unwrap().key;
+    c.send(ToEngine::Select { track: Some(synth) });
+
+    // TOUCH: a fader, the mod wheel and K5 from the keyboard, and a
+    // plugin knob held with the mouse.
+    c.send(ToEngine::AutoMode {
+        mode: AutoMode::Touch,
+    });
+    assert_eq!(c.status().auto_mode, AutoMode::Touch);
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Play,
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    for db in [-3.0, -6.0, -9.0, -12.0] {
+        follow(
+            &mut p,
+            &c.op(Op::SetTrack {
+                id: synth,
+                field: TrackField::Volume(db),
+            }),
+        );
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    for v in [10u8, 40, 80, 120] {
+        c.send(ToEngine::Midi { data: [0xb0, 1, v] });
+        c.send(ToEngine::Midi {
+            data: [0xb0, 74, 127 - v],
+        });
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    c.send(ToEngine::Touch {
+        slot: slot.id,
+        param: param.into(),
+        on: true,
+    });
+    std::thread::sleep(Duration::from_millis(900));
+    c.send(ToEngine::Touch {
+        slot: slot.id,
+        param: param.into(),
+        on: false,
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Stop,
+    });
+    let op = written(&mut c, &mut p);
+    let Op::Batch { ops } = &op else {
+        unreachable!()
+    };
+    assert!(ops.len() >= 3, "{ops:?}");
+    let t = p.track(synth).unwrap();
+    let vol = t
+        .automation
+        .iter()
+        .find(|l| l.target == Target::Volume)
+        .expect("a volume lane");
+    let last = vol.points.iter().map(|x| x.1).fold(f32::MAX, f32::min);
+    assert_eq!(last, -12.0, "{:?}", vol.points);
+    // Before the move the lane keeps the fader where it was (0 dB).
+    assert_eq!(vol.value_at(0.0), Some(0.0));
+    assert!(t
+        .automation
+        .iter()
+        .any(|l| l.target == Target::Param(slot.id, param.to_string())));
+    let clip = t
+        .clips
+        .iter()
+        .find(|c| c.midi().is_some_and(|m| !m.cc.is_empty()))
+        .expect("a clip with the controllers");
+    let cc = &clip.midi().unwrap().cc;
+    let mw = cc.iter().find(|l| l.cc == 1).expect("the mod wheel");
+    assert!((mw.points.last().unwrap().1 - 120.0 / 127.0).abs() < 1e-3);
+    assert!(cc.iter().any(|l| l.cc == 74));
+    // One undo step takes it all back.
+    c.send(ToEngine::Undo);
+    let (p2, _) = c.project();
+    assert!(p2.track(synth).unwrap().automation.is_empty());
+
+    // LATCH: one move writes until the stop.
+    c.send(ToEngine::AutoMode {
+        mode: AutoMode::Latch,
+    });
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Start,
+    });
+    let mut p = p2;
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Play,
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    follow(
+        &mut p,
+        &c.op(Op::SetTrack {
+            id: synth,
+            field: TrackField::Pan(-0.5),
+        }),
+    );
+    std::thread::sleep(Duration::from_millis(1500));
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Stop,
+    });
+    written(&mut c, &mut p);
+    let stop_beat = c.status().beat;
+    let pan = p
+        .track(synth)
+        .unwrap()
+        .automation
+        .iter()
+        .find(|l| l.target == Target::Pan)
+        .cloned()
+        .expect("a pan lane");
+    let end = pan.points.last().unwrap();
+    assert_eq!(end.1, -0.5);
+    assert!(
+        end.0 > 2.0 && end.0 <= stop_beat + 0.1,
+        "{end:?} stop {stop_beat}"
+    );
+    c.send(ToEngine::Bye { quit: true });
+}
+
 fn cpu_secs(pid: u32) -> f64 {
     let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
     let rest = &s[s.rfind(')').unwrap() + 2..];

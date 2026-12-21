@@ -42,6 +42,13 @@ pub struct Host {
     /// Stem renders: only this track (id) plays into the master
     /// (`Program::only`); applies from the next `sync`.
     pub only: Option<u32>,
+    /// Automation being written by hand (`autowrite`): the old automation
+    /// of these (track id, 0 = the master; target) does not play; applies
+    /// from the next `sync`.
+    pub held: Vec<(u32, crate::model::Target)>,
+    /// MIDI controllers being written by hand: (track id, controller as
+    /// in `CcLane::cc`); the clips' old values do not play.
+    pub held_cc: Vec<(u32, u8)>,
 }
 
 pub fn pair(rate: f32, midi: Option<niruio::midi::MidiReader>) -> (Host, Rt) {
@@ -66,6 +73,8 @@ pub fn pair(rate: f32, midi: Option<niruio::midi::MidiReader>) -> (Host, Rt) {
             serial: 0,
             pending: Vec::new(),
             only: None,
+            held: Vec::new(),
+            held_cc: Vec::new(),
         },
         rt,
     )
@@ -133,6 +142,58 @@ impl Host {
     /// Make the engine play `p` (folder `dir`): new slots and tracks are
     /// created, removed ones dropped, changed plugin states loaded, and a
     /// new program sent. Returns the program's serial.
+    /// Leave out the automation being written by hand (`held`, `held_cc`).
+    fn hold(&self, prog: &mut super::program::Program) {
+        use super::program::PTarget;
+        use crate::model::{Target, CC_PITCHBEND, CC_PRESSURE};
+        if self.held.is_empty() && self.held_cc.is_empty() {
+            return;
+        }
+        let ptarget = |t: &Target| -> Option<PTarget> {
+            Some(match t {
+                Target::Volume => PTarget::Volume,
+                Target::Pan => PTarget::Pan,
+                Target::Send(k) => PTarget::Send(*k),
+                Target::Param(slot, key) => {
+                    let s = self.slots.get(slot)?;
+                    PTarget::Param(s.idx, s.entry.param(key)?)
+                }
+            })
+        };
+        let drop_for = |id: u32| -> Vec<PTarget> {
+            self.held
+                .iter()
+                .filter(|(t, _)| *t == id)
+                .filter_map(|(_, x)| ptarget(x))
+                .collect()
+        };
+        let master = drop_for(0);
+        prog.master_lanes.retain(|l| !master.contains(&l.target));
+        for t in prog.tracks.iter_mut() {
+            let gone = drop_for(t.id);
+            if !gone.is_empty() {
+                t.lanes.retain(|l| !gone.contains(&l.target));
+            }
+            let ccs: Vec<u8> = self
+                .held_cc
+                .iter()
+                .filter(|(id, _)| *id == t.id)
+                .map(|x| x.1)
+                .collect();
+            if !ccs.is_empty() {
+                t.midi.retain(|(_, m)| {
+                    let cc = match m[0] & 0xf0 {
+                        0xb0 => m[1],
+                        0xe0 => CC_PITCHBEND,
+                        0xd0 => CC_PRESSURE,
+                        _ => return true,
+                    };
+                    !ccs.contains(&cc)
+                });
+            }
+        }
+    }
+
     pub fn sync(&mut self, p: &Project, dir: &Path) -> u64 {
         if self.dir != dir {
             self.dir = dir.to_path_buf();
@@ -218,6 +279,7 @@ impl Host {
         let serial = self.serial;
         let mut prog = compile(p, self.rate, serial, &mut Resolver { host: self });
         prog.only = self.only;
+        self.hold(&mut prog);
         self.send(Cmd::Program(Box::new(prog)));
         for id in gone {
             if let Some(i) = self.tracks.remove(&id) {
@@ -276,7 +338,21 @@ pub fn render(
     frames: usize,
     block: usize,
 ) -> (Vec<f32>, Vec<f32>) {
+    render_with(p, dir, rate, from, frames, block, |_| {})
+}
+
+/// `render` with the host set up by `prep` first (tests).
+pub fn render_with(
+    p: &Project,
+    dir: &Path,
+    rate: f32,
+    from: i64,
+    frames: usize,
+    block: usize,
+    prep: impl FnOnce(&mut Host),
+) -> (Vec<f32>, Vec<f32>) {
     let (mut host, mut rt) = pair(rate, None);
+    prep(&mut host);
     rt.offline = true;
     host.sync(p, dir);
     host.send(Cmd::Locate(from));

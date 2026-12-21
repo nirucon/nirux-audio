@@ -205,6 +205,10 @@ pub struct Settings {
     /// (niruio::clockout::ClockMode). Off until chosen.
     #[serde(default = "off")]
     pub clock: String,
+    /// Where MIDI clock goes: hardware outputs whose name contains this
+    /// ("MPC" for an AKAI MPC One); empty: every hardware output.
+    #[serde(default)]
+    pub clock_port: String,
     /// MIDI input ports: "all", "auto" (hardware only), "none" or a port
     /// key (niruio::midi::Selection).
     #[serde(default = "all")]
@@ -223,6 +227,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             clock: off(),
+            clock_port: String::new(),
             midi_in: all(),
         }
     }

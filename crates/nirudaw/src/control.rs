@@ -17,6 +17,7 @@
 //! (seconds without a UI and not playing before the engine saves and
 //! exits; 600), `NIRUDAW_AUTOSAVE` (seconds after the first unsaved
 //! change; 60), plus `NIRUDAW_SOCKET`, `NIRUDAW_HOME`, `NIRUDAW_CONFIG`.
+use crate::autowrite::{self, Key, Writer};
 use crate::controllers::{fader_db, knob_pan, Action, Controllers, Hit};
 use crate::devices::{self, Measurer, Profile, Profiles, Settings};
 use crate::engine::dsp::integrated;
@@ -423,6 +424,12 @@ pub struct Engine {
     observers: Vec<Observer>,
     trims: (f32, f32),
     mirror: MirrorState,
+    /// Automation writing (touch, latch).
+    auto: Writer,
+    /// The editors' parameter gestures (read every tick).
+    edits: Vec<niruaudio::shared::Edit>,
+    /// When the engine started (the writer's clock).
+    epoch: Instant,
     quit: bool,
 }
 
@@ -478,6 +485,9 @@ impl Engine {
             observers: observers(),
             trims: (1.0, 1.0),
             mirror: MirrorState::default(),
+            auto: Writer::default(),
+            edits: Vec::new(),
+            epoch: Instant::now(),
             quit: false,
         };
         let last = e.profiles.last.clone();
@@ -749,8 +759,16 @@ impl Engine {
     /// Apply an Op (undo step, broadcast, the engine follows). Errors go
     /// back to `from` (or everyone).
     pub fn apply(&mut self, op: Op, from: Option<u64>) -> bool {
+        let written = self.auto_target(&op);
         match self.history.apply(&mut self.project, &op) {
             Ok(()) => {
+                if let Some((key, value, before)) = written {
+                    let beat = self.beat_now();
+                    let now = self.secs();
+                    if self.auto.moved(key, beat, value, Some(before), now) {
+                        self.update_holds();
+                    }
+                }
                 self.touch();
                 let msg = FromEngine::Applied {
                     op: op.clone(),
@@ -914,6 +932,254 @@ impl Engine {
     }
 
     // ------------------------------------------------------------ transport
+
+    // ------------------------------------------------------------ automation writing
+
+    /// Seconds since the engine started (the writer's clock).
+    fn secs(&self) -> f64 {
+        self.epoch.elapsed().as_secs_f64()
+    }
+
+    fn beat_now(&self) -> f64 {
+        self.tempo().sample_to_beat(self.pos().max(0) as f64)
+    }
+
+    /// Off, touch or latch. Turning it off writes what was written.
+    fn set_auto_mode(&mut self, mode: AutoMode) {
+        if mode == self.auto.mode {
+            return;
+        }
+        if self.auto.busy() {
+            let beat = self.beat_now();
+            self.auto.finish(beat);
+            self.auto_commit();
+        }
+        self.auto.mode = mode;
+        let text = match mode {
+            AutoMode::Off => "Automation: playing back",
+            AutoMode::Touch => "Automation: TOUCH writes what you hold while it plays",
+            AutoMode::Latch => "Automation: LATCH writes from the first move until stop",
+        };
+        self.message(text, false);
+        self.send_status(None);
+    }
+
+    /// The engine stops playing the old automation of what is being
+    /// written (from the next sync).
+    fn update_holds(&mut self) {
+        let mut held = Vec::new();
+        let mut held_cc = Vec::new();
+        for k in self.auto.holding() {
+            match k {
+                Key::Lane(t, target) => held.push((t, target)),
+                Key::Cc(t, cc) => held_cc.push((t, cc)),
+            }
+        }
+        if held != self.host.held || held_cc != self.host.held_cc {
+            self.host.held = held;
+            self.host.held_cc = held_cc;
+            self.need_sync = true;
+        }
+    }
+
+    /// What an Op moves that automation can write: (key, new value,
+    /// value before).
+    fn auto_target(&self, op: &Op) -> Option<(Key, f32, f32)> {
+        if !self.auto.on() || !self.playing() {
+            return None;
+        }
+        match op {
+            Op::SetTrack { id, field } => {
+                let t = self.project.track(*id)?;
+                match field {
+                    TrackField::Volume(v) => {
+                        Some((Key::Lane(*id, Target::Volume), *v, t.volume_db))
+                    }
+                    TrackField::Pan(v) => Some((Key::Lane(*id, Target::Pan), *v, t.pan)),
+                    _ => None,
+                }
+            }
+            Op::SetSend {
+                track,
+                index,
+                level_db,
+                ..
+            } => {
+                let t = self.project.track(*track)?;
+                let before = t.sends.get(*index)?.level_db;
+                Some((Key::Lane(*track, Target::Send(*index)), *level_db, before))
+            }
+            Op::SetMaster {
+                field: crate::ops::MasterField::Volume(v),
+            } => Some((
+                Key::Lane(0, Target::Volume),
+                *v,
+                self.project.master.volume_db,
+            )),
+            _ => None,
+        }
+    }
+
+    /// The value of a lane target now (for a touch without a move).
+    fn lane_value(&self, track: u32, target: &Target) -> Option<f32> {
+        match target {
+            Target::Volume if track == 0 => Some(self.project.master.volume_db),
+            Target::Volume => self.project.track(track).map(|t| t.volume_db),
+            Target::Pan => self.project.track(track).map(|t| t.pan),
+            Target::Send(i) => self
+                .project
+                .track(track)
+                .and_then(|t| t.sends.get(*i))
+                .map(|s| s.level_db),
+            Target::Param(slot, key) => {
+                let s = self.host.slots.get(slot)?;
+                Some(s.shared.get(s.entry.param(key)?))
+            }
+        }
+    }
+
+    /// A hand holds (or lets go of) an on-screen control: a plugin
+    /// parameter, or with slot 0 "volume:ID", "pan:ID", "send:ID:I" (ID 0
+    /// is the master).
+    fn touch_control(&mut self, slot: u32, param: &str, on: bool) {
+        if !self.auto.on() || !self.playing() {
+            return;
+        }
+        let key = if slot == 0 {
+            let mut it = param.split(':');
+            let what = it.next().unwrap_or("");
+            let id: u32 = match it.next().and_then(|x| x.parse().ok()) {
+                Some(id) => id,
+                None => return,
+            };
+            let target = match what {
+                "volume" => Target::Volume,
+                "pan" => Target::Pan,
+                "send" => match it.next().and_then(|x| x.parse().ok()) {
+                    Some(i) => Target::Send(i),
+                    None => return,
+                },
+                _ => return,
+            };
+            Key::Lane(id, target)
+        } else {
+            let Some(s) = self.host.slots.get(&slot) else {
+                return;
+            };
+            Key::Lane(s.track, Target::Param(slot, param.to_string()))
+        };
+        let Key::Lane(track, target) = &key else {
+            return;
+        };
+        let Some(value) = self.lane_value(*track, target) else {
+            return;
+        };
+        let beat = self.beat_now();
+        let now = self.secs();
+        if self.auto.hold(key, on, beat, value, now) {
+            self.update_holds();
+        }
+    }
+
+    /// A controller from a keyboard (not a control surface) while
+    /// playing: K1 to K8, the mod wheel and the other continuous
+    /// controllers become controller lanes of the input track's clips.
+    fn auto_cc(&mut self, cc: u8, value: u8, sample: i64) {
+        // Bank select, pedals and the channel mode messages are not
+        // automation; a recording writes its own controllers.
+        if !self.auto.on() || self.rec.is_some() || matches!(cc, 0 | 32 | 64..=69 | 96..=127) {
+            return;
+        }
+        let Some(track) = self
+            .selected
+            .and_then(|id| self.project.track(id))
+            .filter(|t| t.kind == TrackKind::Instrument)
+            .map(|t| t.id)
+            .or_else(|| self.input_track())
+        else {
+            return;
+        };
+        let beat = self.tempo().sample_to_beat(sample.max(0) as f64);
+        let now = self.secs();
+        if self
+            .auto
+            .moved(Key::Cc(track, cc), beat, value as f32 / 127.0, None, now)
+        {
+            self.update_holds();
+        }
+    }
+
+    /// Every control tick: the editors' gestures, the writer's clock, and
+    /// what was written goes into the project when the transport stops.
+    fn auto_tick(&mut self) {
+        let rolling = self.playing();
+        let beat = self.beat_now();
+        let now = self.secs();
+        // Read the editors' gestures (always: the queue would grow).
+        let mut moves: Vec<(Key, bool, Option<bool>, f32)> = Vec::new();
+        for (id, s) in self.host.slots.iter() {
+            self.edits.clear();
+            s.shared.take_edits(&mut self.edits, false);
+            if !(rolling && self.auto.on()) {
+                continue;
+            }
+            for e in self.edits.iter() {
+                use niruaudio::shared::Edit;
+                let (i, hold, value) = match *e {
+                    Edit::Begin(i) => (i, Some(true), s.shared.get(i as usize)),
+                    Edit::End(i) => (i, Some(false), s.shared.get(i as usize)),
+                    Edit::Set(i, v) => (i, None, v),
+                };
+                let Some(info) = s.entry.params.get(i as usize) else {
+                    continue;
+                };
+                if !info.automatable {
+                    continue;
+                }
+                let key = Key::Lane(s.track, Target::Param(*id, info.key.to_string()));
+                moves.push((key, hold.is_none(), hold, value));
+            }
+        }
+        let mut changed = false;
+        for (key, is_move, hold, value) in moves {
+            changed |= match hold {
+                Some(on) => self.auto.hold(key, on, beat, value, now),
+                None if is_move => self.auto.moved(key, beat, value, None, now),
+                None => false,
+            };
+        }
+        if rolling {
+            changed |= self.auto.tick(beat, now);
+        } else if self.auto.busy() {
+            self.auto.finish(beat);
+            changed = true;
+        }
+        if changed {
+            self.update_holds();
+        }
+        if !rolling {
+            self.auto_commit();
+        }
+    }
+
+    /// Write the finished passes (one undo step).
+    fn auto_commit(&mut self) {
+        let passes = self.auto.take_done();
+        if passes.is_empty() {
+            return;
+        }
+        let tm = self.tempo();
+        if let Some(op) = autowrite::commit(&self.project, &tm, passes) {
+            let n = match &op {
+                Op::Batch { ops } => ops.len(),
+                _ => 1,
+            };
+            if self.apply(op, None) {
+                self.message(&format!("Automation written ({n} lanes)"), false);
+            }
+        }
+        self.update_holds();
+    }
 
     fn transport(&mut self, cmd: TransportCmd) {
         let tm = self.tempo();
@@ -1290,6 +1556,9 @@ impl Engine {
                 return;
             }
         }
+        if playing && data[0] & 0xf0 == 0xb0 {
+            self.auto_cc(data[1], data[2], sample);
+        }
         let t_ns = if t_ns == 0 { mono_ns() } else { t_ns };
         self.capture.push_back(Played {
             t_ns,
@@ -1384,6 +1653,29 @@ impl Engine {
                 let i = (cur + d).clamp(0, ids.len() as i64 - 1) as usize;
                 self.selected = Some(ids[i]);
                 self.send_input_track();
+            }
+            Action::ArmSelected => {
+                let id = self
+                    .selected
+                    .filter(|id| self.project.track(*id).is_some())
+                    .or_else(|| self.input_track());
+                if let Some(t) = id.and_then(|id| self.project.track(id)) {
+                    let (id, arm) = (t.id, !t.arm);
+                    self.apply(
+                        Op::SetTrack {
+                            id,
+                            field: TrackField::Arm(arm),
+                        },
+                        None,
+                    );
+                    let name = self
+                        .project
+                        .track(id)
+                        .map(|t| t.name.clone())
+                        .unwrap_or_default();
+                    let what = if arm { "armed" } else { "not armed" };
+                    self.message(&format!("{name} {what}"), false);
+                }
             }
             Action::TrackVolume(i) => {
                 if let Some((id, _)) = track_at(&self.project, i) {
@@ -1532,7 +1824,12 @@ impl Engine {
                 return;
             }
         };
-        match niruio::clockout::ClockOut::open("NIRUDAW clock", shared, mode, true) {
+        match niruio::clockout::ClockOut::open_to(
+            "NIRUDAW clock",
+            shared,
+            mode,
+            &self.settings.clock_port,
+        ) {
             Ok(out) => {
                 self.clock = Some(Clock { sync, out });
                 self.clock_update();
@@ -1857,7 +2154,8 @@ impl Engine {
             change_at: (live_at >= 0).then(|| tm.sample_to_beat(live_at as f64)),
             live: false,
             live_recording: s.live_recording.load(Ordering::Relaxed),
-            auto_write: false,
+            auto_write: self.auto.on(),
+            auto_mode: self.auto.mode,
             cpu: (cpu * 100.0).round() / 100.0,
             xruns,
             meters,
@@ -1978,16 +2276,12 @@ impl Engine {
                         self.host.send(Cmd::Touch(idx, p, on));
                     }
                 }
+                self.touch_control(slot, &param, on);
             }
-            ToEngine::AutoWrite { .. } => {
-                self.reply(
-                    client,
-                    &FromEngine::Message {
-                        text: "Automation writing is not in this version yet".into(),
-                        error: true,
-                    },
-                );
+            ToEngine::AutoWrite { on } => {
+                self.set_auto_mode(if on { AutoMode::Latch } else { AutoMode::Off })
             }
+            ToEngine::AutoMode { mode } => self.set_auto_mode(mode),
             ToEngine::Save => self.save(),
             ToEngine::SaveAs { name } => {
                 self.flush_states();
@@ -2080,6 +2374,27 @@ impl Engine {
                 self.message(&format!("MIDI clock out: {mode}"), false);
             }
             ToEngine::GetStatus => self.send_status(Some(client)),
+            ToEngine::SetClockPort { port } => {
+                self.settings.clock_port = port.trim().to_string();
+                if let Err(e) = self.settings.save() {
+                    self.message(&format!("settings.json: {e}"), true);
+                }
+                self.start_clock();
+                let to = if self.settings.clock_port.is_empty() {
+                    "every hardware MIDI output".to_string()
+                } else {
+                    format!("outputs named {:?}", self.settings.clock_port)
+                };
+                self.message(&format!("MIDI clock goes to {to}"), false);
+            }
+            ToEngine::ClockPorts => {
+                let msg = FromEngine::ClockPorts {
+                    list: niruio::clockout::outputs(),
+                    current: self.settings.clock_port.clone(),
+                    mode: self.settings.clock.clone(),
+                };
+                self.reply(client, &msg);
+            }
             ToEngine::Bye { quit } => {
                 if let Some(c) = self.clients.iter_mut().find(|c| c.id == client) {
                     c.bye = true;
@@ -2453,6 +2768,7 @@ impl Engine {
         self.finish_records(false);
         self.measure_done();
         self.poll_states();
+        self.auto_tick();
         self.mirror_tick();
         if self.need_sync {
             self.need_sync = false;
@@ -2932,6 +3248,13 @@ pub fn ctl(args: &[String]) -> i32 {
             }),
             "message",
         ),
+        ["clockport", port] => (
+            Some(ToEngine::SetClockPort {
+                port: port.to_string(),
+            }),
+            "message",
+        ),
+        ["clockports"] => (Some(ToEngine::ClockPorts), "clock_ports"),
         ["op", json] => (
             serde_json::from_str::<Op>(json)
                 .ok()

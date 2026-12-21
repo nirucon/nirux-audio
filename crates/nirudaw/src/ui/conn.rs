@@ -31,6 +31,9 @@ pub struct EngineState {
     pub media: Vec<String>,
     /// Mirror leaders found by the last search (None: not searched).
     pub peers: Option<Vec<MirrorPeer>>,
+    /// The hardware MIDI outputs for clock, the one chosen ("" = all)
+    /// and the clock mode (None: not asked).
+    pub clock_ports: Option<(Vec<String>, String, String)>,
     /// A project arrived (whole) since the UI last looked.
     pub new_project: bool,
     /// A counter that grows with every message.
@@ -56,6 +59,7 @@ impl Default for EngineState {
             message: None,
             media: Vec::new(),
             peers: None,
+            clock_ports: None,
             new_project: false,
             counter: 0,
         }
@@ -157,6 +161,14 @@ impl EngineState {
             }
             FromEngine::Peers { list } => {
                 self.peers = Some(list);
+                ch.other = true;
+            }
+            FromEngine::ClockPorts {
+                list,
+                current,
+                mode,
+            } => {
+                self.clock_ports = Some((list, current, mode));
                 ch.other = true;
             }
         }
