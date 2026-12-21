@@ -4,6 +4,7 @@
 //! messages to the engine and draws again only when something changed.
 use super::config::{Placement, UiConfig};
 use super::conn::Conn;
+use super::keymap::Remap;
 use super::mix::MixView;
 use super::panels::{PanelOut, Panels};
 use super::peaks::PeakCache;
@@ -274,6 +275,10 @@ pub struct App {
     msg_seen: u64,
     /// The keys card (?) is shown.
     help: bool,
+    /// A key from a controller: its default key, not remapped.
+    raw_key: bool,
+    /// A clip asked for (track, start): edit it in draw mode when it comes.
+    new_clip: Option<(u32, f64)>,
     pending: Vec<WinEv>,
     quit: bool,
     devices_shown: bool,
@@ -292,6 +297,7 @@ macro_rules! ctx {
             pal: &$s.pal,
             ui: &$s.ui,
             version: $s.conn.st.counter,
+            rec: &$s.conn.st.rec,
         }
     };
 }
@@ -352,7 +358,10 @@ impl App {
             conn,
             fonts: Fonts::new(),
             pal,
-            ui: UiState::default(),
+            ui: UiState {
+                keys: super::keymap::Keymap::load(),
+                ..UiState::default()
+            },
             views,
             slots: Vec::new(),
             main_view: Some(ViewId::Record),
@@ -370,6 +379,8 @@ impl App {
             msg_at: None,
             msg_seen: 0,
             help: false,
+            raw_key: false,
+            new_clip: None,
             pending: Vec::new(),
             quit: false,
             devices_shown: false,
@@ -652,6 +663,18 @@ impl App {
         for f in std::mem::take(&mut self.conn.st.media) {
             self.peaks.borrow_mut().invalidate(&f);
         }
+        if ch.project {
+            self.open_new_clip();
+        }
+        // Keys a controller pressed (MIDI learned for a key).
+        for id in std::mem::take(&mut self.conn.st.keys_in) {
+            if let Some(k) = super::keymap::Keymap::press(&id) {
+                self.raw_key = true;
+                let m = self.main_id();
+                self.key(m, k);
+                self.raw_key = false;
+            }
+        }
         if let Some((_, current, first)) = &self.conn.st.devices {
             if let Some(c) = current {
                 super::record::INPUTS.with(|i| i.set(c.inputs.min(64) as u16));
@@ -696,6 +719,16 @@ impl App {
         mix((st.xruns > 0) as u64);
         mix(st.live as u64);
         mix((st.part + 7) as u64);
+        mix(self.conn.st.dirty as u64);
+        mix(self.ui.track.unwrap_or(0) as u64);
+        mix(p.looping.start.to_bits());
+        mix(p.looping.end.to_bits());
+        for t in &p.tracks {
+            mix(t.arm as u64 ^ (t.id as u64) << 1);
+        }
+        if st.recording {
+            mix(st.rec_seconds as u64);
+        }
         for b in st
             .device
             .bytes()
@@ -884,8 +917,9 @@ impl App {
                         &mut c,
                         R::new(0.0, TOP, size.0, size.1 - TOP - STATUS),
                         &pal,
-                        v.map(|v| v.name()).unwrap_or(""),
+                        v,
                         &keys,
+                        &self.ui.keys,
                     );
                 }
             }
@@ -975,8 +1009,9 @@ impl App {
                 ));
                 // Under the first-start chooser's shade nothing moves.
                 if !self.panels.modal() {
-                    let sr = R::new(size.0 - 330.0, size.1 - STATUS, 330.0, STATUS);
-                    draw_status_right(&mut c, sr, &self.conn, &self.pal);
+                    let sw = (size.0 * 0.5).clamp(330.0, 760.0);
+                    let sr = R::new(size.0 - sw, size.1 - STATUS, sw, STATUS);
+                    draw_status_right(&mut c, sr, &self.conn, &self.pal, &self.ui);
                     frects.push(sr);
                 }
             }
@@ -1136,6 +1171,19 @@ impl App {
             }
             None => None,
         };
+        // Changed keys (Settings > Keys) become the actions' default keys,
+        // unless a view is taking text.
+        let typing = v.is_some_and(|v| self.views.get(v).typing());
+        let k = if typing || self.raw_key {
+            k
+        } else {
+            match self.ui.keys.remap(&k, v) {
+                Remap::Pass => k,
+                Remap::Drop => return,
+                Remap::As(e) => e,
+            }
+        };
+        let fkey = (F1..F1 + 4).contains(&k.sym);
         if let Some(v) = v {
             // Live takes F3 as panic (the design's Live keys).
             if !fkey || (v == ViewId::Live && k.sym == F1 + 2) {
@@ -1200,6 +1248,12 @@ impl App {
             (Some(Key::Home), _) => self.transport(TransportCmd::Start),
             (Some(Key::End), _) => self.transport(TransportCmd::End),
             (_, Some(' ')) if plain => self.transport(TransportCmd::Toggle),
+            // REAPER's studio keys: E records, or throws the take away and
+            // records again from the same place; Alt+E stops and keeps;
+            // Shift+E keeps the take and records again on top of it.
+            (_, Some('e')) if !k.ctrl && k.alt => self.transport(TransportCmd::Stop),
+            (_, Some('e')) if !k.ctrl && k.shift => self.transport(TransportCmd::KeepAndRecord),
+            (_, Some('e')) if plain => self.transport(TransportCmd::RecordOrRetake),
             (_, Some('r')) if k.ctrl => self.transport(if st.recording {
                 TransportCmd::StopRecord
             } else {
@@ -1675,6 +1729,10 @@ impl App {
                     self.ui.clips = v;
                     self.all_full();
                 }
+                Action::EditNewClip { track, start } => {
+                    self.new_clip = Some((track, start));
+                    self.open_new_clip();
+                }
                 Action::EditClip(c) => {
                     self.ui.edit_clip = c;
                     if c.is_some()
@@ -1719,9 +1777,59 @@ impl App {
                 PanelOut::Op(op) => self.op(op),
                 PanelOut::Say(s, e) => self.say(&s, e),
                 PanelOut::Select(t) => self.act(vec![Action::SelectTrack(Some(t))]),
+                PanelOut::BindKey(id, chord, swap) => {
+                    let what = format!("{id}: {chord}");
+                    self.ui.keys.bind(id, chord, swap);
+                    self.save_keys(&what);
+                }
+                PanelOut::ResetKeys(id) => {
+                    self.ui.keys.reset(id);
+                    self.save_keys(if id.is_some() {
+                        "key reset"
+                    } else {
+                        "every key reset"
+                    });
+                }
             }
         }
         self.slots[0].full = true;
+    }
+
+    /// A clip just made: once the engine has it, select it and edit it
+    /// with draw mode on.
+    fn open_new_clip(&mut self) {
+        let Some((track, start)) = self.new_clip else {
+            return;
+        };
+        let id = self
+            .conn
+            .st
+            .project
+            .track(track)
+            .and_then(|t| {
+                t.clips
+                    .iter()
+                    .find(|c| (c.start - start).abs() < 1e-9 && c.is_midi())
+            })
+            .map(|c| c.id);
+        if let Some(id) = id {
+            self.new_clip = None;
+            self.views.edit.set_draw_mode(true);
+            self.act(vec![
+                Action::SelectTrack(Some(track)),
+                Action::SelectClips(vec![id]),
+                Action::EditClip(Some(id)),
+            ]);
+            self.say("New MIDI clip: draw notes (D: draw mode off)", false);
+        }
+    }
+
+    fn save_keys(&mut self, what: &str) {
+        match self.ui.keys.save() {
+            Ok(()) => self.say(&format!("Keys saved ({what})"), false),
+            Err(e) => self.say(&format!("keys.toml: {e}"), true),
+        }
+        self.all_full();
     }
 
     fn requests(&mut self) {
@@ -2471,85 +2579,99 @@ fn pick_clip(
         .map(|c| c.id)
 }
 
-/// The keys that work everywhere (the frame's), for the keys card.
-const GLOBAL_KEYS: &[(&str, &str)] = &[
-    ("Space", "Play or stop"),
-    ("Ctrl+R", "Record"),
-    ("Shift+R", "Capture the MIDI just played"),
-    ("R", "Arm the selected track"),
-    ("I", "Input monitoring"),
-    ("M / Alt+S", "Mute, solo"),
-    ("C / Shift+C", "Click, count-in bars"),
-    ("Ctrl+Alt+C", "Pre-roll"),
-    ("L", "Loop"),
-    ("Home / End", "To the start, to the end"),
-    (", / .", "Back or on a bar"),
-    ("Ctrl+Z / Ctrl+Y", "Undo, redo"),
-    ("Ctrl+S", "Save"),
-    ("Ctrl+O", "Projects"),
-    ("Ctrl+E", "Export"),
-    ("N / Ctrl+B", "New track, new bus"),
-    ("F1 to F4", "Record, Edit, Mix, Live"),
-    ("Ctrl+Shift+D", "This view in its own window"),
-    ("Ctrl+Esc", "Panic: all notes off"),
-    ("?", "These keys"),
-];
-
-/// The keys card: the view's keys at the left, the frame's at the right.
-fn draw_keys_card(c: &mut Canvas, area: R, pal: &Palette, view: &str, keys: &[(&str, &str)]) {
+/// The keys card: the view's keys (its actions with the keys in use, then
+/// what the mouse does), then the keys that work everywhere, flowing over
+/// as many columns as the window needs.
+fn draw_keys_card(
+    c: &mut Canvas,
+    area: R,
+    pal: &Palette,
+    view: Option<ViewId>,
+    gestures: &[(&str, &str)],
+    keys: &super::keymap::Keymap,
+) {
+    use super::keymap::{Scope, ACTIONS};
+    let mut sections: Vec<(String, Vec<(String, String)>)> = Vec::new();
+    if let Some(v) = view {
+        let mut l: Vec<(String, String)> = ACTIONS
+            .iter()
+            .filter(|d| d.scope == Scope::View(v))
+            .map(|d| (keys.label(d.id), d.label.to_string()))
+            .collect();
+        l.extend(gestures.iter().map(|(k, w)| (k.to_string(), w.to_string())));
+        sections.push((v.name().to_string(), l));
+    }
+    sections.push((
+        "EVERYWHERE".into(),
+        ACTIONS
+            .iter()
+            .filter(|d| d.scope == Scope::Global)
+            .map(|d| (keys.label(d.id), d.label.to_string()))
+            .collect(),
+    ));
     c.rect(area, Rgb::BLACK, 0.45);
-    let rows = keys.len().max(GLOBAL_KEYS.len()) as f32;
-    let row_h = ((area.h - 110.0) / rows).clamp(15.0, 21.0);
-    let w = (area.w - 60.0).min(900.0);
-    let h = (rows * row_h + 84.0).min(area.h - 20.0);
-    let r = R::new(
-        (area.cx() - w * 0.5).round(),
-        (area.cy() - h * 0.5).round(),
-        w.round(),
-        h.round(),
-    );
+    let row_h = 19.0;
+    let r = area.shrink(24.0);
+    let r = R::new(r.x.round(), r.y.round(), r.w.round(), r.h.round());
     c.rrect(r.grow(2.0), 10.0, Rgb::BLACK, 0.35);
     c.gradient(r, 8.0, pal.chassis_hi, pal.chassis);
     c.rrect_stroke(r, 8.0, pal.edge, 1.0, 1.0);
-    let col_w = (r.w - 60.0) * 0.5;
-    let size = (row_h * 0.55).clamp(9.0, 11.5);
-    for (k, (title, list)) in [(view, keys), ("EVERYWHERE", GLOBAL_KEYS)]
-        .iter()
-        .enumerate()
-    {
-        let x = r.x + 24.0 + k as f32 * (col_w + 12.0);
-        w::caps(c, x, r.y + 18.0, Align::Left, pal, title, 9.0);
-        let mut y = r.y + 44.0;
-        for (key, what) in list.iter() {
-            if y + row_h > r.bottom() - 12.0 {
-                break;
+    let rows = (((r.h - 64.0) / row_h).floor() as usize).max(4);
+    // Lines: a title takes one, with a gap before the next section.
+    let mut lines: Vec<Option<(String, String, bool)>> = Vec::new();
+    for (i, (title, list)) in sections.iter().enumerate() {
+        if i > 0 {
+            // A new section starts on a fresh column when little is left.
+            let used = lines.len() % rows;
+            if used > 0 && rows - used < 4 {
+                lines.resize(lines.len() + rows - used, None);
+            } else if used > 0 {
+                lines.push(None);
             }
-            let kw = c.text_width(Face::Sans, size, key, 0.0) + 12.0;
-            let kr = R::new(x, y, kw, row_h - 4.0);
-            c.rrect(kr, 3.0, pal.inset, 1.0);
-            c.rrect_stroke(kr, 3.0, pal.edge, 0.8, 1.0);
-            c.text(
-                Face::Sans,
-                size,
-                kr.x + 6.0,
-                kr.cy() - size * 0.62,
-                Align::Left,
-                pal.accent,
-                1.0,
-                key,
-            );
-            w::text_in(
-                c,
-                R::new(x + 150.0, y, col_w - 150.0, row_h - 4.0),
-                Face::Sans,
-                size,
-                Align::Left,
-                pal.text,
-                1.0,
-                what,
-            );
-            y += row_h;
         }
+        lines.push(Some((title.clone(), String::new(), true)));
+        for (k, w) in list {
+            lines.push(Some((k.clone(), w.clone(), false)));
+        }
+    }
+    let cols = lines.len().div_ceil(rows).max(1);
+    let col_w = ((r.w - 32.0) / cols as f32).min(460.0);
+    let size = 10.0;
+    for (i, l) in lines.iter().enumerate() {
+        let Some((key, what, title)) = l else {
+            continue;
+        };
+        let x = r.x + 16.0 + (i / rows) as f32 * col_w;
+        let y = r.y + 18.0 + (i % rows) as f32 * row_h;
+        if *title {
+            w::caps(c, x, y + 3.0, Align::Left, pal, key, 9.0);
+            continue;
+        }
+        let key_w = (col_w * 0.36).clamp(70.0, 150.0);
+        let kw = (c.text_width(Face::Sans, size, key, 0.0) + 12.0).min(key_w - 6.0);
+        let kr = R::new(x, y, kw, row_h - 4.0);
+        c.rrect(kr, 3.0, pal.inset, 1.0);
+        c.rrect_stroke(kr, 3.0, pal.edge, 0.8, 1.0);
+        w::text_in(
+            c,
+            R::new(kr.x + 6.0, kr.y, kr.w - 8.0, kr.h),
+            Face::Sans,
+            size,
+            Align::Left,
+            pal.accent,
+            1.0,
+            key,
+        );
+        w::text_in(
+            c,
+            R::new(x + key_w, y, col_w - key_w - 12.0, row_h - 4.0),
+            Face::Sans,
+            size,
+            Align::Left,
+            pal.text,
+            1.0,
+            what,
+        );
     }
     c.text(
         Face::Sans,
@@ -2559,7 +2681,7 @@ fn draw_keys_card(c: &mut Canvas, area: R, pal: &Palette, view: &str, keys: &[(&
         Align::Right,
         pal.label,
         1.0,
-        "Any key or click closes this",
+        "Settings > Keys changes them  ·  any key or click closes this",
     );
 }
 
@@ -2635,11 +2757,12 @@ fn draw_status(
         (Some((m, err)), true) => (m.clone(), if *err { pal.warn } else { pal.text }),
         _ => (hint.to_string(), pal.label),
     };
+    let right = (r.w * 0.5).clamp(330.0, 760.0);
     w::text_in(
         c,
-        R::new(r.x + 10.0, r.y + 1.0, r.w - 350.0, r.h - 2.0),
+        R::new(r.x + 10.0, r.y + 1.0, r.w - right - 20.0, r.h - 2.0),
         Face::Sans,
-        9.5,
+        10.0,
         Align::Left,
         col,
         1.0,
@@ -2647,8 +2770,12 @@ fn draw_status(
     );
 }
 
-fn draw_status_right(c: &mut Canvas, r: R, conn: &Conn, pal: &Palette) {
+/// The right of the status line: what is going on, as small chips (the
+/// recording time, MIDI learn, automation writing, the loop, where MIDI
+/// goes, whether the project is saved).
+fn draw_status_right(c: &mut Canvas, r: R, conn: &Conn, pal: &Palette, ui: &UiState) {
     let st = &conn.st.status;
+    let p = &conn.st.project;
     c.gradient(
         r,
         0.0,
@@ -2656,29 +2783,99 @@ fn draw_status_right(c: &mut Canvas, r: R, conn: &Conn, pal: &Palette) {
         pal.panel.mix(Rgb::BLACK, 0.2),
     );
     c.rect(R::new(r.x, r.y, r.w, 1.0), Rgb::BLACK, 0.5);
-    let mut parts = Vec::new();
+    // (text, colour, lit)
+    let mut chips: Vec<(String, Rgb, bool)> = Vec::new();
     if st.recording {
-        parts.push(format!(
-            "REC {}",
-            crate::tempo::format_secs(st.rec_seconds as f64)
+        chips.push((
+            format!("REC {}", crate::tempo::format_secs(st.rec_seconds as f64)),
+            pal.warn,
+            true,
         ));
     }
     if !st.learning.is_empty() {
-        parts.push(format!("LEARN {}", st.learning));
+        chips.push((
+            format!("LEARN {}", st.learning.to_uppercase()),
+            pal.accent,
+            true,
+        ));
     }
-    // CPU and xruns are in the top bar's corner; here only what is
-    // happening now.
-    let text = parts.join("   ");
-    c.text(
-        Face::Mono,
-        8.5,
-        r.right() - 10.0,
-        r.y + 5.0,
-        Align::Right,
-        if st.recording { pal.warn } else { pal.label },
-        1.0,
-        &text,
-    );
+    match st.auto_mode {
+        crate::ipc::AutoMode::Touch => chips.push(("AUTO TOUCH".into(), pal.accent, true)),
+        crate::ipc::AutoMode::Latch => chips.push(("AUTO LATCH".into(), pal.accent, true)),
+        _ => {}
+    }
+    if p.looping.on && p.looping.end > p.looping.start {
+        let tm = &conn.st.tm;
+        let at = |b: f64| {
+            if tm.free {
+                crate::tempo::format_secs(b)
+            } else {
+                let (bar, beat, _) = tm.bar_of(b);
+                format!("{}.{}", bar + 1, beat + 1)
+            }
+        };
+        chips.push((
+            format!("LOOP {} TO {}", at(p.looping.start), at(p.looping.end)),
+            pal.text,
+            false,
+        ));
+    }
+    // Where MIDI from a keyboard goes (the engine's rule: an armed
+    // instrument, else the selected one).
+    let to = p
+        .tracks
+        .iter()
+        .find(|t| t.arm && t.kind == TrackKind::Instrument)
+        .or_else(|| {
+            ui.track
+                .and_then(|id| p.track(id))
+                .filter(|t| t.kind == TrackKind::Instrument)
+        });
+    if let Some(t) = to {
+        chips.push((
+            format!("MIDI IN TO {}", t.name.to_uppercase()),
+            pal.text,
+            false,
+        ));
+    }
+    chips.push(if conn.st.dirty {
+        ("NOT SAVED".into(), pal.label, false)
+    } else {
+        ("SAVED".into(), pal.label, false)
+    });
+    let size = 8.5;
+    let mut x = r.right() - 8.0;
+    let y = r.y + 4.0;
+    for (text, col, lit) in chips {
+        let tw = c.text_width(Face::Sans, size, &text, 0.0) + 14.0;
+        if x - tw < r.x + 6.0 {
+            break;
+        }
+        let cr = R::new((x - tw).round(), y, tw.round(), r.h - 7.0);
+        if lit {
+            c.rrect(cr, 3.0, col, 0.2);
+        } else {
+            c.rrect(cr, 3.0, Rgb::BLACK, 0.18);
+        }
+        c.rrect_stroke(
+            cr.shrink(0.5),
+            3.0,
+            if lit { col } else { pal.edge },
+            0.8,
+            1.0,
+        );
+        c.text(
+            Face::Sans,
+            size,
+            cr.cx(),
+            cr.y + (cr.h - size * 1.2) * 0.5,
+            Align::Center,
+            if lit { col } else { pal.label },
+            1.0,
+            &text,
+        );
+        x = cr.x - 6.0;
+    }
 }
 
 #[cfg(test)]

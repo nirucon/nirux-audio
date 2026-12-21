@@ -975,6 +975,10 @@ impl View for EditView {
         "Double-click or D to draw  ·  Q quantize  ·  H humanize  ·  ? all keys".into()
     }
 
+    fn set_draw_mode(&mut self, on: bool) {
+        self.draw_mode = on;
+    }
+
     fn keys(&self, ctx: &Ctx) -> Vec<(&'static str, &'static str)> {
         if self.clip(ctx).is_some_and(|c| !c.is_midi()) {
             return vec![
@@ -982,32 +986,15 @@ impl View for EditView {
                 ("Drag the top corners", "Fade in and out"),
                 ("Drag the line", "Gain"),
                 ("Up / Down", "Gain in steps"),
-                ("S", "Split at the playhead"),
-                ("[ / ]", "Previous and next take"),
-                ("F", "Follow the playhead"),
-                ("Z", "Fit the clip"),
             ];
         }
         vec![
-            ("Double-click, D", "Draw notes (D: draw mode)"),
+            ("Double-click", "Draw or delete a note"),
             ("Arrows", "Move by the grid and semitones"),
             ("Shift+arrows", "By a bar, by an octave"),
             ("Alt+Left / Right", "Shorter, longer"),
             ("Ctrl+Up / Down", "Velocity"),
-            ("Tab", "The next note (you hear it)"),
-            ("Q / Shift+Q", "Quantize, the quantize strip"),
-            ("H", "Humanize"),
-            ("G", "Legato"),
-            ("S / J", "Split, join"),
             ("1 to 7", "Grid"),
-            ("T", "Triplet grid"),
-            ("K", "Lock notes to the scale"),
-            ("Ctrl+D", "Duplicate"),
-            ("Ctrl+C / X / V", "Copy, cut, paste"),
-            ("Delete", "Delete the selected notes"),
-            ("[ / ]", "Previous and next take"),
-            ("F", "Follow the playhead"),
-            ("Z", "Fit the clip"),
         ]
     }
 }

@@ -248,11 +248,20 @@ pub fn write_wav_f32(path: &Path, rate: u32, chans: &[&[f32]]) -> Result<(), Str
 /// The writing half of a recording: the audio thread pushes frames into a
 /// lock-free ring; a writer thread drains it to the file and rewrites the
 /// header sizes every second, so a crash loses at most a second.
+/// The time one live peak covers (the growing clip while recording).
+pub const LIVE_STEP_MS: u64 = 10;
+
 pub struct StreamWriter {
     pub path: PathBuf,
     stop: Arc<AtomicBool>,
     written: Arc<AtomicU64>,
     dropped: Arc<AtomicU64>,
+    /// Min and max of every [`LIVE_STEP_MS`] of what was written (all
+    /// channels), for the growing clip on screen. Filled by the writer
+    /// thread, never by the audio thread.
+    peaks: Arc<std::sync::Mutex<Vec<[f32; 2]>>>,
+    /// Frames per peak.
+    pub peak_step: u32,
     thread: Option<std::thread::JoinHandle<Result<u64, String>>>,
 }
 
@@ -303,6 +312,9 @@ impl StreamWriter {
         let written = Arc::new(AtomicU64::new(0));
         let dropped = Arc::new(AtomicU64::new(0));
         let (s2, w2) = (stop.clone(), written.clone());
+        let peak_step = (rate as u64 * LIVE_STEP_MS / 1000).max(1) as u32;
+        let peaks = Arc::new(std::sync::Mutex::new(Vec::<[f32; 2]>::new()));
+        let p2 = peaks.clone();
         let thread = std::thread::Builder::new()
             .name("nirudaw-rec".into())
             .spawn(move || -> Result<u64, String> {
@@ -310,6 +322,9 @@ impl StreamWriter {
                 let mut bytes: Vec<u8> = Vec::with_capacity(buf.len() * 4);
                 let mut total: u64 = 0;
                 let mut last_head = std::time::Instant::now();
+                // The peak being gathered: frames in it, min, max.
+                let mut acc = (0u32, f32::MAX, f32::MIN);
+                let mut done: Vec<[f32; 2]> = Vec::new();
                 loop {
                     let stopping = s2.load(Ordering::Acquire);
                     let got = cons.pop_into(&mut buf);
@@ -320,6 +335,22 @@ impl StreamWriter {
                             bytes.extend_from_slice(&v.to_le_bytes());
                         }
                         f.write_all(&bytes).map_err(|e| e.to_string())?;
+                        for fr in buf[..got].chunks_exact(channels) {
+                            for v in fr {
+                                acc.1 = acc.1.min(*v);
+                                acc.2 = acc.2.max(*v);
+                            }
+                            acc.0 += 1;
+                            if acc.0 >= peak_step {
+                                done.push([acc.1, acc.2]);
+                                acc = (0, f32::MAX, f32::MIN);
+                            }
+                        }
+                        if !done.is_empty() {
+                            if let Ok(mut p) = p2.lock() {
+                                p.append(&mut done);
+                            }
+                        }
                         total += (got / channels) as u64;
                         w2.store(total, Ordering::Relaxed);
                     }
@@ -351,6 +382,8 @@ impl StreamWriter {
                 stop,
                 written,
                 dropped: dropped.clone(),
+                peaks,
+                peak_step,
                 thread: Some(thread),
             },
             StreamTap {
@@ -363,6 +396,14 @@ impl StreamWriter {
 
     pub fn frames(&self) -> u64 {
         self.written.load(Ordering::Relaxed)
+    }
+
+    /// The peaks from index `from` on (what the screen has not got yet).
+    pub fn peaks_from(&self, from: usize) -> Vec<[f32; 2]> {
+        match self.peaks.lock() {
+            Ok(p) if from < p.len() => p[from..].to_vec(),
+            _ => Vec::new(),
+        }
     }
 
     pub fn dropped(&self) -> u64 {

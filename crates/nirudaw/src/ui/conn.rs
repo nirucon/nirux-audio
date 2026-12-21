@@ -38,6 +38,13 @@ pub struct EngineState {
     pub new_project: bool,
     /// A counter that grows with every message.
     pub counter: u64,
+    /// The recording in progress (the clips that grow on screen).
+    pub rec: super::reclive::LiveTakes,
+    /// The controls learned: (action name, what it listens to).
+    pub bindings: Vec<(String, String)>,
+    pub pads_live: bool,
+    /// Keys a controller pressed (`FromEngine::Key`), for the window.
+    pub keys_in: Vec<String>,
 }
 
 impl Default for EngineState {
@@ -62,6 +69,10 @@ impl Default for EngineState {
             clock_ports: None,
             new_project: false,
             counter: 0,
+            rec: Default::default(),
+            bindings: Vec::new(),
+            pads_live: false,
+            keys_in: Vec::new(),
         }
     }
 }
@@ -162,6 +173,19 @@ impl EngineState {
             FromEngine::Peers { list } => {
                 self.peers = Some(list);
                 ch.other = true;
+            }
+            FromEngine::Key { id } => {
+                self.keys_in.push(id);
+                ch.other = true;
+            }
+            FromEngine::Bindings { list, pads_live } => {
+                self.bindings = list;
+                self.pads_live = pads_live;
+                ch.other = true;
+            }
+            FromEngine::RecLive { live } => {
+                self.rec.take(live);
+                ch.status = true;
             }
             FromEngine::ClockPorts {
                 list,

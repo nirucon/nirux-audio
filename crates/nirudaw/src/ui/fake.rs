@@ -400,7 +400,9 @@ impl Fake {
                             self.status.recording = false;
                         }
                     }
-                    TransportCmd::Record => {
+                    TransportCmd::Record
+                    | TransportCmd::RecordOrRetake
+                    | TransportCmd::KeepAndRecord => {
                         self.locate(now);
                         self.status.playing = true;
                         self.status.recording = true;

@@ -255,7 +255,18 @@ struct Recording {
     punch: Option<(f64, f64)>,
     stopping: bool,
     retake: bool,
+    /// Record again from `from` once this take is done (Shift+E keeps
+    /// this take, E throws it away: `retake`).
+    again: bool,
+    /// Where the recording was started (the play position asked for).
+    from: i64,
     begun: Instant,
+    /// The growing clips on screen: this recording's number, the peaks
+    /// sent per writer, the MIDI events sent.
+    serial: u64,
+    sent_peaks: Vec<usize>,
+    sent_events: usize,
+    sent_pass: usize,
 }
 
 struct LiveRec {
@@ -408,6 +419,8 @@ pub struct Engine {
     hops_seen: usize,
     last_status: Status,
     last_status_at: Instant,
+    /// The number of the last recording (the growing clips on screen).
+    rec_serial: u64,
     last_cpu_at: Instant,
     pending_states: HashMap<u32, (String, Instant)>,
     last_state_poll: Instant,
@@ -441,6 +454,7 @@ impl Engine {
         let (audio, _, _) = Audio::none("starting".into());
         let (host, _rt) = pair(48_000.0, None);
         let settings = Settings::load();
+        let pads_live = settings.pads_live;
         let mut e = Engine {
             project,
             dir,
@@ -456,7 +470,11 @@ impl Engine {
             midi_in: None,
             port_names: Vec::new(),
             port_gen: u64::MAX,
-            controllers: Controllers::load(),
+            controllers: {
+                let mut c = Controllers::load();
+                c.pads_live = pads_live;
+                c
+            },
             clients: Vec::new(),
             next_client: 1,
             main_ui: None,
@@ -469,6 +487,7 @@ impl Engine {
             hops_seen: 0,
             last_status: Status::default(),
             last_status_at: Instant::now(),
+            rec_serial: 0,
             last_cpu_at: Instant::now(),
             pending_states: HashMap::new(),
             last_state_poll: Instant::now(),
@@ -1195,7 +1214,9 @@ impl Engine {
             }
             TransportCmd::Record => self.record(),
             TransportCmd::StopRecord => self.stop_record(false),
-            TransportCmd::Retake => self.stop_record(true),
+            TransportCmd::Retake => self.record_again(false),
+            TransportCmd::KeepAndRecord => self.record_again(true),
+            TransportCmd::RecordOrRetake => self.record_again(false),
             TransportCmd::Locate { beat } => self.locate(tm.beat_to_sample(beat.max(0.0))),
             TransportCmd::Start => self.locate(0.0),
             TransportCmd::End => {
@@ -1314,7 +1335,16 @@ impl Engine {
             punch,
             stopping: false,
             retake: false,
+            again: false,
+            from: start,
             begun: Instant::now(),
+            serial: {
+                self.rec_serial += 1;
+                self.rec_serial
+            },
+            sent_peaks: Vec::new(),
+            sent_events: 0,
+            sent_pass: 0,
         });
         if !self.playing() {
             self.hops.clear();
@@ -1332,6 +1362,20 @@ impl Engine {
         } else if retake {
             self.record();
         }
+    }
+
+    /// REAPER's E (`keep` false: throw the take away) and Shift+E (`keep`:
+    /// keep it as a take): stop, then record again from where this
+    /// recording started, with the count-in and pre-roll as set. When
+    /// nothing records, start recording.
+    fn record_again(&mut self, keep: bool) {
+        let Some(r) = self.rec.as_mut() else {
+            self.record();
+            return;
+        };
+        r.retake = !keep;
+        r.again = true;
+        self.stop();
     }
 
     /// Recordings that came back from the audio thread become clips.
@@ -1370,9 +1414,15 @@ impl Engine {
             || force;
         if (rec_back || timed_out) && self.rec.as_ref().is_some_and(|r| r.stopping || force) {
             if let Some(r) = self.rec.take() {
-                let again = r.retake;
+                let again = r.retake || r.again;
+                let from = r.from;
                 self.make_clips(r);
                 if again {
+                    // From the same place, with the count-in and pre-roll.
+                    if self.playing() {
+                        self.stop();
+                    }
+                    self.locate(from as f64);
                     self.record();
                 }
             }
@@ -1380,6 +1430,7 @@ impl Engine {
     }
 
     fn make_clips(&mut self, mut r: Recording) {
+        let serial = r.serial;
         let tm = self.tempo();
         let d = self.audio.round_trip();
         let md = self.audio.out_latency();
@@ -1414,6 +1465,24 @@ impl Engine {
             }
             self.broadcast(&FromEngine::Media { file: f });
         }
+        // A take recorded where a clip of the same kind starts joins it
+        // as a new take (Shift+E: takes stacked in one clip).
+        let ops: Vec<Op> = ops
+            .into_iter()
+            .map(|op| match op {
+                Op::AddClip { track, clip } => match self
+                    .project
+                    .track(track)
+                    .and_then(|t| t.clips.iter().find(|c| (c.start - clip.start).abs() < 1e-6))
+                    .and_then(|old| stack_take(old, &clip))
+                {
+                    Some(c) => Op::SetClip { clip: c },
+                    None => Op::AddClip { track, clip },
+                },
+                other => other,
+            })
+            .collect();
+        let mut ops = ops;
         match ops.len() {
             0 => {}
             1 => {
@@ -1424,13 +1493,25 @@ impl Engine {
                 self.apply(Op::Batch { ops }, None);
             }
         }
+        // After the clips: the screen swaps the growing clip for the
+        // real one without a gap.
+        self.broadcast(&FromEngine::RecLive {
+            live: crate::ipc::RecLive {
+                serial,
+                done: true,
+                ..Default::default()
+            },
+        });
     }
 
     // ------------------------------------------------------------ live
 
     fn live(&mut self, cmd: LiveCmd) {
         match cmd {
-            LiveCmd::Mode { on } => self.host.send(Cmd::LiveMode(on)),
+            LiveCmd::Mode { on } => {
+                self.controllers.live = on;
+                self.host.send(Cmd::LiveMode(on));
+            }
             LiveCmd::Go { index } => self.host.send(Cmd::LiveGo(index as i64)),
             LiveCmd::Next => self.host.send(Cmd::LiveGo(-1)),
             LiveCmd::Prev => self.host.send(Cmd::LiveGo(-2)),
@@ -1519,6 +1600,10 @@ impl Engine {
         self.port_gen = g;
         let mut names = vec![String::new(); niruio::midi::MAX_SLOTS];
         let mut roles = Box::new([0u8; 64]);
+        self.controllers.nano_service = m
+            .ports()
+            .iter()
+            .any(|p| crate::controllers::is_nirux_nano(&p.key()));
         for p in m.ports() {
             let s = p.slot as usize;
             if s < names.len() {
@@ -1547,9 +1632,17 @@ impl Engine {
                 let what = self
                     .controllers
                     .take_learned()
-                    .map(|b| format!("Learned {}", b.action.name()))
+                    .map(|b| {
+                        format!(
+                            "Learned {}: {}",
+                            b.action.name(),
+                            crate::controllers::source_label(&b)
+                        )
+                    })
                     .unwrap_or_else(|| "Learned".into());
                 self.message(&what, false);
+                let m = self.bindings_msg();
+                self.broadcast(&m);
                 return;
             }
             if self.controllers.port_role(&name) == 1 {
@@ -1583,7 +1676,15 @@ impl Engine {
 
     /// A controller action.
     fn action(&mut self, h: Hit) {
-        let track_at = |p: &Project, i: usize| p.tracks.get(i).map(|t| (t.id, t.clone()));
+        // Eight strips at a time: the bank of eight that holds the
+        // selected track (select track 9 and the faders are 9 to 16).
+        let bank = self
+            .selected
+            .and_then(|id| self.project.tracks.iter().position(|t| t.id == id))
+            .map(|i| i / 8 * 8)
+            .unwrap_or(0);
+        let track_at =
+            move |p: &Project, i: usize| p.tracks.get(bank + i).map(|t| (t.id, t.clone()));
         if !h.press && !h.action.continuous() {
             return;
         }
@@ -1591,13 +1692,53 @@ impl Engine {
             Action::Play => self.transport(TransportCmd::Play),
             Action::Stop => self.transport(TransportCmd::Stop),
             Action::PlayStop => self.transport(TransportCmd::Toggle),
-            Action::Record => {
-                if self.rec.is_some() {
-                    self.transport(TransportCmd::StopRecord)
-                } else {
-                    self.transport(TransportCmd::Record)
+            // REAPER's E: record, or throw the take away and record again.
+            Action::Record => self.record_again(false),
+            Action::RecordKeep => self.record_again(true),
+            Action::MonitorSelected | Action::MuteSelected | Action::SoloSelected => {
+                let Some(t) = self.selected.and_then(|id| self.project.track(id)).cloned() else {
+                    self.message("Select a track first", false);
+                    return;
+                };
+                use crate::model::Monitor;
+                let field = match h.action {
+                    Action::MonitorSelected => TrackField::Monitor(match t.monitor {
+                        Monitor::Auto => Monitor::On,
+                        Monitor::On => Monitor::Off,
+                        Monitor::Off => Monitor::Auto,
+                    }),
+                    Action::MuteSelected => TrackField::Mute(!t.mute),
+                    _ => TrackField::Solo(!t.solo),
+                };
+                self.apply(Op::SetTrack { id: t.id, field }, None);
+            }
+            Action::PrevTake | Action::NextTake => {
+                let tm = self.tempo();
+                let beat = tm.sample_to_beat(self.pos().max(0) as f64);
+                let clip = self
+                    .selected
+                    .and_then(|id| self.project.track(id))
+                    .and_then(|t| {
+                        t.clips
+                            .iter()
+                            .find(|c| c.start <= beat && crate::model::clip_end(c, &tm) > beat)
+                    })
+                    .filter(|c| c.takes() > 1)
+                    .map(|c| (**c).clone());
+                if let Some(mut c) = clip {
+                    let n = c.takes();
+                    c.take = if matches!(h.action, Action::NextTake) {
+                        (c.take + 1) % n
+                    } else {
+                        (c.take + n - 1) % n
+                    };
+                    let what = format!("Take {} of {n}", c.take + 1);
+                    self.apply(Op::SetClip { clip: c }, None);
+                    self.message(&what, false);
                 }
             }
+            Action::GoPart(i) => self.live(LiveCmd::Go { index: i }),
+            Action::Key(id) => self.broadcast(&FromEngine::Key { id }),
             Action::Rewind => self.transport(TransportCmd::Nudge { by: -1.0 }),
             Action::Forward => self.transport(TransportCmd::Nudge { by: 1.0 }),
             Action::Loop => {
@@ -2189,6 +2330,18 @@ impl Engine {
         }
     }
 
+    fn bindings_msg(&self) -> FromEngine {
+        FromEngine::Bindings {
+            list: self
+                .controllers
+                .bindings()
+                .iter()
+                .map(|b| (b.action.name(), crate::controllers::source_label(b)))
+                .collect(),
+            pads_live: self.settings.pads_live,
+        }
+    }
+
     fn moving(&self) -> bool {
         self.playing() || self.rec.is_some() || self.audio.measuring.is_some()
     }
@@ -2222,6 +2375,56 @@ impl Engine {
             self.broadcast(&FromEngine::Status { status: st.clone() });
             self.last_status = st;
         }
+        self.send_rec_live();
+    }
+
+    /// What the recording added since the last time (the growing clips).
+    fn send_rec_live(&mut self) {
+        let d = self.audio.round_trip();
+        let md = self.audio.out_latency();
+        let Some(r) = self.rec.as_mut() else {
+            return;
+        };
+        if !r.started {
+            return;
+        }
+        r.sent_peaks.resize(r.writers.len(), 0);
+        let mut live = crate::ipc::RecLive {
+            serial: r.serial,
+            midi_tracks: r.midi_tracks.clone(),
+            pass: r.looped.len(),
+            loop_start: r.loop_range.map(|l| l.0),
+            pass_frame: r.looped.last().copied().unwrap_or(0),
+            ..Default::default()
+        };
+        for (i, (track, w, _)) in r.writers.iter().enumerate() {
+            let from = r.sent_peaks[i];
+            let peaks = w.peaks_from(from);
+            r.sent_peaks[i] = from + peaks.len();
+            if peaks.is_empty() && from > 0 {
+                continue;
+            }
+            live.audio.push(crate::ipc::LiveAudio {
+                track: *track,
+                start: r.start - d,
+                step: w.peak_step,
+                from,
+                peaks,
+            });
+        }
+        live.events = r.events[r.sent_events.min(r.events.len())..]
+            .iter()
+            .map(|e| (e.0 - md, e.1, e.2))
+            .collect();
+        r.sent_events = r.events.len();
+        if live.audio.is_empty() && live.events.is_empty() && r.sent_events > 0 {
+            // Nothing new: a loop pass change still goes out.
+            if r.looped.len() == r.sent_pass {
+                return;
+            }
+        }
+        r.sent_pass = r.looped.len();
+        self.broadcast(&FromEngine::RecLive { live });
     }
 
     // ------------------------------------------------------------ requests
@@ -2239,7 +2442,26 @@ impl Engine {
                 self.reply(client, &m);
                 let m = self.device_list_msg(self.audio.device.iter().cloned().collect());
                 self.reply(client, &m);
+                let m = self.bindings_msg();
+                self.reply(client, &m);
                 self.send_status(Some(client));
+            }
+            ToEngine::Forget { action } => {
+                if let Some(a) = Action::parse(&action) {
+                    let n = self.controllers.forget(&a);
+                    self.message(&format!("Forgot {n} control(s) for {}", a.name()), false);
+                }
+                let m = self.bindings_msg();
+                self.broadcast(&m);
+            }
+            ToEngine::SetPadsLive { on } => {
+                self.settings.pads_live = on;
+                self.controllers.pads_live = on;
+                if let Err(e) = self.settings.save() {
+                    self.message(&format!("settings.json: {e}"), true);
+                }
+                let m = self.bindings_msg();
+                self.broadcast(&m);
             }
             ToEngine::Op { op } => {
                 self.apply(op, Some(client));
@@ -2940,6 +3162,33 @@ fn audio_clip(
     Some(clip(tm.sample_to_beat(cs as f64), frames as u64, takes))
 }
 
+/// `old` with the takes of `new` added on top (the new one chosen), when
+/// both are audio or both MIDI; None otherwise.
+fn stack_take(old: &Clip, new: &Clip) -> Option<Clip> {
+    let mut c = old.clone();
+    match (&mut c.data, &new.data) {
+        (
+            ClipData::Audio { frames, takes, .. },
+            ClipData::Audio {
+                frames: nf,
+                takes: nt,
+                ..
+            },
+        ) => {
+            *frames = (*frames).max(*nf);
+            takes.extend(nt.iter().cloned());
+            c.take = takes.len().saturating_sub(1);
+        }
+        (ClipData::Midi { len, takes }, ClipData::Midi { len: nl, takes: nt }) => {
+            *len = len.max(*nl);
+            takes.extend(nt.iter().cloned());
+            c.take = takes.len().saturating_sub(1);
+        }
+        _ => return None,
+    }
+    Some(c)
+}
+
 /// The clip of the MIDI recorded (moved earlier by the output latency
 /// `md`; loop passes as takes; trimmed to the punch range).
 fn midi_clip(tm: &TempoMap, r: &Recording, md: i64, take_each: bool) -> Option<Clip> {
@@ -3197,6 +3446,7 @@ pub fn ctl(args: &[String]) -> i32 {
         ["record"] => (tr(TransportCmd::Record), ""),
         ["stoprecord"] => (tr(TransportCmd::StopRecord), ""),
         ["retake"] => (tr(TransportCmd::Retake), ""),
+        ["again"] => (tr(TransportCmd::KeepAndRecord), ""),
         ["locate", b] => match b.parse() {
             Ok(beat) => (tr(TransportCmd::Locate { beat }), ""),
             Err(_) => (None, ""),
@@ -3333,13 +3583,42 @@ mod tests {
             punch: None,
             stopping: true,
             retake: false,
+            again: false,
+            from: start,
             begun: Instant::now(),
+            serial: 1,
+            sent_peaks: Vec::new(),
+            sent_events: 0,
+            sent_pass: 0,
         }
     }
 
     fn tm() -> TempoMap {
         // 120 BPM at 48 kHz: 24000 frames a beat.
         TempoMap::new(&Time::default(), 48_000)
+    }
+
+    #[test]
+    fn a_take_at_the_same_start_is_stacked() {
+        let r = rec(48_000);
+        let a = audio_clip(&tm(), "media/a.wav", 96_000, &r, 480, true).unwrap();
+        let b = audio_clip(&tm(), "media/b.wav", 120_000, &r, 480, true).unwrap();
+        let c = stack_take(&a, &b).unwrap();
+        assert_eq!(c.takes(), 2);
+        assert_eq!(c.take, 1);
+        assert_eq!(c.audio().map(|t| t.file.as_str()), Some("media/b.wav"));
+        let m = Clip {
+            id: 0,
+            start: a.start,
+            name: "m".into(),
+            mute: false,
+            take: 0,
+            data: ClipData::Midi {
+                len: 4.0,
+                takes: Vec::new(),
+            },
+        };
+        assert!(stack_take(&a, &m).is_none());
     }
 
     #[test]

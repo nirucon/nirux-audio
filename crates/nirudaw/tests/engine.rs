@@ -818,3 +818,210 @@ fn measure_start_idle_and_load() {
     );
     c.send(ToEngine::Bye { quit: true });
 }
+
+/// A virtual controller port named like the device, and an engine that
+/// listens to it only (never the desktop's own devices).
+fn controller(tag: &str, port: &str) -> Option<(niruio::midi::VirtualKeys, Engine, Conn, Project)> {
+    if !Path::new("/dev/snd/seq").exists() {
+        eprintln!("no ALSA sequencer: skipped");
+        return None;
+    }
+    let client = format!("nirudaw-e2e-{tag}-{}", std::process::id());
+    let keys = match niruio::midi::VirtualKeys::open(&client, port) {
+        Ok(k) => k,
+        Err(e) => {
+            eprintln!("ALSA sequencer not usable ({e}): skipped");
+            return None;
+        }
+    };
+    let key = format!("{client}: {port}");
+    let e = Engine::start(tag, &[("NIRUDAW_MIDI", &key)]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "CTL".into(),
+        template: Template::SynthAndAudio,
+    });
+    let (mut p, _) = c.project();
+    let mut click = p.click.clone();
+    click.count_in = 0;
+    click.pre_roll = false;
+    let o = c.op(Op::SetClick { click });
+    follow(&mut p, &o);
+    // Connected once a program change or CC gets through: wait for the
+    // port to be subscribed (the engine rescans when it appears).
+    std::thread::sleep(Duration::from_millis(600));
+    Some((keys, e, c, p))
+}
+
+/// Until `f` holds for the engine's status (sending `poke` now and then).
+fn until(c: &mut Conn, secs: f64, mut poke: impl FnMut(), f: impl Fn(&Status) -> bool) {
+    let t = Instant::now();
+    loop {
+        if f(&c.status()) {
+            return;
+        }
+        assert!(t.elapsed() < Duration::from_secs_f64(secs), "timed out");
+        poke();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn the_fcb1010_records_like_reaper() {
+    let Some((keys, _e, mut c, mut p)) = controller("fcb", "UM-ONE MIDI 1") else {
+        return;
+    };
+    let audio = p
+        .tracks
+        .iter()
+        .find(|t| t.kind == TrackKind::Audio)
+        .unwrap()
+        .id;
+    let o = c.op(Op::SetTrack {
+        id: audio,
+        field: TrackField::Arm(true),
+    });
+    follow(&mut p, &o);
+    // PC 3: play.
+    until(
+        &mut c,
+        10.0,
+        || keys.send([0xC0, 3, 0]).unwrap(),
+        |s| s.playing,
+    );
+    // PC 1 (Alt+E): stop.
+    keys.send([0xC0, 1, 0]).unwrap();
+    until(&mut c, 5.0, || {}, |s| !s.playing);
+    // PC 0 (E): record; again (E while recording): the take is thrown
+    // away and recording starts over; PC 2 (Shift+E): kept, and again.
+    keys.send([0xC0, 0, 0]).unwrap();
+    until(&mut c, 5.0, || {}, |s| s.recording);
+    // The take grows on screen: peaks of the test tone (not silence).
+    let peaks = c.wait(5.0, |m| match m {
+        FromEngine::RecLive { live } => live
+            .audio
+            .iter()
+            .find(|a| a.track == audio && a.peaks.len() >= 5)
+            .map(|a| a.peaks.clone()),
+        _ => None,
+    });
+    assert!(peaks.iter().any(|p| p[1] - p[0] > 0.05), "{peaks:?}");
+    keys.send([0xC0, 0, 0]).unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    until(&mut c, 5.0, || {}, |s| s.recording);
+    keys.send([0xC0, 2, 0]).unwrap();
+    let op = c.applied();
+    assert!(
+        matches!(&op, Op::AddClip { track, .. } if *track == audio),
+        "{op:?}"
+    );
+    follow(&mut p, &op);
+    until(&mut c, 5.0, || {}, |s| s.recording);
+    std::thread::sleep(Duration::from_millis(300));
+    // PC 1 (Alt+E): stop and keep: a second take, at the same start, is
+    // stacked on the first clip.
+    keys.send([0xC0, 1, 0]).unwrap();
+    let op = c.applied();
+    let Op::SetClip { clip } = &op else {
+        panic!("{op:?}")
+    };
+    assert_eq!(clip.takes(), 2);
+    until(&mut c, 5.0, || {}, |s| !s.recording && !s.playing);
+    // Only one clip: the retake left nothing behind.
+    follow(&mut p, &op);
+    let n = p.track(audio).unwrap().clips.len();
+    assert_eq!(n, 1);
+    c.send(ToEngine::Bye { quit: true });
+}
+
+#[test]
+fn the_nirux_nanokontrol2_port_drives_tracks_and_transport() {
+    // NIRUNANOK2's port: channel 16, a press is 127 then 0.
+    let Some((keys, _e, mut c, mut p)) = controller("nano", "NIRUX nanoKONTROL2") else {
+        return;
+    };
+    let press = |cc: u8| {
+        keys.send([0xBF, cc, 127]).unwrap();
+        keys.send([0xBF, cc, 0]).unwrap();
+    };
+    until(&mut c, 10.0, || press(41), |s| s.playing);
+    press(42);
+    until(&mut c, 5.0, || {}, |s| !s.playing);
+    // M of the first strip mutes the first track.
+    let first = p.tracks[0].id;
+    press(48);
+    loop {
+        let op = c.applied();
+        follow(&mut p, &op);
+        if p.track(first).unwrap().mute {
+            break;
+        }
+    }
+    // Fader 1 sets its volume.
+    keys.send([0xBF, 0, 20]).unwrap();
+    let before = p.track(first).unwrap().volume_db;
+    loop {
+        let op = c.applied();
+        follow(&mut p, &op);
+        if (p.track(first).unwrap().volume_db - before).abs() > 0.5 {
+            break;
+        }
+    }
+    c.send(ToEngine::Bye { quit: true });
+}
+
+#[test]
+fn the_mpk_mini_plays_and_bends_the_armed_instrument() {
+    let Some((keys, _e, mut c, mut p)) = controller("mpk", "MPK mini 3 MIDI 1") else {
+        return;
+    };
+    let synth = track(&p, "SYNTH");
+    let o = c.op(Op::SetTrack {
+        id: synth,
+        field: TrackField::Arm(true),
+    });
+    follow(&mut p, &o);
+    // Keys arrive (the activity counter).
+    until(
+        &mut c,
+        10.0,
+        || {
+            keys.send([0x90, 30, 1]).unwrap();
+            keys.send([0x80, 30, 0]).unwrap();
+        },
+        |s| s.midi_in > 0,
+    );
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Record,
+    });
+    until(&mut c, 5.0, || {}, |s| s.recording);
+    std::thread::sleep(Duration::from_millis(200));
+    for k in [60u8, 67] {
+        keys.send([0x90, k, 90]).unwrap();
+        std::thread::sleep(Duration::from_millis(120));
+        keys.send([0x80, k, 0]).unwrap();
+    }
+    // The joystick: pitch bend and modulation; a pad (channel 10) plays
+    // a note too while Live does not use the pads.
+    keys.send([0xE0, 0, 0x60]).unwrap();
+    keys.send([0xB0, 1, 70]).unwrap();
+    keys.send([0x99, 36, 100]).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    keys.send([0x89, 36, 0]).unwrap();
+    std::thread::sleep(Duration::from_millis(150));
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Stop,
+    });
+    let op = c.applied();
+    let Op::AddClip { track: t, clip } = &op else {
+        panic!("{op:?}")
+    };
+    assert_eq!(*t, synth);
+    let m = clip.midi().unwrap();
+    let got: Vec<u8> = m.notes.iter().map(|n| n.key()).collect();
+    assert!(got.starts_with(&[60, 67]), "{got:?}");
+    assert!(m.lane(CC_PITCHBEND).is_some());
+    assert!(m.lane(1).is_some());
+    c.send(ToEngine::Bye { quit: true });
+}

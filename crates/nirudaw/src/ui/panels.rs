@@ -4,6 +4,7 @@
 //! immediately and records where its controls are for the next click.
 use super::app::PanelKind;
 use super::conn::EngineState;
+use super::keymap::{self, Chord};
 use super::record::edit_key;
 use super::view::{Ctx, Mouse, MouseEv};
 use super::widgets::{self as w, Glyph};
@@ -23,6 +24,10 @@ pub enum PanelOut {
     Op(Op),
     Say(String, bool),
     Select(u32),
+    /// Settings > Keys: give an action a key (swap: the actions that had
+    /// it get the old keys), or reset one or every action.
+    BindKey(&'static str, Chord, bool),
+    ResetKeys(Option<&'static str>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,6 +81,15 @@ enum Hit {
     Pick(usize),
     Stereo(bool),
     Add,
+    KeyCapture(&'static str),
+    KeyReset(&'static str),
+    KeyResetAll,
+    KeyLearn(&'static str),
+    KeyForget(&'static str),
+    KeySwap,
+    KeyTake,
+    KeyCancel,
+    PadsLive(bool),
 }
 
 pub struct Panels {
@@ -107,9 +121,25 @@ pub struct Panels {
     range: Option<usize>,
     kind: u8,
     stereo: bool,
+    /// Settings > Keys: the action waiting for its new key, and a key
+    /// that is taken (the action, the key) waiting for swap or cancel.
+    capture: Option<&'static str>,
+    conflict: Option<(&'static str, Chord)>,
 }
 
 const SLIDE_MS: f32 = 140.0;
+
+/// The settings tab with the keys.
+const KEYS_TAB: u8 = 4;
+
+/// What MIDI learn binds for a key action: the engine's own action when
+/// there is one ("record"), else the key ("key:zoom_in").
+fn learn_name(id: &str) -> String {
+    match keymap::find(id).and_then(|d| d.engine) {
+        Some(e) => e.to_string(),
+        None => format!("key:{id}"),
+    }
+}
 
 /// The actions MIDI learn offers (the engine's names, `controllers::Action::name`).
 fn learn_actions() -> Vec<(String, String)> {
@@ -186,6 +216,8 @@ impl Panels {
             range: None,
             kind: 0,
             stereo: false,
+            capture: None,
+            conflict: None,
         }
     }
 
@@ -243,7 +275,12 @@ impl Panels {
             let ht = area.h.min(self.modal_h.get());
             return R::new(area.cx() - wd * 0.5, area.cy() - ht * 0.5, wd, ht);
         }
-        let wd = (area.w * 0.42).clamp(400.0, 560.0).min(area.w);
+        let wide = self.open == Some(PanelKind::Settings) && self.tab == KEYS_TAB;
+        let wd = if wide {
+            (area.w * 0.6).clamp(560.0, 820.0).min(area.w)
+        } else {
+            (area.w * 0.42).clamp(400.0, 560.0).min(area.w)
+        };
         let t = (self.opened.elapsed().as_secs_f32() * 1000.0 / SLIDE_MS).min(1.0);
         let ease = 1.0 - (1.0 - t) * (1.0 - t);
         R::new(area.right() - wd * ease, area.y, wd, area.h)
@@ -651,7 +688,12 @@ impl Panels {
 
     fn draw_settings(&mut self, c: &mut Canvas, b: R, st: &EngineState, ctx: &Ctx) {
         let pal = ctx.pal;
-        self.tabs(c, b, pal, &["DEVICE", "CONTROLLERS", "MIRROR", "TIME"]);
+        self.tabs(
+            c,
+            b,
+            pal,
+            &["DEVICE", "CONTROLLERS", "MIRROR", "TIME", "KEYS"],
+        );
         let mut y = b.y + 36.0;
         let s = &st.status;
         match self.tab {
@@ -872,6 +914,33 @@ impl Panels {
                     Hit::ClockPort,
                 );
                 y += 36.0;
+                Self::section(c, b.x, y, pal, "AKAI MPK mini 3: the pads in the Live view");
+                y += 16.0;
+                for (k, (on, l)) in [(false, "PLAY NOTES"), (true, "CHOOSE PARTS 1 TO 8")]
+                    .iter()
+                    .enumerate()
+                {
+                    self.btn(
+                        c,
+                        R::new(b.x + k as f32 * 176.0, y, 170.0, 24.0),
+                        pal,
+                        l,
+                        st.pads_live == *on,
+                        Hit::PadsLive(*on),
+                    );
+                }
+                y += 32.0;
+                for line in [
+                    "MPK mini 3: the keys play the armed (or selected) instrument, K1 to K8",
+                    "its main controls, the joystick bends and modulates. nanoKONTROL2:",
+                    "faders, knobs, S, M, R for eight tracks (the eight that hold the",
+                    "selected one), the transport, TRACK < > select. Every action and its",
+                    "control is in the KEYS tab, with LEARN.",
+                ] {
+                    c.text(Face::Sans, 9.0, b.x, y, Align::Left, pal.label, 1.0, line);
+                    y += 13.0;
+                }
+                y += 10.0;
                 Self::section(
                     c,
                     b.x,
@@ -1084,6 +1153,7 @@ impl Panels {
                     y += 15.0;
                 }
             }
+            KEYS_TAB => self.draw_keys(c, b, y, st, ctx),
             _ => {
                 let p = ctx.project;
                 Self::section(c, b.x, y, pal, "Time");
@@ -1151,6 +1221,208 @@ impl Panels {
                     Hit::LoopTakes,
                 );
             }
+        }
+    }
+
+    /// Settings > Keys: every action, its keys and its controls; click
+    /// the keys to give a new one, LEARN for a controller.
+    fn draw_keys(&mut self, c: &mut Canvas, b: R, mut y: f32, st: &EngineState, ctx: &Ctx) {
+        let pal = ctx.pal;
+        let keys = &ctx.ui.keys;
+        self.field(
+            c,
+            R::new(b.x, y, (b.w - 140.0).min(320.0), 24.0),
+            pal,
+            Field::Filter,
+        );
+        if self.filter.text().is_empty() && self.focus != Some(Field::Filter) {
+            c.text(
+                Face::Sans,
+                10.0,
+                b.x + 8.0,
+                y + 6.0,
+                Align::Left,
+                pal.label,
+                0.8,
+                "Search actions and keys",
+            );
+        }
+        self.btn(
+            c,
+            R::new(b.right() - 120.0, y, 120.0, 24.0),
+            pal,
+            "RESET ALL",
+            false,
+            Hit::KeyResetAll,
+        );
+        y += 32.0;
+        let note = match &keys.error {
+            Some(e) => format!("keys.toml could not be read: {e}"),
+            None => format!("Saved in {}", keys.path().display()),
+        };
+        w::text_in(
+            c,
+            R::new(b.x, y, b.w, 14.0),
+            Face::Sans,
+            9.0,
+            Align::Left,
+            if keys.error.is_some() {
+                pal.warn
+            } else {
+                pal.label
+            },
+            1.0,
+            &note,
+        );
+        y += 20.0;
+        // A prompt while a key is awaited or taken.
+        if let Some(id) = self.capture {
+            let label = keymap::find(id).map(|d| d.label).unwrap_or(id);
+            let pr = R::new(b.x, y, b.w, 30.0);
+            c.rrect(pr, 4.0, pal.accent, 0.22);
+            let text = match &self.conflict {
+                Some((_, chord)) => {
+                    let who: Vec<&str> =
+                        keys.conflicts(id, chord).iter().map(|d| d.label).collect();
+                    format!("{chord} is used by: {}", who.join(", "))
+                }
+                None => format!("Press the new key for \"{label}\" (Esc: cancel)"),
+            };
+            let bw = if self.conflict.is_some() { 230.0 } else { 80.0 };
+            w::text_in(
+                c,
+                R::new(pr.x + 8.0, pr.y, pr.w - bw - 12.0, pr.h),
+                Face::Sans,
+                10.0,
+                Align::Left,
+                pal.text,
+                1.0,
+                &text,
+            );
+            if self.conflict.is_some() {
+                let r1 = R::new(pr.right() - 228.0, pr.y + 4.0, 70.0, 22.0);
+                self.btn(c, r1, pal, "SWAP", true, Hit::KeySwap);
+                let r2 = R::new(pr.right() - 154.0, pr.y + 4.0, 70.0, 22.0);
+                self.btn(c, r2, pal, "TAKE", false, Hit::KeyTake);
+            }
+            let r3 = R::new(pr.right() - 80.0, pr.y + 4.0, 76.0, 22.0);
+            self.btn(c, r3, pal, "CANCEL", false, Hit::KeyCancel);
+            y += 36.0;
+        }
+        if !st.status.learning.is_empty() {
+            let lr = R::new(b.x, y, b.w, 26.0);
+            c.rrect(lr, 4.0, pal.accent, 0.2);
+            c.text(
+                Face::Sans,
+                10.0,
+                lr.x + 8.0,
+                lr.y + 7.0,
+                Align::Left,
+                pal.text,
+                1.0,
+                "Move a control for it: a pad, a button, a pedal",
+            );
+            let cr = R::new(lr.right() - 80.0, lr.y + 2.0, 76.0, 22.0);
+            self.btn(c, cr, pal, "CANCEL", false, Hit::LearnCancel);
+            y += 32.0;
+        }
+        let q = self.filter.text().trim().to_lowercase();
+        let list: Vec<&'static keymap::ActionDef> = keymap::ACTIONS
+            .iter()
+            .filter(|d| {
+                q.is_empty()
+                    || d.label.to_lowercase().contains(&q)
+                    || d.id.contains(&q)
+                    || keys.label(d.id).to_lowercase().contains(&q)
+                    || d.scope.name().to_lowercase().contains(&q)
+            })
+            .collect();
+        let row_h = 34.0;
+        let rows = (((b.bottom() - y) / row_h).floor() as usize).max(1);
+        self.sel = self.sel.min(list.len().saturating_sub(rows));
+        let start = self.sel;
+        let key_w = 150.0;
+        let btn_w = 62.0;
+        for (k, d) in list.iter().enumerate().skip(start).take(rows) {
+            let ry = y + (k - start) as f32 * row_h;
+            let r = R::new(b.x, ry, b.w, row_h - 4.0);
+            if (k - start) % 2 == 0 {
+                c.rrect(r, 3.0, Rgb::BLACK, 0.12);
+            }
+            let tx = r.right() - key_w - 2.0 * btn_w - 16.0;
+            w::text_in(
+                c,
+                R::new(r.x + 6.0, r.y + 1.0, tx - r.x - 10.0, 16.0),
+                Face::Sans,
+                10.0,
+                Align::Left,
+                pal.text,
+                1.0,
+                d.label,
+            );
+            let name = learn_name(d.id);
+            let learned = st
+                .bindings
+                .iter()
+                .find(|b| b.0 == name)
+                .map(|b| b.1.clone());
+            let def = d
+                .engine
+                .and_then(crate::controllers::Action::parse)
+                .map(|a| crate::controllers::default_label(&a))
+                .unwrap_or_default();
+            let mut sub = d.scope.name().to_string();
+            if let Some(l) = &learned {
+                sub.push_str(&format!("  ·  learned: {l}"));
+            } else if !def.is_empty() {
+                sub.push_str(&format!("  ·  {def}"));
+            }
+            w::text_in(
+                c,
+                R::new(r.x + 6.0, r.y + 16.0, tx - r.x - 10.0, 13.0),
+                Face::Sans,
+                8.5,
+                Align::Left,
+                pal.label,
+                1.0,
+                &sub,
+            );
+            let lit = self.capture == Some(d.id);
+            let label = if lit {
+                "PRESS A KEY".to_string()
+            } else {
+                keys.label(d.id)
+            };
+            let kr = R::new(tx, r.y + 4.0, key_w, 22.0);
+            self.btn(
+                c,
+                kr,
+                pal,
+                &label,
+                lit || keys.is_changed(d.id),
+                Hit::KeyCapture(d.id),
+            );
+            let learning = st.status.learning == name;
+            let lr = R::new(tx + key_w + 6.0, r.y + 4.0, btn_w, 22.0);
+            self.btn(c, lr, pal, "LEARN", learning, Hit::KeyLearn(d.id));
+            let rr = R::new(tx + key_w + btn_w + 12.0, r.y + 4.0, btn_w, 22.0);
+            if keys.is_changed(d.id) {
+                self.btn(c, rr, pal, "RESET", false, Hit::KeyReset(d.id));
+            } else if learned.is_some() {
+                self.btn(c, rr, pal, "FORGET", false, Hit::KeyForget(d.id));
+            }
+        }
+        if list.is_empty() {
+            c.text(
+                Face::Sans,
+                10.0,
+                b.x,
+                y + 8.0,
+                Align::Left,
+                pal.label,
+                1.0,
+                "Nothing matches",
+            );
         }
     }
 
@@ -1595,6 +1867,26 @@ impl Panels {
         let Some(kind) = self.open.clone() else {
             return false;
         };
+        // Settings > Keys waits for a new key.
+        if let Some(id) = self.capture {
+            if k.key == Some(Key::Escape) && !k.ctrl {
+                self.capture = None;
+                self.conflict = None;
+                return true;
+            }
+            if self.conflict.is_some() {
+                return true;
+            }
+            if let Some(chord) = Chord::of(k) {
+                if ctx.ui.keys.conflicts(id, &chord).is_empty() {
+                    out.push(PanelOut::BindKey(id, chord, false));
+                    self.capture = None;
+                } else {
+                    self.conflict = Some((id, chord));
+                }
+            }
+            return true;
+        }
         if k.key == Some(Key::Escape) {
             if self.focus.is_some() && !matches!(kind, PanelKind::Picker { .. }) {
                 self.focus = None;
@@ -1657,6 +1949,7 @@ impl Panels {
         let f = self.focus.or(match kind {
             PanelKind::NewTrack => Some(Field::TrackName),
             PanelKind::Picker { .. } => Some(Field::Filter),
+            PanelKind::Settings if self.tab == KEYS_TAB => Some(Field::Filter),
             _ => None,
         });
         if let Some(f) = f {
@@ -1786,6 +2079,35 @@ impl Panels {
                 },
             ),
             Hit::Learn(a) => send(out, ToEngine::Learn { action: Some(a) }),
+            Hit::PadsLive(on) => send(out, ToEngine::SetPadsLive { on }),
+            Hit::KeyCapture(id) => {
+                self.capture = Some(id);
+                self.conflict = None;
+            }
+            Hit::KeyCancel => {
+                self.capture = None;
+                self.conflict = None;
+            }
+            Hit::KeySwap | Hit::KeyTake => {
+                if let Some((id, chord)) = self.conflict.take() {
+                    out.push(PanelOut::BindKey(id, chord, h == Hit::KeySwap));
+                }
+                self.capture = None;
+            }
+            Hit::KeyReset(id) => out.push(PanelOut::ResetKeys(Some(id))),
+            Hit::KeyResetAll => out.push(PanelOut::ResetKeys(None)),
+            Hit::KeyLearn(id) => send(
+                out,
+                ToEngine::Learn {
+                    action: Some(learn_name(id)),
+                },
+            ),
+            Hit::KeyForget(id) => send(
+                out,
+                ToEngine::Forget {
+                    action: learn_name(id),
+                },
+            ),
             Hit::LearnCancel => send(out, ToEngine::Learn { action: None }),
             Hit::Lead(on) => send(
                 out,

@@ -22,6 +22,7 @@ pub(crate) struct Fx {
     pub ui: UiState,
     pub dir: PathBuf,
     pub version: u64,
+    pub rec: crate::ui::reclive::LiveTakes,
 }
 
 impl Fx {
@@ -34,6 +35,7 @@ impl Fx {
             pal: &self.pal,
             ui: &self.ui,
             version: self.version,
+            rec: &self.rec,
         }
     }
 
@@ -296,10 +298,11 @@ pub(crate) fn demo(dir: &Path) -> Fx {
         ui,
         dir: dir.to_path_buf(),
         version: 1,
+        rec: Default::default(),
     }
 }
 
-fn tmpdir(name: &str) -> PathBuf {
+pub(crate) fn tmpdir(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("nirudaw-edit-test-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).expect("tmp");

@@ -105,6 +105,18 @@ enum Drag {
         x1: f32,
         y1: f32,
     },
+    /// A new MIDI clip drawn on an empty instrument lane: the track, the
+    /// row's top and height, where the drag began, where it is now (Alt:
+    /// on the grid, else on bars).
+    NewClip {
+        track: u32,
+        row_y: f32,
+        row_h: f32,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        fine: bool,
+    },
     Locate,
     Loop {
         a: f64,
@@ -172,6 +184,10 @@ pub struct RecordView {
     hover: Option<(f32, f32)>,
     /// The tooltip shown: its text and the control it explains.
     tip: Option<(String, R)>,
+    /// While drawing a growing clip: its peaks (timeline sample of the
+    /// first, frames per peak, the peaks) and the record header.
+    live_wave: Option<(i64, u32, Vec<[f32; 2]>)>,
+    live_head: bool,
     lanes_open: HashSet<u32>,
     menu: Option<Menu>,
     rename: Option<(Rename, TextEdit, R)>,
@@ -181,6 +197,72 @@ pub struct RecordView {
     clipboard: Vec<(u32, Clip)>,
     last_r: Cell<R>,
     ruler_time: bool,
+}
+
+/// A drag shorter than this (pixels) is a click, not a new clip.
+const NEW_CLIP_PX: f32 = 6.0;
+
+/// The span of a new clip drawn from beat `a` to `b`: whole bars (at
+/// least one), or the grid with `fine`; whole seconds in free time.
+fn clip_span(a: f64, b: f64, ctx: &Ctx, fine: bool) -> (f64, f64) {
+    let tm = ctx.tm;
+    if tm.free || ctx.project.free_time() {
+        let s = a.floor();
+        return (s, (b.ceil() - s).max(1.0));
+    }
+    if fine && ctx.ui.grid > 0.0 {
+        let g = ctx.ui.grid;
+        let s = (a / g).floor() * g;
+        let e = ((b / g).ceil() * g).max(s + g);
+        return (s, e - s);
+    }
+    let s = tm.bar_start(tm.bar_of(a).0);
+    let mut e = tm.next_bar_line(b + 1e-6);
+    if e <= s + 1e-9 {
+        e = tm.next_bar_line(s + 1e-6);
+    }
+    (s, e - s)
+}
+
+/// "2 bars", "1 bar 2 beats", "4.0 s".
+fn span_label(start: f64, len: f64, ctx: &Ctx) -> String {
+    let tm = ctx.tm;
+    if tm.free || ctx.project.free_time() {
+        return format!("{len:.1} s");
+    }
+    let a = tm.bar_of(start);
+    let b = tm.bar_of(start + len - 1e-6);
+    let bars = b.0 - a.0 + 1;
+    let whole = (tm.bar_start(a.0 + bars) - (start + len)).abs() < 1e-6
+        && (tm.bar_start(a.0) - start).abs() < 1e-6;
+    if whole {
+        format!("{bars} bar{}", if bars == 1 { "" } else { "s" })
+    } else {
+        let beats = len;
+        format!("{beats:.2} beats")
+    }
+}
+
+/// Make an empty MIDI clip and open it to draw in.
+fn new_clip(track: u32, start: f64, len: f64, out: &mut Vec<Action>) {
+    out.push(Action::Op(Op::AddClip {
+        track,
+        clip: Clip {
+            id: 0,
+            start,
+            name: String::new(),
+            mute: false,
+            take: 0,
+            data: ClipData::Midi {
+                len,
+                takes: vec![crate::model::MidiTake {
+                    notes: Vec::new(),
+                    cc: Vec::new(),
+                }],
+            },
+        },
+    }));
+    out.push(Action::EditNewClip { track, start });
 }
 
 /// The beat snapped to the grid when snapping (never in free time).
@@ -341,6 +423,8 @@ impl RecordView {
             drag: None,
             hover: None,
             tip: None,
+            live_wave: None,
+            live_head: false,
             lanes_open: HashSet::new(),
             menu: None,
             rename: None,
@@ -432,6 +516,109 @@ impl RecordView {
         };
         let t = ctx.project.tracks.get(ti)?;
         Some((t.id, beat))
+    }
+
+    /// The clips that grow while recording (on the overlay, under the
+    /// playhead): audio with the peaks so far, MIDI with the notes so far,
+    /// drawn as the clip will look, with a record-coloured header.
+    fn draw_growing(&mut self, c: &mut Canvas, g: &Geo, ctx: &Ctx) -> Vec<R> {
+        let rec = ctx.rec;
+        if !rec.on {
+            return Vec::new();
+        }
+        let tm = ctx.tm;
+        let now = tm.beat_to_sample(ctx.status.beat).round() as i64;
+        let tl = g.tl();
+        let mut out = Vec::new();
+        let rows: Vec<Row> = g.rows.clone();
+        for row in &rows {
+            let RowKind::Track(ti) = row.kind else {
+                continue;
+            };
+            if row.y + row.h < g.body.y || row.y > g.body.bottom() {
+                continue;
+            }
+            let t = ctx.project.tracks[ti].clone();
+            let clip = if let Some(wv) = rec.waves.get(&t.id) {
+                let (s0, p) = rec.span(wv);
+                if p.is_empty() {
+                    continue;
+                }
+                let frames = p.len() as u64 * wv.step as u64;
+                self.live_wave = Some((s0, wv.step, p.to_vec()));
+                Clip {
+                    id: u32::MAX,
+                    start: tm.sample_to_beat(s0.max(0) as f64),
+                    name: "rec".into(),
+                    mute: false,
+                    take: 0,
+                    data: ClipData::Audio {
+                        frames,
+                        takes: vec![crate::model::AudioTake {
+                            file: String::new(),
+                            src: 0,
+                        }],
+                        fade_in: 0,
+                        fade_out: 0,
+                        gain_db: 0.0,
+                    },
+                }
+            } else if rec.midi_tracks.contains(&t.id) {
+                let notes = rec.notes(now);
+                let first = match rec.loop_start {
+                    Some(ls) if rec.pass > 0 => ls,
+                    _ => notes.iter().map(|n| n.0).min().unwrap_or(now),
+                };
+                if now <= first {
+                    continue;
+                }
+                let mut b0 = tm.sample_to_beat(first.max(0) as f64);
+                if rec.loop_start.is_none() || rec.pass == 0 {
+                    // As the clip will be: from the bar line before.
+                    b0 = if tm.free {
+                        b0.floor()
+                    } else {
+                        tm.bar_start(tm.bar_of(b0).0)
+                    };
+                }
+                let len = (tm.sample_to_beat(now as f64) - b0).max(1e-3);
+                let notes: Vec<crate::model::Note> = notes
+                    .iter()
+                    .map(|n| {
+                        let a = tm.sample_to_beat(n.0.max(0) as f64) - b0;
+                        let e = tm.sample_to_beat(n.1.max(0) as f64) - b0;
+                        crate::model::Note(a.max(0.0), (e - a).max(1e-3), n.2, n.3, 0)
+                    })
+                    .collect();
+                Clip {
+                    id: u32::MAX,
+                    start: b0,
+                    name: "rec".into(),
+                    mute: false,
+                    take: 0,
+                    data: ClipData::Midi {
+                        len,
+                        takes: vec![crate::model::MidiTake {
+                            notes,
+                            cc: Vec::new(),
+                        }],
+                    },
+                }
+            } else {
+                continue;
+            };
+            let cr = self.clip_rect(g, row, &clip, tm);
+            self.live_head = true;
+            self.draw_clip(c, cr, &clip, &t, tl, ctx, false);
+            self.live_head = false;
+            self.live_wave = None;
+            let x0 = cr.x.max(tl.x);
+            let x1 = cr.right().min(tl.right());
+            if x1 > x0 {
+                out.push(R::new(x0 - 1.0, cr.y - 1.0, x1 - x0 + 2.0, cr.h + 2.0));
+            }
+        }
+        out
     }
 
     fn clip_rect(&self, g: &Geo, row: &Row, c: &Clip, tm: &TempoMap) -> R {
@@ -977,7 +1164,9 @@ impl RecordView {
         );
         // The header band: rounded at the top, square where it meets the
         // body (opaque, so the two shapes do not show their overlap).
-        let head_col = if clip.mute {
+        let head_col = if self.live_head {
+            pal.warn.mix(col, 0.25)
+        } else if clip.mute {
             col.mix(lane_bg, 0.6)
         } else if ghost {
             col.mix(lane_bg, 0.35)
@@ -1108,7 +1297,35 @@ impl RecordView {
                 let s0 = ctx.tm.beat_to_sample(clip.start);
                 let mid = inner.cy();
                 let amp = inner.h * 0.46 * crate::model::db_to_gain(*gain_db).min(2.0);
-                if let (Some(p), Some(tk)) = (peaks, take) {
+                if let Some((ls, step, lp)) = self.live_wave.take() {
+                    // A recording in progress: its peaks as they came.
+                    let dx = 1.0 / c.scale.clamp(1.0, 2.0);
+                    let b0 = ctx.tm.sample_to_beat(ls as f64);
+                    let step = step.max(1) as f64;
+                    let mut cols = Vec::new();
+                    let mut x = vx0 + 1.0;
+                    while x < vx1 - 1.0 {
+                        let a = b0 + ((x - cr.x) / self.ppb) as f64;
+                        let b = a + (dx / self.ppb) as f64;
+                        let ia = ((ctx.tm.beat_to_sample(a) - ls as f64) / step).max(0.0) as usize;
+                        let ib = ((ctx.tm.beat_to_sample(b) - ls as f64) / step).ceil() as usize;
+                        if ia >= lp.len() {
+                            break;
+                        }
+                        let (mut lo, mut hi) = (0f32, 0f32);
+                        for p in &lp[ia..ib.clamp(ia + 1, lp.len())] {
+                            lo = lo.min(p[0]);
+                            hi = hi.max(p[1]);
+                        }
+                        cols.push((
+                            x + dx * 0.5,
+                            mid - hi.max(0.0) * amp - 0.5,
+                            mid - lo.min(0.0) * amp + 0.5,
+                        ));
+                        x += dx;
+                    }
+                    w::envelope(c, &cols, fg, 0.7 * fg_a, 0.85 * fg_a);
+                } else if let (Some(p), Some(tk)) = (peaks, take) {
                     let dx = 1.0 / c.scale.clamp(1.0, 2.0);
                     let b_start = ctx.tm.sample_to_beat(s0);
                     let fpp = ctx.tm.samples_per_beat(clip.start) / self.ppb as f64;
@@ -1458,6 +1675,41 @@ impl View for RecordView {
                 }
             }
         }
+        // A new clip being drawn: its span and length.
+        if let Some(Drag::NewClip {
+            row_y,
+            row_h,
+            x0,
+            x1,
+            fine,
+            ..
+        }) = &self.drag
+        {
+            if (x1 - x0).abs() >= NEW_CLIP_PX {
+                let a = self.beat_of(&g, x0.min(*x1)).max(0.0);
+                let b = self.beat_of(&g, x0.max(*x1)).max(0.0);
+                let (start, len) = clip_span(a, b, ctx, *fine);
+                let xa = self.x_of(&g, start).round();
+                let xb = self.x_of(&g, start + len).round();
+                let cr = R::new(xa, (row_y + 1.0).round(), xb - xa, (row_h - 2.0).round());
+                c.rrect(cr, 4.0, pal.accent, 0.18);
+                c.rrect_stroke(cr.shrink(0.5), 4.0, pal.accent, 0.9, 1.0);
+                let text = span_label(start, len, ctx);
+                let tw = c.text_width(Face::Sans, 11.0, &text, 0.0) + 14.0;
+                let tr = R::new(cr.x + 4.0, cr.y + 4.0, tw, 18.0);
+                c.rrect(tr, 3.0, Rgb::BLACK, 0.55);
+                c.text(
+                    Face::Sans,
+                    11.0,
+                    tr.x + 7.0,
+                    tr.y + 2.5,
+                    Align::Left,
+                    Rgb::WHITE,
+                    1.0,
+                    &text,
+                );
+            }
+        }
         // A trim or fade in progress.
         if let Some(Drag::Band { x0, y0, x1, y1 }) = &self.drag {
             let br = R::new(x0.min(*x1), y0.min(*y1), (x1 - x0).abs(), (y1 - y0).abs());
@@ -1579,6 +1831,7 @@ impl View for RecordView {
             );
             out.push(R::new(pr.x - 5.0, pr.y, pr.w + 10.0, pr.h));
         }
+        out.extend(self.draw_growing(c, &g, ctx));
         // Meters in the headers.
         let mut meters = self.meters.borrow_mut();
         for row in &g.rows {
@@ -1867,7 +2120,27 @@ impl View for RecordView {
                     .collect();
                 out.push(Action::Op(Op::Batch { ops }));
             }
-            (_, Some('e')) if plain && !k.shift => {
+            (Some(Key::Insert), _) if plain => {
+                // A new MIDI clip on the selected instrument track: the
+                // loop when it is on, else the bar at the play position.
+                let t = ctx
+                    .ui
+                    .track
+                    .and_then(|id| ctx.project.track(id))
+                    .filter(|t| t.kind == TrackKind::Instrument);
+                let Some(t) = t else {
+                    out.push(Action::Say("select an instrument track first".into()));
+                    return true;
+                };
+                let l = &ctx.project.looping;
+                let (start, len) = if l.on && l.end > l.start {
+                    (l.start, l.end - l.start)
+                } else {
+                    clip_span(ctx.status.beat, ctx.status.beat, ctx, false)
+                };
+                new_clip(t.id, start, len, out);
+            }
+            (Some(Key::Enter), _) if plain && !k.shift => {
                 if let Some(id) = sel.first() {
                     out.push(Action::EditClip(Some(*id)));
                 } else {
@@ -1900,27 +2173,25 @@ impl View for RecordView {
         true
     }
 
+    fn typing(&self) -> bool {
+        self.rename.is_some()
+    }
+
     fn hint(&self, _ctx: &Ctx) -> String {
-        "Drag clips to move  ·  E edit  ·  S split  ·  Ctrl+wheel zoom  ·  ? all keys".into()
+        "Drag clips to move  ·  Enter edit  ·  drag an empty instrument lane: new clip  ·  E record  ·  ? all keys".into()
     }
 
     fn keys(&self, _ctx: &Ctx) -> Vec<(&'static str, &'static str)> {
         vec![
             ("Click, drag", "Select and move clips"),
             ("Drag clip edges", "Trim"),
-            ("E", "Edit the selected clip"),
-            ("S", "Split at the playhead"),
-            ("J", "Join the selected clips"),
-            ("T", "Next take"),
-            ("Ctrl+D", "Duplicate"),
-            ("Ctrl+C / X / V", "Copy, cut, paste"),
-            ("Ctrl+A", "Select all"),
-            ("Delete", "Delete the selected clips"),
+            ("Drag on an empty lane", "A new MIDI clip that long"),
+            ("Double-click an empty lane", "A new MIDI clip, one bar"),
+            ("Double-click a clip", "Edit it"),
             ("Left / Right", "Move the selected clips"),
             ("Up / Down", "Select a track"),
             ("Double-click a name", "Rename"),
-            ("+ / -, Ctrl+wheel", "Zoom"),
-            ("Z", "Fit the song"),
+            ("Ctrl+wheel", "Zoom"),
         ]
     }
 }
@@ -2403,7 +2674,25 @@ impl RecordView {
                         out.push(Action::SelectTrack(Some(id)));
                     }
                 }
+                let inst = match row {
+                    Some(Row {
+                        kind: RowKind::Track(ti),
+                        y: ry,
+                        h: rh,
+                        ..
+                    }) if ctx.project.tracks[ti].kind == TrackKind::Instrument => {
+                        Some((ctx.project.tracks[ti].id, ry, rh))
+                    }
+                    _ => None,
+                };
                 if double {
+                    if let Some((track, _, _)) = inst {
+                        // A bar-long MIDI clip, opened to draw in.
+                        let b = self.beat_of(g, x).max(0.0);
+                        let (start, len) = clip_span(b, b, ctx, m.mods.alt);
+                        new_clip(track, start, len, out);
+                        return true;
+                    }
                     let beat = snap(self.beat_of(g, x).max(0.0), ctx, free);
                     out.push(Action::Send(ToEngine::Transport {
                         cmd: TransportCmd::Locate { beat },
@@ -2412,6 +2701,18 @@ impl RecordView {
                 }
                 if !m.mods.shift {
                     out.push(Action::SelectClips(Vec::new()));
+                }
+                if let (Some((track, row_y, row_h)), false) = (inst, m.mods.shift) {
+                    self.drag = Some(Drag::NewClip {
+                        track,
+                        row_y,
+                        row_h,
+                        x0: x,
+                        y0: y,
+                        x1: x,
+                        fine: m.mods.alt,
+                    });
+                    return true;
                 }
                 self.drag = Some(Drag::Band {
                     x0: x,
@@ -2732,6 +3033,34 @@ impl RecordView {
                     y1: m.y,
                 })
             }
+            Drag::NewClip {
+                track,
+                row_y,
+                row_h,
+                x0,
+                y0,
+                ..
+            } => {
+                // Off the lane, up or down: a selection band after all.
+                if m.y < row_y - 6.0 || m.y > row_y + row_h + 6.0 {
+                    self.drag = Some(Drag::Band {
+                        x0,
+                        y0,
+                        x1: m.x,
+                        y1: m.y,
+                    });
+                } else {
+                    self.drag = Some(Drag::NewClip {
+                        track,
+                        row_y,
+                        row_h,
+                        x0,
+                        y0,
+                        x1: m.x.max(g.tl().x),
+                        fine: m.mods.alt,
+                    });
+                }
+            }
             Drag::Locate => {
                 out.push(Action::Send(ToEngine::Transport {
                     cmd: TransportCmd::Locate { beat: sb },
@@ -2863,6 +3192,21 @@ impl RecordView {
                     out.push(Action::Op(Op::SetClip { clip: n }));
                 }
             }
+            Drag::NewClip {
+                track,
+                x0,
+                x1,
+                fine,
+                ..
+            } => {
+                // A click (under the threshold) only cleared the selection.
+                if (x1 - x0).abs() >= NEW_CLIP_PX {
+                    let a = self.beat_of(g, x0.min(x1)).max(0.0);
+                    let b = self.beat_of(g, x0.max(x1)).max(0.0);
+                    let (start, len) = clip_span(a, b, ctx, fine);
+                    new_clip(track, start, len, out);
+                }
+            }
             Drag::Band { x0, y0, x1, y1 } => {
                 let br = R::new(x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs());
                 if br.w > 3.0 || br.h > 3.0 {
@@ -2952,6 +3296,109 @@ thread_local! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mouse(ev: MouseEv, x: f32, y: f32, alt: bool) -> Mouse {
+        Mouse {
+            ev,
+            x,
+            y,
+            mods: Mods {
+                shift: false,
+                ctrl: false,
+                alt,
+            },
+        }
+    }
+
+    /// Down, moves and up on the view; the actions they made.
+    fn gesture(v: &mut RecordView, ctx: &Ctx, pts: &[(f32, f32)], double: bool) -> Vec<Action> {
+        let r = R::new(0.0, 0.0, 1366.0, 700.0);
+        let mut out = Vec::new();
+        let (x, y) = pts[0];
+        let down = MouseEv::Down { button: 1, double };
+        v.mouse(&mouse(down, x, y, false), r, ctx, &mut out);
+        for &(x, y) in &pts[1..] {
+            v.mouse(&mouse(MouseEv::Drag, x, y, false), r, ctx, &mut out);
+        }
+        let (x, y) = *pts.last().unwrap();
+        v.mouse(
+            &mouse(MouseEv::Up { button: 1 }, x, y, false),
+            r,
+            ctx,
+            &mut out,
+        );
+        out
+    }
+
+    #[test]
+    fn a_drag_on_an_empty_instrument_lane_draws_a_new_clip() {
+        let dir = crate::ui::edit_tests::tmpdir("newclip");
+        let fx = crate::ui::edit_tests::demo(&dir);
+        let ctx = fx.ctx();
+        let mut v = RecordView::new(Default::default(), Rc::new(RefCell::new(PeakCache::new())));
+        let r = R::new(0.0, 0.0, 1366.0, 700.0);
+        let mut out = Vec::new();
+        v.mouse(&mouse(MouseEv::Move, 1.0, 1.0, false), r, &ctx, &mut out);
+        let g = v.geo(r, &ctx);
+        // The first instrument track, after the end of the song.
+        let (ti, row) = g
+            .rows
+            .iter()
+            .find_map(|row| match row.kind {
+                RowKind::Track(i) if ctx.project.tracks[i].kind == TrackKind::Instrument => {
+                    Some((i, *row))
+                }
+                _ => None,
+            })
+            .unwrap();
+        let id = ctx.project.tracks[ti].id;
+        let end = ctx.project.end_beat(ctx.tm);
+        let bar = ctx.tm.bar_len(0.0);
+        // Scroll so the end of the song is on screen.
+        v.scroll_x = (end - bar).max(0.0);
+        let y = row.y + row.h * 0.5;
+        let x_of = |v: &RecordView, b: f64| v.x_of(&g, b);
+        let a = x_of(&v, end + bar * 1.2);
+        let b = x_of(&v, end + bar * 2.6);
+        let out = gesture(&mut v, &ctx, &[(a, y), ((a + b) / 2.0, y), (b, y)], false);
+        let made: Vec<(u32, f64, f64)> = out
+            .iter()
+            .filter_map(|o| match o {
+                Action::Op(Op::AddClip { track, clip }) => match &clip.data {
+                    ClipData::Midi { len, .. } => Some((*track, clip.start, *len)),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(made.len(), 1, "{out:?}");
+        let (t, start, len) = made[0];
+        assert_eq!(t, id);
+        // Whole bars: from the bar the drag began in to the end of the
+        // bar it ended in (two bars).
+        let first = ctx.tm.bar_start(ctx.tm.bar_of(end + bar * 1.2).0);
+        assert!((start - first).abs() < 1e-6, "{start} {first}");
+        assert!((len - 2.0 * bar).abs() < 1e-6, "{len}");
+        assert!(out
+            .iter()
+            .any(|o| matches!(o, Action::EditNewClip { track, .. } if *track == id)));
+        // A click (no drag) makes no clip.
+        let out = gesture(&mut v, &ctx, &[(a, y), (a + 2.0, y)], false);
+        assert!(!out
+            .iter()
+            .any(|o| matches!(o, Action::Op(Op::AddClip { .. }))));
+        // A double-click makes one bar.
+        let out = gesture(&mut v, &ctx, &[(b, y)], true);
+        let len = out.iter().find_map(|o| match o {
+            Action::Op(Op::AddClip { clip, .. }) => match &clip.data {
+                ClipData::Midi { len, .. } => Some(*len),
+                _ => None,
+            },
+            _ => None,
+        });
+        assert_eq!(len, Some(bar));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn tm() -> TempoMap {
         TempoMap::new(&Time::default(), 48000)

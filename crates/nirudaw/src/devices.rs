@@ -213,6 +213,10 @@ pub struct Settings {
     /// key (niruio::midi::Selection).
     #[serde(default = "all")]
     pub midi_in: String,
+    /// The AKAI MPK mini's pads in the Live view choose the parts (pad 1
+    /// to 8 = part 1 to 8) instead of playing.
+    #[serde(default)]
+    pub pads_live: bool,
 }
 
 fn off() -> String {
@@ -229,6 +233,7 @@ impl Default for Settings {
             clock: off(),
             clock_port: String::new(),
             midi_in: all(),
+            pads_live: false,
         }
     }
 }

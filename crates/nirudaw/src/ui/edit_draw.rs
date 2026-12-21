@@ -207,7 +207,7 @@ impl EditView {
         let pal = ctx.pal;
         let Some(clip) = self.clip(ctx).cloned() else {
             fast_rect(c, g.r, pal.panel, 1.0);
-            let t = "No clip to edit: select a clip and press E";
+            let t = "No clip to edit: select a clip and press Enter, or draw one on an instrument lane in Record";
             c.text(
                 Face::Sans,
                 14.0,
@@ -868,16 +868,23 @@ impl EditView {
                 0.25,
             );
         }
-        if label && r.w >= 30.0 && r.x >= roll.x && r.x + 26.0 < roll.right() {
-            let s = (self.row_h * 0.72).clamp(7.0, 9.5);
+        // The note's name, as large as the row allows, in black or white,
+        // whichever stands out on the note's colour.
+        if label && r.h >= 9.0 && r.w >= 26.0 && r.x >= roll.x && r.x + 26.0 < roll.right() {
+            let s = (r.h * 0.8).clamp(8.5, 12.0);
+            let ink = if col.luma() > 0.5 {
+                Rgb(14, 12, 10)
+            } else {
+                Rgb::WHITE
+            };
             c.text(
                 Face::Sans,
                 s,
-                r.x + 3.0,
-                r.y + (r.h - s * 1.2) * 0.5,
+                r.x + 4.0,
+                r.y + (r.h - s * 1.25) * 0.5,
                 Align::Left,
-                Rgb(20, 18, 16),
-                0.85,
+                ink,
+                0.95,
                 &key_name(n.2),
             );
         }

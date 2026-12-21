@@ -30,8 +30,28 @@
 //! release of a button in momentary mode and is ignored. On channel 16
 //! (NIRUNANOK2) a press is CC 127 then CC 0: only the 127 is a press.
 //!
+//! While the NIRUX port is there (NIRUNANOK2 runs) the raw nanoKONTROL2
+//! port is ignored, so a press never counts twice. NIRUNANOK2 0.2 keeps its
+//! REAPER layer while NIRUDAW has the focus (`daw_classes`).
+//!
 //! **Behringer FCB1010** (stock firmware, Program Change on channel 1,
-//! from any port but the MPK's):
+//! from any port but the MPK's). Outside Live the studio map, the same
+//! as reaper-suite's FCB bank 0 ([`fcb_studio`]):
+//!
+//! | PC | Action | | PC | Action |
+//! | --- | --- | --- | --- | --- |
+//! | 0 | `Record` (E: record, or again) | | 10 | `PrevTrack` |
+//! | 1 | `Stop` (Alt+E: stop, keep) | | 11 | `NextTrack` |
+//! | 2 | `RecordKeep` (Shift+E) | | 12 | `ArmSelected` |
+//! | 3 | `PlayStop` | | 13 | `MonitorSelected` |
+//! | 4 | `Undo` | | 14 | `MuteSelected` |
+//! | 5 | `Click` | | 15 | `SoloSelected` |
+//! | 6 | `CountIn` | | 16 | `PrevTake` |
+//! | 7 | `Rewind` | | 17 | `NextTake` |
+//! | 8 | `Loop` | | 18 | nothing (learn) |
+//! | 9 | `Marker` | | 19 | `Panic` |
+//!
+//! In Live the show map ([`fcb_program`]):
 //!
 //! | PC | Action | | PC | Action |
 //! | --- | --- | --- | --- | --- |
@@ -43,15 +63,17 @@
 //! | 5 | `Click` | | 15 | `ArmSelected` |
 //! | 6 | `Undo` | | 16 | `Rewind` |
 //! | 7 | `Marker` | | 17 | `Forward` |
-//! | | | | 18..19 | nothing (learn) |
-//! | 8 | `Loop` | | | |
+//! | 8 | `Loop` | | 18..19 | nothing (learn) |
 //! | 9 | `Panic` | | | |
 //!
 //! Expression pedals: CC 27 `MasterVolume`, CC 28 `ClickVolume` (channel
 //! 1, value 0..1, a fader curve: [`fader_db`]).
 //!
-//! **AKAI MPK mini 3** (port name contains `MPK mini`): role 0, no
-//! actions; its knobs CC 70..77 are the instruments' own K1..K8.
+//! **AKAI MPK mini 3** (port name contains `MPK mini`): role 0. Keys,
+//! joystick (pitch bend, CC 1) and knobs CC 70..77 (the instruments' own
+//! K1..K8, written as automation while AutoWrite is on) go to the armed or
+//! selected instrument. In Live, with "MPK pads choose parts" on, pads 1 to
+//! 8 (channel 10, notes 36..43) choose the parts (`GoPart`).
 //!
 //! # Learn
 //!
@@ -88,6 +110,21 @@ pub enum Action {
     NextTrack,
     /// Arm (or disarm) the selected track.
     ArmSelected,
+    /// REAPER's Shift+E: keep the take, record again on top.
+    RecordKeep,
+    /// Input monitoring, mute, solo of the selected track.
+    MonitorSelected,
+    MuteSelected,
+    SoloSelected,
+    /// The previous or next take of the clip under the play position on
+    /// the selected track.
+    PrevTake,
+    NextTake,
+    /// Live: go to part n (0-based).
+    GoPart(usize),
+    /// A key of the window (an id of `ui::keymap::ACTIONS`): the engine
+    /// passes it to the window, which does what the key does.
+    Key(String),
     /// The n-th track (0-based in the project's order, busses included).
     TrackVolume(usize),
     TrackPan(usize),
@@ -128,6 +165,9 @@ impl Action {
         if let Ok(a) = serde_json::from_value::<Action>(serde_json::Value::String(s.into())) {
             return Some(a);
         }
+        if let Some(id) = s.strip_prefix("key:") {
+            return (!id.is_empty()).then(|| Action::Key(id.to_string()));
+        }
         let mut it = s.splitn(3, ':');
         let name = it.next()?;
         let a = it.next()?;
@@ -143,6 +183,7 @@ impl Action {
             "track_mute" => Action::TrackMute(n),
             "track_solo" => Action::TrackSolo(n),
             "track_arm" => Action::TrackArm(n),
+            "go_part" => Action::GoPart(n),
             _ => return None,
         })
     }
@@ -156,6 +197,8 @@ impl Action {
             Action::TrackMute(n) => format!("track_mute:{n}"),
             Action::TrackSolo(n) => format!("track_solo:{n}"),
             Action::TrackArm(n) => format!("track_arm:{n}"),
+            Action::GoPart(n) => format!("go_part:{n}"),
+            Action::Key(id) => format!("key:{id}"),
             Action::Param { slot, param } => format!("param:{slot}:{param}"),
             other => match serde_json::to_value(other) {
                 Ok(serde_json::Value::String(s)) => s,
@@ -258,10 +301,24 @@ pub struct Controllers {
     epoch: Instant,
     /// The last error saving the bindings (after a learn).
     pub error: Option<String>,
+    /// The Live view is shown: the FCB1010 steps the parts
+    /// ([`fcb_program`]), else it records as in REAPER ([`fcb_studio`]);
+    /// with `pads_live` the MPK mini's pads choose the parts.
+    pub live: bool,
+    pub pads_live: bool,
+    /// The NIRUNANOK2 service's port is there: the nanoKONTROL2 is read
+    /// from it only (the service passes it on while NIRUDAW has the
+    /// focus), never from the raw port as well.
+    pub nano_service: bool,
 }
 
 fn is_nano(port: &str) -> bool {
     port.to_ascii_lowercase().contains("nanokontrol2")
+}
+
+/// The NIRUNANOK2 service's port ("NIRUX nanoKONTROL2").
+pub fn is_nirux_nano(port: &str) -> bool {
+    port.to_ascii_lowercase().contains("nirux nanokontrol2")
 }
 
 fn is_mpk(port: &str) -> bool {
@@ -292,7 +349,40 @@ fn nano(cc: u8) -> Option<Action> {
     })
 }
 
-/// The FCB1010's Program Changes (channel 1) to actions.
+/// The FCB1010's Program Changes (channel 1) to actions while recording
+/// and mixing: the same as reaper-suite's FCB1010 layout in REAPER, so the
+/// pedal does the same in both. Bank 0 "Record": 1 throw the take away and
+/// record again (E), 2 stop and keep (Alt+E), 3 keep and record again
+/// (Shift+E), 4 play/stop, 5 undo, 6 click, 7 count-in, 8 back a bar, 9
+/// loop, 10 marker. Bank 1 "Tracks": 11 previous track, 12 next track, 13
+/// arm, 14 input monitoring, 15 mute, 16 solo, 17 previous take, 18 next
+/// take, 19 nothing (REAPER: send to MASTERLAB), 20 panic.
+pub fn fcb_studio(pc: u8) -> Option<Action> {
+    Some(match pc {
+        0 => Action::Record,
+        1 => Action::Stop,
+        2 => Action::RecordKeep,
+        3 => Action::PlayStop,
+        4 => Action::Undo,
+        5 => Action::Click,
+        6 => Action::CountIn,
+        7 => Action::Rewind,
+        8 => Action::Loop,
+        9 => Action::Marker,
+        10 => Action::PrevTrack,
+        11 => Action::NextTrack,
+        12 => Action::ArmSelected,
+        13 => Action::MonitorSelected,
+        14 => Action::MuteSelected,
+        15 => Action::SoloSelected,
+        16 => Action::PrevTake,
+        17 => Action::NextTake,
+        19 => Action::Panic,
+        _ => return None,
+    })
+}
+
+/// The FCB1010's Program Changes (channel 1) in the Live view.
 pub fn fcb_program(pc: u8) -> Option<Action> {
     Some(match pc {
         0 => Action::PrevPart,
@@ -347,6 +437,9 @@ impl Controllers {
             last: HashMap::new(),
             epoch: Instant::now(),
             error: None,
+            live: false,
+            pads_live: false,
+            nano_service: false,
         }
     }
 
@@ -374,6 +467,11 @@ impl Controllers {
         let status = data[0] & 0xF0;
         let ch = data[0] & 0x0F;
         let (d1, d2) = (data[1] & 0x7F, data[2] & 0x7F);
+        // The raw nanoKONTROL2 port while NIRUNANOK2 runs: the service
+        // owns it and sends on its own port what is meant for NIRUDAW.
+        if self.nano_service && is_nano(port) && !is_nirux_nano(port) {
+            return None;
+        }
         let source = match status {
             0xB0 => Source::Cc { ch, cc: d1 },
             0xC0 => Source::Program { ch, program: d1 },
@@ -427,8 +525,28 @@ impl Controllers {
                 };
                 hit(nano(cc)?, source, d2, release, changed, buttons)
             }
+            // The MPK mini's pads (channel 10, the factory notes 36 to 43)
+            // choose parts 1 to 8 in the Live view when set so.
+            Source::Note { ch: 9, key } if self.live && self.pads_live && is_mpk(port) => {
+                if (36..44).contains(&key) {
+                    hit(
+                        Action::GoPart((key - 36) as usize),
+                        source,
+                        d2,
+                        false,
+                        true,
+                        Buttons::Toggle,
+                    )
+                } else {
+                    None
+                }
+            }
             Source::Program { ch: 0, program } if !is_mpk(port) => hit(
-                fcb_program(program)?,
+                if self.live {
+                    fcb_program(program)?
+                } else {
+                    fcb_studio(program)?
+                },
                 source,
                 d2,
                 false,
@@ -508,6 +626,67 @@ impl Controllers {
         std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
         std::fs::rename(&tmp, &self.path).map_err(|e| format!("{}: {e}", self.path.display()))
     }
+}
+
+/// What a learned binding listens to, for people: "nanoKONTROL2: CC 41",
+/// "UM-ONE: program 3", "MPK mini 3: note C3 (ch 10)".
+pub fn source_label(b: &Binding) -> String {
+    let port = b
+        .port
+        .split(':')
+        .next()
+        .unwrap_or(&b.port)
+        .trim()
+        .to_string();
+    let what = match b.source {
+        Source::Cc { ch, cc } => format!("CC {cc} (ch {})", ch + 1),
+        Source::Program { ch, program } => format!("program {program} (ch {})", ch + 1),
+        Source::Note { ch, key } => format!("note {key} (ch {})", ch + 1),
+    };
+    format!("{port}: {what}")
+}
+
+/// What the controllers do for `action` without learning (for Settings):
+/// "nanoKONTROL2 REC, FCB1010 switch 1".
+pub fn default_label(action: &Action) -> String {
+    let mut v = Vec::new();
+    let nano = [
+        (41, "PLAY"),
+        (42, "STOP"),
+        (43, "<<"),
+        (44, ">>"),
+        (45, "REC"),
+        (46, "CYCLE"),
+        (58, "TRACK <"),
+        (59, "TRACK >"),
+        (60, "MARKER SET"),
+        (61, "MARKER <"),
+        (62, "MARKER >"),
+    ];
+    for (cc, name) in nano {
+        if nano_action(cc).as_ref() == Some(action) {
+            v.push(format!("nanoKONTROL2 {name}"));
+        }
+    }
+    for pc in 0..20u8 {
+        if fcb_studio(pc).as_ref() == Some(action) {
+            v.push(format!("FCB1010 PC {pc}"));
+        }
+        if fcb_program(pc).as_ref() == Some(action) {
+            v.push(format!("FCB1010 PC {pc} (Live)"));
+        }
+    }
+    match action {
+        Action::MasterVolume => v.push("FCB1010 pedal A (CC 27)".into()),
+        Action::ClickVolume => v.push("FCB1010 pedal B (CC 28)".into()),
+        Action::GoPart(i) => v.push(format!("MPK pad {} (Live)", i + 1)),
+        _ => {}
+    }
+    v.join(", ")
+}
+
+fn nano_action(cc: u8) -> Option<Action> {
+    nano(cc)
 }
 
 /// The hit a message makes for `action`.
@@ -660,8 +839,68 @@ mod tests {
     }
 
     #[test]
+    fn the_fcb1010_records_as_in_reaper_outside_live() {
+        let mut c = ctl("fcb-studio");
+        // reaper-suite's bank 0: E, Alt+E, Shift+E, play, undo ...
+        for (pc, a) in [
+            (0, Action::Record),
+            (1, Action::Stop),
+            (2, Action::RecordKeep),
+            (3, Action::PlayStop),
+            (4, Action::Undo),
+            (12, Action::ArmSelected),
+            (16, Action::PrevTake),
+            (19, Action::Panic),
+        ] {
+            assert_eq!(act(c.handle_at(FCB, [0xC0, pc, 0], 0)), Some(a), "{pc}");
+        }
+        assert_eq!(c.handle_at(FCB, [0xC0, 18, 0], 0), None);
+        c.live = true;
+        assert_eq!(
+            act(c.handle_at(FCB, [0xC0, 0, 0], 0)),
+            Some(Action::PrevPart)
+        );
+    }
+
+    #[test]
+    fn mpk_pads_choose_parts_in_live_when_set() {
+        let mut c = ctl("pads");
+        assert_eq!(c.handle_at(MPK, [0x99, 37, 100], 0), None);
+        c.live = true;
+        c.pads_live = true;
+        assert_eq!(
+            act(c.handle_at(MPK, [0x99, 37, 100], 0)),
+            Some(Action::GoPart(1))
+        );
+        assert_eq!(c.handle_at(MPK, [0x99, 50, 100], 0), None);
+        // A keyboard key on channel 1 still plays.
+        assert_eq!(c.handle_at(MPK, [0x90, 37, 100], 0), None);
+    }
+
+    #[test]
+    fn the_raw_nanokontrol2_is_quiet_while_nirunanok2_runs() {
+        let mut c = ctl("svc");
+        assert_eq!(
+            act(c.handle_at(NANO, [0xB0, 41, 127], 0)),
+            Some(Action::Play)
+        );
+        c.nano_service = true;
+        assert_eq!(c.handle_at(NANO, [0xB0, 41, 0], 400), None);
+        assert_eq!(
+            act(c.handle_at(NIRUX, [0xBF, 41, 127], 0)),
+            Some(Action::Play)
+        );
+        assert_eq!(
+            Action::parse("key:zoom_in"),
+            Some(Action::Key("zoom_in".into()))
+        );
+        assert_eq!(Action::Key("fit".into()).name(), "key:fit");
+    }
+
+    #[test]
     fn fcb1010_programs_and_pedals() {
         let mut c = ctl("fcb");
+        c.live = true;
         let table = [
             (0, Action::PrevPart),
             (1, Action::NextPart),
@@ -810,7 +1049,7 @@ mod tests {
         assert_eq!(act(c.handle_at(FCB, [0xC0, 2, 0], 0)), Some(Action::Undo));
         assert_eq!(
             act(c.handle_at("other", [0xC0, 2, 0], 0)),
-            Some(Action::PlayStop)
+            Some(Action::RecordKeep)
         );
         // Learning again on the same control replaces it.
         c.learn(Some(Action::Panic));
@@ -819,14 +1058,14 @@ mod tests {
         assert_eq!(c.forget(&Action::Panic), 1);
         assert_eq!(
             act(c.handle_at(FCB, [0xC0, 2, 0], 0)),
-            Some(Action::PlayStop)
+            Some(Action::RecordKeep)
         );
         // Cancel.
         c.learn(Some(Action::Stop));
         c.learn(None);
         assert_eq!(
             act(c.handle_at(FCB, [0xC0, 2, 0], 0)),
-            Some(Action::PlayStop)
+            Some(Action::RecordKeep)
         );
         c.clear();
         assert!(c.bindings().is_empty());

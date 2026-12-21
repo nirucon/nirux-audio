@@ -22,9 +22,14 @@ pub enum TransportCmd {
     Record,
     /// Stop recording, keep playing.
     StopRecord,
-    /// Stop recording and throw the take away, then record again
-    /// (REAPER's E).
+    /// Stop recording and throw the take away, then record again from
+    /// where it started (REAPER's E while recording).
     Retake,
+    /// Keep the take and record again from where it started, a new take
+    /// on top (REAPER's Shift+E).
+    KeepAndRecord,
+    /// REAPER's E: record when nothing records, else `Retake`.
+    RecordOrRetake,
     Locate {
         beat: f64,
     },
@@ -269,6 +274,14 @@ pub enum ToEngine {
     Learn {
         action: Option<String>,
     },
+    /// Forget what was learned for `action` (its defaults come back).
+    Forget {
+        action: String,
+    },
+    /// The MPK mini's pads in the Live view: parts (true) or notes.
+    SetPadsLive {
+        on: bool,
+    },
     Mirror {
         cmd: MirrorCmd,
     },
@@ -405,6 +418,66 @@ pub enum FromEngine {
     Peers {
         list: Vec<MirrorPeer>,
     },
+    /// A recording in progress, for the clips that grow on screen while
+    /// it records: only what is new since the last one (about 30 a
+    /// second). A new `serial` starts over; `done` ends it.
+    RecLive {
+        live: RecLive,
+    },
+    /// A controller learned for a key of the window (`ui::keymap` id):
+    /// do what the key does.
+    Key {
+        id: String,
+    },
+    /// The controls learned (action name, "port: CC 41" ...), on hello
+    /// and after a learn or a forget.
+    Bindings {
+        list: Vec<(String, String)>,
+        /// The MPK mini's pads choose the Live parts.
+        #[serde(default)]
+        pads_live: bool,
+    },
+}
+
+/// What a recording added since the last `RecLive` (see there).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RecLive {
+    pub serial: u64,
+    /// The armed instrument tracks (their notes grow too).
+    #[serde(default)]
+    pub midi_tracks: Vec<u32>,
+    #[serde(default)]
+    pub audio: Vec<LiveAudio>,
+    /// New MIDI: (timeline sample, latency moved as the clip will be,
+    /// message, loop pass).
+    #[serde(default)]
+    pub events: Vec<(i64, [u8; 3], usize)>,
+    /// The loop pass recording now (0 the first) and the loop's start
+    /// sample (None: no loop).
+    #[serde(default)]
+    pub pass: usize,
+    #[serde(default)]
+    pub loop_start: Option<i64>,
+    /// For audio: the file frame where the current pass starts.
+    #[serde(default)]
+    pub pass_frame: u64,
+    #[serde(default)]
+    pub done: bool,
+}
+
+/// New peaks of one armed audio track.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LiveAudio {
+    pub track: u32,
+    /// The timeline sample of the file's first frame (latency moved as
+    /// the clip will be).
+    pub start: i64,
+    /// Frames per peak.
+    pub step: u32,
+    /// The index of the first peak here.
+    pub from: usize,
+    /// Min and max per step, all channels.
+    pub peaks: Vec<[f32; 2]>,
 }
 
 /// Write one message.

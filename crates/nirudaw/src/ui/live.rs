@@ -745,16 +745,7 @@ impl View for LiveView {
     }
 
     fn keys(&self, _ctx: &Ctx) -> Vec<(&'static str, &'static str)> {
-        vec![
-            ("Space", "Play or stop"),
-            ("Right, Page Down", "Next part"),
-            ("Left, Page Up", "Previous part"),
-            ("Enter", "Go to the next part now"),
-            ("1 to 9", "That part"),
-            ("H", "Hold the part"),
-            ("R", "Record on or off"),
-            ("F3, Ctrl+Esc", "Panic: all notes off"),
-        ]
+        vec![("1 to 9", "That part"), ("Click a tile", "That part")]
     }
 
     fn shown(&mut self, on: bool, _ctx: &Ctx, out: &mut Vec<Action>) {

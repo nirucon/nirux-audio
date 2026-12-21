@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.35.0 (2026-12-21)
+
+- NIRUDAW 1.0.2: recording, keys and controllers.
+- Live recording: while it records, the take grows on its track the way
+  REAPER shows it. The engine's writer thread (never the audio thread)
+  sends min/max peaks every 10 ms; the window draws the growing waveform
+  in the record colour, with the same envelope as the finished clip, and
+  the notes of a MIDI take as they are played (with loop recording, the
+  pass going on now).
+- REAPER's studio recording keys: `E` records, and while recording throws
+  the take away and records again from the same start (with pre-roll and
+  count-in); `Alt+E` stops and keeps the take; `Shift+E` keeps it and
+  records again, a new take on the same clip. Editing the selected clip
+  moved from `E` to `Enter` (and double-click, and `F2`).
+- New MIDI clips: drag on an empty part of an instrument lane and the clip
+  follows in whole bars (Alt: the grid), with its length shown as you
+  drag; let go and it opens in Edit with draw mode on. Double-click an
+  empty lane for one bar; `Insert` makes one on the selected instrument
+  track at the play position (or the loop).
+- Every key can be changed: Settings, KEYS lists every action with
+  search, its key and its controller. Click a key and press the new one;
+  a key in use offers SWAP or TAKE. RESET puts one key back, RESET ALL
+  every key; LEARN and FORGET bind the action to a controller. Changes
+  are kept in `~/.config/nirudaw/keys.toml`, readable and editable by
+  hand. The `?` card shows the keys as they are now.
+- Behringer FCB1010: outside Live the pedals are reaper-suite's studio
+  map (record or again, stop and keep, keep and again, play, undo, click,
+  count-in, rewind, loop, marker, tracks, arm, monitoring, mute, solo,
+  takes, panic), so the same board records in REAPER and NIRUDAW. In Live
+  the show map stays.
+- KORG nanoKONTROL2: the strips follow the selected track in banks of
+  eight; record works as `E`. With NIRUNANOK2 running NIRUDAW listens to
+  its port only (never both), and NIRUNANOK2 0.2.0 hands the box to
+  NIRUDAW while NIRUDAW has the focus.
+- AKAI MPK mini 3: with "MPK pads choose parts" (Settings, Controllers)
+  pads 1 to 8 choose the parts in Live.
+- Note names inside the piano roll's notes are larger and black or white
+  by the note's colour. The status line shows what is going on: the
+  recording time, MIDI learn, automation writing, the loop, where MIDI
+  from a keyboard goes, and whether the project is saved.
+- Tests: the FCB1010, the nanoKONTROL2 (through the NIRUX port) and the
+  MPK mini 3 end to end against the engine on virtual ALSA sequencer
+  ports, live peaks and stacked takes, the new clip gestures, the key
+  file and its conflicts.
+
 ## 0.34.0 (2026-12-21)
 
 - NIRUDAW 1.0.1, a polish release. Everything is drawn smooth

@@ -101,6 +101,8 @@ pub struct UiState {
     pub strength: f32,
     /// The view that has the keyboard.
     pub view: ViewId,
+    /// The keys in use (Settings > Keys).
+    pub keys: super::keymap::Keymap,
 }
 
 impl Default for UiState {
@@ -116,6 +118,7 @@ impl Default for UiState {
             ghosts: true,
             strength: 1.0,
             view: ViewId::Record,
+            keys: Default::default(),
         }
     }
 }
@@ -133,6 +136,12 @@ pub enum Action {
     /// Show clip `id` in the Edit view (in Record's bottom half, or the
     /// Edit view when that is showing).
     EditClip(Option<u32>),
+    /// A clip was just made (on `track` at `start`): edit it in draw mode
+    /// once the engine has it.
+    EditNewClip {
+        track: u32,
+        start: f64,
+    },
     /// Switch the window to a view.
     Show(ViewId),
     /// Change the shared UI state.
@@ -165,6 +174,8 @@ pub struct Ctx<'a> {
     /// A counter that grows with every engine message (to know when to
     /// draw again).
     pub version: u64,
+    /// The recording in progress (the clips that grow while recording).
+    pub rec: &'a super::reclive::LiveTakes,
 }
 
 pub trait View {
@@ -176,6 +187,13 @@ pub trait View {
     fn overlay(&mut self, _c: &mut Canvas, _r: R, _ctx: &Ctx) -> Vec<R> {
         Vec::new()
     }
+    /// The view takes text now (a rename field): keys go to it as they
+    /// are, not through the changed key bindings.
+    fn typing(&self) -> bool {
+        false
+    }
+    /// The piano roll's draw mode (a new clip opens with it on).
+    fn set_draw_mode(&mut self, _on: bool) {}
     /// A value that changes when the overlay must be drawn again.
     fn overlay_look(&self, _r: R, _ctx: &Ctx) -> u64 {
         0

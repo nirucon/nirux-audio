@@ -60,7 +60,10 @@ New projects start from a template:
 `F1` to `F4` switch views everywhere (and the tabs at the top left). The
 top bar always has the transport, the position (bars and beats, or minutes
 and seconds in free time), the tempo and meter, and the device; the line at
-the bottom shows hints for what you are doing, messages, and errors in red.
+the bottom shows hints for what you are doing, messages, and errors in red,
+and at the right what is going on: the recording time, MIDI learn,
+automation being written, the loop, which track MIDI from a keyboard goes
+to, and whether the project is saved.
 Press `?` in any view for a card with every key of that view and the keys
 that work everywhere; any key or click closes it.
 
@@ -70,8 +73,14 @@ that work everywhere; any key or click closes it.
   parts, markers, loop and punch, and the clips: notes in MIDI clips,
   waveforms in audio clips. Select, move (also to another track), trim the
   edges, fade, change a clip's gain with its top line, split (`S`), join,
-  duplicate. Double-click a clip, or press `E`, to edit it in the bottom
-  half. Drop audio files from the file manager onto a track to import them.
+  duplicate. Double-click a clip, or press `Enter`, to edit it in the bottom
+  half (`F2` edits it in the whole window). **New MIDI clips**: drag on an
+  empty part of an instrument track's lane: the clip follows in whole bars
+  (hold Alt for the grid) and shows its length as you drag; let go and it
+  opens in Edit with draw mode on. Double-click an empty lane for a clip of
+  one bar, or press `Insert` for a clip on the selected instrument track at
+  the play position (one bar, or the loop when the loop is on). A plain
+  click still only clears the selection. Drop audio files from the file manager onto a track to import them.
   Automation lanes open under each track: volume, pan, sends and any plugin
   parameter.
 - **Edit (F2)**: the piano roll of the MIDI clip, or the audio clip editor.
@@ -97,7 +106,18 @@ come back into the main window.
 
 ## Recording
 
-Arm a track (`R`, or its arm button) and press `Ctrl+R`. The click (`C`)
+Arm a track (`R`, or its arm button) and press `E`. The keys are REAPER's:
+
+| Key | What |
+| --- | --- |
+| `E` | record; while recording, throw the take away and record again from the same start (with pre-roll and count-in) |
+| `Alt+E` | stop and keep the take |
+| `Shift+E` | keep the take and record again from the same start: a new take on top (`T2/2`) |
+| `Ctrl+R` | record or stop recording while the song goes on |
+
+While it records, the take grows on its track the way REAPER shows it: the
+waveform of an audio take, drawn as it comes in, and the notes of a MIDI
+take; with loop recording, the pass going on now. The click (`C`)
 and a count-in of one or two bars (`Shift+C`) can go to the main outputs or
 to a headphone pair (Settings, the device). With pre-roll (`Ctrl+Alt+C`) the
 count-in plays the song as well, so you hear where you come in. Punch in and out record only
@@ -241,15 +261,39 @@ you trust.
 
 They work without setting anything up:
 
-- **AKAI MPK mini 3**: keys and pads play the input track; the knobs K1 to
-  K8 move the instrument's main controls; the joystick bends and moves the
-  mod wheel.
+- **AKAI MPK mini 3**: keys and pads play the armed instrument track, or
+  the selected one; the knobs K1 to K8 move the instrument's main controls
+  (written as automation while AutoWrite is on); the joystick bends and
+  moves the mod wheel. With "MPK pads choose parts" (Settings, Controllers)
+  pads 1 to 8 choose the parts in Live.
 - **KORG nanoKONTROL2** (factory scene, or through NIRUNANOK2): the faders
   are the volumes of the first eight tracks, the knobs their pans, S, M and
-  R solo, mute and arm; the transport buttons play, stop, record, rewind,
-  forward and loop; TRACK selects tracks; the marker buttons set a marker
-  and step through the parts.
-- **Behringer FCB1010** (stock firmware, Program Change on channel 1):
+  R solo, mute and arm; the transport buttons play, stop, record (as `E`),
+  rewind, forward and loop; TRACK selects tracks; the marker buttons set a
+  marker and step through the parts. The strips follow the selected track
+  in banks of eight: select track 9 and the faders are tracks 9 to 16.
+  With NIRUNANOK2 running (NIRUX), NIRUDAW listens to its port
+  "NIRUX nanoKONTROL2" only, and NIRUNANOK2 0.2 hands the box to NIRUDAW
+  while NIRUDAW has the focus, just as it does for REAPER; the rest of the
+  time the box is the desktop's.
+- **Behringer FCB1010** (stock firmware, Program Change on channel 1). In
+  Record, Edit and Mix the pedals are those of reaper-suite's FCB layout,
+  so the same board records in REAPER and in NIRUDAW:
+
+| Pedal (PC) | What | | Pedal (PC) | What |
+| --- | --- | --- | --- | --- |
+| 0 | record, or again (`E`) | | 10 | previous track |
+| 1 | stop, keep the take (`Alt+E`) | | 11 | next track |
+| 2 | keep and record again (`Shift+E`) | | 12 | arm the selected track |
+| 3 | play / stop | | 13 | input monitoring of the selected track |
+| 4 | undo | | 14 | mute the selected track |
+| 5 | click | | 15 | solo the selected track |
+| 6 | count-in | | 16 | previous take |
+| 7 | rewind | | 17 | next take |
+| 8 | loop | | 18 | (learn) |
+| 9 | marker | | 19 | panic |
+
+  In Live the pedals play the show:
 
 | Pedal (PC) | What | | Pedal (PC) | What |
 | --- | --- | --- | --- | --- |
@@ -278,13 +322,40 @@ by name).
 
 ## Keys
 
+Every key can be changed: Settings, KEYS lists every action with its key,
+where it works and the controller it is learned to. Type to search. Click
+an action's key and press the new one; if another action has it, SWAP
+gives that action your old key and TAKE leaves it without one. RESET puts
+one key back, RESET ALL every key. LEARN, on the same line, binds the
+action to a pad, button or pedal (FORGET removes it). `?` shows the keys as
+they are now.
+
+Changed keys are kept in `~/.config/nirudaw/keys.toml`, one line per
+action, which you can also edit by hand:
+
+```toml
+# NIRUDAW keys: action = ["Key", ...]; [] takes the key away.
+record = ["F9"]
+edit_clip = ["Enter", "Ctrl+Enter"]
+capture = []
+```
+
+A key is written as `Ctrl+`, `Alt+` and `Shift+` before the key's name
+(`A`, `F9`, `Space`, `Enter`, `Insert`, `+`). The action names are the ones
+in the file Settings writes. A file that cannot be read is left alone and
+the defaults are used; Settings says why.
+
+The defaults:
+
 | Key | What | | Key | What |
 | --- | --- | --- | --- | --- |
 | `Space` | play / stop | | `F1` to `F4` | views |
-| `Ctrl+R` | record / stop recording | | `R` | arm the selected track |
-| `Shift+R` | capture the last phrase | | `I` | input monitoring (auto, on, off) |
+| `E` | record, or again | | `Alt+E` | stop, keep the take |
+| `Shift+E` | keep, record again | | `Ctrl+R` | record / stop recording |
+| `Shift+R` | capture the last phrase | | `R` | arm the selected track |
 | `C`, `Shift+C` | click, count-in (0, 1, 2 bars) | | `Ctrl+Alt+C` | pre-roll |
-| `L` | loop | | `E` | edit the selected clip |
+| `I` | input monitoring (auto, on, off) | | `L` | loop |
+| `Enter`, `F2` | edit the selected clip | | `Insert` | new MIDI clip |
 | `M`, `Alt+S` | mute, solo the selected track | | `N`, `Ctrl+T` | new track |
 | `Ctrl+B` | new bus | | `S`, `J` | split, join |
 | `Ctrl+Z`, `Ctrl+Shift+Z` | undo, redo | | `Delete` | delete |
@@ -292,7 +363,7 @@ by name).
 | `Home`, `End` | start, end | | `,` `.` | move the play position a bar |
 | `Ctrl+E` | export | | `Ctrl+Shift+D` | the view in its own window |
 | `Ctrl+Escape` | panic | | `Escape` | close a panel, clear the selection |
-| `?` | every key of the view | | | |
+| `F3` | Mix | | `?` | every key of the view |
 
 ## For scripts
 
