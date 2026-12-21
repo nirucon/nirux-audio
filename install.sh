@@ -2,7 +2,7 @@
 # NIRUX AUDIO installer: builds the NIRUX audio plugins from this source
 # tree with cargo and installs them for the current user, in the folders
 # every Linux DAW scans: ~/.clap, ~/.vst3 and ~/.lv2, plus the
-# `nirux-audio` command and the apps (NIRUMASTERLAB, NIRUDAMB,
+# `nirux-audio` command and the apps (NIRUDAW, NIRUMASTERLAB, NIRUDAMB,
 # NIRU 4T DARKNESS, NIRUPULSE, NIRUDRONE and NIRUSVARTSYNTH) in
 # ~/.local/bin (each with a desktop entry and an icon).
 #

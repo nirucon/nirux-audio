@@ -1,5 +1,57 @@
 # Changelog
 
+## 0.33.0 (2026-12-21)
+
+- NIRUDAW 1.0.0, a new app (`nirudaw`, NIRUDAW in the launcher): the
+  lean DAW of NIRUX AUDIO. It records, edits, mixes and plays live with
+  the thirty-seven NIRUX AUDIO plugins, every one hosted inside NIRUDAW
+  (no plugin scanning, no third-party plugins). The engine and the window
+  are two programs: the sound goes on when the window crashes, and the
+  window comes back by itself. The audio thread never allocates or
+  locks (a test proves it), renders are the same at any block size, an
+  idle engine uses about half a percent of one CPU core and a project of
+  sixteen tracks opens in about 60 ms.
+- Four views on F1 to F4: RECORD (tracks, timeline, song parts, markers,
+  loop and punch, clips with notes and waveforms, automation lanes), EDIT
+  (a keyboard-first piano roll with scale highlight and lock, ghost notes,
+  quantize with strength, humanize, legato, and lanes for velocity, the
+  mod wheel, pitch bend, K1 to K8 and aftertouch; the audio clip editor
+  with trims, fades and gain), MIX (input gain, instrument and effect
+  slots, sends before or after the fader, pan, fader, mute, solo, phase,
+  meters, busses, a master with loudness, true peak and a limiter) and
+  LIVE (the song parts played on stage: hold a part until a pedal or a
+  key, then change on the bar, at the part's end or with a crossfade; a
+  red button records every track and the master). Any view can have its
+  own window, remembered per screen setup.
+- Recording: arm, input monitoring, click and count-in (to the main or a
+  headphone output), pre-roll, punch in and out, loop recording with a
+  take per pass, crash-safe 32-bit float WAV, latency compensation from a
+  measured round trip; MIDI always captured (Shift+R makes a clip of the
+  last phrase).
+- Automation of volume, pan, sends and every plugin parameter, drawn, or
+  written while it plays (TOUCH or LATCH) from the faders on screen or on
+  a nanoKONTROL2, a plugin's own knobs, and the MPK mini 3's knobs and
+  mod wheel; one undo step per pass. Undo and redo for everything,
+  autosave and versions.
+- Projects in `~/Music/NIRUDAW/<name>/` (JSON and media), from three
+  templates: Empty, one synth and one audio track, and ENSAMVERK (DRONE,
+  MELODY, PULSE and TEXTURE with the ROOM, TAPE, GRID and DIRT busses and
+  four parts).
+- Export of the mix, a region or stems with their tails, as WAV 24-bit,
+  WAV 32-bit float or FLAC 24-bit, with optional loudness normalize (never
+  above -1 dB true peak), and the project as a REAPER project (`.RPP`)
+  with the same plugins. No MP3 (there is no good enough encoder that
+  NIRUX AUDIO can build in).
+- Audio devices through JACK (PipeWire) with every input and a headphone
+  pair, or ALSA; one profile per interface (rate, buffer, channel names,
+  latency) remembered by itself. Controllers without setup: the AKAI MPK
+  mini 3, the KORG nanoKONTROL2 (also through NIRUNANOK2) and the
+  Behringer FCB1010, MIDI learn, hot-plug, MIDI clock out to a chosen
+  output. A backup laptop can follow the main one over the network or a
+  cable and take over at once.
+- niruio: a multi-channel JACK stream (`multi`), a virtual MIDI keyboard
+  for tests, and MIDI clock to outputs chosen by name.
+
 ## 0.32.0 (2026-12-20)
 
 - NIRUSVARTSYNTH, a new instrument (CLAP, VST3 and the app
