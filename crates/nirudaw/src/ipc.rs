@@ -441,7 +441,7 @@ mod tests {
         .unwrap();
         let mut f = Framer::default();
         // Arrives in two pieces.
-        let (a, b) = wire.split_at(7);
+        let (a, b) = wire.split_at(wire.len() - 5);
         f.fill(&mut std::io::Cursor::new(a.to_vec())).ok();
         let first: ToEngine = f.next().unwrap().unwrap();
         assert_eq!(first, ToEngine::Undo);
