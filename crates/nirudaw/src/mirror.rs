@@ -20,6 +20,13 @@
 //!   (sample at a CLOCK_MONOTONIC time of the leader) into the follower's
 //!   corrections (`engine::rt::Cmd::Nudge`) and start position.
 //!
+//! **Firewall.** A host firewall (ufw on NIRUX) must let in UDP
+//! [`ANNOUNCE_PORT`] on the follower (discovery) and TCP [`MIRROR_PORT`]
+//! on the leader. Without the first, the leader's address can still be
+//! typed in (`MirrorCmd::Follow`); without the second nothing follows.
+//! A direct cable needs an IPv4 address on both ends (NetworkManager
+//! "Link-Local Only" or "Shared", or fixed addresses).
+//!
 //! Frames on the wire are the same as in `ipc.rs`: a 4-byte little-endian
 //! length and a JSON object ([`Msg`]).
 //!
@@ -50,7 +57,9 @@
 //!     the folder is `follower.dir()` (all media is already there);
 //!     rebuild the program as after an open.
 //!   * `Op { op, .. }`: `ops::apply`, compile, send `Applied` to the UI.
-//!   * `Transport`: if `playing` differs, use [`start_plan`] to Locate and
+//!   * `Transport`: while `follower.clock()` is None (just connected,
+//!     or right after a media transfer) apply only `playing` changes
+//!     without nudging. If `playing` differs, use [`start_plan`] to Locate and
 //!     Play (or Stop); while both play, [`nudge_frames`] with the own
 //!     position and `follower.clock()`; non-zero: `Cmd::Nudge(n)`.
 //!   * `Live`: send the part change to the engine as a `LiveGo`.
@@ -98,6 +107,8 @@ const LOST_NS: i64 = 1_500_000_000;
 /// No frame from a follower for this long: it is dropped.
 const FOLLOWER_TIMEOUT_NS: i64 = 5_000_000_000;
 const RECONNECT_NS: i64 = 1_000_000_000;
+/// The clock is given out after this many ping and pong round trips.
+const MIN_SAMPLES: usize = 4;
 /// The control queue of a follower: past this it is dropped.
 const QUEUE_FRAMES: usize = 16384;
 const QUEUE_BYTES: usize = 128 << 20;
@@ -1181,9 +1192,7 @@ fn serve(
         }
         match listener.accept() {
             Ok((stream, addr)) => {
-                if let Some(c) = open_conn(stream, addr, &cfg, &shared, &stop, &hello) {
-                    lock(&shared).conns.push(c);
-                }
+                let _ = open_conn(stream, addr, &cfg, &shared, &stop, &hello);
             }
             Err(_) => thread::sleep(Duration::from_millis(20)),
         }
@@ -1237,7 +1246,9 @@ fn open_conn(
     });
     conn.out.push(hello.clone(), true);
     {
-        let s = lock(shared);
+        // The snapshot and joining the list under one lock: nothing sent
+        // in between is missed.
+        let mut s = lock(shared);
         let n = &s.snap;
         if let Some(p) = &n.project {
             conn.out.push(p.clone(), true);
@@ -1261,11 +1272,12 @@ fn open_conn(
         if let Some(f) = &n.transport {
             conn.out.push(f.clone(), true);
         }
+        s.conns.push(conn.clone());
     }
     let (want_tx, want_rx) = mpsc::channel::<Vec<String>>();
     {
         let c = conn.clone();
-        let mut w = stream.try_clone().ok()?;
+        let mut w = stream.try_clone().map_err(|_| conn.close()).ok()?;
         thread::Builder::new()
             .name("mirror-write".into())
             .spawn(move || {
@@ -1276,6 +1288,7 @@ fn open_conn(
                 }
                 c.close();
             })
+            .map_err(|_| conn.close())
             .ok()?;
     }
     {
@@ -1286,6 +1299,7 @@ fn open_conn(
         thread::Builder::new()
             .name("mirror-read".into())
             .spawn(move || lead_read(&c, &mut r, &stop, skew, want_tx))
+            .map_err(|_| conn.close())
             .ok()?;
     }
     {
@@ -1302,6 +1316,7 @@ fn open_conn(
                     }
                 }
             })
+            .map_err(|_| conn.close())
             .ok()?;
     }
     Some(conn)
@@ -1474,6 +1489,7 @@ impl Follower {
             sock: sock.clone(),
             received: received.clone(),
             samples: VecDeque::new(),
+            pings: 0,
         };
         let _ = thread::Builder::new()
             .name("mirror-follow".into())
@@ -1496,7 +1512,9 @@ impl Follower {
         self.rx.try_iter().collect()
     }
 
-    /// The clock offset and round trip (None until measured).
+    /// The clock offset and round trip (None until four round trips were
+    /// measured; again None for about 0.1 s after a media transfer). Do not
+    /// nudge while it is None.
     pub fn clock(&self) -> Option<Clock> {
         lock(&self.shared).clock
     }
@@ -1567,6 +1585,9 @@ struct FCtx {
     received: Arc<AtomicU64>,
     /// The last eight (rtt, offset) samples.
     samples: VecDeque<(i64, i64)>,
+    /// Pings sent since the clock was (re)started: the first eight go
+    /// out quickly.
+    pings: u32,
 }
 
 /// One connection's state on the follower side.
@@ -1651,7 +1672,7 @@ impl FCtx {
         let mut ss = Session::default();
         let mut last_rx = now_ns();
         let mut next_ping = 0i64;
-        let mut pings = 0u32;
+        self.restart_clock();
         let mut hello_ok = false;
         while !self.stopped() {
             let now = now_ns();
@@ -1660,11 +1681,19 @@ impl FCtx {
                 if !self.send(&mut s, &Msg::Ping { t0: now, rtt }) {
                     return;
                 }
-                pings += 1;
-                next_ping = now + if pings < 8 { FAST_PING_NS } else { PING_NS };
+                self.pings += 1;
+                next_ping = now
+                    + if self.pings < 8 {
+                        FAST_PING_NS
+                    } else {
+                        PING_NS
+                    };
             }
             if fr.fill(&mut s).is_err() {
                 return;
+            }
+            if self.pings == 0 {
+                next_ping = 0;
             }
             while let Some(m) = fr.next() {
                 let Ok(m) = m else {
@@ -1723,7 +1752,20 @@ impl FCtx {
         lock(&self.shared).clock = b;
     }
 
+    /// Forget the clock samples and measure again quickly (at a new
+    /// connection, and after a media transfer, whose chunks delayed the
+    /// pongs).
+    fn restart_clock(&mut self) {
+        self.samples.clear();
+        self.pings = 0;
+        lock(&self.shared).clock = None;
+    }
+
+    /// The sample of the lowest round trip, once there are enough.
     fn best(&self) -> Option<Clock> {
+        if self.samples.len() < MIN_SAMPLES {
+            return None;
+        }
         self.samples
             .iter()
             .min_by_key(|s| s.0)
@@ -1892,6 +1934,7 @@ impl FCtx {
                 of: ss.of,
             });
             if left == 0 {
+                self.restart_clock();
                 self.set(FState::Following);
                 for m in std::mem::take(&mut ss.held) {
                     let _ = self.tx.send(m);
