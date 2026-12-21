@@ -1,0 +1,476 @@
+# NIRUDAW design
+
+NIRUDAW is the lean DAW of the NIRUX audio suite. It records, edits, mixes
+and plays live with the nirux-audio instruments and effects, and nothing
+else: no third-party plugins, no notation. This document is the plan the
+code follows; where the code and this text disagree, the code is fixed or
+this text is updated in the same commit.
+
+Goals, in order: it never stops the sound, it is simple to understand, it
+is fast and light (near zero CPU when idle, start and project load under
+one second), it looks like the rest of the suite, and it is played from
+the keyboard as much as from the mouse.
+
+## 1. Where it lives
+
+```
+crates/nirudaw/            its own Cargo workspace (see below)
+  Cargo.toml               package nirudaw, binary `nirudaw`
+  src/main.rs              command line: UI, --engine, new, render, export, info
+  src/model.rs             the project: tracks, clips, notes, automation, parts
+  src/ops.rs               every edit as an Op; apply, undo, redo
+  src/tempo.rs             tempo and meter map, beats <-> samples, bars
+  src/project.rs           folders, load, save, autosave, versions, templates
+  src/plugins.rs           the registry of every nirux-audio plugin (Slot)
+  src/engine/              the sound: program, rt, media, record, click,
+                           meters, limiter, offline, control, io
+  src/ipc.rs               engine <-> UI protocol and framing
+  src/export.rs            mix, region and stems to WAV and FLAC, normalize
+  src/rpp.rs               REAPER project export
+  src/midiedit.rs          quantize, humanize, legato, transpose, split, join
+  src/scales.rs            scales for highlight and lock
+  src/controllers.rs       MPK mini 3, nanoKONTROL2, FCB1010 maps, learn
+  src/devices.rs           device profiles, latency
+  src/mirror.rs            backup laptop following over the network
+  src/ui/                  the X11 windows and the four views
+assets/nirudaw.desktop, assets/nirudaw.svg
+```
+
+**Why a separate workspace.** Every plugin crate ends with
+`niruaudio::export_plugin!`, which exports `clap_entry`, `GetPluginFactory`
+and the LV2 symbols with `#[no_mangle]`. Linking 37 plugin crates into one
+program gives 37 definitions of the same symbols. niruaudio gets a feature
+`embed` that turns `export_plugin!` into nothing. Cargo unifies features
+inside one build, so if NIRUDAW were a member of the main workspace, a
+`cargo build --workspace` would build every plugin `.so` without its entry
+points. `crates/nirudaw` is therefore its own workspace (the root workspace
+`exclude`s it), with its own `Cargo.lock` and target directory, and turns
+on `niruaudio/embed` only there. The bundle builds it with a second cargo
+call (`--manifest-path crates/nirudaw/Cargo.toml`); CI runs fmt, clippy and
+tests on it the same way.
+
+Plugins are hosted in process through the `niruaudio::plugin::Plugin`
+trait and `Instance<P>`, exactly as the CLAP and VST3 wrappers do. There
+is no CLAP layer, no scanning and no sandbox: every plugin is ours and
+known at compile time.
+
+## 2. Processes
+
+```
+ nirudaw (UI process)                nirudaw --engine (engine process)
+ +------------------------+  unix   +-----------------------------------+
+ | X11 windows, views     |  socket | control thread: project, undo,    |
+ | local copy of project  |<------->| compile, IPC, autosave, MIDI map, |
+ | sends Ops, gets status |  JSON   | recording writers, mirror         |
+ +------------------------+         | RT thread: JACK/ALSA/null callback|
+                                    | plugin editor threads             |
+                                    +-----------------------------------+
+```
+
+* The **engine** owns the authoritative project, the undo history, the
+  audio device, the plugin instances and the recordings. It keeps playing
+  whatever happens to the UI.
+* The **UI** is a client. It holds a copy of the project, applies the same
+  Ops locally for an immediate picture, and sends them to the engine,
+  which applies them and broadcasts them to every client. On connect (and
+  after undo, redo, load) the engine sends the whole project.
+* The socket is `$XDG_RUNTIME_DIR/nirudaw/engine.sock` (0700 folder). One
+  engine per user (`niruio::app::claim`). Running `nirudaw` connects to a
+  running engine or starts one (`nirudaw --engine`, detached with setsid)
+  and connects.
+* **A UI crash never stops the sound.** The engine notices the connection
+  drop. If the UI did not say goodbye, the engine starts a new UI after one
+  second (at most five times a minute), which connects and gets the
+  project and the transport state back. Closing the main window is a
+  goodbye: the engine saves the autosave and stops.
+* An engine without any UI and without playing for 10 minutes writes its
+  autosave and exits.
+* **Plugin editors** (the kit's own editor windows) run on their own
+  threads inside the engine process, as they do inside any host. They are
+  the suite's mature, tested code; the new and complex UI code is the part
+  that runs in the separate process.
+
+### Protocol
+
+Frames are a 4-byte little-endian length and a UTF-8 JSON object
+(serde_json). UI to engine: `Hello`, `Op`, `Undo`, `Redo`, `Transport`
+(play, stop, record, locate, loop, click), `Live` (part go, next, hold,
+record), `Panic`, `OpenEditor`, `Save`, `SaveAs`, `Open`, `New`,
+`Export`, `Device` (list, open, measure latency), `Learn`, `Mirror`,
+`Bye`. Engine to UI: `Project` (all), `Applied` (an Op with the project
+version), `Status` (position, transport, meters, CPU, xruns, live state;
+at most 30 a second while something moves, nothing while idle), `Devices`,
+`Progress` (export), `Message` (a line for the status bar).
+
+Meters travel in `Status` as small arrays (peak and RMS per track, master
+loudness and true peak). Thirty small frames a second cost nothing next to
+drawing.
+
+## 3. The project
+
+One folder per project: `~/Music/NIRUDAW/<name>/`
+
+```
+project.json          the project (pretty JSON, human readable)
+autosave.json         written every 60 s when there are unsaved changes
+versions/             project-YYYYMMDD-HHMMSS.json, one per save, last 50
+media/                recordings and imported audio (32-bit float WAV)
+media/*.peaks         waveform overview caches (rebuilt when missing)
+live/                 Live recordings, one folder per take
+export/               bounces and stems
+```
+
+`project.json`, abridged:
+
+```json
+{
+  "format": "nirudaw-project 1",
+  "name": "Ensamverk 01",
+  "sample_rate": 48000,
+  "time": { "mode": "bars", "tempo": [{"beat": 0.0, "bpm": 72.0}],
+            "meter": [{"beat": 0.0, "num": 4, "den": 4}] },
+  "tracks": [{
+    "id": 1, "name": "DRONE", "kind": "instrument", "color": 2,
+    "instrument": {"id": 11, "plugin": "nirudrone", "state": "...", "bypass": false},
+    "fx": [{"id": 12, "plugin": "nirutape", "state": "...", "bypass": false}],
+    "input": {"midi": "all", "audio": [0, 1]},
+    "volume_db": 0.0, "pan": 0.0, "mute": false, "solo": false, "phase": false,
+    "sends": [{"to": 7, "level_db": -6.0, "pre": false}],
+    "output": null, "arm": false, "monitor": "auto",
+    "clips": [{"id": 3, "start": 0.0, "name": "drone",
+               "midi": {"len": 16.0, "notes": [[0.0, 16.0, 38, 90, 0]],
+                        "cc": [{"cc": 74, "points": [[0.0, 0.2], [16.0, 0.9]]}]}}],
+    "automation": [{"target": {"param": [11, "darkness"]},
+                    "points": [[0.0, 0.3], [32.0, 0.8]]}]
+  }],
+  "master": {"fx": [], "volume_db": 0.0, "limiter": true, "ceiling_db": -1.0},
+  "parts": [{"id": 1, "name": "INTRO", "start": 0.0, "end": 32.0,
+             "hold": true, "change": "bar", "fade_ms": 0}],
+  "markers": [], "loop": {"on": false, "start": 0.0, "end": 16.0},
+  "punch": {"on": false, "start": 0.0, "end": 0.0},
+  "click": {"on": false, "count_in": 1, "out": "main", "volume_db": -12.0}
+}
+```
+
+* **Time** is in beats (quarter notes, f64) everywhere in the model.
+  Bars come from the meter map. **Free time** (`"mode": "free"`) is the
+  same model with a hidden fixed tempo of 60 BPM, so one beat is one
+  second; the ruler shows minutes and seconds and nothing snaps to a grid.
+* **MIDI clips** keep notes relative to the clip start as `[start, length,
+  key, velocity, channel]`, and controller lanes (CC numbers, `"pb"` for
+  pitch bend, `"at"` for channel pressure) as points. Velocity is edited
+  on the notes themselves.
+* **Audio clips** reference a file in `media/` with `src` (first frame in
+  the file) and `frames` (length); `start` is in beats. Audio does not
+  stretch with tempo: a clip keeps its length in time. Fades in and out
+  are in frames, `gain_db` is the clip gain.
+* **Takes.** A clip has `takes` (one or more sources: a file and offset
+  for audio, a note list for MIDI) and `take` (the one that plays). Loop
+  recording makes a take per pass. Splitting a clip keeps every take in
+  both halves, so "the best take per section" is: split, then pick. Takes
+  are invisible while a clip has only one.
+* **Plugin state** is the kit's own state text (`save_state` /
+  `load_state`), the same text the CLAP and VST3 builds save, so a slot
+  sounds the same in REAPER, in the apps and in NIRUDAW.
+* **Automation** targets `volume`, `pan`, `send` (index), `param` (slot
+  id and parameter key) and `master`. Points are `[beat, value]` in the
+  target's own unit (dB, -1..1, the parameter's plain value), joined by
+  straight lines.
+* **Ids** are numbers unique in the project (tracks, clips, slots, parts);
+  Ops refer to ids, never to positions in a list.
+
+### Undo, autosave, versions
+
+Every change is an `Op` (add track, move clips, set notes, set parameter,
+...). The engine applies it to the project and pushes the previous project
+on the undo stack. Tracks and clips are behind `Arc`, so keeping the old
+project costs a list of pointers, not a copy; an edit clones only the clip
+or track it touches (`Arc::make_mut`). Undo and redo swap projects. The
+stack keeps 500 steps.
+
+A plugin's own knobs live in the plugin (its editor, MIDI, automation).
+The control thread reads the states of changed plugins when they have been
+still for 700 ms and records a single `SetSlotState` step, so plugin edits
+undo too. Undo of such a step loads the old state into the instance.
+
+Autosave writes `autosave.json` 60 s after the first unsaved change
+(atomic: write, fsync, rename). Save (`Ctrl+S`) writes `project.json` and
+a copy in `versions/`. Opening a project whose autosave is newer than its
+`project.json` offers the autosave in the project panel (no popup).
+
+### Templates
+
+* **Empty:** no tracks, a master.
+* **One synth + one audio track:** NIRUSYNTH on an instrument track, an
+  audio track on input 1.
+* **ENSAMVERK:** DRONE (NIRUDRONE), MELODY (NIRUSVARTSYNTH), PULSE
+  (NIRUPULSE), TEXTURE (NIRUSOUNDSCAPES) and the send busses ROOM
+  (NIRUSPACE big hall), TAPE (NIRUTAPE delay settings: NIRUDELAY tape
+  mode), GRID (NIRUDELAY digital), DIRT (NIRUDIST). Every instrument track
+  sends a little to ROOM; parts INTRO, BUILD, CORE, DECAY with hold on.
+
+## 4. Real time
+
+The RT thread is the device callback (JACK process callback, the niruio
+ALSA writer thread, or the null backend's thread). Its rules:
+
+* no allocation, no lock, no I/O, no syscalls that can block;
+* everything it uses is allocated by the control thread and handed over
+  through lock-free single-producer single-consumer queues;
+* the **RT no-alloc test** runs the engine through play, record, loop,
+  locate, part changes, automation, MIDI input and program swaps under a
+  counting global allocator and requires zero allocations and frees on the
+  RT thread.
+
+### Program and slots
+
+The control thread compiles the project into a `Program`: an immutable,
+fully allocated description of what to play (tracks in processing order,
+their clips with notes and audio already in samples through the tempo map,
+automation breakpoints in samples, sends, gains, the click). It hands the
+RT thread a `Box<Program>` through a queue; the RT thread swaps it in at
+the start of a block and returns the old one through the garbage queue,
+where the control thread drops it.
+
+Plugin instances (`Box<dyn Slot>`, an `Instance<P>` behind a trait) live
+in a slot table owned by the RT side with fixed capacity. New slots are
+created and activated on the control thread and sent over; removed slots
+travel back for dropping. A Program refers to slots by index, so a
+recompile (any edit) keeps every plugin's sound and state.
+
+### One block
+
+1. Take commands (transport, program, slots, parameter changes, MIDI from
+   the UI's virtual keyboard) and MIDI input from the niruio reader.
+2. Split the block at loop ends, part changes and punch points.
+3. For each track in order (instrument and audio tracks, then busses in
+   dependency order, master last): gather MIDI from clips and live input,
+   run the instrument, read audio clips (with fades, clip gain and a
+   crossfade head for Live jumps), or take the live input; run the FX
+   slots with sample-accurate parameter automation (events every 32
+   samples); apply phase, volume and pan with per-sample ramps; meter;
+   feed sends (pre or post fader) and the output bus.
+4. Master: FX, volume, a 1.5 ms look-ahead peak limiter (ceiling
+   -1 dBFS by default, true peak measured), K-weighted loudness (momentary,
+   short term; integrated in the control thread from 100 ms blocks) and
+   4x true peak.
+5. Click and count-in to the main or the cue outputs.
+6. Recording taps push input (and in Live, every track and the master)
+   into per-track rings; MIDI input is stamped with its sample position
+   and pushed to the control thread.
+
+Latency compensation: each track's FX latency is summed and shorter paths
+are delayed to the longest (delay lines allocated with the program).
+Recorded audio is moved earlier by the device profile's measured round
+trip (or, unmeasured, by the latencies JACK reports).
+
+The mix bus is 32-bit float. With a 1.5 ms limiter look-ahead and the
+plugins' own headroom there is no audible gain from 64-bit summing, and
+32-bit halves the memory traffic.
+
+### Disk
+
+Audio files are 32-bit float WAV (imports are converted once on import),
+so the RT thread reads samples straight from a memory map. A prefetch
+thread touches the pages of the next four seconds of every playing clip
+ahead of the playhead (`madvise(WILLNEED)` and a read of one byte per
+page), so the RT thread does not wait for the disk.
+
+Recording streams through a lock-free ring (ten seconds) to a writer
+thread that writes the WAV and rewrites the header sizes every second, so
+a crash or power cut loses at most one second; on load a header that does
+not match the file length is repaired.
+
+## 5. Audio devices
+
+`niruio::multi` (new) is a multi-channel duplex stream: a JACK client
+with N inputs (`in_1` ... ) and four outputs (`main_l`, `main_r`, `cue_l`,
+`cue_r`), through PipeWire's JACK or a real JACK server; when JACK is not
+there, the stereo ALSA duplex `niruio::audio::Output`; and the null
+backend (with an optional loopback for tests). JACK clients never start a
+server.
+
+* **Device profiles** (`~/.config/nirudaw/devices.json`), one per
+  interface, keyed by the JACK client name of its physical ports or the
+  ALSA PCM: sample rate (48 kHz default), buffer (256, or 1024 for
+  Bluetooth), input and output channel names, the cue outputs and the
+  measured round-trip latency. Remembered automatically when used.
+* **First start** shows only the device chooser. The computer alone works
+  (built-in audio, safe buffer of 512); a Bluetooth output shows a warning
+  that recording will not line up and live playing lags.
+* **Latency measurement** (Settings, one step in): a short click train on
+  a chosen output, captured on a chosen input through a cable, cross
+  correlated; the round trip goes into the profile.
+* **Cue output**: the click and count-in can go to the cue pair (an
+  interface's headphone outputs) instead of the main outputs.
+
+## 6. MIDI and controllers
+
+niruio's sequencer input (all hardware inputs, hot-plug) feeds the RT
+thread. Notes and controllers go to the **input track**: every armed
+instrument track, else the selected instrument track. Messages from a
+port that a controller map claims go to the control thread instead.
+
+* **AKAI MPK mini 3**: keys and pads (channel 10, notes 36 to 51) play the
+  input track; knobs CC 70 to 77 are the instrument's K1 to K8 (the kit's
+  hardware knob standard with soft takeover); joystick bend and CC 1.
+* **KORG nanoKONTROL2** (factory scene, or the NIRUNANOK2 virtual port on
+  channel 16): faders 1 to 8 are the volumes of the first eight tracks,
+  knobs their pans, S/M/R solo, mute and arm, the transport buttons play,
+  stop, record, rewind, forward and loop; track < > selects tracks.
+* **Behringer FCB1010** (stock firmware, Program Change on channel 1):
+  PC 0 previous part, PC 1 next part, PC 2 play/stop, PC 3 hold on/off,
+  PC 4 Live recording on/off, PC 5 click, PC 9 panic; expression CC 27
+  master volume, CC 28 click volume.
+* **MIDI learn**: in Settings > Controllers, choose an action (or a
+  plugin parameter via "learn" on the mixer), move a control; stored in
+  `~/.config/nirudaw/controllers.json`.
+* **Always capture**: the engine keeps the last ten minutes of MIDI played
+  into the input track even when nothing records. `Shift+R` makes a clip of
+  the last phrase (everything since the last silence of four seconds) on
+  the input track, at the place it was played when the transport ran, or
+  at the play position.
+* **MIDI clock out** (to the AKAI MPC One) through niruio's clock out on a
+  timeline the engine updates at every tempo change and locate.
+
+## 7. Time and recording
+
+Bars, tempo and meter are primary: a tempo map (constant tempo segments)
+and a meter map (changes on bar lines). Click and count-in (0, 1 or 2
+bars), punch in and out, loop with optional loop recording (a take per
+pass). Audio records as 32-bit float WAV, one file per armed track per
+recording, streamed and crash safe. Input monitoring per track: auto (on
+while armed), on, off.
+
+## 8. Views
+
+Four views with the same frame everywhere:
+
+```
++------------------------------------------------------------------+
+| NIRUDAW  [F1 RECORD][F2 EDIT][F3 MIX][F4 LIVE]   transport  LCD  |  top bar
++------------------------------------------------------------------+
+|                                                                  |
+|                        the view                                  |
+|                                                                  |
++------------------------------------------------------------------+
+| hints and messages                        CPU 3%  XRUN 0  48k/256 |  status
++------------------------------------------------------------------+
+```
+
+The top bar always has the tabs on the left, the transport (play, stop,
+record, loop, click) and the position LCD (bars.beats.ticks or m:ss.mmm,
+tempo, meter) in the middle, and the device and project at the right.
+F1 to F4 switch views everywhere.
+
+* **Record (F1)**: track headers (name, arm, monitor, mute, solo, input,
+  meter) at the left, the timeline at the right with the ruler, the parts
+  lane (song parts as coloured bars) and the clips (notes in MIDI clips,
+  waveforms in audio clips). The Edit panel opens in its bottom half.
+* **Edit (F2)**: the piano roll of the selected MIDI clip with the lanes
+  below (velocity, mod wheel, pitch bend, CC 70 to 77), or the audio clip
+  editor (waveform, trim, fades, gain). In Record it is the bottom half;
+  F2 makes it the whole window.
+* **Mix (F3)**: one strip per track (input gain, FX slots, sends with pre
+  and post, pan, fader, mute, solo, phase, meter), the busses, and the
+  master with loudness (M, S, I), true peak, the limiter and Export.
+* **Live (F4)**: the current part big, the next part, bar and beat, time,
+  tempo, CPU and xruns, the part list; readable in stage light (large
+  type, high contrast). Recording is off until the red button (or `R`)
+  turns it on; then every track and the master record into `live/`.
+
+Settings, project, export and device panels slide over the view inside
+the window; nothing opens a popup while you work.
+
+### Keys (the same in every view where they apply)
+
+| Key | Action | | Key | Action |
+| --- | --- | --- | --- | --- |
+| Space | play / stop | | F1..F4 | views |
+| R | arm selected track (Live: recording) | | Shift+R | capture last MIDI phrase |
+| Ctrl+R | record start / stop | | I | input monitoring |
+| C / Shift+C | click / count-in | | L | loop on/off |
+| E | edit the selected clip | | Escape | close panel, clear selection |
+| N / Ctrl+T | new track | | Ctrl+B | new bus |
+| S | split at the play position | | J | join |
+| M / Alt+S | mute / solo | | Delete | delete |
+| Ctrl+Z / Ctrl+Shift+Z | undo / redo | | Ctrl+D | duplicate |
+| Ctrl+C / X / V | copy, cut, paste | | Ctrl+S | save |
+| Home / End | to start / end | | , . | nudge play position |
+| Q / Shift+Q | quantize / quantize settings | | H | humanize |
+| Up / Down | transpose (Shift: octave) | | Left / Right | move by grid |
+| Alt+Left/Right | shorten / lengthen | | G | legato |
+| F3 (Live), Ctrl+Escape | panic | | Ctrl+E | export |
+| Right / PgDn (Live) | next part | | Left / PgUp (Live) | previous part |
+| Enter (Live) | go | | H (Live) | hold on/off |
+
+## 9. Windows and screens
+
+All windows are drawn by NIRUDAW's own small X11 layer (x11rb, MIT-SHM)
+with the kit's canvas, fonts (Nirufont), palette and theme. Any view can be
+detached (`Ctrl+Shift+D`, or the tab's arrow) into its own top-level window
+that NIRUWM tiles. The placement of detached views is remembered per screen
+setup (the set of RandR outputs and their geometry); when a screen goes
+away, its windows come back into the main window. HiDPI follows the NIRUX
+scale (`Xft.dpi`, the kit's `auto_scale` and its settings).
+
+Drawing: each window keeps its picture; a change to the project or the
+view redraws it, and while playing only the playhead strip and the meters
+are drawn again (about 30 frames a second). Idle, nothing is drawn.
+
+## 10. Export
+
+Offline render with fresh plugin instances from the project's states, on
+a worker thread of the engine (the live sound keeps playing): the full
+mix, a region (the loop or a part) or stems (each track and each bus,
+rendered with its sends so reverb tails come along), with a tail until
+the sound has been under -90 dBFS for a second (at most 30 s). WAV 24-bit
+(TPDF dither) or 32-bit float, FLAC 24-bit (nirumasterlab-core's encoder),
+optional loudness normalize (integrated LUFS target, true peak kept at
+-1 dBTP). MP3 is left out: there is no pure-Rust MP3 encoder of good
+enough quality, and the suite does not link C codecs.
+
+**REAPER export (.RPP)**: tracks, folders for busses as sends, volume,
+pan, mute, solo, items (audio items referencing the same media files, MIDI
+items with their notes and controllers), tempo and meter, markers and
+regions (the parts), and each slot as the same nirux-audio CLAP plugin
+with its state, so the project opens in REAPER with the same plugins.
+
+## 11. Live and mirroring
+
+Live plays the project's parts. A part with `hold` loops until a trigger
+(pedal, pad, `Right`), then the change happens at the next bar line
+(`change: bar`), at the part's end (`end`) or at once with a crossfade of
+`fade_ms` (audio clips cross-fade between their old and new read heads;
+instruments get note-offs and keep their tails).
+
+**Mirroring** (Settings > Mirror, off by default): the main laptop
+announces itself on the LAN or a direct cable (UDP multicast
+239.255.73.78:47690, TTL 1, and broadcast on link-local networks). A
+second NIRUDAW chooses it and follows over TCP: it receives the project
+and missing media first, then every applied Op, transport and part change
+with the leader's clock time, and plugin parameter changes (knobs, patches)
+at 20 Hz. The clock offset comes from ping and pong (lowest round trip of
+eight); the follower starts at the same instant and corrects drift above
+10 ms by skipping or repeating a few samples. It shows a clear status:
+FOLLOWING (offset, drift), LEADER LOST (it keeps playing), INDEPENDENT.
+**Take over** makes the follower independent at once, without stopping.
+
+## 12. Tests
+
+* deterministic offline render (same project, same samples, any block
+  size 32 to 2048, and the same as a stored hash for simple sources);
+* plugins at varying block sizes (block-size independence where the
+  plugin promises it; every plugin finite and bounded);
+* tempo map conversions, meter changes, free time;
+* automation (sample-accurate values, latch recording);
+* recording through the null backend with a loopback: MIDI from a virtual
+  ALSA sequencer port, audio through the loopback, latency compensation;
+* bounce, region and stems (tails), loudness normalize, WAV and FLAC read
+  back;
+* RPP export parsed back;
+* undo and redo of every Op kind; project round trip (save, load, equal);
+* the RT no-alloc test;
+* engine and UI: Xvfb screenshots at 1366x768, 1920x1080 and two screens,
+  xdotool flows, and a crash test (kill the UI while playing, the output
+  keeps changing, the UI comes back).
