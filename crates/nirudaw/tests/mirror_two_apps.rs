@@ -114,7 +114,7 @@ fn mirror_two_apps() {
     let ldir = base.join("lead");
     let root = base.join("follow");
     std::fs::create_dir_all(&root).unwrap();
-    let mut kid = Command::new(std::env::current_exe().unwrap())
+    let kid = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
             "mirror_two_apps",
@@ -126,11 +126,13 @@ fn mirror_two_apps() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut lines = BufReader::new(kid.stdout.take().unwrap()).lines();
+    let mut kid = Kid(kid);
+    let mut lines = BufReader::new(kid.0.stdout.take().unwrap()).lines();
     let port: u16 = loop {
         let l = lines.next().unwrap().unwrap();
-        if let Some(p) = l.strip_prefix("PORT ") {
-            break p.parse().unwrap();
+        // The harness may print "test mirror_two_apps ... " first.
+        if let Some(i) = l.find("PORT ") {
+            break l[i + 5..].trim().parse().unwrap();
         }
     };
     // Discovery from the other process.
@@ -150,7 +152,7 @@ fn mirror_two_apps() {
         std::thread::sleep(Duration::from_millis(5));
     }
     eprintln!("project + 5 MB media in {:?}", t.elapsed());
-    assert!(matches!(&got[0], Msg::Project { project, .. } if **project == project()));
+    assert!(matches!(&got[0], Msg::Project { project: p, .. } if **p == project()));
     let dir = f.dir().unwrap();
     assert_eq!(std::fs::read(dir.join("media/vox.wav")).unwrap(), media());
 
@@ -215,8 +217,8 @@ fn mirror_two_apps() {
 
     // The leader dies without a goodbye.
     let t = Instant::now();
-    kid.kill().unwrap();
-    let _ = kid.wait();
+    kid.0.kill().unwrap();
+    let _ = kid.0.wait();
     while f.status() != "LEADER LOST: playing on" {
         assert!(t.elapsed() < Duration::from_secs(3), "{}", f.status());
         std::thread::sleep(Duration::from_millis(5));
@@ -233,4 +235,14 @@ fn announce_from_env() -> u16 {
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap()
+}
+
+/// The leader process, killed if the test fails early.
+struct Kid(std::process::Child);
+
+impl Drop for Kid {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
