@@ -60,6 +60,8 @@ enum Hit {
     TakeOver,
     Find,
     Peer(usize),
+    ClockMode(&'static str),
+    ClockPort,
     TimeMode(TimeMode),
     ClickOut(ClickOut),
     LoopTakes,
@@ -126,6 +128,7 @@ fn learn_actions() -> Vec<(String, String)> {
         A::Hold,
         A::LiveRecord,
         A::Undo,
+        A::ArmSelected,
         A::Marker,
         A::PrevTrack,
         A::NextTrack,
@@ -219,7 +222,8 @@ impl Panels {
         };
         let ask = match kind {
             PanelKind::Project => vec![ToEngine::ListProjects],
-            PanelKind::Devices | PanelKind::Settings => vec![ToEngine::Devices],
+            PanelKind::Devices => vec![ToEngine::Devices],
+            PanelKind::Settings => vec![ToEngine::Devices, ToEngine::ClockPorts],
             _ => Vec::new(),
         };
         self.open = Some(kind);
@@ -815,6 +819,45 @@ impl Panels {
                 );
             }
             1 => {
+                // MIDI clock out (to a drum machine or sampler).
+                Self::section(c, b.x, y, pal, "MIDI clock out");
+                y += 16.0;
+                let (mode, port) = match &st.clock_ports {
+                    Some((_, cur, mode)) => (mode.as_str(), cur.as_str()),
+                    None => ("off", ""),
+                };
+                for (k, (m, l)) in [
+                    ("off", "OFF"),
+                    ("leader", "WHEN LEADING"),
+                    ("always", "ALWAYS"),
+                ]
+                .iter()
+                .enumerate()
+                {
+                    self.btn(
+                        c,
+                        R::new(b.x + k as f32 * 112.0, y, 106.0, 24.0),
+                        pal,
+                        l,
+                        mode == *m,
+                        Hit::ClockMode(m),
+                    );
+                }
+                y += 30.0;
+                let port_label = if port.is_empty() {
+                    "TO: ALL HARDWARE OUTPUTS".to_string()
+                } else {
+                    format!("TO: {}", port.to_uppercase())
+                };
+                self.btn(
+                    c,
+                    R::new(b.x, y, b.w.min(330.0), 24.0),
+                    pal,
+                    &port_label,
+                    false,
+                    Hit::ClockPort,
+                );
+                y += 36.0;
                 Self::section(
                     c,
                     b.x,
@@ -1627,6 +1670,9 @@ impl Panels {
         match h {
             Hit::Close => self.close(),
             Hit::Tab(t) => {
+                if t == 1 {
+                    send(out, ToEngine::ClockPorts);
+                }
                 self.tab = t;
                 self.latency_page = false;
                 self.focus = None;
@@ -1752,6 +1798,23 @@ impl Panels {
                     cmd: MirrorCmd::Follow { addr: None },
                 },
             ),
+            Hit::ClockMode(m) => {
+                send(out, ToEngine::SetClock { mode: m.into() });
+                send(out, ToEngine::ClockPorts);
+            }
+            Hit::ClockPort => {
+                // All hardware outputs first, then each port in turn.
+                let (list, cur) = match &st.clock_ports {
+                    Some((l, c, _)) => (l.clone(), c.clone()),
+                    None => (Vec::new(), String::new()),
+                };
+                let mut all = vec![String::new()];
+                all.extend(list);
+                let i = all.iter().position(|p| *p == cur).unwrap_or(0);
+                let next = all[(i + 1) % all.len()].clone();
+                send(out, ToEngine::SetClockPort { port: next });
+                send(out, ToEngine::ClockPorts);
+            }
             Hit::Find => send(
                 out,
                 ToEngine::Mirror {

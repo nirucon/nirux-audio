@@ -160,7 +160,8 @@ enum MixDrag {
 /// The engine's name for a control a hand holds (`ToEngine::Touch`).
 fn touch_param(d: &MixDrag) -> Option<String> {
     match d {
-        MixDrag::Fader { track, .. } if *track != 0 => Some(format!("volume:{track}")),
+        // Track 0 is the master.
+        MixDrag::Fader { track, .. } => Some(format!("volume:{track}")),
         MixDrag::Knob {
             track,
             what: KnobWhat::Pan,

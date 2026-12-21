@@ -673,6 +673,7 @@ impl App {
         mix(st.recording as u64);
         mix(st.counting_in as u64);
         mix(st.auto_write as u64);
+        mix(st.auto_mode as u64);
         mix(p.looping.on as u64);
         mix(p.click.on as u64);
         mix(p.click.count_in as u64);

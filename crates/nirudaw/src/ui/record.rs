@@ -6,7 +6,7 @@ use super::app::{PanelKind, Req, Reqs};
 use super::peaks::{self, PeakCache};
 use super::view::*;
 use super::widgets::{self as w, Glyph};
-use crate::ipc::{ToEngine, TransportCmd};
+use crate::ipc::{AutoMode, ToEngine, TransportCmd};
 use crate::model::*;
 use crate::ops::{Op, TrackField};
 use crate::tempo::TempoMap;
@@ -694,7 +694,22 @@ impl RecordView {
             let (label, lit) = match i {
                 0 => ("SNAP", ctx.ui.snap && !ctx.project.free_time()),
                 1 => (grid_label(ctx.ui.grid), false),
-                2 => ("AUTO", ctx.status.auto_write),
+                2 => {
+                    // Automation writing: lit when armed, red while it writes.
+                    let label = match ctx.status.auto_mode {
+                        AutoMode::Off => "AUTO",
+                        AutoMode::Touch => "TOUCH",
+                        AutoMode::Latch => "LATCH",
+                    };
+                    let on = ctx.status.auto_mode != AutoMode::Off;
+                    let col = if ctx.status.playing {
+                        pal.warn
+                    } else {
+                        pal.accent
+                    };
+                    w::toggle(c, *rr, pal, label, on, col);
+                    continue;
+                }
                 _ => ("+ TRACK", false),
             };
             w::button(c, *rr, pal, label, false, lit);
@@ -719,7 +734,7 @@ impl RecordView {
         let r = g.tool;
         let y = r.y + 3.0;
         let h = RULER - 6.0;
-        let ws = [40.0, 38.0, 40.0];
+        let ws = [40.0, 38.0, 46.0];
         let mut x = r.x + 6.0;
         let mut out = [R::default(); 4];
         for (i, wd) in ws.iter().enumerate() {
@@ -1882,9 +1897,28 @@ impl RecordView {
                 };
                 out.push(Action::Ui(UiChange::Grid(GRIDS[n].0)));
             } else if b[2].contains(x, y) {
-                out.push(Action::Send(ToEngine::AutoWrite {
-                    on: !ctx.status.auto_write,
-                }));
+                // Off, touch, latch (right click goes back).
+                let order = [AutoMode::Off, AutoMode::Touch, AutoMode::Latch];
+                let i = order
+                    .iter()
+                    .position(|m| *m == ctx.status.auto_mode)
+                    .unwrap_or(0);
+                let n = if button == 3 {
+                    (i + 2) % 3
+                } else {
+                    (i + 1) % 3
+                };
+                out.push(Action::Send(ToEngine::AutoMode { mode: order[n] }));
+                out.push(Action::Say(
+                    match order[n] {
+                        AutoMode::Off => "Automation: plays back, nothing is written",
+                        AutoMode::Touch => "Automation TOUCH: a control writes while you hold it",
+                        AutoMode::Latch => {
+                            "Automation LATCH: a control writes from its first move until stop"
+                        }
+                    }
+                    .into(),
+                ));
             } else if b[3].contains(x, y) {
                 self.reqs.borrow_mut().push(Req::Open(PanelKind::NewTrack));
                 out.push(Action::Redraw);
