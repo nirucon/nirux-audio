@@ -78,6 +78,8 @@ pub struct Panels {
     open: Option<PanelKind>,
     first_start: bool,
     opened: Instant,
+    /// The panel was drawn where it stops (the slide is over).
+    settled: bool,
     hits: Vec<(R, Hit)>,
     focus: Option<Field>,
     save_as: TextEdit,
@@ -152,6 +154,7 @@ impl Panels {
             open: None,
             first_start: false,
             opened: Instant::now(),
+            settled: true,
             hits: Vec::new(),
             focus: None,
             save_as: TextEdit::new("").with_max_len(60),
@@ -185,7 +188,7 @@ impl Panels {
     }
 
     pub fn sliding(&self) -> bool {
-        self.open.is_some() && (self.opened.elapsed().as_secs_f32() * 1000.0) < SLIDE_MS
+        self.open.is_some() && !self.settled
     }
 
     pub fn close(&mut self) {
@@ -199,6 +202,7 @@ impl Panels {
     pub fn show(&mut self, kind: PanelKind, first_start: bool) -> Vec<ToEngine> {
         if self.open.as_ref() != Some(&kind) {
             self.opened = Instant::now();
+            self.settled = false;
         }
         self.first_start = first_start;
         self.sel = 0;
@@ -282,6 +286,9 @@ impl Panels {
         };
         let pal = ctx.pal;
         self.hits.clear();
+        if self.opened.elapsed().as_secs_f32() * 1000.0 >= SLIDE_MS || self.modal() {
+            self.settled = true;
+        }
         if self.modal() {
             // Dim everything behind the chooser.
             c.rect(R::new(0.0, r.y - 4000.0, 20000.0, 20000.0), Rgb::BLACK, 0.0);
