@@ -344,6 +344,7 @@ pub struct Engine {
     hops_seen: usize,
     last_status: Status,
     last_status_at: Instant,
+    last_cpu_at: Instant,
     pending_states: HashMap<u32, (String, Instant)>,
     last_state_poll: Instant,
     last_full_poll: Instant,
@@ -397,6 +398,7 @@ impl Engine {
             hops_seen: 0,
             last_status: Status::default(),
             last_status_at: Instant::now(),
+            last_cpu_at: Instant::now(),
             pending_states: HashMap::new(),
             last_state_poll: Instant::now(),
             last_full_poll: Instant::now(),
@@ -1484,10 +1486,13 @@ impl Engine {
             if let Some(p) = s.peaks.get(i) {
                 meters.push(TrackMeter {
                     id: t.id,
-                    l: p[0].take(),
-                    r: p[1].take(),
-                    input: p[2].take(),
+                    l: floor(p[0].take()),
+                    r: p[1].take().max(0.0),
+                    input: floor(p[2].take()),
                 });
+                if let Some(m) = meters.last_mut() {
+                    m.r = floor(m.r);
+                }
             }
         }
         if self.hops.len() != self.hops_seen {
@@ -1513,10 +1518,13 @@ impl Engine {
             cpu: (cpu * 100.0).round() / 100.0,
             xruns,
             meters,
-            master: [s.master_peak[0].take(), s.master_peak[1].take()],
-            true_peak: s.true_peak.take(),
-            lufs_m: s.momentary.get(),
-            lufs_s: s.short.get(),
+            master: [
+                floor(s.master_peak[0].take()),
+                floor(s.master_peak[1].take()),
+            ],
+            true_peak: floor(s.true_peak.take()),
+            lufs_m: (s.momentary.get() * 10.0).round() / 10.0,
+            lufs_s: (s.short.get() * 10.0).round() / 10.0,
             lufs_i: self.lufs_i,
             reduction: s.reduction.get(),
             midi_in: s.midi_in.load(Ordering::Relaxed),
@@ -1565,8 +1573,11 @@ impl Engine {
             s.cpu = 0.0;
             s
         };
-        // Idle CPU wobble alone is no change.
-        if quiet(&st) != quiet(&self.last_status) || (st.cpu - self.last_status.cpu).abs() > 0.02 {
+        // CPU wobble alone is sent at most every two seconds.
+        let cpu_due = (st.cpu - self.last_status.cpu).abs() > 0.02
+            && now.duration_since(self.last_cpu_at) > Duration::from_secs(2);
+        if quiet(&st) != quiet(&self.last_status) || cpu_due {
+            self.last_cpu_at = now;
             self.broadcast(&FromEngine::Status { status: st.clone() });
             self.last_status = st;
         }
@@ -1867,22 +1878,15 @@ impl Engine {
                                 });
                             }
                         };
-                        crate::export::export(&p, &dir, s, &mut progress)
+                        crate::export::export_report(&p, &dir, s, &mut progress)
+                            .map(|r| r.message())
                     }
-                    None => crate::rpp::write(&p, &dir).map(|f| vec![f]),
+                    None => crate::rpp::write(&p, &dir).map(|f| {
+                        format!("{what}: {}", f.strip_prefix(&dir).unwrap_or(&f).display())
+                    }),
                 }));
                 let text = match run {
-                    Ok(Ok(files)) => (
-                        format!(
-                            "{what}: {}",
-                            files
-                                .iter()
-                                .map(|f| f.strip_prefix(&dir).unwrap_or(f).display().to_string())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        ),
-                        false,
-                    ),
+                    Ok(Ok(line)) => (line, false),
                     Ok(Err(e)) => (format!("{what}: {e}"), true),
                     Err(_) => (format!("{what} failed"), true),
                 };
@@ -2190,6 +2194,15 @@ impl Engine {
     }
 }
 
+/// Meter values under -80 dBFS show as nothing (no status for noise).
+fn floor(v: f32) -> f32 {
+    if v < 1e-4 {
+        0.0
+    } else {
+        v
+    }
+}
+
 /// The clip of one audio recording (latency compensated by `d`; loop
 /// passes as takes; trimmed to the punch range).
 fn audio_clip(
@@ -2434,6 +2447,180 @@ pub fn run_engine(args: &[String]) -> i32 {
     }
     let _ = std::fs::remove_file(&sock);
     0
+}
+
+/// Connect to the running engine; with `start`, start one first when none
+/// answers (`<this program> --engine`, in its own session) and wait up
+/// to five seconds for it. The UI's way in.
+pub fn connect(start: bool) -> std::io::Result<UnixStream> {
+    let sock = socket_path();
+    if let Ok(s) = UnixStream::connect(&sock) {
+        return Ok(s);
+    }
+    if !start {
+        return UnixStream::connect(&sock);
+    }
+    use std::os::unix::process::CommandExt;
+    let exe = std::env::current_exe()?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("--engine")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null());
+    // SAFETY: setsid is async-signal-safe; the engine outlives this
+    // process and its terminal.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn()?;
+    let t = Instant::now();
+    loop {
+        if let Ok(s) = UnixStream::connect(&sock) {
+            // Reap it later on a thread (it is a daemon now).
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            return Ok(s);
+        }
+        if let Ok(Some(st)) = child.try_wait() {
+            // Another engine won the race, or it failed.
+            if let Ok(s) = UnixStream::connect(&sock) {
+                return Ok(s);
+            }
+            return Err(std::io::Error::other(format!("the engine stopped ({st})")));
+        }
+        if t.elapsed() > Duration::from_secs(5) {
+            return Err(std::io::Error::other("the engine did not start"));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// `nirudaw ctl CMD...`: send one message to the running engine and print
+/// what comes back (JSON lines) for a moment.
+pub fn ctl(args: &[String]) -> i32 {
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    let tr = |cmd| Some(ToEngine::Transport { cmd });
+    let (msg, wait_for): (Option<ToEngine>, &str) = match a.as_slice() {
+        ["play"] => (tr(TransportCmd::Play), ""),
+        ["stop"] => (tr(TransportCmd::Stop), ""),
+        ["toggle"] => (tr(TransportCmd::Toggle), ""),
+        ["record"] => (tr(TransportCmd::Record), ""),
+        ["stoprecord"] => (tr(TransportCmd::StopRecord), ""),
+        ["retake"] => (tr(TransportCmd::Retake), ""),
+        ["locate", b] => match b.parse() {
+            Ok(beat) => (tr(TransportCmd::Locate { beat }), ""),
+            Err(_) => (None, ""),
+        },
+        ["undo"] => (Some(ToEngine::Undo), "message"),
+        ["redo"] => (Some(ToEngine::Redo), "message"),
+        ["save"] => (Some(ToEngine::Save), "message"),
+        ["status"] => (Some(ToEngine::GetStatus), "status"),
+        ["project"] => (
+            Some(ToEngine::Hello {
+                version: env!("CARGO_PKG_VERSION").into(),
+                pid: std::process::id(),
+            }),
+            "project",
+        ),
+        ["projects"] => (Some(ToEngine::ListProjects), "projects"),
+        ["devices"] => (Some(ToEngine::Devices), "devices"),
+        ["capture"] => (Some(ToEngine::CaptureMidi), "message"),
+        ["panic"] => (Some(ToEngine::Panic), ""),
+        ["new", name] => (
+            Some(ToEngine::New {
+                name: name.to_string(),
+                template: Template::Empty,
+            }),
+            "project",
+        ),
+        ["new", name, t] => (
+            serde_json::from_value::<Template>(serde_json::Value::String(match *t {
+                "synth" => "synth_and_audio".into(),
+                o => o.to_string(),
+            }))
+            .ok()
+            .map(|template| ToEngine::New {
+                name: name.to_string(),
+                template,
+            }),
+            "project",
+        ),
+        ["open", dir] => (
+            Some(ToEngine::Open {
+                dir: PathBuf::from(dir),
+                autosave: false,
+            }),
+            "project",
+        ),
+        ["clock", m] => (
+            Some(ToEngine::SetClock {
+                mode: m.to_string(),
+            }),
+            "message",
+        ),
+        ["op", json] => (
+            serde_json::from_str::<Op>(json)
+                .ok()
+                .map(|op| ToEngine::Op { op }),
+            "",
+        ),
+        ["send", json] => (serde_json::from_str::<ToEngine>(json).ok(), ""),
+        ["quit"] => (Some(ToEngine::Bye { quit: true }), ""),
+        _ => (None, ""),
+    };
+    let Some(msg) = msg else {
+        eprintln!("nirudaw ctl: unknown or malformed command (see nirudaw --help)");
+        return 2;
+    };
+    let mut s = match connect(false) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("nirudaw ctl: no engine at {}: {e}", socket_path().display());
+            return 1;
+        }
+    };
+    let hello = matches!(msg, ToEngine::Hello { .. });
+    if send(&mut s, &msg).is_err() {
+        eprintln!("nirudaw ctl: the engine went away");
+        return 1;
+    }
+    let _ = s.set_nonblocking(true);
+    let t = Instant::now();
+    let limit = Duration::from_millis(if wait_for.is_empty() { 300 } else { 5000 });
+    let mut f = Framer::default();
+    let mut code = 0;
+    'outer: while t.elapsed() < limit {
+        let left = limit.saturating_sub(t.elapsed()).as_millis().max(1) as i32;
+        let mut pfd = libc::pollfd {
+            fd: s.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one valid pollfd.
+        unsafe { libc::poll(&mut pfd, 1, left) };
+        let gone = f.fill(&mut s).is_err();
+        while let Some(m) = f.next::<serde_json::Value>() {
+            let Ok(m) = m else { break 'outer };
+            println!("{m}");
+            let kind = m.get("t").and_then(|v| v.as_str()).unwrap_or("");
+            if kind == "message" && m.get("error").and_then(|v| v.as_bool()) == Some(true) {
+                code = 1;
+            }
+            if !wait_for.is_empty() && kind == wait_for {
+                break 'outer;
+            }
+        }
+        if gone {
+            break;
+        }
+    }
+    if hello {
+        let _ = send(&mut s, &ToEngine::Bye { quit: false });
+    }
+    code
 }
 
 #[cfg(test)]
