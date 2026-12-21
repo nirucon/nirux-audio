@@ -1,0 +1,2028 @@
+//! The Edit view (F2, and the bottom half of Record): the piano roll of a
+//! MIDI clip with its controller lanes, or the audio clip editor
+//! (docs/NIRUDAW-DESIGN.md, 8). Keyboard first: every edit has a key.
+//!
+//! The view never changes the project itself. A gesture (a drag, a key)
+//! is previewed in the view and becomes one `Op::SetClip` when it ends,
+//! so undo takes back one gesture at a time. Until the engine sends the
+//! changed project back, the view keeps drawing its own copy.
+use super::view::{Action, Ctx, Mouse, MouseEv, UiChange, View};
+use crate::ipc::{ToEngine, TransportCmd};
+use crate::midiedit;
+use crate::model::{clip_end, Clip, ClipData, MidiTake, Note, Track, CC_PITCHBEND, CC_PRESSURE};
+use crate::ops::Op;
+use crate::scales::{self, Scale};
+use crate::tempo::TempoMap;
+use niruaudio::gui::canvas::{Canvas, R};
+use niruaudio::gui::keys::{Key, KeyEvent};
+use niruaudio::gui::theme::{Palette, Rgb};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+/// The velocity lane's number in `EditView::lanes` (controller lanes use
+/// the `CcLane` numbers: 0..127, 128 pitch bend, 129 pressure).
+pub const LANE_VEL: u8 = 255;
+
+pub(super) const HEADER_H: f32 = 30.0;
+pub(super) const QSTRIP_H: f32 = 28.0;
+pub(super) const RULER_H: f32 = 22.0;
+pub(super) const KEYS_W: f32 = 76.0;
+pub(super) const KEYS_W_NAMES: f32 = 136.0;
+const LANE_H: f32 = 62.0;
+/// Pixels from a note's edge that grab the edge instead of the body.
+const EDGE: f32 = 6.0;
+/// The order "+ LANE" adds lanes in.
+const LANE_ORDER: [u8; 16] = [
+    LANE_VEL,
+    1,
+    CC_PITCHBEND,
+    70,
+    71,
+    72,
+    73,
+    74,
+    75,
+    76,
+    77,
+    CC_PRESSURE,
+    11,
+    64,
+    2,
+    7,
+];
+
+/// The colours of tracks (`Track::color`, 0..7).
+pub fn track_color(i: u8, pal: &Palette) -> Rgb {
+    const C: [Rgb; 8] = [
+        Rgb(232, 168, 72),
+        Rgb(112, 168, 204),
+        Rgb(206, 112, 104),
+        Rgb(132, 182, 118),
+        Rgb(168, 140, 212),
+        Rgb(88, 180, 168),
+        Rgb(212, 190, 118),
+        Rgb(204, 128, 172),
+    ];
+    let c = C[(i % 8) as usize];
+    if pal.light {
+        c.mix(Rgb::BLACK, 0.18)
+    } else {
+        c
+    }
+}
+
+/// A key's name, C4 = 60.
+pub fn key_name(k: u8) -> String {
+    const N: [&str; 12] = [
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+    ];
+    format!("{}{}", N[(k % 12) as usize], k as i32 / 12 - 1)
+}
+
+pub(super) const ROOTS: [&str; 12] = [
+    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+];
+
+pub(super) fn black(k: u8) -> bool {
+    matches!(k % 12, 1 | 3 | 6 | 8 | 10)
+}
+
+/// A lane's name; `knobs` names K1 to K8 when the instrument has them.
+pub fn lane_name(cc: u8, knobs: &[niruaudio::hw::HwKnob]) -> String {
+    match cc {
+        LANE_VEL => "VELOCITY".into(),
+        1 => "MOD WHEEL".into(),
+        CC_PITCHBEND => "PITCH BEND".into(),
+        CC_PRESSURE => "PRESSURE".into(),
+        70..=77 => {
+            let i = (cc - 70) as usize;
+            match knobs.get(i).filter(|k| !k.label.is_empty()) {
+                Some(k) => format!("K{} {}", i + 1, k.label.to_uppercase()),
+                None => format!("K{} (CC {cc})", i + 1),
+            }
+        }
+        2 => "BREATH".into(),
+        7 => "VOLUME".into(),
+        11 => "EXPRESSION".into(),
+        64 => "SUSTAIN".into(),
+        _ => format!("CC {cc}"),
+    }
+}
+
+/// The grid as text: "1/16", "1/8T", "1 BAR".
+pub fn grid_name(g: f64) -> String {
+    let d = 4.0 / g;
+    let pow2 = |x: f64| x >= 0.99 && (x.log2() - x.log2().round()).abs() < 1e-6;
+    if pow2(d) {
+        format!("1/{}", d.round() as u32)
+    } else if pow2(d * 2.0 / 3.0) {
+        format!("1/{}T", (d * 2.0 / 3.0).round() as u32)
+    } else {
+        format!("{g:.3}")
+    }
+}
+
+/// Whether the grid is a triplet grid.
+pub fn is_triplet(g: f64) -> bool {
+    grid_name(g).ends_with('T')
+}
+
+/// Snap an absolute beat to the grid, counted from the bar line before
+/// it (so grids stay on the beat after a meter change). `floor` rounds
+/// down instead of to the nearest line.
+pub fn snap_beat(tm: &TempoMap, beat: f64, grid: f64, floor: bool) -> f64 {
+    if tm.free || grid <= 0.0 {
+        return beat;
+    }
+    let bar = tm.bar_of(beat.max(0.0)).0;
+    let bs = tm.bar_start(bar);
+    let n = (beat - bs) / grid;
+    let n = if floor { (n + 1e-6).floor() } else { n.round() };
+    bs + n * grid
+}
+
+/// What is under the pointer in the piano roll.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Zone {
+    Body,
+    Left,
+    Right,
+}
+
+/// A control in the header strips.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hw {
+    TakePrev,
+    TakeNext,
+    Root,
+    Scale,
+    Lock,
+    Ghosts,
+    Grid,
+    Triplet,
+    Snap,
+    Draw,
+    Follow,
+    QToggle,
+    AddLane,
+    QStrength,
+    QEnds,
+    QHuman,
+    QApply,
+    HApply,
+    Gain,
+    FadeIn,
+    FadeOut,
+}
+
+/// Where everything is (logical pixels), from `EditView::layout`.
+#[derive(Clone, Debug, Default)]
+pub struct Geo {
+    pub r: R,
+    pub audio: bool,
+    pub header: R,
+    pub qstrip: Option<R>,
+    pub ruler: R,
+    pub keys: R,
+    pub roll: R,
+    /// (lane, label cell, area).
+    pub lanes: Vec<(u8, R, R)>,
+    pub items: Vec<(Hw, R)>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum Drag {
+    /// Notes follow the pointer (`copy`: Alt, the originals stay).
+    Move {
+        x0: f32,
+        y0: f32,
+        base: Clip,
+        sel: Vec<usize>,
+        anchor: f64,
+        copy: bool,
+        moved: bool,
+        hit: usize,
+        /// Shift was held; the note was selected before the click (a
+        /// Shift+click without a move takes it out again).
+        shift: bool,
+        was_sel: bool,
+    },
+    /// A note edge (`right`, or the start) with the selection.
+    Resize {
+        x0: f32,
+        base: Clip,
+        sel: Vec<usize>,
+        right: bool,
+        anchor: f64,
+        /// The clicked note's length (left edge: how far it can go).
+        len: f64,
+        created: bool,
+    },
+    Band {
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        prev: Vec<usize>,
+    },
+    Pan {
+        x0: f32,
+        y0: f32,
+        b0: f64,
+        r0: f32,
+    },
+    Erase {
+        base: Clip,
+    },
+    Lane {
+        cc: u8,
+        base: Clip,
+        start: (f64, f32),
+        last: (f64, f32),
+        line: bool,
+        erase: bool,
+    },
+    Piano {
+        key: u8,
+    },
+    Ruler,
+    ClipEnd {
+        base: Clip,
+    },
+    /// Audio: trims, fades and the gain line.
+    Audio {
+        what: AudioGrab,
+        base: Clip,
+    },
+    /// A value in the quantize strip.
+    Value {
+        hw: Hw,
+        y0: f32,
+        v0: f32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioGrab {
+    TrimStart,
+    TrimEnd,
+    FadeIn,
+    FadeOut,
+    Gain,
+}
+
+#[derive(Clone, Debug)]
+struct Pending {
+    /// The project's clip when the edit was sent.
+    base: Option<Clip>,
+    clip: Clip,
+    version: u64,
+}
+
+/// The Edit view. Create it with `EditView::new()`; the frame gives it
+/// the `UiState::edit_clip` through `Ctx`.
+pub struct EditView {
+    /// The absolute beat at the roll's left edge, and pixels per beat.
+    pub(super) scroll_b: f64,
+    pub(super) ppb: f32,
+    /// Row height and rows scrolled down from key 127.
+    pub(super) row_h: f32,
+    pub(super) scroll_rows: f32,
+    /// The clip the zoom was fitted to.
+    fitted: Option<u32>,
+    pub(super) follow: bool,
+    pub(super) draw_mode: bool,
+    /// Selected notes (indices into the shown take).
+    pub(super) sel: Vec<usize>,
+    pub(super) last_len: f64,
+    pub(super) last_vel: u8,
+    pub(super) drag: Option<Drag>,
+    /// A gesture's result while the mouse is down.
+    pub(super) preview: Option<Clip>,
+    pending: Option<Pending>,
+    clipboard: Vec<Note>,
+    /// The lanes under the roll (`LANE_VEL` or a `CcLane` number).
+    pub(super) lanes: Vec<u8>,
+    pub(super) qstrip: bool,
+    pub(super) q_ends: bool,
+    /// Humanize amount 0..1 (of the grid in time, of 24 in velocity).
+    pub(super) human: f32,
+    pub(super) hover: Option<(f32, f32)>,
+    pub(super) peaks: HashMap<String, Option<Arc<crate::engine::media::Peaks>>>,
+    pub(super) geo: Geo,
+    want_draw: bool,
+    seed: u64,
+    /// The last playhead x the overlay drew (for `overlay_look`).
+    pub(super) last_head: Option<i32>,
+}
+
+impl Default for EditView {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl EditView {
+    pub fn new() -> EditView {
+        EditView {
+            scroll_b: 0.0,
+            ppb: 40.0,
+            row_h: 12.0,
+            scroll_rows: 127.0 - 84.0,
+            fitted: None,
+            follow: true,
+            draw_mode: false,
+            sel: Vec::new(),
+            last_len: 1.0,
+            last_vel: 100,
+            drag: None,
+            preview: None,
+            pending: None,
+            clipboard: Vec::new(),
+            lanes: vec![LANE_VEL, 1, CC_PITCHBEND],
+            qstrip: false,
+            q_ends: false,
+            human: 0.15,
+            hover: None,
+            peaks: HashMap::new(),
+            geo: Geo::default(),
+            want_draw: false,
+            seed: 0x5eed,
+            last_head: None,
+        }
+    }
+
+    /// The selected notes (indices into the shown take's notes).
+    pub fn selection(&self) -> &[usize] {
+        &self.sel
+    }
+
+    // ----- the clip shown -----
+
+    /// The clip and its track in the project.
+    pub(super) fn project_clip<'a>(&self, ctx: &Ctx<'a>) -> Option<(&'a Arc<Track>, &'a Clip)> {
+        let id = ctx.ui.edit_clip?;
+        ctx.project.find_clip(id).map(|(t, c)| (t, c.as_ref()))
+    }
+
+    /// The clip as the view shows it: the gesture's preview, an edit not
+    /// back from the engine yet, or the project's.
+    pub(super) fn clip<'a>(&'a self, ctx: &Ctx<'a>) -> Option<&'a Clip> {
+        let id = ctx.ui.edit_clip?;
+        if let Some(p) = self.preview.as_ref().filter(|c| c.id == id) {
+            return Some(p);
+        }
+        if let Some(p) = self.pending.as_ref().filter(|p| p.clip.id == id) {
+            return Some(&p.clip);
+        }
+        self.project_clip(ctx).map(|(_, c)| c)
+    }
+
+    pub(super) fn track<'a>(&self, ctx: &Ctx<'a>) -> Option<&'a Arc<Track>> {
+        self.project_clip(ctx).map(|(t, _)| t)
+    }
+
+    pub(super) fn take<'a>(&'a self, ctx: &Ctx<'a>) -> Option<&'a MidiTake> {
+        self.clip(ctx).and_then(|c| c.midi())
+    }
+
+    /// The instrument's plugin entry (note names, knob labels).
+    pub(super) fn entry(&self, ctx: &Ctx) -> Option<&'static crate::plugins::Entry> {
+        let t = self.track(ctx)?;
+        crate::plugins::find(&t.instrument.as_ref()?.plugin)
+    }
+
+    pub(super) fn scale(&self, ctx: &Ctx) -> Option<(u8, &'static Scale)> {
+        let (root, name) = ctx.ui.scale.as_ref()?;
+        scales::find(name).map(|s| (*root % 12, s))
+    }
+
+    /// Drop the local copy once the engine has the edit (or something
+    /// else changed the clip), fit the zoom to a newly shown clip, keep
+    /// the selection inside the take.
+    fn sync(&mut self, r: R, ctx: &Ctx) {
+        if let Some(p) = &self.pending {
+            let cur = self.project_clip(ctx).map(|(_, c)| c.clone());
+            if cur != p.base || ctx.version > p.version + 90 {
+                self.pending = None;
+            }
+        }
+        self.geo = self.layout(r, ctx);
+        if ctx.ui.edit_clip != self.fitted {
+            self.fitted = ctx.ui.edit_clip;
+            self.sel.clear();
+            self.drag = None;
+            self.preview = None;
+            if let Some(c) = self.clip(ctx).cloned() {
+                if let Some(t) = c.midi() {
+                    for l in &t.cc {
+                        if !self.lanes.contains(&l.cc) {
+                            self.lanes.push(l.cc);
+                        }
+                    }
+                    self.geo = self.layout(r, ctx);
+                }
+                self.fit(&c, ctx);
+            }
+        }
+        let n = self.take(ctx).map(|t| t.notes.len()).unwrap_or(0);
+        self.sel.retain(|&i| i < n);
+        self.clamp_rows();
+    }
+
+    /// Zoom so the whole clip shows, rows around its notes.
+    pub fn fit(&mut self, c: &Clip, ctx: &Ctx) {
+        let roll = self.geo.roll;
+        let end = clip_end(c, ctx.tm);
+        let len = (end - c.start).max(1.0);
+        let margin = len * 0.04;
+        self.scroll_b = (c.start - margin).max(0.0);
+        self.ppb = ((roll.w as f64 / (len + 2.0 * margin)) as f32).clamp(2.0, 400.0);
+        if let Some(t) = c.midi() {
+            let (lo, hi) = t
+                .notes
+                .iter()
+                .fold((127u8, 0u8), |(a, b), n| (a.min(n.2), b.max(n.2)));
+            let (lo, hi) = if lo > hi { (48, 72) } else { (lo, hi) };
+            let span = (hi - lo) as f32 + 7.0;
+            self.row_h = (roll.h / span).clamp(7.0, 16.0);
+            let mid = (lo as f32 + hi as f32) / 2.0;
+            self.scroll_rows = 127.0 - mid - roll.h / self.row_h / 2.0;
+        }
+        self.clamp_rows();
+    }
+
+    fn clamp_rows(&mut self) {
+        let vis = self.geo.roll.h / self.row_h.max(1.0);
+        self.scroll_rows = self.scroll_rows.clamp(0.0, (128.0 - vis).max(0.0));
+        self.scroll_b = self.scroll_b.max(-1.0);
+    }
+
+    // ----- layout and coordinates -----
+
+    /// Where the parts of the view go in `r`.
+    pub fn layout(&self, r: R, ctx: &Ctx) -> Geo {
+        let audio = self.clip(ctx).is_some_and(|c| !c.is_midi());
+        let header = R::new(r.x, r.y, r.w, HEADER_H);
+        let mut y = r.y + HEADER_H;
+        let qstrip = if self.qstrip && !audio {
+            y += QSTRIP_H;
+            Some(R::new(r.x, y - QSTRIP_H, r.w, QSTRIP_H))
+        } else {
+            None
+        };
+        let kw = if audio {
+            0.0
+        } else if self.entry(ctx).is_some_and(|e| !e.note_names.is_empty()) {
+            KEYS_W_NAMES
+        } else {
+            KEYS_W
+        };
+        let ruler = R::new(r.x + kw, y, r.w - kw, RULER_H);
+        y += RULER_H;
+        let rest = (r.bottom() - y).max(0.0);
+        let n = if audio { 0 } else { self.lanes.len() };
+        let lanes_h = (n as f32 * LANE_H).min(rest * 0.42);
+        let lane_h = if n > 0 { lanes_h / n as f32 } else { 0.0 };
+        let roll = R::new(r.x + kw, y, r.w - kw, rest - lanes_h);
+        let keys = R::new(r.x, y, kw, roll.h);
+        let mut lanes = Vec::new();
+        if !audio {
+            for (i, &cc) in self.lanes.iter().enumerate() {
+                let ly = roll.bottom() + i as f32 * lane_h;
+                lanes.push((
+                    cc,
+                    R::new(r.x, ly, kw, lane_h),
+                    R::new(r.x + kw, ly, r.w - kw, lane_h),
+                ));
+            }
+        }
+        let mut g = Geo {
+            r,
+            audio,
+            header,
+            qstrip,
+            ruler,
+            keys,
+            roll,
+            lanes,
+            items: Vec::new(),
+        };
+        g.items = self.items(&g, ctx);
+        g
+    }
+
+    /// The header's controls (fixed widths, so events and drawing agree
+    /// without measuring text).
+    fn items(&self, g: &Geo, ctx: &Ctx) -> Vec<(Hw, R)> {
+        let mut v = Vec::new();
+        let h = g.header;
+        let (y, bh) = (h.y + 4.0, h.h - 8.0);
+        let mut x = h.x + 8.0 + 190.0;
+        let put = |v: &mut Vec<(Hw, R)>, x: &mut f32, hw: Hw, w: f32| {
+            v.push((hw, R::new(*x, y, w, bh)));
+            *x += w + 4.0;
+        };
+        if self.clip(ctx).is_some_and(|c| c.takes() > 1) {
+            put(&mut v, &mut x, Hw::TakePrev, 22.0);
+            x += 52.0;
+            put(&mut v, &mut x, Hw::TakeNext, 22.0);
+            x += 6.0;
+        }
+        if g.audio {
+            x += 8.0;
+            put(&mut v, &mut x, Hw::Gain, 108.0);
+            put(&mut v, &mut x, Hw::FadeIn, 112.0);
+            put(&mut v, &mut x, Hw::FadeOut, 118.0);
+            x += 8.0;
+            put(&mut v, &mut x, Hw::Snap, 52.0);
+            put(&mut v, &mut x, Hw::Follow, 64.0);
+            return v;
+        }
+        put(&mut v, &mut x, Hw::Root, 40.0);
+        put(&mut v, &mut x, Hw::Scale, 132.0);
+        put(&mut v, &mut x, Hw::Lock, 48.0);
+        x += 8.0;
+        put(&mut v, &mut x, Hw::Grid, 54.0);
+        put(&mut v, &mut x, Hw::Triplet, 26.0);
+        put(&mut v, &mut x, Hw::Snap, 52.0);
+        x += 8.0;
+        put(&mut v, &mut x, Hw::Draw, 52.0);
+        put(&mut v, &mut x, Hw::Ghosts, 64.0);
+        put(&mut v, &mut x, Hw::Follow, 64.0);
+        put(&mut v, &mut x, Hw::QToggle, 74.0);
+        let add = R::new(h.right() - 78.0, y, 70.0, bh);
+        if add.x > x {
+            v.push((Hw::AddLane, add));
+        }
+        if let Some(q) = g.qstrip {
+            let (y, bh) = (q.y + 4.0, q.h - 8.0);
+            let mut x = q.x + 160.0;
+            for (hw, w, gap) in [
+                (Hw::QStrength, 132.0, 6.0),
+                (Hw::QEnds, 56.0, 6.0),
+                (Hw::QApply, 92.0, 96.0),
+                (Hw::QHuman, 132.0, 6.0),
+                (Hw::HApply, 104.0, 6.0),
+            ] {
+                v.push((hw, R::new(x, y, w, bh)));
+                x += w + gap;
+            }
+        }
+        v
+    }
+
+    pub(super) fn x_of(&self, beat: f64) -> f32 {
+        self.geo.roll.x + ((beat - self.scroll_b) * self.ppb as f64) as f32
+    }
+
+    pub(super) fn beat_at(&self, x: f32) -> f64 {
+        self.scroll_b + ((x - self.geo.roll.x) / self.ppb) as f64
+    }
+
+    /// The top of key `k`'s row.
+    pub(super) fn y_of(&self, k: u8) -> f32 {
+        self.geo.roll.y + ((127 - k) as f32 - self.scroll_rows) * self.row_h
+    }
+
+    pub(super) fn key_at(&self, y: f32) -> u8 {
+        let i = ((y - self.geo.roll.y) / self.row_h + self.scroll_rows).floor();
+        (127.0 - i).clamp(0.0, 127.0) as u8
+    }
+
+    /// The rectangle of a note of a clip starting at `start`.
+    pub(super) fn note_rect(&self, start: f64, n: &Note) -> R {
+        let x0 = self.x_of(start + n.0);
+        let x1 = self.x_of(start + n.end());
+        R::new(x0, self.y_of(n.2), (x1 - x0).max(2.0), self.row_h)
+    }
+
+    /// The note under (x, y) and which part of it (the last drawn wins).
+    pub fn hit_note(&self, ctx: &Ctx, x: f32, y: f32) -> Option<(usize, Zone)> {
+        let c = self.clip(ctx)?;
+        let t = c.midi()?;
+        let key = self.key_at(y);
+        if !self.geo.roll.contains(x, y) {
+            return None;
+        }
+        for (i, n) in t.notes.iter().enumerate().rev() {
+            if n.2 != key {
+                continue;
+            }
+            let r = self.note_rect(c.start, n);
+            if x < r.x - 1.0 || x > r.right() + 1.0 {
+                continue;
+            }
+            let edge = EDGE.min(r.w / 3.0);
+            let z = if x >= r.right() - edge {
+                Zone::Right
+            } else if x <= r.x + edge && r.w > 12.0 {
+                Zone::Left
+            } else {
+                Zone::Body
+            };
+            return Some((i, z));
+        }
+        None
+    }
+
+    pub(super) fn grid(&self, ctx: &Ctx) -> f64 {
+        ctx.ui.grid.max(1.0 / 64.0)
+    }
+
+    fn snap(&self, ctx: &Ctx, beat: f64, floor: bool) -> f64 {
+        if ctx.ui.snap {
+            snap_beat(ctx.tm, beat, self.grid(ctx), floor)
+        } else {
+            beat
+        }
+    }
+
+    /// The selection, or every note when nothing is selected.
+    fn sel_or_all(&self, ctx: &Ctx) -> Vec<usize> {
+        if self.sel.is_empty() {
+            (0..self.take(ctx).map(|t| t.notes.len()).unwrap_or(0)).collect()
+        } else {
+            self.sel.clone()
+        }
+    }
+
+    // ----- edits -----
+
+    /// Send a changed clip as one Op (nothing when it did not change).
+    pub(super) fn commit(&mut self, mut c: Clip, ctx: &Ctx, out: &mut Vec<Action>) {
+        if let ClipData::Midi { len, takes } = &mut c.data {
+            // The clip grows to the bar line after its last note.
+            let end = takes
+                .get(c.take.min(takes.len().saturating_sub(1)))
+                .map(|t| t.notes.iter().fold(0.0f64, |a, n| a.max(n.end())))
+                .unwrap_or(0.0);
+            if end > *len + 1e-9 {
+                *len = ctx.tm.next_bar_line(c.start + end) - c.start;
+            }
+        }
+        let base = self.project_clip(ctx).map(|(_, c)| c.clone());
+        if Some(&c) == self.clip(ctx) && self.preview.is_none() {
+            return;
+        }
+        if base.as_ref() == Some(&c) {
+            self.pending = None;
+            return;
+        }
+        out.push(Action::Op(Op::SetClip { clip: c.clone() }));
+        self.pending = Some(Pending {
+            base,
+            clip: c,
+            version: ctx.version,
+        });
+    }
+
+    /// Run `f` on a copy of the shown take; commit the result and take
+    /// the selection it returns.
+    fn edit_take(
+        &mut self,
+        ctx: &Ctx,
+        out: &mut Vec<Action>,
+        f: impl FnOnce(&mut MidiTake, &[usize]) -> Option<Vec<usize>>,
+        all: bool,
+    ) -> bool {
+        let Some(mut c) = self.clip(ctx).cloned() else {
+            return false;
+        };
+        let sel = if all {
+            self.sel_or_all(ctx)
+        } else {
+            self.sel.clone()
+        };
+        let Some(t) = c.midi_mut() else {
+            return false;
+        };
+        if let Some(s) = f(t, &sel) {
+            self.sel = s;
+        }
+        self.commit(c, ctx, out);
+        out.push(Action::Redraw);
+        true
+    }
+
+    fn audition(&self, key: u8, on: bool, out: &mut Vec<Action>) {
+        let data = if on {
+            [0x90, key & 127, self.last_vel.max(1)]
+        } else {
+            [0x80, key & 127, 0]
+        };
+        out.push(Action::Send(ToEngine::Midi { data }));
+    }
+
+    fn set_take(&mut self, ctx: &Ctx, d: i32, out: &mut Vec<Action>) {
+        let Some(mut c) = self.clip(ctx).cloned() else {
+            return;
+        };
+        let n = c.takes() as i32;
+        if n < 2 {
+            return;
+        }
+        c.take = (c.take as i32 + d).rem_euclid(n) as usize;
+        self.sel.clear();
+        out.push(Action::Say(format!("Take {} of {n}", c.take + 1)));
+        self.commit(c, ctx, out);
+    }
+
+    /// Zoom time by `f` around x.
+    pub fn zoom_x(&mut self, f: f32, x: f32) {
+        let b = self.beat_at(x);
+        self.ppb = (self.ppb * f).clamp(2.0, 600.0);
+        self.scroll_b = b - ((x - self.geo.roll.x) / self.ppb) as f64;
+        self.clamp_rows();
+    }
+
+    /// Zoom rows by `f` around y.
+    pub fn zoom_y(&mut self, f: f32, y: f32) {
+        let row = (y - self.geo.roll.y) / self.row_h + self.scroll_rows;
+        self.row_h = (self.row_h * f).clamp(5.0, 40.0);
+        self.scroll_rows = row - (y - self.geo.roll.y) / self.row_h;
+        self.clamp_rows();
+    }
+
+    fn ui(&self, out: &mut Vec<Action>, ch: UiChange) {
+        out.push(Action::Ui(ch));
+    }
+
+    /// The grid one step finer (`d` < 0) or coarser, keeping triplets.
+    fn grid_step(&self, ctx: &Ctx, d: i32) -> f64 {
+        let g = self.grid(ctx);
+        let trip = is_triplet(g);
+        let straight = if trip { g * 1.5 } else { g };
+        let mut e = (straight / 4.0).log2().round() as i32 + d;
+        e = e.clamp(-6, 0);
+        let s = 4.0 * 2f64.powi(e);
+        if trip {
+            s * 2.0 / 3.0
+        } else {
+            s
+        }
+    }
+
+    // ----- header controls -----
+
+    fn header_click(&mut self, hw: Hw, m: &Mouse, ctx: &Ctx, out: &mut Vec<Action>) {
+        let back = matches!(m.ev, MouseEv::Down { button: 3, .. });
+        let up = match m.ev {
+            MouseEv::Wheel { dx, dy } => {
+                if dy != 0.0 {
+                    dy > 0.0
+                } else {
+                    dx > 0.0
+                }
+            }
+            _ => !back,
+        };
+        let d: i32 = if up { 1 } else { -1 };
+        match hw {
+            Hw::TakePrev => self.set_take(ctx, -1, out),
+            Hw::TakeNext => self.set_take(ctx, 1, out),
+            Hw::Root => {
+                let (root, name) = ctx
+                    .ui
+                    .scale
+                    .clone()
+                    .unwrap_or((0, scales::all()[0].name.to_string()));
+                let root = (root as i32 + d).rem_euclid(12) as u8;
+                self.ui(out, UiChange::Scale(Some((root, name))));
+            }
+            Hw::Scale => {
+                let all = scales::all();
+                let i = ctx
+                    .ui
+                    .scale
+                    .as_ref()
+                    .and_then(|(_, n)| all.iter().position(|s| s.name == n.as_str()));
+                // None, then every scale in order, then None again.
+                let cur = i.map(|i| i as i32 + 1).unwrap_or(0);
+                let next = (cur + d).rem_euclid(all.len() as i32 + 1);
+                let root = ctx.ui.scale.as_ref().map(|s| s.0).unwrap_or(0);
+                let v = (next > 0).then(|| (root, all[next as usize - 1].name.to_string()));
+                if v.is_none() && ctx.ui.scale_lock {
+                    self.ui(out, UiChange::ScaleLock(false));
+                }
+                self.ui(out, UiChange::Scale(v));
+            }
+            Hw::Lock => {
+                let on = !ctx.ui.scale_lock;
+                if on && ctx.ui.scale.is_none() {
+                    out.push(Action::Say("Choose a scale first".into()));
+                } else {
+                    self.ui(out, UiChange::ScaleLock(on));
+                }
+            }
+            Hw::Ghosts => self.ui(out, UiChange::Ghosts(!ctx.ui.ghosts)),
+            Hw::Grid => self.ui(out, UiChange::Grid(self.grid_step(ctx, -d))),
+            Hw::Triplet => {
+                let g = self.grid(ctx);
+                let v = if is_triplet(g) {
+                    g * 1.5
+                } else {
+                    g * 2.0 / 3.0
+                };
+                self.ui(out, UiChange::Grid(v));
+            }
+            Hw::Snap => self.ui(out, UiChange::Snap(!ctx.ui.snap)),
+            Hw::Draw => self.draw_mode = !self.draw_mode,
+            Hw::Follow => self.follow = !self.follow,
+            Hw::QToggle => self.qstrip = !self.qstrip,
+            Hw::AddLane => self.add_lane(None),
+            Hw::QStrength => {
+                let v = (ctx.ui.strength + 0.05 * d as f32).clamp(0.0, 1.0);
+                self.ui(out, UiChange::Strength(v));
+            }
+            Hw::QEnds => self.q_ends = !self.q_ends,
+            Hw::QHuman => self.human = (self.human + 0.05 * d as f32).clamp(0.0, 1.0),
+            Hw::QApply => {
+                self.quantize(ctx, out);
+            }
+            Hw::HApply => {
+                self.humanize(ctx, out);
+            }
+            Hw::Gain | Hw::FadeIn | Hw::FadeOut => self.audio_header(hw, d, m, ctx, out),
+        }
+        out.push(Action::Redraw);
+    }
+
+    /// Add `cc` (None: the next lane not shown) under the roll.
+    pub fn add_lane(&mut self, cc: Option<u8>) {
+        let cc = cc.or_else(|| LANE_ORDER.iter().copied().find(|c| !self.lanes.contains(c)));
+        if let Some(cc) = cc {
+            if !self.lanes.contains(&cc) {
+                self.lanes.push(cc);
+            }
+        }
+    }
+
+    pub(super) fn quantize(&mut self, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+        let (g, s, e) = (self.grid(ctx), ctx.ui.strength, self.q_ends);
+        let n = if self.sel.is_empty() {
+            "all notes"
+        } else {
+            "selection"
+        };
+        out.push(Action::Say(format!(
+            "Quantize {n} to {} at {:.0}%",
+            grid_name(g),
+            s * 100.0
+        )));
+        self.edit_take(
+            ctx,
+            out,
+            |t, sel| Some(midiedit::quantize(t, sel, g, s, e)),
+            true,
+        )
+    }
+
+    pub(super) fn humanize(&mut self, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+        let time = self.grid(ctx) * 0.25 * self.human as f64;
+        let vel = (24.0 * self.human).round() as u8;
+        self.seed = self
+            .seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let seed = self.seed;
+        out.push(Action::Say(format!("Humanize {:.0}%", self.human * 100.0)));
+        self.edit_take(
+            ctx,
+            out,
+            |t, sel| Some(midiedit::humanize(t, sel, time, vel, seed)),
+            true,
+        )
+    }
+}
+
+impl View for EditView {
+    fn draw(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) {
+        self.sync(r, ctx);
+        self.want_draw = false;
+        self.draw_all(c, ctx);
+    }
+
+    fn overlay(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) -> Vec<R> {
+        if self.geo.r != r {
+            self.sync(r, ctx);
+        }
+        let beat = ctx.status.beat;
+        if self.follow && ctx.status.playing && self.drag.is_none() {
+            let roll = self.geo.roll;
+            let x = self.x_of(beat);
+            if x > roll.right() - 8.0 || x < roll.x {
+                // Turn the page: the playhead starts near the left edge.
+                self.scroll_b = beat - (roll.w * 0.05 / self.ppb) as f64;
+                self.want_draw = true;
+                return Vec::new();
+            }
+        }
+        self.draw_head(c, ctx)
+    }
+
+    fn overlay_look(&self, _r: R, ctx: &Ctx) -> u64 {
+        let x = self.x_of(ctx.status.beat);
+        let roll = self.geo.roll;
+        if x < roll.x || x > roll.right() {
+            return u64::MAX;
+        }
+        (x * 2.0).round() as u64
+    }
+
+    fn needs_draw(&self) -> bool {
+        self.want_draw
+    }
+
+    fn mouse(&mut self, m: &Mouse, r: R, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+        if self.geo.r != r || matches!(m.ev, MouseEv::Down { .. }) {
+            self.sync(r, ctx);
+        }
+        if self.clip(ctx).is_none() {
+            return false;
+        }
+        if self.geo.audio {
+            return self.audio_mouse(m, ctx, out);
+        }
+        self.midi_mouse(m, ctx, out)
+    }
+
+    fn key(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+        let r = self.geo.r;
+        self.sync(r, ctx);
+        if self.clip(ctx).is_none() {
+            return false;
+        }
+        let taken = if self.geo.audio {
+            self.audio_key(k, ctx, out)
+        } else {
+            self.midi_key(k, ctx, out)
+        };
+        if taken && !out.iter().any(|a| matches!(a, Action::Redraw)) {
+            out.push(Action::Redraw);
+        }
+        taken
+    }
+
+    fn hint(&self, ctx: &Ctx) -> String {
+        if self.clip(ctx).is_some_and(|c| !c.is_midi()) {
+            return "Drag edges: trim  Top corners: fades  Line: gain  S split  Up/Down gain  [ ] take  Z fit"
+                .into();
+        }
+        "Dbl-click/D draw  Arrows move  Up/Down transpose  Alt+Left/Right length  Q quantize  H humanize  G legato  S split  J join  1-7 grid  T triplet  Tab next note".into()
+    }
+}
+
+// ----- MIDI events -----
+
+impl EditView {
+    fn midi_mouse(&mut self, m: &Mouse, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+        let (x, y) = (m.x, m.y);
+        match m.ev {
+            MouseEv::Down { button, double } => self.midi_down(button, double, m, ctx, out),
+            MouseEv::Drag => {
+                self.midi_drag(x, y, m, ctx, out);
+                out.push(Action::Redraw);
+                true
+            }
+            MouseEv::Up { .. } => {
+                self.midi_up(ctx, out);
+                out.push(Action::Redraw);
+                true
+            }
+            MouseEv::Move => {
+                let item = |h: Option<(f32, f32)>| {
+                    h.and_then(|(x, y)| {
+                        self.geo
+                            .items
+                            .iter()
+                            .find(|(_, r)| r.contains(x, y))
+                            .map(|i| i.0)
+                    })
+                };
+                let old = item(self.hover);
+                self.hover = Some((x, y));
+                if item(self.hover) != old {
+                    out.push(Action::Redraw);
+                }
+                true
+            }
+            MouseEv::Leave => {
+                self.hover = None;
+                false
+            }
+            MouseEv::Wheel { dx, dy } => {
+                let g = self.geo.clone();
+                if let Some(&(hw, _)) = g.items.iter().find(|(_, r)| r.contains(x, y)) {
+                    self.header_click(hw, m, ctx, out);
+                    return true;
+                }
+                self.wheel(dx, dy, m, ctx);
+                out.push(Action::Redraw);
+                true
+            }
+        }
+    }
+
+    /// Scroll and zoom (Ctrl: time zoom, Ctrl+Shift: row zoom, Shift:
+    /// across).
+    fn wheel(&mut self, dx: f32, dy: f32, m: &Mouse, _ctx: &Ctx) {
+        let d = if dy != 0.0 { dy } else { dx };
+        if m.mods.ctrl && m.mods.shift {
+            self.zoom_y(if d > 0.0 { 1.15 } else { 1.0 / 1.15 }, m.y);
+        } else if m.mods.ctrl {
+            self.zoom_x(if d > 0.0 { 1.2 } else { 1.0 / 1.2 }, m.x);
+        } else if dx != 0.0
+            || m.mods.shift
+            || !self.geo.keys.union(&self.geo.roll).contains(m.x, m.y)
+        {
+            self.scroll_b -= (d * 60.0 / self.ppb) as f64;
+        } else {
+            self.scroll_rows -= d * 3.0;
+        }
+        self.clamp_rows();
+    }
+
+    fn midi_down(
+        &mut self,
+        button: u8,
+        double: bool,
+        m: &Mouse,
+        ctx: &Ctx,
+        out: &mut Vec<Action>,
+    ) -> bool {
+        let (x, y) = (m.x, m.y);
+        let g = self.geo.clone();
+        if let Some(&(hw, _)) = g.items.iter().find(|(_, r)| r.contains(x, y)) {
+            if matches!(hw, Hw::QStrength | Hw::QHuman) && button == 1 {
+                let v0 = if hw == Hw::QStrength {
+                    ctx.ui.strength
+                } else {
+                    self.human
+                };
+                self.drag = Some(Drag::Value { hw, y0: y, v0 });
+                return true;
+            }
+            self.header_click(hw, m, ctx, out);
+            return true;
+        }
+        if !g.r.contains(x, y) {
+            return false;
+        }
+        if button == 2 {
+            self.drag = Some(Drag::Pan {
+                x0: x,
+                y0: y,
+                b0: self.scroll_b,
+                r0: self.scroll_rows,
+            });
+            return true;
+        }
+        let clip = self.clip(ctx).cloned().expect("a clip");
+        if g.ruler.contains(x, y) {
+            let end = self.x_of(clip_end(&clip, ctx.tm));
+            if (x - end).abs() <= EDGE && button == 1 {
+                self.drag = Some(Drag::ClipEnd { base: clip });
+                return true;
+            }
+            let b = self.snap(ctx, self.beat_at(x), false).max(0.0);
+            out.push(Action::Send(ToEngine::Transport {
+                cmd: TransportCmd::Locate { beat: b },
+            }));
+            self.drag = Some(Drag::Ruler);
+            return true;
+        }
+        if g.keys.contains(x, y) {
+            let key = self.key_at(y);
+            if button == 1 {
+                self.audition(key, true, out);
+                self.drag = Some(Drag::Piano { key });
+                // Select every note of the key (Shift adds).
+                if let Some(t) = clip.midi() {
+                    let of: Vec<usize> = (0..t.notes.len())
+                        .filter(|&i| t.notes[i].2 == key)
+                        .collect();
+                    if m.mods.shift {
+                        for i in of {
+                            if !self.sel.contains(&i) {
+                                self.sel.push(i);
+                            }
+                        }
+                    } else {
+                        self.sel = of;
+                    }
+                }
+                out.push(Action::Redraw);
+            }
+            return true;
+        }
+        for (i, (cc, label, area)) in g.lanes.iter().enumerate() {
+            if label.contains(x, y) {
+                self.lane_label_click(i, *cc, *label, x, y, button);
+                out.push(Action::Redraw);
+                return true;
+            }
+            if area.contains(x, y) {
+                let v = lane_value(*cc, *area, y);
+                let b = self.beat_at(x) - clip.start;
+                let mut d = Drag::Lane {
+                    cc: *cc,
+                    base: clip.clone(),
+                    start: (b, v),
+                    last: (b, v),
+                    line: m.mods.shift,
+                    erase: button == 3,
+                };
+                self.lane_apply(&mut d, b, v, ctx);
+                self.drag = Some(d);
+                out.push(Action::Redraw);
+                return true;
+            }
+        }
+        if !g.roll.contains(x, y) {
+            return true;
+        }
+        let hit = self.hit_note(ctx, x, y);
+        if button == 3 {
+            // Erase: right click or right drag over notes.
+            let mut d = Drag::Erase { base: clip };
+            self.erase_at(&mut d, x, y, ctx);
+            self.drag = Some(d);
+            out.push(Action::Redraw);
+            return true;
+        }
+        if button != 1 {
+            return true;
+        }
+        match hit {
+            Some((i, _)) if m.mods.ctrl => {
+                // Ctrl+click: split at the click.
+                let at = self.snap(ctx, self.beat_at(x), false) - clip.start;
+                let sel = if self.sel.contains(&i) {
+                    self.sel.clone()
+                } else {
+                    vec![i]
+                };
+                let mut c = clip;
+                if let Some(t) = c.midi_mut() {
+                    self.sel = midiedit::split_notes(t, &sel, at);
+                }
+                self.commit(c, ctx, out);
+                out.push(Action::Redraw);
+            }
+            Some((i, zone)) => {
+                let n = clip.midi().map(|t| t.notes[i]).expect("a note");
+                let was_sel = self.sel.contains(&i);
+                if m.mods.shift {
+                    if !self.sel.contains(&i) {
+                        self.sel.push(i);
+                    }
+                } else if !self.sel.contains(&i) {
+                    self.sel = vec![i];
+                }
+                self.last_vel = n.3;
+                if zone == Zone::Body && !double {
+                    self.audition(n.2, true, out);
+                    self.drag = Some(Drag::Move {
+                        x0: x,
+                        y0: y,
+                        base: clip.clone(),
+                        sel: self.sel.clone(),
+                        anchor: clip.start + n.0,
+                        copy: m.mods.alt,
+                        moved: false,
+                        hit: i,
+                        shift: m.mods.shift,
+                        was_sel,
+                    });
+                } else if zone == Zone::Body {
+                    // Double click on a note deletes it.
+                    let mut c = clip;
+                    if let Some(t) = c.midi_mut() {
+                        t.notes.remove(i);
+                    }
+                    self.sel.clear();
+                    self.commit(c, ctx, out);
+                } else {
+                    let right = zone == Zone::Right;
+                    self.drag = Some(Drag::Resize {
+                        x0: x,
+                        base: clip.clone(),
+                        sel: self.sel.clone(),
+                        right,
+                        anchor: clip.start + if right { n.end() } else { n.0 },
+                        len: n.1,
+                        created: false,
+                    });
+                }
+                out.push(Action::Redraw);
+            }
+            None if double || self.draw_mode => {
+                self.draw_new_note(x, y, clip, ctx, out);
+            }
+            None => {
+                let prev = if m.mods.shift {
+                    self.sel.clone()
+                } else {
+                    Vec::new()
+                };
+                self.sel = prev.clone();
+                self.drag = Some(Drag::Band {
+                    x0: x,
+                    y0: y,
+                    x1: x,
+                    y1: y,
+                    prev,
+                });
+                out.push(Action::Redraw);
+            }
+        }
+        true
+    }
+
+    fn lane_label_click(&mut self, i: usize, cc: u8, label: R, x: f32, y: f32, button: u8) {
+        let close = R::new(label.right() - 18.0, label.y + 2.0, 16.0, 16.0);
+        if button == 1 && close.contains(x, y) {
+            self.lanes.remove(i);
+            return;
+        }
+        // Click (right click: back) changes the lane's controller to the
+        // next one not shown.
+        let pos = LANE_ORDER.iter().position(|&c| c == cc).unwrap_or(0);
+        let n = LANE_ORDER.len();
+        for k in 1..n {
+            let j = if button == 3 {
+                (pos + n - k) % n
+            } else {
+                (pos + k) % n
+            };
+            let c = LANE_ORDER[j];
+            if !self.lanes.contains(&c) {
+                self.lanes[i] = c;
+                return;
+            }
+        }
+    }
+
+    /// A new note at the click (length: the last used), then its end
+    /// follows the drag.
+    fn draw_new_note(&mut self, x: f32, y: f32, mut clip: Clip, ctx: &Ctx, out: &mut Vec<Action>) {
+        let b = self.snap(ctx, self.beat_at(x), true);
+        if b < clip.start {
+            return;
+        }
+        let mut key = self.key_at(y);
+        if ctx.ui.scale_lock {
+            if let Some((root, s)) = self.scale(ctx) {
+                key = scales::snap(s, root, key, 0);
+            }
+        }
+        let rel = b - clip.start;
+        let n = Note(rel, self.last_len, key, self.last_vel, 0);
+        let Some(t) = clip.midi_mut() else {
+            return;
+        };
+        t.notes.push(n);
+        t.sort();
+        let i = t
+            .notes
+            .iter()
+            .position(|m| *m == n)
+            .unwrap_or(t.notes.len() - 1);
+        self.sel = vec![i];
+        self.audition(key, true, out);
+        self.drag = Some(Drag::Resize {
+            x0: x,
+            base: clip.clone(),
+            sel: vec![i],
+            right: true,
+            anchor: b + self.last_len,
+            len: self.last_len,
+            created: true,
+        });
+        self.preview = Some(clip);
+        out.push(Action::Redraw);
+    }
+
+    fn erase_at(&mut self, d: &mut Drag, x: f32, y: f32, ctx: &Ctx) {
+        let Some((i, _)) = self.hit_note(ctx, x, y) else {
+            return;
+        };
+        let Drag::Erase { base } = d else {
+            return;
+        };
+        let mut c = self.preview.clone().unwrap_or_else(|| base.clone());
+        if let Some(t) = c.midi_mut() {
+            if i < t.notes.len() {
+                t.notes.remove(i);
+            }
+        }
+        self.sel.clear();
+        self.preview = Some(c);
+    }
+
+    /// Write a lane: freehand, a line (Shift) or erase (right button).
+    fn lane_apply(&mut self, d: &mut Drag, b: f64, v: f32, ctx: &Ctx) {
+        let Drag::Lane {
+            cc,
+            base,
+            start,
+            last,
+            line,
+            erase,
+        } = d
+        else {
+            return;
+        };
+        let (cc, line, erase) = (*cc, *line, *erase);
+        let from = if line || erase { *start } else { *last };
+        let mut c = if line || erase {
+            base.clone()
+        } else {
+            self.preview.clone().unwrap_or_else(|| base.clone())
+        };
+        let len = match &c.data {
+            ClipData::Midi { len, .. } => *len,
+            _ => return,
+        };
+        let b = b.clamp(0.0, len);
+        let sel = self.sel.clone();
+        let step = (self.grid(ctx) / 8.0).clamp(1.0 / 64.0, 1.0 / 16.0);
+        let Some(t) = c.midi_mut() else {
+            return;
+        };
+        let (lo, hi) = if from.0 <= b {
+            (from, (b, v))
+        } else {
+            ((b, v), from)
+        };
+        if cc == LANE_VEL {
+            if erase {
+                return;
+            }
+            let vel = |v: f32| (1.0 + v.clamp(0.0, 1.0) * 126.0).round() as u8;
+            if line {
+                let s = if sel.is_empty() {
+                    (0..t.notes.len()).collect()
+                } else {
+                    sel
+                };
+                midiedit::velocity_line(t, &s, (lo.0, vel(lo.1)), (hi.0, vel(hi.1)));
+            } else {
+                // Freehand: the notes the pointer passed (only selected
+                // ones when there is a selection).
+                let tol = (4.0 / self.ppb) as f64;
+                for (i, n) in t.notes.iter_mut().enumerate() {
+                    if !sel.is_empty() && !sel.contains(&i) {
+                        continue;
+                    }
+                    if n.0 >= lo.0 - tol && n.0 <= hi.0 + tol {
+                        let span = hi.0 - lo.0;
+                        let f = if span > 1e-9 {
+                            ((n.0 - lo.0) / span).clamp(0.0, 1.0) as f32
+                        } else {
+                            1.0
+                        };
+                        n.3 = vel(lo.1 + (hi.1 - lo.1) * f);
+                    }
+                }
+            }
+            self.last_vel = vel(v);
+        } else if erase {
+            midiedit::cc_erase(t, cc, lo.0, hi.0);
+        } else if line || (hi.0 - lo.0) > step {
+            midiedit::cc_line(t, cc, lo, hi, step);
+        } else {
+            // One point (a click, or a slow drag).
+            let l = t.lane_mut(cc);
+            l.points.retain(|p| (p.0 - b).abs() > step * 0.5);
+            l.points.push((b, v));
+            l.points.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
+        *last = (b, v);
+        self.preview = Some(c);
+    }
+
+    fn midi_drag(&mut self, x: f32, y: f32, m: &Mouse, ctx: &Ctx, out: &mut Vec<Action>) {
+        let Some(mut d) = self.drag.take() else {
+            return;
+        };
+        match &mut d {
+            Drag::Pan { x0, y0, b0, r0 } => {
+                self.scroll_b = *b0 - ((x - *x0) / self.ppb) as f64;
+                self.scroll_rows = *r0 - (y - *y0) / self.row_h;
+                self.clamp_rows();
+            }
+            Drag::Ruler => {
+                let b = self.snap(ctx, self.beat_at(x), false).max(0.0);
+                out.push(Action::Send(ToEngine::Transport {
+                    cmd: TransportCmd::Locate { beat: b },
+                }));
+            }
+            Drag::Piano { key } => {
+                let k = self.key_at(y);
+                if k != *key {
+                    self.audition(*key, false, out);
+                    self.audition(k, true, out);
+                    *key = k;
+                }
+            }
+            Drag::Band {
+                x1,
+                y1,
+                prev,
+                x0,
+                y0,
+            } => {
+                *x1 = x;
+                *y1 = y;
+                let (bx0, bx1) = (self.beat_at(x0.min(x)), self.beat_at(x0.max(x)));
+                let (k0, k1) = (self.key_at(y0.max(y)), self.key_at(y0.min(y)));
+                let mut s = prev.clone();
+                if let Some(c) = self.clip(ctx) {
+                    if let Some(t) = c.midi() {
+                        for (i, n) in t.notes.iter().enumerate() {
+                            let (a, e) = (c.start + n.0, c.start + n.end());
+                            if e > bx0 && a < bx1 && n.2 >= k0 && n.2 <= k1 && !s.contains(&i) {
+                                s.push(i);
+                            }
+                        }
+                    }
+                }
+                s.sort_unstable();
+                self.sel = s;
+            }
+            Drag::Erase { .. } => self.erase_at(&mut d, x, y, ctx),
+            Drag::Lane { cc, .. } => {
+                let cc = *cc;
+                if let Some((_, _, area)) = self.geo.lanes.iter().find(|l| l.0 == cc).copied() {
+                    let start = self.clip(ctx).map(|c| c.start).unwrap_or(0.0);
+                    let b = self.beat_at(x) - start;
+                    let v = lane_value(cc, area, y);
+                    self.lane_apply(&mut d, b, v, ctx);
+                }
+            }
+            Drag::Move {
+                x0,
+                y0,
+                base,
+                sel,
+                anchor,
+                copy,
+                moved,
+                ..
+            } => {
+                if !*moved && (x - *x0).abs() < 3.0 && (y - *y0).abs() < 3.0 {
+                    self.drag = Some(d);
+                    return;
+                }
+                *moved = true;
+                let raw = self.beat_at(x) - self.beat_at(*x0);
+                let mut db = self.snap(ctx, *anchor + raw, false) - *anchor;
+                let mut dk = self.key_at(y) as i32 - self.key_at(*y0) as i32;
+                if m.mods.shift {
+                    if (x - *x0).abs() > (y - *y0).abs() {
+                        dk = 0;
+                    } else {
+                        db = 0.0;
+                    }
+                }
+                let mut c = base.clone();
+                let scale = if ctx.ui.scale_lock {
+                    self.scale(ctx)
+                } else {
+                    None
+                };
+                if let Some(t) = c.midi_mut() {
+                    let mut idx = sel.clone();
+                    if *copy {
+                        let n0 = t.notes.len();
+                        let copies: Vec<Note> = sel.iter().map(|&i| t.notes[i]).collect();
+                        t.notes.extend(copies);
+                        idx = (n0..t.notes.len()).collect();
+                    }
+                    idx = midiedit::nudge(t, &idx, db, 0);
+                    if dk != 0 {
+                        idx = midiedit::transpose(t, &idx, dk, scale);
+                    }
+                    self.sel = idx;
+                }
+                self.preview = Some(c);
+            }
+            Drag::Resize {
+                x0,
+                base,
+                sel,
+                right,
+                anchor,
+                len,
+                created,
+            } => {
+                let raw = self.beat_at(x) - self.beat_at(*x0);
+                if *created && (x - *x0).abs() < 4.0 {
+                    self.drag = Some(d);
+                    return;
+                }
+                let grid = self.grid(ctx);
+                let min = if ctx.ui.snap { grid } else { 1.0 / 64.0 };
+                let mut c = base.clone();
+                if let Some(t) = c.midi_mut() {
+                    if *right {
+                        let d = if *created {
+                            // A new note's end follows the pointer.
+                            let start = *anchor - *len;
+                            self.snap(ctx, self.beat_at(x), false).max(start + min) - *anchor
+                        } else {
+                            self.snap(ctx, *anchor + raw, false) - *anchor
+                        };
+                        self.sel = midiedit::resize(t, sel, d, min);
+                        if let Some(&i) = self.sel.first() {
+                            self.last_len = t.notes[i].1;
+                        }
+                    } else {
+                        let d = (self.snap(ctx, *anchor + raw, false) - *anchor).min(*len - min);
+                        let s = midiedit::nudge(t, sel, d, 0);
+                        self.sel = midiedit::resize(t, &s, -d, min);
+                    }
+                }
+                self.preview = Some(c);
+            }
+            Drag::ClipEnd { base } => {
+                let mut c = base.clone();
+                let b = self.snap(ctx, self.beat_at(x), false);
+                if let ClipData::Midi { len, .. } = &mut c.data {
+                    *len = (b - c.start).max(self.grid(ctx));
+                }
+                self.preview = Some(c);
+            }
+            Drag::Value { hw, y0, v0 } => {
+                let v = (*v0 + (*y0 - y) / 150.0).clamp(0.0, 1.0);
+                if *hw == Hw::QStrength {
+                    out.push(Action::Ui(UiChange::Strength((v * 100.0).round() / 100.0)));
+                } else {
+                    self.human = (v * 100.0).round() / 100.0;
+                }
+            }
+            Drag::Audio { .. } => {}
+        }
+        self.drag = Some(d);
+    }
+
+    fn midi_up(&mut self, ctx: &Ctx, out: &mut Vec<Action>) {
+        let d = self.drag.take();
+        let preview = self.preview.take();
+        match d {
+            Some(Drag::Piano { key }) => self.audition(key, false, out),
+            Some(Drag::Move {
+                moved,
+                hit,
+                shift,
+                was_sel,
+                base,
+                ..
+            }) => {
+                if let Some(n) = base.midi().and_then(|t| t.notes.get(hit)) {
+                    self.audition(n.2, false, out);
+                }
+                if moved {
+                    if let Some(c) = preview {
+                        self.commit(c, ctx, out);
+                    }
+                } else if !shift {
+                    self.sel = vec![hit];
+                } else if was_sel {
+                    self.sel.retain(|&i| i != hit);
+                }
+            }
+            Some(Drag::Resize {
+                created, sel, base, ..
+            }) => {
+                if created {
+                    if let Some(n) = base
+                        .midi()
+                        .and_then(|t| sel.first().and_then(|&i| t.notes.get(i)))
+                    {
+                        self.audition(n.2, false, out);
+                    }
+                }
+                if let Some(c) = preview {
+                    self.commit(c, ctx, out);
+                }
+            }
+            Some(Drag::Erase { .. }) | Some(Drag::Lane { .. }) | Some(Drag::ClipEnd { .. }) => {
+                if let Some(c) = preview {
+                    self.commit(c, ctx, out);
+                }
+            }
+            _ => {}
+        }
+        self.hover = None;
+    }
+
+    // ----- MIDI keys -----
+
+    fn midi_key(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+        let ch = k.ch().map(|c| c.to_ascii_lowercase());
+        let base = char::from_u32(k.base).filter(|c| c.is_ascii_graphic());
+        let grid = self.grid(ctx);
+        let bar = ctx.tm.bar_len(ctx.status.beat.max(0.0));
+        let scale = if ctx.ui.scale_lock {
+            self.scale(ctx)
+        } else {
+            None
+        };
+        let has_sel = !self.sel.is_empty();
+        if let Some(key) = k.key {
+            return match key {
+                Key::Escape => {
+                    if k.ctrl {
+                        return false;
+                    }
+                    if self.qstrip {
+                        self.qstrip = false;
+                        true
+                    } else if has_sel {
+                        self.sel.clear();
+                        true
+                    } else {
+                        false
+                    }
+                }
+                Key::Delete | Key::Backspace => {
+                    if !has_sel {
+                        return false;
+                    }
+                    let s = self.sel.clone();
+                    self.edit_take(
+                        ctx,
+                        out,
+                        |t, _| {
+                            let mut i = 0;
+                            t.notes.retain(|_| {
+                                i += 1;
+                                !s.contains(&(i - 1))
+                            });
+                            Some(Vec::new())
+                        },
+                        false,
+                    )
+                }
+                Key::Left | Key::Right => {
+                    if !has_sel {
+                        return false;
+                    }
+                    let d = if key == Key::Left { -1.0 } else { 1.0 };
+                    if k.alt {
+                        let step = if k.shift { bar } else { grid };
+                        let min = if ctx.ui.snap { grid } else { 1.0 / 64.0 };
+                        let r = self.edit_take(
+                            ctx,
+                            out,
+                            |t, s| Some(midiedit::resize(t, s, d * step, min)),
+                            false,
+                        );
+                        if let Some(n) = self
+                            .take(ctx)
+                            .and_then(|t| self.sel.first().and_then(|&i| t.notes.get(i)))
+                        {
+                            self.last_len = n.1;
+                        }
+                        r
+                    } else {
+                        let step = if k.shift { bar } else { grid };
+                        self.edit_take(
+                            ctx,
+                            out,
+                            |t, s| Some(midiedit::nudge(t, s, d * step, 0)),
+                            false,
+                        )
+                    }
+                }
+                Key::Up | Key::Down => {
+                    if !has_sel {
+                        return false;
+                    }
+                    let d = if key == Key::Up { 1 } else { -1 };
+                    if k.ctrl {
+                        let by = if k.shift { 1 } else { 8 } * d;
+                        return self.edit_take(
+                            ctx,
+                            out,
+                            |t, s| {
+                                for &i in s {
+                                    let n = &mut t.notes[i];
+                                    n.3 = (n.3 as i32 + by).clamp(1, 127) as u8;
+                                }
+                                None
+                            },
+                            false,
+                        );
+                    }
+                    let semis = if k.shift { 12 * d } else { d };
+                    // An octave stays an octave in a scale.
+                    let sc = if k.shift { None } else { scale };
+                    let r = self.edit_take(
+                        ctx,
+                        out,
+                        |t, s| Some(midiedit::transpose(t, s, semis, sc)),
+                        false,
+                    );
+                    if let Some(n) = self
+                        .take(ctx)
+                        .and_then(|t| self.sel.first().and_then(|&i| t.notes.get(i)))
+                    {
+                        self.audition(n.2, true, out);
+                        self.audition(n.2, false, out);
+                    }
+                    r
+                }
+                Key::Tab => {
+                    // Select the next (Shift: previous) note.
+                    let n = self.take(ctx).map(|t| t.notes.len()).unwrap_or(0);
+                    if n == 0 {
+                        return true;
+                    }
+                    let cur = self.sel.last().copied();
+                    let i = match (cur, k.shift) {
+                        (None, false) => 0,
+                        (None, true) => n - 1,
+                        (Some(i), false) => (i + 1) % n,
+                        (Some(i), true) => (i + n - 1) % n,
+                    };
+                    self.sel = vec![i];
+                    self.reveal(i, ctx);
+                    if let Some(nt) = self.take(ctx).map(|t| t.notes[i]) {
+                        self.audition(nt.2, true, out);
+                        self.audition(nt.2, false, out);
+                    }
+                    true
+                }
+                Key::Enter => {
+                    let start = self.clip(ctx).map(|c| c.start).unwrap_or(0.0);
+                    let from = self
+                        .take(ctx)
+                        .and_then(|t| self.sel.iter().map(|&i| t.notes[i].0).reduce(f64::min))
+                        .unwrap_or(0.0);
+                    out.push(Action::Send(ToEngine::Transport {
+                        cmd: TransportCmd::Locate { beat: start + from },
+                    }));
+                    out.push(Action::Send(ToEngine::Transport {
+                        cmd: TransportCmd::Play,
+                    }));
+                    true
+                }
+                Key::PageUp | Key::PageDown => {
+                    let d = if key == Key::PageUp { -1.0 } else { 1.0 };
+                    self.scroll_rows += d * self.geo.roll.h / self.row_h * 0.8;
+                    self.clamp_rows();
+                    true
+                }
+                _ => false,
+            };
+        }
+        if k.ctrl {
+            return match ch {
+                Some('a') => {
+                    self.sel = (0..self.take(ctx).map(|t| t.notes.len()).unwrap_or(0)).collect();
+                    true
+                }
+                Some('d') if has_sel => self.duplicate(ctx, out),
+                Some('c') | Some('x') if has_sel => {
+                    let start = self.clip(ctx).map(|c| c.start).unwrap_or(0.0);
+                    let t = self.take(ctx).cloned().unwrap_or_default();
+                    let first = self
+                        .sel
+                        .iter()
+                        .map(|&i| t.notes[i].0)
+                        .fold(f64::MAX, f64::min);
+                    let _ = start;
+                    self.clipboard = self
+                        .sel
+                        .iter()
+                        .map(|&i| {
+                            let mut n = t.notes[i];
+                            n.0 -= first;
+                            n
+                        })
+                        .collect();
+                    out.push(Action::Say(format!(
+                        "{} notes copied",
+                        self.clipboard.len()
+                    )));
+                    if ch == Some('x') {
+                        let s = self.sel.clone();
+                        self.edit_take(
+                            ctx,
+                            out,
+                            |t, _| {
+                                let mut i = 0;
+                                t.notes.retain(|_| {
+                                    i += 1;
+                                    !s.contains(&(i - 1))
+                                });
+                                Some(Vec::new())
+                            },
+                            false,
+                        );
+                    }
+                    true
+                }
+                Some('v') if !self.clipboard.is_empty() => {
+                    let start = self.clip(ctx).map(|c| c.start).unwrap_or(0.0);
+                    let at = self.snap(ctx, ctx.status.beat, false) - start;
+                    if at < 0.0 {
+                        out.push(Action::Say("The play position is before the clip".into()));
+                        return true;
+                    }
+                    let notes: Vec<Note> = self
+                        .clipboard
+                        .iter()
+                        .map(|n| Note(n.0 + at, n.1, n.2, n.3, n.4))
+                        .collect();
+                    self.edit_take(ctx, out, |t, _| Some(add_notes(t, &notes)), false)
+                }
+                Some('+') | Some('=') => {
+                    self.zoom_y(1.2, self.geo.roll.cy());
+                    true
+                }
+                Some('-') => {
+                    self.zoom_y(1.0 / 1.2, self.geo.roll.cy());
+                    true
+                }
+                _ => false,
+            };
+        }
+        if k.alt {
+            return false;
+        }
+        // Numbers choose the grid (the physical key, any layout).
+        if let Some(d) = base.or(ch).and_then(|c| c.to_digit(10)) {
+            if (1..=7).contains(&d) {
+                let g = 4.0 / 2f64.powi(d as i32 - 1);
+                let g = if is_triplet(grid) { g * 2.0 / 3.0 } else { g };
+                self.ui(out, UiChange::Grid(g));
+                out.push(Action::Say(format!("Grid {}", grid_name(g))));
+                return true;
+            }
+        }
+        match ch {
+            Some('q') if k.shift => {
+                self.qstrip = !self.qstrip;
+                true
+            }
+            Some('q') => self.quantize(ctx, out),
+            Some('h') => self.humanize(ctx, out),
+            Some('g') => self.edit_take(ctx, out, |t, s| Some(midiedit::legato(t, s)), true),
+            Some('s') => {
+                let start = self.clip(ctx).map(|c| c.start).unwrap_or(0.0);
+                let at = ctx.status.beat - start;
+                self.edit_take(ctx, out, |t, s| Some(midiedit::split_notes(t, s, at)), true)
+            }
+            Some('j') if has_sel => {
+                self.edit_take(ctx, out, |t, s| Some(midiedit::join_notes(t, s)), false)
+            }
+            Some('t') => {
+                let v = if is_triplet(grid) {
+                    grid * 1.5
+                } else {
+                    grid * 2.0 / 3.0
+                };
+                self.ui(out, UiChange::Grid(v));
+                out.push(Action::Say(format!("Grid {}", grid_name(v))));
+                true
+            }
+            Some('d') => {
+                self.draw_mode = !self.draw_mode;
+                out.push(Action::Say(
+                    if self.draw_mode {
+                        "Draw mode"
+                    } else {
+                        "Select mode"
+                    }
+                    .into(),
+                ));
+                true
+            }
+            Some('k') => {
+                if ctx.ui.scale.is_none() {
+                    out.push(Action::Say("Choose a scale first".into()));
+                } else {
+                    self.ui(out, UiChange::ScaleLock(!ctx.ui.scale_lock));
+                }
+                true
+            }
+            Some('f') => {
+                self.follow = !self.follow;
+                true
+            }
+            Some('z') => {
+                if let Some(c) = self.clip(ctx).cloned() {
+                    self.fit(&c, ctx);
+                }
+                true
+            }
+            Some('+') | Some('=') => {
+                self.zoom_x(1.25, self.geo.roll.cx());
+                true
+            }
+            Some('-') => {
+                self.zoom_x(1.0 / 1.25, self.geo.roll.cx());
+                true
+            }
+            Some('[') => {
+                self.set_take(ctx, -1, out);
+                true
+            }
+            Some(']') => {
+                self.set_take(ctx, 1, out);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Copies of the selection right after it (by its span, rounded up to
+    /// the grid).
+    fn duplicate(&mut self, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+        let Some(t) = self.take(ctx) else {
+            return false;
+        };
+        let a = self
+            .sel
+            .iter()
+            .map(|&i| t.notes[i].0)
+            .fold(f64::MAX, f64::min);
+        let e = self
+            .sel
+            .iter()
+            .map(|&i| t.notes[i].end())
+            .fold(0.0f64, f64::max);
+        let g = self.grid(ctx);
+        let span = (((e - a) / g) - 1e-9).ceil().max(1.0) * g;
+        let notes: Vec<Note> = self
+            .sel
+            .iter()
+            .map(|&i| {
+                let n = t.notes[i];
+                Note(n.0 + span, n.1, n.2, n.3, n.4)
+            })
+            .collect();
+        self.edit_take(ctx, out, |t, _| Some(add_notes(t, &notes)), false)
+    }
+
+    /// Scroll so note `i` shows.
+    fn reveal(&mut self, i: usize, ctx: &Ctx) {
+        let Some(c) = self.clip(ctx) else {
+            return;
+        };
+        let Some(n) = c.midi().and_then(|t| t.notes.get(i)).copied() else {
+            return;
+        };
+        let r = self.note_rect(c.start, &n);
+        let roll = self.geo.roll;
+        if r.x < roll.x || r.x > roll.right() - 20.0 {
+            self.scroll_b = c.start + n.0 - (roll.w * 0.2 / self.ppb) as f64;
+        }
+        if r.y < roll.y || r.bottom() > roll.bottom() {
+            self.scroll_rows = (127 - n.2) as f32 - roll.h / self.row_h / 2.0;
+        }
+        self.clamp_rows();
+    }
+}
+
+/// Add notes to a take; returns their indices after sorting.
+pub(super) fn add_notes(t: &mut MidiTake, notes: &[Note]) -> Vec<usize> {
+    let n0 = t.notes.len();
+    t.notes.extend_from_slice(notes);
+    // `nudge` by nothing sorts and maps the new notes' indices.
+    midiedit::nudge(t, &(n0..t.notes.len()).collect::<Vec<_>>(), 0.0, 0)
+}
+
+/// The value at height `y` in a lane (velocity and controllers 0..1,
+/// pitch bend -1..1).
+pub fn lane_value(cc: u8, area: R, y: f32) -> f32 {
+    let (top, h) = (area.y + 4.0, (area.h - 8.0).max(1.0));
+    let t = (1.0 - (y - top) / h).clamp(0.0, 1.0);
+    if cc == CC_PITCHBEND {
+        let v = t * 2.0 - 1.0;
+        // A little dead zone around the centre.
+        if v.abs() < 0.03 {
+            0.0
+        } else {
+            v
+        }
+    } else {
+        t
+    }
+}
+
+/// The height of value `v` in a lane.
+pub fn lane_y(cc: u8, area: R, v: f32) -> f32 {
+    let (top, h) = (area.y + 4.0, (area.h - 8.0).max(1.0));
+    let t = if cc == CC_PITCHBEND {
+        (v + 1.0) / 2.0
+    } else {
+        v
+    };
+    top + (1.0 - t.clamp(0.0, 1.0)) * h
+}
