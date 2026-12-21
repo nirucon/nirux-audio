@@ -758,9 +758,12 @@ fn other_names() -> Vec<String> {
     let mut names = std::collections::BTreeSet::new();
     for f in files {
         let path = f.to_string_lossy();
-        if f.strip_prefix(&root)
-            .is_ok_and(|p| p.to_string_lossy().contains("nirusvartsynth"))
-        {
+        // Its own files, and NIRUDAW, which names the presets of the
+        // plugins it loads (its templates), are not other names.
+        if f.strip_prefix(&root).is_ok_and(|p| {
+            let p = p.to_string_lossy();
+            p.contains("nirusvartsynth") || p.starts_with("crates/nirudaw")
+        }) {
             continue;
         }
         let ext = f.extension().and_then(|e| e.to_str()).unwrap_or("");
