@@ -462,6 +462,99 @@ impl MidiReader {
     }
 }
 
+/// A virtual MIDI keyboard: a sequencer client of its own with one output
+/// port that other programs (an app's `MidiIn` with `Selection::All` or
+/// this port's key) can listen to. For tests of apps (NIRUDAW's engine
+/// test) and tools; it plays no sound itself.
+pub struct VirtualKeys {
+    api: SeqApi,
+    seq: *mut Seq,
+    port: i32,
+}
+
+// SAFETY: the sequencer handle is used by one thread at a time (&mut or
+// the owner).
+unsafe impl Send for VirtualKeys {}
+
+impl VirtualKeys {
+    /// A client `client` with the output port `port` (its key is
+    /// "client: port").
+    pub fn open(client: &str, port: &str) -> Result<VirtualKeys, String> {
+        let api = SeqApi::load().map_err(|e| format!("ALSA sequencer: {e}"))?;
+        let seq = api.open_client(client)?;
+        let name = CString::new(port).map_err(|_| "bad port name".to_string())?;
+        // SAFETY: seq is open; closed once on failure or in Drop.
+        let p = unsafe {
+            (api.create_simple_port)(
+                seq,
+                name.as_ptr(),
+                CAP_READ | CAP_SUBS_READ,
+                TYPE_MIDI_GENERIC | TYPE_APPLICATION,
+            )
+        };
+        if p < 0 {
+            // SAFETY: open above.
+            unsafe { (api.close)(seq) };
+            return Err(format!("ALSA sequencer: cannot create a port ({p})"));
+        }
+        Ok(VirtualKeys { api, seq, port: p })
+    }
+
+    /// Send one channel message (note on and off, controller, program
+    /// change, channel pressure, pitch bend, key pressure) to the
+    /// subscribers at once.
+    pub fn send(&self, msg: [u8; 3]) -> Result<(), String> {
+        let ch = msg[0] & 0x0F;
+        let (type_, d, param, value): (u8, [u8; 3], u32, i32) = match msg[0] & 0xF0 {
+            0x90 => (EV_NOTEON, [ch, msg[1], msg[2]], 0, 0),
+            0x80 => (EV_NOTEOFF, [ch, msg[1], msg[2]], 0, 0),
+            0xA0 => (EV_KEYPRESS, [ch, msg[1], msg[2]], 0, 0),
+            0xB0 => (EV_CONTROLLER, [ch, 0, 0], msg[1] as u32, msg[2] as i32),
+            0xC0 => (EV_PGMCHANGE, [ch, 0, 0], 0, msg[1] as i32),
+            0xD0 => (EV_CHANPRESS, [ch, 0, 0], 0, msg[1] as i32),
+            0xE0 => (
+                EV_PITCHBEND,
+                [ch, 0, 0],
+                0,
+                ((msg[2] as i32) << 7 | msg[1] as i32) - 8192,
+            ),
+            _ => return Err("not a channel message".into()),
+        };
+        let mut e = SeqEvent {
+            type_,
+            queue: 253, // SND_SEQ_QUEUE_DIRECT
+            ..Default::default()
+        };
+        e.source = [0, self.port as u8];
+        e.dest = [254, 253]; // the subscribers
+        e.data[..3].copy_from_slice(&d);
+        if matches!(
+            type_,
+            EV_CONTROLLER | EV_PITCHBEND | EV_CHANPRESS | EV_PGMCHANGE
+        ) {
+            e.data[4..8].copy_from_slice(&param.to_ne_bytes());
+            e.data[8..12].copy_from_slice(&value.to_ne_bytes());
+        }
+        let f = self
+            .api
+            .output_direct
+            .ok_or("snd_seq_event_output_direct is missing")?;
+        // SAFETY: a complete event; seq is open.
+        let rc = unsafe { f(self.seq, &mut e) };
+        if rc < 0 {
+            return Err(format!("send failed ({rc})"));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for VirtualKeys {
+    fn drop(&mut self) {
+        // SAFETY: closed once.
+        unsafe { (self.api.close)(self.seq) };
+    }
+}
+
 /// A MIDI input: one sequencer client with one input port.
 pub struct MidiIn {
     state: Arc<State>,
@@ -1098,6 +1191,9 @@ mod tests {
         assert!(is_hardware(None, None, "Old"));
     }
 
+    /// The sequencer tests listen to every port: one at a time.
+    static SEQ_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// A virtual keyboard: our own sequencer client with an output port.
     struct Keys {
         api: SeqApi,
@@ -1163,6 +1259,41 @@ mod tests {
         }
     }
 
+    #[test]
+    fn virtual_keys_reach_an_input() {
+        let _g = SEQ_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        if !std::path::Path::new("/dev/snd/seq").exists() {
+            eprintln!("no ALSA sequencer here: skipped");
+            return;
+        }
+        let (Ok(mut input), Ok(keys)) = (
+            MidiIn::open("niruio-vk-in"),
+            VirtualKeys::open("niruio-vk", "keys"),
+        ) else {
+            eprintln!("ALSA sequencer not usable: skipped");
+            return;
+        };
+        let mut reader = input.take_reader().unwrap();
+        input.select(Selection::Port("niruio-vk: keys".into()));
+        wait_for("connected", || {
+            input
+                .ports()
+                .iter()
+                .any(|p| p.key() == "niruio-vk: keys" && p.connected)
+        });
+        keys.send([0x92, 64, 99]).unwrap();
+        keys.send([0xB2, 74, 12]).unwrap();
+        keys.send([0xE2, 0, 0x40]).unwrap();
+        keys.send([0x82, 64, 0]).unwrap();
+        let ev = collect(&mut reader, 4);
+        let bytes: Vec<&[u8]> = ev.iter().map(|e| &e.data[..e.len as usize]).collect();
+        assert_eq!(bytes[0], &[0x92, 64, 99][..]);
+        assert_eq!(bytes[1], &[0xB2, 74, 12][..]);
+        assert_eq!(bytes[2], &[0xE2, 0, 0x40][..]);
+        assert_eq!(bytes[3][0] & 0xF0, 0x80);
+        assert!(keys.send([0xF8, 0, 0]).is_err());
+    }
+
     fn collect(r: &mut MidiReader, n: usize) -> Vec<MidiEvent> {
         let mut v = Vec::new();
         wait_for("events", || {
@@ -1176,6 +1307,7 @@ mod tests {
 
     #[test]
     fn virtual_keyboard_hot_plug() {
+        let _g = SEQ_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         if !std::path::Path::new("/dev/snd/seq").exists() || SeqApi::load().is_err() {
             eprintln!("no ALSA sequencer here: skipped");
             return;
