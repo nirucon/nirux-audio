@@ -36,10 +36,22 @@ pub trait Slot: Send {
     fn sounding(&self) -> bool;
 }
 
+/// A sleeping plugin is still called every this many blocks, so that an
+/// edit in its editor that makes sound (a noise level, a frozen reverb) is
+/// heard within about a quarter of a second.
+const SLEEP_CHECK: u32 = 24;
+
 struct SlotImpl<P: Plugin> {
     inst: Instance<P>,
     entry: &'static Entry,
     sounding: bool,
+    /// The plugin said it is silent (input and output for two seconds, no
+    /// sound of its own): it is not called while nothing reaches it, like
+    /// a CLAP plugin a host lets sleep. Never in an offline render.
+    asleep: bool,
+    slept: u32,
+    /// Set by the plugin's `Shared::wake` (a preview starts).
+    wake: Arc<AtomicBool>,
 }
 
 impl<P: Plugin> Slot for SlotImpl<P> {
@@ -61,6 +73,19 @@ impl<P: Plugin> Slot for SlotImpl<P> {
         if n == 0 {
             return;
         }
+        if self.asleep
+            && !transport.offline
+            && notes.is_empty()
+            && events.is_empty()
+            && self.slept < SLEEP_CHECK
+            && !self.wake.load(Ordering::Relaxed)
+            && l[..n].iter().chain(r[..n].iter()).all(|x| *x == 0.0)
+        {
+            self.slept += 1;
+            return;
+        }
+        self.slept = 0;
+        self.wake.store(false, Ordering::Relaxed);
         let (pl, pr) = (l.as_mut_ptr(), r.as_mut_ptr());
         let mut ev = events.iter().copied();
         // SAFETY: input and output alias the same two buffers of `n`
@@ -78,11 +103,13 @@ impl<P: Plugin> Slot for SlotImpl<P> {
             )
         };
         self.sounding = status == niruaudio::plugin::Status::Sound;
+        self.asleep = !self.sounding;
     }
     fn out_notes(&self) -> &[Note] {
         &self.inst.out_notes
     }
     fn reset(&mut self) {
+        self.asleep = false;
         self.inst.reset();
     }
     fn latency(&self) -> u32 {
@@ -177,12 +204,20 @@ fn make<P: Plugin>(
     rate: f32,
     max_block: usize,
 ) -> Box<dyn Slot> {
+    let wake = Arc::new(AtomicBool::new(false));
+    if let Ok(mut f) = shared.on_wake.lock() {
+        let w = wake.clone();
+        *f = Some(Box::new(move || w.store(true, Ordering::Relaxed)));
+    }
     let mut inst = Instance::<P>::new(shared);
     inst.activate(rate, max_block);
     Box::new(SlotImpl {
         inst,
         entry,
         sounding: false,
+        asleep: false,
+        slept: 0,
+        wake,
     })
 }
 
