@@ -40,9 +40,10 @@
 //! | 2 | `PlayStop` | | 12 | `CountIn` |
 //! | 3 | `Hold` | | 13 | `PrevTrack` |
 //! | 4 | `LiveRecord` | | 14 | `NextTrack` |
-//! | 5 | `Click` | | 15 | `Rewind` |
-//! | 6 | `Undo` | | 16 | `Forward` |
-//! | 7 | `Marker` | | 17..19 | nothing (learn) |
+//! | 5 | `Click` | | 15 | `ArmSelected` |
+//! | 6 | `Undo` | | 16 | `Rewind` |
+//! | 7 | `Marker` | | 17 | `Forward` |
+//! | | | | 18..19 | nothing (learn) |
 //! | 8 | `Loop` | | | |
 //! | 9 | `Panic` | | | |
 //!
@@ -85,6 +86,8 @@ pub enum Action {
     Marker,
     PrevTrack,
     NextTrack,
+    /// Arm (or disarm) the selected track.
+    ArmSelected,
     /// The n-th track (0-based in the project's order, busses included).
     TrackVolume(usize),
     TrackPan(usize),
@@ -307,8 +310,9 @@ pub fn fcb_program(pc: u8) -> Option<Action> {
         12 => Action::CountIn,
         13 => Action::PrevTrack,
         14 => Action::NextTrack,
-        15 => Action::Rewind,
-        16 => Action::Forward,
+        15 => Action::ArmSelected,
+        16 => Action::Rewind,
+        17 => Action::Forward,
         _ => return None,
     })
 }
@@ -674,8 +678,9 @@ mod tests {
             (12, Action::CountIn),
             (13, Action::PrevTrack),
             (14, Action::NextTrack),
-            (15, Action::Rewind),
-            (16, Action::Forward),
+            (15, Action::ArmSelected),
+            (16, Action::Rewind),
+            (17, Action::Forward),
         ];
         for (pc, a) in table {
             // The same program twice is two presses.
@@ -685,7 +690,7 @@ mod tests {
                 assert!(h.press);
             }
         }
-        assert_eq!(c.handle_at(FCB, [0xC0, 17, 0], 0), None);
+        assert_eq!(c.handle_at(FCB, [0xC0, 18, 0], 0), None);
         assert_eq!(c.handle_at(FCB, [0xC1, 2, 0], 0), None);
         let h = c.handle_at(FCB, [0xB0, 27, 127], 0).unwrap();
         assert_eq!(h.action, Action::MasterVolume);

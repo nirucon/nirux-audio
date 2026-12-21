@@ -108,7 +108,22 @@ impl ClockOut {
         mode: ClockMode,
         hardware: bool,
     ) -> Result<ClockOut, String> {
-        let sink = AlsaClock::open(client_name, hardware)?;
+        let sink = AlsaClock::open(client_name, hardware, None)?;
+        Ok(ClockOut::start(Box::new(sink), shared, mode))
+    }
+
+    /// Like `open` with `hardware`, but only to the hardware outputs whose
+    /// client or port name contains `only` (case does not matter), e.g.
+    /// "MPC" for an AKAI MPC One; an empty `only` is every output.
+    pub fn open_to(
+        client_name: &str,
+        shared: Arc<Shared>,
+        mode: ClockMode,
+        only: &str,
+    ) -> Result<ClockOut, String> {
+        let only = only.trim();
+        let only = (!only.is_empty()).then(|| only.to_lowercase());
+        let sink = AlsaClock::open(client_name, true, only)?;
         Ok(ClockOut::start(Box::new(sink), shared, mode))
     }
 
@@ -283,6 +298,8 @@ struct AlsaClock {
     client: i32,
     port: i32,
     hardware: bool,
+    /// Only outputs whose names contain this (lower case).
+    only: Option<String>,
     connected: Vec<(i32, i32)>,
 }
 
@@ -291,7 +308,7 @@ struct AlsaClock {
 unsafe impl Send for AlsaClock {}
 
 impl AlsaClock {
-    fn open(client_name: &str, hardware: bool) -> Result<AlsaClock, String> {
+    fn open(client_name: &str, hardware: bool, only: Option<String>) -> Result<AlsaClock, String> {
         let api = SeqApi::load().map_err(|e| format!("ALSA sequencer: {e}"))?;
         if api.output_direct.is_none() {
             return Err("ALSA sequencer: no snd_seq_event_output_direct".into());
@@ -321,6 +338,7 @@ impl AlsaClock {
             client,
             port,
             hardware,
+            only,
             connected: Vec::new(),
         })
     }
@@ -372,6 +390,13 @@ impl ClockSink for AlsaClock {
                     && cname != "Midi Through"
                     && !cname.starts_with("PipeWire-")
             })
+            .filter(|(_, _, cname, pname, _, _)| match &self.only {
+                Some(o) => {
+                    cname.to_lowercase().contains(o.as_str())
+                        || pname.to_lowercase().contains(o.as_str())
+                }
+                None => true,
+            })
             .map(|(c, p, ..)| (c, p))
             .collect();
         // Unplugged ports took their subscription with them.
@@ -386,6 +411,30 @@ impl ClockSink for AlsaClock {
             }
         }
     }
+}
+
+/// The hardware MIDI outputs clock can go to, as "client: port" names.
+pub fn outputs() -> Vec<String> {
+    let Ok(api) = SeqApi::load() else {
+        return Vec::new();
+    };
+    let Ok(seq) = api.open_client("NIRU clock list") else {
+        return Vec::new();
+    };
+    let list = api
+        .scan(seq)
+        .into_iter()
+        .filter(|(client, _, cname, _, caps, hw)| {
+            *hw && *client != 0
+                && caps & (CAP_WRITE | CAP_SUBS_WRITE) == (CAP_WRITE | CAP_SUBS_WRITE)
+                && cname != "Midi Through"
+                && !cname.starts_with("PipeWire-")
+        })
+        .map(|(_, _, cname, pname, _, _)| format!("{cname}: {pname}"))
+        .collect();
+    // SAFETY: opened above, closed once.
+    unsafe { (api.close)(seq) };
+    list
 }
 
 impl Drop for AlsaClock {
@@ -554,7 +603,7 @@ mod tests {
             return;
         }
         let name = format!("niruio-clock-test-{}", std::process::id());
-        let sink = match AlsaClock::open(&name, false) {
+        let sink = match AlsaClock::open(&name, false, None) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("no sequencer client: {e}: skipped");

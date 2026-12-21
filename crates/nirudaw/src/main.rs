@@ -21,6 +21,7 @@ const HELP: &str = "nirudaw: the lean DAW of the NIRUX audio suite
                              record, stoprecord, retake, locate BEAT, undo, redo,
                              save, status, project, projects, capture, panic,
                              new NAME [TEMPLATE], open DIR, clock MODE,
+                             clockport NAME, clockports,
                              op JSON, send JSON (any message), quit
   nirudaw --version | --help
 ";
@@ -242,6 +243,9 @@ fn cmd_info(args: &[String]) -> i32 {
             tm.format(q.end),
             if q.hold { " hold" } else { "" }
         );
+    }
+    for o in niruio::clockout::outputs() {
+        println!("clock  {o}");
     }
     0
 }
