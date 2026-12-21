@@ -115,6 +115,10 @@ pub struct Entry {
     pub description: &'static str,
     /// The plugin's CLAP id (the same plugin in a CLAP host, REAPER).
     pub clap_id: &'static str,
+    /// Names of MIDI keys (a drum machine's voices), for the piano roll.
+    pub note_names: &'static [(u8, &'static str)],
+    /// The hardware knobs K1 to K8 (CC 70 to 77) and what they move.
+    pub hw_knobs: &'static [niruaudio::hw::HwKnob],
     new_shared: fn() -> Arc<Shared>,
     make: fn(&'static Entry, Arc<Shared>, f32, usize) -> Box<dyn Slot>,
     save: fn(&Shared) -> String,
@@ -210,6 +214,8 @@ fn entry<P: Plugin>() -> Entry {
         params: P::params(),
         description: P::info().description,
         clap_id: P::info().clap_id,
+        note_names: P::note_names(),
+        hw_knobs: P::hw_knobs(),
         new_shared: new_shared::<P>,
         make: make::<P>,
         save: |s| save_state::<P>(s),

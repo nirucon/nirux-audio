@@ -191,4 +191,13 @@ pub trait View {
     fn hint(&self, _ctx: &Ctx) -> String {
         String::new()
     }
+    /// The view became visible (`true`: its tab was chosen or its window
+    /// opened) or hidden. Live turns the engine's Live mode on and off
+    /// here.
+    fn shown(&mut self, _on: bool, _ctx: &Ctx, _out: &mut Vec<Action>) {}
+    /// True when the view wants a full `draw` (asked on every overlay
+    /// tick: the Edit view turns the page to follow the playhead).
+    fn needs_draw(&self) -> bool {
+        false
+    }
 }
