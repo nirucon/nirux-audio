@@ -348,43 +348,79 @@ pub fn meter_pos(lin: f32) -> f32 {
 
 /// A vertical LED meter of one or two channels with a peak hold line.
 pub fn meter(c: &mut Canvas, r: R, levels: &[f32], holds: &[f32], pal: &Palette) {
-    c.rrect(r.grow(1.0), 2.0, Rgb::BLACK, 0.7);
-    let n = levels.len().max(1);
-    let gap = 1.0;
-    let cw = (r.w - gap * (n as f32 - 1.0)) / n as f32;
+    // Written straight into the pixmap: drawn 30 times a second per strip,
+    // and a hundred small paths per meter cost a core.
+    let s = c.scale;
+    let (ox, oy) = c.origin;
+    let pw = c.pm.width() as i32;
+    let ph = c.pm.height() as i32;
+    let px = |v: f32, o: f32| ((v - o) * s).round() as i32;
+    let (x0, y0) = (px(r.x - 1.0, ox).max(0), px(r.y - 1.0, oy).max(0));
+    let (x1, y1) = (
+        px(r.right() + 1.0, ox).min(pw),
+        px(r.bottom() + 1.0, oy).min(ph),
+    );
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let well = pal.chassis_lo.mix(Rgb::BLACK, 0.7);
+    let off = well.mix(pal.led_off, 0.6);
+    let amber = Rgb(236, 176, 64);
+    let n = levels.len().max(1) as i32;
+    let (ix0, iy0) = (px(r.x, ox), px(r.y, oy));
+    let (ix1, iy1) = (px(r.right(), ox), px(r.bottom(), oy));
+    let ih = (iy1 - iy0).max(1) as f32;
+    let gap = s.round().max(1.0) as i32;
+    let cw = ((ix1 - ix0) - gap * (n - 1)).max(n) / n;
     let zero = meter_pos(1.0);
     let hot = meter_pos(crate::model::db_to_gain(-6.0));
-    for (i, &v) in levels.iter().enumerate() {
-        let col = R::new(r.x + i as f32 * (cw + gap), r.y, cw, r.h);
-        c.rect(col, pal.led_off, 0.6);
-        let p = meter_pos(v);
-        if p > 0.0 {
-            let top = col.bottom() - p * col.h;
-            // Three zones: led, amber above -6, red above 0.
-            let z = |pos: f32| col.bottom() - pos * col.h;
-            let seg = |c: &mut Canvas, y0: f32, y1: f32, color: Rgb| {
-                if y1 > y0 {
-                    c.rect(R::new(col.x, y0, col.w, y1 - y0), color, 1.0);
-                }
-            };
-            seg(c, top.max(z(hot)), col.bottom(), pal.led);
-            seg(c, top.max(z(zero)), z(hot), Rgb(236, 176, 64));
-            seg(c, top, z(zero), pal.warn);
-        }
-        if let Some(&h) = holds.get(i) {
-            let hp = meter_pos(h);
-            if hp > 0.0 {
-                let y = col.bottom() - hp * col.h;
-                let color = if h >= 1.0 { pal.warn } else { pal.text };
-                c.rect(R::new(col.x, y - 1.0, col.w, 1.5), color, 0.9);
-            }
+    let seg = (3.0 * s).round().max(2.0) as i32;
+    let line_h = s.round().max(1.0) as i32;
+    let data = c.pm.data_mut();
+    let put = |data: &mut [u8], x: i32, y: i32, col: Rgb| {
+        let k = ((y * pw + x) * 4) as usize;
+        data[k] = col.0;
+        data[k + 1] = col.1;
+        data[k + 2] = col.2;
+        data[k + 3] = 255;
+    };
+    for y in y0..y1 {
+        for x in x0..x1 {
+            put(data, x, y, well);
         }
     }
-    // Segment lines.
-    let mut y = r.y + 3.0;
-    while y < r.bottom() {
-        c.rect(R::new(r.x, y, r.w, 1.0), Rgb::BLACK, 0.35);
-        y += 3.0;
+    for i in 0..n {
+        let cx0 = ix0 + i * (cw + gap);
+        let cx1 = (cx0 + cw).min(ix1);
+        let v = levels.get(i as usize).copied().unwrap_or(0.0);
+        let p = meter_pos(v);
+        let hp = holds.get(i as usize).map(|&h| (meter_pos(h), h >= 1.0));
+        for y in iy0.max(0)..iy1.min(ph) {
+            // Position of this row from the bottom, 0..1.
+            let pos = (iy1 - y) as f32 / ih;
+            let mut col = if pos <= p {
+                if pos > zero {
+                    pal.warn
+                } else if pos > hot {
+                    amber
+                } else {
+                    pal.led
+                }
+            } else {
+                off
+            };
+            if let Some((hp, over)) = hp {
+                if hp > 0.0 && (pos - hp).abs() * ih <= 0.75 * s {
+                    col = if over { pal.warn } else { pal.text };
+                }
+            }
+            if (y - iy0) % seg < line_h && y > iy0 {
+                col = col.mix(Rgb::BLACK, 0.35);
+            }
+            for x in cx0.max(0)..cx1.min(pw) {
+                put(data, x, y, col);
+            }
+        }
     }
 }
 

@@ -58,6 +58,8 @@ enum Hit {
     Follow,
     StopFollow,
     TakeOver,
+    Find,
+    Peer(usize),
     TimeMode(TimeMode),
     ClickOut(ClickOut),
     LoopTakes,
@@ -907,8 +909,101 @@ impl Panels {
                     leading,
                     Hit::Lead(!leading),
                 );
+                let following =
+                    s.mirror.starts_with("FOLLOW") || s.mirror.starts_with("LEADER LOST");
+                self.btn(
+                    c,
+                    R::new(b.x + 160.0, y, 150.0, 26.0),
+                    pal,
+                    "TAKE OVER",
+                    following,
+                    Hit::TakeOver,
+                );
                 y += 40.0;
-                Self::section(c, b.x, y, pal, "Follow a leader (host:port)");
+                Self::section(c, b.x, y, pal, "Follow a leader");
+                y += 16.0;
+                self.btn(
+                    c,
+                    R::new(b.x, y, 150.0, 26.0),
+                    pal,
+                    "FIND LEADERS",
+                    false,
+                    Hit::Find,
+                );
+                self.btn(
+                    c,
+                    R::new(b.x + 160.0, y, 150.0, 26.0),
+                    pal,
+                    "STOP FOLLOWING",
+                    false,
+                    Hit::StopFollow,
+                );
+                y += 34.0;
+                let list_h = 3.0 * 34.0 + 8.0;
+                let lr = R::new(b.x, y, b.w, list_h);
+                w::well(c, lr, pal);
+                match &st.peers {
+                    None => {
+                        c.text(
+                            Face::Sans,
+                            9.5,
+                            lr.x + 10.0,
+                            lr.y + 10.0,
+                            Align::Left,
+                            pal.label,
+                            1.0,
+                            "Press FIND LEADERS to look on the network.",
+                        );
+                    }
+                    Some(l) if l.is_empty() => {
+                        c.text(
+                            Face::Sans,
+                            9.5,
+                            lr.x + 10.0,
+                            lr.y + 10.0,
+                            Align::Left,
+                            pal.label,
+                            1.0,
+                            "No leader found. Is LEAD on there, and the firewall open?",
+                        );
+                    }
+                    Some(l) => {
+                        for (k, p) in l.iter().enumerate().take(3) {
+                            let rr =
+                                R::new(lr.x + 4.0, lr.y + 4.0 + k as f32 * 34.0, lr.w - 8.0, 32.0);
+                            w::text_in(
+                                c,
+                                R::new(rr.x + 8.0, rr.y + 2.0, rr.w - 110.0, 16.0),
+                                Face::Sans,
+                                11.0,
+                                Align::Left,
+                                pal.text,
+                                1.0,
+                                &p.name,
+                            );
+                            c.text(
+                                Face::Mono,
+                                8.0,
+                                rr.x + 8.0,
+                                rr.y + 19.0,
+                                Align::Left,
+                                pal.label,
+                                1.0,
+                                &format!("{}  {}  {}", p.host, p.addr, p.version),
+                            );
+                            self.btn(
+                                c,
+                                R::new(rr.right() - 96.0, rr.y + 5.0, 92.0, 22.0),
+                                pal,
+                                "FOLLOW",
+                                false,
+                                Hit::Peer(k),
+                            );
+                        }
+                    }
+                }
+                y += list_h + 10.0;
+                Self::section(c, b.x, y, pal, "Or type the leader's address (ip:port)");
                 y += 16.0;
                 self.field(c, R::new(b.x, y, b.w - 110.0, 24.0), pal, Field::Addr);
                 self.btn(
@@ -920,33 +1015,13 @@ impl Panels {
                     Hit::Follow,
                 );
                 y += 34.0;
-                self.btn(
-                    c,
-                    R::new(b.x, y, 150.0, 26.0),
-                    pal,
-                    "STOP FOLLOWING",
-                    false,
-                    Hit::StopFollow,
-                );
-                self.btn(
-                    c,
-                    R::new(b.x + 160.0, y, 150.0, 26.0),
-                    pal,
-                    "TAKE OVER",
-                    s.mirror.starts_with("FOLLOW") || s.mirror.starts_with("LEADER LOST"),
-                    Hit::TakeOver,
-                );
-                y += 36.0;
-                c.text(
-                    Face::Sans,
-                    9.0,
-                    b.x,
-                    y,
-                    Align::Left,
-                    pal.label,
-                    1.0,
+                for line in [
                     "Take over makes this laptop independent at once, without stopping.",
-                );
+                    "Firewall: UDP 47690 open on the follower, TCP 47691 on the leader.",
+                ] {
+                    c.text(Face::Sans, 9.0, b.x, y, Align::Left, pal.label, 1.0, line);
+                    y += 15.0;
+                }
             }
             _ => {
                 let p = ctx.project;
@@ -1673,6 +1748,24 @@ impl Panels {
                     cmd: MirrorCmd::Follow { addr: None },
                 },
             ),
+            Hit::Find => send(
+                out,
+                ToEngine::Mirror {
+                    cmd: MirrorCmd::Discover,
+                },
+            ),
+            Hit::Peer(k) => {
+                if let Some(p) = st.peers.as_ref().and_then(|l| l.get(k)) {
+                    send(
+                        out,
+                        ToEngine::Mirror {
+                            cmd: MirrorCmd::Follow {
+                                addr: Some(p.addr.clone()),
+                            },
+                        },
+                    );
+                }
+            }
             Hit::TakeOver => send(
                 out,
                 ToEngine::Mirror {

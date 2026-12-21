@@ -1,7 +1,7 @@
 //! The UI's connection to the engine: connect (starting the engine when
 //! none answers), say hello, keep a copy of the project and the last
 //! status, and reconnect when the engine goes away.
-use crate::ipc::{self, DeviceInfo, FromEngine, ProjectInfo, Status, ToEngine};
+use crate::ipc::{self, DeviceInfo, FromEngine, MirrorPeer, ProjectInfo, Status, ToEngine};
 use crate::model::Project;
 use crate::ops;
 use crate::tempo::TempoMap;
@@ -29,6 +29,8 @@ pub struct EngineState {
     pub message: Option<(String, bool)>,
     /// Media files whose overview changed since the UI last looked.
     pub media: Vec<String>,
+    /// Mirror leaders found by the last search (None: not searched).
+    pub peers: Option<Vec<MirrorPeer>>,
     /// A project arrived (whole) since the UI last looked.
     pub new_project: bool,
     /// A counter that grows with every message.
@@ -53,6 +55,7 @@ impl Default for EngineState {
             progress: None,
             message: None,
             media: Vec::new(),
+            peers: None,
             new_project: false,
             counter: 0,
         }
@@ -150,6 +153,10 @@ impl EngineState {
             }
             FromEngine::Media { file } => {
                 self.media.push(file);
+                ch.other = true;
+            }
+            FromEngine::Peers { list } => {
+                self.peers = Some(list);
                 ch.other = true;
             }
         }

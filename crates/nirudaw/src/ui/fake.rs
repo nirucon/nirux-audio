@@ -497,6 +497,17 @@ impl Fake {
                     false,
                 );
             }
+            ToEngine::Mirror {
+                cmd: MirrorCmd::Discover,
+            } => {
+                let list = vec![MirrorPeer {
+                    name: "Ensamverk 01".into(),
+                    host: "stage-laptop".into(),
+                    addr: "192.168.1.20:47691".into(),
+                    version: env!("CARGO_PKG_VERSION").into(),
+                }];
+                self.broadcast(&FromEngine::Peers { list });
+            }
             other => {
                 let t = serde_json::to_value(&other)
                     .ok()

@@ -264,6 +264,7 @@ pub struct App {
     hover: Option<TopHit>,
     top_edit: Option<(TopField, TextEdit)>,
     split: bool,
+    prof: Option<Prof>,
     scale: f32,
     setup: String,
     /// The last message shown and when it came.
@@ -359,6 +360,7 @@ impl App {
             hover: None,
             top_edit: None,
             split: false,
+            prof: std::env::var_os("NIRUDAW_PROF").map(|_| Prof::new()),
             scale,
             setup: String::new(),
             msg_at: None,
@@ -543,9 +545,13 @@ impl App {
                     self.all_full();
                 }
             }
+            let t_in = Instant::now();
             let ch = self.conn.read();
             if ch.any() {
                 self.engine_changed(ch);
+            }
+            if let Some(p) = &mut self.prof {
+                p.engine += t_in.elapsed();
             }
             // Waveforms.
             if fds[1].revents != 0 && self.peaks.borrow_mut().collect() {
@@ -561,8 +567,12 @@ impl App {
                     return 1;
                 }
             }
+            let t_ev = Instant::now();
             for ev in evs {
                 self.event(ev);
+            }
+            if let Some(p) = &mut self.prof {
+                p.events += t_ev.elapsed();
             }
             self.requests();
         }
@@ -675,6 +685,7 @@ impl App {
     // ------------------------------------------------------------ drawing
 
     fn render(&mut self) {
+        let t_pre = Instant::now();
         let look = self.frame_look();
         if look != self.last_frame_look() {
             self.set_frame_look(look);
@@ -702,15 +713,41 @@ impl App {
         if self.panels.sliding() {
             self.slots[0].full = true;
         }
+        let t0 = Instant::now();
+        if let Some(p) = &mut self.prof {
+            p.pre += t0 - t_pre;
+        }
+        let mut fulls = 0;
         for i in 0..self.slots.len() {
             if self.slots[i].full {
                 self.slots[i].full = false;
                 self.draw_full(i);
+                fulls += 1;
             } else {
                 self.draw_overlay(i, false);
             }
         }
+        let t1 = Instant::now();
         self.d.flush();
+        if let Some(p) = &mut self.prof {
+            p.renders += 1;
+            p.fulls += fulls;
+            p.draw += t1 - t0;
+            p.flush += t1.elapsed();
+            if p.since.elapsed() >= Duration::from_secs(5) {
+                eprintln!(
+                    "nirudaw prof 5 s: {} renders, {} full, look {} ms, draw {} ms, flush {} ms, engine {} ms, events {} ms",
+                    p.renders,
+                    p.fulls,
+                    p.pre.as_millis(),
+                    p.draw.as_millis(),
+                    p.flush.as_millis(),
+                    p.engine.as_millis(),
+                    p.events.as_millis()
+                );
+                *p = Prof::new();
+            }
+        }
         // Events that arrived while drawing.
         if let Ok(v) = self.d.events() {
             self.pending.extend(v);
@@ -1783,6 +1820,33 @@ impl App {
         let _ = self.cfg.save();
         self.say(&format!("screens: {}", mons.len()), false);
         self.all_full();
+    }
+}
+
+/// Drawing time, printed every 5 s with `NIRUDAW_PROF=1`.
+struct Prof {
+    since: Instant,
+    renders: u32,
+    fulls: u32,
+    draw: Duration,
+    flush: Duration,
+    pre: Duration,
+    engine: Duration,
+    events: Duration,
+}
+
+impl Prof {
+    fn new() -> Prof {
+        Prof {
+            since: Instant::now(),
+            renders: 0,
+            fulls: 0,
+            draw: Duration::ZERO,
+            flush: Duration::ZERO,
+            pre: Duration::ZERO,
+            engine: Duration::ZERO,
+            events: Duration::ZERO,
+        }
     }
 }
 

@@ -148,6 +148,19 @@ pub enum MirrorCmd {
     Follow { addr: Option<String> },
     /// The follower becomes independent at once (keeps playing).
     TakeOver,
+    /// Look for leaders on the network for about a second and a half:
+    /// the answer is `FromEngine::Peers`.
+    Discover,
+}
+
+/// A leader found on the network (`MirrorCmd::Discover`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MirrorPeer {
+    pub name: String,
+    pub host: String,
+    /// "address:port", what `MirrorCmd::Follow` takes.
+    pub addr: String,
+    pub version: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -342,6 +355,10 @@ pub enum FromEngine {
     /// A media file changed (recorded, imported): its overview is new.
     Media {
         file: String,
+    },
+    /// The mirror leaders found (`MirrorCmd::Discover`).
+    Peers {
+        list: Vec<MirrorPeer>,
     },
 }
 
