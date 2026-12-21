@@ -68,6 +68,8 @@ struct Slot {
     full: bool,
     ov_rects: Vec<R>,
     ov_look: u64,
+    ov_frame_rects: Vec<R>,
+    ov_frame_look: u64,
 }
 
 pub struct Views {
@@ -443,6 +445,8 @@ impl App {
             full: true,
             ov_rects: Vec::new(),
             ov_look: 0,
+            ov_frame_rects: Vec::new(),
+            ov_frame_look: 0,
         });
         Ok(())
     }
@@ -881,6 +885,7 @@ impl App {
         win.keep_base();
         win.dirty_all();
         self.slots[i].ov_rects.clear();
+        self.slots[i].ov_frame_rects.clear();
         self.draw_overlay(i, true);
     }
 
@@ -892,6 +897,10 @@ impl App {
             return;
         };
         let regions = self.regions(&self.slots[i], size);
+        // Two groups that change on their own: the views' moving parts,
+        // and the frame's (the LCD and the status corner, which move with
+        // every frame while playing). Only a group whose look changed is
+        // drawn again, so a running clock does not redraw the Live stage.
         let mut look: u64 = 0;
         for (v, r) in &regions {
             let ctx = ctx!(self);
@@ -899,15 +908,22 @@ impl App {
                 .wrapping_mul(1_000_003)
                 .wrapping_add(self.views.get(*v).overlay_look(*r, &ctx));
         }
-        if kind == Kind::Main {
-            look = look
+        let flook = if kind == Kind::Main {
+            lcd_look(&self.conn, &self.cfg)
                 .wrapping_mul(31)
-                .wrapping_add(lcd_look(&self.conn, &self.cfg));
-        }
-        if !force && look == self.slots[i].ov_look {
+                .wrapping_add(self.panels.modal() as u64)
+        } else {
+            0
+        };
+        // Under the first-start chooser's shade nothing moves.
+        let modal = kind == Kind::Main && self.panels.modal();
+        let views = !modal && (force || look != self.slots[i].ov_look);
+        let frame = kind == Kind::Main && (force || flook != self.slots[i].ov_frame_look);
+        if !views && !frame {
             return;
         }
         self.slots[i].ov_look = look;
+        self.slots[i].ov_frame_look = flook;
         let panel_r = if kind == Kind::Main && self.panels.is_open() {
             Some(self.panel_rect(size))
         } else {
@@ -916,20 +932,30 @@ impl App {
         let Some(win) = self.d.win_mut(id) else {
             return;
         };
-        for r in std::mem::take(&mut self.slots[i].ov_rects) {
-            win.restore(r);
+        if views {
+            for r in std::mem::take(&mut self.slots[i].ov_rects) {
+                win.restore(r);
+            }
+        }
+        if frame {
+            for r in std::mem::take(&mut self.slots[i].ov_frame_rects) {
+                win.restore(r);
+            }
         }
         let mut rects = Vec::new();
+        let mut frects = Vec::new();
         {
             let scale = win.scale;
             let mut c = Canvas::new(&mut win.pm, scale, &mut self.fonts);
-            for (v, r) in &regions {
-                let ctx = ctx!(self);
-                rects.extend(self.views.get(*v).overlay(&mut c, *r, &ctx));
+            if views {
+                for (v, r) in &regions {
+                    let ctx = ctx!(self);
+                    rects.extend(self.views.get(*v).overlay(&mut c, *r, &ctx));
+                }
             }
-            if kind == Kind::Main {
+            if frame {
                 let l = top_layout(size.0);
-                rects.extend(draw_lcd(
+                frects.extend(draw_lcd(
                     &mut c,
                     &l,
                     &self.conn,
@@ -941,13 +967,13 @@ impl App {
                 if !self.panels.modal() {
                     let sr = R::new(size.0 - 330.0, size.1 - STATUS, 330.0, STATUS);
                     draw_status_right(&mut c, sr, &self.conn, &self.pal);
-                    rects.push(sr);
+                    frects.push(sr);
                 }
             }
         }
         // A panel stays on top of the view's moving parts.
         if let Some(pr) = panel_r {
-            for r in &rects {
+            for r in rects.iter().chain(frects.iter()) {
                 if r.intersects(&pr) {
                     let x0 = r.x.max(pr.x);
                     let y0 = r.y.max(pr.y);
@@ -957,10 +983,15 @@ impl App {
                 }
             }
         }
-        for r in &rects {
+        for r in rects.iter().chain(frects.iter()) {
             win.dirty_rect(*r);
         }
-        self.slots[i].ov_rects = rects;
+        if views {
+            self.slots[i].ov_rects = rects;
+        }
+        if frame {
+            self.slots[i].ov_frame_rects = frects;
+        }
     }
 
     fn hint_text(&mut self, regions: &[(ViewId, R)]) -> String {
@@ -1716,6 +1747,8 @@ impl App {
             full: true,
             ov_rects: Vec::new(),
             ov_look: 0,
+            ov_frame_rects: Vec::new(),
+            ov_frame_look: 0,
         });
         let was_main = self.main_view == Some(v);
         if was_main {

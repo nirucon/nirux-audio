@@ -413,7 +413,7 @@ impl LiveView {
             c,
             y,
             "TIME",
-            &format_secs(tm.beat_to_secs(st.beat.max(0.0))).to_string(),
+            &stage_secs(tm.beat_to_secs(st.beat.max(0.0))),
             s,
         );
         y += s * 1.2;
@@ -601,6 +601,13 @@ fn bold(c: &mut Canvas, size: f32, x: f32, y: f32, align: Align, col: Rgb, text:
     c.text(Face::Sans, size, x + d, y, align, col, 1.0, text);
 }
 
+/// Minutes and seconds for the stage (the LCD at the top has the
+/// milliseconds): whole seconds read at a glance and draw once a second.
+fn stage_secs(s: f64) -> String {
+    let s = s.max(0.0) as u64;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
 fn label(c: &mut Canvas, x: f32, y: f32, t: &str, col: Rgb) {
     c.text_spaced(Face::Sans, 12.0, x, y, Align::Left, col, 1.0, t, 2.0);
 }
@@ -617,15 +624,15 @@ impl View for LiveView {
         vec![r]
     }
 
-    fn overlay_look(&self, r: R, ctx: &Ctx) -> u64 {
+    fn overlay_look(&self, _r: R, ctx: &Ctx) -> u64 {
         let st = ctx.status;
         let (bar, count, _) = ctx.tm.bar_of(st.beat.max(0.0));
-        let g = Self::layout(r, ctx.project.parts.len());
         let prog = Self::current(ctx)
             .and_then(|i| ctx.project.parts.get(i))
             .map(|p| {
-                (((st.beat - p.start) / (p.end - p.start).max(1e-9)).clamp(0.0, 1.0)
-                    * g.progress.w as f64) as u64
+                // In steps of one percent: not the whole stage drawn again
+                // for every pixel of the bar.
+                (((st.beat - p.start) / (p.end - p.start).max(1e-9)).clamp(0.0, 1.0) * 100.0) as u64
             })
             .unwrap_or(0);
         let mut h: u64 = 1469598103934665603;
@@ -638,10 +645,12 @@ impl View for LiveView {
             st.change_at.map(|b| b.to_bits()).unwrap_or(1),
             st.live_recording as u64,
             st.rec_seconds as u64,
-            (st.cpu * 100.0) as u64,
+            // Not the CPU figure, which changes with every status: it is
+            // read again on each beat below.
             st.xruns,
             st.playing as u64,
             st.beat.max(0.0) as u64,
+            ctx.tm.beat_to_secs(st.beat.max(0.0)) as u64,
             st.mirror.len() as u64,
         ] {
             h = (h ^ v).wrapping_mul(1099511628211);
