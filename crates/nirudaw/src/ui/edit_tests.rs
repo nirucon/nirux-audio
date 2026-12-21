@@ -36,6 +36,7 @@ impl Fx {
             ui: &self.ui,
             version: self.version,
             rec: &self.rec,
+            editors: &[],
         }
     }
 
@@ -78,6 +79,7 @@ fn midi_clip(id: u32, start: f64, len: f64, name: &str, notes: Vec<Note>, cc: Ve
         mute: false,
         take: 0,
         data: ClipData::Midi {
+            looped: None,
             len,
             takes: vec![MidiTake { notes, cc }],
         },
@@ -1313,7 +1315,10 @@ fn live_keys_send_live_commands() {
         sym: 0xffc0,
         ..Default::default()
     };
-    assert_eq!(sent(&live_keys(&fx, &mut lv, f3)), vec![ToEngine::Panic]);
+    // F3 is the Mix view in Live too (the frame takes it), never panic.
+    let mut out = Vec::new();
+    assert!(!lv.key(&f3, &fx.ctx(), &mut out));
+    assert!(out.is_empty());
     assert_eq!(
         sent(&live_keys(&fx, &mut lv, kctrl(KeyEvent::key(Key::Escape)))),
         vec![ToEngine::Panic]

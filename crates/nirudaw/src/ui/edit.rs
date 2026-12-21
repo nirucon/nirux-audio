@@ -23,6 +23,9 @@ use std::sync::Arc;
 /// the `CcLane` numbers: 0..127, 128 pitch bend, 129 pressure).
 pub const LANE_VEL: u8 = 255;
 
+/// How long a note sounds when it is heard while editing (ms).
+pub const AUDITION_MS: u32 = 300;
+
 pub(super) const HEADER_H: f32 = 30.0;
 pub(super) const QSTRIP_H: f32 = 28.0;
 pub(super) const RULER_H: f32 = 22.0;
@@ -162,6 +165,10 @@ pub enum Hw {
     Triplet,
     Snap,
     Draw,
+    /// Hear notes while drawing and moving them.
+    Hear,
+    /// Step input from the MIDI keyboard.
+    Step,
     Follow,
     QToggle,
     AddLane,
@@ -206,6 +213,8 @@ pub(super) enum Drag {
         /// Shift+click without a move takes it out again).
         shift: bool,
         was_sel: bool,
+        /// The pitch change last heard.
+        heard: i32,
     },
     /// A note edge (`right`, or the start) with the selection.
     Resize {
@@ -314,6 +323,12 @@ pub struct EditView {
     seed: u64,
     /// The last playhead x the overlay drew (for `overlay_look`).
     pub(super) last_head: Option<i32>,
+    /// Hear notes while drawing and moving them (on at the start).
+    pub(super) hear: bool,
+    /// Step input (on: the cursor, the keys held).
+    pub(super) step: Option<midiedit::StepInput>,
+    /// The clip step input writes in.
+    step_clip: Option<u32>,
 }
 
 impl Default for EditView {
@@ -349,6 +364,9 @@ impl EditView {
             want_draw: false,
             seed: 0x5eed,
             last_head: None,
+            hear: true,
+            step: None,
+            step_clip: None,
         }
     }
 
@@ -548,6 +566,8 @@ impl EditView {
         put(&mut v, &mut x, Hw::Snap, 52.0);
         x += 8.0;
         put(&mut v, &mut x, Hw::Draw, 52.0);
+        put(&mut v, &mut x, Hw::Hear, 50.0);
+        put(&mut v, &mut x, Hw::Step, 50.0);
         put(&mut v, &mut x, Hw::Ghosts, 64.0);
         put(&mut v, &mut x, Hw::Follow, 64.0);
         put(&mut v, &mut x, Hw::QToggle, 74.0);
@@ -651,14 +671,23 @@ impl EditView {
 
     /// Send a changed clip as one Op (nothing when it did not change).
     pub(super) fn commit(&mut self, mut c: Clip, ctx: &Ctx, out: &mut Vec<Action>) {
-        if let ClipData::Midi { len, takes } = &mut c.data {
+        if let ClipData::Midi { len, takes, looped } = &mut c.data {
             // The clip grows to the bar line after its last note.
             let end = takes
                 .get(c.take.min(takes.len().saturating_sub(1)))
                 .map(|t| t.notes.iter().fold(0.0f64, |a, n| a.max(n.end())))
                 .unwrap_or(0.0);
-            if end > *len + 1e-9 {
-                *len = ctx.tm.next_bar_line(c.start + end) - c.start;
+            match looped {
+                // A looped clip: its source grows; the repeats follow.
+                Some(src) if end > *src + 1e-9 => {
+                    *src = ctx.tm.next_bar_line(c.start + end) - c.start;
+                    *len = len.max(*src);
+                }
+                Some(_) => {}
+                None if end > *len + 1e-9 => {
+                    *len = ctx.tm.next_bar_line(c.start + end) - c.start;
+                }
+                None => {}
             }
         }
         let base = self.project_clip(ctx).map(|(_, c)| c.clone());
@@ -705,13 +734,151 @@ impl EditView {
         true
     }
 
-    fn audition(&self, key: u8, on: bool, out: &mut Vec<Action>) {
+    /// Hear a note drawn, moved or chosen: a short note on the track's
+    /// instrument (nothing when hearing is off).
+    pub(super) fn audition(&self, key: u8, on: bool, out: &mut Vec<Action>) {
+        if !on || !self.hear {
+            return;
+        }
+        out.push(Action::Send(ToEngine::Note {
+            key: key & 127,
+            vel: self.last_vel.max(1),
+            ms: AUDITION_MS,
+        }));
+    }
+
+    /// A key of the piano at the left: it sounds while it is held.
+    fn piano_key(&self, key: u8, on: bool, out: &mut Vec<Action>) {
         let data = if on {
             [0x90, key & 127, self.last_vel.max(1)]
         } else {
             [0x80, key & 127, 0]
         };
         out.push(Action::Send(ToEngine::Midi { data }));
+    }
+
+    fn toggle_hear(&mut self, out: &mut Vec<Action>) {
+        self.hear = !self.hear;
+        out.push(Action::Say(
+            if self.hear {
+                "Notes sound while you draw and move them"
+            } else {
+                "Notes are silent while you draw and move them"
+            }
+            .into(),
+        ));
+    }
+
+    /// Step input on (the cursor at the play position, on the grid, or
+    /// after the selected notes) or off.
+    pub(super) fn toggle_step(&mut self, ctx: &Ctx, out: &mut Vec<Action>) {
+        if self.step.is_some() {
+            self.step_off(out);
+            out.push(Action::Say("Step input off".into()));
+            return;
+        }
+        let Some(c) = self.clip(ctx).cloned() else {
+            return;
+        };
+        if !c.is_midi() {
+            out.push(Action::Say("Step input writes in MIDI clips".into()));
+            return;
+        }
+        let after_sel = self
+            .take(ctx)
+            .and_then(|t| self.sel.iter().map(|&i| t.notes[i].end()).reduce(f64::max));
+        let at = match after_sel {
+            Some(e) => e,
+            None => (self.snap(ctx, ctx.status.beat, false) - c.start).max(0.0),
+        };
+        self.step = Some(midiedit::StepInput::new(at));
+        self.step_clip = Some(c.id);
+        out.push(Action::Send(ToEngine::StepInput { on: true }));
+        out.push(Action::Say(
+            "Step input: play notes or chords, 0 rests, Left/Right move the cursor, Insert ends"
+                .into(),
+        ));
+    }
+
+    fn step_off(&mut self, out: &mut Vec<Action>) {
+        if self.step.take().is_some() {
+            out.push(Action::Send(ToEngine::StepInput { on: false }));
+        }
+        self.step_clip = None;
+    }
+
+    /// Notes from the keyboard while step input is on.
+    fn step_notes(&mut self, notes: &[(u8, u8)], ctx: &Ctx, out: &mut Vec<Action>) {
+        if self.step.is_none() || self.clip(ctx).map(|c| c.id) != self.step_clip {
+            self.step_off(out);
+            return;
+        }
+        let grid = self.grid(ctx);
+        let mut add: Vec<Note> = Vec::new();
+        if let Some(st) = self.step.as_mut() {
+            for &(k, v) in notes {
+                if let Some(n) = st.note(k, v, grid) {
+                    add.extend(n);
+                }
+            }
+        }
+        if add.is_empty() {
+            return;
+        }
+        self.last_vel = add[0].3;
+        self.edit_take(ctx, out, |t, _| Some(add_notes(t, &add)), false);
+        self.reveal_cursor(ctx);
+        out.push(Action::Redraw);
+    }
+
+    /// Scroll so the step cursor shows.
+    fn reveal_cursor(&mut self, ctx: &Ctx) {
+        let (Some(st), Some(c)) = (self.step.as_ref(), self.clip(ctx)) else {
+            return;
+        };
+        let x = self.x_of(c.start + st.cursor);
+        let roll = self.geo.roll;
+        if x > roll.right() - 40.0 || x < roll.x {
+            self.scroll_b = c.start + st.cursor - (roll.w * 0.25 / self.ppb) as f64;
+        }
+    }
+
+    /// Fit the view to the selected notes (all of them with none).
+    fn zoom_selection(&mut self, ctx: &Ctx) {
+        let Some(c) = self.clip(ctx).cloned() else {
+            return;
+        };
+        let Some(t) = c.midi() else {
+            self.fit(&c, ctx);
+            return;
+        };
+        let idx: Vec<usize> = if self.sel.is_empty() {
+            (0..t.notes.len()).collect()
+        } else {
+            self.sel.clone()
+        };
+        if idx.is_empty() {
+            self.fit(&c, ctx);
+            return;
+        }
+        let a = idx.iter().map(|&i| t.notes[i].0).fold(f64::MAX, f64::min);
+        let e = idx
+            .iter()
+            .map(|&i| t.notes[i].end())
+            .fold(f64::MIN, f64::max);
+        let (lo, hi) = idx.iter().fold((127u8, 0u8), |(l, h), &i| {
+            (l.min(t.notes[i].2), h.max(t.notes[i].2))
+        });
+        let roll = self.geo.roll;
+        let len = (e - a).max(0.25);
+        let margin = len * 0.08;
+        self.scroll_b = c.start + a - margin;
+        self.ppb = ((roll.w as f64 / (len + 2.0 * margin)) as f32).clamp(2.0, 400.0);
+        let span = (hi - lo) as f32 + 5.0;
+        self.row_h = (roll.h / span).clamp(7.0, 28.0);
+        let mid = (lo as f32 + hi as f32) / 2.0;
+        self.scroll_rows = 127.0 - mid - roll.h / self.row_h / 2.0;
+        self.clamp_rows();
     }
 
     fn set_take(&mut self, ctx: &Ctx, d: i32, out: &mut Vec<Action>) {
@@ -828,6 +995,8 @@ impl EditView {
             }
             Hw::Snap => self.ui(out, UiChange::Snap(!ctx.ui.snap)),
             Hw::Draw => self.draw_mode = !self.draw_mode,
+            Hw::Hear => self.toggle_hear(out),
+            Hw::Step => self.toggle_step(ctx, out),
             Hw::Follow => self.follow = !self.follow,
             Hw::QToggle => self.qstrip = !self.qstrip,
             Hw::AddLane => self.add_lane(None),
@@ -995,7 +1164,20 @@ impl View for EditView {
             ("Alt+Left / Right", "Shorter, longer"),
             ("Ctrl+Up / Down", "Velocity"),
             ("1 to 7", "Grid"),
+            ("Insert", "Step input on or off (0 rest)"),
+            ("A", "Hear notes on or off"),
+            ("+ / - / Shift+Z", "Zoom, to the selection"),
         ]
+    }
+
+    fn notes_in(&mut self, notes: &[(u8, u8)], ctx: &Ctx, out: &mut Vec<Action>) {
+        self.step_notes(notes, ctx, out);
+    }
+
+    fn shown(&mut self, on: bool, _ctx: &Ctx, out: &mut Vec<Action>) {
+        if !on {
+            self.step_off(out);
+        }
     }
 }
 
@@ -1133,7 +1315,7 @@ impl EditView {
         if g.keys.contains(x, y) {
             let key = self.key_at(y);
             if button == 1 {
-                self.audition(key, true, out);
+                self.piano_key(key, true, out);
                 self.drag = Some(Drag::Piano { key });
                 // Select every note of the key (Shift adds).
                 if let Some(t) = clip.midi() {
@@ -1232,6 +1414,7 @@ impl EditView {
                         hit: i,
                         shift: m.mods.shift,
                         was_sel,
+                        heard: 0,
                     });
                 } else if zone == Zone::Body {
                     // Double click on a note deletes it.
@@ -1460,8 +1643,8 @@ impl EditView {
             Drag::Piano { key } => {
                 let k = self.key_at(y);
                 if k != *key {
-                    self.audition(*key, false, out);
-                    self.audition(k, true, out);
+                    self.piano_key(*key, false, out);
+                    self.piano_key(k, true, out);
                     *key = k;
                 }
             }
@@ -1508,6 +1691,8 @@ impl EditView {
                 anchor,
                 copy,
                 moved,
+                hit,
+                heard,
                 ..
             } => {
                 if !*moved && (x - *x0).abs() < 3.0 && (y - *y0).abs() < 3.0 {
@@ -1531,6 +1716,14 @@ impl EditView {
                 } else {
                     None
                 };
+                if dk != *heard {
+                    // A new pitch: hear it.
+                    *heard = dk;
+                    if let Some(n) = base.midi().and_then(|t| t.notes.get(*hit)) {
+                        let k = (n.2 as i32 + dk).clamp(0, 127) as u8;
+                        self.audition(k, true, out);
+                    }
+                }
                 if let Some(t) = c.midi_mut() {
                     let mut idx = sel.clone();
                     if *copy {
@@ -1610,7 +1803,7 @@ impl EditView {
         let d = self.drag.take();
         let preview = self.preview.take();
         match d {
-            Some(Drag::Piano { key }) => self.audition(key, false, out),
+            Some(Drag::Piano { key }) => self.piano_key(key, false, out),
             Some(Drag::Move {
                 moved,
                 hit,
@@ -1661,6 +1854,52 @@ impl EditView {
 
     fn midi_key(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
         let ch = k.ch().map(|c| c.to_ascii_lowercase());
+        // Step input: Insert on and off, 0 a rest, the arrows move the
+        // cursor when no note is selected, Escape ends it.
+        let plain = !k.ctrl && !k.alt;
+        if plain && k.key == Some(Key::Insert) {
+            self.toggle_step(ctx, out);
+            return true;
+        }
+        if self.step.is_some() && plain {
+            let grid = self.grid(ctx);
+            let base0 = char::from_u32(k.base).filter(|c| c.is_ascii_digit());
+            match (k.key, base0.or(k.ch())) {
+                (None, Some('0')) => {
+                    if let Some(st) = self.step.as_mut() {
+                        st.rest(grid);
+                    }
+                    self.reveal_cursor(ctx);
+                    return true;
+                }
+                (Some(Key::Left), _) | (Some(Key::Right), _) if self.sel.is_empty() => {
+                    let d = if k.key == Some(Key::Left) {
+                        -grid
+                    } else {
+                        grid
+                    };
+                    if let Some(st) = self.step.as_mut() {
+                        st.rest(d);
+                    }
+                    self.reveal_cursor(ctx);
+                    return true;
+                }
+                (Some(Key::Escape), _) => {
+                    self.step_off(out);
+                    out.push(Action::Say("Step input off".into()));
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if plain && !k.shift && ch == Some('a') {
+            self.toggle_hear(out);
+            return true;
+        }
+        if plain && k.shift && ch == Some('z') {
+            self.zoom_selection(ctx);
+            return true;
+        }
         let base = char::from_u32(k.base).filter(|c| c.is_ascii_graphic());
         let grid = self.grid(ctx);
         let bar = ctx.tm.bar_len(ctx.status.beat.max(0.0));
@@ -1706,7 +1945,8 @@ impl EditView {
                     )
                 }
                 Key::Left | Key::Right => {
-                    if !has_sel {
+                    // Ctrl+Left/Right: the instrument's presets (the frame).
+                    if !has_sel || k.ctrl {
                         return false;
                     }
                     let d = if key == Key::Left { -1.0 } else { 1.0 };

@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.36.0 (2026-12-21)
+
+- NIRUDAW 1.0.3: instruments, presets and effects on every track, a
+  hardware check, and the items moved from 1.0.2.
+- Track headers in Record: the instrument (click opens its window, right
+  click or Ctrl+click swaps it), the preset `◀ name ▶` (the arrows and the
+  wheel step; click the name for a searchable list with favorites and
+  recent presets, shared with the plugin windows) and `FX n` (a dot when a
+  plugin is bypassed). Audio tracks and busses show the FX button.
+- The FX panel slides out at the left: the instrument, then the effects,
+  with bypass, OPEN, remove, drag to reorder, `+ ADD EFFECT`, and RENDER,
+  FREEZE and UNFREEZE.
+- Keys: `F` opens the selected track's instrument (an audio track's first
+  effect), `Shift+F` the FX panel, `Ctrl+Left` and `Ctrl+Right` step
+  presets; PREVIOUS PRESET and NEXT PRESET can be learned on a controller.
+  `W` goes to the start (as `Home`). `F3` is the Mix view in Live too;
+  panic is `Ctrl+Escape`, the FCB1010's pedal 9 in Live (19 elsewhere) or a
+  learned button. `Shift+N` renames a clip, `Shift+Z` zooms to the
+  selection in Record and Edit, `+` and `-` zoom in Edit.
+- A preset change is one undo step, saved in the project, and writes no
+  automation. Plugin windows: one per plugin, toggled, kept above NIRUDAW,
+  open across view changes, at the position they had on that screen setup.
+- A new track picks the instrument and then its preset in one flow.
+- Render or freeze a track to audio: a new audio track takes over the
+  fader, pan, sends and their automation; the source is muted (freeze also
+  bypasses its plugins). Unfreeze brings it back. One undo step each.
+- Repeat a MIDI clip with the loop mark at its top right corner; the
+  repeats play the clip's notes and are drawn dimmed. A right click on an
+  empty instrument lane offers NEW MIDI CLIP. New MIDI clips are named
+  after the track and take ("SYNTH T2").
+- Edit: HEAR (on at the start, `A`) plays a short note when you draw, move
+  or pick one; STEP (`Insert`) writes notes and chords from a MIDI keyboard
+  at a cursor that moves one grid step, `0` is a rest.
+- Settings, DEVICE, TEST: a tone on one output at a time (-24 dBFS by
+  default), live meters on every input, the latency measurement, and the
+  MIDI inputs with an activity lamp, naming the MPK mini 3, nanoKONTROL2,
+  NIRUX nanoKONTROL2 and FCB1010. The first start (no `devices.json`)
+  offers the test after the device pick; never with `NIRUDAW_AUDIO` set.
+- Not in this release: macro knobs per FX slot in Mix (the engine has no
+  message to set a plugin parameter from the window yet; moved to 1.1).
+
 ## 0.35.0 (2026-12-21)
 
 - NIRUDAW 1.0.2: recording, keys and controllers.

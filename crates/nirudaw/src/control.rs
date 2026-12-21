@@ -145,6 +145,42 @@ pub struct Measure {
     input: usize,
 }
 
+/// The hardware test page's link to the audio thread (atomics only).
+pub struct Tester {
+    /// The input meters run.
+    pub on: std::sync::atomic::AtomicBool,
+    /// 0: no tone; 1 + the output (0 main L, 1 main R, 2 cue L).
+    pub tone: std::sync::atomic::AtomicU32,
+    /// The tone's gain (f32 bits).
+    pub gain: std::sync::atomic::AtomicU32,
+    /// The peak of every input since the engine last read it (f32 bits of
+    /// a value >= 0, so a larger value has larger bits).
+    pub peaks: [std::sync::atomic::AtomicU32; 64],
+}
+
+impl Tester {
+    fn new() -> std::sync::Arc<Tester> {
+        std::sync::Arc::new(Tester {
+            on: Default::default(),
+            tone: Default::default(),
+            gain: Default::default(),
+            peaks: std::array::from_fn(|_| Default::default()),
+        })
+    }
+
+    /// Read and clear the input peaks.
+    fn take_peaks(&self, n: usize) -> Vec<f32> {
+        self.peaks
+            .iter()
+            .take(n.min(64))
+            .map(|p| f32::from_bits(p.swap(0, Ordering::Relaxed)))
+            .collect()
+    }
+}
+
+/// The test tone's pitch.
+const TEST_TONE_HZ: f32 = 440.0;
+
 /// The device callback: the engine's `Rt`, and a latency measurement when
 /// one runs (it then owns the outputs).
 struct EngineSource {
@@ -152,6 +188,9 @@ struct EngineSource {
     meas: Rx<Box<Measure>>,
     back: Tx<Box<Measure>>,
     cur: Option<Box<Measure>>,
+    test: std::sync::Arc<Tester>,
+    phase: f32,
+    rate: f32,
 }
 
 impl MultiSource for EngineSource {
@@ -159,6 +198,35 @@ impl MultiSource for EngineSource {
         let [a, b, c, d] = outputs;
         self.rt
             .process(inputs, [&mut *a, &mut *b, &mut *c, &mut *d]);
+        if self.test.on.load(Ordering::Relaxed) {
+            for (i, x) in inputs.iter().enumerate().take(64) {
+                let peak = x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+                if peak.is_finite() {
+                    self.test.peaks[i].fetch_max(peak.to_bits(), Ordering::Relaxed);
+                }
+            }
+        }
+        let tone = self.test.tone.load(Ordering::Relaxed);
+        if tone > 0 {
+            // The test tone owns the outputs: one sine, nothing else.
+            let g = f32::from_bits(self.test.gain.load(Ordering::Relaxed));
+            for o in [&mut *a, &mut *b, &mut *c, &mut *d] {
+                o.fill(0.0);
+            }
+            let out: &mut [f32] = match tone {
+                1 => &mut *a,
+                2 => &mut *b,
+                _ => &mut *c,
+            };
+            let step = TEST_TONE_HZ / self.rate.max(1.0);
+            for v in out.iter_mut() {
+                *v = g * (self.phase * std::f32::consts::TAU).sin();
+                self.phase += step;
+                if self.phase >= 1.0 {
+                    self.phase -= 1.0;
+                }
+            }
+        }
         if self.cur.is_none() {
             self.cur = self.meas.pop();
         }
@@ -443,7 +511,37 @@ pub struct Engine {
     edits: Vec<niruaudio::shared::Edit>,
     /// When the engine started (the writer's clock).
     epoch: Instant,
+    /// The UI's main window and screen setup (plugin windows).
+    ui_xid: Option<u32>,
+    ui_setup: String,
+    /// Where each open plugin window will say it was: slot -> (slug, its
+    /// last position).
+    editor_pos: HashMap<u32, (String, crate::plugins::LastPos)>,
+    /// The open plugin windows the clients were told about.
+    editors_sent: Vec<u32>,
+    /// Step input: notes played go to the UI.
+    step_input: bool,
+    notes_out: Vec<(u8, u8)>,
+    /// Short notes to end (`ToEngine::Note`): when, the key.
+    note_offs: Vec<(Instant, u8)>,
+    /// The hardware test page.
+    tester: std::sync::Arc<Tester>,
+    test_sent: Instant,
+    /// The test tone's device output and the cue pair to restore.
+    tone: Option<(u32, Option<(u32, u32)>)>,
+    /// MIDI messages seen per input port slot.
+    port_counts: Vec<u64>,
+    /// Renders running (`ToEngine::Render`).
+    renders: Vec<mpsc::Receiver<Rendered>>,
     quit: bool,
+}
+
+/// A track rendered to a file (`ToEngine::Render`).
+struct Rendered {
+    track: u32,
+    freeze: bool,
+    /// The file (relative to the project) and its frames, or why not.
+    result: Result<(String, u64), String>,
 }
 
 impl Engine {
@@ -507,6 +605,18 @@ impl Engine {
             auto: Writer::default(),
             edits: Vec::new(),
             epoch: Instant::now(),
+            ui_xid: None,
+            ui_setup: String::new(),
+            editor_pos: HashMap::new(),
+            editors_sent: Vec::new(),
+            step_input: false,
+            notes_out: Vec::new(),
+            note_offs: Vec::new(),
+            tester: Tester::new(),
+            test_sent: Instant::now(),
+            tone: None,
+            port_counts: vec![0; niruio::midi::MAX_SLOTS],
+            renders: Vec::new(),
             quit: false,
         };
         let last = e.profiles.last.clone();
@@ -689,6 +799,9 @@ impl Engine {
             meas: meas_rx,
             back: back_tx,
             cur: None,
+            test: self.tester.clone(),
+            phase: 0.0,
+            rate: rate as f32,
         };
         let o = MultiOptions {
             rate,
@@ -704,8 +817,19 @@ impl Engine {
         FromEngine::Devices {
             list: list.iter().map(devices::info).collect(),
             current: self.audio.device.as_ref().map(devices::info),
-            first_start: self.profiles.first_start(),
+            first_start: self.first_start(),
         }
+    }
+
+    /// No device was ever chosen and none is forced by the environment
+    /// (`NIRUDAW_AUDIO`, tests and scripts): the UI shows the first-start
+    /// steps.
+    /// No devices.json yet: the UI guides the device pick. Never with
+    /// NIRUDAW_AUDIO set (tests, scripts), unless NIRUDAW_FIRST_START=1
+    /// asks for it (to try the guide).
+    fn first_start(&self) -> bool {
+        let forced = std::env::var("NIRUDAW_FIRST_START").is_ok_and(|v| v == "1");
+        self.profiles.first_start() && (forced || std::env::var_os("NIRUDAW_AUDIO").is_none())
     }
 
     fn remember_profile(&mut self) {
@@ -1477,7 +1601,14 @@ impl Engine {
                     .and_then(|old| stack_take(old, &clip))
                 {
                     Some(c) => Op::SetClip { clip: c },
-                    None => Op::AddClip { track, clip },
+                    None => {
+                        // Named after the track and the take: "SYNTH T2".
+                        let mut clip = clip;
+                        if let Some(t) = self.project.track(track) {
+                            clip.name = next_take_name(t);
+                        }
+                        Op::AddClip { track, clip }
+                    }
                 },
                 other => other,
             })
@@ -1617,6 +1748,16 @@ impl Engine {
     }
 
     fn midi_event(&mut self, data: [u8; 3], sample: i64, playing: bool, port: u16, t_ns: u64) {
+        if let Some(n) = self.port_counts.get_mut(port as usize) {
+            *n += 1;
+        }
+        if self.step_input && port != u16::MAX {
+            match data[0] & 0xf0 {
+                0x90 if data[2] > 0 => self.notes_out.push((data[1] & 127, data[2])),
+                0x80 | 0x90 => self.notes_out.push((data[1] & 127, 0)),
+                _ => {}
+            }
+        }
         if port != u16::MAX {
             let name = self
                 .port_names
@@ -1935,6 +2076,7 @@ impl Engine {
             mute: false,
             take: 0,
             data: ClipData::Midi {
+                looped: None,
                 len,
                 takes: vec![take],
             },
@@ -2488,7 +2630,39 @@ impl Engine {
                 self.send_input_track();
             }
             ToEngine::Panic => self.host.send(Cmd::Panic),
-            ToEngine::OpenEditor { slot } => self.open_editor(slot),
+            ToEngine::OpenEditor { slot, toggle } => {
+                if toggle && self.editors.get(&slot).is_some_and(|e| !e.closed()) {
+                    self.close_editor(slot);
+                } else {
+                    self.open_editor(slot);
+                }
+            }
+            ToEngine::UiWindow { xid, setup } => {
+                self.ui_xid = (xid != 0).then_some(xid);
+                self.ui_setup = setup;
+            }
+            ToEngine::Preset { slot, name } => self.set_preset(slot, &name),
+            ToEngine::Note { key, vel, ms } => {
+                let key = key & 127;
+                self.host.send(Cmd::Midi([0x90, key, vel.clamp(1, 127)]));
+                let ms = ms.clamp(20, 4000) as u64;
+                self.note_offs
+                    .push((Instant::now() + Duration::from_millis(ms), key));
+            }
+            ToEngine::StepInput { on } => {
+                self.step_input = on;
+                self.notes_out.clear();
+            }
+            ToEngine::Render { track, freeze } => self.render_track(track, freeze),
+            ToEngine::Unfreeze { track } => self.unfreeze(track),
+            ToEngine::Test { on } => {
+                self.tester.on.store(on, Ordering::Relaxed);
+                if !on {
+                    self.test_tone(None, -18.0);
+                }
+                self.test_sent = Instant::now() - Duration::from_secs(1);
+            }
+            ToEngine::TestTone { out, level_db } => self.test_tone(out, level_db),
             ToEngine::CaptureMidi => self.capture_midi(),
             ToEngine::Midi { data } => self.host.send(Cmd::Midi(data)),
             ToEngine::Touch { slot, param, on } => {
@@ -2543,7 +2717,7 @@ impl Engine {
             ToEngine::Devices => {
                 let (tx, rx) = mpsc::channel();
                 let current = self.audio.device.as_ref().map(devices::info);
-                let first = self.profiles.first_start();
+                let first = self.first_start();
                 std::thread::spawn(move || {
                     let list = devices::list();
                     let _ = tx.send(FromEngine::Devices {
@@ -2684,8 +2858,263 @@ impl Engine {
             .map(|t| t.name.clone())
             .unwrap_or_else(|| "MASTER".into());
         let title = format!("{track}: {}", info.entry.name);
-        let h = EditorHandle::open(info.entry, info.shared.clone(), title);
+        let slug = info.entry.slug.to_string();
+        let last = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let place = crate::plugins::Place {
+            transient_for: self.ui_xid,
+            pos: self
+                .settings
+                .editors
+                .get(&self.ui_setup)
+                .and_then(|m| m.get(&slug))
+                .copied(),
+            last: Some(last.clone()),
+        };
+        let h = EditorHandle::open(info.entry, info.shared.clone(), title, place);
         self.editors.insert(slot, h);
+        self.editor_pos.insert(slot, (slug, last));
+    }
+
+    fn close_editor(&mut self, slot: u32) {
+        // Dropping the handle closes the window (and waits for it).
+        self.editors.remove(&slot);
+        self.editors_tick();
+    }
+
+    /// Plugin windows that closed: remember where they were (per screen
+    /// setup), and tell the clients which are open.
+    fn editors_tick(&mut self) {
+        self.editors.retain(|_, e| !e.closed());
+        let gone: Vec<u32> = self
+            .editor_pos
+            .keys()
+            .filter(|s| !self.editors.contains_key(s))
+            .copied()
+            .collect();
+        let mut save = false;
+        for s in gone {
+            if let Some((slug, last)) = self.editor_pos.remove(&s) {
+                if let Some(p) = last.lock().ok().and_then(|l| *l) {
+                    self.settings
+                        .editors
+                        .entry(self.ui_setup.clone())
+                        .or_default()
+                        .insert(slug, p);
+                    save = true;
+                }
+            }
+        }
+        if save {
+            if let Err(e) = self.settings.save() {
+                self.message(&format!("settings.json: {e}"), true);
+            }
+        }
+        let mut open: Vec<u32> = self.editors.keys().copied().collect();
+        open.sort_unstable();
+        if open != self.editors_sent {
+            self.editors_sent = open.clone();
+            self.broadcast(&FromEngine::Editors { open });
+        }
+    }
+
+    /// Choose preset `name` for `slot`: the plugin's state after it, as
+    /// one undo step; the running plugin follows at once.
+    fn set_preset(&mut self, slot: u32, name: &str) {
+        // The plugin's own edits so far count first.
+        self.flush_states();
+        let Some(s) = self.project.slot(slot).cloned() else {
+            return self.message("No such plugin", true);
+        };
+        let Some(e) = crate::plugins::find(&s.plugin) else {
+            return self.message("Unknown plugin", true);
+        };
+        let Some(state) = e.preset_state(&s.state, name) else {
+            return self.message(&format!("{}: no preset {name}", e.name), true);
+        };
+        let _ = niruaudio::browser::NameList::load(Some(niruaudio::browser::recent_path(e.slug)))
+            .push_front(name, niruaudio::browser::RECENT);
+        if self.apply(
+            Op::SetPreset {
+                id: slot,
+                name: name.to_string(),
+                state,
+            },
+            None,
+        ) {
+            self.need_sync = true;
+        }
+    }
+
+    /// The test tone on device output `out` (None: off).
+    fn test_tone(&mut self, out: Option<u32>, level_db: f32) {
+        let Some(o) = self.audio.out.as_ref() else {
+            self.tester.tone.store(0, Ordering::Relaxed);
+            return;
+        };
+        // Back to the cue outputs the profile has.
+        if let Some((prev, cue)) = self.tone.take() {
+            if prev > 1 {
+                o.set_cue(cue);
+            }
+        }
+        let Some(n) = out else {
+            self.tester.tone.store(0, Ordering::Relaxed);
+            return;
+        };
+        let to = match n {
+            0 | 1 => n + 1,
+            n => {
+                if !o.set_cue(Some((n, n))) {
+                    self.tester.tone.store(0, Ordering::Relaxed);
+                    return self.message("No such output", true);
+                }
+                3
+            }
+        };
+        let old_cue = self.audio.profile.as_ref().and_then(|p| p.cue);
+        self.tone = Some((n, old_cue));
+        let g = 10f32.powf(level_db.clamp(-60.0, -6.0) / 20.0);
+        self.tester.gain.store(g.to_bits(), Ordering::Relaxed);
+        self.stop();
+        self.tester.tone.store(to, Ordering::Relaxed);
+    }
+
+    fn test_tick(&mut self) {
+        if !self.tester.on.load(Ordering::Relaxed)
+            || self.test_sent.elapsed() < Duration::from_millis(66)
+        {
+            return;
+        }
+        self.test_sent = Instant::now();
+        let (ins, outs) = self
+            .audio
+            .out
+            .as_ref()
+            .map(|o| (o.inputs().len(), o.outputs().len() as u32))
+            .unwrap_or((0, 0));
+        let midi = self
+            .port_names
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| !n.is_empty())
+            .map(|(i, n)| (n.clone(), self.port_counts.get(i).copied().unwrap_or(0)))
+            .collect();
+        let test = TestInfo {
+            inputs: self.tester.take_peaks(ins),
+            outputs: outs,
+            tone: self.tone.map(|t| t.0),
+            midi,
+        };
+        self.broadcast(&FromEngine::Test { test });
+    }
+
+    /// Render track `track` to a new audio track on a worker thread (the
+    /// live sound plays on); `freeze` puts the source to sleep.
+    fn render_track(&mut self, track: u32, freeze: bool) {
+        let Some(t) = self.project.track(track).cloned() else {
+            return self.message("No such track", true);
+        };
+        if t.kind == TrackKind::Bus {
+            return self.message("A bus is not rendered (render the tracks)", true);
+        }
+        if t.frozen.is_some() {
+            return self.message(&format!("{} is frozen already", t.name), true);
+        }
+        if !t.clips.iter().any(|c| !c.mute) {
+            return self.message(&format!("{} has nothing to render", t.name), true);
+        }
+        self.flush_states();
+        let (mut p, dir) = (self.project.clone(), self.dir.clone());
+        p.sample_rate = self.audio.rate();
+        let (tx, rx) = mpsc::channel();
+        let (ptx, prx) = mpsc::channel();
+        let what = if freeze { "Freeze" } else { "Render" };
+        std::thread::Builder::new()
+            .name("nirudaw-render".into())
+            .spawn(move || {
+                let mut last = Instant::now();
+                let mut progress = |f: f32| {
+                    if last.elapsed() > Duration::from_millis(100) {
+                        last = Instant::now();
+                        let _ = ptx.send(FromEngine::Progress {
+                            what: what.into(),
+                            done: f.min(0.999),
+                        });
+                    }
+                };
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    crate::export::render_track(&p, &dir, track, &mut progress)
+                }))
+                .unwrap_or_else(|_| Err("the render failed".into()));
+                let _ = ptx.send(FromEngine::Progress {
+                    what: what.into(),
+                    done: 1.0,
+                });
+                let _ = tx.send(Rendered {
+                    track,
+                    freeze,
+                    result,
+                });
+            })
+            .ok();
+        self.workers.push(prx);
+        self.renders.push(rx);
+        self.message(&format!("{what}: {} ...", t.name), false);
+    }
+
+    fn renders_tick(&mut self) {
+        let mut done = Vec::new();
+        self.renders.retain(|rx| match rx.try_recv() {
+            Ok(r) => {
+                done.push(r);
+                false
+            }
+            Err(mpsc::TryRecvError::Empty) => true,
+            Err(mpsc::TryRecvError::Disconnected) => false,
+        });
+        for r in done {
+            match r.result {
+                Ok((file, frames)) => self.rendered(r.track, r.freeze, file, frames),
+                Err(e) => self.message(&format!("Render: {e}"), true),
+            }
+        }
+    }
+
+    /// A render is there: the new audio track (one undo step with what
+    /// happens to the source).
+    fn rendered(&mut self, track: u32, freeze: bool, file: String, frames: u64) {
+        let Some(t) = self.project.track(track).cloned() else {
+            return;
+        };
+        if let Some(l) = &self.mirror.leader {
+            l.media(&file);
+        }
+        self.broadcast(&FromEngine::Media { file: file.clone() });
+        let ops = render_ops(&self.project, &t, freeze, file, frames);
+        let name = t.name.clone();
+        if self.apply(Op::Batch { ops }, None) {
+            self.message(
+                &if freeze {
+                    format!("{name} frozen: its render plays, its plugins sleep")
+                } else {
+                    format!("{name} rendered to a new audio track (the source is muted)")
+                },
+                false,
+            );
+        }
+    }
+
+    fn unfreeze(&mut self, track: u32) {
+        let Some(t) = self.project.track(track).cloned() else {
+            return;
+        };
+        let Some(fz) = t.frozen.clone() else {
+            return self.message(&format!("{} is not frozen", t.name), true);
+        };
+        let ops = unfreeze_ops(&self.project, &t, &fz);
+        if self.apply(Op::Batch { ops }, None) {
+            self.message(&format!("{} thawed", t.name), false);
+        }
     }
 
     fn import(&mut self, path: &Path, track: u32, beat: f64) {
@@ -3009,7 +3438,29 @@ impl Engine {
         for m in out {
             self.broadcast(&m);
         }
-        self.editors.retain(|_, e| !e.closed());
+        self.editors_tick();
+        self.renders_tick();
+        self.test_tick();
+        // Short notes that are over.
+        if !self.note_offs.is_empty() {
+            let now = Instant::now();
+            let mut offs = Vec::new();
+            self.note_offs.retain(|(t, k)| {
+                if *t <= now {
+                    offs.push(*k);
+                    false
+                } else {
+                    true
+                }
+            });
+            for k in offs {
+                self.host.send(Cmd::Midi([0x80, k, 0]));
+            }
+        }
+        if !self.notes_out.is_empty() {
+            let notes = std::mem::take(&mut self.notes_out);
+            self.broadcast(&FromEngine::NotesIn { notes });
+        }
         self.children
             .retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
         // Autosave a while after the first unsaved change.
@@ -3164,6 +3615,124 @@ fn audio_clip(
 
 /// `old` with the takes of `new` added on top (the new one chosen), when
 /// both are audio or both MIDI; None otherwise.
+/// The Ops that put a render of track `t` on a new audio track under it
+/// (the track's fader, pan, sends, output and their automation move
+/// along; the render is taken before them) and mute the source; a freeze
+/// also bypasses every plugin of the source and remembers how it was.
+pub fn render_ops(p: &Project, t: &Track, freeze: bool, file: String, frames: u64) -> Vec<Op> {
+    let new_id = p.next_id + 1;
+    let index = p.track_index(t.id).map(|i| i + 1);
+    let label = if freeze { "FROZEN" } else { "RENDER" };
+    let name = format!("{} {label}", t.name);
+    let mut ops = vec![
+        Op::AddTrack {
+            kind: TrackKind::Audio,
+            name: name.clone(),
+            plugin: None,
+            index,
+        },
+        Op::SetTrack {
+            id: new_id,
+            field: TrackField::Input(Input { audio: vec![0, 1] }),
+        },
+        Op::SetTrack {
+            id: new_id,
+            field: TrackField::Color(t.color),
+        },
+        Op::SetTrack {
+            id: new_id,
+            field: TrackField::Volume(t.volume_db),
+        },
+        Op::SetTrack {
+            id: new_id,
+            field: TrackField::Pan(t.pan),
+        },
+    ];
+    if t.output.is_some() {
+        ops.push(Op::SetTrack {
+            id: new_id,
+            field: TrackField::Output(t.output),
+        });
+    }
+    for s in &t.sends {
+        ops.push(Op::AddSend {
+            track: new_id,
+            to: s.to,
+            level_db: s.level_db,
+            pre: s.pre,
+        });
+    }
+    for l in t
+        .automation
+        .iter()
+        .filter(|l| matches!(l.target, Target::Volume | Target::Pan | Target::Send(_)))
+    {
+        ops.push(Op::SetLane {
+            track: new_id,
+            lane: l.clone(),
+        });
+    }
+    ops.push(Op::AddClip {
+        track: new_id,
+        clip: Clip {
+            id: 0,
+            start: 0.0,
+            name,
+            mute: false,
+            take: 0,
+            data: ClipData::Audio {
+                frames,
+                takes: vec![AudioTake { file, src: 0 }],
+                fade_in: 0,
+                fade_out: 0,
+                gain_db: 0.0,
+            },
+        },
+    });
+    ops.push(Op::SetTrack {
+        id: t.id,
+        field: TrackField::Mute(true),
+    });
+    if freeze {
+        let bypass: Vec<(u32, bool)> = t.slots().map(|s| (s.id, s.bypass)).collect();
+        for (id, _) in &bypass {
+            ops.push(Op::BypassSlot { id: *id, on: true });
+        }
+        ops.push(Op::SetTrack {
+            id: t.id,
+            field: TrackField::Frozen(Some(Frozen {
+                audio: new_id,
+                mute: t.mute,
+                bypass,
+            })),
+        });
+    }
+    ops
+}
+
+/// The Ops that thaw a frozen track: its render track goes, its mute
+/// and its plugins' bypass come back as they were.
+pub fn unfreeze_ops(p: &Project, t: &Track, fz: &Frozen) -> Vec<Op> {
+    let mut ops = Vec::new();
+    if p.track(fz.audio).is_some() {
+        ops.push(Op::RemoveTrack { id: fz.audio });
+    }
+    ops.push(Op::SetTrack {
+        id: t.id,
+        field: TrackField::Mute(fz.mute),
+    });
+    for (id, on) in &fz.bypass {
+        if p.slot(*id).is_some() {
+            ops.push(Op::BypassSlot { id: *id, on: *on });
+        }
+    }
+    ops.push(Op::SetTrack {
+        id: t.id,
+        field: TrackField::Frozen(None),
+    });
+    ops
+}
+
 fn stack_take(old: &Clip, new: &Clip) -> Option<Clip> {
     let mut c = old.clone();
     match (&mut c.data, &new.data) {
@@ -3179,7 +3748,12 @@ fn stack_take(old: &Clip, new: &Clip) -> Option<Clip> {
             takes.extend(nt.iter().cloned());
             c.take = takes.len().saturating_sub(1);
         }
-        (ClipData::Midi { len, takes }, ClipData::Midi { len: nl, takes: nt }) => {
+        (
+            ClipData::Midi { len, takes, .. },
+            ClipData::Midi {
+                len: nl, takes: nt, ..
+            },
+        ) => {
             *len = len.max(*nl);
             takes.extend(nt.iter().cloned());
             c.take = takes.len().saturating_sub(1);
@@ -3202,7 +3776,11 @@ fn midi_clip(tm: &TempoMap, r: &Recording, md: i64, take_each: bool) -> Option<C
         name: "rec".into(),
         mute: false,
         take: takes.len().saturating_sub(1),
-        data: ClipData::Midi { len, takes },
+        data: ClipData::Midi {
+            len,
+            takes,
+            looped: None,
+        },
     };
     if let (Some((ls, le)), false) = (r.loop_range, r.looped.is_empty()) {
         let (lb, eb) = (tm.sample_to_beat(ls as f64), tm.sample_to_beat(le as f64));
@@ -3614,6 +4192,7 @@ mod tests {
             mute: false,
             take: 0,
             data: ClipData::Midi {
+                looped: None,
                 len: 4.0,
                 takes: Vec::new(),
             },

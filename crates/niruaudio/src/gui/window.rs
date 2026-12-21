@@ -171,10 +171,57 @@ pub fn run_app(
     icon: Option<&[u32]>,
     stop: &AtomicBool,
 ) -> Result<(), String> {
+    run_app_placed(
+        spec,
+        info,
+        params,
+        factory,
+        shared,
+        title,
+        icon,
+        stop,
+        Placement::default(),
+    )
+}
+
+/// Where a window was when it closed (root pixels), shared with the
+/// thread that opened it.
+pub type LastPos = Arc<std::sync::Mutex<Option<(i32, i32)>>>;
+
+/// Where a plugin window of a host opens (NIRUDAW): kept above the host's
+/// window (`WM_TRANSIENT_FOR`), at a position (root pixels), and where it
+/// was when it closed (written to `last`).
+#[derive(Clone, Default)]
+pub struct Placement {
+    pub transient_for: Option<u32>,
+    pub pos: Option<(i32, i32)>,
+    pub last: Option<LastPos>,
+}
+
+/// `run_app` placed by a host.
+#[allow(clippy::too_many_arguments)]
+pub fn run_app_placed(
+    spec: EditorSpec,
+    info: &'static PluginInfo,
+    params: &'static [ParamInfo],
+    factory: &'static [&'static str],
+    shared: Arc<Shared>,
+    title: &str,
+    icon: Option<&[u32]>,
+    stop: &AtomicBool,
+    place: Placement,
+) -> Result<(), String> {
     let editor = Editor::new(spec, info, params, factory, shared, auto_scale());
-    let mut w = Window::create_toplevel(editor, title, info.slug, icon)?;
+    let mut w = Window::create_toplevel_placed(editor, title, info.slug, icon, &place)?;
     let requests = Requests::default();
     w.run(stop, &requests, None);
+    if let Some(last) = &place.last {
+        if let Some(p) = w.root_position() {
+            if let Ok(mut l) = last.lock() {
+                *l = Some(p);
+            }
+        }
+    }
     w.close();
     Ok(())
 }
@@ -518,11 +565,24 @@ impl Window {
     /// manager's close button and an optional icon (`_NET_WM_ICON`: width,
     /// height, then ARGB pixels). It fills whatever size it gets; with
     /// `app_window = "float"` it asks to float at its own size (a dialog).
-    fn create_toplevel(
+    /// Where the window is on the root (its top left corner, the frame
+    /// left out).
+    fn root_position(&self) -> Option<(i32, i32)> {
+        let t = self
+            .conn
+            .translate_coordinates(self.win, self.root, 0, 0)
+            .ok()?
+            .reply()
+            .ok()?;
+        Some((t.dst_x as i32, t.dst_y as i32))
+    }
+
+    fn create_toplevel_placed(
         mut editor: Editor,
         title: &str,
         class: &str,
         icon: Option<&[u32]>,
+        place: &Placement,
     ) -> Result<Window, String> {
         let root = {
             let (conn, screen) = RustConnection::connect(None).map_err(|e| format!("X11: {e}"))?;
@@ -620,6 +680,18 @@ impl Window {
         }
         w.refresh = refresh_rate(&w.conn, root);
         w.size_hints();
+        if let Some(parent) = place.transient_for {
+            let _ = w.conn.change_property32(
+                PropMode::REPLACE,
+                win,
+                AtomEnum::WM_TRANSIENT_FOR,
+                AtomEnum::WINDOW,
+                &[parent],
+            );
+        }
+        if let Some((x, y)) = place.pos {
+            w.place_at(x, y);
+        }
         // The editor fills the window from the start; the window manager's
         // size arrives as ConfigureNotify.
         let (iw, ih) = w.editor.size();
@@ -633,6 +705,47 @@ impl Window {
     /// minimum logical size at the smallest step) and the natural size at
     /// the preferred scale; no maximum, so a tiling window manager can
     /// give it any size.
+    /// Ask to be at (x, y) on the root (a host remembered it): the
+    /// position goes into the size hints as the user's choice, and the
+    /// window is moved there before it is mapped.
+    fn place_at(&self, x: i32, y: i32) {
+        let reply = self
+            .conn
+            .get_property(
+                false,
+                self.win,
+                AtomEnum::WM_NORMAL_HINTS,
+                AtomEnum::WM_SIZE_HINTS,
+                0,
+                18,
+            )
+            .ok()
+            .and_then(|c| c.reply().ok());
+        let mut hints = [0u32; 18];
+        if let Some(r) = reply {
+            if let Some(v) = r.value32() {
+                for (i, x) in v.take(18).enumerate() {
+                    hints[i] = x;
+                }
+            }
+        }
+        // USPosition (1) | PPosition (4).
+        hints[0] |= 1 | 4;
+        hints[1] = x as u32;
+        hints[2] = y as u32;
+        let _ = self.conn.change_property32(
+            PropMode::REPLACE,
+            self.win,
+            AtomEnum::WM_NORMAL_HINTS,
+            AtomEnum::WM_SIZE_HINTS,
+            &hints,
+        );
+        let _ = self.conn.configure_window(
+            self.win,
+            &x11rb::protocol::xproto::ConfigureWindowAux::new().x(x).y(y),
+        );
+    }
+
     fn size_hints(&self) {
         if !self.toplevel {
             return;
@@ -1604,7 +1717,14 @@ mod tests {
         };
         let shared = Arc::new(Shared::new(&P));
         let editor = Editor::new(spec, &INFO, &P, &[], shared, auto_scale());
-        Window::create_toplevel(editor, "niruaudio test", "niruaudio-test", None).expect("a window")
+        Window::create_toplevel_placed(
+            editor,
+            "niruaudio test",
+            "niruaudio-test",
+            None,
+            &Placement::default(),
+        )
+        .expect("a window")
     }
 
     fn pump(w: &mut Window) {

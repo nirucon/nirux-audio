@@ -261,6 +261,8 @@ impl EditView {
             Hw::Triplet => ("TRIPLET".into(), is_triplet(self.grid(ctx))),
             Hw::Snap => ("SNAP".into(), ui.snap),
             Hw::Draw => ("DRAW".into(), self.draw_mode),
+            Hw::Hear => ("HEAR".into(), self.hear),
+            Hw::Step => ("STEP".into(), self.step.is_some()),
             Hw::Follow => ("FOLLOW".into(), self.follow),
             Hw::QToggle => ("QUANTIZE".into(), self.qstrip),
             Hw::AddLane => ("+ LANE".into(), false),
@@ -829,6 +831,54 @@ impl EditView {
                 R::new(b.right() - 1.0, b.y, 1.0, b.h),
             ] {
                 fill(c, e, roll, pal.accent, 0.9);
+            }
+        }
+        // A looped clip: its repeats after the source, dimmed (they play
+        // the source's notes; edit the source).
+        if let (Some(src), crate::model::ClipData::Midi { len, .. }) = (clip.loop_len(), &clip.data)
+        {
+            let x = self.x_of(clip.start + src).floor();
+            let xe = self.x_of(clip.start + len);
+            if let Some(rr) = cut(R::new(x, roll.y, (xe - x).max(0.0), roll.h), roll) {
+                fill(c, rr, roll, pal.inset, 0.55);
+                fill(c, R::new(x, roll.y, 1.0, roll.h), roll, pal.accent, 0.8);
+                if rr.w > 60.0 {
+                    c.text(
+                        Face::Sans,
+                        9.0,
+                        x + 6.0,
+                        roll.y + 4.0,
+                        Align::Left,
+                        pal.accent,
+                        0.9,
+                        "LOOP: REPEATS OF THE SOURCE",
+                    );
+                }
+            }
+        }
+        // The step input cursor.
+        if let Some(st) = &self.step {
+            let x = self.x_of(clip.start + st.cursor).floor();
+            if x >= roll.x && x <= roll.right() {
+                fill(
+                    c,
+                    R::new(x - 1.0, roll.y, 3.0, roll.h),
+                    roll,
+                    pal.warn,
+                    0.85,
+                );
+                let w = 34.0;
+                c.rrect(R::new(x + 3.0, roll.y + 3.0, w, 14.0), 3.0, pal.warn, 0.9);
+                c.text(
+                    Face::Sans,
+                    8.5,
+                    x + 3.0 + w / 2.0,
+                    roll.y + 4.5,
+                    Align::Center,
+                    Rgb::BLACK,
+                    1.0,
+                    "STEP",
+                );
             }
         }
     }

@@ -205,9 +205,57 @@ pub enum ToEngine {
         track: Option<u32>,
     },
     Panic,
-    /// Open (or raise) a plugin's own editor window.
+    /// Open (or raise) a plugin's own editor window; with `toggle` an
+    /// open one closes.
     OpenEditor {
         slot: u32,
+        #[serde(default)]
+        toggle: bool,
+    },
+    /// The UI's main window (plugin windows stay above it) and the
+    /// screen setup (`ui::win::setup_key`; plugin windows open where they
+    /// were in this setup).
+    UiWindow {
+        xid: u32,
+        setup: String,
+    },
+    /// Choose preset `name` for plugin slot `slot` (an undo step,
+    /// `Op::SetPreset`).
+    Preset {
+        slot: u32,
+        name: String,
+    },
+    /// A short note on the selected track's instrument (hearing a note
+    /// drawn in the editor): on now, off after `ms`.
+    Note {
+        key: u8,
+        vel: u8,
+        ms: u32,
+    },
+    /// Step input: the notes played on MIDI inputs go to the UI too
+    /// (`FromEngine::NotesIn`).
+    StepInput {
+        on: bool,
+    },
+    /// Render a track to a new audio track: in place (the source is
+    /// muted) or frozen (its plugins sleep until `Unfreeze`).
+    Render {
+        track: u32,
+        freeze: bool,
+    },
+    /// Thaw a frozen track (its render track goes away).
+    Unfreeze {
+        track: u32,
+    },
+    /// The hardware test page: on, it sends `FromEngine::Test` (input
+    /// meters, MIDI ports and their activity) about 15 times a second.
+    Test {
+        on: bool,
+    },
+    /// A test tone on one device output (None: off), at `level_db`.
+    TestTone {
+        out: Option<u32>,
+        level_db: f32,
     },
     /// Make a clip of the last MIDI phrase played (always capture).
     CaptureMidi,
@@ -429,6 +477,19 @@ pub enum FromEngine {
     Key {
         id: String,
     },
+    /// The plugin windows open now (slot ids), when it changes.
+    Editors {
+        open: Vec<u32>,
+    },
+    /// Notes played on a MIDI input (step input is on): (key, velocity),
+    /// velocity 0 is a release.
+    NotesIn {
+        notes: Vec<(u8, u8)>,
+    },
+    /// The test page's live values (`ToEngine::Test`).
+    Test {
+        test: TestInfo,
+    },
     /// The controls learned (action name, "port: CC 41" ...), on hello
     /// and after a learn or a forget.
     Bindings {
@@ -437,6 +498,19 @@ pub enum FromEngine {
         #[serde(default)]
         pads_live: bool,
     },
+}
+
+/// The hardware test page's values.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TestInfo {
+    /// The peak of every device input since the last one (linear).
+    pub inputs: Vec<f32>,
+    /// The device's outputs.
+    pub outputs: u32,
+    /// The output the test tone plays on (None: no tone).
+    pub tone: Option<u32>,
+    /// MIDI inputs: (port name, messages seen since the engine started).
+    pub midi: Vec<(String, u64)>,
 }
 
 /// What a recording added since the last `RecLive` (see there).

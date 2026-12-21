@@ -95,6 +95,10 @@ pub enum ClipData {
         /// Length in beats.
         len: f64,
         takes: Vec<MidiTake>,
+        /// A looped clip: the length of its source (beats). The notes in
+        /// `0..looped` repeat until `len`; later notes are not played.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        looped: Option<f64>,
     },
     Audio {
         /// Length in frames (audio keeps its length in time).
@@ -153,12 +157,127 @@ impl Clip {
             _ => None,
         }
     }
+    /// The source length of a looped MIDI clip (None: not looped, or the
+    /// loop is as long as the clip).
+    pub fn loop_len(&self) -> Option<f64> {
+        match &self.data {
+            ClipData::Midi {
+                looped: Some(l),
+                len,
+                ..
+            } if *l > 1e-6 && *l < *len - 1e-9 => Some(*l),
+            _ => None,
+        }
+    }
+
+    /// The take that plays with the loop written out (a copy; None for
+    /// audio).
+    pub fn played_midi(&self) -> Option<MidiTake> {
+        let t = self.midi()?;
+        Some(match (self.loop_len(), &self.data) {
+            (Some(src), ClipData::Midi { len, .. }) => loop_take(t, src, *len),
+            _ => t.clone(),
+        })
+    }
+
     pub fn audio(&self) -> Option<&AudioTake> {
         match &self.data {
             ClipData::Audio { takes, .. } => takes.get(self.take).or(takes.first()),
             _ => None,
         }
     }
+}
+
+/// The notes and controllers of `t` (its source is `0..src` beats)
+/// repeated until `len`: every copy is cut where the next one starts.
+pub fn loop_take(t: &MidiTake, src: f64, len: f64) -> MidiTake {
+    let mut out = MidiTake::default();
+    if src <= 1e-6 {
+        return t.clone();
+    }
+    let copies = ((len / src) - 1e-9).ceil().max(1.0) as usize;
+    for k in 0..copies {
+        let off = k as f64 * src;
+        let end = (off + src).min(len);
+        for n in t.notes.iter().filter(|n| n.0 < src) {
+            let s = n.0 + off;
+            if s >= end {
+                continue;
+            }
+            out.notes.push(Note(s, n.1.min(end - s), n.2, n.3, n.4));
+        }
+        for l in &t.cc {
+            let pts: Vec<(f64, f32)> = l
+                .points
+                .iter()
+                .filter(|p| p.0 < src && p.0 + off < end)
+                .map(|p| (p.0 + off, p.1))
+                .collect();
+            if !pts.is_empty() {
+                out.lane_mut(l.cc).points.extend(pts);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Write a looped MIDI clip's repeats out as notes of every take (the
+/// clip is then an ordinary clip as long as it was).
+pub fn unloop(c: &mut Clip) {
+    let Some(src) = c.loop_len() else {
+        if let ClipData::Midi { looped, .. } = &mut c.data {
+            *looped = None;
+        }
+        return;
+    };
+    if let ClipData::Midi { len, takes, looped } = &mut c.data {
+        for t in takes.iter_mut() {
+            *t = loop_take(t, src, *len);
+        }
+        *looped = None;
+    }
+}
+
+/// The name of a new take on a track: "SYNTH T2" (the track's name and
+/// the number of the take: one more than the takes already there).
+pub fn take_name(track: &str, n: usize) -> String {
+    let t = track.trim();
+    if t.is_empty() {
+        format!("T{n}")
+    } else {
+        format!("{t} T{n}")
+    }
+}
+
+/// The name of the next take recorded on `t`: one more than the highest
+/// "NAME Tn" among its clips.
+pub fn next_take_name(t: &Track) -> String {
+    let prefix = format!("{} T", t.name.trim()).to_lowercase();
+    let n = t
+        .clips
+        .iter()
+        .filter_map(|c| {
+            c.name
+                .to_lowercase()
+                .strip_prefix(&prefix)
+                .and_then(|r| r.parse::<usize>().ok())
+        })
+        .max()
+        .unwrap_or(0);
+    take_name(&t.name, n + 1)
+}
+
+/// A frozen track (rendered to audio to save the processor): the audio
+/// track that plays instead, and what to restore when it thaws.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Frozen {
+    /// The audio track with the render.
+    pub audio: u32,
+    /// The track was muted before.
+    pub mute: bool,
+    /// Every slot's bypass before (slot id, bypass).
+    pub bypass: Vec<(u32, bool)>,
 }
 
 /// A plugin in a track: an instrument or an effect.
@@ -313,6 +432,9 @@ pub struct Track {
     /// The track header's height in the Record view (logical pixels).
     #[serde(default = "default_height")]
     pub height: u16,
+    /// Frozen: its render plays on an audio track, its plugins sleep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen: Option<Frozen>,
 }
 
 fn default_height() -> u16 {
@@ -342,6 +464,7 @@ impl Track {
             clips: Vec::new(),
             automation: Vec::new(),
             height: default_height(),
+            frozen: None,
         }
     }
 
@@ -732,6 +855,66 @@ mod tests {
     }
 
     #[test]
+    fn a_looped_clip_repeats_its_source_and_cuts_the_last_copy() {
+        let t = MidiTake {
+            notes: vec![Note(0.0, 1.0, 60, 100, 0), Note(1.5, 1.0, 64, 90, 0)],
+            cc: vec![CcLane {
+                cc: 1,
+                points: vec![(0.0, 0.2), (1.0, 0.8)],
+            }],
+        };
+        // Two beats repeated over five: copies at 0, 2 and 4 (cut at 5).
+        let l = loop_take(&t, 2.0, 5.0);
+        let starts: Vec<f64> = l.notes.iter().map(|n| n.0).collect();
+        assert_eq!(starts, vec![0.0, 1.5, 2.0, 3.5, 4.0]);
+        // The note at 1.5 is cut where the next copy starts.
+        assert_eq!(l.notes[1].1, 0.5);
+        assert_eq!(l.notes[4].1, 1.0);
+        // CC points: 0 and 1 in each copy, but 5 is past the end.
+        assert_eq!(l.lane(1).unwrap().points.len(), 5);
+        let mut c = Clip {
+            id: 1,
+            start: 0.0,
+            name: String::new(),
+            mute: false,
+            take: 0,
+            data: ClipData::Midi {
+                len: 5.0,
+                takes: vec![t],
+                looped: Some(2.0),
+            },
+        };
+        assert_eq!(c.loop_len(), Some(2.0));
+        assert_eq!(c.played_midi().unwrap().notes.len(), 5);
+        unloop(&mut c);
+        assert_eq!(c.loop_len(), None);
+        assert_eq!(c.midi().unwrap().notes.len(), 5);
+    }
+
+    #[test]
+    fn takes_are_named_after_the_track() {
+        assert_eq!(take_name("SYNTH", 2), "SYNTH T2");
+        assert_eq!(take_name(" ", 1), "T1");
+        let mut t = Track::new(1, "SYNTH", TrackKind::Instrument);
+        assert_eq!(next_take_name(&t), "SYNTH T1");
+        for name in ["SYNTH T1", "drawn", "synth t3"] {
+            t.clips.push(Arc::new(Clip {
+                id: 2,
+                start: 0.0,
+                name: name.into(),
+                mute: false,
+                take: 0,
+                data: ClipData::Midi {
+                    len: 4.0,
+                    takes: Vec::new(),
+                    looped: None,
+                },
+            }));
+        }
+        assert_eq!(next_take_name(&t), "SYNTH T4");
+    }
+
+    #[test]
     fn a_project_survives_json() {
         let mut p = Project::new("t");
         let id = p.new_id();
@@ -743,6 +926,7 @@ mod tests {
             mute: false,
             take: 0,
             data: ClipData::Midi {
+                looped: None,
                 len: 4.0,
                 takes: vec![MidiTake {
                     notes: vec![Note(0.0, 1.0, 60, 100, 0)],

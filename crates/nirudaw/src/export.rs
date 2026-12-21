@@ -42,7 +42,7 @@ use crate::engine::host::pair;
 use crate::engine::program::BLOCK;
 use crate::engine::rt::Cmd;
 use crate::ipc::{ExportFormat, ExportSpec, ExportWhat};
-use crate::model::{Monitor, Project, TrackKind};
+use crate::model::{clip_end, Monitor, Project, Target, TrackKind};
 use crate::tempo::TempoMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -231,6 +231,69 @@ pub fn export_report(
     }
     progress(1.0);
     Ok(report)
+}
+
+/// Render track `id` alone for a render in place or a freeze: its clips
+/// through its plugins, before its fader, pan, sends and output (those
+/// stay with the track that plays the render), from the start of the
+/// project to its end with the tail. Written as a 32-bit float WAV in the
+/// project's media folder at `p.sample_rate`; returns the file (relative
+/// to the project) and its frames.
+pub fn render_track(
+    p: &Project,
+    dir: &Path,
+    id: u32,
+    progress: &mut dyn FnMut(f32),
+) -> Result<(String, u64), String> {
+    let t = p.track(id).ok_or("no such track")?.clone();
+    let mut q = offline_copy(p);
+    q.master.fx.clear();
+    q.master.volume_db = 0.0;
+    q.master.automation.clear();
+    q.master.limiter = false;
+    for x in q.tracks.iter_mut() {
+        let me = x.id == id;
+        let x = Arc::make_mut(x);
+        x.solo = me;
+        if me {
+            x.mute = false;
+            x.volume_db = 0.0;
+            x.pan = 0.0;
+            x.sends.clear();
+            x.output = None;
+            x.automation
+                .retain(|l| !matches!(l.target, Target::Volume | Target::Pan | Target::Send(_)));
+        }
+    }
+    let tm = TempoMap::new(&q.time, q.sample_rate);
+    let end = t
+        .clips
+        .iter()
+        .filter(|c| !c.mute)
+        .map(|c| clip_end(c, &tm))
+        .fold(0.0f64, f64::max);
+    let frames = tm.beat_to_sample(end).round().max(0.0) as usize;
+    if frames == 0 {
+        return Err("nothing to render".into());
+    }
+    let (l, r) = render(&q, dir, None, 0, frames, true, progress);
+    let media = dir.join("media");
+    std::fs::create_dir_all(&media).map_err(|e| format!("{}: {e}", media.display()))?;
+    let base = format!("render-{}-{}", safe_name(&t.name), stamp());
+    let mut name = format!("{base}.wav");
+    let mut k = 2;
+    while media.join(&name).exists() {
+        name = format!("{base}-{k}.wav");
+        k += 1;
+    }
+    write_file(
+        &media.join(&name),
+        ExportFormat::Wav32f,
+        q.sample_rate,
+        &l,
+        &r,
+    )?;
+    Ok((format!("media/{name}"), l.len() as u64))
 }
 
 /// The tracks that get a stem: (id, name), every unmuted track and bus in
@@ -734,6 +797,7 @@ pub(crate) mod tests {
                     mute: false,
                     take: 0,
                     data: ClipData::Midi {
+                        looped: None,
                         len: 2.0,
                         takes: vec![MidiTake {
                             notes: vec![Note(0.0, 0.5, 60, 100, 0), Note(1.0, 0.5, 67, 100, 0)],

@@ -1,7 +1,9 @@
 //! The UI's connection to the engine: connect (starting the engine when
 //! none answers), say hello, keep a copy of the project and the last
 //! status, and reconnect when the engine goes away.
-use crate::ipc::{self, DeviceInfo, FromEngine, MirrorPeer, ProjectInfo, Status, ToEngine};
+use crate::ipc::{
+    self, DeviceInfo, FromEngine, MirrorPeer, ProjectInfo, Status, TestInfo, ToEngine,
+};
 use crate::model::Project;
 use crate::ops;
 use crate::tempo::TempoMap;
@@ -45,6 +47,12 @@ pub struct EngineState {
     pub pads_live: bool,
     /// Keys a controller pressed (`FromEngine::Key`), for the window.
     pub keys_in: Vec<String>,
+    /// The plugin windows open (slot ids).
+    pub editors: Vec<u32>,
+    /// Notes played on MIDI inputs for step input (key, velocity; 0 off).
+    pub notes_in: Vec<(u8, u8)>,
+    /// The hardware test page's values.
+    pub test: Option<TestInfo>,
 }
 
 impl Default for EngineState {
@@ -73,6 +81,9 @@ impl Default for EngineState {
             bindings: Vec::new(),
             pads_live: false,
             keys_in: Vec::new(),
+            editors: Vec::new(),
+            notes_in: Vec::new(),
+            test: None,
         }
     }
 }
@@ -181,6 +192,18 @@ impl EngineState {
             FromEngine::Bindings { list, pads_live } => {
                 self.bindings = list;
                 self.pads_live = pads_live;
+                ch.other = true;
+            }
+            FromEngine::Editors { open } => {
+                self.editors = open;
+                ch.other = true;
+            }
+            FromEngine::NotesIn { notes } => {
+                self.notes_in.extend(notes);
+                ch.other = true;
+            }
+            FromEngine::Test { test } => {
+                self.test = Some(test);
                 ch.other = true;
             }
             FromEngine::RecLive { live } => {

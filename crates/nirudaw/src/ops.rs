@@ -23,6 +23,8 @@ pub enum TrackField {
     Input(Input),
     Output(Option<u32>),
     Height(u16),
+    /// Frozen (rendered to an audio track) or thawed.
+    Frozen(Option<crate::model::Frozen>),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -78,6 +80,13 @@ pub enum Op {
     },
     SetSlotState {
         id: u32,
+        state: String,
+    },
+    /// A preset chosen for a plugin (its whole new state, made by the
+    /// engine from the preset): an undo step of its own, never merged.
+    SetPreset {
+        id: u32,
+        name: String,
         state: String,
     },
     BypassSlot {
@@ -222,12 +231,15 @@ impl Op {
                 TrackField::Pan(_) => "Pan".into(),
                 TrackField::Mute(_) => "Mute".into(),
                 TrackField::Solo(_) => "Solo".into(),
+                TrackField::Frozen(Some(_)) => "Freeze".into(),
+                TrackField::Frozen(None) => "Unfreeze".into(),
                 _ => "Track setting".into(),
             },
             Op::AddSlot { plugin, .. } => format!("Add {}", plugin.to_uppercase()),
             Op::RemoveSlot { .. } => "Remove plugin".into(),
             Op::MoveSlot { .. } => "Move plugin".into(),
             Op::SetSlotState { .. } => "Plugin settings".into(),
+            Op::SetPreset { name, .. } => format!("Preset {name}"),
             Op::BypassSlot { .. } => "Bypass".into(),
             Op::AddSend { .. } | Op::SetSend { .. } | Op::RemoveSend { .. } => "Send".into(),
             Op::AddClip { .. } => "Add clip".into(),
@@ -339,6 +351,7 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
                 TrackField::Input(v) => t.input = v,
                 TrackField::Output(v) => t.output = v,
                 TrackField::Height(v) => t.height = v.clamp(24, 400),
+                TrackField::Frozen(v) => t.frozen = v,
             }
             if matches!(field, TrackField::Output(_)) && has_cycle(p) {
                 return Err("that would make a loop of busses".into());
@@ -409,7 +422,7 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
             let at = (*index).min(list.len());
             list.insert(at, s);
         }
-        Op::SetSlotState { id, state } => {
+        Op::SetSlotState { id, state } | Op::SetPreset { id, state, .. } => {
             p.slot_mut(*id).ok_or("no such plugin")?.state = state.clone();
         }
         Op::BypassSlot { id, on } => {
@@ -474,6 +487,10 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
             }
             let mut c = clip.clone();
             c.id = id;
+            if c.name.is_empty() && c.is_midi() {
+                // "SYNTH T2": named after the track and the take.
+                c.name = crate::model::next_take_name(t);
+            }
             insert_sorted(t, c);
         }
         Op::RemoveClips { ids } => {
@@ -572,7 +589,7 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
                     if let ClipData::Midi { len, .. } = &c.data {
                         end = end.max(c.start + len);
                     }
-                    if let Some(m) = c.midi() {
+                    if let Some(m) = c.played_midi() {
                         let off = c.start - start;
                         take.notes
                             .extend(m.notes.iter().map(|n| Note(n.0 + off, n.1, n.2, n.3, n.4)));
@@ -591,6 +608,7 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
                     mute: false,
                     take: 0,
                     data: ClipData::Midi {
+                        looped: None,
                         len: end - start,
                         takes: vec![take],
                     },
@@ -710,12 +728,21 @@ fn insert_sorted(t: &mut Track, c: Clip) {
 /// A clip cut in two at `at` (absolute beats); the right half gets `rid`.
 pub fn split_clip(c: &Clip, at: f64, rid: u32, tm: &TempoMap) -> (Clip, Clip) {
     let mut l = c.clone();
-    let mut r = c.clone();
+    // A looped clip is split as the notes it plays.
+    crate::model::unloop(&mut l);
+    let mut r = l.clone();
     r.id = rid;
     r.start = at;
     let off = at - c.start;
     match (&mut l.data, &mut r.data) {
-        (ClipData::Midi { len: ll, takes: lt }, ClipData::Midi { len: rl, takes: rt }) => {
+        (
+            ClipData::Midi {
+                len: ll, takes: lt, ..
+            },
+            ClipData::Midi {
+                len: rl, takes: rt, ..
+            },
+        ) => {
             *rl = (*ll - off).max(0.0);
             *ll = off;
             for t in lt.iter_mut() {
@@ -905,6 +932,136 @@ impl History {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_chain_reorders_and_bypasses_and_undoes() {
+        let mut p = Project::new("t");
+        let mut h = History::default();
+        let add = Op::AddTrack {
+            kind: TrackKind::Instrument,
+            name: "SYNTH".into(),
+            plugin: Some("nirusynth".into()),
+            index: None,
+        };
+        h.apply(&mut p, &add).unwrap();
+        let tid = p.tracks[0].id;
+        for fx in ["niruverb", "nirudelay"] {
+            h.apply(
+                &mut p,
+                &Op::AddSlot {
+                    track: tid,
+                    plugin: fx.into(),
+                    instrument: false,
+                    index: None,
+                    state: String::new(),
+                },
+            )
+            .unwrap();
+        }
+        let ids: Vec<u32> = p.tracks[0].fx.iter().map(|s| s.id).collect();
+        // The FX panel: the delay (row 2) dropped on row 1.
+        let to = crate::ui::panels::chain_drop(true, 2, 2, 1).unwrap();
+        h.apply(
+            &mut p,
+            &Op::MoveSlot {
+                id: ids[1],
+                index: to,
+            },
+        )
+        .unwrap();
+        assert_eq!(p.tracks[0].fx[0].id, ids[1]);
+        h.apply(
+            &mut p,
+            &Op::BypassSlot {
+                id: ids[0],
+                on: true,
+            },
+        )
+        .unwrap();
+        assert!(
+            p.tracks[0]
+                .fx
+                .iter()
+                .find(|s| s.id == ids[0])
+                .unwrap()
+                .bypass
+        );
+        h.undo(&mut p).unwrap();
+        assert!(!p.tracks[0].fx.iter().any(|s| s.bypass));
+        h.undo(&mut p).unwrap();
+        assert_eq!(p.tracks[0].fx[0].id, ids[0]);
+        // The instrument row and a drop on itself move nothing.
+        assert_eq!(crate::ui::panels::chain_drop(true, 2, 0, 2), None);
+        assert_eq!(crate::ui::panels::chain_drop(true, 2, 1, 1), None);
+        assert_eq!(crate::ui::panels::chain_drop(false, 2, 0, 1), Some(1));
+    }
+
+    #[test]
+    fn a_preset_is_one_undo_step_and_never_merges() {
+        let mut p = Project::new("t");
+        let mut h = History::default();
+        h.apply(
+            &mut p,
+            &Op::AddTrack {
+                kind: TrackKind::Instrument,
+                name: "SYNTH".into(),
+                plugin: Some("nirusynth".into()),
+                index: None,
+            },
+        )
+        .unwrap();
+        let slot = p.tracks[0].instrument.clone().unwrap();
+        let e = crate::plugins::find("nirusynth").unwrap();
+        let names: Vec<String> = e.presets().into_iter().map(|p| p.name).collect();
+        let a = e.preset_state(&slot.state, &names[1]).unwrap();
+        let b = e.preset_state(&a, &names[2]).unwrap();
+        for (n, st) in [(&names[1], a), (&names[2], b)] {
+            h.apply(
+                &mut p,
+                &Op::SetPreset {
+                    id: slot.id,
+                    name: n.clone(),
+                    state: st,
+                },
+            )
+            .unwrap();
+        }
+        let now = |p: &Project| crate::ui::presets::state_preset(&p.slot(slot.id).unwrap().state).0;
+        assert_eq!(now(&p), names[2]);
+        h.undo(&mut p).unwrap();
+        assert_eq!(now(&p), names[1]);
+        h.undo(&mut p).unwrap();
+        assert_eq!(p.slot(slot.id).unwrap().state, slot.state);
+    }
+
+    #[test]
+    fn new_midi_clips_are_named_after_the_track_and_take() {
+        let mut p = Project::new("t");
+        let mut h = History::default();
+        h.apply(
+            &mut p,
+            &Op::AddTrack {
+                kind: TrackKind::Instrument,
+                name: "SYNTH".into(),
+                plugin: Some("nirusynth".into()),
+                index: None,
+            },
+        )
+        .unwrap();
+        let tid = p.tracks[0].id;
+        for k in 0..2 {
+            h.apply(
+                &mut p,
+                &Op::AddClip {
+                    track: tid,
+                    clip: midi_clip(k as f64 * 4.0, 4.0, vec![]),
+                },
+            )
+            .unwrap();
+        }
+        let names: Vec<&str> = p.tracks[0].clips.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["SYNTH T1", "SYNTH T2"]);
+    }
+
     fn midi_clip(start: f64, len: f64, notes: Vec<Note>) -> Clip {
         Clip {
             id: 0,
@@ -913,6 +1070,7 @@ mod tests {
             mute: false,
             take: 0,
             data: ClipData::Midi {
+                looped: None,
                 len,
                 takes: vec![MidiTake { notes, cc: vec![] }],
             },

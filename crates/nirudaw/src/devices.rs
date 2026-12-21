@@ -217,6 +217,10 @@ pub struct Settings {
     /// to 8 = part 1 to 8) instead of playing.
     #[serde(default)]
     pub pads_live: bool,
+    /// Where plugin windows were, per screen setup: setup key -> plugin
+    /// slug -> (x, y) on the root.
+    #[serde(default)]
+    pub editors: std::collections::BTreeMap<String, std::collections::BTreeMap<String, (i32, i32)>>,
 }
 
 fn off() -> String {
@@ -234,6 +238,7 @@ impl Default for Settings {
             clock_port: String::new(),
             midi_in: all(),
             pads_live: false,
+            editors: Default::default(),
         }
     }
 }

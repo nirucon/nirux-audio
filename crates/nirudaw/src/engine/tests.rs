@@ -67,6 +67,7 @@ fn midi_clip(start: f64, len: f64, notes: Vec<Note>) -> Clip {
         mute: false,
         take: 0,
         data: ClipData::Midi {
+            looped: None,
             len,
             takes: vec![MidiTake { notes, cc: vec![] }],
         },
@@ -857,6 +858,7 @@ fn playing_from_the_middle_of_a_long_note_sounds_at_once() {
         mute: false,
         take: 0,
         data: ClipData::Midi {
+            looped: None,
             len: 64.0,
             takes: vec![MidiTake {
                 notes: vec![Note(0.0, 64.0, 57, 100, 0)],

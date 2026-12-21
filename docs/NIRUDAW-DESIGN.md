@@ -400,7 +400,7 @@ the window; nothing opens a popup while you work.
 | Q / Shift+Q | quantize / quantize settings | | H | humanize |
 | Up / Down | transpose (Shift: octave) | | Left / Right | move by grid |
 | Alt+Left/Right | shorten / lengthen | | G | legato |
-| F3 (Live), Ctrl+Escape | panic | | Ctrl+E | export |
+| Ctrl+Escape | panic | | Ctrl+E | export |
 | Right / PgDn (Live) | next part | | Left / PgUp (Live) | previous part |
 | Enter (Live) | go | | H (Live) | hold on/off |
 
@@ -474,3 +474,54 @@ FOLLOWING (offset, drift), LEADER LOST (it keeps playing), INDEPENDENT.
 * engine and UI: Xvfb screenshots at 1366x768, 1920x1080 and two screens,
   xdotool flows, and a crash test (kill the UI while playing, the output
   keeps changing, the UI comes back).
+
+## 13. Instruments, presets and the hardware check (1.0.3)
+
+* **Presets live in the engine.** The UI lists presets from the same
+  registry as the plugins (`plugins::Entry::preset_items`, factory then the
+  user's, cached for 5 s) and sends `ToEngine::Preset { slot, name }`. The
+  engine flushes the plugin's own edits, builds the new state text off the
+  audio thread (`Entry::preset_state`: a fresh `Shared`, load, apply the
+  preset's values, its text slots and data words, mark the name) and
+  applies `Op::SetPreset`, which is one undo step that never merges. The
+  next `Host::sync` loads the state into the running plugin. No host edits
+  are queued, so a preset change writes no automation under AutoWrite.
+  The state's header carries `preset` and `modified`; the header chip reads
+  them (`ui::presets::state_preset`). Favorites and recent lists are the
+  plugins' own files (`niruaudio::browser::NameList`), so the plugin
+  windows and NIRUDAW share them.
+* **Plugin windows** stay in the engine process (`EditorHandle`), one per
+  slot, toggled with `OpenEditor { toggle }`. The UI sends
+  `UiWindow { xid, setup }`; windows are transient for the main window
+  (kept above it) and open at the position stored per screen setup in
+  `settings.json` (`editors`). The engine broadcasts `Editors { open }`.
+* **FX panel**: the only panel that slides in from the left (300 px), so
+  the track headers it belongs to stay in view. Reorder is `Op::MoveSlot`,
+  bypass `Op::BypassSlot`.
+* **Render and freeze**: `export::render_track` renders the track alone on
+  a worker thread (fader, pan, sends, master FX and limiter neutral), then
+  one `Op::Batch` adds the audio track (taking over volume, pan, sends,
+  output and their lanes), mutes the source and, for freeze, bypasses its
+  slots and stores `Track::frozen`. Bypassed slots are not compiled into
+  the program, so frozen plugins cost nothing. Unfreeze is the inverse
+  batch.
+* **Looped MIDI clips**: `ClipData::Midi::looped` is the source length;
+  `len` the whole clip. The program compiles the written-out notes
+  (`Clip::played_midi`, built in the engine thread, never the audio
+  thread). Split, a left trim and join write the repeats out first
+  (`model::unloop`).
+* **Step input and hearing notes**: the engine forwards note-ons as
+  `NotesIn` only while a UI asked for `StepInput { on: true }`;
+  `ToEngine::Note { key, vel, ms }` plays a short note on the selected
+  track's instrument (the note-off is timed in housekeeping).
+* **TEST page**: `ToEngine::Test { on }` makes the audio callback keep the
+  input peaks (atomics, `fetch_max`, no locks or allocations) and count MIDI
+  messages per port; the engine sends `Test` about 15 times a second. The
+  tone (`TestTone`) is a sine written by the callback to one device output,
+  reached through the cue routing as the latency measurement does.
+* **First start**: with no `devices.json` the device chooser is modal and
+  then offers the test. It never shows with `NIRUDAW_AUDIO` set (tests,
+  scripts) unless `NIRUDAW_FIRST_START=1`.
+* **Keys**: `W` joins `Home`; `F`, `Shift+F`, `Ctrl+Left/Right` are global
+  (the Edit view keeps `F` for follow). F3 is the Mix view in Live too; the
+  old `live_panic` key is ignored when found in an old `keys.toml`.

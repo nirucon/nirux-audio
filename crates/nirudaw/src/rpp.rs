@@ -356,7 +356,9 @@ fn item(p: &Project, tm: &TempoMap, c: &Clip, o: &mut String) {
 /// first from the item start), then status and data bytes in hex; an
 /// all-notes-off (CC 123) at the clip's end closes it.
 pub fn midi_events(c: &Clip) -> Vec<String> {
-    let (Some(take), ClipData::Midi { len, .. }) = (c.midi(), &c.data) else {
+    // A looped clip goes out with its repeats written as notes.
+    let played = c.played_midi();
+    let (Some(take), ClipData::Midi { len, .. }) = (played.as_ref(), &c.data) else {
         return Vec::new();
     };
     let tick = |b: f64| (b.max(0.0) * PPQ as f64).round() as u64;
@@ -630,6 +632,7 @@ mod tests {
                     mute: false,
                     take: 0,
                     data: ClipData::Midi {
+                        looped: None,
                         len: 4.0,
                         takes: vec![MidiTake {
                             notes: vec![

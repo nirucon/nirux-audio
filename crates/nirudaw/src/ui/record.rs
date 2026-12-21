@@ -117,6 +117,11 @@ enum Drag {
         x1: f32,
         fine: bool,
     },
+    /// A MIDI clip's loop handle: repeat it to `beat`.
+    Repeat {
+        clip: u32,
+        beat: f64,
+    },
     Locate,
     Loop {
         a: f64,
@@ -152,6 +157,7 @@ enum Drag {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Rename {
+    Clip(u32),
     Track(u32),
     Part(u32),
     Marker(u32),
@@ -160,10 +166,19 @@ enum Rename {
 /// A list to pick an automation target from.
 struct Menu {
     track: u32,
-    items: Vec<(String, Target)>,
+    items: Vec<(String, MenuAct)>,
     at: R,
     scroll: usize,
     hover: Option<usize>,
+}
+
+/// What a menu row does.
+#[derive(Clone, Debug)]
+enum MenuAct {
+    /// An automation lane for this target.
+    Lane(Target),
+    /// A new MIDI clip (start, length in beats).
+    NewClip(f64, f64),
 }
 
 #[derive(Default)]
@@ -254,6 +269,7 @@ fn new_clip(track: u32, start: f64, len: f64, out: &mut Vec<Action>) {
             mute: false,
             take: 0,
             data: ClipData::Midi {
+                looped: None,
                 len,
                 takes: vec![crate::model::MidiTake {
                     notes: Vec::new(),
@@ -357,11 +373,35 @@ fn lane_text(target: &Target, v: f32, p: &Project) -> String {
 }
 
 /// A clip trimmed at one edge to `beat` (absolute).
+/// A MIDI clip repeated up to `beat` (the loop handle): its source keeps
+/// its length, the clip grows to `beat`; back to the source's end or
+/// before: no repeats.
+pub fn repeat_clip(c: &Clip, beat: f64) -> Option<Clip> {
+    let mut n = c.clone();
+    let ClipData::Midi { len, looped, .. } = &mut n.data else {
+        return None;
+    };
+    let src = looped.unwrap_or(*len).max(1e-3);
+    let to = (beat - c.start).max(src);
+    if to <= src + 1e-6 {
+        *looped = None;
+        *len = src;
+    } else {
+        *looped = Some(src);
+        *len = to;
+    }
+    Some(n)
+}
+
 pub fn trim_clip(c: &Clip, left: bool, beat: f64, tm: &TempoMap) -> Option<Clip> {
     let end = clip_end(c, tm);
     let mut n = c.clone();
+    if left {
+        // A looped clip trimmed at the start: its repeats become notes.
+        crate::model::unloop(&mut n);
+    }
     match &mut n.data {
-        ClipData::Midi { len, takes } => {
+        ClipData::Midi { len, takes, .. } => {
             if left {
                 let b = beat.min(end - 1e-3);
                 let d = b - c.start;
@@ -410,6 +450,14 @@ pub fn trim_clip(c: &Clip, left: bool, beat: f64, tm: &TempoMap) -> Option<Clip>
         }
     }
     Some(n)
+}
+
+/// The plugin line of a track header.
+#[derive(Clone, Copy)]
+struct Chips {
+    inst: Option<R>,
+    preset: Option<R>,
+    fx: R,
 }
 
 impl RecordView {
@@ -597,6 +645,7 @@ impl RecordView {
                     mute: false,
                     take: 0,
                     data: ClipData::Midi {
+                        looped: None,
                         len,
                         takes: vec![crate::model::MidiTake {
                             notes,
@@ -668,6 +717,25 @@ impl RecordView {
         let b = self.beat_of(g, at_x);
         self.ppb = (self.ppb * factor).clamp(1.5, 480.0);
         self.scroll_x = (b - ((at_x - g.ruler.x) / self.ppb) as f64).max(0.0);
+    }
+
+    /// Zoom to the selected clips (the loop or the whole song without).
+    fn zoom_selection(&mut self, g: &Geo, ctx: &Ctx) {
+        let mut a = f64::MAX;
+        let mut e = f64::MIN;
+        for t in &ctx.project.tracks {
+            for c in t.clips.iter().filter(|c| ctx.ui.clips.contains(&c.id)) {
+                a = a.min(c.start);
+                e = e.max(clip_end(c, ctx.tm));
+            }
+        }
+        if a > e {
+            return self.zoom_fit(g, ctx);
+        }
+        let len = (e - a).max(0.5);
+        let margin = len * 0.05;
+        self.ppb = (g.ruler.w / (len + 2.0 * margin) as f32).clamp(1.5, 480.0);
+        self.scroll_x = (a - margin).max(0.0);
     }
 
     fn zoom_fit(&mut self, g: &Geo, ctx: &Ctx) {
@@ -942,6 +1010,123 @@ impl RecordView {
         out
     }
 
+    /// The plugin line of a track header (tall enough rows): the
+    /// instrument chip, the preset field (its arrows at the ends) and the
+    /// FX button. Audio tracks and buses: only the FX button.
+    fn chip_rects(&self, g: &Geo, row: &Row, t: &Track) -> Option<Chips> {
+        if row.h < 58.0 {
+            return None;
+        }
+        let x0 = g.body.x + 10.0;
+        let right = g.body.x + g.hw - 18.0;
+        let (y, h) = (row.y + 46.0, 16.0);
+        let fx = R::new(right - 44.0, y, 44.0, h);
+        if t.kind != TrackKind::Instrument {
+            return Some(Chips {
+                inst: None,
+                preset: None,
+                fx,
+            });
+        }
+        let room = fx.x - 4.0 - x0;
+        let iw = (room * 0.38).clamp(40.0, 110.0);
+        let inst = R::new(x0, y, iw, h);
+        let pr = R::new(
+            x0 + iw + 4.0,
+            y,
+            (fx.x - 4.0 - (x0 + iw + 4.0)).max(30.0),
+            h,
+        );
+        Some(Chips {
+            inst: Some(inst),
+            preset: Some(pr),
+            fx,
+        })
+    }
+
+    fn draw_chips(&self, c: &mut Canvas, ch: &Chips, t: &Track, ctx: &Ctx) {
+        let pal = ctx.pal;
+        if let (Some(ir), Some(pr)) = (ch.inst, ch.preset) {
+            let open = t
+                .instrument
+                .as_ref()
+                .is_some_and(|s| ctx.editors.contains(&s.id));
+            let name = t
+                .instrument
+                .as_ref()
+                .map(|i| {
+                    crate::plugins::find(&i.plugin)
+                        .map(|e| e.name.to_string())
+                        .unwrap_or_else(|| i.plugin.to_uppercase())
+                })
+                .unwrap_or_else(|| "+ INSTRUMENT".into());
+            let bypassed = t.instrument.as_ref().is_some_and(|i| i.bypass);
+            let bg = if open { pal.accent } else { pal.inset };
+            c.rrect(ir, 3.0, bg, 1.0);
+            c.rrect_stroke(ir, 3.0, pal.chassis_lo, 0.9, 1.0);
+            w::text_in(
+                c,
+                R::new(ir.x + 5.0, ir.y + 2.5, ir.w - 10.0, 12.0),
+                Face::Sans,
+                8.5,
+                Align::Left,
+                if open {
+                    Rgb::BLACK
+                } else if bypassed {
+                    pal.label
+                } else {
+                    pal.text
+                },
+                1.0,
+                &name,
+            );
+            // The preset field: < name >.
+            c.rrect(pr, 3.0, pal.inset, 1.0);
+            c.rrect_stroke(pr, 3.0, pal.chassis_lo, 0.9, 1.0);
+            if let Some(i) = &t.instrument {
+                let (p, changed) = super::presets::state_preset(&i.state);
+                // The arrows: small filled triangles.
+                let (cy, hh) = (pr.cy(), 3.5);
+                for (x, d) in [(pr.x + 7.0, -1.0f32), (pr.right() - 7.0, 1.0)] {
+                    c.polygon(
+                        &[
+                            (x - 2.5 * d, cy - hh),
+                            (x + 2.5 * d, cy),
+                            (x - 2.5 * d, cy + hh),
+                        ],
+                        pal.label,
+                        0.9,
+                    );
+                }
+                w::text_in(
+                    c,
+                    R::new(pr.x + 14.0, pr.y + 2.5, pr.w - 28.0, 12.0),
+                    Face::Sans,
+                    8.5,
+                    Align::Center,
+                    pal.accent,
+                    1.0,
+                    &format!("{p}{}", if changed { "*" } else { "" }),
+                );
+            }
+        }
+        // FX n, with a mark when a slot is bypassed.
+        let n = t.fx.len();
+        let any_bypass = t.slots().any(|s| s.bypass);
+        let frozen = t.frozen.is_some();
+        let label = if frozen {
+            "FROZEN".to_string()
+        } else if n == 0 {
+            "FX".to_string()
+        } else {
+            format!("FX {n}")
+        };
+        w::button(c, ch.fx, pal, &label, false, frozen);
+        if any_bypass {
+            c.circle(ch.fx.right() - 4.0, ch.fx.y + 4.0, 2.5, pal.warn, 1.0);
+        }
+    }
+
     /// The tooltip for a point over a track header's controls.
     fn header_tip(&self, g: &Geo, ctx: &Ctx, x: f32, y: f32) -> Option<(String, R)> {
         if x > g.body.x + g.hw || y < g.body.y {
@@ -952,6 +1137,24 @@ impl RecordView {
             return None;
         };
         let t = &ctx.project.tracks[ti];
+        if let Some(ch) = self.chip_rects(g, row, t) {
+            if let Some(ir) = ch.inst.filter(|r| r.contains(x, y)) {
+                return Some((
+                    "The instrument: click opens its window (F), right click swaps it".into(),
+                    ir,
+                ));
+            }
+            if let Some(pr) = ch.preset.filter(|r| r.contains(x, y)) {
+                return Some((
+                    "Preset: the arrows or the wheel step (Ctrl+Left/Right), click for the list"
+                        .into(),
+                    pr,
+                ));
+            }
+            if ch.fx.contains(x, y) {
+                return Some(("The plugins of this track (Shift+F)".into(), ch.fx));
+            }
+        }
         let b = self.header_buttons(g, row);
         let i = b.iter().position(|r| r.contains(x, y))?;
         let bus = t.kind == TrackKind::Bus;
@@ -1089,34 +1292,9 @@ impl RecordView {
             };
             w::button(c, b[5], pal, &label, false, false);
         }
-        // Instrument and effects.
-        if row.h >= 52.0 {
-            let mut parts = Vec::new();
-            if let Some(i) = &t.instrument {
-                parts.push(
-                    crate::plugins::find(&i.plugin)
-                        .map(|e| e.name.to_string())
-                        .unwrap_or_else(|| i.plugin.to_uppercase()),
-                );
-            }
-            if !t.fx.is_empty() {
-                let names: Vec<String> =
-                    t.fx.iter()
-                        .map(|s| {
-                            crate::plugins::find(&s.plugin)
-                                .map(|e| e.name.to_string())
-                                .unwrap_or_else(|| s.plugin.to_uppercase())
-                        })
-                        .collect();
-                parts.push(names.join(" · "));
-            }
-            let text = if parts.is_empty() {
-                "no plugins".to_string()
-            } else {
-                parts.join(" | ")
-            };
-            let sr = R::new(hr.x + 10.0, row.y + 45.0, hr.w - 28.0, 12.0);
-            w::text_in(c, sr, Face::Sans, 8.5, Align::Left, pal.label, 1.0, &text);
+        // Instrument, preset and effects.
+        if let Some(ch) = self.chip_rects(g, row, t) {
+            self.draw_chips(c, &ch, t, ctx);
         }
         let mr = self.meter_rect(g, row);
         w::meter(c, mr, &[0.0], &[], pal);
@@ -1258,29 +1436,70 @@ impl RecordView {
                         let lo = (lo + hi) * 0.5 - range * 0.5;
                         let ih = inner.h - 6.0;
                         let nh = (ih / (range + 1.0)).clamp(2.0, 6.0);
-                        for n in &m.notes {
-                            if n.start() >= *len {
+                        // A looped clip: the source, then its repeats
+                        // (dimmed), each cut where the next begins.
+                        let src = clip.loop_len().unwrap_or(*len);
+                        let copies = ((*len / src.max(1e-6)) - 1e-9).ceil().max(1.0) as usize;
+                        for k in 0..copies.min(512) {
+                            let off = k as f64 * src;
+                            let end = (off + src).min(*len);
+                            let fg_a = if k > 0 { fg_a * 0.45 } else { fg_a };
+                            if cr.x + (off * self.ppb as f64) as f32 > vx1 {
+                                break;
+                            }
+                            if (cr.x + (end * self.ppb as f64) as f32) < vx0 {
                                 continue;
                             }
-                            let x0 = cr.x + (n.start() * self.ppb as f64) as f32;
-                            let x1 = cr.x + (n.end().min(*len) * self.ppb as f64) as f32;
-                            let (x0, x1) = (x0.max(vx0 + 1.0), x1.min(vx1 - 1.0));
-                            if x1 <= x0 {
-                                continue;
+                            for n in &m.notes {
+                                if n.start() >= src || n.start() + off >= end {
+                                    continue;
+                                }
+                                let x0 = cr.x + ((n.start() + off) * self.ppb as f64) as f32;
+                                let x1 = cr.x + ((n.end() + off).min(end) * self.ppb as f64) as f32;
+                                let (x0, x1) = (x0.max(vx0 + 1.0), x1.min(vx1 - 1.0));
+                                if x1 <= x0 {
+                                    continue;
+                                }
+                                let y = inner.bottom()
+                                    - 3.0
+                                    - (n.key() as f32 - lo + 0.5) / (range + 1.0) * ih
+                                    - nh * 0.5;
+                                let vel = 0.55 + 0.45 * n.vel() as f32 / 127.0;
+                                let nr = R::new(x0, y, (x1 - x0 - 0.5).max(1.5), nh);
+                                if nr.w >= 4.0 {
+                                    c.rrect(nr, (nh * 0.4).min(1.5), fg, fg_a * vel);
+                                } else {
+                                    c.rect(nr, fg, fg_a * vel);
+                                }
                             }
-                            let y = inner.bottom()
-                                - 3.0
-                                - (n.key() as f32 - lo + 0.5) / (range + 1.0) * ih
-                                - nh * 0.5;
-                            let vel = 0.55 + 0.45 * n.vel() as f32 / 127.0;
-                            let nr = R::new(x0, y, (x1 - x0 - 0.5).max(1.5), nh);
-                            if nr.w >= 4.0 {
-                                c.rrect(nr, (nh * 0.4).min(1.5), fg, fg_a * vel);
-                            } else {
-                                c.rect(nr, fg, fg_a * vel);
+                            if k > 0 {
+                                // Where a repeat begins.
+                                let x = (cr.x + (off * self.ppb as f64) as f32).round();
+                                if x > vx0 && x < vx1 {
+                                    c.rect(R::new(x, vr.y + 15.0, 1.0, vr.h - 15.0), ink, 0.35);
+                                }
                             }
                         }
                     }
+                }
+                // The loop handle: the top right corner (drag it to
+                // repeat the clip).
+                if vr.w > 24.0 && cr.right() <= vx1 + 0.5 {
+                    let hx = cr.right() - 9.0;
+                    let looped = clip.loop_len().is_some();
+                    // A small loop: a ring with an arrowhead.
+                    let a = if looped { 1.0 } else { 0.55 };
+                    let lr = R::new(hx - 5.0, vr.y + 4.0, 10.0, 7.0);
+                    c.rrect_stroke(lr, 3.0, ink, a, 1.2);
+                    c.polygon(
+                        &[
+                            (lr.right() - 3.0, lr.y - 2.0),
+                            (lr.right() + 1.0, lr.y),
+                            (lr.right() - 3.0, lr.y + 2.0),
+                        ],
+                        ink,
+                        a,
+                    );
                 }
             }
             ClipData::Audio {
@@ -1549,7 +1768,7 @@ impl RecordView {
     }
 
     /// The targets a track's lane can take (not yet used).
-    fn lane_targets(t: &Track, p: &Project) -> Vec<(String, Target)> {
+    fn lane_targets(t: &Track, p: &Project) -> Vec<(String, MenuAct)> {
         let mut v = vec![Target::Volume, Target::Pan];
         for i in 0..t.sends.len() {
             v.push(Target::Send(i));
@@ -1563,7 +1782,7 @@ impl RecordView {
         }
         v.into_iter()
             .filter(|tg| t.lane(tg).is_none())
-            .map(|tg| (target_name(t, &tg, p), tg))
+            .map(|tg| (target_name(t, &tg, p), MenuAct::Lane(tg)))
             .collect()
     }
 }
@@ -1765,6 +1984,22 @@ impl View for RecordView {
         self.draw_parts(c, &g, ctx);
         self.draw_tool(c, &g, ctx);
         // Part, marker or track rename field on top.
+        let clip_field = match &self.rename {
+            Some((Rename::Clip(id), _, _)) => g.rows.iter().find_map(|row| {
+                let RowKind::Track(ti) = row.kind else {
+                    return None;
+                };
+                let cl = ctx.project.tracks[ti].clips.iter().find(|c| c.id == *id)?;
+                let cr = self.clip_rect(&g, row, cl, ctx.tm);
+                Some(R::new(
+                    cr.x.max(g.tl().x),
+                    cr.y,
+                    cr.w.clamp(120.0, 220.0),
+                    18.0,
+                ))
+            }),
+            _ => None,
+        };
         if let Some((what, ed, rr)) = &mut self.rename {
             match what {
                 Rename::Part(id) => {
@@ -1779,6 +2014,11 @@ impl View for RecordView {
                         let x0 = (g.ruler.x + ((m.beat - self.scroll_x) * self.ppb as f64) as f32)
                             .max(g.ruler.x);
                         *rr = R::new(x0, g.ruler.y + 6.0, 140.0, g.ruler.h - 7.0);
+                    }
+                }
+                Rename::Clip(_) => {
+                    if let Some(r) = clip_field {
+                        *rr = r;
                     }
                 }
                 Rename::Track(_) => {}
@@ -1921,6 +2161,27 @@ impl View for RecordView {
                         return true;
                     }
                 }
+                if m.x < g.body.x + g.hw && dy != 0.0 && !m.mods.ctrl {
+                    let hit = g
+                        .rows
+                        .iter()
+                        .find(|r| m.y >= r.y && m.y < r.y + r.h)
+                        .and_then(|r| match r.kind {
+                            RowKind::Track(ti) => Some((*r, ti)),
+                            _ => None,
+                        });
+                    if let Some((row, ti)) = hit {
+                        let t = &ctx.project.tracks[ti];
+                        let on = self
+                            .chip_rects(&g, &row, t)
+                            .and_then(|c| c.preset)
+                            .is_some_and(|r| r.contains(m.x, m.y));
+                        if let (true, Some(i)) = (on, &t.instrument) {
+                            self.step_preset(i, if dy > 0.0 { -1 } else { 1 }, out);
+                            return true;
+                        }
+                    }
+                }
                 if m.mods.ctrl {
                     let at = if g.tl().contains(m.x, m.y) || g.ruler.contains(m.x, m.y) {
                         m.x
@@ -2007,7 +2268,9 @@ impl View for RecordView {
                 out.push(Action::SelectClips(Vec::new()));
             }
             (Some(Key::Escape), _) if !sel.is_empty() => out.push(Action::SelectClips(Vec::new())),
-            (Some(Key::Left), _) | (Some(Key::Right), _) if !sel.is_empty() && !k.alt => {
+            (Some(Key::Left), _) | (Some(Key::Right), _)
+                if !sel.is_empty() && !k.alt && !k.ctrl =>
+            {
                 let step = if ctx.project.free_time() {
                     1.0
                 } else {
@@ -2149,7 +2412,32 @@ impl View for RecordView {
             }
             (_, Some('+')) | (_, Some('=')) if !k.ctrl => self.zoom(&g, 1.25, g.ruler.x),
             (_, Some('-')) if !k.ctrl => self.zoom(&g, 0.8, g.ruler.x),
+            (_, Some('z')) if plain && k.shift => self.zoom_selection(&g, ctx),
             (_, Some('z')) if plain => self.zoom_fit(&g, ctx),
+            (_, Some('n')) if plain && k.shift => {
+                // Rename the selected clip.
+                let clip = ctx.project.tracks.iter().find_map(|t| {
+                    t.clips
+                        .iter()
+                        .find(|c| sel.len() == 1 && c.id == sel[0])
+                        .map(|c| (t.name.clone(), (**c).clone()))
+                });
+                match clip {
+                    Some((tn, c)) => {
+                        let name = if c.name.is_empty() {
+                            tn
+                        } else {
+                            c.name.clone()
+                        };
+                        self.rename = Some((
+                            Rename::Clip(c.id),
+                            TextEdit::new(&name).with_max_len(40),
+                            R::default(),
+                        ));
+                    }
+                    None => out.push(Action::Say("select one clip to rename".into())),
+                }
+            }
             (_, Some('t')) if plain && !k.shift => {
                 // Next take of the selected clips.
                 let mut ops = Vec::new();
@@ -2215,6 +2503,13 @@ fn rename_key(
                         id,
                         field: TrackField::Name(name),
                     })),
+                    Rename::Clip(id) => {
+                        if let Some((_, c)) = ctx.project.find_clip(id) {
+                            let mut n = (**c).clone();
+                            n.name = name;
+                            out.push(Action::Op(Op::SetClip { clip: n }));
+                        }
+                    }
                     Rename::Part(id) => {
                         let mut parts = ctx.project.parts.clone();
                         if let Some(p) = parts.iter_mut().find(|p| p.id == id) {
@@ -2298,7 +2593,9 @@ impl RecordView {
         if let Some(menu) = self.menu.take() {
             if menu.at.contains(x, y) {
                 if let Some(i) = menu.hover {
-                    if let Some((_, tg)) = menu.items.get(i) {
+                    if let Some((_, MenuAct::NewClip(start, len))) = menu.items.get(i) {
+                        new_clip(menu.track, *start, *len, out);
+                    } else if let Some((_, MenuAct::Lane(tg))) = menu.items.get(i) {
                         let v = match tg {
                             Target::Volume | Target::Send(_) => 0.0,
                             Target::Pan => 0.0,
@@ -2625,6 +2922,19 @@ impl RecordView {
                         return true;
                     }
                 }
+                if clip.is_midi() && y <= cr.y + 14.0 && cr.right() - x < 16.0 && x <= cr.right() {
+                    self.drag = Some(Drag::Repeat {
+                        clip: clip.id,
+                        beat: clip_end(clip, ctx.tm),
+                    });
+                    if !ctx.ui.clips.contains(&clip.id) {
+                        out.push(Action::SelectClips(vec![clip.id]));
+                    }
+                    out.push(Action::Say(
+                        "Drag to repeat the clip (the copies play its notes)".into(),
+                    ));
+                    return true;
+                }
                 if y > cr.y + 13.0 && (x - cr.x < 6.0 || cr.right() - x < 6.0) {
                     let left = x - cr.x < 6.0;
                     let beat = if left {
@@ -2685,6 +2995,32 @@ impl RecordView {
                     }
                     _ => None,
                 };
+                if button == 3 {
+                    if let Some((track, _, _)) = inst {
+                        // Right click: a new MIDI clip here (a bar, or
+                        // four).
+                        let b = self.beat_of(g, x).max(0.0);
+                        let (start, len) = clip_span(b, b, ctx, false);
+                        let items = vec![
+                            ("NEW MIDI CLIP".to_string(), MenuAct::NewClip(start, len)),
+                            (
+                                "NEW MIDI CLIP, 4 BARS".to_string(),
+                                MenuAct::NewClip(start, len * 4.0),
+                            ),
+                        ];
+                        let r = self.last_r.get();
+                        let h = items.len() as f32 * 20.0 + 8.0;
+                        self.menu = Some(Menu {
+                            track,
+                            items,
+                            at: R::new(x.min(r.right() - 200.0), y.min(r.bottom() - h), 190.0, h),
+                            scroll: 0,
+                            hover: None,
+                        });
+                        out.push(Action::Redraw);
+                    }
+                    return true;
+                }
                 if double {
                     if let Some((track, _, _)) = inst {
                         // A bar-long MIDI clip, opened to draw in.
@@ -2755,6 +3091,12 @@ impl RecordView {
                         field: TrackField::Color((t.color + 1) % 8),
                     }));
                     return true;
+                }
+                if let Some(ch) = self.chip_rects(g, row, t) {
+                    if self.chip_down(&ch, x, y, button, m.mods.ctrl, t, out) {
+                        out.push(Action::SelectTrack(Some(id)));
+                        return true;
+                    }
                 }
                 let b = self.header_buttons(g, row);
                 let set = |f: TrackField| Action::Op(Op::SetTrack { id, field: f });
@@ -2858,6 +3200,66 @@ impl RecordView {
                 out.push(Action::Redraw);
                 true
             }
+        }
+    }
+
+    /// A click on the plugin line of a header (true: it was on it).
+    #[allow(clippy::too_many_arguments)]
+    fn chip_down(
+        &mut self,
+        ch: &Chips,
+        x: f32,
+        y: f32,
+        button: u8,
+        ctrl: bool,
+        t: &Track,
+        out: &mut Vec<Action>,
+    ) -> bool {
+        if ch.fx.contains(x, y) {
+            self.reqs
+                .borrow_mut()
+                .push(Req::Open(PanelKind::Chain { track: t.id }));
+            return true;
+        }
+        if ch.inst.is_some_and(|r| r.contains(x, y)) {
+            match &t.instrument {
+                Some(i) if button == 1 && !ctrl => out.push(Action::Send(ToEngine::OpenEditor {
+                    slot: i.id,
+                    toggle: true,
+                })),
+                _ => self.reqs.borrow_mut().push(Req::Open(PanelKind::Picker {
+                    track: t.id,
+                    instrument: true,
+                    index: None,
+                })),
+            }
+            return true;
+        }
+        if let Some(pr) = ch.preset.filter(|r| r.contains(x, y)) {
+            let Some(i) = &t.instrument else {
+                return true;
+            };
+            if x < pr.x + 14.0 || x > pr.right() - 14.0 {
+                let d = if x < pr.x + 14.0 { -1 } else { 1 };
+                self.step_preset(i, d, out);
+            } else {
+                self.reqs.borrow_mut().push(Req::Open(PanelKind::Presets {
+                    slot: i.id,
+                    plugin: i.plugin.clone(),
+                }));
+            }
+            return true;
+        }
+        false
+    }
+
+    fn step_preset(&self, slot: &crate::model::Slot, d: i32, out: &mut Vec<Action>) {
+        match super::presets::step_msg(slot, d) {
+            Some((m, name)) => {
+                out.push(Action::Send(m));
+                out.push(Action::Say(format!("Preset {name}")));
+            }
+            None => out.push(Action::Say("this plugin has no presets".into())),
         }
     }
 
@@ -2992,6 +3394,10 @@ impl RecordView {
                     left,
                     beat: sb,
                 })
+            }
+            Drag::Repeat { clip, .. } => {
+                self.drag = Some(Drag::Repeat { clip, beat: sb });
+                out.push(Action::Redraw);
             }
             Drag::Fade { clip, left, .. } => {
                 if let Some((_, c)) = ctx.project.find_clip(clip) {
@@ -3155,6 +3561,22 @@ impl RecordView {
                     }));
                 }
             }
+            Drag::Repeat { clip, beat } => {
+                if let Some((_, c)) = ctx.project.find_clip(clip) {
+                    if let Some(n) = repeat_clip(c, beat) {
+                        if n != **c {
+                            let say = match (&n.data, n.loop_len()) {
+                                (ClipData::Midi { len, .. }, Some(src)) => {
+                                    format!("plays {:.1} times", len / src)
+                                }
+                                _ => "not repeated".to_string(),
+                            };
+                            out.push(Action::Op(Op::SetClip { clip: n }));
+                            out.push(Action::Say(say));
+                        }
+                    }
+                }
+            }
             Drag::Trim { clip, left, beat } => {
                 if let Some((_, c)) = ctx.project.find_clip(clip) {
                     if let Some(n) = trim_clip(c, left, beat, ctx.tm) {
@@ -3297,6 +3719,36 @@ thread_local! {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_loop_handle_repeats_a_clip_and_back() {
+        let c = Clip {
+            id: 1,
+            start: 4.0,
+            name: String::new(),
+            mute: false,
+            take: 0,
+            data: ClipData::Midi {
+                looped: None,
+                len: 4.0,
+                takes: vec![MidiTake {
+                    notes: vec![Note(0.0, 1.0, 60, 100, 0)],
+                    cc: vec![],
+                }],
+            },
+        };
+        let r = repeat_clip(&c, 18.0).unwrap();
+        assert_eq!(r.loop_len(), Some(4.0));
+        assert_eq!(
+            r.played_midi().unwrap().notes.len(),
+            4,
+            "0, 4, 8, 12 (cut at 14)"
+        );
+        // Dragged back: no repeats.
+        let b = repeat_clip(&r, 6.0).unwrap();
+        assert_eq!(b.loop_len(), None);
+        assert!(matches!(b.data, ClipData::Midi { len, looped: None, .. } if len == 4.0));
+    }
+
     fn mouse(ev: MouseEv, x: f32, y: f32, alt: bool) -> Mouse {
         Mouse {
             ev,
@@ -3413,6 +3865,7 @@ mod tests {
             mute: false,
             take: 0,
             data: ClipData::Midi {
+                looped: None,
                 len: 8.0,
                 takes: vec![MidiTake {
                     notes: vec![Note(0.5, 0.5, 60, 100, 0), Note(3.0, 1.0, 62, 100, 0)],

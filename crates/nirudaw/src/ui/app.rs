@@ -46,6 +46,16 @@ pub enum PanelKind {
         instrument: bool,
         index: Option<usize>,
     },
+    /// The presets of plugin slot `slot` (`plugin` is its slug); slot 0:
+    /// the instrument of a new track, added with the preset picked.
+    Presets {
+        slot: u32,
+        plugin: String,
+    },
+    /// The plugins of a track (the FX panel, at the left).
+    Chain {
+        track: u32,
+    },
 }
 
 /// What a view of this package asks the frame for (beyond `Action`).
@@ -298,6 +308,7 @@ macro_rules! ctx {
             ui: &$s.ui,
             version: $s.conn.st.counter,
             rec: &$s.conn.st.rec,
+            editors: &$s.conn.st.editors,
         }
     };
 }
@@ -389,6 +400,7 @@ impl App {
         };
         app.open_main()?;
         app.setup = win::setup_key(&app.d.monitors());
+        app.send_ui_window();
         app.restore_setup();
         let mut out = Vec::new();
         if let Some(v) = app.main_view {
@@ -565,6 +577,7 @@ impl App {
             // The engine.
             if !self.conn.connected() && self.conn.retry_in().is_some_and(|d| d.is_zero()) {
                 if self.conn.connect() {
+                    self.send_ui_window();
                     self.conn.wait(500);
                     self.all_full();
                 } else {
@@ -662,6 +675,16 @@ impl App {
         }
         for f in std::mem::take(&mut self.conn.st.media) {
             self.peaks.borrow_mut().invalidate(&f);
+        }
+        // Notes played for step input.
+        let notes = std::mem::take(&mut self.conn.st.notes_in);
+        if !notes.is_empty() {
+            let mut out = Vec::new();
+            {
+                let ctx = ctx!(self);
+                self.views.edit.notes_in(&notes, &ctx, &mut out);
+            }
+            self.act(out);
         }
         if ch.project {
             self.open_new_clip();
@@ -1185,8 +1208,7 @@ impl App {
         };
         let fkey = (F1..F1 + 4).contains(&k.sym);
         if let Some(v) = v {
-            // Live takes F3 as panic (the design's Live keys).
-            if !fkey || (v == ViewId::Live && k.sym == F1 + 2) {
+            if !fkey {
                 let mut out = Vec::new();
                 let taken = {
                     let ctx = ctx!(self);
@@ -1351,6 +1373,19 @@ impl App {
                     self.detach(v);
                 }
             }
+            // REAPER's W: to the start (like Home).
+            (_, Some('w')) if plain && !k.shift => self.transport(TransportCmd::Start),
+            (_, Some('f')) if plain && !k.shift => self.plugin_window(),
+            (_, Some('f')) if plain && k.shift => {
+                if let Some(t) = self.selected_track() {
+                    self.open_panel(PanelKind::Chain { track: t.id });
+                } else {
+                    self.say("select a track first", false);
+                }
+            }
+            (Some(Key::Left), _) | (Some(Key::Right), _) if k.ctrl && !k.alt && !k.shift => {
+                self.step_preset(if k.key == Some(Key::Left) { -1 } else { 1 })
+            }
             (_, Some(',')) if !k.ctrl => self.transport(TransportCmd::Nudge { by: -1.0 }),
             (_, Some('.')) if !k.ctrl => self.transport(TransportCmd::Nudge { by: 1.0 }),
             _ => return,
@@ -1360,6 +1395,42 @@ impl App {
 
     fn op(&mut self, op: Op) {
         self.conn.send(&ToEngine::Op { op });
+    }
+
+    /// F: open or close the selected track's instrument (its first effect
+    /// on an audio track or a bus).
+    fn plugin_window(&mut self) {
+        let Some(t) = self.selected_track() else {
+            return self.say("select a track first", false);
+        };
+        match super::presets::track_slot(&t) {
+            Some(s) => self.conn.send(&ToEngine::OpenEditor {
+                slot: s.id,
+                toggle: true,
+            }),
+            None => self.say(
+                &format!("{} has no plugins (Shift+F adds one)", t.name),
+                false,
+            ),
+        }
+    }
+
+    /// Ctrl+Left/Right: the previous or next preset of the selected
+    /// track's instrument.
+    fn step_preset(&mut self, d: i32) {
+        let Some(t) = self.selected_track() else {
+            return self.say("select a track first", false);
+        };
+        let Some(slot) = super::presets::track_slot(&t).cloned() else {
+            return self.say(&format!("{} has no plugins", t.name), false);
+        };
+        match super::presets::step_msg(&slot, d) {
+            Some((m, name)) => {
+                self.conn.send(&m);
+                self.say(&format!("{}: {name}", t.name), false);
+            }
+            None => self.say("this plugin has no presets", false),
+        }
     }
 
     fn open_panel(&mut self, kind: PanelKind) {
@@ -1833,6 +1904,9 @@ impl App {
     }
 
     fn requests(&mut self) {
+        for m in self.panels.take_sends() {
+            self.conn.send(&m);
+        }
         let reqs: Vec<Req> = std::mem::take(&mut *self.reqs.borrow_mut());
         for r in reqs {
             match r {
@@ -1976,6 +2050,14 @@ impl App {
         }
     }
 
+    /// Tell the engine the main window (plugin windows stay above it) and
+    /// the screen setup (they open where they were in it).
+    fn send_ui_window(&mut self) {
+        let xid = self.main_id();
+        let setup = self.setup.clone();
+        self.conn.send(&ToEngine::UiWindow { xid, setup });
+    }
+
     /// Open the detached windows the screen setup had.
     fn restore_setup(&mut self) {
         let list = self
@@ -2022,6 +2104,7 @@ impl App {
             self.cfg.setups.insert(old, s);
         }
         self.setup = key;
+        self.send_ui_window();
         self.restore_setup();
         let _ = self.cfg.save();
         self.say(&format!("screens: {}", mons.len()), false);

@@ -24,7 +24,7 @@ impl Engine {
     fn start(tag: &str, extra: &[(&str, &str)]) -> Engine {
         let root = std::env::temp_dir().join(format!("nirudaw-e2e-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        for d in ["run", "home", "config"] {
+        for d in ["run", "home", "config", "data", "xdgconfig"] {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }
         use std::os::unix::fs::PermissionsExt;
@@ -33,6 +33,12 @@ impl Engine {
         let mut envs: Vec<(String, String)> = vec![
             ("XDG_RUNTIME_DIR", root.join("run").display().to_string()),
             ("NIRUDAW_HOME", root.join("home").display().to_string()),
+            // Preset favorites and recent ones: never the desktop's.
+            ("XDG_DATA_HOME", root.join("data").display().to_string()),
+            (
+                "XDG_CONFIG_HOME",
+                root.join("xdgconfig").display().to_string(),
+            ),
             ("NIRUDAW_CONFIG", root.join("config").display().to_string()),
             ("NIRUDAW_SOCKET", sock.display().to_string()),
             ("NIRUDAW_AUDIO", "null".into()),
@@ -769,6 +775,7 @@ fn measure_start_idle_and_load() {
                         mute: false,
                         take: 0,
                         data: ClipData::Midi {
+                            looped: None,
                             len: 32.0,
                             takes: vec![MidiTake {
                                 notes,
@@ -1024,4 +1031,115 @@ fn the_mpk_mini_plays_and_bends_the_armed_instrument() {
     assert!(m.lane(CC_PITCHBEND).is_some());
     assert!(m.lane(1).is_some());
     c.send(ToEngine::Bye { quit: true });
+}
+
+#[test]
+fn a_preset_changes_over_ipc_and_undoes() {
+    let mut e = Engine::start("preset", &[]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "PRESET".into(),
+        template: Template::SynthAndAudio,
+    });
+    let (p, _) = c.project();
+    let synth = p.track(track(&p, "SYNTH")).unwrap().clone();
+    let slot = synth.instrument.clone().unwrap();
+    let entry = nirudaw::plugins::find(&slot.plugin).unwrap();
+    let name = entry.presets()[1].name.clone();
+    c.send(ToEngine::Preset {
+        slot: slot.id,
+        name: name.clone(),
+    });
+    let op = c.applied();
+    let Op::SetPreset { id, name: n, state } = &op else {
+        panic!("{op:?}")
+    };
+    assert_eq!((*id, n), (slot.id, &name));
+    assert!(state.contains(&format!("preset = \"{name}\"")), "{state}");
+    // The engine plays on (status answers) and one undo brings it back.
+    let _ = c.status();
+    c.send(ToEngine::Undo);
+    let (u, _) = c.project();
+    assert_eq!(u.slot(slot.id).unwrap().state, slot.state);
+    // A preset that does not exist changes nothing.
+    c.send(ToEngine::Preset {
+        slot: slot.id,
+        name: "NO SUCH PRESET".into(),
+    });
+    c.wait(5.0, |m| match m {
+        FromEngine::Message { .. } => Some(()),
+        FromEngine::Applied { op, .. } => panic!("applied {op:?}"),
+        _ => None,
+    });
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+}
+
+#[test]
+fn a_midi_track_renders_and_freezes_to_audio() {
+    let mut e = Engine::start("render", &[]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "RENDER".into(),
+        template: Template::SynthAndAudio,
+    });
+    let (mut p, dir) = c.project();
+    let synth = track(&p, "SYNTH");
+    let op = c.op(Op::AddClip {
+        track: synth,
+        clip: Clip {
+            id: 0,
+            start: 0.0,
+            name: String::new(),
+            mute: false,
+            take: 0,
+            data: ClipData::Midi {
+                looped: None,
+                len: 4.0,
+                takes: vec![MidiTake {
+                    notes: vec![Note(0.0, 2.0, 60, 110, 0), Note(2.0, 1.0, 67, 100, 0)],
+                    cc: vec![],
+                }],
+            },
+        },
+    });
+    follow(&mut p, &op);
+    let before = p.clone();
+    c.send(ToEngine::Render {
+        track: synth,
+        freeze: true,
+    });
+    let op = c.wait(60.0, |m| match m {
+        FromEngine::Applied { op, .. } => Some(op.clone()),
+        FromEngine::Message { text, error: true } => panic!("engine: {text}"),
+        _ => None,
+    });
+    follow(&mut p, &op);
+    let t = p.track(synth).unwrap().clone();
+    let fz = t.frozen.clone().expect("frozen");
+    assert!(t.mute, "the source is muted");
+    assert!(t.slots().all(|s| s.bypass), "its plugins sleep");
+    let a = p.track(fz.audio).unwrap();
+    assert_eq!(a.kind, TrackKind::Audio);
+    assert!(a.name.contains("FROZEN"), "{}", a.name);
+    let take = a.clips[0].audio().unwrap().clone();
+    let m = Media::open(&dir.join(&take.file)).unwrap();
+    // Two beats at 120 plus a tail, and the synth was heard.
+    assert!(m.frames > 48_000, "frames {}", m.frames);
+    let peak = (0..m.frames)
+        .map(|f| m.sample(f, 0).abs())
+        .fold(0.0, f32::max);
+    assert!(peak > 0.01, "peak {peak}");
+    // Unfreeze: back as it was, the render track gone.
+    c.send(ToEngine::Unfreeze { track: synth });
+    let op = c.applied();
+    follow(&mut p, &op);
+    assert_eq!(p.tracks.len(), before.tracks.len());
+    let t = p.track(synth).unwrap();
+    assert!(t.frozen.is_none() && !t.mute);
+    assert!(t.slots().all(|s| !s.bypass));
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
 }

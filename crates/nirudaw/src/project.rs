@@ -420,6 +420,7 @@ fn ensamverk(p: &mut Project) {
         mute: false,
         take: 0,
         data: ClipData::Midi {
+            looped: None,
             len,
             takes: vec![MidiTake { notes, cc }],
         },

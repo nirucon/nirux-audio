@@ -146,11 +146,39 @@ pub struct Entry {
     pub note_names: &'static [(u8, &'static str)],
     /// The hardware knobs K1 to K8 (CC 70 to 77) and what they move.
     pub hw_knobs: &'static [niruaudio::hw::HwKnob],
+    /// The factory presets (preset texts).
+    pub factory: &'static [&'static str],
+    /// Presets set these text slots (index, key) and load data words.
+    preset_strings: fn() -> Vec<(usize, &'static str)>,
+    presets_load_data: bool,
     new_shared: fn() -> Arc<Shared>,
     make: fn(&'static Entry, Arc<Shared>, f32, usize) -> Box<dyn Slot>,
     save: fn(&Shared) -> String,
     load: fn(&Shared, &str) -> bool,
-    editor: fn(Arc<Shared>, String, Arc<AtomicBool>) -> Result<(), String>,
+    editor: EditorFn,
+}
+
+/// Where a plugin window was when it closed (root pixels).
+pub type LastPos = Arc<std::sync::Mutex<Option<(i32, i32)>>>;
+
+/// Run a plugin's window: its shared state, title, a close flag, where.
+type EditorFn = fn(Arc<Shared>, String, Arc<AtomicBool>, Place) -> Result<(), String>;
+
+/// Where a plugin window opens: above which window, where (root pixels),
+/// and where its last position goes when it closes.
+#[derive(Clone, Default)]
+pub struct Place {
+    pub transient_for: Option<u32>,
+    pub pos: Option<(i32, i32)>,
+    pub last: Option<LastPos>,
+}
+
+/// A preset of a plugin as the lists show it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PresetItem {
+    pub name: String,
+    pub category: String,
+    pub factory: bool,
 }
 
 impl Entry {
@@ -172,6 +200,60 @@ impl Entry {
         (self.load)(shared, state)
     }
 
+    /// Every preset of the plugin: the factory ones, then the user's
+    /// (read from disk now).
+    pub fn presets(&self) -> Vec<niruaudio::preset::Preset> {
+        let mut v: Vec<niruaudio::preset::Preset> = self
+            .factory
+            .iter()
+            .map(|t| niruaudio::preset::parse_preset(self.params, t, true))
+            .collect();
+        if let Some(d) = niruaudio::preset::user_dir(self.slug) {
+            v.extend(niruaudio::preset::list_user(self.params, &d));
+        }
+        v
+    }
+
+    /// The names and categories of `presets`.
+    pub fn preset_items(&self) -> Vec<PresetItem> {
+        self.presets()
+            .into_iter()
+            .map(|p| PresetItem {
+                category: if p.factory || !p.category.trim().is_empty() {
+                    p.category
+                } else {
+                    "User".into()
+                },
+                name: p.name,
+                factory: p.factory,
+            })
+            .collect()
+    }
+
+    /// The state text after choosing preset `name` on a plugin whose state
+    /// is `state`, as the plugin's own window does it: the preset's values
+    /// (the project's own settings stay), its text slots and data words.
+    /// None when there is no such preset.
+    pub fn preset_state(&self, state: &str, name: &str) -> Option<String> {
+        let p = self.presets().into_iter().find(|p| p.name == name)?;
+        let shared = (self.new_shared)();
+        if !state.is_empty() {
+            (self.load)(&shared, state);
+        }
+        shared.apply(&p.values, &p.name, true);
+        // The edits queued for a host are not wanted here.
+        let mut drop = Vec::new();
+        shared.take_edits(&mut drop, true);
+        for (slot, key) in (self.preset_strings)() {
+            shared.set_string(slot, &p.string_path(key));
+        }
+        if let Some(d) = p.data.as_ref().filter(|_| self.presets_load_data) {
+            shared.set_data_hex(d);
+        }
+        shared.mark_preset(&p.name);
+        Some((self.save)(&shared))
+    }
+
     /// The default state text.
     pub fn default_state(&self) -> String {
         (self.save)(&(self.new_shared)())
@@ -188,8 +270,9 @@ impl Entry {
         shared: Arc<Shared>,
         title: String,
         stop: Arc<AtomicBool>,
+        place: Place,
     ) -> Result<(), String> {
-        (self.editor)(shared, title, stop)
+        (self.editor)(shared, title, stop, place)
     }
 
     /// The index of parameter `key`.
@@ -225,8 +308,9 @@ fn editor<P: Plugin>(
     shared: Arc<Shared>,
     title: String,
     stop: Arc<AtomicBool>,
+    place: Place,
 ) -> Result<(), String> {
-    niruaudio::gui::window::run_app(
+    niruaudio::gui::window::run_app_placed(
         editor_spec::<P>(),
         P::info(),
         P::params(),
@@ -235,6 +319,11 @@ fn editor<P: Plugin>(
         &title,
         None,
         &stop,
+        niruaudio::gui::window::Placement {
+            transient_for: place.transient_for,
+            pos: place.pos,
+            last: place.last,
+        },
     )
 }
 
@@ -251,6 +340,14 @@ fn entry<P: Plugin>() -> Entry {
         clap_id: P::info().clap_id,
         note_names: P::note_names(),
         hw_knobs: P::hw_knobs(),
+        factory: P::factory_presets(),
+        preset_strings: || {
+            P::preset_strings()
+                .iter()
+                .filter_map(|&i| P::strings().get(i).map(|k| (i, *k)))
+                .collect()
+        },
+        presets_load_data: P::presets_load_data(),
         new_shared: new_shared::<P>,
         make: make::<P>,
         save: |s| save_state::<P>(s),
@@ -332,13 +429,18 @@ pub struct EditorHandle {
 }
 
 impl EditorHandle {
-    pub fn open(entry: &'static Entry, shared: Arc<Shared>, title: String) -> EditorHandle {
+    pub fn open(
+        entry: &'static Entry,
+        shared: Arc<Shared>,
+        title: String,
+        place: Place,
+    ) -> EditorHandle {
         let stop = Arc::new(AtomicBool::new(false));
         let s2 = stop.clone();
         let thread = std::thread::Builder::new()
             .name(format!("editor-{}", entry.slug))
             .spawn(move || {
-                if let Err(e) = entry.run_editor(shared, title, s2.clone()) {
+                if let Err(e) = entry.run_editor(shared, title, s2.clone(), place) {
                     eprintln!("nirudaw: {} editor: {e}", entry.slug);
                 }
                 s2.store(true, Ordering::Release);
@@ -376,6 +478,24 @@ mod tests {
         assert_eq!(slugs.len(), 37);
         assert!(instruments().count() >= 12);
         assert!(find("niruomen").unwrap().note_output);
+    }
+
+    #[test]
+    fn a_preset_changes_the_sound_and_keeps_its_name() {
+        let e = find("nirusynth").unwrap();
+        let items = e.preset_items();
+        assert!(items.len() > 3, "nirusynth has factory presets");
+        let base = e.default_state();
+        let st = e.preset_state(&base, &items[2].name).unwrap();
+        assert_ne!(st, base);
+        assert!(
+            st.contains(&format!("preset = \"{}\"", items[2].name)),
+            "{st}"
+        );
+        assert!(st.contains("modified = \"0\""), "{st}");
+        // The same preset again gives the same state.
+        assert_eq!(e.preset_state(&st, &items[2].name).unwrap(), st);
+        assert!(e.preset_state(&base, "no such preset").is_none());
     }
 
     #[test]

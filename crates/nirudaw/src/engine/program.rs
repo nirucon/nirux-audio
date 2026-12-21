@@ -192,7 +192,12 @@ fn lane_points(l: &Lane, tm: &TempoMap) -> Vec<(i64, f32)> {
 
 /// The MIDI of a clip in samples.
 fn clip_midi(c: &Clip, tm: &TempoMap, out: &mut Vec<(i64, [u8; 3])>) {
-    let Some(take) = c.midi() else { return };
+    // A looped clip plays its repeats (written out here, off the audio
+    // thread).
+    let looped = c.loop_len().and_then(|_| c.played_midi());
+    let Some(take) = looped.as_ref().or(c.midi()) else {
+        return;
+    };
     let len = match &c.data {
         ClipData::Midi { len, .. } => *len,
         _ => return,

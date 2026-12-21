@@ -424,6 +424,7 @@ pub fn commit(p: &Project, tm: &TempoMap, passes: Vec<Pass>) -> Option<Op> {
                                         mute: false,
                                         take: 0,
                                         data: ClipData::Midi {
+                                            looped: None,
                                             len: (tm.next_bar_line(a + 1e-6) - start).max(1e-3),
                                             takes: vec![MidiTake::default()],
                                         },
@@ -605,6 +606,7 @@ mod tests {
             mute: false,
             take: 0,
             data: ClipData::Midi {
+                looped: None,
                 len: 4.0,
                 takes: vec![MidiTake::default()],
             },

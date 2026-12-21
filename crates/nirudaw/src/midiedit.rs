@@ -360,6 +360,60 @@ pub fn cc_erase(t: &mut MidiTake, cc: u8, start: f64, end: f64) {
     t.cc.retain(|l| !l.points.is_empty());
 }
 
+/// Step input: notes played on a keyboard are written at a cursor that
+/// moves on a step after each note or chord. A chord is every key held
+/// down together; it is written when the last of them is let go.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StepInput {
+    /// Where the next note goes (beats from the clip start).
+    pub cursor: f64,
+    held: Vec<u8>,
+    chord: Vec<(u8, u8)>,
+}
+
+impl StepInput {
+    pub fn new(cursor: f64) -> StepInput {
+        StepInput {
+            cursor: cursor.max(0.0),
+            ..Default::default()
+        }
+    }
+
+    /// A key pressed (`vel` > 0) or let go. When the chord is complete,
+    /// its notes (start, length `step`, key, velocity) and the cursor
+    /// moves on by `step`.
+    pub fn note(&mut self, key: u8, vel: u8, step: f64) -> Option<Vec<Note>> {
+        if vel > 0 {
+            if !self.held.contains(&key) {
+                self.held.push(key);
+            }
+            if !self.chord.iter().any(|c| c.0 == key) {
+                self.chord.push((key, vel));
+            }
+            return None;
+        }
+        self.held.retain(|k| *k != key);
+        if !self.held.is_empty() || self.chord.is_empty() {
+            return None;
+        }
+        let at = self.cursor;
+        let mut notes: Vec<Note> = self
+            .chord
+            .drain(..)
+            .map(|(k, v)| Note(at, step, k, v, 0))
+            .collect();
+        notes.sort_by_key(|n| n.2);
+        self.cursor += step;
+        Some(notes)
+    }
+
+    /// A rest: the cursor moves on by `step` (back with a negative step,
+    /// never before the clip).
+    pub fn rest(&mut self, step: f64) {
+        self.cursor = (self.cursor + step).max(0.0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -643,5 +697,33 @@ mod tests {
         cc_erase(&mut t, 1, 0.0, 10.0);
         assert!(t.lane(1).is_none());
         cc_erase(&mut t, 99, 0.0, 10.0);
+    }
+
+    #[test]
+    fn step_input_writes_notes_and_chords_and_moves_on() {
+        let mut st = StepInput::new(1.0);
+        // One note: written when it is let go, the cursor moves a step.
+        assert!(st.note(60, 100, 0.5).is_none());
+        let n = st.note(60, 0, 0.5).unwrap();
+        assert_eq!(n, vec![Note(1.0, 0.5, 60, 100, 0)]);
+        assert_eq!(st.cursor, 1.5);
+        // A chord: three keys down, written once the last goes up.
+        st.note(67, 90, 0.5);
+        st.note(64, 80, 0.5);
+        st.note(60, 70, 0.5);
+        assert!(st.note(64, 0, 0.5).is_none());
+        assert!(st.note(60, 0, 0.5).is_none());
+        let c = st.note(67, 0, 0.5).unwrap();
+        let keys: Vec<u8> = c.iter().map(|n| n.2).collect();
+        assert_eq!(keys, vec![60, 64, 67]);
+        assert!(c.iter().all(|n| n.0 == 1.5));
+        assert_eq!(st.cursor, 2.0);
+        // A rest, and back again (never before the clip).
+        st.rest(0.25);
+        assert_eq!(st.cursor, 2.25);
+        st.rest(-9.0);
+        assert_eq!(st.cursor, 0.0);
+        // A stray release writes nothing.
+        assert!(st.note(50, 0, 0.5).is_none());
     }
 }

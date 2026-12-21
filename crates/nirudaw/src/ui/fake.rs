@@ -75,6 +75,7 @@ fn midi_clip(id: u32, start: f64, len: f64, name: &str, notes: Vec<Note>) -> Arc
         mute: false,
         take: 0,
         data: ClipData::Midi {
+            looped: None,
             len,
             takes: vec![MidiTake {
                 notes,

@@ -150,7 +150,7 @@ pub const ACTIONS: &[ActionDef] = &[
     ),
     a("pre_roll", G, "Pre-roll on or off", &["Ctrl+Alt+C"], None),
     a("loop", G, "Loop on or off", &["L"], Some("loop")),
-    a("to_start", G, "To the start", &["Home"], None),
+    a("to_start", G, "To the start", &["Home", "W"], None),
     a("to_end", G, "To the end", &["End"], None),
     a("bar_back", G, "Back a bar", &[","], Some("rewind")),
     a("bar_on", G, "On a bar", &["."], Some("forward")),
@@ -180,6 +180,34 @@ pub const ACTIONS: &[ActionDef] = &[
         Some("panic"),
     ),
     a("keys", G, "These keys", &["?"], None),
+    a(
+        "plugin_open",
+        G,
+        "Open or close the selected track's instrument (audio: its first effect)",
+        &["F"],
+        None,
+    ),
+    a(
+        "fx_panel",
+        G,
+        "The selected track's plugins (the FX panel)",
+        &["Shift+F"],
+        None,
+    ),
+    a(
+        "preset_prev",
+        G,
+        "Previous preset of the selected track's instrument",
+        &["Ctrl+Left"],
+        None,
+    ),
+    a(
+        "preset_next",
+        G,
+        "Next preset of the selected track's instrument",
+        &["Ctrl+Right"],
+        None,
+    ),
     a("edit_clip", REC, "Edit the selected clip", &["Enter"], None),
     a(
         "new_midi_clip",
@@ -206,6 +234,20 @@ pub const ACTIONS: &[ActionDef] = &[
     a("zoom_in", REC, "Zoom in", &["+", "="], None),
     a("zoom_out", REC, "Zoom out", &["-"], None),
     a("fit", REC, "Fit the song", &["Z"], None),
+    a(
+        "zoom_selection",
+        REC,
+        "Zoom to the selected clips",
+        &["Shift+Z"],
+        None,
+    ),
+    a(
+        "rename_clip",
+        REC,
+        "Rename the selected clip",
+        &["Shift+N"],
+        None,
+    ),
     a("draw", ED, "Draw mode", &["D"], None),
     a(
         "next_note",
@@ -250,6 +292,36 @@ pub const ACTIONS: &[ActionDef] = &[
     a("e_next_take", ED, "Next take", &["]"], None),
     a("follow", ED, "Follow the playhead", &["F"], None),
     a("e_fit", ED, "Fit the clip", &["Z"], None),
+    a("e_zoom_in", ED, "Zoom in", &["+", "="], None),
+    a("e_zoom_out", ED, "Zoom out", &["-"], None),
+    a(
+        "e_zoom_selection",
+        ED,
+        "Zoom to the selected notes",
+        &["Shift+Z"],
+        None,
+    ),
+    a(
+        "audition",
+        ED,
+        "Hear notes while drawing and moving them (on or off)",
+        &["A"],
+        None,
+    ),
+    a(
+        "step_input",
+        ED,
+        "Step input from the MIDI keyboard (on or off)",
+        &["Insert"],
+        None,
+    ),
+    a(
+        "step_rest",
+        ED,
+        "Step input: a rest (the cursor moves on a step)",
+        &["0"],
+        None,
+    ),
     a(
         "next_part",
         LIVE,
@@ -273,8 +345,10 @@ pub const ACTIONS: &[ActionDef] = &[
         &["R"],
         Some("live_record"),
     ),
-    a("live_panic", LIVE, "Panic", &["F3"], None),
 ];
+
+/// Actions of older versions: a `keys.toml` line for one is skipped.
+const RETIRED: &[&str] = &["live_panic"];
 
 pub fn find(id: &str) -> Option<&'static ActionDef> {
     ACTIONS.iter().find(|d| d.id == id)
@@ -724,6 +798,9 @@ pub fn parse_file(text: &str) -> Result<BTreeMap<String, Vec<Chord>>, String> {
             return Err(format!("line {}: no '='", n + 1));
         };
         let id = id.trim().trim_matches('"');
+        if RETIRED.contains(&id) {
+            continue;
+        }
         if find(id).is_none() {
             return Err(format!("line {}: no action {id:?}", n + 1));
         }
@@ -818,6 +895,29 @@ mod tests {
                 assert!(others.is_empty(), "{} {c}: {others:?}", d.id);
             }
         }
+    }
+
+    #[test]
+    fn the_103_defaults() {
+        let k = Keymap::default();
+        // W goes to the start like Home (REAPER), and nothing else has W.
+        assert_eq!(k.label("to_start"), "Home / W");
+        let w = Chord::parse("W").unwrap();
+        assert!(k.conflicts("to_start", &w).is_empty());
+        // F3 is the Mix view in Live too; panic is Ctrl+Escape.
+        assert_eq!(k.label("view_mix"), "F3");
+        assert_eq!(k.label("panic"), "Ctrl+Escape");
+        assert!(find("live_panic").is_none());
+        assert!(ACTIONS
+            .iter()
+            .all(|d| !(d.scope == LIVE && d.default.contains(&"F3"))));
+        assert_eq!(k.label("plugin_open"), "F");
+        assert_eq!(k.label("fx_panel"), "Shift+F");
+        assert_eq!(k.label("preset_prev"), "Ctrl+Left");
+        assert_eq!(k.label("preset_next"), "Ctrl+Right");
+        // An old keys.toml with the retired Live panic still reads.
+        let m = parse_file("live_panic = [\"F3\"]\nzoom_in = [\"Ctrl+Up\"]").unwrap();
+        assert_eq!(m.len(), 1);
     }
 
     #[test]

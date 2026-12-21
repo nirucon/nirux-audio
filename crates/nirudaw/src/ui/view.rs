@@ -176,6 +176,8 @@ pub struct Ctx<'a> {
     pub version: u64,
     /// The recording in progress (the clips that grow while recording).
     pub rec: &'a super::reclive::LiveTakes,
+    /// The plugin windows open (slot ids).
+    pub editors: &'a [u32],
 }
 
 pub trait View {
@@ -222,4 +224,7 @@ pub trait View {
     fn needs_draw(&self) -> bool {
         false
     }
+    /// Notes played on a MIDI input while step input is on (key,
+    /// velocity; 0 is a release).
+    fn notes_in(&mut self, _notes: &[(u8, u8)], _ctx: &Ctx, _out: &mut Vec<Action>) {}
 }

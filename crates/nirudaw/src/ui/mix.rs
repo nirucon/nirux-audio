@@ -1032,7 +1032,10 @@ impl View for MixView {
             }
             Some(Key::Enter) => {
                 if let Some(id) = self.slot_sel {
-                    out.push(Action::Send(ToEngine::OpenEditor { slot: id }));
+                    out.push(Action::Send(ToEngine::OpenEditor {
+                        slot: id,
+                        toggle: false,
+                    }));
                     return true;
                 }
                 false
@@ -1377,7 +1380,10 @@ impl MixView {
     ) {
         self.slot_sel = Some(s.id);
         if double {
-            out.push(Action::Send(ToEngine::OpenEditor { slot: s.id }));
+            out.push(Action::Send(ToEngine::OpenEditor {
+                slot: s.id,
+                toggle: false,
+            }));
         } else if m.x < rr.x + 13.0 {
             out.push(Action::Op(Op::BypassSlot {
                 id: s.id,

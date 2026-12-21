@@ -90,6 +90,28 @@ enum Hit {
     KeyTake,
     KeyCancel,
     PadsLive(bool),
+    /// Presets: star or unstar row k.
+    Star(usize),
+    /// The new track without a preset (its defaults).
+    NoPreset,
+    /// Settings > Device: the test page.
+    TestPage,
+    /// The test tone on an output (None: off), its level.
+    Tone(Option<u32>),
+    ToneLevel(f32),
+    /// First start: test the device, or go.
+    FirstTest,
+    FirstGo,
+    /// The FX panel: a row (slot index in the chain, the instrument 0 on
+    /// instrument tracks), its bypass, its window, its removal.
+    Row(usize),
+    Bypass(usize),
+    OpenSlot(usize),
+    Remove(usize),
+    SwapInstrument,
+    AddFx,
+    Render(bool),
+    Unfreeze,
 }
 
 pub struct Panels {
@@ -125,6 +147,104 @@ pub struct Panels {
     /// that is taken (the action, the key) waiting for swap or cancel.
     capture: Option<&'static str>,
     conflict: Option<(&'static str, Chord)>,
+    /// The preset list's favorites and recent presets (of the plugin the
+    /// list is for).
+    fav: niruaudio::browser::NameList,
+    recent: niruaudio::browser::NameList,
+    /// Settings > Device: the test page, the tone's level, and when each
+    /// MIDI port was last heard (name, messages, when it changed).
+    test_page: bool,
+    tone_db: f32,
+    midi_seen: Vec<(String, u64, Instant)>,
+    /// First start: 0 the device, 1 test or go.
+    first_step: u8,
+    /// The FX panel: a slot row dragged (from, to).
+    chain_drag: Option<(usize, usize)>,
+    /// Messages for the engine that come from no event (the test page
+    /// stops when the panel closes).
+    sends: Vec<ToEngine>,
+}
+
+/// The rows of the FX panel: the instrument first, then the effects.
+fn chain_slots(t: &crate::model::Track) -> Vec<&crate::model::Slot> {
+    t.slots().collect()
+}
+
+/// Where effect `from` goes when it is dropped on row `to` of the FX
+/// panel (rows count the instrument first): the index among the effects
+/// for `Op::MoveSlot`, None when nothing moves.
+pub fn chain_drop(has_instrument: bool, n_fx: usize, from: usize, to: usize) -> Option<usize> {
+    let off = usize::from(has_instrument);
+    if from < off || n_fx == 0 {
+        return None;
+    }
+    let f = from - off;
+    let t = to.saturating_sub(off).min(n_fx - 1);
+    (f != t && f < n_fx).then_some(t)
+}
+
+/// A known controller by its port name: what it is and what NIRUDAW does
+/// with it.
+pub fn midi_device_label(port: &str) -> (&'static str, &'static str) {
+    let l = port.to_lowercase();
+    if l.contains("nirux nanokontrol2") {
+        (
+            "NIRUX nanoKONTROL2",
+            "the NIRUX service port: mixer and transport",
+        )
+    } else if l.contains("nanokontrol2") {
+        ("KORG nanoKONTROL2", "faders, knobs and transport")
+    } else if l.contains("mpk mini") || l.contains("mpkmini") {
+        ("AKAI MPK mini 3", "keys, pads, knobs K1 to K8, joystick")
+    } else if l.contains("fcb") {
+        (
+            "Behringer FCB1010",
+            "pedals: REAPER's layout (record, play, stop)",
+        )
+    } else if l.contains("umc") {
+        (
+            "Behringer UMC MIDI in",
+            "an FCB1010 or a keyboard through the UMC",
+        )
+    } else if l.contains("scarlett") || l.contains("focusrite") {
+        ("Focusrite MIDI in", "notes and controllers")
+    } else if l.contains("mbox") {
+        ("Avid Mbox MIDI in", "notes and controllers")
+    } else if l.contains("mpc") {
+        ("AKAI MPC", "notes and controllers")
+    } else {
+        ("MIDI input", "notes and controllers")
+    }
+}
+
+/// A five-pointed star (filled: a favorite; else its outline).
+#[allow(clippy::too_many_arguments)]
+fn star_mark(c: &mut Canvas, cx: f32, cy: f32, r: f32, col: Rgb, a: f32, filled: bool) {
+    let pts: Vec<(f32, f32)> = (0..10)
+        .map(|k| {
+            let ang = -std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::PI / 5.0;
+            let rr = if k % 2 == 0 { r } else { r * 0.45 };
+            (cx + rr * ang.cos(), cy + rr * ang.sin())
+        })
+        .collect();
+    if filled {
+        c.polygon(&pts, col, a);
+    } else {
+        let mut closed = pts.clone();
+        closed.push(pts[0]);
+        c.polyline(&closed, col, a, 1.0);
+    }
+}
+
+/// A device that is the computer's own sound (the laptop alone).
+pub fn built_in(d: &DeviceInfo) -> bool {
+    let n = d.name.to_lowercase();
+    !d.bluetooth
+        && [
+            "hda", "pch", "built-in", "builtin", "analog", "sof-", "alc", "generic",
+        ]
+        .iter()
+        .any(|k| n.contains(k))
 }
 
 const SLIDE_MS: f32 = 140.0;
@@ -170,8 +290,18 @@ fn learn_actions() -> Vec<(String, String)> {
     for i in 0..8 {
         v.push(A::TrackVolume(i));
     }
+    v.push(A::Key("preset_prev".into()));
+    v.push(A::Key("preset_next".into()));
     v.into_iter()
         .map(|a| {
+            if let A::Key(id) = &a {
+                let label = if id == "preset_prev" {
+                    "PREVIOUS PRESET"
+                } else {
+                    "NEXT PRESET"
+                };
+                return (a.name(), label.to_string());
+            }
             if let A::TrackVolume(i) = a {
                 return (a.name(), format!("TRACK {} VOLUME", i + 1));
             }
@@ -218,6 +348,30 @@ impl Panels {
             stereo: false,
             capture: None,
             conflict: None,
+            fav: Default::default(),
+            recent: Default::default(),
+            test_page: false,
+            tone_db: -24.0,
+            midi_seen: Vec::new(),
+            first_step: 0,
+            chain_drag: None,
+            sends: Vec::new(),
+        }
+    }
+
+    /// Messages for the engine waiting (taken by the frame each turn).
+    pub fn take_sends(&mut self) -> Vec<ToEngine> {
+        std::mem::take(&mut self.sends)
+    }
+
+    fn end_test(&mut self) {
+        if self.test_page {
+            self.test_page = false;
+            self.sends.push(ToEngine::TestTone {
+                out: None,
+                level_db: self.tone_db,
+            });
+            self.sends.push(ToEngine::Test { on: false });
         }
     }
 
@@ -236,9 +390,16 @@ impl Panels {
 
     pub fn close(&mut self) {
         if !self.modal() {
+            self.end_test();
             self.open = None;
             self.focus = None;
+            self.chain_drag = None;
         }
+    }
+
+    /// The panel shows (for the frame: the FX panel of a track).
+    pub fn kind(&self) -> Option<&PanelKind> {
+        self.open.as_ref()
     }
 
     /// Open a panel; returns what to ask the engine for.
@@ -248,16 +409,30 @@ impl Panels {
             self.settled = false;
         }
         self.first_start = first_start;
+        if first_start {
+            self.first_step = 0;
+        }
         self.sel = 0;
         self.scroll = 0;
         self.latency_page = false;
+        self.chain_drag = None;
+        if !matches!(kind, PanelKind::Settings) {
+            self.end_test();
+        }
         self.focus = match kind {
-            PanelKind::Picker { .. } => {
+            PanelKind::Picker { .. } | PanelKind::Presets { .. } => {
                 self.filter.set_text("");
                 Some(Field::Filter)
             }
             _ => None,
         };
+        if let PanelKind::Presets { plugin, .. } = &kind {
+            self.fav = super::presets::favorites(plugin);
+            self.recent = super::presets::recent(plugin);
+            if let Some(e) = crate::plugins::find(plugin) {
+                super::presets::refresh(e);
+            }
+        }
         let ask = match kind {
             PanelKind::Project => vec![ToEngine::ListProjects],
             PanelKind::Devices => vec![ToEngine::Devices],
@@ -274,6 +449,12 @@ impl Panels {
             let wd = area.w.min(620.0);
             let ht = area.h.min(self.modal_h.get());
             return R::new(area.cx() - wd * 0.5, area.cy() - ht * 0.5, wd, ht);
+        }
+        if let Some(PanelKind::Chain { .. }) = self.open {
+            let wd = 300.0f32.min(area.w);
+            let t = (self.opened.elapsed().as_secs_f32() * 1000.0 / SLIDE_MS).min(1.0);
+            let ease = 1.0 - (1.0 - t) * (1.0 - t);
+            return R::new(area.x - wd + wd * ease, area.y, wd, area.h);
         }
         let wide = self.open == Some(PanelKind::Settings) && self.tab == KEYS_TAB;
         let wd = if wide {
@@ -361,6 +542,8 @@ impl Panels {
                 instrument: true, ..
             } => "INSTRUMENT",
             PanelKind::Picker { .. } => "EFFECT",
+            PanelKind::Presets { .. } => "PRESETS",
+            PanelKind::Chain { .. } => "PLUGINS",
         };
         c.retro_dots(r.x + 16.0, r.y + 14.0, 1.6, 1.0, pal.text, None, title);
         for (k, a) in [1.0f32, 0.7, 0.45].iter().enumerate() {
@@ -383,6 +566,8 @@ impl Panels {
             PanelKind::Export => self.draw_export(c, body, st, ctx),
             PanelKind::NewTrack => self.draw_new_track(c, body, pal),
             PanelKind::Picker { instrument, .. } => self.draw_picker(c, body, instrument, pal),
+            PanelKind::Presets { slot, plugin } => self.draw_presets(c, body, slot, &plugin, ctx),
+            PanelKind::Chain { track } => self.draw_chain(c, body, track, ctx),
         }
     }
 
@@ -549,6 +734,57 @@ impl Panels {
 
     fn draw_devices(&mut self, c: &mut Canvas, b: R, st: &EngineState, pal: &Palette) {
         let mut y = b.y;
+        if self.first_start && self.first_step == 1 {
+            let cur = st
+                .devices
+                .as_ref()
+                .and_then(|d| d.1.clone())
+                .map(|d| d.name)
+                .unwrap_or_else(|| "the device".into());
+            c.text(
+                Face::Sans,
+                12.0,
+                b.x,
+                y,
+                Align::Left,
+                pal.text,
+                1.0,
+                &format!("Sound: {cur}."),
+            );
+            y += 18.0;
+            for line in [
+                "Check it before you start: a tone on each output, a meter on",
+                "each input, and a lamp for each MIDI device when you play it.",
+            ] {
+                c.text(Face::Sans, 10.0, b.x, y, Align::Left, pal.label, 1.0, line);
+                y += 15.0;
+            }
+            y += 12.0;
+            let bw = (b.w - 10.0) / 2.0;
+            self.btn(
+                c,
+                R::new(b.x, y, bw, 32.0),
+                pal,
+                "TEST SOUND AND MIDI",
+                false,
+                Hit::FirstTest,
+            );
+            self.btn(
+                c,
+                R::new(b.x + bw + 10.0, y, bw, 32.0),
+                pal,
+                "START  (Enter)",
+                true,
+                Hit::FirstGo,
+            );
+            y += 40.0;
+            let want = ((y - b.y) + 52.0).max(150.0);
+            if (want - self.modal_h.get()).abs() > 1.0 {
+                self.modal_h.set(want);
+                self.settled = false;
+            }
+            return;
+        }
         if self.first_start {
             c.text(
                 Face::Sans,
@@ -629,7 +865,13 @@ impl Panels {
                 d.backend.to_uppercase(),
                 d.inputs,
                 d.outputs,
-                if d.bluetooth { "  ·  BLUETOOTH" } else { "" }
+                if d.bluetooth {
+                    "  ·  BLUETOOTH"
+                } else if built_in(d) {
+                    "  ·  THE COMPUTER ALONE (LAPTOP)"
+                } else {
+                    ""
+                }
             );
             c.text(
                 Face::Sans,
@@ -697,6 +939,7 @@ impl Panels {
         let mut y = b.y + 36.0;
         let s = &st.status;
         match self.tab {
+            0 if self.test_page => self.draw_test(c, b, y, st, pal),
             0 if self.latency_page => {
                 self.btn(
                     c,
@@ -867,7 +1110,15 @@ impl Panels {
                 y += 36.0;
                 self.btn(
                     c,
-                    R::new(b.x, y, 220.0, 24.0),
+                    R::new(b.x, y, 150.0, 24.0),
+                    pal,
+                    "TEST >",
+                    true,
+                    Hit::TestPage,
+                );
+                self.btn(
+                    c,
+                    R::new(b.x + 158.0, y, 220.0, 24.0),
                     pal,
                     "LATENCY MEASUREMENT >",
                     false,
@@ -1601,6 +1852,572 @@ impl Panels {
         );
     }
 
+    /// The preset rows shown (name, section, favorite).
+    fn preset_rows(&self, plugin: &str) -> Vec<(String, String, bool)> {
+        let Some(e) = crate::plugins::find(plugin) else {
+            return Vec::new();
+        };
+        let items = super::presets::list(e);
+        super::presets::rows(&items, &self.fav, &self.recent, self.filter.text())
+    }
+
+    fn draw_presets(&mut self, c: &mut Canvas, b: R, slot: u32, plugin: &str, ctx: &Ctx) {
+        let pal = ctx.pal;
+        let mut y = b.y;
+        let name = crate::plugins::find(plugin)
+            .map(|e| e.name)
+            .unwrap_or("PLUGIN");
+        let current = ctx
+            .project
+            .slot(slot)
+            .map(|s| super::presets::state_preset(&s.state));
+        let head = match &current {
+            Some((p, m)) => format!("{name}  ·  {p}{}", if *m { " (changed)" } else { "" }),
+            None => format!("{name}  ·  the new track's sound"),
+        };
+        w::text_in(
+            c,
+            R::new(b.x, y, b.w, 16.0),
+            Face::Sans,
+            11.0,
+            Align::Left,
+            pal.text,
+            1.0,
+            &head,
+        );
+        y += 22.0;
+        self.field(c, R::new(b.x, y, b.w, 24.0), pal, Field::Filter);
+        if self.filter.is_empty() {
+            c.text(
+                Face::Sans,
+                9.5,
+                b.x + 8.0,
+                y + 6.0,
+                Align::Left,
+                pal.label,
+                1.0,
+                "type to search ...",
+            );
+        }
+        y += 32.0;
+        if slot == 0 {
+            self.btn(
+                c,
+                R::new(b.x, y, b.w, 26.0),
+                pal,
+                "NO PRESET: THE PLUGIN'S DEFAULT SOUND",
+                false,
+                Hit::NoPreset,
+            );
+            y += 32.0;
+        }
+        let rows = self.preset_rows(plugin);
+        let r = R::new(b.x, y, b.w, b.bottom() - y - 18.0);
+        w::well(c, r, pal);
+        let rh = 24.0;
+        let n = ((r.h - 8.0) / rh).floor().max(1.0) as usize;
+        if !rows.is_empty() {
+            self.sel = self.sel.min(rows.len() - 1);
+        }
+        if self.sel >= self.scroll + n {
+            self.scroll = self.sel + 1 - n;
+        } else if self.sel < self.scroll {
+            self.scroll = self.sel;
+        }
+        let cur_name = current.as_ref().map(|c| c.0.clone()).unwrap_or_default();
+        for (k, (pn, section, fav)) in rows.iter().enumerate().skip(self.scroll).take(n) {
+            let rr = R::new(
+                r.x + 4.0,
+                r.y + 4.0 + (k - self.scroll) as f32 * rh,
+                r.w - 8.0,
+                rh - 2.0,
+            );
+            if k == self.sel {
+                c.rrect(rr, 3.0, pal.accent, 0.2);
+            }
+            let star = R::new(rr.x + 2.0, rr.y, 20.0, rr.h);
+            star_mark(
+                c,
+                star.cx(),
+                rr.cy(),
+                5.5,
+                if *fav { pal.accent } else { pal.label },
+                if *fav { 1.0 } else { 0.55 },
+                *fav,
+            );
+            self.hit(star, Hit::Star(k));
+            let on = *pn == cur_name;
+            if on {
+                w::lamp(c, rr.x + 28.0, rr.cy(), 3.0, pal, true);
+            }
+            w::text_in(
+                c,
+                R::new(rr.x + 36.0, rr.y + 3.0, rr.w * 0.62 - 36.0, 16.0),
+                Face::Sans,
+                10.5,
+                Align::Left,
+                if on || k == self.sel {
+                    pal.accent
+                } else {
+                    pal.text
+                },
+                1.0,
+                pn,
+            );
+            w::text_in(
+                c,
+                R::new(rr.x + rr.w * 0.62, rr.y + 5.0, rr.w * 0.38 - 8.0, 13.0),
+                Face::Sans,
+                8.5,
+                Align::Right,
+                pal.label,
+                1.0,
+                &section.to_uppercase(),
+            );
+            self.hit(R::new(rr.x + 24.0, rr.y, rr.w - 24.0, rr.h), Hit::Pick(k));
+        }
+        if rows.len() > n {
+            let kf = n as f32 / rows.len() as f32;
+            let th = (r.h - 8.0) * kf;
+            let ty = r.y + 4.0 + (r.h - 8.0 - th) * self.scroll as f32 / (rows.len() - n) as f32;
+            c.rrect(R::new(r.right() - 5.0, ty, 3.0, th), 1.5, pal.label, 0.7);
+        }
+        if rows.is_empty() {
+            c.text(
+                Face::Sans,
+                10.0,
+                r.x + 10.0,
+                r.y + 10.0,
+                Align::Left,
+                pal.label,
+                1.0,
+                "Nothing matches.",
+            );
+        }
+        c.text(
+            Face::Sans,
+            8.5,
+            b.x,
+            b.bottom() - 12.0,
+            Align::Left,
+            pal.label,
+            1.0,
+            "Click: hear it  ·  Enter or double-click: take it and close  ·  star: favorite",
+        );
+    }
+
+    fn draw_chain(&mut self, c: &mut Canvas, b: R, track: u32, ctx: &Ctx) {
+        let pal = ctx.pal;
+        let Some(t) = ctx.project.track(track).cloned() else {
+            c.text(
+                Face::Sans,
+                10.0,
+                b.x,
+                b.y,
+                Align::Left,
+                pal.label,
+                1.0,
+                "The track is gone.",
+            );
+            return;
+        };
+        let mut y = b.y;
+        w::text_in(
+            c,
+            R::new(b.x, y, b.w, 16.0),
+            Face::Sans,
+            12.0,
+            Align::Left,
+            w::track_color(t.color, pal),
+            1.0,
+            &t.name,
+        );
+        y += 22.0;
+        if let Some(fz) = &t.frozen {
+            let rr = R::new(b.x, y, b.w, 44.0);
+            c.rrect(rr, 4.0, Rgb(110, 170, 230), 0.15);
+            c.rrect_stroke(rr, 4.0, Rgb(110, 170, 230), 0.7, 1.0);
+            let on = ctx
+                .project
+                .track(fz.audio)
+                .map(|a| a.name.clone())
+                .unwrap_or_else(|| "its render track".into());
+            w::text_in(
+                c,
+                R::new(rr.x + 8.0, rr.y + 4.0, rr.w - 16.0, 14.0),
+                Face::Sans,
+                9.5,
+                Align::Left,
+                pal.text,
+                1.0,
+                &format!("FROZEN: {on} plays it."),
+            );
+            w::text_in(
+                c,
+                R::new(rr.x + 8.0, rr.y + 22.0, rr.w - 16.0, 14.0),
+                Face::Sans,
+                9.0,
+                Align::Left,
+                pal.label,
+                1.0,
+                "Its plugins sleep. Unfreeze to change it.",
+            );
+            y += 52.0;
+        }
+        let slots = chain_slots(&t);
+        let inst = t.instrument.is_some();
+        let rh = 40.0;
+        for (k, sl) in slots.iter().enumerate() {
+            let rr = R::new(b.x, y, b.w, rh - 4.0);
+            let dragged = self.chain_drag.is_some_and(|(f, _)| f == k);
+            w::well(c, rr, pal);
+            if k == self.sel {
+                c.rrect(rr, 4.0, pal.accent, 0.15);
+            }
+            if let Some((_, to)) = self.chain_drag {
+                if to == k && !dragged {
+                    c.rect(R::new(rr.x, rr.y - 3.0, rr.w, 2.0), pal.accent, 0.9);
+                }
+            }
+            let e = crate::plugins::find(&sl.plugin);
+            let name = e
+                .map(|e| e.name.to_string())
+                .unwrap_or_else(|| sl.plugin.to_uppercase());
+            // Bypass: lit when the plugin plays.
+            let br = R::new(rr.x + 6.0, rr.y + 8.0, 22.0, 20.0);
+            w::toggle(
+                c,
+                br,
+                pal,
+                if sl.bypass { "B" } else { "" },
+                !sl.bypass,
+                pal.led,
+            );
+            self.hit(br, Hit::Bypass(k));
+            let (preset, changed) = super::presets::state_preset(&sl.state);
+            let is_inst = inst && k == 0;
+            w::text_in(
+                c,
+                R::new(rr.x + 36.0, rr.y + 3.0, rr.w - 120.0, 16.0),
+                Face::Sans,
+                11.0,
+                Align::Left,
+                if sl.bypass { pal.label } else { pal.text },
+                if dragged { 0.5 } else { 1.0 },
+                &name,
+            );
+            w::text_in(
+                c,
+                R::new(rr.x + 36.0, rr.y + 19.0, rr.w - 120.0, 13.0),
+                Face::Sans,
+                8.5,
+                Align::Left,
+                pal.label,
+                1.0,
+                &format!(
+                    "{}{preset}{}{}",
+                    if is_inst { "INSTRUMENT  ·  " } else { "" },
+                    if changed { " (changed)" } else { "" },
+                    if sl.bypass { "  ·  BYPASSED" } else { "" }
+                ),
+            );
+            let open = ctx.editors.contains(&sl.id);
+            let orr = R::new(rr.right() - 78.0, rr.y + 8.0, 44.0, 20.0);
+            w::button(c, orr, pal, "OPEN", false, open);
+            self.hit(orr, Hit::OpenSlot(k));
+            let xr = R::new(rr.right() - 30.0, rr.y + 8.0, 24.0, 20.0);
+            if is_inst {
+                w::button(c, xr, pal, "", false, false);
+                // Swap: two arrows.
+                let (cx, cy) = (xr.cx(), xr.cy());
+                for (dy, d) in [(-3.0f32, 1.0f32), (3.0, -1.0)] {
+                    c.rect(R::new(cx - 5.0, cy + dy - 0.5, 10.0, 1.2), pal.text, 0.9);
+                    let tip = cx + 6.0 * d;
+                    c.polygon(
+                        &[
+                            (tip, cy + dy),
+                            (tip - 3.5 * d, cy + dy - 2.5),
+                            (tip - 3.5 * d, cy + dy + 2.5),
+                        ],
+                        pal.text,
+                        0.9,
+                    );
+                }
+                self.hit(xr, Hit::SwapInstrument);
+            } else {
+                w::glyph_button(c, xr, pal, Glyph::Close, false, false, pal.accent);
+                self.hit(xr, Hit::Remove(k));
+            }
+            self.hit(rr, Hit::Row(k));
+            y += rh;
+        }
+        if slots.is_empty() {
+            c.text(
+                Face::Sans,
+                10.0,
+                b.x,
+                y + 4.0,
+                Align::Left,
+                pal.label,
+                1.0,
+                "No plugins yet.",
+            );
+            y += 24.0;
+        }
+        y += 4.0;
+        self.btn(
+            c,
+            R::new(b.x, y, b.w, 26.0),
+            pal,
+            "+ ADD EFFECT",
+            false,
+            Hit::AddFx,
+        );
+        y += 34.0;
+        if t.kind != TrackKind::Bus {
+            Self::section(c, b.x, y, pal, "Render to audio");
+            y += 16.0;
+            let bw = (b.w - 8.0) / 2.0;
+            if t.frozen.is_some() {
+                self.btn(
+                    c,
+                    R::new(b.x, y, b.w, 26.0),
+                    pal,
+                    "UNFREEZE",
+                    true,
+                    Hit::Unfreeze,
+                );
+            } else {
+                self.btn(
+                    c,
+                    R::new(b.x, y, bw, 26.0),
+                    pal,
+                    "RENDER",
+                    false,
+                    Hit::Render(false),
+                );
+                self.btn(
+                    c,
+                    R::new(b.x + bw + 8.0, y, bw, 26.0),
+                    pal,
+                    "FREEZE",
+                    false,
+                    Hit::Render(true),
+                );
+            }
+            y += 32.0;
+            for line in [
+                "Render: a new audio track plays it, this one is muted.",
+                "Freeze: the same, and its plugins sleep (less CPU).",
+            ] {
+                if y + 12.0 > b.bottom() - 16.0 {
+                    break;
+                }
+                c.text(Face::Sans, 8.5, b.x, y, Align::Left, pal.label, 1.0, line);
+                y += 13.0;
+            }
+        }
+        if b.bottom() - 14.0 > y {
+            c.text(
+                Face::Sans,
+                8.5,
+                b.x,
+                b.bottom() - 12.0,
+                Align::Left,
+                pal.label,
+                1.0,
+                "Drag to reorder  ·  double-click: its window  ·  B bypass",
+            );
+        }
+    }
+
+    fn draw_test(&mut self, c: &mut Canvas, b: R, mut y: f32, st: &EngineState, pal: &Palette) {
+        self.btn(
+            c,
+            R::new(b.x, y, 80.0, 22.0),
+            pal,
+            "< BACK",
+            false,
+            Hit::Back,
+        );
+        y += 32.0;
+        let test = st.test.clone().unwrap_or_default();
+        let dev = st.devices.as_ref().and_then(|d| d.1.clone());
+        let outs = if test.outputs > 0 {
+            test.outputs
+        } else {
+            dev.as_ref().map(|d| d.outputs).unwrap_or(2)
+        };
+        Self::section(c, b.x, y, pal, "Outputs: a tone on one at a time");
+        y += 16.0;
+        c.text(
+            Face::Sans,
+            10.0,
+            b.x,
+            y + 5.0,
+            Align::Left,
+            pal.label,
+            1.0,
+            "LEVEL",
+        );
+        for (k, db) in [-36.0f32, -30.0, -24.0, -18.0, -12.0].iter().enumerate() {
+            self.btn(
+                c,
+                R::new(b.x + 60.0 + k as f32 * 54.0, y, 50.0, 22.0),
+                pal,
+                &format!("{db:.0}"),
+                (self.tone_db - db).abs() < 0.1,
+                Hit::ToneLevel(*db),
+            );
+        }
+        y += 28.0;
+        let bw = 40.0;
+        let per = (((b.w + 4.0) / (bw + 4.0)).floor() as u32).max(1);
+        for ch in 0..outs.min(32) {
+            let (row, col) = (ch / per, ch % per);
+            let r = R::new(
+                b.x + col as f32 * (bw + 4.0),
+                y + row as f32 * 26.0,
+                bw,
+                22.0,
+            );
+            let on = test.tone == Some(ch);
+            self.btn(
+                c,
+                r,
+                pal,
+                &format!("{}", ch + 1),
+                on,
+                Hit::Tone(if on { None } else { Some(ch) }),
+            );
+        }
+        y += outs.min(32).div_ceil(per) as f32 * 26.0 + 4.0;
+        if test.tone.is_some() {
+            self.btn(
+                c,
+                R::new(b.x, y, 120.0, 22.0),
+                pal,
+                "STOP THE TONE",
+                true,
+                Hit::Tone(None),
+            );
+            y += 28.0;
+        }
+        y += 6.0;
+        Self::section(c, b.x, y, pal, "Inputs");
+        y += 16.0;
+        let ins = test
+            .inputs
+            .len()
+            .max(dev.as_ref().map(|d| d.inputs as usize).unwrap_or(0));
+        if ins == 0 {
+            c.text(
+                Face::Sans,
+                10.0,
+                b.x,
+                y,
+                Align::Left,
+                pal.label,
+                1.0,
+                "No inputs.",
+            );
+            y += 18.0;
+        } else {
+            let mw = 14.0;
+            let per = (((b.w + 6.0) / (mw + 6.0)).floor() as usize).max(1);
+            let mh = 54.0;
+            for i in 0..ins.min(32) {
+                let (row, col) = (i / per, i % per);
+                let x = b.x + col as f32 * (mw + 6.0);
+                let yy = y + row as f32 * (mh + 18.0);
+                let v = test.inputs.get(i).copied().unwrap_or(0.0);
+                w::meter(c, R::new(x, yy, mw, mh), &[v], &[], pal);
+                c.text(
+                    Face::Sans,
+                    8.0,
+                    x + mw / 2.0,
+                    yy + mh + 2.0,
+                    Align::Center,
+                    pal.label,
+                    1.0,
+                    &format!("{}", i + 1),
+                );
+            }
+            y += ins.min(32).div_ceil(per) as f32 * (mh + 18.0);
+        }
+        y += 4.0;
+        self.btn(
+            c,
+            R::new(b.x, y, 220.0, 22.0),
+            pal,
+            "LATENCY MEASUREMENT >",
+            false,
+            Hit::Latency,
+        );
+        y += 32.0;
+        Self::section(c, b.x, y, pal, "MIDI: play something, its lamp blinks");
+        y += 16.0;
+        let now = Instant::now();
+        for (name, n) in &test.midi {
+            match self.midi_seen.iter_mut().find(|m| &m.0 == name) {
+                Some(m) if m.1 != *n => {
+                    m.1 = *n;
+                    m.2 = now;
+                }
+                Some(_) => {}
+                None => {
+                    self.midi_seen
+                        .push((name.clone(), *n, now - std::time::Duration::from_secs(9)))
+                }
+            }
+        }
+        if test.midi.is_empty() {
+            c.text(
+                Face::Sans,
+                10.0,
+                b.x,
+                y,
+                Align::Left,
+                pal.label,
+                1.0,
+                "No MIDI inputs found.",
+            );
+        }
+        for (name, _) in &test.midi {
+            if y + 30.0 > b.bottom() {
+                break;
+            }
+            let lit = self
+                .midi_seen
+                .iter()
+                .find(|m| &m.0 == name)
+                .is_some_and(|m| now.duration_since(m.2).as_millis() < 160);
+            let (what, does) = midi_device_label(name);
+            w::lamp(c, b.x + 6.0, y + 12.0, 4.0, pal, lit);
+            w::text_in(
+                c,
+                R::new(b.x + 18.0, y, b.w - 18.0, 14.0),
+                Face::Sans,
+                10.5,
+                Align::Left,
+                pal.text,
+                1.0,
+                &format!("{what}  ·  {name}"),
+            );
+            w::text_in(
+                c,
+                R::new(b.x + 18.0, y + 15.0, b.w - 18.0, 12.0),
+                Face::Sans,
+                8.5,
+                Align::Left,
+                pal.label,
+                1.0,
+                does,
+            );
+            y += 32.0;
+        }
+    }
+
     fn new_track_items() -> Vec<&'static crate::plugins::Entry> {
         crate::plugins::instruments().collect()
     }
@@ -1822,6 +2639,20 @@ impl Panels {
                         let e = self.edit_mut(f);
                         e.press(m.x, m.mods.shift, double);
                     }
+                    Some(Hit::Pick(k)) if matches!(self.open, Some(PanelKind::Presets { .. })) => {
+                        // A click loads the preset (hear it), a double
+                        // click takes it and closes.
+                        self.sel = k;
+                        self.pick_preset(k, double, ctx, out);
+                    }
+                    Some(Hit::Row(k)) => {
+                        self.sel = k;
+                        if double {
+                            self.activate(Hit::OpenSlot(k), st, ctx, out);
+                        } else {
+                            self.chain_drag = Some((k, k));
+                        }
+                    }
                     Some(h) => {
                         if let Hit::Pick(k) = h {
                             let again = self.sel == k;
@@ -1838,8 +2669,37 @@ impl Panels {
                 true
             }
             MouseEv::Drag => {
+                if let Some((from, _)) = self.chain_drag {
+                    let to = self.hits.iter().find_map(|(hr, h)| match h {
+                        Hit::Row(j) if m.y >= hr.y && m.y < hr.y + hr.h + 4.0 => Some(*j),
+                        _ => None,
+                    });
+                    if let Some(to) = to {
+                        self.chain_drag = Some((from, to));
+                    }
+                    return true;
+                }
                 if let Some(f) = self.focus {
                     self.edit_mut(f).drag(m.x);
+                }
+                true
+            }
+            MouseEv::Up { .. } => {
+                if let (Some((from, to)), Some(PanelKind::Chain { track })) =
+                    (self.chain_drag.take(), self.open.clone())
+                {
+                    if let Some(t) = ctx.project.track(track) {
+                        if let Some(index) =
+                            chain_drop(t.instrument.is_some(), t.fx.len(), from, to)
+                        {
+                            let slots = chain_slots(t);
+                            out.push(PanelOut::Op(Op::MoveSlot {
+                                id: slots[from].id,
+                                index,
+                            }));
+                            self.sel = to;
+                        }
+                    }
                 }
                 true
             }
@@ -1888,7 +2748,9 @@ impl Panels {
             return true;
         }
         if k.key == Some(Key::Escape) {
-            if self.focus.is_some() && !matches!(kind, PanelKind::Picker { .. }) {
+            if self.focus.is_some()
+                && !matches!(kind, PanelKind::Picker { .. } | PanelKind::Presets { .. })
+            {
                 self.focus = None;
             } else {
                 self.close();
@@ -1900,6 +2762,12 @@ impl Panels {
             PanelKind::Devices => st.devices.as_ref().map(|d| d.0.len()).unwrap_or(0),
             PanelKind::NewTrack if self.kind == 0 => Self::new_track_items().len(),
             PanelKind::Picker { instrument, .. } => self.picker_items(*instrument).len(),
+            PanelKind::Presets { plugin, .. } => self.preset_rows(plugin).len(),
+            PanelKind::Chain { track } => ctx
+                .project
+                .track(*track)
+                .map(|t| t.slots().count())
+                .unwrap_or(0),
             _ => 0,
         };
         match k.key {
@@ -1925,16 +2793,30 @@ impl Panels {
                     (_, Some(Field::NewName)) => Some(Hit::Template(Template::Empty)),
                     (_, Some(Field::Addr)) => Some(Hit::Follow),
                     (PanelKind::Project, _) if list_len > 0 => Some(Hit::Open(self.sel, false)),
+                    (PanelKind::Devices, _) if self.first_start && self.first_step == 1 => {
+                        Some(Hit::FirstGo)
+                    }
                     (PanelKind::Devices, _) if list_len > 0 => Some(Hit::Device(self.sel)),
                     (PanelKind::NewTrack, _) if self.kind == 0 => Some(Hit::Pick(self.sel)),
                     (PanelKind::NewTrack, _) => Some(Hit::Add),
                     (PanelKind::Picker { .. }, _) if list_len > 0 => Some(Hit::Pick(self.sel)),
+                    (PanelKind::Presets { .. }, _) if list_len > 0 => {
+                        self.pick_preset(self.sel, true, ctx, out);
+                        None
+                    }
+                    (PanelKind::Chain { .. }, _) if list_len > 0 => Some(Hit::OpenSlot(self.sel)),
                     (PanelKind::Export, _) => Some(Hit::Go),
                     _ => None,
                 };
                 if let Some(h) = h {
                     self.activate(h, st, ctx, out);
                 }
+                return true;
+            }
+            Some(Key::Delete) | Some(Key::Backspace)
+                if matches!(kind, PanelKind::Chain { .. }) && list_len > 0 =>
+            {
+                self.activate(Hit::Remove(self.sel), st, ctx, out);
                 return true;
             }
             Some(Key::Tab) if matches!(kind, PanelKind::NewTrack) => {
@@ -1944,11 +2826,19 @@ impl Panels {
             }
             _ => {}
         }
+        if matches!(kind, PanelKind::Chain { .. })
+            && !k.ctrl
+            && !k.alt
+            && k.ch().is_some_and(|c| c.eq_ignore_ascii_case(&'b'))
+        {
+            self.activate(Hit::Bypass(self.sel), st, ctx, out);
+            return true;
+        }
         // Typing goes to the focused field; in the new-track panel typing
         // names the track; in the picker it searches.
         let f = self.focus.or(match kind {
             PanelKind::NewTrack => Some(Field::TrackName),
-            PanelKind::Picker { .. } => Some(Field::Filter),
+            PanelKind::Picker { .. } | PanelKind::Presets { .. } => Some(Field::Filter),
             PanelKind::Settings if self.tab == KEYS_TAB => Some(Field::Filter),
             _ => None,
         });
@@ -2032,8 +2922,9 @@ impl Panels {
                             },
                         );
                         if self.first_start {
-                            self.first_start = false;
-                            self.open = None;
+                            // Then: test it, or go.
+                            self.first_step = 1;
+                            self.settled = false;
                         }
                     }
                 }
@@ -2224,13 +3115,133 @@ impl Panels {
                 self.kind = k;
                 self.sel = 0;
             }
+            Hit::Star(k) => {
+                if let Some(PanelKind::Presets { plugin, .. }) = self.open.clone() {
+                    if let Some((name, _, _)) = self.preset_rows(&plugin).get(k) {
+                        let _ = self.fav.toggle(name);
+                    }
+                }
+            }
+            Hit::NoPreset => {
+                if let Some(PanelKind::Presets { slot: 0, plugin }) = self.open.clone() {
+                    self.add_track(Some(&plugin), None, ctx, out);
+                }
+            }
+            Hit::TestPage => {
+                self.test_page = true;
+                self.latency_page = false;
+                send(out, ToEngine::Test { on: true });
+            }
+            Hit::Tone(o) => send(
+                out,
+                ToEngine::TestTone {
+                    out: o,
+                    level_db: self.tone_db,
+                },
+            ),
+            Hit::ToneLevel(db) => {
+                self.tone_db = db;
+                if let Some(t) = st.test.as_ref().and_then(|t| t.tone) {
+                    send(
+                        out,
+                        ToEngine::TestTone {
+                            out: Some(t),
+                            level_db: db,
+                        },
+                    );
+                }
+            }
+            Hit::FirstTest => {
+                self.first_start = false;
+                self.first_step = 0;
+                self.open = None;
+                for m in self.show(PanelKind::Settings, false) {
+                    send(out, m);
+                }
+                self.tab = 0;
+                self.test_page = true;
+                send(out, ToEngine::Test { on: true });
+            }
+            Hit::FirstGo => {
+                self.first_start = false;
+                self.first_step = 0;
+                self.open = None;
+            }
+            Hit::Row(k) => self.sel = k,
+            Hit::Bypass(k) | Hit::OpenSlot(k) | Hit::Remove(k) => {
+                if let Some(PanelKind::Chain { track }) = self.open.clone() {
+                    if let Some(t) = ctx.project.track(track) {
+                        if let Some(sl) = chain_slots(t).get(k) {
+                            self.sel = k;
+                            match h {
+                                Hit::Bypass(_) => out.push(PanelOut::Op(Op::BypassSlot {
+                                    id: sl.id,
+                                    on: !sl.bypass,
+                                })),
+                                Hit::OpenSlot(_) => send(
+                                    out,
+                                    ToEngine::OpenEditor {
+                                        slot: sl.id,
+                                        toggle: true,
+                                    },
+                                ),
+                                _ => {
+                                    if t.instrument.as_ref().is_some_and(|i| i.id == sl.id) {
+                                        out.push(PanelOut::Say(
+                                            "an instrument is swapped, not removed".into(),
+                                            false,
+                                        ));
+                                    } else {
+                                        out.push(PanelOut::Op(Op::RemoveSlot { id: sl.id }));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Hit::SwapInstrument | Hit::AddFx => {
+                if let Some(PanelKind::Chain { track }) = self.open.clone() {
+                    let instrument = h == Hit::SwapInstrument;
+                    for m in self.show(
+                        PanelKind::Picker {
+                            track,
+                            instrument,
+                            index: None,
+                        },
+                        false,
+                    ) {
+                        send(out, m);
+                    }
+                }
+            }
+            Hit::Render(freeze) => {
+                if let Some(PanelKind::Chain { track }) = self.open.clone() {
+                    send(out, ToEngine::Render { track, freeze });
+                }
+            }
+            Hit::Unfreeze => {
+                if let Some(PanelKind::Chain { track }) = self.open.clone() {
+                    send(out, ToEngine::Unfreeze { track });
+                }
+            }
             Hit::Stereo(s) => self.stereo = s,
-            Hit::Add => self.add_track(None, ctx, out),
+            Hit::Add => self.add_track(None, None, ctx, out),
             Hit::Pick(k) => match self.open.clone() {
                 Some(PanelKind::NewTrack) => {
                     let items = Self::new_track_items();
                     if let Some(e) = items.get(k) {
-                        self.add_track(Some(e.slug), ctx, out);
+                        // Then its sound: the preset list (the name typed
+                        // waits in its field).
+                        let name = self.track_name.text().to_string();
+                        self.show(
+                            PanelKind::Presets {
+                                slot: 0,
+                                plugin: e.slug.to_string(),
+                            },
+                            false,
+                        );
+                        self.track_name.set_text(&name);
                     }
                 }
                 Some(PanelKind::Picker {
@@ -2248,7 +3259,19 @@ impl Panels {
                             state: String::new(),
                         }));
                         out.push(PanelOut::Say(format!("{} added", e.name), false));
-                        self.close();
+                        if instrument && !e.factory.is_empty() {
+                            // A new instrument: choose its sound next.
+                            let slot = ctx.project.next_id + 1;
+                            self.show(
+                                PanelKind::Presets {
+                                    slot,
+                                    plugin: e.slug.to_string(),
+                                },
+                                false,
+                            );
+                        } else {
+                            self.close();
+                        }
                     }
                 }
                 _ => {}
@@ -2256,7 +3279,38 @@ impl Panels {
         }
     }
 
-    fn add_track(&mut self, plugin: Option<&str>, ctx: &Ctx, out: &mut Vec<PanelOut>) {
+    /// Choose preset row `k`: for a slot the engine loads it (an undo
+    /// step); for a new track the track is added with it. `close`: the
+    /// list closes after.
+    fn pick_preset(&mut self, k: usize, close: bool, ctx: &Ctx, out: &mut Vec<PanelOut>) {
+        let Some(PanelKind::Presets { slot, plugin }) = self.open.clone() else {
+            return;
+        };
+        let Some((name, _, _)) = self.preset_rows(&plugin).get(k).cloned() else {
+            return;
+        };
+        if slot == 0 {
+            self.add_track(Some(&plugin), Some(&name), ctx, out);
+            return;
+        }
+        out.push(PanelOut::Send(ToEngine::Preset {
+            slot,
+            name: name.clone(),
+        }));
+        let _ = self.recent.push_front(&name, niruaudio::browser::RECENT);
+        out.push(PanelOut::Say(format!("Preset {name}"), false));
+        if close {
+            self.close();
+        }
+    }
+
+    fn add_track(
+        &mut self,
+        plugin: Option<&str>,
+        preset: Option<&str>,
+        ctx: &Ctx,
+        out: &mut Vec<PanelOut>,
+    ) {
         let p = ctx.project;
         let typed = self.track_name.text().trim().to_uppercase();
         let (kind, default) = match self.kind {
@@ -2312,6 +3366,19 @@ impl Panels {
             plugin: plugin.map(String::from),
             index,
         }];
+        if let (TrackKind::Instrument, Some(name), Some(e)) =
+            (kind, preset, plugin.and_then(crate::plugins::find))
+        {
+            // The instrument's id: right after the track's.
+            if let Some(state) = e.preset_state("", name) {
+                ops.push(Op::SetPreset {
+                    id: p.next_id + 2,
+                    name: name.to_string(),
+                    state,
+                });
+                let _ = super::presets::recent(e.slug).push_front(name, niruaudio::browser::RECENT);
+            }
+        }
         if kind == TrackKind::Audio && self.stereo {
             // The new track's id is the project's next id.
             let id = p.next_id + 1;
@@ -2327,7 +3394,16 @@ impl Panels {
         };
         out.push(PanelOut::Op(op));
         out.push(PanelOut::Select(p.next_id + 1));
-        out.push(PanelOut::Say(format!("{name} added"), false));
+        let what = match (plugin.and_then(crate::plugins::find), preset) {
+            (Some(e), Some(pr)) if kind == TrackKind::Instrument => {
+                format!("{name} · {} · {pr} added", e.name)
+            }
+            (Some(e), None) if kind == TrackKind::Instrument => {
+                format!("{name} · {} added", e.name)
+            }
+            _ => format!("{name} added"),
+        };
+        out.push(PanelOut::Say(what, false));
         self.track_name.set_text("");
         self.close();
     }
@@ -2416,6 +3492,37 @@ fn ago(t: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn known_controllers_are_named() {
+        assert_eq!(
+            midi_device_label("MPK mini 3:MPK mini 3 MIDI 1").0,
+            "AKAI MPK mini 3"
+        );
+        assert_eq!(
+            midi_device_label("nanoKONTROL2:nanoKONTROL2 _ CTRL").0,
+            "KORG nanoKONTROL2"
+        );
+        assert_eq!(
+            midi_device_label("NIRUX nanoKONTROL2:out").0,
+            "NIRUX nanoKONTROL2"
+        );
+        assert_eq!(midi_device_label("FCB1010 MIDI 1").0, "Behringer FCB1010");
+        assert_eq!(midi_device_label("Midi Through").0, "MIDI input");
+    }
+
+    #[test]
+    fn the_test_page_stops_when_the_panel_closes() {
+        let mut p = Panels::new();
+        p.show(PanelKind::Settings, false);
+        p.test_page = true;
+        p.close();
+        let s = p.take_sends();
+        assert!(s.iter().any(|m| matches!(m, ToEngine::Test { on: false })));
+        assert!(s
+            .iter()
+            .any(|m| matches!(m, ToEngine::TestTone { out: None, .. })));
+    }
 
     #[test]
     fn a_second_drone_is_drone_2() {

@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.33.0, thirty-seven plugins, the NIRUDAW app and the NIRUMASTERLAB, NIRUDAMB, NIRU 4T DARKNESS, NIRUPULSE, NIRUDRONE and NIRUSVARTSYNTH apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.36.0 (NIRUDAW 1.0.3), thirty-seven plugins, the NIRUDAW app and the NIRUMASTERLAB, NIRUDAMB, NIRU 4T DARKNESS, NIRUPULSE, NIRUDRONE and NIRUSVARTSYNTH apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 
@@ -1121,7 +1121,11 @@ each one hosted inside NIRUDAW. Four views on F1 to F4 (RECORD, EDIT, MIX
 and LIVE), undo for everything, automation written by hand or drawn,
 export of mixes and stems (WAV, FLAC) and of a REAPER project, the AKAI MPK
 mini 3, KORG nanoKONTROL2 and Behringer FCB1010 without setup, and a backup
-laptop that follows the main one on stage. The engine and the window are
+laptop that follows the main one on stage. Each track shows its
+instrument, its preset (step with the arrows or `Ctrl+Left/Right`, or pick
+from a searchable list) and its effects; a track can be rendered or frozen
+to audio, and Settings has a TEST page for the outputs, inputs and MIDI
+devices. The engine and the window are
 separate programs, so the sound goes on if the window crashes. The full
 guide: [docs/NIRUDAW.md](docs/NIRUDAW.md).
 

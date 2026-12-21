@@ -17,6 +17,24 @@ Focusrite, Avid Mbox and others) gives more inputs and outputs. A Bluetooth
 headset works for listening, with a warning: recording will not line up and
 live playing lags.
 
+After the device, NIRUDAW offers to test it (TEST SOUND AND MIDI) or to
+start (`Enter`). The test page is also in Settings, DEVICE, TEST:
+
+- **Outputs**: a 440 Hz tone on one output at a time, at -24 dBFS unless
+  you choose another level (-36 to -12). Click the output again, or STOP
+  THE TONE, to stop it. Use it to find which speaker or headphone is
+  which on a UMC1820, a Scarlett or an Mbox.
+- **Inputs**: a live meter on every input. Sing, play or tap the
+  microphone and the right meter moves.
+- **LATENCY MEASUREMENT**: the cable measurement (one output to one input).
+- **MIDI**: every MIDI input with a lamp that blinks when it sends
+  something. The AKAI MPK mini 3, the KORG nanoKONTROL2 (and the NIRUX
+  nanoKONTROL2 service port) and the Behringer FCB1010 are named, with
+  what NIRUDAW does with them.
+
+The test stops when you leave the page. The first-start guide never shows
+when NIRUDAW runs from a script or a test (`NIRUDAW_AUDIO` set).
+
 NIRUDAW is two programs: the **engine**, which plays the sound, and the
 **window** you work in. If the window crashes, the sound goes on and the
 window comes back by itself within a second. Closing the window saves an
@@ -68,7 +86,8 @@ Press `?` in any view for a card with every key of that view and the keys
 that work everywhere; any key or click closes it.
 
 - **Record (F1)**: tracks at the left (name, arm, input monitoring, mute,
-  solo, the automation lanes, input, meter; rest the mouse on a button and
+  solo, the automation lanes, input, meter, and a line with the
+  instrument, its preset and the effects; rest the mouse on a button and
   it says what it does and its key), the timeline at the right with the ruler, the song
   parts, markers, loop and punch, and the clips: notes in MIDI clips,
   waveforms in audio clips. Select, move (also to another track), trim the
@@ -80,7 +99,14 @@ that work everywhere; any key or click closes it.
   opens in Edit with draw mode on. Double-click an empty lane for a clip of
   one bar, or press `Insert` for a clip on the selected instrument track at
   the play position (one bar, or the loop when the loop is on). A plain
-  click still only clears the selection. Drop audio files from the file manager onto a track to import them.
+  click still only clears the selection; a right click offers NEW MIDI
+  CLIP (one bar or four). New MIDI clips are named after the track and
+  the take ("SYNTH T2"); `Shift+N` renames the selected clip. **Repeat a
+  MIDI clip**: drag the small loop mark at its top right corner to the
+  right. The repeats play the clip's notes and are drawn dimmed; edit the
+  first copy and every repeat follows. Drag it back to the end of the
+  first copy for no repeats. `Ctrl+D` still makes real copies. `Shift+Z`
+  zooms to the selected clips, `Z` to the whole song. Drop audio files from the file manager onto a track to import them.
   Automation lanes open under each track: volume, pan, sends and any plugin
   parameter.
 - **Edit (F2)**: the piano roll of the MIDI clip, or the audio clip editor.
@@ -98,6 +124,51 @@ that work everywhere; any key or click closes it.
 
 Settings, projects, export and the plugin list slide over the view inside
 the window. Nothing pops up while you work.
+
+`W` (like `Home`) goes to the start, as in REAPER.
+
+## Instruments, presets and effects
+
+The line under a track's buttons in Record shows:
+
+- **the instrument** (NIRUSYNTH, NIRUDRONE ...): click it to open or close
+  its window (`F`); right click, or Ctrl+click, to swap it for another
+  instrument;
+- **the preset** `◀ name ▶`: the arrows and the mouse wheel step through
+  its presets (`Ctrl+Left`, `Ctrl+Right` for the selected track; both can
+  be learned on a controller as PREVIOUS PRESET and NEXT PRESET). A `*`
+  after the name means you changed it since. Click the name for the list:
+  type to search, click a preset to hear it, `Enter` or a double-click to
+  take it and close the list. The star keeps a preset among the favorites
+  at the top, next to the recent ones; the plugins' own windows share
+  them;
+- **FX n**: the plugins of the track (`Shift+F`). A dot on it means a
+  plugin is bypassed.
+
+Audio tracks and busses show the FX button only (`F` opens their first
+effect).
+
+The FX panel slides out at the left: the instrument first, then the
+effects in the order the sound goes through them. Each row has its bypass
+(`B`), OPEN for its window (or a double-click), and remove (`Delete`); drag
+a row to move an effect. `+ ADD EFFECT` adds one at the end.
+
+A preset change is one undo step, is saved with the project, and does not
+write automation. Plugin windows open one per plugin, stay above NIRUDAW,
+stay open when you change views, and open where they were the last time on
+the same screen setup.
+
+A new track (`N` or `Ctrl+T`) asks for the instrument and then its preset
+in one go (NO PRESET keeps the plugin's default sound). A new instrument
+from the FX panel asks for its preset too.
+
+**Render and freeze** (the FX panel): RENDER plays the track (its MIDI
+through its instrument and effects, without the track's fader, pan and
+sends) into a new audio track under it, which takes over the fader, pan,
+sends and their automation; the source track is muted. FREEZE does the
+same and also bypasses the source's plugins, so they use no CPU. UNFREEZE
+removes the frozen audio track and brings the source back as it was. Each
+is one undo step.
 
 Any view can have its own window (`Ctrl+Shift+D`, or the small arrow on its
 tab), for example Mix on a second screen. NIRUDAW remembers where the
@@ -160,6 +231,9 @@ The piano roll is made for the keyboard:
 | `K` | scale lock |
 | `Tab` | the next note (you hear it) |
 | `Delete` | delete |
+| `+` / `-` / `Shift+Z` | zoom in, out, to the selected notes (all notes with none) |
+| `A` | hear notes on or off (on at the start) |
+| `Insert` | step input on or off |
 
 With the mouse: click to select (Shift adds), drag to move (Alt copies),
 drag an edge to change the length, double-click to draw or delete, drag on
@@ -171,6 +245,17 @@ scale. GHOSTS shows the other tracks' notes dimmed.
 The lanes under the notes draw velocity, the mod wheel, pitch bend, the
 knobs K1 to K8 (named after the instrument's own knobs) and aftertouch:
 drag to draw, Shift+drag for a straight line, right-drag to erase.
+
+**Hear notes** (HEAR in the header, `A`): a note you draw, move to a new
+pitch or pick sounds briefly on the track's instrument.
+
+**Step input** (STEP in the header, `Insert`): play notes on a MIDI
+keyboard and they are written at the cursor (the red line), one grid step
+long, and the cursor moves on one step. Keys held together make a chord.
+`0` is a rest; `Left` and `Right` move the cursor (when no note is
+selected); `Insert` or `Escape` ends it. The grid (`1` to `7`, `T`) sets
+the step. `F` in Edit stays "follow the play position"; open the
+instrument from Record or the FX panel.
 
 Audio clips show the waveform with handles for the start, the end, the
 fades and the gain.
@@ -233,7 +318,8 @@ crossfade, as the part says.
 | `Enter` | go now |
 | `H` | hold on or off |
 | `R` | Live recording on or off |
-| `F3`, `Ctrl+Escape` | panic: every note off |
+| `Ctrl+Escape` | panic: every note off (also FCB1010 pedal 9, or a learned button) |
+| `F3` | the Mix view, as everywhere |
 
 **Live recording** is off until you turn it on with the red button (or
 `R`). Then every track and the master record into `live/<date and time>/`,
@@ -360,7 +446,10 @@ The defaults:
 | `Ctrl+B` | new bus | | `S`, `J` | split, join |
 | `Ctrl+Z`, `Ctrl+Shift+Z` | undo, redo | | `Delete` | delete |
 | `Ctrl+S` | save | | `Ctrl+O` | projects |
-| `Home`, `End` | start, end | | `,` `.` | move the play position a bar |
+| `Home`, `W`, `End` | start, end | | `,` `.` | move the play position a bar |
+| `F` | the selected track's instrument window | | `Shift+F` | the FX panel |
+| `Ctrl+Left`, `Ctrl+Right` | previous, next preset | | `Shift+N` | rename the selected clip |
+| `Z`, `Shift+Z` | zoom to the song, to the selection | | `+`, `-` | zoom |
 | `Ctrl+E` | export | | `Ctrl+Shift+D` | the view in its own window |
 | `Ctrl+Escape` | panic | | `Escape` | close a panel, clear the selection |
 | `F3` | Mix | | `?` | every key of the view |

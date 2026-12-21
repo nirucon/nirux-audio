@@ -14,8 +14,6 @@ use niruaudio::gui::canvas::{Align, Canvas, Face, R};
 use niruaudio::gui::keys::{Key, KeyEvent};
 use niruaudio::gui::theme::{Palette, Rgb};
 
-/// The F3 keysym (panic in Live).
-const XK_F3: u32 = 0xffc0;
 const RED: Rgb = Rgb(222, 44, 36);
 
 /// A control of the Live view.
@@ -548,7 +546,7 @@ impl LiveView {
                     LiveHit::Prev => ("PREV", "LEFT"),
                     LiveHit::Next => ("NEXT", "RIGHT"),
                     LiveHit::Hold => ("HOLD", "H"),
-                    LiveHit::Panic => ("PANIC", "F3"),
+                    LiveHit::Panic => ("PANIC", "CTRL+ESC"),
                     _ => ("", ""),
                 };
                 let tc = if hit == LiveHit::Panic {
@@ -702,7 +700,9 @@ impl View for LiveView {
     }
 
     fn key(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
-        let hit = if k.sym == XK_F3 || (k.ctrl && k.key == Some(Key::Escape)) {
+        // F3 is the Mix view here too (it used to be panic, which cut a
+        // show's notes when F3 was pressed to see the mixer).
+        let hit = if k.ctrl && k.key == Some(Key::Escape) {
             Some(LiveHit::Panic)
         } else if k.ctrl || k.alt {
             None
@@ -741,11 +741,17 @@ impl View for LiveView {
     }
 
     fn hint(&self, _ctx: &Ctx) -> String {
-        "Space play  ·  Right next  ·  Left previous  ·  1-9 part  ·  H hold  ·  R record  ·  F3 panic  ·  ? all keys".into()
+        "Space play  ·  Right next  ·  Left previous  ·  1-9 part  ·  H hold  ·  R record  ·  Ctrl+Esc panic  ·  ? all keys".into()
     }
 
     fn keys(&self, _ctx: &Ctx) -> Vec<(&'static str, &'static str)> {
-        vec![("1 to 9", "That part"), ("Click a tile", "That part")]
+        vec![
+            ("1 to 9", "That part"),
+            ("Click a tile", "That part"),
+            ("Ctrl+Escape", "Panic: all notes off"),
+            ("FCB1010 pedal 9", "Panic (19 outside Live)"),
+            ("F3", "The Mix view"),
+        ]
     }
 
     fn shown(&mut self, on: bool, _ctx: &Ctx, out: &mut Vec<Action>) {
