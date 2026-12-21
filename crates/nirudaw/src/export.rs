@@ -1,18 +1,955 @@
 //! Export: the full mix, a region or stems (with tails), WAV 24-bit or
 //! 32-bit float, FLAC 24-bit, optional loudness normalize
 //! (docs/NIRUDAW-DESIGN.md, 10). (Owner: the offline work.)
-use crate::ipc::ExportSpec;
-use crate::model::Project;
+//!
+//! Every render is offline, with a fresh engine and fresh plugin
+//! instances made from the project's states (`engine::host::pair`), so
+//! the live engine keeps playing. The project is rendered as a copy with
+//! the loop, punch, click, count-in and record arming off.
+//!
+//! * **Mix**: the master, `spec.range` (beats) or the whole project (from
+//!   0 to the last clip or part end).
+//! * **Region**: `spec.range`, or the loop range (whether the loop is on
+//!   or not).
+//! * **Stems**: one file per track and per bus, in a dated folder. A
+//!   track's stem is the track soloed in place: its own sound plus what
+//!   its sends and output busses make of it (reverb and delay tails
+//!   included), so the track stems add up to the mix before the master.
+//!   A bus stem is the bus's whole output (everything that plays into it,
+//!   through its effects; `Program::only`). Stems are taken before the
+//!   master: no master effects, master fader or limiter. Muted tracks are
+//!   left out. Stems therefore overlap with bus stems (a track's reverb is
+//!   in its own stem and in the reverb bus's stem); use the track stems
+//!   or the bus stems, not both, to rebuild a mix.
+//! * **Tail** (`spec.tail`): after the end the render goes on until the
+//!   output has stayed under -90 dBFS for one second (at most 30 s), and
+//!   the file ends at the last sample above -90 dBFS.
+//! * **Formats**: WAV 24-bit with TPDF dither (+-1 LSB triangular, a fixed
+//!   seed, so exports are repeatable), WAV 32-bit float, FLAC 24-bit
+//!   (nirumasterlab-core's encoder, TPDF dithered the same way).
+//! * **Normalize** (`spec.normalize`, LUFS): one gain so the integrated
+//!   loudness (BS.1770, `engine::dsp::integrated`) meets the target, but
+//!   never so much that the 4x true peak goes above -1 dBTP: then the gain
+//!   is lowered and the result stays under the target ([`Normalized`]
+//!   tells). For stems the gain is computed on the mix of the same range
+//!   and applied to every stem alike (so their balance stays); the peak
+//!   limit then holds for the mix and for each stem.
+//!
+//! MP3 is not offered: there is no pure-Rust MP3 encoder of good enough
+//! quality, and the suite does not link C codecs.
+use crate::engine::dsp::{integrated, TruePeak};
+use crate::engine::host::pair;
+use crate::engine::program::BLOCK;
+use crate::engine::rt::Cmd;
+use crate::ipc::{ExportFormat, ExportSpec, ExportWhat};
+use crate::model::{Monitor, Project, TrackKind};
+use crate::tempo::TempoMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// The level the tail must stay under (dBFS), as a gain.
+pub const TAIL_FLOOR: f32 = 3.162_277_7e-5;
+/// The longest tail (seconds).
+pub const TAIL_MAX_SECS: f64 = 30.0;
+/// The true peak normalize never goes above (dBTP).
+pub const NORMALIZE_PEAK_DB: f32 = -1.0;
+
+/// What normalize did.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Normalized {
+    /// The target (LUFS).
+    pub target: f32,
+    /// Integrated loudness before (LUFS; of the mix for stems).
+    pub before: f32,
+    /// The gain applied (dB).
+    pub gain_db: f32,
+    /// Integrated loudness after (LUFS).
+    pub after: f32,
+    /// The highest true peak after (dBTP; over every file written).
+    pub true_peak: f32,
+    /// The gain was lowered to keep the true peak at -1 dBTP (the result
+    /// is quieter than the target).
+    pub peak_limited: bool,
+}
+
+/// What an export wrote.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Report {
+    pub files: Vec<PathBuf>,
+    pub normalized: Option<Normalized>,
+    /// The length of the (first) file in seconds, tail included.
+    pub seconds: f64,
+}
+
+impl Report {
+    /// One line for the status bar.
+    pub fn message(&self) -> String {
+        let what = match self.files.len() {
+            1 => self.files[0]
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            n => format!("{n} files"),
+        };
+        match &self.normalized {
+            Some(n) if n.peak_limited => format!(
+                "Exported {what}: {:.1} LUFS (target {:.1}, held back by the -1 dBTP peak limit)",
+                n.after, n.target
+            ),
+            Some(n) => format!(
+                "Exported {what}: {:.1} LUFS, {:.1} dBTP",
+                n.after, n.true_peak
+            ),
+            None => format!("Exported {what}"),
+        }
+    }
+}
 
 /// Render and write what `spec` asks for; `progress` gets 0..1. Returns
 /// the files written. Runs on a worker thread with its own plugin
 /// instances (`engine::host::pair`).
 pub fn export(
-    _p: &Project,
-    _dir: &Path,
-    _spec: &ExportSpec,
-    _progress: &mut dyn FnMut(f32),
+    p: &Project,
+    dir: &Path,
+    spec: &ExportSpec,
+    progress: &mut dyn FnMut(f32),
 ) -> Result<Vec<PathBuf>, String> {
-    unimplemented!("export::export")
+    export_report(p, dir, spec, progress).map(|r| r.files)
+}
+
+/// `export` with what normalize did (for the status line).
+pub fn export_report(
+    p: &Project,
+    dir: &Path,
+    spec: &ExportSpec,
+    progress: &mut dyn FnMut(f32),
+) -> Result<Report, String> {
+    let tm = TempoMap::new(&p.time, p.sample_rate);
+    let (a, b) = match (spec.what, spec.range) {
+        (_, Some(r)) => r,
+        (ExportWhat::Region, None) => (p.looping.start, p.looping.end),
+        _ => (0.0, p.end_beat(&tm)),
+    };
+    let (a, b) = (a.min(b).max(0.0), a.max(b).max(0.0));
+    let from = tm.beat_to_sample(a).round() as i64;
+    let frames = (tm.beat_to_sample(b).round() as i64 - from).max(0) as usize;
+    if frames == 0 && !spec.tail {
+        return Err("Nothing to export: the range is empty".into());
+    }
+    let out = spec.dir.clone().unwrap_or_else(|| dir.join("export"));
+    let base = safe_name(&p.name);
+    let stamp = stamp();
+    let ext = match spec.format {
+        ExportFormat::Flac24 => "flac",
+        _ => "wav",
+    };
+    let mix_copy = offline_copy(p);
+    let mut report = Report::default();
+    match spec.what {
+        ExportWhat::Mix | ExportWhat::Region => {
+            let (mut l, mut r) = render(&mix_copy, dir, None, from, frames, spec.tail, &mut |f| {
+                progress(f * 0.95)
+            });
+            if let Some(target) = spec.normalize {
+                let (g, n) = normalize_gain(&l, &r, p.sample_rate, target);
+                apply_gain(&mut l, &mut r, g);
+                report.normalized = Some(finish_norm(n, g, &[(&l, &r)], p.sample_rate));
+            }
+            std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+            let kind = if spec.what == ExportWhat::Region {
+                "-region"
+            } else {
+                ""
+            };
+            let path = out.join(format!("{base}{kind}-{stamp}.{ext}"));
+            write_file(&path, spec.format, p.sample_rate, &l, &r)?;
+            report.seconds = l.len() as f64 / p.sample_rate as f64;
+            report.files.push(path);
+        }
+        ExportWhat::Stems => {
+            let stem_dir = out.join(format!("{base}-stems-{stamp}"));
+            let stems = stem_list(p);
+            if stems.is_empty() {
+                return Err("Nothing to export: no tracks".into());
+            }
+            let total = stems.len() + usize::from(spec.normalize.is_some());
+            let mut gain = 1.0f32;
+            let mut norm = None;
+            if let Some(target) = spec.normalize {
+                let (l, r) = render(&mix_copy, dir, None, from, frames, spec.tail, &mut |f| {
+                    progress(f / total as f32 * 0.95)
+                });
+                let (g, n) = normalize_gain(&l, &r, p.sample_rate, target);
+                gain = g;
+                norm = Some((n, l, r));
+            }
+            let mut rendered: Vec<(String, Vec<f32>, Vec<f32>)> = Vec::new();
+            for (k, (id, name)) in stems.iter().enumerate() {
+                let done = k + usize::from(spec.normalize.is_some());
+                let (copy, only) = stem_copy(p, *id);
+                let (l, r) = render(&copy, dir, only, from, frames, spec.tail, &mut |f| {
+                    progress((done as f32 + f) / total as f32 * 0.95)
+                });
+                rendered.push((format!("{:02}-{}.{ext}", k + 1, safe_name(name)), l, r));
+            }
+            if let Some((n, mut ml, mut mr)) = norm {
+                // The peak limit holds for the mix and for every stem.
+                let mut peak = true_peak_db(&ml, &mr);
+                for (_, l, r) in &rendered {
+                    peak = peak.max(true_peak_db(l, r));
+                }
+                let mut g = gain;
+                let room = db_to_lin(NORMALIZE_PEAK_DB - peak);
+                if g > room {
+                    g = room;
+                }
+                for (_, l, r) in rendered.iter_mut() {
+                    apply_gain(l, r, g);
+                }
+                apply_gain(&mut ml, &mut mr, g);
+                let mut all: Vec<(&[f32], &[f32])> = vec![(&ml, &mr)];
+                all.extend(
+                    rendered
+                        .iter()
+                        .map(|(_, l, r)| (l.as_slice(), r.as_slice())),
+                );
+                let mut res = finish_norm(n, g, &all, p.sample_rate);
+                res.after = loudness(&ml, &mr, p.sample_rate);
+                report.normalized = Some(res);
+            }
+            std::fs::create_dir_all(&stem_dir)
+                .map_err(|e| format!("{}: {e}", stem_dir.display()))?;
+            for (name, l, r) in &rendered {
+                let path = stem_dir.join(name);
+                write_file(&path, spec.format, p.sample_rate, l, r)?;
+                if report.files.is_empty() {
+                    report.seconds = l.len() as f64 / p.sample_rate as f64;
+                }
+                report.files.push(path);
+            }
+        }
+    }
+    progress(1.0);
+    Ok(report)
+}
+
+/// The tracks that get a stem: (id, name), every unmuted track and bus in
+/// the project's order.
+fn stem_list(p: &Project) -> Vec<(u32, String)> {
+    p.tracks
+        .iter()
+        .filter(|t| !t.mute)
+        .map(|t| (t.id, t.name.clone()))
+        .collect()
+}
+
+/// The project as an offline render plays it: no loop, punch, click or
+/// arming, no input monitoring.
+fn offline_copy(p: &Project) -> Project {
+    let mut q = p.clone();
+    q.looping.on = false;
+    q.punch.on = false;
+    q.click.on = false;
+    q.click.count_in = 0;
+    for t in q.tracks.iter_mut() {
+        if t.arm || t.monitor != Monitor::Off {
+            let t = Arc::make_mut(t);
+            t.arm = false;
+            t.monitor = Monitor::Off;
+        }
+    }
+    q
+}
+
+/// The copy that renders the stem of track `id`, and the `only` track:
+/// a track soloed in place, or a bus as the only thing reaching the
+/// master. No master effects, fader or limiter.
+fn stem_copy(p: &Project, id: u32) -> (Project, Option<u32>) {
+    let mut q = offline_copy(p);
+    q.master.fx.clear();
+    q.master.volume_db = 0.0;
+    q.master.automation.clear();
+    q.master.limiter = false;
+    let bus = q.track(id).is_some_and(|t| t.kind == TrackKind::Bus);
+    for t in q.tracks.iter_mut() {
+        let solo = !bus && t.id == id;
+        if t.solo != solo {
+            Arc::make_mut(t).solo = solo;
+        }
+    }
+    (q, bus.then_some(id))
+}
+
+/// Render `p` offline from `from` for `frames` (and the tail): (left,
+/// right). The limiter's look-ahead is rendered first and dropped, so the
+/// output lines up with the timeline. `progress` gets 0..1 of this render.
+fn render(
+    p: &Project,
+    dir: &Path,
+    only: Option<u32>,
+    from: i64,
+    frames: usize,
+    tail: bool,
+    progress: &mut dyn FnMut(f32),
+) -> (Vec<f32>, Vec<f32>) {
+    let rate = p.sample_rate.max(1);
+    let (mut host, mut rt) = pair(rate as f32, None);
+    rt.offline = true;
+    host.only = only;
+    host.sync(p, dir);
+    host.send(Cmd::Locate(from));
+    host.send(Cmd::Play);
+    let lat = rt.latency();
+    let max_tail = if tail {
+        (TAIL_MAX_SECS * rate as f64) as usize
+    } else {
+        0
+    };
+    let main = frames + lat;
+    let mut l: Vec<f32> = Vec::with_capacity(main + if tail { rate as usize * 2 } else { 0 });
+    let mut r: Vec<f32> = Vec::with_capacity(l.capacity());
+    let mut cl = vec![0.0f32; BLOCK];
+    let mut cr = vec![0.0f32; BLOCK];
+    let mut quiet = 0usize;
+    let mut last_report = 0usize;
+    loop {
+        let at = l.len();
+        let n = if at < main {
+            BLOCK.min(main - at)
+        } else if tail && at < main + max_tail && quiet < rate as usize {
+            BLOCK.min(main + max_tail - at)
+        } else {
+            break;
+        };
+        l.resize(at + n, 0.0);
+        r.resize(at + n, 0.0);
+        rt.process(
+            &[],
+            [&mut l[at..], &mut r[at..], &mut cl[..n], &mut cr[..n]],
+        );
+        host.collect();
+        // Quiet counting starts with the tail (after the look-ahead).
+        for i in at..at + n {
+            if i < main {
+                continue;
+            }
+            if l[i].abs() < TAIL_FLOOR && r[i].abs() < TAIL_FLOOR {
+                quiet += 1;
+            } else {
+                quiet = 0;
+            }
+        }
+        if at + n - last_report >= rate as usize || at + n >= main {
+            last_report = at + n;
+            progress(((at + n) as f32 / main.max(1) as f32).min(1.0));
+        }
+    }
+    l.drain(..lat.min(l.len()));
+    r.drain(..lat.min(r.len()));
+    if tail {
+        // End at the last sample above the floor (never before the range).
+        let last = (0..l.len())
+            .rev()
+            .find(|&i| l[i].abs() >= TAIL_FLOOR || r[i].abs() >= TAIL_FLOOR)
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        let keep = last.max(frames).min(l.len());
+        l.truncate(keep);
+        r.truncate(keep);
+    }
+    progress(1.0);
+    (l, r)
+}
+
+fn db_to_lin(db: f32) -> f32 {
+    10f32.powf(db / 20.0)
+}
+
+fn apply_gain(l: &mut [f32], r: &mut [f32], g: f32) {
+    if g == 1.0 {
+        return;
+    }
+    for x in l.iter_mut().chain(r.iter_mut()) {
+        *x *= g;
+    }
+}
+
+/// Integrated loudness (LUFS) of a stereo signal.
+pub fn loudness(l: &[f32], r: &[f32], rate: u32) -> f32 {
+    let mut m = crate::engine::dsp::Loudness::new(rate as f32);
+    let hop = (rate as usize / 10).max(1);
+    let mut hops = Vec::with_capacity(l.len() / hop + 1);
+    let n = l.len().min(r.len());
+    let mut at = 0;
+    while at + hop <= n {
+        m.process(&l[at..at + hop], &r[at..at + hop]);
+        if let Some(h) = m.new_hop.take() {
+            hops.push(h);
+        }
+        at += hop;
+    }
+    integrated(&hops)
+}
+
+/// The 4x true peak (dBTP) of a stereo signal.
+pub fn true_peak_db(l: &[f32], r: &[f32]) -> f32 {
+    let mut tp = TruePeak::new();
+    tp.process(l, r);
+    // Flush the interpolator's history.
+    let z = [0.0f32; 16];
+    tp.process(&z, &z);
+    let peak = l
+        .iter()
+        .chain(r.iter())
+        .fold(tp.peak, |m, x| m.max(x.abs()));
+    if peak <= 1e-9 {
+        -180.0
+    } else {
+        20.0 * peak.log10()
+    }
+}
+
+/// The gain (linear) that brings the signal to `target` LUFS without
+/// going above -1 dBTP, and the loudness before.
+fn normalize_gain(l: &[f32], r: &[f32], rate: u32, target: f32) -> (f32, (f32, f32)) {
+    let before = loudness(l, r, rate);
+    if before <= -100.0 {
+        return (1.0, (target, before));
+    }
+    let want = target - before;
+    let peak = true_peak_db(l, r);
+    let gain = want.min(NORMALIZE_PEAK_DB - peak);
+    (db_to_lin(gain), (target, before))
+}
+
+fn finish_norm(n: (f32, f32), g: f32, files: &[(&[f32], &[f32])], rate: u32) -> Normalized {
+    let (target, before) = n;
+    let gain_db = 20.0 * g.max(1e-9).log10();
+    let after = files
+        .first()
+        .map(|(l, r)| loudness(l, r, rate))
+        .unwrap_or(-144.0);
+    let true_peak = files
+        .iter()
+        .map(|(l, r)| true_peak_db(l, r))
+        .fold(-180.0f32, f32::max);
+    Normalized {
+        target,
+        before,
+        gain_db,
+        after,
+        true_peak,
+        peak_limited: before > -100.0 && gain_db < target - before - 0.01,
+    }
+}
+
+/// A deterministic TPDF dither source (+-1 LSB, triangular).
+struct Dither(u64);
+
+impl Dither {
+    fn uniform(&mut self) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
+    fn tpdf(&mut self) -> f64 {
+        self.uniform() - self.uniform()
+    }
+}
+
+const FULL24: f64 = 8_388_607.0;
+
+/// Float samples to dithered 24-bit integers.
+fn to_24(x: &[f32], d: &mut Dither) -> Vec<i32> {
+    x.iter()
+        .map(|&v| {
+            let s = v as f64 * FULL24 + d.tpdf();
+            s.round().clamp(-FULL24 - 1.0, FULL24) as i32
+        })
+        .collect()
+}
+
+fn write_file(
+    path: &Path,
+    format: ExportFormat,
+    rate: u32,
+    l: &[f32],
+    r: &[f32],
+) -> Result<(), String> {
+    let err = |e: String| format!("{}: {e}", path.display());
+    let mut d = Dither(0x9E37_79B9_7F4A_7C15);
+    match format {
+        ExportFormat::Wav32f => write_wav(path, rate, 32, true, l, r, &mut d).map_err(err),
+        ExportFormat::Wav24 => write_wav(path, rate, 24, false, l, r, &mut d).map_err(err),
+        ExportFormat::Flac24 => {
+            let li = to_24(l, &mut d);
+            let ri = to_24(r, &mut d);
+            let meta = nirumasterlab_core::flac::FlacMeta {
+                vendor: "NIRUDAW".into(),
+                tags: Vec::new(),
+                picture: None,
+            };
+            let mut w =
+                nirumasterlab_core::flac::FlacWriter::create(path, rate, 24, 2, &meta, None)
+                    .map_err(err)?;
+            for (a, b) in li.chunks(1 << 16).zip(ri.chunks(1 << 16)) {
+                w.write(&[a, b]).map_err(err)?;
+            }
+            w.finish().map_err(err)?;
+            Ok(())
+        }
+    }
+}
+
+/// A stereo WAV file (24-bit dithered PCM or 32-bit float), written to a
+/// temporary name and renamed into place.
+fn write_wav(
+    path: &Path,
+    rate: u32,
+    bits: u16,
+    float: bool,
+    l: &[f32],
+    r: &[f32],
+    d: &mut Dither,
+) -> Result<(), String> {
+    use std::io::Write;
+    let n = l.len().min(r.len());
+    let bytes = (bits / 8) as usize;
+    let data_len = n * 2 * bytes;
+    if data_len as u64 + 36 > u32::MAX as u64 {
+        return Err("too long for a WAV file (4 GB); use FLAC".into());
+    }
+    let mut out = Vec::with_capacity(44 + data_len);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&((36 + data_len) as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&(if float { 3u16 } else { 1 }).to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * 2 * bytes as u32).to_le_bytes());
+    out.extend_from_slice(&(2 * bytes as u16).to_le_bytes());
+    out.extend_from_slice(&bits.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(data_len as u32).to_le_bytes());
+    if float {
+        for i in 0..n {
+            out.extend_from_slice(&l[i].to_le_bytes());
+            out.extend_from_slice(&r[i].to_le_bytes());
+        }
+    } else {
+        let li = to_24(&l[..n], d);
+        let ri = to_24(&r[..n], d);
+        for i in 0..n {
+            out.extend_from_slice(&li[i].to_le_bytes()[..3]);
+            out.extend_from_slice(&ri[i].to_le_bytes()[..3]);
+        }
+    }
+    let tmp = path.with_extension("part");
+    let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+    f.write_all(&out).map_err(|e| e.to_string())?;
+    f.sync_all().map_err(|e| e.to_string())?;
+    drop(f);
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+/// A name safe for files: letters, digits, `-` and `_` kept, spaces and
+/// everything else become `_` (runs collapsed), at most 64 characters,
+/// never empty.
+pub fn safe_name(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        let c = if c.is_alphanumeric() || c == '-' || c == '_' {
+            c
+        } else {
+            '_'
+        };
+        if c == '_' && out.ends_with('_') {
+            continue;
+        }
+        out.push(c);
+        if out.chars().count() >= 64 {
+            break;
+        }
+    }
+    let t = out.trim_matches('_').to_string();
+    if t.is_empty() {
+        "untitled".into()
+    } else {
+        t
+    }
+}
+
+/// The local time now as `YYYYMMDD-HHMMSS` (UTC when the local offset
+/// is unknown).
+pub fn stamp() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let t = secs + local_offset(secs);
+    let days = t.div_euclid(86400);
+    let rem = t.rem_euclid(86400);
+    let (y, m, d) = civil(days);
+    format!(
+        "{y:04}{m:02}{d:02}-{:02}{:02}{:02}",
+        rem / 3600,
+        rem / 60 % 60,
+        rem % 60
+    )
+}
+
+/// The local UTC offset in seconds (libc's localtime_r).
+fn local_offset(secs: i64) -> i64 {
+    // SAFETY: localtime_r writes into the zeroed tm we own.
+    unsafe {
+        let t = secs as libc::time_t;
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&t, &mut tm).is_null() {
+            0
+        } else {
+            tm.tm_gmtoff
+        }
+    }
+}
+
+/// Days since 1970-01-01 to (year, month, day) (Howard Hinnant's
+/// algorithm).
+fn civil(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::engine::media::write_wav_f32;
+    use crate::model::*;
+    use crate::ops::{apply, Op};
+
+    pub fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "nirudaw-export-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(d.join("media")).unwrap();
+        d
+    }
+
+    fn op(p: &mut Project, o: Op) {
+        apply(p, &o).unwrap_or_else(|e| panic!("{o:?}: {e}"));
+    }
+
+    fn id_of(p: &Project, name: &str) -> u32 {
+        p.tracks.iter().find(|t| t.name == name).unwrap().id
+    }
+
+    /// An audio clip (a 1 s 440 Hz tone, dry), an instrument (NIRUSYNTH,
+    /// two notes) sending to a reverb bus (NIRUVERB). 120 BPM: 2 beats.
+    pub fn small_project(dir: &Path) -> Project {
+        let x: Vec<f32> = (0..48000)
+            .map(|i| 0.3 * (i as f32 * 440.0 * std::f32::consts::TAU / 48000.0).sin())
+            .collect();
+        write_wav_f32(&dir.join("media/tone.wav"), 48000, &[&x]).unwrap();
+        let mut p = Project::new("Small: test/1");
+        for (kind, name, plugin) in [
+            (TrackKind::Audio, "TONE", None),
+            (TrackKind::Instrument, "SYNTH", Some("nirusynth")),
+            (TrackKind::Bus, "ROOM", None),
+        ] {
+            op(
+                &mut p,
+                Op::AddTrack {
+                    kind,
+                    name: name.into(),
+                    plugin: plugin.map(String::from),
+                    index: None,
+                },
+            );
+        }
+        let (tone, synth, room) = (id_of(&p, "TONE"), id_of(&p, "SYNTH"), id_of(&p, "ROOM"));
+        op(
+            &mut p,
+            Op::AddSlot {
+                track: room,
+                plugin: "niruverb".into(),
+                instrument: false,
+                index: None,
+                state: String::new(),
+            },
+        );
+        op(
+            &mut p,
+            Op::AddSend {
+                track: synth,
+                to: room,
+                level_db: 0.0,
+                pre: false,
+            },
+        );
+        op(
+            &mut p,
+            Op::AddClip {
+                track: tone,
+                clip: Clip {
+                    id: 0,
+                    start: 0.0,
+                    name: "tone".into(),
+                    mute: false,
+                    take: 0,
+                    data: ClipData::Audio {
+                        frames: 48000,
+                        takes: vec![AudioTake {
+                            file: "media/tone.wav".into(),
+                            src: 0,
+                        }],
+                        fade_in: 0,
+                        fade_out: 480,
+                        gain_db: 0.0,
+                    },
+                },
+            },
+        );
+        op(
+            &mut p,
+            Op::AddClip {
+                track: synth,
+                clip: Clip {
+                    id: 0,
+                    start: 0.0,
+                    name: "notes".into(),
+                    mute: false,
+                    take: 0,
+                    data: ClipData::Midi {
+                        len: 2.0,
+                        takes: vec![MidiTake {
+                            notes: vec![Note(0.0, 0.5, 60, 100, 0), Note(1.0, 0.5, 67, 100, 0)],
+                            cc: vec![],
+                        }],
+                    },
+                },
+            },
+        );
+        p
+    }
+
+    fn spec(what: ExportWhat, format: ExportFormat) -> ExportSpec {
+        ExportSpec {
+            what,
+            format,
+            range: None,
+            normalize: None,
+            tail: true,
+            dir: None,
+        }
+    }
+
+    fn read(path: &Path) -> (Vec<f32>, Vec<f32>, u32) {
+        if path.extension().is_some_and(|e| e == "flac") {
+            let (c, rate) = niruaudio::audiofile::decode(path).unwrap();
+            (c[0].clone(), c[1].clone(), rate)
+        } else {
+            let w = niruaudio::wav::parse(&std::fs::read(path).unwrap()).unwrap();
+            assert_eq!(w.file_channels, 2);
+            (w.channels[0].clone(), w.channels[1].clone(), w.sample_rate)
+        }
+    }
+
+    #[test]
+    fn mix_in_three_formats_reads_back() {
+        let d = tmp("mix");
+        let p = small_project(&d);
+        let mut files = Vec::new();
+        let mut last = 0.0;
+        for f in [
+            ExportFormat::Wav32f,
+            ExportFormat::Wav24,
+            ExportFormat::Flac24,
+        ] {
+            let mut prog = Vec::new();
+            let got = export(&p, &d, &spec(ExportWhat::Mix, f), &mut |x| prog.push(x)).unwrap();
+            assert_eq!(got.len(), 1);
+            assert!(got[0].starts_with(d.join("export")));
+            let name = got[0].file_name().unwrap().to_string_lossy().into_owned();
+            assert!(name.starts_with("Small_test_1-"), "{name}");
+            assert!(prog.windows(2).all(|w| w[0] <= w[1]), "{prog:?}");
+            assert_eq!(prog.last(), Some(&1.0));
+            files.push(got[0].clone());
+            last = prog.len() as f32;
+        }
+        assert!(last > 1.0);
+        let (fl, fr, rate) = read(&files[0]);
+        assert_eq!(rate, 48000);
+        // Longer than the 1 s of material: the reverb tail.
+        assert!(fl.len() > 48000 + 4800, "{}", fl.len());
+        assert!(fl.len() < 48000 * 31);
+        assert!(fl.iter().any(|v| v.abs() > 0.05));
+        // The tone is there at the start (the look-ahead was removed): the
+        // first 100 samples are not silent.
+        assert!(fl[..100].iter().any(|v| v.abs() > 0.01));
+        for f in &files[1..] {
+            let (l, r, rate) = read(f);
+            assert_eq!(rate, 48000);
+            assert_eq!(l.len(), fl.len(), "{}", f.display());
+            let err = l
+                .iter()
+                .zip(&fl)
+                .chain(r.iter().zip(&fr))
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            // 24-bit with dither: within a few LSB.
+            assert!(err < 4.0 / 8_388_607.0 + 1e-6, "{} {err}", f.display());
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn stems_carry_their_tails() {
+        let d = tmp("stems");
+        let p = small_project(&d);
+        let out = d.join("elsewhere");
+        let mut s = spec(ExportWhat::Stems, ExportFormat::Wav32f);
+        s.dir = Some(out.clone());
+        let files = export(&p, &d, &s, &mut |_| {}).unwrap();
+        assert_eq!(files.len(), 3);
+        let names: Vec<String> = files
+            .iter()
+            .map(|f| f.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["01-TONE.wav", "02-SYNTH.wav", "03-ROOM.wav"]);
+        let folder = files[0].parent().unwrap();
+        assert_eq!(folder.parent().unwrap(), out);
+        assert!(folder
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("Small_test_1-stems-"));
+        let tone = read(&files[0]).0;
+        let synth = read(&files[1]).0;
+        let room = read(&files[2]).0;
+        // The dry clip ends with the clip; the reverb rings on.
+        assert!(tone.len() <= 48000 + 64, "{}", tone.len());
+        assert!(
+            room.len() > tone.len() + 4800,
+            "{} {}",
+            room.len(),
+            tone.len()
+        );
+        // The synth's stem has its reverb (its send) along.
+        assert!(synth.len() > 48000 + 4800, "{}", synth.len());
+        // The tone stem is only the tone: it is the clip (centre pan of a
+        // mono source, no master): compare with the source after the pan.
+        let peak = tone.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(peak > 0.15 && peak < 0.31, "{peak}");
+        // The room stem has no tone: nothing sends the tone there.
+        let room_peak = room.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(room_peak > 1e-3);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn region_and_no_tail() {
+        let d = tmp("region");
+        let mut p = small_project(&d);
+        p.looping = Range {
+            on: false,
+            start: 1.0,
+            end: 1.5,
+        };
+        let mut s = spec(ExportWhat::Region, ExportFormat::Wav32f);
+        s.tail = false;
+        let files = export(&p, &d, &s, &mut |_| {}).unwrap();
+        let name = files[0].file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.contains("-region-"), "{name}");
+        let (l, _, _) = read(&files[0]);
+        assert_eq!(l.len(), 12000);
+        // An explicit range wins.
+        s.range = Some((0.5, 0.0));
+        let files = export(&p, &d, &s, &mut |_| {}).unwrap();
+        assert_eq!(read(&files[0]).0.len(), 12000);
+        s.range = Some((3.0, 3.0));
+        assert!(export(&p, &d, &s, &mut |_| {}).is_err());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn normalize_hits_the_target_under_the_peak_limit() {
+        let d = tmp("norm");
+        let p = small_project(&d);
+        let mut s = spec(ExportWhat::Mix, ExportFormat::Wav32f);
+        s.normalize = Some(-23.0);
+        let r = export_report(&p, &d, &s, &mut |_| {}).unwrap();
+        let n = r.normalized.clone().unwrap();
+        assert!(!n.peak_limited, "{n:?}");
+        let (l, rr, _) = read(&r.files[0]);
+        let lufs = loudness(&l, &rr, 48000);
+        assert!((lufs + 23.0).abs() < 0.5, "{lufs} {n:?}");
+        assert!(true_peak_db(&l, &rr) <= -1.0 + 0.01);
+        assert!(r.message().contains("LUFS"));
+        // A target too loud for -1 dBTP: held back.
+        s.normalize = Some(-3.0);
+        s.format = ExportFormat::Flac24;
+        let r = export_report(&p, &d, &s, &mut |_| {}).unwrap();
+        let n = r.normalized.clone().unwrap();
+        assert!(n.peak_limited, "{n:?}");
+        let (l, rr, _) = read(&r.files[0]);
+        assert!(
+            true_peak_db(&l, &rr) <= -1.0 + 0.02,
+            "{}",
+            true_peak_db(&l, &rr)
+        );
+        assert!(loudness(&l, &rr, 48000) < -3.5);
+        assert!(r.message().contains("held back"));
+        // Stems: one gain for all, every stem and the mix under -1 dBTP.
+        let mut s = spec(ExportWhat::Stems, ExportFormat::Wav24);
+        s.normalize = Some(-14.0);
+        let r = export_report(&p, &d, &s, &mut |_| {}).unwrap();
+        assert_eq!(r.files.len(), 3);
+        for f in &r.files {
+            let (l, rr, _) = read(f);
+            assert!(true_peak_db(&l, &rr) <= -1.0 + 0.02, "{}", f.display());
+        }
+        let n = r.normalized.unwrap();
+        assert!(n.after <= -14.0 + 0.5, "{n:?}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn names_and_dates() {
+        assert_eq!(safe_name("Ensamverk 01"), "Ensamverk_01");
+        assert_eq!(safe_name("a/b\\c:d"), "a_b_c_d");
+        assert_eq!(safe_name("  ..  "), "untitled");
+        assert_eq!(safe_name("Bläck & Öl"), "Bläck_Öl");
+        assert_eq!(safe_name(&"x".repeat(100)).len(), 64);
+        assert_eq!(civil(0), (1970, 1, 1));
+        assert_eq!(civil(20_453), (2025, 12, 31));
+        assert_eq!(civil(19_782), (2024, 2, 29));
+        let s = stamp();
+        assert_eq!(s.len(), 15);
+        assert_eq!(&s[8..9], "-");
+    }
+
+    #[test]
+    fn dither_is_small_and_centred() {
+        let mut d = Dither(1);
+        let x = vec![0.0f32; 100_000];
+        let v = to_24(&x, &mut d);
+        assert!(v.iter().all(|&s| (-1..=1).contains(&s)));
+        let mean = v.iter().map(|&s| s as f64).sum::<f64>() / v.len() as f64;
+        assert!(mean.abs() < 0.01);
+        assert_eq!(to_24(&[1.5, -1.5], &mut d), vec![8_388_607, -8_388_608]);
+    }
 }
