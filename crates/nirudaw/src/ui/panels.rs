@@ -230,7 +230,7 @@ impl Panels {
     pub fn rect(&self, area: R) -> R {
         if self.modal() {
             let wd = area.w.min(620.0);
-            let ht = area.h.min(520.0);
+            let ht = area.h.min(340.0);
             return R::new(area.cx() - wd * 0.5, area.cy() - ht * 0.5, wd, ht);
         }
         let wd = (area.w * 0.42).clamp(400.0, 560.0).min(area.w);
@@ -293,7 +293,11 @@ impl Panels {
         }
         if self.modal() {
             // Dim everything behind the chooser.
-            c.rect(R::new(0.0, r.y - 4000.0, 20000.0, 20000.0), Rgb::BLACK, 0.0);
+            c.rect(
+                R::new(0.0, r.y - 4000.0, 20000.0, 20000.0),
+                Rgb::BLACK,
+                0.55,
+            );
         }
         // Shadow, chassis, title.
         c.rect(R::new(r.x - 10.0, r.y, 10.0, r.h), Rgb::BLACK, 0.18);
@@ -1892,6 +1896,7 @@ impl Panels {
         } else {
             typed
         };
+        let name = unique_name(&name, p.tracks.iter().map(|t| t.name.as_str()));
         // After the selected track (busses go to the end).
         let index = if kind == TrackKind::Bus {
             None
@@ -1929,12 +1934,21 @@ impl Panels {
     }
 }
 
+/// `name`, or `name 2`, `name 3` ... when a track has it already.
+fn unique_name<'a>(name: &str, taken: impl Iterator<Item = &'a str> + Clone) -> String {
+    let free = |n: &str| !taken.clone().any(|t| t.eq_ignore_ascii_case(n));
+    if free(name) {
+        return name.to_string();
+    }
+    (2..1000)
+        .map(|k| format!("{name} {k}"))
+        .find(|n| free(n))
+        .unwrap_or_else(|| name.to_string())
+}
+
 /// A dated name for a new project.
 fn default_name(t: Template) -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let secs = local_secs();
     let days = secs / 86400;
     let (y, m, d) = civil(days as i64);
     let base = match t {
@@ -1946,6 +1960,23 @@ fn default_name(t: Template) -> String {
         (secs / 3600) % 24,
         (secs / 60) % 60
     )
+}
+
+/// Seconds since 1970 in local time (the UTC offset from libc).
+fn local_secs() -> u64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let t = now as libc::time_t;
+    // SAFETY: localtime_r writes only into `tm`.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let ok = unsafe { !libc::localtime_r(&t, &mut tm).is_null() };
+    if ok {
+        (now as i64 + tm.tm_gmtoff as i64).max(0) as u64
+    } else {
+        now
+    }
 }
 
 /// Days since 1970-01-01 to (year, month, day).
@@ -1986,6 +2017,13 @@ fn ago(t: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_drone_is_drone_2() {
+        let names = ["DRONE", "DRONE 2", "PULSE"];
+        assert_eq!(unique_name("DRONE", names.iter().copied()), "DRONE 3");
+        assert_eq!(unique_name("BASS", names.iter().copied()), "BASS");
+    }
 
     #[test]
     fn dates_are_right() {

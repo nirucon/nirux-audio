@@ -379,6 +379,14 @@ impl App {
             app.views.get(v).shown(true, &ctx!(app), &mut out);
         }
         app.act(out);
+        // What arrived while connecting (the project, the devices and the
+        // first-start flag) has not been looked at yet.
+        app.engine_changed(super::conn::Changed {
+            project: true,
+            status: true,
+            other: true,
+            link: false,
+        });
         Ok(app)
     }
 
