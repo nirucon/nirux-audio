@@ -1,0 +1,1061 @@
+//! Drawing the Edit view: the header strips, the ruler, the keyboard, the
+//! piano roll with ghosts and notes, the controller lanes and the
+//! playhead.
+use super::edit::{
+    black, grid_name, is_triplet, key_name, lane_name, lane_y, track_color, Drag, EditView, Hw,
+    LANE_VEL, ROOTS,
+};
+use super::view::Ctx;
+use crate::model::{clip_end, Clip, Note, CC_PITCHBEND};
+use crate::scales;
+use crate::tempo::TempoMap;
+use niruaudio::gui::canvas::{Align, Canvas, Face, R};
+use niruaudio::gui::editor::button;
+use niruaudio::gui::theme::{Palette, Rgb};
+
+/// Text that fits `w`: the size shrinks down to `min` before it is cut.
+pub(super) fn fit_text(
+    c: &mut Canvas,
+    face: Face,
+    size: f32,
+    min: f32,
+    w: f32,
+    text: &str,
+) -> (f32, String) {
+    let mut s = size;
+    while s > min && c.text_width(face, s, text, 0.0) > w {
+        s -= 0.5;
+    }
+    if c.text_width(face, s, text, 0.0) <= w {
+        return (s, text.to_string());
+    }
+    let mut t: String = text.to_string();
+    while !t.is_empty() && c.text_width(face, s, &format!("{t}.."), 0.0) > w {
+        t.pop();
+    }
+    (s, format!("{t}.."))
+}
+
+/// A header button with centred text.
+pub(super) fn text_button(c: &mut Canvas, r: R, pal: &Palette, text: &str, lit: bool, hover: bool) {
+    button(c, r, pal, hover, lit);
+    let (s, t) = fit_text(c, Face::Sans, 10.5, 8.0, r.w - 8.0, text);
+    let col = if lit { pal.accent } else { pal.text };
+    c.text(
+        Face::Sans,
+        s,
+        r.cx(),
+        r.cy() - s * 0.62,
+        Align::Center,
+        col,
+        1.0,
+        &t,
+    );
+}
+
+/// A small engraved caption.
+pub(super) fn caption(c: &mut Canvas, x: f32, y: f32, align: Align, pal: &Palette, text: &str) {
+    c.text_spaced(Face::Sans, 9.0, x, y, align, pal.label, 1.0, text, 0.8);
+}
+
+/// The lines of the time grid between two beats: (beat, 0 bar / 1 beat
+/// / 2 grid). Lines closer than a few pixels are left out.
+pub(super) fn grid_lines(tm: &TempoMap, b0: f64, b1: f64, grid: f64, ppb: f32) -> Vec<(f64, u8)> {
+    let mut v = Vec::new();
+    let px = ppb as f64;
+    if tm.free {
+        // Seconds; every tenth is strong.
+        let step = if px >= 6.0 { 1.0 } else { 10.0 };
+        let mut s = (b0.max(0.0) / step).floor() * step;
+        while s <= b1 {
+            let strong = (s / 10.0).fract().abs() < 1e-9;
+            v.push((s, if strong { 0 } else { 1 }));
+            s += step;
+        }
+        return v;
+    }
+    let mut bar = tm.bar_of(b0.max(0.0)).0;
+    let bl0 = tm.bar_len(b0.max(0.0)) * px;
+    // Every n-th bar when bars are narrow.
+    let every = if bl0 >= 24.0 {
+        1
+    } else {
+        ((24.0 / bl0.max(0.5)).ceil() as u64).next_power_of_two() as i64
+    };
+    bar -= bar.rem_euclid(every);
+    let mut guard = 0;
+    loop {
+        guard += 1;
+        if guard > 20000 {
+            break;
+        }
+        let bs = tm.bar_start(bar);
+        if bs > b1 {
+            break;
+        }
+        let bl = tm.bar_len(bs);
+        if bs >= b0 - bl * every as f64 {
+            v.push((bs, 0));
+        }
+        if every == 1 {
+            let count = tm.count_len(bs);
+            let (draw_grid, draw_beat) = (grid * px >= 6.0, count * px >= 5.0);
+            if draw_grid || draw_beat {
+                let step = if draw_grid { grid } else { count };
+                let mut k = 1;
+                loop {
+                    let b = bs + k as f64 * step;
+                    if b >= bs + bl - 1e-9 {
+                        break;
+                    }
+                    if b >= b0 && b <= b1 {
+                        let on_beat = ((b - bs) / count - ((b - bs) / count).round()).abs() < 1e-6;
+                        v.push((b, if on_beat { 1 } else { 2 }));
+                    }
+                    k += 1;
+                    if k > 4096 {
+                        break;
+                    }
+                }
+            }
+        }
+        bar += every;
+    }
+    v
+}
+
+/// A rectangle cut to `area` (nothing when outside).
+pub(super) fn cut(r: R, area: R) -> Option<R> {
+    let x0 = r.x.max(area.x);
+    let y0 = r.y.max(area.y);
+    let x1 = r.right().min(area.right());
+    let y1 = r.bottom().min(area.bottom());
+    (x1 > x0 && y1 > y0).then(|| R::new(x0, y0, x1 - x0, y1 - y0))
+}
+
+fn fill(c: &mut Canvas, r: R, area: R, col: Rgb, a: f32) {
+    if let Some(r) = cut(r, area) {
+        fast_rect(c, r, col, a);
+    }
+}
+
+/// An axis-aligned rectangle straight into the pixmap, on whole device
+/// pixels (at least one): a piano roll draws thousands of them, and a
+/// path fill costs ten times more.
+pub(super) fn fast_rect(c: &mut Canvas, r: R, col: Rgb, a: f32) {
+    let k = (a.clamp(0.0, 1.0) * 255.0).round() as u32;
+    if k == 0 || r.w <= 0.0 || r.h <= 0.0 {
+        return;
+    }
+    let s = c.scale;
+    let (ox, oy) = c.origin;
+    let dev = |v: f32, o: f32| ((v - o) * s).round();
+    let (mut x0, mut x1) = (dev(r.x, ox), dev(r.right(), ox));
+    let (mut y0, mut y1) = (dev(r.y, oy), dev(r.bottom(), oy));
+    if x1 <= x0 {
+        x1 = x0 + 1.0;
+    }
+    if y1 <= y0 {
+        y1 = y0 + 1.0;
+    }
+    if let Some(cl) = c.clip {
+        x0 = x0.max(dev(cl.x, ox));
+        y0 = y0.max(dev(cl.y, oy));
+        x1 = x1.min(dev(cl.right(), ox));
+        y1 = y1.min(dev(cl.bottom(), oy));
+    }
+    let (pw, ph) = (c.pm.width() as f32, c.pm.height() as f32);
+    let (x0, x1) = (x0.max(0.0) as usize, x1.min(pw) as usize);
+    let (y0, y1) = (y0.max(0.0) as usize, y1.min(ph) as usize);
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let w = c.pm.width() as usize;
+    if k == 255 {
+        let px =
+            tiny_skia::PremultipliedColorU8::from_rgba(col.0, col.1, col.2, 255).expect("opaque");
+        let pixels = c.pm.pixels_mut();
+        for y in y0..y1 {
+            pixels[y * w + x0..y * w + x1].fill(px);
+        }
+        return;
+    }
+    let data = c.pm.data_mut();
+    let (r8, g8, b8) = (col.0 as u32, col.1 as u32, col.2 as u32);
+    let inv = 255 - k;
+    for y in y0..y1 {
+        let row = &mut data[(y * w + x0) * 4..(y * w + x1) * 4];
+        for px in row.chunks_exact_mut(4) {
+            px[0] = ((px[0] as u32 * inv + r8 * k) / 255) as u8;
+            px[1] = ((px[1] as u32 * inv + g8 * k) / 255) as u8;
+            px[2] = ((px[2] as u32 * inv + b8 * k) / 255) as u8;
+            px[3] = 255;
+        }
+    }
+}
+
+/// A note's colour from its track colour and velocity.
+pub(super) fn note_color(base: Rgb, vel: u8, pal: &Palette) -> Rgb {
+    let v = vel as f32 / 127.0;
+    let dim = if pal.light { pal.chassis_hi } else { pal.inset };
+    base.mix(dim, (1.0 - v) * 0.62)
+}
+
+impl EditView {
+    pub(super) fn draw_all(&mut self, c: &mut Canvas, ctx: &Ctx) {
+        let g = self.geo.clone();
+        let pal = ctx.pal;
+        let Some(clip) = self.clip(ctx).cloned() else {
+            fast_rect(c, g.r, pal.panel, 1.0);
+            let t = "No clip to edit: select a clip and press E";
+            c.text(
+                Face::Sans,
+                14.0,
+                g.r.cx(),
+                g.r.cy() - 8.0,
+                Align::Center,
+                pal.label,
+                1.0,
+                t,
+            );
+            return;
+        };
+        self.draw_header(c, ctx, &clip);
+        self.draw_ruler(c, ctx, &clip);
+        if g.audio {
+            self.draw_audio(c, ctx, &clip);
+        } else {
+            self.draw_keys(c, ctx);
+            self.draw_roll(c, ctx, &clip);
+            self.draw_lanes(c, ctx, &clip);
+        }
+    }
+
+    fn hw_text(&self, hw: Hw, ctx: &Ctx, clip: &Clip) -> (String, bool) {
+        let ui = ctx.ui;
+        match hw {
+            Hw::TakePrev | Hw::TakeNext => (String::new(), false),
+            Hw::Root => (
+                ui.scale
+                    .as_ref()
+                    .map(|s| ROOTS[(s.0 % 12) as usize])
+                    .unwrap_or("C")
+                    .to_string(),
+                ui.scale.is_some(),
+            ),
+            Hw::Scale => (
+                ui.scale
+                    .as_ref()
+                    .map(|s| s.1.to_uppercase())
+                    .unwrap_or_else(|| "NO SCALE".into()),
+                ui.scale.is_some(),
+            ),
+            Hw::Lock => ("LOCK".into(), ui.scale_lock),
+            Hw::Ghosts => ("GHOSTS".into(), ui.ghosts),
+            Hw::Grid => (
+                grid_name(self.grid(ctx)).trim_end_matches('T').to_string(),
+                false,
+            ),
+            Hw::Triplet => ("T".into(), is_triplet(self.grid(ctx))),
+            Hw::Snap => ("SNAP".into(), ui.snap),
+            Hw::Draw => ("DRAW".into(), self.draw_mode),
+            Hw::Follow => ("FOLLOW".into(), self.follow),
+            Hw::QToggle => ("QUANTIZE".into(), self.qstrip),
+            Hw::AddLane => ("+ LANE".into(), false),
+            Hw::QStrength => (format!("STRENGTH {:.0}%", ui.strength * 100.0), false),
+            Hw::QEnds => ("ENDS".into(), self.q_ends),
+            Hw::QApply => ("APPLY  Q".into(), false),
+            Hw::QHuman => (format!("AMOUNT {:.0}%", self.human * 100.0), false),
+            Hw::HApply => ("HUMANIZE  H".into(), false),
+            Hw::Gain => (
+                format!("GAIN {:+.1} dB", audio_gain(clip)),
+                audio_gain(clip).abs() > 0.05,
+            ),
+            Hw::FadeIn => (
+                format!("FADE IN {}", self.fade_text(ctx, clip, true)),
+                false,
+            ),
+            Hw::FadeOut => (
+                format!("FADE OUT {}", self.fade_text(ctx, clip, false)),
+                false,
+            ),
+        }
+    }
+
+    fn draw_header(&mut self, c: &mut Canvas, ctx: &Ctx, clip: &Clip) {
+        let g = self.geo.clone();
+        let pal = ctx.pal;
+        let h = g.header;
+        c.gradient(h, 0.0, pal.chassis_hi, pal.chassis);
+        fast_rect(c, R::new(h.x, h.bottom() - 1.0, h.w, 1.0), pal.edge, 1.0);
+        // The clip and its track.
+        let track = self.track(ctx);
+        let col = track
+            .map(|t| track_color(t.color, pal))
+            .unwrap_or(pal.accent);
+        c.rrect(R::new(h.x + 8.0, h.y + 9.0, 4.0, h.h - 18.0), 1.5, col, 1.0);
+        let name = if clip.name.is_empty() {
+            if clip.is_midi() {
+                "MIDI CLIP"
+            } else {
+                "AUDIO CLIP"
+            }
+            .to_string()
+        } else {
+            clip.name.clone()
+        };
+        let tn = track.map(|t| t.name.clone()).unwrap_or_default();
+        let (s, t) = fit_text(c, Face::Sans, 13.0, 10.0, 170.0, &name);
+        let w = c.text(
+            Face::Sans,
+            s,
+            h.x + 18.0,
+            h.y + 4.0,
+            Align::Left,
+            pal.text,
+            1.0,
+            &t,
+        );
+        let _ = w;
+        let (s2, t2) = fit_text(c, Face::Sans, 9.0, 8.0, 170.0, &tn.to_uppercase());
+        c.text_spaced(
+            Face::Sans,
+            s2,
+            h.x + 18.0,
+            h.y + 18.0,
+            Align::Left,
+            pal.label,
+            1.0,
+            &t2,
+            0.6,
+        );
+        if let Some(q) = g.qstrip {
+            fast_rect(c, q, pal.chassis, 1.0);
+            fast_rect(c, R::new(q.x, q.bottom() - 1.0, q.w, 1.0), pal.edge, 1.0);
+        }
+        let hover = self.hover;
+        for &(hw, r) in &g.items {
+            let hot = hover.is_some_and(|(x, y)| r.contains(x, y));
+            match hw {
+                Hw::TakePrev | Hw::TakeNext => {
+                    button(c, r, pal, hot, false);
+                    let (cx, cy) = (r.cx(), r.cy());
+                    let d = if hw == Hw::TakePrev { -1.0 } else { 1.0 };
+                    c.polygon(
+                        &[
+                            (cx - 3.0 * d, cy - 5.0),
+                            (cx + 4.0 * d, cy),
+                            (cx - 3.0 * d, cy + 5.0),
+                        ],
+                        pal.text,
+                        1.0,
+                    );
+                    if hw == Hw::TakePrev {
+                        let t = format!("TAKE {}/{}", clip.take + 1, clip.takes());
+                        c.text(
+                            Face::Sans,
+                            10.5,
+                            r.right() + 28.0,
+                            r.cy() - 6.5,
+                            Align::Center,
+                            pal.accent,
+                            1.0,
+                            &t,
+                        );
+                    }
+                }
+                Hw::QStrength | Hw::QHuman => {
+                    let v = if hw == Hw::QStrength {
+                        ctx.ui.strength
+                    } else {
+                        self.human
+                    };
+                    c.rrect(r, 3.0, pal.inset, 1.0);
+                    c.rrect(
+                        R::new(r.x, r.y, r.w * v.clamp(0.0, 1.0), r.h),
+                        3.0,
+                        pal.accent,
+                        0.35,
+                    );
+                    c.rrect_stroke(r, 3.0, pal.edge, 1.0, 1.0);
+                    let (t, _) = self.hw_text(hw, ctx, clip);
+                    c.text(
+                        Face::Sans,
+                        10.0,
+                        r.cx(),
+                        r.cy() - 6.2,
+                        Align::Center,
+                        pal.text,
+                        1.0,
+                        &t,
+                    );
+                }
+                _ => {
+                    let (t, lit) = self.hw_text(hw, ctx, clip);
+                    text_button(c, r, pal, &t, lit, hot);
+                }
+            }
+        }
+        if let Some(q) = g.qstrip {
+            caption(c, q.x + 18.0, q.y + 9.0, Align::Left, pal, "QUANTIZE");
+            let gt = format!("TO {}", grid_name(self.grid(ctx)));
+            c.text(
+                Face::Sans,
+                9.5,
+                q.x + 18.0 + 64.0,
+                q.y + 8.5,
+                Align::Left,
+                pal.text,
+                1.0,
+                &gt,
+            );
+            if let Some(&(_, r)) = g.items.iter().find(|i| i.0 == Hw::QHuman) {
+                caption(c, r.x - 6.0, q.y + 9.0, Align::Right, pal, "HUMANIZE");
+            }
+        }
+    }
+
+    fn draw_ruler(&mut self, c: &mut Canvas, ctx: &Ctx, clip: &Clip) {
+        let g = self.geo.clone();
+        let pal = ctx.pal;
+        let rr = g.ruler;
+        fast_rect(c, rr, pal.chassis_lo, 1.0);
+        if g.keys.w > 0.0 {
+            fast_rect(c, R::new(g.r.x, rr.y, g.keys.w, rr.h), pal.chassis_lo, 1.0);
+            caption(
+                c,
+                g.r.x + g.keys.w - 6.0,
+                rr.y + 6.0,
+                Align::Right,
+                pal,
+                grid_name(self.grid(ctx)).as_str(),
+            );
+        }
+        fast_rect(
+            c,
+            R::new(g.r.x, rr.bottom() - 1.0, g.r.w, 1.0),
+            pal.edge,
+            1.0,
+        );
+        // The clip's span.
+        let (s, e) = (clip.start, clip_end(clip, ctx.tm));
+        let (xs, xe) = (self.x_of(s), self.x_of(e));
+        let col = self
+            .track(ctx)
+            .map(|t| track_color(t.color, pal))
+            .unwrap_or(pal.accent);
+        fill(c, R::new(xs, rr.bottom() - 4.0, xe - xs, 3.0), rr, col, 0.9);
+        let (b0, b1) = (self.beat_at(rr.x), self.beat_at(rr.right()));
+        let mut last_label = f32::MIN;
+        for (b, lvl) in grid_lines(ctx.tm, b0, b1, self.grid(ctx), self.ppb) {
+            let x = self.x_of(b);
+            if x < rr.x || x > rr.right() {
+                continue;
+            }
+            let (h, a) = match lvl {
+                0 => (rr.h - 6.0, 0.9),
+                1 => (6.0, 0.6),
+                _ => (3.0, 0.4),
+            };
+            fast_rect(
+                c,
+                R::new(x.round(), rr.bottom() - h - 1.0, 1.0, h),
+                pal.label,
+                a,
+            );
+            if lvl == 0 && x - last_label > 26.0 && x + 2.0 < rr.right() - 12.0 {
+                let t = if ctx.tm.free {
+                    crate::tempo::format_secs(ctx.tm.beat_to_secs(b))
+                        .trim_end_matches(".000")
+                        .to_string()
+                } else {
+                    format!("{}", ctx.tm.bar_of(b + 1e-9).0 + 1)
+                };
+                c.text(
+                    Face::Sans,
+                    9.5,
+                    x + 3.0,
+                    rr.y + 2.0,
+                    Align::Left,
+                    pal.text,
+                    0.9,
+                    &t,
+                );
+                last_label = x;
+            }
+        }
+        // The clip end handle (MIDI: drag to change the length).
+        if clip.is_midi() && xe >= rr.x && xe <= rr.right() {
+            c.polygon(
+                &[
+                    (xe, rr.bottom() - 1.0),
+                    (xe - 7.0, rr.y + 6.0),
+                    (xe, rr.y + 6.0),
+                ],
+                col,
+                1.0,
+            );
+        }
+    }
+
+    fn draw_keys(&mut self, c: &mut Canvas, ctx: &Ctx) {
+        let g = self.geo.clone();
+        let pal = ctx.pal;
+        let kr = g.keys;
+        let names = self.entry(ctx).map(|e| e.note_names).unwrap_or(&[]);
+        let scale = self.scale(ctx);
+        let pressed = match &self.drag {
+            Some(Drag::Piano { key }) => Some(*key),
+            _ => None,
+        };
+        let sel_keys: Vec<u8> = self
+            .take(ctx)
+            .map(|t| {
+                self.sel
+                    .iter()
+                    .filter_map(|&i| t.notes.get(i).map(|n| n.2))
+                    .collect()
+            })
+            .unwrap_or_default();
+        fast_rect(c, kr, pal.chassis_lo, 1.0);
+        let piano_w = if names.is_empty() { kr.w } else { 46.0 };
+        let px = kr.right() - piano_w;
+        let (top, bottom) = (self.key_at(kr.y), self.key_at(kr.bottom() - 0.5));
+        let ivory = if pal.light {
+            Rgb(250, 248, 242)
+        } else {
+            Rgb(222, 220, 214)
+        };
+        let ebony = Rgb(26, 26, 28);
+        for k in bottom..=top {
+            let y = self.y_of(k);
+            let row = R::new(px, y, piano_w, self.row_h);
+            fill(c, row, kr, ivory, 1.0);
+            if black(k) {
+                fill(
+                    c,
+                    R::new(px, y + 0.5, piano_w * 0.6, self.row_h - 1.0),
+                    kr,
+                    ebony,
+                    1.0,
+                );
+            } else if k % 12 == 0 || k % 12 == 5 {
+                // The line under C and F (between white keys).
+                fill(
+                    c,
+                    R::new(px, y + self.row_h - 1.0, piano_w, 1.0),
+                    kr,
+                    Rgb(150, 148, 142),
+                    1.0,
+                );
+            }
+            let lit = pressed == Some(k) || sel_keys.contains(&k);
+            if lit {
+                fill(
+                    c,
+                    R::new(px + 1.0, y + 1.0, piano_w - 2.0, self.row_h - 2.0),
+                    kr,
+                    pal.accent,
+                    0.55,
+                );
+            }
+            if let Some((root, s)) = scale {
+                if k % 12 == root {
+                    fill(
+                        c,
+                        R::new(kr.right() - 4.0, y, 4.0, self.row_h),
+                        kr,
+                        pal.accent,
+                        1.0,
+                    );
+                } else if scales::contains(s, root, k) {
+                    fill(
+                        c,
+                        R::new(kr.right() - 3.0, y + 1.0, 2.0, self.row_h - 2.0),
+                        kr,
+                        pal.accent,
+                        0.45,
+                    );
+                }
+            }
+            if k % 12 == 0
+                && self.row_h >= 7.0
+                && y >= kr.y - 1.0
+                && y + self.row_h <= kr.bottom() + 1.0
+            {
+                let s = (self.row_h * 0.78).clamp(7.0, 10.0);
+                c.text(
+                    Face::Sans,
+                    s,
+                    kr.right() - 6.0,
+                    y + (self.row_h - s * 1.2) * 0.5,
+                    Align::Right,
+                    Rgb(40, 38, 36),
+                    1.0,
+                    &key_name(k),
+                );
+            }
+            if let Some((_, n)) = names.iter().find(|(nk, _)| *nk == k) {
+                if self.row_h >= 7.0 && y >= kr.y - 1.0 && y + self.row_h <= kr.bottom() + 1.0 {
+                    let s = (self.row_h * 0.8).clamp(7.0, 10.0);
+                    let (s, t) =
+                        fit_text(c, Face::Sans, s, 7.0, px - kr.x - 8.0, &n.to_uppercase());
+                    c.text(
+                        Face::Sans,
+                        s,
+                        kr.x + 6.0,
+                        y + (self.row_h - s * 1.2) * 0.5,
+                        Align::Left,
+                        pal.text,
+                        1.0,
+                        &t,
+                    );
+                }
+            }
+        }
+        fast_rect(c, R::new(kr.right() - 1.0, kr.y, 1.0, kr.h), pal.edge, 1.0);
+    }
+
+    fn draw_roll(&mut self, c: &mut Canvas, ctx: &Ctx, clip: &Clip) {
+        let g = self.geo.clone();
+        let pal = ctx.pal;
+        let roll = g.roll;
+        let scale = self.scale(ctx);
+        let white = pal
+            .panel
+            .mix(pal.inset, if pal.light { 0.15 } else { 0.35 });
+        let dark = pal
+            .inset
+            .mix(Rgb::BLACK, if pal.light { 0.0 } else { 0.08 });
+        let (top, bottom) = (self.key_at(roll.y), self.key_at(roll.bottom() - 0.5));
+        for k in bottom..=top {
+            let y = self.y_of(k);
+            let col = match scale {
+                Some((root, s)) => {
+                    if k % 12 == root {
+                        white.mix(pal.accent, 0.10)
+                    } else if scales::contains(s, root, k) {
+                        white.mix(pal.accent, 0.04)
+                    } else {
+                        dark
+                    }
+                }
+                None => {
+                    if black(k) {
+                        dark
+                    } else {
+                        white
+                    }
+                }
+            };
+            // The row and its bottom line, opaque (no blending: this is
+            // most of the view's pixels).
+            let line = if k % 12 == 0 {
+                Some(col.mix(pal.edge, 0.9))
+            } else if self.row_h >= 8.0 {
+                Some(col.mix(pal.inset, 0.5))
+            } else {
+                None
+            };
+            let body = if line.is_some() {
+                self.row_h - 1.0
+            } else {
+                self.row_h
+            };
+            fill(c, R::new(roll.x, y, roll.w, body), roll, col, 1.0);
+            if let Some(lc) = line {
+                fill(c, R::new(roll.x, y + body, roll.w, 1.0), roll, lc, 1.0);
+            }
+        }
+        // Time grid.
+        let (b0, b1) = (self.beat_at(roll.x), self.beat_at(roll.right()));
+        for (b, lvl) in grid_lines(ctx.tm, b0, b1, self.grid(ctx), self.ppb) {
+            let x = self.x_of(b).round();
+            let a = match lvl {
+                0 => 0.95,
+                1 => 0.5,
+                _ => 0.22,
+            };
+            let col = if lvl == 0 {
+                pal.edge.mix(pal.label, 0.25)
+            } else {
+                pal.edge
+            };
+            fill(c, R::new(x, roll.y, 1.0, roll.h), roll, col, a);
+        }
+        // Outside the clip.
+        let (xs, xe) = (self.x_of(clip.start), self.x_of(clip_end(clip, ctx.tm)));
+        let shade = if pal.light { 0.10 } else { 0.32 };
+        fill(
+            c,
+            R::new(roll.x, roll.y, xs - roll.x, roll.h),
+            roll,
+            Rgb::BLACK,
+            shade,
+        );
+        fill(
+            c,
+            R::new(xe, roll.y, roll.right() - xe, roll.h),
+            roll,
+            Rgb::BLACK,
+            shade,
+        );
+        fill(
+            c,
+            R::new(xe - 0.5, roll.y, 1.0, roll.h),
+            roll,
+            pal.label,
+            0.6,
+        );
+        // Ghosts: the other tracks' MIDI notes under the same time.
+        if ctx.ui.ghosts {
+            let me = self.track(ctx).map(|t| t.id);
+            for t in ctx.project.tracks.iter().filter(|t| Some(t.id) != me) {
+                let col = track_color(t.color, pal);
+                for gc in t.clips.iter() {
+                    let Some(gt) = gc.midi() else {
+                        continue;
+                    };
+                    if gc.start > b1 || clip_end(gc, ctx.tm) < b0 {
+                        continue;
+                    }
+                    for n in &gt.notes {
+                        if n.2 < bottom || n.2 > top {
+                            continue;
+                        }
+                        let r = self.note_rect(gc.start, n);
+                        if r.right() < roll.x || r.x > roll.right() {
+                            continue;
+                        }
+                        // Dim, with a thin outline: not a row highlight.
+                        let g = R::new(r.x, r.y + 1.0, r.w, r.h - 2.0);
+                        fill(c, g, roll, col, 0.16);
+                        fill(c, R::new(g.x, g.y, g.w, 1.0), roll, col, 0.6);
+                        fill(c, R::new(g.x, g.bottom() - 1.0, g.w, 1.0), roll, col, 0.6);
+                        fill(c, R::new(g.x, g.y, 1.0, g.h), roll, col, 0.6);
+                    }
+                }
+            }
+        }
+        // Notes.
+        let Some(t) = clip.midi() else {
+            return;
+        };
+        let tcol = self
+            .track(ctx)
+            .map(|t| track_color(t.color, pal))
+            .unwrap_or(pal.accent);
+        let label = self.row_h >= 10.0;
+        let mut sel = vec![false; t.notes.len()];
+        for &i in &self.sel {
+            if i < sel.len() {
+                sel[i] = true;
+            }
+        }
+        let border = if pal.light {
+            Rgb(40, 36, 32)
+        } else {
+            Rgb::BLACK
+        };
+        for (i, n) in t.notes.iter().enumerate() {
+            if n.2 < bottom || n.2 > top {
+                continue;
+            }
+            let r = self.note_rect(clip.start, n);
+            if r.right() < roll.x || r.x > roll.right() {
+                continue;
+            }
+            self.draw_note(c, r, roll, n, sel[i], tcol, border, pal, label);
+        }
+        if let Some(Drag::Band { x0, y0, x1, y1, .. }) = &self.drag {
+            let b = R::new(x0.min(*x1), y0.min(*y1), (x1 - x0).abs(), (y1 - y0).abs());
+            fill(c, b, roll, pal.accent, 0.12);
+            for e in [
+                R::new(b.x, b.y, b.w, 1.0),
+                R::new(b.x, b.bottom() - 1.0, b.w, 1.0),
+                R::new(b.x, b.y, 1.0, b.h),
+                R::new(b.right() - 1.0, b.y, 1.0, b.h),
+            ] {
+                fill(c, e, roll, pal.accent, 0.9);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_note(
+        &self,
+        c: &mut Canvas,
+        r: R,
+        roll: R,
+        n: &Note,
+        selected: bool,
+        tcol: Rgb,
+        border: Rgb,
+        pal: &Palette,
+        label: bool,
+    ) {
+        let mut col = note_color(tcol, n.3, pal);
+        if selected {
+            col = col.mix(Rgb::WHITE, 0.35);
+        }
+        let edge = if selected { pal.text } else { border };
+        fill(c, r, roll, edge, if selected { 1.0 } else { 0.7 });
+        let inner = R::new(
+            r.x + 1.0,
+            r.y + 1.0,
+            (r.w - 2.0).max(1.0),
+            (r.h - 2.0).max(1.0),
+        );
+        fill(c, inner, roll, col, 1.0);
+        if r.h >= 7.0 {
+            fill(
+                c,
+                R::new(inner.x, inner.y, inner.w, 1.0),
+                roll,
+                Rgb::WHITE,
+                0.25,
+            );
+        }
+        if label && r.w >= 30.0 && r.x >= roll.x && r.x + 26.0 < roll.right() {
+            let s = (self.row_h * 0.72).clamp(7.0, 9.5);
+            c.text(
+                Face::Sans,
+                s,
+                r.x + 3.0,
+                r.y + (r.h - s * 1.2) * 0.5,
+                Align::Left,
+                Rgb(20, 18, 16),
+                0.85,
+                &key_name(n.2),
+            );
+        }
+    }
+
+    fn draw_lanes(&mut self, c: &mut Canvas, ctx: &Ctx, clip: &Clip) {
+        let g = self.geo.clone();
+        let pal = ctx.pal;
+        let knobs = self.entry(ctx).map(|e| e.hw_knobs).unwrap_or(&[]);
+        let Some(t) = clip.midi() else {
+            return;
+        };
+        let tcol = self
+            .track(ctx)
+            .map(|t| track_color(t.color, pal))
+            .unwrap_or(pal.accent);
+        let lines = grid_lines(
+            ctx.tm,
+            self.beat_at(g.roll.x),
+            self.beat_at(g.roll.right()),
+            self.grid(ctx),
+            self.ppb,
+        );
+        for &(cc, label, area) in &g.lanes {
+            // The label cell.
+            fast_rect(c, label, pal.chassis, 1.0);
+            fast_rect(c, R::new(label.x, label.y, g.r.w, 1.0), pal.edge, 1.0);
+            let name = lane_name(cc, knobs);
+            let (s, tx) = fit_text(c, Face::Sans, 9.0, 7.0, label.w - 24.0, &name);
+            c.text_spaced(
+                Face::Sans,
+                s,
+                label.x + 6.0,
+                label.y + 5.0,
+                Align::Left,
+                pal.text,
+                1.0,
+                &tx,
+                0.5,
+            );
+            // The close mark.
+            let (cx, cy) = (label.right() - 10.0, label.y + 10.0);
+            c.line(cx - 3.0, cy - 3.0, cx + 3.0, cy + 3.0, pal.label, 0.9, 1.2);
+            c.line(cx - 3.0, cy + 3.0, cx + 3.0, cy - 3.0, pal.label, 0.9, 1.2);
+            if label.h >= 36.0 {
+                let (hi, lo) = match cc {
+                    LANE_VEL => ("127", "1"),
+                    CC_PITCHBEND => ("+", "-"),
+                    _ => ("127", "0"),
+                };
+                c.text(
+                    Face::Sans,
+                    8.0,
+                    label.right() - 5.0,
+                    label.y + 16.0,
+                    Align::Right,
+                    pal.label,
+                    0.8,
+                    hi,
+                );
+                c.text(
+                    Face::Sans,
+                    8.0,
+                    label.right() - 5.0,
+                    label.bottom() - 12.0,
+                    Align::Right,
+                    pal.label,
+                    0.8,
+                    lo,
+                );
+            }
+            // The area.
+            let area = R::new(area.x, area.y + 1.0, area.w, area.h - 1.0);
+            fast_rect(c, area, pal.inset, 1.0);
+            for &(b, lvl) in &lines {
+                if lvl == 2 {
+                    continue;
+                }
+                let x = self.x_of(b).round();
+                fill(
+                    c,
+                    R::new(x, area.y, 1.0, area.h),
+                    area,
+                    pal.edge,
+                    if lvl == 0 { 0.8 } else { 0.35 },
+                );
+            }
+            let (xs, xe) = (self.x_of(clip.start), self.x_of(clip_end(clip, ctx.tm)));
+            let shade = if pal.light { 0.08 } else { 0.25 };
+            fill(
+                c,
+                R::new(area.x, area.y, xs - area.x, area.h),
+                area,
+                Rgb::BLACK,
+                shade,
+            );
+            fill(
+                c,
+                R::new(xe, area.y, area.right() - xe, area.h),
+                area,
+                Rgb::BLACK,
+                shade,
+            );
+            if cc == CC_PITCHBEND {
+                let y = lane_y(cc, area, 0.0);
+                fill(c, R::new(area.x, y, area.w, 1.0), area, pal.label, 0.5);
+            }
+            if cc == LANE_VEL {
+                for (i, n) in t.notes.iter().enumerate() {
+                    let x = self.x_of(clip.start + n.0);
+                    if x < area.x - 2.0 || x > area.right() {
+                        continue;
+                    }
+                    let y = lane_y(cc, area, (n.3 as f32 - 1.0) / 126.0);
+                    let s = self.sel.contains(&i);
+                    let col = if s {
+                        pal.text
+                    } else {
+                        note_color(tcol, n.3, pal).mix(tcol, 0.5)
+                    };
+                    fill(c, R::new(x, y, 2.0, area.bottom() - y), area, col, 0.9);
+                    fill(c, R::new(x - 1.5, y - 1.5, 5.0, 3.0), area, col, 1.0);
+                }
+                continue;
+            }
+            let Some(l) = t.lane(cc) else {
+                continue;
+            };
+            if l.points.is_empty() {
+                continue;
+            }
+            // Steps: a value holds until the next point. Drawn as
+            // rectangles (crisp, and far cheaper than paths for long
+            // freehand drawings): a shaded column and a line per step.
+            let base_y = if cc == CC_PITCHBEND {
+                lane_y(cc, area, 0.0)
+            } else {
+                area.bottom()
+            };
+            let end_x = xe.min(area.right());
+            let n = l.points.len();
+            let mut prev_y: Option<f32> = None;
+            let mut i = 0;
+            while i < n {
+                let p = l.points[i];
+                let x0 = self.x_of(clip.start + p.0);
+                // Points that land in the same pixel: the last one wins.
+                let mut j = i + 1;
+                while j < n && self.x_of(clip.start + l.points[j].0) - x0 < 1.0 {
+                    j += 1;
+                }
+                let v = l.points[j - 1].1;
+                let x1 = if j < n {
+                    self.x_of(clip.start + l.points[j].0)
+                } else {
+                    end_x
+                };
+                let y = lane_y(cc, area, v);
+                if x1 >= area.x && x0 <= area.right() {
+                    let (top, bot) = (y.min(base_y), y.max(base_y));
+                    fill(
+                        c,
+                        R::new(x0, top, (x1 - x0).max(1.0), bot - top),
+                        area,
+                        tcol,
+                        0.18,
+                    );
+                    fill(
+                        c,
+                        R::new(x0, y - 0.75, (x1 - x0).max(1.0), 1.5),
+                        area,
+                        tcol,
+                        1.0,
+                    );
+                    if let Some(py) = prev_y {
+                        let (a, b) = (py.min(y), py.max(y));
+                        fill(
+                            c,
+                            R::new(x0 - 0.75, a - 0.75, 1.5, b - a + 1.5),
+                            area,
+                            tcol,
+                            1.0,
+                        );
+                    }
+                }
+                prev_y = Some(y);
+                i = j;
+            }
+            if (l.points.len() as f32) < area.w / 24.0 {
+                for p in &l.points {
+                    let x = self.x_of(clip.start + p.0);
+                    if x >= area.x && x <= area.right() {
+                        c.circle(x, lane_y(cc, area, p.1), 2.2, tcol, 1.0);
+                    }
+                }
+            }
+        }
+        // The separator between the keys and the lanes' areas.
+        if let Some(&(_, l, _)) = g.lanes.first() {
+            let h = g.r.bottom() - l.y;
+            fast_rect(c, R::new(l.right() - 1.0, l.y, 1.0, h), pal.edge, 1.0);
+        }
+    }
+
+    /// The playhead over the ruler, the roll and the lanes; returns where
+    /// it drew.
+    pub(super) fn draw_head(&mut self, c: &mut Canvas, ctx: &Ctx) -> Vec<R> {
+        let g = &self.geo;
+        let x = self.x_of(ctx.status.beat);
+        if x < g.roll.x || x > g.roll.right() {
+            self.last_head = None;
+            return Vec::new();
+        }
+        let (top, bottom) = (g.ruler.y, g.r.bottom());
+        let col = if ctx.status.recording {
+            ctx.pal.warn
+        } else {
+            ctx.pal.accent
+        };
+        fast_rect(c, R::new(x - 0.75, top, 1.5, bottom - top), col, 0.95);
+        c.polygon(&[(x - 5.0, top), (x + 5.0, top), (x, top + 7.0)], col, 1.0);
+        self.last_head = Some(x.round() as i32);
+        vec![R::new((x - 6.0).floor(), top, 13.0, bottom - top)]
+    }
+}
+
+/// An audio clip's gain in dB (0 for MIDI).
+pub(super) fn audio_gain(c: &Clip) -> f32 {
+    match &c.data {
+        crate::model::ClipData::Audio { gain_db, .. } => *gain_db,
+        _ => 0.0,
+    }
+}

@@ -1,0 +1,1590 @@
+//! Tests of the Edit and Live views: coordinate maps, hit testing,
+//! gestures and keys turning into the right Ops (no X needed), offscreen
+//! pictures (`NIRUDAW_SHOTS=<dir>`) and the draw time.
+use super::edit::*;
+use super::live::{LiveHit, LiveView};
+use super::view::*;
+use crate::ipc::{LiveCmd, Status, ToEngine, TransportCmd};
+use crate::model::*;
+use crate::ops::Op;
+use crate::tempo::TempoMap;
+use niruaudio::gui::canvas::{Canvas, Fonts, R};
+use niruaudio::gui::keys::{Key, KeyEvent};
+use niruaudio::gui::theme::{builtin, Palette};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+pub(crate) struct Fx {
+    pub p: Project,
+    pub tm: TempoMap,
+    pub st: Status,
+    pub pal: Palette,
+    pub ui: UiState,
+    pub dir: PathBuf,
+    pub version: u64,
+}
+
+impl Fx {
+    pub fn ctx(&self) -> Ctx<'_> {
+        Ctx {
+            project: &self.p,
+            dir: &self.dir,
+            tm: &self.tm,
+            status: &self.st,
+            pal: &self.pal,
+            ui: &self.ui,
+            version: self.version,
+        }
+    }
+
+    /// Do what the frame and the engine would do with the actions.
+    pub fn apply(&mut self, out: &[Action]) {
+        for a in out {
+            match a {
+                Action::Op(op) => {
+                    crate::ops::apply(&mut self.p, op).expect("op applies");
+                    self.tm = TempoMap::new(&self.p.time, self.p.sample_rate);
+                }
+                Action::Ui(ch) => match ch.clone() {
+                    UiChange::Snap(v) => self.ui.snap = v,
+                    UiChange::Grid(v) => self.ui.grid = v,
+                    UiChange::Scale(v) => self.ui.scale = v,
+                    UiChange::ScaleLock(v) => self.ui.scale_lock = v,
+                    UiChange::Ghosts(v) => self.ui.ghosts = v,
+                    UiChange::Strength(v) => self.ui.strength = v,
+                },
+                _ => {}
+            }
+        }
+        self.version += 1;
+    }
+
+    pub fn theme(&mut self, name: &str) {
+        self.pal = Palette::from_theme(&builtin(name).expect("theme").theme());
+    }
+
+    pub fn clip(&self, id: u32) -> Clip {
+        self.p.find_clip(id).expect("clip").1.as_ref().clone()
+    }
+}
+
+fn midi_clip(id: u32, start: f64, len: f64, name: &str, notes: Vec<Note>, cc: Vec<CcLane>) -> Clip {
+    Clip {
+        id,
+        start,
+        name: name.into(),
+        mute: false,
+        take: 0,
+        data: ClipData::Midi {
+            len,
+            takes: vec![MidiTake { notes, cc }],
+        },
+    }
+}
+
+fn track(id: u32, name: &str, kind: TrackKind, plugin: Option<&str>, color: u8) -> Track {
+    let mut t = Track::new(id, name, kind);
+    t.color = color;
+    t.instrument = plugin.map(|p| Slot {
+        id: id + 100,
+        plugin: p.into(),
+        state: String::new(),
+        bypass: false,
+    });
+    t
+}
+
+pub(crate) const DRONE: u32 = 11;
+pub(crate) const MELODY: u32 = 21;
+pub(crate) const BEAT: u32 = 31;
+pub(crate) const AUDIO: u32 = 41;
+
+/// A realistic project: a drone, a melody with chords and controller
+/// lanes, drums, an audio clip with fades (its file in `dir`), and parts.
+pub(crate) fn demo(dir: &Path) -> Fx {
+    let mut p = Project::new("Ensamverk 01");
+    p.time.tempo[0].bpm = 72.0;
+    // DRONE: one long note and a fifth.
+    let mut d = track(1, "DRONE", TrackKind::Instrument, Some("nirudrone"), 0);
+    d.clips.push(Arc::new(midi_clip(
+        DRONE,
+        0.0,
+        32.0,
+        "drone",
+        vec![Note(0.0, 32.0, 38, 90, 0), Note(8.0, 24.0, 45, 70, 0)],
+        vec![],
+    )));
+    // MELODY in D minor: chords per bar and a line above them.
+    let mut m = track(
+        2,
+        "MELODY",
+        TrackKind::Instrument,
+        Some("nirusvartsynth"),
+        1,
+    );
+    let chords: [[u8; 3]; 8] = [
+        [50, 53, 57],
+        [46, 50, 53],
+        [53, 57, 60],
+        [48, 52, 55],
+        [50, 53, 57],
+        [46, 50, 53],
+        [45, 49, 52],
+        [50, 53, 57],
+    ];
+    let mut notes = Vec::new();
+    for (bar, ch) in chords.iter().enumerate() {
+        for (i, &k) in ch.iter().enumerate() {
+            notes.push(Note(bar as f64 * 4.0, 3.75, k, 62 + i as u8 * 6, 0));
+        }
+    }
+    let line: [(f64, f64, u8, u8); 22] = [
+        (0.0, 1.0, 69, 96),
+        (1.0, 0.5, 72, 84),
+        (1.5, 0.5, 70, 70),
+        (2.0, 2.0, 69, 104),
+        (4.0, 1.5, 65, 88),
+        (5.5, 0.5, 67, 60),
+        (6.0, 2.0, 69, 110),
+        (8.0, 0.75, 72, 92),
+        (8.75, 0.25, 74, 50),
+        (9.0, 1.0, 76, 118),
+        (10.0, 1.0, 74, 90),
+        (11.0, 1.0, 72, 80),
+        (12.0, 3.0, 67, 100),
+        (16.0, 1.0, 69, 96),
+        (17.0, 1.0, 74, 112),
+        (18.0, 2.0, 77, 124),
+        (20.0, 1.5, 76, 90),
+        (21.5, 0.5, 74, 64),
+        (22.0, 2.0, 70, 86),
+        (24.0, 2.0, 69, 98),
+        (26.0, 2.0, 73, 104),
+        (28.0, 4.0, 74, 116),
+    ];
+    for (s, l, k, v) in line {
+        notes.push(Note(s, l, k, v, 0));
+    }
+    notes.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
+    let modw: Vec<(f64, f32)> = (0..=128)
+        .map(|i| {
+            let b = i as f64 * 0.25;
+            (b, (0.5 + 0.4 * (b * 0.35).sin()) as f32)
+        })
+        .collect();
+    let pb = vec![
+        (0.0, 0.0),
+        (8.75, 0.0),
+        (9.0, 0.35),
+        (9.25, 0.5),
+        (10.0, 0.0),
+        (21.0, 0.0),
+        (21.5, -0.6),
+        (22.0, 0.0),
+    ];
+    let k2: Vec<(f64, f32)> = (0..=64)
+        .map(|i| (i as f64 * 0.5, (i as f32 / 64.0) * 0.8 + 0.1))
+        .collect();
+    m.clips.push(Arc::new(midi_clip(
+        MELODY,
+        0.0,
+        32.0,
+        "melody",
+        notes,
+        vec![
+            CcLane {
+                cc: 1,
+                points: modw,
+            },
+            CcLane {
+                cc: CC_PITCHBEND,
+                points: pb,
+            },
+            CcLane { cc: 71, points: k2 },
+        ],
+    )));
+    // BEAT: NIRUDRUMS (named keys).
+    let mut b = track(3, "BEAT", TrackKind::Instrument, Some("nirudrums"), 2);
+    let mut dn = Vec::new();
+    for i in 0..32 {
+        let s = i as f64 * 0.5;
+        if i % 4 == 0 {
+            dn.push(Note(s, 0.25, 36, 112, 9));
+        }
+        if i % 8 == 4 {
+            dn.push(Note(s, 0.25, 38, 104, 9));
+        }
+        dn.push(Note(s, 0.125, 42, if i % 2 == 0 { 90 } else { 58 }, 9));
+    }
+    dn.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
+    b.clips
+        .push(Arc::new(midi_clip(BEAT, 16.0, 16.0, "beat", dn, vec![])));
+    // AUDIO: a recorded phrase with fades and a little gain.
+    let mut a = track(4, "VOICE", TrackKind::Audio, None, 3);
+    std::fs::create_dir_all(dir.join("media")).expect("media dir");
+    let rate = 48000;
+    let n = rate as usize * 14;
+    let mut l = vec![0.0f32; n];
+    let mut r = vec![0.0f32; n];
+    let mut seed: u32 = 1;
+    for i in 0..n {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let noise = (seed >> 9) as f32 / (1u32 << 23) as f32 - 0.5;
+        let t = i as f32 / rate as f32;
+        // Phrases: swells every 1.7 s.
+        let env = ((t * 3.7).sin().abs() * (t * 0.9).sin().abs()).powf(1.5);
+        let tone = (t * 220.0 * std::f32::consts::TAU).sin() * 0.6 + noise * 0.4;
+        l[i] = tone * env * 0.8;
+        r[i] = (tone * 0.9 - noise * 0.1) * env * 0.7;
+    }
+    crate::engine::media::write_wav_f32(&dir.join("media/voice-001.wav"), rate, &[&l, &r])
+        .expect("wav");
+    a.clips.push(Arc::new(Clip {
+        id: AUDIO,
+        start: 4.0,
+        name: "voice".into(),
+        mute: false,
+        take: 0,
+        data: ClipData::Audio {
+            frames: rate as u64 * 9,
+            takes: vec![
+                AudioTake {
+                    file: "media/voice-001.wav".into(),
+                    src: rate as u64,
+                },
+                AudioTake {
+                    file: "media/voice-001.wav".into(),
+                    src: rate as u64 * 2,
+                },
+            ],
+            fade_in: rate as u64 / 2,
+            fade_out: rate as u64 * 2,
+            gain_db: -3.0,
+        },
+    }));
+    p.tracks = vec![Arc::new(d), Arc::new(m), Arc::new(b), Arc::new(a)];
+    let part = |id, name: &str, s: f64, e: f64, hold, color| Part {
+        id,
+        name: name.into(),
+        start: s,
+        end: e,
+        hold,
+        change: Change::Bar,
+        fade_ms: 0,
+        color,
+    };
+    p.parts = vec![
+        part(51, "Intro", 0.0, 16.0, true, 0),
+        part(52, "Build", 16.0, 32.0, true, 1),
+        part(53, "Core", 32.0, 64.0, true, 2),
+        part(54, "Decay", 64.0, 80.0, false, 5),
+    ];
+    p.next_id = 100;
+    let tm = TempoMap::new(&p.time, p.sample_rate);
+    let ui = UiState {
+        edit_clip: Some(MELODY),
+        track: Some(2),
+        view: ViewId::Edit,
+        ..UiState::default()
+    };
+    let pal = Palette::from_theme(&builtin("niru-noir").expect("noir").theme());
+    Fx {
+        p,
+        tm,
+        st: Status::default(),
+        pal,
+        ui,
+        dir: dir.to_path_buf(),
+        version: 1,
+    }
+}
+
+fn tmpdir(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("nirudaw-edit-test-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).expect("tmp");
+    d
+}
+
+const VIEW: R = R::new(0.0, 0.0, 1366.0, 700.0);
+
+fn ms(ev: MouseEv, x: f32, y: f32) -> Mouse {
+    Mouse {
+        ev,
+        x,
+        y,
+        mods: Mods::default(),
+    }
+}
+
+fn down(x: f32, y: f32) -> Mouse {
+    ms(
+        MouseEv::Down {
+            button: 1,
+            double: false,
+        },
+        x,
+        y,
+    )
+}
+
+fn with(mut m: Mouse, shift: bool, ctrl: bool, alt: bool) -> Mouse {
+    m.mods = Mods { shift, ctrl, alt };
+    m
+}
+
+/// A view that has laid itself out on `VIEW`.
+fn view(fx: &Fx) -> EditView {
+    let mut v = EditView::new();
+    let mut out = Vec::new();
+    v.mouse(&ms(MouseEv::Move, 1.0, 1.0), VIEW, &fx.ctx(), &mut out);
+    v
+}
+
+/// The centre of note `i` of the shown clip.
+fn note_at(v: &EditView, fx: &Fx, i: usize) -> (f32, f32) {
+    let c = fx.clip(fx.ui.edit_clip.unwrap());
+    let n = c.midi().unwrap().notes[i];
+    let r = v.note_rect(c.start, &n);
+    (r.x + r.w * 0.4, r.cy())
+}
+
+fn ops(out: &[Action]) -> Vec<&Op> {
+    out.iter()
+        .filter_map(|a| match a {
+            Action::Op(o) => Some(o),
+            _ => None,
+        })
+        .collect()
+}
+
+macro_rules! gesture {
+    ($v:ident, $fx:ident, $from:expr, $to:expr, $mods:expr $(,)?) => {{
+        let (from, to, mods) = ($from, $to, $mods);
+        gesture_fn(&mut $v, &mut $fx, from, to, mods)
+    }};
+}
+
+fn gesture_fn(
+    v: &mut EditView,
+    fx: &mut Fx,
+    from: Mouse,
+    to: (f32, f32),
+    mods: Mods,
+) -> Vec<Action> {
+    let mut out = Vec::new();
+    v.mouse(&from, VIEW, &fx.ctx(), &mut out);
+    let steps = 6;
+    for i in 1..=steps {
+        let f = i as f32 / steps as f32;
+        let mut m = ms(
+            MouseEv::Drag,
+            from.x + (to.0 - from.x) * f,
+            from.y + (to.1 - from.y) * f,
+        );
+        m.mods = mods;
+        v.mouse(&m, VIEW, &fx.ctx(), &mut out);
+    }
+    v.mouse(
+        &ms(MouseEv::Up { button: 1 }, to.0, to.1),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
+    fx.apply(&out);
+    out
+}
+
+fn key(v: &mut EditView, fx: &mut Fx, k: KeyEvent) -> Vec<Action> {
+    let mut out = Vec::new();
+    let taken = v.key(&k, &fx.ctx(), &mut out);
+    assert!(taken, "key {k:?} not taken");
+    fx.apply(&out);
+    out
+}
+
+fn text(t: &str) -> KeyEvent {
+    KeyEvent::text(t)
+}
+
+fn kshift(mut k: KeyEvent) -> KeyEvent {
+    k.shift = true;
+    k
+}
+
+fn kctrl(mut k: KeyEvent) -> KeyEvent {
+    k.ctrl = true;
+    k
+}
+
+fn kalt(mut k: KeyEvent) -> KeyEvent {
+    k.alt = true;
+    k
+}
+
+fn notes(fx: &Fx) -> Vec<Note> {
+    fx.clip(fx.ui.edit_clip.unwrap())
+        .midi()
+        .unwrap()
+        .notes
+        .clone()
+}
+
+#[test]
+fn coordinates_round_trip() {
+    let d = tmpdir("coords");
+    let fx = demo(&d);
+    let v = view(&fx);
+    for b in [0.0, 1.25, 7.5, 31.0] {
+        assert!((v.beat_at(v.x_of(b)) - b).abs() < 1e-3);
+    }
+    for k in [0u8, 38, 60, 61, 127] {
+        let y = v.y_of(k) + v.row_h * 0.5;
+        if v.geo.roll.contains(v.geo.roll.x + 1.0, y) {
+            assert_eq!(v.key_at(y), k);
+        }
+    }
+    // The roll sits right of the keys and above the lanes.
+    let g = &v.geo;
+    assert_eq!(g.keys.right(), g.roll.x);
+    assert!(g.lanes.len() >= 3, "the melody's lanes show");
+    assert!(
+        g.lanes.iter().any(|l| l.0 == 71),
+        "a lane with data is added"
+    );
+    assert!(g.lanes[0].2.y >= g.roll.bottom() - 0.5);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn grids_snap_and_name() {
+    let tm = TempoMap::new(&Time::default(), 48000);
+    assert_eq!(snap_beat(&tm, 1.13, 0.25, false), 1.25);
+    assert_eq!(snap_beat(&tm, 1.13, 0.25, true), 1.0);
+    assert_eq!(grid_name(0.25), "1/16");
+    assert_eq!(grid_name(1.0 / 3.0), "1/8T");
+    assert_eq!(grid_name(4.0), "1/1");
+    assert!(is_triplet(1.0 / 6.0));
+    assert!(!is_triplet(0.5));
+    assert_eq!(key_name(60), "C4");
+    assert_eq!(key_name(37), "C#2");
+}
+
+#[test]
+fn hit_testing_finds_notes_and_edges() {
+    let d = tmpdir("hit");
+    let fx = demo(&d);
+    let v = view(&fx);
+    let ctx = fx.ctx();
+    let (x, y) = note_at(&v, &fx, 0);
+    assert_eq!(v.hit_note(&ctx, x, y), Some((0, Zone::Body)));
+    let c = fx.clip(MELODY);
+    let n = c.midi().unwrap().notes[0];
+    let r = v.note_rect(c.start, &n);
+    assert_eq!(
+        v.hit_note(&ctx, r.right() - 2.0, r.cy()),
+        Some((0, Zone::Right))
+    );
+    assert_eq!(v.hit_note(&ctx, r.x + 2.0, r.cy()), Some((0, Zone::Left)));
+    // An empty row.
+    let y = v.y_of(120) + 2.0;
+    assert_eq!(v.hit_note(&ctx, x, y), None);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn clicks_select_and_shift_adds() {
+    let d = tmpdir("select");
+    let mut fx = demo(&d);
+    let mut v = view(&fx);
+    let (x, y) = note_at(&v, &fx, 3);
+    let out = gesture!(v, fx, down(x, y), (x, y), Mods::default());
+    assert!(ops(&out).is_empty(), "a click does not edit");
+    assert_eq!(v.selection(), &[3]);
+    let (x2, y2) = note_at(&v, &fx, 0);
+    gesture!(
+        v,
+        fx,
+        with(down(x2, y2), true, false, false),
+        (x2, y2),
+        Mods::default()
+    );
+    let mut s = v.selection().to_vec();
+    s.sort();
+    assert_eq!(s, vec![0, 3]);
+    key(&mut v, &mut fx, kctrl(text("a")));
+    assert_eq!(v.selection().len(), notes(&fx).len());
+    key(&mut v, &mut fx, KeyEvent::key(Key::Escape));
+    assert!(v.selection().is_empty());
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn dragging_a_note_moves_it_by_grid_and_semitones_in_one_op() {
+    let d = tmpdir("move");
+    let mut fx = demo(&d);
+    fx.ui.grid = 0.5;
+    let mut v = view(&fx);
+    let before = notes(&fx);
+    // The first chord's root (50 at beat 0).
+    let i = before.iter().position(|n| n.2 == 50 && n.0 == 0.0).unwrap();
+    let (x, y) = note_at(&v, &fx, i);
+    let to = (x + v.ppb * 1.1, y - v.row_h * 2.0);
+    let out = gesture!(v, fx, down(x, y), to, Mods::default());
+    assert_eq!(ops(&out).len(), 1, "one Op per gesture");
+    assert!(matches!(ops(&out)[0], Op::SetClip { .. }));
+    let after = notes(&fx);
+    assert_eq!(after.len(), before.len());
+    assert!(after
+        .iter()
+        .any(|n| n.2 == 52 && (n.0 - 1.0).abs() < 1e-9 && n.1 == 3.75));
+    // Alt copies: the original stays.
+    let i = after.iter().position(|n| n.2 == 69 && n.0 == 0.0).unwrap();
+    let (x, y) = note_at(&v, &fx, i);
+    let out = gesture!(
+        v,
+        fx,
+        with(down(x, y), false, false, true),
+        (x + v.ppb * 4.0, y),
+        Mods {
+            alt: true,
+            ..Mods::default()
+        },
+    );
+    assert_eq!(ops(&out).len(), 1);
+    let n2 = notes(&fx);
+    assert_eq!(n2.len(), after.len() + 1);
+    assert!(n2.iter().any(|n| n.2 == 69 && n.0 == 0.0));
+    assert!(n2.iter().any(|n| n.2 == 69 && (n.0 - 4.0).abs() < 1e-9));
+    // Shift keeps the move on one axis.
+    let i = n2.iter().position(|n| n.2 == 72 && n.0 == 1.0).unwrap();
+    let (x, y) = note_at(&v, &fx, i);
+    gesture!(
+        v,
+        fx,
+        with(down(x, y), true, false, false),
+        (x + v.ppb * 2.0, y - v.row_h * 0.9),
+        Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    );
+    assert!(notes(&fx)
+        .iter()
+        .any(|n| n.2 == 72 && (n.0 - 3.0).abs() < 1e-9));
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn double_click_draws_a_note_of_the_last_length_and_drag_sets_it() {
+    let d = tmpdir("draw");
+    let mut fx = demo(&d);
+    let mut v = view(&fx);
+    let before = notes(&fx).len();
+    let x = v.x_of(13.1);
+    let y = v.y_of(62) + v.row_h * 0.5;
+    let out = gesture!(
+        v,
+        fx,
+        ms(
+            MouseEv::Down {
+                button: 1,
+                double: true
+            },
+            x,
+            y
+        ),
+        (x, y),
+        Mods::default(),
+    );
+    assert_eq!(ops(&out).len(), 1);
+    let n = notes(&fx);
+    assert_eq!(n.len(), before + 1);
+    assert!(n
+        .iter()
+        .any(|n| n.2 == 62 && (n.0 - 13.0).abs() < 1e-9 && (n.1 - 1.0).abs() < 1e-9));
+    // Draw mode: click and drag the end to 2 beats.
+    key(&mut v, &mut fx, text("d"));
+    let x = v.x_of(14.0) + 1.0;
+    let y = v.y_of(64) + v.row_h * 0.5;
+    gesture!(v, fx, down(x, y), (v.x_of(16.0), y), Mods::default());
+    assert!(notes(&fx)
+        .iter()
+        .any(|n| n.2 == 64 && (n.0 - 14.0).abs() < 1e-9 && (n.1 - 2.0).abs() < 1e-9));
+    assert!((v.last_len - 2.0).abs() < 1e-9, "the length is remembered");
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn scale_lock_snaps_drawn_notes() {
+    let d = tmpdir("lock");
+    let mut fx = demo(&d);
+    fx.ui.scale = Some((2, "Minor".into()));
+    fx.ui.scale_lock = true;
+    let mut v = view(&fx);
+    // F# is not in D minor: it becomes F or G.
+    let x = v.x_of(13.0) + 2.0;
+    let y = v.y_of(66) + v.row_h * 0.5;
+    gesture!(
+        v,
+        fx,
+        ms(
+            MouseEv::Down {
+                button: 1,
+                double: true
+            },
+            x,
+            y
+        ),
+        (x, y),
+        Mods::default(),
+    );
+    let n = notes(&fx);
+    assert!(!n.iter().any(|n| n.2 == 66));
+    assert!(n
+        .iter()
+        .any(|n| (n.2 == 65 || n.2 == 67) && (n.0 - 13.0).abs() < 1e-9));
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn edges_resize_notes() {
+    let d = tmpdir("resize");
+    let mut fx = demo(&d);
+    let mut v = view(&fx);
+    let n = notes(&fx);
+    let i = n.iter().position(|n| n.2 == 69 && n.0 == 2.0).unwrap();
+    let c = fx.clip(MELODY);
+    let r = v.note_rect(c.start, &n[i]);
+    // Right edge: from 4.0 to 5.0.
+    gesture!(
+        v,
+        fx,
+        down(r.right() - 2.0, r.cy()),
+        (v.x_of(5.0), r.cy()),
+        Mods::default()
+    );
+    let n = notes(&fx);
+    assert!(n
+        .iter()
+        .any(|n| n.2 == 69 && n.0 == 2.0 && (n.1 - 3.0).abs() < 1e-9));
+    // Left edge: the start moves, the end stays.
+    let i = n.iter().position(|n| n.2 == 69 && n.0 == 2.0).unwrap();
+    let r = v.note_rect(0.0, &n[i]);
+    gesture!(
+        v,
+        fx,
+        down(r.x + 2.0, r.cy()),
+        (v.x_of(3.0), r.cy()),
+        Mods::default()
+    );
+    assert!(notes(&fx)
+        .iter()
+        .any(|n| n.2 == 69 && (n.0 - 3.0).abs() < 1e-9 && (n.end() - 5.0).abs() < 1e-9));
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn a_rubber_band_selects_and_right_drag_erases() {
+    let d = tmpdir("band");
+    let mut fx = demo(&d);
+    let mut v = view(&fx);
+    // Around the first bar's chord (keys 50..57) only.
+    let x0 = v.x_of(0.0) + 2.0;
+    let y0 = v.y_of(58);
+    let out = gesture!(
+        v,
+        fx,
+        down(x0, y0),
+        (v.x_of(0.5), v.y_of(49)),
+        Mods::default()
+    );
+    assert!(ops(&out).is_empty());
+    let n = notes(&fx);
+    let mut keys: Vec<u8> = v.selection().iter().map(|&i| n[i].2).collect();
+    keys.sort();
+    assert_eq!(keys, vec![50, 53, 57]);
+    let before = n.len();
+    let (x, y) = note_at(&v, &fx, v.selection()[0]);
+    let mut out = Vec::new();
+    v.mouse(
+        &ms(
+            MouseEv::Down {
+                button: 3,
+                double: false,
+            },
+            x,
+            y,
+        ),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
+    v.mouse(
+        &ms(MouseEv::Up { button: 3 }, x, y),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
+    fx.apply(&out);
+    assert_eq!(ops(&out).len(), 1);
+    assert_eq!(notes(&fx).len(), before - 1);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn keys_edit_the_selection() {
+    let d = tmpdir("keys");
+    let mut fx = demo(&d);
+    let mut v = view(&fx);
+    let n = notes(&fx);
+    let i = n.iter().position(|n| n.2 == 69 && n.0 == 0.0).unwrap();
+    let (x, y) = note_at(&v, &fx, i);
+    gesture!(v, fx, down(x, y), (x, y), Mods::default());
+    let sel_key = |v: &EditView, fx: &Fx| notes(fx)[v.selection()[0]];
+    // Up: a semitone; Shift+Up: an octave.
+    let out = key(&mut v, &mut fx, KeyEvent::key(Key::Up));
+    assert_eq!(ops(&out).len(), 1);
+    assert_eq!(sel_key(&v, &fx).2, 70);
+    key(&mut v, &mut fx, kshift(KeyEvent::key(Key::Down)));
+    assert_eq!(sel_key(&v, &fx).2, 58);
+    // Right: by the grid (a sixteenth); Alt+Right: longer by the grid.
+    key(&mut v, &mut fx, KeyEvent::key(Key::Right));
+    assert!((sel_key(&v, &fx).0 - 0.25).abs() < 1e-9);
+    key(&mut v, &mut fx, kalt(KeyEvent::key(Key::Right)));
+    assert!((sel_key(&v, &fx).1 - 1.25).abs() < 1e-9);
+    // Ctrl+Up: louder.
+    let vel = sel_key(&v, &fx).3;
+    key(&mut v, &mut fx, kctrl(KeyEvent::key(Key::Up)));
+    assert_eq!(sel_key(&v, &fx).3, (vel + 8).min(127));
+    // Q: back on the grid.
+    key(&mut v, &mut fx, text("q"));
+    assert!(sel_key(&v, &fx).0.abs() < 1e-9 || (sel_key(&v, &fx).0 - 0.25).abs() < 1e-9);
+    // Ctrl+D duplicates after the selection; Delete removes.
+    let before = notes(&fx).len();
+    key(&mut v, &mut fx, kctrl(text("d")));
+    assert_eq!(notes(&fx).len(), before + 1);
+    key(&mut v, &mut fx, KeyEvent::key(Key::Delete));
+    assert_eq!(notes(&fx).len(), before);
+    // Copy and paste at the play position.
+    key(&mut v, &mut fx, KeyEvent::key(Key::Tab));
+    assert_eq!(v.selection().len(), 1);
+    key(&mut v, &mut fx, kctrl(text("c")));
+    fx.st.beat = 30.0;
+    key(&mut v, &mut fx, kctrl(text("v")));
+    let n = notes(&fx);
+    assert_eq!(n.len(), before + 1);
+    assert!(n.iter().any(|n| (n.0 - 30.0).abs() < 1e-9));
+    // Numbers choose the grid, T makes it a triplet.
+    key(&mut v, &mut fx, text("4"));
+    assert_eq!(fx.ui.grid, 0.5);
+    key(&mut v, &mut fx, text("t"));
+    assert!((fx.ui.grid - 1.0 / 3.0).abs() < 1e-9);
+    // Shift+Q opens the quantize strip, Escape closes it.
+    key(&mut v, &mut fx, kshift(text("Q")));
+    assert!(v.qstrip);
+    key(&mut v, &mut fx, KeyEvent::key(Key::Escape));
+    assert!(!v.qstrip);
+    // Keys the view leaves to the frame.
+    let mut out = Vec::new();
+    assert!(!v.key(&text(" "), &fx.ctx(), &mut out));
+    assert!(!v.key(&text("r"), &fx.ctx(), &mut out));
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn transpose_follows_the_scale_when_locked() {
+    let d = tmpdir("tscale");
+    let mut fx = demo(&d);
+    fx.ui.scale = Some((2, "Minor".into()));
+    fx.ui.scale_lock = true;
+    let mut v = view(&fx);
+    let n = notes(&fx);
+    // A (69) up in D minor is A# (70, B flat): in the scale.
+    let i = n.iter().position(|n| n.2 == 69 && n.0 == 0.0).unwrap();
+    let (x, y) = note_at(&v, &fx, i);
+    gesture!(v, fx, down(x, y), (x, y), Mods::default());
+    key(&mut v, &mut fx, KeyEvent::key(Key::Up));
+    assert_eq!(notes(&fx)[v.selection()[0]].2, 70);
+    // B flat up: C (72), B is not in the scale.
+    key(&mut v, &mut fx, KeyEvent::key(Key::Up));
+    assert_eq!(notes(&fx)[v.selection()[0]].2, 72);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn split_join_legato_humanize() {
+    let d = tmpdir("split");
+    let mut fx = demo(&d);
+    let mut v = view(&fx);
+    let n = notes(&fx);
+    let i = n.iter().position(|n| n.2 == 67 && n.0 == 12.0).unwrap();
+    let (x, y) = note_at(&v, &fx, i);
+    gesture!(v, fx, down(x, y), (x, y), Mods::default());
+    fx.st.beat = 13.0;
+    let before = notes(&fx).len();
+    key(&mut v, &mut fx, text("s"));
+    assert_eq!(notes(&fx).len(), before + 1);
+    assert_eq!(v.selection().len(), 2, "both halves stay selected");
+    key(&mut v, &mut fx, text("j"));
+    assert_eq!(notes(&fx).len(), before);
+    // Ctrl+click splits at the click.
+    let n = notes(&fx);
+    let i = n.iter().position(|n| n.2 == 67 && n.0 == 12.0).unwrap();
+    let c = fx.clip(MELODY);
+    let r = v.note_rect(c.start, &n[i]);
+    let mut out = Vec::new();
+    v.mouse(
+        &with(down(v.x_of(14.0), r.cy()), false, true, false),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
+    v.mouse(
+        &ms(MouseEv::Up { button: 1 }, v.x_of(14.0), r.cy()),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
+    fx.apply(&out);
+    assert_eq!(notes(&fx).len(), before + 1);
+    assert!(notes(&fx)
+        .iter()
+        .any(|n| n.2 == 67 && (n.0 - 14.0).abs() < 1e-9));
+    // G and H make one Op each (on every note: nothing selected).
+    v.sel.clear();
+    let out = key(&mut v, &mut fx, text("g"));
+    assert_eq!(ops(&out).len(), 1);
+    let out = key(&mut v, &mut fx, text("h"));
+    assert_eq!(ops(&out).len(), 1);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn lanes_draw_freehand_lines_and_erase() {
+    let d = tmpdir("lanes");
+    let mut fx = demo(&d);
+    let mut v = view(&fx);
+    let (_, _, area) = v
+        .geo
+        .lanes
+        .iter()
+        .copied()
+        .find(|l| l.0 == CC_PITCHBEND)
+        .unwrap();
+    // Freehand over beats 2..6 at the top: pitch bend near +1.
+    let y = area.y + 4.0;
+    let out = gesture!(
+        v,
+        fx,
+        down(v.x_of(2.0), y),
+        (v.x_of(6.0), y),
+        Mods::default()
+    );
+    assert_eq!(ops(&out).len(), 1);
+    let c = fx.clip(MELODY);
+    let l = c.midi().unwrap().lane(CC_PITCHBEND).unwrap();
+    let inside: Vec<_> = l.points.iter().filter(|p| p.0 > 2.5 && p.0 < 5.5).collect();
+    assert!(!inside.is_empty() && inside.iter().all(|p| p.1 > 0.9));
+    // Right drag erases.
+    let mut out = Vec::new();
+    v.mouse(
+        &ms(
+            MouseEv::Down {
+                button: 3,
+                double: false,
+            },
+            v.x_of(2.0),
+            y,
+        ),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
+    v.mouse(
+        &ms(MouseEv::Drag, v.x_of(6.0), y),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
+    v.mouse(
+        &ms(MouseEv::Up { button: 3 }, v.x_of(6.0), y),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
+    fx.apply(&out);
+    let c = fx.clip(MELODY);
+    let l = c.midi().unwrap().lane(CC_PITCHBEND).unwrap();
+    assert!(!l.points.iter().any(|p| p.0 > 2.5 && p.0 < 5.5));
+    // Shift+drag: a line in the mod wheel lane from 0 to 1.
+    let (_, _, area) = v.geo.lanes.iter().copied().find(|l| l.0 == 1).unwrap();
+    gesture!(
+        v,
+        fx,
+        with(down(v.x_of(8.0), area.bottom() - 4.0), true, false, false),
+        (v.x_of(12.0), area.y + 4.0),
+        Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    );
+    let c = fx.clip(MELODY);
+    let l = c.midi().unwrap().lane(1).unwrap();
+    let mid = l.points.iter().find(|p| (p.0 - 10.0).abs() < 0.07).unwrap();
+    assert!(
+        (mid.1 - 0.5).abs() < 0.08,
+        "the line passes the middle: {mid:?}"
+    );
+    // Velocity line over all notes of bar 3 (nothing selected).
+    v.sel.clear();
+    let (_, _, area) = v
+        .geo
+        .lanes
+        .iter()
+        .copied()
+        .find(|l| l.0 == LANE_VEL)
+        .unwrap();
+    gesture!(
+        v,
+        fx,
+        with(down(v.x_of(8.0), area.bottom() - 4.0), true, false, false),
+        (v.x_of(12.0), area.y + 4.0),
+        Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    );
+    let n = notes(&fx);
+    let a = n.iter().find(|n| n.0 == 8.0).unwrap().3;
+    let b = n.iter().find(|n| n.0 == 11.0).unwrap().3;
+    assert!(a < 20 && b > 85, "velocities rise along the line: {a} {b}");
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn lanes_are_added_and_removed() {
+    let d = tmpdir("lanes2");
+    let fx = demo(&d);
+    let mut v = view(&fx);
+    let n = v.lanes.len();
+    v.add_lane(None);
+    assert_eq!(v.lanes.len(), n + 1);
+    let mut out = Vec::new();
+    v.mouse(
+        &ms(MouseEv::Move, 2.0, 2.0),
+        R::new(0.0, 0.0, 1366.0, 701.0),
+        &fx.ctx(),
+        &mut out,
+    );
+    let (_, label, _) = v.geo.lanes[0];
+    v.mouse(
+        &down(label.right() - 10.0, label.y + 10.0),
+        R::new(0.0, 0.0, 1366.0, 701.0),
+        &fx.ctx(),
+        &mut out,
+    );
+    assert_eq!(v.lanes.len(), n);
+    let names: Vec<String> = [1u8, CC_PITCHBEND, 70, 129, LANE_VEL]
+        .iter()
+        .map(|&c| lane_name(c, &[]))
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            "MOD WHEEL",
+            "PITCH BEND",
+            "K1 (CC 70)",
+            "PRESSURE",
+            "VELOCITY"
+        ]
+    );
+    // The instrument's knob names.
+    let knobs = crate::plugins::find("nirusvartsynth").unwrap().hw_knobs;
+    if !knobs.is_empty() {
+        assert!(lane_name(70, knobs).starts_with("K1 "));
+        assert!(!lane_name(70, knobs).contains("CC"));
+    }
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn header_controls_change_the_shared_state() {
+    let d = tmpdir("header");
+    let mut fx = demo(&d);
+    let mut v = view(&fx);
+    let find = |v: &EditView, hw: Hw| v.geo.items.iter().find(|i| i.0 == hw).unwrap().1;
+    let r = find(&v, Hw::Scale);
+    let out = gesture!(
+        v,
+        fx,
+        down(r.cx(), r.cy()),
+        (r.cx(), r.cy()),
+        Mods::default()
+    );
+    assert!(out
+        .iter()
+        .any(|a| matches!(a, Action::Ui(UiChange::Scale(Some(_))))));
+    assert!(fx.ui.scale.is_some());
+    let r = find(&v, Hw::Root);
+    gesture!(
+        v,
+        fx,
+        down(r.cx(), r.cy()),
+        (r.cx(), r.cy()),
+        Mods::default()
+    );
+    assert_eq!(fx.ui.scale.as_ref().unwrap().0, 1);
+    let r = find(&v, Hw::Lock);
+    gesture!(
+        v,
+        fx,
+        down(r.cx(), r.cy()),
+        (r.cx(), r.cy()),
+        Mods::default()
+    );
+    assert!(fx.ui.scale_lock);
+    let r = find(&v, Hw::Grid);
+    gesture!(
+        v,
+        fx,
+        down(r.cx(), r.cy()),
+        (r.cx(), r.cy()),
+        Mods::default()
+    );
+    assert_eq!(fx.ui.grid, 0.125, "a click makes the grid finer");
+    let r = find(&v, Hw::Ghosts);
+    gesture!(
+        v,
+        fx,
+        down(r.cx(), r.cy()),
+        (r.cx(), r.cy()),
+        Mods::default()
+    );
+    assert!(!fx.ui.ghosts);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn the_view_shows_its_edit_until_the_engine_has_it() {
+    let d = tmpdir("pending");
+    let mut fx = demo(&d);
+    let mut v = view(&fx);
+    let (x, y) = note_at(&v, &fx, 0);
+    v.mouse(&down(x, y), VIEW, &fx.ctx(), &mut Vec::new());
+    let mut out = Vec::new();
+    v.key(&KeyEvent::key(Key::Delete), &fx.ctx(), &mut out);
+    let before = notes(&fx).len();
+    // Not applied yet: the view draws its own copy.
+    let shown = v.take(&fx.ctx()).unwrap().notes.len();
+    assert_eq!(shown, before - 1);
+    fx.apply(&out);
+    assert_eq!(v.take(&fx.ctx()).unwrap().notes.len(), before - 1);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn zoom_and_scroll() {
+    let d = tmpdir("zoom");
+    let fx = demo(&d);
+    let mut v = view(&fx);
+    let x = v.geo.roll.cx();
+    let b = v.beat_at(x);
+    let p0 = v.ppb;
+    let mut out = Vec::new();
+    v.mouse(
+        &with(
+            ms(MouseEv::Wheel { dx: 0.0, dy: 1.0 }, x, v.geo.roll.cy()),
+            false,
+            true,
+            false,
+        ),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
+    assert!(v.ppb > p0);
+    assert!(
+        (v.beat_at(x) - b).abs() < 1e-3,
+        "the beat under the pointer stays"
+    );
+    let r0 = v.row_h;
+    v.mouse(
+        &with(
+            ms(MouseEv::Wheel { dx: 0.0, dy: 1.0 }, x, v.geo.roll.cy()),
+            true,
+            true,
+            false,
+        ),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
+    assert!(v.row_h > r0);
+    let s0 = v.scroll_rows;
+    v.mouse(
+        &ms(MouseEv::Wheel { dx: 0.0, dy: -1.0 }, x, v.geo.roll.cy()),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
+    assert!(v.scroll_rows > s0 || s0 >= 127.0);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn takes_switch_with_brackets() {
+    let d = tmpdir("takes");
+    let mut fx = demo(&d);
+    fx.ui.edit_clip = Some(AUDIO);
+    let mut v = view(&fx);
+    assert!(v.geo.items.iter().any(|i| i.0 == Hw::TakeNext));
+    key(&mut v, &mut fx, text("]"));
+    assert_eq!(fx.clip(AUDIO).take, 1);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn audio_trims_fades_gain_and_split() {
+    let d = tmpdir("audio");
+    let mut fx = demo(&d);
+    fx.ui.edit_clip = Some(AUDIO);
+    let mut v = view(&fx);
+    assert!(v.geo.audio);
+    let ctx_rate = fx.tm.rate;
+    let c = fx.clip(AUDIO);
+    let y = v.geo.roll.y + v.geo.roll.h * 0.7;
+    // Trim the start by a beat (72 BPM: 40000 frames).
+    let xs = v.x_of(c.start);
+    let ctx = fx.ctx();
+    assert_eq!(v.audio_grab(&ctx, xs + 1.0, y), Some(AudioGrab::TrimStart));
+    let out = gesture!(v, fx, down(xs + 1.0, y), (v.x_of(5.0), y), Mods::default());
+    assert_eq!(ops(&out).len(), 1);
+    let c2 = fx.clip(AUDIO);
+    let per_beat = ctx_rate * 60.0 / 72.0;
+    assert!((c2.start - 5.0).abs() < 1e-6);
+    assert_eq!(c2.audio().unwrap().src, 48000 + per_beat as u64);
+    let ClipData::Audio {
+        frames,
+        fade_in,
+        takes,
+        ..
+    } = &c2.data
+    else {
+        panic!()
+    };
+    assert_eq!(*frames, 48000 * 9 - per_beat as u64);
+    assert_eq!(takes[1].src, 96000 + per_beat as u64, "every take moves");
+    let fi0 = *fade_in;
+    // The fade-in handle at the top.
+    let xfi = v.x_of_frame(&fx.ctx(), &c2, fi0 as f64);
+    let top = v.geo.roll.y + 6.0;
+    let ctx = fx.ctx();
+    assert_eq!(v.audio_grab(&ctx, xfi, top), Some(AudioGrab::FadeIn));
+    gesture!(v, fx, down(xfi, top), (xfi + 40.0, top), Mods::default());
+    let ClipData::Audio { fade_in, .. } = &fx.clip(AUDIO).data else {
+        panic!()
+    };
+    assert!(*fade_in > fi0);
+    // The gain line.
+    let gy = v.gain_y(-3.0);
+    let gx = v.x_of(8.0);
+    let ctx = fx.ctx();
+    assert_eq!(v.audio_grab(&ctx, gx, gy), Some(AudioGrab::Gain));
+    gesture!(v, fx, down(gx, gy), (gx, v.gain_y(0.0)), Mods::default());
+    let ClipData::Audio { gain_db, .. } = &fx.clip(AUDIO).data else {
+        panic!()
+    };
+    assert!(gain_db.abs() < 0.3, "gain {gain_db}");
+    // Up/Down change the gain by a dB.
+    key(&mut v, &mut fx, KeyEvent::key(Key::Down));
+    let ClipData::Audio { gain_db, .. } = &fx.clip(AUDIO).data else {
+        panic!()
+    };
+    assert!((gain_db + 1.0).abs() < 0.3);
+    // Ctrl+click splits there; S at the play position.
+    let mut out = Vec::new();
+    v.mouse(
+        &with(down(v.x_of(8.0), y), false, true, false),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
+    assert!(out.iter().any(|a| matches!(a, Action::Op(Op::SplitClips { ids, at }) if ids == &vec![AUDIO] && (*at - 8.0).abs() < 1e-9)));
+    fx.st.beat = 7.0;
+    let out = key(&mut v, &mut fx, text("s"));
+    assert!(out
+        .iter()
+        .any(|a| matches!(a, Action::Op(Op::SplitClips { .. }))));
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn the_playhead_turns_the_page_while_following() {
+    let d = tmpdir("follow");
+    let mut fx = demo(&d);
+    let mut v = view(&fx);
+    v.zoom_x(4.0, v.geo.roll.x);
+    fx.st.playing = true;
+    fx.st.beat = 30.0;
+    let mut pm = tiny_skia::Pixmap::new(1366, 700).unwrap();
+    let mut fonts = Fonts::new();
+    let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+    let drawn = v.overlay(&mut c, VIEW, &fx.ctx());
+    assert!(drawn.is_empty());
+    assert!(v.needs_draw());
+    v.draw(&mut c, VIEW, &fx.ctx());
+    assert!(!v.needs_draw());
+    let drawn = v.overlay(&mut c, VIEW, &fx.ctx());
+    assert_eq!(drawn.len(), 1);
+    let x = v.x_of(30.0);
+    assert!(x > v.geo.roll.x && x < v.geo.roll.right());
+    let _ = std::fs::remove_dir_all(d);
+}
+
+// ----- Live -----
+
+fn live_keys(fx: &Fx, lv: &mut LiveView, k: KeyEvent) -> Vec<Action> {
+    let mut out = Vec::new();
+    assert!(lv.key(&k, &fx.ctx(), &mut out), "{k:?}");
+    out
+}
+
+fn sent(out: &[Action]) -> Vec<ToEngine> {
+    out.iter()
+        .filter_map(|a| match a {
+            Action::Send(m) => Some(m.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn live_keys_send_live_commands() {
+    let d = tmpdir("livekeys");
+    let mut fx = demo(&d);
+    fx.st.part = 0;
+    fx.st.next_part = 1;
+    let mut lv = LiveView::new();
+    let live = |cmd| ToEngine::Live { cmd };
+    assert_eq!(
+        sent(&live_keys(&fx, &mut lv, KeyEvent::key(Key::Right))),
+        vec![live(LiveCmd::Next)]
+    );
+    assert_eq!(
+        sent(&live_keys(&fx, &mut lv, KeyEvent::key(Key::PageDown))),
+        vec![live(LiveCmd::Next)]
+    );
+    assert_eq!(
+        sent(&live_keys(&fx, &mut lv, KeyEvent::key(Key::Left))),
+        vec![live(LiveCmd::Prev)]
+    );
+    assert_eq!(
+        sent(&live_keys(&fx, &mut lv, KeyEvent::key(Key::Enter))),
+        vec![live(LiveCmd::Go { index: 1 })]
+    );
+    assert_eq!(
+        sent(&live_keys(&fx, &mut lv, text("h"))),
+        vec![live(LiveCmd::Hold)]
+    );
+    assert_eq!(
+        sent(&live_keys(&fx, &mut lv, text("r"))),
+        vec![live(LiveCmd::Record { on: true })]
+    );
+    fx.st.live_recording = true;
+    assert_eq!(
+        sent(&live_keys(&fx, &mut lv, text("r"))),
+        vec![live(LiveCmd::Record { on: false })]
+    );
+    assert_eq!(
+        sent(&live_keys(&fx, &mut lv, text("3"))),
+        vec![live(LiveCmd::Go { index: 2 })]
+    );
+    assert_eq!(
+        sent(&live_keys(&fx, &mut lv, text(" "))),
+        vec![ToEngine::Transport {
+            cmd: TransportCmd::Toggle
+        }]
+    );
+    let f3 = KeyEvent {
+        sym: 0xffc0,
+        ..Default::default()
+    };
+    assert_eq!(sent(&live_keys(&fx, &mut lv, f3)), vec![ToEngine::Panic]);
+    assert_eq!(
+        sent(&live_keys(&fx, &mut lv, kctrl(KeyEvent::key(Key::Escape)))),
+        vec![ToEngine::Panic]
+    );
+    // A part that does not exist, and keys left to the frame.
+    let mut out = Vec::new();
+    assert!(!lv.key(&text("9"), &fx.ctx(), &mut out));
+    assert!(!lv.key(&kctrl(text("s")), &fx.ctx(), &mut out));
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn live_mode_follows_the_view_and_tiles_go() {
+    let d = tmpdir("livemouse");
+    let mut fx = demo(&d);
+    let mut lv = LiveView::new();
+    let mut out = Vec::new();
+    lv.shown(true, &fx.ctx(), &mut out);
+    lv.shown(false, &fx.ctx(), &mut out);
+    assert_eq!(
+        sent(&out),
+        vec![
+            ToEngine::Live {
+                cmd: LiveCmd::Mode { on: true }
+            },
+            ToEngine::Live {
+                cmd: LiveCmd::Mode { on: false }
+            }
+        ]
+    );
+    let r = R::new(0.0, 0.0, 1366.0, 700.0);
+    let g = LiveView::layout(r, 4);
+    assert_eq!(g.tiles.len(), 4);
+    for (i, t) in g.tiles.iter().enumerate() {
+        assert_eq!(LiveView::hit(r, 4, t.cx(), t.cy()), Some(LiveHit::Part(i)));
+        assert!(t.bottom() <= r.bottom() + 0.5, "tile {i} inside");
+    }
+    let rec = g.buttons.iter().find(|b| b.0 == LiveHit::Record).unwrap().1;
+    let mut out = Vec::new();
+    lv.mouse(&down(rec.cx(), rec.cy()), r, &fx.ctx(), &mut out);
+    assert_eq!(
+        sent(&out),
+        vec![ToEngine::Live {
+            cmd: LiveCmd::Record { on: true }
+        }]
+    );
+    let t = g.tiles[3];
+    let mut out = Vec::new();
+    lv.mouse(&down(t.cx(), t.cy()), r, &fx.ctx(), &mut out);
+    assert_eq!(
+        sent(&out),
+        vec![ToEngine::Live {
+            cmd: LiveCmd::Go { index: 3 }
+        }]
+    );
+    // The pending change reads as a bar number.
+    fx.st.part = 0;
+    fx.st.next_part = 1;
+    fx.st.change_at = Some(16.0);
+    assert_eq!(
+        LiveView::pending_text(&fx.ctx()).as_deref(),
+        Some("BUILD AT BAR 5")
+    );
+    let _ = std::fs::remove_dir_all(d);
+}
+
+// ----- pictures and draw time -----
+
+/// Draw `view` like the frame does (a top bar and a status line around
+/// it) and save a PNG.
+fn shot(view: &mut dyn View, fx: &Fx, w: f32, h: f32, scale: f32, path: &Path) {
+    let mut pm = tiny_skia::Pixmap::new((w * scale) as u32, (h * scale) as u32).unwrap();
+    let mut fonts = Fonts::new();
+    let mut c = Canvas::new(&mut pm, scale, &mut fonts);
+    let pal = &fx.pal;
+    c.rect(R::new(0.0, 0.0, w, h), pal.chassis, 1.0);
+    c.rect(R::new(0.0, 40.0, w, 1.0), pal.edge, 1.0);
+    c.rect(R::new(0.0, h - 24.0, w, 1.0), pal.edge, 1.0);
+    let r = R::new(0.0, 41.0, w, h - 65.0);
+    let ctx = fx.ctx();
+    view.draw(&mut c, r, &ctx);
+    view.overlay(&mut c, r, &ctx);
+    let hint = view.hint(&ctx);
+    c.text(
+        niruaudio::gui::canvas::Face::Sans,
+        10.5,
+        10.0,
+        h - 19.0,
+        niruaudio::gui::canvas::Align::Left,
+        pal.label,
+        1.0,
+        &hint,
+    );
+    pm.save_png(path).expect("png");
+}
+
+#[test]
+fn pictures() {
+    let Some(out) = std::env::var_os("NIRUDAW_SHOTS") else {
+        return;
+    };
+    let out = PathBuf::from(out);
+    std::fs::create_dir_all(&out).unwrap();
+    let d = tmpdir("shots");
+    let mut fx = demo(&d);
+    fx.ui.scale = Some((2, "Minor".into()));
+    fx.st.playing = true;
+    fx.st.beat = 10.5;
+    fx.st.cpu = 0.07;
+    for theme in ["niru-noir", "niru-carl-larsson"] {
+        fx.theme(theme);
+        let short = if theme == "niru-noir" {
+            "noir"
+        } else {
+            "light"
+        };
+        for (w, h, scale) in [
+            (1366.0, 768.0, 1.0),
+            (1920.0, 1080.0, 1.0),
+            (1366.0, 768.0, 2.0),
+        ] {
+            let tag = format!("{short}-{}x{}@{}", w as u32, h as u32, scale as u32);
+            // The melody with a selection.
+            fx.ui.edit_clip = Some(MELODY);
+            let mut v = EditView::new();
+            let mut o = Vec::new();
+            v.mouse(
+                &ms(MouseEv::Move, 1.0, 50.0),
+                R::new(0.0, 41.0, w, h - 65.0),
+                &fx.ctx(),
+                &mut o,
+            );
+            let n = notes(&fx);
+            let i = n.iter().position(|n| n.2 == 76).unwrap();
+            let (x, y) = note_at(&v, &fx, i);
+            v.mouse(
+                &down(x, y),
+                R::new(0.0, 41.0, w, h - 65.0),
+                &fx.ctx(),
+                &mut o,
+            );
+            v.mouse(
+                &ms(MouseEv::Up { button: 1 }, x, y),
+                R::new(0.0, 41.0, w, h - 65.0),
+                &fx.ctx(),
+                &mut o,
+            );
+            v.hover = None;
+            if w > 1500.0 {
+                v.qstrip = true;
+            }
+            shot(
+                &mut v,
+                &fx,
+                w,
+                h,
+                scale,
+                &out.join(format!("edit-midi-{tag}.png")),
+            );
+            // Drums with named keys.
+            fx.ui.edit_clip = Some(BEAT);
+            let mut v = EditView::new();
+            shot(
+                &mut v,
+                &fx,
+                w,
+                h,
+                scale,
+                &out.join(format!("edit-drums-{tag}.png")),
+            );
+            // Audio.
+            fx.ui.edit_clip = Some(AUDIO);
+            let mut v = EditView::new();
+            shot(
+                &mut v,
+                &fx,
+                w,
+                h,
+                scale,
+                &out.join(format!("edit-audio-{tag}.png")),
+            );
+            // Live: Build holding, Core pending, recording.
+            fx.st.part = 1;
+            fx.st.next_part = 2;
+            fx.st.beat = 26.5;
+            fx.st.change_at = Some(32.0);
+            fx.st.live_recording = true;
+            fx.st.rec_seconds = 83.4;
+            fx.st.live = true;
+            let mut lv = LiveView::new();
+            shot(
+                &mut lv,
+                &fx,
+                w,
+                h,
+                scale,
+                &out.join(format!("live-{tag}.png")),
+            );
+            fx.st.live_recording = false;
+            fx.st.change_at = None;
+            fx.st.part = 0;
+            fx.st.next_part = 1;
+            fx.st.beat = 10.5;
+            fx.st.mirror = if scale > 1.0 {
+                "FOLLOWING othala +0.3 ms".into()
+            } else {
+                String::new()
+            };
+            let mut lv = LiveView::new();
+            shot(
+                &mut lv,
+                &fx,
+                w,
+                h,
+                scale,
+                &out.join(format!("live-idle-{tag}.png")),
+            );
+            fx.st.mirror.clear();
+        }
+    }
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn draw_time_with_2000_notes() {
+    let d = tmpdir("perf");
+    let mut fx = demo(&d);
+    let mut notes = Vec::new();
+    let mut seed: u32 = 7;
+    for i in 0..2000 {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let k = 40 + (seed >> 26) as u8;
+        notes.push(Note(
+            i as f64 * 0.0625,
+            0.25,
+            k,
+            40 + (seed >> 25 & 63) as u8,
+            0,
+        ));
+    }
+    let cc: Vec<(f64, f32)> = (0..2000)
+        .map(|i| (i as f64 * 0.0625, (i % 100) as f32 / 100.0))
+        .collect();
+    let id = fx.p.new_id();
+    let t = Arc::make_mut(&mut fx.p.tracks[1]);
+    t.clips.push(Arc::new(midi_clip(
+        id,
+        32.0,
+        128.0,
+        "many",
+        notes,
+        vec![CcLane { cc: 1, points: cc }],
+    )));
+    fx.ui.edit_clip = Some(id);
+    for (w, h, scale) in [(1920.0f32, 1080.0f32, 1.0f32), (1920.0, 1080.0, 2.0)] {
+        let mut pm = tiny_skia::Pixmap::new((w * scale) as u32, (h * scale) as u32).unwrap();
+        let mut fonts = Fonts::new();
+        let mut c = Canvas::new(&mut pm, scale, &mut fonts);
+        let mut v = EditView::new();
+        let r = R::new(0.0, 0.0, w, h);
+        v.draw(&mut c, r, &fx.ctx());
+        let n = 10;
+        let t0 = std::time::Instant::now();
+        for _ in 0..n {
+            v.draw(&mut c, r, &fx.ctx());
+        }
+        let ms = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
+        let t1 = std::time::Instant::now();
+        for _ in 0..n {
+            v.overlay(&mut c, r, &fx.ctx());
+        }
+        let oms = t1.elapsed().as_secs_f64() * 1000.0 / n as f64;
+        eprintln!("edit view, 2000 notes, {w}x{h} @{scale}: draw {ms:.2} ms, overlay {oms:.3} ms");
+        assert!(ms < 150.0, "draw took {ms:.1} ms");
+    }
+    let _ = std::fs::remove_dir_all(d);
+}
