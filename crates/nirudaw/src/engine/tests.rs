@@ -498,6 +498,85 @@ fn recording_writes_the_input_from_the_start_after_the_count_in() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// The count-in before a recording: silent but for the click, or with
+/// pre-roll the project plays.
+fn count_in_output(pre_roll: bool) -> Vec<f32> {
+    let d = tmp("preroll");
+    let x = vec![0.5f32; 300_000];
+    write_wav_f32(&d.join("media/dc.wav"), 48000, &[&x, &x]).unwrap();
+    let mut p = Project::new("preroll");
+    p.master.limiter = false;
+    op(
+        &mut p,
+        Op::AddTrack {
+            kind: TrackKind::Audio,
+            name: "DC".into(),
+            plugin: None,
+            index: None,
+        },
+    );
+    let a = last_track(&p);
+    op(
+        &mut p,
+        Op::SetTrack {
+            id: a,
+            field: TrackField::Input(Input { audio: vec![0, 1] }),
+        },
+    );
+    op(
+        &mut p,
+        Op::AddClip {
+            track: a,
+            clip: audio_clip("media/dc.wav", 0.0, 300_000),
+        },
+    );
+    op(
+        &mut p,
+        Op::AddTrack {
+            kind: TrackKind::Audio,
+            name: "Mic".into(),
+            plugin: None,
+            index: None,
+        },
+    );
+    let m = last_track(&p);
+    op(
+        &mut p,
+        Op::SetTrack {
+            id: m,
+            field: TrackField::Arm(true),
+        },
+    );
+    p.click.count_in = 1;
+    p.click.pre_roll = pre_roll;
+    let (mut host, mut rt) = pair(48000.0, None);
+    host.sync(&p, &d);
+    let (_w, tap) = StreamWriter::create(&d.join("media/take.wav"), 1, 48000, 4.0).unwrap();
+    // Record from bar 3 (sample 192000): the count-in is bar 2.
+    host.send(Cmd::Record(
+        Box::new(RecordSet {
+            inputs: vec![(m, tap)],
+            outputs: vec![],
+            master: None,
+            start: 192_000,
+            frames: 0,
+        }),
+        false,
+    ));
+    let out = run(&mut rt, &mut host, 100, 480, None);
+    let _ = std::fs::remove_dir_all(d);
+    out
+}
+
+#[test]
+fn pre_roll_plays_the_project_during_the_count_in() {
+    let quiet = count_in_output(false);
+    let pre = count_in_output(true);
+    // 20000 samples into the count-in (bar 2).
+    assert!(quiet[20_000].abs() < 1e-6, "{}", quiet[20_000]);
+    assert!((pre[20_000] - 0.5).abs() < 1e-3, "{}", pre[20_000]);
+}
+
 #[test]
 fn live_holds_a_part_and_changes_on_the_bar() {
     let d = tmp("live");

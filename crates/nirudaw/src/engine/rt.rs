@@ -701,7 +701,8 @@ impl Rt {
             .rec
             .as_ref()
             .is_some_and(|r| !self.rec_started && pos < r.start);
-        let rolling = self.playing && !counting;
+        // Pre-roll: the count-in plays the project as well.
+        let rolling = self.playing && (!counting || prog.pre_roll);
         if let Some(r) = self.rec.as_ref() {
             if !self.rec_started && pos >= r.start && self.playing {
                 self.rec_started = true;
