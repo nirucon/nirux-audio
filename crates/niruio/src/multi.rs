@@ -1,0 +1,969 @@
+//! Multi-channel duplex audio for a DAW (NIRUDAW): one stream with N
+//! inputs and four outputs (main left and right, cue left and right).
+//!
+//! * **JACK** (PipeWire's libjack first, then the system libjack; a server
+//!   is never started, the client opens on a helper thread with a
+//!   timeout): a client with the input ports `in_1` ... `in_N` (N = the
+//!   chosen device's physical capture ports, at most [`MAX_INPUTS`]) and
+//!   the outputs `main_l`, `main_r`, `cue_l`, `cue_r`. The inputs are
+//!   connected to the device's capture ports in order, main to its first
+//!   two playback ports and cue to a chosen pair (or nothing).
+//! * Without JACK: the stereo duplex [`Output`] (ALSA, else the null
+//!   device), two inputs, main only (the cue outputs are rendered and
+//!   dropped).
+//!
+//! A device is a JACK client name of physical ports ("system", "Built-in
+//! Audio Analog Stereo"), an ALSA PCM ("default", "plughw:1,0") or
+//! "null". [`list_devices`] lists them with their channel counts and a
+//! Bluetooth guess.
+//!
+//! This module is a child of `audio` so it shares the crate-private JACK
+//! and ALSA loading; it is exported as `niruio::multi`.
+use super::*;
+use std::ptr::{null, null_mut};
+
+/// The most device inputs a stream opens.
+pub const MAX_INPUTS: usize = 32;
+
+/// JackCaptureLatency.
+const JACK_CAPTURE_LATENCY: c_int = 0;
+
+/// Renders one block: `inputs` are the device's input channels (each as
+/// long as the outputs), `outputs` main L, main R, cue L, cue R. Runs on
+/// the real-time thread (no allocation, no lock, no I/O); blocks are at
+/// most [`MAX_BLOCK`] frames.
+pub trait MultiSource: Send + 'static {
+    fn render(&mut self, inputs: &[&[f32]], outputs: [&mut [f32]; 4]);
+}
+
+/// A device a DAW can open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MultiDevice {
+    pub backend: Backend,
+    /// JACK: the client name of the physical ports; ALSA: the PCM; "null".
+    pub id: String,
+    pub name: String,
+    /// JACK: the capture port names; ALSA and null: channel labels.
+    pub capture: Vec<String>,
+    /// JACK: the playback port names; ALSA and null: channel labels.
+    pub playback: Vec<String>,
+    /// The name looks like a Bluetooth device (recording will not line up).
+    pub bluetooth: bool,
+}
+
+/// How to open a stream.
+#[derive(Clone, Debug)]
+pub struct MultiOptions {
+    /// `Auto`: JACK, else ALSA, else null.
+    pub backend: Backend,
+    /// The JACK client name.
+    pub client_name: String,
+    /// A `MultiDevice::id` (None: the first JACK device, ALSA "default").
+    pub device: Option<String>,
+    /// Wanted rate for ALSA and null (0: 48000); JACK runs at the server's.
+    pub rate: u32,
+    /// Wanted buffer in frames (PipeWire's JACK and ALSA take the hint).
+    pub buffer_frames: Option<u32>,
+    /// The cue outputs: two playback channels of the device (0-based).
+    pub cue: Option<(u32, u32)>,
+    /// Use only this libjack (tests against a private jackd).
+    pub jack_lib: Option<String>,
+}
+
+impl Default for MultiOptions {
+    fn default() -> Self {
+        MultiOptions {
+            backend: Backend::Auto,
+            client_name: "NIRUDAW".into(),
+            device: None,
+            rate: 48_000,
+            buffer_frames: Some(256),
+            cue: None,
+            jack_lib: None,
+        }
+    }
+}
+
+/// Whether a device name looks like Bluetooth (bluez, Bluetooth, BT,
+/// Headset, A2DP, HFP).
+pub fn looks_bluetooth(name: &str) -> bool {
+    let l = name.to_ascii_lowercase();
+    if ["bluez", "bluetooth", "a2dp", "headset", "hfp", "hsp"]
+        .iter()
+        .any(|w| l.contains(w))
+    {
+        return true;
+    }
+    l.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|w| w == "bt")
+}
+
+/// The JACK libraries to try.
+fn candidates(jack_lib: Option<&str>) -> Vec<(&'static str, bool)> {
+    match jack_lib {
+        Some(p) => vec![(&*Box::leak(p.to_string().into_boxed_str()), false)],
+        None => jack_candidates(),
+    }
+}
+
+/// Physical ports grouped by client: (client, capture ports, playback
+/// ports), in the order clients first appear. Sink monitor ports
+/// (PipeWire) are left out.
+pub fn group_ports(
+    capture: &[String],
+    playback: &[String],
+) -> Vec<(String, Vec<String>, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>, Vec<String>)> = Vec::new();
+    let client = |p: &str| p.split_once(':').map(|(c, _)| c.to_string());
+    for (list, cap) in [(playback, false), (capture, true)] {
+        for p in list {
+            if p.contains(":monitor_") {
+                continue;
+            }
+            let Some(c) = client(p) else { continue };
+            let i = match out.iter().position(|e| e.0 == c) {
+                Some(i) => i,
+                None => {
+                    out.push((c, Vec::new(), Vec::new()));
+                    out.len() - 1
+                }
+            };
+            if cap {
+                out[i].1.push(p.clone());
+            } else {
+                out[i].2.push(p.clone());
+            }
+        }
+    }
+    out
+}
+
+/// The physical JACK ports (capture, playback) through a probe client, or
+/// None when no server answers.
+fn jack_physical(jack_lib: Option<&str>) -> Option<(Vec<String>, Vec<String>)> {
+    for (path, pw) in candidates(jack_lib) {
+        let Ok(api) = JackApi::load(path, pw) else {
+            continue;
+        };
+        let Ok(client) = jack_open_client(api, &jack_client_name("nirudaw-probe")) else {
+            continue;
+        };
+        // SAFETY: a freshly opened client, closed once below.
+        unsafe {
+            let cap = jack_port_list(&api, client, JACK_PORT_IS_PHYSICAL | JACK_PORT_IS_OUTPUT);
+            let play = jack_port_list(&api, client, JACK_PORT_IS_PHYSICAL | JACK_PORT_IS_INPUT);
+            (api.client_close)(client);
+            return Some((cap, play));
+        }
+    }
+    None
+}
+
+/// The devices for `backend` (`Auto`: all): JACK clients with physical
+/// ports (when a server answers), ALSA "default" and every playback PCM,
+/// and "null". Takes up to a few seconds when a JACK server does not
+/// answer: not on a GUI thread.
+pub fn list_devices(backend: Backend, jack_lib: Option<&str>) -> Vec<MultiDevice> {
+    let mut v = Vec::new();
+    if matches!(backend, Backend::Auto | Backend::Jack) {
+        if let Some((cap, play)) = jack_physical(jack_lib) {
+            for (c, capture, playback) in group_ports(&cap, &play) {
+                let capture: Vec<String> = capture.into_iter().take(MAX_INPUTS).collect();
+                v.push(MultiDevice {
+                    backend: Backend::Jack,
+                    bluetooth: looks_bluetooth(&c)
+                        || playback
+                            .iter()
+                            .chain(capture.iter())
+                            .any(|p| looks_bluetooth(p)),
+                    name: c.clone(),
+                    id: c,
+                    capture,
+                    playback,
+                });
+            }
+        }
+    }
+    let lr = || vec!["L".to_string(), "R".to_string()];
+    if matches!(backend, Backend::Auto | Backend::Alsa) {
+        v.push(MultiDevice {
+            backend: Backend::Alsa,
+            id: "default".into(),
+            name: "System default (ALSA)".into(),
+            capture: lr(),
+            playback: lr(),
+            bluetooth: false,
+        });
+        let cards = std::fs::read_to_string("/proc/asound/cards").unwrap_or_default();
+        let pcm = std::fs::read_to_string("/proc/asound/pcm").unwrap_or_default();
+        for d in alsa_pcms(&cards, &pcm, "playback") {
+            v.push(MultiDevice {
+                backend: Backend::Alsa,
+                bluetooth: looks_bluetooth(&d.name),
+                id: d.id,
+                name: d.name,
+                capture: lr(),
+                playback: lr(),
+            });
+        }
+    }
+    v.push(MultiDevice {
+        backend: Backend::Null,
+        id: "null".into(),
+        name: "No sound (null)".into(),
+        capture: lr(),
+        playback: lr(),
+        bluetooth: false,
+    });
+    v
+}
+
+// ---------------------------------------------------------------- JACK
+
+type DisconnectFn = unsafe extern "C" fn(*mut JackClient, *mut JackPort) -> c_int;
+
+/// What the process callback sees.
+struct MShared {
+    source: UnsafeCell<Box<dyn MultiSource>>,
+    stats: Arc<Stats>,
+    ins: Vec<*mut JackPort>,
+    outs: [*mut JackPort; 4],
+    get: unsafe extern "C" fn(*mut JackPort, u32) -> *mut c_void,
+}
+
+extern "C" fn multi_process(nframes: u32, arg: *mut c_void) -> c_int {
+    // SAFETY: arg is the MShared that outlives the active client; only
+    // this (single) process thread touches `source` while active. Port
+    // buffers are valid for this cycle; inputs never alias outputs.
+    unsafe {
+        let sh = &*(arg as *const MShared);
+        let n = nframes as usize;
+        if n == 0 {
+            return 0;
+        }
+        let mut outs: [*mut f32; 4] = [null_mut(); 4];
+        for (k, o) in outs.iter_mut().enumerate() {
+            let p = (sh.get)(sh.outs[k], nframes) as *mut f32;
+            if p.is_null() {
+                return 0;
+            }
+            *o = p;
+        }
+        if sh.stats.poisoned.load(Ordering::Relaxed) {
+            for o in outs {
+                std::slice::from_raw_parts_mut(o, n).fill(0.0);
+            }
+            return 0;
+        }
+        let nin = sh.ins.len().min(MAX_INPUTS);
+        let mut ins: [*const f32; MAX_INPUTS] = [null(); MAX_INPUTS];
+        for (k, i) in ins.iter_mut().enumerate().take(nin) {
+            *i = (sh.get)(sh.ins[k], nframes) as *const f32;
+        }
+        let t0 = mono_ns();
+        let src: &mut Box<dyn MultiSource> = &mut *sh.source.get();
+        let mut at = 0;
+        while at < n {
+            let end = (at + MAX_BLOCK).min(n);
+            let len = end - at;
+            let slices: [&[f32]; MAX_INPUTS] = std::array::from_fn(|k| {
+                if k < nin && !ins[k].is_null() {
+                    std::slice::from_raw_parts(ins[k].add(at), len)
+                } else {
+                    &ZEROS[..len]
+                }
+            });
+            let o: [&mut [f32]; 4] =
+                std::array::from_fn(|k| std::slice::from_raw_parts_mut(outs[k].add(at), len));
+            let ok = catch_unwind(AssertUnwindSafe(|| src.render(&slices[..nin], o))).is_ok();
+            if !ok {
+                sh.stats.poisoned.store(true, Ordering::Relaxed);
+                for o in outs {
+                    std::slice::from_raw_parts_mut(o, n).fill(0.0);
+                }
+                return 0;
+            }
+            at = end;
+        }
+        let rate = sh.stats.rate.load(Ordering::Relaxed).max(1) as u64;
+        if mono_ns().saturating_sub(t0) > nframes as u64 * 1_000_000_000 / rate {
+            sh.stats.late.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    0
+}
+
+extern "C" fn multi_shutdown(arg: *mut c_void) {
+    // SAFETY: see multi_process.
+    let sh = unsafe { &*(arg as *const MShared) };
+    sh.stats.alive.store(false, Ordering::Release);
+}
+
+extern "C" fn multi_buffer(nframes: u32, arg: *mut c_void) -> c_int {
+    // SAFETY: see multi_process.
+    let sh = unsafe { &*(arg as *const MShared) };
+    sh.stats.latency.store(nframes, Ordering::Relaxed);
+    sh.stats.period.store(nframes, Ordering::Relaxed);
+    0
+}
+
+extern "C" fn multi_rate(rate: u32, arg: *mut c_void) -> c_int {
+    // SAFETY: see multi_process.
+    let sh = unsafe { &*(arg as *const MShared) };
+    sh.stats.rate.store(rate, Ordering::Relaxed);
+    0
+}
+
+extern "C" fn multi_xrun(arg: *mut c_void) -> c_int {
+    // SAFETY: see multi_process.
+    let sh = unsafe { &*(arg as *const MShared) };
+    sh.stats.xruns.fetch_add(1, Ordering::Relaxed);
+    0
+}
+
+struct MultiJack {
+    api: JackApi,
+    client: *mut JackClient,
+    shared: *mut MShared,
+    disconnect: Option<DisconnectFn>,
+    capture: Vec<String>,
+    playback: Vec<String>,
+}
+
+// SAFETY: the JACK client API may be used from any non-real-time thread;
+// `shared` is freed only in Drop after the client is closed.
+unsafe impl Send for MultiJack {}
+
+impl Drop for MultiJack {
+    fn drop(&mut self) {
+        // SAFETY: deactivate returns after the callback stopped for good;
+        // close frees the client; then the shared state is dropped.
+        unsafe {
+            let sh = &*self.shared;
+            if sh.stats.alive.load(Ordering::Acquire) {
+                (self.api.deactivate)(self.client);
+            }
+            (self.api.client_close)(self.client);
+            drop(Box::from_raw(self.shared));
+        }
+    }
+}
+
+impl MultiJack {
+    fn connect(&self, from: &str, to: &str) -> bool {
+        let (Ok(a), Ok(b)) = (CString::new(from), CString::new(to)) else {
+            return false;
+        };
+        // SAFETY: an open client and valid names.
+        let rc = unsafe { (self.api.connect)(self.client, a.as_ptr(), b.as_ptr()) };
+        rc == 0 || rc == libc::EEXIST
+    }
+
+    fn port_name(&self, p: *mut JackPort) -> String {
+        // SAFETY: our own registered port.
+        unsafe { CStr::from_ptr((self.api.port_name)(p)) }
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    fn set_cue(&self, cue: Option<(u32, u32)>) -> bool {
+        // SAFETY: shared lives until Drop.
+        let sh = unsafe { &*self.shared };
+        if let Some(f) = self.disconnect {
+            for p in &sh.outs[2..] {
+                // SAFETY: an open client and our own port.
+                unsafe { f(self.client, *p) };
+            }
+        }
+        let Some((a, b)) = cue else { return true };
+        let (Some(pa), Some(pb)) = (self.playback.get(a as usize), self.playback.get(b as usize))
+        else {
+            return false;
+        };
+        let (cl, cr) = (self.port_name(sh.outs[2]), self.port_name(sh.outs[3]));
+        self.connect(&cl, pa) & self.connect(&cr, pb)
+    }
+
+    fn latency(&self, input: bool) -> u32 {
+        // SAFETY: shared lives until Drop; ports are ours.
+        unsafe {
+            let sh = &*self.shared;
+            let buf = sh.stats.period.load(Ordering::Relaxed);
+            let (port, mode) = if input {
+                match sh.ins.first() {
+                    Some(p) => (*p, JACK_CAPTURE_LATENCY),
+                    None => return 0,
+                }
+            } else {
+                (sh.outs[0], JACK_PLAYBACK_LATENCY)
+            };
+            if let Some(f) = self.api.port_get_latency_range {
+                if sh.stats.alive.load(Ordering::Acquire) {
+                    let mut r = JackLatencyRange::default();
+                    f(port, mode, &mut r);
+                    if r.max > 0 {
+                        return r.max;
+                    }
+                }
+            }
+            buf
+        }
+    }
+}
+
+type Back = Box<dyn MultiSource>;
+
+fn open_jack_multi(
+    api: JackApi,
+    opts: &MultiOptions,
+    source: Back,
+) -> Result<(MultiJack, Arc<Stats>), (String, Back)> {
+    if api.pipewire {
+        request_pipewire_latency(&Options {
+            rate: opts.rate,
+            buffer_frames: opts.buffer_frames,
+            ..Options::default()
+        });
+    }
+    let client = match jack_open_client(api, &jack_client_name(&opts.client_name)) {
+        Ok(c) => c,
+        Err(e) => return Err((e, source)),
+    };
+    // SAFETY: client is open; the JACK order is followed: register ports,
+    // set callbacks, activate, connect. On failure it is closed once.
+    unsafe {
+        let fail = |msg: &str, source: Back| {
+            (api.client_close)(client);
+            Err((format!("JACK ({}): {msg}", api.path), source))
+        };
+        let cap = jack_port_list(&api, client, JACK_PORT_IS_PHYSICAL | JACK_PORT_IS_OUTPUT);
+        let play = jack_port_list(&api, client, JACK_PORT_IS_PHYSICAL | JACK_PORT_IS_INPUT);
+        let groups = group_ports(&cap, &play);
+        let chosen = opts
+            .device
+            .as_deref()
+            .and_then(|d| groups.iter().find(|g| g.0 == d))
+            .or_else(|| groups.iter().find(|g| !g.2.is_empty()))
+            .or(groups.first());
+        let (capture, playback): (Vec<String>, Vec<String>) = match chosen {
+            Some(g) => (g.1.iter().take(MAX_INPUTS).cloned().collect(), g.2.clone()),
+            None => (Vec::new(), Vec::new()),
+        };
+        let mut ins = Vec::with_capacity(capture.len());
+        for k in 0..capture.len() {
+            let name = CString::new(format!("in_{}", k + 1)).unwrap_or_default();
+            let p = (api.port_register)(
+                client,
+                name.as_ptr(),
+                JACK_DEFAULT_AUDIO_TYPE.as_ptr(),
+                JACK_PORT_IS_INPUT,
+                0,
+            );
+            if p.is_null() {
+                return fail("cannot register input ports", source);
+            }
+            ins.push(p);
+        }
+        let mut outs = [null_mut(); 4];
+        for (k, n) in [c"main_l", c"main_r", c"cue_l", c"cue_r"]
+            .iter()
+            .enumerate()
+        {
+            let p = (api.port_register)(
+                client,
+                n.as_ptr(),
+                JACK_DEFAULT_AUDIO_TYPE.as_ptr(),
+                JACK_PORT_IS_OUTPUT,
+                0,
+            );
+            if p.is_null() {
+                return fail("cannot register output ports", source);
+            }
+            outs[k] = p;
+        }
+        let rate = (api.get_sample_rate)(client);
+        let buffer = (api.get_buffer_size)(client);
+        let stats = Stats::new(rate, buffer);
+        let shared = Box::into_raw(Box::new(MShared {
+            source: UnsafeCell::new(source),
+            stats: stats.clone(),
+            ins,
+            outs,
+            get: api.port_get_buffer,
+        }));
+        let arg = shared as *mut c_void;
+        let take_back = |s: *mut MShared| Box::from_raw(s).source.into_inner();
+        if (api.set_process_callback)(client, multi_process, arg) != 0 {
+            return fail("cannot set the process callback", take_back(shared));
+        }
+        (api.on_shutdown)(client, multi_shutdown, arg);
+        (api.set_buffer_size_callback)(client, multi_buffer, arg);
+        if let Some(f) = api.set_sample_rate_callback {
+            f(client, multi_rate, arg);
+        }
+        if let Some(f) = api.set_xrun_callback {
+            f(client, multi_xrun, arg);
+        }
+        if (api.activate)(client) != 0 {
+            return fail("cannot activate the client", take_back(shared));
+        }
+        let disconnect = Lib::open(api.path)
+            .ok()
+            .and_then(|l| l.sym::<DisconnectFn>(c"jack_port_disconnect"));
+        let j = MultiJack {
+            api,
+            client,
+            shared,
+            disconnect,
+            capture,
+            playback,
+        };
+        let sh = &*shared;
+        for (k, src) in j.capture.iter().enumerate() {
+            let dst = j.port_name(sh.ins[k]);
+            j.connect(src, &dst);
+        }
+        if let Some(first) = j.playback.first() {
+            let second = j.playback.get(1).unwrap_or(first);
+            j.connect(&j.port_name(sh.outs[0]), first);
+            j.connect(&j.port_name(sh.outs[1]), second);
+        }
+        j.set_cue(opts.cue);
+        Ok((j, stats))
+    }
+}
+
+// ---------------------------------------------------------------- stereo fallback
+
+/// A `MultiSource` as a stereo duplex `Source` (two inputs, the cue
+/// outputs rendered into scratch and dropped).
+struct StereoAdapter {
+    src: Back,
+    cl: Box<[f32]>,
+    cr: Box<[f32]>,
+}
+
+impl Source for StereoAdapter {
+    fn render(&mut self, l: &mut [f32], r: &mut [f32]) {
+        let n = l.len().min(MAX_BLOCK);
+        self.render_duplex((&ZEROS[..n], &ZEROS[..n]), l, r);
+    }
+    fn render_duplex(&mut self, input: (&[f32], &[f32]), l: &mut [f32], r: &mut [f32]) {
+        let n = l.len().min(r.len()).min(MAX_BLOCK);
+        let (cl, cr) = (&mut self.cl[..n], &mut self.cr[..n]);
+        self.src
+            .render(&[input.0, input.1], [&mut l[..n], &mut r[..n], cl, cr]);
+    }
+}
+
+// ---------------------------------------------------------------- the stream
+
+enum MInner {
+    Jack(MultiJack),
+    Stereo(Output),
+}
+
+/// A running multi-channel stream. Dropping it stops the sound and drops
+/// the source.
+pub struct MultiOutput {
+    inner: MInner,
+    stats: Option<Arc<Stats>>,
+    backend: Backend,
+    name: String,
+    device: String,
+    inputs: Vec<String>,
+    outputs: Vec<String>,
+}
+
+impl MultiOutput {
+    /// Open `opts.backend` (`Auto`: JACK, else ALSA, else null).
+    pub fn open(opts: &MultiOptions, source: Box<dyn MultiSource>) -> Result<MultiOutput, String> {
+        let mut source = source;
+        let mut errors = Vec::new();
+        if matches!(opts.backend, Backend::Auto | Backend::Jack) {
+            for (path, pw) in candidates(opts.jack_lib.as_deref()) {
+                let api = match JackApi::load(path, pw) {
+                    Ok(a) => a,
+                    Err(e) => {
+                        errors.push(e);
+                        continue;
+                    }
+                };
+                match open_jack_multi(api, opts, source) {
+                    Ok((j, stats)) => {
+                        let name = if api.pipewire {
+                            "JACK (PipeWire)"
+                        } else {
+                            "JACK"
+                        };
+                        let device = j
+                            .playback
+                            .first()
+                            .or(j.capture.first())
+                            .and_then(|p| p.split_once(':'))
+                            .map(|(c, _)| c.to_string())
+                            .unwrap_or_default();
+                        return Ok(MultiOutput {
+                            inputs: j.capture.clone(),
+                            outputs: j.playback.clone(),
+                            inner: MInner::Jack(j),
+                            stats: Some(stats),
+                            backend: Backend::Jack,
+                            name: name.into(),
+                            device,
+                        });
+                    }
+                    Err((e, s)) => {
+                        errors.push(e);
+                        source = s;
+                    }
+                }
+            }
+            if opts.backend == Backend::Jack {
+                return Err(errors.join("; "));
+            }
+        }
+        let adapter: Box<dyn Source> = Box::new(StereoAdapter {
+            src: source,
+            cl: vec![0.0; MAX_BLOCK].into_boxed_slice(),
+            cr: vec![0.0; MAX_BLOCK].into_boxed_slice(),
+        });
+        let o = Options {
+            backend: opts.backend,
+            rate: opts.rate,
+            client_name: opts.client_name.clone(),
+            buffer_frames: opts.buffer_frames,
+            device: None,
+            capture: Some(Capture {
+                device: None,
+                mode: CaptureMode::Stereo,
+            }),
+        };
+        let lr = || vec!["L".to_string(), "R".to_string()];
+        let mut adapter = adapter;
+        if matches!(opts.backend, Backend::Auto | Backend::Alsa) {
+            // A device id is an ALSA PCM only when ALSA was asked for (in
+            // Auto it is a JACK client name that is not there).
+            let dev = opts
+                .device
+                .clone()
+                .filter(|d| opts.backend == Backend::Alsa && looks_like_alsa(d) && d != "null")
+                .unwrap_or_else(|| "default".into());
+            let mut o = o.clone();
+            o.capture = Some(Capture {
+                device: Some(dev.clone()),
+                mode: CaptureMode::Stereo,
+            });
+            match open_alsa_with(
+                &dev,
+                want_rate(&o),
+                o.buffer_frames,
+                o.capture.as_ref(),
+                adapter,
+            ) {
+                Ok(parts) => {
+                    let out = Output::from_alsa(parts, &dev, &o);
+                    return Ok(MultiOutput {
+                        name: out.backend_name().to_string(),
+                        inner: MInner::Stereo(out),
+                        stats: None,
+                        backend: Backend::Alsa,
+                        device: dev,
+                        inputs: lr(),
+                        outputs: lr(),
+                    });
+                }
+                Err((e, back)) => {
+                    errors.push(e);
+                    match back {
+                        Some(s) if opts.backend == Backend::Auto => adapter = s,
+                        _ => return Err(errors.join("; ")),
+                    }
+                }
+            }
+        }
+        let out = Output::open_null(&o, adapter).map_err(|e| {
+            errors.push(e);
+            errors.join("; ")
+        })?;
+        Ok(MultiOutput {
+            name: "Null".into(),
+            inner: MInner::Stereo(out),
+            stats: None,
+            backend: Backend::Null,
+            device: "null".into(),
+            inputs: lr(),
+            outputs: lr(),
+        })
+    }
+
+    pub fn backend(&self) -> Backend {
+        self.backend
+    }
+
+    /// "JACK (PipeWire)", "JACK", "ALSA default", "Null".
+    pub fn backend_name(&self) -> &str {
+        &self.name
+    }
+
+    /// The device id in use (a JACK client name, an ALSA PCM, "null").
+    pub fn device(&self) -> &str {
+        &self.device
+    }
+
+    /// The device's input channels (JACK: the capture ports connected to
+    /// in_1, in_2, ...).
+    pub fn inputs(&self) -> &[String] {
+        &self.inputs
+    }
+
+    /// The device's output channels (JACK: its playback ports).
+    pub fn outputs(&self) -> &[String] {
+        &self.outputs
+    }
+
+    pub fn rate(&self) -> u32 {
+        match (&self.inner, &self.stats) {
+            (MInner::Jack(_), Some(s)) => s.rate.load(Ordering::Relaxed),
+            (MInner::Stereo(o), _) => o.rate(),
+            _ => 0,
+        }
+    }
+
+    /// The block size the backend runs with.
+    pub fn buffer_frames(&self) -> u32 {
+        match (&self.inner, &self.stats) {
+            (MInner::Jack(_), Some(s)) => s.period.load(Ordering::Relaxed),
+            (MInner::Stereo(o), _) => o.buffer_frames(),
+            _ => 0,
+        }
+    }
+
+    pub fn xruns(&self) -> u64 {
+        match (&self.inner, &self.stats) {
+            (MInner::Jack(_), Some(s)) => s
+                .xruns
+                .load(Ordering::Relaxed)
+                .max(s.late.load(Ordering::Relaxed)),
+            (MInner::Stereo(o), _) => o.xruns(),
+            _ => 0,
+        }
+    }
+
+    /// False after the JACK server went away or ALSA failed for good.
+    pub fn alive(&self) -> bool {
+        match (&self.inner, &self.stats) {
+            (MInner::Jack(_), Some(s)) => {
+                s.alive.load(Ordering::Acquire) && !s.poisoned.load(Ordering::Relaxed)
+            }
+            (MInner::Stereo(o), _) => o.alive() && !o.source_failed(),
+            _ => false,
+        }
+    }
+
+    /// Capture latency in frames (JACK: the capture port's latency range;
+    /// else one buffer).
+    pub fn input_latency(&self) -> u32 {
+        match &self.inner {
+            MInner::Jack(j) => j.latency(true),
+            MInner::Stereo(o) => o.buffer_frames(),
+        }
+    }
+
+    /// Playback latency in frames (JACK: the playback latency range).
+    pub fn output_latency(&self) -> u32 {
+        match &self.inner {
+            MInner::Jack(j) => j.latency(false),
+            MInner::Stereo(o) => o.latency_frames(),
+        }
+    }
+
+    /// Connect the cue outputs to device playback channels `a`, `b`
+    /// (None: unconnected). False when the device has no such channels or
+    /// the backend has no cue outputs (ALSA, null).
+    pub fn set_cue(&self, cue: Option<(u32, u32)>) -> bool {
+        match &self.inner {
+            MInner::Jack(j) => j.set_cue(cue),
+            MInner::Stereo(_) => cue.is_none(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicU64;
+
+    #[test]
+    fn bluetooth_names() {
+        assert!(looks_bluetooth("bluez_output.00_11.a2dp-sink"));
+        assert!(looks_bluetooth("WH-1000XM4 Headset"));
+        assert!(looks_bluetooth("JBL BT speaker"));
+        assert!(!looks_bluetooth("Built-in Audio Analog Stereo"));
+        assert!(!looks_bluetooth("UMC1820"));
+        assert!(!looks_bluetooth("Abt Audio"));
+    }
+
+    #[test]
+    fn ports_group_by_client() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let cap = s(&["UMC:capture_1", "UMC:capture_2", "Mic:capture_MONO"]);
+        let play = s(&[
+            "UMC:playback_1",
+            "UMC:playback_2",
+            "Built-in:playback_FL",
+            "Built-in:monitor_FL",
+        ]);
+        let g = group_ports(&cap, &play);
+        assert_eq!(g.len(), 3);
+        assert_eq!(g[0].0, "UMC");
+        assert_eq!(g[0].1.len(), 2);
+        assert_eq!(g[0].2.len(), 2);
+        assert_eq!(g[1].0, "Built-in");
+        assert_eq!(g[1].2, s(&["Built-in:playback_FL"]));
+        assert_eq!(g[2].0, "Mic");
+        assert!(g[2].2.is_empty());
+    }
+
+    struct Probe {
+        calls: Arc<AtomicU64>,
+        peak: Arc<AtomicU32>,
+        chans: Arc<AtomicU32>,
+    }
+
+    impl MultiSource for Probe {
+        fn render(&mut self, inputs: &[&[f32]], outputs: [&mut [f32]; 4]) {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            self.chans.store(inputs.len() as u32, Ordering::Relaxed);
+            let mut pk = 0.0f32;
+            for i in inputs {
+                assert_eq!(i.len(), outputs[0].len());
+                for x in i.iter() {
+                    pk = pk.max(x.abs());
+                }
+            }
+            self.peak.fetch_max(pk.to_bits(), Ordering::Relaxed);
+            for o in outputs {
+                assert!(o.len() <= MAX_BLOCK);
+                o.fill(0.25);
+            }
+        }
+    }
+
+    fn probe() -> (Probe, Arc<AtomicU64>, Arc<AtomicU32>, Arc<AtomicU32>) {
+        let p = Probe {
+            calls: Arc::new(AtomicU64::new(0)),
+            peak: Arc::new(AtomicU32::new(0)),
+            chans: Arc::new(AtomicU32::new(0)),
+        };
+        let (a, b, c) = (p.calls.clone(), p.peak.clone(), p.chans.clone());
+        (p, a, b, c)
+    }
+
+    #[test]
+    fn null_multi_runs_with_two_inputs() {
+        std::env::set_var("NIRUIO_TEST_INPUT", "sine");
+        let (p, calls, peak, chans) = probe();
+        let opts = MultiOptions {
+            backend: Backend::Null,
+            ..MultiOptions::default()
+        };
+        let out = MultiOutput::open(&opts, Box::new(p)).unwrap();
+        assert_eq!(out.backend(), Backend::Null);
+        assert_eq!(out.rate(), 48_000);
+        assert_eq!(out.inputs().len(), 2);
+        assert!(!out.set_cue(Some((2, 3))));
+        let t = Instant::now();
+        while calls.load(Ordering::Relaxed) < 10 && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(calls.load(Ordering::Relaxed) >= 10);
+        assert_eq!(chans.load(Ordering::Relaxed), 2);
+        // The test tone (-20 dBFS) comes in.
+        let pk = f32::from_bits(peak.load(Ordering::Relaxed));
+        assert!(pk > 0.05 && pk < 0.2, "{pk}");
+        assert!(out.alive());
+        assert!(out.output_latency() > 0);
+    }
+
+    #[test]
+    fn device_list_ends_with_null() {
+        let v = list_devices(Backend::Null, None);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].id, "null");
+    }
+
+    /// A private jackd with the dummy driver (never the desktop's audio
+    /// graph): `NIRUDAW_TEST_JACK=1` runs it; `NIRUDAW_TEST_LIBJACK`
+    /// names the JACK2 libjack (default the system one).
+    #[test]
+    fn jack_private_multi() {
+        if std::env::var("NIRUDAW_TEST_JACK").as_deref() != Ok("1") {
+            eprintln!("NIRUDAW_TEST_JACK is not 1: skipped");
+            return;
+        }
+        let lib = std::env::var("NIRUDAW_TEST_LIBJACK")
+            .unwrap_or_else(|_| "/lib/x86_64-linux-gnu/libjack.so.0".into());
+        let server = format!("nirudaw-test-{}", std::process::id());
+        let mut jackd = std::process::Command::new("jackd")
+            .args([
+                "-r", "-n", &server, "-d", "dummy", "-r", "48000", "-p", "256",
+            ])
+            .args(["-C", "6", "-P", "4"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("jackd");
+        std::env::set_var("JACK_DEFAULT_SERVER", &server);
+        let mut devs = Vec::new();
+        for _ in 0..50 {
+            std::thread::sleep(Duration::from_millis(100));
+            devs = list_devices(Backend::Jack, Some(&lib));
+            if !devs.is_empty() {
+                break;
+            }
+        }
+        let result = std::panic::catch_unwind(|| {
+            let d = devs.iter().find(|d| d.id == "system").expect("system");
+            assert_eq!(d.capture.len(), 6);
+            assert_eq!(d.playback.len(), 4);
+            assert!(!d.bluetooth);
+            let (p, calls, _, chans) = probe();
+            let opts = MultiOptions {
+                backend: Backend::Jack,
+                device: Some("system".into()),
+                cue: Some((2, 3)),
+                jack_lib: Some(lib.clone()),
+                ..MultiOptions::default()
+            };
+            let out = MultiOutput::open(&opts, Box::new(p)).unwrap();
+            // Never the desktop's PipeWire.
+            assert_eq!(out.backend_name(), "JACK");
+            assert_eq!(out.device(), "system");
+            assert_eq!(out.inputs().len(), 6);
+            assert_eq!(out.rate(), 48_000);
+            assert_eq!(out.buffer_frames(), 256);
+            let t = Instant::now();
+            while calls.load(Ordering::Relaxed) < 20 && t.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(calls.load(Ordering::Relaxed) >= 20);
+            assert_eq!(chans.load(Ordering::Relaxed), 6);
+            assert!(out.alive());
+            assert!(out.set_cue(Some((0, 1))));
+            assert!(out.set_cue(None));
+            assert!(!out.set_cue(Some((7, 8))));
+            eprintln!(
+                "jack multi: in latency {} out latency {}",
+                out.input_latency(),
+                out.output_latency()
+            );
+            assert!(out.output_latency() >= 256);
+        });
+        let _ = jackd.kill();
+        let _ = jackd.wait();
+        if let Err(e) = result {
+            std::panic::resume_unwind(e);
+        }
+    }
+}

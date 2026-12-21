@@ -253,6 +253,13 @@ pub enum ToEngine {
     Mirror {
         cmd: MirrorCmd,
     },
+    /// MIDI clock out (to an MPC One): "off", "leader" or "always"
+    /// (saved in settings.json).
+    SetClock {
+        mode: String,
+    },
+    /// Send a Status now (to this client), changed or not (`ctl status`).
+    GetStatus,
     /// The UI leaves; `quit`: the engine saves its autosave and stops.
     Bye {
         quit: bool,

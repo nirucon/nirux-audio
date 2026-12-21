@@ -1,0 +1,676 @@
+//! The engine process end to end: a private `NIRUDAW_HOME`,
+//! `NIRUDAW_CONFIG`, socket and `XDG_RUNTIME_DIR` per test, the null audio
+//! device (never the desktop's audio graph) and its test tone as input.
+use nirudaw::engine::media::Media;
+use nirudaw::ipc::*;
+use nirudaw::model::*;
+use nirudaw::ops::{Op, TrackField};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+const BIN: &str = env!("CARGO_BIN_EXE_nirudaw");
+
+struct Engine {
+    root: PathBuf,
+    child: Child,
+    sock: PathBuf,
+    envs: Vec<(String, String)>,
+}
+
+impl Engine {
+    /// An engine in a fresh folder, with extra environment.
+    fn start(tag: &str, extra: &[(&str, &str)]) -> Engine {
+        let root = std::env::temp_dir().join(format!("nirudaw-e2e-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["run", "home", "config"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(root.join("run"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let sock = root.join("run").join("engine.sock");
+        let mut envs: Vec<(String, String)> = vec![
+            ("XDG_RUNTIME_DIR", root.join("run").display().to_string()),
+            ("NIRUDAW_HOME", root.join("home").display().to_string()),
+            ("NIRUDAW_CONFIG", root.join("config").display().to_string()),
+            ("NIRUDAW_SOCKET", sock.display().to_string()),
+            ("NIRUDAW_AUDIO", "null".into()),
+            ("NIRUDAW_MIDI", "none".into()),
+            ("NIRUDAW_CLOCK", "off".into()),
+            ("NIRUDAW_NO_RESPAWN", "1".into()),
+            ("NIRUIO_TEST_INPUT", "sine".into()),
+        ]
+        .into_iter()
+        .map(|(a, b)| (a.to_string(), b))
+        .collect();
+        for (k, v) in extra {
+            envs.retain(|e| e.0 != *k);
+            envs.push((k.to_string(), v.to_string()));
+        }
+        let child = Command::new(BIN)
+            .arg("--engine")
+            .envs(envs.iter().map(|(a, b)| (a.as_str(), b.as_str())))
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let e = Engine {
+            root,
+            child,
+            sock,
+            envs,
+        };
+        let t = Instant::now();
+        while UnixStream::connect(&e.sock).is_err() {
+            assert!(
+                t.elapsed() < Duration::from_secs(20),
+                "engine did not start"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        e
+    }
+
+    fn connect(&self) -> Conn {
+        let s = UnixStream::connect(&self.sock).unwrap();
+        s.set_nonblocking(true).unwrap();
+        Conn {
+            s,
+            f: Framer::default(),
+        }
+    }
+
+    /// `nirudaw ARGS` in this engine's environment.
+    fn command(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(BIN);
+        c.args(args)
+            .envs(self.envs.iter().map(|(a, b)| (a.as_str(), b.as_str())));
+        c
+    }
+
+    fn wait_exit(&mut self, secs: u64) -> Option<i32> {
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(secs) {
+            if let Ok(Some(st)) = self.child.try_wait() {
+                return st.code();
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        None
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+struct Conn {
+    s: UnixStream,
+    f: Framer,
+}
+
+impl Conn {
+    fn send(&mut self, m: ToEngine) {
+        self.s.set_nonblocking(false).unwrap();
+        send(&mut self.s, &m).unwrap();
+        self.s.set_nonblocking(true).unwrap();
+    }
+
+    /// The first message that `f` accepts within `secs`.
+    fn wait<T>(&mut self, secs: f64, mut f: impl FnMut(&FromEngine) -> Option<T>) -> T {
+        let t = Instant::now();
+        loop {
+            while let Some(m) = self.f.next::<FromEngine>() {
+                let m = m.unwrap();
+                if let Some(x) = f(&m) {
+                    return x;
+                }
+            }
+            assert!(
+                t.elapsed() < Duration::from_secs_f64(secs),
+                "timed out waiting"
+            );
+            let _ = self.f.fill(&mut self.s);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn project(&mut self) -> (Project, PathBuf) {
+        self.wait(20.0, |m| match m {
+            FromEngine::Project { project, dir, .. } => Some((project.clone(), dir.clone())),
+            _ => None,
+        })
+    }
+
+    fn applied(&mut self) -> Op {
+        self.wait(10.0, |m| match m {
+            FromEngine::Applied { op, .. } => Some(op.clone()),
+            FromEngine::Message { text, error: true } => panic!("engine: {text}"),
+            _ => None,
+        })
+    }
+
+    /// The engine's status now (broadcasts already on the way are
+    /// skipped: the newest Status after the request counts).
+    fn status(&mut self) -> Status {
+        let _ = self.f.fill(&mut self.s);
+        while self.f.next::<FromEngine>().is_some() {}
+        self.send(ToEngine::GetStatus);
+        let mut st = self.wait(5.0, |m| match m {
+            FromEngine::Status { status } => Some(status.clone()),
+            _ => None,
+        });
+        std::thread::sleep(Duration::from_millis(30));
+        let _ = self.f.fill(&mut self.s);
+        while let Some(Ok(m)) = self.f.next::<FromEngine>() {
+            if let FromEngine::Status { status } = m {
+                st = status;
+            }
+        }
+        st
+    }
+
+    fn op(&mut self, op: Op) -> Op {
+        self.send(ToEngine::Op { op });
+        self.applied()
+    }
+
+    fn hello(&mut self) -> (Project, PathBuf) {
+        self.send(ToEngine::Hello {
+            version: "test".into(),
+            pid: std::process::id(),
+        });
+        self.project()
+    }
+}
+
+fn track(p: &Project, name: &str) -> u32 {
+    p.tracks.iter().find(|t| t.name == name).unwrap().id
+}
+
+/// Apply what the engine broadcast to a copy, as the UI does.
+fn follow(p: &mut Project, op: &Op) {
+    nirudaw::ops::apply(p, op).unwrap();
+}
+
+#[test]
+fn engine_end_to_end() {
+    let mut e = Engine::start("e2e", &[("NIRUDAW_AUTOSAVE", "1")]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "E2E".into(),
+        template: Template::SynthAndAudio,
+    });
+    let (mut p, dir) = c.project();
+    assert_eq!(p.name, "E2E");
+    assert_eq!(dir, e.root.join("home").join("E2E"));
+    let op = c.op(Op::AddTrack {
+        kind: TrackKind::Bus,
+        name: "VERB".into(),
+        plugin: Some("niruverb".into()),
+        index: None,
+    });
+    follow(&mut p, &op);
+    assert_eq!(p.tracks.len(), 3);
+
+    // Play: the position moves.
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Play,
+    });
+    std::thread::sleep(Duration::from_millis(600));
+    let st = c.status();
+    assert!(st.playing);
+    assert!(st.beat > 0.5, "beat {}", st.beat);
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Stop,
+    });
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Start,
+    });
+
+    // Record the null device's test tone on the audio track.
+    let audio = track(&p, "AUDIO");
+    let mut click = p.click.clone();
+    click.count_in = 0;
+    for op in [
+        Op::SetClick { click },
+        Op::SetTrack {
+            id: audio,
+            field: TrackField::Arm(true),
+        },
+    ] {
+        let o = c.op(op);
+        follow(&mut p, &o);
+    }
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Record,
+    });
+    std::thread::sleep(Duration::from_millis(1500));
+    let st = c.status();
+    assert!(st.recording);
+    assert!(st.rec_seconds > 0.5, "rec {}", st.rec_seconds);
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Stop,
+    });
+    let op = c.applied();
+    let Op::AddClip { track: t, clip } = &op else {
+        panic!("{op:?}")
+    };
+    assert_eq!(*t, audio);
+    follow(&mut p, &op);
+    let take = clip.audio().unwrap().clone();
+    let m = Media::open(&dir.join(&take.file)).unwrap();
+    assert_eq!(m.channels, 1, "input 1 alone records mono");
+    assert!(
+        m.frames > 48_000 && m.frames < 3 * 48_000,
+        "frames {}",
+        m.frames
+    );
+    // The 220 Hz test tone at -20 dBFS came in.
+    let peak = (0..m.frames)
+        .map(|f| m.sample(f, 0).abs())
+        .fold(0.0, f32::max);
+    assert!(peak > 0.09 && peak < 0.11, "peak {peak}");
+    assert_eq!(clip.start, 0.0);
+
+    // Undo and redo.
+    c.send(ToEngine::Undo);
+    let (u, _) = c.project();
+    assert!(u.track(audio).unwrap().clips.is_empty());
+    c.send(ToEngine::Redo);
+    let (r, _) = c.project();
+    assert_eq!(r.track(audio).unwrap().clips.len(), 1);
+    assert_eq!(r, p, "the copy that followed the Ops is the engine's");
+
+    // Autosave a second after the first change.
+    let t = Instant::now();
+    while !dir.join("autosave.json").exists() {
+        assert!(t.elapsed() < Duration::from_secs(5), "no autosave");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    // Save, open again: the same project.
+    c.send(ToEngine::Save);
+    let (saved, _) = c.project();
+    assert!(dir.join("project.json").exists());
+    assert!(!dir.join("autosave.json").exists());
+    assert_eq!(std::fs::read_dir(dir.join("versions")).unwrap().count(), 2);
+    c.send(ToEngine::Open {
+        dir: dir.clone(),
+        autosave: false,
+    });
+    let (opened, _) = c.project();
+    assert_eq!(opened, saved);
+
+    // ctl talks to the same engine.
+    let out = e.command(&["ctl", "status"]).output().unwrap();
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("\"t\":\"status\""));
+
+    // Goodbye with quit: autosave and exit.
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+    assert!(!e.sock.exists());
+}
+
+#[test]
+fn midi_recording_from_a_virtual_port() {
+    if !Path::new("/dev/snd/seq").exists() {
+        eprintln!("no ALSA sequencer: skipped");
+        return;
+    }
+    let client = format!("nirudaw-e2e-{}", std::process::id());
+    let keys = match niruio::midi::VirtualKeys::open(&client, "keys") {
+        Ok(k) => k,
+        Err(e) => {
+            eprintln!("ALSA sequencer not usable ({e}): skipped");
+            return;
+        }
+    };
+    let key = format!("{client}: keys");
+    let e = Engine::start("midi", &[("NIRUDAW_MIDI", &key)]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "MIDI".into(),
+        template: Template::SynthAndAudio,
+    });
+    let (mut p, _) = c.project();
+    let synth = track(&p, "SYNTH");
+    // The engine is listening when a note shows on the activity counter.
+    let t = Instant::now();
+    loop {
+        keys.send([0x90, 30, 1]).unwrap();
+        keys.send([0x80, 30, 0]).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        if c.status().midi_in > 0 {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(10), "no MIDI arrives");
+    }
+    let mut click = p.click.clone();
+    click.count_in = 0;
+    for op in [
+        Op::SetClick { click },
+        Op::SetTrack {
+            id: synth,
+            field: TrackField::Arm(true),
+        },
+    ] {
+        let o = c.op(op);
+        follow(&mut p, &o);
+    }
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Record,
+    });
+    let t = Instant::now();
+    while !c.status().recording {
+        assert!(t.elapsed() < Duration::from_secs(5));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    for k in [60u8, 64, 67] {
+        keys.send([0x90, k, 100]).unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+        keys.send([0x80, k, 0]).unwrap();
+    }
+    keys.send([0xB0, 1, 90]).unwrap();
+    keys.send([0xE0, 0, 0x50]).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Stop,
+    });
+    let op = c.applied();
+    let Op::AddClip { track: t, clip } = &op else {
+        panic!("{op:?}")
+    };
+    assert_eq!(*t, synth);
+    let m = clip.midi().unwrap();
+    let keys_got: Vec<u8> = m.notes.iter().map(|n| n.key()).collect();
+    assert_eq!(keys_got, vec![60, 64, 67]);
+    for n in &m.notes {
+        assert_eq!(n.vel(), 100);
+        // 150 ms at 120 BPM is 0.3 beats (a block or two of jitter).
+        assert!((n.len() - 0.3).abs() < 0.1, "length {}", n.len());
+    }
+    assert!(m.lane(1).is_some());
+    assert!(m.lane(CC_PITCHBEND).is_some());
+
+    // Always capture: what was played (stopped now) becomes a clip.
+    for k in [48u8, 50] {
+        keys.send([0x90, k, 80]).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        keys.send([0x80, k, 0]).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    c.send(ToEngine::CaptureMidi);
+    let op = c.applied();
+    let Op::AddClip { clip, .. } = &op else {
+        panic!("{op:?}")
+    };
+    let notes: Vec<u8> = clip.midi().unwrap().notes.iter().map(|n| n.key()).collect();
+    // The phrase since the last 4 s of silence: the recorded take came
+    // just before, so it is part of it, ending with 48 and 50.
+    assert!(notes.ends_with(&[48, 50]), "{notes:?}");
+    c.send(ToEngine::Bye { quit: true });
+    drop(keys);
+}
+
+#[test]
+fn a_crashed_ui_comes_back_and_the_sound_goes_on() {
+    let root_marker = std::env::temp_dir().join(format!("nirudaw-e2e-ui-{}", std::process::id()));
+    let _ = std::fs::remove_file(&root_marker);
+    let ui = format!(
+        "echo started >> '{}'; exec '{BIN}' ctl hold",
+        root_marker.display()
+    );
+    let e = Engine::start(
+        "crash",
+        &[("NIRUDAW_NO_RESPAWN", "0"), ("NIRUDAW_UI_CMD", &ui)],
+    );
+    let mut fake = e.command(&["ctl", "hold"]).spawn().unwrap();
+    let mut c = e.connect();
+    // The fake UI is the main one: give it a moment to say hello.
+    std::thread::sleep(Duration::from_millis(300));
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Play,
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let before = c.status().beat;
+    // SIGKILL: no goodbye.
+    fake.kill().unwrap();
+    fake.wait().unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    let during = c.status();
+    assert!(during.playing);
+    assert!(during.beat > before, "{} <= {before}", during.beat);
+    // About a second later the engine starts the UI again.
+    let t = Instant::now();
+    while !root_marker.exists() {
+        assert!(
+            t.elapsed() < Duration::from_secs(5),
+            "the UI did not come back"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let waited = t.elapsed();
+    let after = c.status();
+    assert!(after.playing);
+    assert!(after.beat > during.beat);
+    eprintln!("UI back after {:.2} s", waited.as_secs_f64() + 0.4);
+    c.send(ToEngine::Bye { quit: true });
+    let _ = std::fs::remove_file(&root_marker);
+}
+
+#[test]
+fn a_second_engine_follows_the_first() {
+    let port = (40000 + std::process::id() % 20000) as u16;
+    let ports = port.to_string();
+    let a = Engine::start("lead", &[("NIRUDAW_MIRROR_PORT", &ports)]);
+    let b = Engine::start("follow", &[]);
+    let mut ca = a.connect();
+    let mut cb = b.connect();
+    let _ = ca.hello();
+    let _ = cb.hello();
+    ca.send(ToEngine::New {
+        name: "Mirrored".into(),
+        template: Template::SynthAndAudio,
+    });
+    let (mut p, _) = ca.project();
+    ca.send(ToEngine::Mirror {
+        cmd: MirrorCmd::Lead { on: true },
+    });
+    cb.send(ToEngine::Mirror {
+        cmd: MirrorCmd::Follow {
+            addr: Some(format!("127.0.0.1:{port}")),
+        },
+    });
+    // The follower gets the whole project first.
+    let (fp, fdir) = cb.project();
+    assert_eq!(fp, p);
+    assert!(fdir.starts_with(b.root.join("home")), "{}", fdir.display());
+    // Then every Op.
+    let op = ca.op(Op::AddTrack {
+        kind: TrackKind::Bus,
+        name: "ROOM".into(),
+        plugin: Some("niruspace".into()),
+        index: None,
+    });
+    follow(&mut p, &op);
+    assert_eq!(cb.applied(), op);
+    // Play: the follower plays in step (within 50 ms).
+    let t = Instant::now();
+    while !cb.status().mirror.starts_with("FOLLOWING") || !cb.status().mirror.contains("ms") {
+        assert!(
+            t.elapsed() < Duration::from_secs(10),
+            "{}",
+            cb.status().mirror
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    ca.send(ToEngine::Transport {
+        cmd: TransportCmd::Play,
+    });
+    std::thread::sleep(Duration::from_millis(1500));
+    // Both asked at once (older broadcasts dropped first); the null
+    // device's 10 ms blocks are the grain.
+    for c in [&mut ca, &mut cb] {
+        let _ = c.f.fill(&mut c.s);
+        while c.f.next::<FromEngine>().is_some() {}
+    }
+    ca.send(ToEngine::GetStatus);
+    cb.send(ToEngine::GetStatus);
+    let sa = ca.wait(5.0, |m| match m {
+        FromEngine::Status { status } => Some(status.clone()),
+        _ => None,
+    });
+    let sb = cb.wait(5.0, |m| match m {
+        FromEngine::Status { status } => Some(status.clone()),
+        _ => None,
+    });
+    assert!(sa.playing && sb.playing);
+    let d = (sa.sample - sb.sample).abs() as f64 / 48.0;
+    eprintln!("follower drift seen: {d:.1} ms ({})", sb.mirror);
+    assert!(d < 25.0, "{d} ms apart");
+    // A locate while playing follows too.
+    ca.send(ToEngine::Transport {
+        cmd: TransportCmd::Locate { beat: 64.0 },
+    });
+    std::thread::sleep(Duration::from_millis(600));
+    let sb = cb.status();
+    assert!(sb.beat > 64.0 && sb.beat < 66.0, "beat {}", sb.beat);
+    ca.send(ToEngine::Transport {
+        cmd: TransportCmd::Stop,
+    });
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(!cb.status().playing);
+    // Take over: on its own.
+    cb.send(ToEngine::Mirror {
+        cmd: MirrorCmd::TakeOver,
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(cb.status().mirror, "INDEPENDENT");
+    assert!(ca.status().mirror.starts_with("LEADING"));
+    ca.send(ToEngine::Bye { quit: true });
+    cb.send(ToEngine::Bye { quit: true });
+}
+
+/// CPU seconds (user + system) of a process.
+fn cpu_secs(pid: u32) -> f64 {
+    let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let rest = &s[s.rfind(')').unwrap() + 2..];
+    let f: Vec<&str> = rest.split(' ').collect();
+    // utime and stime are fields 14 and 15 (1-based), 11 and 12 here.
+    let ticks: f64 = f[11].parse::<f64>().unwrap() + f[12].parse::<f64>().unwrap();
+    // SAFETY: sysconf is always safe.
+    ticks / unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64
+}
+
+/// Numbers for the report: start time, idle CPU (no client, an idle
+/// client), the load of a 16-track project. `cargo test --release --test
+/// engine -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn measure_start_idle_and_load() {
+    let t = Instant::now();
+    let e = Engine::start("measure", &[]);
+    let start = t.elapsed();
+    let pid = e.child.id();
+    std::thread::sleep(Duration::from_secs(1));
+    let c0 = cpu_secs(pid);
+    std::thread::sleep(Duration::from_secs(10));
+    let idle_none = (cpu_secs(pid) - c0) / 10.0;
+    let mut c = e.connect();
+    let _ = c.hello();
+    std::thread::sleep(Duration::from_secs(1));
+    let c0 = cpu_secs(pid);
+    std::thread::sleep(Duration::from_secs(10));
+    let idle_client = (cpu_secs(pid) - c0) / 10.0;
+    // A 16-track project: 8 NIRUSYNTH tracks with a clip of 64 notes, 8
+    // audio tracks.
+    let mut p = Project::new("Sixteen");
+    for i in 0..16 {
+        let kind = if i < 8 {
+            TrackKind::Instrument
+        } else {
+            TrackKind::Audio
+        };
+        nirudaw::ops::apply(
+            &mut p,
+            &Op::AddTrack {
+                kind,
+                name: format!("T{i}"),
+                plugin: None,
+                index: None,
+            },
+        )
+        .unwrap();
+        if i < 8 {
+            let id = p.tracks.last().unwrap().id;
+            let notes = (0..64)
+                .map(|k| Note(k as f64 * 0.5, 0.4, 48 + (k % 24) as u8, 100, 0))
+                .collect();
+            nirudaw::ops::apply(
+                &mut p,
+                &Op::AddClip {
+                    track: id,
+                    clip: Clip {
+                        id: 0,
+                        start: 0.0,
+                        name: "c".into(),
+                        mute: false,
+                        take: 0,
+                        data: ClipData::Midi {
+                            len: 32.0,
+                            takes: vec![MidiTake {
+                                notes,
+                                cc: Vec::new(),
+                            }],
+                        },
+                    },
+                },
+            )
+            .unwrap();
+        }
+    }
+    let dir = e.root.join("home").join("Sixteen");
+    std::fs::create_dir_all(&dir).unwrap();
+    nirudaw::project::save(&dir, &p).unwrap();
+    let t = Instant::now();
+    c.send(ToEngine::Open {
+        dir: dir.clone(),
+        autosave: false,
+    });
+    let (q, _) = c.project();
+    let load = t.elapsed();
+    assert_eq!(q.tracks.len(), 16);
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Play,
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    let c0 = cpu_secs(pid);
+    std::thread::sleep(Duration::from_secs(5));
+    let playing = (cpu_secs(pid) - c0) / 5.0;
+    println!(
+        "MEASURE engine start (spawn to socket): {:.0} ms",
+        start.as_secs_f64() * 1000.0
+    );
+    println!("MEASURE idle CPU, no client: {:.2} %", idle_none * 100.0);
+    println!(
+        "MEASURE idle CPU, an idle client: {:.2} %",
+        idle_client * 100.0
+    );
+    println!(
+        "MEASURE 16-track project open to Project reply: {:.0} ms",
+        load.as_secs_f64() * 1000.0
+    );
+    println!(
+        "MEASURE playing the 16-track project: {:.1} % CPU",
+        playing * 100.0
+    );
+    c.send(ToEngine::Bye { quit: true });
+}
