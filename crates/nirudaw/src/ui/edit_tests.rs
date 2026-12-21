@@ -1565,6 +1565,7 @@ fn draw_time_with_2000_notes() {
         vec![CcLane { cc: 1, points: cc }],
     )));
     fx.ui.edit_clip = Some(id);
+    fx.st.beat = 40.0;
     for (w, h, scale) in [(1920.0f32, 1080.0f32, 1.0f32), (1920.0, 1080.0, 2.0)] {
         let mut pm = tiny_skia::Pixmap::new((w * scale) as u32, (h * scale) as u32).unwrap();
         let mut fonts = Fonts::new();

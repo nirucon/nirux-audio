@@ -26,7 +26,7 @@ pub const LANE_VEL: u8 = 255;
 pub(super) const HEADER_H: f32 = 30.0;
 pub(super) const QSTRIP_H: f32 = 28.0;
 pub(super) const RULER_H: f32 = 22.0;
-pub(super) const KEYS_W: f32 = 64.0;
+pub(super) const KEYS_W: f32 = 76.0;
 pub(super) const KEYS_W_NAMES: f32 = 136.0;
 const LANE_H: f32 = 62.0;
 /// Pixels from a note's edge that grab the edge instead of the body.
@@ -557,16 +557,16 @@ impl EditView {
         }
         if let Some(q) = g.qstrip {
             let (y, bh) = (q.y + 4.0, q.h - 8.0);
-            let mut x = q.x + 8.0 + 92.0;
-            for (hw, w) in [
-                (Hw::QStrength, 132.0),
-                (Hw::QEnds, 56.0),
-                (Hw::QApply, 92.0),
-                (Hw::QHuman, 132.0),
-                (Hw::HApply, 92.0),
+            let mut x = q.x + 160.0;
+            for (hw, w, gap) in [
+                (Hw::QStrength, 132.0, 6.0),
+                (Hw::QEnds, 56.0, 6.0),
+                (Hw::QApply, 92.0, 96.0),
+                (Hw::QHuman, 132.0, 6.0),
+                (Hw::HApply, 104.0, 6.0),
             ] {
                 v.push((hw, R::new(x, y, w, bh)));
-                x += w + 6.0;
+                x += w + gap;
             }
         }
         v
@@ -991,9 +991,21 @@ impl EditView {
                 true
             }
             MouseEv::Move => {
-                let old = self.hover;
+                let item = |h: Option<(f32, f32)>| {
+                    h.and_then(|(x, y)| {
+                        self.geo
+                            .items
+                            .iter()
+                            .find(|(_, r)| r.contains(x, y))
+                            .map(|i| i.0)
+                    })
+                };
+                let old = item(self.hover);
                 self.hover = Some((x, y));
-                old.is_none()
+                if item(self.hover) != old {
+                    out.push(Action::Redraw);
+                }
+                true
             }
             MouseEv::Leave => {
                 self.hover = None;

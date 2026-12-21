@@ -202,8 +202,15 @@ impl EditView {
                 true
             }
             MouseEv::Move => {
+                let item = |h: Option<(f32, f32)>| {
+                    h.and_then(|(x, y)| g.items.iter().find(|(_, r)| r.contains(x, y)).map(|i| i.0))
+                };
+                let old = item(self.hover);
                 self.hover = Some((x, y));
-                false
+                if item(self.hover) != old {
+                    out.push(Action::Redraw);
+                }
+                true
             }
             MouseEv::Leave => {
                 self.hover = None;

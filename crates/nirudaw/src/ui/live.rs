@@ -386,19 +386,20 @@ impl LiveView {
         let row = |c: &mut Canvas, y: f32, k: &str, v: &str, s: f32| {
             c.text_spaced(
                 Face::Sans,
-                s * 0.55,
+                (s * 0.55).min(24.0),
                 x,
-                y + s * 0.3,
+                y + s * 0.5,
                 Align::Left,
                 dim,
                 1.0,
                 k,
                 1.5,
             );
-            bold(c, s, x + w, y, Align::Right, fg, v);
+            let (vs, vt) = fit_text(c, Face::Sans, s, 12.0, w * 0.64, v);
+            bold(c, vs, x + w, y + (s - vs) * 0.6, Align::Right, fg, &vt);
         };
         // Four rows fill what is left (the mirror line at the bottom).
-        let s = ((side.bottom() - y - 34.0) / 4.0 / 1.2).clamp(14.0, 56.0);
+        let s = ((side.bottom() - y - 34.0) / 4.0 / 1.2).clamp(14.0, 84.0);
         if let Some(p) = part {
             let bars = |b: f64| tm.bar_of(b + 1e-9).0;
             let total = (bars(p.end - 1e-6) - bars(p.start) + 1).max(1);
@@ -424,7 +425,7 @@ impl LiveView {
         };
         row(c, y, "TEMPO", &tempo, s);
         y += s * 1.2;
-        let ss = s * 0.75;
+        let ss = (s * 0.75).min(34.0);
         let cpu = format!("CPU {:.0}%", st.cpu * 100.0);
         let xr = format!("XRUN {}", st.xruns);
         let cpu_col = if st.cpu > 0.8 { RED } else { fg };
