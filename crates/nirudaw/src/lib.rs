@@ -1,9 +1,20 @@
 //! NIRUDAW: the lean DAW of the NIRUX audio suite. See docs/NIRUDAW-DESIGN.md.
+pub mod control;
+pub mod controllers;
+pub mod devices;
 pub mod engine;
+pub mod export;
+pub mod ipc;
+pub mod midiedit;
+pub mod mirror;
 pub mod model;
 pub mod ops;
 pub mod plugins;
+pub mod project;
+pub mod rpp;
+pub mod scales;
 pub mod tempo;
+pub mod ui;
 
 /// Counts heap allocations per thread in tests, to prove the audio
 /// thread allocates nothing.

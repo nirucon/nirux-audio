@@ -1,0 +1,465 @@
+//! The engine <-> UI protocol: a 4-byte little-endian length and a JSON
+//! object per message, over the Unix socket
+//! `$XDG_RUNTIME_DIR/nirudaw/engine.sock`. See docs/NIRUDAW-DESIGN.md, 2.
+use crate::model::Project;
+use crate::ops::Op;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::io::{Read, Write};
+use std::path::PathBuf;
+
+/// Messages larger than this are refused (a project with its notes is
+/// far smaller).
+pub const MAX_MESSAGE: usize = 256 << 20;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransportCmd {
+    Play,
+    Stop,
+    /// Play when stopped, stop when playing.
+    Toggle,
+    /// Start recording at the play position (count-in first).
+    Record,
+    /// Stop recording, keep playing.
+    StopRecord,
+    /// Stop recording and throw the take away, then record again
+    /// (REAPER's E).
+    Retake,
+    Locate {
+        beat: f64,
+    },
+    Start,
+    End,
+    /// Move the play position by bars (or seconds in free time).
+    Nudge {
+        by: f64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveCmd {
+    /// The Live view is showing (parts hold and change by their rules).
+    Mode {
+        on: bool,
+    },
+    /// Go to part `index`.
+    Go {
+        index: usize,
+    },
+    Next,
+    Prev,
+    /// Turn the current part's hold on or off.
+    Hold,
+    /// Live recording (every track and the master) on or off.
+    Record {
+        on: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportWhat {
+    Mix,
+    /// The loop range (or the selected part, given as `range`).
+    Region,
+    Stems,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportFormat {
+    Wav24,
+    Wav32f,
+    Flac24,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExportSpec {
+    pub what: ExportWhat,
+    pub format: ExportFormat,
+    /// Beats (start, end); None: the whole project.
+    #[serde(default)]
+    pub range: Option<(f64, f64)>,
+    /// Integrated loudness target (LUFS); None: as it is.
+    #[serde(default)]
+    pub normalize: Option<f32>,
+    /// Let reverbs and delays ring out after the end.
+    #[serde(default = "yes")]
+    pub tail: bool,
+    /// Where to write (default: the project's export/ folder).
+    #[serde(default)]
+    pub dir: Option<PathBuf>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// An audio device the engine can open.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DeviceInfo {
+    /// The profile key: a JACK client name of physical ports, an ALSA PCM
+    /// name, or "null".
+    pub id: String,
+    pub name: String,
+    /// "jack", "alsa" or "null".
+    pub backend: String,
+    pub inputs: u32,
+    pub outputs: u32,
+    #[serde(default)]
+    pub bluetooth: bool,
+}
+
+/// How to open a device (the profile fills in what is not given).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DeviceChoice {
+    pub id: String,
+    #[serde(default)]
+    pub rate: Option<u32>,
+    #[serde(default)]
+    pub buffer: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProjectInfo {
+    pub name: String,
+    pub dir: PathBuf,
+    /// Seconds since the epoch of the last save.
+    pub modified: u64,
+    /// An autosave newer than the saved project is there.
+    pub autosave: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Template {
+    Empty,
+    SynthAndAudio,
+    Ensamverk,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MirrorCmd {
+    /// Announce this engine on the network (leader).
+    Lead { on: bool },
+    /// Follow the leader at this address ("host:port"), None: stop.
+    Follow { addr: Option<String> },
+    /// The follower becomes independent at once (keeps playing).
+    TakeOver,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum ToEngine {
+    Hello {
+        version: String,
+        pid: u32,
+    },
+    Op {
+        op: Op,
+    },
+    Undo,
+    Redo,
+    Transport {
+        cmd: TransportCmd,
+    },
+    Live {
+        cmd: LiveCmd,
+    },
+    /// The selected track (it gets the MIDI input when nothing is armed).
+    Select {
+        track: Option<u32>,
+    },
+    Panic,
+    /// Open (or raise) a plugin's own editor window.
+    OpenEditor {
+        slot: u32,
+    },
+    /// Make a clip of the last MIDI phrase played (always capture).
+    CaptureMidi,
+    /// A MIDI message from the UI's keyboard.
+    Midi {
+        data: [u8; 3],
+    },
+    /// Latch automation: a parameter is held by a hand (on) or let go.
+    Touch {
+        slot: u32,
+        param: String,
+        on: bool,
+    },
+    /// Automation recording (latch) on or off.
+    AutoWrite {
+        on: bool,
+    },
+    Save,
+    SaveAs {
+        name: String,
+    },
+    Open {
+        dir: PathBuf,
+        /// Open the autosave instead of the saved project.
+        #[serde(default)]
+        autosave: bool,
+    },
+    New {
+        name: String,
+        template: Template,
+    },
+    ListProjects,
+    /// Import an audio file onto a track at a beat.
+    Import {
+        path: PathBuf,
+        track: u32,
+        beat: f64,
+    },
+    Export {
+        spec: ExportSpec,
+    },
+    ExportRpp,
+    Devices,
+    OpenDevice {
+        choice: DeviceChoice,
+    },
+    /// Loopback round trip: a click on output channel `out`, captured on
+    /// input `input`.
+    MeasureLatency {
+        out: u32,
+        input: u32,
+    },
+    /// The cue (headphone) outputs: a pair of device output channels.
+    SetCue {
+        channels: Option<(u32, u32)>,
+    },
+    /// MIDI learn: the next controller moved is bound to `action`
+    /// (None: cancel).
+    Learn {
+        action: Option<String>,
+    },
+    Mirror {
+        cmd: MirrorCmd,
+    },
+    /// The UI leaves; `quit`: the engine saves its autosave and stops.
+    Bye {
+        quit: bool,
+    },
+}
+
+/// Meters of one track (linear peaks since the last status).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TrackMeter {
+    pub id: u32,
+    pub l: f32,
+    pub r: f32,
+    /// The input (armed and monitored tracks).
+    pub input: f32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Status {
+    pub beat: f64,
+    pub sample: i64,
+    pub playing: bool,
+    pub recording: bool,
+    pub counting_in: bool,
+    /// Live: the part playing (index, -1 none), the next one, and the
+    /// beat the change happens at.
+    pub part: i64,
+    pub next_part: i64,
+    pub change_at: Option<f64>,
+    pub live: bool,
+    pub live_recording: bool,
+    pub auto_write: bool,
+    /// DSP load 0..1 and xruns since the device opened.
+    pub cpu: f32,
+    pub xruns: u64,
+    pub meters: Vec<TrackMeter>,
+    pub master: [f32; 2],
+    pub true_peak: f32,
+    pub lufs_m: f32,
+    pub lufs_s: f32,
+    pub lufs_i: f32,
+    pub reduction: f32,
+    /// MIDI input activity counter.
+    pub midi_in: u64,
+    /// "UMC1820 48 kHz 256", or why there is no sound.
+    pub device: String,
+    pub rate: u32,
+    pub buffer: u32,
+    /// Bluetooth output: recording will not line up.
+    pub bluetooth: bool,
+    /// "", "LEADING 1", "FOLLOWING othala +0.3 ms", "LEADER LOST", ...
+    pub mirror: String,
+    /// What MIDI learn waits for ("" when off).
+    pub learning: String,
+    /// Seconds recorded so far in the current take.
+    pub rec_seconds: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum FromEngine {
+    /// The whole project (on connect, after undo, redo, open, new).
+    Project {
+        project: Project,
+        dir: PathBuf,
+        version: u64,
+        can_undo: bool,
+        can_redo: bool,
+        dirty: bool,
+    },
+    /// An Op the engine applied (apply it to the copy).
+    Applied {
+        op: Op,
+        version: u64,
+        can_undo: bool,
+        can_redo: bool,
+    },
+    Status {
+        status: Status,
+    },
+    Devices {
+        list: Vec<DeviceInfo>,
+        current: Option<DeviceInfo>,
+        /// No device was ever chosen: show the first-start chooser.
+        first_start: bool,
+    },
+    Projects {
+        list: Vec<ProjectInfo>,
+    },
+    Progress {
+        what: String,
+        /// 0..1, 1 = done.
+        done: f32,
+    },
+    /// A line for the status bar ("error" lines are shown in red).
+    Message {
+        text: String,
+        #[serde(default)]
+        error: bool,
+    },
+    /// A media file changed (recorded, imported): its overview is new.
+    Media {
+        file: String,
+    },
+}
+
+/// Write one message.
+pub fn send<T: Serialize>(w: &mut impl Write, msg: &T) -> std::io::Result<()> {
+    let body = serde_json::to_vec(msg).map_err(std::io::Error::other)?;
+    let mut frame = Vec::with_capacity(body.len() + 4);
+    frame.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    frame.extend_from_slice(&body);
+    w.write_all(&frame)?;
+    w.flush()
+}
+
+/// Read one message (blocking).
+pub fn recv<T: DeserializeOwned>(r: &mut impl Read) -> std::io::Result<T> {
+    let mut len = [0u8; 4];
+    r.read_exact(&mut len)?;
+    let n = u32::from_le_bytes(len) as usize;
+    if n > MAX_MESSAGE {
+        return Err(std::io::Error::other("message too large"));
+    }
+    let mut body = vec![0u8; n];
+    r.read_exact(&mut body)?;
+    serde_json::from_slice(&body).map_err(std::io::Error::other)
+}
+
+/// Collects bytes from a non-blocking socket into whole messages.
+#[derive(Default)]
+pub struct Framer {
+    buf: Vec<u8>,
+}
+
+impl Framer {
+    /// Read what is there (non-blocking); Err when the peer is gone.
+    pub fn fill(&mut self, r: &mut impl Read) -> std::io::Result<()> {
+        let mut tmp = [0u8; 65536];
+        loop {
+            match r.read(&mut tmp) {
+                Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+                Ok(n) => self.buf.extend_from_slice(&tmp[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// The next whole message, if one has arrived.
+    pub fn next<T: DeserializeOwned>(&mut self) -> Option<std::io::Result<T>> {
+        if self.buf.len() < 4 {
+            return None;
+        }
+        let n = u32::from_le_bytes([self.buf[0], self.buf[1], self.buf[2], self.buf[3]]) as usize;
+        if n > MAX_MESSAGE {
+            return Some(Err(std::io::Error::other("message too large")));
+        }
+        if self.buf.len() < 4 + n {
+            return None;
+        }
+        let msg = serde_json::from_slice(&self.buf[4..4 + n]).map_err(std::io::Error::other);
+        self.buf.drain(..4 + n);
+        Some(msg)
+    }
+}
+
+/// The engine's socket path (its folder is made 0700).
+pub fn socket_path() -> PathBuf {
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("nirudaw-{}", unsafe { libc::getuid() }))
+        });
+    let dir = base.join("nirudaw");
+    let _ = std::fs::create_dir_all(&dir);
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    match std::env::var_os("NIRUDAW_SOCKET") {
+        Some(p) => PathBuf::from(p),
+        None => dir.join("engine.sock"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_frame_and_unframe() {
+        let mut wire = Vec::new();
+        send(&mut wire, &ToEngine::Undo).unwrap();
+        send(
+            &mut wire,
+            &ToEngine::Transport {
+                cmd: TransportCmd::Locate { beat: 4.5 },
+            },
+        )
+        .unwrap();
+        let mut f = Framer::default();
+        // Arrives in two pieces.
+        let (a, b) = wire.split_at(7);
+        f.fill(&mut std::io::Cursor::new(a.to_vec())).ok();
+        let first: ToEngine = f.next().unwrap().unwrap();
+        assert_eq!(first, ToEngine::Undo);
+        assert!(f.next::<ToEngine>().is_none());
+        f.fill(&mut std::io::Cursor::new(b.to_vec())).ok();
+        let second: ToEngine = f.next().unwrap().unwrap();
+        assert_eq!(
+            second,
+            ToEngine::Transport {
+                cmd: TransportCmd::Locate { beat: 4.5 }
+            }
+        );
+        let st = FromEngine::Status {
+            status: Status::default(),
+        };
+        let mut w = Vec::new();
+        send(&mut w, &st).unwrap();
+        let back: FromEngine = recv(&mut std::io::Cursor::new(w)).unwrap();
+        assert_eq!(back, st);
+    }
+}
