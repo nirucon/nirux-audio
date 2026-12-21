@@ -113,6 +113,8 @@ pub struct Entry {
     pub note_input: bool,
     pub params: &'static [ParamInfo],
     pub description: &'static str,
+    /// The plugin's CLAP id (the same plugin in a CLAP host, REAPER).
+    pub clap_id: &'static str,
     new_shared: fn() -> Arc<Shared>,
     make: fn(&'static Entry, Arc<Shared>, f32, usize) -> Box<dyn Slot>,
     save: fn(&Shared) -> String,
@@ -207,6 +209,7 @@ fn entry<P: Plugin>() -> Entry {
         note_input: niruaudio::plugin::note_input::<P>(),
         params: P::params(),
         description: P::info().description,
+        clap_id: P::info().clap_id,
         new_shared: new_shared::<P>,
         make: make::<P>,
         save: |s| save_state::<P>(s),
