@@ -1,3 +1,2553 @@
 //! The engine process: the control thread, the socket server, the audio
 //! device, recording, autosave (docs/NIRUDAW-DESIGN.md, 2). (Owner: the
 //! engine-server work.)
+//!
+//! One engine per user (a lock next to the socket). The control thread
+//! polls the listening socket, the clients and a timer (33 ms while
+//! something moves, 200 ms idle): it owns the project, the undo history
+//! and the `Host`; the audio thread is the device callback running the
+//! `Rt` (through `niruio::multi`). Every applied Op is broadcast to every
+//! client and handed to the observers (`Notice`, the hook for mirroring).
+//!
+//! Environment: `NIRUDAW_AUDIO` (null, alsa, jack, auto), `NIRUDAW_LIBJACK`,
+//! `NIRUDAW_MIDI` (all, auto, none or a port: overrides settings.json),
+//! `NIRUDAW_CLOCK` (off overrides settings.json), `NIRUDAW_UI_CMD` (the
+//! UI started again after a crash, through `sh -c`; else this program
+//! without arguments), `NIRUDAW_NO_RESPAWN=1`, `NIRUDAW_IDLE_EXIT`
+//! (seconds without a UI and not playing before the engine saves and
+//! exits; 600), `NIRUDAW_AUTOSAVE` (seconds after the first unsaved
+//! change; 60), plus `NIRUDAW_SOCKET`, `NIRUDAW_HOME`, `NIRUDAW_CONFIG`.
+use crate::controllers::{fader_db, knob_pan, Action, Controllers, Hit};
+use crate::devices::{self, Measurer, Profile, Profiles, Settings};
+use crate::engine::dsp::integrated;
+use crate::engine::host::{pair, Host};
+use crate::engine::media::{Media, StreamWriter};
+use crate::engine::queue::{queue, Rx, Tx};
+use crate::engine::rt::{Cmd, Event, RecordSet, Rt};
+use crate::ipc::*;
+use crate::model::*;
+use crate::ops::{History, Op, TrackField};
+use crate::plugins::EditorHandle;
+use crate::project;
+use crate::tempo::TempoMap;
+use niruio::multi::{MultiDevice, MultiOptions, MultiOutput, MultiSource};
+use std::collections::{HashMap, VecDeque};
+use std::io::Write;
+use std::os::unix::io::AsRawFd;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+/// What the engine tells its observers (the hook for mirroring, see
+/// `observers`).
+pub enum Notice<'a> {
+    /// An Op was applied (version after it).
+    Applied(&'a Op, u64),
+    /// The whole project changed (open, new, undo, redo).
+    Project(&'a Project, u64),
+    /// A transport command, with the play position (samples) after it.
+    Transport(TransportCmd, i64),
+    /// A Live command.
+    Live(LiveCmd),
+}
+
+/// Something that follows the engine (a mirror leader).
+pub type Observer = Box<dyn FnMut(&Notice)>;
+
+/// The observers the engine starts with. The mirror (docs 11) plugs in
+/// here: `vec![crate::mirror::observer()]` or the like.
+fn observers() -> Vec<Observer> {
+    Vec::new()
+}
+
+fn env_secs(name: &str, default: u64) -> Duration {
+    Duration::from_secs_f64(
+        std::env::var(name)
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(default as f64),
+    )
+}
+
+// ---------------------------------------------------------------- the audio side
+
+/// A latency measurement on its way to the audio thread and back.
+pub struct Measure {
+    m: Measurer,
+    /// 0 main L, 1 main R, 2 cue L.
+    out: usize,
+    input: usize,
+}
+
+/// The device callback: the engine's `Rt`, and a latency measurement when
+/// one runs (it then owns the outputs).
+struct EngineSource {
+    rt: Rt,
+    meas: Rx<Box<Measure>>,
+    back: Tx<Box<Measure>>,
+    cur: Option<Box<Measure>>,
+}
+
+impl MultiSource for EngineSource {
+    fn render(&mut self, inputs: &[&[f32]], outputs: [&mut [f32]; 4]) {
+        let [a, b, c, d] = outputs;
+        self.rt
+            .process(inputs, [&mut *a, &mut *b, &mut *c, &mut *d]);
+        if self.cur.is_none() {
+            self.cur = self.meas.pop();
+        }
+        let Some(m) = self.cur.as_mut() else { return };
+        let input: &[f32] = inputs.get(m.input).copied().unwrap_or(&[]);
+        for o in [&mut *a, &mut *b, &mut *c, &mut *d] {
+            o.fill(0.0);
+        }
+        let out: &mut [f32] = match m.out {
+            0 => a,
+            1 => b,
+            _ => c,
+        };
+        if m.m.process(input, out) {
+            if let Some(m) = self.cur.take() {
+                if let Err(m) = self.back.push(m) {
+                    std::mem::forget(m);
+                }
+            }
+        }
+    }
+}
+
+struct Audio {
+    out: Option<MultiOutput>,
+    meas_tx: Tx<Box<Measure>>,
+    meas_back: Rx<Box<Measure>>,
+    /// "UMC1820 48 kHz 256", or why there is no sound.
+    line: String,
+    device: Option<MultiDevice>,
+    profile: Option<Profile>,
+    /// A measurement runs: (device output, the cue pair to restore).
+    measuring: Option<(u32, Option<(u32, u32)>)>,
+}
+
+impl Audio {
+    fn none(line: String) -> (Audio, Tx<Box<Measure>>, Rx<Box<Measure>>) {
+        let (meas_tx, meas_rx) = queue::<Box<Measure>>(2);
+        let (back_tx, meas_back) = queue::<Box<Measure>>(2);
+        (
+            Audio {
+                out: None,
+                meas_tx,
+                meas_back,
+                line,
+                device: None,
+                profile: None,
+                measuring: None,
+            },
+            back_tx,
+            meas_rx,
+        )
+    }
+
+    fn rate(&self) -> u32 {
+        self.out.as_ref().map(|o| o.rate()).unwrap_or(48_000)
+    }
+
+    /// The round trip recorded audio is moved earlier by: the measured
+    /// one, else what the device reports (nothing for the null device).
+    fn round_trip(&self) -> i64 {
+        if let Some(l) = self.profile.as_ref().and_then(|p| p.latency) {
+            return l as i64;
+        }
+        match &self.out {
+            Some(o) if o.backend() != niruio::audio::Backend::Null => {
+                (o.input_latency() + o.output_latency()) as i64
+            }
+            _ => 0,
+        }
+    }
+
+    fn out_latency(&self) -> i64 {
+        match &self.out {
+            Some(o) if o.backend() != niruio::audio::Backend::Null => o.output_latency() as i64,
+            _ => 0,
+        }
+    }
+}
+
+// ---------------------------------------------------------------- recording
+
+struct Recording {
+    /// (track id, writer, relative file name).
+    writers: Vec<(u32, StreamWriter, String)>,
+    /// Armed instrument tracks.
+    midi_tracks: Vec<u32>,
+    /// (timeline sample, message, loop pass).
+    events: Vec<(i64, [u8; 3], usize)>,
+    start: i64,
+    started: bool,
+    looped: Vec<u64>,
+    loop_range: Option<(i64, i64)>,
+    punch: Option<(f64, f64)>,
+    stopping: bool,
+    retake: bool,
+    begun: Instant,
+}
+
+struct LiveRec {
+    dir: PathBuf,
+    writers: Vec<StreamWriter>,
+}
+
+// ---------------------------------------------------------------- clients
+
+struct Client {
+    s: UnixStream,
+    f: Framer,
+    out: Vec<u8>,
+    id: u64,
+    hello: bool,
+    bye: bool,
+    dead: bool,
+}
+
+impl Client {
+    fn push(&mut self, frame: &[u8]) {
+        if self.out.len() > (512 << 20) {
+            // A client that reads nothing any more.
+            self.dead = true;
+            return;
+        }
+        self.out.extend_from_slice(frame);
+        self.flush();
+    }
+
+    fn flush(&mut self) {
+        while !self.out.is_empty() {
+            match self.s.write(&self.out) {
+                Ok(0) => {
+                    self.dead = true;
+                    return;
+                }
+                Ok(n) => {
+                    self.out.drain(..n);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => {
+                    self.dead = true;
+                    return;
+                }
+            }
+        }
+    }
+}
+
+fn frame<T: serde::Serialize>(msg: &T) -> Vec<u8> {
+    let mut v = Vec::new();
+    let _ = send(&mut v, msg);
+    v
+}
+
+// ---------------------------------------------------------------- MIDI capture
+
+/// One MIDI message kept for "always capture".
+#[derive(Clone, Copy)]
+struct Played {
+    t_ns: u64,
+    sample: i64,
+    playing: bool,
+    data: [u8; 3],
+}
+
+const CAPTURE_KEEP_NS: u64 = 600_000_000_000;
+const PHRASE_GAP_NS: u64 = 4_000_000_000;
+
+fn mono_ns() -> u64 {
+    niruio::sync::now_ns().max(0) as u64
+}
+
+/// Notes and controller lanes from timed messages: (beat from the clip
+/// start, message); notes still held end at `len`.
+pub fn midi_take(events: &[(f64, [u8; 3])], len: f64) -> MidiTake {
+    let mut take = MidiTake::default();
+    let mut on: HashMap<(u8, u8), (f64, u8)> = HashMap::new();
+    for &(b, d) in events {
+        let b = b.clamp(0.0, len);
+        let (st, ch) = (d[0] & 0xF0, d[0] & 0x0F);
+        match st {
+            0x90 if d[2] > 0 => {
+                if let Some((s, v)) = on.remove(&(ch, d[1])) {
+                    take.notes.push(Note(s, (b - s).max(1e-3), d[1], v, ch));
+                }
+                on.insert((ch, d[1]), (b, d[2]));
+            }
+            0x80 | 0x90 => {
+                if let Some((s, v)) = on.remove(&(ch, d[1])) {
+                    take.notes.push(Note(s, (b - s).max(1e-3), d[1], v, ch));
+                }
+            }
+            0xB0 => take.lane_mut(d[1]).points.push((b, d[2] as f32 / 127.0)),
+            0xE0 => {
+                let v = ((d[2] as i32) << 7 | d[1] as i32) - 8192;
+                take.lane_mut(CC_PITCHBEND)
+                    .points
+                    .push((b, v as f32 / 8192.0));
+            }
+            0xD0 => take
+                .lane_mut(CC_PRESSURE)
+                .points
+                .push((b, d[1] as f32 / 127.0)),
+            _ => {}
+        }
+    }
+    for ((ch, key), (s, v)) in on {
+        take.notes.push(Note(s, (len - s).max(1e-3), key, v, ch));
+    }
+    take.sort();
+    take
+}
+
+// ---------------------------------------------------------------- the engine
+
+struct Clock {
+    sync: niruio::sync::Sync,
+    out: niruio::clockout::ClockOut,
+}
+
+/// The engine: everything the control thread owns.
+pub struct Engine {
+    pub project: Project,
+    pub dir: PathBuf,
+    history: History,
+    version: u64,
+    dirty: bool,
+    changed_at: Option<Instant>,
+    autosaved: u64,
+    host: Host,
+    audio: Audio,
+    profiles: Profiles,
+    settings: Settings,
+    midi_in: Option<niruio::midi::MidiIn>,
+    port_names: Vec<String>,
+    port_gen: u64,
+    controllers: Controllers,
+    clients: Vec<Client>,
+    next_client: u64,
+    main_ui: Option<u64>,
+    selected: Option<u32>,
+    rec: Option<Recording>,
+    live_rec: Option<LiveRec>,
+    capture: VecDeque<Played>,
+    hops: Vec<f64>,
+    lufs_i: f32,
+    hops_seen: usize,
+    last_status: Status,
+    last_status_at: Instant,
+    pending_states: HashMap<u32, (String, Instant)>,
+    last_state_poll: Instant,
+    last_full_poll: Instant,
+    generations: HashMap<u32, u64>,
+    editors: HashMap<u32, EditorHandle>,
+    clock: Option<Clock>,
+    respawns: VecDeque<Instant>,
+    respawn_at: Option<Instant>,
+    children: Vec<std::process::Child>,
+    idle_since: Instant,
+    need_sync: bool,
+    workers: Vec<mpsc::Receiver<FromEngine>>,
+    observers: Vec<Observer>,
+    trims: (f32, f32),
+    quit: bool,
+}
+
+impl Engine {
+    /// An engine for `project` in `dir`, with its audio device (the last
+    /// one used, else the first that opens; nothing remembered yet is the
+    /// first start).
+    pub fn new(project: Project, dir: PathBuf) -> Engine {
+        let (audio, _, _) = Audio::none("starting".into());
+        let (host, _rt) = pair(48_000.0, None);
+        let settings = Settings::load();
+        let mut e = Engine {
+            project,
+            dir,
+            history: History::default(),
+            version: 1,
+            dirty: false,
+            changed_at: None,
+            autosaved: 0,
+            host,
+            audio,
+            profiles: Profiles::load(),
+            settings,
+            midi_in: None,
+            port_names: Vec::new(),
+            port_gen: u64::MAX,
+            controllers: Controllers::load(),
+            clients: Vec::new(),
+            next_client: 1,
+            main_ui: None,
+            selected: None,
+            rec: None,
+            live_rec: None,
+            capture: VecDeque::new(),
+            hops: Vec::new(),
+            lufs_i: -144.0,
+            hops_seen: 0,
+            last_status: Status::default(),
+            last_status_at: Instant::now(),
+            pending_states: HashMap::new(),
+            last_state_poll: Instant::now(),
+            last_full_poll: Instant::now(),
+            generations: HashMap::new(),
+            editors: HashMap::new(),
+            clock: None,
+            respawns: VecDeque::new(),
+            respawn_at: None,
+            children: Vec::new(),
+            idle_since: Instant::now(),
+            need_sync: false,
+            workers: Vec::new(),
+            observers: observers(),
+            trims: (1.0, 1.0),
+            quit: false,
+        };
+        let last = e.profiles.last.clone();
+        e.open_audio(last.map(|id| DeviceChoice {
+            id,
+            rate: None,
+            buffer: None,
+        }));
+        e.start_clock();
+        e
+    }
+
+    /// Add an observer (a mirror).
+    pub fn observe(&mut self, o: Observer) {
+        self.observers.push(o);
+    }
+
+    fn notify(&mut self, n: Notice) {
+        for o in self.observers.iter_mut() {
+            o(&n);
+        }
+    }
+
+    fn tempo(&self) -> TempoMap {
+        TempoMap::new(&self.project.time, self.host.rate as u32)
+    }
+
+    fn pos(&self) -> i64 {
+        self.host.status.pos.load(Ordering::Relaxed)
+    }
+
+    fn playing(&self) -> bool {
+        self.host.status.playing.load(Ordering::Relaxed)
+    }
+
+    // ------------------------------------------------------------ audio
+
+    /// Open a device (None: the default), with a new audio thread. The
+    /// plugins keep their states; MIDI input opens again.
+    fn open_audio(&mut self, choice: Option<DeviceChoice>) {
+        self.flush_states();
+        if let Some(r) = self.rec.as_mut() {
+            r.stopping = true;
+        }
+        self.audio.out = None;
+        self.host.collect();
+        self.finish_records(true);
+        self.midi_in = None;
+        let list = devices::list();
+        let want = choice.as_ref().map(|c| c.id.clone());
+        let dev = want
+            .as_deref()
+            .and_then(|id| list.iter().find(|d| d.id == id))
+            .or_else(|| list.first())
+            .cloned();
+        let mut profile = dev.as_ref().map(|d| self.profiles.profile(d));
+        if let (Some(p), Some(c)) = (profile.as_mut(), choice.as_ref()) {
+            if let Some(r) = c.rate {
+                p.rate = r;
+            }
+            if let Some(b) = c.buffer {
+                p.buffer = b;
+            }
+        }
+        let mut why = String::new();
+        if want.is_some() && dev.as_ref().map(|d| &d.id) != want.as_ref() {
+            why = format!("{} is not there; ", want.unwrap_or_default());
+        }
+        let mut opts = MultiOptions {
+            backend: dev
+                .as_ref()
+                .map(|d| d.backend)
+                .unwrap_or(niruio::audio::Backend::Null),
+            client_name: "NIRUDAW".into(),
+            device: dev.as_ref().map(|d| d.id.clone()),
+            rate: profile.as_ref().map(|p| p.rate).unwrap_or(48_000),
+            buffer_frames: profile.as_ref().map(|p| p.buffer),
+            cue: profile.as_ref().and_then(|p| p.cue),
+            jack_lib: devices::jack_lib_from_env(),
+        };
+        let mut rate = opts.rate;
+        let mut opened = None;
+        for attempt in 0..3 {
+            let (out, host) = self.open_with(&opts, rate);
+            match out {
+                Ok(o) if o.rate() != rate && attempt == 0 => {
+                    // JACK runs at the server's rate: start over at it.
+                    rate = o.rate();
+                    drop(o);
+                    continue;
+                }
+                Ok(o) => {
+                    opened = Some((o, host));
+                    break;
+                }
+                Err(e) => {
+                    why.push_str(&e);
+                    if opts.backend == niruio::audio::Backend::Null {
+                        break;
+                    }
+                    opts.backend = niruio::audio::Backend::Null;
+                    opts.device = None;
+                    rate = 48_000;
+                    why.push_str("; ");
+                }
+            }
+        }
+        let (meas_tx, meas_back);
+        match opened {
+            Some((out, (host, tx, back))) => {
+                self.host = host;
+                meas_tx = tx;
+                meas_back = back;
+                let line = format!(
+                    "{} {} kHz {}{}",
+                    dev.as_ref()
+                        .filter(|d| out.backend() != niruio::audio::Backend::Null
+                            || d.backend == niruio::audio::Backend::Null)
+                        .map(|d| d.name.clone())
+                        .unwrap_or_else(|| out.backend_name().to_string()),
+                    out.rate() as f32 / 1000.0,
+                    out.buffer_frames(),
+                    if why.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", why.trim_end_matches("; "))
+                    }
+                );
+                self.audio.line = line;
+                self.audio.out = Some(out);
+            }
+            None => {
+                let (host, _rt) = pair(48_000.0, None);
+                self.host = host;
+                let (a, _, _) = Audio::none(format!("no sound: {why}"));
+                meas_tx = a.meas_tx;
+                meas_back = a.meas_back;
+                self.audio.line = format!("no sound: {why}");
+                self.audio.out = None;
+            }
+        }
+        self.audio.meas_tx = meas_tx;
+        self.audio.meas_back = meas_back;
+        self.audio.device = dev;
+        self.audio.profile = profile;
+        self.audio.measuring = None;
+        self.generations.clear();
+        self.host.sync(&self.project, &self.dir);
+        self.need_sync = false;
+        self.port_gen = u64::MAX;
+        self.send_input_track();
+        self.host.send(Cmd::Trims(self.trims.0, self.trims.1));
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn open_with(
+        &mut self,
+        opts: &MultiOptions,
+        rate: u32,
+    ) -> (
+        Result<MultiOutput, String>,
+        (Host, Tx<Box<Measure>>, Rx<Box<Measure>>),
+    ) {
+        self.midi_in = None;
+        let mut reader = None;
+        let midi_sel =
+            std::env::var("NIRUDAW_MIDI").unwrap_or_else(|_| self.settings.midi_in.clone());
+        if midi_sel != "none" {
+            if let Ok(mut m) = niruio::midi::MidiIn::open("NIRUDAW") {
+                m.select(niruio::midi::Selection::from_text(&midi_sel));
+                reader = m.take_reader();
+                self.midi_in = Some(m);
+            }
+        }
+        let (host, rt) = pair(rate as f32, reader);
+        let (meas_tx, meas_rx) = queue::<Box<Measure>>(2);
+        let (back_tx, meas_back) = queue::<Box<Measure>>(2);
+        let src = EngineSource {
+            rt,
+            meas: meas_rx,
+            back: back_tx,
+            cur: None,
+        };
+        let o = MultiOptions {
+            rate,
+            ..opts.clone()
+        };
+        (
+            MultiOutput::open(&o, Box::new(src)),
+            (host, meas_tx, meas_back),
+        )
+    }
+
+    fn device_list_msg(&self, list: Vec<MultiDevice>) -> FromEngine {
+        FromEngine::Devices {
+            list: list.iter().map(devices::info).collect(),
+            current: self.audio.device.as_ref().map(devices::info),
+            first_start: self.profiles.first_start(),
+        }
+    }
+
+    fn remember_profile(&mut self) {
+        if let (Some(d), Some(p)) = (self.audio.device.as_ref(), self.audio.profile.as_ref()) {
+            self.profiles.remember(&d.id, p.clone());
+            if let Err(e) = self.profiles.save() {
+                self.message(&format!("devices.json: {e}"), true);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ messages
+
+    fn broadcast(&mut self, msg: &FromEngine) {
+        let f = frame(msg);
+        for c in self.clients.iter_mut() {
+            c.push(&f);
+        }
+    }
+
+    fn reply(&mut self, client: u64, msg: &FromEngine) {
+        let f = frame(msg);
+        if let Some(c) = self.clients.iter_mut().find(|c| c.id == client) {
+            c.push(&f);
+        }
+    }
+
+    fn message(&mut self, text: &str, error: bool) {
+        if error {
+            eprintln!("nirudaw engine: {text}");
+        }
+        self.broadcast(&FromEngine::Message {
+            text: text.to_string(),
+            error,
+        });
+    }
+
+    fn project_msg(&self) -> FromEngine {
+        FromEngine::Project {
+            project: self.project.clone(),
+            dir: self.dir.clone(),
+            version: self.version,
+            can_undo: self.history.can_undo(),
+            can_redo: self.history.can_redo(),
+            dirty: self.dirty,
+        }
+    }
+
+    fn send_project(&mut self) {
+        let m = self.project_msg();
+        self.broadcast(&m);
+        let (p, v) = (self.project.clone(), self.version);
+        self.notify(Notice::Project(&p, v));
+    }
+
+    fn touch(&mut self) {
+        self.version += 1;
+        if !self.dirty {
+            self.dirty = true;
+            self.changed_at = Some(Instant::now());
+        }
+    }
+
+    // ------------------------------------------------------------ ops
+
+    /// Apply an Op (undo step, broadcast, the engine follows). Errors go
+    /// back to `from` (or everyone).
+    pub fn apply(&mut self, op: Op, from: Option<u64>) -> bool {
+        match self.history.apply(&mut self.project, &op) {
+            Ok(()) => {
+                self.touch();
+                let msg = FromEngine::Applied {
+                    op: op.clone(),
+                    version: self.version,
+                    can_undo: self.history.can_undo(),
+                    can_redo: self.history.can_redo(),
+                };
+                self.broadcast(&msg);
+                let v = self.version;
+                self.notify(Notice::Applied(&op, v));
+                if !matches!(op, Op::SetSlotState { .. }) {
+                    self.need_sync = true;
+                }
+                if matches!(op, Op::SetTime { .. }) {
+                    self.clock_update();
+                }
+                if matches!(
+                    op,
+                    Op::SetTrack {
+                        field: TrackField::Arm(_),
+                        ..
+                    } | Op::RemoveTrack { .. }
+                        | Op::AddTrack { .. }
+                ) {
+                    self.send_input_track();
+                }
+                true
+            }
+            Err(e) => {
+                let m = FromEngine::Message {
+                    text: e.clone(),
+                    error: true,
+                };
+                match from {
+                    Some(c) => self.reply(c, &m),
+                    None => self.broadcast(&m),
+                }
+                false
+            }
+        }
+    }
+
+    fn undo(&mut self, redo: bool) {
+        let what = if redo {
+            self.history.redo(&mut self.project)
+        } else {
+            self.history.undo(&mut self.project)
+        };
+        match what {
+            Some(w) => {
+                self.touch();
+                self.host.sync(&self.project, &self.dir);
+                self.need_sync = false;
+                self.send_input_track();
+                self.send_project();
+                self.message(
+                    &format!("{} {}", if redo { "Redo:" } else { "Undo:" }, w),
+                    false,
+                );
+            }
+            None => self.message(
+                if redo {
+                    "Nothing to redo"
+                } else {
+                    "Nothing to undo"
+                },
+                false,
+            ),
+        }
+    }
+
+    /// The track that gets MIDI input: armed instruments (the Rt's own
+    /// rule), else the selected one, else the first instrument.
+    fn input_track(&self) -> Option<u32> {
+        let p = &self.project;
+        p.tracks
+            .iter()
+            .find(|t| t.arm && t.kind == TrackKind::Instrument)
+            .or_else(|| {
+                self.selected
+                    .and_then(|id| p.track(id))
+                    .filter(|t| t.kind == TrackKind::Instrument)
+            })
+            .or_else(|| p.tracks.iter().find(|t| t.kind == TrackKind::Instrument))
+            .map(|t| t.id)
+    }
+
+    fn send_input_track(&mut self) {
+        let id = self
+            .selected
+            .and_then(|id| self.project.track(id))
+            .filter(|t| t.kind == TrackKind::Instrument)
+            .map(|t| t.id)
+            .or_else(|| self.input_track())
+            .unwrap_or(0);
+        self.host.send(Cmd::InputTrack(id));
+    }
+
+    // ------------------------------------------------------------ plugin states
+
+    /// Read changed plugin states into the project at once (no undo
+    /// step): before the audio thread is replaced.
+    fn flush_states(&mut self) {
+        for (id, st) in self.host.changed_states() {
+            if let Some(s) = self.project.slot_mut(id) {
+                s.state = st;
+            }
+        }
+        self.pending_states.clear();
+    }
+
+    /// Plugin edits become undo steps when they have been still 700 ms.
+    fn poll_states(&mut self) {
+        let now = Instant::now();
+        if now.duration_since(self.last_state_poll) < Duration::from_millis(300) {
+            return;
+        }
+        self.last_state_poll = now;
+        // Cheap check first: a parameter generation moved, or every 2 s
+        // (strings and data words have no generation).
+        let mut moved = false;
+        for (id, s) in self.host.slots.iter() {
+            let g = s.shared.generation();
+            if self.generations.insert(*id, g) != Some(g) {
+                moved = true;
+            }
+        }
+        if moved || now.duration_since(self.last_full_poll) > Duration::from_secs(2) {
+            self.last_full_poll = now;
+            for (id, st) in self.host.changed_states() {
+                self.pending_states.insert(id, (st, now));
+            }
+        }
+        let ready: Vec<u32> = self
+            .pending_states
+            .iter()
+            .filter(|(_, (_, t))| now.duration_since(*t) >= Duration::from_millis(700))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ready {
+            if let Some((state, _)) = self.pending_states.remove(&id) {
+                if self.project.slot(id).is_some_and(|s| s.state != state) {
+                    self.apply(Op::SetSlotState { id, state }, None);
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ transport
+
+    fn transport(&mut self, cmd: TransportCmd) {
+        let tm = self.tempo();
+        match cmd {
+            TransportCmd::Play => self.play(),
+            TransportCmd::Stop => self.stop(),
+            TransportCmd::Toggle => {
+                if self.playing() {
+                    self.stop()
+                } else {
+                    self.play()
+                }
+            }
+            TransportCmd::Record => self.record(),
+            TransportCmd::StopRecord => self.stop_record(false),
+            TransportCmd::Retake => self.stop_record(true),
+            TransportCmd::Locate { beat } => self.locate(tm.beat_to_sample(beat.max(0.0))),
+            TransportCmd::Start => self.locate(0.0),
+            TransportCmd::End => {
+                let e = self.project.end_beat(&tm);
+                self.locate(tm.beat_to_sample(e));
+            }
+            TransportCmd::Nudge { by } => {
+                let beat = tm.sample_to_beat(self.pos().max(0) as f64);
+                let step = if tm.free { by } else { by * tm.bar_len(beat) };
+                self.locate(tm.beat_to_sample((beat + step).max(0.0)));
+            }
+        }
+        let pos = self.pos();
+        self.notify(Notice::Transport(cmd, pos));
+    }
+
+    fn locate(&mut self, s: f64) {
+        let s = s.round() as i64;
+        self.host.send(Cmd::Locate(s));
+        self.host.status.pos.store(s, Ordering::Relaxed);
+        self.clock_update();
+    }
+
+    fn play(&mut self) {
+        if !self.playing() {
+            self.hops.clear();
+            self.hops_seen = 0;
+            self.lufs_i = -144.0;
+        }
+        self.host.send(Cmd::Play);
+        self.host.status.playing.store(true, Ordering::Relaxed);
+        self.clock_update();
+    }
+
+    fn stop(&mut self) {
+        if let Some(r) = self.rec.as_mut() {
+            r.stopping = true;
+        }
+        self.host.send(Cmd::Stop);
+        self.host.status.playing.store(false, Ordering::Relaxed);
+        self.clock_update();
+    }
+
+    fn record(&mut self) {
+        if self.rec.is_some() {
+            return;
+        }
+        if self.audio.out.is_none() {
+            self.message("No audio device: nothing can record", true);
+            return;
+        }
+        let rate = self.audio.rate();
+        let tm = self.tempo();
+        let p = self.project.clone();
+        let mut set = Box::new(RecordSet {
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            master: None,
+            start: self.pos().max(0),
+            frames: 0,
+        });
+        let mut writers = Vec::new();
+        let stamp = project::stamp();
+        let mut errors = Vec::new();
+        for t in p
+            .tracks
+            .iter()
+            .filter(|t| t.arm && t.kind == TrackKind::Audio)
+        {
+            let chans = if t.stereo() { 2 } else { 1 };
+            let base = project::folder_name(&t.name).replace(' ', "-");
+            let mut rel = format!("media/{base}-{stamp}.wav");
+            let mut k = 2;
+            while self.dir.join(&rel).exists() {
+                rel = format!("media/{base}-{stamp}-{k}.wav");
+                k += 1;
+            }
+            match StreamWriter::create(&self.dir.join(&rel), chans, rate, 10.0) {
+                Ok((w, tap)) => {
+                    set.inputs.push((t.id, tap));
+                    writers.push((t.id, w, rel));
+                }
+                Err(e) => errors.push(e),
+            }
+        }
+        let midi_tracks: Vec<u32> = p
+            .tracks
+            .iter()
+            .filter(|t| t.arm && t.kind == TrackKind::Instrument)
+            .map(|t| t.id)
+            .collect();
+        for e in errors {
+            self.message(&format!("cannot record: {e}"), true);
+        }
+        if writers.is_empty() && midi_tracks.is_empty() {
+            self.message("Arm a track to record", true);
+            return;
+        }
+        let loop_range = p.looping.on.then(|| {
+            (
+                tm.beat_to_sample(p.looping.start).round() as i64,
+                tm.beat_to_sample(p.looping.end).round() as i64,
+            )
+        });
+        let punch =
+            (p.punch.on && p.punch.end > p.punch.start).then_some((p.punch.start, p.punch.end));
+        let start = set.start;
+        self.rec = Some(Recording {
+            writers,
+            midi_tracks,
+            events: Vec::new(),
+            start,
+            started: false,
+            looped: Vec::new(),
+            loop_range,
+            punch,
+            stopping: false,
+            retake: false,
+            begun: Instant::now(),
+        });
+        if !self.playing() {
+            self.hops.clear();
+        }
+        self.host.send(Cmd::Record(set, loop_range.is_some()));
+        self.host.status.playing.store(true, Ordering::Relaxed);
+        self.clock_update();
+    }
+
+    fn stop_record(&mut self, retake: bool) {
+        if let Some(r) = self.rec.as_mut() {
+            r.stopping = true;
+            r.retake = retake;
+            self.host.send(Cmd::StopRecord);
+        } else if retake {
+            self.record();
+        }
+    }
+
+    /// Recordings that came back from the audio thread become clips.
+    fn finish_records(&mut self, force: bool) {
+        let mut live_back = false;
+        let mut rec_back = false;
+        for set in self.host.collect() {
+            if set.master.is_some() {
+                live_back = true;
+            } else {
+                rec_back = true;
+            }
+            drop(set);
+        }
+        if live_back || (force && self.live_rec.is_some()) {
+            if let Some(l) = self.live_rec.take() {
+                let n = l.writers.len();
+                for w in l.writers {
+                    let _ = w.finish();
+                }
+                let d = l
+                    .dir
+                    .strip_prefix(&self.dir)
+                    .unwrap_or(&l.dir)
+                    .to_path_buf();
+                self.message(
+                    &format!("Live recording: {n} files in {}", d.display()),
+                    false,
+                );
+            }
+        }
+        let timed_out = self
+            .rec
+            .as_ref()
+            .is_some_and(|r| r.stopping && r.begun.elapsed() > Duration::from_secs(3600 * 24))
+            || force;
+        if (rec_back || timed_out) && self.rec.as_ref().is_some_and(|r| r.stopping || force) {
+            if let Some(r) = self.rec.take() {
+                let again = r.retake;
+                self.make_clips(r);
+                if again {
+                    self.record();
+                }
+            }
+        }
+    }
+
+    fn make_clips(&mut self, mut r: Recording) {
+        let tm = self.tempo();
+        let d = self.audio.round_trip();
+        let md = self.audio.out_latency();
+        let take_each = self.project.click.loop_takes;
+        let mut ops = Vec::new();
+        let mut files = Vec::new();
+        for (track, w, rel) in std::mem::take(&mut r.writers) {
+            let n = w.finish().unwrap_or(0);
+            if r.retake || n == 0 || !r.started {
+                let _ = std::fs::remove_file(self.dir.join(&rel));
+                continue;
+            }
+            files.push(rel.clone());
+            if let Some(c) = audio_clip(&tm, &rel, n, &r, d, take_each) {
+                ops.push(Op::AddClip { track, clip: c });
+            }
+        }
+        if !r.retake && r.started {
+            for track in &r.midi_tracks {
+                if let Some(c) = midi_clip(&tm, &r, md, take_each) {
+                    ops.push(Op::AddClip {
+                        track: *track,
+                        clip: c,
+                    });
+                }
+            }
+        }
+        for f in files {
+            let _ = crate::engine::media::Peaks::for_file(&self.dir.join(&f));
+            self.broadcast(&FromEngine::Media { file: f });
+        }
+        match ops.len() {
+            0 => {}
+            1 => {
+                let op = ops.pop().unwrap_or(Op::Batch { ops: Vec::new() });
+                self.apply(op, None);
+            }
+            _ => {
+                self.apply(Op::Batch { ops }, None);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ live
+
+    fn live(&mut self, cmd: LiveCmd) {
+        match cmd {
+            LiveCmd::Mode { on } => self.host.send(Cmd::LiveMode(on)),
+            LiveCmd::Go { index } => self.host.send(Cmd::LiveGo(index as i64)),
+            LiveCmd::Next => self.host.send(Cmd::LiveGo(-1)),
+            LiveCmd::Prev => self.host.send(Cmd::LiveGo(-2)),
+            LiveCmd::Hold => {
+                let mut i = self.host.status.live_part.load(Ordering::Relaxed);
+                if i < 0 {
+                    let beat = self.tempo().sample_to_beat(self.pos().max(0) as f64);
+                    i = self
+                        .project
+                        .parts
+                        .iter()
+                        .position(|q| beat >= q.start && beat < q.end)
+                        .map(|i| i as i64)
+                        .unwrap_or(-1);
+                }
+                if i >= 0 {
+                    let mut parts = self.project.parts.clone();
+                    if let Some(q) = parts.get_mut(i as usize) {
+                        q.hold = !q.hold;
+                        self.apply(Op::SetParts { parts }, None);
+                    }
+                }
+            }
+            LiveCmd::Record { on } => {
+                if on {
+                    self.live_record_start();
+                } else {
+                    self.host.send(Cmd::LiveRecordStop);
+                }
+            }
+        }
+        self.notify(Notice::Live(cmd));
+    }
+
+    fn live_record_start(&mut self) {
+        if self.live_rec.is_some() || self.audio.out.is_none() {
+            return;
+        }
+        let rate = self.audio.rate();
+        let dir = self.dir.join("live").join(project::stamp());
+        let mut set = Box::new(RecordSet {
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            master: None,
+            start: 0,
+            frames: 0,
+        });
+        let mut writers = Vec::new();
+        for (i, t) in self.project.tracks.iter().enumerate() {
+            let name = format!("{:02}-{}.wav", i + 1, project::folder_name(&t.name));
+            match StreamWriter::create(&dir.join(name), 2, rate, 10.0) {
+                Ok((w, tap)) => {
+                    set.outputs.push((t.id, tap));
+                    writers.push(w);
+                }
+                Err(e) => {
+                    self.message(&format!("Live recording: {e}"), true);
+                    return;
+                }
+            }
+        }
+        match StreamWriter::create(&dir.join("00-MASTER.wav"), 2, rate, 10.0) {
+            Ok((w, tap)) => {
+                set.master = Some(tap);
+                writers.push(w);
+            }
+            Err(e) => {
+                self.message(&format!("Live recording: {e}"), true);
+                return;
+            }
+        }
+        self.live_rec = Some(LiveRec { dir, writers });
+        self.host.send(Cmd::LiveRecord(set));
+    }
+
+    // ------------------------------------------------------------ MIDI
+
+    fn update_ports(&mut self) {
+        let Some(m) = self.midi_in.as_ref() else {
+            return;
+        };
+        let g = m.generation();
+        if g == self.port_gen {
+            return;
+        }
+        self.port_gen = g;
+        let mut names = vec![String::new(); niruio::midi::MAX_SLOTS];
+        let mut roles = Box::new([0u8; 64]);
+        for p in m.ports() {
+            let s = p.slot as usize;
+            if s < names.len() {
+                let key = p.key();
+                roles[s.min(63)] = self.controllers.port_role(&key);
+                names[s] = key;
+            }
+        }
+        self.port_names = names;
+        self.host.send(Cmd::PortRoles(roles));
+    }
+
+    fn midi_event(&mut self, data: [u8; 3], sample: i64, playing: bool, port: u16, t_ns: u64) {
+        if port != u16::MAX {
+            let name = self
+                .port_names
+                .get(port as usize)
+                .cloned()
+                .unwrap_or_default();
+            let was_learning = self.controllers.learning().is_some();
+            if let Some(hit) = self.controllers.handle(&name, data) {
+                self.action(hit);
+                return;
+            }
+            if was_learning && self.controllers.learning().is_none() {
+                let what = self
+                    .controllers
+                    .take_learned()
+                    .map(|b| format!("Learned {}", b.action.name()))
+                    .unwrap_or_else(|| "Learned".into());
+                self.message(&what, false);
+                return;
+            }
+            if self.controllers.port_role(&name) == 1 {
+                return;
+            }
+        }
+        let t_ns = if t_ns == 0 { mono_ns() } else { t_ns };
+        self.capture.push_back(Played {
+            t_ns,
+            sample,
+            playing,
+            data,
+        });
+        while self
+            .capture
+            .front()
+            .is_some_and(|f| t_ns.saturating_sub(f.t_ns) > CAPTURE_KEEP_NS)
+        {
+            self.capture.pop_front();
+        }
+        if let Some(r) = self.rec.as_mut() {
+            if r.started && playing && !r.stopping && sample >= r.start - 4800 {
+                let pass = r.looped.len();
+                r.events.push((sample, data, pass));
+            }
+        }
+    }
+
+    /// A controller action.
+    fn action(&mut self, h: Hit) {
+        let track_at = |p: &Project, i: usize| p.tracks.get(i).map(|t| (t.id, t.clone()));
+        if !h.press && !h.action.continuous() {
+            return;
+        }
+        match h.action {
+            Action::Play => self.transport(TransportCmd::Play),
+            Action::Stop => self.transport(TransportCmd::Stop),
+            Action::PlayStop => self.transport(TransportCmd::Toggle),
+            Action::Record => {
+                if self.rec.is_some() {
+                    self.transport(TransportCmd::StopRecord)
+                } else {
+                    self.transport(TransportCmd::Record)
+                }
+            }
+            Action::Rewind => self.transport(TransportCmd::Nudge { by: -1.0 }),
+            Action::Forward => self.transport(TransportCmd::Nudge { by: 1.0 }),
+            Action::Loop => {
+                let mut range = self.project.looping;
+                range.on = !range.on;
+                self.apply(Op::SetLoop { range }, None);
+            }
+            Action::Click => {
+                let mut click = self.project.click.clone();
+                click.on = !click.on;
+                self.apply(Op::SetClick { click }, None);
+            }
+            Action::CountIn => {
+                let mut click = self.project.click.clone();
+                click.count_in = (click.count_in + 1) % 3;
+                self.apply(Op::SetClick { click }, None);
+            }
+            Action::Panic => self.host.send(Cmd::Panic),
+            Action::PrevPart => self.live(LiveCmd::Prev),
+            Action::NextPart => self.live(LiveCmd::Next),
+            Action::Hold => self.live(LiveCmd::Hold),
+            Action::LiveRecord => {
+                let on = self.live_rec.is_none();
+                self.live(LiveCmd::Record { on });
+            }
+            Action::Undo => self.undo(false),
+            Action::Marker => {
+                let beat = self.tempo().sample_to_beat(self.pos().max(0) as f64);
+                let mut markers = self.project.markers.clone();
+                let n = markers.len() + 1;
+                markers.push(Marker {
+                    id: 0,
+                    // Id 0: the Op gives it one.
+                    name: format!("M{n}"),
+                    beat,
+                });
+                self.apply(Op::SetMarkers { markers }, None);
+            }
+            Action::PrevTrack | Action::NextTrack => {
+                let ids: Vec<u32> = self.project.tracks.iter().map(|t| t.id).collect();
+                if ids.is_empty() {
+                    return;
+                }
+                let cur = self
+                    .selected
+                    .and_then(|s| ids.iter().position(|i| *i == s))
+                    .unwrap_or(0) as i64;
+                let d = if matches!(h.action, Action::NextTrack) {
+                    1
+                } else {
+                    -1
+                };
+                let i = (cur + d).clamp(0, ids.len() as i64 - 1) as usize;
+                self.selected = Some(ids[i]);
+                self.send_input_track();
+            }
+            Action::TrackVolume(i) => {
+                if let Some((id, _)) = track_at(&self.project, i) {
+                    self.apply(
+                        Op::SetTrack {
+                            id,
+                            field: TrackField::Volume(fader_db(h.value)),
+                        },
+                        None,
+                    );
+                }
+            }
+            Action::TrackPan(i) => {
+                if let Some((id, _)) = track_at(&self.project, i) {
+                    self.apply(
+                        Op::SetTrack {
+                            id,
+                            field: TrackField::Pan(knob_pan(h.value)),
+                        },
+                        None,
+                    );
+                }
+            }
+            Action::TrackMute(i) | Action::TrackSolo(i) | Action::TrackArm(i) => {
+                if let Some((id, t)) = track_at(&self.project, i) {
+                    let field = match h.action {
+                        Action::TrackMute(_) => TrackField::Mute(!t.mute),
+                        Action::TrackSolo(_) => TrackField::Solo(!t.solo),
+                        _ => TrackField::Arm(!t.arm),
+                    };
+                    self.apply(Op::SetTrack { id, field }, None);
+                }
+            }
+            Action::MasterVolume => {
+                self.trims.0 = db_to_gain(fader_db(h.value));
+                self.host.send(Cmd::Trims(self.trims.0, self.trims.1));
+            }
+            Action::ClickVolume => {
+                self.trims.1 = db_to_gain(fader_db(h.value));
+                self.host.send(Cmd::Trims(self.trims.0, self.trims.1));
+            }
+            Action::Param { slot, param } => {
+                if let Some(s) = self.host.slots.get(&slot) {
+                    if let Some(i) = s.entry.param(&param) {
+                        s.shared.set_normalized(i, h.value);
+                    }
+                }
+            }
+        }
+    }
+
+    /// "Always capture": a clip of the last phrase played into the input
+    /// track (everything since the last 4 s of silence), where it was
+    /// played when the transport ran, else at the play position.
+    fn capture_midi(&mut self) {
+        let Some(track) = self.input_track() else {
+            self.message("No instrument track to capture into", true);
+            return;
+        };
+        let ev: Vec<Played> = self.capture.iter().copied().collect();
+        if ev.is_empty() {
+            self.message("Nothing played yet", false);
+            return;
+        }
+        let mut first = ev.len() - 1;
+        while first > 0 && ev[first].t_ns.saturating_sub(ev[first - 1].t_ns) < PHRASE_GAP_NS {
+            first -= 1;
+        }
+        let phrase = &ev[first..];
+        let tm = self.tempo();
+        let md = self.audio.out_latency();
+        let placed = phrase.iter().all(|e| e.playing);
+        let beats: Vec<(f64, [u8; 3])> = if placed {
+            phrase
+                .iter()
+                .map(|e| (tm.sample_to_beat((e.sample - md).max(0) as f64), e.data))
+                .collect()
+        } else {
+            let at = tm.sample_to_beat(self.pos().max(0) as f64);
+            let bpm = tm.bpm_at(at);
+            let t0 = phrase[0].t_ns;
+            phrase
+                .iter()
+                .map(|e| (at + (e.t_ns - t0) as f64 / 1e9 * bpm / 60.0, e.data))
+                .collect()
+        };
+        let start = if tm.free {
+            beats[0].0.floor()
+        } else {
+            let b = beats[0].0;
+            let (bar, _, _) = tm.bar_of(b);
+            let bs = tm.bar_start(bar);
+            if placed {
+                bs
+            } else {
+                b
+            }
+        };
+        let last = beats.iter().map(|b| b.0).fold(start, f64::max);
+        let len = if tm.free {
+            (last - start + 1.0).ceil()
+        } else {
+            let end = tm.next_bar_line(last + 1e-6);
+            (end - start).max(1.0)
+        };
+        let rel: Vec<(f64, [u8; 3])> = beats.iter().map(|(b, d)| (b - start, *d)).collect();
+        let take = midi_take(&rel, len);
+        if take.notes.is_empty() {
+            self.message("No notes in the last phrase", false);
+            return;
+        }
+        let clip = Clip {
+            id: 0,
+            start,
+            name: "capture".into(),
+            mute: false,
+            take: 0,
+            data: ClipData::Midi {
+                len,
+                takes: vec![take],
+            },
+        };
+        if self.apply(Op::AddClip { track, clip }, None) {
+            self.message("Captured the last phrase", false);
+        }
+    }
+
+    // ------------------------------------------------------------ clock out
+
+    fn start_clock(&mut self) {
+        self.clock = None;
+        let off = std::env::var("NIRUDAW_CLOCK").as_deref() == Ok("off");
+        let Some(mode) = niruio::clockout::ClockMode::parse(&self.settings.clock) else {
+            return;
+        };
+        if off || mode == niruio::clockout::ClockMode::Off {
+            return;
+        }
+        let shared = niruio::sync::Shared::new();
+        let bpm = self.tempo().bpm_at(0.0);
+        let cfg = niruio::sync::Config::new("NIRUDAW", bpm);
+        let sync = match niruio::sync::Sync::start(&cfg, shared.clone()) {
+            Ok(s) => s,
+            Err(e) => {
+                self.message(&format!("MIDI clock: {e}"), true);
+                return;
+            }
+        };
+        match niruio::clockout::ClockOut::open("NIRUDAW clock", shared, mode, true) {
+            Ok(out) => {
+                self.clock = Some(Clock { sync, out });
+                self.clock_update();
+            }
+            Err(e) => self.message(&format!("MIDI clock: {e}"), true),
+        }
+    }
+
+    /// Put the play position and tempo on the clock's timeline.
+    fn clock_update(&mut self) {
+        let Some(c) = self.clock.as_ref() else { return };
+        let tm = self.tempo();
+        let rate = self.host.rate.max(1.0) as f64;
+        let lat = self.audio.out_latency();
+        c.out.set_lead_ns((lat as f64 / rate * 1e9) as i64);
+        let beat = tm.sample_to_beat(self.pos().max(0) as f64);
+        let playing = self.host.status.playing.load(Ordering::Relaxed);
+        let now = niruio::sync::now_ns();
+        c.sync.set_timeline(niruio::sync::Timeline {
+            tempo: niruio::sync::clamp_tempo(tm.bpm_at(beat)),
+            anchor_ns: now + 20_000_000,
+            anchor_beat: beat,
+            playing,
+        });
+    }
+
+    // ------------------------------------------------------------ status
+
+    fn status(&mut self) -> Status {
+        let s = self.host.status.clone();
+        let tm = self.tempo();
+        let pos = s.pos.load(Ordering::Relaxed);
+        let rate = self.audio.rate();
+        let live_at = s.live_at.load(Ordering::Relaxed);
+        let mut meters = Vec::with_capacity(self.project.tracks.len());
+        for (i, t) in self.project.tracks.iter().enumerate() {
+            if let Some(p) = s.peaks.get(i) {
+                meters.push(TrackMeter {
+                    id: t.id,
+                    l: p[0].take(),
+                    r: p[1].take(),
+                    input: p[2].take(),
+                });
+            }
+        }
+        if self.hops.len() != self.hops_seen {
+            self.hops_seen = self.hops.len();
+            self.lufs_i = integrated(&self.hops);
+        }
+        let (cpu, xruns, buffer) = match &self.audio.out {
+            Some(o) => (s.load.get(), o.xruns(), o.buffer_frames()),
+            None => (0.0, 0, 0),
+        };
+        Status {
+            beat: tm.sample_to_beat(pos as f64),
+            sample: pos,
+            playing: s.playing.load(Ordering::Relaxed),
+            recording: s.recording.load(Ordering::Relaxed),
+            counting_in: s.counting_in.load(Ordering::Relaxed),
+            part: s.live_part.load(Ordering::Relaxed),
+            next_part: s.live_next.load(Ordering::Relaxed),
+            change_at: (live_at >= 0).then(|| tm.sample_to_beat(live_at as f64)),
+            live: false,
+            live_recording: s.live_recording.load(Ordering::Relaxed),
+            auto_write: false,
+            cpu: (cpu * 100.0).round() / 100.0,
+            xruns,
+            meters,
+            master: [s.master_peak[0].take(), s.master_peak[1].take()],
+            true_peak: s.true_peak.take(),
+            lufs_m: s.momentary.get(),
+            lufs_s: s.short.get(),
+            lufs_i: self.lufs_i,
+            reduction: s.reduction.get(),
+            midi_in: s.midi_in.load(Ordering::Relaxed),
+            device: self.audio.line.clone(),
+            rate,
+            buffer,
+            bluetooth: self.audio.profile.as_ref().is_some_and(|p| p.bluetooth),
+            mirror: String::new(),
+            learning: self
+                .controllers
+                .learning()
+                .map(|a| a.name())
+                .unwrap_or_default(),
+            rec_seconds: self
+                .rec
+                .as_ref()
+                .filter(|r| r.started)
+                .and_then(|r| r.writers.first().map(|w| w.1.frames()))
+                .map(|f| f as f32 / rate.max(1) as f32)
+                .unwrap_or(0.0),
+        }
+    }
+
+    fn moving(&self) -> bool {
+        self.playing() || self.rec.is_some() || self.audio.measuring.is_some()
+    }
+
+    fn send_status(&mut self, force_to: Option<u64>) {
+        let now = Instant::now();
+        let gap = if self.moving() { 33 } else { 190 };
+        if force_to.is_none()
+            && now.duration_since(self.last_status_at) < Duration::from_millis(gap)
+        {
+            return;
+        }
+        self.last_status_at = now;
+        let mut st = self.status();
+        st.live = self.last_status.live;
+        if let Some(c) = force_to {
+            self.reply(c, &FromEngine::Status { status: st.clone() });
+            self.last_status = st;
+            return;
+        }
+        let quiet = |s: &Status| {
+            let mut s = s.clone();
+            s.cpu = 0.0;
+            s
+        };
+        // Idle CPU wobble alone is no change.
+        if quiet(&st) != quiet(&self.last_status) || (st.cpu - self.last_status.cpu).abs() > 0.02 {
+            self.broadcast(&FromEngine::Status { status: st.clone() });
+            self.last_status = st;
+        }
+    }
+
+    // ------------------------------------------------------------ requests
+
+    fn handle(&mut self, client: u64, msg: ToEngine) {
+        match msg {
+            ToEngine::Hello { .. } => {
+                if let Some(c) = self.clients.iter_mut().find(|c| c.id == client) {
+                    c.hello = true;
+                }
+                if self.main_ui.is_none() {
+                    self.main_ui = Some(client);
+                }
+                let m = self.project_msg();
+                self.reply(client, &m);
+                let m = self.device_list_msg(self.audio.device.iter().cloned().collect());
+                self.reply(client, &m);
+                self.send_status(Some(client));
+            }
+            ToEngine::Op { op } => {
+                self.apply(op, Some(client));
+            }
+            ToEngine::Undo => self.undo(false),
+            ToEngine::Redo => self.undo(true),
+            ToEngine::Transport { cmd } => self.transport(cmd),
+            ToEngine::Live { cmd } => {
+                if let LiveCmd::Mode { on } = cmd {
+                    self.last_status.live = !on;
+                    self.host.send(Cmd::LiveMode(on));
+                    self.last_status_at = Instant::now() - Duration::from_secs(1);
+                    let mut st = self.status();
+                    st.live = on;
+                    self.broadcast(&FromEngine::Status { status: st.clone() });
+                    self.last_status = st;
+                    self.notify(Notice::Live(cmd));
+                } else {
+                    self.live(cmd);
+                }
+            }
+            ToEngine::Select { track } => {
+                self.selected = track;
+                self.send_input_track();
+            }
+            ToEngine::Panic => self.host.send(Cmd::Panic),
+            ToEngine::OpenEditor { slot } => self.open_editor(slot),
+            ToEngine::CaptureMidi => self.capture_midi(),
+            ToEngine::Midi { data } => self.host.send(Cmd::Midi(data)),
+            ToEngine::Touch { slot, param, on } => {
+                if let Some(s) = self.host.slots.get(&slot) {
+                    if let Some(p) = s.entry.param(&param) {
+                        let idx = s.idx;
+                        self.host.send(Cmd::Touch(idx, p, on));
+                    }
+                }
+            }
+            ToEngine::AutoWrite { .. } => {
+                self.reply(
+                    client,
+                    &FromEngine::Message {
+                        text: "Automation writing is not in this version yet".into(),
+                        error: true,
+                    },
+                );
+            }
+            ToEngine::Save => self.save(),
+            ToEngine::SaveAs { name } => {
+                self.flush_states();
+                match project::save_as(&self.dir, &self.project, &name) {
+                    Ok((dir, p)) => {
+                        self.dir = dir;
+                        self.project = p;
+                        self.dirty = false;
+                        self.changed_at = None;
+                        self.version += 1;
+                        self.host.sync(&self.project, &self.dir);
+                        self.send_project();
+                        self.message(&format!("Saved as {name}"), false);
+                    }
+                    Err(e) => self.message(&format!("Save as: {e}"), true),
+                }
+            }
+            ToEngine::Open { dir, autosave } => match project::load(&dir, autosave) {
+                Ok(p) => self.set_project(p, dir),
+                Err(e) => self.message(&e, true),
+            },
+            ToEngine::New { name, template } => match project::create(&name, template) {
+                Ok((dir, p)) => self.set_project(p, dir),
+                Err(e) => self.message(&e, true),
+            },
+            ToEngine::ListProjects => {
+                self.reply(
+                    client,
+                    &FromEngine::Projects {
+                        list: project::list(),
+                    },
+                );
+            }
+            ToEngine::Import { path, track, beat } => self.import(&path, track, beat),
+            ToEngine::Export { spec } => self.export(Some(spec)),
+            ToEngine::ExportRpp => self.export(None),
+            ToEngine::Devices => {
+                let (tx, rx) = mpsc::channel();
+                let current = self.audio.device.as_ref().map(devices::info);
+                let first = self.profiles.first_start();
+                std::thread::spawn(move || {
+                    let list = devices::list();
+                    let _ = tx.send(FromEngine::Devices {
+                        list: list.iter().map(devices::info).collect(),
+                        current,
+                        first_start: first,
+                    });
+                });
+                self.workers.push(rx);
+            }
+            ToEngine::OpenDevice { choice } => {
+                self.open_audio(Some(choice));
+                self.remember_profile();
+                let m = self.device_list_msg(self.audio.device.iter().cloned().collect());
+                self.broadcast(&m);
+                let line = self.audio.line.clone();
+                self.message(&line, self.audio.out.is_none());
+            }
+            ToEngine::MeasureLatency { out, input } => self.measure(out, input),
+            ToEngine::SetCue { channels } => {
+                let ok = self.audio.out.as_ref().is_some_and(|o| o.set_cue(channels));
+                if ok {
+                    if let Some(p) = self.audio.profile.as_mut() {
+                        p.cue = channels;
+                    }
+                    self.remember_profile();
+                } else {
+                    self.message("This device has no such cue outputs", true);
+                }
+            }
+            ToEngine::Learn { action } => {
+                let a = action.as_deref().and_then(Action::parse);
+                if action.is_some() && a.is_none() {
+                    self.message("Unknown action to learn", true);
+                }
+                self.controllers.learn(a);
+                self.send_status(Some(client));
+            }
+            ToEngine::Mirror { .. } => {
+                self.reply(
+                    client,
+                    &FromEngine::Message {
+                        text: "Mirroring is not in this build yet".into(),
+                        error: true,
+                    },
+                );
+            }
+            ToEngine::SetClock { mode } => {
+                if niruio::clockout::ClockMode::parse(&mode).is_none() {
+                    self.message("Clock: off, leader or always", true);
+                    return;
+                }
+                self.settings.clock = mode.clone();
+                if let Err(e) = self.settings.save() {
+                    self.message(&format!("settings.json: {e}"), true);
+                }
+                self.start_clock();
+                self.message(&format!("MIDI clock out: {mode}"), false);
+            }
+            ToEngine::GetStatus => self.send_status(Some(client)),
+            ToEngine::Bye { quit } => {
+                if let Some(c) = self.clients.iter_mut().find(|c| c.id == client) {
+                    c.bye = true;
+                }
+                if quit {
+                    self.quit = true;
+                }
+            }
+        }
+    }
+
+    fn save(&mut self) {
+        self.flush_states();
+        match project::save(&self.dir, &self.project) {
+            Ok(()) => {
+                self.dirty = false;
+                self.changed_at = None;
+                self.history.seal();
+                self.broadcast(&FromEngine::Message {
+                    text: format!("Saved {}", self.project.name),
+                    error: false,
+                });
+                // The UI's dirty flag follows the project message.
+                let m = self.project_msg();
+                self.broadcast(&m);
+            }
+            Err(e) => self.message(&format!("Save: {e}"), true),
+        }
+    }
+
+    fn set_project(&mut self, p: Project, dir: PathBuf) {
+        if self.rec.is_some() {
+            self.stop();
+        }
+        if self.dirty {
+            let _ = project::autosave(&self.dir, &self.project);
+        }
+        self.editors.clear();
+        self.project = p;
+        self.dir = dir;
+        self.history.clear();
+        self.dirty = false;
+        self.changed_at = None;
+        self.version += 1;
+        self.selected = None;
+        self.host.send(Cmd::Stop);
+        self.host.send(Cmd::Locate(0));
+        self.host.sync(&self.project, &self.dir);
+        self.need_sync = false;
+        self.send_input_track();
+        self.send_project();
+    }
+
+    fn open_editor(&mut self, slot: u32) {
+        if self.editors.get(&slot).is_some_and(|e| !e.closed()) {
+            return;
+        }
+        let Some(info) = self.host.slots.get(&slot) else {
+            self.message("No such plugin", true);
+            return;
+        };
+        let track = self
+            .project
+            .slot_track(slot)
+            .map(|t| t.name.clone())
+            .unwrap_or_else(|| "MASTER".into());
+        let title = format!("{track}: {}", info.entry.name);
+        let h = EditorHandle::open(info.entry, info.shared.clone(), title);
+        self.editors.insert(slot, h);
+    }
+
+    fn import(&mut self, path: &Path, track: u32, beat: f64) {
+        let rate = self.audio.rate();
+        let rel = match crate::engine::media::import(&self.dir, path, rate) {
+            Ok(r) => r,
+            Err(e) => return self.message(&format!("Import: {e}"), true),
+        };
+        let frames = match Media::open(&self.dir.join(&rel)) {
+            Ok(m) => m.frames,
+            Err(e) => return self.message(&format!("Import: {e}"), true),
+        };
+        let name = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let clip = Clip {
+            id: 0,
+            start: beat.max(0.0),
+            name,
+            mute: false,
+            take: 0,
+            data: ClipData::Audio {
+                frames,
+                takes: vec![AudioTake {
+                    file: rel.clone(),
+                    src: 0,
+                }],
+                fade_in: 0,
+                fade_out: 0,
+                gain_db: 0.0,
+            },
+        };
+        self.broadcast(&FromEngine::Media { file: rel });
+        self.apply(Op::AddClip { track, clip }, None);
+    }
+
+    /// Export (Some) or the REAPER project (None) on a worker thread; the
+    /// live sound plays on.
+    fn export(&mut self, spec: Option<ExportSpec>) {
+        self.flush_states();
+        let (p, dir) = (self.project.clone(), self.dir.clone());
+        let (tx, rx) = mpsc::channel();
+        let what = if spec.is_some() {
+            "Export"
+        } else {
+            "REAPER project"
+        };
+        std::thread::Builder::new()
+            .name("nirudaw-export".into())
+            .spawn(move || {
+                let tx2 = tx.clone();
+                let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &spec {
+                    Some(s) => {
+                        let mut last = Instant::now();
+                        let mut progress = |f: f32| {
+                            if last.elapsed() > Duration::from_millis(100) {
+                                last = Instant::now();
+                                let _ = tx2.send(FromEngine::Progress {
+                                    what: what.into(),
+                                    done: f.min(0.999),
+                                });
+                            }
+                        };
+                        crate::export::export(&p, &dir, s, &mut progress)
+                    }
+                    None => crate::rpp::write(&p, &dir).map(|f| vec![f]),
+                }));
+                let text = match run {
+                    Ok(Ok(files)) => (
+                        format!(
+                            "{what}: {}",
+                            files
+                                .iter()
+                                .map(|f| f.strip_prefix(&dir).unwrap_or(f).display().to_string())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                        false,
+                    ),
+                    Ok(Err(e)) => (format!("{what}: {e}"), true),
+                    Err(_) => (format!("{what} failed"), true),
+                };
+                let _ = tx.send(FromEngine::Progress {
+                    what: what.into(),
+                    done: 1.0,
+                });
+                let _ = tx.send(FromEngine::Message {
+                    text: text.0,
+                    error: text.1,
+                });
+            })
+            .ok();
+        self.workers.push(rx);
+    }
+
+    fn measure(&mut self, out: u32, input: u32) {
+        let Some(o) = self.audio.out.as_ref() else {
+            return self.message("No audio device to measure", true);
+        };
+        if self.audio.measuring.is_some() {
+            return;
+        }
+        if input as usize >= o.inputs().len() {
+            return self.message("No such input", true);
+        }
+        let old_cue = self.audio.profile.as_ref().and_then(|p| p.cue);
+        let to = match out {
+            0 | 1 => out as usize,
+            n => {
+                if !o.set_cue(Some((n, n))) {
+                    return self.message("No such output", true);
+                }
+                2
+            }
+        };
+        let m = Box::new(Measure {
+            m: Measurer::new(o.rate()),
+            out: to,
+            input: input as usize,
+        });
+        self.stop();
+        if self.audio.meas_tx.push(m).is_err() {
+            return self.message("A measurement runs already", true);
+        }
+        self.audio.measuring = Some((out, old_cue));
+        self.message("Measuring the round trip...", false);
+    }
+
+    fn measure_done(&mut self) {
+        let Some(m) = self.audio.meas_back.pop() else {
+            return;
+        };
+        let (out, cue) = self.audio.measuring.take().unwrap_or((0, None));
+        if out > 1 {
+            if let Some(o) = self.audio.out.as_ref() {
+                o.set_cue(cue);
+            }
+        }
+        match m.m.result() {
+            Some(f) => {
+                if let Some(p) = self.audio.profile.as_mut() {
+                    p.latency = Some(f);
+                }
+                self.remember_profile();
+                let ms = f as f64 * 1000.0 / self.audio.rate().max(1) as f64;
+                self.message(&format!("Round trip {f} frames ({ms:.1} ms)"), false);
+            }
+            None => self.message(
+                "No clear click came back: connect the output to the input with a cable",
+                true,
+            ),
+        }
+    }
+
+    // ------------------------------------------------------------ the loop
+
+    fn accept(&mut self, l: &UnixListener) {
+        while let Ok((s, _)) = l.accept() {
+            if s.set_nonblocking(true).is_err() {
+                continue;
+            }
+            let id = self.next_client;
+            self.next_client += 1;
+            self.clients.push(Client {
+                s,
+                f: Framer::default(),
+                out: Vec::new(),
+                id,
+                hello: false,
+                bye: false,
+                dead: false,
+            });
+        }
+    }
+
+    fn read_clients(&mut self) {
+        let mut msgs: Vec<(u64, ToEngine)> = Vec::new();
+        for c in self.clients.iter_mut() {
+            if c.f.fill(&mut c.s).is_err() {
+                c.dead = true;
+            }
+            while let Some(m) = c.f.next::<ToEngine>() {
+                match m {
+                    Ok(m) => msgs.push((c.id, m)),
+                    Err(_) => {
+                        c.dead = true;
+                        break;
+                    }
+                }
+            }
+        }
+        for (id, m) in msgs {
+            self.handle(id, m);
+        }
+        // Clients that went away.
+        let mut gone = Vec::new();
+        self.clients.retain(|c| {
+            if c.dead {
+                gone.push((c.id, c.bye));
+                false
+            } else {
+                true
+            }
+        });
+        for (id, bye) in gone {
+            if self.main_ui == Some(id) {
+                self.main_ui = self.clients.iter().find(|c| c.hello).map(|c| c.id);
+                if !bye && self.main_ui.is_none() && !self.quit {
+                    self.respawn_at = Some(Instant::now() + Duration::from_secs(1));
+                }
+            }
+        }
+    }
+
+    fn respawn(&mut self) {
+        let Some(at) = self.respawn_at else { return };
+        if Instant::now() < at || self.main_ui.is_some() {
+            if self.main_ui.is_some() {
+                self.respawn_at = None;
+            }
+            return;
+        }
+        self.respawn_at = None;
+        if std::env::var("NIRUDAW_NO_RESPAWN").as_deref() == Ok("1") {
+            return;
+        }
+        let now = Instant::now();
+        while self
+            .respawns
+            .front()
+            .is_some_and(|t| now.duration_since(*t) > Duration::from_secs(60))
+        {
+            self.respawns.pop_front();
+        }
+        if self.respawns.len() >= 5 {
+            eprintln!(
+                "nirudaw engine: the UI crashed five times in a minute; not starting it again"
+            );
+            return;
+        }
+        self.respawns.push_back(now);
+        use std::os::unix::process::CommandExt;
+        let mut cmd = match std::env::var("NIRUDAW_UI_CMD") {
+            Ok(c) if !c.is_empty() => {
+                let mut x = std::process::Command::new("sh");
+                x.arg("-c").arg(c);
+                x
+            }
+            _ => match std::env::current_exe() {
+                Ok(p) => std::process::Command::new(p),
+                Err(_) => return,
+            },
+        };
+        cmd.stdin(std::process::Stdio::null()).process_group(0);
+        match cmd.spawn() {
+            Ok(c) => {
+                eprintln!("nirudaw engine: the UI went away; started it again");
+                self.children.push(c);
+            }
+            Err(e) => eprintln!("nirudaw engine: cannot start the UI: {e}"),
+        }
+    }
+
+    fn drain_events(&mut self) {
+        while let Some(e) = self.host.events.pop() {
+            match e {
+                Event::Midi {
+                    data,
+                    sample,
+                    playing,
+                    port,
+                    time_ns,
+                } => self.midi_event(data, sample, playing, port, time_ns),
+                Event::RecordStarted { sample } => {
+                    if let Some(r) = self.rec.as_mut() {
+                        r.started = true;
+                        r.start = sample;
+                    }
+                }
+                Event::Looped { frames } => {
+                    if let Some(r) = self.rec.as_mut() {
+                        r.looped.push(frames);
+                    }
+                }
+                Event::Part { .. } => {}
+                Event::Stopped { .. } => {
+                    if let Some(r) = self.rec.as_mut() {
+                        r.stopping = true;
+                    }
+                    self.clock_update();
+                }
+                Event::Hop(h) => {
+                    if self.hops.len() < 36_000 {
+                        self.hops.push(h);
+                    }
+                }
+                Event::None => {}
+            }
+        }
+    }
+
+    fn housekeeping(&mut self) {
+        self.update_ports();
+        self.drain_events();
+        self.finish_records(false);
+        self.measure_done();
+        self.poll_states();
+        if self.need_sync {
+            self.need_sync = false;
+            self.host.sync(&self.project, &self.dir);
+        }
+        self.host.flush();
+        // Worker results.
+        let mut out = Vec::new();
+        self.workers.retain(|rx| loop {
+            match rx.try_recv() {
+                Ok(m) => out.push(m),
+                Err(mpsc::TryRecvError::Empty) => break true,
+                Err(mpsc::TryRecvError::Disconnected) => break false,
+            }
+        });
+        for m in out {
+            self.broadcast(&m);
+        }
+        self.editors.retain(|_, e| !e.closed());
+        self.children
+            .retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
+        // Autosave a while after the first unsaved change.
+        if let Some(t) = self.changed_at {
+            if self.dirty
+                && self.autosaved != self.version
+                && t.elapsed() >= env_secs("NIRUDAW_AUTOSAVE", 60)
+            {
+                self.flush_states();
+                match project::autosave(&self.dir, &self.project) {
+                    Ok(()) => {
+                        self.autosaved = self.version;
+                        self.changed_at = Some(Instant::now());
+                    }
+                    Err(e) => self.message(&format!("Autosave: {e}"), true),
+                }
+            }
+        }
+        self.respawn();
+        if self.main_ui.is_some() || self.playing() {
+            self.idle_since = Instant::now();
+        }
+        if self.idle_since.elapsed() >= env_secs("NIRUDAW_IDLE_EXIT", 600) {
+            eprintln!(
+                "nirudaw engine: no UI and nothing playing; saving the autosave and stopping"
+            );
+            self.quit = true;
+        }
+        if let Some(o) = self.audio.out.as_ref() {
+            if !o.alive() && !self.audio.line.starts_with("lost") {
+                self.audio.line = format!("lost {}: the device went away", self.audio.line);
+            }
+        }
+        self.send_status(None);
+    }
+
+    /// Autosave (when there are unsaved changes) and stop the sound.
+    fn shutdown(&mut self) {
+        if self.rec.is_some() {
+            self.stop();
+            std::thread::sleep(Duration::from_millis(100));
+            self.drain_events();
+            self.finish_records(true);
+        }
+        if self.live_rec.is_some() {
+            self.host.send(Cmd::LiveRecordStop);
+            std::thread::sleep(Duration::from_millis(100));
+            self.finish_records(true);
+        }
+        self.flush_states();
+        if self.dirty {
+            if let Err(e) = project::autosave(&self.dir, &self.project) {
+                eprintln!("nirudaw engine: autosave: {e}");
+            }
+        }
+        self.editors.clear();
+        self.clock = None;
+        self.audio.out = None;
+    }
+}
+
+/// The clip of one audio recording (latency compensated by `d`; loop
+/// passes as takes; trimmed to the punch range).
+fn audio_clip(
+    tm: &TempoMap,
+    rel: &str,
+    n: u64,
+    r: &Recording,
+    d: i64,
+    take_each: bool,
+) -> Option<Clip> {
+    let clip = |start: f64, frames: u64, takes: Vec<AudioTake>| Clip {
+        id: 0,
+        start,
+        name: "rec".into(),
+        mute: false,
+        take: takes.len().saturating_sub(1),
+        data: ClipData::Audio {
+            frames,
+            takes,
+            fade_in: 0,
+            fade_out: 0,
+            gain_db: 0.0,
+        },
+    };
+    if let (Some((ls, le)), false) = (r.loop_range, r.looped.is_empty()) {
+        let l = (le - ls).max(1) as u64;
+        // Pass k starts (at the loop start) at file frame looped[k-1]; the
+        // first pass counts when it began at the loop start.
+        let mut starts: Vec<u64> = Vec::new();
+        if r.start <= ls {
+            starts.push((ls - r.start) as u64);
+        }
+        starts.extend(r.looped.iter().copied());
+        let mut takes: Vec<AudioTake> = starts
+            .iter()
+            .map(|s| s + d.max(0) as u64)
+            .filter(|s| s + l <= n)
+            .map(|src| AudioTake {
+                file: rel.to_string(),
+                src,
+            })
+            .collect();
+        if !take_each && takes.len() > 1 {
+            takes = takes.split_off(takes.len() - 1);
+        }
+        if !takes.is_empty() {
+            return Some(clip(tm.sample_to_beat(ls as f64), l, takes));
+        }
+    }
+    // A straight take: file frame 0 was played at timeline sample start - d.
+    let mut cs = r.start - d;
+    let mut src = 0u64;
+    let mut frames = n as i64;
+    if cs < 0 {
+        src = (-cs) as u64;
+        frames += cs;
+        cs = 0;
+    }
+    if let Some((pa, pb)) = r.punch {
+        let (ps, pe) = (
+            tm.beat_to_sample(pa).round() as i64,
+            tm.beat_to_sample(pb).round() as i64,
+        );
+        let s = cs.max(ps);
+        let e = (cs + frames).min(pe);
+        if e <= s {
+            return None;
+        }
+        src += (s - cs) as u64;
+        frames = e - s;
+        cs = s;
+    }
+    if frames <= 0 {
+        return None;
+    }
+    let takes = vec![AudioTake {
+        file: rel.to_string(),
+        src,
+    }];
+    Some(clip(tm.sample_to_beat(cs as f64), frames as u64, takes))
+}
+
+/// The clip of the MIDI recorded (moved earlier by the output latency
+/// `md`; loop passes as takes; trimmed to the punch range).
+fn midi_clip(tm: &TempoMap, r: &Recording, md: i64, take_each: bool) -> Option<Clip> {
+    if r.events.is_empty() {
+        return None;
+    }
+    let beat = |s: i64| tm.sample_to_beat((s - md).max(0) as f64);
+    let clip = |start: f64, len: f64, takes: Vec<MidiTake>| Clip {
+        id: 0,
+        start,
+        name: "rec".into(),
+        mute: false,
+        take: takes.len().saturating_sub(1),
+        data: ClipData::Midi { len, takes },
+    };
+    if let (Some((ls, le)), false) = (r.loop_range, r.looped.is_empty()) {
+        let (lb, eb) = (tm.sample_to_beat(ls as f64), tm.sample_to_beat(le as f64));
+        let len = eb - lb;
+        let passes = r.looped.len() + 1;
+        let mut takes = Vec::new();
+        for k in 0..passes {
+            let ev: Vec<(f64, [u8; 3])> = r
+                .events
+                .iter()
+                .filter(|e| e.2 == k)
+                .map(|e| (beat(e.0) - lb, e.1))
+                .collect();
+            let t = midi_take(&ev, len);
+            if !t.notes.is_empty() {
+                takes.push(t);
+            }
+        }
+        if !take_each && takes.len() > 1 {
+            takes = takes.split_off(takes.len() - 1);
+        }
+        return (!takes.is_empty()).then(|| clip(lb, len, takes));
+    }
+    let first = beat(r.start.min(r.events[0].0));
+    let (start, end) = match r.punch {
+        Some((a, b)) => (a, b),
+        None => {
+            let last = r.events.iter().map(|e| beat(e.0)).fold(first, f64::max);
+            let s = if tm.free {
+                first.floor()
+            } else {
+                tm.bar_start(tm.bar_of(first).0)
+            };
+            let e = if tm.free {
+                (last + 1.0).ceil()
+            } else {
+                tm.next_bar_line(last + 1e-6)
+            };
+            (s, e)
+        }
+    };
+    let ev: Vec<(f64, [u8; 3])> = r
+        .events
+        .iter()
+        .map(|e| (beat(e.0) - start, e.1))
+        .filter(|e| e.0 >= 0.0 && e.0 < end - start)
+        .collect();
+    let t = midi_take(&ev, end - start);
+    (!t.notes.is_empty()).then(|| clip(start, end - start, vec![t]))
+}
+
+/// The lock that keeps one engine per socket.
+fn lock_path(sock: &Path) -> PathBuf {
+    let mut p = sock.as_os_str().to_owned();
+    p.push(".lock");
+    PathBuf::from(p)
+}
+
+/// The project the engine starts with: `--engine DIR`, else the newest
+/// project, else a new one.
+fn first_project(args: &[String]) -> Result<(Project, PathBuf), String> {
+    if let Some(d) = args.iter().find(|a| !a.starts_with('-')) {
+        let dir = PathBuf::from(d);
+        return project::load(&dir, false).map(|p| (p, dir));
+    }
+    if let Some(i) = project::list().into_iter().next() {
+        if let Ok(p) = project::load(&i.dir, false).or_else(|_| project::load(&i.dir, true)) {
+            return Ok((p, i.dir));
+        }
+    }
+    project::create("Untitled", Template::Empty).map(|(d, p)| (p, d))
+}
+
+/// The engine process (`nirudaw --engine [DIR]`): returns the exit code.
+pub fn run_engine(args: &[String]) -> i32 {
+    let t0 = Instant::now();
+    let sock = socket_path();
+    let _lock = match niruio::app::claim(&lock_path(&sock)) {
+        Ok(niruio::app::Instance::First(f)) => f,
+        Ok(niruio::app::Instance::Running(pid)) => {
+            eprintln!(
+                "nirudaw engine: one runs already{}",
+                pid.map(|p| format!(" (process {p})")).unwrap_or_default()
+            );
+            return niruio::app::EXIT_RUNNING;
+        }
+        Err(e) => {
+            eprintln!("nirudaw engine: {e}");
+            return 1;
+        }
+    };
+    let _ = std::fs::remove_file(&sock);
+    let listener = match UnixListener::bind(&sock) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("nirudaw engine: {}: {e}", sock.display());
+            return 1;
+        }
+    };
+    let _ = listener.set_nonblocking(true);
+    let (p, dir) = match first_project(args) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("nirudaw engine: {e}");
+            return 1;
+        }
+    };
+    let mut e = Engine::new(p, dir);
+    eprintln!(
+        "nirudaw engine: ready in {} ms ({})",
+        t0.elapsed().as_millis(),
+        e.audio.line
+    );
+    while !e.quit {
+        let mut fds = vec![libc::pollfd {
+            fd: listener.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        }];
+        for c in &e.clients {
+            fds.push(libc::pollfd {
+                fd: c.s.as_raw_fd(),
+                events: libc::POLLIN | if c.out.is_empty() { 0 } else { libc::POLLOUT },
+                revents: 0,
+            });
+        }
+        let wait = if e.moving() || e.audio.measuring.is_some() {
+            33
+        } else {
+            200
+        };
+        // SAFETY: a valid array of pollfd.
+        unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, wait) };
+        if fds[0].revents & libc::POLLIN != 0 {
+            e.accept(&listener);
+        }
+        for c in e.clients.iter_mut() {
+            c.flush();
+        }
+        e.read_clients();
+        e.housekeeping();
+    }
+    e.shutdown();
+    for c in e.clients.iter_mut() {
+        c.flush();
+    }
+    let _ = std::fs::remove_file(&sock);
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rec(start: i64) -> Recording {
+        Recording {
+            writers: Vec::new(),
+            midi_tracks: vec![1],
+            events: Vec::new(),
+            start,
+            started: true,
+            looped: Vec::new(),
+            loop_range: None,
+            punch: None,
+            stopping: true,
+            retake: false,
+            begun: Instant::now(),
+        }
+    }
+
+    fn tm() -> TempoMap {
+        // 120 BPM at 48 kHz: 24000 frames a beat.
+        TempoMap::new(&Time::default(), 48_000)
+    }
+
+    #[test]
+    fn audio_clips_are_compensated_and_punched() {
+        let r = rec(48_000);
+        let c = audio_clip(&tm(), "media/a.wav", 96_000, &r, 480, true).unwrap();
+        assert!((c.start - (48_000.0 - 480.0) / 24_000.0).abs() < 1e-9);
+        assert_eq!(c.audio().unwrap().src, 0);
+        // Recorded from 0: the round trip comes off the front.
+        let c = audio_clip(&tm(), "media/a.wav", 96_000, &rec(0), 480, true).unwrap();
+        assert_eq!(c.start, 0.0);
+        assert_eq!(c.audio().unwrap().src, 480);
+        let ClipData::Audio { frames, .. } = c.data else {
+            panic!()
+        };
+        assert_eq!(frames, 96_000 - 480);
+        // Punch from beat 3 to 4.
+        let mut r = rec(0);
+        r.punch = Some((3.0, 4.0));
+        let c = audio_clip(&tm(), "media/a.wav", 200_000, &r, 0, true).unwrap();
+        assert_eq!(c.start, 3.0);
+        assert_eq!(c.audio().unwrap().src, 72_000);
+        let ClipData::Audio { frames, .. } = c.data else {
+            panic!()
+        };
+        assert_eq!(frames, 24_000);
+    }
+
+    #[test]
+    fn loop_recording_makes_a_take_per_pass() {
+        // Loop beats 0..4 (96000 frames), recorded from the loop start.
+        let mut r = rec(0);
+        r.loop_range = Some((0, 96_000));
+        r.looped = vec![96_000, 192_000];
+        let c = audio_clip(&tm(), "media/a.wav", 288_000, &r, 0, true).unwrap();
+        assert_eq!(c.takes(), 3);
+        assert_eq!(c.take, 2);
+        assert_eq!(c.audio().unwrap().src, 192_000);
+        let c = audio_clip(&tm(), "media/a.wav", 288_000, &r, 0, false).unwrap();
+        assert_eq!(c.takes(), 1);
+        // MIDI: a note in each of two passes.
+        let mut r = rec(0);
+        r.loop_range = Some((0, 96_000));
+        r.looped = vec![96_000];
+        r.events = vec![
+            (24_000, [0x90, 60, 100], 0),
+            (48_000, [0x80, 60, 0], 0),
+            (24_000, [0x90, 62, 90], 1),
+            (72_000, [0x80, 62, 0], 1),
+        ];
+        let c = midi_clip(&tm(), &r, 0, true).unwrap();
+        assert_eq!(c.takes(), 2);
+        let n = c.midi().unwrap().notes[0];
+        assert_eq!((n.key(), n.start(), n.len()), (62, 1.0, 2.0));
+    }
+
+    #[test]
+    fn midi_messages_make_notes_and_lanes() {
+        let ev = vec![
+            (0.0, [0x90, 60, 100]),
+            (0.5, [0xB0, 1, 64]),
+            (1.0, [0x80, 60, 0]),
+            (1.0, [0xE0, 0, 0x40]),
+            (1.5, [0x91, 64, 80]),
+            (2.0, [0xD1, 100, 0]),
+        ];
+        let t = midi_take(&ev, 4.0);
+        assert_eq!(t.notes.len(), 2);
+        assert_eq!(t.notes[0], Note(0.0, 1.0, 60, 100, 0));
+        // Held at the end: it ends at the clip's end.
+        assert_eq!(t.notes[1], Note(1.5, 2.5, 64, 80, 1));
+        assert_eq!(t.lane(1).unwrap().points, vec![(0.5, 64.0 / 127.0)]);
+        assert_eq!(t.lane(CC_PITCHBEND).unwrap().points, vec![(1.0, 0.0)]);
+        assert!(t.lane(CC_PRESSURE).is_some());
+    }
+
+    #[test]
+    fn midi_recording_starts_on_the_bar() {
+        let mut r = rec(30_000);
+        r.events = vec![(30_000, [0x90, 60, 100]), (54_000, [0x80, 60, 0])]
+            .into_iter()
+            .map(|(s, d)| (s, d, 0))
+            .collect();
+        let c = midi_clip(&tm(), &r, 0, true).unwrap();
+        assert_eq!(c.start, 0.0);
+        let ClipData::Midi { len, .. } = &c.data else {
+            panic!()
+        };
+        assert_eq!(*len, 4.0);
+        assert_eq!(c.midi().unwrap().notes[0], Note(1.25, 1.0, 60, 100, 0));
+    }
+}
