@@ -26,6 +26,11 @@ jobs:
         run: cargo clippy --locked --release --all-targets -- -D warnings
       - name: Tests
         run: cargo test --locked --release
+      - name: NIRUDAW (its own workspace, every plugin linked in)
+        run: |
+          cargo fmt --manifest-path crates/nirudaw/Cargo.toml -- --check
+          cargo clippy --locked --release --manifest-path crates/nirudaw/Cargo.toml --target-dir target --all-targets -- -D warnings
+          cargo test --locked --release --manifest-path crates/nirudaw/Cargo.toml --target-dir target
       - name: NIRUDAMB factory loudness (alone, it uses every core)
         run: cargo test --locked --release -p nirudamb --lib factory_patches_sit -- --ignored
       - name: Bundles

@@ -390,6 +390,7 @@ impl Framer {
     }
 
     /// The next whole message, if one has arrived.
+    #[allow(clippy::should_implement_trait)]
     pub fn next<T: DeserializeOwned>(&mut self) -> Option<std::io::Result<T>> {
         if self.buf.len() < 4 {
             return None;
