@@ -25,6 +25,7 @@ use crate::engine::media::{Media, StreamWriter};
 use crate::engine::queue::{queue, Rx, Tx};
 use crate::engine::rt::{Cmd, Event, RecordSet, Rt};
 use crate::ipc::*;
+use crate::mirror::{self, Follower, Leader, Msg, ParamDiff};
 use crate::model::*;
 use crate::ops::{History, Op, TrackField};
 use crate::plugins::EditorHandle;
@@ -60,6 +61,68 @@ pub type Observer = Box<dyn FnMut(&Notice)>;
 /// here: `vec![crate::mirror::observer()]` or the like.
 fn observers() -> Vec<Observer> {
     Vec::new()
+}
+
+/// Mirroring (docs 11): this engine leads, follows, or neither.
+struct MirrorState {
+    leader: Option<Leader>,
+    follower: Option<Follower>,
+    diff: ParamDiff,
+    params_at: Instant,
+    /// The last transport sent: position, its time, playing, when.
+    sent: Option<(i64, i64, bool, Instant)>,
+    /// The last live state sent: part, next, change sample.
+    live: (i64, i64, i64),
+    /// Follower: Play from this sample at this CLOCK_MONOTONIC time.
+    start_at: Option<(i64, i64)>,
+}
+
+impl Default for MirrorState {
+    fn default() -> MirrorState {
+        MirrorState {
+            leader: None,
+            follower: None,
+            diff: ParamDiff::new(),
+            params_at: Instant::now(),
+            sent: None,
+            live: (-1, -1, -1),
+            start_at: None,
+        }
+    }
+}
+
+impl MirrorState {
+    fn active(&self) -> bool {
+        self.leader.is_some() || self.follower.is_some()
+    }
+
+    fn status(&self) -> String {
+        if let Some(l) = &self.leader {
+            l.status()
+        } else if let Some(f) = &self.follower {
+            f.status()
+        } else {
+            String::new()
+        }
+    }
+}
+
+/// The follower port when leading: `NIRUDAW_MIRROR_PORT` (tests), else
+/// the standard one.
+fn mirror_port() -> u16 {
+    std::env::var("NIRUDAW_MIRROR_PORT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(mirror::MIRROR_PORT)
+}
+
+/// The name this engine shows other laptops: the host name.
+fn mirror_name() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .map(|s| s.trim().to_string())
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "NIRUDAW".into())
 }
 
 fn env_secs(name: &str, default: u64) -> Duration {
@@ -359,6 +422,7 @@ pub struct Engine {
     workers: Vec<mpsc::Receiver<FromEngine>>,
     observers: Vec<Observer>,
     trims: (f32, f32),
+    mirror: MirrorState,
     quit: bool,
 }
 
@@ -413,6 +477,7 @@ impl Engine {
             workers: Vec::new(),
             observers: observers(),
             trims: (1.0, 1.0),
+            mirror: MirrorState::default(),
             quit: false,
         };
         let last = e.profiles.last.clone();
@@ -663,6 +728,10 @@ impl Engine {
     fn send_project(&mut self) {
         let m = self.project_msg();
         self.broadcast(&m);
+        self.mirror.diff.forget(None);
+        if let Some(l) = &self.mirror.leader {
+            l.project(&self.project, &self.dir, self.version);
+        }
         let (p, v) = (self.project.clone(), self.version);
         self.notify(Notice::Project(&p, v));
     }
@@ -691,6 +760,12 @@ impl Engine {
                 };
                 self.broadcast(&msg);
                 let v = self.version;
+                if let Some(l) = &self.mirror.leader {
+                    l.send(&Msg::Op {
+                        op: op.clone(),
+                        version: v,
+                    });
+                }
                 self.notify(Notice::Applied(&op, v));
                 if !matches!(op, Op::SetSlotState { .. }) {
                     self.need_sync = true;
@@ -812,6 +887,14 @@ impl Engine {
         if moved || now.duration_since(self.last_full_poll) > Duration::from_secs(2) {
             self.last_full_poll = now;
             for (id, st) in self.host.changed_states() {
+                if let Some(l) = &self.mirror.leader {
+                    if self.editors.contains_key(&id) {
+                        l.send(&Msg::SlotState {
+                            slot: id,
+                            state: st.clone(),
+                        });
+                    }
+                }
                 self.pending_states.insert(id, (st, now));
             }
         }
@@ -1060,6 +1143,9 @@ impl Engine {
         }
         for f in files {
             let _ = crate::engine::media::Peaks::for_file(&self.dir.join(&f));
+            if let Some(l) = &self.mirror.leader {
+                l.media(&f);
+            }
             self.broadcast(&FromEngine::Media { file: f });
         }
         match ops.len() {
@@ -1473,6 +1559,263 @@ impl Engine {
         });
     }
 
+    // ------------------------------------------------------------ mirror
+
+    fn mirror_cmd(&mut self, cmd: MirrorCmd) {
+        match cmd {
+            MirrorCmd::Lead { on: true } => {
+                self.mirror.follower = None;
+                if self.mirror.leader.is_some() {
+                    return;
+                }
+                let port = mirror_port();
+                match Leader::start(&mirror_name(), port) {
+                    Ok(l) => {
+                        l.project(&self.project, &self.dir, self.version);
+                        self.mirror.leader = Some(l);
+                        self.mirror.sent = None;
+                        self.mirror.diff.forget(None);
+                        self.message(&format!("Mirror: leading on port {port}"), false);
+                    }
+                    Err(e) => self.message(&format!("Mirror: cannot lead: {e}"), true),
+                }
+            }
+            MirrorCmd::Lead { on: false } => {
+                if self.mirror.leader.take().is_some() {
+                    self.message("Mirror: not leading any more", false);
+                }
+            }
+            MirrorCmd::Follow { addr: Some(a) } => {
+                self.mirror.leader = None;
+                self.mirror.start_at = None;
+                self.mirror.follower =
+                    Some(Follower::connect(&a, &mirror_name(), &project::music_dir()));
+                self.message(&format!("Mirror: following {a}"), false);
+            }
+            MirrorCmd::Follow { addr: None } => {
+                if self.mirror.follower.take().is_some() {
+                    self.message("Mirror: not following any more", false);
+                }
+            }
+            MirrorCmd::TakeOver => match &self.mirror.follower {
+                Some(f) => {
+                    f.take_over();
+                    self.mirror.start_at = None;
+                    self.message("Mirror: this engine is on its own now", false);
+                }
+                None => self.message("Mirror: not following anything", true),
+            },
+            MirrorCmd::Discover => {
+                let (tx, rx) = mpsc::channel();
+                self.workers.push(rx);
+                let _ = std::thread::Builder::new()
+                    .name("nirudaw-discover".into())
+                    .spawn(move || {
+                        let list = mirror::discover(Duration::from_millis(1500))
+                            .into_iter()
+                            .map(|p| MirrorPeer {
+                                name: p.name,
+                                host: p.host,
+                                addr: p.addr.to_string(),
+                                version: p.version,
+                            })
+                            .collect();
+                        let _ = tx.send(FromEngine::Peers { list });
+                    });
+            }
+        }
+    }
+
+    /// Every control tick: the leader sends, the follower applies.
+    fn mirror_tick(&mut self) {
+        if self.mirror.leader.is_some() {
+            self.lead_tick();
+        }
+        if self.mirror.follower.is_some() {
+            self.follow_tick();
+        }
+    }
+
+    fn lead_tick(&mut self) {
+        let Some(l) = self.mirror.leader.as_ref() else {
+            return;
+        };
+        let st = &self.host.status;
+        let rate = self.audio.rate();
+        let playing = st.playing.load(Ordering::Relaxed);
+        let (pos, ns) = st.clock();
+        // The transport: on a change (play, stop, a jump) at once, else
+        // every 250 ms while playing.
+        let now = Instant::now();
+        let send = match self.mirror.sent {
+            None => true,
+            Some((p0, n0, was, at)) => {
+                let expect = if was {
+                    p0 + ((ns - n0) as f64 * rate as f64 / 1e9).round() as i64
+                } else {
+                    p0
+                };
+                was != playing
+                    || (pos - expect).abs() > (rate / 100) as i64
+                    || (playing && now.duration_since(at) >= Duration::from_millis(250))
+            }
+        };
+        if send {
+            l.send(&Msg::Transport {
+                playing,
+                sample: pos,
+                leader_ns: ns,
+                rate,
+            });
+            self.mirror.sent = Some((pos, ns, playing, now));
+        }
+        let live = (
+            st.live_part.load(Ordering::Relaxed),
+            st.live_next.load(Ordering::Relaxed),
+            st.live_at.load(Ordering::Relaxed),
+        );
+        if live != self.mirror.live {
+            self.mirror.live = live;
+            let tm = self.tempo();
+            l.send(&Msg::Live {
+                part: live.0,
+                next: live.1,
+                change_at: (live.2 >= 0).then(|| tm.sample_to_beat(live.2 as f64)),
+            });
+        }
+        if now.duration_since(self.mirror.params_at) >= Duration::from_millis(50) {
+            self.mirror.params_at = now;
+            for (id, s) in self.host.slots.iter() {
+                if let Some(m) = self.mirror.diff.changed(*id, &s.shared.snapshot()) {
+                    l.send(&m);
+                }
+            }
+        }
+    }
+
+    fn follow_tick(&mut self) {
+        let Some(f) = self.mirror.follower.as_ref() else {
+            return;
+        };
+        let msgs = f.poll();
+        let clock = f.clock();
+        let dir = f.dir();
+        let rate = self.audio.rate();
+        // A start planned for a moment ahead.
+        if let Some((sample, at)) = self.mirror.start_at {
+            if mirror::now_ns() >= at {
+                self.mirror.start_at = None;
+                self.locate(sample as f64);
+                self.play();
+            }
+        }
+        for m in msgs {
+            match m {
+                Msg::Project { project, .. } => {
+                    if let Some(d) = dir.clone() {
+                        self.set_project(*project, d);
+                    }
+                }
+                Msg::Op { op, .. } => {
+                    self.apply(op, None);
+                }
+                Msg::Transport {
+                    playing,
+                    sample,
+                    leader_ns,
+                    rate: lr,
+                } => {
+                    // The leader's samples in this engine's rate.
+                    let sample = if lr == rate || lr == 0 {
+                        sample
+                    } else {
+                        (sample as f64 * rate as f64 / lr as f64).round() as i64
+                    };
+                    let own = self.playing();
+                    match (clock, playing, own) {
+                        (_, false, true) => {
+                            self.mirror.start_at = None;
+                            self.stop();
+                            self.locate(sample as f64);
+                        }
+                        (_, false, false) => {
+                            self.mirror.start_at = None;
+                            if self.pos() != sample {
+                                self.locate(sample as f64);
+                            }
+                        }
+                        (None, true, false) => {
+                            self.locate(sample as f64);
+                            self.play();
+                        }
+                        (Some(c), true, false) => {
+                            if self.mirror.start_at.is_none() {
+                                let plan = mirror::start_plan(
+                                    sample,
+                                    leader_ns,
+                                    mirror::now_ns(),
+                                    c.offset_ns,
+                                    rate,
+                                );
+                                if plan.at_ns <= mirror::now_ns() + 5_000_000 {
+                                    self.locate(plan.sample as f64);
+                                    self.play();
+                                } else {
+                                    self.mirror.start_at = Some((plan.sample, plan.at_ns));
+                                }
+                            }
+                        }
+                        (Some(c), true, true) => {
+                            let (own_pos, own_ns) = self.host.status.clock();
+                            let n = mirror::nudge_frames(
+                                sample,
+                                leader_ns,
+                                own_pos,
+                                own_ns,
+                                c.offset_ns,
+                                rate,
+                            );
+                            if n != 0 {
+                                self.host.send(Cmd::Nudge(n));
+                            }
+                        }
+                        (None, true, true) => {}
+                    }
+                }
+                Msg::Live { part, next, .. } => {
+                    let st = &self.host.status;
+                    let (own_part, own_next) = (
+                        st.live_part.load(Ordering::Relaxed),
+                        st.live_next.load(Ordering::Relaxed),
+                    );
+                    if next >= 0 && next != own_next {
+                        self.host.send(Cmd::LiveGo(next));
+                    } else if next < 0 && part >= 0 && part != own_part {
+                        self.host.send(Cmd::LiveGo(part));
+                    }
+                }
+                Msg::Params { slot, values } => {
+                    if let Some(s) = self.host.slots.get(&slot) {
+                        for (i, v) in values {
+                            s.shared.set(i as usize, v);
+                        }
+                    }
+                }
+                Msg::SlotState { slot, state } => {
+                    if let Some(s) = self.host.slots.get(&slot) {
+                        s.entry.load(&s.shared, &state);
+                    }
+                }
+                Msg::Have { file, .. } => {
+                    self.host.media.remove(&file);
+                    self.need_sync = true;
+                    self.broadcast(&FromEngine::Media { file });
+                }
+                _ => {}
+            }
+        }
+    }
+
     // ------------------------------------------------------------ status
 
     fn status(&mut self) -> Status {
@@ -1532,7 +1875,7 @@ impl Engine {
             rate,
             buffer,
             bluetooth: self.audio.profile.as_ref().is_some_and(|p| p.bluetooth),
-            mirror: String::new(),
+            mirror: self.mirror.status(),
             learning: self
                 .controllers
                 .learning()
@@ -1723,15 +2066,7 @@ impl Engine {
                 self.controllers.learn(a);
                 self.send_status(Some(client));
             }
-            ToEngine::Mirror { .. } => {
-                self.reply(
-                    client,
-                    &FromEngine::Message {
-                        text: "Mirroring is not in this build yet".into(),
-                        error: true,
-                    },
-                );
-            }
+            ToEngine::Mirror { cmd } => self.mirror_cmd(cmd),
             ToEngine::SetClock { mode } => {
                 if niruio::clockout::ClockMode::parse(&mode).is_none() {
                     self.message("Clock: off, leader or always", true);
@@ -1847,6 +2182,9 @@ impl Engine {
                 gain_db: 0.0,
             },
         };
+        if let Some(l) = &self.mirror.leader {
+            l.media(&rel);
+        }
         self.broadcast(&FromEngine::Media { file: rel });
         self.apply(Op::AddClip { track, clip }, None);
     }
@@ -2115,6 +2453,7 @@ impl Engine {
         self.finish_records(false);
         self.measure_done();
         self.poll_states();
+        self.mirror_tick();
         if self.need_sync {
             self.need_sync = false;
             self.host.sync(&self.project, &self.dir);
@@ -2425,7 +2764,7 @@ pub fn run_engine(args: &[String]) -> i32 {
                 revents: 0,
             });
         }
-        let wait = if e.moving() || e.audio.measuring.is_some() {
+        let wait = if e.moving() || e.audio.measuring.is_some() || e.mirror.active() {
             33
         } else {
             200

@@ -466,6 +466,99 @@ fn a_crashed_ui_comes_back_and_the_sound_goes_on() {
     let _ = std::fs::remove_file(&root_marker);
 }
 
+#[test]
+fn a_second_engine_follows_the_first() {
+    let port = (40000 + std::process::id() % 20000) as u16;
+    let ports = port.to_string();
+    let a = Engine::start("lead", &[("NIRUDAW_MIRROR_PORT", &ports)]);
+    let b = Engine::start("follow", &[]);
+    let mut ca = a.connect();
+    let mut cb = b.connect();
+    let _ = ca.hello();
+    let _ = cb.hello();
+    ca.send(ToEngine::New {
+        name: "Mirrored".into(),
+        template: Template::SynthAndAudio,
+    });
+    let (mut p, _) = ca.project();
+    ca.send(ToEngine::Mirror {
+        cmd: MirrorCmd::Lead { on: true },
+    });
+    cb.send(ToEngine::Mirror {
+        cmd: MirrorCmd::Follow {
+            addr: Some(format!("127.0.0.1:{port}")),
+        },
+    });
+    // The follower gets the whole project first.
+    let (fp, fdir) = cb.project();
+    assert_eq!(fp, p);
+    assert!(fdir.starts_with(b.root.join("home")), "{}", fdir.display());
+    // Then every Op.
+    let op = ca.op(Op::AddTrack {
+        kind: TrackKind::Bus,
+        name: "ROOM".into(),
+        plugin: Some("niruspace".into()),
+        index: None,
+    });
+    follow(&mut p, &op);
+    assert_eq!(cb.applied(), op);
+    // Play: the follower plays in step (within 50 ms).
+    let t = Instant::now();
+    while !cb.status().mirror.starts_with("FOLLOWING") || !cb.status().mirror.contains("ms") {
+        assert!(
+            t.elapsed() < Duration::from_secs(10),
+            "{}",
+            cb.status().mirror
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    ca.send(ToEngine::Transport {
+        cmd: TransportCmd::Play,
+    });
+    std::thread::sleep(Duration::from_millis(1500));
+    // Both asked at once (older broadcasts dropped first); the null
+    // device's 10 ms blocks are the grain.
+    for c in [&mut ca, &mut cb] {
+        let _ = c.f.fill(&mut c.s);
+        while c.f.next::<FromEngine>().is_some() {}
+    }
+    ca.send(ToEngine::GetStatus);
+    cb.send(ToEngine::GetStatus);
+    let sa = ca.wait(5.0, |m| match m {
+        FromEngine::Status { status } => Some(status.clone()),
+        _ => None,
+    });
+    let sb = cb.wait(5.0, |m| match m {
+        FromEngine::Status { status } => Some(status.clone()),
+        _ => None,
+    });
+    assert!(sa.playing && sb.playing);
+    let d = (sa.sample - sb.sample).abs() as f64 / 48.0;
+    eprintln!("follower drift seen: {d:.1} ms ({})", sb.mirror);
+    assert!(d < 25.0, "{d} ms apart");
+    // A locate while playing follows too.
+    ca.send(ToEngine::Transport {
+        cmd: TransportCmd::Locate { beat: 64.0 },
+    });
+    std::thread::sleep(Duration::from_millis(600));
+    let sb = cb.status();
+    assert!(sb.beat > 64.0 && sb.beat < 66.0, "beat {}", sb.beat);
+    ca.send(ToEngine::Transport {
+        cmd: TransportCmd::Stop,
+    });
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(!cb.status().playing);
+    // Take over: on its own.
+    cb.send(ToEngine::Mirror {
+        cmd: MirrorCmd::TakeOver,
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(cb.status().mirror, "INDEPENDENT");
+    assert!(ca.status().mirror.starts_with("LEADING"));
+    ca.send(ToEngine::Bye { quit: true });
+    cb.send(ToEngine::Bye { quit: true });
+}
+
 /// CPU seconds (user + system) of a process.
 fn cpu_secs(pid: u32) -> f64 {
     let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();

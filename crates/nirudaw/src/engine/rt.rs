@@ -79,6 +79,11 @@ pub struct Status {
     pub midi_in: AtomicU64,
     /// Frames recording dropped (the disk was too slow).
     pub rec_dropped: AtomicU64,
+    /// The last block's start: its play position at its CLOCK_MONOTONIC
+    /// time (a mirror leader's transport). Read with [`Status::clock`].
+    clock_seq: AtomicU64,
+    clock_pos: AtomicI64,
+    clock_ns: AtomicI64,
 }
 
 impl Status {
@@ -103,7 +108,33 @@ impl Status {
             reduction: AF::default(),
             midi_in: AtomicU64::new(0),
             rec_dropped: AtomicU64::new(0),
+            clock_seq: AtomicU64::new(0),
+            clock_pos: AtomicI64::new(0),
+            clock_ns: AtomicI64::new(0),
         })
+    }
+
+    /// (position, CLOCK_MONOTONIC ns) at the start of the last block.
+    pub fn clock(&self) -> (i64, i64) {
+        loop {
+            let a = self.clock_seq.load(Ordering::Acquire);
+            let pos = self.clock_pos.load(Ordering::Relaxed);
+            let ns = self.clock_ns.load(Ordering::Relaxed);
+            std::sync::atomic::fence(Ordering::Acquire);
+            if a & 1 == 0 && self.clock_seq.load(Ordering::Relaxed) == a {
+                return (pos, ns);
+            }
+            std::hint::spin_loop();
+        }
+    }
+
+    fn set_clock(&self, pos: i64, ns: i64) {
+        let a = self.clock_seq.load(Ordering::Relaxed);
+        self.clock_seq.store(a + 1, Ordering::Relaxed);
+        std::sync::atomic::fence(Ordering::Release);
+        self.clock_pos.store(pos, Ordering::Relaxed);
+        self.clock_ns.store(ns, Ordering::Relaxed);
+        self.clock_seq.store(a + 2, Ordering::Release);
     }
 }
 
@@ -549,6 +580,7 @@ impl Rt {
         let t0 = mono_ns();
         let _guard = niruaudio::dsp::DenormalGuard::new();
         self.commands();
+        self.status.set_clock(self.pos, t0 as i64);
         let n = outs[0].len();
         for o in outs.iter_mut() {
             o.fill(0.0);
