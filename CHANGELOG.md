@@ -8,9 +8,11 @@
   (no plugin scanning, no third-party plugins). The engine and the window
   are two programs: the sound goes on when the window crashes, and the
   window comes back by itself. The audio thread never allocates or
-  locks (a test proves it), renders are the same at any block size, an
-  idle engine uses about half a percent of one CPU core and a project of
-  sixteen tracks opens in about 60 ms.
+  locks (a test proves it), renders are the same at any block size, and
+  silent plugins sleep (as in a CLAP host), so an open ENSAMVERK project
+  that is not playing uses about 6 % of one core on othala. The window
+  shows its first frame in about 80 ms and uses nothing while nothing
+  moves.
 - Four views on F1 to F4: RECORD (tracks, timeline, song parts, markers,
   loop and punch, clips with notes and waveforms, automation lanes), EDIT
   (a keyboard-first piano roll with scale highlight and lock, ghost notes,
