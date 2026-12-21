@@ -622,11 +622,11 @@ fn the_leader_serves_only_the_project_media() {
     .unwrap();
     let mut media = Vec::new();
     while media.len() < 3 {
-        match crate::ipc::recv::<Msg>(&mut s).unwrap() {
-            Msg::Media {
-                file, gone, data, ..
-            } => media.push((file, gone, data)),
-            _ => {}
+        if let Msg::Media {
+            file, gone, data, ..
+        } = crate::ipc::recv::<Msg>(&mut s).unwrap()
+        {
+            media.push((file, gone, data));
         }
     }
     assert_eq!(media[0], ("secret.txt".into(), true, String::new()));
