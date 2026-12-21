@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=NIRUDAW
+GenericName=Digital Audio Workstation
+Comment=Record, edit, mix and play live with the NIRUX audio instruments and effects
+Exec=@BIN@/nirudaw
+Icon=nirudaw
+Terminal=false
+Categories=AudioVideo;Audio;Music;Recorder;Sequencer;
+Keywords=daw;record;mix;midi;sequencer;multitrack;live;
+StartupWMClass=nirudaw
