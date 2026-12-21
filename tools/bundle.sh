@@ -45,6 +45,7 @@ check() { # DIR: the MANIFEST matches, every program runs and fits the glibc bas
   [[ $(awk '$1 == "glibc" {print $2}' "$d/MANIFEST") == "$floor" ]] || { echo "bundle: MANIFEST glibc differs" >&2; exit 1; }
   "$d/prebuilt/apps/nirumasterlab" --version | grep -q "$VERSION" || { echo "bundle: nirumasterlab --version is wrong" >&2; exit 1; }
   "$d/prebuilt/apps/niru4tdarkness" --version | grep -q "$VERSION" || { echo "bundle: niru4tdarkness --version is wrong" >&2; exit 1; }
+  "$d/prebuilt/apps/nirudaw" --version | grep -q "^nirudaw " || { echo "bundle: nirudaw --version is wrong" >&2; exit 1; }
   [[ -s $d/prebuilt/plugins.txt ]] || { echo "bundle: no plugins" >&2; exit 1; }
   echo "bundle: $(basename "$d") is complete; glibc $floor"
 }

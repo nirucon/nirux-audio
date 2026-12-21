@@ -107,6 +107,21 @@ fn bundle(out: &Path) {
         .status()
         .expect("cargo");
     assert!(status.success(), "the build failed");
+    // NIRUDAW hosts every plugin in its own process, so it is its own
+    // workspace (crates/nirudaw): niruaudio's `embed` feature there would
+    // otherwise remove the plugin entry points from the libraries above.
+    let status = cargo()
+        .args(["build", "--release", "--locked", "--manifest-path"])
+        .arg(root().join("crates/nirudaw/Cargo.toml"))
+        .arg("--target-dir")
+        .arg(
+            std::env::var_os("CARGO_TARGET_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| root().join("target")),
+        )
+        .status()
+        .expect("cargo");
+    assert!(status.success(), "the NIRUDAW build failed");
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| root().join("target"));
@@ -194,6 +209,7 @@ const APPS: &[&str] = &[
     "nirupulse",
     "nirudrone",
     "nirusvartsynth",
+    "nirudaw",
 ];
 
 fn main() {
