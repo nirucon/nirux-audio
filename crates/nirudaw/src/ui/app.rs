@@ -1,0 +1,2495 @@
+//! The frame: the windows, the top bar (tabs, transport, the position
+//! LCD, tempo and meter, CPU and device, the project), the status line,
+//! the global keys, the panels and detached views. It sends Ops and
+//! messages to the engine and draws again only when something changed.
+use super::config::{Placement, UiConfig};
+use super::conn::Conn;
+use super::mix::MixView;
+use super::panels::{PanelOut, Panels};
+use super::peaks::PeakCache;
+use super::record::RecordView;
+use super::view::*;
+use super::widgets::{self as w, Glyph};
+use super::win::{self, Display, WinEv};
+use crate::ipc::{ToEngine, TransportCmd};
+use crate::model::TrackKind;
+use crate::ops::{Op, TrackField};
+use niruaudio::gui::canvas::{Align, Canvas, Face, Fonts, R};
+use niruaudio::gui::keys::{Key, KeyEvent};
+use niruaudio::gui::textfield::TextEdit;
+use niruaudio::gui::theme::{Palette, Rgb};
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+/// The top bar's and the status line's heights (logical pixels).
+pub const TOP: f32 = 50.0;
+pub const STATUS: f32 = 22.0;
+/// The header strip of a detached view's window.
+pub const DOCK: f32 = 26.0;
+/// The strip between Record and the Edit split.
+const DIVIDER: f32 = 18.0;
+
+/// The panels that slide over the view.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PanelKind {
+    Project,
+    Devices,
+    Settings,
+    Export,
+    NewTrack,
+    /// A plugin for track `track` (0: the master): the instrument or an
+    /// effect at `index` (None: the end).
+    Picker {
+        track: u32,
+        instrument: bool,
+        index: Option<usize>,
+    },
+}
+
+/// What a view of this package asks the frame for (beyond `Action`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Req {
+    Open(PanelKind),
+    Detach(ViewId),
+}
+
+pub type Reqs = Rc<RefCell<Vec<Req>>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Main,
+    View(ViewId),
+}
+
+struct Slot {
+    id: u32,
+    kind: Kind,
+    full: bool,
+    ov_rects: Vec<R>,
+    ov_look: u64,
+}
+
+pub struct Views {
+    pub record: RecordView,
+    pub edit: Box<dyn View>,
+    pub mix: MixView,
+    pub live: Box<dyn View>,
+}
+
+impl Views {
+    fn get(&mut self, v: ViewId) -> &mut dyn View {
+        match v {
+            ViewId::Record => &mut self.record,
+            ViewId::Edit => self.edit.as_mut(),
+            ViewId::Mix => &mut self.mix,
+            ViewId::Live => self.live.as_mut(),
+        }
+    }
+}
+
+/// Where a press went (the drag and the release go there too).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Target {
+    Top(TopHit),
+    View(ViewId, R),
+    Panel,
+    Divider(f32),
+    Dock,
+    Nothing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TopHit {
+    Tab(usize),
+    Arrow(usize),
+    Back,
+    Play,
+    Stop,
+    Rec,
+    Loop,
+    Click,
+    Lcd,
+    Tempo,
+    Meter,
+    Count,
+    Project,
+    Gear,
+    Undo,
+    Redo,
+}
+
+/// The top bar's places for a width.
+struct TopL {
+    logo: R,
+    tabs: [R; 4],
+    arrows: [R; 4],
+    back: R,
+    play: R,
+    stop: R,
+    rec: R,
+    loop_: R,
+    click: R,
+    lcd: R,
+    tempo: R,
+    meter: R,
+    count: R,
+    undo: R,
+    redo: R,
+    cpu: R,
+    project: R,
+    gear: R,
+}
+
+fn top_layout(wd: f32) -> TopL {
+    let compact = wd < 1500.0;
+    let y = 9.0;
+    let h = 32.0;
+    let logo = R::new(12.0, y, if compact { 0.0 } else { 104.0 }, h);
+    let mut x = logo.right() + if compact { 0.0 } else { 10.0 };
+    let tw = if compact { 66.0 } else { 80.0 };
+    let mut tabs = [R::default(); 4];
+    let mut arrows = [R::default(); 4];
+    for i in 0..4 {
+        tabs[i] = R::new(x, y, tw, h);
+        arrows[i] = R::new(x + tw - 15.0, y + 2.0, 13.0, 12.0);
+        x += tw + 3.0;
+    }
+    x += if compact { 12.0 } else { 26.0 };
+    let bw = 32.0;
+    let b = |x: &mut f32| {
+        let r = R::new(*x, y, bw, h);
+        *x += bw + 3.0;
+        r
+    };
+    let back = b(&mut x);
+    let play = b(&mut x);
+    let stop = b(&mut x);
+    let rec = b(&mut x);
+    let loop_ = b(&mut x);
+    let click = b(&mut x);
+    x += 8.0;
+    let lcd = R::new(x, y - 1.0, if compact { 300.0 } else { 340.0 }, h + 2.0);
+    // Inside the LCD: position, then tempo, meter and count-in.
+    let tempo = R::new(
+        lcd.right() - if compact { 128.0 } else { 140.0 },
+        lcd.y,
+        58.0,
+        lcd.h,
+    );
+    let meter = R::new(tempo.right(), lcd.y, 38.0, lcd.h);
+    let count = R::new(meter.right(), lcd.y, lcd.right() - meter.right(), lcd.h);
+    x = lcd.right() + 10.0;
+    let undo = R::new(x, y + 4.0, 26.0, h - 8.0);
+    let redo = R::new(x + 29.0, y + 4.0, 26.0, h - 8.0);
+    x += 64.0;
+    let gear = R::new(wd - 42.0, y, 32.0, h);
+    let cpu = R::new(gear.x - 92.0, y, 86.0, h);
+    let project = R::new(x, y, (cpu.x - 8.0 - x).max(0.0), h);
+    TopL {
+        logo,
+        tabs,
+        arrows,
+        back,
+        play,
+        stop,
+        rec,
+        loop_,
+        click,
+        lcd,
+        tempo,
+        meter,
+        count,
+        undo,
+        redo,
+        cpu,
+        project,
+        gear,
+    }
+}
+
+fn top_hit(l: &TopL, x: f32, y: f32) -> Option<TopHit> {
+    for i in 0..4 {
+        if l.arrows[i].contains(x, y) {
+            return Some(TopHit::Arrow(i));
+        }
+        if l.tabs[i].contains(x, y) {
+            return Some(TopHit::Tab(i));
+        }
+    }
+    let list = [
+        (l.back, TopHit::Back),
+        (l.play, TopHit::Play),
+        (l.stop, TopHit::Stop),
+        (l.rec, TopHit::Rec),
+        (l.loop_, TopHit::Loop),
+        (l.click, TopHit::Click),
+        (l.tempo, TopHit::Tempo),
+        (l.meter, TopHit::Meter),
+        (l.count, TopHit::Count),
+        (l.lcd, TopHit::Lcd),
+        (l.undo, TopHit::Undo),
+        (l.redo, TopHit::Redo),
+        (l.project, TopHit::Project),
+        (l.gear, TopHit::Gear),
+        (l.cpu, TopHit::Gear),
+    ];
+    list.iter().find(|(r, _)| r.contains(x, y)).map(|(_, h)| *h)
+}
+
+/// A field of the top bar being typed in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TopField {
+    Tempo,
+    Meter,
+}
+
+/// The keysyms of F1..F4.
+const F1: u32 = 0xffbe;
+
+pub struct App {
+    d: Display,
+    conn: Conn,
+    fonts: Fonts,
+    pal: Palette,
+    ui: UiState,
+    views: Views,
+    slots: Vec<Slot>,
+    main_view: Option<ViewId>,
+    panels: Panels,
+    reqs: Reqs,
+    peaks: Rc<RefCell<PeakCache>>,
+    cfg: UiConfig,
+    capture: Option<(u32, Target)>,
+    hover: Option<TopHit>,
+    top_edit: Option<(TopField, TextEdit)>,
+    split: bool,
+    prof: Option<Prof>,
+    scale: f32,
+    setup: String,
+    /// The last message shown and when it came.
+    msg_at: Option<Instant>,
+    msg_seen: u64,
+    pending: Vec<WinEv>,
+    quit: bool,
+    devices_shown: bool,
+    started: Instant,
+    first_frame: bool,
+}
+
+/// A view's context from the App's fields (separate borrows).
+macro_rules! ctx {
+    ($s:expr) => {
+        Ctx {
+            project: &$s.conn.st.project,
+            dir: &$s.conn.st.dir,
+            tm: &$s.conn.st.tm,
+            status: &$s.conn.st.status,
+            pal: &$s.pal,
+            ui: &$s.ui,
+            version: $s.conn.st.counter,
+        }
+    };
+}
+
+fn palette() -> Palette {
+    use niruaudio::gui::theme;
+    if let Some(b) = std::env::var("NIRUDAW_THEME")
+        .ok()
+        .and_then(|n| theme::builtin(&n))
+    {
+        return Palette::from_theme(&b.theme());
+    }
+    let s = niruaudio::gui::settings::Settings::load();
+    Palette::from_theme(&theme::resolve(&s.theme).colors)
+}
+
+fn scale() -> f32 {
+    if let Some(s) = std::env::var("NIRUDAW_SCALE")
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok())
+    {
+        return s.clamp(0.75, 3.0);
+    }
+    let s = niruaudio::gui::settings::Settings::load();
+    if s.scale_set {
+        s.scale
+    } else {
+        niruaudio::gui::window::auto_scale()
+    }
+}
+
+fn pixel(c: Rgb) -> u32 {
+    ((c.0 as u32) << 16) | ((c.1 as u32) << 8) | c.2 as u32
+}
+
+impl App {
+    pub fn new(spawn: bool) -> Result<App, String> {
+        let started = Instant::now();
+        let d = Display::open()?;
+        let mut conn = Conn::new(spawn);
+        conn.connect();
+        if conn.connected() {
+            // The project arrives right after the hello.
+            conn.wait(1500);
+        }
+        let reqs: Reqs = Rc::new(RefCell::new(Vec::new()));
+        let peaks = Rc::new(RefCell::new(PeakCache::new()));
+        let views = Views {
+            record: RecordView::new(reqs.clone(), peaks.clone()),
+            edit: Box::new(super::edit::EditView::new()),
+            mix: MixView::new(reqs.clone()),
+            live: Box::new(super::live::LiveView::new()),
+        };
+        let pal = palette();
+        let scale = scale();
+        let mut app = App {
+            d,
+            conn,
+            fonts: Fonts::new(),
+            pal,
+            ui: UiState::default(),
+            views,
+            slots: Vec::new(),
+            main_view: Some(ViewId::Record),
+            panels: Panels::new(),
+            reqs,
+            peaks,
+            cfg: UiConfig::load(),
+            capture: None,
+            hover: None,
+            top_edit: None,
+            split: false,
+            prof: std::env::var_os("NIRUDAW_PROF").map(|_| Prof::new()),
+            scale,
+            setup: String::new(),
+            msg_at: None,
+            msg_seen: 0,
+            pending: Vec::new(),
+            quit: false,
+            devices_shown: false,
+            started,
+            first_frame: true,
+        };
+        app.open_main()?;
+        app.setup = win::setup_key(&app.d.monitors());
+        app.restore_setup();
+        let mut out = Vec::new();
+        if let Some(v) = app.main_view {
+            app.views.get(v).shown(true, &ctx!(app), &mut out);
+        }
+        app.act(out);
+        Ok(app)
+    }
+
+    fn open_main(&mut self) -> Result<(), String> {
+        let mons = self.d.monitors();
+        let geo = std::env::var("NIRUDAW_GEOMETRY").ok().and_then(|g| {
+            let (size, pos) = g
+                .split_once('+')
+                .map(|(a, b)| (a, Some(b)))
+                .unwrap_or((g.as_str(), None));
+            let (w, h) = size.split_once('x')?;
+            let pos = pos.and_then(|p| {
+                let (x, y) = p.split_once('+')?;
+                Some((x.parse().ok()?, y.parse().ok()?))
+            });
+            Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?, pos))
+        });
+        let (w, h, pos) = match geo {
+            Some(g) => g,
+            None => {
+                let m = mons.first().cloned().unwrap_or(win::Monitor {
+                    name: String::new(),
+                    x: 0,
+                    y: 0,
+                    w: 1366,
+                    h: 768,
+                });
+                let w = ((1366.0 * self.scale) as u32).min(m.w);
+                let h = ((768.0 * self.scale) as u32).min(m.h);
+                (w, h, None)
+            }
+        };
+        let id = self.d.create(
+            &self.title(),
+            pos,
+            w,
+            h,
+            self.scale,
+            pixel(self.pal.chassis),
+        )?;
+        self.slots.push(Slot {
+            id,
+            kind: Kind::Main,
+            full: true,
+            ov_rects: Vec::new(),
+            ov_look: 0,
+        });
+        Ok(())
+    }
+
+    fn title(&self) -> String {
+        let p = &self.conn.st.project.name;
+        let dirty = if self.conn.st.dirty { " *" } else { "" };
+        if p.is_empty() {
+            "NIRUDAW".into()
+        } else {
+            format!("{p}{dirty} - NIRUDAW")
+        }
+    }
+
+    fn main_id(&self) -> u32 {
+        self.slots[0].id
+    }
+
+    fn detached(&self, v: ViewId) -> Option<u32> {
+        self.slots
+            .iter()
+            .find(|s| s.kind == Kind::View(v))
+            .map(|s| s.id)
+    }
+
+    fn all_full(&mut self) {
+        for s in &mut self.slots {
+            s.full = true;
+        }
+    }
+
+    // ------------------------------------------------------------ layout
+
+    /// The views a window shows and where.
+    fn regions(&self, slot: &Slot, size: (f32, f32)) -> Vec<(ViewId, R)> {
+        let (wd, ht) = size;
+        match slot.kind {
+            Kind::View(v) => vec![(v, R::new(0.0, DOCK, wd, (ht - DOCK).max(0.0)))],
+            Kind::Main => {
+                let area = R::new(0.0, TOP, wd, (ht - TOP - STATUS).max(0.0));
+                let Some(v) = self.main_view else {
+                    return Vec::new();
+                };
+                if self.split_on() {
+                    let share = self.cfg.split.unwrap_or(0.45).clamp(0.2, 0.8);
+                    let eh = (area.h * share).round();
+                    let rh = area.h - eh - DIVIDER;
+                    vec![
+                        (ViewId::Record, R::new(0.0, area.y, wd, rh)),
+                        (ViewId::Edit, R::new(0.0, area.y + rh + DIVIDER, wd, eh)),
+                    ]
+                } else {
+                    vec![(v, area)]
+                }
+            }
+        }
+    }
+
+    fn split_on(&self) -> bool {
+        self.split
+            && self.main_view == Some(ViewId::Record)
+            && self.ui.edit_clip.is_some()
+            && self.detached(ViewId::Edit).is_none()
+    }
+
+    fn divider_rect(&self, size: (f32, f32)) -> Option<R> {
+        if !self.split_on() {
+            return None;
+        }
+        let regs = self.regions(&self.slots[0], size);
+        regs.first()
+            .map(|(_, r)| R::new(0.0, r.bottom(), size.0, DIVIDER))
+    }
+
+    fn panel_rect(&self, size: (f32, f32)) -> R {
+        let area = R::new(0.0, TOP, size.0, (size.1 - TOP - STATUS).max(0.0));
+        self.panels.rect(area)
+    }
+
+    // ------------------------------------------------------------ running
+
+    /// Run until the main window closes or the engine says goodbye.
+    pub fn run(&mut self) -> i32 {
+        loop {
+            self.render();
+            if self.quit {
+                break;
+            }
+            let timeout = self.timeout();
+            let mut fds = vec![libc::pollfd {
+                fd: self.d.fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            }];
+            fds.push(libc::pollfd {
+                fd: self.peaks.borrow().fd,
+                events: libc::POLLIN,
+                revents: 0,
+            });
+            if let Some(fd) = self.conn.fd() {
+                fds.push(libc::pollfd {
+                    fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                });
+            }
+            let t = if self.pending.is_empty() { timeout } else { 0 };
+            // SAFETY: poll over our own descriptors.
+            unsafe {
+                libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, t);
+            }
+            // The engine.
+            if !self.conn.connected() && self.conn.retry_in().is_some_and(|d| d.is_zero()) {
+                if self.conn.connect() {
+                    self.conn.wait(500);
+                    self.all_full();
+                } else {
+                    self.all_full();
+                }
+            }
+            let t_in = Instant::now();
+            let ch = self.conn.read();
+            if ch.any() {
+                self.engine_changed(ch);
+            }
+            if let Some(p) = &mut self.prof {
+                p.engine += t_in.elapsed();
+            }
+            // Waveforms.
+            if fds[1].revents != 0 && self.peaks.borrow_mut().collect() {
+                self.all_full();
+            }
+            // The windows.
+            let mut evs = std::mem::take(&mut self.pending);
+            match self.d.events() {
+                Ok(v) => evs.extend(v),
+                Err(e) => {
+                    eprintln!("nirudaw: X11 connection lost: {e}");
+                    self.conn.send(&ToEngine::Bye { quit: false });
+                    return 1;
+                }
+            }
+            let t_ev = Instant::now();
+            for ev in evs {
+                self.event(ev);
+            }
+            if let Some(p) = &mut self.prof {
+                p.events += t_ev.elapsed();
+            }
+            self.requests();
+        }
+        0
+    }
+
+    /// Milliseconds poll may wait (-1: until something happens).
+    fn timeout(&self) -> i32 {
+        let mut t: i64 = -1;
+        let mut at_most = |ms: i64| {
+            if t < 0 || ms < t {
+                t = ms.max(0);
+            }
+        };
+        let st = &self.conn.st.status;
+        if st.playing || self.views.record.animating() || self.views.mix.animating() {
+            at_most(33);
+        }
+        if self.panels.sliding() {
+            at_most(16);
+        }
+        if let Some(d) = self.conn.retry_in() {
+            at_most(d.as_millis() as i64 + 1);
+        }
+        if let Some(at) = self.msg_at {
+            let left = Duration::from_secs(8).saturating_sub(at.elapsed());
+            if !left.is_zero() {
+                at_most(left.as_millis() as i64 + 5);
+            }
+        }
+        t.min(i32::MAX as i64) as i32
+    }
+
+    fn engine_changed(&mut self, ch: super::conn::Changed) {
+        if ch.project || ch.other || ch.link {
+            self.all_full();
+        }
+        let st = &mut self.conn.st;
+        if st.new_project {
+            st.new_project = false;
+            self.peaks.borrow_mut().clear();
+            // Drop selections of things that are gone.
+            let p = &st.project;
+            self.ui.clips.retain(|c| p.find_clip(*c).is_some());
+            if self.ui.edit_clip.is_some_and(|c| p.find_clip(c).is_none()) {
+                self.ui.edit_clip = None;
+            }
+            if self.ui.track.is_some_and(|t| p.track(t).is_none()) {
+                self.ui.track = None;
+            }
+            let title = self.title();
+            self.d.set_title(self.main_id(), &title);
+        } else if ch.project {
+            let p = &st.project;
+            self.ui.clips.retain(|c| p.find_clip(*c).is_some());
+            if self.ui.track.is_some_and(|t| p.track(t).is_none()) {
+                self.ui.track = None;
+            }
+            let title = self.title();
+            self.d.set_title(self.main_id(), &title);
+        }
+        for f in std::mem::take(&mut self.conn.st.media) {
+            self.peaks.borrow_mut().invalidate(&f);
+        }
+        if let Some((_, current, first)) = &self.conn.st.devices {
+            if let Some(c) = current {
+                super::record::INPUTS.with(|i| i.set(c.inputs.min(64) as u16));
+            }
+            if *first && !self.devices_shown {
+                self.devices_shown = true;
+                self.panels.show(PanelKind::Devices, true);
+            }
+        }
+        if self.conn.st.counter != self.msg_seen && self.conn.st.message.is_some() && ch.other {
+            self.msg_seen = self.conn.st.counter;
+            self.msg_at = Some(Instant::now());
+        }
+        if ch.link {
+            self.msg_at = Some(Instant::now());
+        }
+    }
+
+    /// What the top bar shows that is not drawn each frame.
+    fn frame_look(&self) -> u64 {
+        let st = &self.conn.st.status;
+        let p = &self.conn.st.project;
+        let mut h: u64 = 1469598103934665603;
+        let mut mix = |v: u64| h = (h ^ v).wrapping_mul(1099511628211);
+        mix(st.playing as u64);
+        mix(st.recording as u64);
+        mix(st.counting_in as u64);
+        mix(st.auto_write as u64);
+        mix(p.looping.on as u64);
+        mix(p.click.on as u64);
+        mix(p.click.count_in as u64);
+        mix((st.xruns > 0) as u64);
+        mix(st.live as u64);
+        mix((st.part + 7) as u64);
+        for b in st
+            .device
+            .bytes()
+            .chain(st.mirror.bytes())
+            .chain(st.learning.bytes())
+        {
+            mix(b as u64);
+        }
+        h
+    }
+
+    // ------------------------------------------------------------ drawing
+
+    fn render(&mut self) {
+        let t_pre = Instant::now();
+        let look = self.frame_look();
+        if look != self.last_frame_look() {
+            self.set_frame_look(look);
+            self.all_full();
+        }
+        // Views that ask for a full draw (paging, following).
+        let mut want = Vec::new();
+        for (i, s) in self.slots.iter().enumerate() {
+            let size = self.d.win(s.id).map(|w| w.size()).unwrap_or_default();
+            for (v, _) in self.regions(s, size) {
+                let needs = match v {
+                    ViewId::Record => self.views.record.needs_draw(),
+                    ViewId::Mix => self.views.mix.needs_draw(),
+                    ViewId::Edit => self.views.edit.needs_draw(),
+                    ViewId::Live => self.views.live.needs_draw(),
+                };
+                if needs {
+                    want.push(i);
+                }
+            }
+        }
+        for i in want {
+            self.slots[i].full = true;
+        }
+        if self.panels.sliding() {
+            self.slots[0].full = true;
+        }
+        let t0 = Instant::now();
+        if let Some(p) = &mut self.prof {
+            p.pre += t0 - t_pre;
+        }
+        let mut fulls = 0;
+        for i in 0..self.slots.len() {
+            if self.slots[i].full {
+                self.slots[i].full = false;
+                self.draw_full(i);
+                fulls += 1;
+            } else {
+                self.draw_overlay(i, false);
+            }
+        }
+        let t1 = Instant::now();
+        self.d.flush();
+        if let Some(p) = &mut self.prof {
+            p.renders += 1;
+            p.fulls += fulls;
+            p.draw += t1 - t0;
+            p.flush += t1.elapsed();
+            if p.since.elapsed() >= Duration::from_secs(5) {
+                eprintln!(
+                    "nirudaw prof 5 s: {} renders, {} full, look {} ms, draw {} ms, flush {} ms, engine {} ms, events {} ms",
+                    p.renders,
+                    p.fulls,
+                    p.pre.as_millis(),
+                    p.draw.as_millis(),
+                    p.flush.as_millis(),
+                    p.engine.as_millis(),
+                    p.events.as_millis()
+                );
+                *p = Prof::new();
+            }
+        }
+        // Events that arrived while drawing.
+        if let Ok(v) = self.d.events() {
+            self.pending.extend(v);
+        }
+        if self.first_frame {
+            self.first_frame = false;
+            if std::env::var_os("NIRUDAW_TIMING").is_some() {
+                eprintln!(
+                    "nirudaw: first frame after {} ms",
+                    self.started.elapsed().as_millis()
+                );
+            }
+        }
+    }
+
+    fn last_frame_look(&self) -> u64 {
+        FRAME_LOOK.with(|c| c.get())
+    }
+
+    fn set_frame_look(&self, v: u64) {
+        FRAME_LOOK.with(|c| c.set(v));
+    }
+
+    fn draw_full(&mut self, i: usize) {
+        let id = self.slots[i].id;
+        let kind = self.slots[i].kind;
+        let Some(size) = self.d.win(id).map(|w| w.size()) else {
+            return;
+        };
+        let regions = self.regions(&self.slots[i], size);
+        let divider = if kind == Kind::Main {
+            self.divider_rect(size)
+        } else {
+            None
+        };
+        let panel_r = self.panel_rect(size);
+        let hint = self.hint_text(&regions);
+        let Some(win) = self.d.win_mut(id) else {
+            return;
+        };
+        let mut c = Canvas::new(&mut win.pm, win.scale, &mut self.fonts);
+        let pal = self.pal;
+        c.rect(R::new(0.0, 0.0, size.0, size.1), pal.chassis_lo, 1.0);
+        let detached: Vec<ViewId> = self
+            .slots
+            .iter()
+            .filter_map(|s| match s.kind {
+                Kind::View(v) => Some(v),
+                _ => None,
+            })
+            .collect();
+        for (v, r) in &regions {
+            let ctx = ctx!(self);
+            self.views.get(*v).draw(&mut c, *r, &ctx);
+        }
+        match kind {
+            Kind::Main => {
+                let l = top_layout(size.0);
+                draw_top(
+                    &mut c,
+                    &l,
+                    size.0,
+                    &self.conn,
+                    &pal,
+                    self.main_view,
+                    &detached,
+                    self.hover,
+                    &self.top_edit,
+                    &self.cfg,
+                );
+                if regions.is_empty() {
+                    let area = R::new(0.0, TOP, size.0, size.1 - TOP - STATUS);
+                    c.text(
+                        Face::Sans,
+                        13.0,
+                        area.cx(),
+                        area.cy(),
+                        Align::Center,
+                        pal.label,
+                        1.0,
+                        "Every view is in its own window. Close one to bring it back.",
+                    );
+                }
+                if let Some(dr) = divider {
+                    draw_divider(&mut c, dr, &self.conn, &pal, &self.ui);
+                }
+                draw_status(
+                    &mut c,
+                    R::new(0.0, size.1 - STATUS, size.0, STATUS),
+                    &self.conn,
+                    &pal,
+                    &hint,
+                    self.msg_at,
+                );
+                if self.panels.is_open() {
+                    let ctx = ctx!(self);
+                    self.panels.draw(&mut c, panel_r, &self.conn.st, &ctx);
+                }
+            }
+            Kind::View(v) => draw_dock(&mut c, R::new(0.0, 0.0, size.0, DOCK), v, &pal),
+        }
+        let _ = c;
+        win.keep_base();
+        win.dirty_all();
+        self.slots[i].ov_rects.clear();
+        self.draw_overlay(i, true);
+    }
+
+    /// Draw the moving parts again when they changed (or `force`).
+    fn draw_overlay(&mut self, i: usize, force: bool) {
+        let id = self.slots[i].id;
+        let kind = self.slots[i].kind;
+        let Some(size) = self.d.win(id).map(|w| w.size()) else {
+            return;
+        };
+        let regions = self.regions(&self.slots[i], size);
+        let mut look: u64 = 0;
+        for (v, r) in &regions {
+            let ctx = ctx!(self);
+            look = look
+                .wrapping_mul(1_000_003)
+                .wrapping_add(self.views.get(*v).overlay_look(*r, &ctx));
+        }
+        if kind == Kind::Main {
+            look = look
+                .wrapping_mul(31)
+                .wrapping_add(lcd_look(&self.conn, &self.cfg));
+        }
+        if !force && look == self.slots[i].ov_look {
+            return;
+        }
+        self.slots[i].ov_look = look;
+        let panel_r = if kind == Kind::Main && self.panels.is_open() {
+            Some(self.panel_rect(size))
+        } else {
+            None
+        };
+        let Some(win) = self.d.win_mut(id) else {
+            return;
+        };
+        for r in std::mem::take(&mut self.slots[i].ov_rects) {
+            win.restore(r);
+        }
+        let mut rects = Vec::new();
+        {
+            let scale = win.scale;
+            let mut c = Canvas::new(&mut win.pm, scale, &mut self.fonts);
+            for (v, r) in &regions {
+                let ctx = ctx!(self);
+                rects.extend(self.views.get(*v).overlay(&mut c, *r, &ctx));
+            }
+            if kind == Kind::Main {
+                let l = top_layout(size.0);
+                rects.extend(draw_lcd(
+                    &mut c,
+                    &l,
+                    &self.conn,
+                    &self.pal,
+                    &self.cfg,
+                    &self.top_edit,
+                ));
+                let sr = R::new(size.0 - 330.0, size.1 - STATUS, 330.0, STATUS);
+                draw_status_right(&mut c, sr, &self.conn, &self.pal);
+                rects.push(sr);
+            }
+        }
+        // A panel stays on top of the view's moving parts.
+        if let Some(pr) = panel_r {
+            for r in &rects {
+                if r.intersects(&pr) {
+                    let x0 = r.x.max(pr.x);
+                    let y0 = r.y.max(pr.y);
+                    let x1 = r.right().min(pr.right());
+                    let y1 = r.bottom().min(pr.bottom());
+                    win.restore(R::new(x0, y0, x1 - x0, y1 - y0));
+                }
+            }
+        }
+        for r in &rects {
+            win.dirty_rect(*r);
+        }
+        self.slots[i].ov_rects = rects;
+    }
+
+    fn hint_text(&mut self, regions: &[(ViewId, R)]) -> String {
+        let v = regions
+            .iter()
+            .map(|(v, _)| *v)
+            .find(|v| *v == self.ui.view)
+            .or(regions.first().map(|(v, _)| *v));
+        match v {
+            Some(v) => {
+                let ctx = ctx!(self);
+                self.views.get(v).hint(&ctx)
+            }
+            None => String::new(),
+        }
+    }
+
+    // ------------------------------------------------------------ events
+
+    fn event(&mut self, ev: WinEv) {
+        match ev {
+            WinEv::Key(win, k) => self.key(win, k),
+            WinEv::Mouse(win, m) => self.mouse(win, m),
+            WinEv::Resize(win, wd, ht) => {
+                if self.d.resize(win, wd, ht) {
+                    if let Some(s) = self.slots.iter_mut().find(|s| s.id == win) {
+                        s.full = true;
+                    }
+                }
+                self.remember_placements();
+            }
+            WinEv::Expose(win) => {
+                if let Some(w) = self.d.win_mut(win) {
+                    w.dirty_all();
+                }
+            }
+            WinEv::Close(win) => {
+                if win == self.main_id() {
+                    self.conn.send(&ToEngine::Bye { quit: true });
+                    self.quit = true;
+                } else if let Some(s) = self.slots.iter().find(|s| s.id == win) {
+                    if let Kind::View(v) = s.kind {
+                        self.dock(v);
+                    }
+                }
+            }
+            WinEv::Drop(win, paths, x, y) => self.dropped(win, paths, x, y),
+            WinEv::Screens => self.screens_changed(),
+            WinEv::FocusOut(_) => {}
+        }
+    }
+
+    fn dropped(&mut self, win: u32, paths: Vec<std::path::PathBuf>, x: f32, y: f32) {
+        let slot = self.slots.iter().find(|s| s.id == win);
+        let shows_record = match slot.map(|s| s.kind) {
+            Some(Kind::Main) => self.main_view == Some(ViewId::Record),
+            Some(Kind::View(v)) => v == ViewId::Record,
+            None => false,
+        };
+        let target = if shows_record {
+            let ctx = ctx!(self);
+            self.views.record.drop_at(x, y, &ctx)
+        } else {
+            None
+        };
+        let target = target.or_else(|| {
+            // Elsewhere: onto the selected audio track at the play position.
+            let p = &self.conn.st.project;
+            self.ui
+                .track
+                .and_then(|t| p.track(t))
+                .filter(|t| t.kind == TrackKind::Audio)
+                .map(|t| (t.id, self.conn.st.status.beat))
+        });
+        let Some((track, beat)) = target else {
+            self.say("drop audio files on an audio track (or select one)", true);
+            return;
+        };
+        for (k, path) in paths.into_iter().enumerate() {
+            let _ = k;
+            self.conn.send(&ToEngine::Import { path, track, beat });
+        }
+    }
+
+    fn say(&mut self, text: &str, error: bool) {
+        self.conn.st.message = Some((text.to_string(), error));
+        self.msg_at = Some(Instant::now());
+        self.slots[0].full = true;
+    }
+
+    fn key(&mut self, win: u32, k: KeyEvent) {
+        let is_main = win == self.main_id();
+        // A top bar field.
+        if is_main && self.top_edit.is_some() {
+            self.top_key(&k);
+            self.slots[0].full = true;
+            return;
+        }
+        let fkey = (F1..F1 + 4).contains(&k.sym);
+        // A panel takes the keys first (except the views' F keys and panic).
+        if is_main && self.panels.is_open() && !fkey && !(k.ctrl && k.key == Some(Key::Escape)) {
+            let mut out = Vec::new();
+            let taken = {
+                let ctx = ctx!(self);
+                self.panels.key(&k, &self.conn.st, &ctx, &mut out)
+            };
+            self.panel_out(out);
+            self.slots[0].full = true;
+            if taken {
+                return;
+            }
+        }
+        // The view with the keyboard.
+        let v = match self.slots.iter().find(|s| s.id == win).map(|s| s.kind) {
+            Some(Kind::View(v)) => Some(v),
+            Some(Kind::Main) => {
+                if self.split_on()
+                    && (self.ui.view == ViewId::Edit || self.ui.view == ViewId::Record)
+                {
+                    Some(self.ui.view)
+                } else {
+                    self.main_view
+                }
+            }
+            None => None,
+        };
+        if let Some(v) = v {
+            // Live takes F3 as panic (the design's Live keys).
+            if !fkey || (v == ViewId::Live && k.sym == F1 + 2) {
+                let mut out = Vec::new();
+                let taken = {
+                    let ctx = ctx!(self);
+                    self.views.get(v).key(&k, &ctx, &mut out)
+                };
+                self.act(out);
+                if taken {
+                    return;
+                }
+            }
+        }
+        self.global_key(&k, v);
+    }
+
+    fn transport(&mut self, cmd: TransportCmd) {
+        self.conn.send(&ToEngine::Transport { cmd });
+    }
+
+    fn selected_track(&self) -> Option<std::sync::Arc<crate::model::Track>> {
+        self.ui
+            .track
+            .and_then(|t| self.conn.st.project.track(t))
+            .cloned()
+    }
+
+    fn global_key(&mut self, k: &KeyEvent, v: Option<ViewId>) {
+        let st = self.conn.st.status.clone();
+        let p = self.conn.st.project.clone();
+        let ch = k.ch().map(|c| c.to_ascii_lowercase());
+        let plain = !k.ctrl && !k.alt;
+        if (F1..F1 + 4).contains(&k.sym) {
+            let i = (k.sym - F1) as usize;
+            if k.ctrl && k.shift {
+                self.detach(ViewId::ALL[i]);
+            } else {
+                self.show(ViewId::ALL[i]);
+            }
+            return;
+        }
+        match (k.key, ch) {
+            (Some(Key::Escape), _) if k.ctrl => {
+                self.conn.send(&ToEngine::Panic);
+                self.say("Panic: all notes off", false);
+            }
+            (Some(Key::Escape), _) => {
+                if self.panels.is_open() {
+                    self.panels.close();
+                } else if self.split_on() {
+                    self.split = false;
+                } else if !self.ui.clips.is_empty() {
+                    self.ui.clips.clear();
+                }
+                self.all_full();
+            }
+            (Some(Key::Home), _) => self.transport(TransportCmd::Start),
+            (Some(Key::End), _) => self.transport(TransportCmd::End),
+            (_, Some(' ')) if plain => self.transport(TransportCmd::Toggle),
+            (_, Some('r')) if k.ctrl => self.transport(if st.recording {
+                TransportCmd::StopRecord
+            } else {
+                TransportCmd::Record
+            }),
+            (_, Some('r')) if !k.ctrl && !k.alt && k.shift => {
+                self.conn.send(&ToEngine::CaptureMidi)
+            }
+            (_, Some('r')) if plain => {
+                if v == Some(ViewId::Live) {
+                    self.conn.send(&ToEngine::Live {
+                        cmd: crate::ipc::LiveCmd::Record {
+                            on: !st.live_recording,
+                        },
+                    });
+                } else if let Some(t) = self.selected_track() {
+                    if t.kind != TrackKind::Bus {
+                        self.op(Op::SetTrack {
+                            id: t.id,
+                            field: TrackField::Arm(!t.arm),
+                        });
+                    }
+                } else {
+                    self.say("select a track to arm", false);
+                }
+            }
+            (_, Some('i')) if plain => {
+                if let Some(t) = self.selected_track() {
+                    use crate::model::Monitor;
+                    let n = match t.monitor {
+                        Monitor::Auto => Monitor::On,
+                        Monitor::On => Monitor::Off,
+                        Monitor::Off => Monitor::Auto,
+                    };
+                    self.op(Op::SetTrack {
+                        id: t.id,
+                        field: TrackField::Monitor(n),
+                    });
+                    self.say(&format!("input monitoring: {n:?}").to_lowercase(), false);
+                }
+            }
+            (_, Some('c')) if !k.ctrl && !k.alt => {
+                let mut c = p.click.clone();
+                if k.shift {
+                    c.count_in = (c.count_in + 1) % 3;
+                    self.say(&format!("count-in: {} bar(s)", c.count_in), false);
+                } else {
+                    c.on = !c.on;
+                }
+                self.op(Op::SetClick { click: c });
+            }
+            (_, Some('l')) if plain => {
+                let mut r = p.looping;
+                r.on = !r.on;
+                self.op(Op::SetLoop { range: r });
+            }
+            (_, Some('z')) if k.ctrl && k.shift => self.conn.send(&ToEngine::Redo),
+            (_, Some('z')) if k.ctrl => self.conn.send(&ToEngine::Undo),
+            (_, Some('y')) if k.ctrl => self.conn.send(&ToEngine::Redo),
+            (_, Some('s')) if k.ctrl && k.shift => self.open_panel(PanelKind::Project),
+            (_, Some('s')) if k.ctrl => self.conn.send(&ToEngine::Save),
+            (_, Some('s')) if k.alt => {
+                if let Some(t) = self.selected_track() {
+                    self.op(Op::SetTrack {
+                        id: t.id,
+                        field: TrackField::Solo(!t.solo),
+                    });
+                }
+            }
+            (_, Some('m')) if plain => {
+                if let Some(t) = self.selected_track() {
+                    self.op(Op::SetTrack {
+                        id: t.id,
+                        field: TrackField::Mute(!t.mute),
+                    });
+                }
+            }
+            (_, Some('e')) if k.ctrl => self.open_panel(PanelKind::Export),
+            (_, Some('o')) if k.ctrl => self.open_panel(PanelKind::Project),
+            (_, Some('n')) if plain => self.open_panel(PanelKind::NewTrack),
+            (_, Some('t')) if k.ctrl => self.open_panel(PanelKind::NewTrack),
+            (_, Some('b')) if k.ctrl => {
+                let n = p.tracks.iter().filter(|t| t.kind == TrackKind::Bus).count() + 1;
+                self.op(Op::AddTrack {
+                    kind: TrackKind::Bus,
+                    name: format!("BUS {n}"),
+                    plugin: None,
+                    index: None,
+                });
+            }
+            (_, Some('d')) if k.ctrl && k.shift => {
+                if let Some(v) = v.or(self.main_view) {
+                    self.detach(v);
+                }
+            }
+            (_, Some(',')) if !k.ctrl => self.transport(TransportCmd::Nudge { by: -1.0 }),
+            (_, Some('.')) if !k.ctrl => self.transport(TransportCmd::Nudge { by: 1.0 }),
+            _ => return,
+        }
+        self.slots[0].full = true;
+    }
+
+    fn op(&mut self, op: Op) {
+        self.conn.send(&ToEngine::Op { op });
+    }
+
+    fn open_panel(&mut self, kind: PanelKind) {
+        for m in self.panels.show(kind, false) {
+            self.conn.send(&m);
+        }
+        self.slots[0].full = true;
+    }
+
+    /// Show a view in the main window (or raise its own window).
+    fn show(&mut self, v: ViewId) {
+        if let Some(id) = self.detached(v) {
+            self.d.raise(id);
+            return;
+        }
+        if v == ViewId::Edit && self.split_on() {
+            // F2 in the split makes the editor the whole window.
+            self.split = false;
+        }
+        let old = self.main_view;
+        if old == Some(v) {
+            return;
+        }
+        let mut out = Vec::new();
+        {
+            let ctx = ctx!(self);
+            if let Some(o) = old {
+                self.views.get(o).shown(false, &ctx, &mut out);
+            }
+            self.views.get(v).shown(true, &ctx, &mut out);
+        }
+        self.main_view = Some(v);
+        self.ui.view = v;
+        self.act(out);
+        self.all_full();
+    }
+
+    fn mouse(&mut self, win: u32, m: Mouse) {
+        let Some(slot) = self.slots.iter().position(|s| s.id == win) else {
+            return;
+        };
+        let Some(size) = self.d.win(win).map(|w| w.size()) else {
+            return;
+        };
+        let kind = self.slots[slot].kind;
+        match m.ev {
+            MouseEv::Down { .. } => {
+                let t = self.target_at(slot, size, m.x, m.y);
+                self.capture = Some((win, t));
+                self.send_mouse(win, t, &m, size);
+            }
+            MouseEv::Drag | MouseEv::Up { .. } => {
+                let t = match self.capture {
+                    Some((cw, t)) if cw == win => t,
+                    _ => self.target_at(slot, size, m.x, m.y),
+                };
+                if matches!(m.ev, MouseEv::Up { .. }) {
+                    self.capture = None;
+                }
+                self.send_mouse(win, t, &m, size);
+            }
+            MouseEv::Wheel { .. } | MouseEv::Move => {
+                let t = self.target_at(slot, size, m.x, m.y);
+                if kind == Kind::Main {
+                    let h = match t {
+                        Target::Top(h) => Some(h),
+                        _ => None,
+                    };
+                    if h != self.hover {
+                        self.hover = h;
+                        self.slots[slot].full = true;
+                    }
+                }
+                self.send_mouse(win, t, &m, size);
+            }
+            MouseEv::Leave => {
+                if self.hover.take().is_some() {
+                    self.slots[slot].full = true;
+                }
+                for (v, r) in self.regions(&self.slots[slot], size) {
+                    let mut out = Vec::new();
+                    {
+                        let ctx = ctx!(self);
+                        self.views.get(v).mouse(&m, r, &ctx, &mut out);
+                    }
+                    self.act(out);
+                }
+            }
+        }
+    }
+
+    fn target_at(&self, slot: usize, size: (f32, f32), x: f32, y: f32) -> Target {
+        let s = &self.slots[slot];
+        match s.kind {
+            Kind::Main => {
+                if self.panels.is_open() && self.panel_rect(size).contains(x, y) {
+                    return Target::Panel;
+                }
+                if y < TOP {
+                    return top_hit(&top_layout(size.0), x, y)
+                        .map(Target::Top)
+                        .unwrap_or(Target::Nothing);
+                }
+                if let Some(d) = self.divider_rect(size) {
+                    if d.contains(x, y) {
+                        return Target::Divider(y);
+                    }
+                }
+            }
+            Kind::View(_) => {
+                if y < DOCK {
+                    return Target::Dock;
+                }
+            }
+        }
+        for (v, r) in self.regions(s, size) {
+            if r.contains(x, y) {
+                return Target::View(v, r);
+            }
+        }
+        Target::Nothing
+    }
+
+    fn send_mouse(&mut self, win: u32, t: Target, m: &Mouse, size: (f32, f32)) {
+        match t {
+            Target::View(v, r) => {
+                if let MouseEv::Down { .. } = m.ev {
+                    if self.ui.view != v {
+                        self.ui.view = v;
+                        if let Some(s) = self.slots.iter_mut().find(|s| s.id == win) {
+                            s.full = true;
+                        }
+                    }
+                    // A click on the view closes a panel that is open.
+                    if win == self.main_id() && self.panels.is_open() && !self.panels.modal() {
+                        self.panels.close();
+                        self.slots[0].full = true;
+                    }
+                }
+                let mut out = Vec::new();
+                {
+                    let ctx = ctx!(self);
+                    self.views.get(v).mouse(m, r, &ctx, &mut out);
+                }
+                if !out.is_empty() {
+                    if let Some(s) = self.slots.iter_mut().find(|s| s.id == win) {
+                        s.full = true;
+                    }
+                }
+                self.act(out);
+            }
+            Target::Panel => {
+                let pr = self.panel_rect(size);
+                let mut out = Vec::new();
+                let taken = {
+                    let ctx = ctx!(self);
+                    self.panels.mouse(m, pr, &self.conn.st, &ctx, &mut out)
+                };
+                if taken || !out.is_empty() {
+                    self.slots[0].full = true;
+                }
+                self.panel_out(out);
+            }
+            Target::Top(h) => self.top_mouse(h, m),
+            Target::Divider(y0) => {
+                if let MouseEv::Down { .. } = m.ev {
+                    // The close mark at the right.
+                    if m.x > size.0 - 30.0 {
+                        self.split = false;
+                        self.all_full();
+                    } else if m.x > size.0 - 110.0 {
+                        self.show(ViewId::Edit);
+                    }
+                } else if let MouseEv::Drag = m.ev {
+                    let area_h = size.1 - TOP - STATUS;
+                    let share = ((size.1 - STATUS - m.y) / area_h).clamp(0.2, 0.8);
+                    let _ = y0;
+                    self.cfg.split = Some(share);
+                    self.all_full();
+                } else if let MouseEv::Up { .. } = m.ev {
+                    let _ = self.cfg.save();
+                }
+            }
+            Target::Dock => {
+                if let MouseEv::Down { .. } = m.ev {
+                    if m.x > size.0 - 96.0 {
+                        if let Some(Kind::View(v)) =
+                            self.slots.iter().find(|s| s.id == win).map(|s| s.kind)
+                        {
+                            self.dock(v);
+                        }
+                    }
+                }
+            }
+            Target::Nothing => {}
+        }
+    }
+
+    fn top_mouse(&mut self, h: TopHit, m: &Mouse) {
+        let p = self.conn.st.project.clone();
+        let st = self.conn.st.status.clone();
+        if let MouseEv::Wheel { dy, .. } = m.ev {
+            if h == TopHit::Tempo && !p.free_time() {
+                let mut t = p.time.clone();
+                let i = t.tempo.iter().rposition(|x| x.beat <= st.beat).unwrap_or(0);
+                if let Some(tp) = t.tempo.get_mut(i) {
+                    let step = if m.mods.shift { 0.1 } else { 1.0 };
+                    tp.bpm = ((tp.bpm + dy as f64 * step) * 10.0).round() / 10.0;
+                    tp.bpm = tp.bpm.clamp(20.0, 300.0);
+                }
+                self.op(Op::SetTime { time: t });
+            }
+            return;
+        }
+        let MouseEv::Down { button, double } = m.ev else {
+            return;
+        };
+        let _ = double;
+        match h {
+            TopHit::Tab(i) => self.show(ViewId::ALL[i]),
+            TopHit::Arrow(i) => {
+                let v = ViewId::ALL[i];
+                if self.detached(v).is_some() {
+                    self.dock(v);
+                } else {
+                    self.detach(v);
+                }
+            }
+            TopHit::Back => self.transport(TransportCmd::Start),
+            TopHit::Play => self.transport(if st.playing {
+                TransportCmd::Stop
+            } else {
+                TransportCmd::Play
+            }),
+            TopHit::Stop => self.transport(if st.playing {
+                TransportCmd::Stop
+            } else {
+                TransportCmd::Start
+            }),
+            TopHit::Rec => self.transport(if st.recording {
+                TransportCmd::StopRecord
+            } else {
+                TransportCmd::Record
+            }),
+            TopHit::Loop => {
+                let mut r = p.looping;
+                r.on = !r.on;
+                self.op(Op::SetLoop { range: r });
+            }
+            TopHit::Click => {
+                let mut c = p.click.clone();
+                c.on = !c.on;
+                self.op(Op::SetClick { click: c });
+            }
+            TopHit::Count => {
+                let mut c = p.click.clone();
+                c.count_in = if button == 3 {
+                    (c.count_in + 2) % 3
+                } else {
+                    (c.count_in + 1) % 3
+                };
+                self.op(Op::SetClick { click: c });
+            }
+            TopHit::Lcd => {
+                self.cfg.lcd_time = !self.cfg.lcd_time;
+                let _ = self.cfg.save();
+            }
+            TopHit::Tempo if !p.free_time() => {
+                let bpm = self.conn.st.tm.bpm_at(st.beat);
+                let mut e =
+                    TextEdit::new(&format!("{}", (bpm * 100.0).round() / 100.0)).with_max_len(7);
+                e.select_all();
+                self.top_edit = Some((TopField::Tempo, e));
+            }
+            TopHit::Meter if !p.free_time() => {
+                let (n, d) = self.conn.st.tm.meter_at(st.beat);
+                let mut e = TextEdit::new(&format!("{n}/{d}")).with_max_len(5);
+                e.select_all();
+                self.top_edit = Some((TopField::Meter, e));
+            }
+            TopHit::Tempo | TopHit::Meter => self.say(
+                "free time: no tempo or meter (Settings > Time to change)",
+                false,
+            ),
+            TopHit::Project => self.open_panel(PanelKind::Project),
+            TopHit::Gear => self.open_panel(PanelKind::Settings),
+            TopHit::Undo => self.conn.send(&ToEngine::Undo),
+            TopHit::Redo => self.conn.send(&ToEngine::Redo),
+        }
+        self.slots[0].full = true;
+    }
+
+    fn top_key(&mut self, k: &KeyEvent) {
+        let Some((f, mut e)) = self.top_edit.take() else {
+            return;
+        };
+        match k.key {
+            Some(Key::Escape) => return,
+            Some(Key::Enter) | Some(Key::Tab) => {
+                let p = &self.conn.st.project;
+                let beat = self.conn.st.status.beat;
+                let mut t = p.time.clone();
+                match f {
+                    TopField::Tempo => match e.text().trim().replace(',', ".").parse::<f64>() {
+                        Ok(bpm) if (20.0..=300.0).contains(&bpm) => {
+                            let i = t.tempo.iter().rposition(|x| x.beat <= beat).unwrap_or(0);
+                            if let Some(tp) = t.tempo.get_mut(i) {
+                                tp.bpm = bpm;
+                            }
+                            self.op(Op::SetTime { time: t });
+                        }
+                        _ => self.say("tempo: a number from 20 to 300", true),
+                    },
+                    TopField::Meter => {
+                        let parsed = e.text().split_once('/').and_then(|(a, b)| {
+                            Some((a.trim().parse::<u32>().ok()?, b.trim().parse::<u32>().ok()?))
+                        });
+                        match parsed {
+                            Some((n, d))
+                                if (1..=32).contains(&n) && [1, 2, 4, 8, 16].contains(&d) =>
+                            {
+                                let i = t.meter.iter().rposition(|x| x.beat <= beat).unwrap_or(0);
+                                if let Some(mp) = t.meter.get_mut(i) {
+                                    mp.num = n;
+                                    mp.den = d;
+                                }
+                                self.op(Op::SetTime { time: t });
+                            }
+                            _ => self.say("meter: like 4/4, 3/4, 6/8 or 7/8", true),
+                        }
+                    }
+                }
+                return;
+            }
+            _ => {
+                super::record::edit_key(&mut e, k);
+            }
+        }
+        self.top_edit = Some((f, e));
+    }
+
+    // ------------------------------------------------------------ actions
+
+    fn act(&mut self, out: Vec<Action>) {
+        for a in out {
+            match a {
+                Action::Op(op) => self.op(op),
+                Action::Send(m) => self.conn.send(&m),
+                Action::SelectTrack(t) => {
+                    if self.ui.track != t {
+                        self.ui.track = t;
+                        self.conn.send(&ToEngine::Select { track: t });
+                    }
+                    self.all_full();
+                }
+                Action::SelectClips(v) => {
+                    self.ui.clips = v;
+                    self.all_full();
+                }
+                Action::EditClip(c) => {
+                    self.ui.edit_clip = c;
+                    if c.is_some()
+                        && self.main_view == Some(ViewId::Record)
+                        && self.detached(ViewId::Edit).is_none()
+                    {
+                        if !self.split {
+                            self.split = true;
+                            let mut o = Vec::new();
+                            {
+                                let ctx = ctx!(self);
+                                self.views.edit.shown(true, &ctx, &mut o);
+                            }
+                            self.act(o);
+                        }
+                        self.ui.view = ViewId::Edit;
+                    }
+                    self.all_full();
+                }
+                Action::Show(v) => self.show(v),
+                Action::Ui(u) => {
+                    match u {
+                        UiChange::Snap(b) => self.ui.snap = b,
+                        UiChange::Grid(g) => self.ui.grid = g,
+                        UiChange::Scale(s) => self.ui.scale = s,
+                        UiChange::ScaleLock(b) => self.ui.scale_lock = b,
+                        UiChange::Ghosts(b) => self.ui.ghosts = b,
+                        UiChange::Strength(s) => self.ui.strength = s,
+                    }
+                    self.all_full();
+                }
+                Action::Say(s) => self.say(&s, false),
+                Action::Redraw => self.all_full(),
+            }
+        }
+    }
+
+    fn panel_out(&mut self, out: Vec<PanelOut>) {
+        for o in out {
+            match o {
+                PanelOut::Send(m) => self.conn.send(&m),
+                PanelOut::Op(op) => self.op(op),
+                PanelOut::Say(s, e) => self.say(&s, e),
+                PanelOut::Select(t) => self.act(vec![Action::SelectTrack(Some(t))]),
+            }
+        }
+        self.slots[0].full = true;
+    }
+
+    fn requests(&mut self) {
+        let reqs: Vec<Req> = std::mem::take(&mut *self.reqs.borrow_mut());
+        for r in reqs {
+            match r {
+                Req::Open(k) => self.open_panel(k),
+                Req::Detach(v) => self.detach(v),
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ windows
+
+    /// Put a view in its own window.
+    fn detach(&mut self, v: ViewId) {
+        if let Some(id) = self.detached(v) {
+            self.d.raise(id);
+            return;
+        }
+        let placement = self
+            .cfg
+            .setups
+            .get(&self.setup)
+            .and_then(|l| l.iter().find(|p| p.view == v))
+            .cloned();
+        let mons = self.d.monitors();
+        let (pos, wd, ht) = match placement.and_then(|p| {
+            mons.iter()
+                .find(|m| m.name == p.monitor)
+                .map(|m| (p.clone(), m.clone()))
+        }) {
+            Some((p, m)) => (Some((m.x + p.x, m.y + p.y)), p.w.min(m.w), p.h.min(m.h)),
+            None => (
+                None,
+                (1200.0 * self.scale) as u32,
+                (720.0 * self.scale) as u32,
+            ),
+        };
+        let title = format!("{} - NIRUDAW", v.name());
+        let id = match self
+            .d
+            .create(&title, pos, wd, ht, self.scale, pixel(self.pal.chassis))
+        {
+            Ok(id) => id,
+            Err(e) => {
+                self.say(&format!("cannot open a window: {e}"), true);
+                return;
+            }
+        };
+        self.slots.push(Slot {
+            id,
+            kind: Kind::View(v),
+            full: true,
+            ov_rects: Vec::new(),
+            ov_look: 0,
+        });
+        let was_main = self.main_view == Some(v);
+        if was_main {
+            self.main_view = ViewId::ALL
+                .into_iter()
+                .find(|x| self.detached(*x).is_none());
+            let mut out = Vec::new();
+            if let Some(n) = self.main_view {
+                let ctx = ctx!(self);
+                self.views.get(n).shown(true, &ctx, &mut out);
+            }
+            self.act(out);
+        } else {
+            let mut out = Vec::new();
+            {
+                let ctx = ctx!(self);
+                self.views.get(v).shown(true, &ctx, &mut out);
+            }
+            self.act(out);
+        }
+        self.remember_placements();
+        self.all_full();
+    }
+
+    /// Bring a detached view back into the main window.
+    fn dock(&mut self, v: ViewId) {
+        let Some(id) = self.detached(v) else { return };
+        self.d.destroy(id);
+        self.slots.retain(|s| s.id != id);
+        if self.capture.is_some_and(|(w, _)| w == id) {
+            self.capture = None;
+        }
+        if let Some(l) = self.cfg.setups.get_mut(&self.setup) {
+            l.retain(|p| p.view != v);
+        }
+        let _ = self.cfg.save();
+        let old = self.main_view;
+        let mut out = Vec::new();
+        {
+            let ctx = ctx!(self);
+            if let Some(o) = old {
+                if o != v {
+                    self.views.get(o).shown(false, &ctx, &mut out);
+                }
+            }
+        }
+        self.main_view = Some(v);
+        self.ui.view = v;
+        self.act(out);
+        self.all_full();
+    }
+
+    /// Note where the detached windows are (for this screen setup).
+    fn remember_placements(&mut self) {
+        let mons = self.d.monitors();
+        let mut list = Vec::new();
+        for s in &self.slots {
+            let Kind::View(v) = s.kind else { continue };
+            let Some((x, y, wd, ht)) = self.d.geometry(s.id) else {
+                continue;
+            };
+            let (cx, cy) = (x + wd as i32 / 2, y + ht as i32 / 2);
+            let m = mons
+                .iter()
+                .find(|m| cx >= m.x && cy >= m.y && cx < m.x + m.w as i32 && cy < m.y + m.h as i32)
+                .or(mons.first());
+            if let Some(m) = m {
+                list.push(Placement {
+                    view: v,
+                    monitor: m.name.clone(),
+                    x: x - m.x,
+                    y: y - m.y,
+                    w: wd,
+                    h: ht,
+                });
+            }
+        }
+        let changed = self.cfg.setups.get(&self.setup) != Some(&list);
+        if changed {
+            if list.is_empty() {
+                self.cfg.setups.remove(&self.setup);
+            } else {
+                self.cfg.setups.insert(self.setup.clone(), list);
+            }
+            let _ = self.cfg.save();
+        }
+    }
+
+    /// Open the detached windows the screen setup had.
+    fn restore_setup(&mut self) {
+        let list = self
+            .cfg
+            .setups
+            .get(&self.setup)
+            .cloned()
+            .unwrap_or_default();
+        for p in list {
+            if self.detached(p.view).is_none() {
+                self.detach(p.view);
+            }
+        }
+    }
+
+    /// The monitors changed: windows on a monitor that went away come
+    /// back; a known setup gets its windows.
+    fn screens_changed(&mut self) {
+        let mons = self.d.monitors();
+        let key = win::setup_key(&mons);
+        if key == self.setup {
+            return;
+        }
+        let gone: Vec<ViewId> = self
+            .slots
+            .iter()
+            .filter_map(|s| {
+                let Kind::View(v) = s.kind else { return None };
+                let (x, y, wd, ht) = self.d.geometry(s.id)?;
+                let (cx, cy) = (x + wd as i32 / 2, y + ht as i32 / 2);
+                let on = mons.iter().any(|m| {
+                    cx >= m.x && cy >= m.y && cx < m.x + m.w as i32 && cy < m.y + m.h as i32
+                });
+                (!on).then_some(v)
+            })
+            .collect();
+        // Keep the old setup's placements as they were.
+        let old = self.setup.clone();
+        let saved = self.cfg.setups.get(&old).cloned();
+        for v in gone {
+            self.dock(v);
+        }
+        if let Some(s) = saved {
+            self.cfg.setups.insert(old, s);
+        }
+        self.setup = key;
+        self.restore_setup();
+        let _ = self.cfg.save();
+        self.say(&format!("screens: {}", mons.len()), false);
+        self.all_full();
+    }
+}
+
+/// Drawing time, printed every 5 s with `NIRUDAW_PROF=1`.
+struct Prof {
+    since: Instant,
+    renders: u32,
+    fulls: u32,
+    draw: Duration,
+    flush: Duration,
+    pre: Duration,
+    engine: Duration,
+    events: Duration,
+}
+
+impl Prof {
+    fn new() -> Prof {
+        Prof {
+            since: Instant::now(),
+            renders: 0,
+            fulls: 0,
+            draw: Duration::ZERO,
+            flush: Duration::ZERO,
+            pre: Duration::ZERO,
+            engine: Duration::ZERO,
+            events: Duration::ZERO,
+        }
+    }
+}
+
+thread_local! {
+    static FRAME_LOOK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// A value that changes when the LCD or the CPU read-out must be drawn again.
+fn lcd_look(conn: &Conn, cfg: &UiConfig) -> u64 {
+    let st = &conn.st.status;
+    let pos = if cfg.lcd_time || conn.st.project.free_time() {
+        (conn.st.tm.beat_to_secs(st.beat) * 1000.0) as u64
+    } else {
+        (st.beat * 960.0) as u64
+    };
+    pos.wrapping_mul(31)
+        .wrapping_add((st.cpu * 100.0) as u64)
+        .wrapping_mul(31)
+        .wrapping_add(st.xruns)
+        .wrapping_mul(31)
+        .wrapping_add(st.rec_seconds as u64)
+        .wrapping_add(conn.connected() as u64 * 7)
+}
+
+// ------------------------------------------------------------ frame drawing
+
+#[allow(clippy::too_many_arguments)]
+fn draw_top(
+    c: &mut Canvas,
+    l: &TopL,
+    wd: f32,
+    conn: &Conn,
+    pal: &Palette,
+    main: Option<ViewId>,
+    detached: &[ViewId],
+    hover: Option<TopHit>,
+    edit: &Option<(TopField, TextEdit)>,
+    _cfg: &UiConfig,
+) {
+    let st = &conn.st.status;
+    let p = &conn.st.project;
+    let bar = R::new(0.0, 0.0, wd, TOP);
+    c.gradient(
+        bar,
+        0.0,
+        pal.panel.mix(Rgb::WHITE, 0.05),
+        pal.panel.mix(Rgb::BLACK, 0.12),
+    );
+    // Fine brushed lines, as on the plugins' faceplates.
+    let mut y = 1.0;
+    let mut seed = 0x9e37_79b9u32;
+    while y < TOP - 1.0 {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        let a = 0.012 + (seed % 100) as f32 / 100.0 * 0.025;
+        c.rect(
+            R::new(0.0, y, wd, 1.0),
+            if seed & 256 == 0 {
+                Rgb::WHITE
+            } else {
+                Rgb::BLACK
+            },
+            a,
+        );
+        y += 2.0;
+    }
+    c.rect(R::new(0.0, TOP - 1.0, wd, 1.0), Rgb::BLACK, 0.55);
+    if l.logo.w > 0.0 {
+        c.retro_dots(
+            l.logo.x + 1.0,
+            l.logo.y + 6.0,
+            1.6,
+            1.0,
+            Rgb::BLACK,
+            None,
+            "NIRUDAW",
+        );
+        c.retro_dots(
+            l.logo.x,
+            l.logo.y + 5.0,
+            1.6,
+            1.0,
+            pal.text,
+            None,
+            "NIRUDAW",
+        );
+        for (k, a) in [1.0f32, 0.7, 0.45].iter().enumerate() {
+            c.rect(
+                R::new(l.logo.x + 1.0 + k as f32 * 9.0, l.logo.y + 22.0, 7.0, 3.0),
+                pal.accent,
+                *a,
+            );
+        }
+    }
+    for (i, v) in ViewId::ALL.iter().enumerate() {
+        let r = l.tabs[i];
+        let on = main == Some(*v);
+        let away = detached.contains(v);
+        super::widgets::button(c, r, pal, "", hover == Some(TopHit::Tab(i)), on);
+        c.text(
+            Face::Mono,
+            7.5,
+            r.x + 6.0,
+            r.y + 4.0,
+            Align::Left,
+            if on { pal.accent } else { pal.label },
+            1.0,
+            &format!("F{}", i + 1),
+        );
+        let col = if on {
+            pal.accent
+        } else if away {
+            pal.label
+        } else {
+            pal.text
+        };
+        c.text_spaced(
+            Face::Sans,
+            9.5,
+            r.x + 6.0,
+            r.y + 15.0,
+            Align::Left,
+            col,
+            1.0,
+            v.name(),
+            0.8,
+        );
+        w::glyph(
+            c,
+            if away { Glyph::Back } else { Glyph::Detach },
+            l.arrows[i].cx(),
+            l.arrows[i].cy(),
+            9.0,
+            if hover == Some(TopHit::Arrow(i)) {
+                pal.accent
+            } else {
+                pal.label
+            },
+        );
+    }
+    let red = Rgb(236, 64, 48);
+    w::glyph_button(
+        c,
+        l.back,
+        pal,
+        Glyph::Back,
+        hover == Some(TopHit::Back),
+        false,
+        pal.accent,
+    );
+    w::glyph_button(
+        c,
+        l.play,
+        pal,
+        Glyph::Play,
+        hover == Some(TopHit::Play),
+        st.playing,
+        Rgb(110, 200, 110),
+    );
+    w::glyph_button(
+        c,
+        l.stop,
+        pal,
+        Glyph::Stop,
+        hover == Some(TopHit::Stop),
+        false,
+        pal.accent,
+    );
+    w::glyph_button(
+        c,
+        l.rec,
+        pal,
+        Glyph::Record,
+        hover == Some(TopHit::Rec),
+        st.recording || st.counting_in,
+        red,
+    );
+    if !(st.recording || st.counting_in) {
+        w::glyph(
+            c,
+            Glyph::Record,
+            l.rec.cx(),
+            l.rec.cy(),
+            l.rec.h * 0.42,
+            red.mix(pal.chassis, 0.35),
+        );
+    }
+    w::glyph_button(
+        c,
+        l.loop_,
+        pal,
+        Glyph::Loop,
+        hover == Some(TopHit::Loop),
+        p.looping.on,
+        pal.accent,
+    );
+    w::glyph_button(
+        c,
+        l.click,
+        pal,
+        Glyph::Click,
+        hover == Some(TopHit::Click),
+        p.click.on,
+        pal.accent,
+    );
+    // The LCD's glass; the numbers are drawn each frame (draw_lcd).
+    w::lcd(c, l.lcd, pal);
+    for x in [l.tempo.x, l.meter.x, l.count.x] {
+        c.rect(
+            R::new(x, l.lcd.y + 5.0, 1.0, l.lcd.h - 10.0),
+            pal.lcd_on,
+            0.18,
+        );
+    }
+    let free = p.free_time();
+    let small = |c: &mut Canvas, r: R, top: &str, val: &str| {
+        c.text_spaced(
+            Face::Sans,
+            6.5,
+            r.cx(),
+            r.y + 3.0,
+            Align::Center,
+            pal.lcd_on,
+            0.55,
+            top,
+            0.8,
+        );
+        c.retro(
+            r.cx() - val.chars().count() as f32 * 4.0 * 1.4,
+            r.y + 15.0,
+            1.4,
+            pal.lcd_on,
+            Some(pal.lcd_dim),
+            val,
+        );
+    };
+    let tm = &conn.st.tm;
+    let bpm = tm.bpm_at(st.beat);
+    let (mn, md) = tm.meter_at(st.beat);
+    match edit {
+        Some((TopField::Tempo, e)) => {
+            niruaudio::gui::textfield::draw_text_field(
+                c,
+                l.tempo.shrink(4.0),
+                Some(e),
+                "",
+                true,
+                true,
+                Default::default(),
+                pal,
+            );
+        }
+        _ => {
+            let t = if free {
+                "FREE".to_string()
+            } else if (bpm - bpm.round()).abs() < 0.005 {
+                format!("{bpm:.0}")
+            } else {
+                format!("{bpm:.1}")
+            };
+            small(c, l.tempo, "BPM", &t);
+        }
+    }
+    match edit {
+        Some((TopField::Meter, e)) => {
+            niruaudio::gui::textfield::draw_text_field(
+                c,
+                l.meter.shrink(3.0),
+                Some(e),
+                "",
+                true,
+                true,
+                Default::default(),
+                pal,
+            );
+        }
+        _ => small(
+            c,
+            l.meter,
+            "METER",
+            &if free {
+                "-".into()
+            } else {
+                format!("{mn}/{md}")
+            },
+        ),
+    }
+    small(c, l.count, "COUNT", &format!("{}", p.click.count_in));
+    // Undo and redo.
+    w::button(c, l.undo, pal, "", hover == Some(TopHit::Undo), false);
+    w::button(c, l.redo, pal, "", hover == Some(TopHit::Redo), false);
+    let ua = if conn.st.can_undo { 1.0 } else { 0.35 };
+    let ra = if conn.st.can_redo { 1.0 } else { 0.35 };
+    c.arc(
+        l.undo.cx() + 1.0,
+        l.undo.cy() + 1.0,
+        5.0,
+        -1.6,
+        1.6,
+        pal.text,
+        ua,
+        1.6,
+    );
+    c.polygon(
+        &[
+            (l.undo.cx() - 5.0, l.undo.cy() - 4.0),
+            (l.undo.cx() + 1.0, l.undo.cy() - 8.0),
+            (l.undo.cx() + 1.0, l.undo.cy()),
+        ],
+        pal.text,
+        ua,
+    );
+    c.arc(
+        l.redo.cx() - 1.0,
+        l.redo.cy() + 1.0,
+        5.0,
+        -1.6,
+        1.6,
+        pal.text,
+        ra,
+        1.6,
+    );
+    c.polygon(
+        &[
+            (l.redo.cx() + 5.0, l.redo.cy() - 4.0),
+            (l.redo.cx() - 1.0, l.redo.cy() - 8.0),
+            (l.redo.cx() - 1.0, l.redo.cy()),
+        ],
+        pal.text,
+        ra,
+    );
+    // Project and device.
+    let pr = l.project;
+    if pr.w > 40.0 {
+        let name = if p.name.is_empty() {
+            "no project".to_string()
+        } else {
+            p.name.clone()
+        };
+        let dirty = if conn.st.dirty { "  *" } else { "" };
+        let hov = hover == Some(TopHit::Project);
+        w::text_in(
+            c,
+            R::new(pr.x, pr.y + 1.0, pr.w, 16.0),
+            Face::Sans,
+            12.0,
+            Align::Right,
+            if hov { pal.accent } else { pal.text },
+            1.0,
+            &format!("{name}{dirty}"),
+        );
+        let dev = if !conn.connected() {
+            "NO ENGINE".to_string()
+        } else if st.device.is_empty() {
+            "no audio device".to_string()
+        } else {
+            st.device.clone()
+        };
+        let mut line = dev;
+        if !st.mirror.is_empty() {
+            line = format!("{}  ·  {line}", st.mirror);
+        }
+        if st.bluetooth {
+            line = format!("BLUETOOTH  ·  {line}");
+        }
+        w::text_in(
+            c,
+            R::new(pr.x, pr.y + 18.0, pr.w, 13.0),
+            Face::Sans,
+            9.0,
+            Align::Right,
+            if conn.connected() {
+                pal.label
+            } else {
+                pal.warn
+            },
+            1.0,
+            &line,
+        );
+    }
+    w::glyph_button(
+        c,
+        l.gear,
+        pal,
+        Glyph::Gear,
+        hover == Some(TopHit::Gear),
+        false,
+        pal.accent,
+    );
+}
+
+/// The position, recording time and the CPU lamp (drawn every frame).
+fn draw_lcd(
+    c: &mut Canvas,
+    l: &TopL,
+    conn: &Conn,
+    pal: &Palette,
+    cfg: &UiConfig,
+    _edit: &Option<(TopField, TextEdit)>,
+) -> Vec<R> {
+    let st = &conn.st.status;
+    let tm = &conn.st.tm;
+    let pos_r = R::new(
+        l.lcd.x + 4.0,
+        l.lcd.y + 2.0,
+        l.tempo.x - l.lcd.x - 8.0,
+        l.lcd.h - 4.0,
+    );
+    c.rect(pos_r, pal.lcd_bg, 1.0);
+    let time = cfg.lcd_time || conn.st.project.free_time();
+    let text = if time {
+        crate::tempo::format_secs(tm.beat_to_secs(st.beat))
+    } else {
+        tm.format(st.beat)
+    };
+    let px = ((pos_r.w - 8.0) / (11.0 * 8.0)).clamp(1.4, 2.4);
+    w::lcd_text(
+        c,
+        R::new(pos_r.x + 6.0, pos_r.y + 1.0, pos_r.w - 12.0, pos_r.h - 2.0),
+        px,
+        pal,
+        Align::Left,
+        &text,
+    );
+    let tag = if st.counting_in {
+        "COUNT IN"
+    } else if st.recording {
+        "REC"
+    } else if time {
+        "TIME"
+    } else {
+        "BAR"
+    };
+    c.text_spaced(
+        Face::Sans,
+        6.5,
+        pos_r.right() - 2.0,
+        pos_r.y + 1.0,
+        Align::Right,
+        if st.recording || st.counting_in {
+            pal.warn
+        } else {
+            pal.lcd_on
+        },
+        0.6,
+        tag,
+        0.8,
+    );
+    // CPU lamp and number.
+    let cr = l.cpu;
+    c.rect(cr, pal.panel, 0.0);
+    let bad = st.xruns > 0 || st.cpu > 0.8 || !conn.connected();
+    let lit = conn.connected();
+    if bad {
+        w::red_lamp(c, cr.x + 8.0, cr.cy(), 4.0, true);
+    } else {
+        w::lamp(c, cr.x + 8.0, cr.cy(), 4.0, pal, lit);
+    }
+    let top_text = format!("CPU {:>3.0}%", st.cpu * 100.0);
+    let bottom = format!("XRUN {}", st.xruns);
+    // The area below was drawn by draw_top's gradient: repaint it.
+    let back = R::new(cr.x + 16.0, cr.y + 2.0, cr.w - 16.0, cr.h - 4.0);
+    c.gradient(
+        back,
+        0.0,
+        pal.panel.mix(Rgb::WHITE, 0.03),
+        pal.panel.mix(Rgb::BLACK, 0.08),
+    );
+    c.text(
+        Face::Mono,
+        8.5,
+        back.x + 2.0,
+        back.y + 2.0,
+        Align::Left,
+        pal.text,
+        1.0,
+        &top_text,
+    );
+    c.text(
+        Face::Mono,
+        8.5,
+        back.x + 2.0,
+        back.y + 15.0,
+        Align::Left,
+        if st.xruns > 0 { pal.warn } else { pal.label },
+        1.0,
+        &bottom,
+    );
+    vec![pos_r, cr]
+}
+
+fn draw_divider(c: &mut Canvas, r: R, conn: &Conn, pal: &Palette, ui: &UiState) {
+    c.gradient(r, 0.0, pal.chassis_hi, pal.chassis);
+    c.rect(R::new(r.x, r.y, r.w, 1.0), Rgb::BLACK, 0.5);
+    c.rect(R::new(r.x, r.bottom() - 1.0, r.w, 1.0), Rgb::BLACK, 0.5);
+    let name = ui
+        .edit_clip
+        .and_then(|id| conn.st.project.find_clip(id))
+        .map(|(t, cl)| {
+            format!(
+                "EDIT  ·  {}  ·  {}",
+                t.name,
+                if cl.name.is_empty() { "clip" } else { &cl.name }
+            )
+        })
+        .unwrap_or_else(|| "EDIT".into());
+    c.text_spaced(
+        Face::Sans,
+        8.5,
+        r.x + 10.0,
+        r.y + 3.5,
+        Align::Left,
+        pal.label,
+        1.0,
+        &name.to_uppercase(),
+        1.0,
+    );
+    c.text(
+        Face::Sans,
+        8.5,
+        r.right() - 40.0,
+        r.y + 3.5,
+        Align::Right,
+        pal.label,
+        1.0,
+        "F2 whole window · drag to resize",
+    );
+    w::glyph(c, Glyph::Close, r.right() - 16.0, r.cy(), 10.0, pal.text);
+}
+
+fn draw_dock(c: &mut Canvas, r: R, v: ViewId, pal: &Palette) {
+    c.gradient(
+        r,
+        0.0,
+        pal.panel.mix(Rgb::WHITE, 0.05),
+        pal.panel.mix(Rgb::BLACK, 0.12),
+    );
+    c.rect(R::new(r.x, r.bottom() - 1.0, r.w, 1.0), Rgb::BLACK, 0.55);
+    c.retro_dots(r.x + 10.0, r.y + 6.0, 1.4, 1.0, pal.text, None, v.name());
+    let br = R::new(r.right() - 92.0, r.y + 3.0, 86.0, r.h - 6.0);
+    w::button(c, br, pal, "BACK IN", false, false);
+}
+
+fn draw_status(
+    c: &mut Canvas,
+    r: R,
+    conn: &Conn,
+    pal: &Palette,
+    hint: &str,
+    msg_at: Option<Instant>,
+) {
+    c.gradient(
+        r,
+        0.0,
+        pal.panel.mix(Rgb::BLACK, 0.05),
+        pal.panel.mix(Rgb::BLACK, 0.2),
+    );
+    c.rect(R::new(r.x, r.y, r.w, 1.0), Rgb::BLACK, 0.5);
+    let fresh = msg_at.is_some_and(|t| t.elapsed() < Duration::from_secs(8));
+    let (text, col) = match (&conn.st.message, fresh || !conn.connected()) {
+        (Some((m, err)), true) => (m.clone(), if *err { pal.warn } else { pal.text }),
+        _ => (hint.to_string(), pal.label),
+    };
+    w::text_in(
+        c,
+        R::new(r.x + 10.0, r.y + 1.0, r.w - 350.0, r.h - 2.0),
+        Face::Sans,
+        9.5,
+        Align::Left,
+        col,
+        1.0,
+        &text,
+    );
+}
+
+fn draw_status_right(c: &mut Canvas, r: R, conn: &Conn, pal: &Palette) {
+    let st = &conn.st.status;
+    c.gradient(
+        r,
+        0.0,
+        pal.panel.mix(Rgb::BLACK, 0.05),
+        pal.panel.mix(Rgb::BLACK, 0.2),
+    );
+    c.rect(R::new(r.x, r.y, r.w, 1.0), Rgb::BLACK, 0.5);
+    let mut parts = Vec::new();
+    if st.recording {
+        parts.push(format!(
+            "REC {}",
+            crate::tempo::format_secs(st.rec_seconds as f64)
+        ));
+    }
+    if !st.learning.is_empty() {
+        parts.push(format!("LEARN {}", st.learning));
+    }
+    parts.push(format!("CPU {:.0}%", st.cpu * 100.0));
+    parts.push(format!("XRUN {}", st.xruns));
+    if st.rate > 0 {
+        parts.push(format!("{}k/{}", st.rate / 1000, st.buffer));
+    }
+    let text = parts.join("   ");
+    c.text(
+        Face::Mono,
+        8.5,
+        r.right() - 10.0,
+        r.y + 5.0,
+        Align::Right,
+        if st.xruns > 0 { pal.warn } else { pal.label },
+        1.0,
+        &text,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_top_bar_fits_a_small_laptop() {
+        let l = top_layout(1366.0);
+        // Nothing overlaps and the project name keeps some room.
+        assert!(l.tabs[3].right() < l.back.x);
+        assert!(l.click.right() < l.lcd.x);
+        assert!(l.redo.right() < l.project.x);
+        assert!(l.project.w > 120.0, "project room {}", l.project.w);
+        assert!(l.gear.right() <= 1366.0);
+        let big = top_layout(1920.0);
+        assert!(big.logo.w > 0.0 && big.project.w > l.project.w);
+    }
+
+    #[test]
+    fn every_top_control_is_found_where_it_is_drawn() {
+        let l = top_layout(1366.0);
+        assert_eq!(top_hit(&l, l.play.cx(), l.play.cy()), Some(TopHit::Play));
+        assert_eq!(top_hit(&l, l.tempo.cx(), l.tempo.cy()), Some(TopHit::Tempo));
+        assert_eq!(top_hit(&l, l.lcd.x + 20.0, l.lcd.cy()), Some(TopHit::Lcd));
+        assert_eq!(
+            top_hit(&l, l.arrows[2].cx(), l.arrows[2].cy()),
+            Some(TopHit::Arrow(2))
+        );
+        assert_eq!(
+            top_hit(&l, l.tabs[1].x + 5.0, l.tabs[1].cy()),
+            Some(TopHit::Tab(1))
+        );
+    }
+}

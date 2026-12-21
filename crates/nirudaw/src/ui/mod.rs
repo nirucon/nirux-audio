@@ -1,17 +1,38 @@
 //! The UI process: X11 windows and the four views (docs/NIRUDAW-DESIGN.md,
 //! 8 and 9). (Owner: the UI work; the Edit and Live views: the editor
 //! work.)
+pub mod app;
+pub mod config;
+pub mod conn;
 pub mod edit;
 mod edit_audio;
 mod edit_draw;
 #[cfg(test)]
 mod edit_tests;
+#[doc(hidden)]
+pub mod fake;
 pub mod live;
+pub mod mix;
+pub mod panels;
+pub mod peaks;
+pub mod record;
 pub mod view;
+pub mod widgets;
+pub mod win;
 
 /// Run the UI: connect to the engine (starting it when it is not
 /// running), open the main window, return the exit code.
-pub fn run(_args: &[String]) -> i32 {
-    eprintln!("nirudaw: the UI is not built yet");
-    1
+///
+/// `--no-engine-start` (or `NIRUDAW_NO_SPAWN=1`) only connects: the UI
+/// waits for an engine someone else starts (tests use the fake engine).
+pub fn run(args: &[String]) -> i32 {
+    let spawn = !args.iter().any(|a| a == "--no-engine-start")
+        && std::env::var_os("NIRUDAW_NO_SPAWN").is_none();
+    match app::App::new(spawn) {
+        Ok(mut a) => a.run(),
+        Err(e) => {
+            eprintln!("nirudaw: {e}");
+            1
+        }
+    }
 }
