@@ -4,8 +4,14 @@
 pub mod app;
 pub mod config;
 pub mod conn;
+pub mod edit;
+mod edit_audio;
+mod edit_draw;
+#[cfg(test)]
+mod edit_tests;
 #[doc(hidden)]
 pub mod fake;
+pub mod live;
 pub mod mix;
 pub mod panels;
 pub mod peaks;
