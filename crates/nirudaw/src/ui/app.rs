@@ -113,6 +113,7 @@ enum TopHit {
     Tempo,
     Meter,
     Count,
+    Pre,
     Project,
     Gear,
     Undo,
@@ -134,6 +135,7 @@ struct TopL {
     tempo: R,
     meter: R,
     count: R,
+    pre: R,
     undo: R,
     redo: R,
     cpu: R,
@@ -172,13 +174,19 @@ fn top_layout(wd: f32) -> TopL {
     let lcd = R::new(x, y - 1.0, if compact { 300.0 } else { 340.0 }, h + 2.0);
     // Inside the LCD: position, then tempo, meter and count-in.
     let tempo = R::new(
-        lcd.right() - if compact { 128.0 } else { 140.0 },
+        lcd.right() - if compact { 160.0 } else { 176.0 },
         lcd.y,
         58.0,
         lcd.h,
     );
     let meter = R::new(tempo.right(), lcd.y, 38.0, lcd.h);
-    let count = R::new(meter.right(), lcd.y, lcd.right() - meter.right(), lcd.h);
+    let count = R::new(
+        meter.right(),
+        lcd.y,
+        if compact { 30.0 } else { 36.0 },
+        lcd.h,
+    );
+    let pre = R::new(count.right(), lcd.y, lcd.right() - count.right(), lcd.h);
     x = lcd.right() + 10.0;
     let undo = R::new(x, y + 4.0, 26.0, h - 8.0);
     let redo = R::new(x + 29.0, y + 4.0, 26.0, h - 8.0);
@@ -200,6 +208,7 @@ fn top_layout(wd: f32) -> TopL {
         tempo,
         meter,
         count,
+        pre,
         undo,
         redo,
         cpu,
@@ -227,6 +236,7 @@ fn top_hit(l: &TopL, x: f32, y: f32) -> Option<TopHit> {
         (l.tempo, TopHit::Tempo),
         (l.meter, TopHit::Meter),
         (l.count, TopHit::Count),
+        (l.pre, TopHit::Pre),
         (l.lcd, TopHit::Lcd),
         (l.undo, TopHit::Undo),
         (l.redo, TopHit::Redo),
@@ -379,6 +389,14 @@ impl App {
             app.views.get(v).shown(true, &ctx!(app), &mut out);
         }
         app.act(out);
+        // What arrived while connecting (the project, the devices and the
+        // first-start flag) has not been looked at yet.
+        app.engine_changed(super::conn::Changed {
+            project: true,
+            status: true,
+            other: true,
+            link: false,
+        });
         Ok(app)
     }
 
@@ -655,6 +673,14 @@ impl App {
         }
     }
 
+    fn toggle_pre_roll(&mut self) {
+        let mut c = self.conn.st.project.click.clone();
+        c.pre_roll = !c.pre_roll;
+        let on = c.pre_roll;
+        self.op(Op::SetClick { click: c });
+        self.say(if on { "pre-roll on" } else { "pre-roll off" }, false);
+    }
+
     /// What the top bar shows that is not drawn each frame.
     fn frame_look(&self) -> u64 {
         let st = &self.conn.st.status;
@@ -665,9 +691,11 @@ impl App {
         mix(st.recording as u64);
         mix(st.counting_in as u64);
         mix(st.auto_write as u64);
+        mix(st.auto_mode as u64);
         mix(p.looping.on as u64);
         mix(p.click.on as u64);
         mix(p.click.count_in as u64);
+        mix(p.click.pre_roll as u64);
         mix((st.xruns > 0) as u64);
         mix(st.live as u64);
         mix((st.part + 7) as u64);
@@ -909,9 +937,12 @@ impl App {
                     &self.cfg,
                     &self.top_edit,
                 ));
-                let sr = R::new(size.0 - 330.0, size.1 - STATUS, 330.0, STATUS);
-                draw_status_right(&mut c, sr, &self.conn, &self.pal);
-                rects.push(sr);
+                // Under the first-start chooser's shade nothing moves.
+                if !self.panels.modal() {
+                    let sr = R::new(size.0 - 330.0, size.1 - STATUS, 330.0, STATUS);
+                    draw_status_right(&mut c, sr, &self.conn, &self.pal);
+                    rects.push(sr);
+                }
             }
         }
         // A panel stays on top of the view's moving parts.
@@ -1157,6 +1188,8 @@ impl App {
                     self.say(&format!("input monitoring: {n:?}").to_lowercase(), false);
                 }
             }
+            // REAPER's pre-roll key: the count-in plays the song too.
+            (_, Some('c')) if k.ctrl && k.alt => self.toggle_pre_roll(),
             (_, Some('c')) if !k.ctrl && !k.alt => {
                 let mut c = p.click.clone();
                 if k.shift {
@@ -1474,6 +1507,7 @@ impl App {
                 c.on = !c.on;
                 self.op(Op::SetClick { click: c });
             }
+            TopHit::Pre => self.toggle_pre_roll(),
             TopHit::Count => {
                 let mut c = p.click.clone();
                 c.count_in = if button == 3 {
@@ -2055,7 +2089,7 @@ fn draw_top(
     );
     // The LCD's glass; the numbers are drawn each frame (draw_lcd).
     w::lcd(c, l.lcd, pal);
-    for x in [l.tempo.x, l.meter.x, l.count.x] {
+    for x in [l.tempo.x, l.meter.x, l.count.x, l.pre.x] {
         c.rect(
             R::new(x, l.lcd.y + 5.0, 1.0, l.lcd.h - 10.0),
             pal.lcd_on,
@@ -2136,6 +2170,7 @@ fn draw_top(
         ),
     }
     small(c, l.count, "COUNT", &format!("{}", p.click.count_in));
+    small(c, l.pre, "PRE", if p.click.pre_roll { "ON" } else { "OFF" });
     // Undo and redo.
     w::button(c, l.undo, pal, "", hover == Some(TopHit::Undo), false);
     w::button(c, l.redo, pal, "", hover == Some(TopHit::Redo), false);

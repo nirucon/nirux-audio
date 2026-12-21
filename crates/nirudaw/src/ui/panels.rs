@@ -60,6 +60,8 @@ enum Hit {
     TakeOver,
     Find,
     Peer(usize),
+    ClockMode(&'static str),
+    ClockPort,
     TimeMode(TimeMode),
     ClickOut(ClickOut),
     LoopTakes,
@@ -82,6 +84,8 @@ pub struct Panels {
     opened: Instant,
     /// The panel was drawn where it stops (the slide is over).
     settled: bool,
+    /// Height the first-start chooser needs (from its last draw).
+    modal_h: std::cell::Cell<f32>,
     hits: Vec<(R, Hit)>,
     focus: Option<Field>,
     save_as: TextEdit,
@@ -126,6 +130,7 @@ fn learn_actions() -> Vec<(String, String)> {
         A::Hold,
         A::LiveRecord,
         A::Undo,
+        A::ArmSelected,
         A::Marker,
         A::PrevTrack,
         A::NextTrack,
@@ -137,6 +142,9 @@ fn learn_actions() -> Vec<(String, String)> {
     }
     v.into_iter()
         .map(|a| {
+            if let A::TrackVolume(i) = a {
+                return (a.name(), format!("TRACK {} VOLUME", i + 1));
+            }
             let n = a.name();
             let label = n.replace(['_', ':'], " ").to_uppercase();
             (n, label)
@@ -157,6 +165,7 @@ impl Panels {
             first_start: false,
             opened: Instant::now(),
             settled: true,
+            modal_h: std::cell::Cell::new(220.0),
             hits: Vec::new(),
             focus: None,
             save_as: TextEdit::new("").with_max_len(60),
@@ -219,7 +228,8 @@ impl Panels {
         };
         let ask = match kind {
             PanelKind::Project => vec![ToEngine::ListProjects],
-            PanelKind::Devices | PanelKind::Settings => vec![ToEngine::Devices],
+            PanelKind::Devices => vec![ToEngine::Devices],
+            PanelKind::Settings => vec![ToEngine::Devices, ToEngine::ClockPorts],
             _ => Vec::new(),
         };
         self.open = Some(kind);
@@ -230,7 +240,7 @@ impl Panels {
     pub fn rect(&self, area: R) -> R {
         if self.modal() {
             let wd = area.w.min(620.0);
-            let ht = area.h.min(520.0);
+            let ht = area.h.min(self.modal_h.get());
             return R::new(area.cx() - wd * 0.5, area.cy() - ht * 0.5, wd, ht);
         }
         let wd = (area.w * 0.42).clamp(400.0, 560.0).min(area.w);
@@ -293,7 +303,11 @@ impl Panels {
         }
         if self.modal() {
             // Dim everything behind the chooser.
-            c.rect(R::new(0.0, r.y - 4000.0, 20000.0, 20000.0), Rgb::BLACK, 0.0);
+            c.rect(
+                R::new(0.0, r.y - 4000.0, 20000.0, 20000.0),
+                Rgb::BLACK,
+                0.55,
+            );
         }
         // Shadow, chassis, title.
         c.rect(R::new(r.x - 10.0, r.y, 10.0, r.h), Rgb::BLACK, 0.18);
@@ -523,7 +537,15 @@ impl Panels {
             y += 26.0;
         }
         y = self.device_list(c, R::new(b.x, y, b.w, b.bottom() - y), st, pal);
-        let _ = y;
+        if self.first_start {
+            // The chooser is as tall as what it shows.
+            let want = ((y - b.y) + 46.0 + 24.0).max(200.0);
+            if (want - self.modal_h.get()).abs() > 1.0 {
+                self.modal_h.set(want);
+                // Drawn again at the new size.
+                self.settled = false;
+            }
+        }
     }
 
     /// The device list; returns the y below it.
@@ -811,6 +833,45 @@ impl Panels {
                 );
             }
             1 => {
+                // MIDI clock out (to a drum machine or sampler).
+                Self::section(c, b.x, y, pal, "MIDI clock out");
+                y += 16.0;
+                let (mode, port) = match &st.clock_ports {
+                    Some((_, cur, mode)) => (mode.as_str(), cur.as_str()),
+                    None => ("off", ""),
+                };
+                for (k, (m, l)) in [
+                    ("off", "OFF"),
+                    ("leader", "WHEN LEADING"),
+                    ("always", "ALWAYS"),
+                ]
+                .iter()
+                .enumerate()
+                {
+                    self.btn(
+                        c,
+                        R::new(b.x + k as f32 * 112.0, y, 106.0, 24.0),
+                        pal,
+                        l,
+                        mode == *m,
+                        Hit::ClockMode(m),
+                    );
+                }
+                y += 30.0;
+                let port_label = if port.is_empty() {
+                    "TO: ALL HARDWARE OUTPUTS".to_string()
+                } else {
+                    format!("TO: {}", port.to_uppercase())
+                };
+                self.btn(
+                    c,
+                    R::new(b.x, y, b.w.min(330.0), 24.0),
+                    pal,
+                    &port_label,
+                    false,
+                    Hit::ClockPort,
+                );
+                y += 36.0;
                 Self::section(
                     c,
                     b.x,
@@ -1623,6 +1684,9 @@ impl Panels {
         match h {
             Hit::Close => self.close(),
             Hit::Tab(t) => {
+                if t == 1 {
+                    send(out, ToEngine::ClockPorts);
+                }
                 self.tab = t;
                 self.latency_page = false;
                 self.focus = None;
@@ -1748,6 +1812,23 @@ impl Panels {
                     cmd: MirrorCmd::Follow { addr: None },
                 },
             ),
+            Hit::ClockMode(m) => {
+                send(out, ToEngine::SetClock { mode: m.into() });
+                send(out, ToEngine::ClockPorts);
+            }
+            Hit::ClockPort => {
+                // All hardware outputs first, then each port in turn.
+                let (list, cur) = match &st.clock_ports {
+                    Some((l, c, _)) => (l.clone(), c.clone()),
+                    None => (Vec::new(), String::new()),
+                };
+                let mut all = vec![String::new()];
+                all.extend(list);
+                let i = all.iter().position(|p| *p == cur).unwrap_or(0);
+                let next = all[(i + 1) % all.len()].clone();
+                send(out, ToEngine::SetClockPort { port: next });
+                send(out, ToEngine::ClockPorts);
+            }
             Hit::Find => send(
                 out,
                 ToEngine::Mirror {
@@ -1892,6 +1973,7 @@ impl Panels {
         } else {
             typed
         };
+        let name = unique_name(&name, p.tracks.iter().map(|t| t.name.as_str()));
         // After the selected track (busses go to the end).
         let index = if kind == TrackKind::Bus {
             None
@@ -1929,12 +2011,21 @@ impl Panels {
     }
 }
 
+/// `name`, or `name 2`, `name 3` ... when a track has it already.
+fn unique_name<'a>(name: &str, taken: impl Iterator<Item = &'a str> + Clone) -> String {
+    let free = |n: &str| !taken.clone().any(|t| t.eq_ignore_ascii_case(n));
+    if free(name) {
+        return name.to_string();
+    }
+    (2..1000)
+        .map(|k| format!("{name} {k}"))
+        .find(|n| free(n))
+        .unwrap_or_else(|| name.to_string())
+}
+
 /// A dated name for a new project.
 fn default_name(t: Template) -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let secs = local_secs();
     let days = secs / 86400;
     let (y, m, d) = civil(days as i64);
     let base = match t {
@@ -1946,6 +2037,23 @@ fn default_name(t: Template) -> String {
         (secs / 3600) % 24,
         (secs / 60) % 60
     )
+}
+
+/// Seconds since 1970 in local time (the UTC offset from libc).
+fn local_secs() -> u64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let t = now as libc::time_t;
+    // SAFETY: localtime_r writes only into `tm`.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let ok = unsafe { !libc::localtime_r(&t, &mut tm).is_null() };
+    if ok {
+        (now as i64 + tm.tm_gmtoff as i64).max(0) as u64
+    } else {
+        now
+    }
 }
 
 /// Days since 1970-01-01 to (year, month, day).
@@ -1986,6 +2094,13 @@ fn ago(t: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_drone_is_drone_2() {
+        let names = ["DRONE", "DRONE 2", "PULSE"];
+        assert_eq!(unique_name("DRONE", names.iter().copied()), "DRONE 3");
+        assert_eq!(unique_name("BASS", names.iter().copied()), "BASS");
+    }
 
     #[test]
     fn dates_are_right() {

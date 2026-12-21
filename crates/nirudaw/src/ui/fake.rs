@@ -426,6 +426,11 @@ impl Fake {
                 self.status.auto_write = on;
                 self.send_status();
             }
+            ToEngine::AutoMode { mode } => {
+                self.status.auto_mode = mode;
+                self.status.auto_write = mode != AutoMode::Off;
+                self.send_status();
+            }
             ToEngine::ListProjects => {
                 let list = vec![
                     ProjectInfo {

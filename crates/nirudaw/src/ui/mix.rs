@@ -157,6 +157,25 @@ enum MixDrag {
     },
 }
 
+/// The engine's name for a control a hand holds (`ToEngine::Touch`).
+fn touch_param(d: &MixDrag) -> Option<String> {
+    match d {
+        // Track 0 is the master.
+        MixDrag::Fader { track, .. } => Some(format!("volume:{track}")),
+        MixDrag::Knob {
+            track,
+            what: KnobWhat::Pan,
+            ..
+        } => Some(format!("pan:{track}")),
+        MixDrag::Knob {
+            track,
+            what: KnobWhat::Send(i),
+            ..
+        } => Some(format!("send:{track}:{i}")),
+        _ => None,
+    }
+}
+
 /// A short list (bus for a new send).
 struct Menu {
     track: u32,
@@ -899,9 +918,27 @@ impl View for MixView {
     fn mouse(&mut self, m: &Mouse, r: R, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
         self.last_r.set(r);
         match m.ev {
-            MouseEv::Down { button, double } => self.down(m, button, double, r, ctx, out),
+            MouseEv::Down { button, double } => {
+                let taken = self.down(m, button, double, r, ctx, out);
+                // A hand holds a control: the engine writes automation.
+                if let Some(param) = self.drag.as_ref().and_then(touch_param) {
+                    out.push(Action::Send(ToEngine::Touch {
+                        slot: 0,
+                        param,
+                        on: true,
+                    }));
+                }
+                taken
+            }
             MouseEv::Drag => self.dragged(m, r, ctx, out),
             MouseEv::Up { .. } => {
+                if let Some(param) = self.drag.as_ref().and_then(touch_param) {
+                    out.push(Action::Send(ToEngine::Touch {
+                        slot: 0,
+                        param,
+                        on: false,
+                    }));
+                }
                 if let Some(MixDrag::Slot { id, from, to, .. }) = self.drag.take() {
                     if from != to {
                         let index = if to > from { to - 1 } else { to };
