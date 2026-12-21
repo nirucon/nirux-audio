@@ -2498,10 +2498,42 @@ pub fn connect(start: bool) -> std::io::Result<UnixStream> {
     }
 }
 
+/// `nirudaw ctl hold`: a stand-in UI for tests. It says hello and stays
+/// connected (reading and dropping what comes) until the engine goes
+/// away.
+fn ctl_hold() -> i32 {
+    let mut s = match connect(false) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("nirudaw ctl: no engine: {e}");
+            return 1;
+        }
+    };
+    let hello = ToEngine::Hello {
+        version: env!("CARGO_PKG_VERSION").into(),
+        pid: std::process::id(),
+    };
+    if send(&mut s, &hello).is_err() {
+        return 1;
+    }
+    let mut buf = vec![0u8; 1 << 16];
+    loop {
+        match std::io::Read::read(&mut s, &mut buf) {
+            Ok(0) => return 0,
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return 0,
+        }
+    }
+}
+
 /// `nirudaw ctl CMD...`: send one message to the running engine and print
 /// what comes back (JSON lines) for a moment.
 pub fn ctl(args: &[String]) -> i32 {
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    if a.as_slice() == ["hold"] {
+        return ctl_hold();
+    }
     let tr = |cmd| Some(ToEngine::Transport { cmd });
     let (msg, wait_for): (Option<ToEngine>, &str) = match a.as_slice() {
         ["play"] => (tr(TransportCmd::Play), ""),
