@@ -700,6 +700,7 @@ impl Rt {
         let input_by_arm = prog.armed_instruments > 0;
         let xf = self.xfade;
         let (master_vol, ceiling, lim_on) = (prog.master_vol, prog.ceiling, prog.limiter);
+        let only = prog.only;
         let Program {
             tracks,
             bus_bufs,
@@ -994,19 +995,23 @@ impl Rt {
                     }
                 }
             }
-            let (dl, dr) = match t.out {
-                Some(b) if Some(b) != t.bus => {
+            // A stem render (`Program::only`): only that track reaches
+            // the master, always directly; the others feed busses only.
+            let (dl, dr, to_main) = match t.out {
+                Some(b) if Some(b) != t.bus && only != Some(t.id) => {
                     let (a, c) = bus_pair(bus_bufs, b);
-                    (&mut a[..len], &mut c[..len])
+                    (&mut a[..len], &mut c[..len], true)
                 }
                 _ => {
                     let [a, c] = master;
-                    (&mut a[..len], &mut c[..len])
+                    (&mut a[..len], &mut c[..len], only.is_none_or(|o| o == t.id))
                 }
             };
-            for i in 0..len {
-                dl[i] += l[i];
-                dr[i] += r[i];
+            if to_main {
+                for i in 0..len {
+                    dl[i] += l[i];
+                    dr[i] += r[i];
+                }
             }
             if let Some(lr) = self.live_rec.as_mut() {
                 for (id, tap) in lr.outputs.iter_mut() {

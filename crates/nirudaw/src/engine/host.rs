@@ -39,6 +39,9 @@ pub struct Host {
     serial: u64,
     /// Commands that did not fit (sent again by `flush`).
     pending: Vec<Cmd>,
+    /// Stem renders: only this track (id) plays into the master
+    /// (`Program::only`); applies from the next `sync`.
+    pub only: Option<u32>,
 }
 
 pub fn pair(rate: f32, midi: Option<niruio::midi::MidiReader>) -> (Host, Rt) {
@@ -62,6 +65,7 @@ pub fn pair(rate: f32, midi: Option<niruio::midi::MidiReader>) -> (Host, Rt) {
             free_slots: (0..MAX_SLOTS).rev().collect(),
             serial: 0,
             pending: Vec::new(),
+            only: None,
         },
         rt,
     )
@@ -212,7 +216,8 @@ impl Host {
             .collect();
         self.serial += 1;
         let serial = self.serial;
-        let prog = compile(p, self.rate, serial, &mut Resolver { host: self });
+        let mut prog = compile(p, self.rate, serial, &mut Resolver { host: self });
+        prog.only = self.only;
         self.send(Cmd::Program(Box::new(prog)));
         for id in gone {
             if let Some(i) = self.tracks.remove(&id) {

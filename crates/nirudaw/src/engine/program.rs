@@ -163,6 +163,11 @@ pub struct Program {
     /// Scratch for an instrument's notes.
     pub notes: Vec<niruaudio::plugin::Note>,
     pub master: [Vec<f32>; 2],
+    /// A stem render: only the track with this id plays into the master
+    /// (always directly, even when it has an output bus); every other
+    /// track still feeds its sends and output busses but not the master.
+    /// None: the normal mix. Set by `Host::only` (export).
+    pub only: Option<u32>,
 }
 
 /// What the compiler needs from the control thread: where tracks and
@@ -471,6 +476,7 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         notes: Vec::with_capacity(2048),
         master: buf(),
         tempo: tm,
+        only: None,
     }
 }
 
