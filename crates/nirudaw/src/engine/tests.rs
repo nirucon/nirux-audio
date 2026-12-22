@@ -1367,3 +1367,69 @@ fn a_part_glides_into_the_next_over_its_bars() {
     );
     let _ = std::fs::remove_dir_all(d);
 }
+
+#[test]
+fn an_unarmed_track_that_does_not_monitor_never_meters_its_input() {
+    let d = tmp("inmeter");
+    let mut p = Project::new("inmeter");
+    op(
+        &mut p,
+        Op::AddTrack {
+            kind: TrackKind::Audio,
+            name: "Mic".into(),
+            plugin: None,
+            index: None,
+        },
+    );
+    let a = last_track(&p);
+    let (mut host, mut rt) = pair(48000.0, None);
+    host.sync(&p, &d);
+    let input = vec![0.5f32; 256];
+    // The new program is picked up within the first blocks: read after.
+    let level = |rt: &mut Rt, host: &mut Host| {
+        run(rt, host, 2, 256, Some(&input));
+        host.status.peaks[0][2].take();
+        run(rt, host, 4, 256, Some(&input));
+        host.status.peaks[0][2].take()
+    };
+    // Monitoring on auto, not armed: the input is not looked at.
+    assert_eq!(level(&mut rt, &mut host), 0.0);
+    // Armed: the input shows (it is what would be recorded).
+    op(
+        &mut p,
+        Op::SetTrack {
+            id: a,
+            field: TrackField::Arm(true),
+        },
+    );
+    host.sync(&p, &d);
+    assert!(level(&mut rt, &mut host) > 0.4);
+    // Not armed but monitoring always: it shows too.
+    op(
+        &mut p,
+        Op::SetTrack {
+            id: a,
+            field: TrackField::Arm(false),
+        },
+    );
+    op(
+        &mut p,
+        Op::SetTrack {
+            id: a,
+            field: TrackField::Monitor(Monitor::On),
+        },
+    );
+    host.sync(&p, &d);
+    assert!(level(&mut rt, &mut host) > 0.4);
+    // Monitoring off and not armed: nothing again.
+    op(
+        &mut p,
+        Op::SetTrack {
+            id: a,
+            field: TrackField::Monitor(Monitor::Off),
+        },
+    );
+    host.sync(&p, &d);
+    assert_eq!(level(&mut rt, &mut host), 0.0);
+    let _ = std::fs::remove_dir_all(d);
+}

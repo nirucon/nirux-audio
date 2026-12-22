@@ -250,6 +250,27 @@ fn color_items(of: ColorOf) -> Vec<(String, MenuAct)> {
     v
 }
 
+/// Where a clip's gain label sits: at the right end of its line, just
+/// below it (above it near the bottom), always inside the clip's body.
+fn gain_label_rect(x1: f32, inner: R, gy: f32, tw: f32) -> R {
+    let (w, h) = (tw + 8.0, 12.0);
+    let x = (x1 - 3.0 - w).max(inner.x + 2.0);
+    let mut y = gy + 3.0;
+    if y + h > inner.bottom() - 1.0 {
+        y = gy - 3.0 - h;
+    }
+    let y = y.clamp(inner.y + 1.0, (inner.bottom() - h - 1.0).max(inner.y + 1.0));
+    R::new(x.round(), y.round(), w.round(), h)
+}
+
+/// The part of a meter at `mr` (grown by its well) inside `body`, if any.
+fn meter_clip(mr: R, body: R) -> Option<R> {
+    let a = mr.grow(1.0);
+    let (x0, y0) = (a.x.max(body.x), a.y.max(body.y));
+    let (x1, y1) = (a.right().min(body.right()), a.bottom().min(body.bottom()));
+    (x1 > x0 && y1 > y0).then(|| R::new(x0, y0, x1 - x0, y1 - y0))
+}
+
 /// "No colour of its own" in a colour menu.
 const NO_COLOR: u8 = 255;
 
@@ -1388,8 +1409,10 @@ impl RecordView {
         Some((text, b[i]))
     }
 
-    fn meter_rect(&self, g: &Geo, row: &Row) -> R {
-        R::new(g.body.x + g.hw - 12.0, row.y + 5.0, 6.0, row.h - 10.0)
+    /// The header's meter; an input meter leaves room for its "IN" mark.
+    fn meter_rect(&self, g: &Geo, row: &Row, t: &Track) -> R {
+        let top = if w::shows_input(t) { 14.0 } else { 5.0 };
+        R::new(g.body.x + g.hw - 12.0, row.y + top, 6.0, row.h - top - 5.0)
     }
 
     fn draw_header(&mut self, c: &mut Canvas, g: &Geo, row: &Row, t: &Track, ctx: &Ctx) {
@@ -1412,6 +1435,7 @@ impl RecordView {
         if renaming {
             if let Some((_, ed, rr)) = &mut self.rename {
                 *rr = name_r;
+                w::on_top(name_r.grow(2.0));
                 niruaudio::gui::textfield::draw_text_field(
                     c,
                     name_r,
@@ -1501,8 +1525,14 @@ impl RecordView {
         if let Some(ch) = self.chip_rects(g, row, t) {
             self.draw_chips(c, &ch, t, ctx);
         }
-        let mr = self.meter_rect(g, row);
-        w::meter(c, mr, &[0.0], &[], pal);
+        let mr = self.meter_rect(g, row, t);
+        w::meter_in(c, mr, Some(g.body), &[0.0], &[], pal, pal.led);
+        if w::shows_input(t) {
+            let mx = mr.cx();
+            if row.y + 4.0 >= g.body.y && row.y + 13.0 <= g.body.bottom() {
+                w::input_mark(c, mx, row.y + 4.0);
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1817,15 +1847,21 @@ impl RecordView {
                 let gy = self.gain_y(cr, *gain_db);
                 c.rect(R::new(vx0, gy, vx1 - vx0, 1.0), ink, 0.35);
                 if gain_db.abs() > 0.05 && vr.w > 60.0 {
+                    // On a small dark plate beside the line, kept inside
+                    // the clip, so it never reads as part of the wave.
+                    let text = format!("{} dB", w::db_text(*gain_db));
+                    let tw = c.text_width(Face::Mono, 7.5, &text, 0.0);
+                    let lr = gain_label_rect(vx1, inner, gy, tw);
+                    c.rrect(lr, 3.0, Rgb::BLACK, 0.6);
                     c.text(
                         Face::Mono,
                         7.5,
-                        vx1 - 4.0,
-                        gy + 2.0,
+                        lr.right() - 4.0,
+                        lr.y + 2.0,
                         Align::Right,
-                        ink,
+                        Rgb::WHITE,
                         0.9,
-                        &format!("{} dB", w::db_text(*gain_db)),
+                        &text,
                     );
                 }
             }
@@ -2184,6 +2220,7 @@ impl RecordView {
     fn draw_menu(&mut self, c: &mut Canvas, pal: &Palette) {
         let Some(m) = &self.menu else { return };
         let r = m.at;
+        w::on_top(r.grow(3.0));
         c.rrect(r.grow(2.0), 5.0, Rgb::BLACK, 0.45);
         c.rrect(r, 4.0, pal.chassis_hi, 1.0);
         c.rrect_stroke(r, 4.0, pal.edge, 1.0, 1.0);
@@ -2480,6 +2517,7 @@ impl RecordView {
                 Rename::Track(_) => {}
             }
             if !matches!(what, Rename::Track(_)) {
+                w::on_top(rr.grow(2.0));
                 niruaudio::gui::textfield::draw_text_field(
                     c,
                     *rr,
@@ -2539,7 +2577,8 @@ impl RecordView {
             }
             let t = &ctx.project.tracks[ti];
             let m = ctx.status.meters.iter().find(|m| m.id == t.id);
-            let v = m.map(|m| m.l.max(m.r).max(m.input)).unwrap_or(0.0);
+            let (l, rr, input) = w::track_level(t, m);
+            let v = l.max(rr);
             let e = meters.entry(t.id).or_default();
             let (dt, now) = super::glide::since(e.seen);
             e.seen = Some(now);
@@ -2554,10 +2593,13 @@ impl RecordView {
                 e.hold = super::glide::hold_fall(e.hold, dt);
             }
             if e.level > 0.0 || e.hold > 0.0 {
-                let mr = self.meter_rect(&g, row);
-                if mr.y >= g.body.y {
-                    w::meter(c, mr, &[e.level], &[e.hold], pal);
-                    out.push(mr.grow(1.0));
+                // Only the part inside the track list (a half-hidden last
+                // row's meter never reaches the Edit panel below).
+                let mr = self.meter_rect(&g, row, t);
+                let led = if input { w::INPUT_LED } else { pal.led };
+                if let Some(vis) = meter_clip(mr, g.body) {
+                    w::meter_in(c, mr, Some(g.body), &[e.level], &[e.hold], pal, led);
+                    out.push(vis);
                 }
             }
         }
@@ -2572,14 +2614,16 @@ impl RecordView {
         }
         let mut h = x.round() as i64 as u64;
         let meters = self.meters.borrow();
-        for m in &ctx.status.meters {
+        for t in &ctx.project.tracks {
+            let m = ctx.status.meters.iter().find(|m| m.id == t.id);
+            let (l, rr, input) = w::track_level(t, m);
             let held = meters
-                .get(&m.id)
+                .get(&t.id)
                 .map(|e| (e.level * 200.0) as u64 ^ ((e.hold * 200.0) as u64) << 9)
                 .unwrap_or(0);
             h = h
                 .wrapping_mul(31)
-                .wrapping_add((m.l.max(m.r) * 200.0) as u64 ^ held);
+                .wrapping_add((l.max(rr) * 200.0) as u64 ^ held ^ (input as u64) << 30);
         }
         for e in meters.values() {
             h = h
@@ -5342,5 +5386,191 @@ mod tests {
             let n = lane_norm(&t, v, &p);
             assert!((lane_value(&t, n, &p) - v).abs() < 0.01);
         }
+    }
+
+    fn full_meters(fx: &mut crate::ui::edit_tests::Fx) {
+        fx.st.meters =
+            fx.p.tracks
+                .iter()
+                .map(|t| crate::ipc::TrackMeter {
+                    id: t.id,
+                    l: 1.0,
+                    r: 1.0,
+                    input: 1.0,
+                    gr: 0.0,
+                })
+                .collect();
+    }
+
+    #[test]
+    fn a_half_hidden_rows_meter_stays_inside_the_track_list() {
+        use niruaudio::gui::canvas::{Canvas, Fonts};
+        let dir = crate::ui::edit_tests::tmpdir("meterclip");
+        let mut fx = crate::ui::edit_tests::demo(&dir);
+        full_meters(&mut fx);
+        let mut v = RecordView::new(Default::default(), Rc::new(RefCell::new(PeakCache::new())));
+        // Cut the list in the middle of the second track's row.
+        let g = v.geo(R::new(0.0, 0.0, 1366.0, 2000.0), &fx.ctx());
+        let row = *g
+            .rows
+            .iter()
+            .find(|row| row.kind == RowKind::Track(1))
+            .unwrap();
+        let r = R::new(0.0, 0.0, 1366.0, (row.y + row.h * 0.5).round());
+        let mut pm = tiny_skia::Pixmap::new(1366, 900).unwrap();
+        let mut fonts = Fonts::new();
+        {
+            let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+            v.draw(&mut c, r, &fx.ctx());
+        }
+        // What lies below the view (the Edit panel there) is marked.
+        let w = pm.width() as usize;
+        let below = r.bottom() as usize;
+        for px in pm.data_mut()[below * w * 4..].chunks_mut(4) {
+            px.copy_from_slice(&[1, 2, 3, 255]);
+        }
+        let drawn = {
+            let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+            v.overlay(&mut c, r, &fx.ctx())
+        };
+        let g = v.geo(r, &fx.ctx());
+        assert!(drawn.iter().all(|d| d.bottom() <= g.body.bottom() + 0.01));
+        assert!(
+            pm.data()[below * w * 4..]
+                .chunks(4)
+                .all(|px| px == [1, 2, 3, 255]),
+            "a meter drew below the track list"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_track_menu_and_tooltips_are_kept_on_top() {
+        use niruaudio::gui::canvas::{Canvas, Fonts};
+        let dir = crate::ui::edit_tests::tmpdir("ontop");
+        let fx = crate::ui::edit_tests::demo(&dir);
+        let mut v = RecordView::new(Default::default(), Rc::new(RefCell::new(PeakCache::new())));
+        let r = R::new(0.0, 0.0, 1366.0, 700.0);
+        let mut pm = tiny_skia::Pixmap::new(1366, 700).unwrap();
+        let mut fonts = Fonts::new();
+        let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+        v.draw(&mut c, r, &fx.ctx());
+        let g = v.geo(r, &fx.ctx());
+        let row = *g
+            .rows
+            .iter()
+            .find(|row| row.kind == RowKind::Track(0))
+            .unwrap();
+        let mut out = Vec::new();
+        v.mouse(
+            &mouse(
+                MouseEv::Down {
+                    button: 3,
+                    double: false,
+                },
+                g.body.x + 60.0,
+                row.y + 8.0,
+                false,
+            ),
+            r,
+            &fx.ctx(),
+            &mut out,
+        );
+        let at = v.menu.as_ref().expect("the track menu").at;
+        let _ = w::take_on_top();
+        v.draw(&mut c, r, &fx.ctx());
+        let tops = w::take_on_top();
+        assert!(
+            tops.iter().any(|t| t.x <= at.x
+                && t.y <= at.y
+                && t.right() >= at.right()
+                && t.bottom() >= at.bottom()),
+            "{tops:?} {at:?}"
+        );
+        // A tooltip is kept on top too.
+        w::tooltip(
+            &mut c,
+            R::new(100.0, 100.0, 20.0, 20.0),
+            r,
+            fx.ctx().pal,
+            "tip",
+        );
+        assert_eq!(w::take_on_top().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn meters_show_the_input_only_while_armed_or_monitoring() {
+        let mut t = Track::new(1, "VOC", TrackKind::Audio);
+        let m = crate::ipc::TrackMeter {
+            id: 1,
+            l: 0.0,
+            r: 0.0,
+            input: 0.5,
+            gr: 0.0,
+        };
+        // Stopped, not armed, monitoring on auto: the room is not shown.
+        assert_eq!(w::track_level(&t, Some(&m)), (0.0, 0.0, false));
+        t.arm = true;
+        assert_eq!(w::track_level(&t, Some(&m)), (0.5, 0.5, true));
+        t.arm = false;
+        t.monitor = Monitor::On;
+        assert_eq!(w::track_level(&t, Some(&m)), (0.5, 0.5, true));
+        t.monitor = Monitor::Off;
+        assert!(!w::track_level(&t, Some(&m)).2);
+        // An instrument's meter is its playback, armed or not.
+        let mut i = Track::new(2, "SYNTH", TrackKind::Instrument);
+        i.arm = true;
+        assert!(!w::shows_input(&i));
+    }
+
+    #[test]
+    fn the_gain_label_sits_inside_the_clip() {
+        let inner = R::new(100.0, 50.0, 300.0, 60.0);
+        for gy in [50.0, 60.0, 80.0, 105.0, 110.0] {
+            let l = gain_label_rect(400.0, inner, gy, 40.0);
+            assert!(l.x >= inner.x && l.right() <= inner.right(), "{l:?}");
+            assert!(l.y >= inner.y && l.bottom() <= inner.bottom(), "{gy} {l:?}");
+            // Beside the line, not across it.
+            assert!(
+                gy <= l.y || gy >= l.bottom() || l.y <= inner.y + 1.0,
+                "{gy} {l:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stopped_project_with_only_room_on_its_inputs_goes_quiet() {
+        use niruaudio::gui::canvas::{Canvas, Fonts};
+        let dir = crate::ui::edit_tests::tmpdir("quiet");
+        let mut fx = crate::ui::edit_tests::demo(&dir);
+        // Stopped: every input hears the room, nothing plays, nothing armed.
+        full_meters(&mut fx);
+        for m in fx.st.meters.iter_mut() {
+            m.l = 0.0;
+            m.r = 0.0;
+        }
+        let r = R::new(0.0, 0.0, 1366.0, 700.0);
+        let mut pm = tiny_skia::Pixmap::new(1366, 700).unwrap();
+        let mut fonts = Fonts::new();
+        let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+        let mut v = RecordView::new(Default::default(), Rc::new(RefCell::new(PeakCache::new())));
+        v.draw(&mut c, r, &fx.ctx());
+        v.overlay(&mut c, r, &fx.ctx());
+        assert!(!v.animating(), "Record keeps the frame ticking");
+        let mut mv = crate::ui::mix::MixView::new(Default::default());
+        mv.draw(&mut c, r, &fx.ctx());
+        mv.overlay(&mut c, r, &fx.ctx());
+        assert!(!mv.animating(), "Mix keeps the frame ticking");
+        // Armed, the input is what the meter shows (and it moves).
+        let audio =
+            fx.p.tracks
+                .iter()
+                .position(|t| t.kind == TrackKind::Audio)
+                .unwrap();
+        std::sync::Arc::make_mut(&mut fx.p.tracks[audio]).arm = true;
+        v.overlay(&mut c, r, &fx.ctx());
+        assert!(v.animating());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

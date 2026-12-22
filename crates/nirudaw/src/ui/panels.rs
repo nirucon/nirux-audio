@@ -546,6 +546,7 @@ impl Panels {
         self.open = Some(kind);
         let r = self.rect_at(area, shown);
         self.draw(c, r, st, ctx);
+        w::on_top(r);
         self.hits.clear();
         self.open = open;
         self.focus = focus;

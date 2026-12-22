@@ -91,6 +91,9 @@ struct Slot {
     ov_look: u64,
     ov_frame_rects: Vec<R>,
     ov_frame_look: u64,
+    /// What the last full draw put on top (menus, tooltips, fields, a
+    /// sliding panel): the moving parts never paint over it.
+    covers: Vec<R>,
 }
 
 pub struct Views {
@@ -483,6 +486,7 @@ impl App {
             ov_look: 0,
             ov_frame_rects: Vec::new(),
             ov_frame_look: 0,
+            covers: Vec::new(),
         });
         Ok(())
     }
@@ -909,6 +913,8 @@ impl App {
         };
         let mut c = Canvas::new(&mut win.pm, win.scale, &mut self.fonts);
         let pal = self.pal;
+        // What this draw puts on top is collected from here on.
+        let _ = w::take_on_top();
         c.rect(R::new(0.0, 0.0, size.0, size.1), pal.chassis_lo, 1.0);
         let detached: Vec<ViewId> = self
             .slots
@@ -1004,6 +1010,7 @@ impl App {
             Kind::View(v) => draw_dock(&mut c, R::new(0.0, 0.0, size.0, DOCK), v, &pal),
         }
         let _ = c;
+        self.slots[i].covers = w::take_on_top();
         win.keep_base();
         win.dirty_all();
         self.slots[i].ov_rects.clear();
@@ -1046,11 +1053,12 @@ impl App {
         }
         self.slots[i].ov_look = look;
         self.slots[i].ov_frame_look = flook;
-        let panel_r = if kind == Kind::Main && self.panels.is_open() {
-            Some(self.panel_rect(size))
-        } else {
-            None
-        };
+        // A panel, menus, tooltips and fields stay on top of the moving
+        // parts: the base is put back wherever these drew into them.
+        let mut tops = self.slots[i].covers.clone();
+        if kind == Kind::Main && self.panels.is_open() {
+            tops.push(self.panel_rect(size));
+        }
         let Some(win) = self.d.win_mut(id) else {
             return;
         };
@@ -1094,10 +1102,9 @@ impl App {
                 }
             }
         }
-        // A panel stays on top of the view's moving parts.
-        if let Some(pr) = panel_r {
+        for pr in &tops {
             for r in rects.iter().chain(frects.iter()) {
-                if r.intersects(&pr) {
+                if r.intersects(pr) {
                     let x0 = r.x.max(pr.x);
                     let y0 = r.y.max(pr.y);
                     let x1 = r.right().min(pr.right());
@@ -2077,6 +2084,7 @@ impl App {
             ov_look: 0,
             ov_frame_rects: Vec::new(),
             ov_frame_look: 0,
+            covers: Vec::new(),
         });
         let was_main = self.main_view == Some(v);
         if was_main {

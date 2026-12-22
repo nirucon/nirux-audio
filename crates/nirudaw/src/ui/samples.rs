@@ -222,6 +222,7 @@ impl Samples {
         let text = format!("{name}   {hint}");
         let tw = c.text_width(Face::Sans, 10.0, &text, 0.0) + 16.0;
         let gr = R::new(x + 12.0, y + 8.0, tw, 22.0);
+        super::widgets::on_top(gr.grow(2.0));
         c.rrect(gr.grow(1.0), 4.0, Rgb::BLACK, 0.5);
         c.rrect(gr, 4.0, pal.chassis_hi, 0.95);
         c.rrect_stroke(gr, 4.0, pal.accent, 0.9, 1.0);

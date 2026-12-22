@@ -655,6 +655,9 @@ impl MixView {
         let fh = matches!(&self.drag, Some(MixDrag::Fader { track, .. }) if *track == t.id);
         w::fader(c, g.fader, t.volume_db, pal, fh);
         w::meter(c, g.meter, &[0.0, 0.0], &[], pal);
+        if w::shows_input(t) {
+            w::input_mark(c, g.meter.cx(), g.meter.bottom() + 3.0);
+        }
         c.text(
             Face::Mono,
             7.5,
@@ -922,6 +925,9 @@ impl MixView {
         let fh = matches!(&self.drag, Some(MixDrag::Fader { track, .. }) if *track == t.id);
         w::fader(c, g.fader, t.volume_db, pal, fh);
         w::meter(c, g.meter, &[0.0, 0.0], &[], pal);
+        if w::shows_input(t) {
+            w::input_mark(c, g.meter.cx(), g.meter.bottom() + 3.0);
+        }
         c.text(
             Face::Mono,
             8.5,
@@ -1083,6 +1089,7 @@ impl MixView {
 
     fn draw_menu(&self, c: &mut Canvas, pal: &niruaudio::gui::theme::Palette) {
         let Some(m) = &self.menu else { return };
+        w::on_top(m.at.grow(3.0));
         c.rrect(m.at.grow(2.0), 5.0, Rgb::BLACK, 0.45);
         c.rrect(m.at, 4.0, pal.chassis_hi, 1.0);
         c.rrect_stroke(m.at, 4.0, pal.edge, 1.0, 1.0);
@@ -1181,15 +1188,15 @@ impl MixView {
         for (i, g) in self.strips(r, ctx) {
             let t = &ctx.project.tracks[i];
             let m = ctx.status.meters.iter().find(|m| m.id == t.id);
-            let (l, rr) = m
-                .map(|m| (m.l.max(m.input), m.r.max(m.input)))
-                .unwrap_or((0.0, 0.0));
+            // Input only for armed or monitoring tracks, in its own colour.
+            let (l, rr, input) = w::track_level(t, m);
             let h = upd(t.id, l, rr);
             if (h.l > 0.0 || h.r > 0.0 || h.hl > 0.0 || h.hr > 0.0)
                 && g.meter.right() < master_x
                 && g.meter.x > r.x
             {
-                w::meter(c, g.meter, &[h.l, h.r], &[h.hl, h.hr], pal);
+                let led = if input { w::INPUT_LED } else { pal.led };
+                w::meter_in(c, g.meter, None, &[h.l, h.r], &[h.hl, h.hr], pal, led);
                 out.push(g.meter.grow(1.0));
             }
         }
@@ -1274,10 +1281,11 @@ impl MixView {
         let st = ctx.status;
         let mut h: u64 = 7;
         let mut mix = |v: f32| h = h.wrapping_mul(31).wrapping_add((v * 300.0) as u64);
-        for m in &st.meters {
-            mix(m.l);
-            mix(m.r);
-            mix(m.input);
+        for t in &ctx.project.tracks {
+            let (l, r, input) = w::track_level(t, st.meters.iter().find(|m| m.id == t.id));
+            mix(l);
+            mix(r);
+            mix(input as u8 as f32);
         }
         mix(st.master[0]);
         mix(st.master[1]);

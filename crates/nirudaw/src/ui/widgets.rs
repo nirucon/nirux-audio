@@ -9,6 +9,65 @@ pub fn track_color(i: u8, pal: &Palette) -> Rgb {
     super::edit::track_color(i, pal)
 }
 
+thread_local! {
+    static ON_TOP: std::cell::RefCell<Vec<R>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Mark `r` as drawn on top of a view (a menu, a tooltip, a text field,
+/// a sliding panel): the frame keeps the moving parts (meters, the
+/// playhead) out of it until the next full draw.
+pub fn on_top(r: R) {
+    ON_TOP.with(|v| v.borrow_mut().push(r));
+}
+
+/// The rectangles marked with `on_top` since the last call.
+pub fn take_on_top() -> Vec<R> {
+    ON_TOP.with(|v| std::mem::take(&mut *v.borrow_mut()))
+}
+
+/// The colour of an input level on a meter (an armed or monitoring
+/// track): cool, so it never reads as playback.
+pub const INPUT_LED: Rgb = Rgb(84, 184, 232);
+
+/// True when a track's meter shows its input: an audio track that is
+/// armed or monitors its input always (auto monitoring follows the arm).
+pub fn shows_input(t: &crate::model::Track) -> bool {
+    use crate::model::{Monitor, TrackKind};
+    t.kind == TrackKind::Audio && (t.arm || t.monitor == Monitor::On)
+}
+
+/// The level a track's meter shows from its meter reading, and whether
+/// it is the input: playback (post fader) normally; with `shows_input`
+/// the input (or the playback when louder: a monitored track plays both).
+pub fn track_level(
+    t: &crate::model::Track,
+    m: Option<&crate::ipc::TrackMeter>,
+) -> (f32, f32, bool) {
+    let Some(m) = m else {
+        return (0.0, 0.0, shows_input(t));
+    };
+    if shows_input(t) {
+        (m.l.max(m.input), m.r.max(m.input), true)
+    } else {
+        (m.l, m.r, false)
+    }
+}
+
+/// A small "IN" mark (input metering) centred over `x`, its top at `y`.
+pub fn input_mark(c: &mut Canvas, x: f32, y: f32) {
+    c.text_spaced(
+        Face::Sans,
+        6.5,
+        x,
+        y,
+        Align::Center,
+        INPUT_LED,
+        1.0,
+        "IN",
+        0.3,
+    );
+}
+
 /// Text cut to `w` logical pixels with an ellipsis.
 pub fn fit(c: &mut Canvas, face: Face, size: f32, w: f32, text: &str) -> String {
     if c.text_width(face, size, text, 0.0) <= w {
@@ -372,6 +431,20 @@ pub fn meter_pos(lin: f32) -> f32 {
 
 /// A vertical LED meter of one or two channels with a peak hold line.
 pub fn meter(c: &mut Canvas, r: R, levels: &[f32], holds: &[f32], pal: &Palette) {
+    meter_in(c, r, None, levels, holds, pal, pal.led);
+}
+
+/// `meter`, drawn only inside `clip` (a half-hidden row's meter stays in
+/// its list) with `led` for the normal range (`INPUT_LED` for input).
+pub fn meter_in(
+    c: &mut Canvas,
+    r: R,
+    clip: Option<R>,
+    levels: &[f32],
+    holds: &[f32],
+    pal: &Palette,
+    led: Rgb,
+) {
     // Written straight into the pixmap: drawn 30 times a second per strip,
     // and a hundred small paths per meter cost a core.
     let s = c.scale;
@@ -379,11 +452,17 @@ pub fn meter(c: &mut Canvas, r: R, levels: &[f32], holds: &[f32], pal: &Palette)
     let pw = c.pm.width() as i32;
     let ph = c.pm.height() as i32;
     let px = |v: f32, o: f32| ((v - o) * s).round() as i32;
-    let (x0, y0) = (px(r.x - 1.0, ox).max(0), px(r.y - 1.0, oy).max(0));
-    let (x1, y1) = (
+    let (mut x0, mut y0) = (px(r.x - 1.0, ox).max(0), px(r.y - 1.0, oy).max(0));
+    let (mut x1, mut y1) = (
         px(r.right() + 1.0, ox).min(pw),
         px(r.bottom() + 1.0, oy).min(ph),
     );
+    if let Some(k) = clip {
+        x0 = x0.max(px(k.x, ox));
+        y0 = y0.max(px(k.y, oy));
+        x1 = x1.min(px(k.right(), ox));
+        y1 = y1.min(px(k.bottom(), oy));
+    }
     if x1 <= x0 || y1 <= y0 {
         return;
     }
@@ -419,7 +498,7 @@ pub fn meter(c: &mut Canvas, r: R, levels: &[f32], holds: &[f32], pal: &Palette)
         let v = levels.get(i as usize).copied().unwrap_or(0.0);
         let p = meter_pos(v);
         let hp = holds.get(i as usize).map(|&h| (meter_pos(h), h >= 1.0));
-        for y in iy0.max(0)..iy1.min(ph) {
+        for y in iy0.max(y0)..iy1.min(y1) {
             // Position of this row from the bottom, 0..1.
             let pos = (iy1 - y) as f32 / ih;
             let mut col = if pos <= p {
@@ -428,7 +507,7 @@ pub fn meter(c: &mut Canvas, r: R, levels: &[f32], holds: &[f32], pal: &Palette)
                 } else if pos > hot {
                     amber
                 } else {
-                    pal.led
+                    led
                 }
             } else {
                 off
@@ -441,7 +520,7 @@ pub fn meter(c: &mut Canvas, r: R, levels: &[f32], holds: &[f32], pal: &Palette)
             if (y - iy0) % seg < line_h && y > iy0 {
                 col = col.mix(Rgb::BLACK, 0.35);
             }
-            for x in cx0.max(0)..cx1.min(pw) {
+            for x in cx0.max(x0)..cx1.min(x1) {
                 put(data, x, y, col);
             }
         }
@@ -740,6 +819,7 @@ pub fn tooltip(c: &mut Canvas, anchor: R, bounds: R, pal: &Palette, text: &str) 
     }
     let r = R::new(x.round(), y.round(), tw.round(), th);
     c.rrect(r.grow(1.5), 5.0, Rgb::BLACK, 0.3);
+    on_top(r.grow(2.5));
     c.rrect(r, 4.0, pal.chassis_hi.mix(Rgb::BLACK, 0.25), 0.97);
     c.rrect_stroke(r, 4.0, pal.edge, 1.0, 1.0);
     c.text(

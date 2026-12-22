@@ -1553,7 +1553,10 @@ impl Rt {
                         None => read_clips(t, pos, l, r, |_| 1.0),
                     }
                 }
-                if let Some((a, b)) = t.input {
+                // The input only for armed or monitoring tracks: the
+                // others neither hear nor meter it (retro capture keeps
+                // its own rings above).
+                if let Some((a, b)) = t.input.filter(|_| t.armed || t.monitor) {
                     let (ia, ib) = (
                         ins.get(a).copied().unwrap_or(&[]),
                         ins.get(b).copied().unwrap_or(&[]),

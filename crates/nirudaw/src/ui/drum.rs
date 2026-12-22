@@ -703,6 +703,7 @@ impl EditView {
                 let rr = R::new(lr.x + 8.0, y + 1.0, lr.w - 12.0, rh - 2.0);
                 if let Some((_, _, ed, r)) = &mut self.drum_rename {
                     *r = rr;
+                    super::widgets::on_top(rr.grow(2.0));
                     niruaudio::gui::textfield::draw_text_field(
                         c,
                         rr,

@@ -1103,7 +1103,9 @@ impl Console {
         for (i, g) in self.strips(r, ctx) {
             let t = &ctx.project.tracks[i];
             let m = ctx.status.meters.iter().find(|m| m.id == t.id);
-            let lvl = m.map(|m| m.l.max(m.r).max(m.input)).unwrap_or(0.0);
+            // The input only for armed or monitoring tracks.
+            let (l, rr, _) = w::track_level(t, m);
+            let lvl = l.max(rr);
             // A peak reading of program sits about 3 dB over its average.
             let n = needles.entry((t.id, 0)).or_default();
             n.step(vu_pos(lvl * 0.7), dt);
