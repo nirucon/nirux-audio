@@ -13,6 +13,10 @@ use std::sync::Arc;
 
 const EPS: f64 = 1e-6;
 
+/// A lane's piece being copied: the track (0: the master), the target,
+/// the points (from the range start) and the value at the place it goes.
+type LaneCopy = (u32, Target, Vec<(f64, f32)>, Option<f32>);
+
 /// `n` whole bars from the bar line at or before `beat`: (start, len).
 pub fn bars_at(p: &Project, beat: f64, n: u32) -> (f64, f64) {
     let tm = TempoMap::new(&p.time, p.sample_rate);
@@ -193,7 +197,7 @@ pub fn insert_time(p: &mut Project, at: f64, len: f64) {
 /// Take `start..end` out of the song: what is in it goes, later things
 /// move back by its length.
 pub fn delete_time(p: &mut Project, start: f64, end: f64) {
-    if !(end > start + EPS) || !start.is_finite() || !end.is_finite() {
+    if end <= start + EPS || !start.is_finite() || !end.is_finite() {
         return;
     }
     let start = start.max(0.0);
@@ -364,7 +368,7 @@ pub fn next_name(name: &str) -> String {
 /// automation, markers, the parts inside it, tempo and meter changes)
 /// into new time inserted at `to` (a bar line): verse to verse 2.
 pub fn copy_time(p: &mut Project, start: f64, end: f64, to: f64) {
-    if !(end > start + EPS) || !to.is_finite() {
+    if end <= start + EPS || !start.is_finite() || !to.is_finite() {
         return;
     }
     let len = end - start;
@@ -402,7 +406,7 @@ pub fn copy_time(p: &mut Project, start: f64, end: f64, to: f64) {
         v.push((len, value_at(pts, end - EPS).unwrap_or(0.0)));
         Some(v)
     };
-    let lanes: Vec<(u32, Target, Vec<(f64, f32)>, Option<f32>)> = p
+    let lanes: Vec<LaneCopy> = p
         .tracks
         .iter()
         .flat_map(|t| t.automation.iter().map(move |l| (t.id, l)))

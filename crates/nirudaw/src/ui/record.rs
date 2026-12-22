@@ -4,6 +4,7 @@
 //! under their tracks. See docs/NIRUDAW-DESIGN.md, 8.
 use super::app::{PanelKind, Req, Reqs};
 use super::peaks::{self, PeakCache};
+use super::shapes::{self, Shape};
 use super::view::*;
 use super::widgets::{self as w, Glyph};
 use crate::ipc::{AutoMode, ToEngine, TransportCmd};
@@ -23,6 +24,11 @@ use std::time::Instant;
 /// Heights of the rows above the tracks.
 const RULER: f32 = 26.0;
 const PARTS: f32 = 20.0;
+/// A shape being drawn: its start, end and points (beats, normalised).
+type ShapeDraw = (f64, f64, Vec<(f64, f32)>);
+
+/// A take's lane in a comp.
+const COMP_LANE: f32 = 22.0;
 /// An automation lane and the row that adds one.
 const LANE: f32 = 46.0;
 const ADD_LANE: f32 = 22.0;
@@ -143,6 +149,23 @@ enum Drag {
         lane: usize,
         index: usize,
     },
+    /// A shape drawn in an automation lane: from (b0, y0) to (b1, y1).
+    Shape {
+        track: u32,
+        lane: usize,
+        b0: f64,
+        y0: f32,
+        b1: f64,
+        y1: f32,
+    },
+    /// A take's lane swiped in a comp: the clip, the take, the x where it
+    /// began and where it is.
+    Swipe {
+        clip: u32,
+        take: usize,
+        x0: f32,
+        x1: f32,
+    },
     TrackHeight {
         id: u32,
         h: f32,
@@ -185,6 +208,10 @@ enum MenuAct {
     RenameTrack,
     /// A colour (palette index) for what the menu was opened on.
     Color(ColorOf, u8),
+    /// An arrangement edit (insert, delete or copy bars) or a part gone.
+    Do(Op),
+    /// The ruler in bars or in time.
+    RulerTime,
 }
 
 /// What a colour menu colours.
@@ -254,6 +281,13 @@ pub struct RecordView {
     clipboard: Vec<(u32, Clip)>,
     last_r: Cell<R>,
     ruler_time: bool,
+    /// Tracks whose clips show their takes as lanes to comp from.
+    comp_open: HashSet<u32>,
+    /// The automation drawing tool, the period of SINE and DRIFT (bars),
+    /// and the seed of the next DRIFT.
+    shape: Shape,
+    period_bars: u32,
+    seed: u64,
 }
 
 /// A drag shorter than this (pixels) is a click, not a new clip.
@@ -535,6 +569,10 @@ impl RecordView {
             clipboard: Vec::new(),
             last_r: Cell::new(R::default()),
             ruler_time: false,
+            comp_open: HashSet::new(),
+            shape: Shape::Point,
+            period_bars: 4,
+            seed: 0x5eed_1234,
         }
     }
 
@@ -560,7 +598,14 @@ impl RecordView {
         let mut rows = Vec::new();
         let mut y = body.y - self.scroll_y;
         for (i, t) in ctx.project.tracks.iter().enumerate() {
-            let h = t.height.clamp(36, 240) as f32;
+            let mut h = t.height.clamp(36, 240) as f32;
+            if self.comp_open.contains(&t.id) {
+                // Room for every take's lane (at most 8 shown).
+                let n = t.clips.iter().map(|c| c.takes()).max().unwrap_or(1).min(8);
+                if n > 1 {
+                    h = h.max(17.0 + COMP_LANE * n as f32 + 2.0);
+                }
+            }
             rows.push(Row {
                 kind: RowKind::Track(i),
                 y,
@@ -1458,7 +1503,11 @@ impl RecordView {
                 Align::Center,
                 Rgb::WHITE,
                 1.0,
-                &format!("T{}/{}", clip.take + 1, takes),
+                &if clip.comp.is_empty() {
+                    format!("T{}/{}", clip.take + 1, takes)
+                } else {
+                    "COMP".to_string()
+                },
             );
         }
         let inner = R::new(cr.x, cr.y + 16.0, cr.w, cr.h - 17.0);
@@ -1469,6 +1518,15 @@ impl RecordView {
             col.mix(Rgb::WHITE, 0.45)
         };
         let fg_a = if clip.mute { 0.45 } else { 1.0 };
+        if self.comp_view(t, clip) && !ghost {
+            self.draw_comp(c, cr, vr, clip, ctx, col, fg);
+            if sel {
+                c.rrect_stroke(vr.shrink(1.0), 3.5, pal.accent, 1.0, 2.0);
+            } else {
+                c.rrect_stroke(vr.shrink(0.5), 4.0, Rgb::BLACK, 0.45, 1.0);
+            }
+            return;
+        }
         match &clip.data {
             ClipData::Midi { len, .. } => {
                 if let Some(m) = clip.midi() {
@@ -1682,6 +1740,139 @@ impl RecordView {
         }
     }
 
+    /// Whether `clip` shows its takes as comp lanes.
+    fn comp_view(&self, t: &Track, clip: &Clip) -> bool {
+        clip.takes() > 1 && self.comp_open.contains(&t.id)
+    }
+
+    /// The comp lanes of a clip: one per take (at most 8), the sections
+    /// that play lit in the track's colour, the others dim.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_comp(
+        &mut self,
+        c: &mut Canvas,
+        cr: R,
+        vr: R,
+        clip: &Clip,
+        ctx: &Ctx,
+        col: Rgb,
+        fg: Rgb,
+    ) {
+        let pal = ctx.pal;
+        let n = clip.takes().min(8);
+        let inner = R::new(vr.x, cr.y + 16.0, vr.w, cr.h - 17.0);
+        let lh = (inner.h / n as f32).floor().max(6.0);
+        let secs = crate::comp::sections(clip);
+        let swipe = match &self.drag {
+            Some(Drag::Swipe {
+                clip: id,
+                take,
+                x0,
+                x1,
+            }) if *id == clip.id => Some((*take, x0.min(*x1), x0.max(*x1))),
+            _ => None,
+        };
+        let s0 = ctx.tm.beat_to_sample(clip.start);
+        for k in 0..n {
+            let lr = R::new(inner.x, inner.y + k as f32 * lh, inner.w, lh);
+            c.rect(lr, Rgb::BLACK, if k % 2 == 0 { 0.18 } else { 0.26 });
+            for &(a, b, tk) in secs.iter().filter(|s| s.2 == k) {
+                let xa = self.comp_x(cr, clip, a, ctx).max(lr.x);
+                let xb = self.comp_x(cr, clip, b, ctx).min(lr.right());
+                if xb > xa {
+                    let sr = R::new(xa, lr.y + 1.0, xb - xa, lr.h - 2.0);
+                    c.rrect(sr, 2.0, col, 0.55);
+                    c.rrect_stroke(sr.shrink(0.5), 2.0, col.mix(Rgb::WHITE, 0.4), 0.9, 1.0);
+                    let _ = tk;
+                }
+            }
+            // The take's sound, faint where it is not in the comp.
+            let wr = lr.shrink(2.0);
+            match &clip.data {
+                ClipData::Audio { takes, frames, .. } => {
+                    let Some(tk) = takes.get(k) else { continue };
+                    if let Some(pk) = self.peaks.borrow_mut().get(ctx.dir, &tk.file) {
+                        let mid = wr.cy();
+                        let amp = wr.h * 0.5;
+                        let mut cols = Vec::new();
+                        let mut x = wr.x + 1.0;
+                        while x < wr.right() - 1.0 {
+                            let a = clip.start + ((x - cr.x) / self.ppb) as f64;
+                            let b = a + (1.0 / self.ppb) as f64;
+                            let fa = (ctx.tm.beat_to_sample(a) - s0).max(0.0) as u64;
+                            let fb = ((ctx.tm.beat_to_sample(b) - s0).max(0.0) as u64).min(*frames);
+                            if fa >= *frames {
+                                break;
+                            }
+                            let (lo, hi) = peaks::span(&pk, tk.src + fa, tk.src + fb.max(fa + 1));
+                            cols.push((x + 0.5, mid - hi.max(0.0) * amp, mid - lo.min(0.0) * amp));
+                            x += 1.0;
+                        }
+                        w::envelope(c, &cols, fg, 0.55, 0.75);
+                    }
+                }
+                ClipData::Midi { takes, .. } => {
+                    let Some(tk) = takes.get(k) else { continue };
+                    let lo = tk.notes.iter().map(|q| q.key()).min().unwrap_or(60) as f32;
+                    let hi = tk.notes.iter().map(|q| q.key()).max().unwrap_or(60) as f32;
+                    let range = (hi - lo).max(6.0);
+                    for q in &tk.notes {
+                        let x0 = (cr.x + (q.start() * self.ppb as f64) as f32).max(wr.x);
+                        let x1 = (cr.x + (q.end() * self.ppb as f64) as f32).min(wr.right());
+                        if x1 <= x0 {
+                            continue;
+                        }
+                        let y = wr.bottom() - (q.key() as f32 - lo) / range * (wr.h - 2.0) - 2.0;
+                        c.rect(R::new(x0, y, (x1 - x0).max(1.0), 2.0), fg, 0.85);
+                    }
+                }
+            }
+            c.text(
+                Face::Mono,
+                8.0,
+                lr.x + 4.0,
+                lr.y + (lh - 9.0) * 0.5,
+                Align::Left,
+                Rgb::WHITE,
+                0.85,
+                &format!("T{}", k + 1),
+            );
+            if let Some((st, xa, xb)) = swipe.filter(|s| s.0 == k) {
+                let sr = R::new(
+                    xa.max(lr.x),
+                    lr.y,
+                    (xb.min(lr.right()) - xa.max(lr.x)).max(1.0),
+                    lr.h,
+                );
+                c.rrect(sr, 2.0, pal.accent, 0.35);
+                c.rrect_stroke(sr.shrink(0.5), 2.0, pal.accent, 1.0, 1.2);
+                let _ = st;
+            }
+        }
+    }
+
+    /// The x of comp offset `u` (frames or beats) of a clip at `cr`.
+    fn comp_x(&self, cr: R, clip: &Clip, u: f64, ctx: &Ctx) -> f32 {
+        let beats = match clip.data {
+            ClipData::Midi { .. } => u,
+            ClipData::Audio { .. } => {
+                let s0 = ctx.tm.beat_to_sample(clip.start);
+                ctx.tm.sample_to_beat(s0 + u) - clip.start
+            }
+        };
+        cr.x + (beats * self.ppb as f64) as f32
+    }
+
+    /// The comp offset (frames or beats) at beat `b` of a clip.
+    fn comp_units(clip: &Clip, b: f64, ctx: &Ctx) -> f64 {
+        match clip.data {
+            ClipData::Midi { .. } => b - clip.start,
+            ClipData::Audio { .. } => {
+                (ctx.tm.beat_to_sample(b) - ctx.tm.beat_to_sample(clip.start)).round()
+            }
+        }
+    }
+
     fn badge_rect(&self, cr: R) -> R {
         R::new(cr.right() - 34.0, cr.y + 1.0, 32.0, 11.0)
     }
@@ -1732,6 +1923,23 @@ impl RecordView {
             &name,
         );
         w::lamp(c, hr.x + 16.0, hr.y + 11.0, 3.5, pal, lane.on);
+        let (sr, pr) = Self::shape_chips(hr);
+        w::button(
+            c,
+            sr,
+            pal,
+            self.shape.name(),
+            self.shape != Shape::Point,
+            false,
+        );
+        if self.shape.periodic() {
+            let txt = format!(
+                "{} BAR{}",
+                self.period_bars,
+                if self.period_bars == 1 { "" } else { "S" }
+            );
+            w::button(c, pr, pal, &txt, false, false);
+        }
         let xr = R::new(hr.right() - 22.0, hr.y + 4.0, 14.0, 14.0);
         w::glyph(c, Glyph::Close, xr.cx(), xr.cy(), 10.0, pal.label);
         let v = lane.value_at(ctx.status.beat).unwrap_or(0.0);
@@ -1782,11 +1990,82 @@ impl RecordView {
         line.push((tl.right(), pts[pts.len() - 1].1));
         let a = if lane.on { 1.0 } else { 0.35 };
         c.polyline(&line, col, a, 1.6);
+        // Many points (a drawn shape): the dots only when they are apart.
+        let dense = pts.len() > 2 && pts.windows(2).any(|w| (w[1].0 - w[0].0).abs() < 7.0);
         for p in &pts {
-            if p.0 >= tl.x && p.0 <= tl.right() {
+            if p.0 >= tl.x && p.0 <= tl.right() && !dense {
                 c.circle(p.0, p.1, 3.2, col.mix(Rgb::WHITE, 0.3), a);
             }
         }
+        self.draw_shape_preview(c, g, t, li, ctx, inner);
+    }
+
+    /// The shape chip (POINTS, RAMP, SINE, DRIFT) and the period chip of
+    /// a lane header.
+    fn shape_chips(hr: R) -> (R, R) {
+        let y = hr.y + hr.h - 19.0;
+        (
+            R::new(hr.right() - 112.0, y, 50.0, 15.0),
+            R::new(hr.right() - 58.0, y, 50.0, 15.0),
+        )
+    }
+
+    /// The shape being drawn in this lane, with its span.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_shape_preview(
+        &self,
+        c: &mut Canvas,
+        g: &Geo,
+        t: &Track,
+        li: usize,
+        ctx: &Ctx,
+        inner: R,
+    ) {
+        let Some(Drag::Shape {
+            track,
+            lane,
+            b0,
+            y0,
+            b1,
+            y1,
+        }) = &self.drag
+        else {
+            return;
+        };
+        if *track != t.id || *lane != li {
+            return;
+        }
+        let pal = ctx.pal;
+        let Some((a, b, pts)) = self.shape_points(g, ctx, *track, *lane, (*b0, *y0), (*b1, *y1))
+        else {
+            return;
+        };
+        let (xa, xb) = (self.x_of(g, a), self.x_of(g, b));
+        let span = R::new(xa, inner.y - 3.0, (xb - xa).max(1.0), inner.h + 6.0);
+        c.rect(span, pal.accent, 0.12);
+        let line: Vec<(f32, f32)> = pts
+            .iter()
+            .map(|(q, v)| (self.x_of(g, *q), inner.bottom() - v * inner.h))
+            .collect();
+        c.polyline(&line, pal.accent, 1.0, 2.0);
+        let text = format!(
+            "{} {}",
+            span_label(a, b - a, ctx).to_uppercase(),
+            self.shape.name()
+        );
+        let tw = c.text_width(Face::Sans, 10.0, &text, 0.0) + 12.0;
+        let tr = R::new(xa + 4.0, inner.y, tw, 16.0);
+        c.rrect(tr, 3.0, Rgb::BLACK, 0.6);
+        c.text(
+            Face::Sans,
+            10.0,
+            tr.x + 6.0,
+            tr.y + 2.0,
+            Align::Left,
+            Rgb::WHITE,
+            1.0,
+            &text,
+        );
     }
 
     fn draw_add_lane(&mut self, c: &mut Canvas, g: &Geo, row: &Row, ctx: &Ctx) {
@@ -2342,7 +2621,7 @@ impl RecordView {
         let sel = ctx.ui.clips.clone();
         let plain = !k.ctrl && !k.alt;
         match (k.key, k.ch().map(|c| c.to_ascii_lowercase())) {
-            (Some(Key::Delete), _) | (Some(Key::Backspace), _) if !sel.is_empty() => {
+            (Some(Key::Delete), _) | (Some(Key::Backspace), _) if !sel.is_empty() && !k.ctrl => {
                 out.push(Action::Op(Op::RemoveClips { ids: sel }));
                 out.push(Action::SelectClips(Vec::new()));
             }
@@ -2462,6 +2741,54 @@ impl RecordView {
                     .collect();
                 out.push(Action::Op(Op::Batch { ops }));
             }
+            (Some(Key::Insert), _) if k.ctrl && !k.alt => {
+                // Bars of empty time: as many as the loop, or one at the
+                // play position.
+                let (s, e) = crate::arrange::range_at(ctx.project, ctx.status.beat);
+                out.push(Action::Op(Op::InsertTime { at: s, len: e - s }));
+            }
+            (Some(Key::Delete), _) if k.ctrl && !k.alt => {
+                let (s, e) = crate::arrange::range_at(ctx.project, ctx.status.beat);
+                out.push(Action::Op(Op::DeleteTime { start: s, end: e }));
+            }
+            (_, Some('d')) if k.alt && !k.ctrl => {
+                // Copy the part at the play position (or the loop, or
+                // the bar) after itself.
+                let at = ctx.status.beat;
+                let l = &ctx.project.looping;
+                let (s, e) = match ctx
+                    .project
+                    .parts
+                    .iter()
+                    .find(|q| at >= q.start && at < q.end)
+                {
+                    Some(q) if !(l.on && l.end > l.start) => (q.start, q.end),
+                    _ => crate::arrange::range_at(ctx.project, at),
+                };
+                out.push(Action::Op(Op::CopyTime {
+                    start: s,
+                    end: e,
+                    to: e,
+                }));
+            }
+            (_, Some('t')) if k.alt && !k.ctrl => {
+                // Comp lanes for the selected track.
+                let Some(t) = ctx.ui.track.and_then(|id| ctx.project.track(id)) else {
+                    out.push(Action::Say("select a track first".into()));
+                    return true;
+                };
+                if self.comp_open.remove(&t.id) {
+                    out.push(Action::Say(format!("{}: takes closed", t.name)));
+                } else {
+                    self.comp_open.insert(t.id);
+                    let stacked = t.clips.iter().any(|c| c.takes() > 1);
+                    out.push(Action::Say(if stacked {
+                        format!("{}: drag across a take to put it in the comp; click a take for a whole section", t.name)
+                    } else {
+                        format!("{}: no clip has more than one take yet (Shift+E records on top)", t.name)
+                    }));
+                }
+            }
             (Some(Key::Insert), _) if plain => {
                 // A new MIDI clip on the selected instrument track: the
                 // loop when it is on, else the bar at the play position.
@@ -2562,6 +2889,25 @@ impl RecordView {
             ("Ctrl+right-click a marker or part", "Its colour"),
             ("Right-click a track's colour bar", "The track's colour"),
             ("Left / Right", "Move the selected clips"),
+            ("Ctrl+Insert", "Insert bars (the loop's length, or one bar)"),
+            (
+                "Ctrl+Delete",
+                "Delete bars (the loop, or the bar) across all tracks",
+            ),
+            (
+                "Alt+D",
+                "Copy the part (or the loop, or the bar) after itself",
+            ),
+            (
+                "Right-click a part",
+                "Copy it after itself, insert or delete its bars",
+            ),
+            ("Right-click the ruler", "Insert, delete or copy bars there"),
+            ("Alt+T", "Takes as lanes: drag across a take to comp it"),
+            (
+                "Lane POINTS chip",
+                "RAMP, SINE or DRIFT drawn over whole bars",
+            ),
             ("Up / Down", "Select a track"),
             ("Double-click a name", "Rename"),
             ("Ctrl+wheel", "Zoom"),
@@ -2794,6 +3140,26 @@ pub fn edit_key(ed: &mut TextEdit, k: &KeyEvent) -> bool {
 }
 
 impl RecordView {
+    /// A menu of `items` at (x, y), `w` wide.
+    fn open_menu(
+        &mut self,
+        items: Vec<(String, MenuAct)>,
+        at: (f32, f32, f32),
+        out: &mut Vec<Action>,
+    ) {
+        let (x, y, w) = at;
+        let r = self.last_r.get();
+        let h = (items.len() as f32 * 20.0 + 8.0).min(r.h - 20.0);
+        self.menu = Some(Menu {
+            track: 0,
+            items,
+            at: R::new(x.min(r.right() - w - 10.0), y.min(r.bottom() - h), w, h),
+            scroll: 0,
+            hover: None,
+        });
+        out.push(Action::Redraw);
+    }
+
     /// The palette as a menu at (x, y).
     fn open_color_menu(&mut self, of: ColorOf, x: f32, y: f32, out: &mut Vec<Action>) {
         let track = match &of {
@@ -2893,6 +3259,10 @@ impl RecordView {
                         }
                     } else if let Some((_, MenuAct::Color(of, ci))) = menu.items.get(i) {
                         Self::apply_color(of, *ci, ctx, out);
+                    } else if let Some((_, MenuAct::Do(op))) = menu.items.get(i) {
+                        out.push(Action::Op(op.clone()));
+                    } else if let Some((_, MenuAct::RulerTime)) = menu.items.get(i) {
+                        self.ruler_time = !self.ruler_time;
                     } else if let Some((_, MenuAct::RenameTrack)) = menu.items.get(i) {
                         if let Some(t) = ctx.project.track(menu.track) {
                             self.rename = Some((
@@ -3026,8 +3396,44 @@ impl RecordView {
                 return true;
             }
             if button == 3 {
-                self.ruler_time = !self.ruler_time;
-                out.push(Action::Redraw);
+                let (bar, len) = crate::arrange::bars_at(ctx.project, beat, 1);
+                let (_, len4) = crate::arrange::bars_at(ctx.project, beat, 4);
+                let n = ctx.tm.bar_of(bar).0 + 1;
+                let items = vec![
+                    (
+                        if self.ruler_time {
+                            "SHOW BARS"
+                        } else {
+                            "SHOW TIME"
+                        }
+                        .to_string(),
+                        MenuAct::RulerTime,
+                    ),
+                    (
+                        format!("INSERT 1 BAR BEFORE BAR {n}"),
+                        MenuAct::Do(Op::InsertTime { at: bar, len }),
+                    ),
+                    (
+                        format!("INSERT 4 BARS BEFORE BAR {n}"),
+                        MenuAct::Do(Op::InsertTime { at: bar, len: len4 }),
+                    ),
+                    (
+                        format!("DELETE BAR {n}"),
+                        MenuAct::Do(Op::DeleteTime {
+                            start: bar,
+                            end: bar + len,
+                        }),
+                    ),
+                    (
+                        format!("COPY BAR {n} AFTER ITSELF"),
+                        MenuAct::Do(Op::CopyTime {
+                            start: bar,
+                            end: bar + len,
+                            to: bar + len,
+                        }),
+                    ),
+                ];
+                self.open_menu(items, (x, y, 230.0), out);
                 return true;
             }
             out.push(Action::Send(ToEngine::Transport {
@@ -3058,7 +3464,39 @@ impl RecordView {
                             .filter(|q| q.id != p.id)
                             .cloned()
                             .collect();
-                        out.push(Action::Op(Op::SetParts { parts }));
+                        let name = p.name.clone();
+                        let items = vec![
+                            (
+                                format!(
+                                    "COPY {name} AFTER IT ({})",
+                                    crate::arrange::next_name(&name)
+                                ),
+                                MenuAct::Do(Op::CopyTime {
+                                    start: p.start,
+                                    end: p.end,
+                                    to: p.end,
+                                }),
+                            ),
+                            (
+                                format!("INSERT 1 BAR BEFORE {name}"),
+                                MenuAct::Do(Op::InsertTime {
+                                    at: p.start,
+                                    len: crate::arrange::bars_at(ctx.project, p.start, 1).1,
+                                }),
+                            ),
+                            (
+                                format!("DELETE {name} AND ITS BARS"),
+                                MenuAct::Do(Op::DeleteTime {
+                                    start: p.start,
+                                    end: p.end,
+                                }),
+                            ),
+                            (
+                                format!("DELETE THE PART {name} (KEEP THE BARS)"),
+                                MenuAct::Do(Op::SetParts { parts }),
+                            ),
+                        ];
+                        self.open_menu(items, (x, y, 280.0), out);
                     } else if p.hold && x > x1 - 17.0 && x1 - x0 > 30.0 || (!p.hold && m.mods.shift)
                     {
                         let mut parts = ctx.project.parts.clone();
@@ -3199,9 +3637,40 @@ impl RecordView {
                     } else {
                         (clip.take + 1) % clip.takes()
                     };
-                    let say = format!("take {} of {}", n.take + 1, clip.takes());
+                    let say = if n.comp.is_empty() {
+                        format!("take {} of {}", n.take + 1, clip.takes())
+                    } else {
+                        n.comp.clear();
+                        n.take = clip.take;
+                        format!(
+                            "comp off: take {} of {} plays (Ctrl+Z brings the comp back)",
+                            n.take + 1,
+                            clip.takes()
+                        )
+                    };
                     out.push(Action::Op(Op::SetClip { clip: n }));
                     out.push(Action::Say(say));
+                    return true;
+                }
+                // A comp lane: swipe the take in.
+                if self.comp_view(t, clip)
+                    && button == 1
+                    && y > cr.y + 16.0
+                    && x - cr.x >= 6.0
+                    && cr.right() - x >= 6.0
+                {
+                    let n = clip.takes().min(8);
+                    let lh = ((cr.h - 17.0) / n as f32).floor().max(6.0);
+                    let take = (((y - cr.y - 16.0) / lh) as usize).min(n - 1);
+                    self.drag = Some(Drag::Swipe {
+                        clip: clip.id,
+                        take,
+                        x0: x,
+                        x1: x,
+                    });
+                    if !ctx.ui.clips.contains(&clip.id) {
+                        out.push(Action::SelectClips(vec![clip.id]));
+                    }
                     return true;
                 }
                 if let ClipData::Audio {
@@ -3507,6 +3976,34 @@ impl RecordView {
                     return true;
                 };
                 let hr = R::new(g.body.x, row.y, g.hw, row.h);
+                let (sr, pr) = Self::shape_chips(hr);
+                if sr.contains(x, y) {
+                    self.shape = self.shape.next(button == 3);
+                    out.push(Action::Say(match self.shape {
+                        Shape::Point => "Automation: click adds a point, drag moves it".into(),
+                        s => format!(
+                            "Automation: drag draws a {} over whole bars (up or down: its depth)",
+                            s.name()
+                        ),
+                    }));
+                    out.push(Action::Redraw);
+                    return true;
+                }
+                if self.shape.periodic() && pr.contains(x, y) {
+                    let i = shapes::PERIODS
+                        .iter()
+                        .position(|p| *p == self.period_bars)
+                        .unwrap_or(2);
+                    let n = shapes::PERIODS.len();
+                    let k = if button == 3 {
+                        (i + n - 1) % n
+                    } else {
+                        (i + 1) % n
+                    };
+                    self.period_bars = shapes::PERIODS[k];
+                    out.push(Action::Redraw);
+                    return true;
+                }
                 if x > hr.right() - 24.0 && y < row.y + 20.0 {
                     out.push(Action::Op(Op::RemoveLane {
                         track: t.id,
@@ -3625,6 +4122,17 @@ impl RecordView {
             return true;
         };
         let inner = R::new(g.tl().x, row.y, g.tl().w, row.h).shrink(4.0);
+        if self.shape != Shape::Point && !double {
+            self.drag = Some(Drag::Shape {
+                track: t.id,
+                lane: li,
+                b0: self.beat_of(g, m.x).max(0.0),
+                y0: m.y,
+                b1: self.beat_of(g, m.x).max(0.0),
+                y1: m.y,
+            });
+            return true;
+        }
         let hit = lane.points.iter().position(|(b, v)| {
             let px = self.x_of(g, *b);
             let py = inner.bottom() - lane_norm(&lane.target, *v, ctx.project) * inner.h;
@@ -3816,6 +4324,30 @@ impl RecordView {
                     cmd: TransportCmd::Locate { beat: sb },
                 }));
                 return true;
+            }
+            Drag::Swipe { clip, take, x0, .. } => {
+                self.drag = Some(Drag::Swipe {
+                    clip,
+                    take,
+                    x0,
+                    x1: m.x,
+                })
+            }
+            Drag::Shape {
+                track,
+                lane,
+                b0,
+                y0,
+                ..
+            } => {
+                self.drag = Some(Drag::Shape {
+                    track,
+                    lane,
+                    b0,
+                    y0,
+                    b1: beat,
+                    y1: m.y,
+                })
             }
             Drag::Loop { a, punch, .. } => self.drag = Some(Drag::Loop { a, b: sb, punch }),
             Drag::Marker { id, .. } => self.drag = Some(Drag::Marker { id, beat: sb }),
@@ -4042,10 +4574,126 @@ impl RecordView {
                     }
                 }
             }
+            Drag::Swipe { clip, take, x0, x1 } => {
+                if let Some((_, c)) = ctx.project.find_clip(clip) {
+                    let free = ctx.project.free_time();
+                    let mut n = (**c).clone();
+                    if (x1 - x0).abs() < 3.0 {
+                        // A click: the whole section under it from this take.
+                        let u = Self::comp_units(c, self.beat_of(g, x0), ctx);
+                        let secs = crate::comp::sections(c);
+                        if let Some(&(a, b, _)) = secs.iter().find(|s| u >= s.0 && u < s.1) {
+                            crate::comp::swipe(&mut n, a, b, take);
+                        }
+                    } else {
+                        let a = snap(self.beat_of(g, x0.min(x1)), ctx, free);
+                        let b = snap(self.beat_of(g, x0.max(x1)), ctx, free);
+                        let (ua, ub) = (Self::comp_units(c, a, ctx), Self::comp_units(c, b, ctx));
+                        crate::comp::swipe(&mut n, ua, ub, take);
+                    }
+                    if n != **c {
+                        out.push(Action::Say(format!(
+                            "take {} into the comp ({} sections)",
+                            take + 1,
+                            crate::comp::sections(&n).len()
+                        )));
+                        out.push(Action::Op(Op::SetClip { clip: n }));
+                    }
+                }
+            }
+            Drag::Shape {
+                track,
+                lane,
+                b0,
+                y0,
+                b1,
+                y1,
+            } => {
+                if let Some(op) = self.shape_op(g, ctx, track, lane, (b0, y0), (b1, y1)) {
+                    self.seed = self.seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    out.push(Action::Op(op));
+                }
+            }
             Drag::Point { .. } | Drag::TrackHeight { .. } | Drag::Locate | Drag::Scroll => {}
         }
         out.push(Action::Redraw);
         true
+    }
+
+    /// The lane row of track `track`, lane `lane`.
+    fn lane_row<'a>(&self, g: &'a Geo, ctx: &Ctx, track: u32, lane: usize) -> Option<&'a Row> {
+        g.rows.iter().find(|r| {
+            matches!(r.kind, RowKind::Lane(ti, li) if li == lane && ctx.project.tracks.get(ti).is_some_and(|t| t.id == track))
+        })
+    }
+
+    /// A shape's span: whole bars from where it began (at least one; whole
+    /// seconds in free time).
+    fn shape_span(ctx: &Ctx, b0: f64, b1: f64) -> (f64, f64) {
+        let (a, b) = (b0.min(b1).max(0.0), b0.max(b1).max(0.0));
+        if ctx.project.free_time() {
+            return (a.floor(), b.ceil().max(a.floor() + 1.0));
+        }
+        let s = ctx.tm.bar_start(ctx.tm.bar_of(a).0);
+        let mut e = ctx.tm.next_bar_line(b - 1e-6);
+        if e <= s + 1e-9 {
+            e = ctx.tm.next_bar_line(s + 1e-6);
+        }
+        (s, e)
+    }
+
+    /// The points of the shape being drawn (beats, normalised values).
+    fn shape_points(
+        &self,
+        g: &Geo,
+        ctx: &Ctx,
+        track: u32,
+        lane: usize,
+        from: (f64, f32),
+        to: (f64, f32),
+    ) -> Option<ShapeDraw> {
+        let row = self.lane_row(g, ctx, track, lane)?;
+        let inner = R::new(g.tl().x, row.y, g.tl().w, row.h).shrink(4.0);
+        let norm = |y: f32| ((inner.bottom() - y) / inner.h).clamp(0.0, 1.0);
+        let (a, b) = Self::shape_span(ctx, from.0, to.0);
+        // A ramp runs the way it was drawn.
+        let (v0, v1) = if self.shape == Shape::Ramp && to.0 < from.0 {
+            (norm(to.1), norm(from.1))
+        } else {
+            (norm(from.1), norm(to.1))
+        };
+        let period = if ctx.project.free_time() {
+            self.period_bars as f64 * 4.0
+        } else {
+            self.period_bars as f64 * ctx.tm.bar_len(a)
+        };
+        let pts = shapes::points(self.shape, a, b, v0, v1, period, self.seed);
+        Some((a, b, pts))
+    }
+
+    /// The SetLane of a finished shape.
+    fn shape_op(
+        &self,
+        g: &Geo,
+        ctx: &Ctx,
+        track: u32,
+        lane: usize,
+        from: (f64, f32),
+        to: (f64, f32),
+    ) -> Option<Op> {
+        let t = ctx.project.track(track)?;
+        let l = t.automation.get(lane)?;
+        let (_, _, pts) = self.shape_points(g, ctx, track, lane, from, to)?;
+        if pts.len() < 2 {
+            return None;
+        }
+        let pts: Vec<(f64, f32)> = pts
+            .into_iter()
+            .map(|(b, v)| (b, lane_value(&l.target, v, ctx.project)))
+            .collect();
+        let mut nl = l.clone();
+        shapes::replace(&mut nl.points, pts);
+        Some(Op::SetLane { track, lane: nl })
     }
 }
 
@@ -4093,6 +4741,202 @@ mod tests {
         let b = repeat_clip(&r, 6.0).unwrap();
         assert_eq!(b.loop_len(), None);
         assert!(matches!(b.data, ClipData::Midi { len, looped: None, .. } if len == 4.0));
+    }
+
+    fn key_ev(t: &str, ctrl: bool, alt: bool) -> KeyEvent {
+        let mut k = KeyEvent::text(t);
+        k.ctrl = ctrl;
+        k.alt = alt;
+        k
+    }
+
+    #[test]
+    fn takes_open_as_lanes_and_a_swipe_comps_them() {
+        let dir = crate::ui::edit_tests::tmpdir("comp");
+        let mut fx = crate::ui::edit_tests::demo(&dir);
+        fx.ui.track = Some(4);
+        fx.ui.view = ViewId::Record;
+        let mut v = RecordView::new(Default::default(), Rc::new(RefCell::new(PeakCache::new())));
+        let r = R::new(0.0, 0.0, 1366.0, 700.0);
+        let mut out = Vec::new();
+        v.mouse(
+            &mouse(MouseEv::Move, 1.0, 1.0, false),
+            r,
+            &fx.ctx(),
+            &mut out,
+        );
+        let g0 = v.geo(r, &fx.ctx());
+        assert!(v.key(&key_ev("t", false, true), &fx.ctx(), &mut out));
+        assert!(v.comp_open.contains(&4));
+        let ctx = fx.ctx();
+        let g = v.geo(r, &ctx);
+        let row = *g
+            .rows
+            .iter()
+            .find(|row| row.kind == RowKind::Track(3))
+            .unwrap();
+        let before = g0
+            .rows
+            .iter()
+            .find(|row| row.kind == RowKind::Track(3))
+            .unwrap();
+        assert!(row.h >= 17.0 + 2.0 * COMP_LANE, "{} {}", row.h, before.h);
+        let clip = ctx
+            .project
+            .find_clip(crate::ui::edit_tests::AUDIO)
+            .unwrap()
+            .1
+            .clone();
+        let cr = v.clip_rect(&g, &row, &clip, ctx.tm);
+        // Swipe take 2 (the second lane) across the middle third.
+        let y = cr.y + 16.0 + COMP_LANE * 1.5;
+        let (a, b) = (cr.x + cr.w / 3.0, cr.x + cr.w * 2.0 / 3.0);
+        let out = gesture(&mut v, &ctx, &[(a, y), ((a + b) / 2.0, y), (b, y)], false);
+        let n = out
+            .iter()
+            .find_map(|o| match o {
+                Action::Op(Op::SetClip { clip }) => Some(clip.clone()),
+                _ => None,
+            })
+            .expect("a comp");
+        assert_eq!(clip.take, 0);
+        let takes: Vec<usize> = n.comp.iter().map(|s| s.1).collect();
+        assert_eq!(takes, vec![0, 1, 0], "{:?}", n.comp);
+        assert!(n.comp[1].0 > 0.0 && n.comp[2].0 > n.comp[1].0);
+        assert_eq!(crate::comp::sections(&n).len(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_sine_drawn_in_a_lane_spans_whole_bars_in_one_op() {
+        let dir = crate::ui::edit_tests::tmpdir("shape");
+        let mut fx = crate::ui::edit_tests::demo(&dir);
+        fx.ui.view = ViewId::Record;
+        Arc::make_mut(&mut fx.p.tracks[0]).automation.push(Lane {
+            target: Target::Volume,
+            points: vec![(0.0, -6.0), (200.0, -6.0)],
+            on: true,
+        });
+        let mut v = RecordView::new(Default::default(), Rc::new(RefCell::new(PeakCache::new())));
+        v.lanes_open.insert(fx.p.tracks[0].id);
+        v.ppb = 6.0;
+        let ctx = fx.ctx();
+        let r = R::new(0.0, 0.0, 1366.0, 700.0);
+        let mut out = Vec::new();
+        v.mouse(&mouse(MouseEv::Move, 1.0, 1.0, false), r, &ctx, &mut out);
+        let g = v.geo(r, &ctx);
+        let row = *g
+            .rows
+            .iter()
+            .find(|row| row.kind == RowKind::Lane(0, 0))
+            .unwrap();
+        let hr = R::new(g.body.x, row.y, g.hw, row.h);
+        let (sr, _) = RecordView::shape_chips(hr);
+        // POINTS -> RAMP -> SINE.
+        gesture(&mut v, &ctx, &[(sr.cx(), sr.cy())], false);
+        gesture(&mut v, &ctx, &[(sr.cx(), sr.cy())], false);
+        assert_eq!(v.shape, Shape::Sine);
+        let y0 = row.y + row.h * 0.5;
+        let (xa, xb) = (v.x_of(&g, 4.5), v.x_of(&g, 61.0));
+        let out = gesture(&mut v, &ctx, &[(xa, y0), (xb, y0 - 10.0)], false);
+        let ops: Vec<&Op> = out
+            .iter()
+            .filter_map(|o| match o {
+                Action::Op(op) => Some(op),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ops.len(), 1, "{ops:?}");
+        let Op::SetLane { lane, .. } = ops[0] else {
+            panic!("{ops:?}")
+        };
+        // Bars 2..16 (72 BPM 4/4: bar 1 starts at 4, 60 is in bar 15).
+        let pts: Vec<f64> = lane.points.iter().map(|p| p.0).collect();
+        assert!(pts.contains(&4.0) && pts.contains(&64.0), "{pts:?}");
+        assert!(lane.points.len() > 40);
+        assert!(lane.points.iter().any(|p| p.1 > -6.0) && lane.points.iter().any(|p| p.1 < -6.0));
+        // The point at 200 is kept.
+        assert_eq!(lane.points.last().unwrap().0, 200.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn arrangement_keys_and_menus_make_one_op_each() {
+        let dir = crate::ui::edit_tests::tmpdir("arrange");
+        let mut fx = crate::ui::edit_tests::demo(&dir);
+        fx.ui.view = ViewId::Record;
+        fx.st.beat = 20.0;
+        let ctx = fx.ctx();
+        let mut v = RecordView::new(Default::default(), Rc::new(RefCell::new(PeakCache::new())));
+        let r = R::new(0.0, 0.0, 1366.0, 700.0);
+        let mut out = Vec::new();
+        v.mouse(&mouse(MouseEv::Move, 1.0, 1.0, false), r, &ctx, &mut out);
+        let press = |v: &mut RecordView, k: KeyEvent| {
+            let mut out = Vec::new();
+            assert!(v.key(&k, &ctx, &mut out));
+            out.into_iter()
+                .filter_map(|o| match o {
+                    Action::Op(op) => Some(op),
+                    _ => None,
+                })
+                .collect::<Vec<Op>>()
+        };
+        let ins = KeyEvent {
+            key: Some(Key::Insert),
+            ctrl: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            press(&mut v, ins),
+            vec![Op::InsertTime { at: 20.0, len: 4.0 }]
+        );
+        let del = KeyEvent {
+            key: Some(Key::Delete),
+            ctrl: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            press(&mut v, del),
+            vec![Op::DeleteTime {
+                start: 20.0,
+                end: 24.0
+            }]
+        );
+        // The part at the play position (Build, 16..32) after itself.
+        assert_eq!(
+            press(&mut v, key_ev("d", false, true)),
+            vec![Op::CopyTime {
+                start: 16.0,
+                end: 32.0,
+                to: 32.0
+            }]
+        );
+        // Right-click on a part: its menu.
+        let g = v.geo(r, &ctx);
+        let x = v.x_of(&g, 20.0);
+        let mut out = Vec::new();
+        v.mouse(
+            &mouse(
+                MouseEv::Down {
+                    button: 3,
+                    double: false,
+                },
+                x,
+                g.parts.cy(),
+                false,
+            ),
+            r,
+            &ctx,
+            &mut out,
+        );
+        let m = v.menu.as_ref().expect("part menu");
+        assert!(
+            m.items[0].0.starts_with("COPY Build AFTER IT (Build 2)"),
+            "{:?}",
+            m.items[0].0
+        );
+        assert!(matches!(m.items[0].1, MenuAct::Do(Op::CopyTime { .. })));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn mouse(ev: MouseEv, x: f32, y: f32, alt: bool) -> Mouse {

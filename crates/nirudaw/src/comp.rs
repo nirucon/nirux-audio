@@ -8,6 +8,9 @@
 //! (`comp_midi`).
 use crate::model::*;
 
+/// A comp: (offset, take) in time order.
+pub type Comp = Vec<(f64, usize)>;
+
 /// The crossfade at a comp boundary, seconds.
 pub const XFADE_S: f64 = 0.010;
 
@@ -118,7 +121,7 @@ pub fn shift(c: &mut Clip, d: f64) {
 
 /// A clip's comp cut at offset `off`: the left keeps what is before, the
 /// right what is after (moved to its own start).
-pub fn split(c: &Clip, off: f64) -> (Vec<(f64, usize)>, Vec<(f64, usize)>) {
+pub fn split(c: &Clip, off: f64) -> (Comp, Comp) {
     if c.comp.is_empty() {
         return (Vec::new(), Vec::new());
     }
