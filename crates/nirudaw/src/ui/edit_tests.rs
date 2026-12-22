@@ -535,12 +535,19 @@ fn a_heard_note_sounds_while_the_mouse_holds_it() {
     v.mouse(&down(x, y), VIEW, &fx.ctx(), &mut out);
     let s = sent(&out);
     assert!(
-        s.iter().any(|m| matches!(m, ToEngine::Note { key: k, ms, .. } if *k == key && *ms == HOLD_MAX_MS)),
+        s.iter().any(
+            |m| matches!(m, ToEngine::Note { key: k, ms, .. } if *k == key && *ms == HOLD_MAX_MS)
+        ),
         "{s:?}"
     );
     assert!(!s.iter().any(|m| matches!(m, ToEngine::NoteRelease { .. })));
     let mut out = Vec::new();
-    v.mouse(&ms(MouseEv::Up { button: 1 }, x, y), VIEW, &fx.ctx(), &mut out);
+    v.mouse(
+        &ms(MouseEv::Up { button: 1 }, x, y),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
     let s = sent(&out);
     assert!(
         s.iter().any(|m| matches!(m, ToEngine::NoteRelease { key: k, min_ms } if *k == key && *min_ms == HOLD_MIN_MS)),
@@ -1620,5 +1627,324 @@ fn draw_time_with_2000_notes() {
         eprintln!("edit view, 2000 notes, {w}x{h} @{scale}: draw {ms:.2} ms, overlay {oms:.3} ms");
         assert!(ms < 150.0, "draw took {ms:.1} ms");
     }
+    let _ = std::fs::remove_dir_all(d);
+}
+
+// ----- drum mode (HITS) -----
+
+/// A NIRUSAMPLE track playing one drum (trigger Drum), with a clip at
+/// 16..32 when `clip` is Some (its id).
+fn drum_track(fx: &mut Fx, id: u32, name: &str, color: u8, clip: Option<u32>) {
+    let mut t = track(id, name, TrackKind::Instrument, Some("nirusample"), color);
+    if let Some(s) = t.instrument.as_mut() {
+        s.state = "format = \"nirusample\"\n\n[params]\ntrigger = \"Drum\"\n".into();
+    }
+    if let Some(c) = clip {
+        t.clips
+            .push(Arc::new(midi_clip(c, 16.0, 16.0, name, vec![], vec![])));
+    }
+    fx.p.tracks.push(Arc::new(t));
+}
+
+/// The centre of the cell at `beat` in the row of (track, key).
+fn cell(v: &EditView, fx: &Fx, track: u32, key: u8, beat: f64) -> (f32, f32) {
+    let rows = v.drum_rows(&fx.ctx());
+    let n = rows.len();
+    let i = rows
+        .iter()
+        .position(|r| r.track == track && r.key == key)
+        .unwrap_or_else(|| panic!("no row {track}/{key} in {rows:?}"));
+    let y = v.drum_row_y(i, n) + v.drum_row_h(n) / 2.0;
+    let x = v.x_of(beat) + v.ppb * fx.ui.grid as f32 * 0.4;
+    (x, y)
+}
+
+fn beat_fx(name: &str) -> (Fx, EditView) {
+    let d = tmpdir(name);
+    let mut fx = demo(&d);
+    fx.ui.edit_clip = Some(BEAT);
+    fx.ui.track = Some(3);
+    let v = view(&fx);
+    (fx, v)
+}
+
+fn hits_of(fx: &Fx, clip: u32, key: u8) -> Vec<Note> {
+    fx.clip(clip)
+        .midi()
+        .unwrap()
+        .notes
+        .iter()
+        .filter(|n| n.2 == key)
+        .copied()
+        .collect()
+}
+
+#[test]
+fn drum_tracks_open_in_hits_by_themselves() {
+    let (fx, v) = beat_fx("drum-auto");
+    assert!(v.geo.hits, "NIRUDRUMS shows hits");
+    let rows = v.drum_rows(&fx.ctx());
+    let kick = rows.iter().find(|r| r.key == 36).expect("a kick row");
+    assert!(kick.name.contains("KICK"), "{kick:?}");
+    // A melody stays a piano roll; NIRUPULSE and NIRUSAMPLE slices or
+    // drums are hits.
+    let mut fx = fx;
+    fx.ui.edit_clip = Some(MELODY);
+    assert!(!view(&fx).geo.hits);
+    let p = track(9, "PULSE", TrackKind::Instrument, Some("nirupulse"), 0);
+    assert!(p.hits());
+    let mut s = track(8, "S", TrackKind::Instrument, Some("nirusample"), 0);
+    assert!(!s.hits());
+    s.instrument.as_mut().unwrap().state = "[params]\nmode = \"Slice\"\n".into();
+    assert!(s.hits());
+}
+
+#[test]
+fn a_click_draws_a_hit_one_grid_long_and_a_click_on_it_deletes_it() {
+    let (mut fx, mut v) = beat_fx("drum-click");
+    let grid = fx.ui.grid;
+    assert!(hits_of(&fx, BEAT, 37).is_empty());
+    let (x, y) = cell(&v, &fx, 3, 37, 17.0);
+    let out = gesture!(v, fx, down(x, y), (x, y), Mods::default());
+    assert_eq!(ops(&out).len(), 1, "{out:?}");
+    let h = hits_of(&fx, BEAT, 37);
+    assert_eq!(h.len(), 1);
+    assert_eq!((h[0].0, h[0].1, h[0].3), (1.0, grid, super::drum::HIT_VEL));
+    assert_eq!(h[0].4, 9, "the channel of the clip's other notes");
+    // Again on it: gone (and a kick of the pattern too).
+    let mut v = view(&fx);
+    let out = gesture!(v, fx, down(x, y), (x, y), Mods::default());
+    assert_eq!(ops(&out).len(), 1);
+    assert!(hits_of(&fx, BEAT, 37).is_empty());
+    let kicks = hits_of(&fx, BEAT, 36).len();
+    let (x, y) = cell(&v, &fx, 3, 36, 16.0);
+    gesture!(v, fx, down(x, y), (x, y), Mods::default());
+    assert_eq!(hits_of(&fx, BEAT, 36).len(), kicks - 1);
+}
+
+#[test]
+fn a_drag_along_a_row_draws_a_run_on_the_grid() {
+    let (mut fx, mut v) = beat_fx("drum-run");
+    let (x0, y) = cell(&v, &fx, 3, 39, 16.0);
+    let (x1, _) = cell(&v, &fx, 3, 39, 17.75);
+    let out = gesture!(v, fx, down(x0, y), (x1, y), Mods::default());
+    assert_eq!(ops(&out).len(), 1, "one undo step");
+    let h = hits_of(&fx, BEAT, 39);
+    let starts: Vec<f64> = h.iter().map(|n| n.0).collect();
+    assert_eq!(starts, vec![0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75]);
+    // A right drag back over them deletes the run.
+    let mut v = view(&fx);
+    let mut out = Vec::new();
+    let r = ms(
+        MouseEv::Down {
+            button: 3,
+            double: false,
+        },
+        x0,
+        y,
+    );
+    v.mouse(&r, VIEW, &fx.ctx(), &mut out);
+    v.mouse(&ms(MouseEv::Drag, x1, y), VIEW, &fx.ctx(), &mut out);
+    v.mouse(
+        &ms(MouseEv::Up { button: 3 }, x1, y),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
+    fx.apply(&out);
+    assert!(hits_of(&fx, BEAT, 39).is_empty());
+}
+
+#[test]
+fn alt_click_accents_a_hit() {
+    let (mut fx, mut v) = beat_fx("drum-accent");
+    let alt = Mods {
+        shift: false,
+        ctrl: false,
+        alt: true,
+    };
+    // A new accented hit.
+    let (x, y) = cell(&v, &fx, 3, 37, 18.0);
+    gesture!(v, fx, with(down(x, y), false, false, true), (x, y), alt);
+    assert_eq!(hits_of(&fx, BEAT, 37)[0].3, super::drum::ACCENT_VEL);
+    // Alt+click on it: plain again; on a plain kick: accented.
+    let mut v = view(&fx);
+    gesture!(v, fx, with(down(x, y), false, false, true), (x, y), alt);
+    assert_eq!(hits_of(&fx, BEAT, 37)[0].3, super::drum::HIT_VEL);
+    let k = hits_of(&fx, BEAT, 36)[0];
+    assert!(k.3 < super::drum::ACCENT_FROM);
+    let (x, y) = cell(&v, &fx, 3, 36, 16.0 + k.0);
+    gesture!(v, fx, with(down(x, y), false, false, true), (x, y), alt);
+    assert_eq!(hits_of(&fx, BEAT, 36)[0].3, super::drum::ACCENT_VEL);
+}
+
+#[test]
+fn one_grid_for_several_drum_tracks_writes_each_tracks_clip_in_one_step() {
+    let d = tmpdir("drum-kit");
+    let mut fx = demo(&d);
+    drum_track(&mut fx, 5, "KICK", 4, Some(61));
+    drum_track(&mut fx, 6, "SNARE", 5, Some(62));
+    drum_track(&mut fx, 7, "HAT", 6, None);
+    fx.ui.edit_clip = Some(61);
+    fx.ui.track = Some(5);
+    let mut v = view(&fx);
+    // One track's rows first; ALL DRUMS shows every drum track.
+    assert!(v.geo.hits);
+    let hx = v.geo.items.iter().find(|i| i.0 == Hw::Kit).unwrap().1;
+    let (hx, hy) = (hx.cx(), hx.cy());
+    let mut out = Vec::new();
+    v.mouse(&down(hx, hy), VIEW, &fx.ctx(), &mut out);
+    assert!(v.kit);
+    let rows = v.drum_rows(&fx.ctx());
+    let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+    assert!(names.contains(&"KICK") && names.contains(&"SNARE") && names.contains(&"HAT"));
+    assert!(rows.iter().any(|r| r.track == 3), "NIRUDRUMS too");
+    assert!(rows.iter().all(|r| r.track != 2), "not the melody");
+    // A stroke down the rows of KICK, SNARE and HAT at beat 20.
+    let a = cell(&v, &fx, 5, 60, 20.0);
+    let b = cell(&v, &fx, 7, 60, 20.0);
+    let before = fx.p.tracks.iter().map(|t| t.clips.len()).sum::<usize>();
+    let out = gesture!(v, fx, down(a.0, a.1), b, Mods::default());
+    let o = ops(&out);
+    assert_eq!(o.len(), 1, "one undo step: {o:?}");
+    let Op::Batch { ops: inner } = o[0] else {
+        panic!("a batch: {o:?}");
+    };
+    assert_eq!(inner.len(), 3, "{inner:?}");
+    assert_eq!(hits_of(&fx, 61, 60).len(), 1);
+    assert_eq!(hits_of(&fx, 62, 60).len(), 1);
+    assert_eq!(hits_of(&fx, 61, 60)[0].0, 4.0);
+    // HAT had no clip: one was made, as long as the shown one.
+    assert_eq!(
+        fx.p.tracks.iter().map(|t| t.clips.len()).sum::<usize>(),
+        before + 1
+    );
+    let hat = fx.p.track(7).unwrap();
+    assert_eq!(hat.clips.len(), 1);
+    let hc = hat.clips[0].clone();
+    assert_eq!((hc.start, clip_end(&hc, &fx.tm)), (16.0, 32.0));
+    assert_eq!(hc.midi().unwrap().notes[0].0, 4.0);
+    // Undo takes it back in one step (the engine keeps the inverse; here:
+    // the Batch is one Op).
+}
+
+#[test]
+fn shift_d_turns_hits_on_and_off_and_the_project_keeps_it() {
+    let d = tmpdir("drum-toggle");
+    let mut fx = demo(&d);
+    let mut v = view(&fx);
+    assert!(!v.geo.hits);
+    let out = key(&mut v, &mut fx, kshift(text("D")));
+    assert!(matches!(
+        ops(&out)[..],
+        [Op::SetTrack {
+            field: crate::ops::TrackField::Drum(_),
+            ..
+        }]
+    ));
+    let t = fx.p.track(2).unwrap();
+    assert_eq!(t.drum.mode, HitsMode::Hits);
+    assert!(view(&fx).geo.hits);
+    // Saved and loaded with the project.
+    let j = serde_json::to_string(&fx.p).unwrap();
+    let back: Project = serde_json::from_str(&j).unwrap();
+    assert!(back.track(2).unwrap().hits());
+    // Back to notes: AUTO again (a melody plays notes).
+    let mut v = view(&fx);
+    key(&mut v, &mut fx, kshift(text("D")));
+    assert_eq!(fx.p.track(2).unwrap().drum.mode, HitsMode::Auto);
+    assert!(!view(&fx).geo.hits);
+    // A drum machine to notes: NOTES.
+    fx.ui.edit_clip = Some(BEAT);
+    let mut v = view(&fx);
+    key(&mut v, &mut fx, kshift(text("D")));
+    assert_eq!(fx.p.track(3).unwrap().drum.mode, HitsMode::Notes);
+    assert!(!view(&fx).geo.hits);
+}
+
+#[test]
+fn row_names_are_renamed_by_a_double_click_and_used_rows_filter() {
+    let (mut fx, mut v) = beat_fx("drum-rename");
+    let rows = v.drum_rows(&fx.ctx());
+    let n = rows.len();
+    let i = rows.iter().position(|r| r.key == 38).unwrap();
+    let y = v.drum_row_y(i, n) + 6.0;
+    let x = v.geo.keys.x + 30.0;
+    let mut out = Vec::new();
+    let dbl = ms(
+        MouseEv::Down {
+            button: 1,
+            double: true,
+        },
+        x,
+        y,
+    );
+    v.mouse(&dbl, VIEW, &fx.ctx(), &mut out);
+    assert!(v.typing());
+    let mut out = Vec::new();
+    for ch in ["B", "O", "O", "M"] {
+        v.key(&text(ch), &fx.ctx(), &mut out);
+    }
+    v.key(&KeyEvent::key(Key::Enter), &fx.ctx(), &mut out);
+    fx.apply(&out);
+    assert!(!v.typing());
+    assert_eq!(
+        fx.p.track(3)
+            .unwrap()
+            .drum
+            .names
+            .get(&38)
+            .map(|s| s.as_str()),
+        Some("BOOM")
+    );
+    let v = view(&fx);
+    let rows = v.drum_rows(&fx.ctx());
+    assert_eq!(rows.iter().find(|r| r.key == 38).unwrap().name, "BOOM");
+    // USED ROWS: only the kick, snare and hat of the pattern.
+    assert!(rows.len() > 3);
+    let mut v = v;
+    let ur = v.geo.items.iter().find(|i| i.0 == Hw::Used).unwrap().1;
+    let (ux, uy) = (ur.cx(), ur.cy());
+    let mut out = Vec::new();
+    v.mouse(&down(ux, uy), VIEW, &fx.ctx(), &mut out);
+    fx.apply(&out);
+    let v = view(&fx);
+    let keys: Vec<u8> = v.drum_rows(&fx.ctx()).iter().map(|r| r.key).collect();
+    assert_eq!(keys, vec![42, 38, 36]);
+}
+
+#[test]
+fn draw_time_of_drum_mode_with_2000_hits() {
+    let d = tmpdir("drum-perf");
+    let mut fx = demo(&d);
+    let mut notes = Vec::new();
+    for i in 0..2000 {
+        let k = [36u8, 38, 42, 46, 49][i % 5];
+        notes.push(Note((i / 5) as f64 * 0.25, 0.25, k, 40 + (i % 88) as u8, 9));
+    }
+    let t = Arc::make_mut(&mut fx.p.tracks[2]);
+    Arc::make_mut(&mut t.clips[0]).data = ClipData::Midi {
+        looped: None,
+        len: 100.0,
+        takes: vec![MidiTake { notes, cc: vec![] }],
+    };
+    fx.ui.edit_clip = Some(BEAT);
+    fx.st.beat = 20.0;
+    let (w, h) = (1920.0f32, 1080.0f32);
+    let mut pm = tiny_skia::Pixmap::new(w as u32, h as u32).unwrap();
+    let mut fonts = Fonts::new();
+    let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+    let mut v = EditView::new();
+    let r = R::new(0.0, 0.0, w, h);
+    v.draw(&mut c, r, &fx.ctx());
+    assert!(v.geo.hits);
+    let n = 10;
+    let t0 = std::time::Instant::now();
+    for _ in 0..n {
+        v.draw(&mut c, r, &fx.ctx());
+    }
+    let ms = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
+    eprintln!("drum mode, 2000 hits, {w}x{h}: draw {ms:.2} ms");
+    assert!(ms < 150.0, "draw took {ms:.1} ms");
     let _ = std::fs::remove_dir_all(d);
 }

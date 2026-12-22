@@ -260,6 +260,28 @@ instrument from Record or the FX panel.
 Audio clips show the waveform with handles for the start, the end, the
 fades and the gain.
 
+### Drum mode
+
+A drum track's clip opens as a grid of hits instead of a piano roll:
+NIRUPULSE, NIRUDRUMS and NIRUBEAT, and NIRUSAMPLE in Slice mode or with
+the trigger Drum. `Shift+D` (or HITS in the header) switches any track
+between notes and hits; the choice is saved with the track.
+
+- A row per drum: the kit's pad names, the slice numbers, or names you
+  give (double-click a row name, Enter keeps it, an empty name gives the
+  default back). USED ROWS shows only the rows with hits.
+- Click an empty cell to draw a hit, click a hit to delete it, drag along
+  a row to draw a run on the grid (right-drag deletes), `Alt+click` to
+  accent a hit (velocity 127) or take the accent away. Diamonds are
+  shaded by velocity; accents have a ring.
+- Hits are ordinary notes one grid step long, so export and the REAPER
+  project see notes.
+- ALL DRUMS shows every drum track in one grid, a row per track (for one
+  NIRUSAMPLE per drum, as in REAPER). A hit goes in that track's clip at
+  the row's key (C4 when the clip is empty); a track with no clip there
+  gets one as long as the shown clip. A stroke down the rows draws a hit
+  on each, and one undo takes the whole stroke back.
+
 ## Mixing and automation
 
 Each track has a fader, pan, mute, solo and phase, sends to busses, and

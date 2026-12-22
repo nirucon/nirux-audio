@@ -35,6 +35,8 @@ pub(super) const QSTRIP_H: f32 = 28.0;
 pub(super) const RULER_H: f32 = 22.0;
 pub(super) const KEYS_W: f32 = 76.0;
 pub(super) const KEYS_W_NAMES: f32 = 136.0;
+/// Drum mode: the row names.
+pub(super) const KEYS_W_DRUM: f32 = 168.0;
 const LANE_H: f32 = 62.0;
 /// Pixels from a note's edge that grab the edge instead of the body.
 const EDGE: f32 = 6.0;
@@ -184,6 +186,12 @@ pub enum Hw {
     Gain,
     FadeIn,
     FadeOut,
+    /// NOTES or HITS (drum mode).
+    Hits,
+    /// HITS: only the rows with hits.
+    Used,
+    /// HITS: every drum track in one grid.
+    Kit,
 }
 
 /// Where everything is (logical pixels), from `EditView::layout`.
@@ -191,6 +199,8 @@ pub enum Hw {
 pub struct Geo {
     pub r: R,
     pub audio: bool,
+    /// Drum mode (HITS): rows of hits instead of the piano roll.
+    pub hits: bool,
     pub header: R,
     pub qstrip: Option<R>,
     pub ruler: R,
@@ -273,6 +283,14 @@ pub(super) enum Drag {
         y0: f32,
         v0: f32,
     },
+    /// Drum mode: hits drawn (or deleted) along a row.
+    Hits {
+        row: usize,
+        erase: bool,
+        accent: bool,
+        /// The last cell (beat) done.
+        last: f64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -335,6 +353,17 @@ pub struct EditView {
     pub(super) step: Option<midiedit::StepInput>,
     /// The clip step input writes in.
     step_clip: Option<u32>,
+    /// Drum mode: every drum track in one grid (ALL DRUMS).
+    pub(super) kit: bool,
+    /// Drum mode: rows scrolled down.
+    pub(super) drum_scroll: f32,
+    /// Drum mode: the clips a gesture changes (track, clip; id 0: new).
+    pub(super) drum_work: Vec<(u32, Clip)>,
+    pub(super) drum_pending: Option<super::drum::DrumPending>,
+    /// Drum mode: a row name being typed (track, key, field, where).
+    pub(super) drum_rename: Option<(u32, u8, niruaudio::gui::textfield::TextEdit, R)>,
+    /// Drum mode: a plain hit's velocity.
+    pub(super) hit_vel: u8,
 }
 
 impl Default for EditView {
@@ -374,6 +403,12 @@ impl EditView {
             held: std::cell::Cell::new(None),
             step: None,
             step_clip: None,
+            kit: false,
+            drum_scroll: 0.0,
+            drum_work: Vec::new(),
+            drum_pending: None,
+            drum_rename: None,
+            hit_vel: super::drum::HIT_VEL,
         }
     }
 
@@ -432,12 +467,15 @@ impl EditView {
                 self.pending = None;
             }
         }
+        self.drum_sync(ctx);
         self.geo = self.layout(r, ctx);
         if ctx.ui.edit_clip != self.fitted {
             self.fitted = ctx.ui.edit_clip;
             self.sel.clear();
             self.drag = None;
             self.preview = None;
+            self.drum_scroll = 0.0;
+            self.drum_rename = None;
             if let Some(c) = self.clip(ctx).cloned() {
                 if let Some(t) = c.midi() {
                     for l in &t.cc {
@@ -488,6 +526,7 @@ impl EditView {
     /// Where the parts of the view go in `r`.
     pub fn layout(&self, r: R, ctx: &Ctx) -> Geo {
         let audio = self.clip(ctx).is_some_and(|c| !c.is_midi());
+        let hits = !audio && self.hits_on(ctx);
         let header = R::new(r.x, r.y, r.w, HEADER_H);
         let mut y = r.y + HEADER_H;
         let qstrip = if self.qstrip && !audio {
@@ -498,6 +537,8 @@ impl EditView {
         };
         let kw = if audio {
             0.0
+        } else if hits {
+            KEYS_W_DRUM
         } else if self.entry(ctx).is_some_and(|e| !e.note_names.is_empty()) {
             KEYS_W_NAMES
         } else {
@@ -506,13 +547,13 @@ impl EditView {
         let ruler = R::new(r.x + kw, y, r.w - kw, RULER_H);
         y += RULER_H;
         let rest = (r.bottom() - y).max(0.0);
-        let n = if audio { 0 } else { self.lanes.len() };
+        let n = if audio || hits { 0 } else { self.lanes.len() };
         let lanes_h = (n as f32 * LANE_H).min(rest * 0.42);
         let lane_h = if n > 0 { lanes_h / n as f32 } else { 0.0 };
         let roll = R::new(r.x + kw, y, r.w - kw, rest - lanes_h);
         let keys = R::new(r.x, y, kw, roll.h);
         let mut lanes = Vec::new();
-        if !audio {
+        if !audio && !hits {
             for (i, &cc) in self.lanes.iter().enumerate() {
                 let ly = roll.bottom() + i as f32 * lane_h;
                 lanes.push((
@@ -525,6 +566,7 @@ impl EditView {
         let mut g = Geo {
             r,
             audio,
+            hits,
             header,
             qstrip,
             ruler,
@@ -564,9 +606,15 @@ impl EditView {
             put(&mut v, &mut x, Hw::Follow, 64.0);
             return v;
         }
-        put(&mut v, &mut x, Hw::Root, 66.0);
-        put(&mut v, &mut x, Hw::Scale, 120.0);
-        put(&mut v, &mut x, Hw::Lock, 48.0);
+        put(&mut v, &mut x, Hw::Hits, 58.0);
+        if g.hits {
+            put(&mut v, &mut x, Hw::Used, 86.0);
+            put(&mut v, &mut x, Hw::Kit, 86.0);
+        } else {
+            put(&mut v, &mut x, Hw::Root, 66.0);
+            put(&mut v, &mut x, Hw::Scale, 120.0);
+            put(&mut v, &mut x, Hw::Lock, 48.0);
+        }
         x += 8.0;
         put(&mut v, &mut x, Hw::Grid, 54.0);
         put(&mut v, &mut x, Hw::Triplet, 70.0);
@@ -579,7 +627,7 @@ impl EditView {
         put(&mut v, &mut x, Hw::Follow, 64.0);
         put(&mut v, &mut x, Hw::QToggle, 74.0);
         let add = R::new(h.right() - 78.0, y, 70.0, bh);
-        if add.x > x {
+        if add.x > x && !g.hits {
             v.push((Hw::AddLane, add));
         }
         if let Some(q) = g.qstrip {
@@ -1041,6 +1089,12 @@ impl EditView {
                 self.humanize(ctx, out);
             }
             Hw::Gain | Hw::FadeIn | Hw::FadeOut => self.audio_header(hw, d, m, ctx, out),
+            Hw::Hits => self.toggle_hits(ctx, out),
+            Hw::Used => self.toggle_used_rows(ctx, out),
+            Hw::Kit => {
+                self.kit = !self.kit;
+                self.drum_scroll = 0.0;
+            }
         }
         out.push(Action::Redraw);
     }
@@ -1144,6 +1198,11 @@ impl View for EditView {
         if self.geo.audio {
             return self.audio_mouse(m, ctx, out);
         }
+        if self.geo.hits {
+            if let Some(t) = super::drum::drum_mouse(self, m, ctx, out) {
+                return t;
+            }
+        }
         self.midi_mouse(m, ctx, out)
     }
 
@@ -1153,8 +1212,17 @@ impl View for EditView {
         if self.clip(ctx).is_none() {
             return false;
         }
-        let taken = if self.geo.audio {
+        let taken = if self.drum_rename.is_some() {
+            self.drum_rename_key(k, ctx, out)
+        } else if self.geo.audio {
             self.audio_key(k, ctx, out)
+        } else if !k.ctrl
+            && !k.alt
+            && k.shift
+            && k.ch().map(|c| c.to_ascii_lowercase()) == Some('d')
+        {
+            self.toggle_hits(ctx, out);
+            true
         } else {
             self.midi_key(k, ctx, out)
         };
@@ -1169,11 +1237,19 @@ impl View for EditView {
             return "Drag the edges to trim  ·  the top corners for fades  ·  the line for gain  ·  ? all keys"
                 .into();
         }
+        if self.geo.hits {
+            return "Click a hit on or off  ·  drag along a row  ·  Alt+click accent  ·  double-click a name to rename  ·  Shift+D notes"
+                .into();
+        }
         "Double-click or D to draw  ·  Q quantize  ·  H humanize  ·  ? all keys".into()
     }
 
     fn set_draw_mode(&mut self, on: bool) {
         self.draw_mode = on;
+    }
+
+    fn typing(&self) -> bool {
+        self.drum_rename.is_some()
     }
 
     fn keys(&self, ctx: &Ctx) -> Vec<(&'static str, &'static str)> {
@@ -1822,7 +1898,7 @@ impl EditView {
                     self.human = (v * 100.0).round() / 100.0;
                 }
             }
-            Drag::Audio { .. } => {}
+            Drag::Audio { .. } | Drag::Hits { .. } => {}
         }
         self.drag = Some(d);
     }
