@@ -2504,14 +2504,13 @@ impl Engine {
         let mut meters = Vec::with_capacity(self.project.tracks.len());
         for (i, t) in self.project.tracks.iter().enumerate() {
             if let Some(p) = s.peaks.get(i) {
-                let gr = t
-                    .fx
-                    .iter()
-                    .find(|s| s.plugin == "nirustrip" && !s.bypass)
-                    .and_then(|s| self.host.slots.get(&s.id))
-                    .map(|i| i.shared.meters.reduction.get())
-                    .filter(|g| g.is_finite())
-                    .unwrap_or(0.0);
+                let gr =
+                    t.fx.iter()
+                        .find(|s| s.plugin == "nirustrip" && !s.bypass)
+                        .and_then(|s| self.host.slots.get(&s.id))
+                        .map(|i| i.shared.meters.reduction.get())
+                        .filter(|g| g.is_finite())
+                        .unwrap_or(0.0);
                 meters.push(TrackMeter {
                     id: t.id,
                     l: floor(p[0].take()),

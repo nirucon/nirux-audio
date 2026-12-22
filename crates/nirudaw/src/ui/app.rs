@@ -407,7 +407,12 @@ impl App {
         };
         app.open_main()?;
         app.setup = win::setup_key(&app.d.monitors());
-        app.views.mix.mode = app.cfg.mix_modes.get(&app.setup).copied().unwrap_or_default();
+        app.views.mix.mode = app
+            .cfg
+            .mix_modes
+            .get(&app.setup)
+            .copied()
+            .unwrap_or_default();
         app.send_ui_window();
         app.restore_setup();
         let mut out = Vec::new();
@@ -2129,7 +2134,12 @@ impl App {
             self.cfg.setups.insert(old, s);
         }
         self.setup = key;
-        self.views.mix.mode = self.cfg.mix_modes.get(&self.setup).copied().unwrap_or_default();
+        self.views.mix.mode = self
+            .cfg
+            .mix_modes
+            .get(&self.setup)
+            .copied()
+            .unwrap_or_default();
         self.send_ui_window();
         self.restore_setup();
         let _ = self.cfg.save();

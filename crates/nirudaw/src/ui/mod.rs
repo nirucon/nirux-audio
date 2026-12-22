@@ -4,6 +4,7 @@
 pub mod app;
 pub mod config;
 pub mod conn;
+pub mod console;
 mod drum;
 pub mod edit;
 mod edit_audio;
@@ -14,7 +15,6 @@ mod edit_tests;
 pub mod fake;
 pub mod keymap;
 pub mod live;
-pub mod console;
 pub mod mix;
 pub mod panels;
 pub mod peaks;

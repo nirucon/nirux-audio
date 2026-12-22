@@ -55,6 +55,7 @@ impl Fx {
                     UiChange::ScaleLock(v) => self.ui.scale_lock = v,
                     UiChange::Ghosts(v) => self.ui.ghosts = v,
                     UiChange::Strength(v) => self.ui.strength = v,
+                    UiChange::MixMode(_) => {}
                 },
                 _ => {}
             }

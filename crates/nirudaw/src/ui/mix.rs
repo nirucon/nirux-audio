@@ -25,9 +25,7 @@ const HEADER_H: f32 = 26.0;
 
 /// The Mix view's look: everything per strip, narrow strips for many
 /// tracks, or a vintage desk (`console`).
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize,
-)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MixMode {
     #[default]
@@ -57,9 +55,9 @@ impl MixMode {
 /// controller knob, else its mix, amount or drive (continuous ones only).
 pub fn macro_param(e: &crate::plugins::Entry) -> Option<usize> {
     let float = |i: usize| {
-        e.params
-            .get(i)
-            .is_some_and(|p| matches!(p.kind, niruaudio::param::Kind::Float { .. }) && p.automatable)
+        e.params.get(i).is_some_and(|p| {
+            matches!(p.kind, niruaudio::param::Kind::Float { .. }) && p.automatable
+        })
     };
     if let Some(k) = e.hw_knobs.first() {
         if float(k.param) {
@@ -362,15 +360,16 @@ impl MixView {
     fn draw_header(&self, c: &mut Canvas, hdr: R, ctx: &Ctx) {
         let pal = ctx.pal;
         c.gradient(hdr, 0.0, pal.chassis_hi, pal.chassis_lo);
-        c.rect(R::new(hdr.x, hdr.bottom() - 1.0, hdr.w, 1.0), Rgb::BLACK, 0.5);
+        c.rect(
+            R::new(hdr.x, hdr.bottom() - 1.0, hdr.w, 1.0),
+            Rgb::BLACK,
+            0.5,
+        );
         for (m, r) in Self::mode_buttons(hdr) {
             w::button(c, r, pal, m.name(), false, self.mode == m);
         }
         let h = ctx.project.master.heat;
-        let mut info = format!(
-            "V: next look   ·   {} tracks",
-            ctx.project.tracks.len()
-        );
+        let mut info = format!("V: next look   ·   {} tracks", ctx.project.tracks.len());
         if h.on() {
             info.push_str(&format!("   ·   HEAT {:.0}%", h.amount * 100.0));
         }
@@ -428,14 +427,21 @@ impl MixView {
         };
         let p = &e.params[i];
         let v = p.from_normalized(n.clamp(0.0, 1.0));
-        self.macro_over.borrow_mut().insert(slot, (v, Instant::now()));
+        self.macro_over
+            .borrow_mut()
+            .insert(slot, (v, Instant::now()));
         out.push(Action::Send(ToEngine::SetParam {
             slot,
             param: p.key.into(),
             value: v,
             gesture: g,
         }));
-        out.push(Action::Say(format!("{} {}: {}", e.name, p.name, p.format(v))));
+        out.push(Action::Say(format!(
+            "{} {}: {}",
+            e.name,
+            p.name,
+            p.format(v)
+        )));
     }
 
     pub fn animating(&self) -> bool {
@@ -552,7 +558,11 @@ impl MixView {
                     if let Some((_, n)) = self.macro_value(s) {
                         let k = Self::macro_rect(r);
                         let hot = matches!(&self.drag, Some(MixDrag::Macro { slot, .. }) if *slot == s.id);
-                        c.rect(R::new(k.x - 3.0, r.y + 1.0, k.w + 4.0, r.h - 2.0), pal.inset, 1.0);
+                        c.rect(
+                            R::new(k.x - 3.0, r.y + 1.0, k.w + 4.0, r.h - 2.0),
+                            pal.inset,
+                            1.0,
+                        );
                         w::small_knob(c, k.cx(), k.cy(), k.w, n, false, pal, hot);
                     }
                 }
@@ -587,12 +597,7 @@ impl MixView {
         );
         c.rrect_stroke(a, 3.0, Rgb::BLACK, 0.5, 1.0);
         let col = w::track_color(t.color, pal);
-        c.rrect(
-            R::new(a.x + 3.0, a.y + 3.0, a.w - 6.0, 3.0),
-            1.5,
-            col,
-            1.0,
-        );
+        c.rrect(R::new(a.x + 3.0, a.y + 3.0, a.w - 6.0, 3.0), 1.5, col, 1.0);
         w::text_in(
             c,
             R::new(a.x + 3.0, a.y + 7.0, a.w - 6.0, 13.0),
@@ -947,7 +952,13 @@ impl MixView {
             matches!(&self.drag, Some(MixDrag::Heat { .. })),
         );
         if h.on() {
-            c.circle(g.heat.x + 14.0, g.heat.cy(), 14.0, Rgb(255, 90, 40), 0.10 + 0.2 * h.amount);
+            c.circle(
+                g.heat.x + 14.0,
+                g.heat.cy(),
+                14.0,
+                Rgb(255, 90, 40),
+                0.10 + 0.2 * h.amount,
+            );
         }
         c.text_spaced(
             Face::Sans,
@@ -974,7 +985,14 @@ impl MixView {
                 "off".into()
             },
         );
-        w::toggle(c, g.heat_ab, pal, "A/B", self.console.compare, Rgb(110, 200, 240));
+        w::toggle(
+            c,
+            g.heat_ab,
+            pal,
+            "A/B",
+            self.console.compare,
+            Rgb(110, 200, 240),
+        );
         // Master effects.
         for k in 0..4 {
             let rr = R::new(
@@ -2053,6 +2071,10 @@ mod tests {
         assert!(m.db.bottom() <= m.export.y);
         // Eleven strips need a scroll at 1366 but not at 1920 wide.
         assert!(MixView::overflow(r, 12, false));
-        assert!(!MixView::overflow(R::new(0.0, 0.0, 1920.0, 1000.0), 8, false));
+        assert!(!MixView::overflow(
+            R::new(0.0, 0.0, 1920.0, 1000.0),
+            8,
+            false
+        ));
     }
 }

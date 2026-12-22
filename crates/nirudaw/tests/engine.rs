@@ -1113,7 +1113,10 @@ fn a_parameter_set_from_the_mix_is_an_undo_step_and_adds_the_strip() {
         gesture: ParamGesture::Single,
     });
     let op = c.applied();
-    assert!(matches!(&op, Op::AddSlot { plugin, .. } if plugin == "nirustrip"), "{op:?}");
+    assert!(
+        matches!(&op, Op::AddSlot { plugin, .. } if plugin == "nirustrip"),
+        "{op:?}"
+    );
     follow(&mut p, &op);
     let strip = p.track(synth).unwrap().fx.last().unwrap().clone();
     // The edit settles into a state change of its own.

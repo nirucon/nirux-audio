@@ -93,12 +93,18 @@ pub struct StripL {
     pub gr: R,
 }
 
+/// A row of knobs: its section title, the title's button and the knobs.
+type Row = (&'static str, Option<usize>, &'static [(Ctl, Rgb)]);
+
 /// The rows of knobs: (left, right) controls and their caps.
-const ROWS: &[(&str, Option<usize>, &[(Ctl, Rgb)])] = &[
+const ROWS: &[Row] = &[
     (
         "INPUT",
         Some(sp::PHASE),
-        &[(Ctl::Strip(sp::INPUT), GREY), (Ctl::Strip(sp::DRIVE), ORANGE)],
+        &[
+            (Ctl::Strip(sp::INPUT), GREY),
+            (Ctl::Strip(sp::DRIVE), ORANGE),
+        ],
     ),
     (
         "",
@@ -146,11 +152,7 @@ const ROWS: &[(&str, Option<usize>, &[(Ctl, Rgb)])] = &[
         ],
     ),
     ("", None, &[(Ctl::Strip(sp::GATE), WHITE)]),
-    (
-        "SENDS",
-        None,
-        &[(Ctl::Send(0), SEND), (Ctl::Send(1), SEND)],
-    ),
+    ("SENDS", None, &[(Ctl::Send(0), SEND), (Ctl::Send(1), SEND)]),
     ("PAN", None, &[(Ctl::Pan, WHITE)]),
 ];
 
@@ -486,7 +488,11 @@ impl Console {
     fn strips(&self, r: R, ctx: &Ctx) -> Vec<(usize, StripL)> {
         let a = self.area(r, ctx.ui.wood.is_some());
         let ws = self.widths(ctx, a);
-        let bar = if self.content(ctx, a) > a.w { 12.0 } else { 0.0 };
+        let bar = if self.content(ctx, a) > a.w {
+            12.0
+        } else {
+            0.0
+        };
         let body = R::new(a.x, a.y, a.w, a.h - bar);
         let mut x = a.x - self.scroll;
         let mut out = Vec::new();
@@ -588,7 +594,11 @@ impl Console {
         c.circle(x + 1.2, y + 2.0, rad - 0.5, Rgb::BLACK, 0.45);
         c.disc(x, y, rad - 1.0, Rgb(58, 56, 54), Rgb(14, 14, 14));
         let cap_r = rad * 0.62;
-        let cap = if off { cap.mix(Rgb(60, 60, 60), 0.6) } else { cap };
+        let cap = if off {
+            cap.mix(Rgb(60, 60, 60), 0.6)
+        } else {
+            cap
+        };
         c.disc(
             x,
             y,
@@ -630,7 +640,11 @@ impl Console {
             Rgb::WHITE,
             if on { 0.35 } else { 0.12 },
         );
-        let col_t = if on { Rgb(30, 24, 16) } else { Rgb(200, 196, 186) };
+        let col_t = if on {
+            Rgb(30, 24, 16)
+        } else {
+            Rgb(200, 196, 186)
+        };
         let size = (r.h * 0.55).clamp(6.5, 10.0);
         c.text(
             Face::Sans,
@@ -652,7 +666,12 @@ impl Console {
         let panel = panel_color(model);
         let (ink_hi, ink_lo) = ink(panel);
         let sel = ctx.ui.track == Some(t.id);
-        let a = R::new(g.all.x, g.vu.bottom() + 4.0, g.all.w, g.all.bottom() - g.vu.bottom() - 4.0);
+        let a = R::new(
+            g.all.x,
+            g.vu.bottom() + 4.0,
+            g.all.w,
+            g.all.bottom() - g.vu.bottom() - 4.0,
+        );
         // The channel's panel: brushed with a soft sheen, screws, a seam.
         c.gradient(
             a,
@@ -660,7 +679,11 @@ impl Console {
             panel.mix(Rgb::WHITE, 0.08),
             panel.mix(Rgb::BLACK, 0.12),
         );
-        c.rect(R::new(a.x + a.w * 0.15, a.y, a.w * 0.2, a.h), Rgb::WHITE, 0.025);
+        c.rect(
+            R::new(a.x + a.w * 0.15, a.y, a.w * 0.2, a.h),
+            Rgb::WHITE,
+            0.025,
+        );
         c.rect(R::new(a.x, a.y, 1.0, a.h), Rgb::WHITE, 0.10);
         c.rect(R::new(a.right() - 1.0, a.y, 1.0, a.h), Rgb::BLACK, 0.5);
         for y in [a.y + 5.0, a.bottom() - 5.0] {
@@ -699,7 +722,11 @@ impl Console {
             Face::Sans,
             11.0,
             Align::Center,
-            if sel { Rgb(150, 30, 20) } else { Rgb(30, 30, 60) },
+            if sel {
+                Rgb(150, 30, 20)
+            } else {
+                Rgb(30, 30, 60)
+            },
             0.9,
             &t.name,
         );
@@ -723,7 +750,9 @@ impl Console {
             let hot = self.hover == Some((t.id, *ctl))
                 || matches!(&self.drag, Some(Drag::Strip { track, i, .. }) if *track == t.id && Ctl::Strip(*i) == *ctl);
             match *ctl {
-                Ctl::Strip(i) if matches!(p[i].kind, Kind::Toggle | Kind::Choice(_)) && r.h < 14.0 => {
+                Ctl::Strip(i)
+                    if matches!(p[i].kind, Kind::Toggle | Kind::Choice(_)) && r.h < 14.0 =>
+                {
                     let on = v[i] > 0.5;
                     let label = match i {
                         sp::PHASE => "Ø",
@@ -757,44 +786,69 @@ impl Console {
                         );
                     }
                 }
-                Ctl::Send(k) => {
-                    match t.sends.get(k) {
-                        Some(s) => {
-                            self.knob(
-                                c,
-                                *r,
-                                *cap,
-                                w::fader_pos(s.level_db),
-                                false,
-                                false,
-                                (ink_hi, ink_lo),
-                                hot,
-                            );
-                            let name = ctx
-                                .project
-                                .track(s.to)
-                                .map(|b| b.name.clone())
-                                .unwrap_or_default();
-                            w::text_in(
-                                c,
-                                R::new(r.x - 4.0, r.bottom() - 1.0, r.w + 8.0, 8.0),
-                                Face::Sans,
-                                6.5,
-                                Align::Center,
-                                ink_lo,
-                                0.9,
-                                &name,
-                            );
-                        }
-                        None => {
-                            c.ring(r.cx(), r.cy(), r.w * 0.3, ink_lo, 0.35, 1.0);
-                        }
+                Ctl::Send(k) => match t.sends.get(k) {
+                    Some(s) => {
+                        self.knob(
+                            c,
+                            *r,
+                            *cap,
+                            w::fader_pos(s.level_db),
+                            false,
+                            false,
+                            (ink_hi, ink_lo),
+                            hot,
+                        );
+                        let name = ctx
+                            .project
+                            .track(s.to)
+                            .map(|b| b.name.clone())
+                            .unwrap_or_default();
+                        w::text_in(
+                            c,
+                            R::new(r.x - 4.0, r.bottom() - 1.0, r.w + 8.0, 8.0),
+                            Face::Sans,
+                            6.5,
+                            Align::Center,
+                            ink_lo,
+                            0.9,
+                            &name,
+                        );
                     }
-                }
+                    None => {
+                        c.ring(r.cx(), r.cy(), r.w * 0.3, ink_lo, 0.35, 1.0);
+                    }
+                },
                 Ctl::Pan => {
-                    self.knob(c, *r, *cap, (t.pan + 1.0) * 0.5, true, false, (ink_hi, ink_lo), hot);
-                    c.text(Face::Sans, 6.5, r.x - 8.0, r.cy() - 4.0, Align::Center, ink_lo, 0.9, "L");
-                    c.text(Face::Sans, 6.5, r.right() + 8.0, r.cy() - 4.0, Align::Center, ink_lo, 0.9, "R");
+                    self.knob(
+                        c,
+                        *r,
+                        *cap,
+                        (t.pan + 1.0) * 0.5,
+                        true,
+                        false,
+                        (ink_hi, ink_lo),
+                        hot,
+                    );
+                    c.text(
+                        Face::Sans,
+                        6.5,
+                        r.x - 8.0,
+                        r.cy() - 4.0,
+                        Align::Center,
+                        ink_lo,
+                        0.9,
+                        "L",
+                    );
+                    c.text(
+                        Face::Sans,
+                        6.5,
+                        r.right() + 8.0,
+                        r.cy() - 4.0,
+                        Align::Center,
+                        ink_lo,
+                        0.9,
+                        "R",
+                    );
                 }
                 Ctl::Mute => self.cap_button(c, *r, t.mute, *cap, "M"),
                 Ctl::Solo => self.cap_button(c, *r, t.solo, *cap, "S"),
@@ -806,7 +860,11 @@ impl Console {
                         Face::Sans,
                         7.0,
                         Align::Center,
-                        if Self::strip_slot(t).is_some() { ink_hi } else { ink_lo },
+                        if Self::strip_slot(t).is_some() {
+                            ink_hi
+                        } else {
+                            ink_lo
+                        },
                         0.9,
                         &sp::MODELS[model].to_uppercase(),
                     );
@@ -854,8 +912,18 @@ impl Console {
         let desk = ms.desk as usize;
         let panel = panel_color(desk).mix(Rgb::BLACK, 0.12);
         let (ink_hi, ink_lo) = ink(panel);
-        let a = R::new(m.all.x, m.vu[0].bottom() + 4.0, m.all.w, m.all.bottom() - m.vu[0].bottom() - 4.0);
-        c.gradient(a, 0.0, panel.mix(Rgb::WHITE, 0.06), panel.mix(Rgb::BLACK, 0.2));
+        let a = R::new(
+            m.all.x,
+            m.vu[0].bottom() + 4.0,
+            m.all.w,
+            m.all.bottom() - m.vu[0].bottom() - 4.0,
+        );
+        c.gradient(
+            a,
+            0.0,
+            panel.mix(Rgb::WHITE, 0.06),
+            panel.mix(Rgb::BLACK, 0.2),
+        );
         c.rect(R::new(a.x, a.y, 2.0, a.h), Rgb::BLACK, 0.6);
         for (k, r) in m.vu.iter().enumerate() {
             vu_face(c, *r, panel, true);
@@ -907,9 +975,24 @@ impl Console {
             2.0,
         );
         if h.on() {
-            c.circle(m.heat.cx(), m.heat.cy(), m.heat.w * 0.62, Rgb(255, 80, 30), 0.08 + 0.22 * h.amount);
+            c.circle(
+                m.heat.cx(),
+                m.heat.cy(),
+                m.heat.w * 0.62,
+                Rgb(255, 80, 30),
+                0.08 + 0.22 * h.amount,
+            );
         }
-        self.knob(c, m.heat, Rgb(170, 40, 30), h.amount, false, false, (ink_hi, ink_lo), hot);
+        self.knob(
+            c,
+            m.heat,
+            Rgb(170, 40, 30),
+            h.amount,
+            false,
+            false,
+            (ink_hi, ink_lo),
+            hot,
+        );
         c.text(
             Face::Mono,
             9.0,
@@ -929,11 +1012,39 @@ impl Console {
             (m.drift, "DRIFT", h.drift, false, 2u8),
         ] {
             let hot = matches!(&self.drag, Some(Drag::Heat { what: w2, .. }) if *w2 == what);
-            c.text_spaced(Face::Sans, 7.5, r.cx(), r.y - 11.0, Align::Center, ink_hi, 0.9, label, 1.0);
+            c.text_spaced(
+                Face::Sans,
+                7.5,
+                r.cx(),
+                r.y - 11.0,
+                Align::Center,
+                ink_hi,
+                0.9,
+                label,
+                1.0,
+            );
             self.knob(c, r, GREY, n, bip, !h.on(), (ink_hi, ink_lo), hot);
         }
-        c.text(Face::Sans, 6.5, m.tone.x - 6.0, m.tone.bottom() + 1.0, Align::Center, ink_lo, 0.9, "WARM");
-        c.text(Face::Sans, 6.5, m.tone.right() + 6.0, m.tone.bottom() + 1.0, Align::Center, ink_lo, 0.9, "BRIGHT");
+        c.text(
+            Face::Sans,
+            6.5,
+            m.tone.x - 6.0,
+            m.tone.bottom() + 1.0,
+            Align::Center,
+            ink_lo,
+            0.9,
+            "WARM",
+        );
+        c.text(
+            Face::Sans,
+            6.5,
+            m.tone.right() + 6.0,
+            m.tone.bottom() + 1.0,
+            Align::Center,
+            ink_lo,
+            0.9,
+            "BRIGHT",
+        );
         self.cap_button(c, m.noise, h.noise, Rgb(230, 190, 80), "NOISE");
         self.cap_button(c, m.xtalk, h.crosstalk, Rgb(230, 190, 80), "XTALK");
         self.cap_button(c, m.compare, self.compare, Rgb(110, 200, 240), "A/B");
@@ -967,7 +1078,9 @@ impl Console {
             if lvl > 1.0 {
                 n.peak_at = Some(now);
             }
-            let peak = n.peak_at.is_some_and(|p| now.duration_since(p).as_millis() < 600);
+            let peak = n
+                .peak_at
+                .is_some_and(|p| now.duration_since(p).as_millis() < 600);
             let n = *n;
             if g.vu.x >= a.x - 1.0 && g.vu.right() <= a.right() + 1.0 {
                 vu_needle(c, g.vu, n.pos, peak);
@@ -992,7 +1105,9 @@ impl Console {
             if lvl > 0.98 {
                 n.peak_at = Some(now);
             }
-            let peak = n.peak_at.is_some_and(|p| now.duration_since(p).as_millis() < 600);
+            let peak = n
+                .peak_at
+                .is_some_and(|p| now.duration_since(p).as_millis() < 600);
             vu_needle(c, m.vu[k], n.pos, peak);
             out.push(m.vu[k]);
         }
@@ -1023,7 +1138,7 @@ impl Console {
                     return Some((id, *ctl, *cr));
                 }
             }
-            return Some((id, Ctl::Tape, R::default())).filter(|_| false);
+            return None;
         }
         None
     }
@@ -1037,7 +1152,9 @@ impl Console {
 
     fn set_strip(&self, track: u32, i: usize, v: f32, g: ParamGesture, out: &mut Vec<Action>) {
         let v = sp::PARAMS[i].sanitize(v);
-        self.over.borrow_mut().insert((track, i), (v, Instant::now()));
+        self.over
+            .borrow_mut()
+            .insert((track, i), (v, Instant::now()));
         out.push(Action::Send(ToEngine::StripParam {
             track,
             param: sp::PARAMS[i].key.into(),
@@ -1096,13 +1213,20 @@ impl Console {
                                 let p = &sp::PARAMS[i];
                                 let n = p.to_normalized(self.strip_value(ctx, track, i))
                                     + dy * 0.02 * fine;
-                                self.set_strip(track, i, p.from_normalized(n.clamp(0.0, 1.0)), ParamGesture::Single, out);
+                                self.set_strip(
+                                    track,
+                                    i,
+                                    p.from_normalized(n.clamp(0.0, 1.0)),
+                                    ParamGesture::Single,
+                                    out,
+                                );
                                 out.push(Action::Redraw);
                                 return true;
                             }
                             Ctl::Fader => {
                                 if let Some(t) = ctx.project.track(track) {
-                                    let db = (t.volume_db.max(-60.0) + dy * 0.5 * fine).clamp(-60.0, 6.0);
+                                    let db = (t.volume_db.max(-60.0) + dy * 0.5 * fine)
+                                        .clamp(-60.0, 6.0);
                                     out.push(Action::Op(Op::SetTrack {
                                         id: track,
                                         field: TrackField::Volume(db),
@@ -1114,7 +1238,9 @@ impl Console {
                                 if let Some(t) = ctx.project.track(track) {
                                     out.push(Action::Op(Op::SetTrack {
                                         id: track,
-                                        field: TrackField::Pan((t.pan + dy * 0.05 * fine).clamp(-1.0, 1.0)),
+                                        field: TrackField::Pan(
+                                            (t.pan + dy * 0.05 * fine).clamp(-1.0, 1.0),
+                                        ),
                                     }));
                                     return true;
                                 }
@@ -1146,11 +1272,22 @@ impl Console {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn down(&mut self, m: &Mouse, button: u8, double: bool, r: R, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+    fn down(
+        &mut self,
+        m: &Mouse,
+        button: u8,
+        double: bool,
+        r: R,
+        ctx: &Ctx,
+        out: &mut Vec<Action>,
+    ) -> bool {
         let (x, y) = (m.x, m.y);
         let a = self.area(r, ctx.ui.wood.is_some());
         if self.content(ctx, a) > a.w && y > a.bottom() - 12.0 && a.contains(x, y) {
-            self.drag = Some(Drag::Bar { x0: x, s0: self.scroll });
+            self.drag = Some(Drag::Bar {
+                x0: x,
+                s0: self.scroll,
+            });
             return true;
         }
         let ms = self.master(r, ctx);
@@ -1173,20 +1310,33 @@ impl Console {
         let Some(t) = ctx.project.track(track) else {
             return true;
         };
-        let set = |f: TrackField| Action::Op(Op::SetTrack { id: track, field: f });
+        let set = |f: TrackField| {
+            Action::Op(Op::SetTrack {
+                id: track,
+                field: f,
+            })
+        };
         match ctl {
             Ctl::Tape => {
                 if double {
                     out.push(Action::Show(ViewId::Record));
                 } else {
-                    self.big = if self.big == Some(track) { None } else { Some(track) };
+                    self.big = if self.big == Some(track) {
+                        None
+                    } else {
+                        Some(track)
+                    };
                     out.push(Action::Redraw);
                 }
             }
             Ctl::Model => {
                 let cur = self.strip_value(ctx, track, sp::MODEL) as usize;
                 let n = sp::MODELS.len();
-                let next = if button == 3 { (cur + n - 1) % n } else { (cur + 1) % n };
+                let next = if button == 3 {
+                    (cur + n - 1) % n
+                } else {
+                    (cur + 1) % n
+                };
                 self.set_strip(track, sp::MODEL, next as f32, ParamGesture::Single, out);
                 out.push(Action::Redraw);
             }
@@ -1196,9 +1346,13 @@ impl Console {
                 let p = &sp::PARAMS[i];
                 let v = self.strip_value(ctx, track, i);
                 match p.kind {
-                    Kind::Toggle => {
-                        self.set_strip(track, i, if v > 0.5 { 0.0 } else { 1.0 }, ParamGesture::Single, out)
-                    }
+                    Kind::Toggle => self.set_strip(
+                        track,
+                        i,
+                        if v > 0.5 { 0.0 } else { 1.0 },
+                        ParamGesture::Single,
+                        out,
+                    ),
                     Kind::Choice(c) => self.set_strip(
                         track,
                         i,
@@ -1239,9 +1393,8 @@ impl Console {
                                     level_db: -12.0,
                                     pre: false,
                                 })),
-                                None => out.push(Action::Say(
-                                    "no bus to send to: Ctrl+B adds one".into(),
-                                )),
+                                None => out
+                                    .push(Action::Say("no bus to send to: Ctrl+B adds one".into())),
                             }
                         }
                         return true;
@@ -1271,7 +1424,10 @@ impl Console {
                 let (v0, param) = match ctl {
                     Ctl::Pan => (t.pan, format!("pan:{track}")),
                     Ctl::Fader => (w::fader_pos(t.volume_db), format!("volume:{track}")),
-                    Ctl::Send(k) => (w::fader_pos(t.sends[k].level_db), format!("send:{track}:{k}")),
+                    Ctl::Send(k) => (
+                        w::fader_pos(t.sends[k].level_db),
+                        format!("send:{track}:{k}"),
+                    ),
                     _ => unreachable!(),
                 };
                 out.push(Action::Send(ToEngine::Touch {
@@ -1279,14 +1435,26 @@ impl Console {
                     param,
                     on: true,
                 }));
-                self.drag = Some(Drag::Track { track, ctl, y0: y, v0 });
+                self.drag = Some(Drag::Track {
+                    track,
+                    ctl,
+                    y0: y,
+                    v0,
+                });
                 out.push(Action::Redraw);
             }
         }
         true
     }
 
-    fn master_down(&mut self, m: &Mouse, double: bool, g: &MasterL, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+    fn master_down(
+        &mut self,
+        m: &Mouse,
+        double: bool,
+        g: &MasterL,
+        ctx: &Ctx,
+        out: &mut Vec<Action>,
+    ) -> bool {
         let (x, y) = (m.x, m.y);
         let ms = &ctx.project.master;
         let mut h = ms.heat;
@@ -1295,21 +1463,33 @@ impl Console {
                 h.amount = 0.0;
                 out.push(Self::heat_op(h));
             } else {
-                self.drag = Some(Drag::Heat { what: 0, y0: y, v0: h.amount });
+                self.drag = Some(Drag::Heat {
+                    what: 0,
+                    y0: y,
+                    v0: h.amount,
+                });
             }
         } else if g.tone.grow(4.0).contains(x, y) {
             if double {
                 h.tone = 0.0;
                 out.push(Self::heat_op(h));
             } else {
-                self.drag = Some(Drag::Heat { what: 1, y0: y, v0: h.tone });
+                self.drag = Some(Drag::Heat {
+                    what: 1,
+                    y0: y,
+                    v0: h.tone,
+                });
             }
         } else if g.drift.grow(4.0).contains(x, y) {
             if double {
                 h.drift = Heat::default().drift;
                 out.push(Self::heat_op(h));
             } else {
-                self.drag = Some(Drag::Heat { what: 2, y0: y, v0: h.drift });
+                self.drag = Some(Drag::Heat {
+                    what: 2,
+                    y0: y,
+                    v0: h.drift,
+                });
             }
         } else if g.noise.contains(x, y) {
             h.noise = !h.noise;
@@ -1328,7 +1508,11 @@ impl Console {
             out.push(Action::Redraw);
         } else if g.desk.contains(x, y) {
             let n = sp::MODELS.len() as u8;
-            let next = if m.ev == (MouseEv::Down { button: 3, double: false }) {
+            let next = if m.ev
+                == (MouseEv::Down {
+                    button: 3,
+                    double: false,
+                }) {
                 (ms.desk + n - 1) % n
             } else {
                 (ms.desk + 1) % n
@@ -1400,7 +1584,9 @@ impl Console {
                             out.push(Action::Op(Op::SetSend {
                                 track,
                                 index: k,
-                                level_db: w::fader_db((v0 + (y0 - m.y) * 0.005 * fine).clamp(0.0, 1.0)),
+                                level_db: w::fader_db(
+                                    (v0 + (y0 - m.y) * 0.005 * fine).clamp(0.0, 1.0),
+                                ),
                                 pre: s.pre,
                             }));
                         }
@@ -1449,7 +1635,8 @@ impl Console {
             Drag::Bar { x0, s0 } => {
                 let a = self.area(r, ctx.ui.wood.is_some());
                 let content = self.content(ctx, a);
-                self.scroll = (s0 + (m.x - x0) * content / a.w.max(1.0)).clamp(0.0, (content - a.w).max(0.0));
+                self.scroll =
+                    (s0 + (m.x - x0) * content / a.w.max(1.0)).clamp(0.0, (content - a.w).max(0.0));
                 out.push(Action::Redraw);
             }
         }
@@ -1474,7 +1661,13 @@ impl Console {
 
 /// Wooden cheeks at both ends of the desk.
 pub fn draw_cheeks(c: &mut Canvas, r: R, wood: Wood) {
-    cheeks::paint(c, R::new(r.x, r.y, CHEEK, r.h), wood, "nirudaw-console", false);
+    cheeks::paint(
+        c,
+        R::new(r.x, r.y, CHEEK, r.h),
+        wood,
+        "nirudaw-console",
+        false,
+    );
     cheeks::paint(
         c,
         R::new(r.right() - CHEEK, r.y, CHEEK, r.h),
@@ -1550,7 +1743,15 @@ fn vu_needle(c: &mut Canvas, r: R, pos: f32, peak: bool) {
     // The needle leaves the face at its bottom edge.
     let k = ((py - (face.bottom() - 1.0)) / (py - ty)).clamp(0.0, 1.0);
     let (bx, by) = (px + (tx - px) * k, py + (ty - py) * k);
-    c.line(bx + 1.0, by + 1.0, tx + 1.0, ty + 1.0, Rgb::BLACK, 0.18, 1.1);
+    c.line(
+        bx + 1.0,
+        by + 1.0,
+        tx + 1.0,
+        ty + 1.0,
+        Rgb::BLACK,
+        0.18,
+        1.1,
+    );
     c.line(bx, by, tx, ty, Rgb(26, 20, 16), 1.0, 1.1);
     c.rect(
         R::new(face.x, face.bottom() - 5.0, face.w, 5.0),
@@ -1592,7 +1793,15 @@ fn gr_needle(c: &mut Canvas, r: R, pos: f32) {
     let a = (40.0 - 80.0 * pos.clamp(0.0, 1.0)).to_radians();
     let (tx, ty) = (px + len * a.sin(), py - len * a.cos());
     let k = ((py - f.bottom()) / (py - ty)).clamp(0.0, 1.0);
-    c.line(px + (tx - px) * k, py + (ty - py) * k, tx, ty, Rgb(150, 30, 20), 1.0, 0.9);
+    c.line(
+        px + (tx - px) * k,
+        py + (ty - py) * k,
+        tx,
+        ty,
+        Rgb(150, 30, 20),
+        1.0,
+        0.9,
+    );
 }
 
 /// A long-throw fader with a scale, a lit groove and a real cap.
@@ -1612,11 +1821,20 @@ pub fn desk_fader(c: &mut Canvas, r: R, db: f32, ink: (Rgb, Rgb), hot: bool) {
         let y = (slot.bottom() - w::fader_pos(d) * slot.h).round();
         let long = d == 0.0;
         c.rect(
-            R::new(slot.x - if long { 12.0 } else { 8.0 }, y, if long { 8.0 } else { 5.0 }, 1.0),
+            R::new(
+                slot.x - if long { 12.0 } else { 8.0 },
+                y,
+                if long { 8.0 } else { 5.0 },
+                1.0,
+            ),
             ink.0,
             0.7,
         );
-        c.rect(R::new(slot.right() + 3.0, y, if long { 8.0 } else { 5.0 }, 1.0), ink.0, 0.7);
+        c.rect(
+            R::new(slot.right() + 3.0, y, if long { 8.0 } else { 5.0 }, 1.0),
+            ink.0,
+            0.7,
+        );
         if r.w >= 40.0 {
             c.text(
                 Face::Sans,
@@ -1633,7 +1851,12 @@ pub fn desk_fader(c: &mut Canvas, r: R, db: f32, ink: (Rgb, Rgb), hot: bool) {
     let y = slot.bottom() - w::fader_pos(db) * slot.h;
     let cw = (r.w * 0.5).clamp(20.0, 30.0);
     let cap = R::new(r.cx() - cw * 0.5, y - 12.0, cw, 24.0);
-    c.rrect(R::new(cap.x + 1.5, cap.y + 3.0, cap.w, cap.h), 3.0, Rgb::BLACK, 0.45);
+    c.rrect(
+        R::new(cap.x + 1.5, cap.y + 3.0, cap.w, cap.h),
+        3.0,
+        Rgb::BLACK,
+        0.45,
+    );
     c.gradient(
         R::new(cap.x, cap.y, cap.w, cap.h * 0.5),
         2.0,
@@ -1646,7 +1869,11 @@ pub fn desk_fader(c: &mut Canvas, r: R, db: f32, ink: (Rgb, Rgb), hot: bool) {
         Rgb(40, 38, 36),
         Rgb(70, 68, 64).mix(Rgb::WHITE, if hot { 0.2 } else { 0.0 }),
     );
-    c.rect(R::new(cap.x + 1.0, cap.cy() - 0.75, cap.w - 2.0, 1.5), Rgb(240, 236, 226), 0.95);
+    c.rect(
+        R::new(cap.x + 1.0, cap.cy() - 0.75, cap.w - 2.0, 1.5),
+        Rgb(240, 236, 226),
+        0.95,
+    );
 }
 
 #[cfg(test)]
