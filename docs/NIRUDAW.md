@@ -448,6 +448,11 @@ crossfade, as the part says.
 | `Enter` | go now |
 | `H` | hold on or off |
 | `R` | Live recording on or off |
+| `Shift+Right`, `Shift+PgDn` | next song of the setlist |
+| `Shift+Left`, `Shift+PgUp` | previous song |
+| `S` | the setlist |
+| `V` | the big stage view |
+| `G` | a good-moment marker |
 | `Ctrl+Escape` | panic: every note off (also FCB1010 pedal 9, or a learned button) |
 | `F3` | the Mix view, as everywhere |
 
@@ -456,6 +461,62 @@ crossfade, as the part says.
 after the faders, so you keep the whole show and each part of it. If the
 disk cannot keep up, the message when it stops says how much was lost, in
 red; it is never kept quiet.
+
+### Setlist
+
+A setlist is the show's songs in order: projects, each with its own
+tracks, parts and plugins. `S` in Live opens it: ADD THIS PROJECT, or
+click a project in the list under it; UP, DN and `Alt+Up`/`Alt+Down`
+move a song, X or `Delete` takes it out, GO, `Enter` or a double click
+opens it. It is kept in `~/.config/nirudaw/setlist.json`.
+
+While the Live view is open, NIRUDAW makes the **next song ready** in the
+background: it reads the project, makes all its plugins (instruments read
+their samples) and maps its audio files, without touching the song that
+plays. The setlist shows READY when it is done (LOADING before). Going on
+to it (`Shift+Right`, FCB1010 pedal 19, MPK bank B pad 2) then takes a few
+milliseconds: the sound fades out over 30 ms, the songs are swapped, and
+the new song waits at its start for you to play it. Going back
+(`Shift+Left`, pedal 18, MPK bank B pad 1) reads the song then, which
+takes as long as opening it. A running Live recording ends with the song
+and goes on in a new take of the next one.
+
+At the top of the stage a band shows the song, its number and the next
+song (a click on the next song goes there, a click on the rest opens the
+setlist).
+
+### Show mode
+
+`Ctrl+Shift+L` (everywhere) turns show mode on or off. SHOW lights in the
+status line and on the stage. In show mode nothing a stray key or pedal
+could ruin a show with happens: deleting tracks, clips or plugins, new
+tracks, moving or splitting clips, tempo changes, undo and redo (also the
+FCB1010's undo pedal), opening or making another project, save as,
+importing, rendering, and changes to the setlist. The window says so in
+red. Playing, parts, hold, mute, faders, presets, markers, saving and
+songs of the setlist all still work.
+
+**CPU headroom.** The engine reports the heaviest audio block, not only
+the average, so the warning comes early: from 70 % a large amber band on
+the stage (and CPU in the status line in every view), from 85 % red
+("DROPOUTS NEAR"). It holds for four seconds so a single spike is seen.
+
+**The big stage view** (`V` in Live) leaves out the tiles and buttons and
+shows only what you read from a distance: the part in huge letters, bar
+and beat, the next part, the tempo and the clock, and RECORDING or the
+coming change under them. `V` again brings the parts back; the keys and
+pedals work the same in both.
+
+### Good moments
+
+While rehearsing, `G` in Live (or `Ctrl+M` in any view, the FCB1010's
+marker pedal 7 and the nanoKONTROL2's MARKER SET in Live, MPK bank B pad 3)
+drops a marker named GOOD 1, GOOD 2... at the play position, in moss
+green, as one undo step. While Live records, the same moment is written
+to the take's `markers.txt` (seconds into the files, as labels Audacity
+and REAPER can import), because in Live the song position jumps between
+parts. `Ctrl+Alt+M` lists the good moments: a click jumps there, X or
+`Delete` takes one away.
 
 ### A backup laptop
 
@@ -483,7 +544,8 @@ They work without setting anything up:
   the selected one; the knobs K1 to K8 move the instrument's main controls
   (written as automation while AutoWrite is on); the joystick bends and
   moves the mod wheel. With "MPK pads choose parts" (Settings, Controllers)
-  pads 1 to 8 choose the parts in Live.
+  pads 1 to 8 choose the parts in Live, and on bank B pads 1 to 3 are the
+  previous song, the next song and a good moment.
 - **KORG nanoKONTROL2** (factory scene, or through NIRUNANOK2): the faders
   are the volumes of the first eight tracks, the knobs their pans, S, M and
   R solo, mute and arm; the transport buttons play, stop, record (as `E`),
@@ -523,8 +585,8 @@ They work without setting anything up:
 | 5 | click | | 15 | arm the selected track |
 | 6 | undo | | 16 | rewind |
 | 7 | marker | | 17 | forward |
-| 8 | loop | | | |
-| 9 | panic | | | |
+| 8 | loop | | 18 | previous song |
+| 9 | panic | | 19 | next song |
 
   The expression pedals are the master volume (CC 27) and the click volume
   (CC 28).
