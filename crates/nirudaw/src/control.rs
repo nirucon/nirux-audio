@@ -481,6 +481,8 @@ pub struct Engine {
     next_client: u64,
     main_ui: Option<u64>,
     selected: Option<u32>,
+    /// The last "keys play another track" hint (selected, armed).
+    hinted_keys: Option<(u32, u32)>,
     rec: Option<Recording>,
     live_rec: Option<LiveRec>,
     capture: VecDeque<Played>,
@@ -527,7 +529,7 @@ pub struct Engine {
     step_input: bool,
     notes_out: Vec<(u8, u8)>,
     /// Short notes to end (`ToEngine::Note`): when, the key.
-    note_offs: Vec<(Instant, u8, Instant)>,
+    note_offs: Vec<(Instant, u8, Instant, Option<u32>)>,
     /// The hardware test page.
     tester: std::sync::Arc<Tester>,
     test_sent: Instant,
@@ -582,6 +584,7 @@ impl Engine {
             next_client: 1,
             main_ui: None,
             selected: None,
+            hinted_keys: None,
             rec: None,
             live_rec: None,
             capture: VecDeque::new(),
@@ -1869,6 +1872,36 @@ impl Engine {
         self.host.send(Cmd::PortRoles(roles));
     }
 
+    /// Played keys go to the armed instruments (as in REAPER): say so
+    /// once when the selected instrument is not one of them, so a silent
+    /// selected track is not a mystery.
+    fn keys_elsewhere_hint(&mut self) {
+        let p = &self.project;
+        let Some(sel) = self
+            .selected
+            .and_then(|id| p.track(id))
+            .filter(|t| t.kind == TrackKind::Instrument && !t.arm)
+        else {
+            return;
+        };
+        let Some(armed) = p
+            .tracks
+            .iter()
+            .find(|t| t.arm && t.kind == TrackKind::Instrument)
+        else {
+            return;
+        };
+        if self.hinted_keys == Some((sel.id, armed.id)) {
+            return;
+        }
+        self.hinted_keys = Some((sel.id, armed.id));
+        let text = format!(
+            "The keys play {} (armed). Arm {} to play it.",
+            armed.name, sel.name
+        );
+        self.message(&text, false);
+    }
+
     fn midi_event(&mut self, data: [u8; 3], sample: i64, playing: bool, port: u16, t_ns: u64) {
         if let Some(n) = self.port_counts.get_mut(port as usize) {
             *n += 1;
@@ -1910,6 +1943,9 @@ impl Engine {
             }
             if self.controllers.port_role(&name) == 1 {
                 return;
+            }
+            if data[0] & 0xf0 == 0x90 && data[2] > 0 {
+                self.keys_elsewhere_hint();
             }
         }
         if playing && data[0] & 0xf0 == 0xb0 {
@@ -2794,17 +2830,23 @@ impl Engine {
             ToEngine::HeatCompare { on } => self.host.send(Cmd::HeatCompare(on)),
             ToEngine::Audition { path } => self.audition(path),
             ToEngine::SampleTrack { path, index } => self.sample_track(&path, index),
-            ToEngine::Note { key, vel, ms } => {
+            ToEngine::Note {
+                key,
+                vel,
+                ms,
+                track,
+            } => {
                 let key = key & 127;
-                self.host.send(Cmd::Midi([0x90, key, vel.clamp(1, 127)]));
+                self.host
+                    .send(midi_cmd(track, [0x90, key, vel.clamp(1, 127)]));
                 let ms = ms.clamp(20, 4000) as u64;
                 let now = Instant::now();
                 self.note_offs
-                    .push((now + Duration::from_millis(ms), key, now));
+                    .push((now + Duration::from_millis(ms), key, now, track));
             }
             ToEngine::NoteRelease { key, min_ms } => {
                 let now = Instant::now();
-                for (off, k, started) in self.note_offs.iter_mut() {
+                for (off, k, started, _) in self.note_offs.iter_mut() {
                     if *k == key & 127 {
                         let at = (*started + Duration::from_millis(min_ms as u64)).max(now);
                         *off = (*off).min(at);
@@ -2826,7 +2868,7 @@ impl Engine {
             }
             ToEngine::TestTone { out, level_db } => self.test_tone(out, level_db),
             ToEngine::CaptureMidi => self.capture_midi(),
-            ToEngine::Midi { data } => self.host.send(Cmd::Midi(data)),
+            ToEngine::Midi { data, track } => self.host.send(midi_cmd(track, data)),
             ToEngine::Touch { slot, param, on } => {
                 if let Some(s) = self.host.slots.get(&slot) {
                     if let Some(p) = s.entry.param(&param) {
@@ -3848,16 +3890,16 @@ impl Engine {
         if !self.note_offs.is_empty() {
             let now = Instant::now();
             let mut offs = Vec::new();
-            self.note_offs.retain(|(t, k, _)| {
+            self.note_offs.retain(|(t, k, _, track)| {
                 if *t <= now {
-                    offs.push(*k);
+                    offs.push((*k, *track));
                     false
                 } else {
                     true
                 }
             });
-            for k in offs {
-                self.host.send(Cmd::Midi([0x80, k, 0]));
+            for (k, track) in offs {
+                self.host.send(midi_cmd(track, [0x80, k, 0]));
             }
         }
         if !self.notes_out.is_empty() {
@@ -4560,6 +4602,14 @@ pub fn ctl(args: &[String]) -> i32 {
         let _ = send(&mut s, &ToEngine::Bye { quit: false });
     }
     code
+}
+
+/// A UI note for one track's instrument, or for the MIDI input track.
+fn midi_cmd(track: Option<u32>, data: [u8; 3]) -> Cmd {
+    match track {
+        Some(t) if t > 0 => Cmd::MidiTo(t, data),
+        _ => Cmd::Midi(data),
+    }
 }
 
 #[cfg(test)]

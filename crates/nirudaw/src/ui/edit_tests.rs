@@ -543,6 +543,14 @@ fn a_heard_note_sounds_while_the_mouse_holds_it() {
         ),
         "{s:?}"
     );
+    // For the clip's own track: another armed track must not take it.
+    let track = v.track(&fx.ctx()).map(|t| t.id);
+    assert!(track.is_some());
+    assert!(
+        s.iter()
+            .all(|m| !matches!(m, ToEngine::Note { track: t, .. } if *t != track)),
+        "{s:?}"
+    );
     assert!(!s.iter().any(|m| matches!(m, ToEngine::NoteRelease { .. })));
     let mut out = Vec::new();
     v.mouse(

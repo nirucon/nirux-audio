@@ -292,6 +292,10 @@ pub enum ToEngine {
         key: u8,
         vel: u8,
         ms: u32,
+        /// The track whose instrument plays it (the clip's own track in
+        /// Edit, armed or not); none: the MIDI input track.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        track: Option<u32>,
     },
     /// Set plugin parameter `param` (its key) of slot `slot` to `value`
     /// (plain units), as a hand on the plugin's own control would: the
@@ -362,9 +366,12 @@ pub enum ToEngine {
     },
     /// Make a clip of the last MIDI phrase played (always capture).
     CaptureMidi,
-    /// A MIDI message from the UI's keyboard.
+    /// A MIDI message from the UI's keyboard: to `track`'s instrument
+    /// only (the Edit view's piano keys), or none: as a MIDI input does.
     Midi {
         data: [u8; 3],
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        track: Option<u32>,
     },
     /// Latch automation: a parameter is held by a hand (on) or let go.
     Touch {

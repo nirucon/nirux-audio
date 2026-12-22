@@ -840,6 +840,13 @@ fn the_audio_thread_never_allocates() {
     host.send(Cmd::Midi([0xb0, 70, 30]));
     total += step(&mut rt, &mut host, 20);
     host.send(Cmd::Midi([0x80, 64, 0]));
+    // A tap in one block (the note-off held to the next one) and notes
+    // for one track only (Edit's piano keys).
+    host.send(Cmd::Midi([0x90, 62, 100]));
+    host.send(Cmd::Midi([0x80, 62, 0]));
+    host.send(Cmd::MidiTo(synth.id, [0x90, 65, 90]));
+    host.send(Cmd::MidiTo(synth.id, [0x80, 65, 0]));
+    total += step(&mut rt, &mut host, 20);
     host.send(Cmd::Locate(10_000));
     total += step(&mut rt, &mut host, 400);
     // A new program (an edit) and a new plugin while playing.

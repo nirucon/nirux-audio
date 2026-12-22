@@ -631,9 +631,13 @@ fn automation_is_written_while_playing() {
         std::thread::sleep(Duration::from_millis(60));
     }
     for v in [10u8, 40, 80, 120] {
-        c.send(ToEngine::Midi { data: [0xb0, 1, v] });
+        c.send(ToEngine::Midi {
+            data: [0xb0, 1, v],
+            track: None,
+        });
         c.send(ToEngine::Midi {
             data: [0xb0, 74, 127 - v],
+            track: None,
         });
         std::thread::sleep(Duration::from_millis(60));
     }
@@ -1220,10 +1224,12 @@ fn a_dropped_sample_makes_a_drum_track_and_a_file_is_heard() {
     let peak = loudest(&mut c, id, 6.0, |c| {
         c.send(ToEngine::Midi {
             data: [0x90, 60, 110],
+            track: None,
         });
         std::thread::sleep(Duration::from_millis(60));
         c.send(ToEngine::Midi {
             data: [0x80, 60, 0],
+            track: None,
         });
     });
     assert!(peak > 0.01, "dropped sample {peak}");
@@ -1392,6 +1398,7 @@ fn nirusample_with_a_short_wav_sounds() {
     follow(&mut p, &op);
     c.send(ToEngine::Midi {
         data: [0x90, 60, 100],
+        track: None,
     });
     std::thread::sleep(Duration::from_millis(1500));
     c.send(ToEngine::Preset {
@@ -1413,6 +1420,7 @@ fn nirusample_with_a_short_wav_sounds() {
     follow(&mut p, &op);
     c.send(ToEngine::Midi {
         data: [0x80, 60, 0],
+        track: None,
     });
     // The drone's tail dies away first.
     let t = Instant::now();
@@ -1434,6 +1442,7 @@ fn nirusample_with_a_short_wav_sounds() {
             key: 60,
             vel: 110,
             ms: 300,
+            track: None,
         })
     });
     eprintln!("note peak {peak}");
@@ -1497,6 +1506,7 @@ fn a_saved_nirusample_project_plays_its_sample() {
     let peak = loudest(&mut c, kick, 6.0, |c| {
         c.send(ToEngine::Midi {
             data: [0x90, 51, 100],
+            track: None,
         })
     });
     assert!(peak > 0.01, "a played note is silent: {peak}");
@@ -1534,6 +1544,7 @@ fn every_instrument_sounds_from_a_played_note() {
                     key,
                     vel: 110,
                     ms: 1500,
+                    track: None,
                 });
             }
         });
@@ -2226,4 +2237,244 @@ fn wav_secs(path: &Path) -> f64 {
         i += 8 + size as usize + (size as usize & 1);
     }
     panic!("{}: no data chunk", path.display());
+}
+
+/// The owner's "NIRUX TEST" project on niruxwork (NIRUDAW 1.0.3, 48 kHz,
+/// a 512-frame device): SVARTSYNTH and SYNTH on drone presets, SYNTH
+/// armed from recording its take, and SAMPLE, a NIRUSAMPLE on Init with
+/// the Boss DR-55 kick (16-bit mono 44.1 kHz, a path with spaces;
+/// `NIRUDAW_TEST_KICK` points at the real file). Saved and opened again.
+/// Two faults made SAMPLE silent: notes played in Edit went to the armed
+/// SYNTH, and a tap shorter than a block reached NIRUSAMPLE as note-on
+/// and note-off at the same instant, which ended the voice before it
+/// started. Every way to play SAMPLE must now sound.
+#[test]
+fn the_owners_nirux_test_project_sounds_its_sample() {
+    let vk = if Path::new("/dev/snd/seq").exists() {
+        let client = format!("nirudaw-e2e-owner-{}", std::process::id());
+        niruio::midi::VirtualKeys::open(&client, "MPK mini 3 MIDI 1")
+            .ok()
+            .map(|k| (k, format!("{client}: MPK mini 3 MIDI 1")))
+    } else {
+        None
+    };
+    let mut env = vec![
+        ("NIRUIO_TEST_INPUT", "silence"),
+        ("NIRUIO_NULL_BLOCK", "512"),
+    ];
+    if let Some((_, key)) = vk.as_ref() {
+        env.push(("NIRUDAW_MIDI", key));
+    }
+    let mut e = Engine::start("owner-sample", &env);
+    let mut c = e.connect();
+    let _ = c.hello();
+    let kick = match std::env::var("NIRUDAW_TEST_KICK") {
+        Ok(f) => PathBuf::from(f),
+        Err(_) => {
+            let d = e
+                .root
+                .join("Drum-machines")
+                .join("Goth and Coldwave")
+                .join("Boss DR-55");
+            std::fs::create_dir_all(&d).unwrap();
+            let w = d.join("Kick.wav");
+            write_kick(&w, 0.13);
+            w
+        }
+    };
+    c.send(ToEngine::New {
+        name: "NIRUX TEST".into(),
+        template: Template::Empty,
+    });
+    let (mut p, dir) = c.project();
+    assert!(dir.display().to_string().contains("NIRUX TEST"), "{dir:?}");
+    for (name, plugin, preset) in [
+        ("SVARTSYNTH", "nirusvartsynth", "Lanternless Descent"),
+        ("SYNTH", "nirusynth", "Spirit Throat Drone"),
+        ("SAMPLE", "nirusample", "Init"),
+    ] {
+        let op = c.op(Op::AddTrack {
+            kind: TrackKind::Instrument,
+            name: name.into(),
+            plugin: Some(plugin.into()),
+            index: None,
+        });
+        follow(&mut p, &op);
+        let slot = p
+            .track(track(&p, name))
+            .unwrap()
+            .instrument
+            .clone()
+            .unwrap();
+        c.send(ToEngine::Preset {
+            slot: slot.id,
+            name: preset.into(),
+        });
+        let op = c.applied();
+        follow(&mut p, &op);
+    }
+    let sample = track(&p, "SAMPLE");
+    let synth = track(&p, "SYNTH");
+    let slot = p.track(sample).unwrap().instrument.clone().unwrap();
+    let st = p.slot(slot.id).unwrap().state.clone();
+    let st = st.replace(
+        "string.sample = \"\"",
+        &format!("string.sample = \"{}\"", kick.display()),
+    );
+    assert!(st.contains("Boss DR-55/Kick.wav"), "{st}");
+    let op = c.op(Op::SetSlotState {
+        id: slot.id,
+        state: st,
+    });
+    follow(&mut p, &op);
+    // A one-bar clip with a kick on every beat.
+    let notes: Vec<Note> = (0..4).map(|b| Note(b as f64, 0.25, 60, 110, 0)).collect();
+    let op = c.op(Op::AddClip {
+        track: sample,
+        clip: Clip {
+            id: 0,
+            start: 0.0,
+            name: "SAMPLE T1".into(),
+            mute: false,
+            take: 0,
+            data: ClipData::Midi {
+                looped: None,
+                len: 4.0,
+                takes: vec![MidiTake { notes, cc: vec![] }],
+            },
+            color: None,
+        },
+    });
+    follow(&mut p, &op);
+    // SYNTH stays armed after its take was recorded.
+    let op = c.op(Op::SetTrack {
+        id: synth,
+        field: TrackField::Arm(true),
+    });
+    follow(&mut p, &op);
+    // Saved and opened again: the state restored from disk.
+    c.send(ToEngine::Save);
+    std::thread::sleep(Duration::from_millis(500));
+    c.send(ToEngine::Open {
+        dir: dir.clone(),
+        autosave: false,
+    });
+    let (p, _) = c.project();
+    let sample = track(&p, "SAMPLE");
+    let synth = track(&p, "SYNTH");
+    c.send(ToEngine::Select {
+        track: Some(sample),
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let quiet = |c: &mut Conn| {
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(10) {
+            let st = c.status();
+            let m = st
+                .meters
+                .iter()
+                .find(|m| m.id == sample)
+                .map(|m| m.l.max(m.r));
+            if m.unwrap_or(0.0) < 0.001 {
+                break;
+            }
+        }
+    };
+    // 1. Edit's piano keys: a quick tap (on and off back to back) goes
+    // to the clip's track although SYNTH is armed.
+    let tap = |c: &mut Conn, track: Option<u32>| {
+        c.send(ToEngine::Midi {
+            data: [0x90, 60, 100],
+            track,
+        });
+        c.send(ToEngine::Midi {
+            data: [0x80, 60, 0],
+            track,
+        });
+    };
+    let peak = loudest(&mut c, sample, 4.0, |c| tap(c, Some(sample)));
+    eprintln!("Edit piano tap: {peak}");
+    assert!(
+        peak > 0.05,
+        "Edit's piano keys are silent on SAMPLE: {peak}"
+    );
+    quiet(&mut c);
+    // 2. HEAR: a held note for the clip's track.
+    let peak = loudest(&mut c, sample, 4.0, |c| {
+        c.send(ToEngine::Note {
+            key: 60,
+            vel: 100,
+            ms: 300,
+            track: Some(sample),
+        })
+    });
+    eprintln!("HEAR: {peak}");
+    assert!(peak > 0.05, "HEAR is silent on SAMPLE: {peak}");
+    quiet(&mut c);
+    // 3. A MIDI input while SYNTH is armed plays SYNTH (as REAPER does),
+    // and SAMPLE once SYNTH is disarmed, even as a short tap.
+    let peak = loudest(&mut c, synth, 4.0, |c| tap(c, None));
+    eprintln!("armed SYNTH from the keyboard: {peak}");
+    assert!(peak > 0.0001, "the armed SYNTH is silent: {peak}");
+    let op = c.op(Op::SetTrack {
+        id: synth,
+        field: TrackField::Arm(false),
+    });
+    let _ = op;
+    quiet(&mut c);
+    let peak = loudest(&mut c, sample, 4.0, |c| tap(c, None));
+    eprintln!("keyboard tap, nothing armed: {peak}");
+    assert!(peak > 0.05, "a keyboard tap is silent on SAMPLE: {peak}");
+    quiet(&mut c);
+    // 4. A real MIDI port (the MPK's keys and a pad), SAMPLE armed: taps
+    // of a millisecond and one of no time at all.
+    if let Some((keys, _)) = vk.as_ref() {
+        let op = c.op(Op::SetTrack {
+            id: sample,
+            field: TrackField::Arm(true),
+        });
+        let _ = op;
+        until(
+            &mut c,
+            10.0,
+            || {
+                keys.send([0x90, 30, 1]).unwrap();
+                keys.send([0x80, 30, 0]).unwrap();
+            },
+            |s| s.midi_in > 0,
+        );
+        quiet(&mut c);
+        let peak = loudest(&mut c, sample, 4.0, |_| {
+            keys.send([0x99, 36, 100]).unwrap();
+            keys.send([0x89, 36, 0]).unwrap();
+            std::thread::sleep(Duration::from_millis(30));
+        });
+        eprintln!("MPK pad tap: {peak}");
+        assert!(peak > 0.05, "a pad tap is silent on SAMPLE: {peak}");
+        quiet(&mut c);
+        let peak = loudest(&mut c, sample, 4.0, |_| {
+            keys.send([0x90, 60, 100]).unwrap();
+            std::thread::sleep(Duration::from_millis(1));
+            keys.send([0x80, 60, 0]).unwrap();
+            std::thread::sleep(Duration::from_millis(30));
+        });
+        eprintln!("MPK key tap: {peak}");
+        assert!(peak > 0.05, "a key tap is silent on SAMPLE: {peak}");
+        quiet(&mut c);
+    } else {
+        eprintln!("no ALSA sequencer: the MIDI port part skipped");
+    }
+    // 5. The clip, played.
+    let peak = loudest(&mut c, sample, 6.0, |c| {
+        c.send(ToEngine::Transport {
+            cmd: TransportCmd::Play,
+        })
+    });
+    eprintln!("clip: {peak}");
+    assert!(peak > 0.05, "the SAMPLE clip is silent: {peak}");
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Stop,
+    });
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
 }

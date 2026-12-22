@@ -304,6 +304,26 @@ fn drum_and_one_shot_triggers_play_to_the_end() {
     assert!((f / 440.0 - 1.0).abs() < 0.01, "{f}");
 }
 
+/// A tap whose note-off arrives at the same instant as its note-on (a
+/// host that gives live notes no offsets, a zero-length note) still
+/// sounds: the off waits a few milliseconds instead of ending the voice
+/// before its attack (the owner's silent kick in NIRUDAW 1.1.0).
+#[test]
+fn a_note_off_at_the_note_on_instant_still_sounds() {
+    let _s = serial();
+    let v = defaults();
+    for at in [0, 100, 250, 255] {
+        let mut e = engine(sine(110.0, 0.13, SR, 0.8));
+        let (l, _) = render(&mut e, &v, &[on(at, 60), off(at, 60)], 12000);
+        let p = l.iter().fold(0.0f32, |a, x| a.max(x.abs()));
+        assert!(p > 0.05, "tap at {at}: peak {p}");
+        // And it still ends: the release follows the short gate.
+        let mut e = engine(sine(110.0, 1.0, SR, 0.8));
+        let (l, _) = render(&mut e, &v, &[on(at, 60), off(at, 60)], 48000);
+        assert!(rms(&l[40000..48000]) < 0.01, "tap at {at} ends");
+    }
+}
+
 #[test]
 fn a_short_hit_in_a_granular_preset_offers_the_drum_one_shot() {
     let _s = serial();

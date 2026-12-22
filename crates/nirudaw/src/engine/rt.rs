@@ -216,6 +216,9 @@ pub enum Cmd {
     InputTrack(u32),
     /// A MIDI message (the UI's keyboard, tests).
     Midi([u8; 3]),
+    /// A MIDI message for one track's instrument only (the Edit view's
+    /// piano keys and HEAR: the clip's own track, armed or not).
+    MidiTo(u32, [u8; 3]),
     /// What each MIDI input port slot is for: 0 play, 1 controller only.
     PortRoles(Box<[u8; 64]>),
     /// Latch automation: the parameter of slot (engine index) is held by
@@ -281,6 +284,12 @@ pub struct Rt {
     port_roles: [u8; 64],
     /// Live MIDI of this block for the input track (offsets 0).
     live: Vec<Note>,
+    /// Live MIDI of this block for one track each (track id, note).
+    live_to: Vec<(u32, Note)>,
+    /// Note-offs held back to the next block because their note-on came
+    /// in this one (track id, 0 = the input track): a tap shorter than a
+    /// block still sounds, as it does with sample-accurate timing.
+    live_defer: Vec<(u32, Note)>,
     input_track: u32,
     pos: i64,
     playing: bool,
@@ -336,6 +345,8 @@ impl Rt {
             midi,
             port_roles: [0; 64],
             live: Vec::with_capacity(512),
+            live_to: Vec::with_capacity(256),
+            live_defer: Vec::with_capacity(256),
             input_track: 0,
             pos: 0,
             playing: false,
@@ -473,9 +484,20 @@ impl Rt {
                 Cmd::InputTrack(id) => self.input_track = id,
                 Cmd::Midi(d) => {
                     if let Some(n) = Note::from_midi(0, d) {
-                        if self.live.len() < self.live.capacity() {
-                            self.live.push(n);
-                        }
+                        self.push_live(0, n);
+                    }
+                    let (sample, playing) = (self.pos, self.playing);
+                    self.event(Event::Midi {
+                        data: d,
+                        sample,
+                        playing,
+                        port: u16::MAX,
+                        time_ns: 0,
+                    });
+                }
+                Cmd::MidiTo(track, d) => {
+                    if let Some(n) = Note::from_midi(0, d) {
+                        self.push_live(track.max(1), n);
                     }
                     let (sample, playing) = (self.pos, self.playing);
                     self.event(Event::Midi {
@@ -612,6 +634,7 @@ impl Rt {
     pub fn process(&mut self, inputs: &[&[f32]], mut outs: Outs) {
         let t0 = mono_ns();
         let _guard = niruaudio::dsp::DenormalGuard::new();
+        self.undefer_live();
         self.commands();
         self.status.set_clock(self.pos, t0 as i64);
         let n = outs[0].len();
@@ -638,6 +661,7 @@ impl Rt {
                 &mut o3[done..done + len],
             );
             self.live.clear();
+            self.live_to.clear();
             done += len;
         }
         if self.nudge != 0 && self.playing {
@@ -686,8 +710,56 @@ impl Rt {
         len.max(1) as usize
     }
 
+    /// Queue a live note for this block (`track` 0: the input track).
+    /// A note-off whose note-on is in the same block waits for the next
+    /// one: every live note has offset 0, and an instrument that handles
+    /// on and off at the same instant (NIRUSAMPLE) would never sound.
+    fn push_live(&mut self, track: u32, n: Note) {
+        if let NoteKind::Off { key, .. } = n.kind {
+            let on_here = |m: &Note| {
+                m.channel == n.channel && matches!(m.kind, NoteKind::On { key: k, .. } if k == key)
+            };
+            let pending = if track == 0 {
+                self.live.iter().any(on_here)
+            } else {
+                self.live_to.iter().any(|(t, m)| *t == track && on_here(m))
+            };
+            if pending {
+                if self.live_defer.len() < self.live_defer.capacity() {
+                    self.live_defer.push((track, n));
+                }
+                return;
+            }
+        }
+        if track == 0 {
+            if self.live.len() < self.live.capacity() {
+                self.live.push(n);
+            }
+        } else if self.live_to.len() < self.live_to.capacity() {
+            self.live_to.push((track, n));
+        }
+    }
+
+    /// The note-offs held back by `push_live`, at the start of a block.
+    fn undefer_live(&mut self) {
+        for i in 0..self.live_defer.len() {
+            let (t, n) = self.live_defer[i];
+            if t == 0 {
+                if self.live.len() < self.live.capacity() {
+                    self.live.push(n);
+                }
+            } else if self.live_to.len() < self.live_to.capacity() {
+                self.live_to.push((t, n));
+            }
+        }
+        self.live_defer.clear();
+    }
+
     fn read_midi(&mut self) {
-        let Some(m) = self.midi.as_mut() else { return };
+        // Taken out for the loop (push_live borrows the whole engine).
+        let Some(mut m) = self.midi.take() else {
+            return;
+        };
         while let Some(e) = m.pop() {
             self.status.midi_in.fetch_add(1, Ordering::Relaxed);
             let data = [e.data[0], e.data[1], e.data[2]];
@@ -698,9 +770,7 @@ impl Rt {
                 .unwrap_or(0);
             if role == 0 {
                 if let Some(n) = Note::from_midi(0, data) {
-                    if self.live.len() < self.live.capacity() {
-                        self.live.push(n);
-                    }
+                    self.push_live(0, n);
                 }
             }
             let ev = Event::Midi {
@@ -712,6 +782,7 @@ impl Rt {
             };
             let _ = self.events.push(ev);
         }
+        self.midi = Some(m);
     }
 
     fn run(
@@ -848,6 +919,11 @@ impl Rt {
                         if notes.len() < notes.capacity() {
                             notes.push(*n);
                         }
+                    }
+                }
+                for (id, n) in &self.live_to {
+                    if *id == t.id && notes.len() < notes.capacity() {
+                        notes.push(*n);
                     }
                 }
                 niruaudio::plugin::sort_events(notes, |n| n.offset);

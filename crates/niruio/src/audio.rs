@@ -1886,9 +1886,14 @@ impl Drop for NullOut {
     }
 }
 
-/// Block size of the null backend: about 10 ms.
+/// Block size of the null backend: about 10 ms, or `NIRUIO_NULL_BLOCK`
+/// frames (tests that run like a PipeWire or JACK period of 512).
 fn null_block(rate: u32) -> usize {
-    ((rate / 100) as usize).clamp(32, MAX_BLOCK)
+    let n = std::env::var("NIRUIO_NULL_BLOCK")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or((rate / 100) as usize);
+    n.clamp(32, MAX_BLOCK)
 }
 
 fn open_null(

@@ -458,7 +458,7 @@ impl EditView {
                 ed.select_all();
                 self.drum_rename = Some((row.track, row.key, ed, rr));
             } else if button == 1 && Some(row.track) == me {
-                self.audition_short(row.key, out);
+                self.audition_short(row.key, ctx, out);
             }
             out.push(Action::Redraw);
             return Some(true);
@@ -495,7 +495,7 @@ impl EditView {
         let erase = button == 3 || existing.is_some();
         let accent = button == 1 && m.mods.alt;
         if self.drum_put(ctx, &row, b, erase, accent) && !erase && Some(row.track) == me {
-            self.audition_short(row.key, out);
+            self.audition_short(row.key, ctx, out);
         }
         self.drag = Some(Drag::Hits {
             row: i,

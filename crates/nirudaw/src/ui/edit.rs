@@ -9,7 +9,9 @@
 use super::view::{Action, Ctx, Mouse, MouseEv, UiChange, View};
 use crate::ipc::{ToEngine, TransportCmd};
 use crate::midiedit;
-use crate::model::{clip_end, Clip, ClipData, MidiTake, Note, Track, CC_PITCHBEND, CC_PRESSURE};
+use crate::model::{
+    clip_end, Clip, ClipData, MidiTake, Note, Track, TrackKind, CC_PITCHBEND, CC_PRESSURE,
+};
 use crate::ops::Op;
 use crate::scales::{self, Scale};
 use crate::tempo::TempoMap;
@@ -804,7 +806,7 @@ impl EditView {
     /// instrument (nothing when hearing is off).
     /// With the mouse (`on`, then `on == false` when it is let go) the
     /// note sounds while it is held; a new pitch ends the one before.
-    pub(super) fn audition(&self, key: u8, on: bool, out: &mut Vec<Action>) {
+    pub(super) fn audition(&self, key: u8, on: bool, ctx: &Ctx, out: &mut Vec<Action>) {
         if let Some(k) = self.held.take() {
             out.push(Action::Send(ToEngine::NoteRelease {
                 key: k,
@@ -819,11 +821,12 @@ impl EditView {
             key: key & 127,
             vel: self.last_vel.max(1),
             ms: HOLD_MAX_MS,
+            track: self.hear_track(ctx),
         }));
     }
 
     /// Hear a note chosen from the keyboard: a short one.
-    pub(super) fn audition_short(&self, key: u8, out: &mut Vec<Action>) {
+    pub(super) fn audition_short(&self, key: u8, ctx: &Ctx, out: &mut Vec<Action>) {
         if !self.hear {
             return;
         }
@@ -831,17 +834,29 @@ impl EditView {
             key: key & 127,
             vel: self.last_vel.max(1),
             ms: AUDITION_MS,
+            track: self.hear_track(ctx),
         }));
     }
 
+    /// The track whose instrument the Edit view sounds: the clip's own,
+    /// armed or not (another armed track must not take the notes).
+    fn hear_track(&self, ctx: &Ctx) -> Option<u32> {
+        self.track(ctx)
+            .filter(|t| t.kind == TrackKind::Instrument)
+            .map(|t| t.id)
+    }
+
     /// A key of the piano at the left: it sounds while it is held.
-    fn piano_key(&self, key: u8, on: bool, out: &mut Vec<Action>) {
+    fn piano_key(&self, key: u8, on: bool, ctx: &Ctx, out: &mut Vec<Action>) {
         let data = if on {
             [0x90, key & 127, self.last_vel.max(1)]
         } else {
             [0x80, key & 127, 0]
         };
-        out.push(Action::Send(ToEngine::Midi { data }));
+        out.push(Action::Send(ToEngine::Midi {
+            data,
+            track: self.hear_track(ctx),
+        }));
     }
 
     fn toggle_hear(&mut self, out: &mut Vec<Action>) {
@@ -1430,7 +1445,7 @@ impl EditView {
         if g.keys.contains(x, y) {
             let key = self.key_at(y);
             if button == 1 {
-                self.piano_key(key, true, out);
+                self.piano_key(key, true, ctx, out);
                 self.drag = Some(Drag::Piano { key });
                 // Select every note of the key (Shift adds).
                 if let Some(t) = clip.midi() {
@@ -1517,7 +1532,7 @@ impl EditView {
                 }
                 self.last_vel = n.3;
                 if zone == Zone::Body && !double {
-                    self.audition(n.2, true, out);
+                    self.audition(n.2, true, ctx, out);
                     self.drag = Some(Drag::Move {
                         x0: x,
                         y0: y,
@@ -1626,7 +1641,7 @@ impl EditView {
             .position(|m| *m == n)
             .unwrap_or(t.notes.len() - 1);
         self.sel = vec![i];
-        self.audition(key, true, out);
+        self.audition(key, true, ctx, out);
         self.drag = Some(Drag::Resize {
             x0: x,
             base: clip.clone(),
@@ -1758,8 +1773,8 @@ impl EditView {
             Drag::Piano { key } => {
                 let k = self.key_at(y);
                 if k != *key {
-                    self.piano_key(*key, false, out);
-                    self.piano_key(k, true, out);
+                    self.piano_key(*key, false, ctx, out);
+                    self.piano_key(k, true, ctx, out);
                     *key = k;
                 }
             }
@@ -1836,7 +1851,7 @@ impl EditView {
                     *heard = dk;
                     if let Some(n) = base.midi().and_then(|t| t.notes.get(*hit)) {
                         let k = (n.2 as i32 + dk).clamp(0, 127) as u8;
-                        self.audition(k, true, out);
+                        self.audition(k, true, ctx, out);
                     }
                 }
                 if let Some(t) = c.midi_mut() {
@@ -1918,7 +1933,7 @@ impl EditView {
         let d = self.drag.take();
         let preview = self.preview.take();
         match d {
-            Some(Drag::Piano { key }) => self.piano_key(key, false, out),
+            Some(Drag::Piano { key }) => self.piano_key(key, false, ctx, out),
             Some(Drag::Move {
                 moved,
                 hit,
@@ -1928,7 +1943,7 @@ impl EditView {
                 ..
             }) => {
                 if let Some(n) = base.midi().and_then(|t| t.notes.get(hit)) {
-                    self.audition(n.2, false, out);
+                    self.audition(n.2, false, ctx, out);
                 }
                 if moved {
                     if let Some(c) = preview {
@@ -1948,7 +1963,7 @@ impl EditView {
                         .midi()
                         .and_then(|t| sel.first().and_then(|&i| t.notes.get(i)))
                     {
-                        self.audition(n.2, false, out);
+                        self.audition(n.2, false, ctx, out);
                     }
                 }
                 if let Some(c) = preview {
@@ -2124,7 +2139,7 @@ impl EditView {
                         .take(ctx)
                         .and_then(|t| self.sel.first().and_then(|&i| t.notes.get(i)))
                     {
-                        self.audition_short(n.2, out);
+                        self.audition_short(n.2, ctx, out);
                     }
                     r
                 }
@@ -2144,7 +2159,7 @@ impl EditView {
                     self.sel = vec![i];
                     self.reveal(i, ctx);
                     if let Some(nt) = self.take(ctx).map(|t| t.notes[i]) {
-                        self.audition_short(nt.2, out);
+                        self.audition_short(nt.2, ctx, out);
                     }
                     true
                 }

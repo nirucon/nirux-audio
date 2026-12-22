@@ -569,6 +569,11 @@ impl Voice {
 /// The sampler engine (no effects).
 pub struct Engine {
     sr: f32,
+    /// Note-offs held past the end of the last block (keys), released
+    /// `late_at` samples into this one (see `process`).
+    late: [u8; 16],
+    late_n: usize,
+    late_at: usize,
     win: &'static [f32],
     voices: Vec<Voice>,
     pub sample: Option<Box<Sample>>,
@@ -594,6 +599,9 @@ impl Engine {
     pub fn new(sr: f32) -> Self {
         Engine {
             sr,
+            late: [0; 16],
+            late_n: 0,
+            late_at: 0,
             win: window(),
             voices: (0..POOL)
                 .map(|k| Voice::new(0x1234_5677u32.wrapping_mul(k as u32 + 1)))
@@ -618,6 +626,7 @@ impl Engine {
     }
 
     pub fn reset(&mut self) {
+        self.late_n = 0;
         for v in self.voices.iter_mut() {
             v.stop();
             v.filt = [Filter::default(); 2];
@@ -1002,15 +1011,53 @@ impl Engine {
         let n = l.len();
         let mut at = 0;
         let mut next = 0;
+        // A note-off at the same instant as its note-on (a tap shorter
+        // than the host's timing, or a zero-length note) waits a few
+        // milliseconds: handled at once, the voice would release before
+        // its attack ever started and the note would be silent.
+        let gate = ((0.005 * sr) as usize).max(1);
+        let mut held_until = 0;
         while at < n {
-            while next < notes.len() && notes[next].offset as usize <= at {
+            if self.late_n > 0 && at >= self.late_at {
+                for i in 0..self.late_n {
+                    let key = self.late[i];
+                    self.handle(
+                        f,
+                        &Note {
+                            offset: at as u32,
+                            kind: NoteKind::Off { key, velocity: 0.0 },
+                            channel: 0,
+                        },
+                    );
+                }
+                self.late_n = 0;
+            }
+            let mut fresh = [0u64; 2];
+            while at >= held_until && next < notes.len() && notes[next].offset as usize <= at {
                 let nt = notes[next];
+                match nt.kind {
+                    NoteKind::On { key, .. } => {
+                        let k = (key & 127) as usize;
+                        fresh[k / 64] |= 1 << (k % 64);
+                    }
+                    NoteKind::Off { key, .. } => {
+                        let k = (key & 127) as usize;
+                        if fresh[k / 64] & (1 << (k % 64)) != 0 {
+                            held_until = at + gate;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
                 self.handle(f, &nt);
                 next += 1;
             }
             let mut end = (at + SUB).min(n);
             if next < notes.len() {
-                end = end.min((notes[next].offset as usize).max(at + 1));
+                end = end.min((notes[next].offset as usize).max(held_until).max(at + 1));
+            }
+            if self.late_n > 0 {
+                end = end.min(self.late_at.max(at + 1));
             }
             let len = end - at;
             // Bend (smoothed over about 4 ms) and the LFO.
@@ -1030,9 +1077,21 @@ impl Engine {
             }
             at = end;
         }
+        // Offs still held at the end of the block wait into the next one.
+        let carry = held_until > n;
+        if self.late_n > 0 {
+            self.late_at = self.late_at.saturating_sub(n);
+        }
         while next < notes.len() {
             let nt = notes[next];
-            self.handle(f, &nt);
+            match nt.kind {
+                NoteKind::Off { key, .. } if carry && self.late_n < self.late.len() => {
+                    self.late[self.late_n] = key;
+                    self.late_n += 1;
+                    self.late_at = held_until - n;
+                }
+                _ => self.handle(f, &nt),
+            }
             next += 1;
         }
     }
