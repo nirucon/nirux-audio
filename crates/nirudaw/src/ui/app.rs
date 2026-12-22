@@ -371,6 +371,9 @@ impl App {
             pal,
             ui: UiState {
                 keys: super::keymap::Keymap::load(),
+                wood: niruaudio::gui::cheeks::Wood::parse(
+                    &niruaudio::gui::settings::Settings::load().cheeks,
+                ),
                 ..UiState::default()
             },
             views,
@@ -400,6 +403,7 @@ impl App {
         };
         app.open_main()?;
         app.setup = win::setup_key(&app.d.monitors());
+        app.views.mix.mode = app.cfg.mix_modes.get(&app.setup).copied().unwrap_or_default();
         app.send_ui_window();
         app.restore_setup();
         let mut out = Vec::new();
@@ -1832,6 +1836,15 @@ impl App {
                         UiChange::ScaleLock(b) => self.ui.scale_lock = b,
                         UiChange::Ghosts(b) => self.ui.ghosts = b,
                         UiChange::Strength(s) => self.ui.strength = s,
+                        UiChange::MixMode(m) => {
+                            self.views.mix.mode = m;
+                            if m == Default::default() {
+                                self.cfg.mix_modes.remove(&self.setup);
+                            } else {
+                                self.cfg.mix_modes.insert(self.setup.clone(), m);
+                            }
+                            let _ = self.cfg.save();
+                        }
                     }
                     self.all_full();
                 }
@@ -2104,6 +2117,7 @@ impl App {
             self.cfg.setups.insert(old, s);
         }
         self.setup = key;
+        self.views.mix.mode = self.cfg.mix_modes.get(&self.setup).copied().unwrap_or_default();
         self.send_ui_window();
         self.restore_setup();
         let _ = self.cfg.save();

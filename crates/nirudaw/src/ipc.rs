@@ -429,6 +429,10 @@ pub struct TrackMeter {
     pub r: f32,
     /// The input (armed and monitored tracks).
     pub input: f32,
+    /// The gain reduction (dB) of the track's NIRUSTRIP (the CONSOLE's
+    /// GR needle); 0 without one.
+    #[serde(default)]
+    pub gr: f32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

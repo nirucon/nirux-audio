@@ -103,6 +103,9 @@ pub struct UiState {
     pub view: ViewId,
     /// The keys in use (Settings > Keys).
     pub keys: super::keymap::Keymap,
+    /// The suite's wood (the plugins' cheeks setting): subtle cheeks in
+    /// Record and Edit, a wooden frame round the CONSOLE. None: off.
+    pub wood: Option<niruaudio::gui::cheeks::Wood>,
 }
 
 impl Default for UiState {
@@ -119,6 +122,7 @@ impl Default for UiState {
             strength: 1.0,
             view: ViewId::Record,
             keys: Default::default(),
+            wood: None,
         }
     }
 }
@@ -160,6 +164,8 @@ pub enum UiChange {
     ScaleLock(bool),
     Ghosts(bool),
     Strength(f32),
+    /// The Mix view's look (kept per screen setup).
+    MixMode(super::mix::MixMode),
 }
 
 /// What a view reads while drawing and handling events.

@@ -577,6 +577,7 @@ impl Fake {
                     l: v,
                     r: v * 0.9,
                     input: 0.0,
+                    gr: v * 6.0,
                 }
             })
             .collect();

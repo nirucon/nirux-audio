@@ -13,6 +13,7 @@ mod edit_tests;
 pub mod fake;
 pub mod keymap;
 pub mod live;
+pub mod console;
 pub mod mix;
 pub mod panels;
 pub mod peaks;

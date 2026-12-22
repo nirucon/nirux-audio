@@ -29,6 +29,9 @@ pub struct UiConfig {
     /// The share of the Record view the Edit split takes (0.2..0.8).
     #[serde(default)]
     pub split: Option<f32>,
+    /// The Mix view's look per screen setup (`win::setup_key`).
+    #[serde(default)]
+    pub mix_modes: BTreeMap<String, super::mix::MixMode>,
 }
 
 pub fn dir() -> PathBuf {

@@ -20,6 +20,57 @@ const SLOTS: usize = 5;
 const SEND_H: f32 = 21.0;
 const SENDS: usize = 3;
 const MASTER_W: f32 = 168.0;
+/// The Mix header (the look buttons).
+const HEADER_H: f32 = 26.0;
+
+/// The Mix view's look: everything per strip, narrow strips for many
+/// tracks, or a vintage desk (`console`).
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum MixMode {
+    #[default]
+    Default,
+    Compact,
+    Console,
+}
+
+impl MixMode {
+    pub const ALL: [MixMode; 3] = [MixMode::Default, MixMode::Compact, MixMode::Console];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            MixMode::Default => "DEFAULT",
+            MixMode::Compact => "COMPACT",
+            MixMode::Console => "CONSOLE",
+        }
+    }
+
+    pub fn next(self, back: bool) -> MixMode {
+        let i = Self::ALL.iter().position(|m| *m == self).unwrap_or(0);
+        Self::ALL[(i + if back { 2 } else { 1 }) % 3]
+    }
+}
+
+/// The parameter a plugin's macro knob in the Mix turns: its first
+/// controller knob, else its mix, amount or drive (continuous ones only).
+pub fn macro_param(e: &crate::plugins::Entry) -> Option<usize> {
+    let float = |i: usize| {
+        e.params
+            .get(i)
+            .is_some_and(|p| matches!(p.kind, niruaudio::param::Kind::Float { .. }) && p.automatable)
+    };
+    if let Some(k) = e.hw_knobs.first() {
+        if float(k.param) {
+            return Some(k.param);
+        }
+    }
+    ["mix", "amount", "drive", "wet", "depth", "size", "tone"]
+        .iter()
+        .filter_map(|k| e.param(k))
+        .find(|&i| float(i))
+}
 
 /// Where a strip's controls are.
 #[derive(Clone, Copy, Debug, Default)]
@@ -84,6 +135,31 @@ fn strip_geo(x: f32, wd: f32, r: R) -> StripG {
     }
 }
 
+/// A narrow strip: name, fader, meter, mute and solo.
+fn compact_geo(x: f32, wd: f32, r: R) -> StripG {
+    let all = R::new(x, r.y + 4.0, wd - 3.0, r.h - 8.0);
+    let name = R::new(all.x, all.y, all.w, 22.0);
+    let bottom = all.bottom() - 4.0;
+    let buttons_y = bottom - 18.0;
+    let db = R::new(all.x + 2.0, buttons_y - 16.0, all.w - 4.0, 12.0);
+    let y = all.y + 28.0;
+    let fh = (db.y - 4.0 - y).max(60.0);
+    let mw = 8.0;
+    let fader = R::new(all.x + 2.0, y, all.w - mw - 8.0, fh);
+    let meter = R::new(fader.right() + 2.0, y + 8.0, mw, fh - 16.0);
+    let bw = (all.w - 6.0) / 2.0;
+    StripG {
+        all,
+        name,
+        fader,
+        meter,
+        db,
+        mute: R::new(all.x + 2.0, buttons_y, bw, 16.0),
+        solo: R::new(all.x + 4.0 + bw, buttons_y, bw, 16.0),
+        ..StripG::default()
+    }
+}
+
 /// The master strip's extra places.
 #[derive(Clone, Copy, Debug, Default)]
 struct MasterG {
@@ -91,6 +167,8 @@ struct MasterG {
     lcd: R,
     limiter: R,
     ceiling: R,
+    heat: R,
+    heat_ab: R,
     slots: R,
     fader: R,
     meter: R,
@@ -108,6 +186,9 @@ fn master_geo(x: f32, r: R) -> MasterG {
     let limiter = R::new(ix, y, 58.0, 22.0);
     let ceiling = R::new(ix + 64.0, y - 4.0, iw - 64.0, 34.0);
     y += 38.0;
+    let heat = R::new(ix, y, iw - 34.0, 30.0);
+    let heat_ab = R::new(ix + iw - 30.0, y + 6.0, 30.0, 18.0);
+    y += 36.0;
     let slots = R::new(ix, y, iw, SLOT_H * 4.0);
     y += slots.h + 8.0;
     let export = R::new(ix, all.bottom() - 30.0, iw, 24.0);
@@ -120,6 +201,8 @@ fn master_geo(x: f32, r: R) -> MasterG {
         lcd,
         limiter,
         ceiling,
+        heat,
+        heat_ab,
         slots,
         fader,
         meter,
@@ -160,6 +243,17 @@ enum MixDrag {
         x0: f32,
         s0: f32,
     },
+    /// A plugin's macro knob (parameter `i` of slot `slot`).
+    Macro {
+        slot: u32,
+        i: usize,
+        y0: f32,
+        n0: f32,
+    },
+    Heat {
+        y0: f32,
+        v0: f32,
+    },
 }
 
 /// The engine's name for a control a hand holds (`ToEngine::Touch`).
@@ -198,8 +292,14 @@ struct Hold {
     at: Option<Instant>,
 }
 
+/// The plugin of a slot the macro knob turns (remembered while dragging).
+fn ctx_entry(v: &MixView, slot: u32) -> Option<&'static crate::plugins::Entry> {
+    v.macro_entry.borrow().get(&slot).copied()
+}
+
 pub struct MixView {
     reqs: Reqs,
+    macro_entry: RefCell<HashMap<u32, &'static crate::plugins::Entry>>,
     scroll: f32,
     drag: Option<MixDrag>,
     menu: Option<Menu>,
@@ -208,12 +308,19 @@ pub struct MixView {
     hover_slot: Option<u32>,
     meters: RefCell<HashMap<u32, Hold>>,
     last_r: std::cell::Cell<R>,
+    /// The look (kept per screen setup by the frame).
+    pub mode: MixMode,
+    pub console: super::console::Console,
+    /// Plugin values for the macro knobs: slot -> (state hash, values),
+    /// and values just set by hand (shown until the state has them).
+    macro_vals: RefCell<HashMap<u32, (u64, Vec<f32>)>>,
+    macro_over: RefCell<HashMap<u32, (f32, Instant)>>,
 }
 
 impl MixView {
     pub fn new(reqs: Reqs) -> MixView {
         MixView {
-            reqs,
+            macro_entry: RefCell::new(HashMap::new()),
             scroll: 0.0,
             drag: None,
             menu: None,
@@ -221,10 +328,120 @@ impl MixView {
             hover_slot: None,
             meters: RefCell::new(HashMap::new()),
             last_r: std::cell::Cell::new(R::default()),
+            mode: MixMode::Default,
+            console: super::console::Console::new(reqs.clone()),
+            macro_vals: RefCell::new(HashMap::new()),
+            macro_over: RefCell::new(HashMap::new()),
+            reqs,
         }
     }
 
+    fn compact(&self) -> bool {
+        self.mode == MixMode::Compact
+    }
+
+    /// The header and the rest.
+    fn split(r: R) -> (R, R) {
+        (
+            R::new(r.x, r.y, r.w, HEADER_H),
+            R::new(r.x, r.y + HEADER_H, r.w, r.h - HEADER_H),
+        )
+    }
+
+    fn mode_buttons(hdr: R) -> [(MixMode, R); 3] {
+        let bw = 84.0;
+        let x0 = hdr.x + 8.0;
+        let mk = |i: usize| R::new(x0 + i as f32 * (bw + 4.0), hdr.y + 4.0, bw, hdr.h - 8.0);
+        [
+            (MixMode::Default, mk(0)),
+            (MixMode::Compact, mk(1)),
+            (MixMode::Console, mk(2)),
+        ]
+    }
+
+    fn draw_header(&self, c: &mut Canvas, hdr: R, ctx: &Ctx) {
+        let pal = ctx.pal;
+        c.gradient(hdr, 0.0, pal.chassis_hi, pal.chassis_lo);
+        c.rect(R::new(hdr.x, hdr.bottom() - 1.0, hdr.w, 1.0), Rgb::BLACK, 0.5);
+        for (m, r) in Self::mode_buttons(hdr) {
+            w::button(c, r, pal, m.name(), false, self.mode == m);
+        }
+        let h = ctx.project.master.heat;
+        let mut info = format!(
+            "V: next look   ·   {} tracks",
+            ctx.project.tracks.len()
+        );
+        if h.on() {
+            info.push_str(&format!("   ·   HEAT {:.0}%", h.amount * 100.0));
+        }
+        if self.console.compare {
+            info.push_str("   ·   A/B: HEAT HEARD CLEAN");
+        }
+        c.text(
+            Face::Sans,
+            9.0,
+            hdr.right() - 10.0,
+            hdr.y + 8.0,
+            Align::Right,
+            pal.label,
+            1.0,
+            &info,
+        );
+    }
+
+    /// The macro knob's value (0..1) of a slot, and the parameter.
+    fn macro_value(&self, s: &Slot) -> Option<(usize, f32)> {
+        let e = crate::plugins::find(&s.plugin)?;
+        let i = macro_param(e)?;
+        if let Some((v, at)) = self.macro_over.borrow().get(&s.id) {
+            if at.elapsed().as_millis() < 2500 {
+                return Some((i, e.params[i].to_normalized(*v)));
+            }
+        }
+        use std::hash::{Hash, Hasher};
+        let mut hs = std::collections::hash_map::DefaultHasher::new();
+        s.state.hash(&mut hs);
+        let h = hs.finish();
+        let mut cache = self.macro_vals.borrow_mut();
+        let ent = cache.entry(s.id).or_insert((h ^ 1, Vec::new()));
+        if ent.0 != h {
+            *ent = (h, niruaudio::preset::parse(e.params, &s.state).1);
+        }
+        let v = ent.1.get(i).copied().unwrap_or(e.params[i].default);
+        Some((i, e.params[i].to_normalized(v)))
+    }
+
+    fn macro_rect(rr: R) -> R {
+        R::new(rr.right() - 28.0, rr.y + 1.0, rr.h - 2.0, rr.h - 2.0)
+    }
+
+    fn set_macro(
+        &self,
+        slot: u32,
+        i: usize,
+        n: f32,
+        g: crate::ipc::ParamGesture,
+        out: &mut Vec<Action>,
+    ) {
+        let Some(e) = ctx_entry(self, slot) else {
+            return;
+        };
+        let p = &e.params[i];
+        let v = p.from_normalized(n.clamp(0.0, 1.0));
+        self.macro_over.borrow_mut().insert(slot, (v, Instant::now()));
+        out.push(Action::Send(ToEngine::SetParam {
+            slot,
+            param: p.key.into(),
+            value: v,
+            gesture: g,
+        }));
+        out.push(Action::Say(format!("{} {}: {}", e.name, p.name, p.format(v))));
+    }
+
     pub fn animating(&self) -> bool {
+        if self.mode == MixMode::Console {
+            return self.console.animating();
+        }
         self.meters
             .borrow()
             .values()
@@ -234,36 +451,37 @@ impl MixView {
     /// A strip's width: the narrowest that holds everything, wider when
     /// there is room (up to 210), so a few tracks fill the view and
     /// do not leave a hole before the master.
-    fn strip_w(r: R, n: usize) -> f32 {
+    fn strip_w(r: R, n: usize, compact: bool) -> f32 {
+        if compact {
+            let room = (r.w - MASTER_W - 8.0) / n.max(1) as f32;
+            return room.floor().clamp(56.0, 76.0);
+        }
         let min = if r.w >= 1600.0 { 122.0 } else { 106.0 };
         let room = (r.w - MASTER_W - 8.0) / n.max(1) as f32;
         room.floor().clamp(min, 210.0)
     }
 
     /// The strips' area (left of the master) and the content width.
-    fn area(r: R, n: usize) -> (R, f32) {
+    fn area(r: R, n: usize, compact: bool) -> (R, f32) {
         let a = R::new(r.x, r.y, r.w - MASTER_W, r.h);
-        (a, n as f32 * Self::strip_w(r, n) + 8.0)
+        (a, n as f32 * Self::strip_w(r, n, compact) + 8.0)
     }
 
-    fn overflow(r: R, n: usize) -> bool {
-        let (a, content) = Self::area(r, n);
+    fn overflow(r: R, n: usize, compact: bool) -> bool {
+        let (a, content) = Self::area(r, n, compact);
         content > a.w
     }
 
     fn strips(&self, r: R, ctx: &Ctx) -> Vec<(usize, StripG)> {
         let n = ctx.project.tracks.len();
-        let (a, _) = Self::area(r, n);
-        let sw = Self::strip_w(r, n);
-        let bar = if Self::overflow(r, n) { 12.0 } else { 0.0 };
+        let cp = self.compact();
+        let (a, _) = Self::area(r, n, cp);
+        let sw = Self::strip_w(r, n, cp);
+        let bar = if Self::overflow(r, n, cp) { 12.0 } else { 0.0 };
         let sr = R::new(a.x, a.y, a.w, a.h - bar);
+        let geo = if cp { compact_geo } else { strip_geo };
         (0..n)
-            .map(|i| {
-                (
-                    i,
-                    strip_geo(a.x + 6.0 + i as f32 * sw - self.scroll, sw, sr),
-                )
-            })
+            .map(|i| (i, geo(a.x + 6.0 + i as f32 * sw - self.scroll, sw, sr)))
             .filter(|(_, g)| g.all.right() > a.x && g.all.x < a.right())
             .collect()
     }
@@ -330,6 +548,14 @@ impl MixView {
                 if self.hover_slot == Some(s.id) {
                     w::glyph(c, Glyph::Close, r.right() - 7.0, r.cy(), 8.0, pal.label);
                 }
+                if !instrument && r.w >= 80.0 {
+                    if let Some((_, n)) = self.macro_value(s) {
+                        let k = Self::macro_rect(r);
+                        let hot = matches!(&self.drag, Some(MixDrag::Macro { slot, .. }) if *slot == s.id);
+                        c.rect(R::new(k.x - 3.0, r.y + 1.0, k.w + 4.0, r.h - 2.0), pal.inset, 1.0);
+                        w::small_knob(c, k.cx(), k.cy(), k.w, n, false, pal, hot);
+                    }
+                }
             }
             None => {
                 c.rrect_stroke(r.shrink(0.5), 3.0, pal.label, 0.35, 1.0);
@@ -349,7 +575,55 @@ impl MixView {
         }
     }
 
+    fn draw_compact(&mut self, c: &mut Canvas, g: &StripG, t: &Track, ctx: &Ctx) {
+        let pal = ctx.pal;
+        let sel = ctx.ui.track == Some(t.id);
+        let a = g.all;
+        c.gradient(
+            a,
+            3.0,
+            pal.chassis_hi.mix(pal.accent, if sel { 0.10 } else { 0.0 }),
+            pal.chassis_lo,
+        );
+        c.rrect_stroke(a, 3.0, Rgb::BLACK, 0.5, 1.0);
+        let col = w::track_color(t.color, pal);
+        c.rrect(
+            R::new(a.x + 3.0, a.y + 3.0, a.w - 6.0, 3.0),
+            1.5,
+            col,
+            1.0,
+        );
+        w::text_in(
+            c,
+            R::new(a.x + 3.0, a.y + 7.0, a.w - 6.0, 13.0),
+            Face::Sans,
+            8.5,
+            Align::Center,
+            if sel { pal.accent } else { pal.text },
+            1.0,
+            &t.name,
+        );
+        let fh = matches!(&self.drag, Some(MixDrag::Fader { track, .. }) if *track == t.id);
+        w::fader(c, g.fader, t.volume_db, pal, fh);
+        w::meter(c, g.meter, &[0.0, 0.0], &[], pal);
+        c.text(
+            Face::Mono,
+            7.5,
+            g.db.cx(),
+            g.db.y,
+            Align::Center,
+            pal.text,
+            1.0,
+            &w::db_text(t.volume_db),
+        );
+        w::toggle(c, g.mute, pal, "M", t.mute, Rgb(226, 170, 60));
+        w::toggle(c, g.solo, pal, "S", t.solo, Rgb(120, 190, 120));
+    }
+
     fn draw_strip(&mut self, c: &mut Canvas, g: &StripG, t: &Track, ctx: &Ctx) {
+        if self.compact() {
+            return self.draw_compact(c, g, t, ctx);
+        }
         let pal = ctx.pal;
         let sel = ctx.ui.track == Some(t.id);
         let a = g.all;
@@ -660,6 +934,47 @@ impl MixView {
             1.0,
             &format!("{:.1} dB", m.ceiling_db),
         );
+        // HEAT.
+        let h = m.heat;
+        w::small_knob(
+            c,
+            g.heat.x + 14.0,
+            g.heat.cy(),
+            24.0,
+            h.amount,
+            false,
+            pal,
+            matches!(&self.drag, Some(MixDrag::Heat { .. })),
+        );
+        if h.on() {
+            c.circle(g.heat.x + 14.0, g.heat.cy(), 14.0, Rgb(255, 90, 40), 0.10 + 0.2 * h.amount);
+        }
+        c.text_spaced(
+            Face::Sans,
+            8.0,
+            g.heat.x + 30.0,
+            g.heat.y + 4.0,
+            Align::Left,
+            if h.on() { Rgb(240, 120, 70) } else { pal.label },
+            1.0,
+            "HEAT",
+            0.8,
+        );
+        c.text(
+            Face::Mono,
+            8.0,
+            g.heat.x + 30.0,
+            g.heat.y + 15.0,
+            Align::Left,
+            pal.text,
+            1.0,
+            &if h.on() {
+                format!("{:.0}%", h.amount * 100.0)
+            } else {
+                "off".into()
+            },
+        );
+        w::toggle(c, g.heat_ab, pal, "A/B", self.console.compare, Rgb(110, 200, 240));
         // Master effects.
         for k in 0..4 {
             let rr = R::new(
@@ -733,12 +1048,12 @@ impl MixView {
     }
 }
 
-impl View for MixView {
-    fn draw(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) {
+impl MixView {
+    fn body_draw(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) {
         self.last_r.set(r);
         let pal = ctx.pal;
         let n = ctx.project.tracks.len();
-        let (a, content) = Self::area(r, n);
+        let (a, content) = Self::area(r, n, self.compact());
         self.scroll = self.scroll.clamp(0.0, (content - a.w).max(0.0));
         c.rect(r, pal.chassis_lo.mix(Rgb::BLACK, 0.15), 1.0);
         for (i, g) in self.strips(r, ctx) {
@@ -759,7 +1074,7 @@ impl View for MixView {
             );
         }
         // The scroll bar.
-        if Self::overflow(r, n) {
+        if Self::overflow(r, n, self.compact()) {
             let br = R::new(a.x + 4.0, a.bottom() - 10.0, a.w - 8.0, 6.0);
             c.rrect(br, 3.0, Rgb::BLACK, 0.4);
             let k = a.w / content;
@@ -776,7 +1091,7 @@ impl View for MixView {
         self.draw_menu(c, pal);
     }
 
-    fn overlay(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) -> Vec<R> {
+    fn body_overlay(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) -> Vec<R> {
         let pal = ctx.pal;
         let mut out = Vec::new();
         let now = Instant::now();
@@ -903,7 +1218,7 @@ impl View for MixView {
         out
     }
 
-    fn overlay_look(&self, _r: R, ctx: &Ctx) -> u64 {
+    fn body_overlay_look(&self, _r: R, ctx: &Ctx) -> u64 {
         let st = ctx.status;
         let mut h: u64 = 7;
         let mut mix = |v: f32| h = h.wrapping_mul(31).wrapping_add((v * 300.0) as u64);
@@ -924,7 +1239,7 @@ impl View for MixView {
         h
     }
 
-    fn mouse(&mut self, m: &Mouse, r: R, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+    fn body_mouse(&mut self, m: &Mouse, r: R, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
         self.last_r.set(r);
         match m.ev {
             MouseEv::Down { button, double } => {
@@ -947,6 +1262,16 @@ impl View for MixView {
                         param,
                         on: false,
                     }));
+                }
+                if let Some(MixDrag::Macro { slot, i, .. }) = &self.drag {
+                    let (slot, i) = (*slot, *i);
+                    let n = ctx
+                        .project
+                        .slot(slot)
+                        .and_then(|s| self.macro_value(s))
+                        .map(|(_, n)| n)
+                        .unwrap_or(0.0);
+                    self.set_macro(slot, i, n, crate::ipc::ParamGesture::End, out);
                 }
                 if let Some(MixDrag::Slot { id, from, to, .. }) = self.drag.take() {
                     if from != to {
@@ -1014,7 +1339,7 @@ impl View for MixView {
         }
     }
 
-    fn key(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+    fn body_key(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
         if self.menu.is_some() && k.key == Some(Key::Escape) {
             self.menu = None;
             out.push(Action::Redraw);
@@ -1053,8 +1378,8 @@ impl View for MixView {
                 };
                 // Keep it in sight.
                 let r = self.last_r.get();
-                let (a, _) = Self::area(r, n);
-                let sw = Self::strip_w(r, n);
+                let (a, _) = Self::area(r, n, self.compact());
+                let sw = Self::strip_w(r, n, self.compact());
                 let x = 6.0 + i as f32 * sw;
                 if x - self.scroll < 0.0 {
                     self.scroll = x - 6.0;
@@ -1092,12 +1417,12 @@ impl View for MixView {
         }
     }
 
-    fn hint(&self, _ctx: &Ctx) -> String {
+    fn body_hint(&self, _ctx: &Ctx) -> String {
         "Drag faders and knobs (Shift fine)  ·  double-click a plugin to open it  ·  ? all keys"
             .into()
     }
 
-    fn keys(&self, _ctx: &Ctx) -> Vec<(&'static str, &'static str)> {
+    fn body_keys(&self, _ctx: &Ctx) -> Vec<(&'static str, &'static str)> {
         vec![
             ("Drag, wheel", "Faders and knobs"),
             ("Shift+drag", "Fine"),
@@ -1108,6 +1433,87 @@ impl View for MixView {
             ("Left / Right", "Select a track"),
             ("Delete", "Remove the selected plugin"),
         ]
+    }
+}
+
+impl View for MixView {
+    fn draw(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) {
+        let (hdr, body) = Self::split(r);
+        self.draw_header(c, hdr, ctx);
+        if self.mode == MixMode::Console {
+            self.last_r.set(body);
+            self.console.draw(c, body, ctx);
+        } else {
+            self.body_draw(c, body, ctx);
+        }
+    }
+
+    fn overlay(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) -> Vec<R> {
+        let (_, body) = Self::split(r);
+        if self.mode == MixMode::Console {
+            self.console.overlay(c, body, ctx)
+        } else {
+            self.body_overlay(c, body, ctx)
+        }
+    }
+
+    fn overlay_look(&self, r: R, ctx: &Ctx) -> u64 {
+        let (_, body) = Self::split(r);
+        if self.mode == MixMode::Console {
+            // The needles move on their own: every tick while they do.
+            self.console.overlay_look() ^ self.body_overlay_look(body, ctx)
+        } else {
+            self.body_overlay_look(body, ctx)
+        }
+    }
+
+    fn mouse(&mut self, m: &Mouse, r: R, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+        let (hdr, body) = Self::split(r);
+        if let MouseEv::Down { .. } = m.ev {
+            if hdr.contains(m.x, m.y) {
+                for (mode, br) in Self::mode_buttons(hdr) {
+                    if br.contains(m.x, m.y) && mode != self.mode {
+                        out.push(Action::Ui(UiChange::MixMode(mode)));
+                    }
+                }
+                return true;
+            }
+        }
+        if self.mode == MixMode::Console {
+            self.console.mouse(m, body, ctx, out)
+        } else {
+            self.body_mouse(m, body, ctx, out)
+        }
+    }
+
+    fn key(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+        if k.ch().map(|c| c.to_ascii_lowercase()) == Some('v') && !k.ctrl && !k.alt {
+            out.push(Action::Ui(UiChange::MixMode(self.mode.next(k.shift))));
+            return true;
+        }
+        if self.mode == MixMode::Console {
+            if let Some(Key::Left) | Some(Key::Right) = k.key {
+                let taken = self.body_key(k, ctx, out);
+                if let Some(Action::SelectTrack(Some(id))) = out.last() {
+                    let id = *id;
+                    let r = self.last_r.get();
+                    self.console.reveal(ctx, r, id);
+                }
+                return taken;
+            }
+        }
+        self.body_key(k, ctx, out)
+    }
+
+    fn hint(&self, ctx: &Ctx) -> String {
+        self.body_hint(ctx)
+    }
+
+    fn keys(&self, ctx: &Ctx) -> Vec<(&'static str, &'static str)> {
+        let mut k = self.body_keys(ctx);
+        k.push(("V / Shift+V", "Next look: DEFAULT, COMPACT, CONSOLE"));
+        k.push(("Click a scribble strip", "CONSOLE: that channel wider"));
+        k
     }
 }
 
@@ -1195,8 +1601,8 @@ impl MixView {
         }
         let n = ctx.project.tracks.len();
         // Scroll bar.
-        let (a, content) = Self::area(r, n);
-        if Self::overflow(r, n) && y > a.bottom() - 12.0 && x < a.right() {
+        let (a, content) = Self::area(r, n, self.compact());
+        if Self::overflow(r, n, self.compact()) && y > a.bottom() - 12.0 && x < a.right() {
             let _ = content;
             self.drag = Some(MixDrag::Bar {
                 x0: x,
@@ -1250,6 +1656,31 @@ impl MixView {
                             g.slots.w,
                             SLOT_H - 2.0,
                         );
+                        let fx = !(inst && k == 0);
+                        if fx && rr.w >= 80.0 && Self::macro_rect(rr).grow(2.0).contains(x, y) {
+                            if let Some((i, n)) = self.macro_value(s) {
+                                if let Some(e) = crate::plugins::find(&s.plugin) {
+                                    self.macro_entry.borrow_mut().insert(s.id, e);
+                                }
+                                let id = s.id;
+                                if double {
+                                    let d = crate::plugins::find(&s.plugin)
+                                        .map(|e| e.params[i].to_normalized(e.params[i].default))
+                                        .unwrap_or(n);
+                                    self.set_macro(id, i, d, crate::ipc::ParamGesture::Single, out);
+                                } else {
+                                    self.set_macro(id, i, n, crate::ipc::ParamGesture::Begin, out);
+                                    self.drag = Some(MixDrag::Macro {
+                                        slot: id,
+                                        i,
+                                        y0: y,
+                                        n0: n,
+                                    });
+                                }
+                                out.push(Action::Redraw);
+                                return true;
+                            }
+                        }
                         self.slot_down(
                             m,
                             button,
@@ -1428,6 +1859,26 @@ impl MixView {
             }));
         } else if g.ceiling.contains(x, y) {
             self.knob_down(0, KnobWhat::Ceiling, double, y, ctx, out);
+        } else if g.heat_ab.contains(x, y) {
+            self.console.compare = !self.console.compare;
+            out.push(Action::Send(ToEngine::HeatCompare {
+                on: self.console.compare,
+            }));
+            out.push(Action::Redraw);
+        } else if g.heat.contains(x, y) {
+            if double {
+                let mut h = ms.heat;
+                h.amount = 0.0;
+                out.push(Action::Op(Op::SetMaster {
+                    field: MasterField::Heat(h),
+                }));
+            } else {
+                self.drag = Some(MixDrag::Heat {
+                    y0: y,
+                    v0: ms.heat.amount,
+                });
+                out.push(Action::Redraw);
+            }
         } else if g.fader.grow(6.0).contains(x, y) {
             if double {
                 out.push(Action::Op(Op::SetMaster {
@@ -1521,9 +1972,21 @@ impl MixView {
                 self.drag = Some(MixDrag::Slot { id, from, to, y0 });
                 out.push(Action::Redraw);
             }
+            MixDrag::Macro { slot, i, y0, n0 } => {
+                let n = n0 + (y0 - m.y) * 0.005 * fine;
+                self.set_macro(slot, i, n, crate::ipc::ParamGesture::Drag, out);
+                out.push(Action::Redraw);
+            }
+            MixDrag::Heat { y0, v0 } => {
+                let mut h = ctx.project.master.heat;
+                h.amount = (v0 + (y0 - m.y) * 0.004 * fine).clamp(0.0, 1.0);
+                out.push(Action::Op(Op::SetMaster {
+                    field: MasterField::Heat(h),
+                }));
+            }
             MixDrag::Bar { x0, s0 } => {
                 let n = ctx.project.tracks.len();
-                let (a, content) = Self::area(r, n);
+                let (a, content) = Self::area(r, n, self.compact());
                 self.scroll =
                     (s0 + (m.x - x0) * content / a.w.max(1.0)).clamp(0.0, (content - a.w).max(0.0));
                 out.push(Action::Redraw);
@@ -1575,11 +2038,11 @@ mod tests {
     fn a_strip_fits_a_small_laptop() {
         // 768 high, minus the top bar and the status line.
         let r = R::new(0.0, 50.0, 1366.0, 768.0 - 72.0);
-        let g = strip_geo(6.0, MixView::strip_w(r, 12), r);
-        assert_eq!(MixView::strip_w(r, 12), 106.0);
+        let g = strip_geo(6.0, MixView::strip_w(r, 12, false), r);
+        assert_eq!(MixView::strip_w(r, 12, false), 106.0);
         // Eight tracks at 1920 fill the width.
         let wide = R::new(0.0, 50.0, 1920.0, 1008.0);
-        let sw = MixView::strip_w(wide, 8);
+        let sw = MixView::strip_w(wide, 8, false);
         assert!(sw * 8.0 + MASTER_W + 8.0 > 1920.0 - 90.0, "{sw}");
         assert!(g.fader.h >= 150.0, "fader {}", g.fader.h);
         assert!(g.pan.bottom() <= g.fader.y);
@@ -1589,7 +2052,7 @@ mod tests {
         assert!(m.fader.h >= 150.0, "master fader {}", m.fader.h);
         assert!(m.db.bottom() <= m.export.y);
         // Eleven strips need a scroll at 1366 but not at 1920 wide.
-        assert!(MixView::overflow(r, 12));
-        assert!(!MixView::overflow(R::new(0.0, 0.0, 1920.0, 1000.0), 8));
+        assert!(MixView::overflow(r, 12, false));
+        assert!(!MixView::overflow(R::new(0.0, 0.0, 1920.0, 1000.0), 8, false));
     }
 }

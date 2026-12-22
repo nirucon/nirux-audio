@@ -104,6 +104,14 @@ pub fn draw(wood: Wood, slug: &str, right: bool, scale: f32, w: u32, h: u32) -> 
     let s = scale.max(0.1);
     let mut c = Canvas::new(&mut pm, s, &mut fonts);
     let r = R::new(0.0, 0.0, w as f32 / s, h as f32 / s);
+    paint(&mut c, r, wood, slug, right);
+    drop(c);
+    Some(pm)
+}
+
+/// Paint a cheek (or any wooden piece: a desk's frame, an armrest) into
+/// `r` of a canvas; the grain comes from `slug`.
+pub fn paint(c: &mut Canvas, r: R, wood: Wood, slug: &str, right: bool) {
     let (top, bottom, dark, light, knot) = wood.colours();
     c.gradient(r, 0.0, top, bottom);
     // Grain: long wavy lines, a deterministic pattern from the seed.
@@ -167,7 +175,6 @@ pub fn draw(wood: Wood, slug: &str, right: bool, scale: f32, w: u32, h: u32) -> 
             );
         }
     }
-    Some(pm)
 }
 
 /// Both cheeks as BGRX bytes (X11 order), kept for a size and scale.
