@@ -539,7 +539,10 @@ impl App {
         match slot.kind {
             Kind::View(v) => vec![(v, R::new(0.0, DOCK, wd, (ht - DOCK).max(0.0)))],
             Kind::Main => {
-                let area = R::new(0.0, TOP, wd, (ht - TOP - STATUS).max(0.0));
+                let full = R::new(0.0, TOP, wd, (ht - TOP - STATUS).max(0.0));
+                // The FX panel docks at the left: the views beside it.
+                let push = self.panels.docked_left(full);
+                let area = R::new(push, full.y, (wd - push).max(0.0), full.h);
                 let Some(v) = self.main_view else {
                     return Vec::new();
                 };
@@ -548,8 +551,11 @@ impl App {
                     let eh = (area.h * share).round();
                     let rh = area.h - eh - DIVIDER;
                     vec![
-                        (ViewId::Record, R::new(0.0, area.y, wd, rh)),
-                        (ViewId::Edit, R::new(0.0, area.y + rh + DIVIDER, wd, eh)),
+                        (ViewId::Record, R::new(area.x, area.y, area.w, rh)),
+                        (
+                            ViewId::Edit,
+                            R::new(area.x, area.y + rh + DIVIDER, area.w, eh),
+                        ),
                     ]
                 } else {
                     vec![(v, area)]
@@ -571,7 +577,7 @@ impl App {
         }
         let regs = self.regions(&self.slots[0], size);
         regs.first()
-            .map(|(_, r)| R::new(0.0, r.bottom(), size.0, DIVIDER))
+            .map(|(_, r)| R::new(r.x, r.bottom(), r.w, DIVIDER))
     }
 
     fn panel_rect(&self, size: (f32, f32)) -> R {

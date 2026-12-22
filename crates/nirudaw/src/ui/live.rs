@@ -1307,14 +1307,14 @@ impl View for LiveView {
     }
 
     fn hint(&self, _ctx: &Ctx) -> String {
-        "Space play  ·  Right next part  ·  Shift+Right next song  ·  1-9 part  ·  H hold  ·  R record  ·  G good moment  ·  S setlist  ·  V big  ·  right click a part: morph  ·  ? all keys".into()
+        "Space play  ·  Right next part  ·  1-9 part  ·  H hold  ·  R record  ·  G good moment  ·  S setlist  ·  V big  ·  ? all keys".into()
     }
 
     fn keys(&self, _ctx: &Ctx) -> Vec<(&'static str, &'static str)> {
         vec![
             ("1 to 9", "That part"),
             ("Click a tile", "That part"),
-            ("Ctrl+Escape", "Panic: all notes off"),
+            ("Right click a tile", "Its morph-in time (0 to 16 bars)"),
             ("FCB1010 pedal 9", "Panic (19 outside Live)"),
             ("FCB1010 PC 18, 19", "Previous, next song"),
             ("FCB1010 pedal 7", "A good-moment marker"),

@@ -5589,7 +5589,7 @@ mod tests {
             &fx.ctx(),
             &mut out,
         );
-        let at = v.menu.as_ref().expect("the track menu").at;
+        let at = v.track_menu_rect().expect("the track menu");
         let _ = w::take_on_top();
         v.draw(&mut c, r, &fx.ctx());
         let tops = w::take_on_top();

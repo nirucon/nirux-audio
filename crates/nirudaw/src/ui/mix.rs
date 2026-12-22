@@ -673,11 +673,11 @@ impl MixView {
         c.rrect_stroke(a, 3.0, Rgb::BLACK, 0.5, 1.0);
         let col = w::track_color(t.color, pal);
         c.rrect(R::new(a.x + 3.0, a.y + 3.0, a.w - 6.0, 3.0), 1.5, col, 1.0);
-        let bus = t.kind == TrackKind::Bus && a.w >= 70.0;
-        let inset = if bus { 28.0 } else { 3.0 };
+        // A bus: its tag under the name, so a narrow strip keeps the name.
+        let bus = t.kind == TrackKind::Bus;
         w::text_in(
             c,
-            R::new(a.x + inset, a.y + 7.0, a.w - 2.0 * inset, 13.0),
+            R::new(a.x + 3.0, a.y + 7.0, a.w - 6.0, 13.0),
             Face::Sans,
             8.5,
             Align::Center,
@@ -686,7 +686,7 @@ impl MixView {
             &w::track_name(t),
         );
         if bus {
-            w::bus_tag(c, a.x + 4.0, a.y + 13.5, pal, false);
+            w::bus_tag(c, a.x + 4.0, a.y + 28.0, pal, false);
         }
         let fh = matches!(&self.drag, Some(MixDrag::Fader { track, .. }) if *track == t.id);
         w::fader(c, g.fader, t.volume_db, pal, fh);

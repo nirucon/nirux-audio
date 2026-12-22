@@ -228,6 +228,8 @@ impl TrackMenu {
 
     pub fn draw(&self, c: &mut Canvas, pal: &Palette) {
         let r = self.at;
+        // Moving parts (playhead, meters) never paint over the menu.
+        super::widgets::on_top(r.grow(3.0));
         c.rrect(r.grow(2.0), 5.0, Rgb::BLACK, 0.45);
         c.rrect(r, 4.0, pal.chassis_hi, 1.0);
         c.rrect_stroke(r, 4.0, pal.edge, 1.0, 1.0);

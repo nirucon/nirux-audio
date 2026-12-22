@@ -553,6 +553,18 @@ impl Panels {
         self.settled = settled;
     }
 
+    /// The width the open FX panel takes at the left of `area`: the views
+    /// move over beside it (a toolbar is never hidden under it). Narrow
+    /// windows keep the panel on top of the view.
+    pub fn docked_left(&self, area: R) -> f32 {
+        match self.open {
+            Some(PanelKind::Chain { .. }) if area.w >= 900.0 && !self.modal() => {
+                (self.rect(area).right() - area.x).max(0.0)
+            }
+            _ => 0.0,
+        }
+    }
+
     /// Where the panel is when `shown` (0..1) of it is in the view.
     fn rect_at(&self, area: R, shown: f32) -> R {
         if self.modal() {
@@ -4564,6 +4576,20 @@ pub fn moments(p: &crate::model::Project) -> Vec<crate::model::Marker> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_fx_panel_docks_beside_the_views_on_wide_windows() {
+        let mut p = Panels::new();
+        let wide = R::new(0.0, 40.0, 1280.0, 600.0);
+        assert_eq!(p.docked_left(wide), 0.0);
+        p.show(PanelKind::Chain { track: 1 }, false);
+        std::thread::sleep(std::time::Duration::from_millis(SLIDE_MS as u64 + 20));
+        assert_eq!(p.docked_left(wide), 300.0);
+        assert_eq!(p.docked_left(R::new(0.0, 40.0, 800.0, 600.0)), 0.0);
+        p.show(PanelKind::Settings, false);
+        std::thread::sleep(std::time::Duration::from_millis(SLIDE_MS as u64 + 20));
+        assert_eq!(p.docked_left(wide), 0.0, "right panels stay on top");
+    }
 
     #[test]
     fn known_controllers_are_named() {

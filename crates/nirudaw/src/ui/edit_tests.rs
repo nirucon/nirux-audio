@@ -2329,3 +2329,19 @@ fn live_without_parts_shows_the_song_and_how_to_make_parts() {
     assert!(LiveView::empty_stage(&fx2.ctx()).is_none());
     let _ = std::fs::remove_dir_all(d);
 }
+
+#[test]
+fn f_follows_and_shift_f_is_left_for_the_fx_panel() {
+    let d = tmpdir("shiftf");
+    let fx = demo(&d);
+    let mut v = view(&fx);
+    let was = v.follow;
+    let mut out = Vec::new();
+    assert!(
+        !v.key(&kshift(text("F")), &fx.ctx(), &mut out),
+        "Shift+F must reach the FX panel"
+    );
+    assert_eq!(v.follow, was);
+    assert!(v.key(&text("f"), &fx.ctx(), &mut out));
+    assert_eq!(v.follow, !was);
+}

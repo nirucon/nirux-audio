@@ -2585,7 +2585,8 @@ impl EditView {
                 }
                 true
             }
-            Some('f') => {
+            // Shift+F stays the FX panel (a key of every view).
+            Some('f') if !k.shift => {
                 self.follow = !self.follow;
                 true
             }
