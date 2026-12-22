@@ -398,7 +398,7 @@ pub fn target_name(t: &Track, target: &Target, p: &Project) -> String {
                 .sends
                 .get(*i)
                 .and_then(|s| p.track(s.to))
-                .map(|b| b.name.clone())
+                .map(|b| w::track_name(b))
                 .unwrap_or_else(|| format!("{}", i + 1));
             format!("SEND {to}")
         }
@@ -1424,11 +1424,11 @@ impl RecordView {
                 );
             }
         } else {
-            let kind = match t.kind {
-                TrackKind::Instrument => "",
-                TrackKind::Audio => "",
-                TrackKind::Bus => "BUS  ",
-            };
+            // The name as given; a bus says so with a tag, as in Mix.
+            let name = w::track_name(t);
+            let bus = t.kind == TrackKind::Bus;
+            let room = if bus { name_r.w - 34.0 } else { name_r.w };
+            let shown = w::fit(c, Face::Sans, 11.5, room, &name);
             w::text_in(
                 c,
                 name_r,
@@ -1437,8 +1437,12 @@ impl RecordView {
                 Align::Left,
                 if sel { pal.accent } else { pal.text },
                 1.0,
-                &format!("{kind}{}", t.name),
+                &shown,
             );
+            if bus {
+                let tw = c.text_width(Face::Sans, 11.5, &shown, 0.0);
+                w::bus_tag(c, name_r.x + tw + 6.0, name_r.cy(), pal, false);
+            }
         }
         let b = self.header_buttons(g, row);
         let hov = |r: R| self.tip.as_ref().is_some_and(|(_, tr)| *tr == r);
@@ -1573,7 +1577,7 @@ impl RecordView {
         let badge_w = if takes > 1 { 34.0 } else { 0.0 };
         if vr.w > 14.0 {
             let nm = if clip.name.is_empty() {
-                t.name.clone()
+                w::track_name(t)
             } else {
                 clip.name.clone()
             };

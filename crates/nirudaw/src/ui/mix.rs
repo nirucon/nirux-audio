@@ -642,16 +642,21 @@ impl MixView {
         c.rrect_stroke(a, 3.0, Rgb::BLACK, 0.5, 1.0);
         let col = w::track_color(t.color, pal);
         c.rrect(R::new(a.x + 3.0, a.y + 3.0, a.w - 6.0, 3.0), 1.5, col, 1.0);
+        let bus = t.kind == TrackKind::Bus && a.w >= 70.0;
+        let inset = if bus { 28.0 } else { 3.0 };
         w::text_in(
             c,
-            R::new(a.x + 3.0, a.y + 7.0, a.w - 6.0, 13.0),
+            R::new(a.x + inset, a.y + 7.0, a.w - 2.0 * inset, 13.0),
             Face::Sans,
             8.5,
             Align::Center,
             if sel { pal.accent } else { pal.text },
             1.0,
-            &t.name,
+            &w::track_name(t),
         );
+        if bus {
+            w::bus_tag(c, a.x + 4.0, a.y + 13.5, pal, false);
+        }
         let fh = matches!(&self.drag, Some(MixDrag::Fader { track, .. }) if *track == t.id);
         w::fader(c, g.fader, t.volume_db, pal, fh);
         w::meter(c, g.meter, &[0.0, 0.0], &[], pal);
@@ -699,16 +704,26 @@ impl MixView {
             col,
             1.0,
         );
+        let bus = t.kind == TrackKind::Bus;
+        let inset = if bus { 34.0 } else { 6.0 };
         w::text_in(
             c,
-            R::new(g.name.x + 6.0, g.name.y + 8.0, g.name.w - 12.0, 14.0),
+            R::new(
+                g.name.x + inset,
+                g.name.y + 8.0,
+                g.name.w - 2.0 * inset,
+                14.0,
+            ),
             Face::Sans,
             10.0,
             Align::Center,
             if sel { pal.accent } else { pal.text },
             1.0,
-            &t.name,
+            &w::track_name(t),
         );
+        if bus {
+            w::bus_tag(c, g.name.x + 6.0, g.name.y + 15.0, pal, false);
+        }
         // Trim.
         let kn = |db: f32| (db + 24.0) / 48.0;
         w::small_knob(
@@ -813,7 +828,7 @@ impl MixView {
                 let to = ctx
                     .project
                     .track(s.to)
-                    .map(|b| b.name.clone())
+                    .map(|b| w::track_name(b))
                     .unwrap_or_else(|| "?".into());
                 w::small_knob(
                     c,
@@ -1822,7 +1837,7 @@ impl MixView {
                                 && b.id != id
                                 && !t.sends.iter().any(|s| s.to == b.id)
                         })
-                        .map(|b| (b.name.clone(), b.id))
+                        .map(|b| (w::track_name(b), b.id))
                         .collect();
                     if items.is_empty() {
                         out.push(Action::Say("no bus to send to: Ctrl+B adds one".into()));
