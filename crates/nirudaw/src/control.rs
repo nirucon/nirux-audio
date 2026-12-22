@@ -5301,6 +5301,8 @@ fn midi_cmd(track: Option<u32>, data: [u8; 3]) -> Cmd {
         Some(t) if t > 0 => Cmd::MidiTo(t, data),
         _ => Cmd::Midi(data),
     }
+}
+
 /// Render clip effect `fx` over an audio take (`frames` from its `src`)
 /// into a new file in the project's media folder: its name and frames.
 fn render_clip_fx(
