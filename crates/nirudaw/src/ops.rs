@@ -25,6 +25,8 @@ pub enum TrackField {
     Height(u16),
     /// Frozen (rendered to an audio track) or thawed.
     Frozen(Option<crate::model::Frozen>),
+    /// The Edit view's drum grid settings (NOTES/HITS, row names).
+    Drum(crate::model::DrumView),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -239,6 +241,7 @@ impl Op {
                 TrackField::Solo(_) => "Solo".into(),
                 TrackField::Frozen(Some(_)) => "Freeze".into(),
                 TrackField::Frozen(None) => "Unfreeze".into(),
+                TrackField::Drum(_) => "Drum grid".into(),
                 _ => "Track setting".into(),
             },
             Op::AddSlot { plugin, .. } => format!("Add {}", plugin.to_uppercase()),
@@ -481,6 +484,7 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
                 TrackField::Output(v) => t.output = v,
                 TrackField::Height(v) => t.height = v.clamp(24, 400),
                 TrackField::Frozen(v) => t.frozen = v,
+                TrackField::Drum(v) => t.drum = v,
             }
             if matches!(field, TrackField::Output(_)) && has_cycle(p) {
                 return Err("that would make a loop of busses".into());

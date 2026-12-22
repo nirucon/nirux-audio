@@ -1724,3 +1724,150 @@ fn versions_restore_and_the_history_jumps() {
     c.send(ToEngine::Bye { quit: true });
     assert_eq!(e.wait_exit(10), Some(0));
 }
+
+/// A short noise burst (a snare: lower and longer; a hat: bright and
+/// short) as a 16-bit mono WAV.
+fn write_noise(path: &Path, secs: f32, decay: f32, bright: bool) {
+    let rate = 44_100u32;
+    let n = (rate as f32 * secs) as usize;
+    let mut data = Vec::with_capacity(n * 2);
+    let mut seed: u32 = 0x1234_5678;
+    let mut prev = 0.0f32;
+    for i in 0..n {
+        let t = i as f32 / rate as f32;
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let w = (seed >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0;
+        // Bright: the difference of two samples (a high pass).
+        let s = if bright { (w - prev) * 0.5 } else { w };
+        prev = w;
+        let v = s * (-t / decay).exp() * 0.8;
+        data.extend_from_slice(&((v * 32767.0) as i16).to_le_bytes());
+    }
+    let mut w = Vec::new();
+    w.extend_from_slice(b"RIFF");
+    w.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+    w.extend_from_slice(b"WAVEfmt ");
+    w.extend_from_slice(&16u32.to_le_bytes());
+    w.extend_from_slice(&1u16.to_le_bytes());
+    w.extend_from_slice(&1u16.to_le_bytes());
+    w.extend_from_slice(&rate.to_le_bytes());
+    w.extend_from_slice(&(rate * 2).to_le_bytes());
+    w.extend_from_slice(&2u16.to_le_bytes());
+    w.extend_from_slice(&16u16.to_le_bytes());
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    w.extend_from_slice(&data);
+    std::fs::write(path, w).unwrap();
+}
+
+/// Drum mode's REAPER workflow: one NIRUSAMPLE per drum (kick, snare,
+/// hat, each its own sample, trigger Drum) with a clip of hits each, as
+/// ALL DRUMS writes them (one grid long, key C4). Played: every track's
+/// meter moves.
+#[test]
+fn three_nirusample_drum_tracks_with_hits_all_sound() {
+    let mut e = Engine::start("drum-hits", &[("NIRUIO_TEST_INPUT", "silence")]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "DRUMS".into(),
+        template: Template::Empty,
+    });
+    let (mut p, _) = c.project();
+    let mut ids = Vec::new();
+    for (name, hits) in [
+        ("KICK", vec![0.0, 1.0, 2.0, 3.0]),
+        ("SNARE", vec![1.0, 3.0]),
+        ("HAT", vec![0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5]),
+    ] {
+        let wav = e.root.join(format!("{name}.wav"));
+        match name {
+            "KICK" => write_kick(&wav, 0.25),
+            "SNARE" => write_noise(&wav, 0.25, 0.06, false),
+            _ => write_noise(&wav, 0.08, 0.02, true),
+        }
+        let op = c.op(Op::AddTrack {
+            kind: TrackKind::Instrument,
+            name: name.into(),
+            plugin: Some("nirusample".into()),
+            index: None,
+        });
+        follow(&mut p, &op);
+        let id = track(&p, name);
+        let slot = p.track(id).unwrap().instrument.clone().unwrap();
+        c.send(ToEngine::Preset {
+            slot: slot.id,
+            name: "Init".into(),
+        });
+        let op = c.applied();
+        follow(&mut p, &op);
+        let mut st = String::new();
+        for l in p.slot(slot.id).unwrap().state.lines() {
+            if l.starts_with("string.sample =") {
+                st.push_str(&format!("string.sample = \"{}\"", wav.display()));
+            } else if l.starts_with("trigger =") {
+                continue;
+            } else {
+                st.push_str(l);
+            }
+            st.push('\n');
+            if l == "[params]" {
+                st.push_str("trigger = \"Drum\"\n");
+            }
+        }
+        assert!(st.contains("trigger = \"Drum\"") && st.contains(&format!("{name}.wav")));
+        let op = c.op(Op::SetSlotState {
+            id: slot.id,
+            state: st,
+        });
+        follow(&mut p, &op);
+        assert!(p.track(id).unwrap().hits(), "{name}: drum mode by itself");
+        // Eight bars of the pattern (the hits: one 16th long, key C4).
+        let notes: Vec<Note> = (0..8)
+            .flat_map(|bar| {
+                hits.iter()
+                    .map(move |b| Note(bar as f64 * 4.0 + b, 0.25, 60, 110, 0))
+            })
+            .collect();
+        let op = c.op(Op::AddClip {
+            track: id,
+            clip: Clip {
+                id: 0,
+                start: 0.0,
+                name: String::new(),
+                mute: false,
+                take: 0,
+                data: ClipData::Midi {
+                    looped: None,
+                    len: 32.0,
+                    takes: vec![MidiTake { notes, cc: vec![] }],
+                },
+            },
+        });
+        follow(&mut p, &op);
+        ids.push((name, id));
+    }
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Play,
+    });
+    let t = Instant::now();
+    let mut best = [0.0f32; 3];
+    while t.elapsed() < Duration::from_secs(12) && best.iter().any(|&b| b < 0.05) {
+        let st = c.status();
+        for (i, (_, id)) in ids.iter().enumerate() {
+            if let Some(m) = st.meters.iter().find(|m| m.id == *id) {
+                best[i] = best[i].max(m.l.max(m.r));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Stop,
+    });
+    eprintln!("drum meters {ids:?}: {best:?}");
+    for (i, (name, _)) in ids.iter().enumerate() {
+        assert!(best[i] > 0.01, "{name} is silent: {best:?}");
+    }
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+}

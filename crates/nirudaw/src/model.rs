@@ -435,6 +435,65 @@ pub struct Track {
     /// Frozen: its render plays on an audio track, its plugins sleep.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frozen: Option<Frozen>,
+    /// How the Edit view shows its notes: as notes or as drum hits.
+    #[serde(default, skip_serializing_if = "DrumView::is_default")]
+    pub drum: DrumView,
+}
+
+/// NOTES (a piano roll) or HITS (a drum grid) in the Edit view; AUTO is
+/// HITS for the drum machines and for NIRUSAMPLE in Slice mode or with
+/// the Drum trigger.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HitsMode {
+    #[default]
+    Auto,
+    Notes,
+    Hits,
+}
+
+/// A track's drum grid settings.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DrumView {
+    #[serde(default)]
+    pub mode: HitsMode,
+    /// Only the rows that have hits.
+    #[serde(default)]
+    pub only_used: bool,
+    /// Row names the user gave (MIDI key: name).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub names: std::collections::BTreeMap<u8, String>,
+}
+
+impl DrumView {
+    pub fn is_default(&self) -> bool {
+        *self == DrumView::default()
+    }
+}
+
+/// The drum machines among the instruments (their notes are hits).
+pub const DRUM_PLUGINS: &[&str] = &["nirupulse", "nirudrums", "nirubeat"];
+
+/// A `[params]` value of a plugin state text (`key = "Text"` or a number),
+/// without the quotes.
+pub fn state_param<'a>(state: &'a str, key: &str) -> Option<&'a str> {
+    let mut in_params = false;
+    for l in state.lines() {
+        let l = l.trim();
+        if l.starts_with('[') {
+            in_params = l == "[params]";
+            continue;
+        }
+        if !in_params {
+            continue;
+        }
+        if let Some((k, v)) = l.split_once('=') {
+            if k.trim() == key {
+                return Some(v.trim().trim_matches('"'));
+            }
+        }
+    }
+    None
 }
 
 fn default_height() -> u16 {
@@ -465,7 +524,30 @@ impl Track {
             automation: Vec::new(),
             height: default_height(),
             frozen: None,
+            drum: DrumView::default(),
         }
+    }
+
+    /// Whether the Edit view shows this track's notes as drum hits.
+    pub fn hits(&self) -> bool {
+        match self.drum.mode {
+            HitsMode::Hits => true,
+            HitsMode::Notes => false,
+            HitsMode::Auto => self.auto_hits(),
+        }
+    }
+
+    /// AUTO: the drum machines, and NIRUSAMPLE slicing or playing drums.
+    pub fn auto_hits(&self) -> bool {
+        let Some(s) = self.instrument.as_ref() else {
+            return false;
+        };
+        if DRUM_PLUGINS.contains(&s.plugin.as_str()) {
+            return true;
+        }
+        s.plugin == "nirusample"
+            && (state_param(&s.state, "mode") == Some("Slice")
+                || state_param(&s.state, "trigger") == Some("Drum"))
     }
 
     /// Every slot of the track: the instrument first, then the effects.

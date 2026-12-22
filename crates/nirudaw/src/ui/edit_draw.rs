@@ -224,6 +224,8 @@ impl EditView {
         self.draw_ruler(c, ctx, &clip);
         if g.audio {
             self.draw_audio(c, ctx, &clip);
+        } else if g.hits {
+            self.draw_drum(c, ctx, &clip);
         } else {
             self.draw_keys(c, ctx);
             self.draw_roll(c, ctx, &clip);
@@ -283,6 +285,12 @@ impl EditView {
                 format!("FADE OUT {}", self.fade_text(ctx, clip, false)),
                 false,
             ),
+            Hw::Hits => ("HITS".into(), self.geo.hits),
+            Hw::Used => (
+                "USED ROWS".into(),
+                self.track(ctx).is_some_and(|t| t.drum.only_used),
+            ),
+            Hw::Kit => ("ALL DRUMS".into(), self.kit),
         }
     }
 

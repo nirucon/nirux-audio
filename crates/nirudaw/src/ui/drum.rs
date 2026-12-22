@@ -1,0 +1,914 @@
+//! Drum mode of the Edit view (HITS): the notes of a drum track as hits
+//! on named rows, one grid long each, drawn as diamonds shaded by their
+//! velocity. A click draws or deletes a hit, a drag along a row draws (or
+//! deletes) a run, Alt+click accents. ALL DRUMS shows every HITS track in
+//! one grid, a row per track and key (one NIRUSAMPLE per drum, as in
+//! REAPER), and a gesture there is one undo step over all their clips.
+//!
+//! The hits stay real notes (`Note`, one grid long): exports and the
+//! REAPER project see notes. A track is in HITS when its `DrumView` says
+//! so, or by itself for the drum machines and NIRUSAMPLE slices or drums
+//! (`Track::hits`).
+use super::edit::{key_name, snap_beat, track_color, Drag, EditView};
+use super::edit_draw::{cut, fast_rect, grid_lines, note_color};
+use super::view::{Action, Ctx, Mouse, MouseEv};
+use crate::model::{
+    clip_end, state_param, Clip, ClipData, DrumView, HitsMode, MidiTake, Note, Track, TrackKind,
+};
+use crate::ops::{Op, TrackField};
+use niruaudio::gui::canvas::{Align, Canvas, Face, R};
+use niruaudio::gui::keys::{Key, KeyEvent};
+use niruaudio::gui::textfield::TextEdit;
+use niruaudio::gui::theme::Rgb;
+
+/// A plain hit's velocity and an accent's.
+pub const HIT_VEL: u8 = 100;
+pub const ACCENT_VEL: u8 = 127;
+/// Velocities from this up are drawn as accents.
+pub const ACCENT_FROM: u8 = 120;
+/// NIRUSAMPLE's first slice key (C1).
+const SLICE_KEY: u8 = 24;
+/// Row heights (logical pixels).
+const ROW_MIN: f32 = 18.0;
+const ROW_MAX: f32 = 30.0;
+
+/// One row of the drum grid: a key of a track, written in one clip.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrumRow {
+    pub track: u32,
+    /// The clip the row writes in (None: the track has none there yet;
+    /// the first hit makes one).
+    pub clip: Option<u32>,
+    pub key: u8,
+    pub name: String,
+    pub color: u8,
+}
+
+/// Drum edits sent and not back from the engine yet.
+#[derive(Clone, Debug)]
+pub(super) struct DrumPending {
+    version: u64,
+    /// The project's clips when the edit was sent (by id).
+    bases: Vec<Clip>,
+    /// How many clips the project had (a new clip arrives).
+    count: usize,
+    clips: Vec<(u32, Clip)>,
+}
+
+fn clip_count(ctx: &Ctx) -> usize {
+    ctx.project.tracks.iter().map(|t| t.clips.len()).sum()
+}
+
+/// A track's row names: the user's, the instrument's pads, the slices.
+fn row_name(t: &Track, key: u8) -> String {
+    if let Some(n) = t.drum.names.get(&key) {
+        return n.clone();
+    }
+    let entry = t
+        .instrument
+        .as_ref()
+        .and_then(|s| crate::plugins::find(&s.plugin));
+    if let Some(n) = entry.and_then(|e| e.note_names.iter().find(|(k, _)| *k == key)) {
+        // "36 Kick" (NIRUDRUMS writes the key first): the name.
+        let name = n.1.trim_start_matches(|c: char| c.is_ascii_digit()).trim();
+        return if name.is_empty() { n.1 } else { name }.to_uppercase();
+    }
+    if slices(t).is_some() && key >= SLICE_KEY {
+        return format!("SLICE {}", key - SLICE_KEY + 1);
+    }
+    key_name(key)
+}
+
+/// NIRUSAMPLE in Slice mode: its number of slices.
+fn slices(t: &Track) -> Option<u8> {
+    let s = t.instrument.as_ref().filter(|s| s.plugin == "nirusample")?;
+    if state_param(&s.state, "mode") != Some("Slice") {
+        return None;
+    }
+    Some(
+        state_param(&s.state, "slices")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(16u8)
+            .min(64),
+    )
+}
+
+/// The rows a track offers when every row shows: its pads, its slices,
+/// or two octaves of pads from C2.
+fn candidate_keys(t: &Track) -> Vec<u8> {
+    let entry = t
+        .instrument
+        .as_ref()
+        .and_then(|s| crate::plugins::find(&s.plugin));
+    if let Some(e) = entry.filter(|e| !e.note_names.is_empty()) {
+        return e.note_names.iter().map(|n| n.0).collect();
+    }
+    if let Some(n) = slices(t) {
+        return (0..n).map(|i| SLICE_KEY + i).collect();
+    }
+    (36..=51).collect()
+}
+
+/// The key a hit of a one-sound track goes to with no notes yet: a drum
+/// machine's first pad, else C4 (NIRUSAMPLE's Drum trigger plays its own
+/// pitch on any key).
+fn default_key(t: &Track) -> u8 {
+    if t.auto_hits() && slices(t).is_none() {
+        let k = candidate_keys(t);
+        if t.instrument
+            .as_ref()
+            .is_some_and(|s| crate::model::DRUM_PLUGINS.contains(&s.plugin.as_str()))
+        {
+            return k.first().copied().unwrap_or(36);
+        }
+    }
+    60
+}
+
+fn used_keys(c: Option<&Clip>) -> Vec<u8> {
+    let mut v: Vec<u8> = c
+        .and_then(|c| c.midi())
+        .map(|t| t.notes.iter().map(|n| n.2).collect())
+        .unwrap_or_default();
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
+/// The clip length grows to the bar line after its last hit.
+fn grow(c: &mut Clip, ctx: &Ctx) {
+    let start = c.start;
+    if let ClipData::Midi { len, takes, looped } = &mut c.data {
+        let take = c.take.min(takes.len().saturating_sub(1));
+        let end = takes
+            .get(take)
+            .map(|t| t.notes.iter().fold(0.0f64, |a, n| a.max(n.end())))
+            .unwrap_or(0.0);
+        if looped.is_none() && end > *len + 1e-9 {
+            *len = ctx.tm.next_bar_line(start + end) - start;
+        }
+    }
+}
+
+impl EditView {
+    /// The shown clip is MIDI on a track in HITS.
+    pub(super) fn hits_on(&self, ctx: &Ctx) -> bool {
+        self.clip(ctx).is_some_and(|c| c.is_midi()) && self.track(ctx).is_some_and(|t| t.hits())
+    }
+
+    /// NOTES or HITS for the shown track (Shift+D): one undo step.
+    pub(super) fn toggle_hits(&mut self, ctx: &Ctx, out: &mut Vec<Action>) {
+        let Some(t) = self.track(ctx) else {
+            return;
+        };
+        let on = !t.hits();
+        let mut d = t.drum.clone();
+        d.mode = if on == t.auto_hits() {
+            HitsMode::Auto
+        } else if on {
+            HitsMode::Hits
+        } else {
+            HitsMode::Notes
+        };
+        self.set_drum(t.id, d, ctx, out);
+        out.push(Action::Say(
+            if on {
+                "Drum hits (Shift+D: notes)"
+            } else {
+                "Notes (Shift+D: drum hits)"
+            }
+            .into(),
+        ));
+    }
+
+    /// Only the rows with hits, or every row.
+    pub(super) fn toggle_used_rows(&mut self, ctx: &Ctx, out: &mut Vec<Action>) {
+        if let Some(t) = self.track(ctx) {
+            let mut d = t.drum.clone();
+            d.only_used = !d.only_used;
+            self.set_drum(t.id, d, ctx, out);
+        }
+    }
+
+    fn set_drum(&mut self, id: u32, d: DrumView, _ctx: &Ctx, out: &mut Vec<Action>) {
+        self.drum_scroll = 0.0;
+        out.push(Action::Op(Op::SetTrack {
+            id,
+            field: TrackField::Drum(d),
+        }));
+        out.push(Action::Redraw);
+    }
+
+    /// The clip a row reads and writes: the gesture's copy, a sent edit,
+    /// the shown clip, the project's.
+    fn row_clip(&self, ctx: &Ctx, track: u32, id: Option<u32>) -> Option<Clip> {
+        let wanted =
+            |t: u32, c: &Clip| t == track && (Some(c.id) == id || (id.is_none() && c.id == 0));
+        if let Some((_, c)) = self.drum_work.iter().find(|(t, c)| wanted(*t, c)) {
+            return Some(c.clone());
+        }
+        if let Some(p) = &self.drum_pending {
+            if let Some((_, c)) = p.clips.iter().find(|(t, c)| wanted(*t, c)) {
+                return Some(c.clone());
+            }
+        }
+        let id = id?;
+        if Some(id) == ctx.ui.edit_clip {
+            return self.clip(ctx).cloned();
+        }
+        ctx.project.find_clip(id).map(|(_, c)| c.as_ref().clone())
+    }
+
+    /// A drum edit came back (or something else changed the clips).
+    pub(super) fn drum_sync(&mut self, ctx: &Ctx) {
+        let Some(p) = &self.drum_pending else {
+            return;
+        };
+        let changed = p.bases.iter().any(|b| {
+            ctx.project
+                .find_clip(b.id)
+                .is_none_or(|(_, c)| c.as_ref() != b)
+        });
+        if changed || clip_count(ctx) != p.count || ctx.version > p.version + 90 {
+            self.drum_pending = None;
+        }
+    }
+
+    /// The rows of the grid, top down.
+    pub fn drum_rows(&self, ctx: &Ctx) -> Vec<DrumRow> {
+        let Some(me) = self.track(ctx) else {
+            return Vec::new();
+        };
+        let Some(shown) = self.clip(ctx) else {
+            return Vec::new();
+        };
+        let mut rows = Vec::new();
+        if !self.kit {
+            let c = self.row_clip(ctx, me.id, Some(shown.id));
+            let used = used_keys(c.as_ref());
+            let mut keys = if me.drum.only_used && !used.is_empty() {
+                used
+            } else {
+                let mut k = candidate_keys(me);
+                k.extend(used);
+                k
+            };
+            keys.sort_unstable_by(|a, b| b.cmp(a));
+            keys.dedup();
+            for key in keys {
+                rows.push(DrumRow {
+                    track: me.id,
+                    clip: Some(shown.id),
+                    key,
+                    name: row_name(me, key),
+                    color: me.color,
+                });
+            }
+            return rows;
+        }
+        // Every HITS track, a row per key it plays there.
+        let (s0, s1) = (shown.start, clip_end(shown, ctx.tm));
+        for t in ctx.project.tracks.iter() {
+            if t.kind != TrackKind::Instrument || !(t.hits() || t.id == me.id) {
+                continue;
+            }
+            let id = if t.id == me.id {
+                Some(shown.id)
+            } else {
+                let over: Vec<&std::sync::Arc<Clip>> = t
+                    .clips
+                    .iter()
+                    .filter(|c| {
+                        c.is_midi() && c.start < s1 - 1e-9 && clip_end(c, ctx.tm) > s0 + 1e-9
+                    })
+                    .collect();
+                over.iter()
+                    .find(|c| (c.start - s0).abs() < 1e-9)
+                    .or(over.first())
+                    .map(|c| c.id)
+            };
+            let c = self.row_clip(ctx, t.id, id);
+            let mut keys = used_keys(c.as_ref());
+            if keys.is_empty() {
+                keys.push(default_key(t));
+            }
+            keys.reverse();
+            let many = keys.len() > 1;
+            for key in keys {
+                let name = match t.drum.names.get(&key) {
+                    Some(n) => n.clone(),
+                    None if many => format!("{} · {}", t.name, row_name(t, key)),
+                    None => t.name.clone(),
+                };
+                rows.push(DrumRow {
+                    track: t.id,
+                    clip: id,
+                    key,
+                    name,
+                    color: t.color,
+                });
+            }
+        }
+        rows
+    }
+
+    // ----- geometry -----
+
+    pub(super) fn drum_row_h(&self, n: usize) -> f32 {
+        (self.geo.roll.h / n.max(1) as f32).clamp(ROW_MIN, ROW_MAX)
+    }
+
+    fn clamp_drum(&mut self, n: usize) {
+        let vis = self.geo.roll.h / self.drum_row_h(n);
+        self.drum_scroll = self.drum_scroll.clamp(0.0, (n as f32 - vis).max(0.0));
+    }
+
+    pub(super) fn drum_row_y(&self, i: usize, n: usize) -> f32 {
+        self.geo.roll.y + (i as f32 - self.drum_scroll) * self.drum_row_h(n)
+    }
+
+    pub(super) fn drum_row_at(&self, y: f32, n: usize) -> Option<usize> {
+        let r = self.geo.roll;
+        if y < r.y || y >= r.bottom() {
+            return None;
+        }
+        let i = ((y - r.y) / self.drum_row_h(n) + self.drum_scroll).floor();
+        (i >= 0.0 && (i as usize) < n).then_some(i as usize)
+    }
+
+    /// The grid line nearest x (the diamonds sit on the lines): hits are
+    /// always on the grid.
+    fn cell_at(&self, ctx: &Ctx, x: f32) -> f64 {
+        snap_beat(ctx.tm, self.beat_at(x), self.grid(ctx), false)
+    }
+
+    /// The hit of `row` in the cell starting at `b` (index in the take).
+    fn hit_in(&self, c: &Clip, key: u8, b: f64, grid: f64) -> Option<usize> {
+        let t = c.midi()?;
+        t.notes.iter().position(|n| {
+            let s = c.start + n.0;
+            n.2 == key && s >= b - grid * 0.5 && s < b + grid * 0.5
+        })
+    }
+
+    /// The working copy of a row's clip for a gesture (a new clip when
+    /// the track has none there: as long as the shown one).
+    fn work_clip(&mut self, ctx: &Ctx, row: &DrumRow) -> Option<usize> {
+        let found = self.drum_work.iter().position(|(t, c)| {
+            *t == row.track && (Some(c.id) == row.clip || (row.clip.is_none() && c.id == 0))
+        });
+        if found.is_some() {
+            return found;
+        }
+        let c = match self.row_clip(ctx, row.track, row.clip) {
+            Some(c) => c,
+            None => {
+                let shown = self.clip(ctx)?;
+                Clip {
+                    id: 0,
+                    start: shown.start,
+                    name: String::new(),
+                    mute: false,
+                    take: 0,
+                    data: ClipData::Midi {
+                        looped: None,
+                        len: clip_end(shown, ctx.tm) - shown.start,
+                        takes: vec![MidiTake::default()],
+                    },
+                }
+            }
+        };
+        self.drum_work.push((row.track, c));
+        Some(self.drum_work.len() - 1)
+    }
+
+    /// Draw (or with `erase` delete) the hit of `row` in the cell at `b`.
+    /// `accent`: an accented hit. Returns whether anything changed.
+    fn drum_put(&mut self, ctx: &Ctx, row: &DrumRow, b: f64, erase: bool, accent: bool) -> bool {
+        let grid = self.grid(ctx);
+        let Some(w) = self.work_clip(ctx, row) else {
+            return false;
+        };
+        let at = self.hit_in(&self.drum_work[w].1, row.key, b, grid);
+        let vel = if accent { ACCENT_VEL } else { self.hit_vel };
+        let c = &mut self.drum_work[w].1;
+        let start = c.start;
+        let src = match &c.data {
+            ClipData::Midi {
+                looped: Some(src), ..
+            } => Some(*src),
+            _ => None,
+        };
+        let Some(t) = c.midi_mut() else {
+            return false;
+        };
+        match (at, erase) {
+            (Some(i), true) => {
+                t.notes.remove(i);
+                true
+            }
+            (None, false) => {
+                let rel = b - start;
+                // Before the clip, or past a looped clip's source: no.
+                if rel < -1e-9 || src.is_some_and(|s| rel >= s - 1e-9) {
+                    return false;
+                }
+                let chan = t.notes.first().map(|n| n.4).unwrap_or(0);
+                t.notes.push(Note(rel.max(0.0), grid, row.key, vel, chan));
+                t.sort();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    // ----- events -----
+
+    /// A press in the rows or the grid (None: not drum mode's).
+    pub(super) fn drum_down(
+        &mut self,
+        button: u8,
+        double: bool,
+        m: &Mouse,
+        ctx: &Ctx,
+        out: &mut Vec<Action>,
+    ) -> Option<bool> {
+        let (x, y) = (m.x, m.y);
+        let g = self.geo.clone();
+        if !g.keys.contains(x, y) && !g.roll.contains(x, y) {
+            return None;
+        }
+        let rows = self.drum_rows(ctx);
+        let Some(i) = self.drum_row_at(y, rows.len()) else {
+            return Some(true);
+        };
+        let row = rows[i].clone();
+        let me = self.track(ctx).map(|t| t.id);
+        if g.keys.contains(x, y) {
+            if button == 1 && double {
+                let ry = self.drum_row_y(i, rows.len());
+                let rr = R::new(
+                    g.keys.x + 8.0,
+                    ry + 1.0,
+                    g.keys.w - 12.0,
+                    self.drum_row_h(rows.len()) - 2.0,
+                );
+                let mut ed = TextEdit::new(&row.name).with_max_len(24);
+                ed.select_all();
+                self.drum_rename = Some((row.track, row.key, ed, rr));
+            } else if button == 1 && Some(row.track) == me {
+                self.audition_short(row.key, out);
+            }
+            out.push(Action::Redraw);
+            return Some(true);
+        }
+        if button != 1 && button != 3 {
+            return Some(true);
+        }
+        let b = self.cell_at(ctx, x);
+        let grid = self.grid(ctx);
+        let existing = self
+            .row_clip(ctx, row.track, row.clip)
+            .and_then(|c| self.hit_in(&c, row.key, b, grid).map(|n| (c, n)));
+        self.drum_work.clear();
+        if button == 1 && m.mods.alt {
+            // Accent on or off (a new hit: an accented one).
+            if let Some((_, n)) = existing {
+                if let Some(w) = self.work_clip(ctx, &row) {
+                    let hv = self.hit_vel;
+                    if let Some(t) = self.drum_work[w].1.midi_mut() {
+                        if let Some(note) = t.notes.get_mut(n) {
+                            note.3 = if note.3 >= ACCENT_FROM {
+                                hv
+                            } else {
+                                ACCENT_VEL
+                            };
+                        }
+                    }
+                }
+                self.drum_commit(ctx, out);
+                out.push(Action::Redraw);
+                return Some(true);
+            }
+        }
+        let erase = button == 3 || existing.is_some();
+        let accent = button == 1 && m.mods.alt;
+        if self.drum_put(ctx, &row, b, erase, accent) && !erase && Some(row.track) == me {
+            self.audition_short(row.key, out);
+        }
+        self.drag = Some(Drag::Hits {
+            row: i,
+            erase,
+            accent,
+            last: b,
+        });
+        out.push(Action::Redraw);
+        Some(true)
+    }
+
+    /// A drag along the row: every cell passed gets a hit (or loses it).
+    /// Into another row: that row's cell under the pointer too (a stroke
+    /// down ALL DRUMS writes one hit per track, in one undo step).
+    pub(super) fn drum_drag(&mut self, x: f32, y: f32, ctx: &Ctx, out: &mut Vec<Action>) {
+        let Some(Drag::Hits {
+            row,
+            erase,
+            accent,
+            last,
+        }) = self.drag.clone()
+        else {
+            return;
+        };
+        let rows = self.drum_rows(ctx);
+        let Some(r) = rows.get(row).cloned() else {
+            return;
+        };
+        let grid = self.grid(ctx);
+        let b = self.cell_at(ctx, x).max(0.0);
+        if let Some(now) = self.drum_row_at(y, rows.len()).filter(|&i| i != row) {
+            let nr = rows[now].clone();
+            self.drum_put(ctx, &nr, b, erase, accent);
+            self.drag = Some(Drag::Hits {
+                row: now,
+                erase,
+                accent,
+                last: b,
+            });
+            out.push(Action::Redraw);
+            return;
+        }
+        if (b - last).abs() < 1e-9 {
+            return;
+        }
+        let n = ((b - last).abs() / grid).round() as i64;
+        let dir = if b > last { 1.0 } else { -1.0 };
+        for k in 1..=n.min(4096) {
+            let cell = last + dir * k as f64 * grid;
+            self.drum_put(ctx, &r, cell, erase, accent);
+        }
+        self.drag = Some(Drag::Hits {
+            row,
+            erase,
+            accent,
+            last: b,
+        });
+        out.push(Action::Redraw);
+    }
+
+    pub(super) fn drum_up(&mut self, ctx: &Ctx, out: &mut Vec<Action>) {
+        self.drag = None;
+        self.drum_commit(ctx, out);
+        out.push(Action::Redraw);
+    }
+
+    /// The gesture's clips become one Op (a Batch over several tracks).
+    fn drum_commit(&mut self, ctx: &Ctx, out: &mut Vec<Action>) {
+        let work = std::mem::take(&mut self.drum_work);
+        if work.is_empty() {
+            return;
+        }
+        let shown = ctx.ui.edit_clip;
+        if work.len() == 1 && work[0].1.id != 0 && Some(work[0].1.id) == shown {
+            // Only the shown clip: the usual edit (its local copy too).
+            self.commit(work[0].1.clone(), ctx, out);
+            return;
+        }
+        let mut ops = Vec::new();
+        let mut bases = Vec::new();
+        let mut kept = Vec::new();
+        for (track, mut c) in work {
+            grow(&mut c, ctx);
+            if c.id == 0 {
+                if c.midi().is_some_and(|t| !t.notes.is_empty()) {
+                    ops.push(Op::AddClip {
+                        track,
+                        clip: c.clone(),
+                    });
+                    kept.push((track, c));
+                }
+                continue;
+            }
+            let base = ctx.project.find_clip(c.id).map(|(_, b)| b.as_ref().clone());
+            if base.as_ref() == Some(&c) {
+                continue;
+            }
+            ops.push(Op::SetClip { clip: c.clone() });
+            bases.extend(base);
+            kept.push((track, c));
+        }
+        let op = match ops.len() {
+            0 => return,
+            1 => ops.pop().expect("one op"),
+            _ => Op::Batch { ops },
+        };
+        out.push(Action::Op(op));
+        self.drum_pending = Some(DrumPending {
+            version: ctx.version,
+            bases,
+            count: clip_count(ctx),
+            clips: kept,
+        });
+    }
+
+    /// Rows scroll with the wheel.
+    pub(super) fn drum_wheel(&mut self, d: f32, ctx: &Ctx) {
+        let n = self.drum_rows(ctx).len();
+        self.drum_scroll -= d;
+        self.clamp_drum(n);
+    }
+
+    /// Keys of the row name field: Enter keeps the name, Escape drops it.
+    pub(super) fn drum_rename_key(
+        &mut self,
+        k: &KeyEvent,
+        ctx: &Ctx,
+        out: &mut Vec<Action>,
+    ) -> bool {
+        let Some((track, key, ed, _)) = &mut self.drum_rename else {
+            return false;
+        };
+        match k.key {
+            Some(Key::Escape) => self.drum_rename = None,
+            Some(Key::Enter) => {
+                let (track, key) = (*track, *key);
+                let name = ed.text().trim().to_string();
+                self.drum_rename = None;
+                if let Some(t) = ctx.project.track(track) {
+                    let mut d = t.drum.clone();
+                    if name.is_empty() {
+                        d.names.remove(&key);
+                    } else {
+                        d.names.insert(key, name);
+                    }
+                    if d != t.drum {
+                        self.set_drum(track, d, ctx, out);
+                    }
+                }
+            }
+            _ => {
+                super::record::edit_key(ed, k);
+            }
+        }
+        out.push(Action::Redraw);
+        true
+    }
+
+    // ----- drawing -----
+
+    pub(super) fn draw_drum(&mut self, c: &mut Canvas, ctx: &Ctx, shown: &Clip) {
+        let g = self.geo.clone();
+        let pal = ctx.pal;
+        let rows = self.drum_rows(ctx);
+        let n = rows.len();
+        self.clamp_drum(n);
+        let rh = self.drum_row_h(n);
+        let (roll, kr) = (g.roll, g.keys);
+        let stripe_a = pal
+            .panel
+            .mix(pal.inset, if pal.light { 0.15 } else { 0.35 });
+        let stripe_b = stripe_a.mix(pal.inset, 0.35);
+        fast_rect(c, kr, pal.chassis_lo, 1.0);
+        fast_rect(c, roll, stripe_b, 1.0);
+        let hover_row = self
+            .hover
+            .filter(|&(x, y)| kr.contains(x, y) || roll.contains(x, y))
+            .and_then(|(_, y)| self.drum_row_at(y, n));
+        let keep = c.clip;
+        for (i, row) in rows.iter().enumerate() {
+            let y = self.drum_row_y(i, n);
+            if y + rh < roll.y || y > roll.bottom() {
+                continue;
+            }
+            let col = if i % 2 == 0 { stripe_a } else { stripe_b };
+            if let Some(r) = cut(R::new(roll.x, y, roll.w, rh - 1.0), roll) {
+                fast_rect(c, r, col, 1.0);
+            }
+            if let Some(r) = cut(R::new(roll.x, y + rh - 1.0, roll.w, 1.0), roll) {
+                fast_rect(c, r, pal.edge, 0.5);
+            }
+            // The row's name.
+            let lr = R::new(kr.x, y, kr.w, rh);
+            c.clip = Some(kr);
+            if hover_row == Some(i) {
+                fast_rect(c, R::new(lr.x, lr.y, lr.w, rh - 1.0), pal.accent, 0.10);
+            }
+            fast_rect(c, R::new(lr.x, lr.y + rh - 1.0, lr.w, 1.0), pal.edge, 0.7);
+            let tcol = track_color(row.color, pal);
+            c.rrect(R::new(lr.x + 3.0, y + 3.0, 3.0, rh - 7.0), 1.0, tcol, 0.9);
+            let renaming =
+                matches!(&self.drum_rename, Some((t, k, _, _)) if *t == row.track && *k == row.key);
+            if renaming {
+                let rr = R::new(lr.x + 8.0, y + 1.0, lr.w - 12.0, rh - 2.0);
+                if let Some((_, _, ed, r)) = &mut self.drum_rename {
+                    *r = rr;
+                    niruaudio::gui::textfield::draw_text_field(
+                        c,
+                        rr,
+                        Some(ed),
+                        "",
+                        true,
+                        true,
+                        Default::default(),
+                        pal,
+                    );
+                }
+            } else {
+                let size = (rh * 0.42).clamp(8.5, 11.0);
+                super::widgets::text_in(
+                    c,
+                    R::new(
+                        lr.x + 10.0,
+                        y + (rh - size * 1.3) / 2.0,
+                        lr.w - 44.0,
+                        size * 1.3,
+                    ),
+                    Face::Sans,
+                    size,
+                    Align::Left,
+                    pal.text,
+                    1.0,
+                    &row.name,
+                );
+                c.text(
+                    Face::Sans,
+                    8.0,
+                    lr.right() - 6.0,
+                    y + (rh - 10.0) / 2.0,
+                    Align::Right,
+                    pal.label,
+                    0.9,
+                    &key_name(row.key),
+                );
+            }
+            c.clip = keep;
+        }
+        c.clip = keep;
+        fast_rect(c, R::new(kr.right() - 1.0, kr.y, 1.0, kr.h), pal.edge, 1.0);
+        // Time grid.
+        let grid = self.grid(ctx);
+        let (b0, b1) = (self.beat_at(roll.x), self.beat_at(roll.right()));
+        for (b, lvl) in grid_lines(ctx.tm, b0, b1, grid, self.ppb) {
+            let x = self.x_of(b).round();
+            let (col, a) = match lvl {
+                0 => (pal.edge.mix(pal.label, 0.25), 0.95),
+                1 => (pal.edge, 0.55),
+                _ => (pal.edge, 0.25),
+            };
+            if let Some(r) = cut(R::new(x, roll.y, 1.0, roll.h), roll) {
+                fast_rect(c, r, col, a);
+            }
+        }
+        // Outside the shown clip.
+        let (xs, xe) = (self.x_of(shown.start), self.x_of(clip_end(shown, ctx.tm)));
+        let shade = if pal.light { 0.10 } else { 0.32 };
+        for r in [
+            R::new(roll.x, roll.y, xs - roll.x, roll.h),
+            R::new(xe, roll.y, roll.right() - xe, roll.h),
+        ] {
+            if let Some(r) = cut(r, roll) {
+                fast_rect(c, r, Rgb::BLACK, shade);
+            }
+        }
+        // The hits.
+        let cell_px = (grid * self.ppb as f64) as f32;
+        let half = (rh * 0.34).min(cell_px * 0.42).max(3.0);
+        let me = self.track(ctx).map(|t| t.id);
+        c.clip = Some(roll);
+        let mut cache: Vec<(u32, Option<u32>, Option<Clip>)> = Vec::new();
+        for (i, row) in rows.iter().enumerate() {
+            let y = self.drum_row_y(i, n);
+            if y + rh < roll.y || y > roll.bottom() {
+                continue;
+            }
+            let clip = match cache.iter().find(|e| e.0 == row.track && e.1 == row.clip) {
+                Some(e) => e.2.clone(),
+                None => {
+                    let cl = self.row_clip(ctx, row.track, row.clip);
+                    cache.push((row.track, row.clip, cl.clone()));
+                    cl
+                }
+            };
+            let Some(cl) = clip else {
+                continue;
+            };
+            let Some(t) = cl.midi() else {
+                continue;
+            };
+            let base = track_color(row.color, pal);
+            let cy = y + rh / 2.0 - 0.5;
+            for (k, nt) in t.notes.iter().enumerate() {
+                if nt.2 != row.key {
+                    continue;
+                }
+                let x = self.x_of(cl.start + nt.0);
+                if x + half < roll.x || x - half > roll.right() {
+                    continue;
+                }
+                let col = note_color(base, nt.3, pal);
+                let pts = [
+                    (x, cy - half),
+                    (x + half, cy),
+                    (x, cy + half),
+                    (x - half, cy),
+                ];
+                c.polygon(&pts, col, 1.0);
+                let sel = Some(row.track) == me && cl.id == shown.id && self.sel.contains(&k);
+                if nt.3 >= ACCENT_FROM || sel {
+                    let ring = if sel { pal.accent } else { pal.text };
+                    let o = half + 2.0;
+                    c.polyline(
+                        &[
+                            (x, cy - o),
+                            (x + o, cy),
+                            (x, cy + o),
+                            (x - o, cy),
+                            (x, cy - o),
+                        ],
+                        ring,
+                        0.9,
+                        1.2,
+                    );
+                }
+            }
+        }
+        c.clip = keep;
+    }
+}
+
+/// The mouse events of drum mode in the roll (Some: taken).
+pub(super) fn drum_mouse(
+    v: &mut EditView,
+    m: &Mouse,
+    ctx: &Ctx,
+    out: &mut Vec<Action>,
+) -> Option<bool> {
+    match m.ev {
+        MouseEv::Down { button, double } => {
+            if v.geo.items.iter().any(|(_, r)| r.contains(m.x, m.y)) {
+                return None;
+            }
+            v.drum_down(button, double, m, ctx, out)
+        }
+        MouseEv::Drag if matches!(v.drag, Some(Drag::Hits { .. })) => {
+            v.drum_drag(m.x, m.y, ctx, out);
+            Some(true)
+        }
+        MouseEv::Up { .. } if matches!(v.drag, Some(Drag::Hits { .. })) => {
+            v.drum_up(ctx, out);
+            Some(true)
+        }
+        MouseEv::Wheel { dy, .. }
+            if !m.mods.ctrl
+                && !m.mods.shift
+                && dy != 0.0
+                && v.geo.keys.union(&v.geo.roll).contains(m.x, m.y) =>
+        {
+            v.drum_wheel(dy, ctx);
+            out.push(Action::Redraw);
+            Some(true)
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn state_params_are_read_from_the_params_table() {
+        let st = "format = \"x\"\npreset = \"Init\"\n\n[params]\nmode = \"Slice\"\nslices = \"8\"\ntrigger = \"Drum\"\n";
+        assert_eq!(state_param(st, "mode"), Some("Slice"));
+        assert_eq!(state_param(st, "slices"), Some("8"));
+        assert_eq!(state_param(st, "preset"), None);
+        let mut t = Track::new(1, "S", TrackKind::Instrument);
+        t.instrument = Some(crate::model::Slot {
+            id: 2,
+            plugin: "nirusample".into(),
+            state: st.into(),
+            bypass: false,
+        });
+        assert!(t.auto_hits() && t.hits());
+        assert_eq!(slices(&t), Some(8));
+        assert_eq!(candidate_keys(&t), (24..32).collect::<Vec<u8>>());
+        assert_eq!(row_name(&t, 26), "SLICE 3");
+        t.drum.mode = HitsMode::Notes;
+        assert!(!t.hits());
+        t.drum.names.insert(26, "SNARE".into());
+        assert_eq!(row_name(&t, 26), "SNARE");
+    }
+
+    #[test]
+    fn a_track_with_drum_settings_round_trips_and_old_ones_load() {
+        let mut t = Track::new(3, "KICK", TrackKind::Instrument);
+        let plain = serde_json::to_string(&t).unwrap();
+        assert!(!plain.contains("drum"), "{plain}");
+        t.drum.mode = HitsMode::Hits;
+        t.drum.names.insert(60, "BOOM".into());
+        let j = serde_json::to_string(&t).unwrap();
+        let back: Track = serde_json::from_str(&j).unwrap();
+        assert_eq!(back.drum, t.drum);
+        let old: Track = serde_json::from_str(&plain).unwrap();
+        assert!(old.drum.is_default());
+    }
+}

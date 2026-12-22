@@ -258,6 +258,13 @@ pub const ACTIONS: &[ActionDef] = &[
     ),
     a("draw", ED, "Draw mode", &["D"], None),
     a(
+        "drum_hits",
+        ED,
+        "Drum hits or notes (per track)",
+        &["Shift+D"],
+        None,
+    ),
+    a(
         "next_note",
         ED,
         "The next note (you hear it)",

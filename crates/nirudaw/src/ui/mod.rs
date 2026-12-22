@@ -4,6 +4,7 @@
 pub mod app;
 pub mod config;
 pub mod conn;
+mod drum;
 pub mod edit;
 mod edit_audio;
 mod edit_draw;
