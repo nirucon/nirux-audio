@@ -634,6 +634,56 @@ pub struct Master {
     pub ceiling_db: f32,
     #[serde(default)]
     pub automation: Vec<Lane>,
+    /// The CONSOLE's desk model for new strips (NIRUSTRIP `model` index).
+    #[serde(default)]
+    pub desk: u8,
+    /// HEAT: the whole desk driven harder (0: off, exactly as before).
+    #[serde(default)]
+    pub heat: Heat,
+}
+
+/// HEAT, the master section's big knob: every track's preamp and
+/// transformer (NIRUSTRIP's colour stage of the desk model) and the
+/// summing bus driven together.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Heat {
+    /// 0..1; 0 is off (no processing at all).
+    #[serde(default)]
+    pub amount: f32,
+    /// -1 warm .. +1 bright.
+    #[serde(default)]
+    pub tone: f32,
+    /// 0..1: how far each channel's parts are from the others.
+    #[serde(default = "default_drift")]
+    pub drift: f32,
+    /// The desk's hiss, heard only while a channel has signal.
+    #[serde(default)]
+    pub noise: bool,
+    /// A trace of the neighbouring channels (-60 dB, more with HEAT).
+    #[serde(default)]
+    pub crosstalk: bool,
+}
+
+fn default_drift() -> f32 {
+    0.3
+}
+
+impl Default for Heat {
+    fn default() -> Self {
+        Heat {
+            amount: 0.0,
+            tone: 0.0,
+            drift: default_drift(),
+            noise: false,
+            crosstalk: false,
+        }
+    }
+}
+
+impl Heat {
+    pub fn on(&self) -> bool {
+        self.amount > 0.0005
+    }
 }
 
 fn default_ceiling() -> f32 {
@@ -648,6 +698,8 @@ impl Default for Master {
             limiter: true,
             ceiling_db: -1.0,
             automation: Vec::new(),
+            desk: 0,
+            heat: Heat::default(),
         }
     }
 }

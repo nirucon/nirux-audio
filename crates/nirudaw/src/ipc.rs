@@ -136,6 +136,29 @@ pub struct ProjectInfo {
     pub autosave: bool,
 }
 
+/// How a hand moves a parameter (`ToEngine::SetParam`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParamGesture {
+    Begin,
+    Drag,
+    End,
+    /// A click or a typed value: begin, set and end at once.
+    Single,
+}
+
+impl ParamGesture {
+    pub fn kit(self) -> niruaudio::shared::Gesture {
+        use niruaudio::shared::Gesture;
+        match self {
+            ParamGesture::Begin => Gesture::Begin,
+            ParamGesture::Drag => Gesture::Drag,
+            ParamGesture::End => Gesture::End,
+            ParamGesture::Single => Gesture::Single,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Template {
@@ -231,6 +254,31 @@ pub enum ToEngine {
         key: u8,
         vel: u8,
         ms: u32,
+    },
+    /// Set plugin parameter `param` (its key) of slot `slot` to `value`
+    /// (plain units), as a hand on the plugin's own control would: the
+    /// change becomes an undo step when it settles and automation writing
+    /// sees the gesture (Begin, Drag, End or Single).
+    SetParam {
+        slot: u32,
+        param: String,
+        value: f32,
+        gesture: ParamGesture,
+    },
+    /// A CONSOLE control of track `track`: a parameter of the track's
+    /// NIRUSTRIP channel strip, added at the end of its effects on the
+    /// first touch (an undo step of its own).
+    StripParam {
+        track: u32,
+        param: String,
+        value: f32,
+        gesture: ParamGesture,
+    },
+    /// HEAT compare: on, every HEAT stage is heard clean at the same
+    /// loudness (the stages keep running to match it); export is never
+    /// affected.
+    HeatCompare {
+        on: bool,
     },
     /// End a hearing note held with the mouse (`Note` with a long `ms`):
     /// now, but never before `min_ms` after it started.

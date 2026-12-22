@@ -2642,6 +2642,23 @@ impl Engine {
                 self.ui_setup = setup;
             }
             ToEngine::Preset { slot, name } => self.set_preset(slot, &name),
+            ToEngine::SetParam {
+                slot,
+                param,
+                value,
+                gesture,
+            } => self.set_param(slot, &param, value, gesture),
+            ToEngine::StripParam {
+                track,
+                param,
+                value,
+                gesture,
+            } => {
+                if let Some(slot) = self.strip_slot(track) {
+                    self.set_param(slot, &param, value, gesture);
+                }
+            }
+            ToEngine::HeatCompare { on } => self.host.send(Cmd::HeatCompare(on)),
             ToEngine::Note { key, vel, ms } => {
                 let key = key & 127;
                 self.host.send(Cmd::Midi([0x90, key, vel.clamp(1, 127)]));
@@ -2953,6 +2970,65 @@ impl Engine {
         ) {
             self.need_sync = true;
         }
+    }
+
+    /// A plugin parameter set from the UI (a macro knob, a CONSOLE
+    /// control): the same as a hand on the plugin's own control, so the
+    /// edit settles into an undo step and automation writing sees it.
+    fn set_param(&mut self, slot: u32, param: &str, value: f32, g: crate::ipc::ParamGesture) {
+        let Some(info) = self.host.slots.get(&slot) else {
+            return;
+        };
+        let Some(i) = info.entry.param(param) else {
+            return;
+        };
+        let p = &info.entry.params[i];
+        let v = if value.is_finite() {
+            value.clamp(p.min.min(p.max), p.max.max(p.min))
+        } else {
+            p.default
+        };
+        info.shared.edit(i, v, g.kit());
+    }
+
+    /// Track `track`'s NIRUSTRIP channel strip, added at the end of its
+    /// effects (in the desk's model) when it has none.
+    fn strip_slot(&mut self, track: u32) -> Option<u32> {
+        let t = self.project.track(track)?;
+        if let Some(s) = t.fx.iter().find(|s| s.plugin == "nirustrip") {
+            return Some(s.id);
+        }
+        let id = self.project.next_id;
+        let e = crate::plugins::find("nirustrip")?;
+        let mut state = e.default_state();
+        let desk = self.project.master.desk as usize;
+        if desk > 0 {
+            if let Some(m) = nirustrip::params::MODELS.get(desk) {
+                state = state.replace("model = \"Albion\"", &format!("model = \"{m}\""));
+            }
+        }
+        if !self.apply(
+            Op::AddSlot {
+                track,
+                plugin: "nirustrip".into(),
+                instrument: false,
+                index: None,
+                state,
+            },
+            None,
+        ) {
+            return None;
+        }
+        // At once, so the first touch moves it.
+        self.need_sync = false;
+        self.host.sync(&self.project, &self.dir);
+        self.project
+            .track(track)?
+            .fx
+            .iter()
+            .find(|s| s.plugin == "nirustrip")
+            .map(|s| s.id)
+            .or(Some(id))
     }
 
     /// The test tone on device output `out` (None: off).

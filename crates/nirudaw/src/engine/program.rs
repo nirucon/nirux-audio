@@ -170,6 +170,9 @@ pub struct Program {
     /// track still feeds its sends and output busses but not the master.
     /// None: the normal mix. Set by `Host::only` (export).
     pub only: Option<u32>,
+    /// HEAT and the desk model it colours with.
+    pub heat: crate::model::Heat,
+    pub desk: u8,
 }
 
 /// What the compiler needs from the control thread: where tracks and
@@ -467,6 +470,8 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         tracks,
         master_fx,
         master_vol: db_to_gain(p.master.volume_db),
+        heat: p.master.heat,
+        desk: p.master.desk,
         master_lanes,
         limiter: p.master.limiter,
         ceiling: db_to_gain(p.master.ceiling_db),

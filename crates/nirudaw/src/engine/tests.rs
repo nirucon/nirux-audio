@@ -644,9 +644,73 @@ fn live_holds_a_part_and_changes_on_the_bar() {
 /// locate, Live, MIDI, program swaps, plugin swaps and panic, with
 /// instruments, effects, automation and busses.
 #[test]
+fn heat_renders_the_same_at_any_block_size_and_off_is_untouched() {
+    let d = tmp("heat");
+    let mut p = plain_project(&d);
+    let clean = render(&p, &d, 48000.0, 0, 60_000, 512);
+    // HEAT at 0 is exactly the old sound.
+    op(
+        &mut p,
+        Op::SetMaster {
+            field: crate::ops::MasterField::Heat(crate::model::Heat {
+                amount: 0.0,
+                tone: 0.8,
+                ..Default::default()
+            }),
+        },
+    );
+    assert_eq!(render(&p, &d, 48000.0, 0, 60_000, 512), clean);
+    op(
+        &mut p,
+        Op::SetMaster {
+            field: crate::ops::MasterField::Heat(crate::model::Heat {
+                amount: 0.8,
+                tone: -0.4,
+                drift: 0.5,
+                noise: true,
+                crosstalk: true,
+            }),
+        },
+    );
+    let hot = render(&p, &d, 48000.0, 0, 60_000, 512);
+    let diff = hot
+        .0
+        .iter()
+        .zip(&clean.0)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
+    assert!(diff > 0.001, "HEAT is heard: {diff}");
+    // The export is what is heard at any device block size.
+    for block in [64, 480, 1024] {
+        let got = render(&p, &d, 48000.0, 0, 60_000, block);
+        let d2 = got
+            .0
+            .iter()
+            .zip(&hot.0)
+            .chain(got.1.iter().zip(&hot.1))
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(d2 < 1e-4, "block {block}: {d2}");
+    }
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
 fn the_audio_thread_never_allocates() {
     let d = tmp("alloc");
     let mut p = plain_project(&d);
+    op(
+        &mut p,
+        Op::SetMaster {
+            field: crate::ops::MasterField::Heat(crate::model::Heat {
+                amount: 0.7,
+                tone: 0.3,
+                drift: 0.5,
+                noise: true,
+                crosstalk: true,
+            }),
+        },
+    );
     for (slug, name) in [
         ("nirusynth", "S"),
         ("nirudrone", "D"),

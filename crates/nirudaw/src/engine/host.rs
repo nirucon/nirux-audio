@@ -205,7 +205,8 @@ impl Host {
             if !self.tracks.contains_key(id) {
                 if let Some(i) = self.free_tracks.pop() {
                     self.tracks.insert(*id, i);
-                    self.send(Cmd::Track(i, TrackRt::new()));
+                    let unit = (i % 99) as u32 + 1;
+                    self.send(Cmd::Track(i, TrackRt::new(self.rate, unit)));
                 }
             }
         }

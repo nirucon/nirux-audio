@@ -157,11 +157,16 @@ pub struct TrackRt {
     chase: bool,
     /// Keys the clips have on (per channel), for clean stops.
     held: [u128; 16],
+    /// HEAT's stage at the track's input (made here, off the audio thread).
+    heat: super::heat::HeatStage,
 }
 
 impl TrackRt {
-    pub fn new() -> Box<TrackRt> {
+    /// A track's state at `rate`; `unit` (1..99) is its desk channel for
+    /// HEAT's part tolerances.
+    pub fn new(rate: f32, unit: u32) -> Box<TrackRt> {
         Box::new(TrackRt {
+            heat: super::heat::HeatStage::new(rate, unit, false),
             l: vec![0.0; BLOCK],
             r: vec![0.0; BLOCK],
             dl: vec![0.0; MAX_DELAY],
@@ -221,6 +226,8 @@ pub enum Cmd {
     Trims(f32, f32),
     /// Follow another engine: skip (+) or repeat (-) frames.
     Nudge(i64),
+    /// HEAT compare (A/B): the stages are heard clean at their loudness.
+    HeatCompare(bool),
 }
 
 pub enum Back {
@@ -293,6 +300,9 @@ pub struct Rt {
     mgl: f32,
     panic: bool,
     nudge: i64,
+    /// HEAT on the summing bus, and COMPARE.
+    heat_bus: super::heat::HeatStage,
+    heat_compare: bool,
 }
 
 /// Stereo buffers of `BLOCK` frames for the device side.
@@ -342,6 +352,8 @@ impl Rt {
             mgl: -1.0,
             panic: false,
             nudge: 0,
+            heat_bus: super::heat::HeatStage::new(rate, 1, true),
+            heat_compare: false,
         }
     }
 
@@ -484,6 +496,7 @@ impl Rt {
                     self.click_trim = c;
                 }
                 Cmd::Nudge(n) => self.nudge += n,
+                Cmd::HeatCompare(on) => self.heat_compare = on,
             }
         }
     }
@@ -740,6 +753,9 @@ impl Rt {
         let xf = self.xfade;
         let (master_vol, ceiling, lim_on) = (prog.master_vol, prog.ceiling, prog.limiter);
         let only = prog.only;
+        let (heat, desk) = (prog.heat, prog.desk);
+        let heat_on = heat.on();
+        let compare = self.heat_compare && !self.offline;
         let Program {
             tracks,
             bus_bufs,
@@ -908,6 +924,11 @@ impl Rt {
                     r[k] *= t.trim;
                 }
             }
+            // HEAT: the channel's preamp and transformer, before its
+            // effects (busses are summing amps: the master's stage).
+            if heat_on && t.bus.is_none() {
+                trt.heat.process(&heat, desk, l, r, compare, false);
+            }
             for &f in &t.fx {
                 if let Some(s) = self.slots[f].as_deref_mut() {
                     param_events(t, f, pos, len, events, &self.touched, rolling);
@@ -1067,6 +1088,10 @@ impl Rt {
         // The master.
         let [mlb, mrb] = master;
         let (mlb, mrb) = (&mut mlb[..len], &mut mrb[..len]);
+        if heat_on {
+            self.heat_bus
+                .process(&heat, desk, mlb, mrb, compare, heat.crosstalk);
+        }
         for &f in master_fx.iter() {
             if let Some(s) = self.slots[f].as_deref_mut() {
                 events.clear();

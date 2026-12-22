@@ -1083,6 +1083,89 @@ fn a_preset_changes_over_ipc_and_undoes() {
 }
 
 #[test]
+fn a_parameter_set_from_the_mix_is_an_undo_step_and_adds_the_strip() {
+    use nirudaw::ipc::ParamGesture;
+    let mut e = Engine::start("param", &[("NIRUIO_TEST_INPUT", "silence")]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "PARAM".into(),
+        template: Template::SynthAndAudio,
+    });
+    let (mut p, _) = c.project();
+    let synth = track(&p, "SYNTH");
+    // A CONSOLE knob on a track without a strip: NIRUSTRIP comes first.
+    c.send(ToEngine::StripParam {
+        track: synth,
+        param: "drive".into(),
+        value: 42.0,
+        gesture: ParamGesture::Single,
+    });
+    let op = c.applied();
+    assert!(matches!(&op, Op::AddSlot { plugin, .. } if plugin == "nirustrip"), "{op:?}");
+    follow(&mut p, &op);
+    let strip = p.track(synth).unwrap().fx.last().unwrap().clone();
+    // The edit settles into a state change of its own.
+    let op = c.applied();
+    let Op::SetSlotState { id, state } = &op else {
+        panic!("{op:?}")
+    };
+    assert_eq!(*id, strip.id);
+    assert!(state.contains("drive = 42"), "{state}");
+    follow(&mut p, &op);
+    // A drag: begin, moves, end, one undo step.
+    for (v, g) in [
+        (10.0, ParamGesture::Begin),
+        (20.0, ParamGesture::Drag),
+        (30.0, ParamGesture::Drag),
+        (35.0, ParamGesture::End),
+    ] {
+        c.send(ToEngine::SetParam {
+            slot: strip.id,
+            param: "drive".into(),
+            value: v,
+            gesture: g,
+        });
+    }
+    let op = c.applied();
+    let Op::SetSlotState { state, .. } = &op else {
+        panic!("{op:?}")
+    };
+    assert!(state.contains("drive = 35"), "{state}");
+    // Undo (changes of one plugin close together are one step, as with
+    // its own window: back to 42 or to the strip as it came).
+    c.send(ToEngine::Undo);
+    let (u, _) = c.project();
+    let st = &u.slot(strip.id).unwrap().state;
+    assert!(
+        st.contains("drive = 42") || st.contains("drive = 30"),
+        "{st}"
+    );
+    // Values out of range are held to the parameter's range; unknown
+    // parameters change nothing.
+    c.send(ToEngine::SetParam {
+        slot: strip.id,
+        param: "drive".into(),
+        value: 1e9,
+        gesture: ParamGesture::Single,
+    });
+    let op = c.applied();
+    let Op::SetSlotState { state, .. } = &op else {
+        panic!("{op:?}")
+    };
+    assert!(state.contains("drive = 100"), "{state}");
+    c.send(ToEngine::SetParam {
+        slot: strip.id,
+        param: "no_such".into(),
+        value: 1.0,
+        gesture: ParamGesture::Single,
+    });
+    let _ = c.status();
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+}
+
+#[test]
 fn a_midi_track_renders_and_freezes_to_audio() {
     let mut e = Engine::start("render", &[]);
     let mut c = e.connect();

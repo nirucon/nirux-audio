@@ -33,6 +33,9 @@ pub enum MasterField {
     Volume(f32),
     Limiter(bool),
     Ceiling(f32),
+    /// The CONSOLE's desk model for new strips.
+    Desk(u8),
+    Heat(crate::model::Heat),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -214,6 +217,9 @@ impl Op {
             Op::SetMaster {
                 field: MasterField::Volume(_),
             } => Some("master:vol".into()),
+            Op::SetMaster {
+                field: MasterField::Heat(_),
+            } => Some("master:heat".into()),
             Op::SetLane { track, lane } => Some(format!("lane:{track}:{:?}", lane.target)),
             _ => None,
         }
@@ -256,6 +262,12 @@ impl Op {
             Op::SetLoop { .. } => "Loop".into(),
             Op::SetPunch { .. } => "Punch".into(),
             Op::SetClick { .. } => "Click".into(),
+            Op::SetMaster {
+                field: MasterField::Heat(_),
+            } => "HEAT".into(),
+            Op::SetMaster {
+                field: MasterField::Desk(_),
+            } => "Desk model".into(),
             Op::SetMaster { .. } => "Master".into(),
             Op::SetName { .. } => "Rename project".into(),
             Op::SetNotes { .. } => "Project notes".into(),
@@ -708,6 +720,16 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
             MasterField::Volume(v) => p.master.volume_db = v.clamp(-144.0, 12.0),
             MasterField::Limiter(v) => p.master.limiter = *v,
             MasterField::Ceiling(v) => p.master.ceiling_db = v.clamp(-12.0, 0.0),
+            MasterField::Desk(v) => {
+                p.master.desk = (*v).min(nirustrip::params::MODELS.len() as u8 - 1)
+            }
+            MasterField::Heat(h) => {
+                let mut h = *h;
+                h.amount = h.amount.clamp(0.0, 1.0);
+                h.tone = h.tone.clamp(-1.0, 1.0);
+                h.drift = h.drift.clamp(0.0, 1.0);
+                p.master.heat = h;
+            }
         },
         Op::SetName { name } => p.name = name.clone(),
         Op::SetNotes { notes } => p.notes = notes.clone(),
