@@ -75,6 +75,7 @@ impl Fx {
 fn midi_clip(id: u32, start: f64, len: f64, name: &str, notes: Vec<Note>, cc: Vec<CcLane>) -> Clip {
     Clip {
         color: None,
+        comp: Vec::new(),
         id,
         start,
         name: name.into(),
@@ -247,6 +248,7 @@ pub(crate) fn demo(dir: &Path) -> Fx {
         .expect("wav");
     a.clips.push(Arc::new(Clip {
         color: None,
+        comp: Vec::new(),
         id: AUDIO,
         start: 4.0,
         name: "voice".into(),

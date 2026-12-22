@@ -627,6 +627,7 @@ mod tests {
                 track: drone,
                 clip: Clip {
                     color: None,
+                    comp: Vec::new(),
                     id: 0,
                     start: 4.0,
                     name: "notes".into(),
@@ -662,6 +663,7 @@ mod tests {
                 track: vox,
                 clip: Clip {
                     color: None,
+                    comp: Vec::new(),
                     id: 0,
                     start: 10.0,
                     name: "take 1".into(),

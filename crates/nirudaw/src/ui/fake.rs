@@ -70,6 +70,7 @@ pub fn write_test_wav(path: &Path, seconds: f32, rate: u32, freq: f32) -> std::i
 fn midi_clip(id: u32, start: f64, len: f64, name: &str, notes: Vec<Note>) -> Arc<Clip> {
     Arc::new(Clip {
         color: None,
+        comp: Vec::new(),
         id,
         start,
         name: name.into(),
@@ -210,6 +211,7 @@ fn add_demo_clips(p: &mut Project, dir: &Path) {
                 let _ = tm.beat_to_sample(start);
                 Arc::new(Clip {
                     color: None,
+                    comp: Vec::new(),
                     id,
                     start,
                     name: "take".into(),

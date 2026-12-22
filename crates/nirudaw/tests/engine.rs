@@ -787,6 +787,7 @@ fn measure_start_idle_and_load() {
                     track: id,
                     clip: Clip {
                         color: None,
+                        comp: Vec::new(),
                         id: 0,
                         start: 0.0,
                         name: "c".into(),
@@ -1249,6 +1250,7 @@ fn a_midi_track_renders_and_freezes_to_audio() {
         track: synth,
         clip: Clip {
             color: None,
+            comp: Vec::new(),
             id: 0,
             start: 0.0,
             name: String::new(),
@@ -1576,6 +1578,7 @@ fn the_mix_exports_as_mp3_when_lame_is_here() {
         track: synth,
         clip: Clip {
             color: None,
+            comp: Vec::new(),
             id: 0,
             start: 0.0,
             name: String::new(),
@@ -1893,6 +1896,7 @@ fn three_nirusample_drum_tracks_with_hits_all_sound() {
             track: id,
             clip: Clip {
                 color: None,
+                comp: Vec::new(),
                 id: 0,
                 start: 0.0,
                 name: String::new(),
@@ -2029,6 +2033,7 @@ fn stress_many_tracks_recorded_live() {
                 .collect();
             Clip {
                 color: None,
+                comp: Vec::new(),
                 id: 0,
                 start: 0.0,
                 name: "n".into(),
@@ -2059,6 +2064,7 @@ fn stress_many_tracks_recorded_live() {
             }
             Clip {
                 color: None,
+                comp: Vec::new(),
                 id: 0,
                 start: 0.0,
                 name: "chord".into(),

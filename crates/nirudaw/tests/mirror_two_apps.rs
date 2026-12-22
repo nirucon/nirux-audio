@@ -42,6 +42,7 @@ fn project() -> Project {
             track,
             clip: Clip {
                 color: None,
+                comp: Vec::new(),
                 id: 0,
                 start: 0.0,
                 name: "v".into(),

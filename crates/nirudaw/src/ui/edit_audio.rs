@@ -277,6 +277,7 @@ impl EditView {
         };
         let rel = (ctx.tm.beat_to_sample(at) - start_s).round() as i64;
         let gain = self.gain_at(y);
+        let mut shifted = 0.0;
         let ClipData::Audio {
             frames,
             takes,
@@ -296,6 +297,7 @@ impl EditView {
                 }
                 *frames = (*frames as i64 - d) as u64;
                 c.start = ctx.tm.sample_to_beat(start_s + d as f64);
+                shifted = d as f64;
                 *fade_in = (*fade_in).min(*frames - (*fade_out).min(*frames));
             }
             AudioGrab::TrimEnd => {
@@ -322,6 +324,7 @@ impl EditView {
                 *gain_db = g;
             }
         }
+        crate::comp::shift(&mut c, shifted);
         c
     }
 

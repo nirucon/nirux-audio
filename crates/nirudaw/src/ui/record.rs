@@ -306,6 +306,7 @@ fn new_clip(track: u32, start: f64, len: f64, out: &mut Vec<Action>) {
         track,
         clip: Clip {
             color: None,
+            comp: Vec::new(),
             id: 0,
             start,
             name: String::new(),
@@ -439,6 +440,7 @@ pub fn repeat_clip(c: &Clip, beat: f64) -> Option<Clip> {
 pub fn trim_clip(c: &Clip, left: bool, beat: f64, tm: &TempoMap) -> Option<Clip> {
     let end = clip_end(c, tm);
     let mut n = c.clone();
+    let mut n_shift: Option<f64> = None;
     if left {
         // A looped clip trimmed at the start: its repeats become notes.
         crate::model::unloop(&mut n);
@@ -461,6 +463,7 @@ pub fn trim_clip(c: &Clip, left: bool, beat: f64, tm: &TempoMap) -> Option<Clip>
                 }
                 n.start = b;
                 *len = end - b;
+                n_shift = Some(d);
             } else {
                 *len = (beat - c.start).max(1e-3);
             }
@@ -484,6 +487,7 @@ pub fn trim_clip(c: &Clip, left: bool, beat: f64, tm: &TempoMap) -> Option<Clip>
                 }
                 *frames = (*frames as i64 - d) as u64;
                 n.start = tm.sample_to_beat(s0 + d as f64);
+                n_shift = Some(d as f64);
             } else {
                 let s1 = tm.beat_to_sample(beat);
                 *frames = ((s1 - s0).round() as i64).max(64) as u64;
@@ -492,6 +496,10 @@ pub fn trim_clip(c: &Clip, left: bool, beat: f64, tm: &TempoMap) -> Option<Clip>
             *fade_out = (*fade_out).min(*frames - *fade_in);
         }
     }
+    if let Some(d) = n_shift {
+        crate::comp::shift(&mut n, d);
+    }
+    crate::comp::tidy(&mut n);
     Some(n)
 }
 
@@ -642,6 +650,7 @@ impl RecordView {
                 self.live_wave = Some((s0, wv.step, p.to_vec()));
                 Clip {
                     color: None,
+                    comp: Vec::new(),
                     id: u32::MAX,
                     start: tm.sample_to_beat(s0.max(0) as f64),
                     name: "rec".into(),
@@ -687,6 +696,7 @@ impl RecordView {
                     .collect();
                 Clip {
                     color: None,
+                    comp: Vec::new(),
                     id: u32::MAX,
                     start: b0,
                     name: "rec".into(),
@@ -4057,6 +4067,7 @@ mod tests {
     fn the_loop_handle_repeats_a_clip_and_back() {
         let c = Clip {
             color: None,
+            comp: Vec::new(),
             id: 1,
             start: 4.0,
             name: String::new(),
@@ -4195,6 +4206,7 @@ mod tests {
     fn trimming_a_midi_clip_keeps_the_notes_in_place() {
         let c = Clip {
             color: None,
+            comp: Vec::new(),
             id: 1,
             start: 4.0,
             name: String::new(),
@@ -4225,6 +4237,7 @@ mod tests {
     fn trimming_an_audio_clip_moves_its_source() {
         let c = Clip {
             color: None,
+            comp: Vec::new(),
             id: 1,
             start: 2.0,
             name: String::new(),
