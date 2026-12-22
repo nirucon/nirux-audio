@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.40.1 (2026-12-23)
+
+- NIRUDAW 1.2.3: a quieter engine while stopped. Once the stopped master
+  has been silent for four seconds, its limiter, true peak and loudness
+  meters rest (their windows are empty, their work changed nothing); the
+  first sound wakes them in the same block. In the owner's project the
+  stopped engine went from about 5 to about 3 percent of a core on
+  othala's power-saving clock (an empty project from about 3 to under 1).
+  Everything in 0.40.0 (NIRUDAW 1.2.2) below is included.
+
 ## 0.40.0 (2026-12-23)
 
 - NIRUDAW 1.2.2: fixes and polish from the owner's first real session.

@@ -29,6 +29,10 @@ const CLOCK_GONE_NS: u64 = 500_000_000;
 /// The leader's tempo from its last ticks: a straight line through their
 /// times (least squares), which a jitter of a millisecond on each tick
 /// barely moves (a smoothed tick period would wobble by half a BPM).
+/// Seconds of a silent, stopped master before its limiter and loudness
+/// meters rest (longer than the 3 s short-term window).
+pub(crate) const QUIET_MASTER: f32 = 4.0;
+
 pub struct TickFit {
     t: [u64; TickFit::N],
     n: usize,
@@ -572,6 +576,9 @@ pub struct Rt {
     limiter: Limiter,
     tp: TruePeak,
     loud: Loudness,
+    /// Frames the stopped master has been all zero: past `QUIET_MASTER`
+    /// seconds the limiter and the meters rest (their states have settled).
+    pub(crate) master_quiet: usize,
     click: Click,
     click_buf: Vec<f32>,
     master_trim: f32,
@@ -659,6 +666,7 @@ impl Rt {
             limiter: Limiter::new(rate),
             tp: TruePeak::new(),
             loud: Loudness::new(rate),
+            master_quiet: 0,
             click: Click::new(rate),
             click_buf: vec![0.0; BLOCK],
             master_trim: 1.0,
@@ -1808,9 +1816,20 @@ impl Rt {
             mrb[k] *= g;
         }
         self.mgl = mv;
-        self.limiter.process(mlb, mrb, ceiling, lim_on);
-        self.tp.process(mlb, mrb);
-        self.loud.process(mlb, mrb);
+        // Stopped and silent for a while: the limiter's look-ahead holds
+        // only zeros and the loudness windows (3 s) are empty, so their
+        // work would change nothing (and their filters would only decay).
+        let silent = !rolling && mlb.iter().chain(mrb.iter()).all(|x| *x == 0.0);
+        self.master_quiet = if silent {
+            self.master_quiet.saturating_add(len)
+        } else {
+            0
+        };
+        if (self.master_quiet as f32) < QUIET_MASTER * self.rate {
+            self.limiter.process(mlb, mrb, ceiling, lim_on);
+            self.tp.process(mlb, mrb);
+            self.loud.process(mlb, mrb);
+        }
         if let Some(h) = self.loud.new_hop.take() {
             if rolling {
                 let _ = self.events.push(Event::Hop(h));

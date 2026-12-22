@@ -2,7 +2,7 @@
 //! click, recording, Live parts and the real-time no-allocation proof.
 use super::host::{pair, render, render_with, Host};
 use super::media::{write_wav_f32, Media, StreamWriter};
-use super::rt::{Cmd, Event, RecordSet, Rt};
+use super::rt::{Cmd, Event, RecordSet, Rt, QUIET_MASTER};
 use crate::model::*;
 use crate::ops::{apply, Op, TrackField};
 use std::path::PathBuf;
@@ -1431,5 +1431,45 @@ fn an_unarmed_track_that_does_not_monitor_never_meters_its_input() {
     );
     host.sync(&p, &d);
     assert_eq!(level(&mut rt, &mut host), 0.0);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn a_silent_stopped_master_rests_and_wakes_at_the_first_sound() {
+    let d = tmp("quietmaster");
+    let mut p = Project::new("quietmaster");
+    op(
+        &mut p,
+        Op::AddTrack {
+            kind: TrackKind::Audio,
+            name: "Mic".into(),
+            plugin: None,
+            index: None,
+        },
+    );
+    let a = last_track(&p);
+    op(
+        &mut p,
+        Op::SetTrack {
+            id: a,
+            field: TrackField::Monitor(Monitor::On),
+        },
+    );
+    let (mut host, mut rt) = pair(48000.0, None);
+    host.sync(&p, &d);
+    let silence = vec![0.0f32; 256];
+    // Five seconds of silence, stopped: the master's limiter and meters rest.
+    let out = run(&mut rt, &mut host, 940, 256, Some(&silence));
+    assert!(out.iter().all(|x| *x == 0.0));
+    assert!(rt.master_quiet as f32 >= QUIET_MASTER * 48000.0);
+    // The first sound wakes them: it is heard (after the look-ahead) and
+    // the master meter sees it.
+    let input = vec![0.5f32; 256];
+    let out = run(&mut rt, &mut host, 2, 256, Some(&input));
+    assert_eq!(rt.master_quiet, 0);
+    assert!(
+        out.iter().any(|x| x.abs() > 0.1),
+        "the monitored input plays"
+    );
     let _ = std::fs::remove_dir_all(d);
 }
