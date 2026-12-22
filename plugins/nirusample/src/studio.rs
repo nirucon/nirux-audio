@@ -541,6 +541,22 @@ impl Studio {
 
     /// The worker: one step (jobs, recording, the work file). Returns
     /// whether it did something.
+    /// Something will need the worker soon: a recording, queued work or
+    /// a work file waiting to be written (it keeps its quick period).
+    pub fn wants_attention(&self) -> bool {
+        self.rec.load(Ordering::Acquire) != REC_IDLE
+            || !self
+                .queue
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty()
+            || self
+                .write_due
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some()
+    }
+
     pub fn work(&self) -> bool {
         let next = {
             let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
@@ -1780,9 +1796,10 @@ pub fn spawn(studio: Arc<Studio>) -> Worker {
     register(&studio);
     let s = studio.clone();
     let run = move || {
+        let mut rest = niruaudio::idle::Backoff::new(Duration::from_millis(15));
         while !s.quit.load(Ordering::Acquire) {
             if !s.work() {
-                std::thread::sleep(Duration::from_millis(15));
+                rest.pause(s.wants_attention());
             }
         }
         if s.rec.load(Ordering::Acquire) != REC_IDLE {

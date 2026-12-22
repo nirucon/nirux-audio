@@ -20,6 +20,7 @@ pub mod filebrowse;
 pub mod files;
 pub mod gui;
 pub mod hw;
+pub mod idle;
 pub mod music;
 pub mod param;
 pub mod plugin;

@@ -418,9 +418,13 @@ impl Worker {
     }
 
     fn run(mut self) {
+        let mut rest = niruaudio::idle::Backoff::new(Duration::from_millis(15));
         while !self.link.quit.load(Ordering::Acquire) {
+            let before = (self.seen_strings, self.built.clone(), self.want_since);
             self.tick();
-            std::thread::sleep(Duration::from_millis(15));
+            let busy = self.want_since.is_some()
+                || before != (self.seen_strings, self.built, self.want_since);
+            rest.pause(busy);
         }
     }
 

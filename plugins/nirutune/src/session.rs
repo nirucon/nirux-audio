@@ -587,7 +587,9 @@ impl Worker {
 
     fn run(mut self) {
         let mut seen = u64::MAX;
+        let mut rest = niruaudio::idle::Backoff::new(Duration::from_millis(10));
         while !self.s.quit.load(Ordering::Acquire) {
+            let before = seen;
             self.drain();
             let g = self.shared.strings_gen.load(Ordering::Acquire);
             if g != seen {
@@ -602,7 +604,8 @@ impl Worker {
                 }
             }
             self.s.render.collect();
-            std::thread::sleep(Duration::from_millis(10));
+            let busy = self.dirty || self.rec.is_some() || g != before;
+            rest.pause(busy);
         }
     }
 }

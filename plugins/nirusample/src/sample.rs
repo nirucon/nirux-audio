@@ -803,8 +803,10 @@ pub fn spawn(
         } else {
             String::from("\0")
         };
+        let mut rest = niruaudio::idle::Backoff::new(Duration::from_millis(20));
         while !q.load(Ordering::Acquire) {
             let g = shared.strings_gen.load(Ordering::Acquire);
+            let busy = g != seen;
             if g != seen {
                 seen = g;
                 let path = shared.string(0);
@@ -828,7 +830,7 @@ pub fn spawn(
                 done_w.store(seen, Ordering::Release);
             }
             mail.collect();
-            std::thread::sleep(Duration::from_millis(20));
+            rest.pause(busy);
         }
     };
     if std::thread::Builder::new()
