@@ -2,6 +2,7 @@
 //! 8 and 9). (Owner: the UI work; the Edit and Live views: the editor
 //! work.)
 pub mod app;
+pub mod checklist;
 pub mod config;
 pub mod conn;
 pub mod console;

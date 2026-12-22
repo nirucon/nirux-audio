@@ -99,6 +99,11 @@ enum Hit {
     NoPreset,
     /// Settings > Device: the test page.
     TestPage,
+    /// The hardware checklist; a check ("kit:index") ticked or not; every
+    /// device's list or only those found.
+    CheckPage,
+    Check(String),
+    ChecksAll,
     /// The test tone on an output (None: off), its level.
     Tone(Option<u32>),
     ToneLevel(f32),
@@ -171,6 +176,11 @@ pub struct Panels {
     /// Settings > Device: the test page, the tone's level, and when each
     /// MIDI port was last heard (name, messages, when it changed).
     test_page: bool,
+    /// The hardware checklist (from the test page), what is ticked, and
+    /// whether every device's list shows.
+    check_page: bool,
+    checks: std::collections::BTreeSet<String>,
+    checks_all: bool,
     tone_db: f32,
     midi_seen: Vec<(String, u64, Instant)>,
     /// First start: 0 the device, 1 test or go.
@@ -371,6 +381,9 @@ impl Panels {
             fav: Default::default(),
             recent: Default::default(),
             test_page: false,
+            check_page: false,
+            checks: super::checklist::load(),
+            checks_all: false,
             tone_db: -24.0,
             midi_seen: Vec::new(),
             first_step: 0,
@@ -385,6 +398,7 @@ impl Panels {
     }
 
     fn end_test(&mut self) {
+        self.check_page = false;
         if self.test_page {
             self.test_page = false;
             self.sends.push(ToEngine::TestTone {
@@ -1163,6 +1177,7 @@ impl Panels {
         let mut y = b.y + 36.0;
         let s = &st.status;
         match self.tab {
+            0 if self.check_page => self.draw_checks(c, b, y, st, pal),
             0 if self.test_page => self.draw_test(c, b, y, st, pal),
             0 if self.latency_page => {
                 self.btn(
@@ -2521,6 +2536,102 @@ impl Panels {
         }
     }
 
+    /// The hardware pass: each found device's checks, ticked by hand.
+    fn draw_checks(&mut self, c: &mut Canvas, b: R, mut y: f32, st: &EngineState, pal: &Palette) {
+        self.btn(
+            c,
+            R::new(b.x, y, 80.0, 22.0),
+            pal,
+            "< BACK",
+            false,
+            Hit::Back,
+        );
+        self.btn(
+            c,
+            R::new(b.x + 88.0, y, 170.0, 22.0),
+            pal,
+            "EVERY DEVICE",
+            self.checks_all,
+            Hit::ChecksAll,
+        );
+        y += 32.0;
+        let ports: Vec<String> = st
+            .test
+            .as_ref()
+            .map(|t| t.midi.iter().map(|m| m.0.clone()).collect())
+            .unwrap_or_default();
+        let kits: Vec<&super::checklist::Kit> = if self.checks_all {
+            super::checklist::KITS.iter().collect()
+        } else {
+            super::checklist::present(&st.status.device, &ports)
+        };
+        if kits.is_empty() {
+            c.text(
+                Face::Sans,
+                10.5,
+                b.x,
+                y,
+                Align::Left,
+                pal.label,
+                1.0,
+                "No device NIRUDAW has a list for: EVERY DEVICE shows them all.",
+            );
+            return;
+        }
+        for k in kits {
+            if y + 40.0 > b.bottom() {
+                break;
+            }
+            let done = (0..k.checks.len())
+                .filter(|i| self.checks.contains(&format!("{}:{i}", k.key)))
+                .count();
+            Self::section(
+                c,
+                b.x,
+                y,
+                pal,
+                &format!("{}  ({done} of {})", k.name, k.checks.len()),
+            );
+            y += 18.0;
+            for (i, line) in k.checks.iter().enumerate() {
+                if y + 20.0 > b.bottom() {
+                    break;
+                }
+                let key = format!("{}:{i}", k.key);
+                let on = self.checks.contains(&key);
+                let r = R::new(b.x, y, b.w, 19.0);
+                let bx = R::new(b.x + 2.0, y + 3.0, 13.0, 13.0);
+                c.rrect(bx, 2.5, pal.inset, 1.0);
+                c.rrect_stroke(bx, 2.5, pal.label, 0.6, 1.0);
+                if on {
+                    c.polyline(
+                        &[
+                            (bx.x + 3.0, bx.cy()),
+                            (bx.x + 5.5, bx.bottom() - 3.0),
+                            (bx.right() - 2.5, bx.y + 2.5),
+                        ],
+                        pal.accent,
+                        1.0,
+                        2.0,
+                    );
+                }
+                w::text_in(
+                    c,
+                    R::new(b.x + 22.0, y, b.w - 24.0, 19.0),
+                    Face::Sans,
+                    10.0,
+                    Align::Left,
+                    if on { pal.label } else { pal.text },
+                    1.0,
+                    line,
+                );
+                self.hit(r, Hit::Check(key));
+                y += 20.0;
+            }
+            y += 8.0;
+        }
+    }
+
     fn draw_test(&mut self, c: &mut Canvas, b: R, mut y: f32, st: &EngineState, pal: &Palette) {
         self.btn(
             c,
@@ -2643,6 +2754,14 @@ impl Panels {
             "LATENCY MEASUREMENT >",
             false,
             Hit::Latency,
+        );
+        self.btn(
+            c,
+            R::new(b.x + 228.0, y, 220.0, 22.0),
+            pal,
+            "HARDWARE CHECKLIST >",
+            false,
+            Hit::CheckPage,
         );
         y += 32.0;
         Self::section(c, b.x, y, pal, "MIDI: play something, its lamp blinks");
@@ -3330,7 +3449,23 @@ impl Panels {
             }
             Hit::Cue(ch) => send(out, ToEngine::SetCue { channels: ch }),
             Hit::Latency => self.latency_page = true,
-            Hit::Back => self.latency_page = false,
+            Hit::Back => {
+                if self.check_page {
+                    self.check_page = false;
+                } else if self.latency_page {
+                    self.latency_page = false;
+                } else if self.test_page {
+                    self.end_test();
+                }
+            }
+            Hit::CheckPage => self.check_page = true,
+            Hit::ChecksAll => self.checks_all = !self.checks_all,
+            Hit::Check(k) => {
+                if !self.checks.remove(&k) {
+                    self.checks.insert(k);
+                }
+                super::checklist::save(&self.checks);
+            }
             Hit::LatOut => self.lat_out += 1,
             Hit::LatIn => self.lat_in += 1,
             Hit::Measure => send(
