@@ -554,7 +554,10 @@ recording every track and the master:
 | 64 tracks: 16 instruments, 48 audio with NIRUSTRIP | 82 %, 123 % | 94 % | 535 MB |
 
 The last one is over the edge: a peak over 100 % is a dropout on a real
-device. Eight instances of one instrument, playing notes, cost (DSP load):
+device. The 64-track project with 8 instruments also ran for an hour,
+recorded live: 65 whole files (90 GB), nothing lost, the memory flat at
+460 MB, DSP load 65 % on average with a peak of 96 % (while the same
+machine built and measured other things). Eight instances of one instrument, playing notes, cost (DSP load):
 NIRUSYNTH 10 %, NIRUKEYS 13 %, NIRUSAMPLE 37 %, NIRUMOOD 46 %, NIRUBEAT
 and NIRUDRUMS 47 %, NIRUPULSE 56 %, NIRUSOUNDSCAPES 57 %, NIRUDRONE and
 NIRU 4T DARKNESS 61 %, NIRUSVARTSYNTH 77 %, NIRUDAMB 92 %. Freeze heavy
