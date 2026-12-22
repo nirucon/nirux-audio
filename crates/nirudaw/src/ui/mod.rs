@@ -21,6 +21,7 @@ pub mod peaks;
 pub mod presets;
 pub mod reclive;
 pub mod record;
+pub mod samples;
 pub mod seg;
 pub mod view;
 pub mod widgets;

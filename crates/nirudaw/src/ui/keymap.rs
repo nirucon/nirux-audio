@@ -218,6 +218,13 @@ pub const ACTIONS: &[ActionDef] = &[
     ),
     a("edit_clip", REC, "Edit the selected clip", &["Enter"], None),
     a(
+        "samples",
+        REC,
+        "The sample panel: hear files, drag them onto tracks",
+        &["B"],
+        None,
+    ),
+    a(
         "new_midi_clip",
         REC,
         "New MIDI clip (a bar, or the loop)",

@@ -503,6 +503,8 @@ pub struct Engine {
     children: Vec<std::process::Child>,
     idle_since: Instant,
     need_sync: bool,
+    /// Files decoded for hearing (the sample panel).
+    audition_rx: Option<std::sync::mpsc::Receiver<Option<niruaudio::preview::Clip>>>,
     workers: Vec<mpsc::Receiver<FromEngine>>,
     observers: Vec<Observer>,
     trims: (f32, f32),
@@ -601,6 +603,7 @@ impl Engine {
             children: Vec::new(),
             idle_since: Instant::now(),
             need_sync: false,
+            audition_rx: None,
             workers: Vec::new(),
             observers: observers(),
             trims: (1.0, 1.0),
@@ -2767,6 +2770,8 @@ impl Engine {
                 }
             }
             ToEngine::HeatCompare { on } => self.host.send(Cmd::HeatCompare(on)),
+            ToEngine::Audition { path } => self.audition(path),
+            ToEngine::SampleTrack { path, index } => self.sample_track(&path, index),
             ToEngine::Note { key, vel, ms } => {
                 let key = key & 127;
                 self.host.send(Cmd::Midi([0x90, key, vel.clamp(1, 127)]));
@@ -3141,6 +3146,94 @@ impl Engine {
             },
             None,
         ) {
+            self.need_sync = true;
+        }
+    }
+
+    /// Hear a file (decoded on a thread of its own, the first 10 s).
+    fn audition(&mut self, path: Option<PathBuf>) {
+        self.host.send(Cmd::Preview(None));
+        self.audition_rx = None;
+        let Some(path) = path else {
+            return;
+        };
+        let rate = self.audio.rate() as f32;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.audition_rx = Some(rx);
+        let _ = std::thread::Builder::new()
+            .name("nirudaw-audition".into())
+            .spawn(move || {
+                fn dec(p: &std::path::Path) -> Option<(Vec<Vec<f32>>, u32)> {
+                    niruaudio::audiofile::decode(p).ok()
+                }
+                let _ = tx.send(niruaudio::preview::render(dec, &path, rate.max(8000.0)));
+            });
+    }
+
+    /// A NIRUSAMPLE track playing `path` (Init, the sample loaded; a hit
+    /// shorter than two seconds plays as a drum).
+    fn sample_track(&mut self, path: &std::path::Path, index: Option<usize>) {
+        let Some(e) = crate::plugins::find("nirusample") else {
+            return;
+        };
+        let base = e.default_state();
+        let mut state = e.preset_state(&base, "Init").unwrap_or(base);
+        let p = path
+            .display()
+            .to_string()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"");
+        state = if state.contains("string.sample = ") {
+            state
+                .lines()
+                .map(|l| {
+                    if l.starts_with("string.sample = ") {
+                        format!("string.sample = \"{p}\"")
+                    } else {
+                        l.to_string()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            format!("{state}\nstring.sample = \"{p}\"\n")
+        };
+        let secs = niruaudio::audiofile::decode(path)
+            .ok()
+            .and_then(|(c, r)| c.first().map(|x| x.len() as f32 / r.max(1) as f32))
+            .unwrap_or(0.0);
+        if secs > 0.0 && secs < 2.0 {
+            state = state
+                .lines()
+                .map(|l| {
+                    if l.starts_with("trigger = ") {
+                        "trigger = \"Drum\"".to_string()
+                    } else {
+                        l.to_string()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+        let name: String = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_uppercase())
+            .unwrap_or_else(|| "SAMPLE".into())
+            .chars()
+            .take(24)
+            .collect();
+        // The new track's and its instrument's ids, as AddTrack takes them.
+        let sid = self.project.next_id + 2;
+        let ops = vec![
+            Op::AddTrack {
+                kind: crate::model::TrackKind::Instrument,
+                name,
+                plugin: Some("nirusample".into()),
+                index,
+            },
+            Op::SetSlotState { id: sid, state },
+        ];
+        if self.apply(Op::Batch { ops }, None) {
             self.need_sync = true;
         }
     }
@@ -3694,6 +3787,18 @@ impl Engine {
         self.drain_events();
         self.finish_records(false);
         self.measure_done();
+        if let Some(rx) = &self.audition_rx {
+            match rx.try_recv() {
+                Ok(c) => {
+                    self.audition_rx = None;
+                    if let Some(c) = c {
+                        self.host.send(Cmd::Preview(Some(Box::new(c))));
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.audition_rx = None,
+                Err(_) => {}
+            }
+        }
         self.poll_states();
         self.auto_tick();
         self.mirror_tick();

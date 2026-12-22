@@ -215,6 +215,10 @@ struct MeterHold {
 
 pub struct RecordView {
     reqs: Reqs,
+    /// The sample panel (B) and whether it holds the mouse or the keys.
+    pub samples: super::samples::Samples,
+    panel_grab: bool,
+    panel_keys: bool,
     pub peaks: Rc<RefCell<PeakCache>>,
     /// The beat at the timeline's left edge, and pixels per beat.
     scroll_x: f64,
@@ -490,6 +494,9 @@ impl RecordView {
     pub fn new(reqs: Reqs, peaks: Rc<RefCell<PeakCache>>) -> RecordView {
         RecordView {
             reqs,
+            samples: super::samples::Samples::new(),
+            panel_grab: false,
+            panel_keys: false,
             peaks,
             scroll_x: 0.0,
             ppb: 24.0,
@@ -886,7 +893,10 @@ impl RecordView {
             if x < r.x - 60.0 || x > r.right() {
                 continue;
             }
-            let mc = m.color.map(|i| w::track_color(i, pal)).unwrap_or(pal.lcd_on);
+            let mc = m
+                .color
+                .map(|i| w::track_color(i, pal))
+                .unwrap_or(pal.lcd_on);
             c.rect(R::new(x, r.bottom() - 9.0, 1.0, 9.0), mc, 0.9);
             c.polygon(
                 &[
@@ -1825,8 +1835,8 @@ impl RecordView {
     }
 }
 
-impl View for RecordView {
-    fn draw(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) {
+impl RecordView {
+    fn body_draw(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) {
         self.last_r.set(r);
         let pal = ctx.pal;
         let mut g = self.geo(r, ctx);
@@ -2082,7 +2092,7 @@ impl View for RecordView {
         }
     }
 
-    fn overlay(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) -> Vec<R> {
+    fn body_overlay(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) -> Vec<R> {
         let g = self.geo(r, ctx);
         let pal = ctx.pal;
         let mut out = Vec::new();
@@ -2151,7 +2161,7 @@ impl View for RecordView {
         out
     }
 
-    fn overlay_look(&self, r: R, ctx: &Ctx) -> u64 {
+    fn body_overlay_look(&self, r: R, ctx: &Ctx) -> u64 {
         let g = self.geo(r, ctx);
         let x = self.x_of(&g, ctx.status.beat);
         if ctx.status.playing && (x > g.ruler.right() || x < g.ruler.x) {
@@ -2176,11 +2186,11 @@ impl View for RecordView {
         h ^ (ctx.status.recording as u64) << 40
     }
 
-    fn needs_draw(&self) -> bool {
+    fn body_needs_draw(&self) -> bool {
         self.follow.get()
     }
 
-    fn mouse(&mut self, m: &Mouse, r: R, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+    fn body_mouse(&mut self, m: &Mouse, r: R, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
         self.last_r.set(r);
         let g = self.geo(r, ctx);
         let free = ctx.project.free_time();
@@ -2280,7 +2290,7 @@ impl View for RecordView {
         }
     }
 
-    fn key(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+    fn body_key(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
         if let Some((what, ed, _)) = &mut self.rename {
             return rename_key(what.clone(), ed, k, ctx, out)
                 .map(|done| {
@@ -2499,22 +2509,25 @@ impl View for RecordView {
         true
     }
 
-    fn typing(&self) -> bool {
+    fn body_typing(&self) -> bool {
         self.rename.is_some()
     }
 
-    fn hint(&self, _ctx: &Ctx) -> String {
+    fn body_hint(&self, _ctx: &Ctx) -> String {
         "Drag clips to move  ·  Enter edit  ·  drag an empty instrument lane: new clip  ·  E record  ·  ? all keys".into()
     }
 
-    fn keys(&self, _ctx: &Ctx) -> Vec<(&'static str, &'static str)> {
+    fn body_keys(&self, _ctx: &Ctx) -> Vec<(&'static str, &'static str)> {
         vec![
             ("Click, drag", "Select and move clips"),
             ("Drag clip edges", "Trim"),
             ("Drag on an empty lane", "A new MIDI clip that long"),
             ("Double-click an empty lane", "A new MIDI clip, one bar"),
             ("Double-click a clip", "Edit it"),
-            ("Ctrl+right-click a clip", "Its colour (the selected clips too)"),
+            (
+                "Ctrl+right-click a clip",
+                "Its colour (the selected clips too)",
+            ),
             ("Ctrl+right-click a marker or part", "Its colour"),
             ("Right-click a track's colour bar", "The track's colour"),
             ("Left / Right", "Move the selected clips"),
@@ -2522,6 +2535,148 @@ impl View for RecordView {
             ("Double-click a name", "Rename"),
             ("Ctrl+wheel", "Zoom"),
         ]
+    }
+}
+
+impl View for RecordView {
+    fn draw(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) {
+        let (main, side) = self.samples.split(r);
+        self.body_draw(c, main, ctx);
+        if let Some(s) = side {
+            self.samples.draw(c, s, ctx);
+        }
+        if let Some((_, x, y)) = &self.samples.dragging {
+            let hint = self.drop_hint(*x, *y, main, ctx);
+            self.samples.draw_ghost(c, ctx, &hint);
+        }
+    }
+
+    fn overlay(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) -> Vec<R> {
+        let (main, _) = self.samples.split(r);
+        self.body_overlay(c, main, ctx)
+    }
+
+    fn overlay_look(&self, r: R, ctx: &Ctx) -> u64 {
+        let (main, _) = self.samples.split(r);
+        self.body_overlay_look(main, ctx)
+    }
+
+    fn mouse(&mut self, m: &Mouse, r: R, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+        let (main, side) = self.samples.split(r);
+        if self.panel_grab {
+            match m.ev {
+                MouseEv::Drag => {
+                    let s = side.unwrap_or_default();
+                    return self.samples.mouse(m, s, out);
+                }
+                MouseEv::Up { .. } => {
+                    self.panel_grab = false;
+                    if let Some((p, x, y)) = self.samples.dragging.take() {
+                        self.drop_sample(p, x, y, main, ctx, out);
+                        out.push(Action::Redraw);
+                    }
+                    let s = side.unwrap_or_default();
+                    self.samples.mouse(m, s, out);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if let Some(s) = side {
+            if s.contains(m.x, m.y) {
+                if let MouseEv::Down { .. } = m.ev {
+                    self.panel_grab = true;
+                    self.panel_keys = true;
+                }
+                return self.samples.mouse(m, s, out);
+            }
+        }
+        if let MouseEv::Down { .. } = m.ev {
+            self.panel_keys = false;
+        }
+        self.body_mouse(m, main, ctx, out)
+    }
+
+    fn key(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+        if !self.body_typing() {
+            if k.ch().map(|c| c.to_ascii_lowercase()) == Some('b') && !k.ctrl && !k.alt {
+                self.samples.open = !self.samples.open;
+                self.panel_keys = self.samples.open;
+                if !self.samples.open {
+                    out.push(Action::Send(ToEngine::Audition { path: None }));
+                }
+                out.push(Action::Redraw);
+                return true;
+            }
+            if self.samples.open && self.panel_keys && self.samples.key(k, out) {
+                return true;
+            }
+        }
+        self.body_key(k, ctx, out)
+    }
+
+    fn typing(&self) -> bool {
+        self.body_typing()
+    }
+
+    fn needs_draw(&self) -> bool {
+        self.body_needs_draw()
+    }
+
+    fn hint(&self, ctx: &Ctx) -> String {
+        self.body_hint(ctx)
+    }
+
+    fn keys(&self, ctx: &Ctx) -> Vec<(&'static str, &'static str)> {
+        let mut k = self.body_keys(ctx);
+        k.push(("B", "The sample panel (click hears, drag onto a track)"));
+        k
+    }
+}
+
+impl RecordView {
+    /// What a dropped file would do at (x, y).
+    fn drop_hint(&self, x: f32, y: f32, main: R, ctx: &Ctx) -> String {
+        if !main.contains(x, y) {
+            return String::new();
+        }
+        match self
+            .drop_at(x, y, ctx)
+            .and_then(|(t, _)| ctx.project.track(t))
+        {
+            Some(t) if t.kind == TrackKind::Audio => format!("onto {}", t.name),
+            _ => "a new NIRUSAMPLE track".into(),
+        }
+    }
+
+    /// A file from the sample panel let go at (x, y).
+    fn drop_sample(
+        &mut self,
+        path: std::path::PathBuf,
+        x: f32,
+        y: f32,
+        main: R,
+        ctx: &Ctx,
+        out: &mut Vec<Action>,
+    ) {
+        if !main.contains(x, y) {
+            return;
+        }
+        let at = self.drop_at(x, y, ctx);
+        match at.and_then(|(t, b)| ctx.project.track(t).map(|t| (t, b))) {
+            Some((t, beat)) if t.kind == TrackKind::Audio => {
+                out.push(Action::Send(ToEngine::Import {
+                    path,
+                    track: t.id,
+                    beat,
+                }));
+            }
+            Some((t, _)) => {
+                let index = ctx.project.track_index(t.id).map(|i| i + 1);
+                out.push(Action::Send(ToEngine::SampleTrack { path, index }));
+            }
+            None => out.push(Action::Send(ToEngine::SampleTrack { path, index: None })),
+        }
     }
 }
 

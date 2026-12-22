@@ -228,6 +228,9 @@ pub enum Cmd {
     Nudge(i64),
     /// HEAT compare (A/B): the stages are heard clean at their loudness.
     HeatCompare(bool),
+    /// A file heard from the sample panel (None: stop), mixed into the
+    /// outputs after the master (never recorded or exported).
+    Preview(Option<Box<niruaudio::preview::Clip>>),
 }
 
 pub enum Back {
@@ -235,6 +238,7 @@ pub enum Back {
     Slot(Box<dyn Slot>),
     Track(Box<TrackRt>),
     Record(Box<RecordSet>),
+    Preview(Box<niruaudio::preview::Clip>),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -303,6 +307,8 @@ pub struct Rt {
     /// HEAT on the summing bus, and COMPARE.
     heat_bus: super::heat::HeatStage,
     heat_compare: bool,
+    preview: Option<Box<niruaudio::preview::Clip>>,
+    preview_at: usize,
 }
 
 /// Stereo buffers of `BLOCK` frames for the device side.
@@ -354,6 +360,8 @@ impl Rt {
             nudge: 0,
             heat_bus: super::heat::HeatStage::new(rate, 1, true),
             heat_compare: false,
+            preview: None,
+            preview_at: 0,
         }
     }
 
@@ -497,6 +505,12 @@ impl Rt {
                 }
                 Cmd::Nudge(n) => self.nudge += n,
                 Cmd::HeatCompare(on) => self.heat_compare = on,
+                Cmd::Preview(p) => {
+                    if let Some(old) = std::mem::replace(&mut self.preview, p) {
+                        self.give_back(Back::Preview(old));
+                    }
+                    self.preview_at = 0;
+                }
             }
         }
     }
@@ -1184,6 +1198,30 @@ impl Rt {
             if to_cue {
                 cl[k] += click[k];
                 cr[k] += click[k];
+            }
+        }
+        // A file heard from the sample panel: after everything.
+        if let Some(pv) = self.preview.as_ref() {
+            let at = self.preview_at;
+            let n = len.min(pv.l.len().saturating_sub(at));
+            let mut pk = [0.0f32; 2];
+            for k in 0..n {
+                let (a, b) = (pv.l[at + k], pv.r[at + k]);
+                ml[k] += a;
+                mr[k] += b;
+                cl[k] += a;
+                cr[k] += b;
+                pk[0] = pk[0].max(ml[k].abs());
+                pk[1] = pk[1].max(mr[k].abs());
+            }
+            // The master's meter shows what is heard.
+            self.status.master_peak[0].raise(pk[0]);
+            self.status.master_peak[1].raise(pk[1]);
+            self.preview_at += n;
+            if self.preview_at >= pv.l.len() {
+                if let Some(old) = self.preview.take() {
+                    self.give_back(Back::Preview(old));
+                }
             }
         }
         if recording {

@@ -1181,6 +1181,60 @@ fn a_parameter_set_from_the_mix_is_an_undo_step_and_adds_the_strip() {
 }
 
 #[test]
+fn a_dropped_sample_makes_a_drum_track_and_a_file_is_heard() {
+    let mut e = Engine::start("sampletrack", &[("NIRUIO_TEST_INPUT", "silence")]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "DROP".into(),
+        template: Template::Empty,
+    });
+    let (mut p, _) = c.project();
+    let wav = e.root.join("Snappy Kick.wav");
+    write_kick(&wav, 0.2);
+    // Heard from the panel: the master moves while nothing plays.
+    c.send(ToEngine::Audition {
+        path: Some(wav.clone()),
+    });
+    let t = Instant::now();
+    let mut heard = 0.0f32;
+    while t.elapsed() < Duration::from_secs(5) && heard < 0.01 {
+        let st = c.status();
+        heard = heard.max(st.master[0].max(st.master[1]));
+    }
+    assert!(heard > 0.01, "audition {heard}");
+    // Dropped: a NIRUSAMPLE track named after the file, the sample in
+    // its state and a drum trigger (a short hit), one undo step.
+    c.send(ToEngine::SampleTrack {
+        path: wav.clone(),
+        index: None,
+    });
+    let op = c.applied();
+    follow(&mut p, &op);
+    let id = track(&p, "SNAPPY KICK");
+    let t = p.track(id).unwrap();
+    let st = &t.instrument.as_ref().unwrap().state;
+    assert!(st.contains("Snappy Kick.wav"), "{st}");
+    assert!(st.contains("trigger = \"Drum\""), "{st}");
+    c.send(ToEngine::Select { track: Some(id) });
+    let peak = loudest(&mut c, id, 6.0, |c| {
+        c.send(ToEngine::Midi {
+            data: [0x90, 60, 110],
+        });
+        std::thread::sleep(Duration::from_millis(60));
+        c.send(ToEngine::Midi {
+            data: [0x80, 60, 0],
+        });
+    });
+    assert!(peak > 0.01, "dropped sample {peak}");
+    c.send(ToEngine::Undo);
+    let (u, _) = c.project();
+    assert!(u.tracks.iter().all(|t| t.name != "SNAPPY KICK"));
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+}
+
+#[test]
 fn a_midi_track_renders_and_freezes_to_audio() {
     let mut e = Engine::start("render", &[]);
     let mut c = e.connect();

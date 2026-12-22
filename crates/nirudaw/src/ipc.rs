@@ -312,6 +312,17 @@ pub enum ToEngine {
         value: f32,
         gesture: ParamGesture,
     },
+    /// Hear a file from the sample panel (None: stop hearing it).
+    Audition {
+        path: Option<PathBuf>,
+    },
+    /// A new NIRUSAMPLE track (preset Init) playing `path`, at `index`
+    /// in the track list (None: after the last track before the busses);
+    /// a short hit plays as a drum (one undo step).
+    SampleTrack {
+        path: PathBuf,
+        index: Option<usize>,
+    },
     /// HEAT compare: on, every HEAT stage is heard clean at the same
     /// loudness (the stages keep running to match it); export is never
     /// affected.
