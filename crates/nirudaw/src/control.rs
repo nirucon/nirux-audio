@@ -2481,6 +2481,7 @@ impl Engine {
                 .map(|b| (b.action.name(), crate::controllers::source_label(b)))
                 .collect(),
             pads_live: self.settings.pads_live,
+            artist: self.settings.artist.clone(),
         }
     }
 
@@ -3169,6 +3170,22 @@ impl Engine {
     /// live sound plays on.
     fn export(&mut self, spec: Option<ExportSpec>) {
         self.flush_states();
+        // The artist typed is remembered; none given: the remembered one.
+        let spec = spec.map(|mut s| {
+            match s.artist.as_ref().map(|a| a.trim().to_string()) {
+                Some(a) if a != self.settings.artist => {
+                    self.settings.artist = a;
+                    if let Err(e) = self.settings.save() {
+                        eprintln!("nirudaw engine: settings: {e}");
+                    }
+                    let m = self.bindings_msg();
+                    self.broadcast(&m);
+                }
+                Some(_) => {}
+                None => s.artist = Some(self.settings.artist.clone()),
+            }
+            s
+        });
         let (p, dir) = (self.project.clone(), self.dir.clone());
         let (tx, rx) = mpsc::channel();
         let what = if spec.is_some() {

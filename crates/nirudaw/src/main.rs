@@ -13,7 +13,7 @@ const HELP: &str = "nirudaw: the lean DAW of the NIRUX audio suite
   nirudaw --engine [DIR]     the engine process (with the project in DIR)
   nirudaw new NAME [--template empty|synth|ensamverk]
   nirudaw render DIR OUT.wav [--from BEAT] [--to BEAT]
-  nirudaw export DIR [--stems] [--flac|--wav32] [--normalize LUFS]
+  nirudaw export DIR [--stems] [--flac|--wav32|--mp3|--mp3-v0] [--artist NAME] [--normalize LUFS]
   nirudaw rpp DIR            REAPER project (DIR/NAME.RPP)
   nirudaw info DIR
   nirudaw devices
@@ -145,7 +145,7 @@ fn cmd_render(args: &[String]) -> i32 {
 
 fn cmd_export(args: &[String]) -> i32 {
     let Some(dir) = positional(args).first().copied() else {
-        return fail("export DIR [--stems] [--flac|--wav32] [--normalize LUFS]");
+        return fail("export DIR [--stems] [--flac|--wav32|--mp3|--mp3-v0] [--artist NAME] [--normalize LUFS]");
     };
     let (dir, p) = match load(dir) {
         Ok(x) => x,
@@ -160,6 +160,10 @@ fn cmd_export(args: &[String]) -> i32 {
         },
         format: if has("--flac") {
             ExportFormat::Flac24
+        } else if has("--mp3") {
+            ExportFormat::Mp3Cbr320
+        } else if has("--mp3-v0") {
+            ExportFormat::Mp3V0
         } else if has("--wav32") {
             ExportFormat::Wav32f
         } else {
@@ -169,6 +173,9 @@ fn cmd_export(args: &[String]) -> i32 {
         normalize: opt(args, "--normalize").and_then(|v| v.parse().ok()),
         tail: true,
         dir: None,
+        artist: opt(args, "--artist")
+            .map(|s| s.to_string())
+            .or_else(|| Some(nirudaw::devices::Settings::load().artist)),
     };
     let mut last = -1i32;
     let mut progress = |f: f32| {

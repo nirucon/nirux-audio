@@ -289,12 +289,20 @@ written in one play is one undo step.
 - **Mix**: the whole project, or **Region**: the loop or a part.
 - **Stems**: one file per track and per bus, each with its own reverb and
   echo tails.
-- **Format**: WAV 24-bit, WAV 32-bit float or FLAC 24-bit.
+- **Format**: WAV 24-bit, WAV 32-bit float or FLAC 24-bit for masters,
+  or MP3 for listening and sharing: **MP3 320** (320 kbps constant bit
+  rate, the default MP3) or **MP3 V0** (the best variable bit rate). The
+  MP3 tag carries the project name as the title (stems: "PROJECT: STEM")
+  and the **ARTIST** typed under the MP3 buttons (remembered in
+  `settings.json`).
 - **Loudness**: as it is, or normalized to an integrated loudness (for
   example -14 LUFS), never above -1 dB true peak.
 
-Files go to the project's `export/` folder. MP3 is not offered: there is
-no MP3 encoder of good enough quality that NIRUX AUDIO can build in.
+Files go to the project's `export/` folder. MP3 uses the system's LAME
+library (`libmp3lame.so.0`, LGPL), loaded when it is needed: NIRUDAW does
+not link or ship an encoder. NIRUX installs it on every distribution
+(Debian `libmp3lame0`, Arch and Void `lame`); without it the MP3 buttons
+are greyed with a hint.
 
 **REAPER**: Export > REAPER PROJECT (.RPP) writes `<name>.RPP` into the project folder:
 tracks, busses and sends, volume, pan, mute and solo, the audio and MIDI
@@ -458,7 +466,7 @@ The defaults:
 
 `nirudaw --help` lists the commands that work without a window:
 `nirudaw new NAME --template ensamverk`, `nirudaw render DIR OUT.wav`,
-`nirudaw export DIR --stems --flac --normalize -14`, `nirudaw rpp DIR`,
+`nirudaw export DIR --stems --flac --normalize -14` (or `--mp3`, `--mp3-v0`, `--artist NAME`), `nirudaw rpp DIR`,
 `nirudaw info DIR`, `nirudaw devices`, and `nirudaw ctl ...`, which talks
 to a running engine (`ctl play`, `ctl stop`, `ctl save`, `ctl status`).
 

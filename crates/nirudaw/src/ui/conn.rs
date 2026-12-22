@@ -45,6 +45,8 @@ pub struct EngineState {
     /// The controls learned: (action name, what it listens to).
     pub bindings: Vec<(String, String)>,
     pub pads_live: bool,
+    /// The artist of MP3 exports (settings.json).
+    pub artist: String,
     /// Keys a controller pressed (`FromEngine::Key`), for the window.
     pub keys_in: Vec<String>,
     /// The plugin windows open (slot ids).
@@ -80,6 +82,7 @@ impl Default for EngineState {
             rec: Default::default(),
             bindings: Vec::new(),
             pads_live: false,
+            artist: String::new(),
             keys_in: Vec::new(),
             editors: Vec::new(),
             notes_in: Vec::new(),
@@ -189,9 +192,14 @@ impl EngineState {
                 self.keys_in.push(id);
                 ch.other = true;
             }
-            FromEngine::Bindings { list, pads_live } => {
+            FromEngine::Bindings {
+                list,
+                pads_live,
+                artist,
+            } => {
                 self.bindings = list;
                 self.pads_live = pads_live;
+                self.artist = artist;
                 ch.other = true;
             }
             FromEngine::Editors { open } => {
