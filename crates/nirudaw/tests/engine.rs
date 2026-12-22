@@ -2091,9 +2091,8 @@ fn stress_many_tracks_recorded_live() {
     });
     let (q, _) = c.project();
     assert_eq!(q.tracks.len(), n);
-    c.send(ToEngine::Live {
-        cmd: LiveCmd::Mode { on: true },
-    });
+    // Not in Live mode: the loop plays on (Live follows parts, and with
+    // none it would play past the end into silence).
     c.send(ToEngine::Transport {
         cmd: TransportCmd::Play,
     });
@@ -2121,6 +2120,7 @@ fn stress_many_tracks_recorded_live() {
         std::thread::sleep(Duration::from_secs(1));
         let st = c.status();
         assert!(st.live_recording && st.playing, "stopped recording");
+        assert!(st.beat < 66.0, "the loop does not hold: beat {}", st.beat);
         peak = peak.max(st.cpu);
         sum += st.cpu;
         k += 1;

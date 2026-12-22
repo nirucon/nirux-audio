@@ -196,7 +196,9 @@ pub fn strip_layout(x: f32, wd: f32, body: R) -> StripL {
             }
             y += 11.0;
         }
-        let cy = y + row_h * 0.5;
+        // The knob at the top of its row, its name in the room under it
+        // (never on the next section's title).
+        let cy = y + 1.0 + k * 0.5;
         let xs: Vec<f32> = if row.len() == 1 && !matches!(row[0].0, Ctl::Strip(sp::GATE)) {
             vec![all.cx()]
         } else {

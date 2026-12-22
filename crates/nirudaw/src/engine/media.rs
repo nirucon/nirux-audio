@@ -262,6 +262,9 @@ pub struct StreamWriter {
     peaks: Arc<std::sync::Mutex<Vec<[f32; 2]>>>,
     /// Frames per peak.
     pub peak_step: u32,
+    /// Whether the peaks are kept (a Live recording's are never shown: an
+    /// hour of 65 files would keep a quarter of a gigabyte of them).
+    keep_peaks: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<Result<u64, String>>>,
 }
 
@@ -315,6 +318,8 @@ impl StreamWriter {
         let peak_step = (rate as u64 * LIVE_STEP_MS / 1000).max(1) as u32;
         let peaks = Arc::new(std::sync::Mutex::new(Vec::<[f32; 2]>::new()));
         let p2 = peaks.clone();
+        let keep_peaks = Arc::new(AtomicBool::new(true));
+        let k2 = keep_peaks.clone();
         let thread = std::thread::Builder::new()
             .name("nirudaw-rec".into())
             .spawn(move || -> Result<u64, String> {
@@ -345,6 +350,9 @@ impl StreamWriter {
                                 done.push([acc.1, acc.2]);
                                 acc = (0, f32::MAX, f32::MIN);
                             }
+                        }
+                        if !k2.load(Ordering::Relaxed) {
+                            done.clear();
                         }
                         if !done.is_empty() {
                             if let Ok(mut p) = p2.lock() {
@@ -389,6 +397,7 @@ impl StreamWriter {
                 dropped: dropped.clone(),
                 peaks,
                 peak_step,
+                keep_peaks,
                 thread: Some(thread),
             },
             StreamTap {
@@ -397,6 +406,15 @@ impl StreamWriter {
                 dropped,
             },
         ))
+    }
+
+    /// Keep no peaks (nothing will ask for them).
+    pub fn without_peaks(self) -> Self {
+        self.keep_peaks.store(false, Ordering::Relaxed);
+        if let Ok(mut p) = self.peaks.lock() {
+            *p = Vec::new();
+        }
+        self
     }
 
     pub fn frames(&self) -> u64 {

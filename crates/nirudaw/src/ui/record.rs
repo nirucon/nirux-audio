@@ -198,13 +198,26 @@ enum ColorOf {
 }
 
 /// The palette as menu rows.
+/// Clips and markers can go back to no colour of their own (255).
 fn color_items(of: ColorOf) -> Vec<(String, MenuAct)> {
-    super::edit::PALETTE
+    let back = match of {
+        ColorOf::Clips(_) => Some("THE TRACK'S COLOUR"),
+        ColorOf::Marker(_) => Some("NO COLOUR"),
+        _ => None,
+    };
+    let mut v: Vec<(String, MenuAct)> = super::edit::PALETTE
         .iter()
         .enumerate()
-        .map(|(i, (name, _))| (format!("  {name}"), MenuAct::Color(of.clone(), i as u8)))
-        .collect()
+        .map(|(i, (name, _))| (name.to_string(), MenuAct::Color(of.clone(), i as u8)))
+        .collect();
+    if let Some(b) = back {
+        v.push((b.to_string(), MenuAct::Color(of, NO_COLOR)));
+    }
+    v
 }
+
+/// "No colour of its own" in a colour menu.
+const NO_COLOR: u8 = 255;
 
 #[derive(Default)]
 struct MeterHold {
@@ -1794,17 +1807,25 @@ impl RecordView {
             if m.hover == Some(k + m.scroll) {
                 c.rrect(ir, 3.0, pal.accent, 0.25);
             }
-            if let Some((_, MenuAct::Color(_, ci))) = m.items.get(k + m.scroll) {
+            // A colour row: its swatch, then the name beside it.
+            let mut tx = 6.0;
+            if let Some((_, MenuAct::Color(_, ci))) = m
+                .items
+                .get(k + m.scroll)
+                .filter(|i| !matches!(i.1, MenuAct::Color(_, NO_COLOR)))
+            {
                 c.rrect(
-                    R::new(ir.x + 4.0, ir.y + 5.0, 10.0, 10.0),
+                    R::new(ir.x + 6.0, ir.cy() - 5.0, 10.0, 10.0),
                     2.0,
                     w::track_color(*ci, pal),
                     1.0,
                 );
+                tx = 22.0;
             }
+            let name = name.trim_start();
             w::text_in(
                 c,
-                R::new(ir.x + 6.0, ir.y, ir.w - 12.0, ir.h),
+                R::new(ir.x + tx, ir.y, ir.w - tx - 6.0, ir.h),
                 Face::Sans,
                 10.0,
                 Align::Left,
@@ -2785,6 +2806,7 @@ impl RecordView {
     fn apply_color(of: &ColorOf, ci: u8, ctx: &Ctx, out: &mut Vec<Action>) {
         let p = ctx.project;
         match of {
+            ColorOf::Track(_) | ColorOf::Part(_) if ci == NO_COLOR => {}
             ColorOf::Track(id) => out.push(Action::Op(Op::SetTrack {
                 id: *id,
                 field: TrackField::Color(ci),
@@ -2797,7 +2819,7 @@ impl RecordView {
                     .filter(|c| ids.contains(&c.id))
                     .map(|c| {
                         let mut n = (**c).clone();
-                        n.color = Some(ci);
+                        n.color = (ci != NO_COLOR).then_some(ci);
                         Op::SetClip { clip: n }
                     })
                     .collect();
@@ -2810,7 +2832,7 @@ impl RecordView {
             ColorOf::Marker(id) => {
                 let mut markers = p.markers.clone();
                 for m in markers.iter_mut().filter(|m| m.id == *id) {
-                    m.color = Some(ci);
+                    m.color = (ci != NO_COLOR).then_some(ci);
                 }
                 out.push(Action::Op(Op::SetMarkers { markers }));
             }

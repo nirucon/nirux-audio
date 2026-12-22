@@ -1818,7 +1818,7 @@ impl Engine {
             match StreamWriter::create(&dir.join(name), 2, rate, 10.0) {
                 Ok((w, tap)) => {
                     set.outputs.push((t.id, tap));
-                    writers.push(w);
+                    writers.push(w.without_peaks());
                 }
                 Err(e) => {
                     self.message(&format!("Live recording: {e}"), true);
@@ -1829,7 +1829,7 @@ impl Engine {
         match StreamWriter::create(&dir.join("00-MASTER.wav"), 2, rate, 10.0) {
             Ok((w, tap)) => {
                 set.master = Some(tap);
-                writers.push(w);
+                writers.push(w.without_peaks());
             }
             Err(e) => {
                 self.message(&format!("Live recording: {e}"), true);

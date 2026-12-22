@@ -316,7 +316,10 @@ fn a_short_hit_in_a_granular_preset_offers_the_drum_one_shot() {
     assert!(crate::display::suggests_drum(&shared));
     crate::display::apply_drum(&shared);
     assert!(!crate::display::suggests_drum(&shared));
-    assert_eq!(shared.get(crate::params::TRIGGER) as usize, crate::params::T_DRUM);
+    assert_eq!(
+        shared.get(crate::params::TRIGGER) as usize,
+        crate::params::T_DRUM
+    );
     // A long sample is left alone.
     shared.edit(mode, 1.0, niruaudio::shared::Gesture::Single);
     shared.scope[crate::sample::S_SECONDS].set(12.0);

@@ -104,6 +104,8 @@ enum Hit {
     CheckPage,
     Check(String),
     ChecksAll,
+    /// The lists from this one on.
+    ChecksMore(usize),
     /// The test tone on an output (None: off), its level.
     Tone(Option<u32>),
     ToneLevel(f32),
@@ -181,6 +183,8 @@ pub struct Panels {
     check_page: bool,
     checks: std::collections::BTreeSet<String>,
     checks_all: bool,
+    /// The first list shown (MORE steps on when they do not all fit).
+    checks_from: usize,
     tone_db: f32,
     midi_seen: Vec<(String, u64, Instant)>,
     /// First start: 0 the device, 1 test or go.
@@ -384,6 +388,7 @@ impl Panels {
             check_page: false,
             checks: super::checklist::load(),
             checks_all: false,
+            checks_from: 0,
             tone_db: -24.0,
             midi_seen: Vec::new(),
             first_step: 0,
@@ -2554,6 +2559,7 @@ impl Panels {
             self.checks_all,
             Hit::ChecksAll,
         );
+        let more_r = R::new(b.x + 266.0, y, 110.0, 22.0);
         y += 32.0;
         let ports: Vec<String> = st
             .test
@@ -2578,8 +2584,16 @@ impl Panels {
             );
             return;
         }
-        for k in kits {
-            if y + 40.0 > b.bottom() {
+        // Whole lists only; MORE shows the ones that did not fit.
+        let from = if self.checks_from < kits.len() {
+            self.checks_from
+        } else {
+            0
+        };
+        let mut next = None;
+        for (ki, k) in kits.iter().enumerate().skip(from) {
+            if y + 26.0 + k.checks.len() as f32 * 20.0 > b.bottom() && ki > from {
+                next = Some(ki);
                 break;
             }
             let done = (0..k.checks.len())
@@ -2629,6 +2643,16 @@ impl Panels {
                 y += 20.0;
             }
             y += 8.0;
+        }
+        if next.is_some() || from > 0 {
+            self.btn(
+                c,
+                more_r,
+                pal,
+                if next.is_some() { "MORE >" } else { "< FIRST" },
+                false,
+                Hit::ChecksMore(next.unwrap_or(0)),
+            );
         }
     }
 
@@ -3459,7 +3483,11 @@ impl Panels {
                 }
             }
             Hit::CheckPage => self.check_page = true,
-            Hit::ChecksAll => self.checks_all = !self.checks_all,
+            Hit::ChecksAll => {
+                self.checks_all = !self.checks_all;
+                self.checks_from = 0;
+            }
+            Hit::ChecksMore(from) => self.checks_from = from,
             Hit::Check(k) => {
                 if !self.checks.remove(&k) {
                     self.checks.insert(k);
