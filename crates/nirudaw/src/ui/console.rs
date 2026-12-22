@@ -589,6 +589,19 @@ impl Console {
         out
     }
 
+    /// Forget the control under the mouse (its tooltip goes; a menu opens).
+    pub fn unhover(&mut self) {
+        self.hover = None;
+    }
+
+    /// The track whose scribble strip is at (x, y).
+    pub fn tape_at(&self, r: R, ctx: &Ctx, x: f32, y: f32) -> Option<u32> {
+        self.strips(r, ctx)
+            .into_iter()
+            .find(|(_, l)| l.tape.contains(x, y))
+            .and_then(|(i, _)| ctx.project.tracks.get(i).map(|t| t.id))
+    }
+
     fn master(&self, r: R, ctx: &Ctx) -> MasterL {
         let c = if ctx.ui.wood.is_some() { CHEEK } else { 0.0 };
         master_layout(r.right() - c - MASTER_W, r)

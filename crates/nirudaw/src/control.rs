@@ -462,6 +462,7 @@ pub fn show_locked(op: &Op) -> bool {
     match op {
         Op::AddTrack { .. }
         | Op::RemoveTrack { .. }
+        | Op::DuplicateTrack { .. }
         | Op::MoveTrack { .. }
         | Op::AddSlot { .. }
         | Op::RemoveSlot { .. }
@@ -1084,6 +1085,7 @@ impl Engine {
                         ..
                     } | Op::RemoveTrack { .. }
                         | Op::AddTrack { .. }
+                        | Op::DuplicateTrack { .. }
                 ) {
                     self.send_input_track();
                 }
@@ -3579,7 +3581,21 @@ impl Engine {
                 let m = self.bindings_msg();
                 self.broadcast(&m);
             }
-            ToEngine::Op { op } => {
+            ToEngine::Op { mut op } => {
+                // A copy of a track takes its plugins' sound as it is now
+                // (also what was turned in their windows since the last
+                // undo step), inside the Op so every copy of the project
+                // (the UI, mirrors) makes the same track.
+                if let Op::DuplicateTrack { id, states, .. } = &mut op {
+                    self.flush_states();
+                    if let Some(t) = self.project.track(*id) {
+                        *states = t
+                            .slots()
+                            .filter(|s| !s.state.is_empty())
+                            .map(|s| (s.id, s.state.clone()))
+                            .collect();
+                    }
+                }
                 self.apply(op, Some(client));
             }
             ToEngine::Undo => self.undo(false),

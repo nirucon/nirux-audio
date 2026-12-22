@@ -256,6 +256,13 @@ pub const ACTIONS: &[ActionDef] = &[
     a("join", REC, "Join the selected clips", &["J"], None),
     a("next_take", REC, "Next take", &["T"], None),
     a("duplicate", REC, "Duplicate", &["Ctrl+D"], None),
+    a(
+        "duplicate_track",
+        REC,
+        "Duplicate the selected track (sound, clips, automation)",
+        &["Ctrl+Alt+D"],
+        None,
+    ),
     a("copy", REC, "Copy", &["Ctrl+C"], None),
     a("cut", REC, "Cut", &["Ctrl+X"], None),
     a("paste", REC, "Paste", &["Ctrl+V"], None),

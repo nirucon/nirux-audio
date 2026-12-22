@@ -303,6 +303,8 @@ pub struct MixView {
     scroll: f32,
     drag: Option<MixDrag>,
     menu: Option<Menu>,
+    /// The track menu (a right click on a channel's name).
+    track_menu: Option<super::trackmenu::TrackMenu>,
     /// The slot clicked last (Delete removes it).
     slot_sel: Option<u32>,
     hover_slot: Option<u32>,
@@ -322,12 +324,41 @@ pub struct MixView {
 }
 
 impl MixView {
+    /// What a click or key on the track menu did.
+    fn track_menu_out(
+        &mut self,
+        tm: super::trackmenu::TrackMenu,
+        o: super::trackmenu::Out,
+        ctx: &Ctx,
+        out: &mut Vec<Action>,
+    ) {
+        use super::trackmenu::Out;
+        match o {
+            Out::Keep => self.track_menu = Some(tm),
+            Out::Close => {}
+            Out::Pick(p) => {
+                if let Some(t) = ctx.project.track(tm.track) {
+                    if super::trackmenu::act(t, p, out) {
+                        out.push(Action::RenameTrack(t.id));
+                    }
+                }
+            }
+        }
+        out.push(Action::Redraw);
+    }
+
+    /// The track menu's rectangle while it is open (it stays on top).
+    pub fn track_menu_rect(&self) -> Option<R> {
+        self.track_menu.as_ref().map(|m| m.at)
+    }
+
     pub fn new(reqs: Reqs) -> MixView {
         MixView {
             macro_entry: RefCell::new(HashMap::new()),
             scroll: 0.0,
             drag: None,
             menu: None,
+            track_menu: None,
             slot_sel: None,
             hover_slot: None,
             meters: RefCell::new(HashMap::new()),
@@ -1506,6 +1537,11 @@ impl MixView {
             ("Drag a plugin", "Reorder"),
             ("Up / Down", "The selected track's fader"),
             ("Left / Right", "Select a track"),
+            (
+                "Right-click a channel's name",
+                "Duplicate, rename, freeze, template, delete, colour",
+            ),
+            ("Ctrl+Alt+D", "Duplicate the selected track"),
             ("Delete", "Remove the selected plugin"),
         ]
     }
@@ -1522,6 +1558,9 @@ impl View for MixView {
             self.console.draw(c, body, ctx);
         } else {
             self.body_draw(c, body, ctx);
+        }
+        if let Some(tm) = &self.track_menu {
+            tm.draw(c, ctx.pal);
         }
     }
 
@@ -1557,6 +1596,43 @@ impl View for MixView {
 
     fn mouse(&mut self, m: &Mouse, r: R, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
         let (hdr, body) = Self::split(r);
+        // The track menu takes the mouse while it is open.
+        if let Some(mut tm) = self.track_menu.take() {
+            match m.ev {
+                MouseEv::Down { .. } => {
+                    let o = tm.click(m.x, m.y);
+                    self.track_menu_out(tm, o, ctx, out);
+                }
+                MouseEv::Move => {
+                    if tm.hover_at(m.x, m.y) {
+                        out.push(Action::Redraw);
+                    }
+                    self.track_menu = Some(tm);
+                    return false;
+                }
+                _ => self.track_menu = Some(tm),
+            }
+            return true;
+        }
+        // A right click on a channel's name: its track menu.
+        if let MouseEv::Down { button: 3, .. } = m.ev {
+            let id = if self.mode == MixMode::Console {
+                self.console.tape_at(body, ctx, m.x, m.y)
+            } else {
+                self.strips(body, ctx)
+                    .into_iter()
+                    .find(|(_, g)| g.name.contains(m.x, m.y))
+                    .and_then(|(i, _)| ctx.project.tracks.get(i).map(|t| t.id))
+            };
+            if let Some(t) = id.and_then(|id| ctx.project.track(id)) {
+                self.menu = None;
+                self.console.unhover();
+                self.track_menu = Some(super::trackmenu::TrackMenu::open(t, m.x, m.y, r));
+                out.push(Action::SelectTrack(Some(t.id)));
+                out.push(Action::Redraw);
+                return true;
+            }
+        }
         if let MouseEv::Down { .. } = m.ev {
             if hdr.contains(m.x, m.y) {
                 if Self::ref_rect(hdr).contains(m.x, m.y) {
@@ -1590,6 +1666,24 @@ impl View for MixView {
     }
 
     fn key(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+        if let Some(mut tm) = self.track_menu.take() {
+            let o = tm.key(k);
+            self.track_menu_out(tm, o, ctx, out);
+            return true;
+        }
+        // Ctrl+Alt+D: a copy of the selected track (as in Record).
+        if k.ctrl && k.alt && !k.shift && k.ch().map(|c| c.to_ascii_lowercase()) == Some('d') {
+            match ctx.ui.track.filter(|id| ctx.project.track(*id).is_some()) {
+                Some(id) => out.push(Action::Op(Op::DuplicateTrack {
+                    id,
+                    clips: true,
+                    index: None,
+                    states: Vec::new(),
+                })),
+                None => out.push(Action::Say("select a track first".into())),
+            }
+            return true;
+        }
         if k.ch().map(|c| c.to_ascii_lowercase()) == Some('v') && !k.ctrl && !k.alt {
             out.push(Action::Ui(UiChange::MixMode(self.mode.next(k.shift))));
             return true;

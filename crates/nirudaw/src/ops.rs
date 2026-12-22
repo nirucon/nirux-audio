@@ -56,6 +56,22 @@ pub enum Op {
     RemoveTrack {
         id: u32,
     },
+    /// A copy of track `id` with the same sound (instrument and effects
+    /// with their state, levels, sends, input, colour, automation) and,
+    /// with `clips`, its clips (audio clips share their files). It goes
+    /// at `index` (None: right below the original), named "NAME 2".
+    /// `states`: the source slots' current plugin state (slot id, state)
+    /// that the engine fills in, so every copy of the project makes the
+    /// same track.
+    DuplicateTrack {
+        id: u32,
+        #[serde(default)]
+        clips: bool,
+        #[serde(default)]
+        index: Option<usize>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        states: Vec<(u32, String)>,
+    },
     MoveTrack {
         id: u32,
         index: usize,
@@ -261,6 +277,7 @@ impl Op {
         match self {
             Op::AddTrack { kind, .. } => format!("Add {kind:?} track").to_lowercase(),
             Op::RemoveTrack { .. } => "Delete track".into(),
+            Op::DuplicateTrack { .. } => "Duplicate track".into(),
             Op::MoveTrack { .. } => "Move track".into(),
             Op::SetTrack { field, .. } => match field {
                 TrackField::Name(_) => "Rename track".into(),
@@ -349,6 +366,7 @@ impl Op {
         match self {
             Op::AddTrack { name, .. } => join("Add track".into(), name.clone()),
             Op::RemoveTrack { id } => join("Delete track".into(), tname(*id)),
+            Op::DuplicateTrack { id, .. } => join("Duplicate track".into(), tname(*id)),
             Op::MoveTrack { id, .. } => join("Move track".into(), tname(*id)),
             Op::SetTrack { id, field } => match field {
                 TrackField::Name(n) => format!("Rename {} to {n}", tname(*id)),
@@ -475,6 +493,82 @@ fn track_mut(p: &mut Project, id: u32) -> Result<&mut Track, String> {
 
 /// Apply `op` to `p`. On an error `p` may be partly changed: callers keep
 /// the project from before (the engine applies to a copy).
+/// The name a copy of a track gets: "SNARE" and "SNARE 2" both give the
+/// first free "SNARE N" (N from 2; "TR 808" keeps its number); an unnamed
+/// track is named after its instrument.
+pub fn copy_name(p: &Project, t: &Track) -> String {
+    let mut base = t.name.trim().to_string();
+    if base.is_empty() {
+        base = t
+            .instrument
+            .as_ref()
+            .and_then(|s| crate::plugins::find(&s.plugin))
+            .map(|e| e.name.to_string())
+            .unwrap_or_else(|| "TRACK".into());
+    }
+    if let Some((head, tail)) = base.rsplit_once(' ') {
+        // A copy's number ("SNARE 2"), not a model ("TR 808").
+        if !head.trim().is_empty()
+            && (1..=2).contains(&tail.len())
+            && tail.chars().all(|c| c.is_ascii_digit())
+        {
+            base = head.trim_end().to_string();
+        }
+    }
+    (2..)
+        .map(|n| format!("{base} {n}"))
+        .find(|n| !p.tracks.iter().any(|t| t.name == *n))
+        .unwrap_or(base)
+}
+
+/// The copy of track `i` (new ids for it, its plugins and its clips).
+fn duplicate_track(p: &mut Project, i: usize, clips: bool, states: &[(u32, String)]) -> Track {
+    let src = p.tracks[i].clone();
+    let mut t: Track = (*src).clone();
+    t.name = copy_name(p, &src);
+    t.id = p.new_id();
+    t.arm = false;
+    let mut map: Vec<(u32, u32)> = Vec::new();
+    for s in t.slots_mut() {
+        let new = p.new_id();
+        if let Some((_, st)) = states.iter().find(|(k, _)| *k == s.id) {
+            s.state = st.clone();
+        }
+        map.push((s.id, new));
+        s.id = new;
+    }
+    let new_of = |old: u32| map.iter().find(|(o, _)| *o == old).map(|(_, n)| *n);
+    // A frozen track's copy plays live: its plugins wake as they were
+    // before the freeze (the render belongs to the original).
+    if let Some(f) = t.frozen.take() {
+        t.mute = f.mute;
+        for (old, bypass) in f.bypass {
+            if let Some(n) = new_of(old) {
+                if let Some(s) = t.slots_mut().find(|s| s.id == n) {
+                    s.bypass = bypass;
+                }
+            }
+        }
+    }
+    for l in t.automation.iter_mut() {
+        if let Target::Param(slot, _) = &mut l.target {
+            if let Some(n) = new_of(*slot) {
+                *slot = n;
+            }
+        }
+    }
+    if clips {
+        for c in t.clips.iter_mut() {
+            let mut n = (**c).clone();
+            n.id = p.new_id();
+            *c = Arc::new(n);
+        }
+    } else {
+        t.clips.clear();
+    }
+    t
+}
+
 pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
     match op {
         Op::AddTrack {
@@ -525,6 +619,17 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
                     }
                 }
             }
+        }
+        Op::DuplicateTrack {
+            id,
+            clips,
+            index,
+            states,
+        } => {
+            let i = p.track_index(*id).ok_or("no such track")?;
+            let t = duplicate_track(p, i, *clips, states);
+            let at = index.unwrap_or(i + 1).min(p.tracks.len());
+            p.tracks.insert(at, Arc::new(t));
         }
         Op::MoveTrack { id, index } => {
             let i = p.track_index(*id).ok_or("no such track")?;
@@ -1207,6 +1312,246 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_duplicated_track_has_the_same_sound_and_its_own_ids_in_one_undo_step() {
+        let mut p = Project::new("t");
+        let mut h = History::default();
+        let ap = |h: &mut History, p: &mut Project, o: Op| h.apply(p, &o).unwrap();
+        ap(
+            &mut h,
+            &mut p,
+            Op::AddTrack {
+                kind: TrackKind::Bus,
+                name: "REVERB".into(),
+                plugin: None,
+                index: None,
+            },
+        );
+        ap(
+            &mut h,
+            &mut p,
+            Op::AddTrack {
+                kind: TrackKind::Instrument,
+                name: "SNARE".into(),
+                plugin: Some("nirusample".into()),
+                index: Some(0),
+            },
+        );
+        ap(
+            &mut h,
+            &mut p,
+            Op::AddTrack {
+                kind: TrackKind::Audio,
+                name: "VOC".into(),
+                plugin: None,
+                index: Some(1),
+            },
+        );
+        let bus = p.tracks[2].id;
+        let sn = p.tracks[0].id;
+        ap(
+            &mut h,
+            &mut p,
+            Op::AddSlot {
+                track: sn,
+                plugin: "nirudist".into(),
+                instrument: false,
+                index: None,
+                state: "dist-state".into(),
+            },
+        );
+        ap(
+            &mut h,
+            &mut p,
+            Op::AddSend {
+                track: sn,
+                to: bus,
+                level_db: -9.0,
+                pre: true,
+            },
+        );
+        let fx = p.tracks[0].fx[0].id;
+        let inst = p.tracks[0].instrument.as_ref().unwrap().id;
+        ap(
+            &mut h,
+            &mut p,
+            Op::SetLane {
+                track: sn,
+                lane: Lane {
+                    target: Target::Param(fx, "drive".into()),
+                    points: vec![(0.0, 0.5), (4.0, 1.0)],
+                    on: true,
+                },
+            },
+        );
+        for f in [
+            TrackField::Volume(-4.5),
+            TrackField::Pan(0.25),
+            TrackField::Gain(3.0),
+            TrackField::Color(9),
+            TrackField::Arm(true),
+            TrackField::Monitor(Monitor::On),
+        ] {
+            ap(&mut h, &mut p, Op::SetTrack { id: sn, field: f });
+        }
+        ap(
+            &mut h,
+            &mut p,
+            Op::AddClip {
+                track: sn,
+                clip: Clip {
+                    id: 0,
+                    start: 4.0,
+                    name: "SNARE T1".into(),
+                    mute: false,
+                    take: 0,
+                    data: ClipData::Midi {
+                        len: 4.0,
+                        takes: vec![MidiTake {
+                            notes: vec![Note(0.0, 0.5, 38, 100, 0)],
+                            cc: vec![],
+                        }],
+                        looped: None,
+                    },
+                    color: None,
+                    comp: Vec::new(),
+                },
+            },
+        );
+        // Frozen: the copy plays live, its plugins as before the freeze.
+        ap(
+            &mut h,
+            &mut p,
+            Op::SetTrack {
+                id: sn,
+                field: TrackField::Frozen(Some(Frozen {
+                    audio: 999,
+                    mute: false,
+                    bypass: vec![(inst, false), (fx, true)],
+                })),
+            },
+        );
+        let undo_before = h.can_undo();
+        let n = p.tracks.len();
+        let before = p.clone();
+        // The engine filled in the instrument's state as it is now.
+        ap(
+            &mut h,
+            &mut p,
+            Op::DuplicateTrack {
+                id: sn,
+                clips: true,
+                index: None,
+                states: vec![(inst, "sample-now".into())],
+            },
+        );
+        assert!(undo_before);
+        assert_eq!(p.tracks.len(), n + 1);
+        let (a, b) = (p.tracks[0].clone(), p.tracks[1].clone());
+        assert_eq!(b.name, "SNARE 2");
+        assert_ne!(a.id, b.id);
+        assert!(!b.arm, "only one track stays armed");
+        assert_eq!(
+            (b.volume_db, b.pan, b.gain_db, b.color, b.monitor),
+            (a.volume_db, a.pan, a.gain_db, a.color, a.monitor)
+        );
+        assert_eq!(b.sends, a.sends);
+        assert_eq!(b.input, a.input);
+        let bi = b.instrument.as_ref().unwrap();
+        assert_eq!(bi.plugin, "nirusample");
+        assert_eq!(bi.state, "sample-now");
+        assert_ne!(bi.id, inst);
+        assert_eq!(b.fx[0].state, "dist-state");
+        assert_ne!(b.fx[0].id, fx);
+        assert!(b.frozen.is_none());
+        assert!(
+            !bi.bypass && b.fx[0].bypass,
+            "bypass from before the freeze"
+        );
+        assert_eq!(
+            b.automation[0].target,
+            Target::Param(b.fx[0].id, "drive".into())
+        );
+        assert_eq!(b.automation[0].points, a.automation[0].points);
+        assert_eq!(b.clips.len(), 1);
+        assert_ne!(b.clips[0].id, a.clips[0].id);
+        assert_eq!(b.clips[0].data, a.clips[0].data);
+        // Every id in the project is unique.
+        let mut ids: Vec<u32> = p
+            .tracks
+            .iter()
+            .flat_map(|t| {
+                std::iter::once(t.id)
+                    .chain(t.slots().map(|s| s.id))
+                    .chain(t.clips.iter().map(|c| c.id))
+            })
+            .collect();
+        let k = ids.len();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), k);
+        // Without clips, and a copy of the copy, named on.
+        ap(
+            &mut h,
+            &mut p,
+            Op::DuplicateTrack {
+                id: b.id,
+                clips: false,
+                index: None,
+                states: vec![],
+            },
+        );
+        assert_eq!(p.tracks[2].name, "SNARE 3");
+        assert!(p.tracks[2].clips.is_empty());
+        // An audio track's copy shares its files; a bus copies too.
+        let voc = p.tracks.iter().find(|t| t.name == "VOC").unwrap().id;
+        ap(
+            &mut h,
+            &mut p,
+            Op::DuplicateTrack {
+                id: voc,
+                clips: true,
+                index: Some(0),
+                states: vec![],
+            },
+        );
+        assert_eq!(p.tracks[0].name, "VOC 2");
+        // One undo step each.
+        h.undo(&mut p);
+        h.undo(&mut p);
+        h.undo(&mut p);
+        assert_eq!(p, before);
+    }
+
+    #[test]
+    fn copies_are_named_on_from_the_first_free_number() {
+        let mut p = Project::new("t");
+        let mk = |p: &mut Project, name: &str| {
+            apply(
+                p,
+                &Op::AddTrack {
+                    kind: TrackKind::Instrument,
+                    name: name.into(),
+                    plugin: Some("nirusynth".into()),
+                    index: None,
+                },
+            )
+            .unwrap();
+            p.tracks.last().unwrap().clone()
+        };
+        let a = mk(&mut p, "SNARE");
+        assert_eq!(copy_name(&p, &a), "SNARE 2");
+        let b = mk(&mut p, "SNARE 2");
+        assert_eq!(copy_name(&p, &a), "SNARE 3");
+        assert_eq!(copy_name(&p, &b), "SNARE 3");
+        let c = mk(&mut p, "TR 808");
+        assert_eq!(copy_name(&p, &c), "TR 808 2");
+        let d = mk(&mut p, "");
+        assert_eq!(copy_name(&p, &d), "NIRUSYNTH 2");
+        let e = mk(&mut p, "1979");
+        assert_eq!(copy_name(&p, &e), "1979 2");
+    }
 
     #[test]
     fn the_chain_reorders_and_bypasses_and_undoes() {

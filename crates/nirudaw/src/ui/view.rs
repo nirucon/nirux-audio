@@ -152,6 +152,8 @@ pub enum Action {
     Ui(UiChange),
     /// A line for the status bar.
     Say(String),
+    /// Rename track `id` (in its Record header).
+    RenameTrack(u32),
     /// Draw again (a view's own state changed).
     Redraw,
 }
