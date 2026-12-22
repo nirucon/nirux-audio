@@ -311,7 +311,18 @@ fn engine_end_to_end() {
     let (saved, _) = c.project();
     assert!(dir.join("project.json").exists());
     assert!(!dir.join("autosave.json").exists());
-    assert_eq!(std::fs::read_dir(dir.join("versions")).unwrap().count(), 2);
+    // Two saves (the new project, this one) and the autosave's version.
+    let names: Vec<String> = std::fs::read_dir(dir.join("versions"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names.iter().filter(|n| n.starts_with("project-")).count(),
+        2,
+        "{names:?}"
+    );
+    assert!(names.iter().any(|n| n.starts_with("auto-")), "{names:?}");
     c.send(ToEngine::Open {
         dir: dir.clone(),
         autosave: false,
@@ -1561,6 +1572,155 @@ fn the_mix_exports_as_mp3_when_lame_is_here() {
     // The artist is remembered in settings.json.
     let settings = std::fs::read_to_string(e.root.join("config").join("settings.json")).unwrap();
     assert!(settings.contains("Ensamverk"), "{settings}");
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+}
+
+/// The engine's versions of the open project (asked for).
+fn versions(c: &mut Conn) -> Vec<nirudaw::ipc::VersionInfo> {
+    c.send(ToEngine::Versions);
+    c.wait(5.0, |m| match m {
+        FromEngine::Versions { list, .. } => Some(list.clone()),
+        _ => None,
+    })
+}
+
+fn history(c: &mut Conn) -> (Vec<String>, Vec<String>) {
+    c.wait(5.0, |m| match m {
+        FromEngine::History { undo, redo } => Some((undo.clone(), redo.clone())),
+        _ => None,
+    })
+}
+
+fn add_bus(c: &mut Conn, p: &mut Project, name: &str) {
+    let op = c.op(Op::AddTrack {
+        kind: nirudaw::model::TrackKind::Bus,
+        name: name.into(),
+        plugin: None,
+        index: None,
+    });
+    follow(p, &op);
+}
+
+/// Autosave versions, restore one (undoable, nothing lost), jump in the
+/// undo history, and tracks from templates.
+#[test]
+fn versions_restore_and_the_history_jumps() {
+    let mut e = Engine::start(
+        "versions",
+        &[("NIRUDAW_AUTOSAVE", "0.2"), ("NIRUDAW_VERSION_SECS", "0")],
+    );
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "VERSIONS".into(),
+        template: Template::Empty,
+    });
+    let (mut p, dir) = c.project();
+    add_bus(&mut c, &mut p, "A");
+    let t = Instant::now();
+    let first = loop {
+        // The new project's save is a version too; wait for the autosave.
+        let v = versions(&mut c);
+        if let Some(x) = v.iter().find(|v| !v.saved) {
+            break x.clone();
+        }
+        assert!(t.elapsed() < Duration::from_secs(10), "no autosave version");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(first.tracks, Some(1));
+    assert!(!first.saved && first.file.starts_with("auto-"));
+    // Wait a second so the next version gets its own name in any case.
+    std::thread::sleep(Duration::from_millis(1100));
+    add_bus(&mut c, &mut p, "B");
+    add_bus(&mut c, &mut p, "C");
+    let t = Instant::now();
+    while !versions(&mut c)
+        .iter()
+        .any(|v| !v.saved && v.tracks == Some(3))
+    {
+        assert!(t.elapsed() < Duration::from_secs(10), "no second version");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // Nothing changes: no new version.
+    let n = versions(&mut c).len();
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(versions(&mut c).len(), n);
+
+    // The undo history names the steps.
+    c.send(ToEngine::History);
+    let (undo, redo) = history(&mut c);
+    assert_eq!(undo, vec!["Add track A", "Add track B", "Add track C"]);
+    assert!(redo.is_empty());
+    // Two steps back at once, then one forward.
+    c.send(ToEngine::UndoSteps { steps: -2 });
+    let (q, _) = c.project();
+    assert_eq!(q.tracks.len(), 1);
+    let (undo, redo) = history(&mut c);
+    assert_eq!(undo, vec!["Add track A"]);
+    assert_eq!(redo, vec!["Add track B", "Add track C"]);
+    c.send(ToEngine::UndoSteps { steps: 1 });
+    let (q, _) = c.project();
+    assert_eq!(q.tracks.len(), 2);
+    let _ = history(&mut c);
+    c.send(ToEngine::UndoSteps { steps: 1 });
+    let (q, _) = c.project();
+    assert_eq!(q.tracks.len(), 3);
+    let _ = history(&mut c);
+
+    // Restore the first version: the project as it was, as one undo
+    // step, and the state before it kept as a version.
+    let before = versions(&mut c).len();
+    c.send(ToEngine::RestoreVersion {
+        file: first.file.clone(),
+    });
+    let (q, qdir) = c.project();
+    assert_eq!(qdir, dir);
+    assert_eq!(q.tracks.len(), 1);
+    let after = c.wait(5.0, |m| match m {
+        FromEngine::Versions { list, .. } => Some(list.clone()),
+        _ => None,
+    });
+    assert!(after.len() > before || after.iter().any(|v| v.tracks == Some(3)));
+    assert!(after.iter().any(|v| v.tracks == Some(3)), "{after:?}");
+    c.send(ToEngine::Undo);
+    let (mut cur, _) = c.project();
+    assert_eq!(cur.tracks.len(), 3, "Ctrl+Z takes the restore back");
+    // A name that is not a version is refused.
+    c.send(ToEngine::RestoreVersion {
+        file: "../project.json".into(),
+    });
+    c.wait(5.0, |m| match m {
+        FromEngine::Message { error: true, .. } => Some(()),
+        FromEngine::Project { .. } => panic!("restored a non-version"),
+        _ => None,
+    });
+
+    // A track from the built-in kick template: one step, one undo.
+    c.send(ToEngine::AddFromTemplate {
+        name: "Kick (NIRUSAMPLE)".into(),
+        track_name: String::new(),
+    });
+    let op = c.applied();
+    assert!(matches!(op, Op::Batch { .. }), "{op:?}");
+    follow(&mut cur, &op);
+    let kick = cur.track(track(&cur, "KICK")).unwrap().clone();
+    assert_eq!(kick.instrument.as_ref().unwrap().plugin, "nirusample");
+    assert!(kick.instrument.as_ref().unwrap().state.contains("Drum"));
+    // Keep it as a template of our own; it lands in NIRUDAW_CONFIG.
+    c.send(ToEngine::SaveTemplate {
+        track: kick.id,
+        name: "My kick".into(),
+    });
+    let list = c.wait(5.0, |m| match m {
+        FromEngine::Templates { list } => Some(list.clone()),
+        _ => None,
+    });
+    assert!(list.iter().any(|t| t.name == "My kick" && !t.builtin));
+    assert!(e.root.join("config/templates/My kick.json").exists());
+    c.send(ToEngine::Undo);
+    let (q, _) = c.project();
+    assert!(q.tracks.iter().all(|t| t.name != "KICK"));
     c.send(ToEngine::Bye { quit: true });
     assert_eq!(e.wait_exit(10), Some(0));
 }

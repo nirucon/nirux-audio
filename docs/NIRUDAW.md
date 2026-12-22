@@ -48,7 +48,7 @@ A project is a folder in `~/Music/NIRUDAW/<name>/`:
 | --- | --- |
 | `project.json` | the project (plain JSON) |
 | `autosave.json` | written a minute after a change; offered when it is newer than the project |
-| `versions/` | a copy at every save (the last 50) |
+| `versions/` | a copy at every save (`project-*`) and, while you work, at most one autosave copy every two minutes (`auto-*`) |
 | `media/` | recordings (32-bit float WAV) and imported audio |
 | `live/` | Live recordings, one folder per take |
 | `export/` | exported mixes and stems |
@@ -57,6 +57,26 @@ A project is a folder in `~/Music/NIRUDAW/<name>/`:
 Every change can be undone (`Ctrl+Z`) and redone (`Ctrl+Shift+Z`): edits,
 mixing, plugin settings, automation. A fader drag or a knob turn is one
 step.
+
+### Undo history
+
+`Ctrl+Alt+Z` (or a right click on the undo or redo button) lists the last
+50 steps by name ("Volume SYNTH", "Edit 3 notes in SYNTH 2", "Preset Init
+(NIRUSYNTH on SYNTH)") with a mark where the project is now; the steps
+that can be redone follow, dimmed. Click a step (or Up/Down and Enter) to
+undo or redo to just after it.
+
+### Versions
+
+`Ctrl+Alt+O`, or VERSIONS OF THIS PROJECT in the projects panel, lists the
+versions of the open project, newest first ("20 min ago, 14 tracks").
+RESTORE brings one back as a single undo step, and the project as it is
+right then is kept as a version first, so a restore never loses anything.
+An autosave version is only written when the project differs from the
+newest version. Old versions are thinned out: every one of the last hour,
+the newest of each hour for a day, the newest of each day for two weeks,
+nothing older; the versions of a project use at most 200 MB, and the five
+newest always stay.
 
 New projects start from a template:
 
@@ -126,6 +146,18 @@ Settings, projects, export and the plugin list slide over the view inside
 the window. Nothing pops up while you work.
 
 `W` (like `Home`) goes to the start, as in REAPER.
+
+### Track templates
+
+Right click a track's name for SAVE AS TEMPLATE: the instrument with its
+sound, the effects with theirs, the colour, height, volume and pan go to
+`~/.config/nirudaw/templates/<name>.json` (`$NIRUDAW_CONFIG/templates`).
+The new track panel (`N`) has a TEMPLATE tab (`Tab` cycles the tabs) with
+yours and the built-in ones: Kick, Snare and Hat (NIRUSAMPLE from Init,
+played as a drum: drop a sample on it), Drone bass (NIRUDRONE, Sunless
+Deep), Dark pad (NIRUSYNTH, Mourning Veil) and Vocal (an audio track with
+NIRUSTRIP and NIRUVERB). A name typed in the panel names the track. A track
+from a template is one undo step. DELETE takes one of yours away.
 
 ## Instruments, presets and effects
 
@@ -454,6 +486,7 @@ The defaults:
 | `Ctrl+B` | new bus | | `S`, `J` | split, join |
 | `Ctrl+Z`, `Ctrl+Shift+Z` | undo, redo | | `Delete` | delete |
 | `Ctrl+S` | save | | `Ctrl+O` | projects |
+| `Ctrl+Alt+Z` | undo history | | `Ctrl+Alt+O` | versions of the project |
 | `Home`, `W`, `End` | start, end | | `,` `.` | move the play position a bar |
 | `F` | the selected track's instrument window | | `Shift+F` | the FX panel |
 | `Ctrl+Left`, `Ctrl+Right` | previous, next preset | | `Shift+N` | rename the selected clip |

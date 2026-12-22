@@ -115,8 +115,199 @@ pub fn save(dir: &Path, p: &Project) -> Result<(), String> {
     let vdir = dir.join("versions");
     write_atomic(&vdir.join(format!("project-{}.json", stamp())), &text)?;
     prune_versions(&vdir, KEEP_VERSIONS);
+    prune_policy(&vdir, now_secs(), VERSIONS_MAX_BYTES);
     let _ = std::fs::remove_file(dir.join("autosave.json"));
     Ok(())
+}
+
+// ---------------------------------------------------------------- versions
+
+/// Autosave versions: at most one per this many seconds while the project
+/// changes (`NIRUDAW_VERSION_SECS` for tests).
+pub const VERSION_EVERY_S: u64 = 120;
+/// The versions of a project use at most this much disk (the newest
+/// `VERSIONS_MIN` always stay).
+pub const VERSIONS_MAX_BYTES: u64 = 200 * 1024 * 1024;
+pub const VERSIONS_MIN: usize = 5;
+
+/// A version file's kind from its name: a save ("project-STAMP.json") or
+/// an autosave ("auto-STAMP.json").
+fn version_name(n: &str) -> Option<bool> {
+    if !n.ends_with(".json") {
+        return None;
+    }
+    if n.starts_with("project-") {
+        Some(true)
+    } else if n.starts_with("auto-") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// FNV-1a of a text (identical versions are not written twice).
+pub fn text_hash(t: &[u8]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for b in t {
+        h = (h ^ *b as u64).wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+/// The version files of a project folder, newest first: (file name, its
+/// modification time in seconds, bytes).
+fn version_files(vdir: &Path) -> Vec<(String, u64, u64)> {
+    let Ok(rd) = std::fs::read_dir(vdir) else {
+        return Vec::new();
+    };
+    let mut v: Vec<(String, u64, u64)> = rd
+        .flatten()
+        .filter_map(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            version_name(&n)?;
+            let m = e.metadata().ok()?;
+            let t = m
+                .modified()
+                .ok()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_secs();
+            Some((n, t, m.len()))
+        })
+        .collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then(b.0.cmp(&a.0)));
+    v
+}
+
+/// Write an autosave version of `text` in `dir/versions` unless the
+/// newest version has the same content (`last_hash` is that content's
+/// hash when known). Returns the new file's name, None when nothing was
+/// written. Old versions are thinned out after.
+pub fn write_version(dir: &Path, text: &[u8], now: u64) -> Result<Option<String>, String> {
+    let vdir = dir.join("versions");
+    if let Some((n, _, _)) = version_files(&vdir).first() {
+        if std::fs::read(vdir.join(n)).is_ok_and(|old| text_hash(&old) == text_hash(text)) {
+            return Ok(None);
+        }
+    }
+    let mut name = format!("auto-{}.json", stamp());
+    let mut k = 2;
+    while vdir.join(&name).exists() {
+        name = format!("auto-{}-{k}.json", stamp());
+        k += 1;
+    }
+    write_atomic(&vdir.join(&name), text)?;
+    prune_policy(&vdir, now, VERSIONS_MAX_BYTES);
+    Ok(Some(name))
+}
+
+/// Thin out versions: every one of the last hour stays, then the newest
+/// of each hour for a day, the newest of each day for two weeks, nothing
+/// older; then the oldest go until they fit in `max_bytes`. The newest
+/// `VERSIONS_MIN` always stay.
+pub fn prune_policy(vdir: &Path, now: u64, max_bytes: u64) {
+    let files = version_files(vdir);
+    let mut keep = vec![false; files.len()];
+    let mut seen_bucket: Vec<(u8, u64)> = Vec::new();
+    for (i, (_, t, _)) in files.iter().enumerate() {
+        let age = now.saturating_sub(*t);
+        let bucket = if i < VERSIONS_MIN || age < 3600 {
+            keep[i] = true;
+            continue;
+        } else if age < 86_400 {
+            (1u8, age / 3600)
+        } else if age < 14 * 86_400 {
+            (2u8, age / 86_400)
+        } else {
+            continue;
+        };
+        // Newest first: the first file of a bucket is kept.
+        if !seen_bucket.contains(&bucket) {
+            seen_bucket.push(bucket);
+            keep[i] = true;
+        }
+    }
+    let mut total: u64 = files
+        .iter()
+        .zip(&keep)
+        .filter(|(_, k)| **k)
+        .map(|(f, _)| f.2)
+        .sum();
+    for i in (VERSIONS_MIN..files.len()).rev() {
+        if total <= max_bytes {
+            break;
+        }
+        if keep[i] {
+            keep[i] = false;
+            total -= files[i].2;
+        }
+    }
+    for (f, k) in files.iter().zip(&keep) {
+        if !k {
+            let _ = std::fs::remove_file(vdir.join(&f.0));
+        }
+    }
+}
+
+/// The versions of the project in `dir`, newest first (for the panel).
+pub fn versions(dir: &Path) -> Vec<crate::ipc::VersionInfo> {
+    #[derive(serde::Deserialize)]
+    struct Head {
+        #[serde(default)]
+        tracks: Vec<serde::de::IgnoredAny>,
+    }
+    let vdir = dir.join("versions");
+    version_files(&vdir)
+        .into_iter()
+        .map(|(file, modified, bytes)| {
+            let tracks = std::fs::read(vdir.join(&file))
+                .ok()
+                .and_then(|t| serde_json::from_slice::<Head>(&t).ok())
+                .map(|h| h.tracks.len() as u32);
+            crate::ipc::VersionInfo {
+                saved: version_name(&file) == Some(true),
+                file,
+                modified,
+                bytes,
+                tracks,
+            }
+        })
+        .collect()
+}
+
+/// A version of the project in `dir` (a file name from `versions`).
+pub fn load_version(dir: &Path, file: &str) -> Result<Project, String> {
+    if file.contains('/') || version_name(file).is_none() {
+        return Err(format!("{file}: not a version"));
+    }
+    let path = dir.join("versions").join(file);
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut p: Project =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    if p.format != FORMAT {
+        return Err(format!("{file}: not a NIRUDAW project of this version"));
+    }
+    p.repair_ids();
+    Ok(p)
+}
+
+/// "just now", "20 min ago", "3 h ago", "2 days ago".
+pub fn ago(secs: u64) -> String {
+    match secs {
+        0..=59 => "just now".into(),
+        60..=3599 => format!("{} min ago", secs / 60),
+        3600..=86_399 => format!("{} h ago", secs / 3600),
+        86_400..=172_799 => "1 day ago".into(),
+        _ => format!("{} days ago", secs / 86_400),
+    }
+}
+
+/// Seconds since the epoch.
+pub fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// Delete the oldest `project-*.json` in `vdir` beyond `keep`.
@@ -647,6 +838,102 @@ mod tests {
             .unwrap()
             .starts_with(&format!("project-{}", &stamp()[..4])));
         assert!(!names.contains(&"project-20260101-000000.json".to_string()));
+        let _ = std::fs::remove_dir_all(h);
+    }
+
+    /// A version file `age` seconds old.
+    fn aged(v: &Path, name: &str, age: u64, now: u64, bytes: usize) {
+        let f = v.join(name);
+        std::fs::write(&f, vec![b' '; bytes]).unwrap();
+        let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(now - age);
+        std::fs::File::options()
+            .write(true)
+            .open(&f)
+            .unwrap()
+            .set_modified(t)
+            .unwrap();
+    }
+
+    fn names(v: &Path) -> Vec<String> {
+        version_files(v).into_iter().map(|f| f.0).collect()
+    }
+
+    #[test]
+    fn versions_thin_out_by_age_and_size() {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let h = home("thin");
+        let v = h.join("versions");
+        std::fs::create_dir_all(&v).unwrap();
+        let now = now_secs();
+        // Every 10 minutes for three weeks.
+        let mut k = 0;
+        let mut age = 30;
+        while age < 21 * 86_400 {
+            aged(&v, &format!("auto-{k:05}.json"), age, now, 10);
+            k += 1;
+            age += 600;
+        }
+        prune_policy(&v, now, u64::MAX);
+        let left = version_files(&v);
+        let ages: Vec<u64> = left.iter().map(|f| now - f.1).collect();
+        // All of the last hour (6), one per hour for the day (23 more),
+        // one per day for two weeks (13 more), nothing older.
+        assert_eq!(ages.iter().filter(|a| **a < 3600).count(), 6);
+        assert_eq!(
+            ages.iter().filter(|a| (3600..86_400).contains(*a)).count(),
+            23
+        );
+        assert_eq!(
+            ages.iter()
+                .filter(|a| (86_400..14 * 86_400).contains(*a))
+                .count(),
+            13
+        );
+        assert!(ages.iter().all(|a| *a < 14 * 86_400), "{ages:?}");
+        // A byte cap drops the oldest first but keeps the newest few.
+        prune_policy(&v, now, 10 * (VERSIONS_MIN as u64 + 2));
+        let n = names(&v);
+        assert_eq!(n.len(), VERSIONS_MIN + 2);
+        assert_eq!(n[0], "auto-00000.json");
+        prune_policy(&v, now, 0);
+        assert_eq!(names(&v).len(), VERSIONS_MIN, "the newest always stay");
+        // Old ones beyond two weeks go unless they are the newest few.
+        let _ = std::fs::remove_dir_all(&v);
+        std::fs::create_dir_all(&v).unwrap();
+        for k in 0..8 {
+            aged(
+                &v,
+                &format!("project-{k}.json"),
+                30 * 86_400 + k * 60,
+                now,
+                10,
+            );
+        }
+        prune_policy(&v, now, u64::MAX);
+        assert_eq!(names(&v).len(), VERSIONS_MIN);
+        let _ = std::fs::remove_dir_all(h);
+    }
+
+    #[test]
+    fn identical_versions_are_written_once_and_restore() {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let h = home("same");
+        let mut p = Project::new("x");
+        let t = serde_json::to_vec(&p).unwrap();
+        let first = write_version(&h, &t, now_secs()).unwrap();
+        assert!(first.as_deref().is_some_and(|n| n.starts_with("auto-")));
+        assert_eq!(write_version(&h, &t, now_secs()).unwrap(), None);
+        p.name = "y".into();
+        let t2 = serde_json::to_vec(&p).unwrap();
+        let second = write_version(&h, &t2, now_secs()).unwrap().unwrap();
+        assert_ne!(Some(second.clone()), first, "two in a second get -2");
+        let list = versions(&h);
+        assert_eq!(list.len(), 2);
+        assert!(list.iter().all(|v| v.tracks == Some(0) && !v.saved));
+        let back = load_version(&h, first.as_ref().unwrap()).unwrap();
+        assert_eq!(back.name, "x");
+        assert!(load_version(&h, "../project.json").is_err());
+        assert_eq!(ago(1500), "25 min ago");
         let _ = std::fs::remove_dir_all(h);
     }
 

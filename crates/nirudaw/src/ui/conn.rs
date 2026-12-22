@@ -2,7 +2,8 @@
 //! none answers), say hello, keep a copy of the project and the last
 //! status, and reconnect when the engine goes away.
 use crate::ipc::{
-    self, DeviceInfo, FromEngine, MirrorPeer, ProjectInfo, Status, TestInfo, ToEngine,
+    self, DeviceInfo, FromEngine, MirrorPeer, ProjectInfo, Status, TemplateInfo, TestInfo,
+    ToEngine, VersionInfo,
 };
 use crate::model::Project;
 use crate::ops;
@@ -55,6 +56,11 @@ pub struct EngineState {
     pub notes_in: Vec<(u8, u8)>,
     /// The hardware test page's values.
     pub test: Option<TestInfo>,
+    /// The project's versions and the engine's clock (None: not asked).
+    pub versions: Option<(Vec<VersionInfo>, u64)>,
+    /// The undo steps (oldest first) and redo steps (next first).
+    pub history: Option<(Vec<String>, Vec<String>)>,
+    pub templates: Option<Vec<TemplateInfo>>,
 }
 
 impl Default for EngineState {
@@ -87,6 +93,9 @@ impl Default for EngineState {
             editors: Vec::new(),
             notes_in: Vec::new(),
             test: None,
+            versions: None,
+            history: None,
+            templates: None,
         }
     }
 }
@@ -167,6 +176,18 @@ impl EngineState {
             }
             FromEngine::Projects { list } => {
                 self.projects = list;
+                ch.other = true;
+            }
+            FromEngine::Versions { list, now } => {
+                self.versions = Some((list, now));
+                ch.other = true;
+            }
+            FromEngine::History { undo, redo } => {
+                self.history = Some((undo, redo));
+                ch.other = true;
+            }
+            FromEngine::Templates { list } => {
+                self.templates = Some(list);
                 ch.other = true;
             }
             FromEngine::Progress { what, done } => {
