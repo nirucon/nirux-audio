@@ -258,6 +258,8 @@ struct MeterHold {
     level: f32,
     hold: f32,
     at: Option<Instant>,
+    /// The last frame that moved it (time-based fall).
+    seen: Option<Instant>,
 }
 
 pub struct RecordView {
@@ -270,6 +272,8 @@ pub struct RecordView {
     /// The beat at the timeline's left edge, and pixels per beat.
     scroll_x: f64,
     ppb: f32,
+    /// A zoom gliding to (scroll_x, ppb).
+    glide: Option<(super::glide::Glide, (f64, f32))>,
     scroll_y: f32,
     drag: Option<Drag>,
     hover: Option<(f32, f32)>,
@@ -564,6 +568,7 @@ impl RecordView {
             peaks,
             scroll_x: 0.0,
             ppb: 24.0,
+            glide: None,
             scroll_y: 0.0,
             drag: None,
             hover: None,
@@ -822,6 +827,42 @@ impl RecordView {
         if x < g.ruler.x || x > g.ruler.right() - 8.0 {
             let span = (g.ruler.w / self.ppb) as f64;
             self.scroll_x = (beat - span * 0.1).max(0.0);
+        }
+    }
+
+    /// The zoom keys: zoom (`f`), then glide there from where it was.
+    fn zoom_glide(&mut self, g: &Geo, f: impl FnOnce(&mut Self)) {
+        // From where it is (a glide on its way too), to where the zoom
+        // puts its target.
+        let before = (self.scroll_x, self.ppb);
+        if let Some((_, (s, p))) = self.glide.take() {
+            self.scroll_x = s;
+            self.ppb = p;
+        }
+        f(self);
+        let w = g.ruler.w.max(1.0) as f64;
+        let from = [before.0, before.0 + w / before.1 as f64, 0.0, 0.0];
+        let to = [self.scroll_x, self.scroll_x + w / self.ppb as f64, 0.0, 0.0];
+        if let Some(gl) = super::glide::Glide::new(from, to) {
+            self.glide = Some((gl, (self.scroll_x, self.ppb)));
+            self.scroll_x = before.0;
+            self.ppb = before.1;
+        }
+    }
+
+    /// A frame of a running zoom glide.
+    fn glide_step(&mut self, w: f32) {
+        let Some((gl, (s, p))) = self.glide else {
+            return;
+        };
+        let (v, done) = gl.now();
+        if done {
+            self.scroll_x = s;
+            self.ppb = p;
+            self.glide = None;
+        } else {
+            self.scroll_x = v[0].max(0.0);
+            self.ppb = (w.max(1.0) as f64 / (v[1] - v[0]).max(1e-6)) as f32;
         }
     }
 
@@ -2206,6 +2247,7 @@ impl RecordView {
         self.last_r.set(r);
         let pal = ctx.pal;
         let mut g = self.geo(r, ctx);
+        self.glide_step(g.ruler.w);
         // Follow the playhead by pages while playing.
         if self.follow.replace(false)
             || (ctx.status.playing && {
@@ -2499,11 +2541,9 @@ impl RecordView {
             let m = ctx.status.meters.iter().find(|m| m.id == t.id);
             let v = m.map(|m| m.l.max(m.r).max(m.input)).unwrap_or(0.0);
             let e = meters.entry(t.id).or_default();
-            let now = Instant::now();
-            e.level = v.max(e.level * 0.7);
-            if e.level < 0.001 {
-                e.level = 0.0;
-            }
+            let (dt, now) = super::glide::since(e.seen);
+            e.seen = Some(now);
+            e.level = super::glide::fall(e.level, v, dt);
             if v >= e.hold {
                 e.hold = v;
                 e.at = Some(now);
@@ -2511,10 +2551,7 @@ impl RecordView {
                 .at
                 .is_none_or(|t| now.duration_since(t).as_millis() > 1500)
             {
-                e.hold *= 0.85;
-                if e.hold < 0.001 {
-                    e.hold = 0.0;
-                }
+                e.hold = super::glide::hold_fall(e.hold, dt);
             }
             if e.level > 0.0 || e.hold > 0.0 {
                 let mr = self.meter_rect(&g, row);
@@ -2553,7 +2590,7 @@ impl RecordView {
     }
 
     fn body_needs_draw(&self) -> bool {
-        self.follow.get()
+        self.follow.get() || self.glide.is_some()
     }
 
     fn body_mouse(&mut self, m: &Mouse, r: R, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
@@ -2881,10 +2918,14 @@ impl RecordView {
                     out.push(Action::Say("select a clip to edit".into()));
                 }
             }
-            (_, Some('+')) | (_, Some('=')) if !k.ctrl => self.zoom(&g, 1.25, g.ruler.x),
-            (_, Some('-')) if !k.ctrl => self.zoom(&g, 0.8, g.ruler.x),
-            (_, Some('z')) if plain && k.shift => self.zoom_selection(&g, ctx),
-            (_, Some('z')) if plain => self.zoom_fit(&g, ctx),
+            (_, Some('+')) | (_, Some('=')) if !k.ctrl => {
+                self.zoom_glide(&g, |v| v.zoom(&g, 1.25, g.ruler.x))
+            }
+            (_, Some('-')) if !k.ctrl => self.zoom_glide(&g, |v| v.zoom(&g, 0.8, g.ruler.x)),
+            (_, Some('z')) if plain && k.shift => {
+                self.zoom_glide(&g, |v| v.zoom_selection(&g, ctx))
+            }
+            (_, Some('z')) if plain => self.zoom_glide(&g, |v| v.zoom_fit(&g, ctx)),
             (_, Some('n')) if plain && k.shift => {
                 // Rename the selected clip.
                 let clip = ctx.project.tracks.iter().find_map(|t| {

@@ -14,6 +14,7 @@ mod edit_draw;
 mod edit_tests;
 #[doc(hidden)]
 pub mod fake;
+pub mod glide;
 pub mod keymap;
 pub mod live;
 pub mod mix;

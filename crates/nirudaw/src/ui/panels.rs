@@ -15,7 +15,7 @@ use niruaudio::gui::canvas::{Align, Canvas, Face, R};
 use niruaudio::gui::keys::{Key, KeyEvent};
 use niruaudio::gui::textfield::{draw_text_field, TextEdit};
 use niruaudio::gui::theme::{Palette, Rgb};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// What a panel wants done.
 #[derive(Clone, Debug, PartialEq)]
@@ -148,6 +148,8 @@ enum Hit {
 
 pub struct Panels {
     open: Option<PanelKind>,
+    /// A panel just closed, sliding out (drawn only, never hit).
+    leaving: Option<(PanelKind, Instant)>,
     first_start: bool,
     opened: Instant,
     /// The panel was drawn where it stops (the slide is over).
@@ -367,6 +369,7 @@ impl Panels {
     pub fn new() -> Panels {
         Panels {
             open: None,
+            leaving: None,
             first_start: false,
             opened: Instant::now(),
             settled: true,
@@ -438,13 +441,26 @@ impl Panels {
     }
 
     pub fn sliding(&self) -> bool {
-        self.open.is_some() && !self.settled
+        (self.open.is_some() && !self.settled) || self.leaving.is_some()
+    }
+
+    /// A closed panel is still sliding out (`draw_leaving` draws it).
+    pub fn leaving(&self) -> bool {
+        self.leaving.is_some()
     }
 
     pub fn close(&mut self) {
         if !self.modal() {
             self.end_test();
-            self.open = None;
+            if let Some(k) = self.open.take() {
+                // Slides out from where it is (half way in: from there).
+                let shown = (self.opened.elapsed().as_secs_f32() * 1000.0 / SLIDE_MS).min(1.0);
+                let back = Duration::from_secs_f32((1.0 - shown) * SLIDE_MS / 1000.0);
+                let t = Instant::now()
+                    .checked_sub(back)
+                    .unwrap_or_else(Instant::now);
+                self.leaving = Some((k, t));
+            }
             self.focus = None;
             self.chain_drag = None;
         }
@@ -461,6 +477,7 @@ impl Panels {
             self.opened = Instant::now();
             self.settled = false;
         }
+        self.leaving = None;
         self.first_start = first_start;
         if first_start {
             self.first_step = 0;
@@ -508,6 +525,35 @@ impl Panels {
 
     /// Where the panel is: from the right of the view area, sliding in.
     pub fn rect(&self, area: R) -> R {
+        let t = (self.opened.elapsed().as_secs_f32() * 1000.0 / SLIDE_MS).min(1.0);
+        self.rect_at(area, 1.0 - (1.0 - t) * (1.0 - t))
+    }
+
+    /// Draw the panel that is sliding out (nothing once it is gone; the
+    /// frame draws in full until then).
+    pub fn draw_leaving(&mut self, c: &mut Canvas, area: R, st: &EngineState, ctx: &Ctx) {
+        let Some((kind, t0)) = self.leaving.clone() else {
+            return;
+        };
+        let t = t0.elapsed().as_secs_f32() * 1000.0 / SLIDE_MS;
+        if t >= 1.0 || self.open.is_some() {
+            self.leaving = None;
+            return;
+        }
+        // Ease in on the way out (fast at the end).
+        let shown = 1.0 - t * t;
+        let (open, focus, settled) = (self.open.take(), self.focus.take(), self.settled);
+        self.open = Some(kind);
+        let r = self.rect_at(area, shown);
+        self.draw(c, r, st, ctx);
+        self.hits.clear();
+        self.open = open;
+        self.focus = focus;
+        self.settled = settled;
+    }
+
+    /// Where the panel is when `shown` (0..1) of it is in the view.
+    fn rect_at(&self, area: R, shown: f32) -> R {
         if self.modal() {
             let wd = area.w.min(620.0);
             let ht = area.h.min(self.modal_h.get());
@@ -515,9 +561,7 @@ impl Panels {
         }
         if let Some(PanelKind::Chain { .. }) = self.open {
             let wd = 300.0f32.min(area.w);
-            let t = (self.opened.elapsed().as_secs_f32() * 1000.0 / SLIDE_MS).min(1.0);
-            let ease = 1.0 - (1.0 - t) * (1.0 - t);
-            return R::new(area.x - wd + wd * ease, area.y, wd, area.h);
+            return R::new(area.x - wd + wd * shown, area.y, wd, area.h);
         }
         let wide = self.open == Some(PanelKind::Settings) && self.tab == KEYS_TAB;
         let wd = if wide {
@@ -525,9 +569,7 @@ impl Panels {
         } else {
             (area.w * 0.42).clamp(400.0, 560.0).min(area.w)
         };
-        let t = (self.opened.elapsed().as_secs_f32() * 1000.0 / SLIDE_MS).min(1.0);
-        let ease = 1.0 - (1.0 - t) * (1.0 - t);
-        R::new(area.right() - wd * ease, area.y, wd, area.h)
+        R::new(area.right() - wd * shown, area.y, wd, area.h)
     }
 
     fn hit(&mut self, r: R, h: Hit) {
@@ -4589,5 +4631,28 @@ mod tests {
         assert!((m.cx() - area.cx()).abs() < 1.0);
         p.close();
         assert!(p.is_open());
+    }
+
+    #[test]
+    fn a_closed_panel_slides_out_but_takes_nothing() {
+        let mut p = Panels::new();
+        p.show(PanelKind::Export, false);
+        p.close();
+        // Closed for every key and click, still drawn while it leaves.
+        assert!(!p.is_open() && p.kind().is_none());
+        assert!(p.leaving() && p.sliding());
+        let area = R::new(0.0, 50.0, 1366.0, 700.0);
+        let (k, t0) = p.leaving.clone().unwrap();
+        assert!(k == PanelKind::Export);
+        // Closed before it was all in: it leaves from where it was.
+        assert!(t0.elapsed().as_secs_f32() * 1000.0 > SLIDE_MS * 0.5);
+        p.open = Some(PanelKind::Export);
+        let full = p.rect_at(area, 1.0);
+        let half = p.rect_at(area, 0.5);
+        assert!(half.x > full.x && (half.x - full.x - full.w * 0.5).abs() < 1.0);
+        p.open = None;
+        // Opening again ends the slide out.
+        p.show(PanelKind::Project, false);
+        assert!(!p.leaving());
     }
 }

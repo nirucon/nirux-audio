@@ -426,6 +426,17 @@ F1 to F4 switch views everywhere.
 Settings, project, export and device panels slide over the view inside
 the window; nothing opens a popup while you work.
 
+Motion (1.2.0), cheap by design: a panel slides in over 140 ms and, when
+closed, out again from where it is (`Panels::leaving`: drawn, never hit;
+the frame draws in full only while a slide runs). The zoom keys in Record
+and Edit (`+`, `-`, `Z`, `Shift+Z`) glide the visible window to the new
+one over 160 ms, ease out (`ui::glide::Glide`, the view asks for full
+draws only while it runs; the mouse wheel still zooms at once). The meters
+in Record and Mix fall like a needle, by time (about 40 dB a second, the
+same at any frame rate), not by a factor per frame; the CONSOLE needles
+keep their springs. Nothing animates when nothing moves.
+
+
 ### Keys (the same in every view where they apply)
 
 | Key | Action | | Key | Action |
@@ -720,3 +731,12 @@ FOLLOWING (offset, drift), LEADER LOST (it keeps playing), INDEPENDENT.
   view snaps the span to whole bars, converts with `lane_value` and writes
   one `Op::SetLane` (`shapes::replace` drops the points under it).
 
+Worker threads for tracks (a pool processing independent tracks in
+parallel, bit-identical to one thread) were built for 1.2.0 on the branch
+`w2-perf` but not shipped: the default single-thread loop would have been
+rewritten for a feature that had to stay off by default (with automatic
+switching, a mid-size project on a busy machine stayed on the workers and
+cost twice the CPU for no gain). They move to 1.3.0 with a better switch
+(an estimate of the single-thread time) and the 1.2.0 features (morphing,
+reference, setlist fades, live note routing) folded into the per-track
+step.

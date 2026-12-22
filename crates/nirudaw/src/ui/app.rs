@@ -977,6 +977,10 @@ impl App {
                 if self.panels.is_open() {
                     let ctx = ctx!(self);
                     self.panels.draw(&mut c, panel_r, &self.conn.st, &ctx);
+                } else if self.panels.leaving() {
+                    let ctx = ctx!(self);
+                    let area = R::new(0.0, TOP, size.0, (size.1 - TOP - STATUS).max(0.0));
+                    self.panels.draw_leaving(&mut c, area, &self.conn.st, &ctx);
                 }
                 if self.help {
                     let v = regions.last().map(|(v, _)| *v).or(self.main_view);

@@ -148,7 +148,10 @@ that work everywhere; any key or click closes it.
   dropouts, and the parts as big tiles.
 
 Settings, projects, export and the plugin list slide over the view inside
-the window. Nothing pops up while you work.
+the window, and slide out again when closed. Nothing pops up while you
+work. The zoom keys in Record and Edit (`+`, `-`, `Z`, `Shift+Z`) glide
+to the new view instead of jumping (the mouse wheel zooms at once), and
+the meters fall back like a needle.
 
 `W` (like `Home`) goes to the start, as in REAPER.
 

@@ -288,6 +288,8 @@ struct Hold {
     hl: f32,
     hr: f32,
     at: Option<Instant>,
+    /// The last frame that moved it (time-based fall).
+    seen: Option<Instant>,
 }
 
 /// The plugin of a slot the macro knob turns (remembered while dragging).
@@ -1152,14 +1154,10 @@ impl MixView {
         let mut meters = self.meters.borrow_mut();
         let mut upd = |id: u32, l: f32, rr: f32| -> Hold {
             let h = meters.entry(id).or_default();
-            h.l = l.max(h.l * 0.7);
-            h.r = rr.max(h.r * 0.7);
-            if h.l < 0.001 {
-                h.l = 0.0;
-            }
-            if h.r < 0.001 {
-                h.r = 0.0;
-            }
+            let (dt, _) = super::glide::since(h.seen);
+            h.seen = Some(now);
+            h.l = super::glide::fall(h.l, l, dt);
+            h.r = super::glide::fall(h.r, rr, dt);
             if l >= h.hl || rr >= h.hr {
                 h.hl = h.hl.max(l);
                 h.hr = h.hr.max(rr);
@@ -1168,14 +1166,8 @@ impl MixView {
                 .at
                 .is_none_or(|t| now.duration_since(t).as_millis() > 1500)
             {
-                h.hl *= 0.85;
-                h.hr *= 0.85;
-                if h.hl < 0.001 {
-                    h.hl = 0.0;
-                }
-                if h.hr < 0.001 {
-                    h.hr = 0.0;
-                }
+                h.hl = super::glide::hold_fall(h.hl, dt);
+                h.hr = super::glide::hold_fall(h.hr, dt);
             }
             *h
         };

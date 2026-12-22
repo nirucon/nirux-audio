@@ -348,6 +348,8 @@ pub struct EditView {
     /// Row height and rows scrolled down from key 127.
     pub(super) row_h: f32,
     pub(super) scroll_rows: f32,
+    /// A zoom gliding to (scroll_b, ppb, row_h, scroll_rows).
+    glide: Option<(super::glide::Glide, (f64, f32, f32, f32))>,
     /// The clip the zoom was fitted to.
     fitted: Option<u32>,
     pub(super) follow: bool,
@@ -416,6 +418,7 @@ impl EditView {
             ppb: 40.0,
             row_h: 12.0,
             scroll_rows: 127.0 - 84.0,
+            glide: None,
             fitted: None,
             follow: true,
             draw_mode: false,
@@ -1053,6 +1056,53 @@ impl EditView {
         self.commit(c, ctx, out);
     }
 
+    /// What the roll shows: beats left and right, rows top and bottom.
+    fn window(&self) -> [f64; 4] {
+        let roll = self.geo.roll;
+        [
+            self.scroll_b,
+            self.scroll_b + (roll.w.max(1.0) / self.ppb) as f64,
+            self.scroll_rows as f64,
+            (self.scroll_rows + roll.h.max(1.0) / self.row_h) as f64,
+        ]
+    }
+
+    /// The zoom keys: zoom (`f`), then glide there from where it was.
+    fn zoom_glide(&mut self, f: impl FnOnce(&mut Self)) {
+        let from = self.window();
+        let before = (self.scroll_b, self.ppb, self.row_h, self.scroll_rows);
+        if let Some((_, (b, p, h, s))) = self.glide.take() {
+            self.scroll_b = b;
+            self.ppb = p;
+            self.row_h = h;
+            self.scroll_rows = s;
+        }
+        f(self);
+        let to = self.window();
+        if let Some(gl) = super::glide::Glide::new(from, to) {
+            self.glide = Some((gl, (self.scroll_b, self.ppb, self.row_h, self.scroll_rows)));
+            (self.scroll_b, self.ppb, self.row_h, self.scroll_rows) = before;
+        }
+    }
+
+    /// A frame of a running zoom glide.
+    fn glide_step(&mut self) {
+        let Some((gl, (b, p, h, s))) = self.glide else {
+            return;
+        };
+        let (v, done) = gl.now();
+        if done {
+            (self.scroll_b, self.ppb, self.row_h, self.scroll_rows) = (b, p, h, s);
+            self.glide = None;
+        } else {
+            let roll = self.geo.roll;
+            self.scroll_b = v[0];
+            self.ppb = (roll.w.max(1.0) as f64 / (v[1] - v[0]).max(1e-6)) as f32;
+            self.scroll_rows = v[2] as f32;
+            self.row_h = (roll.h.max(1.0) as f64 / (v[3] - v[2]).max(1e-3)) as f32;
+        }
+    }
+
     /// Zoom time by `f` around x.
     pub fn zoom_x(&mut self, f: f32, x: f32) {
         let b = self.beat_at(x);
@@ -1337,6 +1387,7 @@ impl EditView {
 impl View for EditView {
     fn draw(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) {
         self.sync(r, ctx);
+        self.glide_step();
         self.want_draw = false;
         self.draw_all(c, ctx);
     }
@@ -1372,7 +1423,7 @@ impl View for EditView {
     }
 
     fn needs_draw(&self) -> bool {
-        self.want_draw
+        self.want_draw || self.glide.is_some()
     }
 
     fn mouse(&mut self, m: &Mouse, r: R, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
@@ -2214,7 +2265,7 @@ impl EditView {
             return true;
         }
         if plain && k.shift && ch == Some('z') {
-            self.zoom_selection(ctx);
+            self.zoom_glide(|v| v.zoom_selection(ctx));
             return true;
         }
         let base = char::from_u32(k.base).filter(|c| c.is_ascii_graphic());
@@ -2510,16 +2561,18 @@ impl EditView {
             }
             Some('z') => {
                 if let Some(c) = self.clip(ctx).cloned() {
-                    self.fit(&c, ctx);
+                    self.zoom_glide(|v| v.fit(&c, ctx));
                 }
                 true
             }
             Some('+') | Some('=') => {
-                self.zoom_x(1.25, self.geo.roll.cx());
+                let x = self.geo.roll.cx();
+                self.zoom_glide(|v| v.zoom_x(1.25, x));
                 true
             }
             Some('-') => {
-                self.zoom_x(1.0 / 1.25, self.geo.roll.cx());
+                let x = self.geo.roll.cx();
+                self.zoom_glide(|v| v.zoom_x(1.0 / 1.25, x));
                 true
             }
             Some('[') => {
