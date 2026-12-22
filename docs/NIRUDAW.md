@@ -170,8 +170,14 @@ that work everywhere; any key or click closes it.
   next part and when the change comes, bar and beat, time, tempo, CPU and
   dropouts, and the parts as big tiles.
 
+**Meters** show what the track plays. A track's input shows on its meter
+only while the track is armed or its input monitoring is on, in a cool
+blue with a small IN mark, so the room or a microphone does not keep the
+meters (and the screen) moving while nothing plays.
+
 Settings, projects, export and the plugin list slide over the view inside
-the window, and slide out again when closed. Nothing pops up while you
+the window, and slide out again when closed; the plugin list (the FX
+panel) docks at the left and the views move over beside it. Nothing pops up while you
 work. The zoom keys in Record and Edit (`+`, `-`, `Z`, `Shift+Z`) glide
 to the new view instead of jumping (the mouse wheel zooms at once), and
 the meters fall back like a needle.
@@ -205,9 +211,28 @@ Drag a sound out of the panel:
   seconds plays as a drum hit, longer ones play as notes).
 
 Each is one undo step.
+### The track menu and duplicating a track
+
+Right click a track's header in Record (or a channel's name in Mix, the
+scribble strip in CONSOLE) for the track menu: DUPLICATE TRACK, DUPLICATE
+WITHOUT CLIPS, RENAME, FREEZE or UNFREEZE, SAVE AS TEMPLATE and DELETE
+TRACK, with the sixteen colours as swatches below (the track's own colour
+is marked). The arrow keys, `Return` and `Escape` work in it.
+
+DUPLICATE TRACK (`Ctrl+Alt+D`, also learnable in Settings, KEYS) copies
+the track's sound exactly: the instrument and every effect with their
+settings as they are this moment, volume, pan, trim, sends, input,
+monitoring, colour and automation, and its clips (audio clips play the
+same files, MIDI clips are copied). DUPLICATE WITHOUT CLIPS copies only
+the sound. The copy goes right below the original, named on ("SNARE 2",
+then "SNARE 3"), and is one undo step. `Alt` + drag a track header drops a
+copy wherever you let go. A copy of a frozen track plays live, with its
+plugins awake. DELETE TRACK asks once more when the track has clips;
+`Ctrl+Z` brings it back.
+
 ### Track templates
 
-Right click a track's name for SAVE AS TEMPLATE: the instrument with its
+SAVE AS TEMPLATE in the track menu the instrument with its
 sound, the effects with theirs, the colour, height, volume and pan go to
 `~/.config/nirudaw/templates/<name>.json` (`$NIRUDAW_CONFIG/templates`).
 The new track panel (`N`) has a TEMPLATE tab (`Tab` cycles the tabs) with
@@ -549,8 +574,10 @@ the studio's big screen CONSOLE.
   larger channel. The right side is the master section: the desk model
   (ALBION, REGENT, COAST, VALVE, ROOK, GARAGE, PORTA, IRON, each with its
   own panel colour), SET EVERY CHANNEL TO THIS DESK, HEAT, the master
-  fader, the limiter and Export. Unused room at the right shows blanking
-  plates.
+  fader, the limiter and Export. With few tracks the channels grow wider,
+  and the rest of the desk is closed with blanking plates. Knob names are
+  printed large enough to read, and a knob shows its value while you
+  point at it or turn it.
 
 ![NIRUDAW, the CONSOLE look of Mix](screenshots/nirudaw-console.png)
 
@@ -594,7 +621,8 @@ not carried over; REAPER may open a plugin with its default settings.
 ## Live
 
 The Live view plays the project's **parts** (made in the Record view's
-parts lane). A part with HOLD repeats until you go on; the change then
+parts lane: double-click it). Without parts it shows the song's name and
+says so. A part with HOLD repeats until you go on; the change then
 happens at the next bar line, at the part's end, or at once with a short
 crossfade, as the part says.
 
@@ -942,6 +970,7 @@ The defaults:
 | `Ctrl+E` | export | | `Ctrl+Shift+D` | the view in its own window |
 | `Ctrl+Escape` | panic | | `Escape` | close a panel, clear the selection |
 | `F3` | Mix | | `?` | every key of the view |
+| `Ctrl+Alt+D` | duplicate the selected track | | | |
 
 ## For scripts
 

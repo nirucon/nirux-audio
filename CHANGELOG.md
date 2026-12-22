@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.40.0 (2026-12-23)
+
+- NIRUDAW 1.2.2: fixes and polish from the owner's first real session.
+- Meters: the track meters in Record stay inside the track list (a half
+  visible last track drew its meter over the Edit half and its toolbar,
+  which made HITS read "TS"), and nothing that moves (meters, the playhead,
+  a growing take) is drawn over a menu, tooltip, rename field or panel any
+  more. A track's input shows on its meter only while the track is armed
+  or monitoring, in its own cool blue with an IN mark; before, tracks with
+  an input showed the room or the microphone all the time, even muted and
+  stopped. The engine no longer reads the input of tracks that neither
+  record nor monitor.
+- Idle CPU: stopped, with a microphone on an input, the UI went from about
+  33 wakeups a second to 3 to 8 (it no longer redraws for input noise).
+  The plugins' worker threads (NIRUSAMPLE, NIRUSPACE, NIRUTUNE) rest after
+  two seconds without work: the engine's wakeups in the owner's project
+  went from about 520 to 200 a second (also in other hosts).
+- The FX panel: OPEN, B (bypass), remove and swap work with one click
+  (the row's own click area covered them, so only a double-click opened a
+  plugin). The panel now docks at the left and the views move over beside
+  it, so no toolbar is hidden under it.
+- The track menu (right click a track header, or a channel name in Mix):
+  DUPLICATE TRACK, DUPLICATE WITHOUT CLIPS, RENAME, FREEZE or UNFREEZE,
+  SAVE AS TEMPLATE, DELETE TRACK, and one grid of colour swatches instead of
+  eighteen lines of colour names; arrow keys, Return and Escape work.
+- DUPLICATE TRACK (`Ctrl+Alt+D`, or `Alt` + drag a track header) copies a
+  track's sound exactly (instrument and effects with their state, levels,
+  sends, input, colour, automation) and its clips, right below as
+  "SNARE 2", in one undo step; a test renders both and compares them.
+- CONSOLE: channels grow wider when there are few, the rest of the desk is
+  closed with blanking plates, and the knob names are larger and easier to
+  read. Live without parts shows the song's name and how to mark parts. A
+  track without a name shows its instrument's name. Busses carry a small
+  BUS tag in Record and Mix instead of "BUS" in front of the name. The
+  clip gain value ("+8.0 dB") sits on a small dark plate beside its line.
+  `Shift+F` in Edit opens the FX panel (it toggled FOLLOW). The Edit
+  toolbar fits narrow windows.
+
 ## 0.39.0 (2026-12-22)
 
 - NIRUDAW 1.2.1: NIRUVAULT. Where the NIRUX program `niruvault` is
