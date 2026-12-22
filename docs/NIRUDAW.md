@@ -239,6 +239,17 @@ tab), for example Mix on a second screen. NIRUDAW remembers where the
 windows were for each screen setup; when a screen goes away, its windows
 come back into the main window.
 
+### Vary a preset
+
+The die on a track (between the preset name and FX), or **Alt+V** with the
+track selected, moves the preset's sound a little: filters, envelopes,
+mixes and the like. Output and volume, tuning, seeds, switches and
+choices never move, so the sound keeps its level and its character. The
+mouse wheel over the die sets how far it goes (5 to 100 %, 20 % at
+first). Every press is a new variation and one undo step (Ctrl+Z goes
+back); a preset you like is kept with Save as usual. A track without an
+instrument varies its first effect.
+
 ## Recording
 
 Arm a track (`R`, or its arm button) and press `E`. The keys are REAPER's:
@@ -329,6 +340,21 @@ instrument from Record or the FX panel.
 Audio clips show the waveform with handles for the start, the end, the
 fades and the gain.
 
+### Generate (NIRUOMEN)
+
+**GENERATE** in the Edit header (or **Shift+G**) opens a strip under it
+that writes notes for you, built on the NIRUOMEN composer: a part
+(MELODY, CHORDS, BASS or ALL), the key and scale (they follow the roll's
+key until you change them here), DENSITY, REGISTER (octave) and SEED.
+Click a control to step it, right-click or the wheel to step back, drag
+DENSITY up and down.
+
+**Alt+G** writes a suggestion over the whole clip, or over a range you
+draw with **Shift+drag in the ruler** (shown as a band; OVER BARS 5-6).
+The clip's own notes stay. **Alt+Shift+G** tries another seed: the last
+suggestion is replaced, not stacked, so you can press it until something
+fits and then edit from there. Each one is a single undo step.
+
 ### Drum mode
 
 A drum track's clip opens as a grid of hits instead of a piano roll:
@@ -351,6 +377,25 @@ between notes and hits; the choice is saved with the track.
   gets one as long as the shown clip. A stroke down the rows draws a hit
   on each, and one undo takes the whole stroke back.
 
+## Clip effects
+
+**Alt+right-click** a clip in Record (or **Alt+X** with clips selected)
+opens CLIP EFFECTS:
+
+- REVERSE: the clip backwards.
+- HALF SPEED: twice as long, an octave down (tape style).
+- STRETCH X4, X8, X16, X50: much longer at the same pitch, smeared into a
+  pad or a drone (in the spirit of Paulstretch).
+- TRANSPOSE -12 to +12: the pitch moves in semitones, the length stays.
+
+Nothing is overwritten: each effect renders into a new take of the clip
+(a new file in the project's media folder) while a progress line shows
+how far it is; the original take is still there (**T** steps through
+the takes) and **Ctrl+Z** takes the effect back. An effect works on the
+take that plays. The result can be up to 30 minutes long. On a MIDI
+clip the same effects apply to the notes at once (reverse, longer, or
+moved in pitch).
+
 ## Mixing and automation
 
 Each track has a fader, pan, mute, solo and phase, sends to busses, and
@@ -372,6 +417,21 @@ and the mod wheel of a keyboard such as the MPK mini 3 (these go into the
 controller lanes of the instrument track's MIDI clip, where the Edit view
 shows them, and a new clip is made where there is none). Everything
 written in one play is one undo step.
+
+### Reference A/B
+
+Drop a finished song (WAV, FLAC, MP3, Ogg) on the Mix view to compare
+your mix with it. The REF button in the Mix header shows its name and
+the gain used to match it. **Ctrl+Alt+R** (or a click on REF) switches
+between your mix and the reference, with a short crossfade, at the same
+place in the song; HEARING REF is lit while you hear it. Right-click REF
+to unload it.
+
+The two are loudness-matched: the reference is measured once (integrated
+LUFS) and played at your mix's integrated loudness since play started
+(or at -14 LUFS before the mix has been measured), so you compare sound,
+not volume. The reference is mixed after the master and only to your
+speakers: it never reaches an export, a render or a recording.
 
 ### The mixer's looks: DEFAULT, COMPACT, CONSOLE
 

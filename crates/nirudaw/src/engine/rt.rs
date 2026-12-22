@@ -248,6 +248,19 @@ pub enum Cmd {
         gain: f32,
         frames: u32,
     },
+    /// The reference track for Mix A/B (None: unload it).
+    Reference(Option<Box<RefClip>>),
+    /// Hear the reference instead of the mix (crossfaded in 20 ms).
+    RefListen(bool),
+    /// The reference's gain (linear), matching its loudness to the mix.
+    RefGain(f32),
+}
+
+/// A reference song at the engine's rate, played at the song position
+/// instead of the mix while it is heard (never recorded or exported).
+pub struct RefClip {
+    pub l: Vec<f32>,
+    pub r: Vec<f32>,
 }
 
 pub enum Back {
@@ -256,6 +269,7 @@ pub enum Back {
     Track(Box<TrackRt>),
     Record(Box<RecordSet>),
     Preview(Box<niruaudio::preview::Clip>),
+    Reference(Box<RefClip>),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -336,6 +350,13 @@ pub struct Rt {
     out_gain: f32,
     out_to: f32,
     out_step: f32,
+    /// Mix A/B: the reference, whether it is heard, its gain (target and
+    /// smoothed) and the crossfade between the mix (0) and it (1).
+    reference: Option<Box<RefClip>>,
+    ref_on: bool,
+    ref_gain: f32,
+    ref_g: f32,
+    ref_x: f32,
 }
 
 /// Stereo buffers of `BLOCK` frames for the device side.
@@ -394,6 +415,11 @@ impl Rt {
             out_gain: 1.0,
             out_to: 1.0,
             out_step: 0.0,
+            reference: None,
+            ref_on: false,
+            ref_gain: 1.0,
+            ref_g: 1.0,
+            ref_x: 0.0,
         }
     }
 
@@ -548,6 +574,15 @@ impl Rt {
                 }
                 Cmd::Nudge(n) => self.nudge += n,
                 Cmd::HeatCompare(on) => self.heat_compare = on,
+                Cmd::Reference(p) => {
+                    if let Some(old) = std::mem::replace(&mut self.reference, p) {
+                        self.give_back(Back::Reference(old));
+                    }
+                    self.ref_x = 0.0;
+                    self.ref_g = self.ref_gain;
+                }
+                Cmd::RefListen(on) => self.ref_on = on,
+                Cmd::RefGain(g) => self.ref_gain = g,
                 Cmd::Preview(p) => {
                     if let Some(old) = std::mem::replace(&mut self.preview, p) {
                         self.give_back(Back::Preview(old));
@@ -1294,6 +1329,41 @@ impl Rt {
         }
         ml.copy_from_slice(mlb);
         mr.copy_from_slice(mrb);
+        // Mix A/B: the reference at the song position instead of the mix
+        // (after the meters and the Live recording, never offline).
+        if !self.offline && (self.ref_on || self.ref_x > 0.0) {
+            match self.reference.as_deref() {
+                Some(rf) => {
+                    let step = 1.0 / (0.02 * self.rate);
+                    let gs = 1.0 - (-1.0 / (0.05 * self.rate)).exp();
+                    let target = if self.ref_on { 1.0 } else { 0.0 };
+                    for k in 0..len {
+                        self.ref_x = if self.ref_x < target {
+                            (self.ref_x + step).min(1.0)
+                        } else {
+                            (self.ref_x - step).max(0.0)
+                        };
+                        self.ref_g += (self.ref_gain - self.ref_g) * gs;
+                        let i = pos + k as i64;
+                        let (a, b) = if rolling && i >= 0 && (i as usize) < rf.l.len() {
+                            (rf.l[i as usize], rf.r[i as usize])
+                        } else {
+                            (0.0, 0.0)
+                        };
+                        let (x, g) = (self.ref_x, self.ref_g);
+                        ml[k] = ml[k] * (1.0 - x) + a * g * x;
+                        mr[k] = mr[k] * (1.0 - x) + b * g * x;
+                        pk[0] = pk[0].max(ml[k].abs());
+                        pk[1] = pk[1].max(mr[k].abs());
+                    }
+                    // The master's meter shows what is heard (the
+                    // loudness meters keep measuring the mix to match).
+                    self.status.master_peak[0].raise(pk[0]);
+                    self.status.master_peak[1].raise(pk[1]);
+                }
+                None => self.ref_x = 0.0,
+            }
+        }
         // The click.
         let click = &mut self.click_buf[..len];
         click.fill(0.0);

@@ -2071,3 +2071,144 @@ fn draw_time_of_drum_mode_with_2000_hits() {
     assert!(ms < 150.0, "draw took {ms:.1} ms");
     let _ = std::fs::remove_dir_all(d);
 }
+
+#[test]
+fn generate_writes_a_suggestion_and_a_new_seed_replaces_it() {
+    let d = tmpdir("generate");
+    let mut fx = demo(&d);
+    let mut v = view(&fx);
+    let base = notes(&fx);
+    // Shift+drag in the ruler: the range (bars 2 and 3 of the clip).
+    let c = fx.clip(fx.ui.edit_clip.unwrap());
+    let (b0, b1) = (c.start + 4.0, c.start + 12.0);
+    let y = v.geo.ruler.cy();
+    gesture!(
+        v,
+        fx,
+        with(down(v.x_of(b0), y), true, false, false),
+        (v.x_of(b1), y),
+        Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    );
+    assert!(v.gstrip, "the strip opens with a range");
+    let out = key(&mut v, &mut fx, kalt(text("g")));
+    assert_eq!(ops(&out).len(), 1, "one undo step");
+    let first = notes(&fx);
+    assert!(first.len() > base.len(), "notes written");
+    let made: Vec<&Note> = first.iter().filter(|n| !base.contains(n)).collect();
+    assert!(made
+        .iter()
+        .all(|n| n.0 + c.start >= b0 - 1e-6 && n.0 + c.start + n.1 <= b1 + 1e-6));
+    // Again with a new seed: the old suggestion goes, the clip's own
+    // notes stay.
+    let seed = v.gen.seed;
+    key(&mut v, &mut fx, kalt(kshift(text("G"))));
+    assert_eq!(v.gen.seed, seed + 1);
+    let second = notes(&fx);
+    assert!(base.iter().all(|n| second.contains(n)));
+    assert!(first
+        .iter()
+        .filter(|n| !base.contains(n))
+        .any(|n| !second.contains(n)));
+    // Shift+G hides the strip.
+    key(&mut v, &mut fx, kshift(text("G")));
+    assert!(!v.gstrip);
+}
+
+/// Pictures of the 1.2.0 creative tools (`NIRUDAW_SHOTS=<dir>`): the
+/// Generate strip, the clip effects menu with the VARY chip, REF in Mix.
+#[test]
+fn creative_pictures() {
+    use super::mix::MixView;
+    use super::peaks::PeakCache;
+    use super::record::RecordView;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let Some(out) = std::env::var_os("NIRUDAW_SHOTS") else {
+        return;
+    };
+    let out = PathBuf::from(out);
+    std::fs::create_dir_all(&out).unwrap();
+    let d = tmpdir("cshots");
+    let mut fx = demo(&d);
+    fx.ui.scale = Some((2, "Minor".into()));
+    fx.st.beat = 10.5;
+    for theme in ["niru-noir", "niru-carl-larsson"] {
+        fx.theme(theme);
+        let short = if theme == "niru-noir" {
+            "noir"
+        } else {
+            "light"
+        };
+        let (w, h) = (1366.0, 768.0);
+        let r = R::new(0.0, 41.0, w, h - 65.0);
+        // Edit: a range over bars 2..3 and a suggestion in it.
+        let mut fx2 = demo(&d);
+        fx2.pal = fx.pal;
+        fx2.ui.scale = fx.ui.scale.clone();
+        fx2.ui.edit_clip = Some(MELODY);
+        let mut v = EditView::new();
+        let mut o = Vec::new();
+        v.mouse(&ms(MouseEv::Move, 1.0, 50.0), r, &fx2.ctx(), &mut o);
+        let c = fx2.clip(MELODY);
+        let y = v.geo.ruler.cy();
+        let (x0, x1) = (v.x_of(c.start + 16.0), v.x_of(c.start + 24.0));
+        v.mouse(
+            &with(down(x0, y), true, false, false),
+            r,
+            &fx2.ctx(),
+            &mut o,
+        );
+        let mut m = ms(MouseEv::Drag, x1, y);
+        m.mods.shift = true;
+        v.mouse(&m, r, &fx2.ctx(), &mut o);
+        v.mouse(&ms(MouseEv::Up { button: 1 }, x1, y), r, &fx2.ctx(), &mut o);
+        fx2.apply(&o);
+        let mut o = Vec::new();
+        v.key(&kalt(text("g")), &fx2.ctx(), &mut o);
+        fx2.apply(&o);
+        shot(
+            &mut v,
+            &fx2,
+            w,
+            h,
+            1.0,
+            &out.join(format!("creative-edit-generate-{short}.png")),
+        );
+        // Record: the clip effects menu over a selected clip.
+        fx.ui.clips = vec![MELODY];
+        let mut rv = RecordView::new(Default::default(), Rc::new(RefCell::new(PeakCache::new())));
+        let mut o = Vec::new();
+        rv.mouse(&ms(MouseEv::Move, 600.0, 300.0), r, &fx.ctx(), &mut o);
+        rv.key(&kalt(text("x")), &fx.ctx(), &mut o);
+        shot(
+            &mut rv,
+            &fx,
+            w,
+            h,
+            1.0,
+            &out.join(format!("creative-record-clipfx-{short}.png")),
+        );
+        // Mix: a reference heard.
+        fx.st.reference = Some(crate::ipc::RefStatus {
+            name: "Lustmord - Heresy.flac".into(),
+            on: true,
+            lufs: -11.2,
+            gain_db: -4.3,
+            matched: true,
+        });
+        let mut mv = MixView::new(Default::default());
+        shot(
+            &mut mv,
+            &fx,
+            w,
+            h,
+            1.0,
+            &out.join(format!("creative-mix-ref-{short}.png")),
+        );
+        fx.st.reference = None;
+        fx.ui.clips.clear();
+    }
+}

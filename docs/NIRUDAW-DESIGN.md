@@ -607,3 +607,37 @@ FOLLOWING (offset, drift), LEADER LOST (it keeps playing), INDEPENDENT.
   MOSS) via `Op::SetMarkers`, and while a Live take runs appends
   `secs\tsecs\tGOOD n` to its `markers.txt` (frames written by the first
   writer / rate).
+## 16. Creative tools (1.2.0)
+
+- Clip effects (`clipfx.rs`): `ToEngine::ClipFx { clip, fx }`. Audio
+  takes render on a `nirudaw-clipfx` worker (Progress messages, the
+  usual worker pattern) into `media/<stem>-<tag>.wav`; the result is a
+  new `AudioTake` set to play, `frames` set to the new length and the
+  fades scaled, applied as one `Op::SetClip` (undo restores the take
+  list and the length). Stretch is a Paulstretch-style STFT with random
+  phases (Hann, window about 0.2 s, hop a quarter, seeded so a render is
+  repeatable); transpose is a phase vocoder stretch then a windowed sinc
+  resample; half speed is the resample alone. MIDI clips get the same
+  effects on the notes at once.
+- Generate (`generate.rs`): NIRUOMEN's own `niruomen::gen` stepping code
+  as a library (no port), lanes MELODY/CHORDS/BASS/PEDAL from the
+  strip's settings, time in beats from the song start so the phrase
+  sits on the bars. The UI keeps the notes before the last suggestion so
+  a new seed replaces it; all of it is one `Op::SetClip`.
+- Preset variation (`variation.rs`): only continuous, automatable
+  parameters whose key is not output, volume, tuning, seed, sync and the
+  like; values at an Off end stay; dB parameters move up to 3 dB times
+  the amount, the rest up to a quarter of their normalised range; ranges
+  and steps come from `ParamInfo`. Applied through
+  `Entry::with_values` and `Op::SetPreset`, so it is one undo step.
+- Reference A/B: decoded and resampled on a `nirudaw-reference` worker,
+  measured with `nirumasterlab_core::loudness::Meter`, handed to the RT
+  thread as `Cmd::Reference(Box<RefClip>)` (the old one goes back via
+  `Back`). The RT thread crossfades (20 ms) from the master to the
+  reference after the master meters and the live-record tap and before
+  the click, never when offline, so exports, renders and recordings only
+  ever hold the mix. The gain follows `lufs_i` of the mix (else -14
+  LUFS), smoothed, as `Cmd::RefGain`. `Status.reference` (serde default)
+  feeds the REF button. The allocation test covers load, gain, swap and
+  unload while playing.
+

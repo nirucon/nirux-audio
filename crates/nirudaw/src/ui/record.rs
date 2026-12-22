@@ -185,6 +185,8 @@ enum MenuAct {
     RenameTrack,
     /// A colour (palette index) for what the menu was opened on.
     Color(ColorOf, u8),
+    /// A clip effect into a new take of these clips.
+    ClipFx(Vec<u32>, crate::clipfx::ClipFx),
 }
 
 /// What a colour menu colours.
@@ -500,6 +502,8 @@ pub fn trim_clip(c: &Clip, left: bool, beat: f64, tm: &TempoMap) -> Option<Clip>
 struct Chips {
     inst: Option<R>,
     preset: Option<R>,
+    /// Vary the preset a little (instruments with a preset field).
+    vary: Option<R>,
     fx: R,
 }
 
@@ -1078,21 +1082,25 @@ impl RecordView {
             return Some(Chips {
                 inst: None,
                 preset: None,
+                vary: None,
                 fx,
             });
         }
-        let room = fx.x - 4.0 - x0;
+        let vary = R::new(fx.x - 4.0 - 18.0, y, 18.0, h);
+        let fx_x = vary.x;
+        let room = fx_x - 4.0 - x0;
         let iw = (room * 0.38).clamp(40.0, 110.0);
         let inst = R::new(x0, y, iw, h);
         let pr = R::new(
             x0 + iw + 4.0,
             y,
-            (fx.x - 4.0 - (x0 + iw + 4.0)).max(30.0),
+            (fx_x - 4.0 - (x0 + iw + 4.0)).max(30.0),
             h,
         );
         Some(Chips {
             inst: Some(inst),
             preset: Some(pr),
+            vary: Some(vary),
             fx,
         })
     }
@@ -1163,6 +1171,15 @@ impl RecordView {
                 );
             }
         }
+        // VARY: a die (three pips).
+        if let (Some(vr), Some(_)) = (ch.vary, &t.instrument) {
+            c.rrect(vr, 3.0, pal.inset, 1.0);
+            c.rrect_stroke(vr, 3.0, pal.chassis_lo, 0.9, 1.0);
+            let (cx, cy) = (vr.cx(), vr.cy());
+            for (dx, dy) in [(-3.5f32, -3.5f32), (0.0, 0.0), (3.5, 3.5)] {
+                c.circle(cx + dx, cy + dy, 1.4, pal.accent, 1.0);
+            }
+        }
         // FX n, with a mark when a slot is bypassed.
         let n = t.fx.len();
         let any_bypass = t.slots().any(|s| s.bypass);
@@ -1206,6 +1223,15 @@ impl RecordView {
             }
             if ch.fx.contains(x, y) {
                 return Some(("The plugins of this track (Shift+F)".into(), ch.fx));
+            }
+            if let Some(vr) = ch.vary.filter(|r| r.contains(x, y)) {
+                return Some((
+                    format!(
+                        "Vary the preset a little, {:.0}% (Alt+V; the wheel sets how much)",
+                        super::presets::vary_amount() * 100.0
+                    ),
+                    vr,
+                ));
             }
         }
         let b = self.header_buttons(g, row);
@@ -2249,6 +2275,15 @@ impl RecordView {
                             self.step_preset(i, if dy > 0.0 { -1 } else { 1 }, out);
                             return true;
                         }
+                        let on_vary = self
+                            .chip_rects(&g, &row, t)
+                            .and_then(|c| c.vary)
+                            .is_some_and(|r| r.contains(m.x, m.y));
+                        if on_vary {
+                            let a = super::presets::vary_amount_step(if dy > 0.0 { 1 } else { -1 });
+                            out.push(Action::Say(format!("Vary amount {:.0}%", a * 100.0)));
+                            return true;
+                        }
                     }
                 }
                 if m.mods.ctrl {
@@ -2632,6 +2667,19 @@ impl View for RecordView {
             if self.samples.open && self.panel_keys && self.samples.key(k, out) {
                 return true;
             }
+            if k.alt && !k.ctrl && k.ch().map(|c| c.to_ascii_lowercase()) == Some('x') {
+                if ctx.ui.clips.is_empty() {
+                    out.push(Action::Say("select a clip first".into()));
+                } else {
+                    let r = self.last_r.get();
+                    let (x, y) = self
+                        .hover
+                        .filter(|(x, y)| r.contains(*x, *y))
+                        .unwrap_or((r.cx(), r.y + 80.0));
+                    self.open_fx_menu(ctx.ui.clips.clone(), x, y, out);
+                }
+                return true;
+            }
         }
         self.body_key(k, ctx, out)
     }
@@ -2785,6 +2833,27 @@ pub fn edit_key(ed: &mut TextEdit, k: &KeyEvent) -> bool {
 
 impl RecordView {
     /// The palette as a menu at (x, y).
+    /// The clip effects menu for `ids` (each effect makes a new take).
+    fn open_fx_menu(&mut self, ids: Vec<u32>, x: f32, y: f32, out: &mut Vec<Action>) {
+        let items: Vec<(String, MenuAct)> = crate::clipfx::ClipFx::menu()
+            .into_iter()
+            .map(|fx| (fx.name().to_uppercase(), MenuAct::ClipFx(ids.clone(), fx)))
+            .collect();
+        let r = self.last_r.get();
+        let h = (items.len() as f32 * 20.0 + 8.0).min(r.h - 20.0);
+        self.menu = Some(Menu {
+            track: 0,
+            items,
+            at: R::new(x.min(r.right() - 180.0), y.min(r.bottom() - h), 170.0, h),
+            scroll: 0,
+            hover: None,
+        });
+        out.push(Action::Say(
+            "Clip effects: each one renders a new take (T switches takes back)".into(),
+        ));
+        out.push(Action::Redraw);
+    }
+
     fn open_color_menu(&mut self, of: ColorOf, x: f32, y: f32, out: &mut Vec<Action>) {
         let track = match &of {
             ColorOf::Track(t) => *t,
@@ -2880,6 +2949,10 @@ impl RecordView {
                                 track: t.id,
                                 name: t.name.clone(),
                             }));
+                        }
+                    } else if let Some((_, MenuAct::ClipFx(ids, fx))) = menu.items.get(i) {
+                        for id in ids {
+                            out.push(Action::Send(ToEngine::ClipFx { clip: *id, fx: *fx }));
                         }
                     } else if let Some((_, MenuAct::Color(of, ci))) = menu.items.get(i) {
                         Self::apply_color(of, *ci, ctx, out);
@@ -3173,6 +3246,14 @@ impl RecordView {
                         ids = vec![clip.id];
                     }
                     self.open_color_menu(ColorOf::Clips(ids), x, y, out);
+                    return true;
+                }
+                if button == 3 && m.mods.alt {
+                    let mut ids = ctx.ui.clips.clone();
+                    if !ids.contains(&clip.id) {
+                        ids = vec![clip.id];
+                    }
+                    self.open_fx_menu(ids, x, y, out);
                     return true;
                 }
                 if button == 3 {
@@ -3553,6 +3634,12 @@ impl RecordView {
             self.reqs
                 .borrow_mut()
                 .push(Req::Open(PanelKind::Chain { track: t.id }));
+            return true;
+        }
+        if ch.vary.is_some_and(|r| r.contains(x, y)) {
+            if let Some(i) = &t.instrument {
+                out.push(Action::Send(super::presets::vary_msg(i.id)));
+            }
             return true;
         }
         if ch.inst.is_some_and(|r| r.contains(x, y)) {

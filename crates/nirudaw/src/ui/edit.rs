@@ -205,6 +205,16 @@ pub enum Hw {
     Used,
     /// HITS: every drum track in one grid.
     Kit,
+    /// The Generate strip (NIRUOMEN) and its controls.
+    Gen,
+    GStyle,
+    GRoot,
+    GScale,
+    GDensity,
+    GRegister,
+    GSeed,
+    GApply,
+    GNew,
 }
 
 /// Where everything is (logical pixels), from `EditView::layout`.
@@ -216,6 +226,7 @@ pub struct Geo {
     pub hits: bool,
     pub header: R,
     pub qstrip: Option<R>,
+    pub gstrip: Option<R>,
     pub ruler: R,
     pub keys: R,
     pub roll: R,
@@ -296,6 +307,11 @@ pub(super) enum Drag {
         y0: f32,
         v0: f32,
     },
+    /// Shift+drag in the ruler: the range Generate writes over (from
+    /// this beat, absolute).
+    GenRange {
+        b0: f64,
+    },
     /// Drum mode: hits drawn (or deleted) along a row.
     Hits {
         row: usize,
@@ -348,6 +364,14 @@ pub struct EditView {
     /// The lanes under the roll (`LANE_VEL` or a `CcLane` number).
     pub(super) lanes: Vec<u8>,
     pub(super) qstrip: bool,
+    /// The Generate strip, its settings (the key follows the roll's
+    /// scale until changed here), the range (clip, absolute beats) and
+    /// the last suggestion (clip, the notes before it, the notes after).
+    pub(super) gstrip: bool,
+    pub(super) gen: crate::generate::Settings,
+    pub(super) gen_key_set: bool,
+    pub(super) gen_range: Option<(u32, f64, f64)>,
+    gen_last: Option<(u32, Vec<Note>, Vec<Note>)>,
     pub(super) q_ends: bool,
     /// Humanize amount 0..1 (of the grid in time, of 24 in velocity).
     pub(super) human: f32,
@@ -404,6 +428,11 @@ impl EditView {
             clipboard: Vec::new(),
             lanes: vec![LANE_VEL, 1, CC_PITCHBEND],
             qstrip: false,
+            gstrip: false,
+            gen: crate::generate::Settings::default(),
+            gen_key_set: false,
+            gen_range: None,
+            gen_last: None,
             q_ends: false,
             human: 0.15,
             hover: None,
@@ -548,6 +577,12 @@ impl EditView {
         } else {
             None
         };
+        let gstrip = if self.gstrip && !audio && !hits {
+            y += QSTRIP_H;
+            Some(R::new(r.x, y - QSTRIP_H, r.w, QSTRIP_H))
+        } else {
+            None
+        };
         let kw = if audio {
             0.0
         } else if hits {
@@ -582,6 +617,7 @@ impl EditView {
             hits,
             header,
             qstrip,
+            gstrip,
             ruler,
             keys,
             roll,
@@ -639,9 +675,29 @@ impl EditView {
         put(&mut v, &mut x, Hw::Ghosts, 64.0);
         put(&mut v, &mut x, Hw::Follow, 64.0);
         put(&mut v, &mut x, Hw::QToggle, 74.0);
+        if !g.hits {
+            put(&mut v, &mut x, Hw::Gen, 78.0);
+        }
         let add = R::new(h.right() - 78.0, y, 70.0, bh);
         if add.x > x && !g.hits {
             v.push((Hw::AddLane, add));
+        }
+        if let Some(q) = g.gstrip {
+            let (y, bh) = (q.y + 4.0, q.h - 8.0);
+            let mut x = q.x + 160.0;
+            for (hw, w, gap) in [
+                (Hw::GStyle, 92.0, 6.0),
+                (Hw::GRoot, 62.0, 4.0),
+                (Hw::GScale, 150.0, 6.0),
+                (Hw::GDensity, 132.0, 6.0),
+                (Hw::GRegister, 96.0, 6.0),
+                (Hw::GSeed, 76.0, 16.0),
+                (Hw::GApply, 132.0, 6.0),
+                (Hw::GNew, 168.0, 6.0),
+            ] {
+                v.push((hw, R::new(x, y, w, bh)));
+                x += w + gap;
+            }
         }
         if let Some(q) = g.qstrip {
             let (y, bh) = (q.y + 4.0, q.h - 8.0);
@@ -1121,6 +1177,31 @@ impl EditView {
                 self.kit = !self.kit;
                 self.drum_scroll = 0.0;
             }
+            Hw::Gen => self.gstrip = !self.gstrip,
+            Hw::GStyle => self.gen.style = self.gen.style.step(d),
+            Hw::GRoot => {
+                self.gen = self.gen_settings(ctx);
+                self.gen.root = (self.gen.root as i32 + d).rem_euclid(12) as u8;
+                self.gen_key_set = true;
+            }
+            Hw::GScale => {
+                self.gen = self.gen_settings(ctx);
+                let n = crate::generate::SCALES as i32;
+                self.gen.scale = (self.gen.scale as i32 + d).rem_euclid(n) as usize;
+                self.gen_key_set = true;
+            }
+            Hw::GDensity => {
+                self.gen.density = ((self.gen.density + 0.05 * d as f32) * 20.0).round() / 20.0;
+                self.gen.density = self.gen.density.clamp(0.0, 1.0);
+            }
+            Hw::GRegister => self.gen.register = (self.gen.register + d).clamp(1, 6),
+            Hw::GSeed => self.gen.seed = (self.gen.seed as i64 + d as i64).clamp(1, 999) as u32,
+            Hw::GApply => {
+                self.generate(ctx, out, false);
+            }
+            Hw::GNew => {
+                self.generate(ctx, out, true);
+            }
         }
         out.push(Action::Redraw);
     }
@@ -1153,6 +1234,86 @@ impl EditView {
             |t, sel| Some(midiedit::quantize(t, sel, g, s, e)),
             true,
         )
+    }
+
+    /// The Generate settings in use: the roll's key and scale unless the
+    /// strip's own were chosen.
+    pub(super) fn gen_settings(&self, ctx: &Ctx) -> crate::generate::Settings {
+        let mut s = self.gen.clone();
+        if !self.gen_key_set {
+            if let Some((root, name)) = &ctx.ui.scale {
+                if let Some(i) = crate::generate::scale_index(name) {
+                    s.root = *root % 12;
+                    s.scale = i;
+                }
+            }
+        }
+        s
+    }
+
+    /// The stretch Generate writes over (absolute beats): the range drawn
+    /// with Shift in the ruler, else the clip (its source when looped).
+    pub(super) fn gen_span(&self, c: &Clip) -> (f64, f64) {
+        let len = match &c.data {
+            ClipData::Midi { len, looped, .. } => looped.unwrap_or(*len),
+            _ => 0.0,
+        };
+        let (a, b) = (c.start, c.start + len);
+        match self.gen_range {
+            Some((id, x, y)) if id == c.id && y > x => (x.max(a), y.min(b)),
+            _ => (a, b),
+        }
+    }
+
+    /// Write NIRUOMEN's suggestion over the range (one undo step). Again
+    /// right after (a new seed, or other settings): the last suggestion
+    /// is replaced, not stacked.
+    pub(super) fn generate(&mut self, ctx: &Ctx, out: &mut Vec<Action>, new_seed: bool) -> bool {
+        let Some(mut c) = self.clip(ctx).cloned() else {
+            return false;
+        };
+        if !c.is_midi() {
+            out.push(Action::Say(
+                "Generate writes notes: open a MIDI clip".into(),
+            ));
+            return false;
+        }
+        if new_seed {
+            self.gen.seed = self.gen.seed % 999 + 1;
+        }
+        let s = self.gen_settings(ctx);
+        let (from, to) = self.gen_span(&c);
+        if to - from < 1e-6 {
+            out.push(Action::Say("the range is empty".into()));
+            return false;
+        }
+        let (num, den) = ctx.tm.meter_at(from);
+        let bar = num as f64 * 4.0 / den.max(1) as f64;
+        let made = crate::generate::generate(&s, from, to, bar, c.start);
+        let id = c.id;
+        let Some(t) = c.midi_mut() else {
+            return false;
+        };
+        let base = match &self.gen_last {
+            Some((cid, base, after)) if *cid == id && t.notes == *after => base.clone(),
+            _ => t.notes.clone(),
+        };
+        let n = made.len();
+        t.notes = base.clone();
+        t.notes.extend(made);
+        t.sort();
+        self.gen_last = Some((id, base, t.notes.clone()));
+        self.sel.clear();
+        self.commit(c, ctx, out);
+        out.push(Action::Say(format!(
+            "Generated {n} notes: {}, {} {}, seed {} (Alt+Shift+G: another seed, Ctrl+Z: take them back)",
+            s.style.name().to_lowercase(),
+            ROOTS[(s.root % 12) as usize],
+            crate::generate::scale_name(s.scale).to_lowercase(),
+            s.seed
+        )));
+        out.push(Action::Redraw);
+        true
     }
 
     pub(super) fn humanize(&mut self, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
@@ -1238,8 +1399,14 @@ impl View for EditView {
         if self.clip(ctx).is_none() {
             return false;
         }
+        let gk = k.ch().map(|c| c.to_ascii_lowercase()) == Some('g') && !k.ctrl;
         let taken = if self.drum_rename.is_some() {
             self.drum_rename_key(k, ctx, out)
+        } else if gk && k.alt && !self.geo.audio {
+            self.generate(ctx, out, k.shift)
+        } else if gk && k.shift && !self.geo.audio && !self.geo.hits {
+            self.gstrip = !self.gstrip;
+            true
         } else if self.geo.audio {
             self.audio_key(k, ctx, out)
         } else if !k.ctrl
@@ -1404,11 +1571,11 @@ impl EditView {
         let (x, y) = (m.x, m.y);
         let g = self.geo.clone();
         if let Some(&(hw, _)) = g.items.iter().find(|(_, r)| r.contains(x, y)) {
-            if matches!(hw, Hw::QStrength | Hw::QHuman) && button == 1 {
-                let v0 = if hw == Hw::QStrength {
-                    ctx.ui.strength
-                } else {
-                    self.human
+            if matches!(hw, Hw::QStrength | Hw::QHuman | Hw::GDensity) && button == 1 {
+                let v0 = match hw {
+                    Hw::QStrength => ctx.ui.strength,
+                    Hw::GDensity => self.gen.density,
+                    _ => self.human,
                 };
                 self.drag = Some(Drag::Value { hw, y0: y, v0 });
                 return true;
@@ -1436,6 +1603,13 @@ impl EditView {
                 return true;
             }
             let b = self.snap(ctx, self.beat_at(x), false).max(0.0);
+            if m.mods.shift && button == 1 {
+                // The range Generate writes over.
+                self.gen_range = None;
+                self.drag = Some(Drag::GenRange { b0: b });
+                out.push(Action::Redraw);
+                return true;
+            }
             out.push(Action::Send(ToEngine::Transport {
                 cmd: TransportCmd::Locate { beat: b },
             }));
@@ -1764,6 +1938,17 @@ impl EditView {
                 self.scroll_rows = *r0 - (y - *y0) / self.row_h;
                 self.clamp_rows();
             }
+            Drag::GenRange { b0 } => {
+                let b = self.snap(ctx, self.beat_at(x), false).max(0.0);
+                if let Some(c) = self.clip(ctx) {
+                    let (lo, hi) = if b < *b0 { (b, *b0) } else { (*b0, b) };
+                    self.gen_range = (hi - lo > 1e-6).then_some((c.id, lo, hi));
+                    if !self.gstrip && self.gen_range.is_some() {
+                        self.gstrip = true;
+                    }
+                }
+                out.push(Action::Redraw);
+            }
             Drag::Ruler => {
                 let b = self.snap(ctx, self.beat_at(x), false).max(0.0);
                 out.push(Action::Send(ToEngine::Transport {
@@ -1920,6 +2105,8 @@ impl EditView {
                 let v = (*v0 + (*y0 - y) / 150.0).clamp(0.0, 1.0);
                 if *hw == Hw::QStrength {
                     out.push(Action::Ui(UiChange::Strength((v * 100.0).round() / 100.0)));
+                } else if *hw == Hw::GDensity {
+                    self.gen.density = (v * 100.0).round() / 100.0;
                 } else {
                     self.human = (v * 100.0).round() / 100.0;
                 }

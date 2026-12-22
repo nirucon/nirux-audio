@@ -2740,3 +2740,318 @@ fn good_moment_markers_land_in_the_project_and_the_live_take() {
     c.send(ToEngine::Bye { quit: true });
     assert_eq!(e.wait_exit(10), Some(0));
 }
+
+/// Wait for the next Applied op that is a SetClip (an effect done).
+fn wait_clip(c: &mut Conn, secs: f64) -> Clip {
+    c.wait(secs, |m| match m {
+        FromEngine::Applied {
+            op: Op::SetClip { clip },
+            ..
+        } => Some(clip.clone()),
+        FromEngine::Message { text, error: true } => panic!("engine: {text}"),
+        _ => None,
+    })
+}
+
+/// Clip effects: each renders a new take of an audio clip on a worker
+/// thread (reverse, half speed, stretch x4, transpose +12), the original
+/// take kept; a MIDI clip gets them at once; one undo step each.
+#[test]
+fn clip_effects_render_new_takes() {
+    use nirudaw::clipfx::ClipFx;
+    use nirudaw::engine::media::{write_wav_f32, Media};
+    let mut e = Engine::start("clipfx", &[]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "FX".into(),
+        template: Template::Empty,
+    });
+    let (mut p, dir) = c.project();
+    let op = c.op(Op::AddTrack {
+        kind: TrackKind::Audio,
+        name: "AUD".into(),
+        plugin: None,
+        index: None,
+    });
+    follow(&mut p, &op);
+    let aud = track(&p, "AUD");
+    // A rising ramp of a 440 Hz tone, one second.
+    let n = 48_000usize;
+    let x: Vec<f32> = (0..n)
+        .map(|i| {
+            (i as f32 / n as f32)
+                * 0.5
+                * (std::f32::consts::TAU * 440.0 * i as f32 / 48_000.0).sin()
+        })
+        .collect();
+    std::fs::create_dir_all(dir.join("media")).unwrap();
+    write_wav_f32(&dir.join("media/tone.wav"), 48_000, &[&x, &x]).unwrap();
+    let op = c.op(Op::AddClip {
+        track: aud,
+        clip: Clip {
+            id: 0,
+            start: 0.0,
+            name: "TONE".into(),
+            mute: false,
+            take: 0,
+            color: None,
+            data: ClipData::Audio {
+                frames: n as u64,
+                takes: vec![AudioTake {
+                    file: "media/tone.wav".into(),
+                    src: 0,
+                }],
+                fade_in: 0,
+                fade_out: 480,
+                gain_db: 0.0,
+            },
+        },
+    });
+    follow(&mut p, &op);
+    let id = p.track(aud).unwrap().clips[0].id;
+    let mut want_takes = 1;
+    for (fx, len) in [
+        (ClipFx::Reverse, n),
+        (ClipFx::HalfSpeed, 2 * n),
+        (ClipFx::Stretch { factor: 4.0 }, 4 * n),
+        (ClipFx::Transpose { semitones: 12.0 }, n),
+    ] {
+        c.send(ToEngine::ClipFx { clip: id, fx });
+        let clip = wait_clip(&mut c, 60.0);
+        want_takes += 1;
+        assert_eq!(clip.id, id);
+        assert_eq!(clip.takes(), want_takes, "{fx:?}");
+        assert_eq!(clip.take, want_takes - 1, "the new take plays");
+        let ClipData::Audio { frames, takes, .. } = &clip.data else {
+            panic!("audio")
+        };
+        assert_eq!(*frames as usize, len, "{fx:?}");
+        assert_eq!(takes[0].file, "media/tone.wav", "the original kept");
+        let m = Media::open(&dir.join(&takes.last().unwrap().file)).unwrap();
+        assert_eq!(m.frames as usize, len, "{fx:?}");
+        let peak = (0..m.frames)
+            .map(|f| m.sample(f, 0).abs())
+            .fold(0.0f32, f32::max);
+        assert!(peak > 0.05, "{fx:?} is silent: {peak}");
+        if fx == ClipFx::Reverse {
+            // Loud at the start now, quiet at the end.
+            let rms = |a: u64, b: u64| {
+                ((a..b).map(|f| m.sample(f, 0).powi(2)).sum::<f32>() / (b - a) as f32).sqrt()
+            };
+            assert!(rms(0, 4800) > 4.0 * rms(n as u64 - 4800, n as u64));
+        }
+        // Each effect works on the take that plays: go back to the first.
+        let mut first = clip.clone();
+        first.take = 0;
+        if let ClipData::Audio { frames, .. } = &mut first.data {
+            *frames = n as u64;
+        }
+        follow(&mut p, &c.op(Op::SetClip { clip: first }));
+    }
+    // Undo: the last step was the take choice, then the transpose.
+    c.send(ToEngine::Undo);
+    let _ = c.project();
+    c.send(ToEngine::Undo);
+    let (u, _) = c.project();
+    let clip = u.track(aud).unwrap().clips[0].clone();
+    assert_eq!(clip.takes(), want_takes - 1, "the transpose undone");
+    p = u;
+    // A MIDI clip: at once.
+    let op = c.op(Op::AddTrack {
+        kind: TrackKind::Instrument,
+        name: "SYN".into(),
+        plugin: Some("nirusynth".into()),
+        index: None,
+    });
+    follow(&mut p, &op);
+    let syn = track(&p, "SYN");
+    let op = c.op(Op::AddClip {
+        track: syn,
+        clip: Clip {
+            id: 0,
+            start: 0.0,
+            name: "M".into(),
+            mute: false,
+            take: 0,
+            color: None,
+            data: ClipData::Midi {
+                len: 4.0,
+                takes: vec![MidiTake {
+                    notes: vec![Note(0.0, 1.0, 60, 100, 0), Note(2.0, 0.5, 64, 90, 0)],
+                    cc: Vec::new(),
+                }],
+                looped: None,
+            },
+        },
+    });
+    follow(&mut p, &op);
+    let mid = p.track(syn).unwrap().clips[0].id;
+    c.send(ToEngine::ClipFx {
+        clip: mid,
+        fx: ClipFx::Stretch { factor: 8.0 },
+    });
+    let clip = wait_clip(&mut c, 10.0);
+    let ClipData::Midi { len, takes, .. } = &clip.data else {
+        panic!("midi")
+    };
+    assert_eq!(*len, 32.0);
+    assert_eq!(takes.len(), 2);
+    assert_eq!(takes[1].notes[1].0, 16.0);
+    assert_eq!(takes[0].notes[1].0, 2.0, "the original take kept");
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+}
+
+/// Preset variation: the parameters move a little, as one undo step;
+/// the output level and the choices stay.
+#[test]
+fn a_preset_variation_is_one_undo_step() {
+    let mut e = Engine::start("vary", &[]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "VARY".into(),
+        template: Template::Empty,
+    });
+    let (mut p, _) = c.project();
+    let op = c.op(Op::AddTrack {
+        kind: TrackKind::Instrument,
+        name: "SYN".into(),
+        plugin: Some("nirusynth".into()),
+        index: None,
+    });
+    follow(&mut p, &op);
+    let slot = p
+        .track(track(&p, "SYN"))
+        .unwrap()
+        .instrument
+        .clone()
+        .unwrap();
+    let e2 = nirudaw::plugins::find("nirusynth").unwrap();
+    c.send(ToEngine::Preset {
+        slot: slot.id,
+        name: e2.presets()[1].name.clone(),
+    });
+    let op = c.applied();
+    follow(&mut p, &op);
+    let before = p.slot(slot.id).unwrap().state.clone();
+    c.send(ToEngine::VaryPreset {
+        slot: slot.id,
+        amount: 0.3,
+        seed: 42,
+    });
+    let op = c.applied();
+    follow(&mut p, &op);
+    let after = p.slot(slot.id).unwrap().state.clone();
+    assert_ne!(before, after);
+    let (_, a) = niruaudio::preset::parse(e2.params, &before);
+    let (_, b) = niruaudio::preset::parse(e2.params, &after);
+    let moved = a
+        .iter()
+        .zip(&b)
+        .filter(|(x, y)| (*x - *y).abs() > 1e-6)
+        .count();
+    assert!(moved > 3, "{moved} moved");
+    for (i, pi) in e2.params.iter().enumerate() {
+        if !nirudaw::variation::eligible(pi) {
+            assert!((a[i] - b[i]).abs() < 1e-4, "{} moved", pi.key);
+        }
+    }
+    assert!(after.contains("modified = \"1\""), "{after}");
+    c.send(ToEngine::Undo);
+    let (u, _) = c.project();
+    assert_eq!(u.slot(slot.id).unwrap().state, before);
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+}
+
+/// Mix A/B: a reference song is heard instead of the mix when asked,
+/// matched in loudness, and never reaches an export.
+#[test]
+fn the_reference_is_heard_and_never_exported() {
+    use nirudaw::engine::media::write_wav_f32;
+    let mut e = Engine::start("reference", &[("NIRUIO_TEST_INPUT", "silence")]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "REF".into(),
+        template: Template::Empty,
+    });
+    let (_, dir) = c.project();
+    let f = e.root.join("song.wav");
+    let x: Vec<f32> = (0..48_000 * 20)
+        .map(|i| 0.1 * (std::f32::consts::TAU * 220.0 * i as f32 / 48_000.0).sin())
+        .collect();
+    write_wav_f32(&f, 48_000, &[&x, &x]).unwrap();
+    c.send(ToEngine::Reference {
+        path: Some(f.clone()),
+    });
+    let t = Instant::now();
+    let rs = loop {
+        let st = c.status();
+        if let Some(r) = st.reference {
+            break r;
+        }
+        assert!(t.elapsed() < Duration::from_secs(20), "no reference");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(rs.name, "song.wav");
+    // A 0.1 sine on both channels: about -21 LUFS; matched to -14 until the mix is
+    // measured (an empty mix never is).
+    assert!((-24.0..-18.0).contains(&rs.lufs), "{}", rs.lufs);
+    assert!((rs.gain_db - (-14.0 - rs.lufs)).abs() < 0.2, "{rs:?}");
+    assert!(!rs.on);
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Play,
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let quiet = (0..5).map(|_| c.status().master[0]).fold(0.0f32, f32::max);
+    assert!(quiet < 0.001, "the empty mix: {quiet}");
+    c.send(ToEngine::RefListen { on: true });
+    std::thread::sleep(Duration::from_millis(300));
+    let st = c.status();
+    assert!(st.reference.as_ref().is_some_and(|r| r.on));
+    let heard = (0..5).map(|_| c.status().master[0]).fold(0.0f32, f32::max);
+    // 0.1 at +9 dB.
+    assert!(heard > 0.2, "the reference: {heard}");
+    // Export while it is heard: the mix only (silent).
+    c.send(ToEngine::Export {
+        spec: ExportSpec {
+            what: ExportWhat::Mix,
+            format: ExportFormat::Wav32f,
+            range: Some((0.0, 4.0)),
+            normalize: None,
+            tail: false,
+            dir: None,
+            artist: None,
+        },
+    });
+    c.wait(60.0, |m| match m {
+        FromEngine::Message { text, error } if text.starts_with("Export") => {
+            assert!(!error, "{text}");
+            Some(())
+        }
+        _ => None,
+    });
+    let file = std::fs::read_dir(dir.join("export"))
+        .unwrap()
+        .flatten()
+        .map(|d| d.path())
+        .find(|f| f.extension().is_some_and(|x| x == "wav"))
+        .expect("a wav file");
+    let m = nirudaw::engine::media::Media::open(&file).unwrap();
+    let peak = (0..m.frames)
+        .map(|f| m.sample(f, 0).abs())
+        .fold(0.0f32, f32::max);
+    assert!(peak < 1e-4, "the reference leaked into the export: {peak}");
+    c.send(ToEngine::RefListen { on: false });
+    std::thread::sleep(Duration::from_millis(300));
+    let back = (0..5).map(|_| c.status().master[0]).fold(0.0f32, f32::max);
+    assert!(back < 0.001, "the mix again: {back}");
+    c.send(ToEngine::Reference { path: None });
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(c.status().reference.is_none());
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+}
