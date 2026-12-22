@@ -175,21 +175,18 @@ impl Samples {
             } else if self.hover == Some(i) {
                 c.rrect(ir, 3.0, pal.accent, 0.12);
             }
-            let (icon, col) = if e.dir {
-                ("▸", pal.accent)
+            if e.dir {
+                // A folder: a tab and a body.
+                let (fx, fy) = (ir.x + 4.0, ir.y + 7.0);
+                c.rrect(R::new(fx, fy - 2.0, 5.0, 3.0), 1.0, pal.accent, 0.9);
+                c.rrect(R::new(fx, fy, 11.0, 8.0), 1.5, pal.accent, 0.9);
             } else {
-                ("♪", pal.label)
-            };
-            c.text(
-                Face::Sans,
-                9.5,
-                ir.x + 5.0,
-                ir.y + 4.0,
-                Align::Left,
-                col,
-                1.0,
-                icon,
-            );
+                // A sound: a little waveform.
+                for (k, h) in [3.0f32, 7.0, 10.0, 6.0, 8.0, 4.0, 2.0].iter().enumerate() {
+                    let x = ir.x + 4.0 + k as f32 * 1.7;
+                    c.rect(R::new(x, ir.cy() - h * 0.5, 1.0, *h), pal.label, 0.9);
+                }
+            }
             w::text_in(
                 c,
                 R::new(ir.x + 18.0, ir.y, ir.w - 22.0, ir.h),
@@ -222,7 +219,7 @@ impl Samples {
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
-        let text = format!("♪ {name}   {hint}");
+        let text = format!("{name}   {hint}");
         let tw = c.text_width(Face::Sans, 10.0, &text, 0.0) + 16.0;
         let gr = R::new(x + 12.0, y + 8.0, tw, 22.0);
         c.rrect(gr.grow(1.0), 4.0, Rgb::BLACK, 0.5);
