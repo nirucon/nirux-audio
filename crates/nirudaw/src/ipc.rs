@@ -323,6 +323,27 @@ pub enum ToEngine {
         path: PathBuf,
         index: Option<usize>,
     },
+    /// Render a clip effect into a new take of clip `clip` (audio on a
+    /// worker thread, MIDI at once): one undo step.
+    ClipFx {
+        clip: u32,
+        fx: crate::clipfx::ClipFx,
+    },
+    /// Nudge the parameters of plugin slot `slot` a little (`amount`
+    /// 0..1, `seed` picks the direction): one undo step.
+    VaryPreset {
+        slot: u32,
+        amount: f32,
+        seed: u32,
+    },
+    /// Load a reference song for Mix A/B (None: unload it).
+    Reference {
+        path: Option<PathBuf>,
+    },
+    /// Hear the reference instead of the mix (loudness-matched).
+    RefListen {
+        on: bool,
+    },
     /// HEAT compare: on, every HEAT stage is heard clean at the same
     /// loudness (the stages keep running to match it); export is never
     /// affected.
@@ -501,6 +522,22 @@ pub struct TrackMeter {
     pub gr: f32,
 }
 
+/// The reference song (Mix A/B).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RefStatus {
+    /// The file name.
+    pub name: String,
+    /// Heard instead of the mix.
+    pub on: bool,
+    /// Its integrated loudness (LUFS) and the gain that matches it to the
+    /// mix (dB).
+    pub lufs: f32,
+    pub gain_db: f32,
+    /// Matched to the mix as measured since play started (else to
+    /// -14 LUFS until the mix has been measured).
+    pub matched: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Status {
     pub beat: f64,
@@ -543,6 +580,9 @@ pub struct Status {
     pub learning: String,
     /// Seconds recorded so far in the current take.
     pub rec_seconds: f32,
+    /// The reference song for Mix A/B, when one is loaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<RefStatus>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

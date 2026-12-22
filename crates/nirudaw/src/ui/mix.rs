@@ -357,6 +357,41 @@ impl MixView {
         ]
     }
 
+    /// The REF button (Mix A/B with a reference song).
+    fn ref_rect(hdr: R) -> R {
+        let last = Self::mode_buttons(hdr)[2].1;
+        R::new(last.right() + 16.0, last.y, 250.0, last.h)
+    }
+
+    fn draw_ref(c: &mut Canvas, rr: R, ctx: &Ctx) {
+        let pal = ctx.pal;
+        c.gradient(rr.grow(2.0), 0.0, pal.chassis_hi, pal.chassis_lo);
+        let (label, lit) = match &ctx.status.reference {
+            None => ("REF: DROP A SONG HERE".to_string(), false),
+            Some(r) => (
+                format!(
+                    "{}  {}  {:+.1} dB",
+                    if r.on { "HEARING REF" } else { "REF" },
+                    r.name.to_uppercase(),
+                    r.gain_db
+                ),
+                r.on,
+            ),
+        };
+        w::button(c, rr, pal, &label, false, lit);
+    }
+
+    fn ref_look(ctx: &Ctx) -> u64 {
+        match &ctx.status.reference {
+            None => 1,
+            Some(r) => {
+                2 + r.on as u64 * 3
+                    + r.name.len() as u64 * 7
+                    + ((r.gain_db * 10.0).round() as i64 as u64).wrapping_mul(131)
+            }
+        }
+    }
+
     fn draw_header(&self, c: &mut Canvas, hdr: R, ctx: &Ctx) {
         let pal = ctx.pal;
         c.gradient(hdr, 0.0, pal.chassis_hi, pal.chassis_lo);
@@ -368,6 +403,7 @@ impl MixView {
         for (m, r) in Self::mode_buttons(hdr) {
             w::button(c, r, pal, m.name(), false, self.mode == m);
         }
+        Self::draw_ref(c, Self::ref_rect(hdr), ctx);
         let h = ctx.project.master.heat;
         let mut info = format!("V: next look   ·   {} tracks", ctx.project.tracks.len());
         if h.on() {
@@ -1467,21 +1503,27 @@ impl View for MixView {
     }
 
     fn overlay(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) -> Vec<R> {
-        let (_, body) = Self::split(r);
-        if self.mode == MixMode::Console {
+        let (hdr, body) = Self::split(r);
+        let mut v = if self.mode == MixMode::Console {
             self.console.overlay(c, body, ctx)
         } else {
             self.body_overlay(c, body, ctx)
-        }
+        };
+        // The REF button follows the engine (a key or the drop).
+        let rr = Self::ref_rect(hdr);
+        Self::draw_ref(c, rr, ctx);
+        v.push(rr.grow(2.0));
+        v
     }
 
     fn overlay_look(&self, r: R, ctx: &Ctx) -> u64 {
         let (_, body) = Self::split(r);
+        let rl = Self::ref_look(ctx).wrapping_mul(0x9E37_79B9);
         if self.mode == MixMode::Console {
             // The needles move on their own: every tick while they do.
-            self.console.overlay_look() ^ self.body_overlay_look(body, ctx)
+            self.console.overlay_look() ^ self.body_overlay_look(body, ctx) ^ rl
         } else {
-            self.body_overlay_look(body, ctx)
+            self.body_overlay_look(body, ctx) ^ rl
         }
     }
 
@@ -1489,6 +1531,21 @@ impl View for MixView {
         let (hdr, body) = Self::split(r);
         if let MouseEv::Down { .. } = m.ev {
             if hdr.contains(m.x, m.y) {
+                if Self::ref_rect(hdr).contains(m.x, m.y) {
+                    let button = match m.ev {
+                        MouseEv::Down { button, .. } => button,
+                        _ => 1,
+                    };
+                    match (&ctx.status.reference, button) {
+                        (Some(_), 3) => out.push(Action::Send(ToEngine::Reference { path: None })),
+                        (Some(r), _) => out.push(Action::Send(ToEngine::RefListen { on: !r.on })),
+                        (None, _) => out.push(Action::Say(
+                            "Drop a song file (WAV, FLAC, MP3, Ogg) on Mix to compare with it"
+                                .into(),
+                        )),
+                    }
+                    return true;
+                }
                 for (mode, br) in Self::mode_buttons(hdr) {
                     if br.contains(m.x, m.y) && mode != self.mode {
                         out.push(Action::Ui(UiChange::MixMode(mode)));

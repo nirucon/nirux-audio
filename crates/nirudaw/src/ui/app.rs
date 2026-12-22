@@ -1164,6 +1164,18 @@ impl App {
             Some(Kind::View(v)) => v == ViewId::Record,
             None => false,
         };
+        let shows_mix = match slot.map(|s| s.kind) {
+            Some(Kind::Main) => self.main_view == Some(ViewId::Mix),
+            Some(Kind::View(v)) => v == ViewId::Mix,
+            None => false,
+        };
+        // On Mix: the first file is the reference song for A/B.
+        if shows_mix {
+            if let Some(path) = paths.into_iter().next() {
+                self.conn.send(&ToEngine::Reference { path: Some(path) });
+            }
+            return;
+        }
         let target = if shows_record {
             let ctx = ctx!(self);
             self.views.record.drop_at(x, y, &ctx)
@@ -1315,6 +1327,19 @@ impl App {
             (Some(Key::Home), _) => self.transport(TransportCmd::Start),
             (Some(Key::End), _) => self.transport(TransportCmd::End),
             (_, Some(' ')) if plain => self.transport(TransportCmd::Toggle),
+            (_, Some('r')) if k.ctrl && k.alt && !k.shift => match st.reference.as_ref() {
+                Some(r) => self.conn.send(&ToEngine::RefListen { on: !r.on }),
+                None => self.say("no reference: drop a song file on Mix first", true),
+            },
+            (_, Some('v')) if k.alt && !k.ctrl && !k.shift => {
+                let slot = self
+                    .selected_track()
+                    .and_then(|t| t.instrument.as_ref().or(t.fx.first()).map(|s| s.id));
+                match slot {
+                    Some(s) => self.conn.send(&super::presets::vary_msg(s)),
+                    None => self.say("select a track with a plugin to vary", false),
+                }
+            }
             // REAPER's studio keys: E records, or throws the take away and
             // records again from the same place; Alt+E stops and keeps;
             // Shift+E keeps the take and records again on top of it.

@@ -254,6 +254,20 @@ impl Entry {
         Some((self.save)(&shared))
     }
 
+    /// `state` with its parameter values changed by `f` (the preset name
+    /// kept: the state reads as that preset, modified).
+    pub fn with_values(&self, state: &str, f: impl FnOnce(&[f32]) -> Vec<f32>) -> String {
+        let shared = (self.new_shared)();
+        if !state.is_empty() {
+            (self.load)(&shared, state);
+        }
+        let new = f(&shared.snapshot());
+        for (i, v) in new.iter().enumerate().take(self.params.len()) {
+            shared.set(i, *v);
+        }
+        (self.save)(&shared)
+    }
+
     /// The default state text.
     pub fn default_state(&self) -> String {
         (self.save)(&(self.new_shared)())

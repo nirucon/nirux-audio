@@ -503,6 +503,11 @@ pub struct Engine {
     children: Vec<std::process::Child>,
     idle_since: Instant,
     need_sync: bool,
+    /// Clip effects rendering on worker threads.
+    clipfx_rx: Vec<mpsc::Receiver<ClipFxDone>>,
+    /// The reference song for Mix A/B: being decoded, and loaded.
+    ref_rx: Option<mpsc::Receiver<Result<RefLoaded, String>>>,
+    reference: Option<RefState>,
     /// Files decoded for hearing (the sample panel).
     audition_rx: Option<std::sync::mpsc::Receiver<Option<niruaudio::preview::Clip>>>,
     workers: Vec<mpsc::Receiver<FromEngine>>,
@@ -541,6 +546,37 @@ pub struct Engine {
 }
 
 /// A track rendered to a file (`ToEngine::Render`).
+/// A clip effect rendered (audio): the new file and its frames.
+struct ClipFxDone {
+    clip: u32,
+    fx: crate::clipfx::ClipFx,
+    result: Result<(String, u64), String>,
+}
+
+/// A reference song decoded at the engine's rate, with its loudness.
+struct RefLoaded {
+    clip: Box<crate::engine::rt::RefClip>,
+    lufs: f32,
+    name: String,
+}
+
+/// The reference song for Mix A/B.
+struct RefState {
+    name: String,
+    lufs: f32,
+    on: bool,
+    /// The gain sent to the audio thread (dB), and the mix's integrated
+    /// loudness it matches (the last measured while playing).
+    gain_db: f32,
+    mix: Option<f32>,
+    sent: bool,
+}
+
+/// The loudness a reference is matched to before the mix was measured.
+const REF_DEFAULT_LUFS: f32 = -14.0;
+/// The longest reference kept (minutes).
+const REF_MAX_MIN: f64 = 20.0;
+
 struct Rendered {
     track: u32,
     freeze: bool,
@@ -604,6 +640,9 @@ impl Engine {
             idle_since: Instant::now(),
             need_sync: false,
             audition_rx: None,
+            clipfx_rx: Vec::new(),
+            ref_rx: None,
+            reference: None,
             workers: Vec::new(),
             observers: observers(),
             trims: (1.0, 1.0),
@@ -2559,6 +2598,13 @@ impl Engine {
             None => (0.0, 0, 0),
         };
         Status {
+            reference: self.reference.as_ref().map(|r| crate::ipc::RefStatus {
+                name: r.name.clone(),
+                on: r.on,
+                lufs: (r.lufs * 10.0).round() / 10.0,
+                gain_db: (r.gain_db * 10.0).round() / 10.0,
+                matched: r.mix.is_some(),
+            }),
             beat: tm.sample_to_beat(pos as f64),
             sample: pos,
             playing: s.playing.load(Ordering::Relaxed),
@@ -2816,6 +2862,10 @@ impl Engine {
                 self.notes_out.clear();
             }
             ToEngine::Render { track, freeze } => self.render_track(track, freeze),
+            ToEngine::ClipFx { clip, fx } => self.clip_fx(clip, fx),
+            ToEngine::VaryPreset { slot, amount, seed } => self.vary_preset(slot, amount, seed),
+            ToEngine::Reference { path } => self.load_reference(path),
+            ToEngine::RefListen { on } => self.ref_listen(on),
             ToEngine::Unfreeze { track } => self.unfreeze(track),
             ToEngine::Test { on } => {
                 self.tester.on.store(on, Ordering::Relaxed);
@@ -3436,6 +3486,269 @@ impl Engine {
         self.message(&format!("{what}: {} ...", t.name), false);
     }
 
+    // ------------------------------------------------------------ clip effects
+
+    /// A clip effect into a new take of clip `id` (MIDI now, audio on a
+    /// worker thread): one undo step when it is there.
+    fn clip_fx(&mut self, id: u32, fx: crate::clipfx::ClipFx) {
+        let Some(c) = self
+            .project
+            .tracks
+            .iter()
+            .find_map(|t| t.clip(id).map(|c| (**c).clone()))
+        else {
+            return self.message("No such clip", true);
+        };
+        match &c.data {
+            ClipData::Midi { len, looped, .. } => {
+                let Some(take) = c.midi().cloned() else {
+                    return;
+                };
+                let f = fx.length_factor();
+                // A looped clip: the effect works on its source.
+                let src = looped.unwrap_or(*len);
+                let (nt, nsrc) = crate::clipfx::midi(fx, &take, src);
+                let mut n = c.clone();
+                if let ClipData::Midi { len, takes, looped } = &mut n.data {
+                    *len *= f;
+                    if looped.is_some() {
+                        *looped = Some(nsrc);
+                    }
+                    takes.push(nt);
+                    n.take = takes.len() - 1;
+                }
+                if self.apply(Op::SetClip { clip: n }, None) {
+                    self.message(&format!("{}: a new take", fx.name()), false);
+                }
+            }
+            ClipData::Audio { frames, takes, .. } => {
+                let Some(take) = takes.get(c.take).or(takes.first()).cloned() else {
+                    return;
+                };
+                let (frames, dir) = (*frames, self.dir.clone());
+                let (tx, rx) = mpsc::channel();
+                let (ptx, prx) = mpsc::channel();
+                let what = fx.name();
+                let w2 = what.clone();
+                std::thread::Builder::new()
+                    .name("nirudaw-clipfx".into())
+                    .spawn(move || {
+                        let mut last = Instant::now();
+                        let mut progress = |f: f32| {
+                            if last.elapsed() > Duration::from_millis(100) {
+                                last = Instant::now();
+                                let _ = ptx.send(FromEngine::Progress {
+                                    what: w2.clone(),
+                                    done: f.min(0.999),
+                                });
+                            }
+                        };
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            render_clip_fx(&dir, &take, frames, fx, &mut progress)
+                        }))
+                        .unwrap_or_else(|_| Err("the effect failed".into()));
+                        let _ = ptx.send(FromEngine::Progress {
+                            what: w2,
+                            done: 1.0,
+                        });
+                        let _ = tx.send(ClipFxDone {
+                            clip: id,
+                            fx,
+                            result,
+                        });
+                    })
+                    .ok();
+                self.workers.push(prx);
+                self.clipfx_rx.push(rx);
+                self.message(&format!("{what} ..."), false);
+            }
+        }
+    }
+
+    fn clipfx_tick(&mut self) {
+        let mut done = Vec::new();
+        self.clipfx_rx.retain(|rx| match rx.try_recv() {
+            Ok(r) => {
+                done.push(r);
+                false
+            }
+            Err(mpsc::TryRecvError::Empty) => true,
+            Err(mpsc::TryRecvError::Disconnected) => false,
+        });
+        for r in done {
+            let (file, nf) = match r.result {
+                Ok(x) => x,
+                Err(e) => {
+                    self.message(&format!("{}: {e}", r.fx.name()), true);
+                    continue;
+                }
+            };
+            // The clip as it is now (it may have moved meanwhile).
+            let Some(c) = self
+                .project
+                .tracks
+                .iter()
+                .find_map(|t| t.clip(r.clip).map(|c| (**c).clone()))
+            else {
+                continue;
+            };
+            if let Some(l) = &self.mirror.leader {
+                l.media(&file);
+            }
+            self.broadcast(&FromEngine::Media { file: file.clone() });
+            let f = r.fx.length_factor();
+            let mut n = c;
+            if let ClipData::Audio {
+                frames,
+                takes,
+                fade_in,
+                fade_out,
+                ..
+            } = &mut n.data
+            {
+                *frames = nf;
+                *fade_in = ((*fade_in as f64 * f) as u64).min(nf / 2);
+                *fade_out = ((*fade_out as f64 * f) as u64).min(nf / 2);
+                takes.push(crate::model::AudioTake { file, src: 0 });
+                n.take = takes.len() - 1;
+            }
+            if self.apply(Op::SetClip { clip: n }, None) {
+                self.message(&format!("{}: a new take", r.fx.name()), false);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ preset variation
+
+    /// Nudge the sound parameters of slot `slot` (one undo step).
+    fn vary_preset(&mut self, slot: u32, amount: f32, seed: u32) {
+        self.flush_states();
+        let Some(s) = self.project.slot(slot).cloned() else {
+            return self.message("No such plugin", true);
+        };
+        let Some(e) = crate::plugins::find(&s.plugin) else {
+            return self.message("Unknown plugin", true);
+        };
+        if !e.params.iter().any(crate::variation::eligible) {
+            return self.message(&format!("{}: nothing to vary", e.name), true);
+        }
+        let amount = amount.clamp(0.01, 1.0);
+        let state = e.with_values(&s.state, |v| {
+            crate::variation::vary(e.params, v, amount, seed)
+        });
+        let (name, _) = crate::ui::presets::state_preset(&state);
+        if self.apply(
+            Op::SetPreset {
+                id: slot,
+                name: name.clone(),
+                state,
+            },
+            None,
+        ) {
+            self.need_sync = true;
+            self.message(
+                &format!("{}: {name} varied {:.0}%", e.name, amount * 100.0),
+                false,
+            );
+        }
+    }
+
+    // ------------------------------------------------------------ reference (Mix A/B)
+
+    /// Load (decode on a thread of its own) or unload the reference.
+    fn load_reference(&mut self, path: Option<PathBuf>) {
+        self.ref_rx = None;
+        let Some(path) = path else {
+            self.host.send(Cmd::RefListen(false));
+            self.host.send(Cmd::Reference(None));
+            if self.reference.take().is_some() {
+                self.message("Reference unloaded", false);
+            }
+            return;
+        };
+        let rate = self.audio.rate().max(8000);
+        let (tx, rx) = mpsc::channel();
+        self.ref_rx = Some(rx);
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        self.message(&format!("Reference: reading {name} ..."), false);
+        let _ = std::thread::Builder::new()
+            .name("nirudaw-reference".into())
+            .spawn(move || {
+                let _ = tx.send(decode_reference(&path, rate, name));
+            });
+    }
+
+    fn ref_listen(&mut self, on: bool) {
+        let Some(r) = self.reference.as_mut() else {
+            if on {
+                self.message("No reference: drop a song file on Mix first", true);
+            }
+            return;
+        };
+        r.on = on;
+        let m = if on {
+            format!("REF: {} (loudness-matched)", r.name)
+        } else {
+            "MIX".to_string()
+        };
+        self.host.send(Cmd::RefListen(on));
+        self.message(&m, false);
+    }
+
+    fn ref_tick(&mut self) {
+        let got = match self.ref_rx.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok(r)) => Some(r),
+            Some(Err(mpsc::TryRecvError::Disconnected)) => {
+                self.ref_rx = None;
+                None
+            }
+            _ => None,
+        };
+        if let Some(r) = got {
+            self.ref_rx = None;
+            match r {
+                Ok(l) => {
+                    let on = self.reference.as_ref().is_some_and(|r| r.on);
+                    let mix = self.reference.as_ref().and_then(|r| r.mix);
+                    self.host.send(Cmd::Reference(Some(l.clip)));
+                    self.message(
+                        &format!(
+                            "Reference {} ({:.1} LUFS): REF in Mix or Ctrl+Alt+R for A/B",
+                            l.name, l.lufs
+                        ),
+                        false,
+                    );
+                    self.reference = Some(RefState {
+                        name: l.name,
+                        lufs: l.lufs,
+                        on,
+                        gain_db: 0.0,
+                        mix,
+                        sent: false,
+                    });
+                }
+                Err(e) => self.message(&format!("Reference: {e}"), true),
+            }
+        }
+        let lufs_i = self.lufs_i;
+        let Some(r) = self.reference.as_mut() else {
+            return;
+        };
+        if lufs_i > -70.0 && lufs_i.is_finite() {
+            r.mix = Some(lufs_i);
+        }
+        let target = r.mix.unwrap_or(REF_DEFAULT_LUFS);
+        let g = (target - r.lufs).clamp(-40.0, 24.0);
+        if !r.sent || (g - r.gain_db).abs() > 0.1 {
+            r.gain_db = g;
+            r.sent = true;
+            self.host.send(Cmd::RefGain(10f32.powf(g / 20.0)));
+        }
+    }
+
     fn renders_tick(&mut self) {
         let mut done = Vec::new();
         self.renders.retain(|rx| match rx.try_recv() {
@@ -3843,6 +4156,8 @@ impl Engine {
         }
         self.editors_tick();
         self.renders_tick();
+        self.clipfx_tick();
+        self.ref_tick();
         self.test_tick();
         // Short notes that are over.
         if !self.note_offs.is_empty() {
@@ -4560,6 +4875,93 @@ pub fn ctl(args: &[String]) -> i32 {
         let _ = send(&mut s, &ToEngine::Bye { quit: false });
     }
     code
+}
+
+/// Render clip effect `fx` over an audio take (`frames` from its `src`)
+/// into a new file in the project's media folder: its name and frames.
+fn render_clip_fx(
+    dir: &Path,
+    take: &crate::model::AudioTake,
+    frames: u64,
+    fx: crate::clipfx::ClipFx,
+    progress: &mut dyn FnMut(f32),
+) -> Result<(String, u64), String> {
+    use crate::engine::media::{write_wav_f32, Media, Peaks};
+    let m = Media::open(&dir.join(&take.file))?;
+    let n = frames.min(m.frames.saturating_sub(take.src));
+    if n == 0 {
+        return Err("the take has no audio here".into());
+    }
+    let chans: Vec<Vec<f32>> = (0..m.channels.clamp(1, 2))
+        .map(|ch| (0..n).map(|f| m.sample(take.src + f, ch)).collect())
+        .collect();
+    let out = crate::clipfx::process(fx, &chans, m.rate, progress)?;
+    let media = dir.join("media");
+    std::fs::create_dir_all(&media).map_err(|e| format!("{}: {e}", media.display()))?;
+    let stem = Path::new(&take.file)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "take".into());
+    let tag: String = fx
+        .tag()
+        .to_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '+' || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let base = format!("{stem}-{tag}");
+    let mut name = format!("{base}.wav");
+    let mut k = 2;
+    while media.join(&name).exists() {
+        name = format!("{base}-{k}.wav");
+        k += 1;
+    }
+    let refs: Vec<&[f32]> = out.iter().map(|c| c.as_slice()).collect();
+    write_wav_f32(&media.join(&name), m.rate, &refs)?;
+    let len = out.first().map(|c| c.len()).unwrap_or(0) as u64;
+    // The waveform overview, ready before the clip shows it.
+    let _ = Peaks::for_file(&media.join(&name));
+    Ok((format!("media/{name}"), len))
+}
+
+/// Decode a reference song at `rate` (the first 20 minutes) and measure
+/// its integrated loudness.
+fn decode_reference(path: &Path, rate: u32, name: String) -> Result<RefLoaded, String> {
+    let (ch, src) = niruaudio::audiofile::decode(path)?;
+    let first = ch.first().ok_or("no audio")?;
+    if first.is_empty() || src == 0 {
+        return Err("no audio".into());
+    }
+    let max = (REF_MAX_MIN * 60.0 * src as f64) as usize;
+    let l: Vec<f32> = first[..first.len().min(max)].to_vec();
+    let r: Vec<f32> = ch
+        .get(1)
+        .map(|c| c[..c.len().min(max)].to_vec())
+        .unwrap_or_else(|| l.clone());
+    let (l, r) = if src != rate {
+        (
+            crate::engine::media::resample(&l, src, rate),
+            crate::engine::media::resample(&r, src, rate),
+        )
+    } else {
+        (l, r)
+    };
+    let mut meter = nirumasterlab_core::loudness::Meter::new(rate as f32, 2);
+    meter.process(&l, &r);
+    let lufs = meter.integrated();
+    if !lufs.is_finite() || lufs < -70.0 {
+        return Err(format!("{name} is silent"));
+    }
+    Ok(RefLoaded {
+        clip: Box::new(crate::engine::rt::RefClip { l, r }),
+        lufs,
+        name,
+    })
 }
 
 #[cfg(test)]

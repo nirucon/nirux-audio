@@ -229,6 +229,7 @@ impl EditView {
         } else {
             self.draw_keys(c, ctx);
             self.draw_roll(c, ctx, &clip);
+            self.draw_gen_range(c, ctx, &clip);
             self.draw_lanes(c, ctx, &clip);
         }
     }
@@ -291,6 +292,21 @@ impl EditView {
                 self.track(ctx).is_some_and(|t| t.drum.only_used),
             ),
             Hw::Kit => ("ALL DRUMS".into(), self.kit),
+            Hw::Gen => ("GENERATE".into(), self.gstrip),
+            Hw::GStyle => (self.gen.style.name().into(), false),
+            Hw::GRoot => {
+                let s = self.gen_settings(ctx);
+                (format!("KEY {}", ROOTS[(s.root % 12) as usize]), false)
+            }
+            Hw::GScale => {
+                let s = self.gen_settings(ctx);
+                (crate::generate::scale_name(s.scale).to_uppercase(), false)
+            }
+            Hw::GDensity => (format!("DENSITY {:.0}%", self.gen.density * 100.0), false),
+            Hw::GRegister => (format!("REGISTER {}", self.gen.register), false),
+            Hw::GSeed => (format!("SEED {}", self.gen.seed), false),
+            Hw::GApply => ("GENERATE  ALT+G".into(), true),
+            Hw::GNew => ("NEW SEED  ALT+SHIFT+G".into(), false),
         }
     }
 
@@ -341,7 +357,7 @@ impl EditView {
             &t2,
             0.6,
         );
-        if let Some(q) = g.qstrip {
+        for q in [g.qstrip, g.gstrip].into_iter().flatten() {
             fast_rect(c, q, pal.chassis, 1.0);
             fast_rect(c, R::new(q.x, q.bottom() - 1.0, q.w, 1.0), pal.edge, 1.0);
         }
@@ -376,11 +392,11 @@ impl EditView {
                         );
                     }
                 }
-                Hw::QStrength | Hw::QHuman => {
-                    let v = if hw == Hw::QStrength {
-                        ctx.ui.strength
-                    } else {
-                        self.human
+                Hw::QStrength | Hw::QHuman | Hw::GDensity => {
+                    let v = match hw {
+                        Hw::QStrength => ctx.ui.strength,
+                        Hw::GDensity => self.gen.density,
+                        _ => self.human,
                     };
                     c.rrect(r, 3.0, pal.inset, 1.0);
                     c.rrect(
@@ -424,6 +440,55 @@ impl EditView {
             if let Some(&(_, r)) = g.items.iter().find(|i| i.0 == Hw::QHuman) {
                 caption(c, r.x - 6.0, q.y + 9.0, Align::Right, pal, "HUMANIZE");
             }
+        }
+        if let Some(q) = g.gstrip {
+            caption(c, q.x + 18.0, q.y + 9.0, Align::Left, pal, "NIRUOMEN");
+            let (a, b) = self.gen_span(clip);
+            let tm = ctx.tm;
+            let bar = |x: f64| tm.bar_of(x.max(0.0)).0 + 1;
+            let over = match self.gen_range {
+                Some((id, _, _)) if id == clip.id => {
+                    let (ba, bb) = (bar(a), bar((b - 1e-6).max(a)));
+                    if ba == bb {
+                        format!("OVER BAR {ba}")
+                    } else {
+                        format!("OVER BARS {ba}-{bb}")
+                    }
+                }
+                _ => "OVER THE CLIP".to_string(),
+            };
+            c.text(
+                Face::Sans,
+                9.5,
+                q.x + 18.0 + 64.0,
+                q.y + 8.5,
+                Align::Left,
+                pal.text,
+                1.0,
+                &over,
+            );
+        }
+    }
+
+    /// The range Generate writes over (Shift+drag in the ruler).
+    fn draw_gen_range(&self, c: &mut Canvas, ctx: &Ctx, clip: &Clip) {
+        let Some((id, _, _)) = self.gen_range else {
+            return;
+        };
+        if id != clip.id {
+            return;
+        }
+        let (a, b) = self.gen_span(clip);
+        let g = &self.geo;
+        let (x0, x1) = (self.x_of(a).max(g.roll.x), self.x_of(b).min(g.roll.right()));
+        if x1 <= x0 {
+            return;
+        }
+        let pal = ctx.pal;
+        c.rect(R::new(x0, g.roll.y, x1 - x0, g.roll.h), pal.accent, 0.07);
+        c.rect(R::new(x0, g.ruler.y, x1 - x0, g.ruler.h), pal.accent, 0.35);
+        for x in [x0, x1 - 1.0] {
+            c.rect(R::new(x, g.roll.y, 1.0, g.roll.h), pal.accent, 0.6);
         }
     }
 

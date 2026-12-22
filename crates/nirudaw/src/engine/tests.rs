@@ -896,6 +896,26 @@ fn the_audio_thread_never_allocates() {
     host.send(Cmd::LiveRecordStop);
     host.send(Cmd::Stop);
     total += step(&mut rt, &mut host, 50);
+    // Mix A/B: a reference loaded, heard, its gain moved, swapped for
+    // another and unloaded while playing (the old ones go back).
+    let refclip = |v: f32| {
+        Box::new(super::rt::RefClip {
+            l: vec![v; 48_000],
+            r: vec![v; 48_000],
+        })
+    };
+    host.send(Cmd::Play);
+    host.send(Cmd::Reference(Some(refclip(0.1))));
+    host.send(Cmd::RefListen(true));
+    total += step(&mut rt, &mut host, 40);
+    host.send(Cmd::RefGain(0.5));
+    host.send(Cmd::Reference(Some(refclip(0.2))));
+    total += step(&mut rt, &mut host, 40);
+    host.send(Cmd::RefListen(false));
+    total += step(&mut rt, &mut host, 10);
+    host.send(Cmd::Reference(None));
+    host.send(Cmd::Stop);
+    total += step(&mut rt, &mut host, 10);
     assert_eq!(total, 0, "the audio thread allocated {total} times");
     w.finish().unwrap();
     w2.finish().unwrap();

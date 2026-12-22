@@ -13,9 +13,6 @@ use std::time::{Duration, Instant};
 /// The user's presets are read again after this long.
 const FRESH: Duration = Duration::from_secs(5);
 
-/// Each plugin's list and when it was read.
-type Cache = HashMap<&'static str, (Instant, Rc<Vec<PresetItem>>)>;
-
 thread_local! {
     static CACHE: RefCell<Cache> = RefCell::new(HashMap::new());
 }
@@ -41,6 +38,42 @@ pub fn refresh(e: &'static Entry) {
         c.borrow_mut().remove(e.slug);
     });
 }
+
+thread_local! {
+    static VARY: std::cell::Cell<(f32, u32)> = const { std::cell::Cell::new((0.2, 1)) };
+}
+
+/// How much a preset variation moves (0..1, 20 % at first).
+pub fn vary_amount() -> f32 {
+    VARY.with(|v| v.get().0)
+}
+
+/// Change the variation amount by `d` (steps of 5 %): the new amount.
+pub fn vary_amount_step(d: i32) -> f32 {
+    VARY.with(|v| {
+        let (a, s) = v.get();
+        let a = ((a + 0.05 * d as f32) * 20.0).round() / 20.0;
+        let a = a.clamp(0.05, 1.0);
+        v.set((a, s));
+        a
+    })
+}
+
+/// The message that varies slot `slot` once more (a new seed each time).
+pub fn vary_msg(slot: u32) -> crate::ipc::ToEngine {
+    VARY.with(|v| {
+        let (a, s) = v.get();
+        v.set((a, s.wrapping_add(1)));
+        crate::ipc::ToEngine::VaryPreset {
+            slot,
+            amount: a,
+            seed: s.wrapping_mul(2_654_435_761),
+        }
+    })
+}
+
+/// Each plugin's list and when it was read.
+type Cache = HashMap<&'static str, (Instant, Rc<Vec<PresetItem>>)>;
 
 /// The preset a state text names, and whether the sound was changed
 /// since it was loaded ("Init" for an empty state: the defaults).
