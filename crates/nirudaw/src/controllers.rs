@@ -63,8 +63,11 @@
 //! | 5 | `Click` | | 15 | `ArmSelected` |
 //! | 6 | `Undo` | | 16 | `Rewind` |
 //! | 7 | `Marker` | | 17 | `Forward` |
-//! | 8 | `Loop` | | 18..19 | nothing (learn) |
-//! | 9 | `Panic` | | | |
+//! | 8 | `Loop` | | 18 | `PrevSong` (setlist) |
+//! | 9 | `Panic` | | 19 | `NextSong` (setlist) |
+//!
+//! In Live the marker (PC 7, nanoKONTROL2 MARKER SET) drops a good-moment
+//! marker (`GoodMarker`).
 //!
 //! Expression pedals: CC 27 `MasterVolume`, CC 28 `ClickVolume` (channel
 //! 1, value 0..1, a fader curve: [`fader_db`]).
@@ -73,7 +76,9 @@
 //! joystick (pitch bend, CC 1) and knobs CC 70..77 (the instruments' own
 //! K1..K8, written as automation while AutoWrite is on) go to the armed or
 //! selected instrument. In Live, with "MPK pads choose parts" on, pads 1 to
-//! 8 (channel 10, notes 36..43) choose the parts (`GoPart`).
+//! 8 (channel 10, notes 36..43) choose the parts (`GoPart`) and bank B
+//! pads 1 to 3 (notes 44..46) are the previous song, the next song and a
+//! good-moment marker ([`mpk_live_pad`]).
 //!
 //! # Learn
 //!
@@ -122,6 +127,11 @@ pub enum Action {
     NextTake,
     /// Live: go to part n (0-based).
     GoPart(usize),
+    /// A good-moment marker (also in a running Live take).
+    GoodMarker,
+    /// The setlist's next or previous song.
+    NextSong,
+    PrevSong,
     /// A key of the window (an id of `ui::keymap::ACTIONS`): the engine
     /// passes it to the window, which does what the key does.
     Key(String),
@@ -403,6 +413,21 @@ pub fn fcb_program(pc: u8) -> Option<Action> {
         15 => Action::ArmSelected,
         16 => Action::Rewind,
         17 => Action::Forward,
+        18 => Action::PrevSong,
+        19 => Action::NextSong,
+        _ => return None,
+    })
+}
+
+/// The MPK mini's pads in Live with "MPK pads choose parts" on: bank A
+/// (notes 36 to 43) the parts, bank B pads 1 to 3 (44 to 46) the
+/// previous song, the next song and a good-moment marker.
+pub fn mpk_live_pad(key: u8) -> Option<Action> {
+    Some(match key {
+        36..=43 => Action::GoPart((key - 36) as usize),
+        44 => Action::PrevSong,
+        45 => Action::NextSong,
+        46 => Action::GoodMarker,
         _ => return None,
     })
 }
@@ -528,15 +553,8 @@ impl Controllers {
             // The MPK mini's pads (channel 10, the factory notes 36 to 43)
             // choose parts 1 to 8 in the Live view when set so.
             Source::Note { ch: 9, key } if self.live && self.pads_live && is_mpk(port) => {
-                if (36..44).contains(&key) {
-                    hit(
-                        Action::GoPart((key - 36) as usize),
-                        source,
-                        d2,
-                        false,
-                        true,
-                        Buttons::Toggle,
-                    )
+                if let Some(action) = mpk_live_pad(key) {
+                    hit(action, source, d2, false, true, Buttons::Toggle)
                 } else {
                     None
                 }
@@ -680,6 +698,9 @@ pub fn default_label(action: &Action) -> String {
         Action::MasterVolume => v.push("FCB1010 pedal A (CC 27)".into()),
         Action::ClickVolume => v.push("FCB1010 pedal B (CC 28)".into()),
         Action::GoPart(i) => v.push(format!("MPK pad {} (Live)", i + 1)),
+        Action::PrevSong => v.push("MPK bank B pad 1 (Live)".into()),
+        Action::NextSong => v.push("MPK bank B pad 2 (Live)".into()),
+        Action::GoodMarker => v.push("MPK bank B pad 3 (Live)".into()),
         _ => {}
     }
     v.join(", ")
@@ -872,6 +893,14 @@ mod tests {
             act(c.handle_at(MPK, [0x99, 37, 100], 0)),
             Some(Action::GoPart(1))
         );
+        // Bank B: previous song, next song, a good moment.
+        for (key, a) in [
+            (44, Action::PrevSong),
+            (45, Action::NextSong),
+            (46, Action::GoodMarker),
+        ] {
+            assert_eq!(act(c.handle_at(MPK, [0x99, key, 100], 0)), Some(a));
+        }
         assert_eq!(c.handle_at(MPK, [0x99, 50, 100], 0), None);
         // A keyboard key on channel 1 still plays.
         assert_eq!(c.handle_at(MPK, [0x90, 37, 100], 0), None);
@@ -929,7 +958,16 @@ mod tests {
                 assert!(h.press);
             }
         }
-        assert_eq!(c.handle_at(FCB, [0xC0, 18, 0], 0), None);
+        // PC 18 and 19: the setlist's songs.
+        assert_eq!(
+            c.handle_at(FCB, [0xC0, 18, 0], 0).unwrap().action,
+            Action::PrevSong
+        );
+        assert_eq!(
+            c.handle_at(FCB, [0xC0, 19, 0], 0).unwrap().action,
+            Action::NextSong
+        );
+        assert_eq!(c.handle_at(FCB, [0xC0, 20, 0], 0), None);
         assert_eq!(c.handle_at(FCB, [0xC1, 2, 0], 0), None);
         let h = c.handle_at(FCB, [0xB0, 27, 127], 0).unwrap();
         assert_eq!(h.action, Action::MasterVolume);

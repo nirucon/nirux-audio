@@ -31,7 +31,7 @@ use crate::model::*;
 use crate::ops::{History, Op, TrackField};
 use crate::plugins::EditorHandle;
 use crate::project;
-use crate::tempo::TempoMap;
+use crate::tempo::{format_secs, TempoMap};
 use niruio::multi::{MultiDevice, MultiOptions, MultiOutput, MultiSource};
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
@@ -451,6 +451,49 @@ pub fn midi_take(events: &[(f64, [u8; 3])], len: f64) -> MidiTake {
     take
 }
 
+// ---------------------------------------------------------------- show mode
+
+/// The colour of good-moment markers (MOSS in the palette).
+pub const GOOD_COLOR: u8 = 3;
+
+/// Whether show mode stops `op`: it changes what plays in a way a stray
+/// key on stage must never do.
+pub fn show_locked(op: &Op) -> bool {
+    match op {
+        Op::AddTrack { .. }
+        | Op::RemoveTrack { .. }
+        | Op::MoveTrack { .. }
+        | Op::AddSlot { .. }
+        | Op::RemoveSlot { .. }
+        | Op::MoveSlot { .. }
+        | Op::RemoveSend { .. }
+        | Op::RemoveClips { .. }
+        | Op::MoveClips { .. }
+        | Op::SplitClips { .. }
+        | Op::JoinClips { .. }
+        | Op::DuplicateClips { .. }
+        | Op::RemoveLane { .. }
+        | Op::SetTime { .. } => true,
+        Op::Batch { ops } => ops.iter().any(show_locked),
+        _ => false,
+    }
+}
+
+/// What show mode refuses of a client's message (None: allowed).
+pub fn show_blocks(m: &ToEngine) -> Option<&'static str> {
+    Some(match m {
+        ToEngine::Op { op } if show_locked(op) => "this edit",
+        ToEngine::Undo | ToEngine::Redo | ToEngine::UndoSteps { .. } => "undo",
+        ToEngine::RestoreVersion { .. } => "restoring a version",
+        ToEngine::Open { .. } | ToEngine::New { .. } => "opening another project",
+        ToEngine::SaveAs { .. } => "save as",
+        ToEngine::Import { .. } => "importing",
+        ToEngine::AddFromTemplate { .. } | ToEngine::SampleTrack { .. } => "a new track",
+        ToEngine::Render { .. } | ToEngine::Unfreeze { .. } => "rendering",
+        _ => return None,
+    })
+}
+
 // ---------------------------------------------------------------- the engine
 
 struct Clock {
@@ -517,6 +560,18 @@ pub struct Engine {
     edits: Vec<niruaudio::shared::Edit>,
     /// When the engine started (the writer's clock).
     epoch: Instant,
+    /// The setlist (Live), its songs as shown, the next song being made
+    /// ready or ready, a song change waiting for the outputs to fade out
+    /// (song, since), and whether Live recording goes on in it.
+    setlist: crate::setlist::Setlist,
+    songs: Vec<SongInfo>,
+    preload: Option<crate::setlist::Loading>,
+    ready: Option<crate::setlist::Preloaded>,
+    switching: Option<(usize, Instant)>,
+    relive: bool,
+    setlist_sent: Option<SetlistInfo>,
+    /// Show mode: destructive edits are locked.
+    show: bool,
     /// The UI's main window and screen setup (plugin windows).
     ui_xid: Option<u32>,
     ui_setup: String,
@@ -614,6 +669,14 @@ impl Engine {
             auto: Writer::default(),
             edits: Vec::new(),
             epoch: Instant::now(),
+            setlist: crate::setlist::Setlist::load(),
+            songs: Vec::new(),
+            preload: None,
+            ready: None,
+            switching: None,
+            relive: false,
+            setlist_sent: None,
+            show: false,
             ui_xid: None,
             ui_setup: String::new(),
             editor_pos: HashMap::new(),
@@ -635,6 +698,7 @@ impl Engine {
             buffer: None,
         }));
         e.start_clock();
+        e.refresh_songs();
         e
     }
 
@@ -1064,6 +1128,9 @@ impl Engine {
     }
 
     fn undo(&mut self, redo: bool) {
+        if self.show {
+            return self.message("Show mode: undo is locked (Ctrl+Shift+L unlocks)", true);
+        }
         let what = if redo {
             self.history.redo(&mut self.project)
         } else {
@@ -1802,6 +1869,272 @@ impl Engine {
         self.notify(Notice::Live(cmd));
     }
 
+    // ------------------------------------------------------------ setlist
+
+    /// The songs as the views show them (names read from the folders).
+    fn refresh_songs(&mut self) {
+        self.songs = self
+            .setlist
+            .songs
+            .iter()
+            .map(|d| SongInfo {
+                name: crate::setlist::song_name(d),
+                dir: d.clone(),
+                missing: !d.join("project.json").exists() && !d.join("autosave.json").exists(),
+            })
+            .collect();
+        self.setlist_sent = None;
+    }
+
+    fn setlist_info(&self) -> SetlistInfo {
+        let at = |d: &Path| self.setlist.index_of(d);
+        SetlistInfo {
+            songs: self.songs.clone(),
+            current: at(&self.dir),
+            ready: self.ready.as_ref().and_then(|p| at(&p.dir)),
+            loading: self.preload.as_ref().and_then(|l| at(&l.dir)),
+        }
+    }
+
+    fn setlist_changed(&mut self) {
+        if let Err(e) = self.setlist.save() {
+            self.message(&format!("setlist.json: {e}"), true);
+        }
+        self.refresh_songs();
+    }
+
+    fn setlist_cmd(&mut self, client: u64, cmd: SetlistCmd) {
+        let edit = matches!(
+            cmd,
+            SetlistCmd::Add { .. } | SetlistCmd::Remove { .. } | SetlistCmd::Move { .. }
+        );
+        if edit && self.show {
+            return self.message(
+                "Show mode: the setlist is locked (Ctrl+Shift+L unlocks)",
+                true,
+            );
+        }
+        match cmd {
+            SetlistCmd::Get => {
+                let m = FromEngine::Setlist {
+                    list: self.setlist_info(),
+                };
+                return self.reply(client, &m);
+            }
+            SetlistCmd::Add { dir } => {
+                if !dir.join("project.json").exists() && !dir.join("autosave.json").exists() {
+                    return self.message(&format!("{}: no project there", dir.display()), true);
+                }
+                self.setlist.songs.push(dir);
+            }
+            SetlistCmd::Remove { index } => {
+                if index < self.setlist.songs.len() {
+                    self.setlist.songs.remove(index);
+                }
+            }
+            SetlistCmd::Move { from, to } => self.setlist.move_song(from, to),
+            SetlistCmd::Go { index } => return self.go_song(index),
+            SetlistCmd::Next => return self.setlist_step(1),
+            SetlistCmd::Prev => return self.setlist_step(-1),
+        }
+        self.setlist_changed();
+    }
+
+    /// The next (+1) or previous (-1) song; from a project not in the
+    /// list, the first.
+    fn setlist_step(&mut self, d: i64) {
+        let n = self.setlist.songs.len() as i64;
+        if n == 0 {
+            return self.message("The setlist is empty (S in Live adds songs)", false);
+        }
+        let to = match self.setlist.index_of(&self.dir) {
+            Some(i) => i as i64 + d,
+            None => 0,
+        };
+        if to < 0 || to >= n {
+            return self.message(
+                if to < 0 {
+                    "The first song of the setlist"
+                } else {
+                    "The last song of the setlist"
+                },
+                false,
+            );
+        }
+        self.go_song(to as usize);
+    }
+
+    /// Change to song `index`: the outputs fade out (30 ms), then the
+    /// project is swapped (`switch_tick`).
+    fn go_song(&mut self, index: usize) {
+        if index >= self.setlist.songs.len() {
+            return;
+        }
+        if self.switching.is_none() {
+            let frames = (self.host.rate * 0.03) as u32;
+            self.host.send(Cmd::OutGain { gain: 0.0, frames });
+            if self.live_rec.is_some() {
+                // The take ends with the song and goes on in the next one.
+                self.host.send(Cmd::LiveRecordStop);
+                self.relive = true;
+            }
+        }
+        self.switching = Some((index, Instant::now()));
+    }
+
+    fn setlist_tick(&mut self) {
+        // A song change once the outputs are silent (and a Live take has
+        // come back).
+        if let Some((index, since)) = self.switching {
+            let silent = self
+                .host
+                .status
+                .out_silent
+                .load(std::sync::atomic::Ordering::Relaxed);
+            let waited = since.elapsed();
+            let take_back = self.live_rec.is_none() || waited > Duration::from_secs(2);
+            if (silent || waited > Duration::from_millis(300)) && take_back {
+                self.switching = None;
+                if self.live_rec.is_some() {
+                    self.finish_records(true);
+                }
+                self.switch_song(index);
+            }
+        }
+        // The song being made ready.
+        if let Some(l) = self.preload.as_ref() {
+            if let Some(r) = l.poll() {
+                let l = self.preload.take();
+                match r {
+                    Ok(p) => self.ready = Some(p),
+                    Err(e) => {
+                        let d = l.map(|l| l.dir.display().to_string()).unwrap_or_default();
+                        self.message(&format!("Setlist: {d}: {e}"), true);
+                    }
+                }
+            }
+        }
+        // Make the next song ready while Live is on.
+        if self.controllers.live && self.preload.is_none() && self.switching.is_none() {
+            let want = match self.setlist.index_of(&self.dir) {
+                Some(i) => self.setlist.songs.get(i + 1).cloned(),
+                None => self.setlist.songs.first().cloned(),
+            };
+            let have = self.ready.as_ref().map(|p| p.dir.clone());
+            if want.is_some() && want != have && want.as_deref() != Some(self.dir.as_path()) {
+                self.ready = None;
+                if let Some(dir) = want {
+                    let i = self.setlist.index_of(&dir).unwrap_or(0);
+                    self.preload = Some(crate::setlist::Loading::start(i, dir, self.host.rate));
+                }
+            }
+        }
+        let info = self.setlist_info();
+        if self.setlist_sent.as_ref() != Some(&info) {
+            self.broadcast(&FromEngine::Setlist { list: info.clone() });
+            self.setlist_sent = Some(info);
+        }
+    }
+
+    /// Open song `index` now: the ready one is handed over as it is,
+    /// any other is read here.
+    fn switch_song(&mut self, index: usize) {
+        let Some(dir) = self.setlist.songs.get(index).cloned() else {
+            self.host.send(Cmd::OutGain {
+                gain: 1.0,
+                frames: 1,
+            });
+            return;
+        };
+        let t = Instant::now();
+        let rate = self.host.rate;
+        let ready = self
+            .ready
+            .take()
+            .filter(|p| p.dir == dir && p.rate == rate && p.fresh());
+        let quick = ready.is_some();
+        let project = match ready {
+            Some(p) => {
+                let project = p.project.clone();
+                self.host.stage(p);
+                Ok(project)
+            }
+            None => crate::setlist::load_newest(&dir),
+        };
+        match project {
+            Ok(p) => self.set_project(p, dir),
+            Err(e) => self.message(&format!("Setlist: {e}"), true),
+        }
+        // Back up over 10 ms once the new song's program is in.
+        let frames = (rate * 0.01) as u32;
+        self.host.send(Cmd::OutGain { gain: 1.0, frames });
+        if std::mem::take(&mut self.relive) {
+            self.live_record_start();
+        }
+        let n = self.setlist.songs.len();
+        let name = self
+            .songs
+            .get(index)
+            .map(|s| s.name.clone())
+            .unwrap_or_default();
+        self.message(
+            &format!(
+                "Song {} of {n}: {name}{}",
+                index + 1,
+                if quick {
+                    format!(" (ready, {} ms)", t.elapsed().as_millis())
+                } else {
+                    String::new()
+                }
+            ),
+            false,
+        );
+    }
+
+    // ------------------------------------------------------------ moments
+
+    /// A good-moment marker at the play position ("GOOD 3", moss green),
+    /// one undo step; while a Live recording runs it is also written to
+    /// the take's `markers.txt` (Audacity/REAPER labels: seconds into the
+    /// files) because Live jumps between parts.
+    fn good_marker(&mut self) {
+        let beat = self.beat_now();
+        let n = self
+            .project
+            .markers
+            .iter()
+            .filter(|m| m.name.starts_with("GOOD "))
+            .count()
+            + 1;
+        let name = format!("GOOD {n}");
+        let mut markers = self.project.markers.clone();
+        markers.push(Marker {
+            id: 0,
+            name: name.clone(),
+            beat,
+            color: Some(GOOD_COLOR),
+        });
+        self.apply(Op::SetMarkers { markers }, None);
+        let (bar, _, _) = self.tempo().bar_of(beat);
+        let mut said = format!("{name} at bar {}", bar + 1);
+        if let Some(l) = self.live_rec.as_ref() {
+            let rate = self.audio.rate().max(1) as f64;
+            let secs = l.writers.first().map(|w| w.frames()).unwrap_or(0) as f64 / rate;
+            let line = format!("{secs:.3}\t{secs:.3}\t{name}\n");
+            let path = l.dir.join("markers.txt");
+            let r = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .and_then(|mut f| f.write_all(line.as_bytes()));
+            match r {
+                Ok(()) => said.push_str(&format!(", {} into the Live take", format_secs(secs))),
+                Err(e) => self.message(&format!("{}: {e}", path.display()), true),
+            }
+        }
+        self.message(&said, false);
+    }
+
     fn live_record_start(&mut self) {
         if self.live_rec.is_some() || self.audio.out.is_none() {
             return;
@@ -2064,6 +2397,11 @@ impl Engine {
                 self.live(LiveCmd::Record { on });
             }
             Action::Undo => self.undo(false),
+            Action::GoodMarker => self.good_marker(),
+            Action::NextSong => self.setlist_step(1),
+            Action::PrevSong => self.setlist_step(-1),
+            // In Live the marker pedal drops good moments while rehearsing.
+            Action::Marker if self.controllers.live => self.good_marker(),
             Action::Marker => {
                 let beat = self.tempo().sample_to_beat(self.pos().max(0) as f64);
                 let mut markers = self.project.markers.clone();
@@ -2637,6 +2975,8 @@ impl Engine {
                 .and_then(|r| r.writers.first().map(|w| w.1.frames()))
                 .map(|f| f as f32 / rate.max(1) as f32)
                 .unwrap_or(0.0),
+            cpu_peak: (s.load_peak.take().min(9.99) * 100.0).round() / 100.0,
+            show: self.show,
         }
     }
 
@@ -2741,6 +3081,20 @@ impl Engine {
     // ------------------------------------------------------------ requests
 
     fn handle(&mut self, client: u64, msg: ToEngine) {
+        if self.show {
+            if let Some(what) = show_blocks(&msg) {
+                self.message(
+                    &format!("Show mode: {what} is locked (Ctrl+Shift+L unlocks)"),
+                    true,
+                );
+                // The window's copy stays as the engine's.
+                if matches!(msg, ToEngine::Op { .. }) {
+                    let m = self.project_msg();
+                    self.reply(client, &m);
+                }
+                return;
+            }
+        }
         match msg {
             ToEngine::Hello { .. } => {
                 if let Some(c) = self.clients.iter_mut().find(|c| c.id == client) {
@@ -2755,8 +3109,26 @@ impl Engine {
                 self.reply(client, &m);
                 let m = self.bindings_msg();
                 self.reply(client, &m);
+                let m = FromEngine::Setlist {
+                    list: self.setlist_info(),
+                };
+                self.reply(client, &m);
                 self.send_status(Some(client));
             }
+            ToEngine::Setlist { cmd } => self.setlist_cmd(client, cmd),
+            ToEngine::ShowMode { on } => {
+                self.show = on;
+                self.message(
+                    if on {
+                        "Show mode ON: deleting, new tracks, other projects and undo are locked"
+                    } else {
+                        "Show mode off"
+                    },
+                    false,
+                );
+                self.last_status_at = Instant::now() - Duration::from_secs(1);
+            }
+            ToEngine::GoodMarker => self.good_marker(),
             ToEngine::Forget { action } => {
                 if let Some(a) = Action::parse(&action) {
                     let n = self.controllers.forget(&a);
@@ -2782,6 +3154,9 @@ impl Engine {
             ToEngine::Transport { cmd } => self.transport(cmd),
             ToEngine::Live { cmd } => {
                 if let LiveCmd::Mode { on } = cmd {
+                    // The FCB1010's show map, the MPK pads and the next
+                    // song made ready follow the Live view.
+                    self.controllers.live = on;
                     self.last_status.live = !on;
                     self.host.send(Cmd::LiveMode(on));
                     self.last_status_at = Instant::now() - Duration::from_secs(1);
@@ -3883,6 +4258,7 @@ impl Engine {
         for m in out {
             self.broadcast(&m);
         }
+        self.setlist_tick();
         self.editors_tick();
         self.renders_tick();
         self.test_tick();

@@ -367,6 +367,56 @@ pub const ACTIONS: &[ActionDef] = &[
         &["R"],
         Some("live_record"),
     ),
+    a(
+        "next_song",
+        LIVE,
+        "Next song of the setlist",
+        &["Shift+Right", "Shift+PageDown"],
+        Some("next_song"),
+    ),
+    a(
+        "prev_song",
+        LIVE,
+        "Previous song of the setlist",
+        &["Shift+Left", "Shift+PageUp"],
+        Some("prev_song"),
+    ),
+    a("setlist", LIVE, "The setlist", &["S"], None),
+    a(
+        "stage_big",
+        LIVE,
+        "The big stage view (song, part, bar, clock)",
+        &["V"],
+        None,
+    ),
+    a(
+        "live_good",
+        LIVE,
+        "A good-moment marker",
+        &["G"],
+        Some("good_marker"),
+    ),
+    a(
+        "good_marker",
+        G,
+        "A good-moment marker at the play position",
+        &["Ctrl+M"],
+        Some("good_marker"),
+    ),
+    a(
+        "moments",
+        G,
+        "The good moments (jump to one)",
+        &["Ctrl+Alt+M"],
+        None,
+    ),
+    a(
+        "show_mode",
+        G,
+        "Show mode: lock deleting, new tracks, other projects and undo",
+        &["Ctrl+Shift+L"],
+        None,
+    ),
 ];
 
 /// Actions of older versions: a `keys.toml` line for one is skipped.

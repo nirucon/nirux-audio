@@ -573,3 +573,37 @@ FOLLOWING (offset, drift), LEADER LOST (it keeps playing), INDEPENDENT.
   every track and the master; prints DSP load, engine CPU and memory every
   30 s and checks every file's length. The DSP runs on one thread: the
   numbers are in docs/NIRUDAW.md ("Limits").
+
+## 15. Setlist, show mode, good moments (1.2.0)
+
+* **Setlist** (`setlist.rs`): `setlist.json` in the config folder, a list
+  of project folders. While Live is on, the control thread keeps one
+  `Loading` worker for the song after the current one: it reads the
+  project (its autosave when newer), calls `Entry::instantiate` for every
+  slot at the engine rate (plugins start their own threads and read their
+  files there) and maps the audio media, giving a `Preloaded`. A change
+  (`SetlistCmd::Next/Prev/Go`) sends `Cmd::OutGain { gain: 0, 30 ms }`;
+  when `Status::out_silent` is set (or 300 ms passed) `switch_song` hands
+  the ready set to `Host::stage` and calls `set_project`: `Host::sync`
+  then takes the staged instances (same plugin and state text) instead of
+  making them, so the swap costs the control thread only the program
+  compile, and the RT thread only the usual `Cmd::Slot`/`Cmd::Program`
+  pointer swaps (the old instances come back through `Back::Slot`). Then
+  `Cmd::OutGain { 1, 10 ms }`. A preload is dropped when its song's files
+  changed after it was read (`Preloaded::fresh`) or the device rate
+  differs. The RT side is a per-frame gain ramp on the four device
+  outputs (no allocation; in the alloc test).
+* **Show mode** is an engine flag (`ToEngine::ShowMode`, `Status::show`):
+  `show_blocks` refuses client messages (Ops for which `show_locked` is
+  true, recursively through `Batch`; undo, redo, open, new, save as,
+  import, render, template and sample tracks) and `undo()` refuses the
+  controllers' undo. The UI also stops the same keys before the views see
+  them (`show_locked_key`, on the default keys after remapping).
+* **CPU warning**: `Status::cpu_peak` is the heaviest block's DSP load
+  since the last status (`rt::Status::load_peak`, raised per block and
+  taken by the status), shown from 70 %, red from 85 %, held 4 s.
+* **Good moments**: `ToEngine::GoodMarker` (also `Action::GoodMarker`,
+  and `Action::Marker` while Live is on) adds a `GOOD n` marker (palette
+  MOSS) via `Op::SetMarkers`, and while a Live take runs appends
+  `secs\tsecs\tGOOD n` to its `markers.txt` (frames written by the first
+  writer / rate).

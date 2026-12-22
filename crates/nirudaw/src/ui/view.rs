@@ -184,6 +184,8 @@ pub struct Ctx<'a> {
     pub rec: &'a super::reclive::LiveTakes,
     /// The plugin windows open (slot ids).
     pub editors: &'a [u32],
+    /// The setlist (Live).
+    pub setlist: &'a crate::ipc::SetlistInfo,
 }
 
 pub trait View {

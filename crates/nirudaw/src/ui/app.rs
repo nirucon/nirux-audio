@@ -62,6 +62,10 @@ pub enum PanelKind {
     Versions,
     /// The undo history: jump to a step.
     History,
+    /// The setlist (Live): songs in order, add, move, go.
+    Setlist,
+    /// The good moments (GOOD markers): jump to one.
+    Moments,
 }
 
 /// What a view of this package asks the frame for (beyond `Action`).
@@ -315,6 +319,7 @@ macro_rules! ctx {
             version: $s.conn.st.counter,
             rec: &$s.conn.st.rec,
             editors: &$s.conn.st.editors,
+            setlist: &$s.conn.st.setlist,
         }
     };
 }
@@ -366,7 +371,7 @@ impl App {
             record: RecordView::new(reqs.clone(), peaks.clone()),
             edit: Box::new(super::edit::EditView::new()),
             mix: MixView::new(reqs.clone()),
-            live: Box::new(super::live::LiveView::new()),
+            live: Box::new(super::live::LiveView::with_reqs(reqs.clone())),
         };
         let pal = palette();
         let scale = scale();
@@ -1252,6 +1257,18 @@ impl App {
             }
         };
         let fkey = (F1..F1 + 4).contains(&k.sym);
+        // Show mode: keys that delete, add tracks, open projects or undo
+        // say so and do nothing (the engine refuses them too).
+        if self.conn.st.status.show && !typing {
+            if let Some(what) = show_locked_key(&k) {
+                self.say(
+                    &format!("Show mode: {what} is locked (Ctrl+Shift+L unlocks)"),
+                    true,
+                );
+                self.slots[0].full = true;
+                return;
+            }
+        }
         if let Some(v) = v {
             if !fkey {
                 let mut out = Vec::new();
@@ -1374,6 +1391,13 @@ impl App {
                 }
                 self.op(Op::SetClick { click: c });
             }
+            (_, Some('l')) if k.ctrl && k.shift && !k.alt => {
+                self.conn.send(&ToEngine::ShowMode { on: !st.show });
+            }
+            (_, Some('m')) if k.ctrl && !k.shift && !k.alt => {
+                self.conn.send(&ToEngine::GoodMarker);
+            }
+            (_, Some('m')) if k.ctrl && k.alt => self.open_panel(PanelKind::Moments),
             (_, Some('l')) if plain => {
                 let mut r = p.looping;
                 r.on = !r.on;
@@ -2932,6 +2956,30 @@ fn draw_status_right(c: &mut Canvas, r: R, conn: &Conn, pal: &Palette, ui: &UiSt
     c.rect(R::new(r.x, r.y, r.w, 1.0), Rgb::BLACK, 0.5);
     // (text, colour, lit)
     let mut chips: Vec<(String, Rgb, bool)> = Vec::new();
+    if st.show {
+        chips.push(("SHOW".into(), pal.accent, true));
+    }
+    // The CPU headroom, early: the heaviest block, not the average.
+    let load = st.cpu_peak.max(st.cpu);
+    if load >= CPU_WARN {
+        chips.push((
+            format!("CPU {:.0}%", load * 100.0),
+            if load >= CPU_ALARM {
+                Rgb(222, 44, 36)
+            } else {
+                pal.warn
+            },
+            true,
+        ));
+    }
+    let sl = &conn.st.setlist;
+    if let Some(i) = sl.current {
+        chips.push((
+            format!("SONG {} OF {}", i + 1, sl.songs.len()),
+            pal.text,
+            false,
+        ));
+    }
     if st.recording {
         chips.push((
             format!("REC {}", crate::tempo::format_secs(st.rec_seconds as f64)),
@@ -3022,6 +3070,30 @@ fn draw_status_right(c: &mut Canvas, r: R, conn: &Conn, pal: &Palette, ui: &UiSt
             &text,
         );
         x = cr.x - 6.0;
+    }
+}
+
+/// The DSP load (the heaviest block) where the CPU warning shows, and
+/// where it turns red: a real device drops out near 100 %.
+pub const CPU_WARN: f32 = 0.70;
+pub const CPU_ALARM: f32 = 0.85;
+
+/// What show mode locks of a key (its default form, after the changed
+/// keys were mapped back): None when the key is free.
+pub fn show_locked_key(k: &KeyEvent) -> Option<&'static str> {
+    let ch = k.ch().map(|c| c.to_ascii_lowercase());
+    let plain = !k.ctrl && !k.alt;
+    match (k.key, ch) {
+        (Some(Key::Delete), _) | (Some(Key::Backspace), _) if !k.alt => Some("deleting"),
+        (_, Some('z')) if k.ctrl => Some("undo"),
+        (_, Some('y')) if k.ctrl => Some("redo"),
+        (_, Some('x')) if k.ctrl => Some("cut"),
+        (_, Some('o')) if k.ctrl => Some("opening another project"),
+        (_, Some('t')) if k.ctrl => Some("a new track"),
+        (_, Some('b')) if k.ctrl => Some("a new bus"),
+        (_, Some('n')) if plain && !k.shift => Some("a new track"),
+        (_, Some('s')) if k.ctrl && k.shift => Some("opening another project"),
+        _ => None,
     }
 }
 

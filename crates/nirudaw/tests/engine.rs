@@ -2478,3 +2478,265 @@ fn the_owners_nirux_test_project_sounds_its_sample() {
     c.send(ToEngine::Bye { quit: true });
     assert_eq!(e.wait_exit(10), Some(0));
 }
+
+/// A song for the setlist tests: one NIRUSYNTH track playing a long chord
+/// from the start, saved.
+fn song(c: &mut Conn, name: &str) -> PathBuf {
+    c.send(ToEngine::New {
+        name: name.into(),
+        template: Template::Empty,
+    });
+    let (mut p, dir) = c.wait(20.0, |m| match m {
+        FromEngine::Project { project, dir, .. } if project.name == name => {
+            Some((project.clone(), dir.clone()))
+        }
+        _ => None,
+    });
+    let op = c.op(Op::AddTrack {
+        kind: TrackKind::Instrument,
+        name: "SYNTH".into(),
+        plugin: Some("nirusynth".into()),
+        index: None,
+    });
+    follow(&mut p, &op);
+    let synth = track(&p, "SYNTH");
+    c.op(Op::AddClip {
+        track: synth,
+        clip: Clip {
+            color: None,
+            id: 0,
+            start: 0.0,
+            name: String::new(),
+            mute: false,
+            take: 0,
+            data: ClipData::Midi {
+                looped: None,
+                len: 16.0,
+                takes: vec![MidiTake {
+                    notes: vec![Note(0.0, 16.0, 48, 110, 0), Note(0.0, 16.0, 55, 100, 0)],
+                    cc: vec![],
+                }],
+            },
+        },
+    });
+    c.send(ToEngine::Save);
+    c.wait(10.0, |m| match m {
+        FromEngine::Message { text, .. } if text.starts_with("Saved") => Some(()),
+        _ => None,
+    });
+    dir
+}
+
+fn setlist(c: &mut Conn, f: impl Fn(&SetlistInfo) -> bool, secs: f64) -> SetlistInfo {
+    c.send(ToEngine::Setlist {
+        cmd: SetlistCmd::Get,
+    });
+    c.wait(secs, |m| match m {
+        FromEngine::Setlist { list } if f(list) => Some(list.clone()),
+        _ => None,
+    })
+}
+
+/// A setlist in Live: the next song is made ready while one plays, and
+/// the change to it is instant (the project arrives at once, no plugin is
+/// made then), silent between, with no dropout; the next song plays.
+#[test]
+fn a_setlist_makes_the_next_song_ready_and_changes_at_once() {
+    let mut e = Engine::start("setlist", &[("NIRUIO_TEST_INPUT", "silence")]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    let a = song(&mut c, "SONG A");
+    let b = song(&mut c, "SONG B");
+    for dir in [&a, &b] {
+        c.send(ToEngine::Setlist {
+            cmd: SetlistCmd::Add { dir: dir.clone() },
+        });
+    }
+    let l = setlist(&mut c, |l| l.songs.len() == 2, 5.0);
+    assert_eq!(l.songs[0].name, "SONG A");
+    assert_eq!(l.current, Some(1), "SONG B is open: {l:?} {b:?}");
+    assert!(e.root.join("config/setlist.json").exists());
+    c.send(ToEngine::Live {
+        cmd: LiveCmd::Mode { on: true },
+    });
+    // Back to the first song (not made ready: read then).
+    let t = Instant::now();
+    c.send(ToEngine::Setlist {
+        cmd: SetlistCmd::Prev,
+    });
+    let (p, dir) = c.project();
+    eprintln!("a change to a song not made ready took {:?}", t.elapsed());
+    assert_eq!((p.name.as_str(), &dir), ("SONG A", &a));
+    // SONG B is made ready while SONG A plays.
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Play,
+    });
+    let l = setlist(&mut c, |l| l.ready == Some(1), 20.0);
+    assert_eq!(l.current, Some(0));
+    let synth = track(&p, "SYNTH");
+    let peak = loudest(&mut c, synth, 4.0, |_| {});
+    assert!(peak > 0.01, "SONG A plays: {peak}");
+    let xruns = c.status().xruns;
+    // The change: a pedal's NextSong.
+    let t = Instant::now();
+    c.send(ToEngine::Setlist {
+        cmd: SetlistCmd::Next,
+    });
+    let (p, dir) = c.project();
+    let took = t.elapsed();
+    assert_eq!((p.name.as_str(), &dir), ("SONG B", &b));
+    let said = c.wait(5.0, |m| match m {
+        FromEngine::Message { text, .. } if text.starts_with("Song 2 of 2") => Some(text.clone()),
+        _ => None,
+    });
+    eprintln!("change took {took:?}: {said}");
+    assert!(said.contains("ready"), "{said}");
+    assert!(took < Duration::from_millis(1500), "{took:?}");
+    let l = setlist(&mut c, |l| l.current == Some(1), 5.0);
+    assert_eq!(l.ready, None, "nothing after the last song");
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Play,
+    });
+    let synth = track(&p, "SYNTH");
+    let peak = loudest(&mut c, synth, 4.0, |_| {});
+    assert!(peak > 0.01, "SONG B plays: {peak}");
+    let st = c.status();
+    assert_eq!(st.xruns, xruns, "no dropout at the change");
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+}
+
+/// Show mode locks what must never happen on stage by a stray key (a
+/// track deleted, undo, another project) and lets the show go on.
+#[test]
+fn show_mode_locks_destructive_edits() {
+    let mut e = Engine::start("show", &[("NIRUIO_TEST_INPUT", "silence")]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    let a = song(&mut c, "SHOW SONG");
+    c.send(ToEngine::ShowMode { on: true });
+    assert!(c.status().show);
+    let (p, _) = (c.status(), ());
+    let _ = p;
+    c.send(ToEngine::Hello {
+        version: "test".into(),
+        pid: std::process::id(),
+    });
+    let (p, _) = c.project();
+    let synth = track(&p, "SYNTH");
+    let locked = |c: &mut Conn, m: ToEngine| {
+        c.send(m);
+        c.wait(5.0, |m| match m {
+            FromEngine::Message { text, error: true } if text.starts_with("Show mode") => {
+                Some(text.clone())
+            }
+            FromEngine::Applied { op, .. } => panic!("show mode let {op:?} through"),
+            _ => None,
+        })
+    };
+    locked(
+        &mut c,
+        ToEngine::Op {
+            op: Op::RemoveTrack { id: synth },
+        },
+    );
+    locked(&mut c, ToEngine::Undo);
+    locked(
+        &mut c,
+        ToEngine::Open {
+            dir: a.clone(),
+            autosave: false,
+        },
+    );
+    locked(
+        &mut c,
+        ToEngine::Setlist {
+            cmd: SetlistCmd::Add { dir: a.clone() },
+        },
+    );
+    // Playing, holding and markers still work.
+    let op = c.op(Op::SetLoop {
+        range: Range {
+            on: true,
+            start: 0.0,
+            end: 4.0,
+        },
+    });
+    assert!(matches!(op, Op::SetLoop { .. }));
+    c.send(ToEngine::ShowMode { on: false });
+    assert!(!c.status().show);
+    let op = c.op(Op::RemoveTrack { id: synth });
+    assert!(matches!(op, Op::RemoveTrack { .. }));
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+}
+
+/// Good moments: a marker at the play position ("GOOD 1", one undo
+/// step), and while Live records, also in the take's markers.txt.
+#[test]
+fn good_moment_markers_land_in_the_project_and_the_live_take() {
+    let mut e = Engine::start("moments", &[("NIRUIO_TEST_INPUT", "silence")]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    let dir = song(&mut c, "REHEARSAL");
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Play,
+    });
+    std::thread::sleep(Duration::from_millis(600));
+    c.send(ToEngine::GoodMarker);
+    let op = c.applied();
+    let Op::SetMarkers { markers } = op else {
+        panic!("{op:?}")
+    };
+    let m = markers.iter().find(|m| m.name == "GOOD 1").unwrap();
+    assert!(m.beat > 0.5, "at the play position: {}", m.beat);
+    // The marker pedal in Live, while Live records.
+    c.send(ToEngine::Live {
+        cmd: LiveCmd::Mode { on: true },
+    });
+    c.send(ToEngine::Live {
+        cmd: LiveCmd::Record { on: true },
+    });
+    let t = Instant::now();
+    while !c.status().live_recording {
+        assert!(t.elapsed() < Duration::from_secs(5), "Live recording");
+    }
+    std::thread::sleep(Duration::from_millis(800));
+    c.send(ToEngine::GoodMarker);
+    let op = c.applied();
+    let Op::SetMarkers { markers } = op else {
+        panic!("{op:?}")
+    };
+    assert!(markers.iter().any(|m| m.name == "GOOD 2"));
+    c.send(ToEngine::Live {
+        cmd: LiveCmd::Record { on: false },
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    let take = std::fs::read_dir(dir.join("live"))
+        .unwrap()
+        .flatten()
+        .next()
+        .unwrap()
+        .path();
+    let text = std::fs::read_to_string(take.join("markers.txt")).unwrap();
+    let secs: f64 = text.split('\t').next().unwrap().parse().unwrap();
+    assert!(text.trim_end().ends_with("GOOD 2"), "{text}");
+    assert!(secs > 0.3 && secs < 5.0, "{text}");
+    // One undo step takes it away again.
+    c.send(ToEngine::Undo);
+    let (p, _) = c.wait(5.0, |m| match m {
+        FromEngine::Project { project, dir, .. } => Some((project.clone(), dir.clone())),
+        FromEngine::Applied {
+            op: Op::SetMarkers { markers },
+            ..
+        } => {
+            let mut p = Project::new("x");
+            p.markers = markers.clone();
+            Some((p, PathBuf::new()))
+        }
+        _ => None,
+    });
+    assert!(!p.markers.iter().any(|m| m.name == "GOOD 2"));
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+}

@@ -4,15 +4,19 @@
 //! pending change, the parts as big tiles, a red record button (off until
 //! pressed) and panic (docs/NIRUDAW-DESIGN.md, 8 and 11). Live only
 //! plays: parts are edited in Record.
+use super::app::{PanelKind, Req, Reqs, CPU_ALARM, CPU_WARN};
 use super::edit::track_color;
 use super::edit_draw::fit_text;
 use super::view::{Action, Ctx, Mouse, MouseEv, View};
-use crate::ipc::{LiveCmd, ToEngine, TransportCmd};
+use crate::ipc::{LiveCmd, SetlistCmd, ToEngine, TransportCmd};
 use crate::model::{Change, Part};
 use crate::tempo::format_secs;
 use niruaudio::gui::canvas::{Align, Canvas, Face, R};
 use niruaudio::gui::keys::{Key, KeyEvent};
 use niruaudio::gui::theme::{Palette, Rgb};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Instant;
 
 const RED: Rgb = Rgb(222, 44, 36);
 
@@ -26,11 +30,16 @@ pub enum LiveHit {
     Hold,
     Record,
     Panic,
+    /// The song band: the setlist; its right end: the next song.
+    Setlist,
+    NextSong,
 }
 
 /// Where everything is.
 #[derive(Clone, Debug, Default)]
 pub struct LiveGeo {
+    /// The song band (setlist, show mode, CPU), when there is one.
+    pub band: Option<R>,
     pub now: R,
     pub side: R,
     pub progress: R,
@@ -39,21 +48,82 @@ pub struct LiveGeo {
     pub buttons: Vec<(LiveHit, R)>,
 }
 
-#[derive(Default)]
 pub struct LiveView {
     hover: Option<LiveHit>,
     pressed: Option<LiveHit>,
+    reqs: Reqs,
+    /// The big stage view (V): song, part, bar, next, tempo and clock
+    /// only, readable from across a room.
+    big: bool,
+    /// The CPU warning holds its worst load for a few seconds (the load
+    /// of single blocks comes and goes).
+    cpu_hold: Cell<(f32, Option<Instant>)>,
 }
+
+impl Default for LiveView {
+    fn default() -> Self {
+        LiveView::with_reqs(Rc::new(RefCell::new(Vec::new())))
+    }
+}
+
+/// How long the CPU warning holds its worst value.
+const CPU_HOLD_S: f32 = 4.0;
 
 impl LiveView {
     pub fn new() -> LiveView {
         LiveView::default()
     }
 
+    pub fn with_reqs(reqs: Reqs) -> LiveView {
+        LiveView {
+            hover: None,
+            pressed: None,
+            reqs,
+            big: false,
+            cpu_hold: Cell::new((0.0, None)),
+        }
+    }
+
+    /// The CPU load the warning shows: the worst of the last seconds.
+    fn cpu_level(&self, ctx: &Ctx) -> f32 {
+        let st = ctx.status;
+        let now = st.cpu_peak.max(st.cpu);
+        let (held, at) = self.cpu_hold.get();
+        let fresh = at.is_some_and(|t| t.elapsed().as_secs_f32() < CPU_HOLD_S);
+        if now >= held || !fresh {
+            self.cpu_hold.set((now, Some(Instant::now())));
+            now
+        } else {
+            held
+        }
+    }
+
+    /// Whether the stage has a song band (a setlist, show mode, or a CPU
+    /// warning to give).
+    fn banded(ctx: &Ctx) -> bool {
+        !ctx.setlist.songs.is_empty() || ctx.status.show
+    }
+
     /// The layout of `r` with `parts` tiles.
     pub fn layout(r: R, parts: usize) -> LiveGeo {
+        Self::layout_with(r, parts, false)
+    }
+
+    /// The layout with the song band at the top (`band`).
+    pub fn layout_with(r: R, parts: usize, band: bool) -> LiveGeo {
         let pad = (r.w * 0.015).clamp(10.0, 28.0);
-        let inner = r.shrink(pad);
+        let mut inner = r.shrink(pad);
+        let band = band.then(|| {
+            let h = (inner.h * 0.075).clamp(34.0, 72.0);
+            let b = R::new(inner.x, inner.y, inner.w, h);
+            inner = R::new(
+                inner.x,
+                inner.y + h + pad * 0.6,
+                inner.w,
+                inner.h - h - pad * 0.6,
+            );
+            b
+        });
         let side_w = (inner.w * 0.34).clamp(260.0, 620.0);
         let bar_h = (inner.h * 0.11).clamp(56.0, 120.0);
         let rows = parts.div_ceil(6).clamp(1, 3);
@@ -92,6 +162,7 @@ impl LiveView {
         buttons.push((LiveHit::Record, rec));
         buttons.push((LiveHit::Panic, R::new(rec.x - 8.0 - bw, bar.y, bw, bh)));
         LiveGeo {
+            band,
             now,
             side,
             progress,
@@ -103,7 +174,21 @@ impl LiveView {
 
     /// What is at (x, y).
     pub fn hit(r: R, parts: usize, x: f32, y: f32) -> Option<LiveHit> {
-        let g = Self::layout(r, parts);
+        Self::hit_with(r, parts, false, false, x, y)
+    }
+
+    fn hit_with(r: R, parts: usize, band: bool, big: bool, x: f32, y: f32) -> Option<LiveHit> {
+        let g = Self::layout_with(r, parts, band);
+        if let Some(b) = g.band.filter(|b| b.contains(x, y)) {
+            return Some(if x > b.x + b.w * 0.62 {
+                LiveHit::NextSong
+            } else {
+                LiveHit::Setlist
+            });
+        }
+        if big {
+            return None;
+        }
         if let Some(i) = g.tiles.iter().position(|t| t.contains(x, y)) {
             return Some(LiveHit::Part(i));
         }
@@ -139,6 +224,10 @@ impl LiveView {
                 out.push(Action::Send(ToEngine::Panic));
                 out.push(Action::Say("Panic: all notes off".into()));
             }
+            LiveHit::Setlist => self.reqs.borrow_mut().push(Req::Open(PanelKind::Setlist)),
+            LiveHit::NextSong => out.push(Action::Send(ToEngine::Setlist {
+                cmd: SetlistCmd::Next,
+            })),
         }
     }
 
@@ -191,11 +280,25 @@ impl LiveView {
         let pal = ctx.pal;
         let st = ctx.status;
         let parts = &ctx.project.parts;
-        let g = Self::layout(r, parts.len());
+        let g = Self::layout_with(r, parts.len(), Self::banded(ctx));
         // Stage colours: near black on dark themes, paper on light ones;
         // text at full contrast.
         let (bg, fg, dim) = stage_colors(pal);
         super::edit_draw::fast_rect(c, r, bg, 1.0);
+        if let Some(b) = g.band {
+            self.draw_band(c, b, ctx, fg, dim);
+        }
+        if self.big {
+            let body = R::new(
+                g.now.x,
+                g.now.y,
+                r.right() - g.now.x - (g.now.x - r.x),
+                r.bottom() - g.now.y - (g.now.x - r.x),
+            );
+            self.draw_big(c, body, ctx, fg, dim);
+            self.draw_cpu(c, body, ctx);
+            return;
+        }
         let cur = Self::current(ctx);
         let nxt = Self::next(ctx, cur);
         let part: Option<&Part> = cur.and_then(|i| parts.get(i));
@@ -259,6 +362,7 @@ impl LiveView {
         }
         // The side: bar.beat, bar in part, time, tempo, CPU, xruns.
         self.draw_side(c, g.side, ctx, part, fg, dim);
+        self.draw_cpu(c, g.now, ctx);
         // Progress through the part.
         let pr = g.progress;
         c.rrect(pr, 4.0, fg, 0.12);
@@ -352,6 +456,283 @@ impl LiveView {
         }
     }
 
+    /// The song band: the song of the setlist and its number, the next
+    /// song (READY when it is made ready), SHOW in show mode.
+    fn draw_band(&self, c: &mut Canvas, b: R, ctx: &Ctx, fg: Rgb, dim: Rgb) {
+        let pal = ctx.pal;
+        let sl = ctx.setlist;
+        c.rrect(
+            b,
+            8.0,
+            fg,
+            if self.hover == Some(LiveHit::Setlist) {
+                0.10
+            } else {
+                0.05
+            },
+        );
+        let s = (b.h * 0.52).clamp(16.0, 40.0);
+        let x = b.x + 16.0;
+        let ty = b.cy() - s * 0.62;
+        let n = sl.songs.len();
+        let mut lx = x;
+        if ctx.status.show {
+            let sw = c.text_width(Face::Sans, s * 0.5, "SHOW", 2.0) + 22.0;
+            let sr = R::new(x, b.cy() - s * 0.45, sw, s * 0.9);
+            c.rrect(sr, 5.0, pal.accent, 1.0);
+            c.text_spaced(
+                Face::Sans,
+                s * 0.5,
+                sr.cx(),
+                sr.cy() - s * 0.32,
+                Align::Center,
+                on_color(pal.accent),
+                1.0,
+                "SHOW",
+                2.0,
+            );
+            lx = sr.right() + 14.0;
+        }
+        let (label, name) = match sl.current {
+            Some(i) => (
+                format!("SONG {} OF {n}", i + 1),
+                sl.songs[i].name.to_uppercase(),
+            ),
+            None if n > 0 => ("SETLIST".into(), format!("{n} SONGS: S OPENS IT")),
+            None => (String::new(), String::new()),
+        };
+        let lw = c.text_spaced(
+            Face::Sans,
+            s * 0.42,
+            lx,
+            b.cy() - s * 0.25,
+            Align::Left,
+            dim,
+            1.0,
+            &label,
+            1.5,
+        );
+        let right = b.x + b.w * 0.62;
+        let (ns, nt) = fit_text(c, Face::Sans, s, 12.0, right - lx - lw - 30.0, &name);
+        bold(
+            c,
+            ns,
+            lx + lw + 16.0,
+            ty + (s - ns) * 0.5,
+            Align::Left,
+            fg,
+            &nt,
+        );
+        // The next song at the right.
+        let next = match sl.current {
+            Some(i) => i + 1,
+            None => 0,
+        };
+        if n > 0 {
+            let (tag, col) = if sl.ready == Some(next) {
+                ("READY", Rgb(132, 182, 118))
+            } else if sl.loading == Some(next) {
+                ("LOADING", dim)
+            } else {
+                ("", dim)
+            };
+            let nname = sl
+                .songs
+                .get(next)
+                .map(|s| s.name.to_uppercase())
+                .unwrap_or_else(|| "END OF THE SET".into());
+            let rx = b.right() - 16.0;
+            let tw = if tag.is_empty() {
+                0.0
+            } else {
+                c.text_spaced(
+                    Face::Sans,
+                    s * 0.42,
+                    rx,
+                    b.cy() - s * 0.25,
+                    Align::Right,
+                    col,
+                    1.0,
+                    tag,
+                    1.5,
+                ) + 14.0
+            };
+            let nl = c.text_width(Face::Sans, s * 0.42, "NEXT SONG", 1.5);
+            let room = rx - tw - right - nl - 24.0;
+            let (ns2, nt2) = fit_text(c, Face::Sans, s * 0.8, 11.0, room.max(40.0), &nname);
+            bold(
+                c,
+                ns2,
+                rx - tw,
+                b.cy() - ns2 * 0.62,
+                Align::Right,
+                fg.mix(Rgb(0, 0, 0), 0.1),
+                &nt2,
+            );
+            let nw = c.text_width(Face::Sans, ns2, &nt2, 0.0);
+            c.text_spaced(
+                Face::Sans,
+                s * 0.42,
+                rx - tw - nw - 14.0,
+                b.cy() - s * 0.25,
+                Align::Right,
+                dim,
+                1.0,
+                "NEXT SONG",
+                1.5,
+            );
+        }
+    }
+
+    /// The CPU headroom warning, big, over the bottom of `r`: amber from
+    /// 70 % (the heaviest block of the last seconds), red from 85 %.
+    fn draw_cpu(&self, c: &mut Canvas, r: R, ctx: &Ctx) {
+        let load = self.cpu_level(ctx);
+        if load < CPU_WARN {
+            return;
+        }
+        let red = load >= CPU_ALARM;
+        let col = if red { RED } else { Rgb(232, 168, 72) };
+        let h = (r.h * 0.2).clamp(44.0, 120.0);
+        let b = R::new(r.x, r.bottom() - h, r.w, h);
+        c.rrect(b, 10.0, col, 1.0);
+        let text = format!(
+            "CPU {:.0}%: {}",
+            load * 100.0,
+            if red {
+                "DROPOUTS NEAR"
+            } else {
+                "LITTLE HEADROOM"
+            }
+        );
+        let (s, t) = fit_text(c, Face::Sans, h * 0.5, 14.0, b.w - 40.0, &text);
+        bold(
+            c,
+            s,
+            b.cx(),
+            b.cy() - s * 0.62,
+            Align::Center,
+            on_color(col),
+            &t,
+        );
+    }
+
+    /// The big stage view: the part huge, bar.beat, next part, tempo and
+    /// the clock, nothing to press.
+    fn draw_big(&self, c: &mut Canvas, r: R, ctx: &Ctx, fg: Rgb, dim: Rgb) {
+        let st = ctx.status;
+        let tm = ctx.tm;
+        let parts = &ctx.project.parts;
+        let cur = Self::current(ctx);
+        let nxt = Self::next(ctx, cur);
+        let name = cur
+            .and_then(|i| parts.get(i))
+            .map(|p| p.name.to_uppercase())
+            .unwrap_or_else(|| ctx.project.name.to_uppercase());
+        let top_h = r.h * 0.42;
+        let (s, t) = fit_text(c, Face::Sans, top_h * 0.8, 30.0, r.w, &name);
+        bold(
+            c,
+            s,
+            r.cx(),
+            r.y + (top_h - s * 1.1) * 0.5,
+            Align::Center,
+            fg,
+            &t,
+        );
+        let (bar, count, _) = tm.bar_of(st.beat.max(0.0));
+        let pos = if tm.free {
+            format_secs(tm.beat_to_secs(st.beat.max(0.0)))
+        } else {
+            format!("{}.{}", bar + 1, count + 1)
+        };
+        let mid = R::new(r.x, r.y + top_h, r.w, r.h * 0.34);
+        let half = mid.w * 0.5;
+        let (ps, pt) = fit_text(c, Face::Sans, mid.h * 0.86, 30.0, half - 20.0, &pos);
+        c.text(
+            Face::Sans,
+            ps,
+            mid.x + half * 0.5,
+            mid.y + (mid.h - ps * 1.1) * 0.5,
+            Align::Center,
+            fg,
+            1.0,
+            &pt,
+        );
+        let rx = mid.x + half + 20.0;
+        let rw = half - 20.0;
+        let row_h = mid.h / 3.0;
+        let tempo = if tm.free {
+            "FREE".to_string()
+        } else {
+            format!("{:.0} BPM", tm.bpm_at(st.beat.max(0.0)))
+        };
+        let ntext = nxt
+            .and_then(|i| parts.get(i))
+            .map(|p| p.name.to_uppercase())
+            .unwrap_or_else(|| "END".into());
+        for (k, (label, value)) in [("NEXT", ntext), ("TEMPO", tempo), ("CLOCK", wall_clock())]
+            .into_iter()
+            .enumerate()
+        {
+            let y = mid.y + k as f32 * row_h;
+            let ls = (row_h * 0.3).clamp(11.0, 26.0);
+            let lw = c.text_spaced(
+                Face::Sans,
+                ls,
+                rx,
+                y + row_h * 0.5 - ls * 0.6,
+                Align::Left,
+                dim,
+                1.0,
+                label,
+                2.0,
+            );
+            let (vs, vt) = fit_text(c, Face::Sans, row_h * 0.78, 12.0, rw - lw - 20.0, &value);
+            bold(
+                c,
+                vs,
+                rx + rw,
+                y + (row_h - vs * 1.1) * 0.5,
+                Align::Right,
+                fg,
+                &vt,
+            );
+        }
+        // Recording, holding and the pending change under it all.
+        let foot = R::new(
+            r.x,
+            mid.bottom() + 8.0,
+            r.w,
+            r.bottom() - mid.bottom() - 8.0,
+        );
+        let fs = (foot.h * 0.32).clamp(16.0, 60.0);
+        let line = if st.live_recording {
+            Some(format!(
+                "RECORDING {}",
+                format_secs(st.rec_seconds as f64)
+                    .split('.')
+                    .next()
+                    .unwrap_or("")
+            ))
+        } else if let Some(p) = Self::pending_text(ctx) {
+            Some(format!("CHANGE: {p}"))
+        } else if Self::holding(ctx, cur) && st.playing {
+            Some("HOLDING".to_string())
+        } else {
+            None
+        };
+        if let Some(l) = line {
+            let col = if st.live_recording {
+                RED
+            } else {
+                ctx.pal.accent
+            };
+            let (s2, t2) = fit_text(c, Face::Sans, fs, 12.0, foot.w, &l);
+            bold(c, s2, foot.cx(), foot.y, Align::Center, col, &t2);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw_side(
         &self,
@@ -405,8 +786,8 @@ impl LiveView {
             let (vs, vt) = fit_text(c, Face::Sans, s, 12.0, w * 0.64, v);
             bold(c, vs, x + w, y + (s - vs) * 0.6, Align::Right, fg, &vt);
         };
-        // Four rows fill what is left (the mirror line at the bottom).
-        let s = ((side.bottom() - y - 34.0) / 4.0 / 1.2).clamp(14.0, 84.0);
+        // Five rows fill what is left (the mirror line at the bottom).
+        let s = ((side.bottom() - y - 34.0) / 5.0 / 1.2).clamp(14.0, 84.0);
         if let Some(p) = part {
             let bars = |b: f64| tm.bar_of(b + 1e-9).0;
             let total = (bars(p.end - 1e-6) - bars(p.start) + 1).max(1);
@@ -431,6 +812,8 @@ impl LiveView {
             format!("{:.0} BPM  {n}/{d}", tm.bpm_at(st.beat.max(0.0)))
         };
         row(c, y, "TEMPO", &tempo, s);
+        y += s * 1.2;
+        row(c, y, "CLOCK", &wall_clock(), s);
         y += s * 1.2;
         let ss = (s * 0.75).min(34.0);
         let cpu = format!("CPU {:.0}%", st.cpu * 100.0);
@@ -615,6 +998,25 @@ fn stage_secs(s: f64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
+/// Minutes since the epoch (the clock draws again when it changes).
+fn wall_minutes() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() / 60)
+        .unwrap_or(0)
+}
+
+/// The wall clock, hours and minutes (local time).
+fn wall_clock() -> String {
+    // SAFETY: localtime_r writes into the tm given; time(NULL) is safe.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let t = unsafe { libc::time(std::ptr::null_mut()) };
+    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+        return "--:--".into();
+    }
+    format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
+}
+
 fn label(c: &mut Canvas, x: f32, y: f32, t: &str, col: Rgb) {
     c.text_spaced(Face::Sans, 12.0, x, y, Align::Left, col, 1.0, t, 2.0);
 }
@@ -659,6 +1061,15 @@ impl View for LiveView {
             st.beat.max(0.0) as u64,
             ctx.tm.beat_to_secs(st.beat.max(0.0)) as u64,
             st.mirror.len() as u64,
+            // The CPU warning in steps of 5 %, the song band, the clock.
+            (self.cpu_level(ctx) * 20.0) as u64,
+            st.show as u64,
+            self.big as u64,
+            ctx.setlist.current.map(|i| i as u64 + 1).unwrap_or(0),
+            ctx.setlist.ready.map(|i| i as u64 + 1).unwrap_or(0),
+            ctx.setlist.loading.map(|i| i as u64 + 1).unwrap_or(0),
+            ctx.setlist.songs.len() as u64,
+            wall_minutes(),
         ] {
             h = (h ^ v).wrapping_mul(1099511628211);
         }
@@ -667,9 +1078,11 @@ impl View for LiveView {
 
     fn mouse(&mut self, m: &Mouse, r: R, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
         let n = ctx.project.parts.len();
+        let band = Self::banded(ctx);
+        let big = self.big;
         match m.ev {
             MouseEv::Down { button: 1, .. } => {
-                let Some(hit) = Self::hit(r, n, m.x, m.y) else {
+                let Some(hit) = Self::hit_with(r, n, band, big, m.x, m.y) else {
                     return false;
                 };
                 self.pressed = Some(hit);
@@ -683,7 +1096,7 @@ impl View for LiveView {
                 true
             }
             MouseEv::Move => {
-                let h = Self::hit(r, n, m.x, m.y);
+                let h = Self::hit_with(r, n, band, big, m.x, m.y);
                 if h != self.hover {
                     self.hover = h;
                     out.push(Action::Redraw);
@@ -702,6 +1115,42 @@ impl View for LiveView {
     fn key(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
         // F3 is the Mix view here too (it used to be panic, which cut a
         // show's notes when F3 was pressed to see the mixer).
+        let song = |cmd| Some(Action::Send(ToEngine::Setlist { cmd }));
+        // The setlist: Shift+Right / Shift+PageDown the next song.
+        let other = if k.shift && !k.ctrl && !k.alt {
+            match k.key {
+                Some(Key::Right) | Some(Key::PageDown) => song(SetlistCmd::Next),
+                Some(Key::Left) | Some(Key::PageUp) => song(SetlistCmd::Prev),
+                _ => None,
+            }
+        } else if !k.ctrl && !k.alt && k.key.is_none() {
+            match k.ch().map(|c| c.to_ascii_lowercase()) {
+                Some('s') => {
+                    self.reqs.borrow_mut().push(Req::Open(PanelKind::Setlist));
+                    Some(Action::Redraw)
+                }
+                Some('v') => {
+                    self.big = !self.big;
+                    Some(Action::Say(
+                        if self.big {
+                            "The big stage view (V: back)"
+                        } else {
+                            "The stage with the parts"
+                        }
+                        .into(),
+                    ))
+                }
+                Some('g') => Some(Action::Send(ToEngine::GoodMarker)),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(a) = other {
+            out.push(a);
+            out.push(Action::Redraw);
+            return true;
+        }
         let hit = if k.ctrl && k.key == Some(Key::Escape) {
             Some(LiveHit::Panic)
         } else if k.ctrl || k.alt {
@@ -741,7 +1190,7 @@ impl View for LiveView {
     }
 
     fn hint(&self, _ctx: &Ctx) -> String {
-        "Space play  ·  Right next  ·  Left previous  ·  1-9 part  ·  H hold  ·  R record  ·  Ctrl+Esc panic  ·  ? all keys".into()
+        "Space play  ·  Right next part  ·  Shift+Right next song  ·  1-9 part  ·  H hold  ·  R record  ·  G good moment  ·  S setlist  ·  V big  ·  ? all keys".into()
     }
 
     fn keys(&self, _ctx: &Ctx) -> Vec<(&'static str, &'static str)> {
@@ -750,6 +1199,9 @@ impl View for LiveView {
             ("Click a tile", "That part"),
             ("Ctrl+Escape", "Panic: all notes off"),
             ("FCB1010 pedal 9", "Panic (19 outside Live)"),
+            ("FCB1010 PC 18, 19", "Previous, next song"),
+            ("FCB1010 pedal 7", "A good-moment marker"),
+            ("Ctrl+Shift+L", "Show mode (locks deleting, undo...)"),
             ("F3", "The Mix view"),
         ]
     }
