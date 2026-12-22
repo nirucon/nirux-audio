@@ -28,6 +28,8 @@ pub const TOP: f32 = 50.0;
 pub const STATUS: f32 = 22.0;
 /// The header strip of a detached view's window.
 pub const DOCK: f32 = 26.0;
+/// The slim wooden cheeks beside Record and Edit (the suite's wood on).
+pub const SIDE_CHEEK: f32 = 7.0;
 /// The strip between Record and the Edit split.
 const DIVIDER: f32 = 18.0;
 
@@ -511,6 +513,19 @@ impl App {
 
     /// The views a window shows and where.
     fn regions(&self, slot: &Slot, size: (f32, f32)) -> Vec<(ViewId, R)> {
+        let mut v = self.regions_bare(slot, size);
+        // The suite's wood: slim cheeks beside Record and Edit.
+        if self.ui.wood.is_some() {
+            for (id, r) in v.iter_mut() {
+                if matches!(id, ViewId::Record | ViewId::Edit) && r.w > 400.0 {
+                    *r = R::new(r.x + SIDE_CHEEK, r.y, r.w - 2.0 * SIDE_CHEEK, r.h);
+                }
+            }
+        }
+        v
+    }
+
+    fn regions_bare(&self, slot: &Slot, size: (f32, f32)) -> Vec<(ViewId, R)> {
         let (wd, ht) = size;
         match slot.kind {
             Kind::View(v) => vec![(v, R::new(0.0, DOCK, wd, (ht - DOCK).max(0.0)))],
@@ -900,6 +915,15 @@ impl App {
         for (v, r) in &regions {
             let ctx = ctx!(self);
             self.views.get(*v).draw(&mut c, *r, &ctx);
+            if let Some(wood) = self.ui.wood {
+                if matches!(v, ViewId::Record | ViewId::Edit) && r.x >= SIDE_CHEEK {
+                    let slug = if *v == ViewId::Record { "nirudaw-record" } else { "nirudaw-edit" };
+                    let l = R::new(r.x - SIDE_CHEEK, r.y, SIDE_CHEEK, r.h);
+                    let rr = R::new(r.right(), r.y, SIDE_CHEEK, r.h);
+                    niruaudio::gui::cheeks::paint(&mut c, l, wood, slug, false);
+                    niruaudio::gui::cheeks::paint(&mut c, rr, wood, slug, true);
+                }
+            }
         }
         match kind {
             Kind::Main => {
