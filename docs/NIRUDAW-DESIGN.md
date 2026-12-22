@@ -573,3 +573,42 @@ FOLLOWING (offset, drift), LEADER LOST (it keeps playing), INDEPENDENT.
   every track and the master; prints DSP load, engine CPU and memory every
   30 s and checks every file's length. The DSP runs on one thread: the
   numbers are in docs/NIRUDAW.md ("Limits").
+
+## 15. Arrangement, comping, slow shapes (1.2.0)
+
+* **Arrangement** (`arrange.rs`): `Op::InsertTime { at, len }`,
+  `Op::DeleteTime { start, end }`, `Op::CopyTime { start, end, to }`, one
+  Op each so one undo step, applied the same way on every copy (new ids
+  from `Project::new_id`). Clips across an edge are cut with
+  `ops::split_clip` (audio in frames through the tempo map, looped MIDI
+  unlooped). Lanes: `lane_insert` adds (at, v) and (at+len, v) so the value
+  holds across new time; `lane_delete` keeps the value at the start and
+  goes on from the value at the end (two points on one beat make the
+  step). Parts, loop and punch grow or shrink with `map_delete`; tempo and
+  meter points move, the point at beat 0 never does; after a delete the
+  tempo and meter in force at the end go on from the start; `tidy_time`
+  drops repeats. `CopyTime` snapshots the range (clips cut to it, lane
+  pieces with their edge values, markers, parts fully inside, tempo and
+  meter changes inside), inserts the time, then pastes; after the copy the
+  lane and tempo values that were at `to` go on. The UI's range is
+  `arrange::range_at` (the loop on bar lines, or the bar at the playhead).
+* **Comping** (`comp.rs`): `Clip::comp: Vec<(f64, usize)>` (offset, take),
+  frames for audio and beats for MIDI, serde default and skipped when
+  empty (old projects load, new ones without comps are unchanged). Edits
+  are `Op::SetClip` with the new comp (`comp::swipe` normalises: first at
+  0, no repeats, a one-take comp becomes `take`). Audio comps are expanded
+  in `engine::program` into one `PClip` per section reaching half the
+  crossfade (`XFADE_S` 10 ms) into each neighbour with linear fades that
+  sum to one, so the audio thread reads them like any clip: no RT change,
+  nothing allocated there. MIDI comps go through `Clip::played_midi`
+  (`comp::comp_midi`, notes cut at the section end, controllers carried
+  in). Left trims shift the comp (`comp::shift`), splits cut it
+  (`comp::split` in `split_clip`). The Record view's comp lanes are a view
+  state (`comp_open`, `Alt+T`); the row grows to 22 px per take (8 at
+  most) without touching the track's saved height.
+* **Slow shapes** (`ui/shapes.rs`): `points(shape, a, b, v0, v1, period,
+  seed)` in normalised values; a sine gets 16 points per period, a drift
+  eases (cosine) between seeded random levels once per period. The Record
+  view snaps the span to whole bars, converts with `lane_value` and writes
+  one `Op::SetLane` (`shapes::replace` drops the points under it).
+

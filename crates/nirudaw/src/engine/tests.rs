@@ -768,6 +768,23 @@ fn the_audio_thread_never_allocates() {
             state: String::new(),
         },
     );
+    // An audio clip comped from two takes (sections crossfaded).
+    if let Some(c) = p
+        .tracks
+        .iter()
+        .flat_map(|t| t.clips.iter())
+        .find(|c| !c.is_midi())
+        .map(|c| (**c).clone())
+    {
+        let mut n = c.clone();
+        if let ClipData::Audio { takes, frames, .. } = &mut n.data {
+            let t2 = takes[0].clone();
+            takes.push(t2);
+            let f = *frames as f64;
+            n.comp = vec![(0.0, 0), (f * 0.25, 1), (f * 0.5, 0), (f * 0.75, 1)];
+        }
+        op(&mut p, Op::SetClip { clip: n });
+    }
     let synth = p.tracks.iter().find(|t| t.name == "S").unwrap().clone();
     let slot = synth.instrument.as_ref().unwrap().id;
     op(
