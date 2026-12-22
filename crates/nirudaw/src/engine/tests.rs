@@ -41,6 +41,7 @@ impl LastTrack for Project {
 
 fn audio_clip(file: &str, start: f64, frames: u64) -> Clip {
     Clip {
+        color: None,
         id: 0,
         start,
         name: String::new(),
@@ -61,6 +62,7 @@ fn audio_clip(file: &str, start: f64, frames: u64) -> Clip {
 
 fn midi_clip(start: f64, len: f64, notes: Vec<Note>) -> Clip {
     Clip {
+        color: None,
         id: 0,
         start,
         name: String::new(),
@@ -916,6 +918,7 @@ fn playing_from_the_middle_of_a_long_note_sounds_at_once() {
     );
     let t = last_track(&p);
     let clip = Clip {
+        color: None,
         id: 0,
         start: 0.0,
         name: "held".into(),

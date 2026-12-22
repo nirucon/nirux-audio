@@ -126,6 +126,9 @@ pub struct Clip {
     #[serde(default)]
     pub take: usize,
     pub data: ClipData,
+    /// Its own colour (a palette index); None: the track's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<u8>,
 }
 
 impl Clip {
@@ -657,6 +660,9 @@ pub struct Marker {
     pub id: u32,
     pub name: String,
     pub beat: f64,
+    /// A palette index; None: the accent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<u8>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1007,6 +1013,7 @@ mod tests {
         // CC points: 0 and 1 in each copy, but 5 is past the end.
         assert_eq!(l.lane(1).unwrap().points.len(), 5);
         let mut c = Clip {
+            color: None,
             id: 1,
             start: 0.0,
             name: String::new(),
@@ -1033,6 +1040,7 @@ mod tests {
         assert_eq!(next_take_name(&t), "SYNTH T1");
         for name in ["SYNTH T1", "drawn", "synth t3"] {
             t.clips.push(Arc::new(Clip {
+                color: None,
                 id: 2,
                 start: 0.0,
                 name: name.into(),
@@ -1054,6 +1062,7 @@ mod tests {
         let id = p.new_id();
         let mut t = Track::new(id, "A", TrackKind::Instrument);
         t.clips.push(Arc::new(Clip {
+            color: None,
             id: p.new_id(),
             start: 4.0,
             name: "c".into(),

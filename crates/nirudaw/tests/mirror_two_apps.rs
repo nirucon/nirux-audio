@@ -41,6 +41,7 @@ fn project() -> Project {
         &Op::AddClip {
             track,
             clip: Clip {
+                color: None,
                 id: 0,
                 start: 0.0,
                 name: "v".into(),

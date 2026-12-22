@@ -786,6 +786,7 @@ fn measure_start_idle_and_load() {
                 &Op::AddClip {
                     track: id,
                     clip: Clip {
+                        color: None,
                         id: 0,
                         start: 0.0,
                         name: "c".into(),
@@ -1193,6 +1194,7 @@ fn a_midi_track_renders_and_freezes_to_audio() {
     let op = c.op(Op::AddClip {
         track: synth,
         clip: Clip {
+            color: None,
             id: 0,
             start: 0.0,
             name: String::new(),
@@ -1519,6 +1521,7 @@ fn the_mix_exports_as_mp3_when_lame_is_here() {
     let op = c.op(Op::AddClip {
         track: synth,
         clip: Clip {
+            color: None,
             id: 0,
             start: 0.0,
             name: String::new(),
@@ -1835,6 +1838,7 @@ fn three_nirusample_drum_tracks_with_hits_all_sound() {
         let op = c.op(Op::AddClip {
             track: id,
             clip: Clip {
+                color: None,
                 id: 0,
                 start: 0.0,
                 name: String::new(),

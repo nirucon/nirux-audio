@@ -60,19 +60,30 @@ const LANE_ORDER: [u8; 16] = [
     7,
 ];
 
+/// The track and clip colours (an index is kept in the project; the first
+/// eight are the colours of 1.0).
+pub const PALETTE: [(&str, Rgb); 16] = [
+    ("AMBER", Rgb(232, 168, 72)),
+    ("SKY", Rgb(112, 168, 204)),
+    ("BRICK", Rgb(206, 112, 104)),
+    ("MOSS", Rgb(132, 182, 118)),
+    ("LILAC", Rgb(168, 140, 212)),
+    ("TEAL", Rgb(88, 180, 168)),
+    ("STRAW", Rgb(212, 190, 118)),
+    ("ROSE", Rgb(204, 128, 172)),
+    ("RUST", Rgb(184, 98, 56)),
+    ("PINE", Rgb(74, 130, 96)),
+    ("NAVY", Rgb(86, 110, 170)),
+    ("PLUM", Rgb(140, 86, 130)),
+    ("SAND", Rgb(196, 170, 140)),
+    ("SLATE", Rgb(130, 140, 150)),
+    ("BLOOD", Rgb(160, 50, 48)),
+    ("BONE", Rgb(222, 214, 196)),
+];
+
 /// The colours of tracks (`Track::color`, 0..7).
 pub fn track_color(i: u8, pal: &Palette) -> Rgb {
-    const C: [Rgb; 8] = [
-        Rgb(232, 168, 72),
-        Rgb(112, 168, 204),
-        Rgb(206, 112, 104),
-        Rgb(132, 182, 118),
-        Rgb(168, 140, 212),
-        Rgb(88, 180, 168),
-        Rgb(212, 190, 118),
-        Rgb(204, 128, 172),
-    ];
-    let c = C[(i % 8) as usize];
+    let c = PALETTE[(i as usize) % PALETTE.len()].1;
     if pal.light {
         c.mix(Rgb::BLACK, 0.18)
     } else {

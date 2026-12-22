@@ -605,6 +605,7 @@ fn ensamverk(p: &mut Project) {
     // through BUILD and CORE, a melody in CORE, and two lanes that shape
     // the arc (the drone swells in and dies away, the texture fades up).
     let midi = |name: &str, start: f64, len: f64, notes: Vec<Note>, cc: Vec<CcLane>| Clip {
+        color: None,
         id: 0,
         start,
         name: name.into(),

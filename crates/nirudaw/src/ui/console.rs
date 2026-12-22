@@ -537,13 +537,23 @@ impl Console {
         // Blanking plates where the desk has no channels.
         let end = a.x + content - self.scroll;
         if end < a.right() {
-            let base = self.widths(ctx, a).first().copied().unwrap_or(84.0).min(84.0);
+            let base = self
+                .widths(ctx, a)
+                .first()
+                .copied()
+                .unwrap_or(84.0)
+                .min(84.0);
             let mut x = end.max(a.x);
             let panel = panel_color(desk).mix(Rgb::BLACK, 0.3);
             while x < a.right() - 1.0 {
                 let wd = base.min(a.right() - x);
                 let p = R::new(x, r.y + bh, wd, r.h - bh);
-                c.gradient(p, 0.0, panel.mix(Rgb::WHITE, 0.04), panel.mix(Rgb::BLACK, 0.1));
+                c.gradient(
+                    p,
+                    0.0,
+                    panel.mix(Rgb::WHITE, 0.04),
+                    panel.mix(Rgb::BLACK, 0.1),
+                );
                 c.rect(R::new(p.x, p.y, 1.0, p.h), Rgb::WHITE, 0.06);
                 c.rect(R::new(p.right() - 1.0, p.y, 1.0, p.h), Rgb::BLACK, 0.45);
                 for y in [p.y + 8.0, p.bottom() - 8.0] {

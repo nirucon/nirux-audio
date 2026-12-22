@@ -43,6 +43,7 @@ pub(crate) fn project_with(file: &str) -> Project {
         &Op::AddClip {
             track,
             clip: Clip {
+                color: None,
                 id: 0,
                 start: 0.0,
                 name: "a".into(),

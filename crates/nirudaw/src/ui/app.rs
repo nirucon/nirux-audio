@@ -917,7 +917,11 @@ impl App {
             self.views.get(*v).draw(&mut c, *r, &ctx);
             if let Some(wood) = self.ui.wood {
                 if matches!(v, ViewId::Record | ViewId::Edit) && r.x >= SIDE_CHEEK {
-                    let slug = if *v == ViewId::Record { "nirudaw-record" } else { "nirudaw-edit" };
+                    let slug = if *v == ViewId::Record {
+                        "nirudaw-record"
+                    } else {
+                        "nirudaw-edit"
+                    };
                     let l = R::new(r.x - SIDE_CHEEK, r.y, SIDE_CHEEK, r.h);
                     let rr = R::new(r.right(), r.y, SIDE_CHEEK, r.h);
                     niruaudio::gui::cheeks::paint(&mut c, l, wood, slug, false);

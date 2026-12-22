@@ -183,6 +183,27 @@ enum MenuAct {
     SaveTemplate,
     /// Rename the track.
     RenameTrack,
+    /// A colour (palette index) for what the menu was opened on.
+    Color(ColorOf, u8),
+}
+
+/// What a colour menu colours.
+#[derive(Clone, Debug, PartialEq)]
+enum ColorOf {
+    Track(u32),
+    /// These clips (the selection and the one clicked).
+    Clips(Vec<u32>),
+    Marker(u32),
+    Part(u32),
+}
+
+/// The palette as menu rows.
+fn color_items(of: ColorOf) -> Vec<(String, MenuAct)> {
+    super::edit::PALETTE
+        .iter()
+        .enumerate()
+        .map(|(i, (name, _))| (format!("  {name}"), MenuAct::Color(of.clone(), i as u8)))
+        .collect()
 }
 
 #[derive(Default)]
@@ -267,6 +288,7 @@ fn new_clip(track: u32, start: f64, len: f64, out: &mut Vec<Action>) {
     out.push(Action::Op(Op::AddClip {
         track,
         clip: Clip {
+            color: None,
             id: 0,
             start,
             name: String::new(),
@@ -599,6 +621,7 @@ impl RecordView {
                 let frames = p.len() as u64 * wv.step as u64;
                 self.live_wave = Some((s0, wv.step, p.to_vec()));
                 Clip {
+                    color: None,
                     id: u32::MAX,
                     start: tm.sample_to_beat(s0.max(0) as f64),
                     name: "rec".into(),
@@ -643,6 +666,7 @@ impl RecordView {
                     })
                     .collect();
                 Clip {
+                    color: None,
                     id: u32::MAX,
                     start: b0,
                     name: "rec".into(),
@@ -862,13 +886,15 @@ impl RecordView {
             if x < r.x - 60.0 || x > r.right() {
                 continue;
             }
+            let mc = m.color.map(|i| w::track_color(i, pal)).unwrap_or(pal.lcd_on);
+            c.rect(R::new(x, r.bottom() - 9.0, 1.0, 9.0), mc, 0.9);
             c.polygon(
                 &[
                     (x, r.bottom() - 9.0),
                     (x + 7.0, r.bottom() - 9.0),
                     (x, r.bottom() - 1.0),
                 ],
-                pal.lcd_on,
+                mc,
                 1.0,
             );
             let name = m.name.clone();
@@ -878,7 +904,7 @@ impl RecordView {
                 x + 8.0,
                 r.bottom() - 11.0,
                 Align::Left,
-                pal.lcd_on,
+                mc,
                 1.0,
                 &name,
             );
@@ -1326,7 +1352,7 @@ impl RecordView {
             return;
         }
         let vr = R::new(vx0, cr.y.round(), vx1 - vx0, cr.h.round());
-        let col = w::track_color(t.color, pal);
+        let col = w::track_color(clip.color.unwrap_or(t.color), pal);
         let sel = ctx.ui.clips.contains(&clip.id);
         let lane_bg = pal.inset.mix(pal.chassis_lo, 0.5);
         let body_a = if clip.mute {
@@ -1757,6 +1783,14 @@ impl RecordView {
             let ir = R::new(r.x + 4.0, r.y + 4.0 + k as f32 * 20.0, r.w - 8.0, 20.0);
             if m.hover == Some(k + m.scroll) {
                 c.rrect(ir, 3.0, pal.accent, 0.25);
+            }
+            if let Some((_, MenuAct::Color(_, ci))) = m.items.get(k + m.scroll) {
+                c.rrect(
+                    R::new(ir.x + 4.0, ir.y + 5.0, 10.0, 10.0),
+                    2.0,
+                    w::track_color(*ci, pal),
+                    1.0,
+                );
             }
             w::text_in(
                 c,
@@ -2480,6 +2514,9 @@ impl View for RecordView {
             ("Drag on an empty lane", "A new MIDI clip that long"),
             ("Double-click an empty lane", "A new MIDI clip, one bar"),
             ("Double-click a clip", "Edit it"),
+            ("Ctrl+right-click a clip", "Its colour (the selected clips too)"),
+            ("Ctrl+right-click a marker or part", "Its colour"),
+            ("Right-click a track's colour bar", "The track's colour"),
             ("Left / Right", "Move the selected clips"),
             ("Up / Down", "Select a track"),
             ("Double-click a name", "Rename"),
@@ -2571,6 +2608,67 @@ pub fn edit_key(ed: &mut TextEdit, k: &KeyEvent) -> bool {
 }
 
 impl RecordView {
+    /// The palette as a menu at (x, y).
+    fn open_color_menu(&mut self, of: ColorOf, x: f32, y: f32, out: &mut Vec<Action>) {
+        let track = match &of {
+            ColorOf::Track(t) => *t,
+            _ => 0,
+        };
+        let items = color_items(of);
+        let r = self.last_r.get();
+        let h = (items.len() as f32 * 20.0 + 8.0).min(r.h - 20.0);
+        self.menu = Some(Menu {
+            track,
+            items,
+            at: R::new(x.min(r.right() - 160.0), y.min(r.bottom() - h), 150.0, h),
+            scroll: 0,
+            hover: None,
+        });
+        out.push(Action::Redraw);
+    }
+
+    fn apply_color(of: &ColorOf, ci: u8, ctx: &Ctx, out: &mut Vec<Action>) {
+        let p = ctx.project;
+        match of {
+            ColorOf::Track(id) => out.push(Action::Op(Op::SetTrack {
+                id: *id,
+                field: TrackField::Color(ci),
+            })),
+            ColorOf::Clips(ids) => {
+                let ops: Vec<Op> = p
+                    .tracks
+                    .iter()
+                    .flat_map(|t| t.clips.iter())
+                    .filter(|c| ids.contains(&c.id))
+                    .map(|c| {
+                        let mut n = (**c).clone();
+                        n.color = Some(ci);
+                        Op::SetClip { clip: n }
+                    })
+                    .collect();
+                if ops.len() == 1 {
+                    out.extend(ops.into_iter().map(Action::Op));
+                } else if !ops.is_empty() {
+                    out.push(Action::Op(Op::Batch { ops }));
+                }
+            }
+            ColorOf::Marker(id) => {
+                let mut markers = p.markers.clone();
+                for m in markers.iter_mut().filter(|m| m.id == *id) {
+                    m.color = Some(ci);
+                }
+                out.push(Action::Op(Op::SetMarkers { markers }));
+            }
+            ColorOf::Part(id) => {
+                let mut parts = p.parts.clone();
+                for q in parts.iter_mut().filter(|q| q.id == *id) {
+                    q.color = ci;
+                }
+                out.push(Action::Op(Op::SetParts { parts }));
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn down(
         &mut self,
@@ -2606,6 +2704,8 @@ impl RecordView {
                                 name: t.name.clone(),
                             }));
                         }
+                    } else if let Some((_, MenuAct::Color(of, ci))) = menu.items.get(i) {
+                        Self::apply_color(of, *ci, ctx, out);
                     } else if let Some((_, MenuAct::RenameTrack)) = menu.items.get(i) {
                         if let Some(t) = ctx.project.track(menu.track) {
                             self.rename = Some((
@@ -2691,7 +2791,9 @@ impl RecordView {
                 x >= mx - 2.0 && x <= mx + 9.0 && y >= g.ruler.bottom() - 11.0
             });
             if let Some(mk) = mk {
-                if button == 3 {
+                if button == 3 && m.mods.ctrl {
+                    self.open_color_menu(ColorOf::Marker(mk.id), x, y, out);
+                } else if button == 3 {
                     let markers: Vec<Marker> = ctx
                         .project
                         .markers
@@ -2719,6 +2821,7 @@ impl RecordView {
                 let mut markers = ctx.project.markers.clone();
                 let id = ctx.project.next_id + 1000 + markers.len() as u32;
                 markers.push(Marker {
+                    color: None,
                     id,
                     name: format!("M{}", markers.len() + 1),
                     beat: sb,
@@ -2756,6 +2859,10 @@ impl RecordView {
             match hit {
                 Some(p) => {
                     let (x0, x1) = (self.x_of(g, p.start), self.x_of(g, p.end));
+                    if button == 3 && m.mods.ctrl {
+                        self.open_color_menu(ColorOf::Part(p.id), x, y, out);
+                        return true;
+                    }
                     if button == 3 {
                         let parts: Vec<Part> = ctx
                             .project
@@ -2881,6 +2988,14 @@ impl RecordView {
                 if double {
                     out.push(Action::SelectClips(vec![clip.id]));
                     out.push(Action::EditClip(Some(clip.id)));
+                    return true;
+                }
+                if button == 3 && m.mods.ctrl {
+                    let mut ids = ctx.ui.clips.clone();
+                    if !ids.contains(&clip.id) {
+                        ids = vec![clip.id];
+                    }
+                    self.open_color_menu(ColorOf::Clips(ids), x, y, out);
                     return true;
                 }
                 if button == 3 {
@@ -3105,10 +3220,15 @@ impl RecordView {
                     return true;
                 }
                 if x < g.body.x + 6.0 {
-                    out.push(Action::Op(Op::SetTrack {
-                        id,
-                        field: TrackField::Color((t.color + 1) % 8),
-                    }));
+                    if button == 3 {
+                        self.open_color_menu(ColorOf::Track(id), x, y, out);
+                    } else {
+                        let n = super::edit::PALETTE.len() as u8;
+                        out.push(Action::Op(Op::SetTrack {
+                            id,
+                            field: TrackField::Color((t.color + 1) % n),
+                        }));
+                    }
                     return true;
                 }
                 if let Some(ch) = self.chip_rects(g, row, t) {
@@ -3171,10 +3291,11 @@ impl RecordView {
                 } else if button == 3 {
                     // Right click: the track's menu.
                     out.push(Action::SelectTrack(Some(id)));
-                    let items = vec![
+                    let mut items = vec![
                         ("SAVE AS TEMPLATE".to_string(), MenuAct::SaveTemplate),
                         ("RENAME".to_string(), MenuAct::RenameTrack),
                     ];
+                    items.extend(color_items(ColorOf::Track(id)));
                     let r = self.last_r.get();
                     let h = items.len() as f32 * 20.0 + 8.0;
                     self.menu = Some(Menu {
@@ -3758,6 +3879,7 @@ mod tests {
     #[test]
     fn the_loop_handle_repeats_a_clip_and_back() {
         let c = Clip {
+            color: None,
             id: 1,
             start: 4.0,
             name: String::new(),
@@ -3895,6 +4017,7 @@ mod tests {
     #[test]
     fn trimming_a_midi_clip_keeps_the_notes_in_place() {
         let c = Clip {
+            color: None,
             id: 1,
             start: 4.0,
             name: String::new(),
@@ -3924,6 +4047,7 @@ mod tests {
     #[test]
     fn trimming_an_audio_clip_moves_its_source() {
         let c = Clip {
+            color: None,
             id: 1,
             start: 2.0,
             name: String::new(),

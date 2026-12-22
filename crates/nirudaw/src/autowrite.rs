@@ -418,6 +418,7 @@ pub fn commit(p: &Project, tm: &TempoMap, passes: Vec<Pass>) -> Option<Op> {
                                 clips.push((
                                     *track,
                                     Clip {
+                                        color: None,
                                         id: 0,
                                         start,
                                         name: format!("{} automation {next_new}", t.name),
@@ -600,6 +601,7 @@ mod tests {
         p.time = Time::default();
         let mut t = Track::new(1, "SYNTH", TrackKind::Instrument);
         t.clips.push(Arc::new(Clip {
+            color: None,
             id: 7,
             start: 4.0,
             name: "c".into(),

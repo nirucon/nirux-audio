@@ -2008,6 +2008,7 @@ impl Engine {
                 let mut markers = self.project.markers.clone();
                 let n = markers.len() + 1;
                 markers.push(Marker {
+                    color: None,
                     id: 0,
                     // Id 0: the Op gives it one.
                     name: format!("M{n}"),
@@ -2167,6 +2168,7 @@ impl Engine {
             return;
         }
         let clip = Clip {
+            color: None,
             id: 0,
             start,
             name: "capture".into(),
@@ -3389,6 +3391,7 @@ impl Engine {
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
         let clip = Clip {
+            color: None,
             id: 0,
             start: beat.max(0.0),
             name,
@@ -3826,6 +3829,7 @@ fn audio_clip(
     take_each: bool,
 ) -> Option<Clip> {
     let clip = |start: f64, frames: u64, takes: Vec<AudioTake>| Clip {
+        color: None,
         id: 0,
         start,
         name: "rec".into(),
@@ -3959,6 +3963,7 @@ pub fn render_ops(p: &Project, t: &Track, freeze: bool, file: String, frames: u6
     ops.push(Op::AddClip {
         track: new_id,
         clip: Clip {
+            color: None,
             id: 0,
             start: 0.0,
             name,
@@ -4055,6 +4060,7 @@ fn midi_clip(tm: &TempoMap, r: &Recording, md: i64, take_each: bool) -> Option<C
     }
     let beat = |s: i64| tm.sample_to_beat((s - md).max(0) as f64);
     let clip = |start: f64, len: f64, takes: Vec<MidiTake>| Clip {
+        color: None,
         id: 0,
         start,
         name: "rec".into(),
@@ -4470,6 +4476,7 @@ mod tests {
         assert_eq!(c.take, 1);
         assert_eq!(c.audio().map(|t| t.file.as_str()), Some("media/b.wav"));
         let m = Clip {
+            color: None,
             id: 0,
             start: a.start,
             name: "m".into(),

@@ -735,6 +735,7 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
                 }
                 take.sort();
                 let joined = Clip {
+                    color: None,
                     id: sel[0].id,
                     start,
                     name: sel[0].name.clone(),
@@ -1234,6 +1235,7 @@ mod tests {
 
     fn midi_clip(start: f64, len: f64, notes: Vec<Note>) -> Clip {
         Clip {
+            color: None,
             id: 0,
             start,
             name: String::new(),
@@ -1458,6 +1460,7 @@ mod tests {
         assert_eq!(r.midi().unwrap().cc[0].points, vec![(0.0, 0.5), (3.0, 0.9)]);
         // An audio clip at 120 BPM: a beat is 24000 frames.
         let a = Clip {
+            color: None,
             id: 1,
             start: 0.0,
             name: String::new(),

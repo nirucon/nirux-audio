@@ -365,6 +365,7 @@ impl EditView {
             None => {
                 let shown = self.clip(ctx)?;
                 Clip {
+                    color: None,
                     id: 0,
                     start: shown.start,
                     name: String::new(),

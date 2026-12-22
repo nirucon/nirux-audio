@@ -801,6 +801,7 @@ pub(crate) mod tests {
             Op::AddClip {
                 track: tone,
                 clip: Clip {
+                    color: None,
                     id: 0,
                     start: 0.0,
                     name: "tone".into(),
@@ -824,6 +825,7 @@ pub(crate) mod tests {
             Op::AddClip {
                 track: synth,
                 clip: Clip {
+                    color: None,
                     id: 0,
                     start: 0.0,
                     name: "notes".into(),

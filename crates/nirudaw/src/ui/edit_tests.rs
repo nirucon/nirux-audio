@@ -74,6 +74,7 @@ impl Fx {
 
 fn midi_clip(id: u32, start: f64, len: f64, name: &str, notes: Vec<Note>, cc: Vec<CcLane>) -> Clip {
     Clip {
+        color: None,
         id,
         start,
         name: name.into(),
@@ -245,6 +246,7 @@ pub(crate) fn demo(dir: &Path) -> Fx {
     crate::engine::media::write_wav_f32(&dir.join("media/voice-001.wav"), rate, &[&l, &r])
         .expect("wav");
     a.clips.push(Arc::new(Clip {
+        color: None,
         id: AUDIO,
         start: 4.0,
         name: "voice".into(),

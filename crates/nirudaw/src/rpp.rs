@@ -626,6 +626,7 @@ mod tests {
             Op::AddClip {
                 track: drone,
                 clip: Clip {
+                    color: None,
                     id: 0,
                     start: 4.0,
                     name: "notes".into(),
@@ -660,6 +661,7 @@ mod tests {
             Op::AddClip {
                 track: vox,
                 clip: Clip {
+                    color: None,
                     id: 0,
                     start: 10.0,
                     name: "take 1".into(),
@@ -679,6 +681,7 @@ mod tests {
             },
         );
         p.markers.push(Marker {
+            color: None,
             id: 90,
             name: "drop".into(),
             beat: 6.0,
