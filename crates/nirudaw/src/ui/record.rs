@@ -5101,12 +5101,18 @@ mod tests {
             &mut out,
         );
         let m = v.menu.as_ref().expect("part menu");
+        // Morphing first (SNAP), then the arrangement.
+        assert!(matches!(m.items[0].1, MenuAct::PartSnap(_)));
+        let copy = m
+            .items
+            .iter()
+            .find(|it| matches!(it.1, MenuAct::Do(Op::CopyTime { .. })))
+            .expect("COPY in the part menu");
         assert!(
-            m.items[0].0.starts_with("COPY Build AFTER IT (Build 2)"),
+            copy.0.starts_with("COPY Build AFTER IT (Build 2)"),
             "{:?}",
-            m.items[0].0
+            copy.0
         );
-        assert!(matches!(m.items[0].1, MenuAct::Do(Op::CopyTime { .. })));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
