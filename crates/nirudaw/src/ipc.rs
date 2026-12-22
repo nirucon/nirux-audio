@@ -62,6 +62,55 @@ pub enum LiveCmd {
     },
 }
 
+/// The setlist (Live): songs in order, the next one made ready while
+/// the current one plays.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "c", rename_all = "snake_case")]
+pub enum SetlistCmd {
+    /// Send `FromEngine::Setlist` (and nothing else).
+    Get,
+    /// Add a project folder at the end.
+    Add {
+        dir: PathBuf,
+    },
+    Remove {
+        index: usize,
+    },
+    /// Move song `from` to place `to`.
+    Move {
+        from: usize,
+        to: usize,
+    },
+    /// Open song `index` (instant when it was made ready).
+    Go {
+        index: usize,
+    },
+    Next,
+    Prev,
+}
+
+/// One song of the setlist.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SongInfo {
+    pub name: String,
+    pub dir: PathBuf,
+    /// The folder or its project is gone.
+    #[serde(default)]
+    pub missing: bool,
+}
+
+/// The setlist as the views show it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SetlistInfo {
+    pub songs: Vec<SongInfo>,
+    /// The song open now (the open project is in the list).
+    pub current: Option<usize>,
+    /// The song made ready (a change to it is instant).
+    pub ready: Option<usize>,
+    /// The song being made ready.
+    pub loading: Option<usize>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExportWhat {
@@ -481,6 +530,18 @@ pub enum ToEngine {
     },
     /// The hardware MIDI outputs clock can go to: `FromEngine::ClockPorts`.
     ClockPorts,
+    /// The setlist (see `SetlistCmd`).
+    Setlist {
+        cmd: SetlistCmd,
+    },
+    /// Show mode: destructive edits are locked (deleting tracks or clips,
+    /// new tracks, opening another project, undo) until it is turned off.
+    ShowMode {
+        on: bool,
+    },
+    /// A good-moment marker at the play position ("GOOD 3"), also noted
+    /// in a running Live recording's `markers.txt`.
+    GoodMarker,
     /// The UI leaves; `quit`: the engine saves its autosave and stops.
     Bye {
         quit: bool,
@@ -543,6 +604,13 @@ pub struct Status {
     pub learning: String,
     /// Seconds recorded so far in the current take.
     pub rec_seconds: f32,
+    /// The heaviest block's DSP load since the last status (0..1): the
+    /// early CPU headroom warning.
+    #[serde(default)]
+    pub cpu_peak: f32,
+    /// Show mode is on (destructive edits locked).
+    #[serde(default)]
+    pub show: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -566,6 +634,10 @@ pub enum FromEngine {
     },
     Status {
         status: Status,
+    },
+    /// The setlist changed (or was asked for).
+    Setlist {
+        list: SetlistInfo,
     },
     Devices {
         list: Vec<DeviceInfo>,

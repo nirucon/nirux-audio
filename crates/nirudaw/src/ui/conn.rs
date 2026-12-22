@@ -2,8 +2,8 @@
 //! none answers), say hello, keep a copy of the project and the last
 //! status, and reconnect when the engine goes away.
 use crate::ipc::{
-    self, DeviceInfo, FromEngine, MirrorPeer, ProjectInfo, Status, TemplateInfo, TestInfo,
-    ToEngine, VersionInfo,
+    self, DeviceInfo, FromEngine, MirrorPeer, ProjectInfo, SetlistInfo, Status, TemplateInfo,
+    TestInfo, ToEngine, VersionInfo,
 };
 use crate::model::Project;
 use crate::ops;
@@ -61,6 +61,8 @@ pub struct EngineState {
     /// The undo steps (oldest first) and redo steps (next first).
     pub history: Option<(Vec<String>, Vec<String>)>,
     pub templates: Option<Vec<TemplateInfo>>,
+    /// The setlist (Live).
+    pub setlist: SetlistInfo,
 }
 
 impl Default for EngineState {
@@ -96,6 +98,7 @@ impl Default for EngineState {
             versions: None,
             history: None,
             templates: None,
+            setlist: SetlistInfo::default(),
         }
     }
 }
@@ -123,6 +126,10 @@ impl EngineState {
     pub fn take(&mut self, msg: FromEngine, ch: &mut Changed) {
         self.counter += 1;
         match msg {
+            FromEngine::Setlist { list } => {
+                self.setlist = list;
+                ch.other = true;
+            }
             FromEngine::Project {
                 project,
                 dir,

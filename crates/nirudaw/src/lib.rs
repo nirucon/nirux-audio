@@ -15,6 +15,7 @@ pub mod plugins;
 pub mod project;
 pub mod rpp;
 pub mod scales;
+pub mod setlist;
 pub mod templates;
 pub mod tempo;
 pub mod ui;

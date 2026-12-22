@@ -896,6 +896,50 @@ fn the_audio_thread_never_allocates() {
     host.send(Cmd::LiveRecordStop);
     host.send(Cmd::Stop);
     total += step(&mut rt, &mut host, 50);
+    // A setlist song change: the outputs fade out, the next song's
+    // plugins (made ready elsewhere) are handed over, and fade back in.
+    host.send(Cmd::OutGain {
+        gain: 0.0,
+        frames: 1440,
+    });
+    total += step(&mut rt, &mut host, 20);
+    assert!(host
+        .status
+        .out_silent
+        .load(std::sync::atomic::Ordering::Relaxed));
+    let mut slots = std::collections::HashMap::new();
+    for s in p2.tracks.iter().flat_map(|t| t.slots()) {
+        let e = crate::plugins::find(&s.plugin).unwrap();
+        slots.insert(
+            s.id,
+            crate::setlist::Staged {
+                plugin: s.plugin.clone(),
+                state: s.state.clone(),
+                slot: e.instantiate(&s.state, 48000.0, super::program::BLOCK),
+            },
+        );
+    }
+    host.stage(crate::setlist::Preloaded {
+        dir: d.clone(),
+        project: p2.clone(),
+        rate: 48000.0,
+        slots,
+        media: Default::default(),
+        read_at: std::time::SystemTime::now(),
+    });
+    host.sync(&p2, &d);
+    host.send(Cmd::OutGain {
+        gain: 1.0,
+        frames: 480,
+    });
+    host.send(Cmd::Play);
+    total += step(&mut rt, &mut host, 100);
+    assert!(!host
+        .status
+        .out_silent
+        .load(std::sync::atomic::Ordering::Relaxed));
+    host.send(Cmd::Stop);
+    total += step(&mut rt, &mut host, 10);
     assert_eq!(total, 0, "the audio thread allocated {total} times");
     w.finish().unwrap();
     w2.finish().unwrap();

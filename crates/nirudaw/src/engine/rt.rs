@@ -79,6 +79,11 @@ pub struct Status {
     pub midi_in: AtomicU64,
     /// Frames recording dropped (the disk was too slow).
     pub rec_dropped: AtomicU64,
+    /// The heaviest single block's DSP load since it was last read: the
+    /// stage's early warning (the average lags behind).
+    pub load_peak: AF,
+    /// The device outputs are faded fully down (`Cmd::OutGain` 0).
+    pub out_silent: AtomicBool,
     /// The last block's start: its play position at its CLOCK_MONOTONIC
     /// time (a mirror leader's transport). Read with [`Status::clock`].
     clock_seq: AtomicU64,
@@ -108,6 +113,8 @@ impl Status {
             reduction: AF::default(),
             midi_in: AtomicU64::new(0),
             rec_dropped: AtomicU64::new(0),
+            load_peak: AF::default(),
+            out_silent: AtomicBool::new(false),
             clock_seq: AtomicU64::new(0),
             clock_pos: AtomicI64::new(0),
             clock_ns: AtomicI64::new(0),
@@ -231,6 +238,13 @@ pub enum Cmd {
     /// A file heard from the sample panel (None: stop), mixed into the
     /// outputs after the master (never recorded or exported).
     Preview(Option<Box<niruaudio::preview::Clip>>),
+    /// Fade the device outputs to `gain` (0 or 1) over `frames`: a song
+    /// change in a setlist goes silent before the project is swapped and
+    /// comes back after, so nothing clicks.
+    OutGain {
+        gain: f32,
+        frames: u32,
+    },
 }
 
 pub enum Back {
@@ -309,6 +323,10 @@ pub struct Rt {
     heat_compare: bool,
     preview: Option<Box<niruaudio::preview::Clip>>,
     preview_at: usize,
+    /// The device outputs' gain, where it goes and by how much a frame.
+    out_gain: f32,
+    out_to: f32,
+    out_step: f32,
 }
 
 /// Stereo buffers of `BLOCK` frames for the device side.
@@ -362,6 +380,9 @@ impl Rt {
             heat_compare: false,
             preview: None,
             preview_at: 0,
+            out_gain: 1.0,
+            out_to: 1.0,
+            out_step: 0.0,
         }
     }
 
@@ -511,6 +532,13 @@ impl Rt {
                     }
                     self.preview_at = 0;
                 }
+                Cmd::OutGain { gain, frames } => {
+                    self.out_to = gain.clamp(0.0, 1.0);
+                    self.out_step = (self.out_to - self.out_gain).abs() / frames.max(1) as f32;
+                    if self.out_to > 0.0 {
+                        self.status.out_silent.store(false, Ordering::Relaxed);
+                    }
+                }
             }
         }
     }
@@ -640,6 +668,9 @@ impl Rt {
             self.live.clear();
             done += len;
         }
+        if self.out_gain != 1.0 || self.out_to != 1.0 {
+            self.out_ramp(&mut [o0, o1, o2, o3]);
+        }
         if self.nudge != 0 && self.playing {
             self.pos += self.nudge;
             self.nudge = 0;
@@ -651,6 +682,28 @@ impl Rt {
         let avail = n as f32 / self.rate * 1e9;
         let load = self.status.load.get();
         self.status.load.set(load + (spent / avail - load) * 0.1);
+        self.status.load_peak.raise(spent / avail);
+    }
+
+    /// The device outputs follow `out_gain` towards `out_to`.
+    fn out_ramp(&mut self, outs: &mut [&mut [f32]; 4]) {
+        let n = outs[0].len();
+        for k in 0..n {
+            if self.out_gain < self.out_to {
+                self.out_gain = (self.out_gain + self.out_step).min(self.out_to);
+            } else if self.out_gain > self.out_to {
+                self.out_gain = (self.out_gain - self.out_step).max(self.out_to);
+            }
+            let g = self.out_gain;
+            for o in outs.iter_mut() {
+                if let Some(x) = o.get_mut(k) {
+                    *x *= g;
+                }
+            }
+        }
+        if self.out_gain <= 0.0 && self.out_to <= 0.0 {
+            self.status.out_silent.store(true, Ordering::Relaxed);
+        }
     }
 
     /// How long the next slice may be: it ends at loop ends, part changes

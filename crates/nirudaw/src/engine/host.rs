@@ -49,6 +49,9 @@ pub struct Host {
     /// MIDI controllers being written by hand: (track id, controller as
     /// in `CcLane::cc`); the clips' old values do not play.
     pub held_cc: Vec<(u32, u8)>,
+    /// Plugins made ready for the project the next `sync` brings in (a
+    /// setlist's next song, [`Host::stage`]): by slot id.
+    staged: HashMap<u32, crate::setlist::Staged>,
 }
 
 pub fn pair(rate: f32, midi: Option<niruio::midi::MidiReader>) -> (Host, Rt) {
@@ -75,6 +78,7 @@ pub fn pair(rate: f32, midi: Option<niruio::midi::MidiReader>) -> (Host, Rt) {
             only: None,
             held: Vec::new(),
             held_cc: Vec::new(),
+            staged: HashMap::new(),
         },
         rt,
     )
@@ -194,6 +198,15 @@ impl Host {
         }
     }
 
+    /// The next `sync` (of `pre.project` in `pre.dir`) takes these ready
+    /// plugins and mapped files instead of making them: the song change
+    /// costs the control thread nothing.
+    pub fn stage(&mut self, pre: crate::setlist::Preloaded) {
+        self.dir = pre.dir;
+        self.media = pre.media;
+        self.staged = pre.slots;
+    }
+
     pub fn sync(&mut self, p: &Project, dir: &Path) -> u64 {
         if self.dir != dir {
             self.dir = dir.to_path_buf();
@@ -227,6 +240,42 @@ impl Host {
             want.push((0, s.id, s));
         }
         for (track, id, s) in &want {
+            // A plugin made ready on the preload thread replaces whatever
+            // ran under this id (a fresh instance, its samples read).
+            if let Some(st) = self
+                .staged
+                .remove(id)
+                .filter(|st| st.plugin == s.plugin && st.state == s.state)
+            {
+                if let (Some(entry), Some(idx)) = (
+                    crate::plugins::find(&s.plugin),
+                    self.slots
+                        .remove(id)
+                        .map(|old| old.idx)
+                        .or_else(|| self.free_slots.pop()),
+                ) {
+                    let shared = st.slot.shared().clone();
+                    let latency = st.slot.latency();
+                    let state = if s.state.is_empty() {
+                        entry.save(&shared)
+                    } else {
+                        s.state.clone()
+                    };
+                    self.send(Cmd::Slot(idx, st.slot));
+                    self.slots.insert(
+                        *id,
+                        SlotInfo {
+                            idx,
+                            entry,
+                            shared,
+                            latency,
+                            state,
+                            track: *track,
+                        },
+                    );
+                    continue;
+                }
+            }
             match self.slots.get_mut(id) {
                 Some(info) if info.entry.slug == s.plugin => {
                     if !s.state.is_empty() && s.state != info.state {
@@ -276,6 +325,8 @@ impl Host {
             .copied()
             .filter(|id| !want.iter().any(|w| w.1 == *id))
             .collect();
+        // Ready plugins this project did not want after all.
+        self.staged.clear();
         self.serial += 1;
         let serial = self.serial;
         let mut prog = compile(p, self.rate, serial, &mut Resolver { host: self });

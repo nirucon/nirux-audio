@@ -130,6 +130,17 @@ enum Hit {
     DeleteTemplate(usize),
     /// Project panel: open the versions.
     ShowVersions,
+    /// Setlist: song k (select), go to it, move it up or down, remove it;
+    /// add project k of the list, or the open project.
+    Song(usize),
+    SongGo(usize),
+    SongMove(usize, bool),
+    SongRemove(usize),
+    SongAdd(usize),
+    SongAddThis,
+    /// Moments: jump to GOOD marker k (in the panel's order), remove it.
+    Moment(usize),
+    MomentRemove(usize),
 }
 
 pub struct Panels {
@@ -477,6 +488,12 @@ impl Panels {
             PanelKind::Project => vec![ToEngine::ListProjects],
             PanelKind::Versions => vec![ToEngine::Versions],
             PanelKind::History => vec![ToEngine::History],
+            PanelKind::Setlist => vec![
+                ToEngine::Setlist {
+                    cmd: crate::ipc::SetlistCmd::Get,
+                },
+                ToEngine::ListProjects,
+            ],
             PanelKind::NewTrack => vec![ToEngine::Templates],
             PanelKind::Devices => vec![ToEngine::Devices],
             PanelKind::Settings => vec![ToEngine::Devices, ToEngine::ClockPorts],
@@ -591,6 +608,8 @@ impl Panels {
             PanelKind::Chain { .. } => "PLUGINS",
             PanelKind::Versions => "VERSIONS",
             PanelKind::History => "UNDO HISTORY",
+            PanelKind::Setlist => "SETLIST",
+            PanelKind::Moments => "GOOD MOMENTS",
         };
         c.retro_dots(r.x + 16.0, r.y + 14.0, 1.6, 1.0, pal.text, None, title);
         for (k, a) in [1.0f32, 0.7, 0.45].iter().enumerate() {
@@ -617,6 +636,8 @@ impl Panels {
             PanelKind::Chain { track } => self.draw_chain(c, body, track, ctx),
             PanelKind::Versions => self.draw_versions(c, body, st, pal),
             PanelKind::History => self.draw_history(c, body, st, pal),
+            PanelKind::Setlist => self.draw_setlist(c, body, st, pal),
+            PanelKind::Moments => self.draw_moments(c, body, ctx),
         }
     }
 
@@ -803,6 +824,247 @@ impl Panels {
                 &label,
             );
             self.hit(rr, Hit::Steps(k as i32 - cur as i32));
+        }
+    }
+
+    /// The setlist: songs in order (NOW, READY, LOADING), their buttons,
+    /// and the projects to add.
+    fn draw_setlist(&mut self, c: &mut Canvas, b: R, st: &EngineState, pal: &Palette) {
+        let sl = &st.setlist;
+        let mut y = b.y;
+        for line in [
+            "The songs of the show in order. In Live the next one is made ready",
+            "while one plays: Shift+Right goes on, Shift+Left back (FCB1010",
+            "PC 19 and 18, MPK bank B pads 2 and 1). Enter or a double click opens.",
+        ] {
+            c.text(Face::Sans, 9.5, b.x, y, Align::Left, pal.label, 1.0, line);
+            y += 14.0;
+        }
+        y += 6.0;
+        Self::section(c, b.x, y, pal, "Setlist");
+        y += 14.0;
+        let rh = 30.0;
+        let avail = b.bottom() - y;
+        let list_h = (avail * 0.55).max(rh * 2.0 + 8.0);
+        let list = R::new(b.x, y, b.w, list_h);
+        w::well(c, list, pal);
+        let n = sl.songs.len();
+        if n == 0 {
+            c.text(
+                Face::Sans,
+                10.5,
+                list.x + 12.0,
+                list.y + 12.0,
+                Align::Left,
+                pal.label,
+                1.0,
+                "Empty: add this project or one from the list below.",
+            );
+        }
+        let rows = ((list.h - 8.0) / rh).floor().max(1.0) as usize;
+        if n > 0 {
+            self.sel = self.sel.min(n - 1);
+        }
+        if self.sel >= self.scroll + rows {
+            self.scroll = self.sel + 1 - rows;
+        } else if self.sel < self.scroll {
+            self.scroll = self.sel;
+        }
+        for k in (0..n).skip(self.scroll).take(rows) {
+            let song = &sl.songs[k];
+            let rr = R::new(
+                list.x + 4.0,
+                list.y + 4.0 + (k - self.scroll) as f32 * rh,
+                list.w - 8.0,
+                rh - 2.0,
+            );
+            self.hit(rr, Hit::Song(k));
+            if k == self.sel {
+                c.rrect(rr, 3.0, pal.accent, 0.18);
+            }
+            let now = sl.current == Some(k);
+            if now {
+                c.rrect(R::new(rr.x, rr.y, 3.0, rr.h), 1.5, pal.accent, 1.0);
+            }
+            c.text(
+                Face::Mono,
+                9.0,
+                rr.x + 10.0,
+                rr.y + 8.0,
+                Align::Left,
+                pal.label,
+                1.0,
+                &format!("{:>2}", k + 1),
+            );
+            let tag = if now {
+                "NOW"
+            } else if sl.ready == Some(k) {
+                "READY"
+            } else if sl.loading == Some(k) {
+                "LOADING"
+            } else if song.missing {
+                "MISSING"
+            } else {
+                ""
+            };
+            let bw = 30.0;
+            let bx = rr.right() - 4.0 * (bw + 4.0);
+            w::text_in(
+                c,
+                R::new(rr.x + 36.0, rr.y + 6.0, bx - rr.x - 110.0, 17.0),
+                Face::Sans,
+                12.0,
+                Align::Left,
+                if now { pal.accent } else { pal.text },
+                if song.missing { 0.45 } else { 1.0 },
+                &song.name.to_uppercase(),
+            );
+            if !tag.is_empty() {
+                let col = match tag {
+                    "READY" => Rgb(132, 182, 118),
+                    "MISSING" => pal.warn,
+                    _ => pal.accent,
+                };
+                c.text_spaced(
+                    Face::Sans,
+                    8.0,
+                    bx - 10.0,
+                    rr.y + 10.0,
+                    Align::Right,
+                    col,
+                    1.0,
+                    tag,
+                    1.0,
+                );
+            }
+            let bh = rr.h - 6.0;
+            for (j, (label, h)) in [
+                ("UP", Hit::SongMove(k, true)),
+                ("DN", Hit::SongMove(k, false)),
+                ("X", Hit::SongRemove(k)),
+                ("GO", Hit::SongGo(k)),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let br = R::new(bx + j as f32 * (bw + 4.0), rr.y + 3.0, bw, bh);
+                self.btn(c, br, pal, label, false, h);
+            }
+        }
+        y = list.bottom() + 8.0;
+        let ab = R::new(b.x, y, 150.0, 24.0);
+        self.btn(c, ab, pal, "ADD THIS PROJECT", false, Hit::SongAddThis);
+        y += 34.0;
+        Self::section(c, b.x, y, pal, "Projects (click to add)");
+        y += 14.0;
+        let pl = R::new(b.x, y, b.w, (b.bottom() - y).max(24.0));
+        w::well(c, pl, pal);
+        let prh = 22.0;
+        let prows = ((pl.h - 8.0) / prh).floor().max(0.0) as usize;
+        for (k, p) in st.projects.iter().enumerate().take(prows) {
+            let rr = R::new(
+                pl.x + 4.0,
+                pl.y + 4.0 + k as f32 * prh,
+                pl.w - 8.0,
+                prh - 2.0,
+            );
+            self.hit(rr, Hit::SongAdd(k));
+            w::text_in(
+                c,
+                R::new(rr.x + 8.0, rr.y + 3.0, rr.w - 16.0, 15.0),
+                Face::Sans,
+                10.5,
+                Align::Left,
+                pal.text,
+                1.0,
+                &format!("+  {}", p.name),
+            );
+        }
+    }
+
+    /// The GOOD markers in time order: click jumps there, X removes one.
+    fn draw_moments(&mut self, c: &mut Canvas, b: R, ctx: &Ctx) {
+        let pal = ctx.pal;
+        let mut y = b.y;
+        for line in [
+            "Good moments dropped while playing (G in Live, Ctrl+M anywhere, the",
+            "marker pedal in Live). A click jumps there; a Live take has them in",
+            "its markers.txt too (seconds into the files).",
+        ] {
+            c.text(Face::Sans, 9.5, b.x, y, Align::Left, pal.label, 1.0, line);
+            y += 14.0;
+        }
+        y += 8.0;
+        let list = R::new(b.x, y, b.w, b.bottom() - y);
+        w::well(c, list, pal);
+        let ms = moments(ctx.project);
+        if ms.is_empty() {
+            c.text(
+                Face::Sans,
+                10.5,
+                list.x + 12.0,
+                list.y + 12.0,
+                Align::Left,
+                pal.label,
+                1.0,
+                "None yet.",
+            );
+            return;
+        }
+        let rh = 28.0;
+        let rows = ((list.h - 8.0) / rh).floor().max(1.0) as usize;
+        self.sel = self.sel.min(ms.len() - 1);
+        if self.sel >= self.scroll + rows {
+            self.scroll = self.sel + 1 - rows;
+        } else if self.sel < self.scroll {
+            self.scroll = self.sel;
+        }
+        for (k, m) in ms.iter().enumerate().skip(self.scroll).take(rows) {
+            let rr = R::new(
+                list.x + 4.0,
+                list.y + 4.0 + (k - self.scroll) as f32 * rh,
+                list.w - 8.0,
+                rh - 2.0,
+            );
+            self.hit(rr, Hit::Moment(k));
+            if k == self.sel {
+                c.rrect(rr, 3.0, pal.accent, 0.18);
+            }
+            c.rrect(
+                R::new(rr.x, rr.y, 3.0, rr.h),
+                1.5,
+                super::edit::track_color(crate::control::GOOD_COLOR, pal),
+                1.0,
+            );
+            let (bar, beat, _) = ctx.tm.bar_of(m.beat + 1e-9);
+            let at = format!(
+                "BAR {}.{}   {}",
+                bar + 1,
+                beat + 1,
+                crate::tempo::format_secs(ctx.tm.beat_to_secs(m.beat))
+            );
+            c.text(
+                Face::Sans,
+                12.0,
+                rr.x + 12.0,
+                rr.y + 6.0,
+                Align::Left,
+                pal.text,
+                1.0,
+                &m.name,
+            );
+            c.text(
+                Face::Mono,
+                9.5,
+                rr.x + 110.0,
+                rr.y + 8.0,
+                Align::Left,
+                pal.label,
+                1.0,
+                &at,
+            );
+            let xr = R::new(rr.right() - 34.0, rr.y + 3.0, 30.0, rr.h - 6.0);
+            self.btn(c, xr, pal, "X", false, Hit::MomentRemove(k));
         }
     }
 
@@ -3258,8 +3520,29 @@ impl Panels {
                 .track(*track)
                 .map(|t| t.slots().count())
                 .unwrap_or(0),
+            PanelKind::Setlist => st.setlist.songs.len(),
+            PanelKind::Moments => moments(ctx.project).len(),
             _ => 0,
         };
+        // The setlist: Alt+Up/Down move the song, Delete removes it.
+        if kind == PanelKind::Setlist && list_len > 0 {
+            match k.key {
+                Some(Key::Up) | Some(Key::Down) if k.alt => {
+                    let up = k.key == Some(Key::Up);
+                    self.activate(Hit::SongMove(self.sel, up), st, ctx, out);
+                    return true;
+                }
+                Some(Key::Delete) => {
+                    self.activate(Hit::SongRemove(self.sel), st, ctx, out);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if kind == PanelKind::Moments && list_len > 0 && k.key == Some(Key::Delete) {
+            self.activate(Hit::MomentRemove(self.sel), st, ctx, out);
+            return true;
+        }
         let new_track_presets = matches!(kind, PanelKind::Presets { slot: 0, .. });
         match k.key {
             Some(Key::Up) if new_track_presets && self.sel == 0 => {
@@ -3315,6 +3598,8 @@ impl Panels {
                         None
                     }
                     (PanelKind::Chain { .. }, _) if list_len > 0 => Some(Hit::OpenSlot(self.sel)),
+                    (PanelKind::Setlist, _) if list_len > 0 => Some(Hit::SongGo(self.sel)),
+                    (PanelKind::Moments, _) if list_len > 0 => Some(Hit::Moment(self.sel)),
                     (PanelKind::Export, _) => Some(Hit::Go),
                     _ => None,
                 };
@@ -3378,7 +3663,69 @@ impl Panels {
     fn activate(&mut self, h: Hit, st: &EngineState, ctx: &Ctx, out: &mut Vec<PanelOut>) {
         let send = |out: &mut Vec<PanelOut>, m: ToEngine| out.push(PanelOut::Send(m));
         let cur_dev = st.devices.as_ref().and_then(|d| d.1.clone());
+        let setlist = |out: &mut Vec<PanelOut>, cmd| {
+            out.push(PanelOut::Send(ToEngine::Setlist { cmd }));
+        };
+        use crate::ipc::SetlistCmd;
         match h {
+            Hit::Song(k) => self.sel = k,
+            Hit::SongGo(k) => {
+                self.sel = k;
+                setlist(out, SetlistCmd::Go { index: k });
+            }
+            Hit::SongMove(k, up) => {
+                let to = if up { k.saturating_sub(1) } else { k + 1 };
+                if to != k && to < st.setlist.songs.len() {
+                    setlist(out, SetlistCmd::Move { from: k, to });
+                    self.sel = to;
+                }
+            }
+            Hit::SongRemove(k) => setlist(out, SetlistCmd::Remove { index: k }),
+            Hit::SongAdd(k) => {
+                if let Some(p) = st.projects.get(k) {
+                    setlist(out, SetlistCmd::Add { dir: p.dir.clone() });
+                    out.push(PanelOut::Say(
+                        format!("{} added to the setlist", p.name),
+                        false,
+                    ));
+                }
+            }
+            Hit::SongAddThis => {
+                if st.dir.as_os_str().is_empty() {
+                    out.push(PanelOut::Say("no project is open".into(), true));
+                } else {
+                    setlist(
+                        out,
+                        SetlistCmd::Add {
+                            dir: st.dir.clone(),
+                        },
+                    );
+                }
+            }
+            Hit::Moment(k) => {
+                self.sel = k;
+                if let Some(m) = moments(ctx.project).get(k) {
+                    send(
+                        out,
+                        ToEngine::Transport {
+                            cmd: TransportCmd::Locate { beat: m.beat },
+                        },
+                    );
+                }
+            }
+            Hit::MomentRemove(k) => {
+                if let Some(m) = moments(ctx.project).get(k) {
+                    let id = m.id;
+                    let markers = ctx
+                        .project
+                        .markers
+                        .iter()
+                        .filter(|x| x.id != id)
+                        .cloned()
+                        .collect();
+                    out.push(PanelOut::Op(Op::SetMarkers { markers }));
+                }
+            }
             Hit::Close => self.close(),
             Hit::Tab(t) => {
                 if t == 1 {
@@ -4070,6 +4417,18 @@ fn ago(t: u64) -> String {
         let (y, m, dd) = civil((t / 86400) as i64);
         format!("{y:04}-{m:02}-{dd:02}")
     }
+}
+
+/// The good-moment markers ("GOOD n") in time order.
+pub fn moments(p: &crate::model::Project) -> Vec<crate::model::Marker> {
+    let mut v: Vec<crate::model::Marker> = p
+        .markers
+        .iter()
+        .filter(|m| m.name.starts_with("GOOD "))
+        .cloned()
+        .collect();
+    v.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+    v
 }
 
 #[cfg(test)]

@@ -23,6 +23,7 @@ pub(crate) struct Fx {
     pub dir: PathBuf,
     pub version: u64,
     pub rec: crate::ui::reclive::LiveTakes,
+    pub setlist: crate::ipc::SetlistInfo,
 }
 
 impl Fx {
@@ -37,6 +38,7 @@ impl Fx {
             version: self.version,
             rec: &self.rec,
             editors: &[],
+            setlist: &self.setlist,
         }
     }
 
@@ -304,6 +306,7 @@ pub(crate) fn demo(dir: &Path) -> Fx {
         dir: dir.to_path_buf(),
         version: 1,
         rec: Default::default(),
+        setlist: Default::default(),
     }
 }
 
@@ -1572,8 +1575,117 @@ fn pictures() {
                 &out.join(format!("live-idle-{tag}.png")),
             );
             fx.st.mirror.clear();
+            // The setlist band, show mode and the CPU warning.
+            fx.setlist = demo_setlist();
+            fx.st.show = true;
+            fx.st.cpu_peak = 0.78;
+            fx.st.playing = true;
+            let mut lv = LiveView::new();
+            shot(
+                &mut lv,
+                &fx,
+                w,
+                h,
+                scale,
+                &out.join(format!("live-setlist-{tag}.png")),
+            );
+            // The big stage view.
+            fx.st.cpu_peak = 0.2;
+            fx.st.part = 1;
+            fx.st.next_part = 2;
+            fx.st.beat = 26.5;
+            let mut lv = LiveView::new();
+            let mut o = Vec::new();
+            lv.key(&KeyEvent::text("v"), &fx.ctx(), &mut o);
+            shot(
+                &mut lv,
+                &fx,
+                w,
+                h,
+                scale,
+                &out.join(format!("live-big-{tag}.png")),
+            );
+            fx.setlist = Default::default();
+            fx.st.show = false;
+            fx.st.part = 0;
+            fx.st.next_part = 1;
+            fx.st.beat = 10.5;
         }
     }
+    let _ = std::fs::remove_dir_all(d);
+}
+
+fn demo_setlist() -> crate::ipc::SetlistInfo {
+    let song = |n: &str| crate::ipc::SongInfo {
+        name: n.into(),
+        dir: PathBuf::from(format!("/music/{n}")),
+        missing: false,
+    };
+    crate::ipc::SetlistInfo {
+        songs: vec![
+            song("Ash Procession"),
+            song("Night Drive"),
+            song("Salt Cistern"),
+            song("Lanternless"),
+        ],
+        current: Some(1),
+        ready: Some(2),
+        loading: None,
+    }
+}
+
+#[test]
+fn live_setlist_keys_band_and_show_lock() {
+    use crate::ipc::SetlistCmd;
+    let d = tmpdir("livesetlist");
+    let mut fx = demo(&d);
+    fx.setlist = demo_setlist();
+    let mut lv = LiveView::new();
+    let song = |cmd| ToEngine::Setlist { cmd };
+    let shift = |k: Key| {
+        let mut e = KeyEvent::key(k);
+        e.shift = true;
+        e
+    };
+    assert_eq!(
+        sent(&live_keys(&fx, &mut lv, shift(Key::Right))),
+        vec![song(SetlistCmd::Next)]
+    );
+    assert_eq!(
+        sent(&live_keys(&fx, &mut lv, shift(Key::PageUp))),
+        vec![song(SetlistCmd::Prev)]
+    );
+    // Right alone is still the next part.
+    assert_eq!(
+        sent(&live_keys(&fx, &mut lv, KeyEvent::key(Key::Right))),
+        vec![ToEngine::Live { cmd: LiveCmd::Next }]
+    );
+    assert_eq!(
+        sent(&live_keys(&fx, &mut lv, KeyEvent::text("g"))),
+        vec![ToEngine::GoodMarker]
+    );
+    // The band: its left opens the setlist, its right goes on.
+    let r = VIEW;
+    let g = LiveView::layout_with(r, fx.p.parts.len(), true);
+    let b = g.band.unwrap();
+    assert!(g.now.y > b.bottom());
+    let mut out = Vec::new();
+    lv.mouse(&down(b.right() - 20.0, b.cy()), r, &fx.ctx(), &mut out);
+    assert_eq!(sent(&out), vec![song(SetlistCmd::Next)]);
+    // Show mode keys (after the changed keys are mapped back).
+    let ctrl = |c: char| {
+        let mut e = KeyEvent::text(&c.to_string());
+        e.ctrl = true;
+        e
+    };
+    use crate::ui::app::show_locked_key;
+    assert!(show_locked_key(&KeyEvent::key(Key::Delete)).is_some());
+    assert!(show_locked_key(&ctrl('z')).is_some());
+    assert!(show_locked_key(&ctrl('o')).is_some());
+    assert!(show_locked_key(&KeyEvent::text("n")).is_some());
+    assert!(show_locked_key(&KeyEvent::text(" ")).is_none());
+    assert!(show_locked_key(&KeyEvent::key(Key::Right)).is_none());
+    assert!(show_locked_key(&ctrl('s')).is_none(), "saving stays");
     let _ = std::fs::remove_dir_all(d);
 }
 
