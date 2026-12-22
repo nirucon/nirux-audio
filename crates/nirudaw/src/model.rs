@@ -129,6 +129,12 @@ pub struct Clip {
     /// Its own colour (a palette index); None: the track's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<u8>,
+    /// A comp of the takes: (offset from the clip start, take) in time
+    /// order, the first at 0; frames for audio, beats for MIDI. Each take
+    /// plays from its offset to the next one (crossfaded). Empty: `take`
+    /// plays the whole clip.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comp: Vec<(f64, usize)>,
 }
 
 impl Clip {
@@ -176,7 +182,8 @@ impl Clip {
     /// The take that plays with the loop written out (a copy; None for
     /// audio).
     pub fn played_midi(&self) -> Option<MidiTake> {
-        let t = self.midi()?;
+        let comp = crate::comp::comp_midi(self);
+        let t = comp.as_ref().or(self.midi())?;
         Some(match (self.loop_len(), &self.data) {
             (Some(src), ClipData::Midi { len, .. }) => loop_take(t, src, *len),
             _ => t.clone(),
@@ -1056,6 +1063,7 @@ mod tests {
         assert_eq!(l.lane(1).unwrap().points.len(), 5);
         let mut c = Clip {
             color: None,
+            comp: Vec::new(),
             id: 1,
             start: 0.0,
             name: String::new(),
@@ -1083,6 +1091,7 @@ mod tests {
         for name in ["SYNTH T1", "drawn", "synth t3"] {
             t.clips.push(Arc::new(Clip {
                 color: None,
+                comp: Vec::new(),
                 id: 2,
                 start: 0.0,
                 name: name.into(),
@@ -1105,6 +1114,7 @@ mod tests {
         let mut t = Track::new(id, "A", TrackKind::Instrument);
         t.clips.push(Arc::new(Clip {
             color: None,
+            comp: Vec::new(),
             id: p.new_id(),
             start: 4.0,
             name: "c".into(),

@@ -24,6 +24,7 @@ pub mod reclive;
 pub mod record;
 pub mod samples;
 pub mod seg;
+pub mod shapes;
 pub mod view;
 pub mod widgets;
 pub mod win;

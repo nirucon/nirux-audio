@@ -193,6 +193,25 @@ pub enum Op {
     SetNotes {
         notes: String,
     },
+    /// `len` beats of empty time at `at` across the whole song: clips
+    /// across it are cut, later clips, automation, markers, parts, the
+    /// loop and punch, tempo and meter changes move on (`arrange`).
+    InsertTime {
+        at: f64,
+        len: f64,
+    },
+    /// `start..end` taken out of the whole song; later things move back.
+    DeleteTime {
+        start: f64,
+        end: f64,
+    },
+    /// `start..end` copied into new time inserted at `to` (verse to
+    /// verse 2: clips, automation, markers, the parts inside, tempo).
+    CopyTime {
+        start: f64,
+        end: f64,
+        to: f64,
+    },
     /// Several Ops as one undo step.
     Batch {
         ops: Vec<Op>,
@@ -286,6 +305,9 @@ impl Op {
             Op::SetMaster { .. } => "Master".into(),
             Op::SetName { .. } => "Rename project".into(),
             Op::SetNotes { .. } => "Project notes".into(),
+            Op::InsertTime { .. } => "Insert bars".into(),
+            Op::DeleteTime { .. } => "Delete bars".into(),
+            Op::CopyTime { .. } => "Copy bars".into(),
             Op::Batch { ops } => ops.first().map(|o| o.describe()).unwrap_or_default(),
         }
     }
@@ -388,6 +410,31 @@ impl Op {
             Op::SetLane { track, .. } | Op::RemoveLane { track, .. } => {
                 join("Automation".into(), tname(*track))
             }
+            Op::InsertTime { at, len } => {
+                let tm = TempoMap::new(&p.time, p.sample_rate);
+                format!(
+                    "Insert {} at bar {}",
+                    bars(&tm, *at, *len),
+                    tm.bar_of(*at).0 + 1
+                )
+            }
+            Op::DeleteTime { start, end } => {
+                let tm = TempoMap::new(&p.time, p.sample_rate);
+                format!(
+                    "Delete {} from bar {}",
+                    bars(&tm, *start, end - start),
+                    tm.bar_of(*start).0 + 1
+                )
+            }
+            Op::CopyTime { start, end, to } => {
+                let tm = TempoMap::new(&p.time, p.sample_rate);
+                format!(
+                    "Copy {} from bar {} to bar {}",
+                    bars(&tm, *start, end - start),
+                    tm.bar_of(*start).0 + 1,
+                    tm.bar_of(*to).0 + 1
+                )
+            }
             Op::Batch { ops } => match ops.first() {
                 Some(o) if ops.len() == 1 => o.describe_in(p),
                 Some(o) => {
@@ -405,6 +452,20 @@ impl Op {
             },
             _ => self.describe(),
         }
+    }
+}
+
+/// "4 bars" (or beats when the span is not whole bars).
+fn bars(tm: &TempoMap, start: f64, len: f64) -> String {
+    if tm.free {
+        return format!("{len:.0} s");
+    }
+    let (a, b) = (tm.bar_of(start).0, tm.bar_of(start + len - 1e-6).0);
+    let n = b - a + 1;
+    if (tm.bar_start(a + n) - (start + len)).abs() < 1e-6 {
+        format!("{n} bar{}", if n == 1 { "" } else { "s" })
+    } else {
+        format!("{len:.2} beats")
     }
 }
 
@@ -748,6 +809,7 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
                 take.sort();
                 let joined = Clip {
                     color: None,
+                    comp: Vec::new(),
                     id: sel[0].id,
                     start,
                     name: sel[0].name.clone(),
@@ -882,6 +944,9 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
         },
         Op::SetName { name } => p.name = name.clone(),
         Op::SetNotes { notes } => p.notes = notes.clone(),
+        Op::InsertTime { at, len } => crate::arrange::insert_time(p, *at, *len),
+        Op::DeleteTime { start, end } => crate::arrange::delete_time(p, *start, *end),
+        Op::CopyTime { start, end, to } => crate::arrange::copy_time(p, *start, *end, *to),
         Op::Batch { ops } => {
             for o in ops {
                 apply(p, o)?;
@@ -905,6 +970,19 @@ pub fn split_clip(c: &Clip, at: f64, rid: u32, tm: &TempoMap) -> (Clip, Clip) {
     r.id = rid;
     r.start = at;
     let off = at - c.start;
+    if !l.comp.is_empty() {
+        let units = match &l.data {
+            ClipData::Midi { .. } => off,
+            ClipData::Audio { .. } => (tm.beat_to_sample(at) - tm.beat_to_sample(c.start))
+                .round()
+                .max(0.0),
+        };
+        let (a, b) = crate::comp::split(&l, units);
+        l.comp = a;
+        r.comp = b;
+        crate::comp::tidy(&mut l);
+        crate::comp::tidy(&mut r);
+    }
     match (&mut l.data, &mut r.data) {
         (
             ClipData::Midi {
@@ -1263,6 +1341,7 @@ mod tests {
     fn midi_clip(start: f64, len: f64, notes: Vec<Note>) -> Clip {
         Clip {
             color: None,
+            comp: Vec::new(),
             id: 0,
             start,
             name: String::new(),
@@ -1488,6 +1567,7 @@ mod tests {
         // An audio clip at 120 BPM: a beat is 24000 frames.
         let a = Clip {
             color: None,
+            comp: Vec::new(),
             id: 1,
             start: 0.0,
             name: String::new(),

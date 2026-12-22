@@ -1,6 +1,8 @@
 //! NIRUDAW: the lean DAW of the NIRUX audio suite. See docs/NIRUDAW-DESIGN.md.
+pub mod arrange;
 pub mod autowrite;
 pub mod clipfx;
+pub mod comp;
 pub mod control;
 pub mod controllers;
 pub mod devices;

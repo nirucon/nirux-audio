@@ -791,6 +791,7 @@ fn measure_start_idle_and_load() {
                     track: id,
                     clip: Clip {
                         color: None,
+                        comp: Vec::new(),
                         id: 0,
                         start: 0.0,
                         name: "c".into(),
@@ -1255,6 +1256,7 @@ fn a_midi_track_renders_and_freezes_to_audio() {
         track: synth,
         clip: Clip {
             color: None,
+            comp: Vec::new(),
             id: 0,
             start: 0.0,
             name: String::new(),
@@ -1587,6 +1589,7 @@ fn the_mix_exports_as_mp3_when_lame_is_here() {
         track: synth,
         clip: Clip {
             color: None,
+            comp: Vec::new(),
             id: 0,
             start: 0.0,
             name: String::new(),
@@ -1904,6 +1907,7 @@ fn three_nirusample_drum_tracks_with_hits_all_sound() {
             track: id,
             clip: Clip {
                 color: None,
+                comp: Vec::new(),
                 id: 0,
                 start: 0.0,
                 name: String::new(),
@@ -2040,6 +2044,7 @@ fn stress_many_tracks_recorded_live() {
                 .collect();
             Clip {
                 color: None,
+                comp: Vec::new(),
                 id: 0,
                 start: 0.0,
                 name: "n".into(),
@@ -2070,6 +2075,7 @@ fn stress_many_tracks_recorded_live() {
             }
             Clip {
                 color: None,
+                comp: Vec::new(),
                 id: 0,
                 start: 0.0,
                 name: "chord".into(),
@@ -2332,6 +2338,7 @@ fn the_owners_nirux_test_project_sounds_its_sample() {
     let op = c.op(Op::AddClip {
         track: sample,
         clip: Clip {
+            comp: Vec::new(),
             id: 0,
             start: 0.0,
             name: "SAMPLE T1".into(),
@@ -2503,6 +2510,7 @@ fn song(c: &mut Conn, name: &str) -> PathBuf {
     c.op(Op::AddClip {
         track: synth,
         clip: Clip {
+            comp: Vec::new(),
             color: None,
             id: 0,
             start: 0.0,
@@ -2790,6 +2798,7 @@ fn clip_effects_render_new_takes() {
     let op = c.op(Op::AddClip {
         track: aud,
         clip: Clip {
+            comp: Vec::new(),
             id: 0,
             start: 0.0,
             name: "TONE".into(),
@@ -2869,6 +2878,7 @@ fn clip_effects_render_new_takes() {
     let op = c.op(Op::AddClip {
         track: syn,
         clip: Clip {
+            comp: Vec::new(),
             id: 0,
             start: 0.0,
             name: "M".into(),
@@ -3383,4 +3393,238 @@ fn a_part_morphs_its_mixer_into_the_next() {
     follow(&mut p, &o);
     assert!(p.scene(pb).is_none());
     c.send(ToEngine::Bye { quit: true });
+}
+
+/// Insert, delete and copy bars across the song over IPC: one Op each,
+/// the engine and the UI copy agree, one undo each, and the moved clip
+/// is heard where it went.
+#[test]
+fn bars_are_inserted_deleted_and_copied_with_one_undo_each() {
+    let mut e = Engine::start("arrange", &[("NIRUIO_TEST_INPUT", "silence")]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "ARRANGE".into(),
+        template: Template::Empty,
+    });
+    let (mut p, _) = c.project();
+    let op = c.op(Op::AddTrack {
+        kind: TrackKind::Instrument,
+        name: "SYNTH".into(),
+        plugin: Some("nirusynth".into()),
+        index: None,
+    });
+    follow(&mut p, &op);
+    let synth = track(&p, "SYNTH");
+    let clip = |start: f64, key: u8| Clip {
+        id: 0,
+        start,
+        name: String::new(),
+        mute: false,
+        take: 0,
+        data: ClipData::Midi {
+            len: 4.0,
+            takes: vec![MidiTake {
+                notes: vec![Note(0.0, 3.0, key, 110, 0)],
+                cc: Vec::new(),
+            }],
+            looped: None,
+        },
+        color: None,
+        comp: Vec::new(),
+    };
+    for (s, k) in [(0.0, 60), (4.0, 64)] {
+        let op = c.op(Op::AddClip {
+            track: synth,
+            clip: clip(s, k),
+        });
+        follow(&mut p, &op);
+    }
+    let op = c.op(Op::SetParts {
+        parts: vec![Part {
+            id: 0,
+            name: "VERSE".into(),
+            start: 0.0,
+            end: 8.0,
+            hold: false,
+            change: Change::Bar,
+            fade_ms: 0,
+            color: 0,
+        }],
+    });
+    follow(&mut p, &op);
+    let starts = |p: &Project| -> Vec<f64> {
+        p.track(synth)
+            .unwrap()
+            .clips
+            .iter()
+            .map(|c| c.start)
+            .collect()
+    };
+    // Two bars of space before the second clip.
+    let op = c.op(Op::InsertTime { at: 4.0, len: 8.0 });
+    follow(&mut p, &op);
+    assert_eq!(starts(&p), vec![0.0, 12.0]);
+    assert_eq!(p.parts[0].end, 16.0);
+    // The engine plays the moved clip where it is now: silent at bar 2,
+    // sounding at bar 4.
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Locate { beat: 5.0 },
+    });
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Play,
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let quiet = loudest(&mut c, synth, 1.0, |_| {});
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Stop,
+    });
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Locate { beat: 12.0 },
+    });
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Play,
+    });
+    let loud = loudest(&mut c, synth, 3.0, |_| {});
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Stop,
+    });
+    eprintln!("gap {quiet}, moved clip {loud}");
+    assert!(loud > 0.01, "the moved clip is silent: {loud}");
+    // One undo takes the insert back.
+    c.send(ToEngine::Undo);
+    let (p2, _) = c.project();
+    assert_eq!(starts(&p2), vec![0.0, 4.0]);
+    assert_eq!(p2.parts[0].end, 8.0);
+    // Verse 2 after the verse.
+    let op = c.op(Op::CopyTime {
+        start: 0.0,
+        end: 8.0,
+        to: 8.0,
+    });
+    let mut p = p2;
+    follow(&mut p, &op);
+    assert_eq!(starts(&p), vec![0.0, 4.0, 8.0, 12.0]);
+    let names: Vec<String> = p.parts.iter().map(|q| q.name.clone()).collect();
+    assert_eq!(names, vec!["VERSE", "VERSE 2"]);
+    // Delete the first bar: everything moves back a bar.
+    let op = c.op(Op::DeleteTime {
+        start: 0.0,
+        end: 4.0,
+    });
+    follow(&mut p, &op);
+    assert_eq!(starts(&p), vec![0.0, 4.0, 8.0]);
+    assert_eq!((p.parts[0].start, p.parts[0].end), (0.0, 4.0));
+    c.send(ToEngine::Undo);
+    let (p3, _) = c.project();
+    assert_eq!(starts(&p3), vec![0.0, 4.0, 8.0, 12.0]);
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+}
+
+/// A comp of two stacked audio takes: each section is heard from its
+/// own take (one take silent, the other a tone), crossfaded, and the
+/// project saves and loads the comp.
+#[test]
+fn a_comp_plays_each_section_from_its_take() {
+    let mut e = Engine::start("comp", &[("NIRUIO_TEST_INPUT", "silence")]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "COMP".into(),
+        template: Template::Empty,
+    });
+    let (mut p, dir) = c.project();
+    let rate = 48_000u32;
+    let n = rate as usize * 4;
+    std::fs::create_dir_all(dir.join("media")).unwrap();
+    let tone: Vec<f32> = (0..n)
+        .map(|i| (i as f32 * 220.0 * std::f32::consts::TAU / rate as f32).sin() * 0.5)
+        .collect();
+    let quiet = vec![0.0f32; n];
+    nirudaw::engine::media::write_wav_f32(&dir.join("media/quiet.wav"), rate, &[&quiet]).unwrap();
+    nirudaw::engine::media::write_wav_f32(&dir.join("media/tone.wav"), rate, &[&tone]).unwrap();
+    let op = c.op(Op::AddTrack {
+        kind: TrackKind::Audio,
+        name: "VOX".into(),
+        plugin: None,
+        index: None,
+    });
+    follow(&mut p, &op);
+    let vox = track(&p, "VOX");
+    // 120 BPM: beats 0..8 are 4 s. Take 1 (quiet) plays, take 2 (tone)
+    // only from 2 s.
+    let op = c.op(Op::AddClip {
+        track: vox,
+        clip: Clip {
+            id: 0,
+            start: 0.0,
+            name: "VOX T1".into(),
+            mute: false,
+            take: 0,
+            data: ClipData::Audio {
+                frames: n as u64,
+                takes: vec![
+                    AudioTake {
+                        file: "media/quiet.wav".into(),
+                        src: 0,
+                    },
+                    AudioTake {
+                        file: "media/tone.wav".into(),
+                        src: 0,
+                    },
+                ],
+                fade_in: 0,
+                fade_out: 0,
+                gain_db: 0.0,
+            },
+            color: None,
+            comp: Vec::new(),
+        },
+    });
+    follow(&mut p, &op);
+    let mut cl = (**p.track(vox).unwrap().clips.first().unwrap()).clone();
+    nirudaw::comp::swipe(&mut cl, (n / 2) as f64, n as f64, 1);
+    assert_eq!(cl.comp, vec![(0.0, 0), ((n / 2) as f64, 1)]);
+    let op = c.op(Op::SetClip { clip: cl });
+    follow(&mut p, &op);
+    let play_at = |c: &mut Conn, beat: f64, secs: f64| -> f32 {
+        c.send(ToEngine::Transport {
+            cmd: TransportCmd::Locate { beat },
+        });
+        c.send(ToEngine::Transport {
+            cmd: TransportCmd::Play,
+        });
+        std::thread::sleep(Duration::from_millis(150));
+        let _ = c.status();
+        let pk = loudest_to(c, vox, secs, 10.0, |_| {});
+        c.send(ToEngine::Transport {
+            cmd: TransportCmd::Stop,
+        });
+        std::thread::sleep(Duration::from_millis(150));
+        let _ = c.status();
+        pk
+    };
+    // The first section (beats 0..4) from the quiet take.
+    let first = play_at(&mut c, 0.0, 1.2);
+    // The second (beats 4..8) from the tone.
+    let second = play_at(&mut c, 5.0, 1.0);
+    eprintln!("comp sections: {first} then {second}");
+    assert!(
+        first < 0.01,
+        "the first section is not the quiet take: {first}"
+    );
+    assert!(second > 0.3, "the second section is not the tone: {second}");
+    // Saved and opened again: the comp is kept.
+    c.send(ToEngine::Save);
+    std::thread::sleep(Duration::from_millis(400));
+    c.send(ToEngine::Open {
+        dir: dir.clone(),
+        autosave: false,
+    });
+    let (p2, _) = c.project();
+    let cl = p2.track(vox).unwrap().clips[0].clone();
+    assert_eq!(cl.comp.len(), 2);
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
 }

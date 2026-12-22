@@ -244,7 +244,9 @@ fn lane_points(l: &Lane, tm: &TempoMap) -> Vec<(i64, f32)> {
 fn clip_midi(c: &Clip, tm: &TempoMap, out: &mut Vec<(i64, [u8; 3])>) {
     // A looped clip plays its repeats (written out here, off the audio
     // thread).
-    let looped = c.loop_len().and_then(|_| c.played_midi());
+    let looped = (c.loop_len().is_some() || !c.comp.is_empty())
+        .then(|| c.played_midi())
+        .flatten();
     let Some(take) = looped.as_ref().or(c.midi()) else {
         return;
     };
@@ -368,12 +370,36 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
                     gain_db,
                     ..
                 } => {
+                    let ClipData::Audio { takes, .. } = &c.data else {
+                        continue;
+                    };
+                    let start = tm.beat_to_sample(c.start).round() as i64;
+                    if !c.comp.is_empty() {
+                        // A comp: one engine clip per section, crossfaded.
+                        let xf = (crate::comp::XFADE_S * tm.rate).round() as u64;
+                        for (off, len, k, fi, fo) in crate::comp::audio_sections(c, xf) {
+                            let Some(take) = takes.get(k) else { continue };
+                            let Some(media) = r.media(&take.file) else {
+                                continue;
+                            };
+                            audio.push(PClip {
+                                start: start + off as i64,
+                                frames: len,
+                                src: take.src + off,
+                                media,
+                                gain: db_to_gain(*gain_db),
+                                fade_in: fi,
+                                fade_out: fo,
+                            });
+                        }
+                        continue;
+                    }
                     let Some(take) = c.audio() else { continue };
                     let Some(media) = r.media(&take.file) else {
                         continue;
                     };
                     audio.push(PClip {
-                        start: tm.beat_to_sample(c.start).round() as i64,
+                        start,
                         frames: *frames,
                         src: take.src,
                         media,

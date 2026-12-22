@@ -44,6 +44,7 @@ pub(crate) fn project_with(file: &str) -> Project {
             track,
             clip: Clip {
                 color: None,
+                comp: Vec::new(),
                 id: 0,
                 start: 0.0,
                 name: "a".into(),

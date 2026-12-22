@@ -606,6 +606,7 @@ fn ensamverk(p: &mut Project) {
     // the arc (the drone swells in and dies away, the texture fades up).
     let midi = |name: &str, start: f64, len: f64, notes: Vec<Note>, cc: Vec<CcLane>| Clip {
         color: None,
+        comp: Vec::new(),
         id: 0,
         start,
         name: name.into(),

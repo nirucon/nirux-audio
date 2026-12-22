@@ -802,6 +802,7 @@ pub(crate) mod tests {
                 track: tone,
                 clip: Clip {
                     color: None,
+                    comp: Vec::new(),
                     id: 0,
                     start: 0.0,
                     name: "tone".into(),
@@ -826,6 +827,7 @@ pub(crate) mod tests {
                 track: synth,
                 clip: Clip {
                     color: None,
+                    comp: Vec::new(),
                     id: 0,
                     start: 0.0,
                     name: "notes".into(),

@@ -296,6 +296,25 @@ The files are called `<TRACK>-RETRO-<time>.wav`. How much is kept (off,
 30 seconds, 1, 2 or 5 minutes) is in Settings, Audio; the memory is
 reserved when a track is armed, about 46 MB per stereo input for two
 minutes at 48 kHz.
+### Comping: the best of every take
+
+A clip with more than one take (loop passes, or `Shift+E` on top) can be
+comped: the best sections of each take put together into one performance.
+Select the track and press `Alt+T`: its clips open their takes as lanes
+(T1, T2, ...), the sections that play lit in the track's colour.
+
+- **Drag across a take's lane** and that stretch comes from that take; the
+  edges follow the grid when snap is on.
+- **Click a take's lane** and the whole section under the mouse comes from
+  that take.
+- Sections meet with a 10 ms crossfade, so a cut never clicks.
+- The badge reads `COMP`; clicking it turns the comp off (that take plays
+  the whole clip, `Ctrl+Z` brings the comp back). Every swipe is one undo
+  step. `Alt+T` again closes the lanes; the comp stays.
+- Audio and MIDI clips comp the same way (a MIDI comp takes the notes that
+  start in each section from its take). Trimming, splitting and moving the
+  clip keep the comp in place. The REAPER export (`.RPP`) carries the take
+  that is shown, not the comp.
 
 Starting to play in the middle of a clip starts the notes that are held
 there, with the controllers and pitch bend they had (a drone note that
@@ -405,6 +424,27 @@ the takes) and **Ctrl+Z** takes the effect back. An effect works on the
 take that plays. The result can be up to 30 minutes long. On a MIDI
 clip the same effects apply to the notes at once (reverse, longer, or
 moved in pitch).
+## Arranging the song
+
+Bars go in and out across every track at once: the clips (cut where the
+edit begins), their automation, the master's automation, markers, parts,
+the loop and punch, and tempo and meter changes all move together. Each
+edit is one undo step.
+
+| Key or click | What |
+| --- | --- |
+| `Ctrl+Insert` | insert empty bars: as many as the loop when it is on, else one bar at the play position |
+| `Ctrl+Delete` | delete the bars of the loop (or the bar at the play position); everything after moves back |
+| `Alt+D` | copy the part at the play position after itself (verse to verse 2); with the loop on, the loop's bars |
+| right-click a part | copy it after itself, insert a bar before it, delete it with its bars, or delete only the part |
+| right-click the ruler | insert 1 or 4 bars, delete the bar, copy the bar after itself, bars or time |
+
+Inserted bars are empty: automation holds the value it had where they go
+in. Deleted bars take their clips, notes, markers and tempo changes with
+them; the tempo and meter that were in force after them go on. A copied
+part is named one up ("VERSE" becomes "VERSE 2") and brings its clips,
+automation, markers and tempo changes into new bars; what was after it
+moves on.
 
 ## Mixing and automation
 
@@ -442,6 +482,24 @@ LUFS) and played at your mix's integrated loudness since play started
 (or at -14 LUFS before the mix has been measured), so you compare sound,
 not volume. The reference is mixed after the master and only to your
 speakers: it never reaches an export, a render or a recording.
+### Slow shapes: ramps, sines and drift over many bars
+
+The chip at the bottom right of every automation lane's header picks how a
+drag in a lane draws (right-click steps back):
+
+- **POINTS**: as always, a click adds a point and a drag moves it.
+- **RAMP**: a straight line from where the drag begins to where it ends (a
+  drone that opens over 32 bars).
+- **SINE**: a slow swell around where the drag begins; drag up or down for
+  its depth. The chip beside it sets the period: 1, 2, 4, 8, 16 or 32 bars.
+- **DRIFT**: a smooth random wander around where the drag begins, as deep
+  as the drag is high, changing direction about once per period. Every
+  drift is a new one.
+
+A shape always covers whole bars, from the bar the drag began in to the
+end of the bar it ends in; the span and its name show while you drag (for
+example `16 BARS SINE`). The points it replaces are the ones under it;
+points before and after stay. One shape is one undo step.
 
 ### The mixer's looks: DEFAULT, COMPACT, CONSOLE
 

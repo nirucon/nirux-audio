@@ -2721,6 +2721,7 @@ impl Engine {
         }
         let clip = Clip {
             color: None,
+            comp: Vec::new(),
             id: 0,
             start,
             name: "capture".into(),
@@ -4664,6 +4665,7 @@ impl Engine {
             .unwrap_or_default();
         let clip = Clip {
             color: None,
+            comp: Vec::new(),
             id: 0,
             start: beat.max(0.0),
             name,
@@ -5219,6 +5221,7 @@ fn write_retro(r: &crate::engine::rt::Retro, q: &RetroReq) -> RetroDone {
             *track,
             Clip {
                 color: None,
+                comp: Vec::new(),
                 id: 0,
                 start: q.tm.sample_to_beat(start as f64),
                 name: "retro".into(),
@@ -5251,6 +5254,7 @@ fn audio_clip(
 ) -> Option<Clip> {
     let clip = |start: f64, frames: u64, takes: Vec<AudioTake>| Clip {
         color: None,
+        comp: Vec::new(),
         id: 0,
         start,
         name: "rec".into(),
@@ -5385,6 +5389,7 @@ pub fn render_ops(p: &Project, t: &Track, freeze: bool, file: String, frames: u6
         track: new_id,
         clip: Clip {
             color: None,
+            comp: Vec::new(),
             id: 0,
             start: 0.0,
             name,
@@ -5482,6 +5487,7 @@ fn midi_clip(tm: &TempoMap, r: &Recording, md: i64, take_each: bool) -> Option<C
     let beat = |s: i64| tm.sample_to_beat((s - md).max(0) as f64);
     let clip = |start: f64, len: f64, takes: Vec<MidiTake>| Clip {
         color: None,
+        comp: Vec::new(),
         id: 0,
         start,
         name: "rec".into(),
@@ -6010,6 +6016,7 @@ mod tests {
         assert_eq!(c.audio().map(|t| t.file.as_str()), Some("media/b.wav"));
         let m = Clip {
             color: None,
+            comp: Vec::new(),
             id: 0,
             start: a.start,
             name: "m".into(),
