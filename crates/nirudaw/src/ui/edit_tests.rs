@@ -2214,3 +2214,118 @@ fn creative_pictures() {
         fx.ui.clips.clear();
     }
 }
+
+// ----- the header's buttons fit -----
+
+/// Every header button in the view, apart, right of the title's least
+/// room, none past the right edge; the title keeps room for itself.
+fn assert_header_fits(v: &EditView, r: R, what: &str) {
+    let g = &v.geo;
+    let row: Vec<(Hw, R)> = g
+        .items
+        .iter()
+        .filter(|(_, b)| b.y < g.header.bottom())
+        .cloned()
+        .collect();
+    assert!(!row.is_empty(), "{what}: no buttons");
+    for (hw, b) in &row {
+        assert!(
+            b.x >= r.x + 8.0 + TITLE_MIN - 0.5,
+            "{what}: {hw:?} {b:?} in the title"
+        );
+        assert!(
+            b.right() <= r.right() - 7.5,
+            "{what}: {hw:?} {b:?} past {}",
+            r.right()
+        );
+        assert!(b.w >= 20.0, "{what}: {hw:?} too narrow {b:?}");
+    }
+    for (i, (ha, a)) in row.iter().enumerate() {
+        for (hb, b) in row.iter().skip(i + 1) {
+            assert!(!a.intersects(b), "{what}: {ha:?} {a:?} on {hb:?} {b:?}");
+        }
+    }
+}
+
+#[test]
+fn the_edit_header_fits_at_1280_in_notes_hits_and_takes() {
+    let d = tmpdir("hdrfit");
+    let mut fx = demo(&d);
+    fx.ui.edit_clip = Some(MELODY);
+    fx.ui.track = Some(2);
+    for wd in [1920.0f32, 1366.0, 1280.0, 1100.0] {
+        let r = R::new(0.0, 0.0, wd - 14.0, 600.0);
+        let mut v = view(&fx);
+        v.geo = v.layout(r, &fx.ctx());
+        assert!(!v.geo.hits);
+        assert_header_fits(&v, r, &format!("notes {wd}"));
+    }
+    // Takes add arrows; still in.
+    {
+        let (_, t) = fx.p.find_clip(MELODY).unwrap();
+        let mut c = (**t).clone();
+        if let ClipData::Midi { takes, .. } = &mut c.data {
+            let first = takes[0].clone();
+            takes.push(first);
+        }
+        crate::ops::apply(&mut fx.p, &Op::SetClip { clip: c }).unwrap();
+    }
+    for wd in [1366.0f32, 1280.0] {
+        let r = R::new(0.0, 0.0, wd - 14.0, 600.0);
+        let mut v = view(&fx);
+        v.geo = v.layout(r, &fx.ctx());
+        assert!(v.geo.items.iter().any(|i| i.0 == Hw::TakeNext));
+        assert_header_fits(&v, r, &format!("takes {wd}"));
+    }
+    // Drum mode.
+    let (mut fx, _) = beat_fx("hdrfit-hits");
+    for t in fx.p.tracks.iter_mut() {
+        Arc::make_mut(t).drum.mode = HitsMode::Hits;
+    }
+    for wd in [1920.0f32, 1280.0, 1000.0] {
+        let r = R::new(0.0, 0.0, wd - 14.0, 600.0);
+        let mut v = view(&fx);
+        v.geo = v.layout(r, &fx.ctx());
+        assert!(v.geo.hits, "hits on");
+        assert_header_fits(&v, r, &format!("hits {wd}"));
+        assert_eq!(v.geo.items[0].0, Hw::Hits);
+    }
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn a_track_without_a_name_shows_its_instrument() {
+    let mut t = track(9, "  ", TrackKind::Instrument, Some("nirusample"), 0);
+    let e = crate::plugins::find("nirusample").unwrap();
+    assert_eq!(crate::ui::widgets::track_name(&t), e.name);
+    t.instrument = None;
+    assert_eq!(crate::ui::widgets::track_name(&t), "INSTRUMENT");
+    t.name = "KICK".into();
+    assert_eq!(crate::ui::widgets::track_name(&t), "KICK");
+    let b = track(10, "", TrackKind::Bus, None, 0);
+    assert_eq!(crate::ui::widgets::track_name(&b), "BUS");
+}
+
+#[test]
+fn live_without_parts_shows_the_song_and_how_to_make_parts() {
+    let d = tmpdir("live-noparts");
+    let mut fx = demo(&d);
+    fx.p.parts.clear();
+    let mut lv = LiveView::new();
+    let mut pm = tiny_skia::Pixmap::new(1366, 700).unwrap();
+    let mut fonts = Fonts::new();
+    let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+    lv.draw(&mut c, VIEW, &fx.ctx());
+    drop(c);
+    let (song, hint) = LiveView::empty_stage(&fx.ctx()).expect("empty stage");
+    assert_eq!(song, "ENSAMVERK 01");
+    assert!(
+        hint.contains("PARTS lane") && hint.contains("Record"),
+        "{hint}"
+    );
+    // With parts: the usual stage.
+    let fx2 = demo(&d);
+    assert!(!fx2.p.parts.is_empty());
+    assert!(LiveView::empty_stage(&fx2.ctx()).is_none());
+    let _ = std::fs::remove_dir_all(d);
+}

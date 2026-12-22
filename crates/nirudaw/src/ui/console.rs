@@ -43,6 +43,74 @@ pub fn panel_color(model: usize) -> Rgb {
     }
 }
 
+/// A blanking plate `r` (the whole height; the meter bridge `bh` high)
+/// in the desk's colour: a cover over the meter hole, a plate with four
+/// screws, a vent and a groove, so an empty bay looks fitted.
+fn blanking_plate(c: &mut Canvas, r: R, bh: f32, desk: usize) {
+    let panel = panel_color(desk).mix(Rgb::BLACK, 0.18);
+    // The meter hole's cover.
+    let cov = R::new(r.x + 3.0, r.y + 4.0, r.w - 6.0, bh - 8.0);
+    c.rrect(cov, 3.0, Rgb(24, 22, 20), 1.0);
+    c.rrect(cov.shrink(2.0), 2.0, Rgb(40, 37, 33), 1.0);
+    for (dx, dy) in [(5.0, 5.0), (cov.w - 5.0, cov.h - 5.0)] {
+        screw(c, cov.x + dx, cov.y + dy, 1.6);
+    }
+    // The plate.
+    let p = R::new(r.x, r.y + bh, r.w, r.h - bh);
+    c.gradient(
+        p,
+        0.0,
+        panel.mix(Rgb::WHITE, 0.07),
+        panel.mix(Rgb::BLACK, 0.14),
+    );
+    c.rect(
+        R::new(p.x + p.w * 0.15, p.y, p.w * 0.2, p.h),
+        Rgb::WHITE,
+        0.02,
+    );
+    c.rect(R::new(p.x, p.y, 1.0, p.h), Rgb::WHITE, 0.10);
+    c.rect(R::new(p.right() - 1.0, p.y, 1.0, p.h), Rgb::BLACK, 0.5);
+    for y in [p.y + 7.0, p.bottom() - 7.0] {
+        screw(c, p.x + 7.0, y, 2.2);
+        screw(c, p.right() - 7.0, y, 2.2);
+    }
+    // A vent near the top, a groove lower down.
+    if p.w >= 30.0 && p.h >= 140.0 {
+        for k in 0..6 {
+            let y = p.y + 30.0 + k as f32 * 7.0;
+            let s = R::new(p.x + 14.0, y, p.w - 28.0, 3.0);
+            c.rrect(s, 1.5, Rgb::BLACK, 0.45);
+            c.rect(
+                R::new(s.x + 1.0, s.bottom(), s.w - 2.0, 1.0),
+                Rgb::WHITE,
+                0.07,
+            );
+        }
+        let gy = p.y + p.h * 0.62;
+        c.rect(R::new(p.x + 10.0, gy, p.w - 20.0, 1.0), Rgb::BLACK, 0.4);
+        c.rect(
+            R::new(p.x + 10.0, gy + 1.0, p.w - 20.0, 1.0),
+            Rgb::WHITE,
+            0.08,
+        );
+    }
+}
+
+/// A slotted screw head.
+fn screw(c: &mut Canvas, x: f32, y: f32, rad: f32) {
+    c.circle(x, y, rad + 0.6, Rgb::BLACK, 0.45);
+    c.circle(x, y, rad, Rgb(150, 146, 138), 0.9);
+    c.line(
+        x - rad * 0.7,
+        y - rad * 0.4,
+        x + rad * 0.7,
+        y + rad * 0.4,
+        Rgb(40, 38, 34),
+        0.9,
+        0.8,
+    );
+}
+
 /// Ink that reads on a panel.
 fn ink(panel: Rgb) -> (Rgb, Rgb) {
     if panel.luma() > 0.5 {
@@ -156,6 +224,9 @@ const ROWS: &[Row] = &[
     ("PAN", None, &[(Ctl::Pan, WHITE)]),
 ];
 
+/// The size of a knob's name under it.
+const KNOB_LABEL: f32 = 8.0;
+
 /// The meter bridge's height for a view height.
 fn bridge_h(h: f32) -> f32 {
     if h >= 860.0 {
@@ -180,8 +251,8 @@ pub fn strip_layout(x: f32, wd: f32, body: R) -> StripL {
     let room = body.bottom() - y - 150.0;
     let titled = ROWS.iter().filter(|r| !r.0.is_empty()).count() as f32;
     let row_h = ((room - titled * 11.0) / ROWS.len() as f32).clamp(24.0, (wd * 0.5).min(40.0));
-    // Room under each knob for its name.
-    let k = (row_h - 9.0).min(wd * 0.5 - 8.0);
+    // Room under each knob for its name (KNOB_LABEL high).
+    let k = (row_h - 11.0).min(wd * 0.5 - 8.0);
     let mut titles = Vec::new();
     let mut gr = R::default();
     for (title, button, row) in ROWS {
@@ -464,7 +535,17 @@ impl Console {
     }
 
     fn widths(&self, ctx: &Ctx, area: R) -> Vec<f32> {
-        let base: f32 = if area.h < 700.0 { 76.0 } else { 84.0 };
+        let mut base: f32 = if area.h < 700.0 { 76.0 } else { 84.0 };
+        // A few channels grow (up to a third wider) to use the desk;
+        // what is still left gets blanking plates.
+        let n = ctx.project.tracks.len() as f32;
+        if n > 0.0 {
+            let big = self
+                .big
+                .is_some_and(|b| ctx.project.tracks.iter().any(|t| t.id == b));
+            let units = n + if big { 0.6 } else { 0.0 };
+            base = (area.w / units).floor().clamp(base, (base * 1.34).round());
+        }
         ctx.project
             .tracks
             .iter()
@@ -536,7 +617,8 @@ impl Console {
             let t = ctx.project.tracks[i].clone();
             self.draw_strip(c, &g, &t, ctx);
         }
-        // Blanking plates where the desk has no channels.
+        // Blanking plates where the desk has no channels: the desk's
+        // own panel, screwed down, with a cover over the meter hole.
         let end = a.x + content - self.scroll;
         if end < a.right() {
             let base = self
@@ -545,24 +627,15 @@ impl Console {
                 .copied()
                 .unwrap_or(84.0)
                 .min(84.0);
-            let mut x = end.max(a.x);
-            let panel = panel_color(desk).mix(Rgb::BLACK, 0.3);
-            while x < a.right() - 1.0 {
-                let wd = base.min(a.right() - x);
-                let p = R::new(x, r.y + bh, wd, r.h - bh);
-                c.gradient(
-                    p,
-                    0.0,
-                    panel.mix(Rgb::WHITE, 0.04),
-                    panel.mix(Rgb::BLACK, 0.1),
-                );
-                c.rect(R::new(p.x, p.y, 1.0, p.h), Rgb::WHITE, 0.06);
-                c.rect(R::new(p.right() - 1.0, p.y, 1.0, p.h), Rgb::BLACK, 0.45);
-                for y in [p.y + 8.0, p.bottom() - 8.0] {
-                    c.circle(p.cx(), y, 2.2, Rgb(18, 18, 18), 0.6);
-                    c.line(p.cx() - 1.5, y, p.cx() + 1.5, y, Rgb(90, 90, 90), 0.6, 0.8);
-                }
-                x += wd;
+            // Even plates, never a sliver at the end.
+            let x0 = end.max(a.x);
+            let room = a.right() - x0;
+            let n = (room / base).round().max(1.0);
+            let wd = room / n;
+            for k in 0..n as usize {
+                let x = (x0 + k as f32 * wd).round();
+                let x1 = (x0 + (k + 1) as f32 * wd).round();
+                blanking_plate(c, R::new(x, r.y, x1 - x, r.h), bh, desk);
             }
         }
         if ctx.project.tracks.is_empty() {
@@ -760,7 +833,7 @@ impl Console {
                 Rgb(30, 30, 60)
             },
             0.9,
-            &t.name,
+            &w::track_name(t),
         );
         // The rest of the controls.
         let p = sp::PARAMS;
@@ -805,15 +878,15 @@ impl Console {
                         _ => false,
                     };
                     self.knob(c, *r, *cap, n, bip, off, (ink_hi, ink_lo), hot);
-                    if r.w >= 22.0 {
+                    if r.w >= 18.0 {
                         c.text(
                             Face::Sans,
-                            6.5,
+                            KNOB_LABEL,
                             r.cx(),
                             r.bottom() + 0.5,
                             Align::Center,
-                            ink_lo,
-                            0.9,
+                            ink_hi,
+                            1.0,
                             pi.short,
                         );
                     }
@@ -833,7 +906,7 @@ impl Console {
                         let name = ctx
                             .project
                             .track(s.to)
-                            .map(|b| b.name.clone())
+                            .map(|b| w::track_name(b))
                             .unwrap_or_default();
                         w::text_in(
                             c,
@@ -898,7 +971,11 @@ impl Console {
                             ink_lo
                         },
                         0.9,
-                        &sp::MODELS[model].to_uppercase(),
+                        &if t.kind == TrackKind::Bus {
+                            format!("BUS · {}", sp::MODELS[model].to_uppercase())
+                        } else {
+                            sp::MODELS[model].to_uppercase()
+                        },
                     );
                 }
                 Ctl::Fader => {
@@ -1945,5 +2022,72 @@ mod tests {
             n.step(0.0, 0.016);
         }
         assert!(n.resting());
+    }
+
+    #[test]
+    fn few_channels_grow_and_names_read() {
+        let d = crate::ui::edit_tests::tmpdir("console-widths");
+        let fx = crate::ui::edit_tests::demo(&d);
+        let cs = Console::new(Default::default());
+        let n = fx.p.tracks.len();
+        let a = R::new(0.0, 74.0, 1920.0 - MASTER_W, 960.0);
+        let ws = cs.widths(&fx.ctx(), a);
+        assert_eq!(ws.len(), n);
+        for w in &ws {
+            assert!(*w > 84.0 && *w <= (84.0f32 * 1.34).round(), "{w}");
+        }
+        // A full desk keeps the usual width and scrolls.
+        let narrow = R::new(0.0, 74.0, 200.0, 960.0);
+        assert!(cs.widths(&fx.ctx(), narrow).iter().all(|w| *w == 84.0));
+        // Knob names are readable, with room under every knob.
+        const { assert!(KNOB_LABEL >= 8.0) };
+        let g = strip_layout(0.0, 84.0, R::new(0.0, 74.0, 1366.0, 768.0 - 98.0));
+        let knobs: Vec<R> = g
+            .ctls
+            .iter()
+            .filter(|(c, _, _)| matches!(c, Ctl::Strip(_)))
+            .map(|(_, r, _)| *r)
+            .filter(|r| r.w >= 18.0)
+            .collect();
+        for k in &knobs {
+            let label = R::new(k.x - 4.0, k.bottom(), k.w + 8.0, KNOB_LABEL + 1.0);
+            for o in &knobs {
+                if o != k {
+                    assert!(!label.intersects(o), "label under {k:?} on {o:?}");
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_blanking_plate_draws_inside_its_bay() {
+        let mut pm = tiny_skia::Pixmap::new(200, 400).unwrap();
+        let mut fonts = niruaudio::gui::canvas::Fonts::new();
+        let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+        for desk in 0..sp::MODELS.len() {
+            blanking_plate(&mut c, R::new(50.0, 0.0, 84.0, 400.0), 74.0, desk);
+        }
+        drop(c);
+        // Nothing outside the bay was touched.
+        let px = pm.pixel(20, 200).unwrap();
+        assert_eq!(px.alpha(), 0);
+        assert!(pm.pixel(90, 200).unwrap().alpha() > 0);
+    }
+
+    #[test]
+    fn every_control_answers_at_its_centre() {
+        let d = crate::ui::edit_tests::tmpdir("console-hits");
+        let fx = crate::ui::edit_tests::demo(&d);
+        let cs = Console::new(Default::default());
+        let r = R::new(0.0, 74.0, 1366.0, 680.0);
+        for (i, g) in cs.strips(r, &fx.ctx()) {
+            let id = fx.p.tracks[i].id;
+            for (ctl, cr, _) in &g.ctls {
+                let got = cs.hit(r, &fx.ctx(), cr.cx(), cr.cy()).map(|h| h.1);
+                assert_eq!(got, Some(*ctl), "track {id}: {ctl:?} at {cr:?}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(d);
     }
 }

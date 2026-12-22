@@ -33,6 +33,32 @@ pub const HOLD_MAX_MS: u32 = 8000;
 pub const HOLD_MIN_MS: u32 = 150;
 
 pub(super) const HEADER_H: f32 = 30.0;
+/// The room the clip's title has left of the header's buttons, and the
+/// least it keeps when the buttons need the room.
+pub(super) const TITLE_W: f32 = 190.0;
+pub(super) const TITLE_MIN: f32 = 112.0;
+
+/// Fit a row of header buttons (left to right, with their gaps) between
+/// `min_x` and `right`: shift it left (into the title's room), then
+/// narrow every button and gap together. The row's new right end.
+pub(super) fn fit_row(v: &mut [(Hw, R)], min_x: f32, right: f32) -> f32 {
+    let (Some(first), Some(last)) = (v.first().map(|i| i.1), v.last().map(|i| i.1)) else {
+        return min_x;
+    };
+    let over = last.right() - right;
+    if over <= 0.0 {
+        return last.right() + 4.0;
+    }
+    let shift = over.min((first.x - min_x).max(0.0));
+    let x0 = first.x - shift;
+    let span = last.right() - first.x;
+    let k = ((right - x0) / span).clamp(0.55, 1.0);
+    for (_, r) in v.iter_mut() {
+        let nx = x0 + (r.x - first.x) * k;
+        *r = R::new(nx.round(), r.y, (r.w * k).floor(), r.h);
+    }
+    v.last().map(|i| i.1.right() + 4.0).unwrap_or(min_x)
+}
 pub(super) const QSTRIP_H: f32 = 28.0;
 pub(super) const RULER_H: f32 = 22.0;
 pub(super) const KEYS_W: f32 = 76.0;
@@ -637,7 +663,7 @@ impl EditView {
         let mut v = Vec::new();
         let h = g.header;
         let (y, bh) = (h.y + 4.0, h.h - 8.0);
-        let mut x = h.x + 8.0 + 190.0;
+        let mut x = h.x + 8.0 + TITLE_W;
         let put = |v: &mut Vec<(Hw, R)>, x: &mut f32, hw: Hw, w: f32| {
             v.push((hw, R::new(*x, y, w, bh)));
             *x += w + 4.0;
@@ -656,6 +682,7 @@ impl EditView {
             x += 8.0;
             put(&mut v, &mut x, Hw::Snap, 52.0);
             put(&mut v, &mut x, Hw::Follow, 64.0);
+            fit_row(&mut v, h.x + 8.0 + TITLE_MIN, h.right() - 8.0);
             return v;
         }
         put(&mut v, &mut x, Hw::Hits, 58.0);
@@ -681,6 +708,9 @@ impl EditView {
         if !g.hits {
             put(&mut v, &mut x, Hw::Gen, 78.0);
         }
+        // Too wide (a small window, a narrow Edit, takes): the title gives
+        // up room first, then the buttons narrow together.
+        let x = fit_row(&mut v, h.x + 8.0 + TITLE_MIN, h.right() - 8.0);
         let add = R::new(h.right() - 78.0, y, 70.0, bh);
         if add.x > x && !g.hits {
             v.push((Hw::AddLane, add));

@@ -2907,7 +2907,7 @@ fn draw_divider(c: &mut Canvas, r: R, conn: &Conn, pal: &Palette, ui: &UiState) 
         .map(|(t, cl)| {
             format!(
                 "EDIT  ·  {}  ·  {}",
-                t.name,
+                super::widgets::track_name(t),
                 if cl.name.is_empty() { "clip" } else { &cl.name }
             )
         })
@@ -3080,7 +3080,10 @@ fn draw_status_right(c: &mut Canvas, r: R, conn: &Conn, pal: &Palette, ui: &UiSt
         });
     if let Some(t) = to {
         chips.push((
-            format!("MIDI IN TO {}", t.name.to_uppercase()),
+            format!(
+                "MIDI IN TO {}",
+                super::widgets::track_name(t).to_uppercase()
+            ),
             pal.text,
             false,
         ));

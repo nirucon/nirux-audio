@@ -5,6 +5,47 @@ use niruaudio::gui::editor;
 use niruaudio::gui::theme::{Palette, Rgb};
 
 /// A track's colour from its colour index.
+/// A track's name as shown: its own, or (left empty) its instrument's,
+/// or what it is.
+pub fn track_name(t: &crate::model::Track) -> String {
+    let own = t.name.trim();
+    if !own.is_empty() {
+        return own.to_string();
+    }
+    if let Some(e) = t
+        .instrument
+        .as_ref()
+        .and_then(|s| crate::plugins::find(&s.plugin))
+    {
+        return e.name.to_string();
+    }
+    match t.kind {
+        crate::model::TrackKind::Instrument => "INSTRUMENT".into(),
+        crate::model::TrackKind::Audio => "AUDIO".into(),
+        crate::model::TrackKind::Bus => "BUS".into(),
+    }
+}
+
+/// The small BUS tag beside a bus's name (`r`: where it goes, right
+/// aligned at `r.right()`); its width.
+pub fn bus_tag(c: &mut Canvas, x: f32, cy: f32, pal: &Palette, right: bool) -> f32 {
+    let tw = c.text_width(Face::Sans, 7.5, "BUS", 0.8) + 8.0;
+    let r = R::new(if right { x - tw } else { x }, (cy - 6.0).round(), tw, 12.0);
+    c.rrect(r, 2.5, pal.label, 0.22);
+    c.text_spaced(
+        Face::Sans,
+        7.5,
+        r.x + 4.0,
+        r.y + 1.5,
+        Align::Left,
+        pal.text,
+        0.85,
+        "BUS",
+        0.8,
+    );
+    tw
+}
+
 pub fn track_color(i: u8, pal: &Palette) -> Rgb {
     super::edit::track_color(i, pal)
 }

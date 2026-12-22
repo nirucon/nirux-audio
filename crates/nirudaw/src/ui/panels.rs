@@ -2712,7 +2712,7 @@ impl Panels {
             Align::Left,
             w::track_color(t.color, pal),
             1.0,
-            &t.name,
+            &w::track_name(&t),
         );
         y += 22.0;
         if let Some(fz) = &t.frozen {
@@ -2751,6 +2751,9 @@ impl Panels {
         let rh = 40.0;
         for (k, sl) in slots.iter().enumerate() {
             let rr = R::new(b.x, y, b.w, rh - 4.0);
+            // The row first: hits are searched from the last, so the
+            // buttons on the row (OPEN, B, remove, swap) win over it.
+            self.hit(rr, Hit::Row(k));
             let dragged = self.chain_drag.is_some_and(|(f, _)| f == k);
             w::well(c, rr, pal);
             if k == self.sel {
@@ -2830,7 +2833,6 @@ impl Panels {
                 w::glyph_button(c, xr, pal, Glyph::Close, false, false, pal.accent);
                 self.hit(xr, Hit::Remove(k));
             }
-            self.hit(rr, Hit::Row(k));
             y += rh;
         }
         if slots.is_empty() {
@@ -4655,5 +4657,187 @@ mod tests {
         // Opening again ends the slide out.
         p.show(PanelKind::Project, false);
         assert!(!p.leaving());
+    }
+
+    // ----- hit order: a button on a row must win over its row -----
+
+    use crate::model::Slot;
+    use niruaudio::gui::canvas::Fonts;
+
+    fn fixture(name: &str) -> (crate::ui::edit_tests::Fx, std::path::PathBuf) {
+        let d = crate::ui::edit_tests::tmpdir(name);
+        let mut fx = crate::ui::edit_tests::demo(&d);
+        let t = std::sync::Arc::make_mut(&mut fx.p.tracks[0]);
+        for (i, plug) in ["nirudist", "niruspace"].iter().enumerate() {
+            t.fx.push(Slot {
+                id: 900 + i as u32,
+                plugin: plug.to_string(),
+                state: String::new(),
+                bypass: false,
+            });
+        }
+        (fx, d)
+    }
+
+    fn drawn(p: &mut Panels, fx: &crate::ui::edit_tests::Fx, st: &EngineState) -> R {
+        let mut pm = tiny_skia::Pixmap::new(1366, 768).unwrap();
+        let mut fonts = Fonts::new();
+        let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+        let r = p.rect_at(R::new(0.0, 50.0, 1366.0, 690.0), 1.0);
+        p.draw(&mut c, r, st, &fx.ctx());
+        r
+    }
+
+    /// Every hit that a hit registered after it covers (its centre) and
+    /// that is a different thing: the later one would swallow its clicks.
+    fn swallowed(p: &Panels) -> Vec<String> {
+        let mut bad = Vec::new();
+        for (i, (a, ha)) in p.hits.iter().enumerate() {
+            for (b, hb) in p.hits.iter().skip(i + 1) {
+                if ha != hb && b.contains(a.cx(), a.cy()) && b.w * b.h > a.w * a.h {
+                    bad.push(format!("{ha:?} under {hb:?}"));
+                }
+            }
+        }
+        bad
+    }
+
+    #[test]
+    fn no_panel_hides_a_button_under_a_later_hit() {
+        let (fx, d) = fixture("panels-order");
+        let st = EngineState::default();
+        let tid = fx.p.tracks[0].id;
+        let mut kinds = vec![
+            PanelKind::Project,
+            PanelKind::Export,
+            PanelKind::NewTrack,
+            PanelKind::Picker {
+                track: tid,
+                instrument: false,
+                index: None,
+            },
+            PanelKind::Picker {
+                track: tid,
+                instrument: true,
+                index: None,
+            },
+            PanelKind::Chain { track: tid },
+            PanelKind::Versions,
+            PanelKind::History,
+            PanelKind::Setlist,
+            PanelKind::Moments,
+        ];
+        kinds.push(PanelKind::Presets {
+            slot: 900,
+            plugin: "nirudist".into(),
+        });
+        let mut bad = Vec::new();
+        for k in kinds {
+            let mut p = Panels::new();
+            p.show(k.clone(), false);
+            drawn(&mut p, &fx, &st);
+            bad.extend(swallowed(&p).into_iter().map(|b| format!("{k:?}: {b}")));
+        }
+        for tab in 0..8u8 {
+            let mut p = Panels::new();
+            p.show(PanelKind::Settings, false);
+            p.tab = tab;
+            drawn(&mut p, &fx, &st);
+            bad.extend(
+                swallowed(&p)
+                    .into_iter()
+                    .map(|b| format!("Settings {tab}: {b}")),
+            );
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    fn click(p: &mut Panels, fx: &crate::ui::edit_tests::Fx, x: f32, y: f32) -> Vec<PanelOut> {
+        let st = EngineState::default();
+        let m = Mouse {
+            x,
+            y,
+            ev: MouseEv::Down {
+                button: 1,
+                double: false,
+            },
+            mods: Default::default(),
+        };
+        let mut out = Vec::new();
+        p.mouse(&m, R::new(0.0, 0.0, 1.0, 1.0), &st, &fx.ctx(), &mut out);
+        out
+    }
+
+    #[test]
+    fn every_button_in_the_plugin_chain_answers_one_click() {
+        let (fx, d) = fixture("panels-chain");
+        let st = EngineState::default();
+        let t = fx.p.tracks[0].clone();
+        let mut p = Panels::new();
+        p.show(PanelKind::Chain { track: t.id }, false);
+        drawn(&mut p, &fx, &st);
+        let at = |p: &Panels, want: &Hit| {
+            p.hits
+                .iter()
+                .find(|(_, h)| h == want)
+                .map(|(r, _)| (r.cx(), r.cy()))
+                .unwrap_or_else(|| panic!("no {want:?}"))
+        };
+        // OPEN on the instrument and on an effect.
+        for (k, id) in [(0, t.instrument.as_ref().unwrap().id), (1, 900)] {
+            let (x, y) = at(&p, &Hit::OpenSlot(k));
+            let out = click(&mut p, &fx, x, y);
+            assert!(
+                out.iter().any(|o| matches!(o,
+                    PanelOut::Send(ToEngine::OpenEditor { slot, .. }) if *slot == id)),
+                "OPEN {k}: {out:?}"
+            );
+            assert!(p.chain_drag.is_none());
+        }
+        // B bypass.
+        let (x, y) = at(&p, &Hit::Bypass(1));
+        let out = click(&mut p, &fx, x, y);
+        assert!(
+            out.iter()
+                .any(|o| matches!(o, PanelOut::Op(Op::BypassSlot { id: 900, on: true }))),
+            "{out:?}"
+        );
+        // Remove an effect.
+        let (x, y) = at(&p, &Hit::Remove(2));
+        let out = click(&mut p, &fx, x, y);
+        assert!(
+            out.iter()
+                .any(|o| matches!(o, PanelOut::Op(Op::RemoveSlot { id: 901 }))),
+            "{out:?}"
+        );
+        // Swap the instrument: the instrument picker opens.
+        let (x, y) = at(&p, &Hit::SwapInstrument);
+        click(&mut p, &fx, x, y);
+        assert!(
+            matches!(
+                p.open,
+                Some(PanelKind::Picker {
+                    instrument: true,
+                    ..
+                })
+            ),
+            "{:?}",
+            p.open
+        );
+        // The row itself still starts a drag.
+        let mut p = Panels::new();
+        p.show(PanelKind::Chain { track: t.id }, false);
+        let r = drawn(&mut p, &fx, &st);
+        let row = p
+            .hits
+            .iter()
+            .find(|(_, h)| *h == Hit::Row(1))
+            .map(|(r, _)| *r)
+            .unwrap();
+        assert!(row.x >= r.x);
+        click(&mut p, &fx, row.x + 120.0, row.cy());
+        assert_eq!(p.chain_drag, Some((1, 1)));
+        let _ = std::fs::remove_dir_all(d);
     }
 }

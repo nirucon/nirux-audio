@@ -332,8 +332,17 @@ impl EditView {
         } else {
             clip.name.clone()
         };
-        let tn = track.map(|t| t.name.clone()).unwrap_or_default();
-        let (s, t) = fit_text(c, Face::Sans, 13.0, 10.0, 170.0, &name);
+        let tn = track
+            .map(|t| super::widgets::track_name(t))
+            .unwrap_or_default();
+        // The title's room: up to the first button.
+        let room = g
+            .items
+            .first()
+            .map(|i| i.1.x - h.x - 26.0)
+            .unwrap_or(170.0)
+            .clamp(60.0, 170.0);
+        let (s, t) = fit_text(c, Face::Sans, 13.0, 10.0, room, &name);
         let w = c.text(
             Face::Sans,
             s,
@@ -345,7 +354,7 @@ impl EditView {
             &t,
         );
         let _ = w;
-        let (s2, t2) = fit_text(c, Face::Sans, 9.0, 8.0, 170.0, &tn.to_uppercase());
+        let (s2, t2) = fit_text(c, Face::Sans, 9.0, 8.0, room, &tn.to_uppercase());
         c.text_spaced(
             Face::Sans,
             s2,

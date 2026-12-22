@@ -276,6 +276,14 @@ impl LiveView {
         })
     }
 
+    /// Without parts the stage shows the song and how to make parts.
+    pub fn empty_stage(ctx: &Ctx) -> Option<(String, &'static str)> {
+        ctx.project
+            .parts
+            .is_empty()
+            .then(|| (song_title(ctx), NO_PARTS_HINT))
+    }
+
     fn draw_all(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) {
         let pal = ctx.pal;
         let st = ctx.status;
@@ -304,6 +312,42 @@ impl LiveView {
         let part: Option<&Part> = cur.and_then(|i| parts.get(i));
         // The part playing, huge.
         let now = g.now;
+        if let Some((song, hint)) = Self::empty_stage(ctx) {
+            // No parts yet: the song, and how to make parts.
+            label(c, now.x, now.y, "SONG", dim);
+            let big = (now.h * 0.30).clamp(36.0, 160.0);
+            let (s, t) = fit_text(c, Face::Sans, big, 24.0, now.w, &song);
+            bold(c, s, now.x, now.y + 16.0, Align::Left, fg, &t);
+            let hs = (now.h * 0.05).clamp(13.0, 22.0);
+            let y = now.y + 16.0 + s * 1.2;
+            c.text(
+                Face::Sans,
+                hs,
+                now.x,
+                y,
+                Align::Left,
+                fg.mix(bg, 0.25),
+                1.0,
+                hint,
+            );
+            c.text(
+                Face::Sans,
+                hs * 0.8,
+                now.x,
+                y + hs * 1.6,
+                Align::Left,
+                dim,
+                1.0,
+                "Parts are the sections you play live: verse, chorus, the long drone.",
+            );
+            self.draw_side(c, g.side, ctx, None, fg, dim);
+            self.draw_cpu(c, g.now, ctx);
+            c.rrect(g.progress, 4.0, fg, 0.12);
+            for &(hit, b) in &g.buttons {
+                self.draw_button(c, b, hit, ctx, fg, bg, dim);
+            }
+            return;
+        }
         label(c, now.x, now.y, "NOW", dim);
         let name = part.map(|p| p.name.to_uppercase()).unwrap_or_else(|| {
             if parts.is_empty() {
@@ -695,7 +739,7 @@ impl LiveView {
         let ntext = nxt
             .and_then(|i| parts.get(i))
             .map(|p| p.name.to_uppercase())
-            .unwrap_or_else(|| "END".into());
+            .unwrap_or_else(|| if parts.is_empty() { "-" } else { "END" }.into());
         for (k, (label, value)) in [("NEXT", ntext), ("TEMPO", tempo), ("CLOCK", wall_clock())]
             .into_iter()
             .enumerate()
@@ -1040,6 +1084,20 @@ fn wall_clock() -> String {
         return "--:--".into();
     }
     format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
+}
+
+/// What Live says when the song has no parts yet.
+pub const NO_PARTS_HINT: &str =
+    "Mark parts in Record to use Live: double-click the PARTS lane (F1).";
+
+/// The song's name as the stage shows it.
+fn song_title(ctx: &Ctx) -> String {
+    let n = ctx.project.name.trim();
+    if n.is_empty() {
+        "UNTITLED".into()
+    } else {
+        n.to_uppercase()
+    }
 }
 
 fn label(c: &mut Canvas, x: f32, y: f32, t: &str, col: Rgb) {

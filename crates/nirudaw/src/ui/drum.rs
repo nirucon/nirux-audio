@@ -297,8 +297,10 @@ impl EditView {
             for key in keys {
                 let name = match t.drum.names.get(&key) {
                     Some(n) => n.clone(),
-                    None if many => format!("{} · {}", t.name, row_name(t, key)),
-                    None => t.name.clone(),
+                    None if many => {
+                        format!("{} · {}", super::widgets::track_name(t), row_name(t, key))
+                    }
+                    None => super::widgets::track_name(t),
                 };
                 rows.push(DrumRow {
                     track: t.id,
