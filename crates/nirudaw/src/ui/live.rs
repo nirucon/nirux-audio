@@ -1086,8 +1086,17 @@ impl View for LiveView {
             st.beat.max(0.0) as u64,
             ctx.tm.beat_to_secs(st.beat.max(0.0)) as u64,
             st.mirror.len() as u64,
-            // The CPU warning in steps of 5 %, the song band, the clock.
-            (self.cpu_level(ctx) * 20.0) as u64,
+            // The CPU warning in steps of 5 % once it shows (below it the
+            // load changes with every status and nothing on the stage
+            // shows it), the song band, the clock.
+            {
+                let l = self.cpu_level(ctx);
+                if l < CPU_WARN {
+                    0
+                } else {
+                    (l * 20.0) as u64 + 1
+                }
+            },
             st.show as u64,
             self.big as u64,
             ctx.setlist.current.map(|i| i as u64 + 1).unwrap_or(0),

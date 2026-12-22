@@ -315,6 +315,10 @@ pub struct MixView {
     /// and values just set by hand (shown until the state has them).
     macro_vals: RefCell<HashMap<u32, (u64, Vec<f32>)>>,
     macro_over: RefCell<HashMap<u32, (f32, Instant)>>,
+    /// The REF button's look as last drawn, and whether the engine has
+    /// changed it since (a full draw then, not a button on every tick).
+    ref_drawn: std::cell::Cell<u64>,
+    ref_stale: std::cell::Cell<bool>,
 }
 
 impl MixView {
@@ -330,6 +334,8 @@ impl MixView {
             last_r: std::cell::Cell::new(R::default()),
             mode: MixMode::Default,
             console: super::console::Console::new(reqs.clone()),
+            ref_drawn: std::cell::Cell::new(0),
+            ref_stale: std::cell::Cell::new(false),
             macro_vals: RefCell::new(HashMap::new()),
             macro_over: RefCell::new(HashMap::new()),
             reqs,
@@ -1485,6 +1491,8 @@ impl MixView {
 impl View for MixView {
     fn draw(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) {
         let (hdr, body) = Self::split(r);
+        self.ref_drawn.set(Self::ref_look(ctx));
+        self.ref_stale.set(false);
         self.draw_header(c, hdr, ctx);
         if self.mode == MixMode::Console {
             self.last_r.set(body);
@@ -1495,22 +1503,27 @@ impl View for MixView {
     }
 
     fn overlay(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) -> Vec<R> {
-        let (hdr, body) = Self::split(r);
-        let mut v = if self.mode == MixMode::Console {
+        let (_, body) = Self::split(r);
+        if self.mode == MixMode::Console {
             self.console.overlay(c, body, ctx)
         } else {
             self.body_overlay(c, body, ctx)
-        };
-        // The REF button follows the engine (a key or the drop).
-        let rr = Self::ref_rect(hdr);
-        Self::draw_ref(c, rr, ctx);
-        v.push(rr.grow(2.0));
-        v
+        }
+    }
+
+    /// The REF button follows the engine (a key or the drop): a full draw
+    /// when it changed.
+    fn needs_draw(&self) -> bool {
+        self.ref_stale.get()
     }
 
     fn overlay_look(&self, r: R, ctx: &Ctx) -> u64 {
         let (_, body) = Self::split(r);
-        let rl = Self::ref_look(ctx).wrapping_mul(0x9E37_79B9);
+        let rl = Self::ref_look(ctx);
+        if rl != self.ref_drawn.get() {
+            self.ref_stale.set(true);
+        }
+        let rl = rl.wrapping_mul(0x9E37_79B9);
         if self.mode == MixMode::Console {
             // The needles move on their own: every tick while they do.
             self.console.overlay_look() ^ self.body_overlay_look(body, ctx) ^ rl
