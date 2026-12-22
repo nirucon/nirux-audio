@@ -476,6 +476,9 @@ pub struct Engine {
     midi_in: Option<niruio::midi::MidiIn>,
     port_names: Vec<String>,
     port_gen: u64,
+    /// MIDI clock in: a leader's tempo waiting to be adopted (rounded BPM,
+    /// first seen).
+    follow_cand: Option<(f64, Instant)>,
     controllers: Controllers,
     clients: Vec<Client>,
     next_client: u64,
@@ -573,6 +576,7 @@ impl Engine {
             midi_in: None,
             port_names: Vec::new(),
             port_gen: u64::MAX,
+            follow_cand: None,
             controllers: {
                 let mut c = Controllers::load();
                 c.pads_live = pads_live;
@@ -774,6 +778,7 @@ impl Engine {
         self.need_sync = false;
         self.port_gen = u64::MAX;
         self.send_input_track();
+        self.send_follow();
         self.host.send(Cmd::Trims(self.trims.0, self.trims.1));
     }
 
@@ -1867,6 +1872,102 @@ impl Engine {
         }
         self.port_names = names;
         self.host.send(Cmd::PortRoles(roles));
+        self.send_follow();
+    }
+
+    // ------------------------------------------------------------ clock in
+
+    /// The MIDI inputs a clock may come from: hardware and other programs,
+    /// never the loopback port or this engine's own.
+    fn clock_inputs(&self) -> Vec<(u16, String)> {
+        let Some(m) = self.midi_in.as_ref() else {
+            return Vec::new();
+        };
+        m.ports()
+            .iter()
+            .filter(|p| {
+                let k = p.key();
+                !k.starts_with("Midi Through") && !k.starts_with("NIRUDAW")
+            })
+            .map(|p| (p.slot, p.key()))
+            .collect()
+    }
+
+    /// Tell the audio thread whether and from which ports to follow MIDI
+    /// clock (settings.json `clock_in`, `clock_in_port`).
+    fn send_follow(&mut self) {
+        let on = self.settings.clock_in == "follow";
+        let want = self.settings.clock_in_port.to_lowercase();
+        let mut ports = 0u64;
+        for (slot, key) in self.clock_inputs() {
+            if (slot as usize) < 64 && (want.is_empty() || key.to_lowercase().contains(&want)) {
+                ports |= 1 << slot;
+            }
+        }
+        let rate = self.audio.rate().max(1) as i64;
+        let latency_ns = (self.audio.out_latency().max(0) * 1_000_000_000 / rate) as u64;
+        self.host.send(Cmd::Follow {
+            on,
+            ports,
+            latency_ns,
+        });
+        if !on {
+            self.follow_cand = None;
+        }
+    }
+
+    /// Following: the project takes the leader's tempo (to 0.1 BPM, once
+    /// it has held for 300 ms), not as an undo step. A tempo map keeps its
+    /// shape: every point is scaled.
+    fn clock_in_tick(&mut self) {
+        if self.settings.clock_in != "follow" {
+            return;
+        }
+        let st = self.host.status.clone();
+        let state = st.follow.load(Ordering::Relaxed);
+        let bpm = st.follow_bpm.get() as f64;
+        if state < crate::engine::rt::FOLLOW_READY || !(20.0..=400.0).contains(&bpm) {
+            self.follow_cand = None;
+            return;
+        }
+        if self.project.time.mode == crate::model::TimeMode::Free {
+            return;
+        }
+        let want = (bpm * 10.0).round() / 10.0;
+        let tm = self.tempo();
+        let cur = tm.bpm_at(self.beat_now());
+        if (want - cur).abs() < 0.05 {
+            self.follow_cand = None;
+            return;
+        }
+        match self.follow_cand {
+            Some((b, t)) if (b - want).abs() < 0.05 => {
+                if t.elapsed() < Duration::from_millis(300) {
+                    return;
+                }
+            }
+            _ => {
+                self.follow_cand = Some((want, Instant::now()));
+                return;
+            }
+        }
+        self.follow_cand = None;
+        let k = want / cur.max(1.0);
+        let tempo: Vec<crate::model::TempoPoint> = self
+            .project
+            .time
+            .tempo
+            .iter()
+            .map(|p| crate::model::TempoPoint {
+                beat: p.beat,
+                bpm: if self.project.time.tempo.len() == 1 {
+                    want
+                } else {
+                    ((p.bpm * k) * 100.0).round() / 100.0
+                },
+            })
+            .collect();
+        self.apply(Op::FollowTempo { tempo }, None);
     }
 
     fn midi_event(&mut self, data: [u8; 3], sample: i64, playing: bool, port: u16, t_ns: u64) {
@@ -2601,6 +2702,16 @@ impl Engine {
                 .and_then(|r| r.writers.first().map(|w| w.1.frames()))
                 .map(|f| f as f32 / rate.max(1) as f32)
                 .unwrap_or(0.0),
+            clock_in: match s.follow.load(Ordering::Relaxed) {
+                crate::engine::rt::FOLLOW_NONE => "NO CLOCK".into(),
+                crate::engine::rt::FOLLOW_READY => {
+                    format!("CLOCK {:.1}", s.follow_bpm.get())
+                }
+                crate::engine::rt::FOLLOW_RUNNING => {
+                    format!("FOLLOWING {:.1}", s.follow_bpm.get())
+                }
+                _ => String::new(),
+            },
         }
     }
 
@@ -3015,8 +3126,43 @@ impl Engine {
                     list: niruio::clockout::outputs(),
                     current: self.settings.clock_port.clone(),
                     mode: self.settings.clock.clone(),
+                    inputs: self.clock_inputs().into_iter().map(|p| p.1).collect(),
+                    in_current: self.settings.clock_in_port.clone(),
+                    in_mode: self.settings.clock_in.clone(),
                 };
                 self.reply(client, &msg);
+            }
+            ToEngine::SetClockIn { mode } => {
+                if mode != "off" && mode != "follow" {
+                    self.message("Clock in: off or follow", true);
+                    return;
+                }
+                self.settings.clock_in = mode.clone();
+                if let Err(e) = self.settings.save() {
+                    self.message(&format!("settings.json: {e}"), true);
+                }
+                self.send_follow();
+                self.message(
+                    if mode == "follow" {
+                        "MIDI clock in: following (start, stop and tempo come from the clock)"
+                    } else {
+                        "MIDI clock in: off"
+                    },
+                    false,
+                );
+            }
+            ToEngine::SetClockInPort { port } => {
+                self.settings.clock_in_port = port.trim().to_string();
+                if let Err(e) = self.settings.save() {
+                    self.message(&format!("settings.json: {e}"), true);
+                }
+                self.send_follow();
+                let from = if self.settings.clock_in_port.is_empty() {
+                    "any MIDI input".to_string()
+                } else {
+                    format!("inputs named {:?}", self.settings.clock_in_port)
+                };
+                self.message(&format!("MIDI clock in from {from}"), false);
             }
             ToEngine::Bye { quit } => {
                 if let Some(c) = self.clients.iter_mut().find(|c| c.id == client) {
@@ -3806,6 +3952,7 @@ impl Engine {
 
     fn housekeeping(&mut self) {
         self.update_ports();
+        self.clock_in_tick();
         self.drain_events();
         self.finish_records(false);
         self.measure_done();
@@ -4500,6 +4647,18 @@ pub fn ctl(args: &[String]) -> i32 {
             "message",
         ),
         ["clockports"] => (Some(ToEngine::ClockPorts), "clock_ports"),
+        ["clockin", m] => (
+            Some(ToEngine::SetClockIn {
+                mode: m.to_string(),
+            }),
+            "message",
+        ),
+        ["clockinport", port] => (
+            Some(ToEngine::SetClockInPort {
+                port: port.to_string(),
+            }),
+            "message",
+        ),
         ["op", json] => (
             serde_json::from_str::<Op>(json)
                 .ok()

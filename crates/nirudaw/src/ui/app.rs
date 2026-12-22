@@ -789,6 +789,7 @@ impl App {
             .bytes()
             .chain(st.mirror.bytes())
             .chain(st.learning.bytes())
+            .chain(st.clock_in.bytes())
         {
             mix(b as u64);
         }
@@ -2966,6 +2967,17 @@ fn draw_status_right(c: &mut Canvas, r: R, conn: &Conn, pal: &Palette, ui: &UiSt
             pal.text,
             false,
         ));
+    }
+    // MIDI clock in: following a drum machine or sampler.
+    if !st.clock_in.is_empty() {
+        let (col, lit) = if st.clock_in.starts_with("FOLLOWING") {
+            (pal.accent, true)
+        } else if st.clock_in == "NO CLOCK" {
+            (pal.warn, false)
+        } else {
+            (pal.text, false)
+        };
+        chips.push((st.clock_in.clone(), col, lit));
     }
     // Where MIDI from a keyboard goes (the engine's rule: an armed
     // instrument, else the selected one).

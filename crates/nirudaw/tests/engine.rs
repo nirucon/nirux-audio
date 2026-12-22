@@ -2227,3 +2227,121 @@ fn wav_secs(path: &Path) -> f64 {
     }
     panic!("{}: no data chunk", path.display());
 }
+
+/// A clock leader on its own thread: ticks at `bpm` (24 a beat, sent on
+/// an absolute schedule with a little jitter, as a USB MIDI port has),
+/// and start, stop, continue and song position when told.
+fn clock_leader(
+    keys: niruio::midi::VirtualKeys,
+    bpm: f64,
+) -> (
+    std::sync::mpsc::Sender<[u8; 3]>,
+    std::sync::Arc<std::sync::atomic::AtomicU64>,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    let (tx, rx) = std::sync::mpsc::channel::<[u8; 3]>();
+    let ticks = std::sync::Arc::new(AtomicU64::new(0));
+    let quit = std::sync::Arc::new(AtomicBool::new(false));
+    let (t2, q2) = (ticks.clone(), quit.clone());
+    std::thread::spawn(move || {
+        let period = Duration::from_secs_f64(60.0 / (bpm * 24.0));
+        let t0 = Instant::now();
+        let mut k: u32 = 0;
+        let mut running = false;
+        let mut seed = 12345u32;
+        while !q2.load(Ordering::Relaxed) {
+            while let Ok(m) = rx.try_recv() {
+                keys.send(m).unwrap();
+                match m[0] {
+                    0xFA => {
+                        running = true;
+                        t2.store(0, Ordering::Relaxed);
+                    }
+                    0xFB => running = true,
+                    0xFC => running = false,
+                    _ => {}
+                }
+            }
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            let jitter = Duration::from_micros((seed >> 16) as u64 % 1500);
+            let at = t0 + period * k + jitter;
+            if let Some(d) = at.checked_duration_since(Instant::now()) {
+                std::thread::sleep(d);
+            }
+            keys.send([0xF8, 0, 0]).unwrap();
+            if running {
+                t2.fetch_add(1, Ordering::Relaxed);
+            }
+            k += 1;
+        }
+    });
+    (tx, ticks, quit)
+}
+
+/// MIDI clock in: an AKAI MPC One leads at 98 BPM. The project takes its
+/// tempo, Start plays from the top at the leader's position, Stop stops,
+/// and Continue after a song position goes on from there.
+#[test]
+fn the_transport_follows_an_mpc_clock() {
+    use std::sync::atomic::Ordering;
+    let Some((keys, _e, mut c, _p)) = controller("clockin", "MPC One MIDI 1") else {
+        return;
+    };
+    c.send(ToEngine::SetClockIn {
+        mode: "follow".into(),
+    });
+    c.send(ToEngine::SetClockInPort { port: "MPC".into() });
+    let (lead, ticks, quit) = clock_leader(keys, 98.0);
+    until(&mut c, 8.0, || {}, |s| s.clock_in.starts_with("CLOCK 98"));
+    // The project takes the tempo (to 0.1 BPM) while the leader stands.
+    let t = Instant::now();
+    loop {
+        let (p, _) = c.hello();
+        if (p.time.tempo[0].bpm - 98.0).abs() < 0.05 {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(5), "tempo {:?}", p.time.tempo);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(!c.status().playing);
+    lead.send([0xFA, 0, 0]).unwrap();
+    until(&mut c, 5.0, || {}, |s| s.playing && s.clock_in.starts_with("FOLLOWING"));
+    std::thread::sleep(Duration::from_millis(500));
+    // Beats against the leader's ticks, and the rate over 3 seconds.
+    let mut worst = 0.0f64;
+    let mut first: Option<(Instant, f64)> = None;
+    let mut last = (Instant::now(), 0.0);
+    for _ in 0..30 {
+        let s = c.status();
+        let at = Instant::now();
+        let lead_beats = ticks.load(Ordering::Relaxed) as f64 / 24.0;
+        worst = worst.max((s.beat - lead_beats).abs());
+        first.get_or_insert((at, s.beat));
+        last = (at, s.beat);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let (t0, b0) = first.unwrap();
+    let rate = (last.1 - b0) / last.0.duration_since(t0).as_secs_f64() * 60.0;
+    eprintln!("following: {rate:.2} BPM, worst {worst:.3} beats from the leader");
+    assert!((rate - 98.0).abs() < 2.0, "{rate} BPM");
+    assert!(worst < 0.1, "{worst} beats from the leader");
+    lead.send([0xFC, 0, 0]).unwrap();
+    until(&mut c, 3.0, || {}, |s| !s.playing);
+    // Song position bar 5 (64 sixteenths), then Continue.
+    let spp = 64u16;
+    lead.send([0xF2, (spp & 0x7f) as u8, (spp >> 7) as u8]).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    lead.send([0xFB, 0, 0]).unwrap();
+    until(&mut c, 3.0, || {}, |s| s.playing);
+    let b = c.status().beat;
+    assert!((16.0..17.0).contains(&b), "continued at beat {b}");
+    lead.send([0xFC, 0, 0]).unwrap();
+    until(&mut c, 3.0, || {}, |s| !s.playing);
+    // Clock gone: the status says so.
+    quit.store(true, Ordering::Relaxed);
+    until(&mut c, 3.0, || {}, |s| s.clock_in == "NO CLOCK");
+    c.send(ToEngine::SetClockIn { mode: "off".into() });
+    until(&mut c, 3.0, || {}, |s| s.clock_in.is_empty());
+    c.send(ToEngine::Bye { quit: true });
+}

@@ -15,6 +15,78 @@ use std::sync::Arc;
 pub const MAX_TRACKS: usize = 256;
 pub const MAX_SLOTS: usize = 2048;
 pub const MAX_INPUTS: usize = 32;
+/// `Status::follow`: not following an external clock.
+pub const FOLLOW_OFF: u32 = 0;
+/// Following, but no clock has come for half a second.
+pub const FOLLOW_NONE: u32 = 1;
+/// Clock ticks come, the leader is stopped.
+pub const FOLLOW_READY: u32 = 2;
+/// The leader plays: the transport follows it.
+pub const FOLLOW_RUNNING: u32 = 3;
+/// A clock silent this long counts as gone (ns).
+const CLOCK_GONE_NS: u64 = 500_000_000;
+
+/// The leader's tempo from its last ticks: a straight line through their
+/// times (least squares), which a jitter of a millisecond on each tick
+/// barely moves (a smoothed tick period would wobble by half a BPM).
+pub struct TickFit {
+    t: [u64; TickFit::N],
+    n: usize,
+    w: usize,
+}
+
+impl TickFit {
+    const N: usize = 96;
+
+    pub fn new() -> TickFit {
+        TickFit {
+            t: [0; Self::N],
+            n: 0,
+            w: 0,
+        }
+    }
+
+    pub fn tick(&mut self, t_ns: u64) {
+        let last = self.t[(self.w + Self::N - 1) % Self::N];
+        // A pause (under 12.5 BPM) starts afresh.
+        if self.n > 0 && (t_ns < last || t_ns - last > 200_000_000) {
+            self.n = 0;
+        }
+        self.t[self.w] = t_ns;
+        self.w = (self.w + 1) % Self::N;
+        self.n = (self.n + 1).min(Self::N);
+    }
+
+    /// BPM (24 ticks a beat), 0 before 12 ticks came.
+    pub fn bpm(&self) -> f64 {
+        let n = self.n;
+        if n < 12 {
+            return 0.0;
+        }
+        let first = (self.w + Self::N - n) % Self::N;
+        let t0 = self.t[first];
+        let (mut sx, mut sy, mut sxx, mut sxy) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        for i in 0..n {
+            let x = i as f64;
+            let y = (self.t[(first + i) % Self::N] - t0) as f64;
+            sx += x;
+            sy += y;
+            sxx += x * x;
+            sxy += x * y;
+        }
+        let nf = n as f64;
+        let den = nf * sxx - sx * sx;
+        if den <= 0.0 {
+            return 0.0;
+        }
+        let period = (nf * sxy - sx * sy) / den;
+        if period > 0.0 {
+            60e9 / (24.0 * period)
+        } else {
+            0.0
+        }
+    }
+}
 /// Plugin latency compensated at most (frames).
 pub const MAX_DELAY: usize = 8192;
 
@@ -79,6 +151,11 @@ pub struct Status {
     pub midi_in: AtomicU64,
     /// Frames recording dropped (the disk was too slow).
     pub rec_dropped: AtomicU64,
+    /// MIDI clock in: [`FOLLOW_OFF`], [`FOLLOW_NONE`] (no clock),
+    /// [`FOLLOW_READY`] (ticks, stopped) or [`FOLLOW_RUNNING`].
+    pub follow: AtomicU32,
+    /// The followed clock's tempo (BPM, smoothed; 0: not known yet).
+    pub follow_bpm: AF,
     /// The last block's start: its play position at its CLOCK_MONOTONIC
     /// time (a mirror leader's transport). Read with [`Status::clock`].
     clock_seq: AtomicU64,
@@ -108,6 +185,8 @@ impl Status {
             reduction: AF::default(),
             midi_in: AtomicU64::new(0),
             rec_dropped: AtomicU64::new(0),
+            follow: AtomicU32::new(FOLLOW_OFF),
+            follow_bpm: AF::default(),
             clock_seq: AtomicU64::new(0),
             clock_pos: AtomicI64::new(0),
             clock_ns: AtomicI64::new(0),
@@ -218,6 +297,14 @@ pub enum Cmd {
     Midi([u8; 3]),
     /// What each MIDI input port slot is for: 0 play, 1 controller only.
     PortRoles(Box<[u8; 64]>),
+    /// Follow MIDI clock (on) from the input port slots in `ports` (a bit
+    /// per slot), placing the transport `latency_ns` ahead (what the
+    /// output delays, so the sound lines up with the leader's).
+    Follow {
+        on: bool,
+        ports: u64,
+        latency_ns: u64,
+    },
     /// Latch automation: the parameter of slot (engine index) is held by
     /// a hand and its lane is not read while set.
     Touch(usize, usize, bool),
@@ -309,6 +396,15 @@ pub struct Rt {
     heat_compare: bool,
     preview: Option<Box<niruaudio::preview::Clip>>,
     preview_at: usize,
+    /// MIDI clock in: the leader's position and tempo, which ports it may
+    /// come from, the output delay, and whether the leader started the
+    /// transport (its Stop stops it then).
+    clock_in: niruio::clockin::ClockIn,
+    tick_fit: TickFit,
+    follow: bool,
+    follow_ports: u64,
+    follow_lat: u64,
+    follow_rolling: bool,
 }
 
 /// Stereo buffers of `BLOCK` frames for the device side.
@@ -362,6 +458,12 @@ impl Rt {
             heat_compare: false,
             preview: None,
             preview_at: 0,
+            clock_in: niruio::clockin::ClockIn::new(),
+            tick_fit: TickFit::new(),
+            follow: false,
+            follow_ports: 0,
+            follow_lat: 0,
+            follow_rolling: false,
         }
     }
 
@@ -487,6 +589,24 @@ impl Rt {
                     });
                 }
                 Cmd::PortRoles(r) => self.port_roles = *r,
+                Cmd::Follow {
+                    on,
+                    ports,
+                    latency_ns,
+                } => {
+                    if on != self.follow {
+                        self.clock_in = niruio::clockin::ClockIn::new();
+                        self.tick_fit = TickFit::new();
+                        self.follow_rolling = false;
+                    }
+                    self.follow = on;
+                    self.follow_ports = ports;
+                    self.follow_lat = latency_ns;
+                    if !on {
+                        self.status.follow.store(FOLLOW_OFF, Ordering::Relaxed);
+                        self.status.follow_bpm.set(0.0);
+                    }
+                }
                 Cmd::Touch(s, p, on) => {
                     if on {
                         if !self.touched.contains(&(s, p))
@@ -619,6 +739,7 @@ impl Rt {
             o.fill(0.0);
         }
         self.read_midi();
+        self.follow_clock(n, t0);
         let [o0, o1, o2, o3] = outs;
         let mut done = 0;
         while done < n {
@@ -651,6 +772,87 @@ impl Rt {
         let avail = n as f32 / self.rate * 1e9;
         let load = self.status.load.get();
         self.status.load.set(load + (spent / avail - load) * 0.1);
+    }
+
+    /// A MIDI clock message from a followed port, received at `t_ns`.
+    pub fn clock_message(&mut self, data: [u8; 3], t_ns: u64) {
+        if !self.follow {
+            return;
+        }
+        self.clock_in.message(data, t_ns);
+        if data[0] == 0xF8 {
+            self.tick_fit.tick(t_ns);
+        }
+    }
+
+    /// MIDI clock in: start and stop with the leader and keep the play
+    /// position on its song position (a block of `n` frames starting at
+    /// `t0` ns). Small differences are taken up a few frames a block, a
+    /// large one (a jump on the leader) is a jump here too. In Live the
+    /// parts move the position, so only start, stop and tempo follow.
+    fn follow_clock(&mut self, n: usize, t0: u64) {
+        if !self.follow {
+            return;
+        }
+        let last = self.clock_in.last_ns();
+        let alive = last > 0 && t0.saturating_sub(last) < CLOCK_GONE_NS;
+        let bpm = self.tick_fit.bpm();
+        let state = if !alive {
+            FOLLOW_NONE
+        } else if self.clock_in.running() {
+            FOLLOW_RUNNING
+        } else {
+            FOLLOW_READY
+        };
+        self.status.follow.store(state, Ordering::Relaxed);
+        self.status
+            .follow_bpm
+            .set(if alive { bpm as f32 } else { 0.0 });
+        let Some(p) = self.prog.as_ref() else { return };
+        if p.tempo.free {
+            return;
+        }
+        let fallback = p.tempo.bpm_at(p.tempo.sample_to_beat(self.pos.max(0) as f64));
+        let placed = self
+            .clock_in
+            .block(t0 + self.follow_lat, n, self.rate, fallback);
+        match placed {
+            Some((beats, _)) => {
+                let mut target = p.tempo.beat_to_sample(beats.max(0.0)).round() as i64;
+                if let Some((s, e)) = p.looping.filter(|_| !self.live_mode) {
+                    if e > s && target >= e {
+                        target = s + (target - s) % (e - s);
+                    }
+                }
+                if !self.playing {
+                    self.follow_rolling = true;
+                    if !self.live_mode {
+                        self.jump(target);
+                    }
+                    self.playing = true;
+                    self.flush_notes();
+                    return;
+                }
+                self.follow_rolling = true;
+                if self.live_mode || self.rec.is_some() && !self.rec_started {
+                    return;
+                }
+                let d = target - self.pos;
+                let tol = (self.rate * 0.002) as i64;
+                if d.abs() > (self.rate * 0.05) as i64 {
+                    self.jump(target);
+                } else if d.abs() > tol {
+                    let step = (n as i64 / 64).max(1);
+                    self.pos += d.clamp(-step, step);
+                }
+            }
+            None => {
+                if !self.clock_in.running() && self.follow_rolling {
+                    self.follow_rolling = false;
+                    self.stop();
+                }
+            }
+        }
     }
 
     /// How long the next slice may be: it ends at loop ends, part changes
@@ -687,10 +889,22 @@ impl Rt {
     }
 
     fn read_midi(&mut self) {
-        let Some(m) = self.midi.as_mut() else { return };
+        let Some(mut m) = self.midi.take() else {
+            return;
+        };
         while let Some(e) = m.pop() {
-            self.status.midi_in.fetch_add(1, Ordering::Relaxed);
             let data = [e.data[0], e.data[1], e.data[2]];
+            if matches!(data[0], 0xF8 | 0xFA | 0xFB | 0xFC | 0xF2) {
+                // MIDI clock: the leader's, when it comes from a port
+                // followed; never a note or an event for the control side
+                // (24 ticks a beat).
+                let slot = e.port_index as u32;
+                if slot < 64 && self.follow_ports >> slot & 1 == 1 {
+                    self.clock_message(data, e.time_ns);
+                }
+                continue;
+            }
+            self.status.midi_in.fetch_add(1, Ordering::Relaxed);
             let role = self
                 .port_roles
                 .get(e.port_index as usize)
@@ -712,6 +926,7 @@ impl Rt {
             };
             let _ = self.events.push(ev);
         }
+        self.midi = Some(m);
     }
 
     fn run(

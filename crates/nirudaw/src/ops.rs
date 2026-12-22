@@ -159,6 +159,11 @@ pub enum Op {
     SetTime {
         time: Time,
     },
+    /// The tempo map set by an external MIDI clock being followed (not an
+    /// undo step: the leader keeps setting it).
+    FollowTempo {
+        tempo: Vec<TempoPoint>,
+    },
     SetParts {
         parts: Vec<Part>,
     },
@@ -198,7 +203,7 @@ impl Op {
             Op::SetTrack {
                 field: TrackField::Arm(_) | TrackField::Monitor(_) | TrackField::Height(_),
                 ..
-            }
+            } | Op::FollowTempo { .. }
         )
     }
 
@@ -260,6 +265,7 @@ impl Op {
             Op::DuplicateClips { .. } => "Duplicate".into(),
             Op::SetLane { .. } | Op::RemoveLane { .. } => "Automation".into(),
             Op::SetTime { .. } => "Tempo and meter".into(),
+            Op::FollowTempo { .. } => "Tempo from MIDI clock".into(),
             Op::SetParts { .. } => "Parts".into(),
             Op::SetMarkers { .. } => "Markers".into(),
             Op::SetLoop { .. } => "Loop".into(),
@@ -811,6 +817,12 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
                 return Err("a tempo is needed".into());
             }
             p.time = time.clone();
+        }
+        Op::FollowTempo { tempo } => {
+            if tempo.is_empty() {
+                return Err("a tempo is needed".into());
+            }
+            p.time.tempo = tempo.clone();
         }
         Op::SetParts { parts } => {
             let mut parts = parts.clone();

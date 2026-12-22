@@ -501,8 +501,9 @@ impl VirtualKeys {
     }
 
     /// Send one channel message (note on and off, controller, program
-    /// change, channel pressure, pitch bend, key pressure) to the
-    /// subscribers at once.
+    /// change, channel pressure, pitch bend, key pressure) or a clock
+    /// message (0xF8 tick, 0xFA start, 0xFB continue, 0xFC stop, 0xF2 song
+    /// position) to the subscribers at once.
     pub fn send(&self, msg: [u8; 3]) -> Result<(), String> {
         let ch = msg[0] & 0x0F;
         let (type_, d, param, value): (u8, [u8; 3], u32, i32) = match msg[0] & 0xF0 {
@@ -518,6 +519,19 @@ impl VirtualKeys {
                 0,
                 ((msg[2] as i32) << 7 | msg[1] as i32) - 8192,
             ),
+            0xF0 => match msg[0] {
+                0xF2 => (
+                    EV_SONGPOS,
+                    [0, 0, 0],
+                    0,
+                    (msg[2] as i32 & 0x7F) << 7 | msg[1] as i32 & 0x7F,
+                ),
+                0xF8 => (EV_CLOCK, [0, 0, 0], 0, 0),
+                0xFA => (EV_START, [0, 0, 0], 0, 0),
+                0xFB => (EV_CONTINUE, [0, 0, 0], 0, 0),
+                0xFC => (EV_STOP, [0, 0, 0], 0, 0),
+                _ => return Err("not a channel or clock message".into()),
+            },
             _ => return Err("not a channel message".into()),
         };
         let mut e = SeqEvent {
@@ -530,7 +544,7 @@ impl VirtualKeys {
         e.data[..3].copy_from_slice(&d);
         if matches!(
             type_,
-            EV_CONTROLLER | EV_PITCHBEND | EV_CHANPRESS | EV_PGMCHANGE
+            EV_CONTROLLER | EV_PITCHBEND | EV_CHANPRESS | EV_PGMCHANGE | EV_SONGPOS
         ) {
             e.data[4..8].copy_from_slice(&param.to_ne_bytes());
             e.data[8..12].copy_from_slice(&value.to_ne_bytes());
@@ -1291,7 +1305,17 @@ mod tests {
         assert_eq!(bytes[1], &[0xB2, 74, 12][..]);
         assert_eq!(bytes[2], &[0xE2, 0, 0x40][..]);
         assert_eq!(bytes[3][0] & 0xF0, 0x80);
-        assert!(keys.send([0xF8, 0, 0]).is_err());
+        // Clock: a drum machine or sampler leading (NIRUDAW's clock in).
+        for m in [[0xFA, 0, 0], [0xF8, 0, 0], [0xFC, 0, 0], [0xF2, 8, 1], [0xFB, 0, 0]] {
+            keys.send(m).unwrap();
+        }
+        let ev = collect(&mut reader, 5);
+        let got: Vec<[u8; 3]> = ev.iter().map(|e| e.data).collect();
+        assert_eq!(
+            got,
+            vec![[0xFA, 0, 0], [0xF8, 0, 0], [0xFC, 0, 0], [0xF2, 8, 1], [0xFB, 0, 0]]
+        );
+        assert!(keys.send([0xF0, 0, 0]).is_err());
     }
 
     fn collect(r: &mut MidiReader, n: usize) -> Vec<MidiEvent> {

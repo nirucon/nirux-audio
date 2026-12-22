@@ -37,6 +37,8 @@ pub struct EngineState {
     /// The hardware MIDI outputs for clock, the one chosen ("" = all)
     /// and the clock mode (None: not asked).
     pub clock_ports: Option<(Vec<String>, String, String)>,
+    /// MIDI clock in: (the MIDI inputs, the port filter, "off"/"follow").
+    pub clock_in: Option<(Vec<String>, String, String)>,
     /// A project arrived (whole) since the UI last looked.
     pub new_project: bool,
     /// A counter that grows with every message.
@@ -83,6 +85,7 @@ impl Default for EngineState {
             media: Vec::new(),
             peers: None,
             clock_ports: None,
+            clock_in: None,
             new_project: false,
             counter: 0,
             rec: Default::default(),
@@ -243,8 +246,12 @@ impl EngineState {
                 list,
                 current,
                 mode,
+                inputs,
+                in_current,
+                in_mode,
             } => {
                 self.clock_ports = Some((list, current, mode));
+                self.clock_in = Some((inputs, in_current, in_mode));
                 ch.other = true;
             }
         }

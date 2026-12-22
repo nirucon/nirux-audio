@@ -70,6 +70,8 @@ enum Hit {
     Peer(usize),
     ClockMode(&'static str),
     ClockPort,
+    ClockInMode(&'static str),
+    ClockInPort,
     TimeMode(TimeMode),
     ClickOut(ClickOut),
     LoopTakes,
@@ -1407,6 +1409,37 @@ impl Panels {
                     &port_label,
                     false,
                     Hit::ClockPort,
+                );
+                y += 36.0;
+                // MIDI clock in: follow a drum machine or sampler.
+                Self::section(c, b.x, y, pal, "MIDI clock in: follow an MPC or drum machine");
+                y += 16.0;
+                let (imode, iport) = match &st.clock_in {
+                    Some((_, cur, mode)) => (mode.as_str(), cur.as_str()),
+                    None => ("off", ""),
+                };
+                for (k, (m, l)) in [("off", "OFF"), ("follow", "FOLLOW")].iter().enumerate() {
+                    self.btn(
+                        c,
+                        R::new(b.x + k as f32 * 82.0, y, 76.0, 24.0),
+                        pal,
+                        l,
+                        imode == *m,
+                        Hit::ClockInMode(m),
+                    );
+                }
+                let from = if iport.is_empty() {
+                    "FROM: ANY HARDWARE INPUT".to_string()
+                } else {
+                    format!("FROM: {}", iport.to_uppercase())
+                };
+                self.btn(
+                    c,
+                    R::new(b.x + 170.0, y, (b.w - 170.0).clamp(120.0, 300.0), 24.0),
+                    pal,
+                    &from,
+                    false,
+                    Hit::ClockInPort,
                 );
                 y += 36.0;
                 Self::section(c, b.x, y, pal, "AKAI MPK mini 3: the pads in the Live view");
@@ -3561,6 +3594,23 @@ impl Panels {
             ),
             Hit::ClockMode(m) => {
                 send(out, ToEngine::SetClock { mode: m.into() });
+                send(out, ToEngine::ClockPorts);
+            }
+            Hit::ClockInMode(m) => {
+                send(out, ToEngine::SetClockIn { mode: m.into() });
+                send(out, ToEngine::ClockPorts);
+            }
+            Hit::ClockInPort => {
+                // Any hardware input first, then each input in turn.
+                let (list, cur) = match &st.clock_in {
+                    Some((l, c, _)) => (l.clone(), c.clone()),
+                    None => (Vec::new(), String::new()),
+                };
+                let mut all = vec![String::new()];
+                all.extend(list);
+                let i = all.iter().position(|p| *p == cur).unwrap_or(0);
+                let next = all[(i + 1) % all.len()].clone();
+                send(out, ToEngine::SetClockInPort { port: next });
                 send(out, ToEngine::ClockPorts);
             }
             Hit::ClockPort => {
