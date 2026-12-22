@@ -136,6 +136,30 @@ pub struct ProjectInfo {
     pub autosave: bool,
 }
 
+/// A version of the open project (`versions/`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VersionInfo {
+    /// The file name in versions/.
+    pub file: String,
+    /// Seconds since the epoch.
+    pub modified: u64,
+    pub bytes: u64,
+    /// Tracks in it (None: unreadable).
+    pub tracks: Option<u32>,
+    /// Written by a save (else by the autosave).
+    pub saved: bool,
+}
+
+/// A track template (`ToEngine::Templates`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TemplateInfo {
+    pub name: String,
+    /// What it holds ("NIRUSAMPLE, NIRUSTRIP").
+    pub desc: String,
+    /// Shipped with NIRUDAW (it cannot be deleted).
+    pub builtin: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Template {
@@ -285,6 +309,37 @@ pub enum ToEngine {
         mode: AutoMode,
     },
     Save,
+    /// The versions of the open project (`FromEngine::Versions`).
+    Versions,
+    /// Bring back a version (an undo step; the project as it is now is
+    /// kept as a version first).
+    RestoreVersion {
+        file: String,
+    },
+    /// The undo history (`FromEngine::History`).
+    History,
+    /// Undo (negative) or redo (positive) this many steps at once.
+    UndoSteps {
+        steps: i32,
+    },
+    /// The track templates (`FromEngine::Templates`).
+    Templates,
+    /// Keep track `track` as template `name` (its instrument, effects,
+    /// colour, height, volume and pan).
+    SaveTemplate {
+        track: u32,
+        name: String,
+    },
+    /// A new track from template `name` (one undo step).
+    AddFromTemplate {
+        name: String,
+        #[serde(default)]
+        track_name: String,
+    },
+    /// Delete the user's template `name`.
+    DeleteTemplate {
+        name: String,
+    },
     SaveAs {
         name: String,
     },
@@ -443,6 +498,20 @@ pub enum FromEngine {
     },
     Projects {
         list: Vec<ProjectInfo>,
+    },
+    Versions {
+        list: Vec<VersionInfo>,
+        /// The engine's clock (seconds since the epoch) for "20 min ago".
+        now: u64,
+    },
+    /// The undo steps (oldest first, the last 50) and the redo steps (the
+    /// next one first).
+    History {
+        undo: Vec<String>,
+        redo: Vec<String>,
+    },
+    Templates {
+        list: Vec<TemplateInfo>,
     },
     Progress {
         what: String,

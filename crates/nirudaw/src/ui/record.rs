@@ -179,6 +179,10 @@ enum MenuAct {
     Lane(Target),
     /// A new MIDI clip (start, length in beats).
     NewClip(f64, f64),
+    /// Keep the track as a template (named as the track).
+    SaveTemplate,
+    /// Rename the track.
+    RenameTrack,
 }
 
 #[derive(Default)]
@@ -2595,6 +2599,21 @@ impl RecordView {
                 if let Some(i) = menu.hover {
                     if let Some((_, MenuAct::NewClip(start, len))) = menu.items.get(i) {
                         new_clip(menu.track, *start, *len, out);
+                    } else if let Some((_, MenuAct::SaveTemplate)) = menu.items.get(i) {
+                        if let Some(t) = ctx.project.track(menu.track) {
+                            out.push(Action::Send(ToEngine::SaveTemplate {
+                                track: t.id,
+                                name: t.name.clone(),
+                            }));
+                        }
+                    } else if let Some((_, MenuAct::RenameTrack)) = menu.items.get(i) {
+                        if let Some(t) = ctx.project.track(menu.track) {
+                            self.rename = Some((
+                                Rename::Track(t.id),
+                                TextEdit::new(&t.name).with_max_len(32),
+                                R::default(),
+                            ));
+                        }
                     } else if let Some((_, MenuAct::Lane(tg))) = menu.items.get(i) {
                         let v = match tg {
                             Target::Volume | Target::Send(_) => 0.0,
@@ -3148,6 +3167,23 @@ impl RecordView {
                         TextEdit::new(&t.name).with_max_len(32),
                         R::default(),
                     ));
+                    out.push(Action::Redraw);
+                } else if button == 3 {
+                    // Right click: the track's menu.
+                    out.push(Action::SelectTrack(Some(id)));
+                    let items = vec![
+                        ("SAVE AS TEMPLATE".to_string(), MenuAct::SaveTemplate),
+                        ("RENAME".to_string(), MenuAct::RenameTrack),
+                    ];
+                    let r = self.last_r.get();
+                    let h = items.len() as f32 * 20.0 + 8.0;
+                    self.menu = Some(Menu {
+                        track: id,
+                        items,
+                        at: R::new(x.min(r.right() - 200.0), y.min(r.bottom() - h), 190.0, h),
+                        scroll: 0,
+                        hover: None,
+                    });
                     out.push(Action::Redraw);
                 } else {
                     out.push(Action::SelectTrack(Some(id)));

@@ -264,6 +264,123 @@ impl Op {
     }
 }
 
+impl Op {
+    /// `describe` with the names from the project the Op applies to: the
+    /// track, the plugin, how many notes or clips ("Volume SYNTH", "Edit
+    /// 3 notes in SYNTH T2", "Move 2 clips").
+    pub fn describe_in(&self, p: &Project) -> String {
+        let tname = |id: u32| p.track(id).map(|t| t.name.clone()).unwrap_or_default();
+        let slot = |id: u32| {
+            let pl = p
+                .slot(id)
+                .and_then(|s| crate::plugins::find(&s.plugin))
+                .map(|e| e.name.to_string())
+                .unwrap_or_default();
+            let t = p.slot_track(id).map(|t| t.name.clone()).unwrap_or_default();
+            if t.is_empty() {
+                pl
+            } else {
+                format!("{pl} on {t}")
+            }
+        };
+        let join = |a: String, b: String| {
+            if b.is_empty() {
+                a
+            } else {
+                format!("{a} {b}")
+            }
+        };
+        let n = |k: usize, one: &str, many: &str| {
+            if k == 1 {
+                format!("1 {one}")
+            } else {
+                format!("{k} {many}")
+            }
+        };
+        match self {
+            Op::AddTrack { name, .. } => join("Add track".into(), name.clone()),
+            Op::RemoveTrack { id } => join("Delete track".into(), tname(*id)),
+            Op::MoveTrack { id, .. } => join("Move track".into(), tname(*id)),
+            Op::SetTrack { id, field } => match field {
+                TrackField::Name(n) => format!("Rename {} to {n}", tname(*id)),
+                _ => join(self.describe(), tname(*id)),
+            },
+            Op::AddSlot { track, plugin, .. } => {
+                let pl = crate::plugins::find(plugin)
+                    .map(|e| e.name.to_string())
+                    .unwrap_or_else(|| plugin.to_uppercase());
+                let t = if *track == 0 {
+                    "MASTER".to_string()
+                } else {
+                    tname(*track)
+                };
+                format!("Add {pl} to {t}")
+            }
+            Op::RemoveSlot { id } => join("Remove".into(), slot(*id)),
+            Op::MoveSlot { id, .. } => join("Move".into(), slot(*id)),
+            Op::SetSlotState { id, .. } => join("Settings of".into(), slot(*id)),
+            Op::SetPreset { id, name, .. } => format!("Preset {name} ({})", slot(*id)),
+            Op::BypassSlot { id, on } => {
+                join(if *on { "Bypass" } else { "Wake" }.into(), slot(*id))
+            }
+            Op::AddSend { track, .. }
+            | Op::SetSend { track, .. }
+            | Op::RemoveSend { track, .. } => join("Send".into(), tname(*track)),
+            Op::AddClip { track, .. } => join("New clip on".into(), tname(*track)),
+            Op::RemoveClips { ids } => format!("Delete {}", n(ids.len(), "clip", "clips")),
+            Op::MoveClips { ids, .. } => format!("Move {}", n(ids.len(), "clip", "clips")),
+            Op::SplitClips { ids, .. } => format!("Split {}", n(ids.len(), "clip", "clips")),
+            Op::JoinClips { ids } => format!("Join {}", n(ids.len(), "clip", "clips")),
+            Op::DuplicateClips { ids } => {
+                format!("Duplicate {}", n(ids.len(), "clip", "clips"))
+            }
+            Op::SetClip { clip } => {
+                let old = p.find_clip(clip.id).map(|(_, c)| c.as_ref().clone());
+                let name = if clip.name.is_empty() {
+                    old.as_ref().map(|c| c.name.clone()).unwrap_or_default()
+                } else {
+                    clip.name.clone()
+                };
+                match (clip.midi(), old.as_ref().and_then(|c| c.midi())) {
+                    (Some(new), Some(was)) => {
+                        let changed = new
+                            .notes
+                            .iter()
+                            .filter(|x| !was.notes.contains(x))
+                            .count()
+                            .max(was.notes.iter().filter(|x| !new.notes.contains(x)).count());
+                        if changed > 0 {
+                            format!("Edit {} in {name}", n(changed, "note", "notes"))
+                        } else {
+                            join("Edit clip".into(), name)
+                        }
+                    }
+                    _ => join("Edit clip".into(), name),
+                }
+            }
+            Op::SetLane { track, .. } | Op::RemoveLane { track, .. } => {
+                join("Automation".into(), tname(*track))
+            }
+            Op::Batch { ops } => match ops.first() {
+                Some(o) if ops.len() == 1 => o.describe_in(p),
+                Some(o) => {
+                    let d = o.describe_in(p);
+                    if ops
+                        .iter()
+                        .all(|x| std::mem::discriminant(x) == std::mem::discriminant(o))
+                    {
+                        format!("{d} (+{})", ops.len() - 1)
+                    } else {
+                        d
+                    }
+                }
+                None => String::new(),
+            },
+            _ => self.describe(),
+        }
+    }
+}
+
 fn track_mut(p: &mut Project, id: u32) -> Result<&mut Track, String> {
     p.track_mut(id).ok_or_else(|| format!("no track {id}"))
 }
@@ -882,7 +999,8 @@ impl History {
                 last.3 = now;
             }
         } else {
-            self.undo.push((before, op.describe(), key, now));
+            let what = op.describe_in(&before);
+            self.undo.push((before, what, key, now));
             if self.undo.len() > self.limit {
                 self.undo.remove(0);
             }
@@ -913,6 +1031,32 @@ impl History {
 
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
+    }
+
+    /// The last `n` undo steps (oldest first) and the redo steps (the
+    /// next one first).
+    pub fn names(&self, n: usize) -> (Vec<String>, Vec<String>) {
+        let from = self.undo.len().saturating_sub(n);
+        (
+            self.undo[from..].iter().map(|u| u.1.clone()).collect(),
+            self.redo
+                .iter()
+                .rev()
+                .take(n)
+                .map(|r| r.1.clone())
+                .collect(),
+        )
+    }
+
+    /// Replace the whole project as one undo step (a version restored).
+    pub fn replace(&mut self, p: &mut Project, new: Project, what: &str) {
+        let before = std::mem::replace(p, new);
+        self.undo
+            .push((before, what.to_string(), None, std::time::Instant::now()));
+        if self.undo.len() > self.limit {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
     }
 
     /// Break merging: the next Op is a step of its own.
@@ -1308,6 +1452,53 @@ mod tests {
         assert!(matches!(l.data, ClipData::Audio { frames: 24000, .. }));
         assert!(matches!(r.data, ClipData::Audio { frames: 72000, .. }));
         assert_eq!(r.audio().unwrap().src, 24010);
+    }
+
+    #[test]
+    fn history_names_the_steps_and_jumps() {
+        let mut p = Project::new("t");
+        let mut h = History::default();
+        h.apply(
+            &mut p,
+            &Op::AddTrack {
+                kind: TrackKind::Instrument,
+                name: "SYNTH".into(),
+                plugin: Some("nirusynth".into()),
+                index: None,
+            },
+        )
+        .unwrap();
+        let id = p.tracks[0].id;
+        h.apply(
+            &mut p,
+            &Op::SetTrack {
+                id,
+                field: TrackField::Volume(-3.0),
+            },
+        )
+        .unwrap();
+        h.seal();
+        let slot = p.tracks[0].instrument.as_ref().unwrap().id;
+        h.apply(
+            &mut p,
+            &Op::SetPreset {
+                id: slot,
+                name: "Init".into(),
+                state: String::new(),
+            },
+        )
+        .unwrap();
+        let (undo, redo) = h.names(50);
+        assert_eq!(undo[0], "Add track SYNTH");
+        assert_eq!(undo[1], "Volume SYNTH");
+        assert!(undo[2].starts_with("Preset Init (NIRUSYNTH"), "{}", undo[2]);
+        assert!(redo.is_empty());
+        h.undo(&mut p);
+        h.undo(&mut p);
+        let (undo, redo) = h.names(50);
+        assert_eq!(undo, vec!["Add track SYNTH".to_string()]);
+        assert_eq!(redo[0], "Volume SYNTH", "the next redo first");
+        assert_eq!(h.names(1).1.len(), 1);
     }
 
     #[test]

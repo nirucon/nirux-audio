@@ -467,6 +467,8 @@ pub struct Engine {
     dirty: bool,
     changed_at: Option<Instant>,
     autosaved: u64,
+    /// When the last autosave version was written (versions/auto-*).
+    versioned: Option<Instant>,
     host: Host,
     audio: Audio,
     profiles: Profiles,
@@ -561,6 +563,7 @@ impl Engine {
             dirty: false,
             changed_at: None,
             autosaved: 0,
+            versioned: None,
             host,
             audio,
             profiles: Profiles::load(),
@@ -958,6 +961,100 @@ impl Engine {
                 false
             }
         }
+    }
+
+    /// Undo (negative) or redo (positive) several steps: one project
+    /// message, one line.
+    fn undo_steps(&mut self, client: u64, steps: i32) {
+        let mut done = 0;
+        let mut last = String::new();
+        for _ in 0..steps.unsigned_abs().min(500) {
+            let w = if steps > 0 {
+                self.history.redo(&mut self.project)
+            } else {
+                self.history.undo(&mut self.project)
+            };
+            match w {
+                Some(w) => {
+                    done += 1;
+                    last = w;
+                }
+                None => break,
+            }
+        }
+        if done > 0 {
+            self.touch();
+            self.host.sync(&self.project, &self.dir);
+            self.need_sync = false;
+            self.send_input_track();
+            self.send_project();
+            let verb = if steps > 0 { "Redid" } else { "Undid" };
+            let at = self
+                .history
+                .names(1)
+                .0
+                .pop()
+                .unwrap_or_else(|| "as opened".into());
+            self.message(
+                &if done == 1 {
+                    format!("{verb}: {last}")
+                } else {
+                    format!("{verb} {done} steps, now after: {at}")
+                },
+                false,
+            );
+        }
+        let (undo, redo) = self.history.names(50);
+        self.reply(client, &FromEngine::History { undo, redo });
+    }
+
+    /// Bring back a version of this project as one undo step; the project
+    /// as it is now is written as a version first, so nothing is lost.
+    fn restore_version(&mut self, client: u64, file: &str) {
+        let p = match project::load_version(&self.dir, file) {
+            Ok(p) => p,
+            Err(e) => {
+                self.message(&format!("Restore: {e}"), true);
+                return;
+            }
+        };
+        self.flush_states();
+        if let Ok(text) = serde_json::to_vec(&self.project) {
+            if let Err(e) = project::write_version(&self.dir, &text, project::now_secs()) {
+                self.message(
+                    &format!("Restore: could not keep the project first: {e}"),
+                    true,
+                );
+                return;
+            }
+        }
+        if self.rec.is_some() {
+            self.stop();
+        }
+        let when = project::versions(&self.dir)
+            .into_iter()
+            .find(|v| v.file == file)
+            .map(|v| project::ago(project::now_secs().saturating_sub(v.modified)))
+            .unwrap_or_default();
+        self.history.replace(
+            &mut self.project,
+            p,
+            &format!("Restore the version from {when}"),
+        );
+        self.touch();
+        self.host.sync(&self.project, &self.dir);
+        self.need_sync = false;
+        self.send_input_track();
+        self.send_project();
+        self.message(
+            &format!("Restored the version from {when} (Ctrl+Z goes back)"),
+            false,
+        );
+        let m = FromEngine::Versions {
+            list: project::versions(&self.dir),
+            now: project::now_secs(),
+        };
+        self.reply(client, &m);
     }
 
     fn undo(&mut self, redo: bool) {
@@ -2689,6 +2786,71 @@ impl Engine {
             }
             ToEngine::AutoMode { mode } => self.set_auto_mode(mode),
             ToEngine::Save => self.save(),
+            ToEngine::Versions => {
+                let m = FromEngine::Versions {
+                    list: project::versions(&self.dir),
+                    now: project::now_secs(),
+                };
+                self.reply(client, &m);
+            }
+            ToEngine::RestoreVersion { file } => self.restore_version(client, &file),
+            ToEngine::History => {
+                let (undo, redo) = self.history.names(50);
+                self.reply(client, &FromEngine::History { undo, redo });
+            }
+            ToEngine::UndoSteps { steps } => self.undo_steps(client, steps),
+            ToEngine::Templates => {
+                let m = FromEngine::Templates {
+                    list: crate::templates::list(),
+                };
+                self.reply(client, &m);
+            }
+            ToEngine::SaveTemplate { track, name } => {
+                self.flush_states();
+                let r = match self.project.track(track) {
+                    Some(t) => {
+                        crate::templates::save(&crate::templates::TrackTemplate::of(t, &name))
+                    }
+                    None => Err("no such track".into()),
+                };
+                match r {
+                    Ok(_) => self.message(
+                        &format!("Template {} kept (New track > TEMPLATE)", name.trim()),
+                        false,
+                    ),
+                    Err(e) => self.message(&format!("Template: {e}"), true),
+                }
+                let m = FromEngine::Templates {
+                    list: crate::templates::list(),
+                };
+                self.reply(client, &m);
+            }
+            ToEngine::AddFromTemplate { name, track_name } => {
+                let op = crate::templates::find(&name)
+                    .ok_or_else(|| format!("no template {name}"))
+                    .and_then(|t| {
+                        t.ops(&self.project, &track_name)
+                            .ok_or_else(|| format!("template {name}: a plugin is missing"))
+                    });
+                match op {
+                    Ok(op) => {
+                        if self.apply(op, Some(client)) {
+                            self.message(&format!("Track from template {name}"), false);
+                        }
+                    }
+                    Err(e) => self.message(&e, true),
+                }
+            }
+            ToEngine::DeleteTemplate { name } => {
+                match crate::templates::delete(&name) {
+                    Ok(()) => self.message(&format!("Template {name} deleted"), false),
+                    Err(e) => self.message(&e, true),
+                }
+                let m = FromEngine::Templates {
+                    list: crate::templates::list(),
+                };
+                self.reply(client, &m);
+            }
             ToEngine::SaveAs { name } => {
                 self.flush_states();
                 match project::save_as(&self.dir, &self.project, &name) {
@@ -3484,6 +3646,17 @@ impl Engine {
                     Ok(()) => {
                         self.autosaved = self.version;
                         self.changed_at = Some(Instant::now());
+                        // A browsable version, at most one per two minutes.
+                        let every = env_secs("NIRUDAW_VERSION_SECS", project::VERSION_EVERY_S);
+                        if self.versioned.is_none_or(|t| t.elapsed() >= every) {
+                            if let Ok(text) = serde_json::to_vec(&self.project) {
+                                match project::write_version(&self.dir, &text, project::now_secs())
+                                {
+                                    Ok(_) => self.versioned = Some(Instant::now()),
+                                    Err(e) => self.message(&format!("Version: {e}"), true),
+                                }
+                            }
+                        }
                     }
                     Err(e) => self.message(&format!("Autosave: {e}"), true),
                 }

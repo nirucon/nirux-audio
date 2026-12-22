@@ -56,6 +56,10 @@ pub enum PanelKind {
     Chain {
         track: u32,
     },
+    /// The project's autosave and saved versions (restore one).
+    Versions,
+    /// The undo history: jump to a step.
+    History,
 }
 
 /// What a view of this package asks the frame for (beyond `Action`).
@@ -688,6 +692,10 @@ impl App {
         }
         if ch.project {
             self.open_new_clip();
+            // An open undo history follows the project.
+            if matches!(self.panels.kind(), Some(PanelKind::History)) {
+                self.conn.send(&ToEngine::History);
+            }
         }
         // Keys a controller pressed (MIDI learned for a key).
         for id in std::mem::take(&mut self.conn.st.keys_in) {
@@ -1334,6 +1342,8 @@ impl App {
                 r.on = !r.on;
                 self.op(Op::SetLoop { range: r });
             }
+            (_, Some('z')) if k.ctrl && k.alt => self.open_panel(PanelKind::History),
+            (_, Some('o')) if k.ctrl && k.alt => self.open_panel(PanelKind::Versions),
             (_, Some('z')) if k.ctrl && k.shift => self.conn.send(&ToEngine::Redo),
             (_, Some('z')) if k.ctrl => self.conn.send(&ToEngine::Undo),
             (_, Some('y')) if k.ctrl => self.conn.send(&ToEngine::Redo),
@@ -1727,6 +1737,8 @@ impl App {
             ),
             TopHit::Project => self.open_panel(PanelKind::Project),
             TopHit::Gear => self.open_panel(PanelKind::Settings),
+            // Right click: the undo history.
+            TopHit::Undo | TopHit::Redo if button == 3 => self.open_panel(PanelKind::History),
             TopHit::Undo => self.conn.send(&ToEngine::Undo),
             TopHit::Redo => self.conn.send(&ToEngine::Redo),
         }

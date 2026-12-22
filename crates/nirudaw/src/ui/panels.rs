@@ -112,6 +112,14 @@ enum Hit {
     AddFx,
     Render(bool),
     Unfreeze,
+    /// Versions: restore row k.
+    Restore(usize),
+    /// History: undo (negative) or redo this many steps.
+    Steps(i32),
+    /// New track > TEMPLATE: delete the user's template k.
+    DeleteTemplate(usize),
+    /// Project panel: open the versions.
+    ShowVersions,
 }
 
 pub struct Panels {
@@ -440,6 +448,9 @@ impl Panels {
         }
         let ask = match kind {
             PanelKind::Project => vec![ToEngine::ListProjects],
+            PanelKind::Versions => vec![ToEngine::Versions],
+            PanelKind::History => vec![ToEngine::History],
+            PanelKind::NewTrack => vec![ToEngine::Templates],
             PanelKind::Devices => vec![ToEngine::Devices],
             PanelKind::Settings => vec![ToEngine::Devices, ToEngine::ClockPorts],
             _ => Vec::new(),
@@ -549,6 +560,8 @@ impl Panels {
             PanelKind::Picker { .. } => "EFFECT",
             PanelKind::Presets { .. } => "PRESETS",
             PanelKind::Chain { .. } => "PLUGINS",
+            PanelKind::Versions => "VERSIONS",
+            PanelKind::History => "UNDO HISTORY",
         };
         c.retro_dots(r.x + 16.0, r.y + 14.0, 1.6, 1.0, pal.text, None, title);
         for (k, a) in [1.0f32, 0.7, 0.45].iter().enumerate() {
@@ -569,10 +582,198 @@ impl Panels {
             PanelKind::Devices => self.draw_devices(c, body, st, pal),
             PanelKind::Settings => self.draw_settings(c, body, st, ctx),
             PanelKind::Export => self.draw_export(c, body, st, ctx),
-            PanelKind::NewTrack => self.draw_new_track(c, body, pal),
+            PanelKind::NewTrack => self.draw_new_track(c, body, st, pal),
             PanelKind::Picker { instrument, .. } => self.draw_picker(c, body, instrument, pal),
             PanelKind::Presets { slot, plugin } => self.draw_presets(c, body, slot, &plugin, ctx),
             PanelKind::Chain { track } => self.draw_chain(c, body, track, ctx),
+            PanelKind::Versions => self.draw_versions(c, body, st, pal),
+            PanelKind::History => self.draw_history(c, body, st, pal),
+        }
+    }
+
+    /// The versions of the open project, newest first, with RESTORE.
+    fn draw_versions(&mut self, c: &mut Canvas, b: R, st: &EngineState, pal: &Palette) {
+        let mut y = b.y;
+        for line in [
+            "Every save and, while you work, a copy at most every two minutes.",
+            "RESTORE brings one back as an undo step; the project as it is now",
+            "is kept as a version first. Older ones are thinned out: all of the",
+            "last hour, one an hour for a day, one a day for two weeks.",
+        ] {
+            c.text(Face::Sans, 9.5, b.x, y, Align::Left, pal.label, 1.0, line);
+            y += 14.0;
+        }
+        y += 8.0;
+        let list = R::new(b.x, y, b.w, b.bottom() - y);
+        w::well(c, list, pal);
+        let Some((vs, now)) = st.versions.as_ref() else {
+            c.text(
+                Face::Sans,
+                10.0,
+                list.x + 10.0,
+                list.y + 10.0,
+                Align::Left,
+                pal.label,
+                1.0,
+                "Reading ...",
+            );
+            return;
+        };
+        if vs.is_empty() {
+            c.text(
+                Face::Sans,
+                10.0,
+                list.x + 10.0,
+                list.y + 10.0,
+                Align::Left,
+                pal.label,
+                1.0,
+                "No versions yet: they come with saving and autosaving.",
+            );
+            return;
+        }
+        let rh = 34.0;
+        let rows = ((list.h - 8.0) / rh).floor().max(1.0) as usize;
+        self.sel = self.sel.min(vs.len() - 1);
+        if self.sel >= self.scroll + rows {
+            self.scroll = self.sel + 1 - rows;
+        } else if self.sel < self.scroll {
+            self.scroll = self.sel;
+        }
+        for (k, v) in vs.iter().enumerate().skip(self.scroll).take(rows) {
+            let rr = R::new(
+                list.x + 4.0,
+                list.y + 4.0 + (k - self.scroll) as f32 * rh,
+                list.w - 8.0,
+                rh - 2.0,
+            );
+            if k == self.sel {
+                c.rrect(rr, 3.0, pal.accent, 0.18);
+            }
+            let tracks = match v.tracks {
+                Some(1) => "1 track".to_string(),
+                Some(n) => format!("{n} tracks"),
+                None => "unreadable".to_string(),
+            };
+            let when = crate::project::ago(now.saturating_sub(v.modified));
+            w::text_in(
+                c,
+                R::new(rr.x + 8.0, rr.y + 2.0, rr.w - 112.0, 16.0),
+                Face::Sans,
+                11.0,
+                Align::Left,
+                if k == self.sel { pal.accent } else { pal.text },
+                1.0,
+                &format!("{when}, {tracks}"),
+            );
+            let kind = if v.saved { "SAVED" } else { "AUTOSAVE" };
+            w::text_in(
+                c,
+                R::new(rr.x + 8.0, rr.y + 19.0, rr.w - 112.0, 12.0),
+                Face::Mono,
+                8.0,
+                Align::Left,
+                pal.label,
+                1.0,
+                &format!("{kind}  {}  {} KB", v.file, v.bytes.div_ceil(1024)),
+            );
+            self.hit(R::new(rr.x, rr.y, rr.w - 100.0, rr.h), Hit::Pick(k));
+            let br = R::new(rr.right() - 92.0, rr.y + 5.0, 88.0, 22.0);
+            self.btn(c, br, pal, "RESTORE", k == self.sel, Hit::Restore(k));
+        }
+        if vs.len() > rows {
+            let kf = rows as f32 / vs.len() as f32;
+            let th = (list.h - 8.0) * kf;
+            let ty =
+                list.y + 4.0 + (list.h - 8.0 - th) * self.scroll as f32 / (vs.len() - rows) as f32;
+            c.rrect(R::new(list.right() - 3.0, ty, 2.0, th), 1.0, pal.label, 0.7);
+        }
+    }
+
+    /// The undo history: the steps done (oldest at the top), the point
+    /// where the project is now, then the steps that can be redone.
+    fn draw_history(&mut self, c: &mut Canvas, b: R, st: &EngineState, pal: &Palette) {
+        let mut y = b.y;
+        c.text(
+            Face::Sans,
+            9.5,
+            b.x,
+            y,
+            Align::Left,
+            pal.label,
+            1.0,
+            "Click a step to go back (or forward) to just after it.",
+        );
+        y += 14.0;
+        c.text(
+            Face::Sans,
+            9.5,
+            b.x,
+            y,
+            Align::Left,
+            pal.label,
+            1.0,
+            "Up/Down and Enter too; Ctrl+Z and Ctrl+Shift+Z still work.",
+        );
+        y += 22.0;
+        let list = R::new(b.x, y, b.w, b.bottom() - y);
+        w::well(c, list, pal);
+        let Some((undo, redo)) = st.history.as_ref() else {
+            return;
+        };
+        // Rows: "the start", every undo step, then the redo steps.
+        let n = undo.len() + 1 + redo.len();
+        let cur = undo.len();
+        let rh = 24.0;
+        let rows = ((list.h - 8.0) / rh).floor().max(1.0) as usize;
+        self.sel = self.sel.min(n - 1);
+        if self.sel >= self.scroll + rows {
+            self.scroll = self.sel + 1 - rows;
+        } else if self.sel < self.scroll {
+            self.scroll = self.sel;
+        }
+        for k in (0..n).skip(self.scroll).take(rows) {
+            let rr = R::new(
+                list.x + 4.0,
+                list.y + 4.0 + (k - self.scroll) as f32 * rh,
+                list.w - 8.0,
+                rh - 2.0,
+            );
+            let (label, done) = if k == 0 {
+                ("(as opened)".to_string(), true)
+            } else if k <= undo.len() {
+                (undo[k - 1].clone(), true)
+            } else {
+                (redo[k - 1 - undo.len()].clone(), false)
+            };
+            if k == self.sel {
+                c.rrect(rr, 3.0, pal.accent, 0.18);
+            }
+            if k == cur {
+                c.rrect(R::new(rr.x, rr.y, 3.0, rr.h), 1.5, pal.accent, 1.0);
+                w::lamp(c, rr.right() - 12.0, rr.cy(), 3.0, pal, true);
+            }
+            c.text(
+                Face::Mono,
+                8.0,
+                rr.x + 10.0,
+                rr.y + 6.0,
+                Align::Left,
+                pal.label,
+                1.0,
+                &format!("{k:>2}"),
+            );
+            w::text_in(
+                c,
+                R::new(rr.x + 34.0, rr.y + 4.0, rr.w - 60.0, 15.0),
+                Face::Sans,
+                10.5,
+                Align::Left,
+                if k == cur { pal.accent } else { pal.text },
+                if done { 1.0 } else { 0.45 },
+                &label,
+            );
+            self.hit(rr, Hit::Steps(k as i32 - cur as i32));
         }
     }
 
@@ -677,7 +878,15 @@ impl Panels {
         );
         y += 24.0;
         Self::section(c, b.x, y, pal, "Open");
-        y += 16.0;
+        self.btn(
+            c,
+            R::new(b.right() - 170.0, y - 8.0, 170.0, 22.0),
+            pal,
+            "VERSIONS OF THIS PROJECT",
+            false,
+            Hit::ShowVersions,
+        );
+        y += 20.0;
         let list = R::new(b.x, y, b.w, b.bottom() - y);
         w::well(c, list, pal);
         let rows = ((list.h - 8.0) / 34.0).floor().max(1.0) as usize;
@@ -1962,11 +2171,7 @@ impl Panels {
                 Face::Sans,
                 10.5,
                 Align::Left,
-                if on || chosen {
-                    pal.accent
-                } else {
-                    pal.text
-                },
+                if on || chosen { pal.accent } else { pal.text },
                 1.0,
                 pn,
             );
@@ -2428,10 +2633,13 @@ impl Panels {
         crate::plugins::instruments().collect()
     }
 
-    fn draw_new_track(&mut self, c: &mut Canvas, b: R, pal: &Palette) {
+    fn draw_new_track(&mut self, c: &mut Canvas, b: R, st: &EngineState, pal: &Palette) {
         let mut y = b.y;
-        let bw = (b.w - 12.0) / 3.0;
-        for (k, l) in ["INSTRUMENT", "AUDIO", "BUS"].iter().enumerate() {
+        let bw = (b.w - 18.0) / 4.0;
+        for (k, l) in ["INSTRUMENT", "AUDIO", "BUS", "TEMPLATE"]
+            .iter()
+            .enumerate()
+        {
             self.btn(
                 c,
                 R::new(b.x + k as f32 * (bw + 6.0), y, bw, 28.0),
@@ -2459,6 +2667,51 @@ impl Panels {
                         .iter()
                         .map(|e| (e.name.to_string(), e.description.to_string()))
                         .collect::<Vec<_>>(),
+                );
+            }
+            3 => {
+                Self::section(c, b.x, y, pal, "Template  (Up/Down, Enter)");
+                y += 16.0;
+                let list: Vec<(String, String)> = st
+                    .templates
+                    .as_ref()
+                    .map(|v| {
+                        v.iter()
+                            .map(|t| {
+                                (
+                                    t.name.clone(),
+                                    if t.builtin {
+                                        t.desc.clone()
+                                    } else {
+                                        format!("yours: {}", t.desc)
+                                    },
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let r = R::new(b.x, y, b.w, b.bottom() - y - 22.0);
+                self.list(c, r, pal, &list);
+                // A DELETE on the user's template that is chosen.
+                if let Some(t) = st.templates.as_ref().and_then(|v| v.get(self.sel)) {
+                    if !t.builtin {
+                        let rows = ((r.h - 8.0) / 36.0).floor().max(1.0) as usize;
+                        if self.sel >= self.scroll && self.sel < self.scroll + rows {
+                            let ry = r.y + 4.0 + (self.sel - self.scroll) as f32 * 36.0;
+                            let dr = R::new(r.right() - 74.0, ry + 7.0, 66.0, 20.0);
+                            self.btn(c, dr, pal, "DELETE", false, Hit::DeleteTemplate(self.sel));
+                        }
+                    }
+                }
+                c.text(
+                    Face::Sans,
+                    8.5,
+                    b.x,
+                    b.bottom() - 14.0,
+                    Align::Left,
+                    pal.label,
+                    1.0,
+                    "Save a track as a template from its right-click menu.",
                 );
             }
             1 => {
@@ -2767,6 +3020,15 @@ impl Panels {
             PanelKind::Project => st.projects.len(),
             PanelKind::Devices => st.devices.as_ref().map(|d| d.0.len()).unwrap_or(0),
             PanelKind::NewTrack if self.kind == 0 => Self::new_track_items().len(),
+            PanelKind::NewTrack if self.kind == 3 => {
+                st.templates.as_ref().map(|v| v.len()).unwrap_or(0)
+            }
+            PanelKind::Versions => st.versions.as_ref().map(|v| v.0.len()).unwrap_or(0),
+            PanelKind::History => st
+                .history
+                .as_ref()
+                .map(|h| h.0.len() + 1 + h.1.len())
+                .unwrap_or(0),
             PanelKind::Picker { instrument, .. } => self.picker_items(*instrument).len(),
             PanelKind::Presets { plugin, .. } => self.preset_rows(plugin).len(),
             PanelKind::Chain { track } => ctx
@@ -2813,7 +3075,14 @@ impl Panels {
                         Some(Hit::FirstGo)
                     }
                     (PanelKind::Devices, _) if list_len > 0 => Some(Hit::Device(self.sel)),
-                    (PanelKind::NewTrack, _) if self.kind == 0 => Some(Hit::Pick(self.sel)),
+                    (PanelKind::NewTrack, _) if self.kind == 0 || self.kind == 3 => {
+                        Some(Hit::Pick(self.sel))
+                    }
+                    (PanelKind::Versions, _) if list_len > 0 => Some(Hit::Restore(self.sel)),
+                    (PanelKind::History, _) if list_len > 0 => {
+                        let cur = st.history.as_ref().map(|h| h.0.len()).unwrap_or(0);
+                        Some(Hit::Steps(self.sel as i32 - cur as i32))
+                    }
                     (PanelKind::NewTrack, _) => Some(Hit::Add),
                     (PanelKind::Picker { .. }, _) if list_len > 0 => Some(Hit::Pick(self.sel)),
                     (PanelKind::Presets { slot: 0, .. }, _) if self.none_sel || list_len == 0 => {
@@ -2839,7 +3108,7 @@ impl Panels {
                 return true;
             }
             Some(Key::Tab) if matches!(kind, PanelKind::NewTrack) => {
-                self.kind = (self.kind + if k.shift { 2 } else { 1 }) % 3;
+                self.kind = (self.kind + if k.shift { 3 } else { 1 }) % 4;
                 self.sel = 0;
                 return true;
             }
@@ -3250,7 +3519,51 @@ impl Panels {
             }
             Hit::Stereo(s) => self.stereo = s,
             Hit::Add => self.add_track(None, None, ctx, out),
+            Hit::Restore(k) => {
+                if let Some(v) = st.versions.as_ref().and_then(|v| v.0.get(k)) {
+                    send(
+                        out,
+                        ToEngine::RestoreVersion {
+                            file: v.file.clone(),
+                        },
+                    );
+                }
+            }
+            Hit::Steps(n) => {
+                if n != 0 {
+                    send(out, ToEngine::UndoSteps { steps: n });
+                }
+            }
+            Hit::ShowVersions => {
+                for m in self.show(PanelKind::Versions, false) {
+                    send(out, m);
+                }
+            }
+            Hit::DeleteTemplate(k) => {
+                if let Some(t) = st.templates.as_ref().and_then(|v| v.get(k)) {
+                    send(
+                        out,
+                        ToEngine::DeleteTemplate {
+                            name: t.name.clone(),
+                        },
+                    );
+                }
+            }
             Hit::Pick(k) => match self.open.clone() {
+                Some(PanelKind::Versions) | Some(PanelKind::History) => self.sel = k,
+                Some(PanelKind::NewTrack) if self.kind == 3 => {
+                    if let Some(t) = st.templates.as_ref().and_then(|v| v.get(k)) {
+                        let name = self.track_name.text().trim().to_string();
+                        send(
+                            out,
+                            ToEngine::AddFromTemplate {
+                                name: t.name.clone(),
+                                track_name: name,
+                            },
+                        );
+                        self.close();
+                    }
+                }
                 Some(PanelKind::NewTrack) => {
                     let items = Self::new_track_items();
                     if let Some(e) = items.get(k) {
