@@ -532,16 +532,16 @@ impl EditView {
             fast_rect(c, r, pal.accent, 0.9);
             let t = format!("{gain:+.1} dB");
             let tx = (r.x + 8.0).max(roll.x + 8.0);
-            c.text(
-                Face::Sans,
-                10.0,
-                tx,
-                gy - 15.0,
-                Align::Left,
-                pal.accent,
-                1.0,
-                &t,
+            // A dark plate under the value: it sits over the wave.
+            let tw = c.text_width(Face::Sans, 10.0, &t, 0.0);
+            let ty = (gy - 15.0).max(roll.y + 2.0);
+            c.rrect(
+                R::new(tx - 5.0, ty - 2.0, tw + 10.0, 16.0),
+                3.0,
+                Rgb::BLACK,
+                0.55,
             );
+            c.text(Face::Sans, 10.0, tx, ty, Align::Left, pal.accent, 1.0, &t);
         }
         // Handles: fades at the top corners, trims at the edges.
         for (x, on) in [(xfi, fi > 0), (xfo, fo > 0)] {
