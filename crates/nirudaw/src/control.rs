@@ -609,6 +609,12 @@ pub struct Engine {
     /// Renders running (`ToEngine::Render`).
     renders: Vec<mpsc::Receiver<Rendered>>,
     quit: bool,
+    /// NIRUVAULT (crate::vault): a project waiting for the vault before
+    /// its load, the answer for the project just loaded, and the folder
+    /// the vault was told is open here.
+    vault_open: Option<crate::vault::Pending>,
+    vault_after: Option<(PathBuf, mpsc::Receiver<crate::vault::Answer>)>,
+    vault_dir: Option<PathBuf>,
 }
 
 /// A track rendered to a file (`ToEngine::Render`).
@@ -743,6 +749,9 @@ impl Engine {
             port_counts: vec![0; niruio::midi::MAX_SLOTS],
             renders: Vec::new(),
             quit: false,
+            vault_open: None,
+            vault_after: None,
+            vault_dir: None,
         };
         let last = e.profiles.last.clone();
         e.open_audio(last.map(|id| DeviceChoice {
@@ -752,6 +761,10 @@ impl Engine {
         }));
         e.start_clock();
         e.refresh_songs();
+        // The first project is loaded already: the vault's answer may
+        // still bring a newer version (reloaded when nothing changed).
+        e.vault_dir = Some(e.dir.clone());
+        e.vault_after = crate::vault::open_async(&e.dir).map(|rx| (e.dir.clone(), rx));
         e
     }
 
@@ -3770,6 +3783,13 @@ impl Engine {
                 self.flush_states();
                 match project::save_as(&self.dir, &self.project, &name) {
                     Ok((dir, p)) => {
+                        if let Some(old) = self.vault_dir.take() {
+                            crate::vault::notify("close", &old);
+                        }
+                        crate::vault::notify("saved", &dir);
+                        self.vault_dir = Some(dir.clone());
+                        self.vault_after =
+                            crate::vault::open_async(&dir).map(|rx| (dir.clone(), rx));
                         self.dir = dir;
                         self.project = p;
                         self.dirty = false;
@@ -3782,10 +3802,30 @@ impl Engine {
                     Err(e) => self.message(&format!("Save as: {e}"), true),
                 }
             }
-            ToEngine::Open { dir, autosave } => match project::load(&dir, autosave) {
-                Ok(p) => self.set_project(p, dir),
-                Err(e) => self.message(&e, true),
-            },
+            ToEngine::Open { dir, autosave } => {
+                // With NIRUVAULT the vault fetches a newer version first;
+                // the load follows its answer (housekeeping).
+                let ask = if dir != self.dir {
+                    crate::vault::open_async(&dir)
+                } else {
+                    None
+                };
+                match ask {
+                    Some(rx) => {
+                        self.vault_open = Some(crate::vault::Pending {
+                            dir,
+                            autosave,
+                            since: Instant::now(),
+                            rx,
+                        });
+                        self.message("Asking NIRUVAULT for the newest version", false);
+                    }
+                    None => match project::load(&dir, autosave) {
+                        Ok(p) => self.set_project(p, dir),
+                        Err(e) => self.message(&e, true),
+                    },
+                }
+            }
             ToEngine::New { name, template } => match project::create(&name, template) {
                 Ok((dir, p)) => self.set_project(p, dir),
                 Err(e) => self.message(&e, true),
@@ -3931,6 +3971,7 @@ impl Engine {
                 self.dirty = false;
                 self.changed_at = None;
                 self.history.seal();
+                crate::vault::notify("saved", &self.dir);
                 self.broadcast(&FromEngine::Message {
                     text: format!("Saved {}", self.project.name),
                     error: false,
@@ -3944,6 +3985,13 @@ impl Engine {
     }
 
     fn set_project(&mut self, p: Project, dir: PathBuf) {
+        if self.vault_dir.as_deref() != Some(dir.as_path()) {
+            if let Some(old) = self.vault_dir.take() {
+                crate::vault::notify("close", &old);
+            }
+            self.vault_dir = Some(dir.clone());
+            self.vault_after = crate::vault::open_async(&dir).map(|rx| (dir.clone(), rx));
+        }
         if self.rec.is_some() {
             self.stop();
         }
@@ -4963,7 +5011,67 @@ impl Engine {
         }
     }
 
+    /// NIRUVAULT's answers: a project that waited for the vault is loaded
+    /// now; a newer version fetched for the project already loaded is
+    /// loaded again when nothing was changed or played meanwhile.
+    fn vault_tick(&mut self) {
+        if let Some(a) = self.vault_open.as_ref().and_then(|p| p.poll()) {
+            if let Some(p) = self.vault_open.take() {
+                match project::load(&p.dir, p.autosave) {
+                    Ok(proj) => {
+                        if let Some(old) = self.vault_dir.take() {
+                            crate::vault::notify("close", &old);
+                        }
+                        self.vault_dir = Some(p.dir.clone());
+                        self.vault_after = None;
+                        self.set_project(proj, p.dir);
+                    }
+                    Err(e) => {
+                        crate::vault::notify("close", &p.dir);
+                        self.message(&e, true);
+                    }
+                }
+                if let Some((t, warn)) = a.text() {
+                    self.message(&t, warn);
+                }
+            }
+        }
+        let after = match self.vault_after.as_ref().map(|(_, rx)| rx.try_recv()) {
+            Some(Ok(a)) => Some(a),
+            Some(Err(mpsc::TryRecvError::Disconnected)) => {
+                self.vault_after = None;
+                None
+            }
+            _ => None,
+        };
+        if let Some(a) = after {
+            let (dir, _) = self.vault_after.take().expect("answer");
+            if a.action == "pulled"
+                && dir == self.dir
+                && !self.dirty
+                && self.rec.is_none()
+                && self.live_rec.is_none()
+                && !self.playing()
+            {
+                match project::load(&dir, false) {
+                    Ok(p) => self.set_project(p, dir),
+                    Err(e) => self.message(&format!("NIRUVAULT: {e}"), true),
+                }
+            } else if a.action == "pulled" {
+                self.message(
+                    "NIRUVAULT fetched a newer version: open the project again to load it",
+                    true,
+                );
+                return;
+            }
+            if let Some((t, warn)) = a.text() {
+                self.message(&t, warn);
+            }
+        }
+    }
+
     fn housekeeping(&mut self) {
+        self.vault_tick();
         self.update_ports();
         self.clock_in_tick();
         self.retro_tick();
@@ -5097,6 +5205,10 @@ impl Engine {
         self.editors.clear();
         self.clock = None;
         self.audio.out = None;
+        // The project is no longer open here (the vault lifts the lock).
+        if let Some(d) = self.vault_dir.take() {
+            crate::vault::notify("close", &d);
+        }
     }
 }
 

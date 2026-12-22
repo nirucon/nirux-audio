@@ -96,6 +96,29 @@ New projects start from a template:
   melody in CORE, and two lanes that swell the drone in and fade the
   texture up and away.
 
+### NIRUVAULT: the same project on every computer
+
+Where NIRUX's `niruvault` is installed, NIRUDAW keeps the project folders
+in step with the vault by itself:
+
+- Opening a project first asks NIRUVAULT for the newest version; the
+  window stays usable and the project opens as soon as the answer is there
+  (at most 35 seconds). "Fetched the newest version from NIRUVAULT" means a
+  newer copy came from another computer.
+- "Open on niruxwork in REAPER since 19:10" (a warning): the project is
+  open somewhere else. It opens here anyway; save in one place only.
+- "Changed here and elsewhere: both kept, choose in NIRUVAULT": nothing
+  was overwritten, pick the version in NIRUVAULT.
+- Every save tells NIRUVAULT, which sends the project after a short quiet
+  time; switching to another project or quitting releases it.
+- The project NIRUDAW starts with and setlist songs open at once, and the
+  vault is asked right after. If it fetched something newer, NIRUDAW opens
+  it again only when nothing was changed, played or recorded yet;
+  otherwise the status line asks you to open the project again.
+
+Without `niruvault` none of this runs. `NIRUDAW_NIRUVAULT=none` turns it
+off; `NIRUDAW_NIRUVAULT=/path/to/program` uses another program.
+
 ## The four views
 
 `F1` to `F4` switch views everywhere (and the tabs at the top left). The

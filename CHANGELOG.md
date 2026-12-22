@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.39.0 (2026-12-22)
+
+- NIRUDAW 1.2.1: NIRUVAULT. Where the NIRUX program `niruvault` is
+  installed, NIRUDAW asks it for the newest version before it opens a
+  project (`niruvault open DIR --app nirudaw --json --wait 30`, on a
+  worker thread: the window and the audio go on, and the project opens
+  when the answer comes, at the latest after 35 seconds). The answer shows
+  in the status line: "Fetched the newest version from NIRUVAULT", "Open
+  on niruxwork in REAPER since 19:10" (a warning, the project still opens),
+  "Changed here and elsewhere: both kept, choose in NIRUVAULT". After every
+  save NIRUDAW runs `niruvault saved DIR`, and `niruvault close DIR` when it
+  switches to another project or quits; both are detached and never wait.
+- The project NIRUDAW starts with and setlist song changes open at once
+  (a show never waits for the network); the vault is asked right after,
+  and when it fetched a newer version the project is opened again only if
+  nothing was changed, played or recorded yet, else the status line asks
+  to open it again.
+- Without `niruvault` nothing runs (`NIRUDAW_NIRUVAULT=none` turns it off,
+  or names another program). Tested end to end with a fake `niruvault`
+  that records its calls.
+
 ## 0.38.0 (2026-12-22)
 
 - NIRUDAW 1.2.0: live and creativity.

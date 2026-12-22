@@ -46,6 +46,8 @@ impl Engine {
             ("NIRUDAW_CLOCK", "off".into()),
             ("NIRUDAW_NO_RESPAWN", "1".into()),
             ("NIRUIO_TEST_INPUT", "sine".into()),
+            // Never the desktop's NIRUVAULT (the vault test sets its own).
+            ("NIRUDAW_NIRUVAULT", "none".into()),
         ]
         .into_iter()
         .map(|(a, b)| (a.to_string(), b))
@@ -3627,4 +3629,103 @@ fn a_comp_plays_each_section_from_its_take() {
     assert_eq!(cl.comp.len(), 2);
     c.send(ToEngine::Bye { quit: true });
     assert_eq!(e.wait_exit(10), Some(0));
+}
+
+/// NIRUVAULT: `open` before a load (the vault's pull lands first), the
+/// lock warning, `saved` after a save, `close` on a switch and on quit. A
+/// fake `niruvault` records the calls.
+#[test]
+fn niruvault_is_asked_before_a_load_and_told_about_saves_and_closes() {
+    let root = std::env::temp_dir().join(format!("nirudaw-e2e-vault-{}", std::process::id()));
+    let side = std::env::temp_dir().join(format!("nirudaw-vault-fake-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&side);
+    std::fs::create_dir_all(&side).unwrap();
+    let log = side.join("calls.log");
+    let pulled = side.join("pulled.json");
+    let fake = side.join("niruvault");
+    std::fs::write(
+        &fake,
+        r#"#!/bin/sh
+echo "$1 $2" >> "$FAKE_LOG"
+if [ "$1" = open ]; then
+  if [ "$2" = "$FAKE_PULL_DIR" ] && [ -f "$FAKE_PULL_SRC" ]; then
+    cp "$FAKE_PULL_SRC" "$2/project.json"
+    echo '{"ok":true,"action":"pulled","project":"nirudaw/Untitled","locked_by":{"host":"niruxwork","app":"reaper","since":1766426400,"expires":1766470000},"message":"m"}'
+  else
+    echo '{"ok":true,"action":"newest","project":"nirudaw/x"}'
+  fi
+fi
+"#,
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let untitled = root.join("home").join("Untitled");
+    let mut e = Engine::start(
+        "vault",
+        &[
+            ("NIRUDAW_NIRUVAULT", &fake.display().to_string()),
+            ("FAKE_LOG", &log.display().to_string()),
+            ("FAKE_PULL_DIR", &untitled.display().to_string()),
+            ("FAKE_PULL_SRC", &pulled.display().to_string()),
+        ],
+    );
+    let mut c = e.connect();
+    let (_, first) = c.hello();
+    assert_eq!(first, untitled);
+    c.send(ToEngine::New {
+        name: "SECOND".into(),
+        template: Template::Empty,
+    });
+    let (_, second) = c.project();
+    c.send(ToEngine::Save);
+    c.wait(10.0, |m| match m {
+        FromEngine::Message { text, .. } if text.starts_with("Saved") => Some(()),
+        _ => None,
+    });
+    // "The vault" holds a newer Untitled: SECOND's content under its name.
+    std::fs::copy(second.join("project.json"), &pulled).unwrap();
+    c.send(ToEngine::Open {
+        dir: untitled.clone(),
+        autosave: false,
+    });
+    // Earlier broadcasts of SECOND may still be on the way.
+    let p = c.wait(20.0, |m| match m {
+        FromEngine::Project { project, dir, .. } if *dir == untitled => Some(project.clone()),
+        _ => None,
+    });
+    assert_eq!(p.name, "SECOND", "loaded after the vault's fetch");
+    let warn = c.wait(10.0, |m| match m {
+        FromEngine::Message { text, error } if text.starts_with("Open on") => {
+            Some((text.clone(), *error))
+        }
+        _ => None,
+    });
+    assert!(
+        warn.0.starts_with("Open on niruxwork in REAPER since "),
+        "{warn:?}"
+    );
+    assert!(warn.1);
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+    std::thread::sleep(Duration::from_millis(500));
+    let calls = std::fs::read_to_string(&log).unwrap();
+    let u = untitled.display().to_string();
+    let s = second.display().to_string();
+    let want = [
+        format!("open {u}"),
+        format!("close {u}"),
+        format!("open {s}"),
+        format!("saved {s}"),
+        format!("open {u}"),
+        format!("close {s}"),
+        format!("close {u}"),
+    ];
+    // Detached calls may land in any order; the load order is proven above.
+    let mut got: Vec<&str> = calls.lines().collect();
+    let mut want: Vec<&str> = want.iter().map(|s| s.as_str()).collect();
+    got.sort();
+    want.sort();
+    assert_eq!(got, want, "{calls}");
+    let _ = std::fs::remove_dir_all(&side);
 }
