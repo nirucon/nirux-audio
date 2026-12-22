@@ -35,8 +35,11 @@
 //!   and applied to every stem alike (so their balance stays); the peak
 //!   limit then holds for the mix and for each stem.
 //!
-//! MP3 is not offered: there is no pure-Rust MP3 encoder of good enough
-//! quality, and the suite does not link C codecs.
+//! * **MP3** (for listening and sharing; masters stay WAV or FLAC): 320
+//!   kbps CBR or V0, through the system's libmp3lame loaded at run time
+//!   (`crate::mp3`; nothing is linked or shipped). Without the library the
+//!   option is greyed out. The ID3 tag carries the project name as the
+//!   title (stems: "PROJECT: STEM") and the artist from settings.json.
 use crate::engine::dsp::{integrated, TruePeak};
 use crate::engine::host::pair;
 use crate::engine::program::BLOCK;
@@ -141,7 +144,16 @@ pub fn export_report(
     let stamp = stamp();
     let ext = match spec.format {
         ExportFormat::Flac24 => "flac",
+        ExportFormat::Mp3Cbr320 | ExportFormat::Mp3V0 => "mp3",
         _ => "wav",
+    };
+    if spec.format.is_mp3() && !crate::mp3::available() {
+        return Err(crate::mp3::MISSING_HINT.into());
+    }
+    let artist = spec.artist.clone().unwrap_or_default();
+    let tags = |title: String| crate::mp3::Tags {
+        title,
+        artist: artist.clone(),
     };
     let mix_copy = offline_copy(p);
     let mut report = Report::default();
@@ -162,7 +174,14 @@ pub fn export_report(
                 ""
             };
             let path = out.join(format!("{base}{kind}-{stamp}.{ext}"));
-            write_file(&path, spec.format, p.sample_rate, &l, &r)?;
+            write_file(
+                &path,
+                spec.format,
+                p.sample_rate,
+                &l,
+                &r,
+                &tags(p.name.clone()),
+            )?;
             report.seconds = l.len() as f64 / p.sample_rate as f64;
             report.files.push(path);
         }
@@ -183,19 +202,24 @@ pub fn export_report(
                 gain = g;
                 norm = Some((n, l, r));
             }
-            let mut rendered: Vec<(String, Vec<f32>, Vec<f32>)> = Vec::new();
+            let mut rendered: Vec<(String, String, Vec<f32>, Vec<f32>)> = Vec::new();
             for (k, (id, name)) in stems.iter().enumerate() {
                 let done = k + usize::from(spec.normalize.is_some());
                 let (copy, only) = stem_copy(p, *id);
                 let (l, r) = render(&copy, dir, only, from, frames, spec.tail, &mut |f| {
                     progress((done as f32 + f) / total as f32 * 0.95)
                 });
-                rendered.push((format!("{:02}-{}.{ext}", k + 1, safe_name(name)), l, r));
+                rendered.push((
+                    format!("{:02}-{}.{ext}", k + 1, safe_name(name)),
+                    name.clone(),
+                    l,
+                    r,
+                ));
             }
             if let Some((n, mut ml, mut mr)) = norm {
                 // The peak limit holds for the mix and for every stem.
                 let mut peak = true_peak_db(&ml, &mr);
-                for (_, l, r) in &rendered {
+                for (_, _, l, r) in &rendered {
                     peak = peak.max(true_peak_db(l, r));
                 }
                 let mut g = gain;
@@ -203,7 +227,7 @@ pub fn export_report(
                 if g > room {
                     g = room;
                 }
-                for (_, l, r) in rendered.iter_mut() {
+                for (_, _, l, r) in rendered.iter_mut() {
                     apply_gain(l, r, g);
                 }
                 apply_gain(&mut ml, &mut mr, g);
@@ -211,7 +235,7 @@ pub fn export_report(
                 all.extend(
                     rendered
                         .iter()
-                        .map(|(_, l, r)| (l.as_slice(), r.as_slice())),
+                        .map(|(_, _, l, r)| (l.as_slice(), r.as_slice())),
                 );
                 let mut res = finish_norm(n, g, &all, p.sample_rate);
                 res.after = loudness(&ml, &mr, p.sample_rate);
@@ -219,9 +243,10 @@ pub fn export_report(
             }
             std::fs::create_dir_all(&stem_dir)
                 .map_err(|e| format!("{}: {e}", stem_dir.display()))?;
-            for (name, l, r) in &rendered {
+            for (name, stem, l, r) in &rendered {
                 let path = stem_dir.join(name);
-                write_file(&path, spec.format, p.sample_rate, l, r)?;
+                let t = tags(format!("{}: {stem}", p.name));
+                write_file(&path, spec.format, p.sample_rate, l, r, &t)?;
                 if report.files.is_empty() {
                     report.seconds = l.len() as f64 / p.sample_rate as f64;
                 }
@@ -292,6 +317,7 @@ pub fn render_track(
         q.sample_rate,
         &l,
         &r,
+        &crate::mp3::Tags::default(),
     )?;
     Ok((format!("media/{name}"), l.len() as u64))
 }
@@ -539,10 +565,17 @@ fn write_file(
     rate: u32,
     l: &[f32],
     r: &[f32],
+    tags: &crate::mp3::Tags,
 ) -> Result<(), String> {
     let err = |e: String| format!("{}: {e}", path.display());
     let mut d = Dither(0x9E37_79B9_7F4A_7C15);
     match format {
+        ExportFormat::Mp3Cbr320 => {
+            crate::mp3::write(path, rate, l, r, crate::mp3::Mp3Mode::Cbr320, tags).map_err(err)
+        }
+        ExportFormat::Mp3V0 => {
+            crate::mp3::write(path, rate, l, r, crate::mp3::Mp3Mode::V0, tags).map_err(err)
+        }
         ExportFormat::Wav32f => write_wav(path, rate, 32, true, l, r, &mut d).map_err(err),
         ExportFormat::Wav24 => write_wav(path, rate, 24, false, l, r, &mut d).map_err(err),
         ExportFormat::Flac24 => {
@@ -818,6 +851,7 @@ pub(crate) mod tests {
             normalize: None,
             tail: true,
             dir: None,
+            artist: None,
         }
     }
 

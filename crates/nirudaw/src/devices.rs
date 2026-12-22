@@ -221,6 +221,9 @@ pub struct Settings {
     /// slug -> (x, y) on the root.
     #[serde(default)]
     pub editors: std::collections::BTreeMap<String, std::collections::BTreeMap<String, (i32, i32)>>,
+    /// The artist in the tags of MP3 exports (the last one typed).
+    #[serde(default)]
+    pub artist: String,
 }
 
 fn off() -> String {
@@ -239,6 +242,7 @@ impl Default for Settings {
             midi_in: all(),
             pads_live: false,
             editors: Default::default(),
+            artist: String::new(),
         }
     }
 }

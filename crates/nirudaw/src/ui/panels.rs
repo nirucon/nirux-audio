@@ -37,11 +37,14 @@ enum Field {
     Filter,
     Addr,
     TrackName,
+    Artist,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 enum Hit {
     Close,
+    /// The greyed MP3 option (no libmp3lame).
+    NoMp3,
     Tab(u8),
     Field(Field),
     Save,
@@ -129,6 +132,9 @@ pub struct Panels {
     filter: TextEdit,
     addr: TextEdit,
     track_name: TextEdit,
+    /// The artist of an MP3 export (seeded from settings.json).
+    artist: TextEdit,
+    artist_seeded: bool,
     sel: usize,
     /// New-track preset step: the NO PRESET row is chosen (the default,
     /// so Enter never picks a preset by accident).
@@ -336,6 +342,8 @@ impl Panels {
             filter: TextEdit::new("").with_max_len(30),
             addr: TextEdit::new("").with_max_len(80),
             track_name: TextEdit::new("").with_max_len(32),
+            artist: TextEdit::new("").with_max_len(60),
+            artist_seeded: false,
             sel: 0,
             none_sel: false,
             scroll: 0,
@@ -489,6 +497,7 @@ impl Panels {
             Field::Filter => &self.filter,
             Field::Addr => &self.addr,
             Field::TrackName => &self.track_name,
+            Field::Artist => &self.artist,
         };
         draw_text_field(
             c,
@@ -510,6 +519,7 @@ impl Panels {
             Field::Filter => &mut self.filter,
             Field::Addr => &mut self.addr,
             Field::TrackName => &mut self.track_name,
+            Field::Artist => &mut self.artist,
         }
     }
 
@@ -1769,7 +1779,76 @@ impl Panels {
                 ),
             ],
         );
-        y += 40.0;
+        y += 32.0;
+        // MP3 through the system's libmp3lame: greyed when it is missing.
+        let mp3 = crate::mp3::available();
+        let bw = ((b.w - 12.0) / 3.0).min(130.0);
+        for (k, (label, f)) in [
+            ("MP3 320", ExportFormat::Mp3Cbr320),
+            ("MP3 V0", ExportFormat::Mp3V0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let r = R::new(b.x + k as f32 * (bw + 6.0), y, bw, 26.0);
+            if mp3 {
+                self.btn(c, r, pal, label, self.format == f, Hit::Format(f));
+            } else {
+                w::button(c, r, pal, label, false, false);
+                c.rrect(r, 3.0, pal.panel, 0.6);
+                self.hit(r, Hit::NoMp3);
+            }
+        }
+        y += 32.0;
+        if !mp3 {
+            c.text(
+                Face::Sans,
+                9.0,
+                b.x,
+                y,
+                Align::Left,
+                pal.label,
+                1.0,
+                crate::mp3::MISSING_HINT,
+            );
+            y += 20.0;
+        } else if self.format.is_mp3() {
+            if !self.artist_seeded {
+                self.artist_seeded = true;
+                if self.artist.is_empty() {
+                    self.artist.set_text(&st.artist);
+                }
+            }
+            c.text(
+                Face::Sans,
+                9.0,
+                b.x,
+                y + 6.0,
+                Align::Left,
+                pal.label,
+                1.0,
+                "ARTIST",
+            );
+            self.field(
+                c,
+                R::new(b.x + 56.0, y, b.w - 56.0, 24.0),
+                pal,
+                Field::Artist,
+            );
+            y += 28.0;
+            c.text(
+                Face::Sans,
+                9.0,
+                b.x,
+                y,
+                Align::Left,
+                pal.label,
+                1.0,
+                "Title: the project name. For listening; masters stay WAV or FLAC.",
+            );
+            y += 20.0;
+        }
+        y += 8.0;
         Self::section(c, b.x, y, pal, "Loudness");
         y += 16.0;
         let norms: [(Option<f32>, &str); 5] = [
@@ -1962,11 +2041,7 @@ impl Panels {
                 Face::Sans,
                 10.5,
                 Align::Left,
-                if on || chosen {
-                    pal.accent
-                } else {
-                    pal.text
-                },
+                if on || chosen { pal.accent } else { pal.text },
                 1.0,
                 pn,
             );
@@ -3108,6 +3183,7 @@ impl Panels {
             }
             Hit::What(x) => self.what = x,
             Hit::Format(f) => self.format = f,
+            Hit::NoMp3 => out.push(PanelOut::Say(crate::mp3::MISSING_HINT.into(), true)),
             Hit::Norm(n) => self.norm = n,
             Hit::Tail => self.tail = !self.tail,
             Hit::Range(r) => self.range = r,
@@ -3129,6 +3205,10 @@ impl Panels {
                             normalize: self.norm,
                             tail: self.tail,
                             dir: None,
+                            artist: self
+                                .format
+                                .is_mp3()
+                                .then(|| self.artist.text().trim().to_string()),
                         },
                     },
                 );

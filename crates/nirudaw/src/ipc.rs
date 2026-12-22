@@ -77,6 +77,16 @@ pub enum ExportFormat {
     Wav24,
     Wav32f,
     Flac24,
+    /// MP3 320 kbps CBR (system libmp3lame, `crate::mp3`).
+    Mp3Cbr320,
+    /// MP3 VBR V0.
+    Mp3V0,
+}
+
+impl ExportFormat {
+    pub fn is_mp3(self) -> bool {
+        matches!(self, ExportFormat::Mp3Cbr320 | ExportFormat::Mp3V0)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -95,6 +105,10 @@ pub struct ExportSpec {
     /// Where to write (default: the project's export/ folder).
     #[serde(default)]
     pub dir: Option<PathBuf>,
+    /// The artist in an MP3's tag (None: the one remembered in
+    /// settings.json; given, it is remembered).
+    #[serde(default)]
+    pub artist: Option<String>,
 }
 
 fn yes() -> bool {
@@ -551,6 +565,9 @@ pub enum FromEngine {
         /// The MPK mini's pads choose the Live parts.
         #[serde(default)]
         pads_live: bool,
+        /// The artist of MP3 exports (settings.json).
+        #[serde(default)]
+        artist: String,
     },
 }
 

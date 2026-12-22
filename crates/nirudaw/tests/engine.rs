@@ -1348,7 +1348,11 @@ fn nirusample_with_a_short_wav_sounds() {
     let t = Instant::now();
     loop {
         let st = c.status();
-        let m = st.meters.iter().find(|m| m.id == kick).map(|m| m.l.max(m.r));
+        let m = st
+            .meters
+            .iter()
+            .find(|m| m.id == kick)
+            .map(|m| m.l.max(m.r));
         if m.unwrap_or(0.0) < 0.001 || t.elapsed() > Duration::from_secs(20) {
             eprintln!("quiet after {:?} ({m:?})", t.elapsed());
             break;
@@ -1475,6 +1479,88 @@ fn every_instrument_sounds_from_a_played_note() {
         follow(&mut p, &op);
     }
     assert!(silent.is_empty(), "silent instruments: {silent:?}");
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+}
+
+/// MP3 export through the system's libmp3lame (skipped where it is not
+/// installed): the file has the ID3 tag with the title and the artist
+/// typed (which is remembered), MPEG frames at 320 kbps, and about the
+/// length of the song.
+#[test]
+fn the_mix_exports_as_mp3_when_lame_is_here() {
+    if !nirudaw::mp3::available() {
+        eprintln!("libmp3lame is not installed: skipped");
+        return;
+    }
+    let mut e = Engine::start("mp3", &[]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "MP3 SONG".into(),
+        template: Template::SynthAndAudio,
+    });
+    let (mut p, dir) = c.project();
+    let synth = track(&p, "SYNTH");
+    let op = c.op(Op::AddClip {
+        track: synth,
+        clip: Clip {
+            id: 0,
+            start: 0.0,
+            name: String::new(),
+            mute: false,
+            take: 0,
+            data: ClipData::Midi {
+                looped: None,
+                len: 8.0,
+                takes: vec![MidiTake {
+                    notes: vec![Note(0.0, 4.0, 60, 110, 0), Note(4.0, 4.0, 67, 100, 0)],
+                    cc: vec![],
+                }],
+            },
+        },
+    });
+    follow(&mut p, &op);
+    c.send(ToEngine::Export {
+        spec: ExportSpec {
+            what: ExportWhat::Mix,
+            format: ExportFormat::Mp3Cbr320,
+            range: Some((0.0, 8.0)),
+            normalize: None,
+            tail: false,
+            dir: None,
+            artist: Some("Ensamverk".into()),
+        },
+    });
+    let text = c.wait(90.0, |m| match m {
+        FromEngine::Message { text, error } if text.starts_with("Export") => {
+            assert!(!error, "{text}");
+            Some(text.clone())
+        }
+        _ => None,
+    });
+    assert!(text.contains(".mp3"), "{text}");
+    let file = std::fs::read_dir(dir.join("export"))
+        .unwrap()
+        .flatten()
+        .map(|d| d.path())
+        .find(|f| f.extension().is_some_and(|x| x == "mp3"))
+        .expect("an mp3 file");
+    let b = std::fs::read(&file).unwrap();
+    assert_eq!(&b[..3], b"ID3");
+    let tag = String::from_utf8_lossy(&b[..nirudaw::mp3::id3_len(&b)]).to_string();
+    assert!(
+        tag.contains("MP3 SONG") && tag.contains("Ensamverk"),
+        "{tag}"
+    );
+    let (_, kbps, rate) = nirudaw::mp3::first_frame(&b).expect("an MPEG frame");
+    assert_eq!((kbps, rate), (320, 48_000));
+    // 8 beats at 120 BPM: 4 s, so about 160 kB at 320 kbps.
+    let secs = (b.len() - nirudaw::mp3::id3_len(&b)) as f64 * 8.0 / 320_000.0;
+    assert!((3.6..4.6).contains(&secs), "{secs} s");
+    // The artist is remembered in settings.json.
+    let settings = std::fs::read_to_string(e.root.join("config").join("settings.json")).unwrap();
+    assert!(settings.contains("Ensamverk"), "{settings}");
     c.send(ToEngine::Bye { quit: true });
     assert_eq!(e.wait_exit(10), Some(0));
 }

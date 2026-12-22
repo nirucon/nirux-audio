@@ -535,12 +535,19 @@ fn a_heard_note_sounds_while_the_mouse_holds_it() {
     v.mouse(&down(x, y), VIEW, &fx.ctx(), &mut out);
     let s = sent(&out);
     assert!(
-        s.iter().any(|m| matches!(m, ToEngine::Note { key: k, ms, .. } if *k == key && *ms == HOLD_MAX_MS)),
+        s.iter().any(
+            |m| matches!(m, ToEngine::Note { key: k, ms, .. } if *k == key && *ms == HOLD_MAX_MS)
+        ),
         "{s:?}"
     );
     assert!(!s.iter().any(|m| matches!(m, ToEngine::NoteRelease { .. })));
     let mut out = Vec::new();
-    v.mouse(&ms(MouseEv::Up { button: 1 }, x, y), VIEW, &fx.ctx(), &mut out);
+    v.mouse(
+        &ms(MouseEv::Up { button: 1 }, x, y),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
     let s = sent(&out);
     assert!(
         s.iter().any(|m| matches!(m, ToEngine::NoteRelease { key: k, min_ms } if *k == key && *min_ms == HOLD_MIN_MS)),
