@@ -128,7 +128,52 @@ pub struct PTrack {
     pub lanes: Vec<PLane>,
     /// Delay to line up with the slowest track (plugin latency).
     pub delay: usize,
+    /// Part morphing: the targets (`PMorph::targets`) of this track's
+    /// fader, pan, sends and plugin parameters ((slot, parameter, target)).
+    pub morph_vol: Option<usize>,
+    pub morph_pan: Option<usize>,
+    pub morph_sends: Vec<Option<usize>>,
+    pub morph_params: Vec<(usize, usize, usize)>,
 }
+
+/// What part morphing moves.
+#[derive(Clone, Copy, Debug, PartialEq, Hash)]
+pub enum MTarget {
+    /// A track's fader (dB), by its index in `Program::tracks`.
+    Vol(usize),
+    Pan(usize),
+    /// A send's level (dB): track index, send.
+    Send(usize, usize),
+    /// Engine slot, parameter (plain value).
+    Param(usize, usize),
+}
+
+/// Part morphing, compiled: every value of every target in every part,
+/// and how long the glide into each part takes.
+pub struct PMorph {
+    pub targets: Vec<MTarget>,
+    /// `parts.len()` rows of `targets.len()` values; NaN: the part leaves
+    /// that target where it is.
+    pub values: Vec<f32>,
+    /// Per part: the glide into it (samples, 0: at once).
+    pub glide: Vec<i64>,
+    /// Changes when the targets do (the audio thread keeps a glide going
+    /// across programs with the same targets).
+    pub sig: u64,
+}
+
+impl PMorph {
+    #[inline]
+    pub fn value(&self, part: usize, k: usize) -> f32 {
+        self.values
+            .get(part * self.targets.len() + k)
+            .copied()
+            .unwrap_or(f32::NAN)
+    }
+}
+
+/// The most targets part morphing glides (the audio thread's buffers).
+pub const MAX_MORPH: usize = 4096;
 
 pub struct PPart {
     pub start: i64,
@@ -173,6 +218,8 @@ pub struct Program {
     /// HEAT and the desk model it colours with.
     pub heat: crate::model::Heat,
     pub desk: u8,
+    /// Part morphing (None: no part has a snapshot).
+    pub morph: Option<PMorph>,
 }
 
 /// What the compiler needs from the control thread: where tracks and
@@ -417,6 +464,10 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
             out: t.output.and_then(bus_of),
             lanes,
             delay: 0,
+            morph_vol: None,
+            morph_pan: None,
+            morph_sends: Vec::new(),
+            morph_params: Vec::new(),
         });
     }
     let most = lat.iter().copied().max().unwrap_or(0);
@@ -463,8 +514,10 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         })
         .collect();
     let end = s(p.end_beat(&tm));
+    let morph = compile_morph(p, &tm, &mut tracks, r);
     let buf = || [vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]];
     Program {
+        morph,
         serial,
         rate,
         tracks,
@@ -491,6 +544,123 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         tempo: tm,
         only: None,
     }
+}
+
+/// Part morphing: the targets the snapshots name (faders, pans, sends
+/// and continuous plugin parameters of the tracks), each part's value
+/// for each (a part without a snapshot: the faders as they stand and the
+/// parameters left alone), and the glide lengths. Targets that are the
+/// same in every part are left out.
+fn compile_morph(
+    p: &Project,
+    tm: &TempoMap,
+    tracks: &mut [PTrack],
+    r: &mut dyn Resolve,
+) -> Option<PMorph> {
+    let snaps: Vec<&Snapshot> = p.scenes.iter().filter_map(|s| s.snap.as_ref()).collect();
+    if snaps.is_empty() || p.parts.is_empty() {
+        return None;
+    }
+    let mut targets: Vec<MTarget> = Vec::new();
+    // (target, base value or NaN, snapshot lookup)
+    enum Src {
+        Vol(u32),
+        Pan(u32),
+        Send(u32, usize),
+        Param(u32, String),
+    }
+    let mut srcs: Vec<(f32, Src)> = Vec::new();
+    for (ti, pt) in tracks.iter_mut().enumerate() {
+        let Some(t) = p.track(pt.id) else { continue };
+        if !snaps.iter().any(|s| s.tracks.iter().any(|x| x.id == t.id)) {
+            continue;
+        }
+        pt.morph_vol = Some(targets.len());
+        targets.push(MTarget::Vol(ti));
+        srcs.push((t.volume_db, Src::Vol(t.id)));
+        pt.morph_pan = Some(targets.len());
+        targets.push(MTarget::Pan(ti));
+        srcs.push((t.pan, Src::Pan(t.id)));
+        pt.morph_sends = Vec::new();
+        for (k, snd) in t.sends.iter().enumerate() {
+            pt.morph_sends.push(Some(targets.len()));
+            targets.push(MTarget::Send(ti, k));
+            srcs.push((snd.level_db, Src::Send(t.id, k)));
+        }
+        let slots: Vec<u32> = t
+            .instrument
+            .iter()
+            .chain(t.fx.iter())
+            .filter(|s| !s.bypass)
+            .map(|s| s.id)
+            .collect();
+        let mut keys: Vec<(u32, &str)> = Vec::new();
+        for s in &snaps {
+            for (slot, key, _) in &s.params {
+                if slots.contains(slot) && !keys.iter().any(|k| k.0 == *slot && k.1 == key) {
+                    keys.push((*slot, key));
+                }
+            }
+        }
+        for (slot, key) in keys {
+            let (Some(si), Some(pi)) = (r.slot_rt(slot), r.param(slot, key)) else {
+                continue;
+            };
+            pt.morph_params.push((si, pi, targets.len()));
+            targets.push(MTarget::Param(si, pi));
+            srcs.push((f32::NAN, Src::Param(slot, key.to_string())));
+        }
+    }
+    if targets.is_empty() || targets.len() > MAX_MORPH {
+        for pt in tracks.iter_mut() {
+            pt.morph_vol = None;
+            pt.morph_pan = None;
+            pt.morph_sends.clear();
+            pt.morph_params.clear();
+        }
+        return None;
+    }
+    let mut values = Vec::with_capacity(p.parts.len() * targets.len());
+    let mut glide = Vec::with_capacity(p.parts.len());
+    for part in &p.parts {
+        let scene = p.scene(part.id);
+        let snap = scene.and_then(|s| s.snap.as_ref());
+        for (base, src) in &srcs {
+            let v = snap.and_then(|s| match src {
+                Src::Vol(id) => s.tracks.iter().find(|x| x.id == *id).map(|x| x.volume_db),
+                Src::Pan(id) => s.tracks.iter().find(|x| x.id == *id).map(|x| x.pan),
+                Src::Send(id, k) => s
+                    .tracks
+                    .iter()
+                    .find(|x| x.id == *id)
+                    .and_then(|x| x.sends.get(*k).copied()),
+                Src::Param(slot, key) => s
+                    .params
+                    .iter()
+                    .find(|x| x.0 == *slot && x.1 == *key)
+                    .map(|x| x.2),
+            });
+            values.push(v.unwrap_or(*base));
+        }
+        let bars = scene.map(|s| s.morph_bars).unwrap_or(0) as f64;
+        let g = if bars > 0.0 && !tm.free {
+            let len = tm.bar_len(part.start) * bars;
+            (tm.beat_to_sample(part.start + len) - tm.beat_to_sample(part.start)).round() as i64
+        } else {
+            0
+        };
+        glide.push(g);
+    }
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    targets.hash(&mut h);
+    p.parts.len().hash(&mut h);
+    Some(PMorph {
+        targets,
+        values,
+        glide,
+        sig: h.finish(),
+    })
 }
 
 /// A simple resolver over maps (tests, offline render).

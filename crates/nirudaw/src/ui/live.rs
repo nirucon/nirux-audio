@@ -9,7 +9,7 @@ use super::edit::track_color;
 use super::edit_draw::fit_text;
 use super::view::{Action, Ctx, Mouse, MouseEv, View};
 use crate::ipc::{LiveCmd, SetlistCmd, ToEngine, TransportCmd};
-use crate::model::{Change, Part};
+use crate::model::{Change, Part, PartScene};
 use crate::tempo::format_secs;
 use niruaudio::gui::canvas::{Align, Canvas, Face, R};
 use niruaudio::gui::keys::{Key, KeyEvent};
@@ -441,6 +441,31 @@ impl LiveView {
                     "HOLD",
                     1.0,
                 );
+            }
+            // Part morphing: the glide in, and a dot for a snapshot.
+            if let Some(sc) = ctx.project.scene(p.id) {
+                let tag = match sc.morph_bars {
+                    0 => String::new(),
+                    1 => "MORPH 1 BAR".to_string(),
+                    b => format!("MORPH {b} BARS"),
+                };
+                let y = t.y + 8.0 + ns;
+                if !tag.is_empty() {
+                    c.text_spaced(
+                        Face::Sans,
+                        ns * 0.6,
+                        t.right() - 10.0,
+                        y,
+                        Align::Right,
+                        tc,
+                        0.6,
+                        &tag,
+                        1.0,
+                    );
+                }
+                if sc.snap.is_some() {
+                    c.circle(t.x + 14.0 + ns * 1.4, t.y + 6.0 + ns * 0.55, 3.0, tc, 0.7);
+                }
             }
             let s = (t.h * 0.34).clamp(14.0, 40.0);
             let (s, name) = fit_text(c, Face::Sans, s, 11.0, t.w - 28.0, &p.name.to_uppercase());
@@ -1090,6 +1115,31 @@ impl View for LiveView {
                 out.push(Action::Redraw);
                 true
             }
+            MouseEv::Down { button: 3, .. } => {
+                // A right click on a part: its glide in, 0, 1, 2, 4, 8, 16
+                // bars round.
+                let Some(LiveHit::Part(i)) = Self::hit(r, n, m.x, m.y) else {
+                    return false;
+                };
+                let Some(p) = ctx.project.parts.get(i) else {
+                    return false;
+                };
+                let mut sc = ctx.project.scene(p.id).cloned().unwrap_or(PartScene {
+                    part: p.id,
+                    ..Default::default()
+                });
+                const STEPS: [u32; 6] = [0, 1, 2, 4, 8, 16];
+                let k = STEPS.iter().position(|b| *b == sc.morph_bars).unwrap_or(0);
+                sc.morph_bars = STEPS[(k + 1) % STEPS.len()];
+                out.push(Action::Say(match sc.morph_bars {
+                    0 => format!("{}: morph in at once", p.name),
+                    1 => format!("{}: morph in over 1 bar", p.name),
+                    b => format!("{}: morph in over {b} bars", p.name),
+                }));
+                out.push(Action::Op(crate::ops::Op::SetPartScene { scene: sc }));
+                out.push(Action::Redraw);
+                true
+            }
             MouseEv::Up { .. } => {
                 self.pressed = None;
                 out.push(Action::Redraw);
@@ -1190,7 +1240,7 @@ impl View for LiveView {
     }
 
     fn hint(&self, _ctx: &Ctx) -> String {
-        "Space play  ·  Right next part  ·  Shift+Right next song  ·  1-9 part  ·  H hold  ·  R record  ·  G good moment  ·  S setlist  ·  V big  ·  ? all keys".into()
+        "Space play  ·  Right next part  ·  Shift+Right next song  ·  1-9 part  ·  H hold  ·  R record  ·  G good moment  ·  S setlist  ·  V big  ·  right click a part: morph  ·  ? all keys".into()
     }
 
     fn keys(&self, _ctx: &Ctx) -> Vec<(&'static str, &'static str)> {

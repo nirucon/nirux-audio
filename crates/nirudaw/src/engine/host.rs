@@ -52,6 +52,9 @@ pub struct Host {
     /// Plugins made ready for the project the next `sync` brings in (a
     /// setlist's next song, [`Host::stage`]): by slot id.
     staged: HashMap<u32, crate::setlist::Staged>,
+    /// Retro capture rings the audio thread gave back (read, then
+    /// dropped, by the control thread).
+    pub retro_back: Vec<Box<super::rt::Retro>>,
 }
 
 pub fn pair(rate: f32, midi: Option<niruio::midi::MidiReader>) -> (Host, Rt) {
@@ -79,6 +82,7 @@ pub fn pair(rate: f32, midi: Option<niruio::midi::MidiReader>) -> (Host, Rt) {
             held: Vec::new(),
             held_cc: Vec::new(),
             staged: HashMap::new(),
+            retro_back: Vec::new(),
         },
         rt,
     )
@@ -137,6 +141,7 @@ impl Host {
         while let Some(b) = self.back.pop() {
             match b {
                 Back::Record(r) => recs.push(r),
+                Back::Retro(r) => self.retro_back.push(r),
                 other => drop(other),
             }
         }

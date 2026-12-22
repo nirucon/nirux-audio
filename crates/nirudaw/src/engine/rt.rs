@@ -4,9 +4,9 @@
 //! `queue`s and leaves through them (see docs/NIRUDAW-DESIGN.md, 4).
 use super::dsp::{pan_mono, pan_stereo, Click, Limiter, Loudness, TruePeak};
 use super::media::StreamTap;
-use super::program::{PTarget, Program, AUTO_STEP, BLOCK};
+use super::program::{MTarget, PTarget, Program, AUTO_STEP, BLOCK, MAX_MORPH};
 use super::queue::{Rx, Tx};
-use crate::model::{Change, ClickOut, TrackKind};
+use crate::model::{db_to_gain, Change, ClickOut, TrackKind};
 use crate::plugins::Slot;
 use niruaudio::plugin::{Note, NoteKind, Transport};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
@@ -15,6 +15,79 @@ use std::sync::Arc;
 pub const MAX_TRACKS: usize = 256;
 pub const MAX_SLOTS: usize = 2048;
 pub const MAX_INPUTS: usize = 32;
+/// `Status::follow`: not following an external clock.
+pub const FOLLOW_OFF: u32 = 0;
+/// Following, but no clock has come for half a second.
+pub const FOLLOW_NONE: u32 = 1;
+/// Clock ticks come, the leader is stopped.
+pub const FOLLOW_READY: u32 = 2;
+/// The leader plays: the transport follows it.
+pub const FOLLOW_RUNNING: u32 = 3;
+/// A clock silent this long counts as gone (ns).
+const CLOCK_GONE_NS: u64 = 500_000_000;
+
+/// The leader's tempo from its last ticks: a straight line through their
+/// times (least squares), which a jitter of a millisecond on each tick
+/// barely moves (a smoothed tick period would wobble by half a BPM).
+pub struct TickFit {
+    t: [u64; TickFit::N],
+    n: usize,
+    w: usize,
+}
+
+impl TickFit {
+    const N: usize = 96;
+
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> TickFit {
+        TickFit {
+            t: [0; Self::N],
+            n: 0,
+            w: 0,
+        }
+    }
+
+    pub fn tick(&mut self, t_ns: u64) {
+        let last = self.t[(self.w + Self::N - 1) % Self::N];
+        // A pause (under 12.5 BPM) starts afresh.
+        if self.n > 0 && (t_ns < last || t_ns - last > 200_000_000) {
+            self.n = 0;
+        }
+        self.t[self.w] = t_ns;
+        self.w = (self.w + 1) % Self::N;
+        self.n = (self.n + 1).min(Self::N);
+    }
+
+    /// BPM (24 ticks a beat), 0 before 12 ticks came.
+    pub fn bpm(&self) -> f64 {
+        let n = self.n;
+        if n < 12 {
+            return 0.0;
+        }
+        let first = (self.w + Self::N - n) % Self::N;
+        let t0 = self.t[first];
+        let (mut sx, mut sy, mut sxx, mut sxy) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        for i in 0..n {
+            let x = i as f64;
+            let y = (self.t[(first + i) % Self::N] - t0) as f64;
+            sx += x;
+            sy += y;
+            sxx += x * x;
+            sxy += x * y;
+        }
+        let nf = n as f64;
+        let den = nf * sxx - sx * sx;
+        if den <= 0.0 {
+            return 0.0;
+        }
+        let period = (nf * sxy - sx * sy) / den;
+        if period > 0.0 {
+            60e9 / (24.0 * period)
+        } else {
+            0.0
+        }
+    }
+}
 /// Plugin latency compensated at most (frames).
 pub const MAX_DELAY: usize = 8192;
 
@@ -84,6 +157,11 @@ pub struct Status {
     pub load_peak: AF,
     /// The device outputs are faded fully down (`Cmd::OutGain` 0).
     pub out_silent: AtomicBool,
+    /// MIDI clock in: [`FOLLOW_OFF`], [`FOLLOW_NONE`] (no clock),
+    /// [`FOLLOW_READY`] (ticks, stopped) or [`FOLLOW_RUNNING`].
+    pub follow: AtomicU32,
+    /// The followed clock's tempo (BPM, smoothed; 0: not known yet).
+    pub follow_bpm: AF,
     /// The last block's start: its play position at its CLOCK_MONOTONIC
     /// time (a mirror leader's transport). Read with [`Status::clock`].
     clock_seq: AtomicU64,
@@ -115,6 +193,8 @@ impl Status {
             rec_dropped: AtomicU64::new(0),
             load_peak: AF::default(),
             out_silent: AtomicBool::new(false),
+            follow: AtomicU32::new(FOLLOW_OFF),
+            follow_bpm: AF::default(),
             clock_seq: AtomicU64::new(0),
             clock_pos: AtomicI64::new(0),
             clock_ns: AtomicI64::new(0),
@@ -188,6 +268,152 @@ impl TrackRt {
     }
 }
 
+/// Audio retro capture: the last seconds of the inputs that armed or
+/// monitored audio tracks use, always kept in rings made (and touched)
+/// on the control thread. The audio thread only writes; to read them the
+/// control thread swaps in a fresh set and gets this one back.
+pub struct Retro {
+    /// Frames each ring holds.
+    pub frames: usize,
+    pub ins: Vec<RetroIn>,
+    /// Frames written so far (the ring position is this modulo `frames`).
+    pub written: u64,
+    /// Where the transport was: a mark at every frame where the play
+    /// position stopped running on (a start, stop, loop or jump), in a
+    /// ring of `marks.len()`.
+    pub marks: Vec<RetroMark>,
+    pub mark_w: usize,
+    pub mark_n: usize,
+}
+
+/// One input (a device channel, or a pair) kept by `Retro`.
+pub struct RetroIn {
+    pub a: usize,
+    pub b: usize,
+    pub stereo: bool,
+    pub l: Vec<f32>,
+    /// Empty for a mono input.
+    pub r: Vec<f32>,
+}
+
+/// From frame `at` of the retro rings the transport was at `pos`,
+/// playing or not.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RetroMark {
+    pub at: u64,
+    pub pos: i64,
+    pub playing: bool,
+}
+
+/// Marks kept (one per start, stop, loop turn or jump).
+pub const RETRO_MARKS: usize = 4096;
+
+impl Retro {
+    /// Rings of `frames` for the inputs `ins` ((left, right, stereo)),
+    /// every page touched here so the audio thread never faults one in.
+    pub fn new(frames: usize, ins: &[(usize, usize, bool)]) -> Box<Retro> {
+        let ring = |n: usize| -> Vec<f32> {
+            let mut v = vec![0.0f32; n];
+            for k in (0..n).step_by(1024) {
+                // SAFETY: in bounds; a write so the page is really there.
+                unsafe { std::ptr::write_volatile(v.as_mut_ptr().add(k), 0.0) };
+            }
+            v
+        };
+        Box::new(Retro {
+            frames: frames.max(1),
+            ins: ins
+                .iter()
+                .map(|&(a, b, stereo)| RetroIn {
+                    a,
+                    b,
+                    stereo,
+                    l: ring(frames.max(1)),
+                    r: if stereo {
+                        ring(frames.max(1))
+                    } else {
+                        Vec::new()
+                    },
+                })
+                .collect(),
+            written: 0,
+            marks: vec![RetroMark::default(); RETRO_MARKS],
+            mark_w: 0,
+            mark_n: 0,
+        })
+    }
+
+    /// The audio thread: `len` frames of the device inputs, played at
+    /// `pos` (running on when `playing`).
+    #[inline]
+    pub fn push(&mut self, ins: &[&[f32]], len: usize, pos: i64, playing: bool) {
+        let fresh = match self.last_mark() {
+            None => true,
+            Some(m) => {
+                m.playing != playing || playing && m.pos + (self.written - m.at) as i64 != pos
+            }
+        };
+        if fresh {
+            self.marks[self.mark_w] = RetroMark {
+                at: self.written,
+                pos,
+                playing,
+            };
+            self.mark_w = (self.mark_w + 1) % self.marks.len();
+            self.mark_n = (self.mark_n + 1).min(self.marks.len());
+        }
+        let n = self.frames;
+        let w = (self.written % n as u64) as usize;
+        for i in self.ins.iter_mut() {
+            let (sa, sb) = (
+                ins.get(i.a).copied().unwrap_or(&[]),
+                ins.get(i.b).copied().unwrap_or(&[]),
+            );
+            for k in 0..len.min(n) {
+                let at = (w + k) % n;
+                i.l[at] = sa.get(k).copied().unwrap_or(0.0);
+                if i.stereo {
+                    i.r[at] = sb.get(k).copied().unwrap_or(0.0);
+                }
+            }
+        }
+        self.written += len as u64;
+    }
+
+    fn last_mark(&self) -> Option<RetroMark> {
+        (self.mark_n > 0)
+            .then(|| self.marks[(self.mark_w + self.marks.len() - 1) % self.marks.len()])
+    }
+
+    /// The first frame still held.
+    pub fn oldest(&self) -> u64 {
+        self.written.saturating_sub(self.frames as u64)
+    }
+
+    /// The marks, oldest first.
+    pub fn marks(&self) -> Vec<RetroMark> {
+        let n = self.marks.len();
+        (0..self.mark_n)
+            .map(|k| self.marks[(self.mark_w + n - self.mark_n + k) % n])
+            .collect()
+    }
+
+    /// Frames `from..to` (absolute, within what is held) of input `k`:
+    /// left and right (right empty for a mono input).
+    pub fn read(&self, k: usize, from: u64, to: u64) -> (Vec<f32>, Vec<f32>) {
+        let i = &self.ins[k];
+        let (from, to) = (from.max(self.oldest()), to.min(self.written));
+        let n = self.frames as u64;
+        let get = |v: &Vec<f32>| -> Vec<f32> {
+            if v.is_empty() {
+                return Vec::new();
+            }
+            (from..to).map(|f| v[(f % n) as usize]).collect()
+        };
+        (get(&i.l), get(&i.r))
+    }
+}
+
 /// Recording taps handed to the audio thread.
 pub struct RecordSet {
     /// (track id, tap): the track's input (audio tracks).
@@ -228,6 +454,14 @@ pub enum Cmd {
     MidiTo(u32, [u8; 3]),
     /// What each MIDI input port slot is for: 0 play, 1 controller only.
     PortRoles(Box<[u8; 64]>),
+    /// Follow MIDI clock (on) from the input port slots in `ports` (a bit
+    /// per slot), placing the transport `latency_ns` ahead (what the
+    /// output delays, so the sound lines up with the leader's).
+    Follow {
+        on: bool,
+        ports: u64,
+        latency_ns: u64,
+    },
     /// Latch automation: the parameter of slot (engine index) is held by
     /// a hand and its lane is not read while set.
     Touch(usize, usize, bool),
@@ -241,6 +475,9 @@ pub enum Cmd {
     /// A file heard from the sample panel (None: stop), mixed into the
     /// outputs after the master (never recorded or exported).
     Preview(Option<Box<niruaudio::preview::Clip>>),
+    /// Audio retro capture: the rings to fill from now on (None: off);
+    /// the old ones come back (`Back::Retro`).
+    Retro(Option<Box<Retro>>),
     /// Fade the device outputs to `gain` (0 or 1) over `frames`: a song
     /// change in a setlist goes silent before the project is swapped and
     /// comes back after, so nothing clicks.
@@ -270,6 +507,7 @@ pub enum Back {
     Record(Box<RecordSet>),
     Preview(Box<niruaudio::preview::Clip>),
     Reference(Box<RefClip>),
+    Retro(Box<Retro>),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -357,6 +595,26 @@ pub struct Rt {
     ref_gain: f32,
     ref_g: f32,
     ref_x: f32,
+    /// MIDI clock in: the leader's position and tempo, which ports it may
+    /// come from, the output delay, and whether the leader started the
+    /// transport (its Stop stops it then).
+    clock_in: niruio::clockin::ClockIn,
+    tick_fit: TickFit,
+    follow: bool,
+    follow_ports: u64,
+    follow_lat: u64,
+    follow_rolling: bool,
+    retro: Option<Box<Retro>>,
+    /// Part morphing: the values now, where the glide started from, the
+    /// part reached (or gliding to), the targets' signature, frames left
+    /// of the glide and its length, and whether values moved this slice.
+    mcur: Vec<f32>,
+    mfrom: Vec<f32>,
+    mpart: i64,
+    msig: u64,
+    mleft: i64,
+    mtotal: i64,
+    mdirty: bool,
 }
 
 /// Stereo buffers of `BLOCK` frames for the device side.
@@ -420,6 +678,20 @@ impl Rt {
             ref_gain: 1.0,
             ref_g: 1.0,
             ref_x: 0.0,
+            clock_in: niruio::clockin::ClockIn::new(),
+            tick_fit: TickFit::new(),
+            follow: false,
+            follow_ports: 0,
+            follow_lat: 0,
+            follow_rolling: false,
+            retro: None,
+            mcur: Vec::with_capacity(MAX_MORPH),
+            mfrom: Vec::with_capacity(MAX_MORPH),
+            mpart: -1,
+            msig: 0,
+            mleft: 0,
+            mtotal: 0,
+            mdirty: false,
         }
     }
 
@@ -556,6 +828,24 @@ impl Rt {
                     });
                 }
                 Cmd::PortRoles(r) => self.port_roles = *r,
+                Cmd::Follow {
+                    on,
+                    ports,
+                    latency_ns,
+                } => {
+                    if on != self.follow {
+                        self.clock_in = niruio::clockin::ClockIn::new();
+                        self.tick_fit = TickFit::new();
+                        self.follow_rolling = false;
+                    }
+                    self.follow = on;
+                    self.follow_ports = ports;
+                    self.follow_lat = latency_ns;
+                    if !on {
+                        self.status.follow.store(FOLLOW_OFF, Ordering::Relaxed);
+                        self.status.follow_bpm.set(0.0);
+                    }
+                }
                 Cmd::Touch(s, p, on) => {
                     if on {
                         if !self.touched.contains(&(s, p))
@@ -583,6 +873,11 @@ impl Rt {
                 }
                 Cmd::RefListen(on) => self.ref_on = on,
                 Cmd::RefGain(g) => self.ref_gain = g,
+                Cmd::Retro(r) => {
+                    if let Some(old) = std::mem::replace(&mut self.retro, r) {
+                        self.give_back(Back::Retro(old));
+                    }
+                }
                 Cmd::Preview(p) => {
                     if let Some(old) = std::mem::replace(&mut self.preview, p) {
                         self.give_back(Back::Preview(old));
@@ -705,6 +1000,7 @@ impl Rt {
             o.fill(0.0);
         }
         self.read_midi();
+        self.follow_clock(n, t0);
         let [o0, o1, o2, o3] = outs;
         let mut done = 0;
         while done < n {
@@ -716,6 +1012,14 @@ impl Rt {
                     .map(|s| &s[done.min(s.len())..(done + len).min(s.len())])
                     .unwrap_or(&[])
             });
+            if let Some(rr) = self.retro.as_mut() {
+                rr.push(
+                    &ins[..inputs.len().min(MAX_INPUTS)],
+                    len,
+                    self.pos,
+                    self.playing,
+                );
+            }
             self.run(
                 &ins[..inputs.len().min(MAX_INPUTS)],
                 &mut o0[done..done + len],
@@ -762,6 +1066,89 @@ impl Rt {
         }
         if self.out_gain <= 0.0 && self.out_to <= 0.0 {
             self.status.out_silent.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// A MIDI clock message from a followed port, received at `t_ns`.
+    pub fn clock_message(&mut self, data: [u8; 3], t_ns: u64) {
+        if !self.follow {
+            return;
+        }
+        self.clock_in.message(data, t_ns);
+        if data[0] == 0xF8 {
+            self.tick_fit.tick(t_ns);
+        }
+    }
+
+    /// MIDI clock in: start and stop with the leader and keep the play
+    /// position on its song position (a block of `n` frames starting at
+    /// `t0` ns). Small differences are taken up a few frames a block, a
+    /// large one (a jump on the leader) is a jump here too. In Live the
+    /// parts move the position, so only start, stop and tempo follow.
+    fn follow_clock(&mut self, n: usize, t0: u64) {
+        if !self.follow {
+            return;
+        }
+        let last = self.clock_in.last_ns();
+        let alive = last > 0 && t0.saturating_sub(last) < CLOCK_GONE_NS;
+        let bpm = self.tick_fit.bpm();
+        let state = if !alive {
+            FOLLOW_NONE
+        } else if self.clock_in.running() {
+            FOLLOW_RUNNING
+        } else {
+            FOLLOW_READY
+        };
+        self.status.follow.store(state, Ordering::Relaxed);
+        self.status
+            .follow_bpm
+            .set(if alive { bpm as f32 } else { 0.0 });
+        let Some(p) = self.prog.as_ref() else { return };
+        if p.tempo.free {
+            return;
+        }
+        let fallback = p
+            .tempo
+            .bpm_at(p.tempo.sample_to_beat(self.pos.max(0) as f64));
+        let placed = self
+            .clock_in
+            .block(t0 + self.follow_lat, n, self.rate, fallback);
+        match placed {
+            Some((beats, _)) => {
+                let mut target = p.tempo.beat_to_sample(beats.max(0.0)).round() as i64;
+                if let Some((s, e)) = p.looping.filter(|_| !self.live_mode) {
+                    if e > s && target >= e {
+                        target = s + (target - s) % (e - s);
+                    }
+                }
+                if !self.playing {
+                    self.follow_rolling = true;
+                    if !self.live_mode {
+                        self.jump(target);
+                    }
+                    self.playing = true;
+                    self.flush_notes();
+                    return;
+                }
+                self.follow_rolling = true;
+                if self.live_mode || self.rec.is_some() && !self.rec_started {
+                    return;
+                }
+                let d = target - self.pos;
+                let tol = (self.rate * 0.002) as i64;
+                if d.abs() > (self.rate * 0.05) as i64 {
+                    self.jump(target);
+                } else if d.abs() > tol {
+                    let step = (n as i64 / 64).max(1);
+                    self.pos += d.clamp(-step, step);
+                }
+            }
+            None => {
+                if !self.clock_in.running() && self.follow_rolling {
+                    self.follow_rolling = false;
+                    self.stop();
+                }
+            }
         }
     }
 
@@ -849,8 +1236,18 @@ impl Rt {
             return;
         };
         while let Some(e) = m.pop() {
-            self.status.midi_in.fetch_add(1, Ordering::Relaxed);
             let data = [e.data[0], e.data[1], e.data[2]];
+            if matches!(data[0], 0xF8 | 0xFA | 0xFB | 0xFC | 0xF2) {
+                // MIDI clock: the leader's, when it comes from a port
+                // followed; never a note or an event for the control side
+                // (24 ticks a beat).
+                let slot = e.port_index as u32;
+                if slot < 64 && self.follow_ports >> slot & 1 == 1 {
+                    self.clock_message(data, e.time_ns);
+                }
+                continue;
+            }
+            self.status.midi_in.fetch_add(1, Ordering::Relaxed);
             let role = self
                 .port_roles
                 .get(e.port_index as usize)
@@ -871,6 +1268,93 @@ impl Rt {
             let _ = self.events.push(ev);
         }
         self.midi = Some(m);
+    }
+
+    /// Part morphing for the slice at `pos`: a part reached while playing
+    /// starts a glide from the values now to its own over its glide
+    /// length; stopped, or with no glide, its values hold at once. A new
+    /// program with the same targets keeps a glide going.
+    fn morph_step(&mut self, prog: &Program, pos: i64, len: usize, rolling: bool) {
+        self.mdirty = false;
+        let Some(m) = prog.morph.as_ref() else {
+            self.mcur.clear();
+            self.msig = 0;
+            return;
+        };
+        let nt = m.targets.len().min(MAX_MORPH);
+        let part = prog
+            .parts
+            .iter()
+            .position(|q| pos >= q.start && pos < q.end)
+            .map(|i| i as i64)
+            .unwrap_or(-1);
+        if self.msig != m.sig || self.mcur.len() != nt {
+            // New targets: the values of the part here, at once.
+            self.mcur.clear();
+            self.mfrom.clear();
+            for k in 0..nt {
+                let v = if part >= 0 {
+                    m.value(part as usize, k)
+                } else {
+                    f32::NAN
+                };
+                self.mcur.push(v);
+                self.mfrom.push(v);
+            }
+            self.msig = m.sig;
+            self.mpart = part;
+            self.mleft = 0;
+            self.mdirty = true;
+            return;
+        }
+        if part >= 0 && part != self.mpart {
+            self.mpart = part;
+            let total = m.glide.get(part as usize).copied().unwrap_or(0);
+            for k in 0..nt {
+                let mut from = self.mcur[k];
+                if !from.is_finite() {
+                    // Never moved here yet: where it stands.
+                    from = match m.targets[k] {
+                        MTarget::Param(s, p) => self
+                            .slots
+                            .get(s)
+                            .and_then(|x| x.as_deref())
+                            .map(|x| x.shared().get(p))
+                            .unwrap_or(f32::NAN),
+                        _ => f32::NAN,
+                    };
+                }
+                self.mfrom[k] = from;
+            }
+            if rolling && total > 0 {
+                self.mleft = total;
+                self.mtotal = total;
+            } else {
+                self.mleft = 0;
+                for (k, cur) in self.mcur.iter_mut().enumerate().take(nt) {
+                    let to = m.value(part as usize, k);
+                    if to.is_finite() {
+                        *cur = to;
+                    }
+                }
+                self.mdirty = true;
+                return;
+            }
+        }
+        if self.mleft > 0 && self.mpart >= 0 {
+            self.mleft = (self.mleft - len as i64).max(0);
+            let f = 1.0 - self.mleft as f32 / self.mtotal.max(1) as f32;
+            for k in 0..nt {
+                let to = m.value(self.mpart as usize, k);
+                let from = self.mfrom[k];
+                self.mcur[k] = match (from.is_finite(), to.is_finite()) {
+                    (true, true) => from + (to - from) * f,
+                    (false, true) => to,
+                    _ => self.mcur[k],
+                };
+            }
+            self.mdirty = true;
+        }
     }
 
     fn run(
@@ -929,6 +1413,8 @@ impl Rt {
         let (heat, desk) = (prog.heat, prog.desk);
         let heat_on = heat.on();
         let compare = self.heat_compare && !self.offline;
+        self.morph_step(&prog, pos, len, rolling);
+        let (mcur, mdirty) = (&self.mcur, self.mdirty);
         let Program {
             tracks,
             bus_bufs,
@@ -1018,6 +1504,9 @@ impl Rt {
                 for &g in &t.gens {
                     if let Some(s) = self.slots[g].as_deref_mut() {
                         param_events(t, g, pos, len, events, &self.touched, rolling);
+                        if mdirty {
+                            morph_events(t, g, events, mcur);
+                        }
                         // A generator passes its audio input through; it
                         // runs on the track buffer (silence so far).
                         s.process(l, r, notes, transport, events);
@@ -1033,6 +1522,9 @@ impl Rt {
                 if let Some(i) = t.instrument {
                     if let Some(s) = self.slots[i].as_deref_mut() {
                         param_events(t, i, pos, len, events, &self.touched, rolling);
+                        if mdirty {
+                            morph_events(t, i, events, mcur);
+                        }
                         s.process(l, r, notes, transport, events);
                     }
                 }
@@ -1110,6 +1602,9 @@ impl Rt {
             for &f in &t.fx {
                 if let Some(s) = self.slots[f].as_deref_mut() {
                     param_events(t, f, pos, len, events, &self.touched, rolling);
+                    if mdirty {
+                        morph_events(t, f, events, mcur);
+                    }
                     s.process(l, r, &[], transport, events);
                 }
             }
@@ -1126,6 +1621,13 @@ impl Rt {
                     trt.dpos = (w + 1) % MAX_DELAY;
                 }
             }
+            // Part morphing holds the fader and pan like automation does.
+            let mv = |k: Option<usize>| {
+                k.and_then(|k| mcur.get(k).copied())
+                    .filter(|v| v.is_finite())
+            };
+            let mvol = mv(t.morph_vol).map(db_to_gain).unwrap_or(t.vol);
+            let mpan = mv(t.morph_pan).unwrap_or(t.pan);
             // Fader and pan (automation, ramped across the slice).
             let lane = |target: PTarget, at: i64, dflt: f32| -> f32 {
                 t.lanes
@@ -1136,17 +1638,18 @@ impl Rt {
             };
             let auto = rolling;
             let vol = if auto {
-                lane(PTarget::Volume, pos, t.vol)
+                lane(PTarget::Volume, pos, mvol)
             } else {
-                t.vol
+                mvol
             };
             let pan = if auto {
-                lane(PTarget::Pan, pos, t.pan)
+                lane(PTarget::Pan, pos, mpan)
             } else {
-                t.pan
+                mpan
             };
             for (k, &(b, g, pre)) in t.sends.iter().enumerate() {
                 if pre && t.audible {
+                    let g = morph_send(t, k, mcur).unwrap_or(g);
                     let g = if auto {
                         lane(PTarget::Send(k), pos, g)
                     } else {
@@ -1170,8 +1673,8 @@ impl Rt {
                 let (mut a, mut b) = (0.0, 0.0);
                 for k in 0..len {
                     let s = pos + k as i64;
-                    let v = vlane.map(|x| x.at(s)).unwrap_or(t.vol);
-                    let p = plane.map(|x| x.at(s)).unwrap_or(t.pan);
+                    let v = vlane.map(|x| x.at(s)).unwrap_or(mvol);
+                    let p = plane.map(|x| x.at(s)).unwrap_or(mpan);
                     let (pl, pr) = if t.mono { pan_mono(p) } else { pan_stereo(p) };
                     a = v * pl * sign * audible;
                     b = v * pr * sign * audible;
@@ -1225,6 +1728,7 @@ impl Rt {
             m[1].raise(pk[1]);
             for (k, &(b, g, pre)) in t.sends.iter().enumerate() {
                 if !pre {
+                    let g = morph_send(t, k, mcur).unwrap_or(g);
                     let g = if auto {
                         lane(PTarget::Send(k), pos, g)
                     } else {
@@ -1544,6 +2048,39 @@ fn read_clips(
             r[k] += if stereo { c.media.sample(src, 1) } else { x } * e;
         }
     }
+}
+
+/// Part morphing's level for send `k` of `t` (a gain), if it holds it.
+#[inline]
+fn morph_send(t: &super::program::PTrack, k: usize, mcur: &[f32]) -> Option<f32> {
+    t.morph_sends
+        .get(k)
+        .copied()
+        .flatten()
+        .and_then(|i| mcur.get(i).copied())
+        .filter(|v| v.is_finite())
+        .map(db_to_gain)
+}
+
+/// Part morphing's parameter values for slot `slot` of `t` at the slice
+/// start (a parameter with automation keeps its lane).
+fn morph_events(
+    t: &super::program::PTrack,
+    slot: usize,
+    events: &mut Vec<(usize, usize, f32)>,
+    mcur: &[f32],
+) {
+    for &(s, p, k) in &t.morph_params {
+        if s != slot || t.lanes.iter().any(|l| l.target == PTarget::Param(s, p)) {
+            continue;
+        }
+        if let Some(v) = mcur.get(k).copied().filter(|v| v.is_finite()) {
+            if events.len() < events.capacity() {
+                events.push((0, p, v));
+            }
+        }
+    }
+    niruaudio::plugin::sort_events(events, |e| e.0);
 }
 
 /// The notes and controllers the clip events before `pos` leave on, as

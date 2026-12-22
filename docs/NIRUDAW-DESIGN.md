@@ -332,10 +332,52 @@ port that a controller map claims go to the control thread instead.
   the last phrase (everything since the last silence of four seconds) on
   the input track, at the place it was played when the transport ran, or
   at the play position.
+* **MIDI clock in** (1.2.0): `Settings::clock_in` ("off", "follow") and
+  `clock_in_port` (a substring; empty: every hardware input but Midi
+  Through and NIRUDAW's own). The control thread sends `Cmd::Follow { on,
+  ports, latency_ns }` (a bit per niruio port slot, the output latency).
+  The RT thread routes F8/FA/FB/FC/F2 of followed ports to
+  `niruio::clockin::ClockIn` and a least-squares `TickFit` (the last 96
+  ticks, reset after a 200 ms gap) instead of the input track. Each block,
+  `follow_clock` asks ClockIn for the beat at the block's output time:
+  stopped, a running clock starts the transport there; playing, an error
+  above 50 ms jumps, above 2 ms nudges the position by at most n/64
+  frames. The clock stopping stops the transport. Live mode and the
+  count-in are left alone. `Status::follow`/`follow_bpm` reach the UI as
+  `Status::clock_in`; the control thread adopts the TickFit tempo with
+  `Op::FollowTempo` (not undoable) once it has held within 0.1 BPM for
+  300 ms. Tested with a virtual ALSA port sending a 98 BPM clock with
+  1.5 ms jitter (worst 0.05 beats from the leader).
 * **MIDI clock out** (to the AKAI MPC One) through niruio's clock out on a
   timeline the engine updates at every tempo change and locate.
 
 ## 7. Time and recording
+
+* **Retro capture** (1.2.0): `rt::Retro` holds a preallocated ring per
+  wanted input (audio tracks with monitoring on or armed; `retro_secs`
+  seconds, capped at 1 GiB in all), page-touched on the control thread
+  and swapped in with `Cmd::Retro` (the old one comes back as
+  `Back::Retro`). The RT thread writes the inputs before each slice and a
+  small mark ring (transport position at each discontinuity or play/stop
+  change). `Alt+R` (`ToEngine::CaptureAudio`) swaps in fresh rings and,
+  when the old ones come back, a worker thread finds the sound (over
+  0.002 from the first to the last, 0.25 s before, 0.5 s after), places
+  it from the marks less the round trip, writes `media/<TRACK>-RETRO-
+  <stamp>.wav` and the control thread adds the clips (one undo step).
+* **Part morphing** (1.2.0): `Project::scenes` (`PartScene { part,
+  morph_bars, snap }`, serde default, `Op::SetPartScene`) and
+  `ToEngine::PartSnap` (the control thread reads the faders and the
+  automatable float parameters that are not `keep`). `compile_morph`
+  makes `PMorph`: targets (fader, pan, sends per track, `Param(slot,
+  param)`), a value per part and target (a part without a snapshot: the
+  track's fader values, parameters left alone as NaN) and the glide per
+  part in samples. The RT thread keeps `mcur`/`mfrom` (capacity
+  `MAX_MORPH`, no allocation) and in `morph_step` starts a glide when the
+  playing position enters a new part (stopped: at once); a program with
+  the same target signature keeps the glide going. Fader, pan and sends
+  read `mcur` in place of the static values (automation lanes still win);
+  parameter values go out as events at the slice start, so the plugin's
+  own smoothing makes the ramp continuous.
 
 Bars, tempo and meter are primary: a tempo map (constant tempo segments)
 and a meter map (changes on bar lines). Click and count-in (0, 1 or 2

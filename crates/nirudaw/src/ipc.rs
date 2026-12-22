@@ -436,6 +436,19 @@ pub enum ToEngine {
     },
     /// Make a clip of the last MIDI phrase played (always capture).
     CaptureMidi,
+    /// Part morphing: keep the mixer and the plugins' continuous
+    /// parameters as they are now as part `part`'s snapshot (an undo
+    /// step; its glide length stays).
+    PartSnap {
+        part: u32,
+    },
+    /// Audio retro capture: the last seconds of the armed and monitored
+    /// inputs become clips where they were played.
+    CaptureAudio,
+    /// How many seconds retro capture keeps (0: off; settings.json).
+    SetRetro {
+        secs: u32,
+    },
     /// A MIDI message from the UI's keyboard: to `track`'s instrument
     /// only (the Edit view's piano keys), or none: as a MIDI input does.
     Midi {
@@ -570,6 +583,15 @@ pub enum ToEngine {
     /// A good-moment marker at the play position ("GOOD 3"), also noted
     /// in a running Live recording's `markers.txt`.
     GoodMarker,
+    /// MIDI clock in: "off" or "follow" (saved in settings.json).
+    SetClockIn {
+        mode: String,
+    },
+    /// Follow clock only from MIDI inputs whose name contains `port` (""
+    /// = any hardware input).
+    SetClockInPort {
+        port: String,
+    },
     /// The UI leaves; `quit`: the engine saves its autosave and stops.
     Bye {
         quit: bool,
@@ -658,6 +680,10 @@ pub struct Status {
     /// The reference song for Mix A/B, when one is loaded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<RefStatus>,
+    /// MIDI clock in: "" (off), "NO CLOCK", "CLOCK 98.0" (the leader
+    /// stopped) or "FOLLOWING 98.0".
+    #[serde(default)]
+    pub clock_in: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -732,6 +758,15 @@ pub enum FromEngine {
         current: String,
         /// "off", "leader" or "always".
         mode: String,
+        /// MIDI inputs clock can come from (clock in).
+        #[serde(default)]
+        inputs: Vec<String>,
+        /// The followed input filter ("" = any hardware input).
+        #[serde(default)]
+        in_current: String,
+        /// Clock in: "off" or "follow".
+        #[serde(default)]
+        in_mode: String,
     },
     /// The mirror leaders found (`MirrorCmd::Discover`).
     Peers {
@@ -771,6 +806,9 @@ pub enum FromEngine {
         /// The artist of MP3 exports (settings.json).
         #[serde(default)]
         artist: String,
+        /// Seconds retro capture keeps (0: off).
+        #[serde(default)]
+        retro_secs: u32,
     },
 }
 

@@ -519,6 +519,15 @@ pub struct Engine {
     midi_in: Option<niruio::midi::MidiIn>,
     port_names: Vec<String>,
     port_gen: u64,
+    /// MIDI clock in: a leader's tempo waiting to be adopted (rounded BPM,
+    /// first seen).
+    follow_cand: Option<(f64, Instant)>,
+    /// Audio retro capture: the inputs kept now ((left, right, stereo)),
+    /// a capture waiting for its rings, and its files being written.
+    retro_key: Vec<(usize, usize, bool)>,
+    retro_secs: u32,
+    retro_capture: Option<RetroReq>,
+    retro_rx: Option<std::sync::mpsc::Receiver<RetroDone>>,
     controllers: Controllers,
     clients: Vec<Client>,
     next_client: u64,
@@ -666,6 +675,11 @@ impl Engine {
             midi_in: None,
             port_names: Vec::new(),
             port_gen: u64::MAX,
+            follow_cand: None,
+            retro_key: Vec::new(),
+            retro_secs: 0,
+            retro_capture: None,
+            retro_rx: None,
             controllers: {
                 let mut c = Controllers::load();
                 c.pads_live = pads_live;
@@ -880,6 +894,10 @@ impl Engine {
         self.need_sync = false;
         self.port_gen = u64::MAX;
         self.send_input_track();
+        self.send_follow();
+        // A new audio thread: its retro rings are made again.
+        self.retro_key.clear();
+        self.retro_secs = 0;
         self.host.send(Cmd::Trims(self.trims.0, self.trims.1));
     }
 
@@ -2242,6 +2260,102 @@ impl Engine {
         }
         self.port_names = names;
         self.host.send(Cmd::PortRoles(roles));
+        self.send_follow();
+    }
+
+    // ------------------------------------------------------------ clock in
+
+    /// The MIDI inputs a clock may come from: hardware and other programs,
+    /// never the loopback port or this engine's own.
+    fn clock_inputs(&self) -> Vec<(u16, String)> {
+        let Some(m) = self.midi_in.as_ref() else {
+            return Vec::new();
+        };
+        m.ports()
+            .iter()
+            .filter(|p| {
+                let k = p.key();
+                !k.starts_with("Midi Through") && !k.starts_with("NIRUDAW")
+            })
+            .map(|p| (p.slot, p.key()))
+            .collect()
+    }
+
+    /// Tell the audio thread whether and from which ports to follow MIDI
+    /// clock (settings.json `clock_in`, `clock_in_port`).
+    fn send_follow(&mut self) {
+        let on = self.settings.clock_in == "follow";
+        let want = self.settings.clock_in_port.to_lowercase();
+        let mut ports = 0u64;
+        for (slot, key) in self.clock_inputs() {
+            if (slot as usize) < 64 && (want.is_empty() || key.to_lowercase().contains(&want)) {
+                ports |= 1 << slot;
+            }
+        }
+        let rate = self.audio.rate().max(1) as i64;
+        let latency_ns = (self.audio.out_latency().max(0) * 1_000_000_000 / rate) as u64;
+        self.host.send(Cmd::Follow {
+            on,
+            ports,
+            latency_ns,
+        });
+        if !on {
+            self.follow_cand = None;
+        }
+    }
+
+    /// Following: the project takes the leader's tempo (to 0.1 BPM, once
+    /// it has held for 300 ms), not as an undo step. A tempo map keeps its
+    /// shape: every point is scaled.
+    fn clock_in_tick(&mut self) {
+        if self.settings.clock_in != "follow" {
+            return;
+        }
+        let st = self.host.status.clone();
+        let state = st.follow.load(Ordering::Relaxed);
+        let bpm = st.follow_bpm.get() as f64;
+        if state < crate::engine::rt::FOLLOW_READY || !(20.0..=400.0).contains(&bpm) {
+            self.follow_cand = None;
+            return;
+        }
+        if self.project.time.mode == crate::model::TimeMode::Free {
+            return;
+        }
+        let want = (bpm * 10.0).round() / 10.0;
+        let tm = self.tempo();
+        let cur = tm.bpm_at(self.beat_now());
+        if (want - cur).abs() < 0.05 {
+            self.follow_cand = None;
+            return;
+        }
+        match self.follow_cand {
+            Some((b, t)) if (b - want).abs() < 0.05 => {
+                if t.elapsed() < Duration::from_millis(300) {
+                    return;
+                }
+            }
+            _ => {
+                self.follow_cand = Some((want, Instant::now()));
+                return;
+            }
+        }
+        self.follow_cand = None;
+        let k = want / cur.max(1.0);
+        let tempo: Vec<crate::model::TempoPoint> = self
+            .project
+            .time
+            .tempo
+            .iter()
+            .map(|p| crate::model::TempoPoint {
+                beat: p.beat,
+                bpm: if self.project.time.tempo.len() == 1 {
+                    want
+                } else {
+                    ((p.bpm * k) * 100.0).round() / 100.0
+                },
+            })
+            .collect();
+        self.apply(Op::FollowTempo { tempo }, None);
     }
 
     /// Played keys go to the armed instruments (as in REAPER): say so
@@ -2620,6 +2734,254 @@ impl Engine {
         };
         if self.apply(Op::AddClip { track, clip }, None) {
             self.message("Captured the last phrase", false);
+        }
+    }
+
+    // ------------------------------------------------------------ part morphing
+
+    /// Part `part`'s snapshot: every track's fader, pan and sends, and the
+    /// continuous parameters of its plugins (automatable, not settings
+    /// that belong to the project) as they are now.
+    fn part_snap(&mut self, part: u32) {
+        self.flush_states();
+        let Some(name) = self
+            .project
+            .parts
+            .iter()
+            .find(|p| p.id == part)
+            .map(|p| p.name.clone())
+        else {
+            return self.message("No such part", true);
+        };
+        let mut snap = Snapshot::default();
+        for t in self.project.tracks.iter() {
+            snap.tracks.push(SnapTrack {
+                id: t.id,
+                volume_db: t.volume_db,
+                pan: t.pan,
+                sends: t.sends.iter().map(|s| s.level_db).collect(),
+            });
+            for s in t.instrument.iter().chain(t.fx.iter()) {
+                let Some(info) = self.host.slots.get(&s.id) else {
+                    continue;
+                };
+                for (i, pi) in info.entry.params.iter().enumerate() {
+                    if matches!(pi.kind, niruaudio::param::Kind::Float { .. })
+                        && pi.automatable
+                        && !pi.keep
+                    {
+                        snap.params
+                            .push((s.id, pi.key.to_string(), info.shared.get(i)));
+                    }
+                }
+            }
+        }
+        let morph_bars = self.project.scene(part).map(|s| s.morph_bars).unwrap_or(0);
+        let n = snap.params.len();
+        if self.apply(
+            Op::SetPartScene {
+                scene: PartScene {
+                    part,
+                    morph_bars,
+                    snap: Some(snap),
+                },
+            },
+            None,
+        ) {
+            self.message(
+                &format!("{name}: the mixer and {n} plugin values kept for this part"),
+                false,
+            );
+        }
+    }
+
+    // ------------------------------------------------------------ retro capture
+
+    /// The inputs the armed and monitored audio tracks use, and which of
+    /// them each such track takes.
+    #[allow(clippy::type_complexity)]
+    fn retro_wanted(&self) -> (Vec<(usize, usize, bool)>, Vec<(u32, usize)>) {
+        let mut key: Vec<(usize, usize, bool)> = Vec::new();
+        let mut tracks = Vec::new();
+        for t in self
+            .project
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Audio)
+        {
+            let on = match t.monitor {
+                Monitor::On => true,
+                Monitor::Off => t.arm,
+                Monitor::Auto => t.arm,
+            };
+            if !on {
+                continue;
+            }
+            let a = t.input.audio.first().copied().unwrap_or(0) as usize;
+            let stereo = t.stereo();
+            let b = if stereo {
+                t.input.audio.get(1).copied().unwrap_or(a as u16) as usize
+            } else {
+                a
+            };
+            let k = (a, b, stereo);
+            let i = match key.iter().position(|x| *x == k) {
+                Some(i) => i,
+                None => {
+                    key.push(k);
+                    key.len() - 1
+                }
+            };
+            tracks.push((t.id, i));
+        }
+        (key, tracks)
+    }
+
+    /// Frames each retro ring holds: settings.json `retro_secs`, less when
+    /// many inputs would pass the memory budget (two sets of rings live at
+    /// once while a capture is written).
+    fn retro_frames(&self, key: &[(usize, usize, bool)]) -> usize {
+        let rate = self.audio.rate().max(1) as usize;
+        let chans: usize = key.iter().map(|k| if k.2 { 2 } else { 1 }).sum();
+        let want = self.settings.retro_secs as usize * rate;
+        let budget = RETRO_BUDGET / 4 / chans.max(1);
+        want.min(budget)
+    }
+
+    /// Keep the retro rings in step with the armed and monitored inputs,
+    /// collect rings that came back (a capture writes them), and add the
+    /// captured clips when their files are written.
+    fn retro_tick(&mut self) {
+        for r in std::mem::take(&mut self.host.retro_back) {
+            match self.retro_capture.take() {
+                Some(req) => {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    self.retro_rx = Some(rx);
+                    let _ = std::thread::Builder::new()
+                        .name("nirudaw-retro".into())
+                        .spawn(move || {
+                            let _ = tx.send(write_retro(&r, &req));
+                        });
+                }
+                None => drop(r),
+            }
+        }
+        if let Some(rx) = &self.retro_rx {
+            match rx.try_recv() {
+                Ok(done) => {
+                    self.retro_rx = None;
+                    self.retro_done(done);
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.retro_rx = None,
+                Err(_) => {}
+            }
+        }
+        if self.audio.out.is_none() {
+            return;
+        }
+        let (key, _) = self.retro_wanted();
+        if key == self.retro_key && self.settings.retro_secs == self.retro_secs {
+            return;
+        }
+        self.retro_key = key.clone();
+        self.retro_secs = self.settings.retro_secs;
+        let set = (!key.is_empty() && self.retro_secs > 0)
+            .then(|| crate::engine::rt::Retro::new(self.retro_frames(&key), &key));
+        self.host.send(Cmd::Retro(set));
+    }
+
+    /// Alt+R: the last seconds of the armed and monitored inputs become
+    /// audio clips on their tracks, where they were played (or at the
+    /// play position, when the transport stood still).
+    fn capture_audio(&mut self) {
+        if self.retro_capture.is_some() || self.retro_rx.is_some() {
+            self.message("Still writing the last capture", false);
+            return;
+        }
+        let (key, tracks) = self.retro_wanted();
+        if key.is_empty() || self.settings.retro_secs == 0 {
+            self.message(
+                if self.settings.retro_secs == 0 {
+                    "Retro capture is off (Settings, AUDIO)"
+                } else {
+                    "Nothing to capture: arm or monitor an audio track first"
+                },
+                false,
+            );
+            return;
+        }
+        if key != self.retro_key || self.audio.out.is_none() {
+            self.message("The inputs just changed: nothing kept yet", false);
+            return;
+        }
+        let names = tracks
+            .iter()
+            .map(|(id, k)| {
+                let name = self
+                    .project
+                    .track(*id)
+                    .map(|t| t.name.clone())
+                    .unwrap_or_default();
+                (*id, *k, name)
+            })
+            .collect();
+        self.retro_capture = Some(RetroReq {
+            tracks: names,
+            tm: self.tempo(),
+            d: self.audio.round_trip(),
+            playhead: self.pos().max(0),
+            dir: self.dir.clone(),
+            rate: self.audio.rate(),
+            stamp: project::stamp(),
+        });
+        // Fresh rings go in; the full ones come back to be written.
+        let fresh = crate::engine::rt::Retro::new(self.retro_frames(&key), &key);
+        self.host.send(Cmd::Retro(Some(fresh)));
+    }
+
+    fn retro_done(&mut self, done: RetroDone) {
+        let list = match done {
+            Ok(l) => l,
+            Err(e) => return self.message(&e, true),
+        };
+        if list.is_empty() {
+            let secs = self.settings.retro_secs;
+            return self.message(
+                &format!("Nothing played into the armed inputs in the last {secs} s"),
+                false,
+            );
+        }
+        let mut ops = Vec::new();
+        let mut longest = 0.0f64;
+        for (track, clip, rel) in list {
+            if let ClipData::Audio { frames, .. } = &clip.data {
+                longest = longest.max(*frames as f64 / self.audio.rate().max(1) as f64);
+            }
+            let mut clip = clip;
+            if let Some(t) = self.project.track(track) {
+                clip.name = next_take_name(t);
+            }
+            if let Some(l) = &self.mirror.leader {
+                l.media(&rel);
+            }
+            self.broadcast(&FromEngine::Media { file: rel });
+            ops.push(Op::AddClip { track, clip });
+        }
+        let n = ops.len();
+        let op = if n == 1 {
+            ops.pop().unwrap()
+        } else {
+            Op::Batch { ops }
+        };
+        if self.apply(op, None) {
+            self.message(
+                &format!(
+                    "Captured {} of audio on {n} track{}",
+                    crate::tempo::format_secs(longest),
+                    if n == 1 { "" } else { "s" }
+                ),
+                false,
+            );
         }
     }
 
@@ -3023,6 +3385,16 @@ impl Engine {
                 .unwrap_or(0.0),
             cpu_peak: (s.load_peak.take().min(9.99) * 100.0).round() / 100.0,
             show: self.show,
+            clock_in: match s.follow.load(Ordering::Relaxed) {
+                crate::engine::rt::FOLLOW_NONE => "NO CLOCK".into(),
+                crate::engine::rt::FOLLOW_READY => {
+                    format!("CLOCK {:.1}", s.follow_bpm.get())
+                }
+                crate::engine::rt::FOLLOW_RUNNING => {
+                    format!("FOLLOWING {:.1}", s.follow_bpm.get())
+                }
+                _ => String::new(),
+            },
         }
     }
 
@@ -3036,6 +3408,7 @@ impl Engine {
                 .collect(),
             pads_live: self.settings.pads_live,
             artist: self.settings.artist.clone(),
+            retro_secs: self.settings.retro_secs,
         }
     }
 
@@ -3294,6 +3667,25 @@ impl Engine {
             ToEngine::TestTone { out, level_db } => self.test_tone(out, level_db),
             ToEngine::CaptureMidi => self.capture_midi(),
             ToEngine::Midi { data, track } => self.host.send(midi_cmd(track, data)),
+            ToEngine::CaptureAudio => self.capture_audio(),
+            ToEngine::PartSnap { part } => self.part_snap(part),
+            ToEngine::SetRetro { secs } => {
+                self.settings.retro_secs = secs.min(600);
+                if let Err(e) = self.settings.save() {
+                    self.message(&format!("settings.json: {e}"), true);
+                }
+                let s = self.settings.retro_secs;
+                self.message(
+                    &if s == 0 {
+                        "Retro capture: off".to_string()
+                    } else {
+                        format!("Retro capture keeps the last {s} s of the armed inputs")
+                    },
+                    false,
+                );
+                let m = self.bindings_msg();
+                self.broadcast(&m);
+            }
             ToEngine::Touch { slot, param, on } => {
                 if let Some(s) = self.host.slots.get(&slot) {
                     if let Some(p) = s.entry.param(&param) {
@@ -3482,8 +3874,43 @@ impl Engine {
                     list: niruio::clockout::outputs(),
                     current: self.settings.clock_port.clone(),
                     mode: self.settings.clock.clone(),
+                    inputs: self.clock_inputs().into_iter().map(|p| p.1).collect(),
+                    in_current: self.settings.clock_in_port.clone(),
+                    in_mode: self.settings.clock_in.clone(),
                 };
                 self.reply(client, &msg);
+            }
+            ToEngine::SetClockIn { mode } => {
+                if mode != "off" && mode != "follow" {
+                    self.message("Clock in: off or follow", true);
+                    return;
+                }
+                self.settings.clock_in = mode.clone();
+                if let Err(e) = self.settings.save() {
+                    self.message(&format!("settings.json: {e}"), true);
+                }
+                self.send_follow();
+                self.message(
+                    if mode == "follow" {
+                        "MIDI clock in: following (start, stop and tempo come from the clock)"
+                    } else {
+                        "MIDI clock in: off"
+                    },
+                    false,
+                );
+            }
+            ToEngine::SetClockInPort { port } => {
+                self.settings.clock_in_port = port.trim().to_string();
+                if let Err(e) = self.settings.save() {
+                    self.message(&format!("settings.json: {e}"), true);
+                }
+                self.send_follow();
+                let from = if self.settings.clock_in_port.is_empty() {
+                    "any MIDI input".to_string()
+                } else {
+                    format!("inputs named {:?}", self.settings.clock_in_port)
+                };
+                self.message(&format!("MIDI clock in from {from}"), false);
             }
             ToEngine::Bye { quit } => {
                 if let Some(c) = self.clients.iter_mut().find(|c| c.id == client) {
@@ -4536,6 +4963,8 @@ impl Engine {
 
     fn housekeeping(&mut self) {
         self.update_ports();
+        self.clock_in_tick();
+        self.retro_tick();
         self.drain_events();
         self.finish_records(false);
         self.measure_done();
@@ -4680,6 +5109,138 @@ fn floor(v: f32) -> f32 {
 
 /// The clip of one audio recording (latency compensated by `d`; loop
 /// passes as takes; trimmed to the punch range).
+/// The memory all retro rings may use at once (bytes; two sets live
+/// while a capture is written).
+const RETRO_BUDGET: usize = 1 << 30;
+
+/// A retro capture waiting for its rings.
+struct RetroReq {
+    /// (track id, input index in the rings, name).
+    tracks: Vec<(u32, usize, String)>,
+    tm: TempoMap,
+    /// The round trip: input frames heard at timeline sample `pos - d`.
+    d: i64,
+    playhead: i64,
+    dir: PathBuf,
+    rate: u32,
+    stamp: String,
+}
+
+/// (track, clip, file) per track that had sound, or why nothing was
+/// written.
+type RetroDone = Result<Vec<(u32, Clip, String)>, String>;
+
+/// Where frame `f` of the rings was played: the mark before it.
+fn retro_mark(
+    marks: &[crate::engine::rt::RetroMark],
+    f: u64,
+) -> Option<crate::engine::rt::RetroMark> {
+    marks.iter().rev().find(|m| m.at <= f).copied()
+}
+
+/// On a worker thread: the sound in the rings of each track (from the
+/// first to the last frame over -54 dBFS, a little air either side) as a
+/// file, and the clip that places it where it was played: the last run
+/// of the transport that holds sound, or the play position when the
+/// transport stood still.
+fn write_retro(r: &crate::engine::rt::Retro, q: &RetroReq) -> RetroDone {
+    const FLOOR: f32 = 0.002;
+    let marks = r.marks();
+    let rate = q.rate.max(1) as u64;
+    let mut out = Vec::new();
+    let mut done: Vec<(usize, u64, u64, String)> = Vec::new();
+    for (track, k, name) in &q.tracks {
+        let (l, rr) = r.read(*k, r.oldest(), r.written);
+        let base = r.oldest();
+        let loud = |i: usize| l[i].abs() > FLOOR || rr.get(i).is_some_and(|x| x.abs() > FLOOR);
+        let Some(first) = (0..l.len()).find(|&i| loud(i)) else {
+            continue;
+        };
+        let last = (0..l.len()).rev().find(|&i| loud(i)).unwrap_or(first);
+        let mut s0 = base + (first as u64).saturating_sub(rate / 4);
+        let mut s1 = (base + last as u64 + rate / 2).min(r.written);
+        // Where it was played: the run of the transport that holds the
+        // end of the sound, if it played.
+        let at_end = retro_mark(&marks, s1.saturating_sub(1));
+        let run = marks
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, m)| m.playing && m.at < s1)
+            .find(|(i, m)| {
+                let end = marks.get(i + 1).map(|n| n.at).unwrap_or(r.written);
+                end > s0 && m.at < end
+            })
+            .map(|(i, m)| (*m, marks.get(i + 1).map(|n| n.at).unwrap_or(r.written)));
+        let start = match (at_end, run) {
+            (_, Some((m, end))) => {
+                s0 = s0.max(m.at);
+                s1 = s1.min(end);
+                m.pos + (s0 - m.at) as i64 - q.d
+            }
+            _ => q.playhead,
+        };
+        if s1 <= s0 {
+            continue;
+        }
+        // Before the project's start: that part is cut.
+        if start < 0 {
+            s0 += (-start) as u64;
+            if s1 <= s0 {
+                continue;
+            }
+        }
+        let start = start.max(0);
+        // One file per input and range (two tracks on one input share it).
+        let rel = match done.iter().find(|d| d.0 == *k && d.1 == s0 && d.2 == s1) {
+            Some(d) => d.3.clone(),
+            None => {
+                let base = crate::project::folder_name(name).replace(' ', "-");
+                let mut rel = format!("media/{base}-RETRO-{}.wav", q.stamp);
+                let mut n = 2;
+                while q.dir.join(&rel).exists() {
+                    rel = format!("media/{base}-RETRO-{}-{n}.wav", q.stamp);
+                    n += 1;
+                }
+                let (a, b) = r.read(*k, s0, s1);
+                let path = q.dir.join(&rel);
+                if let Some(p) = path.parent() {
+                    let _ = std::fs::create_dir_all(p);
+                }
+                let chans: Vec<&[f32]> = if b.is_empty() { vec![&a] } else { vec![&a, &b] };
+                crate::engine::media::write_wav_f32(&path, q.rate, &chans)?;
+                let _ = crate::engine::media::Peaks::for_file(&path);
+                done.push((*k, s0, s1, rel.clone()));
+                rel
+            }
+        };
+        let fade = (rate / 200).min((s1 - s0) / 4);
+        out.push((
+            *track,
+            Clip {
+                color: None,
+                id: 0,
+                start: q.tm.sample_to_beat(start as f64),
+                name: "retro".into(),
+                mute: false,
+                take: 0,
+                data: ClipData::Audio {
+                    frames: s1 - s0,
+                    takes: vec![AudioTake {
+                        file: rel.clone(),
+                        src: 0,
+                    }],
+                    fade_in: fade,
+                    fade_out: fade,
+                    gain_db: 0.0,
+                },
+            },
+            rel,
+        ));
+    }
+    Ok(out)
+}
+
 fn audio_clip(
     tm: &TempoMap,
     rel: &str,
@@ -5233,6 +5794,23 @@ pub fn ctl(args: &[String]) -> i32 {
             "message",
         ),
         ["clockports"] => (Some(ToEngine::ClockPorts), "clock_ports"),
+        ["retro"] => (Some(ToEngine::CaptureAudio), "message"),
+        ["retro", secs] => (
+            secs.parse().ok().map(|secs| ToEngine::SetRetro { secs }),
+            "message",
+        ),
+        ["clockin", m] => (
+            Some(ToEngine::SetClockIn {
+                mode: m.to_string(),
+            }),
+            "message",
+        ),
+        ["clockinport", port] => (
+            Some(ToEngine::SetClockInPort {
+                port: port.to_string(),
+            }),
+            "message",
+        ),
         ["op", json] => (
             serde_json::from_str::<Op>(json)
                 .ok()

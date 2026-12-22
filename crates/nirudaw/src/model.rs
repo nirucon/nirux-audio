@@ -655,6 +655,39 @@ pub struct Part {
     pub color: u8,
 }
 
+/// Part morphing: how a part is reached (a glide over some bars) and
+/// the mixer and plugin values it plays with (a snapshot).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PartScene {
+    /// The part (id).
+    pub part: u32,
+    /// Bars the glide into this part takes (0: at once).
+    #[serde(default)]
+    pub morph_bars: u32,
+    /// The values; None: the faders as they stand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snap: Option<Snapshot>,
+}
+
+/// A mixer and its plugins' continuous parameters at one moment.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub tracks: Vec<SnapTrack>,
+    /// (slot id, parameter key, plain value).
+    #[serde(default)]
+    pub params: Vec<(u32, String, f32)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SnapTrack {
+    pub id: u32,
+    pub volume_db: f32,
+    pub pan: f32,
+    /// Send levels (dB), in the track's send order.
+    #[serde(default)]
+    pub sends: Vec<f32>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Marker {
     pub id: u32,
@@ -804,6 +837,9 @@ pub struct Project {
     pub master: Master,
     #[serde(default)]
     pub parts: Vec<Part>,
+    /// Part morphing (by part id): snapshots and glide lengths.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scenes: Vec<PartScene>,
     #[serde(default)]
     pub markers: Vec<Marker>,
     #[serde(default, rename = "loop")]
@@ -821,6 +857,11 @@ pub struct Project {
 }
 
 impl Project {
+    /// Part `part`'s morphing, if it has any.
+    pub fn scene(&self, part: u32) -> Option<&PartScene> {
+        self.scenes.iter().find(|s| s.part == part)
+    }
+
     pub fn new(name: &str) -> Project {
         Project {
             format: FORMAT.to_string(),
@@ -830,6 +871,7 @@ impl Project {
             tracks: Vec::new(),
             master: Master::default(),
             parts: Vec::new(),
+            scenes: Vec::new(),
             markers: Vec::new(),
             looping: Range {
                 on: false,

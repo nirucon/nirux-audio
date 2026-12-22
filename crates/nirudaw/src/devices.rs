@@ -224,6 +224,22 @@ pub struct Settings {
     /// The artist in the tags of MP3 exports (the last one typed).
     #[serde(default)]
     pub artist: String,
+    /// MIDI clock in: "off" or "follow" (the transport and the tempo
+    /// follow a drum machine or sampler, an AKAI MPC One).
+    #[serde(default = "off")]
+    pub clock_in: String,
+    /// Where the followed clock comes from: MIDI inputs whose name
+    /// contains this ("MPC"); empty: any hardware input.
+    #[serde(default)]
+    pub clock_in_port: String,
+    /// Audio retro capture: the seconds of the armed and monitored inputs
+    /// always kept (0: off).
+    #[serde(default = "retro_secs")]
+    pub retro_secs: u32,
+}
+
+fn retro_secs() -> u32 {
+    120
 }
 
 fn off() -> String {
@@ -243,6 +259,9 @@ impl Default for Settings {
             pads_live: false,
             editors: Default::default(),
             artist: String::new(),
+            clock_in: off(),
+            clock_in_port: String::new(),
+            retro_secs: retro_secs(),
         }
     }
 }
