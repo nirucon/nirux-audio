@@ -1313,6 +1313,142 @@ fn a_midi_track_renders_and_freezes_to_audio() {
     assert_eq!(e.wait_exit(10), Some(0));
 }
 
+/// DUPLICATE TRACK: the copy gets new plugins with the sound as it is now
+/// (a knob turned a moment ago too), its clips, one undo step, and it
+/// renders sample for sample like the original.
+#[test]
+fn a_duplicated_track_sounds_like_the_original() {
+    use nirudaw::ipc::ParamGesture;
+    let mut e = Engine::start("dup", &[("NIRUIO_TEST_INPUT", "silence")]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "DUP".into(),
+        template: Template::SynthAndAudio,
+    });
+    let (mut p, dir) = c.project();
+    let synth = track(&p, "SYNTH");
+    let op = c.op(Op::AddClip {
+        track: synth,
+        clip: Clip {
+            color: None,
+            comp: Vec::new(),
+            id: 0,
+            start: 0.0,
+            name: String::new(),
+            mute: false,
+            take: 0,
+            data: ClipData::Midi {
+                looped: None,
+                len: 4.0,
+                takes: vec![MidiTake {
+                    notes: vec![
+                        Note(0.0, 1.5, 57, 110, 0),
+                        Note(1.0, 1.0, 64, 90, 0),
+                        Note(2.0, 1.5, 69, 120, 0),
+                    ],
+                    cc: vec![],
+                }],
+            },
+        },
+    });
+    follow(&mut p, &op);
+    // A channel strip turned hard, then duplicated at once (before the
+    // turn has settled into an undo step of its own).
+    c.send(ToEngine::StripParam {
+        track: synth,
+        param: "drive".into(),
+        value: 77.0,
+        gesture: ParamGesture::Single,
+    });
+    let op = c.applied();
+    follow(&mut p, &op);
+    c.send(ToEngine::Op {
+        op: Op::DuplicateTrack {
+            id: synth,
+            clips: true,
+            index: None,
+            states: Vec::new(),
+        },
+    });
+    let op = c.wait(10.0, |m| match m {
+        FromEngine::Applied {
+            op: op @ Op::DuplicateTrack { .. },
+            ..
+        } => Some(op.clone()),
+        FromEngine::Applied { op, .. } => {
+            follow(&mut p, op);
+            None
+        }
+        FromEngine::Message { text, error: true } => panic!("engine: {text}"),
+        _ => None,
+    });
+    follow(&mut p, &op);
+    let i = p.track_index(synth).unwrap();
+    let (a, b) = (p.tracks[i].clone(), p.tracks[i + 1].clone());
+    assert_eq!(b.name, "SYNTH 2");
+    assert_eq!(b.fx.len(), a.fx.len());
+    let strip = b.fx.last().unwrap();
+    assert_eq!(strip.plugin, "nirustrip");
+    assert!(strip.state.contains("drive = 77"), "{}", strip.state);
+    assert_ne!(strip.id, a.fx.last().unwrap().id);
+    assert_eq!(b.clips.len(), 1);
+    // Both render the same.
+    let mut files = Vec::new();
+    for id in [a.id, b.id] {
+        c.send(ToEngine::Render {
+            track: id,
+            freeze: false,
+        });
+        let op = c.wait(60.0, |m| match m {
+            FromEngine::Applied {
+                op: op @ Op::Batch { .. },
+                ..
+            } => Some(op.clone()),
+            FromEngine::Message { text, error: true } => panic!("engine: {text}"),
+            _ => None,
+        });
+        let file = match &op {
+            Op::Batch { ops } => ops
+                .iter()
+                .find_map(|o| match o {
+                    Op::AddClip { clip, .. } => clip.audio().map(|a| a.file.clone()),
+                    _ => None,
+                })
+                .expect("a render clip"),
+            _ => unreachable!(),
+        };
+        files.push(file);
+    }
+    let ma = Media::open(&dir.join(&files[0])).unwrap();
+    let mb = Media::open(&dir.join(&files[1])).unwrap();
+    assert_eq!(ma.frames, mb.frames);
+    let mut peak = 0.0f32;
+    let mut diff = 0.0f32;
+    for f in 0..ma.frames {
+        for ch in 0..2 {
+            let (x, y) = (ma.sample(f, ch), mb.sample(f, ch));
+            peak = peak.max(x.abs());
+            diff = diff.max((x - y).abs());
+        }
+    }
+    assert!(peak > 0.01, "the synth was heard: {peak}");
+    assert!(
+        diff < 1e-6,
+        "the copy sounds different: {diff} (peak {peak})"
+    );
+    // Undo the renders and the copy: one step for the copy.
+    let mut q = p.clone();
+    for _ in 0..3 {
+        c.send(ToEngine::Undo);
+        q = c.project().0;
+    }
+    assert!(q.track(b.id).is_none(), "the copy is gone after its undo");
+    assert!(q.track(a.id).is_some());
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+}
+
 /// A plain 16-bit mono 44.1 kHz WAV (like the owner's drum machine
 /// samples): a short decaying low sine, `secs` long.
 fn write_kick(path: &Path, secs: f32) {

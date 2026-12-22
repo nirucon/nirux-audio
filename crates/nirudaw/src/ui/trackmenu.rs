@@ -1,0 +1,491 @@
+//! The track menu (a right click on a track header in Record, or on a
+//! channel's name in Mix): what can be done with the track, then its
+//! colour as one grid of swatches. Mouse and keys (Up/Down through the
+//! rows, Left/Right through the swatches, Return, Escape).
+use super::view::Action;
+use super::widgets as w;
+use crate::ipc::ToEngine;
+use crate::model::{Track, TrackKind};
+use crate::ops::{Op, TrackField};
+use niruaudio::gui::canvas::{Align, Canvas, Face, R};
+use niruaudio::gui::keys::{Key, KeyEvent};
+use niruaudio::gui::theme::{Palette, Rgb};
+
+/// A row of the menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Item {
+    Duplicate,
+    DuplicateEmpty,
+    Rename,
+    Freeze,
+    Unfreeze,
+    SaveTemplate,
+    Delete,
+}
+
+impl Item {
+    pub fn label(self) -> &'static str {
+        match self {
+            Item::Duplicate => "DUPLICATE TRACK",
+            Item::DuplicateEmpty => "DUPLICATE WITHOUT CLIPS",
+            Item::Rename => "RENAME",
+            Item::Freeze => "FREEZE",
+            Item::Unfreeze => "UNFREEZE",
+            Item::SaveTemplate => "SAVE AS TEMPLATE",
+            Item::Delete => "DELETE TRACK",
+        }
+    }
+
+    /// The key that does it without the menu.
+    fn key(self) -> &'static str {
+        match self {
+            Item::Duplicate => "Ctrl+Alt+D",
+            _ => "",
+        }
+    }
+}
+
+/// What was chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    Item(Item),
+    Color(u8),
+}
+
+/// What an event did to the menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Out {
+    /// Still open (a hover, a key moved, delete waits for its second click).
+    Keep,
+    /// Closed without a choice.
+    Close,
+    /// Closed with a choice.
+    Pick(Pick),
+}
+
+/// Where the highlight is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pos {
+    Item(usize),
+    Swatch(usize),
+}
+
+const ROW: f32 = 22.0;
+const PAD: f32 = 4.0;
+const SW: f32 = 20.0;
+const GAP: f32 = 4.0;
+const PER_ROW: usize = 8;
+pub const WIDTH: f32 = PAD * 2.0 + PER_ROW as f32 * (SW + GAP) - GAP + 12.0;
+
+pub struct TrackMenu {
+    pub track: u32,
+    pub at: R,
+    pub items: Vec<Item>,
+    pub hover: Option<Pos>,
+    /// The track's colour (marked among the swatches).
+    pub color: u8,
+    /// DELETE TRACK was clicked once (a track with clips asks again).
+    pub confirm: bool,
+    has_clips: bool,
+}
+
+fn swatches() -> usize {
+    super::edit::PALETTE.len()
+}
+
+fn swatch_rows() -> usize {
+    swatches().div_ceil(PER_ROW)
+}
+
+impl TrackMenu {
+    /// The menu for `t` at (x, y), kept inside `bounds`.
+    pub fn open(t: &Track, x: f32, y: f32, bounds: R) -> TrackMenu {
+        let mut items = vec![Item::Duplicate, Item::DuplicateEmpty, Item::Rename];
+        if t.kind != TrackKind::Bus {
+            if t.frozen.is_some() {
+                items.push(Item::Unfreeze);
+            } else if !t.clips.is_empty() {
+                items.push(Item::Freeze);
+            }
+        }
+        items.push(Item::SaveTemplate);
+        items.push(Item::Delete);
+        let h = Self::height(items.len());
+        let x = x.min(bounds.right() - WIDTH - 2.0).max(bounds.x + 2.0);
+        let y = y.min(bounds.bottom() - h - 2.0).max(bounds.y + 2.0);
+        TrackMenu {
+            track: t.id,
+            at: R::new(x, y, WIDTH, h),
+            items,
+            hover: None,
+            color: t.color,
+            confirm: false,
+            has_clips: !t.clips.is_empty(),
+        }
+    }
+
+    fn height(items: usize) -> f32 {
+        PAD * 2.0 + items as f32 * ROW + 10.0 + swatch_rows() as f32 * (SW + GAP) - GAP + 4.0
+    }
+
+    pub fn item_rect(&self, i: usize) -> R {
+        R::new(
+            self.at.x + PAD,
+            self.at.y + PAD + i as f32 * ROW,
+            self.at.w - PAD * 2.0,
+            ROW,
+        )
+    }
+
+    pub fn swatch_rect(&self, k: usize) -> R {
+        let top = self.at.y + PAD + self.items.len() as f32 * ROW + 10.0;
+        let (row, col) = (k / PER_ROW, k % PER_ROW);
+        R::new(
+            self.at.x + PAD + 6.0 + col as f32 * (SW + GAP),
+            top + row as f32 * (SW + GAP),
+            SW,
+            SW,
+        )
+    }
+
+    pub fn pos_at(&self, x: f32, y: f32) -> Option<Pos> {
+        if !self.at.contains(x, y) {
+            return None;
+        }
+        if let Some(i) = (0..self.items.len()).find(|i| self.item_rect(*i).contains(x, y)) {
+            return Some(Pos::Item(i));
+        }
+        (0..swatches())
+            .find(|k| self.swatch_rect(*k).grow(GAP * 0.5).contains(x, y))
+            .map(Pos::Swatch)
+    }
+
+    /// The mouse moved: true when the highlight changed.
+    pub fn hover_at(&mut self, x: f32, y: f32) -> bool {
+        let p = self.pos_at(x, y);
+        if p != self.hover {
+            self.hover = p;
+            return true;
+        }
+        false
+    }
+
+    fn choose(&mut self, p: Pos) -> Out {
+        match p {
+            Pos::Swatch(k) => Out::Pick(Pick::Color(k as u8)),
+            Pos::Item(i) => match self.items[i] {
+                Item::Delete if self.has_clips && !self.confirm => {
+                    self.confirm = true;
+                    Out::Keep
+                }
+                it => Out::Pick(Pick::Item(it)),
+            },
+        }
+    }
+
+    /// A press at (x, y): outside closes it.
+    pub fn click(&mut self, x: f32, y: f32) -> Out {
+        if !self.at.contains(x, y) {
+            return Out::Close;
+        }
+        match self.pos_at(x, y) {
+            Some(p) => self.choose(p),
+            None => Out::Keep,
+        }
+    }
+
+    pub fn key(&mut self, k: &KeyEvent) -> Out {
+        let n = self.items.len();
+        let s = swatches();
+        let next = match (k.key, self.hover) {
+            (Some(Key::Escape), _) => return Out::Close,
+            (Some(Key::Enter), Some(p)) => return self.choose(p),
+            (Some(Key::Enter), None) => return Out::Keep,
+            (Some(Key::Down), None) => Pos::Item(0),
+            (Some(Key::Up), None) => Pos::Swatch(self.color.min(s as u8 - 1) as usize),
+            (Some(Key::Down), Some(Pos::Item(i))) if i + 1 < n => Pos::Item(i + 1),
+            (Some(Key::Down), Some(Pos::Item(_))) => Pos::Swatch((self.color as usize).min(s - 1)),
+            (Some(Key::Down), Some(Pos::Swatch(k))) if k + PER_ROW < s => Pos::Swatch(k + PER_ROW),
+            (Some(Key::Down), Some(Pos::Swatch(_))) => Pos::Item(0),
+            (Some(Key::Up), Some(Pos::Item(0))) => Pos::Swatch((s - 1).min(swatches() - 1)),
+            (Some(Key::Up), Some(Pos::Item(i))) => Pos::Item(i - 1),
+            (Some(Key::Up), Some(Pos::Swatch(k))) if k >= PER_ROW => Pos::Swatch(k - PER_ROW),
+            (Some(Key::Up), Some(Pos::Swatch(_))) => Pos::Item(n - 1),
+            (Some(Key::Left), Some(Pos::Swatch(k))) => Pos::Swatch((k + s - 1) % s),
+            (Some(Key::Right), Some(Pos::Swatch(k))) => Pos::Swatch((k + 1) % s),
+            (Some(Key::Left) | Some(Key::Right), _) => {
+                Pos::Swatch((self.color as usize).min(s - 1))
+            }
+            // Every other key is the menu's while it is open.
+            _ => return Out::Keep,
+        };
+        if !matches!(next, Pos::Item(i) if self.items[i] == Item::Delete) {
+            self.confirm = false;
+        }
+        self.hover = Some(next);
+        Out::Keep
+    }
+
+    pub fn draw(&self, c: &mut Canvas, pal: &Palette) {
+        let r = self.at;
+        c.rrect(r.grow(2.0), 5.0, Rgb::BLACK, 0.45);
+        c.rrect(r, 4.0, pal.chassis_hi, 1.0);
+        c.rrect_stroke(r, 4.0, pal.edge, 1.0, 1.0);
+        for (i, it) in self.items.iter().enumerate() {
+            let ir = self.item_rect(i);
+            let hot = self.hover == Some(Pos::Item(i));
+            let asking = *it == Item::Delete && self.confirm;
+            if asking {
+                c.rrect(ir, 3.0, pal.warn, 0.35);
+            } else if hot {
+                c.rrect(ir, 3.0, pal.accent, 0.25);
+            }
+            if *it == Item::Delete {
+                // Apart from the rest.
+                c.rect(
+                    R::new(ir.x + 4.0, ir.y - 0.5, ir.w - 8.0, 1.0),
+                    Rgb::BLACK,
+                    0.3,
+                );
+            }
+            let label = if asking {
+                "DELETE WITH ITS CLIPS? CLICK AGAIN"
+            } else {
+                it.label()
+            };
+            let col = if *it == Item::Delete {
+                pal.warn.mix(pal.text, 0.35)
+            } else {
+                pal.text
+            };
+            w::text_in(
+                c,
+                R::new(ir.x + 8.0, ir.y, ir.w - 16.0, ir.h),
+                Face::Sans,
+                10.0,
+                Align::Left,
+                col,
+                1.0,
+                label,
+            );
+            let key = it.key();
+            if !key.is_empty() && !asking {
+                c.text(
+                    Face::Sans,
+                    8.5,
+                    ir.right() - 8.0,
+                    ir.y + 6.0,
+                    Align::Right,
+                    pal.label,
+                    1.0,
+                    key,
+                );
+            }
+        }
+        // The colours.
+        let top = self.at.y + PAD + self.items.len() as f32 * ROW + 4.0;
+        c.rect(R::new(r.x + 8.0, top, r.w - 16.0, 1.0), Rgb::BLACK, 0.3);
+        for (k, (_, _)) in super::edit::PALETTE.iter().enumerate() {
+            let sr = self.swatch_rect(k);
+            let col = w::track_color(k as u8, pal);
+            if self.hover == Some(Pos::Swatch(k)) {
+                c.rrect(sr.grow(3.0), 4.0, pal.text, 0.9);
+            }
+            c.rrect(sr, 3.0, col, 1.0);
+            if k as u8 == self.color {
+                // The track's colour: a dark ring and a dot.
+                c.rrect_stroke(sr.shrink(1.5), 2.0, Rgb::BLACK, 0.7, 1.5);
+                c.rrect(
+                    R::new(sr.cx() - 2.5, sr.cy() - 2.5, 5.0, 5.0),
+                    2.5,
+                    Rgb::BLACK,
+                    0.7,
+                );
+            }
+        }
+    }
+
+    /// The highlighted swatch's name (for the status line).
+    pub fn hover_name(&self) -> Option<&'static str> {
+        match self.hover {
+            Some(Pos::Swatch(k)) => super::edit::PALETTE.get(k).map(|(n, _)| *n),
+            _ => None,
+        }
+    }
+}
+
+/// Do what was picked for track `track` (RENAME is the view's own: true).
+pub fn act(track: &Track, p: Pick, out: &mut Vec<Action>) -> bool {
+    let id = track.id;
+    match p {
+        Pick::Color(ci) => out.push(Action::Op(Op::SetTrack {
+            id,
+            field: TrackField::Color(ci),
+        })),
+        Pick::Item(Item::Duplicate) | Pick::Item(Item::DuplicateEmpty) => {
+            out.push(Action::Op(Op::DuplicateTrack {
+                id,
+                clips: p == Pick::Item(Item::Duplicate),
+                index: None,
+                states: Vec::new(),
+            }))
+        }
+        Pick::Item(Item::Rename) => return true,
+        Pick::Item(Item::Freeze) => out.push(Action::Send(ToEngine::Render {
+            track: id,
+            freeze: true,
+        })),
+        Pick::Item(Item::Unfreeze) => out.push(Action::Send(ToEngine::Unfreeze { track: id })),
+        Pick::Item(Item::SaveTemplate) => out.push(Action::Send(ToEngine::SaveTemplate {
+            track: id,
+            name: track.name.clone(),
+        })),
+        Pick::Item(Item::Delete) => {
+            out.push(Action::Op(Op::RemoveTrack { id }));
+            out.push(Action::Say(format!(
+                "{} deleted (Ctrl+Z brings it back)",
+                if track.name.is_empty() {
+                    "the track"
+                } else {
+                    &track.name
+                }
+            )));
+        }
+    }
+    out.push(Action::Redraw);
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Clip, ClipData, Track};
+    use std::sync::Arc;
+
+    fn key(k: Key) -> KeyEvent {
+        KeyEvent {
+            key: Some(k),
+            ..Default::default()
+        }
+    }
+
+    fn track(clips: bool) -> Track {
+        let mut t = Track::new(7, "SNARE", TrackKind::Instrument);
+        t.color = 3;
+        if clips {
+            t.clips.push(Arc::new(Clip {
+                id: 9,
+                start: 0.0,
+                name: String::new(),
+                mute: false,
+                take: 0,
+                data: ClipData::Midi {
+                    len: 4.0,
+                    takes: vec![Default::default()],
+                    looped: None,
+                },
+                color: None,
+                comp: Vec::new(),
+            }));
+        }
+        t
+    }
+
+    #[test]
+    fn the_track_menu_has_its_rows_and_one_grid_of_colours_inside_the_window() {
+        let bounds = R::new(0.0, 0.0, 1280.0, 720.0);
+        let m = TrackMenu::open(&track(true), 1270.0, 700.0, bounds);
+        assert_eq!(
+            m.items,
+            vec![
+                Item::Duplicate,
+                Item::DuplicateEmpty,
+                Item::Rename,
+                Item::Freeze,
+                Item::SaveTemplate,
+                Item::Delete
+            ]
+        );
+        assert!(m.at.right() <= 1280.0 && m.at.bottom() <= 720.0);
+        assert!(m.at.h < 260.0, "short: {}", m.at.h);
+        // Every swatch inside, below the rows, none overlapping.
+        let last = m.item_rect(m.items.len() - 1);
+        for k in 0..16 {
+            let s = m.swatch_rect(k);
+            assert!(m.at.contains(s.x, s.y) && m.at.contains(s.right(), s.bottom()));
+            assert!(s.y > last.bottom());
+            assert_eq!(m.pos_at(s.cx(), s.cy()), Some(Pos::Swatch(k)));
+        }
+        // No clips: no FREEZE.
+        let m = TrackMenu::open(&track(false), 10.0, 10.0, bounds);
+        assert!(!m.items.contains(&Item::Freeze));
+    }
+
+    #[test]
+    fn deleting_a_track_with_clips_asks_once_more() {
+        let bounds = R::new(0.0, 0.0, 1920.0, 1080.0);
+        let mut m = TrackMenu::open(&track(true), 100.0, 100.0, bounds);
+        let d = m.item_rect(m.items.len() - 1);
+        assert_eq!(m.click(d.cx(), d.cy()), Out::Keep);
+        assert!(m.confirm);
+        assert_eq!(m.click(d.cx(), d.cy()), Out::Pick(Pick::Item(Item::Delete)));
+        let mut m = TrackMenu::open(&track(false), 100.0, 100.0, bounds);
+        let d = m.item_rect(m.items.len() - 1);
+        assert_eq!(m.click(d.cx(), d.cy()), Out::Pick(Pick::Item(Item::Delete)));
+        assert_eq!(m.click(5.0, 5.0), Out::Close);
+    }
+
+    #[test]
+    fn the_track_menu_works_from_the_keys() {
+        let bounds = R::new(0.0, 0.0, 1920.0, 1080.0);
+        let mut m = TrackMenu::open(&track(true), 100.0, 100.0, bounds);
+        assert_eq!(m.key(&key(Key::Down)), Out::Keep);
+        assert_eq!(m.hover, Some(Pos::Item(0)));
+        assert_eq!(
+            m.key(&key(Key::Enter)),
+            Out::Pick(Pick::Item(Item::Duplicate))
+        );
+        // Right: into the colours at the track's own, then along them.
+        let mut m = TrackMenu::open(&track(true), 100.0, 100.0, bounds);
+        m.key(&key(Key::Right));
+        assert_eq!(m.hover, Some(Pos::Swatch(3)));
+        m.key(&key(Key::Right));
+        m.key(&key(Key::Down));
+        assert_eq!(m.hover, Some(Pos::Swatch(12)));
+        assert_eq!(m.key(&key(Key::Enter)), Out::Pick(Pick::Color(12)));
+        // Up from the first row wraps to the colours; Escape closes.
+        let mut m = TrackMenu::open(&track(true), 100.0, 100.0, bounds);
+        m.key(&key(Key::Down));
+        m.key(&key(Key::Up));
+        assert!(matches!(m.hover, Some(Pos::Swatch(_))));
+        assert_eq!(m.key(&key(Key::Escape)), Out::Close);
+    }
+
+    #[test]
+    fn picks_make_one_op_each() {
+        let t = track(true);
+        let mut out = Vec::new();
+        assert!(!act(&t, Pick::Item(Item::DuplicateEmpty), &mut out));
+        assert!(matches!(
+            &out[0],
+            Action::Op(Op::DuplicateTrack {
+                id: 7,
+                clips: false,
+                index: None,
+                ..
+            })
+        ));
+        out.clear();
+        act(&t, Pick::Color(5), &mut out);
+        assert!(matches!(
+            &out[0],
+            Action::Op(Op::SetTrack {
+                id: 7,
+                field: TrackField::Color(5)
+            })
+        ));
+        out.clear();
+        assert!(act(&t, Pick::Item(Item::Rename), &mut out));
+        assert!(out.is_empty());
+    }
+}

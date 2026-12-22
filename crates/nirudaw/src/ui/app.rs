@@ -1951,6 +1951,17 @@ impl App {
                     self.all_full();
                 }
                 Action::Say(s) => self.say(&s, false),
+                Action::RenameTrack(id) => {
+                    if self.detached(ViewId::Record).is_none()
+                        && self.main_view != Some(ViewId::Record)
+                    {
+                        self.show(ViewId::Record);
+                    }
+                    let ctx = ctx!(self);
+                    self.views.record.start_rename(id, &ctx);
+                    self.ui.view = ViewId::Record;
+                    self.all_full();
+                }
                 Action::Redraw => self.all_full(),
             }
         }
@@ -3135,6 +3146,7 @@ pub fn show_locked_key(k: &KeyEvent) -> Option<&'static str> {
         (_, Some('o')) if k.ctrl => Some("opening another project"),
         (_, Some('t')) if k.ctrl => Some("a new track"),
         (_, Some('b')) if k.ctrl => Some("a new bus"),
+        (_, Some('d')) if k.ctrl && k.alt => Some("a new track"),
         (_, Some('n')) if plain && !k.shift => Some("a new track"),
         (_, Some('s')) if k.ctrl && k.shift => Some("opening another project"),
         _ => None,

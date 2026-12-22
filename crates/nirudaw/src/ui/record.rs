@@ -174,6 +174,8 @@ enum Drag {
     TrackMove {
         id: u32,
         to: usize,
+        /// Alt held: a copy of the track goes there (DUPLICATE TRACK).
+        copy: bool,
     },
     Scroll,
 }
@@ -195,6 +197,9 @@ struct Menu {
     hover: Option<usize>,
 }
 
+/// A track drag that has not moved yet.
+const NOWHERE: usize = usize::MAX;
+
 /// What a menu row does.
 #[derive(Clone, Debug)]
 enum MenuAct {
@@ -202,10 +207,6 @@ enum MenuAct {
     Lane(Target),
     /// A new MIDI clip (start, length in beats).
     NewClip(f64, f64),
-    /// Keep the track as a template (named as the track).
-    SaveTemplate,
-    /// Rename the track.
-    RenameTrack,
     /// A colour (palette index) for what the menu was opened on.
     Color(ColorOf, u8),
     /// A clip effect into a new take of these clips.
@@ -224,7 +225,6 @@ enum MenuAct {
 /// What a colour menu colours.
 #[derive(Clone, Debug, PartialEq)]
 enum ColorOf {
-    Track(u32),
     /// These clips (the selection and the one clicked).
     Clips(Vec<u32>),
     Marker(u32),
@@ -285,6 +285,8 @@ pub struct RecordView {
     live_head: bool,
     lanes_open: HashSet<u32>,
     menu: Option<Menu>,
+    /// The track menu (a right click on a header).
+    track_menu: Option<super::trackmenu::TrackMenu>,
     rename: Option<(Rename, TextEdit, R)>,
     meters: RefCell<HashMap<u32, MeterHold>>,
     /// The playhead left the picture: the next draw pages.
@@ -577,6 +579,7 @@ impl RecordView {
             live_head: false,
             lanes_open: HashSet::new(),
             menu: None,
+            track_menu: None,
             rename: None,
             meters: RefCell::new(HashMap::new()),
             follow: Cell::new(false),
@@ -2391,7 +2394,11 @@ impl RecordView {
             c.rect(br, pal.accent, 0.12);
             c.rrect_stroke(br, 1.0, pal.accent, 0.8, 1.0);
         }
-        if let Some(Drag::TrackMove { to, .. }) = &self.drag {
+        if let Some(Drag::TrackMove { to, copy, .. }) = self
+            .drag
+            .as_ref()
+            .filter(|d| !matches!(d, Drag::TrackMove { to: NOWHERE, .. }))
+        {
             let y = rows
                 .iter()
                 .filter(|r| matches!(r.kind, RowKind::Track(i) if i == *to))
@@ -2399,6 +2406,21 @@ impl RecordView {
                 .next()
                 .unwrap_or(g.body.y + g.total - self.scroll_y);
             c.rect(R::new(g.body.x, y - 1.0, g.body.w, 2.0), pal.accent, 1.0);
+            if *copy {
+                // Alt: a copy goes there.
+                let tr = R::new(g.body.x + 10.0, y - 9.0, 52.0, 18.0);
+                c.rrect(tr, 3.0, pal.accent, 1.0);
+                c.text(
+                    Face::Sans,
+                    10.0,
+                    tr.cx(),
+                    tr.y + 3.0,
+                    Align::Center,
+                    Rgb::BLACK,
+                    1.0,
+                    "+ COPY",
+                );
+            }
         }
         // An empty project says what to do.
         if ctx.project.tracks.is_empty() {
@@ -2493,7 +2515,10 @@ impl RecordView {
             }
         }
         self.draw_menu(c, pal);
-        if self.menu.is_none() && self.drag.is_none() {
+        if let Some(tm) = &self.track_menu {
+            tm.draw(c, pal);
+        }
+        if self.menu.is_none() && self.track_menu.is_none() && self.drag.is_none() {
             if let Some((text, at)) = &self.tip {
                 w::tooltip(c, *at, r, pal, text);
             }
@@ -2599,6 +2624,13 @@ impl RecordView {
         let free = ctx.project.free_time();
         match m.ev {
             MouseEv::Wheel { dx, dy } => {
+                if self
+                    .track_menu
+                    .as_ref()
+                    .is_some_and(|tm| tm.at.contains(m.x, m.y))
+                {
+                    return true;
+                }
                 if let Some(menu) = &mut self.menu {
                     if menu.at.contains(m.x, m.y) {
                         let rows = ((menu.at.h - 8.0) / 20.0).floor() as usize;
@@ -2666,6 +2698,12 @@ impl RecordView {
             MouseEv::Drag => self.dragged(m, &g, ctx, free, out),
             MouseEv::Up { .. } => self.up(m, &g, ctx, out),
             MouseEv::Move => {
+                if let Some(tm) = &mut self.track_menu {
+                    if tm.hover_at(m.x, m.y) {
+                        out.push(Action::Redraw);
+                    }
+                    return false;
+                }
                 if let Some(menu) = &mut self.menu {
                     let k = if menu.at.contains(m.x, m.y) {
                         let i = ((m.y - menu.at.y - 4.0) / 20.0).floor();
@@ -2713,9 +2751,27 @@ impl RecordView {
                 })
                 .is_some();
         }
+        if let Some(mut tm) = self.track_menu.take() {
+            let o = tm.key(k);
+            self.track_menu_out(tm, o, ctx, out);
+            return true;
+        }
         if self.menu.is_some() && k.key == Some(Key::Escape) {
             self.menu = None;
             out.push(Action::Redraw);
+            return true;
+        }
+        // Ctrl+Alt+D: a copy of the selected track (with its clips).
+        if k.ctrl && k.alt && !k.shift && k.ch().map(|c| c.to_ascii_lowercase()) == Some('d') {
+            match ctx.ui.track.filter(|id| ctx.project.track(*id).is_some()) {
+                Some(id) => out.push(Action::Op(Op::DuplicateTrack {
+                    id,
+                    clips: true,
+                    index: None,
+                    states: Vec::new(),
+                })),
+                None => out.push(Action::Say("select a track first".into())),
+            }
             return true;
         }
         let r = self.last_r.get();
@@ -2993,7 +3049,18 @@ impl RecordView {
                 "Its colour (the selected clips too)",
             ),
             ("Ctrl+right-click a marker or part", "Its colour"),
-            ("Right-click a track's colour bar", "The track's colour"),
+            (
+                "Right-click a track header",
+                "Duplicate, rename, freeze, template, delete, colour",
+            ),
+            (
+                "Ctrl+Alt+D",
+                "Duplicate the selected track (with its clips)",
+            ),
+            (
+                "Alt+drag a track header",
+                "A copy of the track where it lands",
+            ),
             ("Left / Right", "Move the selected clips"),
             ("Ctrl+Insert", "Insert bars (the loop's length, or one bar)"),
             (
@@ -3081,7 +3148,7 @@ impl View for RecordView {
     }
 
     fn key(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
-        if !self.body_typing() {
+        if !self.body_typing() && self.track_menu.is_none() {
             if k.ch().map(|c| c.to_ascii_lowercase()) == Some('b') && !k.ctrl && !k.alt {
                 self.samples.open = !self.samples.open;
                 self.panel_keys = self.samples.open;
@@ -3259,6 +3326,57 @@ pub fn edit_key(ed: &mut TextEdit, k: &KeyEvent) -> bool {
 }
 
 impl RecordView {
+    /// The track menu for `t` at (x, y).
+    fn open_track_menu(&mut self, t: &Track, x: f32, y: f32, out: &mut Vec<Action>) {
+        self.menu = None;
+        self.track_menu = Some(super::trackmenu::TrackMenu::open(
+            t,
+            x,
+            y,
+            self.last_r.get(),
+        ));
+        out.push(Action::Redraw);
+    }
+
+    /// The track menu's rectangle while it is open (it stays on top).
+    pub fn track_menu_rect(&self) -> Option<R> {
+        self.track_menu.as_ref().map(|m| m.at)
+    }
+
+    /// What a click or key on the track menu did.
+    fn track_menu_out(
+        &mut self,
+        tm: super::trackmenu::TrackMenu,
+        o: super::trackmenu::Out,
+        ctx: &Ctx,
+        out: &mut Vec<Action>,
+    ) {
+        use super::trackmenu::Out;
+        match o {
+            Out::Keep => self.track_menu = Some(tm),
+            Out::Close => {}
+            Out::Pick(p) => {
+                if let Some(t) = ctx.project.track(tm.track) {
+                    if super::trackmenu::act(t, p, out) {
+                        self.start_rename(t.id, ctx);
+                    }
+                }
+            }
+        }
+        out.push(Action::Redraw);
+    }
+
+    /// Rename track `id` in its header.
+    pub fn start_rename(&mut self, id: u32, ctx: &Ctx) {
+        if let Some(t) = ctx.project.track(id) {
+            self.rename = Some((
+                Rename::Track(id),
+                TextEdit::new(&t.name).with_max_len(32),
+                R::default(),
+            ));
+        }
+    }
+
     /// A menu of `items` at (x, y), `w` wide.
     fn open_menu(
         &mut self,
@@ -3302,10 +3420,7 @@ impl RecordView {
     }
 
     fn open_color_menu(&mut self, of: ColorOf, x: f32, y: f32, out: &mut Vec<Action>) {
-        let track = match &of {
-            ColorOf::Track(t) => *t,
-            _ => 0,
-        };
+        let track = 0;
         let items = color_items(of);
         let r = self.last_r.get();
         let h = (items.len() as f32 * 20.0 + 8.0).min(r.h - 20.0);
@@ -3322,11 +3437,7 @@ impl RecordView {
     fn apply_color(of: &ColorOf, ci: u8, ctx: &Ctx, out: &mut Vec<Action>) {
         let p = ctx.project;
         match of {
-            ColorOf::Track(_) | ColorOf::Part(_) if ci == NO_COLOR => {}
-            ColorOf::Track(id) => out.push(Action::Op(Op::SetTrack {
-                id: *id,
-                field: TrackField::Color(ci),
-            })),
+            ColorOf::Part(_) if ci == NO_COLOR => {}
             ColorOf::Clips(ids) => {
                 let ops: Vec<Op> = p
                     .tracks
@@ -3384,19 +3495,18 @@ impl RecordView {
             self.rename = None;
             out.push(Action::Redraw);
         }
+        // The track menu.
+        if let Some(mut tm) = self.track_menu.take() {
+            let o = tm.click(x, y);
+            self.track_menu_out(tm, o, ctx, out);
+            return true;
+        }
         // The target menu.
         if let Some(menu) = self.menu.take() {
             if menu.at.contains(x, y) {
                 if let Some(i) = menu.hover {
                     if let Some((_, MenuAct::NewClip(start, len))) = menu.items.get(i) {
                         new_clip(menu.track, *start, *len, out);
-                    } else if let Some((_, MenuAct::SaveTemplate)) = menu.items.get(i) {
-                        if let Some(t) = ctx.project.track(menu.track) {
-                            out.push(Action::Send(ToEngine::SaveTemplate {
-                                track: t.id,
-                                name: t.name.clone(),
-                            }));
-                        }
                     } else if let Some((_, MenuAct::ClipFx(ids, fx))) = menu.items.get(i) {
                         for id in ids {
                             out.push(Action::Send(ToEngine::ClipFx { clip: *id, fx: *fx }));
@@ -3414,14 +3524,6 @@ impl RecordView {
                         out.push(Action::Op(op.clone()));
                     } else if let Some((_, MenuAct::RulerTime)) = menu.items.get(i) {
                         self.ruler_time = !self.ruler_time;
-                    } else if let Some((_, MenuAct::RenameTrack)) = menu.items.get(i) {
-                        if let Some(t) = ctx.project.track(menu.track) {
-                            self.rename = Some((
-                                Rename::Track(t.id),
-                                TextEdit::new(&t.name).with_max_len(32),
-                                R::default(),
-                            ));
-                        }
                     } else if let Some((_, MenuAct::Lane(tg))) = menu.items.get(i) {
                         let v = match tg {
                             Target::Volume | Target::Send(_) => 0.0,
@@ -4058,7 +4160,8 @@ impl RecordView {
                 }
                 if x < g.body.x + 6.0 {
                     if button == 3 {
-                        self.open_color_menu(ColorOf::Track(id), x, y, out);
+                        out.push(Action::SelectTrack(Some(id)));
+                        self.open_track_menu(t, x, y, out);
                     } else {
                         let n = super::edit::PALETTE.len() as u8;
                         out.push(Action::Op(Op::SetTrack {
@@ -4128,25 +4231,16 @@ impl RecordView {
                 } else if button == 3 {
                     // Right click: the track's menu.
                     out.push(Action::SelectTrack(Some(id)));
-                    let mut items = vec![
-                        ("SAVE AS TEMPLATE".to_string(), MenuAct::SaveTemplate),
-                        ("RENAME".to_string(), MenuAct::RenameTrack),
-                    ];
-                    items.extend(color_items(ColorOf::Track(id)));
-                    let r = self.last_r.get();
-                    let h = items.len() as f32 * 20.0 + 8.0;
-                    self.menu = Some(Menu {
-                        track: id,
-                        items,
-                        at: R::new(x.min(r.right() - 200.0), y.min(r.bottom() - h), 190.0, h),
-                        scroll: 0,
-                        hover: None,
-                    });
-                    out.push(Action::Redraw);
+                    self.open_track_menu(t, x, y, out);
                 } else {
                     out.push(Action::SelectTrack(Some(id)));
                     if button == 1 {
-                        self.drag = Some(Drag::TrackMove { id, to: ti });
+                        // `to` is set by the first move (a click moves nothing).
+                        self.drag = Some(Drag::TrackMove {
+                            id,
+                            to: NOWHERE,
+                            copy: m.mods.alt,
+                        });
                     }
                 }
                 true
@@ -4584,7 +4678,7 @@ impl RecordView {
                 }
                 return true;
             }
-            Drag::TrackMove { id, .. } => {
+            Drag::TrackMove { id, copy, .. } => {
                 let mut to = ctx.project.tracks.len();
                 for row in &g.rows {
                     if let RowKind::Track(i) = row.kind {
@@ -4594,7 +4688,11 @@ impl RecordView {
                         }
                     }
                 }
-                self.drag = Some(Drag::TrackMove { id, to });
+                self.drag = Some(Drag::TrackMove {
+                    id,
+                    to,
+                    copy: copy || m.mods.alt,
+                });
             }
             Drag::Scroll => {}
         }
@@ -4753,14 +4851,25 @@ impl RecordView {
                     out.push(Action::Op(Op::SetParts { parts }));
                 }
             }
-            Drag::TrackMove { id, to } => {
+            Drag::TrackMove { id, to, copy } if to != NOWHERE => {
                 if let Some(from) = ctx.project.track_index(id) {
+                    if copy {
+                        // Alt+drag: a copy lands where the line was.
+                        out.push(Action::Op(Op::DuplicateTrack {
+                            id,
+                            clips: true,
+                            index: Some(to),
+                            states: Vec::new(),
+                        }));
+                        return true;
+                    }
                     let index = if to > from { to - 1 } else { to };
                     if index != from {
                         out.push(Action::Op(Op::MoveTrack { id, index }));
                     }
                 }
             }
+            Drag::TrackMove { .. } => {}
             Drag::Swipe { clip, take, x0, x1 } => {
                 if let Some((_, c)) = ctx.project.find_clip(clip) {
                     let free = ctx.project.free_time();
