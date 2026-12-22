@@ -48,6 +48,8 @@ pub struct EngineState {
     /// The controls learned: (action name, what it listens to).
     pub bindings: Vec<(String, String)>,
     pub pads_live: bool,
+    /// Seconds audio retro capture keeps (0: off).
+    pub retro_secs: u32,
     /// The artist of MP3 exports (settings.json).
     pub artist: String,
     /// Keys a controller pressed (`FromEngine::Key`), for the window.
@@ -91,6 +93,7 @@ impl Default for EngineState {
             rec: Default::default(),
             bindings: Vec::new(),
             pads_live: false,
+            retro_secs: 120,
             artist: String::new(),
             keys_in: Vec::new(),
             editors: Vec::new(),
@@ -220,9 +223,11 @@ impl EngineState {
                 list,
                 pads_live,
                 artist,
+                retro_secs,
             } => {
                 self.bindings = list;
                 self.pads_live = pads_live;
+                self.retro_secs = retro_secs;
                 self.artist = artist;
                 ch.other = true;
             }

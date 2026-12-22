@@ -1330,6 +1330,9 @@ impl App {
             (_, Some('r')) if !k.ctrl && !k.alt && k.shift => {
                 self.conn.send(&ToEngine::CaptureMidi)
             }
+            (_, Some('r')) if !k.ctrl && k.alt && !k.shift => {
+                self.conn.send(&ToEngine::CaptureAudio)
+            }
             (_, Some('r')) if plain => {
                 if v == Some(ViewId::Live) {
                     self.conn.send(&ToEngine::Live {

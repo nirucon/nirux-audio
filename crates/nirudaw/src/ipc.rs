@@ -362,6 +362,13 @@ pub enum ToEngine {
     },
     /// Make a clip of the last MIDI phrase played (always capture).
     CaptureMidi,
+    /// Audio retro capture: the last seconds of the armed and monitored
+    /// inputs become clips where they were played.
+    CaptureAudio,
+    /// How many seconds retro capture keeps (0: off; settings.json).
+    SetRetro {
+        secs: u32,
+    },
     /// A MIDI message from the UI's keyboard.
     Midi {
         data: [u8; 3],
@@ -674,6 +681,9 @@ pub enum FromEngine {
         /// The artist of MP3 exports (settings.json).
         #[serde(default)]
         artist: String,
+        /// Seconds retro capture keeps (0: off).
+        #[serde(default)]
+        retro_secs: u32,
     },
 }
 

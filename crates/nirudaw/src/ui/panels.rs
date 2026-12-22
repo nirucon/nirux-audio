@@ -71,6 +71,7 @@ enum Hit {
     ClockMode(&'static str),
     ClockPort,
     ClockInMode(&'static str),
+    Retro(u32),
     ClockInPort,
     TimeMode(TimeMode),
     ClickOut(ClickOut),
@@ -1370,6 +1371,27 @@ impl Panels {
                     false,
                     Hit::Latency,
                 );
+                y += 36.0;
+                // Audio retro capture: what the armed inputs played, kept.
+                Self::section(c, b.x, y, pal, "Retro capture (Alt+R): the armed inputs kept");
+                y += 16.0;
+                for (k, secs) in [0u32, 30, 60, 120, 300].iter().enumerate() {
+                    let label = if *secs == 0 {
+                        "OFF".to_string()
+                    } else if *secs < 60 {
+                        format!("{secs} S")
+                    } else {
+                        format!("{} MIN", secs / 60)
+                    };
+                    self.btn(
+                        c,
+                        R::new(b.x + k as f32 * 66.0, y, 62.0, 22.0),
+                        pal,
+                        &label,
+                        st.retro_secs == *secs,
+                        Hit::Retro(*secs),
+                    );
+                }
             }
             1 => {
                 // MIDI clock out (to a drum machine or sampler).
@@ -3596,6 +3618,7 @@ impl Panels {
                 send(out, ToEngine::SetClock { mode: m.into() });
                 send(out, ToEngine::ClockPorts);
             }
+            Hit::Retro(secs) => send(out, ToEngine::SetRetro { secs }),
             Hit::ClockInMode(m) => {
                 send(out, ToEngine::SetClockIn { mode: m.into() });
                 send(out, ToEngine::ClockPorts);

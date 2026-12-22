@@ -49,6 +49,9 @@ pub struct Host {
     /// MIDI controllers being written by hand: (track id, controller as
     /// in `CcLane::cc`); the clips' old values do not play.
     pub held_cc: Vec<(u32, u8)>,
+    /// Retro capture rings the audio thread gave back (read, then
+    /// dropped, by the control thread).
+    pub retro_back: Vec<Box<super::rt::Retro>>,
 }
 
 pub fn pair(rate: f32, midi: Option<niruio::midi::MidiReader>) -> (Host, Rt) {
@@ -75,6 +78,7 @@ pub fn pair(rate: f32, midi: Option<niruio::midi::MidiReader>) -> (Host, Rt) {
             only: None,
             held: Vec::new(),
             held_cc: Vec::new(),
+            retro_back: Vec::new(),
         },
         rt,
     )
@@ -133,6 +137,7 @@ impl Host {
         while let Some(b) = self.back.pop() {
             match b {
                 Back::Record(r) => recs.push(r),
+                Back::Retro(r) => self.retro_back.push(r),
                 other => drop(other),
             }
         }

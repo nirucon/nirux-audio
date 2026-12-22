@@ -260,6 +260,148 @@ impl TrackRt {
     }
 }
 
+/// Audio retro capture: the last seconds of the inputs that armed or
+/// monitored audio tracks use, always kept in rings made (and touched)
+/// on the control thread. The audio thread only writes; to read them the
+/// control thread swaps in a fresh set and gets this one back.
+pub struct Retro {
+    /// Frames each ring holds.
+    pub frames: usize,
+    pub ins: Vec<RetroIn>,
+    /// Frames written so far (the ring position is this modulo `frames`).
+    pub written: u64,
+    /// Where the transport was: a mark at every frame where the play
+    /// position stopped running on (a start, stop, loop or jump), in a
+    /// ring of `marks.len()`.
+    pub marks: Vec<RetroMark>,
+    pub mark_w: usize,
+    pub mark_n: usize,
+}
+
+/// One input (a device channel, or a pair) kept by `Retro`.
+pub struct RetroIn {
+    pub a: usize,
+    pub b: usize,
+    pub stereo: bool,
+    pub l: Vec<f32>,
+    /// Empty for a mono input.
+    pub r: Vec<f32>,
+}
+
+/// From frame `at` of the retro rings the transport was at `pos`,
+/// playing or not.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RetroMark {
+    pub at: u64,
+    pub pos: i64,
+    pub playing: bool,
+}
+
+/// Marks kept (one per start, stop, loop turn or jump).
+pub const RETRO_MARKS: usize = 4096;
+
+impl Retro {
+    /// Rings of `frames` for the inputs `ins` ((left, right, stereo)),
+    /// every page touched here so the audio thread never faults one in.
+    pub fn new(frames: usize, ins: &[(usize, usize, bool)]) -> Box<Retro> {
+        let ring = |n: usize| -> Vec<f32> {
+            let mut v = vec![0.0f32; n];
+            for k in (0..n).step_by(1024) {
+                // SAFETY: in bounds; a write so the page is really there.
+                unsafe { std::ptr::write_volatile(v.as_mut_ptr().add(k), 0.0) };
+            }
+            v
+        };
+        Box::new(Retro {
+            frames: frames.max(1),
+            ins: ins
+                .iter()
+                .map(|&(a, b, stereo)| RetroIn {
+                    a,
+                    b,
+                    stereo,
+                    l: ring(frames.max(1)),
+                    r: if stereo { ring(frames.max(1)) } else { Vec::new() },
+                })
+                .collect(),
+            written: 0,
+            marks: vec![RetroMark::default(); RETRO_MARKS],
+            mark_w: 0,
+            mark_n: 0,
+        })
+    }
+
+    /// The audio thread: `len` frames of the device inputs, played at
+    /// `pos` (running on when `playing`).
+    #[inline]
+    pub fn push(&mut self, ins: &[&[f32]], len: usize, pos: i64, playing: bool) {
+        let fresh = match self.last_mark() {
+            None => true,
+            Some(m) => {
+                m.playing != playing
+                    || playing && m.pos + (self.written - m.at) as i64 != pos
+            }
+        };
+        if fresh {
+            self.marks[self.mark_w] = RetroMark {
+                at: self.written,
+                pos,
+                playing,
+            };
+            self.mark_w = (self.mark_w + 1) % self.marks.len();
+            self.mark_n = (self.mark_n + 1).min(self.marks.len());
+        }
+        let n = self.frames;
+        let w = (self.written % n as u64) as usize;
+        for i in self.ins.iter_mut() {
+            let (sa, sb) = (
+                ins.get(i.a).copied().unwrap_or(&[]),
+                ins.get(i.b).copied().unwrap_or(&[]),
+            );
+            for k in 0..len.min(n) {
+                let at = (w + k) % n;
+                i.l[at] = sa.get(k).copied().unwrap_or(0.0);
+                if i.stereo {
+                    i.r[at] = sb.get(k).copied().unwrap_or(0.0);
+                }
+            }
+        }
+        self.written += len as u64;
+    }
+
+    fn last_mark(&self) -> Option<RetroMark> {
+        (self.mark_n > 0).then(|| self.marks[(self.mark_w + self.marks.len() - 1) % self.marks.len()])
+    }
+
+    /// The first frame still held.
+    pub fn oldest(&self) -> u64 {
+        self.written.saturating_sub(self.frames as u64)
+    }
+
+    /// The marks, oldest first.
+    pub fn marks(&self) -> Vec<RetroMark> {
+        let n = self.marks.len();
+        (0..self.mark_n)
+            .map(|k| self.marks[(self.mark_w + n - self.mark_n + k) % n])
+            .collect()
+    }
+
+    /// Frames `from..to` (absolute, within what is held) of input `k`:
+    /// left and right (right empty for a mono input).
+    pub fn read(&self, k: usize, from: u64, to: u64) -> (Vec<f32>, Vec<f32>) {
+        let i = &self.ins[k];
+        let (from, to) = (from.max(self.oldest()), to.min(self.written));
+        let n = self.frames as u64;
+        let get = |v: &Vec<f32>| -> Vec<f32> {
+            if v.is_empty() {
+                return Vec::new();
+            }
+            (from..to).map(|f| v[(f % n) as usize]).collect()
+        };
+        (get(&i.l), get(&i.r))
+    }
+}
+
 /// Recording taps handed to the audio thread.
 pub struct RecordSet {
     /// (track id, tap): the track's input (audio tracks).
@@ -318,6 +460,9 @@ pub enum Cmd {
     /// A file heard from the sample panel (None: stop), mixed into the
     /// outputs after the master (never recorded or exported).
     Preview(Option<Box<niruaudio::preview::Clip>>),
+    /// Audio retro capture: the rings to fill from now on (None: off);
+    /// the old ones come back (`Back::Retro`).
+    Retro(Option<Box<Retro>>),
 }
 
 pub enum Back {
@@ -326,6 +471,7 @@ pub enum Back {
     Track(Box<TrackRt>),
     Record(Box<RecordSet>),
     Preview(Box<niruaudio::preview::Clip>),
+    Retro(Box<Retro>),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -405,6 +551,7 @@ pub struct Rt {
     follow_ports: u64,
     follow_lat: u64,
     follow_rolling: bool,
+    retro: Option<Box<Retro>>,
 }
 
 /// Stereo buffers of `BLOCK` frames for the device side.
@@ -464,6 +611,7 @@ impl Rt {
             follow_ports: 0,
             follow_lat: 0,
             follow_rolling: false,
+            retro: None,
         }
     }
 
@@ -625,6 +773,11 @@ impl Rt {
                 }
                 Cmd::Nudge(n) => self.nudge += n,
                 Cmd::HeatCompare(on) => self.heat_compare = on,
+                Cmd::Retro(r) => {
+                    if let Some(old) = std::mem::replace(&mut self.retro, r) {
+                        self.give_back(Back::Retro(old));
+                    }
+                }
                 Cmd::Preview(p) => {
                     if let Some(old) = std::mem::replace(&mut self.preview, p) {
                         self.give_back(Back::Preview(old));
@@ -751,6 +904,14 @@ impl Rt {
                     .map(|s| &s[done.min(s.len())..(done + len).min(s.len())])
                     .unwrap_or(&[])
             });
+            if let Some(rr) = self.retro.as_mut() {
+                rr.push(
+                    &ins[..inputs.len().min(MAX_INPUTS)],
+                    len,
+                    self.pos,
+                    self.playing,
+                );
+            }
             self.run(
                 &ins[..inputs.len().min(MAX_INPUTS)],
                 &mut o0[done..done + len],

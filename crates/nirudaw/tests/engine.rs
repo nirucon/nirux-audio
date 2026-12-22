@@ -2345,3 +2345,88 @@ fn the_transport_follows_an_mpc_clock() {
     until(&mut c, 3.0, || {}, |s| s.clock_in.is_empty());
     c.send(ToEngine::Bye { quit: true });
 }
+
+/// Audio retro capture: the armed audio track's input (the null device's
+/// test tone) is always kept; Alt+R makes it a clip where it was played,
+/// or at the play position when the transport stood still.
+#[test]
+fn retro_capture_keeps_what_the_armed_input_played() {
+    let e = Engine::start("retro", &[("NIRUIO_TEST_INPUT", "sine")]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "RETRO".into(),
+        template: Template::SynthAndAudio,
+    });
+    let (mut p, dir) = c.project();
+    let audio = p
+        .tracks
+        .iter()
+        .find(|t| t.kind == TrackKind::Audio)
+        .unwrap()
+        .id;
+    c.send(ToEngine::SetRetro { secs: 30 });
+    let o = c.op(Op::SetTrack {
+        id: audio,
+        field: TrackField::Arm(true),
+    });
+    follow(&mut p, &o);
+    std::thread::sleep(Duration::from_millis(700));
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Play,
+    });
+    std::thread::sleep(Duration::from_millis(3000));
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Stop,
+    });
+    std::thread::sleep(Duration::from_millis(400));
+    let rate = 48_000.0;
+    c.send(ToEngine::CaptureAudio);
+    let op = c.applied();
+    let Op::AddClip { track, clip } = &op else {
+        panic!("{op:?}")
+    };
+    assert_eq!(*track, audio);
+    let ClipData::Audio { frames, takes, .. } = &clip.data else {
+        panic!("{clip:?}")
+    };
+    let secs = *frames as f64 / rate;
+    eprintln!("played capture: {secs:.2} s at beat {:.3}", clip.start);
+    // The run of the transport: from where play started, as long as it
+    // played (the stopped time before and after is not in it).
+    assert!((2.6..3.5).contains(&secs), "{secs} s");
+    assert!(clip.start.abs() < 0.05, "at beat {}", clip.start);
+    let file = dir.join(&takes[0].file);
+    let m = Media::open(&file).unwrap();
+    assert!(m.frames >= *frames, "{} < {frames}", m.frames);
+    // Stopped: a capture lands at the play position.
+    std::thread::sleep(Duration::from_millis(1200));
+    let here = c.status().beat;
+    c.send(ToEngine::CaptureAudio);
+    let op = c.applied();
+    let Op::AddClip { clip, .. } = &op else {
+        panic!("{op:?}")
+    };
+    let ClipData::Audio { frames, .. } = &clip.data else {
+        panic!("{clip:?}")
+    };
+    eprintln!(
+        "stopped capture: {:.2} s at beat {:.3} (play position {here:.3})",
+        *frames as f64 / rate,
+        clip.start
+    );
+    assert!((clip.start - here).abs() < 0.01);
+    assert!(*frames as f64 / rate > 1.0);
+    // Off: nothing kept, a message says so.
+    c.send(ToEngine::SetRetro { secs: 0 });
+    std::thread::sleep(Duration::from_millis(300));
+    c.send(ToEngine::CaptureAudio);
+    let msg = c.wait(5.0, |m| match m {
+        FromEngine::Message { text, .. } if text.contains("Retro capture is off") => {
+            Some(text.clone())
+        }
+        _ => None,
+    });
+    assert!(!msg.is_empty());
+    c.send(ToEngine::Bye { quit: true });
+}

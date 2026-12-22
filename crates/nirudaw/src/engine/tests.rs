@@ -896,6 +896,47 @@ fn the_audio_thread_never_allocates() {
     host.send(Cmd::LiveRecordStop);
     host.send(Cmd::Stop);
     total += step(&mut rt, &mut host, 50);
+    host.send(Cmd::LiveMode(false));
+    // Audio retro capture rings filled, swapped and given back; MIDI
+    // clock in starting, ticking, jumping and stopping the transport.
+    host.send(Cmd::Retro(Some(super::rt::Retro::new(
+        48_000,
+        &[(0, 0, false), (0, 1, true)],
+    ))));
+    host.send(Cmd::Follow {
+        on: true,
+        ports: u64::MAX,
+        latency_ns: 1_000_000,
+    });
+    total += step(&mut rt, &mut host, 20);
+    let tick = 60e9 / (98.0 * 24.0);
+    let t0 = super::rt::mono_ns();
+    rt.clock_message([0xFA, 0, 0], t0);
+    for k in 0..120u64 {
+        let before = crate::alloc_count::this_thread();
+        rt.clock_message([0xF8, 0, 0], t0 + (k as f64 * tick) as u64);
+        total += crate::alloc_count::this_thread() - before;
+        total += step(&mut rt, &mut host, 1);
+    }
+    host.send(Cmd::Retro(Some(super::rt::Retro::new(
+        48_000,
+        &[(1, 1, false)],
+    ))));
+    total += step(&mut rt, &mut host, 20);
+    let before = crate::alloc_count::this_thread();
+    rt.clock_message([0xFC, 0, 0], t0 + (121.0 * tick) as u64);
+    rt.clock_message([0xF2, 16, 0], t0 + (122.0 * tick) as u64);
+    rt.clock_message([0xFB, 0, 0], t0 + (123.0 * tick) as u64);
+    total += crate::alloc_count::this_thread() - before;
+    total += step(&mut rt, &mut host, 30);
+    host.send(Cmd::Follow {
+        on: false,
+        ports: 0,
+        latency_ns: 0,
+    });
+    host.send(Cmd::Retro(None));
+    host.send(Cmd::Stop);
+    total += step(&mut rt, &mut host, 10);
     assert_eq!(total, 0, "the audio thread allocated {total} times");
     w.finish().unwrap();
     w2.finish().unwrap();
@@ -942,4 +983,53 @@ fn playing_from_the_middle_of_a_long_note_sounds_at_once() {
     let peak = l.iter().chain(r.iter()).fold(0.0f32, |m, x| m.max(x.abs()));
     assert!(peak > 1e-3, "silent from the middle of the note ({peak})");
     let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn retro_rings_wrap_and_mark_where_the_transport_was() {
+    use super::rt::{Retro, RetroMark};
+    let mut r = Retro::new(1000, &[(0, 0, false), (0, 1, true)]);
+    let a: Vec<f32> = (0..300).map(|i| i as f32).collect();
+    let b: Vec<f32> = (0..300).map(|i| -(i as f32)).collect();
+    // Stopped, then playing from 5000, then a loop back to 1000.
+    r.push(&[&a, &b], 300, 0, false);
+    r.push(&[&a, &b], 300, 5000, true);
+    r.push(&[&a, &b], 300, 5300, true);
+    r.push(&[&a, &b], 300, 1000, true);
+    assert_eq!(r.written, 1200);
+    assert_eq!(r.oldest(), 200);
+    assert_eq!(
+        r.marks(),
+        vec![
+            RetroMark { at: 0, pos: 0, playing: false },
+            RetroMark { at: 300, pos: 5000, playing: true },
+            RetroMark { at: 900, pos: 1000, playing: true },
+        ]
+    );
+    // The oldest 200 frames are gone; the rest reads back in order.
+    let (l, rr) = r.read(1, 0, 1200);
+    assert_eq!(l.len(), 1000);
+    assert_eq!(l[0], 200.0);
+    assert_eq!(l[999], 299.0);
+    assert_eq!(rr[0], -200.0);
+    let (m, none) = r.read(0, 1100, 1150);
+    assert_eq!(m[0], 200.0);
+    assert!(none.is_empty());
+}
+
+#[test]
+fn the_leader_tempo_reads_through_tick_jitter() {
+    use super::rt::TickFit;
+    let mut f = TickFit::new();
+    let period = 60e9 / (98.0 * 24.0);
+    let mut seed = 7u32;
+    for k in 0..200u64 {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        let jitter = (seed >> 16) as f64 % 1_500_000.0;
+        f.tick(1_000_000_000 + (k as f64 * period + jitter) as u64);
+    }
+    assert!((f.bpm() - 98.0).abs() < 0.05, "{}", f.bpm());
+    // A pause starts afresh.
+    f.tick(60_000_000_000);
+    assert_eq!(f.bpm(), 0.0);
 }

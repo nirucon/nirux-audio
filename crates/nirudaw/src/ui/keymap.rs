@@ -113,6 +113,13 @@ pub const ACTIONS: &[ActionDef] = &[
         None,
     ),
     a(
+        "capture_audio",
+        G,
+        "Capture the audio just played (retro)",
+        &["Alt+R"],
+        None,
+    ),
+    a(
         "arm",
         G,
         "Arm the selected track",
