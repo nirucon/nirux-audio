@@ -264,6 +264,11 @@ pub fn editor_spec() -> EditorSpec {
             rect: R::new(606.0, 78.0 + TOP, 208.0, 24.0),
             label: "Slice by",
         },
+        Widget::Switch {
+            param: TRIGGER,
+            rect: R::new(828.0, 78.0 + TOP, 136.0, 24.0),
+            label: "Trigger",
+        },
         Widget::Display {
             rect: WAVE_RECT,
             id: 0,

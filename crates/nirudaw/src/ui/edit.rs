@@ -25,6 +25,10 @@ pub const LANE_VEL: u8 = 255;
 
 /// How long a note sounds when it is heard while editing (ms).
 pub const AUDITION_MS: u32 = 300;
+/// A note heard while the mouse holds it: it ends when the button is let
+/// go (at most this long, at least `HOLD_MIN_MS`).
+pub const HOLD_MAX_MS: u32 = 8000;
+pub const HOLD_MIN_MS: u32 = 150;
 
 pub(super) const HEADER_H: f32 = 30.0;
 pub(super) const QSTRIP_H: f32 = 28.0;
@@ -325,6 +329,8 @@ pub struct EditView {
     pub(super) last_head: Option<i32>,
     /// Hear notes while drawing and moving them (on at the start).
     pub(super) hear: bool,
+    /// The note heard while the mouse holds it.
+    held: std::cell::Cell<Option<u8>>,
     /// Step input (on: the cursor, the keys held).
     pub(super) step: Option<midiedit::StepInput>,
     /// The clip step input writes in.
@@ -365,6 +371,7 @@ impl EditView {
             seed: 0x5eed,
             last_head: None,
             hear: true,
+            held: std::cell::Cell::new(None),
             step: None,
             step_clip: None,
         }
@@ -736,8 +743,29 @@ impl EditView {
 
     /// Hear a note drawn, moved or chosen: a short note on the track's
     /// instrument (nothing when hearing is off).
+    /// With the mouse (`on`, then `on == false` when it is let go) the
+    /// note sounds while it is held; a new pitch ends the one before.
     pub(super) fn audition(&self, key: u8, on: bool, out: &mut Vec<Action>) {
+        if let Some(k) = self.held.take() {
+            out.push(Action::Send(ToEngine::NoteRelease {
+                key: k,
+                min_ms: HOLD_MIN_MS,
+            }));
+        }
         if !on || !self.hear {
+            return;
+        }
+        self.held.set(Some(key & 127));
+        out.push(Action::Send(ToEngine::Note {
+            key: key & 127,
+            vel: self.last_vel.max(1),
+            ms: HOLD_MAX_MS,
+        }));
+    }
+
+    /// Hear a note chosen from the keyboard: a short one.
+    pub(super) fn audition_short(&self, key: u8, out: &mut Vec<Action>) {
+        if !self.hear {
             return;
         }
         out.push(Action::Send(ToEngine::Note {
@@ -2009,8 +2037,7 @@ impl EditView {
                         .take(ctx)
                         .and_then(|t| self.sel.first().and_then(|&i| t.notes.get(i)))
                     {
-                        self.audition(n.2, true, out);
-                        self.audition(n.2, false, out);
+                        self.audition_short(n.2, out);
                     }
                     r
                 }
@@ -2030,8 +2057,7 @@ impl EditView {
                     self.sel = vec![i];
                     self.reveal(i, ctx);
                     if let Some(nt) = self.take(ctx).map(|t| t.notes[i]) {
-                        self.audition(nt.2, true, out);
-                        self.audition(nt.2, false, out);
+                        self.audition_short(nt.2, out);
                     }
                     true
                 }

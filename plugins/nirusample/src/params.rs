@@ -29,6 +29,11 @@ pub const SLICE_KEY: u8 = 24;
 pub const VOICE_COUNTS: [&str; 3] = ["8", "12", "16"];
 pub const VOICE_NUMBERS: [usize; 3] = [8, 12, 16];
 pub const VOICE_MODES: [&str; 3] = ["Poly", "Mono", "Legato"];
+/// How a note plays the sample (Classic): keys start and stop it, a
+/// one-shot plays to its end, a drum plays to its end at its own pitch.
+pub const TRIGGERS: [&str; 3] = ["Keys", "1-shot", "Drum"];
+pub const T_KEYS: usize = 0;
+pub const T_DRUM: usize = 2;
 pub const BENDS: [&str; 7] = ["1", "2", "3", "5", "7", "12", "24"];
 pub const BEND_SEMIS: [f32; 7] = [1.0, 2.0, 3.0, 5.0, 7.0, 12.0, 24.0];
 pub const FILTER_TYPES: [&str; 5] = ["Off", "Ladder", "Low", "Band", "High"];
@@ -85,8 +90,9 @@ pub const RV_SIZE: usize = 46;
 pub const RV_DECAY: usize = 47;
 pub const WIDTH: usize = 48;
 pub const OUTPUT: usize = 49;
+pub const TRIGGER: usize = 50;
 
-pub const COUNT: usize = 50;
+pub const COUNT: usize = 51;
 
 pub static PARAMS: [ParamInfo; COUNT] = [
     ParamInfo::choice("mode", "Play Mode", "Mode", &MODES, 0)
@@ -383,4 +389,6 @@ pub static PARAMS: [ParamInfo; COUNT] = [
     ParamInfo::float("width", "Width", "Width", 0.0, 200.0, 100.0, Unit::Percent)
         .help("Stereo width, grains spread wider"),
     ParamInfo::float("output", "Output", "Output", -36.0, 12.0, 0.0, Unit::Db).help("Output level"),
+    ParamInfo::choice("trigger", "Trigger", "Trigger", &TRIGGERS, 0)
+        .help("Hold, play to the end, or drum"),
 ];

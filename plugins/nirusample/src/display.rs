@@ -27,6 +27,42 @@ fn markers(shared: &Shared) -> [(usize, &'static str, bool); 5] {
     ]
 }
 
+/// A short sample (a hit, under two seconds) in a granular, frozen,
+/// slow-attack or looping setting: the screen offers the drum one-shot.
+pub fn suggests_drum(shared: &Shared) -> bool {
+    let secs = shared.scope[S_SECONDS].get();
+    let loaded = shared.scope[S_STATE].get() as u32 == 2;
+    if !loaded || secs <= 0.0 || secs >= 2.0 || shared.string(0).is_empty() {
+        return false;
+    }
+    let mode = shared.get(MODE) as usize;
+    mode == M_GRANULAR
+        || (mode == M_CLASSIC
+            && (shared.get(ATTACK) >= 40.0
+                || shared.get(FREEZE) >= 0.5
+                || (shared.get(LOOP) >= 0.5 && shared.get(TRIGGER) < 0.5)))
+}
+
+/// The hint's place in the screen (relative to it).
+fn hint_rect(rect: R) -> R {
+    R::new(rect.x + 8.0, rect.y + 2.0, 250.0, 13.0)
+}
+
+/// Classic drum one-shot settings for a short sample (one undo step per
+/// value, as a hand on the controls would make).
+pub fn apply_drum(shared: &Shared) {
+    for (p, v) in [
+        (MODE, M_CLASSIC as f32),
+        (FREEZE, 0.0),
+        (LOOP, 0.0),
+        (ATTACK, 1.0),
+        (SUSTAIN, 100.0),
+        (TRIGGER, T_DRUM as f32),
+    ] {
+        shared.edit(p, v, Gesture::Single);
+    }
+}
+
 fn mix(h: u64, v: u64) -> u64 {
     (h ^ v).wrapping_mul(0x100_0000_01b3)
 }
@@ -37,8 +73,9 @@ pub fn look(_id: u32, shared: &Shared) -> u64 {
     for slot in [S_STATE, S_GEN, S_SLICE_GEN, S_GRAB] {
         h = mix(h, sc[slot].get().to_bits() as u64);
     }
+    h = mix(h, sc[S_SECONDS].get().to_bits() as u64);
     for p in [
-        MODE, LOOP, SLICE_MODE, START, END, LOOP_START, LOOP_END, POSITION,
+        MODE, LOOP, SLICE_MODE, START, END, LOOP_START, LOOP_END, POSITION, ATTACK, FREEZE, TRIGGER,
     ] {
         h = mix(h, (shared.get(p) * 64.0) as u64);
     }
@@ -151,8 +188,9 @@ fn still_key(shared: &Shared, c: &Canvas, rect: R, pal: &Palette) -> u64 {
     for slot in [S_STATE, S_GEN, S_SLICE_GEN, S_GRAB] {
         h = mix(h, sc[slot].get().to_bits() as u64);
     }
+    h = mix(h, sc[S_SECONDS].get().to_bits() as u64);
     for p in [
-        MODE, LOOP, SLICE_MODE, START, END, LOOP_START, LOOP_END, POSITION,
+        MODE, LOOP, SLICE_MODE, START, END, LOOP_START, LOOP_END, POSITION, ATTACK, FREEZE, TRIGGER,
     ] {
         h = mix(h, shared.get(p).to_bits() as u64);
     }
@@ -208,6 +246,20 @@ pub fn draw(id: u32, c: &mut Canvas, rect: R, shared: &Shared, pal: &Palette) {
     });
     if shared.scope[S_STATE].get() as u32 != 2 {
         return;
+    }
+    if suggests_drum(shared) {
+        let r = hint_rect(rect);
+        c.rrect(r, 3.0, pal.accent, 0.9);
+        c.text(
+            Face::Sans,
+            8.5,
+            r.x + 6.0,
+            r.y + 1.5,
+            Align::Left,
+            pal.lcd_bg,
+            1.0,
+            "SHORT HIT: CLICK FOR DRUM ONE-SHOT",
+        );
     }
     let wa = wave_area(rect);
     for k in 0..HEADS {
@@ -371,6 +423,13 @@ pub fn mouse(_id: u32, ev: MouseEvent, x: f32, _y: f32, rect: R, shared: &Shared
     let frac = ((x - wa.x) / wa.w).clamp(0.0, 1.0);
     let grab = &shared.scope[S_GRAB];
     let loaded = shared.scope[S_STATE].get() as u32 == 2;
+    if matches!(ev, MouseEvent::Down { button: 1, .. })
+        && suggests_drum(shared)
+        && hint_rect(local).contains(x, _y)
+    {
+        apply_drum(shared);
+        return true;
+    }
     match ev {
         MouseEvent::Down { button: 1, .. } if loaded => {
             let mut best: Option<(usize, f32)> = None;

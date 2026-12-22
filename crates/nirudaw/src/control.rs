@@ -523,7 +523,7 @@ pub struct Engine {
     step_input: bool,
     notes_out: Vec<(u8, u8)>,
     /// Short notes to end (`ToEngine::Note`): when, the key.
-    note_offs: Vec<(Instant, u8)>,
+    note_offs: Vec<(Instant, u8, Instant)>,
     /// The hardware test page.
     tester: std::sync::Arc<Tester>,
     test_sent: Instant,
@@ -2646,8 +2646,18 @@ impl Engine {
                 let key = key & 127;
                 self.host.send(Cmd::Midi([0x90, key, vel.clamp(1, 127)]));
                 let ms = ms.clamp(20, 4000) as u64;
+                let now = Instant::now();
                 self.note_offs
-                    .push((Instant::now() + Duration::from_millis(ms), key));
+                    .push((now + Duration::from_millis(ms), key, now));
+            }
+            ToEngine::NoteRelease { key, min_ms } => {
+                let now = Instant::now();
+                for (off, k, started) in self.note_offs.iter_mut() {
+                    if *k == key & 127 {
+                        let at = (*started + Duration::from_millis(min_ms as u64)).max(now);
+                        *off = (*off).min(at);
+                    }
+                }
             }
             ToEngine::StepInput { on } => {
                 self.step_input = on;
@@ -3445,7 +3455,7 @@ impl Engine {
         if !self.note_offs.is_empty() {
             let now = Instant::now();
             let mut offs = Vec::new();
-            self.note_offs.retain(|(t, k)| {
+            self.note_offs.retain(|(t, k, _)| {
                 if *t <= now {
                     offs.push(*k);
                     false

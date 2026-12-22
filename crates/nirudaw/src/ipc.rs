@@ -232,6 +232,12 @@ pub enum ToEngine {
         vel: u8,
         ms: u32,
     },
+    /// End a hearing note held with the mouse (`Note` with a long `ms`):
+    /// now, but never before `min_ms` after it started.
+    NoteRelease {
+        key: u8,
+        min_ms: u32,
+    },
     /// Step input: the notes played on MIDI inputs go to the UI too
     /// (`FromEngine::NotesIn`).
     StepInput {

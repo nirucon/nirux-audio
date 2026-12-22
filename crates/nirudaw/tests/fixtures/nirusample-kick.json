@@ -1,0 +1,109 @@
+{
+ "format": "nirudaw-project 1",
+ "name": "KICKTEST",
+ "sample_rate": 48000,
+ "time": {
+  "mode": "bars",
+  "tempo": [
+   {
+    "beat": 0.0,
+    "bpm": 120.0
+   }
+  ],
+  "meter": [
+   {
+    "beat": 0.0,
+    "num": 4,
+    "den": 4
+   }
+  ]
+ },
+ "tracks": [
+  {
+   "id": 7,
+   "name": "KICK",
+   "kind": "instrument",
+   "color": 7,
+   "instrument": {
+    "id": 8,
+    "plugin": "nirusample",
+    "state": "format = \"nirux-audio-state 1\"\nplugin = \"io.github.nirucon.nirusample\"\nversion = \"0.36.0\"\npreset = \"Init\"\nmodified = \"0\"\nstring.sample = \"@KICK@\"\nstring.original = \"\"\nstring.save_name = \"\"\nstring.save_tags = \"\"\nstring.search = \"\"\nstring.rename = \"\"\nstring.entry_tags = \"\"\n\n[params]\nmode = \"Classic\"\nroot = \"C4\"\ntranspose = 0\nfine = 0\nstart = 0\nend = 100\nloop = 0\nloop_start = 0\nloop_end = 100\nxfade = 20\nreverse = 0\nnormalize = 1\nposition = 0\nspray = 40\ngrain_size = 120\ndensity = 30\nscatter = 0\nstretch = 1\nfreeze = 0\nslice_mode = \"Equal\"\nslices = \"16\"\nsensitivity = 50\nvoices = \"8\"\nvoice_mode = \"Poly\"\nglide = 0\nbend = \"2\"\nvelocity = 60\nattack = 2\ndecay = 600\nsustain = 100\nrelease = 300\nfilter = \"Off\"\ncutoff = 20000\nreso = 10\nfenv = 0\nfenv_attack = 5\nfenv_decay = 800\nkeytrack = 0\nlfo_shape = \"Sine\"\nlfo_rate = 0.5\nlfo_pitch = 0\nlfo_filter = 0\nlfo_position = 0\ndrive = 0\nage = 0\nreverb = 0\nreverb_size = 70\nreverb_decay = 6000\nwidth = 100\noutput = 0\n",
+    "bypass": false
+   },
+   "fx": [],
+   "input": {
+    "audio": [
+     0
+    ]
+   },
+   "gain_db": 0.0,
+   "volume_db": -0.3,
+   "pan": 0.0,
+   "mute": false,
+   "solo": false,
+   "phase": false,
+   "sends": [],
+   "output": null,
+   "arm": false,
+   "monitor": "auto",
+   "clips": [
+    {
+     "id": 9,
+     "start": 0.0,
+     "name": "SAMPLE T1",
+     "mute": false,
+     "take": 0,
+     "data": {
+      "midi": {
+       "len": 16.0,
+       "takes": [
+        {
+         "notes": [
+          [
+           0.0,
+           1.0,
+           51,
+           100,
+           0
+          ]
+         ]
+        }
+       ]
+      }
+     }
+    }
+   ],
+   "automation": [],
+   "height": 64
+  }
+ ],
+ "master": {
+  "fx": [],
+  "volume_db": 0.0,
+  "limiter": true,
+  "ceiling_db": -1.0,
+  "automation": []
+ },
+ "parts": [],
+ "markers": [],
+ "loop": {
+  "on": true,
+  "start": 0.0,
+  "end": 16.0
+ },
+ "punch": {
+  "on": false,
+  "start": 0.0,
+  "end": 0.0
+ },
+ "click": {
+  "on": false,
+  "count_in": 1,
+  "out": "main",
+  "volume_db": -12.0,
+  "loop_takes": true,
+  "pre_roll": false
+ },
+ "next_id": 17,
+ "notes": ""
+}

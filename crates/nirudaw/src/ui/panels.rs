@@ -130,6 +130,9 @@ pub struct Panels {
     addr: TextEdit,
     track_name: TextEdit,
     sel: usize,
+    /// New-track preset step: the NO PRESET row is chosen (the default,
+    /// so Enter never picks a preset by accident).
+    none_sel: bool,
     scroll: usize,
     tab: u8,
     latency_page: bool,
@@ -334,6 +337,7 @@ impl Panels {
             addr: TextEdit::new("").with_max_len(80),
             track_name: TextEdit::new("").with_max_len(32),
             sel: 0,
+            none_sel: false,
             scroll: 0,
             tab: 0,
             latency_page: false,
@@ -413,6 +417,7 @@ impl Panels {
             self.first_step = 0;
         }
         self.sel = 0;
+        self.none_sel = matches!(kind, PanelKind::Presets { slot: 0, .. });
         self.scroll = 0;
         self.latency_page = false;
         self.chain_drag = None;
@@ -1905,8 +1910,8 @@ impl Panels {
                 c,
                 R::new(b.x, y, b.w, 26.0),
                 pal,
-                "NO PRESET: THE PLUGIN'S DEFAULT SOUND",
-                false,
+                "NO PRESET: THE PLUGIN'S DEFAULT SOUND (INIT)",
+                self.none_sel,
                 Hit::NoPreset,
             );
             y += 32.0;
@@ -1932,7 +1937,8 @@ impl Panels {
                 r.w - 8.0,
                 rh - 2.0,
             );
-            if k == self.sel {
+            let chosen = k == self.sel && !(slot == 0 && self.none_sel);
+            if chosen {
                 c.rrect(rr, 3.0, pal.accent, 0.2);
             }
             let star = R::new(rr.x + 2.0, rr.y, 20.0, rr.h);
@@ -1956,7 +1962,7 @@ impl Panels {
                 Face::Sans,
                 10.5,
                 Align::Left,
-                if on || k == self.sel {
+                if on || chosen {
                     pal.accent
                 } else {
                     pal.text
@@ -2770,7 +2776,17 @@ impl Panels {
                 .unwrap_or(0),
             _ => 0,
         };
+        let new_track_presets = matches!(kind, PanelKind::Presets { slot: 0, .. });
         match k.key {
+            Some(Key::Up) if new_track_presets && self.sel == 0 => {
+                self.none_sel = true;
+                return true;
+            }
+            Some(Key::Down) if new_track_presets && self.none_sel => {
+                self.none_sel = list_len == 0;
+                self.sel = 0;
+                return true;
+            }
             Some(Key::Up) if list_len > 0 => {
                 self.sel = self.sel.saturating_sub(1);
                 return true;
@@ -2800,6 +2816,9 @@ impl Panels {
                     (PanelKind::NewTrack, _) if self.kind == 0 => Some(Hit::Pick(self.sel)),
                     (PanelKind::NewTrack, _) => Some(Hit::Add),
                     (PanelKind::Picker { .. }, _) if list_len > 0 => Some(Hit::Pick(self.sel)),
+                    (PanelKind::Presets { slot: 0, .. }, _) if self.none_sel || list_len == 0 => {
+                        Some(Hit::NoPreset)
+                    }
                     (PanelKind::Presets { .. }, _) if list_len > 0 => {
                         self.pick_preset(self.sel, true, ctx, out);
                         None
@@ -2853,6 +2872,10 @@ impl Panels {
                 if f == Field::Filter && self.filter.text() != before {
                     self.sel = 0;
                     self.scroll = 0;
+                    // Searching means a preset is wanted (an empty search
+                    // goes back to NO PRESET in the new-track step).
+                    self.none_sel = self.filter.is_empty()
+                        && matches!(kind, PanelKind::Presets { slot: 0, .. });
                 }
                 return true;
             }

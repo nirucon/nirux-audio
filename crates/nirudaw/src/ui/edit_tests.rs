@@ -525,6 +525,31 @@ fn clicks_select_and_shift_adds() {
 }
 
 #[test]
+fn a_heard_note_sounds_while_the_mouse_holds_it() {
+    let d = tmpdir("hold");
+    let fx = demo(&d);
+    let mut v = view(&fx);
+    let (x, y) = note_at(&v, &fx, 3);
+    let key = notes(&fx)[3].2;
+    let mut out = Vec::new();
+    v.mouse(&down(x, y), VIEW, &fx.ctx(), &mut out);
+    let s = sent(&out);
+    assert!(
+        s.iter().any(|m| matches!(m, ToEngine::Note { key: k, ms, .. } if *k == key && *ms == HOLD_MAX_MS)),
+        "{s:?}"
+    );
+    assert!(!s.iter().any(|m| matches!(m, ToEngine::NoteRelease { .. })));
+    let mut out = Vec::new();
+    v.mouse(&ms(MouseEv::Up { button: 1 }, x, y), VIEW, &fx.ctx(), &mut out);
+    let s = sent(&out);
+    assert!(
+        s.iter().any(|m| matches!(m, ToEngine::NoteRelease { key: k, min_ms } if *k == key && *min_ms == HOLD_MIN_MS)),
+        "{s:?}"
+    );
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
 fn dragging_a_note_moves_it_by_grid_and_semitones_in_one_op() {
     let d = tmpdir("move");
     let mut fx = demo(&d);

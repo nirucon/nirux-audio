@@ -50,6 +50,12 @@ impl Engine {
         .into_iter()
         .map(|(a, b)| (a.to_string(), b))
         .collect();
+        // A private jackd (`NIRUDAW_TEST_AUDIO=jack` with JACK_DEFAULT_SERVER
+        // and NIRUDAW_LIBJACK set by the caller), never the desktop's.
+        if let Ok(a) = std::env::var("NIRUDAW_TEST_AUDIO") {
+            envs.retain(|e| e.0 != "NIRUDAW_AUDIO");
+            envs.push(("NIRUDAW_AUDIO".into(), a));
+        }
         for (k, v) in extra {
             envs.retain(|e| e.0 != *k);
             envs.push((k.to_string(), v.to_string()));
@@ -1140,6 +1146,252 @@ fn a_midi_track_renders_and_freezes_to_audio() {
     let t = p.track(synth).unwrap();
     assert!(t.frozen.is_none() && !t.mute);
     assert!(t.slots().all(|s| !s.bypass));
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+}
+
+/// A plain 16-bit mono 44.1 kHz WAV (like the owner's drum machine
+/// samples): a short decaying low sine, `secs` long.
+fn write_kick(path: &Path, secs: f32) {
+    let rate = 44_100u32;
+    let n = (rate as f32 * secs) as usize;
+    let mut data = Vec::with_capacity(n * 2);
+    for i in 0..n {
+        let t = i as f32 / rate as f32;
+        let v = (std::f32::consts::TAU * 60.0 * t).sin() * (-t / 0.08).exp() * 0.9;
+        data.extend_from_slice(&((v * 32767.0) as i16).to_le_bytes());
+    }
+    let mut w = Vec::new();
+    w.extend_from_slice(b"RIFF");
+    w.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+    w.extend_from_slice(b"WAVEfmt ");
+    w.extend_from_slice(&16u32.to_le_bytes());
+    w.extend_from_slice(&1u16.to_le_bytes());
+    w.extend_from_slice(&1u16.to_le_bytes());
+    w.extend_from_slice(&rate.to_le_bytes());
+    w.extend_from_slice(&(rate * 2).to_le_bytes());
+    w.extend_from_slice(&2u16.to_le_bytes());
+    w.extend_from_slice(&16u16.to_le_bytes());
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    w.extend_from_slice(&data);
+    std::fs::write(path, w).unwrap();
+}
+
+/// The loudest meter of track `id` while `poke` runs every 150 ms, for
+/// at most `secs`.
+fn loudest(c: &mut Conn, id: u32, secs: f64, poke: impl FnMut(&mut Conn)) -> f32 {
+    loudest_to(c, id, secs, 0.05, poke)
+}
+
+/// `loudest`, stopping once the meter passes `enough`.
+fn loudest_to(
+    c: &mut Conn,
+    id: u32,
+    secs: f64,
+    enough: f32,
+    mut poke: impl FnMut(&mut Conn),
+) -> f32 {
+    let t = Instant::now();
+    let mut best = 0.0f32;
+    while t.elapsed() < Duration::from_secs_f64(secs) && best < enough {
+        poke(c);
+        for _ in 0..5 {
+            let st = c.status();
+            if let Some(m) = st.meters.iter().find(|m| m.id == id) {
+                best = best.max(m.l.max(m.r));
+            }
+        }
+    }
+    best
+}
+
+#[test]
+fn nirusample_with_a_short_wav_sounds() {
+    let mut e = Engine::start("nirusample", &[("NIRUIO_TEST_INPUT", "silence")]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "SAMPLE".into(),
+        template: Template::Empty,
+    });
+    let (mut p, _) = c.project();
+    let wav = e.root.join("Kick.wav");
+    write_kick(&wav, 0.14);
+    // As the owner made it: a new NIRUSAMPLE track, preset Init, then a
+    // sample chosen (the state's text slot).
+    let op = c.op(Op::AddTrack {
+        kind: TrackKind::Instrument,
+        name: "KICK".into(),
+        plugin: Some("nirusample".into()),
+        index: None,
+    });
+    follow(&mut p, &op);
+    let kick = track(&p, "KICK");
+    let slot = p.track(kick).unwrap().instrument.clone().unwrap();
+    c.send(ToEngine::Select { track: Some(kick) });
+    // First a drone preset by mistake, played and held (its voices busy).
+    c.send(ToEngine::Preset {
+        slot: slot.id,
+        name: "Field Drone".into(),
+    });
+    let op = c.applied();
+    follow(&mut p, &op);
+    c.send(ToEngine::Midi {
+        data: [0x90, 60, 100],
+    });
+    std::thread::sleep(Duration::from_millis(1500));
+    c.send(ToEngine::Preset {
+        slot: slot.id,
+        name: "Init".into(),
+    });
+    let op = c.applied();
+    follow(&mut p, &op);
+    let st = p.slot(slot.id).unwrap().state.clone();
+    let st = st.replace(
+        "string.sample = \"\"",
+        &format!("string.sample = \"{}\"", wav.display()),
+    );
+    assert!(st.contains("Kick.wav"), "{st}");
+    let op = c.op(Op::SetSlotState {
+        id: slot.id,
+        state: st,
+    });
+    follow(&mut p, &op);
+    c.send(ToEngine::Midi {
+        data: [0x80, 60, 0],
+    });
+    // The drone's tail dies away first.
+    let t = Instant::now();
+    loop {
+        let st = c.status();
+        let m = st.meters.iter().find(|m| m.id == kick).map(|m| m.l.max(m.r));
+        if m.unwrap_or(0.0) < 0.001 || t.elapsed() > Duration::from_secs(20) {
+            eprintln!("quiet after {:?} ({m:?})", t.elapsed());
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let peak = loudest(&mut c, kick, 8.0, |c| {
+        c.send(ToEngine::Note {
+            key: 60,
+            vel: 110,
+            ms: 300,
+        })
+    });
+    eprintln!("note peak {peak}");
+    assert!(peak > 0.01, "NIRUSAMPLE is silent: {peak}");
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+}
+
+/// The owner's project (one NIRUSAMPLE track, preset Init, a short drum
+/// sample, one note at the start of a looped 4-bar clip) opened from disk
+/// and played: the track is heard.
+#[test]
+fn a_saved_nirusample_project_plays_its_sample() {
+    let mut e = Engine::start("nirusample-open", &[("NIRUIO_TEST_INPUT", "silence")]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    let dir = e.root.join("home").join("KICKTEST");
+    std::fs::create_dir_all(&dir).unwrap();
+    let wav = match std::env::var("NIRUDAW_TEST_KICK") {
+        Ok(f) => PathBuf::from(f),
+        Err(_) => {
+            let w = e.root.join("Kick.wav");
+            write_kick(&w, 0.14);
+            w
+        }
+    };
+    let text = match std::env::var("NIRUDAW_TEST_PROJECT") {
+        Ok(f) => std::fs::read_to_string(f).unwrap(),
+        Err(_) => include_str!("fixtures/nirusample-kick.json").to_string(),
+    }
+    .replace("@KICK@", &wav.display().to_string());
+    std::fs::write(dir.join("project.json"), text).unwrap();
+    c.send(ToEngine::Open {
+        dir: dir.clone(),
+        autosave: false,
+    });
+    let (p, _) = c.project();
+    let kick = track(&p, "KICK");
+    if std::env::var_os("NIRUDAW_TEST_EDITOR").is_some() {
+        let slot = p.track(kick).unwrap().instrument.as_ref().unwrap().id;
+        c.send(ToEngine::OpenEditor {
+            slot,
+            toggle: false,
+        });
+        std::thread::sleep(Duration::from_millis(1500));
+    }
+    // Played from the start, twice round the loop at most.
+    let peak = loudest(&mut c, kick, 8.0, |c| {
+        c.send(ToEngine::Transport {
+            cmd: TransportCmd::Play,
+        })
+    });
+    eprintln!("clip peak {peak}");
+    assert!(peak > 0.01, "the clip's note is silent: {peak}");
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Stop,
+    });
+    // And from the keyboard (the track selected).
+    c.send(ToEngine::Select { track: Some(kick) });
+    std::thread::sleep(Duration::from_millis(600));
+    let peak = loudest(&mut c, kick, 6.0, |c| {
+        c.send(ToEngine::Midi {
+            data: [0x90, 51, 100],
+        })
+    });
+    assert!(peak > 0.01, "a played note is silent: {peak}");
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+}
+
+/// Every instrument (the sample players with their built-in sound or
+/// kit too) sounds from a note played on its selected track, each on a
+/// track of its own as one drum per track in REAPER.
+#[test]
+fn every_instrument_sounds_from_a_played_note() {
+    let mut e = Engine::start("instruments", &[("NIRUIO_TEST_INPUT", "silence")]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "ALL".into(),
+        template: Template::Empty,
+    });
+    let (mut p, _) = c.project();
+    let mut silent = Vec::new();
+    for entry in nirudaw::plugins::instruments() {
+        let op = c.op(Op::AddTrack {
+            kind: TrackKind::Instrument,
+            name: entry.slug.to_uppercase(),
+            plugin: Some(entry.slug.into()),
+            index: None,
+        });
+        follow(&mut p, &op);
+        let id = track(&p, &entry.slug.to_uppercase());
+        c.send(ToEngine::Select { track: Some(id) });
+        let peak = loudest_to(&mut c, id, 6.0, 0.003, |c| {
+            for key in [36u8, 48, 60] {
+                c.send(ToEngine::Note {
+                    key,
+                    vel: 110,
+                    ms: 1500,
+                });
+            }
+        });
+        eprintln!("{:<18} {peak:.4}", entry.slug);
+        if peak < 0.003 {
+            silent.push(entry.slug);
+        }
+        // Next one on a quiet project.
+        let op = c.op(Op::SetTrack {
+            id,
+            field: TrackField::Mute(true),
+        });
+        follow(&mut p, &op);
+    }
+    assert!(silent.is_empty(), "silent instruments: {silent:?}");
     c.send(ToEngine::Bye { quit: true });
     assert_eq!(e.wait_exit(10), Some(0));
 }

@@ -279,6 +279,51 @@ fn classic_pitch_follows_the_key_from_the_root() {
 }
 
 #[test]
+fn drum_and_one_shot_triggers_play_to_the_end() {
+    let _s = serial();
+    let mut v = defaults();
+    set(&mut v, "root", "A4");
+    set(&mut v, "release", "5");
+    // Keys: a note off ends the sound.
+    let mut e = engine(sine(440.0, 1.0, SR, 0.5));
+    let (l, _) = render(&mut e, &v, &[on(0, 69), off(2000, 69)], 30000);
+    assert!(rms(&l[20000..24000]) < 1e-4, "keys stop at the note off");
+    // 1-shot: on to the end of the sample, still at the key's pitch.
+    set(&mut v, "trigger", "1-shot");
+    let mut e = engine(sine(440.0, 1.0, SR, 0.5));
+    let (l, _) = render(&mut e, &v, &[on(0, 81), off(2000, 81)], 30000);
+    assert!(rms(&l[8000..12000]) > 0.05, "a one-shot plays on");
+    let f = peak_hz(&l[4000..12000], SR);
+    assert!((f / 880.0 - 1.0).abs() < 0.01, "{f}");
+    // Drum: on to the end at the sample's own pitch on any key.
+    set(&mut v, "trigger", "Drum");
+    let mut e = engine(sine(440.0, 1.0, SR, 0.5));
+    let (l, _) = render(&mut e, &v, &[on(0, 51), off(2000, 51)], 30000);
+    assert!(rms(&l[8000..12000]) > 0.05, "a drum plays on");
+    let f = peak_hz(&l[4000..20000], SR);
+    assert!((f / 440.0 - 1.0).abs() < 0.01, "{f}");
+}
+
+#[test]
+fn a_short_hit_in_a_granular_preset_offers_the_drum_one_shot() {
+    let _s = serial();
+    let shared = niruaudio::plugin::new_shared::<NiruSample>();
+    shared.set_string(0, "/x/Kick.wav");
+    shared.scope[crate::sample::S_STATE].set(2.0);
+    shared.scope[crate::sample::S_SECONDS].set(0.14);
+    let mode = niruaudio::param::find(&PARAMS, "mode").unwrap();
+    shared.edit(mode, 1.0, niruaudio::shared::Gesture::Single);
+    assert!(crate::display::suggests_drum(&shared));
+    crate::display::apply_drum(&shared);
+    assert!(!crate::display::suggests_drum(&shared));
+    assert_eq!(shared.get(crate::params::TRIGGER) as usize, crate::params::T_DRUM);
+    // A long sample is left alone.
+    shared.edit(mode, 1.0, niruaudio::shared::Gesture::Single);
+    shared.scope[crate::sample::S_SECONDS].set(12.0);
+    assert!(!crate::display::suggests_drum(&shared));
+}
+
+#[test]
 fn a_sample_at_another_rate_keeps_its_pitch() {
     let _s = serial();
     let dir = std::env::temp_dir().join(format!("nirusample-rate-{}", std::process::id()));

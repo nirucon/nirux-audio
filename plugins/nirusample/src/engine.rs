@@ -177,6 +177,8 @@ pub struct Frame {
     pub lfo_semis: f32,
     pub lfo_oct: f32,
     pub lfo_pos: f64,
+    /// Classic: TRIGGERS index (keys, one-shot, drum).
+    pub trigger: usize,
 }
 
 impl Frame {
@@ -189,7 +191,13 @@ impl Frame {
         let l0 = pct(LOOP_START).min(pct(LOOP_END)).clamp(s0, s1);
         let l1 = pct(LOOP_START).max(pct(LOOP_END)).clamp(s0, s1);
         let mode = (v[MODE] as usize).min(2);
-        let looping = mode == M_CLASSIC && v[LOOP] >= 0.5 && l1 - l0 >= 32.0;
+        let trigger = if mode == M_CLASSIC {
+            (v.get(TRIGGER).copied().unwrap_or(0.0) as usize).min(T_DRUM)
+        } else {
+            T_KEYS
+        };
+        // A one-shot plays to its end: it never loops.
+        let looping = mode == M_CLASSIC && trigger == T_KEYS && v[LOOP] >= 0.5 && l1 - l0 >= 32.0;
         let size_s = v[SIZE].max(1.0) * 0.001;
         let density = v[DENSITY].max(0.1);
         let overlap = (density * size_s).min(MAX_GRAINS as f32);
@@ -229,6 +237,7 @@ impl Frame {
             lfo_semis: 12.0 * (v[LFO_PITCH] * 0.01).powi(2),
             lfo_oct: 3.0 * v[LFO_FILTER] * 0.01,
             lfo_pos: 0.25 * v[LFO_POS] as f64 * 0.01,
+            trigger,
         }
     }
 }
@@ -783,7 +792,7 @@ impl Engine {
             (f.s0, f.s1)
         };
         self.order += 1;
-        let target = if f.mode == M_SLICE {
+        let target = if f.mode == M_SLICE || f.trigger == T_DRUM {
             0.0
         } else {
             key as f32 - f.root
@@ -880,6 +889,10 @@ impl Engine {
     }
 
     fn note_off(&mut self, f: &Frame, key: u8) {
+        if f.trigger != T_KEYS && f.vmode == 0 {
+            // A one-shot plays on to the end of the sample.
+            return;
+        }
         if f.vmode == 0 {
             let pedal = self.pedal;
             for v in self
