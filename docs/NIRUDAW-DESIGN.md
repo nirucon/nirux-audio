@@ -277,8 +277,10 @@ ahead of the playhead (`madvise(WILLNEED)` and a read of one byte per
 page), so the RT thread does not wait for the disk.
 
 Recording streams through a lock-free ring (ten seconds) to a writer
-thread that writes the WAV and rewrites the header sizes every second, so
-a crash or power cut loses at most one second; on load a header that does
+thread that writes the WAV in chunks of about 40 ms and rewrites the
+header sizes (with a `sync_data`) every three seconds, so a crash or power
+cut loses at most three seconds (a sync every second for each of the 65
+files of a 64-track Live recording cost a third of a core); on load a header that does
 not match the file length is repaired.
 
 ## 5. Audio devices
@@ -525,3 +527,49 @@ FOLLOWING (offset, drift), LEADER LOST (it keeps playing), INDEPENDENT.
 * **Keys**: `W` joins `Home`; `F`, `Shift+F`, `Ctrl+Left/Right` are global
   (the Edit view keeps `F` for follow). F3 is the Mix view in Live too; the
   old `live_panic` key is ignored when found in an old `keys.toml`.
+
+## 14. The desk, HEAT, the sample panel (1.1.0)
+
+* **Parameter set**: `ToEngine::SetParam { slot, param, value, gesture }`
+  (a plugin parameter by its id) and `StripParam { track, .. }` (the
+  track's NIRUSTRIP, added with `Op::AddSlot` and synced at once on the
+  first touch) go through the plugin's `Shared::edit` with the gesture
+  (`Begin`, `Drag`, `End`, `Single`). That is the path a knob in the
+  plugin's window takes, so the edit becomes `SetSlotState` after the
+  usual stillness (one undo step per drag, merged per slot) and is written
+  as automation under AutoWrite like any other knob. The macro knobs and
+  the CONSOLE use it; no new RT command was needed.
+* **Mix looks**: `MixMode` (DEFAULT, COMPACT, CONSOLE) is UI state saved
+  per screen setup in the UI config (`mix_modes`). The CONSOLE reads its
+  knob positions from the strip's state text (parsed once per state
+  version) with local overrides while dragging. VU needles are damped
+  springs (300 ms to 99 %, a little overshoot) driven by the track meters;
+  the gain reduction needle reads `TrackMeter::gr`, which the engine fills
+  from the first non-bypassed NIRUSTRIP's meter.
+* **HEAT** (`Master::heat`: amount, tone, drift, noise, crosstalk; desk
+  model `Master::desk`): `engine::heat::HeatStage` is NIRUSTRIP's colour
+  stage alone (EQ, dynamics and gate off), one per non-bus track after the
+  trim and before the FX (channel mode, drive 75 % of the amount, a unit
+  number per track for its tolerance) and one on the master before the
+  master FX (bus mode, drive 50 %, crosstalk). A stage sleeps after one
+  second of silence and wakes at the first non-zero frame with a reset, so
+  the output does not depend on block boundaries (tested at 480 and
+  1000 frames, and in the engine at several block sizes). `HeatCompare`
+  keeps the stages running but outputs the dry signal scaled to the wet
+  RMS (slow follower), so A/B is at the same loudness. All allocated with
+  the track; the RT no-alloc test runs with HEAT on.
+* **Sample panel**: the UI lists folders (dirs first, `audiofile::EXTS`,
+  hidden files skipped, at most 2000 entries). `ToEngine::Audition { path }`
+  decodes and resamples on a worker thread (`niruaudio::preview::render`)
+  and sends `Cmd::Preview(Box<Clip>)`; the RT thread mixes it into the
+  master after the click (and the master meter), whether the song plays or
+  not, and hands the box back through `Back::Preview` to be dropped off the
+  RT thread. `ToEngine::SampleTrack { path, index }` makes one
+  `Op::Batch`: the NIRUSAMPLE track and its state (the Init preset with
+  `string.sample` set and the trigger Drum for sounds under two seconds).
+* **Stress** (`tests/engine.rs`, `stress_many_tracks_recorded_live`,
+  ignored by default): N tracks (a quarter of them instruments with notes,
+  the rest audio clips through NIRUSTRIP), HEAT on, looping, Live recording
+  every track and the master; prints DSP load, engine CPU and memory every
+  30 s and checks every file's length. The DSP runs on one thread: the
+  numbers are in docs/NIRUDAW.md ("Limits").

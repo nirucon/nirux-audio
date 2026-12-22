@@ -1932,3 +1932,298 @@ fn three_nirusample_drum_tracks_with_hits_all_sound() {
     c.send(ToEngine::Bye { quit: true });
     assert_eq!(e.wait_exit(10), Some(0));
 }
+
+/// The stress test (not in the normal run): `NIRUDAW_STRESS_TRACKS`
+/// tracks (64), a quarter of them instruments playing notes and the rest
+/// audio clips through NIRUSTRIP, HEAT on, looping, recorded live (every
+/// track and the master) for `NIRUDAW_STRESS_SECS` (60). Prints the DSP
+/// load, memory and CPU as it goes; every file must be whole.
+/// `TMPDIR` should be a disk, not tmpfs: an hour of 64 tracks is ~80 GB.
+#[test]
+#[ignore]
+fn stress_many_tracks_recorded_live() {
+    let n: usize = std::env::var("NIRUDAW_STRESS_TRACKS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(64);
+    let secs: u64 = std::env::var("NIRUDAW_STRESS_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(60);
+    let e = Engine::start("stress", &[("NIRUIO_TEST_INPUT", "silence")]);
+    let pid = e.child.id();
+    let mut c = e.connect();
+    let _ = c.hello();
+    let dir = e.root.join("home").join("Stress");
+    std::fs::create_dir_all(dir.join("media")).unwrap();
+    // 32 s of a stereo chord with a slow swell (48 kHz, 16 bit).
+    let rate = 48_000u32;
+    let len = 32 * rate as usize;
+    let mut data = Vec::with_capacity(len * 4);
+    for i in 0..len {
+        let t = i as f32 / rate as f32;
+        let sw = 0.5 + 0.5 * (t * 0.7).sin();
+        let l = ((std::f32::consts::TAU * 110.0 * t).sin()
+            + (std::f32::consts::TAU * 165.0 * t).sin())
+            * 0.2
+            * sw;
+        let r = ((std::f32::consts::TAU * 138.6 * t).sin()
+            + (std::f32::consts::TAU * 220.0 * t).sin())
+            * 0.2
+            * sw;
+        data.extend_from_slice(&((l * 32767.0) as i16).to_le_bytes());
+        data.extend_from_slice(&((r * 32767.0) as i16).to_le_bytes());
+    }
+    let mut w = Vec::new();
+    w.extend_from_slice(b"RIFF");
+    w.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+    w.extend_from_slice(b"WAVEfmt ");
+    w.extend_from_slice(&16u32.to_le_bytes());
+    for v in [1u16, 2] {
+        w.extend_from_slice(&v.to_le_bytes());
+    }
+    w.extend_from_slice(&rate.to_le_bytes());
+    w.extend_from_slice(&(rate * 4).to_le_bytes());
+    for v in [4u16, 16] {
+        w.extend_from_slice(&v.to_le_bytes());
+    }
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    w.extend_from_slice(&data);
+    std::fs::write(dir.join("media").join("chord.wav"), w).unwrap();
+
+    let mut p = Project::new("Stress");
+    p.time.tempo[0].bpm = 120.0;
+    let inst: Vec<&str> = nirudaw::plugins::instruments().map(|e| e.slug).collect();
+    let n_inst: usize = std::env::var("NIRUDAW_STRESS_INSTRUMENTS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(n / 4);
+    let strip = std::env::var("NIRUDAW_STRESS_STRIP").map_or(true, |v| v != "0");
+    let only: Option<String> = std::env::var("NIRUDAW_STRESS_PLUGIN").ok();
+    let inst: Vec<&str> = match &only {
+        Some(o) => inst.into_iter().filter(|s| s == o).collect(),
+        None => inst,
+    };
+    println!("STRESS instruments: {}", inst.join(" "));
+    for i in 0..n {
+        let is_inst = i < n_inst;
+        nirudaw::ops::apply(
+            &mut p,
+            &Op::AddTrack {
+                kind: if is_inst {
+                    TrackKind::Instrument
+                } else {
+                    TrackKind::Audio
+                },
+                name: format!("T{i:02}"),
+                plugin: is_inst.then(|| inst[i % inst.len()].to_string()),
+                index: None,
+            },
+        )
+        .unwrap();
+        let id = p.tracks.last().unwrap().id;
+        let clip = if is_inst {
+            let notes = (0..128)
+                .map(|k| Note(k as f64 * 0.5, 0.45, 40 + ((k * 7) % 36) as u8, 100, 0))
+                .collect();
+            Clip {
+                color: None,
+                id: 0,
+                start: 0.0,
+                name: "n".into(),
+                mute: false,
+                take: 0,
+                data: ClipData::Midi {
+                    looped: None,
+                    len: 64.0,
+                    takes: vec![MidiTake {
+                        notes,
+                        cc: Vec::new(),
+                    }],
+                },
+            }
+        } else {
+            if strip {
+                nirudaw::ops::apply(
+                    &mut p,
+                    &Op::AddSlot {
+                        track: id,
+                        plugin: "nirustrip".into(),
+                        instrument: false,
+                        index: None,
+                        state: String::new(),
+                    },
+                )
+                .unwrap();
+            }
+            Clip {
+                color: None,
+                id: 0,
+                start: 0.0,
+                name: "chord".into(),
+                mute: false,
+                take: 0,
+                data: ClipData::Audio {
+                    frames: len as u64,
+                    takes: vec![AudioTake {
+                        file: "media/chord.wav".into(),
+                        src: 0,
+                    }],
+                    fade_in: 0,
+                    fade_out: 0,
+                    gain_db: -12.0,
+                },
+            }
+        };
+        nirudaw::ops::apply(&mut p, &Op::AddClip { track: id, clip }).unwrap();
+    }
+    p.master.heat.amount = 0.4;
+    p.looping = Range {
+        on: true,
+        start: 0.0,
+        end: 64.0,
+    };
+    nirudaw::project::save(&dir, &p).unwrap();
+    c.send(ToEngine::Open {
+        dir: dir.clone(),
+        autosave: false,
+    });
+    let (q, _) = c.project();
+    assert_eq!(q.tracks.len(), n);
+    c.send(ToEngine::Live {
+        cmd: LiveCmd::Mode { on: true },
+    });
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Play,
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    c.send(ToEngine::Live {
+        cmd: LiveCmd::Record { on: true },
+    });
+    let t0 = Instant::now();
+    let rss = || -> u64 {
+        std::fs::read_to_string(format!("/proc/{pid}/status"))
+            .ok()
+            .and_then(|s| {
+                s.lines()
+                    .find(|l| l.starts_with("VmRSS:"))
+                    .and_then(|l| l.split_whitespace().nth(1)?.parse().ok())
+            })
+            .unwrap_or(0)
+    };
+    let (mut peak, mut sum, mut k) = (0.0f32, 0.0f32, 0u32);
+    let mut c0 = cpu_secs(pid);
+    let mut last = Instant::now();
+    let mut rss0 = 0;
+    let xr0 = c.status().xruns;
+    while t0.elapsed() < Duration::from_secs(secs) {
+        std::thread::sleep(Duration::from_secs(1));
+        let st = c.status();
+        assert!(st.live_recording && st.playing, "stopped recording");
+        peak = peak.max(st.cpu);
+        sum += st.cpu;
+        k += 1;
+        if rss0 == 0 && t0.elapsed() > Duration::from_secs(5) {
+            rss0 = rss();
+        }
+        if last.elapsed() >= Duration::from_secs(30) || t0.elapsed() >= Duration::from_secs(secs) {
+            let c1 = cpu_secs(pid);
+            println!(
+                "STRESS {:>5} s  dsp {:.0} % (peak {:.0} %)  engine CPU {:.0} %  RSS {} MB  xruns {}",
+                t0.elapsed().as_secs(),
+                sum / k as f32 * 100.0,
+                peak * 100.0,
+                (c1 - c0) / last.elapsed().as_secs_f64() * 100.0,
+                rss() / 1024,
+                st.xruns - xr0
+            );
+            c0 = c1;
+            last = Instant::now();
+        }
+    }
+    let took = t0.elapsed().as_secs_f64();
+    c.send(ToEngine::Live {
+        cmd: LiveCmd::Record { on: false },
+    });
+    let msg = c.wait(120.0, |m| match m {
+        FromEngine::Message { text, error } if text.starts_with("Live recording") => {
+            Some((text.clone(), *error))
+        }
+        _ => None,
+    });
+    println!("STRESS {}", msg.0);
+    assert!(!msg.1, "{}", msg.0);
+    let live = std::fs::read_dir(dir.join("live"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let files: Vec<_> = std::fs::read_dir(&live)
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .collect();
+    assert_eq!(files.len(), n + 1, "every track and the master");
+    let mut bytes = 0;
+    for f in &files {
+        let got = wav_secs(f);
+        assert!(
+            got > took - 3.0 && got < took + 3.0,
+            "{} {got} s of {took}",
+            f.display()
+        );
+        bytes += std::fs::metadata(f).unwrap().len();
+    }
+    let rss1 = rss();
+    println!(
+        "STRESS {n} tracks, {:.0} s: {} files, {:.1} GB, RSS {} -> {} MB",
+        took,
+        files.len(),
+        bytes as f64 / 1e9,
+        rss0 / 1024,
+        rss1 / 1024
+    );
+    // Over 100 % now and then is a late block on a real device: printed,
+    // and an error only when asked (NIRUDAW_STRESS_STRICT=1).
+    if std::env::var("NIRUDAW_STRESS_STRICT").is_ok_and(|v| v == "1") {
+        assert!(peak < 1.0, "the DSP load reached {peak}");
+    }
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Stop,
+    });
+    c.send(ToEngine::Bye { quit: true });
+    let _ = std::fs::remove_dir_all(&live);
+}
+
+/// A WAV file's length in seconds from its header (without reading it all).
+fn wav_secs(path: &Path) -> f64 {
+    use std::io::Read;
+    let mut h = vec![0u8; 4096];
+    let n = std::fs::File::open(path).unwrap().read(&mut h).unwrap();
+    h.truncate(n);
+    let len = std::fs::metadata(path).unwrap().len();
+    let u16_at = |i: usize| u16::from_le_bytes([h[i], h[i + 1]]) as u64;
+    let u32_at = |i: usize| u32::from_le_bytes([h[i], h[i + 1], h[i + 2], h[i + 3]]) as u64;
+    let (mut i, mut align, mut rate) = (12, 0, 0);
+    while i + 8 <= h.len() {
+        let size = u32_at(i + 4);
+        match &h[i..i + 4] {
+            b"fmt " => {
+                rate = u32_at(i + 12);
+                align = u16_at(i + 20);
+            }
+            b"data" => {
+                let data = if size == 0 || size == 0xFFFF_FFFF {
+                    len - (i as u64 + 8)
+                } else {
+                    size
+                };
+                return data as f64 / align.max(1) as f64 / rate.max(1) as f64;
+            }
+            _ => {}
+        }
+        i += 8 + size as usize + (size as usize & 1);
+    }
+    panic!("{}: no data chunk", path.display());
+}

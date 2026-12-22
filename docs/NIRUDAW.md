@@ -27,6 +27,9 @@ start (`Enter`). The test page is also in Settings, DEVICE, TEST:
 - **Inputs**: a live meter on every input. Sing, play or tap the
   microphone and the right meter moves.
 - **LATENCY MEASUREMENT**: the cable measurement (one output to one input).
+- **HARDWARE CHECKLIST**: what to try on the interface and controllers
+  that are connected, to tick off by hand (see
+  [Hardware checklist](#hardware-checklist)).
 - **MIDI**: every MIDI input with a lamp that blinks when it sends
   something. The AKAI MPK mini 3, the KORG nanoKONTROL2 (and the NIRUX
   nanoKONTROL2 service port) and the Behringer FCB1010 are named, with
@@ -137,7 +140,9 @@ that work everywhere; any key or click closes it.
   effects (double-click a slot for the plugin's own window), sends (before
   or after the fader), pan, fader, mute, solo, phase and meters; the busses
   after the tracks; the master with loudness (momentary, short term,
-  integrated), true peak, a limiter with a ceiling, and Export.
+  integrated), true peak, HEAT, a limiter with a ceiling, and Export. Three
+  looks (`V`): DEFAULT, COMPACT and CONSOLE, a vintage desk (see
+  [The mixer's looks](#the-mixers-looks-default-compact-console)).
 - **Live (F4)**: the stage view: the part playing in very large type, the
   next part and when the change comes, bar and beat, time, tempo, CPU and
   dropouts, and the parts as big tiles.
@@ -147,6 +152,33 @@ the window. Nothing pops up while you work.
 
 `W` (like `Home`) goes to the start, as in REAPER.
 
+**Colours**: sixteen named colours (AMBER, SKY, BRICK, MOSS, LILAC, TEAL,
+STRAW, ROSE, RUST, PINE, NAVY, PLUM, SAND, SLATE, BLOOD, BONE). Click a
+track's colour bar for the next one, or right click it for the list; the
+track's right-click menu has them too. `Ctrl` + right click on a clip, a
+marker or a part gives it its own colour (or "the track's colour" back).
+
+**Wood**: with the plugins' cheeks setting on (walnut or ebony, in the
+NIRUX AUDIO settings), Record and Edit get thin wooden cheeks at the sides
+and the CONSOLE a wooden frame. Off, they are plain.
+
+### The sample panel
+
+`B` in Record opens the sample panel at the right: MUSIC (`~/Music`, or
+`NIRUDAW_MUSIC`), DRUMS (`~/Music/Drum-machines`) and LIBRARY (the
+NIRUSAMPLE library). Folders first, then the sounds (WAV, FLAC, AIFF, MP3,
+OGG). Click a sound to hear it (it plays through the master, also while
+the song stands still; click again or `Escape` to stop); `Up`, `Down`,
+`Enter` and `Backspace` walk the list.
+
+Drag a sound out of the panel:
+
+- onto an **audio track**: it is imported there, at the play position;
+- onto another track, or below the tracks: a new **NIRUSAMPLE** track
+  named after the file, with the sound loaded (a sound shorter than two
+  seconds plays as a drum hit, longer ones play as notes).
+
+Each is one undo step.
 ### Track templates
 
 Right click a track's name for SAVE AS TEMPLATE: the instrument with its
@@ -336,6 +368,42 @@ controller lanes of the instrument track's MIDI clip, where the Edit view
 shows them, and a new clip is made where there is none). Everything
 written in one play is one undo step.
 
+### The mixer's looks: DEFAULT, COMPACT, CONSOLE
+
+`V` (or the buttons at the top left of Mix) steps through three looks;
+NIRUDAW keeps the look per screen setup, so a laptop can be COMPACT and
+the studio's big screen CONSOLE.
+
+- **DEFAULT**: the strips described above. The fx slots show a small
+  **macro knob**: the plugin's main control (DRIVE on NIRUDIST, MIX on a
+  reverb ...). Drag it, `Shift` for fine; it is the same parameter as in
+  the plugin's window, writes automation like any knob, and is one undo
+  step per drag.
+- **COMPACT**: narrow strips (56 to 76 pixels) for many tracks on a small
+  screen: name, meter, fader, pan, mute and solo.
+- **CONSOLE**: a vintage desk. Each channel is a **NIRUSTRIP** channel
+  strip: input, drive, the four band EQ with high and low cut, the
+  compressor with its gain reduction meter, sends, pan and a long fader,
+  with a VU meter above. The first time you touch a channel's knob,
+  NIRUSTRIP is added to the track's effects (one undo step, a plugin like
+  any other; remove it in the FX panel). Click a channel's name for a
+  larger channel. The right side is the master section: the desk model
+  (ALBION, REGENT, COAST, VALVE, ROOK, GARAGE, PORTA, IRON, each with its
+  own panel colour), SET EVERY CHANNEL TO THIS DESK, HEAT, the master
+  fader, the limiter and Export. Unused room at the right shows blanking
+  plates.
+
+![NIRUDAW, the CONSOLE look of Mix](screenshots/nirudaw-console.png)
+
+**HEAT** (the master strip in every look) is the colour of an analogue
+desk summed across the mix: each track gets a slightly different channel
+(the desk's drive, a tolerance per channel set by DRIFT), and the master
+bus its own stage. TONE tilts it warm or bright, NOISE adds the desk's
+quiet hiss (it follows the music), XTALK a little crosstalk on the bus.
+HEAT at 0 is off and costs nothing. **A/B** plays the mix without HEAT at
+the same loudness, to judge it fairly; Export always includes HEAT. HEAT
+is saved with the project and its changes are undo steps.
+
 ## Export
 
 `Ctrl+E` opens Export:
@@ -385,7 +453,9 @@ crossfade, as the part says.
 
 **Live recording** is off until you turn it on with the red button (or
 `R`). Then every track and the master record into `live/<date and time>/`,
-after the faders, so you keep the whole show and each part of it.
+after the faders, so you keep the whole show and each part of it. If the
+disk cannot keep up, the message when it stops says how much was lost, in
+red; it is never kept quiet.
 
 ### A backup laptop
 
@@ -468,6 +538,99 @@ start/stop, for example to an AKAI MPC One. Choose when (off, while
 NIRUDAW leads NIRU SYNC, always) and where (every hardware output, or one
 by name).
 
+## Limits
+
+The engine plays every track on one thread, so what fits is what one core
+can do in the device's block time. Measured on othala (a 12-core desktop,
+48 kHz, 10 ms blocks, the null device), with HEAT on, looping, and Live
+recording every track and the master:
+
+| Project | DSP load (average, peak) | Engine CPU | Memory |
+| --- | --- | --- | --- |
+| 64 audio tracks | 15 %, 19 % | 44 % | 280 MB |
+| 64 audio tracks, NIRUSTRIP on each | 25 %, 38 % | 54 % | 290 MB |
+| 48 tracks: 8 instruments, 40 audio with NIRUSTRIP | 61 %, 80 % | 73 % | 390 MB |
+| 64 tracks: 8 instruments, 56 audio with NIRUSTRIP | 64 %, 79 % | 78 % | 460 MB |
+| 64 tracks: 16 instruments, 48 audio with NIRUSTRIP | 82 %, 123 % | 94 % | 535 MB |
+
+The last one is over the edge: a peak over 100 % is a dropout on a real
+device. Eight instances of one instrument, playing notes, cost (DSP load):
+NIRUSYNTH 10 %, NIRUKEYS 13 %, NIRUSAMPLE 37 %, NIRUMOOD 46 %, NIRUBEAT
+and NIRUDRUMS 47 %, NIRUPULSE 56 %, NIRUSOUNDSCAPES 57 %, NIRUDRONE and
+NIRU 4T DARKNESS 61 %, NIRUSVARTSYNTH 77 %, NIRUDAMB 92 %. Freeze heavy
+instruments you are not changing (the FX panel): a frozen track costs what
+an audio track costs. Live recording of 65 files writes about 1.5 GB a
+minute; the engine CPU above the DSP load is mostly those writers.
+
+## Hardware checklist
+
+A pass to make on each interface and controller before relying on it at
+a session or a gig. Settings, DEVICE, TEST, HARDWARE CHECKLIST shows the
+lists of what is connected (EVERY DEVICE shows them all); tick each line
+when it works. The ticks are kept in `checklist.json` beside the window's
+settings.
+
+**Behringer UMC1820**
+
+- [ ] Opens at 48 kHz, 256 frames, with all its inputs and outputs
+- [ ] A tone on outputs 1-2 is heard on the monitors
+- [ ] CUE 3-4: the click and the tone in the headphones only
+- [ ] Each input's meter moves (1 to 8 are the combo jacks at the front)
+- [ ] LATENCY MEASUREMENT with a cable out 3 to in 8: steady to the sample
+- [ ] An 8-track recording of 10 minutes: no xruns, every file there
+- [ ] USB out and back in: NIRUDAW says so in the status line
+
+**Focusrite Scarlett**
+
+- [ ] Opens at 48 kHz with its inputs and outputs
+- [ ] A tone on outputs 1-2 is heard; the headphones follow 1-2
+- [ ] Input 1 and 2 meters move (direct monitor off: no double sound)
+- [ ] Air and the gain halo do not change what NIRUDAW records
+- [ ] LATENCY MEASUREMENT with a cable: steady to the sample
+- [ ] A 10 minute recording: no xruns
+
+**Avid Mbox**
+
+- [ ] Found and opened (class compliant on Linux, the 3rd gen and later)
+- [ ] A tone on outputs 1-2 is heard
+- [ ] Both input meters move; the mix knob does not reach the recording
+- [ ] Its MIDI in plays the selected instrument
+- [ ] A 10 minute recording: no xruns
+
+**The laptop's own sound**
+
+- [ ] A tone left then right from the speakers
+- [ ] Headphones in: the speakers go quiet, the tone is in the headphones
+- [ ] The built-in microphone's meter moves
+- [ ] Bluetooth headphones: NIRUDAW warns that recording will not line up
+- [ ] Play the Night Drive demo for 10 minutes on battery: no xruns
+
+**AKAI MPK mini 3**
+
+- [ ] Keys play the selected instrument; the octave buttons move them
+- [ ] Pads (channel 10) play a NIRUSAMPLE or NIRUPULSE drum track
+- [ ] Knobs K1-K8 (CC 70-77) move the instrument's first eight controls
+- [ ] The joystick bends (left and right) and modulates (up)
+- [ ] The sustain pedal holds notes
+- [ ] Recording keeps every note and the bends
+
+**KORG nanoKONTROL2**
+
+- [ ] Faders 1-8 move tracks 1-8; the knobs pan them
+- [ ] S, M and R buttons solo, mute and arm
+- [ ] Play, stop, record, rewind and forward drive the transport
+- [ ] TRACK selects tracks; track 9 selected: the faders are 9 to 16
+- [ ] Cycle turns the loop on and off; the marker buttons set and step
+- [ ] With NIRUNANOK2: the box is NIRUDAW's while it has the focus
+
+**Behringer FCB1010**
+
+- [ ] Its lamp on the TEST page blinks with every pedal (PC on channel 1)
+- [ ] PC 0 records, again throws the take away and records again
+- [ ] PC 2 keeps the take and records again; PC 1 stops and keeps
+- [ ] PC 3 plays and stops; PC 4 undoes
+- [ ] PC 10 and 11 select tracks, PC 12 arms the selected one
+- [ ] The same pedals do the same in REAPER (reaper-suite's layout)
 ## Keys
 
 Every key can be changed: Settings, KEYS lists every action with its key,

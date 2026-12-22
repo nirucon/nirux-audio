@@ -20,13 +20,13 @@ pub const KITS: &[Kit] = &[
         words: &["umc1820", "umc18"],
         midi: false,
         checks: &[
-            "Opens at 48 kHz, 256 frames, with 8 inputs and 10 outputs",
+            "Opens at 48 kHz, 256 frames, with all its inputs and outputs",
             "A tone on outputs 1-2 is heard on the monitors",
             "CUE 3-4: the click and the tone in the headphones only",
-            "Each input's meter moves (1-2 with the front preamps, 3-8 at the back)",
+            "Each input's meter moves (1 to 8 are the combo jacks at the front)",
             "LATENCY MEASUREMENT with a cable out 3 to in 8: steady to the sample",
             "An 8-track recording of 10 minutes: no xruns, every file there",
-            "USB out and back in: NIRUDAW says so and plays again",
+            "USB out and back in: NIRUDAW says so in the status line",
         ],
     },
     Kit {

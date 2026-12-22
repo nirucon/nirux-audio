@@ -354,7 +354,11 @@ impl StreamWriter {
                         total += (got / channels) as u64;
                         w2.store(total, Ordering::Relaxed);
                     }
-                    if last_head.elapsed() >= std::time::Duration::from_secs(1) {
+                    // The header is right on disk every few seconds, so a
+                    // crash loses at most those (a sync a second for each
+                    // of 65 files of a Live recording cost a third of a
+                    // core).
+                    if last_head.elapsed() >= std::time::Duration::from_secs(3) {
                         last_head = std::time::Instant::now();
                         let h = float_header(channels as u16, rate, total * 4 * channels as u64);
                         f.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
@@ -362,11 +366,12 @@ impl StreamWriter {
                         f.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
                         let _ = f.sync_data();
                     }
-                    if got == 0 {
-                        if stopping {
+                    if got == 0 || got < buf.len() / 2 {
+                        if stopping && got == 0 {
                             break;
                         }
-                        std::thread::sleep(std::time::Duration::from_millis(15));
+                        // The ring holds seconds: gather bigger writes.
+                        std::thread::sleep(std::time::Duration::from_millis(40));
                     }
                 }
                 let h = float_header(channels as u16, rate, total * 4 * channels as u64);

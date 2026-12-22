@@ -1617,18 +1617,40 @@ impl Engine {
         if live_back || (force && self.live_rec.is_some()) {
             if let Some(l) = self.live_rec.take() {
                 let n = l.writers.len();
+                // Frames the disk could not take in time, and files that
+                // failed: said in red, never kept quiet.
+                let mut lost = 0u64;
+                let mut failed = None;
                 for w in l.writers {
-                    let _ = w.finish();
+                    lost = lost.max(w.dropped());
+                    if let Err(e) = w.finish() {
+                        failed.get_or_insert(e);
+                    }
                 }
                 let d = l
                     .dir
                     .strip_prefix(&self.dir)
                     .unwrap_or(&l.dir)
                     .to_path_buf();
-                self.message(
-                    &format!("Live recording: {n} files in {}", d.display()),
-                    false,
-                );
+                let rate = self.audio.rate().max(1) as u64;
+                match failed {
+                    Some(e) => self.message(
+                        &format!("Live recording in {}: {e}", d.display()),
+                        true,
+                    ),
+                    None if lost > 0 => self.message(
+                        &format!(
+                            "Live recording: {n} files in {}, but {} ms were lost (the disk was too slow)",
+                            d.display(),
+                            lost * 1000 / rate
+                        ),
+                        true,
+                    ),
+                    None => self.message(
+                        &format!("Live recording: {n} files in {}", d.display()),
+                        false,
+                    ),
+                }
             }
         }
         let timed_out = self

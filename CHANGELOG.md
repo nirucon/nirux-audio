@@ -1,5 +1,63 @@
 # Changelog
 
+## 0.37.0 (2026-12-22)
+
+- NIRUDAW 1.1.0: a mixer that looks like a desk, HEAT, MP3, drum mode,
+  the sample panel, versions and the undo list.
+- Mix has three looks, `V` or the buttons at its top left, kept per screen
+  setup: DEFAULT, COMPACT (narrow strips for many tracks) and CONSOLE, a
+  vintage desk on NIRUSTRIP: a channel strip per track with VU and gain
+  reduction needles, the desk model with its panel colour (ALBION, REGENT,
+  COAST, VALVE, ROOK, GARAGE, PORTA, IRON), a larger channel on a click of
+  its name, SET EVERY CHANNEL TO THIS DESK, and blanking plates. NIRUSTRIP
+  is added to a track the first time one of its knobs is touched (one undo
+  step).
+- HEAT in the master strip: an analogue desk's colour summed across the
+  mix (a channel per track with its own tolerance, DRIFT, and the bus),
+  TONE, NOISE that follows the music, XTALK, and A/B at the same loudness.
+  Export keeps HEAT; off costs nothing; the same at any block size.
+- Macro knobs on the mixer's effect slots: the plugin's main control,
+  undoable and written as automation like the plugin's own knob. The
+  engine sets plugin parameters from the window for both (one undo step
+  per drag, safe with automation).
+- MP3 export: MP3 320 (CBR) or MP3 V0, with title and ARTIST tags, through
+  the system's LAME library loaded at run time (greyed with a hint when it
+  is missing).
+- Drum mode in Edit (`Shift+D`, HITS): a grid of hits for NIRUPULSE,
+  NIRUDRUMS, NIRUBEAT and NIRUSAMPLE drums, named rows, accents, USED ROWS,
+  and ALL DRUMS: every drum track in one grid.
+- The sample panel (`B` in Record): MUSIC, DRUMS and LIBRARY; click a sound
+  to hear it, drag it onto an audio track to import it or anywhere else
+  for a new NIRUSAMPLE track with the sound loaded (short sounds as drum
+  hits).
+- Versions of a project (`Ctrl+Alt+O`): autosave versions thinned out over
+  time, at most 200 MB, RESTORE as one undo step that keeps the current
+  state first. The undo history list (`Ctrl+Alt+Z`, or a right click on
+  undo or redo). Track templates: SAVE AS TEMPLATE, and a TEMPLATE tab in
+  the new track panel with Kick, Snare, Hat, Drone bass, Dark pad and
+  Vocal.
+- Sixteen named colours for tracks, and a colour of its own for a clip, a
+  marker or a part (`Ctrl` + right click). With the plugins' cheeks setting
+  on, wooden cheeks beside Record and Edit and a wooden frame round the
+  CONSOLE.
+- The hardware checklist (Settings, DEVICE, TEST): what to try on a
+  UMC1820, Scarlett, Mbox, the laptop's sound, an MPK mini 3, a
+  nanoKONTROL2 and an FCB1010, ticked by hand and remembered; the same
+  lists in docs/NIRUDAW.md. BACK on the test page works again.
+- A new track starts on NO PRESET (the plugin's default sound) unless you
+  choose a preset. NIRUSAMPLE: a sample shorter than two seconds in a
+  granular, frozen, slow or looping setting shows a hint on its screen
+  that sets the Classic drum one-shot with one click (no dialog); the
+  trigger Drum plays a hit to its end on a short note. HEAR in Edit holds the note
+  while the mouse button is down.
+- Live recording says in red when the disk lost audio or a file failed,
+  instead of keeping quiet.
+- Tests: NIRUSAMPLE makes sound in the engine (loaded in a project, from
+  the library, as drum hits across three tracks), parameter set and the
+  strip on first touch, HEAT at any block size and without allocations,
+  MP3 when LAME is there, a dropped sample, and a stress test (ignored by
+  default) with 64 tracks recorded live.
+
 ## 0.36.0 (2026-12-21)
 
 - NIRUDAW 1.0.3: instruments, presets and effects on every track, a
