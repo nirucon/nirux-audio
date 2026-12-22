@@ -267,7 +267,12 @@ latency NIRUDAW measured with a cable (Settings, the device, one step in),
 or the one the audio system reports.
 
 MIDI from every keyboard goes to the armed instrument tracks, or to the
-selected instrument track. **Always capture**: NIRUDAW keeps what you
+selected instrument track. When another track is armed, the status line
+says once which track the keys play ("The keys play SYNTH (armed)").
+The piano keys at the left of Edit, hearing notes and the drum rows
+always play the clip's own track, armed or not. A tap shorter than an
+audio block (a pad hit, a quick click) still sounds: its note-off waits
+for the next block. **Always capture**: NIRUDAW keeps what you
 played even when nothing records; `Shift+R` makes a clip of the last
 phrase on that track, where you played it.
 
