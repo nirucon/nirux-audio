@@ -1,5 +1,72 @@
 # Changelog
 
+## 0.38.0 (2026-12-22)
+
+- NIRUDAW 1.2.0: live and creativity.
+- NIRUSAMPLE was silent in the owner's project. Two faults: the piano
+  keys at the left of Edit (and HEAR) went to the armed track (SYNTH)
+  instead of the clip's own track, and a tap shorter than an audio block
+  reached the instrument as note-on and note-off at the same instant,
+  which ended NIRUSAMPLE's voice before its attack began. Edit's keys,
+  HEAR and the drum rows now always play the clip's track; a note-off in
+  the same block as its note-on waits for the next block (MIDI keyboards,
+  pads and clicks); NIRUSAMPLE holds such a note-off 5 ms in any host. When
+  the keys play another (armed) track, the status line says so once. A
+  test plays the owner's project (the Boss DR-55 kick, a path with spaces,
+  44.1 kHz mono, a 512-frame period) from Edit, HEAR, a keyboard, an MPK
+  port and a clip.
+- Setlist in Live: projects in a queue (`setlist.json`), the next song
+  made ready (plugins and audio) while the current one plays, a song
+  change in about 40 ms with a 30 ms fade, `Shift+Right` / `Shift+Left`,
+  FCB1010 programs 18 and 19 and MPK pads in bank B; a song band at the
+  top of Live and a setlist panel (`S`).
+- Show mode (`Ctrl+Shift+L`): deletes, new tracks, tempo changes, undo,
+  open and the like are refused by the engine with a clear message; a
+  big CPU headroom warning from 70 % (red from 85 %) of the heaviest
+  block; a big stage view (`V` in Live) readable from a distance.
+- Good moments: `G` in Live, `Ctrl+M` anywhere, the marker pedal or an MPK
+  pad drop a GOOD n marker in the project and in a running Live
+  recording's `markers.txt`; `Ctrl+Alt+M` lists them to jump to.
+- Part morphing: SNAP keeps the mixer and the plugins' continuous knobs
+  for a part, MORPH IN glides into it over 1 to 16 bars while playing
+  (allocation-free in the audio thread).
+- MIDI clock in: follow an external clock (an MPC One): start, stop,
+  continue, song position and tempo (a fit over 96 ticks), with a
+  FOLLOWING / CLOCK / NO CLOCK chip; Settings, MIDI.
+- Song arrangement: insert, delete and copy bars across every track,
+  automation, marker, part, loop and tempo change (`Ctrl+Insert`,
+  `Ctrl+Delete`, `Alt+D`, and menus on parts and the ruler), one undo
+  step each; a copied part is named one up (VERSE 2).
+- Comping (`Alt+T`): a clip's takes as lanes, swipe the best sections
+  into a comp with 10 ms crossfades; audio and MIDI; undoable.
+- Clip effects (`Alt+X`, or Alt + right click): reverse, half speed,
+  stretch x4 to x50 (Paulstretch style), transpose; rendered on a worker
+  into a new take, the original kept.
+- Retro capture (`Alt+R`): the last two minutes (off to 5 minutes) of
+  every armed or monitored audio input are always kept; one key makes
+  them clips where they were played.
+- Generate in Edit (`Shift+G`, `Alt+G`, `Alt+Shift+G`): NIRUOMEN's
+  generator writes a suggestion over the clip or a range (style, key,
+  scale, density, register, seed), one undo step.
+- Preset variation: the VARY die on a track header (`Alt+V`) nudges the
+  continuous parameters by an amount (wheel), never output, tuning or
+  switches; one undo step.
+- Slow automation shapes: RAMP, SINE and DRIFT over whole bars in one
+  drag (period 1 to 32 bars), one undo step.
+- Reference A/B in Mix: drop a song on Mix, `Ctrl+Alt+R` switches at the
+  same place, loudness-matched to the mix; never exported or recorded.
+- Motion: the zoom keys glide in Record and Edit, closed panels slide out,
+  and the meters fall by time like a needle. Nothing animates at rest.
+- Worker threads for tracks were built and measured (a 64-track project's
+  DSP load from 85 % to 22 %, bit-identical) but are not in this release:
+  they would have rewritten the default audio loop for a feature that had
+  to stay off by default. They move to NIRUDAW 1.3.
+- Tests: the owner's NIRUSAMPLE project, setlist preload and change, show
+  mode, good moments, clock in on a virtual ALSA port, retro capture,
+  morphing, bar inserts, deletes and copies, comps, clip effects renders,
+  preset variation, the reference never exported; the audio thread
+  allocates nothing through all of them.
+
 ## 0.37.0 (2026-12-22)
 
 - NIRUDAW 1.1.0: a mixer that looks like a desk, HEAT, MP3, drum mode,

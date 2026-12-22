@@ -6,7 +6,7 @@ your desktop theme. Made for dark, heavy music (doom, death, dark ambient,
 death industrial, ritual percussion) and just as much at home on ordinary
 tracks and mixes.
 
-**Status: 0.37.0 (NIRUDAW 1.1.0), thirty-seven plugins, the NIRUDAW app and the NIRUMASTERLAB, NIRUDAMB, NIRU 4T DARKNESS, NIRUPULSE, NIRUDRONE and NIRUSVARTSYNTH apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
+**Status: 0.38.0 (NIRUDAW 1.2.0), thirty-seven plugins, the NIRUDAW app and the NIRUMASTERLAB, NIRUDAMB, NIRU 4T DARKNESS, NIRUPULSE, NIRUDRONE and NIRUSVARTSYNTH apps** · Part of the [NIRUX](https://github.com/nirucon/nirux) suite · [MIT License](LICENSE)
 
 ![NIRUVERB in Niru Noir](docs/screenshots/niruverb.png)
 
@@ -1129,7 +1129,13 @@ devices with a hardware checklist. Mix has three looks: DEFAULT, COMPACT
 and CONSOLE, a vintage desk built on NIRUSTRIP with VU needles, and HEAT
 gives the mix an analogue desk's colour with a loudness-matched A/B. Edit
 has a drum grid, Record a sample panel, projects keep versions and an
-undo history list. The engine and the window are
+undo history list. For the stage (1.2): a setlist with the next song made
+ready, show mode, good-moment markers, parts that glide into their mix and
+MIDI clock from an MPC One; for writing: bars inserted, deleted and copied
+across the song, comping, clip effects (reverse, half speed, extreme
+stretch), retro capture of what was just played, NIRUOMEN's Generate in
+Edit, preset variation, slow automation shapes and a loudness-matched
+reference A/B. The engine and the window are
 separate programs, so the sound goes on if the window crashes. The full
 guide: [docs/NIRUDAW.md](docs/NIRUDAW.md).
 
