@@ -185,6 +185,12 @@ enum MenuAct {
     RenameTrack,
     /// A colour (palette index) for what the menu was opened on.
     Color(ColorOf, u8),
+    /// Part morphing: keep the mixer as the part's snapshot, forget it,
+    /// or the bars the glide into the part takes.
+    PartSnap(u32),
+    PartClear(u32),
+    PartMorph(u32, u32),
+    PartDelete(u32),
 }
 
 /// What a colour menu colours.
@@ -952,6 +958,31 @@ impl RecordView {
             }
             let live = ctx.status.part == i as i64;
             c.rrect(pr, 3.0, col, if live { 0.95 } else { 0.7 });
+            // Part morphing: the glide in as a rising wedge, a dot for a
+            // snapshot.
+            if let Some(sc) = ctx.project.scene(p.id) {
+                if sc.morph_bars > 0 && !ctx.project.free_time() {
+                    let gb = p.start + ctx.tm.bar_len(p.start) * sc.morph_bars as f64;
+                    let gx = self.x_of(g, gb.min(p.end)).min(pr.right());
+                    if gx > pr.x + 2.0 {
+                        c.polygon(
+                            &[(pr.x, pr.bottom()), (gx, pr.y), (gx, pr.bottom())],
+                            Rgb::BLACK,
+                            0.22,
+                        );
+                    }
+                }
+                if sc.snap.is_some() && pr.w > 14.0 {
+                    let hold_w = if p.hold { 16.0 } else { 0.0 };
+                    c.circle(
+                        pr.right() - hold_w - 6.0,
+                        pr.y + pr.h * 0.5,
+                        2.5,
+                        Rgb::WHITE,
+                        0.85,
+                    );
+                }
+            }
             let ink = if col.luma() > 0.5 {
                 Rgb(24, 22, 20)
             } else {
@@ -2883,6 +2914,16 @@ impl RecordView {
                         }
                     } else if let Some((_, MenuAct::Color(of, ci))) = menu.items.get(i) {
                         Self::apply_color(of, *ci, ctx, out);
+                    } else if let Some((_, act)) = menu.items.get(i).filter(|it| {
+                        matches!(
+                            it.1,
+                            MenuAct::PartSnap(_)
+                                | MenuAct::PartClear(_)
+                                | MenuAct::PartMorph(..)
+                                | MenuAct::PartDelete(_)
+                        )
+                    }) {
+                        part_menu_act(act, ctx, out);
                     } else if let Some((_, MenuAct::RenameTrack)) = menu.items.get(i) {
                         if let Some(t) = ctx.project.track(menu.track) {
                             self.rename = Some((
@@ -3041,14 +3082,39 @@ impl RecordView {
                         return true;
                     }
                     if button == 3 {
-                        let parts: Vec<Part> = ctx
-                            .project
-                            .parts
-                            .iter()
-                            .filter(|q| q.id != p.id)
-                            .cloned()
-                            .collect();
-                        out.push(Action::Op(Op::SetParts { parts }));
+                        // The part's menu: morphing, then delete.
+                        let scene = ctx.project.scene(p.id);
+                        let bars = scene.map(|s| s.morph_bars).unwrap_or(0);
+                        let mut items = vec![(
+                            "SNAP: KEEP THE MIXER FOR THIS PART".to_string(),
+                            MenuAct::PartSnap(p.id),
+                        )];
+                        if scene.is_some_and(|s| s.snap.is_some()) {
+                            items.push((
+                                "FORGET THE SNAPSHOT".to_string(),
+                                MenuAct::PartClear(p.id),
+                            ));
+                        }
+                        for b in [0u32, 1, 2, 4, 8, 16] {
+                            let label = match b {
+                                0 => "MORPH IN: AT ONCE".to_string(),
+                                1 => "MORPH IN: 1 BAR".to_string(),
+                                b => format!("MORPH IN: {b} BARS"),
+                            };
+                            let mark = if b == bars { "> " } else { "  " };
+                            items.push((format!("{mark}{label}"), MenuAct::PartMorph(p.id, b)));
+                        }
+                        items.push(("DELETE PART".to_string(), MenuAct::PartDelete(p.id)));
+                        let r = self.last_r.get();
+                        let h = items.len() as f32 * 20.0 + 8.0;
+                        self.menu = Some(Menu {
+                            track: 0,
+                            items,
+                            at: R::new(x.min(r.right() - 250.0), y.min(r.bottom() - h), 240.0, h),
+                            scroll: 0,
+                            hover: None,
+                        });
+                        out.push(Action::Redraw);
                     } else if p.hold && x > x1 - 17.0 && x1 - x0 > 30.0 || (!p.hold && m.mods.shift)
                     {
                         let mut parts = ctx.project.parts.clone();
@@ -4047,6 +4113,41 @@ fn ctx_inputs(_ctx: &Ctx) -> u16 {
 thread_local! {
     /// The current device's input count, set by the frame.
     pub static INPUTS: Cell<u16> = const { Cell::new(2) };
+}
+
+/// A part menu row: snapshot through the engine (it reads the plugins),
+/// the rest as Ops on the project.
+fn part_menu_act(act: &MenuAct, ctx: &Ctx, out: &mut Vec<Action>) {
+    let scene = |id: u32| {
+        ctx.project.scene(id).cloned().unwrap_or(PartScene {
+            part: id,
+            ..Default::default()
+        })
+    };
+    match act {
+        MenuAct::PartSnap(id) => out.push(Action::Send(ToEngine::PartSnap { part: *id })),
+        MenuAct::PartClear(id) => {
+            let mut sc = scene(*id);
+            sc.snap = None;
+            out.push(Action::Op(Op::SetPartScene { scene: sc }));
+        }
+        MenuAct::PartMorph(id, bars) => {
+            let mut sc = scene(*id);
+            sc.morph_bars = *bars;
+            out.push(Action::Op(Op::SetPartScene { scene: sc }));
+        }
+        MenuAct::PartDelete(id) => {
+            let parts: Vec<Part> = ctx
+                .project
+                .parts
+                .iter()
+                .filter(|q| q.id != *id)
+                .cloned()
+                .collect();
+            out.push(Action::Op(Op::SetParts { parts }));
+        }
+        _ => {}
+    }
 }
 
 #[cfg(test)]

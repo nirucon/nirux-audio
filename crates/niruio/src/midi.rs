@@ -1306,14 +1306,26 @@ mod tests {
         assert_eq!(bytes[2], &[0xE2, 0, 0x40][..]);
         assert_eq!(bytes[3][0] & 0xF0, 0x80);
         // Clock: a drum machine or sampler leading (NIRUDAW's clock in).
-        for m in [[0xFA, 0, 0], [0xF8, 0, 0], [0xFC, 0, 0], [0xF2, 8, 1], [0xFB, 0, 0]] {
+        for m in [
+            [0xFA, 0, 0],
+            [0xF8, 0, 0],
+            [0xFC, 0, 0],
+            [0xF2, 8, 1],
+            [0xFB, 0, 0],
+        ] {
             keys.send(m).unwrap();
         }
         let ev = collect(&mut reader, 5);
         let got: Vec<[u8; 3]> = ev.iter().map(|e| e.data).collect();
         assert_eq!(
             got,
-            vec![[0xFA, 0, 0], [0xF8, 0, 0], [0xFC, 0, 0], [0xF2, 8, 1], [0xFB, 0, 0]]
+            vec![
+                [0xFA, 0, 0],
+                [0xF8, 0, 0],
+                [0xFC, 0, 0],
+                [0xF2, 8, 1],
+                [0xFB, 0, 0]
+            ]
         );
         assert!(keys.send([0xF0, 0, 0]).is_err());
     }

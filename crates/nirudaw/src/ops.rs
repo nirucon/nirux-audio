@@ -167,6 +167,11 @@ pub enum Op {
     SetParts {
         parts: Vec<Part>,
     },
+    /// A part's morphing (snapshot and glide), replacing what it had;
+    /// nothing in it removes it.
+    SetPartScene {
+        scene: PartScene,
+    },
     SetMarkers {
         markers: Vec<Marker>,
     },
@@ -267,6 +272,7 @@ impl Op {
             Op::SetTime { .. } => "Tempo and meter".into(),
             Op::FollowTempo { .. } => "Tempo from MIDI clock".into(),
             Op::SetParts { .. } => "Parts".into(),
+            Op::SetPartScene { .. } => "Part morph".into(),
             Op::SetMarkers { .. } => "Markers".into(),
             Op::SetLoop { .. } => "Loop".into(),
             Op::SetPunch { .. } => "Punch".into(),
@@ -817,6 +823,15 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
                 return Err("a tempo is needed".into());
             }
             p.time = time.clone();
+        }
+        Op::SetPartScene { scene } => {
+            if !p.parts.iter().any(|q| q.id == scene.part) {
+                return Err("no such part".into());
+            }
+            p.scenes.retain(|s| s.part != scene.part);
+            if scene.morph_bars > 0 || scene.snap.is_some() {
+                p.scenes.push(scene.clone());
+            }
         }
         Op::FollowTempo { tempo } => {
             if tempo.is_empty() {

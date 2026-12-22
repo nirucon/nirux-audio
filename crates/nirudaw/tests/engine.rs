@@ -2301,12 +2301,21 @@ fn the_transport_follows_an_mpc_clock() {
         if (p.time.tempo[0].bpm - 98.0).abs() < 0.05 {
             break;
         }
-        assert!(t.elapsed() < Duration::from_secs(5), "tempo {:?}", p.time.tempo);
+        assert!(
+            t.elapsed() < Duration::from_secs(5),
+            "tempo {:?}",
+            p.time.tempo
+        );
         std::thread::sleep(Duration::from_millis(100));
     }
     assert!(!c.status().playing);
     lead.send([0xFA, 0, 0]).unwrap();
-    until(&mut c, 5.0, || {}, |s| s.playing && s.clock_in.starts_with("FOLLOWING"));
+    until(
+        &mut c,
+        5.0,
+        || {},
+        |s| s.playing && s.clock_in.starts_with("FOLLOWING"),
+    );
     std::thread::sleep(Duration::from_millis(500));
     // Beats against the leader's ticks, and the rate over 3 seconds.
     let mut worst = 0.0f64;
@@ -2330,7 +2339,8 @@ fn the_transport_follows_an_mpc_clock() {
     until(&mut c, 3.0, || {}, |s| !s.playing);
     // Song position bar 5 (64 sixteenths), then Continue.
     let spp = 64u16;
-    lead.send([0xF2, (spp & 0x7f) as u8, (spp >> 7) as u8]).unwrap();
+    lead.send([0xF2, (spp & 0x7f) as u8, (spp >> 7) as u8])
+        .unwrap();
     std::thread::sleep(Duration::from_millis(100));
     lead.send([0xFB, 0, 0]).unwrap();
     until(&mut c, 3.0, || {}, |s| s.playing);
@@ -2428,5 +2438,121 @@ fn retro_capture_keeps_what_the_armed_input_played() {
         _ => None,
     });
     assert!(!msg.is_empty());
+    c.send(ToEngine::Bye { quit: true });
+}
+
+/// Part morphing over IPC: two snapshots kept with PART SNAP, part B
+/// reached over 2 bars, the audio track's meter measured along the way.
+#[test]
+fn a_part_morphs_its_mixer_into_the_next() {
+    let e = Engine::start("morph", &[("NIRUIO_TEST_INPUT", "sine")]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "MORPH".into(),
+        template: Template::SynthAndAudio,
+    });
+    let (mut p, _) = c.project();
+    let audio = p
+        .tracks
+        .iter()
+        .find(|t| t.kind == TrackKind::Audio)
+        .unwrap()
+        .id;
+    let part = |name: &str, start: f64, end: f64| Part {
+        id: 0,
+        name: name.into(),
+        start,
+        end,
+        hold: false,
+        change: Change::Bar,
+        fade_ms: 0,
+        color: 0,
+    };
+    let o = c.op(Op::SetParts {
+        parts: vec![part("A", 0.0, 8.0), part("B", 8.0, 64.0)],
+    });
+    follow(&mut p, &o);
+    let (pa, pb) = (p.parts[0].id, p.parts[1].id);
+    for (id, db) in [(pa, 0.0f32), (pb, -30.0)] {
+        let o = c.op(Op::SetTrack {
+            id: audio,
+            field: TrackField::Volume(db),
+        });
+        follow(&mut p, &o);
+        c.send(ToEngine::PartSnap { part: id });
+        let o = c.applied();
+        let Op::SetPartScene { scene } = &o else {
+            panic!("{o:?}")
+        };
+        assert_eq!(scene.part, id);
+        let snap = scene.snap.as_ref().unwrap();
+        let t = snap.tracks.iter().find(|t| t.id == audio).unwrap();
+        assert_eq!(t.volume_db, db);
+        follow(&mut p, &o);
+    }
+    let mut sc = p.scene(pb).unwrap().clone();
+    sc.morph_bars = 2;
+    let o = c.op(Op::SetPartScene { scene: sc });
+    follow(&mut p, &o);
+    // The fader stands at -30 dB now, but part A's snapshot holds 0 dB.
+    let o = c.op(Op::SetTrack {
+        id: audio,
+        field: TrackField::Arm(true),
+    });
+    follow(&mut p, &o);
+    std::thread::sleep(Duration::from_millis(500));
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Play,
+    });
+    // (beat, meter dB) until beat 30.
+    let mut pts: Vec<(f64, f32)> = Vec::new();
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_secs(20) {
+        let st = c.status();
+        if let Some(m) = st.meters.iter().find(|m| m.id == audio) {
+            let pk = m.l.max(m.r);
+            if pk > 0.0 && st.playing {
+                pts.push((st.beat, 20.0 * pk.log10()));
+            }
+        }
+        if st.beat > 30.0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Stop,
+    });
+    let at = |b0: f64, b1: f64| {
+        let v: Vec<f32> = pts
+            .iter()
+            .filter(|(b, _)| *b >= b0 && *b < b1)
+            .map(|x| x.1)
+            .collect();
+        assert!(!v.is_empty(), "no meter between beats {b0} and {b1}");
+        v.iter().sum::<f32>() / v.len() as f32
+    };
+    let a = at(2.0, 7.5);
+    let mid = at(11.5, 12.5);
+    let b = at(18.0, 30.0);
+    eprintln!("morph: A {a:.1} dB, halfway {mid:.1} dB, B {b:.1} dB");
+    assert!((a - b - 30.0).abs() < 1.5, "A {a} B {b}");
+    assert!((a - mid - 15.0).abs() < 3.0, "A {a} halfway {mid}");
+    // The ramp goes down step by step, never back up.
+    let ramp: Vec<f32> = pts
+        .iter()
+        .filter(|(b, _)| (8.5..15.5).contains(b))
+        .map(|x| x.1)
+        .collect();
+    assert!(ramp.len() > 10, "{} meter points on the ramp", ramp.len());
+    assert!(ramp.windows(2).all(|w| w[1] <= w[0] + 1.0), "{ramp:?}");
+    // Forgetting B's snapshot: B plays the fader as it stands.
+    let mut sc = p.scene(pb).unwrap().clone();
+    sc.snap = None;
+    sc.morph_bars = 0;
+    let o = c.op(Op::SetPartScene { scene: sc });
+    follow(&mut p, &o);
+    assert!(p.scene(pb).is_none());
     c.send(ToEngine::Bye { quit: true });
 }

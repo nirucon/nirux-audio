@@ -937,6 +937,77 @@ fn the_audio_thread_never_allocates() {
     host.send(Cmd::Retro(None));
     host.send(Cmd::Stop);
     total += step(&mut rt, &mut host, 10);
+    // Part morphing: a glide into part B (fader, pan, a send and a
+    // plugin parameter), a new program in the middle of it and one with
+    // other targets.
+    let mut p3 = p.clone();
+    p3.looping.on = false;
+    let mk = |id, name: &str, start, end| Part {
+        id,
+        name: name.into(),
+        start,
+        end,
+        hold: false,
+        change: Change::Bar,
+        fade_ms: 0,
+        color: 0,
+    };
+    op(
+        &mut p3,
+        Op::SetParts {
+            parts: vec![mk(0, "A", 0.0, 2.0), mk(0, "B", 2.0, 40.0)],
+        },
+    );
+    let tape = p3.track(synth.id).unwrap().fx[0].id;
+    let key = crate::plugins::find("nirutape")
+        .unwrap()
+        .params
+        .iter()
+        .find(|q| matches!(q.kind, niruaudio::param::Kind::Float { .. }) && q.automatable)
+        .unwrap()
+        .key;
+    let a_track = p3.track(audio).unwrap().clone();
+    for (k, db) in [(0usize, 0.0f32), (1, -24.0)] {
+        let snap = Snapshot {
+            tracks: [&synth, &*a_track]
+                .iter()
+                .map(|t| SnapTrack {
+                    id: t.id,
+                    volume_db: db,
+                    pan: k as f32 * 0.5,
+                    sends: t.sends.iter().map(|_| db).collect(),
+                })
+                .collect(),
+            params: vec![(tape, key.to_string(), 0.1 + k as f32 * 0.5)],
+        };
+        let part = p3.parts[k].id;
+        op(
+            &mut p3,
+            Op::SetPartScene {
+                scene: PartScene {
+                    part,
+                    morph_bars: 2,
+                    snap: Some(snap),
+                },
+            },
+        );
+    }
+    host.sync(&p3, &d);
+    host.send(Cmd::Locate(0));
+    host.send(Cmd::Play);
+    total += step(&mut rt, &mut host, 300);
+    let mut p4 = p3.clone();
+    p4.scenes[1].morph_bars = 4;
+    host.sync(&p4, &d);
+    total += step(&mut rt, &mut host, 200);
+    p4.scenes[1].snap.as_mut().unwrap().params.clear();
+    p4.scenes[0].snap.as_mut().unwrap().params.clear();
+    host.sync(&p4, &d);
+    total += step(&mut rt, &mut host, 100);
+    host.send(Cmd::Locate(0));
+    total += step(&mut rt, &mut host, 400);
+    host.send(Cmd::Stop);
+    total += step(&mut rt, &mut host, 10);
     assert_eq!(total, 0, "the audio thread allocated {total} times");
     w.finish().unwrap();
     w2.finish().unwrap();
@@ -1001,9 +1072,21 @@ fn retro_rings_wrap_and_mark_where_the_transport_was() {
     assert_eq!(
         r.marks(),
         vec![
-            RetroMark { at: 0, pos: 0, playing: false },
-            RetroMark { at: 300, pos: 5000, playing: true },
-            RetroMark { at: 900, pos: 1000, playing: true },
+            RetroMark {
+                at: 0,
+                pos: 0,
+                playing: false
+            },
+            RetroMark {
+                at: 300,
+                pos: 5000,
+                playing: true
+            },
+            RetroMark {
+                at: 900,
+                pos: 1000,
+                playing: true
+            },
         ]
     );
     // The oldest 200 frames are gone; the rest reads back in order.
@@ -1032,4 +1115,168 @@ fn the_leader_tempo_reads_through_tick_jitter() {
     // A pause starts afresh.
     f.tick(60_000_000_000);
     assert_eq!(f.bpm(), 0.0);
+}
+
+/// Part morphing: part B's snapshot (the fader 20 dB down and a delay
+/// parameter at its top) is reached over one bar after B starts, the
+/// same at any block size; part A holds its own at once.
+#[test]
+fn a_part_glides_into_the_next_over_its_bars() {
+    let d = tmp("morph");
+    let x = vec![0.5f32; 220_000];
+    write_wav_f32(&d.join("media/dc.wav"), 48000, &[&x, &x]).unwrap();
+    let mut p = Project::new("morph");
+    p.master.limiter = false;
+    op(
+        &mut p,
+        Op::AddTrack {
+            kind: TrackKind::Audio,
+            name: "DC".into(),
+            plugin: None,
+            index: None,
+        },
+    );
+    let a = last_track(&p);
+    op(
+        &mut p,
+        Op::SetTrack {
+            id: a,
+            field: TrackField::Input(Input { audio: vec![0, 1] }),
+        },
+    );
+    op(
+        &mut p,
+        Op::AddClip {
+            track: a,
+            clip: audio_clip("media/dc.wav", 0.0, 220_000),
+        },
+    );
+    op(
+        &mut p,
+        Op::SetParts {
+            parts: ["A", "B"]
+                .iter()
+                .enumerate()
+                .map(|(i, n)| Part {
+                    id: 0,
+                    name: n.to_string(),
+                    start: [0.0, 2.0][i],
+                    end: [2.0, 9.0][i],
+                    hold: false,
+                    change: Change::Bar,
+                    fade_ms: 0,
+                    color: 0,
+                })
+                .collect(),
+        },
+    );
+    let (pa, pb) = (p.parts[0].id, p.parts[1].id);
+    let snap = |db: f32| Snapshot {
+        tracks: vec![SnapTrack {
+            id: a,
+            volume_db: db,
+            pan: 0.0,
+            sends: vec![],
+        }],
+        params: vec![],
+    };
+    op(
+        &mut p,
+        Op::SetPartScene {
+            scene: PartScene {
+                part: pa,
+                morph_bars: 0,
+                snap: Some(snap(0.0)),
+            },
+        },
+    );
+    op(
+        &mut p,
+        Op::SetPartScene {
+            scene: PartScene {
+                part: pb,
+                morph_bars: 1,
+                snap: Some(snap(-20.0)),
+            },
+        },
+    );
+    // 120 BPM: a beat is 24000 frames; B starts at 48000 and its glide
+    // ends a bar (96000 frames) later.
+    let (l, _) = render(&p, &d, 48000.0, 0, 200_000, 512);
+    assert!((l[24_000] - 0.5).abs() < 1e-4, "A: {}", l[24_000]);
+    let mid = 0.5 * db_to_gain(-10.0);
+    assert!(
+        (l[96_000] - mid).abs() < 0.01,
+        "halfway: {} vs {mid}",
+        l[96_000]
+    );
+    assert!((l[170_000] - 0.05).abs() < 1e-4, "B: {}", l[170_000]);
+    // Monotonic: no step back up during the glide.
+    assert!(l[48_000..144_000]
+        .windows(600)
+        .all(|w| w[599] <= w[0] + 1e-6));
+    let (l64, _) = render(&p, &d, 48000.0, 0, 200_000, 64);
+    let diff = l64
+        .iter()
+        .zip(&l)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
+    assert!(diff < 3e-3, "block size changes the glide by {diff}");
+
+    // A plugin parameter glides too (the engine thread's value).
+    let e = crate::plugins::find("nirudelay").unwrap();
+    let (pi, info) = e
+        .params
+        .iter()
+        .enumerate()
+        .find(|(_, q)| {
+            matches!(q.kind, niruaudio::param::Kind::Float { .. }) && q.automatable && !q.keep
+        })
+        .unwrap();
+    op(
+        &mut p,
+        Op::AddSlot {
+            track: a,
+            plugin: "nirudelay".into(),
+            instrument: false,
+            index: None,
+            state: String::new(),
+        },
+    );
+    let slot = p.track(a).unwrap().fx[0].id;
+    for (part, v, bars) in [(pa, info.min, 0), (pb, info.max, 1)] {
+        let mut s = p.scene(part).unwrap().clone();
+        s.snap
+            .as_mut()
+            .unwrap()
+            .params
+            .push((slot, info.key.to_string(), v));
+        s.morph_bars = bars;
+        op(&mut p, Op::SetPartScene { scene: s });
+    }
+    let (mut host, mut rt) = pair(48000.0, None);
+    host.sync(&p, &d);
+    host.send(Cmd::Play);
+    let value = |host: &Host| host.slots[&slot].shared.get(pi);
+    run(&mut rt, &mut host, 24_000 / 480, 480, None);
+    assert!(
+        (value(&host) - info.min).abs() < 1e-3,
+        "A: {}",
+        value(&host)
+    );
+    run(&mut rt, &mut host, 72_000 / 480, 480, None);
+    let half = info.min + (info.max - info.min) * 0.5;
+    let tol = (info.max - info.min) * 0.02;
+    assert!(
+        (value(&host) - half).abs() < tol,
+        "halfway: {} vs {half}",
+        value(&host)
+    );
+    run(&mut rt, &mut host, 80_000 / 480, 480, None);
+    assert!(
+        (value(&host) - info.max).abs() < 1e-3,
+        "B: {}",
+        value(&host)
+    );
+    let _ = std::fs::remove_dir_all(d);
 }

@@ -362,6 +362,12 @@ pub enum ToEngine {
     },
     /// Make a clip of the last MIDI phrase played (always capture).
     CaptureMidi,
+    /// Part morphing: keep the mixer and the plugins' continuous
+    /// parameters as they are now as part `part`'s snapshot (an undo
+    /// step; its glide length stays).
+    PartSnap {
+        part: u32,
+    },
     /// Audio retro capture: the last seconds of the armed and monitored
     /// inputs become clips where they were played.
     CaptureAudio,

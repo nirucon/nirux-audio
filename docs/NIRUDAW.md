@@ -271,6 +271,16 @@ selected instrument track. **Always capture**: NIRUDAW keeps what you
 played even when nothing records; `Shift+R` makes a clip of the last
 phrase on that track, where you played it.
 
+**Retro capture** does the same for audio. NIRUDAW always keeps the last
+two minutes of every armed or monitored audio input, even when nothing
+records. `Alt+R` makes an audio clip of what was just played on each of
+those tracks: from the first sound to the last, placed where you played
+it while the transport ran, or at the play position when it was stopped.
+The files are called `<TRACK>-RETRO-<time>.wav`. How much is kept (off,
+30 seconds, 1, 2 or 5 minutes) is in Settings, Audio; the memory is
+reserved when a track is armed, about 46 MB per stereo input for two
+minutes at 48 kHz.
+
 Starting to play in the middle of a clip starts the notes that are held
 there, with the controllers and pitch bend they had (a drone note that
 began bars earlier sounds at once). The same goes for loops, jumps,
@@ -475,6 +485,44 @@ settings. With a firewall, the backup must allow UDP port 47690 and the
 main laptop TCP port 47691. There is no password: lead only on a network
 you trust.
 
+### Part morphing
+
+A part can glide into its own mix. Right click a part in the parts lane:
+
+* **SNAP: KEEP THE MIXER FOR THIS PART** keeps every track's fader, pan
+  and send levels and the knobs of its plugins (the continuous ones, not
+  switches or choices) as they are now. A white dot on the part shows it
+  has a snapshot. FORGET THE SNAPSHOT takes it away.
+* **MORPH IN** (at once, 1, 2, 4, 8 or 16 bars): when the part starts
+  while playing, the mix glides from where it is to the part's snapshot
+  over that many bars. A dark wedge at the start of the part shows the
+  glide. Stopped, or when you locate, the part's values hold at once.
+
+In Live, a part tile shows its glide (MORPH 2 BARS) and a dot for a
+snapshot; a right click on a tile steps its glide through at once, 1, 2,
+4, 8 and 16 bars. Morphing works in the Record view and in Live, also
+when a Live part change jumps. A part without a snapshot leaves the faders where they stand.
+Automation wins over a snapshot: a fader or knob with an automation lane
+follows its lane. While a part's snapshot holds, moving a fader does not
+change what plays until you take a new snapshot (or forget it).
+
+### MIDI clock in
+
+NIRUDAW can follow an external MIDI clock, such as the AKAI MPC One or a
+drum machine (Settings, MIDI, "MIDI clock in"): FOLLOW, and FROM a port
+(or any hardware input).
+
+* Start, stop and continue on the leader start, stop and continue
+  NIRUDAW; a song position from the leader moves the play position.
+* The tempo follows the leader: the clock's tempo is measured over the
+  last ticks (so a jittery clock still reads steady) and, once it has
+  held for a moment, the project tempo is set to it (rounded to 0.1 BPM).
+* The status line shows **FOLLOWING 98.0** while the leader plays,
+  **CLOCK 98.0** when it sends clock but is stopped, and **NO CLOCK**
+  when nothing comes.
+
+Turn MIDI clock out off on the same port so the two do not loop.
+
 ## Controllers
 
 They work without setting anything up:
@@ -667,6 +715,7 @@ The defaults:
 | `E` | record, or again | | `Alt+E` | stop, keep the take |
 | `Shift+E` | keep, record again | | `Ctrl+R` | record / stop recording |
 | `Shift+R` | capture the last phrase | | `R` | arm the selected track |
+| `Alt+R` | capture the audio just played (retro) | | | |
 | `C`, `Shift+C` | click, count-in (0, 1, 2 bars) | | `Ctrl+Alt+C` | pre-roll |
 | `I` | input monitoring (auto, on, off) | | `L` | loop |
 | `Enter`, `F2` | edit the selected clip | | `Insert` | new MIDI clip |

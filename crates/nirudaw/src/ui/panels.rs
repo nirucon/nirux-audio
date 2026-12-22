@@ -1373,7 +1373,13 @@ impl Panels {
                 );
                 y += 36.0;
                 // Audio retro capture: what the armed inputs played, kept.
-                Self::section(c, b.x, y, pal, "Retro capture (Alt+R): the armed inputs kept");
+                Self::section(
+                    c,
+                    b.x,
+                    y,
+                    pal,
+                    "Retro capture (Alt+R): the armed inputs kept",
+                );
                 y += 16.0;
                 for (k, secs) in [0u32, 30, 60, 120, 300].iter().enumerate() {
                     let label = if *secs == 0 {
@@ -1434,7 +1440,13 @@ impl Panels {
                 );
                 y += 36.0;
                 // MIDI clock in: follow a drum machine or sampler.
-                Self::section(c, b.x, y, pal, "MIDI clock in: follow an MPC or drum machine");
+                Self::section(
+                    c,
+                    b.x,
+                    y,
+                    pal,
+                    "MIDI clock in: follow an MPC or drum machine",
+                );
                 y += 16.0;
                 let (imode, iport) = match &st.clock_in {
                     Some((_, cur, mode)) => (mode.as_str(), cur.as_str()),

@@ -171,6 +171,33 @@ pub fn template(t: Template, name: &str, dir: &Path, demo: bool) -> Project {
                     color: i as u8,
                 });
             }
+            // Part morphing: BUILD glides into its mix over four bars,
+            // CORE over two.
+            let snap = |p: &Project, db: f32| Snapshot {
+                tracks: p
+                    .tracks
+                    .iter()
+                    .map(|t| SnapTrack {
+                        id: t.id,
+                        volume_db: t.volume_db + db,
+                        pan: t.pan,
+                        sends: t.sends.iter().map(|s| s.level_db + db).collect(),
+                    })
+                    .collect(),
+                params: Vec::new(),
+            };
+            p.scenes = vec![
+                PartScene {
+                    part: parts[1].id,
+                    morph_bars: 4,
+                    snap: Some(snap(&p, -3.0)),
+                },
+                PartScene {
+                    part: parts[2].id,
+                    morph_bars: 2,
+                    snap: Some(snap(&p, 0.0)),
+                },
+            ];
             p.parts = parts;
         }
     }

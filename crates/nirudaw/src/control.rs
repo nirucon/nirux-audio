@@ -2324,14 +2324,78 @@ impl Engine {
         }
     }
 
+    // ------------------------------------------------------------ part morphing
+
+    /// Part `part`'s snapshot: every track's fader, pan and sends, and the
+    /// continuous parameters of its plugins (automatable, not settings
+    /// that belong to the project) as they are now.
+    fn part_snap(&mut self, part: u32) {
+        self.flush_states();
+        let Some(name) = self
+            .project
+            .parts
+            .iter()
+            .find(|p| p.id == part)
+            .map(|p| p.name.clone())
+        else {
+            return self.message("No such part", true);
+        };
+        let mut snap = Snapshot::default();
+        for t in self.project.tracks.iter() {
+            snap.tracks.push(SnapTrack {
+                id: t.id,
+                volume_db: t.volume_db,
+                pan: t.pan,
+                sends: t.sends.iter().map(|s| s.level_db).collect(),
+            });
+            for s in t.instrument.iter().chain(t.fx.iter()) {
+                let Some(info) = self.host.slots.get(&s.id) else {
+                    continue;
+                };
+                for (i, pi) in info.entry.params.iter().enumerate() {
+                    if matches!(pi.kind, niruaudio::param::Kind::Float { .. })
+                        && pi.automatable
+                        && !pi.keep
+                    {
+                        snap.params
+                            .push((s.id, pi.key.to_string(), info.shared.get(i)));
+                    }
+                }
+            }
+        }
+        let morph_bars = self.project.scene(part).map(|s| s.morph_bars).unwrap_or(0);
+        let n = snap.params.len();
+        if self.apply(
+            Op::SetPartScene {
+                scene: PartScene {
+                    part,
+                    morph_bars,
+                    snap: Some(snap),
+                },
+            },
+            None,
+        ) {
+            self.message(
+                &format!("{name}: the mixer and {n} plugin values kept for this part"),
+                false,
+            );
+        }
+    }
+
     // ------------------------------------------------------------ retro capture
 
     /// The inputs the armed and monitored audio tracks use, and which of
     /// them each such track takes.
+    #[allow(clippy::type_complexity)]
     fn retro_wanted(&self) -> (Vec<(usize, usize, bool)>, Vec<(u32, usize)>) {
         let mut key: Vec<(usize, usize, bool)> = Vec::new();
         let mut tracks = Vec::new();
-        for t in self.project.tracks.iter().filter(|t| t.kind == TrackKind::Audio) {
+        for t in self
+            .project
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Audio)
+        {
             let on = match t.monitor {
                 Monitor::On => true,
                 Monitor::Off => t.arm,
@@ -3136,6 +3200,7 @@ impl Engine {
             ToEngine::TestTone { out, level_db } => self.test_tone(out, level_db),
             ToEngine::CaptureMidi => self.capture_midi(),
             ToEngine::CaptureAudio => self.capture_audio(),
+            ToEngine::PartSnap { part } => self.part_snap(part),
             ToEngine::SetRetro { secs } => {
                 self.settings.retro_secs = secs.min(600);
                 if let Err(e) = self.settings.save() {
@@ -4333,7 +4398,10 @@ struct RetroReq {
 type RetroDone = Result<Vec<(u32, Clip, String)>, String>;
 
 /// Where frame `f` of the rings was played: the mark before it.
-fn retro_mark(marks: &[crate::engine::rt::RetroMark], f: u64) -> Option<crate::engine::rt::RetroMark> {
+fn retro_mark(
+    marks: &[crate::engine::rt::RetroMark],
+    f: u64,
+) -> Option<crate::engine::rt::RetroMark> {
     marks.iter().rev().find(|m| m.at <= f).copied()
 }
 
@@ -4406,11 +4474,7 @@ fn write_retro(r: &crate::engine::rt::Retro, q: &RetroReq) -> RetroDone {
                 if let Some(p) = path.parent() {
                     let _ = std::fs::create_dir_all(p);
                 }
-                let chans: Vec<&[f32]> = if b.is_empty() {
-                    vec![&a]
-                } else {
-                    vec![&a, &b]
-                };
+                let chans: Vec<&[f32]> = if b.is_empty() { vec![&a] } else { vec![&a, &b] };
                 crate::engine::media::write_wav_f32(&path, q.rate, &chans)?;
                 let _ = crate::engine::media::Peaks::for_file(&path);
                 done.push((*k, s0, s1, rel.clone()));
