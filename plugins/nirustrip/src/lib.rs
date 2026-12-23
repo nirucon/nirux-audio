@@ -246,6 +246,14 @@ fn new_unit() -> u32 {
     1 + ((h * 0.5 + 0.5) * 98.999) as u32
 }
 
+/// Saved data word 0: the channel's unit (the low 16 bits) and, from
+/// nirux-audio 0.41.0 on, `CURVE_PUSHED`: the pushed top of Drive
+/// (`stage::push_db`). A state saved before (the flag absent) keeps the
+/// old curve, so an existing mix sounds as it did; a new instance (a
+/// fresh plugin, a default state) gets the flag.
+pub const UNIT_MASK: u32 = 0xffff;
+pub const CURVE_PUSHED: u32 = 1 << 16;
+
 pub struct NiruStrip {
     engine: engine::Engine,
     sr: f32,
@@ -295,9 +303,9 @@ impl Plugin for NiruStrip {
         // project or a state loaded later brings its own back. The Unit
         // knob (Auto by default) overrides it.
         if shared.data_get(0) == 0 {
-            shared.data_set(0, new_unit());
+            shared.data_set(0, new_unit() | CURVE_PUSHED);
         }
-        let fallback = shared.data_get(0).clamp(1, 99);
+        let fallback = (shared.data_get(0) & UNIT_MASK).clamp(1, 99);
         NiruStrip {
             engine: engine::Engine::new(sr, fallback),
             sr,
@@ -310,7 +318,10 @@ impl Plugin for NiruStrip {
 
     fn process(&mut self, values: &[f32], ctx: &Context, l: &mut [f32], r: &mut [f32]) {
         // A state loaded after creation brings its own unit.
-        self.engine.set_fallback_unit(ctx.shared.data_get(0));
+        // A state loaded after creation brings its own unit and curve.
+        let word = ctx.shared.data_get(0);
+        self.engine.set_fallback_unit(word & UNIT_MASK);
+        self.engine.push = word & CURVE_PUSHED != 0;
         self.engine.process(values, l, r, Some(ctx.shared));
     }
 

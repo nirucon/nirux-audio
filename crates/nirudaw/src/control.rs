@@ -3664,6 +3664,11 @@ impl Engine {
                         if let Some(sw) = crate::strip::auto_in(&param) {
                             self.section_in(slot, sw);
                         }
+                        // Drive on the desk takes an older strip to the
+                        // pushed curve (in the same undo step).
+                        if param == "drive" {
+                            self.strip_curve_up(slot);
+                        }
                     }
                     self.set_param(slot, &param, value, gesture);
                 }
@@ -3674,6 +3679,8 @@ impl Engine {
                     false => self.strip_slot(track),
                 };
                 if let Some(slot) = slot {
+                    // A paste, reset or channel preset is a new start.
+                    self.strip_curve_up(slot);
                     for (k, v) in &values {
                         if !crate::strip::keeps(k) {
                             self.set_param(slot, k, *v, crate::ipc::ParamGesture::Single);
@@ -4290,6 +4297,18 @@ impl Engine {
         if let Some(i) = info.entry.param(sw) {
             if info.shared.get(i) < 0.5 {
                 info.shared.edit(i, 1.0, niruaudio::shared::Gesture::Single);
+            }
+        }
+    }
+
+    /// A strip saved before nirux-audio 0.41.0 keeps the old Drive curve
+    /// (so old mixes sound the same); this gives it the pushed one. The
+    /// saved data changes with the edit that asked for it: one undo step.
+    fn strip_curve_up(&mut self, slot: u32) {
+        if let Some(info) = self.host.slots.get(&slot) {
+            let w = info.shared.data_get(0);
+            if w != 0 && w & nirustrip::CURVE_PUSHED == 0 {
+                info.shared.data_set(0, w | nirustrip::CURVE_PUSHED);
             }
         }
     }

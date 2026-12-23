@@ -230,8 +230,9 @@ pub struct Engine {
     tol: Tolerance,
     auto_key: [u32; 5],
     auto_gain: f32,
-    /// The upper half of Drive pushes harder (`stage::push_db`); HEAT
-    /// in NIRUDAW turns it off to keep its own gentle scale.
+    /// The upper half of Drive pushes harder (`stage::push_db`). Off by
+    /// default (the curve before nirux-audio 0.41.0); the plugin turns it
+    /// on for states with `CURVE_PUSHED`. HEAT in NIRUDAW keeps it off.
     pub push: bool,
     gr_color: f32,
     level: f32,
@@ -288,7 +289,7 @@ impl Engine {
             tol: Tolerance::new(1, 0.0),
             auto_key: [u32::MAX; 5],
             auto_gain: 1.0,
-            push: true,
+            push: false,
             gr_color: 0.0,
             level: 0.0,
             gr_shown: 0.0,

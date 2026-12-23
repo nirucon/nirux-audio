@@ -328,5 +328,19 @@ Auto Gain gives back 0.15 dB per pushed dB on top of the sine estimate
 (real material loses more to the flattened peaks); factory presets with
 more than 30 % Drive had their Output trimmed so they stay level matched
 (within 0.1 dB). HEAT in NIRUDAW turns the push off (`Engine::push`).
+
+Old mixes keep their sound: the push is versioned in the saved data word
+0 (`CURVE_PUSHED`, bit 16, beside the unit in the low bits). A state
+saved before (REAPER projects, NIRUDAW 1.2 projects, LV2 aside) has no
+flag and renders bit-identical to 0.40.1 (checked against that build,
+and `a_state_saved_before_the_push_keeps_the_old_curve` checks it against
+the unpushed path). A new instance gets the flag, so new strips, default
+states and factory presets on a new instance use the new curve (the
+Output trims are made for that). A factory preset chosen on an older
+instance keeps the old curve (presets never load the data word), so its
+level may be off by up to 2 dB there. In NIRUDAW, turning Drive on the
+desk, a paste, RESET STRIP or a channel preset gives an older strip the
+new curve, in the same undo step. LV2 saves no data word, so LV2 hosts
+always get the new curve.
 The aliasing limits of the extreme cases (Drive 100 at full scale) were
 relaxed in the tests: those are past where a desk is run.

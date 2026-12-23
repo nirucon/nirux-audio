@@ -4086,3 +4086,54 @@ fn console_strip_edits_are_heard_at_once() {
     c.send(ToEngine::Bye { quit: true });
     assert_eq!(e.wait_exit(10), Some(0));
 }
+
+#[test]
+fn an_old_strip_keeps_its_drive_curve_until_drive_is_touched() {
+    use nirudaw::ipc::ParamGesture;
+    let mut e = Engine::start("strip-curve", &[("NIRUIO_TEST_INPUT", "silence")]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "CURVE".into(),
+        template: Template::SynthAndAudio,
+    });
+    let (mut p, _) = c.project();
+    let audio = track(&p, "AUDIO");
+    // A strip as a 1.2 project saved it: unit 7, no curve flag.
+    let fresh = nirudaw::plugins::find("nirustrip").unwrap().default_state();
+    let at = fresh.find("data = \"").expect("a data word");
+    let old = format!("{}data = \"00000007\"{}", &fresh[..at], &fresh[at + 17..]);
+    let op = c.op(Op::AddSlot {
+        track: audio,
+        plugin: "nirustrip".into(),
+        instrument: false,
+        index: None,
+        state: old,
+    });
+    follow(&mut p, &op);
+    // Another knob leaves the curve alone.
+    c.send(ToEngine::StripParam {
+        track: audio,
+        param: "input".into(),
+        value: 3.0,
+        gesture: ParamGesture::Single,
+    });
+    let st = strip_state(&mut c, &mut p);
+    assert!(st.contains("data = \"00000007\""), "{st}");
+    // Drive on the desk takes it to the pushed curve, one undo step.
+    c.send(ToEngine::StripParam {
+        track: audio,
+        param: "drive".into(),
+        value: 80.0,
+        gesture: ParamGesture::Single,
+    });
+    let st = strip_state(&mut c, &mut p);
+    assert!(st.contains("data = \"00010007\""), "{st}");
+    assert!(st.contains("drive = 80"), "{st}");
+    c.send(ToEngine::Undo);
+    let (u, _) = c.project();
+    let st = &u.track(audio).unwrap().fx.last().unwrap().state;
+    assert!(st.contains("data = \"00000007\""), "{st}");
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+}

@@ -595,6 +595,10 @@ once, the first touch included:
   title (lit: on) keeps the level the same while you turn Input and
   Drive, for a fair comparison; switch it off and Input is a plain gain.
   The small LED by Drive glows with the harmonics the channel makes.
+  Strips saved by NIRUDAW 1.2 (and REAPER projects) keep the old, gentler
+  Drive curve so a finished mix sounds the same; turning Drive on the desk
+  (or a paste, RESET STRIP, a channel preset) gives that strip the new
+  curve, in the same undo step.
 - **DESK** beside the model name takes the whole strip out of this
   channel (it reads OUT, amber): an A/B per channel.
 - Each channel shows its fader in dB under the fader and has a **clip
