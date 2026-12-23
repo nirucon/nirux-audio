@@ -1542,6 +1542,7 @@ pub(crate) mod tests {
                 fade_out: 0,
                 gain_db: 0.0,
                 fade_curve: 0,
+                looped: None,
             },
         };
         // Across the part's start (6..10) and inside it (14..).

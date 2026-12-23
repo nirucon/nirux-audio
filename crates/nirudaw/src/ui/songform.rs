@@ -385,7 +385,7 @@ impl RecordView {
             return;
         };
         self.parts_ui.clip = Some(id);
-        self.clipboard.clear();
+        crate::ui::clipmenu::set_clipboard(Vec::new());
         out.push(Action::Say(format!(
             "{} copied with every track: Ctrl+V puts it in at the play position, Ctrl+Shift+V over what is there",
             p.name
@@ -445,7 +445,7 @@ impl RecordView {
     /// and Escape on the selected part (while no clip is selected).
     pub(super) fn part_key(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
         let ch = k.ch().map(|c| c.to_ascii_lowercase());
-        if k.ctrl && !k.alt && ch == Some('v') && self.clipboard.is_empty() {
+        if k.ctrl && !k.alt && ch == Some('v') && crate::ui::clipmenu::clipboard().is_empty() {
             if let Some(c) = self.copied(ctx) {
                 let to = Self::paste_at(ctx);
                 let n = ctx.tm.bar_of(to).0 + 1;
