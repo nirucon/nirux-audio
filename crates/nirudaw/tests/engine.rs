@@ -3463,6 +3463,7 @@ fn stretch_and_pitch_on_a_selection_render_the_range() {
     c.send(ToEngine::Undo);
     let (u, _) = c.project();
     assert_eq!(u.track(aud).unwrap().clips.len(), 1, "one undo step");
+    p = u;
     // PITCH +12 on the same range: the length stays.
     c.send(ToEngine::RangeFx {
         clip: id,
@@ -3470,13 +3471,14 @@ fn stretch_and_pitch_on_a_selection_render_the_range() {
         f1: 48_000,
         fx: RangeFx::Pitch { semitones: 12.0 },
     });
-    let v = clips_of(&batch(&mut c));
+    let pitch = batch(&mut c);
+    follow(&mut p, &Op::Batch { ops: pitch.clone() });
+    let v = clips_of(&pitch);
     assert_eq!(v.len(), 3);
     assert_eq!(frames(&v[1]), 24_000);
     assert!((v[2].start - 2.0).abs() < 1e-9);
     assert_eq!(v[1].takes(), 2, "the old take kept");
     // REVERSE on a selection across two clips (two tracks): one undo step.
-    let (mut p, _) = c.project();
     let op = c.op(Op::AddTrack {
         kind: TrackKind::Audio,
         name: "AUD2".into(),
