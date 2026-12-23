@@ -249,11 +249,14 @@ plugins awake. DELETE TRACK asks once more when the track has clips;
 
 ### The clip menu
 
-Right click a clip in Record for the clip menu (with several clips
-selected and the clicked one among them, it works on all of them). Each
-row shows the key that does the same, where there is one:
+Right click a clip in Record for the clip menu, anywhere on it: the
+name strip, the wave or the notes (with several clips selected and the
+clicked one among them, it works on all of them). A right click on
+another clip while a menu is open opens that clip's menu. Each row shows
+the key that does the same, where there is one:
 
-- SPLIT AT CURSOR (`S`), DUPLICATE (`Ctrl+D`), JOIN (`J`), DELETE.
+- SPLIT HERE (`S`: where you clicked; the menu says SPLIT AT CURSOR when
+  it was opened another way), DUPLICATE (`Ctrl+D`), JOIN (`J`), DELETE.
 - MUTE CLIP / UNMUTE CLIP (a right click used to mute; it is a row now).
 - FADES (audio): FADE IN and FADE OUT lengths (off, 10 ms, 50 ms, a
   quarter beat, a beat, a bar) and the CURVE: LINEAR, SMOOTH (equal power),
@@ -270,8 +273,12 @@ row shows the key that does the same, where there is one:
 - EXPORT CLIP...: the export choices of EXPORT TRACK for the clip's time,
   only that clip playing ("<Project> - <TRACK> - <CLIP>.wav").
 - SET LOOP TO CLIP, MAKE PART FROM CLIP (a part over the clip, in the
-  room the other parts leave), LOOP/REPEAT X2, X4, X8 (a MIDI clip repeats
-  its notes, OFF ends it; an audio clip is copied after itself).
+  room the other parts leave), LOOP/REPEAT X2, X4, X8 (the clip loops:
+  a MIDI clip repeats its notes, an audio clip plays its audio again with
+  no copies; OFF ends it).
+- SNAP EDITS TO ZERO CROSSINGS (audio, on by default): splits, trims and
+  the edges of a selection land on the nearest place (within 5 ms) where
+  the wave crosses zero, so a cut never clicks.
 - RENAME (`Shift+N`), COLOUR (the swatches, or the track's colour), OPEN
   IN EDIT (`Enter`), SHOW FILE (audio: its folder in NIRUFM, or the
   desktop's file manager).
@@ -279,6 +286,45 @@ row shows the key that does the same, where there is one:
 The menu works from the keys too: `Up` and `Down` through the rows, `Right`
 into a submenu or along a row of values, `Left` back, `Return` picks,
 `Escape` closes. Every edit from it is one undo step.
+
+### Editing audio
+
+Everything here works on the clip, never on the file: a cut, a delete or
+a gain change is one undo step and the recording stays as it was.
+
+- **Select a range.** In Edit, drag on the wave (a click still moves the
+  play position; Shift leaves the grid). In Record, `Ctrl+drag` inside an
+  audio clip. The range shows lit with its length. Right click it for its
+  edits, listed first in the menu (the clip's own rows are under CLIP):
+  SPLIT AT ITS EDGES (`S`), DELETE (CLOSE THE GAP) (`Delete`: the rest of
+  the clip moves up), SILENCE (`Shift+Delete`: the gap stays), CUT
+  (`Ctrl+X`), COPY (`Ctrl+C`), PASTE AT THE PLAY POSITION (`Ctrl+V`), CROP
+  TO SELECTION, GAIN DB -6 to +6, NORMALIZE (its peak to -1 dBFS), FADE IN
+  or OUT over the range, REVERSE (a new take of that piece) and LOOP
+  SELECTION (the transport loop over it). `Escape` drops the selection.
+- **Split at the mouse.** `S` with the mouse over a clip splits it there
+  (on the grid when SNAP is on); away from the clips it splits at the
+  play position as before. `Alt+click` splits where you click, in Record
+  and Edit.
+- **Copy by dragging.** `Alt+drag` a clip in Record: a copy lands where
+  you let go, the original stays.
+- **Slip.** `Alt+drag` the wave in Edit (`Ctrl+Alt+drag` in Record) moves
+  the audio inside the clip while the clip stays where it is (Shift:
+  finer). Handy to line a late note up with the beat without moving the
+  cut points.
+- **Nudge.** `Left` and `Right` move the selected clips by the grid;
+  `Shift` by 10 ms, `Alt+Shift` by 1 ms. In Edit they move the clip shown.
+- **Loop an audio clip.** Drag the loop corner (top right) of an audio
+  clip to the right, or LOOP/REPEAT in the menu: the clip plays its audio
+  again and again, the repeats marked by thin lines. Nothing is copied:
+  trim or slip the source and every repeat follows. A split keeps both
+  halves looping in step.
+- **A better look at the wave.** Edit draws stereo files as two channels
+  (L and R), with dB lines at -6, -12, -18 and -24 and red marks where the
+  file reaches full scale (it clipped when recorded). `Alt+wheel` or the
+  WAVE button makes the wave taller (x2, x4, x8; the sound does not
+  change). A trim edge lights up under the mouse. ZERO X in the Edit
+  header turns the zero crossing snap on and off.
 
 ### Track templates
 
@@ -434,7 +480,7 @@ The piano roll is made for the keyboard:
 | `Q` / `Shift+Q` | quantize / the quantize strip (strength, what moves, swing, groove, record quantize, humanize) |
 | `H` | humanize |
 | `G` | legato |
-| `S` / `J` | split at the play position / join |
+| `S` / `J` | split at the mouse (audio) or the play position / join |
 | `Ctrl+D`, `Ctrl+C`, `Ctrl+X`, `Ctrl+V` | duplicate, copy, cut, paste at the play position |
 | `1` to `7`, `T` | grid, triplets |
 | `D` | draw mode |
@@ -1274,7 +1320,7 @@ The defaults:
 | `I` | input monitoring (auto, on, off) | | `L` | loop |
 | `Enter`, `F2` | edit the selected clip | | `Insert` | new MIDI clip |
 | `M`, `Alt+S` | mute, solo the selected track | | `N`, `Ctrl+T` | new track |
-| `Ctrl+B` | new bus | | `S`, `J` | split, join |
+| `Ctrl+B` | new bus | | `S`, `J` | split (at the mouse over a clip), join |
 | `Ctrl+Z`, `Ctrl+Shift+Z` | undo, redo | | `Delete` | delete |
 | `Ctrl+S` | save | | `Ctrl+O` | projects |
 | `Ctrl+Alt+Z` | undo history | | `Ctrl+Alt+O` | versions of the project |
@@ -1285,7 +1331,11 @@ The defaults:
 | `Ctrl+E` | export | | `Ctrl+Shift+D` | the view in its own window |
 | `Ctrl+Escape` | panic | | `Escape` | close a panel, clear the selection |
 | `F3` | Mix | | `?` | every key of the view |
-| `Ctrl+Alt+D` | duplicate the selected track | | | |
+| `Ctrl+Alt+D` | duplicate the selected track | | `Shift+Delete` | silence the audio range |
+| `Left`, `Right` | nudge the selected clips by the grid | | `Shift+Left`, `Shift+Right` | nudge 10 ms (`Alt+Shift`: 1 ms) |
+
+The version you run shows quietly at the right end of the status line, in
+Settings and on the `?` card.
 
 ## For scripts
 

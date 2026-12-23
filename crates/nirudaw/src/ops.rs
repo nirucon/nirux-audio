@@ -1205,6 +1205,7 @@ pub fn split_clip(c: &Clip, at: f64, rid: u32, tm: &TempoMap) -> (Clip, Clip) {
                 frames: rf,
                 takes: rt,
                 fade_in: rfi,
+                looped: rlp,
                 ..
             },
         ) => {
@@ -1217,8 +1218,14 @@ pub fn split_clip(c: &Clip, at: f64, rid: u32, tm: &TempoMap) -> (Clip, Clip) {
             *lfo = 0;
             *rfi = 0;
             let _ = lt;
-            for t in rt.iter_mut() {
-                t.src += cut;
+            match rlp {
+                // A looped clip: the right half loops on, in phase.
+                Some((l, p)) if *l >= crate::audioedit::MIN_LOOP => *p = (*p + cut) % *l,
+                _ => {
+                    for t in rt.iter_mut() {
+                        t.src += cut;
+                    }
+                }
             }
         }
         _ => {}
@@ -2003,6 +2010,7 @@ mod tests {
                 fade_out: 0,
                 gain_db: 0.0,
                 fade_curve: 0,
+                looped: None,
             },
         };
         let (l, r) = split_clip(&a, 1.0, 2, &tm);

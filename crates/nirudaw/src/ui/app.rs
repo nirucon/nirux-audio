@@ -2046,6 +2046,7 @@ impl App {
                 Action::Ui(u) => {
                     match u {
                         UiChange::Snap(b) => self.ui.snap = b,
+                        UiChange::Zero(b) => self.ui.zero = b,
                         UiChange::Grid(g) => self.ui.grid = g,
                         UiChange::Scale(s) => self.ui.scale = s,
                         UiChange::ScaleLock(b) => self.ui.scale_lock = b,
@@ -3062,6 +3063,16 @@ fn draw_keys_card(
         1.0,
         "Settings > Keys changes them  ·  any key or click closes this",
     );
+    c.text(
+        Face::Sans,
+        9.0,
+        r.x + 16.0,
+        r.bottom() - 18.0,
+        Align::Left,
+        pal.label,
+        0.7,
+        &format!("NIRUDAW {VERSION}"),
+    );
 }
 
 fn draw_divider(c: &mut Canvas, r: R, conn: &Conn, pal: &Palette, ui: &UiState) {
@@ -3267,7 +3278,23 @@ fn draw_status_right(c: &mut Canvas, r: R, conn: &Conn, pal: &Palette, ui: &UiSt
         ("SAVED".into(), pal.label, false)
     });
     let size = 8.5;
+    // The version, quiet at the far right.
+    let ver = format!("NIRUDAW {VERSION}");
+    let vw = c.text_width(Face::Sans, 8.0, &ver, 0.0);
     let mut x = r.right() - 8.0;
+    if r.w > 400.0 {
+        c.text(
+            Face::Sans,
+            8.0,
+            x,
+            r.y + (r.h - 8.0 * 1.2) * 0.5,
+            Align::Right,
+            pal.label,
+            0.55,
+            &ver,
+        );
+        x -= vw + 12.0;
+    }
     let y = r.y + 4.0;
     for (text, col, lit) in chips {
         let tw = c.text_width(Face::Sans, size, &text, 0.0) + 14.0;
@@ -3300,6 +3327,10 @@ fn draw_status_right(c: &mut Canvas, r: R, conn: &Conn, pal: &Palette, ui: &UiSt
         x = cr.x - 6.0;
     }
 }
+
+/// NIRUDAW's version (shown dim in the status line, the keys card and
+/// Settings).
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The DSP load (the heaviest block) where the CPU warning shows, and
 /// where it turns red: a real device drops out near 100 %.

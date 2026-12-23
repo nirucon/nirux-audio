@@ -230,6 +230,10 @@ pub enum Hw {
     Gain,
     FadeIn,
     FadeOut,
+    /// Audio: snap edits to zero crossings.
+    Zero,
+    /// Audio: the wave's vertical zoom.
+    VZoom,
     /// NOTES or HITS (drum mode).
     Hits,
     /// HITS: only the rows with hits.
@@ -489,6 +493,8 @@ pub struct EditView {
     /// A right press in the roll that has not moved yet: a click opens
     /// the note menu, a drag erases.
     rclick: Option<(f32, f32)>,
+    /// The audio editor's menu, selection and wave zoom.
+    pub(super) au: super::edit_audio::AudioEdit,
 }
 
 impl Default for EditView {
@@ -551,6 +557,7 @@ impl EditView {
             hit_vel: super::drum::HIT_VEL,
             note_menu: None,
             rclick: None,
+            au: Default::default(),
         }
     }
 
@@ -770,7 +777,9 @@ impl EditView {
             put(&mut v, &mut x, Hw::FadeOut, 118.0);
             x += 8.0;
             put(&mut v, &mut x, Hw::Snap, 52.0);
+            put(&mut v, &mut x, Hw::Zero, 64.0);
             put(&mut v, &mut x, Hw::Follow, 64.0);
+            put(&mut v, &mut x, Hw::VZoom, 70.0);
             fit_row(&mut v, h.x + 8.0 + TITLE_MIN, h.right() - 8.0);
             return v;
         }
@@ -1384,6 +1393,7 @@ impl EditView {
                 self.humanize(ctx, out);
             }
             Hw::Gain | Hw::FadeIn | Hw::FadeOut => self.audio_header(hw, d, m, ctx, out),
+            Hw::Zero | Hw::VZoom => self.audio_toggle(hw, up, ctx, out),
             Hw::Hits => self.toggle_hits(ctx, out),
             Hw::Used => self.toggle_used_rows(ctx, out),
             Hw::Kit => {
@@ -1551,6 +1561,9 @@ impl View for EditView {
         if let Some(m) = &self.note_menu {
             m.draw(c, ctx.pal);
         }
+        if let Some(m) = &self.au.menu {
+            m.draw(c, ctx.pal);
+        }
     }
 
     fn overlay(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) -> Vec<R> {
@@ -1672,7 +1685,7 @@ impl View for EditView {
 
     fn hint(&self, ctx: &Ctx) -> String {
         if self.clip(ctx).is_some_and(|c| !c.is_midi()) {
-            return "Drag the edges to trim  ·  the top corners for fades  ·  the line for gain  ·  ? all keys"
+            return "Drag the wave to select  ·  edges trim  ·  corners fade  ·  the line is gain  ·  right-click for edits  ·  ? all keys"
                 .into();
         }
         if self.geo.hits {
@@ -1697,6 +1710,26 @@ impl View for EditView {
                 ("Drag the top corners", "Fade in and out"),
                 ("Drag the line", "Gain"),
                 ("Up / Down", "Gain in steps"),
+                ("Drag on the wave", "Select a range (Shift: off the grid)"),
+                ("Right click", "The clip menu, the selection's edits first"),
+                (
+                    "Delete / Shift+Delete",
+                    "The selection out (close the gap) / silent",
+                ),
+                (
+                    "Ctrl+C / X / V",
+                    "Copy, cut the selection; paste at the playhead",
+                ),
+                ("S", "Split at the mouse (or the selection's edges)"),
+                (
+                    "Alt+click / Alt+drag",
+                    "Split there / slip the audio inside",
+                ),
+                (
+                    "Left / Right",
+                    "Nudge the clip (Shift 10 ms, Alt+Shift 1 ms)",
+                ),
+                ("Alt+wheel", "The wave taller or lower (WAVE)"),
             ];
         }
         vec![

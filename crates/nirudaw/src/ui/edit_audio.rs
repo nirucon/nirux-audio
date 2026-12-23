@@ -2,8 +2,15 @@
 //! file dimmed, trim handles, fade handles with their curves, the clip
 //! gain line, splits and takes. Every gesture is one `SetClip` (splits
 //! are `SplitClips`).
+//!
+//! 1.4: a drag on the wave selects a range (its edits are in the right
+//! click menu and on Delete, Ctrl+C/X, S), Alt+click splits, Alt+drag
+//! slips the contents, the arrows nudge the clip, Alt+wheel zooms the
+//! wave vertically, dB lines and red clip marks, the right click menu.
+use super::clipmenu::{ClipAct, Local, Sel};
 use super::edit::{track_color, AudioGrab, Drag, EditView, Hw};
 use super::edit_draw::{cut, fast_rect, grid_lines};
+use super::menu::{Menu, Out, Row};
 use super::view::{Action, Ctx, Mouse, MouseEv, UiChange};
 use super::widgets as w;
 use crate::engine::media::Peaks;
@@ -14,6 +21,44 @@ use niruaudio::gui::canvas::{Align, Canvas, Face, R};
 use niruaudio::gui::keys::{Key, KeyEvent};
 use niruaudio::gui::theme::Rgb;
 use std::sync::Arc;
+
+/// The audio editor's own state (kept apart from the MIDI editor's).
+#[derive(Default)]
+pub struct AudioEdit {
+    /// The right click menu.
+    pub menu: Option<Menu<ClipAct>>,
+    /// The selected range of the clip.
+    pub sel: Option<Sel>,
+    /// The wave's vertical zoom (1, 2, 4, 8; 0 = 1).
+    pub vzoom: f32,
+    drag: Option<ADrag>,
+    /// A trim edge under the mouse (true: the start).
+    hot: Option<bool>,
+}
+
+impl AudioEdit {
+    fn vz(&self) -> f32 {
+        self.vzoom.clamp(1.0, 8.0)
+    }
+}
+
+#[derive(Clone, Debug)]
+enum ADrag {
+    /// A press on the wave: a click locates, a drag selects.
+    Range {
+        f0: u64,
+        f1: u64,
+        x0: f32,
+        moved: bool,
+    },
+    /// Alt: a click splits at `b`, a drag slips the contents.
+    Alt { x0: f32, b: f64, d: i64, base: Clip },
+}
+
+/// The vertical zoom steps of the wave.
+const VZOOM: [f32; 4] = [1.0, 2.0, 4.0, 8.0];
+/// dB lines drawn over the wave.
+const DB_LINES: [f32; 4] = [-6.0, -12.0, -18.0, -24.0];
 
 /// The gain line's range in dB.
 const GAIN_MIN: f32 = -36.0;
@@ -123,6 +168,31 @@ impl EditView {
     pub(super) fn audio_mouse(&mut self, m: &Mouse, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
         let (x, y) = (m.x, m.y);
         let g = self.geo.clone();
+        // The right click menu takes the mouse while it is open; a right
+        // click outside it opens it again there.
+        if let Some(mut menu) = self.au.menu.take() {
+            match m.ev {
+                MouseEv::Down { button, .. } if button == 3 && !menu.contains(x, y) => {
+                    out.push(Action::Redraw);
+                }
+                MouseEv::Down { .. } => {
+                    let o = menu.click(x, y);
+                    self.audio_menu_out(menu, o, ctx, out);
+                    return true;
+                }
+                MouseEv::Move => {
+                    if menu.hover_at(x, y) {
+                        out.push(Action::Redraw);
+                    }
+                    self.au.menu = Some(menu);
+                    return true;
+                }
+                _ => {
+                    self.au.menu = Some(menu);
+                    return true;
+                }
+            }
+        }
         match m.ev {
             MouseEv::Down { button, double } => {
                 if let Some(&(hw, _)) = g.items.iter().find(|(_, r)| r.contains(x, y)) {
@@ -143,6 +213,10 @@ impl EditView {
                     return true;
                 }
                 let b = self.snapped(ctx, self.beat_at(x));
+                if button == 3 && !g.ruler.contains(x, y) {
+                    self.open_audio_menu(&clip, x, y, ctx, out);
+                    return true;
+                }
                 if g.ruler.contains(x, y) || button != 1 {
                     out.push(Action::Send(ToEngine::Transport {
                         cmd: TransportCmd::Locate { beat: b.max(0.0) },
@@ -152,6 +226,15 @@ impl EditView {
                 }
                 if m.mods.ctrl {
                     self.split_at(&clip, b, ctx, out);
+                    return true;
+                }
+                if m.mods.alt {
+                    self.au.drag = Some(ADrag::Alt {
+                        x0: x,
+                        b,
+                        d: 0,
+                        base: clip,
+                    });
                     return true;
                 }
                 match self.audio_grab(ctx, x, y) {
@@ -167,13 +250,47 @@ impl EditView {
                         out.push(Action::Send(ToEngine::Transport {
                             cmd: TransportCmd::Locate { beat: b.max(0.0) },
                         }));
-                        self.drag = Some(Drag::Ruler);
+                        let f = self.clip_frame(ctx, &clip, x, m.mods.shift);
+                        self.au.drag = Some(ADrag::Range {
+                            f0: f,
+                            f1: f,
+                            x0: x,
+                            moved: false,
+                        });
                     }
                 }
                 out.push(Action::Redraw);
                 true
             }
             MouseEv::Drag => {
+                if let Some(ad) = self.au.drag.clone() {
+                    match ad {
+                        ADrag::Range { f0, x0, moved, .. } => {
+                            let moved = moved || (x - x0).abs() > 3.0;
+                            if let Some(c) = self.clip(ctx).cloned() {
+                                let f1 = self.clip_frame(ctx, &c, x, m.mods.shift);
+                                self.au.drag = Some(ADrag::Range { f0, f1, x0, moved });
+                                if moved {
+                                    let secs = f0.abs_diff(f1) as f64
+                                        / ctx.project.sample_rate.max(1) as f64;
+                                    out.push(Action::Say(format!("selection {secs:.3} s")));
+                                }
+                            }
+                        }
+                        ADrag::Alt { x0, b, base, .. } => {
+                            let spb = ctx.tm.samples_per_beat(base.start);
+                            let k = if m.mods.shift { 0.1 } else { 1.0 };
+                            let d = ((x - x0) as f64 / self.ppb as f64 * spb * k).round() as i64;
+                            let fl = self.file_len(ctx, &base);
+                            self.preview = Some(crate::audioedit::slip(&base, d, fl));
+                            let ms = d as f64 * 1000.0 / ctx.project.sample_rate.max(1) as f64;
+                            out.push(Action::Say(format!("slip {ms:+.0} ms (Shift: fine)")));
+                            self.au.drag = Some(ADrag::Alt { x0, b, d, base });
+                        }
+                    }
+                    out.push(Action::Redraw);
+                    return true;
+                }
                 match self.drag.clone() {
                     Some(Drag::Audio { what, base, .. }) => {
                         let c = self.audio_drag(what, &base, x, y, m.mods.shift, ctx);
@@ -194,8 +311,38 @@ impl EditView {
                 true
             }
             MouseEv::Up { .. } => {
+                if let Some(ad) = self.au.drag.take() {
+                    match ad {
+                        ADrag::Range { f0, f1, moved, .. } => {
+                            let id = self.clip(ctx).map(|c| c.id).unwrap_or(0);
+                            let s = Sel::new(id, f0, f1);
+                            self.au.sel = (moved && s.len() >= 32).then_some(s);
+                            if self.au.sel.is_some() {
+                                out.push(Action::Say(
+                                    "right-click the selection for its edits (Delete, Ctrl+C, S)"
+                                        .into(),
+                                ));
+                            }
+                        }
+                        ADrag::Alt { d, b, base, .. } => {
+                            if d == 0 {
+                                self.preview = None;
+                                let at = super::clipmenu::zero_beat(base.id, b, ctx);
+                                self.split_at(&base, at, ctx, out);
+                            } else if let Some(c) = self.preview.take() {
+                                self.commit(c, ctx, out);
+                            }
+                        }
+                    }
+                    out.push(Action::Redraw);
+                    return true;
+                }
                 let d = self.drag.take();
-                if let (Some(Drag::Audio { .. }), Some(c)) = (d, self.preview.take()) {
+                if let (Some(Drag::Audio { what, .. }), Some(mut c)) = (d, self.preview.take()) {
+                    // Trims land on a zero crossing (when that is on).
+                    if ctx.ui.zero && matches!(what, AudioGrab::TrimStart | AudioGrab::TrimEnd) {
+                        c = self.zero_trim(ctx, what, c);
+                    }
                     self.commit(c, ctx, out);
                 }
                 self.preview = None;
@@ -208,13 +355,22 @@ impl EditView {
                 };
                 let old = item(self.hover);
                 self.hover = Some((x, y));
-                if item(self.hover) != old {
+                let hot = match self.audio_grab(ctx, x, y) {
+                    Some(AudioGrab::TrimStart) => Some(true),
+                    Some(AudioGrab::TrimEnd) => Some(false),
+                    _ => None,
+                };
+                if item(self.hover) != old || hot != self.au.hot {
+                    self.au.hot = hot;
                     out.push(Action::Redraw);
                 }
                 true
             }
             MouseEv::Leave => {
                 self.hover = None;
+                if self.au.hot.take().is_some() {
+                    out.push(Action::Redraw);
+                }
                 false
             }
             MouseEv::Wheel { dx, dy } => {
@@ -223,7 +379,10 @@ impl EditView {
                     return true;
                 }
                 let d = if dy != 0.0 { dy } else { dx };
-                if m.mods.ctrl {
+                if m.mods.alt {
+                    // Alt+wheel: the wave taller or lower (not the sound).
+                    self.step_vzoom(d > 0.0, out);
+                } else if m.mods.ctrl {
                     self.zoom_x(if d > 0.0 { 1.2 } else { 1.0 / 1.2 }, x);
                 } else {
                     self.scroll_b -= (d * 60.0 / self.ppb) as f64;
@@ -232,6 +391,186 @@ impl EditView {
                 true
             }
         }
+    }
+
+    /// The selection drawn: the one being dragged, or the one kept.
+    fn shown_sel(&self, clip: &Clip) -> Option<Sel> {
+        match &self.au.drag {
+            Some(ADrag::Range {
+                f0,
+                f1,
+                moved: true,
+                ..
+            }) => Some(Sel::new(clip.id, *f0, *f1)),
+            _ => self.au.sel.filter(|s| s.clip == clip.id),
+        }
+    }
+
+    /// ZERO X and WAVE from the header (keyboard or click).
+    pub(super) fn audio_toggle(&mut self, hw: Hw, up: bool, ctx: &Ctx, out: &mut Vec<Action>) {
+        match hw {
+            Hw::Zero => out.push(Action::Ui(UiChange::Zero(!ctx.ui.zero))),
+            Hw::VZoom => self.step_vzoom(up, out),
+            _ => {}
+        }
+    }
+
+    /// The wave's vertical zoom one step up or down.
+    fn step_vzoom(&mut self, up: bool, out: &mut Vec<Action>) {
+        let k = VZOOM
+            .iter()
+            .position(|v| (*v - self.au.vz()).abs() < 0.01)
+            .unwrap_or(0);
+        let k = if up {
+            (k + 1).min(VZOOM.len() - 1)
+        } else {
+            k.saturating_sub(1)
+        };
+        self.au.vzoom = VZOOM[k];
+        out.push(Action::Say(format!(
+            "wave x{:.0} (the sound does not change)",
+            self.au.vzoom
+        )));
+    }
+
+    /// The clip frame under x (on the grid unless `free`), inside it.
+    fn clip_frame(&self, ctx: &Ctx, c: &Clip, x: f32, free: bool) -> u64 {
+        let b = if free {
+            self.beat_at(x)
+        } else {
+            self.snapped(ctx, self.beat_at(x))
+        };
+        let n = fields(c).map(|f| f.0).unwrap_or(0) as i64;
+        crate::audioedit::frame_at(c, b, ctx.tm).clamp(0, n) as u64
+    }
+
+    /// A file's length in frames (from its overview).
+    fn file_len(&self, _ctx: &Ctx, c: &Clip) -> Option<u64> {
+        let p = self.peaks_cached(&c.audio()?.file)?;
+        Some(p.data.first().map(|d| d.len()).unwrap_or(0) as u64 * p.step)
+    }
+
+    /// A trimmed clip with the trimmed edge moved to a zero crossing.
+    fn zero_trim(&self, ctx: &Ctx, what: AudioGrab, c: Clip) -> Clip {
+        let Some((frames, ..)) = fields(&c) else {
+            return c;
+        };
+        let tm = ctx.tm;
+        match what {
+            AudioGrab::TrimStart => {
+                let z = crate::audioedit::snap_zero(ctx.dir, &c, 0);
+                if z == 0 || z >= frames {
+                    return c;
+                }
+                let b = crate::audioedit::beat_at(&c, z, tm);
+                super::record::trim_clip(&c, true, b, tm).unwrap_or(c)
+            }
+            AudioGrab::TrimEnd => {
+                let z = crate::audioedit::snap_zero(ctx.dir, &c, frames);
+                let b = crate::audioedit::beat_at(&c, z, tm);
+                super::record::trim_clip(&c, false, b, tm).unwrap_or(c)
+            }
+            _ => c,
+        }
+    }
+
+    /// The right click menu: the selection's edits first, then the
+    /// clip's (the rows Edit has no place for left out).
+    fn open_audio_menu(&mut self, clip: &Clip, x: f32, y: f32, ctx: &Ctx, out: &mut Vec<Action>) {
+        let here = self.snapped(ctx, self.beat_at(x));
+        let mut ui = ctx.ui.clone();
+        ui.clips = vec![clip.id];
+        let c2 = Ctx { ui: &ui, ..*ctx };
+        let rows = keep_rows(super::clipmenu::rows_at(clip, &c2, Some(here), self.au.sel));
+        let menu = Menu::open(rows, x + 2.0, y + 2.0, self.geo.r);
+        self.au.menu = Some(menu);
+        out.push(Action::Redraw);
+    }
+
+    fn audio_menu_out(
+        &mut self,
+        menu: Menu<ClipAct>,
+        o: Out<ClipAct>,
+        ctx: &Ctx,
+        out: &mut Vec<Action>,
+    ) {
+        let a = match o {
+            Out::Keep => {
+                self.au.menu = Some(menu);
+                out.push(Action::Redraw);
+                return;
+            }
+            Out::Close => {
+                out.push(Action::Redraw);
+                return;
+            }
+            Out::Pick(a) => a,
+        };
+        let Some(clip) = self.clip(ctx).map(|c| c.id) else {
+            return;
+        };
+        let mut ui = ctx.ui.clone();
+        ui.clips = vec![clip];
+        let c2 = Ctx { ui: &ui, ..*ctx };
+        match super::clipmenu::act(&a, clip, &c2, out) {
+            Local::ClearSel => self.au.sel = None,
+            Local::Color(ids, ci) => {
+                let color = (ci != 255).then_some(ci);
+                for id in ids {
+                    if let Some((_, c)) = ctx.project.find_clip(id) {
+                        let mut n = (**c).clone();
+                        n.color = color;
+                        out.push(Action::Op(Op::SetClip { clip: n }));
+                    }
+                }
+            }
+            _ => {}
+        }
+        out.push(Action::Redraw);
+    }
+
+    /// Keys on the selection: Delete closes the gap, Shift+Delete leaves
+    /// silence, Ctrl+C/X copy or cut, S splits at its edges, Escape
+    /// drops it.
+    fn audio_sel_key(
+        &mut self,
+        k: &KeyEvent,
+        clip: &Clip,
+        ctx: &Ctx,
+        out: &mut Vec<Action>,
+    ) -> bool {
+        use crate::audioedit::RangeEdit;
+        let Some(s) = self.au.sel.filter(|s| s.clip == clip.id) else {
+            self.au.sel = None;
+            return false;
+        };
+        let ch = k.ch().map(|c| c.to_ascii_lowercase());
+        let a = match (k.key, ch) {
+            (Some(Key::Escape), _) => {
+                self.au.sel = None;
+                out.push(Action::Redraw);
+                return true;
+            }
+            (Some(Key::Delete), _) | (Some(Key::Backspace), _) if !k.ctrl && !k.alt => {
+                ClipAct::Range(
+                    s,
+                    if k.shift {
+                        RangeEdit::Silence
+                    } else {
+                        RangeEdit::Delete
+                    },
+                )
+            }
+            (_, Some('c')) if k.ctrl && !k.shift && !k.alt => ClipAct::RangeCopy(s, false),
+            (_, Some('x')) if k.ctrl && !k.shift && !k.alt => ClipAct::RangeCopy(s, true),
+            (_, Some('s')) if !k.ctrl && !k.alt && !k.shift => ClipAct::Range(s, RangeEdit::Split),
+            _ => return false,
+        };
+        if super::clipmenu::act(&a, clip.id, ctx, out) == Local::ClearSel {
+            self.au.sel = None;
+        }
+        out.push(Action::Redraw);
+        true
     }
 
     fn snapped(&self, ctx: &Ctx, b: f64) -> f64 {
@@ -344,6 +683,8 @@ impl EditView {
         let d = if up { 1 } else { -1 };
         match hw {
             Hw::Snap => out.push(Action::Ui(UiChange::Snap(!ctx.ui.snap))),
+            Hw::Zero => out.push(Action::Ui(UiChange::Zero(!ctx.ui.zero))),
+            Hw::VZoom => self.step_vzoom(up, out),
             Hw::Follow => self.follow = !self.follow,
             Hw::TakePrev | Hw::TakeNext => {
                 let mut c = match self.clip(ctx).cloned() {
@@ -400,9 +741,51 @@ impl EditView {
     }
 
     pub(super) fn audio_key(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+        if let Some(mut menu) = self.au.menu.take() {
+            let o = menu.key(k);
+            self.audio_menu_out(menu, o, ctx, out);
+            return true;
+        }
         let Some(clip) = self.clip(ctx).cloned() else {
             return false;
         };
+        if self.audio_sel_key(k, &clip, ctx, out) {
+            return true;
+        }
+        // Ctrl+V: the copied audio at the play position on this track.
+        if k.ctrl && !k.alt && k.ch().map(|c| c.to_ascii_lowercase()) == Some('v') {
+            let to = self.track(ctx).map(|t| t.id);
+            let ops = super::clipmenu::paste_ops(ctx.status.beat, to);
+            if ops.is_empty() {
+                out.push(Action::Say("nothing copied yet".into()));
+            } else {
+                out.push(Action::Op(Op::Batch { ops }));
+            }
+            return true;
+        }
+        // The arrows nudge the clip: the grid; Shift 10 ms; Alt+Shift 1 ms.
+        if matches!(k.key, Some(Key::Left) | Some(Key::Right)) && !k.ctrl && (!k.alt || k.shift) {
+            let step = if k.shift {
+                let ms = if k.alt { 1.0 } else { 10.0 };
+                let s0 = ctx.tm.beat_to_sample(clip.start);
+                ctx.tm.sample_to_beat(s0 + ms * ctx.tm.rate / 1000.0) - clip.start
+            } else {
+                self.grid(ctx)
+            };
+            let d = if k.key == Some(Key::Left) {
+                -step.min(clip.start)
+            } else {
+                step
+            };
+            if d.abs() > 1e-12 {
+                out.push(Action::Op(Op::MoveClips {
+                    ids: vec![clip.id],
+                    beats: d,
+                    tracks: 0,
+                }));
+            }
+            return true;
+        }
         if k.ctrl || k.alt {
             return false;
         }
@@ -432,7 +815,15 @@ impl EditView {
         }
         match ch {
             Some('s') => {
-                self.split_at(&clip, ctx.status.beat, ctx, out);
+                // At the mouse when it is over the clip, else the playhead.
+                let at = self
+                    .hover
+                    .filter(|(x, y)| self.geo.roll.contains(*x, *y))
+                    .map(|(x, _)| self.snapped(ctx, self.beat_at(x)))
+                    .filter(|b| *b > clip.start && *b < clip_end(&clip, ctx.tm))
+                    .unwrap_or(ctx.status.beat);
+                let at = super::clipmenu::zero_beat(clip.id, at, ctx);
+                self.split_at(&clip, at, ctx, out);
                 true
             }
             Some('0') => {
@@ -558,12 +949,42 @@ impl EditView {
                 c.rrect_stroke(r, 2.0, Rgb::BLACK, 0.6, 1.0);
             }
         }
-        for x in [xs, xe] {
+        // The selected range: lit, with its length on top.
+        if let Some(sel) = self.shown_sel(clip) {
+            let xa = self.x_of_frame(ctx, clip, sel.f0 as f64).max(roll.x);
+            let xb = self.x_of_frame(ctx, clip, sel.f1 as f64).min(roll.right());
+            if xb > xa {
+                let r = R::new(xa, roll.y + 1.0, xb - xa, roll.h - 1.0);
+                c.rect(r, pal.accent, if pal.light { 0.18 } else { 0.2 });
+                fast_rect(c, R::new(xa, r.y, 1.0, r.h), pal.accent, 0.95);
+                fast_rect(c, R::new(xb - 1.0, r.y, 1.0, r.h), pal.accent, 0.95);
+                let secs = sel.len() as f64 / ctx.tm.rate;
+                let t = format!("{secs:.3} s");
+                let tw = c.text_width(Face::Sans, 10.0, &t, 0.0);
+                if tw + 14.0 < r.w {
+                    let lr = R::new(xa + 6.0, roll.bottom() - 22.0, tw + 10.0, 16.0);
+                    c.rrect(lr, 3.0, Rgb::BLACK, 0.6);
+                    c.text(
+                        Face::Sans,
+                        10.0,
+                        lr.x + 5.0,
+                        lr.y + 2.0,
+                        Align::Left,
+                        Rgb::WHITE,
+                        1.0,
+                        &t,
+                    );
+                }
+            }
+        }
+        for (k, x) in [xs, xe].into_iter().enumerate() {
+            let hot = self.au.hot == Some(k == 0);
             if let Some(r) = cut(R::new(x - 1.5, roll.y, 3.0, roll.h), roll) {
-                fast_rect(c, r, tcol, 1.0);
+                fast_rect(c, r, if hot { pal.accent } else { tcol }, 1.0);
                 let gy = roll.cy();
-                if let Some(g) = cut(R::new(x - 3.5, gy - 14.0, 7.0, 28.0), roll) {
-                    c.rrect(g, 2.0, tcol, 1.0);
+                let gw = if hot { 9.0 } else { 7.0 };
+                if let Some(g) = cut(R::new(x - gw * 0.5, gy - 14.0, gw, 28.0), roll) {
+                    c.rrect(g, 2.0, if hot { pal.accent } else { tcol }, 1.0);
                     for k in 0..3 {
                         fast_rect(
                             c,
@@ -600,6 +1021,16 @@ impl EditView {
         let chans = p.channels.min(2);
         let ch_h = (roll.h - 16.0) / chans as f32;
         let g = db_to_gain(gain);
+        let vz = self.au.vz();
+        // A looped clip plays its source again: inside the clip, frame f
+        // shows source frame (f + phase) % len.
+        let lp = crate::audioedit::audio_loop(clip);
+        let pos = |f: f64| -> f64 {
+            match lp {
+                Some((l, ph)) if f >= 0.0 && f < frames as f64 => (f + ph as f64) % l as f64,
+                _ => f,
+            }
+        };
         let x_file0 = self.x_of_frame(ctx, clip, -src).max(roll.x);
         let x_file1 = self.x_of_frame(ctx, clip, file_len - src).min(roll.right());
         if x_file1 <= x_file0 {
@@ -613,15 +1044,61 @@ impl EditView {
             .abs()
             .max(1e-9);
         let fine = fpp * (dx as f64) < step;
+        let (x_file0, x_file1) = match lp {
+            // A loop has no file outside it worth showing.
+            Some(_) => (
+                self.x_of_frame(ctx, clip, 0.0).max(roll.x),
+                self.x_of_frame(ctx, clip, frames as f64).min(roll.right()),
+            ),
+            None => (x_file0, x_file1),
+        };
         for (ch, data) in p.data.iter().enumerate().take(chans) {
             let cy = roll.y + 8.0 + ch_h * (ch as f32 + 0.5);
-            let amp = ch_h * 0.48;
+            let amp = ch_h * 0.48 * vz;
+            let half = ch_h * 0.5 - 1.0;
             fast_rect(
                 c,
                 R::new(x_file0, cy, x_file1 - x_file0, 1.0),
                 pal.edge,
                 0.6,
             );
+            // dB lines (of the file, before the clip gain), labelled at
+            // the left when there is room.
+            for db in DB_LINES {
+                let a = db_to_gain(db) * amp;
+                if a > half - 2.0 || a < 6.0 {
+                    continue;
+                }
+                for yy in [cy - a, cy + a] {
+                    fast_rect(c, R::new(roll.x, yy.round(), roll.w, 1.0), pal.edge, 0.3);
+                }
+                if ch_h > 90.0 {
+                    c.text(
+                        Face::Sans,
+                        8.5,
+                        roll.x + 4.0,
+                        (cy - a - 11.0).round(),
+                        Align::Left,
+                        pal.label,
+                        0.8,
+                        &format!("{db:.0}"),
+                    );
+                }
+            }
+            if chans == 2 && ch_h > 60.0 {
+                let lr = if ch == 0 { "L" } else { "R" };
+                c.text(
+                    Face::Sans,
+                    9.0,
+                    roll.right() - 12.0,
+                    cy - half + 2.0,
+                    Align::Left,
+                    pal.label,
+                    0.9,
+                    lr,
+                );
+            }
+            let mut marks: Vec<f32> = Vec::new();
             // Segments: 0 before the clip, 1 in it, 2 after it.
             let mut segs: [Vec<(f32, f32, f32)>; 3] = [Vec::new(), Vec::new(), Vec::new()];
             let mut last_seg = usize::MAX;
@@ -631,13 +1108,15 @@ impl EditView {
                 let xm = (x + xe) * 0.5;
                 let (lo, hi, mid) = if fine {
                     let f = self.frame_at(ctx, clip, xm);
-                    let (lo, hi) = super::peaks::at(p, Some(ch), src + f);
+                    let (lo, hi) = super::peaks::at(p, Some(ch), src + pos(f));
                     (lo, hi, f)
                 } else {
                     let f0 = self.frame_at(ctx, clip, x);
                     let f1 = self.frame_at(ctx, clip, xe);
-                    let i0 = ((src + f0) / step).floor().max(0.0) as usize;
-                    let i1 = (((src + f1) / step).ceil() as usize).clamp(i0 + 1, n);
+                    let p0 = pos(f0);
+                    let p1 = p0 + (f1 - f0).max(0.0);
+                    let i0 = ((src + p0) / step).floor().max(0.0) as usize;
+                    let i1 = (((src + p1) / step).ceil() as usize).clamp(i0 + 1, n);
                     if i0 >= n {
                         break;
                     }
@@ -666,8 +1145,11 @@ impl EditView {
                         k *= (left / fo as f64) as f32;
                     }
                 }
-                let top = cy - (hi * k).clamp(0.0, 1.0) * amp - 0.5;
-                let bot = cy - (lo * k).clamp(-1.0, 0.0) * amp + 0.5;
+                if (hi >= 0.995 || lo <= -0.995) && marks.last().is_none_or(|m| xm - m >= 2.0) {
+                    marks.push(xm);
+                }
+                let top = (cy - (hi * k).clamp(0.0, 1.0) * amp - 0.5).max(cy - half);
+                let bot = (cy - (lo * k).clamp(-1.0, 0.0) * amp + 0.5).min(cy + half);
                 // The segments meet: a point on the border is in both.
                 if seg != last_seg && last_seg != usize::MAX {
                     if let Some(&p) = segs[last_seg].last() {
@@ -689,6 +1171,16 @@ impl EditView {
                 };
                 w::envelope(c, s, col, a, e);
             }
+            // Full scale in the file: red marks at the channel's edges.
+            for mx in marks {
+                fast_rect(c, R::new(mx - 0.5, cy - half, 1.5, 4.0), pal.warn, 0.95);
+                fast_rect(
+                    c,
+                    R::new(mx - 0.5, cy + half - 4.0, 1.5, 4.0),
+                    pal.warn,
+                    0.95,
+                );
+            }
         }
     }
 }
@@ -697,4 +1189,27 @@ fn set_gain(c: &mut Clip, db: f32) {
     if let ClipData::Audio { gain_db, .. } = &mut c.data {
         *gain_db = db;
     }
+}
+
+/// The clip menu's rows without those Edit has no place for (rename,
+/// comp lanes, export, open in Edit).
+fn keep_rows(rows: Vec<Row<ClipAct>>) -> Vec<Row<ClipAct>> {
+    rows.into_iter()
+        .filter_map(|r| match r {
+            Row::Item {
+                act: Some(ref a), ..
+            } if matches!(
+                a,
+                ClipAct::Rename | ClipAct::CompLanes | ClipAct::Export | ClipAct::Edit
+            ) =>
+            {
+                None
+            }
+            Row::Sub { label, rows } => Some(Row::Sub {
+                label,
+                rows: keep_rows(rows),
+            }),
+            r => Some(r),
+        })
+        .collect()
 }

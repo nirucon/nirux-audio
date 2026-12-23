@@ -135,6 +135,11 @@ pub enum ClipData {
         /// (equal power), 2 fast, 3 slow.
         #[serde(default, skip_serializing_if = "is_zero_u8")]
         fade_curve: u8,
+        /// A looped clip: (source length in frames, phase). Clip frame
+        /// `f` plays source frame `src + (f + phase) % len`, so the clip
+        /// repeats its source without copies (`audioedit::segments`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        looped: Option<(u64, u64)>,
     },
 }
 

@@ -231,6 +231,7 @@ mod tests {
                 fade_out: 0,
                 gain_db: 0.0,
                 fade_curve: 0,
+                looped: None,
             },
             color: None,
             comp: Vec::new(),

@@ -103,6 +103,24 @@ enum Drag {
         beats: f64,
         tracks: i32,
         moved: bool,
+        /// Alt: a copy lands there (a click without a move splits at
+        /// `at`).
+        copy: bool,
+        at: f64,
+    },
+    /// A selection inside an audio clip (Ctrl+drag): frames from its
+    /// start.
+    Range {
+        clip: u32,
+        f0: u64,
+        f1: u64,
+    },
+    /// The contents of an audio clip slipped inside it (Ctrl+Alt+drag):
+    /// where the drag began and the frames moved.
+    Slip {
+        clip: u32,
+        x0: f32,
+        d: i64,
     },
     Trim {
         clip: u32,
@@ -398,7 +416,10 @@ pub struct RecordView {
     meters: RefCell<HashMap<u32, MeterHold>>,
     /// The playhead left the picture: the next draw pages.
     follow: Cell<bool>,
-    clipboard: Vec<(u32, Clip)>,
+    /// A selection inside an audio clip (Ctrl+drag).
+    sel: Option<super::clipmenu::Sel>,
+    /// The clip edge under the mouse (clip, left edge): drawn lit.
+    edge_hot: Option<(u32, bool)>,
     last_r: Cell<R>,
     ruler_time: bool,
     /// Tracks whose clips show their takes as lanes to comp from.
@@ -661,6 +682,47 @@ pub fn trim_clip(c: &Clip, left: bool, beat: f64, tm: &TempoMap) -> Option<Clip>
     Some(n)
 }
 
+/// A small loop: a ring with an arrowhead (a clip's loop handle).
+fn loop_glyph(c: &mut Canvas, hx: f32, top: f32, ink: Rgb, a: f32) {
+    let lr = R::new(hx - 5.0, top + 4.0, 10.0, 7.0);
+    c.rrect_stroke(lr, 3.0, ink, a, 1.2);
+    c.polygon(
+        &[
+            (lr.right() - 3.0, lr.y - 2.0),
+            (lr.right() + 1.0, lr.y),
+            (lr.right() - 3.0, lr.y + 2.0),
+        ],
+        ink,
+        a,
+    );
+}
+
+/// Copies of clips `ids` moved by `beats` and `tracks` places (to a track
+/// of the same kind; else they stay on their own): Alt+drag.
+fn copy_ops(ctx: &Ctx, ids: &[u32], beats: f64, tracks: i32) -> Vec<Op> {
+    let p = ctx.project;
+    let mut ops = Vec::new();
+    for (ti, t) in p.tracks.iter().enumerate() {
+        let to = ti as i32 + tracks;
+        let dest = (to >= 0)
+            .then(|| p.tracks.get(to as usize))
+            .flatten()
+            .filter(|d| d.kind == t.kind)
+            .map(|d| d.id)
+            .unwrap_or(t.id);
+        for c in t.clips.iter().filter(|c| ids.contains(&c.id)) {
+            let mut n = (**c).clone();
+            n.id = 0;
+            n.start = (n.start + beats).max(0.0);
+            ops.push(Op::AddClip {
+                track: dest,
+                clip: n,
+            });
+        }
+    }
+    ops
+}
+
 /// The plugin line of a track header.
 #[derive(Clone, Copy)]
 struct Chips {
@@ -695,7 +757,8 @@ impl RecordView {
             rename: None,
             meters: RefCell::new(HashMap::new()),
             follow: Cell::new(false),
-            clipboard: Vec::new(),
+            sel: None,
+            edge_hot: None,
             last_r: Cell::new(R::default()),
             ruler_time: false,
             tempo_hot: THit::Empty,
@@ -851,6 +914,7 @@ impl RecordView {
                         fade_out: 0,
                         gain_db: 0.0,
                         fade_curve: 0,
+                        looped: None,
                     },
                 }
             } else if rec.midi_tracks.contains(&t.id) {
@@ -918,6 +982,127 @@ impl RecordView {
         let x0 = self.x_of(g, c.start);
         let x1 = self.x_of(g, clip_end(c, tm));
         R::new(x0, row.y + 1.0, (x1 - x0).max(2.0), row.h - 2.0)
+    }
+
+    /// Keys on the selection inside an audio clip: Delete closes the gap,
+    /// Shift+Delete leaves silence, Ctrl+C/X copy or cut it, S splits at
+    /// its edges, Escape drops it.
+    fn sel_key(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+        use super::clipmenu::{act, ClipAct, Local};
+        use crate::audioedit::RangeEdit;
+        let Some(s) = self.sel else {
+            return false;
+        };
+        if ctx.project.find_clip(s.clip).is_none() {
+            self.sel = None;
+            return false;
+        }
+        let ch = k.ch().map(|c| c.to_ascii_lowercase());
+        let a = match (k.key, ch) {
+            (Some(Key::Escape), _) => {
+                self.sel = None;
+                return true;
+            }
+            (Some(Key::Delete), _) | (Some(Key::Backspace), _) if !k.ctrl && !k.alt => {
+                ClipAct::Range(
+                    s,
+                    if k.shift {
+                        RangeEdit::Silence
+                    } else {
+                        RangeEdit::Delete
+                    },
+                )
+            }
+            (_, Some('c')) if k.ctrl && !k.shift && !k.alt => ClipAct::RangeCopy(s, false),
+            (_, Some('x')) if k.ctrl && !k.shift && !k.alt => ClipAct::RangeCopy(s, true),
+            (_, Some('s')) if !k.ctrl && !k.alt && !k.shift => ClipAct::Range(s, RangeEdit::Split),
+            _ => return false,
+        };
+        if act(&a, s.clip, ctx, out) == Local::ClearSel {
+            self.sel = None;
+        }
+        true
+    }
+
+    /// S over a clip: split it at the mouse (snapped; at a zero crossing
+    /// when that is on). False when the mouse is on no clip.
+    fn split_at_mouse(&mut self, g: &Geo, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+        let Some((x, y)) = self.hover else {
+            return false;
+        };
+        let Some((_, clip, _)) = self.clip_at(g, x, y, ctx) else {
+            return false;
+        };
+        let b = snap(self.beat_of(g, x), ctx, ctx.project.free_time());
+        if b <= clip.start || b >= clip_end(clip, ctx.tm) {
+            return false;
+        }
+        let at = super::clipmenu::zero_beat(clip.id, b, ctx);
+        out.push(Action::Op(Op::SplitClips {
+            ids: vec![clip.id],
+            at,
+        }));
+        out.push(Action::Say("split at the mouse".into()));
+        true
+    }
+
+    /// The selection inside an audio clip on this row (Ctrl+drag): lit,
+    /// with its length.
+    fn draw_range(&self, c: &mut Canvas, g: &Geo, row: &Row, t: &Track, tl: R, ctx: &Ctx) {
+        let s = match self.drag {
+            Some(Drag::Range { clip, f0, f1 }) => super::clipmenu::Sel::new(clip, f0, f1),
+            _ => match self.sel {
+                Some(s) => s,
+                None => return,
+            },
+        };
+        let Some(clip) = t.clip(s.clip) else {
+            return;
+        };
+        let cr = self.clip_rect(g, row, clip, ctx.tm);
+        let xa = self.x_of(g, crate::audioedit::beat_at(clip, s.f0, ctx.tm));
+        let xb = self.x_of(g, crate::audioedit::beat_at(clip, s.f1, ctx.tm));
+        let (xa, xb) = (xa.max(tl.x).max(cr.x), xb.min(tl.right()).min(cr.right()));
+        if xb <= xa {
+            return;
+        }
+        let pal = ctx.pal;
+        let r = R::new(xa, cr.y + 15.0, (xb - xa).max(1.0), cr.h - 15.0);
+        c.rect(r, pal.accent, if pal.light { 0.22 } else { 0.28 });
+        c.rect(R::new(xa, r.y, 1.0, r.h), pal.accent, 0.95);
+        c.rect(R::new(xb - 1.0, r.y, 1.0, r.h), pal.accent, 0.95);
+        if r.w > 44.0 {
+            let secs = s.len() as f64 / ctx.project.sample_rate.max(1) as f64;
+            let text = format!("{secs:.2} s");
+            let tw = c.text_width(Face::Mono, 7.5, &text, 0.0);
+            let lr = R::new(r.x + 3.0, r.bottom() - 13.0, tw + 8.0, 11.0);
+            if lr.right() < r.right() {
+                c.rrect(lr, 2.0, Rgb::BLACK, 0.6);
+                c.text(
+                    Face::Mono,
+                    7.5,
+                    lr.x + 4.0,
+                    lr.y + 1.5,
+                    Align::Left,
+                    Rgb::WHITE,
+                    0.95,
+                    &text,
+                );
+            }
+        }
+    }
+
+    /// The x of frame `f` of `clip` drawn in `cr`.
+    fn x_of_clip_frame(&self, cr: R, clip: &Clip, f: u64, ctx: &Ctx) -> f32 {
+        let b = crate::audioedit::beat_at(clip, f, ctx.tm);
+        cr.x + ((b - clip.start) * self.ppb as f64) as f32
+    }
+
+    /// The length of an audio clip's file (frames), from its overview.
+    fn file_len(&self, c: &Clip, ctx: &Ctx) -> Option<u64> {
+        let tk = c.audio()?;
+        let p = self.peaks.borrow_mut().get(ctx.dir, &tk.file)?;
+        Some(p.data.first().map(|d| d.len()).unwrap_or(0) as u64 * p.step)
     }
 
     fn track_row<'a>(&self, g: &'a Geo, ti: usize) -> Option<&'a Row> {
@@ -1952,7 +2137,7 @@ impl RecordView {
             Rgb::WHITE
         };
         let takes = clip.takes();
-        let badge_w = if takes > 1 { 34.0 } else { 0.0 };
+        let badge_w = if takes > 1 { 52.0 } else { 0.0 };
         if vr.w > 14.0 {
             let nm = if clip.name.is_empty() {
                 w::track_name(t)
@@ -1971,7 +2156,7 @@ impl RecordView {
                 &nm,
             );
         }
-        if takes > 1 && cr.right() <= tl.right() && cr.w > 40.0 {
+        if takes > 1 && cr.right() <= tl.right() && cr.w > 58.0 {
             let br = self.badge_rect(cr);
             c.rrect(br, 2.0, Rgb::BLACK, 0.45);
             c.text(
@@ -2085,21 +2270,8 @@ impl RecordView {
                 // The loop handle: the top right corner (drag it to
                 // repeat the clip).
                 if vr.w > 24.0 && cr.right() <= vx1 + 0.5 {
-                    let hx = cr.right() - 9.0;
-                    let looped = clip.loop_len().is_some();
-                    // A small loop: a ring with an arrowhead.
-                    let a = if looped { 1.0 } else { 0.55 };
-                    let lr = R::new(hx - 5.0, vr.y + 4.0, 10.0, 7.0);
-                    c.rrect_stroke(lr, 3.0, ink, a, 1.2);
-                    c.polygon(
-                        &[
-                            (lr.right() - 3.0, lr.y - 2.0),
-                            (lr.right() + 1.0, lr.y),
-                            (lr.right() - 3.0, lr.y + 2.0),
-                        ],
-                        ink,
-                        a,
-                    );
+                    let a = if clip.loop_len().is_some() { 1.0 } else { 0.55 };
+                    loop_glyph(c, cr.right() - 9.0, vr.y, ink, a);
                 }
             }
             ClipData::Audio {
@@ -2149,7 +2321,16 @@ impl RecordView {
                     let b_start = ctx.tm.sample_to_beat(s0);
                     let fpp = ctx.tm.samples_per_beat(clip.start) / self.ppb as f64;
                     let fine = fpp * (dx as f64) < p.step as f64;
+                    // A looped clip draws its source again in every repeat.
+                    let lp = crate::audioedit::audio_loop(clip);
+                    let map = |f: f64| -> f64 {
+                        match lp {
+                            Some((l, ph)) => (f + ph as f64) % l as f64,
+                            None => f,
+                        }
+                    };
                     let mut cols = Vec::new();
+                    let mut hot: Vec<f32> = Vec::new();
                     let mut x = vx0 + 1.0;
                     while x < vx1 - 1.0 {
                         let xm = x + dx * 0.5;
@@ -2159,7 +2340,7 @@ impl RecordView {
                             if f >= *frames as f64 {
                                 break;
                             }
-                            peaks::at(&p, None, tk.src as f64 + f.max(0.0))
+                            peaks::at(&p, None, tk.src as f64 + map(f.max(0.0)))
                         } else {
                             let a = b_start + ((x - cr.x) / self.ppb) as f64;
                             let b = a + (dx / self.ppb) as f64;
@@ -2168,8 +2349,18 @@ impl RecordView {
                             if fa >= *frames {
                                 break;
                             }
-                            peaks::span(&p, tk.src + fa, tk.src + fb.max(fa + 1))
+                            let sa = map(fa as f64) as u64;
+                            let mut sb = sa + fb.saturating_sub(fa).max(1);
+                            if let Some((l, _)) = lp {
+                                sb = sb.min(l).max(sa + 1);
+                            }
+                            peaks::span(&p, tk.src + sa, tk.src + sb)
                         };
+                        // Full scale in the file: a red mark (clipped).
+                        if (hi >= 0.995 || lo <= -0.995) && hot.last().is_none_or(|h| xm - h >= 2.0)
+                        {
+                            hot.push(xm);
+                        }
                         cols.push((
                             xm,
                             mid - hi.max(0.0) * amp - 0.5,
@@ -2178,6 +2369,30 @@ impl RecordView {
                         x += dx;
                     }
                     w::envelope(c, &cols, fg, 0.7 * fg_a, 0.85 * fg_a);
+                    for hx in hot {
+                        c.rect(R::new(hx - 0.5, inner.y, 1.5, 3.0), pal.warn, 0.95);
+                        c.rect(
+                            R::new(hx - 0.5, inner.bottom() - 3.0, 1.5, 3.0),
+                            pal.warn,
+                            0.95,
+                        );
+                    }
+                    // Where each repeat of a loop begins.
+                    if let Some((l, ph)) = lp {
+                        let mut f = l - ph;
+                        let mut k = 0;
+                        while f < *frames && k < 4096 {
+                            let xb = self.x_of_clip_frame(cr, clip, f, ctx).round();
+                            if xb > vx1 {
+                                break;
+                            }
+                            if xb > vx0 {
+                                c.rect(R::new(xb, vr.y + 15.0, 1.0, vr.h - 15.0), ink, 0.35);
+                            }
+                            f += l;
+                            k += 1;
+                        }
+                    }
                 } else {
                     c.rect(R::new(vx0, mid, vx1 - vx0, 1.0), ink, 0.4);
                 }
@@ -2215,6 +2430,24 @@ impl RecordView {
                         0.9,
                         &text,
                     );
+                }
+                // The loop handle (drag it to loop the audio).
+                if vr.w > 24.0 && cr.right() <= vx1 + 0.5 && clip.comp.is_empty() && !ghost {
+                    let a = if crate::audioedit::repeats(clip) {
+                        1.0
+                    } else {
+                        0.55
+                    };
+                    loop_glyph(c, cr.right() - 9.0, vr.y, ink, a);
+                }
+            }
+        }
+        // The edge under the mouse: trim it.
+        if let (Some((id, left)), false) = (self.edge_hot, ghost) {
+            if id == clip.id {
+                let ex = if left { cr.x } else { cr.right() - 3.0 };
+                if ex >= vx0 - 1.0 && ex <= vx1 {
+                    c.rect(R::new(ex, vr.y + 15.0, 3.0, vr.h - 16.0), pal.accent, 0.9);
                 }
             }
         }
@@ -2358,8 +2591,9 @@ impl RecordView {
         }
     }
 
+    /// The take badge (left of the loop corner).
     fn badge_rect(&self, cr: R) -> R {
-        R::new(cr.right() - 34.0, cr.y + 1.0, 32.0, 11.0)
+        R::new(cr.right() - 52.0, cr.y + 1.0, 32.0, 11.0)
     }
 
     fn gain_y(&self, cr: R, db: f32) -> f32 {
@@ -2719,8 +2953,17 @@ impl RecordView {
                     );
                     for clip in &t.clips {
                         let cr = self.clip_rect(&g, row, clip, ctx.tm);
+                        // A slip in progress: the contents where they go.
+                        if let Some(Drag::Slip { clip: id, d, .. }) = self.drag {
+                            if id == clip.id {
+                                let n = crate::audioedit::slip(clip, d, self.file_len(clip, ctx));
+                                self.draw_clip(c, cr, &n, &t, tl, ctx, false);
+                                continue;
+                            }
+                        }
                         self.draw_clip(c, cr, clip, &t, tl, ctx, false);
                     }
+                    self.draw_range(c, &g, row, &t, tl, ctx);
                     self.draw_header(c, &g, row, &t, ctx);
                 }
                 RowKind::Lane(ti, li) => {
@@ -3194,6 +3437,19 @@ impl RecordView {
                     }
                 }
                 self.hover = Some((m.x, m.y));
+                let edge = if self.drag.is_none() {
+                    self.clip_at(&g, m.x, m.y, ctx).and_then(|(_, clip, cr)| {
+                        let left = m.x - cr.x < 6.0;
+                        (m.y > cr.y + 13.0 && (left || cr.right() - m.x < 6.0))
+                            .then_some((clip.id, left))
+                    })
+                } else {
+                    self.edge_hot
+                };
+                if edge != self.edge_hot {
+                    self.edge_hot = edge;
+                    out.push(Action::Redraw);
+                }
                 let hot = if self.drag.is_none() {
                     tempo_lane::hit(g.tempo, &self.tl(&g), &ctx.project.time, ctx.tm, m.x, m.y)
                 } else {
@@ -3267,6 +3523,10 @@ impl RecordView {
             }
             return true;
         }
+        if self.sel_key(k, ctx, out) {
+            out.push(Action::Redraw);
+            return true;
+        }
         let r = self.last_r.get();
         let g = self.geo(r, ctx);
         let sel = ctx.ui.clips.clone();
@@ -3278,18 +3538,35 @@ impl RecordView {
             }
             (Some(Key::Escape), _) if !sel.is_empty() => out.push(Action::SelectClips(Vec::new())),
             (Some(Key::Left), _) | (Some(Key::Right), _)
-                if !sel.is_empty() && !k.alt && !k.ctrl =>
+                if !sel.is_empty() && !k.ctrl && (!k.alt || k.shift) =>
             {
-                let step = if ctx.project.free_time() {
+                // The grid; Shift: 10 ms; Alt+Shift: 1 ms.
+                let first = ctx
+                    .project
+                    .tracks
+                    .iter()
+                    .flat_map(|t| t.clips.iter())
+                    .filter(|c| sel.contains(&c.id))
+                    .map(|c| c.start)
+                    .fold(f64::MAX, f64::min);
+                let step = if k.shift {
+                    let ms = if k.alt { 1.0 } else { 10.0 };
+                    let b = if first == f64::MAX { 0.0 } else { first };
+                    let s0 = ctx.tm.beat_to_sample(b);
+                    ctx.tm.sample_to_beat(s0 + ms * ctx.tm.rate / 1000.0) - b
+                } else if ctx.project.free_time() {
                     1.0
                 } else {
                     ctx.ui.grid.max(1.0 / 64.0)
                 };
                 let d = if k.key == Some(Key::Left) {
-                    -step
+                    -step.min(if first == f64::MAX { step } else { first })
                 } else {
                     step
                 };
+                if d.abs() < 1e-12 {
+                    return true;
+                }
                 out.push(Action::Op(Op::MoveClips {
                     ids: sel,
                     beats: d,
@@ -3309,6 +3586,7 @@ impl RecordView {
                 };
                 out.push(Action::SelectTrack(Some(ctx.project.tracks[i].id)));
             }
+            (_, Some('s')) if plain && !k.shift && self.split_at_mouse(&g, ctx, out) => {}
             (_, Some('s')) if plain && !k.shift => {
                 let at = ctx.status.beat;
                 let ids: Vec<u32> = if sel.is_empty() {
@@ -3348,7 +3626,7 @@ impl RecordView {
                 out.push(Action::SelectClips(all));
             }
             (_, Some('c')) | (_, Some('x')) if k.ctrl && !k.shift && !sel.is_empty() => {
-                self.clipboard = ctx
+                let clips: Vec<(u32, Clip)> = ctx
                     .project
                     .tracks
                     .iter()
@@ -3359,37 +3637,16 @@ impl RecordView {
                             .map(move |c| (t.id, (**c).clone()))
                     })
                     .collect();
+                let n = clips.len();
+                super::clipmenu::set_clipboard(clips);
                 if k.ch().is_some_and(|c| c.eq_ignore_ascii_case(&'x')) {
                     out.push(Action::Op(Op::RemoveClips { ids: sel }));
                     out.push(Action::SelectClips(Vec::new()));
                 }
-                out.push(Action::Say(format!(
-                    "{} clip(s) copied",
-                    self.clipboard.len()
-                )));
+                out.push(Action::Say(format!("{n} clip(s) copied")));
             }
-            (_, Some('v')) if k.ctrl && !self.clipboard.is_empty() => {
-                let first = self
-                    .clipboard
-                    .iter()
-                    .map(|(_, c)| c.start)
-                    .fold(f64::MAX, f64::min);
-                let at = ctx.status.beat;
-                let to = ctx.ui.track;
-                let ops: Vec<Op> = self
-                    .clipboard
-                    .iter()
-                    .map(|(t, c)| {
-                        let mut c = c.clone();
-                        c.start = c.start - first + at;
-                        // One source track pastes onto the selected track.
-                        let track = match to {
-                            Some(sel_t) if self.clipboard.iter().all(|(x, _)| x == t) => sel_t,
-                            _ => *t,
-                        };
-                        Op::AddClip { track, clip: c }
-                    })
-                    .collect();
+            (_, Some('v')) if k.ctrl && !super::clipmenu::clipboard().is_empty() => {
+                let ops = super::clipmenu::paste_ops(ctx.status.beat, ctx.ui.track);
                 out.push(Action::Op(Op::Batch { ops }));
             }
             (Some(Key::Insert), _) if k.ctrl && !k.alt => {
@@ -3558,7 +3815,24 @@ impl RecordView {
                 "Alt+drag a track header",
                 "A copy of the track where it lands",
             ),
-            ("Left / Right", "Move the selected clips"),
+            (
+                "Left / Right",
+                "Nudge the selected clips (Shift: 10 ms, Alt+Shift: 1 ms)",
+            ),
+            (
+                "Alt+drag a clip",
+                "A copy where it lands (Alt+click: split there)",
+            ),
+            (
+                "Ctrl+drag in audio",
+                "Select a range: Delete, Ctrl+C/X, S, right-click",
+            ),
+            ("Ctrl+Alt+drag in audio", "Slip the audio inside the clip"),
+            (
+                "Drag a clip's loop corner",
+                "Loop it (audio too: no copies)",
+            ),
+            ("S over a clip", "Split at the mouse (on a zero crossing)"),
             ("Ctrl+Insert", "Insert bars (the loop's length, or one bar)"),
             (
                 "Ctrl+Delete",
@@ -3886,8 +4160,17 @@ impl RecordView {
         self.track_menu.as_ref().map(|m| m.at)
     }
 
-    /// The clip menu for `clip` at (x, y).
-    fn open_clip_menu(&mut self, clip: &Clip, x: f32, y: f32, ctx: &Ctx, out: &mut Vec<Action>) {
+    /// The clip menu opened at beat `here` (SPLIT HERE); a selection in
+    /// the clip puts its rows first.
+    fn open_clip_menu_at(
+        &mut self,
+        clip: &Clip,
+        x: f32,
+        y: f32,
+        here: Option<f64>,
+        ctx: &Ctx,
+        out: &mut Vec<Action>,
+    ) {
         self.menu = None;
         self.track_menu = None;
         // The rows see the selection as it will be after this click.
@@ -3896,7 +4179,7 @@ impl RecordView {
             ui.clips = vec![clip.id];
         }
         let c2 = Ctx { ui: &ui, ..*ctx };
-        let rows = super::clipmenu::rows(clip, &c2);
+        let rows = super::clipmenu::rows_at(clip, &c2, here, self.sel);
         self.clip_menu = Some((
             clip.id,
             super::menu::Menu::open(rows, x + 2.0, y + 2.0, self.last_r.get()),
@@ -3974,6 +4257,7 @@ impl RecordView {
                 }
             }
             Local::Color(ids, ci) => Self::apply_color(&ColorOf::Clips(ids), ci, ctx, out),
+            Local::ClearSel => self.sel = None,
         }
         out.push(Action::Redraw);
     }
@@ -4141,6 +4425,24 @@ impl RecordView {
                 }
             }
             self.rename = None;
+            out.push(Action::Redraw);
+        }
+        // A right click outside an open menu closes it and opens the menu
+        // of what is under the mouse (as desktop menus do).
+        let reopen = button == 3
+            && (self
+                .track_menu
+                .as_ref()
+                .is_some_and(|m| !m.at.contains(x, y))
+                || self
+                    .clip_menu
+                    .as_ref()
+                    .is_some_and(|(_, m)| !m.contains(x, y))
+                || self.menu.as_ref().is_some_and(|m| !m.at.contains(x, y)));
+        if reopen {
+            self.track_menu = None;
+            self.clip_menu = None;
+            self.menu = None;
             out.push(Action::Redraw);
         }
         // The track menu.
@@ -4538,12 +4840,41 @@ impl RecordView {
                     return true;
                 }
                 if button == 3 {
-                    // The clip menu (the selection when the clip is in it).
+                    // The clip menu (the selection when the clip is in
+                    // it), anywhere on the clip.
                     if !ctx.ui.clips.contains(&clip.id) {
                         out.push(Action::SelectClips(vec![clip.id]));
                     }
-                    self.open_clip_menu(clip, x, y, ctx, out);
+                    let here = snap(self.beat_of(g, x), ctx, free);
+                    self.open_clip_menu_at(clip, x, y, Some(here), ctx, out);
                     return true;
+                }
+                if button == 1 && !clip.is_midi() && m.mods.ctrl && y > cr.y + 15.0 {
+                    let f =
+                        crate::audioedit::frame_at(clip, self.beat_of(g, x), ctx.tm).max(0) as u64;
+                    if m.mods.alt {
+                        // Ctrl+Alt+drag: slip the contents inside the clip.
+                        self.drag = Some(Drag::Slip {
+                            clip: clip.id,
+                            x0: x,
+                            d: 0,
+                        });
+                    } else {
+                        // Ctrl+drag: select a range of the audio.
+                        self.drag = Some(Drag::Range {
+                            clip: clip.id,
+                            f0: f,
+                            f1: f,
+                        });
+                    }
+                    if !ctx.ui.clips.contains(&clip.id) {
+                        out.push(Action::SelectClips(vec![clip.id]));
+                    }
+                    return true;
+                }
+                if button == 1 && self.sel.is_some() {
+                    self.sel = None;
+                    out.push(Action::Redraw);
                 }
                 // Take badge.
                 if clip.takes() > 1 && self.badge_rect(cr).contains(x, y) {
@@ -4628,7 +4959,11 @@ impl RecordView {
                         return true;
                     }
                 }
-                if clip.is_midi() && y <= cr.y + 14.0 && cr.right() - x < 16.0 && x <= cr.right() {
+                if y <= cr.y + 14.0
+                    && cr.right() - x < 16.0
+                    && x <= cr.right()
+                    && clip.comp.is_empty()
+                {
                     self.drag = Some(Drag::Repeat {
                         clip: clip.id,
                         beat: clip_end(clip, ctx.tm),
@@ -4637,7 +4972,12 @@ impl RecordView {
                         out.push(Action::SelectClips(vec![clip.id]));
                     }
                     out.push(Action::Say(
-                        "Drag to repeat the clip (the copies play its notes)".into(),
+                        if clip.is_midi() {
+                            "Drag to repeat the clip (the copies play its notes)"
+                        } else {
+                            "Drag to loop the clip (it plays its audio again, no copies)"
+                        }
+                        .into(),
                     ));
                     return true;
                 }
@@ -4676,6 +5016,8 @@ impl RecordView {
                     beats: 0.0,
                     tracks: 0,
                     moved: false,
+                    copy: m.mods.alt,
+                    at: self.beat_of(g, x),
                 });
                 true
             }
@@ -5155,11 +5497,17 @@ impl RecordView {
                         _ => 0,
                     },
                 };
+                let (copy, at) = match &self.drag {
+                    Some(Drag::Move { copy, at, .. }) => (*copy, *at),
+                    _ => (false, 0.0),
+                };
                 self.drag = Some(Drag::Move {
                     start,
                     beats,
                     tracks,
                     moved,
+                    copy,
+                    at,
                 });
             }
             Drag::Trim { clip, left, .. } => {
@@ -5168,6 +5516,31 @@ impl RecordView {
                     left,
                     beat: sb,
                 })
+            }
+            Drag::Range { clip, f0, .. } => {
+                if let Some((_, c)) = ctx.project.find_clip(clip) {
+                    let n = match &c.data {
+                        ClipData::Audio { frames, .. } => *frames as i64,
+                        _ => 0,
+                    };
+                    let b = if m.mods.shift { beat } else { sb };
+                    let f1 = crate::audioedit::frame_at(c, b, ctx.tm).clamp(0, n) as u64;
+                    self.drag = Some(Drag::Range { clip, f0, f1 });
+                    let secs = f0.abs_diff(f1) as f64 / ctx.project.sample_rate.max(1) as f64;
+                    out.push(Action::Say(format!("selection {secs:.3} s")));
+                }
+                out.push(Action::Redraw);
+            }
+            Drag::Slip { clip, x0, .. } => {
+                if let Some((_, c)) = ctx.project.find_clip(clip) {
+                    let spb = ctx.tm.samples_per_beat(c.start);
+                    let k = if m.mods.shift { 0.1 } else { 1.0 };
+                    let d = ((m.x - x0) as f64 / self.ppb as f64 * spb * k).round() as i64;
+                    self.drag = Some(Drag::Slip { clip, x0, d });
+                    let ms = d as f64 * 1000.0 / ctx.project.sample_rate.max(1) as f64;
+                    out.push(Action::Say(format!("slip {ms:+.0} ms (Shift: fine)")));
+                }
+                out.push(Action::Redraw);
             }
             Drag::Repeat { clip, .. } => {
                 self.drag = Some(Drag::Repeat { clip, beat: sb });
@@ -5386,9 +5759,34 @@ impl RecordView {
                 beats,
                 tracks,
                 moved,
+                copy,
+                at,
                 ..
             } => {
-                if moved && (beats.abs() > 1e-9 || tracks != 0) {
+                if copy && !moved {
+                    // Alt+click: split there.
+                    let b = snap(at, ctx, ctx.project.free_time());
+                    if let Some((_, c)) = ctx
+                        .project
+                        .tracks
+                        .iter()
+                        .flat_map(|t| t.clips.iter().map(move |c| (t, c)))
+                        .find(|(_, c)| {
+                            ctx.ui.clips.contains(&c.id) && c.start < b && clip_end(c, ctx.tm) > b
+                        })
+                    {
+                        let at = super::clipmenu::zero_beat(c.id, b, ctx);
+                        out.push(Action::Op(Op::SplitClips {
+                            ids: vec![c.id],
+                            at,
+                        }));
+                    }
+                } else if copy && (beats.abs() > 1e-9 || tracks != 0) {
+                    out.push(Action::Op(Op::Batch {
+                        ops: copy_ops(ctx, &ctx.ui.clips, beats, tracks),
+                    }));
+                    out.push(Action::Say("copied (Alt+drag)".into()));
+                } else if moved && (beats.abs() > 1e-9 || tracks != 0) {
                     out.push(Action::Op(Op::MoveClips {
                         ids: ctx.ui.clips.clone(),
                         beats,
@@ -5396,8 +5794,44 @@ impl RecordView {
                     }));
                 }
             }
+            Drag::Range { clip, f0, f1 } => {
+                let s = super::clipmenu::Sel::new(clip, f0, f1);
+                self.sel = (s.len() >= 32).then_some(s);
+                if self.sel.is_some() {
+                    out.push(Action::Say(
+                        "right-click the selection for its edits (Delete, Ctrl+C, S)".into(),
+                    ));
+                }
+            }
+            Drag::Slip { clip, d, .. } => {
+                if let Some((_, c)) = ctx.project.find_clip(clip) {
+                    if d != 0 {
+                        let n = crate::audioedit::slip(c, d, self.file_len(c, ctx));
+                        if n != **c {
+                            out.push(Action::Op(Op::SetClip { clip: n }));
+                        }
+                    }
+                }
+            }
             Drag::Repeat { clip, beat } => {
                 if let Some((_, c)) = ctx.project.find_clip(clip) {
+                    if !c.is_midi() {
+                        let end = crate::audioedit::frame_at(c, beat, ctx.tm).max(64) as u64;
+                        if let Some(n) = crate::audioedit::repeat_audio(c, end) {
+                            if n != **c {
+                                let say = match (crate::audioedit::audio_loop(&n), &n.data) {
+                                    (Some((l, _)), ClipData::Audio { frames, .. }) => {
+                                        format!("plays {:.1} times", *frames as f64 / l as f64)
+                                    }
+                                    _ => "not looped".to_string(),
+                                };
+                                out.push(Action::Op(Op::SetClip { clip: n }));
+                                out.push(Action::Say(say));
+                            }
+                        }
+                        out.push(Action::Redraw);
+                        return true;
+                    }
                     if let Some(n) = repeat_clip(c, beat) {
                         if n != **c {
                             let say = match (&n.data, n.loop_len()) {
@@ -6592,6 +7026,7 @@ mod tests {
                 fade_out: 0,
                 gain_db: 0.0,
                 fade_curve: 0,
+                looped: None,
             },
         };
         // 120 BPM: a beat is 24000 frames.
@@ -6822,6 +7257,138 @@ mod tests {
             .iter()
             .any(|a| matches!(a, Action::Op(Op::RemoveClips { ids }) if ids == &vec![crate::ui::edit_tests::MELODY])));
         assert!(v.clip_menu.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn audio_clips_take_menus_ranges_copies_splits_and_loops() {
+        use crate::ui::edit_tests::{AUDIO, MELODY};
+        let dir = crate::ui::edit_tests::tmpdir("rec-audio14");
+        let mut fx = crate::ui::edit_tests::demo(&dir);
+        fx.ui.zero = false;
+        fx.ui.snap = false;
+        let mut v = RecordView::new(Default::default(), Rc::new(RefCell::new(PeakCache::new())));
+        let r = R::new(0.0, 0.0, 1280.0, 640.0);
+        let row_of = |v: &RecordView, fx: &crate::ui::edit_tests::Fx, id: u32| {
+            let g = v.geo(r, &fx.ctx());
+            let ti = fx.p.track_index(fx.p.find_clip(id).unwrap().0.id).unwrap();
+            *g.rows
+                .iter()
+                .find(|row| row.kind == RowKind::Track(ti))
+                .unwrap()
+        };
+        let m = |ev, x, y, ctrl, alt| Mouse {
+            ev,
+            x,
+            y,
+            mods: Mods {
+                shift: false,
+                ctrl,
+                alt,
+            },
+        };
+        let down = |b: u8| MouseEv::Down {
+            button: b,
+            double: false,
+        };
+        let run = |v: &mut RecordView, fx: &crate::ui::edit_tests::Fx, ms: &[Mouse]| {
+            let mut out = Vec::new();
+            for e in ms {
+                v.mouse(e, r, &fx.ctx(), &mut out);
+            }
+            out
+        };
+        let opn = |out: &[Action]| out.iter().filter(|a| matches!(a, Action::Op(_))).count();
+        let row = row_of(&v, &fx, AUDIO);
+        let g = v.geo(r, &fx.ctx());
+        let body = row.y + row.h * 0.75;
+        let (x6, x7, x8) = (v.x_of(&g, 6.0), v.x_of(&g, 7.0), v.x_of(&g, 8.0));
+        let xm = v.x_of(&g, fx.clip(MELODY).start + 1.0);
+        // A right click low on the wave opens the clip menu; a right click
+        // on another clip while it is open opens that clip's menu.
+        run(&mut v, &fx, &[m(down(3), x6, body, false, false)]);
+        assert_eq!(v.clip_menu.as_ref().map(|c| c.0), Some(AUDIO));
+        let mrow = row_of(&v, &fx, MELODY);
+        run(
+            &mut v,
+            &fx,
+            &[m(down(3), xm, mrow.y + mrow.h * 0.8, false, false)],
+        );
+        assert_eq!(v.clip_menu.as_ref().map(|c| c.0), Some(MELODY), "reopened");
+        v.clip_menu = None;
+        // Ctrl+drag selects a range; Delete takes it out (one step).
+        fx.ui.clips = vec![AUDIO];
+        run(
+            &mut v,
+            &fx,
+            &[
+                m(down(1), x6, body, true, false),
+                m(MouseEv::Drag, x7, body, true, false),
+                m(MouseEv::Drag, x8, body, true, false),
+                m(MouseEv::Up { button: 1 }, x8, body, true, false),
+            ],
+        );
+        let s = v.sel.expect("a range");
+        assert_eq!(s.clip, AUDIO);
+        let mut out = Vec::new();
+        v.key(&KeyEvent::key(Key::Delete), &fx.ctx(), &mut out);
+        assert_eq!(opn(&out), 1);
+        fx.apply(&out);
+        assert!(v.sel.is_none());
+        let n =
+            fx.p.track(fx.p.find_clip(AUDIO).unwrap().0.id)
+                .unwrap()
+                .clips
+                .len();
+        // Alt+drag copies the clip; Alt+click splits it.
+        let row = row_of(&v, &fx, AUDIO);
+        let body = row.y + row.h * 0.75;
+        let x = v.x_of(&g, 5.0);
+        let out = run(
+            &mut v,
+            &fx,
+            &[
+                m(down(1), x, body, false, true),
+                m(MouseEv::Drag, x + 40.0, body, false, true),
+                m(MouseEv::Drag, x + 300.0, body, false, true),
+                m(MouseEv::Up { button: 1 }, x + 300.0, body, false, true),
+            ],
+        );
+        assert!(out.iter().any(
+            |a| matches!(a, Action::Op(Op::Batch { ops }) if matches!(ops[0], Op::AddClip { .. }))
+        ));
+        fx.apply(&out);
+        let tid = fx.p.find_clip(AUDIO).unwrap().0.id;
+        assert_eq!(fx.p.track(tid).unwrap().clips.len(), n + 1);
+        let out = run(
+            &mut v,
+            &fx,
+            &[
+                m(down(1), x, body, false, true),
+                m(MouseEv::Up { button: 1 }, x, body, false, true),
+            ],
+        );
+        assert!(out.iter().any(|a| matches!(a, Action::Op(Op::SplitClips { ids, at }) if ids == &vec![AUDIO] && (*at - 5.0).abs() < 0.02)));
+        // The loop corner of an audio clip loops it (no copies).
+        let c = fx.clip(AUDIO);
+        let cr = v.clip_rect(&g, &row, &c, &fx.tm);
+        let out = run(
+            &mut v,
+            &fx,
+            &[
+                m(down(1), cr.right() - 6.0, cr.y + 6.0, false, false),
+                m(MouseEv::Drag, cr.right() + 100.0, cr.y + 6.0, false, false),
+                m(
+                    MouseEv::Up { button: 1 },
+                    cr.right() + 100.0,
+                    cr.y + 6.0,
+                    false,
+                    false,
+                ),
+            ],
+        );
+        fx.apply(&out);
+        assert!(crate::audioedit::repeats(&fx.clip(AUDIO)), "{out:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

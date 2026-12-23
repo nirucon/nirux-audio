@@ -692,6 +692,18 @@ impl Panels {
             PanelKind::Moments => "GOOD MOMENTS",
         };
         c.retro_dots(r.x + 16.0, r.y + 14.0, 1.6, 1.0, pal.text, None, title);
+        if matches!(kind, PanelKind::Settings) {
+            c.text(
+                Face::Sans,
+                9.0,
+                r.right() - 46.0,
+                r.y + 16.0,
+                Align::Right,
+                pal.label,
+                0.75,
+                &format!("NIRUDAW {}", super::app::VERSION),
+            );
+        }
         for (k, a) in [1.0f32, 0.7, 0.45].iter().enumerate() {
             c.rect(
                 R::new(r.x + 17.0 + k as f32 * 9.0, r.y + 31.0, 7.0, 3.0),
