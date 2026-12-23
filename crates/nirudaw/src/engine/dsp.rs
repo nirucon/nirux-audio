@@ -21,6 +21,12 @@ pub fn pan_stereo(pan: f32) -> (f32, f32) {
     }
 }
 
+/// The limiter's look-ahead at `rate` (frames): the master output is this
+/// late.
+pub fn limiter_look(rate: f32) -> usize {
+    ((rate * 0.0015) as usize).max(8)
+}
+
 /// A peak limiter with a short look-ahead: a gain that never lets the
 /// delayed signal over the ceiling, attacking over the look-ahead and
 /// releasing smoothly.
@@ -37,7 +43,7 @@ pub struct Limiter {
 
 impl Limiter {
     pub fn new(rate: f32) -> Limiter {
-        let look = ((rate * 0.0015) as usize).max(8);
+        let look = limiter_look(rate);
         Limiter {
             look,
             buf: [vec![0.0; look], vec![0.0; look]],

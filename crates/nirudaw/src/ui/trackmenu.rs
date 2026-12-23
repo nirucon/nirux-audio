@@ -49,6 +49,20 @@ pub enum Item {
     RecMode(u8),
     /// Record safe on (false: it is off now) or off (true: it is on).
     RecSafe(bool),
+    // 1.5.0 loop
+    /// REAMP...: the reamp panel for this DI track.
+    Reamp,
+}
+
+// 1.5.0 loop
+thread_local! {
+    static REAMP: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// REAMP... was chosen for this track (taken by the frame, which opens
+/// the reamp panel).
+pub fn take_reamp() -> Option<u32> {
+    REAMP.with(|c| c.take())
 }
 
 /// JOIN GROUP rows (the first groups only).
@@ -96,6 +110,7 @@ impl Item {
             Item::RecMode(_) => "RECORD: REPLACE (TAPE)",
             Item::RecSafe(false) => "RECORD SAFE (NO ARMING)",
             Item::RecSafe(true) => "RECORD SAFE OFF (ARMING OK)",
+            Item::Reamp => "REAMP...",
         }
     }
 
@@ -188,6 +203,9 @@ impl TrackMenu {
         }
         if t.kind != TrackKind::Bus {
             items.push(Item::RecSafe(t.x.rec_safe));
+        }
+        if t.kind == TrackKind::Audio && t.x.reamp.is_none() && !t.clips.is_empty() {
+            items.push(Item::Reamp);
         }
         if t.kind != TrackKind::Bus && t.frozen.is_none() {
             items.push(Item::Render);
@@ -640,6 +658,7 @@ pub fn act(track: &Track, p: Pick, out: &mut Vec<Action>) -> bool {
                 format!("{}: record safe, it cannot be armed", track.name)
             }));
         }
+        Pick::Item(Item::Reamp) => REAMP.with(|c| c.set(Some(id))),
         Pick::Export => {
             if let Some(m) = super::trackexport::take_ready() {
                 out.push(Action::Send(m));

@@ -14,6 +14,7 @@ pub mod export;
 pub mod generate;
 pub mod groups;
 pub mod ipc;
+pub mod loopback;
 pub mod midiedit;
 pub mod mirror;
 pub mod model;

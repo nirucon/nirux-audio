@@ -17,6 +17,11 @@ const HELP: &str = "nirudaw: the lean DAW of the NIRUX audio suite
   nirudaw rpp DIR            REAPER project (DIR/NAME.RPP)
   nirudaw info DIR
   nirudaw devices
+  nirudaw loopback-test [--device ID] [--out N] [--in N] [--second OUT,IN | --one-cable]
+                        [--latency FRAMES] [--runs N] [--report FILE] [--json] [--no-save]
+                             a cable from output N to input N: round trip, record
+                             alignment, reamp, punch, crossfades, polarity, groups
+                             (exit 0 PASS, 1 FAIL, 3 nothing came back, 2 cannot run)
   nirudaw ctl CMD...         talk to the running engine: play, stop, toggle,
                              record, stoprecord, retake, locate BEAT, undo, redo,
                              save, status, project, projects, capture, panic,
@@ -48,6 +53,7 @@ fn main() {
         Some("info") => cmd_info(&rest),
         Some("devices") => cmd_devices(),
         Some("ctl") => control::ctl(&rest),
+        Some("loopback-test") => control::loopback::cli(&rest),
         Some(a) if a.starts_with('-') => nirudaw::ui::run(&args),
         Some(a) => {
             eprintln!("nirudaw: unknown command {a:?} (see --help)");

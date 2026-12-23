@@ -42,6 +42,9 @@ pub struct Host {
     /// Stem renders: only this track (id) plays into the master
     /// (`Program::only`); applies from the next `sync`.
     pub only: Option<u32>,
+    // 1.5.0 loop
+    /// The last program's `Program::mix_delay`.
+    pub mix_delay: usize,
     /// Automation being written by hand (`autowrite`): the old automation
     /// of these (track id, 0 = the master; target) does not play; applies
     /// from the next `sync`.
@@ -87,6 +90,7 @@ pub fn pair(rate: f32, midi: Option<niruio::midi::MidiReader>) -> (Host, Rt) {
             serial: 0,
             pending: Vec::new(),
             only: None,
+            mix_delay: 0,
             held: Vec::new(),
             held_cc: Vec::new(),
             staged: HashMap::new(),
@@ -384,6 +388,7 @@ impl Host {
             &mut Resolver { host: self },
         );
         prog.only = self.only;
+        self.mix_delay = prog.mix_delay;
         self.hold(&mut prog);
         self.send(Cmd::Program(Box::new(prog)));
         for id in gone {

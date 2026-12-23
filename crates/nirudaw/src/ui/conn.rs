@@ -67,6 +67,9 @@ pub struct EngineState {
     pub templates: Option<Vec<TemplateInfo>>,
     /// The setlist (Live).
     pub setlist: SetlistInfo,
+    // 1.5.0 loop
+    /// The loopback test (None: not asked yet).
+    pub loopback: Option<crate::loopback::LoopbackState>,
 }
 
 impl Default for EngineState {
@@ -105,6 +108,7 @@ impl Default for EngineState {
             history: None,
             templates: None,
             setlist: SetlistInfo::default(),
+            loopback: None,
         }
     }
 }
@@ -252,6 +256,10 @@ impl EngineState {
             }
             FromEngine::Test { test } => {
                 self.test = Some(test);
+                ch.other = true;
+            }
+            FromEngine::Loopback { state } => {
+                self.loopback = Some(state);
                 ch.other = true;
             }
             FromEngine::RecLive { live } => {

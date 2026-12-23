@@ -17,6 +17,9 @@ use niruaudio::gui::textfield::{draw_text_field, TextEdit};
 use niruaudio::gui::theme::{Palette, Rgb};
 use std::time::{Duration, Instant};
 
+// 1.5.0 loop
+mod loopback_page;
+
 /// What a panel wants done.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PanelOut {
@@ -60,6 +63,14 @@ enum Hit {
     Cue(Option<(u32, u32)>),
     Latency,
     LatOut,
+    // 1.5.0 loop
+    LbSecond,
+    LbRun,
+    LbUse(u32),
+    ReampOut,
+    ReampIn,
+    ReampMake(u32),
+    ReampTest,
     LatIn,
     Measure,
     Back,
@@ -197,6 +208,13 @@ pub struct Panels {
     latency_page: bool,
     lat_out: u32,
     lat_in: u32,
+    // 1.5.0 loop
+    /// The loopback test also tries the next output and input (a second
+    /// cable for the group check).
+    lb_second: Option<()>,
+    /// The reamp panel's output and input.
+    reamp_out: u32,
+    reamp_in: u32,
     what: ExportWhat,
     format: ExportFormat,
     norm: Option<f32>,
@@ -418,6 +436,9 @@ impl Panels {
             latency_page: false,
             lat_out: 0,
             lat_in: 0,
+            lb_second: Some(()),
+            reamp_out: 2,
+            reamp_in: 0,
             what: ExportWhat::Mix,
             format: ExportFormat::Wav24,
             norm: None,
@@ -548,6 +569,7 @@ impl Panels {
             PanelKind::NewTrack => vec![ToEngine::Templates],
             PanelKind::Devices => vec![ToEngine::Devices],
             PanelKind::Settings => vec![ToEngine::Devices, ToEngine::ClockPorts],
+            PanelKind::Reamp { .. } => Self::reamp_asks(),
             _ => Vec::new(),
         };
         self.open = Some(kind);
@@ -699,6 +721,7 @@ impl Panels {
             PanelKind::History => "UNDO HISTORY",
             PanelKind::Setlist => "SETLIST",
             PanelKind::Moments => "GOOD MOMENTS",
+            PanelKind::Reamp { .. } => "REAMP",
         };
         c.retro_dots(r.x + 16.0, r.y + 14.0, 1.6, 1.0, pal.text, None, title);
         if matches!(kind, PanelKind::Settings) {
@@ -742,6 +765,7 @@ impl Panels {
                 self.draw_setlist_songs(c, body, ctx);
             }
             PanelKind::Moments => self.draw_moments(c, body, ctx),
+            PanelKind::Reamp { track } => self.draw_reamp(c, body, track, st, ctx),
         }
     }
 
@@ -1566,89 +1590,7 @@ impl Panels {
         match self.tab {
             0 if self.check_page => self.draw_checks(c, b, y, st, pal),
             0 if self.test_page => self.draw_test(c, b, y, st, pal),
-            0 if self.latency_page => {
-                self.btn(
-                    c,
-                    R::new(b.x, y, 80.0, 22.0),
-                    pal,
-                    "< BACK",
-                    false,
-                    Hit::Back,
-                );
-                y += 32.0;
-                Self::section(c, b.x, y, pal, "Latency measurement");
-                y += 16.0;
-                for line in [
-                    "Connect an output to an input with a cable.",
-                    "NIRUDAW plays short clicks and listens for them;",
-                    "the round trip moves recordings to the right place.",
-                ] {
-                    c.text(Face::Sans, 10.0, b.x, y, Align::Left, pal.text, 1.0, line);
-                    y += 16.0;
-                }
-                y += 10.0;
-                let outs = st
-                    .devices
-                    .as_ref()
-                    .and_then(|d| d.1.as_ref())
-                    .map(|d| d.outputs)
-                    .unwrap_or(2)
-                    .max(1);
-                let ins = st
-                    .devices
-                    .as_ref()
-                    .and_then(|d| d.1.as_ref())
-                    .map(|d| d.inputs)
-                    .unwrap_or(2)
-                    .max(1);
-                self.lat_out %= outs;
-                self.lat_in %= ins;
-                c.text(
-                    Face::Sans,
-                    10.0,
-                    b.x,
-                    y + 5.0,
-                    Align::Left,
-                    pal.label,
-                    1.0,
-                    "OUTPUT",
-                );
-                self.btn(
-                    c,
-                    R::new(b.x + 80.0, y, 70.0, 24.0),
-                    pal,
-                    &format!("{}", self.lat_out + 1),
-                    false,
-                    Hit::LatOut,
-                );
-                c.text(
-                    Face::Sans,
-                    10.0,
-                    b.x + 170.0,
-                    y + 5.0,
-                    Align::Left,
-                    pal.label,
-                    1.0,
-                    "INPUT",
-                );
-                self.btn(
-                    c,
-                    R::new(b.x + 230.0, y, 70.0, 24.0),
-                    pal,
-                    &format!("{}", self.lat_in + 1),
-                    false,
-                    Hit::LatIn,
-                );
-                y += 36.0;
-                self.btn(
-                    c,
-                    R::new(b.x, y, 140.0, 28.0),
-                    pal,
-                    "MEASURE",
-                    true,
-                    Hit::Measure,
-                );
-            }
+            0 if self.latency_page => self.draw_loopback(c, b, y, st, pal),
             0 => {
                 Self::section(c, b.x, y, pal, "Device");
                 y += 16.0;
@@ -1746,7 +1688,7 @@ impl Panels {
                     c,
                     R::new(b.x + 158.0, y, 220.0, 24.0),
                     pal,
-                    "LATENCY MEASUREMENT >",
+                    "LOOPBACK TEST >",
                     false,
                     Hit::Latency,
                 );
@@ -3451,7 +3393,7 @@ impl Panels {
             c,
             R::new(b.x, y, 220.0, 22.0),
             pal,
-            "LATENCY MEASUREMENT >",
+            "LOOPBACK TEST >",
             false,
             Hit::Latency,
         );
@@ -4075,6 +4017,9 @@ impl Panels {
     }
 
     fn activate(&mut self, h: Hit, st: &EngineState, ctx: &Ctx, out: &mut Vec<PanelOut>) {
+        if self.loopback_hit(h.clone(), st, out) {
+            return;
+        }
         let send = |out: &mut Vec<PanelOut>, m: ToEngine| out.push(PanelOut::Send(m));
         let cur_dev = st.devices.as_ref().and_then(|d| d.1.clone());
         let setlist = |out: &mut Vec<PanelOut>, cmd| {
@@ -4239,12 +4184,12 @@ impl Panels {
                 }
             }
             Hit::Cue(ch) => send(out, ToEngine::SetCue { channels: ch }),
-            Hit::Latency => self.latency_page = true,
+            Hit::Latency => self.open_loopback(out),
             Hit::Back => {
                 if self.check_page {
                     self.check_page = false;
                 } else if self.latency_page {
-                    self.latency_page = false;
+                    self.close_loopback();
                 } else if self.test_page {
                     self.end_test();
                 }
@@ -4263,6 +4208,14 @@ impl Panels {
             }
             Hit::LatOut => self.lat_out += 1,
             Hit::LatIn => self.lat_in += 1,
+            // 1.5.0 loop: taken by loopback_hit first.
+            Hit::LbSecond
+            | Hit::LbRun
+            | Hit::LbUse(_)
+            | Hit::ReampOut
+            | Hit::ReampIn
+            | Hit::ReampMake(_)
+            | Hit::ReampTest => {}
             Hit::Measure => send(
                 out,
                 ToEngine::MeasureLatency {
@@ -5170,6 +5123,7 @@ mod tests {
             PanelKind::History,
             PanelKind::Setlist,
             PanelKind::Moments,
+            PanelKind::Reamp { track: tid },
         ];
         kinds.push(PanelKind::Presets {
             slot: 900,

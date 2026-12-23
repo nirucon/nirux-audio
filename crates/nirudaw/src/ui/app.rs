@@ -66,6 +66,11 @@ pub enum PanelKind {
     Setlist,
     /// The good moments (GOOD markers): jump to one.
     Moments,
+    // 1.5.0 loop
+    /// A reamp track for DI track `track`.
+    Reamp {
+        track: u32,
+    },
 }
 
 /// What a view of this package asks the frame for (beyond `Action`).
@@ -2296,6 +2301,9 @@ impl App {
     fn requests(&mut self) {
         for m in self.panels.take_sends() {
             self.conn.send(&m);
+        }
+        if let Some(track) = super::trackmenu::take_reamp() {
+            self.open_panel(PanelKind::Reamp { track });
         }
         let reqs: Vec<Req> = std::mem::take(&mut *self.reqs.borrow_mut());
         for r in reqs {

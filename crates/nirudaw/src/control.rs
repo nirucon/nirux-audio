@@ -42,6 +42,9 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+// 1.5.0 loop
+pub mod loopback;
+
 /// What the engine tells its observers (the hook for mirroring, see
 /// `observers`).
 pub enum Notice<'a> {
@@ -669,6 +672,13 @@ pub struct Engine {
     vault_open: Option<crate::vault::Pending>,
     vault_after: Option<(PathBuf, mpsc::Receiver<crate::vault::Answer>)>,
     vault_dir: Option<PathBuf>,
+    // 1.5.0 loop
+    /// A reamp pass sends DI out now (`Cmd::Routes`), and the cue pair to
+    /// put back after it.
+    reamping: bool,
+    reamp_cue: Option<Option<(u32, u32)>>,
+    /// The loopback test running in its own process (`loopback`).
+    loopback: loopback::Side,
 }
 
 /// A track rendered to a file (`ToEngine::Render`).
@@ -824,6 +834,9 @@ impl Engine {
             vault_open: None,
             vault_after: None,
             vault_dir: None,
+            reamping: false,
+            reamp_cue: None,
+            loopback: Default::default(),
         };
         let last = e.profiles.last.clone();
         e.open_audio(last.map(|id| DeviceChoice {
@@ -974,6 +987,8 @@ impl Engine {
         self.audio.device = dev;
         self.audio.profile = profile;
         self.audio.measuring = None;
+        self.reamping = false;
+        self.reamp_cue = None;
         self.generations.clear();
         self.host.sync(&self.project, &self.dir);
         self.need_sync = false;
@@ -1052,6 +1067,92 @@ impl Engine {
     fn first_start(&self) -> bool {
         let forced = std::env::var("NIRUDAW_FIRST_START").is_ok_and(|v| v == "1");
         self.profiles.first_start() && (forced || std::env::var_os("NIRUDAW_AUDIO").is_none())
+    }
+
+    // 1.5.0 loop
+    /// Track `id`'s reamp, when it is a reamp track whose DI is there.
+    fn reamp_of(&self, id: u32) -> Option<crate::model::Reamp> {
+        let t = self.project.track(id)?;
+        let r = t.x.reamp?;
+        self.project
+            .track(r.source)
+            .filter(|s| s.kind == TrackKind::Audio && s.id != id)?;
+        Some(r)
+    }
+
+    /// A recording starts: the DI of every armed reamp track goes out on
+    /// its output (at most two; a cue channel takes the cue pair).
+    fn reamp_start(&mut self) {
+        let armed: Vec<crate::model::Reamp> = self
+            .project
+            .tracks
+            .iter()
+            .filter(|t| t.arm && t.kind == TrackKind::Audio)
+            .filter_map(|t| self.reamp_of(t.id))
+            .take(2)
+            .collect();
+        if armed.is_empty() {
+            return;
+        }
+        let Some(outs) = self.audio.out.as_ref().map(|o| o.outputs().len() as u16) else {
+            return;
+        };
+        let mut routes = [None; 2];
+        let mut cue: Vec<u32> = Vec::new();
+        for (k, r) in armed.iter().enumerate() {
+            if r.out >= outs.max(1) {
+                self.message(
+                    &format!("Reamp: the device has no output {}", r.out + 1),
+                    true,
+                );
+                continue;
+            }
+            let to = if r.out < 2 {
+                r.out as u8
+            } else {
+                cue.push(r.out as u32);
+                1 + cue.len() as u8
+            };
+            routes[k] = Some(crate::engine::rt::Route {
+                src: Some(r.source),
+                out: to,
+            });
+        }
+        if let Some(&a) = cue.first() {
+            let b = cue.get(1).copied().unwrap_or(a);
+            let old = self.audio.profile.as_ref().and_then(|p| p.cue);
+            let ok = self
+                .audio
+                .out
+                .as_ref()
+                .is_some_and(|o| o.set_cue(Some((a, b))));
+            if !ok {
+                self.message("Reamp: that output cannot be used here", true);
+                routes.iter_mut().for_each(|r| {
+                    if r.is_some_and(|r| r.out >= 2) {
+                        *r = None;
+                    }
+                });
+            } else {
+                self.reamp_cue = Some(old);
+            }
+        }
+        if routes.iter().any(Option::is_some) {
+            self.host.send(Cmd::Routes(routes));
+            self.reamping = true;
+        }
+    }
+
+    /// The recording is over: the outputs are the mix's again.
+    fn reamp_end(&mut self) {
+        if !self.reamping {
+            return;
+        }
+        self.reamping = false;
+        self.host.send(Cmd::Routes([None; 2]));
+        if let (Some(old), Some(o)) = (self.reamp_cue.take(), self.audio.out.as_ref()) {
+            o.set_cue(old);
+        }
     }
 
     fn remember_profile(&mut self) {
@@ -1887,6 +1988,7 @@ impl Engine {
         if !self.playing() {
             self.hops.clear();
         }
+        self.reamp_start();
         self.host.send(Cmd::Record(set, loop_range.is_some()));
         self.host.status.playing.store(true, Ordering::Relaxed);
         self.clock_update();
@@ -2075,10 +2177,17 @@ impl Engine {
     }
 
     fn make_clips(&mut self, mut r: Recording) {
+        self.reamp_end();
         let serial = r.serial;
         let tm = self.tempo();
-        let d = self.audio.round_trip();
-        let md = self.audio.out_latency();
+        // 1.5.0 loop: what was played along to came out of the mix, which
+        // is late by its own delay (plugin latency, the limiter's
+        // look-ahead) as well as by the device; a reamp return only by the
+        // device (the DI goes out before the mix).
+        let d_rt = self.audio.round_trip();
+        let mix = self.host.mix_delay as i64;
+        let d = d_rt + mix;
+        let md = self.audio.out_latency() + mix;
         let take_each = self.project.click.loop_takes;
         let mut ops = Vec::new();
         let mut files = Vec::new();
@@ -2108,6 +2217,11 @@ impl Engine {
                 continue;
             }
             files.push(rel.clone());
+            let d = if self.reamp_of(track).is_some() {
+                d_rt
+            } else {
+                d
+            };
             // Tape-style punch (and REPLACE recordings): takes on clips.
             if let Some(pl) = self
                 .project
@@ -4279,6 +4393,10 @@ impl Engine {
                 return;
             }
         }
+        if self.loopback_blocks(&msg) {
+            self.message("The loopback test has the device: wait for it", true);
+            return;
+        }
         match msg {
             ToEngine::Hello { .. } => {
                 if let Some(c) = self.clients.iter_mut().find(|c| c.id == client) {
@@ -4720,6 +4838,8 @@ impl Engine {
                 self.message(&line, self.audio.out.is_none());
             }
             ToEngine::MeasureLatency { out, input } => self.measure(out, input),
+            ToEngine::Loopback { cmd } => self.loopback_cmd(cmd),
+            ToEngine::Reamp { di, out, input } => self.make_reamp(di, out, input),
             ToEngine::SetCue { channels } => {
                 let ok = self.audio.out.as_ref().is_some_and(|o| o.set_cue(channels));
                 if ok {
@@ -6890,6 +7010,7 @@ impl Engine {
         self.inst_tick();
         self.ref_tick();
         self.test_tick();
+        self.loopback_tick();
         // Short notes that are over.
         if !self.note_offs.is_empty() {
             let now = Instant::now();

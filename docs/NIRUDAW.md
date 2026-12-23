@@ -26,7 +26,8 @@ start (`Enter`). The test page is also in Settings, DEVICE, TEST:
   which on a UMC1820, a Scarlett or an Mbox.
 - **Inputs**: a live meter on every input. Sing, play or tap the
   microphone and the right meter moves.
-- **LATENCY MEASUREMENT**: the cable measurement (one output to one input).
+- **LOOPBACK TEST**: a cable from an output to an input checks the round
+  trip and where recordings land (see [Loopback test](#loopback-test-check-the-interface-with-a-cable)).
 - **HARDWARE CHECKLIST**: what to try on the interface and controllers
   that are connected, to tick off by hand (see
   [Hardware checklist](#hardware-checklist)).
@@ -217,7 +218,8 @@ Each is one undo step.
 Right click a track's header in Record (or anywhere on a channel in Mix,
 in every look, but its plugin slots and sends) for the track menu: DUPLICATE TRACK, DUPLICATE
 WITHOUT CLIPS, RENAME, FREEZE or UNFREEZE, RENDER IN PLACE, RENDER IN
-PLACE DRY, EXPORT TRACK..., RECORD SAFE, the edit group rows (below),
+PLACE DRY, EXPORT TRACK..., RECORD SAFE, REAMP... (audio tracks with
+clips, see [Reamp](#reamp)), the edit group rows (below),
 SAVE AS TEMPLATE and DELETE TRACK, with the
 sixteen colours as swatches below (the track's own colour is marked). The
 arrow keys, `Return` and `Escape` work in it.
@@ -529,8 +531,12 @@ Each recording is one undo step.
 Audio is written as 32-bit float WAV while it records, in a way that
 survives a crash or a power cut. Recordings are moved back by the
 interface's round trip latency, so they line up with what you heard: the
-latency NIRUDAW measured with a cable (Settings, the device, one step in),
-or the one the audio system reports.
+latency NIRUDAW measured with a cable (the LOOPBACK TEST in Settings, the
+device), or the one the audio system reports. Since 1.5.0 they are also
+moved back by the mix's own delay (the master limiter's look-ahead of 1.5
+ms, and the latency of the slowest track's plugins): you play along to a
+mix that reaches the outputs that much late. Recordings before 1.5.0
+stay where they are.
 
 MIDI from every keyboard goes to the armed instrument tracks, or to the
 selected instrument track. When another track is armed, the status line
@@ -551,6 +557,81 @@ The files are called `<TRACK>-RETRO-<time>.wav`. How much is kept (off,
 30 seconds, 1, 2 or 5 minutes) is in Settings, Audio; the memory is
 reserved when a track is armed, about 46 MB per stereo input for two
 minutes at 48 kHz.
+
+### Loopback test: check the interface with a cable
+
+Settings, DEVICE, **LOOPBACK TEST >** (also from the TEST page) checks
+with one patch cable that recordings land exactly where they should on
+this interface. It is a guided page:
+
+1. Connect OUTPUT n to INPUT m with a cable (choose them with the OUTPUT
+   and INPUT buttons). A second cable from OUTPUT n+1 to INPUT m+1 also
+   checks grouped tracks; with one cable set SECOND to OFF (or leave it,
+   the check is then skipped).
+2. Turn the monitors down: the test plays clicks and noise on that output.
+3. **TONE** plays a tone on the output; set the input gain so the input's
+   meter shows about -12 dB, then stop the tone.
+4. **RUN THE TEST**. It takes about half a minute; the device is the
+   test's meanwhile (NIRUDAW closes it, the test opens it, NIRUDAW opens
+   it again after), so nothing else plays. The page shows each step.
+
+The test records through NIRUDAW's own recording path, on a test project
+of its own (your project is not touched), and checks:
+
+| Check | What it means |
+|---|---|
+| LATENCY | the round trip, measured five times; every run must hear the click and agree to 1 frame |
+| LEVEL | how loud the cable brings it back; a quiet return (below -30 dB) is a warning, a clipping input a failure |
+| RECORD ALIGNMENT | noise played through the mix and recorded back lands within 1 frame of where it was played |
+| POLARITY | the signal does not come back upside down (a cable, a patch bay or the interface flipping it) |
+| GROUP PHASE | two inputs recorded together in an edit group are on the same frame (needs the second cable, else SKIP) |
+| REAMP ALIGNMENT | a reamp pass (the DI out, the return in) lands within 1 frame |
+| PUNCH PLACEMENT | an auto punch becomes a take exactly from punch in to punch out |
+| GROUP PUNCH | a grouped punch cuts both tracks at the same frames |
+| CROSSFADES | around the punch boundaries the comped recording is as clean as elsewhere (no click, no dip) |
+
+Each line says PASS, FAIL, WARN or SKIP with the number measured and the
+limit, and what to do when it failed. The report is saved as text and
+JSON in `~/.local/share/nirudaw/loopback/` (the file names are on the
+page). When the measured round trip differs from the stored one, **USE
+THIS ROUND TRIP** stores it for the device, and recordings move by it
+from then on. **MEASURE THE ROUND TRIP ONLY** is the quick measurement
+without the recording checks; it stores the round trip at once.
+
+From a script: `nirudaw loopback-test --out 3 --in 8` (channels count
+from 1; `--second 4,7` names the second cable, `--one-cable` leaves it
+out, `--device ID` picks the device, `--latency FRAMES` checks a round
+trip instead of measuring one, `--json` prints the report as JSON,
+`--report FILE` saves it there, `--no-save` does not save it). The exit
+code is 0 for PASS, 1 when a check failed, 3 when nothing came back (no
+cable, the input turned down) and 2 when the test cannot run (no such
+device or channel). Run it while NIRUDAW is closed, or from the page:
+the device is used by one program at a time on ALSA.
+
+### Reamp
+
+A guitar recorded DI can be played out to an amp (through a reamp box)
+and recorded back, lined up with the DI. Right click the DI track's
+header, **REAMP...**:
+
+1. Choose the OUTPUT the DI goes out on (to the reamp box or the amp) and
+   the INPUT the amp comes back on (its microphone, or the box's return).
+2. **MAKE THE REAMP TRACK** adds "GTR REAMP" right below the DI, in an
+   edit group with it (so edits to one are made to both), recording that
+   input, armed. The DI track is disarmed.
+3. Press REC. While the reamp track records, the DI plays out on that
+   output alone (nothing else is heard there: the DI as its clips play,
+   before its effects and fader), and the return is recorded and moved by
+   the measured round trip only, so it lines up with the DI to the frame.
+
+Record again for another take, use a punch range or loop takes: the reamp
+track records like any track, and the DI goes out whenever it records.
+The DI goes out even when the DI track is muted, so mute it to hear only
+the amp. An output above 2 uses the cue pair for the pass (headphones on
+the cue outputs hear nothing then); outputs 1 and 2 carry only the DI on
+that side while it records. Without a measured round trip the panel says
+so: run the loopback test first, or the return lands late by the
+interface's latency.
 
 ### Recording safely
 
@@ -1599,7 +1680,7 @@ settings.
 - [ ] A tone on outputs 1-2 is heard on the monitors
 - [ ] CUE 3-4: the click and the tone in the headphones only
 - [ ] Each input's meter moves (1 to 8 are the combo jacks at the front)
-- [ ] LATENCY MEASUREMENT with a cable out 3 to in 8: steady to the sample
+- [ ] LOOPBACK TEST with a cable out 3 to in 8 (and out 4 to in 7): PASS
 - [ ] An 8-track recording of 10 minutes: no xruns, every file there
 - [ ] USB out and back in: NIRUDAW says so in the status line
 
@@ -1609,7 +1690,7 @@ settings.
 - [ ] A tone on outputs 1-2 is heard; the headphones follow 1-2
 - [ ] Input 1 and 2 meters move (direct monitor off: no double sound)
 - [ ] Air and the gain halo do not change what NIRUDAW records
-- [ ] LATENCY MEASUREMENT with a cable: steady to the sample
+- [ ] LOOPBACK TEST with a cable: PASS
 - [ ] A 10 minute recording: no xruns
 
 **Avid Mbox**
@@ -1716,7 +1797,8 @@ Settings and on the `?` card.
 `nirudaw --help` lists the commands that work without a window:
 `nirudaw new NAME --template ensamverk`, `nirudaw render DIR OUT.wav`,
 `nirudaw export DIR --stems --flac --normalize -14` (or `--mp3`, `--mp3-v0`, `--artist NAME`; `--album [--gap SECS]` writes one file per song; `--midi` writes the project's MIDI as a `.mid`), `nirudaw rpp DIR`,
-`nirudaw info DIR`, `nirudaw devices`, and `nirudaw ctl ...`, which talks
+`nirudaw info DIR`, `nirudaw devices`, `nirudaw loopback-test --out N --in N`
+(the cable test, see [Loopback test](#loopback-test-check-the-interface-with-a-cable)), and `nirudaw ctl ...`, which talks
 to a running engine (`ctl play`, `ctl stop`, `ctl save`, `ctl status`).
 
 Settings live in `~/.config/nirudaw/` (`devices.json` for the device

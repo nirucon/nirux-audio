@@ -5046,3 +5046,256 @@ fn record_safety_disk_time_tuner_and_low_latency() {
     assert!(!c.status().recording);
     c.send(ToEngine::Bye { quit: true });
 }
+
+// ---------------------------------------------------------------- 1.5.0 loop
+
+/// `nirudaw loopback-test` on the null device with a software loopback
+/// cable (`NIRUIO_NULL_LOOPBACK`) in a private environment: the report.
+fn loopback_cli(tag: &str, cable: Option<&str>, args: &[&str]) -> (i32, nirudaw::loopback::Report) {
+    let root = std::env::temp_dir().join(format!("nirudaw-lb-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    for d in ["run", "home", "config", "data"] {
+        std::fs::create_dir_all(root.join(d)).unwrap();
+    }
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(root.join("run"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut c = Command::new(BIN);
+    c.arg("loopback-test")
+        .args(["--json", "--no-save"])
+        .args(args)
+        .env("XDG_RUNTIME_DIR", root.join("run"))
+        .env("NIRUDAW_HOME", root.join("home"))
+        .env("NIRUDAW_CONFIG", root.join("config"))
+        .env("XDG_DATA_HOME", root.join("data"))
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("NIRUDAW_SOCKET", root.join("run").join("engine.sock"))
+        .env("NIRUDAW_AUDIO", "null")
+        .env("NIRUDAW_MIDI", "none")
+        .env("NIRUDAW_CLOCK", "off")
+        .env("NIRUDAW_NIRUVAULT", "none")
+        .env_remove("NIRUIO_TEST_INPUT")
+        .stdin(Stdio::null());
+    match cable {
+        Some(v) => c.env("NIRUIO_NULL_LOOPBACK", v),
+        None => c.env_remove("NIRUIO_NULL_LOOPBACK"),
+    };
+    let out = c.output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let r: nirudaw::loopback::Report = serde_json::from_str(&text)
+        .unwrap_or_else(|e| panic!("{e}: {text} {}", String::from_utf8_lossy(&out.stderr)));
+    let _ = std::fs::remove_dir_all(&root);
+    (out.status.code().unwrap_or(-1), r)
+}
+
+fn verdict(r: &nirudaw::loopback::Report, name: &str) -> nirudaw::loopback::Verdict {
+    r.checks
+        .iter()
+        .find(|c| c.name == name)
+        .unwrap_or_else(|| panic!("no {name} in {}", r.text()))
+        .verdict
+}
+
+/// The whole loopback test through a software cable of 1234 frames: it
+/// finds the round trip exactly, and every recording (through the mix,
+/// the reamp DI, an auto punch, two grouped inputs) lands on the frame.
+#[test]
+fn the_loopback_test_finds_the_cable_and_passes() {
+    use nirudaw::loopback::Verdict;
+    let (code, r) = loopback_cli("pass", Some("1234,-6,-90"), &["--runs", "3"]);
+    assert_eq!(r.latency, Some(1234), "{}", r.text());
+    assert_eq!(r.latencies, vec![Some(1234); 3]);
+    assert!(r.mix_delay >= 72, "{}", r.mix_delay);
+    for name in [
+        "LATENCY",
+        "LEVEL",
+        "RECORD ALIGNMENT",
+        "POLARITY",
+        "GROUP PHASE",
+        "REAMP ALIGNMENT",
+        "PUNCH PLACEMENT",
+        "GROUP PUNCH",
+        "CROSSFADES",
+    ] {
+        assert_eq!(verdict(&r, name), Verdict::Pass, "{name}: {}", r.text());
+    }
+    assert!(r.pass);
+    assert_eq!(code, 0);
+}
+
+/// No cable: nothing comes back, the test says so and stops (exit 3).
+#[test]
+fn the_loopback_test_without_a_cable_fails_clearly() {
+    let (code, r) = loopback_cli("none", None, &["--runs", "2"]);
+    assert!(r.no_signal && !r.pass, "{}", r.text());
+    assert_eq!(code, 3);
+    assert!(r.text().contains("connect OUT 1 to IN 1"), "{}", r.text());
+}
+
+/// Errors put in on purpose are found: a stored round trip that is 34
+/// frames short (recordings land 34 frames late), an inverted cable, and
+/// a second input with nothing on it (the group check is skipped).
+#[test]
+fn the_loopback_test_finds_a_wrong_offset_a_flipped_cable_and_one_cable() {
+    use nirudaw::loopback::Verdict;
+    let (code, r) = loopback_cli(
+        "off",
+        Some("1234,-6,-90"),
+        &["--runs", "1", "--latency", "1200"],
+    );
+    assert_eq!(
+        verdict(&r, "RECORD ALIGNMENT"),
+        Verdict::Fail,
+        "{}",
+        r.text()
+    );
+    assert_eq!(verdict(&r, "REAMP ALIGNMENT"), Verdict::Fail);
+    let a = r
+        .checks
+        .iter()
+        .find(|c| c.name == "RECORD ALIGNMENT")
+        .unwrap();
+    assert!(a.value.starts_with("+34 frames"), "{}", a.value);
+    assert_eq!(code, 1);
+
+    let (code, r) = loopback_cli("flip", Some("1234,-6,-90,flip"), &["--runs", "1"]);
+    assert_eq!(r.latency, Some(1234));
+    assert_eq!(verdict(&r, "POLARITY"), Verdict::Fail, "{}", r.text());
+    assert_eq!(verdict(&r, "RECORD ALIGNMENT"), Verdict::Pass);
+    assert_eq!(code, 1);
+
+    let (code, r) = loopback_cli("one", Some("900,0,-90,left"), &["--runs", "1"]);
+    assert_eq!(verdict(&r, "GROUP PHASE"), Verdict::Skip, "{}", r.text());
+    assert!(r.pass, "{}", r.text());
+    assert_eq!(code, 0);
+}
+
+/// Reamp over IPC through a software cable of 2000 frames: the reamp
+/// track is made below the DI in its edit group, armed; a recording plays
+/// the DI out alone and the return lands sample for sample on the DI. A
+/// second pass is a second take.
+#[test]
+fn a_reamp_return_lines_up_with_the_di() {
+    use nirudaw::engine::media::{write_wav_f32, Media};
+    let e = Engine::start(
+        "reamp",
+        &[("NIRUIO_NULL_LOOPBACK", "2000"), ("NIRUIO_TEST_INPUT", "")],
+    );
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "REAMP".into(),
+        template: Template::Empty,
+    });
+    let (mut p, dir) = c.project();
+    let op = c.op(Op::AddTrack {
+        kind: TrackKind::Audio,
+        name: "GTR".into(),
+        plugin: None,
+        index: None,
+    });
+    follow(&mut p, &op);
+    let gtr = track(&p, "GTR");
+    let n = 96_000usize;
+    let di = nirudaw::loopback::test_noise(48_000, n, 99);
+    std::fs::create_dir_all(dir.join("media")).unwrap();
+    write_wav_f32(&dir.join("media/di.wav"), 48_000, &[&di]).unwrap();
+    let op = c.op(Op::AddClip {
+        track: gtr,
+        clip: Clip {
+            comp: Vec::new(),
+            x: Default::default(),
+            id: 0,
+            start: 0.0,
+            name: "DI".into(),
+            mute: false,
+            take: 0,
+            color: None,
+            data: ClipData::Audio {
+                frames: n as u64,
+                takes: vec![AudioTake {
+                    file: "media/di.wav".into(),
+                    src: 0,
+                }],
+                fade_in: 0,
+                fade_out: 0,
+                gain_db: 0.0,
+                fade_curve: 0,
+                looped: None,
+                ext: Default::default(),
+            },
+        },
+    });
+    follow(&mut p, &op);
+    let mut click = p.click.clone();
+    click.count_in = 0;
+    let op = c.op(Op::SetClick { click });
+    follow(&mut p, &op);
+    // The cable's round trip, as the loopback test would store it.
+    c.send(ToEngine::Loopback {
+        cmd: LoopbackCmd::UseLatency { frames: 2000 },
+    });
+    let st = c.wait(10.0, |m| match m {
+        FromEngine::Loopback { state } if state.stored == Some(2000) => Some(state.clone()),
+        _ => None,
+    });
+    assert!(!st.running);
+    c.send(ToEngine::Reamp {
+        di: gtr,
+        out: 0,
+        input: 0,
+    });
+    let op = c.applied();
+    follow(&mut p, &op);
+    let i = p.tracks.iter().position(|t| t.id == gtr).unwrap();
+    let ramp = &p.tracks[i + 1];
+    assert_eq!(ramp.name, "GTR REAMP");
+    assert!(ramp.arm);
+    assert_eq!(ramp.x.reamp.map(|r| (r.source, r.out)), Some((gtr, 0)));
+    assert!(ramp.x.group.is_some() && ramp.x.group == p.tracks[i].x.group);
+    let rid = ramp.id;
+    for pass in 0..2 {
+        c.send(ToEngine::Transport {
+            cmd: TransportCmd::Locate { beat: 0.0 },
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        c.send(ToEngine::Transport {
+            cmd: TransportCmd::Record,
+        });
+        std::thread::sleep(Duration::from_millis(1500));
+        c.send(ToEngine::Transport {
+            cmd: TransportCmd::Stop,
+        });
+        let op = c.wait(10.0, |m| match m {
+            FromEngine::Applied { op, .. } => match op {
+                Op::AddClip { track, .. } if *track == rid => Some(op.clone()),
+                Op::SetClip { .. } | Op::Batch { .. } if pass == 1 => Some(op.clone()),
+                _ => None,
+            },
+            _ => None,
+        });
+        follow(&mut p, &op);
+    }
+    let t = p.track(rid).unwrap();
+    // (The second pass also leaves the round trip before bar 1 as a short
+    // clip of its own: the take is the clip that starts at bar 1.)
+    let clip = t
+        .clips
+        .iter()
+        .find(|c| c.start == 0.0)
+        .unwrap_or_else(|| panic!("{:?}", t.clips));
+    let ClipData::Audio { takes, .. } = &clip.data else {
+        panic!()
+    };
+    assert_eq!(takes.len(), 2, "a second pass is a take");
+    assert_eq!(clip.start, 0.0);
+    for tk in takes {
+        assert_eq!(tk.src, 2000, "the round trip comes off the front");
+        let m = Media::open(&dir.join(&tk.file)).unwrap();
+        // The return, frame for frame, is the DI (the null cable is exact).
+        let mut worst = 0.0f32;
+        for k in 4_800..48_000u64 {
+            worst = worst.max((m.sample(tk.src + k, 0) - di[k as usize]).abs());
+        }
+        assert!(worst < 1e-6, "off by {worst}");
+    }
+}

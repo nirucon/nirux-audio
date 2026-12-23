@@ -297,6 +297,12 @@ pub struct Program {
     pub morph: Option<PMorph>,
     /// Voice cues (None: the voice is off).
     pub voice: Option<super::voice::PVoice>,
+    // 1.5.0 loop
+    /// How late the mix reaches the device outputs (frames): the slowest
+    /// track's plugin latency, the master effects' and the limiter's
+    /// look-ahead. Recordings played against the mix are moved earlier
+    /// by this as well as by the device's round trip.
+    pub mix_delay: usize,
 }
 
 /// What the compiler needs from the control thread: where tracks and
@@ -714,6 +720,14 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         .filter(|s| !s.bypass)
         .filter_map(|s| r.slot_rt(s.id))
         .collect();
+    let master_lat: usize = p
+        .master
+        .fx
+        .iter()
+        .filter(|s| !s.bypass)
+        .map(|s| r.latency(s.id) as usize)
+        .sum();
+    let mix_delay = most as usize + master_lat + super::dsp::limiter_look(rate);
     let mut master_lanes = Vec::new();
     for l in p.master.automation.iter().filter(|l| l.on) {
         let target = match &l.target {
@@ -777,6 +791,7 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         master: buf(),
         tempo: tm,
         only: None,
+        mix_delay,
     }
 }
 

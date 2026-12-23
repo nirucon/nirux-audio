@@ -78,6 +78,12 @@
 //! * **Null**: silence, or with `NIRUIO_TEST_INPUT=sine` a quiet test tone
 //!   (220 Hz left, 330 Hz right, -20 dBFS) for trying an app without
 //!   devices.
+//!   With `NIRUIO_NULL_LOOPBACK=DELAY[,GAIN_DB[,NOISE_DB]][,flip][,left]`
+//!   the input is the output played DELAY frames earlier (a software
+//!   loopback cable; at least one block): left to left and right to right,
+//!   GAIN_DB louder (default 0), with white noise at NOISE_DB (default
+//!   none); `flip` inverts the polarity, `left` loops only the left
+//!   channel (one cable). Loopback tests use it; it is off by default.
 //!
 //! `Output::capture_alive`, `capture_name`, `capture_peak` (an input
 //! meter) and `capture_activity` (a counter for an activity light) report
@@ -1536,6 +1542,8 @@ impl CaptureIn {
 /// be tried without any device.
 struct NullCapture {
     sine: bool,
+    /// `NIRUIO_NULL_LOOPBACK`: what was played comes back.
+    lb: Option<NullLoop>,
     phase: [f64; 2],
     rate: f64,
     a: Box<[f32]>,
@@ -1546,8 +1554,12 @@ struct NullCapture {
 impl NullCapture {
     fn new(mode: CaptureMode, block: usize, rate: u32) -> Self {
         let sine = std::env::var("NIRUIO_TEST_INPUT").as_deref() == Ok("sine");
+        let lb = std::env::var("NIRUIO_NULL_LOOPBACK")
+            .ok()
+            .and_then(|v| NullLoop::parse(&v, block.max(1)));
         NullCapture {
-            sine,
+            sine: sine && lb.is_none(),
+            lb,
             phase: [0.0; 2],
             rate: rate.max(1) as f64,
             a: vec![0.0; block.max(1)].into_boxed_slice(),
@@ -1558,6 +1570,22 @@ impl NullCapture {
 
     fn render(&mut self, source: &mut dyn Source, stats: &Stats, l: &mut [f32], r: &mut [f32]) {
         let n = l.len().min(r.len()).min(self.a.len());
+        if let Some(lb) = self.lb.as_mut() {
+            lb.read(&mut self.a[..n], &mut self.b[..n]);
+            let NullCapture { a, b, dup, .. } = self;
+            render_chunked(
+                source,
+                stats,
+                Some((&a[..n], &b[..n])),
+                Some(dup),
+                &mut l[..n],
+                &mut r[..n],
+            );
+            if let Some(lb) = self.lb.as_mut() {
+                lb.write(&l[..n], &r[..n]);
+            }
+            return;
+        }
         if self.sine {
             for (c, (buf, hz)) in [(&mut self.a, 220.0), (&mut self.b, 330.0)]
                 .into_iter()
@@ -1581,6 +1609,94 @@ impl NullCapture {
             &mut l[..n],
             &mut r[..n],
         );
+    }
+}
+
+/// The null backend's software loopback cable (`NIRUIO_NULL_LOOPBACK`):
+/// every output frame comes back on the input `delay` frames later.
+struct NullLoop {
+    delay: usize,
+    gain: f32,
+    noise: f32,
+    left_only: bool,
+    /// The outputs played, a ring per channel.
+    l: Box<[f32]>,
+    r: Box<[f32]>,
+    /// Frames played so far.
+    t: u64,
+    seed: u32,
+}
+
+impl NullLoop {
+    /// "DELAY[,GAIN_DB[,NOISE_DB]][,flip][,left]"; the delay is at least
+    /// one block (the input of a block cannot hold what it plays).
+    fn parse(v: &str, block: usize) -> Option<NullLoop> {
+        let mut it = v.split(',').map(str::trim).filter(|x| !x.is_empty());
+        let delay: usize = it.next()?.parse().ok()?;
+        let mut nums = Vec::new();
+        let (mut flip, mut left_only) = (false, false);
+        for x in it {
+            match x {
+                "flip" => flip = true,
+                "left" => left_only = true,
+                n => nums.push(n.parse::<f32>().ok()?),
+            }
+        }
+        let gain_db = nums.first().copied().unwrap_or(0.0);
+        let noise_db = nums.get(1).copied();
+        let delay = delay.max(block);
+        let ring = delay + block + 1;
+        let gain = 10f32.powf(gain_db / 20.0) * if flip { -1.0 } else { 1.0 };
+        Some(NullLoop {
+            delay,
+            gain,
+            noise: noise_db.map(|d| 10f32.powf(d / 20.0)).unwrap_or(0.0),
+            left_only,
+            l: vec![0.0; ring].into_boxed_slice(),
+            r: vec![0.0; ring].into_boxed_slice(),
+            t: 0,
+            seed: 0x2545_f491,
+        })
+    }
+
+    fn rnd(&mut self) -> f32 {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 17;
+        self.seed ^= self.seed << 5;
+        (self.seed as f32 / u32::MAX as f32) * 2.0 - 1.0
+    }
+
+    /// The input of the next block: what was played `delay` frames ago.
+    fn read(&mut self, a: &mut [f32], b: &mut [f32]) {
+        let n = self.l.len() as u64;
+        for k in 0..a.len().min(b.len()) {
+            let t = self.t + k as u64;
+            let (x, y) = if t >= self.delay as u64 {
+                let i = ((t - self.delay as u64) % n) as usize;
+                (self.l[i], self.r[i])
+            } else {
+                (0.0, 0.0)
+            };
+            let na = self.noise * self.rnd();
+            let nb = self.noise * self.rnd();
+            a[k] = x * self.gain + na;
+            b[k] = if self.left_only {
+                nb
+            } else {
+                y * self.gain + nb
+            };
+        }
+    }
+
+    /// Keep what this block played.
+    fn write(&mut self, l: &[f32], r: &[f32]) {
+        let n = self.l.len() as u64;
+        for (k, x) in l.iter().enumerate() {
+            let i = ((self.t + k as u64) % n) as usize;
+            self.l[i] = *x;
+            self.r[i] = r.get(k).copied().unwrap_or(0.0);
+        }
+        self.t += l.len() as u64;
     }
 }
 
@@ -1904,7 +2020,7 @@ fn open_null(
     let block = null_block(rate);
     let stats = Stats::new(rate, block as u32);
     let mut cap = capture.map(|c| NullCapture::new(c.mode, block, rate));
-    if cap.as_ref().is_some_and(|c| c.sine) {
+    if cap.as_ref().is_some_and(|c| c.sine || c.lb.is_some()) {
         stats.cap_alive.store(true, Ordering::Release);
     }
     let stop = Arc::new(AtomicBool::new(false));
@@ -2571,6 +2687,34 @@ pub fn describe_available() -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_null_loopback_brings_the_output_back_late() {
+        let mut lb = NullLoop::parse("700,-6", 256).unwrap();
+        assert_eq!(lb.delay, 700);
+        let mut a = vec![0.0f32; 256];
+        let mut b = vec![0.0f32; 256];
+        let mut got = Vec::new();
+        let mut t = 0usize;
+        for _ in 0..8 {
+            lb.read(&mut a, &mut b);
+            got.extend_from_slice(&a);
+            // A click at frame 100.
+            let out: Vec<f32> = (0..256)
+                .map(|k| if t + k == 100 { 1.0 } else { 0.0 })
+                .collect();
+            lb.write(&out, &out);
+            t += 256;
+        }
+        let at = got.iter().position(|x| x.abs() > 0.1).unwrap();
+        assert_eq!(at, 800);
+        assert!((got[800] - 0.501).abs() < 0.01);
+        // At least one block, polarity and one cable.
+        assert_eq!(NullLoop::parse("10", 256).unwrap().delay, 256);
+        let lb = NullLoop::parse("512,0,-90,flip,left", 128).unwrap();
+        assert!(lb.gain < 0.0 && lb.left_only && lb.noise > 0.0);
+        assert!(NullLoop::parse("x", 128).is_none());
+    }
+
     use super::*;
     use std::sync::atomic::AtomicUsize;
 

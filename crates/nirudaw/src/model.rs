@@ -922,6 +922,22 @@ pub struct TrackX {
     /// Record safe: it cannot be armed.
     #[serde(default, skip_serializing_if = "is_false")]
     pub rec_safe: bool,
+    // 1.5.0 loop
+    /// A reamp track (1.5.0): while it records, the DI track's audio
+    /// plays out on a device output (and nothing else there), and what
+    /// comes back on its input is lined up with the DI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reamp: Option<Reamp>,
+}
+
+// 1.5.0 loop
+/// Where a reamp track's DI comes from and goes out (`TrackX::reamp`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reamp {
+    /// The DI track (its clips as they play, before its effects).
+    pub source: u32,
+    /// The device output channel (0-based) the DI goes out on.
+    pub out: u16,
 }
 
 /// `TrackX::rec_mode` names.

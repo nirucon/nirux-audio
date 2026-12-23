@@ -366,6 +366,38 @@ server.
 * **Latency measurement** (Settings, one step in): a short click train on
   a chosen output, captured on a chosen input through a cable, cross
   correlated; the round trip goes into the profile.
+* **Record offset (1.5.0)**: recorded audio moves earlier by the round
+  trip plus `Program::mix_delay` (the slowest track's plugin latency, the
+  master effects' latency and the limiter's look-ahead, `Host::mix_delay`
+  after each sync), because the player hears the mix that late; MIDI by
+  the output latency plus the same. A reamp track's recording moves by
+  the round trip only (its DI leaves before the mix).
+* **Loopback test (1.5.0)**: `crate::loopback` (signals, `align` by
+  normalised cross-correlation within 50 ms, `boundary_residual`, the
+  `Report`) and `control::loopback` (the driver). `nirudaw loopback-test`
+  builds an `Engine` in its own process on a test project in
+  `$XDG_RUNTIME_DIR` with a copy of devices.json (MIDI, clock, vault
+  off), measures the round trip with `Measurer` N times, then records
+  band-limited noise (100 Hz to 4 kHz, -20 dBFS) through the real record
+  path three times: through the mix (`Cmd::Routes` with the mix to a cue
+  channel for outputs above 2), as a reamp pass, and as an auto punch
+  (smart placement off) into the first pass. Renders of each track alone
+  (`host::render`) are compared with the source: lag, polarity, gain,
+  comp boundaries, and the residual near the boundaries rendered with
+  linear crossfades (identical signals must sum to themselves). The DAW's
+  engine runs it as a child process (`ToEngine::Loopback`,
+  `LoopbackCmd::Run`): it closes its device (as `open_audio` does),
+  waits for the child (progress lines on its stdout), opens the device
+  again and broadcasts `FromEngine::Loopback`. The null backend's
+  `NIRUIO_NULL_LOOPBACK=DELAY[,GAIN_DB[,NOISE_DB]][,flip][,left]` is the
+  software cable the tests use.
+* **Reamp (1.5.0)**: `TrackX::reamp` (`Reamp { source, out }`). While a
+  recording runs with an armed reamp track, `Engine::reamp_start` sends
+  `Cmd::Routes`: `Rt::route_out` overwrites that device output with the
+  DI track's clips (`read_clips`, before effects and fader; main L/R
+  directly, other outputs through the cue pair, whose other channel is
+  silenced); `reamp_end` clears it in `make_clips` and puts the cue pair
+  back. Lock-free and allocation-free (scratch buffers made in `Rt::new`).
 * **Cue output**: the click and count-in can go to the cue pair (an
   interface's headphone outputs) instead of the main outputs.
 
