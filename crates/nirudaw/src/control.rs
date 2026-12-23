@@ -2403,7 +2403,56 @@ impl Engine {
             }
         }
         if self.project.click.smart {
+            let before: Vec<Vec<(i64, i64)>> = plans.iter().map(|p| p.ranges.clone()).collect();
             self.smart_ranges(&mut plans, &tm, h);
+            // A smart boundary never leaves the music for empty space (a
+            // punch from a clip's edge would grow a sliver of a clip of
+            // its own there): it stays where it was asked to be.
+            for (pl, was) in plans.iter_mut().zip(before) {
+                let Some(t) = self.project.track(pl.track) else {
+                    continue;
+                };
+                let spans: Vec<(i64, i64)> = t
+                    .clips
+                    .iter()
+                    .filter(|c| !c.mute && matches!(&c.data, ClipData::Audio { .. }))
+                    .map(|c| crate::punch::extent(c, &tm))
+                    .collect();
+                let on = |x: i64, open_end: bool| {
+                    spans.iter().any(|&(a, b)| {
+                        if open_end {
+                            a < x && x <= b
+                        } else {
+                            a <= x && x < b
+                        }
+                    })
+                };
+                if pl.ranges.len() != was.len() {
+                    continue;
+                }
+                for (g, w) in pl.ranges.iter_mut().zip(was) {
+                    if !on(g.0, false) && on(w.0, false) {
+                        g.0 = w.0;
+                    }
+                    if !on(g.1, true) && on(w.1, true) {
+                        g.1 = w.1;
+                    }
+                }
+            }
+        }
+        // A punch never reaches before bar 1, and a plain recording's take
+        // never starts before recording started (a smart boundary may
+        // look for a quiet place earlier; the round trip before the start
+        // stays in the file as a handle, never a clip of its own).
+        let floor = match (r.punch, r.fly) {
+            (None, false) => r.cue.unwrap_or(r.start).max(0),
+            _ => 0,
+        };
+        for pl in &mut plans {
+            for g in &mut pl.ranges {
+                g.0 = g.0.max(floor);
+            }
+            pl.ranges.retain(|g| g.1 > g.0);
         }
         let mut punched = Vec::new();
         for pl in &plans {
@@ -8004,8 +8053,14 @@ fn punch_plan(
         ranges.push(match looping {
             Some((ls, le)) => (ls, le),
             // With handles there is sound before the cue: the
-            // crossfade can sit on it.
-            None => (take_from.unwrap_or(r.start - d + h), end - h),
+            // crossfade can sit on it. Without them the take starts where
+            // recording started (never earlier, never before 0: what the
+            // round trip brought in before it stays in the file), or a
+            // crossfade later when the round trip is shorter than it.
+            None => (
+                take_from.unwrap_or((r.start - d + h).max(r.start).max(0)),
+                end - h,
+            ),
         });
     }
     ranges.retain(|(a, b)| b > a);

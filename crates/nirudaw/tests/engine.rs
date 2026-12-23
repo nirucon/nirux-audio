@@ -5716,13 +5716,9 @@ fn a_reamp_return_lines_up_with_the_di() {
         follow(&mut p, &op);
     }
     let t = p.track(rid).unwrap();
-    // (The second pass also leaves the round trip before bar 1 as a short
-    // clip of its own: the take is the clip that starts at bar 1.)
-    let clip = t
-        .clips
-        .iter()
-        .find(|c| c.start == 0.0)
-        .unwrap_or_else(|| panic!("{:?}", t.clips));
+    // One clip: the round trip before bar 1 is never a clip of its own.
+    assert_eq!(t.clips.len(), 1, "{:?}", t.clips);
+    let clip = &t.clips[0];
     let ClipData::Audio { takes, .. } = &clip.data else {
         panic!()
     };
@@ -5904,4 +5900,280 @@ fn linked_parts_mirror_refuse_and_undo_over_ipc() {
         _ => None,
     });
     assert!(text.contains("gone"), "{text}");
+}
+
+// ------------------------------------------------- 1.5.0 integration
+
+/// Every record mode with a real round trip (1.5.0): the null device's
+/// software cable is 1500 frames long and stored as the device's round
+/// trip; a source track plays an impulse every 6000 frames (offset 3000)
+/// out of the mix into the armed track. FROM CURSOR with a pre-roll
+/// handle, PUNCH RANGE, PUNCH CLIP and loop takes must each put every
+/// impulse of the take (handles included) on its own timeline sample, and
+/// no recording may leave a clip before bar 1 or a stray piece.
+#[test]
+fn every_record_mode_lands_sample_exact_with_a_round_trip() {
+    use nirudaw::engine::media::write_wav_f32;
+    const RT: u32 = 1500;
+    let e = Engine::start(
+        "modes-rt",
+        &[("NIRUIO_NULL_LOOPBACK", "1500"), ("NIRUIO_TEST_INPUT", "")],
+    );
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "MODES".into(),
+        template: Template::Empty,
+    });
+    let (mut p, dir) = c.project();
+    for name in ["SRC", "REC"] {
+        let op = c.op(Op::AddTrack {
+            kind: TrackKind::Audio,
+            name: name.into(),
+            plugin: None,
+            index: None,
+        });
+        follow(&mut p, &op);
+    }
+    let (src, rec) = (track(&p, "SRC"), track(&p, "REC"));
+    let n = 48_000 * 20;
+    let mut imp = vec![0.0f32; n];
+    for k in (3000..n).step_by(6000) {
+        imp[k] = 0.5;
+    }
+    std::fs::create_dir_all(dir.join("media")).unwrap();
+    write_wav_f32(&dir.join("media/imp.wav"), 48_000, &[&imp]).unwrap();
+    let op = c.op(Op::AddClip {
+        track: src,
+        clip: Clip {
+            comp: Vec::new(),
+            x: Default::default(),
+            id: 0,
+            start: 0.0,
+            name: "IMP".into(),
+            mute: false,
+            take: 0,
+            color: None,
+            data: ClipData::Audio {
+                frames: n as u64,
+                takes: vec![AudioTake {
+                    file: "media/imp.wav".into(),
+                    src: 0,
+                }],
+                fade_in: 0,
+                fade_out: 0,
+                gain_db: 0.0,
+                fade_curve: 0,
+                looped: None,
+                ext: Default::default(),
+            },
+        },
+    });
+    follow(&mut p, &op);
+    for field in [TrackField::Monitor(Monitor::Off), TrackField::Arm(true)] {
+        let op = c.op(Op::SetTrack { id: rec, field });
+        follow(&mut p, &op);
+    }
+    set_click(&mut c, &mut p, |k| {
+        k.volume_db = -120.0;
+        k.voice = false;
+        k.count_in = 1;
+        k.pre_roll = true;
+        k.punch_pre = 1;
+        k.punch_post = 1;
+    });
+    c.send(ToEngine::Loopback {
+        cmd: LoopbackCmd::UseLatency { frames: RT },
+    });
+    c.wait(10.0, |m| match m {
+        FromEngine::Loopback { state } if state.stored == Some(RT) => Some(()),
+        _ => None,
+    });
+    let rate = c.status().rate.max(1);
+    assert_eq!(rate, 48_000);
+    let tm = nirudaw::tempo::TempoMap::new(&p.time, rate);
+    // Every impulse in file frames [f0, f1) of `file`, read as timeline
+    // sample `cs + f - src`, lies on 3000 + k * 6000; returns how many.
+    let check = |file: &str, src: u64, cs: i64, f0: u64, f1: u64, what: &str| -> usize {
+        let m = Media::open(&dir.join(file)).unwrap();
+        let f1 = f1.min(m.frames);
+        let mut hits = 0;
+        let mut f = f0;
+        while f < f1 {
+            if m.sample(f, 0).abs() > 0.1 {
+                let t = cs + f as i64 - src as i64;
+                assert_eq!((t - 3000).rem_euclid(6000), 0, "{what}: impulse at {t}");
+                hits += 1;
+            }
+            f += 1;
+        }
+        hits
+    };
+    let start_of = |c: &Clip| tm.beat_to_sample(c.start).round() as i64;
+    let frames_of = |c: &Clip| match &c.data {
+        ClipData::Audio { frames, .. } => *frames,
+        _ => 0,
+    };
+    let stop_and_take = |c: &mut Conn, p: &mut Project| -> Op {
+        c.send(ToEngine::Transport {
+            cmd: TransportCmd::Stop,
+        });
+        let op = c.applied();
+        follow(p, &op);
+        op
+    };
+
+    // FROM CURSOR, one bar of pre-roll recorded as a handle.
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Locate { beat: 8.0 },
+    });
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Record,
+    });
+    until(
+        &mut c,
+        10.0,
+        || {},
+        |s| s.recording && !s.counting_in && s.beat > 11.0,
+    );
+    let op = stop_and_take(&mut c, &mut p);
+    assert!(rec_clip(&op).is_some(), "a clip");
+    // (The op's clip has no id yet: take the one the project gave it.)
+    let first = (*p.track(rec).unwrap().clips[0]).clone();
+    assert!((first.start - 8.0).abs() < 1e-9, "{}", first.start);
+    let a = first.audio().unwrap().clone();
+    assert!(a.src >= 2 * rate as u64 - 2400, "a handle: {}", a.src);
+    let hits = check(
+        &a.file,
+        a.src,
+        start_of(&first),
+        0,
+        a.src + frames_of(&first),
+        "cursor",
+    );
+    assert!(hits >= 25, "cursor: {hits} impulses");
+
+    // PUNCH RANGE in empty space, bars 5 to 6.
+    let op = c.op(Op::SetPunch {
+        range: Range {
+            on: true,
+            start: 16.0,
+            end: 20.0,
+        },
+    });
+    follow(&mut p, &op);
+    set_click(&mut c, &mut p, |k| k.record_mode = Some(1));
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Locate { beat: 0.0 },
+    });
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Record,
+    });
+    let op = c.applied();
+    follow(&mut p, &op);
+    until(&mut c, 15.0, || {}, |s| !s.playing);
+    let range = rec_clip(&op).expect("the range clip");
+    assert!((range.start - 16.0).abs() < 0.05, "{}", range.start);
+    let a = range.audio().unwrap().clone();
+    let hits = check(
+        &a.file,
+        a.src,
+        start_of(&range),
+        a.src,
+        a.src + frames_of(&range),
+        "range",
+    );
+    assert!(hits >= 14, "range: {hits} impulses");
+
+    // PUNCH CLIP over the first clip: a new take, comped in.
+    set_click(&mut c, &mut p, |k| k.record_mode = Some(2));
+    c.send(ToEngine::ClipSelection {
+        clips: vec![first.id],
+    });
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Locate { beat: 0.0 },
+    });
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Record,
+    });
+    let op = c.applied();
+    follow(&mut p, &op);
+    until(&mut c, 15.0, || {}, |s| !s.playing);
+    let punched = p
+        .track(rec)
+        .unwrap()
+        .clips
+        .iter()
+        .find(|k| k.id == first.id)
+        .map(|k| (**k).clone())
+        .expect("the clip is still there");
+    let ClipData::Audio { takes, frames, .. } = &punched.data else {
+        panic!()
+    };
+    assert_eq!(takes.len(), 2, "a take on the selected clip");
+    let t = &takes[1];
+    let hits = check(
+        &t.file,
+        t.src,
+        start_of(&punched),
+        t.src,
+        t.src + frames,
+        "clip",
+    );
+    assert!(hits >= 10, "clip: {hits} impulses");
+
+    // Loop takes over bars 7 to 8, from the cursor without a count-in.
+    let op = c.op(Op::SetPunch {
+        range: Range {
+            on: false,
+            start: 16.0,
+            end: 20.0,
+        },
+    });
+    follow(&mut p, &op);
+    set_click(&mut c, &mut p, |k| {
+        k.record_mode = Some(0);
+        k.count_in = 0;
+        k.loop_takes = true;
+    });
+    let op = c.op(Op::SetLoop {
+        range: Range {
+            on: true,
+            start: 24.0,
+            end: 28.0,
+        },
+    });
+    follow(&mut p, &op);
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Locate { beat: 24.0 },
+    });
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Record,
+    });
+    until(&mut c, 10.0, || {}, |s| s.recording);
+    std::thread::sleep(Duration::from_millis(5_000));
+    let op = stop_and_take(&mut c, &mut p);
+    let looped = rec_clip(&op).expect("the loop clip");
+    assert!((looped.start - 24.0).abs() < 1e-9, "{}", looped.start);
+    let ClipData::Audio { takes, frames, .. } = &looped.data else {
+        panic!()
+    };
+    assert!(takes.len() >= 2, "a take per pass: {}", takes.len());
+    for (k, t) in takes.iter().enumerate() {
+        let hits = check(
+            &t.file,
+            t.src,
+            start_of(&looped),
+            t.src,
+            t.src + frames,
+            "loop",
+        );
+        assert!(hits >= 14, "loop take {k}: {hits} impulses");
+    }
+
+    // Nothing stray: the three clips, none before bar 1.
+    let clips = &p.track(rec).unwrap().clips;
+    assert!(clips.iter().all(|k| k.start >= 0.0), "{clips:?}");
+    assert_eq!(clips.len(), 3, "{clips:?}");
+    c.send(ToEngine::Bye { quit: true });
 }
