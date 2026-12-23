@@ -14,4 +14,4 @@ high_gain = -2
 high_freq = 10000
 noise = 4
 quality = "4x"
-output = 1.6
+output = 0.9

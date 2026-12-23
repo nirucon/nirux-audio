@@ -11,4 +11,4 @@ lpf = 6000
 lm_gain = 3
 lm_freq = 1000
 noise = 0
-output = -0.7
+output = -1.1

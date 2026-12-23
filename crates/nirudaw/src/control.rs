@@ -3478,19 +3478,26 @@ impl Engine {
         let mut meters = Vec::with_capacity(self.project.tracks.len());
         for (i, t) in self.project.tracks.iter().enumerate() {
             if let Some(p) = s.peaks.get(i) {
-                let gr =
+                let strip =
                     t.fx.iter()
                         .find(|s| s.plugin == "nirustrip" && !s.bypass)
-                        .and_then(|s| self.host.slots.get(&s.id))
-                        .map(|i| i.shared.meters.reduction.get())
-                        .filter(|g| g.is_finite())
-                        .unwrap_or(0.0);
+                        .and_then(|s| self.host.slots.get(&s.id));
+                let gr = strip
+                    .map(|i| i.shared.meters.reduction.get())
+                    .filter(|g| g.is_finite())
+                    .unwrap_or(0.0);
+                let harm = strip
+                    .and_then(|i| i.shared.scope.get(nirustrip::engine::scope::HARM))
+                    .map(|h| h.get())
+                    .filter(|h| h.is_finite())
+                    .unwrap_or(-120.0);
                 meters.push(TrackMeter {
                     id: t.id,
                     l: floor(p[0].take()),
                     r: p[1].take().max(0.0),
                     input: floor(p[2].take()),
                     gr,
+                    harm,
                 });
                 if let Some(m) = meters.last_mut() {
                     m.r = floor(m.r);
@@ -3863,8 +3870,38 @@ impl Engine {
                 value,
                 gesture,
             } => {
-                if let Some(slot) = self.strip_slot(track) {
+                let slot = match self.strip_frozen(track) {
+                    true => None,
+                    false => self.strip_slot(track),
+                };
+                if let Some(slot) = slot {
+                    // A dynamics or EQ control turns its section in.
+                    if gesture != crate::ipc::ParamGesture::End {
+                        if let Some(sw) = crate::strip::auto_in(&param) {
+                            self.section_in(slot, sw);
+                        }
+                        // Drive on the desk takes an older strip to the
+                        // pushed curve (in the same undo step).
+                        if param == "drive" {
+                            self.strip_curve_up(slot);
+                        }
+                    }
                     self.set_param(slot, &param, value, gesture);
+                }
+            }
+            ToEngine::StripValues { track, values } => {
+                let slot = match self.strip_frozen(track) {
+                    true => None,
+                    false => self.strip_slot(track),
+                };
+                if let Some(slot) = slot {
+                    // A paste, reset or channel preset is a new start.
+                    self.strip_curve_up(slot);
+                    for (k, v) in &values {
+                        if !crate::strip::keeps(k) {
+                            self.set_param(slot, k, *v, crate::ipc::ParamGesture::Single);
+                        }
+                    }
                 }
             }
             ToEngine::HeatCompare { on } => self.host.send(Cmd::HeatCompare(on)),
@@ -4461,6 +4498,44 @@ impl Engine {
             p.default
         };
         info.shared.edit(i, v, g.kit());
+    }
+
+    /// A frozen track's strip does not change (its plugins sleep): say
+    /// so instead of a knob that does nothing.
+    fn strip_frozen(&mut self, track: u32) -> bool {
+        let frozen = self
+            .project
+            .track(track)
+            .is_some_and(|t| t.frozen.is_some());
+        if frozen {
+            self.message(crate::strip::FROZEN, true);
+        }
+        frozen
+    }
+
+    /// Switch section `sw` (`comp_in`, `eq_in`) of a strip in when it is
+    /// out (the same edit as the control's: one undo step).
+    fn section_in(&mut self, slot: u32, sw: &str) {
+        let Some(info) = self.host.slots.get(&slot) else {
+            return;
+        };
+        if let Some(i) = info.entry.param(sw) {
+            if info.shared.get(i) < 0.5 {
+                info.shared.edit(i, 1.0, niruaudio::shared::Gesture::Single);
+            }
+        }
+    }
+
+    /// A strip saved before nirux-audio 0.41.0 keeps the old Drive curve
+    /// (so old mixes sound the same); this gives it the pushed one. The
+    /// saved data changes with the edit that asked for it: one undo step.
+    fn strip_curve_up(&mut self, slot: u32) {
+        if let Some(info) = self.host.slots.get(&slot) {
+            let w = info.shared.data_get(0);
+            if w != 0 && w & nirustrip::CURVE_PUSHED == 0 {
+                info.shared.data_set(0, w | nirustrip::CURVE_PUSHED);
+            }
+        }
     }
 
     /// Track `track`'s NIRUSTRIP channel strip, added at the end of its

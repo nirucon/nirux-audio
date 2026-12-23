@@ -134,6 +134,20 @@ pub enum Ctl {
     Model,
     /// The scribble strip (click: enlarge the channel).
     Tape,
+    /// The desk on this channel in or out (the strip's bypass: A/B).
+    Desk,
+    /// The meter (click: forget the clip LED).
+    Meter,
+    /// The wide channel's EQ curve.
+    EqCurve,
+    /// The wide channel: record arm, monitoring, the output.
+    Arm,
+    Monitor,
+    Output,
+    /// The wide channel's inserts (index into the track's effects): the
+    /// name opens it, the square beside it bypasses it.
+    Fx(usize),
+    FxBypass(usize),
 }
 
 /// Cap colours.
@@ -159,6 +173,10 @@ pub struct StripL {
     pub titles: Vec<(f32, &'static str, Option<usize>)>,
     pub fader: R,
     pub gr: R,
+    /// The fader's dB readout.
+    pub db: R,
+    /// The wide channel (more controls).
+    pub wide: bool,
 }
 
 /// A row of knobs: its section title, the title's button and the knobs.
@@ -224,6 +242,100 @@ const ROWS: &[Row] = &[
     ("PAN", None, &[(Ctl::Pan, WHITE)]),
 ];
 
+/// The wide channel's rows: three knobs where the strip has more to
+/// show (output, the mids' Q, attack, release, makeup, mix, the gate's
+/// range), the EQ curve and three sends.
+const WIDE_ROWS: &[Row] = &[
+    (
+        "INPUT",
+        Some(sp::PHASE),
+        &[
+            (Ctl::Strip(sp::INPUT), GREY),
+            (Ctl::Strip(sp::DRIVE), ORANGE),
+            (Ctl::Strip(sp::OUTPUT), GREY),
+        ],
+    ),
+    (
+        "",
+        None,
+        &[(Ctl::Strip(sp::HPF), BLACK), (Ctl::Strip(sp::LPF), BLACK)],
+    ),
+    ("EQ", Some(sp::EQ_IN), &[(Ctl::EqCurve, WHITE)]),
+    (
+        "",
+        None,
+        &[
+            (Ctl::Strip(sp::HIGH_GAIN), RED),
+            (Ctl::Strip(sp::HIGH_FREQ), RED),
+        ],
+    ),
+    (
+        "",
+        None,
+        &[
+            (Ctl::Strip(sp::HM_GAIN), GREEN),
+            (Ctl::Strip(sp::HM_FREQ), GREEN),
+            (Ctl::Strip(sp::HM_Q), GREEN),
+        ],
+    ),
+    (
+        "",
+        None,
+        &[
+            (Ctl::Strip(sp::LM_GAIN), BLUE),
+            (Ctl::Strip(sp::LM_FREQ), BLUE),
+            (Ctl::Strip(sp::LM_Q), BLUE),
+        ],
+    ),
+    (
+        "",
+        None,
+        &[
+            (Ctl::Strip(sp::LOW_GAIN), BROWN),
+            (Ctl::Strip(sp::LOW_FREQ), BROWN),
+        ],
+    ),
+    (
+        "DYN",
+        Some(sp::COMP_IN),
+        &[
+            (Ctl::Strip(sp::THRESHOLD), YELLOW),
+            (Ctl::Strip(sp::RATIO), YELLOW),
+            (Ctl::Strip(sp::ATTACK), YELLOW),
+        ],
+    ),
+    (
+        "",
+        None,
+        &[
+            (Ctl::Strip(sp::MAKEUP), YELLOW),
+            (Ctl::Strip(sp::COMP_MIX), YELLOW),
+            (Ctl::Strip(sp::RELEASE), YELLOW),
+        ],
+    ),
+    (
+        "",
+        None,
+        &[
+            (Ctl::Strip(sp::GATE), WHITE),
+            (Ctl::Strip(sp::GATE_RANGE), WHITE),
+        ],
+    ),
+    (
+        "SENDS",
+        None,
+        &[
+            (Ctl::Send(0), SEND),
+            (Ctl::Send(1), SEND),
+            (Ctl::Send(2), SEND),
+        ],
+    ),
+    ("PAN", None, &[(Ctl::Pan, WHITE)]),
+];
+
+/// A wide channel's side column under the knobs: rows this high.
+const SIDE_ROW: f32 = 16.0;
+
 /// The size of a knob's name under it.
 const KNOB_LABEL: f32 = 8.0;
 
@@ -238,24 +350,54 @@ fn bridge_h(h: f32) -> f32 {
 
 /// A channel's layout: `x`, `wd` wide, in `body` (below the header).
 pub fn strip_layout(x: f32, wd: f32, body: R) -> StripL {
+    strip_layout_for(x, wd, body, false, 0)
+}
+
+/// A channel's layout; a `wide` one (the enlarged channel) has three
+/// knobs a row and a side column beside the fader with its arm,
+/// monitoring, output and `fx` inserts.
+pub fn strip_layout_for(x: f32, wd: f32, body: R, wide: bool, fx: usize) -> StripL {
     let all = R::new(x, body.y, wd, body.h);
     let bh = bridge_h(body.h);
     let vu = R::new(x + 3.0, body.y + 4.0, wd - 6.0, bh - 8.0);
     let mut y = body.y + bh + 4.0;
     let tape = R::new(x + 5.0, y, wd - 10.0, 20.0);
     y += 24.0;
-    let mut ctls = vec![(Ctl::Tape, tape, WHITE)];
-    ctls.push((Ctl::Model, R::new(x + 8.0, y, wd - 16.0, 12.0), WHITE));
+    let mut ctls = vec![(Ctl::Tape, tape, WHITE), (Ctl::Meter, vu, WHITE)];
+    // The desk model's name, and the desk's IN/OUT cap beside it.
+    let dw = 24.0;
+    ctls.push((Ctl::Model, R::new(x + 8.0, y, wd - 20.0 - dw, 12.0), WHITE));
+    ctls.push((
+        Ctl::Desk,
+        R::new(x + wd - 8.0 - dw, y, dw, 12.0),
+        Rgb(120, 196, 120),
+    ));
     y += 16.0;
+    // A short desk (a laptop) leaves the EQ curve out of the wide
+    // channel, so its knobs keep their names.
+    let tall = body.h >= 860.0;
+    let rows: Vec<&Row> = if wide {
+        WIDE_ROWS.iter().collect()
+    } else {
+        ROWS.iter().collect()
+    };
+    let knob_rows = rows.len() - (wide && !tall) as usize;
+    let cols = if wide { 3.0 } else { 2.0 };
     // Knobs as big as the width and the height allow.
-    let room = body.bottom() - y - 150.0;
-    let titled = ROWS.iter().filter(|r| !r.0.is_empty()).count() as f32;
-    let row_h = ((room - titled * 11.0) / ROWS.len() as f32).clamp(24.0, (wd * 0.5).min(40.0));
+    let room = body.bottom()
+        - y
+        - match (wide, tall) {
+            (false, _) => 160.0,
+            (true, true) => 130.0,
+            (true, false) => 128.0,
+        };
+    let titled = rows.iter().filter(|r| !r.0.is_empty()).count() as f32;
+    let row_h = ((room - titled * 11.0) / knob_rows as f32).clamp(24.0, (wd / cols).min(40.0));
     // Room under each knob for its name (KNOB_LABEL high).
-    let k = (row_h - 11.0).min(wd * 0.5 - 8.0);
+    let k = (row_h - 11.0).min(wd / cols - 8.0);
     let mut titles = Vec::new();
     let mut gr = R::default();
-    for (title, button, row) in ROWS {
+    for (title, button, row) in rows.iter().copied() {
         if !title.is_empty() {
             titles.push((y, *title, *button));
             if let Some(b) = button {
@@ -264,14 +406,38 @@ pub fn strip_layout(x: f32, wd: f32, body: R) -> StripL {
                     R::new(all.right() - 22.0, y - 1.0, 16.0, 10.0),
                     WHITE,
                 ));
+                // Auto gain beside the phase: Output follows Input and
+                // Drive (lit), or not.
+                if *b == sp::PHASE {
+                    ctls.push((
+                        Ctl::Strip(sp::AUTO_GAIN),
+                        R::new(all.right() - 52.0, y - 1.0, 27.0, 10.0),
+                        WHITE,
+                    ));
+                }
             }
             y += 11.0;
         }
         // The knob at the top of its row, its name in the room under it
         // (never on the next section's title).
         let cy = y + 1.0 + k * 0.5;
-        let xs: Vec<f32> = if row.len() == 1 && !matches!(row[0].0, Ctl::Strip(sp::GATE)) {
+        if matches!(row[0].0, Ctl::EqCurve) {
+            if !tall {
+                continue;
+            }
+            ctls.push((
+                Ctl::EqCurve,
+                R::new(x + 8.0, y + 1.0, wd - 16.0, row_h - 4.0),
+                WHITE,
+            ));
+            y += row_h;
+            continue;
+        }
+        let gate = matches!(row[0].0, Ctl::Strip(sp::GATE));
+        let xs: Vec<f32> = if row.len() == 1 && !gate {
             vec![all.cx()]
+        } else if wide {
+            vec![x + wd * 0.19, x + wd * 0.5, x + wd * 0.81]
         } else {
             vec![x + wd * 0.27, x + wd * 0.73]
         };
@@ -279,8 +445,9 @@ pub fn strip_layout(x: f32, wd: f32, body: R) -> StripL {
             let r = R::new(xs[i] - k * 0.5, cy - k * 0.5, k, k);
             ctls.push((*ctl, r, *cap));
         }
-        if matches!(row[0].0, Ctl::Strip(sp::GATE)) {
-            gr = R::new(xs[1] - k * 0.6, cy - k * 0.4, k * 1.2, k * 0.8);
+        if gate {
+            let gx = xs[xs.len() - 1];
+            gr = R::new(gx - k * 0.6, cy - k * 0.4, k * 1.2, k * 0.8);
         }
         y += row_h;
     }
@@ -291,8 +458,37 @@ pub fn strip_layout(x: f32, wd: f32, body: R) -> StripL {
     let solo = R::new(x + 12.0 + bw, bottom - 18.0, bw, 18.0);
     ctls.push((Ctl::Mute, mute, Rgb(236, 168, 52)));
     ctls.push((Ctl::Solo, solo, Rgb(110, 210, 110)));
-    let fader = R::new(x + 4.0, y, wd - 8.0, (mute.y - 6.0 - y).max(40.0));
+    let fh = (mute.y - 18.0 - y).max(40.0);
+    let fw = if wide {
+        (wd * 0.46).min(70.0)
+    } else {
+        wd - 8.0
+    };
+    let fader = R::new(x + 4.0, y, fw, fh);
+    let db = R::new(fader.x, fader.bottom() + 1.0, fader.w, 10.0);
     ctls.push((Ctl::Fader, fader, WHITE));
+    if wide {
+        // The side column: ARM and MON, the output, the inserts.
+        let sx = fader.right() + 4.0;
+        let sw = all.right() - 6.0 - sx;
+        let half = (sw - 4.0) / 2.0;
+        let mut sy = y + 2.0;
+        ctls.push((Ctl::Arm, R::new(sx, sy, half, 14.0), Rgb(220, 60, 50)));
+        ctls.push((
+            Ctl::Monitor,
+            R::new(sx + half + 4.0, sy, half, 14.0),
+            Rgb(80, 190, 210),
+        ));
+        sy += 20.0 + 10.0;
+        ctls.push((Ctl::Output, R::new(sx, sy, sw, 14.0), WHITE));
+        sy += 20.0 + 10.0;
+        let rows_fit = ((fader.bottom() - sy) / SIDE_ROW).floor().max(0.0) as usize;
+        for i in 0..fx.min(rows_fit) {
+            let ry = sy + i as f32 * SIDE_ROW;
+            ctls.push((Ctl::FxBypass(i), R::new(sx, ry + 2.0, 11.0, 11.0), WHITE));
+            ctls.push((Ctl::Fx(i), R::new(sx + 14.0, ry, sw - 14.0, 14.0), WHITE));
+        }
+    }
     StripL {
         all,
         vu,
@@ -301,6 +497,8 @@ pub fn strip_layout(x: f32, wd: f32, body: R) -> StripL {
         titles,
         fader,
         gr,
+        db,
+        wide,
     }
 }
 
@@ -453,6 +651,25 @@ pub struct Console {
     /// HEAT's A/B: the stages heard clean.
     pub compare: bool,
     hover: Option<(u32, Ctl)>,
+    /// Channels that reached full scale (the clip LED, until clicked).
+    clips: RefCell<std::collections::HashSet<u32>>,
+    /// The colour LEDs as last drawn (track -> glow step), for the look.
+    leds: RefCell<HashMap<u32, u8>>,
+    /// COPY STRIP: the values (all but the channel's own parts).
+    pub clipboard: Option<Vec<(String, f32)>>,
+}
+
+/// A channel's inserts as the wide channel lists them: its effects but
+/// the desk's own strip.
+fn inserts(t: &Track) -> Vec<&Slot> {
+    t.fx.iter().filter(|s| s.plugin != "nirustrip").collect()
+}
+
+/// The channel's strip is out (bypassed): the desk A/B.
+fn desk_out(t: &Track) -> bool {
+    t.fx.iter()
+        .find(|s| s.plugin == "nirustrip")
+        .is_some_and(|s| s.bypass)
 }
 
 fn hash(s: &str) -> u64 {
@@ -484,6 +701,9 @@ impl Console {
             last_tick: std::cell::Cell::new(None),
             compare: false,
             hover: None,
+            clips: RefCell::new(Default::default()),
+            leds: RefCell::new(HashMap::new()),
+            clipboard: None,
         }
     }
 
@@ -582,7 +802,9 @@ impl Console {
         let mut out = Vec::new();
         for (i, wd) in ws.iter().enumerate() {
             if x + wd > a.x && x < a.right() {
-                out.push((i, strip_layout(x, *wd, body)));
+                let t = &ctx.project.tracks[i];
+                let wide = self.big == Some(t.id);
+                out.push((i, strip_layout_for(x, *wd, body, wide, inserts(t).len())));
             }
             x += wd;
         }
@@ -592,6 +814,76 @@ impl Console {
     /// Forget the control under the mouse (its tooltip goes; a menu opens).
     pub fn unhover(&mut self) {
         self.hover = None;
+    }
+
+    /// The track whose channel is at (x, y).
+    pub fn strip_at(&self, r: R, ctx: &Ctx, x: f32, y: f32) -> Option<u32> {
+        self.strips(r, ctx)
+            .into_iter()
+            .find(|(_, l)| l.all.contains(x, y))
+            .and_then(|(i, _)| ctx.project.tracks.get(i).map(|t| t.id))
+    }
+
+    /// The track menu's channel strip rows (COPY, PASTE, RESET, a
+    /// channel preset): true when `p` was one of them.
+    pub fn strip_pick(
+        &mut self,
+        t: &Track,
+        p: super::trackmenu::Pick,
+        ctx: &Ctx,
+        out: &mut Vec<Action>,
+    ) -> bool {
+        use super::trackmenu::{Item, Pick};
+        let Pick::Item(it) = p else {
+            return false;
+        };
+        let v = self.values(t, ctx.project.master.desk);
+        let model = v[sp::MODEL];
+        let values = match it {
+            Item::CopyStrip => {
+                self.clipboard = Some(
+                    sp::PARAMS
+                        .iter()
+                        .zip(&v)
+                        .filter(|(q, _)| !crate::strip::keeps(q.key))
+                        .map(|(q, x)| (q.key.to_string(), *x))
+                        .collect(),
+                );
+                out.push(Action::Say(format!(
+                    "{}'s strip copied: PASTE STRIP in another channel's menu",
+                    w::track_name(t)
+                )));
+                return true;
+            }
+            Item::PasteStrip => match &self.clipboard {
+                Some(c) => c.clone(),
+                None => return true,
+            },
+            Item::ResetStrip => crate::strip::preset_values(None, model),
+            Item::StripPreset(k) => match crate::strip::PRESETS.get(k as usize) {
+                Some(pr) => crate::strip::preset_values(Some(pr), model),
+                None => return true,
+            },
+            _ => return false,
+        };
+        if t.frozen.is_some() {
+            out.push(Action::Say(crate::strip::FROZEN.into()));
+            return true;
+        }
+        // Shown at once, before the engine's state has them.
+        let now = Instant::now();
+        let mut over = self.over.borrow_mut();
+        for (k, x) in &values {
+            if let Some(i) = sp::PARAMS.iter().position(|q| q.key == k) {
+                over.insert((t.id, i), (*x, now));
+            }
+        }
+        drop(over);
+        out.push(Action::Send(ToEngine::StripValues {
+            track: t.id,
+            values,
+        }));
+        true
     }
 
     /// The track whose scribble strip is at (x, y).
@@ -713,7 +1005,7 @@ impl Console {
         c.disc(x, y, rad - 1.0, Rgb(58, 56, 54), Rgb(14, 14, 14));
         let cap_r = rad * 0.62;
         let cap = if off {
-            cap.mix(Rgb(60, 60, 60), 0.6)
+            cap.mix(Rgb(60, 60, 60), 0.75)
         } else {
             cap
         };
@@ -740,7 +1032,7 @@ impl Console {
             x + s * (rad - 1.5),
             y - co * (rad - 1.5),
             Rgb(245, 242, 232),
-            1.0,
+            if off { 0.45 } else { 1.0 },
             1.6,
         );
     }
@@ -781,6 +1073,7 @@ impl Console {
         let desk = ctx.project.master.desk;
         let v = self.values(t, desk);
         let model = (v[sp::MODEL] as usize).min(sp::MODELS.len() - 1);
+        let out_of_desk = desk_out(t);
         let panel = panel_color(model);
         let (ink_hi, ink_lo) = ink(panel);
         let sel = ctx.ui.track == Some(t.id);
@@ -872,24 +1165,25 @@ impl Console {
                     if matches!(p[i].kind, Kind::Toggle | Kind::Choice(_)) && r.h < 14.0 =>
                 {
                     let on = v[i] > 0.5;
-                    let label = match i {
-                        sp::PHASE => "Ø",
-                        _ => "IN",
+                    let (label, col) = match i {
+                        sp::PHASE => ("Ø", Rgb(230, 70, 50)),
+                        sp::AUTO_GAIN => ("AUTO", Rgb(236, 168, 52)),
+                        _ => ("IN", Rgb(230, 70, 50)),
                     };
-                    self.cap_button(c, *r, on, Rgb(230, 70, 50), label);
+                    self.cap_button(c, *r, on, col, label);
                 }
                 Ctl::Strip(i) => {
                     let pi = &p[i];
                     let n = pi.to_normalized(v[i]);
                     let bip = pi.min < 0.0 && pi.max > 0.0;
-                    let off = match i {
-                        sp::HPF => v[i] <= sp::HPF_OFF + 0.01,
-                        sp::LPF => v[i] >= sp::LPF_OFF - 0.01,
-                        sp::GATE => v[i] <= sp::GATE_OFF + 0.01,
-                        _ if (sp::LOW_GAIN..=sp::HIGH_FREQ).contains(&i) => v[sp::EQ_IN] < 0.5,
-                        sp::THRESHOLD | sp::RATIO => v[sp::COMP_IN] < 0.5,
-                        _ => false,
-                    };
+                    let off = out_of_desk
+                        || match i {
+                            sp::HPF => v[i] <= sp::HPF_OFF + 0.01,
+                            sp::LPF => v[i] >= sp::LPF_OFF - 0.01,
+                            sp::GATE => v[i] <= sp::GATE_OFF + 0.01,
+                            sp::GATE_RANGE => v[sp::GATE] <= sp::GATE_OFF + 0.01,
+                            _ => crate::strip::auto_in_index(i).is_some_and(|sw| v[sw] < 0.5),
+                        };
                     self.knob(c, *r, *cap, n, bip, off, (ink_hi, ink_lo), hot);
                     if r.w >= 18.0 {
                         c.text(
@@ -899,7 +1193,7 @@ impl Console {
                             r.bottom() + 0.5,
                             Align::Center,
                             ink_hi,
-                            1.0,
+                            if off { 0.5 } else { 1.0 },
                             pi.short,
                         );
                     }
@@ -916,11 +1210,14 @@ impl Console {
                             (ink_hi, ink_lo),
                             hot,
                         );
-                        let name = ctx
+                        let mut name = ctx
                             .project
                             .track(s.to)
                             .map(|b| w::track_name(b))
                             .unwrap_or_default();
+                        if s.pre {
+                            name.push_str(" PRE");
+                        }
                         w::text_in(
                             c,
                             R::new(r.x - 4.0, r.bottom() - 1.0, r.w + 8.0, 8.0),
@@ -995,8 +1292,144 @@ impl Console {
                     let hot = matches!(&self.drag, Some(Drag::Track { track, ctl: Ctl::Fader, .. }) if *track == t.id);
                     desk_fader(c, *r, t.volume_db, (ink_hi, ink_lo), hot);
                 }
-                Ctl::Tape => {}
+                Ctl::Desk => {
+                    // Lit while the desk works on the channel (like the
+                    // IN caps); OUT, dark, while it is bypassed.
+                    let has = Self::strip_slot(t).is_some();
+                    self.cap_button(
+                        c,
+                        *r,
+                        has && !out_of_desk,
+                        *cap,
+                        if out_of_desk { "OUT" } else { "DESK" },
+                    );
+                }
+                Ctl::EqCurve => {
+                    eq_curve(c, *r, &v, model, out_of_desk || v[sp::EQ_IN] < 0.5);
+                }
+                Ctl::Arm => self.cap_button(c, *r, t.arm, *cap, "ARM"),
+                Ctl::Monitor => {
+                    let (on, label) = match t.monitor {
+                        Monitor::Auto => (false, "MON A"),
+                        Monitor::On => (true, "MON"),
+                        Monitor::Off => (false, "MON OFF"),
+                    };
+                    self.cap_button(c, *r, on, *cap, label);
+                }
+                Ctl::Output => {
+                    c.text_spaced(
+                        Face::Sans,
+                        6.5,
+                        r.x,
+                        r.y - 10.0,
+                        Align::Left,
+                        ink_hi,
+                        0.9,
+                        "OUTPUT",
+                        0.8,
+                    );
+                    c.rrect(*r, 2.5, Rgb::BLACK, 0.45);
+                    c.rrect_stroke(*r, 2.5, ink_lo, 0.5, 1.0);
+                    let to = t
+                        .output
+                        .and_then(|b| ctx.project.track(b))
+                        .map(|b| w::track_name(b))
+                        .unwrap_or_else(|| "MASTER".into());
+                    w::text_in(
+                        c,
+                        r.shrink(2.0),
+                        Face::Sans,
+                        7.5,
+                        Align::Center,
+                        Rgb(226, 222, 210),
+                        0.95,
+                        &to,
+                    );
+                }
+                Ctl::Fx(k) => {
+                    if let Some(sl) = inserts(t).get(k) {
+                        if k == 0 {
+                            c.text_spaced(
+                                Face::Sans,
+                                6.5,
+                                r.x - 14.0,
+                                r.y - 10.0,
+                                Align::Left,
+                                ink_hi,
+                                0.9,
+                                "INSERTS",
+                                0.8,
+                            );
+                        }
+                        c.rrect(*r, 2.0, Rgb::BLACK, if hot { 0.5 } else { 0.32 });
+                        let name = crate::plugins::find(&sl.plugin)
+                            .map(|e| e.name.to_string())
+                            .unwrap_or_else(|| sl.plugin.clone());
+                        w::text_in(
+                            c,
+                            r.shrink(2.0),
+                            Face::Sans,
+                            7.5,
+                            Align::Left,
+                            Rgb(226, 222, 210),
+                            if sl.bypass { 0.45 } else { 0.95 },
+                            &name.to_uppercase(),
+                        );
+                    }
+                }
+                Ctl::FxBypass(k) => {
+                    if let Some(sl) = inserts(t).get(k) {
+                        // Lit amber while the insert is bypassed.
+                        c.rrect(*r, 2.0, Rgb::BLACK, 0.5);
+                        if sl.bypass {
+                            c.rrect(r.shrink(1.5), 1.5, Rgb(236, 168, 52), 0.95);
+                        } else {
+                            c.rrect(r.shrink(1.5), 1.5, Rgb(64, 142, 86), 0.9);
+                        }
+                    }
+                }
+                Ctl::Tape | Ctl::Meter => {}
             }
+        }
+        // The fader's level in dB under it.
+        c.text(
+            Face::Sans,
+            7.5,
+            g.db.cx(),
+            g.db.y,
+            Align::Center,
+            ink_hi,
+            0.9,
+            &format!("{} dB", w::db_text(t.volume_db)),
+        );
+        // A frozen channel: greyed, and it says why nothing moves.
+        if t.frozen.is_some() {
+            let top = g.tape.bottom() + 2.0;
+            let fr = R::new(a.x + 2.0, top, a.w - 4.0, g.fader.y - top);
+            c.rect(fr, Rgb(70, 72, 78), 0.62);
+            let plate = R::new(fr.x + 4.0, fr.cy() - 16.0, fr.w - 8.0, 32.0);
+            c.rrect(plate, 3.0, Rgb(22, 24, 30), 0.92);
+            c.rrect_stroke(plate, 3.0, Rgb(120, 170, 230), 0.8, 1.0);
+            w::text_in(
+                c,
+                R::new(plate.x, plate.y + 3.0, plate.w, 13.0),
+                Face::Sans,
+                9.0,
+                Align::Center,
+                Rgb(150, 196, 240),
+                1.0,
+                "FROZEN",
+            );
+            w::text_in(
+                c,
+                R::new(plate.x + 2.0, plate.y + 16.0, plate.w - 4.0, 12.0),
+                Face::Sans,
+                7.0,
+                Align::Center,
+                Rgb(200, 206, 214),
+                0.9,
+                "unfreeze to change",
+            );
         }
         // The GR meter's face (the needle is the overlay's).
         if g.gr.w > 0.0 {
@@ -1012,12 +1445,54 @@ impl Console {
                         Ctl::Send(k) => t
                             .sends
                             .get(k)
-                            .map(|s| format!("Send {} dB", w::db_text(s.level_db)))
+                            .map(|s| {
+                                format!(
+                                    "Send {} dB {} · Alt+click: {}",
+                                    w::db_text(s.level_db),
+                                    if s.pre { "pre" } else { "post" },
+                                    if s.pre { "post" } else { "pre" }
+                                )
+                            })
                             .unwrap_or_else(|| "Click: a new send".into()),
                         Ctl::Fader => format!("{} dB", w::db_text(t.volume_db)),
-                        Ctl::Model => "Desk model: click for the next".into(),
-                        Ctl::Tape => "Click: wider".into(),
-                        _ => String::new(),
+                        Ctl::Model => "Desk model: click for the next, Shift+click back".into(),
+                        Ctl::Tape => {
+                            if g.wide {
+                                "Click: narrow again · right-click: the track menu".into()
+                            } else {
+                                "Click: wider (more of the strip) · right-click: the track menu"
+                                    .into()
+                            }
+                        }
+                        Ctl::Desk => {
+                            if Self::strip_slot(t).is_none() {
+                                "The desk comes with the first knob you turn".into()
+                            } else if out_of_desk {
+                                "The desk is OUT on this channel: click to hear it again".into()
+                            } else {
+                                "Click: this channel without the desk (A/B)".into()
+                            }
+                        }
+                        Ctl::Meter => "Clip LED: click to forget it".into(),
+                        Ctl::EqCurve => "The EQ and filters as they sound".into(),
+                        Ctl::Arm => "Record arm".into(),
+                        Ctl::Monitor => "Monitoring: AUTO (when armed), ON, OFF".into(),
+                        Ctl::Output => "Output: click for the next bus".into(),
+                        Ctl::Fx(k) => inserts(t)
+                            .get(k)
+                            .map(|sl| {
+                                format!(
+                                    "{}: click to open{}",
+                                    crate::plugins::find(&sl.plugin)
+                                        .map(|e| e.name)
+                                        .unwrap_or("Insert"),
+                                    if sl.bypass { " (bypassed)" } else { "" }
+                                )
+                            })
+                            .unwrap_or_default(),
+                        Ctl::FxBypass(_) => "Bypass the insert".into(),
+                        Ctl::Mute => "Mute".into(),
+                        Ctl::Solo => "Solo".into(),
                     };
                     if !text.is_empty() {
                         w::tooltip(c, *r, g.all, pal, &text);
@@ -1210,6 +1685,31 @@ impl Console {
                 vu_needle(c, g.vu, n.pos, peak);
                 out.push(g.vu);
             }
+            // The clip LED (latched) and the colour LED beside Drive.
+            if lvl >= 1.0 {
+                self.clips.borrow_mut().insert(t.id);
+            }
+            let clipped = self.clips.borrow().contains(&t.id);
+            let cl = R::new(g.vu.x + 4.0, g.vu.y + 4.0, 7.0, 7.0);
+            if g.vu.x >= a.x - 1.0 && g.vu.right() <= a.right() + 1.0 {
+                led(c, cl, Rgb(240, 50, 40), if clipped { 1.0 } else { 0.0 });
+                out.push(cl);
+            }
+            if let Some((_, dr, _)) = g.ctls.iter().find(|(k, _, _)| *k == Ctl::Strip(sp::DRIVE)) {
+                let lr = R::new(dr.right() + 1.0, dr.y + 1.0, 6.0, 6.0);
+                let harm = m.map(|m| m.harm).unwrap_or(-120.0);
+                // -70 dB of harmonics is dark, -20 dB fully lit.
+                let glow = if desk_out(t) || t.frozen.is_some() {
+                    0.0
+                } else {
+                    ((harm + 70.0) / 50.0).clamp(0.0, 1.0)
+                };
+                self.leds.borrow_mut().insert(t.id, (glow * 12.0) as u8);
+                if lr.x >= a.x && lr.right() <= a.right() {
+                    led(c, lr, Rgb(255, 150, 40), glow);
+                    out.push(lr);
+                }
+            }
             if g.gr.w > 0.0 {
                 let gr = m.map(|m| m.gr).unwrap_or(0.0);
                 let gn = needles.entry((t.id, 1)).or_default();
@@ -1240,6 +1740,10 @@ impl Console {
 
     pub fn overlay_look(&self) -> u64 {
         let mut h: u64 = 11;
+        for (k, v) in self.leds.borrow().iter() {
+            h = h.wrapping_add((*k as u64 + 1).wrapping_mul(*v as u64 + 7));
+        }
+        h = h.wrapping_add(self.clips.borrow().len() as u64 * 977);
         for n in self.needles.borrow().values() {
             h = h
                 .wrapping_mul(31)
@@ -1276,9 +1780,16 @@ impl Console {
 
     fn set_strip(&self, track: u32, i: usize, v: f32, g: ParamGesture, out: &mut Vec<Action>) {
         let v = sp::PARAMS[i].sanitize(v);
-        self.over
-            .borrow_mut()
-            .insert((track, i), (v, Instant::now()));
+        let now = Instant::now();
+        let mut over = self.over.borrow_mut();
+        over.insert((track, i), (v, now));
+        // The engine turns the section in (DYN, EQ): show it lit at once.
+        if g != ParamGesture::End {
+            if let Some(sw) = crate::strip::auto_in_index(i) {
+                over.insert((track, sw), (1.0, now));
+            }
+        }
+        drop(over);
         out.push(Action::Send(ToEngine::StripParam {
             track,
             param: sp::PARAMS[i].key.into(),
@@ -1440,7 +1951,72 @@ impl Console {
                 field: f,
             })
         };
+        // A frozen channel's strip sleeps: say so, never a dead knob.
+        if t.frozen.is_some()
+            && matches!(
+                ctl,
+                Ctl::Strip(_) | Ctl::Model | Ctl::Desk | Ctl::EqCurve | Ctl::FxBypass(_)
+            )
+        {
+            out.push(Action::Say(crate::strip::FROZEN.into()));
+            return true;
+        }
         match ctl {
+            Ctl::Meter => {
+                self.clips.borrow_mut().remove(&track);
+                out.push(Action::Redraw);
+            }
+            Ctl::EqCurve => {}
+            Ctl::Desk => match Self::strip_slot(t) {
+                Some(sl) => out.push(Action::Op(Op::BypassSlot {
+                    id: sl.id,
+                    on: !sl.bypass,
+                })),
+                None => out.push(Action::Say(
+                    "The desk comes to this channel with the first knob you turn".into(),
+                )),
+            },
+            Ctl::Arm => out.push(set(TrackField::Arm(!t.arm))),
+            Ctl::Monitor => out.push(set(TrackField::Monitor(match t.monitor {
+                Monitor::Auto => Monitor::On,
+                Monitor::On => Monitor::Off,
+                Monitor::Off => Monitor::Auto,
+            }))),
+            Ctl::Output => {
+                // MASTER, then each bus it may feed, then MASTER again.
+                let buses: Vec<u32> = ctx
+                    .project
+                    .tracks
+                    .iter()
+                    .filter(|b| b.kind == TrackKind::Bus && b.id != track)
+                    .map(|b| b.id)
+                    .collect();
+                let next = match t.output.and_then(|o| buses.iter().position(|b| *b == o)) {
+                    None => buses.first().copied(),
+                    Some(k) => buses.get(k + 1).copied(),
+                };
+                if buses.is_empty() {
+                    out.push(Action::Say("No bus yet: Ctrl+B adds one".into()));
+                } else {
+                    out.push(set(TrackField::Output(next)));
+                }
+            }
+            Ctl::Fx(k) => {
+                if let Some(sl) = inserts(t).get(k) {
+                    out.push(Action::Send(ToEngine::OpenEditor {
+                        slot: sl.id,
+                        toggle: true,
+                    }));
+                }
+            }
+            Ctl::FxBypass(k) => {
+                if let Some(sl) = inserts(t).get(k) {
+                    out.push(Action::Op(Op::BypassSlot {
+                        id: sl.id,
+                        on: !sl.bypass,
+                    }));
+                }
+            }
             Ctl::Tape => {
                 if double {
                     out.push(Action::Show(ViewId::Record));
@@ -1456,7 +2032,7 @@ impl Console {
             Ctl::Model => {
                 let cur = self.strip_value(ctx, track, sp::MODEL) as usize;
                 let n = sp::MODELS.len();
-                let next = if button == 3 {
+                let next = if button == 3 || m.mods.shift {
                     (cur + n - 1) % n
                 } else {
                     (cur + 1) % n
@@ -1523,6 +2099,17 @@ impl Console {
                         }
                         return true;
                     }
+                }
+                if let (Ctl::Send(k), true) = (ctl, m.mods.alt) {
+                    if let Some(s) = t.sends.get(k) {
+                        out.push(Action::Op(Op::SetSend {
+                            track,
+                            index: k,
+                            level_db: s.level_db,
+                            pre: !s.pre,
+                        }));
+                    }
+                    return true;
                 }
                 if double {
                     let op = match ctl {
@@ -1780,6 +2367,69 @@ impl Console {
         } else if x + ws[i] > self.scroll + a.w {
             self.scroll = x + ws[i] - a.w;
         }
+    }
+}
+
+/// The wide channel's EQ curve: the strip's filters and bands as the
+/// desk model shapes them (stepped), 20 Hz to 20 kHz, +-18 dB.
+fn eq_curve(c: &mut Canvas, r: R, v: &[f32], model: usize, out: bool) {
+    use nirustrip::eq;
+    c.rrect(r, 2.5, Rgb(16, 18, 16), 0.9);
+    c.rrect_stroke(r, 2.5, Rgb::BLACK, 0.6, 1.0);
+    let zero = r.cy();
+    c.rect(
+        R::new(r.x + 2.0, zero, r.w - 4.0, 1.0),
+        Rgb(120, 140, 120),
+        0.35,
+    );
+    let m = nirustrip::models::model(model);
+    let mut set = eq::Settings::from_values(v).effective(m);
+    if out {
+        // Out: only the filters still work.
+        set.eq_in = false;
+    }
+    let co = eq::design(m, &set, 48000.0, &eq::Tol::default());
+    let n = (r.w as usize).clamp(16, 120);
+    let mut pts = Vec::with_capacity(n);
+    for i in 0..n {
+        let t = i as f32 / (n - 1) as f32;
+        let f = 20.0 * 1000f32.powf(t);
+        let db = eq::response_db(&co, 48000.0, f).clamp(-18.0, 18.0);
+        pts.push((
+            r.x + 2.0 + t * (r.w - 4.0),
+            zero - db / 18.0 * (r.h * 0.5 - 2.0),
+        ));
+    }
+    let col = if out {
+        Rgb(140, 150, 140)
+    } else {
+        Rgb(150, 230, 140)
+    };
+    for w2 in pts.windows(2) {
+        c.line(w2[0].0, w2[0].1, w2[1].0, w2[1].1, col, 0.95, 1.3);
+    }
+}
+
+/// A small round LED lit `glow` (0 dark .. 1 full).
+fn led(c: &mut Canvas, r: R, col: Rgb, glow: f32) {
+    let (x, y, rad) = (r.cx(), r.cy(), r.w * 0.5);
+    c.circle(x, y, rad, Rgb::BLACK, 0.7);
+    c.circle(
+        x,
+        y,
+        rad - 1.0,
+        col.mix(Rgb(40, 30, 26), 0.85 - 0.85 * glow),
+        1.0,
+    );
+    if glow > 0.05 {
+        c.circle(x, y, rad + 1.5, col, 0.25 * glow);
+        c.circle(
+            x - rad * 0.3,
+            y - rad * 0.3,
+            rad * 0.35,
+            Rgb::WHITE,
+            0.5 * glow,
+        );
     }
 }
 
@@ -2060,7 +2710,8 @@ mod tests {
             .iter()
             .filter(|(c, _, _)| matches!(c, Ctl::Strip(_)))
             .map(|(_, r, _)| *r)
-            .filter(|r| r.w >= 18.0)
+            // Knobs (square), not the title caps.
+            .filter(|r| r.w >= 18.0 && (r.w - r.h).abs() < 0.5)
             .collect();
         for k in &knobs {
             let label = R::new(k.x - 4.0, k.bottom(), k.w + 8.0, KNOB_LABEL + 1.0);
@@ -2089,10 +2740,106 @@ mod tests {
     }
 
     #[test]
+    fn a_wide_channel_fits_in_its_bay_tall_and_short() {
+        for body in [
+            R::new(0.0, 74.0, 1920.0, 960.0),
+            R::new(0.0, 74.0, 1280.0, 620.0),
+        ] {
+            let g = strip_layout_for(10.0, 134.0, body, true, 3);
+            assert!(g.wide);
+            for (ctl, r, _) in &g.ctls {
+                assert!(r.bottom() <= body.bottom(), "{ctl:?} {r:?}");
+                assert!(r.x >= 10.0 && r.right() <= 144.0, "{ctl:?} {r:?}");
+            }
+            for want in [
+                Ctl::Strip(sp::ATTACK),
+                Ctl::Strip(sp::RELEASE),
+                Ctl::Strip(sp::MAKEUP),
+                Ctl::Strip(sp::COMP_MIX),
+                Ctl::Strip(sp::OUTPUT),
+                Ctl::Send(2),
+                Ctl::Arm,
+                Ctl::Monitor,
+                Ctl::Output,
+                Ctl::Fx(0),
+                Ctl::FxBypass(0),
+                Ctl::Desk,
+                Ctl::Strip(sp::AUTO_GAIN),
+            ] {
+                assert!(g.ctls.iter().any(|(c, _, _)| *c == want), "{want:?}");
+            }
+            // The curve only where there is room; knobs keep their names.
+            let curve = g.ctls.iter().any(|(c, _, _)| *c == Ctl::EqCurve);
+            assert_eq!(curve, body.h >= 860.0);
+            let k = g
+                .ctls
+                .iter()
+                .find(|(c, _, _)| *c == Ctl::Strip(sp::ATTACK))
+                .unwrap()
+                .1;
+            assert!(k.w >= 18.0, "knob {k:?}");
+        }
+    }
+
+    #[test]
+    fn touching_a_section_knob_lights_its_in_cap_at_once() {
+        let cs = Console::new(Default::default());
+        let mut out = Vec::new();
+        cs.set_strip(4, sp::THRESHOLD, -30.0, ParamGesture::Begin, &mut out);
+        cs.set_strip(4, sp::HM_GAIN, 3.0, ParamGesture::Single, &mut out);
+        cs.set_strip(4, sp::DRIVE, 60.0, ParamGesture::Single, &mut out);
+        let over = cs.over.borrow();
+        assert_eq!(over.get(&(4, sp::COMP_IN)).map(|v| v.0), Some(1.0));
+        assert_eq!(over.get(&(4, sp::EQ_IN)).map(|v| v.0), Some(1.0));
+        assert_eq!(over.len(), 5);
+    }
+
+    #[test]
+    fn a_frozen_channel_says_so_instead_of_turning() {
+        let d = crate::ui::edit_tests::tmpdir("console-frozen");
+        let mut fx = crate::ui::edit_tests::demo(&d);
+        let id = fx.p.tracks[0].id;
+        std::sync::Arc::make_mut(&mut fx.p.tracks[0]).frozen = Some(Frozen {
+            audio: fx.p.tracks[1].id,
+            mute: false,
+            bypass: Vec::new(),
+        });
+        let mut cs = Console::new(Default::default());
+        let r = R::new(0.0, 74.0, 1366.0, 680.0);
+        let (_, g) = cs.strips(r, &fx.ctx()).into_iter().next().unwrap();
+        let k = g
+            .ctls
+            .iter()
+            .find(|(c, _, _)| *c == Ctl::Strip(sp::DRIVE))
+            .unwrap()
+            .1;
+        let mut out = Vec::new();
+        let m = Mouse {
+            x: k.cx(),
+            y: k.cy(),
+            ev: MouseEv::Down {
+                button: 1,
+                double: false,
+            },
+            mods: Default::default(),
+        };
+        cs.mouse(&m, r, &fx.ctx(), &mut out);
+        assert!(out
+            .iter()
+            .any(|a| matches!(a, Action::Say(t) if t.starts_with("FROZEN"))));
+        assert!(!out.iter().any(|a| matches!(a, Action::Send(_))));
+        assert!(cs.drag.is_none());
+        let _ = id;
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
     fn every_control_answers_at_its_centre() {
         let d = crate::ui::edit_tests::tmpdir("console-hits");
         let fx = crate::ui::edit_tests::demo(&d);
-        let cs = Console::new(Default::default());
+        let mut cs = Console::new(Default::default());
+        // The first channel wide, so its controls are checked too.
+        cs.big = fx.p.tracks.first().map(|t| t.id);
         let r = R::new(0.0, 74.0, 1366.0, 680.0);
         for (i, g) in cs.strips(r, &fx.ctx()) {
             let id = fx.p.tracks[i].id;

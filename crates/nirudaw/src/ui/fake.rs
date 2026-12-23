@@ -611,6 +611,7 @@ impl Fake {
                     r: v * 0.9,
                     input: 0.0,
                     gr: v * 6.0,
+                    harm: -40.0 + v * 20.0,
                 }
             })
             .collect();

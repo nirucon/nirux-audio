@@ -42,14 +42,30 @@ pub struct Curve {
     pub hyst: f32,
 }
 
+/// The most extra gain the upper half of Drive pushes into the curve (dB).
+pub const PUSH_DB: f32 = 10.0;
+
+/// Extra gain into the curve for `amount` (0..1 of Drive), in dB: none up
+/// to 30 % (the default stays the gentle desk colour), then a growing
+/// push, so the top half of the knob is a colour that is clearly heard.
+pub fn push_db(amount: f32) -> f32 {
+    let t = ((amount - 0.3) / 0.7).clamp(0.0, 1.0);
+    PUSH_DB * t.powf(1.3)
+}
+
 impl Curve {
     /// The curve for `amount` (0..1 of Drive) with per-channel offsets:
     /// `drive_off` dB and `bias_scale`.
     pub fn new(spec: &Spec, amount: f32, drive_off: f32, bias_scale: f32) -> Curve {
+        Curve::pushed(spec, amount, drive_off, bias_scale, 0.0)
+    }
+
+    /// `new` with `push` dB more into the curve (see `push_db`).
+    pub fn pushed(spec: &Spec, amount: f32, drive_off: f32, bias_scale: f32, push: f32) -> Curve {
         let a = amount.clamp(0.0, 1.0);
         // Headroom: at Drive 0 the curve's knee is 18 dB above full
         // scale (clean), at 100 % it is `drive_db` below it.
-        let g = fast_db(HEADROOM_DB + (spec.drive_db - HEADROOM_DB) * a + drive_off * a);
+        let g = fast_db(HEADROOM_DB + (spec.drive_db - HEADROOM_DB) * a + drive_off * a + push);
         let bias = spec.bias * a.sqrt() * bias_scale;
         let rest = shape(bias, spec.hard);
         let e = 1e-3;

@@ -315,8 +315,9 @@ fn stable_at_every_rate_with_extreme_settings() {
             let x: Vec<f32> = material(0.5).iter().map(|s| s * 4.0).collect();
             let y = run_sr(sr, &v, &x);
             let peak = y.iter().fold(0.0f32, |a, s| a.max(s.abs()));
-            // Some 60 dB of gain is on; nothing runs away beyond it.
-            assert!(peak < 3000.0, "{sr} {}: {peak}", MODELS[m]);
+            // Some 60 dB of gain is on (and the pushed top of Drive);
+            // nothing runs away beyond it.
+            assert!(peak < 6000.0, "{sr} {}: {peak}", MODELS[m]);
             // Tiny input (denormal range) stays finite.
             let tiny = vec![1e-38f32; 4096];
             run_sr(sr, &v, &tiny);
@@ -457,13 +458,16 @@ fn aliasing_is_low() {
             "NIRUSTRIP {:7} aliases: 2x {:6.1} / {:6.1} dB, 4x {:6.1} / {:6.1} dB (drive 100 at 0 dBFS / 60 at -6 dBFS)",
             MODELS[m], worst[0][0], worst[0][1], worst[1][0], worst[1][1]
         );
+        // Drive 100 at full scale is the pushed top of the knob (1.3.0:
+        // 10 dB more into the curve than before), far past a desk.
         assert!(
-            worst[0][0] < -20.0 && worst[1][0] < -35.0,
+            worst[0][0] < -11.0 && worst[1][0] < -22.0,
             "{} {worst:?}",
             MODELS[m]
         );
+        // Drive 60 pushes a little since 1.3.0: still some 60 dB down.
         assert!(
-            worst[0][1] < -70.0 && worst[1][1] < -70.0,
+            worst[0][1] < -60.0 && worst[1][1] < -60.0,
             "{} {worst:?}",
             MODELS[m]
         );
@@ -862,7 +866,9 @@ fn a_new_instance_takes_a_unit_and_keeps_a_saved_one() {
     // The parameter stays on Auto: a plugin never changes its own params.
     assert_eq!(shared.get(UNIT), 0.0);
     let u = shared.data_get(0);
-    assert!((1..=99).contains(&u), "{u}");
+    assert!((1..=99).contains(&(u & UNIT_MASK)), "{u}");
+    // A new instance has the pushed Drive curve.
+    assert!(u & CURVE_PUSHED != 0, "{u}");
     assert!(!shared.modified());
     // A saved unit stays.
     let shared = niruaudio::plugin::new_shared::<NiruStrip>();
@@ -1131,6 +1137,187 @@ fn cost_is_low() {
             if !cfg!(debug_assertions) && thread_cpu_ns() > 0 {
                 assert!(share < 2.0, "{share} % of a core");
             }
+        }
+    }
+}
+
+// ------------------------------------------------------------- console
+
+/// Renders `x` through the plugin with saved data word `word` (None: a
+/// new instance's own).
+fn run_word(v: &[f32], x: &[f32], word: Option<u32>) -> Vec<f32> {
+    let (mut p, sh) = plugin(SR, v);
+    if let Some(w) = word {
+        sh.data_set(0, w);
+    }
+    run_st(&mut p, &sh, v, x, x, 512).0
+}
+
+/// A state saved before nirux-audio 0.41.0 (no CURVE_PUSHED) renders
+/// bit-identical to the old curve: checked once against the 0.40.1
+/// build (Drive 80, unit 7, this material: hash 2fa4bc297079dd51 on both).
+#[test]
+fn a_state_saved_before_the_push_keeps_the_old_curve() {
+    let mut v = strip_default();
+    v[UNIT] = 0.0;
+    v[DRIVE] = 80.0;
+    let x: Vec<f32> = material(1.0);
+    // The old code path: the engine without the push, same blocks.
+    let mut e = engine::Engine::new(SR, 7);
+    assert!(!e.push);
+    let (mut l, mut r) = (x.clone(), x.clone());
+    {
+        let _g = niruaudio::dsp::DenormalGuard::new();
+        let mut s = 0;
+        while s < l.len() {
+            let end = (s + 512).min(l.len());
+            e.process(&v, &mut l[s..end], &mut r[s..end], None);
+            s = end;
+        }
+    }
+    // A state saved before 0.41.0: unit 7, no flag: bit-identical.
+    let old = run_word(&v, &x, Some(7));
+    assert!(old == l, "an old state must sound exactly as before");
+    // A loaded state replaces the word: the flag goes with it.
+    let (mut p, sh) = plugin(SR, &v);
+    assert!(sh.data_get(0) & CURVE_PUSHED != 0);
+    sh.set_data_hex("00000007");
+    assert_eq!(run_st(&mut p, &sh, &v, &x, &x, 512).0, l);
+    // A new instance (and a state saved from one) has the pushed curve.
+    let new = run_word(&v, &x, Some(7 | CURVE_PUSHED));
+    assert!(new != l);
+    let fresh = run_word(&v, &x, None);
+    assert!(fresh != l);
+    let t_old = thd(&run_word(&v, &bin_tone(KB, db_to_gain(-18.0)), Some(7)), KB).0;
+    let t_new = thd(
+        &run_word(&v, &bin_tone(KB, db_to_gain(-18.0)), Some(7 | CURVE_PUSHED)),
+        KB,
+    )
+    .0;
+    assert!(t_new > t_old + 4.0, "old {t_old} new {t_new}");
+}
+
+/// Full-range material: the mix material plus bright noise and a hat.
+fn material_full(secs: f32) -> Vec<f32> {
+    let mut x = material(secs);
+    let mut noise = Noise::new(23);
+    let beat = (SR * 0.125) as usize;
+    let mut env = 0.0f32;
+    let mut prev = 0.0f32;
+    for (i, s) in x.iter_mut().enumerate() {
+        if i % beat == 0 {
+            env = 0.5;
+        }
+        env *= 0.9990;
+        let w = noise.next();
+        let hp = w - prev;
+        prev = w;
+        let t = i as f32 / SR;
+        let air = 0.02 * (TAU * 5200.0 * t).sin() + 0.015 * (TAU * 9100.0 * t).sin();
+        *s += 0.08 * w + env * hp * 0.25 + air;
+    }
+    x
+}
+
+fn strip_default() -> Vec<f32> {
+    let mut v = defaults();
+    v[UNIT] = 7.0;
+    v
+}
+
+/// The change a setting makes against the strip's defaults: the level
+/// and the RMS of the difference, both relative to the reference (dB).
+fn change(x: &[f32], set: &dyn Fn(&mut Vec<f32>)) -> (f32, f32) {
+    let r = run(&strip_default(), x);
+    let mut v = strip_default();
+    set(&mut v);
+    let y = run(&v, x);
+    let from = 24000;
+    let d: Vec<f32> = y[from..]
+        .iter()
+        .zip(&r[from..])
+        .map(|(a, b)| a - b)
+        .collect();
+    (
+        level_db(&r[from..], &y[from..]),
+        gain_to_db(rms(&d) / rms(&r[from..]).max(1e-12)),
+    )
+}
+
+/// Prints what each console knob does to real material (the console's
+/// measurements, before and after a change).
+#[test]
+#[ignore]
+fn console_measurements() {
+    let x = material(3.0);
+    let f = material_full(3.0);
+    println!(
+        "material {:.1} dBFS RMS, full {:.1} dBFS RMS",
+        gain_to_db(rms(&x)),
+        gain_to_db(rms(&f))
+    );
+    type Case = (&'static str, Box<dyn Fn(&mut Vec<f32>)>);
+    let cases: Vec<Case> = vec![
+        (
+            "thresh -30 ratio 8, comp out",
+            Box::new(|v| {
+                v[THRESHOLD] = -30.0;
+                v[RATIO] = 8.0;
+            }),
+        ),
+        (
+            "thresh -30 ratio 8, comp in",
+            Box::new(|v| {
+                v[THRESHOLD] = -30.0;
+                v[RATIO] = 8.0;
+                v[COMP_IN] = 1.0;
+            }),
+        ),
+        ("input +12, auto on", Box::new(|v| v[INPUT] = 12.0)),
+        (
+            "input +12, auto off",
+            Box::new(|v| {
+                v[INPUT] = 12.0;
+                v[AUTO_GAIN] = 0.0;
+            }),
+        ),
+        ("drive 0", Box::new(|v| v[DRIVE] = 0.0)),
+        ("drive 60", Box::new(|v| v[DRIVE] = 60.0)),
+        ("drive 80", Box::new(|v| v[DRIVE] = 80.0)),
+        ("drive 100", Box::new(|v| v[DRIVE] = 100.0)),
+        (
+            "drive 100 input +12",
+            Box::new(|v| {
+                v[DRIVE] = 100.0;
+                v[INPUT] = 12.0;
+            }),
+        ),
+        ("hpf 200", Box::new(|v| v[HPF] = 200.0)),
+        ("low +6", Box::new(|v| v[LOW_GAIN] = 6.0)),
+        ("lomid +6", Box::new(|v| v[LM_GAIN] = 6.0)),
+        ("himid +6", Box::new(|v| v[HM_GAIN] = 6.0)),
+        ("high +6", Box::new(|v| v[HIGH_GAIN] = 6.0)),
+        ("gate -30", Box::new(|v| v[GATE] = -30.0)),
+    ];
+    for (name, set) in &cases {
+        let (l, c) = change(&x, set.as_ref());
+        let (lf, cf) = change(&f, set.as_ref());
+        println!(
+            "CASE {name:30} level {l:+6.2} change {c:+7.1} | full level {lf:+6.2} change {cf:+7.1}"
+        );
+    }
+    for m in 1..MODELS.len() {
+        let (l, c) = change(&x, &|v: &mut Vec<f32>| v[MODEL] = m as f32);
+        println!("MODEL {:8} level {l:+6.2} change {c:+7.1}", MODELS[m]);
+    }
+    for lvl in [-18.0f32, -6.0] {
+        for d in [0.0f32, 30.0, 50.0, 60.0, 80.0, 100.0] {
+            let mut v = strip_default();
+            v[DRIVE] = d;
+            let t = thd(&run(&v, &bin_tone(KB, db_to_gain(lvl))), KB).0;
+            v[INPUT] = 12.0;
+            let t12 = thd(&run(&v, &bin_tone(KB, db_to_gain(lvl))), KB).0;
+            println!("THD {lvl} dBFS drive {d:5}: {t:7.1} dB, input +12: {t12:7.1} dB");
         }
     }
 }

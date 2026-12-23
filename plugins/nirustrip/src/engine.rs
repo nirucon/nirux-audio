@@ -163,11 +163,11 @@ impl Tolerance {
 
 /// The level change of a colour stage on a -14 dBFS sine (for Auto Gain),
 /// as a gain to multiply the output with.
-pub fn stage_loudness(spec: &Spec, amount: f32, level: f32) -> f32 {
+pub fn stage_loudness(spec: &Spec, amount: f32, level: f32, push: f32) -> f32 {
     if amount <= 0.0 {
         return 1.0;
     }
-    let c = Curve::new(spec, amount, 0.0, 1.0);
+    let c = Curve::pushed(spec, amount, 0.0, 1.0, push);
     let n = 48;
     let (mut e_in, mut e_out, mut mean) = (0.0f32, 0.0f32, 0.0f32);
     let mut ys = [0.0f32; 48];
@@ -230,6 +230,10 @@ pub struct Engine {
     tol: Tolerance,
     auto_key: [u32; 5],
     auto_gain: f32,
+    /// The upper half of Drive pushes harder (`stage::push_db`). Off by
+    /// default (the curve before nirux-audio 0.41.0); the plugin turns it
+    /// on for states with `CURVE_PUSHED`. HEAT in NIRUDAW keeps it off.
+    pub push: bool,
     gr_color: f32,
     level: f32,
     gr_shown: f32,
@@ -285,6 +289,7 @@ impl Engine {
             tol: Tolerance::new(1, 0.0),
             auto_key: [u32::MAX; 5],
             auto_gain: 1.0,
+            push: false,
             gr_color: 0.0,
             level: 0.0,
             gr_shown: 0.0,
@@ -380,6 +385,11 @@ impl Engine {
         let pol = if cfg.phase { -1.0 } else { 1.0 };
         let in_db = v[INPUT];
         let amount = (v[DRIVE] * 0.01).clamp(0.0, 1.0);
+        let push = if self.push {
+            crate::stage::push_db(amount)
+        } else {
+            0.0
+        };
         let spec_out = out_spec(m, cfg.mode);
         // Auto gain: undo Input and the stages' level change.
         let akey = [
@@ -387,15 +397,18 @@ impl Engine {
             cfg.mode as u32,
             v[DRIVE].to_bits(),
             v[INPUT].to_bits(),
-            (v[AUTO_GAIN] >= 0.5) as u32,
+            (v[AUTO_GAIN] >= 0.5) as u32 | (self.push as u32) << 1,
         ];
         if akey != self.auto_key {
             self.auto_key = akey;
             self.auto_gain = if v[AUTO_GAIN] >= 0.5 {
                 let lv = fast_db(-14.0 + in_db);
-                let a = stage_loudness(&m.pre, amount, lv);
-                let b = stage_loudness(&spec_out, amount, lv / a);
-                fast_db(-in_db) * a * b
+                let a = stage_loudness(&m.pre, amount, lv, push);
+                let b = stage_loudness(&spec_out, amount, lv / a, push);
+                // The push flattens the peaks of real material more than
+                // the sine above shows: a little more back.
+                let back = 0.15 * push;
+                fast_db(-in_db + back) * a * b
             } else {
                 1.0
             };
@@ -417,7 +430,7 @@ impl Engine {
         // The colour stages.
         let gr_bias = 1.0 + m.dynamics.gr_color * (self.gr_color / 6.0).min(2.0);
         let curves = |spec: &Spec, extra: f32| {
-            [0, 1].map(|c| Curve::new(spec, amount, tol.drive_db[c], tol.bias[c] * extra))
+            [0, 1].map(|c| Curve::pushed(spec, amount, tol.drive_db[c], tol.bias[c] * extra, push))
         };
         let pre_curves = curves(&m.pre, 1.0);
         self.pre

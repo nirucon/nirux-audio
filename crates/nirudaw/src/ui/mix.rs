@@ -158,6 +158,31 @@ fn compact_geo(x: f32, wd: f32, r: R) -> StripG {
     }
 }
 
+/// An empty bay of the mixer: a plain plate with two screws and a few
+/// vent slots, quieter than a channel.
+fn blank_bay(c: &mut Canvas, r: R, pal: &niruaudio::gui::theme::Palette) {
+    if r.w < 8.0 || r.h < 40.0 {
+        return;
+    }
+    c.rrect(r, 3.0, pal.chassis_lo.mix(Rgb::BLACK, 0.12), 1.0);
+    c.rrect_stroke(r, 3.0, pal.edge, 0.35, 1.0);
+    c.rect(
+        R::new(r.x + 1.0, r.y + 1.0, r.w - 2.0, 1.0),
+        Rgb::WHITE,
+        0.04,
+    );
+    for y in [r.y + 8.0, r.bottom() - 8.0] {
+        c.circle(r.cx(), y, 2.2, Rgb::BLACK, 0.55);
+        c.circle(r.cx() - 0.6, y - 0.6, 1.2, pal.label, 0.25);
+    }
+    let vw = (r.w * 0.5).min(40.0);
+    let top = r.y + r.h * 0.12;
+    for k in 0..6 {
+        let y = top + k as f32 * 7.0;
+        c.rrect(R::new(r.cx() - vw * 0.5, y, vw, 3.0), 1.5, Rgb::BLACK, 0.45);
+    }
+}
+
 /// The master strip's extra places.
 #[derive(Clone, Copy, Debug, Default)]
 struct MasterG {
@@ -338,6 +363,10 @@ impl MixView {
             Out::Close => {}
             Out::Pick(p) => {
                 if let Some(t) = ctx.project.track(tm.track) {
+                    if self.console.strip_pick(t, p, ctx, out) {
+                        out.push(Action::Redraw);
+                        return;
+                    }
                     if super::trackmenu::act(t, p, out) {
                         out.push(Action::RenameTrack(t.id));
                     }
@@ -1176,6 +1205,20 @@ impl MixView {
             // Strips cut at the master's edge are drawn whole underneath it.
             self.draw_strip(c, &g, &t, ctx);
         }
+        // Empty bays where the mixer has no channels: blanking plates
+        // the width of a channel, never a sliver at the end.
+        let sw = Self::strip_w(r, n, self.compact());
+        let end = (a.x + 6.0 + n as f32 * sw - self.scroll).max(a.x + 6.0);
+        if end + 24.0 < a.right() {
+            let room = a.right() - 4.0 - end;
+            let k = (room / sw).round().max(1.0);
+            let wd = room / k;
+            for i in 0..k as usize {
+                let x = (end + i as f32 * wd).round();
+                let x1 = (end + (i + 1) as f32 * wd).round();
+                blank_bay(c, R::new(x, r.y + 4.0, x1 - x - 3.0, r.h - 8.0), pal);
+            }
+        }
         if n == 0 {
             c.text(
                 Face::Sans,
@@ -1614,20 +1657,28 @@ impl View for MixView {
             }
             return true;
         }
-        // A right click on a channel's name: its track menu.
+        // A right click anywhere on a channel (but its plugin slots and
+        // sends, which have their own): its track menu with the strip's.
         if let MouseEv::Down { button: 3, .. } = m.ev {
             let id = if self.mode == MixMode::Console {
-                self.console.tape_at(body, ctx, m.x, m.y)
+                self.console.strip_at(body, ctx, m.x, m.y)
             } else {
                 self.strips(body, ctx)
                     .into_iter()
-                    .find(|(_, g)| g.name.contains(m.x, m.y))
+                    .find(|(_, g)| {
+                        g.all.contains(m.x, m.y)
+                            && (self.compact()
+                                || !(g.slots.contains(m.x, m.y) || g.sends.contains(m.x, m.y)))
+                    })
                     .and_then(|(i, _)| ctx.project.tracks.get(i).map(|t| t.id))
             };
             if let Some(t) = id.and_then(|id| ctx.project.track(id)) {
                 self.menu = None;
                 self.console.unhover();
-                self.track_menu = Some(super::trackmenu::TrackMenu::open(t, m.x, m.y, r));
+                self.track_menu = Some(
+                    super::trackmenu::TrackMenu::open(t, m.x, m.y, r)
+                        .with_strip(self.console.clipboard.is_some()),
+                );
                 out.push(Action::SelectTrack(Some(t.id)));
                 out.push(Action::Redraw);
                 return true;

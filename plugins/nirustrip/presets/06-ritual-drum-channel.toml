@@ -21,4 +21,4 @@ release = 150
 makeup = 3
 gate = -42
 gate_range = 30
-output = 1.1
+output = 0.8

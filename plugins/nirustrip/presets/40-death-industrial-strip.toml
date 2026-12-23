@@ -21,4 +21,4 @@ comp_mix = 70
 gate = -45
 gate_range = 40
 quality = "4x"
-output = 9.8
+output = 7.6

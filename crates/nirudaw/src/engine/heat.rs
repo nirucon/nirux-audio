@@ -111,7 +111,12 @@ impl HeatStage {
             rate,
             bus,
             unit: unit.clamp(1, 99),
-            strip: Box::new(nirustrip::engine::Engine::new(rate, unit.clamp(1, 99))),
+            strip: {
+                let mut e = Box::new(nirustrip::engine::Engine::new(rate, unit.clamp(1, 99)));
+                // HEAT keeps its own gentle scale: no push at the top.
+                e.push = false;
+                e
+            },
             v,
             key: (u32::MAX, 0, 0, 0, false),
             low: Shelf::default(),
