@@ -5511,6 +5511,7 @@ mod tests {
                     r: 1.0,
                     input: 1.0,
                     gr: 0.0,
+                    harm: -120.0,
                 })
                 .collect();
     }
@@ -5621,6 +5622,7 @@ mod tests {
             r: 0.0,
             input: 0.5,
             gr: 0.0,
+            harm: -120.0,
         };
         // Stopped, not armed, monitoring on auto: the room is not shown.
         assert_eq!(w::track_level(&t, Some(&m)), (0.0, 0.0, false));

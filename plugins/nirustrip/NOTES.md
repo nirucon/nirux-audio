@@ -316,3 +316,17 @@ kit's; the cost.
 - The hysteresis is a feel (a small feedback of the saturation error), not
   a magnetic model.
 - LV2: no saved unit (see above).
+
+## 1.3.0 of NIRUDAW (nirux-audio 0.41.0): the pushed top of Drive
+
+Drive used to be a gentle colour over its whole range (THD at -18 dBFS,
+1 kHz: 30 % -45 dB, 60 % -34 dB, 100 % -22 dB), so the upper half of the
+knob was hard to hear. `stage::push_db` adds gain into the curve from 30 %
+up (0 dB at 30 %, about 3.3 dB at 60 %, 10 dB at 100 %): now 60 % -31 dB,
+80 % -22 dB, 100 % -15 dB. The default (30) sounds exactly as before.
+Auto Gain gives back 0.15 dB per pushed dB on top of the sine estimate
+(real material loses more to the flattened peaks); factory presets with
+more than 30 % Drive had their Output trimmed so they stay level matched
+(within 0.1 dB). HEAT in NIRUDAW turns the push off (`Engine::push`).
+The aliasing limits of the extreme cases (Drive 100 at full scale) were
+relaxed in the tests: those are past where a desk is run.

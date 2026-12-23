@@ -3865,3 +3865,224 @@ fi
     assert_eq!(got, want, "{calls}");
     let _ = std::fs::remove_dir_all(&side);
 }
+
+/// The mean of the track's meter (dBFS peak) over `secs`.
+fn meter_db(c: &mut Conn, id: u32, secs: f64) -> f32 {
+    let t = Instant::now();
+    let (mut sum, mut n) = (0.0f32, 0);
+    while t.elapsed() < Duration::from_secs_f64(secs) {
+        let st = c.status();
+        if let Some(m) = st.meters.iter().find(|m| m.id == id) {
+            sum += m.l.max(m.r);
+            n += 1;
+        }
+    }
+    20.0 * (sum / n.max(1) as f32).max(1e-9).log10()
+}
+
+/// The strip's state once the engine has settled an edit into a step.
+fn strip_state(c: &mut Conn, p: &mut Project) -> String {
+    loop {
+        let op = c.applied();
+        follow(p, &op);
+        if let Op::SetSlotState { state, .. } = &op {
+            return state.clone();
+        }
+    }
+}
+
+#[test]
+fn console_strip_edits_are_heard_at_once() {
+    use nirudaw::ipc::ParamGesture;
+    let mut e = Engine::start("console", &[]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "DESK".into(),
+        template: Template::SynthAndAudio,
+    });
+    let (mut p, _) = c.project();
+    let audio = track(&p, "AUDIO");
+    // The test tone through the channel (monitored, stopped).
+    let op = c.op(Op::SetTrack {
+        id: audio,
+        field: TrackField::Monitor(Monitor::On),
+    });
+    follow(&mut p, &op);
+    let base = meter_db(&mut c, audio, 0.6);
+    assert!(base > -30.0, "the tone is heard: {base}");
+    // First touch: Thresh on a channel without a strip. The strip comes,
+    // DYN goes in by itself and the compressor is heard at once.
+    c.send(ToEngine::StripParam {
+        track: audio,
+        param: "threshold".into(),
+        value: -40.0,
+        gesture: ParamGesture::Single,
+    });
+    let op = c.applied();
+    assert!(
+        matches!(&op, Op::AddSlot { plugin, .. } if plugin == "nirustrip"),
+        "{op:?}"
+    );
+    follow(&mut p, &op);
+    std::thread::sleep(Duration::from_millis(150));
+    let comp = meter_db(&mut c, audio, 0.5);
+    assert!(comp < base - 6.0, "Thresh is heard: {base} -> {comp}");
+    let st = strip_state(&mut c, &mut p);
+    assert!(
+        st.contains("comp_in = 1") || st.contains("comp_in = true"),
+        "{st}"
+    );
+    assert!(st.contains("threshold = -40"), "{st}");
+    // One undo step takes back the knob and DYN IN together.
+    c.send(ToEngine::Undo);
+    let (u, _) = c.project();
+    let strip = u.track(audio).unwrap().fx.last().unwrap().clone();
+    assert!(!strip.state.contains("threshold = -40"), "{}", strip.state);
+    assert!(
+        !(strip.state.contains("comp_in = 1") || strip.state.contains("comp_in = true")),
+        "{}",
+        strip.state
+    );
+    p = u;
+    std::thread::sleep(Duration::from_millis(150));
+    let back = meter_db(&mut c, audio, 0.5);
+    assert!((back - base).abs() < 2.0, "undone: {base} -> {back}");
+    // A drag reaches the running instance on every move.
+    let mut seen = Vec::new();
+    for (v, g) in [
+        (-40.0, ParamGesture::Begin),
+        (-30.0, ParamGesture::Drag),
+        (-10.0, ParamGesture::Drag),
+    ] {
+        c.send(ToEngine::StripParam {
+            track: audio,
+            param: "threshold".into(),
+            value: v,
+            gesture: g,
+        });
+        std::thread::sleep(Duration::from_millis(120));
+        seen.push(meter_db(&mut c, audio, 0.35));
+    }
+    c.send(ToEngine::StripParam {
+        track: audio,
+        param: "threshold".into(),
+        value: 0.0,
+        gesture: ParamGesture::End,
+    });
+    assert!(
+        seen[0] < seen[1] && seen[1] < seen[2],
+        "every move is heard: {seen:?}"
+    );
+    let st = strip_state(&mut c, &mut p);
+    assert!(st.contains("threshold = 0"), "{st}");
+    // Input hot with Auto off: the level follows.
+    c.send(ToEngine::StripParam {
+        track: audio,
+        param: "auto_gain".into(),
+        value: 0.0,
+        gesture: ParamGesture::Single,
+    });
+    c.send(ToEngine::StripParam {
+        track: audio,
+        param: "comp_in".into(),
+        value: 0.0,
+        gesture: ParamGesture::Single,
+    });
+    std::thread::sleep(Duration::from_millis(150));
+    let flat = meter_db(&mut c, audio, 0.4);
+    c.send(ToEngine::StripParam {
+        track: audio,
+        param: "input".into(),
+        value: 12.0,
+        gesture: ParamGesture::Single,
+    });
+    std::thread::sleep(Duration::from_millis(150));
+    let hot = meter_db(&mut c, audio, 0.4);
+    assert!(hot > flat + 8.0, "Input is heard: {flat} -> {hot}");
+    c.send(ToEngine::StripParam {
+        track: audio,
+        param: "input".into(),
+        value: 0.0,
+        gesture: ParamGesture::Single,
+    });
+    // EQ out, then a band (stepped to the desk's switch positions): the
+    // EQ goes in by itself.
+    c.send(ToEngine::StripParam {
+        track: audio,
+        param: "eq_in".into(),
+        value: 0.0,
+        gesture: ParamGesture::Single,
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    let dry = meter_db(&mut c, audio, 0.4);
+    c.send(ToEngine::StripParam {
+        track: audio,
+        param: "lm_freq".into(),
+        value: 260.0,
+        gesture: ParamGesture::Single,
+    });
+    c.send(ToEngine::StripParam {
+        track: audio,
+        param: "lm_gain".into(),
+        value: 12.0,
+        gesture: ParamGesture::Single,
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    let eq = meter_db(&mut c, audio, 0.4);
+    assert!(eq > dry + 4.0, "the band is heard: {dry} -> {eq}");
+    let st = strip_state(&mut c, &mut p);
+    assert!(
+        st.contains("eq_in = 1") || st.contains("eq_in = true"),
+        "{st}"
+    );
+    // Many values at once (a channel preset): one step, heard.
+    c.send(ToEngine::StripValues {
+        track: audio,
+        values: nirudaw::strip::preset_values(None, 0.0),
+    });
+    let st = strip_state(&mut c, &mut p);
+    assert!(
+        st.contains("lm_gain = 0") || !st.contains("lm_gain"),
+        "{st}"
+    );
+    // A frozen channel says so and changes nothing.
+    let other = track(&p, "SYNTH");
+    let op = c.op(Op::SetTrack {
+        id: audio,
+        field: TrackField::Frozen(Some(Frozen {
+            audio: other,
+            mute: false,
+            bypass: Vec::new(),
+        })),
+    });
+    follow(&mut p, &op);
+    c.send(ToEngine::StripParam {
+        track: audio,
+        param: "drive".into(),
+        value: 90.0,
+        gesture: ParamGesture::Single,
+    });
+    let said = c.wait(5.0, |m| match m {
+        FromEngine::Message { text, .. } => Some(text.clone()),
+        _ => None,
+    });
+    assert!(said.starts_with("FROZEN"), "{said}");
+    let _ = c.status();
+    std::thread::sleep(Duration::from_millis(1200));
+    let _ = c.f.fill(&mut c.s);
+    while let Some(Ok(m)) = c.f.next::<FromEngine>() {
+        assert!(
+            !matches!(
+                m,
+                FromEngine::Applied {
+                    op: Op::SetSlotState { .. },
+                    ..
+                }
+            ),
+            "a frozen strip changed"
+        );
+    }
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+}

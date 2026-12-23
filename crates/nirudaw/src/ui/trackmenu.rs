@@ -21,6 +21,14 @@ pub enum Item {
     Unfreeze,
     SaveTemplate,
     Delete,
+    /// Mix: the channel strip (NIRUSTRIP) copied, pasted, reset, or a
+    /// channel preset (the list opens in the menu; BACK returns).
+    CopyStrip,
+    PasteStrip,
+    ResetStrip,
+    StripPresets,
+    StripPreset(u8),
+    Back,
 }
 
 impl Item {
@@ -33,6 +41,15 @@ impl Item {
             Item::Unfreeze => "UNFREEZE",
             Item::SaveTemplate => "SAVE AS TEMPLATE",
             Item::Delete => "DELETE TRACK",
+            Item::CopyStrip => "COPY STRIP",
+            Item::PasteStrip => "PASTE STRIP",
+            Item::ResetStrip => "RESET STRIP",
+            Item::StripPresets => "CHANNEL PRESET  >",
+            Item::StripPreset(k) => crate::strip::PRESETS
+                .get(k as usize)
+                .map(|p| p.name)
+                .unwrap_or("?"),
+            Item::Back => "<  BACK",
         }
     }
 
@@ -87,6 +104,10 @@ pub struct TrackMenu {
     /// DELETE TRACK was clicked once (a track with clips asks again).
     pub confirm: bool,
     has_clips: bool,
+    /// Where it must stay (the strip items resize it), and the rows
+    /// before the channel presets opened.
+    bounds: R,
+    main: Vec<Item>,
 }
 
 fn swatches() -> usize {
@@ -121,7 +142,37 @@ impl TrackMenu {
             color: t.color,
             confirm: false,
             has_clips: !t.clips.is_empty(),
+            bounds,
+            main: Vec::new(),
         }
+    }
+
+    /// Mix's menu: the channel strip's rows before DELETE TRACK (PASTE
+    /// only with a copied strip).
+    pub fn with_strip(mut self, paste: bool) -> TrackMenu {
+        let at = self
+            .items
+            .iter()
+            .position(|i| *i == Item::Delete)
+            .unwrap_or(self.items.len());
+        let mut rows = vec![Item::CopyStrip];
+        if paste {
+            rows.push(Item::PasteStrip);
+        }
+        rows.push(Item::ResetStrip);
+        rows.push(Item::StripPresets);
+        self.items.splice(at..at, rows);
+        self.fit();
+        self
+    }
+
+    /// Height and place for the rows it has now.
+    fn fit(&mut self) {
+        let h = Self::height(self.items.len());
+        let b = self.bounds;
+        self.at.h = h;
+        self.at.x = self.at.x.min(b.right() - WIDTH - 2.0).max(b.x + 2.0);
+        self.at.y = self.at.y.min(b.bottom() - h - 2.0).max(b.y + 2.0);
     }
 
     fn height(items: usize) -> f32 {
@@ -176,6 +227,22 @@ impl TrackMenu {
             Pos::Item(i) => match self.items[i] {
                 Item::Delete if self.has_clips && !self.confirm => {
                     self.confirm = true;
+                    Out::Keep
+                }
+                Item::StripPresets => {
+                    self.main = std::mem::take(&mut self.items);
+                    self.items = (0..crate::strip::PRESETS.len())
+                        .map(|k| Item::StripPreset(k as u8))
+                        .collect();
+                    self.items.push(Item::Back);
+                    self.hover = Some(Pos::Item(0));
+                    self.fit();
+                    Out::Keep
+                }
+                Item::Back => {
+                    self.items = std::mem::take(&mut self.main);
+                    self.hover = Some(Pos::Item(0));
+                    self.fit();
                     Out::Keep
                 }
                 it => Out::Pick(Pick::Item(it)),
@@ -333,6 +400,15 @@ pub fn act(track: &Track, p: Pick, out: &mut Vec<Action>) -> bool {
             }))
         }
         Pick::Item(Item::Rename) => return true,
+        // The channel strip's rows are the Mix view's own.
+        Pick::Item(
+            Item::CopyStrip
+            | Item::PasteStrip
+            | Item::ResetStrip
+            | Item::StripPresets
+            | Item::StripPreset(_)
+            | Item::Back,
+        ) => {}
         Pick::Item(Item::Freeze) => out.push(Action::Send(ToEngine::Render {
             track: id,
             freeze: true,
@@ -461,6 +537,36 @@ mod tests {
         m.key(&key(Key::Up));
         assert!(matches!(m.hover, Some(Pos::Swatch(_))));
         assert_eq!(m.key(&key(Key::Escape)), Out::Close);
+    }
+
+    #[test]
+    fn mix_has_the_strip_rows_and_the_channel_presets_open_inside() {
+        let bounds = R::new(0.0, 0.0, 1280.0, 720.0);
+        let m = TrackMenu::open(&track(true), 1270.0, 700.0, bounds).with_strip(false);
+        let d = m.items.iter().position(|i| *i == Item::Delete).unwrap();
+        assert_eq!(
+            &m.items[d - 3..d],
+            &[Item::CopyStrip, Item::ResetStrip, Item::StripPresets]
+        );
+        assert!(m.at.bottom() <= 720.0 && m.at.right() <= 1280.0);
+        let mut m = TrackMenu::open(&track(true), 100.0, 600.0, bounds).with_strip(true);
+        assert!(m.items.contains(&Item::PasteStrip));
+        let k = m
+            .items
+            .iter()
+            .position(|i| *i == Item::StripPresets)
+            .unwrap();
+        let r = m.item_rect(k);
+        assert_eq!(m.click(r.cx(), r.cy()), Out::Keep);
+        assert_eq!(m.items.len(), crate::strip::PRESETS.len() + 1);
+        assert!(m.at.bottom() <= 720.0);
+        assert_eq!(
+            m.key(&key(Key::Enter)),
+            Out::Pick(Pick::Item(Item::StripPreset(0)))
+        );
+        let b = m.item_rect(m.items.len() - 1);
+        assert_eq!(m.click(b.cx(), b.cy()), Out::Keep);
+        assert!(m.items.contains(&Item::CopyStrip));
     }
 
     #[test]

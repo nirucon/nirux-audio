@@ -213,8 +213,8 @@ Drag a sound out of the panel:
 Each is one undo step.
 ### The track menu and duplicating a track
 
-Right click a track's header in Record (or a channel's name in Mix, the
-scribble strip in CONSOLE) for the track menu: DUPLICATE TRACK, DUPLICATE
+Right click a track's header in Record (or anywhere on a channel in Mix,
+in every look, but its plugin slots and sends) for the track menu: DUPLICATE TRACK, DUPLICATE
 WITHOUT CLIPS, RENAME, FREEZE or UNFREEZE, SAVE AS TEMPLATE and DELETE
 TRACK, with the sixteen colours as swatches below (the track's own colour
 is marked). The arrow keys, `Return` and `Escape` work in it.
@@ -577,7 +577,43 @@ the studio's big screen CONSOLE.
   fader, the limiter and Export. With few tracks the channels grow wider,
   and the rest of the desk is closed with blanking plates. Knob names are
   printed large enough to read, and a knob shows its value while you
-  point at it or turn it.
+  point at it or turn it. Double-click a knob to reset it, `Shift` while
+  dragging for fine steps, the wheel steps it.
+
+**Playing the desk (1.3.0).** Every control on a channel is heard at
+once, the first touch included:
+
+- **DYN and EQ switch themselves in.** Turning Thresh, Ratio (or, on the
+  wide channel, Attack, Release, Makeup and Mix) switches the dynamics
+  in (the DYN IN cap lights), and an EQ band switches the EQ in, in the
+  same undo step as the knob. A section that is out draws its knobs
+  dimmed; its IN cap switches it out again for a comparison. The gate,
+  the filters, Input and Drive work on their own.
+- **Drive is a colour you hear.** The default (30) is the desk's gentle
+  colour; from the middle of the knob up the preamp is pushed harder, so
+  the top half is a clearly heard saturation. AUTO beside the INPUT
+  title (lit: on) keeps the level the same while you turn Input and
+  Drive, for a fair comparison; switch it off and Input is a plain gain.
+  The small LED by Drive glows with the harmonics the channel makes.
+- **DESK** beside the model name takes the whole strip out of this
+  channel (it reads OUT, amber): an A/B per channel.
+- Each channel shows its fader in dB under the fader and has a **clip
+  LED** in the meter that stays lit after the channel reached full scale
+  (click the meter to forget it).
+- **A frozen track's channel is grey** and says FROZEN: unfreeze it (the
+  track menu) to change it; its knobs never move without sound.
+- **The wide channel** (click the name): three knobs a row with Output,
+  the mid bands' Q, Attack, Release, Makeup, Mix and the gate's Range; a
+  small curve of the EQ and filters as they sound; three sends (`Alt`
+  click a send for pre or post fader); and beside the fader ARM, MON
+  (AUTO, ON, OFF), the OUTPUT (click for the next bus) and the channel's
+  INSERTS (click a name to open it, the square bypasses it).
+- **Right click anywhere on a channel** (in every look) for the track
+  menu with the strip's own rows: COPY STRIP, PASTE STRIP, RESET STRIP
+  and CHANNEL PRESET (VOCAL, KICK, SNARE, BASS, DRUM BUS, PAD, GUITAR,
+  WARM: a start in the channel's desk model). Each is one undo step.
+- With few tracks, DEFAULT and COMPACT close the empty part of the mixer
+  with plain blanking plates as CONSOLE does.
 
 ![NIRUDAW, the CONSOLE look of Mix](screenshots/nirudaw-console.png)
 

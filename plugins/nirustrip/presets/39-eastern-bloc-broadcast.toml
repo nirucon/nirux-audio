@@ -17,4 +17,4 @@ attack = 20
 release = 500
 makeup = 3
 noise = 6
-output = 0.2
+output = 0

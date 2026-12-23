@@ -365,6 +365,13 @@ pub enum ToEngine {
         value: f32,
         gesture: ParamGesture,
     },
+    /// Many values of track `track`'s NIRUSTRIP at once (a paste, a
+    /// reset, a channel preset): one undo step; the strip comes first
+    /// when the track has none.
+    StripValues {
+        track: u32,
+        values: Vec<(String, f32)>,
+    },
     /// Hear a file from the sample panel (None: stop hearing it).
     Audition {
         path: Option<PathBuf>,
@@ -610,6 +617,14 @@ pub struct TrackMeter {
     /// GR needle); 0 without one.
     #[serde(default)]
     pub gr: f32,
+    /// The harmonics its NIRUSTRIP's colour stages add (dB relative to
+    /// the signal; -120 clean): the CONSOLE's colour LED.
+    #[serde(default = "no_harm")]
+    pub harm: f32,
+}
+
+fn no_harm() -> f32 {
+    -120.0
 }
 
 /// The reference song (Mix A/B).
