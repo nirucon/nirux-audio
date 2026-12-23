@@ -752,6 +752,34 @@ pub struct Marker {
     pub color: Option<u8>,
 }
 
+/// A line of the LYRICS & CHORDS lane: a lyric line or a chord, at a beat.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LyricKind {
+    #[default]
+    Lyric,
+    Chord,
+}
+
+impl LyricKind {
+    /// Chords sort before the words on the same beat.
+    pub fn cmp_key(self) -> u8 {
+        match self {
+            LyricKind::Chord => 0,
+            LyricKind::Lyric => 1,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LyricItem {
+    pub id: u32,
+    pub beat: f64,
+    #[serde(default)]
+    pub kind: LyricKind,
+    pub text: String,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Range {
     pub on: bool,
@@ -782,6 +810,13 @@ pub struct Click {
     /// click), so you hear where the recording comes in.
     #[serde(default)]
     pub pre_roll: bool,
+    /// Voice cues: the click says the next part's name a bar before it
+    /// and counts the count-in. Only where the click goes.
+    #[serde(default = "yes")]
+    pub voice: bool,
+    /// The voice's level against the click, dB.
+    #[serde(default)]
+    pub voice_db: f32,
 }
 
 impl Default for Click {
@@ -793,6 +828,8 @@ impl Default for Click {
             volume_db: -12.0,
             loop_takes: true,
             pre_roll: false,
+            voice: true,
+            voice_db: 0.0,
         }
     }
 }
@@ -911,6 +948,9 @@ pub struct Project {
     /// Notes for the project (free text).
     #[serde(default)]
     pub notes: String,
+    /// The LYRICS & CHORDS lane, sorted by beat.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lyrics: Vec<LyricItem>,
 }
 
 impl Project {
@@ -940,6 +980,7 @@ impl Project {
             click: Click::default(),
             next_id: 0,
             notes: String::new(),
+            lyrics: Vec::new(),
         }
     }
 

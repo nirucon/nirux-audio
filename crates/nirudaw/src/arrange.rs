@@ -166,6 +166,11 @@ pub fn insert_time(p: &mut Project, at: f64, len: f64) {
             m.beat += len;
         }
     }
+    for l in p.lyrics.iter_mut() {
+        if l.beat >= at - EPS {
+            l.beat += len;
+        }
+    }
     for part in p.parts.iter_mut() {
         if part.start >= at - EPS {
             part.start += len;
@@ -264,6 +269,13 @@ pub fn delete_time(p: &mut Project, start: f64, end: f64) {
     for m in p.markers.iter_mut() {
         if m.beat >= end - EPS {
             m.beat -= len;
+        }
+    }
+    p.lyrics
+        .retain(|l| !(l.beat >= start - EPS && l.beat < end - EPS));
+    for l in p.lyrics.iter_mut() {
+        if l.beat >= end - EPS {
+            l.beat -= len;
         }
     }
     for part in p.parts.iter_mut() {
@@ -440,6 +452,12 @@ pub fn copy_time(p: &mut Project, start: f64, end: f64, to: f64) {
         .filter(|q| q.start >= start - EPS && q.end <= end + EPS)
         .cloned()
         .collect();
+    let lyrics: Vec<LyricItem> = p
+        .lyrics
+        .iter()
+        .filter(|l| l.beat >= start - EPS && l.beat < end - EPS)
+        .cloned()
+        .collect();
     let tempo_in: Vec<TempoPoint> = p
         .time
         .tempo
@@ -496,6 +514,16 @@ pub fn copy_time(p: &mut Project, start: f64, end: f64, to: f64) {
         p.markers.push(m);
     }
     p.markers.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+    for mut l in lyrics {
+        l.id = p.new_id();
+        l.beat = l.beat - start + to;
+        p.lyrics.push(l);
+    }
+    p.lyrics.sort_by(|a, b| {
+        a.beat
+            .total_cmp(&b.beat)
+            .then(a.kind.cmp_key().cmp(&b.kind.cmp_key()))
+    });
     for mut q in parts {
         q.id = p.new_id();
         q.name = next_name(&q.name);
@@ -643,6 +671,69 @@ mod tests {
 
     fn starts(p: &Project) -> Vec<f64> {
         p.tracks[0].clips.iter().map(|c| c.start).collect()
+    }
+
+    #[test]
+    fn lyrics_and_chords_move_with_inserted_deleted_and_copied_bars() {
+        let (mut p, _) = song();
+        let item = |id, beat, kind, text: &str| LyricItem {
+            id,
+            beat,
+            kind,
+            text: text.into(),
+        };
+        p.lyrics = vec![
+            item(80, 0.0, LyricKind::Chord, "Am"),
+            item(81, 4.0, LyricKind::Lyric, "one"),
+            item(82, 8.0, LyricKind::Lyric, "two"),
+        ];
+        let beats = |p: &Project| -> Vec<(f64, String)> {
+            p.lyrics.iter().map(|l| (l.beat, l.text.clone())).collect()
+        };
+        let mut q = p.clone();
+        apply(&mut q, &Op::InsertTime { at: 4.0, len: 4.0 }).unwrap();
+        assert_eq!(
+            beats(&q),
+            vec![
+                (0.0, "Am".into()),
+                (8.0, "one".into()),
+                (12.0, "two".into())
+            ]
+        );
+        let mut q = p.clone();
+        apply(
+            &mut q,
+            &Op::DeleteTime {
+                start: 4.0,
+                end: 8.0,
+            },
+        )
+        .unwrap();
+        assert_eq!(beats(&q), vec![(0.0, "Am".into()), (4.0, "two".into())]);
+        // The verse (0..8) copied after itself: its chord and line come
+        // along; what was after moves on.
+        let mut q = p.clone();
+        apply(
+            &mut q,
+            &Op::CopyTime {
+                start: 0.0,
+                end: 8.0,
+                to: 8.0,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            beats(&q),
+            vec![
+                (0.0, "Am".into()),
+                (4.0, "one".into()),
+                (8.0, "Am".into()),
+                (12.0, "one".into()),
+                (16.0, "two".into())
+            ]
+        );
+        assert_eq!(q.lyrics[2].kind, LyricKind::Chord);
+        assert_ne!(q.lyrics[2].id, 80);
     }
 
     #[test]

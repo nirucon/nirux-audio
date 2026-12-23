@@ -585,6 +585,8 @@ pub struct Rt {
     pub(crate) master_quiet: usize,
     click: Click,
     click_buf: Vec<f32>,
+    /// Voice cues (they ride on the click).
+    voice: super::voice::Player,
     master_trim: f32,
     click_trim: f32,
     mgl: f32,
@@ -673,6 +675,7 @@ impl Rt {
             master_quiet: 0,
             click: Click::new(rate),
             click_buf: vec![0.0; BLOCK],
+            voice: Default::default(),
             master_trim: 1.0,
             click_trim: 1.0,
             mgl: -1.0,
@@ -1922,6 +1925,19 @@ impl Rt {
             for c in click.iter_mut() {
                 *c = self.click.next() * prog.click_gain;
             }
+        }
+        // Voice cues: into the click, so they go where it goes.
+        if let Some(v) = prog.voice.as_ref().filter(|_| !self.offline) {
+            let b = super::voice::Block {
+                tm: &prog.tempo,
+                parts: &prog.parts,
+                pos,
+                on: self.playing && (prog.click_on || counting) && !prog.tempo.free,
+                counting,
+                live_next: self.live_mode.then_some(self.live_next),
+                gain: prog.click_gain * self.click_trim,
+            };
+            self.voice.run(v, &b, click);
         }
         let (to_main, to_cue) = match prog.click_out {
             ClickOut::Main => (true, false),

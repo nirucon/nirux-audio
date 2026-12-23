@@ -467,6 +467,13 @@ pub const ACTIONS: &[ActionDef] = &[
     ),
     a("setlist", LIVE, "The setlist", &["S"], None),
     a(
+        "lyrics_prompter",
+        LIVE,
+        "The lyrics teleprompter on or off",
+        &["T"],
+        None,
+    ),
+    a(
         "stage_big",
         LIVE,
         "The big stage view (song, part, bar, clock)",

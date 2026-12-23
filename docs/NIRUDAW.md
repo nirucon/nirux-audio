@@ -588,6 +588,48 @@ song's number, name, tempo, meter and key (KEY takes any text, a dash clears it)
 bars moves the songs with everything else. Every song edit is one undo
 step.
 
+### Lyrics and chords
+
+Under the parts lane the Record view has a **LYRICS & CHORDS** lane:
+chords on its top row (in the accent colour), lyric lines under them,
+each at a beat.
+
+| Key or click | What |
+| --- | --- |
+| double-click the lane | write a lyric line there (on the chord row, or with `Shift`, a chord) |
+| `Enter` | keep it; `Escape` leaves it |
+| `Tab` | keep it and write the next one a bar on |
+| `" / "` in the text | spread it one line per bar: `the first line / the second line` |
+| double-click an item | edit it (empty text deletes it) |
+| drag an item | move it on the grid |
+| right-click | edit, make it a chord or a lyric line, delete; on the empty lane write a line or a chord here, or clear them all |
+
+Inserting, deleting and copying bars moves the lyrics and chords with
+the song. Each edit is one undo step.
+
+In the Live view the lines become a **teleprompter**: the line being sung
+large and bright, the next ones under it, the chords above their words at
+their place in the line. It scrolls on in the last eighth of each line.
+It shows whenever the project has lyrics; `T` turns it off and on.
+
+### Voice cues
+
+With the click on, a voice says the **next part's name a bar before it**
+("verse two", "chorus", "pre chorus") and **counts in** ("one, two,
+three, four"). It goes only where the click goes (Settings > TIME >
+Click: MAIN, CUE or BOTH, so set CUE to keep it off the PA), never into a
+recording or an export, and only while the click sounds. In Live a
+change you ask for is said at once, and a part on HOLD does not announce
+the next one every time it repeats.
+
+The voice is a small speech synthesizer inside NIRUDAW (no samples, no
+network). It knows INTRO, VERSE, CHORUS, PRE, BRIDGE, OUTRO, SOLO,
+BREAK, END, DROP, HOOK, PART and the numbers one to eight; REFRAIN says
+"chorus", CODA "outro". A part whose name has none of these words is
+called "part" and its number. Settings > TIME > Click: VOICE CUES on or
+off and its level (0, -6, -12 or +6 dB against the click). It is on in
+new and old projects; it only speaks when the click does.
+
 ## Mixing and automation
 
 Each track has a fader, pan, mute, solo and phase, sends to busses, and
@@ -743,6 +785,7 @@ crossfade, as the part says.
 | `S` | the setlist |
 | `V` | the big stage view |
 | `G` | a good-moment marker |
+| `T` | the lyrics teleprompter on or off |
 | `Ctrl+Escape` | panic: every note off (also FCB1010 pedal 9, or a learned button) |
 | `F3` | the Mix view, as everywhere |
 
