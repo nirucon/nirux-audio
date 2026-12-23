@@ -200,6 +200,18 @@ fn lines(st: &Status, p: &Project, connected: bool, ui_cpu: f32, pin: bool) -> V
             Line::Plain
         },
     ));
+    let tracks = (st.tracks_load * 100.0).round();
+    v.push((
+        if st.dsp_workers > 0 {
+            format!(
+                "{} worker threads share the tracks (one thread would need {tracks:.0}%)",
+                st.dsp_workers
+            )
+        } else {
+            format!("One DSP thread: the tracks take {tracks:.0}% of the block")
+        },
+        Line::Small,
+    ));
     v.push((
         format!(
             "Engine {:.1}%  ·  UI {:.1}% of a core",

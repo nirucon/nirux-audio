@@ -408,7 +408,24 @@ pub fn render_with(
     block: usize,
     prep: impl FnOnce(&mut Host),
 ) -> (Vec<f32>, Vec<f32>) {
+    render_threads(p, dir, rate, from, frames, block, 0, prep)
+}
+
+/// `render_with` with `workers` worker threads processing the tracks
+/// (tests: the result is the same as with none).
+#[allow(clippy::too_many_arguments)]
+pub fn render_threads(
+    p: &Project,
+    dir: &Path,
+    rate: f32,
+    from: i64,
+    frames: usize,
+    block: usize,
+    workers: usize,
+    prep: impl FnOnce(&mut Host),
+) -> (Vec<f32>, Vec<f32>) {
     let (mut host, mut rt) = pair(rate, None);
+    rt.set_pool(super::pool::Pool::new(workers, 0), true);
     prep(&mut host);
     rt.offline = true;
     host.sync(p, dir);
@@ -439,5 +456,14 @@ pub fn render_with(
     }
     l.drain(..lat);
     r.drain(..lat);
+    assert!(
+        workers == 0
+            || rt
+                .status
+                .dsp_workers
+                .load(std::sync::atomic::Ordering::Relaxed)
+                > 0,
+        "the workers were not used"
+    );
     (l, r)
 }
