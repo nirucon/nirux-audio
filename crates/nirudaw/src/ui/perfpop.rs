@@ -1,0 +1,372 @@
+//! The top bar's CPU and xrun popover: hovering the CPU lamp shows where
+//! the time goes (DSP load, the engine and UI processes, the heaviest
+//! tracks) and the xruns with the last one's time and likely cause; a
+//! click pins it with RESET XRUNS and AUDIO SETTINGS.
+use super::widgets as w;
+use crate::ipc::Status;
+use crate::model::Project;
+use niruaudio::gui::canvas::{Align, Canvas, Face, R};
+use niruaudio::gui::theme::{Palette, Rgb};
+use std::time::{Duration, Instant};
+
+const W: f32 = 340.0;
+const PAD: f32 = 12.0;
+const LINE: f32 = 17.0;
+const BUTTON_H: f32 = 24.0;
+/// The shown figures change at most this often (each change is a full
+/// draw).
+const REFRESH: Duration = Duration::from_millis(700);
+
+/// What a click on the pinned popover hit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PopHit {
+    Reset,
+    Settings,
+    Inside,
+}
+
+#[derive(Default)]
+pub struct PerfPop {
+    /// Pinned open by a click on the CPU lamp.
+    pub pin: bool,
+    /// The lines shown, and when they were made.
+    lines: Vec<(String, Line)>,
+    made: Option<Instant>,
+    /// The UI process's CPU time at the last sample, and its share.
+    ui_at: Option<(Instant, u64)>,
+    ui_cpu: f32,
+    /// Detail asked for from the engine (sent once per change).
+    pub asked: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Line {
+    Title,
+    Plain,
+    Warn,
+    Small,
+}
+
+impl PerfPop {
+    /// Make the lines again when they are due (true: they changed).
+    pub fn tick(&mut self, st: &Status, p: &Project, connected: bool) -> bool {
+        if self.made.is_some_and(|m| m.elapsed() < REFRESH) {
+            return false;
+        }
+        self.made = Some(Instant::now());
+        let now = Instant::now();
+        let cpu = ui_cpu_ns();
+        if let Some((t, c)) = self.ui_at {
+            let el = now.duration_since(t).as_nanos().max(1) as f64;
+            self.ui_cpu = (cpu.saturating_sub(c) as f64 / el * 100.0) as f32;
+        }
+        self.ui_at = Some((now, cpu));
+        let lines = lines(st, p, connected, self.ui_cpu, self.pin);
+        let changed = lines != self.lines;
+        self.lines = lines;
+        changed
+    }
+
+    /// Forget the lines (made again at once when shown next).
+    pub fn hide(&mut self) {
+        self.made = None;
+        self.lines.clear();
+    }
+
+    /// A number for the frame's look.
+    pub fn look(&self) -> u64 {
+        let mut h: u64 = 7;
+        for (s, _) in &self.lines {
+            for b in s.bytes() {
+                h = (h ^ b as u64).wrapping_mul(1099511628211);
+            }
+        }
+        h ^ self.pin as u64
+    }
+
+    /// Where it shows: under the CPU lamp, inside the window.
+    pub fn rect(&self, cpu: R, win_w: f32) -> R {
+        let n = self.lines.len().max(6) as f32;
+        let h = PAD * 2.0 + n * LINE + if self.pin { BUTTON_H + 10.0 } else { 0.0 };
+        let x = (cpu.right() - W).min(win_w - W - 6.0).max(6.0);
+        R::new(x.round(), (cpu.bottom() + 8.0).round(), W, h.round())
+    }
+
+    fn buttons(&self, r: R) -> (R, R) {
+        let y = r.bottom() - PAD - BUTTON_H;
+        let bw = (r.w - PAD * 2.0 - 8.0) / 2.0;
+        (
+            R::new(r.x + PAD, y, bw, BUTTON_H),
+            R::new(r.x + PAD + bw + 8.0, y, bw, BUTTON_H),
+        )
+    }
+
+    pub fn hit(&self, r: R, x: f32, y: f32) -> Option<PopHit> {
+        if !r.contains(x, y) {
+            return None;
+        }
+        if self.pin {
+            let (a, b) = self.buttons(r);
+            if a.contains(x, y) {
+                return Some(PopHit::Reset);
+            }
+            if b.contains(x, y) {
+                return Some(PopHit::Settings);
+            }
+        }
+        Some(PopHit::Inside)
+    }
+
+    pub fn draw(&self, c: &mut Canvas, r: R, pal: &Palette, hover: Option<PopHit>) {
+        w::on_top(r.grow(4.0));
+        c.rrect(r.grow(2.0), 7.0, Rgb::BLACK, 0.35);
+        c.rrect(r, 6.0, pal.chassis_hi.mix(Rgb::BLACK, 0.25), 0.98);
+        c.rrect_stroke(r, 6.0, pal.edge, 1.0, 1.0);
+        let mut y = r.y + PAD - 2.0;
+        for (s, kind) in &self.lines {
+            let (face, size, col) = match kind {
+                Line::Title => (Face::Sans, 9.0, pal.label),
+                Line::Plain => (Face::Sans, 10.5, pal.text),
+                Line::Warn => (Face::Sans, 10.5, pal.warn),
+                Line::Small => (Face::Sans, 9.5, pal.label),
+            };
+            if *kind == Line::Title {
+                c.text_spaced(
+                    face,
+                    size,
+                    r.x + PAD,
+                    y + 3.0,
+                    Align::Left,
+                    col,
+                    1.0,
+                    s,
+                    1.0,
+                );
+            } else {
+                w::text_in(
+                    c,
+                    R::new(r.x + PAD, y, r.w - PAD * 2.0, LINE),
+                    face,
+                    size,
+                    Align::Left,
+                    col,
+                    1.0,
+                    s,
+                );
+            }
+            y += LINE;
+        }
+        if self.pin {
+            let (a, b) = self.buttons(r);
+            w::button(
+                c,
+                a,
+                pal,
+                "RESET XRUNS",
+                hover == Some(PopHit::Reset),
+                false,
+            );
+            w::button(
+                c,
+                b,
+                pal,
+                "AUDIO SETTINGS",
+                hover == Some(PopHit::Settings),
+                false,
+            );
+        }
+    }
+}
+
+/// The popover's text, top down.
+fn lines(st: &Status, p: &Project, connected: bool, ui_cpu: f32, pin: bool) -> Vec<(String, Line)> {
+    let mut v = Vec::new();
+    v.push(("CPU".to_string(), Line::Title));
+    if !connected {
+        v.push(("The engine is not running.".into(), Line::Warn));
+    }
+    let dsp = (st.cpu * 100.0).round();
+    let peak = (st.cpu_peak * 100.0).round();
+    let block_ms = if st.rate > 0 {
+        st.buffer as f32 / st.rate as f32 * 1000.0
+    } else {
+        0.0
+    };
+    v.push((
+        format!("DSP load {dsp:.0}%, heaviest block {peak:.0}% of its {block_ms:.1} ms"),
+        if dsp >= 80.0 || peak >= 90.0 {
+            Line::Warn
+        } else {
+            Line::Plain
+        },
+    ));
+    let tracks = (st.tracks_load * 100.0).round();
+    v.push((
+        if st.dsp_workers > 0 {
+            format!(
+                "{} worker threads share the tracks (one thread would need {tracks:.0}%)",
+                st.dsp_workers
+            )
+        } else {
+            format!("One DSP thread: the tracks take {tracks:.0}% of the block")
+        },
+        Line::Small,
+    ));
+    v.push((
+        format!(
+            "Engine {:.1}%  ·  UI {:.1}% of a core",
+            st.engine_cpu, ui_cpu
+        ),
+        Line::Plain,
+    ));
+    if st.heavy.is_empty() {
+        v.push(("Heaviest track: none busy".into(), Line::Small));
+    } else {
+        let names: Vec<String> = st
+            .heavy
+            .iter()
+            .map(|&(id, pct)| {
+                let n = p
+                    .track(id)
+                    .map(|t| w::track_name(t))
+                    .unwrap_or_else(|| "?".into());
+                format!("{n} {pct:.1}%")
+            })
+            .collect();
+        v.push((format!("Heaviest: {}", names.join("  ·  ")), Line::Plain));
+    }
+    v.push(("XRUNS".to_string(), Line::Title));
+    if st.xruns == 0 {
+        v.push((
+            "None since the device opened or the last reset.".into(),
+            Line::Small,
+        ));
+    } else {
+        let when = if st.xrun_at > 0.0 {
+            format!(", last at {}", clock(st.xrun_at))
+        } else {
+            String::new()
+        };
+        v.push((format!("{} xruns{when}", st.xruns), Line::Warn));
+        if !st.xrun_cause.is_empty() {
+            for l in wrap(&st.xrun_cause, 56) {
+                v.push((l, Line::Plain));
+            }
+        }
+    }
+    if !pin {
+        v.push((
+            "Click the lamp: reset xruns, audio settings".into(),
+            Line::Small,
+        ));
+    }
+    v
+}
+
+/// Words into lines of at most `n` characters.
+fn wrap(s: &str, n: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for word in s.split_whitespace() {
+        if !cur.is_empty() && cur.chars().count() + 1 + word.chars().count() > n {
+            out.push(std::mem::take(&mut cur));
+        }
+        if !cur.is_empty() {
+            cur.push(' ');
+        }
+        cur.push_str(word);
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// Unix seconds as local "HH:MM:SS", with how long ago.
+fn clock(at: f64) -> String {
+    let t = at as libc::time_t;
+    // SAFETY: zeroed tm is a valid out value; localtime_r writes it.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe { libc::localtime_r(&t, &mut tm) };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(at);
+    let ago = (now - at).max(0.0) as u64;
+    let rel = if ago < 60 {
+        format!("{ago} s ago")
+    } else if ago < 3600 {
+        format!("{} min ago", ago / 60)
+    } else {
+        format!("{} h ago", ago / 3600)
+    };
+    format!(
+        "{:02}:{:02}:{:02} ({rel})",
+        tm.tm_hour, tm.tm_min, tm.tm_sec
+    )
+}
+
+/// The CPU time this process has used (nanoseconds).
+fn ui_cpu_ns() -> u64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: a valid out-pointer.
+    unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut ts) };
+    ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_popover_names_the_heaviest_track_and_the_xrun_cause() {
+        let mut p = Project::new("T");
+        let t = crate::model::Track::new(7, "DRONE", crate::model::TrackKind::Instrument);
+        p.tracks.push(std::sync::Arc::new(t));
+        let st = Status {
+            cpu: 0.42,
+            cpu_peak: 0.97,
+            rate: 48000,
+            buffer: 512,
+            engine_cpu: 33.0,
+            heavy: vec![(7, 21.5)],
+            xruns: 2,
+            xrun_at: 1.0,
+            xrun_cause: "DSP overload: a block took 97% of its time. Heaviest track: DRONE (22%). Freeze it or raise the block size.".into(),
+            ..Status::default()
+        };
+        let l = lines(&st, &p, true, 1.5, true);
+        let all: Vec<&str> = l.iter().map(|x| x.0.as_str()).collect();
+        assert!(all.iter().any(|s| s.contains("DRONE 21.5%")), "{all:?}");
+        assert!(
+            all.iter().any(|s| s.starts_with("2 xruns, last at")),
+            "{all:?}"
+        );
+        assert!(all.iter().any(|s| s.contains("DSP overload")), "{all:?}");
+        assert!(l.iter().all(|x| x.0.chars().count() <= 64), "{all:?}");
+        // Pinned: the buttons sit inside, and a click finds them.
+        let mut pop = PerfPop {
+            pin: true,
+            lines: l,
+            ..PerfPop::default()
+        };
+        let r = pop.rect(R::new(1700.0, 9.0, 86.0, 32.0), 1920.0);
+        assert!(r.right() <= 1920.0 && r.x >= 0.0);
+        let (a, b) = pop.buttons(r);
+        assert_eq!(pop.hit(r, a.cx(), a.cy()), Some(PopHit::Reset));
+        assert_eq!(pop.hit(r, b.cx(), b.cy()), Some(PopHit::Settings));
+        assert!(a.bottom() <= r.bottom() && a.y > r.y + 6.0 * LINE);
+        pop.pin = false;
+        assert_eq!(pop.hit(r, a.cx(), a.cy()), Some(PopHit::Inside));
+    }
+
+    #[test]
+    fn long_causes_wrap() {
+        let l = wrap("a b c dddddddddd eeeeeeeeeeee", 12);
+        assert!(l.iter().all(|s| s.chars().count() <= 12), "{l:?}");
+        assert_eq!(l.join(" "), "a b c dddddddddd eeeeeeeeeeee");
+    }
+}

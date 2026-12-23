@@ -8,6 +8,7 @@ pub mod pool;
 pub mod program;
 pub mod queue;
 pub mod rt;
+pub mod voice;
 
 #[cfg(test)]
 mod tests;

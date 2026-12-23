@@ -110,7 +110,33 @@ pub enum ClipData {
         fade_out: u64,
         #[serde(default)]
         gain_db: f32,
+        /// The fades' shape (`model::FADE_CURVES`): 0 linear, 1 smooth
+        /// (equal power), 2 fast, 3 slow.
+        #[serde(default, skip_serializing_if = "is_zero_u8")]
+        fade_curve: u8,
     },
+}
+
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
+}
+
+/// The fade shapes a clip can have (menu names).
+pub const FADE_CURVES: [&str; 4] = ["LINEAR", "SMOOTH", "FAST", "SLOW"];
+
+/// A fade's gain at `t` (0..1 of the fade) for curve `curve`.
+#[inline]
+pub fn fade_gain(curve: u8, t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    match curve {
+        // Equal power: a quarter sine.
+        1 => (t * std::f32::consts::FRAC_PI_2).sin(),
+        // Fast: up quickly, then easing in.
+        2 => 1.0 - (1.0 - t) * (1.0 - t),
+        // Slow: a long quiet start.
+        3 => t * t,
+        _ => t,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -470,6 +496,10 @@ pub struct DrumView {
     /// Only the rows that have hits.
     #[serde(default)]
     pub only_used: bool,
+    /// Every row, also when the clip has hits (with neither, a clip with
+    /// hits shows only its rows: USED ROWS by default).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all_rows: bool,
     /// Row names the user gave (MIDI key: name).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub names: std::collections::BTreeMap<u8, String>,
@@ -662,6 +692,23 @@ pub struct Part {
     pub color: u8,
 }
 
+/// A song of a tape-reel session (docs/NIRUDAW.md, "Songs"): a region of
+/// the project with its own name, key and (through the tempo map at its
+/// start) tempo and meter. Every song shares the tracks, plugins and
+/// mixer; EXPORT ALBUM writes one file per song, Live jumps between them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Song {
+    pub id: u32,
+    pub name: String,
+    pub start: f64,
+    pub end: f64,
+    /// The key as text ("D minor"; empty: none given).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key: String,
+    #[serde(default)]
+    pub color: u8,
+}
+
 /// Part morphing: how a part is reached (a glide over some bars) and
 /// the mixer and plugin values it plays with (a snapshot).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -705,6 +752,34 @@ pub struct Marker {
     pub color: Option<u8>,
 }
 
+/// A line of the LYRICS & CHORDS lane: a lyric line or a chord, at a beat.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LyricKind {
+    #[default]
+    Lyric,
+    Chord,
+}
+
+impl LyricKind {
+    /// Chords sort before the words on the same beat.
+    pub fn cmp_key(self) -> u8 {
+        match self {
+            LyricKind::Chord => 0,
+            LyricKind::Lyric => 1,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LyricItem {
+    pub id: u32,
+    pub beat: f64,
+    #[serde(default)]
+    pub kind: LyricKind,
+    pub text: String,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Range {
     pub on: bool,
@@ -735,6 +810,13 @@ pub struct Click {
     /// click), so you hear where the recording comes in.
     #[serde(default)]
     pub pre_roll: bool,
+    /// Voice cues: the click says the next part's name a bar before it
+    /// and counts the count-in. Only where the click goes.
+    #[serde(default = "yes")]
+    pub voice: bool,
+    /// The voice's level against the click, dB.
+    #[serde(default)]
+    pub voice_db: f32,
 }
 
 impl Default for Click {
@@ -746,6 +828,8 @@ impl Default for Click {
             volume_db: -12.0,
             loop_takes: true,
             pre_roll: false,
+            voice: true,
+            voice_db: 0.0,
         }
     }
 }
@@ -844,6 +928,9 @@ pub struct Project {
     pub master: Master,
     #[serde(default)]
     pub parts: Vec<Part>,
+    /// The songs of a tape-reel session (none: the project is one song).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub songs: Vec<Song>,
     /// Part morphing (by part id): snapshots and glide lengths.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scenes: Vec<PartScene>,
@@ -861,6 +948,9 @@ pub struct Project {
     /// Notes for the project (free text).
     #[serde(default)]
     pub notes: String,
+    /// The LYRICS & CHORDS lane, sorted by beat.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lyrics: Vec<LyricItem>,
 }
 
 impl Project {
@@ -878,6 +968,7 @@ impl Project {
             tracks: Vec::new(),
             master: Master::default(),
             parts: Vec::new(),
+            songs: Vec::new(),
             scenes: Vec::new(),
             markers: Vec::new(),
             looping: Range {
@@ -889,6 +980,7 @@ impl Project {
             click: Click::default(),
             next_id: 0,
             notes: String::new(),
+            lyrics: Vec::new(),
         }
     }
 
@@ -974,7 +1066,17 @@ impl Project {
         for p in &self.parts {
             end = end.max(p.end);
         }
+        for s in &self.songs {
+            end = end.max(s.end);
+        }
         end
+    }
+
+    /// The song (index) at `beat`.
+    pub fn song_at(&self, beat: f64) -> Option<usize> {
+        self.songs
+            .iter()
+            .position(|s| beat >= s.start - 1e-9 && beat < s.end - 1e-9)
     }
 
     /// Make every id unique and `next_id` above them all (after a load).
@@ -994,6 +1096,9 @@ impl Project {
         }
         for p in &self.parts {
             max = max.max(p.id);
+        }
+        for s in &self.songs {
+            max = max.max(s.id);
         }
         for m in &self.markers {
             max = max.max(m.id);

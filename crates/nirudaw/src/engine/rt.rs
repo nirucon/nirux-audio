@@ -173,6 +173,9 @@ pub struct Status {
     /// The heaviest single block's DSP load since it was last read: the
     /// stage's early warning (the average lags behind).
     pub load_peak: AF,
+    /// Per track (meter index): nanoseconds spent on it since the engine
+    /// last read it (the CPU popover's heaviest track, an xrun's cause).
+    pub track_ns: Vec<AtomicU64>,
     /// The device outputs are faded fully down (`Cmd::OutGain` 0).
     pub out_silent: AtomicBool,
     /// MIDI clock in: [`FOLLOW_OFF`], [`FOLLOW_NONE`] (no clock),
@@ -188,10 +191,6 @@ pub struct Status {
     /// Worker threads that processed the last slice (0: this thread
     /// alone).
     pub dsp_workers: AtomicU32,
-    /// Per track (meter index): the most real time (share of a slice) its
-    /// processing took since it was last read (`AF::take`), for the CPU
-    /// popover's heaviest track.
-    pub track_load: Vec<AF>,
     /// The tracks' single-thread time as a share of real time (smoothed):
     /// what the worker-thread switch compares.
     pub track_work: AF,
@@ -223,6 +222,7 @@ impl Status {
             midi_in: AtomicU64::new(0),
             rec_dropped: AtomicU64::new(0),
             load_peak: AF::default(),
+            track_ns: (0..MAX_TRACKS).map(|_| AtomicU64::new(0)).collect(),
             out_silent: AtomicBool::new(false),
             follow: AtomicU32::new(FOLLOW_OFF),
             follow_bpm: AF::default(),
@@ -230,7 +230,6 @@ impl Status {
             clock_pos: AtomicI64::new(0),
             clock_ns: AtomicI64::new(0),
             dsp_workers: AtomicU32::new(0),
-            track_load: (0..MAX_TRACKS).map(|_| AF::default()).collect(),
             track_work: AF::default(),
             chain_skips: AtomicU64::new(0),
         })
@@ -627,6 +626,8 @@ pub struct Rt {
     pub(crate) master_quiet: usize,
     click: Click,
     click_buf: Vec<f32>,
+    /// Voice cues (they ride on the click).
+    voice: super::voice::Player,
     master_trim: f32,
     click_trim: f32,
     mgl: f32,
@@ -787,6 +788,7 @@ impl Rt {
             master_quiet: 0,
             click: Click::new(rate),
             click_buf: vec![0.0; BLOCK],
+            voice: Default::default(),
             master_trim: 1.0,
             click_trim: 1.0,
             mgl: -1.0,
@@ -1614,7 +1616,6 @@ impl Rt {
             transport,
             mcur,
             mdirty,
-            block_ns,
             mixed: AtomicUsize::new(0),
             work_ns: AtomicU64::new(0),
         };
@@ -1816,6 +1817,19 @@ impl Rt {
             for c in click.iter_mut() {
                 *c = self.click.next() * prog.click_gain;
             }
+        }
+        // Voice cues: into the click, so they go where it goes.
+        if let Some(v) = prog.voice.as_ref().filter(|_| !self.offline) {
+            let b = super::voice::Block {
+                tm: &prog.tempo,
+                parts: &prog.parts,
+                pos,
+                on: self.playing && (prog.click_on || counting) && !prog.tempo.free,
+                counting,
+                live_next: self.live_mode.then_some(self.live_next),
+                gain: prog.click_gain * self.click_trim,
+            };
+            self.voice.run(v, &b, click);
         }
         let (to_main, to_cue) = match prog.click_out {
             ClickOut::Main => (true, false),
@@ -2154,8 +2168,6 @@ struct Ctx<'a> {
     /// Part morphing: the values now, and whether they moved this slice.
     mcur: &'a [f32],
     mdirty: bool,
-    /// The slice's real time (ns).
-    block_ns: f32,
     /// Tracks mixed so far (in order).
     mixed: AtomicUsize,
     /// Time spent processing tracks (all threads, ns).
@@ -2217,7 +2229,7 @@ unsafe fn bus_of<'a>(c: &Ctx, b: usize) -> (&'a mut [f32], &'a mut [f32]) {
 /// the device), notes, plugins, delay, fader and pan, meters. The result
 /// stays in its `TrackRt` (and the pre-fader copy for pre-fader sends).
 /// This is the per-track timing point: `work_ns` (the worker switch) and
-/// `Status::track_load` (the heaviest track) come from here.
+/// `Status::track_ns` (the CPU popover's heaviest tracks) come from here.
 ///
 /// # Safety
 /// Called once per track per slice; a bus only after the tracks it waits
@@ -2228,7 +2240,9 @@ unsafe fn process_track(c: &Ctx, i: usize) {
     let dt = mono_ns().saturating_sub(t0);
     c.work_ns.fetch_add(dt, Ordering::Relaxed);
     let t = &c.tracks[i];
-    c.status.track_load[t.meter.min(MAX_TRACKS - 1)].raise(dt as f32 / c.block_ns);
+    if let Some(a) = c.status.track_ns.get(t.meter) {
+        a.fetch_add(dt, Ordering::Relaxed);
+    }
 }
 
 /// Whether the whole chain of a stopped track may skip this slice:

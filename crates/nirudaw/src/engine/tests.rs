@@ -57,6 +57,7 @@ fn audio_clip(file: &str, start: f64, frames: u64) -> Clip {
             fade_in: 0,
             fade_out: 0,
             gain_db: 0.0,
+            fade_curve: 0,
         },
     }
 }
@@ -1719,13 +1720,14 @@ fn a_light_project_never_wakes_the_workers() {
     assert_eq!(used, 0, "a light project used the workers");
     let work = rt.status.track_work.get();
     assert!(work > 0.0 && work < 0.5, "{work}");
-    let heaviest = rt
+    let busiest = rt
         .status
-        .track_load
+        .track_ns
         .iter()
-        .map(|a| a.take())
-        .fold(0.0f32, f32::max);
-    assert!(heaviest > 0.0);
+        .map(|a| a.load(std::sync::atomic::Ordering::Relaxed))
+        .max()
+        .unwrap_or(0);
+    assert!(busiest > 0);
     let _ = std::fs::remove_dir_all(d);
 }
 
@@ -1771,5 +1773,138 @@ fn a_sleeping_stopped_chain_wakes_at_the_first_note() {
     );
     host.send(Cmd::MidiTo(s, [0x80, 60, 0]));
     run(&mut rt, &mut host, 4, 480, None);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// A song with two parts and the click on (to the cue output): the voice
+/// says "verse one" a bar before the verse.
+fn voice_song(voice: bool, out: ClickOut) -> Project {
+    let mut p = Project::new("voice");
+    p.master.limiter = false;
+    let part = |name: &str, start, end| Part {
+        id: 0,
+        name: name.into(),
+        start,
+        end,
+        hold: false,
+        change: Change::Bar,
+        fade_ms: 0,
+        color: 0,
+    };
+    op(
+        &mut p,
+        Op::SetParts {
+            parts: vec![part("INTRO", 0.0, 16.0), part("VERSE 1", 16.0, 32.0)],
+        },
+    );
+    op(
+        &mut p,
+        Op::SetClick {
+            click: Click {
+                on: true,
+                out,
+                voice,
+                ..Click::default()
+            },
+        },
+    );
+    p
+}
+
+/// Main and cue outputs of `p` played from the start (`blocks` of 480).
+fn play_outputs(p: &Project, blocks: usize, offline: bool) -> (Vec<f32>, Vec<f32>, u64) {
+    let d = tmp("voice");
+    let (mut host, mut rt) = pair(48000.0, None);
+    rt.offline = offline;
+    host.sync(p, &d);
+    host.send(Cmd::Play);
+    let n = 480;
+    let (mut l, mut r, mut c, mut e) = (vec![0.0; n], vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+    let (mut main, mut cue) = (Vec::new(), Vec::new());
+    let mut allocs = 0;
+    for _ in 0..blocks {
+        let before = crate::alloc_count::this_thread();
+        rt.process(&[], [&mut l, &mut r, &mut c, &mut e]);
+        allocs += crate::alloc_count::this_thread() - before;
+        main.extend_from_slice(&l);
+        cue.extend_from_slice(&c);
+        host.collect();
+    }
+    let _ = std::fs::remove_dir_all(d);
+    (main, cue, allocs)
+}
+
+#[test]
+fn voice_cues_speak_a_bar_before_the_part_only_where_the_click_goes() {
+    // 120 BPM: a beat is 24000 samples; the cue is at beat 12 (288000).
+    let blocks = 340_000 / 480;
+    let cue_at = 288_000;
+    let (main_on, cue_on, allocs) = play_outputs(&voice_song(true, ClickOut::Cue), blocks, false);
+    let (main_off, cue_off, _) = play_outputs(&voice_song(false, ClickOut::Cue), blocks, false);
+    // The voice never reaches the main outputs (the click goes to cue).
+    assert!(main_on.iter().all(|x| *x == 0.0));
+    assert_eq!(main_on, main_off);
+    // On the cue output it is the click alone until the cue, then the
+    // voice is added.
+    let diff: Vec<f32> = cue_on.iter().zip(&cue_off).map(|(a, b)| a - b).collect();
+    assert!(diff[..cue_at].iter().all(|x| *x == 0.0));
+    let energy: f32 = diff[cue_at..cue_at + 48_000].iter().map(|x| x * x).sum();
+    assert!(energy > 1.0, "{energy}");
+    // The audio thread allocated nothing for it.
+    assert_eq!(allocs, 0, "the audio thread allocated {allocs} times");
+    // An export (offline) never has the voice, even with the click on main.
+    let (exp_on, _, _) = play_outputs(&voice_song(true, ClickOut::Main), blocks, true);
+    let (exp_off, _, _) = play_outputs(&voice_song(false, ClickOut::Main), blocks, true);
+    assert_eq!(exp_on, exp_off);
+    // Played live with the click on main, the voice is in the main mix.
+    let (live_main, _, _) = play_outputs(&voice_song(true, ClickOut::Main), blocks, false);
+    assert_ne!(live_main, exp_on);
+}
+
+#[test]
+fn the_voice_counts_in_on_the_click() {
+    let d = tmp("vcount");
+    let run_with = |voice: bool| {
+        let mut p = Project::new("vcount");
+        p.master.limiter = false;
+        p.click.count_in = 1;
+        p.click.out = ClickOut::Cue;
+        p.click.voice = voice;
+        let (mut host, mut rt) = pair(48000.0, None);
+        host.sync(&p, &d);
+        // Record from bar 3 (sample 192000): bar 2 counts in.
+        host.send(Cmd::Record(
+            Box::new(RecordSet {
+                inputs: vec![],
+                outputs: vec![],
+                master: None,
+                start: 192_000,
+                frames: 0,
+            }),
+            false,
+        ));
+        let n = 480;
+        let (mut l, mut r, mut c, mut e) = (vec![0.0; n], vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+        let mut cue = Vec::new();
+        let mut allocs = 0;
+        for _ in 0..200 {
+            let before = crate::alloc_count::this_thread();
+            rt.process(&[], [&mut l, &mut r, &mut c, &mut e]);
+            allocs += crate::alloc_count::this_thread() - before;
+            cue.extend_from_slice(&c);
+            host.collect();
+        }
+        (cue, allocs)
+    };
+    let (on, allocs) = run_with(true);
+    let (off, _) = run_with(false);
+    assert_eq!(allocs, 0);
+    let diff: Vec<f32> = on.iter().zip(&off).map(|(a, b)| a - b).collect();
+    // Four words on the four counts of the count-in bar (24000 apart).
+    for k in 0..4 {
+        let s = k * 24_000;
+        let e: f32 = diff[s..s + 4800].iter().map(|x| x * x).sum();
+        assert!(e > 0.05, "count {}: {e}", k + 1);
+    }
     let _ = std::fs::remove_dir_all(d);
 }

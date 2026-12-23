@@ -281,8 +281,9 @@ pre-fader sends) and `mix_track` (recording taps, sends and the output
 into busses or the master, Live recording taps). Each `TrackRt` carries
 its own note and event scratch, so tracks share nothing mutable while
 processing. `process_track` is also the per-track timing point: its time
-feeds the switch below and `Status::track_load` (the heaviest track,
-`Status.heaviest` over IPC).
+feeds the switch below and `Status::track_ns` (per track, all threads;
+the CPU popover's heaviest tracks, `Status.heavy` over IPC, which also
+carries `dsp_workers` and `tracks_load`, the single-thread estimate).
 
 The RT thread walks the tracks in program order and mixes them; before
 mixing track i it runs it itself if no worker claimed it yet, or waits

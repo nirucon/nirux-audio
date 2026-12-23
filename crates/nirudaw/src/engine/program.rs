@@ -72,6 +72,8 @@ pub struct PClip {
     pub gain: f32,
     pub fade_in: u64,
     pub fade_out: u64,
+    /// The fades' shape (`model::fade_gain`).
+    pub curve: u8,
 }
 
 impl PClip {
@@ -84,11 +86,11 @@ impl PClip {
     pub fn env(&self, f: u64) -> f32 {
         let mut g = self.gain;
         if self.fade_in > 0 && f < self.fade_in {
-            g *= f as f32 / self.fade_in as f32;
+            g *= crate::model::fade_gain(self.curve, f as f32 / self.fade_in as f32);
         }
         let left = self.frames.saturating_sub(f);
         if self.fade_out > 0 && left < self.fade_out {
-            g *= left as f32 / self.fade_out as f32;
+            g *= crate::model::fade_gain(self.curve, left as f32 / self.fade_out as f32);
         }
         g
     }
@@ -227,6 +229,8 @@ pub struct Program {
     pub desk: u8,
     /// Part morphing (None: no part has a snapshot).
     pub morph: Option<PMorph>,
+    /// Voice cues (None: the voice is off).
+    pub voice: Option<super::voice::PVoice>,
 }
 
 /// What the compiler needs from the control thread: where tracks and
@@ -375,6 +379,7 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
                     fade_in,
                     fade_out,
                     gain_db,
+                    fade_curve,
                     ..
                 } => {
                     let ClipData::Audio { takes, .. } = &c.data else {
@@ -397,6 +402,7 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
                                 gain: db_to_gain(*gain_db),
                                 fade_in: fi,
                                 fade_out: fo,
+                                curve: *fade_curve,
                             });
                         }
                         continue;
@@ -413,6 +419,7 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
                         gain: db_to_gain(*gain_db),
                         fade_in: *fade_in,
                         fade_out: *fade_out,
+                        curve: *fade_curve,
                     });
                 }
             }
@@ -563,9 +570,11 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         .collect();
     let end = s(p.end_beat(&tm));
     let morph = compile_morph(p, &tm, &mut tracks, r);
+    let voice = super::voice::compile(p, &tm, rate);
     let buf = || [vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]];
     Program {
         morph,
+        voice,
         serial,
         rate,
         tracks,
