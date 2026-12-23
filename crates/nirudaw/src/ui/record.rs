@@ -4376,6 +4376,20 @@ impl RecordView {
     ) {
         self.menu = None;
         self.track_menu = None;
+        // A right click on another clip of a selection across clips opens
+        // the selection's menu (its first clip's).
+        let first = self
+            .sel
+            .filter(|s| s.clip != clip.id && self.sel_more.iter().any(|m| m.clip == clip.id))
+            .and_then(|s| {
+                ctx.project
+                    .tracks
+                    .iter()
+                    .flat_map(|t| t.clips.iter())
+                    .find(|c| c.id == s.clip)
+                    .map(|c| (**c).clone())
+            });
+        let clip = first.as_ref().unwrap_or(clip);
         // The rows see the selection as it will be after this click.
         let mut ui = ctx.ui.clone();
         if !ui.clips.contains(&clip.id) {
