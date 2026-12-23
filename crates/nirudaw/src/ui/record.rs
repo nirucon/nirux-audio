@@ -308,6 +308,10 @@ enum Rename {
     /// A tempo point's BPM, a meter tag's meter (indexes in `Time`).
     Tempo(usize),
     Meter(usize),
+    // 1.5.0 tempo
+    /// A new tempo change at a beat (true: ramp into it), a new meter.
+    NewTempo(f64, bool),
+    NewMeter(f64),
     /// A lyric or chord, or a new one at a beat.
     Lyric(u32),
     NewLyric(f64, LyricKind),
@@ -1933,6 +1937,8 @@ impl RecordView {
             let t = if changes <= 2 {
                 let (n, d) = ctx.tm.meter_at(0.0);
                 format!("{} BPM  {n}/{d}", tempo_lane::bpm_text(ctx.tm.bpm_at(0.0)))
+            } else if changes == 3 {
+                "1 CHANGE".to_string()
             } else {
                 format!("{} CHANGES", changes - 2)
             };
@@ -3653,9 +3659,13 @@ impl RecordView {
                         *rr = r;
                     }
                 }
-                Rename::Tempo(_) | Rename::Meter(_) => {
+                Rename::Tempo(_)
+                | Rename::Meter(_)
+                | Rename::NewTempo(..)
+                | Rename::NewMeter(_) => {
                     let t = &ctx.project.time;
                     let beat = match *what {
+                        Rename::NewTempo(b, _) | Rename::NewMeter(b) => Some(b),
                         Rename::Tempo(i) => t.tempo.get(i).map(|p| p.beat),
                         Rename::Meter(i) => t
                             .meter
@@ -3893,6 +3903,9 @@ impl RecordView {
                         out.push(Action::Redraw);
                         return true;
                     }
+                }
+                if dy != 0.0 && !m.mods.ctrl && self.tempo_wheel(m, dy, &g, ctx, out) {
+                    return true;
                 }
                 if m.x < g.body.x + g.hw && dy != 0.0 && !m.mods.ctrl {
                     let hit = g
@@ -4661,9 +4674,10 @@ fn rename_key(
                         }
                         out.push(Action::Op(Op::SetMarkers { markers }));
                     }
-                    Rename::Tempo(_) | Rename::Meter(_) => {
-                        stack::time_typed(&what, &name, ctx, out)
-                    }
+                    Rename::Tempo(_)
+                    | Rename::Meter(_)
+                    | Rename::NewTempo(..)
+                    | Rename::NewMeter(_) => stack::time_typed(&what, &name, ctx, out),
                     Rename::Lyric(_) | Rename::NewLyric(..) => {}
                 }
             }
@@ -5235,7 +5249,7 @@ impl RecordView {
                 let (bar, len) = crate::arrange::bars_at(ctx.project, beat, 1);
                 let (_, len4) = crate::arrange::bars_at(ctx.project, beat, 4);
                 let n = ctx.tm.bar_of(bar).0 + 1;
-                let items = vec![
+                let mut items = vec![
                     (
                         if self.ruler_time {
                             "SHOW BARS"
@@ -5269,7 +5283,11 @@ impl RecordView {
                         }),
                     ),
                 ];
-                self.open_menu(items, (x, y, 230.0), out);
+                // 1.5.0 tempo: tempo and signature changes from the ruler.
+                if !free {
+                    items.splice(1..1, stack::add_items(ctx.tm, bar, false));
+                }
+                self.open_menu(items, (x, y, 260.0), out);
                 return true;
             }
             out.push(Action::Send(ToEngine::Transport {
@@ -6889,7 +6907,7 @@ impl RecordView {
             } => self.form_released(id, (x0, x), slot, copy, ctx, out),
             Drag::Tempo { time, .. } => {
                 if time != ctx.project.time {
-                    out.push(Action::Op(Op::SetTime { time }));
+                    out.push(Action::Op(Op::Retime { time, step: false }));
                 }
             }
             Drag::Section {
@@ -7215,8 +7233,9 @@ fn song_items(s: &Song, ctx: &Ctx) -> Vec<(String, MenuAct)> {
             let mark = if (n, d) == now { "> " } else { "  " };
             v.push((
                 format!("{mark}METER {n}/{d}"),
-                MenuAct::Do(Op::SetTime {
+                MenuAct::Do(Op::Retime {
                     time: crate::songs::set_meter(&p.time, s.start, s.end, n, d, p.sample_rate),
+                    step: false,
                 }),
             ));
         }
@@ -7258,8 +7277,9 @@ fn song_field_done(id: u32, f: SongField, text: &str, ctx: &Ctx, out: &mut Vec<A
     };
     match f {
         SongField::Bpm => match text.trim().replace(',', ".").parse::<f64>() {
-            Ok(b) if (10.0..=400.0).contains(&b) => out.push(Action::Op(Op::SetTime {
+            Ok(b) if (10.0..=400.0).contains(&b) => out.push(Action::Op(Op::Retime {
                 time: crate::songs::set_tempo(&p.time, s.start, s.end, b),
+                step: false,
             })),
             _ => out.push(Action::Say("A tempo is 10 to 400 BPM".into())),
         },
@@ -7673,12 +7693,24 @@ mod tests {
                 }) if *beat == 32.0
             )));
         }
-        // TEMPO: a double-click adds a change at the bar line.
+        // TEMPO: a double-click opens the field for a change at the bar
+        // line (with the tempo there); Return adds it.
         let out = {
             let ctx = fx.ctx();
             let g = v.geo(r, &ctx);
             let pts = [(v.x_of(&g, 32.3), g.tempo.cy())];
-            gesture(&mut v, &ctx, &pts, true)
+            let mut out = gesture(&mut v, &ctx, &pts, true);
+            assert!(ops(std::mem::take(&mut out)).is_empty());
+            assert!(matches!(
+                v.rename.as_ref().map(|r| &r.0),
+                Some(Rename::NewTempo(b, false)) if *b == 32.0
+            ));
+            let enter = KeyEvent {
+                key: Some(Key::Enter),
+                ..Default::default()
+            };
+            v.key(&enter, &ctx, &mut out);
+            out
         };
         let o = ops(out);
         assert_eq!(o.len(), 1, "{o:?}");
@@ -7702,7 +7734,7 @@ mod tests {
         };
         let o = ops(out);
         assert_eq!(o.len(), 1, "{o:?}");
-        let Op::SetTime { time } = &o[0] else {
+        let Op::Retime { time, .. } = &o[0] else {
             panic!("{o:?}")
         };
         assert_eq!(time.tempo[1].bpm, 82.0);
@@ -7741,6 +7773,194 @@ mod tests {
             &mut out,
         );
         out
+    }
+
+    /// TEMPO (1.5.0): changes added from the menus with their own field
+    /// (a jump, a ramp, a signature), the wheel steps a point, Alt+click
+    /// deletes, the ruler offers the same rows; every edit is a Retime
+    /// that keeps audio in time.
+    #[test]
+    fn tempo_and_signature_changes_are_added_typed_wheeled_and_deleted() {
+        let dir = crate::ui::edit_tests::tmpdir("tempo150");
+        let mut fx = crate::ui::edit_tests::demo(&dir);
+        fx.ui.view = ViewId::Record;
+        let r = R::new(0.0, 0.0, 1366.0, 700.0);
+        let mut v = RecordView::new(Default::default(), Rc::new(RefCell::new(PeakCache::new())));
+        let ops = |out: &[Action]| -> Vec<Op> {
+            out.iter()
+                .filter_map(|o| match o {
+                    Action::Op(op) => Some(op.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let enter = KeyEvent {
+            key: Some(Key::Enter),
+            ..Default::default()
+        };
+        let base = fx.p.time.tempo[0].bpm;
+        // Type into the field a menu row opened, then Return.
+        let typed =
+            |v: &mut RecordView, fx: &mut crate::ui::edit_tests::Fx, act: StackAct, text: &str| {
+                let ctx = fx.ctx();
+                let mut out = Vec::new();
+                v.stack_act(&act, (100.0, 100.0), &ctx, &mut out);
+                assert!(v.rename.is_some(), "{act:?} opens a field");
+                v.key(&KeyEvent::text(text), &ctx, &mut out);
+                v.key(&enter, &ctx, &mut out);
+                let o = ops(&out);
+                assert_eq!(o.len(), 1, "{o:?}");
+                assert!(matches!(o[0], Op::Retime { step: false, .. }), "{o:?}");
+                fx.apply(&[Action::Op(o[0].clone())]);
+            };
+        {
+            let ctx = fx.ctx();
+            let g = v.geo(r, &ctx);
+            v.zoom_fit(&g, &ctx);
+            // Right click on the row: the add rows come first.
+            let mut out = Vec::new();
+            let down = MouseEv::Down {
+                button: 3,
+                double: false,
+            };
+            v.mouse(
+                &mouse(down, v.x_of(&g, 16.3), g.tempo.cy(), false),
+                r,
+                &ctx,
+                &mut out,
+            );
+            let items: Vec<String> = v
+                .menu
+                .as_ref()
+                .unwrap()
+                .items
+                .iter()
+                .map(|i| i.0.clone())
+                .collect();
+            assert!(
+                items[0].starts_with("ADD TEMPO CHANGE AT BAR 5..."),
+                "{items:?}"
+            );
+            assert!(items[1].starts_with("ADD TEMPO RAMP TO BAR 5"), "{items:?}");
+            assert!(
+                items[2].starts_with("ADD SIGNATURE CHANGE AT BAR 5"),
+                "{items:?}"
+            );
+            assert!(matches!(
+                v.menu.as_ref().unwrap().items[0].1,
+                MenuAct::Stack(StackAct::TempoNew(b, false)) if b == 16.0
+            ));
+            v.menu = None;
+            // The ruler's menu has them too.
+            let mut out = Vec::new();
+            v.mouse(
+                &mouse(down, v.x_of(&g, 16.3), g.ruler.y + 10.0, false),
+                r,
+                &ctx,
+                &mut out,
+            );
+            let items: Vec<String> = v
+                .menu
+                .as_ref()
+                .unwrap()
+                .items
+                .iter()
+                .map(|i| i.0.clone())
+                .collect();
+            assert!(
+                items
+                    .iter()
+                    .any(|i| i.starts_with("ADD SIGNATURE CHANGE AT BAR 5")),
+                "{items:?}"
+            );
+            assert!(
+                items
+                    .iter()
+                    .any(|i| i.starts_with("ADD TEMPO CHANGE AT BAR 5")),
+                "{items:?}"
+            );
+            v.menu = None;
+        }
+        // A jump at bar 5, a ramp into bar 9, a signature at bar 3.
+        typed(&mut v, &mut fx, StackAct::TempoNew(16.0, false), "140");
+        assert_eq!(fx.p.time.tempo.len(), 2);
+        assert_eq!(
+            (fx.p.time.tempo[1].beat, fx.p.time.tempo[1].bpm),
+            (16.0, 140.0)
+        );
+        assert!(!fx.p.time.tempo[0].ramp);
+        typed(&mut v, &mut fx, StackAct::TempoNew(32.0, true), "90");
+        let t = &fx.p.time.tempo;
+        assert_eq!(t.len(), 3);
+        assert!(t[1].ramp && !t[2].ramp, "{t:?}");
+        assert_eq!((t[2].beat, t[2].bpm), (32.0, 90.0));
+        typed(&mut v, &mut fx, StackAct::MeterNew(8.0), "7/8");
+        let m = &fx.p.time.meter;
+        assert_eq!(
+            (m[m.len() - 1].beat, m[m.len() - 1].num, m[m.len() - 1].den),
+            (8.0, 7, 8)
+        );
+        // A bad tempo adds nothing.
+        {
+            let ctx = fx.ctx();
+            let mut out = Vec::new();
+            v.stack_act(&StackAct::TempoNew(48.0, false), (1.0, 1.0), &ctx, &mut out);
+            v.key(&KeyEvent::text("9000"), &ctx, &mut out);
+            v.key(&enter, &ctx, &mut out);
+            assert!(ops(&out).is_empty());
+        }
+        // The wheel on the bar 5 point: one BPM up, a small step.
+        let out = {
+            let ctx = fx.ctx();
+            let g = v.geo(r, &ctx);
+            let range = tempo_lane::bpm_range(&ctx.project.time);
+            let f = ((140.0 - range.0) / (range.1 - range.0)) as f32;
+            let py = g.tempo.bottom() - 4.0 - f * (g.tempo.h - 8.0);
+            let mut out = Vec::new();
+            v.mouse(
+                &mouse(
+                    MouseEv::Wheel { dx: 0.0, dy: 1.0 },
+                    v.x_of(&g, 16.0),
+                    py,
+                    false,
+                ),
+                r,
+                &ctx,
+                &mut out,
+            );
+            out
+        };
+        let o = ops(&out);
+        assert_eq!(o.len(), 1, "{o:?}");
+        let Op::Retime { time, step: true } = &o[0] else {
+            panic!("{o:?}")
+        };
+        assert_eq!(time.tempo[1].bpm, 141.0);
+        assert!(o[0].merge_key().is_some());
+        fx.apply(&[Action::Op(o[0].clone())]);
+        // Alt+click on the bar 9 point deletes it (the ramp then leads
+        // nowhere and plays as a steady tempo).
+        let out = {
+            let ctx = fx.ctx();
+            let g = v.geo(r, &ctx);
+            let range = tempo_lane::bpm_range(&ctx.project.time);
+            let f = ((90.0 - range.0) / (range.1 - range.0)) as f32;
+            let py = g.tempo.bottom() - 4.0 - f * (g.tempo.h - 8.0);
+            let down = MouseEv::Down {
+                button: 1,
+                double: false,
+            };
+            let mut out = Vec::new();
+            v.mouse(&mouse(down, v.x_of(&g, 32.0), py, true), r, &ctx, &mut out);
+            out
+        };
+        let o = ops(&out);
+        let Some(Op::Retime { time, .. }) = o.first() else {
+            panic!("{o:?}")
+        };
+        assert_eq!(time.tempo.len(), 2);
+        assert_eq!(base, time.tempo[0].bpm);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Record (1.4.1): a Ctrl+drag from one audio clip down over another

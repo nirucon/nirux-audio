@@ -169,6 +169,12 @@ pub enum StackAct {
     PartCopy(u32),
     /// The FORM row shown or hidden.
     FormRow,
+    // 1.5.0 tempo
+    /// A new tempo change at this bar: the field to type it opens (true:
+    /// the tempo before it ramps there).
+    TempoNew(f64, bool),
+    /// A new meter (signature) change at this bar: the field opens.
+    MeterNew(f64),
 }
 
 #[cfg(test)]

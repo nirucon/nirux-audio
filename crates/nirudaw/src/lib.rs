@@ -25,6 +25,7 @@ pub mod plugins;
 pub mod project;
 pub mod punch;
 pub mod recsafety;
+pub mod retime;
 pub mod rpp;
 pub mod scales;
 pub mod setlist;

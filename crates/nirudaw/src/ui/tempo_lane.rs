@@ -1,7 +1,7 @@
 //! Record's TEMPO row: the tempo map as a line (steps, or ramps that
 //! glide to the next point) with its points, and the meter changes as
 //! small tags on their bar lines. Drawing and hit tests only; record.rs
-//! owns the drag (`Drag::Tempo`) and sends one `Op::SetTime` when a drag
+//! owns the drag (`Drag::Tempo`) and sends one `Op::Retime` when a drag
 //! ends, so each edit is one undo step.
 use super::lanes::Tl;
 use crate::model::{MeterPoint, TempoPoint, Time};
@@ -278,6 +278,19 @@ pub fn add_point(time: &Time, tm: &TempoMap, beat: f64) -> (Time, usize) {
         .position(|p| (p.beat - beat).abs() < 1e-6)
         .unwrap_or(0);
     (t, i)
+}
+
+/// A new tempo change at `beat` with `bpm` (1.5.0): the point, and with
+/// `ramp` the tempo before it glides there instead of jumping.
+pub fn new_change(time: &Time, tm: &TempoMap, beat: f64, bpm: f64, ramp: bool) -> Time {
+    let (mut t, i) = add_point(time, tm, beat.max(0.0));
+    if let Some(p) = t.tempo.get_mut(i) {
+        p.bpm = bpm.clamp(20.0, 300.0);
+    }
+    if ramp && i > 0 {
+        t.tempo[i - 1].ramp = true;
+    }
+    t
 }
 
 /// Point `i` moved to `beat` (kept between its neighbours; the first

@@ -493,6 +493,7 @@ pub fn show_locked(op: &Op) -> bool {
         | Op::DuplicateClips { .. }
         | Op::RemoveLane { .. }
         | Op::SetTime { .. }
+        | Op::Retime { .. }
         | Op::InsertTime { .. }
         | Op::DeleteTime { .. }
         | Op::CopyTime { .. }
@@ -1169,7 +1170,7 @@ impl Engine {
                 if !matches!(op, Op::SetSlotState { .. }) {
                     self.need_sync = true;
                 }
-                if matches!(op, Op::SetTime { .. }) {
+                if matches!(op, Op::SetTime { .. } | Op::Retime { .. }) {
                     self.clock_update();
                 }
                 if matches!(

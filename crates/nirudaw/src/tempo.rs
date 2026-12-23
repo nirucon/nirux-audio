@@ -219,6 +219,11 @@ impl TempoMap {
         self.segs.iter().any(|s| s.k != 0.0)
     }
 
+    /// Whether the tempo is gliding at `beat` (inside a ramp).
+    pub fn ramping_at(&self, beat: f64) -> bool {
+        self.seg_at_beat(beat).k != 0.0
+    }
+
     /// Samples per beat at `beat`.
     pub fn samples_per_beat(&self, beat: f64) -> f64 {
         60.0 / self.bpm_at(beat) * self.rate
@@ -387,6 +392,44 @@ mod tests {
         let tm = TempoMap::new(&t, 48000);
         assert!(!tm.ramps());
         assert_eq!(tm.bpm_at(50.0), 100.0);
+    }
+
+    /// Bar numbers across several meter changes (1.5.0): each change
+    /// starts a bar, counts are the meter's own, the LCD reads them.
+    #[test]
+    fn bars_count_on_across_meter_changes() {
+        // 4/4 bars 1-2, 3/4 bars 3-5 (from beat 8), 7/8 from bar 6 (beat
+        // 17), 6/8 from beat 31 (bar 10), one written off a bar line.
+        let tm = TempoMap::new(
+            &time(
+                &[(0.0, 120.0), (17.0, 90.0)],
+                &[(0.0, 4, 4), (8.0, 3, 4), (17.0, 7, 8), (30.0, 6, 8)],
+            ),
+            48000,
+        );
+        let bars: Vec<f64> = (0..12).map(|b| tm.bar_start(b)).collect();
+        assert_eq!(
+            bars,
+            vec![0.0, 4.0, 8.0, 11.0, 14.0, 17.0, 20.5, 24.0, 27.5, 31.0, 34.0, 37.0]
+        );
+        for (i, &b) in bars.iter().enumerate() {
+            assert_eq!(tm.bar_of(b), (i as i64, 0, 0.0), "bar {}", i + 1);
+            if i > 0 {
+                assert_eq!(tm.next_bar_line(b - 0.25), b, "bar {}", i + 1);
+            }
+        }
+        assert_eq!(tm.meter_at(16.9), (3, 4));
+        assert_eq!(tm.meter_at(17.0), (7, 8));
+        assert_eq!(tm.count_len(18.0), 0.5);
+        // The 7th eighth of bar 6, and bar 10's second count.
+        assert_eq!(tm.bar_of(20.0), (5, 6, 0.0));
+        assert_eq!(tm.format(20.0), "6.7.000");
+        assert_eq!(tm.format(32.5), "10.4.000");
+        // The tempo change at bar 6 is a jump: 90 BPM from there.
+        assert_eq!(tm.bpm_at(16.99), 120.0);
+        assert_eq!(tm.bpm_at(17.0), 90.0);
+        assert!(!tm.ramping_at(17.0));
+        assert_eq!(tm.beat_to_sample(20.5), 17.0 * 24000.0 + 3.5 * 32000.0);
     }
 
     #[test]

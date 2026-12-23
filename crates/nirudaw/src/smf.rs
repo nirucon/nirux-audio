@@ -466,20 +466,44 @@ pub fn write(name: &str, time: &Time, from: f64, tracks: &[Out]) -> Vec<u8> {
         let us = (60_000_000.0 / bpm.clamp(10.0, 400.0)).round() as u32;
         vec![(us >> 16) as u8, (us >> 8) as u8, us as u8]
     };
-    ev.push((0, tempo(tm.bpm_at(from)), 0x51));
-    for (k, p) in time.tempo.iter().enumerate() {
-        if p.beat > from + 1e-9 && p.beat < end + from {
-            ev.push((tick(p.beat - from), tempo(p.bpm), 0x51));
+    // Each 16th step of a ramp gets the tempo that takes exactly as long
+    // as the ramp does over it (1.5.0), so the file keeps time with the
+    // project at every step instead of drifting late.
+    let step_bpm = |b: f64, e: f64| {
+        let secs = tm.beat_to_secs(e) - tm.beat_to_secs(b);
+        if secs > 0.0 {
+            (e - b) * 60.0 / secs
+        } else {
+            tm.bpm_at(b)
         }
-        if p.ramp {
-            let next = time.tempo.get(k + 1).map(|q| q.beat).unwrap_or(p.beat);
-            let mut b = p.beat + 0.25;
+    };
+    let ramp_at = |b: f64| -> Option<f64> {
+        let k = time.tempo.iter().rposition(|p| p.beat <= b + 1e-9)?;
+        let p = &time.tempo[k];
+        let next = time.tempo.get(k + 1)?.beat;
+        (p.ramp && next > b + 1e-9).then(|| (b + 0.25).min(next))
+    };
+    ev.push((
+        0,
+        tempo(match ramp_at(from) {
+            Some(e) => step_bpm(from, e),
+            None => tm.bpm_at(from),
+        }),
+        0x51,
+    ));
+    for (k, p) in time.tempo.iter().enumerate() {
+        let next = time.tempo.get(k + 1).map(|q| q.beat).unwrap_or(p.beat);
+        if p.ramp && next > p.beat + 1e-9 {
+            let mut b = p.beat;
             while b < next - 1e-9 {
-                if b > from && b < end + from {
-                    ev.push((tick(b - from), tempo(tm.bpm_at(b)), 0x51));
+                let e = (b + 0.25).min(next);
+                if b > from + 1e-9 && b < end + from {
+                    ev.push((tick(b - from), tempo(step_bpm(b, e)), 0x51));
                 }
                 b += 0.25;
             }
+        } else if p.beat > from + 1e-9 && p.beat < end + from {
+            ev.push((tick(p.beat - from), tempo(p.bpm), 0x51));
         }
     }
     let msig = |n: u32, d: u32| {
@@ -761,6 +785,79 @@ mod tests {
         assert_eq!(a.notes, vec![Note(0.0, 1.0, 60, 64, 0)]);
         let d = crate::control::midi_take(&play[1].events, 4.0);
         assert_eq!(d.notes, vec![Note(1.0, 0.5, 36, 127, 9)]);
+    }
+
+    /// A map with a jump, a ramp and meter changes written and read
+    /// back (1.5.0): the meters land on their bars and the file keeps
+    /// time with the project at every 16th of the ramp.
+    #[test]
+    fn a_tempo_map_with_a_ramp_and_meters_keeps_time_in_a_file() {
+        use crate::model::MeterPoint;
+        use crate::tempo::TempoMap;
+        let mut p = Project::new("Song");
+        p.time.tempo = vec![
+            TempoPoint {
+                beat: 0.0,
+                bpm: 100.0,
+                ramp: false,
+            },
+            TempoPoint {
+                beat: 8.0,
+                bpm: 60.0,
+                ramp: true,
+            },
+            TempoPoint {
+                beat: 24.0,
+                bpm: 140.0,
+                ramp: false,
+            },
+        ];
+        p.time.meter = vec![
+            MeterPoint {
+                beat: 0.0,
+                num: 4,
+                den: 4,
+            },
+            MeterPoint {
+                beat: 8.0,
+                num: 7,
+                den: 8,
+            },
+            MeterPoint {
+                beat: 22.0,
+                num: 3,
+                den: 4,
+            },
+        ];
+        let c = clip(
+            0.0,
+            vec![Note(0.0, 1.0, 60, 100, 0), Note(31.0, 1.0, 62, 100, 0)],
+            32.0,
+        );
+        let mut t = Track::new(1, "KEYS", TrackKind::Instrument);
+        t.clips.push(Arc::new(c));
+        p.tracks.push(Arc::new(t));
+        let smf = read(&write_project(&p).unwrap()).unwrap();
+        let back = smf.time().unwrap();
+        let (a, b) = (TempoMap::new(&p.time, 48_000), TempoMap::new(&back, 48_000));
+        let mut x = 0.0;
+        while x <= 32.0 {
+            let d = (a.beat_to_secs(x) - b.beat_to_secs(x)).abs();
+            assert!(d < 0.0005, "beat {x}: {d} s apart");
+            x += 0.25;
+        }
+        assert_eq!(b.bpm_at(4.0), 100.0);
+        assert!((b.bpm_at(30.0) - 140.0).abs() < 0.001);
+        assert_eq!(
+            back.meter
+                .iter()
+                .map(|m| (m.beat, m.num, m.den))
+                .collect::<Vec<_>>(),
+            vec![(0.0, 4, 4), (8.0, 7, 8), (22.0, 3, 4)]
+        );
+        for bar in 0..8 {
+            assert_eq!(a.bar_start(bar), b.bar_start(bar), "bar {}", bar + 1);
+        }
     }
 
     #[test]

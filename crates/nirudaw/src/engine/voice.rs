@@ -810,6 +810,9 @@ pub struct Block<'a> {
     /// The click sounds (playing with the click on, or counting in).
     pub on: bool,
     pub counting: bool,
+    /// A plain count-in (1.5.0): the recording's start and the count
+    /// there (`rt::count_step`); the words count in its meter.
+    pub count_to: Option<(i64, (u32, f64))>,
     /// In Live: the part a change is queued to (-1: none).
     pub live_next: Option<i64>,
     /// The click's level (the voice follows it).
@@ -869,7 +872,12 @@ impl Player {
             let s = b.pos + k as i64;
             // Something new to say starts at this sample.
             if b.counting {
-                if let Some(w) = count_at(b.tm, s).and_then(Word::number) {
+                let n = match b.count_to {
+                    Some((start, cs)) if s < start => super::rt::count_back(cs, start, s)
+                        .map(|n| (cs.0 as i64 - (n - 1) % cs.0 as i64) as u32),
+                    _ => count_at(b.tm, s),
+                };
+                if let Some(w) = n.and_then(Word::number) {
                     self.say([w as u8, NONE, NONE]);
                 }
             } else if timeline && s >= 0 {
@@ -1040,6 +1048,7 @@ mod tests {
                         pos,
                         on,
                         counting: false,
+                        count_to: None,
                         live_next: live,
                         gain: 1.0,
                     },
@@ -1072,6 +1081,7 @@ mod tests {
                 pos: 100,
                 on: true,
                 counting: false,
+                count_to: None,
                 live_next: Some(2),
                 gain: 1.0,
             },

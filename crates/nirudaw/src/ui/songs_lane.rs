@@ -34,6 +34,30 @@ pub fn hit(songs: &[Song], x: f32, x_of: &dyn Fn(f64) -> f32) -> Option<(usize, 
     })
 }
 
+/// The lowest and highest tempo heard in `start..end` (`bpm` at the
+/// start): every change in it, and where ramps arrive.
+fn song_range(
+    t: &crate::model::Time,
+    tm: &crate::tempo::TempoMap,
+    start: f64,
+    end: f64,
+    bpm: f64,
+) -> (f64, f64) {
+    const E: f64 = 1e-6;
+    let mut at: Vec<f64> = vec![(end - E).max(start)];
+    for p in t
+        .tempo
+        .iter()
+        .filter(|p| p.beat > start + E && p.beat < end - E)
+    {
+        at.push(p.beat);
+        at.push(p.beat - E);
+    }
+    at.into_iter()
+        .map(|b| tm.bpm_at(b))
+        .fold((bpm, bpm), |(lo, hi), b| (lo.min(b), hi.max(b)))
+}
+
 /// The small text after a song's name: "120 · 4/4 · D MINOR".
 pub fn info(ctx: &Ctx, s: &Song) -> String {
     if ctx.project.free_time() {
@@ -49,12 +73,9 @@ pub fn info(ctx: &Ctx, s: &Song) -> String {
             format!("{:.1}", bpm)
         }
     };
-    // A tempo that changes (or ramps) inside the song: its range.
-    let (lo, hi) = t
-        .tempo
-        .iter()
-        .filter(|p| p.beat > s.start + 1e-6 && p.beat < s.end - 1e-6)
-        .fold((bpm, bpm), |(lo, hi), p| (lo.min(p.bpm), hi.max(p.bpm)));
+    // A tempo that changes (or ramps) inside the song: its range, with
+    // the tempo a ramp reaches at the song's end or at a change.
+    let (lo, hi) = song_range(t, ctx.tm, s.start, s.end, bpm);
     let bpm = if hi - lo > 0.05 {
         format!("{}-{}", txt(lo), txt(hi))
     } else {
@@ -158,4 +179,46 @@ pub fn label(c: &mut Canvas, tool: R, y: f32, ctx: &Ctx) {
         "SONGS",
         1.2,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{TempoPoint, Time};
+    use crate::tempo::TempoMap;
+
+    /// A song whose tempo ramps up to its end shows the whole range, not
+    /// only the tempo it starts with (1.5.0).
+    #[test]
+    fn a_ramping_song_shows_its_tempo_range() {
+        let t = Time {
+            tempo: vec![
+                TempoPoint {
+                    beat: 0.0,
+                    bpm: 80.0,
+                    ramp: true,
+                },
+                TempoPoint {
+                    beat: 32.0,
+                    bpm: 120.0,
+                    ramp: false,
+                },
+            ],
+            ..Time::default()
+        };
+        let tm = TempoMap::new(&t, 48_000);
+        let (lo, hi) = song_range(&t, &tm, 0.0, 32.0, 80.0);
+        assert_eq!(lo, 80.0);
+        assert!((hi - 120.0).abs() < 0.01, "{hi}");
+        // Half way: it has reached 100.
+        let (lo, hi) = song_range(&t, &tm, 0.0, 16.0, 80.0);
+        assert!(
+            (lo - 80.0).abs() < 1e-9 && (hi - 100.0).abs() < 0.01,
+            "{lo} {hi}"
+        );
+        // A steady song: one tempo.
+        let s = Time::default();
+        let tm = TempoMap::new(&s, 48_000);
+        assert_eq!(song_range(&s, &tm, 0.0, 16.0, 120.0), (120.0, 120.0));
+    }
 }

@@ -1976,7 +1976,10 @@ impl App {
                     tp.bpm = ((tp.bpm + dy as f64 * step) * 10.0).round() / 10.0;
                     tp.bpm = tp.bpm.clamp(20.0, 300.0);
                 }
-                self.op(Op::SetTime { time: t });
+                self.op(Op::Retime {
+                    time: t,
+                    step: true,
+                });
             }
             return;
         }
@@ -2104,7 +2107,10 @@ impl App {
                             if let Some(tp) = t.tempo.get_mut(i) {
                                 tp.bpm = bpm;
                             }
-                            self.op(Op::SetTime { time: t });
+                            self.op(Op::Retime {
+                                time: t,
+                                step: false,
+                            });
                         }
                         _ => self.say("tempo: a number from 20 to 300", true),
                     },
@@ -2121,7 +2127,10 @@ impl App {
                                     mp.num = n;
                                     mp.den = d;
                                 }
-                                self.op(Op::SetTime { time: t });
+                                self.op(Op::Retime {
+                                    time: t,
+                                    step: false,
+                                });
                             }
                             _ => self.say("meter: like 4/4, 3/4, 6/8 or 7/8", true),
                         }
@@ -2818,7 +2827,13 @@ fn draw_top(
             } else {
                 format!("{bpm:.1}")
             };
-            small(c, l.tempo, "BPM", &t);
+            // In a ramp the tempo shown glides; the label says so.
+            let label = if !free && tm.ramping_at(st.beat.max(0.0)) {
+                "RAMP"
+            } else {
+                "BPM"
+            };
+            small(c, l.tempo, label, &t);
         }
     }
     match edit {
@@ -2967,8 +2982,14 @@ fn draw_lcd(
     if tempo_look(conn) != 0 && _edit.is_none() && !conn.st.project.free_time() {
         let bpm = tm.bpm_at(st.beat);
         let (n, d) = tm.meter_at(st.beat);
+        // Inside a ramp the label says so while the number glides.
+        let label = if tm.ramping_at(st.beat.max(0.0)) {
+            "RAMP"
+        } else {
+            "BPM"
+        };
         for (r, top, val) in [
-            (l.tempo, "BPM", super::tempo_lane::bpm_text(bpm)),
+            (l.tempo, label, super::tempo_lane::bpm_text(bpm)),
             (l.meter, "METER", format!("{n}/{d}")),
         ] {
             let fr = R::new(r.x + 2.0, l.lcd.y + 3.0, r.w - 3.0, l.lcd.h - 6.0);

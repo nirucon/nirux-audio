@@ -442,8 +442,36 @@ port that a controller map claims go to the control thread instead.
   parameter values go out as events at the slice start, so the plugin's
   own smoothing makes the ramp continuous.
 
-Bars, tempo and meter are primary: a tempo map (constant tempo segments)
-and a meter map (changes on bar lines). Click and count-in (0, 1 or 2
+Bars, tempo and meter are primary: a tempo map (constant tempo segments
+or linear ramps in beats) and a meter map (changes on bar lines).
+
+* **Tempo edits keep audio in time** (1.5.0): every tempo or meter edit
+  of the UI is `Op::Retime { time, step }` (retime.rs) rather than the
+  plain `Op::SetTime`. It sets the map and moves each audio clip's start
+  (and the points of audio tracks' automation lanes) to the beat that is
+  at the same sample under the new map; anything that would move less
+  than 1e-6 samples is left bit for bit, so audio before the first
+  change and projects edited only in their meter render identically.
+  MIDI, parts, songs, markers, loop/punch, lyrics and the automation of
+  instrument tracks, buses and the master keep their beats. `step` (the
+  wheel) gives the op the merge key `time:step`, so a run of wheel steps
+  within 1.5 s is one undo step. `SetTime` stays for MIDI file import
+  into an empty project and for old callers; `FollowTempo` (MIDI clock
+  in) is unchanged.
+* **Count-in** (1.5.0): without pre-roll, `rt::count_in_samples` counts
+  `count_in` bars of the meter at the recording's start at the tempo
+  there (`count_step`), and the click (`count_beat`) and the voice
+  (`Block::count_to`, `count_back`) count backwards from the start,
+  whatever tempo or meter comes before it. With pre-roll the song plays
+  and the click follows the map as before.
+* **Tempo row UI** (ui/tempo_lane.rs, ui/record_stack.rs): the add rows
+  (`record_stack::add_items`, also in the ruler's menu) open
+  `Rename::NewTempo(beat, ramp)` / `Rename::NewMeter(beat)` fields; the
+  change is made only on Return (`tempo_lane::new_change`, `set_meter`).
+  `tempo_wheel` steps a point, a line or a meter tag; Alt+click deletes.
+  The transport's BPM label reads RAMP inside a ramp
+  (`TempoMap::ramping_at`); the SONGS info shows a song's range including
+  where ramps arrive (`songs_lane::song_range`). Click and count-in (0, 1 or 2
 bars), punch in and out, loop with optional loop recording (a take per
 pass). Audio records as 32-bit float WAV, one file per armed track per
 recording, streamed and crash safe. Input monitoring per track: auto (on

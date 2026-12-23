@@ -182,7 +182,8 @@ fn tempo_env(p: &Project, tm: &TempoMap, o: &mut String) {
     }
     for m in &p.time.meter {
         let b = tm.next_bar_line(m.beat.max(0.0));
-        pts.push((b, Some(tm.meter_at(b)), false));
+        // A meter change inside a ramp keeps the glide going (1.5.0).
+        pts.push((b, Some(tm.meter_at(b)), tm.ramping_at(b)));
     }
     pts.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut merged: Vec<Pt> = Vec::new();
@@ -773,6 +774,34 @@ mod tests {
         // 8 beats gliding 120 -> 60 take 8 ln 2 s (about 5.545).
         let secs: f64 = pts[1][1].parse().unwrap();
         assert!((secs - 8.0 * std::f64::consts::LN_2).abs() < 1e-3, "{secs}");
+    }
+
+    /// A meter change in the middle of a ramp keeps the ramp's shape
+    /// (1.5.0): the point is linear and carries the tempo reached there.
+    #[test]
+    fn a_meter_change_inside_a_ramp_keeps_it_gliding() {
+        let mut p = project();
+        p.time.tempo[0].ramp = true;
+        p.time.meter = vec![
+            MeterPoint {
+                beat: 0.0,
+                num: 4,
+                den: 4,
+            },
+            MeterPoint {
+                beat: 4.0,
+                num: 3,
+                den: 4,
+            },
+        ];
+        let root = parse(&render(&p));
+        let pts = root.kids("TEMPOENVEX")[0].lines_of("PT");
+        // 0 (ramp), beat 4 (meter, still ramping), beat 8 (60, a step).
+        assert_eq!(pts.len(), 3, "{pts:?}");
+        assert_eq!(pts[1][3], "0");
+        assert_eq!(pts[1][4], (3 + 4 * 65536).to_string());
+        assert_eq!(pts[1][2], "90");
+        assert_eq!(pts[2][3], "1");
     }
 
     #[test]

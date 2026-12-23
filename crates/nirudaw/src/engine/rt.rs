@@ -1189,6 +1189,12 @@ impl Rt {
         if p.count_in == 0 || p.tempo.free {
             return 0;
         }
+        if !p.pre_roll {
+            // A plain count-in counts in the tempo and meter where the
+            // recording starts (1.5.0), whatever comes before it.
+            let (num, step) = count_step(p, start);
+            return (p.count_in as f64 * num as f64 * step).round() as i64;
+        }
         let beat = p.tempo.sample_to_beat(start.max(0) as f64);
         let bars = p.count_in as f64 * p.tempo.bar_len(beat);
         let from = (beat - bars).max(-bars);
@@ -1938,11 +1944,19 @@ impl Rt {
         // The click.
         let click = &mut self.click_buf[..len];
         click.fill(0.0);
+        // A plain count-in clicks in the start's tempo and meter.
+        let count_to = match self.rec.as_ref() {
+            Some(r) if counting && !prog.pre_roll => Some((r.start, count_step(&prog, r.start))),
+            _ => None,
+        };
         if self.playing && (prog.click_on || counting) && !prog.tempo.free {
             let g = prog.click_gain * self.click_trim;
             for (k, c) in click.iter_mut().enumerate() {
                 let s = pos + k as i64;
-                let b = click_beat(&prog, s);
+                let b = match count_to {
+                    Some((start, cs)) if s < start => count_beat(cs, start, s),
+                    _ => click_beat(&prog, s),
+                };
                 if let Some(accent) = b {
                     self.click.trigger(accent);
                 }
@@ -1961,6 +1975,7 @@ impl Rt {
                 pos,
                 on: self.playing && (prog.click_on || counting) && !prog.tempo.free,
                 counting,
+                count_to,
                 live_next: self.live_mode.then_some(self.live_next),
                 gain: prog.click_gain * self.click_trim,
             };
@@ -2069,6 +2084,36 @@ impl Rt {
         self.status.live_at.store(self.live_at, Ordering::Relaxed);
         self.prog = Some(prog);
     }
+}
+
+/// The meter's numerator at sample `start` and one count of it there in
+/// samples (fractional): what a plain count-in counts in.
+pub(super) fn count_step(p: &Program, start: i64) -> (u32, f64) {
+    let beat = p.tempo.sample_to_beat(start.max(0) as f64);
+    let (num, den) = p.tempo.meter_at(beat);
+    (
+        num.max(1),
+        p.tempo.samples_per_beat(beat) * 4.0 / den.max(1) as f64,
+    )
+}
+
+/// A plain count-in into a recording at `start`: the count that starts at
+/// sample `s` before it, counted back from the start (1: the last count
+/// before it). `(num, step)` is [`count_step`] at `start`.
+pub(super) fn count_back((_, step): (u32, f64), start: i64, s: i64) -> Option<i64> {
+    if step < 1.0 || s >= start {
+        return None;
+    }
+    let n = ((start - s) as f64 / step).round();
+    if n < 1.0 || start - (n * step).round() as i64 != s {
+        return None;
+    }
+    Some(n as i64)
+}
+
+/// [`count_back`] as the click hears it: Some(accent) on a bar's first count.
+fn count_beat(cs: (u32, f64), start: i64, s: i64) -> Option<bool> {
+    count_back(cs, start, s).map(|n| n % cs.0 as i64 == 0)
 }
 
 /// Whether a count of the meter starts at sample `s` (Some(accent)).

@@ -16,3 +16,6 @@ mod tests;
 
 #[cfg(test)]
 mod punch_tests;
+
+#[cfg(test)]
+mod tempo_tests;

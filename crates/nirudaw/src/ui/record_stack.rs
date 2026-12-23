@@ -358,61 +358,100 @@ impl RecordView {
         // The line after a point: its menu is the point's; a
         // double-click on it adds a change as anywhere else.
         let hit = match hit {
-            THit::Line(i) if button == 3 => THit::Point(i),
             THit::Line(_) if double => THit::Empty,
             h => h,
         };
         if button == 3 {
-            let items: Vec<(String, MenuAct)> = match hit {
-                THit::Point(i) => {
-                    let p = time.tempo[i];
-                    let mut v = vec![(
+            let point_items = |i: usize| -> Vec<(String, MenuAct)> {
+                let p = time.tempo[i];
+                let mut v = vec![(
+                    format!(
+                        "SET TEMPO ({} BPM)...\tdouble-click",
+                        tempo_lane::bpm_text(p.bpm)
+                    ),
+                    MenuAct::Stack(StackAct::TempoType(i)),
+                )];
+                if i + 1 < time.tempo.len() {
+                    v.push((
+                        if p.ramp {
+                            "RAMP TO THE NEXT TEMPO: ON (CLICK: JUMP)".to_string()
+                        } else {
+                            "RAMP TO THE NEXT TEMPO".to_string()
+                        },
+                        MenuAct::Stack(StackAct::TempoRamp(i)),
+                    ));
+                }
+                if i > 0 {
+                    v.push((
                         format!(
-                            "SET TEMPO ({} BPM)...\tdouble-click",
-                            tempo_lane::bpm_text(p.bpm)
+                            "DELETE THIS TEMPO CHANGE (BAR {})\tAlt+click",
+                            bar_no(p.beat)
                         ),
-                        MenuAct::Stack(StackAct::TempoType(i)),
-                    )];
-                    if i + 1 < time.tempo.len() {
-                        v.push((
-                            if p.ramp {
-                                "RAMP TO THE NEXT TEMPO: ON (CLICK: STEP)".to_string()
-                            } else {
-                                "RAMP TO THE NEXT TEMPO".to_string()
-                            },
-                            MenuAct::Stack(StackAct::TempoRamp(i)),
-                        ));
-                    }
-                    if i > 0 {
-                        v.push((
-                            format!("DELETE THIS TEMPO CHANGE (BAR {})", bar_no(p.beat)),
-                            MenuAct::Stack(StackAct::TempoDelete(i)),
-                        ));
-                    }
+                        MenuAct::Stack(StackAct::TempoDelete(i)),
+                    ));
+                }
+                v
+            };
+            let items: Vec<(String, MenuAct)> = match hit {
+                // On the line of a stretch: add a change here first, then
+                // what the stretch's point offers.
+                THit::Line(i) => {
+                    let mut v = add_items(tm, bar, true);
+                    v.extend(point_items(i));
+                    v.extend(meter_items(bar, None));
                     v
                 }
+                THit::Point(i) => point_items(i),
                 THit::Meter(i) => {
                     let mp = time.meter[i];
                     let at = tm.next_bar_line(mp.beat.max(0.0));
                     let mut v = meter_items(at, Some((mp.num, mp.den)));
+                    v.push((
+                        "OTHER SIGNATURE...\tdouble-click".to_string(),
+                        MenuAct::Stack(StackAct::MeterNew(at)),
+                    ));
                     if i > 0 {
                         v.push((
-                            format!("DELETE THIS METER CHANGE (BAR {})", bar_no(at)),
+                            format!(
+                                "DELETE THIS SIGNATURE CHANGE (BAR {})\tAlt+click",
+                                bar_no(at)
+                            ),
                             MenuAct::Stack(StackAct::MeterDelete(i)),
                         ));
                     }
                     v
                 }
-                THit::Empty | THit::Line(_) => {
-                    let mut v = vec![(
-                        format!("ADD A TEMPO CHANGE AT BAR {}\tdouble-click", bar_no(bar)),
-                        MenuAct::Stack(StackAct::TempoAdd(bar)),
-                    )];
+                THit::Empty => {
+                    let mut v = add_items(tm, bar, true);
                     v.extend(meter_items(bar, None));
                     v
                 }
             };
-            self.open_menu(items, (x, y, 290.0), out);
+            self.open_menu(items, (x, y, 330.0), out);
+            return true;
+        }
+        // Alt+click: the change goes (not the first tempo or meter).
+        if m.mods.alt {
+            match hit {
+                THit::Point(i) if i > 0 => {
+                    let mut t = time.clone();
+                    t.tempo.remove(i);
+                    out.push(Action::Op(Op::Retime {
+                        time: t,
+                        step: false,
+                    }));
+                }
+                THit::Meter(i) if i > 0 => {
+                    let mut t = time.clone();
+                    t.meter.remove(i);
+                    out.push(Action::Op(Op::Retime {
+                        time: t,
+                        step: false,
+                    }));
+                }
+                _ => {}
+            }
+            out.push(Action::Redraw);
             return true;
         }
         match hit {
@@ -434,8 +473,7 @@ impl RecordView {
                 } else {
                     Self::near_bar(tm, beat)
                 };
-                let (t, _) = tempo_lane::add_point(time, tm, at);
-                out.push(Action::Op(Op::SetTime { time: t }));
+                self.new_tempo_field(at, false, ctx);
             }
             THit::Point(i) => {
                 let p = time.tempo[i];
@@ -475,6 +513,91 @@ impl RecordView {
                 });
             }
             _ => {}
+        }
+        out.push(Action::Redraw);
+        true
+    }
+
+    /// The field for a new tempo change at `beat` (on a bar line), with
+    /// the tempo heard there; Return adds it (one undo step), Escape
+    /// adds nothing.
+    pub(super) fn new_tempo_field(&mut self, beat: f64, ramp: bool, ctx: &Ctx) {
+        if let Some(i) = ctx
+            .project
+            .time
+            .tempo
+            .iter()
+            .position(|p| (p.beat - beat).abs() < 1e-6)
+        {
+            // A change already there: type its tempo instead.
+            let mut e =
+                TextEdit::new(&tempo_lane::bpm_text(ctx.project.time.tempo[i].bpm)).with_max_len(7);
+            e.select_all();
+            self.rename = Some((Rename::Tempo(i), e, R::default()));
+            return;
+        }
+        let bpm = (ctx.tm.bpm_at(beat) * 10.0).round() / 10.0;
+        let mut e = TextEdit::new(&tempo_lane::bpm_text(bpm)).with_max_len(7);
+        e.select_all();
+        self.rename = Some((Rename::NewTempo(beat, ramp), e, R::default()));
+    }
+
+    /// The wheel over the TEMPO row: a tempo point or the line after it
+    /// steps its tempo (1 BPM, Shift 0.1), a meter tag steps through the
+    /// meters. Steps in a row are one undo step. False: not on one.
+    pub(super) fn tempo_wheel(
+        &mut self,
+        m: &Mouse,
+        dy: f32,
+        g: &Geo,
+        ctx: &Ctx,
+        out: &mut Vec<Action>,
+    ) -> bool {
+        if !g.tempo.contains(m.x, m.y) || ctx.project.free_time() {
+            return false;
+        }
+        let time = &ctx.project.time;
+        let up = dy > 0.0;
+        let t = match tempo_lane::hit(g.tempo, &self.tl(g), time, ctx.tm, m.x, m.y) {
+            THit::Point(i) | THit::Line(i) => {
+                let step = if m.mods.shift { 0.1 } else { 1.0 };
+                let d = if up { step } else { -step };
+                let mut t = time.clone();
+                if let Some(p) = t.tempo.get_mut(i) {
+                    p.bpm = ((p.bpm + d) * 10.0).round() / 10.0;
+                    p.bpm = p.bpm.clamp(20.0, 300.0);
+                }
+                out.push(Action::Say(format!(
+                    "Tempo {} BPM",
+                    tempo_lane::bpm_text(t.tempo[i].bpm)
+                )));
+                t
+            }
+            THit::Meter(i) => {
+                let mp = time.meter[i];
+                let list = &tempo_lane::METERS;
+                let at = list.iter().position(|&x| x == (mp.num, mp.den));
+                let k = match (at, up) {
+                    (Some(k), true) => (k + 1).min(list.len() - 1),
+                    (Some(k), false) => k.saturating_sub(1),
+                    (None, _) => 2,
+                };
+                let mut t = time.clone();
+                t.meter[i].num = list[k].0;
+                t.meter[i].den = list[k].1;
+                out.push(Action::Say(format!(
+                    "Signature {}/{}",
+                    list[k].0, list[k].1
+                )));
+                t
+            }
+            THit::Empty => return false,
+        };
+        if &t != time {
+            out.push(Action::Op(Op::Retime {
+                time: t,
+                step: true,
+            }));
         }
         out.push(Action::Redraw);
         true
@@ -804,7 +927,10 @@ impl RecordView {
         let time = &p.time;
         let set_time = |t: Time, out: &mut Vec<Action>| {
             if &t != time {
-                out.push(Action::Op(Op::SetTime { time: t }));
+                out.push(Action::Op(Op::Retime {
+                    time: t,
+                    step: false,
+                }));
             }
         };
         let set_parts = |f: &dyn Fn(&mut Part), id: u32, out: &mut Vec<Action>| {
@@ -950,6 +1076,13 @@ impl RecordView {
                     set_time(t, out);
                 }
             }
+            StackAct::TempoNew(beat, ramp) => self.new_tempo_field(beat, ramp, ctx),
+            StackAct::MeterNew(beat) => {
+                let (n, d) = ctx.tm.meter_at(beat);
+                let mut e = TextEdit::new(&format!("{n}/{d}")).with_max_len(5);
+                e.select_all();
+                self.rename = Some((Rename::NewMeter(beat), e, R::default()));
+            }
             StackAct::PartCopy(id) => self.part_copy(id, ctx, out),
             StackAct::FormRow => self.parts_ui.form_off = !self.parts_ui.form_off,
         }
@@ -969,11 +1102,11 @@ impl RecordView {
         if g.tempo.contains(x, y) {
             return match tempo_lane::hit(g.tempo, &self.tl(g), &ctx.project.time, ctx.tm, x, y) {
                 THit::Point(_) => say(
-                    "Tempo: drag up or down (Shift fine), sideways along the bars (Shift: the grid); double-click types; right-click: ramp, delete",
+                    "Tempo change: drag up or down or turn the wheel (Shift fine), drag sideways along the bars (Shift: the grid); double-click types; Alt+click deletes; right-click: ramp, delete",
                 ),
-                THit::Meter(_) => say("Meter: drag along the bars, double-click types it, right-click picks or deletes"),
-                THit::Line(_) => say("Tempo line: drag up or down to change this stretch (a ramp moves as a whole, Shift fine)"),
-                THit::Empty => say("TEMPO: double-click adds a tempo change, right-click adds a meter change"),
+                THit::Meter(_) => say("Signature change: drag along the bars, the wheel or a double-click changes it, Alt+click deletes, right-click picks or deletes"),
+                THit::Line(_) => say("Tempo line: drag up or down or turn the wheel to change this stretch (a ramp moves as a whole, Shift fine)"),
+                THit::Empty => say("TEMPO: double-click adds a tempo change at the bar; right-click adds a tempo, ramp or signature change"),
             };
         }
         if g.parts.contains(x, y) {
@@ -1005,7 +1138,10 @@ pub(super) fn time_typed(what: &Rename, text: &str, ctx: &Ctx, out: &mut Vec<Act
         Rename::Tempo(i) => match text.trim().replace(',', ".").parse::<f64>() {
             Ok(bpm) if (20.0..=300.0).contains(&bpm) && i < time.tempo.len() => {
                 let t = tempo_lane::move_point(time, i, time.tempo[i].beat, bpm);
-                out.push(Action::Op(Op::SetTime { time: t }));
+                out.push(Action::Op(Op::Retime {
+                    time: t,
+                    step: false,
+                }));
             }
             _ => out.push(Action::Say("tempo: a number from 20 to 300".into())),
         },
@@ -1014,12 +1150,62 @@ pub(super) fn time_typed(what: &Rename, text: &str, ctx: &Ctx, out: &mut Vec<Act
                 let mut t = time.clone();
                 t.meter[i].num = n;
                 t.meter[i].den = d;
-                out.push(Action::Op(Op::SetTime { time: t }));
+                out.push(Action::Op(Op::Retime {
+                    time: t,
+                    step: false,
+                }));
+            }
+            _ => out.push(Action::Say("meter: like 4/4, 3/4, 6/8 or 7/8".into())),
+        },
+        // 1.5.0 tempo
+        Rename::NewTempo(beat, ramp) => match text.trim().replace(',', ".").parse::<f64>() {
+            Ok(bpm) if (20.0..=300.0).contains(&bpm) => {
+                let t = tempo_lane::new_change(time, ctx.tm, beat, bpm, ramp);
+                if &t != time {
+                    out.push(Action::Op(Op::Retime {
+                        time: t,
+                        step: false,
+                    }));
+                }
+            }
+            _ => out.push(Action::Say("tempo: a number from 20 to 300".into())),
+        },
+        Rename::NewMeter(beat) => match tempo_lane::parse_meter(text) {
+            Some((n, d)) => {
+                let t = tempo_lane::set_meter(time, ctx.tm, beat, n, d);
+                if &t != time {
+                    out.push(Action::Op(Op::Retime {
+                        time: t,
+                        step: false,
+                    }));
+                }
             }
             _ => out.push(Action::Say("meter: like 4/4, 3/4, 6/8 or 7/8".into())),
         },
         _ => {}
     }
+}
+
+/// The "add" rows of the tempo menus (the TEMPO row and the ruler) for
+/// the bar at `bar` (a beat on a bar line).
+/// `hint`: the row's double-click hint (the TEMPO row, not the ruler).
+pub(super) fn add_items(tm: &TempoMap, bar: f64, hint: bool) -> Vec<(String, MenuAct)> {
+    let n = tm.bar_of(bar).0 + 1;
+    let tip = if hint { "\tdouble-click" } else { "" };
+    vec![
+        (
+            format!("ADD TEMPO CHANGE AT BAR {n}...{tip}"),
+            MenuAct::Stack(StackAct::TempoNew(bar, false)),
+        ),
+        (
+            format!("ADD TEMPO RAMP TO BAR {n}..."),
+            MenuAct::Stack(StackAct::TempoNew(bar, true)),
+        ),
+        (
+            format!("ADD SIGNATURE CHANGE AT BAR {n}..."),
+            MenuAct::Stack(StackAct::MeterNew(bar)),
+        ),
+    ]
 }
 
 #[cfg(test)]

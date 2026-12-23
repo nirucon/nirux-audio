@@ -4389,7 +4389,10 @@ impl Panels {
                 let mut t = ctx.project.time.clone();
                 if t.mode != mode {
                     t.mode = mode;
-                    out.push(PanelOut::Op(Op::SetTime { time: t }));
+                    out.push(PanelOut::Op(Op::Retime {
+                        time: t,
+                        step: false,
+                    }));
                 }
             }
             Hit::ClickOut(o) => {

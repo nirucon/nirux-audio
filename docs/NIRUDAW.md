@@ -979,20 +979,10 @@ Above the tracks Record has these rows, top to bottom:
   covers show as a narrow mark with their length; click it to go there.
 - The **ruler**: bars (or time), loop and punch, markers.
 - **TEMPO**: the tempo map as a line, with a point at each change and the
-  meter changes as small tags (3/4, 7/8) on their bar lines.
-  Double-click adds a tempo change on the nearest bar line (Shift: on
-  the grid); drag a point up or down for its BPM (Shift: in tenths) or
-  sideways along the bars (Shift: the grid); double-click a point to type its tempo.
-  Drag the line between two points up or down to move that stretch's
-  tempo (a ramp moves as a whole, Shift in tenths). Right
-  click a point: **RAMP TO THE NEXT TEMPO** (the tempo glides there
-  instead of jumping), set or delete it. Right click an empty place:
-  add a tempo change or a meter from that bar. Meter tags drag along the
-  bars and take a typed meter on double-click. Each edit is one undo
-  step. Playing, the click, recording, Live, export, the .RPP export (a
-  ramp is a linear tempo point) and the MIDI clock out all follow the
-  map, ramps too; the tempo in the top bar is the one at the playhead.
+  signature (meter) changes as small tags (3/4, 7/8) on their bar lines.
+  See "Tempo and signature changes" below.
 - **SONGS**: the songs of a set or an album in one project (see below).
+  A song whose tempo changes or ramps shows its range (80-120 BPM).
 - **PARTS**: the song's sections as coloured, named blocks. Double-click
   or right-click an empty place to add one (right click offers INTRO,
   VERSE, CHORUS, BRIDGE, OUTRO and more; VERSE counts itself: VERSE 1,
@@ -1042,6 +1032,63 @@ selected the keys work on the clips. COPY remembers the part, so PASTE
 brings what the part holds when you paste. Parts stay independent after a
 copy: changing CHORUS 2 does not change CHORUS.
 
+
+### Tempo and signature changes
+
+A song can change its tempo and its signature (meter) at any bar, as a
+jump or as a ramp that glides from one tempo to the next.
+
+**Adding a change.** Right-click the TEMPO row or the ruler at a bar:
+
+| Row | What it does |
+|---|---|
+| ADD TEMPO CHANGE AT BAR n... | a small field opens at that bar with the tempo heard there; type the new BPM and press Return (Escape adds nothing). A double-click on the TEMPO row does the same at the nearest bar line (Shift: on the grid). |
+| ADD TEMPO RAMP TO BAR n... | the same, but the tempo before it glides to the new one instead of jumping |
+| ADD SIGNATURE CHANGE AT BAR n... | a field with the signature at that bar; type 3/4, 6/8, 7/8, 5/4 ... and press Return |
+| METER 3/4 FROM BAR n ... | (TEMPO row) the common signatures in one click |
+
+**Changing one.** On the TEMPO row:
+
+| Do | What happens |
+|---|---|
+| drag a point up or down | its BPM (Shift: in tenths) |
+| drag a point sideways | it moves along the bars (Shift: on the grid) |
+| turn the wheel over a point or a line | its BPM up or down by 1 (Shift: 0.1); a run of turns is one undo step |
+| drag the line between two points up or down | that stretch's tempo; a ramp moves as a whole and keeps its slope |
+| double-click a point | type its BPM |
+| right-click a point | RAMP TO THE NEXT TEMPO on or off (jump or glide), set it, delete it |
+| drag a signature tag along the bars | the change moves to another bar |
+| turn the wheel over a signature tag, double-click it | the next or previous common signature; type one |
+| Alt+click a point or a tag | delete that change (the first tempo and signature stay) |
+
+The first point (bar 1) always stays; delete the others with Alt+click
+or the right-click menu. Each edit is one undo step. The status line
+explains the row when the mouse rests on it.
+
+**What follows a change.** Audio keeps its place in time: a recording
+plays at exactly the same moment after a tempo change before it, so a
+take never slips against what was played (the automation of audio
+tracks stays with it). MIDI, parts, songs, markers, the loop and punch
+range, lyrics and chords and the automation of instrument tracks,
+buses and the master follow the bars, so a MIDI part still starts on
+its bar after the change. A signature change starts a bar; bars count
+on across it (bar 6 in 7/8 after three bars of 3/4), and the grid and
+the ruler count in the new signature.
+
+**At the playhead.** The top bar shows the tempo and signature where
+the playhead is, while playing too; inside a ramp the tempo's label
+reads RAMP and the number glides. The TEMPO row's label shows the song's
+tempo and signature, or how many changes it has.
+
+**Click, count-in, export.** The click counts in each signature and
+accents the first count of every bar (an eighth in 7/8 and 6/8). A
+plain count-in counts one or two bars in the tempo and signature where
+the recording starts, even right after a change; with pre-roll the
+song plays, so the click follows the song. Playing, recording, Live,
+the WAV and MP3 export, the MIDI file export (a ramp is written as a
+tempo every 16th that keeps time with the project), the .RPP export (a
+ramp is a linear tempo point, signatures are on the tempo envelope)
+and the MIDI clock out all follow the map.
 ### Songs: a whole tape reel in one project
 
 One project can hold several songs side by side, like a reel of tape: an

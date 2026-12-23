@@ -190,6 +190,17 @@ pub enum Op {
     SetTime {
         time: Time,
     },
+    // 1.5.0 tempo
+    /// A new tempo and meter map with every audio clip (and the automation
+    /// of audio tracks) kept at the same place in time (`retime.rs`); MIDI
+    /// and everything else keep their beats. Every tempo or meter edit in
+    /// the UI is one of these. `step`: a small step (the mouse wheel);
+    /// steps in a row make one undo step.
+    Retime {
+        time: Time,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        step: bool,
+    },
     /// The tempo map set by an external MIDI clock being followed (not an
     /// undo step: the leader keeps setting it).
     FollowTempo {
@@ -314,6 +325,7 @@ impl Op {
                 field: MasterField::Heat(_),
             } => Some("master:heat".into()),
             Op::SetLane { track, lane } => Some(format!("lane:{track}:{:?}", lane.target)),
+            Op::Retime { step: true, .. } => Some("time:step".into()),
             _ => None,
         }
     }
@@ -360,7 +372,7 @@ impl Op {
             Op::JoinClips { .. } => "Join".into(),
             Op::DuplicateClips { .. } => "Duplicate".into(),
             Op::SetLane { .. } | Op::RemoveLane { .. } => "Automation".into(),
-            Op::SetTime { .. } => "Tempo and meter".into(),
+            Op::SetTime { .. } | Op::Retime { .. } => "Tempo and meter".into(),
             Op::FollowTempo { .. } => "Tempo from MIDI clock".into(),
             Op::SetParts { .. } => "Parts".into(),
             Op::SetPartScene { .. } => "Part morph".into(),
@@ -1106,6 +1118,12 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
                 return Err("a tempo is needed".into());
             }
             p.time = time.clone();
+        }
+        Op::Retime { time, .. } => {
+            if time.tempo.is_empty() {
+                return Err("a tempo is needed".into());
+            }
+            crate::retime::retime(p, time);
         }
         Op::SetPartScene { scene } => {
             if !p.parts.iter().any(|q| q.id == scene.part) {
