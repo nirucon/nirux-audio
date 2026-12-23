@@ -39,6 +39,10 @@ pub enum TransportCmd {
     Nudge {
         by: f64,
     },
+    // 1.5.0 recmode
+    /// REHEARSE: play the punch pass (pre-roll to post-roll) with the
+    /// tape monitoring switching at the punch, recording nothing.
+    Rehearse,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -373,6 +377,12 @@ pub enum ToEngine {
     /// The selected track (it gets the MIDI input when nothing is armed).
     Select {
         track: Option<u32>,
+    },
+    // 1.5.0 recmode
+    /// The clips selected in the window (PUNCH CLIP punches their span,
+    /// also when a controller starts the recording).
+    ClipSelection {
+        clips: Vec<u32>,
     },
     Panic,
     /// Open (or raise) a plugin's own editor window; with `toggle` an
@@ -917,6 +927,13 @@ pub struct Status {
     /// Header tuners (stopped, armed audio tracks with a pitched input).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tuner: Vec<TunerRead>,
+    // 1.5.0 recmode
+    /// REHEARSE is playing a punch pass (nothing records).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub rehearsing: bool,
+    /// AUTO REVIEW is playing the punch just recorded.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reviewing: bool,
 }
 
 fn is_false(v: &bool) -> bool {

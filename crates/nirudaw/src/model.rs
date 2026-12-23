@@ -1306,6 +1306,16 @@ pub struct Click {
     /// before the next attack.
     #[serde(default = "yes")]
     pub smart: bool,
+    // 1.5.0 recmode
+    /// The record mode (`crate::recmode::RecMode`): 0 FROM CURSOR, 1
+    /// PUNCH RANGE, 2 PUNCH CLIP. None (projects before 1.5): PUNCH RANGE
+    /// when the punch range is on, else FROM CURSOR, as 1.4 recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_mode: Option<u8>,
+    /// AUTO REVIEW: after a punch the transport plays it once from the
+    /// pre-roll (off by default).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_review: bool,
 }
 
 fn two_u8() -> u8 {
@@ -1339,6 +1349,8 @@ impl Default for Click {
             punch_post: 1,
             punch_xf: 20.0,
             smart: true,
+            record_mode: None,
+            auto_review: false,
         }
     }
 }

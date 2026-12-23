@@ -150,6 +150,8 @@ pub struct Status {
     pub playing: AtomicBool,
     pub recording: AtomicBool,
     pub counting_in: AtomicBool,
+    /// REHEARSE plays a punch pass (1.5.0).
+    pub rehearsing: AtomicBool,
     pub live_part: AtomicI64,
     pub live_next: AtomicI64,
     /// Sample the pending part change happens at (-1: none).
@@ -206,6 +208,7 @@ impl Status {
             playing: AtomicBool::new(false),
             recording: AtomicBool::new(false),
             counting_in: AtomicBool::new(false),
+            rehearsing: AtomicBool::new(false),
             live_part: AtomicI64::new(-1),
             live_next: AtomicI64::new(-1),
             live_at: AtomicI64::new(-1),
@@ -485,6 +488,19 @@ pub struct RecordSet {
     pub fly: bool,
     /// Jump back for the count-in (off while the transport plays).
     pub count: bool,
+    /// 1.5.0 recmode extras (`RecordX`).
+    pub x: RecordX,
+}
+
+/// What a recording does besides 1.4.1's (1.5.0 record modes).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RecordX {
+    /// FROM CURSOR: the count-in is recorded too (hidden handles before
+    /// the clip); `RecordSet::start` is where the count-in ends.
+    pub handles: bool,
+    /// REHEARSE: the punch pass plays and monitors like a recording,
+    /// but nothing is written and the REC lamp stays off.
+    pub rehearse: bool,
 }
 
 /// Where armed tracks on AUTO monitoring hear their input while a punch
@@ -671,6 +687,11 @@ pub struct Rt {
     rec: Option<Box<RecordSet>>,
     rec_looping: bool,
     rec_started: bool,
+    /// Where the count-in ends (the cue: the take's first beat) and
+    /// whether the transport got there; with handles recording starts
+    /// before it.
+    cue: i64,
+    cued: bool,
     /// Turns of the loop since play started (0 in every export): the
     /// pass a note's chance is decided for.
     pass: u32,
@@ -842,6 +863,8 @@ impl Rt {
             rec: None,
             rec_looping: false,
             rec_started: false,
+            cue: 0,
+            cued: false,
             pass: 0,
             live_rec: None,
             live_mode: false,
@@ -1032,14 +1055,25 @@ impl Rt {
                             // the file's first frame is where it says.
                             r.start = r.start.max(self.pos);
                         }
+                        self.cue = r.start;
+                        if r.x.handles && count > 0 {
+                            // FROM CURSOR: the count-in is recorded too.
+                            r.start -= count;
+                        }
                         self.status.counting_in.store(count > 0, Ordering::Relaxed);
                     }
+                    if r.fly {
+                        self.cue = r.start;
+                    }
+                    self.cued = false;
+                    let rehearse = r.x.rehearse;
                     self.rec = Some(r);
                     self.rec_looping = looping;
                     self.rec_started = false;
                     self.pass = 0;
                     self.playing = true;
-                    self.status.recording.store(true, Ordering::Relaxed);
+                    self.status.recording.store(!rehearse, Ordering::Relaxed);
+                    self.status.rehearsing.store(rehearse, Ordering::Relaxed);
                 }
                 Cmd::StopRecord => self.stop_record(),
                 Cmd::FlyPunch => {
@@ -1222,6 +1256,7 @@ impl Rt {
             self.give_back(Back::Record(r));
         }
         self.status.recording.store(false, Ordering::Relaxed);
+        self.status.rehearsing.store(false, Ordering::Relaxed);
     }
 
     fn part_at(&self, s: i64) -> i64 {
@@ -1472,6 +1507,10 @@ impl Rt {
             if !self.rec_started && pos < r.start && pos + len > r.start {
                 len = r.start - pos;
             }
+            let cue = self.cue;
+            if !self.cued && pos < cue && pos + len > cue {
+                len = cue - pos;
+            }
         }
         len.max(1) as usize
     }
@@ -1664,18 +1703,20 @@ impl Rt {
             return;
         };
         let pos = self.pos;
-        let counting = self
-            .rec
-            .as_ref()
-            .is_some_and(|r| !self.rec_started && pos < r.start);
+        // The count-in runs up to the cue (with handles the recording
+        // already started before it).
+        let counting = self.rec.is_some() && !self.cued && pos < self.cue;
         // Pre-roll: the count-in plays the project as well.
         let rolling = self.playing && (!counting || prog.pre_roll);
         if let Some(r) = self.rec.as_ref() {
             if !self.rec_started && pos >= r.start && self.playing {
                 self.rec_started = true;
                 let s = r.start;
-                self.status.counting_in.store(false, Ordering::Relaxed);
                 self.event(Event::RecordStarted { sample: s });
+            }
+            if !self.cued && pos >= self.cue && self.playing {
+                self.cued = true;
+                self.status.counting_in.store(false, Ordering::Relaxed);
             }
         }
         let recording = self.rec_started && self.rec.is_some();

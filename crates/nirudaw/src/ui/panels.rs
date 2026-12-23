@@ -87,6 +87,9 @@ enum Hit {
     PunchPost,
     PunchXf,
     PunchSmart,
+    // 1.5.0 recmode
+    RecMode(u8),
+    AutoReview,
     What(ExportWhat),
     Format(ExportFormat),
     Norm(Option<f32>),
@@ -349,6 +352,11 @@ fn learn_actions() -> Vec<(String, String)> {
         A::Loop,
         A::Click,
         A::CountIn,
+        A::RecMode,
+        A::Rehearse,
+        A::PunchIn,
+        A::PunchOut,
+        A::PunchClear,
         A::Panic,
         A::PrevPart,
         A::NextPart,
@@ -2288,6 +2296,46 @@ impl Panels {
                     1.0,
                     "A punch over a clip is a new take on it; boundaries move up to 80 ms to a quiet spot or before an attack.",
                 );
+                // 1.5.0 recmode: the record mode and AUTO REVIEW.
+                let y = y + 80.0;
+                Self::section(c, b.x, y, pal, "Record mode");
+                let y = y + 16.0;
+                let now = crate::recmode::mode(p);
+                for (i, m) in crate::recmode::RecMode::ALL.iter().enumerate() {
+                    self.btn(
+                        c,
+                        R::new(b.x + i as f32 * 110.0, y, 104.0, 24.0),
+                        pal,
+                        m.name(),
+                        *m == now,
+                        Hit::RecMode(m.index()),
+                    );
+                }
+                self.btn(
+                    c,
+                    R::new(b.x + 330.0, y, 120.0, 24.0),
+                    pal,
+                    "AUTO REVIEW",
+                    ck.auto_review,
+                    Hit::AutoReview,
+                );
+                let lines = [
+                    "FROM CURSOR: recording starts at the play position; the count-in is recorded too, hidden before the clip (drag its left edge out).",
+                    "PUNCH RANGE: the range on the ruler (Alt+drag; Alt+click removes it). PUNCH CLIP: the selected clips' span.",
+                    "AUTO REVIEW plays a punch once from the pre-roll. REHEARSE (Ctrl+Shift+E) plays the punch without recording.",
+                ];
+                for (k, t) in lines.iter().enumerate() {
+                    c.text(
+                        Face::Sans,
+                        9.0,
+                        b.x,
+                        y + 32.0 + k as f32 * 13.0,
+                        Align::Left,
+                        pal.label,
+                        1.0,
+                        t,
+                    );
+                }
             }
         }
     }
@@ -4462,6 +4510,17 @@ impl Panels {
             Hit::PunchSmart => {
                 let mut c = ctx.project.click.clone();
                 c.smart = !c.smart;
+                out.push(PanelOut::Op(Op::SetClick { click: c }));
+            }
+            Hit::RecMode(i) => {
+                let m = crate::recmode::RecMode::from_index(i);
+                if let Some(op) = crate::recmode::set_mode_op(ctx.project, m) {
+                    out.push(PanelOut::Op(op));
+                }
+            }
+            Hit::AutoReview => {
+                let mut c = ctx.project.click.clone();
+                c.auto_review = !c.auto_review;
                 out.push(PanelOut::Op(Op::SetClick { click: c }));
             }
             Hit::LoopTakes => {

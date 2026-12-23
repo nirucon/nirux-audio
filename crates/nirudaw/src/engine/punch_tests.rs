@@ -390,6 +390,7 @@ fn auto_punch_monitors_like_tape() {
                 punch_h: 480,
                 fly: false,
                 count: false,
+                x: Default::default(),
             }),
             false,
         ));

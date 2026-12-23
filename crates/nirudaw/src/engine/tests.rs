@@ -531,6 +531,7 @@ fn recording_writes_the_input_from_the_start_after_the_count_in() {
             punch_h: 0,
             fly: false,
             count: true,
+            x: Default::default(),
         }),
         false,
     ));
@@ -628,6 +629,7 @@ fn count_in_output(pre_roll: bool) -> Vec<f32> {
             punch_h: 0,
             fly: false,
             count: true,
+            x: Default::default(),
         }),
         false,
     ));
@@ -980,6 +982,7 @@ fn never_allocates(workers: usize) {
             punch_h: 0,
             fly: false,
             count: true,
+            x: Default::default(),
         }),
         true,
     ));
@@ -999,6 +1002,7 @@ fn never_allocates(workers: usize) {
         punch_h: 0,
         fly: false,
         count: true,
+        x: Default::default(),
     })));
     host.send(Cmd::LiveGo(0));
     total += step(&mut rt, &mut host, 300);
@@ -2030,6 +2034,7 @@ fn the_voice_counts_in_on_the_click() {
                 punch_h: 0,
                 fly: false,
                 count: true,
+                x: Default::default(),
             }),
             false,
         ));

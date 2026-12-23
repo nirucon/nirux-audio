@@ -5046,3 +5046,236 @@ fn record_safety_disk_time_tuner_and_low_latency() {
     assert!(!c.status().recording);
     c.send(ToEngine::Bye { quit: true });
 }
+
+// ------------------------------------------------- 1.5.0 record modes
+
+/// A project with its audio track armed (the null device's test tone is
+/// the input), no click.
+fn rec_setup(tag: &str) -> (Engine, Conn, Project, u32, u32) {
+    let e = Engine::start(tag, &[]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "REC".into(),
+        template: Template::SynthAndAudio,
+    });
+    let (mut p, _) = c.project();
+    let audio = p
+        .tracks
+        .iter()
+        .find(|t| t.kind == TrackKind::Audio)
+        .unwrap()
+        .id;
+    for t in p.tracks.clone() {
+        if t.arm != (t.id == audio) {
+            let o = c.op(Op::SetTrack {
+                id: t.id,
+                field: TrackField::Arm(t.id == audio),
+            });
+            follow(&mut p, &o);
+        }
+    }
+    let rate = c.status().rate.max(1);
+    (e, c, p, audio, rate)
+}
+
+/// The clip a recording op adds to or sets on `track`.
+fn rec_clip(op: &Op) -> Option<Clip> {
+    match op {
+        Op::AddClip { clip, .. } => Some(clip.clone()),
+        Op::SetClip { clip } => Some(clip.clone()),
+        Op::Batch { ops } => ops.iter().find_map(rec_clip),
+        _ => None,
+    }
+}
+
+fn set_click(c: &mut Conn, p: &mut Project, f: impl FnOnce(&mut Click)) {
+    let mut click = p.click.clone();
+    f(&mut click);
+    let o = c.op(Op::SetClick { click });
+    follow(p, &o);
+}
+
+/// FROM CURSOR: the count-in is recorded too, as a hidden handle before
+/// the clip; the clip starts at the cursor and its left edge drags out
+/// over the count-in.
+#[test]
+fn from_the_cursor_the_count_in_is_a_hidden_handle() {
+    let (_e, mut c, mut p, audio, rate) = rec_setup("rm-cursor");
+    set_click(&mut c, &mut p, |k| {
+        k.count_in = 1;
+        k.pre_roll = true;
+    });
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Locate { beat: 8.0 },
+    });
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Record,
+    });
+    until(&mut c, 10.0, || {}, |s| s.counting_in);
+    until(
+        &mut c,
+        10.0,
+        || {},
+        |s| s.recording && !s.counting_in && s.beat > 9.0,
+    );
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Stop,
+    });
+    let op = c.applied();
+    let clip = rec_clip(&op).expect("a clip");
+    follow(&mut p, &op);
+    assert!((clip.start - 8.0).abs() < 1e-3, "{}", clip.start);
+    let ClipData::Audio { takes, frames, .. } = &clip.data else {
+        panic!("audio")
+    };
+    // One bar of 4/4 at 120 BPM is 2 s of handle.
+    let bar = 2 * rate as u64;
+    assert!(
+        takes[0].src + 2400 >= bar && takes[0].src <= bar + 2400,
+        "handle {} vs {bar}",
+        takes[0].src
+    );
+    assert!(*frames > (rate / 2) as u64);
+    // The left edge drags out over the handle: to beat 6 (a second
+    // earlier), and to beat 4 (the whole count-in).
+    let tm = nirudaw::tempo::TempoMap::new(&p.time, rate);
+    for (to, src) in [(6.0, takes[0].src - rate as u64), (4.0, takes[0].src - bar)] {
+        let wide = nirudaw::ui::record::trim_clip(&clip, true, to, &tm).expect("trimmed");
+        assert!((wide.start - to).abs() < 1e-3, "{}", wide.start);
+        let ClipData::Audio { takes: t2, .. } = &wide.data else {
+            panic!()
+        };
+        assert_eq!(t2[0].src, src, "to {to}");
+    }
+    assert_eq!(p.track(audio).unwrap().clips.len(), 1);
+    c.send(ToEngine::Bye { quit: true });
+}
+
+/// PUNCH RANGE (here a 1.4-style project: the range on, no mode stored)
+/// records the range with pre- and post-roll and stops by itself.
+/// REHEARSE plays the same pass and records nothing.
+#[test]
+fn a_punch_range_records_its_range_and_rehearse_records_nothing() {
+    let (e, mut c, mut p, audio, _rate) = rec_setup("rm-range");
+    set_click(&mut c, &mut p, |k| {
+        k.punch_pre = 1;
+        k.punch_post = 1;
+    });
+    let o = c.op(Op::SetPunch {
+        range: Range {
+            on: true,
+            start: 8.0,
+            end: 12.0,
+        },
+    });
+    follow(&mut p, &o);
+    assert_eq!(p.click.record_mode, None);
+    assert_eq!(nirudaw::recmode::mode(&p), nirudaw::recmode::RecMode::Range);
+    let media = |e: &Engine| -> usize {
+        std::fs::read_dir(e.root.join("home").join("REC").join("media"))
+            .map(|d| d.count())
+            .unwrap_or(0)
+    };
+    // REHEARSE first: it plays, never records, stops after the post-roll.
+    let before = media(&e);
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Rehearse,
+    });
+    until(&mut c, 10.0, || {}, |s| s.rehearsing && s.playing);
+    let st = c.status();
+    assert!(!st.recording, "the REC lamp stays off");
+    until(&mut c, 15.0, || {}, |s| !s.playing && !s.rehearsing);
+    let st = c.status();
+    assert!(st.beat >= 15.5 && st.beat < 17.5, "{}", st.beat);
+    assert_eq!(media(&e), before, "no file");
+    assert!(p.track(audio).unwrap().clips.is_empty());
+    // The punch itself.
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Locate { beat: 0.0 },
+    });
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Record,
+    });
+    until(&mut c, 10.0, || {}, |s| s.recording);
+    let op = c.applied();
+    let clip = rec_clip(&op).expect("a clip");
+    // The range, give or take half the punch crossfade either side.
+    assert!((clip.start - 8.0).abs() < 0.05, "{}", clip.start);
+    let tm = nirudaw::tempo::TempoMap::new(&p.time, _rate);
+    let end = clip_end(&clip, &tm);
+    assert!((end - 12.0).abs() < 0.05, "{end}");
+    let st = c.status();
+    assert!(!st.playing, "the post-roll stopped the transport");
+    c.send(ToEngine::Bye { quit: true });
+}
+
+/// PUNCH CLIP punches the selected clips' span (a new take on the clip)
+/// and AUTO REVIEW plays it back once from the pre-roll. Without a
+/// selection it says so and records nothing.
+#[test]
+fn punch_clip_takes_the_selected_clip_and_auto_review_plays_it() {
+    let (_e, mut c, mut p, audio, rate) = rec_setup("rm-clip");
+    set_click(&mut c, &mut p, |k| {
+        k.count_in = 0;
+        k.punch_pre = 1;
+        k.punch_post = 1;
+    });
+    // A clip to punch: about one bar recorded at bar 3.
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Locate { beat: 8.0 },
+    });
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Record,
+    });
+    until(&mut c, 10.0, || {}, |s| s.recording && s.beat > 12.2);
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Stop,
+    });
+    let op = c.applied();
+    follow(&mut p, &op);
+    let first = p.track(audio).unwrap().clips[0].clone();
+    // PUNCH CLIP with no selection: a message, nothing starts.
+    set_click(&mut c, &mut p, |k| {
+        k.record_mode = Some(2);
+        k.auto_review = true;
+    });
+    c.send(ToEngine::ClipSelection { clips: vec![] });
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Record,
+    });
+    let text = c.wait(5.0, |m| match m {
+        FromEngine::Message { text, .. } => Some(text.clone()),
+        _ => None,
+    });
+    assert!(text.contains("PUNCH CLIP"), "{text}");
+    assert!(!c.status().recording);
+    // With the clip selected.
+    c.send(ToEngine::ClipSelection {
+        clips: vec![first.id],
+    });
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Locate { beat: 0.0 },
+    });
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Record,
+    });
+    until(&mut c, 10.0, || {}, |s| s.recording);
+    let op = c.applied();
+    let clip = rec_clip(&op).expect("the clip");
+    assert_eq!(clip.id, first.id, "a take on the selected clip");
+    assert_eq!(clip.takes(), 2);
+    follow(&mut p, &op);
+    // AUTO REVIEW: the transport plays again from the pre-roll and
+    // stops at the post-roll.
+    until(&mut c, 5.0, || {}, |s| s.reviewing && s.playing);
+    let st = c.status();
+    assert!(!st.recording);
+    let tm = nirudaw::tempo::TempoMap::new(&p.time, rate);
+    let stop = clip_end(&first, &tm) + 4.0;
+    until(&mut c, 15.0, || {}, |s| !s.playing);
+    let st = c.status();
+    assert!((st.beat - stop).abs() < 1.0, "{} vs {stop}", st.beat);
+    assert!(!st.reviewing);
+    c.send(ToEngine::Bye { quit: true });
+}
