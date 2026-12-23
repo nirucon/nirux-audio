@@ -16,3 +16,7 @@ mod tests;
 
 #[cfg(test)]
 mod punch_tests;
+
+// 1.5.0 groove
+#[cfg(test)]
+mod groove_tests;

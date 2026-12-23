@@ -358,6 +358,8 @@ pub fn rows_across(
     let tools: Vec<Row<ClipAct>> = [
         Tool::Strip,
         Tool::Slice,
+        Tool::Quantize,
+        Tool::Beats,
         Tool::Breaths,
         Tool::Ride,
         Tool::Tempo,
