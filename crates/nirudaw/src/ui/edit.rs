@@ -422,6 +422,8 @@ pub struct EditView {
     pub(super) kit: bool,
     /// Drum mode: rows scrolled down.
     pub(super) drum_scroll: f32,
+    /// Drum rows by default: (clip, it had hits when it was first shown).
+    pub(super) drum_auto: Option<(u32, bool)>,
     /// Drum mode: the clips a gesture changes (track, clip; id 0: new).
     pub(super) drum_work: Vec<(u32, Clip)>,
     pub(super) drum_pending: Option<super::drum::DrumPending>,
@@ -476,6 +478,7 @@ impl EditView {
             step_clip: None,
             kit: false,
             drum_scroll: 0.0,
+            drum_auto: None,
             drum_work: Vec::new(),
             drum_pending: None,
             drum_rename: None,
@@ -562,6 +565,12 @@ impl EditView {
         let n = self.take(ctx).map(|t| t.notes.len()).unwrap_or(0);
         self.sel.retain(|&i| i < n);
         self.clamp_rows();
+        // The drum grid starts at the clip: no empty column before it.
+        if self.geo.hits {
+            if let Some(c) = self.clip(ctx) {
+                self.scroll_b = self.scroll_b.max(c.start);
+            }
+        }
     }
 
     /// Zoom so the whole clip shows, rows around its notes.
@@ -570,8 +579,10 @@ impl EditView {
         let end = clip_end(c, ctx.tm);
         let len = (end - c.start).max(1.0);
         let margin = len * 0.04;
-        self.scroll_b = (c.start - margin).max(0.0);
-        self.ppb = ((roll.w as f64 / (len + 2.0 * margin)) as f32).clamp(2.0, 400.0);
+        // The drum grid starts at the clip (the margin goes to the end).
+        let before = if self.geo.hits { 0.0 } else { margin };
+        self.scroll_b = (c.start - before).max(0.0);
+        self.ppb = ((roll.w as f64 / (len + before + margin)) as f32).clamp(2.0, 400.0);
         if let Some(t) = c.midi() {
             let (lo, hi) = t
                 .notes
@@ -1434,8 +1445,14 @@ impl View for EditView {
             let roll = self.geo.roll;
             let x = self.x_of(beat);
             if x > roll.right() - 8.0 || x < roll.x {
-                // Turn the page: the playhead starts near the left edge.
+                // Turn the page: the playhead starts near the left edge
+                // (not before the clip when it is inside it).
                 self.scroll_b = beat - (roll.w * 0.05 / self.ppb) as f64;
+                if let Some(c) = self.clip(ctx) {
+                    if beat >= c.start {
+                        self.scroll_b = self.scroll_b.max(c.start.min(beat));
+                    }
+                }
                 self.want_draw = true;
                 return Vec::new();
             }
@@ -2538,6 +2555,11 @@ impl EditView {
                 out.push(Action::Say(format!("Grid {}", grid_name(g))));
                 return true;
             }
+        }
+        // A single letter with Shift is another key (Shift+Q here; Shift+E,
+        // Shift+R, Shift+C and Shift+F are the app's): never the plain one.
+        if k.shift && ch.is_some_and(|c| c.is_ascii_alphabetic() && c != 'q') {
+            return false;
         }
         match ch {
             Some('q') if k.shift => {

@@ -442,9 +442,15 @@ NIRUPULSE, NIRUDRUMS and NIRUBEAT, and NIRUSAMPLE in Slice mode or with
 the trigger Drum. `Shift+D` (or HITS in the header) switches any track
 between notes and hits; the choice is saved with the track.
 
-- A row per drum: the kit's pad names, the slice numbers, or names you
-  give (double-click a row name, Enter keeps it, an empty name gives the
-  default back). USED ROWS shows only the rows with hits.
+- A row per drum: the kit's pad names, the slice numbers, a NIRUSAMPLE
+  drum's sample name (with the semitones from its root on other keys,
+  "SNAR -4"), or names you give (double-click a row name, Enter keeps it,
+  an empty name gives the default back). USED ROWS shows only the rows
+  with hits. A one-sound drum (NIRUSAMPLE with one sample) whose clip
+  already has hits opens with USED ROWS on; an empty clip shows every row
+  and keeps them while you draw. Drum machines and slices always show the
+  whole kit until you choose. The grid starts at the clip's start (no
+  empty column before it).
 - Click an empty cell to draw a hit, click a hit to delete it, drag along
   a row to draw a run on the grid (right-drag deletes), `Alt+click` to
   accent a hit (velocity 127) or take the accent away. Diamonds are
@@ -730,6 +736,14 @@ songs of the setlist all still work.
 the average, so the warning comes early: from 70 % a large amber band on
 the stage (and CPU in the status line in every view), from 85 % red
 ("DROPOUTS NEAR"). It holds for four seconds so a single spike is seen.
+
+**CPU and xruns.** Hover the CPU lamp at the top right: a popover shows
+the DSP load and the heaviest block, the engine's and the UI's own CPU
+(% of one core), the three heaviest tracks, and the xruns with the time
+of the last one and its likely cause (DSP overload with the heaviest
+track, blocks too short, Bluetooth, or the system or device being late
+while the DSP had room). A click pins it with RESET XRUNS (count from
+zero again) and AUDIO SETTINGS; Escape or a click elsewhere closes it.
 
 **The big stage view** (`V` in Live) leaves out the tiles and buttons and
 shows only what you read from a distance: the part in huge letters, bar

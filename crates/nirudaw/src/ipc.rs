@@ -422,6 +422,12 @@ pub enum ToEngine {
     HeatCompare {
         on: bool,
     },
+    /// Count xruns from zero again (and forget the last one).
+    ResetXruns,
+    /// The CPU popover shows: send the CPU details twice a second.
+    PerfDetail {
+        on: bool,
+    },
     /// End a hearing note held with the mouse (`Note` with a long `ms`):
     /// now, but never before `min_ms` after it started.
     NoteRelease {
@@ -703,6 +709,18 @@ pub struct Status {
     /// stopped) or "FOLLOWING 98.0".
     #[serde(default)]
     pub clock_in: String,
+    /// The engine process's CPU (% of one core, over about a second).
+    #[serde(default)]
+    pub engine_cpu: f32,
+    /// The heaviest tracks: (track id, % of one core), heaviest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub heavy: Vec<(u32, f32)>,
+    /// When the last xrun was seen (Unix seconds; 0: none since reset).
+    #[serde(default)]
+    pub xrun_at: f64,
+    /// The likely cause of the last xrun, in words ("" when none).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub xrun_cause: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -159,6 +159,9 @@ pub struct Status {
     /// The heaviest single block's DSP load since it was last read: the
     /// stage's early warning (the average lags behind).
     pub load_peak: AF,
+    /// Per track (meter index): nanoseconds spent on it since the engine
+    /// last read it (the CPU popover's heaviest track, an xrun's cause).
+    pub track_ns: Vec<AtomicU64>,
     /// The device outputs are faded fully down (`Cmd::OutGain` 0).
     pub out_silent: AtomicBool,
     /// MIDI clock in: [`FOLLOW_OFF`], [`FOLLOW_NONE`] (no clock),
@@ -196,6 +199,7 @@ impl Status {
             midi_in: AtomicU64::new(0),
             rec_dropped: AtomicU64::new(0),
             load_peak: AF::default(),
+            track_ns: (0..MAX_TRACKS).map(|_| AtomicU64::new(0)).collect(),
             out_silent: AtomicBool::new(false),
             follow: AtomicU32::new(FOLLOW_OFF),
             follow_bpm: AF::default(),
@@ -1433,7 +1437,15 @@ impl Rt {
             master_lanes,
             ..
         } = &mut *prog;
+        // Time per track, from one track's start to the next one's (so
+        // an early `continue` still counts): two clock reads per track.
+        let mut timed: (usize, u64) = (usize::MAX, 0);
         for t in tracks.iter() {
+            let now = mono_ns();
+            if let Some(a) = self.status.track_ns.get(timed.0) {
+                a.fetch_add(now.saturating_sub(timed.1), Ordering::Relaxed);
+            }
+            timed = (t.meter.min(MAX_TRACKS - 1), now);
             let Some(trt) = self.tracks.get_mut(t.rt).and_then(|x| x.as_deref_mut()) else {
                 continue;
             };
@@ -1777,6 +1789,9 @@ impl Rt {
                     }
                 }
             }
+        }
+        if let Some(a) = self.status.track_ns.get(timed.0) {
+            a.fetch_add(mono_ns().saturating_sub(timed.1), Ordering::Relaxed);
         }
         // The master.
         let [mlb, mrb] = master;

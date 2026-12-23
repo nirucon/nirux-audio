@@ -287,10 +287,7 @@ impl EditView {
                 false,
             ),
             Hw::Hits => ("HITS".into(), self.geo.hits),
-            Hw::Used => (
-                "USED ROWS".into(),
-                self.track(ctx).is_some_and(|t| t.drum.only_used),
-            ),
+            Hw::Used => ("USED ROWS".into(), self.drum_used_rows(ctx)),
             Hw::Kit => ("ALL DRUMS".into(), self.kit),
             Hw::Gen => ("GENERATE".into(), self.gstrip),
             Hw::GStyle => (self.gen.style.name().into(), false),
@@ -388,12 +385,27 @@ impl EditView {
                         1.0,
                     );
                     if hw == Hw::TakePrev {
-                        let t = format!("TAKE {}/{}", clip.take + 1, clip.takes());
+                        // Between the arrows, whatever room the header
+                        // left them: "TAKE n/m", else just "n/m".
+                        let next = g
+                            .items
+                            .iter()
+                            .find(|i| i.0 == Hw::TakeNext)
+                            .map(|i| i.1.x)
+                            .unwrap_or(r.right() + 56.0);
+                        let room = (next - r.right() - 4.0).max(10.0);
+                        let long = format!("TAKE {}/{}", clip.take + 1, clip.takes());
+                        let short = format!("{}/{}", clip.take + 1, clip.takes());
+                        let (s, t) = if c.text_width(Face::Sans, 10.5, &long, 0.0) <= room {
+                            (10.5, long)
+                        } else {
+                            fit_text(c, Face::Sans, 10.5, 8.0, room, &short)
+                        };
                         c.text(
                             Face::Sans,
-                            10.5,
-                            r.right() + 28.0,
-                            r.cy() - 6.5,
+                            s,
+                            (r.right() + next) / 2.0,
+                            r.cy() - s * 0.62,
                             Align::Center,
                             pal.accent,
                             1.0,
