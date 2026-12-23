@@ -662,6 +662,23 @@ pub struct Part {
     pub color: u8,
 }
 
+/// A song of a tape-reel session (docs/NIRUDAW.md, "Songs"): a region of
+/// the project with its own name, key and (through the tempo map at its
+/// start) tempo and meter. Every song shares the tracks, plugins and
+/// mixer; EXPORT ALBUM writes one file per song, Live jumps between them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Song {
+    pub id: u32,
+    pub name: String,
+    pub start: f64,
+    pub end: f64,
+    /// The key as text ("D minor"; empty: none given).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key: String,
+    #[serde(default)]
+    pub color: u8,
+}
+
 /// Part morphing: how a part is reached (a glide over some bars) and
 /// the mixer and plugin values it plays with (a snapshot).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -844,6 +861,9 @@ pub struct Project {
     pub master: Master,
     #[serde(default)]
     pub parts: Vec<Part>,
+    /// The songs of a tape-reel session (none: the project is one song).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub songs: Vec<Song>,
     /// Part morphing (by part id): snapshots and glide lengths.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scenes: Vec<PartScene>,
@@ -878,6 +898,7 @@ impl Project {
             tracks: Vec::new(),
             master: Master::default(),
             parts: Vec::new(),
+            songs: Vec::new(),
             scenes: Vec::new(),
             markers: Vec::new(),
             looping: Range {
@@ -974,7 +995,17 @@ impl Project {
         for p in &self.parts {
             end = end.max(p.end);
         }
+        for s in &self.songs {
+            end = end.max(s.end);
+        }
         end
+    }
+
+    /// The song (index) at `beat`.
+    pub fn song_at(&self, beat: f64) -> Option<usize> {
+        self.songs
+            .iter()
+            .position(|s| beat >= s.start - 1e-9 && beat < s.end - 1e-9)
     }
 
     /// Make every id unique and `next_id` above them all (after a load).
@@ -994,6 +1025,9 @@ impl Project {
         }
         for p in &self.parts {
             max = max.max(p.id);
+        }
+        for s in &self.songs {
+            max = max.max(s.id);
         }
         for m in &self.markers {
             max = max.max(m.id);

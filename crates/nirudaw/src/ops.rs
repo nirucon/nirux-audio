@@ -191,6 +191,11 @@ pub enum Op {
     SetMarkers {
         markers: Vec<Marker>,
     },
+    /// The songs of a tape-reel session (ids 0 get new ones), in time
+    /// order.
+    SetSongs {
+        songs: Vec<Song>,
+    },
     SetLoop {
         range: Range,
     },
@@ -310,6 +315,7 @@ impl Op {
             Op::SetParts { .. } => "Parts".into(),
             Op::SetPartScene { .. } => "Part morph".into(),
             Op::SetMarkers { .. } => "Markers".into(),
+            Op::SetSongs { .. } => "Songs".into(),
             Op::SetLoop { .. } => "Loop".into(),
             Op::SetPunch { .. } => "Punch".into(),
             Op::SetClick { .. } => "Click".into(),
@@ -1018,6 +1024,21 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
             }
             parts.sort_by(|a, b| a.start.total_cmp(&b.start));
             p.parts = parts;
+        }
+        Op::SetSongs { songs } => {
+            let mut songs = songs.clone();
+            for song in songs.iter_mut() {
+                if song.id == 0 {
+                    song.id = p.new_id();
+                }
+                if song.end < song.start {
+                    std::mem::swap(&mut song.start, &mut song.end);
+                }
+                song.start = song.start.max(0.0);
+            }
+            songs.retain(|s| s.end - s.start > 1e-9);
+            songs.sort_by(|a, b| a.start.total_cmp(&b.start));
+            p.songs = songs;
         }
         Op::SetMarkers { markers } => {
             let mut markers = markers.clone();

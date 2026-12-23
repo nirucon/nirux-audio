@@ -154,6 +154,7 @@ pub fn export_report(
     let tags = |title: String| crate::mp3::Tags {
         title,
         artist: artist.clone(),
+        ..Default::default()
     };
     let mix_copy = offline_copy(p);
     let mut report = Report::default();
@@ -253,9 +254,77 @@ pub fn export_report(
                 report.files.push(path);
             }
         }
+        ExportWhat::Album => album(p, dir, spec, &out, ext, &mut report, progress)?,
     }
     progress(1.0);
     Ok(report)
+}
+
+/// EXPORT ALBUM: every song of the project (`model::Song`) as its own
+/// file in `<out>/<Project>-album-<stamp>/`, "01 Song.ext", the song's
+/// range with its own tail (the next song's clips are left out of the
+/// render, `songs::alone`), each normalized to the target on its own,
+/// MP3s tagged with the album (the project), title and track number, and
+/// `spec.gap` seconds of silence after each song but the last.
+fn album(
+    p: &Project,
+    dir: &Path,
+    spec: &ExportSpec,
+    out: &Path,
+    ext: &str,
+    report: &mut Report,
+    progress: &mut dyn FnMut(f32),
+) -> Result<(), String> {
+    let songs = crate::songs::album(p);
+    if songs.is_empty() {
+        return Err("Nothing to export: the project has no songs (the SONGS row in Record)".into());
+    }
+    let tm = TempoMap::new(&p.time, p.sample_rate);
+    let folder = out.join(format!("{}-album-{}", safe_name(&p.name), stamp()));
+    std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let n = songs.len();
+    let gap = (spec.gap.clamp(0.0, 30.0) as f64 * p.sample_rate as f64) as usize;
+    let mut peak = f32::MIN;
+    let mut first_norm: Option<Normalized> = None;
+    for (k, (num, stem, a, b)) in songs.iter().enumerate() {
+        let from = tm.beat_to_sample(*a).round() as i64;
+        let frames = (tm.beat_to_sample(*b).round() as i64 - from).max(0) as usize;
+        let copy = offline_copy(&crate::songs::alone(p, *b));
+        let (mut l, mut r) = render(&copy, dir, None, from, frames, spec.tail, &mut |f| {
+            progress((k as f32 + f) / n as f32 * 0.97)
+        });
+        if let Some(target) = spec.normalize {
+            let (g, nn) = normalize_gain(&l, &r, p.sample_rate, target);
+            apply_gain(&mut l, &mut r, g);
+            let res = finish_norm(nn, g, &[(&l, &r)], p.sample_rate);
+            peak = peak.max(res.true_peak);
+            if first_norm.is_none() {
+                first_norm = Some(res);
+            }
+        }
+        if k + 1 < n && gap > 0 {
+            l.resize(l.len() + gap, 0.0);
+            r.resize(r.len() + gap, 0.0);
+        }
+        let title = p.songs[k].name.clone();
+        let tags = crate::mp3::Tags {
+            title,
+            artist: spec.artist.clone().unwrap_or_default(),
+            album: p.name.clone(),
+            track: format!("{num}/{n}"),
+        };
+        let path = folder.join(format!("{stem}.{ext}"));
+        write_file(&path, spec.format, p.sample_rate, &l, &r, &tags)?;
+        if report.files.is_empty() {
+            report.seconds = l.len() as f64 / p.sample_rate as f64;
+        }
+        report.files.push(path);
+    }
+    if let Some(mut nn) = first_norm {
+        nn.true_peak = peak;
+        report.normalized = Some(nn);
+    }
+    Ok(())
 }
 
 /// Render track `id` alone for a render in place or a freeze: its clips
@@ -856,6 +925,7 @@ pub(crate) mod tests {
             tail: true,
             dir: None,
             artist: None,
+            gap: 0.0,
         }
     }
 
@@ -959,6 +1029,80 @@ pub(crate) mod tests {
         // The room stem has no tone: nothing sends the tone there.
         let room_peak = room.iter().fold(0.0f32, |m, v| m.max(v.abs()));
         assert!(room_peak > 1e-3);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn an_album_is_one_file_per_song_with_its_own_tail() {
+        let d = tmp("album");
+        let mut p = small_project(&d);
+        // A second song 4 s later: the tone again.
+        let tone = id_of(&p, "TONE");
+        let mut c = (*p.track(tone).unwrap().clips[0]).clone();
+        c.id = 0;
+        c.start = 8.0;
+        op(
+            &mut p,
+            Op::AddClip {
+                track: tone,
+                clip: c,
+            },
+        );
+        let mut s = spec(ExportWhat::Album, ExportFormat::Wav32f);
+        assert!(export(&p, &d, &s, &mut |_| {}).is_err(), "no songs yet");
+        op(
+            &mut p,
+            Op::SetSongs {
+                songs: vec![
+                    Song {
+                        name: "First Light".into(),
+                        start: 0.0,
+                        end: 2.0,
+                        ..Default::default()
+                    },
+                    Song {
+                        name: "Second/Song".into(),
+                        start: 8.0,
+                        end: 10.0,
+                        ..Default::default()
+                    },
+                ],
+            },
+        );
+        s.tail = false;
+        s.gap = 1.0;
+        let files = export(&p, &d, &s, &mut |_| {}).unwrap();
+        let names: Vec<String> = files
+            .iter()
+            .map(|f| f.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["01 First Light.wav", "02 Second Song.wav"]);
+        assert!(files[0]
+            .parent()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("Small_test_1-album-"));
+        // 2 beats at 120 BPM, then the 1 s gap (not after the last).
+        let a = read(&files[0]).0;
+        let b = read(&files[1]).0;
+        assert_eq!(a.len(), 48000 + 48000);
+        assert_eq!(b.len(), 48000);
+        assert!(a[48000..].iter().all(|v| *v == 0.0));
+        assert!(
+            b[..100].iter().any(|v| v.abs() > 0.01),
+            "the second song's tone"
+        );
+        // With the tail: the first song rings out, but never reaches the
+        // second song's tone 4 s later.
+        s.tail = true;
+        s.gap = 0.0;
+        let files = export(&p, &d, &s, &mut |_| {}).unwrap();
+        let a = read(&files[0]).0;
+        assert!(a.len() > 48000, "{}", a.len());
+        let late = a.iter().skip(4 * 48000).fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(late < 0.05, "{late}");
         let _ = std::fs::remove_dir_all(d);
     }
 

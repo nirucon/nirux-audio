@@ -87,6 +87,15 @@ pub enum SetlistCmd {
     },
     Next,
     Prev,
+    /// Add every song of the project in `dir` (`model::Song`), one entry
+    /// each.
+    AddSongs {
+        dir: PathBuf,
+    },
+    /// Jump to song `index` of the open project (instant).
+    Song {
+        index: usize,
+    },
 }
 
 /// One song of the setlist.
@@ -118,6 +127,9 @@ pub enum ExportWhat {
     /// The loop range (or the selected part, given as `range`).
     Region,
     Stems,
+    /// One file per song of the project (`model::Song`), numbered and
+    /// tagged as an album (docs/NIRUDAW.md, "Songs").
+    Album,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,6 +170,13 @@ pub struct ExportSpec {
     /// settings.json; given, it is remembered).
     #[serde(default)]
     pub artist: Option<String>,
+    /// EXPORT ALBUM: seconds of silence after each song but the last.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub gap: f32,
+}
+
+fn is_zero(x: &f32) -> bool {
+    *x == 0.0
 }
 
 fn yes() -> bool {

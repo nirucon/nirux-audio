@@ -20,6 +20,7 @@ pub mod project;
 pub mod rpp;
 pub mod scales;
 pub mod setlist;
+pub mod songs;
 pub mod templates;
 pub mod tempo;
 pub mod ui;

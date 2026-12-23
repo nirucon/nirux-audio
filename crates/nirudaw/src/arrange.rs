@@ -174,6 +174,14 @@ pub fn insert_time(p: &mut Project, at: f64, len: f64) {
             part.end += len;
         }
     }
+    for song in p.songs.iter_mut() {
+        if song.start >= at - EPS {
+            song.start += len;
+            song.end += len;
+        } else if song.end > at + EPS {
+            song.end += len;
+        }
+    }
     for r in [&mut p.looping, &mut p.punch] {
         if r.start >= at - EPS && r.end > r.start {
             r.start += len;
@@ -263,6 +271,11 @@ pub fn delete_time(p: &mut Project, start: f64, end: f64) {
         part.end = map_delete(part.end, start, end);
     }
     p.parts.retain(|q| q.end > q.start + EPS);
+    for song in p.songs.iter_mut() {
+        song.start = map_delete(song.start, start, end);
+        song.end = map_delete(song.end, start, end);
+    }
+    p.songs.retain(|q| q.end > q.start + EPS);
     for r in [&mut p.looping, &mut p.punch] {
         let (a, b) = (
             map_delete(r.start, start, end),

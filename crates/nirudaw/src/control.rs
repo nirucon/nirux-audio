@@ -1949,10 +1949,18 @@ impl Engine {
             .setlist
             .songs
             .iter()
-            .map(|d| SongInfo {
-                name: crate::setlist::song_name(d),
-                dir: d.clone(),
-                missing: !d.join("project.json").exists() && !d.join("autosave.json").exists(),
+            .enumerate()
+            .map(|(i, d)| {
+                let project = crate::setlist::song_name(d);
+                SongInfo {
+                    // A song inside a project: "SONG · PROJECT".
+                    name: match self.setlist.pick(i) {
+                        Some(song) => format!("{song} · {project}"),
+                        None => project,
+                    },
+                    dir: d.clone(),
+                    missing: !d.join("project.json").exists() && !d.join("autosave.json").exists(),
+                }
             })
             .collect();
         self.setlist_sent = None;
@@ -1962,7 +1970,7 @@ impl Engine {
         let at = |d: &Path| self.setlist.index_of(d);
         SetlistInfo {
             songs: self.songs.clone(),
-            current: at(&self.dir),
+            current: self.setlist_current(),
             ready: self.ready.as_ref().and_then(|p| at(&p.dir)),
             loading: self.preload.as_ref().and_then(|l| at(&l.dir)),
         }
@@ -1978,7 +1986,10 @@ impl Engine {
     fn setlist_cmd(&mut self, client: u64, cmd: SetlistCmd) {
         let edit = matches!(
             cmd,
-            SetlistCmd::Add { .. } | SetlistCmd::Remove { .. } | SetlistCmd::Move { .. }
+            SetlistCmd::Add { .. }
+                | SetlistCmd::AddSongs { .. }
+                | SetlistCmd::Remove { .. }
+                | SetlistCmd::Move { .. }
         );
         if edit && self.show {
             return self.message(
@@ -1997,13 +2008,29 @@ impl Engine {
                 if !dir.join("project.json").exists() && !dir.join("autosave.json").exists() {
                     return self.message(&format!("{}: no project there", dir.display()), true);
                 }
-                self.setlist.songs.push(dir);
+                self.setlist.add(dir, None);
             }
-            SetlistCmd::Remove { index } => {
-                if index < self.setlist.songs.len() {
-                    self.setlist.songs.remove(index);
+            SetlistCmd::AddSongs { dir } => {
+                let songs: Vec<String> = if dir == self.dir {
+                    self.project.songs.iter().map(|s| s.name.clone()).collect()
+                } else {
+                    match crate::setlist::load_newest(&dir) {
+                        Ok(p) => p.songs.iter().map(|s| s.name.clone()).collect(),
+                        Err(e) => return self.message(&format!("{}: {e}", dir.display()), true),
+                    }
+                };
+                if songs.is_empty() {
+                    return self.message(
+                        "That project has no songs (the SONGS row in Record); ADD THIS PROJECT adds it whole",
+                        false,
+                    );
+                }
+                for name in songs {
+                    self.setlist.add(dir.clone(), Some(name));
                 }
             }
+            SetlistCmd::Remove { index } => self.setlist.remove(index),
+            SetlistCmd::Song { index } => return self.jump_song(index),
             SetlistCmd::Move { from, to } => self.setlist.move_song(from, to),
             SetlistCmd::Go { index } => return self.go_song(index),
             SetlistCmd::Next => return self.setlist_step(1),
@@ -2016,10 +2043,38 @@ impl Engine {
     /// list, the first.
     fn setlist_step(&mut self, d: i64) {
         let n = self.setlist.songs.len() as i64;
+        if n == 0 && !self.project.songs.is_empty() {
+            // No setlist: the songs of this project.
+            let cur = self.project.song_at(self.beat_now() + 1e-6);
+            let to = match cur {
+                Some(i) => i as i64 + d,
+                None if d > 0 => {
+                    let b = self.beat_now();
+                    self.project
+                        .songs
+                        .iter()
+                        .position(|s| s.start > b)
+                        .map(|i| i as i64)
+                        .unwrap_or(self.project.songs.len() as i64)
+                }
+                None => self.project.songs.len() as i64 - 1,
+            };
+            if to < 0 || to >= self.project.songs.len() as i64 {
+                return self.message(
+                    if to < 0 {
+                        "The first song of the project"
+                    } else {
+                        "The last song of the project"
+                    },
+                    false,
+                );
+            }
+            return self.jump_song(to as usize);
+        }
         if n == 0 {
             return self.message("The setlist is empty (S in Live adds songs)", false);
         }
-        let to = match self.setlist.index_of(&self.dir) {
+        let to = match self.setlist_current() {
             Some(i) => i as i64 + d,
             None => 0,
         };
@@ -2041,6 +2096,17 @@ impl Engine {
     fn go_song(&mut self, index: usize) {
         if index >= self.setlist.songs.len() {
             return;
+        }
+        // A song of the project that is open: a jump, no load.
+        if self.setlist.songs[index] == self.dir && self.switching.is_none() {
+            if let Some(name) = self.setlist.pick(index).map(str::to_string) {
+                match self.song_index(&name) {
+                    Some(i) => return self.jump_song(i),
+                    None => {
+                        return self.message(&format!("Setlist: no song \"{name}\" here"), true)
+                    }
+                }
+            }
         }
         if self.switching.is_none() {
             let frames = (self.host.rate * 0.03) as u32;
@@ -2088,7 +2154,7 @@ impl Engine {
         }
         // Make the next song ready while Live is on.
         if self.controllers.live && self.preload.is_none() && self.switching.is_none() {
-            let want = match self.setlist.index_of(&self.dir) {
+            let want = match self.setlist_current() {
                 Some(i) => self.setlist.songs.get(i + 1).cloned(),
                 None => self.setlist.songs.first().cloned(),
             };
@@ -2137,6 +2203,14 @@ impl Engine {
             Ok(p) => self.set_project(p, dir),
             Err(e) => self.message(&format!("Setlist: {e}"), true),
         }
+        // A song inside the project: start where it starts.
+        if let Some(name) = self.setlist.pick(index).map(str::to_string) {
+            if let Some(i) = self.song_index(&name) {
+                let b = self.project.songs[i].start;
+                let s = self.tempo().beat_to_sample(b);
+                self.locate(s);
+            }
+        }
         // Back up over 10 ms once the new song's program is in.
         let frames = (rate * 0.01) as u32;
         self.host.send(Cmd::OutGain { gain: 1.0, frames });
@@ -2161,6 +2235,41 @@ impl Engine {
             ),
             false,
         );
+    }
+
+    // ------------------------------------------------------------ songs
+
+    /// The setlist entry playing now: the open project's entry for the
+    /// song under the play position (`Setlist::entry_of`).
+    fn setlist_current(&self) -> Option<usize> {
+        let song = self
+            .project
+            .song_at(self.beat_now() + 1e-6)
+            .map(|i| self.project.songs[i].name.as_str());
+        self.setlist.entry_of(&self.dir, song)
+    }
+
+    /// The project's song called `name` (case aside).
+    fn song_index(&self, name: &str) -> Option<usize> {
+        self.project
+            .songs
+            .iter()
+            .position(|s| s.name.trim().eq_ignore_ascii_case(name.trim()))
+    }
+
+    /// Jump to the project's song `i` (instant: the same project goes on
+    /// playing from the song's start).
+    fn jump_song(&mut self, i: usize) {
+        let Some(s) = self.project.songs.get(i) else {
+            return;
+        };
+        let (start, name) = (s.start, s.name.clone());
+        let n = self.project.songs.len();
+        let at = self.tempo().beat_to_sample(start);
+        self.locate(at);
+        let pos = self.pos();
+        self.notify(Notice::Transport(TransportCmd::Locate { beat: start }, pos));
+        self.message(&format!("Song {} of {n}: {name}", i + 1), false);
     }
 
     // ------------------------------------------------------------ moments
