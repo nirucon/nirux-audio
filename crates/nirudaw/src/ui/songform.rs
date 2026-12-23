@@ -16,6 +16,9 @@ pub(super) struct PartsUi {
     pub sel: Option<u32>,
     /// The part copied (Ctrl+C): Ctrl+V puts its section in again.
     pub clip: Option<u32>,
+    /// The copied part was cut (Ctrl+X, 1.4): Ctrl+V moves its section to
+    /// the play position instead of copying it (nothing goes until then).
+    pub cut: bool,
     /// The FORM row hidden (right-click the song overview).
     pub form_off: bool,
 }
@@ -385,6 +388,7 @@ impl RecordView {
             return;
         };
         self.parts_ui.clip = Some(id);
+        self.parts_ui.cut = false;
         crate::ui::clipmenu::set_clipboard(Vec::new());
         out.push(Action::Say(format!(
             "{} copied with every track: Ctrl+V puts it in at the play position, Ctrl+Shift+V over what is there",
@@ -446,9 +450,29 @@ impl RecordView {
     pub(super) fn part_key(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
         let ch = k.ch().map(|c| c.to_ascii_lowercase());
         if k.ctrl && !k.alt && ch == Some('v') && crate::ui::clipmenu::clipboard().is_empty() {
-            if let Some(c) = self.copied(ctx) {
+            if let Some(c) = self.copied(ctx).cloned() {
                 let to = Self::paste_at(ctx);
                 let n = ctx.tm.bar_of(to).0 + 1;
+                if self.parts_ui.cut {
+                    // A cut part moves: its section goes to the bar, the gap
+                    // it leaves closes (one undo step).
+                    if to > c.start - 1e-6 && to < c.end + 1e-6 {
+                        out.push(Action::Say(format!(
+                            "Move the play position outside {} to put it there",
+                            c.name
+                        )));
+                        return true;
+                    }
+                    self.parts_ui.clip = None;
+                    self.parts_ui.cut = false;
+                    out.push(Action::Say(format!("{} moved to bar {n}", c.name)));
+                    out.push(Action::Op(Op::MoveTime {
+                        start: c.start,
+                        end: c.end,
+                        to,
+                    }));
+                    return true;
+                }
                 out.push(Action::Say(format!(
                     "{} {} at bar {n}",
                     c.name,
@@ -479,6 +503,11 @@ impl RecordView {
         match (k.key, ch) {
             (Some(Key::Escape), _) => {
                 self.parts_ui.sel = None;
+                if self.parts_ui.cut {
+                    self.parts_ui.cut = false;
+                    self.parts_ui.clip = None;
+                    out.push(Action::Say(format!("{} stays where it is", p.name)));
+                }
                 out.push(Action::Redraw);
             }
             (Some(Key::Delete), _) | (Some(Key::Backspace), _) if !k.ctrl && !k.alt => {
@@ -490,6 +519,15 @@ impl RecordView {
                 }));
             }
             (_, Some('c')) if k.ctrl && !k.alt && !k.shift => self.part_copy(p.id, ctx, out),
+            (_, Some('x')) if k.ctrl && !k.alt && !k.shift => {
+                self.part_copy(p.id, ctx, out);
+                self.parts_ui.cut = true;
+                out.retain(|a| !matches!(a, Action::Say(_)));
+                out.push(Action::Say(format!(
+                    "{} cut: Ctrl+V moves it to the play position (Escape keeps it where it is)",
+                    p.name
+                )));
+            }
             (_, Some('d')) if k.ctrl && !k.alt && !k.shift => {
                 out.push(Action::Op(Op::CopyTime {
                     start: p.start,
@@ -667,6 +705,24 @@ mod tests {
         let row = g.rows[0];
         let _ = gesture(&mut v, &ctx, &[(g.body.right() - 20.0, row.y + 4.0)], false);
         assert_eq!(v.parts_ui.sel, None);
+        // Ctrl+X on a part: nothing goes yet; Ctrl+V moves the section to
+        // the play position's bar (0 here) in one step.
+        v.parts_ui.sel = Some(parts[2].id);
+        let mut out = Vec::new();
+        assert!(v.key(&key("x", true, false), &ctx, &mut out));
+        assert!(ops(&out).is_empty());
+        assert!(v.parts_ui.cut);
+        let mut out = Vec::new();
+        assert!(v.key(&key("v", true, false), &ctx, &mut out));
+        assert_eq!(
+            ops(&out),
+            vec![Op::MoveTime {
+                start: parts[2].start,
+                end: parts[2].end,
+                to: 0.0
+            }]
+        );
+        assert!(!v.parts_ui.cut && v.parts_ui.clip.is_none());
         // The part menu has the new rows, the paste rows with a copied part.
         let items = v.part_menu(&parts[0], &ctx);
         let names: Vec<&str> = items.iter().map(|i| i.0.as_str()).collect();

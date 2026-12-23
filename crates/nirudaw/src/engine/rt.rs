@@ -611,6 +611,9 @@ pub struct Rt {
     rec: Option<Box<RecordSet>>,
     rec_looping: bool,
     rec_started: bool,
+    /// Turns of the loop since play started (0 in every export): the
+    /// pass a note's chance is decided for.
+    pass: u32,
     live_rec: Option<Box<RecordSet>>,
     live_mode: bool,
     live_next: i64,
@@ -776,6 +779,7 @@ impl Rt {
             rec: None,
             rec_looping: false,
             rec_started: false,
+            pass: 0,
             live_rec: None,
             live_mode: false,
             live_next: -1,
@@ -918,6 +922,7 @@ impl Rt {
                 Cmd::Play => {
                     if !self.playing {
                         self.playing = true;
+                        self.pass = 0;
                         self.flush_notes();
                     }
                 }
@@ -937,6 +942,7 @@ impl Rt {
                     self.rec = Some(r);
                     self.rec_looping = looping;
                     self.rec_started = false;
+                    self.pass = 0;
                     self.playing = true;
                     self.status.recording.store(true, Ordering::Relaxed);
                 }
@@ -1603,6 +1609,7 @@ impl Rt {
             status: &self.status,
             input_track: self.input_track,
             pos,
+            pass: self.pass,
             len,
             rolling,
             recording,
@@ -1890,6 +1897,7 @@ impl Rt {
             if let Some((s, e)) = prog.looping.filter(|_| !self.live_mode) {
                 if pos < e && next >= e {
                     next = s;
+                    self.pass = self.pass.wrapping_add(1);
                     self.flush_notes();
                     if recording && self.rec_looping {
                         let f = self.rec.as_ref().map(|r| r.frames).unwrap_or(0);
@@ -1913,6 +1921,7 @@ impl Rt {
                 } else if let Some(q) = prog.parts.iter().find(|q| pos >= q.start && pos < q.end) {
                     if next >= q.end && q.hold {
                         next = q.start;
+                        self.pass = self.pass.wrapping_add(1);
                         self.flush_notes();
                     }
                 }
@@ -2154,6 +2163,8 @@ struct Ctx<'a> {
     status: &'a Status,
     input_track: u32,
     pos: i64,
+    /// The loop pass (chance of notes).
+    pass: u32,
     len: usize,
     rolling: bool,
     recording: bool,
@@ -2350,11 +2361,7 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
             chase(&t.midi, pos, &mut trt.held, notes);
         }
         if rolling {
-            let from = t.midi.partition_point(|e| e.0 < pos);
-            for &(s, d) in &t.midi[from..] {
-                if s >= pos + len as i64 {
-                    break;
-                }
+            let mut take = |s: i64, d: [u8; 3]| {
                 if let Some(n) = Note::from_midi((s - pos) as u32, d) {
                     match n.kind {
                         NoteKind::On { key, .. } => {
@@ -2368,6 +2375,23 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
                     if notes.len() < notes.capacity() {
                         notes.push(n);
                     }
+                }
+            };
+            let from = t.midi.partition_point(|e| e.0 < pos);
+            for &(s, d) in &t.midi[from..] {
+                if s >= pos + len as i64 {
+                    break;
+                }
+                take(s, d);
+            }
+            // Notes with a chance: decided for this pass of the loop.
+            let from = t.gated.partition_point(|e| e.0 < pos);
+            for &(s, d, g) in &t.gated[from..] {
+                if s >= pos + len as i64 {
+                    break;
+                }
+                if crate::model::chance_plays((g >> 24) as u8, g & 0xff_ffff, c.pass) {
+                    take(s, d);
                 }
             }
         }

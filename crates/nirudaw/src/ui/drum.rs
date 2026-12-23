@@ -502,7 +502,7 @@ impl EditView {
                     return false;
                 }
                 let chan = t.notes.first().map(|n| n.ch()).unwrap_or(0);
-                t.notes.push(Note(rel.max(0.0), grid, row.key, vel, chan));
+                t.notes.push(Note(rel.max(0.0), grid, row.key, vel, chan.into()));
                 t.sort();
                 true
             }
@@ -901,7 +901,19 @@ impl EditView {
                     (x, cy + half),
                     (x - half, cy),
                 ];
-                c.polygon(&pts, col, 1.0);
+                // A muted hit is an outline over a faint body; a hit with
+                // a chance below 100 % fades with it (1.4).
+                let alpha = if nt.muted() {
+                    0.2
+                } else {
+                    0.45 + 0.55 * nt.chance() as f32 / 100.0
+                };
+                c.polygon(&pts, col, alpha);
+                if nt.muted() {
+                    let mut ring = pts.to_vec();
+                    ring.push(pts[0]);
+                    c.polyline(&ring, col, 0.9, 1.0);
+                }
                 let sel = Some(row.track) == me && cl.id == shown.id && self.sel.contains(&k);
                 if nt.3 >= ACCENT_FROM || sel {
                     let ring = if sel { pal.accent } else { pal.text };

@@ -8,11 +8,14 @@ use std::sync::Arc;
 pub const FORMAT: &str = "nirudaw-project 1";
 
 /// A note: start (beats from the clip start), length (beats), key,
-/// velocity 1..127, channel 0..15. The channel byte also carries the
-/// note's mute flag (`NOTE_MUTED`, 1.4): a muted note is kept and drawn
-/// but never played or exported. Old projects (no flag) load unchanged.
+/// velocity 1..127, and the channel word. Its low 4 bits are the channel
+/// 0..15; the rest are flags added in 1.4: `NOTE_MUTED` (kept and drawn but
+/// never played or exported), the ratchet (bits 4-6: 1-8 hits inside the
+/// note) and the chance (bits 8-14: how many percent of the passes skip
+/// it; 0 = always plays). Old projects (a channel byte) load unchanged and
+/// a note without flags saves as before.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Note(pub f64, pub f64, pub u8, pub u8, #[serde(default)] pub u8);
+pub struct Note(pub f64, pub f64, pub u8, pub u8, #[serde(default)] pub u16);
 
 impl Note {
     pub fn start(&self) -> f64 {
@@ -30,9 +33,9 @@ impl Note {
     pub fn vel(&self) -> u8 {
         self.3
     }
-    /// The MIDI channel 0..15 (without the mute flag).
+    /// The MIDI channel 0..15 (without the flags).
     pub fn ch(&self) -> u8 {
-        self.4 & 15
+        (self.4 & 15) as u8
     }
     /// A muted note: drawn faint, not played.
     pub fn muted(&self) -> bool {
@@ -45,14 +48,72 @@ impl Note {
             self.4 &= !NOTE_MUTED;
         }
     }
-    /// Set the channel, keeping the mute flag.
+    /// Set the channel, keeping the flags.
     pub fn set_ch(&mut self, ch: u8) {
-        self.4 = (self.4 & NOTE_MUTED) | (ch & 15);
+        self.4 = (self.4 & !15) | u16::from(ch & 15);
+    }
+    /// How many hits the note plays inside its length (1 = a plain note).
+    pub fn ratchet(&self) -> u8 {
+        ((self.4 & NOTE_RATCHET) >> 4) as u8 + 1
+    }
+    pub fn set_ratchet(&mut self, hits: u8) {
+        let r = u16::from(hits.clamp(1, 8) - 1);
+        self.4 = (self.4 & !NOTE_RATCHET) | (r << 4);
+    }
+    /// The chance it plays on a pass, in percent (100 = always).
+    pub fn chance(&self) -> u8 {
+        100 - (((self.4 & NOTE_SKIP) >> 8) as u8).min(100)
+    }
+    pub fn set_chance(&mut self, pct: u8) {
+        let skip = u16::from(100 - pct.min(100));
+        self.4 = (self.4 & !NOTE_SKIP) | (skip << 8);
+    }
+    /// The hits as played: (start, length) from the clip start. One for a
+    /// plain note; a ratchet splits the note into equal steps, each sounding
+    /// for 3/4 of its step (at least a little) so the repeats are heard.
+    pub fn hits(&self) -> impl Iterator<Item = (f64, f64)> {
+        let n = self.ratchet() as usize;
+        let step = self.1 / n as f64;
+        let len = if n == 1 { self.1 } else { (step * 0.75).max(step.min(1e-3)) };
+        let at = self.0;
+        (0..n).map(move |i| (at + step * i as f64, len))
     }
 }
 
-/// The mute flag in a note's channel byte.
-pub const NOTE_MUTED: u8 = 0x80;
+/// The mute flag in a note's channel word.
+pub const NOTE_MUTED: u16 = 0x80;
+/// The ratchet bits (hits - 1) in a note's channel word.
+pub const NOTE_RATCHET: u16 = 0x70;
+/// The chance bits (percent of passes skipped) in a note's channel word.
+pub const NOTE_SKIP: u16 = 0x7f00;
+
+/// Whether a note with `chance` percent plays on `pass` (a turn of the
+/// loop; 0 from each start and in every export). Decided from a hash of
+/// `seed` (the clip and the note) and the pass, so a render is the same
+/// every time and the loop varies from one turn to the next.
+pub fn chance_plays(chance: u8, seed: u32, pass: u32) -> bool {
+    if chance >= 100 {
+        return true;
+    }
+    if chance == 0 {
+        return false;
+    }
+    let mut h = seed ^ pass.wrapping_mul(0x9e37_79b9);
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x7feb_352d);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x846c_a68b);
+    h ^= h >> 16;
+    (h % 100) < u32::from(chance)
+}
+
+/// The seed of a note for `chance_plays`: its clip, its place in the clip
+/// and its start, mixed.
+pub fn chance_seed(clip: u32, index: usize, start: f64) -> u32 {
+    let mut h = clip.wrapping_mul(0x85eb_ca6b) ^ (index as u32).wrapping_mul(0xc2b2_ae35);
+    h ^= (start.to_bits() >> 20) as u32;
+    h
+}
 
 /// A controller lane of a MIDI clip: `cc` is 0..127, 128 pitch bend
 /// (values -1..1), 129 channel pressure, 130 program change. Points are (beat from the clip
@@ -1298,5 +1359,36 @@ mod tests {
         let text = serde_json::to_string_pretty(&p).unwrap();
         let q: Project = serde_json::from_str(&text).unwrap();
         assert_eq!(p, q);
+    }
+}
+
+#[cfg(test)]
+mod note_flag_tests {
+    use super::*;
+
+    #[test]
+    fn chance_and_ratchet_live_in_the_channel_word_and_old_notes_load() {
+        let old: Note = serde_json::from_str("[1.0,0.5,60,100,3]").unwrap();
+        assert_eq!((old.ch(), old.chance(), old.ratchet(), old.muted()), (3, 100, 1, false));
+        assert_eq!(serde_json::to_string(&old).unwrap(), "[1.0,0.5,60,100,3]");
+        let mut n = old;
+        n.set_chance(40);
+        n.set_ratchet(6);
+        n.set_muted(true);
+        n.set_ch(9);
+        assert_eq!((n.ch(), n.chance(), n.ratchet(), n.muted()), (9, 40, 6, true));
+        let back: Note = serde_json::from_str(&serde_json::to_string(&n).unwrap()).unwrap();
+        assert_eq!(back, n);
+        n.set_chance(100);
+        n.set_ratchet(1);
+        n.set_muted(false);
+        assert_eq!(n.4, 9);
+        let hits: Vec<(f64, f64)> = {
+            let mut r = Note(0.0, 1.0, 60, 100, 0);
+            r.set_ratchet(2);
+            r.hits().collect()
+        };
+        assert_eq!(hits, vec![(0.0, 0.375), (0.5, 0.375)]);
+        assert!(chance_plays(100, 1, 2) && !chance_plays(0, 1, 2));
     }
 }

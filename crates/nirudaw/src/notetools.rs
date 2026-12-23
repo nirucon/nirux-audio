@@ -687,6 +687,10 @@ pub enum Field {
     Key(u8),
     Vel(u8),
     Ch(u8),
+    /// Chance in percent (1.4).
+    Chance(u8),
+    /// Ratchet hits 1-8 (1.4).
+    Ratchet(u8),
 }
 
 pub fn set_field(t: &mut MidiTake, sel: &[usize], f: Field) -> Vec<usize> {
@@ -696,6 +700,21 @@ pub fn set_field(t: &mut MidiTake, sel: &[usize], f: Field) -> Vec<usize> {
         Field::Key(k) => n.2 = k.min(127),
         Field::Vel(v) => n.3 = v.clamp(1, 127),
         Field::Ch(c) => n.set_ch(c),
+        Field::Chance(p) => n.set_chance(p),
+        Field::Ratchet(r) => n.set_ratchet(r),
+    })
+}
+
+/// Chance (percent) and ratchet (hits) of the selection moved by steps,
+/// each note from its own value.
+pub fn nudge_play(t: &mut MidiTake, sel: &[usize], chance: i32, ratchet: i32) -> Vec<usize> {
+    each(t, sel, |n| {
+        if chance != 0 {
+            n.set_chance((i32::from(n.chance()) + chance).clamp(0, 100) as u8);
+        }
+        if ratchet != 0 {
+            n.set_ratchet((i32::from(n.ratchet()) + ratchet).clamp(1, 8) as u8);
+        }
     })
 }
 

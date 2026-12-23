@@ -410,11 +410,18 @@ pub fn midi_events(c: &Clip) -> Vec<String> {
         if n.0 >= *len || n.1 <= 0.0 || n.muted() {
             continue;
         }
-        let on = tick(n.0);
-        let off = tick(n.end()).min(end).max(on + 1);
-        let ch = n.4 & 15;
-        ev.push((on, 2, [0x90 | ch, n.2 & 127, n.3.clamp(1, 127)]));
-        ev.push((off, 0, [0x80 | ch, n.2 & 127, 0]));
+        // Ratchets go out as their hits; chance is NIRUDAW's own, so
+        // REAPER gets every note.
+        let ch = n.ch();
+        for (at, l) in n.hits() {
+            if at >= *len {
+                break;
+            }
+            let on = tick(at);
+            let off = tick(at + l).min(end).max(on + 1);
+            ev.push((on, 2, [0x90 | ch, n.2 & 127, n.3.clamp(1, 127)]));
+            ev.push((off, 0, [0x80 | ch, n.2 & 127, 0]));
+        }
     }
     for lane in &take.cc {
         for &(b, v) in &lane.points {

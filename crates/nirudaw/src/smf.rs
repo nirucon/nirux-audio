@@ -344,11 +344,18 @@ pub fn take_events(take: &MidiTake, len: f64, at: f64, ev: &mut Vec<(f64, u8, [u
         if n.0 >= len || n.1 <= 0.0 || n.muted() {
             continue;
         }
-        let ch = n.4 & 15;
-        let on = at + n.0;
-        let off = at + n.end().min(len);
-        ev.push((on, 2, [0x90 | ch, n.2 & 127, n.3.clamp(1, 127)]));
-        ev.push((off.max(on), 0, [0x80 | ch, n.2 & 127, 0]));
+        // Ratchets are written as their hits; chance is NIRUDAW's own, so
+        // a MIDI file has every note.
+        let ch = n.ch();
+        for (h, l) in n.hits() {
+            if h >= len {
+                break;
+            }
+            let on = at + h;
+            let off = at + (h + l).min(len);
+            ev.push((on, 2, [0x90 | ch, n.2 & 127, n.3.clamp(1, 127)]));
+            ev.push((off.max(on), 0, [0x80 | ch, n.2 & 127, 0]));
+        }
     }
     for lane in &take.cc {
         for &(b, v) in &lane.points {

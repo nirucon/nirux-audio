@@ -1052,6 +1052,29 @@ impl EditView {
                 0.25,
             );
         }
+        // A chance below 100 %: the body fades with the chance and a dotted
+        // line runs along the top (1.4).
+        let chance = n.chance();
+        if chance < 100 {
+            let fade = (1.0 - chance as f32 / 100.0) * 0.55;
+            fill(c, inner, roll, pal.inset, fade);
+            let mut x = inner.x + 1.0;
+            while x + 2.0 <= inner.right() {
+                fill(c, R::new(x, r.y, 2.0, 2.0), roll, pal.text, 0.85);
+                x += 5.0;
+            }
+        }
+        // A ratchet: a tick where each repeat starts.
+        let hits = n.ratchet();
+        if hits > 1 {
+            let step = r.w / hits as f32;
+            if step >= 3.0 {
+                for i in 1..hits {
+                    let x = (r.x + step * i as f32).floor();
+                    fill(c, R::new(x, inner.y, 1.0, inner.h), roll, edge, 0.9);
+                }
+            }
+        }
         // The note's name, as large as the row allows, in black or white,
         // whichever stands out on the note's colour.
         if label && r.h >= 9.0 && r.w >= 26.0 && r.x >= roll.x && r.x + 26.0 < roll.right() {

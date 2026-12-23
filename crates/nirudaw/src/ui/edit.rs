@@ -267,6 +267,9 @@ pub enum Hw {
     IKey,
     IVel,
     ICh,
+    /// Chance (percent) and ratchet (hits) of the selected notes (1.4).
+    IChance,
+    IRatchet,
     IMute,
 }
 
@@ -1443,6 +1446,8 @@ impl EditView {
             | Hw::IKey
             | Hw::IVel
             | Hw::ICh
+            | Hw::IChance
+            | Hw::IRatchet
             | Hw::IMute => self.tools_click(hw, d, m, ctx, out),
         }
         out.push(Action::Redraw);

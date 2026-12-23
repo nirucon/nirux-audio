@@ -317,7 +317,7 @@ pub const ACTIONS: &[ActionDef] = &[
         &["Ctrl+C"],
         None,
     ),
-    a("cut", REC, "Cut", &["Ctrl+X"], None),
+    a("cut", REC, "Cut (a selected part: moved by the next paste)", &["Ctrl+X"], None),
     a(
         "paste",
         REC,

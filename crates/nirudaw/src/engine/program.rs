@@ -111,6 +111,10 @@ pub struct PTrack {
     pub fx: Vec<usize>,
     /// MIDI from the clips: (sample, message) in time order.
     pub midi: Vec<(i64, [u8; 3])>,
+    /// Notes with a chance below 100 % (1.4): (sample, message, gate) in
+    /// time order, gate = chance << 24 | seed (24 bits). The note on and
+    /// its off share the gate, so both are decided alike on each pass.
+    pub gated: Vec<(i64, [u8; 3], u32)>,
     pub audio: Vec<PClip>,
     /// Device input channels (left, right; right = left for mono).
     pub input: Option<(usize, usize)>,
@@ -252,7 +256,12 @@ fn lane_points(l: &Lane, tm: &TempoMap) -> Vec<(i64, f32)> {
 }
 
 /// The MIDI of a clip in samples.
-fn clip_midi(c: &Clip, tm: &TempoMap, out: &mut Vec<(i64, [u8; 3])>) {
+fn clip_midi(
+    c: &Clip,
+    tm: &TempoMap,
+    out: &mut Vec<(i64, [u8; 3])>,
+    gated: &mut Vec<(i64, [u8; 3], u32)>,
+) {
     // A looped clip plays its repeats (written out here, off the audio
     // thread).
     let looped = (c.loop_len().is_some() || !c.comp.is_empty())
@@ -267,15 +276,39 @@ fn clip_midi(c: &Clip, tm: &TempoMap, out: &mut Vec<(i64, [u8; 3])>) {
     };
     let end = c.start + len;
     let s = |b: f64| tm.beat_to_sample(b).round() as i64;
-    for n in &take.notes {
+    for (i, n) in take.notes.iter().enumerate() {
         if n.0 >= len || n.1 <= 0.0 || n.muted() {
             continue;
         }
-        let on = c.start + n.0;
-        let off = (c.start + n.end()).min(end);
-        let ch = n.4 & 15;
-        out.push((s(on), [0x90 | ch, n.2 & 127, n.3.clamp(1, 127)]));
-        out.push((s(off).max(s(on) + 1), [0x80 | ch, n.2 & 127, 0]));
+        let ch = n.ch();
+        let chance = n.chance();
+        if chance == 0 {
+            continue;
+        }
+        let gate = (chance < 100).then(|| {
+            (u32::from(chance) << 24) | (crate::model::chance_seed(c.id, i, n.0) & 0xff_ffff)
+        });
+        // A ratchet plays its hits (expanded here, off the audio thread).
+        for (at, l) in n.hits() {
+            if at >= len {
+                break;
+            }
+            let on = c.start + at;
+            let off = (c.start + at + l).min(end);
+            let a = [0x90 | ch, n.2 & 127, n.3.clamp(1, 127)];
+            let b = [0x80 | ch, n.2 & 127, 0];
+            let (son, soff) = (s(on), s(off).max(s(on) + 1));
+            match gate {
+                None => {
+                    out.push((son, a));
+                    out.push((soff, b));
+                }
+                Some(g) => {
+                    gated.push((son, a, g));
+                    gated.push((soff, b, g));
+                }
+            }
+        }
     }
     for lane in &take.cc {
         for &(b, v) in &lane.points {
@@ -363,10 +396,11 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
             latency += r.latency(s.id);
         }
         let mut midi = Vec::new();
+        let mut gated = Vec::new();
         let mut audio = Vec::new();
         for c in t.clips.iter().filter(|c| !c.mute) {
             match &c.data {
-                ClipData::Midi { .. } => clip_midi(c, &tm, &mut midi),
+                ClipData::Midi { .. } => clip_midi(c, &tm, &mut midi, &mut gated),
                 ClipData::Audio {
                     frames,
                     fade_in,
@@ -428,6 +462,10 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
             a.0.cmp(&b.0)
                 .then_with(|| ((a.1[0] & 0xf0) == 0x90).cmp(&((b.1[0] & 0xf0) == 0x90)))
         });
+        gated.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| ((a.1[0] & 0xf0) == 0x90).cmp(&((b.1[0] & 0xf0) == 0x90)))
+        });
         let mut lanes = Vec::new();
         for l in t.automation.iter().filter(|l| l.on && !l.points.is_empty()) {
             let target = match &l.target {
@@ -481,6 +519,7 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
             gens,
             fx,
             midi,
+            gated,
             audio,
             input,
             armed,
@@ -780,8 +819,59 @@ mod note_mute_tests {
         };
         let tm = TempoMap::new(&Time::default(), 48000);
         let mut out = Vec::new();
-        clip_midi(&c, &tm, &mut out);
+        clip_midi(&c, &tm, &mut out, &mut Vec::new());
         assert_eq!(out.len(), 2);
         assert!(out.iter().all(|e| e.1[1] == 60 && e.1[0] & 15 == 2));
+    }
+
+    #[test]
+    fn ratchets_expand_and_chance_notes_are_gated() {
+        let mut r4 = Note(0.0, 1.0, 60, 100, 0);
+        r4.set_ratchet(4);
+        let mut maybe = Note(2.0, 1.0, 62, 100, 0);
+        maybe.set_chance(30);
+        let mut never = Note(3.0, 0.5, 64, 100, 0);
+        never.set_chance(0);
+        let c = Clip {
+            id: 7,
+            start: 0.0,
+            name: String::new(),
+            mute: false,
+            take: 0,
+            data: ClipData::Midi {
+                len: 4.0,
+                takes: vec![MidiTake {
+                    notes: vec![r4, maybe, never],
+                    cc: Vec::new(),
+                }],
+                looped: None,
+            },
+            color: None,
+            comp: Vec::new(),
+        };
+        let tm = TempoMap::new(&Time::default(), 48000);
+        let (mut out, mut gated) = (Vec::new(), Vec::new());
+        clip_midi(&c, &tm, &mut out, &mut gated);
+        let ons = out.iter().filter(|e| e.1[0] & 0xf0 == 0x90).count();
+        assert_eq!(ons, 4, "a ratchet of 4 plays 4 note-ons");
+        // Each hit is a quarter of the note: ons 6000 samples apart.
+        let at: Vec<i64> = out
+            .iter()
+            .filter(|e| e.1[0] & 0xf0 == 0x90)
+            .map(|e| e.0)
+            .collect();
+        assert_eq!(at, vec![0, 6000, 12000, 18000]);
+        // The 30 % note is gated (on and off share the gate); the 0 % note
+        // is gone.
+        assert_eq!(gated.len(), 2);
+        assert_eq!(gated[0].2, gated[1].2);
+        assert_eq!(gated[0].2 >> 24, 30);
+        // Over many passes it plays about 30 % of the time, always the same
+        // way for the same pass.
+        let g = gated[0].2;
+        let plays = |pass| crate::model::chance_plays((g >> 24) as u8, g & 0xff_ffff, pass);
+        let n = (0..1000).filter(|&p| plays(p)).count();
+        assert!((230..=370).contains(&n), "{n}");
+        assert!((0..50).all(|p| plays(p) == plays(p)));
     }
 }

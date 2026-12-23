@@ -1695,4 +1695,103 @@ pub(crate) mod tests {
         assert!(err0 < 1e-5, "the original changed by {err0}");
         let _ = std::fs::remove_dir_all(d);
     }
+
+    /// Notes with a chance render the same every time (the same notes
+    /// play), some of them are left out, and a chance of 100 % plays them
+    /// all. A ratchet plays its repeats.
+    #[test]
+    fn chance_renders_the_same_every_time_and_ratchets_repeat() {
+        let d = tmp("chance");
+        let mut p = small_project(&d);
+        let synth = id_of(&p, "SYNTH");
+        for t in &mut p.tracks {
+            let t = Arc::make_mut(t);
+            t.clips.clear();
+            t.sends.clear();
+        }
+        // 16 short notes, one every 2 beats (1 s at 120 BPM).
+        let clip = |chance: u8, ratchet: u8| {
+            let notes = (0..16)
+                .map(|i| {
+                    let mut n = Note(i as f64 * 2.0, 0.5, 72, 110, 0);
+                    n.set_chance(chance);
+                    n.set_ratchet(ratchet);
+                    n
+                })
+                .collect();
+            Clip {
+                color: None,
+                comp: Vec::new(),
+                id: 0,
+                start: 0.0,
+                name: "dice".into(),
+                mute: false,
+                take: 0,
+                data: ClipData::Midi {
+                    looped: None,
+                    len: 32.0,
+                    takes: vec![MidiTake {
+                        notes,
+                        cc: vec![],
+                    }],
+                },
+            }
+        };
+        let render = |p: &Project| {
+            let mut s = spec(ExportWhat::Mix, ExportFormat::Wav32f);
+            s.tail = false;
+            let got = export(p, &d, &s, &mut |_| {}).unwrap();
+            let (l, _, _) = read(&got[0]);
+            let _ = std::fs::remove_file(&got[0]);
+            l
+        };
+        let rms = |x: &[f32], a: usize, b: usize| {
+            let b = b.min(x.len());
+            if a >= b {
+                return 0.0;
+            }
+            (x[a..b].iter().map(|v| v * v).sum::<f32>() / (b - a) as f32).sqrt()
+        };
+        // Which of the 16 notes sound: the 60 ms after the onset is much
+        // louder than the 60 ms before it.
+        let played = |x: &[f32]| -> Vec<bool> {
+            (0..16)
+                .map(|i| {
+                    let on = i * 48000;
+                    let after = rms(x, on + 240, on + 2880);
+                    let before = rms(x, on.saturating_sub(2880), on);
+                    after > 0.01 && after > before * 2.0
+                })
+                .collect()
+        };
+        let with = |p: &Project, c: Clip| {
+            let mut q = p.clone();
+            op(
+                &mut q,
+                Op::AddClip {
+                    track: synth,
+                    clip: c,
+                },
+            );
+            q
+        };
+        let all = played(&render(&with(&p, clip(100, 1))));
+        assert!(all.iter().all(|x| *x), "{all:?}");
+        let half = with(&p, clip(50, 1));
+        let a = played(&render(&half));
+        let b = played(&render(&half));
+        assert_eq!(a, b, "the same notes play in every render");
+        let n = a.iter().filter(|x| **x).count();
+        assert!((3..=13).contains(&n), "{n} of 16 played: {a:?}");
+        let none = played(&render(&with(&p, clip(0, 1))));
+        assert!(none.iter().all(|x| !*x), "{none:?}");
+        // A ratchet of 4: four onsets inside each note (every 1/8 beat).
+        let x = render(&with(&p, clip(100, 4)));
+        for k in 0..4 {
+            let on = (k as f64 * 0.125 * 24000.0) as usize;
+            let after = rms(&x, on + 240, on + 1440);
+            assert!(after > 0.01, "hit {k} of the ratchet: {after}");
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
 }

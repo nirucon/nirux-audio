@@ -96,6 +96,8 @@ enum Hit {
     Rpp,
     MidiFile,
     MidiOver,
+    /// Settings > TIME: record quantize off, 1/16, 1/8 (1.4).
+    RecQuantize,
     Kind(u8),
     Pick(usize),
     Stereo(bool),
@@ -2204,6 +2206,31 @@ impl Panels {
                     pal.label,
                     1.0,
                     "MIDI recorded over a clip",
+                );
+                let q = p.click.rec_quantize;
+                let qname = match q {
+                    q if q <= 0.0 => "RECORD QUANTIZE OFF".to_string(),
+                    q if (q - 0.25).abs() < 1e-9 => "RECORD QUANTIZE 1/16".to_string(),
+                    q if (q - 0.5).abs() < 1e-9 => "RECORD QUANTIZE 1/8".to_string(),
+                    q => format!("RECORD QUANTIZE {q:.3}"),
+                };
+                self.btn(
+                    c,
+                    R::new(b.x, y + 60.0, 220.0, 24.0),
+                    pal,
+                    &qname,
+                    q > 0.0,
+                    Hit::RecQuantize,
+                );
+                c.text(
+                    Face::Sans,
+                    9.0,
+                    b.x + 230.0,
+                    y + 68.0,
+                    Align::Left,
+                    pal.label,
+                    1.0,
+                    "Recorded notes land on the grid (also REC Q in Edit)",
                 );
             }
         }
@@ -4322,6 +4349,17 @@ impl Panels {
             Hit::MidiOver => {
                 let mut c = ctx.project.click.clone();
                 c.midi_over = (c.midi_over + 1) % 3;
+                out.push(PanelOut::Op(Op::SetClick { click: c }));
+            }
+            Hit::RecQuantize => {
+                let mut c = ctx.project.click.clone();
+                c.rec_quantize = if c.rec_quantize <= 0.0 {
+                    0.25
+                } else if (c.rec_quantize - 0.25).abs() < 1e-9 {
+                    0.5
+                } else {
+                    0.0
+                };
                 out.push(PanelOut::Op(Op::SetClick { click: c }));
             }
             Hit::LoopTakes => {

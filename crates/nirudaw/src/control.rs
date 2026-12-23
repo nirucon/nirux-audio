@@ -421,13 +421,13 @@ pub fn midi_take(events: &[(f64, [u8; 3])], len: f64) -> MidiTake {
         match st {
             0x90 if d[2] > 0 => {
                 if let Some((s, v)) = on.remove(&(ch, d[1])) {
-                    take.notes.push(Note(s, (b - s).max(1e-3), d[1], v, ch));
+                    take.notes.push(Note(s, (b - s).max(1e-3), d[1], v, ch.into()));
                 }
                 on.insert((ch, d[1]), (b, d[2]));
             }
             0x80 | 0x90 => {
                 if let Some((s, v)) = on.remove(&(ch, d[1])) {
-                    take.notes.push(Note(s, (b - s).max(1e-3), d[1], v, ch));
+                    take.notes.push(Note(s, (b - s).max(1e-3), d[1], v, ch.into()));
                 }
             }
             0xB0 => take.lane_mut(d[1]).points.push((b, d[2] as f32 / 127.0)),
@@ -449,7 +449,7 @@ pub fn midi_take(events: &[(f64, [u8; 3])], len: f64) -> MidiTake {
         }
     }
     for ((ch, key), (s, v)) in on {
-        take.notes.push(Note(s, (len - s).max(1e-3), key, v, ch));
+        take.notes.push(Note(s, (len - s).max(1e-3), key, v, ch.into()));
     }
     take.sort();
     take

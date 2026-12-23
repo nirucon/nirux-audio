@@ -26,6 +26,10 @@ const SWINGS: [f32; 7] = [0.5, 0.54, 0.58, 0.62, 0.66, 0.70, 0.75];
 #[derive(Clone, Debug, PartialEq)]
 pub enum ToolAct {
     Mute,
+    /// The selection's chance in percent (1.4).
+    Chance(u8),
+    /// The selection's ratchet hits (1.4).
+    Ratchet(u8),
     SelVel(u8, u8),
     SelEvery(usize),
     /// From this beat (clip relative; None: the playhead) on.
@@ -50,7 +54,10 @@ pub enum ToolAct {
 
 /// An inspector field (dragged or typed), not the MUTE button.
 pub(in crate::ui) fn is_field(hw: Hw) -> bool {
-    matches!(hw, Hw::IStart | Hw::ILen | Hw::IKey | Hw::IVel | Hw::ICh)
+    matches!(
+        hw,
+        Hw::IStart | Hw::ILen | Hw::IKey | Hw::IVel | Hw::ICh | Hw::IChance | Hw::IRatchet
+    )
 }
 
 fn key_of(ctx: &Ctx, id: &str) -> String {
@@ -271,6 +278,41 @@ impl EditView {
                     self.sel.len(),
                     if on { "muted" } else { "playing again" }
                 )));
+            }
+            ToolAct::Chance(p) => {
+                if !need_sel(self, out) {
+                    return;
+                }
+                self.edit_take(
+                    ctx,
+                    out,
+                    |t, s| Some(nt::set_field(t, s, nt::Field::Chance(p))),
+                    false,
+                );
+                out.push(Action::Say(if p >= 100 {
+                    format!("{} notes always play", self.sel.len())
+                } else {
+                    format!(
+                        "{} notes play on {p}% of the passes (the same in every export)",
+                        self.sel.len()
+                    )
+                }));
+            }
+            ToolAct::Ratchet(r) => {
+                if !need_sel(self, out) {
+                    return;
+                }
+                self.edit_take(
+                    ctx,
+                    out,
+                    |t, s| Some(nt::set_field(t, s, nt::Field::Ratchet(r))),
+                    false,
+                );
+                out.push(Action::Say(if r <= 1 {
+                    format!("{} notes play once", self.sel.len())
+                } else {
+                    format!("{} notes repeat {r} times inside their length", self.sel.len())
+                }));
             }
             ToolAct::SelVel(lo, hi) => {
                 self.sel = nt::select_velocity(&t, lo, hi);
@@ -565,7 +607,12 @@ impl EditView {
                 let take = c.audio();
                 let ons = take.and_then(|tk| {
                     let m = crate::engine::media::Media::open(&ctx.dir.join(&tk.file)).ok()?;
-                    let n = (*frames).min(m.frames.saturating_sub(tk.src)) as usize;
+                    // Only the two bars a groove can use (and a grid step
+                    // more) are read: a long clip never stalls the UI.
+                    let secs =
+                        tm.beat_to_secs(c.start + bar * 2.0 + grid) - tm.beat_to_secs(c.start);
+                    let most = (secs.max(0.0) * m.rate as f64).ceil() as u64 + 1;
+                    let n = (*frames).min(m.frames.saturating_sub(tk.src)).min(most) as usize;
                     let mut mono = Vec::with_capacity(n);
                     for i in 0..n as u64 {
                         let f = tk.src + i;
@@ -622,6 +669,8 @@ impl EditView {
             (Hw::IKey, 96.0),
             (Hw::IVel, 104.0),
             (Hw::ICh, 76.0),
+            (Hw::IChance, 112.0),
+            (Hw::IRatchet, 92.0),
             (Hw::IMute, 76.0),
         ] {
             v.push((hw, R::new(x, y, w, bh)));
@@ -653,6 +702,8 @@ impl EditView {
             Hw::IKey => "KEY",
             Hw::IVel => "VEL",
             Hw::ICh => "CH",
+            Hw::IChance => "CHANCE",
+            Hw::IRatchet => "RATCH",
             Hw::IMute => {
                 let all = !notes.is_empty() && notes.iter().all(|n| n.muted());
                 return if all { "MUTED" } else { "MUTE" }.into();
@@ -676,6 +727,8 @@ impl EditView {
                 Hw::ILen => fmt_len(n.1),
                 Hw::IKey => key_name(n.2),
                 Hw::IVel => n.3.to_string(),
+                Hw::IChance => format!("{}%", n.chance()),
+                Hw::IRatchet => format!("x{}", n.ratchet()),
                 _ => (n.ch() + 1).to_string(),
             }
         };
@@ -712,7 +765,14 @@ impl EditView {
                     2.0
                 }
             }
-            Hw::ICh => 12.0,
+            Hw::ICh | Hw::IRatchet => 12.0,
+            Hw::IChance => {
+                if fine {
+                    12.0
+                } else {
+                    4.0
+                }
+            }
             _ => 8.0,
         };
         (dy / px).round() as i32
@@ -735,6 +795,9 @@ impl EditView {
             Hw::IKey => (0.0, 0.0, steps, 0, 0),
             Hw::IVel => (0.0, 0.0, 0, steps, 0),
             Hw::ICh => (0.0, 0.0, 0, 0, steps),
+            // Chance in 5 % steps (1 % with Shift: the drag counts finer).
+            Hw::IChance => return nt::nudge_play(t, sel, steps * 5, 0),
+            Hw::IRatchet => return nt::nudge_play(t, sel, 0, steps),
             _ => return sel.to_vec(),
         };
         nt::offset(t, sel, d)
@@ -815,6 +878,22 @@ impl EditView {
                         .ok()
                         .filter(|v| (1..=16).contains(v))
                         .map(|c| Field::Ch(c - 1)),
+                    Hw::IChance => text
+                        .trim()
+                        .trim_end_matches('%')
+                        .trim()
+                        .parse::<u8>()
+                        .ok()
+                        .filter(|v| *v <= 100)
+                        .map(Field::Chance),
+                    Hw::IRatchet => text
+                        .trim()
+                        .trim_start_matches(['x', 'X'])
+                        .trim()
+                        .parse::<u8>()
+                        .ok()
+                        .filter(|v| (1..=8).contains(v))
+                        .map(Field::Ratchet),
                     _ => None,
                 };
                 match f {
@@ -827,6 +906,8 @@ impl EditView {
                             Hw::ILen => "Type a length like 1/8, 1/16T or 0.5 (beats)",
                             Hw::IKey => "Type a key like C4, F#2 or 60",
                             Hw::IVel => "Type a velocity 1 to 127",
+                            Hw::IChance => "Type a chance 0 to 100 (percent of the passes it plays)",
+                            Hw::IRatchet => "Type the hits 1 to 8 (a ratchet repeats the note inside its length)",
                             _ => "Type a channel 1 to 16",
                         }
                         .into(),
@@ -1220,10 +1301,40 @@ impl EditView {
             Row::item("FILL TO THE CLIP END", tool(ToolAct::Fill)),
         ];
         let _ = is_triplet(g);
+        // PLAY: chance and ratchet; the chip of the selection's common value
+        // is lit.
+        let notes = self.sel_notes(ctx);
+        let common = |f: fn(&crate::model::Note) -> u8| {
+            let v = notes.first().map(f)?;
+            notes.iter().all(|n| f(n) == v).then_some(v)
+        };
+        let chances = [100u8, 75, 50, 25, 10];
+        let ratchets = [1u8, 2, 3, 4, 6, 8];
+        let ch_on = common(|n| n.chance()).and_then(|v| chances.iter().position(|c| *c == v));
+        let ra_on = common(|n| n.ratchet()).and_then(|v| ratchets.iter().position(|c| *c == v));
+        let play = vec![
+            Row::chips(
+                "CHANCE",
+                chances
+                    .iter()
+                    .map(|c| (format!("{c}%"), tool(ToolAct::Chance(*c))))
+                    .collect(),
+                ch_on,
+            ),
+            Row::chips(
+                "RATCHET",
+                ratchets
+                    .iter()
+                    .map(|r| (format!("x{r}"), tool(ToolAct::Ratchet(*r))))
+                    .collect(),
+                ra_on,
+            ),
+        ];
         let mut rows = vec![
             Row::sub("SELECT", select),
             Row::sub("LENGTH", length),
             Row::sub("TRANSFORM", transform),
+            Row::sub("PLAY (CHANCE, RATCHET)", play),
         ];
         rows.push(Row::Sep);
         (rows, self.view_rows(ctx))
