@@ -341,6 +341,12 @@ struct Recording {
     fly: bool,
     /// The punches on the fly: (timeline sample, in, loop pass).
     punches: Vec<(i64, bool, usize)>,
+    // 1.5.0 recmode
+    /// FROM CURSOR with handles: the timeline sample the take starts at
+    /// (the count-in before it is in the file, hidden).
+    cue: Option<i64>,
+    /// REHEARSE: nothing records.
+    rehearse: bool,
 }
 
 struct LiveRec {
@@ -578,6 +584,11 @@ pub struct Engine {
     last_status_at: Instant,
     /// The number of the last recording (the growing clips on screen).
     rec_serial: u64,
+    // 1.5.0 recmode
+    /// The clips selected in the window (PUNCH CLIP punches their span).
+    sel_clips: Vec<u32>,
+    /// AUTO REVIEW: the transport plays a punch once and stops here.
+    review_stop: Option<i64>,
     last_cpu_at: Instant,
     /// Xruns and the CPU details (the top bar's popover).
     perf: Perf,
@@ -768,6 +779,8 @@ impl Engine {
             last_status: Status::default(),
             last_status_at: Instant::now(),
             rec_serial: 0,
+            sel_clips: Vec::new(),
+            review_stop: None,
             last_cpu_at: Instant::now(),
             perf: Perf::new(),
             pending_states: HashMap::new(),
@@ -1664,7 +1677,10 @@ impl Engine {
 
     fn transport(&mut self, cmd: TransportCmd) {
         let tm = self.tempo();
+        // Any transport key ends an AUTO REVIEW pass (it plays on).
+        self.review_stop = None;
         match cmd {
+            TransportCmd::Rehearse => self.rehearse(),
             TransportCmd::Play => self.play(),
             TransportCmd::Stop => self.stop(),
             TransportCmd::Toggle => {
@@ -1723,9 +1739,45 @@ impl Engine {
     }
 
     fn record(&mut self) {
+        self.record_as(false);
+    }
+
+    /// REHEARSE (1.5.0): the punch pass of PUNCH RANGE or PUNCH CLIP,
+    /// pre-roll to post-roll, with the tape monitoring switching at the
+    /// punch in and out, and nothing recorded.
+    fn rehearse(&mut self) {
         if self.rec.is_some() {
             return;
         }
+        let tm = self.tempo();
+        match crate::recmode::punch_span(&self.project, &self.sel_clips, &tm) {
+            Ok(Some(_)) => {
+                if self.playing() {
+                    self.stop();
+                }
+                self.record_as(true);
+            }
+            Ok(None) => self.message(
+                "REHEARSE plays a punch: set REC MODE to PUNCH RANGE or PUNCH CLIP",
+                false,
+            ),
+            Err(e) => self.message(e, true),
+        }
+    }
+
+    fn record_as(&mut self, rehearse: bool) {
+        if self.rec.is_some() {
+            return;
+        }
+        self.review_stop = None;
+        let mode = crate::recmode::mode(&self.project);
+        let span = match crate::recmode::punch_span(&self.project, &self.sel_clips, &self.tempo()) {
+            Ok(s) => s,
+            Err(e) => {
+                self.message(e, true);
+                return;
+            }
+        };
         if self.audio.out.is_none() {
             self.message("No audio device: nothing can record", true);
             return;
@@ -1743,6 +1795,10 @@ impl Engine {
             punch_h: 0,
             fly: false,
             count: true,
+            x: crate::engine::rt::RecordX {
+                handles: false,
+                rehearse,
+            },
         });
         let mut writers = Vec::new();
         let stamp = project::stamp();
@@ -1750,7 +1806,7 @@ impl Engine {
         for t in p
             .tracks
             .iter()
-            .filter(|t| t.arm && t.kind == TrackKind::Audio)
+            .filter(|t| t.arm && t.kind == TrackKind::Audio && !rehearse)
         {
             let chans = if t.stereo() { 2 } else { 1 };
             let base = project::folder_name(&t.name).replace(' ', "-");
@@ -1771,13 +1827,13 @@ impl Engine {
         let midi_tracks: Vec<u32> = p
             .tracks
             .iter()
-            .filter(|t| t.arm && t.kind == TrackKind::Instrument)
+            .filter(|t| t.arm && t.kind == TrackKind::Instrument && !rehearse)
             .map(|t| t.id)
             .collect();
         for e in errors {
             self.message(&format!("cannot record: {e}"), true);
         }
-        if writers.is_empty() && midi_tracks.is_empty() {
+        if writers.is_empty() && midi_tracks.is_empty() && !rehearse {
             self.message("Arm a track to record", true);
             return;
         }
@@ -1811,8 +1867,10 @@ impl Engine {
                 tm.beat_to_sample(p.looping.end).round() as i64,
             )
         });
-        let punch =
-            (p.punch.on && p.punch.end > p.punch.start).then_some((p.punch.start, p.punch.end));
+        // The record mode's punch range (1.5.0): the ruler's range in
+        // PUNCH RANGE, the selected clips' span in PUNCH CLIP, none from
+        // the cursor (a range that is set but not used stays quiet).
+        let punch = span;
         // 1.4.1 tape-style punch: with auto punch and the transport
         // stopped, recording starts the pre-roll before the range and the
         // transport stops the post-roll after it. REC while playing
@@ -1830,8 +1888,11 @@ impl Engine {
                 tm.beat_to_sample(b).round() as i64,
             )
         });
-        set.fly = playing && punch.is_none();
+        set.fly = playing && punch.is_none() && !rehearse;
         set.count = !playing;
+        // FROM CURSOR: the count-in is recorded as hidden handles.
+        set.x.handles = mode == crate::recmode::RecMode::Cursor && !playing && !rehearse;
+        let cue = set.x.handles.then_some(set.start);
         let mut auto_stop = None;
         if let (Some((a, b)), false, false) = (punch, playing, looping) {
             let pre = p.click.punch_pre as f64;
@@ -1881,7 +1942,12 @@ impl Engine {
             auto_stop,
             fly,
             punches: Vec::new(),
+            cue,
+            rehearse,
         });
+        if rehearse {
+            self.message("REHEARSE: the punch plays, nothing records", false);
+        }
         if fly {
             self.message("Punched in: REC punches out and in again, Stop ends", false);
         }
@@ -1995,7 +2061,24 @@ impl Engine {
             if let Some(r) = self.rec.take() {
                 let again = r.retake || r.again;
                 let from = r.from;
+                // AUTO REVIEW (1.5.0): a punch that recorded plays once
+                // from its pre-roll to its post-roll.
+                let review = (self.project.click.auto_review
+                    && !again
+                    && !r.rehearse
+                    && !r.fly
+                    && r.started
+                    && r.punch.is_some()
+                    && (!r.writers.is_empty() || !r.midi_tracks.is_empty()))
+                .then_some(r.auto_stop)
+                .flatten();
                 self.make_clips(r);
+                if let Some(stop) = review {
+                    self.locate(from as f64);
+                    self.play();
+                    self.review_stop = Some(stop);
+                    self.message("AUTO REVIEW: the punch plays once", false);
+                }
                 if again {
                     // From the same place, with the count-in and pre-roll.
                     if self.playing() {
@@ -2015,6 +2098,15 @@ impl Engine {
         });
         if stop {
             self.stop();
+        }
+        // AUTO REVIEW's pass ends at the post-roll (or when stopped).
+        if let Some(s) = self.review_stop {
+            if !self.playing() {
+                self.review_stop = None;
+            } else if self.rec.is_none() && self.pos() >= s {
+                self.review_stop = None;
+                self.stop();
+            }
         }
     }
 
@@ -2077,6 +2169,16 @@ impl Engine {
 
     fn make_clips(&mut self, mut r: Recording) {
         let serial = r.serial;
+        if r.rehearse {
+            self.broadcast(&FromEngine::RecLive {
+                live: crate::ipc::RecLive {
+                    serial,
+                    done: true,
+                    ..Default::default()
+                },
+            });
+            return;
+        }
         let tm = self.tempo();
         let d = self.audio.round_trip();
         let md = self.audio.out_latency();
@@ -2710,6 +2812,7 @@ impl Engine {
             punch_h: 0,
             fly: false,
             count: true,
+            x: Default::default(),
         });
         let mut writers = Vec::new();
         for (i, t) in self.project.tracks.iter().enumerate() {
@@ -3031,6 +3134,30 @@ impl Engine {
             }
             Action::GoPart(i) => self.live(LiveCmd::Go { index: i }),
             Action::Key(id) => self.broadcast(&FromEngine::Key { id }),
+            Action::RecMode => {
+                let m = crate::recmode::mode(&self.project).cycled(false);
+                if let Some(op) = crate::recmode::set_mode_op(&self.project, m) {
+                    self.apply(op, None);
+                }
+                self.message(&format!("REC MODE {}", m.name()), false);
+            }
+            Action::Rehearse => self.rehearse(),
+            Action::PunchIn | Action::PunchOut => {
+                let tm = self.tempo();
+                let beat = tm.sample_to_beat(self.pos().max(0) as f64);
+                let inn = matches!(h.action, Action::PunchIn);
+                if let Some(op) = crate::recmode::punch_edge_op(&self.project, beat, inn, &tm) {
+                    self.apply(op, None);
+                    let what = if inn { "Punch in" } else { "Punch out" };
+                    self.message(&format!("{what} set: REC MODE PUNCH RANGE"), false);
+                }
+            }
+            Action::PunchClear => {
+                if let Some(op) = crate::recmode::clear_range_op(&self.project) {
+                    self.apply(op, None);
+                    self.message("Punch range removed", false);
+                }
+            }
             Action::Rewind => self.transport(TransportCmd::Nudge { by: -1.0 }),
             Action::Forward => self.transport(TransportCmd::Nudge { by: 1.0 }),
             Action::Loop => {
@@ -3961,6 +4088,8 @@ impl Engine {
                 })
                 .unwrap_or_default(),
             tuner: self.tuners.as_ref().map(|t| t.reads()).unwrap_or_default(),
+            rehearsing: s.rehearsing.load(Ordering::Relaxed),
+            reviewing: self.review_stop.is_some(),
         }
     }
 
@@ -4399,6 +4528,7 @@ impl Engine {
                 self.selected = track;
                 self.send_input_track();
             }
+            ToEngine::ClipSelection { clips } => self.sel_clips = clips,
             ToEngine::Panic => self.host.send(Cmd::Panic),
             ToEngine::OpenEditor { slot, toggle } => {
                 if toggle && self.editors.get(&slot).is_some_and(|e| !e.closed()) {
@@ -7168,7 +7298,8 @@ fn audio_clip(
         // Pass k starts (at the loop start) at file frame looped[k-1]; the
         // first pass counts when it began at the loop start.
         let mut starts: Vec<u64> = Vec::new();
-        if r.start <= ls {
+        // (With handles the take began at the cue, not the count-in.)
+        if r.cue.unwrap_or(r.start) <= ls {
             starts.push((ls - r.start) as u64);
         }
         starts.extend(r.looped.iter().copied());
@@ -7196,6 +7327,17 @@ fn audio_clip(
         src = (-cs) as u64;
         frames += cs;
         cs = 0;
+    }
+    // FROM CURSOR: the clip starts at the cue; the count-in before it
+    // stays in the file as a handle (drag the left edge out to use it).
+    if let Some(cue) = r.cue.filter(|c| *c > cs) {
+        let d = (cue - cs).min(frames);
+        src += d as u64;
+        frames -= d;
+        cs += d;
+        if frames <= 0 {
+            return None;
+        }
     }
     if let Some((pa, pb)) = r.punch {
         let (ps, pe) = (
@@ -7452,9 +7594,11 @@ fn punch_plan(
             tm.beat_to_sample(b).round() as i64,
         )
     });
+    // FROM CURSOR with handles: the take is from the cue on.
+    let take_from = r.cue.map(|c| c.max(r.start - d));
     if auto.is_none() && !r.fly {
         // A plain recording: takes only where it lies over audio clips.
-        let (fs, fe) = (r.start - d, r.start - d + n as i64);
+        let (fs, fe) = (take_from.unwrap_or(r.start - d), r.start - d + n as i64);
         let (fs, fe) = match r.loop_range.filter(|_| !r.looped.is_empty()) {
             Some(l) => l,
             None => (fs, fe),
@@ -7518,7 +7662,9 @@ fn punch_plan(
     } else {
         ranges.push(match looping {
             Some((ls, le)) => (ls, le),
-            None => (r.start - d + h, end - h),
+            // With handles there is sound before the cue: the
+            // crossfade can sit on it.
+            None => (take_from.unwrap_or(r.start - d + h), end - h),
         });
     }
     ranges.retain(|(a, b)| b > a);
@@ -7662,11 +7808,22 @@ fn midi_clip(tm: &TempoMap, r: &Recording, md: i64, take_each: bool) -> Option<C
         }
         return (!takes.is_empty()).then(|| clip(lb, len, takes));
     }
-    let first = beat(r.start.min(r.events[0].0));
+    // FROM CURSOR with handles: notes in the count-in count only when
+    // they come in at most a beat early (the player came in early).
+    let early = r
+        .cue
+        .map(|c| tm.sample_to_beat((c - md).max(0) as f64) - 1.0);
+    let kept: Vec<&(i64, [u8; 3], usize)> = r
+        .events
+        .iter()
+        .filter(|e| early.is_none_or(|b| beat(e.0) >= b))
+        .collect();
+    let first_ev = kept.first()?;
+    let first = beat(r.cue.unwrap_or(r.start).min(first_ev.0));
     let (start, end) = match r.punch {
         Some((a, b)) => (a, b),
         None => {
-            let last = r.events.iter().map(|e| beat(e.0)).fold(first, f64::max);
+            let last = kept.iter().map(|e| beat(e.0)).fold(first, f64::max);
             let s = if tm.free {
                 first.floor()
             } else {
@@ -7680,8 +7837,7 @@ fn midi_clip(tm: &TempoMap, r: &Recording, md: i64, take_each: bool) -> Option<C
             (s, e)
         }
     };
-    let ev: Vec<(f64, [u8; 3])> = r
-        .events
+    let ev: Vec<(f64, [u8; 3])> = kept
         .iter()
         .map(|e| (beat(e.0) - start, e.1))
         .filter(|e| e.0 >= 0.0 && e.0 < end - start)
@@ -7700,7 +7856,7 @@ fn midi_range(tm: &TempoMap, r: &Recording, md: i64) -> (f64, f64) {
     if let (Some((ls, le)), false) = (r.loop_range, r.looped.is_empty()) {
         return (tm.sample_to_beat(ls as f64), tm.sample_to_beat(le as f64));
     }
-    let a = beat(r.start);
+    let a = beat(r.cue.unwrap_or(r.start));
     let b = r.events.iter().map(|e| beat(e.0)).fold(a, f64::max);
     (a, b + 1e-6)
 }
@@ -8290,6 +8446,8 @@ mod tests {
             auto_stop: None,
             fly: false,
             punches: Vec::new(),
+            cue: None,
+            rehearse: false,
         }
     }
 

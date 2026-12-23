@@ -132,6 +132,16 @@ pub enum Action {
     /// The setlist's next or previous song.
     NextSong,
     PrevSong,
+    // 1.5.0 recmode
+    /// The record mode: FROM CURSOR, PUNCH RANGE, PUNCH CLIP, round.
+    RecMode,
+    /// Play the punch pass without recording.
+    Rehearse,
+    /// The punch range's in or out at the play position (PUNCH RANGE).
+    PunchIn,
+    PunchOut,
+    /// The punch range off (back to FROM CURSOR).
+    PunchClear,
     /// A key of the window (an id of `ui::keymap::ACTIONS`): the engine
     /// passes it to the window, which does what the key does.
     Key(String),

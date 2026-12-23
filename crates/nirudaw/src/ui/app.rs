@@ -137,6 +137,8 @@ enum TopHit {
     Click,
     /// Low-latency recording (1.4.1).
     LowLat,
+    /// 1.5.0 recmode: the REC MODE chip next to REC.
+    RecMode,
     Lcd,
     Tempo,
     Meter,
@@ -161,6 +163,7 @@ struct TopL {
     play: R,
     stop: R,
     rec: R,
+    recmode: R,
     loop_: R,
     click: R,
     lowlat: R,
@@ -201,6 +204,10 @@ fn top_layout(wd: f32) -> TopL {
     let play = b(&mut x);
     let stop = b(&mut x);
     let rec = b(&mut x);
+    // The REC MODE chip sits against REC: together they read "REC
+    // PUNCH" (1.5.0).
+    let recmode = R::new(x - 3.0, y, if compact { 46.0 } else { 52.0 }, h);
+    x = recmode.right() + 3.0;
     let loop_ = b(&mut x);
     let click = b(&mut x);
     let lowlat = b(&mut x);
@@ -226,6 +233,7 @@ fn top_layout(wd: f32) -> TopL {
         play,
         stop,
         rec,
+        recmode,
         loop_,
         click,
         lowlat,
@@ -256,6 +264,7 @@ fn top_hit(l: &TopL, x: f32, y: f32) -> Option<TopHit> {
         (l.play, TopHit::Play),
         (l.stop, TopHit::Stop),
         (l.rec, TopHit::Rec),
+        (l.recmode, TopHit::RecMode),
         (l.loop_, TopHit::Loop),
         (l.click, TopHit::Click),
         (l.lowlat, TopHit::LowLat),
@@ -297,6 +306,8 @@ pub struct App {
     peaks: Rc<RefCell<PeakCache>>,
     cfg: UiConfig,
     capture: Option<(u32, Target)>,
+    /// The clip selection the engine was told (1.5.0 recmode).
+    sent_clips: Vec<u32>,
     hover: Option<TopHit>,
     /// The CPU and xrun popover, and the button under the mouse there.
     perf: super::perfpop::PerfPop,
@@ -413,6 +424,7 @@ impl App {
             peaks,
             cfg: UiConfig::load(),
             capture: None,
+            sent_clips: Vec::new(),
             hover: None,
             perf: Default::default(),
             pop_hover: None,
@@ -638,6 +650,8 @@ impl App {
             // The engine.
             if !self.conn.connected() && self.conn.retry_in().is_some_and(|d| d.is_zero()) {
                 if self.conn.connect() {
+                    // A new engine knows no selection yet.
+                    self.sent_clips.clear();
                     self.send_ui_window();
                     self.conn.wait(500);
                     self.all_full();
@@ -675,6 +689,7 @@ impl App {
                 p.events += t_ev.elapsed();
             }
             self.requests();
+            self.sync_clip_selection();
             if self.tools.is_some() {
                 let ctx = ctx!(self);
                 let ch = self.tools.as_mut().is_some_and(|d| d.poll(&ctx));
@@ -795,6 +810,62 @@ impl App {
         }
     }
 
+    // 1.5.0 recmode
+    /// The REC MODE chip and its key: the next mode (`back`: the one
+    /// before).
+    fn rec_mode_cycle(&mut self, back: bool) {
+        let p = &self.conn.st.project;
+        let m = crate::recmode::mode(p).cycled(back);
+        let ready = match m {
+            crate::recmode::RecMode::Cursor => String::new(),
+            crate::recmode::RecMode::Range
+                if !crate::recmode::range_on(p) && p.punch.end <= p.punch.start =>
+            {
+                ": Alt+drag on the ruler sets the range".into()
+            }
+            crate::recmode::RecMode::Clip if self.ui.clips.is_empty() => {
+                ": select the clips to punch".into()
+            }
+            _ => String::new(),
+        };
+        if let Some(op) = crate::recmode::set_mode_op(p, m) {
+            self.op(op);
+        }
+        self.say(&format!("REC MODE {}{ready}", m.name()), false);
+    }
+
+    /// PUNCH IN / PUNCH OUT at the play position (`inn`: the in).
+    fn punch_edge(&mut self, inn: bool) {
+        let p = &self.conn.st.project;
+        let tm = &self.conn.st.tm;
+        let beat = self.conn.st.status.beat;
+        if let Some(op) = crate::recmode::punch_edge_op(p, beat, inn, tm) {
+            self.op(op);
+            self.say(if inn { "punch in set" } else { "punch out set" }, false);
+        }
+    }
+
+    fn punch_clear(&mut self) {
+        match crate::recmode::clear_range_op(&self.conn.st.project) {
+            Some(op) => {
+                self.op(op);
+                self.say("punch range removed", false);
+            }
+            None => self.say("no punch range", false),
+        }
+    }
+
+    /// The engine learns the clip selection (PUNCH CLIP punches it, also
+    /// when a controller starts the recording).
+    fn sync_clip_selection(&mut self) {
+        if self.sent_clips != self.ui.clips {
+            self.sent_clips = self.ui.clips.clone();
+            self.conn.send(&ToEngine::ClipSelection {
+                clips: self.sent_clips.clone(),
+            });
+        }
+    }
+
     fn toggle_pre_roll(&mut self) {
         let mut c = self.conn.st.project.click.clone();
         c.pre_roll = !c.pre_roll;
@@ -818,6 +889,10 @@ impl App {
         mix(p.click.on as u64);
         mix(p.click.count_in as u64);
         mix(p.click.pre_roll as u64);
+        // 1.5.0 recmode: the mode chip and its pre/post-roll cells.
+        mix(crate::recmode::mode(p).index() as u64);
+        mix((p.click.punch_pre as u64) << 8 | p.click.punch_post as u64);
+        mix(st.rehearsing as u64 | (st.reviewing as u64) << 1);
         mix((st.xruns > 0) as u64);
         mix(st.live as u64);
         mix((st.part + 7) as u64);
@@ -1448,6 +1523,8 @@ impl App {
     }
 
     fn transport(&mut self, cmd: TransportCmd) {
+        // PUNCH CLIP punches the selection as it is now.
+        self.sync_clip_selection();
         self.conn.send(&ToEngine::Transport { cmd });
     }
 
@@ -1542,6 +1619,12 @@ impl App {
                     None => self.say("select a track with a plugin to vary", false),
                 }
             }
+            // 1.5.0 recmode: the record mode, REHEARSE, punch in/out.
+            (_, Some('r')) if k.ctrl && k.shift && !k.alt => self.rec_mode_cycle(false),
+            (_, Some('e')) if k.ctrl && k.shift && !k.alt => self.transport(TransportCmd::Rehearse),
+            (_, Some('i')) if k.ctrl && k.alt && !k.shift => self.punch_edge(true),
+            (_, Some('p')) if k.ctrl && k.alt && !k.shift => self.punch_edge(false),
+            (_, Some('p')) if k.ctrl && k.alt && k.shift => self.punch_clear(),
             // REAPER's studio keys: E records, or throws the take away and
             // records again from the same place; Alt+E stops and keeps;
             // Shift+E keeps the take and records again on top of it.
@@ -2026,6 +2109,20 @@ impl App {
             TopHit::LowLat => self.conn.send(&ToEngine::LowLatency {
                 on: !st.low_latency,
             }),
+            TopHit::RecMode => self.rec_mode_cycle(button == 3),
+            // In the punch modes the two cells are the punch's pre-roll
+            // and post-roll; from the cursor the count-in and PRE (the
+            // song plays in the count-in).
+            TopHit::Count | TopHit::Pre if crate::recmode::mode(&p).punches() => {
+                let mut c = p.click.clone();
+                let back = button == 3;
+                if h == TopHit::Count {
+                    c.punch_pre = crate::recmode::step_pre(c.punch_pre, back);
+                } else {
+                    c.punch_post = crate::recmode::step_post(c.punch_post, back);
+                }
+                self.op(Op::SetClick { click: c });
+            }
             TopHit::Pre => self.toggle_pre_roll(),
             TopHit::Count => {
                 let mut c = p.click.clone();
@@ -2745,6 +2842,47 @@ fn draw_top(
             red.mix(pal.chassis, 0.35),
         );
     }
+    // 1.5.0 recmode: the REC MODE chip against REC ("REC" over the
+    // mode's word, so the pair reads REC PUNCH); lit in the punch modes.
+    {
+        let m = crate::recmode::mode(p);
+        let r = l.recmode;
+        let lit = m.punches() || st.rehearsing;
+        w::button(c, r, pal, "", hover == Some(TopHit::RecMode), lit);
+        let top = if st.rehearsing {
+            "REHEARSE"
+        } else if st.reviewing {
+            "REVIEW"
+        } else {
+            "REC MODE"
+        };
+        c.text_spaced(
+            Face::Sans,
+            7.0,
+            r.cx(),
+            r.y + 5.0,
+            Align::Center,
+            if st.recording || st.rehearsing {
+                red
+            } else {
+                pal.label
+            },
+            1.0,
+            top,
+            0.5,
+        );
+        c.text_spaced(
+            Face::Sans,
+            9.5,
+            r.cx(),
+            r.y + 16.0,
+            Align::Center,
+            if lit { pal.warn } else { pal.text },
+            1.0,
+            m.short(),
+            0.6,
+        );
+    }
     w::glyph_button(
         c,
         l.loop_,
@@ -2860,8 +2998,16 @@ fn draw_top(
             },
         ),
     }
-    small(c, l.count, "COUNT", &format!("{}", p.click.count_in));
-    small(c, l.pre, "PRE", if p.click.pre_roll { "ON" } else { "OFF" });
+    // 1.5.0 recmode: the pre-roll of the mode in use. From the cursor:
+    // COUNT bars (recorded as handles) and PRE (the song plays in them);
+    // in the punch modes: PRE-ROLL and POST-ROLL bars.
+    if crate::recmode::mode(p).punches() {
+        small(c, l.count, "PRE", &format!("{}", p.click.punch_pre));
+        small(c, l.pre, "POST", &format!("{}", p.click.punch_post));
+    } else {
+        small(c, l.count, "COUNT", &format!("{}", p.click.count_in));
+        small(c, l.pre, "PRE", if p.click.pre_roll { "ON" } else { "OFF" });
+    }
     // Undo and redo.
     w::button(c, l.undo, pal, "", hover == Some(TopHit::Undo), false);
     w::button(c, l.redo, pal, "", hover == Some(TopHit::Redo), false);
@@ -3045,6 +3191,10 @@ fn draw_lcd(
         "COUNT IN"
     } else if st.recording {
         "REC"
+    } else if st.rehearsing {
+        "REHEARSE"
+    } else if st.reviewing {
+        "REVIEW"
     } else if time {
         "TIME"
     } else {
@@ -3427,6 +3577,19 @@ fn draw_status_right(c: &mut Canvas, r: R, conn: &Conn, pal: &Palette, ui: &UiSt
             true,
         ));
     }
+    // 1.5.0 recmode: the record mode (FROM CURSOR is the quiet default),
+    // and a rehearsal or review that plays.
+    {
+        let m = crate::recmode::mode(p);
+        if st.rehearsing {
+            chips.push(("REHEARSE".into(), pal.warn, true));
+        } else if st.reviewing {
+            chips.push(("REVIEW".into(), pal.accent, true));
+        }
+        if m.punches() {
+            chips.push((m.rec_label().into(), Rgb(236, 64, 48), st.recording));
+        }
+    }
     if !st.learning.is_empty() {
         chips.push((
             format!("LEARN {}", st.learning.to_uppercase()),
@@ -3585,6 +3748,7 @@ mod tests {
         // Nothing overlaps and the project name keeps some room.
         assert!(l.tabs[3].right() < l.back.x);
         assert!(l.click.right() < l.lcd.x);
+        assert!(l.lowlat.right() < l.lcd.x);
         assert!(l.redo.right() < l.project.x);
         assert!(l.project.w > 120.0, "project room {}", l.project.w);
         assert!(l.gear.right() <= 1366.0);
@@ -3598,6 +3762,13 @@ mod tests {
         assert_eq!(top_hit(&l, l.play.cx(), l.play.cy()), Some(TopHit::Play));
         assert_eq!(top_hit(&l, l.tempo.cx(), l.tempo.cy()), Some(TopHit::Tempo));
         assert_eq!(top_hit(&l, l.lcd.x + 20.0, l.lcd.cy()), Some(TopHit::Lcd));
+        // 1.5.0: the REC MODE chip against REC, before LOOP.
+        assert_eq!(top_hit(&l, l.rec.cx(), l.rec.cy()), Some(TopHit::Rec));
+        assert_eq!(
+            top_hit(&l, l.recmode.cx(), l.recmode.cy()),
+            Some(TopHit::RecMode)
+        );
+        assert!(l.rec.right() <= l.recmode.x + 0.5 && l.recmode.right() < l.loop_.x);
         assert_eq!(
             top_hit(&l, l.arrows[2].cx(), l.arrows[2].cy()),
             Some(TopHit::Arrow(2))

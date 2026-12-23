@@ -477,6 +477,33 @@ pass). Audio records as 32-bit float WAV, one file per armed track per
 recording, streamed and crash safe. Input monitoring per track: auto (on
 while armed), on, off.
 
+**Record modes (1.5.0, `src/recmode.rs`).** `Click::record_mode` (None in
+older files: PUNCH RANGE when `Project::punch` is on, else FROM CURSOR, so
+1.4 projects record as before and re-save byte-identical) picks where a
+recording starts. `recmode::punch_span` gives the punch range of the mode:
+none (cursor), the ruler range, or the span of the clips the window
+selected (`ToEngine::ClipSelection`, kept by the engine so a controller's
+REC works too). Every way of setting a range goes through
+`recmode::set_range_op` (one undo step that also switches to PUNCH
+RANGE); `clear_range_op` turns it off and leaves PUNCH RANGE.
+
+FROM CURSOR records the count-in as hidden handles: `RecordX::handles`
+makes the RT thread start the file at the count-in's start (`RecordSet::
+start`) while the count-in itself runs up to the cue (`rt.cue`, `cued`;
+`counting` and the click follow the cue, not the file start, and
+`limit_len` splits a block at both). `Recording::cue` trims the clip (audio:
+`src` grows by the handle; MIDI: notes more than a beat before the cue are
+dropped) so the clip starts at the cursor and its left edge drags out.
+
+REHEARSE (`TransportCmd::Rehearse`) is a recording with no writers and
+`RecordX::rehearse`: the same pre-roll, `PunchMon` tape monitoring and
+post-roll stop, `Status::recording` stays false and `rehearsing` is set;
+`make_clips` does nothing. AUTO REVIEW (`Click::auto_review`): after a
+punch that recorded, `finish_records` locates to the pre-roll, plays and
+sets `review_stop` (the post-roll); `punch_tick` stops there, and any
+transport command clears it. Controller actions `rec_mode`, `rehearse`,
+`punch_in`, `punch_out`, `punch_clear` (keymap ids of the same names).
+
 ## 8. Views
 
 Four views with the same frame everywhere:

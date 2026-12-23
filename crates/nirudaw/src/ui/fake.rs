@@ -448,6 +448,11 @@ impl Fake {
                     TransportCmd::StopRecord | TransportCmd::Retake => {
                         self.status.recording = false;
                     }
+                    TransportCmd::Rehearse => {
+                        self.locate(now);
+                        self.status.playing = true;
+                        self.status.rehearsing = true;
+                    }
                     TransportCmd::Locate { beat } => self.locate(beat),
                     TransportCmd::Start => self.locate(0.0),
                     TransportCmd::End => {

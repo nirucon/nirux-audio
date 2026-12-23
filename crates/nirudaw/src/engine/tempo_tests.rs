@@ -125,6 +125,7 @@ fn a_count_in_counts_the_tempo_and_meter_where_recording_starts() {
                 punch_h: 0,
                 fly: false,
                 count: true,
+                x: Default::default(),
             }),
             false,
         ));

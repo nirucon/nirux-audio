@@ -175,6 +175,11 @@ enum Drag {
         b: f64,
         punch: bool,
     },
+    /// 1.5.0 recmode: an edge of the punch range dragged (`inn`: the in).
+    PunchEdge {
+        inn: bool,
+        beat: f64,
+    },
     Marker {
         id: u32,
         beat: f64,
@@ -1444,6 +1449,113 @@ impl RecordView {
 
     // ------------------------------------------------------------ drawing
 
+    // 1.5.0 recmode
+    /// The punch range as the ruler shows it (a drag shows what it will
+    /// set) and whether recording uses it (PUNCH RANGE, or a drag).
+    fn punch_shown(&self, ctx: &Ctx) -> (Range, bool) {
+        let p = ctx.project.punch;
+        let used = crate::recmode::mode(ctx.project) == crate::recmode::RecMode::Range;
+        match self.drag {
+            Some(Drag::Loop { a, b, punch: true }) if (b - a).abs() > 1e-6 => (
+                Range {
+                    on: true,
+                    start: a.min(b),
+                    end: a.max(b),
+                },
+                true,
+            ),
+            Some(Drag::PunchEdge { inn, beat }) => {
+                let (s, e) = if inn {
+                    (beat.min(p.end), p.end)
+                } else {
+                    (p.start, beat.max(p.start))
+                };
+                (
+                    Range {
+                        on: true,
+                        start: s,
+                        end: e,
+                    },
+                    true,
+                )
+            }
+            _ => (p, used),
+        }
+    }
+
+    /// The punch range edge under `x` (true: the in), only while PUNCH
+    /// RANGE uses it.
+    fn punch_edge_at(&self, g: &Geo, ctx: &Ctx, x: f32) -> Option<bool> {
+        let p = ctx.project;
+        if crate::recmode::mode(p) != crate::recmode::RecMode::Range || !crate::recmode::range_on(p)
+        {
+            return None;
+        }
+        let (x0, x1) = (self.x_of(g, p.punch.start), self.x_of(g, p.punch.end));
+        let (d0, d1) = ((x - x0).abs(), (x - x1).abs());
+        if d0.min(d1) > 5.0 {
+            return None;
+        }
+        Some(d0 <= d1)
+    }
+
+    /// The ruler menu's punch rows: the record mode, the range from the
+    /// loop, the selected clips or the selection, and REMOVE.
+    fn punch_menu(&self, ctx: &Ctx) -> Vec<(String, MenuAct)> {
+        use crate::recmode::{self as rm, RecMode};
+        let p = ctx.project;
+        let mut v = Vec::new();
+        let now = rm::mode(p);
+        for m in RecMode::ALL {
+            if m == now {
+                continue;
+            }
+            if let Some(op) = rm::set_mode_op(p, m) {
+                v.push((format!("REC MODE {}", m.name()), MenuAct::Do(op)));
+            }
+        }
+        if p.looping.end > p.looping.start {
+            if let Some(op) = rm::set_range_op(p, p.looping.start, p.looping.end) {
+                v.push(("PUNCH RANGE FROM THE LOOP".into(), MenuAct::Do(op)));
+            }
+        }
+        if let Some((a, b)) = rm::clips_span(p, &ctx.ui.clips, ctx.tm) {
+            if let Some(op) = rm::set_range_op(p, a, b) {
+                v.push((
+                    "PUNCH RANGE FROM THE SELECTED CLIPS".into(),
+                    MenuAct::Do(op),
+                ));
+            }
+        }
+        if let Some((a, b)) = self.selection_span(ctx) {
+            if let Some(op) = rm::set_range_op(p, a, b) {
+                v.push(("PUNCH RANGE FROM THE SELECTION".into(), MenuAct::Do(op)));
+            }
+        }
+        if let Some(op) = rm::clear_range_op(p) {
+            v.push(("REMOVE THE PUNCH RANGE (ALT+CLICK)".into(), MenuAct::Do(op)));
+        }
+        v
+    }
+
+    /// The time selection (Ctrl+drag over audio) in beats.
+    fn selection_span(&self, ctx: &Ctx) -> Option<(f64, f64)> {
+        let mut span: Option<(f64, f64)> = None;
+        for s in self.sels() {
+            let Some((_, c)) = ctx.project.find_clip(s.clip) else {
+                continue;
+            };
+            let s0 = ctx.tm.beat_to_sample(c.start);
+            let a = ctx.tm.sample_to_beat(s0 + s.f0.min(s.f1) as f64);
+            let b = ctx.tm.sample_to_beat(s0 + s.f0.max(s.f1) as f64);
+            span = Some(match span {
+                Some((x, y)) => (x.min(a), y.max(b)),
+                None => (a, b),
+            });
+        }
+        span.filter(|(a, b)| b > a)
+    }
+
     fn draw_ruler(&mut self, c: &mut Canvas, g: &Geo, ctx: &Ctx) {
         let pal = ctx.pal;
         let r = g.ruler;
@@ -1537,17 +1649,45 @@ impl RecordView {
                 c.rrect(lr, 2.0, pal.accent, if lp.on { 0.9 } else { 0.3 });
             }
         }
-        let pu = ctx.project.punch;
-        if pu.end > pu.start {
-            let (x0, x1) = (self.x_of(g, pu.start), self.x_of(g, pu.end));
+        // The punch range (1.5.0 recmode): bright with edges to grab in
+        // PUNCH RANGE, dim while it is kept but not used; PUNCH CLIP
+        // shows the selected clips' span in red. A drag shows what it
+        // will set.
+        let mode = crate::recmode::mode(ctx.project);
+        let (pu, used) = self.punch_shown(ctx);
+        let band = |c: &mut Canvas, a: f64, b: f64, col: Rgb, alpha: f32, edges: bool| {
+            let (x0, x1) = (self.x_of(g, a), self.x_of(g, b));
             let pr = R::new(
                 x0.max(r.x),
                 r.y + 7.0,
                 (x1.min(r.right()) - x0.max(r.x)).max(0.0),
-                3.0,
+                4.0,
             );
             if pr.w > 0.0 {
-                c.rect(pr, pal.warn, if pu.on { 0.9 } else { 0.3 });
+                c.rect(pr, col, alpha);
+            }
+            if edges {
+                for x in [x0, x1] {
+                    if x >= r.x && x <= r.right() {
+                        c.rect(R::new(x.round() - 1.0, r.y + 3.0, 2.0, 12.0), col, 0.95);
+                    }
+                }
+            }
+        };
+        if pu.end > pu.start {
+            let lit = pu.on && used;
+            band(
+                c,
+                pu.start,
+                pu.end,
+                pal.warn,
+                if lit { 0.9 } else { 0.3 },
+                lit,
+            );
+        }
+        if mode == crate::recmode::RecMode::Clip {
+            if let Some((a, b)) = crate::recmode::clips_span(ctx.project, &ctx.ui.clips, tm) {
+                band(c, a, b, Rgb(236, 64, 48), 0.9, true);
             }
         }
         // Markers: a flag with the name.
@@ -5237,6 +5377,17 @@ impl RecordView {
                 out.push(Action::Op(Op::SetMarkers { markers }));
                 return true;
             }
+            // 1.5.0 recmode: the punch range's edges drag.
+            if button == 1 && !m.mods.ctrl && !m.mods.alt && !double {
+                if let Some(inn) = self.punch_edge_at(g, ctx, x) {
+                    let p = ctx.project.punch;
+                    self.drag = Some(Drag::PunchEdge {
+                        inn,
+                        beat: if inn { p.start } else { p.end },
+                    });
+                    return true;
+                }
+            }
             if m.mods.ctrl || m.mods.alt || y < g.ruler.y + 7.0 {
                 self.drag = Some(Drag::Loop {
                     a: sb,
@@ -5287,6 +5438,7 @@ impl RecordView {
                 if !free {
                     items.splice(1..1, stack::add_items(ctx.tm, bar, false));
                 }
+                items.extend(self.punch_menu(ctx));
                 self.open_menu(items, (x, y, 260.0), out);
                 return true;
             }
@@ -6426,7 +6578,16 @@ impl RecordView {
                     y1: m.y,
                 })
             }
-            Drag::Loop { a, punch, .. } => self.drag = Some(Drag::Loop { a, b: sb, punch }),
+            Drag::Loop { a, punch, .. } => {
+                self.drag = Some(Drag::Loop { a, b: sb, punch });
+                if punch {
+                    out.push(Action::Redraw);
+                }
+            }
+            Drag::PunchEdge { inn, .. } => {
+                self.drag = Some(Drag::PunchEdge { inn, beat: sb });
+                out.push(Action::Redraw);
+            }
             Drag::Marker { id, .. } => self.drag = Some(Drag::Marker { id, beat: sb }),
             Drag::Lyric { id, off, .. } => {
                 let b = snap((beat - off).max(0.0), ctx, free);
@@ -6747,18 +6908,36 @@ impl RecordView {
             }
             Drag::Loop { a, b, punch } => {
                 let (s, e) = if a <= b { (a, b) } else { (b, a) };
-                if e - s > 1e-6 {
+                if punch {
+                    // 1.5.0 recmode: a punch range set is used (PUNCH
+                    // RANGE); an Alt+click without a drag removes it.
+                    if e - s > 1e-6 {
+                        if let Some(op) = crate::recmode::set_range_op(ctx.project, s, e) {
+                            out.push(Action::Op(op));
+                            out.push(Action::Say("REC MODE PUNCH RANGE".into()));
+                        }
+                    } else if let Some(op) = crate::recmode::clear_range_op(ctx.project) {
+                        out.push(Action::Op(op));
+                        out.push(Action::Say("punch range removed".into()));
+                    }
+                } else if e - s > 1e-6 {
                     let range = Range {
                         on: true,
                         start: s,
                         end: e,
                     };
-                    out.push(Action::Op(if punch {
-                        Op::SetPunch { range }
-                    } else {
-                        Op::SetLoop { range }
-                    }));
+                    out.push(Action::Op(Op::SetLoop { range }));
                 }
+            }
+            Drag::PunchEdge { inn, beat } => {
+                let p = ctx.project.punch;
+                let (s, e) = if inn { (beat, p.end) } else { (p.start, beat) };
+                if e - s > 1e-6 && ((s - p.start).abs() > 1e-9 || (e - p.end).abs() > 1e-9) {
+                    if let Some(op) = crate::recmode::set_range_op(ctx.project, s, e) {
+                        out.push(Action::Op(op));
+                    }
+                }
+                out.push(Action::Redraw);
             }
             Drag::Lyric { id, beat, .. } => {
                 let mut lyrics = ctx.project.lyrics.clone();
@@ -7960,6 +8139,90 @@ mod tests {
         };
         assert_eq!(time.tempo.len(), 2);
         assert_eq!(base, time.tempo[0].bpm);
+    }
+
+    /// 1.5.0 recmode: an Alt+drag on the ruler sets the punch range and
+    /// switches to PUNCH RANGE, its edge drags, an Alt+click removes it
+    /// (back to FROM CURSOR); the ruler menu sets it from the loop.
+    #[test]
+    fn the_punch_range_is_set_dragged_and_removed_on_the_ruler() {
+        use crate::recmode::{mode, RecMode};
+        let dir = crate::ui::edit_tests::tmpdir("punch-ruler");
+        let mut fx = crate::ui::edit_tests::demo(&dir);
+        fx.ui.view = ViewId::Record;
+        fx.p.click.record_mode = Some(RecMode::Clip.index());
+        let mut v = RecordView::new(Default::default(), Rc::new(RefCell::new(PeakCache::new())));
+        let r = R::new(0.0, 0.0, 1366.0, 700.0);
+        let mut out = Vec::new();
+        v.mouse(
+            &mouse(MouseEv::Move, 1.0, 1.0, false),
+            r,
+            &fx.ctx(),
+            &mut out,
+        );
+        let g = v.geo(r, &fx.ctx());
+        let y = g.ruler.y + 9.0;
+        let run =
+            |v: &mut RecordView, fx: &mut crate::ui::edit_tests::Fx, a: f64, b: f64, alt: bool| {
+                let ctx = fx.ctx();
+                let (xa, xb) = (v.x_of(&g, a), v.x_of(&g, b));
+                let mut out = Vec::new();
+                let down = MouseEv::Down {
+                    button: 1,
+                    double: false,
+                };
+                v.mouse(&mouse(down, xa, y, alt), r, &ctx, &mut out);
+                v.mouse(&mouse(MouseEv::Drag, xb, y, alt), r, &ctx, &mut out);
+                v.mouse(
+                    &mouse(MouseEv::Up { button: 1 }, xb, y, alt),
+                    r,
+                    &ctx,
+                    &mut out,
+                );
+                let ops: Vec<Op> = out
+                    .into_iter()
+                    .filter_map(|o| match o {
+                        Action::Op(op) => Some(op),
+                        _ => None,
+                    })
+                    .collect();
+                assert!(ops.len() <= 1, "one undo step: {ops:?}");
+                for op in &ops {
+                    crate::ops::apply(&mut fx.p, op).unwrap();
+                }
+                ops.len()
+            };
+        assert_eq!(run(&mut v, &mut fx, 8.0, 16.0, true), 1);
+        assert_eq!(
+            (fx.p.punch.start, fx.p.punch.end, fx.p.punch.on),
+            (8.0, 16.0, true)
+        );
+        assert_eq!(mode(&fx.p), RecMode::Range, "setting a range uses it");
+        // Its out edge drags.
+        assert_eq!(run(&mut v, &mut fx, 16.0, 20.0, false), 1);
+        assert_eq!((fx.p.punch.start, fx.p.punch.end), (8.0, 20.0));
+        // An Alt+click removes it.
+        assert_eq!(run(&mut v, &mut fx, 30.0, 30.0, true), 1);
+        assert!(!fx.p.punch.on);
+        assert_eq!(mode(&fx.p), RecMode::Cursor);
+        // The ruler menu: from the loop.
+        fx.p.looping = Range {
+            on: true,
+            start: 4.0,
+            end: 12.0,
+        };
+        let items = v.punch_menu(&fx.ctx());
+        let (_, act) = items
+            .iter()
+            .find(|(t, _)| t == "PUNCH RANGE FROM THE LOOP")
+            .expect("the row");
+        let MenuAct::Do(op) = act else { panic!() };
+        crate::ops::apply(&mut fx.p, op).unwrap();
+        assert_eq!(
+            (fx.p.punch.start, fx.p.punch.end, fx.p.punch.on),
+            (4.0, 12.0, true)
+        );
+        assert_eq!(mode(&fx.p), RecMode::Range);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

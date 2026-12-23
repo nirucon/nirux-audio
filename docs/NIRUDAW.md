@@ -456,6 +456,10 @@ Arm a track (`R`, or its arm button) and press `E`. The keys are REAPER's:
 | `Alt+E` | stop and keep the take |
 | `Shift+E` | keep the take and record again from the same start: a new take on top (`T2/2`) |
 | `Ctrl+R` | record or stop recording while the song goes on; while it plays without a punch range, punch on the fly (below) |
+| `Ctrl+Shift+R` | the record mode: FROM CURSOR, PUNCH RANGE, PUNCH CLIP (below) |
+| `Ctrl+Shift+E` | REHEARSE: play the punch without recording |
+| `Ctrl+Alt+I` / `Ctrl+Alt+P` | punch in / punch out at the play position (sets the punch range) |
+| `Ctrl+Alt+Shift+P` | remove the punch range |
 
 While it records, the take grows on its track the way REAPER shows it: the
 waveform of an audio take, drawn as it comes in, and the notes of a MIDI
@@ -466,15 +470,54 @@ count-in plays the song as well, so you hear where you come in. With the loop on
 pass becomes a take; a clip with more than one take shows `T2/3`, and you
 pick the take you want.
 
+### Record modes: from the cursor, a punch range or the selected clips
+
+The **REC MODE** chip sits against the REC button, so the pair reads
+`REC CURSOR`, `REC PUNCH` or `REC CLIP`. Click it (right click goes back)
+or press `Ctrl+Shift+R` to change the mode; the ruler's right-click menu
+has the modes too. In the punch modes the status line says `REC PUNCH` or
+`REC CLIP` as well.
+
+| Mode | Where recording starts and what it keeps | Pre-roll |
+| --- | --- | --- |
+| **FROM CURSOR** (default) | at the play position. The count-in is recorded too, hidden before the clip: if you came in early, drag the clip's left edge out and the early notes are there | COUNT bars (0 to 2; PRE ON lets the song play in them) |
+| **PUNCH RANGE** | the punch range on the ruler, tape style (below) | PRE 0 to 4 bars, POST 0 to 2 bars |
+| **PUNCH CLIP** | the span of the selected clips is the punch range, like REAPER's auto punch of selected items | the same PRE and POST |
+
+The two small cells at the right of the LCD follow the mode: from the
+cursor they are COUNT and PRE (the song in the count-in), in the punch
+modes PRE and POST, the punch's pre-roll and post-roll in bars (click to
+step, right click back). The same settings are in Settings, TIME.
+
+**The punch range.** `Alt`+drag on the ruler sets it; drag either of its
+edges to move it; `Alt`+click on the ruler removes it (FROM CURSOR comes
+back). The ruler's right-click menu sets it from the loop, from the
+selected clips or from a selection (`Ctrl`+drag over audio), and removes
+it. `Ctrl+Alt+I` and `Ctrl+Alt+P` set its in and out at the play position.
+Setting a range always switches to PUNCH RANGE, so a range you see bright
+is the range that records; a range kept while another mode is on is drawn
+dim. In PUNCH CLIP the selected clips' span is drawn red on the ruler.
+
+**REHEARSE** (`Ctrl+Shift+E`) plays the punch pass, pre-roll to
+post-roll, with the tape monitoring switching at the punch in and out,
+and records nothing: practise the drop-in, then record it. **AUTO REVIEW**
+(Settings, TIME, Record mode; off by default) plays a punch back once,
+from its pre-roll, right after you recorded it. Any transport key ends the
+review. The mode cycle, REHEARSE, PUNCH IN, PUNCH OUT and PUNCH CLEAR can
+be learned on a controller (an FCB1010 pedal, Settings, KEYS, LEARN) like
+every other action.
+
+Projects from NIRUDAW 1.4 keep working as they did: a project whose punch
+range was on opens in PUNCH RANGE, any other in FROM CURSOR.
+
 ### Punch in and out (tape style)
 
-Set the punch range on the ruler (`Alt`+drag) and turn punch on. A punch
-works like a tape machine:
+In PUNCH RANGE or PUNCH CLIP a punch works like a tape machine:
 
 - **Pre-roll and post-roll.** Record with the transport stopped and it
   starts 2 bars before the punch range (the pre-roll is the count-in) and
-  stops 1 bar after it (Settings, TIME, Punch: PRE-ROLL 0 to 4 bars,
-  POST-ROLL 0 to 2 bars).
+  stops 1 bar after it (the LCD's PRE and POST, or Settings, TIME, Punch:
+  PRE-ROLL 0 to 4 bars, POST-ROLL 0 to 2 bars).
 - **Tape monitoring.** An armed track that monitors on AUTO plays its own
   clips before and after the range and lets you hear your input only
   inside it, switching smoothly at each punch point.
@@ -496,7 +539,7 @@ works like a tape machine:
 - **Grouped tracks** get the same punch points, so close and far
   microphones stay in phase.
 
-**Punch on the fly.** With no punch range, press `Ctrl+R` (or the REC
+**Punch on the fly.** From the cursor, press `Ctrl+R` (or the REC
 button) while the song plays: recording punches in right there. Press it
 again to punch out, and again to punch back in; Stop ends. Each stretch is
 a take on the clip under it with the same crossfades. With the loop on,
