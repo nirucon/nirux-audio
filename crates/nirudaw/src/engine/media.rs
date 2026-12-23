@@ -245,6 +245,17 @@ pub fn write_wav_f32(path: &Path, rate: u32, chans: &[&[f32]]) -> Result<(), Str
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
+/// Write one chunk of a recording. Tests make a disk "full" with
+/// `NIRUDAW_TEST_DISK_BYTES` (the bytes of audio a file may hold).
+fn write_test_hook(f: &mut File, bytes: &[u8], had: u64, cap: Option<u64>) -> std::io::Result<()> {
+    if let Some(cap) = cap {
+        if had + bytes.len() as u64 > cap {
+            return Err(std::io::Error::other("No space left on device (test)"));
+        }
+    }
+    f.write_all(bytes)
+}
+
 /// The writing half of a recording: the audio thread pushes frames into a
 /// lock-free ring; a writer thread drains it to the file and rewrites the
 /// header sizes every second, so a crash loses at most a second.
@@ -265,8 +276,19 @@ pub struct StreamWriter {
     /// Whether the peaks are kept (a Live recording's are never shown: an
     /// hour of 65 files would keep a quarter of a gigabyte of them).
     keep_peaks: Arc<AtomicBool>,
+    /// Where the input clipped (frames of the file, at most one mark per
+    /// `CLIP_GAP_MS`), found by the writer thread.
+    clips: Arc<std::sync::Mutex<Vec<u64>>>,
+    /// The first write that failed (a full disk): the file keeps what was
+    /// written before it, with a right header.
+    error: Arc<std::sync::Mutex<Option<String>>>,
     thread: Option<std::thread::JoinHandle<Result<u64, String>>>,
 }
+
+/// A sample at or above this (absolute) is a clip (-0.01 dBFS).
+pub const CLIP_AT: f32 = 0.9989;
+/// Clips closer than this to the last mark make no new mark.
+pub const CLIP_GAP_MS: u64 = 250;
 
 /// The audio thread's half of a `StreamWriter`.
 pub struct StreamTap {
@@ -303,6 +325,20 @@ impl StreamWriter {
         rate: u32,
         seconds: f32,
     ) -> Result<(StreamWriter, StreamTap), String> {
+        let cap = std::env::var("NIRUDAW_TEST_DISK_BYTES")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok());
+        Self::create_capped(path, channels, rate, seconds, cap)
+    }
+
+    /// `create`, with a test disk that is full after `cap` bytes of audio.
+    pub fn create_capped(
+        path: &Path,
+        channels: usize,
+        rate: u32,
+        seconds: f32,
+        disk_cap: Option<u64>,
+    ) -> Result<(StreamWriter, StreamTap), String> {
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }
@@ -320,6 +356,11 @@ impl StreamWriter {
         let p2 = peaks.clone();
         let keep_peaks = Arc::new(AtomicBool::new(true));
         let k2 = keep_peaks.clone();
+        let clips = Arc::new(std::sync::Mutex::new(Vec::<u64>::new()));
+        let c2 = clips.clone();
+        let error = Arc::new(std::sync::Mutex::new(None::<String>));
+        let e2 = error.clone();
+        let clip_gap = (rate as u64 * CLIP_GAP_MS / 1000).max(1);
         let thread = std::thread::Builder::new()
             .name("nirudaw-rec".into())
             .spawn(move || -> Result<u64, String> {
@@ -330,20 +371,49 @@ impl StreamWriter {
                 // The peak being gathered: frames in it, min, max.
                 let mut acc = (0u32, f32::MAX, f32::MIN);
                 let mut done: Vec<[f32; 2]> = Vec::new();
+                // The last clip mark (frames), and whether writing failed.
+                let mut last_clip: Option<u64> = None;
+                let mut failed = false;
                 loop {
                     let stopping = s2.load(Ordering::Acquire);
                     let got = cons.pop_into(&mut buf);
                     let got = got - got % channels;
+                    if got > 0 && failed {
+                        // A full disk: what comes now is let go; the file
+                        // keeps what it has.
+                        if stopping {
+                            continue;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(40));
+                        continue;
+                    }
                     if got > 0 {
                         bytes.clear();
                         for v in &buf[..got] {
                             bytes.extend_from_slice(&v.to_le_bytes());
                         }
-                        f.write_all(&bytes).map_err(|e| e.to_string())?;
-                        for fr in buf[..got].chunks_exact(channels) {
+                        if let Err(e) =
+                            write_test_hook(&mut f, &bytes, total * 4 * channels as u64, disk_cap)
+                        {
+                            failed = true;
+                            if let Ok(mut x) = e2.lock() {
+                                *x = Some(e.to_string());
+                            }
+                            continue;
+                        }
+                        for (k, fr) in buf[..got].chunks_exact(channels).enumerate() {
                             for v in fr {
                                 acc.1 = acc.1.min(*v);
                                 acc.2 = acc.2.max(*v);
+                            }
+                            if fr.iter().any(|v| v.abs() >= CLIP_AT) {
+                                let at = total + k as u64;
+                                if last_clip.is_none_or(|l| at >= l + clip_gap) {
+                                    last_clip = Some(at);
+                                    if let Ok(mut c) = c2.lock() {
+                                        c.push(at);
+                                    }
+                                }
                             }
                             acc.0 += 1;
                             if acc.0 >= peak_step {
@@ -366,7 +436,7 @@ impl StreamWriter {
                     // crash loses at most those (a sync a second for each
                     // of 65 files of a Live recording cost a third of a
                     // core).
-                    if last_head.elapsed() >= std::time::Duration::from_secs(3) {
+                    if !failed && last_head.elapsed() >= std::time::Duration::from_secs(3) {
                         last_head = std::time::Instant::now();
                         let h = float_header(channels as u16, rate, total * 4 * channels as u64);
                         f.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
@@ -398,6 +468,8 @@ impl StreamWriter {
                 peaks,
                 peak_step,
                 keep_peaks,
+                clips,
+                error,
                 thread: Some(thread),
             },
             StreamTap {
@@ -431,6 +503,21 @@ impl StreamWriter {
 
     pub fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
+    }
+
+    /// Where the input clipped so far (frames of the file).
+    pub fn clips(&self) -> Vec<u64> {
+        self.clips.lock().map(|c| c.clone()).unwrap_or_default()
+    }
+
+    /// How many clip marks so far.
+    pub fn clip_count(&self) -> usize {
+        self.clips.lock().map(|c| c.len()).unwrap_or(0)
+    }
+
+    /// Why the file stopped growing (a full disk), if it did.
+    pub fn error(&self) -> Option<String> {
+        self.error.lock().ok().and_then(|e| e.clone())
     }
 
     /// Write what is left, fix the header and close; the frames written.

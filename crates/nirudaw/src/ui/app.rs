@@ -135,6 +135,8 @@ enum TopHit {
     Rec,
     Loop,
     Click,
+    /// Low-latency recording (1.4.1).
+    LowLat,
     Lcd,
     Tempo,
     Meter,
@@ -161,6 +163,7 @@ struct TopL {
     rec: R,
     loop_: R,
     click: R,
+    lowlat: R,
     lcd: R,
     tempo: R,
     meter: R,
@@ -200,6 +203,7 @@ fn top_layout(wd: f32) -> TopL {
     let rec = b(&mut x);
     let loop_ = b(&mut x);
     let click = b(&mut x);
+    let lowlat = b(&mut x);
     x += 8.0;
     let lcd = R::new(x, y - 1.0, if compact { 330.0 } else { 356.0 }, h + 2.0);
     // Inside the LCD: position, then tempo, meter, count-in and pre-roll.
@@ -224,6 +228,7 @@ fn top_layout(wd: f32) -> TopL {
         rec,
         loop_,
         click,
+        lowlat,
         lcd,
         tempo,
         meter,
@@ -253,6 +258,7 @@ fn top_hit(l: &TopL, x: f32, y: f32) -> Option<TopHit> {
         (l.rec, TopHit::Rec),
         (l.loop_, TopHit::Loop),
         (l.click, TopHit::Click),
+        (l.lowlat, TopHit::LowLat),
         (l.tempo, TopHit::Tempo),
         (l.meter, TopHit::Meter),
         (l.count, TopHit::Count),
@@ -824,6 +830,22 @@ impl App {
         }
         if st.recording {
             mix(st.rec_seconds as u64);
+        }
+        // Low latency, the disk's recording time and clip warnings
+        // (1.4.1): the chips and the headers' FX buttons.
+        mix(st.low_latency as u64);
+        for (t, sl) in &st.ll_bypassed {
+            mix((*t as u64) << 32 | *sl as u64);
+        }
+        if let Some(f) = st.rec_free_secs {
+            mix(1 + if f < 120.0 {
+                f as u64
+            } else {
+                1000 + f as u64 / 60
+            });
+        }
+        for (t, n) in &st.rec_clips {
+            mix((*t as u64) << 32 | *n as u64);
         }
         for b in st
             .device
@@ -1428,6 +1450,30 @@ impl App {
         self.conn.send(&ToEngine::Transport { cmd });
     }
 
+    /// Alt+K: the play position to the next place a recording clipped
+    /// (the marks on the takes that play), round to the first.
+    fn next_clip_mark(&mut self) {
+        let p = &self.conn.st.project;
+        let tm = &self.conn.st.tm;
+        let beat = self.conn.st.status.beat;
+        let all = crate::recsafety::timeline_marks(p, tm);
+        match crate::recsafety::next_mark(p, tm, beat) {
+            Some((b, track, _)) => {
+                let k = all.iter().position(|m| m.0 == b).unwrap_or(0) + 1;
+                let name = p
+                    .track(track)
+                    .map(|t| super::widgets::track_name(t))
+                    .unwrap_or_default();
+                self.transport(TransportCmd::Locate { beat: b });
+                self.say(&format!("Clip mark {k} of {}: {name}", all.len()), false);
+            }
+            None => self.say(
+                "No clip marks: no take clipped while it was recorded",
+                false,
+            ),
+        }
+    }
+
     fn selected_track(&self) -> Option<std::sync::Arc<crate::model::Track>> {
         self.ui
             .track
@@ -1546,6 +1592,12 @@ impl App {
                 }
                 self.op(Op::SetClick { click: c });
             }
+            (_, Some('l')) if k.ctrl && k.alt && !k.shift => {
+                self.conn.send(&ToEngine::LowLatency {
+                    on: !st.low_latency,
+                });
+            }
+            (_, Some('k')) if k.alt && !k.ctrl && !k.shift => self.next_clip_mark(),
             (_, Some('l')) if k.ctrl && k.shift && !k.alt => {
                 self.conn.send(&ToEngine::ShowMode { on: !st.show });
             }
@@ -1956,6 +2008,9 @@ impl App {
                 c.on = !c.on;
                 self.op(Op::SetClick { click: c });
             }
+            TopHit::LowLat => self.conn.send(&ToEngine::LowLatency {
+                on: !st.low_latency,
+            }),
             TopHit::Pre => self.toggle_pre_roll(),
             TopHit::Count => {
                 let mut c = p.click.clone();
@@ -2687,6 +2742,15 @@ fn draw_top(
         p.click.on,
         pal.accent,
     );
+    w::glyph_button(
+        c,
+        l.lowlat,
+        pal,
+        Glyph::Bolt,
+        hover == Some(TopHit::LowLat),
+        st.low_latency,
+        pal.warn,
+    );
     // The LCD's glass; the numbers are drawn each frame (draw_lcd).
     w::lcd(c, l.lcd, pal);
     for x in [l.tempo.x, l.meter.x, l.count.x, l.pre.x] {
@@ -3291,6 +3355,41 @@ fn draw_status_right(c: &mut Canvas, r: R, conn: &Conn, pal: &Palette, ui: &UiSt
     if st.recording {
         chips.push((
             format!("REC {}", crate::tempo::format_secs(st.rec_seconds as f64)),
+            pal.warn,
+            true,
+        ));
+    }
+    // The input clipped in this take (marked on it).
+    for (id, n) in &st.rec_clips {
+        if let Some(t) = p.track(*id) {
+            chips.push((
+                format!("CLIP {} {n}", super::widgets::track_name(t).to_uppercase()),
+                Rgb(222, 44, 36),
+                true,
+            ));
+        }
+    }
+    // The recording time the disk has left for the armed inputs.
+    if let Some(secs) = st.rec_free_secs {
+        let col = if secs < 60.0 {
+            Rgb(222, 44, 36)
+        } else if secs < crate::recsafety::DISK_WARN_SECS {
+            pal.warn
+        } else {
+            pal.text
+        };
+        chips.push((
+            format!("DISK {}", crate::recsafety::format_free(secs)),
+            col,
+            secs < crate::recsafety::DISK_WARN_SECS,
+        ));
+    }
+    if st.low_latency {
+        chips.push((
+            match st.ll_bypassed.len() {
+                0 => "LOW LATENCY".to_string(),
+                n => format!("LOW LATENCY {n} BYPASSED"),
+            },
             pal.warn,
             true,
         ));

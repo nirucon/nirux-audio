@@ -720,10 +720,27 @@ pub enum ToEngine {
     SetClockInPort {
         port: String,
     },
+    /// Low-latency recording (1.4.1): the armed tracks' effects with
+    /// look-ahead or latency are bypassed while it is on (never saved,
+    /// rendered or exported; restored when it is off or the track is
+    /// disarmed).
+    LowLatency {
+        on: bool,
+    },
     /// The UI leaves; `quit`: the engine saves its autosave and stops.
     Bye {
         quit: bool,
     },
+}
+
+/// The header tuner of an armed track (1.4.1): what its input plays.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TunerRead {
+    pub track: u32,
+    /// "E2", "A#3".
+    pub note: String,
+    /// How far from the note, -50..50 cents.
+    pub cents: f32,
 }
 
 /// Meters of one track (linear peaks since the last status).
@@ -839,6 +856,28 @@ pub struct Status {
     /// The likely cause of the last xrun, in words ("" when none).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub xrun_cause: String,
+    /// Low-latency recording is on, and what it bypasses now ((track id,
+    /// slot id)).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub low_latency: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ll_bypassed: Vec<(u32, u32)>,
+    /// With an audio track armed: the recording time the project's disk
+    /// has left for the armed inputs (seconds; None: nothing armed or not
+    /// known).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rec_free_secs: Option<f32>,
+    /// While recording: the tracks whose input clipped in this take and
+    /// how often ((track id, marks)).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rec_clips: Vec<(u32, u32)>,
+    /// Header tuners (stopped, armed audio tracks with a pitched input).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tuner: Vec<TunerRead>,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

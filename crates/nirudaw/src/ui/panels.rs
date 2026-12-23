@@ -3038,7 +3038,18 @@ impl Panels {
                     "{}{preset}{}{}",
                     if is_inst { "INSTRUMENT  ·  " } else { "" },
                     if changed { " (changed)" } else { "" },
-                    if sl.bypass { "  ·  BYPASSED" } else { "" }
+                    if sl.bypass {
+                        "  ·  BYPASSED"
+                    } else if ctx
+                        .status
+                        .ll_bypassed
+                        .iter()
+                        .any(|(tr, x)| *tr == track && *x == sl.id)
+                    {
+                        "  ·  LOW LATENCY: BYPASSED WHILE ARMED"
+                    } else {
+                        ""
+                    }
                 ),
             );
             let open = ctx.editors.contains(&sl.id);

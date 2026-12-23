@@ -27,6 +27,9 @@ pub enum TrackField {
     Frozen(Option<crate::model::Frozen>),
     /// The Edit view's drum grid settings (NOTES/HITS, row names).
     Drum(crate::model::DrumView),
+    /// Record safe (1.4.1): the track cannot be armed; turning it on
+    /// disarms it.
+    RecSafe(bool),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -308,6 +311,8 @@ impl Op {
                 TrackField::Frozen(Some(_)) => "Freeze".into(),
                 TrackField::Frozen(None) => "Unfreeze".into(),
                 TrackField::Drum(_) => "Drum grid".into(),
+                TrackField::RecSafe(true) => "Record safe".into(),
+                TrackField::RecSafe(false) => "Record safe off".into(),
                 _ => "Track setting".into(),
             },
             Op::AddSlot { plugin, .. } => format!("Add {}", plugin.to_uppercase()),
@@ -684,6 +689,11 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
                     return Err("the output must be another bus".into());
                 }
             }
+            if let TrackField::Arm(true) = field {
+                if p.track(*id).is_some_and(|t| t.x.rec_safe) {
+                    return Err("the track is record safe (its track menu unlocks it)".into());
+                }
+            }
             let t = track_mut(p, *id)?;
             match field.clone() {
                 TrackField::Name(v) => t.name = v,
@@ -701,6 +711,12 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
                 TrackField::Height(v) => t.height = v.clamp(24, 400),
                 TrackField::Frozen(v) => t.frozen = v,
                 TrackField::Drum(v) => t.drum = v,
+                TrackField::RecSafe(v) => {
+                    t.x.rec_safe = v;
+                    if v {
+                        t.arm = false;
+                    }
+                }
             }
             if matches!(field, TrackField::Output(_)) && has_cycle(p) {
                 return Err("that would make a loop of busses".into());

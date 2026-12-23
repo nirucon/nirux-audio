@@ -606,6 +606,10 @@ pub enum Glyph {
     Speaker,
     /// Automation lanes: an envelope with its points.
     Curve,
+    /// Low-latency recording: a lightning bolt.
+    Bolt,
+    /// Record safe: a padlock.
+    Lock,
 }
 
 pub fn glyph(c: &mut Canvas, g: Glyph, cx: f32, cy: f32, s: f32, col: Rgb) {
@@ -633,6 +637,54 @@ pub fn glyph(c: &mut Canvas, g: Glyph, cx: f32, cy: f32, s: f32, col: Rgb) {
                     (cx + s * 0.42, cy - s * 0.42),
                     (cx + s * 0.1, cy - s * 0.2),
                 ],
+                col,
+                1.0,
+            );
+        }
+        Glyph::Bolt => c.polygon(
+            &[
+                (cx + s * 0.12, cy - s * 0.55),
+                (cx - s * 0.32, cy + s * 0.08),
+                (cx - s * 0.02, cy + s * 0.08),
+                (cx - s * 0.14, cy + s * 0.55),
+                (cx + s * 0.32, cy - s * 0.1),
+                (cx + s * 0.02, cy - s * 0.1),
+            ],
+            col,
+            1.0,
+        ),
+        Glyph::Lock => {
+            c.arc(
+                cx,
+                cy - s * 0.12,
+                s * 0.22,
+                std::f32::consts::PI,
+                std::f32::consts::TAU,
+                col,
+                1.0,
+                1.4,
+            );
+            c.line(
+                cx - s * 0.22,
+                cy - s * 0.12,
+                cx - s * 0.22,
+                cy,
+                col,
+                1.0,
+                1.4,
+            );
+            c.line(
+                cx + s * 0.22,
+                cy - s * 0.12,
+                cx + s * 0.22,
+                cy,
+                col,
+                1.0,
+                1.4,
+            );
+            c.rrect(
+                R::new(cx - s * 0.34, cy - s * 0.02, s * 0.68, s * 0.5),
+                1.5,
                 col,
                 1.0,
             );

@@ -34,6 +34,8 @@ pub enum Item {
     RenderDry,
     /// EXPORT TRACK...: the menu turns into the export choices.
     ExportTrack,
+    /// Record safe on (false: it is off now) or off (true: it is on).
+    RecSafe(bool),
 }
 
 impl Item {
@@ -58,6 +60,8 @@ impl Item {
             Item::Render => "RENDER IN PLACE",
             Item::RenderDry => "RENDER IN PLACE, DRY",
             Item::ExportTrack => "EXPORT TRACK...",
+            Item::RecSafe(false) => "RECORD SAFE (NO ARMING)",
+            Item::RecSafe(true) => "RECORD SAFE OFF (ARMING OK)",
         }
     }
 
@@ -141,6 +145,9 @@ impl TrackMenu {
             } else if !t.clips.is_empty() {
                 items.push(Item::Freeze);
             }
+        }
+        if t.kind != TrackKind::Bus {
+            items.push(Item::RecSafe(t.x.rec_safe));
         }
         if t.kind != TrackKind::Bus && t.frozen.is_none() {
             items.push(Item::Render);
@@ -495,6 +502,17 @@ pub fn act(track: &Track, p: Pick, out: &mut Vec<Action>) -> bool {
         }
         // The track menu turns into the export choices itself.
         Pick::Item(Item::ExportTrack) => {}
+        Pick::Item(Item::RecSafe(on)) => {
+            out.push(Action::Op(Op::SetTrack {
+                id,
+                field: TrackField::RecSafe(!on),
+            }));
+            out.push(Action::Say(if on {
+                format!("{}: record safe off, it can be armed", track.name)
+            } else {
+                format!("{}: record safe, it cannot be armed", track.name)
+            }));
+        }
         Pick::Export => {
             if let Some(m) = super::trackexport::take_ready() {
                 out.push(Action::Send(m));
@@ -567,6 +585,7 @@ mod tests {
                 Item::DuplicateEmpty,
                 Item::Rename,
                 Item::Freeze,
+                Item::RecSafe(false),
                 Item::Render,
                 Item::RenderDry,
                 Item::ExportTrack,
@@ -575,7 +594,7 @@ mod tests {
             ]
         );
         assert!(m.at.right() <= 1280.0 && m.at.bottom() <= 720.0);
-        assert!(m.at.h < 330.0, "short: {}", m.at.h);
+        assert!(m.at.h < 352.0, "short: {}", m.at.h);
         // Every swatch inside, below the rows, none overlapping.
         let last = m.item_rect(m.items.len() - 1);
         for k in 0..16 {

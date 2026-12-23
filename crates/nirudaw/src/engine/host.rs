@@ -55,6 +55,14 @@ pub struct Host {
     /// Retro capture rings the audio thread gave back (read, then
     /// dropped, by the control thread).
     pub retro_back: Vec<Box<super::rt::Retro>>,
+    /// Low-latency recording (1.4.1): the armed tracks' effects that
+    /// delay the sound (look-ahead, a reported latency) are left out of
+    /// the program while this is on; the project keeps them, so saving,
+    /// rendering and exporting never see the bypass. Applies from the
+    /// next `sync`.
+    pub low_latency: bool,
+    /// What the last `sync` left out for it: (track id, slot id).
+    pub ll_bypassed: Vec<(u32, u32)>,
 }
 
 pub fn pair(rate: f32, midi: Option<niruio::midi::MidiReader>) -> (Host, Rt) {
@@ -83,6 +91,8 @@ pub fn pair(rate: f32, midi: Option<niruio::midi::MidiReader>) -> (Host, Rt) {
             held_cc: Vec::new(),
             staged: HashMap::new(),
             retro_back: Vec::new(),
+            low_latency: false,
+            ll_bypassed: Vec::new(),
         },
         rt,
     )
@@ -212,6 +222,38 @@ impl Host {
         self.staged = pre.slots;
     }
 
+    /// Low-latency recording: `p` with the armed tracks' delaying
+    /// effects bypassed (None: nothing to leave out). Fills `ll_bypassed`.
+    fn low_latency_view(&mut self, p: &Project) -> Option<Project> {
+        self.ll_bypassed.clear();
+        if !self.low_latency {
+            return None;
+        }
+        let mut q: Option<Project> = None;
+        for (i, t) in p.tracks.iter().enumerate() {
+            if !t.arm || t.frozen.is_some() || t.kind == crate::model::TrackKind::Bus {
+                continue;
+            }
+            let ids: Vec<u32> =
+                t.fx.iter()
+                    .filter(|s| !s.bypass)
+                    .filter(|s| !crate::plugins::find(&s.plugin).is_some_and(|e| e.note_output))
+                    .filter(|s| self.slots.get(&s.id).is_some_and(|i| i.latency > 0))
+                    .map(|s| s.id)
+                    .collect();
+            if ids.is_empty() {
+                continue;
+            }
+            let q = q.get_or_insert_with(|| p.clone());
+            let tr = Arc::make_mut(&mut q.tracks[i]);
+            for s in tr.fx.iter_mut().filter(|s| ids.contains(&s.id)) {
+                s.bypass = true;
+            }
+            self.ll_bypassed.extend(ids.iter().map(|&s| (t.id, s)));
+        }
+        q
+    }
+
     pub fn sync(&mut self, p: &Project, dir: &Path) -> u64 {
         if self.dir != dir {
             self.dir = dir.to_path_buf();
@@ -334,7 +376,13 @@ impl Host {
         self.staged.clear();
         self.serial += 1;
         let serial = self.serial;
-        let mut prog = compile(p, self.rate, serial, &mut Resolver { host: self });
+        let lowlat = self.low_latency_view(p);
+        let mut prog = compile(
+            lowlat.as_ref().unwrap_or(p),
+            self.rate,
+            serial,
+            &mut Resolver { host: self },
+        );
         prog.only = self.only;
         self.hold(&mut prog);
         self.send(Cmd::Program(Box::new(prog)));

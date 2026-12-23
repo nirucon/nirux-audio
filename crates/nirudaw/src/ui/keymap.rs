@@ -120,6 +120,20 @@ pub const ACTIONS: &[ActionDef] = &[
         None,
     ),
     a(
+        "low_latency",
+        G,
+        "Low-latency recording on or off (bypass delaying plugins on armed tracks)",
+        &["Ctrl+Alt+L"],
+        None,
+    ),
+    a(
+        "next_clip_mark",
+        G,
+        "Jump to the next place a recording clipped",
+        &["Alt+K"],
+        None,
+    ),
+    a(
         "arm",
         G,
         "Arm the selected track",

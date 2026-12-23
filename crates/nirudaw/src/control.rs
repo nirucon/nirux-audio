@@ -614,6 +614,13 @@ pub struct Engine {
     setlist_sent: Option<SetlistInfo>,
     /// Show mode: destructive edits are locked.
     show: bool,
+    /// The header tuners while armed audio tracks stand still (1.4.1).
+    tuners: Option<crate::engine::tuner::Tuners>,
+    /// The project disk's free space, looked at now and then while an
+    /// audio track is armed: (when, free bytes), and whether this
+    /// recording was warned about it.
+    disk: (Option<Instant>, Option<u64>),
+    disk_warned: bool,
     /// The UI's main window and screen setup (plugin windows).
     ui_xid: Option<u32>,
     ui_setup: String,
@@ -773,6 +780,9 @@ impl Engine {
             relive: false,
             setlist_sent: None,
             show: false,
+            tuners: None,
+            disk: (None, None),
+            disk_warned: false,
             ui_xid: None,
             ui_setup: String::new(),
             editor_pos: HashMap::new(),
@@ -1124,7 +1134,7 @@ impl Engine {
                 if matches!(
                     op,
                     Op::SetTrack {
-                        field: TrackField::Arm(_),
+                        field: TrackField::Arm(_) | TrackField::RecSafe(_),
                         ..
                     } | Op::RemoveTrack { .. }
                         | Op::AddTrack { .. }
@@ -1724,6 +1734,30 @@ impl Engine {
             self.message("Arm a track to record", true);
             return;
         }
+        // No room on the disk: nothing starts (the files go again).
+        self.disk = (
+            Some(Instant::now()),
+            crate::recsafety::free_bytes(&self.dir),
+        );
+        self.disk_warned = false;
+        if !writers.is_empty() {
+            let bps = crate::recsafety::armed_bytes_per_sec(&p, rate);
+            let left = self
+                .disk
+                .1
+                .and_then(|f| crate::recsafety::free_secs(f, bps));
+            if left.is_some_and(|s| s < crate::recsafety::DISK_STOP_SECS * 2.0) {
+                for (_, w, rel) in writers {
+                    drop(w);
+                    let _ = std::fs::remove_file(self.dir.join(&rel));
+                }
+                self.message(
+                    "Not enough disk space to record: free some space first",
+                    true,
+                );
+                return;
+            }
+        }
         let loop_range = p.looping.on.then(|| {
             (
                 tm.beat_to_sample(p.looping.start).round() as i64,
@@ -1868,8 +1902,20 @@ impl Engine {
         let take_each = self.project.click.loop_takes;
         let mut ops = Vec::new();
         let mut files = Vec::new();
+        let mut marks: Vec<(String, Vec<u64>)> = Vec::new();
+        let mut clipped: Vec<(String, usize)> = Vec::new();
         for (track, w, rel) in std::mem::take(&mut r.writers) {
+            let cl = w.clips();
             let n = w.finish().unwrap_or(0);
+            if !cl.is_empty() && !r.retake && n > 0 && r.started {
+                let name = self
+                    .project
+                    .track(track)
+                    .map(|t| t.name.clone())
+                    .unwrap_or_default();
+                clipped.push((name, cl.len()));
+                marks.push((rel.clone(), cl));
+            }
             if r.retake || n == 0 || !r.started {
                 let _ = std::fs::remove_file(self.dir.join(&rel));
                 continue;
@@ -1936,6 +1982,19 @@ impl Engine {
             })
             .collect();
         let mut ops = ops;
+        if crate::recsafety::mark_takes(&mut ops, &marks) > 0 {
+            let words: Vec<String> = clipped
+                .iter()
+                .map(|(n, k)| format!("{n} {k} time{}", if *k == 1 { "" } else { "s" }))
+                .collect();
+            self.message(
+                &format!(
+                    "The input clipped: {} (marked on the take; Alt+K jumps to the marks)",
+                    words.join(", ")
+                ),
+                true,
+            );
+        }
         match ops.len() {
             0 => {}
             1 => {
@@ -3652,7 +3711,169 @@ impl Engine {
             heavy: self.perf.heavy.clone(),
             xrun_at: self.perf.xrun_at,
             xrun_cause: self.perf.xrun_cause.clone(),
+            low_latency: self.host.low_latency,
+            ll_bypassed: self.host.ll_bypassed.clone(),
+            rec_free_secs: self.rec_free_secs(),
+            rec_clips: self
+                .rec
+                .as_ref()
+                .map(|r| {
+                    r.writers
+                        .iter()
+                        .map(|(id, w, _)| (*id, w.clip_count() as u32))
+                        .filter(|x| x.1 > 0)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            tuner: self.tuners.as_ref().map(|t| t.reads()).unwrap_or_default(),
         }
+    }
+
+    // ------------------------------------------------------- record safety
+
+    /// The recording time left on the project's disk for the armed audio
+    /// tracks (None: none armed, or the disk not known yet).
+    fn rec_free_secs(&self) -> Option<f32> {
+        let bps = crate::recsafety::armed_bytes_per_sec(&self.project, self.audio.rate());
+        let mut free = self.disk.1?;
+        // A test disk shrinks by what this recording wrote.
+        if std::env::var_os("NIRUDAW_TEST_FREE_BYTES").is_some() {
+            if let Some(r) = &self.rec {
+                let written: u64 = r
+                    .writers
+                    .iter()
+                    .map(|(id, w, _)| {
+                        let ch = self
+                            .project
+                            .track(*id)
+                            .map(|t| if t.stereo() { 2 } else { 1 })
+                            .unwrap_or(1);
+                        w.frames() * 4 * ch
+                    })
+                    .sum();
+                free = free.saturating_sub(written);
+            }
+        }
+        crate::recsafety::free_secs(free, bps).map(f32::floor)
+    }
+
+    /// Look at the disk (every second while recording, every 3 s while an
+    /// audio track is armed, never otherwise); warn when the time runs
+    /// low and stop a recording (and the transport) cleanly before the
+    /// disk is full, or when a file could not be written.
+    fn disk_tick(&mut self) {
+        let armed = self
+            .project
+            .tracks
+            .iter()
+            .any(|t| t.arm && t.kind == TrackKind::Audio);
+        if !armed && self.rec.is_none() {
+            self.disk = (None, None);
+            return;
+        }
+        let every = if self.rec.is_some() { 1 } else { 3 };
+        if self
+            .disk
+            .0
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(every))
+        {
+            self.disk = (
+                Some(Instant::now()),
+                crate::recsafety::free_bytes(&self.dir),
+            );
+        }
+        let Some(r) = self.rec.as_ref() else {
+            self.disk_warned = false;
+            return;
+        };
+        if r.stopping || !r.started {
+            return;
+        }
+        if let Some(e) = r.writers.iter().find_map(|(_, w, _)| w.error()) {
+            self.message(
+                &format!("Recording stopped: {e}. The take is kept up to there."),
+                true,
+            );
+            self.stop();
+            return;
+        }
+        let Some(left) = self.rec_free_secs() else {
+            return;
+        };
+        if left < crate::recsafety::DISK_STOP_SECS {
+            self.message(
+                "Recording stopped: the disk is nearly full. The take is kept; free some space to record more.",
+                true,
+            );
+            self.stop();
+        } else if left < crate::recsafety::DISK_WARN_SECS && !self.disk_warned {
+            self.disk_warned = true;
+            self.message(
+                &format!(
+                    "The disk has {} of recording left",
+                    crate::recsafety::format_free(left).to_lowercase()
+                ),
+                true,
+            );
+        }
+    }
+
+    /// The header tuners: on while the transport stands still and audio
+    /// tracks with an input are armed, off otherwise.
+    fn tuner_tick(&mut self) {
+        let want: Vec<(u32, usize)> = if self.playing() || self.rec.is_some() {
+            Vec::new()
+        } else {
+            self.project
+                .tracks
+                .iter()
+                .filter(|t| t.arm && t.kind == TrackKind::Audio && t.frozen.is_none())
+                .filter_map(|t| t.input.audio.first().map(|&c| (t.id, c as usize)))
+                .take(crate::engine::tuner::MAX_TUNERS)
+                .collect()
+        };
+        let have = self.tuners.as_ref().map(|t| t.tap.inputs.clone());
+        if have.as_deref().unwrap_or(&[]) != want.as_slice() {
+            if want.is_empty() {
+                self.tuners = None;
+                self.host.send(Cmd::Tuner(None));
+            } else {
+                let tap = std::sync::Arc::new(crate::engine::tuner::TunerTap::new(want));
+                self.host.send(Cmd::Tuner(Some(tap.clone())));
+                self.tuners = Some(crate::engine::tuner::Tuners::new(tap, self.host.rate));
+            }
+        }
+        if let Some(t) = self.tuners.as_mut() {
+            t.tick();
+        }
+    }
+
+    /// Low-latency recording on or off (the program is made again now,
+    /// so the message can say what was bypassed).
+    fn set_low_latency(&mut self, on: bool) {
+        self.host.low_latency = on;
+        self.host.sync(&self.project, &self.dir);
+        self.need_sync = false;
+        let names: Vec<String> = self
+            .host
+            .ll_bypassed
+            .iter()
+            .filter_map(|(t, s)| {
+                let t = self.project.track(*t)?;
+                let slot = t.fx.iter().find(|x| x.id == *s)?;
+                let p = crate::plugins::find(&slot.plugin)
+                    .map(|e| e.name.to_string())
+                    .unwrap_or_else(|| slot.plugin.to_uppercase());
+                Some(format!("{p} on {}", t.name))
+            })
+            .collect();
+        let text = match (on, names.is_empty()) {
+            (false, _) => "Low latency off: every plugin plays again".to_string(),
+            (true, true) => "Low latency ON: nothing to bypass on the armed tracks now".to_string(),
+            (true, false) => format!("Low latency ON, bypassed: {}", names.join(", ")),
+        };
+        self.message(&text, false);
+        self.last_status_at = Instant::now() - Duration::from_secs(1);
     }
 
     /// Every second: the engine's process CPU and the heaviest tracks.
@@ -3712,7 +3933,13 @@ impl Engine {
 
     fn send_status(&mut self, force_to: Option<u64>) {
         let now = Instant::now();
-        let gap = if self.moving() { 33 } else { 190 };
+        let gap = if self.moving() {
+            33
+        } else if self.tuners.is_some() {
+            50
+        } else {
+            190
+        };
         if force_to.is_none()
             && now.duration_since(self.last_status_at) < Duration::from_millis(gap)
         {
@@ -3851,6 +4078,7 @@ impl Engine {
                 );
                 self.last_status_at = Instant::now() - Duration::from_secs(1);
             }
+            ToEngine::LowLatency { on } => self.set_low_latency(on),
             ToEngine::GoodMarker => self.good_marker(),
             ToEngine::Forget { action } => {
                 if let Some(a) = Action::parse(&action) {
@@ -6102,6 +6330,8 @@ impl Engine {
         self.clock_in_tick();
         self.clock_map_tick();
         self.retro_tick();
+        self.tuner_tick();
+        self.disk_tick();
         self.drain_events();
         self.finish_records(false);
         self.measure_done();
@@ -6846,6 +7076,8 @@ pub fn run_engine(args: &[String]) -> i32 {
             5
         } else if e.moving() || e.audio.measuring.is_some() || e.mirror.active() {
             33
+        } else if e.tuners.is_some() {
+            50
         } else {
             200
         };
