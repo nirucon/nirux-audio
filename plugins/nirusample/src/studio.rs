@@ -522,8 +522,10 @@ impl Studio {
     }
 
     pub fn is_busy(&self) -> bool {
-        !self.busy.lock().map(|b| b.is_empty()).unwrap_or(true)
-            || !self.queue.lock().map(|q| q.is_empty()).unwrap_or(true)
+        // The queue first: work() sets busy before it lets go of the
+        // queue, so an empty queue read here means busy is already set.
+        !self.queue.lock().map(|q| q.is_empty()).unwrap_or(true)
+            || !self.busy.lock().map(|b| b.is_empty()).unwrap_or(true)
     }
 
     pub fn busy_label(&self) -> String {
@@ -563,12 +565,16 @@ impl Studio {
             if q.is_empty() {
                 None
             } else {
-                Some(q.remove(0))
+                // Busy is set before the queue lock is let go, so
+                // is_busy() never sees an empty queue and no job between
+                // the two.
+                let (label, f) = q.remove(0);
+                *self.busy.lock().unwrap_or_else(|e| e.into_inner()) = label;
+                Some(f)
             }
         };
         let mut did = false;
-        if let Some((label, f)) = next {
-            *self.busy.lock().unwrap_or_else(|e| e.into_inner()) = label;
+        if let Some(f) = next {
             self.job.reset();
             self.bump();
             f(self);
