@@ -215,9 +215,25 @@ Each is one undo step.
 
 Right click a track's header in Record (or a channel's name in Mix, the
 scribble strip in CONSOLE) for the track menu: DUPLICATE TRACK, DUPLICATE
-WITHOUT CLIPS, RENAME, FREEZE or UNFREEZE, SAVE AS TEMPLATE and DELETE
-TRACK, with the sixteen colours as swatches below (the track's own colour
-is marked). The arrow keys, `Return` and `Escape` work in it.
+WITHOUT CLIPS, RENAME, FREEZE or UNFREEZE, RENDER IN PLACE, RENDER IN
+PLACE DRY, EXPORT TRACK..., SAVE AS TEMPLATE and DELETE TRACK, with the
+sixteen colours as swatches below (the track's own colour is marked). The
+arrow keys, `Return` and `Escape` work in it.
+
+**RENDER IN PLACE** renders the track with its effects to a new audio
+track right below it (named "SNARE RENDER"); the original is muted and
+kept, and the whole thing is one undo step. **RENDER IN PLACE, DRY**
+renders the instrument alone, without the effects ("SNARE DRY"). The new
+track gets the original's fader, pan, sends and output.
+
+**EXPORT TRACK...** turns the menu into three rows of choices and an
+EXPORT button: SOUND (WITH FX: the track's plugins, fader and pan; DRY:
+the instrument alone at unity; MASTER: the track soloed through its sends,
+busses and the master chain), RANGE (SONG, LOOP, or the PART at the play
+position) and FORMAT (WAV 24, WAV 32 float, MP3 320 when LAME is
+installed). The file is "<Project> - <TRACK>.wav" in the project's
+`export/` folder (a number is added rather than overwriting). The choices
+are remembered for the next export.
 
 DUPLICATE TRACK (`Ctrl+Alt+D`, also learnable in Settings, KEYS) copies
 the track's sound exactly: the instrument and every effect with their
@@ -229,6 +245,39 @@ then "SNARE 3"), and is one undo step. `Alt` + drag a track header drops a
 copy wherever you let go. A copy of a frozen track plays live, with its
 plugins awake. DELETE TRACK asks once more when the track has clips;
 `Ctrl+Z` brings it back.
+
+### The clip menu
+
+Right click a clip in Record for the clip menu (with several clips
+selected and the clicked one among them, it works on all of them). Each
+row shows the key that does the same, where there is one:
+
+- SPLIT AT CURSOR (`S`), DUPLICATE (`Ctrl+D`), JOIN (`J`), DELETE.
+- MUTE CLIP / UNMUTE CLIP (a right click used to mute; it is a row now).
+- FADES (audio): FADE IN and FADE OUT lengths (off, 10 ms, 50 ms, a
+  quarter beat, a beat, a bar) and the CURVE: LINEAR, SMOOTH (equal power),
+  FAST or SLOW.
+- GAIN DB (audio): -6, -3, 0, +3, +6.
+- NORMALIZE: audio clips get the gain that puts their peak at -1 dBFS;
+  MIDI clips get velocities scaled so the loudest note is 127.
+- REVERSE and CLIP FX: the clip effects (a new take, see Clip effects).
+- TAKES: pick the take that plays, COMP LANES (`Alt+T`), DELETE UNUSED
+  TAKES (keeps the take that plays and those a comp uses).
+- RENDER CLIP: the clip through the track's instrument and effects to a
+  new audio track below, at the same place; the clip (not the track) is
+  muted.
+- EXPORT CLIP...: the export choices of EXPORT TRACK for the clip's time,
+  only that clip playing ("<Project> - <TRACK> - <CLIP>.wav").
+- SET LOOP TO CLIP, MAKE PART FROM CLIP (a part over the clip, in the
+  room the other parts leave), LOOP/REPEAT X2, X4, X8 (a MIDI clip repeats
+  its notes, OFF ends it; an audio clip is copied after itself).
+- RENAME (`Shift+N`), COLOUR (the swatches, or the track's colour), OPEN
+  IN EDIT (`Enter`), SHOW FILE (audio: its folder in NIRUFM, or the
+  desktop's file manager).
+
+The menu works from the keys too: `Up` and `Down` through the rows, `Right`
+into a submenu or along a row of values, `Left` back, `Return` picks,
+`Escape` closes. Every edit from it is one undo step.
 
 ### Track templates
 
@@ -397,7 +446,20 @@ The piano roll is made for the keyboard:
 
 With the mouse: click to select (Shift adds), drag to move (Alt copies),
 drag an edge to change the length, double-click to draw or delete, drag on
-empty space to select many. The header has the key and scale (major, minor,
+empty space to select many, right-drag over notes to erase them.
+
+**The note menu**: right click a note (it is selected, or the selection
+it is in stays) for CUT, COPY, PASTE, DUPLICATE, DELETE, SELECT SAME PITCH,
+SELECT ALL IN BAR, QUANTIZE at 25, 50, 75 or 100 %, HUMANIZE, LEGATO,
+TRANSPOSE -12, -1, +1, +12, SNAP TO SCALE, VELOCITY (set 32 to 127, scale
+50 to 150 %, ramp up or down over the selection in time), SPLIT AT CURSOR,
+GLUE (joins touching notes of a key), VARY (about a third of the notes
+move a step or two, in the scale when one is chosen, and velocities
+change a little), GENERATE and CHORD FROM NOTE (major, minor, sus2, sus4,
+7th, maj7, min7, power, octave, or a triad of the chosen scale). Right
+click empty space for PASTE HERE (at the click), SELECT ALL, INSERT BAR
+(the notes from that bar on move a bar later and the clip grows) and
+GENERATE. Each is one undo step. The header has the key and scale (major, minor,
 the modes, harmonic minor, phrygian dominant, whole tone and more): the
 rows of the scale are shaded, and LOCK keeps drawn and moved notes in the
 scale. GHOSTS shows the other tracks' notes dimmed.
@@ -633,7 +695,10 @@ is saved with the project and its changes are undo steps.
   tagged with the song as the title, the project as the album, the track
   number ("2/9") and the artist.
 - **Stems**: one file per track and per bus, each with its own reverb and
-  echo tails.
+  echo tails. A button per track (every one lit at first) leaves a track
+  out; ALL takes them all again.
+- **One track or one clip**: EXPORT TRACK... in the track menu, EXPORT
+  CLIP... in the clip menu (see the track menu and the clip menu).
 - **Format**: WAV 24-bit, WAV 32-bit float or FLAC 24-bit for masters,
   or MP3 for listening and sharing: **MP3 320** (320 kbps constant bit
   rate, the default MP3) or **MP3 V0** (the best variable bit rate). The

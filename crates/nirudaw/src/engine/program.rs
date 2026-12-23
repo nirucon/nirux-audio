@@ -72,6 +72,8 @@ pub struct PClip {
     pub gain: f32,
     pub fade_in: u64,
     pub fade_out: u64,
+    /// The fades' shape (`model::fade_gain`).
+    pub curve: u8,
 }
 
 impl PClip {
@@ -84,11 +86,11 @@ impl PClip {
     pub fn env(&self, f: u64) -> f32 {
         let mut g = self.gain;
         if self.fade_in > 0 && f < self.fade_in {
-            g *= f as f32 / self.fade_in as f32;
+            g *= crate::model::fade_gain(self.curve, f as f32 / self.fade_in as f32);
         }
         let left = self.frames.saturating_sub(f);
         if self.fade_out > 0 && left < self.fade_out {
-            g *= left as f32 / self.fade_out as f32;
+            g *= crate::model::fade_gain(self.curve, left as f32 / self.fade_out as f32);
         }
         g
     }
@@ -368,6 +370,7 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
                     fade_in,
                     fade_out,
                     gain_db,
+                    fade_curve,
                     ..
                 } => {
                     let ClipData::Audio { takes, .. } = &c.data else {
@@ -390,6 +393,7 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
                                 gain: db_to_gain(*gain_db),
                                 fade_in: fi,
                                 fade_out: fo,
+                                curve: *fade_curve,
                             });
                         }
                         continue;
@@ -406,6 +410,7 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
                         gain: db_to_gain(*gain_db),
                         fade_in: *fade_in,
                         fade_out: *fade_out,
+                        curve: *fade_curve,
                     });
                 }
             }

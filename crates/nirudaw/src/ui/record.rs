@@ -341,6 +341,8 @@ pub struct RecordView {
     menu: Option<Menu>,
     /// The track menu (a right click on a header).
     track_menu: Option<super::trackmenu::TrackMenu>,
+    /// The clip menu (a right click on a clip) and the clip clicked.
+    clip_menu: Option<(u32, super::menu::Menu<super::clipmenu::ClipAct>)>,
     rename: Option<(Rename, TextEdit, R)>,
     meters: RefCell<HashMap<u32, MeterHold>>,
     /// The playhead left the picture: the next draw pages.
@@ -634,6 +636,7 @@ impl RecordView {
             lanes_open: HashSet::new(),
             menu: None,
             track_menu: None,
+            clip_menu: None,
             rename: None,
             meters: RefCell::new(HashMap::new()),
             follow: Cell::new(false),
@@ -784,6 +787,7 @@ impl RecordView {
                         fade_in: 0,
                         fade_out: 0,
                         gain_db: 0.0,
+                        fade_curve: 0,
                     },
                 }
             } else if rec.midi_tracks.contains(&t.id) {
@@ -2788,7 +2792,14 @@ impl RecordView {
         if let Some(tm) = &self.track_menu {
             tm.draw(c, pal);
         }
-        if self.menu.is_none() && self.track_menu.is_none() && self.drag.is_none() {
+        if let Some((_, cm)) = &self.clip_menu {
+            cm.draw(c, pal);
+        }
+        if self.menu.is_none()
+            && self.track_menu.is_none()
+            && self.clip_menu.is_none()
+            && self.drag.is_none()
+        {
             if let Some((text, at)) = &self.tip {
                 w::tooltip(c, *at, r, pal, text);
             }
@@ -2904,6 +2915,10 @@ impl RecordView {
                     .track_menu
                     .as_ref()
                     .is_some_and(|tm| tm.at.contains(m.x, m.y))
+                    || self
+                        .clip_menu
+                        .as_ref()
+                        .is_some_and(|(_, cm)| cm.contains(m.x, m.y))
                 {
                     return true;
                 }
@@ -2980,6 +2995,15 @@ impl RecordView {
                     }
                     return false;
                 }
+                if let Some((_, cm)) = &mut self.clip_menu {
+                    if cm.hover_at(m.x, m.y) {
+                        out.push(Action::Redraw);
+                    }
+                    if let Some(n) = cm.hover_swatch() {
+                        out.push(Action::Say(n.to_string()));
+                    }
+                    return false;
+                }
                 if let Some(menu) = &mut self.menu {
                     let k = if menu.at.contains(m.x, m.y) {
                         let i = ((m.y - menu.at.y - 4.0) / 20.0).floor();
@@ -3030,6 +3054,11 @@ impl RecordView {
         if let Some(mut tm) = self.track_menu.take() {
             let o = tm.key(k);
             self.track_menu_out(tm, o, ctx, out);
+            return true;
+        }
+        if let Some((clip, mut cm)) = self.clip_menu.take() {
+            let o = cm.key(k);
+            self.clip_menu_out(clip, cm, o, ctx, out);
             return true;
         }
         if self.menu.is_some() && k.key == Some(Key::Escape) {
@@ -3321,13 +3350,17 @@ impl RecordView {
             ("Double-click an empty lane", "A new MIDI clip, one bar"),
             ("Double-click a clip", "Edit it"),
             (
+                "Right-click a clip",
+                "The clip menu: split, fades, gain, takes, render, export, loop, part",
+            ),
+            (
                 "Ctrl+right-click a clip",
                 "Its colour (the selected clips too)",
             ),
             ("Ctrl+right-click a marker or part", "Its colour"),
             (
                 "Right-click a track header",
-                "Duplicate, rename, freeze, template, delete, colour",
+                "Duplicate, rename, freeze, render, export, template, delete, colour",
             ),
             (
                 "Ctrl+Alt+D",
@@ -3424,7 +3457,7 @@ impl View for RecordView {
     }
 
     fn key(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
-        if !self.body_typing() && self.track_menu.is_none() {
+        if !self.body_typing() && self.track_menu.is_none() && self.clip_menu.is_none() {
             if k.ch().map(|c| c.to_ascii_lowercase()) == Some('b') && !k.ctrl && !k.alt {
                 self.samples.open = !self.samples.open;
                 self.panel_keys = self.samples.open;
@@ -3620,6 +3653,98 @@ impl RecordView {
         self.track_menu.as_ref().map(|m| m.at)
     }
 
+    /// The clip menu for `clip` at (x, y).
+    fn open_clip_menu(&mut self, clip: &Clip, x: f32, y: f32, ctx: &Ctx, out: &mut Vec<Action>) {
+        self.menu = None;
+        self.track_menu = None;
+        // The rows see the selection as it will be after this click.
+        let mut ui = ctx.ui.clone();
+        if !ui.clips.contains(&clip.id) {
+            ui.clips = vec![clip.id];
+        }
+        let c2 = Ctx { ui: &ui, ..*ctx };
+        let rows = super::clipmenu::rows(clip, &c2);
+        self.clip_menu = Some((
+            clip.id,
+            super::menu::Menu::open(rows, x + 2.0, y + 2.0, self.last_r.get()),
+        ));
+        out.push(Action::Redraw);
+    }
+
+    /// The clip menu's rectangles while it is open.
+    pub fn clip_menu_rects(&self) -> Vec<R> {
+        self.clip_menu
+            .as_ref()
+            .map(|(_, m)| m.rects())
+            .unwrap_or_default()
+    }
+
+    /// What a click or key on the clip menu did.
+    fn clip_menu_out(
+        &mut self,
+        clip: u32,
+        cm: super::menu::Menu<super::clipmenu::ClipAct>,
+        o: super::menu::Out<super::clipmenu::ClipAct>,
+        ctx: &Ctx,
+        out: &mut Vec<Action>,
+    ) {
+        use super::clipmenu::Local;
+        use super::menu::Out;
+        let a = match o {
+            Out::Keep => {
+                self.clip_menu = Some((clip, cm));
+                out.push(Action::Redraw);
+                return;
+            }
+            Out::Close => {
+                out.push(Action::Redraw);
+                return;
+            }
+            Out::Pick(a) => a,
+        };
+        // The pick works on the selection as the menu showed it.
+        let mut ui = ctx.ui.clone();
+        if !ui.clips.contains(&clip) {
+            ui.clips = vec![clip];
+        }
+        let c2 = Ctx { ui: &ui, ..*ctx };
+        match super::clipmenu::act(&a, clip, &c2, out) {
+            Local::None => {}
+            Local::Rename(id) => {
+                if let Some((t, c)) = ctx.project.find_clip(id) {
+                    let name = if c.name.is_empty() {
+                        t.name.clone()
+                    } else {
+                        c.name.clone()
+                    };
+                    self.rename = Some((
+                        Rename::Clip(id),
+                        TextEdit::new(&name).with_max_len(40),
+                        R::default(),
+                    ));
+                }
+            }
+            Local::CompLanes(t) => {
+                if !self.comp_open.remove(&t) {
+                    self.comp_open.insert(t);
+                }
+            }
+            Local::Export(track, clips) => {
+                if let Some(t) = ctx.project.track(track) {
+                    self.track_menu = Some(super::trackmenu::TrackMenu::export_clips(
+                        t,
+                        &clips,
+                        cm.at.x,
+                        cm.at.y,
+                        self.last_r.get(),
+                    ));
+                }
+            }
+            Local::Color(ids, ci) => Self::apply_color(&ColorOf::Clips(ids), ci, ctx, out),
+        }
+        out.push(Action::Redraw);
+    }
+
     /// What a click or key on the track menu did.
     fn track_menu_out(
         &mut self,
@@ -3783,6 +3908,12 @@ impl RecordView {
         if let Some(mut tm) = self.track_menu.take() {
             let o = tm.click(x, y);
             self.track_menu_out(tm, o, ctx, out);
+            return true;
+        }
+        // The clip menu.
+        if let Some((clip, mut cm)) = self.clip_menu.take() {
+            let o = cm.click(x, y);
+            self.clip_menu_out(clip, cm, o, ctx, out);
             return true;
         }
         // The target menu.
@@ -4198,9 +4329,11 @@ impl RecordView {
                     return true;
                 }
                 if button == 3 {
-                    let mut n = (**clip).clone();
-                    n.mute = !n.mute;
-                    out.push(Action::Op(Op::SetClip { clip: n }));
+                    // The clip menu (the selection when the clip is in it).
+                    if !ctx.ui.clips.contains(&clip.id) {
+                        out.push(Action::SelectClips(vec![clip.id]));
+                    }
+                    self.open_clip_menu(clip, x, y, ctx, out);
                     return true;
                 }
                 // Take badge.
@@ -5896,6 +6029,7 @@ mod tests {
                 fade_in: 0,
                 fade_out: 0,
                 gain_db: 0.0,
+                fade_curve: 0,
             },
         };
         // 120 BPM: a beat is 24000 frames.
@@ -6034,6 +6168,97 @@ mod tests {
             "tip",
         );
         assert_eq!(w::take_on_top().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_right_click_on_a_clip_opens_the_clip_menu_on_top() {
+        use crate::ui::clipmenu::ClipAct;
+        use crate::ui::menu::Row;
+        use niruaudio::gui::canvas::{Canvas, Fonts};
+        let dir = crate::ui::edit_tests::tmpdir("clipmenu");
+        let mut fx = crate::ui::edit_tests::demo(&dir);
+        let mut v = RecordView::new(Default::default(), Rc::new(RefCell::new(PeakCache::new())));
+        let r = R::new(0.0, 0.0, 1280.0, 640.0);
+        let mut pm = tiny_skia::Pixmap::new(1280, 640).unwrap();
+        let mut fonts = Fonts::new();
+        let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+        v.draw(&mut c, r, &fx.ctx());
+        let g = v.geo(r, &fx.ctx());
+        let ti = fx.p.track_index(2).unwrap();
+        let row = *g
+            .rows
+            .iter()
+            .find(|row| row.kind == RowKind::Track(ti))
+            .unwrap();
+        let (x, y) = (v.x_of(&g, 1.0), row.y + row.h * 0.5);
+        let mut out = Vec::new();
+        v.mouse(
+            &mouse(
+                MouseEv::Down {
+                    button: 3,
+                    double: false,
+                },
+                x,
+                y,
+                false,
+            ),
+            r,
+            &fx.ctx(),
+            &mut out,
+        );
+        assert!(
+            out.iter().all(|a| !matches!(a, Action::Op(_))),
+            "a right click changes nothing by itself"
+        );
+        assert!(out.iter().any(
+            |a| matches!(a, Action::SelectClips(v) if v == &vec![crate::ui::edit_tests::MELODY])
+        ));
+        fx.ui.clips = vec![crate::ui::edit_tests::MELODY];
+        let rects = v.clip_menu_rects();
+        let at = rects[0];
+        assert!(at.right() <= r.right() && at.bottom() <= r.bottom());
+        let _ = w::take_on_top();
+        v.draw(&mut c, r, &fx.ctx());
+        let tops = w::take_on_top();
+        assert!(tops
+            .iter()
+            .any(|t| t.x <= at.x && t.bottom() >= at.bottom()));
+        // DELETE from the menu: one op.
+        let (_, m) = v.clip_menu.as_ref().unwrap();
+        let i = m
+            .rows
+            .iter()
+            .position(|r| {
+                matches!(
+                    r,
+                    Row::Item {
+                        act: Some(ClipAct::Delete),
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        let dr = m.row_rect(i);
+        let mut out = Vec::new();
+        v.mouse(
+            &mouse(
+                MouseEv::Down {
+                    button: 1,
+                    double: false,
+                },
+                dr.cx(),
+                dr.cy(),
+                false,
+            ),
+            r,
+            &fx.ctx(),
+            &mut out,
+        );
+        assert!(out
+            .iter()
+            .any(|a| matches!(a, Action::Op(Op::RemoveClips { ids }) if ids == &vec![crate::ui::edit_tests::MELODY])));
+        assert!(v.clip_menu.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

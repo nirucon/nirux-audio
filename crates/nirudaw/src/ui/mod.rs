@@ -3,6 +3,7 @@
 //! work.)
 pub mod app;
 pub mod checklist;
+pub mod clipmenu;
 pub mod config;
 pub mod conn;
 pub mod console;
@@ -17,6 +18,7 @@ pub mod fake;
 pub mod glide;
 pub mod keymap;
 pub mod live;
+pub mod menu;
 pub mod mix;
 pub mod panels;
 pub mod peaks;
@@ -28,6 +30,7 @@ pub mod samples;
 pub mod seg;
 pub mod shapes;
 pub mod songs_lane;
+pub mod trackexport;
 pub mod trackmenu;
 pub mod view;
 pub mod widgets;

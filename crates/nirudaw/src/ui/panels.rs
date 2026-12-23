@@ -86,6 +86,9 @@ enum Hit {
     /// EXPORT ALBUM: the gap after each song (steps 0, 2, 4 s).
     Gap,
     Range(Option<usize>),
+    /// Export stems: a track in or out, or every track in again.
+    Stem(u32),
+    StemsAll,
     Go,
     Rpp,
     Kind(u8),
@@ -192,6 +195,8 @@ pub struct Panels {
     gap: f32,
     /// The setlist page's ADD THIS PROJECT row (for the songs button).
     setlist_add_y: Option<f32>,
+    /// Export stems: the tracks left out (none: every track).
+    stems_off: std::collections::BTreeSet<u32>,
     kind: u8,
     stereo: bool,
     /// Settings > Keys: the action waiting for its new key, and a key
@@ -408,6 +413,7 @@ impl Panels {
             range: None,
             gap: 0.0,
             setlist_add_y: None,
+            stems_off: Default::default(),
             kind: 0,
             stereo: false,
             capture: None,
@@ -2397,6 +2403,47 @@ impl Panels {
         };
         c.text(Face::Sans, 9.0, b.x, y, Align::Left, pal.label, 1.0, &note);
         y += 20.0;
+        if self.what == ExportWhat::Stems {
+            // Which tracks: every one lit at first; a click leaves one out.
+            let tracks: Vec<(u32, String)> = ctx
+                .project
+                .tracks
+                .iter()
+                .filter(|t| !t.mute)
+                .map(|t| (t.id, w::track_name(t)))
+                .collect();
+            let per = 3usize;
+            let bw = ((b.w - 6.0 * (per as f32 - 1.0)) / per as f32).min(130.0);
+            let shown = tracks.len().min(17);
+            for (k, (id, name)) in tracks.iter().take(shown).enumerate() {
+                let r = R::new(
+                    b.x + (k % per) as f32 * (bw + 6.0),
+                    y + (k / per) as f32 * 24.0,
+                    bw,
+                    20.0,
+                );
+                let on = !self.stems_off.contains(id);
+                self.btn(c, r, pal, name, on, Hit::Stem(*id));
+            }
+            let k = shown;
+            let r = R::new(
+                b.x + (k % per) as f32 * (bw + 6.0),
+                y + (k / per) as f32 * 24.0,
+                bw,
+                20.0,
+            );
+            let all = if self.stems_off.is_empty() {
+                format!("ALL {}", tracks.len())
+            } else {
+                format!(
+                    "{} OF {}: ALL",
+                    tracks.len() - self.stems_off.len(),
+                    tracks.len()
+                )
+            };
+            self.btn(c, r, pal, &all, self.stems_off.is_empty(), Hit::StemsAll);
+            y += (k / per + 1) as f32 * 24.0 + 8.0;
+        }
         if self.what == ExportWhat::Region {
             let p = ctx.project;
             let mut items = vec![("LOOP".to_string(), self.range.is_none(), Hit::Range(None))];
@@ -4197,6 +4244,43 @@ impl Panels {
                 }
             }
             Hit::Range(r) => self.range = r,
+            Hit::Stem(id) => {
+                if !self.stems_off.remove(&id) {
+                    self.stems_off.insert(id);
+                }
+            }
+            Hit::StemsAll => self.stems_off.clear(),
+            Hit::Go if self.what == ExportWhat::Stems && !self.stems_off.is_empty() => {
+                let tracks: Vec<u32> = ctx
+                    .project
+                    .tracks
+                    .iter()
+                    .filter(|t| !t.mute && !self.stems_off.contains(&t.id))
+                    .map(|t| t.id)
+                    .collect();
+                send(
+                    out,
+                    ToEngine::ExportTracks {
+                        spec: ExportSpec {
+                            what: ExportWhat::Stems,
+                            format: self.format,
+                            range: None,
+                            normalize: self.norm,
+                            tail: self.tail,
+                            dir: None,
+                            gap: 0.0,
+                            artist: self
+                                .format
+                                .is_mp3()
+                                .then(|| self.artist.text().trim().to_string()),
+                        },
+                        job: crate::ipc::TrackJob {
+                            tracks,
+                            ..Default::default()
+                        },
+                    },
+                );
+            }
             Hit::Go => {
                 let range = match self.what {
                     ExportWhat::Region => match self.range {
