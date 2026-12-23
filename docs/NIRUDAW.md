@@ -886,8 +886,9 @@ the stage (and CPU in the status line in every view), from 85 % red
 ("DROPOUTS NEAR"). It holds for four seconds so a single spike is seen.
 
 **CPU and xruns.** Hover the CPU lamp at the top right: a popover shows
-the DSP load and the heaviest block, the engine's and the UI's own CPU
-(% of one core), the three heaviest tracks, and the xruns with the time
+the DSP load and the heaviest block, whether the tracks run on one
+thread or on worker threads (and what one thread would need), the
+engine's and the UI's own CPU (% of one core), the three heaviest tracks, and the xruns with the time
 of the last one and its likely cause (DSP overload with the heaviest
 track, blocks too short, Bluetooth, or the system or device being late
 while the DSP had room). A click pins it with RESET XRUNS (count from
@@ -1032,10 +1033,40 @@ by name).
 
 ## Limits
 
-The engine plays every track on one thread, so what fits is what one core
-can do in the device's block time. Measured on othala (a 12-core desktop,
-48 kHz, 10 ms blocks, the null device), with HEAT on, looping, and Live
-recording every track and the master:
+Big projects play on several cores: the engine has worker threads for
+the tracks (one less than the cores, at most 7) and uses them only while
+one core would need more than about two thirds of the block time for the
+tracks, and stops again under 40 %. A project one core plays easily never
+wakes them, so it costs exactly what it cost on one thread. What you hear
+is the same either way, bit for bit (tested). `"dsp_threads"` in
+`settings.json` sets the number of workers (0 turns them off);
+`NIRUDAW_DSP_THREADS` (a number, `auto` or 0) overrides it for one run.
+The workers ask for the same real-time class as the audio thread; where
+the system does not allow that, the engine stays on one thread rather
+than wait for a worker that can be held up.
+
+Measured on othala (a 12-core desktop, 48 kHz, 10 ms blocks, the null
+device, while other builds ran), 30 s each, two runs, with HEAT on,
+looping, and Live recording every track and the master:
+
+| Project | One thread: DSP load (average, peak) | Worker threads: DSP load (average, peak) | Engine CPU (one, workers) |
+| --- | --- | --- | --- |
+| 64 tracks: 8 instruments, 56 audio with NIRUSTRIP | 82 %, 90 % | 18 to 30 %, 23 to 43 % | 94 %, 82 to 98 % |
+| 64 tracks: 16 instruments, 48 audio with NIRUSTRIP | 86 %, 126 % (a dropout) | 23 to 32 %, 44 to 46 % | 96 %, 124 to 141 % |
+
+The DSP load is the time the audio thread needs per block (over 100 % is
+a dropout); with workers it falls to about a quarter, so the
+16-instrument project that dropped out on one thread has room to spare.
+Handing work over costs some CPU in all, which is why the workers stay
+parked until a project needs them (ENSAMVERK and the like stay on one
+thread).
+
+Stopped, a track whose plugins all sleep is skipped whole, and sleeping
+plugins are checked about every 2.5 s instead of every quarter second
+until something changes (a note, input, a knob in their window): a
+stopped project costs about half the engine CPU it did in 1.2.
+
+Measured before the worker threads (1.1.0, one thread):
 
 | Project | DSP load (average, peak) | Engine CPU | Memory |
 | --- | --- | --- | --- |
@@ -1045,8 +1076,8 @@ recording every track and the master:
 | 64 tracks: 8 instruments, 56 audio with NIRUSTRIP | 64 %, 79 % | 78 % | 460 MB |
 | 64 tracks: 16 instruments, 48 audio with NIRUSTRIP | 82 %, 123 % | 94 % | 535 MB |
 
-The last one is over the edge: a peak over 100 % is a dropout on a real
-device. The 64-track project with 8 instruments also ran for an hour,
+The last one was over the edge on one thread: a peak over 100 % is a
+dropout on a real device. The 64-track project with 8 instruments also ran for an hour,
 recorded live: 65 whole files (90 GB), nothing lost, the memory flat at
 460 MB, DSP load 65 % on average with a peak of 96 % (while the same
 machine built and measured other things). Eight instances of one instrument, playing notes, cost (DSP load):

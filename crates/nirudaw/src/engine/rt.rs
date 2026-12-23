@@ -4,17 +4,31 @@
 //! `queue`s and leaves through them (see docs/NIRUDAW-DESIGN.md, 4).
 use super::dsp::{pan_mono, pan_stereo, Click, Limiter, Loudness, TruePeak};
 use super::media::StreamTap;
-use super::program::{MTarget, PTarget, Program, AUTO_STEP, BLOCK, MAX_MORPH};
+use super::program::{MTarget, PTarget, PTrack, Program, AUTO_STEP, BLOCK, MAX_MORPH};
 use super::queue::{Rx, Tx};
 use crate::model::{db_to_gain, Change, ClickOut, TrackKind};
 use crate::plugins::Slot;
 use niruaudio::plugin::{Note, NoteKind, Transport};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 pub const MAX_TRACKS: usize = 256;
 pub const MAX_SLOTS: usize = 2048;
 pub const MAX_INPUTS: usize = 32;
+/// Worker threads (`super::pool`) take part while one thread would need
+/// more than `PAR_ON` of real time for the tracks, and stop again under
+/// `PAR_OFF`. Both compare the single-thread time (measured while one
+/// thread works, and by a single-thread probe slice now and then while the
+/// workers do: their summed time runs long from contention and wake-ups).
+pub const PAR_ON: f32 = 0.65;
+pub const PAR_OFF: f32 = 0.4;
+/// While the workers work: a single-thread probe slice about this often
+/// (seconds), and only when the workers' summed time is under `PROBE_SAFE`
+/// (the probe itself must not run late).
+const PROBE_SECS: f32 = 1.0;
+const PROBE_SAFE: f32 = 0.85;
+/// The single-thread estimate's time constant (seconds).
+const WORK_TAU: f32 = 0.5;
 /// `Status::follow`: not following an external clock.
 pub const FOLLOW_OFF: u32 = 0;
 /// Following, but no clock has come for half a second.
@@ -174,6 +188,15 @@ pub struct Status {
     clock_seq: AtomicU64,
     clock_pos: AtomicI64,
     clock_ns: AtomicI64,
+    /// Worker threads that processed the last slice (0: this thread
+    /// alone).
+    pub dsp_workers: AtomicU32,
+    /// The tracks' single-thread time as a share of real time (smoothed):
+    /// what the worker-thread switch compares.
+    pub track_work: AF,
+    /// Track slices skipped whole because the chain slept
+    /// (`chain_sleeps`), a counter.
+    pub chain_skips: AtomicU64,
 }
 
 impl Status {
@@ -206,6 +229,9 @@ impl Status {
             clock_seq: AtomicU64::new(0),
             clock_pos: AtomicI64::new(0),
             clock_ns: AtomicI64::new(0),
+            dsp_workers: AtomicU32::new(0),
+            track_work: AF::default(),
+            chain_skips: AtomicU64::new(0),
         })
     }
 
@@ -254,6 +280,16 @@ pub struct TrackRt {
     held: [u128; 16],
     /// HEAT's stage at the track's input (made here, off the audio thread).
     heat: super::heat::HeatStage,
+    /// Scratch for the instrument's notes and a slot's parameter events
+    /// (per track: tracks may run on different threads).
+    notes: Vec<Note>,
+    events: Vec<(usize, usize, f32)>,
+    /// The signal before the fader, for pre-fader sends.
+    pl: Vec<f32>,
+    pr: Vec<f32>,
+    /// Frames in a row the chain gave exact silence (before the delay
+    /// compensation): past `MAX_DELAY` the delay line holds only zeros.
+    quiet: usize,
 }
 
 impl TrackRt {
@@ -272,6 +308,11 @@ impl TrackRt {
             flush: false,
             chase: true,
             held: [0; 16],
+            notes: Vec::with_capacity(2048),
+            events: Vec::with_capacity(BLOCK / AUTO_STEP * 64 + 64),
+            pl: vec![0.0; BLOCK],
+            pr: vec![0.0; BLOCK],
+            quiet: 0,
         })
     }
 }
@@ -628,6 +669,78 @@ pub struct Rt {
     mleft: i64,
     mtotal: i64,
     mdirty: bool,
+    /// Worker threads for the tracks (None: this thread does all).
+    pool: Option<super::pool::Pool>,
+    /// Whether this (the calling) thread is real time: 0 not known yet,
+    /// 1 no, 2 yes.
+    caller_rt: u8,
+    /// Whether the workers take a slice.
+    switch: ParSwitch,
+}
+
+/// The worker-thread switch: on while one thread would need more than
+/// `PAR_ON` of real time for the tracks, off again under `PAR_OFF`.
+/// Its estimate is one thread's time: measured while one thread works,
+/// and by a single-thread probe slice about every `PROBE_SECS` while the
+/// workers work (their summed time runs long from contention and
+/// wake-ups, so it is only trusted to say "low": under `PAR_OFF` it
+/// switches off at once; over `PROBE_SAFE` no probe is risked).
+#[derive(Clone, Debug, Default)]
+pub struct ParSwitch {
+    /// The workers are in use.
+    pub par: bool,
+    /// Always use the workers (tests).
+    pub always: bool,
+    /// One thread's time for the tracks, share of real time (smoothed).
+    pub work: f32,
+    /// The workers' summed time, share of real time (smoothed).
+    pub work_par: f32,
+    /// Frames to the next probe slice while on workers.
+    pub probe_in: i64,
+}
+
+impl ParSwitch {
+    /// Before a slice of `len` frames (with a pool and work worth
+    /// sharing): (use the workers, this slice is a single-thread probe).
+    pub fn plan(&mut self, len: usize, rate: f32) -> (bool, bool) {
+        if self.always {
+            return (true, false);
+        }
+        if !self.par {
+            return (false, false);
+        }
+        self.probe_in -= len as i64;
+        if self.probe_in <= 0 && self.work_par < PROBE_SAFE {
+            self.probe_in = (PROBE_SECS * rate) as i64;
+            return (false, true);
+        }
+        (true, false)
+    }
+
+    /// After the slice: the tracks took `share` of its real time, on
+    /// the workers or not, as a probe or not.
+    pub fn learn(&mut self, share: f32, len: usize, rate: f32, on_workers: bool, probe: bool) {
+        let a = (len as f32 / (WORK_TAU * rate)).min(1.0);
+        if on_workers {
+            self.work_par += (share - self.work_par) * a;
+            self.work = self.work.min(self.work_par);
+        } else if probe {
+            self.work += (share - self.work) * 0.5;
+        } else {
+            self.work += (share - self.work) * a;
+            self.work_par = self.work;
+        }
+        let was = self.par;
+        self.par = if was {
+            self.work > PAR_OFF
+        } else {
+            self.work > PAR_ON
+        };
+        if self.par && !was {
+            self.probe_in = (PROBE_SECS * rate) as i64;
+            self.work_par = self.work;
+        }
+    }
 }
 
 /// Stereo buffers of `BLOCK` frames for the device side.
@@ -707,7 +820,38 @@ impl Rt {
             mleft: 0,
             mtotal: 0,
             mdirty: false,
+            pool: None,
+            caller_rt: 0,
+            switch: ParSwitch::default(),
         }
+    }
+
+    /// Process tracks with these worker threads from now on (made off
+    /// the audio thread; None: this thread alone).
+    /// `always`: use them for every slice (tests), else only while one
+    /// thread would be short of time (`PAR_ON`, until under `PAR_OFF`).
+    pub fn set_pool(&mut self, pool: Option<super::pool::Pool>, always: bool) {
+        self.pool = pool;
+        self.switch = ParSwitch {
+            always,
+            ..ParSwitch::default()
+        };
+    }
+
+    /// The worker threads (0: none).
+    pub fn workers(&self) -> usize {
+        self.pool.as_ref().map(|p| p.workers()).unwrap_or(0)
+    }
+
+    /// Whether the workers took the last slice.
+    pub fn on_workers(&self) -> bool {
+        self.status.dsp_workers.load(Ordering::Relaxed) > 0
+    }
+
+    /// Allocations the worker threads made (tests).
+    #[cfg(test)]
+    pub fn worker_allocs(&self) -> u64 {
+        self.pool.as_ref().map(|p| p.worker_allocs()).unwrap_or(0)
     }
 
     /// The output's delay (the master limiter's look-ahead).
@@ -1434,368 +1578,116 @@ impl Rt {
             tracks,
             bus_bufs,
             events,
-            notes,
             master,
             master_fx,
             master_lanes,
+            heavy,
             ..
         } = &mut *prog;
-        // Time per track, from one track's start to the next one's (so
-        // an early `continue` still counts): two clock reads per track.
-        let mut timed: (usize, u64) = (usize::MAX, 0);
-        for t in tracks.iter() {
-            let now = mono_ns();
-            if let Some(a) = self.status.track_ns.get(timed.0) {
-                a.fetch_add(now.saturating_sub(timed.1), Ordering::Relaxed);
-            }
-            timed = (t.meter.min(MAX_TRACKS - 1), now);
-            let Some(trt) = self.tracks.get_mut(t.rt).and_then(|x| x.as_deref_mut()) else {
-                continue;
-            };
-            let (l, r) = (&mut trt.l[..len], &mut trt.r[..len]);
-            match t.bus {
-                Some(b) => {
-                    l.copy_from_slice(&bus_bufs[b][0][..len]);
-                    r.copy_from_slice(&bus_bufs[b][1][..len]);
-                }
-                None => {
-                    l.fill(0.0);
-                    r.fill(0.0);
-                }
-            }
-            // Instruments: notes from the clips and the keyboard.
-            if t.kind == TrackKind::Instrument {
-                notes.clear();
-                if trt.flush || panic {
-                    let sound = panic;
-                    for ch in 0..16u8 {
-                        if trt.held[ch as usize] != 0 || ch == 0 {
-                            notes.push(Note {
-                                offset: 0,
-                                kind: NoteKind::AllOff { sound },
-                                channel: ch,
-                            });
-                        }
-                    }
-                    trt.held = [0; 16];
-                    trt.flush = false;
-                }
-                if rolling && trt.chase {
-                    trt.chase = false;
-                    chase(&t.midi, pos, &mut trt.held, notes);
-                }
-                if rolling {
-                    let from = t.midi.partition_point(|e| e.0 < pos);
-                    for &(s, d) in &t.midi[from..] {
-                        if s >= pos + len as i64 {
-                            break;
-                        }
-                        if let Some(n) = Note::from_midi((s - pos) as u32, d) {
-                            match n.kind {
-                                NoteKind::On { key, .. } => {
-                                    trt.held[(d[0] & 15) as usize] |= 1u128 << (key & 127)
-                                }
-                                NoteKind::Off { key, .. } => {
-                                    trt.held[(d[0] & 15) as usize] &= !(1u128 << (key & 127))
-                                }
-                                _ => {}
-                            }
-                            if notes.len() < notes.capacity() {
-                                notes.push(n);
-                            }
-                        }
-                    }
-                }
-                let takes_live = if input_by_arm {
-                    t.armed
-                } else {
-                    t.id == self.input_track
-                };
-                if takes_live {
-                    for n in &self.live {
-                        if notes.len() < notes.capacity() {
-                            notes.push(*n);
-                        }
-                    }
-                }
-                for (id, n) in &self.live_to {
-                    if *id == t.id && notes.len() < notes.capacity() {
-                        notes.push(*n);
-                    }
-                }
-                niruaudio::plugin::sort_events(notes, |n| n.offset);
-                for &g in &t.gens {
-                    if let Some(s) = self.slots[g].as_deref_mut() {
-                        param_events(t, g, pos, len, events, &self.touched, rolling);
-                        if mdirty {
-                            morph_events(t, g, events, mcur);
-                        }
-                        // A generator passes its audio input through; it
-                        // runs on the track buffer (silence so far).
-                        s.process(l, r, notes, transport, events);
-                        let out = s.out_notes();
-                        for nt in out {
-                            if notes.len() < notes.capacity() {
-                                notes.push(*nt);
-                            }
-                        }
-                        niruaudio::plugin::sort_events(notes, |n| n.offset);
-                    }
-                }
-                if let Some(i) = t.instrument {
-                    if let Some(s) = self.slots[i].as_deref_mut() {
-                        param_events(t, i, pos, len, events, &self.touched, rolling);
-                        if mdirty {
-                            morph_events(t, i, events, mcur);
-                        }
-                        s.process(l, r, notes, transport, events);
-                    }
-                }
-            }
-            // Audio: the clips, or the input while monitoring.
-            if t.kind == TrackKind::Audio {
-                let monitoring = t.monitor;
-                if rolling && !(recording && t.armed) {
-                    match xf {
-                        Some((from, left, total)) => {
-                            read_clips(t, pos, l, r, |k| {
-                                if k < left {
-                                    1.0 - (left - k) as f32 / total as f32
-                                } else {
-                                    1.0
-                                }
-                            });
-                            read_clips(t, from, l, r, |k| {
-                                if k < left {
-                                    (left - k) as f32 / total as f32
-                                } else {
-                                    0.0
-                                }
-                            });
-                        }
-                        None => read_clips(t, pos, l, r, |_| 1.0),
-                    }
-                }
-                // The input only for armed or monitoring tracks: the
-                // others neither hear nor meter it (retro capture keeps
-                // its own rings above).
-                if let Some((a, b)) = t.input.filter(|_| t.armed || t.monitor) {
-                    let (ia, ib) = (
-                        ins.get(a).copied().unwrap_or(&[]),
-                        ins.get(b).copied().unwrap_or(&[]),
-                    );
-                    let mut ipk = 0.0f32;
-                    for k in 0..len {
-                        let x = ia.get(k).copied().unwrap_or(0.0);
-                        let y = ib.get(k).copied().unwrap_or(0.0);
-                        ipk = ipk.max(x.abs()).max(y.abs());
-                        if monitoring {
-                            l[k] += x;
-                            r[k] += y;
-                        }
-                    }
-                    self.status.peaks[t.meter.min(MAX_TRACKS - 1)][2].raise(ipk);
-                    if recording && t.armed {
-                        if let Some(rec) = self.rec.as_mut() {
-                            for (id, tap) in rec.inputs.iter_mut() {
-                                if *id == t.id {
-                                    if t.mono {
-                                        tap.push(
-                                            &ia[..len.min(ia.len())],
-                                            &ia[..len.min(ia.len())],
-                                        );
-                                    } else {
-                                        let m = len.min(ia.len()).min(ib.len());
-                                        tap.push(&ia[..m], &ib[..m]);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if t.trim != 1.0 {
-                for k in 0..len {
-                    l[k] *= t.trim;
-                    r[k] *= t.trim;
-                }
-            }
-            // HEAT: the channel's preamp and transformer, before its
-            // effects (busses are summing amps: the master's stage).
-            if heat_on && t.bus.is_none() {
-                trt.heat.process(&heat, desk, l, r, compare, false);
-            }
-            for &f in &t.fx {
-                if let Some(s) = self.slots[f].as_deref_mut() {
-                    param_events(t, f, pos, len, events, &self.touched, rolling);
-                    if mdirty {
-                        morph_events(t, f, events, mcur);
-                    }
-                    s.process(l, r, &[], transport, events);
-                }
-            }
-            // Plugin delay compensation.
-            if t.delay > 0 {
-                let d = t.delay.min(MAX_DELAY - 1);
-                for k in 0..len {
-                    let w = trt.dpos;
-                    let rd = (w + MAX_DELAY - d) % MAX_DELAY;
-                    trt.dl[w] = l[k];
-                    trt.dr[w] = r[k];
-                    l[k] = trt.dl[rd];
-                    r[k] = trt.dr[rd];
-                    trt.dpos = (w + 1) % MAX_DELAY;
-                }
-            }
-            // Part morphing holds the fader and pan like automation does.
-            let mv = |k: Option<usize>| {
-                k.and_then(|k| mcur.get(k).copied())
-                    .filter(|v| v.is_finite())
-            };
-            let mvol = mv(t.morph_vol).map(db_to_gain).unwrap_or(t.vol);
-            let mpan = mv(t.morph_pan).unwrap_or(t.pan);
-            // Fader and pan (automation, ramped across the slice).
-            let lane = |target: PTarget, at: i64, dflt: f32| -> f32 {
-                t.lanes
-                    .iter()
-                    .find(|x| x.target == target)
-                    .map(|x| x.at(at))
-                    .unwrap_or(dflt)
-            };
-            let auto = rolling;
-            let vol = if auto {
-                lane(PTarget::Volume, pos, mvol)
-            } else {
-                mvol
-            };
-            let pan = if auto {
-                lane(PTarget::Pan, pos, mpan)
-            } else {
-                mpan
-            };
-            for (k, &(b, g, pre)) in t.sends.iter().enumerate() {
-                if pre && t.audible {
-                    let g = morph_send(t, k, mcur).unwrap_or(g);
-                    let g = if auto {
-                        lane(PTarget::Send(k), pos, g)
+        // The tracks: processed (on worker threads when there are some)
+        // and mixed into the busses and the master in track order, so the
+        // sums are the same whichever thread processed a track.
+        let block_ns = len as f32 / self.rate * 1e9;
+        let ctx = Ctx {
+            tracks: tracks.as_slice(),
+            trts: self.tracks.as_mut_ptr(),
+            ntrts: self.tracks.len(),
+            slots: self.slots.as_mut_ptr(),
+            nslots: self.slots.len(),
+            bus_bufs: bus_bufs.as_mut_ptr(),
+            nbus: bus_bufs.len(),
+            ins,
+            live: &self.live,
+            live_to: &self.live_to,
+            touched: &self.touched,
+            status: &self.status,
+            input_track: self.input_track,
+            pos,
+            len,
+            rolling,
+            recording,
+            panic,
+            input_by_arm,
+            xf,
+            heat: &heat,
+            desk,
+            heat_on,
+            compare,
+            transport,
+            mcur,
+            mdirty,
+            mixed: AtomicUsize::new(0),
+            work_ns: AtomicU64::new(0),
+        };
+        let master_p: *mut [Vec<f32>; 2] = master;
+        let mut rec = self.rec.as_deref_mut();
+        let mut live_rec = self.live_rec.as_deref_mut();
+        let n = ctx.tracks.len();
+        let mut probe = false;
+        let pool = match self.pool.as_ref() {
+            Some(p) if *heavy >= 2 && n > 1 => {
+                if self.caller_rt == 0 {
+                    self.caller_rt = if super::pool::this_thread_realtime() {
+                        2
                     } else {
-                        g
+                        1
                     };
-                    let (bl, br) = bus_pair(bus_bufs, b);
-                    for i in 0..len {
-                        bl[i] += l[i] * g;
-                        br[i] += r[i] * g;
-                    }
                 }
+                let (on, pr) = self.switch.plan(len, self.rate);
+                probe = pr;
+                // A real-time audio thread never waits on workers that
+                // could not get the real-time class.
+                (on && (p.realtime || self.caller_rt == 1)).then_some(p)
             }
-            let sign = if t.phase { -1.0 } else { 1.0 };
-            let audible = if t.audible { 1.0 } else { 0.0 };
-            let vlane = t.lanes.iter().find(|x| x.target == PTarget::Volume && auto);
-            let plane = t.lanes.iter().find(|x| x.target == PTarget::Pan && auto);
-            let mut pk = [0.0f32; 2];
-            let (tl, tr);
-            if vlane.is_some() || plane.is_some() {
-                // Automation: exact per sample (the same at any block size).
-                let (mut a, mut b) = (0.0, 0.0);
-                for k in 0..len {
-                    let s = pos + k as i64;
-                    let v = vlane.map(|x| x.at(s)).unwrap_or(mvol);
-                    let p = plane.map(|x| x.at(s)).unwrap_or(mpan);
-                    let (pl, pr) = if t.mono { pan_mono(p) } else { pan_stereo(p) };
-                    a = v * pl * sign * audible;
-                    b = v * pr * sign * audible;
-                    if t.mono {
-                        let m = l[k];
-                        l[k] = m * a;
-                        r[k] = m * b;
-                    } else {
-                        l[k] *= a;
-                        r[k] *= b;
-                    }
-                    pk[0] = pk[0].max(l[k].abs());
-                    pk[1] = pk[1].max(r[k].abs());
-                }
-                tl = a;
-                tr = b;
-            } else {
-                let (pl, pr) = if t.mono {
-                    pan_mono(pan)
-                } else {
-                    pan_stereo(pan)
-                };
-                tl = vol * pl * sign * audible;
-                tr = vol * pr * sign * audible;
-                let (sl, sr) = if trt.gl < 0.0 {
-                    (tl, tr)
-                } else {
-                    (trt.gl, trt.gr)
-                };
-                let inv = 1.0 / len as f32;
-                for k in 0..len {
-                    let f = (k + 1) as f32 * inv;
-                    let a = sl + (tl - sl) * f;
-                    let b = sr + (tr - sr) * f;
-                    if t.mono {
-                        let m = l[k];
-                        l[k] = m * a;
-                        r[k] = m * b;
-                    } else {
-                        l[k] *= a;
-                        r[k] *= b;
-                    }
-                    pk[0] = pk[0].max(l[k].abs());
-                    pk[1] = pk[1].max(r[k].abs());
-                }
-            }
-            trt.gl = tl;
-            trt.gr = tr;
-            let m = &self.status.peaks[t.meter.min(MAX_TRACKS - 1)];
-            m[0].raise(pk[0]);
-            m[1].raise(pk[1]);
-            for (k, &(b, g, pre)) in t.sends.iter().enumerate() {
-                if !pre {
-                    let g = morph_send(t, k, mcur).unwrap_or(g);
-                    let g = if auto {
-                        lane(PTarget::Send(k), pos, g)
-                    } else {
-                        g
+            _ => None,
+        };
+        self.status.dsp_workers.store(
+            pool.map(|p| p.workers() as u32).unwrap_or(0),
+            Ordering::Relaxed,
+        );
+        // SAFETY (both branches): `Ctx` hands each track's state and slots
+        // to exactly one thread (`Pool` runs every task once), a bus is
+        // read only after the tracks before it that feed it are mixed
+        // (`PTrack::wait`), and only this thread mixes.
+        match pool {
+            Some(p) => p.run(&ctx, |lane| {
+                for i in 0..n {
+                    lane.finish(i, true);
+                    unsafe {
+                        mix_track(
+                            &ctx,
+                            i,
+                            master_p,
+                            only,
+                            rec.as_deref_mut(),
+                            live_rec.as_deref_mut(),
+                        )
                     };
-                    let (bl, br) = bus_pair(bus_bufs, b);
-                    for i in 0..len {
-                        bl[i] += l[i] * g;
-                        br[i] += r[i] * g;
-                    }
+                    ctx.mixed.store(i + 1, Ordering::Release);
                 }
-            }
-            // A stem render (`Program::only`): only that track reaches
-            // the master, always directly; the others feed busses only.
-            let (dl, dr, to_main) = match t.out {
-                Some(b) if Some(b) != t.bus && only != Some(t.id) => {
-                    let (a, c) = bus_pair(bus_bufs, b);
-                    (&mut a[..len], &mut c[..len], true)
-                }
-                _ => {
-                    let [a, c] = master;
-                    (&mut a[..len], &mut c[..len], only.is_none_or(|o| o == t.id))
-                }
-            };
-            if to_main {
-                for i in 0..len {
-                    dl[i] += l[i];
-                    dr[i] += r[i];
-                }
-            }
-            if let Some(lr) = self.live_rec.as_mut() {
-                for (id, tap) in lr.outputs.iter_mut() {
-                    if *id == t.id {
-                        tap.push(l, r);
+            }),
+            None => {
+                for i in 0..n {
+                    unsafe {
+                        process_track(&ctx, i);
+                        mix_track(
+                            &ctx,
+                            i,
+                            master_p,
+                            only,
+                            rec.as_deref_mut(),
+                            live_rec.as_deref_mut(),
+                        );
                     }
                 }
             }
         }
-        if let Some(a) = self.status.track_ns.get(timed.0) {
-            a.fetch_add(mono_ns().saturating_sub(timed.1), Ordering::Relaxed);
-        }
+        // Worth the workers? One thread's time for the tracks against the
+        // slice's real time (`ParSwitch`).
+        let share = ctx.work_ns.load(Ordering::Relaxed) as f32 / block_ns;
+        self.switch
+            .learn(share, len, self.rate, pool.is_some(), probe);
+        self.status.track_work.set(self.switch.work);
         // The master.
         let [mlb, mrb] = master;
         let (mlb, mrb) = (&mut mlb[..len], &mut mrb[..len]);
@@ -2070,12 +1962,6 @@ fn click_beat(p: &Program, s: i64) -> Option<bool> {
     }
 }
 
-/// The two halves of bus buffer `b`.
-fn bus_pair(b: &mut [[Vec<f32>; 2]], i: usize) -> (&mut [f32], &mut [f32]) {
-    let [l, r] = &mut b[i];
-    (l, r)
-}
-
 /// Read a track's audio clips at `pos` into `l`, `r` with gain `g(k)`.
 fn read_clips(
     t: &super::program::PTrack,
@@ -2248,4 +2134,563 @@ pub fn mono_ns() -> u64 {
     // SAFETY: a valid out-pointer.
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
     ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+}
+
+/// What processing a track reads in one slice: shared by the audio
+/// thread and the worker threads (`super::pool`).
+struct Ctx<'a> {
+    tracks: &'a [PTrack],
+    trts: *mut Option<Box<TrackRt>>,
+    ntrts: usize,
+    slots: *mut Option<Box<dyn Slot>>,
+    nslots: usize,
+    bus_bufs: *mut [Vec<f32>; 2],
+    nbus: usize,
+    ins: &'a [&'a [f32]],
+    /// Live MIDI for the input (or armed) track, and for one track each.
+    live: &'a [Note],
+    live_to: &'a [(u32, Note)],
+    touched: &'a [(usize, usize)],
+    status: &'a Status,
+    input_track: u32,
+    pos: i64,
+    len: usize,
+    rolling: bool,
+    recording: bool,
+    panic: bool,
+    input_by_arm: bool,
+    xf: Option<(i64, usize, usize)>,
+    heat: &'a crate::model::Heat,
+    desk: u8,
+    heat_on: bool,
+    compare: bool,
+    transport: Transport,
+    /// Part morphing: the values now, and whether they moved this slice.
+    mcur: &'a [f32],
+    mdirty: bool,
+    /// Tracks mixed so far (in order).
+    mixed: AtomicUsize,
+    /// Time spent processing tracks (all threads, ns).
+    work_ns: AtomicU64,
+}
+
+// SAFETY: the raw pointers are only dereferenced as `process_track` and
+// `mix_track` describe: one thread per track state and slot, busses read
+// after their feeders are mixed.
+unsafe impl Sync for Ctx<'_> {}
+
+impl super::pool::Job for Ctx<'_> {
+    fn tasks(&self) -> usize {
+        self.tracks.len()
+    }
+    fn ready(&self, i: usize) -> bool {
+        self.tracks[i].wait <= self.mixed.load(Ordering::Acquire)
+    }
+    fn run(&self, i: usize) {
+        // SAFETY: the pool runs each task once per job.
+        unsafe { process_track(self, i) }
+    }
+}
+
+/// Track `t`'s state.
+///
+/// # Safety
+/// No other reference to that state may be alive.
+unsafe fn trt_of<'a>(c: &Ctx, t: &PTrack) -> Option<&'a mut TrackRt> {
+    if t.rt >= c.ntrts {
+        return None;
+    }
+    (*c.trts.add(t.rt)).as_deref_mut()
+}
+
+/// Slot `i`.
+///
+/// # Safety
+/// No other reference to that slot may be alive.
+unsafe fn slot_of<'a>(c: &Ctx, i: usize) -> Option<&'a mut (dyn Slot + 'static)> {
+    if i >= c.nslots {
+        return None;
+    }
+    (*c.slots.add(i)).as_deref_mut()
+}
+
+/// Bus buffer `b` (left, right).
+///
+/// # Safety
+/// Nothing may write the buffer while the slices are alive (or read it
+/// while they are, for writing).
+unsafe fn bus_of<'a>(c: &Ctx, b: usize) -> (&'a mut [f32], &'a mut [f32]) {
+    debug_assert!(b < c.nbus);
+    let [l, r] = &mut *c.bus_bufs.add(b);
+    (&mut l[..], &mut r[..])
+}
+
+/// Process track `i` up to its fader: its input (the bus, the clips,
+/// the device), notes, plugins, delay, fader and pan, meters. The result
+/// stays in its `TrackRt` (and the pre-fader copy for pre-fader sends).
+/// This is the per-track timing point: `work_ns` (the worker switch) and
+/// `Status::track_ns` (the CPU popover's heaviest tracks) come from here.
+///
+/// # Safety
+/// Called once per track per slice; a bus only after the tracks it waits
+/// for are mixed.
+unsafe fn process_track(c: &Ctx, i: usize) {
+    let t0 = mono_ns();
+    process_track_timed(c, i);
+    let dt = mono_ns().saturating_sub(t0);
+    c.work_ns.fetch_add(dt, Ordering::Relaxed);
+    let t = &c.tracks[i];
+    if let Some(a) = c.status.track_ns.get(t.meter) {
+        a.fetch_add(dt, Ordering::Relaxed);
+    }
+}
+
+/// Whether the whole chain of a stopped track may skip this slice:
+/// nothing reaches it (no notes, input, automation or morphing; a bus
+/// that hears nothing), it has given exact silence long enough for the
+/// delay line to be empty, HEAT rests, and every plugin sleeps deeply
+/// (`Slot::doze`, which also keeps their wake checks counting).
+///
+/// # Safety
+/// As `process_track` (the slots are this track's).
+unsafe fn chain_sleeps(
+    c: &Ctx,
+    t: &PTrack,
+    quiet: (bool, usize, bool),
+    l: &[f32],
+    r: &[f32],
+) -> bool {
+    let (flush, frames, heat_rests) = quiet;
+    if c.rolling || c.panic || c.mdirty || c.transport.offline || flush || frames < MAX_DELAY {
+        return false;
+    }
+    if t.kind == TrackKind::Audio && t.input.is_some() && (t.armed || t.monitor) {
+        return false;
+    }
+    if t.kind == TrackKind::Instrument {
+        let takes_live = if c.input_by_arm {
+            t.armed
+        } else {
+            t.id == c.input_track
+        };
+        if (takes_live && !c.live.is_empty()) || c.live_to.iter().any(|(id, _)| *id == t.id) {
+            return false;
+        }
+    }
+    if c.heat_on && t.bus.is_none() && !heat_rests {
+        return false;
+    }
+    if t.bus.is_some() && !l.iter().chain(r.iter()).all(|x| *x == 0.0) {
+        return false;
+    }
+    let mut all = true;
+    for &s in t.gens.iter().chain(t.instrument.iter()).chain(t.fx.iter()) {
+        if let Some(s) = slot_of(c, s) {
+            all &= s.doze(false);
+        }
+    }
+    all
+}
+
+/// `process_track` without the timing.
+///
+/// # Safety
+/// As `process_track`.
+unsafe fn process_track_timed(c: &Ctx, i: usize) {
+    let t = &c.tracks[i];
+    let Some(trt) = trt_of(c, t) else { return };
+    let (len, pos, rolling, transport) = (c.len, c.pos, c.rolling, c.transport);
+    let (mcur, mdirty) = (c.mcur, c.mdirty);
+    let quiet = (trt.flush, trt.quiet, trt.heat.resting());
+    let (l, r) = (&mut trt.l[..len], &mut trt.r[..len]);
+    match t.bus {
+        Some(b) => {
+            let (bl, br) = bus_of(c, b);
+            l.copy_from_slice(&bl[..len]);
+            r.copy_from_slice(&br[..len]);
+        }
+        None => {
+            l.fill(0.0);
+            r.fill(0.0);
+        }
+    }
+    if chain_sleeps(c, t, quiet, l, r) {
+        // Stopped, nothing reaches it and every plugin sleeps: silence,
+        // without walking the chain (deeper than each plugin's own sleep).
+        c.status.chain_skips.fetch_add(1, Ordering::Relaxed);
+        l.fill(0.0);
+        r.fill(0.0);
+        if t.sends.iter().any(|s| s.2) {
+            trt.pl[..len].fill(0.0);
+            trt.pr[..len].fill(0.0);
+        }
+        return;
+    }
+    let notes = &mut trt.notes;
+    let events = &mut trt.events;
+    // Instruments: notes from the clips and the keyboard.
+    if t.kind == TrackKind::Instrument {
+        notes.clear();
+        if trt.flush || c.panic {
+            let sound = c.panic;
+            for ch in 0..16u8 {
+                if trt.held[ch as usize] != 0 || ch == 0 {
+                    notes.push(Note {
+                        offset: 0,
+                        kind: NoteKind::AllOff { sound },
+                        channel: ch,
+                    });
+                }
+            }
+            trt.held = [0; 16];
+            trt.flush = false;
+        }
+        if rolling && trt.chase {
+            trt.chase = false;
+            chase(&t.midi, pos, &mut trt.held, notes);
+        }
+        if rolling {
+            let from = t.midi.partition_point(|e| e.0 < pos);
+            for &(s, d) in &t.midi[from..] {
+                if s >= pos + len as i64 {
+                    break;
+                }
+                if let Some(n) = Note::from_midi((s - pos) as u32, d) {
+                    match n.kind {
+                        NoteKind::On { key, .. } => {
+                            trt.held[(d[0] & 15) as usize] |= 1u128 << (key & 127)
+                        }
+                        NoteKind::Off { key, .. } => {
+                            trt.held[(d[0] & 15) as usize] &= !(1u128 << (key & 127))
+                        }
+                        _ => {}
+                    }
+                    if notes.len() < notes.capacity() {
+                        notes.push(n);
+                    }
+                }
+            }
+        }
+        let takes_live = if c.input_by_arm {
+            t.armed
+        } else {
+            t.id == c.input_track
+        };
+        if takes_live {
+            for n in c.live {
+                if notes.len() < notes.capacity() {
+                    notes.push(*n);
+                }
+            }
+        }
+        for (id, n) in c.live_to {
+            if *id == t.id && notes.len() < notes.capacity() {
+                notes.push(*n);
+            }
+        }
+        niruaudio::plugin::sort_events(notes, |n| n.offset);
+        for &g in &t.gens {
+            if let Some(s) = slot_of(c, g) {
+                param_events(t, g, pos, len, events, c.touched, rolling);
+                if mdirty {
+                    morph_events(t, g, events, mcur);
+                }
+                // A generator passes its audio input through; it runs on
+                // the track buffer (silence so far).
+                s.process(l, r, notes, transport, events);
+                let out = s.out_notes();
+                for nt in out {
+                    if notes.len() < notes.capacity() {
+                        notes.push(*nt);
+                    }
+                }
+                niruaudio::plugin::sort_events(notes, |n| n.offset);
+            }
+        }
+        if let Some(i) = t.instrument {
+            if let Some(s) = slot_of(c, i) {
+                param_events(t, i, pos, len, events, c.touched, rolling);
+                if mdirty {
+                    morph_events(t, i, events, mcur);
+                }
+                s.process(l, r, notes, transport, events);
+            }
+        }
+    }
+    // Audio: the clips, or the input while monitoring (recording takes
+    // the input in `mix_track`).
+    if t.kind == TrackKind::Audio {
+        let monitoring = t.monitor;
+        if rolling && !(c.recording && t.armed) {
+            match c.xf {
+                Some((from, left, total)) => {
+                    read_clips(t, pos, l, r, |k| {
+                        if k < left {
+                            1.0 - (left - k) as f32 / total as f32
+                        } else {
+                            1.0
+                        }
+                    });
+                    read_clips(t, from, l, r, |k| {
+                        if k < left {
+                            (left - k) as f32 / total as f32
+                        } else {
+                            0.0
+                        }
+                    });
+                }
+                None => read_clips(t, pos, l, r, |_| 1.0),
+            }
+        }
+        // The input only for armed or monitoring tracks: the others
+        // neither hear nor meter it (retro capture keeps its own rings).
+        if let Some((a, b)) = t.input.filter(|_| t.armed || t.monitor) {
+            let (ia, ib) = (
+                c.ins.get(a).copied().unwrap_or(&[]),
+                c.ins.get(b).copied().unwrap_or(&[]),
+            );
+            let mut ipk = 0.0f32;
+            for k in 0..len {
+                let x = ia.get(k).copied().unwrap_or(0.0);
+                let y = ib.get(k).copied().unwrap_or(0.0);
+                ipk = ipk.max(x.abs()).max(y.abs());
+                if monitoring {
+                    l[k] += x;
+                    r[k] += y;
+                }
+            }
+            c.status.peaks[t.meter.min(MAX_TRACKS - 1)][2].raise(ipk);
+        }
+    }
+    if t.trim != 1.0 {
+        for k in 0..len {
+            l[k] *= t.trim;
+            r[k] *= t.trim;
+        }
+    }
+    // HEAT: the channel's preamp and transformer, before its effects
+    // (busses are summing amps: the master's stage).
+    if c.heat_on && t.bus.is_none() {
+        trt.heat.process(c.heat, c.desk, l, r, c.compare, false);
+    }
+    for &f in &t.fx {
+        if let Some(s) = slot_of(c, f) {
+            param_events(t, f, pos, len, events, c.touched, rolling);
+            if mdirty {
+                morph_events(t, f, events, mcur);
+            }
+            s.process(l, r, &[], transport, events);
+        }
+    }
+    // Exact silence out of the chain while stopped (`chain_sleeps`).
+    if !rolling && l.iter().chain(r.iter()).all(|x| *x == 0.0) {
+        trt.quiet = trt.quiet.saturating_add(len);
+    } else {
+        trt.quiet = 0;
+    }
+    // Plugin delay compensation.
+    if t.delay > 0 {
+        let d = t.delay.min(MAX_DELAY - 1);
+        for k in 0..len {
+            let w = trt.dpos;
+            let rd = (w + MAX_DELAY - d) % MAX_DELAY;
+            trt.dl[w] = l[k];
+            trt.dr[w] = r[k];
+            l[k] = trt.dl[rd];
+            r[k] = trt.dr[rd];
+            trt.dpos = (w + 1) % MAX_DELAY;
+        }
+    }
+    // Pre-fader sends are mixed later, from this copy.
+    if t.audible && t.sends.iter().any(|s| s.2) {
+        trt.pl[..len].copy_from_slice(l);
+        trt.pr[..len].copy_from_slice(r);
+    }
+    // Part morphing holds the fader and pan like automation does.
+    let mv = |k: Option<usize>| {
+        k.and_then(|k| mcur.get(k).copied())
+            .filter(|v| v.is_finite())
+    };
+    let mvol = mv(t.morph_vol).map(db_to_gain).unwrap_or(t.vol);
+    let mpan = mv(t.morph_pan).unwrap_or(t.pan);
+    // Fader and pan (automation, ramped across the slice).
+    let auto = rolling;
+    let vol = if auto {
+        lane_at(t, PTarget::Volume, pos, mvol)
+    } else {
+        mvol
+    };
+    let pan = if auto {
+        lane_at(t, PTarget::Pan, pos, mpan)
+    } else {
+        mpan
+    };
+    let sign = if t.phase { -1.0 } else { 1.0 };
+    let audible = if t.audible { 1.0 } else { 0.0 };
+    let vlane = t.lanes.iter().find(|x| x.target == PTarget::Volume && auto);
+    let plane = t.lanes.iter().find(|x| x.target == PTarget::Pan && auto);
+    let mut pk = [0.0f32; 2];
+    let (tl, tr);
+    if vlane.is_some() || plane.is_some() {
+        // Automation: exact per sample (the same at any block size).
+        let (mut a, mut b) = (0.0, 0.0);
+        for k in 0..len {
+            let s = pos + k as i64;
+            let v = vlane.map(|x| x.at(s)).unwrap_or(mvol);
+            let p = plane.map(|x| x.at(s)).unwrap_or(mpan);
+            let (pl, pr) = if t.mono { pan_mono(p) } else { pan_stereo(p) };
+            a = v * pl * sign * audible;
+            b = v * pr * sign * audible;
+            if t.mono {
+                let m = l[k];
+                l[k] = m * a;
+                r[k] = m * b;
+            } else {
+                l[k] *= a;
+                r[k] *= b;
+            }
+            pk[0] = pk[0].max(l[k].abs());
+            pk[1] = pk[1].max(r[k].abs());
+        }
+        tl = a;
+        tr = b;
+    } else {
+        let (pl, pr) = if t.mono {
+            pan_mono(pan)
+        } else {
+            pan_stereo(pan)
+        };
+        tl = vol * pl * sign * audible;
+        tr = vol * pr * sign * audible;
+        let (sl, sr) = if trt.gl < 0.0 {
+            (tl, tr)
+        } else {
+            (trt.gl, trt.gr)
+        };
+        let inv = 1.0 / len as f32;
+        for k in 0..len {
+            let f = (k + 1) as f32 * inv;
+            let a = sl + (tl - sl) * f;
+            let b = sr + (tr - sr) * f;
+            if t.mono {
+                let m = l[k];
+                l[k] = m * a;
+                r[k] = m * b;
+            } else {
+                l[k] *= a;
+                r[k] *= b;
+            }
+            pk[0] = pk[0].max(l[k].abs());
+            pk[1] = pk[1].max(r[k].abs());
+        }
+    }
+    trt.gl = tl;
+    trt.gr = tr;
+    let m = &c.status.peaks[t.meter.min(MAX_TRACKS - 1)];
+    m[0].raise(pk[0]);
+    m[1].raise(pk[1]);
+}
+
+/// A lane's value at `at` (or `dflt` without one).
+fn lane_at(t: &PTrack, target: PTarget, at: i64, dflt: f32) -> f32 {
+    t.lanes
+        .iter()
+        .find(|x| x.target == target)
+        .map(|x| x.at(at))
+        .unwrap_or(dflt)
+}
+
+/// Mix processed track `i`: the recording of its input, its sends (pre
+/// fader ones first, as they were taken), its output into a bus or the
+/// master, and its Live recording. Only the audio thread, in track order.
+///
+/// # Safety
+/// Track `i` is processed and no thread uses its state or the busses
+/// it writes.
+unsafe fn mix_track(
+    c: &Ctx,
+    i: usize,
+    master: *mut [Vec<f32>; 2],
+    only: Option<u32>,
+    rec: Option<&mut RecordSet>,
+    live_rec: Option<&mut RecordSet>,
+) {
+    let t = &c.tracks[i];
+    let Some(trt) = trt_of(c, t) else { return };
+    let (len, pos) = (c.len, c.pos);
+    if t.kind == TrackKind::Audio && c.recording && t.armed {
+        if let (Some((a, b)), Some(rec)) = (t.input, rec) {
+            let (ia, ib) = (
+                c.ins.get(a).copied().unwrap_or(&[]),
+                c.ins.get(b).copied().unwrap_or(&[]),
+            );
+            for (id, tap) in rec.inputs.iter_mut() {
+                if *id == t.id {
+                    if t.mono {
+                        tap.push(&ia[..len.min(ia.len())], &ia[..len.min(ia.len())]);
+                    } else {
+                        let m = len.min(ia.len()).min(ib.len());
+                        tap.push(&ia[..m], &ib[..m]);
+                    }
+                }
+            }
+        }
+    }
+    let auto = c.rolling;
+    let gain = |k: usize, g: f32| {
+        let g = morph_send(t, k, c.mcur).unwrap_or(g);
+        if auto {
+            lane_at(t, PTarget::Send(k), pos, g)
+        } else {
+            g
+        }
+    };
+    if t.audible {
+        for (k, &(b, g, pre)) in t.sends.iter().enumerate() {
+            if pre {
+                let g = gain(k, g);
+                let (bl, br) = bus_of(c, b);
+                for i in 0..len {
+                    bl[i] += trt.pl[i] * g;
+                    br[i] += trt.pr[i] * g;
+                }
+            }
+        }
+    }
+    let (l, r) = (&trt.l[..len], &trt.r[..len]);
+    for (k, &(b, g, pre)) in t.sends.iter().enumerate() {
+        if !pre {
+            let g = gain(k, g);
+            let (bl, br) = bus_of(c, b);
+            for i in 0..len {
+                bl[i] += l[i] * g;
+                br[i] += r[i] * g;
+            }
+        }
+    }
+    // A stem render (`Program::only`): only that track reaches the
+    // master, always directly; the others feed busses only.
+    let (dl, dr, to_main) = match t.out {
+        Some(b) if Some(b) != t.bus && only != Some(t.id) => {
+            let (a, c) = bus_of(c, b);
+            (&mut a[..len], &mut c[..len], true)
+        }
+        _ => {
+            let [a, c] = &mut *master;
+            (&mut a[..len], &mut c[..len], only.is_none_or(|o| o == t.id))
+        }
+    };
+    if to_main {
+        for i in 0..len {
+            dl[i] += l[i];
+            dr[i] += r[i];
+        }
+    }
+    if let Some(lr) = live_rec {
+        for (id, tap) in lr.outputs.iter_mut() {
+            if *id == t.id {
+                tap.push(l, r);
+            }
+        }
+    }
 }
