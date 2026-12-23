@@ -1,5 +1,60 @@
 # Changelog
 
+## 0.42.0 (2026-12-23)
+
+- NIRUDAW 1.4.0: song parts that build the song, audio and note editing.
+- Song parts: a part is a section across every track, with its clips (cut
+  at the part edges; audio keeps its files), automation, tempo and meter
+  points, lyrics, chords and markers. Click a part to select it; Ctrl+D
+  duplicates it (CHORUS 2), Ctrl+C / Ctrl+X and Ctrl+V put it in at the
+  play position's bar and move the rest on, Ctrl+Shift+V pastes over what
+  is there, Delete removes it and closes the gap. The part menu has
+  DUPLICATE, REPEAT x2 / x4, COPY and PASTE before, after or over a part.
+  Each is one undo step. A FORM row shows the parts in order as tiles:
+  drag a tile to reorder the song, Alt+drag to copy it.
+- The tempo line between two points can be dragged; Live shows the parts
+  of the song that plays; a song jump dips the outputs for 30 ms instead
+  of clicking; .RPP export writes songs as regions; the SONGS row shows a
+  tempo range during a ramp.
+- Right-click anywhere on a clip (audio and MIDI) opens the clip menu in
+  Record, and on the wave in Edit (before, only the name strip in Record
+  and nothing in Edit). The NIRUDAW version shows in the status line,
+  Settings and the keys card.
+- Audio editing: select part of a clip (drag in Edit, Ctrl+drag in
+  Record) for DELETE (close the gap or not), SILENCE, CUT, COPY, PASTE,
+  CROP, SPLIT at both edges, GAIN, NORMALIZE, FADE, REVERSE, LOOP and
+  PROCESS SELECTION. S splits at the mouse, Alt+click splits, Alt+drag
+  copies a clip (Record) or slips its audio (Edit), arrows nudge (grid,
+  Shift 10 ms, Alt+Shift 1 ms), splits and trims snap to zero crossings
+  (ZERO X). Edit's waveform: vertical zoom, dB lines, L/R apart, red clip
+  marks, lit trim edges. LOOP/REPEAT really loops audio clips now.
+- Audio tools (clip menu PROCESS, each with a preview and one undo step):
+  STRIP SILENCE, SLICE AT TRANSIENTS, STRETCH TO TEMPO (tempo map), PITCH
+  (semitones and cents), LOWER BREATHS, EVEN OUT VOCALS, MAKE AN
+  INSTRUMENT (NIRUSAMPLE track with a seamless loop), BEST TAKE per
+  phrase, CHANNELS (mono, left, right, swap), POLARITY. A clip gain
+  envelope before the effects (Shift+click the gain line in Edit).
+  Overlapping audio clips crossfade by themselves in new projects (curve
+  and length per clip); older projects render bit for bit as before.
+- Note editing: an inspector (Shift+I: position, length, key, velocity,
+  channel, chance, ratchet; drag for relative, double-click to type) with
+  the chord name; mute notes (Shift+M); SELECT by velocity, every Nth,
+  from here on, invert (Ctrl+I); quantize swing, ends and lengths, groove
+  from another clip or an audio drum loop, record quantize; STRUM,
+  ARPEGGIO, reverse, invert, half/double speed, Ctrl+drag to stretch the
+  selection; fix overlaps, remove duplicates, fill to the clip end, fixed
+  length and velocity, velocity compress/expand; scale rows only
+  (Shift+K); velocity colours (Shift+V) and note names when zoomed;
+  Alt+click a ghost note to edit its clip.
+- Per-note CHANCE and RATCHET, decided on the audio thread per loop turn
+  from a hash, so every start and every export plays the same notes.
+- MIDI files: drop a .mid on Record (format 0 and 1, tempo map), EXPORT AS
+  MIDI FILE in the clip menu, MIDI FILE (.MID) in Export, `nirudaw export
+  DIR --midi`. Controller lanes: right-click a lane name for RAMP, SINE,
+  DRIFT, THIN POINTS and controllers named after the instrument's knobs; a
+  PROGRAM lane. MIDI over a clip: NEW CLIP OR TAKE, MERGE (overdub, loop
+  passes build up) or REPLACE (Settings > TIME).
+
 ## 0.41.0 (2026-12-23)
 
 - NIRUDAW 1.3.0: songs, sections and a console you can hear.
