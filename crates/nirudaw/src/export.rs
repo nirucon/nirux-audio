@@ -1732,10 +1732,7 @@ pub(crate) mod tests {
                 data: ClipData::Midi {
                     looped: None,
                     len: 32.0,
-                    takes: vec![MidiTake {
-                        notes,
-                        cc: vec![],
-                    }],
+                    takes: vec![MidiTake { notes, cc: vec![] }],
                 },
             }
         };

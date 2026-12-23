@@ -74,7 +74,11 @@ impl Note {
     pub fn hits(&self) -> impl Iterator<Item = (f64, f64)> {
         let n = self.ratchet() as usize;
         let step = self.1 / n as f64;
-        let len = if n == 1 { self.1 } else { (step * 0.75).max(step.min(1e-3)) };
+        let len = if n == 1 {
+            self.1
+        } else {
+            (step * 0.75).max(step.min(1e-3))
+        };
         let at = self.0;
         (0..n).map(move |i| (at + step * i as f64, len))
     }
@@ -318,6 +322,21 @@ pub fn split_env(env: &[(u64, f32)], cut: u64) -> (Env, Env) {
     let mut r: Vec<(u64, f32)> = vec![(0, v)];
     r.extend(env.iter().filter(|p| p.0 > cut).map(|p| (p.0 - cut, p.1)));
     (l, r)
+}
+
+/// The envelope of a piece `frames` long played backwards: each point
+/// mirrored, so the gain follows the reversed audio.
+pub fn mirror_env(env: &mut Vec<(u64, f32)>, frames: u64) {
+    if env.is_empty() {
+        return;
+    }
+    let mut out: Vec<(u64, f32)> = env
+        .iter()
+        .map(|p| (frames.saturating_sub(p.0.min(frames)), p.1))
+        .collect();
+    out.reverse();
+    out.dedup_by(|b, a| a.0 == b.0);
+    *env = out;
 }
 
 /// A clip's gain envelope (empty for MIDI or none).
@@ -1493,14 +1512,20 @@ mod note_flag_tests {
     #[test]
     fn chance_and_ratchet_live_in_the_channel_word_and_old_notes_load() {
         let old: Note = serde_json::from_str("[1.0,0.5,60,100,3]").unwrap();
-        assert_eq!((old.ch(), old.chance(), old.ratchet(), old.muted()), (3, 100, 1, false));
+        assert_eq!(
+            (old.ch(), old.chance(), old.ratchet(), old.muted()),
+            (3, 100, 1, false)
+        );
         assert_eq!(serde_json::to_string(&old).unwrap(), "[1.0,0.5,60,100,3]");
         let mut n = old;
         n.set_chance(40);
         n.set_ratchet(6);
         n.set_muted(true);
         n.set_ch(9);
-        assert_eq!((n.ch(), n.chance(), n.ratchet(), n.muted()), (9, 40, 6, true));
+        assert_eq!(
+            (n.ch(), n.chance(), n.ratchet(), n.muted()),
+            (9, 40, 6, true)
+        );
         let back: Note = serde_json::from_str(&serde_json::to_string(&n).unwrap()).unwrap();
         assert_eq!(back, n);
         n.set_chance(100);

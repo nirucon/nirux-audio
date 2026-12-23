@@ -557,8 +557,21 @@ when all notes share it, else the range. Drag a field up or down to move
 every selected note by the same steps (Shift: finer), use the wheel for
 one step, or double-click it and type one value for all (`3.2.480`,
 `1/8` or `0.5`, `C4` or `60`, `100`, a channel 1 to 16) and press Enter.
-MUTE mutes or unmutes them. Without the inspector the chord name shows in
-the roll's corner when two or more notes are selected.
+CHANCE and RATCH (below) work the same way. MUTE mutes or unmutes them.
+Without the inspector the chord name shows in the roll's corner when two
+or more notes are selected.
+
+**Chance and ratchet** (the note menu's PLAY, or the inspector): a note's
+**CHANCE** is how many percent of the passes it plays (100 % always, 0 %
+never). Which passes is decided from the note and the turn of the loop,
+so the loop varies from one turn to the next, every start plays the same
+way, and an export renders the same notes every time. A **RATCHET**
+repeats the note 2 to 8 times inside its length (each hit 3/4 of its
+step), for rolls and stutters. A note with a chance has a dotted top and
+a fainter body; a ratchet shows a tick where each repeat starts. A MIDI
+file or a REAPER project gets the ratchet's hits and every note with a
+chance (chance is NIRUDAW's own). Projects with chance or ratchet notes
+need NIRUDAW 1.4 or newer.
 
 **The quantize strip** (`Shift+Q`): STRENGTH; what moves (STARTS,
 STARTS+ENDS, ENDS, or LENGTHS to whole grid steps); SWING (every second
@@ -566,7 +579,8 @@ grid step later, 54 to 75 %; 66 % is a triplet feel); GROOVE (take the
 timing and accents of another clip: a MIDI clip's notes or the hits found
 in an audio drum loop, one or two bars, on the current grid; Q then pulls
 the notes toward that feel); and REC Q, record quantize: recorded MIDI
-lands on the grid (the setting is the project's). The grid is the song's,
+lands on the grid (the setting is the project's; also in Settings >
+TIME, RECORD QUANTIZE OFF, 1/16 or 1/8). The grid is the song's,
 so a clip that starts off the grid still lands on it.
 
 **Scale rows** (`Shift+K`): with a scale chosen the roll shows only its
@@ -808,6 +822,7 @@ edit is one undo step.
 | `Ctrl+C` on a selected part | copy it with every track's music |
 | `Ctrl+V` | put the copied part in at the bar of the play position; later bars move on |
 | `Ctrl+Shift+V` | the copied part over what is there (from the bar of the play position); nothing moves |
+| `Ctrl+X` on a selected part | cut it: the next `Ctrl+V` moves its section to the bar of the play position and the gap closes (Escape keeps it where it is) |
 | `Delete` on a selected part | delete it with its bars; the gap closes |
 | right-click the ruler | insert 1 or 4 bars, delete the bar, copy the bar after itself, bars or time |
 

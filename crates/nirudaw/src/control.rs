@@ -421,13 +421,15 @@ pub fn midi_take(events: &[(f64, [u8; 3])], len: f64) -> MidiTake {
         match st {
             0x90 if d[2] > 0 => {
                 if let Some((s, v)) = on.remove(&(ch, d[1])) {
-                    take.notes.push(Note(s, (b - s).max(1e-3), d[1], v, ch.into()));
+                    take.notes
+                        .push(Note(s, (b - s).max(1e-3), d[1], v, ch.into()));
                 }
                 on.insert((ch, d[1]), (b, d[2]));
             }
             0x80 | 0x90 => {
                 if let Some((s, v)) = on.remove(&(ch, d[1])) {
-                    take.notes.push(Note(s, (b - s).max(1e-3), d[1], v, ch.into()));
+                    take.notes
+                        .push(Note(s, (b - s).max(1e-3), d[1], v, ch.into()));
                 }
             }
             0xB0 => take.lane_mut(d[1]).points.push((b, d[2] as f32 / 127.0)),
@@ -449,7 +451,8 @@ pub fn midi_take(events: &[(f64, [u8; 3])], len: f64) -> MidiTake {
         }
     }
     for ((ch, key), (s, v)) in on {
-        take.notes.push(Note(s, (len - s).max(1e-3), key, v, ch.into()));
+        take.notes
+            .push(Note(s, (len - s).max(1e-3), key, v, ch.into()));
     }
     take.sort();
     take
@@ -5119,7 +5122,18 @@ impl Engine {
         };
         let [a, mid, b] = ae::pieces(c, f0, f1, &self.tempo());
         let Some(mut m) = mid else { return };
-        if let ClipData::Audio { takes, looped, .. } = &mut m.data {
+        if let ClipData::Audio {
+            takes,
+            looped,
+            frames,
+            ext,
+            ..
+        } = &mut m.data
+        {
+            // The gain envelope follows the audio backwards.
+            if fx == crate::clipfx::ClipFx::Reverse {
+                crate::model::mirror_env(&mut ext.env, *frames);
+            }
             if let Some((_, ph)) = looped.take() {
                 // The piece plays straight through its old takes too.
                 for t in takes.iter_mut() {
@@ -5305,6 +5319,9 @@ impl Engine {
                 *fade_out = ((*fade_out as f64 * f) as u64).min(nf / 2);
                 for p in ext.env.iter_mut() {
                     p.0 = (p.0 as f64 * f) as u64;
+                }
+                if r.fx == crate::clipfx::ClipFx::Reverse {
+                    crate::model::mirror_env(&mut ext.env, nf);
                 }
                 takes.push(crate::model::AudioTake { file, src: 0 });
                 n.take = takes.len() - 1;

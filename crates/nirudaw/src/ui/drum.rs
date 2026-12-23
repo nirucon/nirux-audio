@@ -502,7 +502,8 @@ impl EditView {
                     return false;
                 }
                 let chan = t.notes.first().map(|n| n.ch()).unwrap_or(0);
-                t.notes.push(Note(rel.max(0.0), grid, row.key, vel, chan.into()));
+                t.notes
+                    .push(Note(rel.max(0.0), grid, row.key, vel, chan.into()));
                 t.sort();
                 true
             }

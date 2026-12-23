@@ -311,7 +311,10 @@ impl EditView {
                 out.push(Action::Say(if r <= 1 {
                     format!("{} notes play once", self.sel.len())
                 } else {
-                    format!("{} notes repeat {r} times inside their length", self.sel.len())
+                    format!(
+                        "{} notes repeat {r} times inside their length",
+                        self.sel.len()
+                    )
                 }));
             }
             ToolAct::SelVel(lo, hi) => {

@@ -3103,3 +3103,155 @@ fn the_audio_editor_selects_cuts_slips_and_has_a_menu() {
     assert!(ops(&out).is_empty());
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// Chance and ratchet notes (marks, the inspector, the PLAY submenu) and
+/// the audio range menu with PROCESS SELECTION: the menus stay inside the
+/// view at 1280x720 and 1920x1080 in both looks (pictures with
+/// `NIRUDAW_SHOTS=<dir>`).
+#[test]
+fn chance_ratchet_and_range_menus_fit() {
+    use crate::ui::menu::Row;
+    let out_dir = std::env::var_os("NIRUDAW_SHOTS").map(PathBuf::from);
+    if let Some(o) = &out_dir {
+        std::fs::create_dir_all(o).unwrap();
+    }
+    let d = tmpdir("more-shots");
+    let inside = |rs: Vec<R>, r: R, what: &str| {
+        for q in rs {
+            assert!(
+                q.x >= r.x - 0.5
+                    && q.y >= r.y - 0.5
+                    && q.right() <= r.right() + 0.5
+                    && q.bottom() <= r.bottom() + 0.5,
+                "{what}: {q:?} outside {r:?}"
+            );
+        }
+    };
+    for theme in ["niru-noir", "niru-carl-larsson"] {
+        let short = if theme == "niru-noir" {
+            "noir"
+        } else {
+            "light"
+        };
+        for (w, h) in [(1920.0, 1080.0), (1280.0, 720.0)] {
+            let r = R::new(0.0, 41.0, w, h - 65.0);
+            let name = |s: &str| {
+                out_dir
+                    .as_ref()
+                    .map(|o| o.join(format!("more-{s}-{short}-{}.png", w as u32)))
+            };
+            // The melody: notes from beat 16 to 24 get chances and ratchets.
+            let mut fx = demo(&d);
+            fx.theme(theme);
+            let mut c = fx.clip(MELODY);
+            if let Some(t) = c.midi_mut() {
+                for (k, n) in t
+                    .notes
+                    .iter_mut()
+                    .filter(|n| n.0 >= 4.0 && n.0 < 12.0)
+                    .enumerate()
+                {
+                    if k % 2 == 0 {
+                        n.set_chance(50);
+                    } else {
+                        n.set_ratchet(4);
+                    }
+                }
+            }
+            fx.apply(&[Action::Op(Op::SetClip { clip: c })]);
+            fx.ui.edit_clip = Some(MELODY);
+            let mut v = EditView::new();
+            let mut o = Vec::new();
+            // The inspector is on before the first layout (as when it is
+            // switched on with Shift+I).
+            v.istrip = true;
+            v.mouse(&ms(MouseEv::Move, 1.0, 1.0), r, &fx.ctx(), &mut o);
+            let n = notes(&fx);
+            v.sel = (0..n.len())
+                .filter(|&i| n[i].0 >= 4.0 && n[i].0 < 12.0)
+                .collect();
+            assert!(v.sel.len() >= 2);
+            assert_eq!(v.field_text(Hw::IChance, &fx.ctx()), "CHANCE  MIXED");
+            if let Some(p) = name("chance-ratchet") {
+                shot(&mut v, &fx, w, h, 1.0, &p);
+            }
+            // The note menu with PLAY open.
+            let roll = v.geo.roll;
+            let rr = v
+                .sel
+                .iter()
+                .map(|&i| v.note_rect(fx.clip(MELODY).start, &n[i]))
+                .find(|q| roll.contains(q.x + 4.0, q.cy()))
+                .expect("a selected note in view");
+            let (x, y) = (rr.x + 4.0, rr.cy());
+            v.mouse(
+                &ms(
+                    MouseEv::Down {
+                        button: 3,
+                        double: false,
+                    },
+                    x,
+                    y,
+                ),
+                r,
+                &fx.ctx(),
+                &mut o,
+            );
+            v.mouse(&ms(MouseEv::Up { button: 3 }, x, y), r, &fx.ctx(), &mut o);
+            let m = v.note_menu.as_mut().expect("the note menu");
+            let labels = menu_labels(m);
+            let i = labels
+                .iter()
+                .position(|l| l.starts_with("PLAY"))
+                .unwrap_or_else(|| panic!("PLAY: {labels:?} at {x},{y} {rr:?}"));
+            let pr = m.row_rect(i);
+            m.hover_at(pr.cx(), pr.cy());
+            let sub = m.sub.as_ref().expect("PLAY opens");
+            assert!(matches!(sub.1.rows[0], Row::Chips { .. }));
+            inside(m.rects(), r, "note menu");
+            if let Some(p) = name("play-menu") {
+                shot(&mut v, &fx, w, h, 1.0, &p);
+            }
+            // The audio clip: a range and its menu (PROCESS SELECTION).
+            let mut fx = demo(&d);
+            fx.theme(theme);
+            fx.ui.edit_clip = Some(AUDIO);
+            fx.ui.zero = false;
+            fx.ui.snap = false;
+            let mut v = EditView::new();
+            v.mouse(&ms(MouseEv::Move, 1.0, 1.0), r, &fx.ctx(), &mut o);
+            let y = v.geo.roll.y + v.geo.roll.h * 0.6;
+            let (x0, x1) = (v.x_of(8.0), v.x_of(10.0));
+            v.mouse(&down(x0, y), r, &fx.ctx(), &mut o);
+            v.mouse(&ms(MouseEv::Drag, x1, y), r, &fx.ctx(), &mut o);
+            v.mouse(&ms(MouseEv::Up { button: 1 }, x1, y), r, &fx.ctx(), &mut o);
+            assert!(v.au.sel.is_some(), "a range");
+            // Right click near the bottom right: the worst place for a tall menu.
+            let (mx, my) = (v.x_of(9.0), v.geo.roll.bottom() - 10.0);
+            v.mouse(
+                &ms(
+                    MouseEv::Down {
+                        button: 3,
+                        double: false,
+                    },
+                    mx,
+                    my,
+                ),
+                r,
+                &fx.ctx(),
+                &mut o,
+            );
+            let m = v.au.menu.as_ref().expect("the range menu");
+            let labels = menu_labels(m);
+            assert!(
+                labels.iter().any(|l| l.starts_with("PROCESS")),
+                "{labels:?}"
+            );
+            inside(m.rects(), r, "range menu");
+            if let Some(p) = name("range-menu") {
+                shot(&mut v, &fx, w, h, 1.0, &p);
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(d);
+}

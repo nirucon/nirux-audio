@@ -338,17 +338,27 @@ pub fn range_ops(track: u32, c: &Clip, f0: u64, f1: u64, e: RangeEdit, tm: &Temp
 pub fn slip(c: &Clip, d: i64, file_len: Option<u64>) -> Clip {
     let mut n = c.clone();
     let frames = frames_of(c);
-    if let ClipData::Audio { takes, looped, .. } = &mut n.data {
+    if let ClipData::Audio {
+        takes, looped, ext, ..
+    } = &mut n.data
+    {
         match looped {
             Some((l, p)) if *l >= MIN_LOOP => {
                 *p = ((*p as i64 - d).rem_euclid(*l as i64)) as u64;
             }
             _ => {
+                let before = takes.get(c.take).map(|t| t.src);
                 for t in takes.iter_mut() {
                     let max = file_len
                         .map(|fl| fl.saturating_sub(frames) as i64)
                         .unwrap_or(i64::MAX);
                     t.src = (t.src as i64 - d).clamp(0, max.max(0)) as u64;
+                }
+                // The gain envelope rides with the audio (a breath kept
+                // down stays on the breath): moved as far as the shown
+                // take really moved.
+                if let (Some(a), Some(b)) = (before, takes.get(c.take).map(|t| t.src)) {
+                    crate::model::shift_env(&mut ext.env, b as i64 - a as i64);
                 }
             }
         }
@@ -588,5 +598,65 @@ mod tests {
         assert!(z.abs_diff(1000) <= 120);
         assert_eq!(zero_near(&m, 1000, 0), 1000, "no radius, no move");
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// The gain envelope of each piece after a range edit: the points
+    /// that fall in it, from its own start, with the value at its edges.
+    #[test]
+    fn range_edits_carry_the_gain_envelope() {
+        let tm = tm();
+        let mut c = clip(96000);
+        // A breath kept down between 30000 and 40000 (-12 dB), 0 dB around.
+        if let ClipData::Audio { ext, .. } = &mut c.data {
+            ext.env = vec![(29000, 0.0), (30000, -12.0), (40000, -12.0), (41000, 0.0)];
+        }
+        let env = |o: &Op| match o {
+            Op::SetClip { clip } | Op::AddClip { clip, .. } => {
+                crate::model::clip_env(clip).to_vec()
+            }
+            _ => panic!("{o:?}"),
+        };
+        let db = |o: &Op, f: u64| crate::model::env_at(&env(o), f);
+        // Crop 24000..48000: the dip is at 6000..16000 of the new clip.
+        let ops = range_ops(1, &c, 24000, 48000, RangeEdit::Crop, &tm);
+        assert_eq!(db(&ops[0], 0), 0.0);
+        assert_eq!(db(&ops[0], 6000), -12.0);
+        assert_eq!(db(&ops[0], 16000), -12.0);
+        assert_eq!(db(&ops[0], 20000), 0.0);
+        // Delete 0..35000 (closing the gap): the rest starts inside the dip
+        // and rises at 6000.
+        let ops = range_ops(1, &c, 0, 35000, RangeEdit::Delete, &tm);
+        assert_eq!(db(&ops[0], 0), -12.0);
+        assert_eq!(db(&ops[0], 5000), -12.0);
+        assert_eq!(db(&ops[0], 6000), 0.0);
+        // Silence 10000..20000: the left piece keeps the envelope before 10000,
+        // the right piece the dip at 10000..20000 of its own frames.
+        let ops = range_ops(1, &c, 10000, 20000, RangeEdit::Silence, &tm);
+        assert_eq!(ops.len(), 2);
+        assert_eq!(db(&ops[1], 10000), -12.0);
+        assert_eq!(db(&ops[1], 25000), 0.0);
+        // Cut/copy: the clipboard piece has the dip too.
+        let piece = range_clip(&c, 25000, 45000, &tm).unwrap();
+        assert_eq!(
+            crate::model::env_at(crate::model::clip_env(&piece), 5000),
+            -12.0
+        );
+        assert_eq!(
+            crate::model::env_at(crate::model::clip_env(&piece), 18000),
+            0.0
+        );
+        // Reversed: the piece's envelope is mirrored.
+        let mut e = crate::model::clip_env(&piece).to_vec();
+        crate::model::mirror_env(&mut e, 20000);
+        assert_eq!(crate::model::env_at(&e, 20000 - 5000), -12.0);
+        assert_eq!(crate::model::env_at(&e, 1000), 0.0);
+        assert!(e.windows(2).all(|w| w[0].0 < w[1].0));
+        // Slip 500 frames later (the take starts at 1000 in its file): the
+        // dip moves with the audio.
+        let s = slip(&c, 500, None);
+        let se = crate::model::clip_env(&s);
+        assert_eq!(crate::model::env_at(se, 30500), -12.0);
+        assert_eq!(crate::model::env_at(se, 40500), -12.0);
+        assert_eq!(crate::model::env_at(se, 41600), 0.0);
     }
 }

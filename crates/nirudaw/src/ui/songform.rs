@@ -723,6 +723,7 @@ mod tests {
             }]
         );
         assert!(!v.parts_ui.cut && v.parts_ui.clip.is_none());
+        v.part_copy(parts[1].id, &ctx, &mut Vec::new());
         // The part menu has the new rows, the paste rows with a copied part.
         let items = v.part_menu(&parts[0], &ctx);
         let names: Vec<&str> = items.iter().map(|i| i.0.as_str()).collect();
