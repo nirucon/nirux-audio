@@ -4,6 +4,7 @@ pub mod dsp;
 pub mod heat;
 pub mod host;
 pub mod media;
+pub mod pool;
 pub mod program;
 pub mod queue;
 pub mod rt;

@@ -127,6 +127,12 @@ impl HeatStage {
         }
     }
 
+    /// Resting: silence in, silence out (it wakes exactly at the first
+    /// sound, so skipping it while nothing reaches it changes nothing).
+    pub fn resting(&self) -> bool {
+        self.rest
+    }
+
     pub fn reset(&mut self) {
         self.strip.reset();
         self.low.z = [[0.0; 2]; 2];

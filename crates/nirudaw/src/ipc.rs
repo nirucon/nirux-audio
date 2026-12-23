@@ -684,6 +684,17 @@ pub struct Status {
     /// stopped) or "FOLLOWING 98.0".
     #[serde(default)]
     pub clock_in: String,
+    /// Worker threads that processed the last block (0: one thread).
+    #[serde(default)]
+    pub dsp_workers: u32,
+    /// The tracks' processing time on one thread, share of the block
+    /// time (smoothed): what turns the worker threads on (0..1+).
+    #[serde(default)]
+    pub tracks_load: f32,
+    /// The heaviest track since the last status (track id, share of the
+    /// block time its processing took), for the CPU popover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heaviest: Option<(u32, f32)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

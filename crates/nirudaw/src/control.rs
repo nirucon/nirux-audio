@@ -566,6 +566,8 @@ pub struct Engine {
     /// Files decoded for hearing (the sample panel).
     audition_rx: Option<std::sync::mpsc::Receiver<Option<niruaudio::preview::Clip>>>,
     workers: Vec<mpsc::Receiver<FromEngine>>,
+    /// Worker threads processing tracks in parallel (0: off).
+    dsp_workers: usize,
     observers: Vec<Observer>,
     trims: (f32, f32),
     mirror: MirrorState,
@@ -723,6 +725,7 @@ impl Engine {
             ref_rx: None,
             reference: None,
             workers: Vec::new(),
+            dsp_workers: 0,
             observers: observers(),
             trims: (1.0, 1.0),
             mirror: MirrorState::default(),
@@ -935,7 +938,14 @@ impl Engine {
                 self.midi_in = Some(m);
             }
         }
-        let (host, rt) = pair(rate as f32, reader);
+        let (host, mut rt) = pair(rate as f32, reader);
+        // Worker threads for the tracks, made here (never on the audio
+        // thread), real time just under the audio thread when allowed.
+        rt.set_pool(
+            crate::engine::pool::Pool::new(self.settings.dsp_workers(), 9),
+            false,
+        );
+        self.dsp_workers = rt.workers();
         let (meas_tx, meas_rx) = queue::<Box<Measure>>(2);
         let (back_tx, meas_back) = queue::<Box<Measure>>(2);
         let src = EngineSource {
@@ -3320,7 +3330,13 @@ impl Engine {
         let rate = self.audio.rate();
         let live_at = s.live_at.load(Ordering::Relaxed);
         let mut meters = Vec::with_capacity(self.project.tracks.len());
+        let mut heaviest: Option<(u32, f32)> = None;
         for (i, t) in self.project.tracks.iter().enumerate() {
+            if let Some(l) = s.track_load.get(i).map(|a| a.take()) {
+                if l > 0.0 && heaviest.is_none_or(|h| l > h.1) {
+                    heaviest = Some((t.id, (l * 1000.0).round() / 1000.0));
+                }
+            }
             if let Some(p) = s.peaks.get(i) {
                 let gr =
                     t.fx.iter()
@@ -3411,6 +3427,9 @@ impl Engine {
                 }
                 _ => String::new(),
             },
+            dsp_workers: s.dsp_workers.load(Ordering::Relaxed),
+            tracks_load: (s.track_work.get() * 1000.0).round() / 1000.0,
+            heaviest,
         }
     }
 
@@ -5735,9 +5754,10 @@ pub fn run_engine(args: &[String]) -> i32 {
     };
     let mut e = Engine::new(p, dir);
     eprintln!(
-        "nirudaw engine: ready in {} ms ({})",
+        "nirudaw engine: ready in {} ms ({}, {} DSP worker threads)",
         t0.elapsed().as_millis(),
-        e.audio.line
+        e.audio.line,
+        e.dsp_workers
     );
     while !e.quit {
         let mut fds = vec![libc::pollfd {

@@ -134,6 +134,10 @@ pub struct PTrack {
     pub morph_pan: Option<usize>,
     pub morph_sends: Vec<Option<usize>>,
     pub morph_params: Vec<(usize, usize, usize)>,
+    /// A bus: how many tracks (in order) must be mixed before it may run
+    /// (one past the last earlier track that plays or sends into it), so
+    /// a worker thread reads the same bus input the single thread does.
+    pub wait: usize,
 }
 
 /// What part morphing moves.
@@ -203,6 +207,9 @@ pub struct Program {
     pub parts: Vec<PPart>,
     /// Armed instrument tracks get the MIDI input (their rt indices).
     pub armed_instruments: usize,
+    /// Tracks with plugins: worth processing on worker threads when two
+    /// or more.
+    pub heavy: usize,
     pub end: i64,
     pub bus_bufs: Vec<[Vec<f32>; 2]>,
     /// Scratch for parameter events of one slot.
@@ -494,6 +501,7 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
             morph_pan: None,
             morph_sends: Vec::new(),
             morph_params: Vec::new(),
+            wait: 0,
         });
     }
     let most = lat.iter().copied().max().unwrap_or(0);
@@ -502,6 +510,20 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
             t.delay = (most - l) as usize;
         }
     }
+    // A bus waits for the last earlier track that feeds it (sends or
+    // output, whatever a stem render does with the output).
+    for i in 0..tracks.len() {
+        let Some(b) = tracks[i].bus else { continue };
+        tracks[i].wait = (0..i)
+            .rev()
+            .find(|&j| tracks[j].out == Some(b) || tracks[j].sends.iter().any(|s| s.0 == b))
+            .map(|j| j + 1)
+            .unwrap_or(0);
+    }
+    let heavy = tracks
+        .iter()
+        .filter(|t| t.instrument.is_some() || !t.fx.is_empty() || !t.gens.is_empty())
+        .count();
     let master_fx = p
         .master
         .fx
@@ -562,6 +584,7 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         pre_roll: p.click.pre_roll,
         parts,
         armed_instruments,
+        heavy,
         end,
         bus_bufs: (0..busses.len()).map(|_| buf()).collect(),
         events: Vec::with_capacity(BLOCK / AUTO_STEP * 64 + 64),

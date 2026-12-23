@@ -268,6 +268,68 @@ The mix bus is 32-bit float. With a 1.5 ms limiter look-ahead and the
 plugins' own headroom there is no audible gain from 64-bit summing, and
 32-bit halves the memory traffic.
 
+### Worker threads (1.3.0)
+
+`engine::pool::Pool` holds N worker threads, made when a device opens
+(never on the RT thread) with SCHED_FIFO just under the audio thread when
+allowed. `Rt::run` splits each slice in two per track:
+`process_track` (input, notes and live notes (`live`, `live_to`), generators,
+instrument, clips or device input, trim, HEAT, FX, part morphing values,
+delay compensation, fader and pan, meters; the result stays in the
+track's `TrackRt` buffers, with a pre-fader copy when the track has
+pre-fader sends) and `mix_track` (recording taps, sends and the output
+into busses or the master, Live recording taps). Each `TrackRt` carries
+its own note and event scratch, so tracks share nothing mutable while
+processing. `process_track` is also the per-track timing point: its time
+feeds the switch below and `Status::track_load` (the heaviest track,
+`Status.heaviest` over IPC).
+
+The RT thread walks the tracks in program order and mixes them; before
+mixing track i it runs it itself if no worker claimed it yet, or waits
+for it (running other ready tasks meanwhile). A bus is ready when every
+earlier track that plays or sends into it is mixed (`PTrack::wait`), so it
+reads exactly the input the single thread gives it. The sums into busses
+and the master happen on one thread in the single-thread order: the output
+is bit-identical with any number of workers
+(`worker_threads_render_bit_identical`). Hand-off is atomics only (job
+pointer, epoch, per-task claim); a worker spins 20 us after a job, then
+parks; the RT thread unparks only parked workers. No locks, no allocation
+(the no-alloc test runs with workers and counts their allocations).
+
+The switch (`rt::ParSwitch`): the workers take part only while one thread
+would need more than 65 % of the block for the tracks (`PAR_ON`), and stop
+under 40 % (`PAR_OFF`), with a program of two or more tracks with
+plugins. The estimate is single-thread time, smoothed over about half a
+second: measured directly while one thread works, and while the workers
+work by a single-thread probe slice about once a second. The workers'
+summed time runs long (contention, wake-ups, cold caches), which kept a
+mid-size project on the workers in the 1.2.0 attempt; now it is only
+trusted to say "low" (under `PAR_OFF` it switches off at once), and a
+probe is not risked while it is over 85 % (`PROBE_SAFE`). If the RT
+thread is real time but a worker did not get the real-time class, the
+pool is not used. Offline export renders on one thread.
+
+`dsp_threads` in settings.json (absent: automatic, one less than the
+cores, at most 7; 0: off) and `NIRUDAW_DSP_THREADS` (a number, `auto`, 0)
+set the pool. A project under the threshold never wakes the workers, so
+it costs what one thread costs.
+
+### Sleeping while stopped (1.3.0)
+
+A plugin sleeps when it reports silence (input and output, two seconds)
+and is skipped while nothing reaches it, checked every 24 blocks
+(`SLEEP_CHECK`, so an editor edit is heard within about a quarter
+second). Stopped, and with no parameter or text change since it fell
+asleep (`Shared::generation`, `strings_gen`), it is checked only every
+240 blocks (`SLEEP_DEEP`); an edit moves the generation and brings the
+check back to 24 blocks, notes, events or input wake it at once. A whole
+track chain is skipped (`rt::chain_sleeps`, `Status::chain_skips`) when
+the transport is stopped, nothing reaches it (no notes, live notes,
+armed or monitored input, morphing, a bus that hears silence), its chain
+gave exact silence for at least `MAX_DELAY` frames (the delay line is
+empty), HEAT rests and every plugin dozes (`Slot::doze`, which keeps
+their check counters running). Never offline.
+
 ### Disk
 
 Audio files are 32-bit float WAV (imports are converted once on import),
@@ -624,8 +686,9 @@ FOLLOWING (offset, drift), LEADER LOST (it keeps playing), INDEPENDENT.
   ignored by default): N tracks (a quarter of them instruments with notes,
   the rest audio clips through NIRUSTRIP), HEAT on, looping, Live recording
   every track and the master; prints DSP load, engine CPU and memory every
-  30 s and checks every file's length. The DSP runs on one thread: the
-  numbers are in docs/NIRUDAW.md ("Limits").
+  30 s and checks every file's length. `NIRUDAW_DSP_THREADS=0` or `auto`
+  compares one thread with the workers; the numbers are in
+  docs/NIRUDAW.md ("Limits").
 
 ## 15. Setlist, show mode, good moments (1.2.0)
 
@@ -731,12 +794,7 @@ FOLLOWING (offset, drift), LEADER LOST (it keeps playing), INDEPENDENT.
   view snaps the span to whole bars, converts with `lane_value` and writes
   one `Op::SetLane` (`shapes::replace` drops the points under it).
 
-Worker threads for tracks (a pool processing independent tracks in
-parallel, bit-identical to one thread) were built for 1.2.0 on the branch
-`w2-perf` but not shipped: the default single-thread loop would have been
-rewritten for a feature that had to stay off by default (with automatic
-switching, a mid-size project on a busy machine stayed on the workers and
-cost twice the CPU for no gain). They move to 1.3.0 with a better switch
-(an estimate of the single-thread time) and the 1.2.0 features (morphing,
-reference, setlist fades, live note routing) folded into the per-track
-step.
+Worker threads for tracks, built for 1.2.0 on the branch `w2-perf` but
+not shipped then, came in 1.3.0 with a switch on the single-thread time
+and the 1.2.0 features folded into the per-track step (section 4,
+"Worker threads").

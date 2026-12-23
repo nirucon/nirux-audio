@@ -1,6 +1,6 @@
 //! Engine tests: deterministic renders, block sizes, automation, the
 //! click, recording, Live parts and the real-time no-allocation proof.
-use super::host::{pair, render, render_with, Host};
+use super::host::{pair, render, render_threads, render_with, Host};
 use super::media::{write_wav_f32, Media, StreamWriter};
 use super::rt::{Cmd, Event, RecordSet, Rt, QUIET_MASTER};
 use crate::model::*;
@@ -701,7 +701,18 @@ fn heat_renders_the_same_at_any_block_size_and_off_is_untouched() {
 
 #[test]
 fn the_audio_thread_never_allocates() {
-    let d = tmp("alloc");
+    never_allocates(0);
+}
+
+/// The same with worker threads processing the tracks: neither the audio
+/// thread nor a worker allocates.
+#[test]
+fn the_audio_thread_and_its_workers_never_allocate() {
+    never_allocates(3);
+}
+
+fn never_allocates(workers: usize) {
+    let d = tmp(&format!("alloc{workers}"));
     let mut p = plain_project(&d);
     op(
         &mut p,
@@ -837,6 +848,8 @@ fn the_audio_thread_never_allocates() {
         },
     );
     let (mut host, mut rt) = pair(48000.0, None);
+    rt.set_pool(super::pool::Pool::new(workers, 0), true);
+    assert_eq!(rt.workers(), workers);
     host.sync(&p, &d);
     let n = 256;
     let input = vec![0.1f32; n];
@@ -1094,7 +1107,15 @@ fn the_audio_thread_never_allocates() {
     total += step(&mut rt, &mut host, 400);
     host.send(Cmd::Stop);
     total += step(&mut rt, &mut host, 10);
+    // Stopped long enough for the plugins and whole chains to sleep, then
+    // a note wakes one.
+    total += step(&mut rt, &mut host, 2000);
+    host.send(Cmd::MidiTo(synth.id, [0x90, 60, 90]));
+    total += step(&mut rt, &mut host, 10);
+    host.send(Cmd::MidiTo(synth.id, [0x80, 60, 0]));
+    total += step(&mut rt, &mut host, 10);
     assert_eq!(total, 0, "the audio thread allocated {total} times");
+    assert_eq!(rt.worker_allocs(), 0, "a worker thread allocated");
     w.finish().unwrap();
     w2.finish().unwrap();
     let _ = std::fs::remove_dir_all(d);
@@ -1140,6 +1161,125 @@ fn playing_from_the_middle_of_a_long_note_sounds_at_once() {
     let (l, r) = render(&p, &d, 48000.0, 16 * 24_000, 24_000, 512);
     let peak = l.iter().chain(r.iter()).fold(0.0f32, |m, x| m.max(x.abs()));
     assert!(peak > 1e-3, "silent from the middle of the note ({peak})");
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// Worker threads give exactly the single-thread result (bit for bit):
+/// instruments, effects, busses fed by pre- and post-fader sends, a bus
+/// into a bus, automation and HEAT, at several block sizes.
+#[test]
+fn worker_threads_render_bit_identical() {
+    let d = tmp("threads");
+    let mut p = plain_project(&d);
+    op(
+        &mut p,
+        Op::SetMaster {
+            field: crate::ops::MasterField::Heat(crate::model::Heat {
+                amount: 0.6,
+                tone: 0.2,
+                drift: 0.5,
+                noise: false,
+                crosstalk: true,
+            }),
+        },
+    );
+    let bus = p
+        .tracks
+        .iter()
+        .find(|t| t.kind == TrackKind::Bus)
+        .unwrap()
+        .id;
+    op(
+        &mut p,
+        Op::AddTrack {
+            kind: TrackKind::Bus,
+            name: "B2".into(),
+            plugin: None,
+            index: None,
+        },
+    );
+    let bus2 = last_track(&p);
+    op(
+        &mut p,
+        Op::AddSlot {
+            track: bus2,
+            plugin: "nirudelay".into(),
+            instrument: false,
+            index: None,
+            state: String::new(),
+        },
+    );
+    op(
+        &mut p,
+        Op::SetTrack {
+            id: bus2,
+            field: TrackField::Output(Some(bus)),
+        },
+    );
+    for (k, slug) in [
+        "nirusynth",
+        "nirudrone",
+        "nirudrone",
+        "nirusvartsynth",
+        "nirusynth",
+    ]
+    .iter()
+    .enumerate()
+    {
+        op(
+            &mut p,
+            Op::AddTrack {
+                kind: TrackKind::Instrument,
+                name: format!("I{k}"),
+                plugin: Some((*slug).into()),
+                index: None,
+            },
+        );
+        let t = last_track(&p);
+        op(
+            &mut p,
+            Op::AddClip {
+                track: t,
+                clip: midi_clip(
+                    0.0,
+                    8.0,
+                    vec![
+                        Note(0.0, 2.0, 48 + k as u8, 100, 0),
+                        Note(1.0, 3.0, 60 + k as u8, 80, 0),
+                    ],
+                ),
+            },
+        );
+        op(
+            &mut p,
+            Op::AddSlot {
+                track: t,
+                plugin: if k % 2 == 0 { "nirutape" } else { "nirucomp" }.into(),
+                instrument: false,
+                index: None,
+                state: String::new(),
+            },
+        );
+        op(
+            &mut p,
+            Op::AddSend {
+                track: t,
+                to: if k % 2 == 0 { bus } else { bus2 },
+                level_db: -9.0,
+                pre: k % 3 == 0,
+            },
+        );
+    }
+    let one = render_threads(&p, &d, 48000.0, 0, 96_000, 480, 0, |_| {});
+    assert!(one.0.iter().any(|v| v.abs() > 0.01));
+    for (workers, block) in [(1, 480), (3, 480), (7, 64), (4, 1024)] {
+        let got = render_threads(&p, &d, 48000.0, 0, 96_000, block, workers, |_| {});
+        let same = render_threads(&p, &d, 48000.0, 0, 96_000, block, 0, |_| {});
+        assert!(
+            got == same,
+            "{workers} workers, block {block}: not bit-identical"
+        );
+    }
     let _ = std::fs::remove_dir_all(d);
 }
 
@@ -1471,5 +1611,165 @@ fn a_silent_stopped_master_rests_and_wakes_at_the_first_sound() {
         out.iter().any(|x| x.abs() > 0.1),
         "the monitored input plays"
     );
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// The worker switch: on only when one thread would be short of time,
+/// trusting the workers' (inflated) summed time only to say "low", and
+/// off again after a single-thread probe shows the load is gone.
+#[test]
+fn the_worker_switch_follows_single_thread_time() {
+    use super::rt::{ParSwitch, PAR_OFF, PAR_ON};
+    let (rate, len) = (48000.0, 480);
+    let secs = |s: f32| (s * rate / len as f32) as usize;
+    let mut sw = ParSwitch::default();
+    // A light project: never on.
+    for _ in 0..secs(5.0) {
+        let (on, probe) = sw.plan(len, rate);
+        assert!(!on && !probe);
+        sw.learn(0.3, len, rate, false, false);
+    }
+    assert!(!sw.par);
+    // Heavy for one thread: on within about a second.
+    let mut first = None;
+    for k in 0..secs(3.0) {
+        let (on, probe) = sw.plan(len, rate);
+        if on && first.is_none() {
+            first = Some(k);
+        }
+        sw.learn(0.8, len, rate, on, probe);
+    }
+    let first = first.expect("the workers came on");
+    assert!(first <= secs(1.5), "{first} slices");
+    // On the workers the summed time runs long (0.9): no probe risked,
+    // and the switch stays on.
+    let mut probes = 0;
+    for _ in 0..secs(5.0) {
+        let (on, probe) = sw.plan(len, rate);
+        probes += probe as usize;
+        let share = if on { 0.9 } else { 0.8 };
+        sw.learn(share, len, rate, on, probe);
+    }
+    assert_eq!(probes, 0);
+    assert!(sw.par);
+    // The load drops: summed time 0.6 on workers (still over PAR_OFF),
+    // but a probe on one thread finds 0.2: off within a few seconds.
+    let mut off_after = None;
+    for k in 0..secs(6.0) {
+        let (on, probe) = sw.plan(len, rate);
+        let share = if on { 0.6 } else { 0.2 };
+        sw.learn(share, len, rate, on, probe);
+        if !sw.par {
+            off_after = Some(k);
+            break;
+        }
+    }
+    let k = off_after.expect("the workers went off");
+    assert!(k <= secs(3.0), "{k} slices");
+    assert!(sw.work < PAR_OFF);
+    // Summed time below PAR_OFF on the workers turns them off at once.
+    let mut sw = ParSwitch {
+        par: true,
+        work: 0.7,
+        work_par: 0.7,
+        ..ParSwitch::default()
+    };
+    for _ in 0..secs(1.0) {
+        let (on, probe) = sw.plan(len, rate);
+        sw.learn(0.1, len, rate, on, probe);
+    }
+    assert!(!sw.par);
+    const { assert!(PAR_ON > PAR_OFF) };
+}
+
+/// A light project with a pool keeps to one thread (the workers park),
+/// and the tracks' time and heaviest track are measured.
+#[test]
+fn a_light_project_never_wakes_the_workers() {
+    let d = tmp("lightpool");
+    let mut p = plain_project(&d);
+    for k in 0..3 {
+        op(
+            &mut p,
+            Op::AddTrack {
+                kind: TrackKind::Instrument,
+                name: format!("S{k}"),
+                plugin: Some("nirusynth".into()),
+                index: None,
+            },
+        );
+        let t = last_track(&p);
+        op(
+            &mut p,
+            Op::AddClip {
+                track: t,
+                clip: midi_clip(0.0, 8.0, vec![Note(0.0, 4.0, 60 + k as u8, 100, 0)]),
+            },
+        );
+    }
+    let (mut host, mut rt) = pair(48000.0, None);
+    rt.set_pool(super::pool::Pool::new(3, 0), false);
+    host.sync(&p, &d);
+    host.send(Cmd::Play);
+    let mut used = 0;
+    for _ in 0..400 {
+        run(&mut rt, &mut host, 1, 480, None);
+        used += rt.on_workers() as usize;
+    }
+    assert_eq!(used, 0, "a light project used the workers");
+    let work = rt.status.track_work.get();
+    assert!(work > 0.0 && work < 0.5, "{work}");
+    let heaviest = rt
+        .status
+        .track_load
+        .iter()
+        .map(|a| a.take())
+        .fold(0.0f32, f32::max);
+    assert!(heaviest > 0.0);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// A stopped instrument whose plugins sleep is skipped whole, and the
+/// first note from the keyboard sounds in its very block.
+#[test]
+fn a_sleeping_stopped_chain_wakes_at_the_first_note() {
+    use std::sync::atomic::Ordering;
+    let d = tmp("deepsleep");
+    let mut p = Project::new("deepsleep");
+    op(
+        &mut p,
+        Op::AddTrack {
+            kind: TrackKind::Instrument,
+            name: "S".into(),
+            plugin: Some("nirusynth".into()),
+            index: None,
+        },
+    );
+    let s = last_track(&p);
+    op(
+        &mut p,
+        Op::AddSlot {
+            track: s,
+            plugin: "nirucomp".into(),
+            instrument: false,
+            index: None,
+            state: String::new(),
+        },
+    );
+    let (mut host, mut rt) = pair(48000.0, None);
+    host.sync(&p, &d);
+    // Ten seconds stopped and silent.
+    let out = run(&mut rt, &mut host, 1000, 480, None);
+    assert!(out.iter().all(|x| *x == 0.0));
+    let skips = rt.status.chain_skips.load(Ordering::Relaxed);
+    assert!(skips > 500, "the chain was skipped {skips} times");
+    host.send(Cmd::MidiTo(s, [0x90, 60, 110]));
+    let out = run(&mut rt, &mut host, 1, 480, None);
+    assert!(
+        out.iter().any(|x| x.abs() > 1e-4),
+        "the first note after a deep sleep is silent"
+    );
+    host.send(Cmd::MidiTo(s, [0x80, 60, 0]));
+    run(&mut rt, &mut host, 4, 480, None);
     let _ = std::fs::remove_dir_all(d);
 }

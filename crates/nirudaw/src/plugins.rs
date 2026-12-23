@@ -34,12 +34,21 @@ pub trait Slot: Send {
     fn tail(&self) -> u32;
     /// Whether the plugin had sound in its last block.
     fn sounding(&self) -> bool;
+    /// For a whole chain that may skip a slice (`rt::chain_sleeps`): true
+    /// when the plugin sleeps and would skip a silent slice with no notes
+    /// or events now (the skip is counted towards its next wake check).
+    fn doze(&mut self, playing: bool) -> bool;
 }
 
 /// A sleeping plugin is still called every this many blocks, so that an
 /// edit in its editor that makes sound (a noise level, a frozen reverb) is
 /// heard within about a quarter of a second.
 const SLEEP_CHECK: u32 = 24;
+/// Stopped, with no parameter or text change since it fell asleep, a
+/// sleeping plugin is only checked this often (about 2.5 s at 512
+/// frames): an edit in its editor moves its generation and brings the
+/// check back to `SLEEP_CHECK`.
+const SLEEP_DEEP: u32 = 240;
 
 struct SlotImpl<P: Plugin> {
     inst: Instance<P>,
@@ -50,8 +59,27 @@ struct SlotImpl<P: Plugin> {
     /// a CLAP plugin a host lets sleep. Never in an offline render.
     asleep: bool,
     slept: u32,
+    /// The parameters' and texts' generation when it fell asleep.
+    slept_gen: u64,
     /// Set by the plugin's `Shared::wake` (a preview starts).
     wake: Arc<AtomicBool>,
+}
+
+impl<P: Plugin> SlotImpl<P> {
+    fn edit_gen(&self) -> u64 {
+        let sh = &self.inst.shared;
+        sh.generation()
+            .wrapping_add(sh.strings_gen.load(Ordering::Relaxed) << 32)
+    }
+
+    /// Blocks a sleeping plugin skips before it is checked again.
+    fn sleep_limit(&self, playing: bool) -> u32 {
+        if !playing && self.edit_gen() == self.slept_gen {
+            SLEEP_DEEP
+        } else {
+            SLEEP_CHECK
+        }
+    }
 }
 
 impl<P: Plugin> Slot for SlotImpl<P> {
@@ -77,8 +105,8 @@ impl<P: Plugin> Slot for SlotImpl<P> {
             && !transport.offline
             && notes.is_empty()
             && events.is_empty()
-            && self.slept < SLEEP_CHECK
             && !self.wake.load(Ordering::Relaxed)
+            && self.slept < self.sleep_limit(transport.playing)
             && l[..n].iter().chain(r[..n].iter()).all(|x| *x == 0.0)
         {
             self.slept += 1;
@@ -104,6 +132,9 @@ impl<P: Plugin> Slot for SlotImpl<P> {
         };
         self.sounding = status == niruaudio::plugin::Status::Sound;
         self.asleep = !self.sounding;
+        if self.asleep {
+            self.slept_gen = self.edit_gen();
+        }
     }
     fn out_notes(&self) -> &[Note] {
         &self.inst.out_notes
@@ -121,6 +152,17 @@ impl<P: Plugin> Slot for SlotImpl<P> {
             .as_ref()
             .map(|p| p.tail_samples())
             .unwrap_or(0)
+    }
+    fn doze(&mut self, playing: bool) -> bool {
+        if self.asleep
+            && !self.wake.load(Ordering::Relaxed)
+            && self.slept < self.sleep_limit(playing)
+        {
+            self.slept += 1;
+            true
+        } else {
+            false
+        }
     }
     fn sounding(&self) -> bool {
         self.sounding
@@ -313,6 +355,7 @@ fn make<P: Plugin>(
         entry,
         sounding: false,
         asleep: false,
+        slept_gen: 0,
         slept: 0,
         wake,
     })

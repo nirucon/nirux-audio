@@ -236,6 +236,10 @@ pub struct Settings {
     /// always kept (0: off).
     #[serde(default = "retro_secs")]
     pub retro_secs: u32,
+    /// Worker threads that process tracks in parallel: 0 = off (one
+    /// thread), absent = automatic (one less than the cores, at most 7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dsp_threads: Option<u32>,
 }
 
 fn retro_secs() -> u32 {
@@ -262,11 +266,29 @@ impl Default for Settings {
             clock_in: off(),
             clock_in_port: String::new(),
             retro_secs: retro_secs(),
+            dsp_threads: None,
         }
     }
 }
 
 impl Settings {
+    /// Worker threads for the tracks: `NIRUDAW_DSP_THREADS` (a number or
+    /// `auto`), else `dsp_threads`, else automatic (one less than the
+    /// cores, at most 7). They only take part while one thread would be
+    /// short of time (`rt::ParSwitch`), so a project one core handles
+    /// never wakes them.
+    pub fn dsp_workers(&self) -> usize {
+        let env = std::env::var("NIRUDAW_DSP_THREADS").ok();
+        let n = match env.as_deref().map(str::trim) {
+            Some("auto") => Some(crate::engine::pool::auto_workers()),
+            Some(v) => v.parse::<usize>().ok(),
+            None => None,
+        };
+        n.or(self.dsp_threads.map(|n| n as usize))
+            .unwrap_or_else(crate::engine::pool::auto_workers)
+            .min(crate::engine::pool::MAX_WORKERS)
+    }
+
     pub fn path() -> PathBuf {
         config_dir().join("settings.json")
     }
