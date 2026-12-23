@@ -296,7 +296,7 @@ the key that does the same, where there is one:
   MIDI clips get velocities scaled so the loudest note is 127.
 - REVERSE and CLIP FX: the clip effects (a new take, see Clip effects).
 - PROCESS (audio): the audio tools (STRIP SILENCE, SLICE AT TRANSIENTS,
-  STRETCH TO TEMPO, PITCH, LOWER BREATHS, EVEN OUT VOCALS, MAKE AN
+  QUANTIZE AUDIO, STRETCH TO TEMPO, TEMPO FROM PLAYING, PITCH, LOWER BREATHS, EVEN OUT VOCALS, MAKE AN
   INSTRUMENT, BEST TAKE PER PHRASE), the CHANNELS, POLARITY and the
   crossfades (see Audio tools).
 - TAKES: every take has its own row (play it, give it stars and a
@@ -337,7 +337,8 @@ a gain change is one undo step and the recording stays as it was.
   TO SELECTION, GAIN DB -6 to +6, NORMALIZE (its peak to -1 dBFS), FADE IN
   or OUT over the range, REVERSE (a new take of that piece) and LOOP
   SELECTION (the transport loop over it). `Escape` drops the selection.
-  PROCESS SELECTION also has STRETCH TO TEMPO and PITCH for the range
+  PROCESS SELECTION also has QUANTIZE AUDIO and TEMPO FROM PLAYING for
+  the hits or beats inside the range, and STRETCH TO TEMPO and PITCH for the range
   only (the rest of the clip stays as it was; a stretched range moves
   what comes after it in the clip), and BEST TAKE PER PHRASE on a clip
   with stacked takes swipes the comp only inside the range.
@@ -936,11 +937,53 @@ step.
 - SLICE AT TRANSIENTS: a cut at every attack (on a zero crossing just
   before it). SENSITIVITY finds more or fewer, MIN GAP keeps cuts apart.
   Good for drum loops and plucked parts before you move the hits.
+- QUANTIZE AUDIO: the hits of a drum or riff take moved toward the grid.
+  NIRUDAW finds each attack (where the level jumps, or where a new note
+  starts over a ringing one), cuts the clip on a zero crossing just
+  before it and moves the piece so the attack lands on its grid line.
+  GRID (1/4 to 1/32, triplets too; preset to the view's grid), STRENGTH
+  (100 %: on the line, 50 %: halfway), SWING (every second line later, up
+  to a triplet feel at 100 %), WINDOW (only hits that close to a line
+  move; 100 %: every hit), SENSITIVITY (finds more or fewer hits) and
+  CROSSFADE (each join, 1 to 20 ms). The preview shows the grid, each
+  hit where it is (thin) and where it goes (bright), and the slices under
+  the waveform; the wheel zooms it, `Shift`+wheel scrolls. No hit is
+  played twice and nothing goes silent: where two hits move apart, the
+  later piece starts a little earlier in its file (it plays more of the
+  ring of the hit before), where they move together the earlier piece
+  ends sooner, and the crossfade sits just before each attack, so the
+  attack itself is never faded. On a track in an edit group the hits are
+  found on the sum of the group's clips and every grouped track gets the
+  very same cuts and moves, so the kick in and kick out (or the snare top
+  and bottom, the room mics) stay in phase. One undo step; Ctrl+Z and
+  Ctrl+Shift+Z compare before and after. In Edit on an audio clip `Q`
+  opens it (for the selection when there is one), as `Q` quantizes notes.
 - STRETCH TO TEMPO: audio played at one tempo laid onto the project's
   tempo (the pitch stays). PLAYED AT is the clip's own tempo (NIRUDAW
   guesses it from the audio; a loop of 4, 8, 16 or 32 beats snaps
   exactly). The result follows the tempo map from the clip's start, ramps
   too, and is a new take (the original is one click away under TAKES).
+- TEMPO FROM PLAYING: record without a click, then let the music set
+  the tempo. NIRUDAW follows the beat of the clip (it may speed up, slow
+  down or jump) and shows each beat it found as a line over the waveform,
+  the bar lines brighter with their numbers. Correct it where it went
+  wrong: drag a beat, double-click to add one (it lands on the attack
+  there), right-click a beat to remove it, `D` doubles (a beat between
+  each two) and `H` halves the beats. TEMPO NEAR finds the beats again
+  near another tempo (set it twice as high for double time), BAR LINE AT
+  says which of the first beats is the bar's first (a pickup), SMOOTHING
+  evens out a tempo that wobbles (0 %: every beat exactly where it was
+  played). APPLY writes the tempo map (a change only where the tempo
+  drifts more than 2 ms from a beat, so a steady part is one tempo) with
+  whole bars before the first beat, in the meter at the clip (when the
+  playing starts too soon for whole bars at its first tempo, everything
+  moves later together by the same time so the lead-in plays at that
+  tempo; the status line says how much), and keeps
+  everything where it sounds: audio clips, MIDI clips note by note (the
+  notes you played with it stay with it), controllers, automation,
+  markers and lyrics keep their time; parts, songs, the loop and the
+  punch stay on their bars. The whole tempo map is replaced. One undo
+  step. A project in minutes and seconds turns to bars and beats.
 - PITCH: semitones and cents, the length kept: a new take.
 - LOWER BREATHS: finds the breaths in a vocal (noisy, unpitched, quieter
   than the singing) and lowers them by LOWER BY dB, with RAMP to get

@@ -19,3 +19,6 @@ mod punch_tests;
 
 #[cfg(test)]
 mod tempo_tests;
+// 1.5.0 groove
+#[cfg(test)]
+mod groove_tests;

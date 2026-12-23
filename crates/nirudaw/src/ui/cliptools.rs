@@ -35,6 +35,11 @@ pub enum Tool {
     Pitch,
     Instrument,
     BestTake,
+    // 1.5.0 groove
+    /// QUANTIZE AUDIO: attacks moved to the grid (the edit group too).
+    Quantize,
+    /// TEMPO FROM PLAYING: a tempo map built from the performance.
+    Beats,
 }
 
 impl Tool {
@@ -48,6 +53,8 @@ impl Tool {
             Tool::Pitch => "PITCH",
             Tool::Instrument => "MAKE AN INSTRUMENT",
             Tool::BestTake => "BEST TAKE PER PHRASE",
+            Tool::Quantize => "QUANTIZE AUDIO",
+            Tool::Beats => "TEMPO FROM PLAYING",
         }
     }
 }
@@ -109,7 +116,9 @@ pub fn rows<A>(clip: &Clip, ctx: &Ctx, wrap: impl Fn(ToolAct) -> A) -> Vec<Row<A
     let mut v = vec![
         o(Tool::Strip),
         o(Tool::Slice),
+        o(Tool::Quantize),
         o(Tool::Tempo),
+        o(Tool::Beats),
         o(Tool::Pitch),
         Row::Sep,
         o(Tool::Breaths),
@@ -258,6 +267,8 @@ struct Param {
     value: f32,
     /// Decimals shown.
     dec: usize,
+    /// A choice (the value is an index): the names shown.
+    labels: Option<&'static [&'static str]>,
 }
 
 impl Param {
@@ -273,7 +284,22 @@ impl Param {
             fine: step / 10.0,
             value,
             dec: 0,
+            labels: None,
         }
+    }
+    /// A choice among `labels` (the value is the index).
+    fn choice(label: &'static str, labels: &'static [&'static str], value: usize) -> Param {
+        let mut p = Param::new(
+            label,
+            "",
+            0.0,
+            (labels.len().max(2) - 1) as f32,
+            value as f32,
+        );
+        p.step = 1.0;
+        p.fine = 1.0;
+        p.labels = Some(labels);
+        p
     }
     fn steps(mut self, step: f32, fine: f32, dec: usize) -> Param {
         self.step = step;
@@ -282,6 +308,13 @@ impl Param {
         self
     }
     fn text(&self) -> String {
+        if let Some(l) = self.labels {
+            return l
+                .get(self.value.round().max(0.0) as usize)
+                .copied()
+                .unwrap_or("")
+                .to_string();
+        }
         format!("{:.*} {}", self.dec, self.value, self.unit)
             .trim()
             .to_string()
@@ -303,6 +336,8 @@ struct Loaded {
     mono: Vec<f32>,
     /// STRETCH TO TEMPO: the tempo found (BPM, beats when a loop).
     tempo: Option<(f32, u32)>,
+    /// TEMPO FROM PLAYING: the beats found first (frames of the range).
+    beats: Option<crate::groove::Beats>,
 }
 
 /// The result of the settings, shown and applied.
@@ -317,6 +352,17 @@ enum Preview {
     /// A gain envelope over the range and the parts it found.
     Env(Vec<(u64, f32)>, Vec<(u64, u64)>),
     Phrases(Vec<at::Phrase>),
+    // 1.5.0 groove
+    /// QUANTIZE AUDIO: the attacks (frames of the clip), where each one
+    /// goes, and the slices that make it.
+    Quant {
+        attacks: Vec<u64>,
+        moves: Vec<i64>,
+        slices: Vec<crate::groove::Slice>,
+    },
+    /// TEMPO FROM PLAYING: the beats (frames of the range), the user's
+    /// corrections included.
+    Beats(Vec<u64>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -328,6 +374,10 @@ enum Hit {
     Apply,
     Cancel,
     Cell(usize, usize),
+    /// A beat of TEMPO FROM PLAYING's preview.
+    Beat(usize),
+    /// The preview's empty area.
+    Preview,
 }
 
 pub struct Dialog {
@@ -347,6 +397,16 @@ pub struct Dialog {
     preview: Preview,
     /// Whether the defaults were set from the analysis.
     tuned: bool,
+    // 1.5.0 groove
+    /// The part of the range the preview shows (frames of the range;
+    /// the wheel zooms, Shift+wheel scrolls).
+    view: (u64, u64),
+    /// A beat being dragged (TEMPO FROM PLAYING).
+    beat_drag: Option<usize>,
+    /// The tempo the beats were tracked near (re-tracked when it moves).
+    tracked_near: f32,
+    /// Grouped partner files read with the clip (QUANTIZE AUDIO).
+    partners: usize,
 }
 
 /// The settings each tool has.
@@ -382,8 +442,63 @@ fn params_of(t: Tool, ctx: &Ctx) -> Vec<Param> {
             Param::new("CENTS", "", -50.0, 50.0, 0.0),
         ],
         Tool::Instrument | Tool::BestTake => Vec::new(),
+        Tool::Quantize => {
+            let g = crate::groove::GRIDS
+                .iter()
+                .position(|(_, b)| (b - ctx.ui.grid).abs() < 1e-6)
+                .unwrap_or(2);
+            vec![
+                Param::choice("GRID", &GRID_NAMES, g),
+                Param::new(
+                    "STRENGTH",
+                    "%",
+                    0.0,
+                    100.0,
+                    (ctx.ui.strength * 100.0).round().clamp(0.0, 100.0),
+                ),
+                Param::new("SWING", "%", 0.0, 100.0, 0.0),
+                Param::new("WINDOW", "%", 5.0, 100.0, 100.0),
+                Param::new("SENSITIVITY", "%", 0.0, 100.0, 50.0),
+                Param::new("CROSSFADE", "ms", 1.0, 20.0, 4.0).steps(1.0, 0.5, 1),
+            ]
+        }
+        Tool::Beats => {
+            let (num, _) = ctx.tm.meter_at(0.0);
+            vec![
+                Param::new("TEMPO NEAR", "BPM", 30.0, 300.0, 120.0).steps(1.0, 0.1, 1),
+                Param::choice(
+                    "BAR LINE AT",
+                    &DOWNBEATS[..(num as usize).clamp(1, DOWNBEATS.len())],
+                    0,
+                ),
+                Param::new("SMOOTHING", "%", 0.0, 100.0, 0.0),
+            ]
+        }
     }
 }
+
+/// QUANTIZE AUDIO's grid names (`groove::GRIDS`).
+const GRID_NAMES: [&str; 6] = ["1/4", "1/8", "1/16", "1/32", "1/8 T", "1/16 T"];
+
+/// Which beat of the bar the first beat found is.
+const DOWNBEATS: [&str; 16] = [
+    "FIRST BEAT",
+    "2ND BEAT",
+    "3RD BEAT",
+    "4TH BEAT",
+    "5TH BEAT",
+    "6TH BEAT",
+    "7TH BEAT",
+    "8TH BEAT",
+    "9TH BEAT",
+    "10TH BEAT",
+    "11TH BEAT",
+    "12TH BEAT",
+    "13TH BEAT",
+    "14TH BEAT",
+    "15TH BEAT",
+    "16TH BEAT",
+];
 
 impl Dialog {
     /// The dialog for `r`, its analysis started (None: no such audio
@@ -416,6 +531,42 @@ impl Dialog {
         };
         if files.is_empty() {
             return None;
+        }
+        if r.tool == Tool::Quantize {
+            let comped = !c.comp.is_empty();
+            let looped = matches!(
+                &c.data,
+                ClipData::Audio {
+                    looped: Some(_),
+                    ..
+                }
+            );
+            if comped || looped {
+                out.push(Action::Say(format!(
+                    "{}: {} first (RENDER CLIP)",
+                    r.tool.name(),
+                    if comped {
+                        "flatten the comp"
+                    } else {
+                        "unloop it"
+                    }
+                )));
+                return None;
+            }
+        }
+        // QUANTIZE AUDIO finds the attacks on the edit group's sum, so
+        // every mic gets the same cuts (`groove`).
+        let mut files = files;
+        let mut partners = 0;
+        if r.tool == Tool::Quantize && !ctx.status.groups_off {
+            for m in crate::groups::mates(ctx.project, t.id) {
+                if let Some(x) = crate::groups::partner(ctx.project, c, m, false) {
+                    if let Some(k) = x.audio() {
+                        files.push((k.file.clone(), k.src));
+                        partners += 1;
+                    }
+                }
+            }
         }
         let dir = ctx.dir.to_path_buf();
         let tool = r.tool;
@@ -453,6 +604,10 @@ impl Dialog {
             drag: None,
             preview: Preview::None,
             tuned: false,
+            view: (0, range.1 - range.0),
+            beat_drag: None,
+            tracked_near: 0.0,
+            partners,
         })
     }
 
@@ -507,6 +662,13 @@ impl Dialog {
             Tool::Tempo => {
                 if let Some((bpm, _)) = d.tempo {
                     self.params[0].set(bpm);
+                }
+            }
+            Tool::Beats => {
+                if let Some(b) = &d.beats {
+                    self.params[0].set(b.bpm as f32);
+                    self.tracked_near = self.params[0].value;
+                    self.preview = Preview::Beats(b.at.clone());
                 }
             }
             _ => {}
@@ -586,8 +748,119 @@ impl Dialog {
                 }
                 Preview::Phrases(ph)
             }
+            Tool::Quantize => {
+                let rate = f.rate.max(1) as usize;
+                let ms = (rate / 1000).max(1);
+                let a0 = self.range.0;
+                let flux = at::transients(f, v(4) / 100.0, 40.0);
+                let atk = crate::groove::hits(&d.mono, f.rate, v(4) / 100.0, 40.0, &flux);
+                let mut cuts: Vec<u64> = atk
+                    .iter()
+                    .map(|s| {
+                        crate::groove::zero_before(&d.mono, (*s as usize).saturating_sub(ms), ms)
+                            as u64
+                            + a0
+                    })
+                    .collect();
+                let mut attacks: Vec<u64> = atk.iter().map(|s| s + a0).collect();
+                let q = crate::groove::Quant {
+                    grid: crate::groove::GRIDS
+                        [(v(0).round().max(0.0) as usize).min(crate::groove::GRIDS.len() - 1)]
+                    .1,
+                    strength: v(1) as f64 / 100.0,
+                    swing: v(2) as f64 / 100.0,
+                    window: v(3) as f64 / 100.0,
+                    xf: self.ms_frames(ctx, v(5)).max(1),
+                };
+                let clip = ctx.project.find_clip(self.clip).map(|x| x.1.clone());
+                let (s0, frames) = clip
+                    .as_ref()
+                    .map(|c| (ctx.tm.beat_to_sample(c.start), clip_frames(c)))
+                    .unwrap_or((0.0, self.range.1));
+                let mut moves = crate::groove::moves(&attacks, s0, ctx.tm, &q);
+                let shown = attacks.len();
+                // A selection: what is after it stays where it is.
+                if self.range.1 < frames {
+                    attacks.push(self.range.1);
+                    cuts.push(self.range.1);
+                    moves.push(0);
+                }
+                let slices = crate::groove::slices(frames, &attacks, &cuts, &moves, q.xf);
+                attacks.truncate(shown);
+                moves.truncate(shown);
+                Preview::Quant {
+                    attacks,
+                    moves,
+                    slices,
+                }
+            }
+            Tool::Beats => {
+                let near = v(0);
+                if (near - self.tracked_near).abs() > 0.05 {
+                    self.tracked_near = near;
+                    let b = crate::groove::track_beats(f, &d.mono, Some(near as f64));
+                    Preview::Beats(b.at)
+                } else {
+                    match &self.preview {
+                        Preview::Beats(b) => Preview::Beats(b.clone()),
+                        _ => Preview::Beats(d.beats.clone().map(|b| b.at).unwrap_or_default()),
+                    }
+                }
+            }
             Tool::Tempo | Tool::Pitch | Tool::Instrument => Preview::None,
         };
+    }
+
+    /// TEMPO FROM PLAYING: the tempo at the first and the last beats.
+    fn beats_bpm(&self, ctx: &Ctx, b: &[u64]) -> Option<(f64, f64)> {
+        if b.len() < 3 {
+            return None;
+        }
+        let rate = ctx.project.sample_rate.max(1) as f64;
+        let q = ctx.tm.count_len(self.clip_start(ctx));
+        let bpm = |w: &[u64]| {
+            let n = (w.len() - 1) as f64;
+            60.0 * q * n / ((w[w.len() - 1] - w[0]) as f64 / rate).max(1e-6)
+        };
+        let k = b.len().min(5);
+        Some((bpm(&b[..k]), bpm(&b[b.len() - k..])))
+    }
+
+    fn clip_start(&self, ctx: &Ctx) -> f64 {
+        ctx.project
+            .find_clip(self.clip)
+            .map(|x| x.1.start)
+            .unwrap_or(0.0)
+    }
+
+    /// TEMPO FROM PLAYING: the ops (one undo step) for beats `b`, and
+    /// the seconds everything moved later.
+    fn beats_ops(&self, ctx: &Ctx, b: &[u64]) -> Option<(Vec<Op>, f64)> {
+        if b.len() < 2 {
+            return None;
+        }
+        let rate = ctx.project.sample_rate.max(1) as f64;
+        let start = ctx.tm.beat_to_secs(self.clip_start(ctx));
+        let times: Vec<f64> = b
+            .iter()
+            .map(|f| start + (self.range.0 + f) as f64 / rate)
+            .collect();
+        let at = self.clip_start(ctx);
+        let (num, _) = ctx.tm.meter_at(at);
+        let q = ctx.tm.count_len(at);
+        let down = self.params[1].value.round().max(0.0) as usize;
+        let smooth = self.params[2].value as f64 / 100.0;
+        let map = crate::groove::tempo_points(&times, num, q, down, smooth, 0.002);
+        if map.tempo.is_empty() {
+            return None;
+        }
+        let mut time = ctx.project.time.clone();
+        time.mode = crate::model::TimeMode::Bars;
+        time.tempo = map.tempo;
+        Some((
+            crate::groove::keep_time_ops(ctx.project, &time, map.shift),
+            map.shift,
+        ))
     }
 
     /// A line under the preview: what APPLY will do.
@@ -660,6 +933,46 @@ impl Dialog {
                     )
                 }
             }
+            (
+                Preview::Quant {
+                    attacks,
+                    moves,
+                    slices,
+                },
+                _,
+            ) => {
+                let moved: Vec<i64> = moves.iter().copied().filter(|m| *m != 0).collect();
+                let most = moved.iter().map(|m| m.unsigned_abs()).max().unwrap_or(0);
+                let on = if self.partners > 0 {
+                    format!(" (on the sum of {} grouped tracks)", self.partners + 1)
+                } else {
+                    String::new()
+                };
+                if attacks.is_empty() {
+                    format!("No attacks found{on} (more SENSITIVITY finds more)")
+                } else {
+                    format!(
+                        "{} {}{on}: {} move (up to {:.1} ms), {} slices{}",
+                        attacks.len(),
+                        if attacks.len() == 1 { "hit" } else { "hits" },
+                        moved.len(),
+                        most as f64 * 1000.0 / rate,
+                        slices.len(),
+                        if self.partners > 0 {
+                            ", the same on every grouped track"
+                        } else {
+                            ""
+                        }
+                    )
+                }
+            }
+            (Preview::Beats(b), _) => match self.beats_bpm(ctx, b) {
+                None => "Too few beats found (set TEMPO NEAR, or double-click to add beats)".into(),
+                Some((a, z)) => format!(
+                    "{} beats, {a:.1} to {z:.1} BPM: drag a beat, double-click adds, right-click removes, D double, H half time",
+                    b.len()
+                ),
+            },
             (_, Tool::Tempo) => {
                 let from = self.params[0].value as f64;
                 let beats = secs(len) * from / 60.0;
@@ -787,14 +1100,88 @@ impl Dialog {
                 let n = self.takes();
                 let lane = l.preview.h / n as f32;
                 let k = (((y - l.preview.y) / lane) as usize).min(n - 1);
-                let len = (self.range.1 - self.range.0).max(1) as f32;
-                let f = ((x - l.preview.x) / l.preview.w * len) as u64;
+                let f = self.frame_at(l.preview, x);
                 if let Some(i) = ph.iter().position(|p| f >= p.start && f < p.end) {
                     return Some(Hit::Cell(i, k));
                 }
             }
         }
+        if let Preview::Beats(b) = &self.preview {
+            if l.preview.contains(x, y) {
+                let near = b
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| (i, (self.x_of(l.preview, *f) - x).abs()))
+                    .filter(|(_, d)| *d <= 4.0)
+                    .min_by(|a, b| a.1.total_cmp(&b.1));
+                return Some(match near {
+                    Some((i, _)) => Hit::Beat(i),
+                    None => Hit::Preview,
+                });
+            }
+        }
+        if l.preview.contains(x, y) {
+            return Some(Hit::Preview);
+        }
         None
+    }
+
+    /// The preview's x of frame `f` of the range (the zoomed view).
+    fn x_of(&self, pr: R, f: u64) -> f32 {
+        let (a, b) = self.view;
+        let w = (b.saturating_sub(a)).max(1) as f64;
+        pr.x + ((f as f64 - a as f64) / w) as f32 * pr.w
+    }
+
+    /// The frame of the range at the preview's `x`.
+    fn frame_at(&self, pr: R, x: f32) -> u64 {
+        let (a, b) = self.view;
+        let t = ((x - pr.x) / pr.w.max(1.0)).clamp(0.0, 1.0) as f64;
+        (a as f64 + t * b.saturating_sub(a) as f64).round() as u64
+    }
+
+    /// Zoom the preview around `x` (in: closer) or scroll it.
+    fn zoom(&mut self, pr: R, x: f32, closer: bool, scroll: bool) {
+        let len = self.range.1 - self.range.0;
+        let (a, b) = self.view;
+        let w = b.saturating_sub(a).max(1) as f64;
+        let (na, nb) = if scroll {
+            let d = w * 0.15 * if closer { -1.0 } else { 1.0 };
+            let na = (a as f64 + d).clamp(0.0, (len as f64 - w).max(0.0));
+            (na, na + w)
+        } else {
+            let at = self.frame_at(pr, x) as f64;
+            let nw = (w * if closer { 0.8 } else { 1.25 })
+                .clamp((len as f64 / 400.0).max(480.0).min(len as f64), len as f64);
+            let t = (at - a as f64) / w;
+            let na = (at - t * nw).clamp(0.0, (len as f64 - nw).max(0.0));
+            (na, na + nw)
+        };
+        self.view = (na.round() as u64, (nb.round() as u64).min(len));
+    }
+
+    /// TEMPO FROM PLAYING: a beat added at frame `f` (on the attack near
+    /// it), in order.
+    fn add_beat(&mut self, f: u64) {
+        let rate = self
+            .data
+            .as_ref()
+            .and_then(|d| d.feats.first())
+            .map(|x| x.rate)
+            .unwrap_or(48_000) as usize;
+        let at = self
+            .data
+            .as_ref()
+            .map(|d| {
+                crate::groove::attack(&d.mono, f.saturating_sub(rate as u64 / 200), rate / 100)
+            })
+            .unwrap_or(f);
+        if let Preview::Beats(b) = &mut self.preview {
+            let i = b.partition_point(|x| *x < at);
+            if b.get(i) != Some(&at) {
+                b.insert(i, at);
+            }
+        }
     }
 
     // -------------------------------------------------------------- events
@@ -811,6 +1198,19 @@ impl Dialog {
             Some(Key::Left) | Some(Key::Right) if n > 0 => {
                 let up = k.key == Some(Key::Right);
                 self.nudge(self.sel, up, k.shift, ctx);
+            }
+            _ if self.tool == Tool::Beats
+                && !k.ctrl
+                && !k.alt
+                && matches!(k.text.as_deref(), Some("d" | "D" | "h" | "H")) =>
+            {
+                if let Preview::Beats(b) = &mut self.preview {
+                    *b = if matches!(k.text.as_deref(), Some("d" | "D")) {
+                        crate::groove::double(b)
+                    } else {
+                        crate::groove::half(b, 0)
+                    };
+                }
             }
             Some(Key::PageUp) | Some(Key::PageDown) if n > 0 => {
                 let p = &mut self.params[self.sel];
@@ -874,15 +1274,45 @@ impl Dialog {
                             }
                         }
                     }
-                    None => {}
+                    Some(Hit::Beat(i)) => {
+                        if button == 3 {
+                            if let Preview::Beats(b) = &mut self.preview {
+                                if i < b.len() {
+                                    b.remove(i);
+                                }
+                            }
+                            self.hover = None;
+                        } else if button == 1 {
+                            self.beat_drag = Some(i);
+                        }
+                    }
+                    Some(Hit::Preview) if double && button == 1 && self.tool == Tool::Beats => {
+                        let f = self.frame_at(l.preview, m.x);
+                        self.add_beat(f);
+                    }
+                    Some(Hit::Preview) | None => {}
                 }
             }
             MouseEv::Drag => {
                 if let Some(i) = self.drag {
                     self.bar_to(i, m.x, area, ctx);
                 }
+                if let Some(i) = self.beat_drag {
+                    let f = self.frame_at(l.preview, m.x);
+                    if let Preview::Beats(b) = &mut self.preview {
+                        if i < b.len() {
+                            // Between its neighbours.
+                            let lo = if i > 0 { b[i - 1] + 1 } else { 0 };
+                            let hi = b.get(i + 1).map(|x| x - 1).unwrap_or(u64::MAX);
+                            b[i] = f.clamp(lo, hi.max(lo));
+                        }
+                    }
+                }
             }
-            MouseEv::Up { .. } => self.drag = None,
+            MouseEv::Up { .. } => {
+                self.drag = None;
+                self.beat_drag = None;
+            }
             MouseEv::Move => self.hover = self.hit(area, m.x, m.y),
             MouseEv::Wheel { dx, dy } => {
                 if let Some(Hit::Row(i) | Hit::Bar(i) | Hit::Minus(i) | Hit::Plus(i)) =
@@ -890,6 +1320,9 @@ impl Dialog {
                 {
                     let d = if dy != 0.0 { dy } else { dx };
                     self.nudge(i, d > 0.0, m.mods.shift, ctx);
+                } else if l.preview.contains(m.x, m.y) {
+                    let d = if dy != 0.0 { dy } else { dx };
+                    self.zoom(l.preview, m.x, d > 0.0, m.mods.shift || dx != 0.0);
                 }
             }
             MouseEv::Leave => self.hover = None,
@@ -1037,6 +1470,46 @@ impl Dialog {
                     "The suggested comp plays (Alt+T shows the comp lanes, Ctrl+Z undoes)".into(),
                 ));
             }
+            Preview::Quant { slices, moves, .. } => {
+                if moves.iter().all(|m| *m == 0) {
+                    out.push(Action::Say("Quantize audio: nothing to move".into()));
+                    return Some(out);
+                }
+                match crate::groove::quantize_ops(t.id, &c, slices, ctx.tm) {
+                    Some(op) => {
+                        out.push(Action::Op(op));
+                        out.push(Action::Say(format!(
+                            "Quantize audio: {} hits on the grid{} (Ctrl+Z undoes)",
+                            moves.iter().filter(|m| **m != 0).count(),
+                            if self.partners > 0 {
+                                ", every grouped track the same"
+                            } else {
+                                ""
+                            }
+                        )));
+                    }
+                    None => out.push(Action::Say("Quantize audio: not on this clip".into())),
+                }
+            }
+            Preview::Beats(b) => match self.beats_ops(ctx, b) {
+                Some((ops, shift)) => {
+                    let (a, z) = self.beats_bpm(ctx, b).unwrap_or((0.0, 0.0));
+                    out.push(Action::Op(Op::Batch { ops }));
+                    out.push(Action::Say(if shift > 0.0005 {
+                        format!(
+                            "The tempo map follows the playing ({a:.1} to {z:.1} BPM); everything moved {shift:.2} s later so whole bars lead in (Ctrl+Z undoes)"
+                        )
+                    } else {
+                        format!(
+                            "The tempo map follows the playing ({a:.1} to {z:.1} BPM); everything stays where it sounds (Ctrl+Z undoes)"
+                        )
+                    }));
+                }
+                None => {
+                    out.push(Action::Say("Tempo from playing: too few beats".into()));
+                    return Some(out);
+                }
+            },
             Preview::None => {}
         }
         out.push(Action::Redraw);
@@ -1154,7 +1627,8 @@ impl Dialog {
             return;
         };
         let len = (self.range.1 - self.range.0).max(1) as f32;
-        let xf = |f: u64| pr.x + (f as f32 / len) * pr.w;
+        let _ = len;
+        let xf = |f: u64| self.x_of(pr, f);
         let col = pal.accent;
         let lanes = if self.tool == Tool::BestTake {
             d.feats.len().max(1)
@@ -1164,7 +1638,7 @@ impl Dialog {
         let lh = pr.h / lanes as f32;
         for (k, f) in d.feats.iter().enumerate().take(lanes) {
             let lr = R::new(pr.x, pr.y + k as f32 * lh, pr.w, lh);
-            wave(c, lr.shrink(3.0), f, col, 0.55);
+            wave_in(c, lr.shrink(3.0), f, self.view, col, 0.55);
             if lanes > 1 {
                 c.text(
                     Face::Sans,
@@ -1255,6 +1729,110 @@ impl Dialog {
                     }
                 }
             }
+            Preview::Quant {
+                attacks,
+                moves,
+                slices,
+            } => {
+                let a0 = self.range.0 as i64;
+                let rel = |f: i64| xf((f - a0).max(0) as u64);
+                // The grid lines (where they are far enough apart).
+                if let Some((_, clip)) = ctx.project.find_clip(self.clip) {
+                    let s0 = ctx.tm.beat_to_sample(clip.start) + a0 as f64;
+                    let g = crate::groove::GRIDS[(self.params[0].value.round().max(0.0) as usize)
+                        .min(crate::groove::GRIDS.len() - 1)]
+                    .1;
+                    let b0 = ctx.tm.sample_to_beat(s0 + self.view.0 as f64);
+                    let b1 = ctx.tm.sample_to_beat(s0 + self.view.1 as f64);
+                    let lines = (b1 - b0) / g;
+                    if lines > 0.0 && lines < (pr.w / 5.0) as f64 {
+                        let mut k = (b0 / g).ceil();
+                        while k * g <= b1 {
+                            let f = (ctx.tm.beat_to_sample(k * g) - s0).max(0.0) as u64;
+                            let x = xf(f).round() + 0.5;
+                            let strong = (k * g).fract().abs() < 1e-9;
+                            c.line(
+                                x,
+                                pr.y + 1.0,
+                                x,
+                                pr.bottom() - 1.0,
+                                pal.edge,
+                                if strong { 0.9 } else { 0.5 },
+                                1.0,
+                            );
+                            k += 1.0;
+                        }
+                    }
+                }
+                // The slices: bands under the waveform where each plays.
+                for (i, sl) in slices.iter().enumerate() {
+                    let (x0, x1) = (rel(sl.at), rel(sl.end()));
+                    if x1 < pr.x || x0 > pr.right() {
+                        continue;
+                    }
+                    let x0 = x0.max(pr.x);
+                    let x1 = x1.min(pr.right());
+                    c.rect(
+                        R::new(x0, pr.bottom() - 5.0, (x1 - x0).max(1.0), 3.0),
+                        if i % 2 == 0 { col } else { pal.text },
+                        0.7,
+                    );
+                }
+                // Each hit: where it was (thin) and where it goes (bright,
+                // joined at the top).
+                for (a, m) in attacks.iter().zip(moves) {
+                    let x = rel(*a as i64).round() + 0.5;
+                    let to = rel(*a as i64 + m).round() + 0.5;
+                    if to < pr.x - 20.0 || x > pr.right() + 20.0 {
+                        continue;
+                    }
+                    c.line(x, pr.y + 8.0, x, pr.bottom() - 8.0, pal.label, 0.7, 1.0);
+                    if *m != 0 {
+                        c.line(to, pr.y + 4.0, to, pr.bottom() - 8.0, col, 1.0, 1.5);
+                        c.line(x, pr.y + 6.0, to, pr.y + 6.0, col, 0.9, 1.0);
+                        c.circle(to, pr.y + 6.0, 2.5, col, 1.0);
+                    }
+                }
+            }
+            Preview::Beats(b) => {
+                let (num, _) = ctx.tm.meter_at(self.clip_start(ctx));
+                let num = num.max(1) as usize;
+                let down = self.params[1].value.round().max(0.0) as usize;
+                for (i, f) in b.iter().enumerate() {
+                    let x = xf(*f).round() + 0.5;
+                    if x < pr.x || x > pr.right() {
+                        continue;
+                    }
+                    let bar = i >= down && (i - down) % num == 0;
+                    let hot = self.hover == Some(Hit::Beat(i)) || self.beat_drag == Some(i);
+                    let (a, wd) = match (hot, bar) {
+                        (true, _) => (1.0, 2.0),
+                        (false, true) => (0.95, 1.5),
+                        _ => (0.55, 1.0),
+                    };
+                    c.line(
+                        x,
+                        pr.y + 2.0,
+                        x,
+                        pr.bottom() - 2.0,
+                        if bar || hot { col } else { pal.text },
+                        a,
+                        wd,
+                    );
+                    if bar {
+                        c.text(
+                            Face::Sans,
+                            8.5,
+                            x + 3.0,
+                            pr.y + 3.0,
+                            Align::Left,
+                            col,
+                            1.0,
+                            &format!("{}", (i - down) / num + 1),
+                        );
+                    }
+                }
+            }
             Preview::None => {
                 if self.tool == Tool::Tempo || self.tool == Tool::Pitch {
                     // The waveform is all there is to show.
@@ -1273,12 +1851,15 @@ struct Layout {
     cancel: R,
 }
 
-/// A clip's waveform from its features in `r`.
-fn wave(c: &mut Canvas, r: R, f: &at::Feat, col: Rgb, a: f32) {
-    let n = f.len();
-    if n == 0 || r.w < 2.0 {
+/// Frames `view` of a clip's waveform from its features in `r`.
+fn wave_in(c: &mut Canvas, r: R, f: &at::Feat, view: (u64, u64), col: Rgb, a: f32) {
+    let all = f.len();
+    if all == 0 || r.w < 2.0 {
         return;
     }
+    let k0 = f.at(view.0);
+    let k1 = (f.at(view.1.saturating_sub(1)) + 1).clamp(k0 + 1, all);
+    let (n, off) = (k1 - k0, k0);
     let cols = (r.w as usize).max(2);
     let mid = r.cy();
     let half = r.h / 2.0;
@@ -1287,7 +1868,7 @@ fn wave(c: &mut Canvas, r: R, f: &at::Feat, col: Rgb, a: f32) {
             let k0 = i * n / cols;
             let k1 = ((i + 1) * n / cols).max(k0 + 1).min(n);
             let (mut lo, mut hi) = (0.0f32, 0.0f32);
-            for k in k0..k1 {
+            for k in off + k0..off + k1 {
                 lo = lo.min(f.lo[k]);
                 hi = hi.max(f.hi[k]);
             }
@@ -1315,6 +1896,36 @@ fn load(
     let mut feats = Vec::new();
     let mut mono = Vec::new();
     let mut tempo = None;
+    if tool == Tool::Quantize || tool == Tool::Beats {
+        // One sum of the clip and its grouped partners (the same frames).
+        let mut rate = 0;
+        let mut sum: Vec<f32> = Vec::new();
+        for (file, src) in files {
+            let m = Media::open(&dir.join(file))?;
+            if rate == 0 {
+                rate = m.rate;
+            }
+            let s = (src + a).min(m.frames);
+            let e = (src + b).min(m.frames);
+            let k = m.channels.clamp(1, 2);
+            if sum.len() < (e - s) as usize {
+                sum.resize((e - s) as usize, 0.0);
+            }
+            for (j, f) in (s..e).enumerate() {
+                let v: f32 = (0..k).map(|ch| m.sample(f, ch)).sum::<f32>() / k as f32;
+                sum[j] += if v.is_finite() { v } else { 0.0 };
+            }
+        }
+        let mut p = |f: f32| prog.store((f * 1000.0) as u32, std::sync::atomic::Ordering::Relaxed);
+        let f = at::analyze(&[sum.clone()], rate.max(1), &mut p);
+        let beats = (tool == Tool::Beats).then(|| crate::groove::track_beats(&f, &sum, None));
+        return Ok(Loaded {
+            feats: vec![f],
+            mono: sum,
+            tempo: None,
+            beats,
+        });
+    }
     let n = files.len().max(1) as f32;
     for (i, (file, src)) in files.iter().enumerate() {
         let m = Media::open(&dir.join(file))?;
@@ -1343,7 +1954,12 @@ fn load(
             }
         }
     }
-    Ok(Loaded { feats, mono, tempo })
+    Ok(Loaded {
+        feats,
+        mono,
+        tempo,
+        beats: None,
+    })
 }
 
 /// The nearest upward or downward zero crossing at or before `at`
@@ -1721,6 +2337,215 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The demo's audio clip (72 BPM, at beat 4) made of the sound `x`.
+    fn with_sound(fx: &mut Fx, x: &[f32]) {
+        let rate = fx.p.sample_rate;
+        crate::engine::media::write_wav_f32(&fx.dir.join("media/voice-001.wav"), rate, &[x, x])
+            .expect("wav");
+        let mut c = fx.clip(AUDIO);
+        if let ClipData::Audio { frames, takes, .. } = &mut c.data {
+            *frames = x.len() as u64;
+            takes.truncate(1);
+            takes[0].src = 0;
+        }
+        c.take = 0;
+        crate::ops::apply(&mut fx.p, &Op::SetClip { clip: c }).unwrap();
+    }
+
+    fn burst(x: &mut [f32], at: usize, amp: f32, hz: f32) {
+        for k in 0..2400 {
+            if at + k >= x.len() {
+                break;
+            }
+            let t = k as f32 / 48_000.0;
+            x[at + k] += amp * (-t * 120.0).exp() * (t * hz * std::f32::consts::TAU).sin();
+        }
+    }
+
+    // 1.5.0 groove
+    #[test]
+    fn quantize_audio_previews_moves_and_applies_one_step() {
+        let dir = tmpdir("quantize-dialog");
+        let mut fx = demo(&dir);
+        fx.ui.grid = 0.5;
+        // 72 BPM: an eighth is 20000 samples; the clip starts at beat 4
+        // (160000 samples), so eighths fall on clip frames 20000 * k.
+        let offs = [700i64, -500, 350, -800, 450, -300, 600, -650];
+        let mut x = vec![0.0f32; 200_000];
+        let at: Vec<usize> = offs
+            .iter()
+            .enumerate()
+            .map(|(k, o)| ((k as i64 + 1) * 20_000 + o) as usize)
+            .collect();
+        for a in &at {
+            burst(&mut x, *a, 0.6, 220.0);
+        }
+        with_sound(&mut fx, &x);
+        let mut d = ready(&fx, Tool::Quantize);
+        assert_eq!(d.params[0].text(), "1/8");
+        let Preview::Quant {
+            attacks,
+            moves,
+            slices,
+        } = d.preview.clone()
+        else {
+            panic!("{:?}", d.preview)
+        };
+        assert_eq!(attacks.len(), 8, "{attacks:?}");
+        for ((a, m), o) in attacks.iter().zip(&moves).zip(offs) {
+            // Each goes back by its offset (within the attack's ramp).
+            assert!((*m + o).abs() <= 40, "{a}: {m} vs {o}");
+        }
+        assert!(
+            d.summary(&fx.ctx()).contains("8 hits"),
+            "{}",
+            d.summary(&fx.ctx())
+        );
+        // Half strength halves the moves (the preview follows).
+        d.params[1].set(50.0);
+        d.update(&fx.ctx());
+        let Preview::Quant { moves: half, .. } = d.preview.clone() else {
+            panic!()
+        };
+        for (h, m) in half.iter().zip(&moves) {
+            assert!((h * 2 - m).abs() <= 2, "{h} {m}");
+        }
+        d.params[1].set(100.0);
+        d.update(&fx.ctx());
+        // The wheel zooms the preview.
+        let area = R::new(0.0, 0.0, 1200.0, 800.0);
+        let l = d.layout(area);
+        let wheel = Mouse {
+            ev: MouseEv::Wheel { dx: 0.0, dy: 1.0 },
+            x: l.preview.cx(),
+            y: l.preview.cy(),
+            mods: Default::default(),
+        };
+        assert!(d.mouse(&wheel, area, &fx.ctx()).is_none());
+        assert!(d.view.1 - d.view.0 < 200_000);
+        let enter = KeyEvent {
+            key: Some(Key::Enter),
+            ..Default::default()
+        };
+        let out = d.key(&enter, &fx.ctx()).expect("applied");
+        assert_eq!(ops(&out).len(), 1, "one undo step");
+        fx.apply(&out);
+        let t =
+            fx.p.tracks
+                .iter()
+                .find(|t| t.clips.len() > 2)
+                .expect("sliced");
+        assert_eq!(t.clips.len(), slices.len());
+    }
+
+    #[test]
+    fn tempo_from_playing_finds_beats_takes_corrections_and_keeps_the_audio() {
+        let dir = tmpdir("beats-dialog");
+        let mut fx = demo(&dir);
+        // Played at 100 BPM without a click: a beat every 0.6 s.
+        let mut x = vec![0.0f32; 48_000 * 10];
+        let beats: Vec<usize> = (0..15).map(|k| 12_000 + k * 28_800).collect();
+        for (i, b) in beats.iter().enumerate() {
+            burst(&mut x, *b, if i % 4 == 0 { 0.8 } else { 0.5 }, 1500.0);
+        }
+        with_sound(&mut fx, &x);
+        let start_s = fx.tm.beat_to_secs(fx.clip(AUDIO).start);
+        let melody_s = fx
+            .tm
+            .beat_to_secs(fx.clip(crate::ui::edit_tests::MELODY).start);
+        let mut d = ready(&fx, Tool::Beats);
+        let Preview::Beats(b) = d.preview.clone() else {
+            panic!("{:?}", d.preview)
+        };
+        assert_eq!(b.len(), beats.len(), "{b:?}");
+        assert!(
+            (d.params[0].value - 100.0).abs() < 1.0,
+            "{}",
+            d.params[0].value
+        );
+        // D doubles, H halves back.
+        let key = |t: &str| KeyEvent {
+            text: Some(t.into()),
+            ..Default::default()
+        };
+        assert!(d.key(&key("d"), &fx.ctx()).is_none());
+        let Preview::Beats(b2) = d.preview.clone() else {
+            panic!()
+        };
+        assert_eq!(b2.len(), b.len() * 2 - 1);
+        d.key(&key("h"), &fx.ctx());
+        let Preview::Beats(b3) = d.preview.clone() else {
+            panic!()
+        };
+        assert_eq!(b3, b);
+        // Right-click removes a beat, a double-click puts it back.
+        let area = R::new(0.0, 0.0, 1200.0, 800.0);
+        let l = d.layout(area);
+        let x3 = d.x_of(l.preview, b[3]);
+        let m = |ev, x| Mouse {
+            ev,
+            x,
+            y: l.preview.cy(),
+            mods: Default::default(),
+        };
+        d.mouse(
+            &m(
+                MouseEv::Down {
+                    button: 3,
+                    double: false,
+                },
+                x3,
+            ),
+            area,
+            &fx.ctx(),
+        );
+        let Preview::Beats(b4) = d.preview.clone() else {
+            panic!()
+        };
+        assert_eq!(b4.len(), b.len() - 1);
+        d.mouse(
+            &m(
+                MouseEv::Down {
+                    button: 1,
+                    double: true,
+                },
+                x3,
+            ),
+            area,
+            &fx.ctx(),
+        );
+        let Preview::Beats(b5) = d.preview.clone() else {
+            panic!()
+        };
+        assert_eq!(b5.len(), b.len());
+        assert!(
+            (b5[3] as i64 - b[3] as i64).abs() < 48,
+            "{} vs {}",
+            b5[3],
+            b[3]
+        );
+        // Apply: one undo step, the map at 100 BPM, the clip where it
+        // sounded and its beats on the map's beats.
+        let enter = KeyEvent {
+            key: Some(Key::Enter),
+            ..Default::default()
+        };
+        let out = d.key(&enter, &fx.ctx()).expect("applied");
+        assert_eq!(ops(&out).len(), 1);
+        fx.apply(&out);
+        let c = fx.clip(AUDIO);
+        // Everything moved by the same time (whole bars lead in).
+        let moved = fx.tm.beat_to_secs(c.start) - start_s;
+        let m = fx.clip(crate::ui::edit_tests::MELODY);
+        assert!((fx.tm.beat_to_secs(m.start) - melody_s - moved).abs() < 1e-6);
+        assert!((0.0..2.5).contains(&moved), "{moved}");
+        let b0 = fx.tm.secs_to_beat(start_s + moved + b[0] as f64 / 48_000.0);
+        assert!((b0 - b0.round()).abs() < 0.01, "{b0}");
+        let (_, count, _) = fx.tm.bar_of(b0.round() + 1e-6);
+        assert_eq!(count, 0, "the first beat is on a bar line");
+        assert!((fx.tm.bpm_at(b0 + 4.0) - 100.0).abs() < 0.5);
     }
 
     #[test]

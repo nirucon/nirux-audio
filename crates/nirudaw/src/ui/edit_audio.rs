@@ -598,6 +598,10 @@ impl EditView {
             (_, Some('c')) if k.ctrl && !k.shift && !k.alt => ClipAct::RangeCopy(s, false),
             (_, Some('x')) if k.ctrl && !k.shift && !k.alt => ClipAct::RangeCopy(s, true),
             (_, Some('s')) if !k.ctrl && !k.alt && !k.shift => ClipAct::Range(s, RangeEdit::Split),
+            // 1.5.0 groove: Q quantizes the hits in the selection.
+            (_, Some('q')) if !k.ctrl && !k.alt && !k.shift => {
+                ClipAct::ToolRange(s, super::cliptools::Tool::Quantize)
+            }
             _ => return false,
         };
         if super::clipmenu::act(&a, clip.id, ctx, out) == Local::ClearSel {
@@ -883,6 +887,13 @@ impl EditView {
             }
             Some('z') => {
                 self.fit(&clip, ctx);
+                true
+            }
+            // 1.5.0 groove: Q is QUANTIZE AUDIO (the hits to the grid), as
+            // Q quantizes the notes of a MIDI clip.
+            Some('q') if !k.ctrl && !k.alt => {
+                super::cliptools::open(clip.id, super::cliptools::Tool::Quantize, None);
+                out.push(Action::Redraw);
                 true
             }
             Some('f') => {

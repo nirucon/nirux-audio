@@ -854,3 +854,61 @@ Worker threads for tracks, built for 1.2.0 on the branch `w2-perf` but
 not shipped then, came in 1.3.0 with a switch on the single-thread time
 and the 1.2.0 features folded into the per-track step (section 4,
 "Worker threads").
+
+## 18. Groove: QUANTIZE AUDIO and TEMPO FROM PLAYING (1.5.0)
+
+Both live in `src/groove.rs` (pure functions, tests in `src/groove/tests.rs`
+and `src/engine/groove_tests.rs`) and in two PROCESS dialogs of
+`ui/cliptools.rs` (`Tool::Quantize`, `Tool::Beats`). Nothing new in the
+model or the protocol: APPLY sends one `Op::Batch`.
+
+**Hits.** `groove::hits` finds attacks on a 1 ms peak envelope (a jump of
+12 dB over the 20 ms before at SENSITIVITY 50 %, 6 dB at 100 %) plus the
+spectral flux onsets of `audiotools::transients` that stand 6 dB over what
+was before them (a note over a ringing one). Each is set on its first
+sample at 30 % of the peak after it (`groove::attack`). The flux alone
+misses attacks after silence (its window reaches about two frames ahead)
+and puts the others about 12 ms early.
+
+**Slices.** `groove::slices(frames, attacks, cuts, moves, xf)`: hit k is
+cut at a zero crossing about 1 ms before its attack and moves by d[k]. The
+join between k-1 and k sits at cut + min(d[k-1], d[k]): piece k-1 never
+plays past its cut (so never into attack k) and piece k fills backwards
+from the ring of hit k-1, never earlier than three crossfades (at least 5 ms) after attack k-1 (else a
+short silence with fades). Each piece starts `xf` frames before its join
+with a fade in, and the piece before fades out over the same frames, so
+the crossfade is wholly before the attack. Moves that would put two joins
+closer than two crossfades are made equal (the hits move together). The
+part before the first hit stays; the last piece ends with the clip and
+never reads past its end. A selection adds an unmoved stop at its end.
+
+**Groups.** The dialog reads the clip and its exact group partners
+(`groups::partner`) and sums them for the attacks. The ops are made for
+the clip alone (RemoveClips + AddClip per piece, `ext.xfade = Some(0)` on
+every piece after the first so AUTO CROSSFADES does not add a second fade);
+`groups::expand` makes the same pieces on every partner with its own
+files at the same frames (`follow` moves `src` by as much), so the mics
+keep their delay to the sample (engine test: 37 samples before and after).
+With group edit off (Ctrl+Alt+G) only the clip moves.
+
+**Beats.** `groove::track_beats(feat, mono, prior)`: an onset envelope
+(flux over its 200 ms mean, unit spread), a global period by weighted
+autocorrelation (40-220 BPM around 120, or within 1.45x of TEMPO NEAR), a
+local period from 4 s windows every 0.5 s (median of three, within 1.4x of
+the global one), then Ellis' dynamic programming with the local period
+(penalty 80 ln(tau/P)^2) and a backtrace from the best score in the last
+period. Beats with no onset at either end are dropped; each beat is set on
+its attack (`attack`, 15 ms back, 30 ms ahead).
+
+**The map.** `groove::tempo_points(times, counts, q, downbeat, smooth,
+tol)`: counts per bar and q quarter notes per count from the meter at the
+clip; whole counts before the first beat (the downbeat on a bar line)
+at the tempo closest to the first one if within 20 %, else at the first
+tempo with `Map::shift` seconds added to everything (`keep_time_ops(p,
+time, shift)`); then greedy segments,
+each one tempo as long as every beat in it stays within `tol` (2 ms) of
+where it was played. `keep_time_ops(project, time)` converts every clip
+start, MIDI note start/end, CC point and comp offset, automation point,
+marker and lyric through old map -> samples -> new map, then `SetTime`.
+Parts, songs, loop and punch keep their beats. The ops are not group
+ops, so `groups::expand` passes the batch through as it is.
