@@ -13,7 +13,7 @@ const HELP: &str = "nirudaw: the lean DAW of the NIRUX audio suite
   nirudaw --engine [DIR]     the engine process (with the project in DIR)
   nirudaw new NAME [--template empty|synth|ensamverk]
   nirudaw render DIR OUT.wav [--from BEAT] [--to BEAT]
-  nirudaw export DIR [--stems] [--flac|--wav32|--mp3|--mp3-v0] [--artist NAME] [--normalize LUFS]
+  nirudaw export DIR [--stems|--album [--gap SECS]] [--flac|--wav32|--mp3|--mp3-v0] [--artist NAME] [--normalize LUFS]
   nirudaw rpp DIR            REAPER project (DIR/NAME.RPP)
   nirudaw info DIR
   nirudaw devices
@@ -155,6 +155,8 @@ fn cmd_export(args: &[String]) -> i32 {
     let spec = ExportSpec {
         what: if has("--stems") {
             ExportWhat::Stems
+        } else if has("--album") {
+            ExportWhat::Album
         } else {
             ExportWhat::Mix
         },
@@ -176,6 +178,9 @@ fn cmd_export(args: &[String]) -> i32 {
         artist: opt(args, "--artist")
             .map(|s| s.to_string())
             .or_else(|| Some(nirudaw::devices::Settings::load().artist)),
+        gap: opt(args, "--gap")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0),
     };
     let mut last = -1i32;
     let mut progress = |f: f32| {

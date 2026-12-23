@@ -81,7 +81,10 @@ impl RecordView {
                 TopRow::Mini => self.draw_mini(c, g, ctx),
                 TopRow::Ruler => self.draw_ruler(c, g, ctx),
                 TopRow::Tempo => self.draw_tempo(c, g, ctx),
+                TopRow::Songs => self.draw_songs(c, g, ctx),
                 TopRow::Parts => self.draw_parts(c, g, ctx),
+                // Drawn after the tool column (its label sits there).
+                TopRow::Lyrics => {}
             }
         }
         self.draw_section_drag(c, g, ctx);

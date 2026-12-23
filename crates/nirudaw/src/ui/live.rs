@@ -58,6 +58,8 @@ pub struct LiveView {
     /// The CPU warning holds its worst load for a few seconds (the load
     /// of single blocks comes and goes).
     cpu_hold: Cell<(f32, Option<Instant>)>,
+    /// The lyrics teleprompter (T); it shows when the project has lyrics.
+    prompter: bool,
 }
 
 impl Default for LiveView {
@@ -80,6 +82,7 @@ impl LiveView {
             pressed: None,
             reqs,
             big: false,
+            prompter: true,
             cpu_hold: Cell::new((0.0, None)),
         }
     }
@@ -101,7 +104,7 @@ impl LiveView {
     /// Whether the stage has a song band (a setlist, show mode, or a CPU
     /// warning to give).
     fn banded(ctx: &Ctx) -> bool {
-        !ctx.setlist.songs.is_empty() || ctx.status.show
+        !ctx.setlist.songs.is_empty() || ctx.status.show || !ctx.project.songs.is_empty()
     }
 
     /// The layout of `r` with `parts` tiles.
@@ -329,8 +332,11 @@ impl LiveView {
         let cur = Self::current(ctx);
         let nxt = Self::next(ctx, cur);
         let part: Option<&Part> = cur.and_then(|i| parts.get(i));
-        // The part playing, huge.
-        let now = g.now;
+        // The part playing, huge (with lyrics: above the teleprompter).
+        let (now, prompt) = self.prompter_split(g.now, ctx);
+        if let Some(pr) = prompt {
+            super::lyrics_lane::draw_prompter(c, pr, ctx.project, st.beat, fg, dim, pal.accent);
+        }
         if let Some((song, hint)) = Self::empty_stage(ctx) {
             // No parts yet: the song, and how to make parts.
             label(c, now.x, now.y, "SONG", dim);
@@ -573,6 +579,9 @@ impl LiveView {
     fn draw_band(&self, c: &mut Canvas, b: R, ctx: &Ctx, fg: Rgb, dim: Rgb) {
         let pal = ctx.pal;
         let sl = ctx.setlist;
+        if sl.songs.is_empty() && !ctx.project.songs.is_empty() {
+            return self.draw_song_band(c, b, ctx, fg, dim);
+        }
         c.rrect(
             b,
             8.0,
@@ -694,6 +703,124 @@ impl LiveView {
                 1.5,
             );
         }
+    }
+
+    // ---------------------------------------------------- songs (1.3)
+
+    /// Alt+1-9: song 1-9 of the open project (instant).
+    fn song_key(k: &KeyEvent, ctx: &Ctx) -> Option<Action> {
+        if !k.alt || k.ctrl || k.shift || ctx.project.songs.is_empty() {
+            return None;
+        }
+        let d = char::from_u32(k.base).filter(|c| matches!(c, '1'..='9'))?;
+        let index = d as usize - '1' as usize;
+        (index < ctx.project.songs.len()).then_some(Action::Send(ToEngine::Setlist {
+            cmd: SetlistCmd::Song { index },
+        }))
+    }
+
+    /// The song band of a tape-reel project without a setlist: the song
+    /// under the play position and its number, the next song at the
+    /// right (Shift+Right goes there, Alt+1-9 jumps).
+    fn draw_song_band(&self, c: &mut Canvas, b: R, ctx: &Ctx, fg: Rgb, dim: Rgb) {
+        let pal = ctx.pal;
+        let songs = &ctx.project.songs;
+        let n = songs.len();
+        c.rrect(
+            b,
+            8.0,
+            fg,
+            if self.hover == Some(LiveHit::Setlist) {
+                0.10
+            } else {
+                0.05
+            },
+        );
+        let s = (b.h * 0.52).clamp(16.0, 40.0);
+        let mut lx = b.x + 16.0;
+        if ctx.status.show {
+            let sw = c.text_width(Face::Sans, s * 0.5, "SHOW", 2.0) + 22.0;
+            let sr = R::new(lx, b.cy() - s * 0.45, sw, s * 0.9);
+            c.rrect(sr, 5.0, pal.accent, 1.0);
+            c.text_spaced(
+                Face::Sans,
+                s * 0.5,
+                sr.cx(),
+                sr.cy() - s * 0.32,
+                Align::Center,
+                on_color(pal.accent),
+                1.0,
+                "SHOW",
+                2.0,
+            );
+            lx = sr.right() + 14.0;
+        }
+        let beat = ctx.status.beat + 1e-6;
+        let cur = ctx.project.song_at(beat);
+        // Between songs: the next one is the one ahead.
+        let next = match cur {
+            Some(i) => i + 1,
+            None => songs.iter().position(|q| q.start > beat).unwrap_or(n),
+        };
+        let (label, name) = match cur {
+            Some(i) => (
+                format!("SONG {} OF {n}", i + 1),
+                songs[i].name.to_uppercase(),
+            ),
+            None => (format!("{n} SONGS"), "BETWEEN SONGS".to_string()),
+        };
+        let lw = c.text_spaced(
+            Face::Sans,
+            s * 0.42,
+            lx,
+            b.cy() - s * 0.25,
+            Align::Left,
+            dim,
+            1.0,
+            &label,
+            1.5,
+        );
+        let right = b.x + b.w * 0.62;
+        let ty = b.cy() - s * 0.62;
+        let (ns, nt) = fit_text(c, Face::Sans, s, 12.0, right - lx - lw - 30.0, &name);
+        bold(
+            c,
+            ns,
+            lx + lw + 16.0,
+            ty + (s - ns) * 0.5,
+            Align::Left,
+            fg,
+            &nt,
+        );
+        let rx = b.right() - 16.0;
+        let nname = songs
+            .get(next)
+            .map(|q| q.name.to_uppercase())
+            .unwrap_or_else(|| "END OF THE REEL".into());
+        let nl = c.text_width(Face::Sans, s * 0.42, "NEXT SONG", 1.5);
+        let room = rx - right - nl - 24.0;
+        let (ns2, nt2) = fit_text(c, Face::Sans, s * 0.8, 11.0, room.max(40.0), &nname);
+        bold(
+            c,
+            ns2,
+            rx,
+            b.cy() - ns2 * 0.62,
+            Align::Right,
+            fg.mix(Rgb(0, 0, 0), 0.1),
+            &nt2,
+        );
+        let nw = c.text_width(Face::Sans, ns2, &nt2, 0.0);
+        c.text_spaced(
+            Face::Sans,
+            s * 0.42,
+            rx - nw - 14.0,
+            b.cy() - s * 0.25,
+            Align::Right,
+            dim,
+            1.0,
+            "NEXT SONG",
+            1.5,
+        );
     }
 
     /// The CPU headroom warning, big, over the bottom of `r`: amber from
@@ -1147,6 +1274,23 @@ fn label(c: &mut Canvas, x: f32, y: f32, t: &str, col: Rgb) {
     c.text_spaced(Face::Sans, 12.0, x, y, Align::Left, col, 1.0, t, 2.0);
 }
 
+/// The lyrics teleprompter's place on the stage.
+impl LiveView {
+    /// With lyrics (and T on), the part's area gives its lower part to
+    /// the teleprompter: (the part's area, the teleprompter's).
+    fn prompter_split(&self, now: R, ctx: &Ctx) -> (R, Option<R>) {
+        if !self.prompter || ctx.project.lyrics.is_empty() || now.h < 160.0 {
+            return (now, None);
+        }
+        let top = (now.h * 0.40).max(96.0);
+        let gap = (now.h * 0.04).clamp(8.0, 24.0);
+        (
+            R::new(now.x, now.y, now.w, top),
+            Some(R::new(now.x, now.y + top + gap, now.w, now.h - top - gap)),
+        )
+    }
+}
+
 impl View for LiveView {
     fn draw(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) {
         self.draw_all(c, r, ctx);
@@ -1204,6 +1348,11 @@ impl View for LiveView {
             ctx.setlist.ready.map(|i| i as u64 + 1).unwrap_or(0),
             ctx.setlist.loading.map(|i| i as u64 + 1).unwrap_or(0),
             ctx.setlist.songs.len() as u64,
+            if self.prompter && !self.big {
+                super::lyrics_lane::prompter_look(ctx.project, st.beat)
+            } else {
+                0
+            },
             wall_minutes(),
         ] {
             h = (h ^ v).wrapping_mul(1099511628211);
@@ -1277,6 +1426,11 @@ impl View for LiveView {
         // show's notes when F3 was pressed to see the mixer).
         let song = |cmd| Some(Action::Send(ToEngine::Setlist { cmd }));
         // The setlist: Shift+Right / Shift+PageDown the next song.
+        if let Some(a) = Self::song_key(k, ctx) {
+            out.push(a);
+            out.push(Action::Redraw);
+            return true;
+        }
         let other = if k.shift && !k.ctrl && !k.alt {
             match k.key {
                 Some(Key::Right) | Some(Key::PageDown) => song(SetlistCmd::Next),
@@ -1301,6 +1455,17 @@ impl View for LiveView {
                     ))
                 }
                 Some('g') => Some(Action::Send(ToEngine::GoodMarker)),
+                Some('t') => {
+                    self.prompter = !self.prompter;
+                    Some(Action::Say(
+                        match (self.prompter, ctx.project.lyrics.is_empty()) {
+                            (true, false) => "The lyrics teleprompter (T: off)",
+                            (true, true) => "The teleprompter shows lyrics once the Record view's LYRICS lane has some",
+                            (false, _) => "No teleprompter (T: on)",
+                        }
+                        .into(),
+                    ))
+                }
                 _ => None,
             }
         } else {
@@ -1349,8 +1514,11 @@ impl View for LiveView {
         }
     }
 
-    fn hint(&self, _ctx: &Ctx) -> String {
-        "Space play  ·  Right next part  ·  1-9 part  ·  H hold  ·  R record  ·  G good moment  ·  S setlist  ·  V big  ·  ? all keys".into()
+    fn hint(&self, ctx: &Ctx) -> String {
+        if !ctx.project.songs.is_empty() {
+            return "Space play  ·  Right next part  ·  1-9 part  ·  Alt+1-9 song  ·  Shift+Right next song  ·  H hold  ·  R record  ·  S setlist  ·  T lyrics  ·  ? all keys".into();
+        }
+        "Space play  ·  Right next part  ·  1-9 part  ·  H hold  ·  R record  ·  G good moment  ·  S setlist  ·  V big  ·  T lyrics  ·  ? all keys".into()
     }
 
     fn keys(&self, _ctx: &Ctx) -> Vec<(&'static str, &'static str)> {
@@ -1360,8 +1528,14 @@ impl View for LiveView {
             ("Right click a tile", "Its morph-in time (0 to 16 bars)"),
             ("FCB1010 pedal 9", "Panic (19 outside Live)"),
             ("FCB1010 PC 18, 19", "Previous, next song"),
+            (
+                "Shift+Right, Shift+Left",
+                "Next, previous song (setlist, else this project's)",
+            ),
+            ("Alt+1 to 9", "Song 1 to 9 of this project (SONGS row)"),
             ("FCB1010 pedal 7", "A good-moment marker"),
             ("Ctrl+Shift+L", "Show mode (locks deleting, undo...)"),
+            ("T", "The lyrics teleprompter on or off"),
             ("F3", "The Mix view"),
         ]
     }

@@ -1,5 +1,5 @@
 //! The rows above Record's tracks (the ruler stack): the song overview,
-//! the ruler, tempo and meter, the parts. Each row is one [`TopRow`] with
+//! the ruler, tempo and meter, the songs, the parts, lyrics and chords. Each row is one [`TopRow`] with
 //! its height; [`Stack::new`] lays them out top to bottom over the
 //! timeline's width, and the tool column at the left shows each row's
 //! label. A new row is a variant here, its height in [`TopRow::height`],
@@ -15,32 +15,47 @@ pub enum TopRow {
     Ruler,
     /// Tempo points (and ramps) and meter changes.
     Tempo,
+    /// The songs of a set (songs_lane.rs).
+    Songs,
     /// The song's parts (INTRO, VERSE, CHORUS ...).
     Parts,
+    /// Lyrics and chords (lyrics_lane.rs; its height varies).
+    Lyrics,
 }
 
 /// Top to bottom.
-pub const ORDER: [TopRow; 4] = [TopRow::Mini, TopRow::Ruler, TopRow::Tempo, TopRow::Parts];
+pub const ORDER: [TopRow; 6] = [
+    TopRow::Mini,
+    TopRow::Ruler,
+    TopRow::Tempo,
+    TopRow::Songs,
+    TopRow::Parts,
+    TopRow::Lyrics,
+];
 
 impl TopRow {
-    /// The row's height (0: not shown). In free time there is no tempo.
-    pub fn height(self, free: bool) -> f32 {
+    /// The row's height (0: not shown). In free time there is no tempo;
+    /// the lyrics lane is as high as `lyrics` (lyrics_lane::height).
+    pub fn height(self, free: bool, lyrics: f32) -> f32 {
         match self {
             TopRow::Mini => 14.0,
             TopRow::Ruler => 26.0,
             TopRow::Tempo if free => 0.0,
             TopRow::Tempo => 22.0,
+            TopRow::Songs => super::songs_lane::H,
             TopRow::Parts => 24.0,
+            TopRow::Lyrics => lyrics,
         }
     }
 
-    /// The label in the tool column ("" for none).
+    /// The label in the tool column ("" for none: the row draws its own).
     pub fn label(self) -> &'static str {
         match self {
             TopRow::Mini => "SONG",
             TopRow::Ruler => "",
             TopRow::Tempo => "TEMPO",
             TopRow::Parts => "PARTS",
+            TopRow::Songs | TopRow::Lyrics => "",
         }
     }
 }
@@ -55,11 +70,11 @@ pub struct Stack {
 
 impl Stack {
     /// The rows from `y` down, `x..x + w` wide (the timeline's columns).
-    pub fn new(x: f32, y: f32, w: f32, free: bool) -> Stack {
+    pub fn new(x: f32, y: f32, w: f32, free: bool, lyrics: f32) -> Stack {
         let mut rows = Vec::with_capacity(ORDER.len());
         let mut h = 0.0;
         for row in ORDER {
-            let rh = row.height(free);
+            let rh = row.height(free, lyrics);
             if rh <= 0.0 {
                 continue;
             }
@@ -143,16 +158,18 @@ mod tests {
 
     #[test]
     fn the_stack_lays_rows_out_in_order_and_drops_tempo_in_free_time() {
-        let s = Stack::new(100.0, 10.0, 500.0, false);
+        let s = Stack::new(100.0, 10.0, 500.0, false, 18.0);
         let order: Vec<TopRow> = s.rows.iter().map(|r| r.0).collect();
         assert_eq!(order, ORDER.to_vec());
         assert_eq!(s.get(TopRow::Mini).y, 10.0);
         assert_eq!(s.get(TopRow::Ruler).y, 24.0);
-        assert_eq!(s.get(TopRow::Parts).bottom(), 10.0 + s.h);
+        assert_eq!(s.get(TopRow::Lyrics).bottom(), 10.0 + s.h);
+        assert_eq!(s.get(TopRow::Songs).bottom(), s.get(TopRow::Parts).y);
+        assert_eq!(s.get(TopRow::Lyrics).h, 18.0);
         assert_eq!(s.row_at_y(40.0), Some(TopRow::Ruler));
-        let f = Stack::new(100.0, 10.0, 500.0, true);
+        let f = Stack::new(100.0, 10.0, 500.0, true, 18.0);
         assert_eq!(f.get(TopRow::Tempo).h, 0.0);
-        assert_eq!(f.h, s.h - TopRow::Tempo.height(false));
+        assert_eq!(f.h, s.h - TopRow::Tempo.height(false, 18.0));
         let tl = Tl {
             x0: 100.0,
             scroll: 4.0,

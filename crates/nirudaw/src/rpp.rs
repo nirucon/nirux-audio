@@ -684,6 +684,7 @@ mod tests {
                         fade_in: 480,
                         fade_out: 4800,
                         gain_db: -6.0,
+                        fade_curve: 0,
                     },
                 },
             },

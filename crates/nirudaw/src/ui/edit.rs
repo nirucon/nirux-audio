@@ -21,6 +21,9 @@ use niruaudio::gui::theme::{Palette, Rgb};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+#[path = "notemenu.rs"]
+pub(super) mod notemenu;
+
 /// The velocity lane's number in `EditView::lanes` (controller lanes use
 /// the `CcLane` numbers: 0..127, 128 pitch bend, 129 pressure).
 pub const LANE_VEL: u8 = 255;
@@ -422,6 +425,8 @@ pub struct EditView {
     pub(super) kit: bool,
     /// Drum mode: rows scrolled down.
     pub(super) drum_scroll: f32,
+    /// Drum rows by default: (clip, it had hits when it was first shown).
+    pub(super) drum_auto: Option<(u32, bool)>,
     /// Drum mode: the clips a gesture changes (track, clip; id 0: new).
     pub(super) drum_work: Vec<(u32, Clip)>,
     pub(super) drum_pending: Option<super::drum::DrumPending>,
@@ -429,6 +434,11 @@ pub struct EditView {
     pub(super) drum_rename: Option<(u32, u8, niruaudio::gui::textfield::TextEdit, R)>,
     /// Drum mode: a plain hit's velocity.
     pub(super) hit_vel: u8,
+    /// The note menu (a right click in the roll).
+    pub(super) note_menu: Option<super::menu::Menu<notemenu::NoteAct>>,
+    /// A right press in the roll that has not moved yet: a click opens
+    /// the note menu, a drag erases.
+    rclick: Option<(f32, f32)>,
 }
 
 impl Default for EditView {
@@ -476,10 +486,13 @@ impl EditView {
             step_clip: None,
             kit: false,
             drum_scroll: 0.0,
+            drum_auto: None,
             drum_work: Vec::new(),
             drum_pending: None,
             drum_rename: None,
             hit_vel: super::drum::HIT_VEL,
+            note_menu: None,
+            rclick: None,
         }
     }
 
@@ -562,6 +575,12 @@ impl EditView {
         let n = self.take(ctx).map(|t| t.notes.len()).unwrap_or(0);
         self.sel.retain(|&i| i < n);
         self.clamp_rows();
+        // The drum grid starts at the clip: no empty column before it.
+        if self.geo.hits {
+            if let Some(c) = self.clip(ctx) {
+                self.scroll_b = self.scroll_b.max(c.start);
+            }
+        }
     }
 
     /// Zoom so the whole clip shows, rows around its notes.
@@ -570,8 +589,10 @@ impl EditView {
         let end = clip_end(c, ctx.tm);
         let len = (end - c.start).max(1.0);
         let margin = len * 0.04;
-        self.scroll_b = (c.start - margin).max(0.0);
-        self.ppb = ((roll.w as f64 / (len + 2.0 * margin)) as f32).clamp(2.0, 400.0);
+        // The drum grid starts at the clip (the margin goes to the end).
+        let before = if self.geo.hits { 0.0 } else { margin };
+        self.scroll_b = (c.start - before).max(0.0);
+        self.ppb = ((roll.w as f64 / (len + before + margin)) as f32).clamp(2.0, 400.0);
         if let Some(t) = c.midi() {
             let (lo, hi) = t
                 .notes
@@ -1420,6 +1441,9 @@ impl View for EditView {
         self.glide_step();
         self.want_draw = false;
         self.draw_all(c, ctx);
+        if let Some(m) = &self.note_menu {
+            m.draw(c, ctx.pal);
+        }
     }
 
     fn overlay(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) -> Vec<R> {
@@ -1434,8 +1458,14 @@ impl View for EditView {
             let roll = self.geo.roll;
             let x = self.x_of(beat);
             if x > roll.right() - 8.0 || x < roll.x {
-                // Turn the page: the playhead starts near the left edge.
+                // Turn the page: the playhead starts near the left edge
+                // (not before the clip when it is inside it).
                 self.scroll_b = beat - (roll.w * 0.05 / self.ppb) as f64;
+                if let Some(c) = self.clip(ctx) {
+                    if beat >= c.start {
+                        self.scroll_b = self.scroll_b.max(c.start.min(beat));
+                    }
+                }
                 self.want_draw = true;
                 return Vec::new();
             }
@@ -1463,6 +1493,23 @@ impl View for EditView {
         if self.clip(ctx).is_none() {
             return false;
         }
+        if let Some(mut nm) = self.note_menu.take() {
+            match m.ev {
+                MouseEv::Down { .. } => {
+                    let o = nm.click(m.x, m.y);
+                    self.note_menu = Some(nm);
+                    self.note_menu_out(o, ctx, out);
+                }
+                MouseEv::Move => {
+                    if nm.hover_at(m.x, m.y) {
+                        out.push(Action::Redraw);
+                    }
+                    self.note_menu = Some(nm);
+                }
+                _ => self.note_menu = Some(nm),
+            }
+            return true;
+        }
         if self.geo.audio {
             return self.audio_mouse(m, ctx, out);
         }
@@ -1479,6 +1526,12 @@ impl View for EditView {
         self.sync(r, ctx);
         if self.clip(ctx).is_none() {
             return false;
+        }
+        if let Some(mut nm) = self.note_menu.take() {
+            let o = nm.key(k);
+            self.note_menu = Some(nm);
+            self.note_menu_out(o, ctx, out);
+            return true;
         }
         let gk = k.ch().map(|c| c.to_ascii_lowercase()) == Some('g') && !k.ctrl;
         let taken = if self.drum_rename.is_some() {
@@ -1537,6 +1590,11 @@ impl View for EditView {
         }
         vec![
             ("Double-click", "Draw or delete a note"),
+            (
+                "Right click",
+                "The note menu (copy, quantize, velocity, chords, insert bar)",
+            ),
+            ("Right drag", "Erase the notes it passes"),
             ("Arrows", "Move by the grid and semitones"),
             ("Shift+arrows", "By a bar, by an octave"),
             ("Alt+Left / Right", "Shorter, longer"),
@@ -1749,11 +1807,11 @@ impl EditView {
         }
         let hit = self.hit_note(ctx, x, y);
         if button == 3 {
-            // Erase: right click or right drag over notes.
-            let mut d = Drag::Erase { base: clip };
-            self.erase_at(&mut d, x, y, ctx);
-            self.drag = Some(d);
-            out.push(Action::Redraw);
+            // A right click: the note menu (on its Up); a right drag
+            // erases the notes it passes over.
+            let _ = hit;
+            self.rclick = Some((x, y));
+            self.drag = Some(Drag::Erase { base: clip });
             return true;
         }
         if button != 1 {
@@ -2069,7 +2127,18 @@ impl EditView {
                 s.sort_unstable();
                 self.sel = s;
             }
-            Drag::Erase { .. } => self.erase_at(&mut d, x, y, ctx),
+            Drag::Erase { .. } => {
+                if let Some((x0, y0)) = self.rclick {
+                    if (x - x0).abs() + (y - y0).abs() < 4.0 {
+                        self.drag = Some(d);
+                        return;
+                    }
+                    // A drag after all: erase from where it started.
+                    self.rclick = None;
+                    self.erase_at(&mut d, x0, y0, ctx);
+                }
+                self.erase_at(&mut d, x, y, ctx)
+            }
             Drag::Lane { cc, .. } => {
                 let cc = *cc;
                 if let Some((_, _, area)) = self.geo.lanes.iter().find(|l| l.0 == cc).copied() {
@@ -2236,6 +2305,11 @@ impl EditView {
                 }
                 if let Some(c) = preview {
                     self.commit(c, ctx, out);
+                }
+            }
+            Some(Drag::Erase { .. }) if self.rclick.is_some() => {
+                if let Some((x, y)) = self.rclick.take() {
+                    self.open_note_menu(x, y, ctx, out);
                 }
             }
             Some(Drag::Erase { .. }) | Some(Drag::Lane { .. }) | Some(Drag::ClipEnd { .. }) => {
@@ -2538,6 +2612,11 @@ impl EditView {
                 out.push(Action::Say(format!("Grid {}", grid_name(g))));
                 return true;
             }
+        }
+        // A single letter with Shift is another key (Shift+Q here; Shift+E,
+        // Shift+R, Shift+C and Shift+F are the app's): never the plain one.
+        if k.shift && ch.is_some_and(|c| c.is_ascii_alphabetic() && c != 'q') {
+            return false;
         }
         match ch {
             Some('q') if k.shift => {

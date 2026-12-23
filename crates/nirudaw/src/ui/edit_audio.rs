@@ -284,6 +284,7 @@ impl EditView {
             fade_in,
             fade_out,
             gain_db,
+            ..
         } = &mut c.data
         else {
             return c;
@@ -423,7 +424,13 @@ impl EditView {
                 _ => false,
             };
         }
-        match k.ch().map(|c| c.to_ascii_lowercase()) {
+        let ch = k.ch().map(|c| c.to_ascii_lowercase());
+        // Shift+letters are other keys (Shift+F the FX panel, Shift+E
+        // record): never the plain one. Shift+Z fits like Z.
+        if k.shift && ch.is_some_and(|c| c.is_ascii_alphabetic() && c != 'z') {
+            return false;
+        }
+        match ch {
             Some('s') => {
                 self.split_at(&clip, ctx.status.beat, ctx, out);
                 true

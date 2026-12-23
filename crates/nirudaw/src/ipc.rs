@@ -87,6 +87,15 @@ pub enum SetlistCmd {
     },
     Next,
     Prev,
+    /// Add every song of the project in `dir` (`model::Song`), one entry
+    /// each.
+    AddSongs {
+        dir: PathBuf,
+    },
+    /// Jump to song `index` of the open project (instant).
+    Song {
+        index: usize,
+    },
 }
 
 /// One song of the setlist.
@@ -118,6 +127,9 @@ pub enum ExportWhat {
     /// The loop range (or the selected part, given as `range`).
     Region,
     Stems,
+    /// One file per song of the project (`model::Song`), numbered and
+    /// tagged as an album (docs/NIRUDAW.md, "Songs").
+    Album,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,6 +170,54 @@ pub struct ExportSpec {
     /// settings.json; given, it is remembered).
     #[serde(default)]
     pub artist: Option<String>,
+    /// EXPORT ALBUM: seconds of silence after each song but the last.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub gap: f32,
+}
+
+fn is_zero(x: &f32) -> bool {
+    *x == 0.0
+}
+
+/// How a track export sounds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackSound {
+    /// The track's plugins, fader and pan (no sends, no master).
+    #[default]
+    Fx,
+    /// The clips through the instrument only: no effects, unity fader.
+    Dry,
+    /// Soloed in place: its sends and busses and the master chain.
+    Master,
+}
+
+/// The time a track export covers (the engine resolves it).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackRange {
+    /// From the start to the end of the project.
+    #[default]
+    Song,
+    /// The loop range.
+    Loop,
+    /// The part at the play position (else the first part).
+    Part,
+    /// The span of `TrackJob::clips`.
+    Clips,
+}
+
+/// What `ToEngine::ExportTracks` writes.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TrackJob {
+    pub tracks: Vec<u32>,
+    #[serde(default)]
+    pub sound: TrackSound,
+    #[serde(default)]
+    pub range: TrackRange,
+    /// Only these clips of the track play (EXPORT CLIP); empty: all.
+    #[serde(default)]
+    pub clips: Vec<u32>,
 }
 
 fn yes() -> bool {
@@ -403,6 +463,12 @@ pub enum ToEngine {
     HeatCompare {
         on: bool,
     },
+    /// Count xruns from zero again (and forget the last one).
+    ResetXruns,
+    /// The CPU popover shows: send the CPU details twice a second.
+    PerfDetail {
+        on: bool,
+    },
     /// End a hearing note held with the mouse (`Note` with a long `ms`):
     /// now, but never before `min_ms` after it started.
     NoteRelease {
@@ -527,6 +593,27 @@ pub enum ToEngine {
         spec: ExportSpec,
     },
     ExportRpp,
+    /// Tracks to files: EXPORT TRACK (one track, with its effects, dry
+    /// or through the master), EXPORT CLIP (some of its clips) or the
+    /// stems of some tracks (`spec.what` Stems).
+    ExportTracks {
+        spec: ExportSpec,
+        job: TrackJob,
+    },
+    /// Render track `track` (or only its `clips`) to a new audio track
+    /// under it, with its effects (`fx`) or the instrument alone; the
+    /// source (or those clips) is muted and kept. One undo step.
+    RenderInPlace {
+        track: u32,
+        fx: bool,
+        #[serde(default)]
+        clips: Vec<u32>,
+    },
+    /// Audio clips' gain so each one's peak is at -1 dBFS (one undo
+    /// step).
+    Normalize {
+        clips: Vec<u32>,
+    },
     Devices,
     OpenDevice {
         choice: DeviceChoice,
@@ -684,6 +771,18 @@ pub struct Status {
     /// stopped) or "FOLLOWING 98.0".
     #[serde(default)]
     pub clock_in: String,
+    /// The engine process's CPU (% of one core, over about a second).
+    #[serde(default)]
+    pub engine_cpu: f32,
+    /// The heaviest tracks: (track id, % of one core), heaviest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub heavy: Vec<(u32, f32)>,
+    /// When the last xrun was seen (Unix seconds; 0: none since reset).
+    #[serde(default)]
+    pub xrun_at: f64,
+    /// The likely cause of the last xrun, in words ("" when none).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub xrun_cause: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
