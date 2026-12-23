@@ -191,6 +191,10 @@ pub enum Op {
     SetMarkers {
         markers: Vec<Marker>,
     },
+    /// The LYRICS & CHORDS lane, replacing what it had.
+    SetLyrics {
+        lyrics: Vec<LyricItem>,
+    },
     SetLoop {
         range: Range,
     },
@@ -310,6 +314,7 @@ impl Op {
             Op::SetParts { .. } => "Parts".into(),
             Op::SetPartScene { .. } => "Part morph".into(),
             Op::SetMarkers { .. } => "Markers".into(),
+            Op::SetLyrics { .. } => "Lyrics and chords".into(),
             Op::SetLoop { .. } => "Loop".into(),
             Op::SetPunch { .. } => "Punch".into(),
             Op::SetClick { .. } => "Click".into(),
@@ -1028,6 +1033,23 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
             }
             markers.sort_by(|a, b| a.beat.total_cmp(&b.beat));
             p.markers = markers;
+        }
+        Op::SetLyrics { lyrics } => {
+            let mut lyrics = lyrics.clone();
+            for l in lyrics.iter_mut() {
+                if l.id == 0 {
+                    l.id = p.new_id();
+                }
+                l.beat = l.beat.max(0.0);
+                l.text = l.text.trim().to_string();
+            }
+            lyrics.retain(|l| !l.text.is_empty());
+            lyrics.sort_by(|a, b| {
+                a.beat
+                    .total_cmp(&b.beat)
+                    .then(a.kind.cmp_key().cmp(&b.kind.cmp_key()))
+            });
+            p.lyrics = lyrics;
         }
         Op::SetLoop { range } => p.looping = *range,
         Op::SetPunch { range } => p.punch = *range,
@@ -1808,6 +1830,14 @@ mod tests {
                     on: true,
                     ..Click::default()
                 },
+            },
+            Op::SetLyrics {
+                lyrics: vec![LyricItem {
+                    id: 0,
+                    beat: 4.0,
+                    kind: LyricKind::Chord,
+                    text: "Am".into(),
+                }],
             },
             Op::SetMaster {
                 field: MasterField::Ceiling(-2.0),

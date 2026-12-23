@@ -220,6 +220,8 @@ pub struct Program {
     pub desk: u8,
     /// Part morphing (None: no part has a snapshot).
     pub morph: Option<PMorph>,
+    /// Voice cues (None: the voice is off).
+    pub voice: Option<super::voice::PVoice>,
 }
 
 /// What the compiler needs from the control thread: where tracks and
@@ -541,9 +543,11 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
         .collect();
     let end = s(p.end_beat(&tm));
     let morph = compile_morph(p, &tm, &mut tracks, r);
+    let voice = super::voice::compile(p, &tm, rate);
     let buf = || [vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]];
     Program {
         morph,
+        voice,
         serial,
         rate,
         tracks,

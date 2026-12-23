@@ -75,6 +75,9 @@ enum Hit {
     ClockInPort,
     TimeMode(TimeMode),
     ClickOut(ClickOut),
+    /// Voice cues on or off, and their level.
+    Voice,
+    VoiceLevel,
     LoopTakes,
     What(ExportWhat),
     Format(ExportFormat),
@@ -2084,7 +2087,39 @@ impl Panels {
                         Hit::ClickOut(*o),
                     );
                 }
-                y += 34.0;
+                y += 30.0;
+                // Voice cues: the next part a bar before it, the count-in.
+                self.btn(
+                    c,
+                    R::new(b.x, y, 166.0, 24.0),
+                    pal,
+                    "VOICE CUES",
+                    p.click.voice,
+                    Hit::Voice,
+                );
+                self.btn(
+                    c,
+                    R::new(b.x + 172.0, y, 80.0, 24.0),
+                    pal,
+                    &if p.click.voice_db.abs() < 0.5 {
+                        "0 dB".to_string()
+                    } else {
+                        format!("{:+.0} dB", p.click.voice_db)
+                    },
+                    false,
+                    Hit::VoiceLevel,
+                );
+                c.text(
+                    Face::Sans,
+                    9.0,
+                    b.x,
+                    y + 30.0,
+                    Align::Left,
+                    pal.label,
+                    1.0,
+                    "The click says the next part a bar before it and counts in.",
+                );
+                y += 52.0;
                 Self::section(c, b.x, y, pal, "Loop recording");
                 y += 16.0;
                 self.btn(
@@ -4099,6 +4134,22 @@ impl Panels {
             Hit::ClickOut(o) => {
                 let mut c = ctx.project.click.clone();
                 c.out = o;
+                out.push(PanelOut::Op(Op::SetClick { click: c }));
+            }
+            Hit::Voice => {
+                let mut c = ctx.project.click.clone();
+                c.voice = !c.voice;
+                out.push(PanelOut::Op(Op::SetClick { click: c }));
+            }
+            Hit::VoiceLevel => {
+                let mut c = ctx.project.click.clone();
+                // 0, -6, -12, +6 dB and round again.
+                c.voice_db = match c.voice_db.round() as i32 {
+                    0 => -6.0,
+                    -6 => -12.0,
+                    -12 => 6.0,
+                    _ => 0.0,
+                };
                 out.push(PanelOut::Op(Op::SetClick { click: c }));
             }
             Hit::LoopTakes => {

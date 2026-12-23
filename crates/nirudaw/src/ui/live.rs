@@ -58,6 +58,8 @@ pub struct LiveView {
     /// The CPU warning holds its worst load for a few seconds (the load
     /// of single blocks comes and goes).
     cpu_hold: Cell<(f32, Option<Instant>)>,
+    /// The lyrics teleprompter (T); it shows when the project has lyrics.
+    prompter: bool,
 }
 
 impl Default for LiveView {
@@ -80,6 +82,7 @@ impl LiveView {
             pressed: None,
             reqs,
             big: false,
+            prompter: true,
             cpu_hold: Cell::new((0.0, None)),
         }
     }
@@ -310,8 +313,11 @@ impl LiveView {
         let cur = Self::current(ctx);
         let nxt = Self::next(ctx, cur);
         let part: Option<&Part> = cur.and_then(|i| parts.get(i));
-        // The part playing, huge.
-        let now = g.now;
+        // The part playing, huge (with lyrics: above the teleprompter).
+        let (now, prompt) = self.prompter_split(g.now, ctx);
+        if let Some(pr) = prompt {
+            super::lyrics_lane::draw_prompter(c, pr, ctx.project, st.beat, fg, dim, pal.accent);
+        }
         if let Some((song, hint)) = Self::empty_stage(ctx) {
             // No parts yet: the song, and how to make parts.
             label(c, now.x, now.y, "SONG", dim);
@@ -1104,6 +1110,23 @@ fn label(c: &mut Canvas, x: f32, y: f32, t: &str, col: Rgb) {
     c.text_spaced(Face::Sans, 12.0, x, y, Align::Left, col, 1.0, t, 2.0);
 }
 
+/// The lyrics teleprompter's place on the stage.
+impl LiveView {
+    /// With lyrics (and T on), the part's area gives its lower part to
+    /// the teleprompter: (the part's area, the teleprompter's).
+    fn prompter_split(&self, now: R, ctx: &Ctx) -> (R, Option<R>) {
+        if !self.prompter || ctx.project.lyrics.is_empty() || now.h < 160.0 {
+            return (now, None);
+        }
+        let top = (now.h * 0.40).max(96.0);
+        let gap = (now.h * 0.04).clamp(8.0, 24.0);
+        (
+            R::new(now.x, now.y, now.w, top),
+            Some(R::new(now.x, now.y + top + gap, now.w, now.h - top - gap)),
+        )
+    }
+}
+
 impl View for LiveView {
     fn draw(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) {
         self.draw_all(c, r, ctx);
@@ -1161,6 +1184,11 @@ impl View for LiveView {
             ctx.setlist.ready.map(|i| i as u64 + 1).unwrap_or(0),
             ctx.setlist.loading.map(|i| i as u64 + 1).unwrap_or(0),
             ctx.setlist.songs.len() as u64,
+            if self.prompter && !self.big {
+                super::lyrics_lane::prompter_look(ctx.project, st.beat)
+            } else {
+                0
+            },
             wall_minutes(),
         ] {
             h = (h ^ v).wrapping_mul(1099511628211);
@@ -1258,6 +1286,17 @@ impl View for LiveView {
                     ))
                 }
                 Some('g') => Some(Action::Send(ToEngine::GoodMarker)),
+                Some('t') => {
+                    self.prompter = !self.prompter;
+                    Some(Action::Say(
+                        match (self.prompter, ctx.project.lyrics.is_empty()) {
+                            (true, false) => "The lyrics teleprompter (T: off)",
+                            (true, true) => "The teleprompter shows lyrics once the Record view's LYRICS lane has some",
+                            (false, _) => "No teleprompter (T: on)",
+                        }
+                        .into(),
+                    ))
+                }
                 _ => None,
             }
         } else {
@@ -1307,7 +1346,7 @@ impl View for LiveView {
     }
 
     fn hint(&self, _ctx: &Ctx) -> String {
-        "Space play  ·  Right next part  ·  1-9 part  ·  H hold  ·  R record  ·  G good moment  ·  S setlist  ·  V big  ·  ? all keys".into()
+        "Space play  ·  Right next part  ·  1-9 part  ·  H hold  ·  R record  ·  G good moment  ·  S setlist  ·  V big  ·  T lyrics  ·  ? all keys".into()
     }
 
     fn keys(&self, _ctx: &Ctx) -> Vec<(&'static str, &'static str)> {
@@ -1319,6 +1358,7 @@ impl View for LiveView {
             ("FCB1010 PC 18, 19", "Previous, next song"),
             ("FCB1010 pedal 7", "A good-moment marker"),
             ("Ctrl+Shift+L", "Show mode (locks deleting, undo...)"),
+            ("T", "The lyrics teleprompter on or off"),
             ("F3", "The Mix view"),
         ]
     }

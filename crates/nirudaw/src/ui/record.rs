@@ -3,6 +3,7 @@
 //! clips (notes in MIDI clips, waveforms in audio clips), automation lanes
 //! under their tracks. See docs/NIRUDAW-DESIGN.md, 8.
 use super::app::{PanelKind, Req, Reqs};
+use super::lyrics_lane::{self, Lane as LyricsLane};
 use super::peaks::{self, PeakCache};
 use super::shapes::{self, Shape};
 use super::view::*;
@@ -63,6 +64,8 @@ struct Geo {
     tool: R,
     ruler: R,
     parts: R,
+    /// The LYRICS & CHORDS lane (under the parts).
+    lyrics: R,
     /// The area of the rows (headers and lanes), clipped.
     body: R,
     rows: Vec<Row>,
@@ -178,6 +181,13 @@ enum Drag {
         copy: bool,
     },
     Scroll,
+    /// A lyric or chord moving: its beat now, and the mouse's beat less
+    /// the item's when the drag began.
+    Lyric {
+        id: u32,
+        beat: f64,
+        off: f64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -186,6 +196,9 @@ enum Rename {
     Track(u32),
     Part(u32),
     Marker(u32),
+    /// A lyric or chord, or a new one at a beat.
+    Lyric(u32),
+    NewLyric(f64, LyricKind),
 }
 
 /// A list to pick an automation target from.
@@ -220,6 +233,9 @@ enum MenuAct {
     Do(Op),
     /// The ruler in bars or in time.
     RulerTime,
+    /// Edit a lyric or chord; write a new one at a beat.
+    LyricEdit(u32),
+    LyricNew(f64, LyricKind),
 }
 
 /// What a colour menu colours.
@@ -322,6 +338,8 @@ pub struct RecordView {
     shape: Shape,
     period_bars: u32,
     seed: u64,
+    /// The LYRICS & CHORDS lane.
+    lyrics: LyricsLane,
 }
 
 /// A drag shorter than this (pixels) is a click, not a new clip.
@@ -611,6 +629,7 @@ impl RecordView {
             shape: Shape::Point,
             period_bars: 4,
             seed: 0x5eed_1234,
+            lyrics: LyricsLane::default(),
         }
     }
 
@@ -629,10 +648,13 @@ impl RecordView {
 
     fn geo(&self, r: R, ctx: &Ctx) -> Geo {
         let hw = if r.w < 900.0 { 186.0 } else { 232.0 };
-        let tool = R::new(r.x, r.y, hw, RULER + PARTS);
+        let lh = lyrics_lane::height(ctx.project);
+        let tool = R::new(r.x, r.y, hw, RULER + PARTS + lh);
         let ruler = R::new(r.x + hw, r.y, r.w - hw, RULER);
         let parts = R::new(r.x + hw, r.y + RULER, r.w - hw, PARTS);
-        let body = R::new(r.x, r.y + RULER + PARTS, r.w, r.h - RULER - PARTS);
+        let lyrics = R::new(r.x + hw, r.y + RULER + PARTS, r.w - hw, lh);
+        let top = RULER + PARTS + lh;
+        let body = R::new(r.x, r.y + top, r.w, r.h - top);
         let mut rows = Vec::new();
         let mut y = body.y - self.scroll_y;
         for (i, t) in ctx.project.tracks.iter().enumerate() {
@@ -673,6 +695,7 @@ impl RecordView {
             tool,
             ruler,
             parts,
+            lyrics,
             body,
             rows,
             total,
@@ -2502,6 +2525,7 @@ impl RecordView {
         self.draw_ruler(c, &g, ctx);
         self.draw_parts(c, &g, ctx);
         self.draw_tool(c, &g, ctx);
+        self.draw_lyrics(c, &g, ctx);
         // Part, marker or track rename field on top.
         let clip_field = match &self.rename {
             Some((Rename::Clip(id), _, _)) => g.rows.iter().find_map(|row| {
@@ -2539,6 +2563,21 @@ impl RecordView {
                     if let Some(r) = clip_field {
                         *rr = r;
                     }
+                }
+                Rename::Lyric(id) => {
+                    if let Some(l) = ctx.project.lyrics.iter().find(|l| l.id == *id) {
+                        let x = (g.ruler.x + ((l.beat - self.scroll_x) * self.ppb as f64) as f32)
+                            .max(g.lyrics.x);
+                        *rr = LyricsLane::field_rect(g.lyrics, ctx.project, l.kind, x);
+                        rr.x = rr.x.min(g.lyrics.right() - rr.w - 2.0);
+                    }
+                }
+                Rename::NewLyric(beat, kind) => {
+                    let x = (g.ruler.x + ((*beat - self.scroll_x) * self.ppb as f64) as f32)
+                        .max(g.lyrics.x);
+                    *rr = LyricsLane::field_rect(g.lyrics, ctx.project, *kind, x);
+                    rr.w = rr.w.max(320.0);
+                    rr.x = rr.x.min(g.lyrics.right() - rr.w - 2.0);
                 }
                 Rename::Track(_) => {}
             }
@@ -2789,6 +2828,9 @@ impl RecordView {
     }
 
     fn body_key(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+        if self.lyric_tab(k, ctx, out) {
+            return true;
+        }
         if let Some((what, ed, _)) = &mut self.rename {
             return rename_key(what.clone(), ed, k, ctx, out)
                 .map(|done| {
@@ -3124,6 +3166,10 @@ impl RecordView {
                 "Copy it after itself, insert or delete its bars",
             ),
             ("Right-click the ruler", "Insert, delete or copy bars there"),
+            (
+                "Double-click the lyrics lane",
+                "Write a line (Shift: a chord, Tab: the next bar)",
+            ),
             ("Alt+T", "Takes as lanes: drag across a take to comp it"),
             (
                 "Lane POINTS chip",
@@ -3291,6 +3337,31 @@ impl RecordView {
     }
 }
 
+/// Enter in a lyric field: the lane with the item changed, written or
+/// (empty text) gone. None for other fields.
+fn lyric_rename(what: &Rename, text: &str, ctx: &Ctx) -> Option<Op> {
+    let mut lyrics = ctx.project.lyrics.clone();
+    match what {
+        Rename::Lyric(id) => {
+            if text.is_empty() {
+                lyrics.retain(|l| l.id != *id);
+            } else if let Some(l) = lyrics.iter_mut().find(|l| l.id == *id) {
+                l.text = text.to_string();
+            }
+        }
+        Rename::NewLyric(beat, kind) => {
+            let tm = ctx.tm;
+            let more = lyrics_lane::new_items(text, *beat, *kind, &|b| tm.next_bar_line(b + 1e-6));
+            if more.is_empty() {
+                return None;
+            }
+            lyrics.extend(more);
+        }
+        _ => return None,
+    }
+    Some(Op::SetLyrics { lyrics })
+}
+
 /// Keys for a rename field: Some(true) when done, Some(false) when the
 /// key was taken.
 fn rename_key(
@@ -3300,10 +3371,22 @@ fn rename_key(
     ctx: &Ctx,
     out: &mut Vec<Action>,
 ) -> Option<bool> {
+    // Pasted lines into a new lyric: one line per bar.
+    if let (Rename::NewLyric(..), Some(p)) = (&what, &k.paste) {
+        if p.contains('\n') {
+            let lines: Vec<&str> = p.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+            ed.insert(&lines.join(" / "));
+            return Some(false);
+        }
+    }
     match k.key {
         Some(Key::Escape) => return Some(true),
         Some(Key::Enter) => {
             let name = ed.text().trim().to_string();
+            if let Some(op) = lyric_rename(&what, &name, ctx) {
+                out.push(Action::Op(op));
+                return Some(true);
+            }
             if !name.is_empty() {
                 match what {
                     Rename::Track(id) => out.push(Action::Op(Op::SetTrack {
@@ -3331,6 +3414,7 @@ fn rename_key(
                         }
                         out.push(Action::Op(Op::SetMarkers { markers }));
                     }
+                    Rename::Lyric(_) | Rename::NewLyric(..) => {}
                 }
             }
             return Some(true);
@@ -3540,6 +3624,12 @@ impl RecordView {
                 out.push(Action::Redraw);
                 return true;
             }
+            // A lyric line is kept when the click goes elsewhere.
+            if let Some((what, ed, _)) = &self.rename {
+                if let Some(op) = lyric_rename(what, ed.text().trim(), ctx) {
+                    out.push(Action::Op(op));
+                }
+            }
             self.rename = None;
             out.push(Action::Redraw);
         }
@@ -3568,6 +3658,14 @@ impl RecordView {
                         )
                     }) {
                         part_menu_act(act, ctx, out);
+                    } else if let Some((_, MenuAct::LyricEdit(id))) = menu.items.get(i) {
+                        self.edit_lyric(*id, ctx);
+                    } else if let Some((_, MenuAct::LyricNew(b, kind))) = menu.items.get(i) {
+                        self.rename = Some((
+                            Rename::NewLyric(*b, *kind),
+                            TextEdit::new("").with_max_len(4000),
+                            R::default(),
+                        ));
                     } else if let Some((_, MenuAct::Do(op))) = menu.items.get(i) {
                         out.push(Action::Op(op.clone()));
                     } else if let Some((_, MenuAct::RulerTime)) = menu.items.get(i) {
@@ -3742,6 +3840,10 @@ impl RecordView {
             }));
             self.drag = Some(Drag::Locate);
             return true;
+        }
+        // The LYRICS & CHORDS lane.
+        if g.lyrics.contains(x, y) {
+            return self.lyrics_down(m, button, double, g, ctx, free, out);
         }
         // Parts lane.
         if g.parts.contains(x, y) {
@@ -4680,6 +4782,10 @@ impl RecordView {
             }
             Drag::Loop { a, punch, .. } => self.drag = Some(Drag::Loop { a, b: sb, punch }),
             Drag::Marker { id, .. } => self.drag = Some(Drag::Marker { id, beat: sb }),
+            Drag::Lyric { id, off, .. } => {
+                let b = snap((beat - off).max(0.0), ctx, free);
+                self.drag = Some(Drag::Lyric { id, beat: b, off });
+            }
             Drag::Part { id, mode, grab, .. } => {
                 let d = snap(beat - grab, ctx, free);
                 let d = if free {
@@ -4871,6 +4977,15 @@ impl RecordView {
                     }));
                 }
             }
+            Drag::Lyric { id, beat, .. } => {
+                let mut lyrics = ctx.project.lyrics.clone();
+                if let Some(l) = lyrics.iter_mut().find(|l| l.id == id) {
+                    if (l.beat - beat).abs() > 1e-9 {
+                        l.beat = beat;
+                        out.push(Action::Op(Op::SetLyrics { lyrics }));
+                    }
+                }
+            }
             Drag::Marker { id, beat } => {
                 let mut markers = ctx.project.markers.clone();
                 if let Some(m) = markers.iter_mut().find(|m| m.id == id) {
@@ -5038,6 +5153,179 @@ impl RecordView {
         let mut nl = l.clone();
         shapes::replace(&mut nl.points, pts);
         Some(Op::SetLane { track, lane: nl })
+    }
+}
+
+/// The LYRICS & CHORDS lane (ui/lyrics_lane.rs draws it).
+impl RecordView {
+    fn draw_lyrics(&self, c: &mut Canvas, g: &Geo, ctx: &Ctx) {
+        let moving = match self.drag {
+            Some(Drag::Lyric { id, beat, .. }) => Some((id, beat)),
+            _ => None,
+        };
+        let editing = match &self.rename {
+            Some((Rename::Lyric(id), _, _)) => Some(*id),
+            _ => None,
+        };
+        let x_of = |b: f64| self.x_of(g, b);
+        // No playhead light here: the lane is drawn with the view, not
+        // with every frame.
+        self.lyrics.draw(
+            c,
+            g.lyrics,
+            ctx.pal,
+            ctx.project,
+            &x_of,
+            f64::NEG_INFINITY,
+            moving,
+            editing,
+        );
+        LyricsLane::draw_label(c, g.tool.x + 8.0, g.lyrics, ctx.pal, ctx.project);
+    }
+
+    fn edit_lyric(&mut self, id: u32, ctx: &Ctx) {
+        if let Some(l) = ctx.project.lyrics.iter().find(|l| l.id == id) {
+            self.rename = Some((
+                Rename::Lyric(id),
+                TextEdit::new(&l.text).with_max_len(240),
+                R::default(),
+            ));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lyrics_down(
+        &mut self,
+        m: &Mouse,
+        button: u8,
+        double: bool,
+        g: &Geo,
+        ctx: &Ctx,
+        free: bool,
+        out: &mut Vec<Action>,
+    ) -> bool {
+        let (x, y) = (m.x, m.y);
+        let raw = self.beat_of(g, x).max(0.0);
+        let beat = snap(raw, ctx, free);
+        match self.lyrics.hit(g.lyrics, ctx.project, x, y) {
+            Some(lyrics_lane::Hit::Item(id)) => {
+                let Some(l) = ctx.project.lyrics.iter().find(|l| l.id == id).cloned() else {
+                    return true;
+                };
+                if button == 3 {
+                    let others: Vec<LyricItem> = ctx
+                        .project
+                        .lyrics
+                        .iter()
+                        .filter(|q| q.id != id)
+                        .cloned()
+                        .collect();
+                    let mut flipped = ctx.project.lyrics.clone();
+                    let to = match l.kind {
+                        LyricKind::Lyric => LyricKind::Chord,
+                        LyricKind::Chord => LyricKind::Lyric,
+                    };
+                    if let Some(q) = flipped.iter_mut().find(|q| q.id == id) {
+                        q.kind = to;
+                    }
+                    let what = match l.kind {
+                        LyricKind::Lyric => "LINE",
+                        LyricKind::Chord => "CHORD",
+                    };
+                    let items = vec![
+                        (format!("EDIT THE {what}"), MenuAct::LyricEdit(id)),
+                        (
+                            match to {
+                                LyricKind::Chord => "MAKE IT A CHORD".to_string(),
+                                LyricKind::Lyric => "MAKE IT A LYRIC LINE".to_string(),
+                            },
+                            MenuAct::Do(Op::SetLyrics { lyrics: flipped }),
+                        ),
+                        (
+                            format!("DELETE THE {what}"),
+                            MenuAct::Do(Op::SetLyrics { lyrics: others }),
+                        ),
+                    ];
+                    self.open_menu(items, (x, y, 220.0), out);
+                } else if double {
+                    self.edit_lyric(id, ctx);
+                    out.push(Action::Redraw);
+                } else {
+                    self.drag = Some(Drag::Lyric {
+                        id,
+                        beat: l.beat,
+                        off: raw - l.beat,
+                    });
+                }
+            }
+            Some(lyrics_lane::Hit::Empty(kind)) => {
+                let kind = if m.mods.shift { LyricKind::Chord } else { kind };
+                if button == 3 {
+                    let mut items = vec![
+                        (
+                            "WRITE A LYRIC LINE HERE".to_string(),
+                            MenuAct::LyricNew(beat, LyricKind::Lyric),
+                        ),
+                        (
+                            "WRITE A CHORD HERE".to_string(),
+                            MenuAct::LyricNew(beat, LyricKind::Chord),
+                        ),
+                    ];
+                    if !ctx.project.lyrics.is_empty() {
+                        items.push((
+                            "CLEAR ALL LYRICS AND CHORDS".to_string(),
+                            MenuAct::Do(Op::SetLyrics { lyrics: Vec::new() }),
+                        ));
+                    }
+                    self.open_menu(items, (x, y, 240.0), out);
+                } else if double {
+                    self.rename = Some((
+                        Rename::NewLyric(beat, kind),
+                        TextEdit::new("").with_max_len(4000),
+                        R::default(),
+                    ));
+                    out.push(Action::Redraw);
+                }
+            }
+            None => {}
+        }
+        true
+    }
+
+    /// Tab in a lyric field: keep it and write the next one a bar on.
+    fn lyric_tab(&mut self, k: &KeyEvent, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
+        if k.key != Some(Key::Tab) || k.ctrl || k.alt {
+            return false;
+        }
+        let Some((what, ed, _)) = &self.rename else {
+            return false;
+        };
+        let (beat, kind) = match what {
+            Rename::NewLyric(b, kind) => {
+                // After the last bar the line spread to.
+                let n = ed.text().split(" / ").count().max(1);
+                let mut b = *b;
+                for _ in 0..n {
+                    b = ctx.tm.next_bar_line(b + 1e-6);
+                }
+                (b, *kind)
+            }
+            Rename::Lyric(id) => match ctx.project.lyrics.iter().find(|l| l.id == *id) {
+                Some(l) => (ctx.tm.next_bar_line(l.beat + 1e-6), l.kind),
+                None => return false,
+            },
+            _ => return false,
+        };
+        if let Some(op) = lyric_rename(what, ed.text().trim(), ctx) {
+            out.push(Action::Op(op));
+        }
+        self.rename = Some((
+            Rename::NewLyric(beat, kind),
+            TextEdit::new("").with_max_len(4000),
+            R::default(),
+        ));
+        out.push(Action::Redraw);
+        true
     }
 }
 
@@ -5685,5 +5973,112 @@ mod tests {
         v.overlay(&mut c, r, &fx.ctx());
         assert!(v.animating());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_lyrics_lane_writes_moves_and_deletes_lines() {
+        use niruaudio::gui::canvas::Fonts;
+        let dir = crate::ui::edit_tests::tmpdir("lyrics");
+        let mut fx = crate::ui::edit_tests::demo(&dir);
+        let mut v = RecordView::new(Default::default(), Rc::new(RefCell::new(PeakCache::new())));
+        let r = R::new(0.0, 0.0, 1366.0, 700.0);
+        let mut out = Vec::new();
+        v.mouse(
+            &mouse(MouseEv::Move, 1.0, 1.0, false),
+            r,
+            &fx.ctx(),
+            &mut out,
+        );
+        let g = v.geo(r, &fx.ctx());
+        assert_eq!(g.lyrics.h, lyrics_lane::EMPTY_H);
+        assert_eq!(g.body.y, g.lyrics.bottom());
+        v.scroll_x = 0.0;
+        let bar = fx.tm.bar_len(0.0);
+        let (x, y) = (v.x_of(&g, bar), g.lyrics.cy());
+        // A double-click on the empty lane opens a line there.
+        gesture(&mut v, &fx.ctx(), &[(x, y)], true);
+        assert!(
+            matches!(&v.rename, Some((Rename::NewLyric(b, LyricKind::Lyric), _, _)) if (b - bar).abs() < 1e-9)
+        );
+        // Pasted lines: one per bar.
+        let mut out = Vec::new();
+        v.key(
+            &KeyEvent::paste("the first line\nthe second line\n"),
+            &fx.ctx(),
+            &mut out,
+        );
+        v.key(&KeyEvent::key(Key::Enter), &fx.ctx(), &mut out);
+        fx.apply(&out);
+        let lines = |p: &Project| -> Vec<(f64, String)> {
+            p.lyrics.iter().map(|l| (l.beat, l.text.clone())).collect()
+        };
+        assert_eq!(
+            lines(&fx.p),
+            vec![
+                (bar, "the first line".to_string()),
+                (2.0 * bar, "the second line".to_string())
+            ]
+        );
+        // The lane now has two rows; draw it so the items can be hit.
+        let g = v.geo(r, &fx.ctx());
+        assert_eq!(g.lyrics.h, lyrics_lane::FULL_H);
+        let mut pm = tiny_skia::Pixmap::new(1366, 700).unwrap();
+        let mut fonts = Fonts::new();
+        let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+        v.draw(&mut c, r, &fx.ctx());
+        // Drag the second line a bar on.
+        let y = g.lyrics.bottom() - 6.0;
+        let x0 = v.x_of(&g, 2.0 * bar) + 10.0;
+        let x1 = v.x_of(&g, 3.0 * bar) + 10.0;
+        let out = gesture(&mut v, &fx.ctx(), &[(x0, y), (x1, y)], false);
+        fx.apply(&out);
+        assert_eq!(lines(&fx.p)[1], (3.0 * bar, "the second line".to_string()));
+        // Shift+double-click on the chord row writes a chord.
+        let mut c = Canvas::new(&mut pm, 1.0, &mut fonts);
+        v.draw(&mut c, r, &fx.ctx());
+        let mut out = Vec::new();
+        let mut m = mouse(
+            MouseEv::Down {
+                button: 1,
+                double: true,
+            },
+            x,
+            g.lyrics.y + 4.0,
+            false,
+        );
+        m.mods.shift = false;
+        v.mouse(&m, r, &fx.ctx(), &mut out);
+        assert!(matches!(
+            &v.rename,
+            Some((Rename::NewLyric(_, LyricKind::Chord), _, _))
+        ));
+        v.key(&key_ev("A", false, false), &fx.ctx(), &mut out);
+        v.key(&key_ev("m", false, false), &fx.ctx(), &mut out);
+        v.key(&KeyEvent::key(Key::Enter), &fx.ctx(), &mut out);
+        fx.apply(&out);
+        let chord =
+            fx.p.lyrics
+                .iter()
+                .find(|l| l.kind == LyricKind::Chord)
+                .unwrap();
+        assert_eq!((chord.beat, chord.text.as_str()), (bar, "Am"));
+        // Editing a line to nothing deletes it; undo would bring it back
+        // (one Op).
+        let id =
+            fx.p.lyrics
+                .iter()
+                .find(|l| l.text == "the first line")
+                .unwrap()
+                .id;
+        v.edit_lyric(id, &fx.ctx());
+        let mut out = Vec::new();
+        v.key(&key_ev("a", true, false), &fx.ctx(), &mut out);
+        v.key(&KeyEvent::key(Key::Backspace), &fx.ctx(), &mut out);
+        v.key(&KeyEvent::key(Key::Enter), &fx.ctx(), &mut out);
+        let ops = out.iter().filter(|a| matches!(a, Action::Op(_))).count();
+        assert_eq!(ops, 1);
+        fx.apply(&out);
+        assert!(fx.p.lyrics.iter().all(|l| l.id != id));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

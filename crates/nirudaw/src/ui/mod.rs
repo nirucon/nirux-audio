@@ -17,6 +17,7 @@ pub mod fake;
 pub mod glide;
 pub mod keymap;
 pub mod live;
+pub mod lyrics_lane;
 pub mod mix;
 pub mod panels;
 pub mod peaks;
