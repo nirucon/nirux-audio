@@ -22,6 +22,7 @@ pub mod ops;
 pub mod overdub;
 pub mod plugins;
 pub mod project;
+pub mod punch;
 pub mod rpp;
 pub mod scales;
 pub mod setlist;

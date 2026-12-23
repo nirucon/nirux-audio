@@ -12,3 +12,6 @@ pub mod voice;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod punch_tests;

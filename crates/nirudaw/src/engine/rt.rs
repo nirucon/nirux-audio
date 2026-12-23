@@ -474,6 +474,58 @@ pub struct RecordSet {
     pub start: i64,
     /// Frames pushed so far.
     pub frames: u64,
+    /// Auto punch (1.4.1): the range (timeline samples) where an armed
+    /// track that monitors on AUTO hears its input; before and after it
+    /// plays its clips, switching over `punch_h` either side.
+    pub punch: Option<(i64, i64)>,
+    pub punch_h: i64,
+    /// Punch on the fly: recording starts where the transport is (no
+    /// count-in, no jump) and punches in at once; `Cmd::FlyPunch` punches
+    /// out and in again.
+    pub fly: bool,
+    /// Jump back for the count-in (off while the transport plays).
+    pub count: bool,
+}
+
+/// Where armed tracks on AUTO monitoring hear their input while a punch
+/// records (tape style): up to 8 ranges of timeline samples, switched
+/// with equal-power ramps of `h` either side of each edge.
+#[derive(Clone, Copy, Debug)]
+pub struct PunchMon {
+    pub n: usize,
+    pub r: [(i64, i64); 8],
+    pub h: i64,
+}
+
+impl PunchMon {
+    pub const NONE: PunchMon = PunchMon {
+        n: 0,
+        r: [(0, 0); 8],
+        h: 0,
+    };
+
+    /// The input's share at timeline sample `s` (0 the clips, 1 the input).
+    #[inline]
+    pub fn input(&self, s: i64) -> f32 {
+        let ramp = |a: i64| -> f32 {
+            if self.h <= 0 {
+                if s >= a {
+                    1.0
+                } else {
+                    0.0
+                }
+            } else {
+                ((s - (a - self.h)) as f32 / (2 * self.h) as f32).clamp(0.0, 1.0)
+            }
+        };
+        let mut w = 0.0f32;
+        for &(a, b) in &self.r[..self.n.min(8)] {
+            let up = ramp(a);
+            let down = if b == i64::MAX { 1.0 } else { 1.0 - ramp(b) };
+            w = w.max(up.min(down));
+        }
+        w
+    }
 }
 
 pub enum Cmd {
@@ -489,6 +541,8 @@ pub enum Cmd {
     /// there, after the count-in).
     Record(Box<RecordSet>, bool),
     StopRecord,
+    /// Punch on the fly: out when in, in again when out.
+    FlyPunch,
     LiveMode(bool),
     /// Go to part `i` (or the next one for -1) by the part's change rule.
     LiveGo(i64),
@@ -580,6 +634,8 @@ pub enum Event {
     Part { index: i64 },
     /// The transport stopped at `sample`.
     Stopped { sample: i64 },
+    /// Punch on the fly: punched in (`on`) or out at timeline `sample`.
+    Punch { sample: i64, on: bool },
     /// A 100 ms loudness block of the master (mean square).
     Hop(f64),
 }
@@ -620,6 +676,8 @@ pub struct Rt {
     live_at: i64,
     /// A crossfade after a Live jump: the old position, frames left, all.
     xfade: Option<(i64, usize, usize)>,
+    /// Tape-style monitoring of the punch that records (`PunchMon`).
+    punch_mon: PunchMon,
     touched: Vec<(usize, usize)>,
     limiter: Limiter,
     tp: TruePeak,
@@ -785,6 +843,7 @@ impl Rt {
             live_next: -1,
             live_at: -1,
             xfade: None,
+            punch_mon: PunchMon::NONE,
             touched: Vec::with_capacity(256),
             limiter: Limiter::new(rate),
             tp: TruePeak::new(),
@@ -936,9 +995,39 @@ impl Rt {
                     if let Some(old) = self.rec.take() {
                         self.give_back(Back::Record(old));
                     }
-                    let count = self.count_in_samples(r.start);
-                    self.jump(r.start - count);
-                    self.status.counting_in.store(count > 0, Ordering::Relaxed);
+                    let mut r = r;
+                    self.punch_mon = PunchMon::NONE;
+                    self.punch_mon.h = r.punch_h.max(0);
+                    if let Some((a, b)) = r.punch {
+                        self.punch_mon.n = 1;
+                        self.punch_mon.r[0] = (a, b);
+                    }
+                    if r.fly {
+                        // From here, punched in at once (after half the
+                        // crossfade, so the take has sound on both sides).
+                        r.start = self.pos;
+                        let at = self.pos + self.punch_mon.h;
+                        self.punch_mon.n = 1;
+                        self.punch_mon.r[0] = (at, i64::MAX);
+                        self.event(Event::Punch {
+                            sample: at,
+                            on: true,
+                        });
+                    } else {
+                        let count = if r.count {
+                            self.count_in_samples(r.start)
+                        } else {
+                            0
+                        };
+                        if r.count || !self.playing {
+                            self.jump(r.start - count);
+                        } else {
+                            // Already playing: from where it is now, so
+                            // the file's first frame is where it says.
+                            r.start = r.start.max(self.pos);
+                        }
+                        self.status.counting_in.store(count > 0, Ordering::Relaxed);
+                    }
                     self.rec = Some(r);
                     self.rec_looping = looping;
                     self.rec_started = false;
@@ -947,6 +1036,28 @@ impl Rt {
                     self.status.recording.store(true, Ordering::Relaxed);
                 }
                 Cmd::StopRecord => self.stop_record(),
+                Cmd::FlyPunch => {
+                    let pm = &mut self.punch_mon;
+                    if self.rec.is_some() && pm.n > 0 {
+                        let pos = self.pos;
+                        let last = pm.n - 1;
+                        if pm.r[last].1 == i64::MAX {
+                            pm.r[last].1 = pos.max(pm.r[last].0 + 1);
+                            let s = pm.r[last].1;
+                            self.event(Event::Punch {
+                                sample: s,
+                                on: false,
+                            });
+                        } else if pm.n < pm.r.len() {
+                            pm.r[pm.n] = (pos, i64::MAX);
+                            pm.n += 1;
+                            self.event(Event::Punch {
+                                sample: pos,
+                                on: true,
+                            });
+                        }
+                    }
+                }
                 Cmd::LiveMode(on) => {
                     self.live_mode = on;
                     self.live_next = -1;
@@ -1095,6 +1206,7 @@ impl Rt {
     }
 
     fn stop_record(&mut self) {
+        self.punch_mon = PunchMon::NONE;
         if let Some(r) = self.rec.take() {
             self.give_back(Back::Record(r));
         }
@@ -1553,6 +1665,7 @@ impl Rt {
             }
         }
         let recording = self.rec_started && self.rec.is_some();
+        let punch = (self.rec.is_some() && self.punch_mon.n > 0).then_some(self.punch_mon);
         let beat = prog.tempo.sample_to_beat(pos.max(0) as f64);
         let (num, den) = prog.tempo.meter_at(beat);
         let (bar, _, _) = prog.tempo.bar_of(beat);
@@ -1613,6 +1726,7 @@ impl Rt {
             len,
             rolling,
             recording,
+            punch,
             panic,
             input_by_arm,
             xf,
@@ -2166,6 +2280,8 @@ struct Ctx<'a> {
     len: usize,
     rolling: bool,
     recording: bool,
+    /// Tape-style monitoring of a punch (armed tracks on AUTO).
+    punch: Option<PunchMon>,
     panic: bool,
     input_by_arm: bool,
     xf: Option<(i64, usize, usize)>,
@@ -2443,7 +2559,16 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
     // the input in `mix_track`).
     if t.kind == TrackKind::Audio {
         let monitoring = t.monitor;
-        if rolling && !(c.recording && t.armed) {
+        // Tape-style punch monitoring: an armed track on AUTO plays its
+        // clips outside the punch and hears its input inside it.
+        let tape = c.punch.filter(|_| t.armed && t.auto_mon && rolling);
+        if let Some(pm) = tape {
+            let pos = c.pos;
+            read_clips(t, pos, l, r, |k| {
+                let w = pm.input(pos + k as i64);
+                (w * std::f32::consts::FRAC_PI_2).cos()
+            });
+        } else if rolling && !(c.recording && t.armed) {
             match c.xf {
                 Some((from, left, total)) => {
                     read_clips(t, pos, l, r, |k| {
@@ -2476,7 +2601,11 @@ unsafe fn process_track_timed(c: &Ctx, i: usize) {
                 let x = ia.get(k).copied().unwrap_or(0.0);
                 let y = ib.get(k).copied().unwrap_or(0.0);
                 ipk = ipk.max(x.abs()).max(y.abs());
-                if monitoring {
+                if let Some(pm) = tape {
+                    let g = (pm.input(c.pos + k as i64) * std::f32::consts::FRAC_PI_2).sin();
+                    l[k] += x * g;
+                    r[k] += y * g;
+                } else if monitoring {
                     l[k] += x;
                     r[k] += y;
                 }

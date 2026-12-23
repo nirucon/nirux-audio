@@ -60,6 +60,8 @@ pub enum ToolAct {
     Flip(bool),
     /// Automatic crossfades in the project on or off.
     XFades(bool),
+    /// A clip inside another plays on top of it (1.4.1).
+    OnTop(bool),
     /// This clip's crossfade curve (where it starts over another clip).
     XCurve(u8),
     /// Its crossfade length (ms; None: the whole overlap).
@@ -144,6 +146,11 @@ pub fn rows<A>(clip: &Clip, ctx: &Ctx, wrap: impl Fn(ToolAct) -> A) -> Vec<Row<A
             wrap(ToolAct::XFades(!ctx.project.xfades)),
         )
         .ticked(ctx.project.xfades),
+        Row::item(
+            "A CLIP INSIDE ANOTHER PLAYS ON TOP",
+            wrap(ToolAct::OnTop(!ctx.project.on_top)),
+        )
+        .ticked(ctx.project.on_top),
     ];
     if ctx.project.xfades {
         v.push(Row::chips(
@@ -223,6 +230,14 @@ pub fn act(a: &ToolAct, ids: &[u32], clip: u32, ctx: &Ctx, out: &mut Vec<Action>
                 "Overlapping audio clips crossfade".into()
             } else {
                 "Overlapping audio clips play together (no crossfades)".into()
+            }));
+        }
+        ToolAct::OnTop(on) => {
+            out.push(Action::Op(Op::SetOnTop { on: *on }));
+            out.push(Action::Say(if *on {
+                "A clip inside another plays on top of it, crossfaded".into()
+            } else {
+                "A clip inside another plays together with it".into()
             }));
         }
     }
@@ -990,6 +1005,7 @@ impl Dialog {
                     return Some(out);
                 }
                 let mut n = c.clone();
+                crate::comp::upgrade(&mut n);
                 n.comp = at::comp_of(ph);
                 if let Some(f) = ph.first() {
                     n.take = f.pick;

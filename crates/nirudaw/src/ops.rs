@@ -27,6 +27,8 @@ pub enum TrackField {
     Frozen(Option<crate::model::Frozen>),
     /// The Edit view's drum grid settings (NOTES/HITS, row names).
     Drum(crate::model::DrumView),
+    /// `model::REC_MODES`: TAKES or REPLACE.
+    RecMode(u8),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -207,6 +209,11 @@ pub enum Op {
     SetXFades {
         on: bool,
     },
+    /// A clip wholly inside another plays on top of it (1.4.1) or both
+    /// play together (as before).
+    SetOnTop {
+        on: bool,
+    },
     SetPunch {
         range: Range,
     },
@@ -308,6 +315,10 @@ impl Op {
                 TrackField::Frozen(Some(_)) => "Freeze".into(),
                 TrackField::Frozen(None) => "Unfreeze".into(),
                 TrackField::Drum(_) => "Drum grid".into(),
+                TrackField::RecMode(m) => format!(
+                    "Record mode {}",
+                    crate::model::REC_MODES[(*m as usize).min(1)]
+                ),
                 _ => "Track setting".into(),
             },
             Op::AddSlot { plugin, .. } => format!("Add {}", plugin.to_uppercase()),
@@ -334,6 +345,7 @@ impl Op {
             Op::SetLyrics { .. } => "Lyrics and chords".into(),
             Op::SetLoop { .. } => "Loop".into(),
             Op::SetXFades { .. } => "Crossfades".into(),
+            Op::SetOnTop { .. } => "Clip on top".into(),
             Op::SetPunch { .. } => "Punch".into(),
             Op::SetClick { .. } => "Click".into(),
             Op::SetMaster {
@@ -701,6 +713,7 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
                 TrackField::Height(v) => t.height = v.clamp(24, 400),
                 TrackField::Frozen(v) => t.frozen = v,
                 TrackField::Drum(v) => t.drum = v,
+                TrackField::RecMode(m) => t.x.rec_mode = m.min(1),
             }
             if matches!(field, TrackField::Output(_)) && has_cycle(p) {
                 return Err("that would make a loop of busses".into());
@@ -1102,6 +1115,7 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
         }
         Op::SetLoop { range } => p.looping = *range,
         Op::SetXFades { on } => p.xfades = *on,
+        Op::SetOnTop { on } => p.on_top = *on,
         Op::SetPunch { range } => p.punch = *range,
         Op::SetClick { click } => p.click = click.clone(),
         Op::SetMaster { field } => match field {
@@ -1156,8 +1170,11 @@ pub fn split_clip(c: &Clip, at: f64, rid: u32, tm: &TempoMap) -> (Clip, Clip) {
                 .max(0.0),
         };
         let (a, b) = crate::comp::split(&l, units);
+        let (xa, xb) = crate::comp::split_xf(&l, units);
         l.comp = a;
         r.comp = b;
+        l.x.xf = xa;
+        r.x.xf = xb;
         crate::comp::tidy(&mut l);
         crate::comp::tidy(&mut r);
     }

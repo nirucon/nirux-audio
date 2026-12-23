@@ -410,17 +410,59 @@ Arm a track (`R`, or its arm button) and press `E`. The keys are REAPER's:
 | `E` | record; while recording, throw the take away and record again from the same start (with pre-roll and count-in) |
 | `Alt+E` | stop and keep the take |
 | `Shift+E` | keep the take and record again from the same start: a new take on top (`T2/2`) |
-| `Ctrl+R` | record or stop recording while the song goes on |
+| `Ctrl+R` | record or stop recording while the song goes on; while it plays without a punch range, punch on the fly (below) |
 
 While it records, the take grows on its track the way REAPER shows it: the
 waveform of an audio take, drawn as it comes in, and the notes of a MIDI
 take; with loop recording, the pass going on now. The click (`C`)
 and a count-in of one or two bars (`Shift+C`) can go to the main outputs or
 to a headphone pair (Settings, the device). With pre-roll (`Ctrl+Alt+C`) the
-count-in plays the song as well, so you hear where you come in. Punch in and out record only
-inside the punch range. With the loop on (`L`) and loop takes on, every
+count-in plays the song as well, so you hear where you come in. With the loop on (`L`) and loop takes on, every
 pass becomes a take; a clip with more than one take shows `T2/3`, and you
 pick the take you want.
+
+### Punch in and out (tape style)
+
+Set the punch range on the ruler (`Alt`+drag) and turn punch on. A punch
+works like a tape machine:
+
+- **Pre-roll and post-roll.** Record with the transport stopped and it
+  starts 2 bars before the punch range (the pre-roll is the count-in) and
+  stops 1 bar after it (Settings, TIME, Punch: PRE-ROLL 0 to 4 bars,
+  POST-ROLL 0 to 2 bars).
+- **Tape monitoring.** An armed track that monitors on AUTO plays its own
+  clips before and after the range and lets you hear your input only
+  inside it, switching smoothly at each punch point.
+- **A new take on the clip.** A punch over an audio clip does not lay a
+  second clip on top: it becomes a new take of that clip, lined up in
+  time, and the clip's comp plays old, new, old. The old take stays on its
+  lane (`Alt+T` shows the lanes) and one undo puts everything back. Where
+  the range has no clip, the punch becomes a clip of its own.
+- **Record handles.** The whole pass is kept in the file, so each punch
+  point is a crossfade centred on it, with sound from both sides: 20 ms
+  equal power by default (Settings, Punch: CROSSFADE 5 to 80 ms).
+- **Smart boundaries** (on by default): each punch point may move up to
+  80 ms, to just before the next attack (a note's start is never
+  crossfaded) or to a quiet place.
+- **Loop and punch.** With the loop on, every pass is a take inside the
+  range and the newest plays.
+- **MIDI.** A MIDI punch inside a MIDI clip (MIDI over a clip set to NEW
+  CLIP OR TAKE) becomes a new take of that clip, comped in over the range.
+- **Grouped tracks** get the same punch points, so close and far
+  microphones stay in phase.
+
+**Punch on the fly.** With no punch range, press `Ctrl+R` (or the REC
+button) while the song plays: recording punches in right there. Press it
+again to punch out, and again to punch back in; Stop ends. Each stretch is
+a take on the clip under it with the same crossfades. With the loop on,
+the first in and out you play is the range of every pass after it.
+
+**Record mode per track** (the track menu): **NEW TAKES** (the default)
+puts recordings over clips on take lanes, the newest playing, and opens
+the lanes when the recording ends so you can comp right away.
+**REPLACE (TAPE)** makes a plain recording replace what it covers, like
+tape: it becomes the playing take over just that stretch, the old one
+kept as a hidden take (the lanes stay closed; `Alt+T` opens them).
 
 **MIDI over a clip** (Settings, TIME, the button under LOOP RECORDING)
 decides what a MIDI recording does where a MIDI clip
@@ -475,7 +517,13 @@ Select the track and press `Alt+T`: its clips open their takes as lanes
   edges follow the grid when snap is on.
 - **Click a take's lane** and the whole section under the mouse comes from
   that take.
-- Sections meet with a 10 ms crossfade, so a cut never clicks.
+- Sections meet with a crossfade, so a cut never clicks. Each boundary
+  has its own: drag the boundary (the line with the tab, on the lanes or
+  at the bottom of the clip) to move it, drag the edges of its box to make
+  the crossfade 5 to 200 ms long, and right click it for the length and
+  the shape (LINEAR, SMOOTH equal power, FAST, SLOW). New comps cross over
+  20 ms equal power; comps from NIRUDAW 1.2 to 1.4 keep their 10 ms until
+  you edit them, so older projects sound exactly as they did.
 - The badge reads `COMP`; clicking it turns the comp off (that take plays
   the whole clip, `Ctrl+Z` brings the comp back). Every swipe is one undo
   step. `Alt+T` again closes the lanes; the comp stays.
@@ -483,6 +531,13 @@ Select the track and press `Alt+T`: its clips open their takes as lanes
   start in each section from its take). Trimming, splitting and moving the
   clip keep the comp in place. The REAPER export (`.RPP`) carries the take
   that is shown, not the comp.
+
+**A clip inside another.** In a new project an audio clip placed wholly
+inside another on the same track plays on top of it, with a 20 ms
+crossfade at both of its edges (the clip's own crossfade length when it
+has one). Projects from before 1.4.1 play both together, as they did;
+the clip menu's PROCESS rows have A CLIP INSIDE ANOTHER PLAYS ON TOP to
+change it.
 
 Starting to play in the middle of a clip starts the notes that are held
 there, with the controllers and pitch bend they had (a drone note that

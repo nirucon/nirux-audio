@@ -200,6 +200,20 @@ enum Drag {
         b1: f64,
         y1: f32,
     },
+    /// A comp boundary's crossfade dragged (1.4.1): `mode` 0 moves the
+    /// boundary, 1 changes its length (`side` the edge, -1 or 1); the
+    /// values where it began and where they are.
+    Xf {
+        clip: u32,
+        idx: usize,
+        mode: u8,
+        side: f32,
+        x0: f32,
+        at0: f64,
+        ms0: f32,
+        at: f64,
+        ms: f32,
+    },
     /// A take's lane swiped in a comp: the clip, the take, the x where it
     /// began and where it is.
     Swipe {
@@ -299,6 +313,8 @@ const NOWHERE: usize = usize::MAX;
 
 /// What a menu row does.
 #[derive(Clone, Debug)]
+// An op is as big as a clip (1.4.1: comp crossfades); menus are few.
+#[allow(clippy::large_enum_variant)]
 enum MenuAct {
     /// An automation lane for this target.
     Lane(Target),
@@ -437,6 +453,10 @@ pub struct RecordView {
     ruler_time: bool,
     /// Tracks whose clips show their takes as lanes to comp from.
     comp_open: HashSet<u32>,
+    /// While recording: the takes each track had when it began (1.4.1:
+    /// a TAKES track whose clips got new takes opens its lanes after).
+    rec_takes: Option<HashMap<u32, usize>>,
+    rec_wait: u32,
     /// The automation drawing tool, the period of SINE and DRIFT (bars),
     /// and the seed of the next DRIFT.
     shape: Shape,
@@ -779,6 +799,8 @@ impl RecordView {
             ruler_time: false,
             tempo_hot: THit::Empty,
             comp_open: HashSet::new(),
+            rec_takes: None,
+            rec_wait: 0,
             shape: Shape::Point,
             period_bars: 4,
             seed: 0x5eed_1234,
@@ -2349,6 +2371,25 @@ impl RecordView {
                     }
                     w::envelope(c, &cols, fg, 0.7 * fg_a, 0.85 * fg_a);
                 } else if let (Some(p), Some(tk)) = (peaks, take) {
+                    // A comp draws each stretch from the take that plays
+                    // there (1.4.1: a punch shows old, new, old).
+                    let comp_pk: Vec<(Option<std::sync::Arc<crate::engine::media::Peaks>>, u64)> =
+                        match &clip.data {
+                            ClipData::Audio { takes, .. } if !clip.comp.is_empty() => takes
+                                .iter()
+                                .map(|t| (self.peaks.borrow_mut().get(ctx.dir, &t.file), t.src))
+                                .collect(),
+                            _ => Vec::new(),
+                        };
+                    let pick = |f: f64| -> (&crate::engine::media::Peaks, u64) {
+                        if comp_pk.is_empty() {
+                            return (&p, tk.src);
+                        }
+                        match comp_pk.get(crate::comp::take_at(clip, f)) {
+                            Some((Some(q), src)) => (q, *src),
+                            _ => (&p, tk.src),
+                        }
+                    };
                     let dx = 1.0 / c.scale.clamp(1.0, 2.0);
                     let b_start = ctx.tm.sample_to_beat(s0);
                     let fpp = ctx.tm.samples_per_beat(clip.start) / self.ppb as f64;
@@ -2372,7 +2413,8 @@ impl RecordView {
                             if f >= *frames as f64 {
                                 break;
                             }
-                            peaks::at(&p, None, tk.src as f64 + map(f.max(0.0)))
+                            let (pp, src) = pick(f.max(0.0));
+                            peaks::at(pp, None, src as f64 + map(f.max(0.0)))
                         } else {
                             let a = b_start + ((x - cr.x) / self.ppb) as f64;
                             let b = a + (dx / self.ppb) as f64;
@@ -2386,7 +2428,8 @@ impl RecordView {
                             if let Some((l, _)) = lp {
                                 sb = sb.min(l).max(sa + 1);
                             }
-                            peaks::span(&p, tk.src + sa, tk.src + sb)
+                            let (pp, src) = pick(fa as f64);
+                            peaks::span(pp, src + sa, src + sb)
                         };
                         // Full scale in the file: a red mark (clipped).
                         if (hi >= 0.995 || lo <= -0.995) && hot.last().is_none_or(|h| xm - h >= 2.0)
@@ -2473,6 +2516,11 @@ impl RecordView {
                     loop_glyph(c, cr.right() - 9.0, vr.y, ink, a);
                 }
             }
+        }
+        // The comp's boundaries and their crossfades (1.4.1).
+        if !ghost && !clip.is_midi() && clip.comp.len() > 1 {
+            let area = R::new(cr.x, cr.bottom() - 12.0, cr.w, 11.0);
+            self.draw_xf(c, cr, area, vr, clip, ctx, fg);
         }
         // The edge under the mouse: trim it.
         if let (Some((id, left)), false) = (self.edge_hot, ghost) {
@@ -2597,6 +2645,170 @@ impl RecordView {
                 c.rrect(sr, 2.0, pal.accent, 0.35);
                 c.rrect_stroke(sr.shrink(0.5), 2.0, pal.accent, 1.0, 1.2);
                 let _ = st;
+            }
+        }
+        self.draw_xf(c, cr, inner, vr, clip, ctx, fg);
+    }
+
+    /// A recording on a TAKES track that put new takes on its clips opens
+    /// that track's take lanes when it ends (REPLACE tracks keep them
+    /// closed: the old takes stay hidden).
+    fn watch_takes(&mut self, ctx: &Ctx) {
+        let count = |t: &Track| t.clips.iter().map(|c| c.takes()).sum::<usize>();
+        match (&self.rec_takes, ctx.status.recording) {
+            (None, true) => {
+                self.rec_takes = Some(
+                    ctx.project
+                        .tracks
+                        .iter()
+                        .filter(|t| t.arm && t.kind == TrackKind::Audio)
+                        .map(|t| (t.id, count(t)))
+                        .collect(),
+                );
+            }
+            (Some(before), false) => {
+                let mut open = Vec::new();
+                for (id, n) in before {
+                    if let Some(t) = ctx.project.track(*id) {
+                        if t.x.rec_mode == 0 && count(t) > *n {
+                            open.push(*id);
+                        }
+                    }
+                }
+                // The new takes come with the next project the engine
+                // sends: wait for them a little.
+                if !open.is_empty() || self.rec_wait > 40 {
+                    self.comp_open.extend(open);
+                    self.rec_takes = None;
+                    self.rec_wait = 0;
+                } else {
+                    self.rec_wait += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The crossfades of a clip's comp boundaries as drawn: (comp index,
+    /// x, half width in px, ms, curve). The one dragged shows where it
+    /// goes.
+    fn xf_marks(&self, cr: R, clip: &Clip, ctx: &Ctx) -> Vec<(usize, f32, f32, f32, u8)> {
+        if clip.is_midi() || clip.comp.len() < 2 {
+            return Vec::new();
+        }
+        let spb = ctx.tm.samples_per_beat(clip.start) as f32;
+        let mut v = Vec::with_capacity(clip.comp.len());
+        for i in 1..clip.comp.len() {
+            let mut at = clip.comp[i].0;
+            let (mut ms, curve) = crate::comp::xf_of(clip, at);
+            if let Some(Drag::Xf {
+                clip: id,
+                idx,
+                at: a2,
+                ms: m2,
+                ..
+            }) = &self.drag
+            {
+                if *id == clip.id && *idx == i {
+                    at = *a2;
+                    ms = *m2;
+                }
+            }
+            let x = self.comp_x(cr, clip, at, ctx);
+            let hw = (ms / 1000.0 * ctx.tm.rate as f32 / spb * self.ppb * 0.5).max(1.5);
+            v.push((i, x, hw, ms, curve));
+        }
+        v
+    }
+
+    /// The comp boundary crossfade under (x, y): (comp index, mode 0 move
+    /// or 1 length, the edge). On comp lanes anywhere in the lanes, else
+    /// in the bottom strip of the clip.
+    fn xf_hit(
+        &self,
+        t: &Track,
+        cr: R,
+        clip: &Clip,
+        x: f32,
+        y: f32,
+        ctx: &Ctx,
+    ) -> Option<(usize, u8, f32)> {
+        if clip.is_midi() || clip.comp.len() < 2 {
+            return None;
+        }
+        let ok = if self.comp_view(t, clip) {
+            y > cr.y + 16.0
+        } else {
+            y > cr.bottom() - 12.0 && y <= cr.bottom()
+        };
+        if !ok {
+            return None;
+        }
+        // The last drawn wins.
+        for (i, xc, hw, _, _) in self.xf_marks(cr, clip, ctx).into_iter().rev() {
+            if hw >= 5.0 {
+                if (x - (xc - hw)).abs() < 3.0 {
+                    return Some((i, 1, -1.0));
+                }
+                if (x - (xc + hw)).abs() < 3.0 {
+                    return Some((i, 1, 1.0));
+                }
+            }
+            if (x - xc).abs() < hw.max(4.0) {
+                return Some((i, 0, 1.0));
+            }
+        }
+        None
+    }
+
+    /// The comp boundaries' crossfades over `area`: the two fades as
+    /// curves in a box as long as the crossfade, the boundary line and a
+    /// grab tab at the bottom (its length in ms once there is room).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_xf(&self, c: &mut Canvas, cr: R, area: R, vr: R, clip: &Clip, ctx: &Ctx, ink: Rgb) {
+        let pal = ctx.pal;
+        for (i, x, hw, ms, curve) in self.xf_marks(cr, clip, ctx) {
+            if x + hw < vr.x || x - hw > vr.right() {
+                continue;
+            }
+            let hot = matches!(&self.drag, Some(Drag::Xf { clip: id, idx, .. }) if *id == clip.id && *idx == i);
+            let r = R::new(x - hw, area.y, 2.0 * hw, area.h);
+            c.rect(r, pal.accent, if hot { 0.30 } else { 0.14 });
+            if hw >= 4.0 {
+                let n = 12;
+                let pts = |rising: bool| -> Vec<(f32, f32)> {
+                    (0..=n)
+                        .map(|k| {
+                            let t = k as f32 / n as f32;
+                            let g = if rising {
+                                crate::model::fade_gain(curve, t)
+                            } else {
+                                crate::model::fade_gain(curve, 1.0 - t)
+                            };
+                            (r.x + t * r.w, r.bottom() - 1.0 - g * (r.h - 2.0))
+                        })
+                        .collect()
+                };
+                c.polyline(&pts(false), ink, 0.8, 1.0);
+                c.polyline(&pts(true), pal.accent, 0.95, 1.2);
+            }
+            c.rect(R::new(x - 0.5, area.y, 1.0, area.h), pal.accent, 0.9);
+            c.rect(
+                R::new(x - 3.0, area.bottom() - 6.0, 6.0, 6.0),
+                pal.accent,
+                1.0,
+            );
+            if hot || hw > 16.0 {
+                c.text(
+                    Face::Mono,
+                    7.5,
+                    x + hw.max(4.0) + 2.0,
+                    area.bottom() - 10.0,
+                    Align::Left,
+                    ink,
+                    0.9,
+                    &format!("{ms:.0} MS"),
+                );
             }
         }
     }
@@ -3910,6 +4122,7 @@ impl RecordView {
 
 impl View for RecordView {
     fn draw(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) {
+        self.watch_takes(ctx);
         let (main, side) = self.samples.split(r);
         self.body_draw(c, main, ctx);
         if let Some(s) = side {
@@ -4898,6 +5111,48 @@ impl RecordView {
                     self.open_fx_menu(ids, x, y, out);
                     return true;
                 }
+                // A comp boundary's crossfade: drag it (or its edges),
+                // right click for its length and shape.
+                if let Some((idx, mode, side)) = self.xf_hit(t, cr, clip, x, y, ctx) {
+                    let at = clip.comp[idx].0;
+                    let (ms, curve) = crate::comp::xf_of(clip, at);
+                    if button == 3 {
+                        self.menu = None;
+                        self.track_menu = None;
+                        let rows = super::clipmenu::xf_rows(at, ms, curve);
+                        self.clip_menu = Some((
+                            clip.id,
+                            super::menu::Menu::titled(
+                                &format!("CROSSFADE {ms:.0} MS"),
+                                rows,
+                                x + 2.0,
+                                y + 2.0,
+                                self.last_r.get(),
+                            ),
+                        ));
+                        out.push(Action::Redraw);
+                        return true;
+                    }
+                    if button == 1 {
+                        self.drag = Some(Drag::Xf {
+                            clip: clip.id,
+                            idx,
+                            mode,
+                            side,
+                            x0: x,
+                            at0: at,
+                            ms0: ms,
+                            at,
+                            ms,
+                        });
+                        out.push(Action::Say(if mode == 0 {
+                            "drag the comp boundary; its crossfade moves along".into()
+                        } else {
+                            "drag the crossfade's edge: 5 to 200 ms".into()
+                        }));
+                        return true;
+                    }
+                }
                 if button == 3 {
                     // The clip menu (the selection when the clip is in
                     // it), anywhere on the clip.
@@ -5679,6 +5934,38 @@ impl RecordView {
                 }));
                 return true;
             }
+            Drag::Xf {
+                clip,
+                idx,
+                mode,
+                side,
+                x0,
+                at0,
+                ms0,
+                ..
+            } => {
+                let spb = ctx.tm.samples_per_beat(ctx.status.beat.max(0.0)) as f32;
+                let frames = (m.x - x0) / self.ppb.max(1e-3) * spb;
+                let (mut at, mut ms) = (at0, ms0);
+                if mode == 0 {
+                    at = (at0 + frames as f64).max(1.0);
+                } else {
+                    let d = side * 2.0 * frames / ctx.tm.rate as f32 * 1000.0;
+                    ms = (ms0 + d).clamp(crate::comp::XF_MIN_MS, crate::comp::XF_MAX_MS);
+                }
+                self.drag = Some(Drag::Xf {
+                    clip,
+                    idx,
+                    mode,
+                    side,
+                    x0,
+                    at0,
+                    ms0,
+                    at,
+                    ms,
+                });
+                out.push(Action::Redraw);
+            }
             Drag::Swipe { clip, take, x0, .. } => {
                 self.drag = Some(Drag::Swipe {
                     clip,
@@ -6055,6 +6342,32 @@ impl RecordView {
                 }
             }
             Drag::TrackMove { .. } => {}
+            Drag::Xf {
+                clip,
+                idx,
+                mode,
+                at,
+                ms,
+                ..
+            } => {
+                if let Some((_, c)) = ctx.project.find_clip(clip) {
+                    let mut n = (**c).clone();
+                    let say = if mode == 0 {
+                        let gap = (ms as f64 / 1000.0 * ctx.tm.rate).max(2.0);
+                        crate::comp::move_boundary(&mut n, idx, at, gap);
+                        "comp boundary moved".to_string()
+                    } else {
+                        let a = n.comp.get(idx).map(|s| s.0).unwrap_or(0.0);
+                        let (_, cv) = crate::comp::xf_of(&n, a);
+                        crate::comp::set_xf(&mut n, a, ms, cv);
+                        format!("crossfade {ms:.0} ms")
+                    };
+                    if n != **c {
+                        out.push(Action::Say(say));
+                        out.push(Action::Op(Op::SetClip { clip: n }));
+                    }
+                }
+            }
             Drag::Swipe { clip, take, x0, x1 } => {
                 if let Some((_, c)) = ctx.project.find_clip(clip) {
                     let free = ctx.project.free_time();

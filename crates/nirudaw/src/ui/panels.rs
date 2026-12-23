@@ -82,6 +82,11 @@ enum Hit {
     Voice,
     VoiceLevel,
     LoopTakes,
+    /// Punch (1.4.1): pre-roll, post-roll, crossfade, smart boundaries.
+    PunchPre,
+    PunchPost,
+    PunchXf,
+    PunchSmart,
     What(ExportWhat),
     Format(ExportFormat),
     Norm(Option<f32>),
@@ -2232,6 +2237,57 @@ impl Panels {
                     1.0,
                     "Recorded notes land on the grid (also REC Q in Edit)",
                 );
+                y += 100.0;
+                Self::section(c, b.x, y, pal, "Punch");
+                y += 16.0;
+                let ck = &p.click;
+                let bars = |n: u8, what: &str| match n {
+                    0 => format!("NO {what}"),
+                    1 => format!("{what} 1 BAR"),
+                    n => format!("{what} {n} BARS"),
+                };
+                self.btn(
+                    c,
+                    R::new(b.x, y, 150.0, 24.0),
+                    pal,
+                    &bars(ck.punch_pre, "PRE-ROLL"),
+                    ck.punch_pre > 0,
+                    Hit::PunchPre,
+                );
+                self.btn(
+                    c,
+                    R::new(b.x + 160.0, y, 150.0, 24.0),
+                    pal,
+                    &bars(ck.punch_post, "POST-ROLL"),
+                    ck.punch_post > 0,
+                    Hit::PunchPost,
+                );
+                self.btn(
+                    c,
+                    R::new(b.x, y + 30.0, 150.0, 24.0),
+                    pal,
+                    &format!("CROSSFADE {:.0} MS", ck.punch_xf),
+                    true,
+                    Hit::PunchXf,
+                );
+                self.btn(
+                    c,
+                    R::new(b.x + 160.0, y + 30.0, 150.0, 24.0),
+                    pal,
+                    "SMART BOUNDARIES",
+                    ck.smart,
+                    Hit::PunchSmart,
+                );
+                c.text(
+                    Face::Sans,
+                    9.0,
+                    b.x,
+                    y + 62.0,
+                    Align::Left,
+                    pal.label,
+                    1.0,
+                    "A punch over a clip is a new take on it; boundaries move up to 80 ms to a quiet spot or before an attack.",
+                );
             }
         }
     }
@@ -4360,6 +4416,41 @@ impl Panels {
                 } else {
                     0.0
                 };
+                out.push(PanelOut::Op(Op::SetClick { click: c }));
+            }
+            Hit::PunchPre => {
+                let mut c = ctx.project.click.clone();
+                c.punch_pre = match c.punch_pre {
+                    0 => 1,
+                    1 => 2,
+                    2 => 4,
+                    _ => 0,
+                };
+                out.push(PanelOut::Op(Op::SetClick { click: c }));
+            }
+            Hit::PunchPost => {
+                let mut c = ctx.project.click.clone();
+                c.punch_post = match c.punch_post {
+                    0 => 1,
+                    1 => 2,
+                    _ => 0,
+                };
+                out.push(PanelOut::Op(Op::SetClick { click: c }));
+            }
+            Hit::PunchXf => {
+                let mut c = ctx.project.click.clone();
+                c.punch_xf = match c.punch_xf.round() as i32 {
+                    5 => 10.0,
+                    10 => 20.0,
+                    20 => 40.0,
+                    40 => 80.0,
+                    _ => 5.0,
+                };
+                out.push(PanelOut::Op(Op::SetClick { click: c }));
+            }
+            Hit::PunchSmart => {
+                let mut c = ctx.project.click.clone();
+                c.smart = !c.smart;
                 out.push(PanelOut::Op(Op::SetClick { click: c }));
             }
             Hit::LoopTakes => {

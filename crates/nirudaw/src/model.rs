@@ -400,6 +400,24 @@ pub struct ClipX {
     /// colour, clip marks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub info: Vec<TakeInfo>,
+    /// How the comp's boundaries crossfade (`comp`): 0 the 1.2-1.4 comp
+    /// (a fixed 10 ms in the clip's fade shape), 1 per boundary (`xf`,
+    /// default `comp::XF_DEFAULT_MS` equal power).
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub v: u8,
+    /// The comp boundaries' own crossfades (version 1), by offset.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub xf: Vec<Xf>,
+}
+
+/// One comp boundary's crossfade (`ClipX::xf`): at comp offset `at`
+/// (frames or beats), `ms` long, centred on it, in fade shape `curve`
+/// (`FADE_CURVES`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Xf {
+    pub at: f64,
+    pub ms: f32,
+    pub curve: u8,
 }
 
 impl ClipX {
@@ -1125,6 +1143,29 @@ pub struct Click {
     /// 0: as played).
     #[serde(default, skip_serializing_if = "is_zero_f64")]
     pub rec_quantize: f64,
+    /// Auto punch (1.4.1): bars played before the punch range (recording
+    /// already) and after it, then the transport stops.
+    #[serde(default = "two_u8")]
+    pub punch_pre: u8,
+    #[serde(default = "one_u8")]
+    pub punch_post: u8,
+    /// The crossfade where a punch comes in and goes out (ms).
+    #[serde(default = "xf_ms")]
+    pub punch_xf: f32,
+    /// Punch boundaries move (up to 80 ms) to a quiet place or to just
+    /// before the next attack.
+    #[serde(default = "yes")]
+    pub smart: bool,
+}
+
+fn two_u8() -> u8 {
+    2
+}
+fn one_u8() -> u8 {
+    1
+}
+fn xf_ms() -> f32 {
+    20.0
 }
 
 fn is_zero_f64(v: &f64) -> bool {
@@ -1144,6 +1185,10 @@ impl Default for Click {
             voice: true,
             voice_db: 0.0,
             rec_quantize: 0.0,
+            punch_pre: 2,
+            punch_post: 1,
+            punch_xf: 20.0,
+            smart: true,
         }
     }
 }
@@ -1270,6 +1315,10 @@ pub struct Project {
     /// turned on).
     #[serde(default, skip_serializing_if = "is_false")]
     pub xfades: bool,
+    /// A clip placed wholly inside another plays on top of it, crossfaded
+    /// at both edges (1.4.1; older projects sum the two as before).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub on_top: bool,
 }
 
 impl Project {
@@ -1301,6 +1350,7 @@ impl Project {
             notes: String::new(),
             lyrics: Vec::new(),
             xfades: true,
+            on_top: true,
         }
     }
 

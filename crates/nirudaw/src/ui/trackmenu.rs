@@ -34,6 +34,9 @@ pub enum Item {
     RenderDry,
     /// EXPORT TRACK...: the menu turns into the export choices.
     ExportTrack,
+    /// How recording over clips works (1.4.1), the mode it has now:
+    /// a click switches TAKES and REPLACE.
+    RecMode(u8),
 }
 
 impl Item {
@@ -58,6 +61,8 @@ impl Item {
             Item::Render => "RENDER IN PLACE",
             Item::RenderDry => "RENDER IN PLACE, DRY",
             Item::ExportTrack => "EXPORT TRACK...",
+            Item::RecMode(0) => "RECORD: NEW TAKES",
+            Item::RecMode(_) => "RECORD: REPLACE (TAPE)",
         }
     }
 
@@ -141,6 +146,9 @@ impl TrackMenu {
             } else if !t.clips.is_empty() {
                 items.push(Item::Freeze);
             }
+        }
+        if t.kind == TrackKind::Audio {
+            items.push(Item::RecMode(t.x.rec_mode.min(1)));
         }
         if t.kind != TrackKind::Bus && t.frozen.is_none() {
             items.push(Item::Render);
@@ -495,6 +503,24 @@ pub fn act(track: &Track, p: Pick, out: &mut Vec<Action>) -> bool {
         }
         // The track menu turns into the export choices itself.
         Pick::Item(Item::ExportTrack) => {}
+        Pick::Item(Item::RecMode(m)) => {
+            let to = if m == 0 { 1 } else { 0 };
+            out.push(Action::Op(Op::SetTrack {
+                id,
+                field: TrackField::RecMode(to),
+            }));
+            out.push(Action::Say(if to == 1 {
+                format!(
+                    "{}: a recording replaces what it covers (the old stays a hidden take)",
+                    track.name
+                )
+            } else {
+                format!(
+                    "{}: recordings become new takes (the newest plays)",
+                    track.name
+                )
+            }));
+        }
         Pick::Export => {
             if let Some(m) = super::trackexport::take_ready() {
                 out.push(Action::Send(m));
