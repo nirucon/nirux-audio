@@ -42,10 +42,23 @@ pub fn info(ctx: &Ctx, s: &Song) -> String {
     let t = &ctx.project.time;
     let bpm = crate::songs::tempo_of(t, s.start);
     let (n, d) = crate::songs::meter_of(t, s.start);
-    let bpm = if (bpm - bpm.round()).abs() < 0.05 {
-        format!("{:.0}", bpm)
+    let txt = |bpm: f64| {
+        if (bpm - bpm.round()).abs() < 0.05 {
+            format!("{:.0}", bpm)
+        } else {
+            format!("{:.1}", bpm)
+        }
+    };
+    // A tempo that changes (or ramps) inside the song: its range.
+    let (lo, hi) = t
+        .tempo
+        .iter()
+        .filter(|p| p.beat > s.start + 1e-6 && p.beat < s.end - 1e-6)
+        .fold((bpm, bpm), |(lo, hi), p| (lo.min(p.bpm), hi.max(p.bpm)));
+    let bpm = if hi - lo > 0.05 {
+        format!("{}-{}", txt(lo), txt(hi))
     } else {
-        format!("{:.1}", bpm)
+        txt(bpm)
     };
     let mut v = format!("{bpm} BPM · {n}/{d}");
     if !s.key.trim().is_empty() {

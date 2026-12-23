@@ -152,6 +152,17 @@ pub fn render(p: &Project) -> String {
         let _ = writeln!(o, "  MARKER {n} {} \"\" 1", f(tm.beat_to_secs(part.end)));
         n += 1;
     }
+    // The songs of a set as regions too (over their parts' regions).
+    for song in &p.songs {
+        let _ = writeln!(
+            o,
+            "  MARKER {n} {} {} 1",
+            f(tm.beat_to_secs(song.start)),
+            quote(&format!("SONG {}", song.name))
+        );
+        let _ = writeln!(o, "  MARKER {n} {} \"\" 1", f(tm.beat_to_secs(song.end)));
+        n += 1;
+    }
     for t in &p.tracks {
         track(p, &tm, t, &mut o);
     }
@@ -705,6 +716,14 @@ mod tests {
             fade_ms: 0,
             color: 0,
         });
+        p.songs.push(Song {
+            id: 92,
+            name: "Night Drive".into(),
+            start: 0.0,
+            end: 16.0,
+            key: String::new(),
+            color: 0,
+        });
         p
     }
 
@@ -740,10 +759,13 @@ mod tests {
         assert_eq!(pts[2][4], (6 + 8 * 65536).to_string());
         // A marker and a region (start and end).
         let marks = root.lines_of("MARKER");
-        assert_eq!(marks.len(), 3);
+        assert_eq!(marks.len(), 5);
         assert_eq!(marks[0][2..], ["3", "drop", "0"]);
         assert_eq!(marks[1][2..], ["0", "INTRO", "1"]);
         assert_eq!(marks[2][1..], ["2", "4", "", "1"]);
+        // The song as a region of its own.
+        assert_eq!(marks[3][1..], ["3", "0", "SONG Night Drive", "1"]);
+        assert_eq!(marks[4][1..], ["3", "12", "", "1"]);
         // Master FX.
         assert_eq!(root.kids("MASTERFXLIST")[0].kids("CLAP").len(), 1);
         // Tracks.

@@ -16,6 +16,9 @@ pub enum THit {
     Point(usize),
     /// A meter tag (index in `Time::meter`).
     Meter(usize),
+    /// The line from tempo point `i` to the next (a step or a ramp):
+    /// dragged up or down it moves that stretch's tempo.
+    Line(usize),
     Empty,
 }
 
@@ -85,7 +88,36 @@ pub fn hit(r: R, tl: &Tl, time: &Time, tm: &TempoMap, x: f32, y: f32) -> THit {
             return THit::Meter(i);
         }
     }
+    // The line between points (away from them).
+    for (i, p) in time.tempo.iter().enumerate() {
+        let (x0, y0) = (tl.x(p.beat), y_of(r, range, p.bpm));
+        let (x1, y1) = match time.tempo.get(i + 1) {
+            Some(q) if p.ramp => (tl.x(q.beat), y_of(r, range, q.bpm)),
+            Some(q) => (tl.x(q.beat), y0),
+            None => (r.right() + 1.0, y0),
+        };
+        if x > x0 + 6.0 && x < x1 - 6.0 {
+            let ly = y0 + (y1 - y0) * (x - x0) / (x1 - x0).max(1e-3);
+            if (ly - y).abs() <= 4.0 {
+                return THit::Line(i);
+            }
+        }
+    }
     THit::Empty
+}
+
+/// The stretch after point `i` moved by `d` BPM: the point, and the
+/// next one too when it ramps there (the ramp keeps its slope).
+pub fn shift_line(time: &Time, i: usize, d: f64) -> Time {
+    let mut t = time.clone();
+    let ramp = t.tempo.get(i).is_some_and(|p| p.ramp) && i + 1 < t.tempo.len();
+    let ends: &[usize] = if ramp { &[i, i + 1] } else { &[i] };
+    for &k in ends {
+        if let Some(p) = t.tempo.get_mut(k) {
+            p.bpm = (p.bpm + d).clamp(20.0, 300.0);
+        }
+    }
+    t
 }
 
 /// A segment from (x0, y0) to (x1, y1) cut to x0c..x1c.
@@ -111,6 +143,7 @@ pub fn draw(c: &mut Canvas, r: R, tl: &Tl, time: &Time, tm: &TempoMap, pal: &Pal
     // The line: steady steps, ramps as slopes; the area under it tinted.
     let mut pts: Vec<(f32, f32)> = Vec::with_capacity(time.tempo.len() * 2 + 2);
     let n = time.tempo.len();
+    let mut hot_seg = None;
     for i in 0..n {
         let p = &time.tempo[i];
         let x0 = tl.x(p.beat);
@@ -127,6 +160,9 @@ pub fn draw(c: &mut Canvas, r: R, tl: &Tl, time: &Time, tm: &TempoMap, pal: &Pal
             // From the last end (a step up or down at a point).
             pts.push((a, ya));
             pts.push((b, yb));
+            if hot == THit::Line(i) {
+                hot_seg = Some([(a, ya), (b, yb)]);
+            }
         }
     }
     if pts.len() >= 2 {
@@ -135,6 +171,9 @@ pub fn draw(c: &mut Canvas, r: R, tl: &Tl, time: &Time, tm: &TempoMap, pal: &Pal
         poly.push((pts[0].0, r.bottom() - 1.0));
         c.polygon(&poly, line, 0.10);
         c.polyline(&pts, line, 0.9, 1.4);
+    }
+    if let Some(seg) = hot_seg {
+        c.polyline(&seg, pal.accent, 0.95, 2.5);
     }
     // Meter tags on their bar lines.
     for (i, m) in time.meter.iter().enumerate() {
