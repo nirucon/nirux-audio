@@ -28,6 +28,7 @@ pub mod setlist;
 pub mod smf;
 pub mod songs;
 pub mod strip;
+pub mod taketools;
 pub mod templates;
 pub mod tempo;
 pub mod ui;

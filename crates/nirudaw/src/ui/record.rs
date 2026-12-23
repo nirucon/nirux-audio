@@ -1075,6 +1075,35 @@ impl RecordView {
         true
     }
 
+    /// The take under the mouse: a comp lane's, else the one the clip
+    /// under the mouse plays, else the selected clip's.
+    fn take_at_mouse(&self, g: &Geo, ctx: &Ctx) -> Option<(u32, usize)> {
+        if let Some((x, y)) = self.hover {
+            if let Some((ti, clip, cr)) = self.clip_at(g, x, y, ctx) {
+                let t = &ctx.project.tracks[ti];
+                if self.comp_view(t, clip) && y > cr.y + 16.0 {
+                    let n = clip.takes().min(8);
+                    let lh = ((cr.h - 17.0) / n as f32).floor().max(6.0);
+                    let k = (((y - cr.y - 16.0) / lh) as usize).min(n - 1);
+                    return Some((clip.id, k));
+                }
+                let u = Self::comp_units(clip, self.beat_of(g, x), ctx);
+                return Some((clip.id, crate::comp::take_at(clip, u)));
+            }
+        }
+        let id = *ctx.ui.clips.first()?;
+        let (_, c) = ctx.project.find_clip(id)?;
+        Some((id, c.take))
+    }
+
+    /// Alt+0..5: rate the take under the mouse.
+    fn rate_at_mouse(&self, g: &Geo, stars: u8, ctx: &Ctx, out: &mut Vec<Action>) {
+        match self.take_at_mouse(g, ctx) {
+            Some((id, k)) => super::taketools::rate(id, k, stars, ctx, out),
+            None => out.push(Action::Say("point at a take (Alt+T shows them)".into())),
+        }
+    }
+
     /// The selection inside an audio clip on this row (Ctrl+drag): lit,
     /// with its length.
     fn draw_range(&self, c: &mut Canvas, g: &Geo, row: &Row, t: &Track, tl: R, ctx: &Ctx) {
@@ -2577,16 +2606,7 @@ impl RecordView {
                     }
                 }
             }
-            c.text(
-                Face::Mono,
-                8.0,
-                lr.x + 4.0,
-                lr.y + (lh - 9.0) * 0.5,
-                Align::Left,
-                Rgb::WHITE,
-                0.85,
-                &format!("T{}", k + 1),
-            );
+            super::taketools::draw_lane_label(c, lr, clip, k, pal.light);
             if let Some((st, xa, xb)) = swipe.filter(|s| s.0 == k) {
                 let sr = R::new(
                     xa.max(lr.x),
@@ -3724,6 +3744,10 @@ impl RecordView {
                     to: e,
                 }));
             }
+            (_, Some(d)) if k.alt && !k.ctrl && !k.shift && ('0'..='5').contains(&d) => {
+                // Alt+0..5: stars for the take under the mouse.
+                self.rate_at_mouse(&g, d as u8 - b'0', ctx, out);
+            }
             (_, Some('t')) if k.alt && !k.ctrl => {
                 // Comp lanes for the selected track.
                 let Some(t) = ctx.ui.track.and_then(|id| ctx.project.track(id)) else {
@@ -3898,6 +3922,10 @@ impl RecordView {
             ),
             ("Alt+T", "Takes as lanes: drag across a take to comp it"),
             (
+                "Alt+1 to Alt+5",
+                "Stars for the take under the mouse (Alt+0: none)",
+            ),
+            (
                 "Lane POINTS chip",
                 "RAMP, SINE or DRIFT drawn over whole bars",
             ),
@@ -3911,6 +3939,12 @@ impl RecordView {
 impl View for RecordView {
     fn draw(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) {
         let (main, side) = self.samples.split(r);
+        // The files of deleted takes: ask before they go.
+        if let Some(rep) = super::taketools::take_pending() {
+            self.menu = None;
+            self.track_menu = None;
+            self.clip_menu = Some((0, super::taketools::media_menu(&rep, main)));
+        }
         self.body_draw(c, main, ctx);
         if let Some(s) = side {
             self.samples.draw(c, s, ctx);

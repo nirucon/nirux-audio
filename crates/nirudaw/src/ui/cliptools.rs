@@ -552,7 +552,17 @@ impl Dialog {
                     Preview::Phrases(p) => p.iter().map(|x| x.pick).collect(),
                     _ => Vec::new(),
                 };
-                let mut ph = at::best_takes(&d.feats);
+                // Stars and the input clip marks of each take count too.
+                let info: Vec<crate::model::TakeInfo> = ctx
+                    .project
+                    .find_clip(self.clip)
+                    .map(|(_, c)| {
+                        (0..c.takes())
+                            .map(|k| crate::taketools::info(c, k))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let mut ph = crate::taketools::suggest(&d.feats, &info, self.range);
                 // Picks the user made stay.
                 if keep.len() == ph.len() {
                     for (p, k) in ph.iter_mut().zip(keep) {
@@ -989,12 +999,7 @@ impl Dialog {
                     out.push(Action::Say("No phrases found".into()));
                     return Some(out);
                 }
-                let mut n = c.clone();
-                n.comp = at::comp_of(ph);
-                if let Some(f) = ph.first() {
-                    n.take = f.pick;
-                }
-                crate::comp::tidy(&mut n);
+                let n = crate::taketools::apply_comp(&c, ph, self.range);
                 out.push(Action::Op(Op::SetClip { clip: n }));
                 out.push(Action::Say(
                     "The suggested comp plays (Alt+T shows the comp lanes, Ctrl+Z undoes)".into(),

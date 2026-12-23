@@ -2284,3 +2284,61 @@ fn a_looped_clip_keeps_its_envelope_over_the_whole_clip() {
     }
     let _ = std::fs::remove_dir_all(d);
 }
+
+#[test]
+fn takes_to_tracks_play_exactly_the_takes() {
+    let d = tmp("takestracks");
+    let mut p = loop_project(&d, Vec::new());
+    let mut seed = 99u32;
+    let y: Vec<f32> = (0..14400)
+        .map(|_| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            ((seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5) * 0.5
+        })
+        .collect();
+    write_wav_f32(&d.join("media/m.wav"), 48000, &[&y]).unwrap();
+    let a = last_track(&p);
+    let mut c = audio_clip("media/l.wav", 0.25, 12_000);
+    if let ClipData::Audio { takes, fade_in, .. } = &mut c.data {
+        takes.push(AudioTake {
+            file: "media/m.wav".into(),
+            src: 300,
+        });
+        *fade_in = 200;
+    }
+    c.comp = vec![(0.0, 0), (6000.0, 1)];
+    crate::taketools::set_info(&mut c, 1, |i| i.stars = 4);
+    op(&mut p, Op::AddClip { track: a, clip: c });
+    let clip = p.tracks[0].clips[0].id;
+    let mut q = p.clone();
+    op(
+        &mut q,
+        Op::TakesToTracks {
+            clip,
+            states: Vec::new(),
+        },
+    );
+    assert_eq!(q.tracks.len(), 3);
+    assert_eq!(q.tracks[1].name, "L T1");
+    assert_eq!(q.tracks[2].name, "L T2");
+    assert_eq!(q.tracks[0], p.tracks[0], "the original stays");
+    assert_eq!(crate::taketools::info(&q.tracks[2].clips[0], 0).stars, 4);
+    for k in 0..2usize {
+        // Only take k's track sounds.
+        let mut only = q.clone();
+        for (i, t) in only.tracks.iter_mut().enumerate() {
+            std::sync::Arc::make_mut(t).mute = i != k + 1;
+        }
+        // The original clip playing take k whole.
+        let mut want = p.clone();
+        let t = std::sync::Arc::make_mut(&mut want.tracks[0]);
+        let n = std::sync::Arc::make_mut(&mut t.clips[0]);
+        n.comp.clear();
+        n.take = k;
+        let ra = render(&only, &d, 48000.0, 0, 30_000, 256);
+        let rb = render(&want, &d, 48000.0, 0, 30_000, 256);
+        assert!(ra.0.iter().any(|v| v.abs() > 0.01));
+        assert_eq!(ra, rb, "take {} on its own track", k + 1);
+    }
+    let _ = std::fs::remove_dir_all(d);
+}

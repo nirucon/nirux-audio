@@ -121,6 +121,22 @@ pub enum ClipAct {
     Take(usize),
     CompLanes,
     DropTakes,
+    /// DELETE UNUSED TAKES IN ALL CLIPS.
+    DropTakesAll,
+    /// Stars (0..=5) for a take.
+    TakeStars(usize, u8),
+    /// A take's colour (255: none).
+    TakeColor(usize, u8),
+    /// Every take on a track of its own.
+    TakesToTracks,
+    /// Delete the files of deleted takes (the confirm menu's choice).
+    DeleteMedia {
+        files: Vec<String>,
+        undo: bool,
+        versions: bool,
+    },
+    /// Keep them.
+    KeepMedia,
     Render,
     Export,
     ExportMidi,
@@ -388,15 +404,7 @@ fn clip_rows(clip: &Clip, ctx: &Ctx, here: Option<f64>) -> Vec<Row<ClipAct>> {
         v.push(Row::sub("PROCESS", tools));
     }
     if clip.takes() > 1 {
-        let mut t: Vec<Row<ClipAct>> = (0..clip.takes())
-            .map(|k| {
-                Row::item(format!("TAKE {}", k + 1), ClipAct::Take(k))
-                    .ticked(clip.comp.is_empty() && k == clip.take)
-            })
-            .collect();
-        t.push(Row::Sep);
-        t.push(Row::item("COMP LANES", ClipAct::CompLanes).key(key(ctx, "comp_lanes")));
-        t.push(Row::item("DELETE UNUSED TAKES", ClipAct::DropTakes));
+        let t = super::taketools::rows(clip, &key(ctx, "comp_lanes"));
         v.push(Row::sub(format!("TAKES ({})", clip.takes()), t));
     } else {
         v.push(Row::off("TAKES"));
@@ -475,36 +483,10 @@ fn span(ids: &[u32], ctx: &Ctx) -> Option<(f64, f64)> {
     (e > s).then_some((s, e))
 }
 
-/// The takes a clip uses (its comp, or the one that plays).
-fn used_takes(c: &Clip) -> Vec<usize> {
-    let mut u: Vec<usize> = if c.comp.is_empty() {
-        vec![c.take]
-    } else {
-        c.comp.iter().map(|x| x.1).collect()
-    };
-    u.sort_unstable();
-    u.dedup();
-    u
-}
-
-/// The clip with only the takes it uses (indices renumbered).
+/// The clip with only the takes it uses (indices renumbered; the take
+/// info follows its take).
 pub fn drop_unused_takes(c: &Clip) -> Clip {
-    let keep = used_takes(c);
-    let mut n = c.clone();
-    let map = |k: usize| keep.iter().position(|x| *x == k).unwrap_or(0);
-    match &mut n.data {
-        ClipData::Midi { takes, .. } => {
-            *takes = keep.iter().filter_map(|k| takes.get(*k).cloned()).collect();
-        }
-        ClipData::Audio { takes, .. } => {
-            *takes = keep.iter().filter_map(|k| takes.get(*k).cloned()).collect();
-        }
-    }
-    n.take = map(c.take);
-    for x in n.comp.iter_mut() {
-        x.1 = map(x.1);
-    }
-    n
+    crate::taketools::drop_unused(c).0
 }
 
 /// MIDI velocities scaled so the loudest note is 127.
@@ -792,13 +774,25 @@ pub fn act(a: &ClipAct, clip: u32, ctx: &Ctx, out: &mut Vec<Action>) -> Local {
                 return Local::CompLanes(t.id);
             }
         }
-        ClipAct::DropTakes => each(&ids, ctx, out, |c| {
-            if c.takes() <= used_takes(c).len() {
-                return false;
-            }
-            *c = drop_unused_takes(c);
-            true
+        ClipAct::DropTakes => super::taketools::drop_takes(&ids, ctx, out),
+        ClipAct::DropTakesAll => {
+            super::taketools::drop_takes(&super::taketools::all_with_unused(ctx), ctx, out)
+        }
+        ClipAct::TakeStars(k, s) => super::taketools::rate(clip, *k, *s, ctx, out),
+        ClipAct::TakeColor(k, ci) => super::taketools::set_info(clip, *k, ctx, out, |i| {
+            i.color = (*ci != 255).then_some(*ci)
         }),
+        ClipAct::TakesToTracks => super::taketools::takes_to_tracks(clip, ctx, out),
+        ClipAct::DeleteMedia {
+            files,
+            undo,
+            versions,
+        } => out.push(Action::Send(ToEngine::DeleteMedia {
+            files: files.clone(),
+            undo: *undo,
+            versions: *versions,
+        })),
+        ClipAct::KeepMedia => out.push(Action::Say("the files stay".into())),
         ClipAct::Render => {
             // One render per track, of the target clips on it.
             let mut by: Vec<(u32, Vec<u32>)> = Vec::new();

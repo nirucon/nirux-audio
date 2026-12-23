@@ -34,6 +34,7 @@ pub mod samples;
 pub mod seg;
 pub mod shapes;
 pub mod songs_lane;
+pub mod taketools;
 pub mod tempo_lane;
 pub mod trackexport;
 pub mod trackmenu;

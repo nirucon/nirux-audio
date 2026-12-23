@@ -52,7 +52,12 @@ enum ADrag {
         moved: bool,
     },
     /// Alt: a click splits at `b`, a drag slips the contents.
-    Alt { x0: f32, b: f64, d: i64, base: Clip },
+    Alt {
+        x0: f32,
+        b: f64,
+        d: i64,
+        base: Box<Clip>,
+    },
 }
 
 /// The vertical zoom steps of the wave.
@@ -236,7 +241,7 @@ impl EditView {
                         x0: x,
                         b,
                         d: 0,
-                        base: clip,
+                        base: Box::new(clip),
                     });
                     return true;
                 }

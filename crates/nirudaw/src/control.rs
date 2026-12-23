@@ -470,6 +470,7 @@ pub fn show_locked(op: &Op) -> bool {
         Op::AddTrack { .. }
         | Op::RemoveTrack { .. }
         | Op::DuplicateTrack { .. }
+        | Op::TakesToTracks { .. }
         | Op::MoveTrack { .. }
         | Op::AddSlot { .. }
         | Op::RemoveSlot { .. }
@@ -497,6 +498,7 @@ pub fn show_blocks(m: &ToEngine) -> Option<&'static str> {
         ToEngine::Op { op } if show_locked(op) => "this edit",
         ToEngine::Undo | ToEngine::Redo | ToEngine::UndoSteps { .. } => "undo",
         ToEngine::RestoreVersion { .. } => "restoring a version",
+        ToEngine::DeleteMedia { .. } => "deleting files",
         ToEngine::Open { .. } | ToEngine::New { .. } => "opening another project",
         ToEngine::SaveAs { .. } => "save as",
         ToEngine::Import { .. } => "importing",
@@ -1129,6 +1131,7 @@ impl Engine {
                     } | Op::RemoveTrack { .. }
                         | Op::AddTrack { .. }
                         | Op::DuplicateTrack { .. }
+                        | Op::TakesToTracks { .. }
                 ) {
                     self.send_input_track();
                 }
@@ -3874,9 +3877,18 @@ impl Engine {
                 // (also what was turned in their windows since the last
                 // undo step), inside the Op so every copy of the project
                 // (the UI, mirrors) makes the same track.
-                if let Op::DuplicateTrack { id, states, .. } = &mut op {
+                let copy_of = match &op {
+                    Op::DuplicateTrack { id, .. } => Some(*id),
+                    Op::TakesToTracks { clip, .. } => self.project.find_clip(*clip).map(|x| x.0.id),
+                    _ => None,
+                };
+                if let (
+                    Some(id),
+                    Op::DuplicateTrack { states, .. } | Op::TakesToTracks { states, .. },
+                ) = (copy_of, &mut op)
+                {
                     self.flush_states();
-                    if let Some(t) = self.project.track(*id) {
+                    if let Some(t) = self.project.track(id) {
                         *states = t
                             .slots()
                             .filter(|s| !s.state.is_empty())
@@ -4008,6 +4020,19 @@ impl Engine {
             ToEngine::Render { track, freeze } => self.render_track(track, freeze),
             ToEngine::RenderInPlace { track, fx, clips } => self.render_in_place(track, fx, clips),
             ToEngine::Normalize { clips } => self.normalize_clips(&clips),
+            ToEngine::MediaUnused { files } => {
+                let report = self.media_report(&files);
+                if report.is_empty() {
+                    self.message("The takes are gone; their files are still used", false);
+                } else {
+                    self.reply(client, &FromEngine::MediaUnused { report });
+                }
+            }
+            ToEngine::DeleteMedia {
+                files,
+                undo,
+                versions,
+            } => self.delete_media(&files, undo, versions),
             ToEngine::RangeFx { clip, f0, f1, fx } => self.range_fx(clip, f0, f1, fx),
             ToEngine::ClipFx { clip, fx } => self.clip_fx(clip, fx),
             ToEngine::MakeInstrument { clip, from, to } => self.make_instrument(clip, from, to),
@@ -4315,6 +4340,58 @@ impl Engine {
                 }
             }
         }
+    }
+
+    /// What keeps each of these media files (`taketools::classify`).
+    fn media_report(&self, files: &[String]) -> crate::taketools::MediaReport {
+        let h = &self.history;
+        crate::taketools::classify(&self.dir, &self.project, |f| h.count(f), files)
+    }
+
+    /// DELETE UNUSED TAKES' files (`ToEngine::DeleteMedia`): checked
+    /// again, then deleted; never while recording.
+    fn delete_media(&mut self, files: &[String], undo: bool, versions: bool) {
+        use crate::taketools as tt;
+        if self.rec.is_some() {
+            return self.message("Files are not deleted while recording", true);
+        }
+        let r = self.media_report(files);
+        let mut go: Vec<String> = r.free.iter().map(|x| x.0.clone()).collect();
+        let mut later: Vec<String> = Vec::new();
+        if undo || versions {
+            later.extend(r.undo.iter().map(|x| x.0.clone()));
+        }
+        if versions {
+            later.extend(r.versions.iter().map(|x| x.0.clone()));
+            tt::forget_versions(&self.dir, &later);
+        }
+        if !later.is_empty() {
+            let uses = |p: &Project| later.iter().any(|f| tt::project_uses(p, f));
+            self.history.forget(&uses);
+            // The project file and the autosave must not name them.
+            self.save();
+            if self.dir.join("autosave.json").exists() {
+                let _ = project::autosave(&self.dir, &self.project);
+            }
+            // Only what nothing keeps now.
+            let again = self.media_report(&later);
+            go.extend(again.free.into_iter().map(|x| x.0));
+        }
+        let (n, b) = tt::delete_files(&self.dir, &go);
+        if !later.is_empty() {
+            let (undo, redo) = self.history.names(50);
+            self.broadcast(&FromEngine::History { undo, redo });
+            let m = self.project_msg();
+            self.broadcast(&m);
+        }
+        self.message(
+            &format!(
+                "Deleted {n} {} of unused takes: {} freed",
+                if n == 1 { "file" } else { "files" },
+                tt::size_text(b)
+            ),
+            false,
+        );
     }
 
     fn save(&mut self) {
