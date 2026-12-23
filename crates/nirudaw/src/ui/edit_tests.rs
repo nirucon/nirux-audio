@@ -274,6 +274,7 @@ pub(crate) fn demo(dir: &Path) -> Fx {
             gain_db: -3.0,
             fade_curve: 0,
             looped: None,
+            ext: Default::default(),
         },
     }));
     p.tracks = vec![Arc::new(d), Arc::new(m), Arc::new(b), Arc::new(a)];

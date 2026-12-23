@@ -31,10 +31,30 @@ pub enum ClipFx {
     Stretch {
         factor: f32,
     },
-    /// Semitones up (+) or down (-), the length kept.
+    /// Semitones up (+) or down (-), the length kept (fractions are
+    /// cents: 2.3 is two semitones and 30 cents).
     Transpose {
         semitones: f32,
     },
+    /// STRETCH TO TEMPO: audio played at `from_bpm` laid onto the
+    /// project's tempo map (the pitch kept). Rendered with the map
+    /// (`stretch_map`); `process` alone stretches by `ratio`.
+    Tempo {
+        from_bpm: f32,
+        ratio: f32,
+    },
+}
+
+/// A pitch in semitones as the menus and take names write it: "+2",
+/// "-1 30C" (cents rounded).
+pub fn pitch_label(semitones: f32) -> String {
+    let c = (semitones * 100.0).round() as i32;
+    let (st, cents) = (c / 100, c % 100);
+    match (st, cents) {
+        (s, 0) => format!("{s:+}"),
+        (0, c) => format!("{c:+}C"),
+        (s, c) => format!("{s:+} {}C", c.abs()),
+    }
 }
 
 impl ClipFx {
@@ -42,6 +62,7 @@ impl ClipFx {
     pub fn length_factor(&self) -> f64 {
         match self {
             ClipFx::Reverse | ClipFx::Transpose { .. } => 1.0,
+            ClipFx::Tempo { ratio, .. } => ratio.clamp(0.25, 4.0) as f64,
             ClipFx::HalfSpeed => 2.0,
             ClipFx::Stretch { factor } => factor.clamp(STRETCH_MIN, STRETCH_MAX) as f64,
         }
@@ -53,7 +74,8 @@ impl ClipFx {
             ClipFx::Reverse => "REV".into(),
             ClipFx::HalfSpeed => "HALF".into(),
             ClipFx::Stretch { factor } => format!("X{:.0}", factor.clamp(STRETCH_MIN, STRETCH_MAX)),
-            ClipFx::Transpose { semitones } => format!("{:+.0} ST", semitones.round()),
+            ClipFx::Transpose { semitones } => format!("{} ST", pitch_label(*semitones)),
+            ClipFx::Tempo { from_bpm, .. } => format!("{:.0} BPM", from_bpm),
         }
     }
 
@@ -64,7 +86,14 @@ impl ClipFx {
             ClipFx::Stretch { factor } => {
                 format!("Stretch x{:.0}", factor.clamp(STRETCH_MIN, STRETCH_MAX))
             }
-            ClipFx::Transpose { semitones } => format!("Transpose {:+.0}", semitones.round()),
+            ClipFx::Transpose { semitones } => {
+                if (semitones - semitones.round()).abs() < 0.005 {
+                    format!("Transpose {:+.0}", semitones.round())
+                } else {
+                    format!("Pitch {}", pitch_label(*semitones))
+                }
+            }
+            ClipFx::Tempo { from_bpm, .. } => format!("Stretch from {from_bpm:.1} BPM"),
         }
     }
 
@@ -122,6 +151,19 @@ pub fn process(
             rate,
             progress,
         ),
+        ClipFx::Tempo { ratio, .. } => {
+            let r = ratio.clamp(0.25, 4.0) as f64;
+            let n = chans.len().max(1) as f32;
+            let out_len = (len as f64 * r).round() as usize;
+            chans
+                .iter()
+                .enumerate()
+                .map(|(i, c)| {
+                    let mut sub = |f: f32| progress((i as f32 + f) / n);
+                    vocoder_map(c, out_len, &|o| o / r, &mut sub)
+                })
+                .collect()
+        }
         ClipFx::Transpose { semitones } => {
             let p = 2f64.powf(semitones.clamp(-24.0, 24.0) as f64 / 12.0);
             let n = chans.len().max(1) as f32;
@@ -300,11 +342,49 @@ fn wrap(a: f64) -> f64 {
 
 /// A phase vocoder: `x` made `ratio` times as long at the same pitch.
 fn vocoder(x: &[f32], ratio: f64, progress: &mut dyn FnMut(f32)) -> Vec<f32> {
+    let out_len = (x.len() as f64 * ratio).ceil() as usize;
+    vocoder_map(x, out_len, &|o| o / ratio, progress)
+}
+
+/// STRETCH TO TEMPO over channels: output sample `o` plays input sample
+/// `map(o)` (a rising map; a tempo map makes it bend), `out_len` long.
+pub fn stretch_map(
+    chans: &[Vec<f32>],
+    out_len: usize,
+    map: &dyn Fn(f64) -> f64,
+    progress: &mut dyn FnMut(f32),
+) -> Vec<Vec<f32>> {
+    let n = chans.len().max(1) as f32;
+    let mut out: Vec<Vec<f32>> = chans
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let mut sub = |f: f32| progress((i as f32 + f) / n);
+            vocoder_map(c, out_len, map, &mut sub)
+        })
+        .collect();
+    for c in out.iter_mut() {
+        for s in c.iter_mut() {
+            if !s.is_finite() {
+                *s = 0.0;
+            }
+        }
+    }
+    out
+}
+
+/// The phase vocoder with a time map (identity phase locking: the bins
+/// round a spectral peak keep their phase relation to it, so voices and
+/// chords stay clear instead of phasey).
+fn vocoder_map(
+    x: &[f32],
+    out_len: usize,
+    map: &dyn Fn(f64) -> f64,
+    progress: &mut dyn FnMut(f32),
+) -> Vec<f32> {
     let win = 4096usize;
     let hs = win / 4;
-    let ha = hs as f64 / ratio;
     let len = x.len();
-    let out_len = (len as f64 * ratio).ceil() as usize;
     let w = hann(win);
     let fft = Fft::new(win);
     let mut out = vec![0.0f32; out_len + win];
@@ -314,8 +394,11 @@ fn vocoder(x: &[f32], ratio: f64, progress: &mut dyn FnMut(f32)) -> Vec<f32> {
     let mut acc = vec![0.0f64; half + 1];
     let frames = out_len.div_ceil(hs) + 1;
     let mut last_pos: Option<i64> = None;
+    let mut mag = vec![0.0f64; half + 1];
+    let mut phs = vec![0.0f64; half + 1];
+    let mut peak_of = vec![0usize; half + 1];
     for j in 0..frames {
-        let pos = (j as f64 * ha).round() as i64 - (win / 2) as i64 + hs as i64;
+        let pos = map((j * hs) as f64).round() as i64 - (win / 2) as i64 + hs as i64;
         for (k, b) in buf.iter_mut().enumerate() {
             let i = pos + k as i64;
             let s = if i >= 0 && (i as usize) < len {
@@ -329,18 +412,55 @@ fn vocoder(x: &[f32], ratio: f64, progress: &mut dyn FnMut(f32)) -> Vec<f32> {
         let step = last_pos.map(|l| (pos - l) as f64);
         for k in 0..=half {
             let (re, im) = (buf[k].re as f64, buf[k].im as f64);
-            let mag = (re * re + im * im).sqrt();
-            let ph = im.atan2(re);
+            mag[k] = (re * re + im * im).sqrt();
+            phs[k] = im.atan2(re);
+        }
+        // Peaks and the peak each bin belongs to (nearest).
+        let mut k = 0;
+        let mut peaks: Vec<usize> = Vec::new();
+        while k <= half {
+            let l = if k > 0 { mag[k - 1] } else { -1.0 };
+            let r = if k < half { mag[k + 1] } else { -1.0 };
+            if mag[k] > l && mag[k] >= r {
+                peaks.push(k);
+            }
+            k += 1;
+        }
+        if peaks.is_empty() {
+            peaks.push(0);
+        }
+        let mut pi = 0;
+        for (k, p) in peak_of.iter_mut().enumerate() {
+            while pi + 1 < peaks.len()
+                && (peaks[pi + 1] as i64 - k as i64).abs() < (peaks[pi] as i64 - k as i64).abs()
+            {
+                pi += 1;
+            }
+            *p = peaks[pi];
+        }
+        for &k in &peaks {
             let omega = std::f64::consts::TAU * k as f64 / win as f64;
             match step {
                 Some(st) if st > 0.0 => {
-                    let d = wrap(ph - prev[k] - omega * st);
+                    let d = wrap(phs[k] - prev[k] - omega * st);
                     let freq = omega + d / st;
                     acc[k] = wrap(acc[k] + freq * hs as f64);
                 }
-                _ => acc[k] = ph,
+                _ => acc[k] = phs[k],
             }
-            prev[k] = ph;
+        }
+        for k in 0..=half {
+            let p = peak_of[k];
+            if p != k {
+                acc[k] = acc[p] + (phs[k] - phs[p]);
+            }
+            if step.is_none() {
+                acc[k] = phs[k];
+            }
+        }
+        prev.copy_from_slice(&phs);
+        for k in 0..=half {
+            let mag = mag[k];
             let v = Complex::new((mag * acc[k].cos()) as f32, (mag * acc[k].sin()) as f32);
             buf[k] = v;
             if k > 0 && k < half {
@@ -369,10 +489,15 @@ fn vocoder(x: &[f32], ratio: f64, progress: &mut dyn FnMut(f32)) -> Vec<f32> {
 /// and its length. Stretch and half speed spread the notes out; transpose
 /// moves keys (and keeps them in 0..127).
 pub fn midi(fx: ClipFx, take: &MidiTake, len: f64) -> (MidiTake, f64) {
+    if matches!(fx, ClipFx::Tempo { .. }) {
+        // MIDI is in beats: it follows the tempo already.
+        return (take.clone(), len);
+    }
     let f = fx.length_factor();
     let new_len = len * f;
     let mut t = take.clone();
     match fx {
+        ClipFx::Tempo { .. } => {}
         ClipFx::Reverse => {
             for n in t.notes.iter_mut() {
                 n.0 = (len - (n.0 + n.1)).max(0.0);

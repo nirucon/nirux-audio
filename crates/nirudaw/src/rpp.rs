@@ -716,6 +716,7 @@ mod tests {
                         gain_db: -6.0,
                         fade_curve: 0,
                         looped: None,
+                        ext: Default::default(),
                     },
                 },
             },

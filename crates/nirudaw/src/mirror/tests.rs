@@ -61,6 +61,7 @@ pub(crate) fn project_with(file: &str) -> Project {
                     gain_db: 0.0,
                     fade_curve: 0,
                     looped: None,
+                    ext: Default::default(),
                 },
             },
         },

@@ -4,6 +4,7 @@
 pub mod app;
 pub mod checklist;
 pub mod clipmenu;
+pub mod cliptools;
 pub mod config;
 pub mod conn;
 pub mod console;
@@ -11,6 +12,7 @@ mod drum;
 pub mod edit;
 mod edit_audio;
 mod edit_draw;
+mod edit_env;
 #[cfg(test)]
 mod edit_tests;
 #[doc(hidden)]

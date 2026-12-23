@@ -449,6 +449,14 @@ pub enum ToEngine {
         clip: u32,
         fx: crate::clipfx::ClipFx,
     },
+    /// MAKE AN INSTRUMENT: frames `from..to` of clip `clip` (to 0: the
+    /// whole clip) become a NIRUSAMPLE track with its root key found and
+    /// a click-free loop (worker thread; one undo step).
+    MakeInstrument {
+        clip: u32,
+        from: u64,
+        to: u64,
+    },
     /// Nudge the parameters of plugin slot `slot` a little (`amount`
     /// 0..1, `seed` picks the direction): one undo step.
     VaryPreset {

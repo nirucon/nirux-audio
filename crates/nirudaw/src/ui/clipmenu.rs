@@ -132,6 +132,10 @@ pub enum ClipAct {
     TrackColor,
     Edit,
     ShowFile,
+    /// A PROCESS row (`cliptools`).
+    Tool(super::cliptools::ToolAct),
+    /// A PROCESS tool on the selection only.
+    ToolRange(Sel, super::cliptools::Tool),
 }
 
 /// What the view does itself after a pick.
@@ -267,8 +271,21 @@ pub fn rows_at(clip: &Clip, ctx: &Ctx, here: Option<f64>, sel: Option<Sel>) -> V
         ),
         Row::item("REVERSE", ClipAct::RangeFx(s, RangeFx::Reverse)),
         Row::item("LOOP SELECTION", ClipAct::RangeLoop(s)),
-        Row::Sep,
     ];
+    // The PROCESS tools that work on a part of a clip.
+    use super::cliptools::Tool;
+    let tools: Vec<Row<ClipAct>> = [
+        Tool::Strip,
+        Tool::Slice,
+        Tool::Breaths,
+        Tool::Ride,
+        Tool::Instrument,
+    ]
+    .into_iter()
+    .map(|t| Row::item(format!("{}...", t.name()), ClipAct::ToolRange(s, t)))
+    .collect();
+    r.push(Row::sub("PROCESS SELECTION", tools));
+    r.push(Row::Sep);
     r.push(Row::sub("CLIP", v));
     r
 }
@@ -366,6 +383,10 @@ fn clip_rows(clip: &Clip, ctx: &Ctx, here: Option<f64>) -> Vec<Row<ClipAct>> {
             .map(|fx| Row::item(fx.name().to_uppercase(), ClipAct::Fx(fx)))
             .collect(),
     ));
+    let tools = super::cliptools::rows(clip, ctx, ClipAct::Tool);
+    if !tools.is_empty() {
+        v.push(Row::sub("PROCESS", tools));
+    }
     if clip.takes() > 1 {
         let mut t: Vec<Row<ClipAct>> = (0..clip.takes())
             .map(|k| {
@@ -877,6 +898,11 @@ pub fn act(a: &ClipAct, clip: u32, ctx: &Ctx, out: &mut Vec<Action>) -> Local {
         ClipAct::Edit => {
             out.push(Action::SelectClips(vec![clip]));
             out.push(Action::EditClip(Some(clip)));
+        }
+        ClipAct::Tool(t) => super::cliptools::act(t, &ids, clip, ctx, out),
+        ClipAct::ToolRange(s, t) => {
+            super::cliptools::open(s.clip, *t, Some((s.f0, s.f1)));
+            out.push(Action::Redraw);
         }
         ClipAct::ShowFile => {
             if let Some(take) = p.find_clip(clip).and_then(|(_, c)| c.audio().cloned()) {
