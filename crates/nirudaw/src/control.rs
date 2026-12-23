@@ -8199,14 +8199,29 @@ fn render_clip_fx(
         })
         .collect();
     let base = format!("{stem}-{tag}");
+    // The name is taken with create_new, so two renders of the same file
+    // running at once (a range effect on several clips) never share it.
     let mut name = format!("{base}.wav");
     let mut k = 2;
-    while media.join(&name).exists() {
-        name = format!("{base}-{k}.wav");
-        k += 1;
+    loop {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(media.join(&name))
+        {
+            Ok(_) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && k < 10_000 => {
+                name = format!("{base}-{k}.wav");
+                k += 1;
+            }
+            Err(e) => return Err(format!("{}: {e}", media.join(&name).display())),
+        }
     }
     let refs: Vec<&[f32]> = out.iter().map(|c| c.as_slice()).collect();
-    write_wav_f32(&media.join(&name), m.rate, &refs)?;
+    if let Err(e) = write_wav_f32(&media.join(&name), m.rate, &refs) {
+        let _ = std::fs::remove_file(media.join(&name));
+        return Err(e);
+    }
     let len = out.first().map(|c| c.len()).unwrap_or(0) as u64;
     // The waveform overview, ready before the clip shows it.
     let _ = Peaks::for_file(&media.join(&name));
