@@ -1133,7 +1133,14 @@ impl EditView {
             // The label cell.
             fast_rect(c, label, pal.chassis, 1.0);
             fast_rect(c, R::new(label.x, label.y, g.r.w, 1.0), pal.edge, 1.0);
-            let name = lane_name(cc, knobs);
+            let name = if cc == crate::model::CC_POLY {
+                match crate::ui::edit::poly_focus(t, &self.sel) {
+                    Some(k) => format!("POLY AT {}", key_name(k)),
+                    None => "POLY AT (PICK A NOTE)".into(),
+                }
+            } else {
+                lane_name(cc, knobs)
+            };
             let (s, tx) = fit_text(c, Face::Sans, 9.0, 7.0, label.w - 24.0, &name);
             c.text_spaced(
                 Face::Sans,
@@ -1234,7 +1241,12 @@ impl EditView {
                 }
                 continue;
             }
-            let Some(l) = t.lane(cc) else {
+            let l = if cc == crate::model::CC_POLY {
+                crate::ui::edit::poly_focus(t, &self.sel).and_then(|k| t.poly_lane(k))
+            } else {
+                t.lane(cc)
+            };
+            let Some(l) = l else {
                 continue;
             };
             if l.points.is_empty() {

@@ -162,7 +162,7 @@ pub fn comp_midi(c: &Clip) -> Option<MidiTake> {
             }
             pts.extend(l.points.iter().filter(|p| p.0 > a && p.0 < b).copied());
             if !pts.is_empty() {
-                out.lane_mut(l.cc).points.extend(pts);
+                out.lane_like_mut(l).points.extend(pts);
             }
         }
     }
@@ -303,6 +303,7 @@ mod tests {
                 .collect(),
             cc: vec![CcLane {
                 cc: 1,
+                key: None,
                 points: vec![(0.0, k as f32 / 10.0)],
             }],
         };

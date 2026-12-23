@@ -151,6 +151,7 @@ mod tests {
         // held value with repeats, then a jump.
         let mut lane = CcLane {
             cc: 1,
+            key: None,
             points: Vec::new(),
         };
         for k in 0..400 {

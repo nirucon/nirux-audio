@@ -358,12 +358,39 @@ pub fn take_events(take: &MidiTake, len: f64, at: f64, ev: &mut Vec<(f64, u8, [u
         }
     }
     for lane in &take.cc {
+        let ch = lane_channel(take, lane);
         for &(b, v) in &lane.points {
             if b > len {
                 continue;
             }
-            ev.push((at + b.max(0.0), 1, lane_message(lane.cc, v)));
+            ev.push((at + b.max(0.0), 1, lane_msg(lane, v, ch)));
         }
+    }
+}
+
+/// The channel a lane plays on: poly aftertouch on the channel of its
+/// key's notes, the rest on channel 1 (as before).
+pub fn lane_channel(take: &MidiTake, lane: &crate::model::CcLane) -> u8 {
+    match lane.key {
+        Some(k) => take
+            .notes
+            .iter()
+            .find(|n| n.2 == k)
+            .map(|n| n.ch())
+            .unwrap_or(0),
+        None => 0,
+    }
+}
+
+/// The message a lane's point sends (`ch`: `lane_channel`).
+pub fn lane_msg(lane: &crate::model::CcLane, v: f32, ch: u8) -> [u8; 3] {
+    match lane.key {
+        Some(k) => [
+            0xa0 | (ch & 15),
+            k & 127,
+            (v.clamp(0.0, 1.0) * 127.0).round() as u8,
+        ],
+        None => lane_message(lane.cc, v),
     }
 }
 
@@ -605,14 +632,17 @@ mod tests {
                     cc: vec![
                         CcLane {
                             cc: 1,
+                            key: None,
                             points: vec![(0.0, 0.0), (1.5, 1.0)],
                         },
                         CcLane {
                             cc: CC_PITCHBEND,
+                            key: None,
                             points: vec![(2.0, -1.0), (3.0, 0.0)],
                         },
                         CcLane {
                             cc: CC_PROGRAM,
+                            key: None,
                             points: vec![(0.0, 5.0 / 127.0)],
                         },
                     ],
@@ -673,6 +703,32 @@ mod tests {
         let pc = take.lane(CC_PROGRAM).unwrap();
         assert_eq!(pc.points, vec![(0.0, 5.0 / 127.0)]);
         assert!((play[0].end - 12.0).abs() < 1e-9);
+    }
+
+    /// Poly aftertouch (1.4.1) goes out as A0 messages on its key's
+    /// channel and comes back as the key's lane.
+    #[test]
+    fn poly_aftertouch_writes_and_reads() {
+        let mut c = clip(0.0, vec![Note(0.0, 2.0, 62, 90, 3)], 4.0);
+        if let ClipData::Midi { takes, .. } = &mut c.data {
+            takes[0].poly_lane_mut(62).points = vec![(0.5, 0.25), (1.0, 1.0)];
+        }
+        let mut p = Project::new("Poly");
+        let mut t = Track::new(1, "KEYS", TrackKind::Instrument);
+        t.clips.push(Arc::new(c.clone()));
+        p.tracks.push(Arc::new(t));
+        let smf = read(&write_clips(&p, &[7]).unwrap()).unwrap();
+        let ev = &smf.playing()[0].events;
+        assert!(ev.iter().any(|e| e.1 == [0xa3, 62, 127]), "{ev:?}");
+        let take = crate::control::midi_take(ev, 4.0);
+        let l = take.poly_lane(62).expect("poly lane");
+        assert_eq!(l.points.len(), 2);
+        assert!((l.points[0].1 - 32.0 / 127.0).abs() < 1e-6);
+        // And the engine plays them.
+        let tm = crate::tempo::TempoMap::new(&p.time, 48000);
+        let (mut out, mut gated) = (Vec::new(), Vec::new());
+        crate::engine::program::clip_midi(&c, &tm, &mut out, &mut gated);
+        assert!(out.iter().any(|e| e.1 == [0xa3, 62, 127]), "{out:?}");
     }
 
     #[test]

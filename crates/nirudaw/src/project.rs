@@ -622,6 +622,7 @@ fn ensamverk(p: &mut Project) {
     // The drone breathes: the mod wheel opens and closes it slowly.
     let wheel = CcLane {
         cc: 1,
+        key: None,
         points: (0..=512)
             .map(|i| {
                 let b = i as f64 * 0.25;

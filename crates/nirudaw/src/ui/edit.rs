@@ -151,6 +151,7 @@ pub fn lane_name(cc: u8, knobs: &[niruaudio::hw::HwKnob]) -> String {
         1 => "MOD WHEEL".into(),
         CC_PITCHBEND => "PITCH BEND".into(),
         CC_PRESSURE => "PRESSURE".into(),
+        crate::model::CC_POLY => "POLY AT".into(),
         crate::model::CC_PROGRAM => "PROGRAM".into(),
         70..=77 => {
             let i = (cc - 70) as usize;
@@ -2293,16 +2294,16 @@ impl EditView {
                 }
             }
             self.last_vel = vel(v);
-        } else if erase {
-            midiedit::cc_erase(t, cc, lo.0, hi.0);
-        } else if line || (hi.0 - lo.0) > step {
-            midiedit::cc_line(t, cc, lo, hi, step);
+        } else if cc == crate::model::CC_POLY {
+            // Poly aftertouch: the lane of the chosen note's key.
+            let Some(k) = poly_focus(t, &sel) else {
+                return;
+            };
+            t.with_poly(k, |t| {
+                lane_write(t, cc, (lo, hi), (b, v), step, (line, erase))
+            });
         } else {
-            // One point (a click, or a slow drag).
-            let l = t.lane_mut(cc);
-            l.points.retain(|p| (p.0 - b).abs() > step * 0.5);
-            l.points.push((b, v));
-            l.points.sort_by(|a, b| a.0.total_cmp(&b.0));
+            lane_write(t, cc, (lo, hi), (b, v), step, (line, erase));
         }
         *last = (b, v);
         self.preview = Some(c);
@@ -3046,6 +3047,45 @@ pub(super) fn add_notes(t: &mut MidiTake, notes: &[Note]) -> Vec<usize> {
 
 /// The value at height `y` in a lane (velocity and controllers 0..1,
 /// pitch bend -1..1).
+/// A lane drawn from `lo` to `hi` (or erased; one point `p` for a
+/// click), in steps of `step` beats.
+fn lane_write(
+    t: &mut MidiTake,
+    cc: u8,
+    (lo, hi): ((f64, f32), (f64, f32)),
+    (b, v): (f64, f32),
+    step: f64,
+    (line, erase): (bool, bool),
+) {
+    if erase {
+        midiedit::cc_erase(t, cc, lo.0, hi.0);
+    } else if line || (hi.0 - lo.0) > step {
+        midiedit::cc_line(t, cc, lo, hi, step);
+    } else {
+        // One point (a click, or a slow drag).
+        let l = t.lane_mut(cc);
+        l.points.retain(|p| (p.0 - b).abs() > step * 0.5);
+        l.points.push((b, v));
+        l.points.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+}
+
+/// The key the POLY AT lane shows and draws (1.4.1): the first selected
+/// note's, else the only key with poly aftertouch.
+pub fn poly_focus(t: &MidiTake, sel: &[usize]) -> Option<u8> {
+    if let Some(n) = sel.first().and_then(|i| t.notes.get(*i)) {
+        return Some(n.2);
+    }
+    let mut keys =
+        t.cc.iter()
+            .filter(|l| l.cc == crate::model::CC_POLY)
+            .filter_map(|l| l.key);
+    match (keys.next(), keys.next()) {
+        (Some(k), None) => Some(k),
+        _ => None,
+    }
+}
+
 pub fn lane_value(cc: u8, area: R, y: f32) -> f32 {
     let (top, h) = (area.y + 4.0, (area.h - 8.0).max(1.0));
     let t = (1.0 - (y - top) / h).clamp(0.0, 1.0);

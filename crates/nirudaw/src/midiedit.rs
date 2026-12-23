@@ -354,7 +354,7 @@ pub fn cc_erase(t: &mut MidiTake, cc: u8, start: f64, end: f64) {
     } else {
         (end, start)
     };
-    for l in t.cc.iter_mut().filter(|l| l.cc == cc) {
+    for l in t.cc.iter_mut().filter(|l| l.cc == cc && l.key.is_none()) {
         l.points.retain(|p| p.0 < s - EPS || p.0 > e + EPS);
     }
     t.cc.retain(|l| !l.points.is_empty());
@@ -805,6 +805,7 @@ mod tests {
         let mut t = take(&[]);
         t.cc.push(CcLane {
             cc: 74,
+            key: None,
             points: vec![(0.0, 0.1), (1.0, 0.2), (3.0, 0.3), (5.0, 0.4)],
         });
         cc_line(&mut t, 74, (4.0, 1.0), (2.0, 0.0), 0.5);
@@ -910,6 +911,7 @@ mod tests {
         ]);
         t.cc.push(crate::model::CcLane {
             cc: 1,
+            key: None,
             points: vec![(1.0, 0.5), (5.0, 1.0)],
         });
         insert_time(&mut t, &[], 4.0, 4.0);

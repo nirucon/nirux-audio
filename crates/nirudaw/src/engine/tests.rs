@@ -1207,6 +1207,7 @@ fn playing_from_the_middle_of_a_long_note_sounds_at_once() {
                 notes: vec![Note(0.0, 64.0, 57, 100, 0)],
                 cc: vec![CcLane {
                     cc: 1,
+                    key: None,
                     points: vec![(0.0, 0.5)],
                 }],
             }],

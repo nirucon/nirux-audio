@@ -439,6 +439,10 @@ pub fn midi_take(events: &[(f64, [u8; 3])], len: f64) -> MidiTake {
                     .points
                     .push((b, v as f32 / 8192.0));
             }
+            0xA0 => take
+                .poly_lane_mut(d[1])
+                .points
+                .push((b, d[2] as f32 / 127.0)),
             0xD0 => take
                 .lane_mut(CC_PRESSURE)
                 .points

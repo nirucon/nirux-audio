@@ -943,7 +943,7 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
                         take.notes
                             .extend(m.notes.iter().map(|n| Note(n.0 + off, n.1, n.2, n.3, n.4)));
                         for l in &m.cc {
-                            let dst = take.lane_mut(l.cc);
+                            let dst = take.lane_like_mut(l);
                             dst.points
                                 .extend(l.points.iter().map(|&(b, v)| (b + off, v)));
                         }
@@ -1998,6 +1998,7 @@ mod tests {
         );
         c.midi_mut().unwrap().cc.push(CcLane {
             cc: 1,
+            key: None,
             points: vec![(0.0, 0.1), (3.0, 0.5), (6.0, 0.9)],
         });
         let (l, r) = split_clip(&c, 5.0, 99, &tm);

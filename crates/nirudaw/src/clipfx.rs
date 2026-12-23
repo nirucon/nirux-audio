@@ -522,6 +522,12 @@ pub fn midi(fx: ClipFx, take: &MidiTake, len: f64) -> (MidiTake, f64) {
             for n in t.notes.iter_mut() {
                 n.2 = (n.2 as i32 + s).clamp(0, 127) as u8;
             }
+            // Poly aftertouch stays with its notes.
+            for l in t.cc.iter_mut() {
+                if let Some(k) = l.key.as_mut() {
+                    *k = (*k as i32 + s).clamp(0, 127) as u8;
+                }
+            }
         }
     }
     t.sort();
