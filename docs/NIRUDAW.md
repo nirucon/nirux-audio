@@ -1979,13 +1979,9 @@ Settings and on the `?` card.
 `nirudaw --help` lists the commands that work without a window:
 `nirudaw new NAME --template ensamverk`, `nirudaw render DIR OUT.wav`,
 `nirudaw export DIR --stems --flac --normalize -14` (or `--mp3`, `--mp3-v0`, `--artist NAME`; `--album [--gap SECS]` writes one file per song; `--midi` writes the project's MIDI as a `.mid`), `nirudaw rpp DIR`,
-<<<<<<< HEAD
 `nirudaw info DIR`, `nirudaw disk DIR`, `nirudaw collect DIR`,
-`nirudaw archive DIR [OUT]`, `nirudaw devices`, and `nirudaw ctl ...`, which talks
-=======
-`nirudaw info DIR`, `nirudaw devices`, `nirudaw loopback-test --out N --in N`
+`nirudaw archive DIR [OUT]`, `nirudaw devices`, `nirudaw loopback-test --out N --in N`
 (the cable test, see [Loopback test](#loopback-test-check-the-interface-with-a-cable)), and `nirudaw ctl ...`, which talks
->>>>>>> w150-loop
 to a running engine (`ctl play`, `ctl stop`, `ctl save`, `ctl status`).
 
 Settings live in `~/.config/nirudaw/` (`devices.json` for the device
