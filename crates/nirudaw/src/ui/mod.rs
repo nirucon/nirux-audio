@@ -26,6 +26,7 @@ pub mod record;
 pub mod samples;
 pub mod seg;
 pub mod shapes;
+pub mod songs_lane;
 pub mod trackmenu;
 pub mod view;
 pub mod widgets;

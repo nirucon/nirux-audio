@@ -497,6 +497,29 @@ part is named one up ("VERSE" becomes "VERSE 2") and brings its clips,
 automation, markers and tempo changes into new bars; what was after it
 moves on.
 
+### Songs: a whole tape reel in one project
+
+One project can hold several songs side by side, like a reel of tape: an
+EP, a live set or a night's jam. They share the tracks, the plugins and
+the mixer; each song is a stretch of the timeline with its own name, key,
+tempo and meter. The **SONGS** row sits between the ruler and the parts.
+
+| Click | What |
+| --- | --- |
+| double-click an empty stretch | a new song there: over the run of parts under the mouse, else 8 bars |
+| right-click an empty stretch | a song from the loop, from the parts not yet in a song, 8 bars here, EXPORT ALBUM |
+| drag a song, its start or its end | move it or its ends (whole bars; Alt free); songs never overlap |
+| double-click a song | rename it |
+| right-click a song | go there, loop it, rename, TEMPO, METER, KEY, colour, EXPORT ALBUM, delete it (keep or delete its bars) |
+| `Ctrl` + right-click a song | its colour |
+
+A song's **TEMPO** and **METER** are a tempo or meter change at its start
+in the project's tempo map, with a change back where it ends, so the songs
+after it keep theirs. Changes inside a song stay. The row shows each
+song's number, name, tempo, meter and key (KEY takes any text, a dash clears it). Inserting, deleting and copying
+bars moves the songs with everything else. Every song edit is one undo
+step.
+
 ## Mixing and automation
 
 Each track has a fader, pan, mute, solo and phase, sends to busses, and
@@ -594,7 +617,15 @@ is saved with the project and its changes are undo steps.
 
 `Ctrl+E` opens Export:
 
-- **Mix**: the whole project, or **Region**: the loop or a part.
+- **Mix**: the whole project, or **Region**: the loop, a part or a song.
+- **Album**: one file per song of the project (the SONGS row), named
+  `01 Song.wav`, `02 Next Song.wav` and so on, in a folder
+  `<Project>-album-<date>`. Each file is its song with its own ring-out:
+  the next song's clips are left out of the render, so its tail never
+  carries the next song. **GAP** adds 2 or 4 s of silence after each song
+  but the last. Loudness normalize treats each song on its own. MP3s are
+  tagged with the song as the title, the project as the album, the track
+  number ("2/9") and the artist.
 - **Stems**: one file per track and per bus, each with its own reverb and
   echo tails.
 - **Format**: WAV 24-bit, WAV 32-bit float or FLAC 24-bit for masters,
@@ -635,8 +666,9 @@ crossfade, as the part says.
 | `Enter` | go now |
 | `H` | hold on or off |
 | `R` | Live recording on or off |
-| `Shift+Right`, `Shift+PgDn` | next song of the setlist |
+| `Shift+Right`, `Shift+PgDn` | next song of the setlist (no setlist: the project's next song) |
 | `Shift+Left`, `Shift+PgUp` | previous song |
+| `Alt+1` to `Alt+9` | song 1 to 9 of this project (instant) |
 | `S` | the setlist |
 | `V` | the big stage view |
 | `G` | a good-moment marker |
@@ -671,6 +703,17 @@ and goes on in a new take of the next one.
 At the top of the stage a band shows the song, its number and the next
 song (a click on the next song goes there, a click on the rest opens the
 setlist).
+
+**Songs inside a project.** A project with songs in its SONGS row shows
+the song under the play position in the band (SONG 2 OF 5) and the next
+one. `Shift+Right`/`Shift+Left` and `Alt+1` to `Alt+9` jump between them
+at once: it is the same project, so nothing loads. In the setlist, ADD ITS
+SONGS puts each song of the open project in as its own entry ("SONG ·
+PROJECT"): going to an entry in the project that is open jumps there at
+once, and an entry in another project opens that project (made ready like
+any song) and starts at the song. The songs are kept by name in
+`setlist.json` (`picks`), so an older NIRUDAW reads the file as whole
+projects.
 
 ### Show mode
 
@@ -976,7 +1019,7 @@ The defaults:
 
 `nirudaw --help` lists the commands that work without a window:
 `nirudaw new NAME --template ensamverk`, `nirudaw render DIR OUT.wav`,
-`nirudaw export DIR --stems --flac --normalize -14` (or `--mp3`, `--mp3-v0`, `--artist NAME`), `nirudaw rpp DIR`,
+`nirudaw export DIR --stems --flac --normalize -14` (or `--mp3`, `--mp3-v0`, `--artist NAME`; `--album [--gap SECS]` writes one file per song), `nirudaw rpp DIR`,
 `nirudaw info DIR`, `nirudaw devices`, and `nirudaw ctl ...`, which talks
 to a running engine (`ctl play`, `ctl stop`, `ctl save`, `ctl status`).
 

@@ -1753,6 +1753,7 @@ fn the_mix_exports_as_mp3_when_lame_is_here() {
             tail: false,
             dir: None,
             artist: Some("Ensamverk".into()),
+            gap: 0.0,
         },
     });
     let text = c.wait(90.0, |m| match m {
@@ -2752,6 +2753,109 @@ fn a_setlist_makes_the_next_song_ready_and_changes_at_once() {
     assert_eq!(e.wait_exit(10), Some(0));
 }
 
+/// Songs inside one project (a tape reel): each is a setlist entry of
+/// its own; going to one in another project opens it at the song, going
+/// to one in the open project jumps at once (no load), Alt+1-9 (Song)
+/// and Next step through them.
+#[test]
+fn songs_inside_a_project_are_setlist_entries_and_jump_at_once() {
+    let mut e = Engine::start("songs", &[("NIRUIO_TEST_INPUT", "silence")]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    let reel = song(&mut c, "REEL");
+    c.op(Op::SetSongs {
+        songs: vec![
+            Song {
+                name: "ONE".into(),
+                start: 0.0,
+                end: 16.0,
+                ..Default::default()
+            },
+            Song {
+                name: "TWO".into(),
+                start: 32.0,
+                end: 48.0,
+                ..Default::default()
+            },
+        ],
+    });
+    c.send(ToEngine::Save);
+    c.wait(10.0, |m| match m {
+        FromEngine::Message { text, .. } if text.starts_with("Saved") => Some(()),
+        _ => None,
+    });
+    c.send(ToEngine::Setlist {
+        cmd: SetlistCmd::AddSongs { dir: reel.clone() },
+    });
+    let l = setlist(&mut c, |l| l.songs.len() == 2, 5.0);
+    assert_eq!(l.songs[0].name, "ONE · REEL");
+    assert_eq!(l.songs[1].name, "TWO · REEL");
+    assert_eq!(l.current, Some(0), "the play position is in ONE");
+    let other = song(&mut c, "OTHER");
+    c.send(ToEngine::Setlist {
+        cmd: SetlistCmd::Add { dir: other.clone() },
+    });
+    let l = setlist(&mut c, |l| l.songs.len() == 3, 5.0);
+    assert_eq!(l.current, Some(2));
+    c.send(ToEngine::Live {
+        cmd: LiveCmd::Mode { on: true },
+    });
+    // From OTHER to TWO: REEL opens and starts at TWO.
+    c.send(ToEngine::Setlist {
+        cmd: SetlistCmd::Go { index: 1 },
+    });
+    let (p, dir) = c.project();
+    assert_eq!((p.name.as_str(), &dir), ("REEL", &reel));
+    assert_eq!(p.songs.len(), 2);
+    let l = setlist(&mut c, |l| l.current == Some(1), 5.0);
+    assert_eq!(l.songs.len(), 3);
+    let st = c.status();
+    assert!((st.beat - 32.0).abs() < 0.01, "at TWO: {}", st.beat);
+    // Song 1 of the open project (Alt+1 in Live): a jump, no load.
+    let t = Instant::now();
+    c.send(ToEngine::Setlist {
+        cmd: SetlistCmd::Song { index: 0 },
+    });
+    c.wait(5.0, |m| match m {
+        FromEngine::Message { text, .. } if text.starts_with("Song 1 of 2: ONE") => Some(()),
+        FromEngine::Project { .. } => panic!("a song of the open project loads nothing"),
+        _ => None,
+    });
+    assert!(
+        t.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        t.elapsed()
+    );
+    assert!(c.status().beat.abs() < 0.01);
+    setlist(&mut c, |l| l.current == Some(0), 5.0);
+    // The next entry is TWO of the same project: a jump again.
+    c.send(ToEngine::Setlist {
+        cmd: SetlistCmd::Next,
+    });
+    c.wait(5.0, |m| match m {
+        FromEngine::Message { text, .. } if text.starts_with("Song 2 of 2: TWO") => Some(()),
+        FromEngine::Project { .. } => panic!("TWO is in the open project"),
+        _ => None,
+    });
+    assert!((c.status().beat - 32.0).abs() < 0.01);
+    // Without a setlist, Next steps through the project's songs.
+    for _ in 0..3 {
+        c.send(ToEngine::Setlist {
+            cmd: SetlistCmd::Remove { index: 0 },
+        });
+    }
+    setlist(&mut c, |l| l.songs.is_empty(), 5.0);
+    c.send(ToEngine::Setlist {
+        cmd: SetlistCmd::Prev,
+    });
+    c.wait(5.0, |m| match m {
+        FromEngine::Message { text, .. } if text.starts_with("Song 1 of 2: ONE") => Some(()),
+        _ => None,
+    });
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+}
+
 /// Show mode locks what must never happen on stage by a stray key (a
 /// track deleted, undo, another project) and lets the show go on.
 #[test]
@@ -3173,6 +3277,7 @@ fn the_reference_is_heard_and_never_exported() {
             tail: false,
             dir: None,
             artist: None,
+            gap: 0.0,
         },
     });
     c.wait(60.0, |m| match m {

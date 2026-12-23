@@ -40,6 +40,9 @@ enum Field {
     Artist,
 }
 
+/// Export REGION's range index of song 0 (parts count from 0).
+const SONG_RANGE: usize = 1000;
+
 #[derive(Clone, Debug, PartialEq)]
 enum Hit {
     Close,
@@ -80,6 +83,8 @@ enum Hit {
     Format(ExportFormat),
     Norm(Option<f32>),
     Tail,
+    /// EXPORT ALBUM: the gap after each song (steps 0, 2, 4 s).
+    Gap,
     Range(Option<usize>),
     Go,
     Rpp,
@@ -141,6 +146,8 @@ enum Hit {
     SongRemove(usize),
     SongAdd(usize),
     SongAddThis,
+    /// The open project's songs, one entry each.
+    SongAddSongs,
     /// Moments: jump to GOOD marker k (in the panel's order), remove it.
     Moment(usize),
     MomentRemove(usize),
@@ -179,8 +186,12 @@ pub struct Panels {
     format: ExportFormat,
     norm: Option<f32>,
     tail: bool,
-    /// Region: None the loop, Some(i) part i.
+    /// Region: None the loop, Some(i) part i, Some(SONG_RANGE + i) song i.
     range: Option<usize>,
+    /// EXPORT ALBUM: seconds of silence after each song.
+    gap: f32,
+    /// The setlist page's ADD THIS PROJECT row (for the songs button).
+    setlist_add_y: Option<f32>,
     kind: u8,
     stereo: bool,
     /// Settings > Keys: the action waiting for its new key, and a key
@@ -395,6 +406,8 @@ impl Panels {
             norm: None,
             tail: true,
             range: None,
+            gap: 0.0,
+            setlist_add_y: None,
             kind: 0,
             stereo: false,
             capture: None,
@@ -694,7 +707,10 @@ impl Panels {
             PanelKind::Chain { track } => self.draw_chain(c, body, track, ctx),
             PanelKind::Versions => self.draw_versions(c, body, st, pal),
             PanelKind::History => self.draw_history(c, body, st, pal),
-            PanelKind::Setlist => self.draw_setlist(c, body, st, pal),
+            PanelKind::Setlist => {
+                self.draw_setlist(c, body, st, pal);
+                self.draw_setlist_songs(c, body, ctx);
+            }
             PanelKind::Moments => self.draw_moments(c, body, ctx),
         }
     }
@@ -887,6 +903,21 @@ impl Panels {
 
     /// The setlist: songs in order (NOW, READY, LOADING), their buttons,
     /// and the projects to add.
+    /// Beside ADD THIS PROJECT: its songs, one entry each (a project
+    /// with songs in its SONGS row).
+    fn draw_setlist_songs(&mut self, c: &mut Canvas, b: R, ctx: &Ctx) {
+        let n = ctx.project.songs.len();
+        if n == 0 {
+            return;
+        }
+        let Some(y) = self.setlist_add_y else {
+            return;
+        };
+        let label = format!("ADD ITS {n} SONGS");
+        let r = R::new(b.x + 160.0, y, 150.0, 24.0);
+        self.btn(c, r, ctx.pal, &label, false, Hit::SongAddSongs);
+    }
+
     fn draw_setlist(&mut self, c: &mut Canvas, b: R, st: &EngineState, pal: &Palette) {
         let sl = &st.setlist;
         let mut y = b.y;
@@ -1012,6 +1043,7 @@ impl Panels {
         y = list.bottom() + 8.0;
         let ab = R::new(b.x, y, 150.0, 24.0);
         self.btn(c, ab, pal, "ADD THIS PROJECT", false, Hit::SongAddThis);
+        self.setlist_add_y = Some(ab.y);
         y += 34.0;
         Self::section(c, b.x, y, pal, "Projects (click to add)");
         y += 14.0;
@@ -2343,6 +2375,11 @@ impl Panels {
                     self.what == ExportWhat::Stems,
                     Hit::What(ExportWhat::Stems),
                 ),
+                (
+                    "ALBUM".into(),
+                    self.what == ExportWhat::Album,
+                    Hit::What(ExportWhat::Album),
+                ),
             ],
         );
         y += 32.0;
@@ -2352,6 +2389,11 @@ impl Panels {
             ExportWhat::Stems => {
                 "stems: tracks and busses, one file each (before the master)".to_string()
             }
+            ExportWhat::Album => match ctx.project.songs.len() {
+                0 => "album: no songs yet (double-click the SONGS row in Record)".to_string(),
+                1 => "album: the 1 song as its own file".to_string(),
+                n => format!("album: {n} songs, one numbered file each"),
+            },
         };
         c.text(Face::Sans, 9.0, b.x, y, Align::Left, pal.label, 1.0, &note);
         y += 20.0;
@@ -2363,6 +2405,16 @@ impl Panels {
                     part.name.clone(),
                     self.range == Some(i),
                     Hit::Range(Some(i)),
+                ));
+            }
+            // Songs take the places the parts leave (6 at most in all).
+            let room = 6usize.saturating_sub(items.len());
+            for (i, song) in p.songs.iter().enumerate().take(room) {
+                let k = SONG_RANGE + i;
+                items.push((
+                    song.name.clone(),
+                    self.range == Some(k),
+                    Hit::Range(Some(k)),
                 ));
             }
             row(self, c, y, items);
@@ -2457,7 +2509,11 @@ impl Panels {
                 Align::Left,
                 pal.label,
                 1.0,
-                "Title: the project name. For listening; masters stay WAV or FLAC.",
+                if self.what == ExportWhat::Album {
+                    "Album: the project; titles: the songs, numbered. Masters stay WAV or FLAC."
+                } else {
+                    "Title: the project name. For listening; masters stay WAV or FLAC."
+                },
             );
             y += 20.0;
         }
@@ -2504,6 +2560,22 @@ impl Panels {
             self.tail,
             Hit::Tail,
         );
+        if self.what == ExportWhat::Album {
+            let gap = if self.gap > 0.0 {
+                format!("GAP: {:.0} S", self.gap)
+            } else {
+                "GAP: NONE".to_string()
+            };
+            let gw = (b.w - 210.0).clamp(60.0, 140.0);
+            self.btn(
+                c,
+                R::new(b.x + 210.0, y, gw, 26.0),
+                pal,
+                &gap,
+                self.gap > 0.0,
+                Hit::Gap,
+            );
+        }
         y += 44.0;
         let busy = st.progress.as_ref().is_some_and(|p| p.1 < 1.0);
         self.btn(
@@ -3814,6 +3886,12 @@ impl Panels {
                     ));
                 }
             }
+            Hit::SongAddSongs => setlist(
+                out,
+                SetlistCmd::AddSongs {
+                    dir: st.dir.clone(),
+                },
+            ),
             Hit::SongAddThis => {
                 if st.dir.as_os_str().is_empty() {
                     out.push(PanelOut::Say("no project is open".into(), true));
@@ -4111,11 +4189,23 @@ impl Panels {
             Hit::NoMp3 => out.push(PanelOut::Say(crate::mp3::MISSING_HINT.into(), true)),
             Hit::Norm(n) => self.norm = n,
             Hit::Tail => self.tail = !self.tail,
+            Hit::Gap => {
+                self.gap = match self.gap as u32 {
+                    0 => 2.0,
+                    2 => 4.0,
+                    _ => 0.0,
+                }
+            }
             Hit::Range(r) => self.range = r,
             Hit::Go => {
                 let range = match self.what {
                     ExportWhat::Region => match self.range {
                         None => Some((ctx.project.looping.start, ctx.project.looping.end)),
+                        Some(i) if i >= SONG_RANGE => ctx
+                            .project
+                            .songs
+                            .get(i - SONG_RANGE)
+                            .map(|s| (s.start, s.end)),
                         Some(i) => ctx.project.parts.get(i).map(|p| (p.start, p.end)),
                     },
                     _ => None,
@@ -4134,6 +4224,11 @@ impl Panels {
                                 .format
                                 .is_mp3()
                                 .then(|| self.artist.text().trim().to_string()),
+                            gap: if self.what == ExportWhat::Album {
+                                self.gap
+                            } else {
+                                0.0
+                            },
                         },
                     },
                 );

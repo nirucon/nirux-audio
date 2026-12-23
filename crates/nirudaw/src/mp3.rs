@@ -31,6 +31,10 @@ pub enum Mp3Mode {
 pub struct Tags {
     pub title: String,
     pub artist: String,
+    /// The album (EXPORT ALBUM: the project; empty: none).
+    pub album: String,
+    /// The track number as ID3 writes it ("3/9"; empty: none).
+    pub track: String,
 }
 
 type Gfp = *mut c_void;
@@ -159,6 +163,12 @@ pub fn id3_tag(tags: &Tags) -> Vec<u8> {
     }
     if !tags.artist.trim().is_empty() {
         frames.extend(text_frame(b"TPE1", tags.artist.trim()));
+    }
+    if !tags.album.trim().is_empty() {
+        frames.extend(text_frame(b"TALB", tags.album.trim()));
+    }
+    if !tags.track.trim().is_empty() {
+        frames.extend(text_frame(b"TRCK", tags.track.trim()));
     }
     frames.extend(text_frame(
         b"TSSE",
@@ -345,6 +355,7 @@ mod tests {
         let t = id3_tag(&Tags {
             title: "Ensamverk 01".into(),
             artist: "Ensamverk".into(),
+            ..Default::default()
         });
         assert_eq!(&t[..5], b"ID3\x03\x00");
         assert_eq!(id3_len(&t), t.len());
@@ -356,16 +367,33 @@ mod tests {
         let t = id3_tag(&Tags {
             title: "X".into(),
             artist: " ".into(),
+            ..Default::default()
         });
         assert!(!String::from_utf8_lossy(&t).contains("TPE1"));
         // Text outside Latin-1 goes as UTF-16.
         let t = id3_tag(&Tags {
             title: "Häxa ᚱ".into(),
             artist: String::new(),
+            ..Default::default()
         });
         let at = t.windows(4).position(|w| w == b"TIT2").unwrap();
         assert_eq!(t[at + 10], 1);
         assert_eq!(&t[at + 11..at + 13], &[0xFF, 0xFE]);
+    }
+
+    #[test]
+    fn an_album_tag_carries_the_album_and_track_number() {
+        let t = id3_tag(&Tags {
+            title: "Song".into(),
+            album: "Tape".into(),
+            track: "2/5".into(),
+            ..Default::default()
+        });
+        let s = String::from_utf8_lossy(&t);
+        assert!(s.contains("TALB") && s.contains("Tape"));
+        assert!(s.contains("TRCK") && s.contains("2/5"));
+        let t = id3_tag(&Tags::default());
+        assert!(!String::from_utf8_lossy(&t).contains("TALB"));
     }
 
     #[test]

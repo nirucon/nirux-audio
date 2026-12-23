@@ -20,6 +20,12 @@ use std::sync::Arc;
 pub struct Setlist {
     #[serde(default)]
     pub songs: Vec<PathBuf>,
+    /// The song inside each entry's project (`model::Song` name, by the
+    /// entry's index; empty or missing: the whole project). The same
+    /// project can be in the list once per song; going to a song of the
+    /// project that is open is instant (a jump, no load).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub picks: Vec<String>,
 }
 
 impl Setlist {
@@ -56,9 +62,64 @@ impl Setlist {
         if from >= self.songs.len() {
             return;
         }
+        self.picks.resize(self.songs.len(), String::new());
         let s = self.songs.remove(from);
+        let k = self.picks.remove(from);
         let to = to.min(self.songs.len());
         self.songs.insert(to, s);
+        self.picks.insert(to, k);
+        self.tidy();
+    }
+
+    /// The song inside entry `i`'s project (None: the whole project).
+    pub fn pick(&self, i: usize) -> Option<&str> {
+        self.picks
+            .get(i)
+            .map(|s| s.as_str())
+            .filter(|s| !s.trim().is_empty())
+    }
+
+    /// Add a project, or one song of it, at the end.
+    pub fn add(&mut self, dir: PathBuf, song: Option<String>) {
+        self.picks.resize(self.songs.len(), String::new());
+        self.songs.push(dir);
+        self.picks.push(song.unwrap_or_default());
+        self.tidy();
+    }
+
+    /// Take entry `i` out.
+    pub fn remove(&mut self, i: usize) {
+        if i < self.songs.len() {
+            self.songs.remove(i);
+            if i < self.picks.len() {
+                self.picks.remove(i);
+            }
+        }
+        self.tidy();
+    }
+
+    /// The entry of `dir` playing song `song` (by name): the entry for
+    /// that song, else the project's whole-project entry, else its first.
+    pub fn entry_of(&self, dir: &Path, song: Option<&str>) -> Option<usize> {
+        let mine = |i: &usize| self.songs[*i] == dir;
+        let all: Vec<usize> = (0..self.songs.len()).filter(mine).collect();
+        let by_song = song.and_then(|n| {
+            all.iter()
+                .copied()
+                .find(|&i| self.pick(i).is_some_and(|p| p.eq_ignore_ascii_case(n)))
+        });
+        by_song
+            .or_else(|| all.iter().copied().find(|&i| self.pick(i).is_none()))
+            .or_else(|| all.first().copied())
+    }
+
+    /// Picks line up with the entries; none at all when no entry has one
+    /// (so an old setlist file stays as it was).
+    fn tidy(&mut self) {
+        self.picks.resize(self.songs.len(), String::new());
+        if self.picks.iter().all(|p| p.trim().is_empty()) {
+            self.picks.clear();
+        }
     }
 }
 
@@ -212,6 +273,7 @@ mod tests {
     fn songs_move_and_are_found() {
         let mut s = Setlist {
             songs: vec!["/a".into(), "/b".into(), "/c".into()],
+            ..Default::default()
         };
         s.move_song(0, 2);
         assert_eq!(s.songs, vec![PathBuf::from("/b"), "/c".into(), "/a".into()]);
@@ -225,12 +287,39 @@ mod tests {
     fn a_setlist_file_round_trips() {
         let s = Setlist {
             songs: vec!["/x/NIGHT DRIVE".into()],
+            ..Default::default()
         };
         let t = serde_json::to_string(&s).unwrap();
+        assert!(!t.contains("picks"), "an old file stays as it was: {t}");
         assert_eq!(serde_json::from_str::<Setlist>(&t).unwrap(), s);
         assert_eq!(
             serde_json::from_str::<Setlist>("{}").unwrap(),
             Setlist::default()
         );
+    }
+
+    #[test]
+    fn songs_inside_a_project_are_entries_of_their_own() {
+        let mut s = Setlist::default();
+        s.add("/tape".into(), Some("NIGHT DRIVE".into()));
+        s.add("/other".into(), None);
+        s.add("/tape".into(), Some("Ember".into()));
+        assert_eq!(s.pick(0), Some("NIGHT DRIVE"));
+        assert_eq!(s.pick(1), None);
+        assert_eq!(s.entry_of(Path::new("/tape"), Some("ember")), Some(2));
+        assert_eq!(s.entry_of(Path::new("/tape"), None), Some(0));
+        assert_eq!(s.entry_of(Path::new("/other"), Some("x")), Some(1));
+        s.move_song(2, 0);
+        assert_eq!(s.pick(0), Some("Ember"));
+        assert_eq!(s.pick(1), Some("NIGHT DRIVE"));
+        let t = serde_json::to_string(&s).unwrap();
+        let back: Setlist = serde_json::from_str(&t).unwrap();
+        assert_eq!(back, s);
+        // An old file (no picks) reads as whole projects.
+        let old: Setlist = serde_json::from_str(r#"{"songs":["/a","/b"]}"#).unwrap();
+        assert_eq!(old.pick(1), None);
+        s.remove(0);
+        s.remove(0);
+        assert!(s.picks.is_empty(), "no picks left: none written");
     }
 }
