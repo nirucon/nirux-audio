@@ -229,6 +229,7 @@ impl EditView {
         } else {
             self.draw_keys(c, ctx);
             self.draw_roll(c, ctx, &clip);
+            self.draw_chord_tag(c, ctx);
             self.draw_gen_range(c, ctx, &clip);
             self.draw_lanes(c, ctx, &clip);
         }
@@ -236,6 +237,9 @@ impl EditView {
 
     fn hw_text(&self, hw: Hw, ctx: &Ctx, clip: &Clip) -> (String, bool) {
         let ui = ctx.ui;
+        if let Some(t) = self.tools_text(hw, ctx) {
+            return t;
+        }
         match hw {
             Hw::TakePrev | Hw::TakeNext => (String::new(), false),
             Hw::Root => (
@@ -270,7 +274,10 @@ impl EditView {
             Hw::QToggle => ("QUANTIZE".into(), self.qstrip),
             Hw::AddLane => ("+ LANE".into(), false),
             Hw::QStrength => (format!("STRENGTH {:.0}%", ui.strength * 100.0), false),
-            Hw::QEnds => ("ENDS".into(), self.q_ends),
+            Hw::QEnds => (
+                self.q_mode.name().into(),
+                self.q_mode != crate::notetools::QMode::Starts,
+            ),
             Hw::QApply => ("APPLY  Q".into(), false),
             Hw::QHuman => (format!("AMOUNT {:.0}%", self.human * 100.0), false),
             Hw::HApply => ("HUMANIZE  H".into(), false),
@@ -304,6 +311,7 @@ impl EditView {
             Hw::GSeed => (format!("SEED {}", self.gen.seed), false),
             Hw::GApply => ("GENERATE  ALT+G".into(), true),
             Hw::GNew => ("NEW SEED  ALT+SHIFT+G".into(), false),
+            _ => (String::new(), false),
         }
     }
 
@@ -363,7 +371,7 @@ impl EditView {
             &t2,
             0.6,
         );
-        for q in [g.qstrip, g.gstrip].into_iter().flatten() {
+        for q in [g.qstrip, g.gstrip, g.istrip].into_iter().flatten() {
             fast_rect(c, q, pal.chassis, 1.0);
             fast_rect(c, R::new(q.x, q.bottom() - 1.0, q.w, 1.0), pal.edge, 1.0);
         }
@@ -489,6 +497,7 @@ impl EditView {
                 &over,
             );
         }
+        self.draw_inspector(c, ctx);
     }
 
     /// The range Generate writes over (Shift+drag in the ruler).
@@ -597,6 +606,10 @@ impl EditView {
     }
 
     fn draw_keys(&mut self, c: &mut Canvas, ctx: &Ctx) {
+        if !self.rows.is_empty() {
+            self.draw_scale_keys(c, ctx);
+            return;
+        }
         let g = self.geo.clone();
         let pal = ctx.pal;
         let kr = g.keys;
@@ -777,6 +790,9 @@ impl EditView {
             .mix(Rgb::BLACK, if pal.light { 0.0 } else { 0.08 });
         let (top, bottom) = (self.key_at(roll.y), self.key_at(roll.bottom() - 0.5));
         for k in bottom..=top {
+            if !self.has_row(k) {
+                continue;
+            }
             let y = self.y_of(k);
             let col = match scale {
                 Some((root, s)) => {
@@ -798,7 +814,12 @@ impl EditView {
             };
             // The row and its bottom line, opaque (no blending: this is
             // most of the view's pixels).
-            let line = if k % 12 == 0 {
+            let octave = if self.rows.is_empty() {
+                k % 12 == 0
+            } else {
+                scale.is_some_and(|s| k % 12 == s.0 % 12)
+            };
+            let line = if octave {
                 Some(col.mix(pal.edge, 0.9))
             } else if self.row_h >= 8.0 {
                 Some(col.mix(pal.inset, 0.5))
@@ -990,18 +1011,32 @@ impl EditView {
         pal: &Palette,
         label: bool,
     ) {
-        let mut col = note_color(tcol, n.3, pal);
+        let mut col = if self.vel_colors {
+            super::edit::tools::vel_color(n.3)
+        } else {
+            note_color(tcol, n.3, pal)
+        };
         if selected {
             col = col.mix(Rgb::WHITE, 0.35);
         }
         let edge = if selected { pal.text } else { border };
-        fill(c, r, roll, edge, if selected { 1.0 } else { 0.7 });
         let inner = R::new(
             r.x + 1.0,
             r.y + 1.0,
             (r.w - 2.0).max(1.0),
             (r.h - 2.0).max(1.0),
         );
+        if n.muted() {
+            // A muted note: its outline and a faint body, no name.
+            let e = if selected { pal.text } else { col };
+            fill(c, inner, roll, col, 0.18);
+            fill(c, R::new(r.x, r.y, r.w, 1.0), roll, e, 0.9);
+            fill(c, R::new(r.x, r.bottom() - 1.0, r.w, 1.0), roll, e, 0.9);
+            fill(c, R::new(r.x, r.y, 1.0, r.h), roll, e, 0.9);
+            fill(c, R::new(r.right() - 1.0, r.y, 1.0, r.h), roll, e, 0.9);
+            return;
+        }
+        fill(c, r, roll, edge, if selected { 1.0 } else { 0.7 });
         fill(c, inner, roll, col, 1.0);
         if r.h >= 7.0 {
             fill(
@@ -1031,6 +1066,20 @@ impl EditView {
                 0.95,
                 &key_name(n.2),
             );
+            // Zoomed in far enough: the velocity at the note's end.
+            if r.w >= 64.0 && r.right() - 4.0 <= roll.right() {
+                let vs = (s * 0.85).max(8.0);
+                c.text(
+                    Face::Sans,
+                    vs,
+                    r.right() - 4.0,
+                    r.y + (r.h - vs * 1.25) * 0.5,
+                    Align::Right,
+                    ink,
+                    0.7,
+                    &n.3.to_string(),
+                );
+            }
         }
     }
 

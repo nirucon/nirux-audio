@@ -2430,7 +2430,7 @@ fn shifted_letters_are_not_the_plain_keys_in_edit() {
     let d = tmpdir("shift-letters");
     let fx = demo(&d);
     let mut v = view(&fx);
-    for ch in ["h", "s", "t", "k", "j", "f"] {
+    for ch in ["h", "s", "t", "j", "f"] {
         let mut out = Vec::new();
         let k = kshift(text(&ch.to_uppercase()));
         let taken = v.key(&k, &fx.ctx(), &mut out);
@@ -2438,6 +2438,12 @@ fn shifted_letters_are_not_the_plain_keys_in_edit() {
     }
     let mut out = Vec::new();
     assert!(v.key(&kshift(text("Q")), &fx.ctx(), &mut out));
+    // 1.4: Shift+M mute, Shift+I inspector, Shift+K scale rows, Shift+V
+    // velocity colours are Edit's own.
+    for ch in ["M", "I", "K", "V"] {
+        let mut out = Vec::new();
+        assert!(v.key(&kshift(text(ch)), &fx.ctx(), &mut out), "Shift+{ch}");
+    }
     let _ = std::fs::remove_dir_all(d);
 }
 
@@ -2538,5 +2544,388 @@ fn a_right_click_opens_the_note_menu() {
     want.sort_by(f64::total_cmp);
     got.sort_by(f64::total_cmp);
     assert_eq!(got, want);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+// ------------------------------------------------------------ 1.4 tools
+
+fn menu_labels<A>(m: &super::menu::Menu<A>) -> Vec<String> {
+    use super::menu::Row;
+    m.rows
+        .iter()
+        .map(|r| match r {
+            Row::Item { label, .. } | Row::Sub { label, .. } | Row::Chips { label, .. } => {
+                label.clone()
+            }
+            _ => String::new(),
+        })
+        .collect()
+}
+
+fn item_rect(v: &EditView, hw: Hw) -> R {
+    v.geo
+        .items
+        .iter()
+        .find(|i| i.0 == hw)
+        .map(|i| i.1)
+        .unwrap_or_else(|| panic!("{hw:?} not shown"))
+}
+
+/// The inspector: a drag on VEL changes every selected velocity by the
+/// same steps (one Op), a double-click on KEY types one key for all.
+#[test]
+fn the_inspector_drags_relative_and_types_absolute_values() {
+    let d = tmpdir("inspector");
+    let mut fx = demo(&d);
+    let mut v = view(&fx);
+    // The Dm chord of bar 1.
+    let n = notes(&fx);
+    let chord: Vec<usize> = (0..n.len())
+        .filter(|&i| n[i].0 == 0.0 && [50, 53, 57].contains(&n[i].2))
+        .collect();
+    assert_eq!(chord.len(), 3);
+    v.sel = chord.clone();
+    key(&mut v, &mut fx, kshift(text("I")));
+    assert!(v.istrip);
+    assert_eq!(v.field_text(Hw::IKey, &fx.ctx()), "KEY  D3-A3");
+    let vels: Vec<u8> = v.selection().iter().map(|&i| notes(&fx)[i].3).collect();
+    let r = item_rect(&v, Hw::IVel);
+    // 20 px up: +10.
+    let out = gesture!(
+        v,
+        fx,
+        down(r.cx(), r.cy()),
+        (r.cx(), r.cy() - 20.0),
+        Mods::default()
+    );
+    assert_eq!(ops(&out).len(), 1);
+    let now: Vec<u8> = v.selection().iter().map(|&i| notes(&fx)[i].3).collect();
+    assert_eq!(now, vels.iter().map(|v| v + 10).collect::<Vec<_>>());
+    // Double-click KEY, type C5, Enter: every selected note is C5.
+    let r = item_rect(&v, Hw::IKey);
+    let mut out = Vec::new();
+    let dbl = ms(
+        MouseEv::Down {
+            button: 1,
+            double: true,
+        },
+        r.cx(),
+        r.cy(),
+    );
+    v.mouse(&dbl, VIEW, &fx.ctx(), &mut out);
+    assert!(v.ityping.is_some());
+    key(&mut v, &mut fx, text("C5"));
+    let out = key(&mut v, &mut fx, KeyEvent::key(Key::Enter));
+    assert_eq!(ops(&out).len(), 1);
+    assert!(v.selection().iter().all(|&i| notes(&fx)[i].2 == 72));
+    assert!(v.ityping.is_none());
+    // The wheel on CH: channel 2 for all; MUTE mutes them.
+    let r = item_rect(&v, Hw::ICh);
+    let mut out = Vec::new();
+    v.mouse(
+        &ms(MouseEv::Wheel { dx: 0.0, dy: 1.0 }, r.cx(), r.cy()),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
+    fx.apply(&out);
+    assert!(v.selection().iter().all(|&i| notes(&fx)[i].ch() == 1));
+    assert_eq!(v.field_text(Hw::ICh, &fx.ctx()), "CH  2");
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// Shift+M mutes the selection (and back); a muted note keeps its place.
+#[test]
+fn shift_m_mutes_notes_and_ctrl_i_inverts_the_selection() {
+    let d = tmpdir("mute-notes");
+    let mut fx = demo(&d);
+    let mut v = view(&fx);
+    v.sel = vec![0, 1];
+    let out = key(&mut v, &mut fx, kshift(text("M")));
+    assert_eq!(ops(&out).len(), 1);
+    let n = notes(&fx);
+    assert_eq!(n.iter().filter(|n| n.muted()).count(), 2);
+    let total = n.len();
+    key(&mut v, &mut fx, kctrl(text("i")));
+    assert_eq!(v.selection().len(), total - 2);
+    key(&mut v, &mut fx, kctrl(text("i")));
+    key(&mut v, &mut fx, kshift(text("M")));
+    assert!(notes(&fx).iter().all(|n| !n.muted()));
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// The scale view: only the scale's rows; a note drawn lands in the
+/// scale; the rows come back without it.
+#[test]
+fn the_scale_view_shows_only_the_scale_rows() {
+    let d = tmpdir("scale-rows");
+    let mut fx = demo(&d);
+    let mut v = view(&fx);
+    // No scale: says so, nothing changes.
+    let out = key(&mut v, &mut fx, kshift(text("K")));
+    assert!(out.iter().any(|a| matches!(a, Action::Say(_))));
+    assert!(!v.scale_view);
+    fx.ui.scale = Some((2, "Minor".into()));
+    key(&mut v, &mut fx, kshift(text("K")));
+    let mut out = Vec::new();
+    v.mouse(&ms(MouseEv::Move, 1.0, 1.0), VIEW, &fx.ctx(), &mut out);
+    assert!(v.scale_view);
+    let s = crate::scales::find("Minor").unwrap();
+    let n_scale = (0..=127u8)
+        .filter(|&k| crate::scales::contains(s, 2, k))
+        .count();
+    assert_eq!(v.rows.len(), n_scale);
+    // Every row is a key of the scale, top to bottom.
+    let roll = v.geo.roll;
+    let mut last = 128u8;
+    let mut y = roll.y + v.row_h / 2.0;
+    while y < roll.bottom() {
+        let k = v.key_at(y);
+        assert!(crate::scales::contains(s, 2, k));
+        assert!(k < last);
+        last = k;
+        y += v.row_h;
+    }
+    // A double-click draws in the scale.
+    let (x, y) = (roll.x + roll.w * 0.97, roll.cy());
+    let mut out = Vec::new();
+    v.mouse(
+        &ms(
+            MouseEv::Down {
+                button: 1,
+                double: true,
+            },
+            x,
+            y,
+        ),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
+    v.mouse(
+        &ms(MouseEv::Up { button: 1 }, x, y),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
+    fx.apply(&out);
+    assert!(notes(&fx)
+        .iter()
+        .all(|n| crate::scales::contains(s, 2, n.2) || n.0 < 31.0));
+    key(&mut v, &mut fx, kshift(text("K")));
+    let mut out = Vec::new();
+    v.mouse(&ms(MouseEv::Move, 1.0, 1.0), VIEW, &fx.ctx(), &mut out);
+    assert!(v.rows.is_empty());
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// Ctrl+drag a selected note's right edge: the selection stretches from
+/// its start (twice as long when the end goes twice as far).
+#[test]
+fn ctrl_dragging_an_edge_stretches_the_selection() {
+    let d = tmpdir("stretch");
+    let mut fx = demo(&d);
+    let mut v = view(&fx);
+    let n = notes(&fx);
+    let a = n.iter().position(|n| n.2 == 69 && n.0 == 0.0).unwrap();
+    let b = n.iter().position(|n| n.2 == 72 && n.0 == 1.0).unwrap();
+    v.sel = vec![a, b];
+    // The selection spans 0..1.5; its end edge (note b) to 3.0.
+    let c = fx.clip(MELODY);
+    let r = v.note_rect(c.start, &n[b]);
+    let to = v.x_of(3.0);
+    let out = gesture!(
+        v,
+        fx,
+        with(down(r.right() - 2.0, r.cy()), false, true, false),
+        (to - 2.0 + (r.right() - 2.0 - v.x_of(1.5)), r.cy()),
+        Mods {
+            ctrl: true,
+            ..Mods::default()
+        }
+    );
+    assert_eq!(ops(&out).len(), 1);
+    let n = notes(&fx);
+    let got: Vec<(f64, f64)> = v.selection().iter().map(|&i| (n[i].0, n[i].1)).collect();
+    assert_eq!(got, vec![(0.0, 2.0), (2.0, 1.0)]);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// A groove taken from another clip moves the notes there on Q; record
+/// quantize is a click setting.
+#[test]
+fn a_groove_from_a_clip_and_record_quantize() {
+    let d = tmpdir("groove");
+    let mut fx = demo(&d);
+    // A "played" clip on the drum track: every second eighth late.
+    let ons: Vec<Note> = (0..8)
+        .map(|i| {
+            let late = if i % 2 == 1 { 0.06 } else { 0.0 };
+            Note(
+                i as f64 * 0.5 + late,
+                0.2,
+                36,
+                if i % 2 == 1 { 70 } else { 120 },
+                9,
+            )
+        })
+        .collect();
+    let mut gc = midi_clip(77, 0.0, 4.0, "FEEL", ons, vec![]);
+    gc.start = 0.0;
+    let tid = fx.p.tracks[0].id;
+    fx.apply(&[Action::Op(Op::AddClip {
+        track: tid,
+        clip: gc,
+    })]);
+    let gid = fx.p.tracks[0]
+        .clips
+        .iter()
+        .find(|c| c.name == "FEEL")
+        .map(|c| c.id)
+        .expect("the groove clip");
+    let mut v = view(&fx);
+    fx.ui.grid = 0.5;
+    v.tool_act(
+        tools::ToolAct::Groove(Some((tid, gid))),
+        &fx.ctx(),
+        &mut Vec::new(),
+    );
+    let g = v.groove.clone().expect("a groove");
+    assert!(g.name.contains("FEEL"));
+    assert!(v.qstrip);
+    // A note on the off eighth moves 0.06 late.
+    let n = notes(&fx);
+    let i = n.iter().position(|n| n.0 == 5.5).unwrap();
+    v.sel = vec![i];
+    fx.ui.strength = 1.0;
+    key(&mut v, &mut fx, text("q"));
+    let moved = notes(&fx)[v.selection()[0]];
+    assert!((moved.0 - 5.56).abs() < 1e-6, "{}", moved.0);
+    // Record quantize: the REC Q button sets the grid on the click.
+    let mut out = Vec::new();
+    let r = item_rect(&v, Hw::QRec);
+    v.mouse(&down(r.cx(), r.cy()), VIEW, &fx.ctx(), &mut out);
+    fx.apply(&out);
+    assert_eq!(fx.p.click.rec_quantize, 0.5);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// The note menu on a note has the 1.4 groups, each with rows.
+#[test]
+fn the_note_menu_has_select_length_transform_and_view() {
+    let d = tmpdir("menu-14");
+    let mut fx = demo(&d);
+    let mut v = view(&fx);
+    let (x, y) = note_at(&v, &fx, 0);
+    let mut out = Vec::new();
+    let rd = ms(
+        MouseEv::Down {
+            button: 3,
+            double: false,
+        },
+        x,
+        y,
+    );
+    v.mouse(&rd, VIEW, &fx.ctx(), &mut out);
+    v.mouse(
+        &ms(MouseEv::Up { button: 3 }, x, y),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
+    fx.apply(&out);
+    let m = v.note_menu.as_ref().expect("menu");
+    let labels = menu_labels(m);
+    for want in ["MUTE", "SELECT", "LENGTH", "TRANSFORM", "VIEW", "VELOCITY"] {
+        assert!(labels.iter().any(|l| l == want), "{want} in {labels:?}");
+    }
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// Offscreen pictures of the 1.4 tools (`NIRUDAW_SHOTS=<dir>`).
+#[test]
+fn tool_pictures() {
+    let Some(out) = std::env::var_os("NIRUDAW_SHOTS") else {
+        return;
+    };
+    let out = PathBuf::from(out);
+    std::fs::create_dir_all(&out).unwrap();
+    let d = tmpdir("tool-shots");
+    let mut fx = demo(&d);
+    fx.ui.scale = Some((2, "Minor".into()));
+    for theme in ["niru-noir", "niru-carl-larsson"] {
+        fx.theme(theme);
+        let short = if theme == "niru-noir" {
+            "noir"
+        } else {
+            "light"
+        };
+        for (w, h) in [(1920.0, 1080.0), (1280.0, 720.0)] {
+            let r = R::new(0.0, 41.0, w, h - 65.0);
+            let mut v = EditView::new();
+            let mut o = Vec::new();
+            v.mouse(&ms(MouseEv::Move, 1.0, 1.0), r, &fx.ctx(), &mut o);
+            let n = notes(&fx);
+            v.sel = (0..n.len())
+                .filter(|&i| n[i].0 == 0.0 && n[i].2 < 60)
+                .collect();
+            v.istrip = true;
+            v.qstrip = true;
+            v.swing = 0.58;
+            v.vel_colors = true;
+            let name = |s: &str| out.join(format!("tools-{s}-{short}-{}.png", w as u32));
+            shot(&mut v, &fx, w, h, 1.0, &name("inspector"));
+            v.scale_view = true;
+            v.row_h = 18.0;
+            shot(&mut v, &fx, w, h, 1.0, &name("scale-rows"));
+            v.istrip = false;
+            v.qstrip = false;
+            v.vel_colors = false;
+            // A muted pair and the chord tag.
+            let mut c = fx.clip(MELODY);
+            if let Some(t) = c.midi_mut() {
+                for n in t.notes.iter_mut().filter(|n| n.0 >= 16.0 && n.0 < 20.0) {
+                    n.set_muted(true);
+                }
+            }
+            let mut fx2 = demo(&d);
+            fx2.pal = fx.pal;
+            fx2.ui.scale = fx.ui.scale.clone();
+            fx2.apply(&[Action::Op(Op::SetClip { clip: c })]);
+            let mut v2 = EditView::new();
+            v2.mouse(&ms(MouseEv::Move, 1.0, 1.0), r, &fx2.ctx(), &mut o);
+            let n = notes(&fx2);
+            v2.sel = (0..n.len())
+                .filter(|&i| n[i].0 == 0.0 && n[i].2 < 60)
+                .collect();
+            shot(&mut v2, &fx2, w, h, 1.0, &name("muted-chord"));
+            // The note menu with TRANSFORM open.
+            let (x, y) = {
+                let c = fx2.clip(MELODY);
+                let nn = c.midi().unwrap().notes[v2.sel[0]];
+                let rr = v2.note_rect(c.start, &nn);
+                (rr.x + 6.0, rr.cy())
+            };
+            let rd = ms(
+                MouseEv::Down {
+                    button: 3,
+                    double: false,
+                },
+                x,
+                y,
+            );
+            v2.mouse(&rd, r, &fx2.ctx(), &mut o);
+            v2.mouse(&ms(MouseEv::Up { button: 3 }, x, y), r, &fx2.ctx(), &mut o);
+            if let Some(m) = v2.note_menu.as_mut() {
+                let i = menu_labels(m)
+                    .iter()
+                    .position(|l| l == "TRANSFORM")
+                    .unwrap();
+                let rr = m.row_rect(i);
+                m.hover_at(rr.cx(), rr.cy());
+            }
+            shot(&mut v2, &fx2, w, h, 1.0, &name("menu"));
+        }
+    }
     let _ = std::fs::remove_dir_all(d);
 }

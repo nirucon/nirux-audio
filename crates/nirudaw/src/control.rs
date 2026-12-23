@@ -1862,8 +1862,12 @@ impl Engine {
             }
         }
         if !r.retake && r.started {
+            let rq = self.project.click.rec_quantize;
             for track in &r.midi_tracks {
-                if let Some(c) = midi_clip(&tm, &r, md, take_each) {
+                if let Some(mut c) = midi_clip(&tm, &r, md, take_each) {
+                    if rq > 0.0 {
+                        crate::notetools::record_quantize(&mut c, rq);
+                    }
                     ops.push(Op::AddClip {
                         track: *track,
                         clip: c,

@@ -24,7 +24,7 @@ pub const MIN_LEN: f64 = 1.0 / 256.0;
 const EPS: f64 = 1e-9;
 
 /// The selection as a flag per note.
-fn flags(t: &MidiTake, sel: &[usize]) -> Vec<bool> {
+pub(crate) fn flags(t: &MidiTake, sel: &[usize]) -> Vec<bool> {
     let mut f = vec![false; t.notes.len()];
     for &i in sel {
         if i < f.len() {
@@ -35,7 +35,7 @@ fn flags(t: &MidiTake, sel: &[usize]) -> Vec<bool> {
 }
 
 /// Sort tagged notes back into the take; the selected indices.
-fn finish(t: &mut MidiTake, mut tagged: Vec<(Note, bool)>) -> Vec<usize> {
+pub(crate) fn finish(t: &mut MidiTake, mut tagged: Vec<(Note, bool)>) -> Vec<usize> {
     tagged.sort_by(|a, b| a.0 .0.total_cmp(&b.0 .0).then(a.0 .2.cmp(&b.0 .2)));
     t.notes = tagged.iter().map(|x| x.0).collect();
     for l in &mut t.cc {
@@ -50,7 +50,7 @@ fn finish(t: &mut MidiTake, mut tagged: Vec<(Note, bool)>) -> Vec<usize> {
 }
 
 /// Change each selected note with `f` (in index order) and sort.
-fn each(t: &mut MidiTake, sel: &[usize], mut f: impl FnMut(&mut Note)) -> Vec<usize> {
+pub(crate) fn each(t: &mut MidiTake, sel: &[usize], mut f: impl FnMut(&mut Note)) -> Vec<usize> {
     let fl = flags(t, sel);
     let tagged = t
         .notes
@@ -105,10 +105,10 @@ pub fn quantize(
 }
 
 /// A small deterministic random source (splitmix64).
-struct Rng(u64);
+pub(crate) struct Rng(pub(crate) u64);
 
 impl Rng {
-    fn next(&mut self) -> u64 {
+    pub(crate) fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);

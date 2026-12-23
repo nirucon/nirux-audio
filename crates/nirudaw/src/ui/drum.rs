@@ -501,7 +501,7 @@ impl EditView {
                 if rel < -1e-9 || src.is_some_and(|s| rel >= s - 1e-9) {
                     return false;
                 }
-                let chan = t.notes.first().map(|n| n.4).unwrap_or(0);
+                let chan = t.notes.first().map(|n| n.ch()).unwrap_or(0);
                 t.notes.push(Note(rel.max(0.0), grid, row.key, vel, chan));
                 t.sort();
                 true

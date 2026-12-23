@@ -268,7 +268,7 @@ fn clip_midi(c: &Clip, tm: &TempoMap, out: &mut Vec<(i64, [u8; 3])>) {
     let end = c.start + len;
     let s = |b: f64| tm.beat_to_sample(b).round() as i64;
     for n in &take.notes {
-        if n.0 >= len || n.1 <= 0.0 {
+        if n.0 >= len || n.1 <= 0.0 || n.muted() {
             continue;
         }
         let on = c.start + n.0;
@@ -750,5 +750,39 @@ impl Resolve for Maps {
         let m = Arc::new(Media::open(&self.dir.join(file)).ok()?);
         self.media.insert(file.to_string(), m.clone());
         Some(m)
+    }
+}
+
+#[cfg(test)]
+mod note_mute_tests {
+    use super::*;
+
+    /// A muted note (1.4) is kept in the clip but never sent.
+    #[test]
+    fn a_muted_note_never_plays() {
+        let mut muted = Note(1.0, 1.0, 64, 100, 2);
+        muted.set_muted(true);
+        let c = Clip {
+            id: 1,
+            start: 0.0,
+            name: String::new(),
+            mute: false,
+            take: 0,
+            data: ClipData::Midi {
+                len: 4.0,
+                takes: vec![MidiTake {
+                    notes: vec![Note(0.0, 1.0, 60, 100, 2), muted],
+                    cc: Vec::new(),
+                }],
+                looped: None,
+            },
+            color: None,
+            comp: Vec::new(),
+        };
+        let tm = TempoMap::new(&Time::default(), 48000);
+        let mut out = Vec::new();
+        clip_midi(&c, &tm, &mut out);
+        assert_eq!(out.len(), 2);
+        assert!(out.iter().all(|e| e.1[1] == 60 && e.1[0] & 15 == 2));
     }
 }

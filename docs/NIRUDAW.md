@@ -431,7 +431,7 @@ The piano roll is made for the keyboard:
 | Arrows | move the selected notes by the grid and by semitones (Shift: by a bar, an octave) |
 | `Alt+Left` / `Alt+Right` | shorter, longer |
 | `Ctrl+Up` / `Ctrl+Down` | velocity |
-| `Q` / `Shift+Q` | quantize / the quantize strip (grid, strength, ends, humanize) |
+| `Q` / `Shift+Q` | quantize / the quantize strip (strength, what moves, swing, groove, record quantize, humanize) |
 | `H` | humanize |
 | `G` | legato |
 | `S` / `J` | split at the play position / join |
@@ -444,23 +444,68 @@ The piano roll is made for the keyboard:
 | `+` / `-` / `Shift+Z` | zoom in, out, to the selected notes (all notes with none) |
 | `A` | hear notes on or off (on at the start) |
 | `Insert` | step input on or off |
+| `Shift+M` | mute or unmute the selected notes |
+| `Shift+I` | the note inspector |
+| `Shift+K` | only the scale's rows |
+| `Shift+V` | notes coloured by velocity |
+| `Ctrl+I` | invert the selection |
 
 With the mouse: click to select (Shift adds), drag to move (Alt copies),
 drag an edge to change the length, double-click to draw or delete, drag on
 empty space to select many, right-drag over notes to erase them.
+`Ctrl`+drag a selected note's edge stretches the whole selection in time
+from its other end (drag the end twice as far: half speed). `Alt`+click
+a ghost note (GHOSTS on) edits that track's clip and keeps the zoom, so
+you can move between the parts of an arrangement without losing your
+place.
 
 **The note menu**: right click a note (it is selected, or the selection
-it is in stays) for CUT, COPY, PASTE, DUPLICATE, DELETE, SELECT SAME PITCH,
-SELECT ALL IN BAR, QUANTIZE at 25, 50, 75 or 100 %, HUMANIZE, LEGATO,
+it is in stays) for CUT, COPY, PASTE, DUPLICATE, DELETE, MUTE (a muted
+note stays where it is, drawn as an outline, and is never played or
+exported), SELECT (all in the bar, the same pitch, SOFT, MID or LOUD
+velocities, every 2nd, 3rd or 4th note or chord, everything from the
+play position on, INVERT), QUANTIZE at 25, 50, 75 or 100 %, HUMANIZE,
 TRANSPOSE -12, -1, +1, +12, SNAP TO SCALE, VELOCITY (set 32 to 127, scale
-50 to 150 %, ramp up or down over the selection in time), SPLIT AT CURSOR,
-GLUE (joins touching notes of a key), VARY (about a third of the notes
+50 to 150 %, SPREAD to compress or expand the differences around their
+average, ramp up or down over the selection in time), LENGTH (FIXED to
+the grid or a note value, LEGATO, SPLIT AT CURSOR, GLUE, FIX OVERLAPS so
+a note ends where the next one of its key starts, REMOVE DUPLICATES),
+TRANSFORM (STRUM UP or DOWN with 10 to 80 ms between the strings, the
+chord still lets go together; ARPEGGIO UP, DOWN, UP-DOWN or RANDOM in the
+grid's note value over each chord's length; REVERSE; INVERT AROUND the
+clicked key; HALF or DOUBLE SPEED; FILL TO THE CLIP END, which repeats
+the selected bars until the clip ends), VARY (about a third of the notes
 move a step or two, in the scale when one is chosen, and velocities
-change a little), GENERATE and CHORD FROM NOTE (major, minor, sus2, sus4,
-7th, maj7, min7, power, octave, or a triad of the chosen scale). Right
-click empty space for PASTE HERE (at the click), SELECT ALL, INSERT BAR
-(the notes from that bar on move a bar later and the clip grows) and
-GENERATE. Each is one undo step. The header has the key and scale (major, minor,
+change a little), GENERATE, CHORD FROM NOTE (major, minor, sus2, sus4,
+7th, maj7, min7, power, octave, or a triad of the chosen scale) and VIEW
+(the inspector, scale rows, velocity colours). Right click empty space
+for PASTE HERE (at the click), SELECT ALL, SELECT FROM HERE ON, INSERT
+BAR (the notes from that bar on move a bar later and the clip grows),
+GENERATE and VIEW. Each is one undo step.
+
+**The note inspector** (`Shift+I`, or VIEW > INSPECTOR) is a strip under
+the header for the selected notes: how many, the chord they make (like
+Am7 or C/E), and AT (bar.count.tick), LEN, KEY, VEL and CH. One value
+when all notes share it, else the range. Drag a field up or down to move
+every selected note by the same steps (Shift: finer), use the wheel for
+one step, or double-click it and type one value for all (`3.2.480`,
+`1/8` or `0.5`, `C4` or `60`, `100`, a channel 1 to 16) and press Enter.
+MUTE mutes or unmutes them. Without the inspector the chord name shows in
+the roll's corner when two or more notes are selected.
+
+**The quantize strip** (`Shift+Q`): STRENGTH; what moves (STARTS,
+STARTS+ENDS, ENDS, or LENGTHS to whole grid steps); SWING (every second
+grid step later, 54 to 75 %; 66 % is a triplet feel); GROOVE (take the
+timing and accents of another clip: a MIDI clip's notes or the hits found
+in an audio drum loop, one or two bars, on the current grid; Q then pulls
+the notes toward that feel); and REC Q, record quantize: recorded MIDI
+lands on the grid (the setting is the project's). The grid is the song's,
+so a clip that starts off the grid still lands on it.
+
+**Scale rows** (`Shift+K`): with a scale chosen the roll shows only its
+keys, one row each, named. Drawing and moving stay in the scale. **Velocity
+colours** (`Shift+V`) paints notes from blue (soft) to red (loud); zoomed
+in, a note shows its name and its velocity. The header has the key and scale (major, minor,
 the modes, harmonic minor, phrygian dominant, whole tone and more): the
 rows of the scale are shaded, and LOCK keeps drawn and moved notes in the
 scale. GHOSTS shows the other tracks' notes dimmed.

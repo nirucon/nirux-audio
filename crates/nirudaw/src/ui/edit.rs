@@ -23,6 +23,8 @@ use std::sync::Arc;
 
 #[path = "notemenu.rs"]
 pub(super) mod notemenu;
+#[path = "edit_tools.rs"]
+pub(super) mod tools;
 
 /// The velocity lane's number in `EditView::lanes` (controller lanes use
 /// the `CcLane` numbers: 0..127, 128 pitch bend, 129 pressure).
@@ -244,6 +246,19 @@ pub enum Hw {
     GSeed,
     GApply,
     GNew,
+    /// The quantize strip (1.4): swing, what moves, a groove, record
+    /// quantize.
+    QSwing,
+    QGroove,
+    QRec,
+    /// The note inspector strip (1.4) and its fields.
+    Inspect,
+    IStart,
+    ILen,
+    IKey,
+    IVel,
+    ICh,
+    IMute,
 }
 
 /// Where everything is (logical pixels), from `EditView::layout`.
@@ -256,6 +271,8 @@ pub struct Geo {
     pub header: R,
     pub qstrip: Option<R>,
     pub gstrip: Option<R>,
+    /// The note inspector strip.
+    pub istrip: Option<R>,
     pub ruler: R,
     pub keys: R,
     pub roll: R,
@@ -341,6 +358,25 @@ pub(super) enum Drag {
     GenRange {
         b0: f64,
     },
+    /// An inspector field dragged up or down: the selection changes by
+    /// steps (one undo step when let go).
+    Inspect {
+        hw: Hw,
+        y0: f32,
+        base: Clip,
+        sel: Vec<usize>,
+        fine: bool,
+    },
+    /// Ctrl+drag a selected note's edge: the selection stretches in time
+    /// from its other end.
+    Stretch {
+        x0: f32,
+        base: Clip,
+        sel: Vec<usize>,
+        right: bool,
+        /// The selection's span (clip relative).
+        span: (f64, f64),
+    },
     /// Drum mode: hits drawn (or deleted) along a row.
     Hits {
         row: usize,
@@ -403,7 +439,21 @@ pub struct EditView {
     pub(super) gen_key_set: bool,
     pub(super) gen_range: Option<(u32, f64, f64)>,
     gen_last: Option<(u32, Vec<Note>, Vec<Note>)>,
-    pub(super) q_ends: bool,
+    /// What quantize moves, the swing (0.5 straight), the groove
+    /// quantize follows instead of the grid (None: the grid).
+    pub(super) q_mode: crate::notetools::QMode,
+    pub(super) swing: f32,
+    pub(super) groove: Option<crate::notetools::Groove>,
+    /// The note inspector strip, and a field being typed in.
+    pub(super) istrip: bool,
+    pub(super) ityping: Option<(Hw, niruaudio::gui::textfield::TextEdit)>,
+    /// Only the scale's rows (empty: every key), and the setting.
+    pub(super) rows: Vec<u8>,
+    pub(super) scale_view: bool,
+    /// Notes coloured by velocity (cold soft, hot loud).
+    pub(super) vel_colors: bool,
+    /// The next clip shown keeps the zoom (Alt+click on a ghost note).
+    pub(super) keep_zoom: bool,
     /// Humanize amount 0..1 (of the grid in time, of 24 in velocity).
     pub(super) human: f32,
     pub(super) hover: Option<(f32, f32)>,
@@ -472,7 +522,15 @@ impl EditView {
             gen_key_set: false,
             gen_range: None,
             gen_last: None,
-            q_ends: false,
+            q_mode: crate::notetools::QMode::Starts,
+            swing: 0.5,
+            groove: None,
+            istrip: false,
+            ityping: None,
+            rows: Vec::new(),
+            scale_view: false,
+            vel_colors: false,
+            keep_zoom: false,
             human: 0.15,
             hover: None,
             peaks: HashMap::new(),
@@ -552,6 +610,7 @@ impl EditView {
             }
         }
         self.drum_sync(ctx);
+        self.sync_rows(ctx);
         self.geo = self.layout(r, ctx);
         if ctx.ui.edit_clip != self.fitted {
             self.fitted = ctx.ui.edit_clip;
@@ -569,7 +628,9 @@ impl EditView {
                     }
                     self.geo = self.layout(r, ctx);
                 }
-                self.fit(&c, ctx);
+                if !std::mem::take(&mut self.keep_zoom) {
+                    self.fit(&c, ctx);
+                }
             }
         }
         let n = self.take(ctx).map(|t| t.notes.len()).unwrap_or(0);
@@ -599,17 +660,17 @@ impl EditView {
                 .iter()
                 .fold((127u8, 0u8), |(a, b), n| (a.min(n.2), b.max(n.2)));
             let (lo, hi) = if lo > hi { (48, 72) } else { (lo, hi) };
-            let span = (hi - lo) as f32 + 7.0;
+            let span = (self.row_of(lo) - self.row_of(hi)).abs() + 7.0;
             self.row_h = (roll.h / span).clamp(7.0, 16.0);
-            let mid = (lo as f32 + hi as f32) / 2.0;
-            self.scroll_rows = 127.0 - mid - roll.h / self.row_h / 2.0;
+            let mid = (self.row_of(lo) + self.row_of(hi)) / 2.0;
+            self.scroll_rows = mid - roll.h / self.row_h / 2.0;
         }
         self.clamp_rows();
     }
 
     fn clamp_rows(&mut self) {
         let vis = self.geo.roll.h / self.row_h.max(1.0);
-        self.scroll_rows = self.scroll_rows.clamp(0.0, (128.0 - vis).max(0.0));
+        self.scroll_rows = self.scroll_rows.clamp(0.0, (self.n_rows() - vis).max(0.0));
         self.scroll_b = self.scroll_b.max(-1.0);
     }
 
@@ -628,6 +689,12 @@ impl EditView {
             None
         };
         let gstrip = if self.gstrip && !audio && !hits {
+            y += QSTRIP_H;
+            Some(R::new(r.x, y - QSTRIP_H, r.w, QSTRIP_H))
+        } else {
+            None
+        };
+        let istrip = if self.istrip && !audio && !hits {
             y += QSTRIP_H;
             Some(R::new(r.x, y - QSTRIP_H, r.w, QSTRIP_H))
         } else {
@@ -668,6 +735,7 @@ impl EditView {
             header,
             qstrip,
             gstrip,
+            istrip,
             ruler,
             keys,
             roll,
@@ -756,16 +824,25 @@ impl EditView {
         if let Some(q) = g.qstrip {
             let (y, bh) = (q.y + 4.0, q.h - 8.0);
             let mut x = q.x + 160.0;
+            let mut row = Vec::new();
             for (hw, w, gap) in [
-                (Hw::QStrength, 132.0, 6.0),
-                (Hw::QEnds, 56.0, 6.0),
-                (Hw::QApply, 92.0, 96.0),
-                (Hw::QHuman, 132.0, 6.0),
+                (Hw::QStrength, 124.0, 6.0),
+                (Hw::QEnds, 98.0, 6.0),
+                (Hw::QSwing, 104.0, 6.0),
+                (Hw::QGroove, 132.0, 6.0),
+                (Hw::QApply, 84.0, 24.0),
+                (Hw::QRec, 92.0, 70.0),
+                (Hw::QHuman, 118.0, 6.0),
                 (Hw::HApply, 104.0, 6.0),
             ] {
-                v.push((hw, R::new(x, y, w, bh)));
+                row.push((hw, R::new(x, y, w, bh)));
                 x += w + gap;
             }
+            fit_row(&mut row, q.x + 160.0, q.right() - 8.0);
+            v.extend(row);
+        }
+        if let Some(q) = g.istrip {
+            v.extend(self.inspector_items(q));
         }
         v
     }
@@ -780,12 +857,41 @@ impl EditView {
 
     /// The top of key `k`'s row.
     pub(super) fn y_of(&self, k: u8) -> f32 {
-        self.geo.roll.y + ((127 - k) as f32 - self.scroll_rows) * self.row_h
+        self.geo.roll.y + (self.row_of(k) - self.scroll_rows) * self.row_h
+    }
+
+    /// Key `k`'s row from the top (key 127, or the scale's highest key in
+    /// the scale view; a key outside the scale shares the row below it).
+    pub(super) fn row_of(&self, k: u8) -> f32 {
+        if self.rows.is_empty() {
+            return (127 - k.min(127)) as f32;
+        }
+        self.rows
+            .iter()
+            .position(|&r| r <= k)
+            .unwrap_or(self.rows.len() - 1) as f32
+    }
+
+    /// How many rows the roll has.
+    pub(super) fn n_rows(&self) -> f32 {
+        if self.rows.is_empty() {
+            128.0
+        } else {
+            self.rows.len() as f32
+        }
+    }
+
+    /// Whether key `k` has a row of its own (every key, or the scale's).
+    pub(super) fn has_row(&self, k: u8) -> bool {
+        self.rows.is_empty() || self.rows.contains(&k)
     }
 
     pub(super) fn key_at(&self, y: f32) -> u8 {
         let i = ((y - self.geo.roll.y) / self.row_h + self.scroll_rows).floor();
-        (127.0 - i).clamp(0.0, 127.0) as u8
+        if self.rows.is_empty() {
+            return (127.0 - i).clamp(0.0, 127.0) as u8;
+        }
+        self.rows[(i.max(0.0) as usize).min(self.rows.len() - 1)]
     }
 
     /// The rectangle of a note of a clip starting at `start`.
@@ -1086,10 +1192,10 @@ impl EditView {
         let margin = len * 0.08;
         self.scroll_b = c.start + a - margin;
         self.ppb = ((roll.w as f64 / (len + 2.0 * margin)) as f32).clamp(2.0, 400.0);
-        let span = (hi - lo) as f32 + 5.0;
+        let span = (self.row_of(lo) - self.row_of(hi)).abs() + 5.0;
         self.row_h = (roll.h / span).clamp(7.0, 28.0);
-        let mid = (lo as f32 + hi as f32) / 2.0;
-        self.scroll_rows = 127.0 - mid - roll.h / self.row_h / 2.0;
+        let mid = (self.row_of(lo) + self.row_of(hi)) / 2.0;
+        self.scroll_rows = mid - roll.h / self.row_h / 2.0;
         self.clamp_rows();
     }
 
@@ -1263,7 +1369,13 @@ impl EditView {
                 let v = (ctx.ui.strength + 0.05 * d as f32).clamp(0.0, 1.0);
                 self.ui(out, UiChange::Strength(v));
             }
-            Hw::QEnds => self.q_ends = !self.q_ends,
+            Hw::QEnds => {
+                self.q_mode = if d < 0 {
+                    self.q_mode.prev()
+                } else {
+                    self.q_mode.next()
+                }
+            }
             Hw::QHuman => self.human = (self.human + 0.05 * d as f32).clamp(0.0, 1.0),
             Hw::QApply => {
                 self.quantize(ctx, out);
@@ -1303,6 +1415,16 @@ impl EditView {
             Hw::GNew => {
                 self.generate(ctx, out, true);
             }
+            Hw::QSwing
+            | Hw::QGroove
+            | Hw::QRec
+            | Hw::Inspect
+            | Hw::IStart
+            | Hw::ILen
+            | Hw::IKey
+            | Hw::IVel
+            | Hw::ICh
+            | Hw::IMute => self.tools_click(hw, d, m, ctx, out),
         }
         out.push(Action::Redraw);
     }
@@ -1318,23 +1440,8 @@ impl EditView {
     }
 
     pub(super) fn quantize(&mut self, ctx: &Ctx, out: &mut Vec<Action>) -> bool {
-        let (g, s, e) = (self.grid(ctx), ctx.ui.strength, self.q_ends);
-        let n = if self.sel.is_empty() {
-            "all notes"
-        } else {
-            "selection"
-        };
-        out.push(Action::Say(format!(
-            "Quantize {n} to {} at {:.0}%",
-            grid_name(g),
-            s * 100.0
-        )));
-        self.edit_take(
-            ctx,
-            out,
-            |t, sel| Some(midiedit::quantize(t, sel, g, s, e)),
-            true,
-        )
+        let s = ctx.ui.strength;
+        self.quantize_at(s, ctx, out)
     }
 
     /// The Generate settings in use: the roll's key and scale unless the
@@ -1536,6 +1643,10 @@ impl View for EditView {
         let gk = k.ch().map(|c| c.to_ascii_lowercase()) == Some('g') && !k.ctrl;
         let taken = if self.drum_rename.is_some() {
             self.drum_rename_key(k, ctx, out)
+        } else if self.ityping.is_some() {
+            self.inspector_key(k, ctx, out)
+        } else if !self.geo.audio && !self.geo.hits && self.tools_key(k, ctx, out) {
+            true
         } else if gk && k.alt && !self.geo.audio {
             self.generate(ctx, out, k.shift)
         } else if gk && k.shift && !self.geo.audio && !self.geo.hits {
@@ -1576,7 +1687,7 @@ impl View for EditView {
     }
 
     fn typing(&self) -> bool {
-        self.drum_rename.is_some()
+        self.drum_rename.is_some() || self.ityping.is_some()
     }
 
     fn keys(&self, ctx: &Ctx) -> Vec<(&'static str, &'static str)> {
@@ -1600,6 +1711,22 @@ impl View for EditView {
             ("Alt+Left / Right", "Shorter, longer"),
             ("Ctrl+Up / Down", "Velocity"),
             ("1 to 7", "Grid"),
+            ("Shift+M", "Mute or unmute the selected notes"),
+            (
+                "Shift+I",
+                "The note inspector (position, length, key, velocity, channel)",
+            ),
+            ("Shift+K", "Only the scale's rows"),
+            ("Shift+V", "Notes coloured by velocity"),
+            ("Ctrl+I", "Invert the selection"),
+            (
+                "Ctrl+drag a selected note's edge",
+                "Stretch the selection in time",
+            ),
+            (
+                "Alt+click a ghost note",
+                "Edit that track's clip (zoom kept)",
+            ),
             ("Insert", "Step input on or off (0 rest)"),
             ("A", "Hear notes on or off"),
             ("+ / - / Shift+Z", "Zoom, to the selection"),
@@ -1709,7 +1836,22 @@ impl EditView {
     ) -> bool {
         let (x, y) = (m.x, m.y);
         let g = self.geo.clone();
+        if self.ityping.is_some() {
+            // A click anywhere else ends the typing (Enter keeps it).
+            let on = self.ityping.as_ref().map(|t| t.0);
+            if !g
+                .items
+                .iter()
+                .any(|(h, r)| Some(*h) == on && r.contains(x, y))
+            {
+                self.ityping = None;
+                out.push(Action::Redraw);
+            }
+        }
         if let Some(&(hw, _)) = g.items.iter().find(|(_, r)| r.contains(x, y)) {
+            if tools::is_field(hw) && button == 1 {
+                return self.inspector_down(hw, double, m, ctx, out);
+            }
             if matches!(hw, Hw::QStrength | Hw::QHuman | Hw::GDensity) && button == 1 {
                 let v0 = match hw {
                     Hw::QStrength => ctx.ui.strength,
@@ -1818,6 +1960,21 @@ impl EditView {
             return true;
         }
         match hit {
+            Some((i, zone)) if m.mods.ctrl && zone != Zone::Body && self.sel.contains(&i) => {
+                // Ctrl+drag a selected note's edge: stretch the selection.
+                if let Some(span) = clip
+                    .midi()
+                    .and_then(|t| crate::notetools::span(t, &self.sel))
+                {
+                    self.drag = Some(Drag::Stretch {
+                        x0: x,
+                        base: clip.clone(),
+                        sel: self.sel.clone(),
+                        right: zone == Zone::Right,
+                        span,
+                    });
+                }
+            }
             Some((i, _)) if m.mods.ctrl => {
                 // Ctrl+click: split at the click.
                 let at = self.snap(ctx, self.beat_at(x), false) - clip.start;
@@ -1881,6 +2038,7 @@ impl EditView {
                 }
                 out.push(Action::Redraw);
             }
+            None if m.mods.alt && !double && self.ghost_jump(x, y, ctx, out) => {}
             None if double || self.draw_mode => {
                 self.draw_new_note(x, y, clip, ctx, out);
             }
@@ -2261,6 +2419,48 @@ impl EditView {
                     self.human = (v * 100.0).round() / 100.0;
                 }
             }
+            Drag::Inspect {
+                hw,
+                y0,
+                base,
+                sel,
+                fine,
+            } => {
+                let steps = self.inspector_steps(*hw, *y0 - y, *fine);
+                let mut c = base.clone();
+                if let Some(t) = c.midi_mut() {
+                    self.sel = self.inspector_apply(*hw, t, sel, steps, ctx);
+                }
+                self.preview = Some(c);
+            }
+            Drag::Stretch {
+                x0,
+                base,
+                sel,
+                right,
+                span,
+            } => {
+                let (s0, s1) = *span;
+                let len = (s1 - s0).max(1e-6);
+                let start = base.start;
+                let raw = self.beat_at(x) - self.beat_at(*x0);
+                let mut c = base.clone();
+                // The dragged end follows the pointer (on the grid); the
+                // other end stays.
+                let f = if *right {
+                    let e = self.snap(ctx, start + s1 + raw, false) - start;
+                    (e - s0) / len
+                } else {
+                    let b = self.snap(ctx, start + s0 + raw, false) - start;
+                    (s1 - b.max(0.0)) / len
+                };
+                let f = f.max(1.0 / 32.0);
+                let anchor = if *right { s0 } else { s1 };
+                if let Some(t) = c.midi_mut() {
+                    self.sel = crate::notetools::stretch(t, sel, anchor, f);
+                }
+                self.preview = Some(c);
+            }
             Drag::Audio { .. } | Drag::Hits { .. } => {}
         }
         self.drag = Some(d);
@@ -2312,7 +2512,11 @@ impl EditView {
                     self.open_note_menu(x, y, ctx, out);
                 }
             }
-            Some(Drag::Erase { .. }) | Some(Drag::Lane { .. }) | Some(Drag::ClipEnd { .. }) => {
+            Some(Drag::Erase { .. })
+            | Some(Drag::Lane { .. })
+            | Some(Drag::ClipEnd { .. })
+            | Some(Drag::Inspect { .. })
+            | Some(Drag::Stretch { .. }) => {
                 if let Some(c) = preview {
                     self.commit(c, ctx, out);
                 }
@@ -2387,7 +2591,10 @@ impl EditView {
                     if k.ctrl {
                         return false;
                     }
-                    if self.qstrip {
+                    if self.istrip {
+                        self.istrip = false;
+                        true
+                    } else if self.qstrip {
                         self.qstrip = false;
                         true
                     } else if has_sel {
@@ -2740,7 +2947,7 @@ impl EditView {
             self.scroll_b = c.start + n.0 - (roll.w * 0.2 / self.ppb) as f64;
         }
         if r.y < roll.y || r.bottom() > roll.bottom() {
-            self.scroll_rows = (127 - n.2) as f32 - roll.h / self.row_h / 2.0;
+            self.scroll_rows = self.row_of(n.2) - roll.h / self.row_h / 2.0;
         }
         self.clamp_rows();
     }

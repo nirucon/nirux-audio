@@ -8,7 +8,9 @@ use std::sync::Arc;
 pub const FORMAT: &str = "nirudaw-project 1";
 
 /// A note: start (beats from the clip start), length (beats), key,
-/// velocity 1..127, channel 0..15.
+/// velocity 1..127, channel 0..15. The channel byte also carries the
+/// note's mute flag (`NOTE_MUTED`, 1.4): a muted note is kept and drawn
+/// but never played or exported. Old projects (no flag) load unchanged.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Note(pub f64, pub f64, pub u8, pub u8, #[serde(default)] pub u8);
 
@@ -28,10 +30,29 @@ impl Note {
     pub fn vel(&self) -> u8 {
         self.3
     }
+    /// The MIDI channel 0..15 (without the mute flag).
     pub fn ch(&self) -> u8 {
-        self.4
+        self.4 & 15
+    }
+    /// A muted note: drawn faint, not played.
+    pub fn muted(&self) -> bool {
+        self.4 & NOTE_MUTED != 0
+    }
+    pub fn set_muted(&mut self, on: bool) {
+        if on {
+            self.4 |= NOTE_MUTED;
+        } else {
+            self.4 &= !NOTE_MUTED;
+        }
+    }
+    /// Set the channel, keeping the mute flag.
+    pub fn set_ch(&mut self, ch: u8) {
+        self.4 = (self.4 & NOTE_MUTED) | (ch & 15);
     }
 }
+
+/// The mute flag in a note's channel byte.
+pub const NOTE_MUTED: u8 = 0x80;
 
 /// A controller lane of a MIDI clip: `cc` is 0..127, 128 pitch bend
 /// (values -1..1), 129 channel pressure. Points are (beat from the clip
@@ -826,6 +847,14 @@ pub struct Click {
     /// The voice's level against the click, dB.
     #[serde(default)]
     pub voice_db: f32,
+    /// Record quantize (1.4): recorded MIDI lands on this grid (beats;
+    /// 0: as played).
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub rec_quantize: f64,
+}
+
+fn is_zero_f64(v: &f64) -> bool {
+    *v == 0.0
 }
 
 impl Default for Click {
@@ -839,6 +868,7 @@ impl Default for Click {
             pre_roll: false,
             voice: true,
             voice_db: 0.0,
+            rec_quantize: 0.0,
         }
     }
 }

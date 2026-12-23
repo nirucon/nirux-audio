@@ -99,6 +99,8 @@ pub enum NoteAct {
     Chord(Chord),
     /// Insert a bar at this beat (clip relative) for this long.
     InsertBar(f64, f64),
+    /// The 1.4 tools (`edit_tools.rs`).
+    Tool(super::tools::ToolAct),
 }
 
 fn key(ctx: &Ctx, id: &str) -> String {
@@ -135,9 +137,14 @@ impl EditView {
                     NoteAct::PasteHere(rel.max(0.0)),
                 ),
                 Row::item("SELECT ALL", NoteAct::SelectAll).key("Ctrl+A"),
+                Row::item(
+                    "SELECT FROM HERE ON",
+                    NoteAct::Tool(super::tools::ToolAct::SelAfter(Some(rel.max(0.0)))),
+                ),
                 Row::item("INSERT BAR", NoteAct::InsertBar(bar0 - clip.start, bar_len)),
                 Row::Sep,
                 Row::item("GENERATE", NoteAct::Generate).key(key(ctx, "generate")),
+                Row::sub("VIEW", self.view_rows(ctx)),
             ]
         };
         self.note_menu = Some(Menu::open(rows, x + 2.0, y + 2.0, self.geo.r));
@@ -162,67 +169,103 @@ impl EditView {
             scale,
             NoteAct::Chord(Chord::InScale),
         ));
-        vec![
+        let (tools, view) = self.tool_rows(pitch, ctx);
+        let muted = self
+            .take(ctx)
+            .map(|t| {
+                !self.sel.is_empty()
+                    && self
+                        .sel
+                        .iter()
+                        .all(|&i| t.notes.get(i).is_some_and(|n| n.muted()))
+            })
+            .unwrap_or(false);
+        let mut select = vec![Row::item("ALL IN THE BAR", NoteAct::InBar(bar, bar_len))];
+        let mut rows = vec![
             Row::item("CUT", NoteAct::Cut).key("Ctrl+X"),
             Row::item("COPY", NoteAct::Copy).key("Ctrl+C"),
             Row::when("PASTE", !self.clipboard.is_empty(), NoteAct::Paste).key("Ctrl+V"),
             Row::item("DUPLICATE", NoteAct::Duplicate).key(key(ctx, "e_duplicate")),
             Row::item("DELETE", NoteAct::Delete).key(key(ctx, "e_delete")),
-            Row::Sep,
             Row::item(
-                format!("SELECT SAME PITCH ({})", super::key_name(pitch)),
-                NoteAct::SamePitch(pitch),
-            ),
-            Row::item("SELECT ALL IN BAR", NoteAct::InBar(bar, bar_len)),
+                if muted { "UNMUTE" } else { "MUTE" },
+                NoteAct::Tool(super::tools::ToolAct::Mute),
+            )
+            .key(key(ctx, "mute_notes")),
             Row::Sep,
-            Row::chips(
-                "QUANTIZE  Q",
-                q.iter()
-                    .map(|v| (format!("{:.0}%", v * 100.0), NoteAct::Quantize(*v)))
-                    .collect(),
-                q.iter().position(|v| (v - s).abs() < 0.01),
-            ),
-            Row::item("HUMANIZE", NoteAct::Humanize).key("H"),
-            Row::item("LEGATO", NoteAct::Legato).key("G"),
-            Row::chips(
-                "TRANSPOSE",
-                [-12, -1, 1, 12]
+        ];
+        // SELECT, LENGTH, TRANSFORM from the tools; "all in the bar"
+        // joins SELECT.
+        let mut tools = tools.into_iter();
+        if let Some(Row::Sub { label, rows: sr }) = tools.next() {
+            select.extend(sr);
+            rows.push(Row::sub(label, select));
+        }
+        rows.push(Row::chips(
+            "QUANTIZE  Q",
+            q.iter()
+                .map(|v| (format!("{:.0}%", v * 100.0), NoteAct::Quantize(*v)))
+                .collect(),
+            q.iter().position(|v| (v - s).abs() < 0.01),
+        ));
+        rows.push(Row::item("HUMANIZE", NoteAct::Humanize).key("H"));
+        rows.push(Row::chips(
+            "TRANSPOSE",
+            [-12, -1, 1, 12]
+                .iter()
+                .map(|d| (format!("{d:+}"), NoteAct::Transpose(*d)))
+                .collect(),
+            None,
+        ));
+        rows.push(Row::when("SNAP TO SCALE", scale, NoteAct::SnapScale));
+        rows.push(Row::sub(
+            "VELOCITY",
+            vec![
+                Row::chips(
+                    "SET",
+                    [32u8, 64, 96, 127]
+                        .iter()
+                        .map(|v| (v.to_string(), NoteAct::VelSet(*v)))
+                        .collect(),
+                    None,
+                ),
+                Row::chips(
+                    "SCALE",
+                    [0.5f32, 0.8, 1.2, 1.5]
+                        .iter()
+                        .map(|v| (format!("{:.0}%", v * 100.0), NoteAct::VelScale(*v)))
+                        .collect(),
+                    None,
+                ),
+                Row::chips(
+                    "SPREAD",
+                    [
+                        ("COMPRESS", 0.5f32),
+                        ("LESS", 0.75),
+                        ("MORE", 1.25),
+                        ("EXPAND", 1.5),
+                    ]
                     .iter()
-                    .map(|d| (format!("{d:+}"), NoteAct::Transpose(*d)))
+                    .map(|(n, f)| {
+                        (
+                            n.to_string(),
+                            NoteAct::Tool(super::tools::ToolAct::VelSpread(*f)),
+                        )
+                    })
                     .collect(),
-                None,
-            ),
-            Row::when("SNAP TO SCALE", scale, NoteAct::SnapScale),
-            Row::sub(
-                "VELOCITY",
-                vec![
-                    Row::chips(
-                        "SET",
-                        [32u8, 64, 96, 127]
-                            .iter()
-                            .map(|v| (v.to_string(), NoteAct::VelSet(*v)))
-                            .collect(),
-                        None,
-                    ),
-                    Row::chips(
-                        "SCALE",
-                        [0.5f32, 0.8, 1.2, 1.5]
-                            .iter()
-                            .map(|v| (format!("{:.0}%", v * 100.0), NoteAct::VelScale(*v)))
-                            .collect(),
-                        None,
-                    ),
-                    Row::item("RAMP UP", NoteAct::VelRamp(true)),
-                    Row::item("RAMP DOWN", NoteAct::VelRamp(false)),
-                ],
-            ),
-            Row::item("SPLIT AT CURSOR", NoteAct::Split).key("S"),
-            Row::when("GLUE", self.sel.len() >= 2, NoteAct::Glue).key("J"),
-            Row::Sep,
-            Row::item("VARY", NoteAct::Vary),
-            Row::item("GENERATE", NoteAct::Generate).key(key(ctx, "generate")),
-            Row::sub("CHORD FROM NOTE", chords),
-        ]
+                    None,
+                ),
+                Row::item("RAMP UP", NoteAct::VelRamp(true)),
+                Row::item("RAMP DOWN", NoteAct::VelRamp(false)),
+            ],
+        ));
+        rows.extend(tools.filter(|r| !matches!(r, Row::Sep)));
+        rows.push(Row::Sep);
+        rows.push(Row::item("VARY", NoteAct::Vary));
+        rows.push(Row::item("GENERATE", NoteAct::Generate).key(key(ctx, "generate")));
+        rows.push(Row::sub("CHORD FROM NOTE", chords));
+        rows.push(Row::sub("VIEW", view));
+        rows
     }
 
     /// The note menu's rectangles while it is open.
@@ -305,19 +348,8 @@ impl EditView {
                 self.sel = (0..self.take(ctx).map(|t| t.notes.len()).unwrap_or(0)).collect();
             }
             NoteAct::Quantize(s) => {
-                let (g, e) = (self.grid(ctx), self.q_ends);
                 out.push(Action::Ui(UiChange::Strength(s)));
-                out.push(Action::Say(format!(
-                    "Quantize to {} at {:.0}%",
-                    super::grid_name(g),
-                    s * 100.0
-                )));
-                self.edit_take(
-                    ctx,
-                    out,
-                    |t, sel| Some(midiedit::quantize(t, sel, g, s, e)),
-                    true,
-                );
+                self.quantize_at(s, ctx, out);
             }
             NoteAct::Humanize => {
                 self.humanize(ctx, out);
@@ -407,6 +439,7 @@ impl EditView {
                     false,
                 );
             }
+            NoteAct::Tool(t) => self.tool_act(t, ctx, out),
             NoteAct::InsertBar(at, len) => {
                 let Some(mut c) = self.clip(ctx).cloned() else {
                     return;

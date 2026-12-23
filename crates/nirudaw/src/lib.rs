@@ -14,6 +14,7 @@ pub mod midiedit;
 pub mod mirror;
 pub mod model;
 pub mod mp3;
+pub mod notetools;
 pub mod ops;
 pub mod plugins;
 pub mod project;

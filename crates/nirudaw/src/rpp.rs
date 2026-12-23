@@ -370,7 +370,7 @@ pub fn midi_events(c: &Clip) -> Vec<String> {
     // (tick, order: 0 off, 1 controller, 2 on, bytes).
     let mut ev: Vec<(u64, u8, [u8; 3])> = Vec::new();
     for n in &take.notes {
-        if n.0 >= *len || n.1 <= 0.0 {
+        if n.0 >= *len || n.1 <= 0.0 || n.muted() {
             continue;
         }
         let on = tick(n.0);
