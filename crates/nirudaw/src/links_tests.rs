@@ -718,3 +718,103 @@ fn clips_across_the_edges_are_split_to_link() {
         .iter()
         .any(|c| c.start == 4.0 && matches!(c.data, ClipData::Midi { len, .. } if len == 4.0)));
 }
+
+// ------------------------------------------------- 1.5.0 integration
+
+/// What an edit would do with no link rules at all.
+fn plain(p: &Project, op: &Op) -> Project {
+    let mut q = p.clone();
+    apply(&mut q, op).unwrap();
+    q
+}
+
+fn tracks_eq(a: &Project, b: &Project) -> bool {
+    a.tracks.len() == b.tracks.len()
+        && a.tracks
+            .iter()
+            .zip(&b.tracks)
+            .all(|(x, y)| x.clips == y.clips && x.automation == y.automation)
+}
+
+/// QUANTIZE AUDIO inside a linked part is an edit like any other: the
+/// slices come in every linked part, one undo step takes them all away.
+#[test]
+fn audio_quantize_in_a_linked_part_is_mirrored_and_undoes_in_one() {
+    let (mut p, mut h, _, a) = song();
+    let before = p.clone();
+    let c = clip_in(&p, a, 9.0);
+    let tm = TempoMap::new(&p.time, p.sample_rate);
+    let sl = crate::groove::slices(
+        48_000,
+        &[12_000, 30_000],
+        &[11_900, 29_900],
+        &[-300, 400],
+        96,
+    );
+    let op = crate::groove::quantize_ops(a, &c, &sl, &tm).expect("an op");
+    let text = edit(&mut p, &mut h, op, false).unwrap();
+    assert!(text.contains("Linked: also"), "{text}");
+    assert!(same(&p), "both linked parts have the slices");
+    assert_ne!(music(&p, 8.0), music(&before, 8.0));
+    assert!(ids_unique(&p));
+    h.undo(&mut p).unwrap();
+    assert!(tracks_eq(&p, &before), "one undo");
+}
+
+/// TEMPO FROM PLAYING (a SetTime with every clip kept at its seconds) and
+/// a tempo-row Retime are time edits: the links are checked, never
+/// mirrored, so no part's music is replaced by another's.
+#[test]
+fn tempo_edits_never_copy_music_between_linked_parts() {
+    // Tempo from playing: a new map that differs inside the linked copy.
+    let (mut p, mut h, _, _) = song();
+    let mut time = p.time.clone();
+    time.tempo = vec![
+        TempoPoint {
+            beat: 0.0,
+            bpm: 120.0,
+            ramp: false,
+        },
+        TempoPoint {
+            beat: 18.0,
+            bpm: 97.0,
+            ramp: false,
+        },
+    ];
+    let mut ops = crate::groove::keep_time_ops(&p, &time, 0.0);
+    ops.push(Op::SetTime { time: time.clone() });
+    let op = Op::Batch { ops };
+    let want = plain(&p, &op);
+    let text = edit(&mut p, &mut h, op, false).unwrap();
+    assert!(tracks_eq(&p, &want), "nothing copied: {text}");
+    assert!(text.is_empty() || text.contains("Unlinked"), "{text}");
+    // A Retime from the tempo row, same map: also only checked.
+    let (mut p, mut h, _, _) = song();
+    let op = Op::Retime {
+        time: time.clone(),
+        step: false,
+    };
+    let want = plain(&p, &op);
+    let text = edit(&mut p, &mut h, op, false).unwrap();
+    assert!(tracks_eq(&p, &want), "nothing copied: {text}");
+    assert!(text.contains("Unlinked"), "{text}");
+    // A Retime after the linked parts (they stay alike) keeps the link.
+    // (One before them moves their audio by seconds, not beats, so they
+    // differ and are unlinked, as above.)
+    let (mut p, mut h, _, _) = song();
+    let mut t2 = p.time.clone();
+    t2.tempo.push(TempoPoint {
+        beat: 32.0,
+        bpm: 100.0,
+        ramp: false,
+    });
+    let op = Op::Retime {
+        time: t2,
+        step: false,
+    };
+    let want = plain(&p, &op);
+    edit(&mut p, &mut h, op, false).unwrap();
+    assert!(tracks_eq(&p, &want));
+    assert!(!p.links.is_empty(), "still linked");
+    assert!(same(&p));
+}
