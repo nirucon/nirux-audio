@@ -230,6 +230,7 @@ mod tests {
                 fade_in: 0,
                 fade_out: 0,
                 gain_db: 0.0,
+                fade_curve: 0,
             },
             color: None,
             comp: Vec::new(),

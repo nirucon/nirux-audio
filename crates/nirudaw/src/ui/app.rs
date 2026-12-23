@@ -144,6 +144,10 @@ enum TopHit {
     Gear,
     Undo,
     Redo,
+    /// The CPU and xrun lamp (hover: the popover; click: pin it).
+    Cpu,
+    /// Inside the CPU popover.
+    Pop,
 }
 
 /// The top bar's places for a width.
@@ -258,7 +262,7 @@ fn top_hit(l: &TopL, x: f32, y: f32) -> Option<TopHit> {
         (l.redo, TopHit::Redo),
         (l.project, TopHit::Project),
         (l.gear, TopHit::Gear),
-        (l.cpu, TopHit::Gear),
+        (l.cpu, TopHit::Cpu),
     ];
     list.iter().find(|(r, _)| r.contains(x, y)).map(|(_, h)| *h)
 }
@@ -288,6 +292,9 @@ pub struct App {
     cfg: UiConfig,
     capture: Option<(u32, Target)>,
     hover: Option<TopHit>,
+    /// The CPU and xrun popover, and the button under the mouse there.
+    perf: super::perfpop::PerfPop,
+    pop_hover: Option<super::perfpop::PopHit>,
     top_edit: Option<(TopField, TextEdit)>,
     split: bool,
     prof: Option<Prof>,
@@ -399,6 +406,8 @@ impl App {
             cfg: UiConfig::load(),
             capture: None,
             hover: None,
+            perf: Default::default(),
+            pop_hover: None,
             top_edit: None,
             split: false,
             prof: std::env::var_os("NIRUDAW_PROF").map(|_| Prof::new()),
@@ -676,11 +685,15 @@ impl App {
         if self.panels.sliding() {
             at_most(16);
         }
+        if self.perf_shown() {
+            at_most(700);
+        }
         if let Some(d) = self.conn.retry_in() {
             at_most(d.as_millis() as i64 + 1);
         }
         if let Some(at) = self.msg_at {
-            let left = Duration::from_secs(8).saturating_sub(at.elapsed());
+            let err = self.conn.st.message.as_ref().is_some_and(|m| m.1);
+            let left = msg_life(err).saturating_sub(at.elapsed());
             if !left.is_zero() {
                 at_most(left.as_millis() as i64 + 5);
             }
@@ -811,10 +824,42 @@ impl App {
         h
     }
 
+    /// The CPU popover shows (hovered or pinned).
+    fn perf_shown(&self) -> bool {
+        self.perf.pin || matches!(self.hover, Some(TopHit::Cpu | TopHit::Pop))
+    }
+
+    fn perf_rect(&self, size: (f32, f32)) -> R {
+        self.perf.rect(top_layout(size.0).cpu, size.0)
+    }
+
+    /// The popover's figures (and the engine's detail) follow its showing.
+    fn perf_tick(&mut self) {
+        let shown = self.perf_shown();
+        if shown != self.perf.asked {
+            self.perf.asked = shown;
+            self.conn.send(&ToEngine::PerfDetail { on: shown });
+        }
+        if !shown {
+            self.perf.hide();
+            return;
+        }
+        let connected = self.conn.connected();
+        if self
+            .perf
+            .tick(&self.conn.st.status, &self.conn.st.project, connected)
+        {
+            if let Some(s) = self.slots.first_mut() {
+                s.full = true;
+            }
+        }
+    }
+
     // ------------------------------------------------------------ drawing
 
     fn render(&mut self) {
         let t_pre = Instant::now();
+        self.perf_tick();
         let look = self.frame_look();
         if look != self.last_frame_look() {
             self.set_frame_look(look);
@@ -1011,6 +1056,11 @@ impl App {
                         &keys,
                         &self.ui.keys,
                     );
+                }
+                if self.perf.pin || matches!(self.hover, Some(TopHit::Cpu | TopHit::Pop)) {
+                    let l = top_layout(size.0);
+                    let r = self.perf.rect(l.cpu, size.0);
+                    self.perf.draw(&mut c, r, &pal, self.pop_hover);
                 }
             }
             Kind::View(v) => draw_dock(&mut c, R::new(0.0, 0.0, size.0, DOCK), v, &pal),
@@ -1235,6 +1285,12 @@ impl App {
         // A top bar field.
         if is_main && self.top_edit.is_some() {
             self.top_key(&k);
+            self.slots[0].full = true;
+            return;
+        }
+        // Escape closes the pinned CPU popover.
+        if is_main && self.perf.pin && k.key == Some(Key::Escape) {
+            self.perf.pin = false;
             self.slots[0].full = true;
             return;
         }
@@ -1585,6 +1641,11 @@ impl App {
         }
         self.main_view = Some(v);
         self.ui.view = v;
+        // A note about the last view does not follow to the next one (an
+        // error stays its time); what the new view says shows.
+        if !self.conn.st.message.as_ref().is_some_and(|m| m.1) {
+            self.msg_at = None;
+        }
         self.act(out);
         self.all_full();
     }
@@ -1605,6 +1666,10 @@ impl App {
         match m.ev {
             MouseEv::Down { .. } => {
                 let t = self.target_at(slot, size, m.x, m.y);
+                if self.perf.pin && !matches!(t, Target::Top(TopHit::Cpu | TopHit::Pop)) {
+                    self.perf.pin = false;
+                    self.slots[0].full = true;
+                }
                 self.capture = Some((win, t));
                 self.send_mouse(win, t, &m, size);
             }
@@ -1627,6 +1692,15 @@ impl App {
                     };
                     if h != self.hover {
                         self.hover = h;
+                        self.slots[slot].full = true;
+                    }
+                    let ph = if h == Some(TopHit::Pop) {
+                        self.perf.hit(self.perf_rect(size), m.x, m.y)
+                    } else {
+                        None
+                    };
+                    if ph != self.pop_hover {
+                        self.pop_hover = ph;
                         self.slots[slot].full = true;
                     }
                 }
@@ -1654,6 +1728,9 @@ impl App {
             Kind::Main => {
                 if self.panels.is_open() && self.panel_rect(size).contains(x, y) {
                     return Target::Panel;
+                }
+                if self.perf_shown() && self.perf_rect(size).contains(x, y) {
+                    return Target::Top(TopHit::Pop);
                 }
                 if y < TOP {
                     return top_hit(&top_layout(size.0), x, y)
@@ -1844,6 +1921,29 @@ impl App {
             ),
             TopHit::Project => self.open_panel(PanelKind::Project),
             TopHit::Gear => self.open_panel(PanelKind::Settings),
+            TopHit::Cpu => {
+                self.perf.pin = !self.perf.pin;
+                self.perf.hide();
+            }
+            TopHit::Pop => {
+                let size = self
+                    .d
+                    .win(self.main_id())
+                    .map(|w| w.size())
+                    .unwrap_or_default();
+                match self.perf.hit(self.perf_rect(size), m.x, m.y) {
+                    Some(super::perfpop::PopHit::Reset) => {
+                        self.conn.send(&ToEngine::ResetXruns);
+                        self.perf.hide();
+                        self.say("Xruns counted from zero again", false);
+                    }
+                    Some(super::perfpop::PopHit::Settings) => {
+                        self.perf.pin = false;
+                        self.open_panel(PanelKind::Settings);
+                    }
+                    _ => {}
+                }
+            }
             // Right click: the undo history.
             TopHit::Undo | TopHit::Redo if button == 3 => self.open_panel(PanelKind::History),
             TopHit::Undo => self.conn.send(&ToEngine::Undo),
@@ -2966,6 +3066,11 @@ fn draw_dock(c: &mut Canvas, r: R, v: ViewId, pal: &Palette) {
     w::button(c, br, pal, "BACK IN", false, false);
 }
 
+/// How long the status line shows a message (errors stay longer).
+fn msg_life(error: bool) -> Duration {
+    Duration::from_secs(if error { 8 } else { 5 })
+}
+
 fn draw_status(
     c: &mut Canvas,
     r: R,
@@ -2981,7 +3086,8 @@ fn draw_status(
         pal.panel.mix(Rgb::BLACK, 0.2),
     );
     c.rect(R::new(r.x, r.y, r.w, 1.0), Rgb::BLACK, 0.5);
-    let fresh = msg_at.is_some_and(|t| t.elapsed() < Duration::from_secs(8));
+    let err = conn.st.message.as_ref().is_some_and(|m| m.1);
+    let fresh = msg_at.is_some_and(|t| t.elapsed() < msg_life(err));
     let (text, col) = match (&conn.st.message, fresh || !conn.connected()) {
         (Some((m, err)), true) => (m.clone(), if *err { pal.warn } else { pal.text }),
         _ => (hint.to_string(), pal.label),

@@ -29,6 +29,11 @@ pub enum Item {
     StripPresets,
     StripPreset(u8),
     Back,
+    /// RENDER IN PLACE (with the effects) and without them.
+    Render,
+    RenderDry,
+    /// EXPORT TRACK...: the menu turns into the export choices.
+    ExportTrack,
 }
 
 impl Item {
@@ -50,6 +55,9 @@ impl Item {
                 .map(|p| p.name)
                 .unwrap_or("?"),
             Item::Back => "<  BACK",
+            Item::Render => "RENDER IN PLACE",
+            Item::RenderDry => "RENDER IN PLACE, DRY",
+            Item::ExportTrack => "EXPORT TRACK...",
         }
     }
 
@@ -67,6 +75,8 @@ impl Item {
 pub enum Pick {
     Item(Item),
     Color(u8),
+    /// EXPORT TRACK... chosen and confirmed (`trackexport::take_ready`).
+    Export,
 }
 
 /// What an event did to the menu.
@@ -104,6 +114,9 @@ pub struct TrackMenu {
     /// DELETE TRACK was clicked once (a track with clips asks again).
     pub confirm: bool,
     has_clips: bool,
+    /// EXPORT TRACK...: the export choices shown instead of the rows.
+    pub export: Option<super::menu::Menu<super::trackexport::ExpAct>>,
+    name: String,
     /// Where it must stay (the strip items resize it), and the rows
     /// before the channel presets opened.
     bounds: R,
@@ -129,6 +142,11 @@ impl TrackMenu {
                 items.push(Item::Freeze);
             }
         }
+        if t.kind != TrackKind::Bus && t.frozen.is_none() {
+            items.push(Item::Render);
+            items.push(Item::RenderDry);
+            items.push(Item::ExportTrack);
+        }
         items.push(Item::SaveTemplate);
         items.push(Item::Delete);
         let h = Self::height(items.len());
@@ -142,8 +160,37 @@ impl TrackMenu {
             color: t.color,
             confirm: false,
             has_clips: !t.clips.is_empty(),
+            export: None,
+            name: super::widgets::track_name(t),
             bounds,
             main: Vec::new(),
+        }
+    }
+
+    /// EXPORT CLIP...: the export choices for `clips` of `t` alone.
+    pub fn export_clips(t: &Track, clips: &[u32], x: f32, y: f32, bounds: R) -> TrackMenu {
+        let mut m = TrackMenu::open(t, x, y, bounds);
+        let e = super::trackexport::open(&m.name, clips, x, y, bounds);
+        m.at = e.at;
+        m.export = Some(e);
+        m
+    }
+
+    /// The export menu's answer to a click or key.
+    fn export_out(&mut self, o: super::menu::Out<super::trackexport::ExpAct>) -> Out {
+        let Some(e) = self.export.as_mut() else {
+            return Out::Close;
+        };
+        match super::trackexport::out(e, o, self.track) {
+            None => {
+                self.at = e.at;
+                Out::Keep
+            }
+            Some(Err(())) => Out::Close,
+            Some(Ok(m)) => {
+                super::trackexport::set_ready(m);
+                Out::Pick(Pick::Export)
+            }
         }
     }
 
@@ -213,6 +260,9 @@ impl TrackMenu {
 
     /// The mouse moved: true when the highlight changed.
     pub fn hover_at(&mut self, x: f32, y: f32) -> bool {
+        if let Some(e) = self.export.as_mut() {
+            return e.hover_at(x, y);
+        }
         let p = self.pos_at(x, y);
         if p != self.hover {
             self.hover = p;
@@ -224,6 +274,13 @@ impl TrackMenu {
     fn choose(&mut self, p: Pos) -> Out {
         match p {
             Pos::Swatch(k) => Out::Pick(Pick::Color(k as u8)),
+            Pos::Item(i) if self.items[i] == Item::ExportTrack => {
+                let e =
+                    super::trackexport::open(&self.name, &[], self.at.x, self.at.y, self.bounds);
+                self.at = e.at;
+                self.export = Some(e);
+                Out::Keep
+            }
             Pos::Item(i) => match self.items[i] {
                 Item::Delete if self.has_clips && !self.confirm => {
                     self.confirm = true;
@@ -252,6 +309,10 @@ impl TrackMenu {
 
     /// A press at (x, y): outside closes it.
     pub fn click(&mut self, x: f32, y: f32) -> Out {
+        if let Some(e) = self.export.as_mut() {
+            let o = e.click(x, y);
+            return self.export_out(o);
+        }
         if !self.at.contains(x, y) {
             return Out::Close;
         }
@@ -262,6 +323,10 @@ impl TrackMenu {
     }
 
     pub fn key(&mut self, k: &KeyEvent) -> Out {
+        if let Some(e) = self.export.as_mut() {
+            let o = e.key(k);
+            return self.export_out(o);
+        }
         let n = self.items.len();
         let s = swatches();
         let next = match (k.key, self.hover) {
@@ -294,6 +359,9 @@ impl TrackMenu {
     }
 
     pub fn draw(&self, c: &mut Canvas, pal: &Palette) {
+        if let Some(e) = &self.export {
+            return e.draw(c, pal);
+        }
         let r = self.at;
         // Moving parts (playhead, meters) never paint over the menu.
         super::widgets::on_top(r.grow(3.0));
@@ -309,7 +377,7 @@ impl TrackMenu {
             } else if hot {
                 c.rrect(ir, 3.0, pal.accent, 0.25);
             }
-            if *it == Item::Delete {
+            if matches!(it, Item::Delete | Item::Render) {
                 // Apart from the rest.
                 c.rect(
                     R::new(ir.x + 4.0, ir.y - 0.5, ir.w - 8.0, 1.0),
@@ -418,6 +486,24 @@ pub fn act(track: &Track, p: Pick, out: &mut Vec<Action>) -> bool {
             track: id,
             name: track.name.clone(),
         })),
+        Pick::Item(Item::Render) | Pick::Item(Item::RenderDry) => {
+            out.push(Action::Send(ToEngine::RenderInPlace {
+                track: id,
+                fx: p == Pick::Item(Item::Render),
+                clips: Vec::new(),
+            }))
+        }
+        // The track menu turns into the export choices itself.
+        Pick::Item(Item::ExportTrack) => {}
+        Pick::Export => {
+            if let Some(m) = super::trackexport::take_ready() {
+                out.push(Action::Send(m));
+                out.push(Action::Say(format!(
+                    "Exporting {} to the export folder ...",
+                    super::widgets::track_name(track)
+                )));
+            }
+        }
         Pick::Item(Item::Delete) => {
             out.push(Action::Op(Op::RemoveTrack { id }));
             out.push(Action::Say(format!(
@@ -480,12 +566,15 @@ mod tests {
                 Item::DuplicateEmpty,
                 Item::Rename,
                 Item::Freeze,
+                Item::Render,
+                Item::RenderDry,
+                Item::ExportTrack,
                 Item::SaveTemplate,
                 Item::Delete
             ]
         );
         assert!(m.at.right() <= 1280.0 && m.at.bottom() <= 720.0);
-        assert!(m.at.h < 260.0, "short: {}", m.at.h);
+        assert!(m.at.h < 330.0, "short: {}", m.at.h);
         // Every swatch inside, below the rows, none overlapping.
         let last = m.item_rect(m.items.len() - 1);
         for k in 0..16 {

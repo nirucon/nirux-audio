@@ -159,6 +159,9 @@ pub struct Status {
     /// The heaviest single block's DSP load since it was last read: the
     /// stage's early warning (the average lags behind).
     pub load_peak: AF,
+    /// Per track (meter index): nanoseconds spent on it since the engine
+    /// last read it (the CPU popover's heaviest track, an xrun's cause).
+    pub track_ns: Vec<AtomicU64>,
     /// The device outputs are faded fully down (`Cmd::OutGain` 0).
     pub out_silent: AtomicBool,
     /// MIDI clock in: [`FOLLOW_OFF`], [`FOLLOW_NONE`] (no clock),
@@ -196,6 +199,7 @@ impl Status {
             midi_in: AtomicU64::new(0),
             rec_dropped: AtomicU64::new(0),
             load_peak: AF::default(),
+            track_ns: (0..MAX_TRACKS).map(|_| AtomicU64::new(0)).collect(),
             out_silent: AtomicBool::new(false),
             follow: AtomicU32::new(FOLLOW_OFF),
             follow_bpm: AF::default(),
@@ -581,6 +585,8 @@ pub struct Rt {
     pub(crate) master_quiet: usize,
     click: Click,
     click_buf: Vec<f32>,
+    /// Voice cues (they ride on the click).
+    voice: super::voice::Player,
     master_trim: f32,
     click_trim: f32,
     mgl: f32,
@@ -669,6 +675,7 @@ impl Rt {
             master_quiet: 0,
             click: Click::new(rate),
             click_buf: vec![0.0; BLOCK],
+            voice: Default::default(),
             master_trim: 1.0,
             click_trim: 1.0,
             mgl: -1.0,
@@ -1433,7 +1440,15 @@ impl Rt {
             master_lanes,
             ..
         } = &mut *prog;
+        // Time per track, from one track's start to the next one's (so
+        // an early `continue` still counts): two clock reads per track.
+        let mut timed: (usize, u64) = (usize::MAX, 0);
         for t in tracks.iter() {
+            let now = mono_ns();
+            if let Some(a) = self.status.track_ns.get(timed.0) {
+                a.fetch_add(now.saturating_sub(timed.1), Ordering::Relaxed);
+            }
+            timed = (t.meter.min(MAX_TRACKS - 1), now);
             let Some(trt) = self.tracks.get_mut(t.rt).and_then(|x| x.as_deref_mut()) else {
                 continue;
             };
@@ -1778,6 +1793,9 @@ impl Rt {
                 }
             }
         }
+        if let Some(a) = self.status.track_ns.get(timed.0) {
+            a.fetch_add(mono_ns().saturating_sub(timed.1), Ordering::Relaxed);
+        }
         // The master.
         let [mlb, mrb] = master;
         let (mlb, mrb) = (&mut mlb[..len], &mut mrb[..len]);
@@ -1907,6 +1925,19 @@ impl Rt {
             for c in click.iter_mut() {
                 *c = self.click.next() * prog.click_gain;
             }
+        }
+        // Voice cues: into the click, so they go where it goes.
+        if let Some(v) = prog.voice.as_ref().filter(|_| !self.offline) {
+            let b = super::voice::Block {
+                tm: &prog.tempo,
+                parts: &prog.parts,
+                pos,
+                on: self.playing && (prog.click_on || counting) && !prog.tempo.free,
+                counting,
+                live_next: self.live_mode.then_some(self.live_next),
+                gain: prog.click_gain * self.click_trim,
+            };
+            self.voice.run(v, &b, click);
         }
         let (to_main, to_cue) = match prog.click_out {
             ClickOut::Main => (true, false),

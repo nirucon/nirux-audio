@@ -215,9 +215,25 @@ Each is one undo step.
 
 Right click a track's header in Record (or anywhere on a channel in Mix,
 in every look, but its plugin slots and sends) for the track menu: DUPLICATE TRACK, DUPLICATE
-WITHOUT CLIPS, RENAME, FREEZE or UNFREEZE, SAVE AS TEMPLATE and DELETE
-TRACK, with the sixteen colours as swatches below (the track's own colour
-is marked). The arrow keys, `Return` and `Escape` work in it.
+WITHOUT CLIPS, RENAME, FREEZE or UNFREEZE, RENDER IN PLACE, RENDER IN
+PLACE DRY, EXPORT TRACK..., SAVE AS TEMPLATE and DELETE TRACK, with the
+sixteen colours as swatches below (the track's own colour is marked). The
+arrow keys, `Return` and `Escape` work in it.
+
+**RENDER IN PLACE** renders the track with its effects to a new audio
+track right below it (named "SNARE RENDER"); the original is muted and
+kept, and the whole thing is one undo step. **RENDER IN PLACE, DRY**
+renders the instrument alone, without the effects ("SNARE DRY"). The new
+track gets the original's fader, pan, sends and output.
+
+**EXPORT TRACK...** turns the menu into three rows of choices and an
+EXPORT button: SOUND (WITH FX: the track's plugins, fader and pan; DRY:
+the instrument alone at unity; MASTER: the track soloed through its sends,
+busses and the master chain), RANGE (SONG, LOOP, or the PART at the play
+position) and FORMAT (WAV 24, WAV 32 float, MP3 320 when LAME is
+installed). The file is "<Project> - <TRACK>.wav" in the project's
+`export/` folder (a number is added rather than overwriting). The choices
+are remembered for the next export.
 
 DUPLICATE TRACK (`Ctrl+Alt+D`, also learnable in Settings, KEYS) copies
 the track's sound exactly: the instrument and every effect with their
@@ -229,6 +245,39 @@ then "SNARE 3"), and is one undo step. `Alt` + drag a track header drops a
 copy wherever you let go. A copy of a frozen track plays live, with its
 plugins awake. DELETE TRACK asks once more when the track has clips;
 `Ctrl+Z` brings it back.
+
+### The clip menu
+
+Right click a clip in Record for the clip menu (with several clips
+selected and the clicked one among them, it works on all of them). Each
+row shows the key that does the same, where there is one:
+
+- SPLIT AT CURSOR (`S`), DUPLICATE (`Ctrl+D`), JOIN (`J`), DELETE.
+- MUTE CLIP / UNMUTE CLIP (a right click used to mute; it is a row now).
+- FADES (audio): FADE IN and FADE OUT lengths (off, 10 ms, 50 ms, a
+  quarter beat, a beat, a bar) and the CURVE: LINEAR, SMOOTH (equal power),
+  FAST or SLOW.
+- GAIN DB (audio): -6, -3, 0, +3, +6.
+- NORMALIZE: audio clips get the gain that puts their peak at -1 dBFS;
+  MIDI clips get velocities scaled so the loudest note is 127.
+- REVERSE and CLIP FX: the clip effects (a new take, see Clip effects).
+- TAKES: pick the take that plays, COMP LANES (`Alt+T`), DELETE UNUSED
+  TAKES (keeps the take that plays and those a comp uses).
+- RENDER CLIP: the clip through the track's instrument and effects to a
+  new audio track below, at the same place; the clip (not the track) is
+  muted.
+- EXPORT CLIP...: the export choices of EXPORT TRACK for the clip's time,
+  only that clip playing ("<Project> - <TRACK> - <CLIP>.wav").
+- SET LOOP TO CLIP, MAKE PART FROM CLIP (a part over the clip, in the
+  room the other parts leave), LOOP/REPEAT X2, X4, X8 (a MIDI clip repeats
+  its notes, OFF ends it; an audio clip is copied after itself).
+- RENAME (`Shift+N`), COLOUR (the swatches, or the track's colour), OPEN
+  IN EDIT (`Enter`), SHOW FILE (audio: its folder in NIRUFM, or the
+  desktop's file manager).
+
+The menu works from the keys too: `Up` and `Down` through the rows, `Right`
+into a submenu or along a row of values, `Left` back, `Return` picks,
+`Escape` closes. Every edit from it is one undo step.
 
 ### Track templates
 
@@ -397,7 +446,20 @@ The piano roll is made for the keyboard:
 
 With the mouse: click to select (Shift adds), drag to move (Alt copies),
 drag an edge to change the length, double-click to draw or delete, drag on
-empty space to select many. The header has the key and scale (major, minor,
+empty space to select many, right-drag over notes to erase them.
+
+**The note menu**: right click a note (it is selected, or the selection
+it is in stays) for CUT, COPY, PASTE, DUPLICATE, DELETE, SELECT SAME PITCH,
+SELECT ALL IN BAR, QUANTIZE at 25, 50, 75 or 100 %, HUMANIZE, LEGATO,
+TRANSPOSE -12, -1, +1, +12, SNAP TO SCALE, VELOCITY (set 32 to 127, scale
+50 to 150 %, ramp up or down over the selection in time), SPLIT AT CURSOR,
+GLUE (joins touching notes of a key), VARY (about a third of the notes
+move a step or two, in the scale when one is chosen, and velocities
+change a little), GENERATE and CHORD FROM NOTE (major, minor, sus2, sus4,
+7th, maj7, min7, power, octave, or a triad of the chosen scale). Right
+click empty space for PASTE HERE (at the click), SELECT ALL, INSERT BAR
+(the notes from that bar on move a bar later and the clip grows) and
+GENERATE. Each is one undo step. The header has the key and scale (major, minor,
 the modes, harmonic minor, phrygian dominant, whole tone and more): the
 rows of the scale are shaded, and LOCK keeps drawn and moved notes in the
 scale. GHOSTS shows the other tracks' notes dimmed.
@@ -442,9 +504,15 @@ NIRUPULSE, NIRUDRUMS and NIRUBEAT, and NIRUSAMPLE in Slice mode or with
 the trigger Drum. `Shift+D` (or HITS in the header) switches any track
 between notes and hits; the choice is saved with the track.
 
-- A row per drum: the kit's pad names, the slice numbers, or names you
-  give (double-click a row name, Enter keeps it, an empty name gives the
-  default back). USED ROWS shows only the rows with hits.
+- A row per drum: the kit's pad names, the slice numbers, a NIRUSAMPLE
+  drum's sample name (with the semitones from its root on other keys,
+  "SNAR -4"), or names you give (double-click a row name, Enter keeps it,
+  an empty name gives the default back). USED ROWS shows only the rows
+  with hits. A one-sound drum (NIRUSAMPLE with one sample) whose clip
+  already has hits opens with USED ROWS on; an empty clip shows every row
+  and keeps them while you draw. Drum machines and slices always show the
+  whole kit until you choose. The grid starts at the clip's start (no
+  empty column before it).
 - Click an empty cell to draw a hit, click a hit to delete it, drag along
   a row to draw a run on the grid (right-drag deletes), `Alt+click` to
   accent a hit (velocity 127) or take the accent away. Diamonds are
@@ -496,6 +564,71 @@ them; the tempo and meter that were in force after them go on. A copied
 part is named one up ("VERSE" becomes "VERSE 2") and brings its clips,
 automation, markers and tempo changes into new bars; what was after it
 moves on.
+
+### Songs: a whole tape reel in one project
+
+One project can hold several songs side by side, like a reel of tape: an
+EP, a live set or a night's jam. They share the tracks, the plugins and
+the mixer; each song is a stretch of the timeline with its own name, key,
+tempo and meter. The **SONGS** row sits between the ruler and the parts.
+
+| Click | What |
+| --- | --- |
+| double-click an empty stretch | a new song there: over the run of parts under the mouse, else 8 bars |
+| right-click an empty stretch | a song from the loop, from the parts not yet in a song, 8 bars here, EXPORT ALBUM |
+| drag a song, its start or its end | move it or its ends (whole bars; Alt free); songs never overlap |
+| double-click a song | rename it |
+| right-click a song | go there, loop it, rename, TEMPO, METER, KEY, colour, EXPORT ALBUM, delete it (keep or delete its bars) |
+| `Ctrl` + right-click a song | its colour |
+
+A song's **TEMPO** and **METER** are a tempo or meter change at its start
+in the project's tempo map, with a change back where it ends, so the songs
+after it keep theirs. Changes inside a song stay. The row shows each
+song's number, name, tempo, meter and key (KEY takes any text, a dash clears it). Inserting, deleting and copying
+bars moves the songs with everything else. Every song edit is one undo
+step.
+
+### Lyrics and chords
+
+Under the parts lane the Record view has a **LYRICS & CHORDS** lane:
+chords on its top row (in the accent colour), lyric lines under them,
+each at a beat.
+
+| Key or click | What |
+| --- | --- |
+| double-click the lane | write a lyric line there (on the chord row, or with `Shift`, a chord) |
+| `Enter` | keep it; `Escape` leaves it |
+| `Tab` | keep it and write the next one a bar on |
+| `" / "` in the text | spread it one line per bar: `the first line / the second line` |
+| double-click an item | edit it (empty text deletes it) |
+| drag an item | move it on the grid |
+| right-click | edit, make it a chord or a lyric line, delete; on the empty lane write a line or a chord here, or clear them all |
+
+Inserting, deleting and copying bars moves the lyrics and chords with
+the song. Each edit is one undo step.
+
+In the Live view the lines become a **teleprompter**: the line being sung
+large and bright, the next ones under it, the chords above their words at
+their place in the line. It scrolls on in the last eighth of each line.
+It shows whenever the project has lyrics; `T` turns it off and on.
+
+### Voice cues
+
+With the click on, a voice says the **next part's name a bar before it**
+("verse two", "chorus", "pre chorus") and **counts in** ("one, two,
+three, four"). It goes only where the click goes (Settings > TIME >
+Click: MAIN, CUE or BOTH, so set CUE to keep it off the PA), never into a
+recording or an export, and only while the click sounds. In Live a
+change you ask for is said at once, and a part on HOLD does not announce
+the next one every time it repeats.
+
+The voice is a small speech synthesizer inside NIRUDAW (no samples, no
+network). It knows INTRO, VERSE, CHORUS, PRE, BRIDGE, OUTRO, SOLO,
+BREAK, END, DROP, HOOK, PART and the numbers one to eight; REFRAIN says
+"chorus", CODA "outro". A part whose name has none of these words is
+called "part" and its number. Settings > TIME > Click: VOICE CUES on or
+off and its level (0, -6, -12 or +6 dB against the click). It is on in
+new and old projects; it only speaks when the click does.
 
 ## Mixing and automation
 
@@ -634,9 +767,20 @@ is saved with the project and its changes are undo steps.
 
 `Ctrl+E` opens Export:
 
-- **Mix**: the whole project, or **Region**: the loop or a part.
+- **Mix**: the whole project, or **Region**: the loop, a part or a song.
+- **Album**: one file per song of the project (the SONGS row), named
+  `01 Song.wav`, `02 Next Song.wav` and so on, in a folder
+  `<Project>-album-<date>`. Each file is its song with its own ring-out:
+  the next song's clips are left out of the render, so its tail never
+  carries the next song. **GAP** adds 2 or 4 s of silence after each song
+  but the last. Loudness normalize treats each song on its own. MP3s are
+  tagged with the song as the title, the project as the album, the track
+  number ("2/9") and the artist.
 - **Stems**: one file per track and per bus, each with its own reverb and
-  echo tails.
+  echo tails. A button per track (every one lit at first) leaves a track
+  out; ALL takes them all again.
+- **One track or one clip**: EXPORT TRACK... in the track menu, EXPORT
+  CLIP... in the clip menu (see the track menu and the clip menu).
 - **Format**: WAV 24-bit, WAV 32-bit float or FLAC 24-bit for masters,
   or MP3 for listening and sharing: **MP3 320** (320 kbps constant bit
   rate, the default MP3) or **MP3 V0** (the best variable bit rate). The
@@ -675,11 +819,13 @@ crossfade, as the part says.
 | `Enter` | go now |
 | `H` | hold on or off |
 | `R` | Live recording on or off |
-| `Shift+Right`, `Shift+PgDn` | next song of the setlist |
+| `Shift+Right`, `Shift+PgDn` | next song of the setlist (no setlist: the project's next song) |
 | `Shift+Left`, `Shift+PgUp` | previous song |
+| `Alt+1` to `Alt+9` | song 1 to 9 of this project (instant) |
 | `S` | the setlist |
 | `V` | the big stage view |
 | `G` | a good-moment marker |
+| `T` | the lyrics teleprompter on or off |
 | `Ctrl+Escape` | panic: every note off (also FCB1010 pedal 9, or a learned button) |
 | `F3` | the Mix view, as everywhere |
 
@@ -712,6 +858,17 @@ At the top of the stage a band shows the song, its number and the next
 song (a click on the next song goes there, a click on the rest opens the
 setlist).
 
+**Songs inside a project.** A project with songs in its SONGS row shows
+the song under the play position in the band (SONG 2 OF 5) and the next
+one. `Shift+Right`/`Shift+Left` and `Alt+1` to `Alt+9` jump between them
+at once: it is the same project, so nothing loads. In the setlist, ADD ITS
+SONGS puts each song of the open project in as its own entry ("SONG ·
+PROJECT"): going to an entry in the project that is open jumps there at
+once, and an entry in another project opens that project (made ready like
+any song) and starts at the song. The songs are kept by name in
+`setlist.json` (`picks`), so an older NIRUDAW reads the file as whole
+projects.
+
 ### Show mode
 
 `Ctrl+Shift+L` (everywhere) turns show mode on or off. SHOW lights in the
@@ -727,6 +884,14 @@ songs of the setlist all still work.
 the average, so the warning comes early: from 70 % a large amber band on
 the stage (and CPU in the status line in every view), from 85 % red
 ("DROPOUTS NEAR"). It holds for four seconds so a single spike is seen.
+
+**CPU and xruns.** Hover the CPU lamp at the top right: a popover shows
+the DSP load and the heaviest block, the engine's and the UI's own CPU
+(% of one core), the three heaviest tracks, and the xruns with the time
+of the last one and its likely cause (DSP overload with the heaviest
+track, blocks too short, Bluetooth, or the system or device being late
+while the DSP had room). A click pins it with RESET XRUNS (count from
+zero again) and AUDIO SETTINGS; Escape or a click elsewhere closes it.
 
 **The big stage view** (`V` in Live) leaves out the tiles and buttons and
 shows only what you read from a distance: the part in huge letters, bar
@@ -1016,7 +1181,7 @@ The defaults:
 
 `nirudaw --help` lists the commands that work without a window:
 `nirudaw new NAME --template ensamverk`, `nirudaw render DIR OUT.wav`,
-`nirudaw export DIR --stems --flac --normalize -14` (or `--mp3`, `--mp3-v0`, `--artist NAME`), `nirudaw rpp DIR`,
+`nirudaw export DIR --stems --flac --normalize -14` (or `--mp3`, `--mp3-v0`, `--artist NAME`; `--album [--gap SECS]` writes one file per song), `nirudaw rpp DIR`,
 `nirudaw info DIR`, `nirudaw devices`, and `nirudaw ctl ...`, which talks
 to a running engine (`ctl play`, `ctl stop`, `ctl save`, `ctl status`).
 

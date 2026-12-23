@@ -1,0 +1,811 @@
+//! The clip menu in Record (a right click on a clip): editing, sound,
+//! takes, render and export, loop and part, name and colour. Built as
+//! `menu::Row`s; a pick becomes Actions here (or something the view
+//! does itself, `Local`).
+use super::menu::{swatches, Row};
+use super::view::{Action, Ctx};
+use crate::clipfx::ClipFx;
+use crate::ipc::ToEngine;
+use crate::model::{clip_end, Change, Clip, ClipData, Part, Range, FADE_CURVES};
+use crate::ops::Op;
+
+/// A fade length in the menu.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Fade {
+    Off,
+    Ms(u32),
+    Beats(f64),
+}
+
+const FADES: [(&str, Fade); 6] = [
+    ("OFF", Fade::Off),
+    ("10 MS", Fade::Ms(10)),
+    ("50 MS", Fade::Ms(50)),
+    ("1/4", Fade::Beats(0.25)),
+    ("BEAT", Fade::Beats(1.0)),
+    ("BAR", Fade::Beats(-1.0)),
+];
+
+const GAINS: [f32; 5] = [-6.0, -3.0, 0.0, 3.0, 6.0];
+
+/// What a row of the clip menu does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ClipAct {
+    Split,
+    Duplicate,
+    Join,
+    Delete,
+    Mute(bool),
+    FadeIn(Fade),
+    FadeOut(Fade),
+    Curve(u8),
+    Gain(f32),
+    Normalize,
+    Fx(ClipFx),
+    Take(usize),
+    CompLanes,
+    DropTakes,
+    Render,
+    Export,
+    SetLoop,
+    MakePart,
+    Repeat(u32),
+    Rename,
+    Color(u8),
+    TrackColor,
+    Edit,
+    ShowFile,
+}
+
+/// What the view does itself after a pick.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Local {
+    None,
+    Rename(u32),
+    CompLanes(u32),
+    /// The export menu for these clips of a track.
+    Export(u32, Vec<u32>),
+    /// Colour these clips (255: the track's colour).
+    Color(Vec<u32>, u8),
+}
+
+/// The key shown beside a row: the keymap's (changed keys too), or none.
+fn key(ctx: &Ctx, id: &str) -> String {
+    let l = ctx.ui.keys.label(id);
+    if l == "no key" {
+        String::new()
+    } else {
+        l
+    }
+}
+
+/// The clips a pick works on: the selection when `clip` is in it, else
+/// `clip` alone.
+pub fn targets(clip: u32, ctx: &Ctx) -> Vec<u32> {
+    if ctx.ui.clips.contains(&clip) {
+        ctx.ui.clips.clone()
+    } else {
+        vec![clip]
+    }
+}
+
+fn audio_fades(c: &Clip) -> Option<(u64, u64, u64, f32, u8)> {
+    match &c.data {
+        ClipData::Audio {
+            frames,
+            fade_in,
+            fade_out,
+            gain_db,
+            fade_curve,
+            ..
+        } => Some((*frames, *fade_in, *fade_out, *gain_db, *fade_curve)),
+        _ => None,
+    }
+}
+
+fn fade_frames(f: Fade, c: &Clip, ctx: &Ctx) -> u64 {
+    let rate = ctx.project.sample_rate as f64;
+    match f {
+        Fade::Off => 0,
+        Fade::Ms(ms) => (ms as f64 * rate / 1000.0).round() as u64,
+        Fade::Beats(b) => {
+            let b = if b < 0.0 { ctx.tm.bar_len(c.start) } else { b };
+            (ctx.tm.beat_to_sample(c.start + b) - ctx.tm.beat_to_sample(c.start))
+                .round()
+                .max(0.0) as u64
+        }
+    }
+}
+
+/// Which fade chip is the clip's (when one matches).
+fn fade_on(frames: u64, c: &Clip, ctx: &Ctx) -> Option<usize> {
+    FADES
+        .iter()
+        .position(|(_, f)| (fade_frames(*f, c, ctx) as i64 - frames as i64).abs() <= 1)
+}
+
+/// The rows of the menu for a right click on `clip`.
+pub fn rows(clip: &Clip, ctx: &Ctx) -> Vec<Row<ClipAct>> {
+    let ids = targets(clip.id, ctx);
+    let at = ctx.status.beat;
+    let clips: Vec<&Clip> = ids
+        .iter()
+        .filter_map(|id| ctx.project.find_clip(*id).map(|(_, c)| &**c))
+        .collect();
+    let can_split = clips
+        .iter()
+        .any(|c| c.start < at && clip_end(c, ctx.tm) > at);
+    let one_track = ids
+        .iter()
+        .filter_map(|id| ctx.project.find_clip(*id).map(|(t, _)| t.id))
+        .collect::<std::collections::HashSet<_>>()
+        .len()
+        == 1;
+    let mut v = vec![
+        Row::when("SPLIT AT CURSOR", can_split, ClipAct::Split).key("S"),
+        Row::item("DUPLICATE", ClipAct::Duplicate).key("Ctrl+D"),
+        Row::when("JOIN", ids.len() >= 2 && one_track, ClipAct::Join).key("J"),
+        Row::item("DELETE", ClipAct::Delete).key(key(ctx, "delete")),
+        Row::Sep,
+        Row::item(
+            if clip.mute {
+                "UNMUTE CLIP"
+            } else {
+                "MUTE CLIP"
+            },
+            ClipAct::Mute(!clip.mute),
+        ),
+    ];
+    if let Some((_, fi, fo, gain, curve)) = audio_fades(clip) {
+        v.push(Row::sub(
+            "FADES",
+            vec![
+                Row::chips(
+                    "FADE IN",
+                    FADES
+                        .iter()
+                        .map(|(n, f)| (n.to_string(), ClipAct::FadeIn(*f)))
+                        .collect(),
+                    fade_on(fi, clip, ctx),
+                ),
+                Row::chips(
+                    "FADE OUT",
+                    FADES
+                        .iter()
+                        .map(|(n, f)| (n.to_string(), ClipAct::FadeOut(*f)))
+                        .collect(),
+                    fade_on(fo, clip, ctx),
+                ),
+                Row::chips(
+                    "CURVE",
+                    FADE_CURVES
+                        .iter()
+                        .enumerate()
+                        .map(|(k, n)| (n.to_string(), ClipAct::Curve(k as u8)))
+                        .collect(),
+                    Some(curve as usize),
+                ),
+            ],
+        ));
+        v.push(Row::chips(
+            "GAIN DB",
+            GAINS
+                .iter()
+                .map(|g| {
+                    (
+                        if *g == 0.0 {
+                            "0".to_string()
+                        } else {
+                            format!("{g:+.0}")
+                        },
+                        ClipAct::Gain(*g),
+                    )
+                })
+                .collect(),
+            GAINS.iter().position(|g| (g - gain).abs() < 0.05),
+        ));
+    }
+    v.push(Row::item("NORMALIZE", ClipAct::Normalize));
+    v.push(Row::item("REVERSE", ClipAct::Fx(ClipFx::Reverse)));
+    v.push(Row::sub(
+        "CLIP FX",
+        ClipFx::menu()
+            .into_iter()
+            .map(|fx| Row::item(fx.name().to_uppercase(), ClipAct::Fx(fx)))
+            .collect(),
+    ));
+    if clip.takes() > 1 {
+        let mut t: Vec<Row<ClipAct>> = (0..clip.takes())
+            .map(|k| {
+                Row::item(format!("TAKE {}", k + 1), ClipAct::Take(k))
+                    .ticked(clip.comp.is_empty() && k == clip.take)
+            })
+            .collect();
+        t.push(Row::Sep);
+        t.push(Row::item("COMP LANES", ClipAct::CompLanes).key(key(ctx, "comp_lanes")));
+        t.push(Row::item("DELETE UNUSED TAKES", ClipAct::DropTakes));
+        v.push(Row::sub(format!("TAKES ({})", clip.takes()), t));
+    } else {
+        v.push(Row::off("TAKES"));
+    }
+    v.push(Row::Sep);
+    v.push(Row::item("RENDER CLIP", ClipAct::Render));
+    v.push(Row::item("EXPORT CLIP...", ClipAct::Export));
+    v.push(Row::item("SET LOOP TO CLIP", ClipAct::SetLoop));
+    v.push(Row::item("MAKE PART FROM CLIP", ClipAct::MakePart));
+    let looped = matches!(
+        clip.data,
+        ClipData::Midi {
+            looped: Some(_),
+            ..
+        }
+    );
+    let mut reps: Vec<(String, ClipAct)> = [2u32, 4, 8]
+        .iter()
+        .map(|n| (format!("X{n}"), ClipAct::Repeat(*n)))
+        .collect();
+    if looped {
+        reps.push(("OFF".into(), ClipAct::Repeat(1)));
+    }
+    v.push(Row::chips("LOOP/REPEAT", reps, None));
+    v.push(Row::Sep);
+    v.push(Row::item("RENAME", ClipAct::Rename).key(key(ctx, "rename_clip")));
+    v.push(Row::sub(
+        "COLOUR",
+        vec![
+            swatches(clip.color, ClipAct::Color),
+            Row::item("THE TRACK'S COLOUR", ClipAct::TrackColor).ticked(clip.color.is_none()),
+        ],
+    ));
+    v.push(Row::item("OPEN IN EDIT", ClipAct::Edit).key("Enter"));
+    if !clip.is_midi() {
+        v.push(Row::item("SHOW FILE", ClipAct::ShowFile));
+    }
+    v
+}
+
+fn set_clips(ops: Vec<Op>, out: &mut Vec<Action>) {
+    match ops.len() {
+        0 => {}
+        1 => out.extend(ops.into_iter().map(Action::Op)),
+        _ => out.push(Action::Op(Op::Batch { ops })),
+    }
+}
+
+/// Every target clip changed by `f` (None: left alone), one undo step.
+fn each(ids: &[u32], ctx: &Ctx, out: &mut Vec<Action>, mut f: impl FnMut(&mut Clip) -> bool) {
+    let mut ops = Vec::new();
+    for id in ids {
+        if let Some((_, c)) = ctx.project.find_clip(*id) {
+            let mut n = (**c).clone();
+            if f(&mut n) {
+                ops.push(Op::SetClip { clip: n });
+            }
+        }
+    }
+    set_clips(ops, out);
+}
+
+/// The span (start, end) of these clips in beats.
+fn span(ids: &[u32], ctx: &Ctx) -> Option<(f64, f64)> {
+    let mut s = f64::MAX;
+    let mut e = f64::MIN;
+    for id in ids {
+        if let Some((_, c)) = ctx.project.find_clip(*id) {
+            s = s.min(c.start);
+            e = e.max(clip_end(c, ctx.tm));
+        }
+    }
+    (e > s).then_some((s, e))
+}
+
+/// The takes a clip uses (its comp, or the one that plays).
+fn used_takes(c: &Clip) -> Vec<usize> {
+    let mut u: Vec<usize> = if c.comp.is_empty() {
+        vec![c.take]
+    } else {
+        c.comp.iter().map(|x| x.1).collect()
+    };
+    u.sort_unstable();
+    u.dedup();
+    u
+}
+
+/// The clip with only the takes it uses (indices renumbered).
+pub fn drop_unused_takes(c: &Clip) -> Clip {
+    let keep = used_takes(c);
+    let mut n = c.clone();
+    let map = |k: usize| keep.iter().position(|x| *x == k).unwrap_or(0);
+    match &mut n.data {
+        ClipData::Midi { takes, .. } => {
+            *takes = keep.iter().filter_map(|k| takes.get(*k).cloned()).collect();
+        }
+        ClipData::Audio { takes, .. } => {
+            *takes = keep.iter().filter_map(|k| takes.get(*k).cloned()).collect();
+        }
+    }
+    n.take = map(c.take);
+    for x in n.comp.iter_mut() {
+        x.1 = map(x.1);
+    }
+    n
+}
+
+/// MIDI velocities scaled so the loudest note is 127.
+pub fn normalize_midi(c: &mut Clip) -> bool {
+    let Some(t) = c.midi_mut() else {
+        return false;
+    };
+    let top = t.notes.iter().map(|n| n.3).max().unwrap_or(0);
+    if top == 0 || top >= 127 {
+        return false;
+    }
+    let f = 127.0 / top as f32;
+    for n in t.notes.iter_mut() {
+        n.3 = ((n.3 as f32 * f).round() as u8).clamp(1, 127);
+    }
+    true
+}
+
+/// A new part over (start, end): in the room the other parts leave.
+pub fn part_over(start: f64, end: f64, name: &str, ctx: &Ctx) -> Option<Vec<Part>> {
+    let mut parts = ctx.project.parts.clone();
+    let mut s = start;
+    let mut e = end;
+    for p in &parts {
+        if p.start <= s && p.end > s {
+            s = p.end;
+        }
+        if p.start > s && p.start < e {
+            e = p.start;
+        }
+    }
+    if e - s < 1e-6 {
+        return None;
+    }
+    let id = parts
+        .iter()
+        .map(|p| p.id)
+        .max()
+        .unwrap_or(0)
+        .max(ctx.project.next_id + 2000)
+        + 1;
+    let name = if name.trim().is_empty() {
+        format!("PART {}", parts.len() + 1)
+    } else {
+        name.trim().to_uppercase()
+    };
+    parts.push(Part {
+        id,
+        name,
+        start: s,
+        end: e,
+        hold: false,
+        change: Change::Bar,
+        fade_ms: 0,
+        color: parts.len() as u8,
+    });
+    parts.sort_by(|a, b| a.start.total_cmp(&b.start));
+    Some(parts)
+}
+
+/// Show `path`'s folder in NIRUFM (or the desktop's file manager),
+/// detached from NIRUDAW.
+pub fn show_file(path: &std::path::Path) {
+    if cfg!(test) {
+        return;
+    }
+    let dir = path.parent().unwrap_or(path).to_path_buf();
+    let fm = if on_path("nirufm") {
+        "nirufm"
+    } else {
+        "xdg-open"
+    };
+    // Through sh with &: sh ends at once and the file manager is no
+    // child of ours (nothing to reap).
+    let _ = std::process::Command::new("sh")
+        .arg("-c")
+        .arg("\"$0\" \"$1\" >/dev/null 2>&1 &")
+        .arg(fm)
+        .arg(&dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
+pub fn on_path(bin: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|p| {
+        std::env::split_paths(&p).any(|d| {
+            let f = d.join(bin);
+            f.is_file()
+        })
+    })
+}
+
+/// Do what was picked for `ids` (the clip right-clicked is `clip`).
+pub fn act(a: &ClipAct, clip: u32, ctx: &Ctx, out: &mut Vec<Action>) -> Local {
+    let ids = targets(clip, ctx);
+    let p = ctx.project;
+    match a {
+        ClipAct::Split => {
+            let at = ctx.status.beat;
+            let ids: Vec<u32> = ids
+                .iter()
+                .copied()
+                .filter(|id| {
+                    p.find_clip(*id)
+                        .is_some_and(|(_, c)| c.start < at && clip_end(c, ctx.tm) > at)
+                })
+                .collect();
+            if ids.is_empty() {
+                out.push(Action::Say(
+                    "the play position is not inside the clip".into(),
+                ));
+            } else {
+                out.push(Action::Op(Op::SplitClips { ids, at }));
+            }
+        }
+        ClipAct::Duplicate => out.push(Action::Op(Op::DuplicateClips { ids })),
+        ClipAct::Join => out.push(Action::Op(Op::JoinClips { ids })),
+        ClipAct::Delete => {
+            out.push(Action::Op(Op::RemoveClips { ids }));
+            out.push(Action::SelectClips(Vec::new()));
+        }
+        ClipAct::Mute(m) => each(&ids, ctx, out, |c| {
+            let ch = c.mute != *m;
+            c.mute = *m;
+            ch
+        }),
+        ClipAct::FadeIn(f) | ClipAct::FadeOut(f) => {
+            let inn = matches!(a, ClipAct::FadeIn(_));
+            let lens: Vec<(u32, u64)> = ids
+                .iter()
+                .filter_map(|id| {
+                    p.find_clip(*id)
+                        .map(|(_, c)| (*id, fade_frames(*f, c, ctx)))
+                })
+                .collect();
+            each(&ids, ctx, out, |c| {
+                let len = lens.iter().find(|x| x.0 == c.id).map(|x| x.1).unwrap_or(0);
+                let ClipData::Audio {
+                    frames,
+                    fade_in,
+                    fade_out,
+                    ..
+                } = &mut c.data
+                else {
+                    return false;
+                };
+                if inn {
+                    *fade_in = len.min(frames.saturating_sub(*fade_out));
+                } else {
+                    *fade_out = len.min(frames.saturating_sub(*fade_in));
+                }
+                true
+            })
+        }
+        ClipAct::Curve(k) => each(&ids, ctx, out, |c| match &mut c.data {
+            ClipData::Audio { fade_curve, .. } => {
+                *fade_curve = *k;
+                true
+            }
+            _ => false,
+        }),
+        ClipAct::Gain(g) => each(&ids, ctx, out, |c| match &mut c.data {
+            ClipData::Audio { gain_db, .. } => {
+                *gain_db = *g;
+                true
+            }
+            _ => false,
+        }),
+        ClipAct::Normalize => {
+            let audio: Vec<u32> = ids
+                .iter()
+                .copied()
+                .filter(|id| p.find_clip(*id).is_some_and(|(_, c)| !c.is_midi()))
+                .collect();
+            each(&ids, ctx, out, normalize_midi);
+            if !audio.is_empty() {
+                out.push(Action::Send(ToEngine::Normalize { clips: audio }));
+            }
+        }
+        ClipAct::Fx(fx) => {
+            for id in &ids {
+                out.push(Action::Send(ToEngine::ClipFx { clip: *id, fx: *fx }));
+            }
+        }
+        ClipAct::Take(k) => {
+            if let Some((_, c)) = p.find_clip(clip) {
+                let mut n = (**c).clone();
+                n.take = *k;
+                n.comp.clear();
+                out.push(Action::Op(Op::SetClip { clip: n }));
+                out.push(Action::Say(format!("take {} of {}", k + 1, c.takes())));
+            }
+        }
+        ClipAct::CompLanes => {
+            if let Some((t, _)) = p.find_clip(clip) {
+                return Local::CompLanes(t.id);
+            }
+        }
+        ClipAct::DropTakes => each(&ids, ctx, out, |c| {
+            if c.takes() <= used_takes(c).len() {
+                return false;
+            }
+            *c = drop_unused_takes(c);
+            true
+        }),
+        ClipAct::Render => {
+            // One render per track, of the target clips on it.
+            let mut by: Vec<(u32, Vec<u32>)> = Vec::new();
+            for id in &ids {
+                if let Some((t, _)) = p.find_clip(*id) {
+                    match by.iter_mut().find(|x| x.0 == t.id) {
+                        Some(x) => x.1.push(*id),
+                        None => by.push((t.id, vec![*id])),
+                    }
+                }
+            }
+            for (track, clips) in by {
+                out.push(Action::Send(ToEngine::RenderInPlace {
+                    track,
+                    fx: true,
+                    clips,
+                }));
+            }
+        }
+        ClipAct::Export => {
+            if let Some((t, _)) = p.find_clip(clip) {
+                let on: Vec<u32> = ids
+                    .iter()
+                    .copied()
+                    .filter(|id| p.find_clip(*id).is_some_and(|(x, _)| x.id == t.id))
+                    .collect();
+                return Local::Export(t.id, on);
+            }
+        }
+        ClipAct::SetLoop => {
+            if let Some((s, e)) = span(&ids, ctx) {
+                out.push(Action::Op(Op::SetLoop {
+                    range: Range {
+                        on: true,
+                        start: s,
+                        end: e,
+                    },
+                }));
+            }
+        }
+        ClipAct::MakePart => {
+            let name = p
+                .find_clip(clip)
+                .map(|(_, c)| c.name.clone())
+                .unwrap_or_default();
+            match span(&ids, ctx).and_then(|(s, e)| part_over(s, e, &name, ctx)) {
+                Some(parts) => {
+                    out.push(Action::Op(Op::SetParts { parts }));
+                    out.push(Action::Say(
+                        "a part over the clip (Ctrl+Z takes it away)".into(),
+                    ));
+                }
+                None => out.push(Action::Say("a part is there already".into())),
+            }
+        }
+        ClipAct::Repeat(n) => {
+            let mut ops = Vec::new();
+            for id in &ids {
+                let Some((t, c)) = p.find_clip(*id) else {
+                    continue;
+                };
+                match &c.data {
+                    ClipData::Midi { len, looped, .. } => {
+                        let src = looped.unwrap_or(*len);
+                        if let Some(nc) = super::record::repeat_clip(c, c.start + src * *n as f64) {
+                            ops.push(Op::SetClip { clip: nc });
+                        }
+                    }
+                    ClipData::Audio { .. } => {
+                        let len = clip_end(c, ctx.tm) - c.start;
+                        for k in 1..*n {
+                            let mut cp = (**c).clone();
+                            cp.id = 0;
+                            cp.start = c.start + len * k as f64;
+                            ops.push(Op::AddClip {
+                                track: t.id,
+                                clip: cp,
+                            });
+                        }
+                    }
+                }
+            }
+            set_clips(ops, out);
+        }
+        ClipAct::Rename => return Local::Rename(clip),
+        ClipAct::Color(ci) => return Local::Color(ids, *ci),
+        ClipAct::TrackColor => return Local::Color(ids, 255),
+        ClipAct::Edit => {
+            out.push(Action::SelectClips(vec![clip]));
+            out.push(Action::EditClip(Some(clip)));
+        }
+        ClipAct::ShowFile => {
+            if let Some(take) = p.find_clip(clip).and_then(|(_, c)| c.audio().cloned()) {
+                let path = ctx.dir.join(&take.file);
+                show_file(&path);
+                out.push(Action::Say(format!("{} in the file manager", take.file)));
+            }
+        }
+    }
+    out.push(Action::Redraw);
+    Local::None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::edit_tests::{demo, tmpdir, AUDIO, MELODY};
+
+    fn ops(out: &[Action]) -> Vec<&Op> {
+        out.iter()
+            .filter_map(|a| match a {
+                Action::Op(o) => Some(o),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_clip_menu_rows_fit_audio_and_midi() {
+        let d = tmpdir("clipmenu-rows");
+        let fx = demo(&d);
+        let ctx = fx.ctx();
+        let a = fx.clip(AUDIO);
+        let all = rows(&a, &ctx);
+        let has = |rows: &[Row<ClipAct>], l: &str| {
+            rows.iter().any(|r| match r {
+                Row::Item { label, .. } | Row::Sub { label, .. } | Row::Chips { label, .. } => {
+                    label.starts_with(l)
+                }
+                _ => false,
+            })
+        };
+        for l in [
+            "SPLIT AT CURSOR",
+            "DUPLICATE",
+            "JOIN",
+            "DELETE",
+            "MUTE CLIP",
+            "FADES",
+            "GAIN DB",
+            "NORMALIZE",
+            "REVERSE",
+            "CLIP FX",
+            "TAKES (2)",
+            "RENDER CLIP",
+            "EXPORT CLIP...",
+            "SET LOOP TO CLIP",
+            "MAKE PART FROM CLIP",
+            "LOOP/REPEAT",
+            "RENAME",
+            "COLOUR",
+            "OPEN IN EDIT",
+            "SHOW FILE",
+        ] {
+            assert!(has(&all, l), "{l}");
+        }
+        // MIDI: no fades, gain or file.
+        let m = fx.clip(MELODY);
+        let midi = rows(&m, &ctx);
+        assert!(!has(&midi, "FADES") && !has(&midi, "GAIN") && !has(&midi, "SHOW FILE"));
+        // The menu fits a 1280x720 window.
+        let menu = super::super::menu::Menu::open(
+            all,
+            600.0,
+            300.0,
+            niruaudio::gui::canvas::R::new(0.0, 60.0, 1280.0, 620.0),
+        );
+        let last = menu.row_rect(menu.rows.len() - 1);
+        assert!(last.bottom() <= menu.at.bottom() + 0.5, "all rows shown");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn fades_gain_takes_and_part_from_the_menu() {
+        let d = tmpdir("clipmenu-acts");
+        let mut fx = demo(&d);
+        let rate = fx.p.sample_rate as u64;
+        for a in [
+            ClipAct::FadeIn(Fade::Ms(10)),
+            ClipAct::Curve(1),
+            ClipAct::Gain(3.0),
+        ] {
+            let mut out = Vec::new();
+            act(&a, AUDIO, &fx.ctx(), &mut out);
+            assert_eq!(ops(&out).len(), 1, "{a:?}: one step");
+            fx.apply(&out);
+        }
+        let ClipData::Audio {
+            fade_in,
+            fade_curve,
+            gain_db,
+            ..
+        } = fx.clip(AUDIO).data
+        else {
+            panic!()
+        };
+        assert_eq!((fade_in, fade_curve, gain_db), (rate / 100, 1, 3.0));
+        // A bar fade out: a bar of the project's tempo.
+        let c = fx.clip(AUDIO);
+        let bar = (fx.tm.beat_to_sample(c.start + fx.tm.bar_len(c.start))
+            - fx.tm.beat_to_sample(c.start))
+        .round() as u64;
+        let mut out = Vec::new();
+        act(
+            &ClipAct::FadeOut(Fade::Beats(-1.0)),
+            AUDIO,
+            &fx.ctx(),
+            &mut out,
+        );
+        fx.apply(&out);
+        let ClipData::Audio { fade_out, .. } = fx.clip(AUDIO).data else {
+            panic!()
+        };
+        assert_eq!(fade_out, bar);
+        // Unused takes go; the one that plays stays and still plays.
+        let mut out = Vec::new();
+        act(&ClipAct::DropTakes, AUDIO, &fx.ctx(), &mut out);
+        fx.apply(&out);
+        let c = fx.clip(AUDIO);
+        assert_eq!((c.takes(), c.take), (1, 0));
+        assert_eq!(c.audio().unwrap().src, rate);
+        // A part over the clip, in the room the parts leave.
+        let mut out = Vec::new();
+        let parts = fx.p.parts.len();
+        act(&ClipAct::MakePart, MELODY, &fx.ctx(), &mut out);
+        fx.apply(&out);
+        assert!(fx.p.parts.len() <= parts + 1);
+        // SET LOOP TO CLIP.
+        let mut out = Vec::new();
+        act(&ClipAct::SetLoop, AUDIO, &fx.ctx(), &mut out);
+        fx.apply(&out);
+        let c = fx.clip(AUDIO);
+        assert!(fx.p.looping.on && fx.p.looping.start == c.start);
+        assert!((fx.p.looping.end - clip_end(&c, &fx.tm)).abs() < 1e-9);
+        // REPEAT x4 on MIDI: a looped clip four times as long.
+        let m = fx.clip(MELODY);
+        let mut out = Vec::new();
+        act(&ClipAct::Repeat(4), MELODY, &fx.ctx(), &mut out);
+        fx.apply(&out);
+        let n = fx.clip(MELODY);
+        assert!(
+            matches!(n.data, ClipData::Midi { looped: Some(s), len, .. }
+            if (s - 32.0).abs() < 1e-9 && (len - 128.0).abs() < 1e-9),
+            "{:?}",
+            m.start
+        );
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn normalize_lifts_midi_to_127_and_a_part_fills_the_gap() {
+        let d = tmpdir("clipmenu-norm");
+        let fx = demo(&d);
+        let mut c = fx.clip(MELODY);
+        if let Some(t) = c.midi_mut() {
+            for n in t.notes.iter_mut() {
+                n.3 = n.3.min(100) / 2 + 1;
+            }
+        }
+        assert!(normalize_midi(&mut c));
+        assert_eq!(c.midi().unwrap().notes.iter().map(|n| n.3).max(), Some(127));
+        assert!(!normalize_midi(&mut c), "already at the top");
+        // part_over: clamped to the gaps between parts.
+        let ctx = fx.ctx();
+        let first = fx.p.parts[0].clone();
+        assert!(part_over(first.start, first.end, "x", &ctx).is_none());
+        let end = fx.p.parts.iter().map(|p| p.end).fold(0.0, f64::max);
+        let v = part_over(end - 1.0, end + 8.0, "outro", &ctx).unwrap();
+        let p = v.iter().find(|p| p.name == "OUTRO").unwrap();
+        assert_eq!((p.start, p.end), (end, end + 8.0));
+        let _ = std::fs::remove_dir_all(d);
+    }
+}

@@ -1753,6 +1753,7 @@ fn the_mix_exports_as_mp3_when_lame_is_here() {
             tail: false,
             dir: None,
             artist: Some("Ensamverk".into()),
+            gap: 0.0,
         },
     });
     let text = c.wait(90.0, |m| match m {
@@ -2228,6 +2229,7 @@ fn stress_many_tracks_recorded_live() {
                     fade_in: 0,
                     fade_out: 0,
                     gain_db: -12.0,
+                    fade_curve: 0,
                 },
             }
         };
@@ -2752,6 +2754,109 @@ fn a_setlist_makes_the_next_song_ready_and_changes_at_once() {
     assert_eq!(e.wait_exit(10), Some(0));
 }
 
+/// Songs inside one project (a tape reel): each is a setlist entry of
+/// its own; going to one in another project opens it at the song, going
+/// to one in the open project jumps at once (no load), Alt+1-9 (Song)
+/// and Next step through them.
+#[test]
+fn songs_inside_a_project_are_setlist_entries_and_jump_at_once() {
+    let mut e = Engine::start("songs", &[("NIRUIO_TEST_INPUT", "silence")]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    let reel = song(&mut c, "REEL");
+    c.op(Op::SetSongs {
+        songs: vec![
+            Song {
+                name: "ONE".into(),
+                start: 0.0,
+                end: 16.0,
+                ..Default::default()
+            },
+            Song {
+                name: "TWO".into(),
+                start: 32.0,
+                end: 48.0,
+                ..Default::default()
+            },
+        ],
+    });
+    c.send(ToEngine::Save);
+    c.wait(10.0, |m| match m {
+        FromEngine::Message { text, .. } if text.starts_with("Saved") => Some(()),
+        _ => None,
+    });
+    c.send(ToEngine::Setlist {
+        cmd: SetlistCmd::AddSongs { dir: reel.clone() },
+    });
+    let l = setlist(&mut c, |l| l.songs.len() == 2, 5.0);
+    assert_eq!(l.songs[0].name, "ONE · REEL");
+    assert_eq!(l.songs[1].name, "TWO · REEL");
+    assert_eq!(l.current, Some(0), "the play position is in ONE");
+    let other = song(&mut c, "OTHER");
+    c.send(ToEngine::Setlist {
+        cmd: SetlistCmd::Add { dir: other.clone() },
+    });
+    let l = setlist(&mut c, |l| l.songs.len() == 3, 5.0);
+    assert_eq!(l.current, Some(2));
+    c.send(ToEngine::Live {
+        cmd: LiveCmd::Mode { on: true },
+    });
+    // From OTHER to TWO: REEL opens and starts at TWO.
+    c.send(ToEngine::Setlist {
+        cmd: SetlistCmd::Go { index: 1 },
+    });
+    let (p, dir) = c.project();
+    assert_eq!((p.name.as_str(), &dir), ("REEL", &reel));
+    assert_eq!(p.songs.len(), 2);
+    let l = setlist(&mut c, |l| l.current == Some(1), 5.0);
+    assert_eq!(l.songs.len(), 3);
+    let st = c.status();
+    assert!((st.beat - 32.0).abs() < 0.01, "at TWO: {}", st.beat);
+    // Song 1 of the open project (Alt+1 in Live): a jump, no load.
+    let t = Instant::now();
+    c.send(ToEngine::Setlist {
+        cmd: SetlistCmd::Song { index: 0 },
+    });
+    c.wait(5.0, |m| match m {
+        FromEngine::Message { text, .. } if text.starts_with("Song 1 of 2: ONE") => Some(()),
+        FromEngine::Project { .. } => panic!("a song of the open project loads nothing"),
+        _ => None,
+    });
+    assert!(
+        t.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        t.elapsed()
+    );
+    assert!(c.status().beat.abs() < 0.01);
+    setlist(&mut c, |l| l.current == Some(0), 5.0);
+    // The next entry is TWO of the same project: a jump again.
+    c.send(ToEngine::Setlist {
+        cmd: SetlistCmd::Next,
+    });
+    c.wait(5.0, |m| match m {
+        FromEngine::Message { text, .. } if text.starts_with("Song 2 of 2: TWO") => Some(()),
+        FromEngine::Project { .. } => panic!("TWO is in the open project"),
+        _ => None,
+    });
+    assert!((c.status().beat - 32.0).abs() < 0.01);
+    // Without a setlist, Next steps through the project's songs.
+    for _ in 0..3 {
+        c.send(ToEngine::Setlist {
+            cmd: SetlistCmd::Remove { index: 0 },
+        });
+    }
+    setlist(&mut c, |l| l.songs.is_empty(), 5.0);
+    c.send(ToEngine::Setlist {
+        cmd: SetlistCmd::Prev,
+    });
+    c.wait(5.0, |m| match m {
+        FromEngine::Message { text, .. } if text.starts_with("Song 1 of 2: ONE") => Some(()),
+        _ => None,
+    });
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+}
+
 /// Show mode locks what must never happen on stage by a stray key (a
 /// track deleted, undo, another project) and lets the show go on.
 #[test]
@@ -2952,6 +3057,7 @@ fn clip_effects_render_new_takes() {
                 fade_in: 0,
                 fade_out: 480,
                 gain_db: 0.0,
+                fade_curve: 0,
             },
         },
     });
@@ -3173,6 +3279,7 @@ fn the_reference_is_heard_and_never_exported() {
             tail: false,
             dir: None,
             artist: None,
+            gap: 0.0,
         },
     });
     c.wait(60.0, |m| match m {
@@ -3715,6 +3822,7 @@ fn a_comp_plays_each_section_from_its_take() {
                 fade_in: 0,
                 fade_out: 0,
                 gain_db: 0.0,
+                fade_curve: 0,
             },
             color: None,
             comp: Vec::new(),
@@ -4134,6 +4242,288 @@ fn an_old_strip_keeps_its_drive_curve_until_drive_is_touched() {
     let (u, _) = c.project();
     let st = &u.track(audio).unwrap().fx.last().unwrap().state;
     assert!(st.contains("data = \"00000007\""), "{st}");
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+}
+
+/// The CPU popover's figures: while playing, the engine names its
+/// heaviest tracks and its own CPU; RESET XRUNS answers with none.
+#[test]
+fn the_engine_reports_its_heaviest_tracks_and_resets_xruns() {
+    let mut e = Engine::start("perf", &[]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "PERF".into(),
+        template: Template::SynthAndAudio,
+    });
+    let (p, _) = c.project();
+    let synth = track(&p, "SYNTH");
+    c.send(ToEngine::PerfDetail { on: true });
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Play,
+    });
+    // The synth plays notes, so it is busy (a silent plugin sleeps).
+    let t0 = Instant::now();
+    let st = loop {
+        c.send(ToEngine::Note {
+            key: 60,
+            vel: 110,
+            ms: 400,
+            track: Some(synth),
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        let st = c.status();
+        if st.engine_cpu > 0.0 && st.heavy.iter().any(|h| h.0 == synth && h.1 > 0.0) {
+            break st;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(20), "no figures: {st:?}");
+    };
+    assert!(st.heavy.len() <= 3, "{:?}", st.heavy);
+    assert!(
+        st.heavy.windows(2).all(|w| w[0].1 >= w[1].1),
+        "heaviest first: {:?}",
+        st.heavy
+    );
+    c.send(ToEngine::ResetXruns);
+    let st = c.status();
+    assert_eq!((st.xruns, st.xrun_at), (0, 0.0));
+    assert!(st.xrun_cause.is_empty());
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+}
+
+/// The peak and the RMS of a WAV file (both channels).
+fn wav_level(path: &Path) -> (f32, f32, u64) {
+    let m = Media::open(path).unwrap();
+    let mut peak = 0.0f32;
+    let mut sum = 0.0f64;
+    for f in 0..m.frames {
+        for ch in 0..m.channels {
+            let v = m.sample(f, ch);
+            peak = peak.max(v.abs());
+            sum += (v * v) as f64;
+        }
+    }
+    let rms = (sum / (m.frames.max(1) * m.channels as u64) as f64).sqrt() as f32;
+    (peak, rms, m.frames)
+}
+
+fn exported(c: &mut Conn) -> String {
+    c.wait(90.0, |m| match m {
+        FromEngine::Message { text, error } if text.starts_with("Export") => {
+            assert!(!error, "{text}");
+            Some(text.clone())
+        }
+        _ => None,
+    })
+}
+
+/// EXPORT TRACK and EXPORT CLIP: one file "<Project> - <TRACK>" per
+/// export; with FX includes the fader, DRY leaves it (and the effects)
+/// out, MASTER goes through the master; a clip export covers the clip.
+#[test]
+fn a_track_exports_with_fx_dry_through_the_master_and_as_a_clip() {
+    let mut e = Engine::start("trackexport", &[]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "TRACKS".into(),
+        template: Template::SynthAndAudio,
+    });
+    let (mut p, dir) = c.project();
+    let synth = track(&p, "SYNTH");
+    for (start, key) in [(0.0, 60u8), (8.0, 67)] {
+        let op = c.op(Op::AddClip {
+            track: synth,
+            clip: Clip {
+                color: None,
+                comp: Vec::new(),
+                id: 0,
+                start,
+                name: format!("K{key}"),
+                mute: false,
+                take: 0,
+                data: ClipData::Midi {
+                    looped: None,
+                    len: 4.0,
+                    takes: vec![MidiTake {
+                        notes: vec![Note(0.0, 3.0, key, 110, 0)],
+                        cc: vec![],
+                    }],
+                },
+            },
+        });
+        follow(&mut p, &op);
+    }
+    // The fader 12 dB down, the master 6 dB down.
+    let op = c.op(Op::SetTrack {
+        id: synth,
+        field: TrackField::Volume(-12.0),
+    });
+    follow(&mut p, &op);
+    for field in [
+        nirudaw::ops::MasterField::Volume(-6.0),
+        nirudaw::ops::MasterField::Limiter(false),
+    ] {
+        let op = c.op(Op::SetMaster { field });
+        follow(&mut p, &op);
+    }
+    let spec = ExportSpec {
+        what: ExportWhat::Mix,
+        format: ExportFormat::Wav32f,
+        range: None,
+        normalize: None,
+        tail: false,
+        dir: None,
+        artist: None,
+        gap: 0.0,
+    };
+    let level = |c: &mut Conn, sound: TrackSound, range: TrackRange, clips: Vec<u32>| {
+        c.send(ToEngine::ExportTracks {
+            spec: spec.clone(),
+            job: TrackJob {
+                tracks: vec![synth],
+                sound,
+                range,
+                clips,
+            },
+        });
+        let text = exported(c);
+        let name = text.trim_start_matches("Exported ").to_string();
+        let path = dir.join("export").join(&name);
+        assert!(path.exists(), "{}", path.display());
+        (name, wav_level(&path))
+    };
+    let (name, (fx_peak, _, frames)) = level(&mut c, TrackSound::Fx, TrackRange::Song, vec![]);
+    assert_eq!(name, "TRACKS - SYNTH.wav");
+    // 12 beats at 120: 6 s.
+    assert!((frames as f64 / 48_000.0 - 6.0).abs() < 0.05, "{frames}");
+    assert!(fx_peak > 0.003, "not silent: {fx_peak}");
+    let (name2, (dry_peak, _, _)) = level(&mut c, TrackSound::Dry, TrackRange::Song, vec![]);
+    assert_eq!(name2, "TRACKS - SYNTH 2.wav", "never overwritten");
+    let ratio = 20.0 * (dry_peak / fx_peak).log10();
+    assert!(
+        (ratio - 12.0).abs() < 1.5,
+        "dry is the fader louder: {ratio} dB"
+    );
+    let (_, (master_peak, _, _)) = level(&mut c, TrackSound::Master, TrackRange::Song, vec![]);
+    let ratio = 20.0 * (fx_peak / master_peak).log10();
+    assert!((ratio - 6.0).abs() < 1.5, "the master's 6 dB: {ratio} dB");
+    // EXPORT CLIP: the second clip alone, its 4 beats.
+    let second = p.track(synth).unwrap().clips[1].id;
+    let (name, (peak, _, frames)) = level(&mut c, TrackSound::Fx, TrackRange::Clips, vec![second]);
+    assert_eq!(name, "TRACKS - SYNTH - K67.wav");
+    assert!((frames as f64 / 48_000.0 - 2.0).abs() < 0.05, "{frames}");
+    assert!(peak > 0.003);
+    // Stems of some tracks only.
+    c.send(ToEngine::ExportTracks {
+        spec: ExportSpec {
+            what: ExportWhat::Stems,
+            ..spec.clone()
+        },
+        job: TrackJob {
+            tracks: vec![synth],
+            ..Default::default()
+        },
+    });
+    let text = exported(&mut c);
+    assert!(text.contains("01-SYNTH"), "one stem: {text}");
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+}
+
+/// RENDER IN PLACE (dry), RENDER CLIP and NORMALIZE: each one undo step.
+#[test]
+fn render_in_place_render_clip_and_normalize_are_one_step_each() {
+    let mut e = Engine::start("inplace", &[]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "INPLACE".into(),
+        template: Template::SynthAndAudio,
+    });
+    let (mut p, dir) = c.project();
+    let synth = track(&p, "SYNTH");
+    let op = c.op(Op::AddClip {
+        track: synth,
+        clip: Clip {
+            color: None,
+            comp: Vec::new(),
+            id: 0,
+            start: 4.0,
+            name: "HOOK".into(),
+            mute: false,
+            take: 0,
+            data: ClipData::Midi {
+                looped: None,
+                len: 4.0,
+                takes: vec![MidiTake {
+                    notes: vec![Note(0.0, 2.0, 64, 110, 0)],
+                    cc: vec![],
+                }],
+            },
+        },
+    });
+    follow(&mut p, &op);
+    let tracks = p.tracks.len();
+    // Dry, whole track: a DRY track under it, the source muted.
+    c.send(ToEngine::RenderInPlace {
+        track: synth,
+        fx: false,
+        clips: vec![],
+    });
+    let op = c.wait(60.0, |m| match m {
+        FromEngine::Applied { op, .. } => Some(op.clone()),
+        FromEngine::Message { text, error: true } => panic!("engine: {text}"),
+        _ => None,
+    });
+    assert!(matches!(op, Op::Batch { .. }), "one step");
+    follow(&mut p, &op);
+    assert_eq!(p.tracks.len(), tracks + 1);
+    let i = p.track_index(synth).unwrap();
+    let r = p.tracks[i + 1].clone();
+    assert_eq!(r.name, "SYNTH DRY");
+    assert!(p.track(synth).unwrap().mute);
+    assert_eq!(r.clips[0].start, 0.0);
+    let take = r.clips[0].audio().unwrap().clone();
+    assert!(take.file.starts_with("media/dry-"), "{}", take.file);
+    let (peak, _, _) = wav_level(&dir.join(&take.file));
+    assert!(peak > 0.003, "the render sounds: {peak}");
+    c.send(ToEngine::Undo);
+    let (mut p, _) = c.project();
+    // RENDER CLIP: the clip starts where it was; only it is muted.
+    assert_eq!(p.tracks.len(), tracks, "undo took the render away");
+    let clip = p.track(synth).unwrap().clips[0].id;
+    c.send(ToEngine::RenderInPlace {
+        track: synth,
+        fx: true,
+        clips: vec![clip],
+    });
+    let op = c.wait(60.0, |m| match m {
+        FromEngine::Applied { op, .. } => Some(op.clone()),
+        FromEngine::Message { text, error: true } => panic!("engine: {text}"),
+        _ => None,
+    });
+    follow(&mut p, &op);
+    let i = p.track_index(synth).unwrap();
+    let r = p.tracks[i + 1].clone();
+    assert_eq!(r.name, "SYNTH HOOK RENDER");
+    assert_eq!(r.clips[0].start, 4.0);
+    let t = p.track(synth).unwrap();
+    assert!(!t.mute && t.clips[0].mute, "the clip, not the track");
+    // NORMALIZE the render: its peak goes to -1 dBFS.
+    let rid = r.clips[0].id;
+    let (peak, _, _) = wav_level(&dir.join(&r.clips[0].audio().unwrap().file));
+    c.send(ToEngine::Normalize { clips: vec![rid] });
+    let op = c.applied();
+    follow(&mut p, &op);
+    let (_, rc) = p.find_clip(rid).unwrap();
+    let ClipData::Audio { gain_db, .. } = rc.data else {
+        panic!("audio");
+    };
+    let want = -1.0 - 20.0 * peak.log10();
+    assert!((gain_db - want).abs() < 0.11, "{gain_db} vs {want}");
     c.send(ToEngine::Bye { quit: true });
     assert_eq!(e.wait_exit(10), Some(0));
 }

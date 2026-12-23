@@ -1,0 +1,795 @@
+//! A context menu for every view (a right click on a clip, on notes, on
+//! empty space): rows with the key that does the same beside them,
+//! separators, submenus that open to the side, rows of value chips
+//! (strength, velocity, gain, fade length) and a grid of colours. Mouse
+//! and keys: Up/Down through the rows, Left/Right through the chips or
+//! into and out of a submenu, Return picks, Escape closes (a submenu
+//! first). It looks like the track menu and stays inside the window;
+//! while open it is marked `w::on_top` so meters and the playhead never
+//! paint over it.
+use super::widgets as w;
+use niruaudio::gui::canvas::{Align, Canvas, Face, R};
+use niruaudio::gui::keys::{Key, KeyEvent};
+use niruaudio::gui::theme::{Palette, Rgb};
+
+/// One row of a menu.
+#[derive(Clone, Debug)]
+pub enum Row<A> {
+    /// A choice: its label, the key that does it ("" none), what it does
+    /// (None: greyed out) and a tick (an on/off state shown).
+    Item {
+        label: String,
+        key: String,
+        act: Option<A>,
+        tick: bool,
+    },
+    /// A line between groups.
+    Sep,
+    /// A row that opens more rows beside it.
+    Sub { label: String, rows: Vec<Row<A>> },
+    /// A label and a row of values to pick from (`on`: the current).
+    Chips {
+        label: String,
+        chips: Vec<(String, A)>,
+        on: Option<usize>,
+    },
+    /// The palette as swatches (index k is `w::track_color(k)`).
+    Swatches { acts: Vec<A>, on: Option<usize> },
+}
+
+impl<A> Row<A> {
+    pub fn item(label: impl Into<String>, act: A) -> Row<A> {
+        Row::Item {
+            label: label.into(),
+            key: String::new(),
+            act: Some(act),
+            tick: false,
+        }
+    }
+
+    /// A greyed-out row (it shows what could be done, but not here).
+    pub fn off(label: impl Into<String>) -> Row<A> {
+        Row::Item {
+            label: label.into(),
+            key: String::new(),
+            act: None,
+            tick: false,
+        }
+    }
+
+    /// `act` when `on`, greyed out otherwise.
+    pub fn when(label: impl Into<String>, on: bool, act: A) -> Row<A> {
+        if on {
+            Row::item(label, act)
+        } else {
+            Row::off(label)
+        }
+    }
+
+    /// The same row with the key that does it shown at the right.
+    pub fn key(mut self, k: impl Into<String>) -> Row<A> {
+        if let Row::Item { key, .. } = &mut self {
+            *key = k.into();
+        }
+        self
+    }
+
+    /// The same row with a tick (an on/off state that is on).
+    pub fn ticked(mut self, on: bool) -> Row<A> {
+        if let Row::Item { tick, .. } = &mut self {
+            *tick = on;
+        }
+        self
+    }
+
+    pub fn sub(label: impl Into<String>, rows: Vec<Row<A>>) -> Row<A> {
+        Row::Sub {
+            label: label.into(),
+            rows,
+        }
+    }
+
+    pub fn chips(label: impl Into<String>, chips: Vec<(String, A)>, on: Option<usize>) -> Row<A> {
+        Row::Chips {
+            label: label.into(),
+            chips,
+            on,
+        }
+    }
+
+    fn height(&self) -> f32 {
+        match self {
+            Row::Item { .. } | Row::Sub { .. } => ROW,
+            Row::Sep => SEP,
+            Row::Chips { .. } => CHIPS,
+            Row::Swatches { acts, .. } => {
+                acts.len().div_ceil(PER_ROW) as f32 * (SW + GAP) - GAP + 8.0
+            }
+        }
+    }
+
+    /// The row takes the highlight (a separator or a greyed row does not).
+    fn takes(&self) -> bool {
+        match self {
+            Row::Item { act, .. } => act.is_some(),
+            Row::Sep => false,
+            Row::Sub { rows, .. } => !rows.is_empty(),
+            Row::Chips { chips, .. } => !chips.is_empty(),
+            Row::Swatches { acts, .. } => !acts.is_empty(),
+        }
+    }
+
+    /// Columns of a chip or swatch row (1 for the rest).
+    fn cols(&self) -> usize {
+        match self {
+            Row::Chips { chips, .. } => chips.len(),
+            Row::Swatches { acts, .. } => acts.len(),
+            _ => 1,
+        }
+    }
+}
+
+/// Where the highlight is: a row, and a column in a chip or swatch row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pos {
+    pub row: usize,
+    pub col: usize,
+}
+
+/// What an event did to the menu.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Out<A> {
+    /// Still open.
+    Keep,
+    /// Closed without a choice.
+    Close,
+    /// Closed with a choice.
+    Pick(A),
+}
+
+const ROW: f32 = 22.0;
+const SEP: f32 = 7.0;
+const CHIPS: f32 = 26.0;
+const PAD: f32 = 4.0;
+const SW: f32 = 18.0;
+const GAP: f32 = 4.0;
+const PER_ROW: usize = 8;
+/// The chip row's label column.
+const CHIP_LABEL: f32 = 74.0;
+
+pub struct Menu<A> {
+    pub rows: Vec<Row<A>>,
+    pub at: R,
+    pub hover: Option<Pos>,
+    /// The submenu open (from row `.0`).
+    pub sub: Option<(usize, Box<Menu<A>>)>,
+    /// Where it must stay.
+    bounds: R,
+    /// A title above the rows ("" none).
+    pub title: String,
+}
+
+/// The width a menu of these rows wants (labels and keys at the menu's
+/// sizes; a guess from the character count, without a canvas).
+fn want_width<A>(rows: &[Row<A>], title: &str) -> f32 {
+    let chars = |s: &str| s.chars().count() as f32;
+    let mut wd: f32 = 120.0f32.max(chars(title) * 6.4 + 24.0);
+    for r in rows {
+        let need = match r {
+            Row::Item { label, key, .. } => {
+                chars(label) * 6.6
+                    + if key.is_empty() {
+                        0.0
+                    } else {
+                        chars(key) * 5.6 + 18.0
+                    }
+                    + 32.0
+            }
+            Row::Sub { label, .. } => chars(label) * 6.6 + 44.0,
+            Row::Chips { chips, .. } => {
+                CHIP_LABEL
+                    + chips
+                        .iter()
+                        .map(|(c, _)| (chars(c) * 6.0 + 12.0).max(26.0) + 3.0)
+                        .sum::<f32>()
+                    + 12.0
+            }
+            Row::Swatches { acts, .. } => {
+                PAD * 2.0 + acts.len().min(PER_ROW) as f32 * (SW + GAP) + 12.0
+            }
+            Row::Sep => 0.0,
+        };
+        wd = wd.max(need);
+    }
+    wd.ceil()
+}
+
+impl<A: Clone> Menu<A> {
+    /// A menu of `rows` at (x, y), kept inside `bounds`.
+    pub fn open(rows: Vec<Row<A>>, x: f32, y: f32, bounds: R) -> Menu<A> {
+        Self::titled("", rows, x, y, bounds)
+    }
+
+    pub fn titled(title: &str, rows: Vec<Row<A>>, x: f32, y: f32, bounds: R) -> Menu<A> {
+        let wd = want_width(&rows, title).min(bounds.w - 4.0);
+        let th = if title.is_empty() { 0.0 } else { 18.0 };
+        let h = (PAD * 2.0 + th + rows.iter().map(|r| r.height()).sum::<f32>()).min(bounds.h - 4.0);
+        let x = x.min(bounds.right() - wd - 2.0).max(bounds.x + 2.0);
+        let y = y.min(bounds.bottom() - h - 2.0).max(bounds.y + 2.0);
+        Menu {
+            rows,
+            at: R::new(x.round(), y.round(), wd, h),
+            hover: None,
+            sub: None,
+            bounds,
+            title: title.to_string(),
+        }
+    }
+
+    fn top(&self) -> f32 {
+        self.at.y + PAD + if self.title.is_empty() { 0.0 } else { 18.0 }
+    }
+
+    /// The rectangle of row `i`.
+    pub fn row_rect(&self, i: usize) -> R {
+        let y = self.top() + self.rows[..i].iter().map(|r| r.height()).sum::<f32>();
+        R::new(
+            self.at.x + PAD,
+            y,
+            self.at.w - PAD * 2.0,
+            self.rows[i].height(),
+        )
+    }
+
+    /// The rectangle of column `k` of a chip or swatch row `i`.
+    pub fn cell_rect(&self, i: usize, k: usize) -> R {
+        let r = self.row_rect(i);
+        match &self.rows[i] {
+            Row::Chips { chips, .. } => {
+                let x0 = r.x + CHIP_LABEL;
+                let n = chips.len().max(1) as f32;
+                let cw = ((r.right() - 4.0 - x0 - (n - 1.0) * 3.0) / n).max(10.0);
+                R::new(x0 + k as f32 * (cw + 3.0), r.y + 3.0, cw, r.h - 6.0)
+            }
+            Row::Swatches { .. } => {
+                let (row, col) = (k / PER_ROW, k % PER_ROW);
+                R::new(
+                    r.x + 6.0 + col as f32 * (SW + GAP),
+                    r.y + 4.0 + row as f32 * (SW + GAP),
+                    SW,
+                    SW,
+                )
+            }
+            _ => r,
+        }
+    }
+
+    /// Every rectangle the menu (and its submenus) covers.
+    pub fn rects(&self) -> Vec<R> {
+        let mut v = vec![self.at];
+        if let Some((_, s)) = &self.sub {
+            v.extend(s.rects());
+        }
+        v
+    }
+
+    /// The point is on the menu or a submenu.
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        self.rects().iter().any(|r| r.contains(x, y))
+    }
+
+    pub fn pos_at(&self, x: f32, y: f32) -> Option<Pos> {
+        if !self.at.contains(x, y) {
+            return None;
+        }
+        let i = (0..self.rows.len()).find(|&i| self.row_rect(i).contains(x, y))?;
+        if !self.rows[i].takes() {
+            return None;
+        }
+        match &self.rows[i] {
+            Row::Chips { .. } => (0..self.rows[i].cols())
+                .find(|&k| self.cell_rect(i, k).grow(1.5).contains(x, y))
+                .map(|col| Pos { row: i, col }),
+            Row::Swatches { .. } => (0..self.rows[i].cols())
+                .find(|&k| self.cell_rect(i, k).grow(GAP * 0.5).contains(x, y))
+                .map(|col| Pos { row: i, col }),
+            _ => Some(Pos { row: i, col: 0 }),
+        }
+    }
+
+    /// Open the submenu of row `i` beside it.
+    fn open_sub(&mut self, i: usize) {
+        if matches!(&self.sub, Some((j, _)) if *j == i) {
+            return;
+        }
+        let Row::Sub { rows, .. } = &self.rows[i] else {
+            return;
+        };
+        let rr = self.row_rect(i);
+        let mut m = Menu::open(rows.clone(), 0.0, rr.y - PAD, self.bounds);
+        // To the right, or to the left when there is no room.
+        let right = self.at.right() + 1.0;
+        let x = if right + m.at.w <= self.bounds.right() - 2.0 {
+            right
+        } else {
+            (self.at.x - m.at.w - 1.0).max(self.bounds.x + 2.0)
+        };
+        m.at.x = x;
+        self.sub = Some((i, Box::new(m)));
+    }
+
+    /// The mouse moved: true when something changed (draw again).
+    pub fn hover_at(&mut self, x: f32, y: f32) -> bool {
+        if let Some((_, s)) = &mut self.sub {
+            if s.contains(x, y) {
+                return s.hover_at(x, y);
+            }
+        }
+        let p = self.pos_at(x, y);
+        let mut changed = p != self.hover;
+        if p.is_some() || self.at.contains(x, y) {
+            self.hover = p;
+        }
+        match p.map(|p| p.row) {
+            Some(i) if matches!(self.rows[i], Row::Sub { .. }) => {
+                let was = self.sub.as_ref().map(|s| s.0);
+                self.open_sub(i);
+                changed |= was != Some(i);
+            }
+            Some(_) => {
+                changed |= self.sub.take().is_some();
+            }
+            None => {}
+        }
+        changed
+    }
+
+    fn choose(&mut self, p: Pos) -> Out<A> {
+        match &self.rows[p.row] {
+            Row::Item { act: Some(a), .. } => Out::Pick(a.clone()),
+            Row::Chips { chips, .. } => chips
+                .get(p.col)
+                .map(|c| Out::Pick(c.1.clone()))
+                .unwrap_or(Out::Keep),
+            Row::Swatches { acts, .. } => acts
+                .get(p.col)
+                .map(|a| Out::Pick(a.clone()))
+                .unwrap_or(Out::Keep),
+            Row::Sub { .. } => {
+                self.open_sub(p.row);
+                if let Some((_, s)) = &mut self.sub {
+                    s.hover = s.first();
+                }
+                Out::Keep
+            }
+            _ => Out::Keep,
+        }
+    }
+
+    /// A press at (x, y): outside closes it.
+    pub fn click(&mut self, x: f32, y: f32) -> Out<A> {
+        if let Some((_, s)) = &mut self.sub {
+            if s.contains(x, y) {
+                return s.click(x, y);
+            }
+        }
+        if !self.at.contains(x, y) {
+            return Out::Close;
+        }
+        match self.pos_at(x, y) {
+            Some(p) => {
+                self.hover = Some(p);
+                self.choose(p)
+            }
+            None => Out::Keep,
+        }
+    }
+
+    fn first(&self) -> Option<Pos> {
+        let i = (0..self.rows.len()).find(|&i| self.rows[i].takes())?;
+        Some(Pos {
+            row: i,
+            col: self.start_col(i),
+        })
+    }
+
+    /// Where the highlight lands in row `i` (a chip row: its current).
+    fn start_col(&self, i: usize) -> usize {
+        match &self.rows[i] {
+            Row::Chips { on, chips, .. } => on.unwrap_or(chips.len() / 2).min(chips.len() - 1),
+            Row::Swatches { on, acts } => on.unwrap_or(0).min(acts.len() - 1),
+            _ => 0,
+        }
+    }
+
+    /// The next row that takes the highlight from `i` in direction `d`.
+    fn step(&self, from: Option<usize>, d: i32) -> Option<usize> {
+        let n = self.rows.len() as i32;
+        if n == 0 {
+            return None;
+        }
+        let mut i = match from {
+            Some(i) => i as i32,
+            None if d > 0 => -1,
+            None => n,
+        };
+        for _ in 0..n {
+            i = (i + d).rem_euclid(n);
+            if self.rows[i as usize].takes() {
+                return Some(i as usize);
+            }
+        }
+        None
+    }
+
+    pub fn key(&mut self, k: &KeyEvent) -> Out<A> {
+        if let Some((_, s)) = &mut self.sub {
+            if s.hover.is_some() {
+                // The submenu has the keys; Escape (or Left outside a
+                // chip row) goes back to this menu.
+                let in_cols = s.hover.is_some_and(|p| s.rows[p.row].cols() > 1);
+                let back = k.key == Some(Key::Escape) || (k.key == Some(Key::Left) && !in_cols);
+                if back && s.sub.is_none() {
+                    self.sub = None;
+                    return Out::Keep;
+                }
+                return s.key(k);
+            }
+        }
+        let cur = self.hover;
+        match k.key {
+            Some(Key::Escape) => return Out::Close,
+            Some(Key::Enter) => {
+                return match cur {
+                    Some(p) => self.choose(p),
+                    None => Out::Keep,
+                }
+            }
+            Some(Key::Down) | Some(Key::Up) => {
+                let d = if k.key == Some(Key::Down) { 1 } else { -1 };
+                if let Some(i) = self.step(cur.map(|p| p.row), d) {
+                    // Swatches: down and up move by a whole row first.
+                    if let (Some(p), Row::Swatches { acts, .. }) = (cur, &self.rows[i]) {
+                        if p.row == i {
+                            let c = p.col as i32 + d * PER_ROW as i32;
+                            if c >= 0 && (c as usize) < acts.len() {
+                                self.hover = Some(Pos {
+                                    row: i,
+                                    col: c as usize,
+                                });
+                                return Out::Keep;
+                            }
+                        }
+                    }
+                    self.sub = None;
+                    self.hover = Some(Pos {
+                        row: i,
+                        col: self.start_col(i),
+                    });
+                }
+            }
+            Some(Key::Left) | Some(Key::Right) => {
+                let d: i32 = if k.key == Some(Key::Right) { 1 } else { -1 };
+                match cur {
+                    Some(p) if self.rows[p.row].cols() > 1 => {
+                        let n = self.rows[p.row].cols() as i32;
+                        self.hover = Some(Pos {
+                            row: p.row,
+                            col: (p.col as i32 + d).rem_euclid(n) as usize,
+                        });
+                    }
+                    Some(p) if d > 0 && matches!(self.rows[p.row], Row::Sub { .. }) => {
+                        return self.choose(p);
+                    }
+                    _ => {}
+                }
+            }
+            // Every other key is the menu's while it is open.
+            _ => {}
+        }
+        Out::Keep
+    }
+
+    pub fn draw(&self, c: &mut Canvas, pal: &Palette) {
+        let r = self.at;
+        w::on_top(r.grow(3.0));
+        c.rrect(r.grow(2.0), 5.0, Rgb::BLACK, 0.45);
+        c.rrect(r, 4.0, pal.chassis_hi, 1.0);
+        c.rrect_stroke(r, 4.0, pal.edge, 1.0, 1.0);
+        if !self.title.is_empty() {
+            w::text_in(
+                c,
+                R::new(r.x + 10.0, r.y + PAD, r.w - 20.0, 16.0),
+                Face::Sans,
+                8.5,
+                Align::Left,
+                pal.label,
+                1.0,
+                &self.title,
+            );
+        }
+        let open = self.sub.as_ref().map(|s| s.0);
+        for (i, row) in self.rows.iter().enumerate() {
+            let ir = self.row_rect(i);
+            if ir.bottom() > r.bottom() + 0.5 {
+                break;
+            }
+            let hot = self.hover.filter(|p| p.row == i);
+            match row {
+                Row::Sep => c.rect(
+                    R::new(ir.x + 4.0, ir.cy().floor(), ir.w - 8.0, 1.0),
+                    Rgb::BLACK,
+                    0.3,
+                ),
+                Row::Item {
+                    label,
+                    key,
+                    act,
+                    tick,
+                } => {
+                    if hot.is_some() {
+                        c.rrect(ir, 3.0, pal.accent, 0.25);
+                    }
+                    let a = if act.is_some() { 1.0 } else { 0.4 };
+                    if *tick {
+                        c.circle(ir.x + 8.0, ir.cy(), 2.5, pal.accent, a);
+                    }
+                    let kw = if key.is_empty() {
+                        0.0
+                    } else {
+                        c.text_width(Face::Sans, 8.5, key, 0.0) + 14.0
+                    };
+                    w::text_in(
+                        c,
+                        R::new(ir.x + 16.0, ir.y, ir.w - 22.0 - kw, ir.h),
+                        Face::Sans,
+                        10.0,
+                        Align::Left,
+                        pal.text,
+                        a,
+                        label,
+                    );
+                    if !key.is_empty() {
+                        c.text(
+                            Face::Sans,
+                            8.5,
+                            ir.right() - 8.0,
+                            ir.y + 6.5,
+                            Align::Right,
+                            pal.label,
+                            a,
+                            key,
+                        );
+                    }
+                }
+                Row::Sub { label, .. } => {
+                    if hot.is_some() || open == Some(i) {
+                        c.rrect(ir, 3.0, pal.accent, 0.25);
+                    }
+                    w::text_in(
+                        c,
+                        R::new(ir.x + 16.0, ir.y, ir.w - 34.0, ir.h),
+                        Face::Sans,
+                        10.0,
+                        Align::Left,
+                        pal.text,
+                        1.0,
+                        label,
+                    );
+                    // A small arrow: more beside.
+                    let (ax, ay) = (ir.right() - 12.0, ir.cy());
+                    c.polygon(
+                        &[(ax, ay - 4.0), (ax + 4.5, ay), (ax, ay + 4.0)],
+                        pal.label,
+                        1.0,
+                    );
+                }
+                Row::Chips { label, chips, on } => {
+                    w::text_in(
+                        c,
+                        R::new(ir.x + 16.0, ir.y, CHIP_LABEL - 18.0, ir.h),
+                        Face::Sans,
+                        8.5,
+                        Align::Left,
+                        pal.label,
+                        1.0,
+                        label,
+                    );
+                    for (k, (name, _)) in chips.iter().enumerate() {
+                        let cr = self.cell_rect(i, k);
+                        let lit = *on == Some(k);
+                        let hk = hot.is_some_and(|p| p.col == k);
+                        c.rrect(cr, 3.0, pal.inset, if lit { 1.0 } else { 0.7 });
+                        if lit {
+                            c.rrect(cr, 3.0, pal.accent, 0.35);
+                        }
+                        if hk {
+                            c.rrect_stroke(cr, 3.0, pal.accent, 1.0, 1.2);
+                        }
+                        w::text_in(
+                            c,
+                            cr.shrink(2.0),
+                            Face::Sans,
+                            8.5,
+                            Align::Center,
+                            if lit {
+                                pal.text
+                            } else {
+                                pal.text.mix(pal.label, 0.4)
+                            },
+                            1.0,
+                            name,
+                        );
+                    }
+                }
+                Row::Swatches { acts, on } => {
+                    for k in 0..acts.len() {
+                        let sr = self.cell_rect(i, k);
+                        if hot.is_some_and(|p| p.col == k) {
+                            c.rrect(sr.grow(3.0), 4.0, pal.text, 0.9);
+                        }
+                        c.rrect(sr, 3.0, w::track_color(k as u8, pal), 1.0);
+                        if *on == Some(k) {
+                            c.rrect_stroke(sr.shrink(1.5), 2.0, Rgb::BLACK, 0.7, 1.5);
+                            c.rrect(
+                                R::new(sr.cx() - 2.5, sr.cy() - 2.5, 5.0, 5.0),
+                                2.5,
+                                Rgb::BLACK,
+                                0.7,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((_, s)) = &self.sub {
+            s.draw(c, pal);
+        }
+    }
+
+    /// The highlighted swatch's colour name (for the status line).
+    pub fn hover_swatch(&self) -> Option<&'static str> {
+        if let Some((_, s)) = &self.sub {
+            if let Some(n) = s.hover_swatch() {
+                return Some(n);
+            }
+        }
+        let p = self.hover?;
+        match &self.rows[p.row] {
+            Row::Swatches { .. } => super::edit::PALETTE.get(p.col).map(|(n, _)| *n),
+            _ => None,
+        }
+    }
+}
+
+/// The palette as a swatch row picking `act(k)`.
+pub fn swatches<A>(on: Option<u8>, act: impl Fn(u8) -> A) -> Row<A> {
+    Row::Swatches {
+        acts: (0..super::edit::PALETTE.len() as u8).map(act).collect(),
+        on: on.map(|c| c as usize),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(k: Key) -> KeyEvent {
+        KeyEvent {
+            key: Some(k),
+            ..Default::default()
+        }
+    }
+
+    fn rows() -> Vec<Row<u32>> {
+        vec![
+            Row::item("SPLIT AT CURSOR", 1).key("S"),
+            Row::off("JOIN"),
+            Row::Sep,
+            Row::sub(
+                "FADES",
+                vec![
+                    Row::chips("IN", vec![("OFF".into(), 10), ("1/4".into(), 11)], Some(0)),
+                    Row::item("NORMALIZE", 12),
+                ],
+            ),
+            Row::chips(
+                "GAIN",
+                vec![("-6".into(), 20), ("0".into(), 21), ("+6".into(), 22)],
+                Some(1),
+            ),
+            swatches(Some(2), |k| 100 + k as u32),
+            Row::item("DELETE", 9).key("Delete"),
+        ]
+    }
+
+    #[test]
+    fn a_menu_stays_inside_the_window_and_its_rows_do_not_overlap() {
+        let b = R::new(0.0, 0.0, 1280.0, 720.0);
+        let m = Menu::open(rows(), 1270.0, 710.0, b);
+        assert!(m.at.right() <= b.right() && m.at.bottom() <= b.bottom());
+        assert!(m.at.x >= 0.0 && m.at.y >= 0.0);
+        for i in 1..m.rows.len() {
+            assert!(m.row_rect(i).y >= m.row_rect(i - 1).bottom() - 0.01);
+            assert!(m.row_rect(i).bottom() <= m.at.bottom() + 0.01);
+        }
+        for k in 0..16 {
+            let s = m.cell_rect(5, k);
+            assert!(m.at.contains(s.x, s.y) && m.at.contains(s.right(), s.bottom()));
+        }
+        // A submenu opens beside it, inside the window too.
+        let mut m = Menu::open(rows(), 1100.0, 100.0, b);
+        let f = m.row_rect(3);
+        assert!(m.hover_at(f.cx(), f.cy()));
+        let s = &m.sub.as_ref().unwrap().1;
+        assert!(s.at.right() <= b.right() && !s.at.intersects(&m.at.shrink(1.0)));
+        // A tiny window: still inside.
+        let small = R::new(0.0, 0.0, 300.0, 150.0);
+        let m = Menu::open(rows(), 250.0, 140.0, small);
+        assert!(m.at.right() <= small.right() && m.at.bottom() <= small.bottom());
+    }
+
+    #[test]
+    fn the_keys_walk_the_rows_chips_and_submenus() {
+        let b = R::new(0.0, 0.0, 1920.0, 1080.0);
+        let mut m = Menu::open(rows(), 100.0, 100.0, b);
+        m.key(&key(Key::Down));
+        assert_eq!(m.hover, Some(Pos { row: 0, col: 0 }));
+        // Down skips the greyed JOIN and the line.
+        m.key(&key(Key::Down));
+        assert_eq!(m.hover.unwrap().row, 3);
+        // Right opens FADES and goes in; Left comes back.
+        assert_eq!(m.key(&key(Key::Right)), Out::Keep);
+        assert!(m.sub.is_some());
+        assert_eq!(
+            m.sub.as_ref().unwrap().1.hover,
+            Some(Pos { row: 0, col: 0 })
+        );
+        m.key(&key(Key::Down));
+        assert_eq!(m.key(&key(Key::Enter)), Out::Pick(12));
+        let mut m = Menu::open(rows(), 100.0, 100.0, b);
+        m.key(&key(Key::Down));
+        m.key(&key(Key::Down));
+        m.key(&key(Key::Right));
+        // Escape closes the submenu first, then the menu.
+        assert_eq!(m.key(&key(Key::Escape)), Out::Keep);
+        assert!(m.sub.is_none());
+        // The chip row starts on its current value; Right moves along.
+        m.key(&key(Key::Down));
+        assert_eq!(m.hover, Some(Pos { row: 4, col: 1 }));
+        m.key(&key(Key::Right));
+        assert_eq!(m.key(&key(Key::Enter)), Out::Pick(22));
+        // Up from the top wraps to the last row; Escape closes.
+        let mut m = Menu::open(rows(), 100.0, 100.0, b);
+        m.key(&key(Key::Up));
+        assert_eq!(m.hover.unwrap().row, 6);
+        assert_eq!(m.key(&key(Key::Enter)), Out::Pick(9));
+        let mut m = Menu::open(rows(), 100.0, 100.0, b);
+        assert_eq!(m.key(&key(Key::Escape)), Out::Close);
+    }
+
+    #[test]
+    fn clicks_pick_and_greyed_rows_do_nothing() {
+        let b = R::new(0.0, 0.0, 1920.0, 1080.0);
+        let mut m = Menu::open(rows(), 100.0, 100.0, b);
+        let j = m.row_rect(1);
+        assert_eq!(m.click(j.cx(), j.cy()), Out::Keep);
+        let s = m.row_rect(0);
+        assert_eq!(m.click(s.cx(), s.cy()), Out::Pick(1));
+        let mut m = Menu::open(rows(), 100.0, 100.0, b);
+        let g = m.cell_rect(4, 2);
+        assert_eq!(m.click(g.cx(), g.cy()), Out::Pick(22));
+        let mut m = Menu::open(rows(), 100.0, 100.0, b);
+        let sw = m.cell_rect(5, 9);
+        assert_eq!(m.click(sw.cx(), sw.cy()), Out::Pick(109));
+        // Into a submenu by the mouse.
+        let mut m = Menu::open(rows(), 100.0, 100.0, b);
+        let f = m.row_rect(3);
+        m.hover_at(f.cx(), f.cy());
+        let n = m.sub.as_ref().unwrap().1.row_rect(1);
+        assert!(m.contains(n.cx(), n.cy()));
+        assert_eq!(m.click(n.cx(), n.cy()), Out::Pick(12));
+        let mut m = Menu::open(rows(), 100.0, 100.0, b);
+        assert_eq!(m.click(5.0, 5.0), Out::Close);
+    }
+}

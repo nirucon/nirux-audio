@@ -59,6 +59,7 @@ pub(crate) fn project_with(file: &str) -> Project {
                     fade_in: 0,
                     fade_out: 0,
                     gain_db: 0.0,
+                    fade_curve: 0,
                 },
             },
         },
