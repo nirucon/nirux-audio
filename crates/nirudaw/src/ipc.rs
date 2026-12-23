@@ -655,6 +655,12 @@ pub enum ToEngine {
         f1: u64,
         fx: crate::audioedit::RangeFx,
     },
+    /// The same edit on a selection across clips (1.4.1): (clip, f0, f1)
+    /// each; one undo step for all of them when they are done.
+    RangeFxs {
+        sels: Vec<(u32, u64, u64)>,
+        fx: crate::audioedit::RangeFx,
+    },
     Devices,
     OpenDevice {
         choice: DeviceChoice,

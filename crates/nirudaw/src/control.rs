@@ -580,6 +580,10 @@ pub struct Engine {
     need_sync: bool,
     /// Clip effects rendering on worker threads.
     clipfx_rx: Vec<mpsc::Receiver<ClipFxDone>>,
+    /// Range edits across clips waiting for their renders (1.4.1): by
+    /// group, the count still out and the ops so far.
+    fx_groups: HashMap<u32, (usize, Vec<Op>)>,
+    fx_group: u32,
     /// MAKE AN INSTRUMENT renders on worker threads.
     inst_rx: Vec<mpsc::Receiver<Result<InstDone, String>>>,
     /// The reference song for Mix A/B: being decoded, and loaded.
@@ -653,6 +657,9 @@ struct ClipFxDone {
     result: Result<(String, u64), String>,
     /// Only frames f0..f1 of the clip (a selection).
     range: Option<(u64, u64)>,
+    /// One of a selection across clips (1.4.1): the group and how many
+    /// it has; the group is applied as one undo step when all are in.
+    group: Option<(u32, usize)>,
 }
 
 /// A reference song decoded at the engine's rate, with its loudness.
@@ -753,6 +760,8 @@ impl Engine {
             need_sync: false,
             audition_rx: None,
             clipfx_rx: Vec::new(),
+            fx_groups: HashMap::new(),
+            fx_group: 0,
             inst_rx: Vec::new(),
             ref_rx: None,
             reference: None,
@@ -4008,7 +4017,8 @@ impl Engine {
             ToEngine::Render { track, freeze } => self.render_track(track, freeze),
             ToEngine::RenderInPlace { track, fx, clips } => self.render_in_place(track, fx, clips),
             ToEngine::Normalize { clips } => self.normalize_clips(&clips),
-            ToEngine::RangeFx { clip, f0, f1, fx } => self.range_fx(clip, f0, f1, fx),
+            ToEngine::RangeFx { clip, f0, f1, fx } => self.range_fx(clip, f0, f1, fx, None),
+            ToEngine::RangeFxs { sels, fx } => self.range_fxs(&sels, fx),
             ToEngine::ClipFx { clip, fx } => self.clip_fx(clip, fx),
             ToEngine::MakeInstrument { clip, from, to } => self.make_instrument(clip, from, to),
             ToEngine::VaryPreset { slot, amount, seed } => self.vary_preset(slot, amount, seed),
@@ -5018,7 +5028,79 @@ impl Engine {
 
     /// A selection inside an audio clip normalized (now) or reversed (on
     /// a worker thread, into a new take of the selection's piece).
-    fn range_fx(&mut self, id: u32, f0: u64, f1: u64, fx: crate::audioedit::RangeFx) {
+    /// A range edit on a selection across clips: NORMALIZE at once (each
+    /// clip's piece to the target), the rendered ones on worker threads;
+    /// one undo step for all.
+    fn range_fxs(&mut self, sels: &[(u32, u64, u64)], fx: crate::audioedit::RangeFx) {
+        use crate::audioedit::RangeFx;
+        if sels.len() == 1 {
+            let (c, a, b) = sels[0];
+            return self.range_fx(c, a, b, fx, None);
+        }
+        if fx == RangeFx::Normalize {
+            let mut all = Vec::new();
+            for &(id, f0, f1) in sels {
+                all.extend(self.normalize_ops(id, f0, f1));
+            }
+            if !all.is_empty() && self.apply(Op::Batch { ops: all }, None) {
+                self.message(&format!("{} clips normalized", sels.len()), false);
+            }
+            return;
+        }
+        self.fx_group = self.fx_group.wrapping_add(1).max(1);
+        let g = (self.fx_group, sels.len());
+        self.fx_groups.insert(g.0, (g.1, Vec::new()));
+        for &(id, f0, f1) in sels {
+            let n = self.clipfx_rx.len();
+            self.range_fx(id, f0, f1, fx, Some(g));
+            if self.clipfx_rx.len() == n {
+                // Nothing to render for this one: the group waits for one less.
+                self.range_fx_in(Some(g), Vec::new(), crate::clipfx::ClipFx::Reverse);
+            }
+        }
+    }
+
+    /// The ops that normalize frames f0..f1 of clip `id` (empty: nothing
+    /// to do).
+    fn normalize_ops(&mut self, id: u32, f0: u64, f1: u64) -> Vec<Op> {
+        use crate::audioedit::{self as ae, RangeEdit};
+        let Some((track, c)) = self
+            .project
+            .find_clip(id)
+            .map(|(t, c)| (t.id, (**c).clone()))
+        else {
+            return Vec::new();
+        };
+        let (
+            ClipData::Audio {
+                frames, gain_db, ..
+            },
+            Some(take),
+        ) = (&c.data, c.audio().cloned())
+        else {
+            return Vec::new();
+        };
+        let (f0, f1) = (f0.min(*frames), f1.min(*frames));
+        let Ok(m) = crate::engine::media::Media::open(&self.dir.join(&take.file)) else {
+            return Vec::new();
+        };
+        let peak = ae::peak(&m, &c, f0, f1);
+        if f1 <= f0 || peak <= 1e-6 {
+            return Vec::new();
+        }
+        let g = (crate::export::NORMALIZE_PEAK_DB - 20.0 * peak.log10()).clamp(-60.0, 40.0);
+        let d = ((g - *gain_db) * 10.0).round() / 10.0;
+        ae::range_ops(track, &c, f0, f1, RangeEdit::Gain(d), &self.tempo())
+    }
+
+    fn range_fx(
+        &mut self,
+        id: u32,
+        f0: u64,
+        f1: u64,
+        fx: crate::audioedit::RangeFx,
+        group: Option<(u32, usize)>,
+    ) {
         use crate::audioedit::{self as ae, RangeEdit, RangeFx};
         let Some((track, c)) = self
             .project
@@ -5137,6 +5219,7 @@ impl Engine {
                             fx: cfx,
                             result,
                             range: Some((f0, f1)),
+                            group,
                         });
                     })
                     .ok();
@@ -5149,21 +5232,23 @@ impl Engine {
 
     /// The rendered selection in: the clip cut round it, the piece plays
     /// the new file (its old takes kept). One undo step.
-    fn range_fx_done(
+    fn range_fx_ops(
         &mut self,
         c: &Clip,
         (f0, f1): (u64, u64),
         file: String,
         nf: u64,
         fx: crate::clipfx::ClipFx,
-    ) {
+    ) -> Vec<Op> {
         use crate::audioedit as ae;
         let Some(track) = self.project.find_clip(c.id).map(|(t, _)| t.id) else {
-            return;
+            return Vec::new();
         };
         let tm = self.tempo();
         let [a, mid, b] = ae::pieces(c, f0, f1, &tm);
-        let Some(mut m) = mid else { return };
+        let Some(mut m) = mid else {
+            return Vec::new();
+        };
         let mut b = b;
         if let ClipData::Audio {
             takes,
@@ -5211,12 +5296,7 @@ impl Engine {
                 ops.push(Op::SetClip { clip: p });
             }
         }
-        if self.apply(Op::Batch { ops }, None) {
-            self.message(
-                &format!("{}: the selection has a new take", fx.name()),
-                false,
-            );
-        }
+        ops
     }
 
     // ------------------------------------------------------------ clip effects
@@ -5317,6 +5397,7 @@ impl Engine {
                             fx,
                             result,
                             range: None,
+                            group: None,
                         });
                     })
                     .ok();
@@ -5324,6 +5405,36 @@ impl Engine {
                 self.clipfx_rx.push(rx);
                 self.message(&format!("{what} ..."), false);
             }
+        }
+    }
+
+    /// A rendered selection's ops in: applied (one undo step), or kept
+    /// until the rest of its group is in.
+    fn range_fx_in(
+        &mut self,
+        group: Option<(u32, usize)>,
+        ops: Vec<Op>,
+        fx: crate::clipfx::ClipFx,
+    ) {
+        let ops = match group {
+            None => ops,
+            Some((g, _)) => {
+                let Some(e) = self.fx_groups.get_mut(&g) else {
+                    return;
+                };
+                e.0 = e.0.saturating_sub(1);
+                e.1.extend(ops);
+                if e.0 > 0 {
+                    return;
+                }
+                self.fx_groups.remove(&g).map(|e| e.1).unwrap_or_default()
+            }
+        };
+        if !ops.is_empty() && self.apply(Op::Batch { ops }, None) {
+            self.message(
+                &format!("{}: the selection has a new take", fx.name()),
+                false,
+            );
         }
     }
 
@@ -5342,6 +5453,7 @@ impl Engine {
                 Ok(x) => x,
                 Err(e) => {
                     self.message(&format!("{}: {e}", r.fx.name()), true);
+                    self.range_fx_in(r.group, Vec::new(), r.fx);
                     continue;
                 }
             };
@@ -5359,7 +5471,8 @@ impl Engine {
             }
             self.broadcast(&FromEngine::Media { file: file.clone() });
             if let Some(range) = r.range {
-                self.range_fx_done(&c, range, file, nf, r.fx);
+                let ops = self.range_fx_ops(&c, range, file, nf, r.fx);
+                self.range_fx_in(r.group, ops, r.fx);
                 continue;
             }
             let f = r.fx.length_factor();

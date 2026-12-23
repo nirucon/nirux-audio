@@ -3475,6 +3475,45 @@ fn stretch_and_pitch_on_a_selection_render_the_range() {
     assert_eq!(frames(&v[1]), 24_000);
     assert!((v[2].start - 2.0).abs() < 1e-9);
     assert_eq!(v[1].takes(), 2, "the old take kept");
+    // REVERSE on a selection across two clips (two tracks): one undo step.
+    let (mut p, _) = c.project();
+    let op = c.op(Op::AddTrack {
+        kind: TrackKind::Audio,
+        name: "AUD2".into(),
+        plugin: None,
+        index: None,
+    });
+    follow(&mut p, &op);
+    let aud2 = track(&p, "AUD2");
+    let mut copy = p.track(aud).unwrap().clips[0].as_ref().clone();
+    copy.id = 0;
+    follow(
+        &mut p,
+        &c.op(Op::AddClip {
+            track: aud2,
+            clip: copy,
+        }),
+    );
+    let id2 = p.track(aud2).unwrap().clips[0].id;
+    let id1 = p.track(aud).unwrap().clips[0].id;
+    c.send(ToEngine::RangeFxs {
+        sels: vec![(id1, 2_000, 10_000), (id2, 2_000, 10_000)],
+        fx: RangeFx::Reverse,
+    });
+    let ops = batch(&mut c);
+    let tracks: std::collections::HashSet<u32> = ops
+        .iter()
+        .filter_map(|o| match o {
+            Op::AddClip { track, .. } => Some(*track),
+            Op::SetClip { clip } => p.find_clip(clip.id).map(|(t, _)| t.id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tracks.len(), 2, "both clips in one batch: {ops:?}");
+    c.send(ToEngine::Undo);
+    let (u, _) = c.project();
+    assert_eq!(u.track(aud2).unwrap().clips.len(), 1, "one undo for both");
+    assert_eq!(u.track(aud2).unwrap().clips[0].takes(), 1);
     c.send(ToEngine::Bye { quit: true });
     assert_eq!(e.wait_exit(10), Some(0));
 }
