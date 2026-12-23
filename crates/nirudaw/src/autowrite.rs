@@ -420,6 +420,7 @@ pub fn commit(p: &Project, tm: &TempoMap, passes: Vec<Pass>) -> Option<Op> {
                                     Clip {
                                         color: None,
                                         comp: Vec::new(),
+                                        x: Default::default(),
                                         id: 0,
                                         start,
                                         name: format!("{} automation {next_new}", t.name),
@@ -604,6 +605,7 @@ mod tests {
         t.clips.push(Arc::new(Clip {
             color: None,
             comp: Vec::new(),
+            x: Default::default(),
             id: 7,
             start: 4.0,
             name: "c".into(),

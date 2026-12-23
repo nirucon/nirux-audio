@@ -453,6 +453,7 @@ impl EditView {
                 Clip {
                     color: None,
                     comp: Vec::new(),
+                    x: Default::default(),
                     id: 0,
                     start: shown.start,
                     name: String::new(),

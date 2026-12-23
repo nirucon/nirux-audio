@@ -607,6 +607,7 @@ fn ensamverk(p: &mut Project) {
     let midi = |name: &str, start: f64, len: f64, notes: Vec<Note>, cc: Vec<CcLane>| Clip {
         color: None,
         comp: Vec::new(),
+        x: Default::default(),
         id: 0,
         start,
         name: name.into(),

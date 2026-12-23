@@ -43,6 +43,7 @@ fn project() -> Project {
             clip: Clip {
                 color: None,
                 comp: Vec::new(),
+                x: Default::default(),
                 id: 0,
                 start: 0.0,
                 name: "v".into(),

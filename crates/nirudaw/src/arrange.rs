@@ -764,6 +764,7 @@ mod tests {
             },
             color: None,
             comp: Vec::new(),
+            x: Default::default(),
         }
     }
 
@@ -1197,6 +1198,7 @@ mod tests {
             },
             color: None,
             comp: Vec::new(),
+            x: Default::default(),
         };
         apply(&mut p, &Op::AddClip { track: t, clip: c }).unwrap();
         // 120 BPM: 8 beats = 4 s. Take out beats 2..4 (1 s).

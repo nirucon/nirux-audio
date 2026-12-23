@@ -43,6 +43,7 @@ fn audio_clip(file: &str, start: f64, frames: u64) -> Clip {
     Clip {
         color: None,
         comp: Vec::new(),
+        x: Default::default(),
         id: 0,
         start,
         name: String::new(),
@@ -68,6 +69,7 @@ fn midi_clip(start: f64, len: f64, notes: Vec<Note>) -> Clip {
     Clip {
         color: None,
         comp: Vec::new(),
+        x: Default::default(),
         id: 0,
         start,
         name: String::new(),
@@ -1192,6 +1194,7 @@ fn playing_from_the_middle_of_a_long_note_sounds_at_once() {
     let clip = Clip {
         color: None,
         comp: Vec::new(),
+        x: Default::default(),
         id: 0,
         start: 0.0,
         name: "held".into(),

@@ -953,6 +953,7 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
                 let joined = Clip {
                     color: None,
                     comp: Vec::new(),
+                    x: Default::default(),
                     id: sel[0].id,
                     start,
                     name: sel[0].name.clone(),
@@ -1500,6 +1501,7 @@ mod tests {
                     },
                     color: None,
                     comp: Vec::new(),
+                    x: Default::default(),
                 },
             },
         );
@@ -1771,6 +1773,7 @@ mod tests {
         Clip {
             color: None,
             comp: Vec::new(),
+            x: Default::default(),
             id: 0,
             start,
             name: String::new(),
@@ -2006,6 +2009,7 @@ mod tests {
         let a = Clip {
             color: None,
             comp: Vec::new(),
+            x: Default::default(),
             id: 1,
             start: 0.0,
             name: String::new(),

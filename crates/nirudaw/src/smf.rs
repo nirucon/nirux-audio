@@ -596,6 +596,7 @@ mod tests {
             take: 0,
             color: None,
             comp: Vec::new(),
+            x: Default::default(),
             data: ClipData::Midi {
                 len,
                 looped: None,

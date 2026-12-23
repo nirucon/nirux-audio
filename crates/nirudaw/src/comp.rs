@@ -240,6 +240,7 @@ mod tests {
             },
             color: None,
             comp: Vec::new(),
+            x: Default::default(),
         }
     }
 
@@ -318,6 +319,7 @@ mod tests {
             },
             color: None,
             comp: Vec::new(),
+            x: Default::default(),
         };
         swipe(&mut c, 2.0, 4.0, 1);
         let m = comp_midi(&c).unwrap();

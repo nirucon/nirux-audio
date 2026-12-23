@@ -1170,6 +1170,7 @@ pub(crate) mod tests {
                 clip: Clip {
                     color: None,
                     comp: Vec::new(),
+                    x: Default::default(),
                     id: 0,
                     start: 0.0,
                     name: "tone".into(),
@@ -1198,6 +1199,7 @@ pub(crate) mod tests {
                 clip: Clip {
                     color: None,
                     comp: Vec::new(),
+                    x: Default::default(),
                     id: 0,
                     start: 0.0,
                     name: "notes".into(),
@@ -1528,6 +1530,7 @@ pub(crate) mod tests {
         let audio = |start: f64| Clip {
             color: None,
             comp: Vec::new(),
+            x: Default::default(),
             id: 0,
             start,
             name: "long".into(),
@@ -1564,6 +1567,7 @@ pub(crate) mod tests {
                 clip: Clip {
                     color: None,
                     comp: Vec::new(),
+                    x: Default::default(),
                     id: 0,
                     start: 8.0,
                     name: "notes".into(),
@@ -1724,6 +1728,7 @@ pub(crate) mod tests {
             Clip {
                 color: None,
                 comp: Vec::new(),
+                x: Default::default(),
                 id: 0,
                 start: 0.0,
                 name: "dice".into(),

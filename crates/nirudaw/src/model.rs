@@ -387,6 +387,40 @@ pub struct Clip {
     /// plays the whole clip.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub comp: Vec<(f64, usize)>,
+    /// The 1.4.1 take-lane extras (per-take info, comp crossfades); all
+    /// empty by default, so a clip without them plays as before.
+    #[serde(default, skip_serializing_if = "ClipX::is_plain")]
+    pub x: ClipX,
+}
+
+/// A clip's 1.4.1 extras (`Clip::x`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ClipX {
+    /// Per take (by index; missing entries are the default): rating,
+    /// colour, clip marks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub info: Vec<TakeInfo>,
+}
+
+impl ClipX {
+    pub fn is_plain(&self) -> bool {
+        *self == ClipX::default()
+    }
+}
+
+/// What NIRUDAW knows about one take (`ClipX::info`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TakeInfo {
+    /// Star rating 0..=5 (0: not rated).
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub stars: u8,
+    /// Its own colour (a palette index).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<u8>,
+    /// Where the input clipped while it was recorded (frames of the take
+    /// for audio, beats for MIDI).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clips: Vec<f64>,
 }
 
 impl Clip {
@@ -700,6 +734,35 @@ pub struct Track {
     /// How the Edit view shows its notes: as notes or as drum hits.
     #[serde(default, skip_serializing_if = "DrumView::is_default")]
     pub drum: DrumView,
+    /// The 1.4.1 recording and group extras.
+    #[serde(default, skip_serializing_if = "TrackX::is_plain")]
+    pub x: TrackX,
+}
+
+/// A track's 1.4.1 extras (`Track::x`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TrackX {
+    /// The edit group it belongs to (takes, comps, punches and edits apply
+    /// to every track of the group).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<u32>,
+    /// `REC_MODES`: 0 TAKES (new takes on lanes, the newest plays),
+    /// 1 REPLACE (tape: the new recording replaces, the old stays as a
+    /// hidden take).
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub rec_mode: u8,
+    /// Record safe: it cannot be armed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub rec_safe: bool,
+}
+
+/// `TrackX::rec_mode` names.
+pub const REC_MODES: [&str; 2] = ["TAKES", "REPLACE"];
+
+impl TrackX {
+    pub fn is_plain(&self) -> bool {
+        *self == TrackX::default()
+    }
 }
 
 /// NOTES (a piano roll) or HITS (a drum grid) in the Edit view; AUTO is
@@ -791,6 +854,7 @@ impl Track {
             height: default_height(),
             frozen: None,
             drum: DrumView::default(),
+            x: TrackX::default(),
         }
     }
 
@@ -1425,6 +1489,7 @@ mod tests {
         let mut c = Clip {
             color: None,
             comp: Vec::new(),
+            x: Default::default(),
             id: 1,
             start: 0.0,
             name: String::new(),
@@ -1453,6 +1518,7 @@ mod tests {
             t.clips.push(Arc::new(Clip {
                 color: None,
                 comp: Vec::new(),
+                x: Default::default(),
                 id: 2,
                 start: 0.0,
                 name: name.into(),
@@ -1476,6 +1542,7 @@ mod tests {
         t.clips.push(Arc::new(Clip {
             color: None,
             comp: Vec::new(),
+            x: Default::default(),
             id: p.new_id(),
             start: 4.0,
             name: "c".into(),

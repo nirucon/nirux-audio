@@ -943,6 +943,7 @@ mod note_mute_tests {
             },
             color: None,
             comp: Vec::new(),
+            x: Default::default(),
         };
         let tm = TempoMap::new(&Time::default(), 48000);
         let mut out = Vec::new();
@@ -975,6 +976,7 @@ mod note_mute_tests {
             },
             color: None,
             comp: Vec::new(),
+            x: Default::default(),
         };
         let tm = TempoMap::new(&Time::default(), 48000);
         let (mut out, mut gated) = (Vec::new(), Vec::new());

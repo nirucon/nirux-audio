@@ -501,6 +501,7 @@ fn new_clip(track: u32, start: f64, len: f64, out: &mut Vec<Action>) {
         clip: Clip {
             color: None,
             comp: Vec::new(),
+            x: Default::default(),
             id: 0,
             start,
             name: String::new(),
@@ -924,6 +925,7 @@ impl RecordView {
                 Clip {
                     color: None,
                     comp: Vec::new(),
+                    x: Default::default(),
                     id: u32::MAX,
                     start: tm.sample_to_beat(s0.max(0) as f64),
                     name: "rec".into(),
@@ -973,6 +975,7 @@ impl RecordView {
                 Clip {
                     color: None,
                     comp: Vec::new(),
+                    x: Default::default(),
                     id: u32::MAX,
                     start: b0,
                     name: "rec".into(),
@@ -6529,6 +6532,7 @@ mod tests {
         let c = Clip {
             color: None,
             comp: Vec::new(),
+            x: Default::default(),
             id: 1,
             start: 4.0,
             name: String::new(),
@@ -7044,6 +7048,7 @@ mod tests {
         let c = Clip {
             color: None,
             comp: Vec::new(),
+            x: Default::default(),
             id: 1,
             start: 4.0,
             name: String::new(),
@@ -7075,6 +7080,7 @@ mod tests {
         let c = Clip {
             color: None,
             comp: Vec::new(),
+            x: Default::default(),
             id: 1,
             start: 2.0,
             name: String::new(),

@@ -45,6 +45,7 @@ pub(crate) fn project_with(file: &str) -> Project {
             clip: Clip {
                 color: None,
                 comp: Vec::new(),
+                x: Default::default(),
                 id: 0,
                 start: 0.0,
                 name: "a".into(),

@@ -1120,6 +1120,7 @@ mod tests {
             },
             color: None,
             comp: Vec::new(),
+            x: Default::default(),
         };
         record_quantize(&mut c, 0.25);
         let t = c.midi().unwrap();

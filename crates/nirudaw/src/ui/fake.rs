@@ -71,6 +71,7 @@ fn midi_clip(id: u32, start: f64, len: f64, name: &str, notes: Vec<Note>) -> Arc
     Arc::new(Clip {
         color: None,
         comp: Vec::new(),
+        x: Default::default(),
         id,
         start,
         name: name.into(),
@@ -239,6 +240,7 @@ fn add_demo_clips(p: &mut Project, dir: &Path) {
                 Arc::new(Clip {
                     color: None,
                     comp: Vec::new(),
+                    x: Default::default(),
                     id,
                     start,
                     name: "take".into(),

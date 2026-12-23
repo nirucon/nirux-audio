@@ -455,6 +455,7 @@ mod tests {
             },
             color: None,
             comp: Vec::new(),
+            x: Default::default(),
         }
     }
 

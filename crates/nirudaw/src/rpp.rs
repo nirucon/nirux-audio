@@ -671,6 +671,7 @@ mod tests {
                 clip: Clip {
                     color: None,
                     comp: Vec::new(),
+                    x: Default::default(),
                     id: 0,
                     start: 4.0,
                     name: "notes".into(),
@@ -707,6 +708,7 @@ mod tests {
                 clip: Clip {
                     color: None,
                     comp: Vec::new(),
+                    x: Default::default(),
                     id: 0,
                     start: 10.0,
                     name: "take 1".into(),

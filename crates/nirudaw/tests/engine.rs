@@ -517,6 +517,7 @@ fn write_test_midi(path: &Path) -> (Vec<Note>, Vec<Note>) {
             take: 0,
             color: None,
             comp: Vec::new(),
+            x: Default::default(),
             data: ClipData::Midi {
                 len: 3.0,
                 looped: None,
@@ -974,6 +975,7 @@ fn measure_start_idle_and_load() {
                     clip: Clip {
                         color: None,
                         comp: Vec::new(),
+                        x: Default::default(),
                         id: 0,
                         start: 0.0,
                         name: "c".into(),
@@ -1439,6 +1441,7 @@ fn a_midi_track_renders_and_freezes_to_audio() {
         clip: Clip {
             color: None,
             comp: Vec::new(),
+            x: Default::default(),
             id: 0,
             start: 0.0,
             name: String::new(),
@@ -1513,6 +1516,7 @@ fn a_duplicated_track_sounds_like_the_original() {
         clip: Clip {
             color: None,
             comp: Vec::new(),
+            x: Default::default(),
             id: 0,
             start: 0.0,
             name: String::new(),
@@ -1908,6 +1912,7 @@ fn the_mix_exports_as_mp3_when_lame_is_here() {
         clip: Clip {
             color: None,
             comp: Vec::new(),
+            x: Default::default(),
             id: 0,
             start: 0.0,
             name: String::new(),
@@ -2227,6 +2232,7 @@ fn three_nirusample_drum_tracks_with_hits_all_sound() {
             clip: Clip {
                 color: None,
                 comp: Vec::new(),
+                x: Default::default(),
                 id: 0,
                 start: 0.0,
                 name: String::new(),
@@ -2364,6 +2370,7 @@ fn stress_many_tracks_recorded_live() {
             Clip {
                 color: None,
                 comp: Vec::new(),
+                x: Default::default(),
                 id: 0,
                 start: 0.0,
                 name: "n".into(),
@@ -2395,6 +2402,7 @@ fn stress_many_tracks_recorded_live() {
             Clip {
                 color: None,
                 comp: Vec::new(),
+                x: Default::default(),
                 id: 0,
                 start: 0.0,
                 name: "chord".into(),
@@ -2661,6 +2669,7 @@ fn the_owners_nirux_test_project_sounds_its_sample() {
         track: sample,
         clip: Clip {
             comp: Vec::new(),
+            x: Default::default(),
             id: 0,
             start: 0.0,
             name: "SAMPLE T1".into(),
@@ -2833,6 +2842,7 @@ fn song(c: &mut Conn, name: &str) -> PathBuf {
         track: synth,
         clip: Clip {
             comp: Vec::new(),
+            x: Default::default(),
             color: None,
             id: 0,
             start: 0.0,
@@ -3224,6 +3234,7 @@ fn clip_effects_render_new_takes() {
         track: aud,
         clip: Clip {
             comp: Vec::new(),
+            x: Default::default(),
             id: 0,
             start: 0.0,
             name: "TONE".into(),
@@ -3307,6 +3318,7 @@ fn clip_effects_render_new_takes() {
         track: syn,
         clip: Clip {
             comp: Vec::new(),
+            x: Default::default(),
             id: 0,
             start: 0.0,
             name: "M".into(),
@@ -3861,6 +3873,7 @@ fn bars_are_inserted_deleted_and_copied_with_one_undo_each() {
         },
         color: None,
         comp: Vec::new(),
+        x: Default::default(),
     };
     for (s, k) in [(0.0, 60), (4.0, 64)] {
         let op = c.op(Op::AddClip {
@@ -4012,6 +4025,7 @@ fn a_comp_plays_each_section_from_its_take() {
             },
             color: None,
             comp: Vec::new(),
+            x: Default::default(),
         },
     });
     follow(&mut p, &op);
@@ -4525,6 +4539,7 @@ fn a_track_exports_with_fx_dry_through_the_master_and_as_a_clip() {
             clip: Clip {
                 color: None,
                 comp: Vec::new(),
+                x: Default::default(),
                 id: 0,
                 start,
                 name: format!("K{key}"),
@@ -4636,6 +4651,7 @@ fn render_in_place_render_clip_and_normalize_are_one_step_each() {
         clip: Clip {
             color: None,
             comp: Vec::new(),
+            x: Default::default(),
             id: 0,
             start: 4.0,
             name: "HOOK".into(),
