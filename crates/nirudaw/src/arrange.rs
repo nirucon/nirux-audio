@@ -118,12 +118,47 @@ fn map_delete(b: f64, start: f64, end: f64) -> f64 {
     }
 }
 
+/// How far before an edit a tempo ramp running through it is sealed.
+const SEAL: f64 = 1e-3;
+
+/// A tempo ramp running through `at` ends just before it (a point with
+/// the tempo the ramp has reached there), so an edit at `at` does not
+/// bend the ramp towards another point.
+fn seal_ramp(p: &mut Project, at: f64) {
+    let t = &p.time;
+    let Some(i) = t.tempo.iter().rposition(|q| q.beat < at - SEAL - EPS) else {
+        return;
+    };
+    if !t.tempo[i].ramp || i + 1 >= t.tempo.len() {
+        return;
+    }
+    if t.tempo.iter().any(|q| (q.beat - (at - SEAL)).abs() <= EPS) {
+        return;
+    }
+    let bpm = TempoMap::new(t, p.sample_rate).bpm_at(at - SEAL);
+    p.time.tempo.push(TempoPoint {
+        beat: at - SEAL,
+        bpm,
+        ramp: false,
+    });
+    p.time.tempo.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+}
+
+/// Whether the tempo in force at `beat` glides (a ramp).
+fn ramps_at(t: &Time, beat: f64) -> bool {
+    t.tempo
+        .iter()
+        .rposition(|q| q.beat <= beat + EPS)
+        .is_some_and(|i| t.tempo[i].ramp && i + 1 < t.tempo.len())
+}
+
 /// Insert `len` beats of empty time at `at`.
 pub fn insert_time(p: &mut Project, at: f64, len: f64) {
     if len <= EPS || !at.is_finite() || !len.is_finite() {
         return;
     }
     let at = at.max(0.0);
+    seal_ramp(p, at);
     let tm = TempoMap::new(&p.time, p.sample_rate);
     for ti in 0..p.tracks.len() {
         let clips = p.tracks[ti].clips.clone();
@@ -202,6 +237,8 @@ pub fn delete_time(p: &mut Project, start: f64, end: f64) {
     }
     let start = start.max(0.0);
     let len = end - start;
+    seal_ramp(p, start);
+    let ramp_end = ramps_at(&p.time, end);
     let tm = TempoMap::new(&p.time, p.sample_rate);
     for ti in 0..p.tracks.len() {
         let clips = p.tracks[ti].clips.clone();
@@ -303,7 +340,7 @@ pub fn delete_time(p: &mut Project, start: f64, end: f64) {
             p.time.tempo.push(TempoPoint {
                 beat: start,
                 bpm: bpm_end,
-                ramp: false,
+                ramp: ramp_end,
             });
         }
     }
@@ -330,7 +367,8 @@ fn tidy_time(t: &mut Time) {
     for p in &t.tempo {
         match tempo.last_mut() {
             Some(l) if (l.beat - p.beat).abs() <= EPS => *l = *p,
-            Some(l) if (l.bpm - p.bpm).abs() <= 1e-9 => {}
+            // The same tempo again is no change (unless a ramp is involved).
+            Some(l) if (l.bpm - p.bpm).abs() <= 1e-9 && !l.ramp && !p.ramp => {}
             _ => tempo.push(*p),
         }
     }
@@ -374,6 +412,8 @@ pub fn copy_time(p: &mut Project, start: f64, end: f64, to: f64) {
     }
     let len = end - start;
     let to = to.max(0.0);
+    seal_ramp(p, end);
+    let ramp_start = ramps_at(&p.time, start);
     let tm = TempoMap::new(&p.time, p.sample_rate);
     // What the range holds, relative to `start`.
     let mut clips: Vec<(u32, Clip)> = Vec::new();
@@ -498,7 +538,7 @@ pub fn copy_time(p: &mut Project, start: f64, end: f64, to: f64) {
         p.time.tempo.push(TempoPoint {
             beat: to,
             bpm: bpm_s,
-            ramp: false,
+            ramp: ramp_start,
         });
         for t in &tempo_in {
             p.time.tempo.push(TempoPoint {
@@ -901,6 +941,43 @@ mod tests {
         let before = p.clone();
         move_time(&mut p, 0.0, 8.0, 4.0);
         assert_eq!(p, before);
+    }
+
+    #[test]
+    fn a_tempo_ramp_keeps_its_shape_when_parts_move() {
+        let (mut p, _) = song();
+        // The chorus (8..16) ramps 100 -> 140; 120 before it, 140 after.
+        p.time.tempo = vec![
+            TempoPoint {
+                beat: 0.0,
+                bpm: 120.0,
+                ramp: false,
+            },
+            TempoPoint {
+                beat: 8.0,
+                bpm: 100.0,
+                ramp: true,
+            },
+            TempoPoint {
+                beat: 16.0,
+                bpm: 140.0,
+                ramp: false,
+            },
+        ];
+        // The verse after the chorus: the chorus comes first and still
+        // ramps 100 -> 140, then the verse at 120, then 140 again.
+        move_time(&mut p, 0.0, 8.0, 16.0);
+        let tm = TempoMap::new(&p.time, p.sample_rate);
+        assert!((tm.bpm_at(0.0) - 100.0).abs() < 1e-6, "{:?}", p.time.tempo);
+        assert!((tm.bpm_at(4.0) - 120.0).abs() < 1e-6, "{:?}", p.time.tempo);
+        assert!((tm.bpm_at(7.99) - 139.9).abs() < 0.1, "{:?}", p.time.tempo);
+        assert!((tm.bpm_at(8.5) - 120.0).abs() < 1e-6, "{:?}", p.time.tempo);
+        assert!((tm.bpm_at(17.0) - 140.0).abs() < 1e-6, "{:?}", p.time.tempo);
+        // Copying the chorus after itself: the copy ramps too.
+        copy_time(&mut p, 0.0, 8.0, 8.0);
+        let tm = TempoMap::new(&p.time, p.sample_rate);
+        assert!((tm.bpm_at(12.0) - 120.0).abs() < 1e-6, "{:?}", p.time.tempo);
+        assert!((tm.bpm_at(9.0) - 105.0).abs() < 0.1, "{:?}", p.time.tempo);
     }
 
     #[test]

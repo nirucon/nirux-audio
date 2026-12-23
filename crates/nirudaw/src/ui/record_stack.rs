@@ -675,8 +675,18 @@ impl RecordView {
         let gx1 = ghost.right().min(r.right());
         if gx1 > gx0 {
             let gr = R::new(gx0, ghost.y, gx1 - gx0, ghost.h);
-            c.rrect(gr, 3.0, w::track_color(p.color, pal), 0.45);
-            c.rrect_stroke(gr, 3.0, pal.text, 0.8, 1.0);
+            c.rrect(gr, 3.0, w::track_color(p.color, pal), 0.6);
+            c.rrect_stroke(gr, 3.0, pal.text, 0.9, 1.0);
+            w::text_in(
+                c,
+                gr.shrink(5.0),
+                Face::Sans,
+                10.0,
+                Align::Left,
+                pal.text,
+                0.9,
+                &p.name,
+            );
         }
         let Some(to) = to else { return };
         let lx = tl.x(to).floor();
