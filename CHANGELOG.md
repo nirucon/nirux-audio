@@ -1,5 +1,67 @@
 # Changelog
 
+## 0.43.0 (2026-12-23)
+
+- NIRUDAW 1.4.1: tape-style punch with take lanes, edit groups, safer
+  recording and take tools.
+- Punch: recording over an audio clip makes a new take on that clip,
+  lined up in time, with the comp playing old, new, old; the old take
+  stays on its lane and it is one undo step. Loop passes inside the
+  punch range are takes too (the newest plays), and MIDI clips get a new
+  comped take. The whole pass is kept in the file, so each crossfade is
+  centred on the punch point with sound from both sides (default 20 ms,
+  equal power). Smart boundaries (on by default) move a punch point up
+  to 80 ms to a quiet place or just before the next attack. Auto punch
+  has a pre-roll (2 bars) and post-roll (1 bar) with tape-style
+  monitoring: playback before, the input during, playback after.
+  Settings > TIME > Punch has PRE-ROLL, POST-ROLL, CROSSFADE and SMART.
+- Punch on the fly: REC while playing punches in at that moment, REC again
+  punches out; with the loop on, each later pass is a take in that range.
+- Crossfades per comp boundary: in the Record comp lanes drag a boundary
+  to move it and the edges of its box for 5 to 200 ms; the right-click
+  menu has lengths and curves. Comps from 1.2 to 1.4 keep their 10 ms
+  and render as before.
+- Record mode per track (track menu): NEW TAKES (default, the take lanes
+  open after recording) or REPLACE (tape: the old stays a hidden take).
+- In new projects a clip placed wholly inside another on the same track
+  plays on top with crossfades at both edges; older projects still play
+  both (A CLIP INSIDE ANOTHER PLAYS ON TOP in the clip menu's PROCESS).
+- Edit groups (track menu: GROUP WITH THE NEXT TRACK, WITH THE ARMED
+  TRACKS, JOIN, LEAVE, UNGROUP): takes, comp swipes, crossfades, splits,
+  trims, moves, nudges, slips, range edits, fades and deletes on one
+  grouped clip land on the same frames on every track of the group (one
+  undo step), and a punch picks one boundary for the whole group. Each
+  track keeps its own files, level, polarity and channel mode.
+  Ctrl+Alt+G turns group editing off for a while (GROUPS OFF chip).
+- Low-latency recording (bolt button next to the click, Ctrl+Alt+L):
+  armed tracks monitor without the plugins that add latency, the header
+  says which (LL k/n) and they come back when the track is disarmed or
+  the mode is off. Saving, rendering and exporting never see it.
+- Record safety: RECORD SAFE per track (track menu, padlock on the arm
+  button); a DISK chip with the recording time left while armed (amber
+  under 5 minutes, red under 1), and a recording stops cleanly with its
+  files finished before the disk is full (a full disk no longer loses
+  the take). Clipping input is marked on the take (red flags, CLIP chip
+  while recording); Alt+K jumps to the next mark.
+- A tuner in the header of an armed audio track while the transport
+  stands still (NIRUTUNER's detector): note, cents needle, green within
+  3 cents.
+- Take tools: stars (Alt+0 to Alt+5 on the take under the mouse) and a
+  colour per take, shown on the comp lanes; TAKES TO TRACKS; DELETE
+  UNUSED TAKES (and in all clips), then the files nothing uses can be
+  deleted with the disk space shown, never files the project still
+  plays. BEST TAKE also counts stars, noise and clip marks.
+- Editing: range edits across several clips (Ctrl+drag over them in
+  Record) in one undo step; poly aftertouch recorded, played, in MIDI
+  files and in Edit's POLY AT lane; gain envelope points dragged, added
+  (Shift+click) and deleted (double-click) in Record, and overlap
+  crossfade handles there; STRETCH TO TEMPO, PITCH and BEST TAKE on a
+  selection; chance notes sound when playback starts inside them, and
+  REROLL CHANCE gives a clip a new roll; a copied part pastes into
+  another project in the same window (its audio files copied along);
+  FORM shows gaps no part covers; groove from audio reads up to 16 bars.
+- Linked parts moved to 1.4.2.
+
 ## 0.42.0 (2026-12-23)
 
 - NIRUDAW 1.4.0: song parts that build the song, audio and note editing.
