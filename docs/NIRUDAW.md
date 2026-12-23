@@ -299,8 +299,9 @@ the key that does the same, where there is one:
   STRETCH TO TEMPO, PITCH, LOWER BREATHS, EVEN OUT VOCALS, MAKE AN
   INSTRUMENT, BEST TAKE PER PHRASE), the CHANNELS, POLARITY and the
   crossfades (see Audio tools).
-- TAKES: pick the take that plays, COMP LANES (`Alt+T`), DELETE UNUSED
-  TAKES (keeps the take that plays and those a comp uses).
+- TAKES: every take has its own row (play it, give it stars and a
+  colour), then COMP LANES (`Alt+T`), SUGGEST A COMP..., TAKES TO TRACKS
+  and DELETE UNUSED TAKES (see Take tools).
 - RENDER CLIP: the clip through the track's instrument and effects to a
   new audio track below, at the same place; the clip (not the track) is
   muted.
@@ -513,6 +514,36 @@ Select the track and press `Alt+T`: its clips open their takes as lanes
   start in each section from its take). Trimming, splitting and moving the
   clip keep the comp in place. The REAPER export (`.RPP`) carries the take
   that is shown, not the comp.
+
+### Take tools: stars, colours, tracks, cleanup
+
+The clip menu's TAKES submenu has a row per take: PLAY TAKE n, STARS (OFF
+or 1 to 5) and a colour (NO COLOUR takes it away). The comp lanes show
+each take's stars and colour, and a red CLIP where its input clipped
+while it was recorded.
+
+- **Alt+1 to Alt+5** give the take under the mouse that many stars
+  (Alt+0 takes them away): the lane under the mouse in the comp lanes,
+  else the take playing there in the clip, else the selected clip's take.
+  The keys can be changed in Settings > KEYS.
+- **TAKES TO TRACKS**: every take on a track of its own right below
+  (copies of the track with its sound, without its other clips, named
+  "VOC T1", "VOC T2"...), each a plain clip at the same place. One undo
+  step; the original track stays as it was.
+- **DELETE UNUSED TAKES** (and ...IN ALL CLIPS): keeps the take that plays
+  and those a comp uses; the stars and colours stay with their takes.
+  One undo step. Then NIRUDAW asks about the files of the takes that went
+  (files another clip, in any song, still plays are never asked about).
+  The menu says how much disk each choice frees:
+  - DELETE n FILES: nothing uses them any more.
+  - ... FORGET n UNDO STEPS: undo steps (or the saved project file) still
+    have them. Those undo steps are forgotten and the project is saved
+    first, so nothing points at a missing file.
+  - ... FORGET n VERSIONS: versions of the project (`Ctrl+Alt+O`) still
+    have them; those versions are deleted too.
+  - KEEP THE FILES.
+  Deleted files cannot be brought back. Only files in the project's media
+  folder are ever deleted, never while recording, and show mode refuses.
 
 Starting to play in the middle of a clip starts the notes that are held
 there, with the controllers and pitch bend they had (a drone note that
@@ -762,7 +793,13 @@ step.
   in tune, not clipped and at a level like the others. The window shows
   every take with the phrases; click a phrase on another take to swap
   it. APPLY makes it the clip's comp (see Comping), so you can still
-  change every phrase in the comp lanes.
+  change every phrase in the comp lanes. The stars you gave the takes
+  count (each star is worth a little, never more than a clipped or
+  missing phrase), a take with more noise between the phrases counts
+  less, and a phrase where the input clipped while it was recorded goes
+  to another take. On a selection (PROCESS SELECTION) only the comp
+  inside the selection changes. TAKES > SUGGEST A COMP... opens the same
+  window.
 
 The rest of PROCESS works at once:
 

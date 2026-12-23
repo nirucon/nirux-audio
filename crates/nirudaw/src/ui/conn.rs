@@ -191,6 +191,10 @@ impl EngineState {
                 self.projects = list;
                 ch.other = true;
             }
+            FromEngine::MediaUnused { report } => {
+                super::taketools::set_pending(report);
+                ch.other = true;
+            }
             FromEngine::Versions { list, now } => {
                 self.versions = Some((list, now));
                 ch.other = true;

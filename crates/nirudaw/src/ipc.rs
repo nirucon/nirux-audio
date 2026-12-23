@@ -647,6 +647,23 @@ pub enum ToEngine {
     Normalize {
         clips: Vec<u32>,
     },
+    /// May these media files (of takes just deleted) go? The engine
+    /// answers `FromEngine::MediaUnused` with what still keeps each.
+    MediaUnused {
+        files: Vec<String>,
+    },
+    /// Delete media files nothing uses (`taketools::classify`, checked
+    /// again here; only inside the project's media folder). `undo`: also
+    /// those only undo steps keep (those steps are forgotten and the
+    /// project is saved first); `versions`: also those versions keep
+    /// (those version files are deleted). Cannot be undone.
+    DeleteMedia {
+        files: Vec<String>,
+        #[serde(default)]
+        undo: bool,
+        #[serde(default)]
+        versions: bool,
+    },
     /// An edit of frames `f0..f1` of audio clip `clip` that reads the
     /// audio (normalize, reverse): one undo step when it is done.
     RangeFx {
@@ -888,6 +905,10 @@ pub enum FromEngine {
     },
     Projects {
         list: Vec<ProjectInfo>,
+    },
+    /// The answer to `ToEngine::MediaUnused`.
+    MediaUnused {
+        report: crate::taketools::MediaReport,
     },
     Versions {
         list: Vec<VersionInfo>,

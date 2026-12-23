@@ -74,6 +74,14 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         states: Vec<(u32, String)>,
     },
+    /// Every take of clip `clip` as a plain clip on a copy of its track
+    /// (without the track's other clips), right below it, time-aligned
+    /// (`taketools::take_clip`). `states` as for DuplicateTrack.
+    TakesToTracks {
+        clip: u32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        states: Vec<(u32, String)>,
+    },
     MoveTrack {
         id: u32,
         index: usize,
@@ -300,6 +308,7 @@ impl Op {
             Op::AddTrack { kind, .. } => format!("Add {kind:?} track").to_lowercase(),
             Op::RemoveTrack { .. } => "Delete track".into(),
             Op::DuplicateTrack { .. } => "Duplicate track".into(),
+            Op::TakesToTracks { .. } => "Takes to tracks".into(),
             Op::MoveTrack { .. } => "Move track".into(),
             Op::SetTrack { field, .. } => match field {
                 TrackField::Name(_) => "Rename track".into(),
@@ -674,6 +683,31 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
             let t = duplicate_track(p, i, *clips, states);
             let at = index.unwrap_or(i + 1).min(p.tracks.len());
             p.tracks.insert(at, Arc::new(t));
+        }
+        Op::TakesToTracks { clip, states } => {
+            let (t, c) = p.find_clip(*clip).ok_or("no such clip")?;
+            let (tid, c) = (t.id, (**c).clone());
+            if c.takes() < 2 {
+                return Err("the clip has one take".into());
+            }
+            let i = p.track_index(tid).ok_or("no such track")?;
+            let base = t.name.trim().to_string();
+            for k in 0..c.takes() {
+                let mut nt = duplicate_track(p, i, false, states);
+                if !base.is_empty() {
+                    let name = format!("{base} T{}", k + 1);
+                    if !p.tracks.iter().any(|x| x.name == name) {
+                        nt.name = name;
+                    }
+                }
+                nt.x.group = None;
+                let id = p.new_id();
+                if let Some(n) = crate::taketools::take_clip(&c, k, id) {
+                    nt.clips.push(Arc::new(n));
+                }
+                p.tracks
+                    .insert((i + 1 + k).min(p.tracks.len()), Arc::new(nt));
+            }
         }
         Op::MoveTrack { id, index } => {
             let i = p.track_index(*id).ok_or("no such track")?;
@@ -1386,6 +1420,22 @@ impl History {
             self.undo.remove(0);
         }
         self.redo.clear();
+    }
+
+    /// How many projects in the history (undo and redo) `f` holds for.
+    pub fn count(&self, f: &dyn Fn(&Project) -> bool) -> u32 {
+        self.undo.iter().filter(|u| f(&u.0)).count() as u32
+            + self.redo.iter().filter(|r| f(&r.0)).count() as u32
+    }
+
+    /// Forget the undo and redo steps whose project `f` holds for (media
+    /// files that are deleted); undo then goes to the step before them.
+    /// Returns how many went.
+    pub fn forget(&mut self, f: &dyn Fn(&Project) -> bool) -> u32 {
+        let n = self.count(f);
+        self.undo.retain(|u| !f(&u.0));
+        self.redo.retain(|r| !f(&r.0));
+        n
     }
 
     /// Break merging: the next Op is a step of its own.

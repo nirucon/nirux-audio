@@ -1574,6 +1574,11 @@ impl View for EditView {
         self.sync(r, ctx);
         self.glide_step();
         self.want_draw = false;
+        if self.geo.audio {
+            if let Some(rep) = super::taketools::take_pending() {
+                self.au.menu = Some(super::taketools::media_menu(&rep, self.geo.r));
+            }
+        }
         self.draw_all(c, ctx);
         if let Some(m) = &self.note_menu {
             m.draw(c, ctx.pal);
