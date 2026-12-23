@@ -2411,6 +2411,7 @@ fn stress_many_tracks_recorded_live() {
                     gain_db: -12.0,
                     fade_curve: 0,
                     looped: None,
+                    ext: Default::default(),
                 },
             }
         };
@@ -3240,6 +3241,7 @@ fn clip_effects_render_new_takes() {
                 gain_db: 0.0,
                 fade_curve: 0,
                 looped: None,
+                ext: Default::default(),
             },
         },
     });
@@ -4006,6 +4008,7 @@ fn a_comp_plays_each_section_from_its_take() {
                 gain_db: 0.0,
                 fade_curve: 0,
                 looped: None,
+                ext: Default::default(),
             },
             color: None,
             comp: Vec::new(),

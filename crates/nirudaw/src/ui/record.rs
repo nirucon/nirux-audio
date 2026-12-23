@@ -940,6 +940,7 @@ impl RecordView {
                         gain_db: 0.0,
                         fade_curve: 0,
                         looped: None,
+                        ext: Default::default(),
                     },
                 }
             } else if rec.midi_tracks.contains(&t.id) {
@@ -2990,8 +2991,16 @@ impl RecordView {
                             }
                         }
                         self.draw_clip(c, cr, clip, &t, tl, ctx, false);
+                        super::cliptools::draw_env_on_clip(c, cr, clip, tl, ctx);
                     }
                     self.draw_range(c, &g, row, &t, tl, ctx);
+                    super::cliptools::draw_xfades(
+                        c,
+                        &t,
+                        |clip| self.clip_rect(&g, row, clip, ctx.tm),
+                        tl,
+                        ctx,
+                    );
                     self.draw_header(c, &g, row, &t, ctx);
                 }
                 RowKind::Lane(ti, li) => {
@@ -7082,6 +7091,7 @@ mod tests {
                 gain_db: 0.0,
                 fade_curve: 0,
                 looped: None,
+                ext: Default::default(),
             },
         };
         // 120 BPM: a beat is 24000 frames.

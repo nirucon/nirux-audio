@@ -1186,6 +1186,7 @@ pub(crate) mod tests {
                         gain_db: 0.0,
                         fade_curve: 0,
                         looped: None,
+                        ext: Default::default(),
                     },
                 },
             },
@@ -1543,6 +1544,7 @@ pub(crate) mod tests {
                 gain_db: 0.0,
                 fade_curve: 0,
                 looped: None,
+                ext: Default::default(),
             },
         };
         // Across the part's start (6..10) and inside it (14..).

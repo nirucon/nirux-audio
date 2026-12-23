@@ -1986,14 +1986,12 @@ fn read_clips(
         }
         let a = (c.start - pos).max(0) as usize;
         let b = ((c.end() - pos).min(len)) as usize;
-        let stereo = c.media.channels > 1;
         for k in a..b {
             let f = (pos + k as i64 - c.start) as u64;
             let e = c.env(f) * g(k);
-            let src = c.src + f;
-            let x = c.media.sample(src, 0);
+            let (x, y) = c.frame(c.src + f);
             l[k] += x * e;
-            r[k] += if stereo { c.media.sample(src, 1) } else { x } * e;
+            r[k] += y * e;
         }
     }
 }

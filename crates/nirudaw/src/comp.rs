@@ -107,6 +107,10 @@ pub fn swipe(c: &mut Clip, a: f64, b: f64, take: usize) {
 /// The comp moved by `d` units (a left trim of `d`): sections before the
 /// new start go, the take there starts it.
 pub fn shift(c: &mut Clip, d: f64) {
+    // An audio clip's gain envelope stays on the sound it was drawn on.
+    if let ClipData::Audio { ext, .. } = &mut c.data {
+        crate::model::shift_env(&mut ext.env, d.round() as i64);
+    }
     if c.comp.is_empty() || d == 0.0 {
         return;
     }
@@ -232,6 +236,7 @@ mod tests {
                 gain_db: 0.0,
                 fade_curve: 0,
                 looped: None,
+                ext: Default::default(),
             },
             color: None,
             comp: Vec::new(),

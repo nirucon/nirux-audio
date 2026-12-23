@@ -74,6 +74,21 @@ pub struct PClip {
     pub fade_out: u64,
     /// The fades' shape (`model::fade_gain`).
     pub curve: u8,
+    /// The model clip it plays (comp sections share it).
+    pub clip: u32,
+    /// The clip's gain envelope (model clip frames, dB) and where this
+    /// engine clip starts in those frames (a comp section's offset).
+    pub env: Vec<(u64, f32)>,
+    pub eoff: u64,
+    /// `model::STEREO_MODES` and the polarity.
+    pub stereo: u8,
+    pub flip: bool,
+    /// The automatic crossfade in (frames from the start) and out (from
+    /// `xout_at` for `xout` frames, silent after), with its curve.
+    pub xin: u64,
+    pub xout_at: u64,
+    pub xout: u64,
+    pub xcurve: u8,
 }
 
 impl PClip {
@@ -92,7 +107,48 @@ impl PClip {
         if self.fade_out > 0 && left < self.fade_out {
             g *= crate::model::fade_gain(self.curve, left as f32 / self.fade_out as f32);
         }
+        if !self.env.is_empty() {
+            g *= db_to_gain(crate::model::env_at(&self.env, f + self.eoff));
+        }
+        if self.xin > 0 && f < self.xin {
+            g *= crate::model::fade_gain(self.xcurve, f as f32 / self.xin as f32);
+        }
+        if self.xout > 0 && f >= self.xout_at {
+            let t = (f - self.xout_at) as f32 / self.xout as f32;
+            g *= if t >= 1.0 {
+                0.0
+            } else {
+                crate::model::fade_gain(self.xcurve, 1.0 - t)
+            };
+        }
         g
+    }
+
+    /// The left and right samples at source frame `src` as the clip's
+    /// channel options play them (allocation-free).
+    #[inline]
+    pub fn frame(&self, src: u64) -> (f32, f32) {
+        let a = self.media.sample(src, 0);
+        let b = if self.media.channels > 1 {
+            self.media.sample(src, 1)
+        } else {
+            a
+        };
+        let (l, r) = match self.stereo {
+            1 => {
+                let m = 0.5 * (a + b);
+                (m, m)
+            }
+            2 => (a, a),
+            3 => (b, b),
+            4 => (b, a),
+            _ => (a, b),
+        };
+        if self.flip {
+            (-l, -r)
+        } else {
+            (l, r)
+        }
     }
 }
 
@@ -407,6 +463,7 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
                     fade_out,
                     gain_db,
                     fade_curve,
+                    ext,
                     ..
                 } => {
                     let ClipData::Audio { takes, .. } = &c.data else {
@@ -430,6 +487,15 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
                                 fade_in: fi,
                                 fade_out: fo,
                                 curve: *fade_curve,
+                                clip: c.id,
+                                env: ext.env.clone(),
+                                eoff: off,
+                                stereo: ext.stereo,
+                                flip: ext.flip,
+                                xin: 0,
+                                xout_at: 0,
+                                xout: 0,
+                                xcurve: ext.xcurve(),
                             });
                         }
                         continue;
@@ -452,10 +518,29 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
                             fade_in: if k == 0 { (*fade_in).min(len) } else { 0 },
                             fade_out: if k == last { (*fade_out).min(len) } else { 0 },
                             curve: *fade_curve,
+                            clip: c.id,
+                            // The envelope runs over the whole looped clip
+                            // (clip frames), not again in every repeat.
+                            env: ext.env.clone(),
+                            eoff: off,
+                            stereo: ext.stereo,
+                            flip: ext.flip,
+                            xin: 0,
+                            xout_at: 0,
+                            xout: 0,
+                            xcurve: ext.xcurve(),
                         });
                     }
                 }
             }
+        }
+        if p.xfades {
+            crossfade(&mut audio, |id| {
+                t.clip(id).and_then(|c| match &c.data {
+                    ClipData::Audio { ext, .. } => ext.xfade,
+                    _ => None,
+                })
+            });
         }
         // Offs before ons at the same sample, so a repeated key restarts.
         midi.sort_by(|a, b| {
@@ -788,6 +873,48 @@ impl Resolve for Maps {
         let m = Arc::new(Media::open(&self.dir.join(file)).ok()?);
         self.media.insert(file.to_string(), m.clone());
         Some(m)
+    }
+}
+
+/// Automatic crossfades on a track's engine clips: where a clip starts
+/// inside an earlier one (of another model clip) and plays on past its
+/// end, the earlier one fades out and the later one in over the overlap
+/// (at most `cap(later clip)` frames); after the crossfade only the later
+/// one plays. A clip that lies wholly inside another is left alone (both
+/// play, as before).
+pub fn crossfade(audio: &mut [PClip], cap: impl Fn(u32) -> Option<u64>) {
+    let mut idx: Vec<usize> = (0..audio.len()).collect();
+    idx.sort_by_key(|&i| (audio[i].start, i));
+    for w in 0..idx.len() {
+        let b = idx[w];
+        // The latest earlier clip this one starts inside.
+        let mut best: Option<usize> = None;
+        for &a in &idx[..w] {
+            let (ca, cb) = (&audio[a], &audio[b]);
+            if ca.clip == cb.clip || ca.end() <= cb.start || ca.end() >= cb.end() {
+                continue;
+            }
+            if best.is_none_or(|x| audio[x].start <= ca.start) {
+                best = Some(a);
+            }
+        }
+        let Some(a) = best else { continue };
+        let over = (audio[a].end() - audio[b].start) as u64;
+        let len = cap(audio[b].clip).map(|c| c.min(over)).unwrap_or(over);
+        if len == 0 {
+            continue;
+        }
+        let at = (audio[b].start - audio[a].start) as u64;
+        let curve = audio[b].xcurve;
+        let ca = &mut audio[a];
+        if ca.xout > 0 && ca.xout_at <= at {
+            // An earlier crossfade out of it already ends it.
+            continue;
+        }
+        ca.xout_at = at;
+        ca.xout = len;
+        ca.xcurve = curve;
+        audio[b].xin = len;
     }
 }
 

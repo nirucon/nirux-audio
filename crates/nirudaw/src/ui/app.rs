@@ -295,6 +295,8 @@ pub struct App {
     /// The CPU and xrun popover, and the button under the mouse there.
     perf: super::perfpop::PerfPop,
     pop_hover: Option<super::perfpop::PopHit>,
+    /// A clip tool's dialog (PROCESS in the clip menu).
+    tools: Option<super::cliptools::Dialog>,
     top_edit: Option<(TopField, TextEdit)>,
     split: bool,
     prof: Option<Prof>,
@@ -408,6 +410,7 @@ impl App {
             hover: None,
             perf: Default::default(),
             pop_hover: None,
+            tools: None,
             top_edit: None,
             split: false,
             prof: std::env::var_os("NIRUDAW_PROF").map(|_| Prof::new()),
@@ -666,6 +669,13 @@ impl App {
                 p.events += t_ev.elapsed();
             }
             self.requests();
+            if self.tools.is_some() {
+                let ctx = ctx!(self);
+                let ch = self.tools.as_mut().is_some_and(|d| d.poll(&ctx));
+                if ch {
+                    self.slots[0].full = true;
+                }
+            }
         }
         0
     }
@@ -684,6 +694,9 @@ impl App {
         }
         if self.panels.sliding() {
             at_most(16);
+        }
+        if self.tools.as_ref().is_some_and(|d| d.busy()) {
+            at_most(60);
         }
         if self.perf_shown() {
             at_most(700);
@@ -1039,6 +1052,11 @@ impl App {
                     let area = R::new(0.0, TOP, size.0, (size.1 - TOP - STATUS).max(0.0));
                     self.panels.draw_leaving(&mut c, area, &self.conn.st, &ctx);
                 }
+                if let Some(d) = &self.tools {
+                    let ctx = ctx!(self);
+                    let area = R::new(0.0, TOP, size.0, (size.1 - TOP - STATUS).max(0.0));
+                    d.draw(&mut c, area, &ctx);
+                }
                 if self.help {
                     let v = regions.last().map(|(v, _)| *v).or(self.main_view);
                     let keys = match v {
@@ -1308,6 +1326,19 @@ impl App {
         if is_main && self.top_edit.is_some() {
             self.top_key(&k);
             self.slots[0].full = true;
+            return;
+        }
+        // A clip tool's dialog takes every key.
+        if is_main && self.tools.is_some() {
+            let done = {
+                let ctx = ctx!(self);
+                self.tools.as_mut().and_then(|d| d.key(&k, &ctx))
+            };
+            if let Some(out) = done {
+                self.tools = None;
+                self.act(out);
+            }
+            self.all_full();
             return;
         }
         // Escape closes the pinned CPU popover.
@@ -1680,6 +1711,21 @@ impl App {
             return;
         };
         let kind = self.slots[slot].kind;
+        if kind == Kind::Main && self.tools.is_some() {
+            let area = R::new(0.0, TOP, size.0, (size.1 - TOP - STATUS).max(0.0));
+            let done = {
+                let ctx = ctx!(self);
+                self.tools.as_mut().and_then(|d| d.mouse(&m, area, &ctx))
+            };
+            if let Some(out) = done {
+                self.tools = None;
+                self.act(out);
+            }
+            if !matches!(m.ev, MouseEv::Move) || self.tools.is_some() {
+                self.slots[slot].full = true;
+            }
+            return;
+        }
         if self.help && matches!(m.ev, MouseEv::Down { .. }) {
             self.help = false;
             self.all_full();
@@ -2099,6 +2145,21 @@ impl App {
                     self.all_full();
                 }
                 Action::Redraw => self.all_full(),
+            }
+        }
+        // A clip tool asked for by a view or a menu.
+        if let Some(r) = super::cliptools::take_request() {
+            let mut out = Vec::new();
+            let d = {
+                let ctx = ctx!(self);
+                super::cliptools::Dialog::new(r, &ctx, &mut out)
+            };
+            if d.is_some() {
+                self.tools = d;
+            }
+            self.all_full();
+            if !out.is_empty() {
+                self.act(out);
             }
         }
     }
