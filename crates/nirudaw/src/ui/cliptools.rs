@@ -891,14 +891,27 @@ impl Dialog {
         };
         let c = (**c).clone();
         let v = |i: usize| self.params.get(i).map(|p| p.value).unwrap_or(0.0);
+        // A part of the clip (PROCESS SELECTION): the engine renders the
+        // range only.
+        let part = self.range != (0, clip_frames(&c));
+        let range_fx = |fx: crate::audioedit::RangeFx| ToEngine::RangeFx {
+            clip: self.clip,
+            f0: self.range.0,
+            f1: self.range.1,
+            fx,
+        };
         match self.tool {
             Tool::Tempo => {
-                out.push(Action::Send(ToEngine::ClipFx {
-                    clip: self.clip,
-                    fx: ClipFx::Tempo {
-                        from_bpm: v(0),
-                        ratio: 1.0,
-                    },
+                out.push(Action::Send(if part {
+                    range_fx(crate::audioedit::RangeFx::Stretch { from_bpm: v(0) })
+                } else {
+                    ToEngine::ClipFx {
+                        clip: self.clip,
+                        fx: ClipFx::Tempo {
+                            from_bpm: v(0),
+                            ratio: 1.0,
+                        },
+                    }
                 }));
                 return Some(out);
             }
@@ -908,9 +921,13 @@ impl Dialog {
                     out.push(Action::Say("Pitch: no change".into()));
                     return Some(out);
                 }
-                out.push(Action::Send(ToEngine::ClipFx {
-                    clip: self.clip,
-                    fx: ClipFx::Transpose { semitones: st },
+                out.push(Action::Send(if part {
+                    range_fx(crate::audioedit::RangeFx::Pitch { semitones: st })
+                } else {
+                    ToEngine::ClipFx {
+                        clip: self.clip,
+                        fx: ClipFx::Transpose { semitones: st },
+                    }
                 }));
                 return Some(out);
             }
@@ -989,12 +1006,18 @@ impl Dialog {
                     out.push(Action::Say("No phrases found".into()));
                     return Some(out);
                 }
-                let mut n = c.clone();
-                n.comp = at::comp_of(ph);
-                if let Some(f) = ph.first() {
-                    n.take = f.pick;
-                }
-                crate::comp::tidy(&mut n);
+                let n = if part {
+                    // Only inside the selection; the rest plays as it did.
+                    at::comp_in_range(&c, ph, self.range.0, self.range.1)
+                } else {
+                    let mut n = c.clone();
+                    n.comp = at::comp_of(ph);
+                    if let Some(f) = ph.first() {
+                        n.take = f.pick;
+                    }
+                    crate::comp::tidy(&mut n);
+                    n
+                };
                 out.push(Action::Op(Op::SetClip { clip: n }));
                 out.push(Action::Say(
                     "The suggested comp plays (Alt+T shows the comp lanes, Ctrl+Z undoes)".into(),
@@ -1410,18 +1433,29 @@ fn merge_env(old: &[(u64, f32)], new: &[(u64, f32)], range: (u64, u64)) -> Vec<(
 }
 
 // ------------------------------------------------------------------ Record
+/// An overlap crossfade on a track (where audio clip `clip` starts over
+/// an earlier one, as the engine plays it): its picture `r` (not cut to
+/// the view), the longest it can be (frames: the whole overlap) and the
+/// pixels per frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct XSpan {
+    pub clip: u32,
+    pub r: R,
+    pub max: u64,
+    pub ppf: f32,
+}
 
-/// Draw the crossfades of track `t`'s audio clips (an X over each
-/// overlap) with the clips' rectangles from `rect`.
-pub fn draw_xfades(
-    c: &mut Canvas,
+/// The overlap crossfades of track `t` (`rect` places a clip; `over`
+/// shows one clip's crossfade at another length while it is dragged).
+pub fn xfade_spans(
     t: &crate::model::Track,
     rect: impl Fn(&Clip) -> R,
-    tl: R,
     ctx: &Ctx,
-) {
+    over: Option<(u32, Option<u64>)>,
+) -> Vec<XSpan> {
+    let mut v = Vec::new();
     if !ctx.project.xfades {
-        return;
+        return v;
     }
     let audio: Vec<&Clip> = t
         .clips
@@ -1432,7 +1466,7 @@ pub fn draw_xfades(
     for (j, b) in audio.iter().enumerate() {
         let rb = rect(b);
         // The latest earlier clip it starts inside (as the engine does).
-        let mut best: Option<R> = None;
+        let mut best: Option<(R, &Clip)> = None;
         for (i, a) in audio.iter().enumerate() {
             if i == j {
                 continue;
@@ -1444,35 +1478,161 @@ pub fn draw_xfades(
             if ra.right() <= rb.x + 0.5 || ra.right() >= rb.right() {
                 continue;
             }
-            if best.is_none_or(|x| x.x <= ra.x) {
-                best = Some(ra);
+            if best.is_none_or(|x| x.0.x <= ra.x) {
+                best = Some((ra, a));
             }
         }
-        let Some(ra) = best else { continue };
+        let Some((ra, a)) = best else { continue };
+        let ClipData::Audio { ext, frames, .. } = &b.data else {
+            continue;
+        };
+        let ppf = rb.w / (*frames).max(1) as f32;
+        let tm = ctx.tm;
+        let max = (tm.beat_to_sample(crate::model::clip_end(a, tm)) - tm.beat_to_sample(b.start))
+            .round()
+            .max(1.0) as u64;
+        let len = match over {
+            Some((id, l)) if id == b.id => l,
+            _ => ext.xfade,
+        };
         let x0 = rb.x;
         let mut x1 = ra.right();
-        if let ClipData::Audio { ext, .. } = &b.data {
-            if let Some(f) = ext.xfade {
-                let s = ctx.tm.beat_to_sample(b.start) + f as f64;
-                let xe = rb.x
-                    + (ctx.tm.sample_to_beat(s) - b.start) as f32
-                        * (rb.w / ((crate::model::clip_end(b, ctx.tm) - b.start) as f32).max(1e-6));
-                x1 = x1.min(xe);
-            }
+        if let Some(f) = len {
+            x1 = x1.min(rb.x + f as f32 * ppf);
         }
-        let (x0, x1) = (x0.max(tl.x), x1.min(tl.right()));
+        v.push(XSpan {
+            clip: b.id,
+            r: R::new(x0, rb.y + 1.0, (x1 - x0).max(0.0), rb.h - 2.0),
+            max,
+            ppf,
+        });
+    }
+    v
+}
+
+/// The crossfades where audio clips overlap on a track (an X over the
+/// overlap, as long as the clip's crossfade length).
+pub fn draw_xfades(
+    c: &mut Canvas,
+    t: &crate::model::Track,
+    rect: impl Fn(&Clip) -> R,
+    tl: R,
+    ctx: &Ctx,
+    over: Option<(u32, Option<u64>)>,
+) {
+    for x in xfade_spans(t, rect, ctx, over) {
+        let (x0, x1) = (x.r.x.max(tl.x), x.r.right().min(tl.right()));
         if x1 - x0 < 2.0 {
             continue;
         }
-        let (y0, y1) = (rb.y + 1.0, rb.bottom() - 1.0);
+        let (y0, y1) = (x.r.y, x.r.bottom());
         c.rect(R::new(x0, y0, x1 - x0, y1 - y0), Rgb::BLACK, 0.25);
         c.line(x0, y0, x1, y1, ctx.pal.text, 0.8, 1.2);
         c.line(x0, y1, x1, y0, ctx.pal.text, 0.8, 1.2);
+        // Its end is the handle (drag for the length).
+        if x.r.right() <= tl.right() {
+            c.rect(
+                R::new(x.r.right() - 1.0, y0, 2.0, y1 - y0),
+                ctx.pal.text,
+                if over.is_some_and(|o| o.0 == x.clip) {
+                    0.95
+                } else {
+                    0.45
+                },
+            );
+        }
     }
 }
 
+/// The Record envelope's area in clip rectangle `cr`: its top and height
+/// (+12 dB at the top, -24 dB at the bottom, 0 dB a third down).
+fn rec_env_area(cr: R) -> (f32, f32) {
+    (cr.y + cr.h * 0.3, cr.h * 0.6)
+}
+
+/// The y of `db` on the Record envelope.
+pub fn rec_env_y(cr: R, db: f32) -> f32 {
+    let (top, h) = rec_env_area(cr);
+    top + ((12.0 - db.clamp(-24.0, 12.0)) / 36.0) * h
+}
+
+/// The dB at y on the Record envelope (to a tenth).
+pub fn rec_env_db(cr: R, y: f32) -> f32 {
+    let (top, h) = rec_env_area(cr);
+    let db = 12.0 - ((y - top) / h.max(1.0)) * 36.0;
+    (db.clamp(-24.0, 12.0) * 10.0).round() / 10.0
+}
+
+/// The clip frame at x on a Record clip.
+pub fn rec_env_frame(cr: R, frames: u64, x: f32) -> u64 {
+    (((x - cr.x) / cr.w.max(1.0)).clamp(0.0, 1.0) as f64 * frames as f64).round() as u64
+}
+
+/// What is under (x, y) on a Record clip's gain envelope.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EnvHit {
+    /// A point (its index).
+    Point(usize),
+    /// The line, at this frame.
+    Line(u64),
+}
+
+/// The envelope point or line under (x, y) of the clip at `cr` (None:
+/// no envelope, or off it).
+pub fn rec_env_hit(cr: R, clip: &Clip, x: f32, y: f32) -> Option<EnvHit> {
+    let ClipData::Audio { ext, frames, .. } = &clip.data else {
+        return None;
+    };
+    if ext.env.is_empty() || cr.h < 10.0 || !cr.contains(x, y) {
+        return None;
+    }
+    let ppf = cr.w / (*frames).max(1) as f32;
+    // The last drawn wins (points are drawn in order).
+    for (i, p) in ext.env.iter().enumerate().rev() {
+        let px = cr.x + p.0 as f32 * ppf;
+        let py = rec_env_y(cr, p.1);
+        if (x - px).abs() <= 5.0 && (y - py).abs() <= 5.0 {
+            return Some(EnvHit::Point(i));
+        }
+    }
+    let f = rec_env_frame(cr, *frames, x);
+    ((y - rec_env_y(cr, ext.env_db(f))).abs() <= 4.0).then_some(EnvHit::Line(f))
+}
+
+/// Envelope point `i` of `c` moved to frame `f` (between its neighbours)
+/// at `db`.
+pub fn env_point_moved(c: &Clip, i: usize, f: u64, db: f32) -> Clip {
+    let mut n = c.clone();
+    if let ClipData::Audio { ext, frames, .. } = &mut n.data {
+        let lo = if i == 0 { 0 } else { ext.env[i - 1].0 + 1 };
+        let hi = ext
+            .env
+            .get(i + 1)
+            .map(|p| p.0.saturating_sub(1))
+            .unwrap_or(*frames);
+        if let Some(p) = ext.env.get_mut(i) {
+            *p = (f.clamp(lo, hi.max(lo)), db);
+        }
+    }
+    n
+}
+
+/// A point added to `c`'s envelope at frame `f` on the line (its index).
+pub fn env_point_added(c: &Clip, f: u64) -> (Clip, usize) {
+    let mut n = c.clone();
+    let mut at = 0;
+    if let ClipData::Audio { ext, .. } = &mut n.data {
+        let db = (ext.env_db(f) * 10.0).round() / 10.0;
+        at = ext.env.partition_point(|p| p.0 < f);
+        if ext.env.get(at).is_none_or(|p| p.0 != f) {
+            ext.env.insert(at, (f, db));
+        }
+    }
+    (n, at)
+}
+
 /// The gain envelope over a Record clip (a thin line round the middle
-/// when the clip has one).
+/// when the clip has one) with its points when there is room for them.
 pub fn draw_env_on_clip(c: &mut Canvas, cr: R, clip: &Clip, tl: R, ctx: &Ctx) {
     let ClipData::Audio { ext, frames, .. } = &clip.data else {
         return;
@@ -1484,19 +1644,31 @@ pub fn draw_env_on_clip(c: &mut Canvas, cr: R, clip: &Clip, tl: R, ctx: &Ctx) {
     if x1 - x0 < 2.0 {
         return;
     }
-    let top = cr.y + cr.h * 0.3;
-    let h = cr.h * 0.6;
-    // +12 dB at the top, -24 at the bottom, 0 a third down.
-    let y_of = |db: f32| top + ((12.0 - db.clamp(-24.0, 12.0)) / 36.0) * h;
     let n = ((x1 - x0) / 2.0).ceil() as usize;
     let pts: Vec<(f32, f32)> = (0..=n)
         .map(|i| {
             let x = x0 + (x1 - x0) * i as f32 / n.max(1) as f32;
             let f = (((x - cr.x) / cr.w) * *frames as f32).max(0.0) as u64;
-            (x, y_of(ext.env_db(f)))
+            (x, rec_env_y(cr, ext.env_db(f)))
         })
         .collect();
     c.polyline(&pts, ctx.pal.text, 0.75, 1.2);
+    // The points (drag, Shift+click the line adds one, double-click
+    // takes one away) when they do not crowd.
+    let ppf = cr.w / (*frames).max(1) as f32;
+    if cr.w / (ext.env.len() as f32) < 7.0 || cr.h < 24.0 {
+        return;
+    }
+    for p in &ext.env {
+        let px = cr.x + p.0 as f32 * ppf;
+        if px < x0 - 3.0 || px > x1 + 3.0 {
+            continue;
+        }
+        let py = rec_env_y(cr, p.1);
+        let r = R::new((px - 2.5).round(), (py - 2.5).round(), 5.0, 5.0);
+        c.rect(r, Rgb::BLACK, 0.6);
+        c.rect(r.shrink(1.0), ctx.pal.text, 0.95);
+    }
 }
 
 #[cfg(test)]

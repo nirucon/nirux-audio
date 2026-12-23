@@ -5056,19 +5056,57 @@ impl Engine {
                     self.message(&format!("Selection {d:+.1} dB"), false);
                 }
             }
-            RangeFx::Reverse => {
+            RangeFx::Reverse | RangeFx::Pitch { .. } | RangeFx::Stretch { .. } => {
                 let off = ae::src_off(&c, f0);
                 if let Some((l, _)) = ae::audio_loop(&c) {
                     if off + (f1 - f0) > l {
-                        return self
-                            .message("Select inside one repeat of the loop to reverse", true);
+                        return self.message(
+                            &format!("{}: select inside one repeat of the loop", fx.name()),
+                            true,
+                        );
                     }
                 }
                 let piece = crate::model::AudioTake {
                     file: take.file.clone(),
                     src: take.src + off,
                 };
-                let (dir, n) = (self.dir.clone(), f1 - f0);
+                let n = f1 - f0;
+                let mut map: Option<TempoFit> = None;
+                let cfx = match fx {
+                    RangeFx::Pitch { semitones } => {
+                        if semitones.abs() < 0.005 {
+                            return self.message("Pitch: no change", false);
+                        }
+                        crate::clipfx::ClipFx::Transpose { semitones }
+                    }
+                    RangeFx::Stretch { from_bpm } => {
+                        if !(20.0..=400.0).contains(&from_bpm) {
+                            return self
+                                .message("Stretch to tempo: a tempo from 20 to 400 BPM", true);
+                        }
+                        // As STRETCH TO TEMPO on a clip, from the range's
+                        // start on the tempo map.
+                        let tm = self.tempo();
+                        let start = ae::beat_at(&c, f0, &tm);
+                        let s0 = tm.beat_to_sample(start);
+                        let per_beat = 60.0 / from_bpm as f64 * tm.rate;
+                        let beats = n as f64 / per_beat;
+                        let out_len =
+                            (tm.beat_to_sample(start + beats) - s0).round().max(1.0) as usize;
+                        map = Some(TempoFit {
+                            out_len,
+                            map: Box::new(move |o: f64| {
+                                (tm.sample_to_beat(s0 + o) - start) * per_beat
+                            }),
+                        });
+                        crate::clipfx::ClipFx::Tempo {
+                            from_bpm,
+                            ratio: (out_len as f64 / n.max(1) as f64) as f32,
+                        }
+                    }
+                    _ => crate::clipfx::ClipFx::Reverse,
+                };
+                let dir = self.dir.clone();
                 let (tx, rx) = mpsc::channel();
                 let (ptx, prx) = mpsc::channel();
                 let what = fx.name().to_string();
@@ -5076,16 +5114,18 @@ impl Engine {
                 std::thread::Builder::new()
                     .name("nirudaw-rangefx".into())
                     .spawn(move || {
-                        let mut progress = |_f: f32| {};
+                        let mut last = Instant::now();
+                        let mut progress = |f: f32| {
+                            if last.elapsed() > Duration::from_millis(100) {
+                                last = Instant::now();
+                                let _ = ptx.send(FromEngine::Progress {
+                                    what: w2.clone(),
+                                    done: f.min(0.999),
+                                });
+                            }
+                        };
                         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            render_clip_fx(
-                                &dir,
-                                &piece,
-                                n,
-                                crate::clipfx::ClipFx::Reverse,
-                                None,
-                                &mut progress,
-                            )
+                            render_clip_fx(&dir, &piece, n, cfx, map, &mut progress)
                         }))
                         .unwrap_or_else(|_| Err("the effect failed".into()));
                         let _ = ptx.send(FromEngine::Progress {
@@ -5094,7 +5134,7 @@ impl Engine {
                         });
                         let _ = tx.send(ClipFxDone {
                             clip: id,
-                            fx: crate::clipfx::ClipFx::Reverse,
+                            fx: cfx,
                             result,
                             range: Some((f0, f1)),
                         });
@@ -5112,28 +5152,46 @@ impl Engine {
     fn range_fx_done(
         &mut self,
         c: &Clip,
-        f0: u64,
-        f1: u64,
+        (f0, f1): (u64, u64),
         file: String,
+        nf: u64,
         fx: crate::clipfx::ClipFx,
     ) {
         use crate::audioedit as ae;
         let Some(track) = self.project.find_clip(c.id).map(|(t, _)| t.id) else {
             return;
         };
-        let [a, mid, b] = ae::pieces(c, f0, f1, &self.tempo());
+        let tm = self.tempo();
+        let [a, mid, b] = ae::pieces(c, f0, f1, &tm);
         let Some(mut m) = mid else { return };
+        let mut b = b;
         if let ClipData::Audio {
             takes,
             looped,
             frames,
             ext,
+            fade_in,
+            fade_out,
             ..
         } = &mut m.data
         {
             // The gain envelope follows the audio backwards.
             if fx == crate::clipfx::ClipFx::Reverse {
                 crate::model::mirror_env(&mut ext.env, *frames);
+            }
+            // A stretch: the piece is as long as its render, its fades
+            // and envelope scaled, and the rest of the clip after it.
+            if matches!(fx, crate::clipfx::ClipFx::Tempo { .. }) && nf > 0 && nf != *frames {
+                let f = nf as f64 / (*frames).max(1) as f64;
+                *fade_in = ((*fade_in as f64 * f) as u64).min(nf / 2);
+                *fade_out = ((*fade_out as f64 * f) as u64).min(nf / 2);
+                for p in ext.env.iter_mut() {
+                    p.0 = (p.0 as f64 * f) as u64;
+                }
+                *frames = nf;
+                if let Some(r) = b.as_mut() {
+                    r.start = tm.sample_to_beat(tm.beat_to_sample(m.start) + nf as f64);
+                }
             }
             if let Some((_, ph)) = looped.take() {
                 // The piece plays straight through its old takes too.
@@ -5300,8 +5358,8 @@ impl Engine {
                 l.media(&file);
             }
             self.broadcast(&FromEngine::Media { file: file.clone() });
-            if let Some((f0, f1)) = r.range {
-                self.range_fx_done(&c, f0, f1, file, r.fx);
+            if let Some(range) = r.range {
+                self.range_fx_done(&c, range, file, nf, r.fx);
                 continue;
             }
             let f = r.fx.length_factor();

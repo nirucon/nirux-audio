@@ -279,9 +279,13 @@ pub fn rows_at(clip: &Clip, ctx: &Ctx, here: Option<f64>, sel: Option<Sel>) -> V
         Tool::Slice,
         Tool::Breaths,
         Tool::Ride,
+        Tool::Tempo,
+        Tool::Pitch,
+        Tool::BestTake,
         Tool::Instrument,
     ]
     .into_iter()
+    .filter(|t| *t != Tool::BestTake || clip.takes() > 1)
     .map(|t| Row::item(format!("{}...", t.name()), ClipAct::ToolRange(s, t)))
     .collect();
     r.push(Row::sub("PROCESS SELECTION", tools));

@@ -3353,6 +3353,132 @@ fn clip_effects_render_new_takes() {
     assert_eq!(e.wait_exit(10), Some(0));
 }
 
+/// STRETCH and PITCH on a selection (1.4.1): only the range is rendered
+/// into a new take; a stretch moves the rest of the clip to its new end.
+/// One undo step each.
+#[test]
+fn stretch_and_pitch_on_a_selection_render_the_range() {
+    use nirudaw::audioedit::RangeFx;
+    use nirudaw::engine::media::{write_wav_f32, Media};
+    let mut e = Engine::start("rangefx", &[]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "RFX".into(),
+        template: Template::Empty,
+    });
+    let (mut p, dir) = c.project();
+    let op = c.op(Op::AddTrack {
+        kind: TrackKind::Audio,
+        name: "AUD".into(),
+        plugin: None,
+        index: None,
+    });
+    follow(&mut p, &op);
+    let aud = track(&p, "AUD");
+    let n = 96_000usize;
+    let x: Vec<f32> = (0..n)
+        .map(|i| 0.4 * (std::f32::consts::TAU * 220.0 * i as f32 / 48_000.0).sin())
+        .collect();
+    std::fs::create_dir_all(dir.join("media")).unwrap();
+    write_wav_f32(&dir.join("media/tone.wav"), 48_000, &[&x]).unwrap();
+    let op = c.op(Op::AddClip {
+        track: aud,
+        clip: Clip {
+            comp: Vec::new(),
+            x: Default::default(),
+            id: 0,
+            start: 0.0,
+            name: "TONE".into(),
+            mute: false,
+            take: 0,
+            color: None,
+            data: ClipData::Audio {
+                frames: n as u64,
+                takes: vec![AudioTake {
+                    file: "media/tone.wav".into(),
+                    src: 0,
+                }],
+                fade_in: 0,
+                fade_out: 0,
+                gain_db: 0.0,
+                fade_curve: 0,
+                looped: None,
+                ext: Default::default(),
+            },
+        },
+    });
+    follow(&mut p, &op);
+    let id = p.track(aud).unwrap().clips[0].id;
+    let batch = |c: &mut Conn| {
+        c.wait(60.0, |m| match m {
+            FromEngine::Applied {
+                op: Op::Batch { ops },
+                ..
+            } => Some(ops.clone()),
+            FromEngine::Message { text, error: true } => panic!("engine: {text}"),
+            _ => None,
+        })
+    };
+    let clips_of = |ops: &[Op]| -> Vec<Clip> {
+        let mut v: Vec<Clip> = ops
+            .iter()
+            .filter_map(|o| match o {
+                Op::SetClip { clip } | Op::AddClip { clip, .. } => Some(clip.clone()),
+                _ => None,
+            })
+            .collect();
+        v.sort_by(|a, b| a.start.total_cmp(&b.start));
+        v
+    };
+    let frames = |c: &Clip| match &c.data {
+        ClipData::Audio { frames, .. } => *frames,
+        _ => 0,
+    };
+    // 120 BPM: 0.5 s to 1 s (beats 1 to 2) played at 240 BPM holds two
+    // beats here: 1 s.
+    c.send(ToEngine::RangeFx {
+        clip: id,
+        f0: 24_000,
+        f1: 48_000,
+        fx: RangeFx::Stretch { from_bpm: 240.0 },
+    });
+    let ops = batch(&mut c);
+    let v = clips_of(&ops);
+    assert_eq!(v.len(), 3, "{v:?}");
+    assert_eq!(frames(&v[0]), 24_000);
+    assert_eq!(frames(&v[1]), 48_000, "the stretched piece");
+    assert!((v[1].start - 1.0).abs() < 1e-9);
+    assert!(
+        (v[2].start - 3.0).abs() < 1e-6,
+        "the rest after it: {}",
+        v[2].start
+    );
+    assert_eq!(frames(&v[2]), 48_000);
+    let ClipData::Audio { takes, .. } = &v[1].data else {
+        panic!()
+    };
+    let m = Media::open(&dir.join(&takes[v[1].take].file)).unwrap();
+    assert_eq!(m.frames, 48_000);
+    c.send(ToEngine::Undo);
+    let (u, _) = c.project();
+    assert_eq!(u.track(aud).unwrap().clips.len(), 1, "one undo step");
+    // PITCH +12 on the same range: the length stays.
+    c.send(ToEngine::RangeFx {
+        clip: id,
+        f0: 24_000,
+        f1: 48_000,
+        fx: RangeFx::Pitch { semitones: 12.0 },
+    });
+    let v = clips_of(&batch(&mut c));
+    assert_eq!(v.len(), 3);
+    assert_eq!(frames(&v[1]), 24_000);
+    assert!((v[2].start - 2.0).abs() < 1e-9);
+    assert_eq!(v[1].takes(), 2, "the old take kept");
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+}
+
 /// Preset variation: the parameters move a little, as one undo step;
 /// the output level and the choices stay.
 #[test]

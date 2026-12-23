@@ -30,6 +30,7 @@ const CLICK_PX: f32 = 4.0;
 
 /// The tiles of the FORM row: one per part (in song order), the same
 /// width, at most `TILE_MAX`.
+#[cfg(test)]
 pub(super) fn tiles(r: R, n: usize) -> Vec<R> {
     layout(r, &vec![false; n])
 }

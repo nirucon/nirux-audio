@@ -49,6 +49,11 @@ pub enum RangeFx {
     Normalize,
     /// The range played backwards (rendered into a new take).
     Reverse,
+    /// The range transposed, its length kept (1.4.1; a new take).
+    Pitch { semitones: f32 },
+    /// The range played at `from_bpm` laid on the tempo map (1.4.1; the
+    /// rest of the clip after it moves to its new end).
+    Stretch { from_bpm: f32 },
 }
 
 impl RangeFx {
@@ -56,6 +61,8 @@ impl RangeFx {
         match self {
             RangeFx::Normalize => "Normalize the selection",
             RangeFx::Reverse => "Reverse the selection",
+            RangeFx::Pitch { .. } => "Pitch the selection",
+            RangeFx::Stretch { .. } => "Stretch the selection to the tempo",
         }
     }
 }
