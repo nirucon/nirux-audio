@@ -262,6 +262,10 @@ row shows the key that does the same, where there is one:
 - NORMALIZE: audio clips get the gain that puts their peak at -1 dBFS;
   MIDI clips get velocities scaled so the loudest note is 127.
 - REVERSE and CLIP FX: the clip effects (a new take, see Clip effects).
+- PROCESS (audio): the audio tools (STRIP SILENCE, SLICE AT TRANSIENTS,
+  STRETCH TO TEMPO, PITCH, LOWER BREATHS, EVEN OUT VOCALS, MAKE AN
+  INSTRUMENT, BEST TAKE PER PHRASE), the CHANNELS, POLARITY and the
+  crossfades (see Audio tools).
 - TAKES: pick the take that plays, COMP LANES (`Alt+T`), DELETE UNUSED
   TAKES (keeps the take that plays and those a comp uses).
 - RENDER CLIP: the clip through the track's instrument and effects to a
@@ -544,6 +548,79 @@ the takes) and **Ctrl+Z** takes the effect back. An effect works on the
 take that plays. The result can be up to 30 minutes long. On a MIDI
 clip the same effects apply to the notes at once (reverse, longer, or
 moved in pitch).
+## Audio tools
+
+The PROCESS submenu of an audio clip's menu holds the tools for audio.
+The ones with settings open a small window over NIRUDAW: it listens to
+the clip once, then shows what the settings would do on the clip's
+waveform at once while you change them (drag a slider, click `-`/`+`,
+the wheel, or `Up`/`Down` and `Left`/`Right`, with `Shift` for fine
+steps; a double-click on a slider gives its default back). `Return` (or
+APPLY) does it, `Escape` closes without a change. Every tool is one undo
+step.
+
+- STRIP SILENCE: the clip is cut into the parts that sound. THRESHOLD
+  (peak level, preset from the clip's noise floor), MIN SILENCE (a
+  shorter gap stays), BEFORE and AFTER (kept round the sound). The parts
+  that go are shaded, the line shows the threshold, and the line under
+  the preview says how many parts stay and how much silence goes. The
+  parts get short fades where they were cut.
+- SLICE AT TRANSIENTS: a cut at every attack (on a zero crossing just
+  before it). SENSITIVITY finds more or fewer, MIN GAP keeps cuts apart.
+  Good for drum loops and plucked parts before you move the hits.
+- STRETCH TO TEMPO: audio played at one tempo laid onto the project's
+  tempo (the pitch stays). PLAYED AT is the clip's own tempo (NIRUDAW
+  guesses it from the audio; a loop of 4, 8, 16 or 32 beats snaps
+  exactly). The result follows the tempo map from the clip's start, ramps
+  too, and is a new take (the original is one click away under TAKES).
+- PITCH: semitones and cents, the length kept: a new take.
+- LOWER BREATHS: finds the breaths in a vocal (noisy, unpitched, quieter
+  than the singing) and lowers them by LOWER BY dB, with RAMP to get
+  there; SENSITIVITY finds more or fewer. It writes gain envelope points (below), so every breath can be
+  fixed by hand afterwards.
+- EVEN OUT VOCALS: rides the clip's gain toward TARGET (preset to the
+  level the singing mostly has), at most RANGE dB up or down, following
+  as quickly as SPEED. The quiet gaps keep the gain of the singing before
+  them, so the room noise is not pulled up. It writes the gain envelope
+  too (it replaces the envelope in the clip or the range).
+- MAKE AN INSTRUMENT: the clip becomes a NIRUSAMPLE track: NIRUDAW finds
+  its root key and, when the sound is long enough and has a steady part,
+  a loop with a seamless crossfade, so a held key sustains without a
+  click.
+- BEST TAKE PER PHRASE (a clip with stacked takes): the takes are split
+  into phrases and each phrase gets the take that is most complete, most
+  in tune, not clipped and at a level like the others. The window shows
+  every take with the phrases; click a phrase on another take to swap
+  it. APPLY makes it the clip's comp (see Comping), so you can still
+  change every phrase in the comp lanes.
+
+The rest of PROCESS works at once:
+
+- CHANNELS: AS REC, MONO (left and right summed), LEFT or RIGHT on both
+  sides, SWAP; POLARITY FLIPPED turns the sound upside down (for a second
+  microphone that pushes when the first pulls).
+- CLEAR GAIN ENVELOPE.
+- AUTO CROSSFADES (for the whole project): where an audio clip starts
+  inside an earlier one on the same track and goes on past its end, the
+  two crossfade over the overlap and only the later one plays after it.
+  The Record view draws an X over each crossfade. XFADE picks the shape
+  of this clip's crossfade (SMOOTH by default: equal power, right for two
+  different sounds; LINEAR keeps the level for the same sound cut in two)
+  and LENGTH limits it (ALL, 10, 50 or 200 ms). A clip that lies wholly
+  inside another plays together with it, as before. New projects have
+  AUTO CROSSFADES on; projects from before 1.4 keep their sound until it
+  is turned on.
+
+### The gain envelope
+
+An audio clip can have a gain envelope on top of its gain: points on a
+line, before the track's effects. In the Edit view (F2) it is the light
+blue line over the gain line: **Shift+click** the gain line to put the
+first point, click the blue line for more, drag a point (Shift: fine),
+double-click it to take it away. The waveform follows it. In Record the
+envelope shows as a thin line over the clip. Splits, trims and the tools
+keep it on the sound it was drawn on.
+
 ## Arranging the song
 
 ### Parts, the song overview and the tempo

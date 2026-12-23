@@ -58,6 +58,7 @@ fn audio_clip(file: &str, start: f64, frames: u64) -> Clip {
             fade_out: 0,
             gain_db: 0.0,
             fade_curve: 0,
+            ext: Default::default(),
         },
     }
 }
@@ -1956,5 +1957,176 @@ fn the_voice_counts_in_on_the_click() {
         let e: f32 = diff[s..s + 4800].iter().map(|x| x * x).sum();
         assert!(e > 0.05, "count {}: {e}", k + 1);
     }
+    let _ = std::fs::remove_dir_all(d);
+}
+
+// ------------------------------------------------------------ 1.4 clips
+
+/// A project with one stereo audio track, no limiter, crossfades `xf`.
+fn clip_project(d: &std::path::Path, xf: bool) -> (Project, u32) {
+    let mut p = Project::new("clips");
+    p.master.limiter = false;
+    p.xfades = xf;
+    op(
+        &mut p,
+        Op::AddTrack {
+            kind: TrackKind::Audio,
+            name: "A".into(),
+            plugin: None,
+            index: None,
+        },
+    );
+    let a = last_track(&p);
+    op(
+        &mut p,
+        Op::SetTrack {
+            id: a,
+            field: TrackField::Input(Input { audio: vec![0, 1] }),
+        },
+    );
+    let _ = d.exists();
+    (p, a)
+}
+
+fn with_ext(mut c: Clip, f: impl FnOnce(&mut AudioExt)) -> Clip {
+    if let ClipData::Audio { ext, .. } = &mut c.data {
+        f(ext);
+    }
+    c
+}
+
+#[test]
+fn a_clip_gain_envelope_shapes_the_level_before_the_effects() {
+    let d = tmp("env");
+    let x = vec![0.25f32; 48000];
+    write_wav_f32(&d.join("media/dc.wav"), 48000, &[&x, &x]).unwrap();
+    let (mut p, a) = clip_project(&d, true);
+    let mut plain = p.clone();
+    op(
+        &mut plain,
+        Op::AddClip {
+            track: a,
+            clip: audio_clip("media/dc.wav", 0.0, 48000),
+        },
+    );
+    let c = with_ext(audio_clip("media/dc.wav", 0.0, 48000), |e| {
+        e.env = vec![(0, 0.0), (24000, -20.0 * 2f32.log10())];
+    });
+    op(&mut p, Op::AddClip { track: a, clip: c });
+    let (l0, _) = render(&plain, &d, 48000.0, 0, 48000, 256);
+    let (l1, r1) = render(&p, &d, 48000.0, 0, 48000, 256);
+    assert!((l1[0] - l0[0]).abs() < 1e-6);
+    // Half way down the ramp: -3 dB; after it -6 dB (half).
+    let k = 12000;
+    assert!(
+        (l1[k] / l0[k] - 10f32.powf(-3.0103 / 20.0)).abs() < 1e-3,
+        "{}",
+        l1[k] / l0[k]
+    );
+    let k = 36000;
+    assert!((l1[k] / l0[k] - 0.5).abs() < 1e-4);
+    assert_eq!(l1[k], r1[k]);
+    // Any block size, the same.
+    assert_eq!(render(&p, &d, 48000.0, 0, 48000, 37), (l1, r1));
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn clip_channel_options_mono_left_right_swap_and_polarity() {
+    let d = tmp("stereo");
+    let l = vec![0.4f32; 4800];
+    let r = vec![0.1f32; 4800];
+    write_wav_f32(&d.join("media/lr.wav"), 48000, &[&l, &r]).unwrap();
+    let out = |stereo: u8, flip: bool| {
+        let (mut p, a) = clip_project(&d, true);
+        let c = with_ext(audio_clip("media/lr.wav", 0.0, 4800), |e| {
+            e.stereo = stereo;
+            e.flip = flip;
+        });
+        op(&mut p, Op::AddClip { track: a, clip: c });
+        let (l, r) = render(&p, &d, 48000.0, 0, 4800, 256);
+        (l[1000], r[1000])
+    };
+    let (pl, pr) = out(0, false);
+    assert!(pl > pr * 3.0, "{pl} {pr}");
+    let (ml, mr) = out(1, false);
+    assert!((ml - mr).abs() < 1e-6 && (ml - (pl + pr) / 2.0).abs() < 1e-4);
+    let (ll, lr) = out(2, false);
+    assert!((ll - pl).abs() < 1e-6 && (lr - pl).abs() < 1e-6);
+    let (rl, rr) = out(3, false);
+    assert!((rl - pr).abs() < 1e-6 && (rr - pr).abs() < 1e-6);
+    let (sl, sr) = out(4, false);
+    assert!((sl - pr).abs() < 1e-6 && (sr - pl).abs() < 1e-6);
+    let (fl, fr) = out(0, true);
+    assert!((fl + pl).abs() < 1e-6 && (fr + pr).abs() < 1e-6);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn overlapping_clips_crossfade_and_old_projects_sum_as_before() {
+    let d = tmp("xfade");
+    let x = vec![0.25f32; 48000];
+    write_wav_f32(&d.join("media/dc.wav"), 48000, &[&x, &x]).unwrap();
+    // A from 0 (48000 frames), B from beat 1 (24000) for 48000: 24000
+    // frames of overlap.
+    let song = |xf: bool, curve: Option<u8>, cap: Option<u64>| {
+        let (mut p, a) = clip_project(&d, xf);
+        op(
+            &mut p,
+            Op::AddClip {
+                track: a,
+                clip: audio_clip("media/dc.wav", 0.0, 48000),
+            },
+        );
+        let b = with_ext(audio_clip("media/dc.wav", 1.0, 48000), |e| {
+            e.xcurve = curve;
+            e.xfade = cap;
+        });
+        op(&mut p, Op::AddClip { track: a, clip: b });
+        render(&p, &d, 48000.0, 0, 72000, 256).0
+    };
+    let off = song(false, Some(0), None);
+    let one = off[1000];
+    // Without crossfades both play: twice the level in the overlap.
+    assert!((off[30000] / one - 2.0).abs() < 1e-4);
+    // Linear: the level holds all through the overlap.
+    let lin = song(true, Some(0), None);
+    for k in (24000..48000).step_by(997) {
+        assert!((lin[k] / one - 1.0).abs() < 1e-3, "{k}: {}", lin[k] / one);
+    }
+    assert!((lin[60000] / one - 1.0).abs() < 1e-6);
+    // Smooth (equal power) bulges in the middle of correlated sound.
+    let smooth = song(true, None, None);
+    assert!(smooth[36000] / one > 1.3);
+    // A 4800-frame cap: only B after it.
+    let short = song(true, Some(0), Some(4800));
+    assert!((short[24000 + 2400] / one - 1.0).abs() < 1e-3);
+    assert!((short[30000] / one - 1.0).abs() < 1e-6);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn a_clip_inside_another_is_not_crossfaded() {
+    let d = tmp("inside");
+    let x = vec![0.25f32; 48000];
+    write_wav_f32(&d.join("media/dc.wav"), 48000, &[&x, &x]).unwrap();
+    let (mut p, a) = clip_project(&d, true);
+    op(
+        &mut p,
+        Op::AddClip {
+            track: a,
+            clip: audio_clip("media/dc.wav", 0.0, 48000),
+        },
+    );
+    op(
+        &mut p,
+        Op::AddClip {
+            track: a,
+            clip: audio_clip("media/dc.wav", 0.5, 4800),
+        },
+    );
+    let (l, _) = render(&p, &d, 48000.0, 0, 48000, 256);
+    assert!((l[12000 + 2400] / l[1000] - 2.0).abs() < 1e-4);
+    assert!((l[30000] / l[1000] - 1.0).abs() < 1e-6);
     let _ = std::fs::remove_dir_all(d);
 }

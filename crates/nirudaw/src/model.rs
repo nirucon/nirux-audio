@@ -114,11 +114,129 @@ pub enum ClipData {
         /// (equal power), 2 fast, 3 slow.
         #[serde(default, skip_serializing_if = "is_zero_u8")]
         fade_curve: u8,
+        /// The gain envelope, channel options and crossfade (1.4).
+        #[serde(default, skip_serializing_if = "AudioExt::is_plain")]
+        ext: AudioExt,
     },
 }
 
 fn is_zero_u8(v: &u8) -> bool {
     *v == 0
+}
+
+/// How an audio clip's channels play (`AudioExt::stereo`).
+pub const STEREO_MODES: [&str; 5] = ["AS RECORDED", "MONO", "LEFT", "RIGHT", "SWAP"];
+
+/// An audio clip's 1.4 extras: all off by default, so a clip without
+/// them sounds as before.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AudioExt {
+    /// The gain envelope: (frame of the clip, dB) in time order, on top
+    /// of the clip gain, before the track's effects. Joined in dB; before
+    /// the first point and after the last the nearest value holds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<(u64, f32)>,
+    /// `STEREO_MODES`: 0 as recorded, 1 mono (L+R)/2, 2 left on both,
+    /// 3 right on both, 4 left and right swapped.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub stereo: u8,
+    /// The polarity flipped.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub flip: bool,
+    /// The automatic crossfade where this clip starts over an earlier
+    /// one: at most this many frames (None: the whole overlap).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xfade: Option<u64>,
+    /// The crossfade's shape (`FADE_CURVES`; None: SMOOTH).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xcurve: Option<u8>,
+}
+
+impl AudioExt {
+    pub fn is_plain(&self) -> bool {
+        *self == AudioExt::default()
+    }
+
+    /// The crossfade curve (`FADE_CURVES` index).
+    pub fn xcurve(&self) -> u8 {
+        self.xcurve.unwrap_or(1)
+    }
+
+    /// The envelope in dB at clip frame `f` (0 without points).
+    pub fn env_db(&self, f: u64) -> f32 {
+        env_at(&self.env, f)
+    }
+}
+
+/// A gain envelope's dB at frame `f` (points in time order; joined in
+/// dB, flat before the first and after the last). Allocation-free.
+#[inline]
+pub fn env_at(p: &[(u64, f32)], f: u64) -> f32 {
+    if p.is_empty() {
+        return 0.0;
+    }
+    if f <= p[0].0 {
+        return p[0].1;
+    }
+    let i = p.partition_point(|q| q.0 <= f);
+    if i >= p.len() {
+        return p[p.len() - 1].1;
+    }
+    let (a, b) = (p[i - 1], p[i]);
+    let span = (b.0 - a.0) as f32;
+    if span <= 0.0 {
+        return b.1;
+    }
+    a.1 + (b.1 - a.1) * ((f - a.0) as f32 / span)
+}
+
+/// The envelope moved `d` frames earlier (a left trim of `d`; negative:
+/// the clip grew to the left): points before the new start go, the
+/// value there is kept as a first point.
+pub fn shift_env(env: &mut Vec<(u64, f32)>, d: i64) {
+    if env.is_empty() || d == 0 {
+        return;
+    }
+    let at0 = env_at(env, d.max(0) as u64);
+    let mut out: Vec<(u64, f32)> = env
+        .iter()
+        .filter_map(|p| {
+            let x = p.0 as i64 - d;
+            (x > 0).then_some((x as u64, p.1))
+        })
+        .collect();
+    if d > 0 {
+        out.insert(0, (0, at0));
+    }
+    out.dedup_by(|b, a| a.0 == b.0);
+    *env = out;
+}
+
+/// The envelope cut at frame `cut`: (left, right), each with the value
+/// at the cut so neither half jumps.
+/// Gain envelope points: (frame of the clip, dB).
+pub type Env = Vec<(u64, f32)>;
+
+pub fn split_env(env: &[(u64, f32)], cut: u64) -> (Env, Env) {
+    if env.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let v = env_at(env, cut);
+    let mut l: Vec<(u64, f32)> = env.iter().copied().filter(|p| p.0 < cut).collect();
+    if l.last().is_none_or(|p| p.0 < cut) {
+        l.push((cut, v));
+    }
+    let mut r: Vec<(u64, f32)> = vec![(0, v)];
+    r.extend(env.iter().filter(|p| p.0 > cut).map(|p| (p.0 - cut, p.1)));
+    (l, r)
+}
+
+/// A clip's gain envelope (empty for MIDI or none).
+pub fn clip_env(c: &Clip) -> &[(u64, f32)] {
+    match &c.data {
+        ClipData::Audio { ext, .. } => &ext.env,
+        _ => &[],
+    }
 }
 
 /// The fade shapes a clip can have (menu names).
@@ -960,6 +1078,11 @@ pub struct Project {
     /// The LYRICS & CHORDS lane, sorted by beat.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lyrics: Vec<LyricItem>,
+    /// Automatic crossfades where audio clips overlap on a track (1.4;
+    /// new projects have them on, older ones keep their sound until it is
+    /// turned on).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub xfades: bool,
 }
 
 impl Project {
@@ -990,6 +1113,7 @@ impl Project {
             next_id: 0,
             notes: String::new(),
             lyrics: Vec::new(),
+            xfades: true,
         }
     }
 

@@ -685,6 +685,7 @@ mod tests {
                         fade_out: 4800,
                         gain_db: -6.0,
                         fade_curve: 0,
+                        ext: Default::default(),
                     },
                 },
             },

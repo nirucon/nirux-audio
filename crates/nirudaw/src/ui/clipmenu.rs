@@ -55,6 +55,8 @@ pub enum ClipAct {
     TrackColor,
     Edit,
     ShowFile,
+    /// A PROCESS row (`cliptools`).
+    Tool(super::cliptools::ToolAct),
 }
 
 /// What the view does itself after a pick.
@@ -214,6 +216,10 @@ pub fn rows(clip: &Clip, ctx: &Ctx) -> Vec<Row<ClipAct>> {
             .map(|fx| Row::item(fx.name().to_uppercase(), ClipAct::Fx(fx)))
             .collect(),
     ));
+    let tools = super::cliptools::rows(clip, ctx, ClipAct::Tool);
+    if !tools.is_empty() {
+        v.push(Row::sub("PROCESS", tools));
+    }
     if clip.takes() > 1 {
         let mut t: Vec<Row<ClipAct>> = (0..clip.takes())
             .map(|k| {
@@ -627,6 +633,7 @@ pub fn act(a: &ClipAct, clip: u32, ctx: &Ctx, out: &mut Vec<Action>) -> Local {
             out.push(Action::SelectClips(vec![clip]));
             out.push(Action::EditClip(Some(clip)));
         }
+        ClipAct::Tool(t) => super::cliptools::act(t, &ids, clip, ctx, out),
         ClipAct::ShowFile => {
             if let Some(take) = p.find_clip(clip).and_then(|(_, c)| c.audio().cloned()) {
                 let path = ctx.dir.join(&take.file);

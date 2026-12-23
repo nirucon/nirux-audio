@@ -114,6 +114,9 @@ impl EditView {
         if (x - xe).abs() <= 6.0 {
             return Some(AudioGrab::TrimEnd);
         }
+        if let Some(g) = self.env_grab(ctx, c, x, y) {
+            return Some(g);
+        }
         if x > xs && x < xe && (y - self.gain_y(gain)).abs() <= 5.0 {
             return Some(AudioGrab::Gain);
         }
@@ -155,6 +158,31 @@ impl EditView {
                     return true;
                 }
                 match self.audio_grab(ctx, x, y) {
+                    // The gain envelope: Shift+click on the gain line or a
+                    // click on the envelope adds a point and drags it; a
+                    // double-click on a point takes it away.
+                    Some(AudioGrab::EnvPoint(i)) if double => {
+                        let c = self.env_remove(&clip, i);
+                        self.commit(c, ctx, out);
+                    }
+                    Some(AudioGrab::EnvLine) => {
+                        if let Some((c, i)) = self.env_add(ctx, &clip, x, y) {
+                            self.preview = Some(c.clone());
+                            self.drag = Some(Drag::Audio {
+                                what: AudioGrab::EnvPoint(i),
+                                base: c,
+                            });
+                        }
+                    }
+                    Some(AudioGrab::Gain) if m.mods.shift && !double => {
+                        if let Some((c, i)) = self.env_add(ctx, &clip, x, y) {
+                            self.preview = Some(c.clone());
+                            self.drag = Some(Drag::Audio {
+                                what: AudioGrab::EnvPoint(i),
+                                base: c,
+                            });
+                        }
+                    }
                     Some(AudioGrab::Gain) if double => {
                         let mut c = clip;
                         set_gain(&mut c, 0.0);
@@ -263,6 +291,9 @@ impl EditView {
         fine: bool,
         ctx: &Ctx,
     ) -> Clip {
+        if let AudioGrab::EnvPoint(i) = what {
+            return self.env_drag(ctx, base, i, x, y, fine);
+        }
         let mut c = base.clone();
         let file_len = c
             .audio()
@@ -316,6 +347,7 @@ impl EditView {
                 let from_end = (*frames as i64 - rel).max(0) as u64;
                 *fade_out = from_end.min(*frames - (*fade_in).min(*frames));
             }
+            AudioGrab::EnvPoint(_) | AudioGrab::EnvLine => {}
             AudioGrab::Gain => {
                 let g = if fine {
                     (gain * 10.0).round() / 10.0
@@ -550,6 +582,7 @@ impl EditView {
             );
             c.text(Face::Sans, 10.0, tx, ty, Align::Left, pal.accent, 1.0, &t);
         }
+        self.draw_env(c, ctx, clip);
         // Handles: fades at the top corners, trims at the edges.
         for (x, on) in [(xfi, fi > 0), (xfo, fo > 0)] {
             if x >= roll.x - 5.0 && x <= roll.right() + 5.0 {
@@ -657,7 +690,7 @@ impl EditView {
                 };
                 let mut k = 1.0;
                 if seg == 1 {
-                    k = g;
+                    k = g * db_to_gain(clip_env_db(clip, mid));
                     if fi > 0 && mid < fi as f64 {
                         k *= (mid / fi as f64) as f32;
                     }
@@ -697,4 +730,9 @@ fn set_gain(c: &mut Clip, db: f32) {
     if let ClipData::Audio { gain_db, .. } = &mut c.data {
         *gain_db = db;
     }
+}
+
+/// The gain envelope's dB at clip frame `f` (0 without one).
+fn clip_env_db(c: &Clip, f: f64) -> f32 {
+    crate::model::env_at(crate::model::clip_env(c), f.max(0.0) as u64)
 }

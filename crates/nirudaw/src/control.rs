@@ -493,7 +493,9 @@ pub fn show_blocks(m: &ToEngine) -> Option<&'static str> {
         ToEngine::Open { .. } | ToEngine::New { .. } => "opening another project",
         ToEngine::SaveAs { .. } => "save as",
         ToEngine::Import { .. } => "importing",
-        ToEngine::AddFromTemplate { .. } | ToEngine::SampleTrack { .. } => "a new track",
+        ToEngine::AddFromTemplate { .. }
+        | ToEngine::SampleTrack { .. }
+        | ToEngine::MakeInstrument { .. } => "a new track",
         ToEngine::Render { .. } | ToEngine::Unfreeze { .. } | ToEngine::RenderInPlace { .. } => {
             "rendering"
         }
@@ -571,6 +573,8 @@ pub struct Engine {
     need_sync: bool,
     /// Clip effects rendering on worker threads.
     clipfx_rx: Vec<mpsc::Receiver<ClipFxDone>>,
+    /// MAKE AN INSTRUMENT renders on worker threads.
+    inst_rx: Vec<mpsc::Receiver<Result<InstDone, String>>>,
     /// The reference song for Mix A/B: being decoded, and loaded.
     ref_rx: Option<mpsc::Receiver<Result<RefLoaded, String>>>,
     reference: Option<RefState>,
@@ -737,6 +741,7 @@ impl Engine {
             need_sync: false,
             audition_rx: None,
             clipfx_rx: Vec::new(),
+            inst_rx: Vec::new(),
             ref_rx: None,
             reference: None,
             workers: Vec::new(),
@@ -3944,6 +3949,7 @@ impl Engine {
             ToEngine::RenderInPlace { track, fx, clips } => self.render_in_place(track, fx, clips),
             ToEngine::Normalize { clips } => self.normalize_clips(&clips),
             ToEngine::ClipFx { clip, fx } => self.clip_fx(clip, fx),
+            ToEngine::MakeInstrument { clip, from, to } => self.make_instrument(clip, from, to),
             ToEngine::VaryPreset { slot, amount, seed } => self.vary_preset(slot, amount, seed),
             ToEngine::Reference { path } => self.load_reference(path),
             ToEngine::RefListen { on } => self.ref_listen(on),
@@ -4416,8 +4422,20 @@ impl Engine {
     /// A NIRUSAMPLE track playing `path` (Init, the sample loaded; a hit
     /// shorter than two seconds plays as a drum).
     fn sample_track(&mut self, path: &std::path::Path, index: Option<usize>) {
+        self.sample_track_with(path, index, None, &[]);
+    }
+
+    /// A NIRUSAMPLE track playing `path` (named `name`, else after the
+    /// file), its parameters `set` by key (plain values) on top of Init.
+    fn sample_track_with(
+        &mut self,
+        path: &std::path::Path,
+        index: Option<usize>,
+        name: Option<String>,
+        set: &[(&str, f32)],
+    ) -> bool {
         let Some(e) = crate::plugins::find("nirusample") else {
-            return;
+            return false;
         };
         let base = e.default_state();
         let mut state = e.preset_state(&base, "Init").unwrap_or(base);
@@ -4458,10 +4476,25 @@ impl Engine {
                 .collect::<Vec<_>>()
                 .join("\n");
         }
-        let name: String = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().to_uppercase())
-            .unwrap_or_else(|| "SAMPLE".into())
+        if !set.is_empty() {
+            state = e.with_values(&state, |v| {
+                let mut v = v.to_vec();
+                for (k, x) in set {
+                    if let Some(i) = e.param(k) {
+                        if let Some(slot) = v.get_mut(i) {
+                            *slot = *x;
+                        }
+                    }
+                }
+                v
+            });
+        }
+        let name: String = name
+            .unwrap_or_else(|| {
+                path.file_stem()
+                    .map(|s| s.to_string_lossy().to_uppercase())
+                    .unwrap_or_else(|| "SAMPLE".into())
+            })
             .chars()
             .take(24)
             .collect();
@@ -4478,6 +4511,89 @@ impl Engine {
         ];
         if self.apply(Op::Batch { ops }, None) {
             self.need_sync = true;
+            return true;
+        }
+        false
+    }
+
+    /// MAKE AN INSTRUMENT from frames `from..to` of clip `id` (worker).
+    fn make_instrument(&mut self, id: u32, from: u64, to: u64) {
+        let Some((t, c)) = self
+            .project
+            .tracks
+            .iter()
+            .find_map(|t| t.clip(id).map(|c| (t.name.clone(), (**c).clone())))
+        else {
+            return self.message("No such clip", true);
+        };
+        let (Some(take), ClipData::Audio { frames, .. }) = (c.audio().cloned(), &c.data) else {
+            return self.message("Make an instrument: an audio clip", true);
+        };
+        let to = if to == 0 { *frames } else { to.min(*frames) };
+        if to <= from + 64 {
+            return self.message("Make an instrument: the selection is too short", true);
+        }
+        let name = if c.name.trim().is_empty() {
+            t
+        } else {
+            c.name.clone()
+        };
+        let dir = self.dir.clone();
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("nirudaw-inst".into())
+            .spawn(move || {
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    render_instrument(&dir, &take, from, to, &name)
+                }))
+                .unwrap_or_else(|_| Err("the analysis failed".into()));
+                let _ = tx.send(r);
+            })
+            .ok();
+        self.inst_rx.push(rx);
+        self.message("Making an instrument ...", false);
+    }
+
+    fn inst_tick(&mut self) {
+        let mut done = Vec::new();
+        self.inst_rx.retain(|rx| match rx.try_recv() {
+            Ok(r) => {
+                done.push(r);
+                false
+            }
+            Err(mpsc::TryRecvError::Empty) => true,
+            Err(mpsc::TryRecvError::Disconnected) => false,
+        });
+        for r in done {
+            match r {
+                Err(e) => self.message(&format!("Make an instrument: {e}"), true),
+                Ok(d) => {
+                    let path = self.dir.join(&d.file);
+                    let mut set: Vec<(&str, f32)> = vec![("root", d.root as f32)];
+                    if let Some((a, b)) = d.looped {
+                        set.extend([
+                            ("loop", 1.0),
+                            ("loop_start", a),
+                            ("loop_end", b),
+                            ("xfade", 0.0),
+                        ]);
+                    }
+                    if self.sample_track_with(&path, None, Some(format!("{} INST", d.name)), &set) {
+                        let root = crate::ui::edit::key_name(d.root);
+                        self.message(
+                            &format!(
+                                "A NIRUSAMPLE track: root {root}{}",
+                                if d.looped.is_some() {
+                                    ", a click-free loop"
+                                } else {
+                                    ", no loop (too short or no steady part)"
+                                }
+                            ),
+                            false,
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -4855,6 +4971,9 @@ impl Engine {
                 let Some(take) = c.midi().cloned() else {
                     return;
                 };
+                if matches!(fx, crate::clipfx::ClipFx::Tempo { .. }) {
+                    return self.message("A MIDI clip follows the tempo already", false);
+                }
                 let f = fx.length_factor();
                 // A looped clip: the effect works on its source.
                 let src = looped.unwrap_or(*len);
@@ -4877,6 +4996,31 @@ impl Engine {
                     return;
                 };
                 let (frames, dir) = (*frames, self.dir.clone());
+                // STRETCH TO TEMPO follows the tempo map from the clip's
+                // start: output sample o plays the input at the beat o is.
+                let mut fx = fx;
+                let mut map: Option<TempoFit> = None;
+                if let crate::clipfx::ClipFx::Tempo { from_bpm, .. } = fx {
+                    if !(20.0..=400.0).contains(&from_bpm) {
+                        return self.message("Stretch to tempo: a tempo from 20 to 400 BPM", true);
+                    }
+                    let tm = self.tempo();
+                    let rate = tm.rate;
+                    let s0 = tm.beat_to_sample(c.start);
+                    let per_beat = 60.0 / from_bpm as f64 * rate;
+                    let beats = frames as f64 / per_beat;
+                    let out_len =
+                        (tm.beat_to_sample(c.start + beats) - s0).round().max(1.0) as usize;
+                    let start = c.start;
+                    fx = crate::clipfx::ClipFx::Tempo {
+                        from_bpm,
+                        ratio: (out_len as f64 / frames.max(1) as f64) as f32,
+                    };
+                    map = Some(TempoFit {
+                        out_len,
+                        map: Box::new(move |o: f64| (tm.sample_to_beat(s0 + o) - start) * per_beat),
+                    });
+                }
                 let (tx, rx) = mpsc::channel();
                 let (ptx, prx) = mpsc::channel();
                 let what = fx.name();
@@ -4895,7 +5039,7 @@ impl Engine {
                             }
                         };
                         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            render_clip_fx(&dir, &take, frames, fx, &mut progress)
+                            render_clip_fx(&dir, &take, frames, fx, map, &mut progress)
                         }))
                         .unwrap_or_else(|_| Err("the effect failed".into()));
                         let _ = ptx.send(FromEngine::Progress {
@@ -4954,12 +5098,16 @@ impl Engine {
                 takes,
                 fade_in,
                 fade_out,
+                ext,
                 ..
             } = &mut n.data
             {
                 *frames = nf;
                 *fade_in = ((*fade_in as f64 * f) as u64).min(nf / 2);
                 *fade_out = ((*fade_out as f64 * f) as u64).min(nf / 2);
+                for p in ext.env.iter_mut() {
+                    p.0 = (p.0 as f64 * f) as u64;
+                }
                 takes.push(crate::model::AudioTake { file, src: 0 });
                 n.take = takes.len() - 1;
             }
@@ -5192,6 +5340,7 @@ impl Engine {
                 fade_out: 0,
                 gain_db: 0.0,
                 fade_curve: 0,
+                ext: Default::default(),
             },
         };
         if let Some(l) = &self.mirror.leader {
@@ -5585,6 +5734,7 @@ impl Engine {
         self.editors_tick();
         self.renders_tick();
         self.clipfx_tick();
+        self.inst_tick();
         self.ref_tick();
         self.test_tick();
         // Short notes that are over.
@@ -5820,6 +5970,7 @@ fn write_retro(r: &crate::engine::rt::Retro, q: &RetroReq) -> RetroDone {
                     fade_out: fade,
                     gain_db: 0.0,
                     fade_curve: 0,
+                    ext: Default::default(),
                 },
             },
             rel,
@@ -5851,6 +6002,7 @@ fn audio_clip(
             fade_out: 0,
             gain_db: 0.0,
             fade_curve: 0,
+            ext: Default::default(),
         },
     };
     if let (Some((ls, le)), false) = (r.loop_range, r.looped.is_empty()) {
@@ -5987,6 +6139,7 @@ pub fn render_ops(p: &Project, t: &Track, freeze: bool, file: String, frames: u6
                 fade_out: 0,
                 gain_db: 0.0,
                 fade_curve: 0,
+                ext: Default::default(),
             },
         },
     });
@@ -6525,11 +6678,90 @@ fn midi_cmd(track: Option<u32>, data: [u8; 3]) -> Cmd {
 
 /// Render clip effect `fx` over an audio take (`frames` from its `src`)
 /// into a new file in the project's media folder: its name and frames.
+/// MAKE AN INSTRUMENT's result.
+struct InstDone {
+    /// The sample (project relative).
+    file: String,
+    root: u8,
+    /// Loop start and end in percent of the sample.
+    looped: Option<(f32, f32)>,
+    name: String,
+}
+
+/// Write frames `from..to` of a take as the instrument's sample, find its
+/// root key and a loop in its steady part (baked seamless).
+fn render_instrument(
+    dir: &Path,
+    take: &crate::model::AudioTake,
+    from: u64,
+    to: u64,
+    name: &str,
+) -> Result<InstDone, String> {
+    use crate::engine::media::{write_wav_f32, Media};
+    use nirusample::analyze;
+    let m = Media::open(&dir.join(&take.file))?;
+    let end = (take.src + to).min(m.frames);
+    let start = take.src + from;
+    if end <= start + 64 {
+        return Err("the take has no audio here".into());
+    }
+    let chans: Vec<Vec<f32>> = (0..m.channels.clamp(1, 2))
+        .map(|ch| (start..end).map(|f| m.sample(f, ch)).collect())
+        .collect();
+    let mut a = nirusample::audio::Audio::new(m.rate as f32, chans);
+    let root = analyze::detect_pitch(&a)
+        .map(|p| p.midi.min(127))
+        .unwrap_or(60);
+    let n = a.len();
+    let rate = m.rate as usize;
+    // A loop in the steady part: after the attack (35 %), before the
+    // very end, at least 80 ms; only when the sample is longer than 0.4 s.
+    let mut looped = None;
+    if n > rate * 2 / 5 {
+        let (s, e) = (n * 35 / 100, n - n / 33);
+        if let Some((ls, le, score)) = analyze::find_loop(&a, s, e, rate * 8 / 100) {
+            if score > 0.5 {
+                let xf = ((le - ls) / 4).min(rate / 20);
+                a = analyze::crossfade_loop(&a, ls, le, xf);
+                looped = Some((ls as f32 * 100.0 / n as f32, le as f32 * 100.0 / n as f32));
+            }
+        }
+    }
+    let media = dir.join("media");
+    std::fs::create_dir_all(&media).map_err(|e| format!("{}: {e}", media.display()))?;
+    let stem: String = Path::new(&take.file)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "take".into());
+    let mut file = format!("{stem}-inst.wav");
+    let mut k = 2;
+    while media.join(&file).exists() {
+        file = format!("{stem}-inst-{k}.wav");
+        k += 1;
+    }
+    let refs: Vec<&[f32]> = a.ch.iter().map(|c| c.as_slice()).collect();
+    write_wav_f32(&media.join(&file), m.rate, &refs)?;
+    Ok(InstDone {
+        file: format!("media/{file}"),
+        root,
+        looped,
+        name: name.trim().to_uppercase(),
+    })
+}
+
+/// STRETCH TO TEMPO's time map (output sample -> input sample) and
+/// length.
+struct TempoFit {
+    out_len: usize,
+    map: Box<dyn Fn(f64) -> f64 + std::marker::Send>,
+}
+
 fn render_clip_fx(
     dir: &Path,
     take: &crate::model::AudioTake,
     frames: u64,
     fx: crate::clipfx::ClipFx,
+    fit: Option<TempoFit>,
     progress: &mut dyn FnMut(f32),
 ) -> Result<(String, u64), String> {
     use crate::engine::media::{write_wav_f32, Media, Peaks};
@@ -6541,7 +6773,25 @@ fn render_clip_fx(
     let chans: Vec<Vec<f32>> = (0..m.channels.clamp(1, 2))
         .map(|ch| (0..n).map(|f| m.sample(take.src + f, ch)).collect())
         .collect();
-    let out = crate::clipfx::process(fx, &chans, m.rate, progress)?;
+    let out = match fit {
+        Some(f) => {
+            if f.out_len as f64 > crate::clipfx::MAX_MINUTES * 60.0 * m.rate as f64 {
+                return Err("the result would be too long".into());
+            }
+            let mut o = crate::clipfx::stretch_map(&chans, f.out_len, &*f.map, progress);
+            for c in o.iter_mut() {
+                let n = (m.rate as usize / 500).max(1).min(c.len() / 2);
+                let len = c.len();
+                for k in 0..n {
+                    let g = k as f32 / n as f32;
+                    c[k] *= g;
+                    c[len - 1 - k] *= g;
+                }
+            }
+            o
+        }
+        None => crate::clipfx::process(fx, &chans, m.rate, progress)?,
+    };
     let media = dir.join("media");
     std::fs::create_dir_all(&media).map_err(|e| format!("{}: {e}", media.display()))?;
     let stem = Path::new(&take.file)
@@ -6876,5 +7126,116 @@ mod perf_tests {
         assert!(!p.xruns_seen(1));
         assert_eq!(p.base, 0);
         assert!(p.xruns_seen(2));
+    }
+}
+
+#[cfg(test)]
+mod tool_tests {
+    use super::*;
+    use crate::engine::media::{write_wav_f32, Media};
+
+    fn dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("nirudaw-tools-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("media")).unwrap();
+        d
+    }
+
+    #[test]
+    fn an_instrument_gets_its_root_and_a_seamless_loop() {
+        let d = dir("inst");
+        // A2 (110 Hz) with a short attack and a long steady tail.
+        let n = 48000 * 2;
+        let x: Vec<f32> = (0..n)
+            .map(|i| {
+                let t = i as f32 / 48000.0;
+                let a = (t / 0.02).min(1.0);
+                0.5 * a * (std::f32::consts::TAU * 110.0 * t).sin()
+            })
+            .collect();
+        write_wav_f32(&d.join("media/a2.wav"), 48000, &[&x]).unwrap();
+        let take = crate::model::AudioTake {
+            file: "media/a2.wav".into(),
+            src: 0,
+        };
+        let r = render_instrument(&d, &take, 0, n as u64, "voc").unwrap();
+        assert_eq!(r.root, 45, "A2");
+        let (a, b) = r.looped.expect("a loop");
+        assert!(a >= 35.0 && b > a && b <= 100.0, "{a} {b}");
+        assert_eq!(r.name, "VOC");
+        let m = Media::open(&d.join(&r.file)).unwrap();
+        assert_eq!(m.frames, n as u64);
+        // The seam: the frame before the loop end runs into the loop start
+        // smoothly (the step there is like any step of the tone).
+        let ls = (a / 100.0 * n as f32) as u64;
+        let le = (b / 100.0 * n as f32) as u64;
+        let jump = (m.sample(le - 1, 0) - m.sample(ls, 0)).abs();
+        assert!(jump < 0.03, "{jump}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn stretch_to_tempo_follows_the_map() {
+        let d = dir("tempo");
+        // Two seconds at 120 BPM = 4 beats; the project plays at 60 BPM
+        // for two beats, then 120: 2 s + 1 s.
+        let n = 96000usize;
+        let x: Vec<f32> = (0..n)
+            .map(|i| 0.3 * (std::f32::consts::TAU * 330.0 * i as f32 / 48000.0).sin())
+            .collect();
+        write_wav_f32(&d.join("media/t.wav"), 48000, &[&x]).unwrap();
+        let time = crate::model::Time {
+            mode: crate::model::TimeMode::Bars,
+            tempo: vec![
+                crate::model::TempoPoint {
+                    beat: 0.0,
+                    bpm: 60.0,
+                    ramp: false,
+                },
+                crate::model::TempoPoint {
+                    beat: 2.0,
+                    bpm: 120.0,
+                    ramp: false,
+                },
+            ],
+            meter: vec![],
+        };
+        let tm = TempoMap::new(&time, 48000);
+        let per_beat = 60.0 / 120.0 * 48000.0;
+        let beats = n as f64 / per_beat;
+        let out_len = (tm.beat_to_sample(beats) - tm.beat_to_sample(0.0)).round() as usize;
+        assert_eq!(out_len, 144000);
+        let fit = TempoFit {
+            out_len,
+            map: Box::new(move |o: f64| (tm.sample_to_beat(o) - 0.0) * per_beat),
+        };
+        let take = crate::model::AudioTake {
+            file: "media/t.wav".into(),
+            src: 0,
+        };
+        let fx = crate::clipfx::ClipFx::Tempo {
+            from_bpm: 120.0,
+            ratio: 1.5,
+        };
+        let (file, len) = render_clip_fx(&d, &take, n as u64, fx, Some(fit), &mut |_| {}).unwrap();
+        assert_eq!(len, 144000);
+        let m = Media::open(&d.join(file)).unwrap();
+        // Still a 330 Hz tone (zero crossings per second) in both halves.
+        let zc = |a: u64, b: u64| {
+            let mut z = 0;
+            for f in a + 1..b {
+                if (m.sample(f - 1, 0) < 0.0) != (m.sample(f, 0) < 0.0) {
+                    z += 1;
+                }
+            }
+            z as f32 / ((b - a) as f32 / 48000.0) / 2.0
+        };
+        assert!(
+            (zc(10000, 80000) - 330.0).abs() < 4.0,
+            "{}",
+            zc(10000, 80000)
+        );
+        assert!((zc(100000, 140000) - 330.0).abs() < 4.0);
+        let _ = std::fs::remove_dir_all(d);
     }
 }

@@ -257,6 +257,7 @@ fn add_demo_clips(p: &mut Project, dir: &Path) {
                         fade_out: 24000,
                         gain_db: 0.0,
                         fade_curve: 0,
+                        ext: Default::default(),
                     },
                 })
             }

@@ -1185,6 +1185,7 @@ pub(crate) mod tests {
                         fade_out: 480,
                         gain_db: 0.0,
                         fade_curve: 0,
+                        ext: Default::default(),
                     },
                 },
             },

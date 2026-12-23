@@ -358,6 +358,9 @@ pub enum AudioGrab {
     FadeIn,
     FadeOut,
     Gain,
+    /// A gain envelope point (its index), and the envelope line.
+    EnvPoint(usize),
+    EnvLine,
 }
 
 #[derive(Clone, Debug)]
@@ -1561,7 +1564,7 @@ impl View for EditView {
 
     fn hint(&self, ctx: &Ctx) -> String {
         if self.clip(ctx).is_some_and(|c| !c.is_midi()) {
-            return "Drag the edges to trim  ·  the top corners for fades  ·  the line for gain  ·  ? all keys"
+            return "Drag the edges to trim  ·  the top corners for fades  ·  the line for gain (Shift+click: a gain point)  ·  ? all keys"
                 .into();
         }
         if self.geo.hits {
@@ -1585,6 +1588,8 @@ impl View for EditView {
                 ("Drag the edges", "Trim"),
                 ("Drag the top corners", "Fade in and out"),
                 ("Drag the line", "Gain"),
+                ("Shift+click the line", "A gain envelope point"),
+                ("Double-click a point", "Take it away"),
                 ("Up / Down", "Gain in steps"),
             ];
         }

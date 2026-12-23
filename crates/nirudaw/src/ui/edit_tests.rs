@@ -272,6 +272,7 @@ pub(crate) fn demo(dir: &Path) -> Fx {
             fade_out: rate as u64 * 2,
             gain_db: -3.0,
             fade_curve: 0,
+            ext: Default::default(),
         },
     }));
     p.tracks = vec![Arc::new(d), Arc::new(m), Arc::new(b), Arc::new(a)];

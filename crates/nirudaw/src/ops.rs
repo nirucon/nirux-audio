@@ -203,6 +203,10 @@ pub enum Op {
     SetLoop {
         range: Range,
     },
+    /// Automatic crossfades of overlapping audio clips on or off.
+    SetXFades {
+        on: bool,
+    },
     SetPunch {
         range: Range,
     },
@@ -329,6 +333,7 @@ impl Op {
             Op::SetSongs { .. } => "Songs".into(),
             Op::SetLyrics { .. } => "Lyrics and chords".into(),
             Op::SetLoop { .. } => "Loop".into(),
+            Op::SetXFades { .. } => "Crossfades".into(),
             Op::SetPunch { .. } => "Punch".into(),
             Op::SetClick { .. } => "Click".into(),
             Op::SetMaster {
@@ -1095,6 +1100,7 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
             p.lyrics = lyrics;
         }
         Op::SetLoop { range } => p.looping = *range,
+        Op::SetXFades { on } => p.xfades = *on,
         Op::SetPunch { range } => p.punch = *range,
         Op::SetClick { click } => p.click = click.clone(),
         Op::SetMaster { field } => match field {
@@ -1199,12 +1205,14 @@ pub fn split_clip(c: &Clip, at: f64, rid: u32, tm: &TempoMap) -> (Clip, Clip) {
                 frames: lf,
                 takes: lt,
                 fade_out: lfo,
+                ext: lx,
                 ..
             },
             ClipData::Audio {
                 frames: rf,
                 takes: rt,
                 fade_in: rfi,
+                ext: rx,
                 ..
             },
         ) => {
@@ -1216,6 +1224,9 @@ pub fn split_clip(c: &Clip, at: f64, rid: u32, tm: &TempoMap) -> (Clip, Clip) {
             *lf = cut;
             *lfo = 0;
             *rfi = 0;
+            let (le, re) = crate::model::split_env(&lx.env, cut);
+            lx.env = le;
+            rx.env = re;
             let _ = lt;
             for t in rt.iter_mut() {
                 t.src += cut;
@@ -2003,6 +2014,7 @@ mod tests {
                 fade_out: 0,
                 gain_db: 0.0,
                 fade_curve: 0,
+                ext: Default::default(),
             },
         };
         let (l, r) = split_clip(&a, 1.0, 2, &tm);
