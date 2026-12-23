@@ -621,6 +621,14 @@ pub enum ToEngine {
     Normalize {
         clips: Vec<u32>,
     },
+    /// An edit of frames `f0..f1` of audio clip `clip` that reads the
+    /// audio (normalize, reverse): one undo step when it is done.
+    RangeFx {
+        clip: u32,
+        f0: u64,
+        f1: u64,
+        fx: crate::audioedit::RangeFx,
+    },
     Devices,
     OpenDevice {
         choice: DeviceChoice,

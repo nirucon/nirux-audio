@@ -58,6 +58,7 @@ fn audio_clip(file: &str, start: f64, frames: u64) -> Clip {
             fade_out: 0,
             gain_db: 0.0,
             fade_curve: 0,
+            looped: None,
         },
     }
 }
@@ -1956,5 +1957,129 @@ fn the_voice_counts_in_on_the_click() {
         let e: f32 = diff[s..s + 4800].iter().map(|x| x * x).sum();
         assert!(e > 0.05, "count {}: {e}", k + 1);
     }
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// One audio track with clips `clips` of a 0.3 s noise file.
+fn loop_project(dir: &std::path::Path, clips: Vec<Clip>) -> Project {
+    let mut seed = 7u32;
+    let x: Vec<f32> = (0..14400)
+        .map(|_| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+        })
+        .collect();
+    write_wav_f32(&dir.join("media/l.wav"), 48000, &[&x]).unwrap();
+    let mut p = Project::new("loop");
+    p.master.limiter = false;
+    op(
+        &mut p,
+        Op::AddTrack {
+            kind: TrackKind::Audio,
+            name: "L".into(),
+            plugin: None,
+            index: None,
+        },
+    );
+    let a = last_track(&p);
+    for c in clips {
+        op(&mut p, Op::AddClip { track: a, clip: c });
+    }
+    p
+}
+
+#[test]
+fn a_looped_audio_clip_sounds_like_its_copies() {
+    let d = tmp("audioloop");
+    let tm = crate::tempo::TempoMap::new(&Time::default(), 48000);
+    // 10000 frames of the file from frame 2000, looped to 35000 frames
+    // with fades at its ends.
+    let mut base = audio_clip("media/l.wav", 0.5, 10_000);
+    if let ClipData::Audio {
+        takes,
+        fade_in,
+        fade_out,
+        ..
+    } = &mut base.data
+    {
+        takes[0].src = 2000;
+        *fade_in = 500;
+        *fade_out = 700;
+    }
+    let looped = crate::audioedit::repeat_audio(&base, 35_000).unwrap();
+    let a = loop_project(&d, vec![looped.clone()]);
+    // The same written out as four plain clips.
+    let mut copies = Vec::new();
+    for k in 0..4u64 {
+        let mut c = base.clone();
+        c.start = crate::audioedit::beat_at(&base, k * 10_000, &tm);
+        if let ClipData::Audio {
+            frames,
+            fade_in,
+            fade_out,
+            ..
+        } = &mut c.data
+        {
+            *frames = if k == 3 { 5000 } else { 10_000 };
+            *fade_in = if k == 0 { 500 } else { 0 };
+            *fade_out = if k == 3 { 700 } else { 0 };
+        }
+        copies.push(c);
+    }
+    let b = loop_project(&d, copies);
+    let ra = render(&a, &d, 48000.0, 0, 70_000, 256);
+    let rb = render(&b, &d, 48000.0, 0, 70_000, 256);
+    assert!(ra.0.iter().any(|v| v.abs() > 0.01));
+    assert_eq!(ra, rb, "a loop plays exactly its copies");
+    // A split in the middle of a repeat sounds the same.
+    let (l, r) = crate::ops::split_clip(
+        &looped,
+        crate::audioedit::beat_at(&looped, 17_345, &tm),
+        0,
+        &tm,
+    );
+    let c = loop_project(&d, vec![l, r]);
+    let rc = render(&c, &d, 48000.0, 0, 70_000, 256);
+    let diff =
+        ra.0.iter()
+            .zip(&rc.0)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0f32, f32::max);
+    assert!(diff < 1e-6, "split loop differs by {diff}");
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn a_deleted_range_closes_the_gap_with_the_audio_after_it() {
+    let d = tmp("audiorange");
+    let tm = crate::tempo::TempoMap::new(&Time::default(), 48000);
+    let base = audio_clip("media/l.wav", 0.0, 12_000);
+    let a = loop_project(&d, vec![base.clone()]);
+    let full = render(&a, &d, 48000.0, 0, 20_000, 256);
+    // Delete frames 3000..5000: after 3000 the audio from 5000 follows.
+    let mut b = a.clone();
+    let id = b.tracks[0].clips[0].id;
+    let c = (*b.tracks[0].clips[0]).clone();
+    assert_eq!(c.id, id);
+    let ops = crate::audioedit::range_ops(
+        b.tracks[0].id,
+        &c,
+        3000,
+        5000,
+        crate::audioedit::RangeEdit::Delete,
+        &tm,
+    );
+    op(&mut b, Op::Batch { ops });
+    let cut = render(&b, &d, 48000.0, 0, 20_000, 256);
+    for f in [0usize, 1000, 2999] {
+        assert_eq!(cut.0[f], full.0[f], "before the range at {f}");
+    }
+    for f in [3000usize, 4000, 9000] {
+        assert_eq!(cut.0[f], full.0[f + 2000], "after the range at {f}");
+    }
+    assert!(
+        cut.0[10_500].abs() < 1e-9,
+        "the clip ends 2000 frames earlier"
+    );
     let _ = std::fs::remove_dir_all(d);
 }

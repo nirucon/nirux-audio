@@ -4,10 +4,72 @@
 //! does itself, `Local`).
 use super::menu::{swatches, Row};
 use super::view::{Action, Ctx};
+use crate::audioedit::{RangeEdit, RangeFx};
 use crate::clipfx::ClipFx;
 use crate::ipc::ToEngine;
 use crate::model::{clip_end, Change, Clip, ClipData, Part, Range, FADE_CURVES};
 use crate::ops::Op;
+use std::cell::RefCell;
+
+thread_local! {
+    /// Copied clips (and copied pieces of audio): (track, clip). Record
+    /// and Edit share it.
+    static CLIPBOARD: RefCell<Vec<(u32, Clip)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// What Ctrl+V pastes.
+pub fn clipboard() -> Vec<(u32, Clip)> {
+    CLIPBOARD.with(|c| c.borrow().clone())
+}
+
+pub fn set_clipboard(v: Vec<(u32, Clip)>) {
+    CLIPBOARD.with(|c| *c.borrow_mut() = v);
+}
+
+/// The clipboard pasted at `at` (the first clip there; one source track
+/// pastes onto `to` when given): one undo step.
+pub fn paste_ops(at: f64, to: Option<u32>) -> Vec<Op> {
+    let clips = clipboard();
+    let first = clips.iter().map(|(_, c)| c.start).fold(f64::MAX, f64::min);
+    let one = clips.windows(2).all(|w| w[0].0 == w[1].0);
+    clips
+        .iter()
+        .map(|(t, c)| {
+            let mut c = c.clone();
+            c.id = 0;
+            c.start = c.start - first + at;
+            let track = match to {
+                Some(sel_t) if one => sel_t,
+                _ => *t,
+            };
+            Op::AddClip { track, clip: c }
+        })
+        .collect()
+}
+
+/// A selection inside one audio clip: frames from the clip start.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sel {
+    pub clip: u32,
+    pub f0: u64,
+    pub f1: u64,
+}
+
+impl Sel {
+    pub fn new(clip: u32, a: u64, b: u64) -> Sel {
+        Sel {
+            clip,
+            f0: a.min(b),
+            f1: a.max(b),
+        }
+    }
+    pub fn len(&self) -> u64 {
+        self.f1 - self.f0
+    }
+    pub fn is_empty(&self) -> bool {
+        self.f1 <= self.f0
+    }
+}
 
 /// A fade length in the menu.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -32,6 +94,20 @@ const GAINS: [f32; 5] = [-6.0, -3.0, 0.0, 3.0, 6.0];
 #[derive(Clone, Debug, PartialEq)]
 pub enum ClipAct {
     Split,
+    /// Split where the menu was opened (beat).
+    SplitAt(f64),
+    /// An edit of the selection.
+    Range(Sel, RangeEdit),
+    /// An edit of the selection the engine renders or measures.
+    RangeFx(Sel, RangeFx),
+    /// Copy (false) or cut (true) the selection.
+    RangeCopy(Sel, bool),
+    /// The transport loop over the selection.
+    RangeLoop(Sel),
+    /// Paste the clipboard at the play position.
+    Paste,
+    /// Snap splits and trims to zero crossings.
+    Zero(bool),
     Duplicate,
     Join,
     Delete,
@@ -67,6 +143,8 @@ pub enum Local {
     Export(u32, Vec<u32>),
     /// Colour these clips (255: the track's colour).
     Color(Vec<u32>, u8),
+    /// The selection was cut or deleted: it is gone.
+    ClearSel,
 }
 
 /// The key shown beside a row: the keymap's (changed keys too), or none.
@@ -126,6 +204,75 @@ fn fade_on(frames: u64, c: &Clip, ctx: &Ctx) -> Option<usize> {
 
 /// The rows of the menu for a right click on `clip`.
 pub fn rows(clip: &Clip, ctx: &Ctx) -> Vec<Row<ClipAct>> {
+    rows_at(clip, ctx, None, None)
+}
+
+/// The rows for a right click at beat `here` (None: no mouse place) with
+/// a selection inside the clip (`sel`): the selection's rows first, the
+/// clip's under CLIP.
+pub fn rows_at(clip: &Clip, ctx: &Ctx, here: Option<f64>, sel: Option<Sel>) -> Vec<Row<ClipAct>> {
+    let mut v = clip_rows(clip, ctx, here);
+    if clip.is_midi() {
+        return v;
+    }
+    v.push(Row::Sep);
+    v.push(
+        Row::item("SNAP EDITS TO ZERO CROSSINGS", ClipAct::Zero(!ctx.ui.zero)).ticked(ctx.ui.zero),
+    );
+    let Some(s) = sel.filter(|s| s.clip == clip.id && !s.is_empty()) else {
+        if !clipboard().is_empty() {
+            v.insert(
+                4,
+                Row::item("PASTE AT THE PLAY POSITION", ClipAct::Paste).key("Ctrl+V"),
+            );
+        }
+        return v;
+    };
+    let secs = s.len() as f64 / ctx.project.sample_rate.max(1) as f64;
+    let mut r = vec![
+        Row::off(format!("SELECTION {secs:.2} S")),
+        Row::item("SPLIT AT ITS EDGES", ClipAct::Range(s, RangeEdit::Split)).key("S"),
+        Row::item(
+            "DELETE (CLOSE THE GAP)",
+            ClipAct::Range(s, RangeEdit::Delete),
+        )
+        .key("Delete"),
+        Row::item("SILENCE", ClipAct::Range(s, RangeEdit::Silence)).key("Shift+Delete"),
+        Row::item("CUT", ClipAct::RangeCopy(s, true)).key("Ctrl+X"),
+        Row::item("COPY", ClipAct::RangeCopy(s, false)).key("Ctrl+C"),
+        Row::when(
+            "PASTE AT THE PLAY POSITION",
+            !clipboard().is_empty(),
+            ClipAct::Paste,
+        )
+        .key("Ctrl+V"),
+        Row::item("CROP TO SELECTION", ClipAct::Range(s, RangeEdit::Crop)),
+        Row::chips(
+            "GAIN DB",
+            [-6.0f32, -3.0, 3.0, 6.0]
+                .iter()
+                .map(|g| (format!("{g:+.0}"), ClipAct::Range(s, RangeEdit::Gain(*g))))
+                .collect(),
+            None,
+        ),
+        Row::item("NORMALIZE", ClipAct::RangeFx(s, RangeFx::Normalize)),
+        Row::chips(
+            "FADE",
+            vec![
+                ("IN".to_string(), ClipAct::Range(s, RangeEdit::FadeIn)),
+                ("OUT".to_string(), ClipAct::Range(s, RangeEdit::FadeOut)),
+            ],
+            None,
+        ),
+        Row::item("REVERSE", ClipAct::RangeFx(s, RangeFx::Reverse)),
+        Row::item("LOOP SELECTION", ClipAct::RangeLoop(s)),
+        Row::Sep,
+    ];
+    r.push(Row::sub("CLIP", v));
+    r
+}
+
+fn clip_rows(clip: &Clip, ctx: &Ctx, here: Option<f64>) -> Vec<Row<ClipAct>> {
     let ids = targets(clip.id, ctx);
     let at = ctx.status.beat;
     let clips: Vec<&Clip> = ids
@@ -141,8 +288,12 @@ pub fn rows(clip: &Clip, ctx: &Ctx) -> Vec<Row<ClipAct>> {
         .collect::<std::collections::HashSet<_>>()
         .len()
         == 1;
+    let here = here.filter(|b| *b > clip.start && *b < clip_end(clip, ctx.tm));
     let mut v = vec![
-        Row::when("SPLIT AT CURSOR", can_split, ClipAct::Split).key("S"),
+        match here {
+            Some(b) => Row::item("SPLIT HERE", ClipAct::SplitAt(b)).key("S"),
+            None => Row::when("SPLIT AT CURSOR", can_split, ClipAct::Split).key("S"),
+        },
         Row::item("DUPLICATE", ClipAct::Duplicate).key("Ctrl+D"),
         Row::when("JOIN", ids.len() >= 2 && one_track, ClipAct::Join).key("J"),
         Row::item("DELETE", ClipAct::Delete).key(key(ctx, "delete")),
@@ -239,7 +390,7 @@ pub fn rows(clip: &Clip, ctx: &Ctx) -> Vec<Row<ClipAct>> {
             looped: Some(_),
             ..
         }
-    );
+    ) || crate::audioedit::repeats(clip);
     let mut reps: Vec<(String, ClipAct)> = [2u32, 4, 8]
         .iter()
         .map(|n| (format!("X{n}"), ClipAct::Repeat(*n)))
@@ -446,6 +597,93 @@ pub fn act(a: &ClipAct, clip: u32, ctx: &Ctx, out: &mut Vec<Action>) -> Local {
                 out.push(Action::Op(Op::SplitClips { ids, at }));
             }
         }
+        ClipAct::SplitAt(b) => {
+            let at = zero_beat(clip, *b, ctx);
+            let ids: Vec<u32> = ids
+                .iter()
+                .copied()
+                .filter(|id| {
+                    p.find_clip(*id)
+                        .is_some_and(|(_, c)| c.start < at && clip_end(c, ctx.tm) > at)
+                })
+                .collect();
+            if !ids.is_empty() {
+                out.push(Action::Op(Op::SplitClips { ids, at }));
+            }
+        }
+        ClipAct::Range(s, e) => {
+            if let Some((t, c)) = p.find_clip(s.clip) {
+                let s = zero_sel(c, *s, ctx);
+                let ops = crate::audioedit::range_ops(t.id, c, s.f0, s.f1, *e, ctx.tm);
+                set_clips(ops, out);
+                if matches!(e, RangeEdit::Delete | RangeEdit::Silence | RangeEdit::Crop) {
+                    out.push(Action::Redraw);
+                    return Local::ClearSel;
+                }
+            }
+        }
+        ClipAct::RangeFx(s, fx) => {
+            if let Some((_, c)) = p.find_clip(s.clip) {
+                let s = zero_sel(c, *s, ctx);
+                out.push(Action::Send(ToEngine::RangeFx {
+                    clip: s.clip,
+                    f0: s.f0,
+                    f1: s.f1,
+                    fx: *fx,
+                }));
+            }
+        }
+        ClipAct::RangeCopy(s, cut) => {
+            if let Some((t, c)) = p.find_clip(s.clip) {
+                let s = zero_sel(c, *s, ctx);
+                if let Some(piece) = crate::audioedit::range_clip(c, s.f0, s.f1, ctx.tm) {
+                    set_clipboard(vec![(t.id, piece)]);
+                    out.push(Action::Say(format!(
+                        "{:.2} s {}",
+                        s.len() as f64 / ctx.project.sample_rate.max(1) as f64,
+                        if *cut { "cut" } else { "copied" }
+                    )));
+                }
+                if *cut {
+                    let ops =
+                        crate::audioedit::range_ops(t.id, c, s.f0, s.f1, RangeEdit::Delete, ctx.tm);
+                    set_clips(ops, out);
+                    out.push(Action::Redraw);
+                    return Local::ClearSel;
+                }
+            }
+        }
+        ClipAct::RangeLoop(s) => {
+            if let Some((_, c)) = p.find_clip(s.clip) {
+                out.push(Action::Op(Op::SetLoop {
+                    range: Range {
+                        on: true,
+                        start: crate::audioedit::beat_at(c, s.f0, ctx.tm),
+                        end: crate::audioedit::beat_at(c, s.f1, ctx.tm),
+                    },
+                }));
+            }
+        }
+        ClipAct::Paste => {
+            let to = p.find_clip(clip).map(|(t, _)| t.id);
+            let ops = paste_ops(ctx.status.beat, to);
+            if ops.is_empty() {
+                out.push(Action::Say("nothing copied yet".into()));
+            } else {
+                out.push(Action::Op(Op::Batch { ops }));
+            }
+        }
+        ClipAct::Zero(on) => {
+            out.push(Action::Ui(super::view::UiChange::Zero(*on)));
+            out.push(Action::Say(
+                if *on {
+                    "splits and trims snap to zero crossings"
+                } else {
+                    "splits and trims land exactly where you put them"
+                }
+                .into(),
+            ));
+        }
         ClipAct::Duplicate => out.push(Action::Op(Op::DuplicateClips { ids })),
         ClipAct::Join => out.push(Action::Op(Op::JoinClips { ids })),
         ClipAct::Delete => {
@@ -604,16 +842,17 @@ pub fn act(a: &ClipAct, clip: u32, ctx: &Ctx, out: &mut Vec<Action>) -> Local {
                             ops.push(Op::SetClip { clip: nc });
                         }
                     }
-                    ClipData::Audio { .. } => {
-                        let len = clip_end(c, ctx.tm) - c.start;
-                        for k in 1..*n {
-                            let mut cp = (**c).clone();
-                            cp.id = 0;
-                            cp.start = c.start + len * k as f64;
-                            ops.push(Op::AddClip {
-                                track: t.id,
-                                clip: cp,
-                            });
+                    ClipData::Audio { frames, .. } => {
+                        // A true loop: the clip plays its source n times.
+                        let src = crate::audioedit::audio_loop(c)
+                            .map(|l| l.0)
+                            .unwrap_or(*frames);
+                        match crate::audioedit::repeat_audio(c, src * *n as u64) {
+                            Some(nc) => ops.push(Op::SetClip { clip: nc }),
+                            None => out.push(Action::Say(format!(
+                                "{}: a comp cannot loop (render it first)",
+                                t.name
+                            ))),
                         }
                     }
                 }
@@ -637,6 +876,38 @@ pub fn act(a: &ClipAct, clip: u32, ctx: &Ctx, out: &mut Vec<Action>) -> Local {
     }
     out.push(Action::Redraw);
     Local::None
+}
+
+/// `b` moved to the nearest zero crossing of audio clip `clip` (when
+/// that is on).
+pub fn zero_beat(clip: u32, b: f64, ctx: &Ctx) -> f64 {
+    let Some((_, c)) = ctx.project.find_clip(clip) else {
+        return b;
+    };
+    if !ctx.ui.zero || c.is_midi() {
+        return b;
+    }
+    let f = crate::audioedit::frame_at(c, b, ctx.tm);
+    if f <= 0 {
+        return b;
+    }
+    let z = crate::audioedit::snap_zero(ctx.dir, c, f as u64);
+    crate::audioedit::beat_at(c, z, ctx.tm)
+}
+
+/// The selection's edges at zero crossings (when that is on).
+pub fn zero_sel(c: &Clip, s: Sel, ctx: &Ctx) -> Sel {
+    if !ctx.ui.zero || c.is_midi() {
+        return s;
+    }
+    let z = |f: u64| crate::audioedit::snap_zero(ctx.dir, c, f);
+    let n = match &c.data {
+        ClipData::Audio { frames, .. } => *frames,
+        _ => 0,
+    };
+    let f0 = if s.f0 == 0 { 0 } else { z(s.f0) };
+    let f1 = if s.f1 >= n { n } else { z(s.f1) };
+    Sel::new(s.clip, f0, f1.max(f0))
 }
 
 #[cfg(test)]

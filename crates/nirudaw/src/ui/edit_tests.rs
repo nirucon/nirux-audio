@@ -52,6 +52,7 @@ impl Fx {
                 }
                 Action::Ui(ch) => match ch.clone() {
                     UiChange::Snap(v) => self.ui.snap = v,
+                    UiChange::Zero(v) => self.ui.zero = v,
                     UiChange::Grid(v) => self.ui.grid = v,
                     UiChange::Scale(v) => self.ui.scale = v,
                     UiChange::ScaleLock(v) => self.ui.scale_lock = v,
@@ -272,6 +273,7 @@ pub(crate) fn demo(dir: &Path) -> Fx {
             fade_out: rate as u64 * 2,
             gain_db: -3.0,
             fade_curve: 0,
+            looped: None,
         },
     }));
     p.tracks = vec![Arc::new(d), Arc::new(m), Arc::new(b), Arc::new(a)];
@@ -1206,6 +1208,8 @@ fn audio_trims_fades_gain_and_split() {
     let d = tmpdir("audio");
     let mut fx = demo(&d);
     fx.ui.edit_clip = Some(AUDIO);
+    // Exact frames here (zero crossings have a test of their own).
+    fx.ui.zero = false;
     let mut v = view(&fx);
     assert!(v.geo.audio);
     let ctx_rate = fx.tm.rate;
@@ -2538,5 +2542,174 @@ fn a_right_click_opens_the_note_menu() {
     want.sort_by(f64::total_cmp);
     got.sort_by(f64::total_cmp);
     assert_eq!(got, want);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn the_audio_editor_selects_cuts_slips_and_has_a_menu() {
+    use crate::ui::clipmenu::ClipAct;
+    use crate::ui::menu::Row;
+    let d = tmpdir("audio14");
+    let mut fx = demo(&d);
+    fx.ui.edit_clip = Some(AUDIO);
+    fx.ui.zero = false;
+    fx.ui.snap = false;
+    let mut v = view(&fx);
+    let y = v.geo.roll.y + v.geo.roll.h * 0.6;
+    let c = fx.clip(AUDIO);
+    // A right click on the wave: the clip menu (the owner's bug: nothing
+    // happened), with SPLIT HERE and no rows Edit cannot do.
+    let mut out = Vec::new();
+    v.mouse(
+        &ms(
+            MouseEv::Down {
+                button: 3,
+                double: false,
+            },
+            v.x_of(8.0),
+            y,
+        ),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
+    let m = v.au.menu.as_ref().expect("a menu");
+    let labels: Vec<String> = m
+        .rows
+        .iter()
+        .filter_map(|r| match r {
+            Row::Item { label, .. } | Row::Sub { label, .. } | Row::Chips { label, .. } => {
+                Some(label.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(labels.iter().any(|l| l == "SPLIT HERE"), "{labels:?}");
+    assert!(!labels.iter().any(|l| l == "RENAME" || l == "OPEN IN EDIT"));
+    key(&mut v, &mut fx, KeyEvent::key(Key::Escape));
+    assert!(v.au.menu.is_none());
+    // A drag on the wave selects; Delete takes it out in one step and
+    // closes the gap.
+    let (x0, x1) = (v.x_of(8.0), v.x_of(10.0));
+    let out = gesture!(v, fx, down(x0, y), (x1, y), Mods::default());
+    assert!(ops(&out).is_empty(), "a selection changes nothing");
+    let s = v.au.sel.expect("a selection");
+    let per_beat = fx.tm.rate * 60.0 / 72.0;
+    assert!(
+        (s.len() as f64 - 2.0 * per_beat).abs() < 200.0,
+        "{}",
+        s.len()
+    );
+    // The menu now leads with the selection's edits.
+    let mut out = Vec::new();
+    v.mouse(
+        &ms(
+            MouseEv::Down {
+                button: 3,
+                double: false,
+            },
+            v.x_of(9.0),
+            y,
+        ),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
+    assert!(v.au.menu.as_ref().unwrap().rows.iter().any(|r| matches!(
+        r,
+        Row::Item {
+            act: Some(ClipAct::Range(..)),
+            ..
+        }
+    )));
+    key(&mut v, &mut fx, KeyEvent::key(Key::Escape));
+    let track_frames = |fx: &Fx| -> u64 {
+        let tid = fx.p.find_clip(AUDIO).unwrap().0.id;
+        fx.p.track(tid)
+            .unwrap()
+            .clips
+            .iter()
+            .filter_map(|c| match &c.data {
+                ClipData::Audio { frames, .. } => Some(*frames),
+                _ => None,
+            })
+            .sum()
+    };
+    let before = track_frames(&fx);
+    let frames0 = match fx.clip(AUDIO).data {
+        ClipData::Audio { frames, .. } => frames,
+        _ => 0,
+    };
+    let out = key(&mut v, &mut fx, KeyEvent::key(Key::Delete));
+    assert_eq!(ops(&out).len(), 1, "one undo step");
+    let ClipData::Audio { frames, .. } = fx.clip(AUDIO).data else {
+        panic!()
+    };
+    assert!(frames < frames0, "the clip ends at the range");
+    assert_eq!(
+        track_frames(&fx),
+        before - s.len(),
+        "the rest follows at once"
+    );
+    assert!(v.au.sel.is_none());
+    // Alt+click splits there; Alt+drag slips the audio inside the clip.
+    let mut out = Vec::new();
+    let xs = v.x_of(c.start + 2.0);
+    v.mouse(
+        &with(down(xs, y), false, false, true),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
+    v.mouse(
+        &ms(MouseEv::Up { button: 1 }, xs, y),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
+    assert!(out
+        .iter()
+        .any(|a| matches!(a, Action::Op(Op::SplitClips { .. }))));
+    let src0 = fx.clip(AUDIO).audio().unwrap().src;
+    let out = gesture!(
+        v,
+        fx,
+        with(down(xs, y), false, false, true),
+        (xs + 30.0, y),
+        Mods::default()
+    );
+    assert_eq!(ops(&out).len(), 1);
+    assert!(
+        fx.clip(AUDIO).audio().unwrap().src < src0,
+        "the audio moved later"
+    );
+    assert_eq!(fx.clip(AUDIO).start, c.start, "the clip stays");
+    // The arrows nudge the clip by the grid; Shift by 10 ms.
+    let out = key(&mut v, &mut fx, KeyEvent::key(Key::Right));
+    assert!(out
+        .iter()
+        .any(|a| matches!(a, Action::Op(Op::MoveClips { beats, .. }) if *beats > 0.0)));
+    let mut k = KeyEvent::key(Key::Left);
+    k.shift = true;
+    let out = key(&mut v, &mut fx, k);
+    let ms10 = 0.01 * 72.0 / 60.0;
+    assert!(out.iter().any(
+        |a| matches!(a, Action::Op(Op::MoveClips { beats, .. }) if (*beats + ms10).abs() < 1e-6)
+    ));
+    // Alt+wheel: a taller wave, not a louder clip.
+    let mut out = Vec::new();
+    v.mouse(
+        &with(
+            ms(MouseEv::Wheel { dx: 0.0, dy: 1.0 }, xs, y),
+            false,
+            false,
+            true,
+        ),
+        VIEW,
+        &fx.ctx(),
+        &mut out,
+    );
+    assert_eq!(v.au.vzoom, 2.0);
+    assert!(ops(&out).is_empty());
     let _ = std::fs::remove_dir_all(d);
 }

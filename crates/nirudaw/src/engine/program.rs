@@ -411,16 +411,22 @@ pub fn compile(p: &Project, rate: f32, serial: u64, r: &mut dyn Resolve) -> Prog
                     let Some(media) = r.media(&take.file) else {
                         continue;
                     };
-                    audio.push(PClip {
-                        start,
-                        frames: *frames,
-                        src: take.src,
-                        media,
-                        gain: db_to_gain(*gain_db),
-                        fade_in: *fade_in,
-                        fade_out: *fade_out,
-                        curve: *fade_curve,
-                    });
+                    // A looped clip plays its source window again: one
+                    // engine clip per repeat (the fades at the clip's ends).
+                    let segs = crate::audioedit::segments(*frames, crate::audioedit::audio_loop(c));
+                    let last = segs.len().saturating_sub(1);
+                    for (k, (off, len, ph)) in segs.into_iter().enumerate() {
+                        audio.push(PClip {
+                            start: start + off as i64,
+                            frames: len,
+                            src: take.src + ph,
+                            media: media.clone(),
+                            gain: db_to_gain(*gain_db),
+                            fade_in: if k == 0 { (*fade_in).min(len) } else { 0 },
+                            fade_out: if k == last { (*fade_out).min(len) } else { 0 },
+                            curve: *fade_curve,
+                        });
+                    }
                 }
             }
         }

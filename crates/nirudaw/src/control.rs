@@ -637,6 +637,8 @@ struct ClipFxDone {
     clip: u32,
     fx: crate::clipfx::ClipFx,
     result: Result<(String, u64), String>,
+    /// Only frames f0..f1 of the clip (a selection).
+    range: Option<(u64, u64)>,
 }
 
 /// A reference song decoded at the engine's rate, with its loudness.
@@ -3943,6 +3945,7 @@ impl Engine {
             ToEngine::Render { track, freeze } => self.render_track(track, freeze),
             ToEngine::RenderInPlace { track, fx, clips } => self.render_in_place(track, fx, clips),
             ToEngine::Normalize { clips } => self.normalize_clips(&clips),
+            ToEngine::RangeFx { clip, f0, f1, fx } => self.range_fx(clip, f0, f1, fx),
             ToEngine::ClipFx { clip, fx } => self.clip_fx(clip, fx),
             ToEngine::VaryPreset { slot, amount, seed } => self.vary_preset(slot, amount, seed),
             ToEngine::Reference { path } => self.load_reference(path),
@@ -4809,13 +4812,7 @@ impl Engine {
             let Ok(m) = crate::engine::media::Media::open(&self.dir.join(&take.file)) else {
                 continue;
             };
-            let end = (take.src + frames).min(m.frames);
-            let mut peak = 0.0f32;
-            for f in take.src..end {
-                for ch in 0..m.channels.max(1) {
-                    peak = peak.max(m.sample(f, ch).abs());
-                }
-            }
+            let peak = crate::audioedit::peak(&m, c, 0, *frames);
             if peak <= 1e-6 {
                 continue;
             }
@@ -4834,6 +4831,139 @@ impl Engine {
             _ => {
                 self.apply(Op::Batch { ops }, None);
             }
+        }
+    }
+
+    /// A selection inside an audio clip normalized (now) or reversed (on
+    /// a worker thread, into a new take of the selection's piece).
+    fn range_fx(&mut self, id: u32, f0: u64, f1: u64, fx: crate::audioedit::RangeFx) {
+        use crate::audioedit::{self as ae, RangeEdit, RangeFx};
+        let Some((track, c)) = self
+            .project
+            .find_clip(id)
+            .map(|(t, c)| (t.id, (**c).clone()))
+        else {
+            return self.message("No such clip", true);
+        };
+        let (
+            ClipData::Audio {
+                frames, gain_db, ..
+            },
+            Some(take),
+        ) = (&c.data, c.audio().cloned())
+        else {
+            return;
+        };
+        let (f0, f1) = (f0.min(*frames), f1.min(*frames));
+        if f1 <= f0 {
+            return self.message("Select some audio first", true);
+        }
+        match fx {
+            RangeFx::Normalize => {
+                let Ok(m) = crate::engine::media::Media::open(&self.dir.join(&take.file)) else {
+                    return self.message("The clip's file is missing", true);
+                };
+                let peak = ae::peak(&m, &c, f0, f1);
+                if peak <= 1e-6 {
+                    return self.message("Nothing to normalize (silent)", true);
+                }
+                let g = (crate::export::NORMALIZE_PEAK_DB - 20.0 * peak.log10()).clamp(-60.0, 40.0);
+                let d = ((g - *gain_db) * 10.0).round() / 10.0;
+                let ops = ae::range_ops(track, &c, f0, f1, RangeEdit::Gain(d), &self.tempo());
+                if !ops.is_empty() && self.apply(Op::Batch { ops }, None) {
+                    self.message(&format!("Selection {d:+.1} dB"), false);
+                }
+            }
+            RangeFx::Reverse => {
+                let off = ae::src_off(&c, f0);
+                if let Some((l, _)) = ae::audio_loop(&c) {
+                    if off + (f1 - f0) > l {
+                        return self
+                            .message("Select inside one repeat of the loop to reverse", true);
+                    }
+                }
+                let piece = crate::model::AudioTake {
+                    file: take.file.clone(),
+                    src: take.src + off,
+                };
+                let (dir, n) = (self.dir.clone(), f1 - f0);
+                let (tx, rx) = mpsc::channel();
+                let (ptx, prx) = mpsc::channel();
+                let what = fx.name().to_string();
+                let w2 = what.clone();
+                std::thread::Builder::new()
+                    .name("nirudaw-rangefx".into())
+                    .spawn(move || {
+                        let mut progress = |_f: f32| {};
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            render_clip_fx(
+                                &dir,
+                                &piece,
+                                n,
+                                crate::clipfx::ClipFx::Reverse,
+                                &mut progress,
+                            )
+                        }))
+                        .unwrap_or_else(|_| Err("the effect failed".into()));
+                        let _ = ptx.send(FromEngine::Progress {
+                            what: w2,
+                            done: 1.0,
+                        });
+                        let _ = tx.send(ClipFxDone {
+                            clip: id,
+                            fx: crate::clipfx::ClipFx::Reverse,
+                            result,
+                            range: Some((f0, f1)),
+                        });
+                    })
+                    .ok();
+                self.workers.push(prx);
+                self.clipfx_rx.push(rx);
+                self.message(&format!("{what} ..."), false);
+            }
+        }
+    }
+
+    /// The rendered selection in: the clip cut round it, the piece plays
+    /// the new file (its old takes kept). One undo step.
+    fn range_fx_done(
+        &mut self,
+        c: &Clip,
+        f0: u64,
+        f1: u64,
+        file: String,
+        fx: crate::clipfx::ClipFx,
+    ) {
+        use crate::audioedit as ae;
+        let Some(track) = self.project.find_clip(c.id).map(|(t, _)| t.id) else {
+            return;
+        };
+        let [a, mid, b] = ae::pieces(c, f0, f1, &self.tempo());
+        let Some(mut m) = mid else { return };
+        if let ClipData::Audio { takes, looped, .. } = &mut m.data {
+            if let Some((_, ph)) = looped.take() {
+                // The piece plays straight through its old takes too.
+                for t in takes.iter_mut() {
+                    t.src += ph;
+                }
+            }
+            takes.push(crate::model::AudioTake { file, src: 0 });
+            m.take = takes.len() - 1;
+        }
+        m.comp.clear();
+        let mut ops = Vec::new();
+        for p in [a, Some(m), b].into_iter().flatten() {
+            if p.id == 0 {
+                ops.push(Op::AddClip { track, clip: p });
+            } else {
+                ops.push(Op::SetClip { clip: p });
+            }
+        }
+        if self.apply(Op::Batch { ops }, None) {
+            self.message(
+                &format!("{}: the selection has a new take", fx.name()),
+                false,
+            );
         }
     }
 
@@ -4906,6 +5036,7 @@ impl Engine {
                             clip: id,
                             fx,
                             result,
+                            range: None,
                         });
                     })
                     .ok();
@@ -4947,6 +5078,10 @@ impl Engine {
                 l.media(&file);
             }
             self.broadcast(&FromEngine::Media { file: file.clone() });
+            if let Some((f0, f1)) = r.range {
+                self.range_fx_done(&c, f0, f1, file, r.fx);
+                continue;
+            }
             let f = r.fx.length_factor();
             let mut n = c;
             if let ClipData::Audio {
@@ -5192,6 +5327,7 @@ impl Engine {
                 fade_out: 0,
                 gain_db: 0.0,
                 fade_curve: 0,
+                looped: None,
             },
         };
         if let Some(l) = &self.mirror.leader {
@@ -5820,6 +5956,7 @@ fn write_retro(r: &crate::engine::rt::Retro, q: &RetroReq) -> RetroDone {
                     fade_out: fade,
                     gain_db: 0.0,
                     fade_curve: 0,
+                    looped: None,
                 },
             },
             rel,
@@ -5851,6 +5988,7 @@ fn audio_clip(
             fade_out: 0,
             gain_db: 0.0,
             fade_curve: 0,
+            looped: None,
         },
     };
     if let (Some((ls, le)), false) = (r.loop_range, r.looped.is_empty()) {
@@ -5987,6 +6125,7 @@ pub fn render_ops(p: &Project, t: &Track, freeze: bool, file: String, frames: u6
                 fade_out: 0,
                 gain_db: 0.0,
                 fade_curve: 0,
+                looped: None,
             },
         },
     });

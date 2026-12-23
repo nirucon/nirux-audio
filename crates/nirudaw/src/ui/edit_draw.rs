@@ -263,6 +263,11 @@ impl EditView {
             ),
             Hw::Triplet => ("TRIPLET".into(), is_triplet(self.grid(ctx))),
             Hw::Snap => ("SNAP".into(), ui.snap),
+            Hw::Zero => ("ZERO X".into(), ui.zero),
+            Hw::VZoom => (
+                format!("WAVE X{:.0}", self.au.vzoom.clamp(1.0, 8.0)),
+                self.au.vzoom > 1.0,
+            ),
             Hw::Draw => ("DRAW".into(), self.draw_mode),
             Hw::Hear => ("HEAR".into(), self.hear),
             Hw::Step => ("STEP".into(), self.step.is_some()),

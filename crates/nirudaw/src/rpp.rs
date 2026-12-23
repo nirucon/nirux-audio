@@ -303,6 +303,34 @@ fn track(p: &Project, tm: &TempoMap, t: &Track, o: &mut String) {
 }
 
 fn item(p: &Project, tm: &TempoMap, c: &Clip, o: &mut String) {
+    // A looped audio clip goes out as one item per repeat.
+    if let (Some(lp), ClipData::Audio { frames, .. }) = (crate::audioedit::audio_loop(c), &c.data) {
+        let segs = crate::audioedit::segments(*frames, Some(lp));
+        let last = segs.len().saturating_sub(1);
+        for (k, (off, len, ph)) in segs.into_iter().enumerate() {
+            let mut n = c.clone();
+            n.start = crate::audioedit::beat_at(c, off, tm);
+            if let ClipData::Audio {
+                frames,
+                takes,
+                fade_in,
+                fade_out,
+                looped,
+                ..
+            } = &mut n.data
+            {
+                for t in takes.iter_mut() {
+                    t.src += ph;
+                }
+                *frames = len;
+                *looped = None;
+                *fade_in = if k == 0 { (*fade_in).min(len) } else { 0 };
+                *fade_out = if k == last { (*fade_out).min(len) } else { 0 };
+            }
+            item(p, tm, &n, o);
+        }
+        return;
+    }
     let pos = tm.beat_to_secs(c.start);
     let rate = p.sample_rate.max(1) as f64;
     let _ = writeln!(o, "    <ITEM");
@@ -685,6 +713,7 @@ mod tests {
                         fade_out: 4800,
                         gain_db: -6.0,
                         fade_curve: 0,
+                        looped: None,
                     },
                 },
             },

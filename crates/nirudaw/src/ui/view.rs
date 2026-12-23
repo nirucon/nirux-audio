@@ -106,6 +106,8 @@ pub struct UiState {
     /// The suite's wood (the plugins' cheeks setting): subtle cheeks in
     /// Record and Edit, a wooden frame round the CONSOLE. None: off.
     pub wood: Option<niruaudio::gui::cheeks::Wood>,
+    /// Splits and trims of audio snap to zero crossings.
+    pub zero: bool,
 }
 
 impl Default for UiState {
@@ -115,6 +117,7 @@ impl Default for UiState {
             clips: Vec::new(),
             edit_clip: None,
             snap: true,
+            zero: true,
             grid: 0.25,
             scale: None,
             scale_lock: false,
@@ -161,6 +164,8 @@ pub enum Action {
 #[derive(Clone, Debug, PartialEq)]
 pub enum UiChange {
     Snap(bool),
+    /// Audio edits snap to zero crossings.
+    Zero(bool),
     Grid(f64),
     Scale(Option<(u8, String)>),
     ScaleLock(bool),
