@@ -515,6 +515,7 @@ pub fn copy_time(p: &mut Project, start: f64, end: f64, to: f64) {
         .collect();
     let (bpm_s, bpm_to) = (tm.bpm_at(start), tm.bpm_at(to));
     let (met_s, met_to) = (tm.meter_at(start), tm.meter_at(to));
+    let mut linked: Vec<(u32, u32)> = Vec::new();
 
     insert_time(p, to, len);
     // A copy put right after the song it comes from (CHORUS duplicated
@@ -583,6 +584,14 @@ pub fn copy_time(p: &mut Project, start: f64, end: f64, to: f64) {
             sc.part = q.id;
             p.scenes.push(sc);
         }
+        // A copy of a linked part is linked too (1.5.0), with the same
+        // automation points (not the held values copying put at its
+        // edges).
+        let set = crate::links::set_of(p, old);
+        if set != 0 {
+            p.links.push((q.id, set));
+            linked.push((old, q.id));
+        }
         p.parts.push(q);
     }
     p.parts.sort_by(|a, b| a.start.total_cmp(&b.start));
@@ -641,6 +650,13 @@ pub fn copy_time(p: &mut Project, start: f64, end: f64, to: f64) {
         }
     }
     tidy_time(&mut p.time);
+    for (a, b) in linked {
+        let src = p.parts.iter().find(|q| q.id == a).cloned();
+        let to = p.parts.iter().find(|q| q.id == b).cloned();
+        if let (Some(src), Some(to)) = (src, to) {
+            crate::links::same_lanes(p, &src, &to);
+        }
+    }
 }
 
 /// A part of a song taken with its music to put into another project

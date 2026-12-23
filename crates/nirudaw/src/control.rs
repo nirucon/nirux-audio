@@ -497,7 +497,8 @@ pub fn show_locked(op: &Op) -> bool {
         | Op::DeleteTime { .. }
         | Op::CopyTime { .. }
         | Op::PasteSection { .. }
-        | Op::MoveTime { .. } => true,
+        | Op::MoveTime { .. }
+        | Op::LinkParts { .. } => true,
         Op::Batch { ops } => ops.iter().any(show_locked),
         _ => false,
     }
@@ -633,6 +634,12 @@ pub struct Engine {
     show: bool,
     /// Group editing turned off for a while (`groups`).
     groups_off: bool,
+    // 1.5.0 parts
+    /// The Op being applied is a recording or written automation (linked
+    /// parts are not mirrored, the part recorded into is unlinked).
+    link_live: bool,
+    /// The Op comes from a mirroring leader (mirrored there already).
+    link_skip: bool,
     /// The header tuners while armed audio tracks stand still (1.4.1).
     tuners: Option<crate::engine::tuner::Tuners>,
     /// The project disk's free space, looked at now and then while an
@@ -805,6 +812,8 @@ impl Engine {
             setlist_sent: None,
             show: false,
             groups_off: false,
+            link_live: false,
+            link_skip: false,
             tuners: None,
             disk: (None, None),
             disk_warned: false,
@@ -1137,9 +1146,57 @@ impl Engine {
         ok
     }
 
+    /// `apply` for a recording or written automation: never mirrored
+    /// into linked parts (the part recorded into is unlinked).
+    fn apply_live(&mut self, op: Op) -> bool {
+        self.link_live = true;
+        let ok = self.apply(op, None);
+        self.link_live = false;
+        ok
+    }
+
+    /// Linked parts (1.5.0, `links::hook`): the edit with its copies in
+    /// the other parts of a link set, or None (refused, said to `from`).
+    fn link_hook(&mut self, op: Op, from: Option<u64>) -> Option<Op> {
+        if self.link_skip || (self.project.links.is_empty() && !matches!(op, Op::LinkParts { .. }))
+        {
+            return Some(op);
+        }
+        let mut post = self.project.clone();
+        if crate::ops::apply(&mut post, &op).is_err() {
+            // The error comes from the real apply.
+            return Some(op);
+        }
+        match crate::links::hook(&self.project, &post, &op, self.link_live) {
+            crate::links::Hook::Keep => Some(op),
+            crate::links::Hook::Also(more, text) => {
+                if !text.is_empty() {
+                    self.message(&text, false);
+                }
+                let mut ops = match op {
+                    Op::Batch { ops } => vec![Op::Batch { ops }],
+                    o => vec![o],
+                };
+                ops.extend(more);
+                Some(Op::Batch { ops })
+            }
+            crate::links::Hook::Refuse(text) => {
+                let m = FromEngine::Message { text, error: true };
+                match from {
+                    Some(c) => self.reply(c, &m),
+                    None => self.broadcast(&m),
+                }
+                None
+            }
+        }
+    }
+
     /// Apply an Op (undo step, broadcast, the engine follows). Errors go
     /// back to `from` (or everyone).
     pub fn apply(&mut self, op: Op, from: Option<u64>) -> bool {
+        let Some(op) = self.link_hook(op, from) else {
+            return false;
+        };
         let written = self.auto_target(&op);
         match self.history.apply(&mut self.project, &op) {
             Ok(()) => {
@@ -1169,11 +1226,16 @@ impl Engine {
                 if !matches!(op, Op::SetSlotState { .. }) {
                     self.need_sync = true;
                 }
-                if matches!(op, Op::SetTime { .. }) {
+                // (An edit with linked parts' copies is a batch.)
+                let head = match &op {
+                    Op::Batch { ops } if ops.len() > 1 => &ops[0],
+                    o => o,
+                };
+                if matches!(head, Op::SetTime { .. }) {
                     self.clock_update();
                 }
                 if matches!(
-                    op,
+                    head,
                     Op::SetTrack {
                         field: TrackField::Arm(_) | TrackField::RecSafe(_),
                         ..
@@ -1654,7 +1716,7 @@ impl Engine {
                 Op::Batch { ops } => ops.len(),
                 _ => 1,
             };
-            if self.apply(op, None) {
+            if self.apply_live(op) {
                 self.message(&format!("Automation written ({n} lanes)"), false);
             }
         }
@@ -2228,10 +2290,10 @@ impl Engine {
             0 => {}
             1 => {
                 let op = ops.pop().unwrap_or(Op::Batch { ops: Vec::new() });
-                self.apply(op, None);
+                self.apply_live(op);
             }
             _ => {
-                self.apply(Op::Batch { ops }, None);
+                self.apply_live(Op::Batch { ops });
             }
         }
         // After the clips: the screen swaps the growing clip for the
@@ -3240,7 +3302,7 @@ impl Engine {
                 takes: vec![take],
             },
         };
-        if self.apply(Op::AddClip { track, clip }, None) {
+        if self.apply_live(Op::AddClip { track, clip }) {
             self.message("Captured the last phrase", false);
         }
     }
@@ -3481,7 +3543,7 @@ impl Engine {
         } else {
             Op::Batch { ops }
         };
-        if self.apply(op, None) {
+        if self.apply_live(op) {
             self.message(
                 &format!(
                     "Captured {} of audio on {n} track{}",
@@ -3725,7 +3787,9 @@ impl Engine {
                     }
                 }
                 Msg::Op { op, .. } => {
+                    self.link_skip = true;
                     self.apply(op, None);
+                    self.link_skip = false;
                 }
                 Msg::Transport {
                     playing,
@@ -8655,6 +8719,23 @@ pub fn copy_section_media(
     dir: &std::path::Path,
     s: &mut crate::arrange::Section,
 ) -> Result<(), String> {
+    // A part copied before its takes were deleted (1.5.0: the clipboard
+    // outlives the app): refused, nothing half pasted.
+    for t in &s.tracks {
+        for c in &t.clips {
+            if let ClipData::Audio { takes, .. } = &c.data {
+                for tk in takes {
+                    if !from.join(&tk.file).is_file() {
+                        return Err(format!(
+                            "its recording {} is gone from {}; copy the part again",
+                            tk.file,
+                            from.display()
+                        ));
+                    }
+                }
+            }
+        }
+    }
     if from == dir {
         return Ok(());
     }

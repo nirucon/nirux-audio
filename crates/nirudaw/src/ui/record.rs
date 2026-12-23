@@ -1798,6 +1798,12 @@ impl RecordView {
             }
             if self.parts_ui.sel == Some(p.id) {
                 c.rrect_stroke(pr, 3.0, pal.text, 0.95, 1.5);
+            } else if self
+                .parts_ui
+                .sel
+                .is_some_and(|s| form::linked_with(ctx, s, p.id))
+            {
+                c.rrect_stroke(pr, 3.0, pal.text, 0.5, 1.0);
             }
             // Part morphing: the glide in as a rising wedge, a dot for a
             // snapshot.
@@ -1832,6 +1838,15 @@ impl RecordView {
             let hold_w = if p.hold { 16.0 } else { 0.0 };
             let lr = self.part_loop_rect(pr, p);
             let loop_w = if lr.is_some() { 18.0 } else { 0.0 };
+            // A linked part's chain mark (1.5.0) left of the hold and loop
+            // signs.
+            let links = form::link_count(ctx, p.id);
+            let link_w = if links >= 2 && pr.w - hold_w - loop_w > 80.0 {
+                form::draw_link_badge(c, pr.right() - hold_w - loop_w - 4.0, pr.cy(), links, ink);
+                form::LINK_BADGE_W + 4.0
+            } else {
+                0.0
+            };
             if let Some(lr) = lr {
                 if looped {
                     c.rrect(lr, 2.0, pal.accent, 0.95);
@@ -1842,7 +1857,7 @@ impl RecordView {
                 c,
                 Face::Sans,
                 10.0,
-                (pr.w - 8.0 - hold_w - loop_w).max(0.0),
+                (pr.w - 8.0 - hold_w - loop_w - link_w).max(0.0),
                 &p.name,
             );
             c.text_spaced(

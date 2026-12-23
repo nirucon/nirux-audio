@@ -5046,3 +5046,169 @@ fn record_safety_disk_time_tuner_and_low_latency() {
     assert!(!c.status().recording);
     c.send(ToEngine::Bye { quit: true });
 }
+
+/// Linked parts (1.5.0) over IPC: a linked duplicate, an edit in one part
+/// comes back from the engine as one batch with its copy (the UI's copy
+/// follows it exactly), an edit across a linked edge is refused, one undo
+/// takes the edit and its copy away, and a pasted part whose recording is
+/// gone is refused.
+#[test]
+fn linked_parts_mirror_refuse_and_undo_over_ipc() {
+    let e = Engine::start("links", &[("NIRUIO_TEST_INPUT", "silence")]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "LINKS".into(),
+        template: Template::SynthAndAudio,
+    });
+    let (mut p, dir) = c.project();
+    let synth = track(&p, "SYNTH");
+    let midi = |start: f64, len: f64, key: u8| Clip {
+        color: None,
+        comp: Vec::new(),
+        x: Default::default(),
+        id: 0,
+        start,
+        name: String::new(),
+        mute: false,
+        take: 0,
+        data: ClipData::Midi {
+            looped: None,
+            len,
+            takes: vec![MidiTake {
+                notes: vec![Note(0.0, 1.0, key, 100, 0)],
+                cc: vec![],
+            }],
+        },
+    };
+    for op in [
+        Op::SetParts {
+            parts: vec![Part {
+                id: 0,
+                name: "CHORUS".into(),
+                start: 0.0,
+                end: 8.0,
+                hold: false,
+                change: Change::Bar,
+                fade_ms: 0,
+                color: 0,
+            }],
+        },
+        Op::AddClip {
+            track: synth,
+            clip: midi(0.0, 4.0, 60),
+        },
+    ] {
+        let op = c.op(op);
+        follow(&mut p, &op);
+    }
+    let id = p.parts[0].id;
+    let op = c.op(Op::Batch {
+        ops: vec![
+            Op::CopyTime {
+                start: 0.0,
+                end: 8.0,
+                to: 8.0,
+            },
+            Op::LinkParts {
+                from: id,
+                starts: vec![8.0],
+            },
+        ],
+    });
+    follow(&mut p, &op);
+    assert_eq!(nirudaw::links::members(&p, id).len(), 2);
+    // A new clip in the copy: the engine adds it to the first part too.
+    let op = c.op(Op::AddClip {
+        track: synth,
+        clip: midi(13.0, 1.0, 72),
+    });
+    assert!(
+        matches!(&op, Op::Batch { ops } if ops.iter().any(|o| matches!(o, Op::FillPart { .. })))
+    );
+    follow(&mut p, &op);
+    let starts: Vec<f64> = p
+        .track(synth)
+        .unwrap()
+        .clips
+        .iter()
+        .map(|c| c.start)
+        .collect();
+    assert_eq!(starts, vec![0.0, 5.0, 8.0, 13.0]);
+    let (q, _) = c.hello();
+    assert_eq!(q, p, "the UI's copy follows the engine");
+    // Across the edge: the first clip made 10 beats long.
+    let mut long = (**p.track(synth).unwrap().clips.first().unwrap()).clone();
+    if let ClipData::Midi { len, .. } = &mut long.data {
+        *len = 10.0;
+    }
+    c.send(ToEngine::Op {
+        op: Op::SetClip { clip: long },
+    });
+    let text = c.wait(10.0, |m| match m {
+        FromEngine::Message { text, error: true } => Some(text.clone()),
+        FromEngine::Applied { .. } => panic!("an edit across a linked edge went in"),
+        _ => None,
+    });
+    assert!(text.contains("edge"), "{text}");
+    // One undo takes the clip and its copy away.
+    c.send(ToEngine::Undo);
+    let (q, _) = c.project();
+    let starts: Vec<f64> = q
+        .track(synth)
+        .unwrap()
+        .clips
+        .iter()
+        .map(|c| c.start)
+        .collect();
+    assert_eq!(starts, vec![0.0, 8.0]);
+    // A part copied before its recording was deleted.
+    let section = nirudaw::arrange::Section {
+        name: "OLD".into(),
+        color: 0,
+        len: 4.0,
+        tracks: vec![{
+            let mut t = (**q
+                .tracks
+                .iter()
+                .find(|t| t.kind == TrackKind::Audio)
+                .unwrap())
+            .clone();
+            t.clips = vec![std::sync::Arc::new(Clip {
+                color: None,
+                comp: Vec::new(),
+                x: Default::default(),
+                id: 0,
+                start: 0.0,
+                name: String::new(),
+                mute: false,
+                take: 0,
+                data: ClipData::Audio {
+                    frames: 4800,
+                    takes: vec![AudioTake {
+                        file: "media/gone.wav".into(),
+                        src: 0,
+                    }],
+                    fade_in: 0,
+                    fade_out: 0,
+                    gain_db: 0.0,
+                    fade_curve: 0,
+                    looped: None,
+                    ext: Default::default(),
+                },
+            })];
+            t
+        }],
+    };
+    c.send(ToEngine::PasteSection {
+        from: dir.clone(),
+        section: Box::new(section),
+        to: 16.0,
+    });
+    let text = c.wait(10.0, |m| match m {
+        FromEngine::Message { text, error: true } => Some(text.clone()),
+        FromEngine::Applied { .. } => panic!("a part with a missing recording was pasted"),
+        _ => None,
+    });
+    assert!(text.contains("gone"), "{text}");
+}

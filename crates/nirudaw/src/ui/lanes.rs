@@ -169,6 +169,9 @@ pub enum StackAct {
     PartCopy(u32),
     /// The FORM row shown or hidden.
     FormRow,
+    // 1.5.0 parts
+    /// The parts this part can be linked with, as a menu.
+    PartLinks(u32),
 }
 
 #[cfg(test)]

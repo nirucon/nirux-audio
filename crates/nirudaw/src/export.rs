@@ -739,6 +739,20 @@ fn stem_copy(p: &Project, id: u32) -> (Project, Option<u32>) {
 /// Render `p` offline from `from` for `frames` (and the tail): (left,
 /// right). The limiter's look-ahead is rendered first and dropped, so the
 /// output lines up with the timeline. `progress` gets 0..1 of this render.
+/// Worker threads for an export (1.5.0): `NIRUDAW_EXPORT_THREADS` (0:
+/// this thread alone), else the engine's DSP threads setting
+/// (`dsp_threads` 0 in settings.json, or `NIRUDAW_DSP_THREADS=0`, makes
+/// exports single-threaded too).
+pub fn export_workers() -> usize {
+    if let Some(n) = std::env::var("NIRUDAW_EXPORT_THREADS")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+    {
+        return n.min(crate::engine::pool::MAX_WORKERS);
+    }
+    crate::devices::Settings::load().dsp_workers()
+}
+
 fn render(
     p: &Project,
     dir: &Path,
@@ -748,8 +762,29 @@ fn render(
     tail: bool,
     progress: &mut dyn FnMut(f32),
 ) -> (Vec<f32>, Vec<f32>) {
+    render_on(p, dir, only, from, frames, tail, progress, export_workers())
+}
+
+/// `render` with `workers` worker threads processing the tracks (0: this
+/// thread alone). The tracks are mixed in track order on this thread
+/// whichever thread processed them, so the result is the same bit for
+/// bit (`export_threads_render_bit_identical`).
+#[allow(clippy::too_many_arguments)]
+fn render_on(
+    p: &Project,
+    dir: &Path,
+    only: Option<u32>,
+    from: i64,
+    frames: usize,
+    tail: bool,
+    progress: &mut dyn FnMut(f32),
+    workers: usize,
+) -> (Vec<f32>, Vec<f32>) {
     let rate = p.sample_rate.max(1);
     let (mut host, mut rt) = pair(rate as f32, None);
+    if workers > 0 && p.tracks.len() > 1 {
+        rt.set_pool(crate::engine::pool::Pool::new(workers, 0), true);
+    }
     rt.offline = true;
     host.only = only;
     host.sync(p, dir);
@@ -1241,6 +1276,143 @@ pub(crate) mod tests {
             assert_eq!(w.file_channels, 2);
             (w.channels[0].clone(), w.channels[1].clone(), w.sample_rate)
         }
+    }
+
+    /// 1.5.0: an export on worker threads is the same bit for bit as one
+    /// on a single thread (busses, sends, instruments, effects,
+    /// automation), whatever the number of workers.
+    #[test]
+    fn export_threads_render_bit_identical() {
+        let d = tmp("threads");
+        let mut p = small_project(&d);
+        // The plugins whose renders are deterministic (worker-thread
+        // loaders such as NIRUVERB's are not, even on one thread).
+        let room = id_of(&p, "ROOM");
+        let verb = p.track(room).unwrap().fx[0].id;
+        op(&mut p, Op::RemoveSlot { id: verb });
+        op(
+            &mut p,
+            Op::AddSlot {
+                track: room,
+                plugin: "nirudelay".into(),
+                instrument: false,
+                index: None,
+                state: String::new(),
+            },
+        );
+        for (k, plugin) in [
+            "nirusynth",
+            "nirudrone",
+            "nirusvartsynth",
+            "nirusynth",
+            "nirudrone",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            op(
+                &mut p,
+                Op::AddTrack {
+                    kind: TrackKind::Instrument,
+                    name: format!("I{k}"),
+                    plugin: Some(plugin.into()),
+                    index: None,
+                },
+            );
+            let id = id_of(&p, &format!("I{k}"));
+            for fx in ["nirutape", "nirucomp"] {
+                op(
+                    &mut p,
+                    Op::AddSlot {
+                        track: id,
+                        plugin: fx.into(),
+                        instrument: false,
+                        index: None,
+                        state: String::new(),
+                    },
+                );
+            }
+            op(
+                &mut p,
+                Op::AddSend {
+                    track: id,
+                    to: room,
+                    level_db: -6.0,
+                    pre: k % 2 == 0,
+                },
+            );
+            op(
+                &mut p,
+                Op::AddClip {
+                    track: id,
+                    clip: Clip {
+                        color: None,
+                        comp: Vec::new(),
+                        x: Default::default(),
+                        id: 0,
+                        start: 0.25 * k as f64,
+                        name: String::new(),
+                        mute: false,
+                        take: 0,
+                        data: ClipData::Midi {
+                            looped: None,
+                            len: 4.0,
+                            takes: vec![MidiTake {
+                                notes: (0..8)
+                                    .map(|n| {
+                                        Note(
+                                            n as f64 * 0.5,
+                                            0.4,
+                                            48 + (n * 5 + k as u8) % 30,
+                                            90,
+                                            0,
+                                        )
+                                    })
+                                    .collect(),
+                                cc: vec![],
+                            }],
+                        },
+                    },
+                },
+            );
+            op(
+                &mut p,
+                Op::SetLane {
+                    track: id,
+                    lane: Lane {
+                        target: Target::Volume,
+                        points: vec![(0.0, -12.0), (3.0, 0.0)],
+                        on: true,
+                    },
+                },
+            );
+        }
+        let frames = 48000 * 3;
+        let one = render_on(&p, &d, None, 0, frames, true, &mut |_| {}, 0);
+        assert!(one.0.iter().any(|x| x.abs() > 1e-3), "it plays");
+        let again = render_on(&p, &d, None, 0, frames, true, &mut |_| {}, 0);
+        assert!(one == again, "the plugins render the same twice");
+        for workers in [1, 3, 7] {
+            let many = render_on(&p, &d, None, 0, frames, true, &mut |_| {}, workers);
+            assert_eq!(one.0.len(), many.0.len(), "{workers} workers: length");
+            let same = one
+                .0
+                .iter()
+                .zip(&many.0)
+                .chain(one.1.iter().zip(&many.1))
+                .all(|(a, b)| a.to_bits() == b.to_bits());
+            assert!(same, "{workers} workers: not bit identical");
+        }
+        // A stem (one track and the busses it feeds) too.
+        let i0 = id_of(&p, "I0");
+        let a = render_on(&p, &d, Some(i0), 0, frames, false, &mut |_| {}, 0);
+        let b = render_on(&p, &d, Some(i0), 0, frames, false, &mut |_| {}, 5);
+        assert!(a
+            .0
+            .iter()
+            .zip(&b.0)
+            .all(|(x, y)| x.to_bits() == y.to_bits()));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
