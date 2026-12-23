@@ -1430,6 +1430,16 @@ fn live_mode_follows_the_view_and_tiles_go() {
         LiveView::pending_text(&fx.ctx()).as_deref(),
         Some("BUILD AT BAR 5")
     );
+    // The countdown to the next part: none while stopped or holding.
+    assert_eq!(LiveView::bars_to_next(&fx.ctx()), None);
+    fx.st.playing = true;
+    fx.st.beat = 13.0;
+    assert_eq!(LiveView::bars_to_next(&fx.ctx()), Some(1));
+    fx.st.change_at = None;
+    assert_eq!(LiveView::bars_to_next(&fx.ctx()), None);
+    fx.st.part = 3;
+    fx.st.beat = 66.0;
+    assert_eq!(LiveView::bars_to_next(&fx.ctx()), Some(4));
     let _ = std::fs::remove_dir_all(d);
 }
 

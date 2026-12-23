@@ -2304,6 +2304,21 @@ fn lcd_look(conn: &Conn, cfg: &UiConfig) -> u64 {
         .wrapping_mul(31)
         .wrapping_add(st.rec_seconds as u64)
         .wrapping_add(conn.connected() as u64 * 7)
+        .wrapping_mul(31)
+        .wrapping_add(tempo_look(conn))
+}
+
+/// The tempo and meter at the playhead, when the song changes them (the
+/// LCD draws them again as the playhead passes a change or a ramp).
+fn tempo_look(conn: &Conn) -> u64 {
+    let t = &conn.st.project.time;
+    if t.tempo.len() <= 1 && t.meter.len() <= 1 {
+        return 0;
+    }
+    let tm = &conn.st.tm;
+    let b = conn.st.status.beat;
+    let (n, d) = tm.meter_at(b);
+    ((tm.bpm_at(b) * 10.0).round() as u64) << 16 | (n as u64) << 8 | d as u64
 }
 
 // ------------------------------------------------------------ frame drawing
@@ -2686,6 +2701,40 @@ fn draw_lcd(
 ) -> Vec<R> {
     let st = &conn.st.status;
     let tm = &conn.st.tm;
+    // A song with tempo or meter changes: BPM and METER follow the
+    // playhead (not while one of them is being typed).
+    let mut moving: Vec<R> = Vec::new();
+    if tempo_look(conn) != 0 && _edit.is_none() && !conn.st.project.free_time() {
+        let bpm = tm.bpm_at(st.beat);
+        let (n, d) = tm.meter_at(st.beat);
+        for (r, top, val) in [
+            (l.tempo, "BPM", super::tempo_lane::bpm_text(bpm)),
+            (l.meter, "METER", format!("{n}/{d}")),
+        ] {
+            let fr = R::new(r.x + 2.0, l.lcd.y + 3.0, r.w - 3.0, l.lcd.h - 6.0);
+            c.rect(fr, pal.lcd_bg, 1.0);
+            c.text_spaced(
+                Face::Sans,
+                8.0,
+                r.cx(),
+                r.y + 3.5,
+                Align::Center,
+                pal.lcd_on,
+                0.72,
+                top,
+                0.7,
+            );
+            w::lcd_text(
+                c,
+                R::new(r.x + 2.0, r.y + 16.0, r.w - 4.0, 13.0),
+                13.0 / 7.0,
+                pal,
+                Align::Center,
+                &val,
+            );
+            moving.push(fr);
+        }
+    }
     let pos_r = R::new(
         l.lcd.x + 4.0,
         l.lcd.y + 2.0,
@@ -2775,7 +2824,8 @@ fn draw_lcd(
         1.0,
         &bottom,
     );
-    vec![pos_r, cr]
+    moving.extend([pos_r, cr]);
+    moving
 }
 
 /// The clip F2 opens when none was chosen: a selected clip, else the

@@ -596,6 +596,14 @@ pub enum TimeMode {
 pub struct TempoPoint {
     pub beat: f64,
     pub bpm: f64,
+    /// The tempo glides (linearly in beats) from here to the next
+    /// point's tempo instead of jumping there.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ramp: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -620,6 +628,7 @@ impl Default for Time {
             tempo: vec![TempoPoint {
                 beat: 0.0,
                 bpm: 120.0,
+                ramp: false,
             }],
             meter: vec![MeterPoint {
                 beat: 0.0,

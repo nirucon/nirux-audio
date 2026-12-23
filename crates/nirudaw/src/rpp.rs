@@ -165,23 +165,25 @@ fn tempo_env(p: &Project, tm: &TempoMap, o: &mut String) {
     if tm.free {
         return;
     }
-    // (beat, meter change).
-    let mut pts: Vec<(f64, Option<(u32, u32)>)> = Vec::new();
+    // (beat, meter change, a ramp from here).
+    type Pt = (f64, Option<(u32, u32)>, bool);
+    let mut pts: Vec<Pt> = Vec::new();
     for t in &p.time.tempo {
-        pts.push((t.beat.max(0.0), None));
+        pts.push((t.beat.max(0.0), None, t.ramp));
     }
     for m in &p.time.meter {
         let b = tm.next_bar_line(m.beat.max(0.0));
-        pts.push((b, Some(tm.meter_at(b))));
+        pts.push((b, Some(tm.meter_at(b)), false));
     }
     pts.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut merged: Vec<(f64, Option<(u32, u32)>)> = Vec::new();
-    for (b, m) in pts {
+    let mut merged: Vec<Pt> = Vec::new();
+    for (b, m, ramp) in pts {
         match merged.last_mut() {
             Some(last) if (last.0 - b).abs() < 1e-9 => {
                 last.1 = last.1.or(m);
+                last.2 |= ramp;
             }
-            _ => merged.push((b, m)),
+            _ => merged.push((b, m, ramp)),
         }
     }
     if merged.len() <= 1 {
@@ -193,15 +195,17 @@ fn tempo_env(p: &Project, tm: &TempoMap, o: &mut String) {
     let _ = writeln!(o, "    LANEHEIGHT 0 0");
     let _ = writeln!(o, "    ARM 0");
     let _ = writeln!(o, "    DEFSHAPE 1 -1 -1");
-    for (b, m) in merged {
+    for (b, m, ramp) in merged {
         let secs = f(tm.beat_to_secs(b));
         let bpm = f(tm.bpm_at(b));
+        // Shape 0: linear (a ramp to the next point), 1: square (a step).
+        let shape = if ramp { 0 } else { 1 };
         match m {
             Some((num, den)) => {
-                let _ = writeln!(o, "    PT {secs} {bpm} 1 {} 0 1", num + den * 65536);
+                let _ = writeln!(o, "    PT {secs} {bpm} {shape} {} 0 1", num + den * 65536);
             }
             None => {
-                let _ = writeln!(o, "    PT {secs} {bpm} 1");
+                let _ = writeln!(o, "    PT {secs} {bpm} {shape}");
             }
         }
     }
@@ -528,10 +532,12 @@ mod tests {
             TempoPoint {
                 beat: 0.0,
                 bpm: 120.0,
+                ramp: false,
             },
             TempoPoint {
                 beat: 8.0,
                 bpm: 60.0,
+                ramp: false,
             },
         ];
         p.time.meter = vec![
@@ -699,6 +705,21 @@ mod tests {
             color: 0,
         });
         p
+    }
+
+    #[test]
+    fn a_tempo_ramp_is_a_linear_envelope_point() {
+        let mut p = project();
+        p.time.tempo[0].ramp = true;
+        let root = parse(&render(&p));
+        let env = &root.kids("TEMPOENVEX")[0];
+        let pts = env.lines_of("PT");
+        // 120 -> 60 over 8 beats: linear shape (0) at 0, square after.
+        assert_eq!(pts[0][3], "0");
+        assert_eq!(pts[1][3], "1");
+        // 8 beats gliding 120 -> 60 take 8 ln 2 s (about 5.545).
+        let secs: f64 = pts[1][1].parse().unwrap();
+        assert!((secs - 8.0 * std::f64::consts::LN_2).abs() < 1e-3, "{secs}");
     }
 
     #[test]

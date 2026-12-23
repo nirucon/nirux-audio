@@ -1,6 +1,7 @@
 //! The tempo and meter map: beats (quarter notes) to samples and back,
 //! bars and beats for the ruler and the grid. Tempo is constant between
-//! points (no ramps). In free time the map is a fixed 60 BPM in 4/4, so a
+//! points, or a ramp: a point with `ramp` glides linearly (in beats) to
+//! the next point's tempo. In free time the map is a fixed 60 BPM in 4/4, so a
 //! beat is a second.
 use crate::model::{MeterPoint, TempoPoint, Time, TimeMode};
 
@@ -10,6 +11,35 @@ struct Seg {
     bpm: f64,
     /// Samples at `beat`.
     sample: f64,
+    /// BPM change per beat (0: a steady tempo until the next point).
+    k: f64,
+}
+
+impl Seg {
+    /// The tempo `db` beats into the segment.
+    fn bpm_after(&self, db: f64) -> f64 {
+        (self.bpm + self.k * db).max(1.0)
+    }
+
+    /// Samples from the segment's start to `db` beats into it.
+    fn samples_for(&self, db: f64, rate: f64) -> f64 {
+        if self.k.abs() < 1e-12 {
+            db * 60.0 / self.bpm * rate
+        } else {
+            // dt = 60 / (b0 + k x) dx  =>  t = 60 / k ln((b0 + k db) / b0)
+            60.0 / self.k * (self.bpm_after(db) / self.bpm).ln() * rate
+        }
+    }
+
+    /// Beats from the segment's start after `ds` samples.
+    fn beats_for(&self, ds: f64, rate: f64) -> f64 {
+        let t = ds / rate;
+        if self.k.abs() < 1e-12 {
+            t * self.bpm / 60.0
+        } else {
+            self.bpm * ((self.k * t / 60.0).exp() - 1.0) / self.k
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -37,6 +67,7 @@ impl TempoMap {
             vec![TempoPoint {
                 beat: 0.0,
                 bpm: 60.0,
+                ramp: false,
             }]
         } else {
             time.tempo
@@ -45,30 +76,45 @@ impl TempoMap {
                 .map(|p| TempoPoint {
                     beat: p.beat.max(0.0),
                     bpm: p.bpm.clamp(10.0, 400.0),
+                    ramp: p.ramp,
                 })
                 .collect()
         };
         tempo.sort_by(|a, b| a.beat.total_cmp(&b.beat));
         if tempo.first().is_none_or(|p| p.beat > 0.0) {
             let bpm = tempo.first().map(|p| p.bpm).unwrap_or(120.0);
-            tempo.insert(0, TempoPoint { beat: 0.0, bpm });
+            tempo.insert(
+                0,
+                TempoPoint {
+                    beat: 0.0,
+                    bpm,
+                    ramp: false,
+                },
+            );
         }
-        let mut segs: Vec<Seg> = Vec::with_capacity(tempo.len());
+        // One point per beat (the later wins).
+        let mut pts: Vec<TempoPoint> = Vec::with_capacity(tempo.len());
         for p in tempo {
+            match pts.last_mut() {
+                Some(l) if (l.beat - p.beat).abs() < 1e-9 => *l = p,
+                _ => pts.push(p),
+            }
+        }
+        let mut segs: Vec<Seg> = Vec::with_capacity(pts.len());
+        for (i, p) in pts.iter().enumerate() {
+            let k = match pts.get(i + 1) {
+                Some(n) if p.ramp && n.beat > p.beat + 1e-9 => (n.bpm - p.bpm) / (n.beat - p.beat),
+                _ => 0.0,
+            };
             let sample = match segs.last() {
                 None => 0.0,
-                Some(s) => s.sample + (p.beat - s.beat) * 60.0 / s.bpm * rate,
+                Some(s) => s.sample + s.samples_for(p.beat - s.beat, rate),
             };
-            if let Some(last) = segs.last_mut() {
-                if (last.beat - p.beat).abs() < 1e-9 {
-                    last.bpm = p.bpm;
-                    continue;
-                }
-            }
             segs.push(Seg {
                 beat: p.beat,
                 bpm: p.bpm,
                 sample,
+                k,
             });
         }
         let mut meter: Vec<MeterPoint> = if free {
@@ -140,12 +186,19 @@ impl TempoMap {
 
     pub fn beat_to_sample(&self, beat: f64) -> f64 {
         let s = self.seg_at_beat(beat);
-        s.sample + (beat - s.beat) * 60.0 / s.bpm * self.rate
+        if beat < s.beat {
+            // Before the start: the first tempo goes on.
+            return s.sample + (beat - s.beat) * 60.0 / s.bpm * self.rate;
+        }
+        s.sample + s.samples_for(beat - s.beat, self.rate)
     }
 
     pub fn sample_to_beat(&self, sample: f64) -> f64 {
         let s = self.seg_at_sample(sample);
-        s.beat + (sample - s.sample) / self.rate * s.bpm / 60.0
+        if sample < s.sample {
+            return s.beat + (sample - s.sample) / self.rate * s.bpm / 60.0;
+        }
+        s.beat + s.beats_for(sample - s.sample, self.rate)
     }
 
     pub fn beat_to_secs(&self, beat: f64) -> f64 {
@@ -157,7 +210,13 @@ impl TempoMap {
     }
 
     pub fn bpm_at(&self, beat: f64) -> f64 {
-        self.seg_at_beat(beat).bpm
+        let s = self.seg_at_beat(beat);
+        s.bpm_after((beat - s.beat).max(0.0))
+    }
+
+    /// Whether the tempo glides somewhere (a ramp).
+    pub fn ramps(&self) -> bool {
+        self.segs.iter().any(|s| s.k != 0.0)
     }
 
     /// Samples per beat at `beat`.
@@ -257,7 +316,11 @@ mod tests {
             mode: TimeMode::Bars,
             tempo: tempo
                 .iter()
-                .map(|&(beat, bpm)| TempoPoint { beat, bpm })
+                .map(|&(beat, bpm)| TempoPoint {
+                    beat,
+                    bpm,
+                    ramp: false,
+                })
                 .collect(),
             meter: meter
                 .iter()
@@ -296,6 +359,34 @@ mod tests {
         let tm = TempoMap::new(&time(&[(0.0, 120.0)], &[(0.0, 4, 4), (5.0, 3, 4)]), 48000);
         assert_eq!(tm.bar_start(2), 8.0);
         assert_eq!(tm.bar_len(8.5), 3.0);
+    }
+
+    #[test]
+    fn a_ramp_glides_and_maps_both_ways() {
+        let mut t = time(&[(0.0, 60.0), (4.0, 120.0), (8.0, 120.0)], &[]);
+        t.tempo[0].ramp = true;
+        let tm = TempoMap::new(&t, 48000);
+        assert!(tm.ramps());
+        assert!((tm.bpm_at(2.0) - 90.0).abs() < 1e-9);
+        assert!((tm.bpm_at(4.0) - 120.0).abs() < 1e-9);
+        // 60 -> 120 over 4 beats: t = 60/15 * ln 2 seconds.
+        let want = 4.0 * std::f64::consts::LN_2 * 48000.0;
+        assert!((tm.beat_to_sample(4.0) - want).abs() < 1e-6);
+        // Faster than 60 BPM all the way, slower than 120.
+        assert!(tm.beat_to_sample(4.0) < 4.0 * 48000.0);
+        assert!(tm.beat_to_sample(4.0) > 2.0 * 48000.0);
+        // Then steady 120 (half a second per beat).
+        assert!((tm.beat_to_sample(6.0) - want - 48000.0).abs() < 1e-6);
+        for b in [0.0, 0.5, 1.7, 3.99, 4.0, 5.2, 9.0] {
+            let s = tm.beat_to_sample(b);
+            assert!((tm.sample_to_beat(s) - b).abs() < 1e-9, "{b}");
+        }
+        // A ramp on the last point has nothing to glide to.
+        let mut t = time(&[(0.0, 100.0)], &[]);
+        t.tempo[0].ramp = true;
+        let tm = TempoMap::new(&t, 48000);
+        assert!(!tm.ramps());
+        assert_eq!(tm.bpm_at(50.0), 100.0);
     }
 
     #[test]

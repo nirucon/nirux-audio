@@ -284,10 +284,12 @@ fn a_tempo_change_moves_clips() {
                     TempoPoint {
                         beat: 0.0,
                         bpm: 120.0,
+                        ramp: false,
                     },
                     TempoPoint {
                         beat: 2.0,
                         bpm: 60.0,
+                        ramp: false,
                     },
                 ],
                 meter: vec![],
@@ -315,6 +317,54 @@ fn a_tempo_change_moves_clips() {
     let (l, _) = render(&p, &d, 48000.0, 0, 100_000, 256);
     let first = l.iter().position(|v| v.abs() > 1e-6).unwrap();
     assert_eq!(first, 96_000);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn a_tempo_ramp_places_clips_where_the_glide_brings_them() {
+    let d = tmp("ramp");
+    let x = vec![0.25f32; 1000];
+    write_wav_f32(&d.join("media/s.wav"), 48000, &[&x]).unwrap();
+    let mut p = Project::new("ramp");
+    p.master.limiter = false;
+    let time = Time {
+        tempo: vec![
+            TempoPoint {
+                beat: 0.0,
+                bpm: 60.0,
+                ramp: true,
+            },
+            TempoPoint {
+                beat: 4.0,
+                bpm: 120.0,
+                ramp: false,
+            },
+        ],
+        ..Time::default()
+    };
+    op(&mut p, Op::SetTime { time });
+    op(
+        &mut p,
+        Op::AddTrack {
+            kind: TrackKind::Audio,
+            name: "A".into(),
+            plugin: None,
+            index: None,
+        },
+    );
+    let a = last_track(&p);
+    op(
+        &mut p,
+        Op::AddClip {
+            track: a,
+            clip: audio_clip("media/s.wav", 4.0, 1000),
+        },
+    );
+    // 60 -> 120 BPM over 4 beats: 4 ln 2 s (not 4 s, not 2 s).
+    let (l, _) = render(&p, &d, 48000.0, 0, 200_000, 256);
+    let first = l.iter().position(|v| v.abs() > 1e-6).unwrap() as f64;
+    let want = 4.0 * std::f64::consts::LN_2 * 48000.0;
+    assert!((first - want).abs() <= 1.0, "{first} vs {want}");
     let _ = std::fs::remove_dir_all(d);
 }
 

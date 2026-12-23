@@ -474,7 +474,11 @@ pub fn show_locked(op: &Op) -> bool {
         | Op::JoinClips { .. }
         | Op::DuplicateClips { .. }
         | Op::RemoveLane { .. }
-        | Op::SetTime { .. } => true,
+        | Op::SetTime { .. }
+        | Op::InsertTime { .. }
+        | Op::DeleteTime { .. }
+        | Op::CopyTime { .. }
+        | Op::MoveTime { .. } => true,
         Op::Batch { ops } => ops.iter().any(show_locked),
         _ => false,
     }
@@ -500,6 +504,9 @@ pub fn show_blocks(m: &ToEngine) -> Option<&'static str> {
 struct Clock {
     sync: niruio::sync::Sync,
     out: niruio::clockout::ClockOut,
+    /// The tempo last put on the timeline (the map may change it while
+    /// playing: `clock_map_tick`).
+    bpm: f64,
 }
 
 /// The engine: everything the control thread owns.
@@ -2368,6 +2375,7 @@ impl Engine {
                 } else {
                     ((p.bpm * k) * 100.0).round() / 100.0
                 },
+                ramp: p.ramp,
             })
             .collect();
         self.apply(Op::FollowTempo { tempo }, None);
@@ -3029,7 +3037,11 @@ impl Engine {
             &self.settings.clock_port,
         ) {
             Ok(out) => {
-                self.clock = Some(Clock { sync, out });
+                self.clock = Some(Clock {
+                    sync,
+                    out,
+                    bpm: 0.0,
+                });
                 self.clock_update();
             }
             Err(e) => self.message(&format!("MIDI clock: {e}"), true),
@@ -3046,12 +3058,29 @@ impl Engine {
         let beat = tm.sample_to_beat(self.pos().max(0) as f64);
         let playing = self.host.status.playing.load(Ordering::Relaxed);
         let now = niruio::sync::now_ns();
+        let bpm = tm.bpm_at(beat);
         c.sync.set_timeline(niruio::sync::Timeline {
-            tempo: niruio::sync::clamp_tempo(tm.bpm_at(beat)),
+            tempo: niruio::sync::clamp_tempo(bpm),
             anchor_ns: now + 20_000_000,
             anchor_beat: beat,
             playing,
         });
+        if let Some(c) = self.clock.as_mut() {
+            c.bpm = bpm;
+        }
+    }
+
+    /// MIDI clock out follows the tempo map while playing: a tempo change
+    /// (a step, or a ramp as it glides) goes on the clock's timeline.
+    fn clock_map_tick(&mut self) {
+        let Some(c) = self.clock.as_ref() else { return };
+        if !self.playing() {
+            return;
+        }
+        let bpm = self.tempo().bpm_at(self.beat_now());
+        if (bpm - c.bpm).abs() > 0.05 {
+            self.clock_update();
+        }
     }
 
     // ------------------------------------------------------------ mirror
@@ -5090,6 +5119,7 @@ impl Engine {
         self.vault_tick();
         self.update_ports();
         self.clock_in_tick();
+        self.clock_map_tick();
         self.retro_tick();
         self.drain_events();
         self.finish_records(false);

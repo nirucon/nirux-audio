@@ -167,7 +167,8 @@ that work everywhere; any key or click closes it.
   looks (`V`): DEFAULT, COMPACT and CONSOLE, a vintage desk (see
   [The mixer's looks](#the-mixers-looks-default-compact-console)).
 - **Live (F4)**: the stage view: the part playing in very large type, the
-  next part and when the change comes, bar and beat, time, tempo, CPU and
+  next part and how many bars until it comes (IN 3 BARS, LAST BAR in the
+  accent colour), bar and beat, time, tempo, CPU and
   dropouts, and the parts as big tiles.
 
 **Meters** show what the track plays. A track's input shows on its meter
@@ -477,6 +478,34 @@ clip the same effects apply to the notes at once (reverse, longer, or
 moved in pitch).
 ## Arranging the song
 
+### Parts, the song overview and the tempo
+
+Above the tracks Record has four rows:
+
+- **SONG**: the whole song in one thin strip, whatever the zoom: the parts
+  in their colours, where there is music, markers, the loop, the playhead
+  and a frame for what the timeline shows. Click or drag in it to go
+  there; double-click shows the whole song.
+- The **ruler**: bars (or time), loop and punch, markers.
+- **TEMPO**: the tempo map as a line, with a point at each change and the
+  meter changes as small tags (3/4, 7/8) on their bar lines.
+  Double-click adds a tempo change on the nearest bar line (Shift: on
+  the grid); drag a point up or down for its BPM (Shift: in tenths) or
+  sideways along the bars (Shift: the grid); double-click a point to type its tempo. Right
+  click a point: **RAMP TO THE NEXT TEMPO** (the tempo glides there
+  instead of jumping), set or delete it. Right click an empty place:
+  add a tempo change or a meter from that bar. Meter tags drag along the
+  bars and take a typed meter on double-click. Each edit is one undo
+  step. Playing, the click, recording, Live, export, the .RPP export (a
+  ramp is a linear tempo point) and the MIDI clock out all follow the
+  map, ramps too; the tempo in the top bar is the one at the playhead.
+- **PARTS**: the song's sections as coloured, named blocks. Double-click
+  or right-click an empty place to add one (right click offers INTRO,
+  VERSE, CHORUS, BRIDGE, OUTRO and more; VERSE counts itself: VERSE 1,
+  VERSE 2). Click a part to go to its start, double-click to rename it,
+  drag its edges to resize it, click its loop sign to loop it (again: the
+  loop off). Dragging a part moves the music, as below.
+
 Bars go in and out across every track at once: the clips (cut where the
 edit begins), their automation, the master's automation, markers, parts,
 the loop and punch, and tempo and meter changes all move together. Each
@@ -487,7 +516,10 @@ edit is one undo step.
 | `Ctrl+Insert` | insert empty bars: as many as the loop when it is on, else one bar at the play position |
 | `Ctrl+Delete` | delete the bars of the loop (or the bar at the play position); everything after moves back |
 | `Alt+D` | copy the part at the play position after itself (verse to verse 2); with the loop on, the loop's bars |
-| right-click a part | copy it after itself, insert a bar before it, delete it with its bars, or delete only the part |
+| drag a part | move the section: its bars with every track's music, automation, markers and tempo go where the bright line shows; what was after it closes up |
+| `Alt`+drag a part | copy the section there (VERSE becomes VERSE 2) |
+| `Ctrl`+drag a part | move only the part's block, not the music |
+| right-click a part | names, rename, colour, loop, hold, copy it after itself, insert a bar before it, delete it with its bars (the gap closes), or delete only the part |
 | right-click the ruler | insert 1 or 4 bars, delete the bar, copy the bar after itself, bars or time |
 
 Inserted bars are empty: automation holds the value it had where they go

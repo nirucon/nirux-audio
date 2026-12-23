@@ -255,6 +255,25 @@ impl LiveView {
             .is_some_and(|p| p.hold)
     }
 
+    /// Bars until the next part comes, this one counted (None: stopped,
+    /// holding, or no part playing).
+    pub fn bars_to_next(ctx: &Ctx) -> Option<u32> {
+        let st = ctx.status;
+        if !st.playing {
+            return None;
+        }
+        let p = ctx.project.parts.get(Self::current(ctx)?)?;
+        let end = match st.change_at {
+            Some(b) => b,
+            None if p.hold => return None,
+            None => p.end,
+        };
+        let tm = ctx.tm;
+        let (now, _, _) = tm.bar_of(st.beat.max(0.0));
+        let (last, _, _) = tm.bar_of((end - 1e-6).max(0.0));
+        Some((last - now + 1).max(0) as u32)
+    }
+
     /// The pending change as the stage reads it.
     pub fn pending_text(ctx: &Ctx) -> Option<String> {
         let at = ctx.status.change_at?;
@@ -377,7 +396,17 @@ impl LiveView {
             "NEXT",
             2.0,
         );
-        let (s2, t2) = fit_text(c, Face::Sans, ns, 14.0, now.w - lw - 16.0, &ntext);
+        // How many bars until it comes (counting this one), at the right.
+        let count = Self::bars_to_next(ctx).map(|n| match n {
+            0 | 1 => "LAST BAR".to_string(),
+            n => format!("IN {n} BARS"),
+        });
+        let cw = count
+            .as_deref()
+            .map(|t| c.text_width(Face::Sans, ns * 0.5, t, 2.0) + 24.0)
+            .unwrap_or(0.0);
+        let (s2, t2) = fit_text(c, Face::Sans, ns, 14.0, now.w - lw - 16.0 - cw, &ntext);
+        let nw = c.text_width(Face::Sans, s2, &t2, 0.0);
         bold(
             c,
             s2,
@@ -387,6 +416,20 @@ impl LiveView {
             fg.mix(bg, 0.15),
             &t2,
         );
+        if let Some(t) = count {
+            let last = Self::bars_to_next(ctx).is_some_and(|n| n <= 1);
+            c.text_spaced(
+                Face::Sans,
+                ns * 0.5,
+                now.x + lw + 16.0 + nw + 24.0,
+                y + ns * 0.3,
+                Align::Left,
+                if last { pal.accent } else { dim },
+                1.0,
+                &t,
+                2.0,
+            );
+        }
         y += ns * 1.25;
         // The pending change or hold.
         let ps = (now.h * 0.10).clamp(16.0, 48.0);

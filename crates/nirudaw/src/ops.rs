@@ -228,6 +228,13 @@ pub enum Op {
         end: f64,
         to: f64,
     },
+    /// `start..end` moved to `to` (a bar line outside it) across the whole
+    /// song: copied there, taken out where it was (`arrange::move_time`).
+    MoveTime {
+        start: f64,
+        end: f64,
+        to: f64,
+    },
     /// Several Ops as one undo step.
     Batch {
         ops: Vec<Op>,
@@ -325,6 +332,7 @@ impl Op {
             Op::InsertTime { .. } => "Insert bars".into(),
             Op::DeleteTime { .. } => "Delete bars".into(),
             Op::CopyTime { .. } => "Copy bars".into(),
+            Op::MoveTime { .. } => "Move bars".into(),
             Op::Batch { ops } => ops.first().map(|o| o.describe()).unwrap_or_default(),
         }
     }
@@ -449,6 +457,20 @@ impl Op {
                 format!(
                     "Copy {} from bar {} to bar {}",
                     bars(&tm, *start, end - start),
+                    tm.bar_of(*start).0 + 1,
+                    tm.bar_of(*to).0 + 1
+                )
+            }
+            Op::MoveTime { start, end, to } => {
+                let tm = TempoMap::new(&p.time, p.sample_rate);
+                let what = p
+                    .parts
+                    .iter()
+                    .find(|q| (q.start - start).abs() < 1e-6 && (q.end - end).abs() < 1e-6)
+                    .map(|q| q.name.clone())
+                    .unwrap_or_else(|| bars(&tm, *start, end - start));
+                format!(
+                    "Move {what} from bar {} to bar {}",
                     tm.bar_of(*start).0 + 1,
                     tm.bar_of(*to).0 + 1
                 )
@@ -1052,6 +1074,7 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
         Op::InsertTime { at, len } => crate::arrange::insert_time(p, *at, *len),
         Op::DeleteTime { start, end } => crate::arrange::delete_time(p, *start, *end),
         Op::CopyTime { start, end, to } => crate::arrange::copy_time(p, *start, *end, *to),
+        Op::MoveTime { start, end, to } => crate::arrange::move_time(p, *start, *end, *to),
         Op::Batch { ops } => {
             for o in ops {
                 apply(p, o)?;
@@ -1780,6 +1803,7 @@ mod tests {
                     tempo: vec![TempoPoint {
                         beat: 0.0,
                         bpm: 90.0,
+                        ramp: false,
                     }],
                     meter: vec![],
                 },

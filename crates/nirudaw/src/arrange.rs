@@ -303,6 +303,7 @@ pub fn delete_time(p: &mut Project, start: f64, end: f64) {
             p.time.tempo.push(TempoPoint {
                 beat: start,
                 bpm: bpm_end,
+                ramp: false,
             });
         }
     }
@@ -497,11 +498,13 @@ pub fn copy_time(p: &mut Project, start: f64, end: f64, to: f64) {
         p.time.tempo.push(TempoPoint {
             beat: to,
             bpm: bpm_s,
+            ramp: false,
         });
         for t in &tempo_in {
             p.time.tempo.push(TempoPoint {
                 beat: t.beat - start + to,
                 bpm: t.bpm,
+                ramp: t.ramp,
             });
         }
         if !p
@@ -513,6 +516,7 @@ pub fn copy_time(p: &mut Project, start: f64, end: f64, to: f64) {
             p.time.tempo.push(TempoPoint {
                 beat: to + len,
                 bpm: bpm_to,
+                ramp: false,
             });
         }
     }
@@ -543,6 +547,55 @@ pub fn copy_time(p: &mut Project, start: f64, end: f64, to: f64) {
         }
     }
     tidy_time(&mut p.time);
+}
+
+/// Move `start..end` (a section, on bar lines) to `to` (a bar line of the
+/// song as it is, outside the section): the section is copied there and
+/// taken out where it was, so later things close up. Its parts keep their
+/// names, ids and colours (morph scenes stay theirs); a loop on exactly
+/// the section goes with it.
+pub fn move_time(p: &mut Project, start: f64, end: f64, to: f64) {
+    if end <= start + EPS || !start.is_finite() || !end.is_finite() || !to.is_finite() {
+        return;
+    }
+    let to = to.max(0.0);
+    if to > start - EPS && to < end + EPS {
+        return;
+    }
+    let len = end - start;
+    let mut inside: Vec<Part> = p
+        .parts
+        .iter()
+        .filter(|q| q.start >= start - EPS && q.end <= end + EPS)
+        .cloned()
+        .collect();
+    inside.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let looped = (p.looping.start - start).abs() <= EPS && (p.looping.end - end).abs() <= EPS;
+    // Part ids are not all from `new_id`: the copies are the ids not seen
+    // before.
+    let before: Vec<u32> = p.parts.iter().map(|q| q.id).collect();
+    copy_time(p, start, end, to);
+    let (a, b) = if to <= start {
+        (start + len, end + len)
+    } else {
+        (start, end)
+    };
+    delete_time(p, a, b);
+    let at = if to <= start { to } else { to - len };
+    // The copies (new ids, "VERSE 2" names) get the parts' own back.
+    let mut copies: Vec<usize> = (0..p.parts.len())
+        .filter(|&i| !before.contains(&p.parts[i].id))
+        .collect();
+    copies.sort_by(|&x, &y| p.parts[x].start.total_cmp(&p.parts[y].start));
+    for (i, orig) in copies.into_iter().zip(inside.iter()) {
+        let q = &mut p.parts[i];
+        q.id = orig.id;
+        q.name = orig.name.clone();
+    }
+    if looped {
+        p.looping.start = at;
+        p.looping.end = at + len;
+    }
 }
 
 #[cfg(test)]
@@ -656,6 +709,7 @@ mod tests {
         p.time.tempo.push(TempoPoint {
             beat: 8.0,
             bpm: 90.0,
+            ramp: false,
         });
         p.time.meter.push(MeterPoint {
             beat: 8.0,
@@ -722,6 +776,7 @@ mod tests {
         p.time.tempo.push(TempoPoint {
             beat: 6.0,
             bpm: 90.0,
+            ramp: false,
         });
         delete_time(&mut p, 4.0, 8.0);
         let tm = TempoMap::new(&p.time, p.sample_rate);
@@ -765,6 +820,7 @@ mod tests {
         p.time.tempo.push(TempoPoint {
             beat: 10.0,
             bpm: 100.0,
+            ramp: false,
         });
         copy_time(&mut p, 4.0, 12.0, 16.0);
         let tm = TempoMap::new(&p.time, p.sample_rate);
@@ -781,6 +837,70 @@ mod tests {
             .collect();
         assert!(c.contains(&(16.0, 20.0)), "{c:?}");
         assert!(c.contains(&(20.0, 24.0)), "{c:?}");
+    }
+
+    #[test]
+    fn moving_a_part_moves_the_section_and_keeps_the_part() {
+        let (mut p, _) = song();
+        p.looping = Range {
+            start: 0.0,
+            end: 8.0,
+            on: true,
+        };
+        // VERSE (0..8) after CHORUS (8..16).
+        apply(
+            &mut p,
+            &Op::MoveTime {
+                start: 0.0,
+                end: 8.0,
+                to: 16.0,
+            },
+        )
+        .unwrap();
+        let names: Vec<(&str, u32, f64, f64)> = p
+            .parts
+            .iter()
+            .map(|q| (q.name.as_str(), q.id, q.start, q.end))
+            .collect();
+        assert_eq!(
+            names,
+            vec![("CHORUS", 92, 0.0, 8.0), ("VERSE", 91, 8.0, 16.0)]
+        );
+        // The verse's note (60) now plays at 8, the chorus's (62) at 1.
+        let tm = TempoMap::new(&p.time, p.sample_rate);
+        let mut notes: Vec<(f64, u8)> = Vec::new();
+        for c in &p.tracks[0].clips {
+            for n in &c.midi().unwrap().notes {
+                notes.push((c.start + n.0, n.2));
+            }
+        }
+        notes.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(notes, vec![(1.0, 62), (5.0, 64), (8.0, 60)]);
+        assert!(p.tracks[0]
+            .clips
+            .iter()
+            .all(|c| clip_end(c, &tm) <= 16.0 + 1e-9));
+        // The marker of the chorus (12) went with it to 4; the loop went
+        // with the verse.
+        assert_eq!(p.markers[0].beat, 4.0);
+        assert_eq!((p.looping.start, p.looping.end), (8.0, 16.0));
+        // Back again (before the first part): the song as it was.
+        apply(
+            &mut p,
+            &Op::MoveTime {
+                start: 8.0,
+                end: 16.0,
+                to: 0.0,
+            },
+        )
+        .unwrap();
+        let names: Vec<&str> = p.parts.iter().map(|q| q.name.as_str()).collect();
+        assert_eq!(names, vec!["VERSE", "CHORUS"]);
+        assert_eq!(p.markers[0].beat, 12.0);
+        // Into itself: nothing.
+        let before = p.clone();
+        move_time(&mut p, 0.0, 8.0, 4.0);
+        assert_eq!(p, before);
     }
 
     #[test]

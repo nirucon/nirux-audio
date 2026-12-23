@@ -3,8 +3,10 @@
 //! clips (notes in MIDI clips, waveforms in audio clips), automation lanes
 //! under their tracks. See docs/NIRUDAW-DESIGN.md, 8.
 use super::app::{PanelKind, Req, Reqs};
+use super::lanes::{StackAct, TopRow};
 use super::peaks::{self, PeakCache};
 use super::shapes::{self, Shape};
+use super::tempo_lane::{self, THit};
 use super::view::*;
 use super::widgets::{self as w, Glyph};
 use crate::ipc::{AutoMode, ToEngine, TransportCmd};
@@ -21,9 +23,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-/// Heights of the rows above the tracks.
+#[path = "record_stack.rs"]
+mod stack;
+
+/// The ruler's height (the rows above the tracks: ui/lanes.rs).
 const RULER: f32 = 26.0;
-const PARTS: f32 = 20.0;
 /// A shape being drawn: its start, end and points (beats, normalised).
 type ShapeDraw = (f64, f64, Vec<(f64, f32)>);
 
@@ -63,6 +67,10 @@ struct Geo {
     tool: R,
     ruler: R,
     parts: R,
+    /// The rows above the tracks (ui/lanes.rs) and two of them.
+    stack: super::lanes::Stack,
+    mini: R,
+    tempo: R,
     /// The area of the rows (headers and lanes), clipped.
     body: R,
     rows: Vec<Row>,
@@ -171,6 +179,29 @@ enum Drag {
         h: f32,
         y0: f32,
     },
+    /// The song overview: the view follows the mouse.
+    Mini,
+    /// A tempo point (or meter tag) dragged: the map as it would be,
+    /// what moves, where the drag began and its axis once known
+    /// (0 none yet, 1 BPM, 2 place).
+    Tempo {
+        time: Time,
+        hit: THit,
+        x0: f32,
+        y0: f32,
+        beat0: f64,
+        bpm0: f64,
+        axis: u8,
+    },
+    /// A part dragged as a section of the song: where the music goes
+    /// (an insertion point, None: nowhere yet), the mouse x, Alt (copy).
+    Section {
+        id: u32,
+        x0: f32,
+        x: f32,
+        to: Option<f64>,
+        copy: bool,
+    },
     TrackMove {
         id: u32,
         to: usize,
@@ -186,6 +217,9 @@ enum Rename {
     Track(u32),
     Part(u32),
     Marker(u32),
+    /// A tempo point's BPM, a meter tag's meter (indexes in `Time`).
+    Tempo(usize),
+    Meter(usize),
 }
 
 /// A list to pick an automation target from.
@@ -218,6 +252,8 @@ enum MenuAct {
     PartMorph(u32, u32),
     /// An arrangement edit (insert, delete or copy bars) or a part gone.
     Do(Op),
+    /// A row above the tracks (parts, tempo, meter: ui/lanes.rs).
+    Stack(StackAct),
     /// The ruler in bars or in time.
     RulerTime,
 }
@@ -322,6 +358,8 @@ pub struct RecordView {
     shape: Shape,
     period_bars: u32,
     seed: u64,
+    /// What the mouse is on in the TEMPO row.
+    tempo_hot: THit,
 }
 
 /// A drag shorter than this (pixels) is a click, not a new clip.
@@ -607,6 +645,7 @@ impl RecordView {
             clipboard: Vec::new(),
             last_r: Cell::new(R::default()),
             ruler_time: false,
+            tempo_hot: THit::Empty,
             comp_open: HashSet::new(),
             shape: Shape::Point,
             period_bars: 4,
@@ -629,10 +668,12 @@ impl RecordView {
 
     fn geo(&self, r: R, ctx: &Ctx) -> Geo {
         let hw = if r.w < 900.0 { 186.0 } else { 232.0 };
-        let tool = R::new(r.x, r.y, hw, RULER + PARTS);
-        let ruler = R::new(r.x + hw, r.y, r.w - hw, RULER);
-        let parts = R::new(r.x + hw, r.y + RULER, r.w - hw, PARTS);
-        let body = R::new(r.x, r.y + RULER + PARTS, r.w, r.h - RULER - PARTS);
+        let stack = super::lanes::Stack::new(r.x + hw, r.y, r.w - hw, ctx.project.free_time());
+        let tool = R::new(r.x, r.y, hw, stack.h);
+        let ruler = stack.get(TopRow::Ruler);
+        let parts = stack.get(TopRow::Parts);
+        let (mini, tempo) = (stack.get(TopRow::Mini), stack.get(TopRow::Tempo));
+        let body = R::new(r.x, r.y + stack.h, r.w, r.h - stack.h);
         let mut rows = Vec::new();
         let mut y = body.y - self.scroll_y;
         for (i, t) in ctx.project.tracks.iter().enumerate() {
@@ -673,6 +714,9 @@ impl RecordView {
             tool,
             ruler,
             parts,
+            stack,
+            mini,
+            tempo,
             body,
             rows,
             total,
@@ -1068,19 +1112,35 @@ impl RecordView {
         let r = g.parts;
         c.rect(r, pal.inset, 1.0);
         c.rect(R::new(r.x, r.bottom() - 1.0, r.w, 1.0), Rgb::BLACK, 0.4);
+        if ctx.project.parts.is_empty() {
+            // Say what the row is for until it has parts.
+            c.text(
+                Face::Sans,
+                9.0,
+                r.x + 8.0,
+                r.cy() - 5.5,
+                Align::Left,
+                pal.label,
+                0.9,
+                "Double-click or right-click to add parts (INTRO, VERSE, CHORUS ...), then drag them to rearrange the song",
+            );
+        }
         for (i, p) in ctx.project.parts.iter().enumerate() {
             let (x0, x1) = (self.x_of(g, p.start), self.x_of(g, p.end));
             if x1 < r.x || x0 > r.right() {
                 continue;
             }
             let col = w::track_color(p.color, pal);
-            let (px0, px1) = (x0.max(r.x).round(), x1.min(r.right()).round());
-            let pr = R::new(px0, r.y + 2.0, px1 - px0 - 1.0, r.h - 4.0);
+            let pr = self.part_rect(g, p);
             if pr.w <= 1.0 {
                 continue;
             }
             let live = ctx.status.part == i as i64;
-            c.rrect(pr, 3.0, col, if live { 0.95 } else { 0.7 });
+            c.rrect(pr, 3.0, col, if live { 0.95 } else { 0.78 });
+            let looped = Self::part_looped(ctx, p);
+            if looped {
+                c.rrect_stroke(pr.grow(1.0), 3.5, pal.accent, 1.0, 1.5);
+            }
             // Part morphing: the glide in as a rising wedge, a dot for a
             // snapshot.
             if let Some(sc) = ctx.project.scene(p.id) {
@@ -1112,12 +1172,26 @@ impl RecordView {
                 Rgb::WHITE
             };
             let hold_w = if p.hold { 16.0 } else { 0.0 };
-            let name = w::fit(c, Face::Sans, 9.0, (pr.w - 8.0 - hold_w).max(0.0), &p.name);
+            let lr = self.part_loop_rect(pr, p);
+            let loop_w = if lr.is_some() { 18.0 } else { 0.0 };
+            if let Some(lr) = lr {
+                if looped {
+                    c.rrect(lr, 2.0, pal.accent, 0.95);
+                }
+                w::glyph(c, Glyph::Loop, lr.cx(), lr.cy(), 9.0, ink);
+            }
+            let name = w::fit(
+                c,
+                Face::Sans,
+                10.0,
+                (pr.w - 8.0 - hold_w - loop_w).max(0.0),
+                &p.name,
+            );
             c.text_spaced(
                 Face::Sans,
-                9.0,
+                10.0,
                 pr.x + 5.0,
-                pr.y + 2.5,
+                pr.cy() - 6.0,
                 Align::Left,
                 ink,
                 1.0,
@@ -1136,7 +1210,7 @@ impl RecordView {
                     Face::Sans,
                     8.0,
                     hx,
-                    pr.y + 2.5,
+                    pr.cy() - 5.0,
                     Align::Center,
                     ink,
                     1.0,
@@ -1175,22 +1249,51 @@ impl RecordView {
             };
             w::button(c, *rr, pal, label, false, lit);
         }
-        c.text_spaced(
-            Face::Sans,
-            7.5,
-            r.x + 8.0,
-            r.y + RULER + 5.0,
-            Align::Left,
-            pal.label,
-            1.0,
-            "PARTS",
-            1.2,
-        );
+        // Each row's name at the left of it.
+        for (row, rr) in &g.stack.rows {
+            let label = row.label();
+            if label.is_empty() {
+                continue;
+            }
+            c.rect(R::new(r.x, rr.y, r.w - 1.0, 1.0), Rgb::BLACK, 0.18);
+            c.text_spaced(
+                Face::Sans,
+                7.5,
+                r.x + 8.0,
+                rr.cy() - 5.0,
+                Align::Left,
+                pal.label,
+                1.0,
+                label,
+                1.2,
+            );
+        }
+        if g.tempo.h > 0.0 {
+            // The song's tempo and meter, or how many changes it has.
+            let tt = &ctx.project.time;
+            let changes = tt.tempo.len() + tt.meter.len();
+            let t = if changes <= 2 {
+                let (n, d) = ctx.tm.meter_at(0.0);
+                format!("{} BPM  {n}/{d}", tempo_lane::bpm_text(ctx.tm.bpm_at(0.0)))
+            } else {
+                format!("{} CHANGES", changes - 2)
+            };
+            c.text(
+                Face::Mono,
+                8.0,
+                r.right() - 8.0,
+                g.tempo.cy() - 5.0,
+                Align::Right,
+                pal.label,
+                1.0,
+                &t,
+            );
+        }
     }
 
     fn tool_buttons(&self, g: &Geo) -> [R; 4] {
         let r = g.tool;
-        let y = r.y + 3.0;
+        let y = g.ruler.y + 3.0;
         let h = RULER - 6.0;
         let ws = [40.0, 38.0, 46.0];
         let mut x = r.x + 6.0;
@@ -2252,10 +2355,27 @@ impl RecordView {
                 );
                 tx = 22.0;
             }
-            let name = name.trim_start();
+            // A key after a tab: at the right, in the label colour.
+            let (name, hint) = stack::split_hint(name.trim_start());
+            let hw = if hint.is_empty() {
+                0.0
+            } else {
+                let hw = c.text_width(Face::Sans, 9.0, hint, 0.0) + 10.0;
+                w::text_in(
+                    c,
+                    R::new(ir.right() - hw - 6.0, ir.y, hw, ir.h),
+                    Face::Sans,
+                    9.0,
+                    Align::Right,
+                    pal.label,
+                    1.0,
+                    hint,
+                );
+                hw
+            };
             w::text_in(
                 c,
-                R::new(ir.x + tx, ir.y, ir.w - tx - 6.0, ir.h),
+                R::new(ir.x + tx, ir.y, ir.w - tx - 6.0 - hw, ir.h),
                 Face::Sans,
                 10.0,
                 Align::Left,
@@ -2498,9 +2618,8 @@ impl RecordView {
             c.rect(hr, pal.chassis_lo, 1.0);
             c.rect(R::new(hr.right() - 1.0, hr.y, 1.0, hr.h), Rgb::BLACK, 0.5);
         }
-        // The rows above.
-        self.draw_ruler(c, &g, ctx);
-        self.draw_parts(c, &g, ctx);
+        // The rows above (ui/lanes.rs).
+        self.draw_stack(c, &g, ctx);
         self.draw_tool(c, &g, ctx);
         // Part, marker or track rename field on top.
         let clip_field = match &self.rename {
@@ -2538,6 +2657,22 @@ impl RecordView {
                 Rename::Clip(_) => {
                     if let Some(r) = clip_field {
                         *rr = r;
+                    }
+                }
+                Rename::Tempo(_) | Rename::Meter(_) => {
+                    let t = &ctx.project.time;
+                    let beat = match *what {
+                        Rename::Tempo(i) => t.tempo.get(i).map(|p| p.beat),
+                        Rename::Meter(i) => t
+                            .meter
+                            .get(i)
+                            .map(|m| ctx.tm.next_bar_line(m.beat.max(0.0))),
+                        _ => None,
+                    };
+                    if let Some(b) = beat {
+                        let x0 = (g.ruler.x + ((b - self.scroll_x) * self.ppb as f64) as f32)
+                            .clamp(g.tempo.x, (g.tempo.right() - 70.0).max(g.tempo.x));
+                        *rr = R::new(x0, g.tempo.y + 1.0, 70.0, g.tempo.h - 2.0);
                     }
                 }
                 Rename::Track(_) => {}
@@ -2594,6 +2729,12 @@ impl RecordView {
             );
             out.push(R::new(pr.x - 5.0, pr.y, pr.w + 10.0, pr.h));
         }
+        let col = if ctx.status.recording {
+            pal.warn
+        } else {
+            pal.text
+        };
+        out.extend(self.mini_playhead(c, &g, ctx, col));
         out.extend(self.draw_growing(c, &g, ctx));
         // Meters in the headers.
         let mut meters = self.meters.borrow_mut();
@@ -2767,8 +2908,18 @@ impl RecordView {
                     }
                 }
                 self.hover = Some((m.x, m.y));
+                let hot = if self.drag.is_none() {
+                    tempo_lane::hit(g.tempo, &self.tl(&g), &ctx.project.time, ctx.tm, m.x, m.y)
+                } else {
+                    self.tempo_hot
+                };
+                if hot != self.tempo_hot {
+                    self.tempo_hot = hot;
+                    out.push(Action::Redraw);
+                }
                 let tip = if self.drag.is_none() {
                     self.header_tip(&g, ctx, m.x, m.y)
+                        .or_else(|| self.stack_tip(&g, ctx, m.x, m.y))
                 } else {
                     None
                 };
@@ -3331,6 +3482,9 @@ fn rename_key(
                         }
                         out.push(Action::Op(Op::SetMarkers { markers }));
                     }
+                    Rename::Tempo(_) | Rename::Meter(_) => {
+                        stack::time_typed(&what, &name, ctx, out)
+                    }
                 }
             }
             return Some(true);
@@ -3570,6 +3724,9 @@ impl RecordView {
                         part_menu_act(act, ctx, out);
                     } else if let Some((_, MenuAct::Do(op))) = menu.items.get(i) {
                         out.push(Action::Op(op.clone()));
+                    } else if let Some((_, MenuAct::Stack(act))) = menu.items.get(i) {
+                        let act = act.clone();
+                        self.stack_act(&act, (menu.at.x, menu.at.y), ctx, out);
                     } else if let Some((_, MenuAct::RulerTime)) = menu.items.get(i) {
                         self.ruler_time = !self.ruler_time;
                     } else if let Some((_, MenuAct::Lane(tg))) = menu.items.get(i) {
@@ -3638,6 +3795,14 @@ impl RecordView {
                 out.push(Action::Redraw);
             }
             return true;
+        }
+        // The song overview and the tempo row (record_stack.rs).
+        if g.mini.contains(x, y) {
+            self.mini_down(double, g, ctx, x, out);
+            return true;
+        }
+        if g.tempo.contains(x, y) {
+            return self.tempo_down(m, button, double, g, ctx, out);
         }
         // Ruler.
         if g.ruler.contains(x, y) {
@@ -3743,7 +3908,7 @@ impl RecordView {
             self.drag = Some(Drag::Locate);
             return true;
         }
-        // Parts lane.
+        // Parts lane: a part is a section of the song (record_stack.rs).
         if g.parts.contains(x, y) {
             let beat = self.beat_of(g, x).max(0.0);
             let hit = ctx.project.parts.iter().find(|p| {
@@ -3753,73 +3918,16 @@ impl RecordView {
             match hit {
                 Some(p) => {
                     let (x0, x1) = (self.x_of(g, p.start), self.x_of(g, p.end));
+                    let pr = self.part_rect(g, p);
                     if button == 3 && m.mods.ctrl {
                         self.open_color_menu(ColorOf::Part(p.id), x, y, out);
                         return true;
                     }
                     if button == 3 {
-                        // The part's menu: morphing, then the arrangement.
-                        let scene = ctx.project.scene(p.id);
-                        let bars = scene.map(|s| s.morph_bars).unwrap_or(0);
-                        let mut items = vec![(
-                            "SNAP: KEEP THE MIXER FOR THIS PART".to_string(),
-                            MenuAct::PartSnap(p.id),
-                        )];
-                        if scene.is_some_and(|s| s.snap.is_some()) {
-                            items.push((
-                                "FORGET THE SNAPSHOT".to_string(),
-                                MenuAct::PartClear(p.id),
-                            ));
-                        }
-                        for b in [0u32, 1, 2, 4, 8, 16] {
-                            let label = match b {
-                                0 => "MORPH IN: AT ONCE".to_string(),
-                                1 => "MORPH IN: 1 BAR".to_string(),
-                                b => format!("MORPH IN: {b} BARS"),
-                            };
-                            let mark = if b == bars { "> " } else { "  " };
-                            items.push((format!("{mark}{label}"), MenuAct::PartMorph(p.id, b)));
-                        }
-                        let parts: Vec<Part> = ctx
-                            .project
-                            .parts
-                            .iter()
-                            .filter(|q| q.id != p.id)
-                            .cloned()
-                            .collect();
-                        let name = p.name.clone();
-                        items.extend([
-                            (
-                                format!(
-                                    "COPY {name} AFTER IT ({})",
-                                    crate::arrange::next_name(&name)
-                                ),
-                                MenuAct::Do(Op::CopyTime {
-                                    start: p.start,
-                                    end: p.end,
-                                    to: p.end,
-                                }),
-                            ),
-                            (
-                                format!("INSERT 1 BAR BEFORE {name}"),
-                                MenuAct::Do(Op::InsertTime {
-                                    at: p.start,
-                                    len: crate::arrange::bars_at(ctx.project, p.start, 1).1,
-                                }),
-                            ),
-                            (
-                                format!("DELETE {name} AND ITS BARS"),
-                                MenuAct::Do(Op::DeleteTime {
-                                    start: p.start,
-                                    end: p.end,
-                                }),
-                            ),
-                            (
-                                format!("DELETE THE PART {name} (KEEP THE BARS)"),
-                                MenuAct::Do(Op::SetParts { parts }),
-                            ),
-                        ]);
-                        self.open_menu(items, (x, y, 280.0), out);
+                        let items = self.part_menu(p, ctx);
+                        self.open_menu(items, (x, y, 310.0), out);
+                    } else if self.part_loop_rect(pr, p).is_some_and(|l| l.contains(x, y)) {
+                        self.stack_act(&StackAct::PartLoop(p.id), (x, y), ctx, out);
                     } else if p.hold && x > x1 - 17.0 && x1 - x0 > 30.0 || (!p.hold && m.mods.shift)
                     {
                         let mut parts = ctx.project.parts.clone();
@@ -3834,11 +3942,12 @@ impl RecordView {
                             R::default(),
                         ));
                         out.push(Action::Redraw);
-                    } else {
-                        let mode = if x - x0 < 6.0 {
-                            1
-                        } else if x1 - x > 6.0 {
+                    } else if x - x0 < 6.0 || x1 - x < 6.0 || m.mods.ctrl {
+                        // An edge: resize the part; Ctrl: move only the part.
+                        let mode = if m.mods.ctrl {
                             0
+                        } else if x - x0 < 6.0 {
+                            1
                         } else {
                             2
                         };
@@ -3848,38 +3957,41 @@ impl RecordView {
                             d: 0.0,
                             grab: beat,
                         });
+                    } else {
+                        // The middle: the section with its music.
+                        self.drag = Some(Drag::Section {
+                            id: p.id,
+                            x0: x,
+                            x,
+                            to: None,
+                            copy: m.mods.alt,
+                        });
                     }
                 }
                 None if double => {
-                    let start = if free {
+                    self.stack_act(&StackAct::NewPart(beat, "PART"), (x, y), ctx, out);
+                }
+                None if button == 3 => {
+                    let tm = ctx.tm;
+                    let bar = if free {
                         beat.floor()
                     } else {
-                        ctx.tm.bar_start(ctx.tm.bar_of(beat).0)
+                        tm.bar_start(tm.bar_of(beat).0)
                     };
-                    let len = if free {
-                        30.0
-                    } else {
-                        ctx.tm.bar_len(start) * 4.0
-                    };
-                    let mut parts = ctx.project.parts.clone();
-                    let next = parts
+                    let n = tm.bar_of(bar).0 + 1;
+                    let items: Vec<(String, MenuAct)> = stack::PART_NAMES
                         .iter()
-                        .map(|p| p.start)
-                        .filter(|s| *s > start)
-                        .fold(f64::MAX, f64::min);
-                    let id = ctx.project.next_id + 2000 + parts.len() as u32;
-                    parts.push(Part {
-                        id,
-                        name: format!("PART {}", parts.len() + 1),
-                        start,
-                        end: (start + len).min(next),
-                        hold: false,
-                        change: Change::Bar,
-                        fade_ms: 0,
-                        color: parts.len() as u8,
-                    });
-                    parts.sort_by(|a, b| a.start.total_cmp(&b.start));
-                    out.push(Action::Op(Op::SetParts { parts }));
+                        .map(|name| {
+                            (
+                                format!(
+                                    "NEW PART AT BAR {n}: {}",
+                                    stack::quick_name(&ctx.project.parts, name, None)
+                                ),
+                                MenuAct::Stack(StackAct::NewPart(bar, name)),
+                            )
+                        })
+                        .collect();
+                    self.open_menu(items, (x, y, 260.0), out);
                 }
                 None => {}
             }
@@ -4743,6 +4855,25 @@ impl RecordView {
                 });
             }
             Drag::Scroll => {}
+            Drag::Mini => self.mini_scroll(g, ctx, m.x),
+            Drag::Tempo { .. } => self.tempo_dragged(m, g, ctx),
+            Drag::Section { id, x0, .. } => {
+                let copy = m.mods.alt;
+                let to = ctx
+                    .project
+                    .parts
+                    .iter()
+                    .find(|q| q.id == id)
+                    .filter(|_| (m.x - x0).abs() > 4.0)
+                    .and_then(|q| self.section_to(g, ctx, q, m.x, copy));
+                self.drag = Some(Drag::Section {
+                    id,
+                    x0,
+                    x: m.x,
+                    to,
+                    copy,
+                });
+            }
         }
         out.push(Action::Redraw);
         true
@@ -4959,6 +5090,34 @@ impl RecordView {
                 }
             }
             Drag::Point { .. } | Drag::TrackHeight { .. } | Drag::Locate | Drag::Scroll => {}
+            Drag::Mini => {}
+            Drag::Tempo { time, .. } => {
+                if time != ctx.project.time {
+                    out.push(Action::Op(Op::SetTime { time }));
+                }
+            }
+            Drag::Section {
+                id,
+                x0,
+                x,
+                to,
+                copy,
+            } => {
+                if let Some(p) = ctx.project.parts.iter().find(|q| q.id == id) {
+                    let (start, end) = (p.start, p.end);
+                    match to {
+                        Some(to) if copy => out.push(Action::Op(Op::CopyTime { start, end, to })),
+                        Some(to) => out.push(Action::Op(Op::MoveTime { start, end, to })),
+                        // A click: the playhead to the part.
+                        None if (x - x0).abs() <= 4.0 => {
+                            out.push(Action::Send(ToEngine::Transport {
+                                cmd: TransportCmd::Locate { beat: start },
+                            }))
+                        }
+                        None => {}
+                    }
+                }
+            }
         }
         out.push(Action::Redraw);
         true
@@ -5299,8 +5458,15 @@ mod tests {
             &mut out,
         );
         let m = v.menu.as_ref().expect("part menu");
-        // Morphing first (SNAP), then the arrangement.
-        assert!(matches!(m.items[0].1, MenuAct::PartSnap(_)));
+        // Names first, then the arrangement, then morphing (SNAP).
+        assert!(matches!(
+            m.items[0].1,
+            MenuAct::Stack(StackAct::PartNames(_))
+        ));
+        assert!(m
+            .items
+            .iter()
+            .any(|it| matches!(it.1, MenuAct::PartSnap(_))));
         let copy = m
             .items
             .iter()
@@ -5311,6 +5477,117 @@ mod tests {
             "{:?}",
             copy.0
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_dragged_part_moves_or_copies_its_section_and_the_tempo_row_edits_the_map() {
+        let dir = crate::ui::edit_tests::tmpdir("sections");
+        let mut fx = crate::ui::edit_tests::demo(&dir);
+        fx.ui.view = ViewId::Record;
+        let r = R::new(0.0, 0.0, 1366.0, 700.0);
+        let mut v = RecordView::new(Default::default(), Rc::new(RefCell::new(PeakCache::new())));
+        let ops = |out: Vec<Action>| -> Vec<Op> {
+            out.into_iter()
+                .filter_map(|o| match o {
+                    Action::Op(op) => Some(op),
+                    _ => None,
+                })
+                .collect()
+        };
+        {
+            let ctx = fx.ctx();
+            let g = v.geo(r, &ctx);
+            v.zoom_fit(&g, &ctx);
+            // The rows stack up: overview, ruler, tempo, parts, then tracks.
+            assert!(g.mini.bottom() <= g.ruler.y + 0.01);
+            assert!(g.ruler.bottom() <= g.tempo.y + 0.01);
+            assert!(g.tempo.bottom() <= g.parts.y + 0.01);
+            assert_eq!(g.body.y, g.parts.bottom());
+            let g = v.geo(r, &ctx);
+            let y = g.parts.cy();
+            // Intro (0..16) dragged to the end of Core (64): moved there.
+            let pts = [
+                (v.x_of(&g, 8.0), y),
+                (v.x_of(&g, 30.0), y),
+                (v.x_of(&g, 64.0) + 2.0, y),
+            ];
+            let out = gesture(&mut v, &ctx, &pts, false);
+            assert_eq!(
+                ops(out),
+                vec![Op::MoveTime {
+                    start: 0.0,
+                    end: 16.0,
+                    to: 64.0
+                }]
+            );
+            // With Alt: a copy.
+            let mut out = Vec::new();
+            let (x0, x1) = (v.x_of(&g, 20.0), v.x_of(&g, 80.0) + 1.0);
+            let down = MouseEv::Down {
+                button: 1,
+                double: false,
+            };
+            v.mouse(&mouse(down, x0, y, true), r, &ctx, &mut out);
+            v.mouse(&mouse(MouseEv::Drag, x1, y, true), r, &ctx, &mut out);
+            v.mouse(
+                &mouse(MouseEv::Up { button: 1 }, x1, y, true),
+                r,
+                &ctx,
+                &mut out,
+            );
+            assert_eq!(
+                ops(out),
+                vec![Op::CopyTime {
+                    start: 16.0,
+                    end: 32.0,
+                    to: 80.0
+                }]
+            );
+            // A click: the playhead to the part.
+            let pts = [(v.x_of(&g, 40.0), y)];
+            let out = gesture(&mut v, &ctx, &pts, false);
+            assert!(out.iter().any(|a| matches!(
+                a,
+                Action::Send(ToEngine::Transport {
+                    cmd: TransportCmd::Locate { beat }
+                }) if *beat == 32.0
+            )));
+        }
+        // TEMPO: a double-click adds a change at the bar line.
+        let out = {
+            let ctx = fx.ctx();
+            let g = v.geo(r, &ctx);
+            let pts = [(v.x_of(&g, 32.3), g.tempo.cy())];
+            gesture(&mut v, &ctx, &pts, true)
+        };
+        let o = ops(out);
+        assert_eq!(o.len(), 1, "{o:?}");
+        fx.apply(&[Action::Op(o[0].clone())]);
+        assert_eq!(fx.p.time.tempo.len(), 2);
+        assert_eq!(fx.p.time.tempo[1].beat, 32.0);
+        // Dragged up 20 px: 10 BPM faster, one Op when it ends.
+        let out = {
+            let ctx = fx.ctx();
+            let g = v.geo(r, &ctx);
+            let x = v.x_of(&g, 32.0);
+            let range = tempo_lane::bpm_range(&ctx.project.time);
+            let f = ((72.0 - range.0) / (range.1 - range.0)) as f32;
+            let py = g.tempo.bottom() - 4.0 - f * (g.tempo.h - 8.0);
+            gesture(
+                &mut v,
+                &ctx,
+                &[(x, py), (x, py - 10.0), (x, py - 20.0)],
+                false,
+            )
+        };
+        let o = ops(out);
+        assert_eq!(o.len(), 1, "{o:?}");
+        let Op::SetTime { time } = &o[0] else {
+            panic!("{o:?}")
+        };
+        assert_eq!(time.tempo[1].bpm, 82.0);
+        assert_eq!(time.tempo[1].beat, 32.0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

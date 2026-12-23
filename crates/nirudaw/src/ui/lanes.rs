@@ -1,0 +1,164 @@
+//! The rows above Record's tracks (the ruler stack): the song overview,
+//! the ruler, tempo and meter, the parts. Each row is one [`TopRow`] with
+//! its height; [`Stack::new`] lays them out top to bottom over the
+//! timeline's width, and the tool column at the left shows each row's
+//! label. A new row is a variant here, its height in [`TopRow::height`],
+//! its place in [`ORDER`], then its draw and hit arms in record.rs
+//! (`draw_stack`, `stack_down`).
+use niruaudio::gui::canvas::R;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TopRow {
+    /// The whole song in one thin strip: the parts, the window shown.
+    Mini,
+    /// Bars (or time), loop and punch, markers.
+    Ruler,
+    /// Tempo points (and ramps) and meter changes.
+    Tempo,
+    /// The song's parts (INTRO, VERSE, CHORUS ...).
+    Parts,
+}
+
+/// Top to bottom.
+pub const ORDER: [TopRow; 4] = [TopRow::Mini, TopRow::Ruler, TopRow::Tempo, TopRow::Parts];
+
+impl TopRow {
+    /// The row's height (0: not shown). In free time there is no tempo.
+    pub fn height(self, free: bool) -> f32 {
+        match self {
+            TopRow::Mini => 14.0,
+            TopRow::Ruler => 26.0,
+            TopRow::Tempo if free => 0.0,
+            TopRow::Tempo => 22.0,
+            TopRow::Parts => 24.0,
+        }
+    }
+
+    /// The label in the tool column ("" for none).
+    pub fn label(self) -> &'static str {
+        match self {
+            TopRow::Mini => "SONG",
+            TopRow::Ruler => "",
+            TopRow::Tempo => "TEMPO",
+            TopRow::Parts => "PARTS",
+        }
+    }
+}
+
+/// The rows as laid out: each row's rectangle over the timeline.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Stack {
+    pub rows: Vec<(TopRow, R)>,
+    /// Their height together.
+    pub h: f32,
+}
+
+impl Stack {
+    /// The rows from `y` down, `x..x + w` wide (the timeline's columns).
+    pub fn new(x: f32, y: f32, w: f32, free: bool) -> Stack {
+        let mut rows = Vec::with_capacity(ORDER.len());
+        let mut h = 0.0;
+        for row in ORDER {
+            let rh = row.height(free);
+            if rh <= 0.0 {
+                continue;
+            }
+            rows.push((row, R::new(x, y + h, w, rh)));
+            h += rh;
+        }
+        Stack { rows, h }
+    }
+
+    /// A row's rectangle (empty when it is not shown).
+    pub fn get(&self, row: TopRow) -> R {
+        self.rows
+            .iter()
+            .find(|(r, _)| *r == row)
+            .map(|(_, r)| *r)
+            .unwrap_or_default()
+    }
+
+    /// The row at `y` (any x).
+    pub fn row_at_y(&self, y: f32) -> Option<TopRow> {
+        self.rows
+            .iter()
+            .find(|(_, r)| y >= r.y && y < r.bottom())
+            .map(|(row, _)| *row)
+    }
+}
+
+/// Beats to x and back for the timeline columns.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tl {
+    /// The x of `scroll`.
+    pub x0: f32,
+    /// The beat at the left edge.
+    pub scroll: f64,
+    /// Pixels per beat.
+    pub ppb: f32,
+}
+
+impl Tl {
+    pub fn x(&self, beat: f64) -> f32 {
+        self.x0 + ((beat - self.scroll) * self.ppb as f64) as f32
+    }
+
+    pub fn beat(&self, x: f32) -> f64 {
+        self.scroll + ((x - self.x0) / self.ppb) as f64
+    }
+}
+
+/// What a menu row of the stack does (record.rs runs it with
+/// `stack_act`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum StackAct {
+    /// Name the part (a quick name).
+    PartName(u32, &'static str),
+    /// The quick names as a menu.
+    PartNames(u32),
+    /// The morph-in lengths as a menu.
+    PartMorphs(u32),
+    PartRename(u32),
+    PartColor(u32),
+    /// Loop exactly this part (again: the loop off).
+    PartLoop(u32),
+    PartHold(u32),
+    /// A new part of four bars at this beat with this name.
+    NewPart(f64, &'static str),
+    /// A tempo point at this beat (the tempo there).
+    TempoAdd(f64),
+    TempoDelete(usize),
+    /// The ramp to the next point on or off.
+    TempoRamp(usize),
+    /// Type the tempo of this point.
+    TempoType(usize),
+    /// A meter from the bar line at this beat.
+    MeterSet(f64, u32, u32),
+    MeterDelete(usize),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_stack_lays_rows_out_in_order_and_drops_tempo_in_free_time() {
+        let s = Stack::new(100.0, 10.0, 500.0, false);
+        let order: Vec<TopRow> = s.rows.iter().map(|r| r.0).collect();
+        assert_eq!(order, ORDER.to_vec());
+        assert_eq!(s.get(TopRow::Mini).y, 10.0);
+        assert_eq!(s.get(TopRow::Ruler).y, 24.0);
+        assert_eq!(s.get(TopRow::Parts).bottom(), 10.0 + s.h);
+        assert_eq!(s.row_at_y(40.0), Some(TopRow::Ruler));
+        let f = Stack::new(100.0, 10.0, 500.0, true);
+        assert_eq!(f.get(TopRow::Tempo).h, 0.0);
+        assert_eq!(f.h, s.h - TopRow::Tempo.height(false));
+        let tl = Tl {
+            x0: 100.0,
+            scroll: 4.0,
+            ppb: 10.0,
+        };
+        assert_eq!(tl.x(6.0), 120.0);
+        assert_eq!(tl.beat(120.0), 6.0);
+    }
+}
