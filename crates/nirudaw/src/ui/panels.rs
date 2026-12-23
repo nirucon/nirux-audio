@@ -94,6 +94,8 @@ enum Hit {
     StemsAll,
     Go,
     Rpp,
+    MidiFile,
+    MidiOver,
     Kind(u8),
     Pick(usize),
     Stereo(bool),
@@ -2184,6 +2186,25 @@ impl Panels {
                     p.click.loop_takes,
                     Hit::LoopTakes,
                 );
+                let mode = (p.click.midi_over as usize).min(2);
+                self.btn(
+                    c,
+                    R::new(b.x, y + 30.0, 220.0, 24.0),
+                    pal,
+                    crate::overdub::NAMES[mode],
+                    mode != 0,
+                    Hit::MidiOver,
+                );
+                c.text(
+                    Face::Sans,
+                    9.0,
+                    b.x + 230.0,
+                    y + 38.0,
+                    Align::Left,
+                    pal.label,
+                    1.0,
+                    "MIDI recorded over a clip",
+                );
             }
         }
     }
@@ -2703,15 +2724,24 @@ impl Panels {
             y += 40.0;
         }
         y = y.max(b.bottom() - 60.0);
-        Self::section(c, b.x, y, pal, "For REAPER");
+        Self::section(c, b.x, y, pal, "For other programs");
         y += 16.0;
+        let half = ((b.w - 8.0) / 2.0).floor().min(240.0);
         self.btn(
             c,
-            R::new(b.x, y, 240.0, 26.0),
+            R::new(b.x, y, half, 26.0),
             pal,
             "REAPER PROJECT (.RPP)",
             false,
             Hit::Rpp,
+        );
+        self.btn(
+            c,
+            R::new(b.x + half + 8.0, y, half, 26.0),
+            pal,
+            "MIDI FILE (.MID)",
+            false,
+            Hit::MidiFile,
         );
     }
 
@@ -4289,6 +4319,11 @@ impl Panels {
                 };
                 out.push(PanelOut::Op(Op::SetClick { click: c }));
             }
+            Hit::MidiOver => {
+                let mut c = ctx.project.click.clone();
+                c.midi_over = (c.midi_over + 1) % 3;
+                out.push(PanelOut::Op(Op::SetClick { click: c }));
+            }
             Hit::LoopTakes => {
                 let mut c = ctx.project.click.clone();
                 c.loop_takes = !c.loop_takes;
@@ -4381,6 +4416,7 @@ impl Panels {
                 );
             }
             Hit::Rpp => send(out, ToEngine::ExportRpp),
+            Hit::MidiFile => send(out, ToEngine::ExportMidi { clips: Vec::new() }),
             Hit::Kind(k) => {
                 self.kind = k;
                 self.sel = 0;

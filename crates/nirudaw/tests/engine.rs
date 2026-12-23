@@ -424,6 +424,7 @@ fn midi_recording_from_a_virtual_port() {
     }
     assert!(m.lane(1).is_some());
     assert!(m.lane(CC_PITCHBEND).is_some());
+    follow(&mut p, &op);
 
     // Always capture: what was played (stopped now) becomes a clip.
     for k in [48u8, 50] {
@@ -441,8 +442,187 @@ fn midi_recording_from_a_virtual_port() {
     // The phrase since the last 4 s of silence: the recorded take came
     // just before, so it is part of it, ending with 48 and 50.
     assert!(notes.ends_with(&[48, 50]), "{notes:?}");
+    follow(&mut p, &op);
+
+    // MERGE (overdub): recording over the first take's clip adds to it.
+    let first = p
+        .track(synth)
+        .and_then(|t| t.clips.iter().find(|c| c.name != "capture").cloned())
+        .expect("the recorded clip");
+    let mut click = p.click.clone();
+    click.midi_over = nirudaw::overdub::MERGE;
+    let o = c.op(Op::SetClick { click });
+    follow(&mut p, &o);
+    // The capture clip is out of the way (it sits at the play position).
+    let ids: Vec<u32> = p
+        .track(synth)
+        .map(|t| {
+            t.clips
+                .iter()
+                .filter(|c| c.id != first.id)
+                .map(|c| c.id)
+                .collect()
+        })
+        .unwrap_or_default();
+    if !ids.is_empty() {
+        let o = c.op(Op::RemoveClips { ids });
+        follow(&mut p, &o);
+    }
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Locate { beat: first.start },
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Record,
+    });
+    let t = Instant::now();
+    while !c.status().recording {
+        assert!(t.elapsed() < Duration::from_secs(5));
+    }
+    std::thread::sleep(Duration::from_millis(150));
+    keys.send([0x90, 72, 90]).unwrap();
+    std::thread::sleep(Duration::from_millis(150));
+    keys.send([0x80, 72, 0]).unwrap();
+    std::thread::sleep(Duration::from_millis(150));
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Stop,
+    });
+    let op = c.applied();
+    let Op::SetClip { clip } = &op else {
+        panic!("a merge sets the clip: {op:?}")
+    };
+    assert_eq!(clip.id, first.id);
+    let mut got: Vec<u8> = clip.midi().unwrap().notes.iter().map(|n| n.key()).collect();
+    got.sort_unstable();
+    assert_eq!(got, vec![60, 64, 67, 72]);
     c.send(ToEngine::Bye { quit: true });
     drop(keys);
+}
+
+/// A .mid made by NIRUDAW's own writer: a melody (channel 1) and drums
+/// (channel 10) at 96 BPM in 3/4.
+fn write_test_midi(path: &Path) -> (Vec<Note>, Vec<Note>) {
+    let mut p = Project::new("SRC");
+    p.time.tempo[0].bpm = 96.0;
+    p.time.meter[0].num = 3;
+    let mel = vec![Note(0.0, 1.0, 62, 100, 0), Note(1.0, 2.0, 65, 90, 0)];
+    let drums = vec![Note(0.0, 0.25, 36, 120, 9), Note(1.5, 0.25, 38, 110, 9)];
+    for (k, (name, notes)) in [("LEAD", &mel), ("BEAT", &drums)].iter().enumerate() {
+        let mut t = Track::new(k as u32 + 1, name, TrackKind::Instrument);
+        t.clips.push(std::sync::Arc::new(Clip {
+            id: 10 + k as u32,
+            start: 0.0,
+            name: name.to_string(),
+            mute: false,
+            take: 0,
+            color: None,
+            comp: Vec::new(),
+            data: ClipData::Midi {
+                len: 3.0,
+                looped: None,
+                takes: vec![MidiTake {
+                    notes: notes.to_vec(),
+                    cc: Vec::new(),
+                }],
+            },
+        }));
+        p.tracks.push(std::sync::Arc::new(t));
+    }
+    std::fs::write(path, nirudaw::smf::write_project(&p).unwrap()).unwrap();
+    (mel, drums)
+}
+
+#[test]
+fn a_midi_file_imports_and_exports_over_ipc() {
+    let e = Engine::start("smf", &[]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "SMF".into(),
+        template: Template::SynthAndAudio,
+    });
+    let (mut p, dir) = c.project();
+    let file = dir.join("in.mid");
+    let (mel, drums) = write_test_midi(&file);
+    // Dropped on empty space: new tracks, and (no clips yet) the file's
+    // tempo and meter, one undo step.
+    c.send(ToEngine::ImportMidi {
+        path: file.clone(),
+        track: None,
+        beat: 0.0,
+    });
+    let op = c.applied();
+    assert!(matches!(op, Op::Batch { .. }), "{op:?}");
+    follow(&mut p, &op);
+    assert!((p.time.tempo[0].bpm - 96.0).abs() < 0.01);
+    assert_eq!(p.time.meter[0].num, 3);
+    let lead = track(&p, "LEAD");
+    let beat = track(&p, "BEAT");
+    let notes = |p: &Project, id: u32| -> Vec<Note> {
+        p.track(id).unwrap().clips[0].midi().unwrap().notes.clone()
+    };
+    assert_eq!(notes(&p, lead), mel);
+    assert_eq!(notes(&p, beat), drums);
+    // The bar is 3 beats long: the clips are one bar.
+    let len = |p: &Project, id: u32| match &p.track(id).unwrap().clips[0].data {
+        ClipData::Midi { len, .. } => *len,
+        _ => 0.0,
+    };
+    assert!((len(&p, lead) - 3.0).abs() < 1e-9);
+    // Dropped on the SYNTH lane at beat 6: its first track goes there,
+    // the second becomes a new track; the tempo stays (clips exist now).
+    let synth = track(&p, "SYNTH");
+    c.send(ToEngine::ImportMidi {
+        path: file.clone(),
+        track: Some(synth),
+        beat: 6.0,
+    });
+    let op = c.applied();
+    follow(&mut p, &op);
+    let sc = &p.track(synth).unwrap().clips;
+    assert_eq!(sc.len(), 1);
+    assert_eq!(sc[0].start, 6.0);
+    assert_eq!(sc[0].midi().unwrap().notes, mel);
+    // The project's MIDI out: one file track per instrument track with
+    // clips, the tempo map, the notes where they play.
+    c.send(ToEngine::ExportMidi { clips: Vec::new() });
+    let text = c.wait(10.0, |m| match m {
+        FromEngine::Message { text, .. } if text.contains("MIDI file written") => {
+            Some(text.clone())
+        }
+        _ => None,
+    });
+    let rel = text.trim_start_matches("MIDI file written: ").to_string();
+    let smf = nirudaw::smf::read(&std::fs::read(dir.join(&rel)).unwrap()).unwrap();
+    assert!((smf.tempo[0].1 - 96.0).abs() < 0.01);
+    let names: Vec<String> = smf.playing().iter().map(|t| t.name.clone()).collect();
+    assert_eq!(names.len(), 4, "{names:?}");
+    let s = smf
+        .playing()
+        .into_iter()
+        .find(|t| t.name == "SYNTH")
+        .unwrap();
+    let take = nirudaw::control::midi_take(&s.events, 12.0);
+    let moved: Vec<Note> = mel
+        .iter()
+        .map(|n| Note(n.0 + 6.0, n.1, n.2, n.3, n.4))
+        .collect();
+    assert_eq!(take.notes, moved);
+    // A clip as a file: from its own start.
+    c.send(ToEngine::ExportMidi {
+        clips: vec![sc[0].id],
+    });
+    let text = c.wait(10.0, |m| match m {
+        FromEngine::Message { text, .. } if text.contains("MIDI file written") => {
+            Some(text.clone())
+        }
+        _ => None,
+    });
+    let rel = text.trim_start_matches("MIDI file written: ").to_string();
+    let smf = nirudaw::smf::read(&std::fs::read(dir.join(&rel)).unwrap()).unwrap();
+    let take = nirudaw::control::midi_take(&smf.playing()[0].events, 3.0);
+    assert_eq!(take.notes, mel);
+    c.send(ToEngine::Bye { quit: true });
 }
 
 #[test]

@@ -441,6 +441,10 @@ pub fn midi_take(events: &[(f64, [u8; 3])], len: f64) -> MidiTake {
                 .lane_mut(CC_PRESSURE)
                 .points
                 .push((b, d[1] as f32 / 127.0)),
+            0xC0 => take
+                .lane_mut(crate::model::CC_PROGRAM)
+                .points
+                .push((b, d[1] as f32 / 127.0)),
             _ => {}
         }
     }
@@ -1869,15 +1873,26 @@ impl Engine {
         }
         if !r.retake && r.started {
             let rq = self.project.click.rec_quantize;
+            let over = self.project.click.midi_over;
+            // MERGE records loop passes into one take (a loop builds up).
+            let take_each = take_each && over != crate::overdub::MERGE;
+            let range = midi_range(&tm, &r, md);
             for track in &r.midi_tracks {
                 if let Some(mut c) = midi_clip(&tm, &r, md, take_each) {
                     if rq > 0.0 {
                         crate::notetools::record_quantize(&mut c, rq);
                     }
-                    ops.push(Op::AddClip {
-                        track: *track,
-                        clip: c,
-                    });
+                    let merged = self
+                        .project
+                        .track(*track)
+                        .and_then(|t| crate::overdub::over(t, &c, over, range, &tm));
+                    match merged {
+                        Some(set) => ops.extend(set),
+                        None => ops.push(Op::AddClip {
+                            track: *track,
+                            clip: c,
+                        }),
+                    }
                 }
             }
         }
@@ -4157,7 +4172,15 @@ impl Engine {
                     },
                 );
             }
-            ToEngine::Import { path, track, beat } => self.import(&path, track, beat),
+            ToEngine::Import { path, track, beat } => {
+                if crate::smf::is_midi_file(&path) {
+                    self.import_midi(&path, Some(track), beat)
+                } else {
+                    self.import(&path, track, beat)
+                }
+            }
+            ToEngine::ImportMidi { path, track, beat } => self.import_midi(&path, track, beat),
+            ToEngine::ExportMidi { clips } => self.export_midi(&clips),
             ToEngine::Export { spec } => self.export(Some(spec), None),
             ToEngine::ExportTracks { spec, job } => self.export(Some(spec), Some(job)),
             ToEngine::ExportRpp => self.export(None, None),
@@ -5376,6 +5399,194 @@ impl Engine {
         self.apply(Op::AddClip { track, clip }, None);
     }
 
+    /// A standard MIDI file in: one undo step (new tracks, clips and,
+    /// on a project with no clips yet, the file's tempo and meters).
+    fn import_midi(&mut self, path: &Path, track: Option<u32>, beat: f64) {
+        let smf = match std::fs::read(path)
+            .map_err(|e| e.to_string())
+            .and_then(|b| crate::smf::read(&b))
+        {
+            Ok(s) => s,
+            Err(e) => return self.message(&format!("{}: {e}", path.display()), true),
+        };
+        let parts = smf.playing();
+        if parts.is_empty() {
+            return self.message(&format!("{}: no notes in it", path.display()), true);
+        }
+        let file_name = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "MIDI".into());
+        let empty = self.project.tracks.iter().all(|t| t.clips.is_empty());
+        let mut ops = Vec::new();
+        let mut took_time = false;
+        if empty {
+            if let Some(time) = smf.time().filter(|t| *t != self.project.time) {
+                if self.project.time.mode == crate::model::TimeMode::Bars {
+                    ops.push(Op::SetTime { time: time.clone() });
+                    took_time = true;
+                }
+            }
+        }
+        let time = match ops.first() {
+            Some(Op::SetTime { time }) => time.clone(),
+            _ => self.project.time.clone(),
+        };
+        let tm = TempoMap::new(&time, self.host.rate as u32);
+        let beat = beat.max(0.0);
+        let target = track.and_then(|id| self.project.track(id)).cloned();
+        let onto = target
+            .as_ref()
+            .filter(|t| t.kind == TrackKind::Instrument && t.frozen.is_none())
+            .map(|t| t.id);
+        // New tracks go after the target (or before the busses).
+        let mut index = target
+            .as_ref()
+            .and_then(|t| self.project.track_index(t.id))
+            .map(|i| i + 1);
+        // New tracks are made on a copy first, to know their ids.
+        let mut sim = self.project.clone();
+        for op in &ops {
+            let _ = crate::ops::apply(&mut sim, op);
+        }
+        let many = parts.len() > 1;
+        for (k, part) in parts.iter().enumerate() {
+            let end = part
+                .events
+                .iter()
+                .map(|e| e.0)
+                .fold(part.end, f64::max)
+                .max(1e-3);
+            let len = if tm.free {
+                end.ceil().max(1.0)
+            } else {
+                (tm.next_bar_line(beat + end - 1e-6) - beat).max(1.0)
+            };
+            let take = midi_take(&part.events, len);
+            if take.notes.is_empty() {
+                continue;
+            }
+            let name: String = if !part.name.is_empty() {
+                part.name.clone()
+            } else if many {
+                format!("{file_name} {}", k + 1)
+            } else {
+                file_name.clone()
+            };
+            let clip = Clip {
+                color: None,
+                comp: Vec::new(),
+                id: 0,
+                start: beat,
+                name: name.clone(),
+                mute: false,
+                take: 0,
+                data: ClipData::Midi {
+                    len,
+                    takes: vec![take],
+                    looped: None,
+                },
+            };
+            let id = match onto {
+                Some(id) if k == 0 => id,
+                _ => {
+                    let drums = part.channels() == [9]
+                        && crate::plugins::find("nirudrums").is_some_and(|e| e.instrument());
+                    let tname: String = name.to_uppercase().chars().take(24).collect();
+                    let add = Op::AddTrack {
+                        kind: TrackKind::Instrument,
+                        name: tname,
+                        plugin: Some(if drums { "nirudrums" } else { "nirusynth" }.into()),
+                        index,
+                    };
+                    let before: Vec<u32> = sim.tracks.iter().map(|t| t.id).collect();
+                    if crate::ops::apply(&mut sim, &add).is_err() {
+                        continue;
+                    }
+                    let Some(id) = sim
+                        .tracks
+                        .iter()
+                        .map(|t| t.id)
+                        .find(|id| !before.contains(id))
+                    else {
+                        continue;
+                    };
+                    ops.push(add);
+                    index = index.map(|i| i + 1);
+                    id
+                }
+            };
+            let add = Op::AddClip { track: id, clip };
+            if crate::ops::apply(&mut sim, &add).is_ok() {
+                ops.push(add);
+            }
+        }
+        let n = ops
+            .iter()
+            .filter(|o| matches!(o, Op::AddClip { .. }))
+            .count();
+        if n == 0 {
+            return self.message(&format!("{}: no notes in it", path.display()), true);
+        }
+        if self.apply(Op::Batch { ops }, None) {
+            self.need_sync = true;
+            let mut text = format!(
+                "{}: {n} {} imported",
+                file_name,
+                if n == 1 { "clip" } else { "clips" }
+            );
+            if took_time {
+                text.push_str(", with its tempo and meter");
+            }
+            self.message(&text, false);
+        }
+    }
+
+    /// EXPORT AS MIDI FILE (clips) or the project's MIDI (`clips` empty):
+    /// a .mid in the project's export folder.
+    fn export_midi(&mut self, clips: &[u32]) {
+        let bytes = if clips.is_empty() {
+            crate::smf::write_project(&self.project)
+        } else {
+            crate::smf::write_clips(&self.project, clips)
+        };
+        let Some(bytes) = bytes else {
+            return self.message("No MIDI clips to export", true);
+        };
+        let dir = self.dir.join("export");
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            return self.message(&format!("{}: {e}", dir.display()), true);
+        }
+        let base = if clips.is_empty() {
+            self.project.name.clone()
+        } else {
+            let first = clips
+                .iter()
+                .find_map(|id| self.project.find_clip(*id))
+                .map(|(t, c)| {
+                    if c.name.is_empty() {
+                        t.name.clone()
+                    } else {
+                        c.name.clone()
+                    }
+                })
+                .unwrap_or_default();
+            format!("{} - {first}", self.project.name)
+        };
+        let path = crate::smf::free_name(&dir, &base);
+        match std::fs::write(&path, bytes) {
+            Ok(()) => {
+                let shown = path
+                    .strip_prefix(&self.dir)
+                    .unwrap_or(&path)
+                    .display()
+                    .to_string();
+                self.message(&format!("MIDI file written: {shown}"), false);
+            }
+            Err(e) => self.message(&format!("{}: {e}", path.display()), true),
+        }
+    }
+
     /// Export (Some) or the REAPER project (None) on a worker thread; the
     /// live sound plays on.
     fn export(&mut self, spec: Option<ExportSpec>, job: Option<crate::ipc::TrackJob>) {
@@ -6362,6 +6573,21 @@ fn midi_clip(tm: &TempoMap, r: &Recording, md: i64, take_each: bool) -> Option<C
     (!t.notes.is_empty()).then(|| clip(start, end - start, vec![t]))
 }
 
+/// The time a MIDI recording played over (beats): the punch range, the
+/// loop when it looped, else from where it started to its last message.
+fn midi_range(tm: &TempoMap, r: &Recording, md: i64) -> (f64, f64) {
+    let beat = |s: i64| tm.sample_to_beat((s - md).max(0) as f64);
+    if let Some(p) = r.punch {
+        return p;
+    }
+    if let (Some((ls, le)), false) = (r.loop_range, r.looped.is_empty()) {
+        return (tm.sample_to_beat(ls as f64), tm.sample_to_beat(le as f64));
+    }
+    let a = beat(r.start);
+    let b = r.events.iter().map(|e| beat(e.0)).fold(a, f64::max);
+    (a, b + 1e-6)
+}
+
 /// The lock that keeps one engine per socket.
 fn lock_path(sock: &Path) -> PathBuf {
     let mut p = sock.as_os_str().to_owned();
@@ -6576,6 +6802,23 @@ pub fn ctl(args: &[String]) -> i32 {
         ["projects"] => (Some(ToEngine::ListProjects), "projects"),
         ["devices"] => (Some(ToEngine::Devices), "devices"),
         ["capture"] => (Some(ToEngine::CaptureMidi), "message"),
+        ["import-midi", path] => (
+            Some(ToEngine::ImportMidi {
+                path: PathBuf::from(path),
+                track: None,
+                beat: 0.0,
+            }),
+            "message",
+        ),
+        ["import-midi", path, b] => (
+            b.parse().ok().map(|beat| ToEngine::ImportMidi {
+                path: PathBuf::from(path),
+                track: None,
+                beat,
+            }),
+            "message",
+        ),
+        ["export-midi"] => (Some(ToEngine::ExportMidi { clips: Vec::new() }), "message"),
         ["panic"] => (Some(ToEngine::Panic), ""),
         ["new", name] => (
             Some(ToEngine::New {

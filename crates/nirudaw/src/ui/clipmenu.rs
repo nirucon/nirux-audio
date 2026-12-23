@@ -123,6 +123,7 @@ pub enum ClipAct {
     DropTakes,
     Render,
     Export,
+    ExportMidi,
     SetLoop,
     MakePart,
     Repeat(u32),
@@ -382,6 +383,9 @@ fn clip_rows(clip: &Clip, ctx: &Ctx, here: Option<f64>) -> Vec<Row<ClipAct>> {
     v.push(Row::Sep);
     v.push(Row::item("RENDER CLIP", ClipAct::Render));
     v.push(Row::item("EXPORT CLIP...", ClipAct::Export));
+    if clips.iter().any(|c| c.is_midi()) {
+        v.push(Row::item("EXPORT AS MIDI FILE", ClipAct::ExportMidi));
+    }
     v.push(Row::item("SET LOOP TO CLIP", ClipAct::SetLoop));
     v.push(Row::item("MAKE PART FROM CLIP", ClipAct::MakePart));
     let looped = matches!(
@@ -803,6 +807,14 @@ pub fn act(a: &ClipAct, clip: u32, ctx: &Ctx, out: &mut Vec<Action>) -> Local {
                 return Local::Export(t.id, on);
             }
         }
+        ClipAct::ExportMidi => {
+            let clips: Vec<u32> = ids
+                .iter()
+                .copied()
+                .filter(|id| p.find_clip(*id).is_some_and(|(_, c)| c.is_midi()))
+                .collect();
+            out.push(Action::Send(ToEngine::ExportMidi { clips }));
+        }
         ClipAct::SetLoop => {
             if let Some((s, e)) = span(&ids, ctx) {
                 out.push(Action::Op(Op::SetLoop {
@@ -967,6 +979,7 @@ mod tests {
         let m = fx.clip(MELODY);
         let midi = rows(&m, &ctx);
         assert!(!has(&midi, "FADES") && !has(&midi, "GAIN") && !has(&midi, "SHOW FILE"));
+        assert!(has(&midi, "EXPORT AS MIDI FILE") && !has(&all, "EXPORT AS MIDI FILE"));
         // The menu fits a 1280x720 window.
         let menu = super::super::menu::Menu::open(
             all,
