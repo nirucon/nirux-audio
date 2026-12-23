@@ -1954,7 +1954,19 @@ impl RecordView {
         } else {
             format!("FX {n}")
         };
-        w::button(c, ch.fx, pal, &label, false, frozen);
+        // Low-latency recording leaves some of them out now: LL.
+        let ll = ctx
+            .status
+            .ll_bypassed
+            .iter()
+            .filter(|(id, _)| *id == t.id)
+            .count();
+        let label = if ll > 0 {
+            format!("LL {ll}/{n}")
+        } else {
+            label
+        };
+        w::button(c, ch.fx, pal, &label, false, frozen || ll > 0);
         if any_bypass {
             c.circle(ch.fx.right() - 4.0, ch.fx.y + 4.0, 2.5, pal.warn, 1.0);
         }
@@ -1985,6 +1997,27 @@ impl RecordView {
                 ));
             }
             if ch.fx.contains(x, y) {
+                let ll: Vec<String> = ctx
+                    .status
+                    .ll_bypassed
+                    .iter()
+                    .filter(|(id, _)| *id == t.id)
+                    .filter_map(|(_, s)| t.fx.iter().find(|x| x.id == *s))
+                    .map(|s| {
+                        crate::plugins::find(&s.plugin)
+                            .map(|e| e.name.to_string())
+                            .unwrap_or_else(|| s.plugin.to_uppercase())
+                    })
+                    .collect();
+                if !ll.is_empty() {
+                    return Some((
+                        format!(
+                            "Low latency bypasses {} while armed (Ctrl+Alt+L)",
+                            ll.join(", ")
+                        ),
+                        ch.fx,
+                    ));
+                }
                 return Some(("The plugins of this track (Shift+F)".into(), ch.fx));
             }
             if let Some(vr) = ch.vary.filter(|r| r.contains(x, y)) {
@@ -2001,6 +2034,9 @@ impl RecordView {
         let i = b.iter().position(|r| r.contains(x, y))?;
         let bus = t.kind == TrackKind::Bus;
         let text = match i {
+            0 if !bus && t.x.rec_safe => {
+                "Record safe: this track cannot be armed (track menu)".to_string()
+            }
             0 if !bus => format!("Record arm: {} (R)", if t.arm { "armed" } else { "off" }),
             1 if !bus => match t.monitor {
                 Monitor::Auto => "Monitor input: auto, while armed (I)".to_string(),
@@ -2104,7 +2140,11 @@ impl RecordView {
                 c,
                 b[0],
                 pal,
-                Glyph::Arm,
+                if t.x.rec_safe {
+                    Glyph::Lock
+                } else {
+                    Glyph::Arm
+                },
                 t.arm,
                 Rgb(214, 64, 52),
                 hov(b[0]),
@@ -2493,6 +2533,31 @@ impl RecordView {
                             pal.warn,
                             0.95,
                         );
+                    }
+                    // Where the input clipped while this take was
+                    // recorded (1.4.1): a red flag (Alt+K goes there).
+                    if let Some(info) = clip.x.info.get(clip.take) {
+                        let red = Rgb(222, 44, 36);
+                        for &f in &info.clips {
+                            let off = f - tk.src as f64;
+                            if off < 0.0 || off >= *frames as f64 {
+                                continue;
+                            }
+                            let xm = self.x_of_clip_frame(cr, clip, off as u64, ctx).round();
+                            if xm < vx0 || xm > vx1 {
+                                continue;
+                            }
+                            c.rect(R::new(xm, inner.y, 1.0, inner.h), red, 0.35);
+                            c.polygon(
+                                &[
+                                    (xm - 3.5, inner.y),
+                                    (xm + 4.5, inner.y),
+                                    (xm + 0.5, inner.y + 5.0),
+                                ],
+                                red,
+                                1.0,
+                            );
+                        }
                     }
                     // Where each repeat of a loop begins.
                     if let Some((l, ph)) = lp {
@@ -3573,8 +3638,35 @@ impl RecordView {
                     out.push(vis);
                 }
             }
+            // The tuner (1.4.1): an armed audio track, standing still.
+            if let Some(tr) = ctx.status.tuner.iter().find(|r| r.track == t.id) {
+                if !ctx.status.playing {
+                    let r = self.tuner_rect(&g, row, t);
+                    if r.y >= g.body.y && r.bottom() <= g.body.bottom() {
+                        draw_tuner(c, r, tr, pal);
+                        out.push(r);
+                    }
+                }
+            }
         }
         out
+    }
+
+    /// Where an armed audio track's tuner shows: the empty left of its
+    /// plugin line, or the right of the name line in a low row.
+    fn tuner_rect(&self, g: &Geo, row: &Row, t: &Track) -> R {
+        match self.chip_rects(g, row, t) {
+            Some(ch) => {
+                let x0 = g.body.x + 10.0;
+                R::new(
+                    x0,
+                    ch.fx.y,
+                    (ch.fx.x - 6.0 - x0).clamp(60.0, 150.0),
+                    ch.fx.h,
+                )
+            }
+            None => R::new(g.body.x + g.hw - 18.0 - 96.0, row.y + 4.0, 92.0, 16.0),
+        }
     }
 
     fn body_overlay_look(&self, r: R, ctx: &Ctx) -> u64 {
@@ -3600,6 +3692,12 @@ impl RecordView {
             h = h
                 .wrapping_mul(31)
                 .wrapping_add((e.level * 200.0) as u64 + ((e.hold * 200.0) as u64) * 7);
+        }
+        for tr in &ctx.status.tuner {
+            h = h
+                .wrapping_mul(31)
+                .wrapping_add((tr.track as u64) << 8 ^ (tr.cents as i64 + 64) as u64)
+                .wrapping_add(tr.note.bytes().map(|b| b as u64).sum::<u64>() << 20);
         }
         h ^ (ctx.status.recording as u64) << 40
     }
@@ -5525,7 +5623,12 @@ impl RecordView {
                 }
                 let b = self.header_buttons(g, row);
                 let set = |f: TrackField| Action::Op(Op::SetTrack { id, field: f });
-                if t.kind != TrackKind::Bus && b[0].contains(x, y) {
+                if t.kind != TrackKind::Bus && b[0].contains(x, y) && t.x.rec_safe {
+                    out.push(Action::Say(
+                        "Record safe: this track cannot be armed (its track menu unlocks it)"
+                            .into(),
+                    ));
+                } else if t.kind != TrackKind::Bus && b[0].contains(x, y) {
                     out.push(set(TrackField::Arm(!t.arm)));
                 } else if t.kind != TrackKind::Bus && b[1].contains(x, y) {
                     let n = match t.monitor {
@@ -6883,6 +6986,51 @@ fn part_menu_act(act: &MenuAct, ctx: &Ctx, out: &mut Vec<Action>) {
         }
         _ => {}
     }
+}
+
+/// The header tuner: the note, a needle on a -50..+50 cent scale (green
+/// within 3 cents) and the cents.
+fn draw_tuner(c: &mut Canvas, r: R, tr: &crate::ipc::TunerRead, pal: &Palette) {
+    let near = tr.cents.abs() <= 3.0;
+    let col = if near { Rgb(110, 210, 110) } else { pal.warn };
+    c.rrect(r, 3.0, pal.inset, 1.0);
+    c.rrect_stroke(r, 3.0, pal.chassis_lo, 0.9, 1.0);
+    let nw = 26.0;
+    w::text_in(
+        c,
+        R::new(r.x + 4.0, r.y + 1.5, nw, r.h - 3.0),
+        Face::Sans,
+        9.5,
+        Align::Left,
+        col,
+        1.0,
+        &tr.note,
+    );
+    let cw = 24.0;
+    w::text_in(
+        c,
+        R::new(r.right() - cw - 3.0, r.y + 2.5, cw, r.h - 4.0),
+        Face::Sans,
+        8.0,
+        Align::Right,
+        pal.label,
+        1.0,
+        &format!("{:+}", tr.cents as i32),
+    );
+    // The scale and the needle.
+    let sx0 = r.x + nw + 6.0;
+    let sx1 = r.right() - cw - 6.0;
+    if sx1 - sx0 < 12.0 {
+        return;
+    }
+    let cy = r.cy();
+    c.rect(R::new(sx0, cy, sx1 - sx0, 1.0), pal.label, 0.5);
+    let mid = ((sx0 + sx1) * 0.5).floor();
+    c.rect(R::new(mid, r.y + 3.0, 1.0, r.h - 6.0), pal.label, 0.8);
+    let x = (mid + tr.cents / 50.0 * (sx1 - sx0) * 0.5)
+        .clamp(sx0, sx1)
+        .floor();
+    c.rect(R::new(x - 1.0, r.y + 2.0, 3.0, r.h - 4.0), col, 1.0);
 }
 
 #[cfg(test)]

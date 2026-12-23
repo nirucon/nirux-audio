@@ -43,6 +43,7 @@ impl AudioEdit {
 }
 
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)] // 1.4.1 ClipX made Clip larger; a drag is short-lived
 enum ADrag {
     /// A press on the wave: a click locates, a drag selects.
     Range {

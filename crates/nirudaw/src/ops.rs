@@ -31,6 +31,9 @@ pub enum TrackField {
     Group(Option<u32>),
     /// `model::REC_MODES`: TAKES or REPLACE.
     RecMode(u8),
+    /// Record safe (1.4.1): the track cannot be armed; turning it on
+    /// disarms it.
+    RecSafe(bool),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -332,6 +335,8 @@ impl Op {
                     "Record mode {}",
                     crate::model::REC_MODES[(*m as usize).min(1)]
                 ),
+                TrackField::RecSafe(true) => "Record safe".into(),
+                TrackField::RecSafe(false) => "Record safe off".into(),
                 _ => "Track setting".into(),
             },
             Op::AddSlot { plugin, .. } => format!("Add {}", plugin.to_uppercase()),
@@ -736,6 +741,11 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
                     return Err("the output must be another bus".into());
                 }
             }
+            if let TrackField::Arm(true) = field {
+                if p.track(*id).is_some_and(|t| t.x.rec_safe) {
+                    return Err("the track is record safe (its track menu unlocks it)".into());
+                }
+            }
             let t = track_mut(p, *id)?;
             match field.clone() {
                 TrackField::Name(v) => t.name = v,
@@ -755,6 +765,12 @@ pub fn apply(p: &mut Project, op: &Op) -> Result<(), String> {
                 TrackField::Drum(v) => t.drum = v,
                 TrackField::Group(v) => t.x.group = v,
                 TrackField::RecMode(m) => t.x.rec_mode = m.min(1),
+                TrackField::RecSafe(v) => {
+                    t.x.rec_safe = v;
+                    if v {
+                        t.arm = false;
+                    }
+                }
             }
             if matches!(field, TrackField::Output(_)) && has_cycle(p) {
                 return Err("that would make a loop of busses".into());

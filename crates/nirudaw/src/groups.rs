@@ -731,6 +731,28 @@ mod tests {
     }
 
     #[test]
+    fn a_comp_crossfade_drag_follows_on_the_grouped_track() {
+        let (mut p, [a, b, _c]) = grouped();
+        let mut d = clip(&p, a);
+        crate::comp::upgrade(&mut d);
+        crate::comp::swipe(&mut d, 30_000.0, 50_000.0, 0);
+        run(&mut p, Op::SetClip { clip: d });
+        // The Record comp-lane drag: a longer, slow crossfade on the
+        // first boundary, then the boundary moved.
+        let mut d = clip(&p, a);
+        let at = crate::comp::boundaries(&d)[0];
+        crate::comp::set_xf(&mut d, at, 120.0, 3);
+        crate::comp::move_boundary(&mut d, 1, at + 900.0, 96.0);
+        let n = run(&mut p, Op::SetClip { clip: d });
+        assert_eq!(n, 1, "one undo step");
+        let (x, y) = (clip(&p, a), clip(&p, b));
+        assert!(!x.x.xf.is_empty());
+        assert_eq!(x.comp, y.comp, "the boundary moved on both");
+        assert_eq!(x.x.xf, y.x.xf, "the same crossfades");
+        super::testkit::same_boundaries(&p, a, b);
+    }
+
+    #[test]
     fn a_comp_swipe_and_a_trim_follow_on_the_grouped_track_only() {
         let (mut p, [a, b, c]) = grouped();
         let mut d = clip(&p, a);

@@ -319,6 +319,22 @@ pub const STAR_POINTS: f32 = 0.8;
 /// Points per input clip mark inside a phrase (at most 3 counted).
 pub const CLIP_POINTS: f32 = 3.0;
 
+/// Take `k`'s info with its clip marks moved from frames of its file
+/// (as the recorder stores them) to frames of the clip.
+pub fn clip_info(c: &Clip, k: usize) -> TakeInfo {
+    let mut i = info(c, k);
+    if let ClipData::Audio { takes, .. } = &c.data {
+        let src = takes.get(k).map(|t| t.src as f64).unwrap_or(0.0);
+        i.clips = i
+            .clips
+            .iter()
+            .map(|f| f - src)
+            .filter(|f| *f >= 0.0)
+            .collect();
+    }
+    i
+}
+
 /// BEST TAKE's suggestion over the frames `range` of a clip: the phrases
 /// of the takes (`feats`, measured from the range start) each with its
 /// best take. On top of `audiotools::best_takes` (filled, in tune, no

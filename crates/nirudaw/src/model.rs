@@ -435,8 +435,9 @@ pub struct TakeInfo {
     /// Its own colour (a palette index).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<u8>,
-    /// Where the input clipped while it was recorded (frames of the take
-    /// for audio, beats for MIDI).
+    /// Where the input clipped while it was recorded (frames of the take's
+    /// file for audio, so they stay put when the take is trimmed or
+    /// slipped; `taketools::clip_info` gives clip frames).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clips: Vec<f64>,
 }

@@ -217,8 +217,8 @@ Each is one undo step.
 Right click a track's header in Record (or anywhere on a channel in Mix,
 in every look, but its plugin slots and sends) for the track menu: DUPLICATE TRACK, DUPLICATE
 WITHOUT CLIPS, RENAME, FREEZE or UNFREEZE, RENDER IN PLACE, RENDER IN
-PLACE DRY, EXPORT TRACK..., the edit group rows (below), SAVE AS TEMPLATE
-and DELETE TRACK, with the
+PLACE DRY, EXPORT TRACK..., RECORD SAFE, the edit group rows (below),
+SAVE AS TEMPLATE and DELETE TRACK, with the
 sixteen colours as swatches below (the track's own colour is marked). The
 arrow keys, `Return` and `Escape` work in it.
 
@@ -537,6 +537,48 @@ The files are called `<TRACK>-RETRO-<time>.wav`. How much is kept (off,
 30 seconds, 1, 2 or 5 minutes) is in Settings, Audio; the memory is
 reserved when a track is armed, about 46 MB per stereo input for two
 minutes at 48 kHz.
+
+### Recording safely
+
+**Low latency** (the lightning button next to the click, or
+`Ctrl+Alt+L`): plugins that delay the sound (a look-ahead limiter or
+compressor, a linear-phase EQ, oversampling) make playing through an armed
+track feel late. With low latency on, those plugins are left out of the
+armed tracks while they are armed, and the other tracks no longer wait for
+them, so what you hear while you play comes at once. The header's FX button
+says `LL 1/3` (one of three left out), its tooltip and the FX panel name
+them, and the status line says `LOW LATENCY 1 BYPASSED`. Nothing is
+changed in the project: the recording is the dry input as always, and
+saving, rendering and exporting play every plugin. Disarm the track or
+turn low latency off and the plugins play again.
+
+**Record safe** (the track menu: RECORD SAFE): the track cannot be armed
+(its arm button shows a padlock), so a finished take is never recorded
+over by mistake. RECORD SAFE OFF in the same menu unlocks it.
+
+**Disk space**: while an audio track is armed, the status line shows how
+much recording time the project's disk has left for the armed inputs
+(`DISK 3 H 12 MIN`; 32-bit float files, so a mono input at 48 kHz uses
+about 690 MB an hour). Under five minutes it turns amber and the status
+line warns once; a recording that gets within ten seconds of a full disk
+stops by itself, and every file is closed with a right header, so the take
+is kept up to there. A recording does not start when there is no room. If
+a file cannot be written at all (the disk filled up from somewhere else),
+the recording stops the same clean way and says why.
+
+**Clip warning**: while it records, a track whose input reaches full
+scale shows `CLIP VOC 2` in red in the status line. The places are marked
+on the take (small red flags on the clip, at most four a second), and
+when the recording ends the status line says which tracks clipped.
+`Alt+K` jumps the play position to the next mark (round to the first).
+
+**Tuner**: while the transport stands still, an armed audio track shows a
+tuner in its header (the left of the plugin line, or next to the name in
+a low track): the note, a needle and the cents, green within 3 cents. It
+is NIRUTUNER's detector reading the track's input (A4 = 440 Hz); it goes
+away while the song plays or records, and nothing runs when no audio
+track is armed.
+
 ### Comping: the best of every take
 
 A clip with more than one take (loop passes, or `Shift+E` on top) can be
@@ -1612,7 +1654,8 @@ The defaults:
 | `E` | record, or again | | `Alt+E` | stop, keep the take |
 | `Shift+E` | keep, record again | | `Ctrl+R` | record / stop recording |
 | `Shift+R` | capture the last phrase | | `R` | arm the selected track |
-| `Alt+R` | capture the audio just played (retro) | | | |
+| `Alt+R` | capture the audio just played (retro) | | `Ctrl+Alt+L` | low latency on or off |
+| `Alt+K` | jump to the next clip mark | | | |
 | `C`, `Shift+C` | click, count-in (0, 1, 2 bars) | | `Ctrl+Alt+C` | pre-roll |
 | `I` | input monitoring (auto, on, off) | | `L` | loop |
 | `Enter`, `F2` | edit the selected clip | | `Insert` | new MIDI clip |

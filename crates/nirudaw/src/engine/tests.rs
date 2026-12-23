@@ -2519,3 +2519,124 @@ fn takes_to_tracks_play_exactly_the_takes() {
     }
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// Low-latency recording (1.4.1): an armed track's delaying plugin is left
+/// out of the program while it is on, the project keeps it, and it plays
+/// again when the mode is off or the track is disarmed.
+#[test]
+fn low_latency_bypasses_delaying_plugins_only_while_armed() {
+    let d = tmp("lowlat");
+    // A plugin that reports latency as it comes.
+    let e = crate::plugins::all()
+        .iter()
+        .filter(|e| !e.instrument() && !e.note_output)
+        .find(|e| e.instantiate("", 48000.0, super::program::BLOCK).latency() > 64)
+        .expect("a plugin with latency");
+    let mut p = Project::new("lowlat");
+    op(
+        &mut p,
+        Op::AddTrack {
+            kind: TrackKind::Audio,
+            name: "Gtr".into(),
+            plugin: None,
+            index: None,
+        },
+    );
+    let a = last_track(&p);
+    op(
+        &mut p,
+        Op::AddSlot {
+            track: a,
+            plugin: e.slug.into(),
+            instrument: false,
+            index: None,
+            state: String::new(),
+        },
+    );
+    let slot = p.track(a).unwrap().fx[0].id;
+    for f in [TrackField::Arm(true), TrackField::Monitor(Monitor::On)] {
+        op(&mut p, Op::SetTrack { id: a, field: f });
+    }
+    let saved = serde_json::to_string(&p).unwrap();
+    let (mut host, mut rt) = pair(48000.0, None);
+    // Where an impulse at the input comes out.
+    let first = |rt: &mut Rt, host: &mut Host| -> Option<usize> {
+        let z = vec![0.0f32; 256];
+        run(rt, host, 400, 256, Some(&z));
+        let mut imp = vec![0.0f32; 256];
+        imp[0] = 0.5;
+        let mut out = run(rt, host, 1, 256, Some(&imp));
+        out.extend(run(rt, host, 400, 256, Some(&z)));
+        out.iter().position(|v| v.abs() > 1e-4)
+    };
+    host.sync(&p, &d);
+    let lat = host.slots.get(&slot).unwrap().latency as usize;
+    assert!(host.ll_bypassed.is_empty());
+    let normal = first(&mut rt, &mut host).expect("sound");
+    assert!(normal + 8 >= lat, "{} at {normal}, latency {lat}", e.slug);
+    eprintln!("{}: latency {lat}, impulse out at {normal}", e.slug);
+    host.low_latency = true;
+    host.sync(&p, &d);
+    assert_eq!(host.ll_bypassed, vec![(a, slot)]);
+    // Straight through: only the master limiter's look-ahead is left.
+    let master = rt.latency();
+    let fast = first(&mut rt, &mut host).expect("sound");
+    assert_eq!(fast, master, "straight through");
+    assert!(normal >= fast + lat - 8, "{normal} vs {fast} + {lat}");
+    // The project never saw the bypass.
+    assert_eq!(serde_json::to_string(&p).unwrap(), saved);
+    assert!(!p.track(a).unwrap().fx[0].bypass);
+    // Disarmed: the plugin plays again (the mode is still on).
+    op(
+        &mut p,
+        Op::SetTrack {
+            id: a,
+            field: TrackField::Arm(false),
+        },
+    );
+    host.sync(&p, &d);
+    assert!(host.ll_bypassed.is_empty());
+    assert_eq!(first(&mut rt, &mut host), Some(normal));
+    // Armed again with the mode off: as before.
+    op(
+        &mut p,
+        Op::SetTrack {
+            id: a,
+            field: TrackField::Arm(true),
+        },
+    );
+    host.low_latency = false;
+    host.sync(&p, &d);
+    assert!(host.ll_bypassed.is_empty());
+    assert_eq!(first(&mut rt, &mut host), Some(normal));
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// A full disk while recording (1.4.1): the writer keeps what it wrote,
+/// with a right header, says why it stopped, and the clip marks it found.
+#[test]
+fn a_full_disk_keeps_the_recording_up_to_there() {
+    let d = tmp("diskfull");
+    let path = d.join("media/full.wav");
+    // A disk that is full after a second of mono audio.
+    let (w, mut tap) = StreamWriter::create_capped(&path, 1, 48000, 4.0, Some(48_000 * 4)).unwrap();
+    // 2 s of a quiet sine with one clipped spot at 0.5 s.
+    let mut sig: Vec<f32> = (0..96_000)
+        .map(|i| (i as f32 * 0.05).sin() * 0.25)
+        .collect();
+    sig[24_000] = 1.0;
+    sig[24_001] = -1.0;
+    for ch in sig.chunks(4800) {
+        tap.push(ch, ch);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(w.error().is_some_and(|e| e.contains("No space")));
+    assert_eq!(w.clips(), vec![24_000]);
+    let frames = w.finish().unwrap();
+    assert!(frames > 0 && frames <= 48_000, "{frames}");
+    let m = Media::open(&path).unwrap();
+    assert_eq!(m.frames, frames);
+    assert_eq!(m.sample(100, 0), sig[100]);
+    let _ = std::fs::remove_dir_all(d);
+}

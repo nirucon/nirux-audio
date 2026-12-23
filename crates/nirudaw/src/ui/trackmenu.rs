@@ -47,6 +47,8 @@ pub enum Item {
     /// How recording over clips works (1.4.1), the mode it has now:
     /// a click switches TAKES and REPLACE.
     RecMode(u8),
+    /// Record safe on (false: it is off now) or off (true: it is on).
+    RecSafe(bool),
 }
 
 /// JOIN GROUP rows (the first groups only).
@@ -92,6 +94,8 @@ impl Item {
             Item::GroupEditOn => "GROUP EDITING BACK ON",
             Item::RecMode(0) => "RECORD: NEW TAKES",
             Item::RecMode(_) => "RECORD: REPLACE (TAPE)",
+            Item::RecSafe(false) => "RECORD SAFE (NO ARMING)",
+            Item::RecSafe(true) => "RECORD SAFE OFF (ARMING OK)",
         }
     }
 
@@ -181,6 +185,9 @@ impl TrackMenu {
         }
         if t.kind == TrackKind::Audio {
             items.push(Item::RecMode(t.x.rec_mode.min(1)));
+        }
+        if t.kind != TrackKind::Bus {
+            items.push(Item::RecSafe(t.x.rec_safe));
         }
         if t.kind != TrackKind::Bus && t.frozen.is_none() {
             items.push(Item::Render);
@@ -622,6 +629,17 @@ pub fn act(track: &Track, p: Pick, out: &mut Vec<Action>) -> bool {
                 )
             }));
         }
+        Pick::Item(Item::RecSafe(on)) => {
+            out.push(Action::Op(Op::SetTrack {
+                id,
+                field: TrackField::RecSafe(!on),
+            }));
+            out.push(Action::Say(if on {
+                format!("{}: record safe off, it can be armed", track.name)
+            } else {
+                format!("{}: record safe, it cannot be armed", track.name)
+            }));
+        }
         Pick::Export => {
             if let Some(m) = super::trackexport::take_ready() {
                 out.push(Action::Send(m));
@@ -694,6 +712,7 @@ mod tests {
                 Item::DuplicateEmpty,
                 Item::Rename,
                 Item::Freeze,
+                Item::RecSafe(false),
                 Item::Render,
                 Item::RenderDry,
                 Item::ExportTrack,
@@ -702,7 +721,7 @@ mod tests {
             ]
         );
         assert!(m.at.right() <= 1280.0 && m.at.bottom() <= 720.0);
-        assert!(m.at.h < 330.0, "short: {}", m.at.h);
+        assert!(m.at.h < 352.0, "short: {}", m.at.h);
         // Every swatch inside, below the rows, none overlapping.
         let last = m.item_rect(m.items.len() - 1);
         for k in 0..16 {

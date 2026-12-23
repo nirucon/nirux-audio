@@ -4729,3 +4729,145 @@ fn render_in_place_render_clip_and_normalize_are_one_step_each() {
     c.send(ToEngine::Bye { quit: true });
     assert_eq!(e.wait_exit(10), Some(0));
 }
+
+/// Record safety (1.4.1) over IPC: a record-safe track cannot be armed,
+/// the disk's recording time shows while armed, a recording stops by
+/// itself before a (test) disk is full and keeps its take, a recording
+/// with no room does not start, the header tuner reads the test tone
+/// (220 Hz: A3) only while stopped, and low latency says what it does.
+#[test]
+fn record_safety_disk_time_tuner_and_low_latency() {
+    // The test disk: 64 MiB kept free plus 22 s of one mono input.
+    let free = (64u64 << 20) + 22 * 48_000 * 4;
+    let e = Engine::start("recsafe", &[("NIRUDAW_TEST_FREE_BYTES", &free.to_string())]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "SAFE".into(),
+        template: Template::SynthAndAudio,
+    });
+    let (mut p, dir) = c.project();
+    let mut click = p.click.clone();
+    click.count_in = 0;
+    click.pre_roll = false;
+    let o = c.op(Op::SetClick { click });
+    follow(&mut p, &o);
+    let a = p
+        .tracks
+        .iter()
+        .find(|t| t.kind == TrackKind::Audio)
+        .unwrap()
+        .id;
+    // Record safe: arming is refused, the safe flag disarms.
+    let o = c.op(Op::SetTrack {
+        id: a,
+        field: TrackField::RecSafe(true),
+    });
+    follow(&mut p, &o);
+    c.send(ToEngine::Op {
+        op: Op::SetTrack {
+            id: a,
+            field: TrackField::Arm(true),
+        },
+    });
+    let msg = c.wait(5.0, |m| match m {
+        FromEngine::Message { text, error: true } => Some(text.clone()),
+        FromEngine::Applied { op, .. } => panic!("armed a safe track: {op:?}"),
+        _ => None,
+    });
+    assert!(msg.contains("record safe"), "{msg}");
+    let o = c.op(Op::SetTrack {
+        id: a,
+        field: TrackField::RecSafe(false),
+    });
+    follow(&mut p, &o);
+    let o = c.op(Op::SetTrack {
+        id: a,
+        field: TrackField::Arm(true),
+    });
+    follow(&mut p, &o);
+    // Armed and stopped: the disk time and the tuner.
+    until(
+        &mut c,
+        8.0,
+        || {},
+        |s| {
+            s.rec_free_secs.is_some_and(|f| (21.0..=22.0).contains(&f))
+                && s.tuner.iter().any(|t| t.track == a)
+        },
+    );
+    let st = c.status();
+    let t = st.tuner.iter().find(|t| t.track == a).unwrap();
+    assert_eq!(t.note, "A3", "{t:?}");
+    assert!(t.cents.abs() <= 2.0, "{t:?}");
+    // Low latency: on, nothing to leave out on a plain audio track.
+    c.send(ToEngine::LowLatency { on: true });
+    until(
+        &mut c,
+        5.0,
+        || {},
+        |s| s.low_latency && s.ll_bypassed.is_empty(),
+    );
+    c.send(ToEngine::LowLatency { on: false });
+    until(&mut c, 5.0, || {}, |s| !s.low_latency);
+    // Record: it stops by itself with about 10 s left and keeps the take.
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Record,
+    });
+    until(&mut c, 5.0, || {}, |s| s.recording && s.tuner.is_empty());
+    let msg = c.wait(25.0, |m| match m {
+        FromEngine::Message { text, error: true } if text.contains("nearly full") => {
+            Some(text.clone())
+        }
+        _ => None,
+    });
+    assert!(msg.contains("take is kept"), "{msg}");
+    let op = c.applied();
+    let Op::AddClip { track, clip } = &op else {
+        panic!("{op:?}")
+    };
+    assert_eq!(*track, a);
+    let ClipData::Audio { frames, takes, .. } = &clip.data else {
+        panic!()
+    };
+    let secs = *frames as f64 / 48_000.0;
+    assert!((10.0..13.5).contains(&secs), "{secs} s kept");
+    let m = Media::open(&dir.join(&takes[0].file)).unwrap();
+    assert!(m.frames as f64 / 48_000.0 >= secs, "the file is whole");
+    until(&mut c, 5.0, || {}, |s| !s.recording && !s.playing);
+    c.send(ToEngine::Bye { quit: true });
+    drop(e);
+    // No room at all: a recording does not start.
+    let tight = (64u64 << 20) + 5 * 48_000 * 4;
+    let e = Engine::start(
+        "recsafe2",
+        &[("NIRUDAW_TEST_FREE_BYTES", &tight.to_string())],
+    );
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "TIGHT".into(),
+        template: Template::SynthAndAudio,
+    });
+    let (p, _) = c.project();
+    let a = p
+        .tracks
+        .iter()
+        .find(|t| t.kind == TrackKind::Audio)
+        .unwrap()
+        .id;
+    c.op(Op::SetTrack {
+        id: a,
+        field: TrackField::Arm(true),
+    });
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Record,
+    });
+    let msg = c.wait(5.0, |m| match m {
+        FromEngine::Message { text, error: true } => Some(text.clone()),
+        _ => None,
+    });
+    assert!(msg.contains("Not enough disk space"), "{msg}");
+    assert!(!c.status().recording);
+    c.send(ToEngine::Bye { quit: true });
+}

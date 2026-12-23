@@ -573,7 +573,7 @@ impl Dialog {
                     .find_clip(self.clip)
                     .map(|(_, c)| {
                         (0..c.takes())
-                            .map(|k| crate::taketools::info(c, k))
+                            .map(|k| crate::taketools::clip_info(c, k))
                             .collect()
                     })
                     .unwrap_or_default();

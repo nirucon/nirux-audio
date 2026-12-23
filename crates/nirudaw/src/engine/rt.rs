@@ -594,6 +594,9 @@ pub enum Cmd {
     RefListen(bool),
     /// The reference's gain (linear), matching its loudness to the mix.
     RefGain(f32),
+    /// The header tuners' input rings (None: off); the old ones come
+    /// back (`Back::Tuner`).
+    Tuner(Option<std::sync::Arc<super::tuner::TunerTap>>),
 }
 
 /// A reference song at the engine's rate, played at the song position
@@ -611,6 +614,7 @@ pub enum Back {
     Preview(Box<niruaudio::preview::Clip>),
     Reference(Box<RefClip>),
     Retro(Box<Retro>),
+    Tuner(std::sync::Arc<super::tuner::TunerTap>),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -720,6 +724,7 @@ pub struct Rt {
     follow_lat: u64,
     follow_rolling: bool,
     retro: Option<Box<Retro>>,
+    tuner: Option<std::sync::Arc<super::tuner::TunerTap>>,
     /// Part morphing: the values now, where the glide started from, the
     /// part reached (or gliding to), the targets' signature, frames left
     /// of the glide and its length, and whether values moved this slice.
@@ -876,6 +881,7 @@ impl Rt {
             follow_lat: 0,
             follow_rolling: false,
             retro: None,
+            tuner: None,
             mcur: Vec::with_capacity(MAX_MORPH),
             mfrom: Vec::with_capacity(MAX_MORPH),
             mpart: -1,
@@ -1154,6 +1160,11 @@ impl Rt {
                         self.give_back(Back::Retro(old));
                     }
                 }
+                Cmd::Tuner(t) => {
+                    if let Some(old) = std::mem::replace(&mut self.tuner, t) {
+                        self.give_back(Back::Tuner(old));
+                    }
+                }
                 Cmd::Preview(p) => {
                     if let Some(old) = std::mem::replace(&mut self.preview, p) {
                         self.give_back(Back::Preview(old));
@@ -1289,6 +1300,9 @@ impl Rt {
                     .map(|s| &s[done.min(s.len())..(done + len).min(s.len())])
                     .unwrap_or(&[])
             });
+            if let Some(t) = self.tuner.as_ref() {
+                t.push(&ins[..inputs.len().min(MAX_INPUTS)], len);
+            }
             if let Some(rr) = self.retro.as_mut() {
                 rr.push(
                     &ins[..inputs.len().min(MAX_INPUTS)],
