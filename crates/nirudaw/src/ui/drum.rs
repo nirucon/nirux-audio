@@ -31,6 +31,7 @@ const SLICE_KEY: u8 = 24;
 /// Row heights (logical pixels).
 const ROW_MIN: f32 = 18.0;
 const ROW_MAX: f32 = 30.0;
+const ROW_MAX_FEW: f32 = 42.0;
 
 /// One row of the drum grid: a key of a track, written in one clip.
 #[derive(Clone, Debug, PartialEq)]
@@ -76,7 +77,44 @@ fn row_name(t: &Track, key: u8) -> String {
     if slices(t).is_some() && key >= SLICE_KEY {
         return format!("SLICE {}", key - SLICE_KEY + 1);
     }
+    // NIRUSAMPLE with one sample: its name; played on other keys than the
+    // root (Keys trigger), with the semitones.
+    if let Some((name, root)) = sample_name(t) {
+        return match root {
+            Some(r) if r != key => format!("{name} {:+}", key as i32 - r as i32),
+            _ => name,
+        };
+    }
     key_name(key)
+}
+
+/// NIRUSAMPLE's sample (its file name, upper case) and the key it plays
+/// at its own pitch (None: the Drum trigger plays it so on every key).
+fn sample_name(t: &Track) -> Option<(String, Option<u8>)> {
+    let s = t.instrument.as_ref().filter(|s| s.plugin == "nirusample")?;
+    let path = s
+        .state
+        .lines()
+        .take_while(|l| !l.trim_start().starts_with('['))
+        .find_map(|l| {
+            let (k, v) = l.split_once('=')?;
+            (k.trim() == "string.sample").then(|| v.trim().trim_matches('"').to_string())
+        })?;
+    let stem = std::path::Path::new(&path)
+        .file_stem()?
+        .to_string_lossy()
+        .trim()
+        .to_string();
+    if stem.is_empty() {
+        return None;
+    }
+    let name: String = stem.replace(['_', '-'], " ").to_uppercase();
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if state_param(&s.state, "trigger") == Some("Drum") {
+        return Some((name, None));
+    }
+    let root = state_param(&s.state, "root").and_then(|r| (0..128u8).find(|&k| key_name(k) == r));
+    Some((name, Some(root.unwrap_or(60))))
 }
 
 /// NIRUSAMPLE in Slice mode: its number of slices.
@@ -91,6 +129,15 @@ fn slices(t: &Track) -> Option<u8> {
             .unwrap_or(16u8)
             .min(64),
     )
+}
+
+/// The instrument names its rows (pads or slices).
+fn named_rows(t: &Track) -> bool {
+    slices(t).is_some()
+        || t.instrument
+            .as_ref()
+            .and_then(|s| crate::plugins::find(&s.plugin))
+            .is_some_and(|e| !e.note_names.is_empty())
 }
 
 /// The rows a track offers when every row shows: its pads, its slices,
@@ -183,10 +230,45 @@ impl EditView {
 
     /// Only the rows with hits, or every row.
     pub(super) fn toggle_used_rows(&mut self, ctx: &Ctx, out: &mut Vec<Action>) {
+        let used = self.drum_used_rows(ctx);
         if let Some(t) = self.track(ctx) {
             let mut d = t.drum.clone();
-            d.only_used = !d.only_used;
+            d.only_used = !used;
+            d.all_rows = used;
             self.set_drum(t.id, d, ctx, out);
+        }
+    }
+
+    /// USED ROWS: chosen, or by default when the clip had hits as it was
+    /// first shown (so the first hit in an empty clip keeps every row) and
+    /// the rows have no names of their own (a drum machine's pads and
+    /// NIRUSAMPLE's slices all show: they are the kit).
+    pub(super) fn drum_used_rows(&self, ctx: &Ctx) -> bool {
+        let Some(t) = self.track(ctx) else {
+            return false;
+        };
+        if t.drum.only_used || t.drum.all_rows {
+            return t.drum.only_used;
+        }
+        if named_rows(t) {
+            return false;
+        }
+        let Some(shown) = self.clip(ctx) else {
+            return false;
+        };
+        match self.drum_auto {
+            Some((id, had)) if id == shown.id => had,
+            _ => !used_keys(Some(shown)).is_empty(),
+        }
+    }
+
+    /// Remember whether the shown clip has hits as it is first shown.
+    pub(super) fn drum_auto_note(&mut self, ctx: &Ctx) {
+        let Some(shown) = self.clip(ctx) else {
+            return;
+        };
+        if self.drum_auto.is_none_or(|(id, _)| id != shown.id) {
+            self.drum_auto = Some((shown.id, !used_keys(Some(shown)).is_empty()));
         }
     }
 
@@ -246,7 +328,7 @@ impl EditView {
         if !self.kit {
             let c = self.row_clip(ctx, me.id, Some(shown.id));
             let used = used_keys(c.as_ref());
-            let mut keys = if me.drum.only_used && !used.is_empty() {
+            let mut keys = if self.drum_used_rows(ctx) && !used.is_empty() {
                 used
             } else {
                 let mut k = candidate_keys(me);
@@ -317,7 +399,9 @@ impl EditView {
     // ----- geometry -----
 
     pub(super) fn drum_row_h(&self, n: usize) -> f32 {
-        (self.geo.roll.h / n.max(1) as f32).clamp(ROW_MIN, ROW_MAX)
+        // A few rows (USED ROWS of a one-sound drum) may stand taller.
+        let max = if n <= 4 { ROW_MAX_FEW } else { ROW_MAX };
+        (self.geo.roll.h / n.max(1) as f32).clamp(ROW_MIN, max)
     }
 
     fn clamp_drum(&mut self, n: usize) {
@@ -660,6 +744,7 @@ impl EditView {
     // ----- drawing -----
 
     pub(super) fn draw_drum(&mut self, c: &mut Canvas, ctx: &Ctx, shown: &Clip) {
+        self.drum_auto_note(ctx);
         let g = self.geo.clone();
         let pal = ctx.pal;
         let rows = self.drum_rows(ctx);

@@ -4198,7 +4198,15 @@ impl RecordView {
             RowKind::Track(ti) => {
                 let t = &ctx.project.tracks[ti];
                 let id = t.id;
-                if y > row.y + row.h - 4.0 {
+                // The height grab: the bottom 4 px, except where a
+                // plugin chip reaches into it (the chip wins).
+                let on_chip = self.chip_rects(g, row, t).is_some_and(|ch| {
+                    [ch.inst, ch.preset, ch.vary, Some(ch.fx)]
+                        .iter()
+                        .flatten()
+                        .any(|r| r.contains(x, y))
+                });
+                if y > row.y + row.h - 4.0 && !on_chip {
                     self.drag = Some(Drag::TrackHeight {
                         id,
                         h: row.h,

@@ -3865,3 +3865,50 @@ fi
     assert_eq!(got, want, "{calls}");
     let _ = std::fs::remove_dir_all(&side);
 }
+
+/// The CPU popover's figures: while playing, the engine names its
+/// heaviest tracks and its own CPU; RESET XRUNS answers with none.
+#[test]
+fn the_engine_reports_its_heaviest_tracks_and_resets_xruns() {
+    let mut e = Engine::start("perf", &[]);
+    let mut c = e.connect();
+    let _ = c.hello();
+    c.send(ToEngine::New {
+        name: "PERF".into(),
+        template: Template::SynthAndAudio,
+    });
+    let (p, _) = c.project();
+    let synth = track(&p, "SYNTH");
+    c.send(ToEngine::PerfDetail { on: true });
+    c.send(ToEngine::Transport {
+        cmd: TransportCmd::Play,
+    });
+    // The synth plays notes, so it is busy (a silent plugin sleeps).
+    let t0 = Instant::now();
+    let st = loop {
+        c.send(ToEngine::Note {
+            key: 60,
+            vel: 110,
+            ms: 400,
+            track: Some(synth),
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        let st = c.status();
+        if st.engine_cpu > 0.0 && st.heavy.iter().any(|h| h.0 == synth && h.1 > 0.0) {
+            break st;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(20), "no figures: {st:?}");
+    };
+    assert!(st.heavy.len() <= 3, "{:?}", st.heavy);
+    assert!(
+        st.heavy.windows(2).all(|w| w[0].1 >= w[1].1),
+        "heaviest first: {:?}",
+        st.heavy
+    );
+    c.send(ToEngine::ResetXruns);
+    let st = c.status();
+    assert_eq!((st.xruns, st.xrun_at), (0, 0.0));
+    assert!(st.xrun_cause.is_empty());
+    c.send(ToEngine::Bye { quit: true });
+    assert_eq!(e.wait_exit(10), Some(0));
+}

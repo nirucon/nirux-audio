@@ -470,6 +470,10 @@ pub struct DrumView {
     /// Only the rows that have hits.
     #[serde(default)]
     pub only_used: bool,
+    /// Every row, also when the clip has hits (with neither, a clip with
+    /// hits shows only its rows: USED ROWS by default).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all_rows: bool,
     /// Row names the user gave (MIDI key: name).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub names: std::collections::BTreeMap<u8, String>,

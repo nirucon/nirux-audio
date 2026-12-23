@@ -547,6 +547,8 @@ pub struct Engine {
     /// The number of the last recording (the growing clips on screen).
     rec_serial: u64,
     last_cpu_at: Instant,
+    /// Xruns and the CPU details (the top bar's popover).
+    perf: Perf,
     pending_states: HashMap<u32, (String, Instant)>,
     last_state_poll: Instant,
     last_full_poll: Instant,
@@ -707,6 +709,7 @@ impl Engine {
             last_status_at: Instant::now(),
             rec_serial: 0,
             last_cpu_at: Instant::now(),
+            perf: Perf::new(),
             pending_states: HashMap::new(),
             last_state_poll: Instant::now(),
             last_full_poll: Instant::now(),
@@ -3345,10 +3348,17 @@ impl Engine {
             self.hops_seen = self.hops.len();
             self.lufs_i = integrated(&self.hops);
         }
-        let (cpu, xruns, buffer) = match &self.audio.out {
+        let (cpu, raw_xruns, buffer) = match &self.audio.out {
             Some(o) => (s.load.get(), o.xruns(), o.buffer_frames()),
             None => (0.0, 0, 0),
         };
+        let load_peak = s.load_peak.take();
+        self.perf_window(&s);
+        let bluetooth = self.audio.profile.as_ref().is_some_and(|p| p.bluetooth);
+        if self.perf.xruns_seen(raw_xruns) {
+            self.perf.xrun_cause = self.xrun_cause(load_peak, buffer, bluetooth);
+        }
+        let xruns = raw_xruns.saturating_sub(self.perf.base);
         Status {
             reference: self.reference.as_ref().map(|r| crate::ipc::RefStatus {
                 name: r.name.clone(),
@@ -3399,7 +3409,7 @@ impl Engine {
                 .and_then(|r| r.writers.first().map(|w| w.1.frames()))
                 .map(|f| f as f32 / rate.max(1) as f32)
                 .unwrap_or(0.0),
-            cpu_peak: (s.load_peak.take().min(9.99) * 100.0).round() / 100.0,
+            cpu_peak: (load_peak.min(9.99) * 100.0).round() / 100.0,
             show: self.show,
             clock_in: match s.follow.load(Ordering::Relaxed) {
                 crate::engine::rt::FOLLOW_NONE => "NO CLOCK".into(),
@@ -3411,7 +3421,48 @@ impl Engine {
                 }
                 _ => String::new(),
             },
+            engine_cpu: self.perf.engine_cpu,
+            heavy: self.perf.heavy.clone(),
+            xrun_at: self.perf.xrun_at,
+            xrun_cause: self.perf.xrun_cause.clone(),
         }
+    }
+
+    /// Every second: the engine's process CPU and the heaviest tracks.
+    fn perf_window(&mut self, s: &crate::engine::rt::Status) {
+        let el = self.perf.at.elapsed();
+        if el < Duration::from_millis(900) {
+            return;
+        }
+        self.perf.at = Instant::now();
+        let ns = el.as_nanos().max(1) as f64;
+        let cpu = process_cpu_ns();
+        self.perf.engine_cpu =
+            ((cpu.saturating_sub(self.perf.cpu_ns) as f64 / ns * 1000.0).round() / 10.0) as f32;
+        self.perf.cpu_ns = cpu;
+        let mut v: Vec<(u32, f32)> = Vec::new();
+        for (i, t) in self.project.tracks.iter().enumerate() {
+            let Some(a) = s.track_ns.get(i) else {
+                break;
+            };
+            let pct = (a.swap(0, Ordering::Relaxed) as f64 / ns * 100.0) as f32;
+            if pct >= 0.05 {
+                v.push((t.id, (pct * 10.0).round() / 10.0));
+            }
+        }
+        v.sort_by(|a, b| b.1.total_cmp(&a.1));
+        v.truncate(3);
+        self.perf.heavy = v;
+    }
+
+    /// Why the last xrun likely happened, in words.
+    fn xrun_cause(&self, peak: f32, buffer: u32, bluetooth: bool) -> String {
+        let heavy = self
+            .perf
+            .heavy
+            .first()
+            .and_then(|&(id, pct)| self.project.track(id).map(|t| (t.name.clone(), pct)));
+        xrun_words(peak, buffer, bluetooth, heavy)
     }
 
     fn bindings_msg(&self) -> FromEngine {
@@ -3451,11 +3502,21 @@ impl Engine {
         let quiet = |s: &Status| {
             let mut s = s.clone();
             s.cpu = 0.0;
+            s.engine_cpu = 0.0;
+            s.heavy.clear();
             s
         };
-        // CPU wobble alone is sent at most every two seconds.
-        let cpu_due = (st.cpu - self.last_status.cpu).abs() > 0.02
-            && now.duration_since(self.last_cpu_at) > Duration::from_secs(2);
+        // CPU wobble alone is sent at most every two seconds (twice a
+        // second while the CPU popover shows).
+        let cpu_due = if self.perf.detail {
+            (st.cpu != self.last_status.cpu
+                || st.engine_cpu != self.last_status.engine_cpu
+                || st.heavy != self.last_status.heavy)
+                && now.duration_since(self.last_cpu_at) > Duration::from_millis(500)
+        } else {
+            (st.cpu - self.last_status.cpu).abs() > 0.02
+                && now.duration_since(self.last_cpu_at) > Duration::from_secs(2)
+        };
         if quiet(&st) != quiet(&self.last_status) || cpu_due {
             self.last_cpu_at = now;
             self.broadcast(&FromEngine::Status { status: st.clone() });
@@ -3652,6 +3713,12 @@ impl Engine {
                 }
             }
             ToEngine::HeatCompare { on } => self.host.send(Cmd::HeatCompare(on)),
+            ToEngine::ResetXruns => {
+                let raw = self.audio.out.as_ref().map(|o| o.xruns()).unwrap_or(0);
+                self.perf.reset(raw);
+                self.last_status_at = Instant::now() - Duration::from_secs(1);
+            }
+            ToEngine::PerfDetail { on } => self.perf.detail = on,
             ToEngine::Audition { path } => self.audition(path),
             ToEngine::SampleTrack { path, index } => self.sample_track(&path, index),
             ToEngine::Note {
@@ -6247,5 +6314,126 @@ mod tests {
         };
         assert_eq!(*len, 4.0);
         assert_eq!(c.midi().unwrap().notes[0], Note(1.25, 1.0, 60, 100, 0));
+    }
+}
+
+/// Xruns counted from a reset, the last one's time and likely cause, and
+/// the CPU details of the top bar's popover.
+struct Perf {
+    /// The device's xrun count at the last reset.
+    base: u64,
+    /// The device's xrun count last seen.
+    seen: u64,
+    xrun_at: f64,
+    xrun_cause: String,
+    at: Instant,
+    cpu_ns: u64,
+    engine_cpu: f32,
+    heavy: Vec<(u32, f32)>,
+    detail: bool,
+}
+
+impl Perf {
+    fn new() -> Perf {
+        Perf {
+            base: 0,
+            seen: 0,
+            xrun_at: 0.0,
+            xrun_cause: String::new(),
+            at: Instant::now(),
+            cpu_ns: process_cpu_ns(),
+            engine_cpu: 0.0,
+            heavy: Vec::new(),
+            detail: false,
+        }
+    }
+
+    /// The device counted `raw` xruns: true when there are new ones.
+    fn xruns_seen(&mut self, raw: u64) -> bool {
+        if raw < self.seen {
+            // A new device counts from zero.
+            self.base = 0;
+            self.seen = raw;
+            return false;
+        }
+        if raw == self.seen {
+            return false;
+        }
+        self.seen = raw;
+        self.xrun_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
+        true
+    }
+
+    fn reset(&mut self, raw: u64) {
+        self.base = raw;
+        self.seen = raw;
+        self.xrun_at = 0.0;
+        self.xrun_cause.clear();
+    }
+}
+
+/// An xrun's likely cause from the heaviest block's load (0..1), the
+/// block size, the output and the heaviest track (name, % of a core).
+fn xrun_words(peak: f32, buffer: u32, bluetooth: bool, heavy: Option<(String, f32)>) -> String {
+    let heaviest = match &heavy {
+        Some((n, p)) if !n.is_empty() => format!(" Heaviest track: {n} ({p:.0}%)."),
+        _ => String::new(),
+    };
+    let pk = (peak * 100.0).round();
+    if bluetooth {
+        format!("Bluetooth output: it drops out by itself (block at {pk}%).")
+    } else if peak >= 0.9 {
+        format!("DSP overload: a block took {pk}% of its time.{heaviest} Freeze it or raise the block size.")
+    } else if buffer > 0 && buffer <= 128 {
+        format!("Short blocks ({buffer} frames), DSP at {pk}%: try 256 or more in Settings.")
+    } else {
+        format!("Not the DSP (block at {pk}%): the system or device was late (another program, power saving, USB).")
+    }
+}
+
+/// The CPU time this process has used (user + system, nanoseconds).
+fn process_cpu_ns() -> u64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: a valid out-pointer.
+    unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut ts) };
+    ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+}
+
+#[cfg(test)]
+mod perf_tests {
+    use super::{xrun_words, Perf};
+
+    #[test]
+    fn an_xrun_names_its_likely_cause() {
+        let w = xrun_words(1.2, 512, false, Some(("DRONE".into(), 61.0)));
+        assert!(
+            w.starts_with("DSP overload") && w.contains("DRONE (61%)"),
+            "{w}"
+        );
+        assert!(xrun_words(0.5, 64, false, None).starts_with("Short blocks (64"));
+        assert!(xrun_words(0.3, 512, false, None).starts_with("Not the DSP"));
+        assert!(xrun_words(0.3, 512, true, None).starts_with("Bluetooth"));
+    }
+
+    #[test]
+    fn xruns_count_from_a_reset_and_a_new_device_starts_over() {
+        let mut p = Perf::new();
+        assert!(!p.xruns_seen(0));
+        assert!(p.xruns_seen(3));
+        assert!(p.xrun_at > 0.0);
+        assert!(!p.xruns_seen(3), "no new ones");
+        p.reset(3);
+        assert_eq!((p.base, p.xrun_at), (3, 0.0));
+        assert_eq!(5u64.saturating_sub(p.base), 2);
+        // A device opened again counts from zero.
+        assert!(!p.xruns_seen(1));
+        assert_eq!(p.base, 0);
+        assert!(p.xruns_seen(2));
     }
 }
