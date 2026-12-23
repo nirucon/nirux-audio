@@ -1,6 +1,7 @@
 //! NIRUDAW: the lean DAW of the NIRUX audio suite. See docs/NIRUDAW-DESIGN.md.
 pub mod arrange;
 pub mod autowrite;
+pub mod ccshape;
 pub mod clipfx;
 pub mod comp;
 pub mod control;
@@ -15,11 +16,13 @@ pub mod mirror;
 pub mod model;
 pub mod mp3;
 pub mod ops;
+pub mod overdub;
 pub mod plugins;
 pub mod project;
 pub mod rpp;
 pub mod scales;
 pub mod setlist;
+pub mod smf;
 pub mod songs;
 pub mod strip;
 pub mod templates;

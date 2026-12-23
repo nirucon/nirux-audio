@@ -24,6 +24,9 @@ use std::sync::Arc;
 #[path = "notemenu.rs"]
 pub(super) mod notemenu;
 
+#[path = "cclanes.rs"]
+pub(super) mod cclanes;
+
 /// The velocity lane's number in `EditView::lanes` (controller lanes use
 /// the `CcLane` numbers: 0..127, 128 pitch bend, 129 pressure).
 pub const LANE_VEL: u8 = 255;
@@ -72,7 +75,7 @@ const LANE_H: f32 = 62.0;
 /// Pixels from a note's edge that grab the edge instead of the body.
 const EDGE: f32 = 6.0;
 /// The order "+ LANE" adds lanes in.
-const LANE_ORDER: [u8; 16] = [
+pub(super) const LANE_ORDER: [u8; 17] = [
     LANE_VEL,
     1,
     CC_PITCHBEND,
@@ -89,6 +92,7 @@ const LANE_ORDER: [u8; 16] = [
     64,
     2,
     7,
+    crate::model::CC_PROGRAM,
 ];
 
 /// The track and clip colours (an index is kept in the project; the first
@@ -145,6 +149,7 @@ pub fn lane_name(cc: u8, knobs: &[niruaudio::hw::HwKnob]) -> String {
         1 => "MOD WHEEL".into(),
         CC_PITCHBEND => "PITCH BEND".into(),
         CC_PRESSURE => "PRESSURE".into(),
+        crate::model::CC_PROGRAM => "PROGRAM".into(),
         70..=77 => {
             let i = (cc - 70) as usize;
             match knobs.get(i).filter(|k| !k.label.is_empty()) {
@@ -436,6 +441,9 @@ pub struct EditView {
     pub(super) hit_vel: u8,
     /// The note menu (a right click in the roll).
     pub(super) note_menu: Option<super::menu::Menu<notemenu::NoteAct>>,
+    /// The controller lane menu (a right click on a lane's name): the
+    /// lane and the menu.
+    pub(super) lane_menu: Option<(usize, super::menu::Menu<cclanes::LaneAct>)>,
     /// A right press in the roll that has not moved yet: a click opens
     /// the note menu, a drag erases.
     rclick: Option<(f32, f32)>,
@@ -492,6 +500,7 @@ impl EditView {
             drum_rename: None,
             hit_vel: super::drum::HIT_VEL,
             note_menu: None,
+            lane_menu: None,
             rclick: None,
         }
     }
@@ -1444,6 +1453,9 @@ impl View for EditView {
         if let Some(m) = &self.note_menu {
             m.draw(c, ctx.pal);
         }
+        if let Some((_, m)) = &self.lane_menu {
+            m.draw(c, ctx.pal);
+        }
     }
 
     fn overlay(&mut self, c: &mut Canvas, r: R, ctx: &Ctx) -> Vec<R> {
@@ -1493,6 +1505,23 @@ impl View for EditView {
         if self.clip(ctx).is_none() {
             return false;
         }
+        if let Some((i, mut lm)) = self.lane_menu.take() {
+            match m.ev {
+                MouseEv::Down { .. } => {
+                    let o = lm.click(m.x, m.y);
+                    self.lane_menu = Some((i, lm));
+                    self.lane_menu_out(o, ctx, out);
+                }
+                MouseEv::Move => {
+                    if lm.hover_at(m.x, m.y) {
+                        out.push(Action::Redraw);
+                    }
+                    self.lane_menu = Some((i, lm));
+                }
+                _ => self.lane_menu = Some((i, lm)),
+            }
+            return true;
+        }
         if let Some(mut nm) = self.note_menu.take() {
             match m.ev {
                 MouseEv::Down { .. } => {
@@ -1526,6 +1555,12 @@ impl View for EditView {
         self.sync(r, ctx);
         if self.clip(ctx).is_none() {
             return false;
+        }
+        if let Some((i, mut lm)) = self.lane_menu.take() {
+            let o = lm.key(k);
+            self.lane_menu = Some((i, lm));
+            self.lane_menu_out(o, ctx, out);
+            return true;
         }
         if let Some(mut nm) = self.note_menu.take() {
             let o = nm.key(k);
@@ -1780,6 +1815,11 @@ impl EditView {
             return true;
         }
         for (i, (cc, label, area)) in g.lanes.iter().enumerate() {
+            if label.contains(x, y) && button == 3 {
+                // The lane menu: controller, shapes, thinning.
+                self.open_lane_menu(i, x, y, ctx, out);
+                return true;
+            }
             if label.contains(x, y) {
                 self.lane_label_click(i, *cc, *label, x, y, button);
                 out.push(Action::Redraw);

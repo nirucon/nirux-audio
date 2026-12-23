@@ -1242,6 +1242,28 @@ impl App {
             Some(Kind::View(v)) => v == ViewId::Mix,
             None => false,
         };
+        // MIDI files: onto the instrument lane under the mouse in Record,
+        // else new instrument tracks at the play position.
+        let (midi, paths): (Vec<_>, Vec<_>) =
+            paths.into_iter().partition(|p| crate::smf::is_midi_file(p));
+        if !midi.is_empty() {
+            let at = if shows_record {
+                let ctx = ctx!(self);
+                self.views.record.drop_at(x, y, &ctx)
+            } else {
+                None
+            };
+            let (track, beat) = match at {
+                Some((t, b)) => (Some(t), b),
+                None => (None, self.conn.st.status.beat),
+            };
+            for path in midi {
+                self.conn.send(&ToEngine::ImportMidi { path, track, beat });
+            }
+            if paths.is_empty() {
+                return;
+            }
+        }
         // On Mix: the first file is the reference song for A/B.
         if shows_mix {
             if let Some(path) = paths.into_iter().next() {

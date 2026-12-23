@@ -13,13 +13,14 @@ const HELP: &str = "nirudaw: the lean DAW of the NIRUX audio suite
   nirudaw --engine [DIR]     the engine process (with the project in DIR)
   nirudaw new NAME [--template empty|synth|ensamverk]
   nirudaw render DIR OUT.wav [--from BEAT] [--to BEAT]
-  nirudaw export DIR [--stems|--album [--gap SECS]] [--flac|--wav32|--mp3|--mp3-v0] [--artist NAME] [--normalize LUFS]
+  nirudaw export DIR [--midi|--stems|--album [--gap SECS]] [--flac|--wav32|--mp3|--mp3-v0] [--artist NAME] [--normalize LUFS]
   nirudaw rpp DIR            REAPER project (DIR/NAME.RPP)
   nirudaw info DIR
   nirudaw devices
   nirudaw ctl CMD...         talk to the running engine: play, stop, toggle,
                              record, stoprecord, retake, locate BEAT, undo, redo,
                              save, status, project, projects, capture, panic,
+                             import-midi FILE [BEAT], export-midi,
                              new NAME [TEMPLATE], open DIR, clock MODE,
                              clockport NAME, clockports,
                              op JSON, send JSON (any message), quit
@@ -152,6 +153,24 @@ fn cmd_export(args: &[String]) -> i32 {
         Err(e) => return fail(e),
     };
     let has = |f: &str| args.iter().any(|a| a == f);
+    if has("--midi") {
+        // The project's MIDI as a standard MIDI file (format 1).
+        let Some(bytes) = nirudaw::smf::write_project(&p) else {
+            return fail("no MIDI clips in the project");
+        };
+        let out = dir.join("export");
+        if let Err(e) = std::fs::create_dir_all(&out) {
+            return fail(e.to_string());
+        }
+        let path = nirudaw::smf::free_name(&out, &p.name);
+        return match std::fs::write(&path, bytes) {
+            Ok(()) => {
+                println!("{}", path.display());
+                0
+            }
+            Err(e) => fail(e.to_string()),
+        };
+    }
     let spec = ExportSpec {
         what: if has("--stems") {
             ExportWhat::Stems

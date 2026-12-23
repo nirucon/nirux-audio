@@ -372,6 +372,23 @@ inside the punch range. With the loop on (`L`) and loop takes on, every
 pass becomes a take; a clip with more than one take shows `T2/3`, and you
 pick the take you want.
 
+**MIDI over a clip** (Settings, TIME, the button under LOOP RECORDING)
+decides what a MIDI recording does where a MIDI clip
+already is:
+
+- **NEW CLIP OR TAKE** (the default): a new clip on top; one that starts
+  where the old clip starts becomes its next take.
+- **MERGE (OVERDUB)**: the notes you play go into the clip under them, and
+  the clip grows to hold them. With the loop on, every pass adds to the
+  same clip, so a drum pattern or an arpeggio builds up pass by pass (loop
+  takes are not made in this mode).
+- **REPLACE**: in the time you played over (from where the recording
+  started to your last note, or the punch range, or the loop), the old
+  notes and controller moves go and yours come in; notes held into that
+  time end where it starts.
+
+Each recording is one undo step.
+
 Audio is written as 32-bit float WAV while it records, in a way that
 survives a crash or a power cut. Recordings are moved back by the
 interface's round trip latency, so they line up with what you heard: the
@@ -466,8 +483,26 @@ rows of the scale are shaded, and LOCK keeps drawn and moved notes in the
 scale. GHOSTS shows the other tracks' notes dimmed.
 
 The lanes under the notes draw velocity, the mod wheel, pitch bend, the
-knobs K1 to K8 (named after the instrument's own knobs) and aftertouch:
-drag to draw, Shift+drag for a straight line, right-drag to erase.
+knobs K1 to K8 (named after the instrument's own knobs), aftertouch and
+program changes: drag to draw, Shift+drag for a straight line, right-drag
+to erase. Click a lane's name for the next controller; **right click the
+name for the lane menu**:
+
+- **SHOW**: every controller the lane can show, by name (the knobs as the
+  instrument names them, `K3 DARKNESS`, the mod wheel, pitch bend,
+  PRESSURE, PROGRAM, sustain and more).
+- **RAMP UP**, **RAMP DOWN**, **SINE** and **DRIFT** (1, 2, 4 or 8 bars a
+  cycle): the shape is written over the loop where it overlaps the clip,
+  else over the whole clip, as steps every 32nd note (controllers are
+  steps; repeats are left out).
+- **THIN POINTS**: what a hand or a recording leaves (hundreds of points)
+  thinned to the ones that change the value by more than one and a half
+  steps; what plays stays within that.
+- **CLEAR LANE** and **CLOSE LANE**.
+
+Each is one undo step. **PROGRAM** sends program changes (the value is
+the program number 0 to 127): NIRU 4T DARKNESS and NIRUDAMB answer them,
+and so do hosted plugins that use them.
 
 **Hear notes** (HEAR in the header, `A`): a note you draw, move to a new
 pitch or pick sounds briefly on the track's instrument.
@@ -815,6 +850,13 @@ is saved with the project and its changes are undo steps.
   out; ALL takes them all again.
 - **One track or one clip**: EXPORT TRACK... in the track menu, EXPORT
   CLIP... in the clip menu (see the track menu and the clip menu).
+- **MIDI**: Export > MIDI FILE (.MID) writes the project's MIDI as a
+  standard MIDI file (format 1): a file track per instrument track with
+  MIDI clips (the clips as they play, repeats and comps included, muted
+  clips left out), the tempo map (ramps as steps every 16th) and the
+  meters. EXPORT AS MIDI FILE in the clip menu writes the chosen MIDI
+  clips, from the first one's start, with the tempo and meter there. The
+  files are `<Project>.mid` and `<Project> - <clip>.mid` in `export/`.
 - **Format**: WAV 24-bit, WAV 32-bit float or FLAC 24-bit for masters,
   or MP3 for listening and sharing: **MP3 320** (320 kbps constant bit
   rate, the default MP3) or **MP3 V0** (the best variable bit rate). The
@@ -829,6 +871,16 @@ library (`libmp3lame.so.0`, LGPL), loaded when it is needed: NIRUDAW does
 not link or ship an encoder. NIRUX installs it on every distribution
 (Debian `libmp3lame0`, Arch and Void `lame`); without it the MP3 buttons
 are greyed with a hint.
+
+**MIDI files in**: drop a `.mid` file (from NIRUFM or any file manager)
+on an instrument track in Record and its first track with notes lands
+there as a clip, where you dropped it; the file's other tracks become new
+instrument tracks under it (NIRUDRUMS for a drum track on channel 10,
+NIRUSYNTH for the rest), named after the file's tracks. Dropped on an
+audio track or on empty space, every track of the file becomes a new
+instrument track. Format 0 files (one track, many channels) are split by
+channel. On a project with no clips yet the file's tempo map and meters
+are taken too. One undo step.
 
 **REAPER**: Export > REAPER PROJECT (.RPP) writes `<name>.RPP` into the project folder:
 tracks, busses and sends, volume, pan, mute and solo, the audio and MIDI
@@ -1246,7 +1298,7 @@ The defaults:
 
 `nirudaw --help` lists the commands that work without a window:
 `nirudaw new NAME --template ensamverk`, `nirudaw render DIR OUT.wav`,
-`nirudaw export DIR --stems --flac --normalize -14` (or `--mp3`, `--mp3-v0`, `--artist NAME`; `--album [--gap SECS]` writes one file per song), `nirudaw rpp DIR`,
+`nirudaw export DIR --stems --flac --normalize -14` (or `--mp3`, `--mp3-v0`, `--artist NAME`; `--album [--gap SECS]` writes one file per song; `--midi` writes the project's MIDI as a `.mid`), `nirudaw rpp DIR`,
 `nirudaw info DIR`, `nirudaw devices`, and `nirudaw ctl ...`, which talks
 to a running engine (`ctl play`, `ctl stop`, `ctl save`, `ctl status`).
 

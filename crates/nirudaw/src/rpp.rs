@@ -38,9 +38,7 @@
 //!   none built in; put NIRUMASTER on the master), click and count-in,
 //!   loop and punch, track colours, Live settings.
 use crate::export::safe_name;
-use crate::model::{
-    db_to_gain, Clip, ClipData, Project, Slot, Track, TrackKind, CC_PITCHBEND, CC_PRESSURE,
-};
+use crate::model::{db_to_gain, Clip, ClipData, Project, Slot, Track, TrackKind};
 use crate::tempo::TempoMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -384,14 +382,7 @@ pub fn midi_events(c: &Clip) -> Vec<String> {
             if b > *len {
                 continue;
             }
-            let msg = match lane.cc {
-                CC_PITCHBEND => {
-                    let x = ((v.clamp(-1.0, 1.0) * 8192.0) as i32 + 8192).clamp(0, 16383);
-                    [0xe0, (x & 127) as u8, (x >> 7) as u8]
-                }
-                CC_PRESSURE => [0xd0, (v.clamp(0.0, 1.0) * 127.0).round() as u8, 0],
-                cc => [0xb0, cc & 127, (v.clamp(0.0, 1.0) * 127.0).round() as u8],
-            };
+            let msg = crate::smf::lane_message(lane.cc, v);
             ev.push((tick(b).min(end), 1, msg));
         }
     }

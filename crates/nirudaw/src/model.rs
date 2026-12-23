@@ -34,7 +34,7 @@ impl Note {
 }
 
 /// A controller lane of a MIDI clip: `cc` is 0..127, 128 pitch bend
-/// (values -1..1), 129 channel pressure. Points are (beat from the clip
+/// (values -1..1), 129 channel pressure, 130 program change. Points are (beat from the clip
 /// start, value 0..1) in time order; the value holds until the next point
 /// (MIDI controllers are steps; lines drawn in the editor become many
 /// points).
@@ -46,6 +46,8 @@ pub struct CcLane {
 
 pub const CC_PITCHBEND: u8 = 128;
 pub const CC_PRESSURE: u8 = 129;
+/// Program change: values are program / 127 (steps).
+pub const CC_PROGRAM: u8 = 130;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MidiTake {
@@ -815,6 +817,11 @@ pub struct Click {
     /// Loop recording makes a take per pass (else the last pass replaces).
     #[serde(default)]
     pub loop_takes: bool,
+    /// Recording MIDI over a MIDI clip (`overdub`): 0 a new clip or take,
+    /// 1 merge into it (loop passes build up), 2 replace what it had in
+    /// the time played over.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub midi_over: u8,
     /// Pre-roll: the count-in bars play the project too (not only the
     /// click), so you hear where the recording comes in.
     #[serde(default)]
@@ -836,6 +843,7 @@ impl Default for Click {
             out: ClickOut::Main,
             volume_db: -12.0,
             loop_takes: true,
+            midi_over: 0,
             pre_roll: false,
             voice: true,
             voice_db: 0.0,

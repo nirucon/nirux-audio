@@ -283,14 +283,7 @@ fn clip_midi(c: &Clip, tm: &TempoMap, out: &mut Vec<(i64, [u8; 3])>) {
                 continue;
             }
             let at = s(c.start + b);
-            let msg = match lane.cc {
-                CC_PITCHBEND => {
-                    let x = ((v.clamp(-1.0, 1.0) * 8192.0) as i32 + 8192).clamp(0, 16383);
-                    [0xe0, (x & 127) as u8, (x >> 7) as u8]
-                }
-                CC_PRESSURE => [0xd0, (v.clamp(0.0, 1.0) * 127.0).round() as u8, 0],
-                cc => [0xb0, cc & 127, (v.clamp(0.0, 1.0) * 127.0).round() as u8],
-            };
+            let msg = crate::smf::lane_message(lane.cc, v);
             out.push((at, msg));
         }
     }

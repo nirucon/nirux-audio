@@ -599,6 +599,24 @@ pub enum ToEngine {
     Export {
         spec: ExportSpec,
     },
+    /// Import a standard MIDI file: onto an instrument track (its first
+    /// playing file track; the others become new tracks after it), or
+    /// as new instrument tracks (`track` None or an audio track: after
+    /// it). Its tempo map is taken when the project has no clips yet.
+    ImportMidi {
+        path: PathBuf,
+        #[serde(default)]
+        track: Option<u32>,
+        beat: f64,
+    },
+    /// Write a .mid file to the project's export folder: these MIDI
+    /// clips (from the first one's start), or the whole project's MIDI
+    /// (`clips` empty: format 1, the tempo map, a file track per
+    /// instrument track).
+    ExportMidi {
+        #[serde(default)]
+        clips: Vec<u32>,
+    },
     ExportRpp,
     /// Tracks to files: EXPORT TRACK (one track, with its effects, dry
     /// or through the master), EXPORT CLIP (some of its clips) or the
