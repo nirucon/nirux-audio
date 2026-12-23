@@ -1,5 +1,66 @@
 # Changelog
 
+## 0.41.0 (2026-12-23)
+
+- NIRUDAW 1.3.0: songs, sections and a console you can hear.
+- CONSOLE: Thresh, Ratio and the EQ bands switch DYN or EQ in by
+  themselves (one undo step with the knob; before, the dynamics knobs did
+  nothing until the small DYN IN was pressed, which was the main reason
+  the desk sounded like it did little). Sections that are out draw
+  dimmed. The top half of Drive is now a clearly heard colour (THD at
+  Drive 80 from -27 to -22 dB, at 100 from -21.5 to -15 dB, level matched
+  within about 1.3 dB); the default Drive 30 sounds as before, and strips
+  saved before this (REAPER and NIRUDAW projects) keep the old curve until
+  Drive is touched on the desk. An AUTO cap (auto gain), a colour LED by
+  Drive, a DESK A/B cap, a clip LED and the fader dB on every channel;
+  frozen channels are grey and say "FROZEN: unfreeze to change". The wide
+  channel adds Attack, Release, Makeup, Mix, the Qs, the gate's Range, an
+  EQ curve, three sends with pre/post, ARM, MON, OUTPUT and INSERTS.
+  Right-click any channel in every Mix look for the track menu plus COPY,
+  PASTE and RESET STRIP and channel presets (VOCAL, KICK, SNARE, BASS,
+  DRUM BUS, PAD, GUITAR, WARM). DEFAULT and COMPACT get blanking plates.
+- Tempo and meter over the song: a TEMPO row in Record (double-click adds
+  a change, drag for BPM, right-click for ramps and meters). Playback,
+  click, export, .RPP and MIDI clock out follow it; the top bar shows the
+  tempo and meter at the playhead.
+- Parts are song sections: quick names (INTRO, VERSE 1, CHORUS, BRIDGE,
+  OUTRO ...), drag a part to move its music across every track, Alt+drag
+  to copy it, delete it to close the gap, one click on its loop sign loops
+  it. A SONG overview strip shows the whole form at any zoom, and Live
+  counts the bars to the next part ("NEXT CHORUS IN 3 BARS").
+- Songs in one project (a tape reel): a SONGS row above the parts with a
+  name, tempo, meter and key per song. EXPORT ALBUM writes one numbered,
+  tagged file per song with its own ring-out and an optional gap. Live
+  shows the song and the next one, Alt+1 to 9 and Shift+Right/Left jump
+  between songs at once, and a setlist entry can be a song inside a
+  project.
+- Right-click menus with their keys: clips in Record (split, fades with
+  curves, gain, normalize, takes, render, export, loop to clip, part from
+  clip, repeat, colour, show file) and notes in Edit (cut, copy, paste,
+  select same pitch, quantize strength, humanize, legato, transpose, snap
+  to scale, velocity set, scale and ramp, glue, vary, generate, chords,
+  insert bar). The track menu has EXPORT TRACK... (with FX, dry or through
+  the master; song, loop or part; WAV 24, WAV 32 float or MP3 320) and
+  RENDER IN PLACE with or without effects. Export > Stems can leave tracks
+  out.
+- LYRICS & CHORDS lane in Record and a scrolling teleprompter in Live
+  (`T`). Voice cues: with the click on, a small built-in speech synth says
+  the next part a bar before it and counts in, only where the click goes,
+  never into recordings or exports (Settings > TIME > Click).
+- Worker threads: big projects play on several cores when one core would
+  run short, bit for bit the same sound; normal projects stay on one
+  thread. A stopped project costs about half the engine CPU (sleeping
+  plugins and silent tracks rest).
+- Drum hits: rows are named after a NIRUSAMPLE drum's sample, a clip with
+  hits opens on its used rows and the grid starts at the clip. The CPU
+  lamp shows a popover (DSP, engine and UI CPU, heaviest tracks, xruns
+  with the last time and the likely cause; a click pins it with RESET
+  XRUNS). Shift+letter keys in Edit no longer trigger the plain key.
+  Status messages no longer follow you to the next view.
+- NIRUSTRIP: the Drive push above, with a saved flag so old states keep
+  their sound. NIRUSAMPLE: a race between the studio worker's queue and
+  its busy flag (a flaky test) is gone.
+
 ## 0.40.1 (2026-12-23)
 
 - NIRUDAW 1.2.3: a quieter engine while stopped. Once the stopped master
